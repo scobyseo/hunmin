@@ -23,6 +23,7 @@ package org.hunmin.ime
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -290,6 +291,8 @@ class KeypadModelTest {
         assertTrue(rows.flatten().none { it.kind == KeypadKey.Kind.SHIFT })
     }
 
+    // ------------------------------------------------------------ KP18 / KP19 / KP20 (#296)
+
     @Test
     fun `the numeric pad is the #333 inventory, directly committed`() {
         val screen = SymbolScreen.parse(File(repoRoot,
@@ -323,13 +326,83 @@ class KeypadModelTest {
     }
 
     @Test
-    fun `content descs name identities, not labels`() {
+    fun `test ids name identities, not labels`() {
+        // The identity is what the device tier selects a keycap by. It is NOT
+        // the announced name: the view puts it on the node's view-id resource
+        // name, which a screen reader never speaks, and puts the label / action
+        // name in the contentDescription. (Upstream's KP18 is the kaomoji page;
+        // this requirement is renumbered — see docs/SPEC-ANDROID-KEYPAD.md.)
         val rows = KeypadModel.textRows(caps("dubeolsik"), shift = false)
         val q = rows.flatten().first { it.id == "q" }
-        assertEquals("key:q", q.contentDesc)
+        assertEquals("key:q", q.testId)
+        assertEquals("ㅂ", q.label)
         val symbol = KeypadModel.symbolRows(SymbolScreen.parse(symbolAsset.readText()))
             .flatten().first { it.kind == KeypadKey.Kind.SYMBOL }
-        assertEquals("symbol:${symbol.id}", symbol.contentDesc)
+        assertEquals("symbol:${symbol.id}", symbol.testId)
+    }
+
+    @Test
+    fun `every functional key has an identity that is not its label`() {
+        // KP18's premise, pinned without a view: the identity tokens are
+        // machine strings (`fn:space`), so announcing them is the defect
+        // #296 fixes. A functional key's label is a glyph or a word, never
+        // equal to the id — the view must therefore build its own name.
+        val rows = KeypadModel.textRows(caps("dubeolsik"), shift = false)
+        val functional = rows.flatten().filter {
+            it.kind == KeypadKey.Kind.FUNCTION || it.kind == KeypadKey.Kind.SHIFT ||
+                it.kind == KeypadKey.Kind.MODE || it.kind == KeypadKey.Kind.SYMBOLS_PAGE
+        }
+        assertTrue("the picture has functional keys", functional.isNotEmpty())
+        for (key in functional) {
+            assertTrue("${key.id} has an identity", key.testId.isNotEmpty())
+            assertNotEquals("${key.id} announces its identity", key.id, key.testId)
+            assertTrue(
+                "${key.id} identity is machine-shaped",
+                key.testId.startsWith("fn:") || key.testId.startsWith("key:"),
+            )
+        }
+    }
+
+    @Test
+    fun `landscape rows keep the grid within half the display`() {
+        // KP20. Measured AVD 2026-11-23: 411 dp of landscape height, 5 rows of
+        // 46 dp + gaps = 250 dp, i.e. 61% of the display — the editor above the
+        // keyboard is squeezed. The rule: at most MAX_SCREEN_FRACTION.
+        val gridDp = { h: Int -> KeypadGeometry.ROWS * h + KeypadGeometry.ROW_GAP_DP * KeypadGeometry.ROWS }
+        for (screen in listOf(411, 480, 640, 914)) {
+            val h = KeypadGeometry.rowHeightDp(landscape = true, screenHeightDp = screen)
+            assertTrue("row height $h on ${screen}dp is usable", h >= KeypadGeometry.MIN_ROW_DP)
+            assertTrue(
+                "grid ${gridDp(h)}dp on ${screen}dp stays within half",
+                gridDp(h) <= screen * KeypadGeometry.MAX_SCREEN_FRACTION,
+            )
+        }
+        // Portrait is the picture's 46 dp, whatever the height.
+        for (screen in listOf(411, 914)) {
+            assertEquals(46, KeypadGeometry.rowHeightDp(landscape = false, screenHeightDp = screen))
+        }
+        // The floor wins over the share on a screen too short for both: a row
+        // below MIN_ROW_DP stops being a touch target, and the target wins.
+        val tiny = 240
+        val h = KeypadGeometry.rowHeightDp(landscape = true, screenHeightDp = tiny)
+        assertEquals(KeypadGeometry.MIN_ROW_DP, h)
+    }
+
+    @Test
+    fun `the keyboard-vibration switch governs haptics, with the public switch as the pre-33 fallback`() {
+        // KP19. Measured on the AVD 2026-11-23: the keyboard switch wins when
+        // both exist (Gboard vibrates with the public switch off and the
+        // keyboard switch on), and the public switch is the only one on a
+        // platform that lacks the hidden key.
+        assertTrue(KeypadHaptics.enabled(keyboardVibration = 1, hapticFeedback = 1))
+        assertFalse(KeypadHaptics.enabled(keyboardVibration = 0, hapticFeedback = 1))
+        assertTrue("the keyboard switch wins over the public one",
+            KeypadHaptics.enabled(keyboardVibration = 1, hapticFeedback = 0))
+        assertFalse(KeypadHaptics.enabled(keyboardVibration = 0, hapticFeedback = 0))
+        // No keyboard switch on this platform: the public switch decides.
+        assertTrue(KeypadHaptics.enabled(KeypadHaptics.UNSET, hapticFeedback = 1))
+        assertFalse(KeypadHaptics.enabled(KeypadHaptics.UNSET, hapticFeedback = 0))
+        assertEquals("keyboard_vibration_enabled", KeypadHaptics.KEYBOARD_VIBRATION_ENABLED)
     }
 
     // ------------------------------------------------------------ state

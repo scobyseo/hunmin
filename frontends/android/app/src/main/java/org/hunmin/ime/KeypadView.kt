@@ -16,15 +16,23 @@
  * Touch is hardware (design §1): a character tap is the (keyCode, metaState) a
  * physical key delivers, entering the SAME onKeyDown; a symbol tap is KP11's
  * direct commit, flushed first by the service.
+ *
+ * Accessible names, the device-tier identity channel, haptic feedback and the
+ * landscape row height are THIS file's (KP18/KP19/KP20, issue #296) — they are
+ * presentation, and none of them is a composition decision.
  */
 package org.hunmin.ime
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.PopupWindow
@@ -97,6 +105,8 @@ class KeypadView(context: Context) : LinearLayout(context) {
         setBackgroundColor(bg)
         // The platform's key-click sound is the hardware keyboard's feedback;
         // a soft keypad that plays it double-clicks against the app's own.
+        // Haptics is the feedback this surface DOES give (KP19) — see the
+        // ACTION_DOWN branch below.
         isSoundEffectsEnabled = false
     }
 
@@ -165,7 +175,14 @@ class KeypadView(context: Context) : LinearLayout(context) {
         if (state.page != from) UiTraceRecorder.page(from.name, state.page.name, trigger)
     }
 
-    private fun rebuild() {
+    /**
+     * Rebuild the grid.
+     *
+     * Public because the SERVICE calls it: a configuration change (a rotation)
+     * must pick up the landscape row height — the rows read it in [rowView], so
+     * nothing else has to know the orientation changed.
+     */
+    fun rebuild() {
         handler.removeCallbacksAndMessages(null)
         val sh = state.shiftArmed to state.capsLocked
         if (sh != lastShiftLogged) {
@@ -219,8 +236,16 @@ class KeypadView(context: Context) : LinearLayout(context) {
     private fun rowView(row: List<KeypadKey>): View {
         val line = LinearLayout(context)
         line.orientation = HORIZONTAL
-        // The picture: 46px keys, 5px gaps, at a 360px phone — dp for dp.
-        val rowHeight = dp(46)
+        // The picture: 46px keys, 5px gaps, at a 360px phone — dp for dp. In
+        // landscape the row shrinks so the grid does not eat the editor (KP20,
+        // KeypadGeometry); the gaps and margins stay the picture's.
+        val config = context.resources.configuration
+        val rowHeight = dp(
+            KeypadGeometry.rowHeightDp(
+                landscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE,
+                screenHeightDp = config.screenHeightDp,
+            ),
+        )
         val half = dp(5) / 2f
         for (key in row) {
             val cap = keycap(key)
@@ -238,9 +263,27 @@ class KeypadView(context: Context) : LinearLayout(context) {
 
     private fun keycap(key: KeypadKey): View {
         val frame = FrameLayout(context)
-        frame.contentDescription = key.contentDesc
+        // KP18: the frame carries the ANNOUNCED name; the identity the device
+        // tier taps by rides the node's resource id (below), which a screen
+        // reader never speaks.
+        frame.contentDescription = accessibleName(key)
         frame.isClickable = true
         frame.isFocusable = true
+        // Shift is the one keycap with a state; TalkBack announces it as
+        // selected, and the device tier reads `selected="true"` from the node.
+        frame.isSelected =
+            key.kind == KeypadKey.Kind.SHIFT && state.shiftArmed
+        frame.accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                /* The device tier's seam (KP18): the key's stable identity as
+                 * the node's view-id resource name. Measured on the AVD
+                 * 2026-11-23: uiautomator prints it as `resource-id` and
+                 * AccessibilityNodeInfo never announces it, so the tap contract
+                 * and the announced name stop being the same string. */
+                info.viewIdResourceName = "${context.packageName}:id/${key.testId}"
+            }
+        }
 
         val armedShift = key.kind == KeypadKey.Kind.SHIFT && state.shiftActive
         val background = when {
@@ -284,9 +327,13 @@ class KeypadView(context: Context) : LinearLayout(context) {
         frame.addView(main, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
 
         // Corner hint, top-right (the picture's .hint: 11px, 롱프레스/swipe-up).
+        // Decorative for a screen reader: the keycap frame above is the one
+        // announced node, and the hint is a gesture affordance (#312), not the
+        // key's name.
         key.hint?.let { h ->
             val tv = TextView(context)
             tv.text = h
+            tv.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             tv.setTextColor(hintInk)
             // 10sp (mockup 11px): measured overlap with the 19sp main label
             // at 11sp — the no-overlap condition wins (keypad-overlap-check).
@@ -304,6 +351,7 @@ class KeypadView(context: Context) : LinearLayout(context) {
         key.sub?.let { s ->
             val tv = TextView(context)
             tv.text = s
+            tv.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             tv.setTextColor(hintInk)
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
             frame.addView(tv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).apply {
@@ -375,6 +423,17 @@ class KeypadView(context: Context) : LinearLayout(context) {
         frame.setOnTouchListener { v, ev ->
             when (ev.actionMasked) {
                 android.view.MotionEvent.ACTION_DOWN -> {
+                    /* One keyboard tap per press. The IME gates it itself
+                     * because the platform ignores the KEYBOARD switch
+                     * (measured: the effect still played with
+                     * keyboard_vibration_enabled=0; only the deprecated
+                     * haptic_feedback_enabled stops it — see KeypadHaptics).
+                     * Read per press, so a change in Settings applies to the
+                     * next key. The press vibrates even if the key is then
+                     * swiped or declined: the touch happened, as on hardware. */
+                    if (keypressHaptics()) {
+                        v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    }
                     downX = ev.x; downY = ev.y
                     pointerDown = true
                     gestureFired = false; armed = null
@@ -615,6 +674,66 @@ class KeypadView(context: Context) : LinearLayout(context) {
         // Above the anchor: the 기호 key sits on the bottom row, so the popup
         // opens upward over the row above (its known, recorded cost).
         popup.showAsDropDown(anchor, 0, -(anchor.height + list.measuredHeight))
+    }
+
+    /**
+     * KP18: what a screen reader says for a keycap — what the key DOES or types,
+     * never [KeypadKey.testId].
+     *
+     * A character key's name is its label: the label is what the key types
+     * (KP16 folds the armed alternate into it, so shift+`1` is announced `!`).
+     * A functional key's glyph is not a name — `⇧` is not spoken as "shift" — so
+     * it gets its action from the resource strings, which is also the only
+     * localisable home for it.
+     */
+    internal fun accessibleName(key: KeypadKey): String = when (key.kind) {
+        KeypadKey.Kind.CHARACTER, KeypadKey.Kind.DIGIT, KeypadKey.Kind.SYMBOL -> key.label
+        KeypadKey.Kind.SHIFT -> context.getString(R.string.keypad_shift)
+        KeypadKey.Kind.SYMBOLS_PAGE -> context.getString(R.string.keypad_symbols)
+        KeypadKey.Kind.MODE -> context.getString(
+            if (state.page == KeypadState.Page.SYMBOLS) R.string.keypad_return_to_mode
+            else R.string.keypad_language_toggle,
+        )
+        KeypadKey.Kind.FUNCTION ->
+            context.getString(functionNameRes(key.id), key.label)
+    }
+
+    /** The action name for a functional key; an unmapped id keeps its label. */
+    private fun functionNameRes(id: String): Int = when (id) {
+        "space" -> R.string.keypad_space
+        "enter" -> R.string.keypad_enter
+        "backspace" -> R.string.keypad_backspace
+        "tab" -> R.string.keypad_tab
+        "home" -> R.string.keypad_home
+        "end" -> R.string.keypad_end
+        "page-up" -> R.string.keypad_page_up
+        "page-down" -> R.string.keypad_page_down
+        "left" -> R.string.keypad_left
+        "up" -> R.string.keypad_up
+        "down" -> R.string.keypad_down
+        "right" -> R.string.keypad_right
+        /* Not reachable from the picture's rows or the symbol asset today; a
+         * new functional key announces its own label rather than crash the IME
+         * or invent a name. */
+        else -> R.string.keypad_key
+    }
+
+    /**
+     * KP19: the two settings a key press consults, in [KeypadHaptics]' order.
+     * The hidden keyboard switch is read by NAME — it has no public constant
+     * (measured: absent from api-versions.xml) — and a missing key is [UNSET],
+     * which falls back to the public switch.
+     */
+    private fun keypressHaptics(): Boolean {
+        fun read(name: String, fallback: Int): Int = try {
+            Settings.System.getInt(context.contentResolver, name, fallback)
+        } catch (e: Exception) {
+            fallback
+        }
+        return KeypadHaptics.enabled(
+            keyboardVibration = read(KeypadHaptics.KEYBOARD_VIBRATION_ENABLED, KeypadHaptics.UNSET),
+            hapticFeedback = read(Settings.System.HAPTIC_FEEDBACK_ENABLED, 1),
+        )
     }
 
     private fun dp(v: Int): Int =

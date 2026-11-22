@@ -1522,6 +1522,10 @@ class HunminInputMethodService : InputMethodService() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         updateKeypadVisibility()
+        /* A rotation changes the grid's row height (KP20): the landscape rows
+         * are shorter so the grid does not eat the editor. KP12's visibility
+         * is not the only thing a configuration change moves. */
+        keypad?.rebuild()
     }
 
     override fun onCreateExtractTextView(): View? = null

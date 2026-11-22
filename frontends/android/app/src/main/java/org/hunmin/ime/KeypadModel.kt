@@ -174,11 +174,18 @@ data class KeypadKey(
     }
 
     /**
-     * The uiautomator content-desc the device tier taps by. Key IDs, not labels:
-     * a label is a display choice (jamo today, something else tomorrow), the id
-     * is the key's identity across modes and layouts.
+     * The stable identity the device tier selects a keycap by — key IDs, not
+     * labels: a label is a display choice (jamo today, something else
+     * tomorrow), the id is the key's identity across modes and layouts.
+     *
+     * It is NOT the accessible name (KP18, issue #296). It reaches the platform
+     * hierarchy as the node's view-id resource name, which selectors use and a
+     * screen reader never speaks; the announced name is KeypadView's, built
+     * from the label and the functional key's action. Before #296 the identity
+     * was the contentDescription, so TalkBack read `key:q` (measured on the AVD
+     * 2026-11-23) — a test hook leaking into the user's ear.
      */
-    val contentDesc: String
+    val testId: String
         get() = when (kind) {
             Kind.CHARACTER, Kind.DIGIT -> "key:$id"
             Kind.FUNCTION -> "fn:$id"
@@ -610,6 +617,94 @@ enum class GestureAction {
     /** Swipe-left on the SPACE bar: move the cursor, not delete (2026-11-26). */
     CURSOR_LEFT,
     NONE
+}
+
+/**
+ * The keypad's vertical geometry (KP20, issue #296).
+ *
+ * The portrait row height is the mockup picture's 46 dp (KP13), transcribed dp
+ * for dp. In LANDSCAPE that height is wrong: five rows at 46 dp plus the 5 dp
+ * gaps is ~250 dp, which on a 411 dp-tall landscape phone (measured AVD,
+ * 2026-11-23) is more than half the display — the editor above the keyboard is
+ * squeezed to a sliver, and the platform's own counter-measure
+ * (onEvaluateFullscreenMode) is deliberately off in this service
+ * (`docs/ANDROID-IME-REVIEW.md` F9), so nothing else protects the editor.
+ *
+ * So landscape rows shrink to keep the grid within [MAX_SCREEN_FRACTION] of the
+ * display height, down to [MIN_ROW_DP] — below that a row stops being a
+ * reliable touch target, and the touch target wins over the share. Both numbers
+ * are PROVISIONAL (measured against the AVD, not ruled): the maintainer has not
+ * chosen a landscape geometry, and this is the smallest change that stops the
+ * grid eating the editor.
+ */
+object KeypadGeometry {
+    /** The picture's row height (KP13), portrait. */
+    const val PORTRAIT_ROW_DP = 46
+
+    /** Gap between rows, and the bottom margin of every row (KeypadView). */
+    const val ROW_GAP_DP = 5
+
+    /** Rows in the tallest page: digits + 3 letter rows + the bottom row. */
+    const val ROWS = 5
+
+    /** The share of the display height the grid may take, landscape. */
+    const val MAX_SCREEN_FRACTION = 0.5f
+
+    /** Floor: a landscape row is never shorter than this (touch target). */
+    const val MIN_ROW_DP = 30
+
+    /**
+     * The row height for the current orientation, in dp.
+     *
+     * @param landscape Configuration.ORIENTATION_LANDSCAPE, not "width > height":
+     *   the configuration is the platform's own answer and also covers
+     *   multi-window, where the display metric is not the window's.
+     * @param screenHeightDp the height the platform reports for the current
+     *   orientation (Configuration.screenHeightDp).
+     */
+    fun rowHeightDp(landscape: Boolean, screenHeightDp: Int): Int {
+        if (!landscape) return PORTRAIT_ROW_DP
+        val gaps = ROW_GAP_DP * ROWS
+        val budget = (screenHeightDp * MAX_SCREEN_FRACTION).toInt() - gaps
+        val fit = budget / ROWS
+        return fit.coerceIn(MIN_ROW_DP, PORTRAIT_ROW_DP)
+    }
+}
+
+/**
+ * KP19's decision, pure: does a key press give haptic feedback?
+ *
+ * MEASURED on the AVD (API 35, 2026-11-23), because the obvious answer was
+ * wrong: `View.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)` is
+ * NOT gated by the platform's keypress-vibration switch. With
+ * `keyboard_vibration_enabled=0` the platform still recorded a
+ * `performHapticFeedback(constant=3)` vibration for this package in
+ * `dumpsys vibrator_manager`. The same measurement with Gboard (installed on
+ * the AVD) is the prior art: Gboard stopped vibrating with that switch off, so
+ * an IME is expected to gate the call itself.
+ *
+ * Two settings, in this order:
+ * - `keyboard_vibration_enabled` — what the platform's Settings app writes and
+ *   what `dumpsys vibrator_manager` reports as `keyboardVibrationOn`. It is a
+ *   hidden Settings.System key (not in api-versions.xml), read by name; absent
+ *   on older platforms, hence [UNSET].
+ * - `Settings.System.HAPTIC_FEEDBACK_ENABLED` — the public switch since API 3,
+ *   deprecated at 33 precisely because the keyboard switch replaced it. It is
+ *   the fallback for a platform that has no keyboard switch.
+ *
+ * When both are present the keyboard switch wins: measured, Gboard vibrates
+ * with the public switch off and the keyboard switch on, so the public switch
+ * no longer governs keyboard haptics.
+ */
+object KeypadHaptics {
+    /** The platform's keyboard-vibration switch (Settings.System, hidden key). */
+    const val KEYBOARD_VIBRATION_ENABLED = "keyboard_vibration_enabled"
+
+    /** "The setting is not present on this platform." */
+    const val UNSET = -1
+
+    fun enabled(keyboardVibration: Int, hapticFeedback: Int): Boolean =
+        if (keyboardVibration != UNSET) keyboardVibration != 0 else hapticFeedback != 0
 }
 
 /**
