@@ -259,6 +259,14 @@
   first drafts the measurements refuted (NFD vs NFKD, jongseong, case values,
   word buffering, the corpus's two shift encodings, the nav-bar Back tap, and
   a wrong test sequence).
+- [[2026-11-23-t3-4-accessibility-haptics-landscape]] — #296's three lanes: the
+  keycap's announced name split from its test identity (identity moved to the
+  node's view-id resource name after measuring that the hierarchy said
+  `key:q`), one `KEYBOARD_TAP` per press with both vibration switches measured
+  arm by arm, and landscape rows shrunk to half the display. Keeps two wrong
+  first readings: "the platform gates haptics" (it records attempts, not only
+  played vibrations) and "the identity can live in `text`" (every
+  dump-visible attribute is spoken).
 - [[2026-11-22-t3-2-symbol-data-and-issue-alignment]] — #297 said "third per-key
   symbol row, no engine change"; #298's ruling (KP11) said an app-read data file
   with the engine uninvolved. The maintainer chose KP11, the three T3 issues and

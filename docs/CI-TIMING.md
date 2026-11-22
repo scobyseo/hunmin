@@ -885,6 +885,18 @@ section) — measured 305.3 s at the KP14 stage; the KP16 assertions and the ove
 this session (the main checkout has no APK built), so no delta is claimed for
 it; the growth is asserted coverage, and the tier's ctest timeout is 1200 s.
 
+The T3-4 round (#296) adds accessibility-name, haptics and landscape sections
+and was measured at **411 s end to end** on this host (AVD without KVM access —
+`scoby` is not in the `kvm` group, so the system image runs unaccelerated and
+every `input`/`uiautomator` round trip is slow). The three new sections alone
+timed at 49 s (two haptic arms with a settings round trip, a rotation with two
+refocus passes, four dumps and three Python checks). Still inside the 1200 s
+timeout, still skipped on CI (no device there), so no budget line moves. Two
+tier-E2 defects were found and fixed by that work rather than by a budget
+measurement: `dump_ui` could return the PREVIOUS dump after a refused
+UiAutomation registration (measured on this unaccelerated AVD), and `tap_key`
+now retries a keycap that one dump missed — both are flake fixes, not coverage.
+
 No budget line moved. The pre-existing local overage is a finding for the
 maintainer — the levers that meet the CI ceiling (§5) are about the linux
 job, which excludes tier E1 and skips D3, not about these local numbers.

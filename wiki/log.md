@@ -1762,3 +1762,18 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   and C, the maintainer answered "a", and the requirement now lives in
   `docs/SPEC-ANDROID-KEYPAD.md#§KP19` (KP19 in `docs/REQ-MAP.md`). No index
   change: the page was already listed.
+## [2026-11-23] create | T3-4 accessibility / haptics / landscape (#296)
+
+- Created [[2026-11-23-t3-4-accessibility-haptics-landscape]]: KP18 (accessible
+  name vs test identity, measured `content-desc="key:q"`), KP19 (one
+  `KEYBOARD_TAP`, both vibration switches measured; the platform records
+  attempts as well as played vibrations, which refuted the first reading), KP20
+  (landscape rows, 48.8 % vs 27.4 % of the display). Index updated.
+- Added `docs/SPEC-ANDROID-KEYPAD.md` §KP18–§KP20 and their `docs/REQ-MAP.md`
+  rows; design in `docs/DESIGN-ANDROID-KEYPAD.md` §14–§16; manual checklist
+  `tests/manual-checklists/android-keypad-accessibility.md`.
+- New guards: `tools/keycap-accessibility-check.py` and
+  `tools/keypad-geometry-check.py`, both driven from tier E2. Fixed two tier-E2
+  flake modes measured on the unaccelerated AVD: `dump_ui` returned the previous
+  dump after a refused UiAutomation registration, and a keycap missing from one
+  dump is now retried once.

@@ -159,12 +159,23 @@ Ordered so that each step leaves the repo in a state where the next is measurabl
   grid auto-shows only without a physical keyboard (KP12, maintainer 2026-11-22).
   Mechanism and verification: `docs/DESIGN-ANDROID-KEYPAD.md`. The UI is the
   decided mockup picture (KP13); the long swipe-left delete with configurable
-  키/음절/단어/전체 unit is built (KP14, maintainer request 2026-11-22). Still
+  키/음절/단어/전체 unit is built (KP14, maintainer request 2026-11-22).
+  **Accessibility, haptics and landscape built 2026-11-23 (#296, T3-4):** every
+  keycap announces a name rather than its test identity (KP18 — the identity
+  moved to the node's view-id resource name after measuring that the platform
+  hierarchy carried `content-desc="key:q"`), a press gives one `KEYBOARD_TAP`
+  haptic gated on the platform's keyboard-vibration switch (KP19, measured: the
+  platform ignores that switch for this path), and landscape rows shrink so the
+  grid stays within half the display (KP20, measured 48.8 % vs 27.4 % in
+  portrait). Mechanism, measurements and the recorded wrong first reading:
+  `docs/DESIGN-ANDROID-KEYPAD.md` §14–§16. Still
   open on this lane: long-press/swipe-up variants / Tier 2 (#312 — the
   maintainer measured them absent on the device), the candidate-window shape
   (#285 decision), the frequent-symbol set beyond `, .`, the keypad↔layout-
-  setting interaction, and the hardware-present hide path's device assertion
-  (needs `hw.keyboard=yes`).
+  setting interaction, the hardware-present hide path's device assertion
+  (needs `hw.keyboard=yes`), and — from #296 — the landscape numbers (the half
+  and the 30 dp floor are provisional, no ruling), a landscape thumb-split, and
+  the night palette the picture does not draw.
 - **D4 Wayland plumbing.** `weston --backend=headless` + `zwp_input_method_v2` harness.
   `docs/TESTING.md:247-249` marks it optional and not blocking P4; fcitx5's Wayland module
   is not our code.

@@ -377,3 +377,158 @@ mechanism also tied layout to visibility — superseded before shipping.
 
 The 두벌식/qwerty-only scope is provisional ("일단은"); expansion is a data
 and feature change on the soft surface, not a rewrite of the hardware path.
+
+## 14 Accessibility names and the identity channel (KP18)
+
+Requirement: `docs/SPEC-ANDROID-KEYPAD.md#§KP18`. Scope: issue #296.
+
+**The defect, measured before it was fixed.** The keycap frame carried the
+device tier's tap identity as its `contentDescription` — `key:q`, `fn:shift`,
+`symbol:!` — and uiautomator read it from the accessibility tree, which is the
+same tree an assistive service reads. So a screen reader announced `key:q`
+(measured 2026-11-23 on the AVD: `content-desc="key:q"`, `resource-id=""`).
+The tap identity was a test hook that had leaked into the user's ear because
+there was no other channel to put it in.
+
+**Two channels now, and neither is a second home for the other's meaning.**
+
+| who reads it | where it lives | value | spoken? |
+|---|---|---|---|
+| the device tier (uiautomator, UiSelector/`By.res`) | the node's **view-id resource name** | `org.hunmin.ime:id/key:q` | no — resource ids are selector metadata |
+| a screen reader | the node's **contentDescription** | the key's name (below) | yes |
+
+The resource name is set from the accessibility delegate
+(`onInitializeAccessibilityNodeInfo` → `setViewIdResourceName`, public API 18);
+measured: uiautomator prints it as `resource-id`, `tap_key` in
+`tools/android-e2e.sh` selects by it, and the value is `KeypadKey.testId` — the
+identity, unchanged, so key ids stay the vocabulary the device tier types in.
+
+**The name is what the key does.**
+
+- A character, digit or symbol key announces **its label** — what it types. The
+  label is the layout's data shown in display form (KP13 §2), and KP16 folds
+  the armed alternate into the label, so an armed `1` announces `!` and an
+  armed `,` announces `?`. One source, so the name cannot drift from the
+  result.
+- A functional key announces its **action**, from `res/values/strings.xml`
+  (`쉬프트`, `지우기`, `스페이스`, `엔터`, `한/영 전환`, `기호`, and the
+  symbol page's navigation keys). A glyph is not a name: `⇧` is read as an
+  arrow, `⌫` as an erase symbol. The symbol page's 한/영 announces the return
+  action there (`원래 모드로 돌아가기`, KP9), not the text page's toggle.
+- **State is state, not name.** The one-shot shift reports `selected` while
+  armed (measured: `selected="true"`), which TalkBack speaks as its selection
+  state; renaming the key would describe a different key rather than the same
+  key in a different state.
+- The corner hint and the shifted-jamo sublabel are marked
+  `importantForAccessibility = NO`: they duplicate information the keycap
+  already carries (the alternate is in the name when armed) or advertise #312
+  gestures that do not exist yet. The main label stays in the tree because the
+  device tier measures its bounds for the no-overlap condition (KP16) and reads
+  it for the label-follows-mode regression; whether TalkBack speaks that child
+  text in addition to the frame's name is **not measurable on this host** (no
+  speech output), and it is recorded as open rather than asserted.
+
+Verification: `tools/keycap-accessibility-check.py` over a uiautomator dump
+(every keycap has a name, no name is an identity, no empty name), the specific
+functional names and the armed-state assertion in `tools/android-e2e.sh`, and
+`KeypadModelTest` for the identity/label distinction. The overlap checker was
+moved to the resource-id channel for the same reason (`content-desc` is no
+longer an identity).
+
+## 15 Haptic feedback (KP19)
+
+Requirement: `docs/SPEC-ANDROID-KEYPAD.md#§KP19`. Scope: issue #296.
+
+**One feedback event per press, at the press.** The keycap's touch listener
+fires `performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)` on
+ACTION_DOWN — before the tap is resolved, so a swipe-left delete (KP14) and a
+declined key also acknowledge the touch, exactly as a hardware key does. The
+platform's key-click *sound* stays off (`isSoundEffectsEnabled = false`, §1):
+the sound is the hardware keyboard's feedback and would double-click against
+the app's own.
+
+**Why the IME gates it, and what the platform does and does not do.** The first
+reading of this was wrong, and the correction is the interesting part. With no
+gate of our own, the platform's vibration record was:
+
+| keyboard_vibration_enabled | haptic_feedback_enabled | `dumpsys vibrator_manager` |
+|---|---|---|
+| 1 | 1 | `finished`, 105 ms |
+| 0 | 1 | `finished`, 103 ms |
+| 1 | 0 | `ignored_for_settings`, 0 ms |
+
+`dumpsys vibrator_manager` lists *attempts*, not only played vibrations — which
+is why an earlier arm-count of records read as "the platform did not gate this".
+It gates the effect on the deprecated, public `HAPTIC_FEEDBACK_ENABLED` and
+ignores `keyboard_vibration_enabled`, the hidden key the platform's Settings
+app writes (`keyboardVibrationOn` in the same dump). Gboard — same
+measurement, installed on the AVD — does the mirror image: with the keyboard
+switch off it does not even call (no record at all), and with the public switch
+off it calls and lets the platform ignore it. So the keyboard switch is the
+IME's to enforce, and the touch-feedback switch is enforced for us; the net
+rule is *vibrate iff the keyboard switch allows and touch haptics are not off*.
+
+Consequences in code:
+
+- `KeypadHaptics.enabled(keyboardVibration, hapticFeedback)` is the pure
+  decision (E1), with `UNSET` for a platform that has no keyboard switch — a
+  pre-Android-13 device falls back to the public switch, which on such a device
+  is the switch the Settings app writes.
+- `KeypadView.keypressHaptics()` reads both settings **per press**: a change in
+  Settings applies to the next key without restarting the IME, and the read is
+  a cached provider lookup, not a binder round trip per key.
+- Nothing is forced: no `FLAG_IGNORE_GLOBAL_SETTING` anywhere, so the platform
+  keeps its own filter on top.
+
+Verification is the platform's own record, never a log line of ours: tier E2
+asserts a `finished` `category=KEYBOARD` record whose reason is
+`performHapticFeedback` with the keyboard switch on, **no record at all** with
+it off (the signature of our gate, since the platform records every attempt),
+and that the probe key still types in both arms. The settings are restored
+afterwards; the tier writes only the AVD's own system settings.
+
+## 16 Landscape (KP20)
+
+Requirement: `docs/SPEC-ANDROID-KEYPAD.md#§KP20`. Scope: issue #296.
+
+The picture's 46 dp rows (§3) are a portrait measurement. In landscape the same
+five rows plus gaps are ~250 dp, which on the measured AVD (411 dp of landscape
+height) is **61 %** of the display, and this service disables the platform's
+fullscreen-editor fallback (`onEvaluateFullscreenMode() = false`, a correct
+hardware-keyboard choice recorded in `docs/ANDROID-IME-REVIEW.md` F9), so
+nothing else protects the editor. Before #296 the grid simply stayed 46 dp in
+landscape — the picture was transcribed into an orientation it was never drawn
+for.
+
+`KeypadGeometry.rowHeightDp(landscape, screenHeightDp)`:
+
+- portrait → the picture's 46 dp, forever;
+- landscape → `(screenHeightDp × 0.5 − 5 × 5) / 5`, clamped to `[30, 46]` dp.
+
+The floor is deliberate and the conflict is recorded: below 30 dp a row is no
+longer a reliable touch target, so on a screen too short for both the target
+wins over the half-display share. Both numbers are provisional; the maintainer
+has not chosen a landscape geometry, and this is the smallest change that stops
+the grid eating the editor.
+
+Mechanics: the height is read in `KeypadView.rowView` from
+`resources.configuration` (orientation and `screenHeightDp` — the configuration
+is the platform's own answer and also covers multi-window), and
+`HunminInputMethodService.onConfigurationChanged` calls `keypad.rebuild()`
+next to the KP12 visibility update, so a rotation re-lays out the grid and
+nothing else. Measured on the AVD 2026-11-23 after a real `user_rotation=1`:
+
+```
+portrait:  44 keycaps, 5 rows, row 121 px, grid 657 px = 27.4% of 2400 px
+landscape: 44 keycaps, 5 rows, row  95 px, grid 527 px = 48.8% of 1080 px
+```
+
+with the accessible names intact and a tap still composing (`d`,`k` → 아).
+`tools/keypad-geometry-check.py` is the measurement; tier E2 asserts portrait,
+the rotation, the landscape bound, rows strictly shorter than portrait, the
+names, and the tap.
+
+What this does **not** decide: keyboard width or split in landscape (full width
+here; a thumb-split is a separate proposal), the night palette (the picture
+draws light only — still open, §7), and whether the platform's fullscreen
+editor fallback should ever be re-enabled for a soft keypad session.

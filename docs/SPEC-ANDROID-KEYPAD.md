@@ -754,6 +754,7 @@ the soft surface gets gesture alternates (KP7/#312) and long-press word-delete
 the configured layouts. Independence is the means; per-surface optimization is
 the end.
 
+<<<<<<< HEAD
 ### KP18. Kaomoji (카모지) input support (REQUESTED)
 
 The maintainer's words (2026-11-23, verbatim):
@@ -806,3 +807,97 @@ the maintainer's USB phone (R5KL808WBPN, `HUNMIN_PRESERVE_DEVICE=1`) confirmed
 it there: resumed sessions stayed at 3 across both UI taps, no `OverlayActivity`
 start followed either, both keycap labels followed the mode, and keycode 218
 started one `OverlayActivity` while switching back. *Refuted by:* none yet.
+=======
+### KP18. Every keycap carries an accessible name; the test identity is never announced (DECIDED)
+
+Source: issue #296 — its scope is "Accessibility labels, haptic feedback, and
+landscape conventions for the soft keyboard. Follows Android conventions; no
+speculation beyond what the lane spec asks." The convention it names is the
+platform contract, not a design choice:
+
+- **A keycap's `contentDescription` is its accessible name** — what a screen
+  reader announces for that node. The name must say what the key **does or
+  types**: the label for a character, digit or symbol key; the action for a
+  functional key (쉬프트, 지우기, 스페이스, 엔터, 한/영 전환, 기호, and the
+  navigation keys), because a glyph such as `⇧` is not a name.
+- **The device tier's tap identity must not be the announced string.** Before
+  this requirement the keycap's `contentDescription` WAS the identity
+  (`key:q`, `fn:shift`) so that uiautomator could select a key — measured on
+  the AVD 2026-11-23 from the platform's own hierarchy, i.e. exactly what an
+  assistive service receives. The identity now reaches the platform as the
+  node's **view-id resource name** (`org.hunmin.ime:id/key:q`): uiautomator
+  prints it as `resource-id`, and a screen reader never speaks it.
+- **State is reported as state.** The one-shot shift is a modifier with an
+  armed/disarmed state; the keycap reports it through the node's selected
+  state (measured: `selected="true"` while armed) rather than by changing its
+  name.
+- Decorative texts on a keycap (the corner hint, the shifted-jamo sublabel) are
+  marked not-important for accessibility: the keycap frame is the one announced
+  node, and those texts are reused-information or #312 gesture affordances.
+
+*Implementation:* `KeypadView.accessibleName`, the accessibility delegate that
+sets the node's view-id resource name, the keypad strings in
+`res/values/strings.xml`; `KeypadKey.testId` is the identity —
+`docs/DESIGN-ANDROID-KEYPAD.md#§14 Accessibility names and the identity channel`.
+*Verified by:* engine-android-e1 (`KeypadModelTest`: identities are machine
+strings, never labels), engine-android-e2e (`tools/keycap-accessibility-check.py`
+over the platform hierarchy: every keycap named, no name equal to an identity;
+the armed shift reports its state; the strip's fallback checks unchanged).
+
+### KP19. One keyboard-tap haptic per key press, gated by the platform's keypress-vibration switch (DECIDED)
+
+Source: issue #296, same scope sentence ("haptic feedback … follows Android
+conventions"). The convention is that **the user's keypress-vibration switch
+decides**; the measured platform detail is what makes it a requirement on the
+IME rather than a one-line call:
+
+- **One `KEYBOARD_TAP` haptic per press**, fired when the key is pressed (not
+  when a gesture completes), through
+  `View.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)`. No sound
+  effect: the platform key-click belongs to hardware keyboards and would
+  double-click against the app's own.
+- **The IME gates the call on the keyboard switch.** Measured 2026-11-23 on
+  API 35: `performHapticFeedback` plays the effect with
+  `keyboard_vibration_enabled=0` (the platform does not consult that switch for
+  this path); Gboard, measured the same way, stops calling with that switch
+  off. The public, deprecated `HAPTIC_FEEDBACK_ENABLED` *is* enforced by the
+  platform, which records the attempt as `ignored_for_settings`.
+- **Applicable at press time**, so a change in Settings takes effect without
+  restarting the IME; the switch gates the vibration, not the input.
+
+*Implementation:* `KeypadHaptics` (the pure decision),
+`KeypadView.keypressHaptics` (reads the two settings), the ACTION_DOWN branch of
+the keycap touch listener — `docs/DESIGN-ANDROID-KEYPAD.md#§15 Haptic feedback (KP19)`.
+*Verified by:* engine-android-e1 (`KeypadModelTest`: the decision table),
+engine-android-e2e (the platform's own vibration record, `dumpsys
+vibrator_manager`: a `finished` `category=KEYBOARD` record per press with the
+switch on, **no record at all** with it off, and the key still types).
+
+### KP20. Landscape keeps the key grid within half the display, with rows that shrink but stay usable (DECIDED)
+
+Source: issue #296, same scope sentence ("landscape conventions"). The
+convention is that a soft keyboard must not consume the screen in landscape,
+and this service has no platform fallback for it: `onEvaluateFullscreenMode()`
+is deliberately `false` (`docs/ANDROID-IME-REVIEW.md` F9), which is correct for
+a hardware-keyboard IME and leaves the soft keypad's height unmanaged.
+
+- **Portrait is the mockup picture's 46 dp rows** (KP13) — unchanged.
+- **Landscape rows shrink so the grid stays within half the display height**,
+  with a floor of 30 dp: below that a row stops being a reliable touch target,
+  and the target wins over the share on a screen too short for both (recorded,
+  not hidden). The half-display bound and the 30 dp floor are **provisional**
+  measurements, not rulings: the maintainer has not chosen a landscape
+  geometry, and this is the smallest change that stops the grid eating the
+  editor.
+- The rule is a pure function of the orientation and the reported screen
+  height, so a rotation is a re-layout and nothing else; the key grid's
+  accessible names and touch behaviour are identical at the smaller row height.
+
+*Implementation:* `KeypadGeometry.rowHeightDp`, `KeypadView.rowView`,
+`HunminInputMethodService.onConfigurationChanged` —
+`docs/DESIGN-ANDROID-KEYPAD.md#§16 Landscape (KP20)`. *Verified by:*
+engine-android-e1 (`KeypadModelTest`: the bound, the floor, portrait unchanged),
+engine-android-e2e (`tools/keypad-geometry-check.py` on a real rotation: the
+grid's share of the display, rows strictly shorter than portrait, accessible
+names intact, and a tap still types).
+>>>>>>> bda8ec9 (docs: KP18-KP20 for accessibility, haptics and landscape (#296))
