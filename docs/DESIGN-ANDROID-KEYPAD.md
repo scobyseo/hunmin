@@ -181,8 +181,13 @@ already exercises. No engine or ABI change is needed by either.
   두벌식 screen appears when 두벌식 is chosen (settings → 한글 배열). Whether
   the keypad should force 두벌식, or the default should change, is the
   maintainer's — not decided here.
-- Night-mode palette (the picture draws light only), landscape, haptics,
-  accessibility polish (#285 sub-issue).
+- Night-mode palette (the picture draws light only).
+- **Built 2026-11-23 (#296)** and no longer open: landscape, haptics and the
+  accessible names (KP18-KP20) — §14-§16. What #296 leaves open is narrower:
+  the landscape numbers are provisional (half the display, 30 dp floor), a
+  landscape thumb-split is not proposed, and whether TalkBack speaks the label
+  child text as well as the frame's name needs a person with speech output
+  (`tests/manual-checklists/android-keypad-accessibility.md`).
 - Long-press backspace = repeated WORD-unit delete at a reasonable interval
   (maintainer request 2026-11-22, verbatim in #312's comment): added to #312's
   scope; the WORD unit of KP14 is the reusable seam. The prior-art premise

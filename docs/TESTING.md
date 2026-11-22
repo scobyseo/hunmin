@@ -1426,6 +1426,20 @@ event's own modifiers.
   window is bound, so the run spends one key and removes it with one backspace.
   (3) `uiautomator dump` writes the hierarchy as one line; the harness waits on
   byte size, not line count.
+  **The soft keypad rounds (#299, #296).** The same tier taps real keycaps: an
+  English word with a shifted letter, a symbol-page commit, the return key, a
+  두벌식 word, backspace/enter, shift on the frequent keys, and KP14's swipe
+  delete per unit. A tap is selected by the keycap node's **view-id resource
+  name** (`org.hunmin.ime:id/key:q`), never by its contentDescription — that is
+  the announced name since #296 (KP18), and before it the identity itself was
+  leaked to the accessibility tree as `content-desc="key:q"` (measured). #296
+  added three measurement-only assertions on top: `tools/keycap-accessibility-check.py`
+  (every keycap named, no name equal to an identity), the platform's vibration
+  record in both switch arms via `dumpsys vibrator_manager` (KP19), and
+  `tools/keypad-geometry-check.py` after a real rotation (KP20). Flake modes
+  measured and fixed rather than retried away: a refused UiAutomation
+  registration used to make `dump_ui` return the PREVIOUS dump, and a keycap
+  absent from one dump is retried once.
 - **E2 Espresso instrumentation** ✅ (2026-10-13, `ctest engine-android-espresso`,
   `tools/android-espresso.sh`): the suite under `app/src/androidTest/`, run through
   `am instrument` on the AVD. It is registered because of issue #13: the suite

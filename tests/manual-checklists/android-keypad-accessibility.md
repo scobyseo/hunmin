@@ -98,6 +98,7 @@ platform's own opt-in: `adb shell settings put secure show_ime_with_hard_keyboar
 
 No physical-device run yet. The emulator measurements that this checklist
 complements are in `docs/DESIGN-ANDROID-KEYPAD.md` §14–§16 and in
-`docs/CI-TIMING.md`'s tier-E2 paragraph; the AVD has no speech output and its
-vibrator is a software stub, which is why steps 1–10, 13 are listed as
-unmeasured here rather than claimed.
+`docs/CI-TIMING.md`'s tier-E2 paragraph. The AVD is booted `-no-audio` (so
+TalkBack's speech cannot be heard) and its vibrator is a software HAL (so the
+vibration can be recorded but not felt) — which is exactly why steps 1–4, 7–10
+and 13 are listed here as unmeasured rather than claimed.

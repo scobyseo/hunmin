@@ -900,3 +900,43 @@ now retries a keycap that one dump missed — both are flake fixes, not coverage
 No budget line moved. The pre-existing local overage is a finding for the
 maintainer — the levers that meet the CI ceiling (§5) are about the linux
 job, which excludes tier E1 and skips D3, not about these local numbers.
+
+---
+
+## 7. The T3-4 measurement (2026-11-23, #296), measured WITH a device attached
+
+§6's numbers were taken with **no device attached**, so tier E2 skipped. This
+host had `emulator-5554` attached and `ANDROID_SERIAL` exported, so the same
+command ran the device tiers for real — and the two measurements are therefore
+not comparable. Both are recorded, because a budget number without its
+conditions is the drift this file exists to prevent.
+
+`tools/ci-time-budget.sh build`, 16 cores, `ANDROID_SERIAL=emulator-5554`:
+
+| what | measured | budget |
+|---|---|---|
+| inner loop `-LE slow` | **465.4 s** | 30 s |
+| slow `-L slow` | **97.1 s** | 60 s |
+| suite `-LE mutation` | 505.2 s | (no local budget) |
+
+Where the inner-loop time goes, measured separately: `engine-android-e2e`
+**411 s** end to end (the whole #299 + #296 device round) and
+`engine-android-espresso` **27.8 s** — 439 s of the 465 s is the device, i.e.
+the tier that skips on every CI runner. The three assertions #296 added (KP18
+names, both KP19 vibration arms, KP20 rotation) timed **49.4 s** on their own;
+that is this task's entire device cost, and it is inside the tier's 1200 s
+timeout.
+
+The slow tier reads 97.1 s here against §6's 116.8 s at the T3-3 final — that
+is **not** a delta claim: the runs differ (a different AVD state, warm Gradle
+caches, and `android-mutations` sandbox builds that this run reused). What
+#296 added to that tier is four JVM cases inside the existing `KeypadModelTest`
+class, which compile and run with the class.
+
+**So: no CI ceiling moves.** The linux job excludes tier E1 (unchanged) and the
+android job runs E1 against a 900 s timeout; tier E2 skips on the runner, as it
+always has. The local inner-loop number is red because a device is attached and
+the tier is honest about the device's cost — a finding for the maintainer, not
+a test to trim: the 49 s is three assertions whose failure modes (a name that
+is an identity, a vibration the user switched off, a grid eating the editor)
+are user-visible and were the issue's whole subject.
