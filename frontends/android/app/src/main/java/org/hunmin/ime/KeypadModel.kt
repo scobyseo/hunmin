@@ -674,27 +674,32 @@ object KeypadGeometry {
 /**
  * KP19's decision, pure: does a key press give haptic feedback?
  *
- * MEASURED on the AVD (API 35, 2026-11-23), because the obvious answer was
- * wrong: `View.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)` is
- * NOT gated by the platform's keypress-vibration switch. With
- * `keyboard_vibration_enabled=0` the platform still recorded a
- * `performHapticFeedback(constant=3)` vibration for this package in
- * `dumpsys vibrator_manager`. The same measurement with Gboard (installed on
- * the AVD) is the prior art: Gboard stopped vibrating with that switch off, so
- * an IME is expected to gate the call itself.
+ * MEASURED on the AVD (API 35, 2026-11-23), and the first reading was wrong —
+ * recorded so it is not repeated. `performHapticFeedback(KEYBOARD_TAP)` was
+ * called with no gate of our own and the two switches were toggled one at a
+ * time; the platform's own vibration record (`dumpsys vibrator_manager`) says:
  *
- * Two settings, in this order:
- * - `keyboard_vibration_enabled` — what the platform's Settings app writes and
- *   what `dumpsys vibrator_manager` reports as `keyboardVibrationOn`. It is a
- *   hidden Settings.System key (not in api-versions.xml), read by name; absent
- *   on older platforms, hence [UNSET].
- * - `Settings.System.HAPTIC_FEEDBACK_ENABLED` — the public switch since API 3,
- *   deprecated at 33 precisely because the keyboard switch replaced it. It is
- *   the fallback for a platform that has no keyboard switch.
+ * | keyboard_vibration_enabled | haptic_feedback_enabled | recorded        |
+ * |---|---|---|
+ * | 1 | 1 | finished, 105 ms |
+ * | 0 | 1 | finished, 103 ms |
+ * | 1 | 0 | ignored_for_settings, 0 ms |
  *
- * When both are present the keyboard switch wins: measured, Gboard vibrates
- * with the public switch off and the keyboard switch on, so the public switch
- * no longer governs keyboard haptics.
+ * So the platform gates the EFFECT on the public, deprecated
+ * `HAPTIC_FEEDBACK_ENABLED` — and does NOT look at
+ * `keyboard_vibration_enabled`, the switch the platform's Settings app writes
+ * and `dumpsys` reports as `keyboardVibrationOn`. Gboard, measured the same
+ * way, does the mirror image: with `keyboard_vibration_enabled=0` it does not
+ * even call (no record), and with `haptic_feedback_enabled=0` it calls and lets
+ * the platform ignore it. An IME therefore has to enforce the KEYBOARD switch
+ * itself; the touch-feedback switch is enforced for us.
+ *
+ * Net effect of both gates: a key press vibrates iff the keyboard-vibration
+ * switch allows it AND touch haptics are not switched off.
+ *
+ * The keyboard switch is a hidden Settings.System key (absent from
+ * api-versions.xml), read by name; [UNSET] is the pre-Android-13 platform,
+ * where the public switch is the only one and the decision falls back to it.
  */
 object KeypadHaptics {
     /** The platform's keyboard-vibration switch (Settings.System, hidden key). */

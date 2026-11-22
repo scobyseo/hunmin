@@ -1059,11 +1059,14 @@ rm -f "$OVERLAP_TMP"
 #
 # THE ASSERTION IS THE PLATFORM'S OWN VIBRATION RECORD, not a log line from our
 # code: dumpsys vibrator_manager lists each vibration with its calling package,
-# category and the API that asked for it. MEASURED 2026-11-23: our app's tap
-# appears as `category=KEYBOARD ... (uid=…, org.hunmin.ime) | reason:
-# performHapticFeedback(constant=3)`. The same measurement is why the IME gates
-# the call itself: with keyboard_vibration_enabled=0 the platform STILL played
-# the vibration, while Gboard stopped — so performHapticFeedback is not gated.
+# category, the API that asked for it, and whether it PLAYED or was
+# `ignored_for_settings`. MEASURED 2026-11-23, with our gate bypassed so the
+# platform was the only gate: the effect plays with keyboard_vibration_enabled=0
+# (the platform ignores that switch) and is `ignored_for_settings` with
+# haptic_feedback_enabled=0. Gboard, measured the same way, does the mirror
+# image — it stops CALLING with the keyboard switch off. So the IME gates the
+# call on the keyboard switch, and the platform still gates the effect on touch
+# haptics; both switches are honoured, and both are asserted here.
 
 haptic_latest() {  # the newest hunmin vibration record, or nothing
   "$ADB" shell dumpsys vibrator_manager 2>/dev/null \
@@ -1071,19 +1074,24 @@ haptic_latest() {  # the newest hunmin vibration record, or nothing
     | grep "org.hunmin.ime (uid=" | tail -1 || true
 }
 
-HAPTICS_SETTING="$("$ADB" shell settings get system keyboard_vibration_enabled | tr -d '\r')"
+KEYBOARD_VIBRATION_SETTING="$("$ADB" shell settings get system keyboard_vibration_enabled | tr -d '\r')"
+HAPTIC_FEEDBACK_SETTING="$("$ADB" shell settings get system haptic_feedback_enabled | tr -d '\r')"
 "$ADB" shell settings put system keyboard_vibration_enabled 1
+"$ADB" shell settings put system haptic_feedback_enabled 1
 restore_surface || fail "cannot restore the surface for the haptics round"
 HAPTIC_BEFORE="$(haptic_latest)"
 tap_key 'key:7'
 HAPTIC_ON="$(haptic_latest)"
-echo "haptics on → newest vibration: ${HAPTIC_ON:0:80}"
+echo "haptics on → newest vibration: ${HAPTIC_ON:0:100}"
 [ "$HAPTIC_ON" != "$HAPTIC_BEFORE" ] \
   || fail "a keypress produced no vibration with keyboard_vibration_enabled=1 (KP19)"
 printf '%s' "$HAPTIC_ON" | grep -q 'category=KEYBOARD' \
   || fail "the keypress vibration is not recorded as a KEYBOARD one (KP19): $HAPTIC_ON"
 printf '%s' "$HAPTIC_ON" | grep -q 'performHapticFeedback' \
   || fail "the vibration did not come from performHapticFeedback (KP19): $HAPTIC_ON"
+# PLAYED, not merely recorded: the platform records an attempt it then ignores.
+printf '%s' "$HAPTIC_ON" | grep -q '| *finished *|' \
+  || fail "the keypress vibration was recorded but not played (KP19): $HAPTIC_ON"
 [ "$(field_text)" = "7" ] || fail "the haptics probe tap did not reach the editor"
 
 "$ADB" shell settings put system keyboard_vibration_enabled 0
@@ -1091,19 +1099,25 @@ sleep 1
 HAPTIC_BEFORE_OFF="$(haptic_latest)"
 tap_key 'key:8'
 HAPTIC_OFF="$(haptic_latest)"
+# NO RECORD AT ALL is the signature of OUR gate: the platform always records an
+# attempt (and marks it ignored), so an absent record means the call was not made.
 [ "$HAPTIC_OFF" = "$HAPTIC_BEFORE_OFF" ] \
-  || fail "a keypress still vibrated with keyboard_vibration_enabled=0 (KP19): $HAPTIC_OFF"
+  || fail "the keypad still CALLED performHapticFeedback with keyboard_vibration_enabled=0 (KP19): $HAPTIC_OFF"
 # The key still TYPES: the switch gates the vibration, not the input.
 [ "$(field_text)" = "78" ] \
   || fail "with haptics off the key did not type (KP19): got '$(field_text)'"
-echo "haptics: one KEYBOARD vibration per press, and none with the platform switch off (KP19)"
+echo "haptics: one KEYBOARD vibration per press, and no call at all with the platform switch off (KP19)"
 
-# Leave the device's setting as it was found (the AVD had 1; CI images vary).
-if [ -n "$HAPTICS_SETTING" ] && [ "$HAPTICS_SETTING" != "null" ]; then
-  "$ADB" shell settings put system keyboard_vibration_enabled "$HAPTICS_SETTING"
-else
-  "$ADB" shell settings put system keyboard_vibration_enabled 1
-fi
+# Leave the device's settings as they were found (the AVD had 1/1; images vary).
+save_setting() {  # save_setting <name> <value>
+  if [ -n "$2" ] && [ "$2" != "null" ]; then
+    "$ADB" shell settings put system "$1" "$2"
+  else
+    "$ADB" shell settings put system "$1" 1
+  fi
+}
+save_setting keyboard_vibration_enabled "$KEYBOARD_VIBRATION_SETTING"
+save_setting haptic_feedback_enabled "$HAPTIC_FEEDBACK_SETTING"
 
 # --- KP20: landscape keeps the grid within half the display (issue #296) ----
 #

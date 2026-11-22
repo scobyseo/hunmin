@@ -25,12 +25,12 @@ import xml.etree.ElementTree as ET
 
 PREFIX = "org.hunmin.ime:id/"
 KINDS = ("key:", "fn:", "symbol:")
+USAGE = "usage: keycap-accessibility-check.py <dump.xml>"
 
 
 def main():
     if len(sys.argv) != 2:
-        print(__doc__.strip().splitlines()[0], file=sys.stderr)
-        print("usage: keycap-accessibility-check.py <dump.xml>", file=sys.stderr)
+        print(USAGE, file=sys.stderr)
         return 2
     root = ET.parse(sys.argv[1]).getroot()
 

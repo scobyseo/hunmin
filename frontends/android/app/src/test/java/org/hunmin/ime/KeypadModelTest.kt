@@ -389,14 +389,16 @@ class KeypadModelTest {
     }
 
     @Test
-    fun `the keyboard-vibration switch governs haptics, with the public switch as the pre-33 fallback`() {
-        // KP19. Measured on the AVD 2026-11-23: the keyboard switch wins when
-        // both exist (Gboard vibrates with the public switch off and the
-        // keyboard switch on), and the public switch is the only one on a
-        // platform that lacks the hidden key.
+    fun `the keyboard-vibration switch gates the call, the public switch gates the effect`() {
+        // KP19. Measured on the AVD 2026-11-23 with the app's gate bypassed and
+        // the platform's own vibration record read back: the platform plays the
+        // effect with keyboard_vibration_enabled=0 (so the IME must gate the
+        // call), and records `ignored_for_settings` with
+        // haptic_feedback_enabled=0 (so the platform gates the effect). This
+        // table is the IME's half.
         assertTrue(KeypadHaptics.enabled(keyboardVibration = 1, hapticFeedback = 1))
         assertFalse(KeypadHaptics.enabled(keyboardVibration = 0, hapticFeedback = 1))
-        assertTrue("the keyboard switch wins over the public one",
+        assertTrue("the keyboard switch decides the call; the platform still filters the effect",
             KeypadHaptics.enabled(keyboardVibration = 1, hapticFeedback = 0))
         assertFalse(KeypadHaptics.enabled(keyboardVibration = 0, hapticFeedback = 0))
         // No keyboard switch on this platform: the public switch decides.
