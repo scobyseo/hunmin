@@ -148,6 +148,15 @@ parse_bounds() {
 dump_ui() {  # dump_ui <remote-path> -> the dump on stdout
   local i dump
   for i in 1 2 3 4 5; do
+    # DELETE FIRST. Measured 2026-11-23 on the unaccelerated AVD: the
+    # UiAutomation connection occasionally refuses a second registration
+    # ("UiAutomationService ... already registered!"), the dump command exits
+    # non-zero and writes NOTHING — and `cat` then returned the PREVIOUS
+    # dump, which passes the size test below. A stale hierarchy is worse than
+    # a missing one: a caller taps coordinates from the last screen. Removing
+    # the file makes a failed dump indistinguishable from no dump, which is
+    # what the retry is for.
+    "$ADB" shell rm -f "$1" >/dev/null 2>&1 || true
     "$ADB" shell uiautomator dump --windows "$1" >/dev/null 2>&1 || true
     dump="$("$ADB" shell cat "$1" 2>/dev/null || true)"
     # SIZE, not line count. Measured 2026-10-16: `uiautomator dump` writes the
@@ -852,8 +861,15 @@ tap_key() {  # tap_key <test-id> — tap a keycap by its stable identity
   # name. Before #296 the identity WAS the content-desc, so TalkBack read
   # "key:q"; the two surfaces are separate now, and this helper reads the one
   # a screen reader never speaks.
-  local key="$1" node bounds
-  node="$(dump_ui /sdcard/kp.xml | tr '>' '\n' | grep -F "resource-id=\"org.hunmin.ime:id/$key\"" | head -1 || true)"
+  local key="$1" node bounds attempt
+  for attempt in 1 2; do
+    node="$(dump_ui /sdcard/kp.xml | tr '>' '\n' | grep -F "resource-id=\"org.hunmin.ime:id/$key\"" | head -1 || true)"
+    # A keycap can be absent from ONE dump without being absent from the screen:
+    # the IME window lags a page switch (measured 2026-11-23; the same reason
+    # mode_is retries). Two attempts, then it is a real absence.
+    [ -n "$node" ] && break
+    sleep 1
+  done
   [ -n "$node" ] || fail "no keycap with resource-id '$key' (org.hunmin.ime:id/$key) in the IME view"
   bounds="$(printf '%s' "$node" | grep -o 'bounds=..[0-9]*,[0-9]*..[0-9]*,[0-9]*..' | head -1 || true)"
   [ -n "$bounds" ] || fail "key '$key' carries no bounds"
