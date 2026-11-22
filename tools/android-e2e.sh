@@ -1143,6 +1143,10 @@ PORT_ROW="$(printf '%s' "$PORT_GEOM" | sed -n 's/.*row height \([0-9]*\)px.*/\1/
 [ -n "$PORT_ROW" ] || fail "cannot read the portrait row height"
 
 ROTATION_SETTING=$("$ADB" shell settings get system user_rotation | tr -d '\r')
+# The rotation LOCK is a second setting and is restored too: leaving it at 0
+# would pin every later run's orientation to portrait, which is device state this
+# tier has no business keeping.
+ROTATION_LOCK=$("$ADB" shell settings get system accelerometer_rotation | tr -d '\r')
 "$ADB" shell settings put system accelerometer_rotation 0
 "$ADB" shell settings put system user_rotation 1
 sleep 3
@@ -1172,6 +1176,9 @@ echo "landscape touch round reads: '${LAND_TEXT}'"
 sleep 2
 if [ -n "$ROTATION_SETTING" ] && [ "$ROTATION_SETTING" != "null" ]; then
   "$ADB" shell settings put system user_rotation "$ROTATION_SETTING"
+fi
+if [ -n "$ROTATION_LOCK" ] && [ "$ROTATION_LOCK" != "null" ]; then
+  "$ADB" shell settings put system accelerometer_rotation "$ROTATION_LOCK"
 fi
 restore_surface || fail "cannot restore the surface after the landscape round"
 echo "landscape rows shrink so the grid stays within half the display, and it still types (KP20)"
