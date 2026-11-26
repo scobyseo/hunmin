@@ -102,3 +102,56 @@ keycap frame's name cannot be measured on this host (no speech output) and is
 listed in `tests/manual-checklists/android-keypad-accessibility.md` instead of
 being claimed. Whether to re-enable the platform's fullscreen editor for a soft
 keypad session is a separate proposal.
+
+## The landscape split (second request, same lane)
+
+The maintainer asked for one more landscape feature after the first round:
+
+> "landscape mode에서는 한가지 기능이 더 필요해. 가운데에 공간을 두는 기능. 매우 큰
+> 장치에서는 엄지 손가락 이동이 힘들어서 양쪽으로 키를 분리하는 게 좋아. 일반적인
+> 분할 키보드 방식을 찾아보자. 한국인과 미국인이 선호하는 분할 키보드 방식도
+> 달라서, 가운데 있는 키는 양쪽에 분산되어 있는 게 더 효율적이야."
+
+Recorded as KP21. What the work produced, and the two corrections the
+measurements forced:
+
+1. **The trigger was wrong first.** The draft used *width* ≥ 600 dp, which would
+   have split **every phone in landscape** (914×411 dp has a 914 dp width). The
+   honest measure is the SHORT side — Android's `sw600dp` tablet breakpoint —
+   which is also what "매우 큰 장치" means. The same measurement showed Gboard on
+   the AVD drawing ONE keyboard across a 975 dp landscape display, so a vendor's
+   threshold cannot be copied; the platform's tablet class can.
+2. **The centre keys are distributed, and the space bar is the centre key.** In
+   두벌식 the centre column is ㅅ/ㅛ/ㅎ/ㅠ — two consonants (also the jongseong)
+   and two vowels, i.e. syllable edges that combine with the other half; in
+   QWERTY it is t/y/g/b, whole letters. A straight cut hands one thumb all of
+   that work, so the rule alternates an odd row's middle key by row (`g` left,
+   `b` right, comma left) and draws the space bar **once per thumb**. Measured
+   on a 975×610 dp display: five split rows, a 396 px centre gap, `g|h` and
+   `c|v` boundaries, 45 keycaps (the 44 plus the second space), both space bars
+   typing (`"아 "`, then the right space + `s` → `"아  ㄴ"`); on the phone's own
+   landscape: 44 keycaps, no gap, one space bar.
+
+The survey obligation ("일반적인 분할 키보드 방식을 찾아보자") is answered in
+`docs/DESIGN-ANDROID-KEYPAD.md` §17.1 in two registers: the **measured** Gboard
+result above, and **recorded knowledge of the products, explicitly not evidence**
+— the vendor pages were tried and not retrieved (Google's page 200 without the
+topic, Apple 429, Samsung 404), so no claim about their behaviour is presented as
+verified. What the survey does settle is the shape (two halves, centre gap,
+per-half space) and that the trigger is a device/user decision, never a bare
+width.
+
+Open at hand-over: the gap percentage and its 48–180 dp bounds, which side starts
+the alternation, a user toggle below the breakpoint, portrait tablets, and a
+per-layout centre assignment (the rule distributes by row, not by what the key
+means in each layout — §17.3 has the data a per-layout rule would be decided
+against).
+
+Tier E2 was made runnable on this unaccelerated AVD by three flake fixes found in
+the process (retry `focus_editor`, verify `mCurMethodId` before typing, a third
+`tap_key` attempt), and one finding was recorded rather than papered over: after
+a rebuild, `adb install -r` failed with `INSTALL_FAILED_UPDATE_INCOMPATIBLE` even
+though the host APK matched `~/.android/debug.keystore` — the installed copy came
+from an earlier build of the same path signed by a different key, with Gradle's
+build cache in the middle. The AVD copy was reinstalled; the build-cache/signing
+interaction is a maintainer finding.

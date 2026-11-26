@@ -388,6 +388,120 @@ class KeypadModelTest {
         assertEquals(KeypadGeometry.MIN_ROW_DP, h)
     }
 
+    // ------------------------------------------------------------ KP21 split (#296)
+
+    @Test
+    fun `only a tablet-class landscape display splits`() {
+        // KP21: landscape only (the maintainer's words name landscape), and only
+        // where the SHORT side is tablet-sized (Android's sw600dp breakpoint).
+        // Measured 2026-11-26: Gboard on this AVD does NOT split on a
+        // 975x610 dp landscape display, so its trigger is not a width — ours is
+        // the platform's tablet class, which is also what "매우 큰 장치" means.
+        assertTrue("a 975x610 dp tablet in landscape",
+            KeypadGeometry.shouldSplit(landscape = true, shortSideDp = 610))
+        assertTrue(KeypadGeometry.shouldSplit(landscape = true, shortSideDp = 600))
+        assertFalse("a phone in landscape (411 dp short side) must not split",
+            KeypadGeometry.shouldSplit(landscape = true, shortSideDp = 411))
+        assertFalse("one dp under the breakpoint",
+            KeypadGeometry.shouldSplit(landscape = true, shortSideDp = 599))
+        assertFalse("portrait never splits, however wide the short side",
+            KeypadGeometry.shouldSplit(landscape = false, shortSideDp = 1200))
+    }
+
+    @Test
+    fun `the centre gap follows the width, between a floor and a cap`() {
+        // KP21: 15% of the width, floored at 48 dp and capped at 180 dp.
+        assertEquals(90, KeypadGeometry.splitGapDp(600))
+        assertEquals(153, KeypadGeometry.splitGapDp(1024))
+        assertEquals(KeypadGeometry.SPLIT_GAP_MIN_DP, KeypadGeometry.splitGapDp(300))
+        assertEquals(KeypadGeometry.SPLIT_GAP_MAX_DP, KeypadGeometry.splitGapDp(2400))
+        // Each half ends up about a portrait keypad wide: the gap is what makes
+        // the reach in a split the reach the picture was drawn for.
+        for (width in listOf(600, 800, 914, 1024, 1280)) {
+            val half = (width - KeypadGeometry.splitGapDp(width)) / 2
+            assertTrue("a $width dp display leaves a half of $half dp", half >= 240)
+        }
+    }
+
+    @Test
+    fun `an odd row's middle key alternates sides, so the centre is distributed`() {
+        // KP21, the maintainer's rule: "가운데 있는 키는 양쪽에 분산되어 있는 게 더
+        // 효율적이야". Even counts halve; odd counts give the middle key to the
+        // left on an even row index and to the right on an odd one.
+        assertEquals(5, KeypadSplit.leftCount(10, rowIndex = 1))
+        assertEquals(6, KeypadSplit.leftCount(12, rowIndex = 1))
+        assertEquals(3, KeypadSplit.leftCount(6, rowIndex = 3))
+        // The picture's odd rows: row 2 (…g h…) -> g on the LEFT, row 3
+        // (…b n…) -> b on the RIGHT, row 4 (the bottom row, 5 after the shared
+        // space) -> the comma on the LEFT.
+        assertEquals(5, KeypadSplit.leftCount(9, rowIndex = 2))
+        assertEquals(4, KeypadSplit.leftCount(9, rowIndex = 3))
+        assertEquals(3, KeypadSplit.leftCount(5, rowIndex = 4))
+    }
+
+    @Test
+    fun `the space bar is drawn on both sides and nothing else is duplicated`() {
+        val rows = KeypadModel.textRows(caps("dubeolsik"), shift = false)
+        val bottom = rows[4]
+        val (left, right) = KeypadSplit.split(4, bottom)
+        assertEquals("one space per thumb", 1, left.count { it.id == "space" })
+        assertEquals(1, right.count { it.id == "space" })
+        assertEquals(
+            "the bottom row divides 한/영 기호 , | . ⏎ around the shared space",
+            listOf("language-toggle", "symbols-page", ",", "space"),
+            left.map { it.id },
+        )
+        assertEquals(listOf("space", ".", "enter"), right.map { it.id })
+        // Nothing else is duplicated, and every key survives.
+        for ((index, row) in rows.withIndex()) {
+            val (l, r) = KeypadSplit.split(index, row)
+            val original = row.map { it.id }
+            val rebuilt = (l + r).map { it.id }.toSet()
+            assertEquals("row $index keeps its key set", original.toSet(), rebuilt)
+            val duplicated = (l.map { it.id } + r.map { it.id })
+                .groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+            assertEquals(
+                "row $index duplicates only the space",
+                if ("space" in original) setOf("space") else emptySet<String>(),
+                duplicated,
+            )
+        }
+    }
+
+    @Test
+    fun `the picture's middle keys land on the sides the rule names`() {
+        val rows = KeypadModel.textRows(caps("dubeolsik"), shift = false)
+        // Row 2 is q..p (10, no centre key); row 3 is a..l (9, middle g).
+        val (homeLeft, homeRight) = KeypadSplit.split(2, rows[2])
+        assertEquals(listOf("a", "s", "d", "f", "g"), homeLeft.map { it.id })
+        assertEquals(listOf("h", "j", "k", "l"), homeRight.map { it.id })
+        // Row 4 draws ⇧ + z..m + ⌫ (9); the middle LETTER is b.
+        val (bottomLeft, bottomRight) = KeypadSplit.split(3, rows[3])
+        assertEquals(listOf("z", "x", "c"),
+            bottomLeft.filter { it.kind == KeypadKey.Kind.CHARACTER }.map { it.id })
+        assertEquals(listOf("v", "b", "n", "m"),
+            bottomRight.filter { it.kind == KeypadKey.Kind.CHARACTER }.map { it.id })
+        assertEquals("the shift and backspace split with the row",
+            listOf("shift", "backspace"),
+            listOf(bottomLeft.first().id, bottomRight.last().id))
+    }
+
+    @Test
+    fun `the symbol page splits by the same rule`() {
+        val screen = SymbolScreen.parse(symbolAsset.readText())
+        val rows = KeypadModel.symbolRows(screen)
+        for ((index, row) in rows.withIndex()) {
+            val (left, right) = KeypadSplit.split(index, row)
+            assertTrue("row $index has a left half", left.isNotEmpty())
+            assertTrue("row $index has a right half", right.isNotEmpty())
+            assertEquals("row $index keeps every symbol",
+                row.map { it.id }.toSet(), (left + right).map { it.id }.toSet())
+        }
+        // The last symbol row is 5 keys (한/영 arrows): its middle (up) goes
+        // left, so the arrows are 3/2.
+        assertEquals(3, KeypadSplit.leftCount(5, rowIndex = 4))
+    }
+
     @Test
     fun `the keyboard-vibration switch gates the call, the public switch gates the effect`() {
         // KP19. Measured on the AVD 2026-11-23 with the app's gate bypassed and

@@ -199,9 +199,19 @@ focus_editor() {
   "$ADB" shell wm dismiss-keyguard >/dev/null 2>&1 || true
   "$ADB" shell am force-stop "$EDITOR_PKG" >/dev/null 2>&1 || true
   "$ADB" shell pm clear "$EDITOR_PKG" >/dev/null 2>&1 || true
-  "$ADB" shell am start -n "$EDITOR_ACTIVITY" >/dev/null 2>&1 || return 1
-  sleep 2
-  tap_resource_id "$EDITOR_ID"
+  # Three attempts, not one. MEASURED 2026-11-26 on the unaccelerated AVD after
+  # a fresh boot: the activity was started but not yet in the hierarchy at the
+  # first dump, so `tap_resource_id` returned 1 and the whole tier reported
+  # "cannot launch and focus the test editor" — a skip for a device that was
+  # merely slow. A retry here costs nothing on a healthy device.
+  local attempt
+  for attempt in 1 2 3; do
+    "$ADB" shell am start -n "$EDITOR_ACTIVITY" >/dev/null 2>&1 || continue
+    sleep 2
+    tap_resource_id "$EDITOR_ID" >/dev/null 2>&1 && return 0
+    sleep 2
+  done
+  return 1
 }
 
 # Force-stop BEFORE deleting prefs: SharedPreferences is cached per process, so
@@ -387,6 +397,18 @@ if [ "${HUNMIN_E2E_SKIP_TO_GESTURE:-0}" != 1 ]; then
 # The backspace count matters and one is correct, not two: the warm-up key
 # commits a single consonant. Two backspaces deleted the empty field as well and
 # the run then reported the warm-up text as "literal ASCII reached the field".
+
+# RE-SELECT AND VERIFY before typing. MEASURED flake 2026-11-26: the prefs reset
+# above force-stops the SELECTED IME (`am force-stop "$PKG"`), and the platform
+# then falls back to the next one on the list — Gboard, when an earlier tier left
+# it as the previous IME. The run's first symptom was not "wrong IME" but
+# "literal ASCII reached the field ('dkssud')", which reads like an adapter
+# defect. Comparing mCurMethodId before typing is what makes it say the truth.
+"$ADB" shell ime set "$SVC" >/dev/null 2>&1 || true
+CURRENT_IME="$("$ADB" shell dumpsys input_method | sed -n 's/^ *mCurMethodId=\([^ ]*\).*/\1/p' | head -1 | tr -d '\r')"
+[ "$CURRENT_IME" = "$SVC" ] \
+  || fail "the selected IME is '$CURRENT_IME', not '$SVC' — the platform fell back; the key round would measure the wrong keyboard"
+
 echo "warming up (first keypress establishes focus + IME binding) ..."
 "$ADB" shell input keyevent KEYCODE_K >/dev/null
 sleep 1.5
@@ -862,13 +884,14 @@ tap_key() {  # tap_key <test-id> — tap a keycap by its stable identity
   # "key:q"; the two surfaces are separate now, and this helper reads the one
   # a screen reader never speaks.
   local key="$1" node bounds attempt
-  for attempt in 1 2; do
+  for attempt in 1 2 3; do
     node="$(dump_ui /sdcard/kp.xml | tr '>' '\n' | grep -F "resource-id=\"org.hunmin.ime:id/$key\"" | head -1 || true)"
     # A keycap can be absent from ONE dump without being absent from the screen:
-    # the IME window lags a page switch (measured 2026-11-23; the same reason
-    # mode_is retries). Two attempts, then it is a real absence.
+    # the IME window lags a page switch, and (measured 2026-11-26) a refused
+    # UiAutomation registration can make `uiautomator dump` return the app's
+    # windows only for a few seconds. Three attempts, then it is a real absence.
     [ -n "$node" ] && break
-    sleep 1
+    sleep 2
   done
   [ -n "$node" ] || fail "no keycap with resource-id '$key' (org.hunmin.ime:id/$key) in the IME view"
   bounds="$(printf '%s' "$node" | grep -o 'bounds=..[0-9]*,[0-9]*..[0-9]*,[0-9]*..' | head -1 || true)"
@@ -1183,6 +1206,102 @@ fi
 restore_surface || fail "cannot restore the surface after the landscape round"
 echo "landscape rows shrink so the grid stays within half the display, and it still types (KP20)"
 rm -f "$OVERLAP_TMP"
+
+# --- KP21: the landscape split, and the display that must NOT split (issue #296) ---
+#
+# THE MAINTAINER'S REQUEST (2026-11-23, verbatim in SPEC §KP21): on very large
+# devices the thumb cannot travel, so the keys are separated into two halves with
+# a space between them, and the centre keys are distributed on both sides.
+#
+# The trigger is measured, not assumed. MEASURED 2026-11-26 on this AVD: Gboard
+# (installed) draws ONE keyboard across a 975x610 dp landscape display — no
+# split — so a vendor's trigger is not a width we can copy. Ours is Android's own
+# tablet class (short side >= 600 dp, the `sw600dp` qualifier), which is what
+# "매우 큰 장치" means and keeps a phone's landscape unsplit.
+#
+# Both arms are asserted: a tablet-sized display splits (centre gap, one space
+# bar per thumb, the middle keys on the sides the row rule names), and the
+# phone's own landscape does not. The display size is overridden for the first
+# arm with `wm size` and restored afterwards, including a pre-existing override.
+
+SIZE_OVERRIDE="$("$ADB" shell wm size | sed -n 's/^Override size: //p' | tr -d '\r')"
+ROT_LOCK="$("$ADB" shell settings get system accelerometer_rotation | tr -d '\r')"
+ROT_USER="$("$ADB" shell settings get system user_rotation | tr -d '\r')"
+"$ADB" shell settings put system accelerometer_rotation 0
+"$ADB" shell settings put system user_rotation 0
+# 2560x1600 px at 420 dpi is 975x610 dp: short side 610 >= 600, so it is a
+# tablet by the platform's own definition.
+"$ADB" shell wm size 2560x1600
+sleep 3
+restore_surface || fail "cannot restore the surface for the split round"
+dump_ui /sdcard/kpsplit.xml >/dev/null || fail "no dump for the split round"
+"$ADB" exec-out cat /sdcard/kpsplit.xml > "$OVERLAP_TMP"
+python3 "$ROOT/tools/keypad-split-check.py" "$OVERLAP_TMP" --expect split --min-gap-px 100 \
+  || fail "a tablet-class landscape display did not split into two halves (KP21)"
+SPLIT_ROWS="$(python3 "$ROOT/tools/keypad-split-check.py" "$OVERLAP_TMP" --expect split --min-gap-px 100)"
+# The distribution rule, measured on the real hierarchy: row 3's centre key g is
+# on the LEFT (h starts the right half) and row 4's b is on the RIGHT (v opens
+# it) — the centre column is not piled onto one side.
+printf '%s' "$SPLIT_ROWS" | grep -q "between 'key:g' and 'key:h'" \
+  || fail "the split did not leave g on the left and h on the right (KP21)"
+printf '%s' "$SPLIT_ROWS" | grep -q "between 'key:c' and 'key:v'" \
+  || fail "the split did not leave b on the right half (KP21)"
+printf '%s' "$SPLIT_ROWS" | grep -q "between 'fn:space' and 'fn:space'" \
+  || fail "the split did not draw one space bar per thumb (KP21)"
+python3 "$ROOT/tools/keycap-accessibility-check.py" "$OVERLAP_TMP" \
+  || fail "the split keycaps lost their accessible names (KP18)"
+python3 "$ROOT/tools/keypad-overlap-check.py" "$OVERLAP_TMP" \
+  || fail "the split keycap texts overlap"
+
+# Both halves type, and BOTH space bars work (a space bar pinned to one half is
+# exactly the defect the second one exists to prevent).
+tap_key 'key:d'
+tap_key 'key:k'
+tap_key 'fn:space'
+SPLIT_TEXT="$(field_text)"
+echo "split touch round (left d, right k, left space) reads: '${SPLIT_TEXT}'"
+[ "$SPLIT_TEXT" = "아 " ] || fail "the split halves did not type (KP21): got '${SPLIT_TEXT}'"
+# The RIGHT space bar: the second `fn:space` node in the dump.
+RIGHT_SPACE="$(dump_ui /sdcard/kpspace.xml | tr '>' '\n' | grep -F 'resource-id="org.hunmin.ime:id/fn:space"' | tail -1 || true)"
+[ -n "$RIGHT_SPACE" ] || fail "no second space bar to tap (KP21)"
+set -- $(parse_bounds "$(printf '%s' "$RIGHT_SPACE" | grep -o 'bounds=..[0-9]*,[0-9]*..[0-9]*,[0-9]*..')")
+[ $# -eq 4 ] || fail "cannot parse the right space bar's bounds"
+"$ADB" shell input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 )) >/dev/null 2>&1
+sleep 1
+tap_key 'key:s'
+SPLIT_RIGHT="$(field_text)"
+echo "after the right space bar and key:s the field reads: '${SPLIT_RIGHT}'"
+[ "$SPLIT_RIGHT" = "아  ㄴ" ] \
+  || fail "the right half's space bar did not type a space (KP21): got '${SPLIT_RIGHT}'"
+rm -f "$OVERLAP_TMP"
+
+# Restore the display, then the NEGATIVE arm: this phone's own landscape is
+# 914x411 dp — short side 411 < 600 — so it must NOT split.
+if [ -n "$SIZE_OVERRIDE" ]; then
+  "$ADB" shell wm size "$SIZE_OVERRIDE"
+else
+  "$ADB" shell wm size reset
+fi
+sleep 3
+"$ADB" shell settings put system user_rotation 1
+sleep 3
+restore_surface || fail "cannot refocus the editor for the unsplit arm"
+dump_ui /sdcard/kpsingle.xml >/dev/null || fail "no dump for the unsplit arm"
+"$ADB" exec-out cat /sdcard/kpsingle.xml > "$OVERLAP_TMP"
+python3 "$ROOT/tools/keypad-split-check.py" "$OVERLAP_TMP" --expect single --min-gap-px 100 \
+  || fail "a phone's landscape split into halves it has no room for (KP21)"
+echo "the split appears on a tablet-class landscape display and not on this phone's (KP21)"
+rm -f "$OVERLAP_TMP"
+# Back to portrait, and the rotation settings as they were found.
+"$ADB" shell settings put system user_rotation 0
+sleep 2
+if [ -n "$ROT_USER" ] && [ "$ROT_USER" != "null" ]; then
+  "$ADB" shell settings put system user_rotation "$ROT_USER"
+fi
+if [ -n "$ROT_LOCK" ] && [ "$ROT_LOCK" != "null" ]; then
+  "$ADB" shell settings put system accelerometer_rotation "$ROT_LOCK"
+fi
+restore_surface || fail "cannot restore the surface after the split round"
 
 # --- KP14: the long swipe-left delete, per unit -----------------------------
 #

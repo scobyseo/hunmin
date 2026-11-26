@@ -1777,3 +1777,16 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   flake modes measured on the unaccelerated AVD: `dump_ui` returned the previous
   dump after a refused UiAutomation registration, and a keycap missing from one
   dump is now retried once.
+
+## [2026-11-26] update | T3-4 gains the landscape split (KP21, #296)
+
+- Extended [[2026-11-23-t3-4-accessibility-haptics-landscape]] with the split:
+  the maintainer's request recorded verbatim as KP21, the survey (one measured
+  Gboard datum, the rest explicitly marked as knowledge not evidence), the
+  trigger correction from *width* to the platform's `sw600dp` short side, and the
+  distribution rule (odd-row middle key alternates; one space bar per thumb).
+- Measured on a 975×610 dp display: 5 split rows, 396 px centre gap, `g|h` and
+  `c|v` boundaries, 45 keycaps, both space bars typing; the phone's own landscape
+  does not split. New guard `tools/keypad-split-check.py`; SPEC §KP21, REQ-MAP
+  row, design §17, REMAINING-WORK bullet, manual checklist steps 15–18,
+  TESTING's E2 round and CI-TIMING §7.1 updated.

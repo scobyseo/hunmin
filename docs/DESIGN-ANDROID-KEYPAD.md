@@ -537,3 +537,139 @@ What this does **not** decide: keyboard width or split in landscape (full width
 here; a thumb-split is a separate proposal), the night palette (the picture
 draws light only — still open, §7), and whether the platform's fullscreen
 editor fallback should ever be re-enabled for a soft keypad session.
+
+## 17 The landscape split (KP21)
+
+Requirement: `docs/SPEC-ANDROID-KEYPAD.md#§KP21`; requested by the maintainer
+2026-11-23 in the same session as KP18–KP20. The request: a centre gap in
+landscape, on very large devices, following the conventional split-keyboard
+arrangement, with the middle keys *distributed* on both sides because Korean and
+American preferences differ.
+
+### 17.1 The survey — what this host can honestly say
+
+Two kinds of evidence, kept apart.
+
+**Measured here (2026-11-26).** Gboard is installed on the AVD. On a 975×610 dp
+landscape display it draws **one keyboard across the centre**: 0 px of
+background between any two keys of a row (the ordinary 5 dp gap), measured from
+a screenshot by column density and from the platform's own hierarchy. So the
+conventional product does *not* split merely because the display is wide: its
+trigger is a tablet classification and/or a user setting, not a width we can
+copy. This is the single prior-art datum that is evidence, and it is what moved
+our trigger to the platform's own tablet class (§17.2).
+
+**Recorded knowledge, NOT evidence — no vendor page was fetched in this
+session** (the pages tried either did not carry the topic or were rate-limited;
+`support.google.com` returned 200 without the string, Apple's guide 429,
+Samsung's URL 404). From prior knowledge of the products, the conventional
+arrangements are:
+
+| product | when it splits | centre arrangement |
+|---|---|---|
+| Gboard | a "split keyboard" setting, offered/promoted on tablets in landscape | two halves, a centre gap; the space bar is available on both sides |
+| Samsung Keyboard | landscape on tablets, plus a user toggle on phones | two halves; both halves carry a space bar |
+| SwiftKey | a floating/split layout option | two draggable halves with their own space bars |
+| Apple iPad | a user toggle, and the keyboard can be undocked/split | two floating halves, each with its own space and return |
+| AOSP LatinIME / FlorisBoard / HeliBoard | split as an explicit input-view mode | two halves, centre gap, per-half space |
+
+What the survey settles: **the shape** (two halves, centre gap, per-half space
+bar) is conventional, and **the trigger is a device/user decision, never a bare
+width**. What it does not settle, and therefore is recorded as open: the exact
+gap size a person prefers, whether a user toggle should exist below the
+tablet breakpoint, and whether the halves should be draggable.
+
+### 17.2 The trigger: the platform's own tablet class
+
+`KeypadGeometry.shouldSplit(landscape, shortSideDp)` = `landscape &&
+shortSideDp >= 600`. 600 dp is Android's `sw600dp` breakpoint — the platform's
+definition of a tablet — chosen instead of a guessed width because the first
+draft used *width* ≥ 600 dp and would have split **every phone in landscape**
+(a 914×411 dp phone has a 914 dp width). The maintainer's words are "매우 큰
+장치", so the short side is the honest measure: a phone in landscape is 411 dp
+short-side, a 10-inch tablet is 610–800 dp.
+
+### 17.3 Why the middle keys are distributed, in the layout's own data
+
+The centre of the picture's grid is 2–3 keys wide depending on the row. What
+those keys *are* differs by language — measured from the layout JSON, with the
+Unicode names of the layout's own values (not a hand-derived jamo map):
+
+| centre key | 두벌식 (`dubeolsik.json`) | QWERTY (`us-qwerty.json`) |
+|---|---|---|
+| `t` (row 2, left of centre) | HANGUL CHOSEONG SIOS (ㅅ) | `t` |
+| `y` (row 2, right of centre) | HANGUL JUNGSEONG YO (ㅛ) | `y` |
+| `g` (row 3, middle) | HANGUL CHOSEONG HIEUH (ㅎ) | `g` |
+| `b` (row 4, middle) | HANGUL JUNGSEONG YU (ㅠ) | `b` |
+| bottom row's centre | the space bar (`,`/`.` are not layout keys: boundary-and-pass) | the space bar, and `,`/`.` are layout keys |
+
+So in Korean the centre column is two **consonants** (ㅅ, ㅎ) and two **vowels**
+(ㅛ, ㅠ) — and in 두벌식 the same physical keys are the jongseong as well as the
+choseong, so the thumb that owns them owns both jobs. In English the centre
+column is `t` (one of the most frequent letters), `y`, `g`, `b` — whole letters.
+A straight column cut therefore hands one thumb all of the centre *work*, and in
+Korean that work is syllable edges that combine with keys on the other side
+(ㅅ from the left + ㅗ from the right = 소). The maintainer's rule — distribute,
+do not own — is the conclusion the data supports, and the space bar is its most
+concrete case: a single space bar on one half makes the other thumb cross the
+gap for the most frequent key of all.
+
+### 17.4 The rules
+
+`KeypadSplit` (pure, tier E1):
+
+1. **Even rows halve**: 10 → 5/5, 12 → 6/6, 6 → 3/3.
+2. **An odd row's middle key alternates by row index**, starting on the left:
+   `g` (row 2) → left, `b` (row 3) → right, the comma (row 4) → left. This is
+   "distribute, do not own" as a rule; *which* side starts is provisional.
+3. **The space bar is duplicated** (`DUPLICATED_ON_BOTH_SIDES`): one per thumb.
+   Every other key appears exactly once — pinned by a property test over both
+   pages.
+
+`KeypadView` lays a row out as: left half, a fixed-width gap view, right half,
+where each half normalises its own key weights so the two halves are **equal
+width**. That is why a 5-key half and a 4-key half do not share key widths — the
+point of a split is two thumb keyboards, not one grid with a hole. The gap is 15
+% of the display width (48–180 dp) so each half ends up about a portrait
+keypad's width: the reach the picture was drawn for.
+
+### 17.5 Measured
+
+`tools/keypad-split-check.py` over the platform hierarchy, AVD, 2026-11-26:
+
+```
+tablet display 2560x1600 px = 975x610 dp, landscape
+  row 1: gap 396px  key:5 | key:6
+  row 2: gap 396px  key:t | key:y
+  row 3: gap 396px  key:g | key:h        <- g on the LEFT
+  row 4: gap 396px  key:c | key:v        <- b on the RIGHT
+  row 5: gap 396px  fn:space | fn:space  <- one space bar per thumb
+  keypad-split: 45 keycaps, 5 rows, 5 split row(s), 2 space bar(s)
+
+typing: left d + right k + left space -> "아 "; then the RIGHT space + s -> "아  ㄴ"
+
+phone display 1080x2400 px = 914x411 dp, landscape
+  every row: no centre gap (widest 13px = the ordinary 5 dp key gap)
+  keypad-split: 44 keycaps, 0 split row(s), 1 space bar
+```
+
+396 px at 2.625 density is 151 dp — the 146 dp gap plus the adjacent keys' half
+margins. Accessible names are unchanged across the split (45 keycaps, every one
+named), the no-overlap condition holds (20 text pairs), and the phone's own
+landscape keeps the unsplit grid.
+
+### 17.6 What stays open (not decided here)
+
+- The gap percentage and its 48/180 dp bounds, and which side starts the
+  middle-key alternation — provisional, measured, not ruled.
+- Whether a user toggle should force the split below the tablet breakpoint (the
+  conventional products offer one; this implementation is automatic only on
+  tablet-class displays, which is the literal request).
+- Portrait tablets: the request names landscape, so portrait does not split even
+  on a tablet. A portrait split is a separate proposal.
+- Korean-specific centre assignment: the rule distributes by row, not by the
+  meaning of the key in each layout. If the maintainer wants the side chosen per
+  layout (e.g. all Korean vowels on one side), that is a rule change in
+  `KeypadSplit`, and the data in §17.3 is what it would be decided against.
+- Draggable halves and a per-half 한/영 (conventional in SwiftKey/Apple), and the
+  night palette the picture does not draw.

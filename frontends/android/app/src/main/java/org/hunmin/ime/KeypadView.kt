@@ -230,35 +230,74 @@ class KeypadView(context: Context) : LinearLayout(context) {
                 emptyList()   // the scroll view + fixed mode row carry the page
             }
         }
-        for (row in rows) addView(rowView(row))
+        for ((index, row) in rows.withIndex()) addView(rowView(index, row))
     }
 
-    private fun rowView(row: List<KeypadKey>): View {
+    /** KP21's decisions read once per rebuild, from the platform's configuration. */
+    private class GridGeometry(
+        val rowHeightPx: Int,
+        val split: Boolean,
+        val gapPx: Int,
+    )
+
+    private fun gridGeometry(): GridGeometry {
+        val config = context.resources.configuration
+        val landscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
+        return GridGeometry(
+            // The picture: 46px keys, 5px gaps, at a 360px phone — dp for dp. In
+            // landscape the row shrinks so the grid does not eat the editor
+            // (KP20, KeypadGeometry); the gaps and margins stay the picture's.
+            rowHeightPx = dp(KeypadGeometry.rowHeightDp(landscape, config.screenHeightDp)),
+            // KP21: landscape on a tablet-class display (short side >= 600 dp)
+            // splits; the gap is centred. The short side is what decides, so a
+            // phone in landscape never splits.
+            split = KeypadGeometry.shouldSplit(landscape, config.screenHeightDp),
+            gapPx = if (KeypadGeometry.shouldSplit(landscape, config.screenHeightDp)) {
+                dp(KeypadGeometry.splitGapDp(config.screenWidthDp))
+            } else {
+                0
+            },
+        )
+    }
+
+    private fun rowView(index: Int, row: List<KeypadKey>): View {
         val line = LinearLayout(context)
         line.orientation = HORIZONTAL
-        // The picture: 46px keys, 5px gaps, at a 360px phone — dp for dp. In
-        // landscape the row shrinks so the grid does not eat the editor (KP20,
-        // KeypadGeometry); the gaps and margins stay the picture's.
-        val config = context.resources.configuration
-        val rowHeight = dp(
-            KeypadGeometry.rowHeightDp(
-                landscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE,
-                screenHeightDp = config.screenHeightDp,
-            ),
-        )
+        val geometry = gridGeometry()
         val half = dp(5) / 2f
-        for (key in row) {
-            val cap = keycap(key)
-            val weight = when {
-                key.kind == KeypadKey.Kind.FUNCTION && key.id == "space" -> 4f
-                key.id == "backspace" || key.kind == KeypadKey.Kind.SHIFT -> 1.4f
-                else -> 1f
+        val sides: List<List<KeypadKey>> = if (geometry.split) {
+            KeypadSplit.split(index, row).toList()
+        } else {
+            listOf(row)
+        }
+        for ((sideIndex, side) in sides.withIndex()) {
+            if (sideIndex > 0) {
+                // The centre gap: a fixed width, so the two halves take the
+                // remaining space at equal weight and the gap stays centred.
+                line.addView(View(context), LayoutParams(geometry.gapPx, geometry.rowHeightPx))
             }
-            val lp = LayoutParams(0, rowHeight, weight)
-            lp.setMargins(half.toInt(), 0, (dp(5) - half.toInt()), dp(5))
-            line.addView(cap, lp)
+            /* Each side normalises its own weights to WEIGHT_SCALE, so equal
+             * half-widths are equal halves: 5 keys and 4 keys then divide their
+             * own half, which is what makes them two thumb keyboards (KP21). */
+            val total = side.sumOf { keyWeight(it).toDouble() }
+            for (key in side) {
+                val lp = LayoutParams(
+                    0,
+                    geometry.rowHeightPx,
+                    (keyWeight(key) / total * WEIGHT_SCALE).toFloat(),
+                )
+                lp.setMargins(half.toInt(), 0, (dp(5) - half.toInt()), dp(5))
+                line.addView(keycap(key), lp)
+            }
         }
         return line
+    }
+
+    /** A key's share of its row (or of its half, in a split — see [rowView]). */
+    private fun keyWeight(key: KeypadKey): Float = when {
+        key.kind == KeypadKey.Kind.FUNCTION && key.id == "space" -> 4f
+        key.id == "backspace" || key.kind == KeypadKey.Kind.SHIFT -> 1.4f
+        else -> 1f
     }
 
     private fun keycap(key: KeypadKey): View {
@@ -738,4 +777,9 @@ class KeypadView(context: Context) : LinearLayout(context) {
 
     private fun dp(v: Int): Int =
         (v * resources.displayMetrics.density + 0.5f).toInt()
+
+    private companion object {
+        /** Weights are relative; each side sums to this so both halves match. */
+        const val WEIGHT_SCALE = 1000f
+    }
 }

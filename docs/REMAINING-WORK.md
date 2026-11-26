@@ -174,8 +174,17 @@ Ordered so that each step leaves the repo in a state where the next is measurabl
   (#285 decision), the frequent-symbol set beyond `, .`, the keypad↔layout-
   setting interaction, the hardware-present hide path's device assertion
   (needs `hw.keyboard=yes`), and — from #296 — the landscape numbers (the half
-  and the 30 dp floor are provisional, no ruling), a landscape thumb-split, and
-  the night palette the picture does not draw.
+  and the 30 dp floor are provisional, no ruling), and the night palette the
+  picture does not draw. **Landscape split built 2026-11-26 (#296, maintainer
+  request 2026-11-23):** on a tablet-class display (short side ≥ 600 dp, the
+  platform's `sw600dp` breakpoint) the grid separates into two equal halves
+  around a 15 % centre gap, with the space bar on both sides and an odd row's
+  middle key alternating sides; measured on a 975×610 dp display as 5 split
+  rows / 396 px gap / both space bars typing, and on the phone's own landscape as
+  no split. Mechanism and survey: `docs/DESIGN-ANDROID-KEYPAD.md` §17. Still
+  open there: the gap percentage and bounds, the alternation's start side, a
+  user toggle below the breakpoint, portrait tablets, and a per-layout centre
+  assignment.
 - **D4 Wayland plumbing.** `weston --backend=headless` + `zwp_input_method_v2` harness.
   `docs/TESTING.md:247-249` marks it optional and not blocking P4; fcitx5's Wayland module
   is not our code.

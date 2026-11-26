@@ -654,6 +654,29 @@ object KeypadGeometry {
     const val MIN_ROW_DP = 30
 
     /**
+     * KP21: the shortest display side at which the grid splits. 600 dp is
+     * Android's own "tablet" breakpoint (the `sw600dp` resource qualifier), used
+     * instead of guessed: the maintainer's words are "매우 큰 장치" (very large
+     * devices), and a phone in landscape must NOT split — its 914x411 dp
+     * display has the whole grid under the thumbs already. Measured the same
+     * day, this is also what the conventional split keyboards do NOT do for us:
+     * Gboard on the AVD draws one keyboard across a 975 dp landscape display
+     * (no split), so its trigger is a tablet/user setting, not a width — ours is
+     * the platform's tablet class. PROVISIONAL: whether a user toggle should
+     * exist below the breakpoint is not decided.
+     */
+    const val SPLIT_MIN_SHORT_SIDE_DP = 600
+
+    /** KP21: the centre gap, as a share of the display width. PROVISIONAL. */
+    const val SPLIT_GAP_FRACTION = 0.15f
+
+    /** KP21: the gap's bounds in dp. PROVISIONAL — the floor keeps the two
+     *  sides visibly separate on a just-wide-enough display, the cap stops the
+     *  gap outrunning the keys on a tablet. */
+    const val SPLIT_GAP_MIN_DP = 48
+    const val SPLIT_GAP_MAX_DP = 180
+
+    /**
      * The row height for the current orientation, in dp.
      *
      * @param landscape Configuration.ORIENTATION_LANDSCAPE, not "width > height":
@@ -668,6 +691,72 @@ object KeypadGeometry {
         val budget = (screenHeightDp * MAX_SCREEN_FRACTION).toInt() - gaps
         val fit = budget / ROWS
         return fit.coerceIn(MIN_ROW_DP, PORTRAIT_ROW_DP)
+    }
+
+    /**
+     * KP21: does the grid split into a left and a right half? Landscape only
+     * (the maintainer's words name landscape), and only on a display whose
+     * SHORT side is tablet-sized ([SPLIT_MIN_SHORT_SIDE_DP]) — a phone in
+     * landscape has no unreachable centre.
+     *
+     * @param shortSideDp the display's shorter side in dp. In landscape that is
+     *   `Configuration.screenHeightDp`; passing the short side, never the width,
+     *   is what keeps a phone's landscape from splitting.
+     */
+    fun shouldSplit(landscape: Boolean, shortSideDp: Int): Boolean =
+        landscape && shortSideDp >= SPLIT_MIN_SHORT_SIDE_DP
+
+    /**
+     * KP21: the centre gap in dp. Sized so each half ends up roughly a PORTRAIT
+     * keypad's width (a 914 dp landscape display minus a 137 dp gap leaves two
+     * ~388 dp halves): thumb reach in the split is thumb reach in portrait,
+     * which is the reach the picture's geometry was drawn for.
+     */
+    fun splitGapDp(screenWidthDp: Int): Int =
+        (screenWidthDp * SPLIT_GAP_FRACTION).toInt().coerceIn(SPLIT_GAP_MIN_DP, SPLIT_GAP_MAX_DP)
+}
+
+/**
+ * KP21: how one row is divided between the two halves of a split landscape
+ * keypad (maintainer, 2026-11-23: "가운데 있는 키는 양쪽에 분산되어 있는 게 더
+ * 효율적이야").
+ *
+ * Three rules, all pure so tier E1 pins them without a view:
+ *
+ * 1. **An even row divides in half.** 10 → 5/5, 12 → 6/6, 6 → 3/3.
+ * 2. **An odd row's middle key ALTERNATES sides by row index**, starting on the
+ *    left at the first odd row: `g` (row 2) → left, `b` (row 3) → right, the
+ *    comma (row 4) → left. This is the maintainer's distribution rule stated as
+ *    a rule: the centre column is not piled onto one side, which is what a
+ *    straight column cut would do. WHICH side starts is PROVISIONAL.
+ * 3. **The space bar is drawn on BOTH sides** ([SPLIT_DUPLICATED]): it is the
+ *    centre key, and both thumbs need it — a single space bar pinned to one
+ *    half makes the other half reach across the gap. This is also what the
+ *    conventional split keyboards do (docs/DESIGN-ANDROID-KEYPAD.md §17).
+ *
+ * The two halves are then laid out at EQUAL width, so the gap is centred; a
+ * half's keys divide their own half, which is why a 5-key half and a 4-key half
+ * do not have the same key width. That is what makes them two independent
+ * thumb keyboards rather than one grid with a hole.
+ */
+object KeypadSplit {
+    /** Key ids drawn on both sides of a split (rule 3). */
+    val DUPLICATED_ON_BOTH_SIDES: Set<String> = setOf("space")
+
+    /** The left half's share of a row's centre-area keys (rule 2). */
+    fun leftCount(count: Int, rowIndex: Int): Int {
+        val half = count / 2
+        val odd = count % 2 == 1
+        val middleToLeft = rowIndex % 2 == 0
+        return if (odd && middleToLeft) half + 1 else half
+    }
+
+    /** Split [row] into (left, right) for a row at [rowIndex] of its page. */
+    fun split(rowIndex: Int, row: List<KeypadKey>): Pair<List<KeypadKey>, List<KeypadKey>> {
+        val shared = row.filter { it.id in DUPLICATED_ON_BOTH_SIDES }
+        val rest = row.filterNot { it.id in DUPLICATED_ON_BOTH_SIDES }
+        val left = leftCount(rest.size, rowIndex)
+        return (rest.take(left) + shared) to (shared + rest.drop(left))
     }
 }
 

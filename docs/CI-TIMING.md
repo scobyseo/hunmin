@@ -940,3 +940,45 @@ the tier is honest about the device's cost — a finding for the maintainer, not
 a test to trim: the 49 s is three assertions whose failure modes (a name that
 is an identity, a vibration the user switched off, a grid eating the editor)
 are user-visible and were the issue's whole subject.
+
+### 7.1 The landscape split (KP21) added after that measurement
+
+The split round was added the same day, after the budget run above:
+`tools/android-e2e.sh` now changes the display to a tablet size (`wm size
+2560x1600`), asserts the split on the platform hierarchy, types on both halves,
+restores the size and asserts that the phone's own landscape does **not** split.
+No master or pre-split baseline was measured for this round, so no delta is
+claimed; the full tier with it was measured at **473 s** (versus 465 s for the
+budget run above, and 411 s before both rounds — the difference is AVD
+contention on an unaccelerated host, not a stable comparison). It remains inside
+the tier's 1200 s timeout and the tier still skips on every CI runner, so no CI
+ceiling moves.
+
+Three tier-E2 flake modes were measured and fixed while making this round
+runnable on the unaccelerated AVD, none of them coverage:
+
+- `focus_editor` retried nothing: after a fresh boot the editor activity was
+  started but not yet in the hierarchy at the first dump, and the tier reported
+  "cannot launch and focus the test editor" — a skip for a device that was
+  merely slow. It now retries three times.
+- The selected IME was not re-checked before typing. The prefs reset
+  force-stops the selected IME and the platform falls back to the next one
+  (Gboard, when an earlier tier left it as the previous IME); the symptom read
+  as "literal ASCII reached the field", i.e. like an adapter defect. The tier
+  now compares `mCurMethodId` before the warm-up and fails naming the actual
+  IME.
+- `tap_key` retries three times instead of two: a refused UiAutomation
+  registration makes `uiautomator dump` return the app's windows only for a few
+  seconds, and the IME window is absent from those dumps.
+
+Not fixed, and recorded because it cost a debugging round: after a rebuild the
+`adb install -r` of the debug APK failed with
+`INSTALL_FAILED_UPDATE_INCOMPATIBLE` although the host APK was signed by
+`~/.android/debug.keystore` (verified with `apksigner --print-certs` against
+`keytool -list`). The installed package carried a different signature — i.e. an
+earlier build of the *same* output path was signed by a different key, and with
+`org.gradle.caching=true` the packaging task's output is a cache entry. The
+AVD's copy was uninstalled and reinstalled (the tier's own runs wipe its prefs,
+so this loses nothing), but the build-cache/signing interaction is a
+build-configuration finding for the maintainer, not something to paper over in
+the harness.

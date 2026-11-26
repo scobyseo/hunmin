@@ -94,6 +94,29 @@ platform's own opt-in: `adb shell settings put secure show_ime_with_hard_keyboar
     the device and the share — that conflict is known and recorded in
     `docs/DESIGN-ANDROID-KEYPAD.md` §16; it should be measured, not discovered.
 
+### The landscape split (KP21)
+
+15. **A tablet in landscape splits; a phone does not.** On a tablet (short side
+    ≥ 600 dp) rotate to landscape with the keyboard up: the grid separates into
+    two halves with an empty band in the middle. On a phone in landscape the grid
+    stays one piece. Record the device's dp size (`adb shell wm size` /
+    `wm density`) with the result — the trigger is the short side, so a large
+    phone at 600 dp short-side is expected to split.
+16. **Both thumbs can reach, and both space bars work.** Type a word with one
+    hand's keys only, then the other's, and press each space bar: each must
+    insert a space. A space bar that only works on one side is the defect the
+    second one exists to prevent.
+17. **The centre keys are distributed.** Check that the middle key of the row
+    `a s d f ? h j k l` (the `g`/ㅎ key) is on the LEFT half and the middle of
+    `z x c v ? n m` (the `b`/ㅠ key) is on the RIGHT — the rule that keeps one
+    thumb from owning the centre column
+    (`docs/DESIGN-ANDROID-KEYPAD.md` §17.4).
+18. **The gap size is comfortable.** The centre band is ~15 % of the width on a
+    tablet. Record whether it feels too wide or too narrow for this device; the
+    percentage and its bounds are the open number. If a tablet is used in
+    PORTRAIT the grid must NOT split (the request names landscape) — record if
+    that feels wrong on a 12-inch device.
+
 ## Run
 
 No physical-device run yet. The emulator measurements that this checklist
