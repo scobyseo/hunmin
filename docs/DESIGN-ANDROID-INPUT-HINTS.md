@@ -495,3 +495,10 @@ measures: **all of them, for the first ship.**
   frontend equivalence where it matters). Only R3's cross-frontend mode
   contract would move any of this into the engine — and that is priced in
   §7.3, not chosen here.
+
+**Tracking (split ruled 2026-11-29, for parallel development and
+per-platform evaluation):** the Linux half — fcitx5 `CapabilityFlags` AND the
+IBus `set-content-type` channel (GTK clients only; Qt declares the pipe but
+never sets it) — is #343; the Windows half — TSF `GUID_PROP_INPUTSCOPE`, the
+same GetProperty pipeline `displayattr.cpp` already uses — is #344. The
+per-platform measurement tables live in those issues, not here.
