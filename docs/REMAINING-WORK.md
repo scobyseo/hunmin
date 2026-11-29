@@ -180,13 +180,20 @@ Ordered so that each step leaves the repo in a state where the next is measurabl
   platform's `sw600dp` breakpoint) the grid separates into two equal halves
   around a 15 % centre gap, with the space bar on both sides and an odd row's
   middle key alternating sides; measured on a 975×610 dp display as 5 split
-  rows / 396 px gap / 158-159 px palm margins at the display edges / both space
-  bars typing, and on the phone's own landscape as no split (amendment
-  2026-11-23: the edges were too close to the palm). Mechanism and survey: `docs/DESIGN-ANDROID-KEYPAD.md` §17. Still
+  rows / 396 px gap / both space bars typing, and on the phone's own landscape
+  as no split. **KP22 (same day):** the maintainer then reported the edge
+  contact as general ("it does in every layout", "not just a problem of
+  split keyboard"), so the palm margin is its own requirement and applies
+  on every page and both orientations — measured 69/70 px in portrait and on
+  the symbol page, 158/159 px in the tablet split. It narrows the keys
+  (36.2 → 31.3 dp on a phone's 10-across row), so the picture's type scale
+  follows the key width; the overlap guard caught the label/hint collision
+  that fixed sizes produced. Mechanism and survey: `docs/DESIGN-ANDROID-KEYPAD.md` §17. Still
   open there: the gap percentage and bounds, the palm margin's percentage and
-  bounds (the 6 % is a first value, not a measured preference), the
-  alternation's start side, a user toggle below the breakpoint, portrait
-  tablets, and a per-layout centre assignment.
+  bounds (the 6 % is a first value, not a measured preference, and it costs
+  ~13 % of key width on a phone's densest rows), the alternation's start
+  side, a user toggle below the breakpoint, portrait tablets, and a
+  per-layout centre assignment.
 - **D4 Wayland plumbing.** `weston --backend=headless` + `zwp_input_method_v2` harness.
   `docs/TESTING.md:247-249` marks it optional and not blocking P4; fcitx5's Wayland module
   is not our code.

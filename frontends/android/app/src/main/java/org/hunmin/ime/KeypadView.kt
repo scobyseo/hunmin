@@ -230,8 +230,54 @@ class KeypadView(context: Context) : LinearLayout(context) {
                 emptyList()   // the scroll view + fixed mode row carry the page
             }
         }
-        for ((index, row) in rows.withIndex()) addView(rowView(index, row))
+        val geometry = gridGeometry()
+        // KP22's cost, measured before it was paid: the palm margin narrows the
+        // keys, and the picture's type scale (19 sp on a 36.2 dp key) assumed
+        // keys at the display edge. At a 411 dp phone the margin takes the
+        // 10-across row from 36.2 to 31.3 dp and the label and corner hint
+        // started to OVERLAP (measured 2026-11-26 with the overlap guard: key:2
+        // '2' vs '@'). The maintainer's condition governs: "글자가 겹치지만
+        // 않는다면". So the type scale follows the key width — one size for the
+        // page, from its narrowest regular key.
+        val narrowestKeyDp = narrowestKeyDp(rows, geometry)
+        for ((index, row) in rows.withIndex()) addView(rowView(index, row, geometry, narrowestKeyDp))
     }
+
+    /**
+     * The narrowest regular key on the page, in dp: the widest row divides the
+     * usable width (display minus palm margins), and in a split each half
+     * divides its own share. This is what the label, hint and sublabel sizes
+     * scale from (KP22).
+     */
+    private fun narrowestKeyDp(rows: List<List<KeypadKey>>, geometry: GridGeometry): Float {
+        val config = context.resources.configuration
+        val usable = (config.screenWidthDp - 2 * KeypadGeometry.edgeInsetDp(config.screenWidthDp)).toFloat()
+        var narrowest = Float.MAX_VALUE
+        for (row in rows) {
+            val sides = if (geometry.split) KeypadSplit.split(rows.indexOf(row), row).toList() else listOf(row)
+            val sideWidth = if (geometry.split) {
+                (usable - KeypadGeometry.splitGapDp(config.screenWidthDp)) / 2f
+            } else {
+                usable
+            }
+            for (side in sides) {
+                if (side.isEmpty()) continue
+                val width = sideWidth / side.size - KeypadGeometry.ROW_GAP_DP
+                if (width < narrowest) narrowest = width
+            }
+        }
+        return if (narrowest == Float.MAX_VALUE) 36f else narrowest
+    }
+
+    /** The picture's ratio: 19 sp on the 36.2 dp key of a 360 dp-wide drawing. */
+    private fun labelSp(narrowestKeyDp: Float): Float =
+        (19f * narrowestKeyDp / 36.2f).coerceIn(14f, 19f)
+
+    private fun hintSp(narrowestKeyDp: Float): Float =
+        (10f * narrowestKeyDp / 36.2f).coerceIn(8f, 10f)
+
+    private fun subSp(narrowestKeyDp: Float): Float =
+        (9f * narrowestKeyDp / 36.2f).coerceIn(7f, 9f)
 
     /** KP21's decisions read once per rebuild, from the platform's configuration. */
     private class GridGeometry(
@@ -248,7 +294,7 @@ class KeypadView(context: Context) : LinearLayout(context) {
         // KP21: landscape on a tablet-class display (short side >= 600 dp)
         // splits; the short side is what decides, so a phone in landscape never
         // splits. The centre gap is centred and the halves are inset from the
-        // display edges, so the hands rest around the keys instead of on them.
+        // display edges.
         val split = KeypadGeometry.shouldSplit(landscape, config.screenHeightDp)
         return GridGeometry(
             // The picture: 46px keys, 5px gaps, at a 360px phone — dp for dp. In
@@ -257,14 +303,22 @@ class KeypadView(context: Context) : LinearLayout(context) {
             rowHeightPx = dp(KeypadGeometry.rowHeightDp(landscape, config.screenHeightDp)),
             split = split,
             gapPx = if (split) dp(KeypadGeometry.splitGapDp(config.screenWidthDp)) else 0,
-            edgePx = if (split) dp(KeypadGeometry.edgeInsetDp(config.screenWidthDp)) else 0,
+            // KP22: the display edge is a palm rest in EVERY layout and every
+            // orientation (maintainer, 2026-11-23: "it does in every layout",
+            // "not just a problem of split keyboard"). The picture drew keys to
+            // the edges; that is amended, not kept.
+            edgePx = dp(KeypadGeometry.edgeInsetDp(config.screenWidthDp)),
         )
     }
 
-    private fun rowView(index: Int, row: List<KeypadKey>): View {
+    private fun rowView(
+        index: Int,
+        row: List<KeypadKey>,
+        geometry: GridGeometry,
+        narrowestKeyDp: Float,
+    ): View {
         val line = LinearLayout(context)
         line.orientation = HORIZONTAL
-        val geometry = gridGeometry()
         val half = dp(5) / 2f
         val sides: List<List<KeypadKey>> = if (geometry.split) {
             KeypadSplit.split(index, row).toList()
@@ -292,7 +346,7 @@ class KeypadView(context: Context) : LinearLayout(context) {
                     (keyWeight(key) / total * WEIGHT_SCALE).toFloat(),
                 )
                 lp.setMargins(half.toInt(), 0, (dp(5) - half.toInt()), dp(5))
-                line.addView(keycap(key), lp)
+                line.addView(keycap(key, narrowestKeyDp), lp)
             }
         }
         if (geometry.edgePx > 0) {
@@ -309,7 +363,7 @@ class KeypadView(context: Context) : LinearLayout(context) {
         else -> 1f
     }
 
-    private fun keycap(key: KeypadKey): View {
+    private fun keycap(key: KeypadKey, narrowestKeyDp: Float): View {
         val frame = FrameLayout(context)
         // KP18: the frame carries the ANNOUNCED name; the identity the device
         // tier taps by rides the node's resource id (below), which a screen
@@ -352,7 +406,8 @@ class KeypadView(context: Context) : LinearLayout(context) {
             else -> ink
         }
         val textSize = when (key.kind) {
-            KeypadKey.Kind.CHARACTER, KeypadKey.Kind.DIGIT, KeypadKey.Kind.SYMBOL -> 19f
+            KeypadKey.Kind.CHARACTER, KeypadKey.Kind.DIGIT, KeypadKey.Kind.SYMBOL ->
+                labelSp(narrowestKeyDp)
             KeypadKey.Kind.MODE, KeypadKey.Kind.SYMBOLS_PAGE -> 13f
             KeypadKey.Kind.FUNCTION -> if (key.id == "space") 13f else 14f
             KeypadKey.Kind.SHIFT -> 14f
@@ -372,7 +427,23 @@ class KeypadView(context: Context) : LinearLayout(context) {
         // WRAP_CONTENT + center: the view's bounds are the text box, so the
         // no-overlap condition (maintainer: "글자가 겹치지만 않는다면") is
         // measurable from the platform hierarchy (tools/keypad-overlap-check.py).
-        frame.addView(main, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        frame.addView(
+            main,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER,
+            ).apply {
+                /* KP22: with the palm margin the keys are narrower, and a centred
+                 * label whose glyph is wide reaches into the sublabel's
+                 * bottom-left box — measured 2026-11-26: key:q 'ㅃ' [80,1829]-[98,1859]
+                 * vs 'ㅂ' [90,1767]-[130,1830], a 1 px overlap. Lift the label off
+                 * the sublabel's strip; the maintainer's condition is "글자가
+                 * 겹치지만 않는다면", and the sublabel stays where it was ruled to
+                 * stay (bottom-left, "현행 유지"). */
+                bottomMargin = if (key.sub != null) dp(8) else 0
+            },
+        )
 
         // Corner hint, top-right (the picture's .hint: 11px, 롱프레스/swipe-up).
         // Decorative for a screen reader: the keycap frame above is the one
@@ -385,7 +456,7 @@ class KeypadView(context: Context) : LinearLayout(context) {
             tv.setTextColor(hintInk)
             // 10sp (mockup 11px): measured overlap with the 19sp main label
             // at 11sp — the no-overlap condition wins (keypad-overlap-check).
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, hintSp(narrowestKeyDp))
             tv.paint.isFakeBoldText = true
             frame.addView(tv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
                 setMargins(0, dp(1), dp(3), 0)
@@ -401,7 +472,7 @@ class KeypadView(context: Context) : LinearLayout(context) {
             tv.text = s
             tv.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             tv.setTextColor(hintInk)
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, subSp(narrowestKeyDp))
             frame.addView(tv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).apply {
                 setMargins(dp(4), 0, 0, 0)
             })

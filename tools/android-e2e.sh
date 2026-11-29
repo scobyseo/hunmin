@@ -967,6 +967,16 @@ echo "touch-typed English reads: '${TOUCH_EN}'"
 tap_key 'fn:symbols-page'
 dump_ui /sdcard/kp1.xml | grep -q 'resource-id="org.hunmin.ime:id/symbol:!"' \
   || fail "the symbol page did not open (no symbol:! keycap)"
+# KP22 on the symbol page: the palm margin is not a property of the text page
+# either ("it does in every layout"). The symbol rows are the densest (12 across
+# in portrait), so this is where the margin costs the most key width.
+dump_ui /sdcard/kpsym.xml >/dev/null || fail "no dump for the symbol page's palm margin"
+"$ADB" exec-out cat /sdcard/kpsym.xml > "$OVERLAP_TMP"
+SYM_WIDTH=$("$ADB" shell dumpsys window displays | sed -n 's/.*cur=\([0-9]*\)x[0-9]*.*/\1/p' | head -1 | tr -d '\r')
+python3 "$ROOT/tools/keypad-split-check.py" "$OVERLAP_TMP" --expect single --min-gap-px 1000 \
+    --display-width-px "$SYM_WIDTH" --min-edge-inset-px 40 \
+  || fail "the symbol page's outermost keys sit on the palm edge (KP22)"
+rm -f "$OVERLAP_TMP"
 tap_key 'symbol:!'
 TOUCH_SYM="$(field_text)"
 echo "after the symbol tap the field reads: '${TOUCH_SYM}'"
@@ -1161,6 +1171,13 @@ PORT_DISPLAY=$("$ADB" shell dumpsys window displays | sed -n 's/.*cur=[0-9]*x\([
 PORT_GEOM="$(python3 "$ROOT/tools/keypad-geometry-check.py" "$OVERLAP_TMP" \
   --display-height "$PORT_DISPLAY" --max-fraction 0.5 --label portrait)" \
   || fail "the portrait grid is not the picture's geometry (KP13/KP20)"
+# KP22: the display edge is a palm rest in EVERY layout and orientation, not only
+# in the split (maintainer: "it does in every layout", "not just a problem of
+# split keyboard"). Measured on the platform hierarchy, portrait, text page.
+PORT_WIDTH=$("$ADB" shell dumpsys window displays | sed -n 's/.*cur=\([0-9]*\)x[0-9]*.*/\1/p' | head -1 | tr -d '\r')
+python3 "$ROOT/tools/keypad-split-check.py" "$OVERLAP_TMP" --expect single --min-gap-px 1000 \
+    --display-width-px "$PORT_WIDTH" --min-edge-inset-px 40 \
+  || fail "the portrait keypad's outermost keys sit on the palm edge (KP22)"
 printf '%s\n' "$PORT_GEOM"
 PORT_ROW="$(printf '%s' "$PORT_GEOM" | sed -n 's/.*row height \([0-9]*\)px.*/\1/p' | head -1)"
 [ -n "$PORT_ROW" ] || fail "cannot read the portrait row height"
@@ -1177,6 +1194,7 @@ restore_surface || fail "cannot refocus the editor in landscape"
 dump_ui /sdcard/kpland.xml >/dev/null || fail "no landscape dump; the rotation did not take"
 "$ADB" exec-out cat /sdcard/kpland.xml > "$OVERLAP_TMP"
 LAND_DISPLAY=$("$ADB" shell dumpsys window displays | sed -n 's/.*cur=[0-9]*x\([0-9]*\).*/\1/p' | head -1 | tr -d '\r')
+LAND_DISPLAY_WIDTH=$("$ADB" shell dumpsys window displays | sed -n 's/.*cur=\([0-9]*\)x[0-9]*.*/\1/p' | head -1 | tr -d '\r')
 [ -n "$LAND_DISPLAY" ] || fail "cannot read the display height in landscape"
 [ "$LAND_DISPLAY" -lt "$PORT_DISPLAY" ] \
   || fail "the display did not rotate (portrait ${PORT_DISPLAY}px, landscape ${LAND_DISPLAY}px)"
@@ -1295,7 +1313,8 @@ restore_surface || fail "cannot refocus the editor for the unsplit arm"
 dump_ui /sdcard/kpsingle.xml >/dev/null || fail "no dump for the unsplit arm"
 "$ADB" exec-out cat /sdcard/kpsingle.xml > "$OVERLAP_TMP"
 python3 "$ROOT/tools/keypad-split-check.py" "$OVERLAP_TMP" --expect single --min-gap-px 100 \
-  || fail "a phone's landscape split into halves it has no room for (KP21)"
+    --display-width-px "$LAND_DISPLAY_WIDTH" --min-edge-inset-px 40 \
+  || fail "a phone's landscape split into halves it has no room for, or lost its palm margin (KP21/KP22)"
 echo "the split appears on a tablet-class landscape display and not on this phone's (KP21)"
 rm -f "$OVERLAP_TMP"
 # Back to portrait, and the rotation settings as they were found.

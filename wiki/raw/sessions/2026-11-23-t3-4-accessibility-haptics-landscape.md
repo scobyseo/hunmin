@@ -179,3 +179,32 @@ landscape cutout, not ours.
 Six percent is a first value chosen to be plainly larger than what it replaces,
 **not a measured preference** — palm size and grip decide it, which is why the
 manual checklist now has a step for it.
+
+### KP22: the palm margin is not a split property
+
+> "it does in every layout."
+> "not just a problem of split keyboard."
+
+The margin shipped inside the split was the wrong shape. The edge contact the
+maintainer reported happens in every layout and both orientations, so the margin
+became its own requirement (KP22) and now applies to the Hangul page, the English
+page and the symbol page, portrait and landscape, split or not. Measured on the
+AVD: **69/70 px ≈ 26 dp** each side in portrait (the picture had 2.3 dp), the
+same on the symbol page, and 158/159 px in the tablet split.
+
+Two measurements forced a second change rather than a bigger number. The margin
+narrows the keys — a 411 dp phone's 10-across row goes 36.2 → 31.3 dp — and with
+the picture's fixed 19/10/9 sp type the label and the corner hint **overlapped**
+(`key:2` `2` vs `@`), then the shifted-jamo sublabel did too (`key:q` `ㅃ` vs
+`ㅂ`, a 1 px overlap). Both were caught by the overlap guard, not by eye. So the
+type scale now derives from the page's narrowest regular key (ratios of the
+picture's sizes, clamped to 14/8/7 sp) and a sublabelled key lifts its main label
+8 dp clear of the sublabel's ruled bottom-left corner. The condition that governs
+is the maintainer's own: "글자가 겹치지만 않는다면".
+
+The trade-off is stated, not hidden: 24 dp per side costs ~13 % of key width on
+the densest phone rows, which is already under the 48 dp guidance recorded in
+`docs/ANDROID-SYMBOL-INTERACTION.md`. A smaller fraction keeps the keys wider and
+protects the edge less; the percentage and both bounds stay provisional, and the
+manual checklist now asks for the palm test in every layout plus a "text still
+fits" check on the narrowest device.

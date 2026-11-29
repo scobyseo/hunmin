@@ -503,16 +503,24 @@ class KeypadModelTest {
     }
 
     @Test
-    fun `the split keeps a palm margin at each display edge`() {
-        // KP21, the maintainer's report: "the ui has too little gap on the edge.
-        // so that edge keys tends to be unintentionally pressed with my palm
-        // touching there". The split halves are inset 6% of the width, floored
-        // at 24 dp and capped at 96 dp; the unsplit grid keeps the picture's
-        // 2 dp margin, because a phone's thumbs hold the edges.
+    fun `every layout keeps a palm margin at each display edge`() {
+        // KP22, the maintainer's report and its correction: "the ui has too
+        // little gap on the edge. so that edge keys tends to be unintentionally
+        // pressed with my palm touching there", then "it does in every layout",
+        // "not just a problem of split keyboard". One rule for every page and
+        // both orientations: 6% of the width, floored at 24 dp, capped at 96 dp.
+        // (KeypadView applies it unconditionally; this pins the numbers.)
         assertEquals(58, KeypadGeometry.edgeInsetDp(975))
         assertEquals(61, KeypadGeometry.edgeInsetDp(1024))
         assertEquals(KeypadGeometry.EDGE_INSET_MIN_DP, KeypadGeometry.edgeInsetDp(300))
         assertEquals(KeypadGeometry.EDGE_INSET_MAX_DP, KeypadGeometry.edgeInsetDp(2400))
+        // A phone in portrait gets the 24 dp floor (6% of 411 dp is 24.7):
+        // small in absolute terms, but it is the edge of the glass where the
+        // thumb's base rests. Recorded so the cost to the key width is not a
+        // surprise (see docs/DESIGN-ANDROID-KEYPAD.md §16).
+        assertEquals(KeypadGeometry.EDGE_INSET_MIN_DP, KeypadGeometry.edgeInsetDp(411))
+        assertTrue("the margin never exceeds 6% of a phone's width",
+            KeypadGeometry.edgeInsetDp(411) * 2 <= 411 * 0.13)
         // Both margins plus the centre gap must leave the halves most of the
         // width: a tablet is not mostly margins.
         for (width in listOf(600, 800, 975, 1024, 1280, 1920)) {

@@ -106,12 +106,21 @@ platform's own opt-in: `adb shell settings put secure show_ime_with_hard_keyboar
     hand's keys only, then the other's, and press each space bar: each must
     insert a space. A space bar that only works on one side is the defect the
     second one exists to prevent.
-16b. **The palm does not type.** Rest the whole hand on the device as you
-    normally hold it, with the keyboard split: the edge keys must sit far enough
-    in that the palm never touches one (the request: *"edge keys tends to be
-    unintentionally pressed with my palm touching there"*). If it still touches,
-    record which key (e.g. `1`/`⏎`) and roughly how many dp more it needs — the 6 %
-    margin is a first value, not a measured preference.
+16b. **The palm does not type — in EVERY layout.** Rest the whole hand on the
+    device as you normally hold it: in portrait, in landscape, on the Hangul
+    page, the English page and the symbol page, split or not. The edge keys
+    must sit far enough in that the palm (or the base of the thumb, on a phone)
+    never touches one (the request: *"edge keys tends to be unintentionally
+    pressed with my palm touching there"*, then *"it does in every layout"*,
+    *"not just a problem of split keyboard"*). If it still touches, record
+    which page, which key (e.g. `1`/`⏎`) and roughly how many dp more it needs —
+    the 6 % margin is a first value, not a measured preference, and on a phone
+    it costs about 13 % of the key width on the densest rows.
+16c. **The text still fits the narrower keys.** The margin narrows every key
+    and the label/hint/sublabel sizes follow; on the narrowest device you have,
+    check that no glyph touches another one (the maintainer's condition:
+    "글자가 겹치지만 않는다면") — jamo plus shifted jamo, digit plus corner
+    symbol, and the symbol page's 12-across row.
 17. **The centre keys are distributed.** Check that the middle key of the row
     `a s d f ? h j k l` (the `g`/ㅎ key) is on the LEFT half and the middle of
     `z x c v ? n m` (the `b`/ㅠ key) is on the RIGHT — the rule that keeps one

@@ -533,10 +533,28 @@ with the accessible names intact and a tap still composing (`d`,`k` → 아).
 the rotation, the landscape bound, rows strictly shorter than portrait, the
 names, and the tap.
 
+**What KP22 cost, measured (2026-11-26).** The palm margin (§17, and it is not a
+split-only value — see KP22) narrows every row, and in portrait that is the
+tightest case:
+
+| page / row (411 dp phone) | key width before | after | label size |
+|---|---|---|---|
+| text page, 10-across (digits, q..p) | 95 px / 36.2 dp | **82 px / 31.3 dp** | 19 → 16.3 sp |
+| text page, 9-across (a..l) | 105 px / 40 dp | 93 px / 35.4 dp | 19 → 18.6 sp |
+| symbol page, 12-across | 78 px / 29.7 dp | 66 px / 25.3 dp | 19 → 14 sp (floor) |
+
+The type scale is derived from the page's narrowest regular key
+(`narrowestKeyDp`, ratios of the picture's 19/10/9 sp at 36.2 dp, clamped to
+14/8/7 sp) because with fixed sizes the label and the corner hint **overlapped**
+at 31.3 dp — measured, and exactly the condition the maintainer attached to the
+display ("글자가 겹치지만 않는다면", KP16). A sublabelled key also lifts its main
+label 8 dp so the shifted-jamo sublabel keeps its ruled bottom-left corner.
+
 What this does **not** decide: keyboard width or split in landscape (full width
 here; a thumb-split is a separate proposal), the night palette (the picture
-draws light only — still open, §7), and whether the platform's fullscreen
-editor fallback should ever be re-enabled for a soft keypad session.
+draws light only — still open, §7), whether the platform's fullscreen editor
+fallback should ever be re-enabled for a soft keypad session, and whether the
+palm margin's 6 % is the right share given the key width it costs (KP22).
 
 ## 17 The landscape split (KP21)
 
@@ -625,15 +643,13 @@ gap for the most frequent key of all.
 3. **The space bar is duplicated** (`DUPLICATED_ON_BOTH_SIDES`): one per thumb.
    Every other key appears exactly once — pinned by a property test over both
    pages.
-4. **Each display edge keeps a palm margin** (amendment, maintainer 2026-11-23:
-   *"the ui has too little gap on the edge. so that edge keys tends to be
-   unintentionally pressed with my palm touching there"*). The outermost key of
-   each half sits 6 % of the width (24–96 dp) inside the edge, and only when
-   split: a phone's thumbs hold the display edges, so the unsplit grid stays
-   edge to edge as the picture draws it. A split is the opposite hand posture —
-   the thumb is on the keys and the rest of the hand is on the edge — which is
-   why the same 2 dp margin that is right on a phone is a key under the palm on
-   a tablet.
+4. **Each display edge keeps a palm margin** — but this turned out not to be a
+   split rule at all: the maintainer reported the same edge contact everywhere
+   (*"it does in every layout"*, *"not just a problem of split keyboard"*), so it
+   is its own requirement, **KP22** (`docs/SPEC-ANDROID-KEYPAD.md#§KP22`), applied
+   to every page in both orientations. The split simply inherits it: the
+   outermost key of each half sits 6 % of the width (24–96 dp) inside the edge,
+   and with the centre gap the two halves become a band the hand rests around.
 
 `KeypadView` lays a row out as: left half, a fixed-width gap view, right half,
 where each half normalises its own key weights so the two halves are **equal
@@ -664,9 +680,9 @@ phone display 1080x2400 px = 914x411 dp, landscape
 
 396 px at 2.625 density is 151 dp — the 146 dp gap plus the adjacent keys' half
 margins. The palm margins on the same dump are **158 px left / 159 px right**
-(≈60 dp = the 58.5 dp inset plus the 2 dp key margin), measured after the
-amendment; before it the outermost key sat at the picture's 2.3 dp (6 px) and
-was the key the maintainer's palm hit. Accessible names are unchanged across the
+(≈60 dp = the 58.5 dp inset plus the 2 dp key margin, KP22); before either
+requirement the outermost key sat at the picture's 2.3 dp (6 px) and was the key
+the maintainer's palm hit. Accessible names are unchanged across the
 split (45 keycaps, every one named), the no-overlap condition holds (20 text
 pairs), and the phone's own landscape keeps the unsplit grid — measured there:
 no centre gap, one space bar, left margin 134 px from the platform's own inset

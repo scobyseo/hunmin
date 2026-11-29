@@ -12,6 +12,11 @@ groups the keycaps by row, and measures the widest x-gap inside each row:
                    the caller can assert the ids rather than re-deriving them).
   --expect single  no row has an internal gap that wide (the keys are one grid).
 
+With --display-width-px it also measures the palm margin at each display edge and,
+given --min-edge-inset-px, fails when either side is under it — in BOTH modes,
+because KP22's margin is not a property of the split (maintainer: "it does in
+every layout", "not just a problem of split keyboard").
+
 Keycaps are the nodes whose view-id resource name is
 `org.hunmin.ime:id/{key,fn,symbol}:…` — the identity channel KP18 moved there;
 content-desc is the announced name and must not be parsed for identity.
@@ -90,7 +95,9 @@ def main():
     if args.display_width_px:
         print(f"palm margins: left {left_edge}px, right {right_inset}px "
               f"(display {args.display_width_px}px)")
-        if args.expect == "split" and args.min_edge_inset_px:
+        if args.min_edge_inset_px:
+            # KP22: the palm margin is not split-only — every layout and both
+            # orientations keep the outermost keys off the display edge.
             if left_edge < args.min_edge_inset_px:
                 findings.append(f"left palm margin {left_edge}px < {args.min_edge_inset_px}px")
             if right_inset < args.min_edge_inset_px:
@@ -99,8 +106,10 @@ def main():
     if args.expect == "split":
         if splits < 3:
             findings.append(f"only {splits} row(s) split; the grid is not split")
-        if len(spaces) != 2:
-            findings.append(f"{len(spaces)} space bar(s); a split draws one per thumb")
+        # One space bar in a split is the defect (it would be pinned to one half);
+        # zero is legal — the symbol page has no space key (KP6).
+        if len(spaces) == 1:
+            findings.append("one space bar in a split; a split draws one per thumb")
     else:
         wide = []
         for y in rows:
@@ -110,7 +119,8 @@ def main():
                 wide.append(y)
         if wide:
             findings.append(f"rows {wide} have a centre gap on a display that must not split")
-        if len(spaces) != 1:
+        # An unsplit page has at most one space bar; the symbol page has none.
+        if len(spaces) > 1:
             findings.append(f"{len(spaces)} space bars on an unsplit grid")
 
     if findings:

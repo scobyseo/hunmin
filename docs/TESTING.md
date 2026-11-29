@@ -1445,7 +1445,10 @@ event's own modifiers.
   asserts five split rows, the centre gap between the keys the distribution rule
   names (`g|h`, `c|v`), the palm margin at each display edge (≥ 100 px on the
   overridden 2560 px display — the maintainer's "edge keys … pressed with my
-  palm"), one space bar per thumb, and that both space bars and both halves type; the display is then restored and the same tool asserts the
+  palm"), one space bar per thumb, and that both space bars and both halves
+  type; the same margin check runs on the portrait text page, on the symbol
+  page and on the phone's landscape, because KP22's margin is not a split
+  property ("it does in every layout"); the display is then restored and the same tool asserts the
   phone's own 914x411 dp landscape does NOT split (one space bar, no gap).
 - **E2 Espresso instrumentation** ✅ (2026-10-13, `ctest engine-android-espresso`,
   `tools/android-espresso.sh`): the suite under `app/src/androidTest/`, run through

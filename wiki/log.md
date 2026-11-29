@@ -1804,3 +1804,17 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   table; `tools/keypad-split-check.py` grew `--display-width-px` /
   `--min-edge-inset-px` and tier E2 asserts it. Six percent is a first value, not
   a measured preference — the manual checklist gained a palm step.
+
+## [2026-11-26] update | the palm margin is every layout's, not the split's (KP22, #296)
+
+- The maintainer corrected the shape: "it does in every layout.", "not just a
+  problem of split keyboard." The margin became KP22 and now applies to the
+  Hangul page, English page and symbol page, portrait and landscape; measured
+  69/70 px (≈26 dp) in portrait and on the symbol page, 158/159 px in the tablet
+  split.
+- The margin narrows keys (36.2 → 31.3 dp on a phone's 10-across row), and the
+  overlap guard caught two collisions the picture's fixed type scale then made:
+  `2` vs `@`, and `ㅃ` vs `ㅂ` (1 px). The type scale now follows the key width
+  and a sublabelled key lifts its label. SPEC §KP22, REQ-MAP row, design §16
+  (width-cost table) and §17 (rule 4), REMAINING-WORK, TESTING, CI-TIMING,
+  manual checklist steps 16b/16c, index unchanged.
