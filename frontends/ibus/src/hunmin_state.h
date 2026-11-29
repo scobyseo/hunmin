@@ -118,7 +118,15 @@ const char *hunmin_state_candidate_detail(const hunmin_state *s, int i);
 /* Index into the list (not the page) of the highlighted candidate. */
 int hunmin_state_candidate_cursor(const hunmin_state *s);
 
-int hunmin_state_language(const hunmin_state *s); /* HUNMIN_LANGUAGE_* */
+int hunmin_state_language(const hunmin_state *s);
+
+/* Issue #342: the last boundary's judgement, without a key log. Returns 1
+ * when `judged` was set by apply_judgement for the most recent boundary and
+ * clears it on read. This is a DIAGNOSTIC seam for environments whose key log
+ * cannot leave the machine; it changes no input behaviour. A caller may ask
+ * it at focus_in and state in one journal line whether the language it sees
+ * came from a boundary judgement or was carried across the focus cycle. */
+bool hunmin_state_take_judged_boundary(hunmin_state *s, int *language_out);
 const char *hunmin_state_layout_id(const hunmin_state *s);
 /* The configured Hangul layout id, available before the first key builds a
  * layer. Used by the opt-in trace's meta so a log states which layout it is

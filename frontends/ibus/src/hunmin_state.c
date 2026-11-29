@@ -30,6 +30,10 @@ struct hunmin_state {
     int caps;
     int autoswitch_want; /* what the frontend asked for; re-applied per layer */
     int autoswitch_held; /* what the engine accepted (B3 can refuse ON) */
+    /* Issue #342 diagnostic only: the language the last boundary judged, kept
+     * until the frontend reads it at focus_in. No input decision reads this. */
+    int judged_pending;
+    int judged_language;
 
     hunmin_state_sink sink;
 
@@ -274,6 +278,11 @@ static void apply_judgement(hunmin_state *s, char **switched_out) {
      * replaced it" — which is the only event Track 2 is about. No-op unless the
      * engine was built with -DHUNMIN_TRACE=ON. */
     HUNMIN_TRACE_JUDGED(judged);
+    /* Diagnostic for machines whose key log cannot leave the machine. Written
+     * on every judgement, including a no-switch one, so a focus_in can tell
+     * "boundary decided to keep this language" from "no boundary ran". */
+    s->judged_pending = 1;
+    s->judged_language = judged;
     if (judged == hunmin_buffered_preedit_language(s->layer)) return;
     hunmin_key_result out = {0};
     if (!hunmin_buffered_preedit_toggle_language(s->layer, &out)) return;
@@ -480,6 +489,13 @@ int hunmin_state_candidate_cursor(const hunmin_state *s) { return s ? s->cand_cu
 
 int hunmin_state_language(const hunmin_state *s) {
     return s && s->layer ? hunmin_buffered_preedit_language(s->layer) : HUNMIN_LANGUAGE_HANGUL;
+}
+
+bool hunmin_state_take_judged_boundary(hunmin_state *s, int *language_out) {
+    if (!s || !s->judged_pending) return false;
+    s->judged_pending = 0;
+    if (language_out) *language_out = s->judged_language;
+    return true;
 }
 
 const char *hunmin_state_layout_id(const hunmin_state *s) {
