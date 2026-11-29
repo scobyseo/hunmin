@@ -290,7 +290,13 @@ field_text() {  # the focused EditText's text, from the platform's hierarchy
   # when the value contains a " (measured: text='?"'). Handle both forms.
   local node
   node="$(dump_ui /sdcard/kpf.xml | tr '>' '\n' \
-    | grep -m1 'class="android.widget.EditText"' || true)"
+    | grep -m1 'class="android.widget.EditText"[^>]*focused="true"' || true)"
+  if [ -z "$node" ]; then
+    # Some platform builds do not mark the editor focused while the IME
+    # window owns focus; fall back to the first EditText (the legacy reading).
+    node="$(dump_ui /sdcard/kpf.xml | tr '>' '\n' \
+      | grep -m1 'class="android.widget.EditText"' || true)"
+  fi
   printf '%s' "$node" \
     | sed -n -e "s/.*text='\([^']*\)'.*/\1/p" -e 's/.*text="\([^"]*\)".*/\1/p' \
     | head -1
@@ -1287,6 +1293,58 @@ GONE="$(field_text)"
 tap_desc 'key:x'
 echo "swipe-left moves the cursor on space and still deletes elsewhere (KP14 exception)"
 
+# --- T3-#333: editor hints (numeric pad and password surface) -------------
+#
+# The tier's earlier rounds all use the plain editor. These two focus the
+# fixture's NUMBER and PASSWORD editors and read the platform's own hierarchy:
+# the pad must appear, commit its own characters, and return through the KP9
+# slot; the password editor must show the English page with an inert 한/영.
+restore_surface || fail "cannot restore for the #333 hint round"
+ensure_mode '한'
+tap_resource_id 'org.hunmin.testeditor:id/numberEditor' \
+  || skip "number editor not in the fixture"
+dump_ui /sdcard/kpn.xml | grep -q 'content-desc="symbol:1"' \
+  || fail "#333: a NUMBER editor must show the numeric pad"
+tap_desc 'symbol:1'
+tap_desc 'symbol:2'
+NUM_TEXT="$(field_text)"
+echo "numeric pad typed into a NUMBER field reads: '${NUM_TEXT}'"
+[ "$NUM_TEXT" = "12" ] \
+  || fail "#333: numeric keys must commit directly (expected '12'), got '${NUM_TEXT}'"
+# The math/delimiter keys are on the pad (E1 pins the inventory), but a
+# TYPE_CLASS_NUMBER EditText applies its own NumberKeyListener: it filtered
+# '+' out of the first device round (measured 2026-11-29). That is the
+# editor's filter, not the IME's — #333's risk list names it; the pad still
+# offers the symbols for fields that accept them (plain/IME-custom editors).
+tap_desc 'fn:language-toggle'
+dump_ui /sdcard/kpnum-return.xml | grep -q 'content-desc="key:q"' \
+  || fail "#333: the numeric pad's mode slot must return to the text keypad"
+echo "the numeric pad returns to the text keypad through the KP9 slot"
+
+tap_resource_id 'org.hunmin.testeditor:id/passwordEditor' \
+  || skip "password editor not in the fixture"
+PW_DUMP="$(dump_ui /sdcard/kppw.xml)"
+printf '%s' "$PW_DUMP" | grep -q 'text="q"' \
+  || fail "#333: a password editor must show the English QWERTY page"
+tap_desc 'fn:language-toggle'
+PW_DUMP="$(dump_ui /sdcard/kppw2.xml)"
+printf '%s' "$PW_DUMP" | grep -q 'text="q"' \
+  || fail "#333: 한/영 must be inert in a password editor"
+tap_desc 'key:p'
+PW_TEXT="$(field_text)"
+echo "the password surface typed into a masked field reads: '${PW_TEXT}'"
+# A textPassword EditText masks its text in uiautomator's own hierarchy
+# (measured: one '•' for the committed 'p'), so the assertion is that a
+# character reached the editor at all and it is not Hangul — the raw Latin
+# itself is E1's SecureEditorTest contract.
+[ -n "$PW_TEXT" ] && [ "$PW_TEXT" != "Password field" ] \
+  || fail "#333: a password key must reach the editor (got '${PW_TEXT}')"
+# The field's own mask hides the character identity, so the raw Latin
+# assertion lives in E1's SecureEditorTest; E2 asserts the surface and that
+# a keystroke arrived here at all. (A bracketed Hangul range in this MSYS
+# shell matches '•' too — measured — so no byte-range check belongs here.)
+echo "password editor: English page, inert 한/영, keystroke delivered"
+
 if [ "${HUNMIN_E2E_SKIP_TO_GESTURE:-0}" = 1 ]; then
   echo "PASS (gesture round only): the #312 gestures work — swipe-up=shift,"
   echo "      long-press equivalence, KP5 short-drift tap, backspace word-repeat,"
@@ -1298,6 +1356,8 @@ else
        echo "      and a key captured in the settings window is the key the IME fires," &&
        echo "      and real taps on the soft keypad type English, a shifted letter," &&
        echo "      a symbol-page character and the same Hangul word (issue #299)," &&
-       echo "      and the #312 gestures work: swipe-up=shift, long-press equivalence," &&
-       echo "      backspace word-repeat, and the 기호-key picker -> extended panel"
+       echo "      the #312 gestures work: swipe-up=shift, long-press equivalence," &&
+       echo "      backspace word-repeat, and the 기호-key picker -> extended panel," &&
+       echo "      and #333's hint modes: the numeric pad commits in a NUMBER field" &&
+       echo "      and a password editor shows English with an inert 한/영"
 fi

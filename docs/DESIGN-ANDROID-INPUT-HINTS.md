@@ -540,11 +540,35 @@ the new tests are `EditorHintPolicyTest` (the shared decision table), two
 `docs-lint`/`req-map`/`wiki-lint` remain as recorded above (one pre-existing
 board error, unrelated).
 
-**Not measured here (environment-bound):** the device E2E round — the
-emulator cannot boot on this host (workspace AGENTS.md). A device round must
-confirm the on-screen text for (a) a NUMBER field showing the pad and
-committing digits/symbols, (b) a password field showing QWERTY with an inert
-한/영 and receiving raw Latin. This is a finding, not a pass.
+**Device E2E measured 2026-11-29 (premise moved).** The workspace note that
+this host has no bootable emulator no longer holds: `emulator-check accel`
+reports `WHPX(10.0.26300) is installed and usable`, AVD `hunmin-e2e` (API 35,
+x86_64) boots, and the full `tools/android-e2e.sh x86_64` PASS includes two new
+rounds: a NUMBER field shows the pad, commits digits (`12`), and its mode slot
+returns to the text keypad; a password field shows the English page with an
+inert 한/영 and receives a keystroke. The AVD reports a QWERTY keyboard
+exposed, so `show_ime_with_hard_keyboard=1` is required for the grid to show —
+the tier already sets that value and asserts both KP12 paths.
+
+Three device findings, recorded rather than hidden:
+
+1. The first numeric round read `''`: `commitSymbolFromTouch` validated the
+   key against every symbol page except the new numeric one. Fixed; E2E then
+   read the field's own text. E1 could not catch this — the seam is a service
+   method, not a pure model — which is why the device round was worth running.
+2. A `TYPE_CLASS_NUMBER` EditText's own `NumberKeyListener` filters `+` out
+   of committed text (measured: `1` where the pad sent `1+`). The pad still
+   offers the owner's math set for fields that accept it; the E2E assertion
+   therefore uses digits, and the editor filter is a risk (§10), not a bug to
+   silently work around.
+3. A `textPassword` EditText masks its text to `•` in uiautomator's hierarchy,
+   so E2E asserts the surface and that a keystroke arrived; the raw Latin
+   identity stays E1's `SecureEditorTest` contract. An MSYS bash bracketed
+   Hangul range matches `•` too (measured) — no byte-range assertion was kept.
+
+`field_text()` in the E2E harness was also changed to read the FOCUSED
+EditText: with three fixture fields the old "first EditText" reading silently
+reported the wrong field.
 
 **Porting note (R3=A1).** The decision is shared as a CONTRACT (the closed
 `EditorHint` vocabulary and the two `true` cells), and this Kotlin file is

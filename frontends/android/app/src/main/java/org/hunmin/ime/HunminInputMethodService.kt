@@ -1477,10 +1477,13 @@ class HunminInputMethodService : InputMethodService() {
     private fun commitSymbolFromTouch(ch: String) {
         val target = currentInputConnection ?: return
         // KP11: validate against the page the key belongs to — Tier 1 or the
-        // extended panel (#312). A character in neither is a caller bug, not
-        // something to silently type. MEASURED: validating against Tier 1 only
-        // rejected the extended panel's own symbols (the picker round read '').
-        val screen = listOfNotNull(symbolScreen, extendedScreen, mathScreen, emojiScreen, kaomojiScreen)
+        // extended panel (#312) or the #333 numeric pad. A character in none
+        // of them is a caller bug, not something to silently type. MEASURED:
+        // validating against Tier 1 only rejected the extended panel's own
+        // symbols (the picker round read ''), and the device E2E round found
+        // the same shape for the numeric pad (it read '' until added here).
+        val screen = listOfNotNull(symbolScreen, extendedScreen, mathScreen,
+            emojiScreen, kaomojiScreen, numericScreen)
             .firstOrNull { ch in it.symbols } ?: return
         touchEngine?.commitWord(target)
         adoptJudgement(touchEngine)
