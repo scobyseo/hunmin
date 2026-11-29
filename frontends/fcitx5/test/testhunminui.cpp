@@ -500,10 +500,57 @@ void scheduleEvent(Instance *instance) {
         FCITX_ASSERT(!kic->inputPanel().candidateList()) << "Escape did not close the window";
         FCITX_ASSERT(panelOf(kic).toString() == "\uac04") << "Escape must leave the composition alone";
 
-        // deactivate() below flushes what is still composing, so 간 lands as a
+        // deactivate() here flushes what is still composing, so 간 lands as a
         // commit. Stated rather than absorbed: it is the IME handing the text
-        // back on focus loss, which is the correct behaviour.
+        // back on focus loss, which is the correct behaviour. Reactivate for
+        // the hint contexts below without leaving an expectation pending.
         tf->call<ITestFrontend::pushCommitExpectation>("\uac04");
+        instance->deactivate();
+        instance->activate();
+
+        // --- editor hints (issue #343): a sensitive field gets raw keys.
+        // New context, after the explicit deactivate/activate above consumed
+        // the candidate flow's commit expectation. The composition is built
+        // first, then the client reports Sensitive -- the half of fcitx5's
+        // PasswordOrSensitive composite that fcitx5 still delivers to the IM
+        // (setting Password after focus deactivates the IM outright on 5.1.19;
+        // measured here and recorded in docs/DESIGN-LINUX-INPUT-HINTS.md).
+        // Both halves of the contract are asserted: the word in flight is
+        // dropped SILENTLY (no commit expectation) and the next key is the
+        // client's.
+        auto hintUuid = tf->call<ITestFrontend::createInputContext>("hintedapp");
+        FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(hintUuid, Key("Control+space"), false));
+        auto *hic = instance->inputContextManager().findByUUID(hintUuid);
+        FCITX_ASSERT(hic) << "no input context for the hint test";
+        FCITX_ASSERT(instance->inputMethod(hic) == "hunmin");
+        tap(hintUuid, Key("k"));
+        FCITX_ASSERT(panelOf(hic).toString() == "\u3131") << "setup did not compose";
+        hic->setCapabilityFlags(CapabilityFlags(CapabilityFlag::Sensitive));
+        FCITX_ASSERT(!tf->call<ITestFrontend::sendKeyEvent>(hintUuid, Key("f"), false))
+            << "a sensitive field must receive the key itself";
+        FCITX_ASSERT(panelOf(hic).toString().empty()) << "the composing word reached the sensitive field";
+        FCITX_ASSERT(!hic->inputPanel().candidateList()) << "the old candidate window survived the purge";
+
+        // Clearing the hint restores the ordinary path; no commit was ever
+        // expected from the purge above.
+        hic->setCapabilityFlags(CapabilityFlags());
+        tap(hintUuid, Key("k"));
+        FCITX_ASSERT(panelOf(hic).toString() == "\u3131");
+        tap(hintUuid, Key("BackSpace"));
+        FCITX_ASSERT(panelOf(hic).toString().empty());
+
+        // Password's own bit, set before focus as a real client does. Whether
+        // fcitx5 answers this by deactivating the IM or by delivering the key
+        // to our bypass, the observable contract is the same: no composition,
+        // no commit, the key belongs to the field.
+        auto pwUuid = tf->call<ITestFrontend::createInputContext>("passwordapp");
+        auto *pic = instance->inputContextManager().findByUUID(pwUuid);
+        FCITX_ASSERT(pic) << "no input context for the password test";
+        pic->setCapabilityFlags(CapabilityFlags(CapabilityFlag::PasswordOrSensitive));
+        tf->call<ITestFrontend::sendKeyEvent>(pwUuid, Key("Control+space"), false);
+        FCITX_ASSERT(!tf->call<ITestFrontend::sendKeyEvent>(pwUuid, Key("k"), false))
+            << "a password field must receive the key itself";
+        FCITX_ASSERT(otherPanelOf(pic).empty()) << "a password field composed text";
 
         instance->deactivate();
     });

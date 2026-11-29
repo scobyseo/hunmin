@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
 #include "hunmin_engine.h"
+#include "editor_hint.h"
 
 #include <hunmin.h>
 
@@ -17,6 +18,9 @@ struct _HunminIbusEngine {
     IBusEngine parent_instance;
     hunmin_state *state;
     hunmin_state_sink sink;
+    /* The last content-type the client reported, in the shared vocabulary.
+     * IBus delivers set-content-type on its own signal, not with a key. */
+    hunmin_editor_hint editor_hint;
     /* The host panel's language indicator. The engine has no own window; the
      * IBus property is where "which mode am I in" belongs, and the API exists
      * at the 1.5.26 floor (unlike ibus_engine_send_message). */
@@ -94,6 +98,60 @@ static void sink_candidates(void *user, int open) {
         hunmin_state_candidate_detail(self->state, hunmin_state_candidate_cursor(self->state));
     ibus_engine_update_auxiliary_text(engine, ibus_text_new_from_string(detail),
                                       *detail ? TRUE : FALSE);
+}
+
+/* ------------------------------------------------------------- editor hint */
+
+/* IBus's side of R3: GTK's purposes arrive verbatim through set-content-type.
+ * `hints` is carried for the common shape but carries no suppression bit on
+ * this lane -- a GTK password field is a PURPOSE, not a hint. */
+static hunmin_editor_hint hunmin_ibus_editor_hint(guint purpose, guint hints) {
+    (void)hints;
+    switch (purpose) {
+    case IBUS_INPUT_PURPOSE_PASSWORD:
+    case IBUS_INPUT_PURPOSE_PIN:
+        return HUNMIN_EDITOR_HINT_PASSWORD;
+    case IBUS_INPUT_PURPOSE_DIGITS:
+    case IBUS_INPUT_PURPOSE_NUMBER:
+        return HUNMIN_EDITOR_HINT_NUMERIC;
+    case IBUS_INPUT_PURPOSE_PHONE:
+        return HUNMIN_EDITOR_HINT_PHONE;
+    case IBUS_INPUT_PURPOSE_URL:
+        return HUNMIN_EDITOR_HINT_URL;
+    case IBUS_INPUT_PURPOSE_EMAIL:
+        return HUNMIN_EDITOR_HINT_EMAIL;
+    case IBUS_INPUT_PURPOSE_NAME:
+    case IBUS_INPUT_PURPOSE_ALPHA:
+        return HUNMIN_EDITOR_HINT_NAME;
+    case IBUS_INPUT_PURPOSE_DATE:
+    case IBUS_INPUT_PURPOSE_DATETIME:
+        return HUNMIN_EDITOR_HINT_DATE;
+    case IBUS_INPUT_PURPOSE_TIME:
+        return HUNMIN_EDITOR_HINT_TIME;
+    case IBUS_INPUT_PURPOSE_TERMINAL:
+        return HUNMIN_EDITOR_HINT_TERMINAL;
+    default:
+        return HUNMIN_EDITOR_HINT_NONE;
+    }
+}
+
+/* Entering a secure field drops the word in flight SILENTLY: flushing would
+ * commit Hangul into a field that must receive only literal Latin input. */
+static void hunmin_set_content_type(IBusEngine *engine, guint purpose, guint hints) {
+    HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(engine);
+    const hunmin_editor_hint before = self->editor_hint;
+    self->editor_hint = hunmin_ibus_editor_hint(purpose, hints);
+    /* The live GTK probe (tools/linux-hint-probe.sh) needs to see that the
+     * client's purpose reached this object. Opt-in so a shipped engine says
+     * nothing about editor fields on an ordinary desktop. */
+    if (g_getenv("HUNMIN_IBUS_HINT_PROBE")) {
+        g_message("hunmin: content-type purpose=%u hints=%u -> hint=%d",
+                  purpose, hints, (int)self->editor_hint);
+    }
+    if (hunmin_editor_hint_should_bypass_engine(self->editor_hint) &&
+        !hunmin_editor_hint_should_bypass_engine(before) && self->state) {
+        hunmin_state_reset(self->state);
+    }
 }
 
 /* --------------------------------------------------------- key translation */
@@ -206,6 +264,10 @@ static gboolean hunmin_process_key_event(IBusEngine *engine, guint keyval, guint
     HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(engine);
     HUNMIN_TRACE_RESET();
     if (self->state == NULL) return declined(keyval);
+    /* R3's platform-local half: a secure field receives the raw key. The
+     * composition was already purged when the content-type signal arrived; do
+     * not reset again here, or every key would publish an empty preedit. */
+    if (hunmin_editor_hint_should_bypass_engine(self->editor_hint)) return declined(keyval);
     /* IBus delivers releases too; the key path is press-driven. */
     if (state & IBUS_RELEASE_MASK) return declined(keyval);
     /* A bare modifier is not composition input and must not end the word in
@@ -336,6 +398,7 @@ static void hunmin_ibus_engine_class_init(HunminIbusEngineClass *klass) {
     IBusEngineClass *engine_class = IBUS_ENGINE_CLASS(klass);
     object_class->dispose = hunmin_ibus_engine_dispose;
     engine_class->process_key_event = hunmin_process_key_event;
+    engine_class->set_content_type = hunmin_set_content_type;
     engine_class->focus_in = hunmin_focus_in;
     engine_class->focus_out = hunmin_focus_out;
     engine_class->reset = hunmin_reset;
