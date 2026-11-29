@@ -862,6 +862,16 @@ IME rather than a one-line call:
   this path); Gboard, measured the same way, stops calling with that switch
   off. The public, deprecated `HAPTIC_FEEDBACK_ENABLED` *is* enforced by the
   platform, which records the attempt as `ignored_for_settings`.
+- **What else the platform gates, measured 2026-11-30** (the arms the first
+  round did not take, with the IME gate open in all of them): **Do Not Disturb
+  does not mute a key press** (`dnd=on` → `finished`, 102 ms), and the global
+  `Settings.System.VIBRATE_ON` **does** (`vibrate_on=0` → `ignored_for_settings`,
+  0 ms). So the user's switches that reach this feature are three — the
+  keyboard-vibration switch (ours to enforce), the deprecated touch-feedback
+  switch and the global vibration switch (the platform's) — and DND is not one
+  of them. That is the current behaviour, recorded rather than assumed; whether
+  it is the *desired* behaviour is the maintainer's (a keyboard that buzzes in
+  DND is what Android's own IMEs do here, but it is a choice).
 - **Applicable at press time**, so a change in Settings takes effect without
   restarting the IME; the switch gates the vibration, not the input.
 

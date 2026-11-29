@@ -465,6 +465,15 @@ gate of our own, the platform's vibration record was:
 | 0 | 1 | `finished`, 103 ms |
 | 1 | 0 | `ignored_for_settings`, 0 ms |
 
+and, measured a week later with the IME gate open (kbvib=1, haptic=1) and only
+the remaining switches varying — the arms the first round left out:
+
+| arm | `dumpsys vibrator_manager` |
+|---|---|
+| baseline, DND off, `vibrate_on=1` | `finished`, 105 ms |
+| **DND on** | `finished`, 102 ms — **DND does not mute a key press** |
+| **`vibrate_on=0`** | `ignored_for_settings`, 0 ms — the global switch does |
+
 `dumpsys vibrator_manager` lists *attempts*, not only played vibrations — which
 is why an earlier arm-count of records read as "the platform did not gate this".
 It gates the effect on the deprecated, public `HAPTIC_FEEDBACK_ENABLED` and
