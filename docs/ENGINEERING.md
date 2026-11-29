@@ -22,6 +22,10 @@ not run is not a pass either.
 **State what is unverified, every time.** "The script runs in 6s under a
 shell but hangs under ctest" is the useful report. "Tests pass" is not.
 
+**빌드 성공은 런타임 성공이 아니다.** 컴파일이 끝났다고 동작을 보고하지 않는다.
+
+**포맷터가 파일을 다시 쓴 뒤에는 현재 파일을 다시 읽고 추론한다.**
+
 **One root cause per commit.** If you are fixing A and discover B, either
 bundle them when the commit message explains why, or leave B staged. Do not
 let an unrelated fix ride along unremarked.

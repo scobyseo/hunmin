@@ -254,6 +254,7 @@ Two rules follow from this and they are not optional:
 - **Document first, and never skip it.** Undocumented work gets repeated.
 - **Record what you got wrong, so it is not repeated** — including that a past
   mistake may later be the right call; say so, and say what would change it.
+- 같은 실패를 반복하지 않는다. stale 결과를 다시 돌리기 전에 최신 결과를 확인한다.
 - **Keep the documents consistent, and ask when two disagree.** Where two
   documents contradict, do not pick the newer one — the older may encode a
   decision, or the newer measurement may be wrong.
@@ -426,6 +427,7 @@ RECORD_AUDIO permission request`.
 - Every task issue carries a **Verification** checklist naming the command or
   tree fact that would prove it, e.g. `ctest --test-dir build -j16 -LE slow`, or
   `grep -n "HUNMIN_AVD" tools/android-e2e.sh`.
+- 이슈 코멘트에서 목표 방향이 바뀌면 이슈의 주요 목표/방향 변경으로 기록한다.
 - The in-repo status board `docs/REMAINING-WORK.md` keeps its machine-readable
   assertion table; `tools/docs-lint.py` check 6 parses it. A claim in an issue
   that has a tree-fact basis keeps a matching assertion row — don't write the
