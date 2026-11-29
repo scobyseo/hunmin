@@ -445,6 +445,11 @@ private:
      * one range earlier, so its first write replaces the copy instead of
      * appending after it. Consumed by the next composition start. */
     std::wstring hostFusedCopy_;
+    /* Issue #350: a key the client owned (English passthrough, Ctrl+V) may
+     * have put text in the document before our next composition starts. When
+     * the host hands that text back as a non-empty selection, composition
+     * start must not rewrite it. Consumed by the next composition start. */
+    bool hostInsertPending_ = false;
     /* The preedit styling channel (S7): owns the GUID atom. */
     std::unique_ptr<DisplayAttr> displayAttr_;
 

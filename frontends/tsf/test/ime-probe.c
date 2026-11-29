@@ -295,7 +295,7 @@ static void send_key(WORD vk, BOOL shift) {
  *   ime-probe.exe --script "\sEnglishsms " --trace round.txt
  *
  * Script syntax: the ordinary --keys characters and escapes, plus %o tokens --
- *   %u Ctrl+Z   %y Ctrl+Y   %a Ctrl+A
+ *   %u Ctrl+Z   %y Ctrl+Y   %a Ctrl+A   %p Ctrl+V (issue #350)
  *   %l Left     %r Right    %h Shift+Left   %j Shift+Right
  *   %g Home     %e End      %m mark (a trace row, no input)
  * The TIP's policy still comes from the environment (HUNMIN_TSF_AUTOSWITCH,
@@ -323,6 +323,7 @@ enum {
     TOK_HOME,
     TOK_END,
     TOK_HANGUL,
+    TOK_PASTE,
     TOK_MARK
 };
 
@@ -460,6 +461,9 @@ static BOOL next_token(const wchar_t **pp, int *op, WORD *vk, BOOL *shift, wchar
             break;
         case L'k':
             *op = TOK_HANGUL;
+            break;
+        case L'p':
+            *op = TOK_PASTE;
             break;
         default:
             *op = TOK_MARK;
@@ -647,6 +651,11 @@ static DWORD WINAPI measure_thread(LPVOID param) {
         case TOK_HANGUL:
             /* The 한/영 key: the TIP's own toggle, not a document edit. */
             send_key_mod(VK_HANGUL, FALSE, FALSE);
+            break;
+        case TOK_PASTE:
+            /* Ctrl+V: the client inserts the clipboard text itself, so the
+             * TIP sees no key for the characters (issue #350's second shape). */
+            send_key_mod((WORD)L'V', FALSE, TRUE);
             break;
         default:
             break;
