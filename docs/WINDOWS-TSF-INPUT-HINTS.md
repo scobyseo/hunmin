@@ -27,7 +27,7 @@ unmerged #333 branch). Requirement prose is not restated here.
 ## 2. The shape
 
 Each frontend maps its own signal to `hunmin_editor_hint`; the single pure
-function `hunmin_editor_hint_should_bypass` answers the shared question. TSF
+function `hunmin_editor_hint_should_bypass_engine` answers the shared question. TSF
 keeps the mechanism local: `CTextService::HintBypass` reads the scope per key
 (an app can change it on the same document), and `PurgeHintComposition` ends
 the live composition with empty text and resets the layer. That is a

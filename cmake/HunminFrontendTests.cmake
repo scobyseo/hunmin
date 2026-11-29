@@ -3,12 +3,8 @@ if(NOT BUILD_TESTING OR NOT Python3_FOUND)
   return()
 endif()
 hunmin_add_test(NAME frontend-invariants COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/check-frontend-invariants.py LABELS tier-D1)
-# #343's R3: one pure decision for fcitx5, IBus and (later) TSF. The frontend
-# lane tests below pin each translation; this pins the shared rule itself.
-add_executable(testeditorhintpolicy frontends/common/test/test_editor_hint.cpp)
-target_include_directories(testeditorhintpolicy PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common)
-target_link_libraries(testeditorhintpolicy PRIVATE GTest::gtest_main)
-hunmin_add_test(NAME frontend-editor-hint-policy COMMAND testeditorhintpolicy LABELS tier-D1)
+# The shared pure decision now lives and is tested in libhunmin (tier A);
+# each frontend lane pins only its own signal translation.
 # The D3 runner's ibus-host text paths, pinned without a daemon (issue #325).
 # tools/d3-expectation-test.sh extracts sim_keys / sim_layer_args /
 # expected_text / inject_keys from tests/e2e/run-d3.sh and drives them against

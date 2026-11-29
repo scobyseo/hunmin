@@ -42,7 +42,7 @@ public:
     }
 
     STDMETHOD(DoEditSession)(TfEditCookie ec) override {
-        *out_ = HUNMIN_EDITOR_HINT_DEFAULT;
+        *out_ = HUNMIN_EDITOR_HINT_NONE;
         ITfProperty *prop = nullptr;
         if (FAILED(ctx_->GetProperty(GUID_PROP_INPUTSCOPE, &prop)) || !prop)
             return S_OK; /* an app that sets no scope keeps today's behaviour */
@@ -83,11 +83,11 @@ private:
 
 hunmin_editor_hint hunmin_tsf_editor_hint_from_scopes(const InputScope *scopes, UINT count) {
     if (!scopes || count == 0)
-        return HUNMIN_EDITOR_HINT_DEFAULT;
+        return HUNMIN_EDITOR_HINT_NONE;
     /* A field may list several scopes (SetInputScopes). A secure one wins
      * whichever position it occupies; among the rest the first specific
      * scope describes the field. */
-    hunmin_editor_hint hint = HUNMIN_EDITOR_HINT_TEXT;
+    hunmin_editor_hint hint = HUNMIN_EDITOR_HINT_NONE;
     for (UINT i = 0; i < count; ++i) {
         switch (scopes[i]) {
         case IS_PASSWORD:
@@ -97,17 +97,17 @@ hunmin_editor_hint hunmin_tsf_editor_hint_from_scopes(const InputScope *scopes, 
         case IS_ALPHANUMERIC_PIN_SET:
             return HUNMIN_EDITOR_HINT_PASSWORD;
         case IS_PRIVATE:
-            if (hint == HUNMIN_EDITOR_HINT_TEXT)
+            if (hint == HUNMIN_EDITOR_HINT_NONE)
                 hint = HUNMIN_EDITOR_HINT_PRIVATE;
             break;
         case IS_URL:
-            if (hint == HUNMIN_EDITOR_HINT_TEXT)
+            if (hint == HUNMIN_EDITOR_HINT_NONE)
                 hint = HUNMIN_EDITOR_HINT_URL;
             break;
         case IS_EMAIL_USERNAME:
         case IS_EMAIL_SMTPEMAILADDRESS:
         case IS_EMAILNAME_OR_ADDRESS:
-            if (hint == HUNMIN_EDITOR_HINT_TEXT)
+            if (hint == HUNMIN_EDITOR_HINT_NONE)
                 hint = HUNMIN_EDITOR_HINT_EMAIL;
             break;
         case IS_DIGITS:
@@ -116,7 +116,7 @@ hunmin_editor_hint hunmin_tsf_editor_hint_from_scopes(const InputScope *scopes, 
         case IS_CURRENCY_AMOUNT:
         case IS_CURRENCY_AMOUNTANDSYMBOL:
         case IS_CURRENCY_CHINESE:
-            if (hint == HUNMIN_EDITOR_HINT_TEXT)
+            if (hint == HUNMIN_EDITOR_HINT_NONE)
                 hint = HUNMIN_EDITOR_HINT_NUMERIC;
             break;
         case IS_TELEPHONE_FULLTELEPHONENUMBER:
@@ -124,7 +124,7 @@ hunmin_editor_hint hunmin_tsf_editor_hint_from_scopes(const InputScope *scopes, 
         case IS_TELEPHONE_AREACODE:
         case IS_TELEPHONE_LOCALNUMBER:
         case IS_NAME_OR_PHONENUMBER:
-            if (hint == HUNMIN_EDITOR_HINT_TEXT)
+            if (hint == HUNMIN_EDITOR_HINT_NONE)
                 hint = HUNMIN_EDITOR_HINT_PHONE;
             break;
         case IS_DATE_FULLDATE:
@@ -136,12 +136,12 @@ hunmin_editor_hint hunmin_tsf_editor_hint_from_scopes(const InputScope *scopes, 
         case IS_TIME_FULLTIME:
         case IS_TIME_HOUR:
         case IS_TIME_MINORSEC:
-            if (hint == HUNMIN_EDITOR_HINT_TEXT)
-                hint = HUNMIN_EDITOR_HINT_DATETIME;
+            if (hint == HUNMIN_EDITOR_HINT_NONE)
+                hint = HUNMIN_EDITOR_HINT_DATE;
             break;
         case IS_SEARCH:
         case IS_SEARCH_INCREMENTAL:
-            if (hint == HUNMIN_EDITOR_HINT_TEXT)
+            if (hint == HUNMIN_EDITOR_HINT_NONE)
                 hint = HUNMIN_EDITOR_HINT_SEARCH;
             break;
         default:
@@ -153,11 +153,11 @@ hunmin_editor_hint hunmin_tsf_editor_hint_from_scopes(const InputScope *scopes, 
 
 hunmin_editor_hint hunmin_tsf_editor_hint_from_context(ITfContext *ctx) {
     if (!ctx)
-        return HUNMIN_EDITOR_HINT_DEFAULT;
-    hunmin_editor_hint hint = HUNMIN_EDITOR_HINT_DEFAULT;
+        return HUNMIN_EDITOR_HINT_NONE;
+    hunmin_editor_hint hint = HUNMIN_EDITOR_HINT_NONE;
     InputScopeReadSession *session = new InputScopeReadSession(ctx, &hint);
     HRESULT hr = S_OK;
     ctx->RequestEditSession(0, session, TF_ES_SYNC | TF_ES_READ, &hr);
     session->Release();
-    return SUCCEEDED(hr) ? hint : HUNMIN_EDITOR_HINT_DEFAULT;
+    return SUCCEEDED(hr) ? hint : HUNMIN_EDITOR_HINT_NONE;
 }

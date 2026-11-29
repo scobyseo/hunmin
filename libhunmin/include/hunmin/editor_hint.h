@@ -3,18 +3,22 @@
  *
  * SPDX-License-Identifier: LGPL-2.1-or-later
  *
- * editor_hint.h - the FRONTEND-SHARED editor-hint policy (issue #344).
+ * editor_hint.h — the ONE frontend-shared editor-hint contract (R3 on #333).
  *
- * Each frontend reads its own platform signal (Android EditorInfo, fcitx5 /
- * IBus capabilities, Windows TSF InputScope) and maps it to one of these
- * values. The decision logic is this one pure function; the mechanism that
- * bypasses composition stays in the frontend. Ruling: issue #333 §9 R3,
- * maintainer 2026-11-29 -- "the frontend owns the hint mode; the DECISION
- * LOGIC is shared as a pure function across frontends; no engine mode flag,
- * no ABI change."
+ * Direction: frontends -> libhunmin. Each frontend reads its own platform
+ * signal (Android EditorInfo, fcitx5 CapabilityFlag, IBus purpose/hints, TSF
+ * InputScope) and translates it into one of these values. The pure decision
+ * lives HERE, in the core include tree; the mechanism that bypasses
+ * composition stays in the frontend. No platform type appears below, no
+ * engine state is added, and no ABI symbol is exported: this is a header-only
+ * contract, and only `hunmin.h` is installed by the package.
  *
- * Header-only and C-compatible: no engine symbol is added, so the ABI list
- * (libhunmin/tests/abi/symbols.txt) is unchanged.
+ * The enum is the union of the values the desktop lanes carried before the
+ * consolidation (#343's frontend/common header and #344's libhunmin header).
+ * PRIVATE and SENSITIVE are deliberately DIFFERENT: TSF's IS_PRIVATE was
+ * measured as reported-but-not-a-password in #344's test, while fcitx5's
+ * CapabilityFlag::Sensitive bypasses today. Merging them would change TSF
+ * behavior; that is a maintainer ruling, not a refactor detail.
  */
 #ifndef HUNMIN_EDITOR_HINT_H_
 #define HUNMIN_EDITOR_HINT_H_
@@ -24,24 +28,34 @@ extern "C" {
 #endif
 
 typedef enum hunmin_editor_hint {
-    HUNMIN_EDITOR_HINT_DEFAULT = 0, /* no hint reported: today's behaviour */
-    HUNMIN_EDITOR_HINT_TEXT,
-    HUNMIN_EDITOR_HINT_PASSWORD, /* secure field: no composition, no judgement */
+    HUNMIN_EDITOR_HINT_NONE = 0, /* no hint reported: today's behavior */
+    /* Fields that must receive the literal key stream and nothing else. */
+    HUNMIN_EDITOR_HINT_PASSWORD,
+    HUNMIN_EDITOR_HINT_SENSITIVE,
+    HUNMIN_EDITOR_HINT_DISABLED,
+    /* Ordinary modes: carried in the vocabulary, no bypass today. Any
+     * autoswitch policy for them is a separate ruling (#333 §9 R5). */
     HUNMIN_EDITOR_HINT_NUMERIC,
     HUNMIN_EDITOR_HINT_PHONE,
     HUNMIN_EDITOR_HINT_EMAIL,
     HUNMIN_EDITOR_HINT_URL,
-    HUNMIN_EDITOR_HINT_DATETIME,
+    HUNMIN_EDITOR_HINT_NAME,
+    HUNMIN_EDITOR_HINT_DATE,
+    HUNMIN_EDITOR_HINT_TIME,
+    HUNMIN_EDITOR_HINT_MULTILINE,
+    HUNMIN_EDITOR_HINT_TERMINAL,
     HUNMIN_EDITOR_HINT_SEARCH,
+    /* Reported but NOT a password decision (TSF IS_PRIVATE, #344). */
     HUNMIN_EDITOR_HINT_PRIVATE
 } hunmin_editor_hint;
 
-/* The whole shared policy for the first ship. Fail open: only a field the
- * platform explicitly calls a password (or a secure PIN variant) bypasses
- * the engine. Autoswitch policy for URL/email/numeric is a separate open
- * question (#333 §9 R5) and is deliberately NOT decided here. */
-static inline int hunmin_editor_hint_should_bypass(hunmin_editor_hint hint) {
-    return hint == HUNMIN_EDITOR_HINT_PASSWORD ? 1 : 0;
+/* The one shared decision. Pure: no frontend object, no engine call, no state.
+ * A secure or raw-editor field gets the key unchanged; everything else keeps
+ * the ordinary composition path. */
+static inline int hunmin_editor_hint_should_bypass_engine(hunmin_editor_hint hint) {
+    return hint == HUNMIN_EDITOR_HINT_PASSWORD ||
+           hint == HUNMIN_EDITOR_HINT_SENSITIVE ||
+           hint == HUNMIN_EDITOR_HINT_DISABLED;
 }
 
 #ifdef __cplusplus

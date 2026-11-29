@@ -175,7 +175,7 @@ reported but keep the ordinary composition path. *Ruling:* issue #333 §9 R3,
 2026-11-29 — the frontend owns the hint mode, the DECISION LOGIC is shared as
 a pure function, and there is no engine mode flag or ABI change.
 *Implementation:* `frontends/tsf/src/inputscope.cpp#hunmin_tsf_editor_hint_from_context`,
-`libhunmin/include/hunmin/editor_hint.h#hunmin_editor_hint_should_bypass`,
+`libhunmin/include/hunmin/editor_hint.h#hunmin_editor_hint_should_bypass_engine`,
 `frontends/tsf/src/keydispatch.cpp#HintBypass`. *Refuted by:* `tsf-test`.
 
 ## Design documents

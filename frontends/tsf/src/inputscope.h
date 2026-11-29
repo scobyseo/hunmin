@@ -22,7 +22,7 @@ hunmin_editor_hint hunmin_tsf_editor_hint_from_scopes(const InputScope *scopes, 
 
 /* The context read: one synchronous read-only edit session, GetValue ->
  * ITfInputScope -> GetInputScopes. A host that does not advertise the
- * property answers HUNMIN_EDITOR_HINT_DEFAULT (fail open). */
+ * property answers HUNMIN_EDITOR_HINT_NONE (fail open). */
 hunmin_editor_hint hunmin_tsf_editor_hint_from_context(ITfContext *ctx);
 
 #endif /* HUNMIN_TSF_INPUTSCOPE_H_ */

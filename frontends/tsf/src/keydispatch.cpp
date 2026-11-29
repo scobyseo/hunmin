@@ -267,7 +267,7 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lPar
  * edit session over GetProperty, not a document write. */
 bool CTextService::HintBypass(ITfContext *pic) {
     editorHint_ = hunmin_tsf_editor_hint_from_context(pic);
-    if (!hunmin_editor_hint_should_bypass(editorHint_))
+    if (!hunmin_editor_hint_should_bypass_engine(editorHint_))
         return false;
     PurgeHintComposition(pic);
     hunmin_logger.log(" editor hint=%d -> pass through, no composition/judgement\n", (int)editorHint_);

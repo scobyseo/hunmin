@@ -567,15 +567,14 @@ Three device findings, recorded rather than hidden:
 EditText: with three fixture fields the old "first EditText" reading silently
 reported the wrong field.
 
-**Porting note (R3=A1) — updated after the desktop merges.** The decision is
-shared as a CONTRACT (the closed `EditorHint` vocabulary and the bypass rule),
-and this Kotlin file is Android's implementation of it, pinned by
-`EditorHintPolicyTest`. #343 and #344 have since landed with **two different C
-headers**: `frontends/common/editor_hint.h` (`..._should_bypass_engine`,
-bypassing PASSWORD/SENSITIVE/DISABLED) and
-`libhunmin/include/hunmin/editor_hint.h` (`..._should_bypass`, bypassing
-PASSWORD only). Android bypasses PASSWORD (plus an unused RAW value), so no
-reachable behavior differs today, but the tree no longer has ONE shared
-function. Which header becomes canonical is a maintainer decision; it is a
-finding here, not a silent choice by this PR. No engine ABI, layout schema or
-judgement rule was added by this work.
+**Porting note (R3=A1, consolidated).** The decision is one core-owned pure
+contract: `libhunmin/include/hunmin/editor_hint.h` defines the closed
+`hunmin_editor_hint` vocabulary and `hunmin_editor_hint_should_bypass_engine()`.
+Android maps `EditorInfo.inputType` into that vocabulary and this Kotlin file
+is its implementation, pinned by `EditorHintPolicyTest`; fcitx5/IBus/TSF map
+their own signals into the same enum. The two C headers that #343/#344 had
+introduced are now one, with the frontend→libhunmin direction restored
+(`docs/architecture.md#§2a`). `PRIVATE` and `SENSITIVE` remain separate values:
+TSF's `IS_PRIVATE` is reported but does not bypass (#344's measured behavior),
+while fcitx5's `Sensitive` does; merging them would be a maintainer ruling.
+No engine ABI, layout schema or judgement rule was added by this work.
