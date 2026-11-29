@@ -185,6 +185,15 @@ protected:
         return last_used_;
     }
 
+    /* A client's content-type signal (issue #343). The vfunc is the same one
+     * ibus-daemon invokes on GTK's set-content-type call, so no D-Bus fake
+     * beyond the engine object already under test is needed. */
+    void SetContentType(guint purpose, guint hints = 0) {
+        const size_t before = Events();
+        IBUS_ENGINE_GET_CLASS(engine_)->set_content_type(engine_, purpose, hints);
+        Settle(before);
+    }
+
     /* Wait until the signals a call produced have all arrived: one event in,
      * then a short quiet window with nothing pending. Shared by Key() and the
      * vfunc calls below (focus_out, candidate_clicked, page_down), which
@@ -268,6 +277,33 @@ TEST_F(IbusUiTest, WordIsCommittedAtTheBoundaryAndThePreeditClears) {
     ASSERT_FALSE(captured_.preedits.empty());
     EXPECT_EQ(captured_.preedits.back().text, "");
     EXPECT_FALSE(captured_.preedits.back().visible) << "the slot is cleared, not left stale";
+}
+
+/* R3 on #343: the IBus lane reads set-content-type and asks the SAME shared
+ * pure policy the fcitx5 lane asks. A GTK PASSWORD purpose must purge the word
+ * without committing it, then let every key through unchanged. */
+TEST_F(IbusUiTest, PasswordPurposePurgesSilentlyAndPassesKeysThrough) {
+    Type("rk"); // "가" in flight
+    ASSERT_FALSE(captured_.preedits.empty());
+    EXPECT_EQ(captured_.preedits.back().text, "가");
+    captured_.commits.clear();
+    captured_.preedits.clear();
+
+    SetContentType(IBUS_INPUT_PURPOSE_PASSWORD, 0);
+    ASSERT_FALSE(captured_.preedits.empty()) << "the purge must clear the published preedit slot";
+    EXPECT_EQ(captured_.preedits.back().text, "");
+    EXPECT_TRUE(captured_.commits.empty()) << "a password field must not receive the composing word";
+
+    captured_.preedits.clear();
+    EXPECT_FALSE(Key('s')) << "the key belongs to the password client";
+    EXPECT_TRUE(captured_.preedits.empty()) << "a bypassed key must not start a new composition";
+    EXPECT_TRUE(captured_.commits.empty());
+
+    // Leaving the secure field restores the ordinary composition path.
+    SetContentType(IBUS_INPUT_PURPOSE_FREE_FORM, 0);
+    EXPECT_TRUE(Key('r'));
+    ASSERT_FALSE(captured_.preedits.empty());
+    EXPECT_EQ(captured_.preedits.back().text, "ㄱ");
 }
 
 /* FE13 on this platform: IBus delivers the Han/Eng keyval, so the engine owns

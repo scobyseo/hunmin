@@ -1,0 +1,132 @@
+# DESIGN-LINUX-INPUT-HINTS — editor hints on the fcitx5 and IBus lanes (issue #343)
+
+Status: **design and measurement record, not a requirement.** The requirement
+home stays `docs/SPEC-*.md`; no REQ id or `docs/REQ-MAP.md` row was added here,
+because issue #343 says that row is written only after a separate ruling. This
+file records what was read, what was run, and where the code lives.
+
+## 1. Source of the rule, and the missing parent document
+
+Issue #343 cites `docs/DESIGN-ANDROID-INPUT-HINTS.md` as its parent and points
+at its §5 and §9 R3. That file is **not present** in this checkout or any ref
+fetched from `origin`, and issue #333 has no comments. The rule actually
+available is the maintainer's comment on #343, quoted verbatim:
+
+> R3 = A1 — the frontend owns the hint mode; the DECISION LOGIC is shared as a
+> pure function across frontends; no engine mode flag, no ABI change. For this
+> Linux issue: read capabilityFlags / set-content-type into a common EditorHint
+> value, call one shared pure policy function (e.g. should_bypass_engine(hint)),
+> and keep the bypass mechanism (raw key delivery / composition purge,
+> engine option untouched) platform-local. The same function is used by #344
+> (TSF).
+
+That quote is the authority for the shape below. The absent parent document is
+a finding, not a reason to invent §5 or §9 content.
+
+## 2. What the signals are
+
+Grades follow `docs/MODES-MEASUREMENT.md` §7. No code was copied from upstream;
+these are behaviour facts read from headers and from the issue's own source
+reads.
+
+### fcitx5
+
+`fcitx::CapabilityFlag` in `Fcitx5/Utils/fcitx-utils/capabilityflags.h` is the
+client's capability set; the adapter reads it with `ic->capabilityFlags()`.
+`PasswordOrSensitive` is the composite of two distinct bits.
+
+| editor state | flag(s) | who reports it | grade |
+|---|---|---|---|
+| password / sensitive | `Password`, `Sensitive`, composite `PasswordOrSensitive` | fcitx5-gtk on GTK input purpose and entry visibility; fcitx5-qt on hidden-text and sensitive-data hints | `readable-prior-art` (issue #343's source reads) |
+| numeric | `Digit`, `Number` | GTK `DIGITS`/`NUMBER`; Qt digits-only / formatted-numbers / prefer-numbers | `readable-prior-art` |
+| phone | `Dialable` | GTK `PHONE`; Qt dialable-only | `readable-prior-art` |
+| email / URL | `Email`, `Url` | GTK purpose; Qt character-class hints | `readable-prior-art` |
+| name / Latin | `Name`, `Alpha` | GTK `NAME`/`ALPHA`; Qt prefer-Latin | `readable-prior-art` |
+| raw editor | `Disable` | Qt `ImEnabled == false` | `readable-prior-art` |
+| date / time | `Date`, `Time` | flags exist in the header; no setting client was found | `readable-prior-art` (finding kept open) |
+| multiline / terminal | `Multiline`, `Terminal` | Qt sets `Multiline`; who sets `Terminal` is unmeasured | `readable-prior-art` |
+
+### IBus
+
+The engine-side vfunc `IBusEngineClass.set_content_type(purpose, hints)` carries
+GTK's `IBusInputPurpose` values through. `IBusCapabilite` is event capability,
+not an editor hint, and is not used here.
+
+| purpose | common value | grade |
+|---|---|---|
+| `PASSWORD`, `PIN` | password | `readable-prior-art` |
+| `DIGITS`, `NUMBER` | numeric | `readable-prior-art` |
+| `PHONE` | phone | `readable-prior-art` |
+| `URL`, `EMAIL` | URL, email | `readable-prior-art` |
+| `NAME`, `ALPHA` | name | `readable-prior-art` |
+| `TERMINAL` (from IBus 1.5.24) | terminal | `readable-prior-art` |
+| `DATE`, `DATETIME`, `TIME` (from IBus 1.5.34) | date / time | `readable-prior-art` |
+
+The Qt-to-IBus path is declared but never set: Qt's IBus proxy declares the
+ContentType D-Bus property and no code in the readable proxy writes it. That
+gap was measured on 2026-11-29 and is recorded here rather than treated as a
+client bug to fix in this frontend. Grade: `readable-prior-art`.
+
+## 3. Live measurement on this host
+
+This is not a claim that real desktop applications were exercised. The
+environment facts came from package queries and isolated probes; no package,
+daemon, or desktop input method was installed, replaced, or reconfigured.
+
+| lane / app class | what was observed | grade |
+|---|---|---|
+| fcitx5, any GTK or Qt app | no fcitx5 runtime package on this host; a live capability-flag read cannot be run here | `unverifiable-here` |
+| IBus, GTK `GtkEntry` with `InputPurpose.PASSWORD` | `tools/linux-hint-probe.sh` ran a real GTK entry in a private D-Bus session. The client selected `IMCTX:ibus`, and the engine logged `content-type purpose=8 hints=0 -> hint=1` — GTK's PASSWORD purpose reached the shared policy. The first probe attempt had no window-manager focus and made no IBus call; the harness fix was `GdkWindow.focus()`, the same one `tests/e2e/gtk-harness.py` uses. | `engine-measured` |
+| IBus, Python IBus client calling `set_content_type(PASSWORD, 0)` | the call was issued against a live private `ibus-daemon` and the hunmin engine was selected; engine receipt is asserted in `engine-d2-ibus-ui` | `engine-measured` |
+| Qt application to IBus | no writer for the ContentType property found in the readable proxy | `readable-prior-art` |
+| terminal (`gnome-terminal` present) | no purpose or hint was observed from the live terminal | `unverifiable-here` |
+| Chromium / Electron (`google-chrome` present) | no live hint was observed; the browser's field classification is not measured here | `unverifiable-here` |
+
+A second, more consequential fcitx5 fact was measured while writing
+`engine-d2-ui`: setting `CapabilityFlag::Password` **after** a context already
+has focus deactivates the input method immediately. The test therefore asserts
+`Sensitive` (the other half of `PasswordOrSensitive`) for the adapter's
+purge-and-decline path, and asserts the `Password` bit with the flag set before
+focus, which is how a real client reports it. Grade: `engine-measured`.
+
+## 4. Design as built
+
+- `frontends/common/editor_hint.h` owns the shared `hunmin_editor_hint` value
+  and the one pure decision `hunmin_editor_hint_should_bypass_engine(hint)`.
+  It is frontend-only: `libhunmin` gains no mode flag, no ABI symbol and no
+  schema field.
+- `HunminAdapter::keyEvent` in `frontends/fcitx5/src/hunminadapter.cpp` maps
+  `capabilityFlags()` into that value. A secure or raw-editor field calls
+  `HunminState::reset()` -- a **silent** drop, never `flush()`, because a flush
+  would commit the in-flight Hangul into the field the person must type in
+  Latin -- clears the candidate window, and declines the key.
+- `hunmin_set_content_type` in `frontends/ibus/src/hunmin_engine.c` maps the
+  GTK purpose into the same value. Entering a secure field calls
+  `hunmin_state_reset()`; `hunmin_process_key_event` then declines every key
+  without re-purging, so a password field does not get an empty preedit event
+  per keystroke.
+- Numeric, phone, email, URL, name, date, time, multiline and terminal values
+  are carried in the common vocabulary but do **not** bypass. An autoswitch
+  policy for those fields is priced by the Android analysis, but no ruling for
+  the desktop lanes is recorded here, so none was implemented.
+
+The bypass is deliberately a decline, not an accepted key: accepting would
+make fcitx5 or IBus believe the input method consumed the character, and the
+client would receive nothing.
+
+## 5. Verification and boundaries
+
+- `frontend-editor-hint-policy` pins the shared pure function without a
+  frontend. `engine-d2-ui` pins fcitx5's mapping, silent purge and raw-key
+  decline. `engine-d2-ibus-ui` pins IBus's `set-content-type` handler, silent
+  purge, raw-key decline and return to composition.
+- The GTK half is an environment-bound procedure, not a ctest tier: run
+  `tools/linux-hint-probe.sh build`; its engine-side assertion is the logged
+  content-type line quoted in §3. The opt-in `HUNMIN_IBUS_HINT_PROBE` message
+  is silent unless that procedure runs.
+- No change to `libhunmin/`, the ABI symbol list, layout data, goldens, or a
+  REQ row. The issue's last checklist item remains explicitly unmet until the
+  maintainer rules on the REQ entry.
+- The per-app live measurement table in §3 is intentionally incomplete. A
+  future session with a real fcitx5 desktop and a Qt-to-IBus probe can replace
+  the `unverifiable-here` rows; this file records the gap, not a verdict.

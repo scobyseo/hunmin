@@ -8,6 +8,7 @@
  * All composition logic lives in libhunmin ??keep this file small (rule #4).
  */
 #include "hunminadapter.h"
+#include "editor_hint.h"
 #include <cstdlib>
 #include <cstring>
 #include <fcitx-config/iniparser.h>
@@ -30,6 +31,54 @@
 #include <fstream>
 
 namespace fcitx {
+
+namespace {
+
+/* fcitx5's side of R3: translate its capability bits into the common value.
+ * Priority is deliberate -- a field that says both Password and Digit is a
+ * password first. The policy that follows is the shared pure function; this
+ * function only names what fcitx5 reported. */
+hunmin_editor_hint editorHintForCapabilities(const CapabilityFlags &flags) {
+    if (flags.test(CapabilityFlag::Password)) {
+        return HUNMIN_EDITOR_HINT_PASSWORD;
+    }
+    if (flags.test(CapabilityFlag::Sensitive)) {
+        return HUNMIN_EDITOR_HINT_SENSITIVE;
+    }
+    if (flags.test(CapabilityFlag::Disable)) {
+        return HUNMIN_EDITOR_HINT_DISABLED;
+    }
+    if (flags.test(CapabilityFlag::Digit) || flags.test(CapabilityFlag::Number)) {
+        return HUNMIN_EDITOR_HINT_NUMERIC;
+    }
+    if (flags.test(CapabilityFlag::Dialable)) {
+        return HUNMIN_EDITOR_HINT_PHONE;
+    }
+    if (flags.test(CapabilityFlag::Email)) {
+        return HUNMIN_EDITOR_HINT_EMAIL;
+    }
+    if (flags.test(CapabilityFlag::Url)) {
+        return HUNMIN_EDITOR_HINT_URL;
+    }
+    if (flags.test(CapabilityFlag::Name) || flags.test(CapabilityFlag::Alpha)) {
+        return HUNMIN_EDITOR_HINT_NAME;
+    }
+    if (flags.test(CapabilityFlag::Date)) {
+        return HUNMIN_EDITOR_HINT_DATE;
+    }
+    if (flags.test(CapabilityFlag::Time)) {
+        return HUNMIN_EDITOR_HINT_TIME;
+    }
+    if (flags.test(CapabilityFlag::Multiline)) {
+        return HUNMIN_EDITOR_HINT_MULTILINE;
+    }
+    if (flags.test(CapabilityFlag::Terminal)) {
+        return HUNMIN_EDITOR_HINT_TERMINAL;
+    }
+    return HUNMIN_EDITOR_HINT_NONE;
+}
+
+} // namespace
 
 #ifdef HUNMIN_TRACE
 /* Tier C trace mode (docs/trace-spec.md step 2), enabled at build time with
@@ -499,6 +548,15 @@ public:
 
     bool hasLayer() const { return preedit_ != nullptr; }
 
+    /* A secure field gets a purge only when there is something to purge:
+     * resetting an already-empty layer on every raw key would publish a
+     * needless empty preedit to the client. */
+    bool hasComposition() const {
+        if (!preedit_) return false;
+        const char *shown = hunmin_buffered_preedit_display(preedit_);
+        return shown && *shown;
+    }
+
     void reset() {
         if (preedit_) {
             hunmin_buffered_preedit_reset(preedit_);
@@ -833,6 +891,18 @@ void HunminAdapter::keyEvent(const InputMethodEntry &entry, KeyEvent &keyEvent) 
         return;
     }
     auto *state = keyEvent.inputContext()->propertyFor(&factory_);
+    if (hunmin_editor_hint_should_bypass_engine(
+            editorHintForCapabilities(keyEvent.inputContext()->capabilityFlags()))) {
+        /* R3's platform-local half: drop the word in flight SILENTLY (flush
+         * would commit Hangul into a password the person must type in Latin),
+         * clear any candidate window that belonged to it, and decline the key
+         * so the client receives the literal keystroke. */
+        if (state->hasComposition()) {
+            state->reset();
+            keyEvent.inputContext()->inputPanel().setCandidateList(nullptr);
+        }
+        return;
+    }
     state->keyEvent(layoutFor(entry), keyEvent);
 }
 
