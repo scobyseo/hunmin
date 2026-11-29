@@ -104,7 +104,7 @@ endif()
 # because tools/docs-lint.py check 6 greps the sources for add_test(NAME id).
 add_executable(tsf-test tsf-test.cpp
     tsf-config-test.cpp tsf-judgement-test.cpp tsf-settings-test.cpp tsf-candidate-test.cpp
-    tsf-inputscope-test.cpp
+    tsf-inputscope-test.cpp tsf-passthrough-test.cpp
     tsf-langbaritem-test.cpp tsf-datadir-test.cpp tsf-legacy-test.cpp
     tsf-registration-test.cpp tsf-session-test.cpp mock-tsf-registration.cpp
     ${HUNMIN_TSF_REPO_ROOT}/third_party/cJSON/cJSON.c

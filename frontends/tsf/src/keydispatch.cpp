@@ -237,8 +237,16 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lPar
      * shipped, and the interim delivery keeps it too: that path cannot carry the
      * judgement (ruled 2026-11-02), so the feature is off there and the engine
      * is not given keys it cannot act on. */
-    if (!hangulMode_ && !AutoswitchOn())
+    if (!hangulMode_ && !AutoswitchOn()) {
+        /* The host writes this key into its own document. Remember that a
+         * client insert is pending so the next composition can keep it if
+         * the host hands it back as a selection (issue #350). A modifier
+         * itself is not text; Ctrl+V is the paste gesture we can see. */
+        const uint32_t base = VkToBase(wParam);
+        if ((base >= 0x20 && base <= 0x7E) || ((hunmin_tsf_keymods_from_state() & HUNMIN_TSF_KEYMOD_CTRL) && wParam == 'V'))
+            hostInsertPending_ = true;
         return S_OK; // passthrough English
+    }
     /* The two candidate surfaces stay Hangul-mode things: a Hanja lookup of a
      * Latin word is not a question anyone asked, and opening a list in English
      * mode would make a passthrough key dead. */
@@ -283,6 +291,7 @@ void CTextService::PurgeHintComposition(ITfContext *pic) {
     if (composition_)
         CompositionEnd(pic, L"");
     hostFusedCopy_.clear();
+    hostInsertPending_ = false;
     compText_.clear();
     ComposeReset();
 }
@@ -292,6 +301,7 @@ void CTextService::TrackKeyContext(ITfContext *pic) {
         return;
     if (lastCtx_)
         lastCtx_->Release();
+    hostInsertPending_ = false; /* the client text belonged to the old document */
     lastCtx_ = pic;
     if (lastCtx_)
         lastCtx_->AddRef();
@@ -573,6 +583,10 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
      * key-state registration (keybinding.h) covers both with one
      * registered provider. */
     const unsigned int mods = hunmin_tsf_keymods_from_state();
+    /* Ctrl+V in hangul mode is also the client's text, not a composition key
+     * (issue #350's paste shape): the host inserts after this pass. */
+    if ((mods & HUNMIN_TSF_KEYMOD_CTRL) && wParam == 'V')
+        hostInsertPending_ = true;
     /* The engine caps option, fed per event beside the modifier snapshot
      * (issue #112, ruling "wire and make it common to all platform"):
      * one set per key event, 1 when the platform CapsLock is toggled on,

@@ -188,7 +188,24 @@ public:
                      * (issue #144) keeps that copy: start this composition one
                      * range earlier so its first write REPLACES the copy
                      * instead of appending after it. */
-                    svc_->AdoptHostFusedCopy(ec, sel.range);
+                    const bool adopted = svc_->AdoptHostFusedCopy(ec, sel.range);
+                    /* Issue #350: a client-owned key (English passthrough,
+                     * Ctrl+V) may have inserted text that the host hands
+                     * back as a non-empty selection. A fused copy of OUR
+                     * composition is ours to replace; anything else at this
+                     * boundary belongs to the client, so start AFTER it
+                     * instead of overwriting it. */
+                    if (svc_->hostInsertPending_) {
+                        if (!adopted) {
+                            WCHAR first = 0;
+                            ULONG covered = 0;
+                            if (SUCCEEDED(sel.range->GetText(ec, 0, &first, 1, &covered)) && covered > 0) {
+                                sel.range->Collapse(ec, TF_ANCHOR_END);
+                                hunmin_logger.log(" host insert: kept client text before composition\n");
+                            }
+                        }
+                        svc_->hostInsertPending_ = false;
+                    }
                     HRESULT hs = cc->StartComposition(ec, sel.range, static_cast<ITfCompositionSink *>(svc_), &svc_->composition_);
                     if (SUCCEEDED(hs) && svc_->composition_) {
                         svc_->compCtx_ = ctx_;
@@ -529,6 +546,7 @@ void CTextService::BoundaryFlush(ITfContext *pic) {
     hunmin_logger.log(" boundary, display=%zu\n", ComposeDisplay().size());
     delivery_->Boundary(pic);
     ApplyJudgement(pic);
+    hostInsertPending_ = false; /* a boundary settled the client's insert */
 }
 
 /* The caret rect the candidate popup anchors to: one read-only edit
