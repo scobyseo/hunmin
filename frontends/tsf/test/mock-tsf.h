@@ -19,6 +19,7 @@
  * per-syllable drip.
  */
 #pragma once
+#include <inputscope.h>
 #include <msctf.h>
 #include <string>
 #include <vector>
@@ -59,6 +60,55 @@ class MockContext;
 class MockProperty;
 class MockComposition;
 class MockContextComposition;
+
+/* The editor's InputScope property (issue #344). GetInputScopes hands out a
+ * CoTaskMem-allocated array, the same ownership the real ITfInputScope uses,
+ * so the adapter's read path is exercised rather than a shortcut. */
+class MockInputScope : public ITfInputScope, public RefCount {
+public:
+    explicit MockInputScope(const std::vector<InputScope> &scopes) : ref_(1), scopes_(scopes) {}
+    STDMETHOD(GetInputScopes)(InputScope **pprgInputScopes, UINT *pcCount) override {
+        if (!pprgInputScopes || !pcCount)
+            return E_INVALIDARG;
+        *pcCount = (UINT)scopes_.size();
+        *pprgInputScopes = nullptr;
+        if (scopes_.empty())
+            return S_OK;
+        InputScope *a = (InputScope *)CoTaskMemAlloc(sizeof(InputScope) * scopes_.size());
+        if (!a)
+            return E_OUTOFMEMORY;
+        for (size_t i = 0; i < scopes_.size(); ++i)
+            a[i] = scopes_[i];
+        *pprgInputScopes = a;
+        return S_OK;
+    }
+    TSF_MOCK_STUB(GetPhrase, BSTR **ppbstrPhrases, UINT *pcCount)
+    TSF_MOCK_STUB(GetRegularExpression, BSTR *pbstrRegExp)
+    TSF_MOCK_STUB(GetSRGS, BSTR *pbstrSRGS)
+    TSF_MOCK_STUB(GetXML, BSTR *pbstrXML)
+    STDMETHOD(QueryInterface)(REFIID riid, void **ppv) override {
+        if (!ppv)
+            return E_INVALIDARG;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfInputScope)) {
+            *ppv = static_cast<ITfInputScope *>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHOD_(ULONG, AddRef)() override { return (ULONG)InterlockedIncrement(&ref_); }
+    STDMETHOD_(ULONG, Release)() override {
+        ULONG r = (ULONG)InterlockedDecrement(&ref_);
+        if (r == 0)
+            delete this;
+        return r;
+    }
+
+private:
+    LONG ref_;
+    std::vector<InputScope> scopes_;
+};
 
 // One range bound to context anchors at creation time. The adapter's edit
 // sessions do GetSelection -> SetText -> Collapse(TF_ANCHOR_END) -> SetSelection.
@@ -214,7 +264,7 @@ private:
 // The display-attribute property channel: records SetValue/Clear.
 class MockProperty : public ITfProperty, public RefCount {
 public:
-    explicit MockProperty(MockContext *ctx) : ref_(1), ctx_(ctx) {}
+    explicit MockProperty(MockContext *ctx, bool inputScope = false) : ref_(1), ctx_(ctx), inputScope_(inputScope) {}
     STDMETHOD(FindRange)(TfEditCookie ec, ITfRange *pRange, ITfRange **ppRange, TfAnchor aPos) override {
         (void)ec;
         (void)pRange;
@@ -237,12 +287,7 @@ public:
         (void)pTargetRange;
         return E_NOTIMPL;
     }
-    STDMETHOD(GetValue)(TfEditCookie ec, ITfRange *pRange, VARIANT *pvarValue) override {
-        (void)ec;
-        (void)pRange;
-        (void)pvarValue;
-        return E_NOTIMPL;
-    }
+    STDMETHOD(GetValue)(TfEditCookie ec, ITfRange *pRange, VARIANT *pvarValue) override;
     STDMETHOD(GetContext)(ITfContext **ppContext) override {
         (void)ppContext;
         return E_NOTIMPL;
@@ -265,6 +310,7 @@ private:
     ~MockProperty() = default;
     LONG ref_;
     MockContext *ctx_;
+    bool inputScope_ = false;
 };
 
 // The document. RequestEditSession executes the session synchronously -- the
@@ -277,6 +323,11 @@ public:
     std::wstring doc; // the client document text
     std::vector<std::wstring> insertions; // one entry per NON-composition SetText, in order
     int sessionCount = 0;
+
+    // GUID_PROP_INPUTSCOPE channel (issue #344): empty = the app advertises
+    // nothing; otherwise GetValue returns an ITfInputScope over these scopes.
+    std::vector<InputScope> inputScopes;
+    int inputScopeReads = 0;
 
     // Composition channel (issue #98): what StartComposition/EndComposition
     // did, the rewritten composition text per SetText through a composition
@@ -859,11 +910,30 @@ inline HRESULT MockContext::StartComposition(TfEditCookie ecWrite, ITfRange *pCo
 inline HRESULT MockContext::GetProperty(REFGUID guidProp, ITfProperty **ppProp) {
     if (!ppProp)
         return E_INVALIDARG;
-    /* Only the display-attribute property exists in this mock; anything
-     * else is not something the adapter asks for today. */
+    if (IsEqualGUID(guidProp, GUID_PROP_INPUTSCOPE)) {
+        ++inputScopeReads;
+        *ppProp = new MockProperty(this, true);
+        return S_OK;
+    }
+    /* The display-attribute property is the other GetProperty this adapter
+     * uses; anything else stays unimplemented so a new use fails loudly. */
     if (!IsEqualGUID(guidProp, GUID_PROP_ATTRIBUTE))
         return E_NOTIMPL;
     *ppProp = new MockProperty(this);
+    return S_OK;
+}
+
+inline HRESULT MockProperty::GetValue(TfEditCookie ec, ITfRange *pRange, VARIANT *pvarValue) {
+    (void)ec;
+    (void)pRange;
+    if (!inputScope_ || !pvarValue)
+        return E_INVALIDARG;
+    VariantInit(pvarValue);
+    if (ctx_->inputScopes.empty())
+        return S_FALSE;
+    MockInputScope *scope = new MockInputScope(ctx_->inputScopes);
+    pvarValue->vt = VT_UNKNOWN;
+    pvarValue->punkVal = static_cast<IUnknown *>(scope); /* the variant owns the ref */
     return S_OK;
 }
 
@@ -885,7 +955,7 @@ inline HRESULT MockProperty::Clear(TfEditCookie ec, ITfRange *pRange) {
 inline HRESULT MockProperty::GetType(GUID *pguid) {
     if (!pguid)
         return E_INVALIDARG;
-    *pguid = GUID_PROP_ATTRIBUTE;
+    *pguid = inputScope_ ? GUID_PROP_INPUTSCOPE : GUID_PROP_ATTRIBUTE;
     return S_OK;
 }
 

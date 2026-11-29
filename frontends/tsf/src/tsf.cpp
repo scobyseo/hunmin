@@ -659,6 +659,8 @@ HunminTsfSnapshot CTextService::Snapshot() {
     if (s.composing.size() <= s.display.size())
         s.finished = s.display.substr(0, s.display.size() - s.composing.size());
     s.hangulMode = hangulMode_;
+    s.editorHint = (int)editorHint_;
+    s.hintBypass = hunmin_editor_hint_should_bypass(editorHint_) != 0;
     s.legacyMode = legacyMode_;
     s.interimForce = interimForce_;
     /* The ENGINE's answer, not the stored one: a refused value reads 0 here. */

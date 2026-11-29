@@ -42,6 +42,7 @@ include_directories(${CMAKE_CURRENT_BINARY_DIR})
 add_executable(tsf-trace-emit trace-emit.cpp ../src/tsf.cpp ../src/ids.cpp
                    ../src/registration.cpp ../src/delivery.cpp
                    ../src/candidates.cpp ../src/displayattr.cpp
+                   ../src/inputscope.cpp
                    ../src/datadir.cpp ../src/composition.cpp ../src/keydispatch.cpp ../src/settingspath.cpp ../src/langbar.cpp ../src/keybinding.cpp
                    ../src/config.cpp ../src/settings.cpp ../src/settingsrows.cpp
                    ../src/settingsdialog.cpp ../src/settingslaunch.cpp
@@ -103,13 +104,14 @@ endif()
 # because tools/docs-lint.py check 6 greps the sources for add_test(NAME id).
 add_executable(tsf-test tsf-test.cpp
     tsf-config-test.cpp tsf-judgement-test.cpp tsf-settings-test.cpp tsf-candidate-test.cpp
+    tsf-inputscope-test.cpp
     tsf-langbaritem-test.cpp tsf-datadir-test.cpp tsf-legacy-test.cpp
     tsf-registration-test.cpp tsf-session-test.cpp mock-tsf-registration.cpp
     ${HUNMIN_TSF_REPO_ROOT}/third_party/cJSON/cJSON.c
     ../src/tsf.cpp ../src/ids.cpp ../src/registration.cpp
     ../src/delivery.cpp ../src/candidates.cpp
     ../src/langbar.cpp ../src/displayattr.cpp ../src/datadir.cpp
-    ../src/composition.cpp ../src/keydispatch.cpp ../src/settingspath.cpp
+    ../src/inputscope.cpp ../src/composition.cpp ../src/keydispatch.cpp ../src/settingspath.cpp
     ../src/keybinding.cpp ../src/config.cpp
     ../src/settings.cpp ../src/settingsrows.cpp ../src/settingsdialog.cpp
     ../src/settingslaunch.cpp ../src/settingsprovider.cpp

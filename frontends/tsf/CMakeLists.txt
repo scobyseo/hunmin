@@ -38,6 +38,7 @@ add_library(hunmin-tsf MODULE
     src/delivery.cpp
     src/candidates.cpp
     src/displayattr.cpp
+    src/inputscope.cpp
     src/datadir.cpp
     src/composition.cpp
     src/keydispatch.cpp
