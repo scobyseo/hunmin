@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "keypad-numeric",
+  "name": {
+    "en": "Numeric pad",
+    "ko": "숫자 키패드"
+  },
+  "source": "Issue #333 (owner's numeric case, 2026-11-27): digits plus + - / * = and . , : ; ( ) [ ]. Geometry is design N1 (fcitx5-android's measured calculator form) with the KP9 mode row; design analysis docs/DESIGN-ANDROID-INPUT-HINTS.md §6.3. App-read frontend data (KP11 pattern): the engine never loads this file.",
+  "x-notes": {
+    "contract": "tools/symbol-data-check.py (ctest keypad-symbol-data) pins this inventory and the function-id vocabulary; SymbolScreen.kt parses it; KeypadModel.numericRows draws it.",
+    "engine": "Digits and symbols commit directly through commitSymbolFromTouch (flush first); no composition, no judgement, no ABI/schema change.",
+    "entry": "Automatic on a NUMBER/PHONE/DATETIME editor (measured prior art: HeliBoard, FlorisBoard, fcitx5-android all switch at onStartInput). The language-toggle slot returns to the text keypad."
+  },
+  "rows": [
+    { "kind": "symbols", "keys": ["+", "1", "2", "3", "/", "="] },
+    { "kind": "symbols", "keys": ["-", "4", "5", "6", "(", ")"] },
+    { "kind": "symbols", "keys": ["*", "7", "8", "9", "[", "]"] },
+    { "kind": "symbols", "keys": [",", ".", ":", ";", "0"] },
+    { "kind": "function", "keys": ["language-toggle", "backspace", "enter"] }
+  ]
+}

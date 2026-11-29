@@ -1,8 +1,7 @@
 add_fcitx5_addon(hunmin_addon hunminadapter.cpp)
 
-# The editor-hint decision is shared with IBus (and later TSF); it lives in a
-# frontend-only header so libhunmin's ABI does not learn about editor fields.
-target_include_directories(hunmin_addon PRIVATE ${CMAKE_SOURCE_DIR}/frontends/common)
+# The editor-hint decision is the one core-owned pure contract:
+# libhunmin/include/hunmin/editor_hint.h, reached via the hunmin target below.
 
 # fcitx dlopens <Library>.so from the addon dir: file must be libhunmin.so
 # (core libhunmin.so.0 is a DT_NEEDED, resolved by soname — same layout as

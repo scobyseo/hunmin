@@ -20,6 +20,21 @@ Status: **shape + contract reference only** — no design verdict, no implementa
 - **Frontend owned**: key mapping, preedit/candidate display, per-IM settings, on/off *surface* (ReqMode13) — the engine owns the state, the frontend exposes it.
 - **None owned in the core**: anything that differs between frontends (adaptation of the same rule to different event spaces) belongs in the frontend, not `libhunmin`.
 
+## 2a. Dependency direction
+
+The allowed direction is **frontends → libhunmin**, never the reverse:
+`libhunmin` sources and headers never include a frontend path, and every
+frontend reaches the core through the `hunmin` target / installed ABI. A rule
+that is the SAME in every frontend (for example the pure editor-hint bypass
+decision) lives in `libhunmin` as a platform-free contract; the translation
+of each platform's signal into that contract stays in the frontend. This is
+why `libhunmin/include/hunmin/editor_hint.h` owns the shared `hunmin_editor_hint`
+vocabulary and `hunmin_editor_hint_should_bypass_engine()`, while fcitx5,
+IBus, TSF and Android each read their own signal. Header-only contracts add
+no ABI symbol; `hunmin.h` and `hunmin/editor_hint.h` are installed by the
+`libhunmin-dev` package, while `libhunmin` itself carries only the runtime
+library.
+
 ## 3. The language-detection question (ReqMode8) — design, now decided
 
 Requirement (SPEC-MODES.md): a single judgement rule, owned by one component,

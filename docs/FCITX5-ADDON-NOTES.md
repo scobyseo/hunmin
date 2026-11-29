@@ -290,8 +290,8 @@ From the same wiki. Two techniques we should be using and are not:
 - Log categories exist so you can enable *only* the log you want; that is the
   mechanism behind §4's per-source-file tag rule.
 
-Not yet verified against our setup: Xephyr is not in our ENVIRONMENT.md
-inventory, and D3 currently uses Xvfb without a window manager, so the
+Not yet verified against our setup: Xephyr is a prerequisite only for the
+nested-server debug recipe, and D3 uses Xvfb without a window manager, so the
 focus-out path may or may not be implicated. Stated as a lead, not a finding.
 
 ## 9. Key injection: XTEST, not uinput

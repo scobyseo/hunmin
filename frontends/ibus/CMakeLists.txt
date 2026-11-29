@@ -24,9 +24,8 @@ pkg_check_modules(GIO QUIET IMPORTED_TARGET GLOBAL gio-2.0)
 target_link_libraries(hunmin_ibus_store PUBLIC PkgConfig::IBUS PkgConfig::GIO)
 
 add_library(hunmin_ibus_engine STATIC src/hunmin_engine.c src/settings.c)
-# One pure editor-hint policy shared with the fcitx5 addon (and later TSF).
-# PUBLIC because the D2 runner calls the engine's set_content_type vfunc.
-target_include_directories(hunmin_ibus_engine PUBLIC ${CMAKE_SOURCE_DIR}/frontends/common)
+# The pure editor-hint contract comes from libhunmin via hunmin_ibus_state's
+# PUBLIC link; no frontend-local include directory is needed.
 target_link_libraries(hunmin_ibus_engine PUBLIC hunmin_ibus_state hunmin_ibus_store PkgConfig::IBUS)
 
 # The five stored rows (docs/SPEC-FRONTEND.md §FE17). The schema is compiled into

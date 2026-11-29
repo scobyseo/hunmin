@@ -28,4 +28,26 @@
         android:inputType="textMultiLine"
         android:saveEnabled="false" />
 
+    <!-- Issue #333's hint rounds: real editors whose inputType the IME sees
+         through EditorInfo. The ids are harness contracts, like `editor`. -->
+    <EditText
+        android:id="@+id/numberEditor"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:hint="Number field"
+        android:imeOptions="flagNoExtractUi"
+        android:inputType="number"
+        android:saveEnabled="false" />
+
+    <EditText
+        android:id="@+id/passwordEditor"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:hint="Password field"
+        android:imeOptions="flagNoExtractUi"
+        android:inputType="textPassword"
+        android:saveEnabled="false" />
+
 </LinearLayout>

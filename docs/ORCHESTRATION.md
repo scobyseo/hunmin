@@ -14,9 +14,10 @@ orca skills get orchestration --references         # the seven action-gate refer
 orca skills get orchestration --reference references/coordinator-loop.md
 ```
 
-The host facts — where Orca is installed, how the shim resolves, what the AVD is —
-stay in [`ENVIRONMENT.md` §Orca GUI](ENVIRONMENT.md#orca-gui-installed-terminaleditor--worktree-orchestration).
-This file is the procedure. `AGENTS.md` points here and holds nothing of this.
+The orchestration procedure itself stays in this file. `docs/ENVIRONMENT.md`
+holds only the generic rule that the environment is detected with
+`orca agent-context --json`, not where Orca is installed or what the AVD is;
+those are host facts.
 
 ---
 

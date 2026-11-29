@@ -8,7 +8,7 @@
  * All composition logic lives in libhunmin ??keep this file small (rule #4).
  */
 #include "hunminadapter.h"
-#include "editor_hint.h"
+#include <hunmin/editor_hint.h>
 #include <cstdlib>
 #include <cstring>
 #include <fcitx-config/iniparser.h>

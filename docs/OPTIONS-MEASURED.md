@@ -380,7 +380,7 @@ at 51.63 s.
 `.github/workflows/ci.yml` defines **seven** job blocks as of 2026-10-13 —
 `linux`, `android`, `deb`, `android-release`, `mingw`, `windows` (disabled,
 `if: false`, issue #51) and `nightly-fuzz` — on `push`, `pull_request` and a
-daily `schedule`. `docs/ENVIRONMENT.md` §CI carries the table; an earlier
+daily `schedule`. `docs/ENVIRONMENT.md` §CI carries the lane requirements; an earlier
 version of this file listed four jobs and claimed there was no nightly job,
 which was already false before the fuzz job existed. `docs/REMAINING-WORK.md`
 item **N2** proposes a nightly/fuzz tier and is listed as not started: the
@@ -2986,11 +2986,13 @@ The key row is CAPTURE, not a text field — TSF15's rule, and the spelling of a
 `hunmin_ibus_key_entry_from_event` in `settings.c`, not the window, so the UI cannot hold a second
 opinion about `Alt_R` or about the two corners the engine refuses.
 
-Two costs it paid, both now in `docs/ENVIRONMENT.md`: this host has the GTK3 *runtime* but no
-development files, so the headers came from jammy's dev packages extracted into
-`~/toolchains/gtk3` (the `.pc` files need `includedir`/`libdir` repointed and the dangling `.so`
-symlinks fixed); and GDK picks Wayland over `DISPLAY`, so a headless check needs
-`GDK_BACKEND=x11` — without it the window never maps and `xwininfo` shows nothing. The CMake
+Two costs the IBus UI lane paid, now stated as requirements rather than host
+inventory: the GTK3 dev files are needed at build time (extracting a dev
+package is one way to supply them when the runtime alone is present — repoint
+the `.pc` include/lib dirs and relink any dangling `.so` symlink); and GDK
+picks Wayland over `DISPLAY`, so a headless check needs
+`GDK_BACKEND=x11` — without it the window never maps and `xwininfo` shows
+nothing. The CMake
 target is optional (`pkg_check_modules(GTK3 QUIET …)`), so the engine and its store build on a
 host with no toolkit at all.
 

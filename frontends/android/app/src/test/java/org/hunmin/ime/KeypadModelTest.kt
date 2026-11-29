@@ -291,6 +291,38 @@ class KeypadModelTest {
     }
 
     @Test
+    fun `the numeric pad is the #333 inventory, directly committed`() {
+        val screen = SymbolScreen.parse(File(repoRoot,
+            "frontends/android/app/src/main/assets/keypad/numeric.json").readText())
+        val rows = KeypadModel.numericRows(screen)
+        assertEquals(screen.rows.map { it.keys }, rows.map { r -> r.map { it.id } })
+        val symbols = rows.flatten().filter { it.kind == KeypadKey.Kind.SYMBOL }
+        // digits 0-9 + the five math symbols + the eight delimiters.
+        assertEquals(23, symbols.size)
+        assertEquals(
+            setOf("+", "-", "*", "/", "=", ",", ".", ":", ";", "(", ")", "[", "]"),
+            symbols.map { it.id }.toSet() - ('0'..'9').map { it.toString() }.toSet(),
+        )
+        // No composing: a numeric key is a direct commit, not an engine key.
+        assertTrue(symbols.none { it.keyCode >= 0 })
+        // The mode-key slot survives (KP9) to return to the text keypad.
+        assertEquals(listOf("language-toggle"),
+            rows.flatten().filter { it.kind == KeypadKey.Kind.MODE }.map { it.id })
+    }
+
+    @Test
+    fun `the numeric pad remembers the mode to restore`() {
+        val s = KeypadState()
+        s.enterNumeric(hangulMode = false)
+        assertEquals(KeypadState.Page.NUMERIC, s.page)
+        assertFalse("KP9: return the original mode, not a toggle", s.returnToText())
+        assertEquals(KeypadState.Page.TEXT, s.page)
+        s.enterNumeric(hangulMode = true)
+        s.modeChanged(hangulMode = false)
+        assertEquals("a mode drift invalidates the return memory", KeypadState.Page.TEXT, s.page)
+    }
+
+    @Test
     fun `content descs name identities, not labels`() {
         val rows = KeypadModel.textRows(caps("dubeolsik"), shift = false)
         val q = rows.flatten().first { it.id == "q" }

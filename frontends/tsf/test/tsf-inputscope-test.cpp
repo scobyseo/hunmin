@@ -60,13 +60,13 @@ struct Service {
 TEST(TsfInputScopePolicyTest, SecureScopesAreTheOnlyBypass) {
     const InputScope url[] = {IS_URL};
     EXPECT_EQ(hunmin_tsf_editor_hint_from_scopes(url, 1), HUNMIN_EDITOR_HINT_URL);
-    EXPECT_EQ(hunmin_editor_hint_should_bypass(HUNMIN_EDITOR_HINT_URL), 0);
+    EXPECT_EQ(hunmin_editor_hint_should_bypass_engine(HUNMIN_EDITOR_HINT_URL), 0);
 
     const InputScope pw[] = {IS_PASSWORD};
     const InputScope pin[] = {IS_NUMERIC_PIN};
     EXPECT_EQ(hunmin_tsf_editor_hint_from_scopes(pw, 1), HUNMIN_EDITOR_HINT_PASSWORD);
     EXPECT_EQ(hunmin_tsf_editor_hint_from_scopes(pin, 1), HUNMIN_EDITOR_HINT_PASSWORD);
-    EXPECT_EQ(hunmin_editor_hint_should_bypass(HUNMIN_EDITOR_HINT_PASSWORD), 1);
+    EXPECT_EQ(hunmin_editor_hint_should_bypass_engine(HUNMIN_EDITOR_HINT_PASSWORD), 1);
 
     /* A field may advertise several scopes: a secure one wins wherever it
      * appears, so an app cannot accidentally make its password composable by
@@ -76,11 +76,11 @@ TEST(TsfInputScopePolicyTest, SecureScopesAreTheOnlyBypass) {
 
     /* Fail open: no scopes at all, and scopes nobody ruled on, keep today's
      * composition path. PRIVATE is reported but not a password decision. */
-    EXPECT_EQ(hunmin_tsf_editor_hint_from_scopes(nullptr, 0), HUNMIN_EDITOR_HINT_DEFAULT);
+    EXPECT_EQ(hunmin_tsf_editor_hint_from_scopes(nullptr, 0), HUNMIN_EDITOR_HINT_NONE);
     const InputScope priv[] = {IS_PRIVATE};
     EXPECT_EQ(hunmin_tsf_editor_hint_from_scopes(priv, 1), HUNMIN_EDITOR_HINT_PRIVATE);
-    EXPECT_EQ(hunmin_editor_hint_should_bypass(HUNMIN_EDITOR_HINT_PRIVATE), 0);
-    EXPECT_EQ(hunmin_editor_hint_should_bypass(HUNMIN_EDITOR_HINT_DEFAULT), 0);
+    EXPECT_EQ(hunmin_editor_hint_should_bypass_engine(HUNMIN_EDITOR_HINT_PRIVATE), 0);
+    EXPECT_EQ(hunmin_editor_hint_should_bypass_engine(HUNMIN_EDITOR_HINT_NONE), 0);
 }
 
 TEST(TsfInputScopeTest, PasswordFieldPassesKeysInBothPhases) {

@@ -68,7 +68,7 @@ struct HunminTsfSnapshot {
     bool hangulMode = true;
     /* The editor hint this key saw, and the shared policy's answer (#344).
      * Reported as an int so the tier-F1 channel stays a plain struct. */
-    int editorHint = HUNMIN_EDITOR_HINT_DEFAULT;
+    int editorHint = HUNMIN_EDITOR_HINT_NONE;
     bool hintBypass = false;
     bool legacyMode = false;
     bool interimForce = false;
@@ -430,7 +430,7 @@ private:
     RECT preeditRect_;
     bool hasPreeditRect_;
     ITfContext *lastCtx_;
-    hunmin_editor_hint editorHint_ = HUNMIN_EDITOR_HINT_DEFAULT;
+    hunmin_editor_hint editorHint_ = HUNMIN_EDITOR_HINT_NONE;
 
     /* Native composition preedit (issue #98): the ITfComposition the
      * engine's in-flight text lives in, the context it belongs to, and the

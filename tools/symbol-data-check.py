@@ -36,6 +36,7 @@ DEFAULT_EXTENDED = DEFAULT.with_name("symbols-extended.json")
 DEFAULT_MATH = DEFAULT.with_name("symbols-math.json")
 DEFAULT_EMOJI = DEFAULT.with_name("symbols-emoji.json")
 DEFAULT_KAOMOJI = DEFAULT.with_name("kaomoji.json")
+DEFAULT_NUMERIC = DEFAULT.with_name("numeric.json")
 
 # KP6, ruled 2026-11-22 (verbatim arrangement; grouped []{} and ,.<>, ` first).
 RULED_SYMBOL_ROWS = [
@@ -69,6 +70,18 @@ RULED_EXTENDED_ROWS = [
     list("→←↑↓↔°±×™♡"),
 ]
 EXTENDED_FUNCTION_IDS = {"language-toggle", "symbols-tier1"}
+
+# Issue #333's numeric pad: the owner's digit/math/delimiter set, in N1
+# geometry (docs/DESIGN-ANDROID-INPUT-HINTS.md §6.3). This is a RULED
+# inventory (the maintainer named the characters); the row geometry is the
+# analysis proposal, pinned here so a data edit cannot silently drop a key.
+RULED_NUMERIC_ROWS = [
+    list("+123/="),
+    list("-456()"),
+    list("*789[]"),
+    list(",.:;0"),
+]
+NUMERIC_FUNCTION_IDS = {"language-toggle", "backspace", "enter"}
 
 TOP_KEYS = {"schemaVersion", "id", "name", "source", "x-notes", "rows"}
 
@@ -182,6 +195,72 @@ def _emoji_entry(k):
 
 def _kaomoji_entry(k):
     return isinstance(k, str) and len(k) >= 2 and all(_font_safe(c) for c in k)
+
+
+def validate_numeric(data):
+    """Issue #333: digit + math + delimiter set, KP9-style mode row.
+
+    Unlike the symbol PAGES, a numeric pad has backspace/enter (KP6's
+    no-editing rule is about symbol pickers, not an entry pad), so the
+    function vocabulary is deliberately narrower and checked separately.
+    """
+    errors = []
+
+    def err(msg):
+        errors.append(msg)
+
+    if not isinstance(data, dict):
+        return ["top level is not an object"]
+    extra = set(data) - TOP_KEYS
+    if extra:
+        err(f"unknown top-level keys: {sorted(extra)}")
+    for req in ("schemaVersion", "id", "name", "source", "rows"):
+        if req not in data:
+            err(f"missing required key {req!r}")
+    if data.get("schemaVersion") != 1:
+        err(f"schemaVersion must be 1, got {data.get('schemaVersion')!r}")
+    if data.get("id") != "keypad-numeric":
+        err(f"id must be 'keypad-numeric', got {data.get('id')!r}")
+    for banned in ("engine", "mode", "compose", "keys", "libhangulType", "variants"):
+        if banned in data:
+            err(f"engine-layout field {banned!r} must not appear in app-read data (KP11)")
+    rows = data.get("rows")
+    if not isinstance(rows, list) or not rows:
+        err("rows must be a non-empty list")
+        return errors
+    symbol_rows, function_keys = [], []
+    for i, row in enumerate(rows):
+        where = f"rows[{i}]"
+        if not isinstance(row, dict) or set(row) != {"kind", "keys"}:
+            err(f"{where}: row must have exactly 'kind' and 'keys'")
+            continue
+        kind, keys = row["kind"], row["keys"]
+        if not isinstance(keys, list) or not keys:
+            err(f"{where}: keys must be a non-empty list")
+            continue
+        if kind == "symbols":
+            for k in keys:
+                if not (isinstance(k, str) and len(k) == 1 and k in string.punctuation + string.digits):
+                    err(f"{where}: {k!r} is not a digit or ASCII punctuation character")
+            symbol_rows.append(keys)
+        elif kind == "function":
+            for k in keys:
+                if k not in NUMERIC_FUNCTION_IDS:
+                    err(f"{where}: unknown function id {k!r}")
+            function_keys.extend(keys)
+        else:
+            err(f"{where}: unknown kind {kind!r}")
+    if symbol_rows != RULED_NUMERIC_ROWS:
+        err("numeric rows do not match the #333 inventory "
+            f"(expected {RULED_NUMERIC_ROWS!r}, got {symbol_rows!r})")
+    flat = [k for r in symbol_rows for k in r if isinstance(k, str)]
+    if len(flat) != len(set(flat)):
+        err("duplicate numeric keys")
+    if "language-toggle" not in function_keys:
+        err("KP9: the mode-key slot (language-toggle) must return to the text keypad")
+    if len(function_keys) != len(set(function_keys)):
+        err("duplicate function ids")
+    return errors
 
 
 def validate_page(data, expected_id, key_ok, row_len=None, ruled_rows=None,
@@ -412,6 +491,30 @@ def selfcheck():
                lambda d: d["rows"][0].__setitem__("keys", ["(𓈒◕‿◕)"]))
     mutate_kao("two entries in one list row",
                lambda d: d["rows"][0].__setitem__("keys", ["(^_^)", "(T_T)"]))
+
+    num = {"schemaVersion": 1, "id": "keypad-numeric",
+           "name": {"en": "fixture"},
+           "source": "selfcheck fixture, not shipped data",
+           "rows": [{"kind": "symbols", "keys": list(r)} for r in RULED_NUMERIC_ROWS]
+           + [{"kind": "function",
+               "keys": ["language-toggle", "backspace", "enter"]}]}
+    if validate_numeric(num):
+        failures.append(f"minimal numeric document rejected: {validate_numeric(num)}")
+
+    def mutate_num(name, fn):
+        doc = json.loads(json.dumps(num))
+        fn(doc)
+        if not validate_numeric(doc):
+            failures.append(f"negative numeric fixture accepted: {name}")
+
+    mutate_num("a digit dropped from the #333 inventory",
+               lambda d: d["rows"][3].__setitem__("keys", list(".,:;9")))
+    mutate_num("a math symbol dropped",
+               lambda d: d["rows"][0].__setitem__("keys", list("+123/)")))
+    mutate_num("mode key missing",
+               lambda d: d["rows"][4].__setitem__("keys", ["backspace", "enter"]))
+    mutate_num("engine-layout field smuggled in",
+               lambda d: d.__setitem__("engine", "dubeolsik"))
     return failures
 
 
@@ -420,7 +523,8 @@ def main():
     # historical CLI); two: both, explicitly.
     targets = [(DEFAULT, validate), (DEFAULT_EXTENDED, validate_extended),
                (DEFAULT_MATH, validate_math), (DEFAULT_EMOJI, validate_emoji),
-               (DEFAULT_KAOMOJI, validate_kaomoji)]
+               (DEFAULT_KAOMOJI, validate_kaomoji),
+               (DEFAULT_NUMERIC, validate_numeric)]
     if len(sys.argv) == 2:
         targets = [(Path(sys.argv[1]), validate)]
     elif len(sys.argv) == 3:

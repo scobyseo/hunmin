@@ -42,6 +42,9 @@ set_target_properties(hunmin_static PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_definitions(hunmin_static PUBLIC HUNMIN_STATIC)
 target_compile_definitions(hunmin_static PRIVATE HUNMIN_DEFAULT_DATA_DIR=\"${CMAKE_INSTALL_FULL_DATADIR}/hunmin\")
 install(FILES libhunmin/include/hunmin.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+# Header-only, platform-free contracts belong in the dev package. They add
+# no ABI symbol; libhunmin itself stays a small runtime dependency.
+install(FILES libhunmin/include/hunmin/editor_hint.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/hunmin)
 # data, in two parts (see docs/DESIGN-BUILD.md#data-installs-as-two-components).
 install(DIRECTORY libhunmin/data/ DESTINATION ${CMAKE_INSTALL_DATADIR}/hunmin COMPONENT data PATTERN "modes" EXCLUDE)
 install(DIRECTORY libhunmin/data/modes/ DESTINATION ${CMAKE_INSTALL_DATADIR}/hunmin/modes COMPONENT modes-data)

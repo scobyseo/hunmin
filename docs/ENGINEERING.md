@@ -202,15 +202,15 @@ guesses this session (CMake scope propagation, a Ctrl+space toggle, a
 missing ibusfrontend dependency) were each plausible and each wrong. Naming
 them is what stops the next session from re-deriving them.
 
-**Put knowledge where it will be looked up.** Host quirks go in
-`docs/ENVIRONMENT.md`; third-party API semantics in
+**Put knowledge where it will be looked up.** Toolchain requirements and
+platform rules go in `docs/ENVIRONMENT.md`; third-party API semantics in
 `docs/FCITX5-ADDON-NOTES.md`; Android presentation-structure traps in
 `docs/ANDROID-UI-NOTES.md`; verification structure in
-`docs/TESTING.md`. Cross-link from `AGENTS.md`.
+`docs/TESTING.md`. Host state belongs outside the repository.
 
-**Refresh status lines when reality moves.** `PLAN.md` phases and
-`ENVIRONMENT.md`'s present/missing lists are only useful while they are
-current. Both had drifted when this session started.
+**Refresh requirement lines when versions move.** `PLAN.md` phases and
+`ENVIRONMENT.md`'s version pins are only useful while they match the tools the
+repo builds against.
 
 **A figure in prose is a claim that will expire.** This repo's drift is
 mechanical, not careless: 2026-10-09 found fifteen documents asserting work

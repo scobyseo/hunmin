@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  */
 #include "hunmin_engine.h"
-#include "editor_hint.h"
+#include <hunmin/editor_hint.h>
 
 #include <hunmin.h>
 

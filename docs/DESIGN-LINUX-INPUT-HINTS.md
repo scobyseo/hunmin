@@ -91,10 +91,11 @@ focus, which is how a real client reports it. Grade: `engine-measured`.
 
 ## 4. Design as built
 
-- `frontends/common/editor_hint.h` owns the shared `hunmin_editor_hint` value
+- `libhunmin/include/hunmin/editor_hint.h` owns the shared `hunmin_editor_hint` value
   and the one pure decision `hunmin_editor_hint_should_bypass_engine(hint)`.
-  It is frontend-only: `libhunmin` gains no mode flag, no ABI symbol and no
-  schema field.
+  It is a header-only core contract: `libhunmin` gains no mode flag, no ABI
+  symbol and no schema field; only the platform-specific signal translation
+  stays in each frontend (`docs/architecture.md#§2a`).
 - `HunminAdapter::keyEvent` in `frontends/fcitx5/src/hunminadapter.cpp` maps
   `capabilityFlags()` into that value. A secure or raw-editor field calls
   `HunminState::reset()` -- a **silent** drop, never `flush()`, because a flush
@@ -116,10 +117,10 @@ client would receive nothing.
 
 ## 5. Verification and boundaries
 
-- `frontend-editor-hint-policy` pins the shared pure function without a
-  frontend. `engine-d2-ui` pins fcitx5's mapping, silent purge and raw-key
-  decline. `engine-d2-ibus-ui` pins IBus's `set-content-type` handler, silent
-  purge, raw-key decline and return to composition.
+- `engine-editor-hint-policy` (tier A, libhunmin) pins the shared pure function
+  without a frontend. `engine-d2-ui` pins fcitx5's mapping, silent purge and
+  raw-key decline. `engine-d2-ibus-ui` pins IBus's `set-content-type` handler,
+  silent purge, raw-key decline and return to composition.
 - The GTK half is an environment-bound procedure, not a ctest tier: run
   `tools/linux-hint-probe.sh build`; its engine-side assertion is the logged
   content-type line quoted in §3. The opt-in `HUNMIN_IBUS_HINT_PROBE` message
