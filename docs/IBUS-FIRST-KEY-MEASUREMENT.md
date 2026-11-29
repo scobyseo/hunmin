@@ -74,6 +74,42 @@ dialect has no window identity (`docs/trace-spec.md` §"Personal key log") — a
 these captures. The field exists and is emitted when the trace is built with
 judgement support (`engine-d1-ibus-trace-judged`), so a fresh capture can carry it.
 
+## Full-stack measurement on this host (2026-11-30)
+
+`tools/ibus-app-switch-probe.sh` was added and run. It builds a private
+session bus + Xephyr + two GTK clients + a **trace** engine from
+`build-trace`, moves X focus between the two windows, and leaves the personal
+key log in a staged directory. No live daemon, session bus or `/usr` file was
+changed; all children were killed by PID. The run artefacts are under
+`/tmp/hunmin-appswitch.9gDuFr` (a tmpfs path, kept only for this session).
+
+What was observed in `key-log-20261129-230656-40404.jsonl` (56 press events):
+
+| Observation | Evidence | Grade |
+|---|---|---|
+| One engine PID across all three app-switch cycles | one log file, pid 40404; no second file appeared at any focus change | host-measured; matches `use-global-engine=true` |
+| Mode changes only on the person's Han/Eng key | every `lang: true` row flips `mode`; no other row does | host-measured |
+| No boundary judgement in this session | `judged` absent on all 56 events, including `hello ` and `가 ` boundaries | host-measured; the staged store stayed at the schema default (OFF) despite the env seam and a staged schema — the reason is not established here |
+| Focus movement itself does not flush the word | the boundary commits at the space, not at `xdotool windowfocus` | host-measured for this X11/GTK stack |
+| The `kㅍ` shape can be produced by key ORDER | adversarial round: `k` (Hangul `ㄱ`), then `f` while still Hangul (`ㅍ`), then the Han/Eng key; commit `ㅍ` | host-measured, **shape only** — the language key was placed there by the probe, not by an app switch |
+
+The last row matters and must not be over-read: it reproduces the *shape* the
+maintainer described, but by deliberately pressing the language key **after**
+the second character. It does not establish that an app switch produces that
+order, and it is not a refutation of the report. It does show that a single
+shared engine PID plus an OFF autoswitch store is sufficient to produce a
+`k`-then-`ㅍ` word without any per-context buffer corruption.
+
+The correct key for 가 in `sin3-p2-basic` is `kf` (`tools/jamo-keytable.py`,
+per-slot probe), not `kp`; an earlier draft of the probe used `kp` and its
+output was discarded rather than reported.
+
+Limits of this run, stated because the issue's Ubuntu 22.04 measurement is
+still not done: this host is 1.5.34-rc2 on Wayland with a private X stack; the
+focus switches were synthetic (`xdotool windowfocus`); autoswitch stayed OFF,
+so the boundary-judgement candidate is untested here; and the panel indicator
+was disabled (`-p disable`), so the indicator-only candidate is untested too.
+
 ## Procedure for the Ubuntu 22.04 host
 
 Nothing below touches this host. Run on the maintainer's own session, as the

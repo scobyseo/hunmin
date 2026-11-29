@@ -36,16 +36,32 @@ GAP_MS = 3000  # a person switching apps and window focus; stated, not inferred
 
 def read_log(path):
     meta, events = None, []
+    # XTEST delivers press and release; the IBus engine logs both. Only the
+    # press carries `mode` and is the key the engine handled. A release is a
+    # duplicate event with no mode and must not start a new word.
+    presses_only = False
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             line = line.strip()
             if not line:
                 continue
-            rec = json.loads(line)
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                # A trace build with HUNMIN_DATA_PATH writes meta.data with
+                # doubled quotes (trace.c emits the quotes itself). The event
+                # lines are intact; do not lose the whole capture over meta.
+                if '"meta"' in line:
+                    rec = {"meta": {"parse_error": "doubled quotes in data"}}
+                else:
+                    raise
             if "meta" in rec:
                 meta = rec["meta"]
             elif "in" in rec:
-                events.append(rec)
+                if "mode" in rec:
+                    presses_only = True
+                if not presses_only or "mode" in rec:
+                    events.append(rec)
     return meta, events
 
 
