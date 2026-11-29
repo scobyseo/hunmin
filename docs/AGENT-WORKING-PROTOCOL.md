@@ -4,7 +4,7 @@ Status: **adopted 2026-11-28** on the maintainer's instruction ("일하는 방�
 있어"). It governs the agent's *behaviour*, not the project's requirements: no REQ
 row, and nothing here overrides `AGENTS.md` or a SPEC.
 
-**Where the rules live.** `AGENTS.md` §"How an agent works here" carries the seven
+**Where the rules live.** `AGENTS.md` §"How an agent works here" carries the eight
 rules, because that is the file an agent reads first; this file carries the formats,
 the rationale and the changelog that make them usable. If the two disagree, AGENTS.md
 wins and this file is corrected.
@@ -110,6 +110,30 @@ Ask before:
 
 Everything else: do it and say what was done, in the same reply.
 
+## 4a. Next-lane intake — official development procedure
+
+While shipping version N, an idea that belongs to N+1 gets **one row** in the
+intake file named by the current release plan (`docs/PLAN-<N+1>.md`; for 0.4,
+`docs/PLAN-0.5.md`) before it is discussed or acted on. The row carries: the
+source (issue, commit or run artefact), the evidence grade from
+`docs/MODES-MEASUREMENT.md` §5 rule 7, the gate (ruling, REQ row, data
+provenance, budget), the proposed issue title and type, and the verification
+surface. An idea that belongs to the CURRENT lane is not intake — it is work in
+the current task.
+
+Intake is not a decision. A row creates no REQ id, ABI symbol, `MILESTONES.md`
+lane or GitHub issue. If its gate is a ruling, the row stays blocked until the
+maintainer rules; when a gate is satisfied, the release handoff turns that row
+into exactly one issue, using the title/label/verification conventions in
+`AGENTS.md` and the §2b shape when the issue asks for a decision. Reconcile the
+file with the open issues at each phase boundary: mark overtaken rows with what
+ended them rather than deleting them, so an idea is not re-proposed as new.
+
+This is the point where “we found this while implementing 0.4” becomes a
+traceable plan for the next lane instead of scope creep in the current one. The
+procedure lives in the intake file; the chat carries only the pointer and the
+state of the gate.
+
 ## 5. Revert first, diagnose second
 
 When something on the input, authentication or session path breaks: restore the
@@ -192,3 +216,12 @@ asking again.
   failure mode):** run it with `PYTHONIOENCODING=utf-8` on this cp949 host — the
   tool itself is unchanged, so the fix stays a shell-level fact in the workspace
   notes rather than an edit here. **Revert:** stop setting the variable.
+- **2026-11-29 / friction:** while shipping 0.4, ideas for the next release had no
+  official home and could either be lost or silently widen the current lane.
+  **Missing information:** where the ideas go and when they become issues —
+  *asked* ("한 버전을 구현하는 중에 다음 버전 구현 계획을 수집하는 절차를 공식
+  개발 절차로 포함하자") and *collected* from `docs/PLAN-0.5.md` and the
+  `docs/MILESTONES.md` phase rule. **Change:** AGENTS.md rule 8 and protocol §4a
+  make next-lane intake a binding step with source, grade, gate and verification
+  plus a release handoff. **Revert:** delete rule 8, §4a and the pointer from
+  `docs/PLAN-0.5.md`; no code or test depends on them.
