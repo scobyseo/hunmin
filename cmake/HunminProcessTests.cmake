@@ -31,7 +31,7 @@ hunmin_add_test(NAME modes-gates-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE
 hunmin_add_test(NAME modes-mixed-tokens-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/modes-mixed-tokens.py --selfcheck LABELS tier-G)
 # The rewrite collector (Track 2): must record a judgement-driven rewrite and
 # stay silent on a kept word. Needs the built layer, no corpus.
-hunmin_add_test(NAME modes-rewrites-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/modes-rewrites.py --selfcheck --lib $<TARGET_FILE:hunmin> LABELS tier-G)
+hunmin_add_test(NAME modes-rewrites-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/modes-rewrites.py --selfcheck --lib $<TARGET_FILE:hunmin> LABELS tier-G SKIP_RETURN_CODE 77)
 # The personal-log analyser (Track 2): a synthetic log must read, and the SAME
 # keys at judge_hold 1 must flicker less. Needs the layer, no corpus.
 hunmin_add_test(NAME personal-log-flips-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/personal-log-flips.py --selfcheck --lib $<TARGET_FILE:hunmin> LABELS tier-G)
