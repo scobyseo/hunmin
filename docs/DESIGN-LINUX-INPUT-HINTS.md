@@ -72,13 +72,27 @@ client bug to fix in this frontend. Grade: `readable-prior-art`.
 This is not a claim that real desktop applications were exercised. The
 environment facts came from package queries and isolated probes; no package,
 daemon, or desktop input method was installed, replaced, or reconfigured.
+Repeat the GTK control with `tools/linux-hint-probe.sh build`; the Qt6 row
+needs a small `QApplication` probe (password `QLineEdit`, focus, `QT_IM_MODULE=ibus`)
+run under the same isolated `dbus-run-session` with `IBUS_ADDRESS` unset and a
+private `XDG_CONFIG_HOME`/`XDG_RUNTIME_DIR`, comparing the engine log against
+the GTK control. The fcitx5 and Qt-to-IBus rows were measured with
+`dbus-monitor --session "type=method_call"` inside a private `dbus-run-session`;
+repeat them with a focused password widget and real key events, otherwise Qt
+does not create an input context and no capability call is emitted. Check that
+`org.freedesktop.IBus` actually has an owner (`qdbus`/`dbus-monitor`) before
+reading a missing input context as a Qt defect: the same Qt widget opened an
+IBus input context when fcitx5's ibusfrontend owned that name. Compare against
+the GTK control in the same session before reading a missing call as an engine
+defect.
 
 | lane / app class | what was observed | grade |
 |---|---|---|
-| fcitx5, any GTK or Qt app | no fcitx5 runtime package on this host; a live capability-flag read cannot be run here | `unverifiable-here` |
+| fcitx5, host 26.04 / fcitx5 5.1.19 | `fcitx5 5.1.19` is installed (contrary to the earlier note that no runtime package existed), and `/usr/include/Fcitx5/Utils/fcitx-utils/capabilityflags.h` carries `Password`, `Sensitive`, `PasswordOrSensitive`, `Digit`, `Number`, `Email`, `Url`, `Disable`, `Terminal`, `Multiline`. The hunmin fcitx5 addon is **not** among the installed package files — only in this checkout's build tree — so a live capability-flag read against an installed hunmin addon cannot be run on the host. | package fact + `engine-measured` absence |
+| fcitx5, Ubuntu 22.04 VM / fcitx5 5.0.14 | The VM's distro fcitx5 is 5.0.14, below the project's declared `Fcitx5Core >= 5.1.7` floor; a fresh CMake configure prints `Fcitx5Core not found: fcitx5 addon disabled`, so the hunmin addon cannot be built there without changing the floor. Client-side signals were still measured with `dbus-monitor` in an isolated `dbus-run-session`: a Qt5 `QLineEdit` with `ImhHiddenText | ImhSensitiveData | ImhNoPredictiveText` issued `org.fcitx.Fcitx.InputContext1.SetCapability` with the `Password` bit set (`962081063034`, then `1030800539770` with `Sensitive` too), and a GTK3 `GtkEntry` with `InputPurpose.PASSWORD` issued the same method with `Password` set (`962072674394`). Focus had to be real (`xdotool windowfocus`) before Qt created an input context. No host daemon or input method was touched. | `engine-measured` (client call observed; addon receipt not measured here) |
 | IBus, GTK `GtkEntry` with `InputPurpose.PASSWORD` | `tools/linux-hint-probe.sh` ran a real GTK entry in a private D-Bus session. The client selected `IMCTX:ibus`, and the engine logged `content-type purpose=8 hints=0 -> hint=1` — GTK's PASSWORD purpose reached the shared policy. The first probe attempt had no window-manager focus and made no IBus call; the harness fix was `GdkWindow.focus()`, the same one `tests/e2e/gtk-harness.py` uses. | `engine-measured` |
 | IBus, Python IBus client calling `set_content_type(PASSWORD, 0)` | the call was issued against a live private `ibus-daemon` and the hunmin engine was selected; engine receipt is asserted in `engine-d2-ibus-ui` | `engine-measured` |
-| Qt application to IBus | no writer for the ContentType property found in the readable proxy | `readable-prior-art` |
+| Qt5 and Qt6 applications to IBus | Cross-measured on host 26.04 / Qt 6.10.2 / IBus 1.5.34 and in the Ubuntu 22.04 VM / Qt 5.15 / IBus 1.5.26. With `QT_IM_MODULE=ibus` and a focused, keyed `QLineEdit` (`ImhHiddenText | ImhSensitiveData`), the IBus plugin loaded but **no** `org.freedesktop.IBus.InputContext` was created and the engine logged no `content-type`; the GTK3 control in the same session did deliver its purpose. **This row is a harness finding, not a frontend verdict.** In a second VM run with the same Qt5 widget and `QT_IM_MODULE=ibus` but with fcitx5's `libibusfrontend.so` owning `org.freedesktop.IBus` instead of a private `ibus-daemon`, Qt **did** create an IBus input context and issued `SetCapabilities` — it still did not change the ContentType property. So the missing input context in the first run tracks how the private daemon registered its D-Bus name, not Qt5-vs-Qt6 or the engine. The earlier reading that the Qt IBus proxy never opens a context was retracted on this evidence. Qt-to-IBus ContentType delivery with a properly registered daemon remains **unverified-here**; Qt-to-fcitx5 capability delivery is measured above. No host daemon or desktop input method was changed. | `engine-measured` (harness), `unverifiable-here` (real Qt-to-IBus hint) |
 | terminal (`gnome-terminal` present) | no purpose or hint was observed from the live terminal | `unverifiable-here` |
 | Chromium / Electron (`google-chrome` present) | no live hint was observed; the browser's field classification is not measured here | `unverifiable-here` |
 
