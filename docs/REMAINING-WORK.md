@@ -778,6 +778,8 @@ IBUS-D2-288 | ctest | engine-d2-ibus-ui | registered | tier D2: the real engine 
 # docs/OPTIONS-MEASURED.md §HPX; the corpus artefacts are sha256-pinned outside the
 # repository. The row asserts the tool's guard, which needs no corpus and no engine.
 T4-PREFIX-300 | ctest | hanja-prefix-selfcheck | registered | issue #300: fixture aggregates computed by hand, the greedy-vs-optimal segmentation gap, a negative-savings case, and a negative control that must fail; the bulk pass cross-checks the engine oracle via --verify at run time
+IBUS-FIRST-KEY-342 | path-present | docs/IBUS-FIRST-KEY-MEASUREMENT.md | present | issue #342: the evidence collected for the reported first-key language after an app switch — the pinned focus/boundary contract, the host's `use-global-engine`/IBus version and PID-split personal logs, and the Ubuntu 22.04 procedure still owed. A measurement record, not a ruling
+IBUS-FIRST-KEY-PROBE-342 | path-present | tools/ibus-first-key-probe.sh | present | issue #342: read-only collector for the host half (gsettings, wrapper status, engine status, every personal log) handing the logs to tools/ibus-first-key-probe.py; no daemon, /usr or session change
 <!-- end docs-lint -->
 
 ---
