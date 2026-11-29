@@ -148,10 +148,14 @@ same as the test does — no file is written by the engine either way.
 
 The getter behind `judged` is `hunmin_state_take_judged_boundary`
 (consume-once, so one boundary attributes to one app entry). It is pinned by
-`IbusStateTest.JudgedBoundaryIsReportedOnceWithoutChangingTheMode`; the
-property surface is pinned by
-`IbusUiTest.DiagnosticPropertyReportsTheFirstKeyAfterFocusIn`. Both are green,
-and a machine without a key log needs neither a trace build nor root.
+`IbusStateTest.JudgedBoundaryIsReportedOnceWithoutChangingTheMode`.
+
+The property itself is **compiled only into the opt-in trace engine** (`-DHUNMIN_TRACE=ON`), like the rest of `frontends/ibus/src/trace/`: a shipped engine carries no diagnostic surface. Its case,
+`IbusUiTest.DiagnosticPropertyReportsTheFirstKeyAfterFocusIn`, is registered
+only in a trace build. Both normal and trace builds have green `engine-d2-ibus-ui`;
+the case list differs exactly by that one test. A host using this diagnostic
+therefore runs the trace build — it need not export the key log or use root,
+but it does need the opt-in binary.
 
 ## Procedure for the Ubuntu 22.04 host
 

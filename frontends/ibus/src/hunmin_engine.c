@@ -25,13 +25,15 @@ struct _HunminIbusEngine {
      * IBus property is where "which mode am I in" belongs, and the API exists
      * at the 1.5.26 floor (unlike ibus_engine_send_message). */
     IBusProperty *mode_prop;
+#ifdef HUNMIN_TRACE
     /* Issue #342 diagnostic: a separate panel property, so a machine that
      * cannot export the key log can read the four candidate facts from the
-     * panel/IBus property surface without a file. */
+     * panel/IBus property surface without a file. Compiled only into the
+     * opt-in trace engine, like the rest of src/trace/ -- the shipped engine
+     * carries no diagnostic surface. */
     IBusProperty *diag_prop;
-    /* Issue #342 diagnostic: log the first consumed key after focus_in only.
-     * That is the word the report says comes out in the wrong language. */
     gboolean diag_first_key_pending;
+#endif
     /* The five stored rows. NULL when the schema is not installed, in which
      * case every row keeps the layer's default — the behaviour this frontend
      * had before the store existed. */
@@ -310,6 +312,7 @@ static gboolean hunmin_process_key_event(IBusEngine *engine, guint keyval, guint
         keyval, state, hunmin_state_candidates_open(self->state),
         hunmin_ibus_settings_keys(self->settings));
     const int used = hunmin_state_key(self->state, &ev) ? TRUE : FALSE;
+#ifdef HUNMIN_TRACE
     /* Issue #342: one fact for the key after an app switch, published on the
      * diagnostic property so a host with no exportable key log can still read
      * what the engine saw. Nothing here decides what the cause is. */
@@ -328,6 +331,7 @@ static gboolean hunmin_process_key_event(IBusEngine *engine, guint keyval, guint
         }
         g_free(diag);
     }
+#endif
     /* The mode AFTER the key: with the preedit this is what makes a flip
      * readable, and with `judged` it separates "the person was in Latin" from
      * "the engine switched". */
@@ -372,6 +376,7 @@ static void hunmin_focus_in(IBusEngine *engine) {
      *
      * Read with:  journalctl --user -t hunmin-ibus -n 50
      */
+#ifdef HUNMIN_TRACE
     {
         int judged_language = -1;
         const bool judged = hunmin_state_take_judged_boundary(self->state,
@@ -388,6 +393,7 @@ static void hunmin_focus_in(IBusEngine *engine) {
         ibus_engine_update_property(IBUS_ENGINE(self), self->diag_prop);
         g_free(diag);
     }
+#endif
     publish_mode(self);
 }
 
@@ -457,7 +463,9 @@ static void hunmin_ibus_engine_dispose(GObject *object) {
     hunmin_ibus_settings_free(self->settings);
     self->settings = NULL;
     g_clear_object(&self->mode_prop);
+#ifdef HUNMIN_TRACE
     g_clear_object(&self->diag_prop);
+#endif
     G_OBJECT_CLASS(hunmin_ibus_engine_parent_class)->dispose(object);
 }
 
@@ -502,6 +510,7 @@ static void hunmin_ibus_engine_init(HunminIbusEngine *self) {
     g_object_ref_sink(self->mode_prop);  /* we keep our own ref across updates */
     IBusPropList *props = ibus_prop_list_new();
     ibus_prop_list_append(props, self->mode_prop);
+#ifdef HUNMIN_TRACE
     /* Issue #342: read-only diagnostic property. Its label is a compact fact
      * line, not a ruling: mode, whether the last boundary judged and in which
      * language, and the first key after entry. No key log, no /usr write. */
@@ -511,6 +520,7 @@ static void hunmin_ibus_engine_init(HunminIbusEngine *self) {
         PROP_STATE_UNCHECKED, NULL);
     g_object_ref_sink(self->diag_prop);
     ibus_prop_list_append(props, self->diag_prop);
+#endif
     ibus_engine_register_properties(IBUS_ENGINE(self), props);
     g_object_unref(props);
 

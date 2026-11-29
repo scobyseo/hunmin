@@ -42,6 +42,11 @@ set_tests_properties(engine-d1-ibus-trace-judged PROPERTIES LABELS "tier-D1"
 
 add_executable(testhunminibusui test_engine_ui.cpp)
 target_link_libraries(testhunminibusui PRIVATE GTest::gtest_main hunmin_ibus_engine)
+# Issue #342's diagnostic case is compiled only into the opt-in trace engine.
+# The test source has to see the same definition to register that case.
+if(HUNMIN_TRACE)
+  target_compile_definitions(testhunminibusui PRIVATE HUNMIN_TRACE=1)
+endif()
 add_test(NAME engine-d2-ibus-ui COMMAND testhunminibusui)
 set_tests_properties(engine-d2-ibus-ui PROPERTIES LABELS "tier-D2"
                      ENVIRONMENT "${HUNMIN_IBUS_TEST_ENV}")

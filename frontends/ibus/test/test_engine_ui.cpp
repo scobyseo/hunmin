@@ -697,11 +697,13 @@ TEST_F(IbusUiTest, FocusInRepublishesTheModeAfterAnAppSwitch) {
     EXPECT_EQ(captured_.preedits.back().text, "k");
 }
 
+#ifdef HUNMIN_TRACE
 /* Issue #342: a 22.04 host may not be able to export the personal key log.
  * The diagnostic property is the log-free substitute: after an app switch it
  * states the mode and whether a boundary judged, then the first key the
  * engine actually handled. These are facts for the maintainer to classify,
- * not a verdict -- the test pins that the facts reach the property surface. */
+ * not a verdict -- the test pins that the facts reach the property surface.
+ * Compiled only with the opt-in trace engine, which owns the property. */
 TEST_F(IbusUiTest, DiagnosticPropertyReportsTheFirstKeyAfterFocusIn) {
     EXPECT_TRUE(Key(IBUS_KEY_Hangul));        /* Latin */
     captured_.diag_labels.clear();
@@ -723,6 +725,7 @@ TEST_F(IbusUiTest, DiagnosticPropertyReportsTheFirstKeyAfterFocusIn) {
     EXPECT_NE(captured_.diag_labels.back().find("used1"),
               std::string::npos) << "the key was consumed in Latin";
 }
+#endif
 
 /* Caps Lock is the layout's `caps` variable, not a shifted row -- asserted
  * here as COMPOSITION, the half the translation unit test cannot see. The
