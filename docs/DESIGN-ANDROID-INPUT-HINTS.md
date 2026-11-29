@@ -511,3 +511,44 @@ IBus `set-content-type` channel (GTK clients only; Qt declares the pipe but
 never sets it) — is #343; the Windows half — TSF `GUID_PROP_INPUTSCOPE`, the
 same GetProperty pipeline `displayattr.cpp` already uses — is #344. The
 per-platform measurement tables live in those issues, not here.
+
+## 13. Android implementation record (2026-11-29, issue #333)
+
+The maintainer asked to finish #333's Android half; the desktop halves stay
+with #343/#344 (the parallel-work split above). Choices marked PROVISIONAL
+below are the analysis's recommendations, implemented on that instruction —
+they are **not** recorded as maintainer rulings. R1, R2, R4–R8 remain open;
+R3 is ruled A1.
+
+| What | Where | State |
+|---|---|---|
+| Shared hint vocabulary + the one bypass decision | `frontends/android/app/src/main/java/org/hunmin/ime/EditorHintPolicy.kt` (`EditorHint`, `bypassComposition`) | R3 ruled; Kotlin is this frontend's copy of the shared contract (see the porting note below) |
+| `EditorInfo.inputType` → `EditorHint` | `HunminInputMethodService#hintForInputType` | implemented; fail-open `PLAIN` for unknown bits |
+| Secure guard goes through the shared decision | `HunminInputMethodService#isSecureEditorInputType` | implemented; widened to `textWebPassword` (0xe0) and `numberPassword` (0x10) — Gap 1 closed |
+| Trace never opens in a bypassed editor | `HunminInputMethodService#openTrace`, `#resumeTraceIfEnabled` | implemented — the risk finding closed; the key trace also cannot fire because a bypassed key never reaches `HunminAdapter#onKey` |
+| Password surface | `KeypadView#setHint`, `#tap` | PROVISIONAL R4: English QWERTY page, 한/영 inert (not hidden — KP13 slots survive) |
+| Numeric pad, data home | `assets/keypad/numeric.json`, `tools/symbol-data-check.py#validate_numeric`, `KeypadModel#numericRows` | PROVISIONAL R1/N1 + R2: the owner's 23 keys in calculator geometry; app-read data (KP11), engine uninvolved; ctest `keypad-symbol-data` pins the inventory |
+| Automatic entry / positional return | `HunminInputMethodService#refreshKeypad`, `KeypadState#enterNumeric` | implemented: NUMBER/PHONE/DATETIME editors open the pad; the mode-slot key restores the original mode (KP9) |
+| Gestures on the pad | `KeypadView#fireGesture` | deliberately NONE (other than KP14's swipe-left): the pad has no shift row and no symbol-set cycle |
+
+Verification measured 2026-11-29: `python3 tools/symbol-data-check.py` clean
+(23 numeric symbols + negative selfcheck fixtures); tier E1
+(`bash tools/android-unit.sh`, build dir `build-mingw`) **225/225 passed** —
+the new tests are `EditorHintPolicyTest` (the shared decision table), two
+`SecureEditorTest` cases (the widened guard, the full classifier) and two
+`KeypadModelTest` cases (numeric inventory and its KP9 return memory).
+`docs-lint`/`req-map`/`wiki-lint` remain as recorded above (one pre-existing
+board error, unrelated).
+
+**Not measured here (environment-bound):** the device E2E round — the
+emulator cannot boot on this host (workspace AGENTS.md). A device round must
+confirm the on-screen text for (a) a NUMBER field showing the pad and
+committing digits/symbols, (b) a password field showing QWERTY with an inert
+한/영 and receiving raw Latin. This is a finding, not a pass.
+
+**Porting note (R3=A1).** The decision is shared as a CONTRACT (the closed
+`EditorHint` vocabulary and the two `true` cells), and this Kotlin file is
+Android's copy, pinned by `EditorHintPolicyTest`. #343/#344 must port the
+same decision into their C/C++ lanes; a language-neutral checker comparing
+the three implementations is the next shared-code step, not part of this
+front-end change. No engine ABI, layout schema or judgement rule was added.

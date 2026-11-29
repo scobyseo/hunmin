@@ -27,6 +27,7 @@
  */
 package org.hunmin.ime
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -40,6 +41,10 @@ class SecureEditorTest {
     private val variationVisiblePassword = 0x00000090
     private val variationEmail = 0x00000020
     private val variationUri = 0x00000010
+    private val variationWebPassword = 0x000000e0
+    private val variationNumberPassword = 0x00000010
+    private val typeClassPhone = 0x00000003
+    private val typeClassDatetime = 0x00000004
 
     // ------------------------------------------------------------ the defect
 
@@ -114,6 +119,46 @@ class SecureEditorTest {
             "inputType 0 (TYPE_NULL) must not be secure",
             HunminInputMethodService.isSecureEditorInputType(0),
         )
+    }
+
+    // ------------------------------- #333: widened guard + the shared hint
+
+    @Test
+    fun `web and number password editors are secure too`() {
+        // The two variations the old guard missed: a WebView login form and a
+        // PIN field. Both mask their content, so neither may be composed or
+        // traced (measured finding in DESIGN-ANDROID-INPUT-HINTS §4).
+        assertTrue(
+            "textWebPassword must bypass composition",
+            HunminInputMethodService.isSecureEditorInputType(
+                typeClassText or variationWebPassword),
+        )
+        assertTrue(
+            "numberPassword (PIN) must bypass composition",
+            HunminInputMethodService.isSecureEditorInputType(
+                typeClassNumber or variationNumberPassword),
+        )
+    }
+
+    @Test
+    fun `the inputType classifier maps every hint family`() {
+        assertEquals(
+            EditorHint.PASSWORD,
+            HunminInputMethodService.hintForInputType(typeClassText or variationPassword),
+        )
+        assertEquals(EditorHint.NUMERIC, HunminInputMethodService.hintForInputType(typeClassNumber))
+        assertEquals(EditorHint.PHONE, HunminInputMethodService.hintForInputType(typeClassPhone))
+        assertEquals(EditorHint.DATETIME, HunminInputMethodService.hintForInputType(typeClassDatetime))
+        assertEquals(
+            EditorHint.EMAIL,
+            HunminInputMethodService.hintForInputType(typeClassText or variationEmail),
+        )
+        assertEquals(
+            EditorHint.URI,
+            HunminInputMethodService.hintForInputType(typeClassText or variationUri),
+        )
+        assertEquals(EditorHint.PLAIN, HunminInputMethodService.hintForInputType(0))
+        assertEquals(EditorHint.PLAIN, HunminInputMethodService.hintForInputType(0x7fffffff))
     }
 
     // ------------------------------------------------ the framework constants

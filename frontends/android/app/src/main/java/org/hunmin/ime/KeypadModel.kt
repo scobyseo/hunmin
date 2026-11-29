@@ -520,6 +520,28 @@ object KeypadModel {
         }
 
     /**
+     * The numeric pad (issue #333): the owner's digit/math/delimiter set,
+     * drawn from the app-read `numeric.json` (KP11 pattern). Symbols commit
+     * directly through the flush-then-commit seam; the engine never sees them.
+     */
+    fun numericRows(screen: SymbolScreen): List<List<KeypadKey>> =
+        screen.rows.map { row ->
+            row.keys.map { id ->
+                when (row.kind) {
+                    SymbolScreen.Kind.SYMBOLS ->
+                        KeypadKey(id, id, KeypadKey.Kind.SYMBOL, -1)
+                    SymbolScreen.Kind.FUNCTION ->
+                        if (id == "language-toggle") KeypadKey(id, "한/영", KeypadKey.Kind.MODE, -1)
+                        else KeypadKey(
+                            id, functionLabel(id), KeypadKey.Kind.FUNCTION,
+                            functionKeyCode(id)
+                                ?: throw IllegalArgumentException("unknown function id: $id"),
+                        )
+                }
+            }
+        }
+
+    /**
      * KP18's kaomoji page: a full-width LIST, one string per row — a kaomoji
      * is wider than a grid key. Same Kind.SYMBOL commit path (the whole
      * string commits through the flush-then-commit seam, KP11).
@@ -617,7 +639,7 @@ enum class DeleteUnit(val pref: String, val label: String) {
  * No capslock — the state machine beyond one-shot is open (KP7).
  */
 class KeypadState {
-    enum class Page { TEXT, SYMBOLS, EXTENDED, MATH, EMOJI, KAOMOJI }
+    enum class Page { TEXT, SYMBOLS, EXTENDED, MATH, EMOJI, KAOMOJI, NUMERIC }
 
     var page: Page = Page.TEXT
         private set
@@ -703,6 +725,18 @@ class KeypadState {
         require(target != Page.TEXT) { "a symbol page, not TEXT" }
         if (page == Page.TEXT) symbolsEnteredHangul = hangulMode
         page = target
+        shiftArmed = false
+        capsLocked = false
+    }
+
+    /**
+     * Issue #333: a NUMBER/PHONE/DATETIME editor opens the numeric pad.
+     * The return memory is set exactly as for a symbol page, so the 한/영
+     * slot restores the mode this field was entered from (KP9).
+     */
+    fun enterNumeric(hangulMode: Boolean) {
+        symbolsEnteredHangul = hangulMode
+        page = Page.NUMERIC
         shiftArmed = false
         capsLocked = false
     }

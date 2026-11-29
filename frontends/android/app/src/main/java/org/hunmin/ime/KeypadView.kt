@@ -72,7 +72,10 @@ class KeypadView(context: Context) : LinearLayout(context) {
     private var math: SymbolScreen? = null
     private var emoji: SymbolScreen? = null
     private var kaomoji: SymbolScreen? = null
+    private var numeric: SymbolScreen? = null
     private var hangulMode = true
+    /** #333/R4: a secure editor forces the English page; 한/영 is inert. */
+    private var hintForcedEnglish = false
 
     /* The mockup's palette (docs/android-keypad-mockup.html :root). The picture
      * draws a light theme; night-mode adaptation is not drawn and stays open
@@ -115,6 +118,30 @@ class KeypadView(context: Context) : LinearLayout(context) {
     fun setEmoji(screen: SymbolScreen?) { emoji = screen; rebuild() }
     fun setKaomoji(screen: SymbolScreen?) { kaomoji = screen; rebuild() }
 
+    /** Issue #333's numeric pad, from the app-read keypad/numeric.json. */
+    fun setNumeric(screen: SymbolScreen?) { numeric = screen; rebuild() }
+
+    /**
+     * The current editor's shared hint (#333, R3=A1). The decision itself
+     * comes from [bypassComposition] in the service; the view only presents
+     * it: a secure editor shows the English QWERTY page with an inert 한/영
+     * key (R4), a numeric/phone/datetime editor shows the numeric pad, and
+     * plain text keeps the decided picture.
+     */
+    fun setHint(hint: EditorHint, hangul: Boolean) {
+        hintForcedEnglish = hint == EditorHint.PASSWORD || hint == EditorHint.RAW
+        when (hint) {
+            EditorHint.NUMERIC, EditorHint.PHONE, EditorHint.DATETIME ->
+                state.enterNumeric(hangul)
+            else -> if (state.page == KeypadState.Page.NUMERIC) {
+                val from = state.page
+                state.returnToText()
+                logPage(from, "hint")
+            }
+        }
+        rebuild()
+    }
+
     /** The symbol sets that have data — the picker lists and cycle order. */
     private fun availableSets(): List<KeypadState.Page> = buildList {
         add(KeypadState.Page.SYMBOLS)
@@ -148,9 +175,11 @@ class KeypadView(context: Context) : LinearLayout(context) {
         removeAllViews()
         val rows: List<List<KeypadKey>> = when (state.page) {
             KeypadState.Page.TEXT -> {
-                val caps = if (hangulMode) hangulCaps else latinCaps
+                val caps = if (hangulMode && !hintForcedEnglish) hangulCaps else latinCaps
                 if (caps == null) emptyList() else KeypadModel.textRows(caps, state.shiftActive)
             }
+            KeypadState.Page.NUMERIC ->
+                numeric?.let { KeypadModel.numericRows(it) } ?: emptyList()
             KeypadState.Page.SYMBOLS ->
                 symbols?.let { KeypadModel.symbolRows(it) } ?: emptyList()
             KeypadState.Page.EXTENDED ->
@@ -419,7 +448,12 @@ class KeypadView(context: Context) : LinearLayout(context) {
      * cells are open questions, not verdicts.
      */
     private fun fireGesture(key: KeypadKey, gesture: GestureKind, anchor: View) {
-        when (KeypadModel.gestureAction(key.kind, key.id, gesture)) {
+        // #333: the numeric pad has no shift row and no symbol-set cycle —
+        // its gestures (other than KP14's swipe-left, dispatched separately)
+        // are deliberately NONE, not inherited from the text/symbol pages.
+        val action = if (state.page == KeypadState.Page.NUMERIC) GestureAction.NONE
+            else KeypadModel.gestureAction(key.kind, key.id, gesture)
+        when (action) {
             GestureAction.SHIFTED_KEY -> fireShifted(key)
             GestureAction.SYMBOL_PICKER -> showPicker(anchor)
             GestureAction.CAPSLOCK -> { state.capsLock(); rebuild() }
@@ -483,14 +517,16 @@ class KeypadView(context: Context) : LinearLayout(context) {
             }
             KeypadKey.Kind.MODE ->
                 if (state.page != KeypadState.Page.TEXT) {
-                    // 한/영 on either symbol page: return to the mode the pages
-                    // were entered from (KP9).
+                    // 한/영 on a symbol page or the numeric pad: return to the
+                    // mode the page was entered from (KP9).
                     val from = state.page
                     val hangul = state.returnToText()
                     logPage(from, "tap")
                     onReturnToText?.invoke(hangul)
                     rebuild()
-                } else {
+                } else if (!hintForcedEnglish) {
+                    // #333 R4: a password editor's 한/영 is inert, not hidden
+                    // — the KP13 grid and KP9 slots survive the forced page.
                     onToggleLanguage?.invoke()
                 }
             KeypadKey.Kind.SYMBOLS_PAGE -> when (state.page) {

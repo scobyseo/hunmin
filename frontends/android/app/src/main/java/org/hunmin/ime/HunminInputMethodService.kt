@@ -71,17 +71,18 @@ class HunminInputMethodService : InputMethodService() {
         private const val TAG = "HunminIme"
 
         /**
-         * Whether an EditorInfo's inputType marks a password editor.
-         *
-         * Extracted from onStartInput as a pure function for two reasons. It is
-         * the whole secure-editor policy in one place, and it is testable from
-         * a plain JVM: an InputMethodService cannot be constructed there, so an
-         * inline check in onStartInput could only ever be exercised on a device.
+         * Classify an EditorInfo's inputType into the SHARED [EditorHint]
+         * vocabulary, then let [bypassComposition] answer the raw-delivery
+         * question. Extracted from onStartInput as pure functions for two
+         * reasons. They are the whole secure-editor policy in one place, and
+         * they are testable from a plain JVM: an InputMethodService cannot be
+         * constructed there, so an inline check in onStartInput could only
+         * ever be exercised on a device.
          *
          * TYPE_NULL and TYPE_CLASS_TEXT with a password *class* are
          * deliberately NOT matched. Guessing at those produces a plain editor
          * that silently stops composing, which is a worse failure than the one
-         * being fixed; the two variations below are what the platform actually
+         * being fixed; the variations below are what the platform actually
          * sets for a password field.
          *
          * The constants are spelled out because android.view.inputmethod
@@ -91,6 +92,8 @@ class HunminInputMethodService : InputMethodService() {
          *   TYPE_MASK_VARIATION                    = 4080   (0xff0)
          *   TYPE_TEXT_VARIATION_PASSWORD           = 128    (0x80)
          *   TYPE_TEXT_VARIATION_VISIBLE_PASSWORD   = 144    (0x90)
+         *   TYPE_TEXT_VARIATION_WEB_PASSWORD       = 224    (0xe0)
+         *   TYPE_NUMBER_VARIATION_PASSWORD         = 16     (0x10)
          *
          * NOTE THE MASK IS 0xff0, NOT 0xfff. The variation field occupies bits
          * 4..11 and the mask covers exactly those; a 0xfff mask also takes bit
@@ -99,14 +102,53 @@ class HunminInputMethodService : InputMethodService() {
          * mis-read a password editor as plain in the field.
          */
         private const val TYPE_MASK_VARIATION = 0xff0
+        private const val TYPE_MASK_CLASS = 0xf
         private const val VARIATION_PASSWORD = 0x80
         private const val VARIATION_VISIBLE_PASSWORD = 0x90
+        private const val VARIATION_WEB_PASSWORD = 0xe0
+        private const val CLASS_TEXT = 0x1
+        private const val CLASS_NUMBER = 0x2
+        private const val CLASS_PHONE = 0x3
+        private const val CLASS_DATETIME = 0x4
+        private const val VARIATION_NUMBER_PASSWORD = 0x10
+        private const val VARIATION_EMAIL_ADDRESS = 0x20
+        private const val VARIATION_WEB_EMAIL_ADDRESS = 0xd0
+        private const val VARIATION_URI = 0x10
 
-        internal fun isSecureEditorInputType(inputType: Int): Boolean {
+        /**
+         * The platform signal -> the shared [EditorHint] vocabulary (R3=A1).
+         * Pure over an int so it is JVM-testable; no EditorInfo in a unit test.
+         * Plain text is the fail-open default — an unmapped variation must
+         * leave composition alone.
+         */
+        internal fun hintForInputType(inputType: Int): EditorHint {
+            val cls = inputType and TYPE_MASK_CLASS
             val variation = inputType and TYPE_MASK_VARIATION
-            return variation == VARIATION_PASSWORD ||
-                variation == VARIATION_VISIBLE_PASSWORD
+            return when {
+                // A class-NUMBER password is a PIN field: the field masks its
+                // content and the trace must not record it (#333's risk).
+                cls == CLASS_NUMBER && variation == VARIATION_NUMBER_PASSWORD ->
+                    EditorHint.PASSWORD
+                cls == CLASS_TEXT && variation in setOf(
+                    VARIATION_PASSWORD, VARIATION_VISIBLE_PASSWORD, VARIATION_WEB_PASSWORD
+                ) -> EditorHint.PASSWORD
+                // TYPE_NULL (inputType == 0): keep hunmin's measured fail-open
+                // reading (compose, R7 open) — it is a RAW candidate only where
+                // the maintainer rules otherwise.
+                inputType == 0 -> EditorHint.PLAIN
+                cls == CLASS_NUMBER -> EditorHint.NUMERIC
+                cls == CLASS_PHONE -> EditorHint.PHONE
+                cls == CLASS_DATETIME -> EditorHint.DATETIME
+                cls == CLASS_TEXT && variation in setOf(
+                    VARIATION_EMAIL_ADDRESS, VARIATION_WEB_EMAIL_ADDRESS
+                ) -> EditorHint.EMAIL
+                cls == CLASS_TEXT && variation == VARIATION_URI -> EditorHint.URI
+                else -> EditorHint.PLAIN
+            }
         }
+
+        internal fun isSecureEditorInputType(inputType: Int): Boolean =
+            bypassComposition(hintForInputType(inputType))
 
         /**
          * The layout to start in. Matches the fcitx5 addon's default so the two
@@ -182,6 +224,9 @@ class HunminInputMethodService : InputMethodService() {
     private var emojiScreen: SymbolScreen? = null
     private var kaomojiScreen: SymbolScreen? = null
 
+    /** #333: the app-read numeric pad (KP11 data home, engine uninvolved). */
+    private var numericScreen: SymbolScreen? = null
+
     /** Where HunminDataInstaller extracted the engine's tables; the keypad
      *  reads the SAME layout files for keycap labels (design §2). */
     private var dataDir: File? = null
@@ -238,6 +283,13 @@ class HunminInputMethodService : InputMethodService() {
      * in turn, and the mode follows the editor.
      */
     private var isSecureEditor: Boolean = false
+
+    /**
+     * The current editor's shared hint (#333, R3=A1). Read in onStartInput
+     * from EditorInfo.inputType; the keypad draws it, and [isSecureEditor]
+     * is the shared policy's raw-delivery answer.
+     */
+    private var currentHint: EditorHint = EditorHint.PLAIN
 
     /**
      * Where the Hangul/English mode choice is remembered across process
@@ -385,6 +437,13 @@ class HunminInputMethodService : InputMethodService() {
             Log.e(TAG, "hunmin: keypad/kaomoji.json unusable; kaomoji page disabled", e)
             null
         }
+        /* #333: the numeric pad, same app-read pattern (KP11). */
+        numericScreen = try {
+            SymbolScreen.parse(assets.open("keypad/numeric.json").readBytes().toString(Charsets.UTF_8))
+        } catch (e: Exception) {
+            Log.e(TAG, "hunmin: keypad/numeric.json unusable; numeric pad disabled", e)
+            null
+        }
         ctx = HunminNativeBridge.nativeCtxNew(dataDir.absolutePath)
         if (ctx == 0L) {
             Log.e(TAG, "hunmin: hunmin_ctx_new found no layout in ${dataDir.absolutePath}")
@@ -441,6 +500,15 @@ class HunminInputMethodService : InputMethodService() {
      */
     override fun onStartInput(info: EditorInfo?, restarting: Boolean) {
         super.onStartInput(info, restarting)
+        // Classify the editor FIRST: the trace resume below must not open a
+        // sink in a password/PIN field, and everything after this reads the
+        // same shared hint rather than re-deriving the answer.
+        val wasSecure = isSecureEditor
+        currentHint = hintForInputType(info?.inputType ?: 0)
+        isSecureEditor = bypassComposition(currentHint)
+        if (isSecureEditor != wasSecure) {
+            Log.i(TAG, "hunmin: hint=$currentHint secure editor=$isSecureEditor")
+        }
         engine?.close()
         latinEngine?.close()
         /* The hangul adapter carries TWO slots (FE7): the layer performs the
@@ -473,15 +541,9 @@ class HunminInputMethodService : InputMethodService() {
         if (engine?.isUsable != true) {
             Log.e(TAG, "hunmin: layout '$layoutId' unsupported; keys will pass through")
         }
-        // A password editor gets no composition at all -- see isSecureEditor.
-        // Both the PASSWORD variation and the VISIBLE_PASSWORD one: the field
-        // masks its content either way, and the IME cannot tell the user what
-        // it composed.
-        val wasSecure = isSecureEditor
-        isSecureEditor = isSecureEditorInputType(info?.inputType ?: 0)
-        if (isSecureEditor != wasSecure) {
-            Log.i(TAG, "hunmin: secure editor=$isSecureEditor")
-        }
+        // The secure hint was classified at the top of onStartInput (before
+        // resumeTraceIfEnabled) so no trace sink opens on this editor.
+        currentInputConnection?.let { engine?.updatePreedit(it) }
         // Restore the last-used Hangul/English mode from prefs (Android's
         // InputMethodService is killed and recreated often), falling back to
         // Hangul when there is no stored value (first install).
@@ -577,6 +639,7 @@ class HunminInputMethodService : InputMethodService() {
         }
         pad.setKeycaps(caps(KeypadModel.SOFT_HANGUL_LAYOUT), caps(KeypadModel.SOFT_LATIN_LAYOUT))
         pad.setMode(isHangulMode)
+        pad.setHint(currentHint, isHangulMode)
     }
 
 /**
@@ -1000,6 +1063,13 @@ class HunminInputMethodService : InputMethodService() {
      * instead of truncating, for a service restart inside one session.
      */
     private fun openTrace(case: String, source: String, resume: Boolean) {
+        // #333's risk finding: an evaluation trace must not write the keys of
+        // a password/PIN editor into filesDir. The guard is the same shared
+        // policy the key paths use.
+        if (isSecureEditor) {
+            Log.i(TAG, "hunmin: trace not opened in a secure editor")
+            return
+        }
         HunminTraceRecorder.caseLabel = case
         HunminTraceRecorder.source = source
         HunminTraceRecorder.enable(java.io.File(filesDir, TRACE_FILE), layoutId, append = resume)
@@ -1018,6 +1088,7 @@ class HunminInputMethodService : InputMethodService() {
      * at all: a released IME has no receiver, so the pref is never set).
      */
     private fun resumeTraceIfEnabled() {
+        if (isSecureEditor) return
         val debuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         if (!debuggable) return
         val case = storedTraceCase() ?: return
@@ -1204,6 +1275,7 @@ class HunminInputMethodService : InputMethodService() {
         pad.setMath(mathScreen)
         pad.setEmoji(emojiScreen)
         pad.setKaomoji(kaomojiScreen)
+        pad.setNumeric(numericScreen)
         pad.onCharacterKey = { keyCode, metaState -> dispatchTouchKey(keyCode, metaState) }
         pad.onSymbol = { ch -> commitSymbolFromTouch(ch) }
         pad.onToggleLanguage = { toggleHangulEnglish() }
