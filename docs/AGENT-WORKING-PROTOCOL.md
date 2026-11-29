@@ -233,3 +233,14 @@ asking again.
   Working rules and GitHub issue tracking gain the two rules;
   `docs/ENGINEERING.md` Ground rules gains the two checks. **Revert:** delete those
   four lines and this changelog entry; no code or test depends on them.
+- **2026-11-29 / friction:** a workspace host fact ("emulator cannot boot",
+  written 2026-10-18) was still being believed after the repository's own
+  environment requirements had changed; a device round was called
+  environment-bound until the claim was re-measured. **Missing information:**
+  the current accelerator state — *collected* from the tool's own accel probe
+  and the repository's version requirements, not asked. **Change:** stale host
+  facts are re-measured before a tier is called environment-bound; repository
+  notes state the acceleration REQUIREMENT only, never whether a driver
+  happens to be installed, and the host fact file owns that state. **Revert:**
+  restore the removed host-state sentences in `docs/ENVIRONMENT.md`,
+  `docs/ANDROID-BUFFERING.md`, `docs/REMAINING-WORK.md` and the design document.
