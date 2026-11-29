@@ -1,8 +1,11 @@
 # PROPOSAL — every issue states its premises and what is out of scope
 
-Status: **proposal, not ruled.** Written 2026-11-28 under the standing permission
-in `docs/AGENT-WORKING-PROTOCOL.md` §8. It changes how issues are *written*; it does
-not change a requirement, a SPEC or a gate.
+Status: **proposal, parked.** Written, then parked when the protocol was corrected
+on the same day: §8 now limits proposals to the *working method*, and this one is a
+change to the repository's conventions, so it waits for a word rather than asking for
+one. Its format is already in use — issue #339 carries `## Premises` and `## Out of
+scope` — but the template edit itself is still unruled. It changes how issues are
+*written*; it does not change a requirement, a SPEC or a gate.
 
 ## The problem, with its instance
 
