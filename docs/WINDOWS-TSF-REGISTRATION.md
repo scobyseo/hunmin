@@ -311,6 +311,42 @@ the chains behave identically. The runtime log appends `DllMain ATTACH`,
 (`consumed, word len=` / `boundary, word len=`), `flush: insert hr=` and focus
 events — one file per host process.
 
+### Live-host debug installer (issue #346)
+
+A normally installed TIP cannot inherit an environment change made after its
+host process started, so setting the gate from a shell does not produce logs for
+an already-running application. The opt-in installer variant writes the gate
+into the user environment at install time:
+
+```sh
+python3 tools/build-windows-installer.py --debug-logging
+# -> build-msvc/installer/hunmin-<version>-debug-log-setup.exe
+```
+
+The release command (no flag) is unchanged and writes no environment values.
+The debug variant adds a `{app}\logs` directory and sets, for the **interactive
+user**, `HUNMIN_TSF_DEBUG_LOG=1` and `HUNMIN_TSF_LOG_DIR=<app>\logs`. Because the
+installer is elevated, it resolves that user's `HKEY_USERS\<SID>` by matching
+`GetUserNameString` against each hive's `Volatile Environment\USERNAME`, and
+refuses to install rather than write to the wrong account. The target SID is
+recorded under `HKLM\Software\Hunmin IME\DebugLogging` so the uninstaller can
+remove the same two values; `ChangesEnvironment=yes` broadcasts the change to
+explorer at the end of install and uninstall.
+
+- **Enable**: install the debug variant from the intended user's desktop
+  session (UAC elevation keeps that user's SID) and launch the application
+  **after** the installer finishes. Already-running hosts keep their old
+  environment until restarted or logged off.
+- **Logs**: `<install dir>\logs\hunmin-tsf-debug.log`, one file per host
+  process, appended across runs.
+- **Disable**: uninstall the debug variant (removes both values and the logs
+  directory) and reinstall the release variant to restore the registered TIP;
+  uninstall runs the same `regsvr32 /u` as the release, so it does not by itself
+  leave a TIP registered.
+
+There is no code or log-format change in the TIP: the gate remains opt-in and
+unknown to the release installer.
+
 ## Verification checklist
 
 - Registration: read the tree above with `reg query`; `regsvr32` exit 0 and the
