@@ -1,8 +1,9 @@
 # Tier D3 — where the time actually goes
 
-Measured 2026-10-10 on the host in `docs/ENVIRONMENT.md`, from a `PS4`-stamped
-copy of `tests/e2e/run-d3.sh` (a temporary instrumented copy, not committed;
-the numbers below are the deltas it printed at each step of `run_case`).
+Measured 2026-10-10 from a `PS4`-stamped copy of `tests/e2e/run-d3.sh` (a
+temporary instrumented copy, not committed; the numbers below are the deltas
+it printed at each step of `run_case`). Host descriptions are outside the
+repository; the measurement is the claim here.
 
 ## Why this page exists
 
