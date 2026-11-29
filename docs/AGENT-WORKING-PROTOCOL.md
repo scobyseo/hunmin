@@ -244,3 +244,13 @@ asking again.
   happens to be installed, and the host fact file owns that state. **Revert:**
   restore the removed host-state sentences in `docs/ENVIRONMENT.md`,
   `docs/ANDROID-BUFFERING.md`, `docs/REMAINING-WORK.md` and the design document.
+- **2026-11-29 / friction:** a maintainer constraint ("physical keyboard keeps
+  the toast") reached the agent before an issue was filed, but the issue was
+  created first and the constraint was only checked afterwards; a worktree was
+  also opened before the check, then removed. **Missing information:** none —
+  the maintainer's words were already in the session, so this was a sequencing
+  failure, not a collection step. **Change:** a stated constraint is written
+  into an issue DRAFT before `gh issue create`, and no worktree/branch is
+  created until the maintainer's wording has been checked against that draft.
+  **Revert:** delete this paragraph and drop the constraint paragraph from
+  issue #352's body.
