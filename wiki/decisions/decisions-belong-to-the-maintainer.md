@@ -1,7 +1,7 @@
 ---
 title: Decisions belong to the maintainer
 created: 2026-10-04
-updated: 2026-10-10
+updated: 2026-11-29
 type: decision
 status: active
 tags: [decision, status]
@@ -81,3 +81,8 @@ closed:
   that still calls the design question the maintainer's. Both are recorded; the
   disagreement is named on [[space-emission-ownership]] rather than resolved
   here.
+- **A one-letter ruling after a priced comparison.** Issue #352 offered four
+  options with what each would feel like, and the maintainer answered "a".
+  The comparison was the agent's work; the choice was not. Its requirement
+  home is `docs/SPEC-ANDROID-KEYPAD.md#§KP19`, and option C stays recorded as
+  unruled rather than silently adopted.
