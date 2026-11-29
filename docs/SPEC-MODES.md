@@ -176,7 +176,8 @@ Precise definition (settled by the user):
 - **Judgement is not done per syllable.** All syllables within a word accumulate
   in the buffer.
 - **A symbol is also a termination condition.** But that is not because the user
-  said so.
+  said so. Hangul symbols and tone marks (U+3020–U+302F) are Hangul text, not
+  delimiters.
 
 ### Buffer cap and overflow (2026-11-01) [D]
 
