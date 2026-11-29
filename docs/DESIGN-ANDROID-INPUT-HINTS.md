@@ -567,9 +567,15 @@ Three device findings, recorded rather than hidden:
 EditText: with three fixture fields the old "first EditText" reading silently
 reported the wrong field.
 
-**Porting note (R3=A1).** The decision is shared as a CONTRACT (the closed
-`EditorHint` vocabulary and the two `true` cells), and this Kotlin file is
-Android's copy, pinned by `EditorHintPolicyTest`. #343/#344 must port the
-same decision into their C/C++ lanes; a language-neutral checker comparing
-the three implementations is the next shared-code step, not part of this
-front-end change. No engine ABI, layout schema or judgement rule was added.
+**Porting note (R3=A1) — updated after the desktop merges.** The decision is
+shared as a CONTRACT (the closed `EditorHint` vocabulary and the bypass rule),
+and this Kotlin file is Android's implementation of it, pinned by
+`EditorHintPolicyTest`. #343 and #344 have since landed with **two different C
+headers**: `frontends/common/editor_hint.h` (`..._should_bypass_engine`,
+bypassing PASSWORD/SENSITIVE/DISABLED) and
+`libhunmin/include/hunmin/editor_hint.h` (`..._should_bypass`, bypassing
+PASSWORD only). Android bypasses PASSWORD (plus an unused RAW value), so no
+reachable behavior differs today, but the tree no longer has ONE shared
+function. Which header becomes canonical is a maintainer decision; it is a
+finding here, not a silent choice by this PR. No engine ABI, layout schema or
+judgement rule was added by this work.
