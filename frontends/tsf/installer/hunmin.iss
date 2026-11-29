@@ -110,9 +110,10 @@ Type: filesandordirs; Name: "{app}"
 
 #if DebugLogging
 [Dirs]
-; HUNMIN_TSF_LOG_DIR points here. Inside {app} so the existing uninstall
-; tree deletion removes it; no directory outside the install is created.
-Name: "{app}\logs"
+; No {app}\logs here: the Users ACL on the Program Files install directory
+; is read-only on the measured host, so a normal host process could not write
+; there. The log directory is created under the target user's LOCALAPPDATA
+; in [Code], and its exact path is recorded for uninstall.
 #endif
 
 [Code]
@@ -156,7 +157,7 @@ end;
 
 procedure WriteDebugEnvironment;
 var
-  Sid: String;
+  Sid, Profile, LogDir: String;
 begin
   Sid := InteractiveUserSid;
   if Sid = '' then
@@ -166,16 +167,26 @@ begin
            'wrong account.', mbCriticalError, MB_OK);
     RaiseException('interactive user hive not found');
   end;
+  if not RegQueryStringValue(HKEY_USERS, Sid + '\Volatile Environment',
+           'USERPROFILE', Profile) then
+    RaiseException('could not resolve the target user profile');
+  LogDir := Profile + '\AppData\Local\Hunmin\DebugLogs';
+  if not ForceDirectories(LogDir) then
+    RaiseException('could not create the log directory');
   if not RegWriteStringValue(HKEY_USERS, Sid + '\Environment',
            'HUNMIN_TSF_DEBUG_LOG', '1') then
     RaiseException('could not write HUNMIN_TSF_DEBUG_LOG');
   if not RegWriteStringValue(HKEY_USERS, Sid + '\Environment',
-           'HUNMIN_TSF_LOG_DIR', ExpandConstant('{app}\logs')) then
+           'HUNMIN_TSF_LOG_DIR', LogDir) then
     RaiseException('could not write HUNMIN_TSF_LOG_DIR');
-  // The uninstaller runs elevated too and must remove from this same hive.
+  // The uninstaller runs elevated too and must remove from this same hive,
+  // and delete only the directory it created (not the whole LOCALAPPDATA).
   if not RegWriteStringValue(HKEY_LOCAL_MACHINE,
            'Software\Hunmin IME\DebugLogging', 'TargetSid', Sid) then
     RaiseException('could not record the debug target hive');
+  if not RegWriteStringValue(HKEY_LOCAL_MACHINE,
+           'Software\Hunmin IME\DebugLogging', 'LogDir', LogDir) then
+    RaiseException('could not record the debug log directory');
 end;
 #endif
 
@@ -220,7 +231,7 @@ end;
 #if DebugLogging
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  Sid: String;
+  Sid, LogDir: String;
 begin
   if CurUninstallStep <> usPostUninstall then
     Exit;
@@ -229,6 +240,10 @@ begin
     Exit;
   RegDeleteValue(HKEY_USERS, Sid + '\Environment', 'HUNMIN_TSF_DEBUG_LOG');
   RegDeleteValue(HKEY_USERS, Sid + '\Environment', 'HUNMIN_TSF_LOG_DIR');
+  if RegQueryStringValue(HKEY_LOCAL_MACHINE,
+           'Software\Hunmin IME\DebugLogging', 'LogDir', LogDir) and
+     (Pos('\AppData\Local\Hunmin\DebugLogs', LogDir) > 0) then
+    DelTree(LogDir, True, True, True);
   RegDeleteKeyIncludingSubkeys(HKEY_LOCAL_MACHINE,
     'Software\Hunmin IME\DebugLogging');
 end;
