@@ -1048,7 +1048,9 @@ jobs:
   windows-tsf:
     name: Windows TSF tier F1 (nightly)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: windows-latest
+    # `windows-latest` now resolves to windows-2025-vs2026, which has no VS 2022
+    # for the pinned generator below (issue #356).
+    runs-on: windows-2022
     timeout-minutes: 15
     env:
       PYTHONUTF8: '1'
