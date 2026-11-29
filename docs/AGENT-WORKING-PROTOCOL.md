@@ -225,3 +225,11 @@ asking again.
   make next-lane intake a binding step with source, grade, gate and verification
   plus a release handoff. **Revert:** delete rule 8, §4a and the pointer from
   `docs/PLAN-0.5.md`; no code or test depends on them.
+- **2026-11-29 / friction:** repeated failures were re-run from stale results, an
+  issue-comment direction change went unrecorded, a build was reported as runtime
+  success, and a formatter rewrite was reasoned about from the pre-write file.
+  **Missing information:** none — *collected* from issue #351's quoted maintainer
+  corrections and the agent self-correction the issue cites. **Change:** AGENTS.md
+  Working rules and GitHub issue tracking gain the two rules;
+  `docs/ENGINEERING.md` Ground rules gains the two checks. **Revert:** delete those
+  four lines and this changelog entry; no code or test depends on them.
