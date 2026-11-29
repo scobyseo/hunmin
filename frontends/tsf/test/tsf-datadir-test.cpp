@@ -37,7 +37,9 @@ static int countLayoutJson(const char *layoutsDirA) {
         return -1;
     int n = 0;
     do {
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+        /* meta.json is provenance for the directory, not a layout. The engine's
+         * enumerator ignores it, so the staged-file count must do the same. */
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && strcmp(fd.cFileName, "meta.json") != 0)
             ++n;
     } while (FindNextFileA(h, &fd));
     FindClose(h);
