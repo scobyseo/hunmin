@@ -184,3 +184,11 @@ asking again.
   session. **Missing information:** none — the failure was asking before reading.
   **Change:** §1 requires the question to be checked for collectability first.
   **Revert:** delete that sentence from §1.
+- **2026-11-29 / friction:** `tools/agent-brief.sh` crashed before printing the
+  pending queue (`UnicodeEncodeError: 'cp949' codec can't encode '\u2014'`), so the
+  brief for issue #341 was collected by hand from `gh` and `git log` instead of one
+  read-only call. **Missing information:** none — the tool's own output is the
+  source; the console encoding is the defect. **Change (collected from the tool's
+  failure mode):** run it with `PYTHONIOENCODING=utf-8` on this cp949 host — the
+  tool itself is unchanged, so the fix stays a shell-level fact in the workspace
+  notes rather than an edit here. **Revert:** stop setting the variable.
