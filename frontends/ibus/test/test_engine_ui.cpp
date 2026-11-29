@@ -56,6 +56,9 @@ struct Captured {
     std::vector<TableEvent> tables;
     std::vector<PreeditEvent> aux; /* FE16: auxiliary text events, same shape */
     std::vector<std::string> prop_labels;
+    /* Issue #342: the diagnostic property's own label, kept separate so the
+     * mode-label assertions do not have to know about it. */
+    std::vector<std::string> diag_labels;
     int shows = 0;
     int hides = 0;
 };
@@ -123,8 +126,13 @@ void on_signal(GDBusConnection *, const gchar *, const gchar *, const gchar *, c
         g_variant_get(params, "(v)", &serialized);
         IBusSerializable *object = ibus_serializable_deserialize_object(serialized);
         if (object && IBUS_IS_PROPERTY(object)) {
-            IBusText *label = ibus_property_get_label(IBUS_PROPERTY(object));
-            cap->prop_labels.emplace_back(label ? label->text : "");
+            IBusProperty *prop = IBUS_PROPERTY(object);
+            IBusText *label = ibus_property_get_label(prop);
+            const gchar *name = ibus_property_get_key(prop);
+            if (g_strcmp0(name, "hunmin-diag") == 0)
+                cap->diag_labels.emplace_back(label ? label->text : "");
+            else
+                cap->prop_labels.emplace_back(label ? label->text : "");
         }
         if (object) g_object_unref(object);
         g_variant_unref(serialized);
@@ -218,7 +226,8 @@ protected:
 
     size_t Events() const {
         return captured_.commits.size() + captured_.preedits.size() + captured_.tables.size() +
-               captured_.aux.size() + captured_.prop_labels.size() + static_cast<size_t>(captured_.shows) +
+               captured_.aux.size() + captured_.prop_labels.size() +
+               captured_.diag_labels.size() + static_cast<size_t>(captured_.shows) +
                static_cast<size_t>(captured_.hides);
     }
 
@@ -686,6 +695,33 @@ TEST_F(IbusUiTest, FocusInRepublishesTheModeAfterAnAppSwitch) {
     EXPECT_TRUE(Key('k'));
     ASSERT_FALSE(captured_.preedits.empty());
     EXPECT_EQ(captured_.preedits.back().text, "k");
+}
+
+/* Issue #342: a 22.04 host may not be able to export the personal key log.
+ * The diagnostic property is the log-free substitute: after an app switch it
+ * states the mode and whether a boundary judged, then the first key the
+ * engine actually handled. These are facts for the maintainer to classify,
+ * not a verdict -- the test pins that the facts reach the property surface. */
+TEST_F(IbusUiTest, DiagnosticPropertyReportsTheFirstKeyAfterFocusIn) {
+    EXPECT_TRUE(Key(IBUS_KEY_Hangul));        /* Latin */
+    captured_.diag_labels.clear();
+    const size_t before = Events();
+    IBUS_ENGINE_GET_CLASS(engine_)->focus_in(engine_);
+    Settle(before);
+    ASSERT_FALSE(captured_.diag_labels.empty())
+        << "focus_in must publish a diagnostic on the property surface";
+    EXPECT_NE(captured_.diag_labels.back().find("mode=latin"), std::string::npos);
+    EXPECT_NE(captured_.diag_labels.back().find("judged=0"), std::string::npos);
+
+    captured_.diag_labels.clear();
+    EXPECT_TRUE(Key('k'));
+    const size_t after = Events();
+    Settle(after);
+    ASSERT_FALSE(captured_.diag_labels.empty())
+        << "the first key after entry must publish its own fact";
+    EXPECT_NE(captured_.diag_labels.back().find("first_key="), std::string::npos);
+    EXPECT_NE(captured_.diag_labels.back().find("used1"),
+              std::string::npos) << "the key was consumed in Latin";
 }
 
 /* Caps Lock is the layout's `caps` variable, not a shifted row -- asserted

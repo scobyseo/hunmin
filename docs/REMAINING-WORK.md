@@ -782,6 +782,7 @@ IBUS-FIRST-KEY-342 | path-present | docs/IBUS-FIRST-KEY-MEASUREMENT.md | present
 IBUS-FIRST-KEY-PROBE-342 | path-present | tools/ibus-first-key-probe.sh | present | issue #342: read-only collector for the host half (gsettings, wrapper status, engine status, every personal log) handing the logs to tools/ibus-first-key-probe.py; no daemon, /usr or session change
 IBUS-APPSWITCH-PROBE-342 | path-present | tools/ibus-app-switch-probe.sh | present | issue #342: private-bus/Xephyr full-stack run with a trace engine and two GTK clients; measured one shared PID across app switches, mode changes only on the Han/Eng key, and a `k`-then-`ㅍ` shape produced by key order (not by an app switch)
 IBUS-FOCUSIN-MODE-342 | ctest | engine-d2-ibus-ui | registered | issue #342: the indicator-only fix -- focus_in republishes the panel language, which the key path and settings changes already did; pinned by IbusUiTest.FocusInRepublishesTheModeAfterAnAppSwitch (negative control: removing the call turns only that case red)
+IBUS-DIAG-PROP-342 | ctest | engine-d2-ibus-ui | registered | issue #342: the log-free diagnostic on hosts that cannot export a personal key log -- hunmin-diag property publishes mode, last boundary judgement and the first consumed key after an app switch; pinned by IbusUiTest.DiagnosticPropertyReportsTheFirstKeyAfterFocusIn and IbusStateTest.JudgedBoundaryIsReportedOnceWithoutChangingTheMode
 <!-- end docs-lint -->
 
 ---

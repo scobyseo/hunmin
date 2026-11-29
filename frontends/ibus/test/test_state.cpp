@@ -188,6 +188,28 @@ TEST_F(IbusStateTest, AutoswitchDeliversTheWordInTheJudgedLanguage) {
         << "the mode half of the judgement ran";
 }
 
+/* Issue #342: a host that cannot export the personal key log still needs to
+ * know whether the mode it sees at focus_in came from a boundary judgement
+ * or was carried across the focus cycle. The diagnostic getter is consume-
+ * once so one boundary attributes to one app entry, and it changes no input
+ * behaviour -- this test asserts only the bookkeeping. */
+TEST_F(IbusStateTest, JudgedBoundaryIsReportedOnceWithoutChangingTheMode) {
+    int language = -1;
+    EXPECT_FALSE(hunmin_state_take_judged_boundary(state_, &language))
+        << "no boundary has run yet";
+
+    hunmin_state_set_autoswitch(state_, 1);
+    Type("hello");
+    EXPECT_EQ(Key(' '), 0);
+
+    ASSERT_TRUE(hunmin_state_take_judged_boundary(state_, &language));
+    EXPECT_EQ(language, HUNMIN_LANGUAGE_LATIN);
+    EXPECT_EQ(hunmin_state_language(state_), HUNMIN_LANGUAGE_LATIN)
+        << "reading the diagnostic must not undo the judgement";
+    EXPECT_FALSE(hunmin_state_take_judged_boundary(state_, &language))
+        << "one boundary is attributed to one reader";
+}
+
 TEST_F(IbusStateTest, AutoswitchOffKeepsTheHangulReading) {
     rec_.Clear();
     Type("hello");

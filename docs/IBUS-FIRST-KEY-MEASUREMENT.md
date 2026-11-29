@@ -110,6 +110,49 @@ focus switches were synthetic (`xdotool windowfocus`); autoswitch stayed OFF,
 so the boundary-judgement candidate is untested here; and the panel indicator
 was disabled (`-p disable`), so the indicator-only candidate is untested too.
 
+## Log-free diagnostic for the 22.04 host (2026-11-30)
+
+Some 22.04 hosts cannot export the personal key log. For those, the engine now
+publishes a **second IBus property**, `hunmin-diag`, with a compact fact line.
+It is not a ruling and it does not change input behaviour; it is the evidence
+the maintainer reads on the machine and reports back as text.
+
+After an app switch the label reads:
+
+```
+mode=<hangul|latin> judged=<0|1> judged_language=<none|hangul|latin> first_key=-
+```
+
+and after the first consumed key:
+
+```
+first_key=base<N>-id<N>-used<N>-after<latin|hangul>-preedit=<text>
+```
+
+`mode` is the layer's language at entry; `judged=1` means a boundary ran its
+judgement since the last entry and `judged_language` is what it decided;
+`first_key` names the key the engine actually handled. Those three facts are
+enough to classify the candidates **without watching the panel by eye**:
+
+| Label reads | Candidate it supports |
+|---|---|
+| `mode` is the new word's language, `judged=0`, first key lands elsewhere | mode carried across the focus cycle |
+| `judged=1`, `judged_language` matches the wrong first key | boundary judgement |
+| a commit/flush happened at entry, or the engine PID changed | focus timing (not visible in the property; report the observed event) |
+| `mode` and `first_key.after` agree but the displayed language was wrong | indicator-only — already fixed by `hunmin_focus_in` |
+
+How to read it in 22.04: the property is registered with the engine, so the
+IBus panel renders it; copy the `hunmin-diag` line shown after switching apps
+and send it back. If the panel does not show properties, use the D2 capture
+same as the test does — no file is written by the engine either way.
+
+The getter behind `judged` is `hunmin_state_take_judged_boundary`
+(consume-once, so one boundary attributes to one app entry). It is pinned by
+`IbusStateTest.JudgedBoundaryIsReportedOnceWithoutChangingTheMode`; the
+property surface is pinned by
+`IbusUiTest.DiagnosticPropertyReportsTheFirstKeyAfterFocusIn`. Both are green,
+and a machine without a key log needs neither a trace build nor root.
+
 ## Procedure for the Ubuntu 22.04 host
 
 Nothing below touches this host. Run on the maintainer's own session, as the
