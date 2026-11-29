@@ -171,6 +171,9 @@ if(WIN32 AND MSVC)
       GIT_TAG        v1.17.0
       GIT_SHALLOW    TRUE)
     FetchContent_MakeAvailable(googletest)
+    # The harness targets require GTest::gtest_main, declared only above.
+    # With BUILD_TESTING=OFF (the root static-engine configure) they must
+    # not be added at all, or that configure fails at generate time.
+    add_subdirectory(test)
   endif()
-  add_subdirectory(test)
 endif()
