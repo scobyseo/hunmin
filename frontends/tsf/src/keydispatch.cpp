@@ -605,6 +605,16 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
     traceEvent(ev, out.commit ? out.commit : "", out.preedit ? out.preedit : "", true);
 #endif
     hunmin_logger.log(" consumed, display len=%zu preedit=%s\n", ComposeDisplay().size(), out.preedit ? out.preedit : "");
+    /* R4 (SPEC-MODES ReqMode4): a consumed symbol is a word boundary, so a
+     * consumed key CAN deliver the word here -- and the layer judged it in
+     * the same process_key. The judgement is the frontend's half (ruled
+     * 2026-11-01, #164) and no boundary key of passage follows to drain it,
+     * so take it HERE. Mid-word deliveries (the syllable unit's per-syllable
+     * commits, a cap flush) answer -1 and this call does nothing -- the same
+     * contract the declined path and BoundaryFlush already rely on. */
+    if (out.commit && *out.commit)
+        ApplyJudgement(pic);
+
     /* Issue #119: the legacy interim path when the host was detected
      * terminating compositions mid-word (or the env said so); the #98
      * native path otherwise stays as is. The doc write is POSTED -
