@@ -12,6 +12,7 @@
 #include "tsf.h"
 
 #include "delivery.h" /* HUNMIN_TSF_DELIVERY_INTERIM */
+#include "inputscope.h" /* GUID_PROP_INPUTSCOPE -> the shared EditorHint */
 #include "utf.h" /* HunminUtf8ToWide: the layer speaks UTF-8 */
 
 #include <string>
@@ -66,6 +67,14 @@ STDMETHODIMP CTextService::OnTestKeyDown(ITfContext *pic, WPARAM wParam, LPARAM 
     /* A new classification invalidates the previous test-phase feed (the
      * host may not have called OnKeyDown for it). */
     testDeclinedKey_ = 0;
+    /* Editor hint (#344): a secure field is raw input in BOTH phases. The
+     * host never calls down after a test-phase claim here, so the decision
+     * and the purge must be identical in the two handlers. */
+    if (HintBypass(pic)) {
+        if (pfEat)
+            *pfEat = FALSE;
+        return S_OK;
+    }
     /* Shared predicate with OnKeyDown (the registration-work rule: test
      * and down are one decision). The configured set always contains the
      * bare Han/Eng key, so the physical key stays interested in both
@@ -180,6 +189,11 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lPar
     /* Same entry flush as the test phase: whichever callback the host
      * reaches first settles the previous key's doc write. */
     FlushPendingDocWrites();
+    if (HintBypass(pic)) {
+        if (pfEat)
+            *pfEat = FALSE;
+        return S_OK;
+    }
     TrackKeyContext(pic);
     hunmin_logger.log("OnKeyDown wParam=%lu layer=%p\n", (unsigned long)wParam, (void *)preedit_);
     if (pfEat)
@@ -244,6 +258,33 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lPar
     }
     FeedEngineKey(pic, wParam, pfEat);
     return S_OK;
+}
+
+/* The editor hint is read per key, not cached at focus: an application can
+ * change its InputScope on the same document (a login form swapping a
+ * password field for a plain one), and a stale cache would compose in a
+ * field that asked not to be composed in. The read is a synchronous READ
+ * edit session over GetProperty, not a document write. */
+bool CTextService::HintBypass(ITfContext *pic) {
+    editorHint_ = hunmin_tsf_editor_hint_from_context(pic);
+    if (!hunmin_editor_hint_should_bypass(editorHint_))
+        return false;
+    PurgeHintComposition(pic);
+    hunmin_logger.log(" editor hint=%d -> pass through, no composition/judgement\n", (int)editorHint_);
+    return true;
+}
+
+/* A bypass is NOT a boundary: the word is dropped, not delivered or judged.
+ * The composition range is rewritten to empty and ended, so no preedit is
+ * left fused into the document, and the layer forgets its in-flight state. */
+void CTextService::PurgeHintComposition(ITfContext *pic) {
+    if (cand_)
+        cand_->Close();
+    if (composition_)
+        CompositionEnd(pic, L"");
+    hostFusedCopy_.clear();
+    compText_.clear();
+    ComposeReset();
 }
 
 void CTextService::TrackKeyContext(ITfContext *pic) {

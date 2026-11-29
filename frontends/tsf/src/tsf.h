@@ -33,6 +33,7 @@
 #include "config.h" /* HunminTsfConfig, hunmin_tsf_config_load */
 #include "datadir.h" /* hunmin_ctx_from_module, the layout-slot check */
 #include "hunmin.h"
+#include "hunmin/editor_hint.h" /* the shared, pure hint policy (#344) */
 #include "ids.h" /* CLSID_HunminTSF and the shared GUIDs (ids.cpp) */
 #include "keybinding.h" /* HunminKeyCombo, hunmin_tsf_keybindings_* */
 #include "log.h"
@@ -65,6 +66,10 @@ struct HunminTsfSnapshot {
     std::wstring composing; /* the syllable in flight alone */
     std::wstring finished; /* display minus composing: held, not yet delivered */
     bool hangulMode = true;
+    /* The editor hint this key saw, and the shared policy's answer (#344).
+     * Reported as an int so the tier-F1 channel stays a plain struct. */
+    int editorHint = HUNMIN_EDITOR_HINT_DEFAULT;
+    bool hintBypass = false;
     bool legacyMode = false;
     bool interimForce = false;
     /* ReqMode13's ON/OFF as the ENGINE answers it (issue #175). Read it here
@@ -327,6 +332,10 @@ public:
      * doc write. */
     void TrackKeyContext(ITfContext *pic);
     void FlushPendingDocWrites() { delivery_->FlushPending(); }
+    /* Read GUID_PROP_INPUTSCOPE through the shared mapping and apply the
+     * shared pure policy. A bypass purges the in-flight composition here,
+     * before either key phase can compose or judge anything. */
+    bool HintBypass(ITfContext *pic);
 
 private:
     /* The composition write machinery (issue #98): one edit session
@@ -379,6 +388,9 @@ private:
     void FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat);
     void CompositionEnd(ITfContext *pic, const std::wstring &text);
     void DetachComposition();
+    /* Drop the shown composition WITHOUT delivering or judging it (a hint
+     * bypass is a pass-through, not a boundary). */
+    void PurgeHintComposition(ITfContext *pic);
     void UpdateConversionCompartment();
     void BoundaryFlush(ITfContext *pic);
 
@@ -418,6 +430,7 @@ private:
     RECT preeditRect_;
     bool hasPreeditRect_;
     ITfContext *lastCtx_;
+    hunmin_editor_hint editorHint_ = HUNMIN_EDITOR_HINT_DEFAULT;
 
     /* Native composition preedit (issue #98): the ITfComposition the
      * engine's in-flight text lives in, the context it belongs to, and the

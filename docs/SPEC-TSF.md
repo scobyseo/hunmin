@@ -165,6 +165,19 @@ a loop variable and a `Python3_FOUND` guard each register nothing silently.
 *Ruling:* measured 2026-10-17, tier F1 was measuring zero tests.
 *Implementation:* `frontends/tsf/CMakeLists.txt`. *Refuted by:* `tsf-test`.
 
+### TSF19. A secure editor field never composes or judges
+
+When the context advertises a password-family InputScope (`IS_PASSWORD`,
+numeric/alphanumeric password or PIN scopes), both key phases pass the key to
+the application unchanged: no composition starts, an in-flight composition is
+purged without delivery, and no judgement runs. Other scopes are mapped and
+reported but keep the ordinary composition path. *Ruling:* issue #333 §9 R3,
+2026-11-29 — the frontend owns the hint mode, the DECISION LOGIC is shared as
+a pure function, and there is no engine mode flag or ABI change.
+*Implementation:* `frontends/tsf/src/inputscope.cpp#hunmin_tsf_editor_hint_from_context`,
+`libhunmin/include/hunmin/editor_hint.h#hunmin_editor_hint_should_bypass`,
+`frontends/tsf/src/keydispatch.cpp#HintBypass`. *Refuted by:* `tsf-test`.
+
 ## Design documents
 
 - `docs/WINDOWS-TSF-BUFFERING.md` — the insert path and the boundary rules.
@@ -172,4 +185,5 @@ a loop variable and a `Python3_FOUND` guard each register nothing silently.
 - `docs/WINDOWS-TSF-CANDIDATES.md` — the candidate window.
 - `docs/WINDOWS-TSF-REGISTRATION.md` — registration and the language bar.
 - `docs/WINDOWS-TSF-API-NOTES.md` — the MS Learn surface digest.
+- `docs/WINDOWS-TSF-INPUT-HINTS.md` — the InputScope read and per-app measurement record.
 - `docs/TSF-INTERIM-INPUT-SPIKE.md` — the dated spike that led to the interim path.

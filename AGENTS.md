@@ -35,6 +35,11 @@ The formats, the rationale and the changelog are `docs/AGENT-WORKING-PROTOCOL.md
 7. **Friction is a changelog line** — `date / friction / missing information
    (collected: source, or asked) / change / revert`, in the protocol's §9. If the
    same gap recurs, the next version collects it instead of asking again.
+8. **Next-lane intake** — while shipping version N, record ideas for N+1 in the
+   release's `docs/PLAN-<N+1>.md` (for 0.4, `docs/PLAN-0.5.md`) with source,
+   evidence grade, gate and verification. Do not implement them in the current
+   lane or open issues before the gate is ruled; at the release handoff, turn
+   satisfied rows into one issue each (protocol §4a).
 
 ## The one idea
 

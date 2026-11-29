@@ -542,6 +542,11 @@ window re-open behaviour per frontend (F9, TSF candidate window, Android
 candidates view from Track 3); keystroke-saved pass line on a pinned corpus,
 shaped like Track 2's G1/G2.
 
+**Next-lane intake, not a lane:** ideas found while shipping 0.4 (autocomplete,
+remaining hint policies, carry-ins) are collected in `docs/PLAN-0.5.md`. The
+0.4 release hands that file to the maintainer; it creates no issue and commits
+to no 0.5 scope by itself.
+
 ## 1.0 — after usage polish
 
 Open by definition; nothing may be asserted here yet.
