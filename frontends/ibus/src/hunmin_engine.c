@@ -326,7 +326,19 @@ static void settings_changed(void *user) {
     publish_mode(self);
 }
 
-static void hunmin_focus_in(IBusEngine *engine) { (void)engine; }
+/* Issue #342: the key path and a settings change republish the panel label,
+ * but a focus cycle did not. After switching apps the layer's language is
+ * deliberate (focus_out keeps it -- see IbusUiTest.
+ * FocusOutDeliversTheWordAndKeepsTheMode), so the panel has to say the SAME
+ * thing on entry or the person reads one language and the first key lands in
+ * the other. This publishes state only; it never resets or flushes the word.
+ * The IBus property update is cheap and idempotent, so a focus_in that arrives
+ * alongside an other publish does no harm. */
+static void hunmin_focus_in(IBusEngine *engine) {
+    HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(engine);
+    if (!self || !self->state) return;
+    publish_mode(self);
+}
 
 static void hunmin_focus_out(IBusEngine *engine) {
     HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(engine);

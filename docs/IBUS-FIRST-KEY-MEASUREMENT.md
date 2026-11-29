@@ -133,9 +133,31 @@ The trace wrapper's own documentation records what survives a reboot and what an
 apt upgrade overwrites; read it before step 2 rather than assuming the wrapper is
 active because a log exists from an older session.
 
+## Fix shipped for the indicator-only candidate (2026-11-30)
+
+`frontends/ibus/src/hunmin_engine.c` `hunmin_focus_in` was a no-op. The key
+path and settings changes call `publish_mode()`, but a focus cycle did not —
+so a panel redrawn on app entry could show the previous language while the
+layer (which deliberately keeps its mode across focus_out) was already in the
+other one. The fix publishes the mode on focus_in; it does not flush, reset,
+or touch the buffer.
+
+Pinned by `IbusUiTest.FocusInRepublishesTheModeAfterAnAppSwitch` in
+`engine-d2-ibus-ui`: Latin mode + a word in flight + focus_out (word delivered)
++ focus_in must publish `영`, and the next key must still compose as Latin.
+A negative control with `publish_mode()` removed from focus_in turns ONLY this
+case red, so the assertion measures the change rather than the surrounding
+contract. All six IBus D1/D2 tests are green with the fix restored.
+
+This addresses the **indicator-only** candidate only. It does not claim to fix
+a wrong first KEY caused by mode carry, a boundary judgement, or focus timing;
+those still need the maintainer's own 22.04 run and observation. The maintainer
+is asked to try the built engine and report whether the panel label and the
+first key now agree after an app switch.
+
 ## Regression case status
 
-No new ctest case was added in this pass. The shared IBus lane already pins
+One ctest case was added in the fix above. The shared IBus lane already pins
 focus-out delivery and mode survival (`engine-d2-ibus-ui`), the judgement corpus
 (`engine-d1-ibus-judgement`) and the panel label on the key path
 (`engine-d2-ibus-ui`, `ModePropertyTracksTheLanguage`). What has no case yet is

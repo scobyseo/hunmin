@@ -651,6 +651,43 @@ TEST_F(IbusUiTest, ModePropertyTracksTheLanguage) {
     EXPECT_EQ(captured_.prop_labels.back(), "한");
 }
 
+/* Issue #342: after an app switch the panel must say the language the first
+ * key will actually land in. The mode survives focus_out by contract (the
+ * test above), but before this fix focus_in published nothing, so a panel
+ * that had been redrawn on entry could keep showing the previous language.
+ * The assertion is the OBSERVABLE label after the vfunc, not the internal
+ * state: a person reads the panel, not the layer. */
+TEST_F(IbusUiTest, FocusInRepublishesTheModeAfterAnAppSwitch) {
+    /* Switch to Latin and let the panel show it. */
+    EXPECT_TRUE(Key(IBUS_KEY_Hangul));
+    ASSERT_FALSE(captured_.prop_labels.empty());
+    EXPECT_EQ(captured_.prop_labels.back(), "영");
+
+    /* A composed word in flight must not be swallowed by the focus cycle. */
+    Type("r");
+    captured_.commits.clear();
+    const size_t before = Events();
+    IBUS_ENGINE_GET_CLASS(engine_)->focus_out(engine_);
+    Settle(before);
+    ASSERT_FALSE(captured_.commits.empty());
+    EXPECT_EQ(captured_.commits.back(), "r");
+
+    /* Simulate a panel that redrew its property while the client was away:
+     * the next publish is what the person sees on return. */
+    captured_.prop_labels.clear();
+    const size_t before_in = Events();
+    IBUS_ENGINE_GET_CLASS(engine_)->focus_in(engine_);
+    Settle(before_in);
+    ASSERT_FALSE(captured_.prop_labels.empty())
+        << "focus_in must republish the panel language";
+    EXPECT_EQ(captured_.prop_labels.back(), "영")
+        << "the panel said Hangul while the next key would be Latin";
+    /* Publishing is presentation only: the layer was not reset. */
+    EXPECT_TRUE(Key('k'));
+    ASSERT_FALSE(captured_.preedits.empty());
+    EXPECT_EQ(captured_.preedits.back().text, "k");
+}
+
 /* Caps Lock is the layout's `caps` variable, not a shifted row -- asserted
  * here as COMPOSITION, the half the translation unit test cannot see. The
  * expectations are tests/golden/p2-2-4-3-caps.jsonl (cases caps-tier-blocked /
