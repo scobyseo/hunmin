@@ -33,6 +33,14 @@
 #ifndef StageDir
 #define StageDir "..\..\..\build-msvc\installer\stage"
 #endif
+#ifndef DebugLogging
+; Issue #346: opt-in debug-logging variant. The release installer (default 0)
+; is unchanged in behaviour.
+#define DebugLogging 0
+#endif
+#ifndef SetupSuffix
+#define SetupSuffix ""
+#endif
 
 [Setup]
 ; Add/Remove Programs identity. Arbitrary but fixed: this is NOT the TIP's
@@ -55,11 +63,21 @@ LicenseFile=licence-page.txt
 SetupIconFile=..\assets\hunmin.ico
 UninstallDisplayIcon={app}\hunmin-tsf.dll,0
 OutputDir=.
-OutputBaseFilename=hunmin-{#AppVersion}-setup
+OutputBaseFilename=hunmin-{#AppVersion}{#SetupSuffix}-setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
 DisableProgramGroupPage=yes
+#if DebugLogging
+; The debug variant writes user environment values for the INTERACTIVE user
+; (resolved from HKEY_USERS in [Code], not the elevated token's HKCU).
+; ChangesEnvironment broadcasts WM_SETTINGCHANGE at the end of install and
+; uninstall, so newly launched apps inherit without a logoff.
+ChangesEnvironment=yes
+; Suppresses the compiler's generic "admin install writes per-user areas"
+; warning: this variant handles the target hive explicitly.
+UsedUserAreasWarning=no
+#endif
 
 [Files]
 Source: "{#StageDir}\hunmin-tsf.dll"; DestDir: "{app}"; Flags: ignoreversion
@@ -90,6 +108,14 @@ Filename: "{sys}\regsvr32.exe"; Parameters: "/u /s ""{app}\hunmin-tsf.dll"""; Ru
 ; included; nothing outside {app} is touched.
 Type: filesandordirs; Name: "{app}"
 
+#if DebugLogging
+[Dirs]
+; No {app}\logs here: the Users ACL on the Program Files install directory
+; is read-only on the measured host, so a normal host process could not write
+; there. The log directory is created under the target user's LOCALAPPDATA
+; in [Code], and its exact path is recorded for uninstall.
+#endif
+
 [Code]
 // The issue's registration step, run literally: regsvr32 on the INSTALLED
 // DLL. DllRegisterServer writes the HKCR CLSID tree, the HKLM CTF TIP tree
@@ -101,11 +127,83 @@ Type: filesandordirs; Name: "{app}"
 // IME whose profile points at a registration that never happened.
 // Note: no line below may START with "[" — the section scanner splits
 // sections on it before the Pascal compiler ever sees this block.
+#if DebugLogging
+// An elevated installer's HKCU is the account that launched the elevated
+// process, which is NOT necessarily the person at the console (issue #346).
+// Resolve the INTERACTIVE user's hive by matching the logged-on user name
+// against HKEY_USERS\<SID>\Volatile Environment\USERNAME, then write there.
+// No external DLL declarations, no RunAs guessing.
+function InteractiveUserSid: String;
+var
+  Names: TArrayOfString;
+  Sid, User: String;
+  i: Integer;
+begin
+  Result := '';
+  if not RegGetSubkeyNames(HKEY_USERS, '', Names) then
+    Exit;
+  for i := 0 to High(Names) do
+  begin
+    Sid := Names[i];
+    if (Pos('S-1-5-21-', Sid) = 1) and
+       RegQueryStringValue(HKEY_USERS, Sid + '\Volatile Environment', 'USERNAME', User) and
+       (CompareText(User, GetUserNameString) = 0) then
+    begin
+      Result := Sid;
+      Exit;
+    end;
+  end;
+end;
+
+procedure WriteDebugEnvironment;
+var
+  Sid, Profile, LogDir: String;
+begin
+  Sid := InteractiveUserSid;
+  if Sid = '' then
+  begin
+    MsgBox('Could not resolve the logged-on user''s registry hive. ' +
+           'The debug installer will not write environment values to the ' +
+           'wrong account.', mbCriticalError, MB_OK);
+    RaiseException('interactive user hive not found');
+  end;
+  if not RegQueryStringValue(HKEY_USERS, Sid + '\Volatile Environment',
+           'USERPROFILE', Profile) then
+    RaiseException('could not resolve the target user profile');
+  LogDir := Profile + '\AppData\Local\Hunmin\DebugLogs';
+  if not ForceDirectories(LogDir) then
+    RaiseException('could not create the log directory');
+  if not RegWriteStringValue(HKEY_USERS, Sid + '\Environment',
+           'HUNMIN_TSF_DEBUG_LOG', '1') then
+    RaiseException('could not write HUNMIN_TSF_DEBUG_LOG');
+  if not RegWriteStringValue(HKEY_USERS, Sid + '\Environment',
+           'HUNMIN_TSF_LOG_DIR', LogDir) then
+    RaiseException('could not write HUNMIN_TSF_LOG_DIR');
+  // The uninstaller runs elevated too and must remove from this same hive,
+  // and delete only the directory it created (not the whole LOCALAPPDATA).
+  if not RegWriteStringValue(HKEY_LOCAL_MACHINE,
+           'Software\Hunmin IME\DebugLogging', 'TargetSid', Sid) then
+    RaiseException('could not record the debug target hive');
+  if not RegWriteStringValue(HKEY_LOCAL_MACHINE,
+           'Software\Hunmin IME\DebugLogging', 'LogDir', LogDir) then
+    RaiseException('could not record the debug log directory');
+end;
+#endif
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   DllPath, Params: string;
   ExitCode: Integer;
 begin
+#if DebugLogging
+  // Before any files are copied: a debug install without a resolvable
+  // target hive is a refusal, not a silently unlogged install.
+  if CurStep = ssInstall then
+  begin
+    WriteDebugEnvironment;
+    Exit;
+  end;
+#endif
   if CurStep <> ssPostInstall then
     Exit;
   DllPath := ExpandConstant('{app}\hunmin-tsf.dll');
@@ -129,3 +227,24 @@ begin
     RaiseException(Format('regsvr32 exit code %d', [ExitCode]));
   end;
 end;
+
+#if DebugLogging
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Sid, LogDir: String;
+begin
+  if CurUninstallStep <> usPostUninstall then
+    Exit;
+  if not RegQueryStringValue(HKEY_LOCAL_MACHINE,
+           'Software\Hunmin IME\DebugLogging', 'TargetSid', Sid) then
+    Exit;
+  RegDeleteValue(HKEY_USERS, Sid + '\Environment', 'HUNMIN_TSF_DEBUG_LOG');
+  RegDeleteValue(HKEY_USERS, Sid + '\Environment', 'HUNMIN_TSF_LOG_DIR');
+  if RegQueryStringValue(HKEY_LOCAL_MACHINE,
+           'Software\Hunmin IME\DebugLogging', 'LogDir', LogDir) and
+     (Pos('\AppData\Local\Hunmin\DebugLogs', LogDir) > 0) then
+    DelTree(LogDir, True, True, True);
+  RegDeleteKeyIncludingSubkeys(HKEY_LOCAL_MACHINE,
+    'Software\Hunmin IME\DebugLogging');
+end;
+#endif
