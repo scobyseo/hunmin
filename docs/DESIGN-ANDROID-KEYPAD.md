@@ -182,12 +182,15 @@ already exercises. No engine or ABI change is needed by either.
   the keypad should force 두벌식, or the default should change, is the
   maintainer's — not decided here.
 - Night-mode palette (the picture draws light only).
-- **Built 2026-11-23 (#296)** and no longer open: landscape, haptics and the
-  accessible names (KP18-KP20) — §14-§16. What #296 leaves open is narrower:
-  the landscape numbers are provisional (half the display, 30 dp floor), a
-  landscape thumb-split is not proposed, and whether TalkBack speaks the label
-  child text as well as the frame's name needs a person with speech output
-  (`tests/manual-checklists/android-keypad-accessibility.md`).
+- **Built 2026-11-23/26 (#296)** and no longer open: the accessible names, the
+  haptics, the landscape row geometry, the landscape split and the palm margin
+  (KP18-KP22) — §14-§17. What #296 still leaves open is narrower and is listed
+  in §17.6 and in KP20/KP21/KP22's provisional notes: the landscape half/30 dp
+  numbers, the split's gap percentage and alternation side, which palm-margin
+  percentage is the optimum, a split toggle below the tablet breakpoint,
+  portrait tablets, a per-layout centre assignment, and whether TalkBack speaks
+  the label child text as well as the frame's name (needs a person with speech
+  output; `tests/manual-checklists/android-keypad-accessibility.md`).
 - Long-press backspace = repeated WORD-unit delete at a reasonable interval
   (maintainer request 2026-11-22, verbatim in #312's comment): added to #312's
   scope; the WORD unit of KP14 is the reusable seam. The prior-art premise
@@ -704,12 +707,14 @@ margin where the thumbs hold the edges.
 
 ### 17.6 What stays open (not decided here)
 
-- The gap percentage, its 48/180 dp bounds, the palm margin's 6 % and its
-  24/96 dp bounds, and which side starts the middle-key alternation —
-  provisional, measured, not ruled. In particular the palm margin is a first
-  value chosen to be plainly larger than the 2 dp it replaces, not a measured
-  preference: a person's palm size and grip decide it, which is what the manual
-  checklist step is for.
+- The centre gap's percentage and its 48/180 dp bounds, and which side starts
+  the middle-key alternation — provisional, measured, not ruled.
+- Which palm-margin percentage is the optimum (KP22). It is a setting now
+  (여백 없음/1/2/3/5/8 %, default 2 %), so this is a measurement a person makes
+  per device rather than a value this document can choose; §16 carries what each
+  step costs in key width. Whether the setting should be per display class
+  rather than global is a separate question, and nothing has measured a reason
+  for it yet.
 - Whether a user toggle should force the split below the tablet breakpoint (the
   conventional products offer one; this implementation is automatic only on
   tablet-class displays, which is the literal request).
