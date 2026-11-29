@@ -31,7 +31,9 @@ of each platform's signal into that contract stays in the frontend. This is
 why `libhunmin/include/hunmin/editor_hint.h` owns the shared `hunmin_editor_hint`
 vocabulary and `hunmin_editor_hint_should_bypass_engine()`, while fcitx5,
 IBus, TSF and Android each read their own signal. Header-only contracts add
-no ABI symbol and are not installed by the package; only `hunmin.h` is.
+no ABI symbol; `hunmin.h` and `hunmin/editor_hint.h` are installed by the
+`libhunmin-dev` package, while `libhunmin` itself carries only the runtime
+library.
 
 ## 3. The language-detection question (ReqMode8) — design, now decided
 

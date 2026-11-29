@@ -35,6 +35,18 @@ Description: portable Hangul input engine (shared library)
  installed independently -- the IBus-only Ubuntu 22.04 release must not
  pull in fcitx5 merely to obtain the core.
 
+Package: libhunmin-dev
+Architecture: all
+Depends: libhunmin (= ${binary:Version}), ${misc:Depends}
+Description: portable Hangul input engine - development headers
+ Headers for building against libhunmin's stable, append-only ABI: hunmin.h
+ and the header-only editor-hint contract (hunmin/editor_hint.h). The latter
+ is a pure, platform-free decision shared by every frontend; no engine symbol
+ or state is added by it.
+ .
+ Install this package only when compiling software against libhunmin; the
+ runtime library package is sufficient for running the frontends.
+
 Package: hunmin-data
 Architecture: all
 Depends: ${misc:Depends}
