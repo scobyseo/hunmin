@@ -184,16 +184,19 @@ Ordered so that each step leaves the repo in a state where the next is measurabl
   as no split. **KP22 (same day):** the maintainer then reported the edge
   contact as general ("it does in every layout", "not just a problem of
   split keyboard"), so the palm margin is its own requirement and applies
-  on every page and both orientations — and then rejected the first value
-  ("24dp는 너무 커"). It is two values now: 10 dp on a phone (twice the
-  picture's key gap; measured 32/33 px to the key box in portrait and on the
-  symbol page) and 6 % of the width / 48–96 dp on a tablet (measured
-  158/159 px in the split). It narrows the keys, so the picture's type scale
-  follows the key width; the overlap guard caught the label/hint collision
-  that fixed sizes produced at the rejected 24 dp. Mechanism and survey: `docs/DESIGN-ANDROID-KEYPAD.md` §17. Still
-  open there: the gap percentage and bounds, the palm margin's percentage and
-  bounds (10 dp is "twice the key gap", not a hand measurement; 6 % and
-  48–96 dp are as unmeasured), the alternation's start
+  on every page and both orientations — then rejected two constants
+  ("24dp는 너무 커"; the 10 dp/6 % pair after it) and asked for the value to
+  be settable ("2%만 되어도 충분히 큰 것 같고, 설정할 수 있게 만들면 다양하게
+  실험해 보고 최적을 찾을 수 있을 거야"). It is now a percentage setting in
+  the settings window's 키패드 section (0/1/2/3/5/8 %, default 2 %), measured
+  at the default in portrait, on the symbol page, in the phone's landscape
+  and in the tablet split, and end to end at 8 % chosen through the window.
+  It narrows the keys, so the picture's type scale follows the key width;
+  the overlap guard caught the label/hint collision fixed sizes produced. Mechanism and survey: `docs/DESIGN-ANDROID-KEYPAD.md` §17. Still
+  open there: the gap percentage and bounds, WHICH margin percentage is the
+  optimum (that is the experiment the setting exists for — the default 2 %
+  is the maintainer's first answer, and each step's key-width cost is in
+  the design §16 table), the alternation's start
   side, a user toggle below the breakpoint, portrait tablets, and a
   per-layout centre assignment.
 - **D4 Wayland plumbing.** `weston --backend=headless` + `zwp_input_method_v2` harness.

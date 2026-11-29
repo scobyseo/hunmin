@@ -175,6 +175,20 @@ class KeypadView(context: Context) : LinearLayout(context) {
         if (state.page != from) UiTraceRecorder.page(from.name, state.page.name, trigger)
     }
 
+    /** KP22's setting in force; the service keeps it in step with the store. */
+    private var edgeMargin: EdgeMargin = EdgeMargin.DEFAULT
+
+    /**
+     * KP22: the palm margin choice. Re-lays the grid out immediately, so a
+     * change made in the settings window over the keyboard is visible behind
+     * it.
+     */
+    fun setEdgeMargin(margin: EdgeMargin) {
+        if (margin == edgeMargin) return
+        edgeMargin = margin
+        rebuild()
+    }
+
     /**
      * Rebuild the grid.
      *
@@ -190,6 +204,9 @@ class KeypadView(context: Context) : LinearLayout(context) {
             lastShiftLogged = sh
         }
         removeAllViews()
+        // KP21/KP22: one geometry and one type scale for the whole page; the
+        // kaomoji branch needs them too, so they are read before the switch.
+        val geometry = gridGeometry()
         val rows: List<List<KeypadKey>> = when (state.page) {
             KeypadState.Page.TEXT -> {
                 val caps = if (hangulMode && !hintForcedEnglish) hangulCaps else latinCaps
@@ -217,20 +234,18 @@ class KeypadView(context: Context) : LinearLayout(context) {
                     // below (KP9: the mode keys keep their slots, always
                     // visible — measured: inside the scroll it took 30 rows
                     // of scrolling to reach 기호 1).
-                    for (row in all.filter { r -> r.any { it.kind == KeypadKey.Kind.SYMBOL } }) {
-                        inner.addView(rowView(row))
-                    }
+                    val kmScale = narrowestKeyDp(all, geometry)
+                    all.filter { r -> r.any { it.kind == KeypadKey.Kind.SYMBOL } }
+                        .forEachIndexed { i, row -> inner.addView(rowView(i, row, geometry, kmScale)) }
                     val scroll = ScrollView(context)
                     scroll.addView(inner, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
                     addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, dp(255)))
-                    for (row in all.filter { r -> r.none { it.kind == KeypadKey.Kind.SYMBOL } }) {
-                        addView(rowView(row))
-                    }
+                    all.filter { r -> r.none { it.kind == KeypadKey.Kind.SYMBOL } }
+                        .forEachIndexed { i, row -> addView(rowView(i, row, geometry, kmScale)) }
                 }
                 emptyList()   // the scroll view + fixed mode row carry the page
             }
         }
-        val geometry = gridGeometry()
         // KP22's cost, measured before it was paid: the palm margin narrows the
         // keys, and the picture's type scale (19 sp on a 36.2 dp key) assumed
         // keys at the display edge. At a 411 dp phone the margin takes the
@@ -251,10 +266,7 @@ class KeypadView(context: Context) : LinearLayout(context) {
      */
     private fun narrowestKeyDp(rows: List<List<KeypadKey>>, geometry: GridGeometry): Float {
         val config = context.resources.configuration
-        val inset = KeypadGeometry.edgeInsetDp(
-            minOf(config.screenWidthDp, config.screenHeightDp),
-            config.screenWidthDp,
-        )
+        val inset = KeypadGeometry.edgeInsetDp(edgeMargin.percent, config.screenWidthDp)
         val usable = (config.screenWidthDp - 2 * inset).toFloat()
         var narrowest = Float.MAX_VALUE
         for (row in rows) {
@@ -309,18 +321,11 @@ class KeypadView(context: Context) : LinearLayout(context) {
             gapPx = if (split) dp(KeypadGeometry.splitGapDp(config.screenWidthDp)) else 0,
             // KP22: the display edge is a palm rest in EVERY layout and every
             // orientation (maintainer: "it does in every layout", "not just a
-            // problem of split keyboard"). The picture drew keys to the edges;
-            // that is amended, not kept. The SHORT side is min(width, height),
-            // not screenHeightDp — measured 2026-11-26: in portrait
-            // screenHeightDp is the LONG side (914 dp on this phone), so reading
-            // it directly put every portrait phone in the tablet branch and gave
-            // it a 48 dp margin instead of 10 dp's key widths.
-            edgePx = dp(
-                KeypadGeometry.edgeInsetDp(
-                    shortSideDp = minOf(config.screenWidthDp, config.screenHeightDp),
-                    screenWidthDp = config.screenWidthDp,
-                ),
-            ),
+            // problem of split keyboard"), and the size is the person's choice
+            // ("설정할 수 있게 만들면 다양하게 실험해 보고 최적을 찾을 수 있을
+            // 거야"). The picture drew keys to the edges; that is amended, not
+            // kept.
+            edgePx = dp(KeypadGeometry.edgeInsetDp(edgeMargin.percent, config.screenWidthDp)),
         )
     }
 

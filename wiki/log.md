@@ -1832,3 +1832,20 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   tablet branch (measured 50 dp where 10 was intended).
 - SPEC §KP22, REQ-MAP, design §16/§17, REMAINING-WORK, the manual checklist and
   this page updated; tier E2 green with the new minima.
+
+## [2026-11-26] update | the palm margin becomes a setting (KP22, #296)
+
+- "2%만 되어도 충분히 큰 것 같고, 설정할 수 있게 만들면 다양하게 실험해 보고
+  최적을 찾을 수 있을 거야." — the margin is now a percentage chosen in the
+  settings window's 키패드 section (여백 없음/1/2/3/5/8 %, default 2 %), stored as
+  `keypad_edge_margin`, and the grid re-lays out on the press. The rule is only
+  the percentage: no floor, cap or device-class branch (the two earlier constants
+  were this implementation guessing a hand).
+- Measured: default 2 % → 27/28 px to the key box portrait and symbol page,
+  56/57 px in the tablet split, 181/54 px in the phone's landscape; choosing 8 %
+  through the window persisted `<int ... value="8" />` and measured 90/91 px with
+  the overlap guard passing. Design §16 now carries the per-percentage key-width
+  table — the experiment the setting exists for.
+- Two bugs came out of the corrections: `screenHeightDp` is the long side in
+  portrait (fixed to min(w,h)); and the e2e's store check looked for the
+  `<string>` shape while `putInt` writes `<int>`, so the tier exited silently.

@@ -106,6 +106,11 @@ platform's own opt-in: `adb shell settings put secure show_ime_with_hard_keyboar
     hand's keys only, then the other's, and press each space bar: each must
     insert a space. A space bar that only works on one side is the defect the
     second one exists to prevent.
+16a. **Try the margin.** Settings window → 키패드 → 가장자리 여백: 여백 없음,
+    1 %, 2 %, 3 %, 5 %, 8 %. The grid re-lays out behind the window. Find the
+    smallest value that stops the palm contact on THIS device and record it
+    (the default 2 % is the maintainer's first answer, not an optimum; the
+    key-width cost of each step is in `docs/DESIGN-ANDROID-KEYPAD.md` §16).
 16b. **The palm does not type — in EVERY layout.** Rest the whole hand on the
     device as you normally hold it: in portrait, in landscape, on the Hangul
     page, the English page and the symbol page, split or not. The edge keys
@@ -114,9 +119,8 @@ platform's own opt-in: `adb shell settings put secure show_ime_with_hard_keyboar
     pressed with my palm touching there"*, then *"it does in every layout"*,
     *"not just a problem of split keyboard"*). If it still touches, record
     which page, which key (e.g. `1`/`⏎`) and roughly how many dp more it needs —
-    the margin is 10 dp on a phone (twice the picture's key gap) and 6 % on a
-    tablet — both first values, neither a hand measurement; say how many dp
-    more or fewer would feel right.
+    the margin is the percentage chosen in step 16a — say which one stops the
+    contact without taking too much key width.
 16c. **The text still fits the narrower keys.** The margin narrows every key
     and the label/hint/sublabel sizes follow; on the narrowest device you have,
     check that no glyph touches another one (the maintainer's condition:

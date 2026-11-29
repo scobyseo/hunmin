@@ -949,10 +949,13 @@ The split round was added the same day, after the budget run above:
 restores the size and asserts that the phone's own landscape does **not** split.
 No master or pre-split baseline was measured for this round, so no delta is
 claimed; the full tier with it was measured at **473 s**, then **487 s** with
-the palm-margin amendment, and **two more dumps plus a symbol-page round**
-when the margin became KP22 (every layout, both orientations) — the round's
-own additions are ~6 s; the run-to-run spread on this host (411–520 s) is
-AVD contention, not a stable comparison. It remains inside
+the palm-margin amendment, then **~520 s** when the margin became KP22 (every
+layout, both orientations: two more dumps and a symbol-page round) and **~610 s**
+once the setting was driven through the settings window (open the section, open
+the margin row, choose 8 %, force-stop + reselect the IME, refocus, dump and
+re-measure). The round's own additions are ~6 s + ~90 s; the rest of the
+run-to-run spread on this host (411–610 s) is AVD contention, not a stable
+comparison. It remains inside
 the tier's 1200 s timeout and the tier still skips on every CI runner, so no CI
 ceiling moves.
 

@@ -676,36 +676,6 @@ object KeypadGeometry {
     const val SPLIT_GAP_MIN_DP = 48
     const val SPLIT_GAP_MAX_DP = 180
 
-    /**
-     * KP22: the margin between the outermost key and the display edge — applied
-     * in EVERY layout and every orientation (maintainer: "the ui has too little
-     * gap on the edge. so that edge keys tends to be unintentionally pressed
-     * with my palm touching there", then "it does in every layout", "not just a
-     * problem of split keyboard", then "24dp는 너무 커").
-     *
-     * TWO VALUES, because the thing the margin protects against is not the same
-     * at both sizes — and the first version's single 6 %/24 dp was wrong for
-     * exactly that reason (it clamped the tablet's 6 % of 975 dp to its 24 dp
-     * floor on a 411 dp phone, where 24 dp is 12 % of the display and costs 12 %
-     * of the key width for no measured benefit):
-     *
-     * - A PHONE is held: fingers behind, the base of the thumb at the edge, no
-     *   palm on the glass. What it needs is "the edge is visibly not a key", and
-     *   the yardstick in this design is the picture's 5 dp key gap — [PHONE_EDGE_DP]
-     *   is twice that, keeps 95 % of the key width the picture drew, and is
-     *   PROVISIONAL (a person's grip decides it; the manual checklist asks).
-     * - A TABLET in a split puts the whole hand on the display beside the keys,
-     *   so its margin is sized to the display: [TABLET_EDGE_FRACTION] of the
-     *   width, bounded to 48–96 dp. PROVISIONAL too.
-     *
-     * The tablet class is the same `sw600dp` short side that decides the split
-     * ([SPLIT_MIN_SHORT_SIDE_DP]), so the two rules cannot disagree about what a
-     * "large device" is.
-     */
-    const val PHONE_EDGE_DP = 10
-    const val TABLET_EDGE_FRACTION = 0.06f
-    const val TABLET_EDGE_MIN_DP = 48
-    const val TABLET_EDGE_MAX_DP = 96
 
     /**
      * The row height for the current orientation, in dp.
@@ -747,19 +717,49 @@ object KeypadGeometry {
         (screenWidthDp * SPLIT_GAP_FRACTION).toInt().coerceIn(SPLIT_GAP_MIN_DP, SPLIT_GAP_MAX_DP)
 
     /**
-     * KP22: the margin between an outermost key and the display edge, in dp.
-     * Used by every page in every orientation — it is not a split-only value.
-     *
-     * @param shortSideDp the display's shorter side (the tablet class test).
-     * @param screenWidthDp the display width in the current orientation.
+     * KP22: the margin between an outermost key and the display edge, in dp, for
+     * the chosen [EdgeMargin] percentage of the display width. Used by every page
+     * in every orientation — it is not a split-only value.
      */
-    fun edgeInsetDp(shortSideDp: Int, screenWidthDp: Int): Int =
-        if (shortSideDp >= SPLIT_MIN_SHORT_SIDE_DP) {
-            (screenWidthDp * TABLET_EDGE_FRACTION).toInt()
-                .coerceIn(TABLET_EDGE_MIN_DP, TABLET_EDGE_MAX_DP)
-        } else {
-            PHONE_EDGE_DP
-        }
+    fun edgeInsetDp(percent: Int, screenWidthDp: Int): Int =
+        (screenWidthDp * percent / 100).coerceAtLeast(0)
+}
+
+/**
+ * KP22's palm margin as a SETTING — the maintainer's decision after two wrong
+ * first values, verbatim (2026-11-23):
+ *
+ * > "24dp는 너무 커."
+ *
+ * > "2%만 되어도 충분히 큰 것 같고, 설정할 수 있게 만들면 다양하게 실험해 보고
+ * > 최적을 찾을 수 있을 거야."
+ *
+ * So the number is not chosen here, it is offered: the margin is a percentage of
+ * the display width, every percentage is one choice in the settings window, and
+ * the maintainer's "2 %만 되어도 충분히 큰 것 같고" is the default. Each choice
+ * is measured on the device by `tools/keypad-split-check.py` (the e2e sets one
+ * value through the window and one through the store), so the experiment the
+ * maintainer asked for is repeatable rather than a matter of memory.
+ */
+enum class EdgeMargin(val percent: Int, val label: String) {
+    NONE(0, "여백 없음"),
+    ONE(1, "1 %"),
+    TWO(2, "2 %"),
+    THREE(3, "3 %"),
+    FIVE(5, "5 %"),
+    EIGHT(8, "8 %"),
+    ;
+
+    companion object {
+        /** The maintainer's value — "2%만 되어도 충분히 큰 것 같고". The default
+         *  is provisional in the same way: a first answer, not a ruling. */
+        val DEFAULT = TWO
+
+        /** The stored value, defaulting to [DEFAULT] (an unknown value is the
+         *  default too — a store from a future version must not crash a grid). */
+        fun of(percent: Int?): EdgeMargin =
+            entries.firstOrNull { it.percent == percent } ?: DEFAULT
+    }
 }
 
 /**

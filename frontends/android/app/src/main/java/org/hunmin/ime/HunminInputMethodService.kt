@@ -638,6 +638,7 @@ class HunminInputMethodService : InputMethodService() {
             }
         }
         pad.setKeycaps(caps(KeypadModel.SOFT_HANGUL_LAYOUT), caps(KeypadModel.SOFT_LATIN_LAYOUT))
+        pad.setEdgeMargin(readEdgeMargin())
         pad.setMode(isHangulMode)
         pad.setHint(currentHint, isHangulMode)
     }
@@ -1396,6 +1397,17 @@ class HunminInputMethodService : InputMethodService() {
     private val metaCtrlOn = 0x00001000
 
     /** KP14's stored delete unit; KEY is the provisional default. */
+    /** KP22: the palm margin the grid lays out with (EdgeMargin.percent). */
+    private fun readEdgeMargin(): EdgeMargin =
+        EdgeMargin.of(
+            try {
+                getSharedPreferences(PREFS, MODE_PRIVATE)
+                    .getInt(HunminPrefs.KEYPAD_EDGE_MARGIN, EdgeMargin.DEFAULT.percent)
+            } catch (e: Exception) {
+                EdgeMargin.DEFAULT.percent
+            },
+        )
+
     private fun readSwipeUnit(): DeleteUnit =
         DeleteUnit.of(
             try {
@@ -1639,6 +1651,16 @@ class HunminInputMethodService : InputMethodService() {
         }
         /* KP14's setting: the window reads and writes the stored unit; the
          * gesture reads the same store, so there is one value, not two. */
+        ImeSettings.edgeMargin = { readEdgeMargin() }
+        ImeSettings.onEdgeMarginChosen = { margin ->
+            runCatching {
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .putInt(HunminPrefs.KEYPAD_EDGE_MARGIN, margin.percent).apply()
+            }.onFailure { Log.w(TAG, "hunmin: could not persist the keypad edge margin", it) }
+            // The grid is already drawn: re-lay it out so the new margin is
+            // visible before the person closes the window behind them.
+            keypad?.setEdgeMargin(margin)
+        }
         ImeSettings.swipeLeftDelete = { readSwipeUnit() }
         ImeSettings.onSwipeLeftDeleteChosen = { unit ->
             runCatching {

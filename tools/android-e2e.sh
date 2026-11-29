@@ -974,7 +974,7 @@ dump_ui /sdcard/kpsym.xml >/dev/null || fail "no dump for the symbol page's palm
 "$ADB" exec-out cat /sdcard/kpsym.xml > "$OVERLAP_TMP"
 SYM_WIDTH=$("$ADB" shell dumpsys window displays | sed -n 's/.*cur=\([0-9]*\)x[0-9]*.*/\1/p' | head -1 | tr -d '\r')
 python3 "$ROOT/tools/keypad-split-check.py" "$OVERLAP_TMP" --expect single --min-gap-px 1000 \
-    --display-width-px "$SYM_WIDTH" --min-edge-inset-px 20 \
+    --display-width-px "$SYM_WIDTH" --min-edge-inset-px 15 \
   || fail "the symbol page's outermost keys sit on the palm edge (KP22)"
 rm -f "$OVERLAP_TMP"
 tap_key 'symbol:!'
@@ -1176,7 +1176,7 @@ PORT_GEOM="$(python3 "$ROOT/tools/keypad-geometry-check.py" "$OVERLAP_TMP" \
 # split keyboard"). Measured on the platform hierarchy, portrait, text page.
 PORT_WIDTH=$("$ADB" shell dumpsys window displays | sed -n 's/.*cur=\([0-9]*\)x[0-9]*.*/\1/p' | head -1 | tr -d '\r')
 python3 "$ROOT/tools/keypad-split-check.py" "$OVERLAP_TMP" --expect single --min-gap-px 1000 \
-    --display-width-px "$PORT_WIDTH" --min-edge-inset-px 20 \
+    --display-width-px "$PORT_WIDTH" --min-edge-inset-px 15 \
   || fail "the portrait keypad's outermost keys sit on the palm edge (KP22)"
 printf '%s\n' "$PORT_GEOM"
 PORT_ROW="$(printf '%s' "$PORT_GEOM" | sed -n 's/.*row height \([0-9]*\)px.*/\1/p' | head -1)"
@@ -1259,10 +1259,10 @@ dump_ui /sdcard/kpsplit.xml >/dev/null || fail "no dump for the split round"
 # key of each half must sit inside the display edge by at least 100 px (~38 dp) at
 # this 2560 px display. Before KP21's inset it was the picture's 2 dp margin.
 python3 "$ROOT/tools/keypad-split-check.py" "$OVERLAP_TMP" --expect split --min-gap-px 100 \
-    --display-width-px 2560 --min-edge-inset-px 100 \
+    --display-width-px 2560 --min-edge-inset-px 40 \
   || fail "a tablet-class landscape display did not split, or its edge keys sit on the palm edge (KP21)"
 SPLIT_ROWS="$(python3 "$ROOT/tools/keypad-split-check.py" "$OVERLAP_TMP" --expect split --min-gap-px 100 \
-  --display-width-px 2560 --min-edge-inset-px 100)"
+  --display-width-px 2560 --min-edge-inset-px 40)"
 # The distribution rule, measured on the real hierarchy: row 3's centre key g is
 # on the LEFT (h starts the right half) and row 4's b is on the RIGHT (v opens
 # it) — the centre column is not piled onto one side.
@@ -1313,7 +1313,7 @@ restore_surface || fail "cannot refocus the editor for the unsplit arm"
 dump_ui /sdcard/kpsingle.xml >/dev/null || fail "no dump for the unsplit arm"
 "$ADB" exec-out cat /sdcard/kpsingle.xml > "$OVERLAP_TMP"
 python3 "$ROOT/tools/keypad-split-check.py" "$OVERLAP_TMP" --expect single --min-gap-px 100 \
-    --display-width-px "$LAND_DISPLAY_WIDTH" --min-edge-inset-px 20 \
+    --display-width-px "$LAND_DISPLAY_WIDTH" --min-edge-inset-px 15 \
   || fail "a phone's landscape split into halves it has no room for, or lost its palm margin (KP21/KP22)"
 echo "the split appears on a tablet-class landscape display and not on this phone's (KP21)"
 rm -f "$OVERLAP_TMP"
@@ -1396,7 +1396,9 @@ echo "swipe-left (전체 삭제) reads: '${SWIPE_ALL}'"
 [ -z "$SWIPE_ALL" ] \
   || fail "swipe-left ALL unit: expected an empty field, got '${SWIPE_ALL}'"
 
-# The setting is offered in the settings window (the row and its choices).
+# The settings are offered in the settings window (the rows and their choices).
+# KP14's delete unit and KP22's palm margin share the 키패드 section, which is a
+# screen of rows: each row opens its own list.
 open_settings
 SWIPE_LIST="$(dump_ui /sdcard/kpset.xml)"
 printf '%s' "$SWIPE_LIST" | grep -q '키패드' \
@@ -1405,15 +1407,58 @@ printf '%s' "$SWIPE_LIST" | grep -q '길게 누르기' \
   || fail "the settings window does not offer the 길게 누르기 row (#312 configurable timeout)"
 tap_node '키패드'
 sleep 1
+KEYPAD_ROWS="$(dump_ui /sdcard/kpset1.xml)"
+for row in '스와이프 삭제 단위' '가장자리 여백'; do
+  printf '%s' "$KEYPAD_ROWS" | grep -q "$row" \
+    || fail "the 키패드 section does not offer the '$row' row (KP14/KP22)"
+done
+# KP14's four units.
+tap_node '스와이프 삭제 단위'
+sleep 1
 SWIPE_CHOICES="$(dump_ui /sdcard/kpset2.xml)"
 for choice in '키 단위' '음절 단위' '단어 단위' '전체 삭제'; do
   printf '%s' "$SWIPE_CHOICES" | grep -q "$choice" \
     || fail "the 키패드 section does not offer '$choice'"
 done
-"$ADB" shell input keyevent KEYCODE_BACK >/dev/null 2>&1
 echo "the swipe-left delete unit is configurable (키패드 section, four choices)"
 
-# Leave no stored unit behind: the next run starts from the default.
+# KP22: the palm margin is adjustable — the maintainer's experiment ("설정할 수
+# 있게 만들면 다양하게 실험해 보고 최적을 찾을 수 있을 거야"). Choose 8% through
+# the WINDOW (not the store), then measure the grid: the window's whole job is to
+# write the value the grid lays out with.
+tap_node '뒤로'
+sleep 1
+tap_node '가장자리 여백'
+sleep 1
+MARGIN_CHOICES="$(dump_ui /sdcard/kpmargin.xml)"
+for choice in '여백 없음' '1 %' '2 %' '3 %' '5 %' '8 %'; do
+  printf '%s' "$MARGIN_CHOICES" | grep -q "$choice" \
+    || fail "the 가장자리 여백 list does not offer '$choice' (KP22)"
+done
+tap_node '8 %'
+sleep 1
+"$ADB" shell am force-stop "$PKG" >/dev/null 2>&1 || true
+"$ADB" shell ime set "$SVC" >/dev/null 2>&1 || true
+focus_editor || fail "cannot refocus after choosing the palm margin"
+dump_ui /sdcard/kpmargin8.xml >/dev/null || fail "no dump after choosing 8%"
+"$ADB" exec-out cat /sdcard/kpmargin8.xml > "$OVERLAP_TMP"
+EIGHT_WIDTH=$("$ADB" shell dumpsys window displays | sed -n 's/.*cur=\([0-9]*\)x[0-9]*.*/\1/p' | head -1 | tr -d '\r')
+python3 "$ROOT/tools/keypad-split-check.py" "$OVERLAP_TMP" --expect single --min-gap-px 1000 \
+    --display-width-px "$EIGHT_WIDTH" --min-edge-inset-px 60 \
+  || fail "choosing 8% in the settings window did not widen the palm margin (KP22)"
+# The store is XML, and `putInt` writes an <int>, not the <string> the swipe unit
+# uses — measured on the AVD: <int name="keypad_edge_margin" value="8" />. The
+# grep is tolerant of both shapes so a change of type is not a silent skip.
+MARGIN_STORED="$("$ADB" shell run-as "$PKG" cat shared_prefs/hunmin.xml 2>/dev/null \
+  | grep -o 'name="keypad_edge_margin"[^/]*' | tail -1 || true)"
+case "$MARGIN_STORED" in
+  *'value="8"'*) : ;;
+  *) fail "the chosen margin was not persisted (got '${MARGIN_STORED}')" ;;
+esac
+echo "the palm margin is adjustable through the window and the grid follows (KP22, 8% measured)"
+rm -f "$OVERLAP_TMP"
+
+# Leave no stored setting behind: the next run starts from the defaults.
 "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1 || true
 "$ADB" shell run-as "$PKG" rm -f shared_prefs/hunmin.xml >/dev/null 2>&1 || true
 

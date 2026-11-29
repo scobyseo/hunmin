@@ -503,37 +503,33 @@ class KeypadModelTest {
     }
 
     @Test
-    fun `every layout keeps a palm margin at each display edge`() {
-        // KP22. The maintainer's report ("the ui has too little gap on the edge.
-        // so that edge keys tends to be unintentionally pressed with my palm
-        // touching there"), its scope ("it does in every layout", "not just a
-        // problem of split keyboard") and its correction of the value
-        // ("24dp는 너무 커"). Two values, because a held phone has no palm on the
-        // glass and a split tablet has the whole hand on it.
-        //
-        // Phone: twice the picture's 5 dp key gap. Tablet: 6% of the width,
-        // 48-96 dp. The class boundary is the same sw600dp short side that
-        // decides the split, so the two rules cannot disagree.
-        assertEquals(KeypadGeometry.PHONE_EDGE_DP, KeypadGeometry.edgeInsetDp(411, 411))
-        assertEquals(KeypadGeometry.PHONE_EDGE_DP, KeypadGeometry.edgeInsetDp(411, 914))
-        assertEquals(KeypadGeometry.PHONE_EDGE_DP, KeypadGeometry.edgeInsetDp(599, 960))
-        // A held phone keeps ~95% of the key width the picture drew: 10 dp per
-        // side costs 1.6 dp of a 35.7 dp key, where 24 dp cost 4.4 dp.
-        val phoneKey = (411 - 2 * KeypadGeometry.PHONE_EDGE_DP) / 10f - 5
-        assertTrue("a phone key stays above 34 dp: $phoneKey", phoneKey >= 34f)
-        // Tablet class: 6% of the width, bounded.
-        assertEquals(58, KeypadGeometry.edgeInsetDp(610, 975))
-        assertEquals(61, KeypadGeometry.edgeInsetDp(600, 1024))
-        assertEquals(KeypadGeometry.TABLET_EDGE_MIN_DP, KeypadGeometry.edgeInsetDp(600, 600))
-        assertEquals(KeypadGeometry.TABLET_EDGE_MAX_DP, KeypadGeometry.edgeInsetDp(900, 2400))
-        // Both margins plus the centre gap must leave the halves most of the
-        // width: a tablet is not mostly margins.
-        for (width in listOf(600, 800, 975, 1024, 1280, 1920)) {
-            val inset = KeypadGeometry.edgeInsetDp(610, width)
-            val gap = KeypadGeometry.splitGapDp(width)
-            val half = (width - gap - 2 * inset) / 2
-            assertTrue("a $width dp split leaves a half of $half dp", half >= 200)
-        }
+    fun `the palm margin is a setting, and its percentages are what they say`() {
+        // KP22. Two first values were rejected by the maintainer — "24dp는 너무
+        // 커", then "2%만 되어도 충분히 큰 것 같고, 설정할 수 있게 만들면 다양하게
+        // 실험해 보고 최적을 찾을 수 있을 거야" — so the number is a store-backed
+        // percentage, and the grid reads it in every layout and both orientations.
+        assertEquals(EdgeMargin.TWO, EdgeMargin.DEFAULT)
+        // A store value round-trips; anything unknown is the default rather than
+        // a crash (a store from a future version).
+        for (m in EdgeMargin.entries) assertEquals(m, EdgeMargin.of(m.percent))
+        assertEquals(EdgeMargin.DEFAULT, EdgeMargin.of(null))
+        assertEquals(EdgeMargin.DEFAULT, EdgeMargin.of(99))
+        assertEquals("0 % is a legal choice: the picture's edge-to-edge grid", 0, EdgeMargin.NONE.percent)
+        // Percent of the display width, and nothing else: no floor, no cap, no
+        // device-class branch — the person's choice is the whole rule.
+        assertEquals(0, KeypadGeometry.edgeInsetDp(EdgeMargin.NONE.percent, 411))
+        assertEquals(4, KeypadGeometry.edgeInsetDp(EdgeMargin.ONE.percent, 411))
+        assertEquals(8, KeypadGeometry.edgeInsetDp(EdgeMargin.TWO.percent, 411))
+        assertEquals(12, KeypadGeometry.edgeInsetDp(EdgeMargin.THREE.percent, 411))
+        assertEquals(19, KeypadGeometry.edgeInsetDp(EdgeMargin.TWO.percent, 975))
+        assertEquals(78, KeypadGeometry.edgeInsetDp(EdgeMargin.EIGHT.percent, 975))
+        // What each choice costs on a 411 dp phone's 10-across row: the key
+        // width the picture drew, minus twice the margin. The table is the
+        // experiment the maintainer asked to be able to run.
+        val keyAt = { percent: Int -> (411 - 2 * KeypadGeometry.edgeInsetDp(percent, 411)) / 10f - 5 }
+        assertTrue("no margin keeps the picture's 35.7 dp", keyAt(0) >= 35.6f)
+        assertTrue("2% keeps 94% of it: ${keyAt(2)} dp", keyAt(2) >= 34f)
+        assertTrue("8% costs a fifth of the key: ${keyAt(8)} dp", keyAt(8) <= 30f)
     }
 
     @Test

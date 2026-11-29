@@ -533,26 +533,30 @@ with the accessible names intact and a tap still composing (`d`,`k` → 아).
 the rotation, the landscape bound, rows strictly shorter than portrait, the
 names, and the tap.
 
-**What KP22 cost, measured (2026-11-26).** The palm margin (§17, and it is not a
-split-only value — see KP22) narrows every row, and in portrait that is the
-tightest case. The maintainer's first value was 24 dp ("24dp는 너무 커"): it was
-the tablet's 6 % clamped to its floor, and it cost 12 % of the key width. The
-shipped value is 10 dp on a phone (twice the picture's 5 dp key gap) and 6 % on a
-tablet:
+**What KP22 cost, measured (2026-11-26).** The palm margin (KP22 — and it is not
+a split-only value, §17) narrows every row, and in portrait that is the tightest
+case. The maintainer rejected two constants before the value became a setting
+("24dp는 너무 커", then "2%만 되어도 충분히 큰 것 같고, 설정할 수 있게 만들면
+다양하게 실험해 보고 최적을 찾을 수 있을 거야"), so what follows is the
+experiment table the setting exists to make possible — a 411 dp phone's 10-across
+row, from the picture's 35.7 dp key:
 
-| page / row (411 dp phone) | key width at 2 dp | at 24 dp | **at 10 dp (shipped)** |
+| 가장자리 여백 | per side | key width | vs the picture |
 |---|---|---|---|
-| text page, 10-across (digits, q..p) | 95 px / 36.2 dp | 82 px / 31.3 dp | **89 px / 34.1 dp** |
-| text page, 9-across (a..l) | 105 px / 40 dp | 93 px / 35.4 dp | **101 px / 38.5 dp** |
+| 여백 없음 (0 %) | 0 dp | 35.7 dp | 100 % — the picture's edge-to-edge grid (KP13) |
+| 1 % | 4 dp | 34.9 dp | 98 % |
+| **2 % (default)** | 8 dp | **34.1 dp** | 96 % |
+| 3 % | 12 dp | 33.3 dp | 93 % |
+| 5 % | 20 dp | 31.7 dp | 89 % |
+| 8 % | 32 dp | 29.3 dp | 82 % |
 
 The type scale is derived from the page's narrowest regular key
 (`narrowestKeyDp`, ratios of the picture's 19/10/9 sp at 36.2 dp, clamped to
 14/8/7 sp) because with fixed sizes the label and the corner hint **overlapped**
-at 31.3 dp — measured at the 24 dp value, and exactly the condition the
-maintainer attached to the display ("글자가 겹치지만 않는다면", KP16). The scaling
-is kept at 10 dp: it costs nothing now and keeps the layout honest on any device
-narrower than the one measured. A sublabelled key also lifts its main label 8 dp
-so the shifted-jamo sublabel keeps its ruled bottom-left corner.
+once the margin narrowed the keys — measured with the overlap guard, and exactly
+the condition the maintainer attached to the display ("글자가 겹치지만
+않는다면", KP16). A sublabelled key also lifts its main label 8 dp so the
+shifted-jamo sublabel keeps its ruled bottom-left corner.
 
 What this does **not** decide: keyboard width or split in landscape (full width
 here; a thumb-split is a separate proposal), the night palette (the picture
@@ -652,11 +656,13 @@ gap for the most frequent key of all.
    (*"it does in every layout"*, *"not just a problem of split keyboard"*), so it
    is its own requirement, **KP22** (`docs/SPEC-ANDROID-KEYPAD.md#§KP22`), applied
    to every page in both orientations. The split simply inherits it: the
-   outermost key of each half sits 6 % of the width (24–96 dp) inside the edge,
-   and with the centre gap the two halves become a band the hand rests around.
-   The value is the tablet one (6 % of the width, 48–96 dp); a phone gets 10 dp,
-   because a held phone has no palm on the glass — the two-value rule and the
-   correction that produced it are KP22's own entry.
+   outermost key of each half sits the chosen percentage of the width inside the
+   edge (2 % by default, a user setting), and with the centre gap the two halves
+   become a band the hand rests around.
+   The value is KP22's user setting (2 % of the width by default), not a split
+   constant: on a tablet a person will likely want a larger percentage than on a
+   phone, and the setting is theirs to move — §16's table is what each step
+   costs.
 
 `KeypadView` lays a row out as: left half, a fixed-width gap view, right half,
 where each half normalises its own key weights so the two halves are **equal

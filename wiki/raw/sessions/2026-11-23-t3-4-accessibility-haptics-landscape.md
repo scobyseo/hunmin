@@ -193,16 +193,34 @@ page and the symbol page, portrait and landscape, split or not.
 Then the value was rejected too — "24dp는 너무 커" — and the honest answer to
 *why 24* was that it had no criterion of its own: it was the tablet's 6 % of
 975 dp clamped to its 24 dp floor on a 411 dp phone, where it ate 12 % of the key
-width for nothing measured. So the rule is two values now: **10 dp on a phone**
-(twice the picture's 5 dp key gap, which keeps 94 % of the key width; measured
-32/33 px to the key box, i.e. 26 px of clear glass) and **6 % of the width,
-48–96 dp on a tablet**, where the whole hand is on the glass beside the keys
-(measured 158/159 px in the split). The phone-landscape run shows the two
-contributions side by side: 160 px on the left (the platform's 134 px cutout
-inset plus our 26) and 33 px on the right (ours). One bug came out of the
-correction: `screenHeightDp` is the LONG side in portrait, so reading it as the
-short side put every portrait phone in the tablet branch and gave it 48 dp — the
-measurement caught it immediately (a 50 dp margin where 10 was intended).
+width for nothing measured. The next answer was a constant per device class
+(10 dp on a phone, 6 % on a tablet), and that was rejected on the same ground
+one step later:
+
+> "2%만 되어도 충분히 큰 것 같고, 설정할 수 있게 만들면 다양하게 실험해 보고
+> 최적을 찾을 수 있을 거야."
+
+Which is right, and is the shape the third version has: **the margin is a
+setting**, a percentage of the display width chosen in the settings window's
+키패드 section — 여백 없음, 1, 2, 3, 5, 8 %, default 2 %. The rule is only the
+percentage (`width × percent / 100`), with no floor, cap or device-class branch:
+every leftover constant was this implementation guessing a hand. 0 % restores the
+picture's edge-to-edge grid exactly, which is what makes the comparison possible.
+
+Measured at the default: 27/28 px to the key box in portrait and on the symbol
+page (2 % of 411 dp = 21 px of glass), 56/57 px in the tablet split (2 % of
+975 dp), 181/54 px in the phone's landscape (the 134 px cutout inset plus ours on
+the left). And driven end to end through the window: choosing **8 %** wrote
+`<int name="keypad_edge_margin" value="8" />` and the margin measured 90/91 px —
+3.3× the default, with the overlap guard still passing because the type scale
+follows the key width.
+
+Two bugs came out of the corrections, both caught by measurement rather than
+review: `screenHeightDp` is the LONG side in portrait, so using it as the short
+side gave every portrait phone the tablet branch (50 dp where 10 was intended);
+and the e2e's store check looked for the `<string>` shape the swipe unit uses,
+while `putInt` writes `<int>` — the tier exited silently on a `grep` that found
+nothing, which is why `fail` now names the value it did not find.
 
 Two measurements forced a second change rather than a bigger number. The margin
 narrows the keys — a 411 dp phone's 10-across row goes 36.2 → 31.3 dp — and with

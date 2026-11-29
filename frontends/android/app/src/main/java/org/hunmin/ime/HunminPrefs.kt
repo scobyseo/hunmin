@@ -23,4 +23,8 @@ internal object HunminPrefs {
 
     /** #312: the long-press hold timeout in ms (configurable, default 200). */
     const val LONG_PRESS_TIMEOUT = "long_press_timeout_ms"
+    /** KP22: the palm margin at each display edge, as a percent of the width
+     *  (EdgeMargin.percent). 0 is a legal choice: no margin, the picture's
+     *  edge-to-edge grid. */
+    const val KEYPAD_EDGE_MARGIN = "keypad_edge_margin"
 }

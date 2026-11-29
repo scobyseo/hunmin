@@ -1448,7 +1448,11 @@ event's own modifiers.
   palm"), one space bar per thumb, and that both space bars and both halves
   type; the same margin check runs on the portrait text page, on the symbol
   page and on the phone's landscape, because KP22's margin is not a split
-  property ("it does in every layout"); the display is then restored and the same tool asserts the
+  property ("it does in every layout"), and the 키패드 section's
+  가장자리 여백 list is driven for real: 8 % is chosen in the window, the
+  stored `keypad_edge_margin=8` is read back and the widened margin is
+  re-measured, which is the only way to prove a setting that the window,
+  the store and the grid all have to agree about; the display is then restored and the same tool asserts the
   phone's own 914x411 dp landscape does NOT split (one space bar, no gap).
 - **E2 Espresso instrumentation** ✅ (2026-10-13, `ctest engine-android-espresso`,
   `tools/android-espresso.sh`): the suite under `app/src/androidTest/`, run through
