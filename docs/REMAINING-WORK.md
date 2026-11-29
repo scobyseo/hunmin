@@ -184,14 +184,16 @@ Ordered so that each step leaves the repo in a state where the next is measurabl
   as no split. **KP22 (same day):** the maintainer then reported the edge
   contact as general ("it does in every layout", "not just a problem of
   split keyboard"), so the palm margin is its own requirement and applies
-  on every page and both orientations — measured 69/70 px in portrait and on
-  the symbol page, 158/159 px in the tablet split. It narrows the keys
-  (36.2 → 31.3 dp on a phone's 10-across row), so the picture's type scale
+  on every page and both orientations — and then rejected the first value
+  ("24dp는 너무 커"). It is two values now: 10 dp on a phone (twice the
+  picture's key gap; measured 32/33 px to the key box in portrait and on the
+  symbol page) and 6 % of the width / 48–96 dp on a tablet (measured
+  158/159 px in the split). It narrows the keys, so the picture's type scale
   follows the key width; the overlap guard caught the label/hint collision
-  that fixed sizes produced. Mechanism and survey: `docs/DESIGN-ANDROID-KEYPAD.md` §17. Still
+  that fixed sizes produced at the rejected 24 dp. Mechanism and survey: `docs/DESIGN-ANDROID-KEYPAD.md` §17. Still
   open there: the gap percentage and bounds, the palm margin's percentage and
-  bounds (the 6 % is a first value, not a measured preference, and it costs
-  ~13 % of key width on a phone's densest rows), the alternation's start
+  bounds (10 dp is "twice the key gap", not a hand measurement; 6 % and
+  48–96 dp are as unmeasured), the alternation's start
   side, a user toggle below the breakpoint, portrait tablets, and a
   per-layout centre assignment.
 - **D4 Wayland plumbing.** `weston --backend=headless` + `zwp_input_method_v2` harness.

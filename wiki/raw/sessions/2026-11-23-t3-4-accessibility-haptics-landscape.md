@@ -188,9 +188,21 @@ manual checklist now has a step for it.
 The margin shipped inside the split was the wrong shape. The edge contact the
 maintainer reported happens in every layout and both orientations, so the margin
 became its own requirement (KP22) and now applies to the Hangul page, the English
-page and the symbol page, portrait and landscape, split or not. Measured on the
-AVD: **69/70 px ≈ 26 dp** each side in portrait (the picture had 2.3 dp), the
-same on the symbol page, and 158/159 px in the tablet split.
+page and the symbol page, portrait and landscape, split or not.
+
+Then the value was rejected too — "24dp는 너무 커" — and the honest answer to
+*why 24* was that it had no criterion of its own: it was the tablet's 6 % of
+975 dp clamped to its 24 dp floor on a 411 dp phone, where it ate 12 % of the key
+width for nothing measured. So the rule is two values now: **10 dp on a phone**
+(twice the picture's 5 dp key gap, which keeps 94 % of the key width; measured
+32/33 px to the key box, i.e. 26 px of clear glass) and **6 % of the width,
+48–96 dp on a tablet**, where the whole hand is on the glass beside the keys
+(measured 158/159 px in the split). The phone-landscape run shows the two
+contributions side by side: 160 px on the left (the platform's 134 px cutout
+inset plus our 26) and 33 px on the right (ours). One bug came out of the
+correction: `screenHeightDp` is the LONG side in portrait, so reading it as the
+short side put every portrait phone in the tablet branch and gave it 48 dp — the
+measurement caught it immediately (a 50 dp margin where 10 was intended).
 
 Two measurements forced a second change rather than a bigger number. The margin
 narrows the keys — a 411 dp phone's 10-across row goes 36.2 → 31.3 dp — and with

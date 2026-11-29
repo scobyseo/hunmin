@@ -677,23 +677,35 @@ object KeypadGeometry {
     const val SPLIT_GAP_MAX_DP = 180
 
     /**
-     * KP22: the margin between the outermost key and the display edge, as a
-     * share of the display width — applied in EVERY layout and every
-     * orientation (maintainer, 2026-11-23: "the ui has too little gap on the
-     * edge. so that edge keys tends to be unintentionally pressed with my palm
-     * touching there", then "it does in every layout", "not just a problem of
-     * split keyboard").
+     * KP22: the margin between the outermost key and the display edge — applied
+     * in EVERY layout and every orientation (maintainer: "the ui has too little
+     * gap on the edge. so that edge keys tends to be unintentionally pressed
+     * with my palm touching there", then "it does in every layout", "not just a
+     * problem of split keyboard", then "24dp는 너무 커").
      *
-     * The display edge is where a hand rests: the palm on a tablet, the base of
-     * the thumb on a held phone. The picture drew keys edge to edge, and that is
-     * what this amends. The inset moves the outermost keys inward on both sides
-     * so the grid is a band the hands rest AROUND rather than a surface they lie
-     * on. PROVISIONAL: the fraction and both bounds are measured against the
-     * AVD, not ruled.
+     * TWO VALUES, because the thing the margin protects against is not the same
+     * at both sizes — and the first version's single 6 %/24 dp was wrong for
+     * exactly that reason (it clamped the tablet's 6 % of 975 dp to its 24 dp
+     * floor on a 411 dp phone, where 24 dp is 12 % of the display and costs 12 %
+     * of the key width for no measured benefit):
+     *
+     * - A PHONE is held: fingers behind, the base of the thumb at the edge, no
+     *   palm on the glass. What it needs is "the edge is visibly not a key", and
+     *   the yardstick in this design is the picture's 5 dp key gap — [PHONE_EDGE_DP]
+     *   is twice that, keeps 95 % of the key width the picture drew, and is
+     *   PROVISIONAL (a person's grip decides it; the manual checklist asks).
+     * - A TABLET in a split puts the whole hand on the display beside the keys,
+     *   so its margin is sized to the display: [TABLET_EDGE_FRACTION] of the
+     *   width, bounded to 48–96 dp. PROVISIONAL too.
+     *
+     * The tablet class is the same `sw600dp` short side that decides the split
+     * ([SPLIT_MIN_SHORT_SIDE_DP]), so the two rules cannot disagree about what a
+     * "large device" is.
      */
-    const val EDGE_INSET_FRACTION = 0.06f
-    const val EDGE_INSET_MIN_DP = 24
-    const val EDGE_INSET_MAX_DP = 96
+    const val PHONE_EDGE_DP = 10
+    const val TABLET_EDGE_FRACTION = 0.06f
+    const val TABLET_EDGE_MIN_DP = 48
+    const val TABLET_EDGE_MAX_DP = 96
 
     /**
      * The row height for the current orientation, in dp.
@@ -737,9 +749,17 @@ object KeypadGeometry {
     /**
      * KP22: the margin between an outermost key and the display edge, in dp.
      * Used by every page in every orientation — it is not a split-only value.
+     *
+     * @param shortSideDp the display's shorter side (the tablet class test).
+     * @param screenWidthDp the display width in the current orientation.
      */
-    fun edgeInsetDp(screenWidthDp: Int): Int =
-        (screenWidthDp * EDGE_INSET_FRACTION).toInt().coerceIn(EDGE_INSET_MIN_DP, EDGE_INSET_MAX_DP)
+    fun edgeInsetDp(shortSideDp: Int, screenWidthDp: Int): Int =
+        if (shortSideDp >= SPLIT_MIN_SHORT_SIDE_DP) {
+            (screenWidthDp * TABLET_EDGE_FRACTION).toInt()
+                .coerceIn(TABLET_EDGE_MIN_DP, TABLET_EDGE_MAX_DP)
+        } else {
+            PHONE_EDGE_DP
+        }
 }
 
 /**

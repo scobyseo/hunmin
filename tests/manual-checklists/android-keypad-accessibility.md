@@ -114,8 +114,9 @@ platform's own opt-in: `adb shell settings put secure show_ime_with_hard_keyboar
     pressed with my palm touching there"*, then *"it does in every layout"*,
     *"not just a problem of split keyboard"*). If it still touches, record
     which page, which key (e.g. `1`/`⏎`) and roughly how many dp more it needs —
-    the 6 % margin is a first value, not a measured preference, and on a phone
-    it costs about 13 % of the key width on the densest rows.
+    the margin is 10 dp on a phone (twice the picture's key gap) and 6 % on a
+    tablet — both first values, neither a hand measurement; say how many dp
+    more or fewer would feel right.
 16c. **The text still fits the narrower keys.** The margin narrows every key
     and the label/hint/sublabel sizes follow; on the narrowest device you have,
     check that no glyph touches another one (the maintainer's condition:

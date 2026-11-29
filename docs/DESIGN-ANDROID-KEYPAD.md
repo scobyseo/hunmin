@@ -535,20 +535,24 @@ names, and the tap.
 
 **What KP22 cost, measured (2026-11-26).** The palm margin (§17, and it is not a
 split-only value — see KP22) narrows every row, and in portrait that is the
-tightest case:
+tightest case. The maintainer's first value was 24 dp ("24dp는 너무 커"): it was
+the tablet's 6 % clamped to its floor, and it cost 12 % of the key width. The
+shipped value is 10 dp on a phone (twice the picture's 5 dp key gap) and 6 % on a
+tablet:
 
-| page / row (411 dp phone) | key width before | after | label size |
+| page / row (411 dp phone) | key width at 2 dp | at 24 dp | **at 10 dp (shipped)** |
 |---|---|---|---|
-| text page, 10-across (digits, q..p) | 95 px / 36.2 dp | **82 px / 31.3 dp** | 19 → 16.3 sp |
-| text page, 9-across (a..l) | 105 px / 40 dp | 93 px / 35.4 dp | 19 → 18.6 sp |
-| symbol page, 12-across | 78 px / 29.7 dp | 66 px / 25.3 dp | 19 → 14 sp (floor) |
+| text page, 10-across (digits, q..p) | 95 px / 36.2 dp | 82 px / 31.3 dp | **89 px / 34.1 dp** |
+| text page, 9-across (a..l) | 105 px / 40 dp | 93 px / 35.4 dp | **101 px / 38.5 dp** |
 
 The type scale is derived from the page's narrowest regular key
 (`narrowestKeyDp`, ratios of the picture's 19/10/9 sp at 36.2 dp, clamped to
 14/8/7 sp) because with fixed sizes the label and the corner hint **overlapped**
-at 31.3 dp — measured, and exactly the condition the maintainer attached to the
-display ("글자가 겹치지만 않는다면", KP16). A sublabelled key also lifts its main
-label 8 dp so the shifted-jamo sublabel keeps its ruled bottom-left corner.
+at 31.3 dp — measured at the 24 dp value, and exactly the condition the
+maintainer attached to the display ("글자가 겹치지만 않는다면", KP16). The scaling
+is kept at 10 dp: it costs nothing now and keeps the layout honest on any device
+narrower than the one measured. A sublabelled key also lifts its main label 8 dp
+so the shifted-jamo sublabel keeps its ruled bottom-left corner.
 
 What this does **not** decide: keyboard width or split in landscape (full width
 here; a thumb-split is a separate proposal), the night palette (the picture
@@ -650,6 +654,9 @@ gap for the most frequent key of all.
    to every page in both orientations. The split simply inherits it: the
    outermost key of each half sits 6 % of the width (24–96 dp) inside the edge,
    and with the centre gap the two halves become a band the hand rests around.
+   The value is the tablet one (6 % of the width, 48–96 dp); a phone gets 10 dp,
+   because a held phone has no palm on the glass — the two-value rule and the
+   correction that produced it are KP22's own entry.
 
 `KeypadView` lays a row out as: left half, a fixed-width gap view, right half,
 where each half normalises its own key weights so the two halves are **equal

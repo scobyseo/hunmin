@@ -974,7 +974,7 @@ dump_ui /sdcard/kpsym.xml >/dev/null || fail "no dump for the symbol page's palm
 "$ADB" exec-out cat /sdcard/kpsym.xml > "$OVERLAP_TMP"
 SYM_WIDTH=$("$ADB" shell dumpsys window displays | sed -n 's/.*cur=\([0-9]*\)x[0-9]*.*/\1/p' | head -1 | tr -d '\r')
 python3 "$ROOT/tools/keypad-split-check.py" "$OVERLAP_TMP" --expect single --min-gap-px 1000 \
-    --display-width-px "$SYM_WIDTH" --min-edge-inset-px 40 \
+    --display-width-px "$SYM_WIDTH" --min-edge-inset-px 20 \
   || fail "the symbol page's outermost keys sit on the palm edge (KP22)"
 rm -f "$OVERLAP_TMP"
 tap_key 'symbol:!'
@@ -1176,7 +1176,7 @@ PORT_GEOM="$(python3 "$ROOT/tools/keypad-geometry-check.py" "$OVERLAP_TMP" \
 # split keyboard"). Measured on the platform hierarchy, portrait, text page.
 PORT_WIDTH=$("$ADB" shell dumpsys window displays | sed -n 's/.*cur=\([0-9]*\)x[0-9]*.*/\1/p' | head -1 | tr -d '\r')
 python3 "$ROOT/tools/keypad-split-check.py" "$OVERLAP_TMP" --expect single --min-gap-px 1000 \
-    --display-width-px "$PORT_WIDTH" --min-edge-inset-px 40 \
+    --display-width-px "$PORT_WIDTH" --min-edge-inset-px 20 \
   || fail "the portrait keypad's outermost keys sit on the palm edge (KP22)"
 printf '%s\n' "$PORT_GEOM"
 PORT_ROW="$(printf '%s' "$PORT_GEOM" | sed -n 's/.*row height \([0-9]*\)px.*/\1/p' | head -1)"
@@ -1313,7 +1313,7 @@ restore_surface || fail "cannot refocus the editor for the unsplit arm"
 dump_ui /sdcard/kpsingle.xml >/dev/null || fail "no dump for the unsplit arm"
 "$ADB" exec-out cat /sdcard/kpsingle.xml > "$OVERLAP_TMP"
 python3 "$ROOT/tools/keypad-split-check.py" "$OVERLAP_TMP" --expect single --min-gap-px 100 \
-    --display-width-px "$LAND_DISPLAY_WIDTH" --min-edge-inset-px 40 \
+    --display-width-px "$LAND_DISPLAY_WIDTH" --min-edge-inset-px 20 \
   || fail "a phone's landscape split into halves it has no room for, or lost its palm margin (KP21/KP22)"
 echo "the split appears on a tablet-class landscape display and not on this phone's (KP21)"
 rm -f "$OVERLAP_TMP"

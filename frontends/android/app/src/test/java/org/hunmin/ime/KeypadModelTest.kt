@@ -504,27 +504,32 @@ class KeypadModelTest {
 
     @Test
     fun `every layout keeps a palm margin at each display edge`() {
-        // KP22, the maintainer's report and its correction: "the ui has too
-        // little gap on the edge. so that edge keys tends to be unintentionally
-        // pressed with my palm touching there", then "it does in every layout",
-        // "not just a problem of split keyboard". One rule for every page and
-        // both orientations: 6% of the width, floored at 24 dp, capped at 96 dp.
-        // (KeypadView applies it unconditionally; this pins the numbers.)
-        assertEquals(58, KeypadGeometry.edgeInsetDp(975))
-        assertEquals(61, KeypadGeometry.edgeInsetDp(1024))
-        assertEquals(KeypadGeometry.EDGE_INSET_MIN_DP, KeypadGeometry.edgeInsetDp(300))
-        assertEquals(KeypadGeometry.EDGE_INSET_MAX_DP, KeypadGeometry.edgeInsetDp(2400))
-        // A phone in portrait gets the 24 dp floor (6% of 411 dp is 24.7):
-        // small in absolute terms, but it is the edge of the glass where the
-        // thumb's base rests. Recorded so the cost to the key width is not a
-        // surprise (see docs/DESIGN-ANDROID-KEYPAD.md §16).
-        assertEquals(KeypadGeometry.EDGE_INSET_MIN_DP, KeypadGeometry.edgeInsetDp(411))
-        assertTrue("the margin never exceeds 6% of a phone's width",
-            KeypadGeometry.edgeInsetDp(411) * 2 <= 411 * 0.13)
+        // KP22. The maintainer's report ("the ui has too little gap on the edge.
+        // so that edge keys tends to be unintentionally pressed with my palm
+        // touching there"), its scope ("it does in every layout", "not just a
+        // problem of split keyboard") and its correction of the value
+        // ("24dp는 너무 커"). Two values, because a held phone has no palm on the
+        // glass and a split tablet has the whole hand on it.
+        //
+        // Phone: twice the picture's 5 dp key gap. Tablet: 6% of the width,
+        // 48-96 dp. The class boundary is the same sw600dp short side that
+        // decides the split, so the two rules cannot disagree.
+        assertEquals(KeypadGeometry.PHONE_EDGE_DP, KeypadGeometry.edgeInsetDp(411, 411))
+        assertEquals(KeypadGeometry.PHONE_EDGE_DP, KeypadGeometry.edgeInsetDp(411, 914))
+        assertEquals(KeypadGeometry.PHONE_EDGE_DP, KeypadGeometry.edgeInsetDp(599, 960))
+        // A held phone keeps ~95% of the key width the picture drew: 10 dp per
+        // side costs 1.6 dp of a 35.7 dp key, where 24 dp cost 4.4 dp.
+        val phoneKey = (411 - 2 * KeypadGeometry.PHONE_EDGE_DP) / 10f - 5
+        assertTrue("a phone key stays above 34 dp: $phoneKey", phoneKey >= 34f)
+        // Tablet class: 6% of the width, bounded.
+        assertEquals(58, KeypadGeometry.edgeInsetDp(610, 975))
+        assertEquals(61, KeypadGeometry.edgeInsetDp(600, 1024))
+        assertEquals(KeypadGeometry.TABLET_EDGE_MIN_DP, KeypadGeometry.edgeInsetDp(600, 600))
+        assertEquals(KeypadGeometry.TABLET_EDGE_MAX_DP, KeypadGeometry.edgeInsetDp(900, 2400))
         // Both margins plus the centre gap must leave the halves most of the
         // width: a tablet is not mostly margins.
         for (width in listOf(600, 800, 975, 1024, 1280, 1920)) {
-            val inset = KeypadGeometry.edgeInsetDp(width)
+            val inset = KeypadGeometry.edgeInsetDp(610, width)
             val gap = KeypadGeometry.splitGapDp(width)
             val half = (width - gap - 2 * inset) / 2
             assertTrue("a $width dp split leaves a half of $half dp", half >= 200)

@@ -1818,3 +1818,17 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   and a sublabelled key lifts its label. SPEC §KP22, REQ-MAP row, design §16
   (width-cost table) and §17 (rule 4), REMAINING-WORK, TESTING, CI-TIMING,
   manual checklist steps 16b/16c, index unchanged.
+
+## [2026-11-26] update | the palm margin's value was wrong, and so was its criterion (KP22, #296)
+
+- "24dp는 너무 커": asked why 24, the answer was that it had no criterion of its
+  own — the tablet's 6%-of-975dp clamped to its 24 dp floor on a 411 dp phone,
+  costing 12% of the key width for nothing measured. Replaced with two values:
+  10 dp on a phone (twice the picture's 5 dp key gap, keys keep 94% of their
+  width; measured 32/33 px to the key box) and 6% / 48–96 dp on a tablet
+  (measured 158/159 px in the split).
+- The correction exposed a bug in the change itself: `screenHeightDp` is the long
+  side in portrait, so using it as the short side gave every portrait phone the
+  tablet branch (measured 50 dp where 10 was intended).
+- SPEC §KP22, REQ-MAP, design §16/§17, REMAINING-WORK, the manual checklist and
+  this page updated; tier E2 green with the new minima.

@@ -251,7 +251,11 @@ class KeypadView(context: Context) : LinearLayout(context) {
      */
     private fun narrowestKeyDp(rows: List<List<KeypadKey>>, geometry: GridGeometry): Float {
         val config = context.resources.configuration
-        val usable = (config.screenWidthDp - 2 * KeypadGeometry.edgeInsetDp(config.screenWidthDp)).toFloat()
+        val inset = KeypadGeometry.edgeInsetDp(
+            minOf(config.screenWidthDp, config.screenHeightDp),
+            config.screenWidthDp,
+        )
+        val usable = (config.screenWidthDp - 2 * inset).toFloat()
         var narrowest = Float.MAX_VALUE
         for (row in rows) {
             val sides = if (geometry.split) KeypadSplit.split(rows.indexOf(row), row).toList() else listOf(row)
@@ -304,10 +308,19 @@ class KeypadView(context: Context) : LinearLayout(context) {
             split = split,
             gapPx = if (split) dp(KeypadGeometry.splitGapDp(config.screenWidthDp)) else 0,
             // KP22: the display edge is a palm rest in EVERY layout and every
-            // orientation (maintainer, 2026-11-23: "it does in every layout",
-            // "not just a problem of split keyboard"). The picture drew keys to
-            // the edges; that is amended, not kept.
-            edgePx = dp(KeypadGeometry.edgeInsetDp(config.screenWidthDp)),
+            // orientation (maintainer: "it does in every layout", "not just a
+            // problem of split keyboard"). The picture drew keys to the edges;
+            // that is amended, not kept. The SHORT side is min(width, height),
+            // not screenHeightDp — measured 2026-11-26: in portrait
+            // screenHeightDp is the LONG side (914 dp on this phone), so reading
+            // it directly put every portrait phone in the tablet branch and gave
+            // it a 48 dp margin instead of 10 dp's key widths.
+            edgePx = dp(
+                KeypadGeometry.edgeInsetDp(
+                    shortSideDp = minOf(config.screenWidthDp, config.screenHeightDp),
+                    screenWidthDp = config.screenWidthDp,
+                ),
+            ),
         )
     }
 
