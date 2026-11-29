@@ -59,7 +59,8 @@ not an editor hint, and is not used here.
 | `PHONE` | phone | `readable-prior-art` |
 | `URL`, `EMAIL` | URL, email | `readable-prior-art` |
 | `NAME`, `ALPHA` | name | `readable-prior-art` |
-| `DATE`, `DATETIME`, `TIME`, `TERMINAL` | date / time / terminal | `readable-prior-art` |
+| `TERMINAL` (from IBus 1.5.24) | terminal | `readable-prior-art` |
+| `DATE`, `DATETIME`, `TIME` (from IBus 1.5.34) | date / time | `readable-prior-art` |
 
 The Qt-to-IBus path is declared but never set: Qt's IBus proxy declares the
 ContentType D-Bus property and no code in the readable proxy writes it. That

@@ -123,11 +123,15 @@ static hunmin_editor_hint hunmin_ibus_editor_hint(guint purpose, guint hints) {
     case IBUS_INPUT_PURPOSE_NAME:
     case IBUS_INPUT_PURPOSE_ALPHA:
         return HUNMIN_EDITOR_HINT_NAME;
+#if defined(IBUS_CHECK_VERSION) && IBUS_CHECK_VERSION(1, 5, 34)
+    /* These three purposes were added in IBus 1.5.34; the frontend floor is
+     * 1.5.26, where an unknown purpose is simply free form. */
     case IBUS_INPUT_PURPOSE_DATE:
     case IBUS_INPUT_PURPOSE_DATETIME:
         return HUNMIN_EDITOR_HINT_DATE;
     case IBUS_INPUT_PURPOSE_TIME:
         return HUNMIN_EDITOR_HINT_TIME;
+#endif
     case IBUS_INPUT_PURPOSE_TERMINAL:
         return HUNMIN_EDITOR_HINT_TERMINAL;
     default:
