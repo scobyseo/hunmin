@@ -146,6 +146,10 @@ method while the agent diagnosed, and both of them paid for it.
 - was the contract stated, and did the deliverable match it?
 - did any premise change mid-task, and was it reported before the work moved?
 - how many units went the wrong way, and which section above would have caught it?
+- **does `git status` show anything uncommitted?** A fix left in the worktree is
+  invisible to `master` and to the next session: on 2026-11-28 the counterfactual
+  fix was still uncommitted when its branch merged and needed a second PR (#338).
+  Run it before saying a task is done, not after.
 
 Recorded in the reply, not in a new document.
 
@@ -254,3 +258,9 @@ asking again.
   created until the maintainer's wording has been checked against that draft.
   **Revert:** delete this paragraph and drop the constraint paragraph from
   issue #352's body.
+
+- **2026-11-28 / friction:** a fix was written, verified and left uncommitted while the
+  branch it belonged to was merged; it took a second PR and a re-read of the diff to
+  notice. **Missing information:** none — `git status` said so and was not read.
+  **Change:** §6's self-audit runs `git status` before declaring a task done.
+  **Revert:** delete the fourth bullet from §6.
