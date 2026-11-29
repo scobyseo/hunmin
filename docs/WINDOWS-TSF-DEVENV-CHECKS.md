@@ -21,6 +21,40 @@ cmake --build build-msvc --config Release
 ctest --test-dir build-msvc -N
 ```
 
+### CMake presets (issue #356)
+
+Generator choice now has a named home: `cmake --list-presets` at the repo root
+and in `frontends/tsf` lists both the VS 2022 and Ninja/MSVC presets. The nightly
+job uses the VS 2022 pair; the Ninja pair is the local comparison path and keeps
+its own binary directory so the two generators cannot share a cache.
+
+VS 2022 (no `vcvars` needed; CMake finds the VS installation itself):
+
+```bat
+cmake --preset windows-vs2022
+cmake --build build-msvc --config Release --target hunmin_static
+cd frontends\tsf
+cmake --preset tsf-windows-vs2022
+cmake --build build-msvc --config Release
+ctest --test-dir build-msvc -C Release --output-on-failure -L tier-F1
+```
+
+Ninja Multi-Config (an active MSVC x64 environment is a prerequisite, from a
+x64 Native Tools prompt or `vcvars64.bat` / `ilammy/msvc-dev-cmd`):
+
+```bat
+cmake --preset windows-ninja-msvc
+cmake --build build-msvc-ninja --config Release --target hunmin_static
+cd frontends\tsf
+cmake --preset tsf-windows-ninja-msvc
+cmake --build build-msvc-ninja --config Release
+ctest --test-dir build-msvc-ninja -C Release --output-on-failure -L tier-F1
+```
+
+The ninja TSF preset points `HUNMIN_STATIC_LIB` at the ninja engine build; the
+VS preset points it at `build-msvc/Release` as before. Switching the nightly to
+the Ninja preset is a separate hosted-runner decision, not part of this pin.
+
 Then run TSF-registered tests/tiers (names may vary by configure; use `ctest -N` as source of truth):
 
 ```powershell

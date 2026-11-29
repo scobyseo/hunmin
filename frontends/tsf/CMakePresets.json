@@ -1,0 +1,52 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 20,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "tsf-windows-vs2022",
+      "displayName": "Windows VS 2022 x64 TSF (static CRT)",
+      "description": "Standalone tier-F1 harness against the VS 2022 static engine; the nightly golden baseline.",
+      "generator": "Visual Studio 17 2022",
+      "architecture": {
+        "value": "x64",
+        "strategy": "set"
+      },
+      "binaryDir": "${sourceDir}/build-msvc",
+      "cacheVariables": {
+        "BUILD_TESTING": "ON",
+        "HUNMIN_MSVC_STATIC_RUNTIME": "ON",
+        "HUNMIN_STATIC_LIB": "${sourceDir}/../../build-msvc/Release/hunmin_static.lib"
+      }
+    },
+    {
+      "name": "tsf-windows-ninja-msvc",
+      "displayName": "Windows Ninja Multi-Config MSVC TSF (static CRT)",
+      "description": "Standalone tier-F1 harness against the Ninja/MSVC static engine; needs an active MSVC x64 environment.",
+      "generator": "Ninja Multi-Config",
+      "binaryDir": "${sourceDir}/build-msvc-ninja",
+      "cacheVariables": {
+        "BUILD_TESTING": "ON",
+        "HUNMIN_MSVC_STATIC_RUNTIME": "ON",
+        "HUNMIN_STATIC_LIB": "${sourceDir}/../../build-msvc-ninja/Release/hunmin_static.lib"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "tsf-windows-vs2022-release",
+      "displayName": "Build TSF and tier F1 with VS 2022 (Release)",
+      "configurePreset": "tsf-windows-vs2022",
+      "configuration": "Release"
+    },
+    {
+      "name": "tsf-windows-ninja-msvc-release",
+      "displayName": "Build TSF and tier F1 with Ninja/MSVC (Release)",
+      "configurePreset": "tsf-windows-ninja-msvc",
+      "configuration": "Release"
+    }
+  ]
+}
