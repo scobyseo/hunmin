@@ -73,13 +73,11 @@ stays 16/16 — the buffering lives adapter-side, above the traced ABI.
 ## Open questions
 
 - Tier E2/E3 (device): the Espresso suite exercises the service-level Space
-  path on the AVD. The host's accelerator premise moved: `emulator-check
-  accel` reports `WHPX(10.0.26300) is installed and usable` (measured
-  2026-11-29), AVD `hunmin-e2e` boots, and the full `tools/android-e2e.sh`
-  tier passes — so E2 is measurable here, not environment-bound. The
+  path on the AVD. Tier E2 is measured by `tools/android-e2e.sh` wherever an
+  accelerated AVD is available; the tier skips by design without one. The
   Espresso half and `android-golden-check.sh` are a separate device lane and
-  remain unmeasured in this tier; the E2 assertions that a space commits the
-  syllable are unchanged by the buffer.
+  remain unmeasured by that shell tier; the E2 assertions that a space
+  commits the syllable are unchanged by the buffer.
 - Whether user-visible replacement of the composing region on commitText
   behaves identically in every client implementation (the standard contract
   says it does; RecordingInputConnection models it and tier E2 would catch a

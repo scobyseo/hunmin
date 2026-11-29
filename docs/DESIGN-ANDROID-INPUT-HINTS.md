@@ -540,15 +540,12 @@ the new tests are `EditorHintPolicyTest` (the shared decision table), two
 `docs-lint`/`req-map`/`wiki-lint` remain as recorded above (one pre-existing
 board error, unrelated).
 
-**Device E2E measured 2026-11-29 (premise moved).** The workspace note that
-this host has no bootable emulator no longer holds: `emulator-check accel`
-reports `WHPX(10.0.26300) is installed and usable`, AVD `hunmin-e2e` (API 35,
-x86_64) boots, and the full `tools/android-e2e.sh x86_64` PASS includes two new
-rounds: a NUMBER field shows the pad, commits digits (`12`), and its mode slot
-returns to the text keypad; a password field shows the English page with an
-inert 한/영 and receives a keystroke. The AVD reports a QWERTY keyboard
-exposed, so `show_ime_with_hard_keyboard=1` is required for the grid to show —
-the tier already sets that value and asserts both KP12 paths.
+**Device E2E measured 2026-11-29.** `tools/android-e2e.sh x86_64` PASS
+includes two new rounds: a NUMBER field shows the pad, commits digits (`12`),
+and its mode slot returns to the text keypad; a password field shows the
+English page with an inert 한/영 and receives a keystroke. E2 requires an
+accelerated AVD and the tier skips by design when no device is available;
+per-host accelerator state belongs in the host fact file, not here.
 
 Three device findings, recorded rather than hidden:
 

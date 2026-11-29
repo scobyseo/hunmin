@@ -192,11 +192,12 @@ export ANDROID_NDK=$ANDROID_HOME/ndk/27.3.13750724
 export PATH=$JAVA_HOME/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH
 ```
 
-**`/dev/kvm` is usable even though `scoby` is not in the `kvm` group** — the device
-carries an ACL, verified by opening it O_RDWR. The emulator boots **headless in
-~20 s** (`-no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
--no-snapshot`), `sys.boot_completed` reaches 1, API 35. AVD `hunmin-e2e`
-(pixel_6 profile). 4.8 GB SDK + 318 MB JDK; 322 GB free after.
+Tier E2 requires an accelerated x86_64 AVD (KVM on Linux, WHPX on Windows)
+and the version pinned by the Android tools above. The shell tier launches it
+headless with `-no-window -no-audio -no-boot-anim -gpu swiftshader_indirect
+-no-snapshot` and waits for `sys.boot_completed`; it skips by design when no
+device is attached. Driver availability, AVD profile and host disk figures are
+host state, not repository facts.
 
 ### Signing a release APK by hand, for the debuggable gate
 
@@ -849,9 +850,9 @@ at the same versions, under `C:/Users/pc`:
 | platform-tools / adb | 1.0.41 (r37.0.1) | `~/Android/Sdk/platform-tools` |
 | platforms;android-35 / build-tools;35.0.0 / cmake;3.22.1 | sdkmanager | `~/Android/Sdk` |
 | ndk | 27.3.13750724 | `~/Android/Sdk/ndk/27.3.13750724` |
-| emulator | installed | `~/Android/Sdk/emulator` |
-| system-images;android-35;google_apis;x86_64 | sdkmanager | `~/Android/Sdk/system-images` |
-| AVD | `hunmin-e2e` (pixel_6, API 35, x86_64) | `~/.android/avd` |
+| emulator | required for tier E2 (accelerated x86_64) | `$ANDROID_HOME/emulator` |
+| system-images;android-35;google_apis;x86_64 | sdkmanager | `$ANDROID_HOME/system-images` |
+| AVD | API 35 / x86_64; tier contract names it `hunmin-e2e` | `$HOME/.android/avd` |
 
 `~/.bashrc` exports `JAVA_HOME` / `ANDROID_HOME` / `ANDROID_NDK` as native
 `C:/...` strings (see the measured pitfall below), and
@@ -876,11 +877,12 @@ worktree, from a clean tree:
 
 ### Emulator and host-absent pieces
 
-- **Emulator acceleration**: WHPX is installed and usable on this host
-  (`emulator -accel-check` reports `WHPX(10.0.26300) is installed and usable`,
-  measured 2026-10-24). AVD `hunmin-e2e` boots headless, so tier E2 can run
-  here. Earlier notes in this file said no hypervisor was available; that was
-  true before WHPX was enabled and is no longer the current state.
+- **Emulator acceleration**: tier E2 requires an accelerated x86_64 AVD —
+  WHPX on Windows, KVM on Linux — at the version required by the pinned
+  Android SDK tools. `emulator -accel-check` is the availability
+  probe; `tools/android-e2e.sh` skips by design when no device is attached.
+  Whether a given machine has the driver installed is host state; it belongs
+  in the host fact file, not in the repository.
 - **`builds-android` and the tier E0/E2 script tests used to fail here** for
   two mechanically distinct reasons, both fixed 2026-10-24 (issue #129).
   `builds-android` invoked `./gradlew` as a program (cmd.exe rejects the dot
