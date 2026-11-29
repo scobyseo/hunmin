@@ -24,6 +24,7 @@
 # overridable: HUNMIN_CMAKE_GENERATOR (default the VS 17 2022 generator) and
 # HUNMIN_VS2022_ROOT (the VS install root, any VS version).
 
+import argparse
 import os
 import re
 import shutil
@@ -120,6 +121,12 @@ def log_tail(log_path, n):
 
 
 def main():
+    ap = argparse.ArgumentParser(
+        description='Build the Windows 0.3.0 installer (issue #99)')
+    ap.add_argument('--debug-logging', action='store_true',
+                    help='build the opt-in debug-logging installer (issue #346); '
+                         'the release installer is unchanged when this is absent')
+    args = ap.parse_args()
     os.chdir(ROOT)
 
     vcvars = find_vcvars()
@@ -228,13 +235,18 @@ def main():
     # --- Step 6: Inno Setup compile ------------------------------------
     print("== 6/7 Inno Setup compile ==")
     iss = ROOT / "frontends" / "tsf" / "installer" / "hunmin.iss"
-    setup_name = f"hunmin-{APP_VERSION}-setup"
+    suffix = "-debug-log" if args.debug_logging else ""
+    setup_name = f"hunmin-{APP_VERSION}{suffix}-setup"
+    iss_defines = []
+    if args.debug_logging:
+        iss_defines += ["/DDebugLogging=1", "/DSetupSuffix=" + suffix]
     r = subprocess.run([
         iscc,
         f"/DAppVersion={APP_VERSION}",
         f"/DStageDir={win_path(STAGE)}",
         f"/O{win_path(OUT)}",
         f"/F{setup_name}",
+        *iss_defines,
         str(iss)
     ], cwd=win_path(ROOT))
     if r.returncode != 0:
@@ -242,7 +254,7 @@ def main():
 
     # --- Step 7: size budget -------------------------------------------
     print("== 7/7 size budget (measured at packaging time) ==")
-    setup_exe = OUT / f"hunmin-{APP_VERSION}-setup.exe"
+    setup_exe = OUT / f"hunmin-{APP_VERSION}{suffix}-setup.exe"
     lines = [f"hunmin {APP_VERSION} package, measured by tools/build-windows-installer.py"]
     for p in [STAGE / "hunmin-tsf.dll", STAGE / "data", STAGE / "data" / "krdict", STAGE / "settings-ui"]:
         if p.exists():
