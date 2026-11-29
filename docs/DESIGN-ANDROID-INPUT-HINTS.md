@@ -401,6 +401,10 @@ the owner's case states the requirement: "force English input."
   arm the one-shot shift at session start. Small, optional, listed so it is
   not lost; no recommendation until the numeric/password work is ruled.
 
+Status note (2026-11-29): the maintainer ruled **R3 = A1** — the frontend
+owns the modes, and the DECISION LOGIC is shared as pure code across
+frontends; no engine mode flag, no ABI change. R1, R2, R4–R8 stay open.
+
 ## 9. Ruling questions (the maintainer decides; the findings above are inputs)
 
 These are recorded open questions in the issue's analysis-first contract. No
@@ -411,10 +415,15 @@ option is picked here.
 - **R2 — the numeric key set**: which of the owner's `+ - / * =` and
   `. , : ; ( ) [ ]` sit on keys (and where, per §6.3) vs gesture alternates
   (KP7's open exception cells)? and does datetime emphasize its delimiter?
-- **R3 — the engine's role**: confirm the no-engine-involvement design (every
-  mode = a page + a pass-through policy), or rule a cross-frontend mode
-  contract (which would need an engine option, a SPEC entry and an ABI
-  acceptance — §7.3's second strategy)?
+- **R3 — the engine's role — RULED A1 (2026-11-29)**: the maintainer chose
+  the frontend-local design and, on the cost question, chose to **increase
+  shared code**: each frontend reads its own signal and maps it to a common
+  `EditorHint` value, then a SINGLE pure policy function (shared header,
+  engine ABI untouched) answers "bypass composition/judgement?"; the
+  mechanism that bypasses (raw key delivery, TSF composition purge, IBus
+  signal lifecycle) stays platform-local. Ruled OUT: an engine option / SPEC
+  entry / ABI symbol for the mode (the old B strategy). The ruling applies to
+  #343 (fcitx5/IBus) and #344 (TSF), which share the policy function.
 - **R4 — the password surface**: English page + inert 한/영 (§7.2's
   recommendation), hidden keys, or status quo? and do the guard widenings
   (`WEB_PASSWORD`, number-password) land?
