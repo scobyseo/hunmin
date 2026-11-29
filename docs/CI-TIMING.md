@@ -948,9 +948,10 @@ The split round was added the same day, after the budget run above:
 2560x1600`), asserts the split on the platform hierarchy, types on both halves,
 restores the size and asserts that the phone's own landscape does **not** split.
 No master or pre-split baseline was measured for this round, so no delta is
-claimed; the full tier with it was measured at **473 s** (versus 465 s for the
-budget run above, and 411 s before both rounds — the difference is AVD
-contention on an unaccelerated host, not a stable comparison). It remains inside
+claimed; the full tier with it was measured at **473 s**, then **487 s** with
+the palm-margin amendment (versus 465 s for the budget run above, and 411 s
+before both rounds — the difference is AVD contention on an unaccelerated
+host, not a stable comparison). It remains inside
 the tier's 1200 s timeout and the tier still skips on every CI runner, so no CI
 ceiling moves.
 

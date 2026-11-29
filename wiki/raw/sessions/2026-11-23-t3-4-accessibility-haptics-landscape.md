@@ -155,3 +155,27 @@ though the host APK matched `~/.android/debug.keystore` — the installed copy c
 from an earlier build of the same path signed by a different key, with Gradle's
 build cache in the middle. The AVD copy was reinstalled; the build-cache/signing
 interaction is a maintainer finding.
+
+### Amendment the same day: the palm margin at the edges
+
+> "the ui has too little gap on the edge. so that edge keys tends to be
+> unintentionally pressed with my palm touching there."
+
+A split changes the hand posture: the thumb is on the keys and the rest of the
+hand is on the display edge, so the picture's 2 dp margin — right for a phone,
+where the thumbs hold the edges — is a key under the palm on a tablet. The fix
+is a palm margin on each display edge, **split only** (the unsplit grid stays
+edge to edge): 6 % of the width, 24–96 dp, added to `KeypadGeometry` and laid out
+as a fixed spacer at each end of every split row. The centre gap and the two
+margins together make the halves a band the hands rest around.
+
+Measured on the overridden 2560 px tablet display: palm margins **158 px left /
+159 px right** (≈60 dp) against the pre-amendment 2.3 dp (6 px), with the centre
+gap unchanged at 396 px and both halves still typing. The phone's own landscape
+was measured too: no centre gap, one space bar, and no added margin on the right
+(7 px); the 134 px on its left is the platform's own inset padding for the
+landscape cutout, not ours.
+
+Six percent is a first value chosen to be plainly larger than what it replaces,
+**not a measured preference** — palm size and grip decide it, which is why the
+manual checklist now has a step for it.

@@ -1790,3 +1790,17 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   does not split. New guard `tools/keypad-split-check.py`; SPEC §KP21, REQ-MAP
   row, design §17, REMAINING-WORK bullet, manual checklist steps 15–18,
   TESTING's E2 round and CI-TIMING §7.1 updated.
+
+## [2026-11-26] update | the split gains palm margins (KP21 amendment, #296)
+
+- The maintainer's report — "the ui has too little gap on the edge. so that edge
+  keys tends to be unintentionally pressed with my palm touching there" —
+  recorded as a KP21 amendment: a palm margin at each display edge, split only,
+  6% of the width (24–96 dp), because a split puts the rest of the hand on the
+  edge where a phone's thumbs hold it.
+- Measured on the 2560 px tablet display: 158 px left / 159 px right (≈60 dp)
+  against the pre-amendment 6 px, centre gap unchanged at 396 px, both halves
+  still typing; the phone's landscape keeps no added margin. E1 pins the margin
+  table; `tools/keypad-split-check.py` grew `--display-width-px` /
+  `--min-edge-inset-px` and tier E2 asserts it. Six percent is a first value, not
+  a measured preference — the manual checklist gained a palm step.

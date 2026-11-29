@@ -677,6 +677,23 @@ object KeypadGeometry {
     const val SPLIT_GAP_MAX_DP = 180
 
     /**
+     * KP21: the margin between the outermost key of each half and the display
+     * edge, as a share of the display width (maintainer, 2026-11-23: "the ui has
+     * too little gap on the edge. so that edge keys tends to be unintentionally
+     * pressed with my palm touching there").
+     *
+     * A split puts each half under a thumb and the REST of the hand on the
+     * display edge — so an edge key with the usual 2 dp margin is a key under
+     * the palm. The inset moves the outermost keys inward on both sides, so the
+     * two halves are a band the hands rest AROUND rather than a surface they lie
+     * on. PROVISIONAL: the fraction and both bounds are measured against the AVD,
+     * not ruled.
+     */
+    const val EDGE_INSET_FRACTION = 0.06f
+    const val EDGE_INSET_MIN_DP = 24
+    const val EDGE_INSET_MAX_DP = 96
+
+    /**
      * The row height for the current orientation, in dp.
      *
      * @param landscape Configuration.ORIENTATION_LANDSCAPE, not "width > height":
@@ -714,6 +731,14 @@ object KeypadGeometry {
      */
     fun splitGapDp(screenWidthDp: Int): Int =
         (screenWidthDp * SPLIT_GAP_FRACTION).toInt().coerceIn(SPLIT_GAP_MIN_DP, SPLIT_GAP_MAX_DP)
+
+    /**
+     * KP21: the margin between an outermost key and the display edge, in dp.
+     * Only meaningful when [shouldSplit]: the unsplit grid stays edge to edge,
+     * as every phone keyboard is and as the picture draws it.
+     */
+    fun edgeInsetDp(screenWidthDp: Int): Int =
+        (screenWidthDp * EDGE_INSET_FRACTION).toInt().coerceIn(EDGE_INSET_MIN_DP, EDGE_INSET_MAX_DP)
 }
 
 /**

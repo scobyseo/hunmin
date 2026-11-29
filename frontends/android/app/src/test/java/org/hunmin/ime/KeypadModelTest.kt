@@ -503,6 +503,27 @@ class KeypadModelTest {
     }
 
     @Test
+    fun `the split keeps a palm margin at each display edge`() {
+        // KP21, the maintainer's report: "the ui has too little gap on the edge.
+        // so that edge keys tends to be unintentionally pressed with my palm
+        // touching there". The split halves are inset 6% of the width, floored
+        // at 24 dp and capped at 96 dp; the unsplit grid keeps the picture's
+        // 2 dp margin, because a phone's thumbs hold the edges.
+        assertEquals(58, KeypadGeometry.edgeInsetDp(975))
+        assertEquals(61, KeypadGeometry.edgeInsetDp(1024))
+        assertEquals(KeypadGeometry.EDGE_INSET_MIN_DP, KeypadGeometry.edgeInsetDp(300))
+        assertEquals(KeypadGeometry.EDGE_INSET_MAX_DP, KeypadGeometry.edgeInsetDp(2400))
+        // Both margins plus the centre gap must leave the halves most of the
+        // width: a tablet is not mostly margins.
+        for (width in listOf(600, 800, 975, 1024, 1280, 1920)) {
+            val inset = KeypadGeometry.edgeInsetDp(width)
+            val gap = KeypadGeometry.splitGapDp(width)
+            val half = (width - gap - 2 * inset) / 2
+            assertTrue("a $width dp split leaves a half of $half dp", half >= 200)
+        }
+    }
+
+    @Test
     fun `the keyboard-vibration switch gates the call, the public switch gates the effect`() {
         // KP19. Measured on the AVD 2026-11-23 with the app's gate bypassed and
         // the platform's own vibration record read back: the platform plays the

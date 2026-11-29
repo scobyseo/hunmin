@@ -238,25 +238,26 @@ class KeypadView(context: Context) : LinearLayout(context) {
         val rowHeightPx: Int,
         val split: Boolean,
         val gapPx: Int,
+        /** KP21: the palm margin at each display edge; 0 when unsplit. */
+        val edgePx: Int,
     )
 
     private fun gridGeometry(): GridGeometry {
         val config = context.resources.configuration
         val landscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
+        // KP21: landscape on a tablet-class display (short side >= 600 dp)
+        // splits; the short side is what decides, so a phone in landscape never
+        // splits. The centre gap is centred and the halves are inset from the
+        // display edges, so the hands rest around the keys instead of on them.
+        val split = KeypadGeometry.shouldSplit(landscape, config.screenHeightDp)
         return GridGeometry(
             // The picture: 46px keys, 5px gaps, at a 360px phone — dp for dp. In
             // landscape the row shrinks so the grid does not eat the editor
             // (KP20, KeypadGeometry); the gaps and margins stay the picture's.
             rowHeightPx = dp(KeypadGeometry.rowHeightDp(landscape, config.screenHeightDp)),
-            // KP21: landscape on a tablet-class display (short side >= 600 dp)
-            // splits; the gap is centred. The short side is what decides, so a
-            // phone in landscape never splits.
-            split = KeypadGeometry.shouldSplit(landscape, config.screenHeightDp),
-            gapPx = if (KeypadGeometry.shouldSplit(landscape, config.screenHeightDp)) {
-                dp(KeypadGeometry.splitGapDp(config.screenWidthDp))
-            } else {
-                0
-            },
+            split = split,
+            gapPx = if (split) dp(KeypadGeometry.splitGapDp(config.screenWidthDp)) else 0,
+            edgePx = if (split) dp(KeypadGeometry.edgeInsetDp(config.screenWidthDp)) else 0,
         )
     }
 
@@ -275,6 +276,10 @@ class KeypadView(context: Context) : LinearLayout(context) {
                 // The centre gap: a fixed width, so the two halves take the
                 // remaining space at equal weight and the gap stays centred.
                 line.addView(View(context), LayoutParams(geometry.gapPx, geometry.rowHeightPx))
+            } else if (geometry.edgePx > 0) {
+                // KP21 palm margin, left edge: the outermost key is not at the
+                // display edge the hand rests on.
+                line.addView(View(context), LayoutParams(geometry.edgePx, geometry.rowHeightPx))
             }
             /* Each side normalises its own weights to WEIGHT_SCALE, so equal
              * half-widths are equal halves: 5 keys and 4 keys then divide their
@@ -289,6 +294,10 @@ class KeypadView(context: Context) : LinearLayout(context) {
                 lp.setMargins(half.toInt(), 0, (dp(5) - half.toInt()), dp(5))
                 line.addView(keycap(key), lp)
             }
+        }
+        if (geometry.edgePx > 0) {
+            // The right palm margin, the mirror of the left.
+            line.addView(View(context), LayoutParams(geometry.edgePx, geometry.rowHeightPx))
         }
         return line
     }

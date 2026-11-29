@@ -1236,9 +1236,15 @@ sleep 3
 restore_surface || fail "cannot restore the surface for the split round"
 dump_ui /sdcard/kpsplit.xml >/dev/null || fail "no dump for the split round"
 "$ADB" exec-out cat /sdcard/kpsplit.xml > "$OVERLAP_TMP"
+# The palm margin is part of the check: the maintainer reported edge keys being
+# pressed by the palm ("the ui has too little gap on the edge"), so the outermost
+# key of each half must sit inside the display edge by at least 100 px (~38 dp) at
+# this 2560 px display. Before KP21's inset it was the picture's 2 dp margin.
 python3 "$ROOT/tools/keypad-split-check.py" "$OVERLAP_TMP" --expect split --min-gap-px 100 \
-  || fail "a tablet-class landscape display did not split into two halves (KP21)"
-SPLIT_ROWS="$(python3 "$ROOT/tools/keypad-split-check.py" "$OVERLAP_TMP" --expect split --min-gap-px 100)"
+    --display-width-px 2560 --min-edge-inset-px 100 \
+  || fail "a tablet-class landscape display did not split, or its edge keys sit on the palm edge (KP21)"
+SPLIT_ROWS="$(python3 "$ROOT/tools/keypad-split-check.py" "$OVERLAP_TMP" --expect split --min-gap-px 100 \
+  --display-width-px 2560 --min-edge-inset-px 100)"
 # The distribution rule, measured on the real hierarchy: row 3's centre key g is
 # on the LEFT (h starts the right half) and row 4's b is on the RIGHT (v opens
 # it) — the centre column is not piled onto one side.

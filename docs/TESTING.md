@@ -1443,8 +1443,9 @@ event's own modifiers.
   **KP21's split arm** (added 2026-11-26) runs on a tablet-sized display made
   with `wm size 2560x1600` (975x610 dp, short side >= 600): `tools/keypad-split-check.py`
   asserts five split rows, the centre gap between the keys the distribution rule
-  names (`g|h`, `c|v`), one space bar per thumb, and that both space bars and
-  both halves type; the display is then restored and the same tool asserts the
+  names (`g|h`, `c|v`), the palm margin at each display edge (≥ 100 px on the
+  overridden 2560 px display — the maintainer's "edge keys … pressed with my
+  palm"), one space bar per thumb, and that both space bars and both halves type; the display is then restored and the same tool asserts the
   phone's own 914x411 dp landscape does NOT split (one space bar, no gap).
 - **E2 Espresso instrumentation** ✅ (2026-10-13, `ctest engine-android-espresso`,
   `tools/android-espresso.sh`): the suite under `app/src/androidTest/`, run through

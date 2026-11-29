@@ -625,6 +625,15 @@ gap for the most frequent key of all.
 3. **The space bar is duplicated** (`DUPLICATED_ON_BOTH_SIDES`): one per thumb.
    Every other key appears exactly once — pinned by a property test over both
    pages.
+4. **Each display edge keeps a palm margin** (amendment, maintainer 2026-11-23:
+   *"the ui has too little gap on the edge. so that edge keys tends to be
+   unintentionally pressed with my palm touching there"*). The outermost key of
+   each half sits 6 % of the width (24–96 dp) inside the edge, and only when
+   split: a phone's thumbs hold the display edges, so the unsplit grid stays
+   edge to edge as the picture draws it. A split is the opposite hand posture —
+   the thumb is on the keys and the rest of the hand is on the edge — which is
+   why the same 2 dp margin that is right on a phone is a key under the palm on
+   a tablet.
 
 `KeypadView` lays a row out as: left half, a fixed-width gap view, right half,
 where each half normalises its own key weights so the two halves are **equal
@@ -654,14 +663,24 @@ phone display 1080x2400 px = 914x411 dp, landscape
 ```
 
 396 px at 2.625 density is 151 dp — the 146 dp gap plus the adjacent keys' half
-margins. Accessible names are unchanged across the split (45 keycaps, every one
-named), the no-overlap condition holds (20 text pairs), and the phone's own
-landscape keeps the unsplit grid.
+margins. The palm margins on the same dump are **158 px left / 159 px right**
+(≈60 dp = the 58.5 dp inset plus the 2 dp key margin), measured after the
+amendment; before it the outermost key sat at the picture's 2.3 dp (6 px) and
+was the key the maintainer's palm hit. Accessible names are unchanged across the
+split (45 keycaps, every one named), the no-overlap condition holds (20 text
+pairs), and the phone's own landscape keeps the unsplit grid — measured there:
+no centre gap, one space bar, left margin 134 px from the platform's own inset
+padding (the landscape cutout side) and 7 px on the right, i.e. no added palm
+margin where the thumbs hold the edges.
 
 ### 17.6 What stays open (not decided here)
 
-- The gap percentage and its 48/180 dp bounds, and which side starts the
-  middle-key alternation — provisional, measured, not ruled.
+- The gap percentage, its 48/180 dp bounds, the palm margin's 6 % and its
+  24/96 dp bounds, and which side starts the middle-key alternation —
+  provisional, measured, not ruled. In particular the palm margin is a first
+  value chosen to be plainly larger than the 2 dp it replaces, not a measured
+  preference: a person's palm size and grip decide it, which is what the manual
+  checklist step is for.
 - Whether a user toggle should force the split below the tablet breakpoint (the
   conventional products offer one; this implementation is automatic only on
   tablet-class displays, which is the literal request).

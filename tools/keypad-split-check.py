@@ -39,6 +39,11 @@ def main():
     ap.add_argument("--expect", choices=("split", "single"), required=True)
     ap.add_argument("--min-gap-px", type=int, default=100,
                     help="the smallest centre gap a split row may have")
+    ap.add_argument("--display-width-px", type=int, default=0,
+                    help="the display width, to measure the palm margin at each "
+                         "edge (KP21: the outermost key must not sit on it)")
+    ap.add_argument("--min-edge-inset-px", type=int, default=0,
+                    help="the smallest palm margin a split keypad may have")
     args = ap.parse_args()
 
     root = ET.parse(args.dump).getroot()
@@ -75,8 +80,21 @@ def main():
         else:
             print(f"row y={y}: no centre gap (widest {widest_px}px)")
 
+    # KP21 palm margins: the outermost key of each row against the display edge
+    # (maintainer: "edge keys tends to be unintentionally pressed with my palm").
+    left_edge = min(min(k[0] for k in rows[y]) for y in rows)
+    right_edge = max(max(k[1] for k in rows[y]) for y in rows)
+    right_inset = (args.display_width_px - right_edge) if args.display_width_px else 0
     print(f"keypad-split: {len(caps)} keycaps, {len(rows)} rows, {splits} split row(s), "
           f"{len(spaces)} space bar(s)")
+    if args.display_width_px:
+        print(f"palm margins: left {left_edge}px, right {right_inset}px "
+              f"(display {args.display_width_px}px)")
+        if args.expect == "split" and args.min_edge_inset_px:
+            if left_edge < args.min_edge_inset_px:
+                findings.append(f"left palm margin {left_edge}px < {args.min_edge_inset_px}px")
+            if right_inset < args.min_edge_inset_px:
+                findings.append(f"right palm margin {right_inset}px < {args.min_edge_inset_px}px")
 
     if args.expect == "split":
         if splits < 3:

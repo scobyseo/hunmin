@@ -180,11 +180,13 @@ Ordered so that each step leaves the repo in a state where the next is measurabl
   platform's `sw600dp` breakpoint) the grid separates into two equal halves
   around a 15 % centre gap, with the space bar on both sides and an odd row's
   middle key alternating sides; measured on a 975×610 dp display as 5 split
-  rows / 396 px gap / both space bars typing, and on the phone's own landscape as
-  no split. Mechanism and survey: `docs/DESIGN-ANDROID-KEYPAD.md` §17. Still
-  open there: the gap percentage and bounds, the alternation's start side, a
-  user toggle below the breakpoint, portrait tablets, and a per-layout centre
-  assignment.
+  rows / 396 px gap / 158-159 px palm margins at the display edges / both space
+  bars typing, and on the phone's own landscape as no split (amendment
+  2026-11-23: the edges were too close to the palm). Mechanism and survey: `docs/DESIGN-ANDROID-KEYPAD.md` §17. Still
+  open there: the gap percentage and bounds, the palm margin's percentage and
+  bounds (the 6 % is a first value, not a measured preference), the
+  alternation's start side, a user toggle below the breakpoint, portrait
+  tablets, and a per-layout centre assignment.
 - **D4 Wayland plumbing.** `weston --backend=headless` + `zwp_input_method_v2` harness.
   `docs/TESTING.md:247-249` marks it optional and not blocking P4; fcitx5's Wayland module
   is not our code.
