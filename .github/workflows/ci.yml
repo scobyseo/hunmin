@@ -40,7 +40,8 @@ name: ci
 #   pull_request      the PR rung -- linux (`-LE tier-E1`) and mingw only
 #   schedule          nightly -- linux (for the fcitx5 artefact), deb (noble
 #                     artefact), ibus-jammy (22.04 artefact + IBus D1/D2/D3),
-#                     and mingw. The release APK and fuzz jobs stay disabled.
+#                     windows-tsf (tier F1), and mingw. The release APK and fuzz
+#                     jobs stay disabled.
 #   workflow_dispatch everything, by hand
 #
 # Before 2026-11-01 every push paid all of it: 45 min (android), 45 min (deb) and
@@ -1009,12 +1010,12 @@ jobs:
   #   "for windows, it is not scope of this version. so in the issue we will
   #    disable windows test."
   #
-  # There is no Windows frontend to test: `ls frontends/` is `android fcitx5`,
-  # and AGENTS.md says a Windows TSF frontend "is planned and does not exist
-  # yet". The fcitx5 addon is not built here either -- it prints "Fcitx5Core not
-  # found: fcitx5 addon disabled" -- so this job asserts one thing only: that
-  # the core shared library compiles under MSVC. That is not a shipped 0.1
-  # artefact, which is what the ruling scopes out.
+  # The original issue #51 job predates the TSF frontend. The tree now has a
+  # Windows TIP: keep this cheap core compile on PRs, but run the full mock-TSF
+  # tier F1 only on nightly/manual dispatch in `windows-tsf` below (issue #341).
+  # The fcitx5 addon is not built here either -- it prints "Fcitx5Core not found:
+  # fcitx5 addon disabled" -- so this PR job asserts only that the core shared
+  # library compiles under MSVC.
   #
   # It was red on master before this, unconditionally and since at least 0d046bc:
   #
@@ -1032,16 +1033,43 @@ jobs:
   # support is wanted later it is its own issue with its own measurement. No
   # other job references this one, so nothing here depends on it.
   windows:
-    # Enabled for PR testing. Compiles core with MSVC; /Wextra is guarded by
-    # CMakeLists.txt:13-17 (MSVC uses /W4, GCC uses -Wall -Wextra).
-    # No Windows TSF frontend exists (issue #51), so this job only asserts the
-    # core shared library compiles under MSVC — not a shipped artefact.
+    # PR core compile only; full TSF evaluation is the nightly windows-tsf job.
     if: github.event_name == 'pull_request'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - run: cmake -B build -A x64 -DBUILD_TESTING=OFF
       - run: cmake --build build --target hunmin --config RelWithDebInfo
+
+  # WINDOWS TSF (nightly rung, issue #341). The mock TSF layer needs Windows +
+  # MSVC and costs more than the PR core compile, so it is deliberately absent
+  # from pull_request. This is the packaged shape: static engine, static CRT,
+  # then the standalone TSF configure and every registered tier-F1 entry.
+  windows-tsf:
+    name: Windows TSF tier F1 (nightly)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v7
+      - name: Configure static engine
+        run: >
+          cmake -S . -B build-msvc -G "Visual Studio 17 2022" -A x64
+          -DBUILD_TESTING=OFF -DHUNMIN_MSVC_STATIC_RUNTIME=ON
+      - name: Build static engine
+        run: cmake --build build-msvc --config Release --target hunmin_static
+      - name: Configure TSF harness
+        run: >
+          cmake -S frontends/tsf -B frontends/tsf/build-msvc
+          -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON
+          -DHUNMIN_MSVC_STATIC_RUNTIME=ON
+          -DHUNMIN_STATIC_LIB="$env:GITHUB_WORKSPACE/build-msvc/Release/hunmin_static.lib"
+      - name: Build TSF harness
+        run: cmake --build frontends/tsf/build-msvc --config Release
+      - name: Run tier F1
+        run: ctest --test-dir frontends/tsf/build-msvc -C Release --output-on-failure -L tier-F1
 
   # Tier E4: nightly soak / fuzz with LeakSanitizer
   # Runs nightly at 03:00 UTC. Builds with LeakSanitizer, generates random

@@ -260,11 +260,12 @@ def summary(record):
     print(f"  top rewritten tokens: {top.most_common(12)}")
 
 
-def selfcheck():
+def selfcheck(lib=None):
     """The detector must fire on a rewrite and stay silent on a clean line."""
     mm = load("modes-metrics")
     data = REPO / "libhunmin" / "data"
-    lib = REPO / "build" / "libhunmin.so"
+    if lib is None:
+        lib = REPO / "build" / "libhunmin.so"
     problems = []
     if not lib.exists():
         print("SELFCHECK SKIP: build/libhunmin.so not built", file=sys.stderr)
@@ -324,7 +325,7 @@ def main():
     ap.add_argument("--selfcheck", action="store_true")
     args = ap.parse_args()
     if args.selfcheck:
-        return selfcheck()
+        return selfcheck(args.lib)
     if not args.history and not args.corpus:
         ap.error("need --history FILE or --corpus FILE (both are arguments, never defaults)")
     if not args.mode:

@@ -183,8 +183,13 @@ std::vector<CorpusCase> loadCorpus(const std::string &path) {
 }
 
 /* One key of the corpus's alphabet, identical to the fcitx5 lane's: a plain
- * byte (typed as its upper-case virtual key), "\s<char>" (that character
- * with Shift held), "\b" (BackSpace), "\\" (a literal backslash). */
+ * byte, "\s<char>" (that character with Shift held), "\b" (BackSpace),
+ * "\\" (a literal backslash). A punctuation byte is typed as the US OEM
+ * virtual key that produces it, never as its ASCII value: '.' (0x2E) IS
+ * VK_DELETE and '-' (0x2D) IS VK_INSERT, so the raw byte would type a
+ * different key class entirely (the adapter treats VK_DELETE as a key of
+ * passage). VkToBase maps each OEM code back to the byte's base half, so
+ * the engine sees the same character the fcitx5 keysym lane feeds it. */
 struct KeyPress {
     WPARAM vk;
     bool shift;
@@ -206,15 +211,27 @@ bool keyAt(const std::string &s, size_t &i, KeyPress &out) {
             return true;
         }
         if (p[1] == '\\') {
-            out.vk = (WPARAM)'\\';
+            out.vk = (WPARAM)VK_OEM_5;
             out.shift = false;
             i += 2;
             return true;
         }
         return false;
     }
-    out.vk = (WPARAM)std::toupper((unsigned char)p[0]);
     out.shift = false;
+    switch (p[0]) {
+    case ';': out.vk = (WPARAM)VK_OEM_1; break;
+    case '=': out.vk = (WPARAM)VK_OEM_PLUS; break;
+    case ',': out.vk = (WPARAM)VK_OEM_COMMA; break;
+    case '-': out.vk = (WPARAM)VK_OEM_MINUS; break;
+    case '.': out.vk = (WPARAM)VK_OEM_PERIOD; break;
+    case '/': out.vk = (WPARAM)VK_OEM_2; break;
+    case '`': out.vk = (WPARAM)VK_OEM_3; break;
+    case '[': out.vk = (WPARAM)VK_OEM_4; break;
+    case ']': out.vk = (WPARAM)VK_OEM_6; break;
+    case '\'': out.vk = (WPARAM)VK_OEM_7; break;
+    default: out.vk = (WPARAM)std::toupper((unsigned char)p[0]); break;
+    }
     i += 1;
     return true;
 }
@@ -362,7 +379,11 @@ void RunCase(TsfJudgementTest *t, const CorpusCase &c, bool interim) {
     const std::string wantMode = expectSwitch ? c.modeAfter : c.mode;
 
     t->type(s, interim, c.keys, "case keys");
-    const bool bounded = !c.keys.empty() && c.keys.back() == ' ';
+    /* R4 made a consumed symbol a boundary too, so a trailing space is not the
+     * only bounded shape. The corpus's non-empty commit is the observable that
+     * says the case delivered at a boundary; an empty commit is the in-flight
+     * case (`r4-nothing-is-judged-in-flight`). */
+    const bool bounded = !c.commit.empty();
     if (bounded) {
         const std::string total = wideToUtf8(t->DocOf(s, interim));
         if (interim && c.mode == "latin") {

@@ -691,11 +691,11 @@ TEST_F(TsfConfigTest, HostTerminationThenBoundaryKeepsTheWordOnce) {
     tm->Release();
 }
 
-/* The punctuation pair from the report, on the native path: `?` and `,` are
- * LAYOUT KEYS on sin3-p2 (consumed into the word), so Enter is the key that
- * delivers the word and it must pass in BOTH key phases. The expectation is the
- * engine's own display -- the layout renders the punctuation its own way, and a
- * hand-typed glyph asserts the wrong thing.
+/* The punctuation pair from the report, on the native path: sin3-p2 maps `/`
+ * to a jamo, while `,` is a consumed symbol and therefore a word boundary under
+ * ReqMode4. Enter must pass in BOTH cases: it delivers the still-composing slash
+ * case, and the comma case has already landed before Enter arrives. The
+ * expectation is the engine's own display/document, never a hand-typed glyph.
  */
 TEST_F(TsfConfigTest, QuestionAndCommaThenEnterOnTheNativePath) {
     _putenv_s(HUNMIN_TSF_ENV_AUTOSWITCH, "0");
@@ -720,19 +720,32 @@ TEST_F(TsfConfigTest, QuestionAndCommaThenEnterOnTheNativePath) {
             svc->OnTestKeyDown(mctx, (WPARAM)*p, 0, &eat);
             svc->OnKeyDown(mctx, (WPARAM)*p, 0, &eat);
         }
+        const std::wstring beforePunct = mctx->doc;
         BOOL punctEat = FALSE;
         svc->OnTestKeyDown(mctx, puncts[i], 0, &punctEat);
         svc->OnKeyDown(mctx, puncts[i], 0, &punctEat);
-        EXPECT_TRUE(punctEat) << "sin3-p2 composes this punctuation: it belongs to the word (case " << i << ")";
+        EXPECT_TRUE(punctEat) << "sin3-p2 consumes this punctuation key (case " << i << ")";
         const std::wstring shown = Snap(svc).display;
-        ASSERT_FALSE(shown.empty()) << "the punctuation must still be composing with the word (case " << i << ")";
+        if (i == 0) {
+            /* VK_OEM_2 is `/`, a chosung jamo on this layout: still composing.
+             * The native harness fuses the composition into the document, so
+             * the doc growing here is the composing text itself, not a
+             * delivered word. */
+            ASSERT_FALSE(shown.empty()) << "the jamo must still be composing with the word (case " << i << ")";
+            EXPECT_GT(mctx->doc.size() + shown.size(), beforePunct.size()) << "the word grew by the composing jamo (case " << i << ")";
+        } else {
+            /* VK_OEM_COMMA is a symbol: R4 ends and delivers the word here. */
+            EXPECT_TRUE(shown.empty()) << "the symbol-terminated word is no longer composing";
+            EXPECT_GT(mctx->doc.size(), beforePunct.size()) << "the symbol-terminated word landed before Enter";
+        }
+        const std::wstring landed = i == 0 ? shown : mctx->doc.substr(beforePunct.size());
 
         BOOL testEat = TRUE, downEat = TRUE;
         svc->OnTestKeyDown(mctx, VK_RETURN, 0, &testEat);
         svc->OnKeyDown(mctx, VK_RETURN, 0, &downEat);
         EXPECT_EQ(testEat, FALSE) << "Enter passes at the test phase, so the app inserts the break (case " << i << ")";
         EXPECT_EQ(downEat, FALSE) << "and the down phase agrees (case " << i << ")";
-        EXPECT_NE(mctx->doc.find(shown), std::wstring::npos) << "the word with its punctuation landed (case " << i << ")";
+        EXPECT_NE(mctx->doc.find(landed), std::wstring::npos) << "the word with its punctuation landed (case " << i << ")";
     }
 
     _putenv_s("HUNMIN_TSF_INTERIM", "");

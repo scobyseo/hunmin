@@ -681,6 +681,29 @@ TEST_F(LayerTest, ASymbolDoesNotSplitTheDigitRun) {
     hunmin_buffered_preedit_free(l);
 }
 
+TEST_F(LayerTest, AHangulToneMarkDoesNotEndTheWord) {
+    /* sin3-p2-yet's Shift+U emits U+302E HANGUL SINGLE DOT TONE MARK. It is
+     * Hangul text, not sentence punctuation: the word stays in the buffer and
+     * the following space is the boundary that delivers it. */
+    hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(ctx_, "sin3-p2-yet", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l, nullptr);
+    for (const char *k = "kf"; *k; ++k) {
+        hunmin_key_result out{};
+        ASSERT_EQ(1, hunmin_buffered_preedit_process_key(l, (uint32_t)*k, 0, &out));
+    }
+
+    hunmin_key_result tone{};
+    ASSERT_EQ(1, hunmin_buffered_preedit_process_key(l, (uint32_t)'U', 1, &tone));
+    EXPECT_STREQ(tone.commit ? tone.commit : "", "") << "a Hangul tone mark is not a word boundary";
+    EXPECT_STREQ(hunmin_buffered_preedit_display(l), "가〮") << "the tone mark stays in the composing word";
+    EXPECT_EQ(hunmin_buffered_preedit_take_judgement(l), -1) << "no judgement runs before the real boundary";
+
+    hunmin_key_result boundary{};
+    EXPECT_EQ(0, hunmin_buffered_preedit_process_key(l, (uint32_t)' ', 0, &boundary));
+    EXPECT_STREQ(boundary.commit ? boundary.commit : "", "가〮") << "the following space delivers the whole word once";
+    hunmin_buffered_preedit_free(l);
+}
+
 TEST_F(LayerTest, TakeJudgementIsConsumingAfterBoundaryDelivery) {
     /* P5/D1 characterization (#272): boundary processing produces the delivered
      * commit for that key; take_judgement is read after and is consuming

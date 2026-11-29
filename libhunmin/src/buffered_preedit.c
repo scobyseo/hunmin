@@ -503,8 +503,9 @@ static const char *boundary(hunmin_buffered_preedit *l, bool judge) {
  * but judge on text before it. Classification facts (local, correctness-critical):
  * - symbol: punctuation, math/currency, circled/tier forms (`①`,`⑪`).
  * - not symbol: ASCII letters/digits (Latin reading material; ReqMode6 digit runs
- *   stay in buffer), Hangul/syllables/jamo, space/control chars, Latin-1/Greek/
- *   Cyrillic letter blocks (safe direction: avoid cutting words). */
+ *   stay in buffer), Hangul/syllables/jamo and Hangul tone marks, space/control
+ *   chars, Latin-1/Greek/Cyrillic letter blocks (safe direction: avoid cutting
+ *   words). */
 static bool cp_is_symbol(uint32_t c) {
     if (c < 0x80) {
         if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) return false;
@@ -513,6 +514,7 @@ static bool cp_is_symbol(uint32_t c) {
     }
     if (c >= 0x0080 && c <= 0x04ff) return false; /* Latin-1 supplement through Cyrillic: text, not symbol */
     if (c >= 0x1100 && c <= 0x11ff) return false; /* Hangul jamo */
+    if (c >= 0x3020 && c <= 0x302f) return false; /* Hangul symbols and tone marks */
     if (c >= 0x3130 && c <= 0x318f) return false; /* Hangul compatibility jamo */
     if (c >= 0xac00 && c <= 0xd7a3) return false; /* Hangul syllables */
     if (c >= 0xa960 && c <= 0xa97f) return false; /* Hangul jamo extended-A */
