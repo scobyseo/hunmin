@@ -1045,27 +1045,26 @@ jobs:
   # MSVC and costs more than the PR core compile, so it is deliberately absent
   # from pull_request. This is the packaged shape: static engine, static CRT,
   # then the standalone TSF configure and every registered tier-F1 entry.
+  # Both configure steps use the VS 2022 preset (issue #356); the Ninja/MSVC
+  # preset stays local until it is proven on a hosted runner.
   windows-tsf:
     name: Windows TSF tier F1 (nightly)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: windows-latest
+    # `windows-latest` now resolves to windows-2025-vs2026, which has no VS 2022
+    # for the pinned generator below (issue #356).
+    runs-on: windows-2022
     timeout-minutes: 15
     env:
       PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@v7
       - name: Configure static engine
-        run: >
-          cmake -S . -B build-msvc -G "Visual Studio 17 2022" -A x64
-          -DBUILD_TESTING=OFF -DHUNMIN_MSVC_STATIC_RUNTIME=ON
+        run: cmake --preset windows-vs2022
       - name: Build static engine
         run: cmake --build build-msvc --config Release --target hunmin_static
       - name: Configure TSF harness
-        run: >
-          cmake -S frontends/tsf -B frontends/tsf/build-msvc
-          -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON
-          -DHUNMIN_MSVC_STATIC_RUNTIME=ON
-          -DHUNMIN_STATIC_LIB="$env:GITHUB_WORKSPACE/build-msvc/Release/hunmin_static.lib"
+        working-directory: frontends/tsf
+        run: cmake --preset tsf-windows-vs2022
       - name: Build TSF harness
         run: cmake --build frontends/tsf/build-msvc --config Release
       - name: Run tier F1

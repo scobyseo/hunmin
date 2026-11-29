@@ -1,0 +1,56 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 22,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "windows-vs2022",
+      "displayName": "Windows VS 2022 x64 (static CRT)",
+      "description": "The golden packaged-engine shape: Visual Studio 17 2022, x64, Release, static CRT.",
+      "generator": "Visual Studio 17 2022",
+      "architecture": {
+        "value": "x64",
+        "strategy": "set"
+      },
+      "binaryDir": "${sourceDir}/build-msvc",
+      "cacheVariables": {
+        "BUILD_TESTING": "OFF",
+        "HUNMIN_MSVC_STATIC_RUNTIME": "ON"
+      }
+    },
+    {
+      "name": "windows-ninja-msvc",
+      "displayName": "Windows Ninja Multi-Config MSVC (static CRT)",
+      "description": "Ninja Multi-Config with an already-active MSVC x64 environment (vcvars64.bat or ilammy/msvc-dev-cmd).",
+      "generator": "Ninja Multi-Config",
+      "binaryDir": "${sourceDir}/build-msvc-ninja",
+      "cacheVariables": {
+        "BUILD_TESTING": "OFF",
+        "HUNMIN_MSVC_STATIC_RUNTIME": "ON"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "windows-vs2022-release",
+      "displayName": "Build hunmin_static with VS 2022 (Release)",
+      "configurePreset": "windows-vs2022",
+      "configuration": "Release",
+      "targets": [
+        "hunmin_static"
+      ]
+    },
+    {
+      "name": "windows-ninja-msvc-release",
+      "displayName": "Build hunmin_static with Ninja/MSVC (Release)",
+      "configurePreset": "windows-ninja-msvc",
+      "configuration": "Release",
+      "targets": [
+        "hunmin_static"
+      ]
+    }
+  ]
+}
