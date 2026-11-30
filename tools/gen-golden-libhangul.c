@@ -7,6 +7,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The oracle's version, supplied by CMake from pkg-config's `Version:` field.
+ * libhangul exports no version symbol at all, so pkg-config is the only source;
+ * it must never come back as a literal, because the field's whole job is to say
+ * which libhangul wrote a committed golden (issue #335). */
+#ifndef HUNMIN_LIBHANGUL_VERSION
+#define HUNMIN_LIBHANGUL_VERSION "unknown"
+#endif
+
 typedef struct {
     uint64_t s;
 } rng_t;
@@ -89,8 +97,8 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    fprintf(f, "{\"meta\":{\"layout\":\"%s\",\"kbd\":\"%s\",\"seed\":%llu, \"steps\":%d,\"tool\":\"gen-golden-libhangul\",\"lib\":\"0.2.0\"}}\n",
-            lay ? lay : "", kbd, (unsigned long long)seed, steps);
+    fprintf(f, "{\"meta\":{\"layout\":\"%s\",\"kbd\":\"%s\",\"seed\":%llu, \"steps\":%d,\"tool\":\"gen-golden-libhangul\",\"lib\":\"%s\"}}\n",
+            lay ? lay : "", kbd, (unsigned long long)seed, steps, HUNMIN_LIBHANGUL_VERSION);
 
     for (int i = 0; i < steps; i++) {
         bool bs = (i % 13) == 12;

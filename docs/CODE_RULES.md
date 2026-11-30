@@ -51,5 +51,12 @@ encapsulation). Project-specific binding rules; audits report `file:line - [rule
 
 - `schema-contract` — doctor validates every data file (incl. self-test vectors)
 - `data-selfcheck` — converter determinism (regenerate + diff)
-- `engine-golden-*` / `goldens-reproducible` / `parity-sweep` — behavior
+- `engine-golden-*` — behavior
+- `golden-integrity` — the frozen `ref-*` reference transcripts match
+  `tests/golden/SHA256SUMS` (`tools/golden-checksums.py --check`); `--write` only
+  after a reviewed golden change
+- libhangul parity is **on demand**, not a default ctest: `tools/oracle-check.sh
+  <prefix-or-build-dir>` configures a separate `-DHUNMIN_LIBHANGUL_ORACLE=ON`
+  build and runs `goldens-reproducible` + `parity-sweep` — at a release/milestone
+  boundary and on any composition-path change (`docs/TESTING.md` Tier A)
 - future: `clang-tidy` + `cppcheck` clean; `ruff` over tools/ (adopt when deps land)
