@@ -1755,3 +1755,10 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   `engine-buffered-preedit` now compare the projection and not the flag; tier C
   keeps `consumed` as what an adapter must relay. Also corrects the id the
   earlier FE18 note used (ReqMode4 → ReqMode14). Index updated.
+
+## [2026-11-29] update | decisions-belong-to-the-maintainer
+
+- Added the #352 one-letter ruling as the fourth instance: the agent priced A
+  and C, the maintainer answered "a", and the requirement now lives in
+  `docs/SPEC-ANDROID-KEYPAD.md#§KP19` (KP19 in `docs/REQ-MAP.md`). No index
+  change: the page was already listed.

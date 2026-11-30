@@ -264,3 +264,11 @@ asking again.
   notice. **Missing information:** none — `git status` said so and was not read.
   **Change:** §6's self-audit runs `git status` before declaring a task done.
   **Revert:** delete the fourth bullet from §6.
+- **2026-11-30 / friction:** an uncontrolled personal trace was treated as if
+  it could settle whether a device fix worked, and the agent answered
+  "unverified" after the maintainer reported seeing it work and a controlled
+  A/B had passed. **Missing information:** none — *collected* from the
+  maintainer's observation and from the trace's own empty-session count.
+  **Change:** a passive trace is a finding about logging, not a verdict on
+  observed behaviour; say that before calling anything unverified.
+  **Revert:** delete this line.

@@ -775,3 +775,34 @@ mode row fixed below (KP9); whole strings commit through the flush-then-
 commit seam; E1 commit golden + E2E picker round verify. Device font
 verification and the inventory's growth are the usability evaluation's work.
 *Refuted by:* none yet.
+
+### KP19. UI-originated 한/영 toggles do not launch the toast Activity (DECIDED)
+
+Issue #352 measured the feedback path: `showModeToast()` starts
+`OverlayActivity` with `FLAG_ACTIVITY_NEW_TASK`, taking focus from the editor
+and rebinding the IME view; the keypad and the strip already display the mode,
+so the toast there repeats what is on screen. The maintainer's constraint,
+quoted in #352 before the issue was filed:
+
+> "물리 키보드 사용 시에는 toast가 유용하니까 그때는 살려야 해."
+
+The maintainer ruled A on 2026-11-29: suppress the toast for UI-originated
+toggles — keypad 한/영, strip mode key, symbol-page return — and keep it for
+the hardware key and the automatic judgement. This constrains the *origin* of
+a toggle, not its effect: every path still flips both language slots and
+refreshes the keypad and strip. Option C (an in-IME indicator on all paths)
+stays an unruled alternative rather than a hidden fallback; option B (no toast
+anywhere) conflicts with the quoted constraint.
+
+*Implementation:* `ModeToggleOrigin` and the origin argument of
+`HunminInputMethodService.toggleHangulEnglish` —
+`frontends/android/app/src/main/java/org/hunmin/ime`. *Verified by:*
+engine-android-e1 (origin-to-feedback table, JVM) and engine-android-e2e (the
+shared rounds stay green). The environment-bound focus-rebind round is
+`tools/android-toast-origin-check.sh`: an A/B on the AVD showed the pre-fix
+keypad tap appending a resumed UI-trace session and starting `OverlayActivity`,
+while the fixed APK did neither for the keypad or the strip. The same round on
+the maintainer's USB phone (R5KL808WBPN, `HUNMIN_PRESERVE_DEVICE=1`) confirmed
+it there: resumed sessions stayed at 3 across both UI taps, no `OverlayActivity`
+start followed either, both keycap labels followed the mode, and keycode 218
+started one `OverlayActivity` while switching back. *Refuted by:* none yet.

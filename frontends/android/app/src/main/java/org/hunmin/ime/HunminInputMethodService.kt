@@ -744,7 +744,8 @@ class HunminInputMethodService : InputMethodService() {
             when (action) {
                 KeyAction.HANGUL_ENG -> {
                     Log.i(TAG, "Hangul/English toggle triggered by keyCode=$keyCode")
-                    toggleHangulEnglish()
+                    // #352: the physical key keeps its toast (KP19).
+                    toggleHangulEnglish(ModeToggleOrigin.HARDWARE_KEY)
                 }
                 KeyAction.VOICE -> startVoiceInput()
                 KeyAction.AUTO_TOGGLE -> toggleAutoHangulEnglish()
@@ -836,7 +837,8 @@ class HunminInputMethodService : InputMethodService() {
          * judge" without it. -1 means no judgement; 0/1 is the language. */
         Log.d(TAG, "judgement: judged=$judged hangulMode=$isHangulMode layerHangul=${e?.isHangulLanguage()} autoswitch=${e?.autoswitch()}")
         if (judgedModeDiffers(judged, isHangulMode)) {
-            toggleHangulEnglish()
+            // #352: automatic judgement still reports the mode it adopted.
+            toggleHangulEnglish(ModeToggleOrigin.AUTOMATIC_JUDGEMENT)
         }
     }
 
@@ -852,7 +854,7 @@ class HunminInputMethodService : InputMethodService() {
     }
 
     /** Toggle between Hangul and English (Latin) mode. */
-    private fun toggleHangulEnglish() {
+    private fun toggleHangulEnglish(origin: ModeToggleOrigin) {
         /* The layer's action first (FE7): it commits the pending word at the
          * boundary, switches language and attaches the other slot's layout, in
          * the same place every frontend does it. Only a one-language adapter
@@ -867,7 +869,7 @@ class HunminInputMethodService : InputMethodService() {
             modeStore.remember(KEY_HANGUL_MODE, isHangulMode)
             if (target0 != null) eng.updatePreedit(target0)
             Log.i(TAG, "hunmin: language action by the layer -> ${if (isHangulMode) "한글" else "English"}")
-            showModeToast(if (isHangulMode) "한글" else "English")
+            reportMode(origin, if (isHangulMode) "한글" else "English")
             picker?.setMicState(if (isHangulMode) VoiceState.IDLE else VoiceState.ERROR)
             picker?.setMode(isHangulMode)
             picker?.setActiveLayout(currentLayout())
@@ -887,13 +889,13 @@ class HunminInputMethodService : InputMethodService() {
             latinEngine?.commitWord(target)
             engine?.updatePreedit(target)
             Log.i(TAG, "hunmin: switched to Hangul mode ($layoutId)")
-            showModeToast("한글")
+            reportMode(origin, "한글")
         } else {
             // Switching to English: commit the Hangul word first (boundary)
             engine?.commitWord(target)
             latinEngine?.updatePreedit(target)
             Log.i(TAG, "hunmin: switched to English mode ($latinLayoutId)")
-            showModeToast("English")
+            reportMode(origin, "English")
         }
         picker?.setMicState(
             if (isHangulMode) VoiceState.IDLE
@@ -908,6 +910,11 @@ class HunminInputMethodService : InputMethodService() {
     /** Show transient mode indicator (like Samsung's toast). */
     private fun showModeToast(mode: String) {
         showIndicator("($mode)")
+    }
+
+    /** #352 (KP19): feedback depends on who asked for the toggle. */
+    private fun reportMode(origin: ModeToggleOrigin, mode: String) {
+        if (origin.showModeToast) showModeToast(mode)
     }
 
     /**
@@ -1257,7 +1264,8 @@ class HunminInputMethodService : InputMethodService() {
         view.onSettingsClicked = { OverlayActivity.startSettings(this) }
         view.onMicClicked = { startVoiceInput() }
         view.onHanjaClicked = { openHanjaWindow() }
-        view.onModeClicked = { toggleHangulEnglish() }
+        // #352: the strip already shows the mode; no focus-stealing toast.
+        view.onModeClicked = { toggleHangulEnglish(ModeToggleOrigin.UI) }
         // Assigned last: `picker` is a mutable property, so Kotlin cannot smart-
         // cast it for the bind() call above. Binding before the field is set also
         // means the picker's first onItemSelected -- which Spinner fires as soon as
@@ -1278,11 +1286,13 @@ class HunminInputMethodService : InputMethodService() {
         pad.setNumeric(numericScreen)
         pad.onCharacterKey = { keyCode, metaState -> dispatchTouchKey(keyCode, metaState) }
         pad.onSymbol = { ch -> commitSymbolFromTouch(ch) }
-        pad.onToggleLanguage = { toggleHangulEnglish() }
+        // #352: the keypad's keycaps already show the mode; suppress the toast.
+        pad.onToggleLanguage = { toggleHangulEnglish(ModeToggleOrigin.UI) }
         pad.onReturnToText = { hangul ->
             // KP9: return to the mode the symbol page was entered from. A
             // toggle only if the mode drifted while the page was up.
-            if (isHangulMode != hangul) toggleHangulEnglish()
+            // #352: this is a UI-initiated correction, so no toast either.
+            if (isHangulMode != hangul) toggleHangulEnglish(ModeToggleOrigin.UI)
         }
         pad.onSwipeLeftDelete = { deleteBySwipeUnit() }
         // Space's swipe-left moves the cursor instead of deleting (2026-11-26
