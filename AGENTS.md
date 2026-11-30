@@ -255,6 +255,9 @@ Two rules follow from this and they are not optional:
 - **Record what you got wrong, so it is not repeated** — including that a past
   mistake may later be the right call; say so, and say what would change it.
 - 같은 실패를 반복하지 않는다. stale 결과를 다시 돌리기 전에 최신 결과를 확인한다.
+- 같은 도구·같은 오류가 **2회** 연속이면 거기서 멈추고, 무엇이 틀렸는지 한 문장으로 적은 뒤 접근법을 바꾼다. 그대로 재실행하지 않는다.
+- 편집은 이전 읽기 결과를 근거로 하지 않는다. 직전에 다시 읽은 정확한 문자열로 한 번에 적용하고, 실패하면 파일을 다시 읽은 뒤 전략을 바꾼다.
+- 긴 CLI 문자열(이슈 본문, PR 본문, automation prompt 등)은 셸 백틱·명령치환을 쓰지 말고 `--body-file` / `--text-file` / `--prompt-file`로 전달한다.
 - **Keep the documents consistent, and ask when two disagree.** Where two
   documents contradict, do not pick the newer one — the older may encode a
   decision, or the newer measurement may be wrong.
