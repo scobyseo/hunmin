@@ -1760,5 +1760,130 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
 
 - Added the #352 one-letter ruling as the fourth instance: the agent priced A
   and C, the maintainer answered "a", and the requirement now lives in
-  `docs/SPEC-ANDROID-KEYPAD.md#§KP19` (KP19 in `docs/REQ-MAP.md`). No index
+  `docs/SPEC-ANDROID-KEYPAD.md#§KP21` (KP21 in `docs/REQ-MAP.md`). No index
   change: the page was already listed.
+## [2026-11-23] create | T3-4 accessibility / haptics / landscape (#296)
+
+- Created [[2026-11-23-t3-4-accessibility-haptics-landscape]]: KP20 (accessible
+  name vs test identity, measured `content-desc="key:q"`), KP21 (one
+  `KEYBOARD_TAP`, both vibration switches measured; the platform records
+  attempts as well as played vibrations, which refuted the first reading), KP22
+  (landscape rows, 48.8 % vs 27.4 % of the display). Index updated.
+- Added `docs/SPEC-ANDROID-KEYPAD.md` §KP20–§KP22 and their `docs/REQ-MAP.md`
+  rows; design in `docs/DESIGN-ANDROID-KEYPAD.md` §14–§16; manual checklist
+  `tests/manual-checklists/android-keypad-accessibility.md`.
+- New guards: `tools/keycap-accessibility-check.py` and
+  `tools/keypad-geometry-check.py`, both driven from tier E2. Fixed two tier-E2
+  flake modes measured on the unaccelerated AVD: `dump_ui` returned the previous
+  dump after a refused UiAutomation registration, and a keycap missing from one
+  dump is now retried once.
+
+## [2026-11-26] update | T3-4 gains the landscape split (KP23, #296)
+
+- Extended [[2026-11-23-t3-4-accessibility-haptics-landscape]] with the split:
+  the maintainer's request recorded verbatim as KP23, the survey (one measured
+  Gboard datum, the rest explicitly marked as knowledge not evidence), the
+  trigger correction from *width* to the platform's `sw600dp` short side, and the
+  distribution rule (odd-row middle key alternates; one space bar per thumb).
+- Measured on a 975×610 dp display: 5 split rows, 396 px centre gap, `g|h` and
+  `c|v` boundaries, 45 keycaps, both space bars typing; the phone's own landscape
+  does not split. New guard `tools/keypad-split-check.py`; SPEC §KP23, REQ-MAP
+  row, design §17, REMAINING-WORK bullet, manual checklist steps 15–18,
+  TESTING's E2 round and CI-TIMING §7.1 updated.
+
+## [2026-11-26] update | the split gains palm margins (KP23 amendment, #296)
+
+- The maintainer's report — "the ui has too little gap on the edge. so that edge
+  keys tends to be unintentionally pressed with my palm touching there" —
+  recorded as a KP23 amendment: a palm margin at each display edge, split only,
+  6% of the width (24–96 dp), because a split puts the rest of the hand on the
+  edge where a phone's thumbs hold it.
+- Measured on the 2560 px tablet display: 158 px left / 159 px right (≈60 dp)
+  against the pre-amendment 6 px, centre gap unchanged at 396 px, both halves
+  still typing; the phone's landscape keeps no added margin. E1 pins the margin
+  table; `tools/keypad-split-check.py` grew `--display-width-px` /
+  `--min-edge-inset-px` and tier E2 asserts it. Six percent is a first value, not
+  a measured preference — the manual checklist gained a palm step.
+
+## [2026-11-26] update | the palm margin is every layout's, not the split's (KP24, #296)
+
+- The maintainer corrected the shape: "it does in every layout.", "not just a
+  problem of split keyboard." The margin became KP24 and now applies to the
+  Hangul page, English page and symbol page, portrait and landscape; measured
+  69/70 px (≈26 dp) in portrait and on the symbol page, 158/159 px in the tablet
+  split.
+- The margin narrows keys (36.2 → 31.3 dp on a phone's 10-across row), and the
+  overlap guard caught two collisions the picture's fixed type scale then made:
+  `2` vs `@`, and `ㅃ` vs `ㅂ` (1 px). The type scale now follows the key width
+  and a sublabelled key lifts its label. SPEC §KP24, REQ-MAP row, design §16
+  (width-cost table) and §17 (rule 4), REMAINING-WORK, TESTING, CI-TIMING,
+  manual checklist steps 16b/16c, index unchanged.
+
+## [2026-11-26] update | the palm margin's value was wrong, and so was its criterion (KP24, #296)
+
+- "24dp는 너무 커": asked why 24, the answer was that it had no criterion of its
+  own — the tablet's 6%-of-975dp clamped to its 24 dp floor on a 411 dp phone,
+  costing 12% of the key width for nothing measured. Replaced with two values:
+  10 dp on a phone (twice the picture's 5 dp key gap, keys keep 94% of their
+  width; measured 32/33 px to the key box) and 6% / 48–96 dp on a tablet
+  (measured 158/159 px in the split).
+- The correction exposed a bug in the change itself: `screenHeightDp` is the long
+  side in portrait, so using it as the short side gave every portrait phone the
+  tablet branch (measured 50 dp where 10 was intended).
+- SPEC §KP24, REQ-MAP, design §16/§17, REMAINING-WORK, the manual checklist and
+  this page updated; tier E2 green with the new minima.
+
+## [2026-11-26] update | the palm margin becomes a setting (KP24, #296)
+
+- "2%만 되어도 충분히 큰 것 같고, 설정할 수 있게 만들면 다양하게 실험해 보고
+  최적을 찾을 수 있을 거야." — the margin is now a percentage chosen in the
+  settings window's 키패드 section (여백 없음/1/2/3/5/8 %, default 2 %), stored as
+  `keypad_edge_margin`, and the grid re-lays out on the press. The rule is only
+  the percentage: no floor, cap or device-class branch (the two earlier constants
+  were this implementation guessing a hand).
+- Measured: default 2 % → 27/28 px to the key box portrait and symbol page,
+  56/57 px in the tablet split, 181/54 px in the phone's landscape; choosing 8 %
+  through the window persisted `<int ... value="8" />` and measured 90/91 px with
+  the overlap guard passing. Design §16 now carries the per-percentage key-width
+  table — the experiment the setting exists for.
+- Two bugs came out of the corrections: `screenHeightDp` is the long side in
+  portrait (fixed to min(w,h)); and the e2e's store check looked for the
+  `<string>` shape while `putInt` writes `<int>`, so the tier exited silently.
+
+## [2026-12-01] create | KP25: typing cost is measured as strokes over the minimum (issue #296)
+
+- The maintainer set the evaluation: ideal strokes vs actual, every extra stroke
+  attributed (correction / dropped press / wrong key / extra gesture), 10 % over
+  the ideal declared usable, improving it the goal, and the same target for T2.
+  Recorded as `docs/SPEC-ANDROID-KEYPAD.md#§KP25` with the words verbatim.
+- Built `tools/input-cost.py`: ideal derived from the layout's own data (jamo →
+  key, compose rules → keystrokes, one stroke per literal/space/mode switch) and
+  **verified by a `hunmin-sim` replay** — it refuses to report on an ideal that
+  does not reproduce the text. Synthetic selfcheck registered as ctest
+  `input-cost-selfcheck`.
+- Added `ui: tap` to the UI trace, because a press that never reached the adapter
+  left no evidence at all: "특정 키 입력이 들어가지 않는" was invisible before it.
+- Measured on the AVD: 안녕 = 6 ideal strokes, 10 typed with a 2× delete + retype =
+  +66.7 %, both corrections named in the detail. Procedure: `docs/INPUT-COST.md`.
+
+## [2026-12-01] create | KP26 touch geometry, and the prior art for offset correction
+
+- The maintainer asked whether the keyboard records touch coordinates and wanted
+  ambiguous/boundary presses measured, with the improvement (key size, hit area,
+  or a learned offset) added as a 0.5 candidate. Checked first: the trace had no
+  position — `ui: gesture`'s dx/dy is 0 for a tap, so a seam press and a centred
+  press were identical records.
+- Added `ui: touch` (press point + keycap w/h, on ACTION_DOWN) as KP26, and
+  `tools/touch-geometry.py` (per-key centroid / spread / near-edge share, with a
+  selfcheck registered as ctest `touch-geometry-selfcheck`). Measured capture on
+  the AVD: three taps with x/y/w/h. Procedure: `docs/TOUCH-GEOMETRY.md`.
+- Prior art retrieved 2026-12-01 (metadata only, Crossref + Google Patents):
+  Holz & Baudisch CHI'10 (perceived input point), Himberg & Häkkilä MobileHCI'03
+  (online per-user personalization), Bi & Zhai UIST'13/'16 (Bayesian touch; dual
+  Gaussian centroid+spread), Tani & Yamada (per-key tap models), Lertvittayakumjorn
+  & Cai UIST'24 (contact shape for decoding), Yang et al. CHI'11 (enlarge/offset
+  targets); patents US10156981B2, KR102079985B1, CN119806376A. No product page
+  naming a user-facing per-key calibration was retrievable → `unverifiable-here`.
+- The maintainer's proposal is `docs/PLAN-0.5.md` row `P05-KEY-GEOM`: three
+  designs, the gate is a ruling that names which one and whether the offset is
+  per-device or per-person; no implementation until then.

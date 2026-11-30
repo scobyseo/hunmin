@@ -174,7 +174,9 @@ in its scope):
 8. Symbol-page Tier 2 grouping and the return-to-text behaviour; the navigation
    -key set (KP6); the Korean special-symbol inventory (measured prose top ranks
    plus curated additions such as `※ ₩ ♡ ★`, unmeasured in chat).
-9. Candidate window, mic button, accessibility/haptics — other Track 3 rulings.
+9. Candidate window and mic button — other Track 3 decisions. Accessibility,
+   haptics and landscape were ruled as platform conventions and built
+   2026-11-23 (KP20–KP22, #296); the landscape numbers are provisional.
 10. Whether the text number row carries `` ` ~ - _ = + `` too (13-key row, narrower
     targets) or keeps digits `1–0` only.
 

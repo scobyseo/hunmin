@@ -174,11 +174,18 @@ data class KeypadKey(
     }
 
     /**
-     * The uiautomator content-desc the device tier taps by. Key IDs, not labels:
-     * a label is a display choice (jamo today, something else tomorrow), the id
-     * is the key's identity across modes and layouts.
+     * The stable identity the device tier selects a keycap by — key IDs, not
+     * labels: a label is a display choice (jamo today, something else
+     * tomorrow), the id is the key's identity across modes and layouts.
+     *
+     * It is NOT the accessible name (KP20, issue #296). It reaches the platform
+     * hierarchy as the node's view-id resource name, which selectors use and a
+     * screen reader never speaks; the announced name is KeypadView's, built
+     * from the label and the functional key's action. Before #296 the identity
+     * was the contentDescription, so TalkBack read `key:q` (measured on the AVD
+     * 2026-11-23) — a test hook leaking into the user's ear.
      */
-    val contentDesc: String
+    val testId: String
         get() = when (kind) {
             Kind.CHARACTER, Kind.DIGIT -> "key:$id"
             Kind.FUNCTION -> "fn:$id"
@@ -610,6 +617,234 @@ enum class GestureAction {
     /** Swipe-left on the SPACE bar: move the cursor, not delete (2026-11-26). */
     CURSOR_LEFT,
     NONE
+}
+
+/**
+ * The keypad's vertical geometry (KP22, issue #296).
+ *
+ * The portrait row height is the mockup picture's 46 dp (KP13), transcribed dp
+ * for dp. In LANDSCAPE that height is wrong: five rows at 46 dp plus the 5 dp
+ * gaps is ~250 dp, which on a 411 dp-tall landscape phone (measured AVD,
+ * 2026-11-23) is more than half the display — the editor above the keyboard is
+ * squeezed to a sliver, and the platform's own counter-measure
+ * (onEvaluateFullscreenMode) is deliberately off in this service
+ * (`docs/ANDROID-IME-REVIEW.md` F9), so nothing else protects the editor.
+ *
+ * So landscape rows shrink to keep the grid within [MAX_SCREEN_FRACTION] of the
+ * display height, down to [MIN_ROW_DP] — below that a row stops being a
+ * reliable touch target, and the touch target wins over the share. Both numbers
+ * are PROVISIONAL (measured against the AVD, not ruled): the maintainer has not
+ * chosen a landscape geometry, and this is the smallest change that stops the
+ * grid eating the editor.
+ */
+object KeypadGeometry {
+    /** The picture's row height (KP13), portrait. */
+    const val PORTRAIT_ROW_DP = 46
+
+    /** Gap between rows, and the bottom margin of every row (KeypadView). */
+    const val ROW_GAP_DP = 5
+
+    /** Rows in the tallest page: digits + 3 letter rows + the bottom row. */
+    const val ROWS = 5
+
+    /** The share of the display height the grid may take, landscape. */
+    const val MAX_SCREEN_FRACTION = 0.5f
+
+    /** Floor: a landscape row is never shorter than this (touch target). */
+    const val MIN_ROW_DP = 30
+
+    /**
+     * KP23: the shortest display side at which the grid splits. 600 dp is
+     * Android's own "tablet" breakpoint (the `sw600dp` resource qualifier), used
+     * instead of guessed: the maintainer's words are "매우 큰 장치" (very large
+     * devices), and a phone in landscape must NOT split — its 914x411 dp
+     * display has the whole grid under the thumbs already. Measured the same
+     * day, this is also what the conventional split keyboards do NOT do for us:
+     * Gboard on the AVD draws one keyboard across a 975 dp landscape display
+     * (no split), so its trigger is a tablet/user setting, not a width — ours is
+     * the platform's tablet class. PROVISIONAL: whether a user toggle should
+     * exist below the breakpoint is not decided.
+     */
+    const val SPLIT_MIN_SHORT_SIDE_DP = 600
+
+    /** KP23: the centre gap, as a share of the display width. PROVISIONAL. */
+    const val SPLIT_GAP_FRACTION = 0.15f
+
+    /** KP23: the gap's bounds in dp. PROVISIONAL — the floor keeps the two
+     *  sides visibly separate on a just-wide-enough display, the cap stops the
+     *  gap outrunning the keys on a tablet. */
+    const val SPLIT_GAP_MIN_DP = 48
+    const val SPLIT_GAP_MAX_DP = 180
+
+
+    /**
+     * The row height for the current orientation, in dp.
+     *
+     * @param landscape Configuration.ORIENTATION_LANDSCAPE, not "width > height":
+     *   the configuration is the platform's own answer and also covers
+     *   multi-window, where the display metric is not the window's.
+     * @param screenHeightDp the height the platform reports for the current
+     *   orientation (Configuration.screenHeightDp).
+     */
+    fun rowHeightDp(landscape: Boolean, screenHeightDp: Int): Int {
+        if (!landscape) return PORTRAIT_ROW_DP
+        val gaps = ROW_GAP_DP * ROWS
+        val budget = (screenHeightDp * MAX_SCREEN_FRACTION).toInt() - gaps
+        val fit = budget / ROWS
+        return fit.coerceIn(MIN_ROW_DP, PORTRAIT_ROW_DP)
+    }
+
+    /**
+     * KP23: does the grid split into a left and a right half? Landscape only
+     * (the maintainer's words name landscape), and only on a display whose
+     * SHORT side is tablet-sized ([SPLIT_MIN_SHORT_SIDE_DP]) — a phone in
+     * landscape has no unreachable centre.
+     *
+     * @param shortSideDp the display's shorter side in dp. In landscape that is
+     *   `Configuration.screenHeightDp`; passing the short side, never the width,
+     *   is what keeps a phone's landscape from splitting.
+     */
+    fun shouldSplit(landscape: Boolean, shortSideDp: Int): Boolean =
+        landscape && shortSideDp >= SPLIT_MIN_SHORT_SIDE_DP
+
+    /**
+     * KP23: the centre gap in dp. Sized so each half ends up roughly a PORTRAIT
+     * keypad's width (a 914 dp landscape display minus a 137 dp gap leaves two
+     * ~388 dp halves): thumb reach in the split is thumb reach in portrait,
+     * which is the reach the picture's geometry was drawn for.
+     */
+    fun splitGapDp(screenWidthDp: Int): Int =
+        (screenWidthDp * SPLIT_GAP_FRACTION).toInt().coerceIn(SPLIT_GAP_MIN_DP, SPLIT_GAP_MAX_DP)
+
+    /**
+     * KP24: the margin between an outermost key and the display edge, in dp, for
+     * the chosen [EdgeMargin] percentage of the display width. Used by every page
+     * in every orientation — it is not a split-only value.
+     */
+    fun edgeInsetDp(percent: Int, screenWidthDp: Int): Int =
+        (screenWidthDp * percent / 100).coerceAtLeast(0)
+}
+
+/**
+ * KP24's palm margin as a SETTING — the maintainer's decision after two wrong
+ * first values, verbatim (2026-11-23):
+ *
+ * > "24dp는 너무 커."
+ *
+ * > "2%만 되어도 충분히 큰 것 같고, 설정할 수 있게 만들면 다양하게 실험해 보고
+ * > 최적을 찾을 수 있을 거야."
+ *
+ * So the number is not chosen here, it is offered: the margin is a percentage of
+ * the display width, every percentage is one choice in the settings window, and
+ * the maintainer's "2 %만 되어도 충분히 큰 것 같고" is the default. Each choice
+ * is measured on the device by `tools/keypad-split-check.py` (the e2e sets one
+ * value through the window and one through the store), so the experiment the
+ * maintainer asked for is repeatable rather than a matter of memory.
+ */
+enum class EdgeMargin(val percent: Int, val label: String) {
+    NONE(0, "여백 없음"),
+    ONE(1, "1 %"),
+    TWO(2, "2 %"),
+    THREE(3, "3 %"),
+    FIVE(5, "5 %"),
+    EIGHT(8, "8 %"),
+    ;
+
+    companion object {
+        /** The maintainer's value — "2%만 되어도 충분히 큰 것 같고". The default
+         *  is provisional in the same way: a first answer, not a ruling. */
+        val DEFAULT = TWO
+
+        /** The stored value, defaulting to [DEFAULT] (an unknown value is the
+         *  default too — a store from a future version must not crash a grid). */
+        fun of(percent: Int?): EdgeMargin =
+            entries.firstOrNull { it.percent == percent } ?: DEFAULT
+    }
+}
+
+/**
+ * KP23: how one row is divided between the two halves of a split landscape
+ * keypad (maintainer, 2026-11-23: "가운데 있는 키는 양쪽에 분산되어 있는 게 더
+ * 효율적이야").
+ *
+ * Three rules, all pure so tier E1 pins them without a view:
+ *
+ * 1. **An even row divides in half.** 10 → 5/5, 12 → 6/6, 6 → 3/3.
+ * 2. **An odd row's middle key ALTERNATES sides by row index**, starting on the
+ *    left at the first odd row: `g` (row 2) → left, `b` (row 3) → right, the
+ *    comma (row 4) → left. This is the maintainer's distribution rule stated as
+ *    a rule: the centre column is not piled onto one side, which is what a
+ *    straight column cut would do. WHICH side starts is PROVISIONAL.
+ * 3. **The space bar is drawn on BOTH sides** ([SPLIT_DUPLICATED]): it is the
+ *    centre key, and both thumbs need it — a single space bar pinned to one
+ *    half makes the other half reach across the gap. This is also what the
+ *    conventional split keyboards do (docs/DESIGN-ANDROID-KEYPAD.md §17).
+ *
+ * The two halves are then laid out at EQUAL width, so the gap is centred; a
+ * half's keys divide their own half, which is why a 5-key half and a 4-key half
+ * do not have the same key width. That is what makes them two independent
+ * thumb keyboards rather than one grid with a hole.
+ */
+object KeypadSplit {
+    /** Key ids drawn on both sides of a split (rule 3). */
+    val DUPLICATED_ON_BOTH_SIDES: Set<String> = setOf("space")
+
+    /** The left half's share of a row's centre-area keys (rule 2). */
+    fun leftCount(count: Int, rowIndex: Int): Int {
+        val half = count / 2
+        val odd = count % 2 == 1
+        val middleToLeft = rowIndex % 2 == 0
+        return if (odd && middleToLeft) half + 1 else half
+    }
+
+    /** Split [row] into (left, right) for a row at [rowIndex] of its page. */
+    fun split(rowIndex: Int, row: List<KeypadKey>): Pair<List<KeypadKey>, List<KeypadKey>> {
+        val shared = row.filter { it.id in DUPLICATED_ON_BOTH_SIDES }
+        val rest = row.filterNot { it.id in DUPLICATED_ON_BOTH_SIDES }
+        val left = leftCount(rest.size, rowIndex)
+        return (rest.take(left) + shared) to (shared + rest.drop(left))
+    }
+}
+
+/**
+ * KP21's decision, pure: does a key press give haptic feedback?
+ *
+ * MEASURED on the AVD (API 35, 2026-11-23), and the first reading was wrong —
+ * recorded so it is not repeated. `performHapticFeedback(KEYBOARD_TAP)` was
+ * called with no gate of our own and the two switches were toggled one at a
+ * time; the platform's own vibration record (`dumpsys vibrator_manager`) says:
+ *
+ * | keyboard_vibration_enabled | haptic_feedback_enabled | recorded        |
+ * |---|---|---|
+ * | 1 | 1 | finished, 105 ms |
+ * | 0 | 1 | finished, 103 ms |
+ * | 1 | 0 | ignored_for_settings, 0 ms |
+ *
+ * So the platform gates the EFFECT on the public, deprecated
+ * `HAPTIC_FEEDBACK_ENABLED` — and does NOT look at
+ * `keyboard_vibration_enabled`, the switch the platform's Settings app writes
+ * and `dumpsys` reports as `keyboardVibrationOn`. Gboard, measured the same
+ * way, does the mirror image: with `keyboard_vibration_enabled=0` it does not
+ * even call (no record), and with `haptic_feedback_enabled=0` it calls and lets
+ * the platform ignore it. An IME therefore has to enforce the KEYBOARD switch
+ * itself; the touch-feedback switch is enforced for us.
+ *
+ * Net effect of both gates: a key press vibrates iff the keyboard-vibration
+ * switch allows it AND touch haptics are not switched off.
+ *
+ * The keyboard switch is a hidden Settings.System key (absent from
+ * api-versions.xml), read by name; [UNSET] is the pre-Android-13 platform,
+ * where the public switch is the only one and the decision falls back to it.
+ */
+object KeypadHaptics {
+    /** The platform's keyboard-vibration switch (Settings.System, hidden key). */
+    const val KEYBOARD_VIBRATION_ENABLED = "keyboard_vibration_enabled"
+
+    /** "The setting is not present on this platform." */
+    const val UNSET = -1
+
+    fun enabled(keyboardVibration: Int, hapticFeedback: Int): Boolean =
+        if (keyboardVibration != UNSET) keyboardVibration != 0 else hapticFeedback != 0
 }
 
 /**

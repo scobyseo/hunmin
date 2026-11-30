@@ -885,6 +885,105 @@ section) — measured 305.3 s at the KP14 stage; the KP16 assertions and the ove
 this session (the main checkout has no APK built), so no delta is claimed for
 it; the growth is asserted coverage, and the tier's ctest timeout is 1200 s.
 
+The T3-4 round (#296) adds accessibility-name, haptics and landscape sections
+and was measured at **411 s end to end** on this host (AVD without KVM access —
+`scoby` is not in the `kvm` group, so the system image runs unaccelerated and
+every `input`/`uiautomator` round trip is slow). The three new sections alone
+timed at 49 s (two haptic arms with a settings round trip, a rotation with two
+refocus passes, four dumps and three Python checks). Still inside the 1200 s
+timeout, still skipped on CI (no device there), so no budget line moves. Two
+tier-E2 defects were found and fixed by that work rather than by a budget
+measurement: `dump_ui` could return the PREVIOUS dump after a refused
+UiAutomation registration (measured on this unaccelerated AVD), and `tap_key`
+now retries a keycap that one dump missed — both are flake fixes, not coverage.
+
 No budget line moved. The pre-existing local overage is a finding for the
 maintainer — the levers that meet the CI ceiling (§5) are about the linux
 job, which excludes tier E1 and skips D3, not about these local numbers.
+
+---
+
+## 7. The T3-4 measurement (2026-11-23, #296), measured WITH a device attached
+
+§6's numbers were taken with **no device attached**, so tier E2 skipped. This
+host had `emulator-5554` attached and `ANDROID_SERIAL` exported, so the same
+command ran the device tiers for real — and the two measurements are therefore
+not comparable. Both are recorded, because a budget number without its
+conditions is the drift this file exists to prevent.
+
+`tools/ci-time-budget.sh build`, 16 cores, `ANDROID_SERIAL=emulator-5554`:
+
+| what | measured | budget |
+|---|---|---|
+| inner loop `-LE slow` | **465.4 s** | 30 s |
+| slow `-L slow` | **97.1 s** | 60 s |
+| suite `-LE mutation` | 505.2 s | (no local budget) |
+
+Where the inner-loop time goes, measured separately: `engine-android-e2e`
+**411 s** end to end (the whole #299 + #296 device round) and
+`engine-android-espresso` **27.8 s** — 439 s of the 465 s is the device, i.e.
+the tier that skips on every CI runner. The three assertions #296 added (KP20
+names, both KP21 vibration arms, KP22 rotation) timed **49.4 s** on their own;
+that is this task's entire device cost, and it is inside the tier's 1200 s
+timeout.
+
+The slow tier reads 97.1 s here against §6's 116.8 s at the T3-3 final — that
+is **not** a delta claim: the runs differ (a different AVD state, warm Gradle
+caches, and `android-mutations` sandbox builds that this run reused). What
+#296 added to that tier is four JVM cases inside the existing `KeypadModelTest`
+class, which compile and run with the class.
+
+**So: no CI ceiling moves.** The linux job excludes tier E1 (unchanged) and the
+android job runs E1 against a 900 s timeout; tier E2 skips on the runner, as it
+always has. The local inner-loop number is red because a device is attached and
+the tier is honest about the device's cost — a finding for the maintainer, not
+a test to trim: the 49 s is three assertions whose failure modes (a name that
+is an identity, a vibration the user switched off, a grid eating the editor)
+are user-visible and were the issue's whole subject.
+
+### 7.1 The landscape split (KP23) added after that measurement
+
+The split round was added the same day, after the budget run above:
+`tools/android-e2e.sh` now changes the display to a tablet size (`wm size
+2560x1600`), asserts the split on the platform hierarchy, types on both halves,
+restores the size and asserts that the phone's own landscape does **not** split.
+No master or pre-split baseline was measured for this round, so no delta is
+claimed; the full tier with it was measured at **473 s**, then **487 s** with
+the palm-margin amendment, then **~520 s** when the margin became KP24 (every
+layout, both orientations: two more dumps and a symbol-page round) and **~610 s**
+once the setting was driven through the settings window (open the section, open
+the margin row, choose 8 %, force-stop + reselect the IME, refocus, dump and
+re-measure). The round's own additions are ~6 s + ~90 s; the rest of the
+run-to-run spread on this host (411–610 s) is AVD contention, not a stable
+comparison. It remains inside
+the tier's 1200 s timeout and the tier still skips on every CI runner, so no CI
+ceiling moves.
+
+Three tier-E2 flake modes were measured and fixed while making this round
+runnable on the unaccelerated AVD, none of them coverage:
+
+- `focus_editor` retried nothing: after a fresh boot the editor activity was
+  started but not yet in the hierarchy at the first dump, and the tier reported
+  "cannot launch and focus the test editor" — a skip for a device that was
+  merely slow. It now retries three times.
+- The selected IME was not re-checked before typing. The prefs reset
+  force-stops the selected IME and the platform falls back to the next one
+  (Gboard, when an earlier tier left it as the previous IME); the symptom read
+  as "literal ASCII reached the field", i.e. like an adapter defect. The tier
+  now compares `mCurMethodId` before the warm-up and fails naming the actual
+  IME.
+- `tap_key` retries three times instead of two: a refused UiAutomation
+  registration makes `uiautomator dump` return the app's windows only for a few
+  seconds, and the IME window is absent from those dumps.
+
+Not fixed, and recorded because it cost a debugging round: after a rebuild the
+`adb install -r` of the debug APK failed with
+`INSTALL_FAILED_UPDATE_INCOMPATIBLE` although the host APK was signed by
+`~/.android/debug.keystore` (verified with `apksigner --print-certs` against
+`keytool -list`). The installed package carried a different signature — i.e. an
+earlier build of the *same* output path was signed by a different key, and with
+`org.gradle.caching=true` the packaging task's output is a cache entry. The
+AVD's copy was uninstalled and reinstalled (the tier's own runs wipe its prefs,
+so this loses nothing), but the build-cache/signing interaction is a
+build-configuration finding for the maintainer, not something to paper over in
+the harness.

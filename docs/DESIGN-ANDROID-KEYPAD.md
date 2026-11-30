@@ -181,8 +181,16 @@ already exercises. No engine or ABI change is needed by either.
   두벌식 screen appears when 두벌식 is chosen (settings → 한글 배열). Whether
   the keypad should force 두벌식, or the default should change, is the
   maintainer's — not decided here.
-- Night-mode palette (the picture draws light only), landscape, haptics,
-  accessibility polish (#285 sub-issue).
+- Night-mode palette (the picture draws light only).
+- **Built 2026-11-23/26 (#296)** and no longer open: the accessible names, the
+  haptics, the landscape row geometry, the landscape split and the palm margin
+  (KP20-KP24) — §14-§17. What #296 still leaves open is narrower and is listed
+  in §17.6 and in KP22/KP23/KP24's provisional notes: the landscape half/30 dp
+  numbers, the split's gap percentage and alternation side, which palm-margin
+  percentage is the optimum, a split toggle below the tablet breakpoint,
+  portrait tablets, a per-layout centre assignment, and whether TalkBack speaks
+  the label child text as well as the frame's name (needs a person with speech
+  output; `tests/manual-checklists/android-keypad-accessibility.md`).
 - Long-press backspace = repeated WORD-unit delete at a reasonable interval
   (maintainer request 2026-11-22, verbatim in #312's comment): added to #312's
   scope; the WORD unit of KP14 is the reusable seam. The prior-art premise
@@ -377,3 +385,353 @@ mechanism also tied layout to visibility — superseded before shipping.
 
 The 두벌식/qwerty-only scope is provisional ("일단은"); expansion is a data
 and feature change on the soft surface, not a rewrite of the hardware path.
+
+## 14 Accessibility names and the identity channel (KP20)
+
+Requirement: `docs/SPEC-ANDROID-KEYPAD.md#§KP20`. Scope: issue #296.
+
+**The defect, measured before it was fixed.** The keycap frame carried the
+device tier's tap identity as its `contentDescription` — `key:q`, `fn:shift`,
+`symbol:!` — and uiautomator read it from the accessibility tree, which is the
+same tree an assistive service reads. So a screen reader announced `key:q`
+(measured 2026-11-23 on the AVD: `content-desc="key:q"`, `resource-id=""`).
+The tap identity was a test hook that had leaked into the user's ear because
+there was no other channel to put it in.
+
+**Two channels now, and neither is a second home for the other's meaning.**
+
+| who reads it | where it lives | value | spoken? |
+|---|---|---|---|
+| the device tier (uiautomator, UiSelector/`By.res`) | the node's **view-id resource name** | `org.hunmin.ime:id/key:q` | no — resource ids are selector metadata |
+| a screen reader | the node's **contentDescription** | the key's name (below) | yes |
+
+The resource name is set from the accessibility delegate
+(`onInitializeAccessibilityNodeInfo` → `setViewIdResourceName`, public API 18);
+measured: uiautomator prints it as `resource-id`, `tap_key` in
+`tools/android-e2e.sh` selects by it, and the value is `KeypadKey.testId` — the
+identity, unchanged, so key ids stay the vocabulary the device tier types in.
+
+**The name is what the key does.**
+
+- A character, digit or symbol key announces **its label** — what it types. The
+  label is the layout's data shown in display form (KP13 §2), and KP16 folds
+  the armed alternate into the label, so an armed `1` announces `!` and an
+  armed `,` announces `?`. One source, so the name cannot drift from the
+  result.
+- A functional key announces its **action**, from `res/values/strings.xml`
+  (`쉬프트`, `지우기`, `스페이스`, `엔터`, `한/영 전환`, `기호`, and the
+  symbol page's navigation keys). A glyph is not a name: `⇧` is read as an
+  arrow, `⌫` as an erase symbol. The symbol page's 한/영 announces the return
+  action there (`원래 모드로 돌아가기`, KP9), not the text page's toggle.
+- **State is state, not name.** The one-shot shift reports `selected` while
+  armed (measured: `selected="true"`), which TalkBack speaks as its selection
+  state; renaming the key would describe a different key rather than the same
+  key in a different state.
+- The corner hint and the shifted-jamo sublabel are marked
+  `importantForAccessibility = NO`: they duplicate information the keycap
+  already carries (the alternate is in the name when armed) or advertise #312
+  gestures that do not exist yet. The main label stays in the tree because the
+  device tier measures its bounds for the no-overlap condition (KP16) and reads
+  it for the label-follows-mode regression; whether TalkBack speaks that child
+  text in addition to the frame's name is **not measurable on this host** (no
+  speech output), and it is recorded as open rather than asserted.
+
+Verification: `tools/keycap-accessibility-check.py` over a uiautomator dump
+(every keycap has a name, no name is an identity, no empty name), the specific
+functional names and the armed-state assertion in `tools/android-e2e.sh`, and
+`KeypadModelTest` for the identity/label distinction. The overlap checker was
+moved to the resource-id channel for the same reason (`content-desc` is no
+longer an identity).
+
+## 15 Haptic feedback (KP21)
+
+Requirement: `docs/SPEC-ANDROID-KEYPAD.md#§KP21`. Scope: issue #296.
+
+**One feedback event per press, at the press.** The keycap's touch listener
+fires `performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)` on
+ACTION_DOWN — before the tap is resolved, so a swipe-left delete (KP14) and a
+declined key also acknowledge the touch, exactly as a hardware key does. The
+platform's key-click *sound* stays off (`isSoundEffectsEnabled = false`, §1):
+the sound is the hardware keyboard's feedback and would double-click against
+the app's own.
+
+**Why the IME gates it, and what the platform does and does not do.** The first
+reading of this was wrong, and the correction is the interesting part. With no
+gate of our own, the platform's vibration record was:
+
+| keyboard_vibration_enabled | haptic_feedback_enabled | `dumpsys vibrator_manager` |
+|---|---|---|
+| 1 | 1 | `finished`, 105 ms |
+| 0 | 1 | `finished`, 103 ms |
+| 1 | 0 | `ignored_for_settings`, 0 ms |
+
+and, measured a week later with the IME gate open (kbvib=1, haptic=1) and only
+the remaining switches varying — the arms the first round left out:
+
+| arm | `dumpsys vibrator_manager` |
+|---|---|
+| baseline, DND off, `vibrate_on=1` | `finished`, 105 ms |
+| **DND on** | `finished`, 102 ms — **DND does not mute a key press** |
+| **`vibrate_on=0`** | `ignored_for_settings`, 0 ms — the global switch does |
+
+`dumpsys vibrator_manager` lists *attempts*, not only played vibrations — which
+is why an earlier arm-count of records read as "the platform did not gate this".
+It gates the effect on the deprecated, public `HAPTIC_FEEDBACK_ENABLED` and
+ignores `keyboard_vibration_enabled`, the hidden key the platform's Settings
+app writes (`keyboardVibrationOn` in the same dump). Gboard — same
+measurement, installed on the AVD — does the mirror image: with the keyboard
+switch off it does not even call (no record at all), and with the public switch
+off it calls and lets the platform ignore it. So the keyboard switch is the
+IME's to enforce, and the touch-feedback switch is enforced for us; the net
+rule is *vibrate iff the keyboard switch allows and touch haptics are not off*.
+
+Consequences in code:
+
+- `KeypadHaptics.enabled(keyboardVibration, hapticFeedback)` is the pure
+  decision (E1), with `UNSET` for a platform that has no keyboard switch — a
+  pre-Android-13 device falls back to the public switch, which on such a device
+  is the switch the Settings app writes.
+- `KeypadView.keypressHaptics()` reads both settings **per press**: a change in
+  Settings applies to the next key without restarting the IME, and the read is
+  a cached provider lookup, not a binder round trip per key.
+- Nothing is forced: no `FLAG_IGNORE_GLOBAL_SETTING` anywhere, so the platform
+  keeps its own filter on top.
+
+Verification is the platform's own record, never a log line of ours: tier E2
+asserts a `finished` `category=KEYBOARD` record whose reason is
+`performHapticFeedback` with the keyboard switch on, **no record at all** with
+it off (the signature of our gate, since the platform records every attempt),
+and that the probe key still types in both arms. The settings are restored
+afterwards; the tier writes only the AVD's own system settings.
+
+## 16 Landscape (KP22)
+
+Requirement: `docs/SPEC-ANDROID-KEYPAD.md#§KP22`. Scope: issue #296.
+
+The picture's 46 dp rows (§3) are a portrait measurement. In landscape the same
+five rows plus gaps are ~250 dp, which on the measured AVD (411 dp of landscape
+height) is **61 %** of the display, and this service disables the platform's
+fullscreen-editor fallback (`onEvaluateFullscreenMode() = false`, a correct
+hardware-keyboard choice recorded in `docs/ANDROID-IME-REVIEW.md` F9), so
+nothing else protects the editor. Before #296 the grid simply stayed 46 dp in
+landscape — the picture was transcribed into an orientation it was never drawn
+for.
+
+`KeypadGeometry.rowHeightDp(landscape, screenHeightDp)`:
+
+- portrait → the picture's 46 dp, forever;
+- landscape → `(screenHeightDp × 0.5 − 5 × 5) / 5`, clamped to `[30, 46]` dp.
+
+The floor is deliberate and the conflict is recorded: below 30 dp a row is no
+longer a reliable touch target, so on a screen too short for both the target
+wins over the half-display share. Both numbers are provisional; the maintainer
+has not chosen a landscape geometry, and this is the smallest change that stops
+the grid eating the editor.
+
+Mechanics: the height is read in `KeypadView.rowView` from
+`resources.configuration` (orientation and `screenHeightDp` — the configuration
+is the platform's own answer and also covers multi-window), and
+`HunminInputMethodService.onConfigurationChanged` calls `keypad.rebuild()`
+next to the KP12 visibility update, so a rotation re-lays out the grid and
+nothing else. Measured on the AVD 2026-11-23 after a real `user_rotation=1`:
+
+```
+portrait:  44 keycaps, 5 rows, row 121 px, grid 657 px = 27.4% of 2400 px
+landscape: 44 keycaps, 5 rows, row  95 px, grid 527 px = 48.8% of 1080 px
+```
+
+with the accessible names intact and a tap still composing (`d`,`k` → 아).
+`tools/keypad-geometry-check.py` is the measurement; tier E2 asserts portrait,
+the rotation, the landscape bound, rows strictly shorter than portrait, the
+names, and the tap.
+
+**What KP24 cost, measured (2026-11-26).** The palm margin (KP24 — and it is not
+a split-only value, §17) narrows every row, and in portrait that is the tightest
+case. The maintainer rejected two constants before the value became a setting
+("24dp는 너무 커", then "2%만 되어도 충분히 큰 것 같고, 설정할 수 있게 만들면
+다양하게 실험해 보고 최적을 찾을 수 있을 거야"), so what follows is the
+experiment table the setting exists to make possible — a 411 dp phone's 10-across
+row, from the picture's 35.7 dp key:
+
+| 가장자리 여백 | per side | key width | vs the picture |
+|---|---|---|---|
+| 여백 없음 (0 %) | 0 dp | 35.7 dp | 100 % — the picture's edge-to-edge grid (KP13) |
+| 1 % | 4 dp | 34.9 dp | 98 % |
+| **2 % (default)** | 8 dp | **34.1 dp** | 96 % |
+| 3 % | 12 dp | 33.3 dp | 93 % |
+| 5 % | 20 dp | 31.7 dp | 89 % |
+| 8 % | 32 dp | 29.3 dp | 82 % |
+
+The type scale is derived from the page's narrowest regular key
+(`narrowestKeyDp`, ratios of the picture's 19/10/9 sp at 36.2 dp, clamped to
+14/8/7 sp) because with fixed sizes the label and the corner hint **overlapped**
+once the margin narrowed the keys — measured with the overlap guard, and exactly
+the condition the maintainer attached to the display ("글자가 겹치지만
+않는다면", KP16). A sublabelled key also lifts its main label 8 dp so the
+shifted-jamo sublabel keeps its ruled bottom-left corner.
+
+What this does **not** decide: keyboard width or split in landscape (full width
+here; a thumb-split is a separate proposal), the night palette (the picture
+draws light only — still open, §7), whether the platform's fullscreen editor
+fallback should ever be re-enabled for a soft keypad session, and whether the
+palm margin's 6 % is the right share given the key width it costs (KP24).
+
+## 17 The landscape split (KP23)
+
+Requirement: `docs/SPEC-ANDROID-KEYPAD.md#§KP23`; requested by the maintainer
+2026-11-23 in the same session as KP20–KP22. The request: a centre gap in
+landscape, on very large devices, following the conventional split-keyboard
+arrangement, with the middle keys *distributed* on both sides because Korean and
+American preferences differ.
+
+### 17.1 The survey — what this host can honestly say
+
+Two kinds of evidence, kept apart.
+
+**Measured here (2026-11-26).** Gboard is installed on the AVD. On a 975×610 dp
+landscape display it draws **one keyboard across the centre**: 0 px of
+background between any two keys of a row (the ordinary 5 dp gap), measured from
+a screenshot by column density and from the platform's own hierarchy. So the
+conventional product does *not* split merely because the display is wide: its
+trigger is a tablet classification and/or a user setting, not a width we can
+copy. This is the single prior-art datum that is evidence, and it is what moved
+our trigger to the platform's own tablet class (§17.2).
+
+**Recorded knowledge, NOT evidence — no vendor page was fetched in this
+session** (the pages tried either did not carry the topic or were rate-limited;
+`support.google.com` returned 200 without the string, Apple's guide 429,
+Samsung's URL 404). From prior knowledge of the products, the conventional
+arrangements are:
+
+| product | when it splits | centre arrangement |
+|---|---|---|
+| Gboard | a "split keyboard" setting, offered/promoted on tablets in landscape | two halves, a centre gap; the space bar is available on both sides |
+| Samsung Keyboard | landscape on tablets, plus a user toggle on phones | two halves; both halves carry a space bar |
+| SwiftKey | a floating/split layout option | two draggable halves with their own space bars |
+| Apple iPad | a user toggle, and the keyboard can be undocked/split | two floating halves, each with its own space and return |
+| AOSP LatinIME / FlorisBoard / HeliBoard | split as an explicit input-view mode | two halves, centre gap, per-half space |
+
+What the survey settles: **the shape** (two halves, centre gap, per-half space
+bar) is conventional, and **the trigger is a device/user decision, never a bare
+width**. What it does not settle, and therefore is recorded as open: the exact
+gap size a person prefers, whether a user toggle should exist below the
+tablet breakpoint, and whether the halves should be draggable.
+
+### 17.2 The trigger: the platform's own tablet class
+
+`KeypadGeometry.shouldSplit(landscape, shortSideDp)` = `landscape &&
+shortSideDp >= 600`. 600 dp is Android's `sw600dp` breakpoint — the platform's
+definition of a tablet — chosen instead of a guessed width because the first
+draft used *width* ≥ 600 dp and would have split **every phone in landscape**
+(a 914×411 dp phone has a 914 dp width). The maintainer's words are "매우 큰
+장치", so the short side is the honest measure: a phone in landscape is 411 dp
+short-side, a 10-inch tablet is 610–800 dp.
+
+### 17.3 Why the middle keys are distributed, in the layout's own data
+
+The centre of the picture's grid is 2–3 keys wide depending on the row. What
+those keys *are* differs by language — measured from the layout JSON, with the
+Unicode names of the layout's own values (not a hand-derived jamo map):
+
+| centre key | 두벌식 (`dubeolsik.json`) | QWERTY (`us-qwerty.json`) |
+|---|---|---|
+| `t` (row 2, left of centre) | HANGUL CHOSEONG SIOS (ㅅ) | `t` |
+| `y` (row 2, right of centre) | HANGUL JUNGSEONG YO (ㅛ) | `y` |
+| `g` (row 3, middle) | HANGUL CHOSEONG HIEUH (ㅎ) | `g` |
+| `b` (row 4, middle) | HANGUL JUNGSEONG YU (ㅠ) | `b` |
+| bottom row's centre | the space bar (`,`/`.` are not layout keys: boundary-and-pass) | the space bar, and `,`/`.` are layout keys |
+
+So in Korean the centre column is two **consonants** (ㅅ, ㅎ) and two **vowels**
+(ㅛ, ㅠ) — and in 두벌식 the same physical keys are the jongseong as well as the
+choseong, so the thumb that owns them owns both jobs. In English the centre
+column is `t` (one of the most frequent letters), `y`, `g`, `b` — whole letters.
+A straight column cut therefore hands one thumb all of the centre *work*, and in
+Korean that work is syllable edges that combine with keys on the other side
+(ㅅ from the left + ㅗ from the right = 소). The maintainer's rule — distribute,
+do not own — is the conclusion the data supports, and the space bar is its most
+concrete case: a single space bar on one half makes the other thumb cross the
+gap for the most frequent key of all.
+
+### 17.4 The rules
+
+`KeypadSplit` (pure, tier E1):
+
+1. **Even rows halve**: 10 → 5/5, 12 → 6/6, 6 → 3/3.
+2. **An odd row's middle key alternates by row index**, starting on the left:
+   `g` (row 2) → left, `b` (row 3) → right, the comma (row 4) → left. This is
+   "distribute, do not own" as a rule; *which* side starts is provisional.
+3. **The space bar is duplicated** (`DUPLICATED_ON_BOTH_SIDES`): one per thumb.
+   Every other key appears exactly once — pinned by a property test over both
+   pages.
+4. **Each display edge keeps a palm margin** — but this turned out not to be a
+   split rule at all: the maintainer reported the same edge contact everywhere
+   (*"it does in every layout"*, *"not just a problem of split keyboard"*), so it
+   is its own requirement, **KP24** (`docs/SPEC-ANDROID-KEYPAD.md#§KP24`), applied
+   to every page in both orientations. The split simply inherits it: the
+   outermost key of each half sits the chosen percentage of the width inside the
+   edge (2 % by default, a user setting), and with the centre gap the two halves
+   become a band the hand rests around.
+   The value is KP24's user setting (2 % of the width by default), not a split
+   constant: on a tablet a person will likely want a larger percentage than on a
+   phone, and the setting is theirs to move — §16's table is what each step
+   costs.
+
+`KeypadView` lays a row out as: left half, a fixed-width gap view, right half,
+where each half normalises its own key weights so the two halves are **equal
+width**. That is why a 5-key half and a 4-key half do not share key widths — the
+point of a split is two thumb keyboards, not one grid with a hole. The gap is 15
+% of the display width (48–180 dp) so each half ends up about a portrait
+keypad's width: the reach the picture was drawn for.
+
+### 17.5 Measured
+
+`tools/keypad-split-check.py` over the platform hierarchy, AVD, 2026-11-26:
+
+```
+tablet display 2560x1600 px = 975x610 dp, landscape
+  row 1: gap 396px  key:5 | key:6
+  row 2: gap 396px  key:t | key:y
+  row 3: gap 396px  key:g | key:h        <- g on the LEFT
+  row 4: gap 396px  key:c | key:v        <- b on the RIGHT
+  row 5: gap 396px  fn:space | fn:space  <- one space bar per thumb
+  keypad-split: 45 keycaps, 5 rows, 5 split row(s), 2 space bar(s)
+
+typing: left d + right k + left space -> "아 "; then the RIGHT space + s -> "아  ㄴ"
+
+phone display 1080x2400 px = 914x411 dp, landscape
+  every row: no centre gap (widest 13px = the ordinary 5 dp key gap)
+  keypad-split: 44 keycaps, 0 split row(s), 1 space bar
+```
+
+396 px at 2.625 density is 151 dp — the 146 dp gap plus the adjacent keys' half
+margins. The palm margins on the same dump are **158 px left / 159 px right**
+(≈60 dp = the 58.5 dp inset plus the 2 dp key margin, KP24); before either
+requirement the outermost key sat at the picture's 2.3 dp (6 px) and was the key
+the maintainer's palm hit. Accessible names are unchanged across the
+split (45 keycaps, every one named), the no-overlap condition holds (20 text
+pairs), and the phone's own landscape keeps the unsplit grid — measured there:
+no centre gap, one space bar, left margin 134 px from the platform's own inset
+padding (the landscape cutout side) and 7 px on the right, i.e. no added palm
+margin where the thumbs hold the edges.
+
+### 17.6 What stays open (not decided here)
+
+- The centre gap's percentage and its 48/180 dp bounds, and which side starts
+  the middle-key alternation — provisional, measured, not ruled.
+- Which palm-margin percentage is the optimum (KP24). It is a setting now
+  (여백 없음/1/2/3/5/8 %, default 2 %), so this is a measurement a person makes
+  per device rather than a value this document can choose; §16 carries what each
+  step costs in key width. Whether the setting should be per display class
+  rather than global is a separate question, and nothing has measured a reason
+  for it yet.
+- Whether a user toggle should force the split below the tablet breakpoint (the
+  conventional products offer one; this implementation is automatic only on
+  tablet-class displays, which is the literal request).
+- Portrait tablets: the request names landscape, so portrait does not split even
+  on a tablet. A portrait split is a separate proposal.
+- Korean-specific centre assignment: the rule distributes by row, not by the
+  meaning of the key in each layout. If the maintainer wants the side chosen per
+  layout (e.g. all Korean vowels on one side), that is a rule change in
+  `KeypadSplit`, and the data in §17.3 is what it would be decided against.
+- Draggable halves and a per-half 한/영 (conventional in SwiftKey/Apple), and the
+  night palette the picture does not draw.

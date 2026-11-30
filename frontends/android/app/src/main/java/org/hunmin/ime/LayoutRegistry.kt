@@ -180,6 +180,11 @@ object ImeSettings {
 
     /** Called when the window sets the long-press hold timeout. */
     var onLongPressTimeoutChosen: (Long) -> Unit = {}
+    /** KP24: the palm margin in force, as the setting the grid lays out with. */
+    var edgeMargin: () -> EdgeMargin = { EdgeMargin.DEFAULT }
+
+    /** Called when the window sets the palm margin. */
+    var onEdgeMarginChosen: (EdgeMargin) -> Unit = {}
 
     /**
      * The engine's automatic-switch value (1 on, 0 off, null when no engine can

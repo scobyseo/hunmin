@@ -16,15 +16,23 @@
  * Touch is hardware (design §1): a character tap is the (keyCode, metaState) a
  * physical key delivers, entering the SAME onKeyDown; a symbol tap is KP11's
  * direct commit, flushed first by the service.
+ *
+ * Accessible names, the device-tier identity channel, haptic feedback and the
+ * landscape row height are THIS file's (KP20/KP21/KP22, issue #296) — they are
+ * presentation, and none of them is a composition decision.
  */
 package org.hunmin.ime
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.PopupWindow
@@ -97,6 +105,8 @@ class KeypadView(context: Context) : LinearLayout(context) {
         setBackgroundColor(bg)
         // The platform's key-click sound is the hardware keyboard's feedback;
         // a soft keypad that plays it double-clicks against the app's own.
+        // Haptics is the feedback this surface DOES give (KP21) — see the
+        // ACTION_DOWN branch below.
         isSoundEffectsEnabled = false
     }
 
@@ -165,7 +175,28 @@ class KeypadView(context: Context) : LinearLayout(context) {
         if (state.page != from) UiTraceRecorder.page(from.name, state.page.name, trigger)
     }
 
-    private fun rebuild() {
+    /** KP24's setting in force; the service keeps it in step with the store. */
+    private var edgeMargin: EdgeMargin = EdgeMargin.DEFAULT
+
+    /**
+     * KP24: the palm margin choice. Re-lays the grid out immediately, so a
+     * change made in the settings window over the keyboard is visible behind
+     * it.
+     */
+    fun setEdgeMargin(margin: EdgeMargin) {
+        if (margin == edgeMargin) return
+        edgeMargin = margin
+        rebuild()
+    }
+
+    /**
+     * Rebuild the grid.
+     *
+     * Public because the SERVICE calls it: a configuration change (a rotation)
+     * must pick up the landscape row height — the rows read it in [rowView], so
+     * nothing else has to know the orientation changed.
+     */
+    fun rebuild() {
         handler.removeCallbacksAndMessages(null)
         val sh = state.shiftArmed to state.capsLocked
         if (sh != lastShiftLogged) {
@@ -173,6 +204,9 @@ class KeypadView(context: Context) : LinearLayout(context) {
             lastShiftLogged = sh
         }
         removeAllViews()
+        // KP23/KP24: one geometry and one type scale for the whole page; the
+        // kaomoji branch needs them too, so they are read before the switch.
+        val geometry = gridGeometry()
         val rows: List<List<KeypadKey>> = when (state.page) {
             KeypadState.Page.TEXT -> {
                 val caps = if (hangulMode && !hintForcedEnglish) hangulCaps else latinCaps
@@ -200,47 +234,176 @@ class KeypadView(context: Context) : LinearLayout(context) {
                     // below (KP9: the mode keys keep their slots, always
                     // visible — measured: inside the scroll it took 30 rows
                     // of scrolling to reach 기호 1).
-                    for (row in all.filter { r -> r.any { it.kind == KeypadKey.Kind.SYMBOL } }) {
-                        inner.addView(rowView(row))
-                    }
+                    val kmScale = narrowestKeyDp(all, geometry)
+                    all.filter { r -> r.any { it.kind == KeypadKey.Kind.SYMBOL } }
+                        .forEachIndexed { i, row -> inner.addView(rowView(i, row, geometry, kmScale)) }
                     val scroll = ScrollView(context)
                     scroll.addView(inner, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
                     addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, dp(255)))
-                    for (row in all.filter { r -> r.none { it.kind == KeypadKey.Kind.SYMBOL } }) {
-                        addView(rowView(row))
-                    }
+                    all.filter { r -> r.none { it.kind == KeypadKey.Kind.SYMBOL } }
+                        .forEachIndexed { i, row -> addView(rowView(i, row, geometry, kmScale)) }
                 }
                 emptyList()   // the scroll view + fixed mode row carry the page
             }
         }
-        for (row in rows) addView(rowView(row))
+        // KP24's cost, measured before it was paid: the palm margin narrows the
+        // keys, and the picture's type scale (19 sp on a 36.2 dp key) assumed
+        // keys at the display edge. At a 411 dp phone the margin takes the
+        // 10-across row from 36.2 to 31.3 dp and the label and corner hint
+        // started to OVERLAP (measured 2026-11-26 with the overlap guard: key:2
+        // '2' vs '@'). The maintainer's condition governs: "글자가 겹치지만
+        // 않는다면". So the type scale follows the key width — one size for the
+        // page, from its narrowest regular key.
+        val narrowestKeyDp = narrowestKeyDp(rows, geometry)
+        for ((index, row) in rows.withIndex()) addView(rowView(index, row, geometry, narrowestKeyDp))
     }
 
-    private fun rowView(row: List<KeypadKey>): View {
+    /**
+     * The narrowest regular key on the page, in dp: the widest row divides the
+     * usable width (display minus palm margins), and in a split each half
+     * divides its own share. This is what the label, hint and sublabel sizes
+     * scale from (KP24).
+     */
+    private fun narrowestKeyDp(rows: List<List<KeypadKey>>, geometry: GridGeometry): Float {
+        val config = context.resources.configuration
+        val inset = KeypadGeometry.edgeInsetDp(edgeMargin.percent, config.screenWidthDp)
+        val usable = (config.screenWidthDp - 2 * inset).toFloat()
+        var narrowest = Float.MAX_VALUE
+        for (row in rows) {
+            val sides = if (geometry.split) KeypadSplit.split(rows.indexOf(row), row).toList() else listOf(row)
+            val sideWidth = if (geometry.split) {
+                (usable - KeypadGeometry.splitGapDp(config.screenWidthDp)) / 2f
+            } else {
+                usable
+            }
+            for (side in sides) {
+                if (side.isEmpty()) continue
+                val width = sideWidth / side.size - KeypadGeometry.ROW_GAP_DP
+                if (width < narrowest) narrowest = width
+            }
+        }
+        return if (narrowest == Float.MAX_VALUE) 36f else narrowest
+    }
+
+    /** The picture's ratio: 19 sp on the 36.2 dp key of a 360 dp-wide drawing. */
+    private fun labelSp(narrowestKeyDp: Float): Float =
+        (19f * narrowestKeyDp / 36.2f).coerceIn(14f, 19f)
+
+    private fun hintSp(narrowestKeyDp: Float): Float =
+        (10f * narrowestKeyDp / 36.2f).coerceIn(8f, 10f)
+
+    private fun subSp(narrowestKeyDp: Float): Float =
+        (9f * narrowestKeyDp / 36.2f).coerceIn(7f, 9f)
+
+    /** KP23's decisions read once per rebuild, from the platform's configuration. */
+    private class GridGeometry(
+        val rowHeightPx: Int,
+        val split: Boolean,
+        val gapPx: Int,
+        /** KP23: the palm margin at each display edge; 0 when unsplit. */
+        val edgePx: Int,
+    )
+
+    private fun gridGeometry(): GridGeometry {
+        val config = context.resources.configuration
+        val landscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
+        // KP23: landscape on a tablet-class display (short side >= 600 dp)
+        // splits; the short side is what decides, so a phone in landscape never
+        // splits. The centre gap is centred and the halves are inset from the
+        // display edges.
+        val split = KeypadGeometry.shouldSplit(landscape, config.screenHeightDp)
+        return GridGeometry(
+            // The picture: 46px keys, 5px gaps, at a 360px phone — dp for dp. In
+            // landscape the row shrinks so the grid does not eat the editor
+            // (KP22, KeypadGeometry); the gaps and margins stay the picture's.
+            rowHeightPx = dp(KeypadGeometry.rowHeightDp(landscape, config.screenHeightDp)),
+            split = split,
+            gapPx = if (split) dp(KeypadGeometry.splitGapDp(config.screenWidthDp)) else 0,
+            // KP24: the display edge is a palm rest in EVERY layout and every
+            // orientation (maintainer: "it does in every layout", "not just a
+            // problem of split keyboard"), and the size is the person's choice
+            // ("설정할 수 있게 만들면 다양하게 실험해 보고 최적을 찾을 수 있을
+            // 거야"). The picture drew keys to the edges; that is amended, not
+            // kept.
+            edgePx = dp(KeypadGeometry.edgeInsetDp(edgeMargin.percent, config.screenWidthDp)),
+        )
+    }
+
+    private fun rowView(
+        index: Int,
+        row: List<KeypadKey>,
+        geometry: GridGeometry,
+        narrowestKeyDp: Float,
+    ): View {
         val line = LinearLayout(context)
         line.orientation = HORIZONTAL
-        // The picture: 46px keys, 5px gaps, at a 360px phone — dp for dp.
-        val rowHeight = dp(46)
         val half = dp(5) / 2f
-        for (key in row) {
-            val cap = keycap(key)
-            val weight = when {
-                key.kind == KeypadKey.Kind.FUNCTION && key.id == "space" -> 4f
-                key.id == "backspace" || key.kind == KeypadKey.Kind.SHIFT -> 1.4f
-                else -> 1f
+        val sides: List<List<KeypadKey>> = if (geometry.split) {
+            KeypadSplit.split(index, row).toList()
+        } else {
+            listOf(row)
+        }
+        for ((sideIndex, side) in sides.withIndex()) {
+            if (sideIndex > 0) {
+                // The centre gap: a fixed width, so the two halves take the
+                // remaining space at equal weight and the gap stays centred.
+                line.addView(View(context), LayoutParams(geometry.gapPx, geometry.rowHeightPx))
+            } else if (geometry.edgePx > 0) {
+                // KP23 palm margin, left edge: the outermost key is not at the
+                // display edge the hand rests on.
+                line.addView(View(context), LayoutParams(geometry.edgePx, geometry.rowHeightPx))
             }
-            val lp = LayoutParams(0, rowHeight, weight)
-            lp.setMargins(half.toInt(), 0, (dp(5) - half.toInt()), dp(5))
-            line.addView(cap, lp)
+            /* Each side normalises its own weights to WEIGHT_SCALE, so equal
+             * half-widths are equal halves: 5 keys and 4 keys then divide their
+             * own half, which is what makes them two thumb keyboards (KP23). */
+            val total = side.sumOf { keyWeight(it).toDouble() }
+            for (key in side) {
+                val lp = LayoutParams(
+                    0,
+                    geometry.rowHeightPx,
+                    (keyWeight(key) / total * WEIGHT_SCALE).toFloat(),
+                )
+                lp.setMargins(half.toInt(), 0, (dp(5) - half.toInt()), dp(5))
+                line.addView(keycap(key, narrowestKeyDp), lp)
+            }
+        }
+        if (geometry.edgePx > 0) {
+            // The right palm margin, the mirror of the left.
+            line.addView(View(context), LayoutParams(geometry.edgePx, geometry.rowHeightPx))
         }
         return line
     }
 
-    private fun keycap(key: KeypadKey): View {
+    /** A key's share of its row (or of its half, in a split — see [rowView]). */
+    private fun keyWeight(key: KeypadKey): Float = when {
+        key.kind == KeypadKey.Kind.FUNCTION && key.id == "space" -> 4f
+        key.id == "backspace" || key.kind == KeypadKey.Kind.SHIFT -> 1.4f
+        else -> 1f
+    }
+
+    private fun keycap(key: KeypadKey, narrowestKeyDp: Float): View {
         val frame = FrameLayout(context)
-        frame.contentDescription = key.contentDesc
+        // KP20: the frame carries the ANNOUNCED name; the identity the device
+        // tier taps by rides the node's resource id (below), which a screen
+        // reader never speaks.
+        frame.contentDescription = accessibleName(key)
         frame.isClickable = true
         frame.isFocusable = true
+        // Shift is the one keycap with a state; TalkBack announces it as
+        // selected, and the device tier reads `selected="true"` from the node.
+        frame.isSelected =
+            key.kind == KeypadKey.Kind.SHIFT && state.shiftArmed
+        frame.accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                /* The device tier's seam (KP20): the key's stable identity as
+                 * the node's view-id resource name. Measured on the AVD
+                 * 2026-11-23: uiautomator prints it as `resource-id` and
+                 * AccessibilityNodeInfo never announces it, so the tap contract
+                 * and the announced name stop being the same string. */
+                info.viewIdResourceName = "${context.packageName}:id/${key.testId}"
+            }
+        }
 
         val armedShift = key.kind == KeypadKey.Kind.SHIFT && state.shiftActive
         val background = when {
@@ -261,7 +424,8 @@ class KeypadView(context: Context) : LinearLayout(context) {
             else -> ink
         }
         val textSize = when (key.kind) {
-            KeypadKey.Kind.CHARACTER, KeypadKey.Kind.DIGIT, KeypadKey.Kind.SYMBOL -> 19f
+            KeypadKey.Kind.CHARACTER, KeypadKey.Kind.DIGIT, KeypadKey.Kind.SYMBOL ->
+                labelSp(narrowestKeyDp)
             KeypadKey.Kind.MODE, KeypadKey.Kind.SYMBOLS_PAGE -> 13f
             KeypadKey.Kind.FUNCTION -> if (key.id == "space") 13f else 14f
             KeypadKey.Kind.SHIFT -> 14f
@@ -281,16 +445,36 @@ class KeypadView(context: Context) : LinearLayout(context) {
         // WRAP_CONTENT + center: the view's bounds are the text box, so the
         // no-overlap condition (maintainer: "글자가 겹치지만 않는다면") is
         // measurable from the platform hierarchy (tools/keypad-overlap-check.py).
-        frame.addView(main, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        frame.addView(
+            main,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER,
+            ).apply {
+                /* KP24: with the palm margin the keys are narrower, and a centred
+                 * label whose glyph is wide reaches into the sublabel's
+                 * bottom-left box — measured 2026-11-26: key:q 'ㅃ' [80,1829]-[98,1859]
+                 * vs 'ㅂ' [90,1767]-[130,1830], a 1 px overlap. Lift the label off
+                 * the sublabel's strip; the maintainer's condition is "글자가
+                 * 겹치지만 않는다면", and the sublabel stays where it was ruled to
+                 * stay (bottom-left, "현행 유지"). */
+                bottomMargin = if (key.sub != null) dp(8) else 0
+            },
+        )
 
         // Corner hint, top-right (the picture's .hint: 11px, 롱프레스/swipe-up).
+        // Decorative for a screen reader: the keycap frame above is the one
+        // announced node, and the hint is a gesture affordance (#312), not the
+        // key's name.
         key.hint?.let { h ->
             val tv = TextView(context)
             tv.text = h
+            tv.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             tv.setTextColor(hintInk)
             // 10sp (mockup 11px): measured overlap with the 19sp main label
             // at 11sp — the no-overlap condition wins (keypad-overlap-check).
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, hintSp(narrowestKeyDp))
             tv.paint.isFakeBoldText = true
             frame.addView(tv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply {
                 setMargins(0, dp(1), dp(3), 0)
@@ -304,8 +488,9 @@ class KeypadView(context: Context) : LinearLayout(context) {
         key.sub?.let { s ->
             val tv = TextView(context)
             tv.text = s
+            tv.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             tv.setTextColor(hintInk)
-            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, subSp(narrowestKeyDp))
             frame.addView(tv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.START).apply {
                 setMargins(dp(4), 0, 0, 0)
             })
@@ -375,6 +560,25 @@ class KeypadView(context: Context) : LinearLayout(context) {
         frame.setOnTouchListener { v, ev ->
             when (ev.actionMasked) {
                 android.view.MotionEvent.ACTION_DOWN -> {
+                    /* One keyboard tap per press. The IME gates it itself
+                     * because the platform ignores the KEYBOARD switch
+                     * (measured: the effect still played with
+                     * keyboard_vibration_enabled=0; only the deprecated
+                     * haptic_feedback_enabled stops it — see KeypadHaptics).
+                     * Read per press, so a change in Settings applies to the
+                     * next key. The press vibrates even if the key is then
+                     * swiped or declined: the touch happened, as on hardware. */
+                    if (keypressHaptics()) {
+                        v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                    }
+                    /* KP26: the press POINT, not just which keycap won it. The
+                     * cost metric (KP25) can say a stroke was wasted; only the
+                     * position can say the finger was on the seam between two
+                     * keys. Logged on DOWN, before any gesture decision. */
+                    UiTraceRecorder.touch(
+                        state.page.name, key.id, key.kind.name,
+                        ev.x, ev.y, v.width, v.height,
+                    )
                     downX = ev.x; downY = ev.y
                     pointerDown = true
                     gestureFired = false; armed = null
@@ -490,6 +694,13 @@ class KeypadView(context: Context) : LinearLayout(context) {
     }
 
     private fun tap(key: KeypadKey) {
+        /* KP25 (input cost): every press is recorded BEFORE the engine answers,
+         * so a press that produces no engine event is visible as a dropped tap
+         * rather than as "nothing happened". See docs/INPUT-COST.md. */
+        UiTraceRecorder.tap(
+            state.page.name, key.id, key.kind.name,
+            key.keyCode, if (state.shiftActive) KeypadModel.META_SHIFT_ON else 0,
+        )
         when (key.kind) {
             KeypadKey.Kind.CHARACTER, KeypadKey.Kind.DIGIT -> {
                 // The one-shot shift rides the metaState, exactly as a hardware
@@ -617,6 +828,71 @@ class KeypadView(context: Context) : LinearLayout(context) {
         popup.showAsDropDown(anchor, 0, -(anchor.height + list.measuredHeight))
     }
 
+    /**
+     * KP20: what a screen reader says for a keycap — what the key DOES or types,
+     * never [KeypadKey.testId].
+     *
+     * A character key's name is its label: the label is what the key types
+     * (KP16 folds the armed alternate into it, so shift+`1` is announced `!`).
+     * A functional key's glyph is not a name — `⇧` is not spoken as "shift" — so
+     * it gets its action from the resource strings, which is also the only
+     * localisable home for it.
+     */
+    internal fun accessibleName(key: KeypadKey): String = when (key.kind) {
+        KeypadKey.Kind.CHARACTER, KeypadKey.Kind.DIGIT, KeypadKey.Kind.SYMBOL -> key.label
+        KeypadKey.Kind.SHIFT -> context.getString(R.string.keypad_shift)
+        KeypadKey.Kind.SYMBOLS_PAGE -> context.getString(R.string.keypad_symbols)
+        KeypadKey.Kind.MODE -> context.getString(
+            if (state.page == KeypadState.Page.SYMBOLS) R.string.keypad_return_to_mode
+            else R.string.keypad_language_toggle,
+        )
+        KeypadKey.Kind.FUNCTION ->
+            context.getString(functionNameRes(key.id), key.label)
+    }
+
+    /** The action name for a functional key; an unmapped id keeps its label. */
+    private fun functionNameRes(id: String): Int = when (id) {
+        "space" -> R.string.keypad_space
+        "enter" -> R.string.keypad_enter
+        "backspace" -> R.string.keypad_backspace
+        "tab" -> R.string.keypad_tab
+        "home" -> R.string.keypad_home
+        "end" -> R.string.keypad_end
+        "page-up" -> R.string.keypad_page_up
+        "page-down" -> R.string.keypad_page_down
+        "left" -> R.string.keypad_left
+        "up" -> R.string.keypad_up
+        "down" -> R.string.keypad_down
+        "right" -> R.string.keypad_right
+        /* Not reachable from the picture's rows or the symbol asset today; a
+         * new functional key announces its own label rather than crash the IME
+         * or invent a name. */
+        else -> R.string.keypad_key
+    }
+
+    /**
+     * KP21: the two settings a key press consults, in [KeypadHaptics]' order.
+     * The hidden keyboard switch is read by NAME — it has no public constant
+     * (measured: absent from api-versions.xml) — and a missing key is [UNSET],
+     * which falls back to the public switch.
+     */
+    private fun keypressHaptics(): Boolean {
+        fun read(name: String, fallback: Int): Int = try {
+            Settings.System.getInt(context.contentResolver, name, fallback)
+        } catch (e: Exception) {
+            fallback
+        }
+        return KeypadHaptics.enabled(
+            keyboardVibration = read(KeypadHaptics.KEYBOARD_VIBRATION_ENABLED, KeypadHaptics.UNSET),
+            hapticFeedback = read(Settings.System.HAPTIC_FEEDBACK_ENABLED, 1),
+        )
+    }
+
     private fun dp(v: Int): Int =
         (v * resources.displayMetrics.density + 0.5f).toInt()
+
+    private companion object {
+        /** Weights are relative; each side sums to this so both halves match. */
+        const val WEIGHT_SCALE = 1000f
+    }
 }

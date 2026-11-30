@@ -22,6 +22,31 @@
     <string name="settings_content_description">설정</string>
     <string name="mode_switch_content_description">한/영 전환</string>
 
+    <!-- The soft keypad's accessible names (KP18, issue #296). A character,
+         digit or symbol keycap is announced by its own label (what it types);
+         these are the FUNCTIONAL keys, whose glyph is not a name: a screen
+         reader would read `⇧` as an arrow. Kept in a resource so they are
+         localisable, like the strip's names above. -->
+    <string name="keypad_shift">쉬프트</string>
+    <string name="keypad_language_toggle">한/영 전환</string>
+    <string name="keypad_return_to_mode">원래 모드로 돌아가기</string>
+    <string name="keypad_symbols">기호</string>
+    <string name="keypad_space">스페이스</string>
+    <string name="keypad_enter">엔터</string>
+    <string name="keypad_backspace">지우기</string>
+    <string name="keypad_tab">탭</string>
+    <string name="keypad_home">줄 처음으로</string>
+    <string name="keypad_end">줄 끝으로</string>
+    <string name="keypad_page_up">위로 한 페이지</string>
+    <string name="keypad_page_down">아래로 한 페이지</string>
+    <string name="keypad_left">왼쪽으로</string>
+    <string name="keypad_up">위로</string>
+    <string name="keypad_down">아래로</string>
+    <string name="keypad_right">오른쪽으로</string>
+    <!-- Fallback for a functional key with no name of its own: announce the
+         label the keycap draws. -->
+    <string name="keypad_key">%1$s</string>
+
     <!-- The system IME settings screen (SettingsActivity). The engine owns the
          value the screen shows; these strings only present it. -->
     <string name="settings_title">hunmin 설정</string>

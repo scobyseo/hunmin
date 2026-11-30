@@ -338,6 +338,12 @@ are quoted in `wiki/raw/sessions/2026-11-27-t2-direction-and-the-three-proposals
   measurement terms (`docs/MODES-MEASUREMENT.md`); a gate passing is not a design
   being chosen.
 - **A ruling stays the maintainer's.** Issues carry measurements and options.
+- **The quality target is KP25's** (maintainer, 2026-12-01: "이건 T2에서도 동일하게
+  품질 목표로 삼아도 될 것 같아"). Typing cost — strokes over the minimum the final
+  text needed — is measured and attributed the same way for this track's designs
+  as for the keypad; the definition, the 10 % usable line and the procedure live
+  in `docs/SPEC-ANDROID-KEYPAD.md#§KP25` and `docs/INPUT-COST.md`, and are not
+  restated here.
 - The track exits on **a comparison the maintainer can choose from**, not on a
   greener number for one design.
 
@@ -477,8 +483,11 @@ values, no `.kcm`) vs dubeolsik-only; shift behaviour (one-shot minimum, lock /
 auto-capitals out unless the lane spec asks); functional-key placement and
 gestures (in or out); candidate window (`onCreateCandidatesView()` vs
 preedit-only + existing Hanja dialog); mic button in English mode; touch-key
-data source (build-time codegen vs runtime JSON vs new JNI); accessibility /
-haptics / landscape conventions; fcitx5 stays out of scope unless named.
+data source (build-time codegen vs runtime JSON vs new JNI); fcitx5 stays out of
+scope unless named. **Since 2026-11-23 (#296)** the accessibility / haptics /
+landscape item is closed as three requirements: KP20/KP21/KP22 in
+`docs/SPEC-ANDROID-KEYPAD.md`, each following the Android platform convention
+the issue names, with the platform-contract facts measured rather than assumed.
 
 ### Track 4 — partial-match Hanja recommendation
 

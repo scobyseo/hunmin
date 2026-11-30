@@ -159,12 +159,46 @@ Ordered so that each step leaves the repo in a state where the next is measurabl
   grid auto-shows only without a physical keyboard (KP12, maintainer 2026-11-22).
   Mechanism and verification: `docs/DESIGN-ANDROID-KEYPAD.md`. The UI is the
   decided mockup picture (KP13); the long swipe-left delete with configurable
-  키/음절/단어/전체 unit is built (KP14, maintainer request 2026-11-22). Still
+  키/음절/단어/전체 unit is built (KP14, maintainer request 2026-11-22).
+  **Accessibility, haptics and landscape built 2026-11-23 (#296, T3-4):** every
+  keycap announces a name rather than its test identity (KP20 — the identity
+  moved to the node's view-id resource name after measuring that the platform
+  hierarchy carried `content-desc="key:q"`), a press gives one `KEYBOARD_TAP`
+  haptic gated on the platform's keyboard-vibration switch (KP21, measured: the
+  platform ignores that switch for this path), and landscape rows shrink so the
+  grid stays within half the display (KP22, measured 48.8 % vs 27.4 % in
+  portrait). Mechanism, measurements and the recorded wrong first reading:
+  `docs/DESIGN-ANDROID-KEYPAD.md` §14–§16. Still
   open on this lane: long-press/swipe-up variants / Tier 2 (#312 — the
   maintainer measured them absent on the device), the candidate-window shape
   (#285 decision), the frequent-symbol set beyond `, .`, the keypad↔layout-
-  setting interaction, and the hardware-present hide path's device assertion
-  (needs `hw.keyboard=yes`).
+  setting interaction, the hardware-present hide path's device assertion
+  (needs `hw.keyboard=yes`), and — from #296 — the landscape numbers (the half
+  and the 30 dp floor are provisional, no ruling), and the night palette the
+  picture does not draw. **Landscape split built 2026-11-26 (#296, maintainer
+  request 2026-11-23):** on a tablet-class display (short side ≥ 600 dp, the
+  platform's `sw600dp` breakpoint) the grid separates into two equal halves
+  around a 15 % centre gap, with the space bar on both sides and an odd row's
+  middle key alternating sides; measured on a 975×610 dp display as 5 split
+  rows / 396 px gap / both space bars typing, and on the phone's own landscape
+  as no split. **KP24 (same day):** the maintainer then reported the edge
+  contact as general ("it does in every layout", "not just a problem of
+  split keyboard"), so the palm margin is its own requirement and applies
+  on every page and both orientations — then rejected two constants
+  ("24dp는 너무 커"; the 10 dp/6 % pair after it) and asked for the value to
+  be settable ("2%만 되어도 충분히 큰 것 같고, 설정할 수 있게 만들면 다양하게
+  실험해 보고 최적을 찾을 수 있을 거야"). It is now a percentage setting in
+  the settings window's 키패드 section (0/1/2/3/5/8 %, default 2 %), measured
+  at the default in portrait, on the symbol page, in the phone's landscape
+  and in the tablet split, and end to end at 8 % chosen through the window.
+  It narrows the keys, so the picture's type scale follows the key width;
+  the overlap guard caught the label/hint collision fixed sizes produced. Mechanism and survey: `docs/DESIGN-ANDROID-KEYPAD.md` §17. Still
+  open there: the gap percentage and bounds, WHICH margin percentage is the
+  optimum (that is the experiment the setting exists for — the default 2 %
+  is the maintainer's first answer, and each step's key-width cost is in
+  the design §16 table), the alternation's start
+  side, a user toggle below the breakpoint, portrait tablets, and a
+  per-layout centre assignment.
 - **D4 Wayland plumbing.** `weston --backend=headless` + `zwp_input_method_v2` harness.
   `docs/TESTING.md:247-249` marks it optional and not blocking P4; fcitx5's Wayland module
   is not our code.

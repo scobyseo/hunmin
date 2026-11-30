@@ -396,7 +396,40 @@ class OverlayActivity : AppCompatActivity() {
             .show()
     }
 
+    /**
+     * The keypad section: three choices, each its own list.
+     *
+     * KP14 is the swipe-left delete unit, #312's long-press hold is its own
+     * row above, and KP24 is the palm margin at the display edge, which the
+     * maintainer asked to be adjustable ("설정할 수 있게 만들면 다양하게
+     * 실험해 보고 최적을 찾을 수 있을 거야"). The badge is the stored value, so
+     * the screen states what is in force and the keyboard behind it re-lays
+     * out on the press.
+     */
     private fun showKeypadSection() {
+        val rows = listOf(
+            "스와이프 삭제 단위" to ImeSettings.swipeLeftDelete().label,
+            "가장자리 여백" to ImeSettings.edgeMargin().label,
+            "길게 누르기 대기 시간" to "${ImeSettings.longPressTimeoutMs()}ms",
+        )
+        dialog?.dismiss()
+        dialog = AlertDialog.Builder(this)
+            .setTitle("키패드")
+            .setItems(rows.map { (title, badge) -> "$title — $badge" }.toTypedArray()) { d, which ->
+                d.dismiss()
+                when (which) {
+                    0 -> showDeleteUnitSection()
+                    1 -> showEdgeMarginSection()
+                    2 -> showLongPressSection()
+                }
+            }
+            .setNegativeButton("뒤로") { _, _ -> showSettingsDialog() }
+            .setOnDismissListener { if (!isChangingConfigurations) dialog = null }
+            .show()
+    }
+
+    /** KP14: the swipe-left delete unit, one choice of four. */
+    private fun showDeleteUnitSection() {
         val units = DeleteUnit.entries
         val checked = units.indexOf(ImeSettings.swipeLeftDelete())
         dialog?.dismiss()
@@ -405,9 +438,31 @@ class OverlayActivity : AppCompatActivity() {
             .setSingleChoiceItems(units.map { it.label }.toTypedArray(), checked) { d, which ->
                 d.dismiss()
                 ImeSettings.onSwipeLeftDeleteChosen(units[which])
-                showSettingsDialog()
+                showKeypadSection()
             }
-            .setNegativeButton("뒤로") { _, _ -> showSettingsDialog() }
+            .setNegativeButton("뒤로") { _, _ -> showKeypadSection() }
+            .setOnDismissListener { if (!isChangingConfigurations) dialog = null }
+            .show()
+    }
+
+    /**
+     * KP24: the palm margin, one choice per percentage. The maintainer's
+     * experiment ("다양하게 실험해 보고 최적을 찾을 수 있을 거야") is this list:
+     * the keyboard is behind the window and re-lays out on the press, so the
+     * effect is visible before the next decision.
+     */
+    private fun showEdgeMarginSection() {
+        val margins = EdgeMargin.entries
+        val checked = margins.indexOf(ImeSettings.edgeMargin())
+        dialog?.dismiss()
+        dialog = AlertDialog.Builder(this)
+            .setTitle("키패드 — 가장자리 여백")
+            .setSingleChoiceItems(margins.map { it.label }.toTypedArray(), checked) { d, which ->
+                d.dismiss()
+                ImeSettings.onEdgeMarginChosen(margins[which])
+                showKeypadSection()
+            }
+            .setNegativeButton("뒤로") { _, _ -> showKeypadSection() }
             .setOnDismissListener { if (!isChangingConfigurations) dialog = null }
             .show()
     }

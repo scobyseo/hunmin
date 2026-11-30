@@ -806,3 +806,337 @@ the maintainer's USB phone (R5KL808WBPN, `HUNMIN_PRESERVE_DEVICE=1`) confirmed
 it there: resumed sessions stayed at 3 across both UI taps, no `OverlayActivity`
 start followed either, both keycap labels followed the mode, and keycode 218
 started one `OverlayActivity` while switching back. *Refuted by:* none yet.
+
+> **Numbering note.** These five requirements were written as KP18-KP22 and
+> renumbered to KP20-KP24 when they were rebased onto a master that had
+> already taken KP18 (kaomoji) and KP19 (the mode toast). The text is
+> unchanged; only the ids moved.
+
+### KP20. Every keycap carries an accessible name; the test identity is never announced (DECIDED)
+
+Source: issue #296 — its scope is "Accessibility labels, haptic feedback, and
+landscape conventions for the soft keyboard. Follows Android conventions; no
+speculation beyond what the lane spec asks." The convention it names is the
+platform contract, not a design choice:
+
+- **A keycap's `contentDescription` is its accessible name** — what a screen
+  reader announces for that node. The name must say what the key **does or
+  types**: the label for a character, digit or symbol key; the action for a
+  functional key (쉬프트, 지우기, 스페이스, 엔터, 한/영 전환, 기호, and the
+  navigation keys), because a glyph such as `⇧` is not a name.
+- **The device tier's tap identity must not be the announced string.** Before
+  this requirement the keycap's `contentDescription` WAS the identity
+  (`key:q`, `fn:shift`) so that uiautomator could select a key — measured on
+  the AVD 2026-11-23 from the platform's own hierarchy, i.e. exactly what an
+  assistive service receives. The identity now reaches the platform as the
+  node's **view-id resource name** (`org.hunmin.ime:id/key:q`): uiautomator
+  prints it as `resource-id`, and a screen reader never speaks it.
+- **State is reported as state.** The one-shot shift is a modifier with an
+  armed/disarmed state; the keycap reports it through the node's selected
+  state (measured: `selected="true"` while armed) rather than by changing its
+  name.
+- Decorative texts on a keycap (the corner hint, the shifted-jamo sublabel) are
+  marked not-important for accessibility: the keycap frame is the one announced
+  node, and those texts are reused-information or #312 gesture affordances.
+
+*Implementation:* `KeypadView.accessibleName`, the accessibility delegate that
+sets the node's view-id resource name, the keypad strings in
+`res/values/strings.xml`; `KeypadKey.testId` is the identity —
+`docs/DESIGN-ANDROID-KEYPAD.md#§14 Accessibility names and the identity channel`.
+*Verified by:* engine-android-e1 (`KeypadModelTest`: identities are machine
+strings, never labels), engine-android-e2e (`tools/keycap-accessibility-check.py`
+over the platform hierarchy: every keycap named, no name equal to an identity;
+the armed shift reports its state; the strip's fallback checks unchanged).
+
+### KP21. One keyboard-tap haptic per key press, gated by the platform's keypress-vibration switch (DECIDED)
+
+Source: issue #296, same scope sentence ("haptic feedback … follows Android
+conventions"). The convention is that **the user's keypress-vibration switch
+decides**; the measured platform detail is what makes it a requirement on the
+IME rather than a one-line call:
+
+- **One `KEYBOARD_TAP` haptic per press**, fired when the key is pressed (not
+  when a gesture completes), through
+  `View.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)`. No sound
+  effect: the platform key-click belongs to hardware keyboards and would
+  double-click against the app's own.
+- **The IME gates the call on the keyboard switch.** Measured 2026-11-23 on
+  API 35: `performHapticFeedback` plays the effect with
+  `keyboard_vibration_enabled=0` (the platform does not consult that switch for
+  this path); Gboard, measured the same way, stops calling with that switch
+  off. The public, deprecated `HAPTIC_FEEDBACK_ENABLED` *is* enforced by the
+  platform, which records the attempt as `ignored_for_settings`.
+- **What else the platform gates, measured 2026-11-30** (the arms the first
+  round did not take, with the IME gate open in all of them): **Do Not Disturb
+  does not mute a key press** (`dnd=on` → `finished`, 102 ms), and the global
+  `Settings.System.VIBRATE_ON` **does** (`vibrate_on=0` → `ignored_for_settings`,
+  0 ms). So the user's switches that reach this feature are three — the
+  keyboard-vibration switch (ours to enforce), the deprecated touch-feedback
+  switch and the global vibration switch (the platform's) — and DND is not one
+  of them. That is the current behaviour, recorded rather than assumed; whether
+  it is the *desired* behaviour is the maintainer's (a keyboard that buzzes in
+  DND is what Android's own IMEs do here, but it is a choice).
+- **Applicable at press time**, so a change in Settings takes effect without
+  restarting the IME; the switch gates the vibration, not the input.
+
+*Implementation:* `KeypadHaptics` (the pure decision),
+`KeypadView.keypressHaptics` (reads the two settings), the ACTION_DOWN branch of
+the keycap touch listener — `docs/DESIGN-ANDROID-KEYPAD.md#§15 Haptic feedback (KP21)`.
+*Verified by:* engine-android-e1 (`KeypadModelTest`: the decision table),
+engine-android-e2e (the platform's own vibration record, `dumpsys
+vibrator_manager`: a `finished` `category=KEYBOARD` record per press with the
+switch on, **no record at all** with it off, and the key still types).
+
+### KP22. Landscape keeps the key grid within half the display, with rows that shrink but stay usable (DECIDED)
+
+Source: issue #296, same scope sentence ("landscape conventions"). The
+convention is that a soft keyboard must not consume the screen in landscape,
+and this service has no platform fallback for it: `onEvaluateFullscreenMode()`
+is deliberately `false` (`docs/ANDROID-IME-REVIEW.md` F9), which is correct for
+a hardware-keyboard IME and leaves the soft keypad's height unmanaged.
+
+- **Portrait is the mockup picture's 46 dp rows** (KP13) — unchanged.
+- **Landscape rows shrink so the grid stays within half the display height**,
+  with a floor of 30 dp: below that a row stops being a reliable touch target,
+  and the target wins over the share on a screen too short for both (recorded,
+  not hidden). The half-display bound and the 30 dp floor are **provisional**
+  measurements, not rulings: the maintainer has not chosen a landscape
+  geometry, and this is the smallest change that stops the grid eating the
+  editor.
+- The rule is a pure function of the orientation and the reported screen
+  height, so a rotation is a re-layout and nothing else; the key grid's
+  accessible names and touch behaviour are identical at the smaller row height.
+
+*Implementation:* `KeypadGeometry.rowHeightDp`, `KeypadView.rowView`,
+`HunminInputMethodService.onConfigurationChanged` —
+`docs/DESIGN-ANDROID-KEYPAD.md#§16 Landscape (KP22)`. *Verified by:*
+engine-android-e1 (`KeypadModelTest`: the bound, the floor, portrait unchanged),
+engine-android-e2e (`tools/keypad-geometry-check.py` on a real rotation: the
+grid's share of the display, rows strictly shorter than portrait, accessible
+names intact, and a tap still types).
+
+### KP23. Landscape on a tablet-class display splits into two halves around a centre gap, and the centre keys are distributed (REQUESTED)
+
+The maintainer's words (2026-11-23, verbatim):
+
+> "landscape mode에서는 한가지 기능이 더 필요해. 가운데에 공간을 두는 기능.
+> 매우 큰 장치에서는 엄지 손가락 이동이 힘들어서 양쪽으로 키를 분리하는 게 좋아.
+> 일반적인 분할 키보드 방식을 찾아보자.
+> 한국인과 미국인이 선호하는 분할 키보드 방식도 달라서, 가운데 있는 키는 양쪽에
+> 분산되어 있는 게 더 효율적이야."
+
+Stated requirements, in the maintainer's order:
+
+1. **Landscape only**, and a feature in addition to KP22's row geometry, not a
+   replacement for it.
+2. **A space in the middle**: the two halves are separated by a centre gap.
+3. **For very large devices**, because the thumb cannot travel that far: the
+   trigger is "very large", not "any landscape".
+4. **Find the conventional split-keyboard way** before inventing one — a survey
+   obligation, recorded in `docs/DESIGN-ANDROID-KEYPAD.md` §17.
+5. **Korean and American users prefer different split arrangements, so the keys
+   in the middle are distributed on both sides** rather than owned by one. This
+   is the requirement that decides the row rule below; it is not a preference
+   the implementation may drop.
+
+**Decided (the conventions plus the measurements that pin them):**
+
+- **Trigger — the platform's own tablet class.** The grid splits in landscape
+  when the display's SHORT side is ≥ 600 dp (Android's `sw600dp` breakpoint),
+  not when the width exceeds some number: a phone in landscape is 914×411 dp
+  and must not split, a tablet is 975×610 dp and must. Measured 2026-11-26, and
+  the measurement corrected the first draft: a *width* threshold of 600 dp would
+  have split every phone in landscape. The same measurement found that Gboard
+  on this AVD draws ONE keyboard across a 975 dp landscape display (no split),
+  so a vendor cannot be copied as a threshold — the platform's tablet class is
+  the reproducible rule.
+- **Centre gap — 15 % of the width, 48–180 dp.** A 975 dp display gets ~146 dp,
+  which leaves two ~414 dp halves — about a portrait phone's width, i.e. the
+  reach the picture's geometry was drawn for. PROVISIONAL: the percentage and
+  both bounds are measured against the AVD, not ruled.
+- **The two halves are equal width, and the gap is centred.** Each half divides
+  its own width (5 keys vs 4 keys in a half therefore differ in key width):
+  two thumb keyboards, not one grid with a hole.
+- **The centre keys are distributed** (requirement 5, stated as rules):
+  an even row halves (10 → 5/5); an odd row's middle key alternates sides by row
+  — `g` (row 2) → left, `b` (row 3) → right, the comma (row 4) → left; and the
+  **space bar is drawn on both sides**, because it is the centre key and both
+  thumbs need one. WHICH side starts the alternation is PROVISIONAL.
+- The centre-gap display and the second space bar are announced the same way as
+  everything else (KP20): each keycap keeps its name, and the two space bars
+  announce `스페이스` — the visual fact of a split keyboard, not a defect.
+
+The split's own palm margin is **not** a split property: the maintainer
+reported the edge contact as general and it became its own requirement, KP24
+(below). KP23 only says the margin applies to the half, not to the pair.
+
+*Implementation:* `KeypadGeometry.shouldSplit` / `splitGapDp`, `KeypadSplit`
+(the row rule), `KeypadView.gridGeometry` / `rowView` —
+`docs/DESIGN-ANDROID-KEYPAD.md#§17 The landscape split (KP23)`. *Verified by:*
+engine-android-e1 (`KeypadModelTest`: the trigger table, the gap and margin
+bounds, the alternating middle key, the two space bars, no key lost or
+duplicated, the symbol page under the same rule), engine-android-e2e
+(`tools/keypad-split-check.py` on a real 975×610 dp display: 5 split rows, a
+396 px centre gap, `g|h` and `c|v` boundaries, two space bars, both typing; and
+on the phone's own landscape: no gap, one space bar).
+
+### KP24. The palm margin at the display edge is a user setting, in every layout and orientation (DECIDED)
+
+The maintainer's reports, verbatim (2026-11-23), in the order they were given:
+
+> "the ui has too little gap on the edge. so that edge keys tends to be
+> unintentionally pressed with my palm touching there."
+
+> "it does in every layout."
+
+> "not just a problem of split keyboard."
+
+> "24dp는 너무 커. 왜 그 기준으로 정한 건데?"
+
+> "2%만 되어도 충분히 큰 것 같고, 설정할 수 있게 만들면 다양하게 실험해 보고
+> 최적을 찾을 수 있을 거야."
+
+**Decided:** the display edge is treated as a palm rest **everywhere the keypad is
+drawn** — Hangul text page, English text page, symbol page, portrait and
+landscape, split and unsplit — and **the size is the person's setting**, not a
+constant this implementation picks.
+
+- **The setting:** a percentage of the display width, chosen in the settings
+  window's 키패드 section ("가장자리 여백"): 여백 없음, 1 %, 2 %, 3 %, 5 %, 8 %.
+  Default **2 %** (the maintainer's "2%만 되어도 충분히 큰 것 같고"). Stored in
+  `hunmin.xml` as `keypad_edge_margin`; the keypad re-lays out on the press, so
+  the effect is visible with the window still over it.
+- **The rule is only the percentage:** `edgeInsetDp(percent, width)` = `width ×
+  percent / 100`, no floor, no cap and **no device-class branch**. Two earlier
+  versions had one — 24 dp for everyone, then 10 dp on a phone and 6 % on a
+  tablet. Both were this implementation guessing a hand; the maintainer rejected
+  both times ("24dp는 너무 커", then "2%만 되어도 충분히 큰 것 같고"), and the
+  third answer is the one that does not guess: give the number a home in the UI
+  and measure each choice on the device.
+- **0 % is a legal choice** and restores the picture's edge-to-edge grid (KP13)
+  exactly, which is what makes the comparison the maintainer wants possible.
+- **The picture's edge-to-edge default is amended** (KP13). So is its type scale:
+  a margin narrows the keys (at 2 % of a 411 dp phone the 10-across row goes
+  36.2 → 34.1 dp), and with fixed 19/10/9 sp the label and corner hint
+  overlapped at 8 % (measured). The label/hint/sublabel sizes now derive from the
+  page's narrowest regular key, and a sublabelled key lifts its main label — the
+  maintainer's condition is what governs: "글자가 겹치지만 않는다면" (KP16).
+
+Measured on the AVD 2026-11-26 (density 2.625, so 2 % of a 411 dp phone is 8 dp
+= 21 px of glass, 27 px to the key box): portrait text page 27 px, symbol page
+27 px, tablet split 2 % of 975 dp = 51 px, phone landscape 2 % of 914 dp plus the
+platform's 134 px cutout inset on the left. Choosing **8 % in the window** was
+measured end to end: the store holds `keypad_edge_margin=8`, the grid's margin
+tripled to ≥ 60 px, and the overlap guard still passes.
+
+*Implementation:* `EdgeMargin` (the choices and the default),
+`KeypadGeometry.edgeInsetDp`, `KeypadView.setEdgeMargin` / `gridGeometry` /
+`rowView` / `narrowestKeyDp`, `HunminPrefs.KEYPAD_EDGE_MARGIN`, the service's
+`readEdgeMargin` and `ImeSettings.onEdgeMarginChosen`, `OverlayActivity`'s
+키패드 section — `docs/DESIGN-ANDROID-KEYPAD.md#§16 Landscape (KP22)` (the width
+cost per percentage) and `#§17 The landscape split (KP23)`. *Verified by:*
+engine-android-e1 (`KeypadModelTest`: the choices round-trip, the percentage
+arithmetic per choice, and the key-width cost table), engine-android-e2e
+(`tools/keypad-split-check.py` with `--display-width-px` / `--min-edge-inset-px`
+on the text page in portrait, the symbol page, the phone's landscape and the
+tablet split at the default; then the settings window's 가장자리 여백 list, the
+8 % choice, the store's value and the widened margin re-measured).
+
+### KP25. Input cost: strokes over the minimum the final text needed, and the cause of every extra stroke (DECIDED)
+
+The maintainer's quality target (2026-12-01, verbatim):
+
+> "최종 문장을 만들기 위해 내가 입력해야 했던 최소한의 스트로크와 비교해서 얼마나
+> 더 많은 스트로크를 했는지를 비교해 봐야 해. 특히 입력 중에 삭제를 하고 재 입력한
+> 경우에, 특정 키 입력이 들어가지 않는 경우나, 엉뚱한 키가 눌린 경우들이 있는데, 그
+> 현상이 왜 발생했는지 로그로 확인할 수 있어야 제대로 된 평가를 할 수 있을 거야.
+> 일단은 이상적인 입력횟수 대비 10%까지 더 입력하는 것은 쓸만한 수준인 것으로
+> 판단할 게. 점점 이 수치를 개선해 가는 게 우리의 목표가 되어야 해. 이건 T2에서도
+> 동일하게 품질 목표로 삼아도 될 것 같아."
+
+**Decided:** typing cost is a measured quantity with a reported cause, not an
+impression:
+
+- **The metric.** `overhead = (actual strokes − ideal strokes) / ideal strokes`.
+  *Ideal* is the minimum keystrokes the FINAL text needs on the layout in force:
+  jamo expanded through the engine's own compose rules (ㅙ = ㅗ+ㅐ, ᆹ = ㅂ+ㅅ),
+  one per literal, one per space, one per Hangul↔Latin switch. *Actual* is the
+  strokes the trace recorded (every keycap press plus every gesture that typed).
+- **The target: 10 % is the usable line** ("10%까지 더 입력하는 것은 쓸만한
+  수준"). It is a threshold for judging a session, and the trend is the goal —
+  the number is expected to come down, not to sit at 10 %.
+- **Every extra stroke is attributed.** The four causes the maintainer named,
+  each its own count and its own log evidence:
+  | cause | how it is visible |
+  |---|---|
+  | correction (delete + retype) | the engine's DEL event (`char: "\x08"`) |
+  | dropped input ("특정 키 입력이 들어가지 않는") | a keycap press in `ui.trace` with no engine event answering it |
+  | wrong key ("엉뚱한 키가 눌린") | an engine event whose key is not the next one the text needed; the expected and the produced key are both printed |
+  | extra gesture/symbol strokes | the `ui.trace` gesture and symbol records |
+- **The log must be able to answer "why".** That is a requirement on the trace,
+  not on the person: a press that never reaches the adapter must leave a record
+  (the `ui: tap` line, added for this requirement — before it a dropped press was
+  indistinguishable from a press that never happened), and the engine's answer
+  must carry the key, the commit and the preedit (`e3.trace`, already the case).
+- **The ideal is verified, never asserted.** The derived key stream is replayed
+  through `hunmin-sim`; if the replay does not reproduce the text, the tool
+  refuses to print a ratio rather than divide by a wrong denominator
+  (`docs/CODE_RULES.md`).
+- **T2 shares the target.** The same definition and the same 10 % line govern
+  Track 2's design proposals (the maintainer: "이건 T2에서도 동일하게 품질 목표로
+  삼아도 될 것 같아"), recorded as a pointer in `docs/MILESTONES.md` §Track 2
+  rather than a second copy of the text here.
+
+*Implementation:* `tools/input-cost.py` (the evaluator and its `--selfcheck`),
+`UiTraceRecorder.tap` + `KeypadView.tap` (the press record) —
+`docs/INPUT-COST.md` is the procedure (how to record, pull and score a session).
+*Verified by:* `input-cost-selfcheck` (the classifier on synthetic logs: a match,
+a correction, one wrong key without a cascade, dropped input, and shift/mode taps
+counted as strokes with no engine answer), and the trace fields the device tier
+already exercises (`engine-android-e2e`).
+
+### KP26. Every press records WHERE in the keycap it landed, so hit-area errors are measurable (DECIDED)
+
+The maintainer's requirement (2026-12-01, verbatim):
+
+> "키보드 영역 내에 터치가 있었을 때, 그 좌표도 기록을 하니? 애매하게 키 사이가
+> 눌리거나, 다른 키와의 경계를 누르는 경우를 측정해 봐야 할 것 같아. 이 측정이
+> 중요한 게, 그런 식의 오타가 많다면, 그에 맞춰서 키 크기를 변경하거나, 혹은 키는
+> 그대로 두고 인식하는 영역을 조정하거나 하는 게 유용할 것 같거든?"
+
+Check performed before this requirement was written: the trace carried no usable
+position. `ui: gesture` held `dx`/`dy` — displacement *from* the down point, which
+is 0 for a tap — and `ui: tap` held the key identity only. A press on the seam
+between two keys and a press in the centre of one were therefore identical in the
+log, and the "ambiguous press" class the maintainer wants measured could not be
+counted at all.
+
+**Decided:** every press records its point **in the keycap's own coordinate
+system together with the keycap's size**, so the data survives a density or
+geometry change:
+
+```
+{"ui": "touch", "page": "TEXT", "key": "q", "kind": "CHARACTER",
+ "x": 51.0, "y": 60.0, "w": 102, "h": 121}
+```
+
+- Logged on ACTION_DOWN, before any gesture decision, so a press that becomes a
+  swipe or that is declined still carries its point.
+- The point is raw pixels *and* `w`/`h` are logged with it: the reader normalises
+  (`x/w`, `y/h`), so a keycap resized tomorrow does not move yesterday's points.
+- `tools/touch-geometry.py` turns the records into what the question needs: per
+  key, the press count, the **centroid** (where the person aims), the **spread**
+  (how consistently) and the **near-edge share** (how often the press was one
+  rounding error from a neighbour). Its `--selfcheck` is ctest
+  `touch-geometry-selfcheck`, and it refuses to report from zero records rather
+  than printing an empty table that reads as "every key is centred".
+- What this does **not** decide, and does not implement: changing key sizes or
+  shifting hit areas from the measured centroids. That is a design proposal with
+  its own gate — `docs/PLAN-0.5.md` row `P05-KEY-GEOM`, where the idea, the
+  evidence it needs and the per-user/per-device question are recorded.
+
+*Implementation:* `UiTraceRecorder.touch` + `KeypadView`'s ACTION_DOWN branch,
+`tools/touch-geometry.py` — procedure and analysis in `docs/TOUCH-GEOMETRY.md`.
+*Verified by:* `touch-geometry-selfcheck` (centred, off-centre, edge-heavy
+distributions and the filters), and a measured capture on the AVD (three taps →
+`x/y/w/h` per key).

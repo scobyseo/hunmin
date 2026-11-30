@@ -23,6 +23,7 @@ package org.hunmin.ime
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -290,6 +291,8 @@ class KeypadModelTest {
         assertTrue(rows.flatten().none { it.kind == KeypadKey.Kind.SHIFT })
     }
 
+    // ------------------------------------------------------------ KP20 / KP21 / KP22 (#296)
+
     @Test
     fun `the numeric pad is the #333 inventory, directly committed`() {
         val screen = SymbolScreen.parse(File(repoRoot,
@@ -323,13 +326,229 @@ class KeypadModelTest {
     }
 
     @Test
-    fun `content descs name identities, not labels`() {
+    fun `test ids name identities, not labels`() {
+        // The identity is what the device tier selects a keycap by. It is NOT
+        // the announced name: the view puts it on the node's view-id resource
+        // name, which a screen reader never speaks, and puts the label / action
+        // name in the contentDescription. (Upstream's KP18 is the kaomoji page;
+        // this requirement is renumbered — see docs/SPEC-ANDROID-KEYPAD.md.)
         val rows = KeypadModel.textRows(caps("dubeolsik"), shift = false)
         val q = rows.flatten().first { it.id == "q" }
-        assertEquals("key:q", q.contentDesc)
+        assertEquals("key:q", q.testId)
+        assertEquals("ㅂ", q.label)
         val symbol = KeypadModel.symbolRows(SymbolScreen.parse(symbolAsset.readText()))
             .flatten().first { it.kind == KeypadKey.Kind.SYMBOL }
-        assertEquals("symbol:${symbol.id}", symbol.contentDesc)
+        assertEquals("symbol:${symbol.id}", symbol.testId)
+    }
+
+    @Test
+    fun `every functional key has an identity that is not its label`() {
+        // KP20's premise, pinned without a view: the identity tokens are
+        // machine strings (`fn:space`), so announcing them is the defect
+        // #296 fixes. A functional key's label is a glyph or a word, never
+        // equal to the id — the view must therefore build its own name.
+        val rows = KeypadModel.textRows(caps("dubeolsik"), shift = false)
+        val functional = rows.flatten().filter {
+            it.kind == KeypadKey.Kind.FUNCTION || it.kind == KeypadKey.Kind.SHIFT ||
+                it.kind == KeypadKey.Kind.MODE || it.kind == KeypadKey.Kind.SYMBOLS_PAGE
+        }
+        assertTrue("the picture has functional keys", functional.isNotEmpty())
+        for (key in functional) {
+            assertTrue("${key.id} has an identity", key.testId.isNotEmpty())
+            assertNotEquals("${key.id} announces its identity", key.id, key.testId)
+            assertTrue(
+                "${key.id} identity is machine-shaped",
+                key.testId.startsWith("fn:") || key.testId.startsWith("key:"),
+            )
+        }
+    }
+
+    @Test
+    fun `landscape rows keep the grid within half the display`() {
+        // KP22. Measured AVD 2026-11-23: 411 dp of landscape height, 5 rows of
+        // 46 dp + gaps = 250 dp, i.e. 61% of the display — the editor above the
+        // keyboard is squeezed. The rule: at most MAX_SCREEN_FRACTION.
+        val gridDp = { h: Int -> KeypadGeometry.ROWS * h + KeypadGeometry.ROW_GAP_DP * KeypadGeometry.ROWS }
+        for (screen in listOf(411, 480, 640, 914)) {
+            val h = KeypadGeometry.rowHeightDp(landscape = true, screenHeightDp = screen)
+            assertTrue("row height $h on ${screen}dp is usable", h >= KeypadGeometry.MIN_ROW_DP)
+            assertTrue(
+                "grid ${gridDp(h)}dp on ${screen}dp stays within half",
+                gridDp(h) <= screen * KeypadGeometry.MAX_SCREEN_FRACTION,
+            )
+        }
+        // Portrait is the picture's 46 dp, whatever the height.
+        for (screen in listOf(411, 914)) {
+            assertEquals(46, KeypadGeometry.rowHeightDp(landscape = false, screenHeightDp = screen))
+        }
+        // The floor wins over the share on a screen too short for both: a row
+        // below MIN_ROW_DP stops being a touch target, and the target wins.
+        val tiny = 240
+        val h = KeypadGeometry.rowHeightDp(landscape = true, screenHeightDp = tiny)
+        assertEquals(KeypadGeometry.MIN_ROW_DP, h)
+    }
+
+    // ------------------------------------------------------------ KP23 split (#296)
+
+    @Test
+    fun `only a tablet-class landscape display splits`() {
+        // KP23: landscape only (the maintainer's words name landscape), and only
+        // where the SHORT side is tablet-sized (Android's sw600dp breakpoint).
+        // Measured 2026-11-26: Gboard on this AVD does NOT split on a
+        // 975x610 dp landscape display, so its trigger is not a width — ours is
+        // the platform's tablet class, which is also what "매우 큰 장치" means.
+        assertTrue("a 975x610 dp tablet in landscape",
+            KeypadGeometry.shouldSplit(landscape = true, shortSideDp = 610))
+        assertTrue(KeypadGeometry.shouldSplit(landscape = true, shortSideDp = 600))
+        assertFalse("a phone in landscape (411 dp short side) must not split",
+            KeypadGeometry.shouldSplit(landscape = true, shortSideDp = 411))
+        assertFalse("one dp under the breakpoint",
+            KeypadGeometry.shouldSplit(landscape = true, shortSideDp = 599))
+        assertFalse("portrait never splits, however wide the short side",
+            KeypadGeometry.shouldSplit(landscape = false, shortSideDp = 1200))
+    }
+
+    @Test
+    fun `the centre gap follows the width, between a floor and a cap`() {
+        // KP23: 15% of the width, floored at 48 dp and capped at 180 dp.
+        assertEquals(90, KeypadGeometry.splitGapDp(600))
+        assertEquals(153, KeypadGeometry.splitGapDp(1024))
+        assertEquals(KeypadGeometry.SPLIT_GAP_MIN_DP, KeypadGeometry.splitGapDp(300))
+        assertEquals(KeypadGeometry.SPLIT_GAP_MAX_DP, KeypadGeometry.splitGapDp(2400))
+        // Each half ends up about a portrait keypad wide: the gap is what makes
+        // the reach in a split the reach the picture was drawn for.
+        for (width in listOf(600, 800, 914, 1024, 1280)) {
+            val half = (width - KeypadGeometry.splitGapDp(width)) / 2
+            assertTrue("a $width dp display leaves a half of $half dp", half >= 240)
+        }
+    }
+
+    @Test
+    fun `an odd row's middle key alternates sides, so the centre is distributed`() {
+        // KP23, the maintainer's rule: "가운데 있는 키는 양쪽에 분산되어 있는 게 더
+        // 효율적이야". Even counts halve; odd counts give the middle key to the
+        // left on an even row index and to the right on an odd one.
+        assertEquals(5, KeypadSplit.leftCount(10, rowIndex = 1))
+        assertEquals(6, KeypadSplit.leftCount(12, rowIndex = 1))
+        assertEquals(3, KeypadSplit.leftCount(6, rowIndex = 3))
+        // The picture's odd rows: row 2 (…g h…) -> g on the LEFT, row 3
+        // (…b n…) -> b on the RIGHT, row 4 (the bottom row, 5 after the shared
+        // space) -> the comma on the LEFT.
+        assertEquals(5, KeypadSplit.leftCount(9, rowIndex = 2))
+        assertEquals(4, KeypadSplit.leftCount(9, rowIndex = 3))
+        assertEquals(3, KeypadSplit.leftCount(5, rowIndex = 4))
+    }
+
+    @Test
+    fun `the space bar is drawn on both sides and nothing else is duplicated`() {
+        val rows = KeypadModel.textRows(caps("dubeolsik"), shift = false)
+        val bottom = rows[4]
+        val (left, right) = KeypadSplit.split(4, bottom)
+        assertEquals("one space per thumb", 1, left.count { it.id == "space" })
+        assertEquals(1, right.count { it.id == "space" })
+        assertEquals(
+            "the bottom row divides 한/영 기호 , | . ⏎ around the shared space",
+            listOf("language-toggle", "symbols-page", ",", "space"),
+            left.map { it.id },
+        )
+        assertEquals(listOf("space", ".", "enter"), right.map { it.id })
+        // Nothing else is duplicated, and every key survives.
+        for ((index, row) in rows.withIndex()) {
+            val (l, r) = KeypadSplit.split(index, row)
+            val original = row.map { it.id }
+            val rebuilt = (l + r).map { it.id }.toSet()
+            assertEquals("row $index keeps its key set", original.toSet(), rebuilt)
+            val duplicated = (l.map { it.id } + r.map { it.id })
+                .groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+            assertEquals(
+                "row $index duplicates only the space",
+                if ("space" in original) setOf("space") else emptySet<String>(),
+                duplicated,
+            )
+        }
+    }
+
+    @Test
+    fun `the picture's middle keys land on the sides the rule names`() {
+        val rows = KeypadModel.textRows(caps("dubeolsik"), shift = false)
+        // Row 2 is q..p (10, no centre key); row 3 is a..l (9, middle g).
+        val (homeLeft, homeRight) = KeypadSplit.split(2, rows[2])
+        assertEquals(listOf("a", "s", "d", "f", "g"), homeLeft.map { it.id })
+        assertEquals(listOf("h", "j", "k", "l"), homeRight.map { it.id })
+        // Row 4 draws ⇧ + z..m + ⌫ (9); the middle LETTER is b.
+        val (bottomLeft, bottomRight) = KeypadSplit.split(3, rows[3])
+        assertEquals(listOf("z", "x", "c"),
+            bottomLeft.filter { it.kind == KeypadKey.Kind.CHARACTER }.map { it.id })
+        assertEquals(listOf("v", "b", "n", "m"),
+            bottomRight.filter { it.kind == KeypadKey.Kind.CHARACTER }.map { it.id })
+        assertEquals("the shift and backspace split with the row",
+            listOf("shift", "backspace"),
+            listOf(bottomLeft.first().id, bottomRight.last().id))
+    }
+
+    @Test
+    fun `the symbol page splits by the same rule`() {
+        val screen = SymbolScreen.parse(symbolAsset.readText())
+        val rows = KeypadModel.symbolRows(screen)
+        for ((index, row) in rows.withIndex()) {
+            val (left, right) = KeypadSplit.split(index, row)
+            assertTrue("row $index has a left half", left.isNotEmpty())
+            assertTrue("row $index has a right half", right.isNotEmpty())
+            assertEquals("row $index keeps every symbol",
+                row.map { it.id }.toSet(), (left + right).map { it.id }.toSet())
+        }
+        // The last symbol row is 5 keys (한/영 arrows): its middle (up) goes
+        // left, so the arrows are 3/2.
+        assertEquals(3, KeypadSplit.leftCount(5, rowIndex = 4))
+    }
+
+    @Test
+    fun `the palm margin is a setting, and its percentages are what they say`() {
+        // KP24. Two first values were rejected by the maintainer — "24dp는 너무
+        // 커", then "2%만 되어도 충분히 큰 것 같고, 설정할 수 있게 만들면 다양하게
+        // 실험해 보고 최적을 찾을 수 있을 거야" — so the number is a store-backed
+        // percentage, and the grid reads it in every layout and both orientations.
+        assertEquals(EdgeMargin.TWO, EdgeMargin.DEFAULT)
+        // A store value round-trips; anything unknown is the default rather than
+        // a crash (a store from a future version).
+        for (m in EdgeMargin.entries) assertEquals(m, EdgeMargin.of(m.percent))
+        assertEquals(EdgeMargin.DEFAULT, EdgeMargin.of(null))
+        assertEquals(EdgeMargin.DEFAULT, EdgeMargin.of(99))
+        assertEquals("0 % is a legal choice: the picture's edge-to-edge grid", 0, EdgeMargin.NONE.percent)
+        // Percent of the display width, and nothing else: no floor, no cap, no
+        // device-class branch — the person's choice is the whole rule.
+        assertEquals(0, KeypadGeometry.edgeInsetDp(EdgeMargin.NONE.percent, 411))
+        assertEquals(4, KeypadGeometry.edgeInsetDp(EdgeMargin.ONE.percent, 411))
+        assertEquals(8, KeypadGeometry.edgeInsetDp(EdgeMargin.TWO.percent, 411))
+        assertEquals(12, KeypadGeometry.edgeInsetDp(EdgeMargin.THREE.percent, 411))
+        assertEquals(19, KeypadGeometry.edgeInsetDp(EdgeMargin.TWO.percent, 975))
+        assertEquals(78, KeypadGeometry.edgeInsetDp(EdgeMargin.EIGHT.percent, 975))
+        // What each choice costs on a 411 dp phone's 10-across row: the key
+        // width the picture drew, minus twice the margin. The table is the
+        // experiment the maintainer asked to be able to run.
+        val keyAt = { percent: Int -> (411 - 2 * KeypadGeometry.edgeInsetDp(percent, 411)) / 10f - 5 }
+        assertTrue("no margin keeps the picture's 35.7 dp", keyAt(0) >= 35.6f)
+        assertTrue("2% keeps 94% of it: ${keyAt(2)} dp", keyAt(2) >= 34f)
+        assertTrue("8% costs a fifth of the key: ${keyAt(8)} dp", keyAt(8) <= 30f)
+    }
+
+    @Test
+    fun `the keyboard-vibration switch gates the call, the public switch gates the effect`() {
+        // KP21. Measured on the AVD 2026-11-23 with the app's gate bypassed and
+        // the platform's own vibration record read back: the platform plays the
+        // effect with keyboard_vibration_enabled=0 (so the IME must gate the
+        // call), and records `ignored_for_settings` with
+        // haptic_feedback_enabled=0 (so the platform gates the effect). This
+        // table is the IME's half.
+        assertTrue(KeypadHaptics.enabled(keyboardVibration = 1, hapticFeedback = 1))
+        assertFalse(KeypadHaptics.enabled(keyboardVibration = 0, hapticFeedback = 1))
+        assertTrue("the keyboard switch decides the call; the platform still filters the effect",
+            KeypadHaptics.enabled(keyboardVibration = 1, hapticFeedback = 0))
+        assertFalse(KeypadHaptics.enabled(keyboardVibration = 0, hapticFeedback = 0))
+        // No keyboard switch on this platform: the public switch decides.
+        assertTrue(KeypadHaptics.enabled(KeypadHaptics.UNSET, hapticFeedback = 1))
+        assertFalse(KeypadHaptics.enabled(KeypadHaptics.UNSET, hapticFeedback = 0))
+        assertEquals("keyboard_vibration_enabled", KeypadHaptics.KEYBOARD_VIBRATION_ENABLED)
     }
 
     // ------------------------------------------------------------ state
