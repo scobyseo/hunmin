@@ -213,15 +213,16 @@ focus_editor() {
   "$ADB" shell wm dismiss-keyguard >/dev/null 2>&1 || true
   "$ADB" shell am force-stop "$EDITOR_PKG" >/dev/null 2>&1 || true
   "$ADB" shell pm clear "$EDITOR_PKG" >/dev/null 2>&1 || true
-  # Three attempts, not one. MEASURED 2026-11-26 on the unaccelerated AVD after
-  # a fresh boot: the activity was started but not yet in the hierarchy at the
-  # first dump, so `tap_resource_id` returned 1 and the whole tier reported
-  # "cannot launch and focus the test editor" — a skip for a device that was
-  # merely slow. A retry here costs nothing on a healthy device.
+  # Five attempts, not one. MEASURED 2026-11-26 and again 2026-12-01 on the
+  # unaccelerated AVD after a fresh boot: the activity was started but not yet in
+  # the hierarchy at the first dump, so `tap_resource_id` returned 1 and the whole
+  # tier reported "cannot launch and focus the test editor" — a skip for a device
+  # that was merely slow. Each attempt costs a dump, so this is only paid on a
+  # cold or wedged device.
   local attempt
-  for attempt in 1 2 3; do
+  for attempt in 1 2 3 4 5; do
     "$ADB" shell am start -n "$EDITOR_ACTIVITY" >/dev/null 2>&1 || continue
-    sleep 2
+    sleep 3
     tap_resource_id "$EDITOR_ID" >/dev/null 2>&1 && return 0
     sleep 2
   done
