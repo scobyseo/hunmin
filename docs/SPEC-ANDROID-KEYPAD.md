@@ -801,5 +801,8 @@ engine-android-e1 (origin-to-feedback table, JVM) and engine-android-e2e (the
 shared rounds stay green). The environment-bound focus-rebind round is
 `tools/android-toast-origin-check.sh`: an A/B on the AVD showed the pre-fix
 keypad tap appending a resumed UI-trace session and starting `OverlayActivity`,
-while the fixed APK did neither for the keypad or the strip; the hardware
-key still starts it. *Refuted by:* none yet.
+while the fixed APK did neither for the keypad or the strip. The same round on
+the maintainer's USB phone (R5KL808WBPN, `HUNMIN_PRESERVE_DEVICE=1`) confirmed
+it there: resumed sessions stayed at 3 across both UI taps, no `OverlayActivity`
+start followed either, both keycap labels followed the mode, and keycode 218
+started one `OverlayActivity` while switching back. *Refuted by:* none yet.
