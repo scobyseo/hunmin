@@ -686,6 +686,13 @@ class KeypadView(context: Context) : LinearLayout(context) {
     }
 
     private fun tap(key: KeypadKey) {
+        /* KP25 (input cost): every press is recorded BEFORE the engine answers,
+         * so a press that produces no engine event is visible as a dropped tap
+         * rather than as "nothing happened". See docs/INPUT-COST.md. */
+        UiTraceRecorder.tap(
+            state.page.name, key.id, key.kind.name,
+            key.keyCode, if (state.shiftActive) KeypadModel.META_SHIFT_ON else 0,
+        )
         when (key.kind) {
             KeypadKey.Kind.CHARACTER, KeypadKey.Kind.DIGIT -> {
                 // The one-shot shift rides the metaState, exactly as a hardware

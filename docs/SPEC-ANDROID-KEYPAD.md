@@ -1041,3 +1041,56 @@ arithmetic per choice, and the key-width cost table), engine-android-e2e
 on the text page in portrait, the symbol page, the phone's landscape and the
 tablet split at the default; then the settings window's 가장자리 여백 list, the
 8 % choice, the store's value and the widened margin re-measured).
+
+### KP25. Input cost: strokes over the minimum the final text needed, and the cause of every extra stroke (DECIDED)
+
+The maintainer's quality target (2026-12-01, verbatim):
+
+> "최종 문장을 만들기 위해 내가 입력해야 했던 최소한의 스트로크와 비교해서 얼마나
+> 더 많은 스트로크를 했는지를 비교해 봐야 해. 특히 입력 중에 삭제를 하고 재 입력한
+> 경우에, 특정 키 입력이 들어가지 않는 경우나, 엉뚱한 키가 눌린 경우들이 있는데, 그
+> 현상이 왜 발생했는지 로그로 확인할 수 있어야 제대로 된 평가를 할 수 있을 거야.
+> 일단은 이상적인 입력횟수 대비 10%까지 더 입력하는 것은 쓸만한 수준인 것으로
+> 판단할 게. 점점 이 수치를 개선해 가는 게 우리의 목표가 되어야 해. 이건 T2에서도
+> 동일하게 품질 목표로 삼아도 될 것 같아."
+
+**Decided:** typing cost is a measured quantity with a reported cause, not an
+impression:
+
+- **The metric.** `overhead = (actual strokes − ideal strokes) / ideal strokes`.
+  *Ideal* is the minimum keystrokes the FINAL text needs on the layout in force:
+  jamo expanded through the engine's own compose rules (ㅙ = ㅗ+ㅐ, ᆹ = ㅂ+ㅅ),
+  one per literal, one per space, one per Hangul↔Latin switch. *Actual* is the
+  strokes the trace recorded (every keycap press plus every gesture that typed).
+- **The target: 10 % is the usable line** ("10%까지 더 입력하는 것은 쓸만한
+  수준"). It is a threshold for judging a session, and the trend is the goal —
+  the number is expected to come down, not to sit at 10 %.
+- **Every extra stroke is attributed.** The four causes the maintainer named,
+  each its own count and its own log evidence:
+  | cause | how it is visible |
+  |---|---|
+  | correction (delete + retype) | the engine's DEL event (`char: "\x08"`) |
+  | dropped input ("특정 키 입력이 들어가지 않는") | a keycap press in `ui.trace` with no engine event answering it |
+  | wrong key ("엉뚱한 키가 눌린") | an engine event whose key is not the next one the text needed; the expected and the produced key are both printed |
+  | extra gesture/symbol strokes | the `ui.trace` gesture and symbol records |
+- **The log must be able to answer "why".** That is a requirement on the trace,
+  not on the person: a press that never reaches the adapter must leave a record
+  (the `ui: tap` line, added for this requirement — before it a dropped press was
+  indistinguishable from a press that never happened), and the engine's answer
+  must carry the key, the commit and the preedit (`e3.trace`, already the case).
+- **The ideal is verified, never asserted.** The derived key stream is replayed
+  through `hunmin-sim`; if the replay does not reproduce the text, the tool
+  refuses to print a ratio rather than divide by a wrong denominator
+  (`docs/CODE_RULES.md`).
+- **T2 shares the target.** The same definition and the same 10 % line govern
+  Track 2's design proposals (the maintainer: "이건 T2에서도 동일하게 품질 목표로
+  삼아도 될 것 같아"), recorded as a pointer in `docs/MILESTONES.md` §Track 2
+  rather than a second copy of the text here.
+
+*Implementation:* `tools/input-cost.py` (the evaluator and its `--selfcheck`),
+`UiTraceRecorder.tap` + `KeypadView.tap` (the press record) —
+`docs/INPUT-COST.md` is the procedure (how to record, pull and score a session).
+*Verified by:* `input-cost-selfcheck` (the classifier on synthetic logs: a match,
+a correction, one wrong key without a cascade, dropped input, and shift/mode taps
+counted as strokes with no engine answer), and the trace fields the device tier
+already exercises (`engine-android-e2e`).

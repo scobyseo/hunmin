@@ -338,6 +338,12 @@ are quoted in `wiki/raw/sessions/2026-11-27-t2-direction-and-the-three-proposals
   measurement terms (`docs/MODES-MEASUREMENT.md`); a gate passing is not a design
   being chosen.
 - **A ruling stays the maintainer's.** Issues carry measurements and options.
+- **The quality target is KP25's** (maintainer, 2026-12-01: "이건 T2에서도 동일하게
+  품질 목표로 삼아도 될 것 같아"). Typing cost — strokes over the minimum the final
+  text needed — is measured and attributed the same way for this track's designs
+  as for the keypad; the definition, the 10 % usable line and the procedure live
+  in `docs/SPEC-ANDROID-KEYPAD.md#§KP25` and `docs/INPUT-COST.md`, and are not
+  restated here.
 - The track exits on **a comparison the maintainer can choose from**, not on a
   greener number for one design.
 

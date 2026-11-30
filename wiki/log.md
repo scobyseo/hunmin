@@ -1849,3 +1849,19 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
 - Two bugs came out of the corrections: `screenHeightDp` is the long side in
   portrait (fixed to min(w,h)); and the e2e's store check looked for the
   `<string>` shape while `putInt` writes `<int>`, so the tier exited silently.
+
+## [2026-12-01] create | KP25: typing cost is measured as strokes over the minimum (issue #296)
+
+- The maintainer set the evaluation: ideal strokes vs actual, every extra stroke
+  attributed (correction / dropped press / wrong key / extra gesture), 10 % over
+  the ideal declared usable, improving it the goal, and the same target for T2.
+  Recorded as `docs/SPEC-ANDROID-KEYPAD.md#§KP25` with the words verbatim.
+- Built `tools/input-cost.py`: ideal derived from the layout's own data (jamo →
+  key, compose rules → keystrokes, one stroke per literal/space/mode switch) and
+  **verified by a `hunmin-sim` replay** — it refuses to report on an ideal that
+  does not reproduce the text. Synthetic selfcheck registered as ctest
+  `input-cost-selfcheck`.
+- Added `ui: tap` to the UI trace, because a press that never reached the adapter
+  left no evidence at all: "특정 키 입력이 들어가지 않는" was invisible before it.
+- Measured on the AVD: 안녕 = 6 ideal strokes, 10 typed with a 2× delete + retype =
+  +66.7 %, both corrections named in the detail. Procedure: `docs/INPUT-COST.md`.

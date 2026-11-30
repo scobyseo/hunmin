@@ -86,6 +86,28 @@ object UiTraceRecorder {
         )
     }
 
+    /**
+     * A keycap TAP — the input side, before the engine answers.
+     *
+     * WHY THIS EXISTS. `e3.trace` records what the ADAPTER decided, so a press
+     * that never reached it (no input connection, a declined dispatch, a tap on
+     * a key whose callback is not wired) left no record at all — and an
+     * evaluation of typing cost cannot tell "I typed it and nothing happened"
+     * from "I never typed it". This line makes every press visible; the engine's
+     * answer is the `e3.trace` event that follows (or the absence of one).
+     *
+     * [keyCode]/[meta] are what the tap resolved to, so a wrong-key analysis can
+     * compare the keycap the person hit with the character the engine produced.
+     */
+    fun tap(page: String, key: String, kind: String, keyCode: Int, meta: Int) {
+        if (!open) return
+        write(
+            """{"ui": "tap", "page": "${HunminTraceRecorder.escape(page)}", """ +
+                """"key": "${HunminTraceRecorder.escape(key)}", "kind": "$kind", """ +
+                """"keycode": $keyCode, "meta": $meta}"""
+        )
+    }
+
     /** A direct symbol commit (KP11): the page it came from, the whole entry. */
     fun symbol(page: String, entry: String) {
         if (!open) return
