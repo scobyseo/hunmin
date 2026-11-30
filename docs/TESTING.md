@@ -1431,23 +1431,23 @@ event's own modifiers.
   두벌식 word, backspace/enter, shift on the frequent keys, and KP14's swipe
   delete per unit. A tap is selected by the keycap node's **view-id resource
   name** (`org.hunmin.ime:id/key:q`), never by its contentDescription — that is
-  the announced name since #296 (KP18), and before it the identity itself was
+  the announced name since #296 (KP20), and before it the identity itself was
   leaked to the accessibility tree as `content-desc="key:q"` (measured). #296
   added three measurement-only assertions on top: `tools/keycap-accessibility-check.py`
   (every keycap named, no name equal to an identity), the platform's vibration
-  record in both switch arms via `dumpsys vibrator_manager` (KP19), and
-  `tools/keypad-geometry-check.py` after a real rotation (KP20). Flake modes
+  record in both switch arms via `dumpsys vibrator_manager` (KP21), and
+  `tools/keypad-geometry-check.py` after a real rotation (KP22). Flake modes
   measured and fixed rather than retried away: a refused UiAutomation
   registration used to make `dump_ui` return the PREVIOUS dump, and a keycap
   absent from one dump is retried once.
-  **KP21's split arm** (added 2026-11-26) runs on a tablet-sized display made
+  **KP23's split arm** (added 2026-11-26) runs on a tablet-sized display made
   with `wm size 2560x1600` (975x610 dp, short side >= 600): `tools/keypad-split-check.py`
   asserts five split rows, the centre gap between the keys the distribution rule
   names (`g|h`, `c|v`), the palm margin at each display edge (≥ 100 px on the
   overridden 2560 px display — the maintainer's "edge keys … pressed with my
   palm"), one space bar per thumb, and that both space bars and both halves
   type; the same margin check runs on the portrait text page, on the symbol
-  page and on the phone's landscape, because KP22's margin is not a split
+  page and on the phone's landscape, because KP24's margin is not a split
   property ("it does in every layout"), and the 키패드 section's
   가장자리 여백 list is driven for real: 8 % is chosen in the window, the
   stored `keypad_edge_margin=8` is read back and the widened margin is

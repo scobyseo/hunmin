@@ -42,7 +42,7 @@ platform's own opt-in: `adb shell settings put secure show_ime_with_hard_keyboar
 
 ## Steps
 
-### Accessibility names (KP18)
+### Accessibility names (KP20)
 
 1. **Every key announces what it types.** With TalkBack on, focus (swipe right)
    the letter keys in 두벌식 mode: each says its jamo (`ㅂ`, `ㅈ`, `ㄷ`…), not a
@@ -63,7 +63,7 @@ platform's own opt-in: `adb shell settings put secure show_ime_with_hard_keyboar
    item the host cannot measure — there is no speech output — so it is the
    reason this checklist exists.
 
-### Haptics (KP19)
+### Haptics (KP21)
 
 7. **One tap per press.** With keyboard vibration ON, tapping a key gives one
    short click; holding and sliding off still gives one (the press), and the
@@ -79,7 +79,7 @@ platform's own opt-in: `adb shell settings put secure show_ime_with_hard_keyboar
 10. **The key-click sound stays off.** No sound effect on a key press (the
     platform sound belongs to hardware keyboards).
 
-### Landscape (KP20)
+### Landscape (KP22)
 
 11. **Rotate with the keyboard up.** The grid re-lays out without restarting the
     IME, the rows are visibly shorter than in portrait, and the editor above
@@ -94,7 +94,7 @@ platform's own opt-in: `adb shell settings put secure show_ime_with_hard_keyboar
     the device and the share — that conflict is known and recorded in
     `docs/DESIGN-ANDROID-KEYPAD.md` §16; it should be measured, not discovered.
 
-### The landscape split (KP21)
+### The landscape split (KP23)
 
 15. **A tablet in landscape splits; a phone does not.** On a tablet (short side
     ≥ 600 dp) rotate to landscape with the keyboard up: the grid separates into

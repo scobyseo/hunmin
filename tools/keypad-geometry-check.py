@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure the keypad's grid against the display height (KP20, #296).
+"""Measure the keypad's grid against the display height (KP22, #296).
 
 WHAT THIS PROVES. In portrait the grid is the mockup picture's 46 dp rows. In
 LANDSCAPE the same rows are too tall: five rows of 46 dp plus gaps is ~250 dp,
@@ -17,7 +17,7 @@ It prints the grid's top, height, row height and share of the display, and
 exits 1 when the grid is taller than F of the display height.
 
 The keycaps are the nodes whose view-id resource name is
-`org.hunmin.ime:id/{key,fn,symbol}:…` (KP18's identity channel).
+`org.hunmin.ime:id/{key,fn,symbol}:…` (KP20's identity channel).
 """
 import argparse
 import sys

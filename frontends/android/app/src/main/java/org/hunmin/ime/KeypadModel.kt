@@ -178,7 +178,7 @@ data class KeypadKey(
      * labels: a label is a display choice (jamo today, something else
      * tomorrow), the id is the key's identity across modes and layouts.
      *
-     * It is NOT the accessible name (KP18, issue #296). It reaches the platform
+     * It is NOT the accessible name (KP20, issue #296). It reaches the platform
      * hierarchy as the node's view-id resource name, which selectors use and a
      * screen reader never speaks; the announced name is KeypadView's, built
      * from the label and the functional key's action. Before #296 the identity
@@ -620,7 +620,7 @@ enum class GestureAction {
 }
 
 /**
- * The keypad's vertical geometry (KP20, issue #296).
+ * The keypad's vertical geometry (KP22, issue #296).
  *
  * The portrait row height is the mockup picture's 46 dp (KP13), transcribed dp
  * for dp. In LANDSCAPE that height is wrong: five rows at 46 dp plus the 5 dp
@@ -654,7 +654,7 @@ object KeypadGeometry {
     const val MIN_ROW_DP = 30
 
     /**
-     * KP21: the shortest display side at which the grid splits. 600 dp is
+     * KP23: the shortest display side at which the grid splits. 600 dp is
      * Android's own "tablet" breakpoint (the `sw600dp` resource qualifier), used
      * instead of guessed: the maintainer's words are "매우 큰 장치" (very large
      * devices), and a phone in landscape must NOT split — its 914x411 dp
@@ -667,10 +667,10 @@ object KeypadGeometry {
      */
     const val SPLIT_MIN_SHORT_SIDE_DP = 600
 
-    /** KP21: the centre gap, as a share of the display width. PROVISIONAL. */
+    /** KP23: the centre gap, as a share of the display width. PROVISIONAL. */
     const val SPLIT_GAP_FRACTION = 0.15f
 
-    /** KP21: the gap's bounds in dp. PROVISIONAL — the floor keeps the two
+    /** KP23: the gap's bounds in dp. PROVISIONAL — the floor keeps the two
      *  sides visibly separate on a just-wide-enough display, the cap stops the
      *  gap outrunning the keys on a tablet. */
     const val SPLIT_GAP_MIN_DP = 48
@@ -695,7 +695,7 @@ object KeypadGeometry {
     }
 
     /**
-     * KP21: does the grid split into a left and a right half? Landscape only
+     * KP23: does the grid split into a left and a right half? Landscape only
      * (the maintainer's words name landscape), and only on a display whose
      * SHORT side is tablet-sized ([SPLIT_MIN_SHORT_SIDE_DP]) — a phone in
      * landscape has no unreachable centre.
@@ -708,7 +708,7 @@ object KeypadGeometry {
         landscape && shortSideDp >= SPLIT_MIN_SHORT_SIDE_DP
 
     /**
-     * KP21: the centre gap in dp. Sized so each half ends up roughly a PORTRAIT
+     * KP23: the centre gap in dp. Sized so each half ends up roughly a PORTRAIT
      * keypad's width (a 914 dp landscape display minus a 137 dp gap leaves two
      * ~388 dp halves): thumb reach in the split is thumb reach in portrait,
      * which is the reach the picture's geometry was drawn for.
@@ -717,7 +717,7 @@ object KeypadGeometry {
         (screenWidthDp * SPLIT_GAP_FRACTION).toInt().coerceIn(SPLIT_GAP_MIN_DP, SPLIT_GAP_MAX_DP)
 
     /**
-     * KP22: the margin between an outermost key and the display edge, in dp, for
+     * KP24: the margin between an outermost key and the display edge, in dp, for
      * the chosen [EdgeMargin] percentage of the display width. Used by every page
      * in every orientation — it is not a split-only value.
      */
@@ -726,7 +726,7 @@ object KeypadGeometry {
 }
 
 /**
- * KP22's palm margin as a SETTING — the maintainer's decision after two wrong
+ * KP24's palm margin as a SETTING — the maintainer's decision after two wrong
  * first values, verbatim (2026-11-23):
  *
  * > "24dp는 너무 커."
@@ -763,7 +763,7 @@ enum class EdgeMargin(val percent: Int, val label: String) {
 }
 
 /**
- * KP21: how one row is divided between the two halves of a split landscape
+ * KP23: how one row is divided between the two halves of a split landscape
  * keypad (maintainer, 2026-11-23: "가운데 있는 키는 양쪽에 분산되어 있는 게 더
  * 효율적이야").
  *
@@ -807,7 +807,7 @@ object KeypadSplit {
 }
 
 /**
- * KP19's decision, pure: does a key press give haptic feedback?
+ * KP21's decision, pure: does a key press give haptic feedback?
  *
  * MEASURED on the AVD (API 35, 2026-11-23), and the first reading was wrong —
  * recorded so it is not repeated. `performHapticFeedback(KEYBOARD_TAP)` was

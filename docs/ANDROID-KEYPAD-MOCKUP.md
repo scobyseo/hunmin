@@ -176,7 +176,7 @@ in its scope):
    plus curated additions such as `※ ₩ ♡ ★`, unmeasured in chat).
 9. Candidate window and mic button — other Track 3 decisions. Accessibility,
    haptics and landscape were ruled as platform conventions and built
-   2026-11-23 (KP18–KP20, #296); the landscape numbers are provisional.
+   2026-11-23 (KP20–KP22, #296); the landscape numbers are provisional.
 10. Whether the text number row carries `` ` ~ - _ = + `` too (13-key row, narrower
     targets) or keeps digits `1–0` only.
 

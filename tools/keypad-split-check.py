@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Measure a keypad's landscape split from the platform's own hierarchy (KP21).
+"""Measure a keypad's landscape split from the platform's own hierarchy (KP23).
 
-WHAT THIS PROVES. KP21 splits the grid into a left and a right half around a
+WHAT THIS PROVES. KP23 splits the grid into a left and a right half around a
 centre gap on tablet-class landscape displays, and does NOT split on a phone in
 landscape. Those are claims about pixels, so this reads a uiautomator dump,
 groups the keycaps by row, and measures the widest x-gap inside each row:
@@ -14,11 +14,11 @@ groups the keycaps by row, and measures the widest x-gap inside each row:
 
 With --display-width-px it also measures the palm margin at each display edge and,
 given --min-edge-inset-px, fails when either side is under it — in BOTH modes,
-because KP22's margin is not a property of the split (maintainer: "it does in
+because KP24's margin is not a property of the split (maintainer: "it does in
 every layout", "not just a problem of split keyboard").
 
 Keycaps are the nodes whose view-id resource name is
-`org.hunmin.ime:id/{key,fn,symbol}:…` — the identity channel KP18 moved there;
+`org.hunmin.ime:id/{key,fn,symbol}:…` — the identity channel KP20 moved there;
 content-desc is the announced name and must not be parsed for identity.
 
 Usage: keypad-split-check.py <dump.xml> --expect split|single [--min-gap-px N]
@@ -46,7 +46,7 @@ def main():
                     help="the smallest centre gap a split row may have")
     ap.add_argument("--display-width-px", type=int, default=0,
                     help="the display width, to measure the palm margin at each "
-                         "edge (KP21: the outermost key must not sit on it)")
+                         "edge (KP23: the outermost key must not sit on it)")
     ap.add_argument("--min-edge-inset-px", type=int, default=0,
                     help="the smallest palm margin a split keypad may have")
     args = ap.parse_args()
@@ -85,7 +85,7 @@ def main():
         else:
             print(f"row y={y}: no centre gap (widest {widest_px}px)")
 
-    # KP21 palm margins: the outermost key of each row against the display edge
+    # KP23 palm margins: the outermost key of each row against the display edge
     # (maintainer: "edge keys tends to be unintentionally pressed with my palm").
     left_edge = min(min(k[0] for k in rows[y]) for y in rows)
     right_edge = max(max(k[1] for k in rows[y]) for y in rows)
@@ -96,7 +96,7 @@ def main():
         print(f"palm margins: left {left_edge}px, right {right_inset}px "
               f"(display {args.display_width_px}px)")
         if args.min_edge_inset_px:
-            # KP22: the palm margin is not split-only — every layout and both
+            # KP24: the palm margin is not split-only — every layout and both
             # orientations keep the outermost keys off the display edge.
             if left_edge < args.min_edge_inset_px:
                 findings.append(f"left palm margin {left_edge}px < {args.min_edge_inset_px}px")

@@ -8,7 +8,7 @@ keycap (the node whose view-id resource name is `org.hunmin.ime:id/key:…`,
 are pairwise disjoint. The main label is WRAP_CONTENT-centered for exactly this
 reason: view bounds are the text box, not the whole key.
 
-The keypad is found by RESOURCE ID, not by content-desc (KP18, #296): the
+The keypad is found by RESOURCE ID, not by content-desc (KP20, #296): the
 content-desc is the ANNOUNCED name now ("ㅂ", "쉬프트"), and the identity the
 device tier selects by moved to the node's view-id resource name, which no
 screen reader speaks.
@@ -19,7 +19,7 @@ Exit 0 when no overlap, 1 when any pair intersects, 2 when no keycaps found
 import sys
 import xml.etree.ElementTree as ET
 
-# The device tier's keycap identity channel (KP18): the node's view-id resource
+# The device tier's keycap identity channel (KP20): the node's view-id resource
 # name, e.g. org.hunmin.ime:id/key:q. The package prefix is asserted with the
 # key kind so a window from another app cannot be mistaken for the keypad.
 KEYCAP_PREFIX = "org.hunmin.ime:id/"

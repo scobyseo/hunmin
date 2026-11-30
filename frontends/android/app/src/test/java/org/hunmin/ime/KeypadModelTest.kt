@@ -291,7 +291,7 @@ class KeypadModelTest {
         assertTrue(rows.flatten().none { it.kind == KeypadKey.Kind.SHIFT })
     }
 
-    // ------------------------------------------------------------ KP18 / KP19 / KP20 (#296)
+    // ------------------------------------------------------------ KP20 / KP21 / KP22 (#296)
 
     @Test
     fun `the numeric pad is the #333 inventory, directly committed`() {
@@ -343,7 +343,7 @@ class KeypadModelTest {
 
     @Test
     fun `every functional key has an identity that is not its label`() {
-        // KP18's premise, pinned without a view: the identity tokens are
+        // KP20's premise, pinned without a view: the identity tokens are
         // machine strings (`fn:space`), so announcing them is the defect
         // #296 fixes. A functional key's label is a glyph or a word, never
         // equal to the id — the view must therefore build its own name.
@@ -365,7 +365,7 @@ class KeypadModelTest {
 
     @Test
     fun `landscape rows keep the grid within half the display`() {
-        // KP20. Measured AVD 2026-11-23: 411 dp of landscape height, 5 rows of
+        // KP22. Measured AVD 2026-11-23: 411 dp of landscape height, 5 rows of
         // 46 dp + gaps = 250 dp, i.e. 61% of the display — the editor above the
         // keyboard is squeezed. The rule: at most MAX_SCREEN_FRACTION.
         val gridDp = { h: Int -> KeypadGeometry.ROWS * h + KeypadGeometry.ROW_GAP_DP * KeypadGeometry.ROWS }
@@ -388,11 +388,11 @@ class KeypadModelTest {
         assertEquals(KeypadGeometry.MIN_ROW_DP, h)
     }
 
-    // ------------------------------------------------------------ KP21 split (#296)
+    // ------------------------------------------------------------ KP23 split (#296)
 
     @Test
     fun `only a tablet-class landscape display splits`() {
-        // KP21: landscape only (the maintainer's words name landscape), and only
+        // KP23: landscape only (the maintainer's words name landscape), and only
         // where the SHORT side is tablet-sized (Android's sw600dp breakpoint).
         // Measured 2026-11-26: Gboard on this AVD does NOT split on a
         // 975x610 dp landscape display, so its trigger is not a width — ours is
@@ -410,7 +410,7 @@ class KeypadModelTest {
 
     @Test
     fun `the centre gap follows the width, between a floor and a cap`() {
-        // KP21: 15% of the width, floored at 48 dp and capped at 180 dp.
+        // KP23: 15% of the width, floored at 48 dp and capped at 180 dp.
         assertEquals(90, KeypadGeometry.splitGapDp(600))
         assertEquals(153, KeypadGeometry.splitGapDp(1024))
         assertEquals(KeypadGeometry.SPLIT_GAP_MIN_DP, KeypadGeometry.splitGapDp(300))
@@ -425,7 +425,7 @@ class KeypadModelTest {
 
     @Test
     fun `an odd row's middle key alternates sides, so the centre is distributed`() {
-        // KP21, the maintainer's rule: "가운데 있는 키는 양쪽에 분산되어 있는 게 더
+        // KP23, the maintainer's rule: "가운데 있는 키는 양쪽에 분산되어 있는 게 더
         // 효율적이야". Even counts halve; odd counts give the middle key to the
         // left on an even row index and to the right on an odd one.
         assertEquals(5, KeypadSplit.leftCount(10, rowIndex = 1))
@@ -504,7 +504,7 @@ class KeypadModelTest {
 
     @Test
     fun `the palm margin is a setting, and its percentages are what they say`() {
-        // KP22. Two first values were rejected by the maintainer — "24dp는 너무
+        // KP24. Two first values were rejected by the maintainer — "24dp는 너무
         // 커", then "2%만 되어도 충분히 큰 것 같고, 설정할 수 있게 만들면 다양하게
         // 실험해 보고 최적을 찾을 수 있을 거야" — so the number is a store-backed
         // percentage, and the grid reads it in every layout and both orientations.
@@ -534,7 +534,7 @@ class KeypadModelTest {
 
     @Test
     fun `the keyboard-vibration switch gates the call, the public switch gates the effect`() {
-        // KP19. Measured on the AVD 2026-11-23 with the app's gate bypassed and
+        // KP21. Measured on the AVD 2026-11-23 with the app's gate bypassed and
         // the platform's own vibration record read back: the platform plays the
         // effect with keyboard_vibration_enabled=0 (so the IME must gate the
         // call), and records `ignored_for_settings` with

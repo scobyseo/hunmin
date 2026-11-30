@@ -446,7 +446,7 @@ class OverlayActivity : AppCompatActivity() {
     }
 
     /**
-     * KP22: the palm margin, one choice per percentage. The maintainer's
+     * KP24: the palm margin, one choice per percentage. The maintainer's
      * experiment ("다양하게 실험해 보고 최적을 찾을 수 있을 거야") is this list:
      * the keyboard is behind the window and re-lays out on the press, so the
      * effect is visible before the next decision.

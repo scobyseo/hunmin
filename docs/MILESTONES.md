@@ -479,7 +479,7 @@ gestures (in or out); candidate window (`onCreateCandidatesView()` vs
 preedit-only + existing Hanja dialog); mic button in English mode; touch-key
 data source (build-time codegen vs runtime JSON vs new JNI); fcitx5 stays out of
 scope unless named. **Since 2026-11-23 (#296)** the accessibility / haptics /
-landscape item is closed as three requirements: KP18/KP19/KP20 in
+landscape item is closed as three requirements: KP20/KP21/KP22 in
 `docs/SPEC-ANDROID-KEYPAD.md`, each following the Android platform convention
 the issue names, with the platform-contract facts measured rather than assumed.
 

@@ -293,10 +293,14 @@ ensure_mode() {  # ensure_mode 한|영
   done
   mode_is "$want" || fail "the keypad's 한/영 key did not reach mode '$want'"
 }
-tap_desc() {  # tap_desc <content-desc> — tap a keycap by its identity
+tap_desc() {  # tap_desc <test-id> — tap a keycap by its stable identity
+  # The identity is the node's view-id RESOURCE ID, not its content-desc: since
+  # the accessible-name split the content-desc is the ANNOUNCED name ("ㅂ"), and
+  # a screen reader never speaks the id. (This helper predates that split; the
+  # name is kept so the call sites read unchanged.)
   local desc="$1" node bounds
-  node="$(dump_ui /sdcard/kp.xml | tr '>' '\n' | grep -F "content-desc=\"$desc\"" | head -1 || true)"
-  [ -n "$node" ] || fail "no key with content-desc '$desc' in the IME view"
+  node="$(dump_ui /sdcard/kp.xml | tr '>' '\n' | grep -F "resource-id=\"org.hunmin.ime:id/$desc\"" | head -1 || true)"
+  [ -n "$node" ] || fail "no key with resource-id '$desc' in the IME view"
   bounds="$(printf '%s' "$node" | grep -o 'bounds=..[0-9]*,[0-9]*..[0-9]*,[0-9]*..' | head -1 || true)"
   [ -n "$bounds" ] || fail "key '$desc' carries no bounds"
   set -- $(parse_bounds "$bounds")
@@ -321,9 +325,9 @@ field_text() {  # the focused EditText's text, from the platform's hierarchy
     | head -1
 }
 
-swipe_left_on() {  # swipe_left_on <content-desc> — a long leftward swipe
+swipe_left_on() {  # swipe_left_on <test-id> — a long leftward swipe
   local desc="$1" node bounds
-  node="$(dump_ui /sdcard/kps.xml | tr '>' '\n' | grep -F "content-desc=\"$desc\"" | head -1 || true)"
+  node="$(dump_ui /sdcard/kps.xml | tr '>' '\n' | grep -F "resource-id=\"org.hunmin.ime:id/$desc\"" | head -1 || true)"
   [ -n "$node" ] || fail "no key '$desc' to swipe from"
   bounds="$(printf '%s' "$node" | grep -o 'bounds=..[0-9]*,[0-9]*..[0-9]*,[0-9]*..' | head -1 || true)"
   set -- $(parse_bounds "$bounds")
@@ -877,7 +881,7 @@ echo "the binding was removed again, so the tier is repeatable"
 # both cases (B1).
 
 tap_key() {  # tap_key <test-id> — tap a keycap by its stable identity
-  # KP18 (#296): the identity lives on the node's view-id RESOURCE ID, not on
+  # KP20 (#296): the identity lives on the node's view-id RESOURCE ID, not on
   # its content-desc. Measured on the AVD 2026-11-23: the keycap nodes carry
   # resource-id="org.hunmin.ime:id/key:q" and content-desc="ㅂ" — the announced
   # name. Before #296 the identity WAS the content-desc, so TalkBack read
@@ -967,7 +971,7 @@ echo "touch-typed English reads: '${TOUCH_EN}'"
 tap_key 'fn:symbols-page'
 dump_ui /sdcard/kp1.xml | grep -q 'resource-id="org.hunmin.ime:id/symbol:!"' \
   || fail "the symbol page did not open (no symbol:! keycap)"
-# KP22 on the symbol page: the palm margin is not a property of the text page
+# KP24 on the symbol page: the palm margin is not a property of the text page
 # either ("it does in every layout"). The symbol rows are the densest (12 across
 # in portrait), so this is where the margin costs the most key width.
 dump_ui /sdcard/kpsym.xml >/dev/null || fail "no dump for the symbol page's palm margin"
@@ -975,7 +979,7 @@ dump_ui /sdcard/kpsym.xml >/dev/null || fail "no dump for the symbol page's palm
 SYM_WIDTH=$("$ADB" shell dumpsys window displays | sed -n 's/.*cur=\([0-9]*\)x[0-9]*.*/\1/p' | head -1 | tr -d '\r')
 python3 "$ROOT/tools/keypad-split-check.py" "$OVERLAP_TMP" --expect single --min-gap-px 1000 \
     --display-width-px "$SYM_WIDTH" --min-edge-inset-px 15 \
-  || fail "the symbol page's outermost keys sit on the palm edge (KP22)"
+  || fail "the symbol page's outermost keys sit on the palm edge (KP24)"
 rm -f "$OVERLAP_TMP"
 tap_key 'symbol:!'
 TOUCH_SYM="$(field_text)"
@@ -1037,10 +1041,10 @@ tap_key 'fn:shift'
 "$ADB" exec-out cat /sdcard/kparmed.xml > "$OVERLAP_TMP"
 python3 "$ROOT/tools/keypad-overlap-check.py" "$OVERLAP_TMP" \
   || fail "armed keycap texts overlap"
-# KP18: the armed shift is a STATE, and the node reports it — TalkBack announces
+# KP20: the armed shift is a STATE, and the node reports it — TalkBack announces
 # "selected", and the device tier reads it off the same node.
 grep -q 'resource-id="org.hunmin.ime:id/fn:shift"[^>]*selected="true"' "$OVERLAP_TMP" \
-  || fail "the armed shift keycap does not report its state to accessibility (KP18)"
+  || fail "the armed shift keycap does not report its state to accessibility (KP20)"
 tap_key 'key:,'
 SHIFT_COMMA="$(field_text)"
 echo "shift+comma reads: '${SHIFT_COMMA}'"
@@ -1059,7 +1063,7 @@ esac
 echo "shift on , . yields the hinted ? \" (KP16)"
 rm -f "$OVERLAP_TMP"
 
-# --- KP18: every keycap has an accessible name (issue #296) -----------------
+# --- KP20: every keycap has an accessible name (issue #296) -----------------
 #
 # THE MEASUREMENT THAT MOTIVATED THIS. Before #296 the keycap's contentDescription
 # was its tap identity, so accessibility services received "key:q" / "fn:shift"
@@ -1074,21 +1078,21 @@ rm -f "$OVERLAP_TMP"
 dump_ui /sdcard/kpacc.xml >/dev/null || fail "no hierarchy dump for the accessibility round"
 "$ADB" exec-out cat /sdcard/kpacc.xml > "$OVERLAP_TMP"
 python3 "$ROOT/tools/keycap-accessibility-check.py" "$OVERLAP_TMP" \
-  || fail "a keycap's accessible name is missing or is its identity (KP18)"
+  || fail "a keycap's accessible name is missing or is its identity (KP20)"
 # Functional keys must not announce their glyph: a screen reader reads ⇧ as an
 # arrow. Their names come from res/values/strings.xml.
 for name in '쉬프트' '지우기' '한/영 전환' '기호' '스페이스' '엔터'; do
   grep -q "content-desc=\"$name\"" "$OVERLAP_TMP" \
-    || fail "no keycap announces '$name' (KP18)"
+    || fail "no keycap announces '$name' (KP20)"
 done
 # A character keycap announces what it types — the label, which in Hangul mode
 # is the compatibility jamo (KP17: the soft surface is 두벌식, so key:q is ㅂ).
 grep -q 'resource-id="org.hunmin.ime:id/key:q"[^>]*content-desc="ㅂ"' "$OVERLAP_TMP" \
-  || fail "key:q does not announce its label ㅂ (KP18)"
-echo "every keycap has an accessible name; functional keys announce their action (KP18)"
+  || fail "key:q does not announce its label ㅂ (KP20)"
+echo "every keycap has an accessible name; functional keys announce their action (KP20)"
 rm -f "$OVERLAP_TMP"
 
-# --- KP19: one haptic tap per press, gated by the platform switch (issue #296) ---
+# --- KP21: one haptic tap per press, gated by the platform switch (issue #296) ---
 #
 # THE ASSERTION IS THE PLATFORM'S OWN VIBRATION RECORD, not a log line from our
 # code: dumpsys vibrator_manager lists each vibration with its calling package,
@@ -1117,14 +1121,14 @@ tap_key 'key:7'
 HAPTIC_ON="$(haptic_latest)"
 echo "haptics on → newest vibration: ${HAPTIC_ON:0:100}"
 [ "$HAPTIC_ON" != "$HAPTIC_BEFORE" ] \
-  || fail "a keypress produced no vibration with keyboard_vibration_enabled=1 (KP19)"
+  || fail "a keypress produced no vibration with keyboard_vibration_enabled=1 (KP21)"
 printf '%s' "$HAPTIC_ON" | grep -q 'category=KEYBOARD' \
-  || fail "the keypress vibration is not recorded as a KEYBOARD one (KP19): $HAPTIC_ON"
+  || fail "the keypress vibration is not recorded as a KEYBOARD one (KP21): $HAPTIC_ON"
 printf '%s' "$HAPTIC_ON" | grep -q 'performHapticFeedback' \
-  || fail "the vibration did not come from performHapticFeedback (KP19): $HAPTIC_ON"
+  || fail "the vibration did not come from performHapticFeedback (KP21): $HAPTIC_ON"
 # PLAYED, not merely recorded: the platform records an attempt it then ignores.
 printf '%s' "$HAPTIC_ON" | grep -q '| *finished *|' \
-  || fail "the keypress vibration was recorded but not played (KP19): $HAPTIC_ON"
+  || fail "the keypress vibration was recorded but not played (KP21): $HAPTIC_ON"
 [ "$(field_text)" = "7" ] || fail "the haptics probe tap did not reach the editor"
 
 "$ADB" shell settings put system keyboard_vibration_enabled 0
@@ -1135,11 +1139,11 @@ HAPTIC_OFF="$(haptic_latest)"
 # NO RECORD AT ALL is the signature of OUR gate: the platform always records an
 # attempt (and marks it ignored), so an absent record means the call was not made.
 [ "$HAPTIC_OFF" = "$HAPTIC_BEFORE_OFF" ] \
-  || fail "the keypad still CALLED performHapticFeedback with keyboard_vibration_enabled=0 (KP19): $HAPTIC_OFF"
+  || fail "the keypad still CALLED performHapticFeedback with keyboard_vibration_enabled=0 (KP21): $HAPTIC_OFF"
 # The key still TYPES: the switch gates the vibration, not the input.
 [ "$(field_text)" = "78" ] \
-  || fail "with haptics off the key did not type (KP19): got '$(field_text)'"
-echo "haptics: one KEYBOARD vibration per press, and no call at all with the platform switch off (KP19)"
+  || fail "with haptics off the key did not type (KP21): got '$(field_text)'"
+echo "haptics: one KEYBOARD vibration per press, and no call at all with the platform switch off (KP21)"
 
 # Leave the device's settings as they were found (the AVD had 1/1; images vary).
 save_setting() {  # save_setting <name> <value>
@@ -1152,7 +1156,7 @@ save_setting() {  # save_setting <name> <value>
 save_setting keyboard_vibration_enabled "$KEYBOARD_VIBRATION_SETTING"
 save_setting haptic_feedback_enabled "$HAPTIC_FEEDBACK_SETTING"
 
-# --- KP20: landscape keeps the grid within half the display (issue #296) ----
+# --- KP22: landscape keeps the grid within half the display (issue #296) ----
 #
 # The picture's 46 dp rows are a PORTRAIT measurement. In landscape the same grid
 # is ~250 dp of a 411 dp-tall phone — 61%, measured 2026-11-23 — and this service
@@ -1170,14 +1174,14 @@ PORT_DISPLAY=$("$ADB" shell dumpsys window displays | sed -n 's/.*cur=[0-9]*x\([
 [ -n "$PORT_DISPLAY" ] || fail "cannot read the display height in portrait"
 PORT_GEOM="$(python3 "$ROOT/tools/keypad-geometry-check.py" "$OVERLAP_TMP" \
   --display-height "$PORT_DISPLAY" --max-fraction 0.5 --label portrait)" \
-  || fail "the portrait grid is not the picture's geometry (KP13/KP20)"
-# KP22: the display edge is a palm rest in EVERY layout and orientation, not only
+  || fail "the portrait grid is not the picture's geometry (KP13/KP22)"
+# KP24: the display edge is a palm rest in EVERY layout and orientation, not only
 # in the split (maintainer: "it does in every layout", "not just a problem of
 # split keyboard"). Measured on the platform hierarchy, portrait, text page.
 PORT_WIDTH=$("$ADB" shell dumpsys window displays | sed -n 's/.*cur=\([0-9]*\)x[0-9]*.*/\1/p' | head -1 | tr -d '\r')
 python3 "$ROOT/tools/keypad-split-check.py" "$OVERLAP_TMP" --expect single --min-gap-px 1000 \
     --display-width-px "$PORT_WIDTH" --min-edge-inset-px 15 \
-  || fail "the portrait keypad's outermost keys sit on the palm edge (KP22)"
+  || fail "the portrait keypad's outermost keys sit on the palm edge (KP24)"
 printf '%s\n' "$PORT_GEOM"
 PORT_ROW="$(printf '%s' "$PORT_GEOM" | sed -n 's/.*row height \([0-9]*\)px.*/\1/p' | head -1)"
 [ -n "$PORT_ROW" ] || fail "cannot read the portrait row height"
@@ -1201,16 +1205,16 @@ LAND_DISPLAY_WIDTH=$("$ADB" shell dumpsys window displays | sed -n 's/.*cur=\([0
 python3 "$ROOT/tools/keypad-geometry-check.py" "$OVERLAP_TMP" \
   --display-height "$LAND_DISPLAY" --max-fraction 0.5 \
   --max-row-height "$(( ${PORT_ROW:-0} - 1 ))" --label landscape \
-  || fail "the landscape grid takes more than half the display, or its rows did not shrink (KP20)"
+  || fail "the landscape grid takes more than half the display, or its rows did not shrink (KP22)"
 python3 "$ROOT/tools/keycap-accessibility-check.py" "$OVERLAP_TMP" \
-  || fail "the landscape keycaps lost their accessible names (KP18)"
+  || fail "the landscape keycaps lost their accessible names (KP20)"
 # The grid still types at the reduced row height: two taps, one word.
 tap_key 'key:d'
 tap_key 'key:k'
 sleep 1
 LAND_TEXT="$(field_text)"
 echo "landscape touch round reads: '${LAND_TEXT}'"
-[ "$LAND_TEXT" = "아" ] || fail "the landscape grid did not type (KP20): got '${LAND_TEXT}'"
+[ "$LAND_TEXT" = "아" ] || fail "the landscape grid did not type (KP22): got '${LAND_TEXT}'"
 
 # Back to portrait, and put the rotation settings back as they were found.
 "$ADB" shell settings put system user_rotation 0
@@ -1222,12 +1226,12 @@ if [ -n "$ROTATION_LOCK" ] && [ "$ROTATION_LOCK" != "null" ]; then
   "$ADB" shell settings put system accelerometer_rotation "$ROTATION_LOCK"
 fi
 restore_surface || fail "cannot restore the surface after the landscape round"
-echo "landscape rows shrink so the grid stays within half the display, and it still types (KP20)"
+echo "landscape rows shrink so the grid stays within half the display, and it still types (KP22)"
 rm -f "$OVERLAP_TMP"
 
-# --- KP21: the landscape split, and the display that must NOT split (issue #296) ---
+# --- KP23: the landscape split, and the display that must NOT split (issue #296) ---
 #
-# THE MAINTAINER'S REQUEST (2026-11-23, verbatim in SPEC §KP21): on very large
+# THE MAINTAINER'S REQUEST (2026-11-23, verbatim in SPEC §KP23): on very large
 # devices the thumb cannot travel, so the keys are separated into two halves with
 # a space between them, and the centre keys are distributed on both sides.
 #
@@ -1257,23 +1261,23 @@ dump_ui /sdcard/kpsplit.xml >/dev/null || fail "no dump for the split round"
 # The palm margin is part of the check: the maintainer reported edge keys being
 # pressed by the palm ("the ui has too little gap on the edge"), so the outermost
 # key of each half must sit inside the display edge by at least 100 px (~38 dp) at
-# this 2560 px display. Before KP21's inset it was the picture's 2 dp margin.
+# this 2560 px display. Before KP23's inset it was the picture's 2 dp margin.
 python3 "$ROOT/tools/keypad-split-check.py" "$OVERLAP_TMP" --expect split --min-gap-px 100 \
     --display-width-px 2560 --min-edge-inset-px 40 \
-  || fail "a tablet-class landscape display did not split, or its edge keys sit on the palm edge (KP21)"
+  || fail "a tablet-class landscape display did not split, or its edge keys sit on the palm edge (KP23)"
 SPLIT_ROWS="$(python3 "$ROOT/tools/keypad-split-check.py" "$OVERLAP_TMP" --expect split --min-gap-px 100 \
   --display-width-px 2560 --min-edge-inset-px 40)"
 # The distribution rule, measured on the real hierarchy: row 3's centre key g is
 # on the LEFT (h starts the right half) and row 4's b is on the RIGHT (v opens
 # it) — the centre column is not piled onto one side.
 printf '%s' "$SPLIT_ROWS" | grep -q "between 'key:g' and 'key:h'" \
-  || fail "the split did not leave g on the left and h on the right (KP21)"
+  || fail "the split did not leave g on the left and h on the right (KP23)"
 printf '%s' "$SPLIT_ROWS" | grep -q "between 'key:c' and 'key:v'" \
-  || fail "the split did not leave b on the right half (KP21)"
+  || fail "the split did not leave b on the right half (KP23)"
 printf '%s' "$SPLIT_ROWS" | grep -q "between 'fn:space' and 'fn:space'" \
-  || fail "the split did not draw one space bar per thumb (KP21)"
+  || fail "the split did not draw one space bar per thumb (KP23)"
 python3 "$ROOT/tools/keycap-accessibility-check.py" "$OVERLAP_TMP" \
-  || fail "the split keycaps lost their accessible names (KP18)"
+  || fail "the split keycaps lost their accessible names (KP20)"
 python3 "$ROOT/tools/keypad-overlap-check.py" "$OVERLAP_TMP" \
   || fail "the split keycap texts overlap"
 
@@ -1284,10 +1288,10 @@ tap_key 'key:k'
 tap_key 'fn:space'
 SPLIT_TEXT="$(field_text)"
 echo "split touch round (left d, right k, left space) reads: '${SPLIT_TEXT}'"
-[ "$SPLIT_TEXT" = "아 " ] || fail "the split halves did not type (KP21): got '${SPLIT_TEXT}'"
+[ "$SPLIT_TEXT" = "아 " ] || fail "the split halves did not type (KP23): got '${SPLIT_TEXT}'"
 # The RIGHT space bar: the second `fn:space` node in the dump.
 RIGHT_SPACE="$(dump_ui /sdcard/kpspace.xml | tr '>' '\n' | grep -F 'resource-id="org.hunmin.ime:id/fn:space"' | tail -1 || true)"
-[ -n "$RIGHT_SPACE" ] || fail "no second space bar to tap (KP21)"
+[ -n "$RIGHT_SPACE" ] || fail "no second space bar to tap (KP23)"
 set -- $(parse_bounds "$(printf '%s' "$RIGHT_SPACE" | grep -o 'bounds=..[0-9]*,[0-9]*..[0-9]*,[0-9]*..')")
 [ $# -eq 4 ] || fail "cannot parse the right space bar's bounds"
 "$ADB" shell input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 )) >/dev/null 2>&1
@@ -1296,7 +1300,7 @@ tap_key 'key:s'
 SPLIT_RIGHT="$(field_text)"
 echo "after the right space bar and key:s the field reads: '${SPLIT_RIGHT}'"
 [ "$SPLIT_RIGHT" = "아  ㄴ" ] \
-  || fail "the right half's space bar did not type a space (KP21): got '${SPLIT_RIGHT}'"
+  || fail "the right half's space bar did not type a space (KP23): got '${SPLIT_RIGHT}'"
 rm -f "$OVERLAP_TMP"
 
 # Restore the display, then the NEGATIVE arm: this phone's own landscape is
@@ -1314,8 +1318,8 @@ dump_ui /sdcard/kpsingle.xml >/dev/null || fail "no dump for the unsplit arm"
 "$ADB" exec-out cat /sdcard/kpsingle.xml > "$OVERLAP_TMP"
 python3 "$ROOT/tools/keypad-split-check.py" "$OVERLAP_TMP" --expect single --min-gap-px 100 \
     --display-width-px "$LAND_DISPLAY_WIDTH" --min-edge-inset-px 15 \
-  || fail "a phone's landscape split into halves it has no room for, or lost its palm margin (KP21/KP22)"
-echo "the split appears on a tablet-class landscape display and not on this phone's (KP21)"
+  || fail "a phone's landscape split into halves it has no room for, or lost its palm margin (KP23/KP24)"
+echo "the split appears on a tablet-class landscape display and not on this phone's (KP23)"
 rm -f "$OVERLAP_TMP"
 # Back to portrait, and the rotation settings as they were found.
 "$ADB" shell settings put system user_rotation 0
@@ -1397,7 +1401,7 @@ echo "swipe-left (전체 삭제) reads: '${SWIPE_ALL}'"
   || fail "swipe-left ALL unit: expected an empty field, got '${SWIPE_ALL}'"
 
 # The settings are offered in the settings window (the rows and their choices).
-# KP14's delete unit and KP22's palm margin share the 키패드 section, which is a
+# KP14's delete unit and KP24's palm margin share the 키패드 section, which is a
 # screen of rows: each row opens its own list.
 open_settings
 SWIPE_LIST="$(dump_ui /sdcard/kpset.xml)"
@@ -1410,7 +1414,7 @@ sleep 1
 KEYPAD_ROWS="$(dump_ui /sdcard/kpset1.xml)"
 for row in '스와이프 삭제 단위' '가장자리 여백'; do
   printf '%s' "$KEYPAD_ROWS" | grep -q "$row" \
-    || fail "the 키패드 section does not offer the '$row' row (KP14/KP22)"
+    || fail "the 키패드 section does not offer the '$row' row (KP14/KP24)"
 done
 # KP14's four units.
 tap_node '스와이프 삭제 단위'
@@ -1422,7 +1426,7 @@ for choice in '키 단위' '음절 단위' '단어 단위' '전체 삭제'; do
 done
 echo "the swipe-left delete unit is configurable (키패드 section, four choices)"
 
-# KP22: the palm margin is adjustable — the maintainer's experiment ("설정할 수
+# KP24: the palm margin is adjustable — the maintainer's experiment ("설정할 수
 # 있게 만들면 다양하게 실험해 보고 최적을 찾을 수 있을 거야"). Choose 8% through
 # the WINDOW (not the store), then measure the grid: the window's whole job is to
 # write the value the grid lays out with.
@@ -1433,7 +1437,7 @@ sleep 1
 MARGIN_CHOICES="$(dump_ui /sdcard/kpmargin.xml)"
 for choice in '여백 없음' '1 %' '2 %' '3 %' '5 %' '8 %'; do
   printf '%s' "$MARGIN_CHOICES" | grep -q "$choice" \
-    || fail "the 가장자리 여백 list does not offer '$choice' (KP22)"
+    || fail "the 가장자리 여백 list does not offer '$choice' (KP24)"
 done
 tap_node '8 %'
 sleep 1
@@ -1445,7 +1449,7 @@ dump_ui /sdcard/kpmargin8.xml >/dev/null || fail "no dump after choosing 8%"
 EIGHT_WIDTH=$("$ADB" shell dumpsys window displays | sed -n 's/.*cur=\([0-9]*\)x[0-9]*.*/\1/p' | head -1 | tr -d '\r')
 python3 "$ROOT/tools/keypad-split-check.py" "$OVERLAP_TMP" --expect single --min-gap-px 1000 \
     --display-width-px "$EIGHT_WIDTH" --min-edge-inset-px 60 \
-  || fail "choosing 8% in the settings window did not widen the palm margin (KP22)"
+  || fail "choosing 8% in the settings window did not widen the palm margin (KP24)"
 # The store is XML, and `putInt` writes an <int>, not the <string> the swipe unit
 # uses — measured on the AVD: <int name="keypad_edge_margin" value="8" />. The
 # grep is tolerant of both shapes so a change of type is not a silent skip.
@@ -1455,7 +1459,7 @@ case "$MARGIN_STORED" in
   *'value="8"'*) : ;;
   *) fail "the chosen margin was not persisted (got '${MARGIN_STORED}')" ;;
 esac
-echo "the palm margin is adjustable through the window and the grid follows (KP22, 8% measured)"
+echo "the palm margin is adjustable through the window and the grid follows (KP24, 8% measured)"
 rm -f "$OVERLAP_TMP"
 
 # Leave no stored setting behind: the next run starts from the defaults.
@@ -1487,9 +1491,12 @@ done
 restore_surface || fail "cannot restore the surface for the gesture round"
 ensure_mode '영'
 
-key_bounds() {  # key_bounds <content-desc> — echo "cx cy h" from the dump
+key_bounds() {  # key_bounds <test-id> — echo "cx cy h" from the dump
+  # The identity is the node's view-id RESOURCE ID, not its content-desc: since
+  # KP22 the content-desc is the ANNOUNCED name ("ㅂ", "쉬프트") and a screen
+  # reader never speaks the id. (Upstream's round was written before that split.)
   local desc="$1" node bounds
-  node="$(dump_ui /sdcard/kpg.xml | tr '>' '\n' | grep -F "content-desc=\"$desc\"" | head -1 || true)"
+  node="$(dump_ui /sdcard/kpg.xml | tr '>' '\n' | grep -F "resource-id=\"org.hunmin.ime:id/$desc\"" | head -1 || true)"
   [ -n "$node" ] || fail "no key '$desc' for the gesture round"
   bounds="$(printf '%s' "$node" | grep -o 'bounds=..[0-9]*,[0-9]*..[0-9]*,[0-9]*..' | head -1 || true)"
   set -- $(parse_bounds "$bounds")
@@ -1595,18 +1602,18 @@ dump_ui /sdcard/kppick.xml | grep -q '확장 기호' \
   || fail "the 기호-key swipe-up did not open the page picker (KP10)"
 tap_node '확장 기호'
 sleep 0.5
-dump_ui /sdcard/kpext.xml | grep -q 'content-desc="symbol:·"' \
+dump_ui /sdcard/kpext.xml | grep -q 'resource-id=\"org.hunmin.ime:id/symbol:·\"' \
   || fail "picking 확장 기호 did not open the extended panel"
 tap_desc 'symbol:·'
 G9="$(field_text)"
 [ "$G9" = "·" ] || fail "extended symbol tap: expected '·', got '$G9'"
 tap_desc 'fn:symbols-tier1'
-dump_ui /sdcard/kpt1.xml | grep -q 'content-desc="symbol:!"' \
+dump_ui /sdcard/kpt1.xml | grep -q 'resource-id=\"org.hunmin.ime:id/symbol:!\"' \
   || fail "기호 1 did not return to the Tier 1 symbol screen"
 tap_desc 'fn:language-toggle'
 sleep 1
 mode_is '영' || fail "한/영 on the symbol screen did not return to the original mode (KP9)"
-dump_ui /sdcard/kptxt.xml | grep -q 'content-desc="key:q"' \
+dump_ui /sdcard/kptxt.xml | grep -q 'resource-id=\"org.hunmin.ime:id/key:q\"' \
   || fail "the text grid did not return after the picker round"
 echo "기호 swipe-up -> picker -> extended panel -> commit -> 기호 1 -> 한/영 (KP10/KP9)"
 
@@ -1620,7 +1627,7 @@ for item in '확장 기호' '수식 기호' '이모지' '카모지'; do
 done
 tap_node '수식 기호'
 sleep 0.5
-dump_ui /sdcard/kpmath.xml | grep -q 'content-desc="symbol:−"' \
+dump_ui /sdcard/kpmath.xml | grep -q 'resource-id=\"org.hunmin.ime:id/symbol:−\"' \
   || fail "the math page did not open"
 tap_desc 'symbol:−'
 GM="$(field_text)"
@@ -1631,7 +1638,7 @@ sleep 1
 swipe_up_on 'fn:symbols-page'
 tap_node '카모지'
 sleep 0.5
-dump_ui /sdcard/kpkao.xml | grep -q 'content-desc="symbol:(´・ω・｀)"' \
+dump_ui /sdcard/kpkao.xml | grep -q 'resource-id=\"org.hunmin.ime:id/symbol:(´・ω・｀)\"' \
   || fail "the kaomoji list did not open (classics present)"
 tap_desc 'symbol:(´・ω・｀)'
 GK="$(field_text)"
@@ -1662,7 +1669,7 @@ restore_surface || fail "cannot restore for the set-navigation round"
 ensure_mode '영'
 tap_desc 'fn:symbols-page'
 swipe_up_on 'symbol:!'
-dump_ui /sdcard/kpnav1.xml | grep -q 'content-desc="symbol:·"' \
+dump_ui /sdcard/kpnav1.xml | grep -q 'resource-id=\"org.hunmin.ime:id/symbol:·\"' \
   || fail "swipe-up on a symbol key did not move to the next set (KP10)"
 swipe_down_on() {  # the mirror of swipe_up_on, downward
   set -- $(key_bounds "$1")
@@ -1670,7 +1677,7 @@ swipe_down_on() {  # the mirror of swipe_up_on, downward
   sleep 0.6
 }
 swipe_down_on 'symbol:·'
-dump_ui /sdcard/kpnav2.xml | grep -q 'content-desc="symbol:!"' \
+dump_ui /sdcard/kpnav2.xml | grep -q 'resource-id=\"org.hunmin.ime:id/symbol:!\"' \
   || fail "swipe-down on a symbol key did not move to the previous set (KP10)"
 # swipe-left on the symbol screen is still backspace (KP14 유지).
 tap_desc 'symbol:!'
@@ -1716,7 +1723,7 @@ restore_surface || fail "cannot restore for the #333 hint round"
 ensure_mode '한'
 tap_resource_id 'org.hunmin.testeditor:id/numberEditor' \
   || skip "number editor not in the fixture"
-dump_ui /sdcard/kpn.xml | grep -q 'content-desc="symbol:1"' \
+dump_ui /sdcard/kpn.xml | grep -q 'resource-id=\"org.hunmin.ime:id/symbol:1\"' \
   || fail "#333: a NUMBER editor must show the numeric pad"
 tap_desc 'symbol:1'
 tap_desc 'symbol:2'
@@ -1730,7 +1737,7 @@ echo "numeric pad typed into a NUMBER field reads: '${NUM_TEXT}'"
 # editor's filter, not the IME's — #333's risk list names it; the pad still
 # offers the symbols for fields that accept them (plain/IME-custom editors).
 tap_desc 'fn:language-toggle'
-dump_ui /sdcard/kpnum-return.xml | grep -q 'content-desc="key:q"' \
+dump_ui /sdcard/kpnum-return.xml | grep -q 'resource-id=\"org.hunmin.ime:id/key:q\"' \
   || fail "#333: the numeric pad's mode slot must return to the text keypad"
 echo "the numeric pad returns to the text keypad through the KP9 slot"
 

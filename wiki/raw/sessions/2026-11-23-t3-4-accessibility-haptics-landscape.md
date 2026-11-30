@@ -21,8 +21,8 @@ confidence: high
 Issue #296, the last Track 3 lane of 0.4 (#285). Its scope sentence is the
 whole requirement source — "Accessibility labels, haptic feedback, and
 landscape conventions for the soft keyboard. Follows Android conventions; no
-speculation beyond what the lane spec asks" — so the three requirements (KP18,
-KP19, KP20 in `docs/SPEC-ANDROID-KEYPAD.md`) are the platform contract plus a
+speculation beyond what the lane spec asks" — so the three requirements (KP20,
+KP21, KP22 in `docs/SPEC-ANDROID-KEYPAD.md`) are the platform contract plus a
 measurement, and every number that is a choice rather than a convention is
 marked provisional. The keypad itself came from
 [[2026-11-22-t3-3-soft-keyboard-ui]]; the symbol data from
@@ -112,7 +112,7 @@ The maintainer asked for one more landscape feature after the first round:
 > 분할 키보드 방식을 찾아보자. 한국인과 미국인이 선호하는 분할 키보드 방식도
 > 달라서, 가운데 있는 키는 양쪽에 분산되어 있는 게 더 효율적이야."
 
-Recorded as KP21. What the work produced, and the two corrections the
+Recorded as KP23. What the work produced, and the two corrections the
 measurements forced:
 
 1. **The trigger was wrong first.** The draft used *width* ≥ 600 dp, which would
@@ -180,14 +180,14 @@ Six percent is a first value chosen to be plainly larger than what it replaces,
 **not a measured preference** — palm size and grip decide it, which is why the
 manual checklist now has a step for it.
 
-### KP22: the palm margin is not a split property
+### KP24: the palm margin is not a split property
 
 > "it does in every layout."
 > "not just a problem of split keyboard."
 
 The margin shipped inside the split was the wrong shape. The edge contact the
 maintainer reported happens in every layout and both orientations, so the margin
-became its own requirement (KP22) and now applies to the Hangul page, the English
+became its own requirement (KP24) and now applies to the Hangul page, the English
 page and the symbol page, portrait and landscape, split or not.
 
 Then the value was rejected too — "24dp는 너무 커" — and the honest answer to

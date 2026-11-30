@@ -1397,7 +1397,7 @@ class HunminInputMethodService : InputMethodService() {
     private val metaCtrlOn = 0x00001000
 
     /** KP14's stored delete unit; KEY is the provisional default. */
-    /** KP22: the palm margin the grid lays out with (EdgeMargin.percent). */
+    /** KP24: the palm margin the grid lays out with (EdgeMargin.percent). */
     private fun readEdgeMargin(): EdgeMargin =
         EdgeMargin.of(
             try {
@@ -1534,7 +1534,7 @@ class HunminInputMethodService : InputMethodService() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         updateKeypadVisibility()
-        /* A rotation changes the grid's row height (KP20): the landscape rows
+        /* A rotation changes the grid's row height (KP22): the landscape rows
          * are shorter so the grid does not eat the editor. KP12's visibility
          * is not the only thing a configuration change moves. */
         keypad?.rebuild()

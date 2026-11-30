@@ -754,7 +754,6 @@ the soft surface gets gesture alternates (KP7/#312) and long-press word-delete
 the configured layouts. Independence is the means; per-surface optimization is
 the end.
 
-<<<<<<< HEAD
 ### KP18. Kaomoji (카모지) input support (REQUESTED)
 
 The maintainer's words (2026-11-23, verbatim):
@@ -807,8 +806,13 @@ the maintainer's USB phone (R5KL808WBPN, `HUNMIN_PRESERVE_DEVICE=1`) confirmed
 it there: resumed sessions stayed at 3 across both UI taps, no `OverlayActivity`
 start followed either, both keycap labels followed the mode, and keycode 218
 started one `OverlayActivity` while switching back. *Refuted by:* none yet.
-=======
-### KP18. Every keycap carries an accessible name; the test identity is never announced (DECIDED)
+
+> **Numbering note.** These five requirements were written as KP18-KP22 and
+> renumbered to KP20-KP24 when they were rebased onto a master that had
+> already taken KP18 (kaomoji) and KP19 (the mode toast). The text is
+> unchanged; only the ids moved.
+
+### KP20. Every keycap carries an accessible name; the test identity is never announced (DECIDED)
 
 Source: issue #296 — its scope is "Accessibility labels, haptic feedback, and
 landscape conventions for the soft keyboard. Follows Android conventions; no
@@ -844,7 +848,7 @@ strings, never labels), engine-android-e2e (`tools/keycap-accessibility-check.py
 over the platform hierarchy: every keycap named, no name equal to an identity;
 the armed shift reports its state; the strip's fallback checks unchanged).
 
-### KP19. One keyboard-tap haptic per key press, gated by the platform's keypress-vibration switch (DECIDED)
+### KP21. One keyboard-tap haptic per key press, gated by the platform's keypress-vibration switch (DECIDED)
 
 Source: issue #296, same scope sentence ("haptic feedback … follows Android
 conventions"). The convention is that **the user's keypress-vibration switch
@@ -877,13 +881,13 @@ IME rather than a one-line call:
 
 *Implementation:* `KeypadHaptics` (the pure decision),
 `KeypadView.keypressHaptics` (reads the two settings), the ACTION_DOWN branch of
-the keycap touch listener — `docs/DESIGN-ANDROID-KEYPAD.md#§15 Haptic feedback (KP19)`.
+the keycap touch listener — `docs/DESIGN-ANDROID-KEYPAD.md#§15 Haptic feedback (KP21)`.
 *Verified by:* engine-android-e1 (`KeypadModelTest`: the decision table),
 engine-android-e2e (the platform's own vibration record, `dumpsys
 vibrator_manager`: a `finished` `category=KEYBOARD` record per press with the
 switch on, **no record at all** with it off, and the key still types).
 
-### KP20. Landscape keeps the key grid within half the display, with rows that shrink but stay usable (DECIDED)
+### KP22. Landscape keeps the key grid within half the display, with rows that shrink but stay usable (DECIDED)
 
 Source: issue #296, same scope sentence ("landscape conventions"). The
 convention is that a soft keyboard must not consume the screen in landscape,
@@ -905,9 +909,135 @@ a hardware-keyboard IME and leaves the soft keypad's height unmanaged.
 
 *Implementation:* `KeypadGeometry.rowHeightDp`, `KeypadView.rowView`,
 `HunminInputMethodService.onConfigurationChanged` —
-`docs/DESIGN-ANDROID-KEYPAD.md#§16 Landscape (KP20)`. *Verified by:*
+`docs/DESIGN-ANDROID-KEYPAD.md#§16 Landscape (KP22)`. *Verified by:*
 engine-android-e1 (`KeypadModelTest`: the bound, the floor, portrait unchanged),
 engine-android-e2e (`tools/keypad-geometry-check.py` on a real rotation: the
 grid's share of the display, rows strictly shorter than portrait, accessible
 names intact, and a tap still types).
->>>>>>> bda8ec9 (docs: KP18-KP20 for accessibility, haptics and landscape (#296))
+
+### KP23. Landscape on a tablet-class display splits into two halves around a centre gap, and the centre keys are distributed (REQUESTED)
+
+The maintainer's words (2026-11-23, verbatim):
+
+> "landscape mode에서는 한가지 기능이 더 필요해. 가운데에 공간을 두는 기능.
+> 매우 큰 장치에서는 엄지 손가락 이동이 힘들어서 양쪽으로 키를 분리하는 게 좋아.
+> 일반적인 분할 키보드 방식을 찾아보자.
+> 한국인과 미국인이 선호하는 분할 키보드 방식도 달라서, 가운데 있는 키는 양쪽에
+> 분산되어 있는 게 더 효율적이야."
+
+Stated requirements, in the maintainer's order:
+
+1. **Landscape only**, and a feature in addition to KP22's row geometry, not a
+   replacement for it.
+2. **A space in the middle**: the two halves are separated by a centre gap.
+3. **For very large devices**, because the thumb cannot travel that far: the
+   trigger is "very large", not "any landscape".
+4. **Find the conventional split-keyboard way** before inventing one — a survey
+   obligation, recorded in `docs/DESIGN-ANDROID-KEYPAD.md` §17.
+5. **Korean and American users prefer different split arrangements, so the keys
+   in the middle are distributed on both sides** rather than owned by one. This
+   is the requirement that decides the row rule below; it is not a preference
+   the implementation may drop.
+
+**Decided (the conventions plus the measurements that pin them):**
+
+- **Trigger — the platform's own tablet class.** The grid splits in landscape
+  when the display's SHORT side is ≥ 600 dp (Android's `sw600dp` breakpoint),
+  not when the width exceeds some number: a phone in landscape is 914×411 dp
+  and must not split, a tablet is 975×610 dp and must. Measured 2026-11-26, and
+  the measurement corrected the first draft: a *width* threshold of 600 dp would
+  have split every phone in landscape. The same measurement found that Gboard
+  on this AVD draws ONE keyboard across a 975 dp landscape display (no split),
+  so a vendor cannot be copied as a threshold — the platform's tablet class is
+  the reproducible rule.
+- **Centre gap — 15 % of the width, 48–180 dp.** A 975 dp display gets ~146 dp,
+  which leaves two ~414 dp halves — about a portrait phone's width, i.e. the
+  reach the picture's geometry was drawn for. PROVISIONAL: the percentage and
+  both bounds are measured against the AVD, not ruled.
+- **The two halves are equal width, and the gap is centred.** Each half divides
+  its own width (5 keys vs 4 keys in a half therefore differ in key width):
+  two thumb keyboards, not one grid with a hole.
+- **The centre keys are distributed** (requirement 5, stated as rules):
+  an even row halves (10 → 5/5); an odd row's middle key alternates sides by row
+  — `g` (row 2) → left, `b` (row 3) → right, the comma (row 4) → left; and the
+  **space bar is drawn on both sides**, because it is the centre key and both
+  thumbs need one. WHICH side starts the alternation is PROVISIONAL.
+- The centre-gap display and the second space bar are announced the same way as
+  everything else (KP20): each keycap keeps its name, and the two space bars
+  announce `스페이스` — the visual fact of a split keyboard, not a defect.
+
+The split's own palm margin is **not** a split property: the maintainer
+reported the edge contact as general and it became its own requirement, KP24
+(below). KP23 only says the margin applies to the half, not to the pair.
+
+*Implementation:* `KeypadGeometry.shouldSplit` / `splitGapDp`, `KeypadSplit`
+(the row rule), `KeypadView.gridGeometry` / `rowView` —
+`docs/DESIGN-ANDROID-KEYPAD.md#§17 The landscape split (KP23)`. *Verified by:*
+engine-android-e1 (`KeypadModelTest`: the trigger table, the gap and margin
+bounds, the alternating middle key, the two space bars, no key lost or
+duplicated, the symbol page under the same rule), engine-android-e2e
+(`tools/keypad-split-check.py` on a real 975×610 dp display: 5 split rows, a
+396 px centre gap, `g|h` and `c|v` boundaries, two space bars, both typing; and
+on the phone's own landscape: no gap, one space bar).
+
+### KP24. The palm margin at the display edge is a user setting, in every layout and orientation (DECIDED)
+
+The maintainer's reports, verbatim (2026-11-23), in the order they were given:
+
+> "the ui has too little gap on the edge. so that edge keys tends to be
+> unintentionally pressed with my palm touching there."
+
+> "it does in every layout."
+
+> "not just a problem of split keyboard."
+
+> "24dp는 너무 커. 왜 그 기준으로 정한 건데?"
+
+> "2%만 되어도 충분히 큰 것 같고, 설정할 수 있게 만들면 다양하게 실험해 보고
+> 최적을 찾을 수 있을 거야."
+
+**Decided:** the display edge is treated as a palm rest **everywhere the keypad is
+drawn** — Hangul text page, English text page, symbol page, portrait and
+landscape, split and unsplit — and **the size is the person's setting**, not a
+constant this implementation picks.
+
+- **The setting:** a percentage of the display width, chosen in the settings
+  window's 키패드 section ("가장자리 여백"): 여백 없음, 1 %, 2 %, 3 %, 5 %, 8 %.
+  Default **2 %** (the maintainer's "2%만 되어도 충분히 큰 것 같고"). Stored in
+  `hunmin.xml` as `keypad_edge_margin`; the keypad re-lays out on the press, so
+  the effect is visible with the window still over it.
+- **The rule is only the percentage:** `edgeInsetDp(percent, width)` = `width ×
+  percent / 100`, no floor, no cap and **no device-class branch**. Two earlier
+  versions had one — 24 dp for everyone, then 10 dp on a phone and 6 % on a
+  tablet. Both were this implementation guessing a hand; the maintainer rejected
+  both times ("24dp는 너무 커", then "2%만 되어도 충분히 큰 것 같고"), and the
+  third answer is the one that does not guess: give the number a home in the UI
+  and measure each choice on the device.
+- **0 % is a legal choice** and restores the picture's edge-to-edge grid (KP13)
+  exactly, which is what makes the comparison the maintainer wants possible.
+- **The picture's edge-to-edge default is amended** (KP13). So is its type scale:
+  a margin narrows the keys (at 2 % of a 411 dp phone the 10-across row goes
+  36.2 → 34.1 dp), and with fixed 19/10/9 sp the label and corner hint
+  overlapped at 8 % (measured). The label/hint/sublabel sizes now derive from the
+  page's narrowest regular key, and a sublabelled key lifts its main label — the
+  maintainer's condition is what governs: "글자가 겹치지만 않는다면" (KP16).
+
+Measured on the AVD 2026-11-26 (density 2.625, so 2 % of a 411 dp phone is 8 dp
+= 21 px of glass, 27 px to the key box): portrait text page 27 px, symbol page
+27 px, tablet split 2 % of 975 dp = 51 px, phone landscape 2 % of 914 dp plus the
+platform's 134 px cutout inset on the left. Choosing **8 % in the window** was
+measured end to end: the store holds `keypad_edge_margin=8`, the grid's margin
+tripled to ≥ 60 px, and the overlap guard still passes.
+
+*Implementation:* `EdgeMargin` (the choices and the default),
+`KeypadGeometry.edgeInsetDp`, `KeypadView.setEdgeMargin` / `gridGeometry` /
+`rowView` / `narrowestKeyDp`, `HunminPrefs.KEYPAD_EDGE_MARGIN`, the service's
+`readEdgeMargin` and `ImeSettings.onEdgeMarginChosen`, `OverlayActivity`'s
+키패드 section — `docs/DESIGN-ANDROID-KEYPAD.md#§16 Landscape (KP22)` (the width
+cost per percentage) and `#§17 The landscape split (KP23)`. *Verified by:*
+engine-android-e1 (`KeypadModelTest`: the choices round-trip, the percentage
+arithmetic per choice, and the key-width cost table), engine-android-e2e
+(`tools/keypad-split-check.py` with `--display-width-px` / `--min-edge-inset-px`
+on the text page in portrait, the symbol page, the phone's landscape and the
+tablet split at the default; then the settings window's 가장자리 여백 list, the
+8 % choice, the store's value and the widened margin re-measured).

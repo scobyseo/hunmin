@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assert every keycap on screen carries an accessible name (KP18, #296).
+"""Assert every keycap on screen carries an accessible name (KP20, #296).
 
 WHAT THIS PROVES. The keycap's contentDescription is what a screen reader
 announces; the node's view-id resource name is what the device tier selects it

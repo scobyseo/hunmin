@@ -922,8 +922,8 @@ conditions is the drift this file exists to prevent.
 Where the inner-loop time goes, measured separately: `engine-android-e2e`
 **411 s** end to end (the whole #299 + #296 device round) and
 `engine-android-espresso` **27.8 s** — 439 s of the 465 s is the device, i.e.
-the tier that skips on every CI runner. The three assertions #296 added (KP18
-names, both KP19 vibration arms, KP20 rotation) timed **49.4 s** on their own;
+the tier that skips on every CI runner. The three assertions #296 added (KP20
+names, both KP21 vibration arms, KP22 rotation) timed **49.4 s** on their own;
 that is this task's entire device cost, and it is inside the tier's 1200 s
 timeout.
 
@@ -941,7 +941,7 @@ a test to trim: the 49 s is three assertions whose failure modes (a name that
 is an identity, a vibration the user switched off, a grid eating the editor)
 are user-visible and were the issue's whole subject.
 
-### 7.1 The landscape split (KP21) added after that measurement
+### 7.1 The landscape split (KP23) added after that measurement
 
 The split round was added the same day, after the budget run above:
 `tools/android-e2e.sh` now changes the display to a tablet size (`wm size
@@ -949,7 +949,7 @@ The split round was added the same day, after the budget run above:
 restores the size and asserts that the phone's own landscape does **not** split.
 No master or pre-split baseline was measured for this round, so no delta is
 claimed; the full tier with it was measured at **473 s**, then **487 s** with
-the palm-margin amendment, then **~520 s** when the margin became KP22 (every
+the palm-margin amendment, then **~520 s** when the margin became KP24 (every
 layout, both orientations: two more dumps and a symbol-page round) and **~610 s**
 once the setting was driven through the settings window (open the section, open
 the margin row, choose 8 %, force-stop + reselect the IME, refocus, dump and

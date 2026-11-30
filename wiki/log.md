@@ -1760,16 +1760,16 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
 
 - Added the #352 one-letter ruling as the fourth instance: the agent priced A
   and C, the maintainer answered "a", and the requirement now lives in
-  `docs/SPEC-ANDROID-KEYPAD.md#§KP19` (KP19 in `docs/REQ-MAP.md`). No index
+  `docs/SPEC-ANDROID-KEYPAD.md#§KP21` (KP21 in `docs/REQ-MAP.md`). No index
   change: the page was already listed.
 ## [2026-11-23] create | T3-4 accessibility / haptics / landscape (#296)
 
-- Created [[2026-11-23-t3-4-accessibility-haptics-landscape]]: KP18 (accessible
-  name vs test identity, measured `content-desc="key:q"`), KP19 (one
+- Created [[2026-11-23-t3-4-accessibility-haptics-landscape]]: KP20 (accessible
+  name vs test identity, measured `content-desc="key:q"`), KP21 (one
   `KEYBOARD_TAP`, both vibration switches measured; the platform records
-  attempts as well as played vibrations, which refuted the first reading), KP20
+  attempts as well as played vibrations, which refuted the first reading), KP22
   (landscape rows, 48.8 % vs 27.4 % of the display). Index updated.
-- Added `docs/SPEC-ANDROID-KEYPAD.md` §KP18–§KP20 and their `docs/REQ-MAP.md`
+- Added `docs/SPEC-ANDROID-KEYPAD.md` §KP20–§KP22 and their `docs/REQ-MAP.md`
   rows; design in `docs/DESIGN-ANDROID-KEYPAD.md` §14–§16; manual checklist
   `tests/manual-checklists/android-keypad-accessibility.md`.
 - New guards: `tools/keycap-accessibility-check.py` and
@@ -1778,24 +1778,24 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   dump after a refused UiAutomation registration, and a keycap missing from one
   dump is now retried once.
 
-## [2026-11-26] update | T3-4 gains the landscape split (KP21, #296)
+## [2026-11-26] update | T3-4 gains the landscape split (KP23, #296)
 
 - Extended [[2026-11-23-t3-4-accessibility-haptics-landscape]] with the split:
-  the maintainer's request recorded verbatim as KP21, the survey (one measured
+  the maintainer's request recorded verbatim as KP23, the survey (one measured
   Gboard datum, the rest explicitly marked as knowledge not evidence), the
   trigger correction from *width* to the platform's `sw600dp` short side, and the
   distribution rule (odd-row middle key alternates; one space bar per thumb).
 - Measured on a 975×610 dp display: 5 split rows, 396 px centre gap, `g|h` and
   `c|v` boundaries, 45 keycaps, both space bars typing; the phone's own landscape
-  does not split. New guard `tools/keypad-split-check.py`; SPEC §KP21, REQ-MAP
+  does not split. New guard `tools/keypad-split-check.py`; SPEC §KP23, REQ-MAP
   row, design §17, REMAINING-WORK bullet, manual checklist steps 15–18,
   TESTING's E2 round and CI-TIMING §7.1 updated.
 
-## [2026-11-26] update | the split gains palm margins (KP21 amendment, #296)
+## [2026-11-26] update | the split gains palm margins (KP23 amendment, #296)
 
 - The maintainer's report — "the ui has too little gap on the edge. so that edge
   keys tends to be unintentionally pressed with my palm touching there" —
-  recorded as a KP21 amendment: a palm margin at each display edge, split only,
+  recorded as a KP23 amendment: a palm margin at each display edge, split only,
   6% of the width (24–96 dp), because a split puts the rest of the hand on the
   edge where a phone's thumbs hold it.
 - Measured on the 2560 px tablet display: 158 px left / 159 px right (≈60 dp)
@@ -1805,21 +1805,21 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   `--min-edge-inset-px` and tier E2 asserts it. Six percent is a first value, not
   a measured preference — the manual checklist gained a palm step.
 
-## [2026-11-26] update | the palm margin is every layout's, not the split's (KP22, #296)
+## [2026-11-26] update | the palm margin is every layout's, not the split's (KP24, #296)
 
 - The maintainer corrected the shape: "it does in every layout.", "not just a
-  problem of split keyboard." The margin became KP22 and now applies to the
+  problem of split keyboard." The margin became KP24 and now applies to the
   Hangul page, English page and symbol page, portrait and landscape; measured
   69/70 px (≈26 dp) in portrait and on the symbol page, 158/159 px in the tablet
   split.
 - The margin narrows keys (36.2 → 31.3 dp on a phone's 10-across row), and the
   overlap guard caught two collisions the picture's fixed type scale then made:
   `2` vs `@`, and `ㅃ` vs `ㅂ` (1 px). The type scale now follows the key width
-  and a sublabelled key lifts its label. SPEC §KP22, REQ-MAP row, design §16
+  and a sublabelled key lifts its label. SPEC §KP24, REQ-MAP row, design §16
   (width-cost table) and §17 (rule 4), REMAINING-WORK, TESTING, CI-TIMING,
   manual checklist steps 16b/16c, index unchanged.
 
-## [2026-11-26] update | the palm margin's value was wrong, and so was its criterion (KP22, #296)
+## [2026-11-26] update | the palm margin's value was wrong, and so was its criterion (KP24, #296)
 
 - "24dp는 너무 커": asked why 24, the answer was that it had no criterion of its
   own — the tablet's 6%-of-975dp clamped to its 24 dp floor on a 411 dp phone,
@@ -1830,10 +1830,10 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
 - The correction exposed a bug in the change itself: `screenHeightDp` is the long
   side in portrait, so using it as the short side gave every portrait phone the
   tablet branch (measured 50 dp where 10 was intended).
-- SPEC §KP22, REQ-MAP, design §16/§17, REMAINING-WORK, the manual checklist and
+- SPEC §KP24, REQ-MAP, design §16/§17, REMAINING-WORK, the manual checklist and
   this page updated; tier E2 green with the new minima.
 
-## [2026-11-26] update | the palm margin becomes a setting (KP22, #296)
+## [2026-11-26] update | the palm margin becomes a setting (KP24, #296)
 
 - "2%만 되어도 충분히 큰 것 같고, 설정할 수 있게 만들면 다양하게 실험해 보고
   최적을 찾을 수 있을 거야." — the margin is now a percentage chosen in the

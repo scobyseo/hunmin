@@ -184,8 +184,8 @@ already exercises. No engine or ABI change is needed by either.
 - Night-mode palette (the picture draws light only).
 - **Built 2026-11-23/26 (#296)** and no longer open: the accessible names, the
   haptics, the landscape row geometry, the landscape split and the palm margin
-  (KP18-KP22) — §14-§17. What #296 still leaves open is narrower and is listed
-  in §17.6 and in KP20/KP21/KP22's provisional notes: the landscape half/30 dp
+  (KP20-KP24) — §14-§17. What #296 still leaves open is narrower and is listed
+  in §17.6 and in KP22/KP23/KP24's provisional notes: the landscape half/30 dp
   numbers, the split's gap percentage and alternation side, which palm-margin
   percentage is the optimum, a split toggle below the tablet breakpoint,
   portrait tablets, a per-layout centre assignment, and whether TalkBack speaks
@@ -386,9 +386,9 @@ mechanism also tied layout to visibility — superseded before shipping.
 The 두벌식/qwerty-only scope is provisional ("일단은"); expansion is a data
 and feature change on the soft surface, not a rewrite of the hardware path.
 
-## 14 Accessibility names and the identity channel (KP18)
+## 14 Accessibility names and the identity channel (KP20)
 
-Requirement: `docs/SPEC-ANDROID-KEYPAD.md#§KP18`. Scope: issue #296.
+Requirement: `docs/SPEC-ANDROID-KEYPAD.md#§KP20`. Scope: issue #296.
 
 **The defect, measured before it was fixed.** The keycap frame carried the
 device tier's tap identity as its `contentDescription` — `key:q`, `fn:shift`,
@@ -443,9 +443,9 @@ functional names and the armed-state assertion in `tools/android-e2e.sh`, and
 moved to the resource-id channel for the same reason (`content-desc` is no
 longer an identity).
 
-## 15 Haptic feedback (KP19)
+## 15 Haptic feedback (KP21)
 
-Requirement: `docs/SPEC-ANDROID-KEYPAD.md#§KP19`. Scope: issue #296.
+Requirement: `docs/SPEC-ANDROID-KEYPAD.md#§KP21`. Scope: issue #296.
 
 **One feedback event per press, at the press.** The keycap's touch listener
 fires `performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)` on
@@ -504,9 +504,9 @@ it off (the signature of our gate, since the platform records every attempt),
 and that the probe key still types in both arms. The settings are restored
 afterwards; the tier writes only the AVD's own system settings.
 
-## 16 Landscape (KP20)
+## 16 Landscape (KP22)
 
-Requirement: `docs/SPEC-ANDROID-KEYPAD.md#§KP20`. Scope: issue #296.
+Requirement: `docs/SPEC-ANDROID-KEYPAD.md#§KP22`. Scope: issue #296.
 
 The picture's 46 dp rows (§3) are a portrait measurement. In landscape the same
 five rows plus gaps are ~250 dp, which on the measured AVD (411 dp of landscape
@@ -545,7 +545,7 @@ with the accessible names intact and a tap still composing (`d`,`k` → 아).
 the rotation, the landscape bound, rows strictly shorter than portrait, the
 names, and the tap.
 
-**What KP22 cost, measured (2026-11-26).** The palm margin (KP22 — and it is not
+**What KP24 cost, measured (2026-11-26).** The palm margin (KP24 — and it is not
 a split-only value, §17) narrows every row, and in portrait that is the tightest
 case. The maintainer rejected two constants before the value became a setting
 ("24dp는 너무 커", then "2%만 되어도 충분히 큰 것 같고, 설정할 수 있게 만들면
@@ -574,12 +574,12 @@ What this does **not** decide: keyboard width or split in landscape (full width
 here; a thumb-split is a separate proposal), the night palette (the picture
 draws light only — still open, §7), whether the platform's fullscreen editor
 fallback should ever be re-enabled for a soft keypad session, and whether the
-palm margin's 6 % is the right share given the key width it costs (KP22).
+palm margin's 6 % is the right share given the key width it costs (KP24).
 
-## 17 The landscape split (KP21)
+## 17 The landscape split (KP23)
 
-Requirement: `docs/SPEC-ANDROID-KEYPAD.md#§KP21`; requested by the maintainer
-2026-11-23 in the same session as KP18–KP20. The request: a centre gap in
+Requirement: `docs/SPEC-ANDROID-KEYPAD.md#§KP23`; requested by the maintainer
+2026-11-23 in the same session as KP20–KP22. The request: a centre gap in
 landscape, on very large devices, following the conventional split-keyboard
 arrangement, with the middle keys *distributed* on both sides because Korean and
 American preferences differ.
@@ -666,12 +666,12 @@ gap for the most frequent key of all.
 4. **Each display edge keeps a palm margin** — but this turned out not to be a
    split rule at all: the maintainer reported the same edge contact everywhere
    (*"it does in every layout"*, *"not just a problem of split keyboard"*), so it
-   is its own requirement, **KP22** (`docs/SPEC-ANDROID-KEYPAD.md#§KP22`), applied
+   is its own requirement, **KP24** (`docs/SPEC-ANDROID-KEYPAD.md#§KP24`), applied
    to every page in both orientations. The split simply inherits it: the
    outermost key of each half sits the chosen percentage of the width inside the
    edge (2 % by default, a user setting), and with the centre gap the two halves
    become a band the hand rests around.
-   The value is KP22's user setting (2 % of the width by default), not a split
+   The value is KP24's user setting (2 % of the width by default), not a split
    constant: on a tablet a person will likely want a larger percentage than on a
    phone, and the setting is theirs to move — §16's table is what each step
    costs.
@@ -705,7 +705,7 @@ phone display 1080x2400 px = 914x411 dp, landscape
 
 396 px at 2.625 density is 151 dp — the 146 dp gap plus the adjacent keys' half
 margins. The palm margins on the same dump are **158 px left / 159 px right**
-(≈60 dp = the 58.5 dp inset plus the 2 dp key margin, KP22); before either
+(≈60 dp = the 58.5 dp inset plus the 2 dp key margin, KP24); before either
 requirement the outermost key sat at the picture's 2.3 dp (6 px) and was the key
 the maintainer's palm hit. Accessible names are unchanged across the
 split (45 keycaps, every one named), the no-overlap condition holds (20 text
@@ -718,7 +718,7 @@ margin where the thumbs hold the edges.
 
 - The centre gap's percentage and its 48/180 dp bounds, and which side starts
   the middle-key alternation — provisional, measured, not ruled.
-- Which palm-margin percentage is the optimum (KP22). It is a setting now
+- Which palm-margin percentage is the optimum (KP24). It is a setting now
   (여백 없음/1/2/3/5/8 %, default 2 %), so this is a measurement a person makes
   per device rather than a value this document can choose; §16 carries what each
   step costs in key width. Whether the setting should be per display class

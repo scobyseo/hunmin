@@ -18,7 +18,7 @@
  * direct commit, flushed first by the service.
  *
  * Accessible names, the device-tier identity channel, haptic feedback and the
- * landscape row height are THIS file's (KP18/KP19/KP20, issue #296) — they are
+ * landscape row height are THIS file's (KP20/KP21/KP22, issue #296) — they are
  * presentation, and none of them is a composition decision.
  */
 package org.hunmin.ime
@@ -105,7 +105,7 @@ class KeypadView(context: Context) : LinearLayout(context) {
         setBackgroundColor(bg)
         // The platform's key-click sound is the hardware keyboard's feedback;
         // a soft keypad that plays it double-clicks against the app's own.
-        // Haptics is the feedback this surface DOES give (KP19) — see the
+        // Haptics is the feedback this surface DOES give (KP21) — see the
         // ACTION_DOWN branch below.
         isSoundEffectsEnabled = false
     }
@@ -175,11 +175,11 @@ class KeypadView(context: Context) : LinearLayout(context) {
         if (state.page != from) UiTraceRecorder.page(from.name, state.page.name, trigger)
     }
 
-    /** KP22's setting in force; the service keeps it in step with the store. */
+    /** KP24's setting in force; the service keeps it in step with the store. */
     private var edgeMargin: EdgeMargin = EdgeMargin.DEFAULT
 
     /**
-     * KP22: the palm margin choice. Re-lays the grid out immediately, so a
+     * KP24: the palm margin choice. Re-lays the grid out immediately, so a
      * change made in the settings window over the keyboard is visible behind
      * it.
      */
@@ -204,7 +204,7 @@ class KeypadView(context: Context) : LinearLayout(context) {
             lastShiftLogged = sh
         }
         removeAllViews()
-        // KP21/KP22: one geometry and one type scale for the whole page; the
+        // KP23/KP24: one geometry and one type scale for the whole page; the
         // kaomoji branch needs them too, so they are read before the switch.
         val geometry = gridGeometry()
         val rows: List<List<KeypadKey>> = when (state.page) {
@@ -246,7 +246,7 @@ class KeypadView(context: Context) : LinearLayout(context) {
                 emptyList()   // the scroll view + fixed mode row carry the page
             }
         }
-        // KP22's cost, measured before it was paid: the palm margin narrows the
+        // KP24's cost, measured before it was paid: the palm margin narrows the
         // keys, and the picture's type scale (19 sp on a 36.2 dp key) assumed
         // keys at the display edge. At a 411 dp phone the margin takes the
         // 10-across row from 36.2 to 31.3 dp and the label and corner hint
@@ -262,7 +262,7 @@ class KeypadView(context: Context) : LinearLayout(context) {
      * The narrowest regular key on the page, in dp: the widest row divides the
      * usable width (display minus palm margins), and in a split each half
      * divides its own share. This is what the label, hint and sublabel sizes
-     * scale from (KP22).
+     * scale from (KP24).
      */
     private fun narrowestKeyDp(rows: List<List<KeypadKey>>, geometry: GridGeometry): Float {
         val config = context.resources.configuration
@@ -295,19 +295,19 @@ class KeypadView(context: Context) : LinearLayout(context) {
     private fun subSp(narrowestKeyDp: Float): Float =
         (9f * narrowestKeyDp / 36.2f).coerceIn(7f, 9f)
 
-    /** KP21's decisions read once per rebuild, from the platform's configuration. */
+    /** KP23's decisions read once per rebuild, from the platform's configuration. */
     private class GridGeometry(
         val rowHeightPx: Int,
         val split: Boolean,
         val gapPx: Int,
-        /** KP21: the palm margin at each display edge; 0 when unsplit. */
+        /** KP23: the palm margin at each display edge; 0 when unsplit. */
         val edgePx: Int,
     )
 
     private fun gridGeometry(): GridGeometry {
         val config = context.resources.configuration
         val landscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
-        // KP21: landscape on a tablet-class display (short side >= 600 dp)
+        // KP23: landscape on a tablet-class display (short side >= 600 dp)
         // splits; the short side is what decides, so a phone in landscape never
         // splits. The centre gap is centred and the halves are inset from the
         // display edges.
@@ -315,11 +315,11 @@ class KeypadView(context: Context) : LinearLayout(context) {
         return GridGeometry(
             // The picture: 46px keys, 5px gaps, at a 360px phone — dp for dp. In
             // landscape the row shrinks so the grid does not eat the editor
-            // (KP20, KeypadGeometry); the gaps and margins stay the picture's.
+            // (KP22, KeypadGeometry); the gaps and margins stay the picture's.
             rowHeightPx = dp(KeypadGeometry.rowHeightDp(landscape, config.screenHeightDp)),
             split = split,
             gapPx = if (split) dp(KeypadGeometry.splitGapDp(config.screenWidthDp)) else 0,
-            // KP22: the display edge is a palm rest in EVERY layout and every
+            // KP24: the display edge is a palm rest in EVERY layout and every
             // orientation (maintainer: "it does in every layout", "not just a
             // problem of split keyboard"), and the size is the person's choice
             // ("설정할 수 있게 만들면 다양하게 실험해 보고 최적을 찾을 수 있을
@@ -349,13 +349,13 @@ class KeypadView(context: Context) : LinearLayout(context) {
                 // remaining space at equal weight and the gap stays centred.
                 line.addView(View(context), LayoutParams(geometry.gapPx, geometry.rowHeightPx))
             } else if (geometry.edgePx > 0) {
-                // KP21 palm margin, left edge: the outermost key is not at the
+                // KP23 palm margin, left edge: the outermost key is not at the
                 // display edge the hand rests on.
                 line.addView(View(context), LayoutParams(geometry.edgePx, geometry.rowHeightPx))
             }
             /* Each side normalises its own weights to WEIGHT_SCALE, so equal
              * half-widths are equal halves: 5 keys and 4 keys then divide their
-             * own half, which is what makes them two thumb keyboards (KP21). */
+             * own half, which is what makes them two thumb keyboards (KP23). */
             val total = side.sumOf { keyWeight(it).toDouble() }
             for (key in side) {
                 val lp = LayoutParams(
@@ -383,7 +383,7 @@ class KeypadView(context: Context) : LinearLayout(context) {
 
     private fun keycap(key: KeypadKey, narrowestKeyDp: Float): View {
         val frame = FrameLayout(context)
-        // KP18: the frame carries the ANNOUNCED name; the identity the device
+        // KP20: the frame carries the ANNOUNCED name; the identity the device
         // tier taps by rides the node's resource id (below), which a screen
         // reader never speaks.
         frame.contentDescription = accessibleName(key)
@@ -396,7 +396,7 @@ class KeypadView(context: Context) : LinearLayout(context) {
         frame.accessibilityDelegate = object : View.AccessibilityDelegate() {
             override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
                 super.onInitializeAccessibilityNodeInfo(host, info)
-                /* The device tier's seam (KP18): the key's stable identity as
+                /* The device tier's seam (KP20): the key's stable identity as
                  * the node's view-id resource name. Measured on the AVD
                  * 2026-11-23: uiautomator prints it as `resource-id` and
                  * AccessibilityNodeInfo never announces it, so the tap contract
@@ -452,7 +452,7 @@ class KeypadView(context: Context) : LinearLayout(context) {
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.CENTER,
             ).apply {
-                /* KP22: with the palm margin the keys are narrower, and a centred
+                /* KP24: with the palm margin the keys are narrower, and a centred
                  * label whose glyph is wide reaches into the sublabel's
                  * bottom-left box — measured 2026-11-26: key:q 'ㅃ' [80,1829]-[98,1859]
                  * vs 'ㅂ' [90,1767]-[130,1830], a 1 px overlap. Lift the label off
@@ -814,7 +814,7 @@ class KeypadView(context: Context) : LinearLayout(context) {
     }
 
     /**
-     * KP18: what a screen reader says for a keycap — what the key DOES or types,
+     * KP20: what a screen reader says for a keycap — what the key DOES or types,
      * never [KeypadKey.testId].
      *
      * A character key's name is its label: the label is what the key types
@@ -856,7 +856,7 @@ class KeypadView(context: Context) : LinearLayout(context) {
     }
 
     /**
-     * KP19: the two settings a key press consults, in [KeypadHaptics]' order.
+     * KP21: the two settings a key press consults, in [KeypadHaptics]' order.
      * The hidden keyboard switch is read by NAME — it has no public constant
      * (measured: absent from api-versions.xml) — and a missing key is [UNSET],
      * which falls back to the public switch.
