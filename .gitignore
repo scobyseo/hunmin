@@ -65,5 +65,10 @@ frontends/tsf/settings-ui/obj/
 # ctest writes these where it is invoked; they are per-run artefacts
 Testing/
 
+# A libhangul oracle run's report (tools/oracle-check.sh writes
+# tests/golden/oracle-check.json): it records one host's run, not a source
+# artefact, so a check must not dirty the tree.
+tests/golden/oracle-check.json
+
 # extracted .deb prefix from tools/ibus-real-use.sh -- regenerated, never committed
 .ibus-realuse-prefix/

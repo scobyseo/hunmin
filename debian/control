@@ -6,7 +6,6 @@ Build-Depends: debhelper-compat (= 13),
                cmake (>= 3.22),
                pkg-config,
                python3,
-               libhangul-dev,
                libxcb1-dev,
                libxkbcommon-dev,
                libgtk-3-dev,
@@ -20,6 +19,13 @@ Build-Depends: debhelper-compat (= 13),
 # the `ibus-jammy` CI job on a real ubuntu-22.04 runner with
 # `dpkg-buildpackage -Pnobilus`, and dpkg-checkbuilddeps is asserted there
 # without -d. The default build keeps the noble package set unchanged.
+#
+# libhangul is deliberately NOT a build dependency (issue #335). It is the
+# engine's parity oracle, run on demand in a separate build
+# (`-DHUNMIN_LIBHANGUL_ORACLE=ON`, tools/oracle-check.sh, docs/TESTING.md
+# "Tier A"), and packaging needs nothing from it. The frozen `ref-*` corpora are
+# guarded by ctest `golden-integrity` over tests/golden/SHA256SUMS, which needs
+# only python3.
 Standards-Version: 4.6.2
 
 Package: libhunmin

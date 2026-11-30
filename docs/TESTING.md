@@ -396,7 +396,9 @@ all 57 registrations and `ctest -N -L tier-A` reported `Total Tests: 0`.
   line: `{keys: [{k,mods}], expect: [{commit?, preedit?, candidates?, consumed}]}`.
   Runner: `hunmin-sim --check tests/golden/*.jsonl`; regen for review: `tools/regen-goldens.sh`
   (NEVER blind-accept; diffs reviewed line-by-line). There is no `make retrace` — this repo
-  has no Makefile; the script is the command.
+  has no Makefile; the script is the command. The whole `ref-*` family is frozen and
+  checksum-guarded (ctest `golden-integrity`, below); a `ref-*` regeneration needs a
+  `-DHUNMIN_LIBHANGUL_ORACLE=ON` build, which is the on-demand oracle described there.
   Sources: pat.im worked examples (갭/겹, `cq`→ㄱㅅ, `cQ`→ㄳ, 있 repeat, tier samples),
   kime test expectations (transcribed facts, clean-room), one case per line of SPEC-P2.md.
 - **Judgement corpus** `tests/golden/judgement-r8.jsonl` — the SPEC-MODES ReqMode8
@@ -462,6 +464,43 @@ all 57 registrations and `ctest -N -L tier-A` reported `Total Tests: 0`.
 - **Differential fuzz vs libhangul** (system `.so`, dlopen harness): random streams on the
   *shared* layouts (2/2y/32/39/3f/3s/3y/ro/ahn) must produce byte-identical commit +
   preedit sequences. This is the compatibility guarantee for "others" adopting hunmin.
+  **It is an on-demand check, not part of the default suite** (issue #335): ctest
+  `goldens-reproducible` and `parity-sweep` register only under
+  `-DHUNMIN_LIBHANGUL_ORACLE=ON`, so a checkout with no libhangul still configures,
+  builds and tests, and neither entry silently disappears from a run that never had it.
+  Run it with `tools/oracle-check.sh <prefix-or-build-dir>` (a libhangul install prefix
+  such as `/usr`, an in-tree libhangul build directory, or the `libhangul.pc` itself).
+  The script configures `build-oracle` with the option, prints the oracle version and
+  its upstream tag, runs both entries, and writes `tests/golden/oracle-check.json`
+  (date, version, tag, result). That file is a **run report, not a source artefact**:
+  `.gitignore` excludes it, `HUNMIN_ORACLE_REPORT` moves it, and nothing reads it back.
+  **It never rewrites `tests/golden/*.jsonl`:** a
+  difference is the maintainer's decision, and the script exits nonzero and stops.
+  **Cadence:** at a release/milestone boundary, and on any change that touches the
+  composition path — `libhunmin/src/tables.c`, `expr.c`, `ic.c` or
+  `libhunmin/data/layouts/`. Between those runs the libhangul-derived `ref-*` corpora
+  are frozen and guarded by ctest `golden-integrity` (below).
+  **A residual limitation, stated rather than hidden:** libhangul is no longer a build
+  dependency, but a host that still has the development package installed cannot prove
+  the default build works without it — `dpkg-checkbuilddeps` stops asking for it (it is
+  not in `debian/control`) while the package's presence still satisfies a pkg-config
+  probe that no longer runs. The stand-in until a clean host runs the suite is a
+  configure with `PKG_CONFIG_LIBDIR=/nonexistent` (no `.pc` at all, so no libhangul and
+  no oracle entries), which is what the removal was measured against.
+- **Golden integrity** (ctest `golden-integrity`, tier A, every configure):
+  `tests/golden/SHA256SUMS` holds the sha256 of every `ref-*.jsonl`, and
+  `tools/golden-checksums.py --check` fails on an edited transcript, a missing one,
+  or a `ref-*` corpus that is not listed. It is the half of `goldens-reproducible`
+  that needs no oracle: catching an accidental edit of a committed reference golden.
+  `case-*`, `words-*`, `cultural-*` and `coverage-*` are deliberately excluded — they
+  are regenerated from the engine by design. After a reviewed golden change,
+  `tools/golden-checksums.py --write` rewrites the list and the diff is the review.
+  **Two listed files are not oracle transcripts:** `ref-dvorak.jsonl` and
+  `ref-colemak.jsonl` are hunmin-sim Latin-layout output (the English-mode layouts added
+  for `docs/SPEC-MODES.md` §ReqMode2), because libhangul's keyboard set — frozen at
+  0.2.0 — has no dvorak or colemak id, so neither `tools/regen-goldens.sh` nor
+  `tools/parity-sweep.sh` can sweep them. They are pinned for the same reason as the
+  rest, an accidental edit is still a bug, and the manifest's own comment header says so.
 
 ## Tier B — ABI & data contracts 🤖
 
@@ -609,7 +648,9 @@ which policy each case needs: tier A records commit **per event**, so a case who
 commits mid-stream is observable only under `HUNMIN_COMMIT_PER_SYLLABLE`, and the
 generator derives that from the golden into the trace's `commit_mode`
 (`docs/trace-spec.md` "meta"). libhangul parity is still asserted at tier A (engine
-boundary) only, until the `ref-*` traces are regenerated against the buffered adapter.
+boundary) only, until the `ref-*` traces are regenerated against the buffered adapter —
+and since issue #335 that tier-A assertion is an on-demand run (`tools/oracle-check.sh`),
+not a default ctest entry.
 
 The trace format now answers the delivery question two ways, and a trace carries at most
 one: `meta.delivery` (issue #220) names the **shipped** word-buffered model and compares
@@ -1617,10 +1658,13 @@ event's own modifiers.
 | Desktop release | D3 e2e suite green on the Ubuntu LTS + current dev target |
 | Android release | E2 emulator suite green; E3 checklist signed off for listed devices; signed release build |
 | Data-only PR (new layout, external contributor) | A + B(`hunmin-doctor`) + C green; docs/SPEC diff review |
-| Weekly | fuzz 8h + differential-vs-libhangul 1h + E4 soak |
+| Release / milestone boundary, and any composition-path change | libhangul parity: `tools/oracle-check.sh <prefix-or-build-dir>` (`goldens-reproducible` + `parity-sweep`); a difference is a finding, never a golden update |
+| Weekly | fuzz 8h + E4 soak |
 
 - `tools/regen-goldens.sh` regenerates goldens — output always human-reviewed; trace corpora are
-  append-only.
+  append-only. It needs the on-demand oracle build (`-DHUNMIN_LIBHANGUL_ORACLE=ON`);
+  `tools/golden-checksums.py --write` follows only a reviewed change, and
+  `tools/oracle-check.sh` is the check that decides whether one is warranted.
 - Known untestable-by-design corners (documented, not hidden): ASR results (voice),
   OEM IMMS deviations (One UI), fcitx5 Wayland module internals, SmartScreen reputation.
 - Tooling inventory to validate at P0: clang libFuzzer, `python3-evdev`+uinput, Xvfb,

@@ -48,6 +48,23 @@ name: ci
 # 3 min (linux) against a commit rung whose own budget is under a minute. That
 # budget is docs/TESTING.md's ("the commit rung has to be under a minute, or it
 # stops being run"), not a new one; the unit costs are docs/CI-TIMING.md's.
+#
+# TWO RULES FOR EVERY apt-get LINE IN THIS FILE (issue #335, run 46425224384):
+#
+# 1. `-o Acquire::Retries=5 -o Acquire::https::Timeout=30` on the update AND the
+#    install. On that nightly run three jobs died on `503 Service Unavailable` /
+#    `Connection failed` against security.ubuntu.com: apt retried inside a 30 s
+#    `Ign:` loop, the loop expired once, and the job failed on ~1 min of network
+#    noise with no evidence about the tree. One flag pair per line is the whole
+#    change -- there is deliberately no composite action to keep in sync.
+# 2. No job installs the libhangul development package. Its parity oracle is an
+#    ON-DEMAND check, not a build dependency: `-DHUNMIN_LIBHANGUL_ORACLE=ON` in a
+#    separate build directory via tools/oracle-check.sh, at a milestone boundary
+#    or on a composition-path change (docs/TESTING.md "Tier A"). The default
+#    configure registers neither `goldens-reproducible` nor `parity-sweep`, and
+#    debian/control no longer build-depends on it. The frozen `ref-*` corpora
+#    stay guarded here by ctest `golden-integrity`, which is checksums over
+#    tests/golden/SHA256SUMS and needs nothing but python3.
 on:
   pull_request:
   schedule:
@@ -106,14 +123,14 @@ jobs:
       #    distro fcitx5, not a source-built one.
       - name: Install build deps
         run: |
-          sudo apt-get update
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::https::Timeout=30 update
           # python3-pil: pyright resolves imports against the interpreter it
           # inspects (the system python3). `uv tool install --with pillow pyright`
           # does NOT do that -- measured in a 24.04 VM on 2026-11-09: the tool env
           # had Pillow and pyright still reported
           # `Import "PIL" could not be resolved` at tools/gen-android-icons.py:33.
           # With this package the import resolves.
-          sudo apt-get install -y cmake ninja-build pkg-config libhangul-dev \
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::https::Timeout=30 install -y cmake ninja-build pkg-config \
             python3 python3-pil libxkbcommon-dev libx11-dev libibus-1.0-dev ibus
           # The distro fcitx5 (issue #322), installed WITHOUT recommends: the
           # frontend stack (fcitx5-frontend-all -> gtk2/3/4/qt5/6, config-qt) is
@@ -121,12 +138,14 @@ jobs:
           # skips on the headless runner). --no-install-recommends is scoped to
           # THIS line so it cannot drop, e.g., the dbus session bus the IBus D2
           # lane needs from the line above.
-          sudo apt-get install -y --no-install-recommends \
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::https::Timeout=30 install -y --no-install-recommends \
             libfcitx5core-dev fcitx5-modules-dev fcitx5-modules fcitx5
           # Why this is the whole list (issue #322 prune; the rest of the old
           # list was the fcitx5 SOURCE build's deps, removed with the source
-          # build). Each kept package is load-bearing:
-          #   libhangul-dev      core + parity tests
+          # build). Issue #335 removed the libhangul development package: the
+          # parity oracle is on demand (-DHUNMIN_LIBHANGUL_ORACLE=ON via
+          # tools/oracle-check.sh) and this job does not run it. Each kept
+          # package is load-bearing:
           #   libxkbcommon-dev   xkbcommon.pc for the D3 XIM harness (D3_XKB)
           #   libx11-dev         find_package(X11) so D3 REGISTERS (then skips on
           #                      the headless runner). It used to arrive
@@ -629,15 +648,15 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install build deps
         run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake ninja-build pkg-config libhangul-dev \
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::https::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::https::Timeout=30 install -y cmake ninja-build pkg-config \
             build-essential python3 python3-pil debhelper fakeroot \
             libxkbcommon-dev libx11-dev libibus-1.0-dev libgtk-3-dev ibus
           # The distro fcitx5 (issue #322), without recommends -- same rationale
           # as the linux job: the frontend stack is a Recommends no lane here
           # needs, and scoping --no-install-recommends to this line keeps the
           # dbus session bus the in-build IBus D2 lane uses.
-          sudo apt-get install -y --no-install-recommends \
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::https::Timeout=30 install -y --no-install-recommends \
             libfcitx5core-dev fcitx5-modules-dev fcitx5-modules fcitx5
           # Pruned to the load-bearing set (issue #322): the xcb/cairo/pango/
           # wayland/-dev packages were the fcitx5 SOURCE build's deps and go with
@@ -789,7 +808,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install build and D3 deps
         run: |
-          sudo apt-get update
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::https::Timeout=30 update
           # x11-xkb-utils (setxkbmap): IBus 1.5.26's `ibus engine <name>` runs
           # `setxkbmap -layout <engine layout>` after selecting the engine
           # (tools/main.vala get_set_engine -> exec_setxkbmap, gated on the
@@ -800,9 +819,9 @@ jobs:
           # installed, which is why local runs never saw it. The portal
           # activation error in the same log is non-fatal (bus/server.c only
           # prints it) and is not the cause.
-          sudo apt-get install -y --no-install-recommends cmake ninja-build pkg-config python3 \
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::https::Timeout=30 install -y --no-install-recommends cmake ninja-build pkg-config python3 \
             build-essential debhelper \
-            libhangul-dev libibus-1.0-dev libx11-dev libxcb1-dev libxkbcommon-dev \
+            libibus-1.0-dev libx11-dev libxcb1-dev libxkbcommon-dev \
             libgtk-3-dev python3-gi gir1.2-gtk-3.0 python3-xlib \
             xvfb x11-utils x11-xkb-utils xauth dbus ibus ibus-gtk3
       # The ruling says dpkg-checkbuilddeps on jammy must succeed with only
@@ -870,10 +889,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install build deps
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake ninja-build pkg-config python3 \
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::https::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::https::Timeout=30 install -y --no-install-recommends cmake ninja-build pkg-config python3 \
             build-essential debhelper fakeroot \
-            libhangul-dev libibus-1.0-dev libx11-dev libxcb1-dev libxkbcommon-dev \
+            libibus-1.0-dev libx11-dev libxcb1-dev libxkbcommon-dev \
             libgtk-3-dev
       - name: Verify jammy Build-Depends (no -d)
         run: dpkg-checkbuilddeps -Pnobilus
@@ -1001,7 +1020,7 @@ jobs:
     timeout-minutes: 3
     steps:
       - uses: actions/checkout@v7
-      - run: sudo apt-get update && sudo apt-get install -y cmake ninja-build mingw-w64
+      - run: sudo apt-get -o Acquire::Retries=5 -o Acquire::https::Timeout=30 update && sudo apt-get -o Acquire::Retries=5 -o Acquire::https::Timeout=30 install -y cmake ninja-build mingw-w64
       - run: cmake -B build -G Ninja --toolchain cmake/toolchain-mingw-w64.cmake -DBUILD_TESTING=OFF
       - run: cmake --build build --target hunmin
 
@@ -1092,14 +1111,14 @@ jobs:
 
       - name: Install dependencies
         run: |
-          sudo apt-get update && sudo apt-get install -y \
-            cmake ninja-build pkg-config libhangul-dev python3 \
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::https::Timeout=30 update && sudo apt-get -o Acquire::Retries=5 -o Acquire::https::Timeout=30 install -y \
+            cmake ninja-build pkg-config python3 \
             libxkbcommon-dev libx11-dev libasan8 liblsan0
           # Distro fcitx5 without recommends (issue #322 prune); the fuzz loop
           # only drives hunmin-sim, but the tree still builds the addon, so the
           # fcitx5 stack stays. The source-build -dev deps are gone with the
           # source build; fcitx5-modules' Depends supplies the D3 runtimes.
-          sudo apt-get install -y --no-install-recommends \
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::https::Timeout=30 install -y --no-install-recommends \
             libfcitx5core-dev fcitx5-modules-dev fcitx5-modules fcitx5
 
       # fcitx5 comes from the distro packages above (issue #322): the addon's

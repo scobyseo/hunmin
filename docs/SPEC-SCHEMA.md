@@ -250,9 +250,18 @@ persistence for words added through `hunmin_buffered_preedit_add_user_word`.
 ## Reference trace format (goldens / tier C)
 JSONL: line 1 `{"meta":{...}}`; then one line per event
 `{"in":{"ch":"q"}|{"key":"backspace"},"commit":"…","preedit":"…"}`
-read after each engine step — exactly how frontends consume an IME. Generated from the
-authoritative engine via `tools/gen-golden-libhangul.c` (`make goldens`, CI check
-`goldens-reproducible`).
+read after each engine step — exactly how frontends consume an IME. The `ref-*`
+reference corpora are libhangul transcripts: `tools/gen-golden-libhangul.c` reproduces them,
+and that harness is built **only** under `-DHUNMIN_LIBHANGUL_ORACLE=ON` — the default
+configure neither finds libhangul nor registers a test that needs it. The committed
+`ref-*.jsonl` are frozen, and ctest `golden-integrity` guards them against an accidental
+edit through `tests/golden/SHA256SUMS` (`tools/golden-checksums.py`). Re-derivation
+against a libhangul is the on-demand check `tools/oracle-check.sh
+<prefix-or-build-dir>`, run at a release/milestone boundary and on a composition-path
+change — the procedure and its cadence are `docs/TESTING.md` "Tier A".
+(`ref-dvorak.jsonl` and `ref-colemak.jsonl` are the exception: hunmin's own Latin-layout
+transcripts, not libhangul output, because libhangul's keyboard set — frozen at 0.2.0 —
+has no id for either. `tests/golden/SHA256SUMS` carries the same note.)
 
 A shifted key has two spellings and both are legal: the resolved character (`"X"` for
 Shift+x, `"!"` for Shift+1 — the convention every family uses) or the base character with

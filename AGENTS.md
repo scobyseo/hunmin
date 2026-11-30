@@ -155,6 +155,16 @@ python3 tools/doctor.py libhunmin/data         # data lint
 python3 tools/docs-lint.py --build-dir build   # guards figures quoted in prose
 python3 tools/wiki-lint.py
 
+# The libhangul parity oracle is ON DEMAND (issue #335): the default configure
+# needs no libhangul and registers neither parity test. Pass a prefix, an
+# in-tree libhangul build dir, or a libhangul.pc; it configures build-oracle
+# with -DHUNMIN_LIBHANGUL_ORACLE=ON, never rewrites tests/golden/, and records
+# the oracle version in tests/golden/oracle-check.json. Run at a milestone
+# boundary and on any composition-path change (docs/TESTING.md "Tier A").
+tools/oracle-check.sh /usr
+python3 tools/golden-checksums.py --check      # ctest golden-integrity; --write
+                                               # only after a reviewed golden change
+
 # Tier C: regenerate the conformance corpus from a tier A golden, then re-run the
 # gate. --emit refuses a changed .gold without --accept-changed; review diffs,
 # never blind-accept (docs/trace-spec.md).

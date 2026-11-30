@@ -48,18 +48,40 @@ install(FILES libhunmin/include/hunmin/editor_hint.h DESTINATION ${CMAKE_INSTALL
 # data, in two parts (see docs/DESIGN-BUILD.md#data-installs-as-two-components).
 install(DIRECTORY libhunmin/data/ DESTINATION ${CMAKE_INSTALL_DATADIR}/hunmin COMPONENT data PATTERN "modes" EXCLUDE)
 install(DIRECTORY libhunmin/data/modes/ DESTINATION ${CMAKE_INSTALL_DATADIR}/hunmin/modes COMPONENT modes-data)
+# The libhangul reference oracle is ON DEMAND, not part of the default build
+# (issue #335): a fresh checkout must configure, build and run its suite with no
+# libhangul-dev installed. Turn it on with -DHUNMIN_LIBHANGUL_ORACLE=ON, or use
+# tools/oracle-check.sh, which does exactly that in a separate build directory
+# and records the oracle version beside the result. Rationale: docs/TESTING.md
+# "Tier A" (parity is checked at a milestone boundary and on a composition-path
+# change, not on every commit).
+option(HUNMIN_LIBHANGUL_ORACLE "Build the libhangul reference harness and its parity tests" OFF)
 set(HUNMIN_HAS_LIBHANGUL OFF)
-if(PkgConfig_FOUND)
+if(HUNMIN_LIBHANGUL_ORACLE AND PkgConfig_FOUND)
   pkg_check_modules(LIBHANGUL QUIET IMPORTED_TARGET GLOBAL libhangul)
   if(LIBHANGUL_FOUND)
     add_executable(gen-golden-libhangul tools/gen-golden-libhangul.c)
     target_link_libraries(gen-golden-libhangul PRIVATE PkgConfig::LIBHANGUL)
+    # The goldens record which libhangul produced them. 0.2.0 exports no version
+    # symbol, so pkg-config's Version: field is the source (issue #335); asking
+    # for the flag on and getting an unversioned oracle is a hard error, because
+    # a provenance field that says "" is worse than the literal it replaced.
+    if(NOT LIBHANGUL_VERSION)
+      message(FATAL_ERROR "libhangul.pc carries no Version: cannot record golden provenance")
+    endif()
+    target_compile_definitions(gen-golden-libhangul PRIVATE HUNMIN_LIBHANGUL_VERSION="${LIBHANGUL_VERSION}")
     set(HUNMIN_HAS_LIBHANGUL ON)
   endif()
 endif()
+if(HUNMIN_LIBHANGUL_ORACLE AND NOT HUNMIN_HAS_LIBHANGUL)
+  if(NOT PkgConfig_FOUND)
+    message(FATAL_ERROR "HUNMIN_LIBHANGUL_ORACLE=ON but pkg-config was not found; the oracle is located through libhangul.pc")
+  endif()
+  message(FATAL_ERROR "HUNMIN_LIBHANGUL_ORACLE=ON but libhangul was not found (pkg-config: libhangul). Install libhangul-dev or point PKG_CONFIG_PATH at a libhangul build/prefix; the default configure does not need it")
+endif()
 # One shell for tests needing POSIX sh; Windows has no sh on PATH (DESIGN-BUILD.md).
 find_program(HUNMIN_SH sh PATHS /bin /usr/bin HINTS "$ENV{ProgramFiles}/Git/usr/bin" "$ENV{ProgramFiles}/Git/bin")
-if(HUNMIN_HAS_LIBHANGUL AND HUNMIN_SH)
+if(HUNMIN_LIBHANGUL_ORACLE AND HUNMIN_HAS_LIBHANGUL AND HUNMIN_SH)
   add_custom_target(goldens COMMAND ${HUNMIN_SH} ${CMAKE_CURRENT_SOURCE_DIR}/tools/regen-goldens.sh ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR})
 endif()
 # hunmin-sim is plain C; tier-A goldens run through it, also under MSVC (issue #85).

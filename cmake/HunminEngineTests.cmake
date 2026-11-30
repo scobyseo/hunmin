@@ -1,6 +1,16 @@
 # Engine golden coverage (tier-A goldens over hunmin-sim). Rationale: docs/DESIGN-BUILD.md.
-if(BUILD_TESTING AND Python3_FOUND AND HUNMIN_HAS_LIBHANGUL AND HUNMIN_SH)
+# The two libhangul entries are registered ONLY under -DHUNMIN_LIBHANGUL_ORACLE=ON
+# (issue #335): the default configure has no libhangul-dev and must not pretend
+# the oracle ran. tools/oracle-check.sh configures exactly this and runs them.
+if(BUILD_TESTING AND Python3_FOUND AND HUNMIN_LIBHANGUL_ORACLE AND HUNMIN_HAS_LIBHANGUL AND HUNMIN_SH)
   hunmin_add_test(NAME goldens-reproducible COMMAND ${HUNMIN_SH} ${CMAKE_CURRENT_SOURCE_DIR}/tools/regen-goldens.sh ${CMAKE_CURRENT_BINARY_DIR}/goldens-check ${CMAKE_CURRENT_SOURCE_DIR} check LABELS tier-A)
+endif()
+# Golden integrity is the dependency-free half of what goldens-reproducible did
+# against the frozen oracle: tests/golden/SHA256SUMS covers only ref-*.jsonl, so
+# an accidental edit of a committed reference transcript is caught on every
+# configure. Regenerate the list with tools/golden-checksums.py --write.
+if(BUILD_TESTING AND Python3_FOUND)
+  hunmin_add_test(NAME golden-integrity COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/golden-checksums.py --check LABELS tier-A)
 endif()
 if(NOT BUILD_TESTING)
   return()
@@ -34,6 +44,6 @@ set(HUNMIN_P2_SECTIONS p2-2-1-basic p2-2-2-tiers p2-2-3-chosung p2-2-4-1-yetrule
 foreach(s IN LISTS HUNMIN_P2_SECTIONS)
   hunmin_add_test(NAME engine-golden-${s} COMMAND hunmin-sim --data ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/data --check ${CMAKE_CURRENT_SOURCE_DIR}/tests/golden/${s}.jsonl LABELS tier-A)
 endforeach()
-if(HUNMIN_HAS_LIBHANGUL AND HUNMIN_SH)
+if(HUNMIN_LIBHANGUL_ORACLE AND HUNMIN_HAS_LIBHANGUL AND HUNMIN_SH)
   hunmin_add_test(NAME parity-sweep COMMAND ${HUNMIN_SH} ${CMAKE_CURRENT_SOURCE_DIR}/tools/parity-sweep.sh ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR} 25 LABELS tier-A)
 endif()
