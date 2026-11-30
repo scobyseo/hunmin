@@ -1094,3 +1094,49 @@ impression:
 a correction, one wrong key without a cascade, dropped input, and shift/mode taps
 counted as strokes with no engine answer), and the trace fields the device tier
 already exercises (`engine-android-e2e`).
+
+### KP26. Every press records WHERE in the keycap it landed, so hit-area errors are measurable (DECIDED)
+
+The maintainer's requirement (2026-12-01, verbatim):
+
+> "키보드 영역 내에 터치가 있었을 때, 그 좌표도 기록을 하니? 애매하게 키 사이가
+> 눌리거나, 다른 키와의 경계를 누르는 경우를 측정해 봐야 할 것 같아. 이 측정이
+> 중요한 게, 그런 식의 오타가 많다면, 그에 맞춰서 키 크기를 변경하거나, 혹은 키는
+> 그대로 두고 인식하는 영역을 조정하거나 하는 게 유용할 것 같거든?"
+
+Check performed before this requirement was written: the trace carried no usable
+position. `ui: gesture` held `dx`/`dy` — displacement *from* the down point, which
+is 0 for a tap — and `ui: tap` held the key identity only. A press on the seam
+between two keys and a press in the centre of one were therefore identical in the
+log, and the "ambiguous press" class the maintainer wants measured could not be
+counted at all.
+
+**Decided:** every press records its point **in the keycap's own coordinate
+system together with the keycap's size**, so the data survives a density or
+geometry change:
+
+```
+{"ui": "touch", "page": "TEXT", "key": "q", "kind": "CHARACTER",
+ "x": 51.0, "y": 60.0, "w": 102, "h": 121}
+```
+
+- Logged on ACTION_DOWN, before any gesture decision, so a press that becomes a
+  swipe or that is declined still carries its point.
+- The point is raw pixels *and* `w`/`h` are logged with it: the reader normalises
+  (`x/w`, `y/h`), so a keycap resized tomorrow does not move yesterday's points.
+- `tools/touch-geometry.py` turns the records into what the question needs: per
+  key, the press count, the **centroid** (where the person aims), the **spread**
+  (how consistently) and the **near-edge share** (how often the press was one
+  rounding error from a neighbour). Its `--selfcheck` is ctest
+  `touch-geometry-selfcheck`, and it refuses to report from zero records rather
+  than printing an empty table that reads as "every key is centred".
+- What this does **not** decide, and does not implement: changing key sizes or
+  shifting hit areas from the measured centroids. That is a design proposal with
+  its own gate — `docs/PLAN-0.5.md` row `P05-KEY-GEOM`, where the idea, the
+  evidence it needs and the per-user/per-device question are recorded.
+
+*Implementation:* `UiTraceRecorder.touch` + `KeypadView`'s ACTION_DOWN branch,
+`tools/touch-geometry.py` — procedure and analysis in `docs/TOUCH-GEOMETRY.md`.
+*Verified by:* `touch-geometry-selfcheck` (centred, off-centre, edge-heavy
+distributions and the filters), and a measured capture on the AVD (three taps →
+`x/y/w/h` per key).

@@ -13,6 +13,10 @@ if(BUILD_TESTING AND Python3_FOUND)
   # are known by construction. Fast and device-free; the real sessions it scores
   # come from the trace sink (docs/INPUT-COST.md).
   hunmin_add_test(NAME input-cost-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/input-cost.py --selfcheck LABELS tier-B guard)
+  # KP26's touch-geometry summariser: known distributions (centred, off-centre,
+  # edge-heavy) plus the filters. Device-free; the points it scores come from the
+  # `ui: touch` records (docs/TOUCH-GEOMETRY.md).
+  hunmin_add_test(NAME touch-geometry-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/touch-geometry.py --selfcheck LABELS tier-B guard)
 endif()
 if(BUILD_TESTING AND NOT WIN32)
   hunmin_add_test(NAME abi COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tools/abi-check.sh $<TARGET_FILE:hunmin> ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/tests/abi/symbols.txt LABELS tier-B guard)

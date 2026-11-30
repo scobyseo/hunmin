@@ -1865,3 +1865,25 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   left no evidence at all: "특정 키 입력이 들어가지 않는" was invisible before it.
 - Measured on the AVD: 안녕 = 6 ideal strokes, 10 typed with a 2× delete + retype =
   +66.7 %, both corrections named in the detail. Procedure: `docs/INPUT-COST.md`.
+
+## [2026-12-01] create | KP26 touch geometry, and the prior art for offset correction
+
+- The maintainer asked whether the keyboard records touch coordinates and wanted
+  ambiguous/boundary presses measured, with the improvement (key size, hit area,
+  or a learned offset) added as a 0.5 candidate. Checked first: the trace had no
+  position — `ui: gesture`'s dx/dy is 0 for a tap, so a seam press and a centred
+  press were identical records.
+- Added `ui: touch` (press point + keycap w/h, on ACTION_DOWN) as KP26, and
+  `tools/touch-geometry.py` (per-key centroid / spread / near-edge share, with a
+  selfcheck registered as ctest `touch-geometry-selfcheck`). Measured capture on
+  the AVD: three taps with x/y/w/h. Procedure: `docs/TOUCH-GEOMETRY.md`.
+- Prior art retrieved 2026-12-01 (metadata only, Crossref + Google Patents):
+  Holz & Baudisch CHI'10 (perceived input point), Himberg & Häkkilä MobileHCI'03
+  (online per-user personalization), Bi & Zhai UIST'13/'16 (Bayesian touch; dual
+  Gaussian centroid+spread), Tani & Yamada (per-key tap models), Lertvittayakumjorn
+  & Cai UIST'24 (contact shape for decoding), Yang et al. CHI'11 (enlarge/offset
+  targets); patents US10156981B2, KR102079985B1, CN119806376A. No product page
+  naming a user-facing per-key calibration was retrievable → `unverifiable-here`.
+- The maintainer's proposal is `docs/PLAN-0.5.md` row `P05-KEY-GEOM`: three
+  designs, the gate is a ruling that names which one and whether the offset is
+  per-device or per-person; no implementation until then.

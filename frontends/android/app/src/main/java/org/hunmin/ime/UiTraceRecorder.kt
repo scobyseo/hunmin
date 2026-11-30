@@ -108,6 +108,32 @@ object UiTraceRecorder {
         )
     }
 
+    /**
+     * WHERE inside the keycap the finger landed — the touch geometry (KP26).
+     *
+     * WHY. The four-way cost classification says a stroke was wasted; it cannot
+     * say whether the finger was in the middle of the key or on the seam between
+     * two, which is the difference between "key too small" and "hit area
+     * misplaced". [x]/[y] are the press point in the keycap's own coordinate
+     * system and [w]/[h] its size at press time, so a reader can compute the
+     * normalised position (x/w, y/h) and the distance to the nearest edge — and,
+     * across many presses of one key, the centroid and spread of where that key
+     * is actually touched (docs/TOUCH-GEOMETRY.md).
+     *
+     * Raw device pixels, deliberately: the keycap's own size is logged with the
+     * point, so a density or a geometry change cannot make yesterday's points
+     * look like today's.
+     */
+    fun touch(page: String, key: String, kind: String, x: Float, y: Float, w: Int, h: Int) {
+        if (!open) return
+        write(
+            """{"ui": "touch", "page": "${HunminTraceRecorder.escape(page)}", """ +
+                """"key": "${HunminTraceRecorder.escape(key)}", "kind": "$kind", """ +
+                """"x": ${"%.1f".format(x)}, "y": ${"%.1f".format(y)}, """ +
+                """"w": $w, "h": $h}"""
+        )
+    }
+
     /** A direct symbol commit (KP11): the page it came from, the whole entry. */
     fun symbol(page: String, entry: String) {
         if (!open) return

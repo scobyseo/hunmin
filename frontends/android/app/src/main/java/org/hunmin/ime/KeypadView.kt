@@ -571,6 +571,14 @@ class KeypadView(context: Context) : LinearLayout(context) {
                     if (keypressHaptics()) {
                         v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     }
+                    /* KP26: the press POINT, not just which keycap won it. The
+                     * cost metric (KP25) can say a stroke was wasted; only the
+                     * position can say the finger was on the seam between two
+                     * keys. Logged on DOWN, before any gesture decision. */
+                    UiTraceRecorder.touch(
+                        state.page.name, key.id, key.kind.name,
+                        ev.x, ev.y, v.width, v.height,
+                    )
                     downX = ev.x; downY = ev.y
                     pointerDown = true
                     gestureFired = false; armed = null
