@@ -17,6 +17,9 @@
 #
 # HUNMIN_OBSERVE_ONLY=1 prints the same counts without asserting, for an A/B
 # against a pre-fix APK (the measured pre-fix keypad tap appends a meta line).
+# HUNMIN_PRESERVE_DEVICE=1 is the daily-driver mode: no prefs wipe, no default-IME
+# or keyboard-opt-in change; it installs the test fixture and requires the
+# default IME to already be hunmin.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -33,6 +36,7 @@ APK="${1:-$(find "$ROOT/frontends/android/app/build/outputs/apk/debug" \
 fail() { echo "FAIL: $*" >&2; exit 1; }
 skip() { echo "skip: $*" >&2; exit 77; }
 observing() { [ "${HUNMIN_OBSERVE_ONLY:-0}" = 1 ]; }
+preserving() { [ "${HUNMIN_PRESERVE_DEVICE:-0}" = 1 ]; }
 
 command -v "$ADB" >/dev/null 2>&1 || skip "no adb on PATH"
 "$ADB" devices | awk 'NR > 1 && $2 == "device" { found = 1 } END { exit !found }' \
@@ -138,11 +142,24 @@ echo "installing $APK"
 trap '"$ADB" shell am broadcast -a org.hunmin.ime.TRACE -f 0x20 \
     --es op disable "$PKG" >/dev/null 2>&1 || true' EXIT
 
-"$ADB" shell am force-stop "$PKG" >/dev/null 2>&1 || true
-"$ADB" shell run-as "$PKG" rm -f shared_prefs/hunmin.xml \
-  shared_prefs/hunmin_keys.xml >/dev/null 2>&1 || true
-"$ADB" shell ime set "$SVC" >/dev/null 2>&1 || fail "cannot enable hunmin"
-"$ADB" shell settings put secure show_ime_with_hard_keyboard 1 >/dev/null 2>&1 || true
+if preserving; then
+  # Daily-driver mode: never wipe the IME's prefs, never change the default
+  # IME or the physical-keyboard opt-in. The fixture is a separate test-only
+  # app, so installing it does not touch the maintainer's IME settings.
+  FIXTURE="$ROOT/frontends/android/testeditor/build/outputs/apk/debug/testeditor-debug.apk"
+  [ -f "$FIXTURE" ] || fail "fixture APK not built: $FIXTURE"
+  "$ADB" install -r "$FIXTURE" >/dev/null || fail "fixture install failed"
+  CURRENT_IME="$("$ADB" shell settings get secure default_input_method 2>/dev/null | tr -d '\r')"
+  [ "$CURRENT_IME" = "$SVC" ] \
+    || fail "default IME is '$CURRENT_IME'; refusing to change it"
+  echo "preserving device state; default IME already hunmin"
+else
+  "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1 || true
+  "$ADB" shell run-as "$PKG" rm -f shared_prefs/hunmin.xml \
+    shared_prefs/hunmin_keys.xml >/dev/null 2>&1 || true
+  "$ADB" shell ime set "$SVC" >/dev/null 2>&1 || fail "cannot enable hunmin"
+  "$ADB" shell settings put secure show_ime_with_hard_keyboard 1 >/dev/null 2>&1 || true
+fi
 "$ADB" shell am broadcast -a org.hunmin.ime.TRACE -f 0x20 \
   --es op enable --es case 352-ui-toggle "$PKG" >/dev/null 2>&1 || true
 "$ADB" shell am start -n "$EDITOR_ACTIVITY" >/dev/null 2>&1 || fail "cannot start the editor"
