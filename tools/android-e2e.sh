@@ -145,8 +145,14 @@ parse_bounds() {
   [ -n "$nums" ] && printf '%s' "$nums"
 }
 
-dump_ui() {  # dump_ui <remote-path> -> the dump on stdout
-  local i dump
+dump_ui() {  # dump_ui <remote-path> [required-package] -> the dump on stdout
+  # The optional package makes "the window I need is absent" a FAILED dump.
+  # Measured 2026-12-01: the IME window intermittently disappears from a
+  # hierarchy that is otherwise complete (the launcher + system UI are all
+  # there), so the size test below passed and the caller reported "no keycap
+  # with resource-id 'fn:backspace'" — a missing key rather than a missing
+  # window. Two different rounds failed that way before the dump was kept.
+  local i dump req="${2:-}"
   for i in 1 2 3 4 5; do
     # DELETE FIRST. Measured 2026-11-23 on the unaccelerated AVD: the
     # UiAutomation connection occasionally refuses a second registration
@@ -165,10 +171,18 @@ dump_ui() {  # dump_ui <remote-path> -> the dump on stdout
     # true and this function returned 1 on every call -- 5 attempts and 10 s of
     # sleeping per caller. Every tap_resource_id, every tap_text and every
     # LIST= dump in this script depends on it.
-    [ -n "$dump" ] && [ "${#dump}" -gt 200 ] && { printf '%s' "$dump"; return 0; }
+    if [ -n "$dump" ] && [ "${#dump}" -gt 200 ]; then
+      if [ -z "$req" ] || printf '%s' "$dump" | grep -q "package=\"$req\""; then
+        printf '%s' "$dump"; return 0
+      fi
+    fi
     sleep 2
   done
-  echo "dump_ui: failed to get a non-empty dump from $1 after 5 attempts" >&2
+  if [ -n "$req" ]; then
+    echo "dump_ui: no window of package '$req' in $1 after 5 attempts" >&2
+  else
+    echo "dump_ui: failed to get a non-empty dump from $1 after 5 attempts" >&2
+  fi
   return 1
 }
 
@@ -299,7 +313,7 @@ tap_desc() {  # tap_desc <test-id> — tap a keycap by its stable identity
   # a screen reader never speaks the id. (This helper predates that split; the
   # name is kept so the call sites read unchanged.)
   local desc="$1" node bounds
-  node="$(dump_ui /sdcard/kp.xml | tr '>' '\n' | grep -F "resource-id=\"org.hunmin.ime:id/$desc\"" | head -1 || true)"
+  node="$(dump_ui /sdcard/kp.xml "$PKG" | tr '>' '\n' | grep -F "resource-id=\"org.hunmin.ime:id/$desc\"" | head -1 || true)"
   [ -n "$node" ] || fail "no key with resource-id '$desc' in the IME view"
   bounds="$(printf '%s' "$node" | grep -o 'bounds=..[0-9]*,[0-9]*..[0-9]*,[0-9]*..' | head -1 || true)"
   [ -n "$bounds" ] || fail "key '$desc' carries no bounds"
@@ -326,8 +340,12 @@ field_text() {  # the focused EditText's text, from the platform's hierarchy
 }
 
 swipe_left_on() {  # swipe_left_on <test-id> — a long leftward swipe
-  local desc="$1" node bounds
-  node="$(dump_ui /sdcard/kps.xml | tr '>' '\n' | grep -F "resource-id=\"org.hunmin.ime:id/$desc\"" | head -1 || true)"
+  local desc="$1" node bounds attempt
+  for attempt in 1 2 3; do
+    node="$(dump_ui /sdcard/kps.xml "$PKG" | tr '>' '\n' | grep -F "resource-id=\"org.hunmin.ime:id/$desc\"" | head -1 || true)"
+    [ -n "$node" ] && break
+    sleep 2
+  done
   [ -n "$node" ] || fail "no key '$desc' to swipe from"
   bounds="$(printf '%s' "$node" | grep -o 'bounds=..[0-9]*,[0-9]*..[0-9]*,[0-9]*..' | head -1 || true)"
   set -- $(parse_bounds "$bounds")
@@ -889,7 +907,7 @@ tap_key() {  # tap_key <test-id> — tap a keycap by its stable identity
   # a screen reader never speaks.
   local key="$1" node bounds attempt
   for attempt in 1 2 3; do
-    node="$(dump_ui /sdcard/kp.xml | tr '>' '\n' | grep -F "resource-id=\"org.hunmin.ime:id/$key\"" | head -1 || true)"
+    node="$(dump_ui /sdcard/kp.xml "$PKG" | tr '>' '\n' | grep -F "resource-id=\"org.hunmin.ime:id/$key\"" | head -1 || true)"
     # A keycap can be absent from ONE dump without being absent from the screen:
     # the IME window lags a page switch, and (measured 2026-11-26) a refused
     # UiAutomation registration can make `uiautomator dump` return the app's
@@ -1496,7 +1514,7 @@ key_bounds() {  # key_bounds <test-id> — echo "cx cy h" from the dump
   # KP22 the content-desc is the ANNOUNCED name ("ㅂ", "쉬프트") and a screen
   # reader never speaks the id. (Upstream's round was written before that split.)
   local desc="$1" node bounds
-  node="$(dump_ui /sdcard/kpg.xml | tr '>' '\n' | grep -F "resource-id=\"org.hunmin.ime:id/$desc\"" | head -1 || true)"
+  node="$(dump_ui /sdcard/kpg.xml "$PKG" | tr '>' '\n' | grep -F "resource-id=\"org.hunmin.ime:id/$desc\"" | head -1 || true)"
   [ -n "$node" ] || fail "no key '$desc' for the gesture round"
   bounds="$(printf '%s' "$node" | grep -o 'bounds=..[0-9]*,[0-9]*..[0-9]*,[0-9]*..' | head -1 || true)"
   set -- $(parse_bounds "$bounds")
@@ -1602,18 +1620,18 @@ dump_ui /sdcard/kppick.xml | grep -q '확장 기호' \
   || fail "the 기호-key swipe-up did not open the page picker (KP10)"
 tap_node '확장 기호'
 sleep 0.5
-dump_ui /sdcard/kpext.xml | grep -q 'resource-id=\"org.hunmin.ime:id/symbol:·\"' \
+dump_ui /sdcard/kpext.xml "$PKG" | grep -q 'resource-id=\"org.hunmin.ime:id/symbol:·\"' \
   || fail "picking 확장 기호 did not open the extended panel"
 tap_desc 'symbol:·'
 G9="$(field_text)"
 [ "$G9" = "·" ] || fail "extended symbol tap: expected '·', got '$G9'"
 tap_desc 'fn:symbols-tier1'
-dump_ui /sdcard/kpt1.xml | grep -q 'resource-id=\"org.hunmin.ime:id/symbol:!\"' \
+dump_ui /sdcard/kpt1.xml "$PKG" | grep -q 'resource-id=\"org.hunmin.ime:id/symbol:!\"' \
   || fail "기호 1 did not return to the Tier 1 symbol screen"
 tap_desc 'fn:language-toggle'
 sleep 1
 mode_is '영' || fail "한/영 on the symbol screen did not return to the original mode (KP9)"
-dump_ui /sdcard/kptxt.xml | grep -q 'resource-id=\"org.hunmin.ime:id/key:q\"' \
+dump_ui /sdcard/kptxt.xml "$PKG" | grep -q 'resource-id=\"org.hunmin.ime:id/key:q\"' \
   || fail "the text grid did not return after the picker round"
 echo "기호 swipe-up -> picker -> extended panel -> commit -> 기호 1 -> 한/영 (KP10/KP9)"
 
@@ -1627,7 +1645,7 @@ for item in '확장 기호' '수식 기호' '이모지' '카모지'; do
 done
 tap_node '수식 기호'
 sleep 0.5
-dump_ui /sdcard/kpmath.xml | grep -q 'resource-id=\"org.hunmin.ime:id/symbol:−\"' \
+dump_ui /sdcard/kpmath.xml "$PKG" | grep -q 'resource-id=\"org.hunmin.ime:id/symbol:−\"' \
   || fail "the math page did not open"
 tap_desc 'symbol:−'
 GM="$(field_text)"
@@ -1638,7 +1656,7 @@ sleep 1
 swipe_up_on 'fn:symbols-page'
 tap_node '카모지'
 sleep 0.5
-dump_ui /sdcard/kpkao.xml | grep -q 'resource-id=\"org.hunmin.ime:id/symbol:(´・ω・｀)\"' \
+dump_ui /sdcard/kpkao.xml "$PKG" | grep -q 'resource-id=\"org.hunmin.ime:id/symbol:(´・ω・｀)\"' \
   || fail "the kaomoji list did not open (classics present)"
 tap_desc 'symbol:(´・ω・｀)'
 GK="$(field_text)"
@@ -1669,7 +1687,7 @@ restore_surface || fail "cannot restore for the set-navigation round"
 ensure_mode '영'
 tap_desc 'fn:symbols-page'
 swipe_up_on 'symbol:!'
-dump_ui /sdcard/kpnav1.xml | grep -q 'resource-id=\"org.hunmin.ime:id/symbol:·\"' \
+dump_ui /sdcard/kpnav1.xml "$PKG" | grep -q 'resource-id=\"org.hunmin.ime:id/symbol:·\"' \
   || fail "swipe-up on a symbol key did not move to the next set (KP10)"
 swipe_down_on() {  # the mirror of swipe_up_on, downward
   set -- $(key_bounds "$1")
@@ -1677,7 +1695,7 @@ swipe_down_on() {  # the mirror of swipe_up_on, downward
   sleep 0.6
 }
 swipe_down_on 'symbol:·'
-dump_ui /sdcard/kpnav2.xml | grep -q 'resource-id=\"org.hunmin.ime:id/symbol:!\"' \
+dump_ui /sdcard/kpnav2.xml "$PKG" | grep -q 'resource-id=\"org.hunmin.ime:id/symbol:!\"' \
   || fail "swipe-down on a symbol key did not move to the previous set (KP10)"
 # swipe-left on the symbol screen is still backspace (KP14 유지).
 tap_desc 'symbol:!'
@@ -1723,7 +1741,7 @@ restore_surface || fail "cannot restore for the #333 hint round"
 ensure_mode '한'
 tap_resource_id 'org.hunmin.testeditor:id/numberEditor' \
   || skip "number editor not in the fixture"
-dump_ui /sdcard/kpn.xml | grep -q 'resource-id=\"org.hunmin.ime:id/symbol:1\"' \
+dump_ui /sdcard/kpn.xml "$PKG" | grep -q 'resource-id=\"org.hunmin.ime:id/symbol:1\"' \
   || fail "#333: a NUMBER editor must show the numeric pad"
 tap_desc 'symbol:1'
 tap_desc 'symbol:2'
@@ -1737,7 +1755,7 @@ echo "numeric pad typed into a NUMBER field reads: '${NUM_TEXT}'"
 # editor's filter, not the IME's — #333's risk list names it; the pad still
 # offers the symbols for fields that accept them (plain/IME-custom editors).
 tap_desc 'fn:language-toggle'
-dump_ui /sdcard/kpnum-return.xml | grep -q 'resource-id=\"org.hunmin.ime:id/key:q\"' \
+dump_ui /sdcard/kpnum-return.xml "$PKG" | grep -q 'resource-id=\"org.hunmin.ime:id/key:q\"' \
   || fail "#333: the numeric pad's mode slot must return to the text keypad"
 echo "the numeric pad returns to the text keypad through the KP9 slot"
 
