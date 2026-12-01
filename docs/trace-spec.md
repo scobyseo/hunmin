@@ -379,6 +379,16 @@ with `commit: ""`, `preedit: ""` and `consumed: false`, followed by a separate
 `flush` line if the boundary delivered a buffered word. Recording only consumed
 keys loses exactly the boundary cases where behaviour diverges from expectation.
 
+A key **release** is not an event. IBus delivers a release for every press
+(measured 2026-11-29: 659 lines for 329 presses), so a sink that recorded both
+wrote two lines per key — and logged the released BackSpace with the raw X11
+keysym as `in.base` (65288) where the press has `0x08`, which doubles a BackSpace
+count without changing the visible behaviour. fcitx5's adapter already returns
+before its own sink for a release; the IBus sink enforces the same rule where the
+line is written — it takes the release bit and returns before opening the file —
+and ctest `engine-d1-ibus-trace-judged` replays a press+release pair and asserts
+one line (issue #359).
+
 Each frontend produces this dialect only in an opt-in build or an explicitly
 enabled session; the default path writes nothing. The sink is not part of tier C's
 runner and emits no `{"kind":...}` records — those belong to the older build-flag

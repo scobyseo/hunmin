@@ -18,7 +18,11 @@
  * typed Hangul" from "the engine rewrote it", and the preedit alone cannot say
  * which mode rendered it — which are the two things Track 2 is about. Each line
  * also carries `t`, milliseconds since the log opened, because "the person
- * noticed and stopped" is only visible with time (docs/trace-spec.md). */
+ * noticed and stopped" is only visible with time (docs/trace-spec.md).
+ *
+ * The event's last argument marks a key RELEASE. A release is declined like any
+ * other key the engine does not take, but it is not a key press, so the sink
+ * writes no line for it: one line per press, not two (issue #359). */
 #ifdef HUNMIN_TRACE
 void hunmin_ibus_trace_set_layout(const char *id);
 void hunmin_ibus_trace_reset(void);
@@ -26,14 +30,15 @@ void hunmin_ibus_trace_commit(const char *text);
 void hunmin_ibus_trace_preedit(const char *text);
 void hunmin_ibus_trace_judged(int language);
 void hunmin_ibus_trace_mode(int language);
-void hunmin_ibus_trace_event(const hunmin_key_event *ev, int consumed, unsigned int raw);
+void hunmin_ibus_trace_event(const hunmin_key_event *ev, int consumed, unsigned int raw,
+                             int is_release);
 #define HUNMIN_TRACE_SET_LAYOUT(id) hunmin_ibus_trace_set_layout(id)
 #define HUNMIN_TRACE_RESET() hunmin_ibus_trace_reset()
 #define HUNMIN_TRACE_COMMIT(t) hunmin_ibus_trace_commit(t)
 #define HUNMIN_TRACE_PREEDIT(t) hunmin_ibus_trace_preedit(t)
 #define HUNMIN_TRACE_JUDGED(l) hunmin_ibus_trace_judged(l)
 #define HUNMIN_TRACE_MODE(l) hunmin_ibus_trace_mode(l)
-#define HUNMIN_TRACE_EVENT(e, used, raw) hunmin_ibus_trace_event((e), (used), (raw))
+#define HUNMIN_TRACE_EVENT(e, used, raw, rel) hunmin_ibus_trace_event((e), (used), (raw), (rel))
 #else
 #define HUNMIN_TRACE_SET_LAYOUT(id) ((void)0)
 #define HUNMIN_TRACE_RESET() ((void)0)
@@ -41,7 +46,7 @@ void hunmin_ibus_trace_event(const hunmin_key_event *ev, int consumed, unsigned 
 #define HUNMIN_TRACE_PREEDIT(t) ((void)0)
 #define HUNMIN_TRACE_JUDGED(l) ((void)0)
 #define HUNMIN_TRACE_MODE(l) ((void)0)
-#define HUNMIN_TRACE_EVENT(e, used, raw) ((void)0)
+#define HUNMIN_TRACE_EVENT(e, used, raw, rel) ((void)0)
 #endif
 
 #endif

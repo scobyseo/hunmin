@@ -63,11 +63,13 @@ static FILE *trace_sink(void) {
          * faithful against the same layouts and dictionary: the dev lib defaults to
          * its own install prefix and the packaged one to /usr/share/hunmin, and the
          * two files differ (measured 2026-11-28, personal-log-flips found 18 flips in
-         * the log and 229 in a replay that read the checkout's data). */
+         * the log and 229 in a replay that read the checkout's data). trace_json()
+         * writes the quotes itself (that is why `layout` above is passed bare); a
+         * second pair here made the value `"""` and the whole meta line
+         * unparseable, so `jq . FILE` failed on line 1 (issue #359). */
         const char *data_env = getenv("HUNMIN_DATA_PATH");
-        fputs(",\"data\":\"", sink);
+        fputs(",\"data\":", sink);
         trace_json(sink, data_env && *data_env ? data_env : "");
-        fputs("\"", sink);
         fputs(",\"case\":\"personal\",\"dialect\":\"personal-key\",\"started\":\"", sink);
         fputs(started, sink);
         fputs("\"}}\n", sink);
@@ -108,7 +110,16 @@ void hunmin_ibus_trace_mode(int language) {
     mode_lang = language;
 }
 
-void hunmin_ibus_trace_event(const hunmin_key_event *ev, int consumed, unsigned int raw) {
+void hunmin_ibus_trace_event(const hunmin_key_event *ev, int consumed, unsigned int raw,
+                             int is_release) {
+    /* One line per key PRESS (docs/trace-spec.md §"Personal key log"). IBus
+     * delivers a release for every press and the release branch reaches the
+     * sink through declined(); a release composes nothing and changes no
+     * state, so it is not an event. Guarded here, before the sink is opened,
+     * because "one line per press" is the dialect's rule and this is the one
+     * place a line is written -- a caller cannot reintroduce the second line
+     * per key (measured 329 presses / 659 lines, issue #359). */
+    if (is_release) return;
     FILE *f = trace_sink();
     fprintf(f,
             "{\"in\":{\"base\":%u,\"shift\":%u,\"mods\":%u,\"id\":%u},"
