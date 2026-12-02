@@ -10,6 +10,8 @@
 #include <string.h>
 #include <time.h>
 
+#include <cJSON.h>
+
 /* T2-1's personal key log for the IBus frontend: the same dialect fcitx5,
  * Android and TSF emit (docs/trace-spec.md §"Personal key log"). This lives
  * in its own directory and is compiled only under HUNMIN_TRACE, so it is
@@ -78,13 +80,27 @@ static FILE *trace_sink(void) {
     return sink;
 }
 
+/* Write `s` as a JSON string, quotes included.
+ *
+ * The escaping is the vendored cJSON's job, not a hand-written loop. cJSON is
+ * already in every binary that carries this sink -- libhunmin compiles it
+ * (HUNMIN_CORE_SOURCES) and links to the frontends, and hunmin_static embeds it
+ * for the TSF side -- so this adds no dependency and cannot drift from complete:
+ * the 6-line version it replaces escaped the quote and the backslash only, which
+ * left a raw newline (a data directory, a commit string) able to split a line,
+ * i.e. produce a file no runner can parse -- the one failure a key log cannot
+ * report about itself (issue #359). fcitx5 carries the same 6-line call; the TSF
+ * TIP and the Android recorder use an explicit complete table instead, because a
+ * TIP links whatever engine archive the build found and MSVC's hunmin.dll does
+ * not export cJSON_*. */
 static void trace_json(FILE *f, const char *s) {
-    fputc('"', f);
-    for (; s && *s; ++s) {
-        if (*s == '"' || *s == '\\') fputc('\\', f);
-        fputc(*s, f);
-    }
-    fputc('"', f);
+    cJSON *node = cJSON_CreateString(s ? s : "");
+    char *quoted = node ? cJSON_PrintUnformatted(node) : NULL;
+    /* A trace must not take the input method down: on allocation failure the
+     * field degrades to an empty string, and the line stays JSON. */
+    fputs(quoted ? quoted : "\"\"", f);
+    cJSON_free(quoted);
+    cJSON_Delete(node);
 }
 
 void hunmin_ibus_trace_reset(void) {

@@ -81,6 +81,8 @@ hunmin_editor_hint editorHintForCapabilities(const CapabilityFlags &flags) {
 } // namespace
 
 #ifdef HUNMIN_TRACE
+#include <cJSON.h>
+
 /* Tier C trace mode (docs/trace-spec.md step 2), enabled at build time with
  * -DHUNMIN_TRACE=ON and compiled out entirely otherwise, so a packaged addon
  * carries no trace sink and no getenv on the key path.
@@ -91,15 +93,17 @@ hunmin_editor_hint editorHintForCapabilities(const CapabilityFlags &flags) {
  * would be testing a different adapter than the one released. */
 namespace {
 
+/* Write `s` as a JSON string, quotes included: cJSON does the escaping, and it
+ * is already in the process (libhunmin compiles it and this addon links hunmin).
+ * The 6-line loop this replaces escaped only the quote and the backslash, so a
+ * raw newline in a commit or a preedit could split a line and make the capture
+ * unparseable -- the one failure a key log cannot report about itself (#359). */
 void traceJson(FILE *f, const std::string &s) {
-    fputc('"', f);
-    for (char c : s) {
-        if (c == '"' || c == '\\') {
-            fputc('\\', f);
-        }
-        fputc(c, f);
-    }
-    fputc('"', f);
+    cJSON *node = cJSON_CreateString(s.c_str());
+    char *quoted = node ? cJSON_PrintUnformatted(node) : nullptr;
+    fputs(quoted ? quoted : "\"\"", f); /* a trace never takes the IME down */
+    cJSON_free(quoted);
+    cJSON_Delete(node);
 }
 
 FILE *traceSink() {

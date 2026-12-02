@@ -331,7 +331,13 @@ not a replacement for tier C; tier C keeps native events because its job is to t
 the mapping, and personal logs keep shared events because their job is to measure
 behaviour after the mapping.
 
-One line per event, UTF-8, LF-terminated. Line 1 is a `meta` object with the same
+One line per event, UTF-8, LF-terminated. **Every string field is escaped
+completely**, so no value can end its line early: the two Linux sinks use the
+vendored cJSON, the TSF TIP and the Android recorder carry the same explicit
+table (quote, backslash, `\n`, `\r`, `\t`, every other control character as
+`\u00XX`). A hand-written escaper that covered only the quote and the backslash
+is what let a raw newline split a record into two unreadable lines (issue #359).
+Line 1 is a `meta` object with the same
 fields as tier C's `meta`, plus `dialect: "personal-key"` and (since 2026-11-27)
 `started: "<UTC ISO-8601>"`, the wall clock at the log's first line, so a log can
 be lined up against a session or a journal, and (since 2026-11-28) `data: "<dir>"`,

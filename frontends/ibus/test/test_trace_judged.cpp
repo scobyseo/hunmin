@@ -266,6 +266,38 @@ TEST_F(TraceJudged, AReleaseIsNotAnEvent) {
         << "the press itself must still be there: " << log;
 }
 
+/* Issue #359: every string field is escaped COMPLETELY, so no value can end a
+ * line early. The escaper this replaced covered `"` and `\\` only, which left a
+ * raw newline -- a data directory, a commit or a preedit -- able to split a
+ * record into two unparseable lines. The value below carries all four kinds: a
+ * quote, a backslash, the two short escapes, and a control character that only
+ * `\u00XX` can write. */
+TEST_F(TraceJudged, AStringFieldCannotBreakTheLine) {
+    const std::string nasty = "a\"b\\c\nd\te\x01" "f";
+    hunmin_key_event ev = {};
+    ev.base = 'q';
+    ev.id = HUNMIN_KEY_TEXT;
+    hunmin_ibus_trace_reset();
+    hunmin_ibus_trace_commit(nasty.c_str());
+    hunmin_ibus_trace_preedit(nasty.c_str());
+    hunmin_ibus_trace_mode(HUNMIN_LANGUAGE_HANGUL);
+    hunmin_ibus_trace_event(&ev, 1, ev.base, 0);
+
+    const std::string log = own_log();
+    ASSERT_EQ(1, event_lines(log)) << "a value split the record: " << log;
+    const std::string line = log.substr(0, log.find('\n'));
+    cJSON *root = cJSON_Parse(line.c_str());
+    ASSERT_NE(nullptr, root) << "the line is not JSON: " << line;
+    const cJSON *commit = cJSON_GetObjectItemCaseSensitive(root, "commit");
+    const cJSON *preedit = cJSON_GetObjectItemCaseSensitive(root, "preedit");
+    ASSERT_TRUE(cJSON_IsString(commit)) << line;
+    ASSERT_TRUE(cJSON_IsString(preedit)) << line;
+    /* Round trip: the analyser must read back the bytes the engine had. */
+    EXPECT_EQ(nasty, std::string(commit->valuestring)) << line;
+    EXPECT_EQ(nasty, std::string(preedit->valuestring)) << line;
+    cJSON_Delete(root);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
