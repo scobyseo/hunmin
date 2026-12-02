@@ -202,21 +202,42 @@ printf '%s\n' "$OUT"
 # A green exit code from am instrument is not enough: `adb shell` returns the
 # remote command's status, and an INSTRUMENTATION_CODE of 0 with zero tests
 # executed is exactly the "Passed having run nothing" shape this issue records.
-tests="$(printf '%s\n' "$OUT" | grep -c '^INSTRUMENTATION_STATUS: test=' || true)"
-bad="$(printf '%s\n' "$OUT" | grep -c '^INSTRUMENTATION_STATUS_CODE: -[12]$' || true)"
+#
+# COUNT END RECORDS, NOT `test=` LINES (measured 2026-12-03, issue #368). With
+# `-r`, `am instrument` prints `INSTRUMENTATION_STATUS: test=<name>` once when a
+# test STARTS (STATUS_CODE 1) and once when it ENDS (STATUS_CODE 0 for a pass,
+# negative for a failure). Counting the `test=` lines therefore doubled every
+# count: this suite has six @Test methods and the script reported "12 tests
+# executed" -- a figure that reached docs/TESTING.md and docs/REMAINING-WORK.md
+# as "12 of 12 tests pass". The 12 was the doubling; the 6 was the suite.
+#
+# So: a test ENDS exactly once, and every end record is a status code of 0 or
+# negative. That is the count. -1 (error) and -2 (failure) are the failures; a
+# -3 (ignored) or -4 (assumption failure) is a test that did not assert, and
+# calling it a failure would be the same "a green run means nothing" trade in
+# the other direction.
+tests="$(printf '%s\n' "$OUT" | grep -cE '^INSTRUMENTATION_STATUS_CODE: (0|-[0-9]+)$' || true)"
+bad="$(printf '%s\n' "$OUT" | grep -cE '^INSTRUMENTATION_STATUS_CODE: -[12]$' || true)"
 [ "${tests:-0}" -gt 0 ] || fail "no test executed: the suite ran nothing (tests=$tests)"
 
 # A failing assertion is a FINDING, not automatically a red build. The tier's
-# first full run measured 12 of 12 passing -- and the run before that caught a
-# real adapter defect (the IME composed Hangul into a password editor), which
-# is the outcome a registered tier is for. The suite asserts; the product is
-# fixed; the defect is recorded in docs/TESTING.md tier E2.
+# first full run passed, and the run before it caught a real adapter defect (the
+# IME composed Hangul into a password editor), which is the outcome a registered
+# tier is for. The suite asserts; the product is fixed; the defect is recorded
+# in docs/TESTING.md tier E2.
 #
-# Three outcomes, and only the first is this script failing:
+# Four outcomes, and only the first is this script failing:
 #   0 tests executed -> FAIL. The suite ran nothing; that is issue #13.
 #   tests executed, none failed -> PASS.
 #   tests executed, some failed -> PASS WITH FAILURES. The suite ran and its
 #     assertions fired, so the failure is the product's, not the harness's.
+#   a test stopped in the COMPOSE-SURFACE PRECONDITION -> PASS WITH FAILURES
+#     too, printed the same way, but read it differently: setUp types a digit and
+#     records what it read back, and every test that asserts composed text
+#     requires it to be that digit (#368). Such a failure is the harness, not the
+#     product -- the message carries the `dumpsys input_method` facts -- and no
+#     assertion in that test measured anything. It exits 0 here for the same
+#     reason the assertion failures do: this script reports, it does not rule.
 if [ "${bad:-0}" -gt 0 ]; then
   echo "PASS WITH FAILURES: $tests tests executed, $bad failed" >&2
   exit 0

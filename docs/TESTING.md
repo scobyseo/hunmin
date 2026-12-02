@@ -1512,7 +1512,22 @@ event's own modifiers.
   `adb shell ime set` runs), focuses a real `EditText` in `TestActivity`, and
   sends keys with `Instrumentation.sendKeySync()` — the path a hardware keyboard
   takes, which `ViewActions.typeText()` is not.
-  **Measured on the AVD, 2026-10-13: 12 of 12 tests execute and pass.**
+  **Measured on the AVD 2026-12-03 (issue #368): the suite executes, the
+  tests that do not need the compose surface pass, and the four that read
+  composed Hangul out of the fixture editor stop in a precondition check that
+  prints the platform state instead of a text mismatch.** The precondition is
+  the platform serving the fixture editor to the IME, and on API 35 it does
+  not: `dumpsys input_method` shows the editor served
+  (`mServedInputConnection=Editable...`) beside an IME binding that is still a
+  fallback `BaseInputConnection`, so keys reach `onKeyDown`, the engine composes
+  correctly, and the field stays empty. `setUp` types a digit and records what came back;
+  the four composition tests require it to be that digit, so the state is
+  stated instead of surfacing as four wrong expectations.
+  **The product is not the cause**: the same keys into the separate-process
+  editor `tools/android-e2e.sh` drives (`org.hunmin.testeditor`) commit `ㅍ기ㅈ`
+  on the same AVD. The 2026-10-13 "12 of 12" figure was the same six `@Test`
+  methods counted twice -- `am instrument -r` prints a start record and an end
+  record per test -- and `tools/android-espresso.sh` counts end records now.
   The tier found a real adapter defect on its first full run, which is the reason
   it exists: `secure_field_does_not_compose_Hangul` sent `p,a,s,s` into a
   password editor and the field read `퓬ㄴ` with `ime-target=true` — the keys

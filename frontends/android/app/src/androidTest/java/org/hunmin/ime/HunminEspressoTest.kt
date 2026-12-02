@@ -54,7 +54,6 @@ package org.hunmin.ime
 
 import android.view.KeyEvent
 import androidx.test.espresso.Espresso.onView
-import androidx.test.espresso.action.ViewActions.click
 import androidx.test.espresso.action.ViewActions.typeText
 import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
@@ -76,6 +75,10 @@ class HunminEspressoTest {
     @get:Rule
     val activityRule = ActivityTestRule(TestActivity::class.java, true, false)
 
+    /** What setUp's probe keypress read back: "7" = the fixture editor is
+     *  served to the IME. See requireComposeSurface(). */
+    private var surfaceProbe = ""
+
     @Before
     fun setUp() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -89,22 +92,78 @@ class HunminEspressoTest {
         runShell(uiAutomation, "ime enable $svc")
         runShell(uiAutomation, "ime set $svc")
 
-        // The host editor. Focus it so the platform binds the IME to it and
-        // routes key events to the IME's window.
+        // The host editor. A TAP DOES NOT SERVE IT (measured 2026-12-03,
+        // issue #368): after Espresso's click() -- and after a shell-injected
+        // `input tap` at the field's own centre, so this is not the click
+        // action -- `dumpsys input_method` still reported
+        // mServedView=DecorView[TestActivity] and mServedInputConnection=null.
+        // The focus is requested directly instead, which is what makes the
+        // field the platform's served editor.
         activityRule.launchActivity(null)
-        onView(withId(R.id.input)).perform(click())
+        activityRule.activity.runOnUiThread {
+            activityRule.activity.findViewById<android.widget.EditText>(R.id.input)
+                .requestFocus()
+        }
+        Thread.sleep(500)
 
-        // The first injected keypress after focus lands on the previous
-        // editor path before the IME window is bound (measured in
-        // tools/android-e2e.sh:260-286 on the emulator). Every test that
-        // types types a warm-up key first and deletes it, via warmUp().
+        // ORDER MATTERS, AND IT IS NOT ENOUGH ON ITS OWN (measured 2026-12-03).
+        // `ime set` BEFORE the editor exists leaves the session bound to a
+        // client this test process never was: `dumpsys input_method` then
+        // reports the editor served (mServedInputConnection=Editable...) beside
+        // an IME binding that is a FallbackInputConnection. Rebinding after the
+        // fixture editor is the served client is the right order and this suite
+        // does it -- but on API 35 in this same-process arrangement the session
+        // stayed on the fallback connection in every measured run (n=4, see
+        // requireComposeSurface), so the order is kept because it is correct,
+        // not because it was observed to repair the bind.
         //
-        // The wait is measured, not caution: with no settle time after the
-        // `ime set` + click, the run showed has-focus=false on the field at
-        // assertion time (androidTest-results, 2026-10-13) -- the platform
-        // had not finished binding the IME to the new editor when the first
-        // keypress arrived, so it composed nothing and the field read "".
-        Thread.sleep(1500)
+        // ONE rebind, then let the session settle. Rebinding again per attempt
+        // tore down the session that had just started binding (measured: a loop
+        // of disable/enable never converged, a single rebind sometimes did).
+        rebindIme(uiAutomation, svc)
+        //
+        // ESTABLISH IT, THEN PROVE IT (issue #368). The digit below travels the
+        // same path every assertion does, and `surfaceProbe` is what came back.
+        // "7" means the platform is delivering key events to the fixture
+        // editor -- the only state in which a `withText(...)` assertion about
+        // composed text means anything. Three attempts, because the bind is
+        // asynchronous; on this image every attempt failed in every measured
+        // run, so this is a transient's grace, not a fix.
+        surfaceProbe = ""
+        for (attempt in 1..3) {
+            if (attempt > 1) Thread.sleep(1200)
+            surfaceProbe = warmUpOnce()
+            if (surfaceProbe == "7") return
+        }
+    }
+
+    /**
+     * The precondition of every assertion about COMPOSED text (issue #368).
+     *
+     * A test that reads composed Hangul out of the fixture editor must first
+     * prove the platform is serving that editor to the IME. Without the proof
+     * the failure looks like four wrong expectations: the keys reach
+     * `onKeyDown`, the engine composes ㅍ기ㅈ correctly, and the field stays ""
+     * because the service is writing into its FALLBACK BaseInputConnection.
+     *
+     * The secure-field and mode-persistence tests do NOT call this, and that is
+     * deliberate: they assert properties that do not depend on the compose
+     * surface (a password editor must receive literal ASCII; the prefs store
+     * must survive a restart), and blanket-failing them in setUp would delete
+     * two real measurements to protect four.
+     */
+    private fun requireComposeSurface() {
+        if (surfaceProbe == "7") return
+        throw AssertionError(
+            "the platform is not serving the fixture editor to the IME, so this " +
+                "assertion cannot measure composition: a typed digit read back as " +
+                "'$surfaceProbe' instead of '7'. dumpsys input_method says:\n" +
+                diagnosticState(InstrumentationRegistry.getInstrumentation().uiAutomation) +
+                "\nA served EDITABLE connection beside an IME binding that is a " +
+                "BaseInputConnection means the IME session holds the fallback " +
+                "connection: it composes into a buffer nobody displays. Measured on " +
+                "AVD hunmin-e2e (API 35) 2026-12-03, issue #368."
+        )
     }
 
     // ------------------------------------------------------------ Compose span
@@ -118,7 +177,7 @@ class HunminEspressoTest {
         // leaves preedit=ㅈ, and the device produced exactly "ㅍ기ㅈ" on
         // 2026-10-13. Asserting 안녕 here was wrong -- that is the answer
         // AFTER the trailing space flushes the eojeol (see the commit test).
-        warmUp()
+        requireComposeSurface()
         typeKeys('f', 'k', 'd', 'l')
 
         onView(withId(R.id.input))
@@ -133,7 +192,7 @@ class HunminEspressoTest {
         // flushes it and is forwarded (B5). hunmin-sim --layout sin3-p2
         // --keys 'gkq ' shows exactly commit='ㄷ' then commit='걔'.
         // (g,k,d,l was the dubeolsik 감 spelling and composes ㄷ기ㅈ here.)
-        warmUp()
+        requireComposeSurface()
         typeKeys('g', 'k', 'q')
         pressKey(KeyEvent.KEYCODE_SPACE)
 
@@ -149,7 +208,7 @@ class HunminEspressoTest {
         // space -- measured " " on the device 2026-10-13. What is asserted
         // is that no COMPOSING SPAN appeared, i.e. no Hangul was composed:
         // the text is exactly the one forwarded space and nothing else.
-        warmUp()
+        requireComposeSurface()
         pressKey(KeyEvent.KEYCODE_SPACE)
 
         onView(withId(R.id.input))
@@ -221,7 +280,10 @@ class HunminEspressoTest {
         }
         Thread.sleep(200)
 
-        warmUp()
+        // The PASSWORD editor is a different editor, so setUp's proof does not
+        // cover it: spend the same keypress here and let the assertion below
+        // fail if the platform did not switch the served editor to it.
+        warmUpOnce()
         typeKeys('p', 'a', 's', 's')
 
         onView(withId(R.id.passwordInput))
@@ -240,7 +302,7 @@ class HunminEspressoTest {
         // InputConnection. So this asserts the OUTCOME, not the focus flag.
         // (composing_span_appears_while_typing asserts the same contract with
         // a longer keystream; this one is the minimal single-key form.)
-        warmUp()
+        requireComposeSurface()
         typeKeys('f')
 
         // f is the 초성 ㅍ on sin3-p2: it composes a preedit, which only the
@@ -301,28 +363,101 @@ class HunminEspressoTest {
     }
 
     /**
-     * Spend one keypress establishing focus + the IME binding, then delete it.
+     * Make the IME re-bind its session to the client that is current RIGHT NOW.
      *
-     * Measured on the emulator (tools/android-e2e.sh:260-286): the first
-     * injected keypress after the field is tapped lands on the previous
-     * editor path before the IME window is bound. The field ends up with one
-     * literal character and every key after that composes correctly. This is
-     * a property of injected key events, not of the adapter.
+     * `ime set` alone is not enough (measured 2026-12-03, issue #368): when the
+     * session was bound before the fixture editor became the served client,
+     * re-issuing `ime set` did not repair it in five attempts, and neither did a
+     * disable/enable cycle -- which does create a new session. On API 35 the IME
+     * binding stayed a FallbackInputConnection while the platform's served
+     * connection was the editor's. The rebind is kept because it is the right
+     * order (and what a person's own IME switch does), not because it was
+     * measured to close the gap here; requireComposeSurface() is what reports
+     * whether it did.
+     */
+    private fun rebindIme(uiAutomation: android.app.UiAutomation, svc: String) {
+        runShell(uiAutomation, "ime disable $svc")
+        runShell(uiAutomation, "ime enable $svc")
+        runShell(uiAutomation, "ime set $svc")
+        Thread.sleep(1500)
+        // A real tap on the field, from the shell uid: the platform re-evaluates
+        // which editor it serves on a touch, and this is the path a person takes.
+        var cx = 0
+        var cy = 0
+        activityRule.activity.runOnUiThread {
+            val field = activityRule.activity.findViewById<android.widget.EditText>(R.id.input)
+            field.requestFocus()
+            val location = IntArray(2)
+            field.getLocationOnScreen(location)
+            cx = location[0] + field.width / 2
+            cy = location[1] + field.height / 2
+        }
+        shellOut(uiAutomation, "input tap $cx $cy")
+    }
+
+    /**
+     * Type one digit, read the field back, delete the digit -- and RETURN what
+     * the field read while the digit was there.
      *
-     * THE KEY IS A DIGIT, and that is measured too. An earlier revision used
+     * This is the suite's precondition probe (#368): `"7"` means the platform
+     * is delivering key events to the fixture editor, which is the only state
+     * in which a `withText(...)` assertion means anything. `""` means the keys
+     * went into the IME's fallback connection, where the user cannot see them.
+     *
+     * THE KEY IS A DIGIT, and that is measured. An earlier revision used
      * KEYCODE_K, but K is the 초성 ㄱ on sin3-p2 (hunmin-sim --layout sin3-p2
      * --keys k -> ㄱ): the warm-up keypress composed instead of committing,
-     * DEL then had nothing to delete, and the field was still empty when the
-     * real keys arrived. A digit commits immediately (7 -> "7"), so DEL
-     * removes exactly the one character the warm-up left. Measured 2026-10-13.
+     * DEL then had nothing to delete, and the probe would have read "" on a
+     * healthy device. A digit commits immediately (7 -> "7"). Measured
+     * 2026-10-13, reused as the probe 2026-12-03.
      */
-    private fun warmUp() {
+    private fun warmUpOnce(): String {
         sendKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_7, 0)
         sendKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_7, 0)
         Thread.sleep(300)
+        val landed = fieldText()
         sendKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL, 0)
         sendKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL, 0)
         Thread.sleep(300)
+        return landed
+    }
+
+    /**
+     * The fixture editor's text, read on the UI thread: the same value the
+     * `withText(...)` assertions read, without going through Espresso. An
+     * assertion that fails must not be the thing proving the harness.
+     */
+    private fun fieldText(): String {
+        var text = ""
+        activityRule.activity.runOnUiThread {
+            text = activityRule.activity
+                .findViewById<android.widget.EditText>(R.id.input).text.toString()
+        }
+        return text
+    }
+
+    /**
+     * The platform facts that say whether the IME was given an editor, for the
+     * failure message when the precondition does not hold.
+     */
+    private fun diagnosticState(uiAutomation: android.app.UiAutomation): String =
+        shellOut(uiAutomation, "dumpsys input_method")
+            .lineSequence()
+            .filter {
+                it.contains("mCurMethodId=") || it.contains("mServedView=") ||
+                    it.contains("mServedInputConnection=") || it.contains("mInputShown=")
+            }
+            .joinToString("\n")
+
+    /** Run a shell command as the shell uid and return its output. */
+    private fun shellOut(uiAutomation: android.app.UiAutomation, command: String): String {
+        val fd = uiAutomation.executeShellCommand(command)
+        return try {
+            java.io.FileInputStream(fd.fileDescriptor).buffered().readBytes()
+                .toString(Charsets.UTF_8)
+        } finally {
+            try { fd.close() } catch (_: Exception) {}
+        }
     }
 
     private fun typeKeys(vararg keys: Char) {
