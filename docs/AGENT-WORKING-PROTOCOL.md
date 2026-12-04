@@ -254,6 +254,19 @@ asking again.
   failure mode):** run it with `PYTHONIOENCODING=utf-8` on this cp949 host — the
   tool itself is unchanged, so the fix stays a shell-level fact in the workspace
   notes rather than an edit here. **Revert:** stop setting the variable.
+- **2026-12-05 / friction:** the orchestration wrapper was unusable on this host, so
+  the #383 dispatch was done with raw `orca` commands: `tools/orchestrate.sh doctor`
+  died with `UnicodeDecodeError: 'cp949' codec can't decode byte 0xe2` before it
+  checked a single flag. Running it after the fix showed what the crash had hidden —
+  the CLI had moved under the script (`worker-retain` is `worker-keep-open` on Orca
+  1.4.290) and nobody had been told. **Missing information:** none; the binary's own
+  `agent-context --json` answers both questions, and the wrapper was decoding that
+  UTF-8 with the locale codec. **Change (collected from the tool's own failure):**
+  `export PYTHONUTF8=1` inside the script rather than in the caller's shell — unlike
+  the 2026-11-29 entry, this tool PARSES the CLI's JSON, so the locale is a
+  correctness input and an agent's environment is not something the tool may assume —
+  and the settle verb now follows the schema's current name. **Revert:** delete the
+  export and the rename; `doctor` fails exactly as it did.
 - **2026-11-29 / friction:** while shipping 0.4, ideas for the next release had no
   official home and could either be lost or silently widen the current lane.
   **Missing information:** where the ideas go and when they become issues —
