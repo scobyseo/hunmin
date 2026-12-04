@@ -64,8 +64,8 @@ import sys
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-
-REQUIRED_META = ("platform", "layout", "data", "dialect")
+sys.path.insert(0, str(ROOT / "tools"))
+import trace_schema as schema  # noqa: E402  (path set above, one home: tools/trace_schema.py)
 
 
 def read_log(path):
@@ -86,57 +86,6 @@ def read_log(path):
             continue
         records.append(rec)
     return lines, records, errors
-
-
-# X11 keysyms whose press the engine carries as the low byte. A release is
-# logged with the RAW keysym, so `0xff08` on a line whose press is `0x08` is the
-# same key seen twice (issue #359 measured exactly this for BackSpace: 18 press
-# lines and 18 release lines).
-KEYSYM_TO_BASE = {0xFF08: 0x08, 0xFF09: 0x09, 0xFF0D: 0x0D, 0xFF1B: 0x1B, 0xFFFF: 0x7F}
-
-
-def keysym_of_press(base):
-    """The keysym a release of this press would carry, or None if unknown."""
-    if base is None:
-        return None
-    for keysym, low in KEYSYM_TO_BASE.items():
-        if low == base:
-            return keysym
-    return None
-
-
-# How far back a release may sit from its press. IBus delivered them one key
-# apart in a real session (measured 2026-12-04: press(106), press(103),
-# release(106), press(119), release(103)), so adjacency alone under-counts.
-RELEASE_LOOKBACK = 4
-
-
-def base_of(rec):
-    """`in.base`, or None -- one accessor so the type stays one thing."""
-    inner = rec.get("in")
-    return inner.get("base") if isinstance(inner, dict) else None
-
-
-def looks_like_release(recent, rec):
-    """The defect's signature, as narrowly as it can be stated.
-
-    A release line carries no `mode` (the engine's release branch reaches the
-    sink through declined(), which sets the mode to "none"), no output, and
-    `consumed: false`; the press it belongs to carries a `mode` and the same
-    `in.base`, within RELEASE_LOOKBACK events. That window is what keeps a
-    legitimate declined press (a bare modifier, a chord the application owns)
-    from being mistaken for an echo, and it is why this stays a heuristic: a
-    log written before #359 cannot prove which of two identical lines was the
-    release, and a log written after it has neither.
-    """
-    if "mode" in rec:
-        return False
-    if rec.get("consumed") not in (False, 0):
-        return False
-    if rec.get("commit") or rec.get("preedit"):
-        return False
-    base = base_of(rec)
-    return any("mode" in p and base_of(p) == base for p in recent)
 
 
 def _git(repo, *args):
@@ -181,41 +130,18 @@ def engine_state(meta, repo=None, fix=None):
 def check(path, repo=None, fix=None):
     lines, records, errors = read_log(path)
     meta = records[0].get("meta") if records and "meta" in records[0] else None
-    events = [r for r in records if "in" in r]
-    presses = [r for r in events if "mode" in r]
-    declined = [r for r in events if "mode" not in r]
-    echoes = []
-    recent = []
-    for rec in records:
-        if "in" not in rec:
-            continue
-        if looks_like_release(recent, rec):
-            echoes.append(rec)
-        recent = (recent + [rec])[-RELEASE_LOOKBACK:]
-
-    # The same defect seen from the other side: a special key's release carries
-    # the raw X11 keysym where its press carries the low byte, so the adjacency
-    # rule above cannot pair them. A keysym line is an echo when the press it
-    # belongs to is in the file at all -- that is the issue's own criterion
-    # ("no line carries a keysym as in.base for a key that was also logged").
-    press_bases = {base_of(r) for r in presses}
-    keysym_echoes = []
-    for rec in declined:
-        keysym = base_of(rec)
-        if keysym in KEYSYM_TO_BASE and KEYSYM_TO_BASE[keysym] in press_bases:
-            keysym_echoes.append(rec)
-    echo_count = len(echoes) + len([r for r in keysym_echoes if r not in echoes])
+    # The counts, the press rule and the release-echo rule live in ONE home
+    # (tools/trace_schema.py, issue #374): an analyser that decided "a press is
+    # a line with a mode" read a TSF or fcitx5 capture as 0 presses, because
+    # only IBus wrote that field.
+    counts = schema.analyze(records)
+    echoes = counts["release_echoes"]
 
     problems = []
     if errors:
         problems.append("%d line(s) are not JSON" % len(errors))
-    if meta is None:
-        problems.append("no meta line (line 1 must be the meta object)")
-    else:
-        missing = [k for k in REQUIRED_META if k not in meta]
-        if missing:
-            problems.append("meta lacks " + ", ".join(missing))
-    if echoes or keysym_echoes:
+    problems.extend(schema.check_meta(meta))
+    if echoes:
         # Issue #374: a capture from before the fix is *explained*, not an
         # anomaly -- but only when the log names a build and that build can be
         # placed against `fix`. Without --fix the old verdict stands.
@@ -225,7 +151,7 @@ def check(path, repo=None, fix=None):
             pass
         else:
             problems.append("%d release echo(es): a key release was logged as an event"
-                            % echo_count)
+                            % echoes)
 
     engine, engine_verdict = engine_state(meta, repo, fix)
 
@@ -236,10 +162,12 @@ def check(path, repo=None, fix=None):
         "meta": meta,
         "engine": engine,
         "engine_verdict": engine_verdict,
-        "events": len(events),
-        "presses": len(presses),
-        "declined": len(declined),
-        "release_echoes": echo_count,
+        "events": counts["events"],
+        "presses": counts["presses"],
+        "declined": counts["declined"],
+        "judged": counts["judged"],
+        "no_consumed": counts["no_consumed"],
+        "release_echoes": counts["release_echoes"],
         "parse_errors": errors[:5],
         "problems": problems,
     }
@@ -250,6 +178,7 @@ def report(result):
     print(f"log {result['path']}")
     print(f"  lines {result['lines']}  events {result['events']}  "
           f"presses {result['presses']}  declined {result['declined']}  "
+          f"judged {result['judged']}  "
           f"release echoes {result['release_echoes']}")
     if meta:
         print(f"  meta platform={meta.get('platform')!r} layout={meta.get('layout')!r} "

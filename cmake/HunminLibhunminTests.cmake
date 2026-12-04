@@ -40,6 +40,14 @@ hunmin_add_test(NAME trace-dialect-vector
                         $<TARGET_FILE:trace-dialect-vector>
                 LABELS tier-A)
 
+# The reader half of the same promise (issue #374): one fixture per producer of
+# the SAME session, one reader (tools/trace_schema.py), and the counts a person
+# compares with what they typed must agree across all four. It also parses the C
+# writer's field list, so a field added on one side alone fails here.
+hunmin_add_test(NAME trace-fixtures
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/trace-fixtures-check.py
+                LABELS tier-A)
+
 add_executable(editor-hint-test libhunmin/tests/editor-hint-test.cpp)
 target_link_libraries(editor-hint-test PRIVATE hunmin GTest::gtest_main)
 target_link_options(editor-hint-test PRIVATE ${HUNMIN_TEST_LINK_OPTS})

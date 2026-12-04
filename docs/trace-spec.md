@@ -375,6 +375,18 @@ A field added to one producer and not the other is the duplication this table
 prevents: the C/C++ writers render it here, once, and `trace-dialect-vector`
 asserts the bytes (`tests/trace/dialect-vector.jsonl`).
 
+**The reader has one home too.** `tools/trace_schema.py` is this table in code:
+the field set and its order, which fields a log cannot be read without, and the
+two rules each tool used to re-decide for itself — what counts as a press, and
+which lines are release echoes from a capture older than #359. It also parses
+the C writer's field list, so a field added on one side alone is red. Measured
+2026-12-05, the reason both exist: the press count was "the line has a `mode`",
+which only IBus wrote, so a real TSF or fcitx5 capture was reported as
+"0 presses" — one format, two answers. ctest `trace-fixtures` now reads one
+fixture per producer of the same session (`tests/trace/fixtures/`, whose README
+records where each shape came from) and asserts that the counts agree across all
+four.
+
 **The release rule is the dialect's, not one frontend's.** A key release is not
 an event: fcitx5 returns before its own sink, IBus returns before opening the
 file, and the TSF and Android key paths deliver presses only — the TIP has one
