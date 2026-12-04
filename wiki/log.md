@@ -1887,3 +1887,18 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
 - The maintainer's proposal is `docs/PLAN-0.5.md` row `P05-KEY-GEOM`: three
   designs, the gate is a ruling that names which one and whether the offset is
   per-device or per-person; no implementation until then.
+
+## [2026-12-04] create | the first phone session, and the four holes it exposed
+
+- Read the phone's trace (case `usage-eval-2026-12-01`): 1,035 engine events,
+  1,192 presses, 199 DEL (19.2 %), 47 editor sessions, +247 % over the ideal — and
+  107 of 1,142 presses (9.4 %) with no engine answer that cannot be paired.
+- Recorded the holes in `docs/INPUT-COST.md` §6 with their costs: pairing needs a
+  `ui: dispatch` outcome (the service knows it) plus session id / surface /
+  settings in the `meta` lines (free — the conformance checker skips meta); a
+  per-event timestamp in `e3.trace` would be a tier-C contract change, so it is
+  not the first move. A session is not a unit of work — fixed prompt sheets are.
+- Added `docs/PLAN-0.5.md` row `P05-EVAL-HARNESS` for that work; the design
+  questions it feeds stay with `P05-KEY-GEOM`.
+- Posted the measurements on #367. The recorded text was not pasted anywhere:
+  only counts and derived numbers left the device.

@@ -100,3 +100,64 @@ follows (`tools/jamo-keytable.py`, `tools/sin3p2-ksgen.py`, `tools/modes-metrics
 and the reason is recorded in `docs/CODE_RULES.md`: six harnesses once returned
 confident zeros from hand-derived mappings. A denominator that is silently wrong
 is worse than no measurement.
+## 6. What the first real session showed is missing (2026-12-04)
+
+The first phone session (1,035 engine events, 1,192 presses, 47 editor sessions,
+`#367`) produced numbers, and produced **four things the harness cannot answer**.
+They are listed here with the cost of fixing each, in the order they block the
+evaluation.
+
+### 6.1 Pairing a press with its engine answer — blocked (highest priority)
+
+**Measured:** 1,142 presses must reach the adapter; 1,035 did. **107 (9.4 %) have
+no engine answer**, and nothing can say which ones.
+
+Why not:
+
+- neither sink writes a clock (`ui: gesture` has `dur_ms`, not a timestamp);
+- the two sinks open and close on **different events** (3,227 `ui` session markers
+  vs 2,035 `e3`), so there is no shared session id to align them; and
+- `e3.trace` cannot gain a per-event field casually: `tools/trace-check.py`
+  rejects any record field the spec does not define, so a timestamp there is a
+  change to the tier-C contract (`docs/trace-spec.md` + the checker), not ours
+  alone.
+
+**The cheap fix, without touching tier C:** the SERVICE knows the outcome of a
+dispatch (`engine`, forwarded to the app, or nothing), so it can write a
+`ui: dispatch` record with that outcome at dispatch time. Dropped input then needs
+no pairing at all. `meta` lines are skipped by the conformance checker, so a
+**session id, the surface (`touch`/`hardware`), the settings in force (edge
+margin, split) and the device string** can go there for free.
+
+### 6.2 A session is not a unit of work — the cost number is dominated by drafting
+
+**Measured:** the 47 sessions range from +162 % to +833 %, and the whole log is
++247 %. Inspecting the record, much of that is *discarded draft* (a sentence typed,
+deleted, replaced), which is editing behaviour, not mistyping. The metric's
+denominator is "the final text", so the number is honest — but it mixes two
+things the maintainer wants apart.
+
+**Fix (protocol, no code):** evaluate on **fixed prompts** — a list of sentences
+to type in the fixture editor — so the intended text is known exactly and every
+session has the same shape. Discarded-draft strokes then become a *separate*
+measurement (a "drafting" row), not noise inside the typing cost.
+
+### 6.3 The final text has to be typed in by hand
+
+`--text-file` is fed from the person's clipboard. That is error-prone and it is
+why I9 (no surrounding-text reads) is not violated — but for a prompt sheet it
+becomes unnecessary: the prompt *is* the expected text.
+
+### 6.4 Per-configuration comparison has no key
+
+Comparing "margin 2 % vs 8 %", "split vs not", or two devices needs the
+configuration recorded **at the time**, not inferred later. Nothing in either file
+records it today (`ui: touch` carries the page and the keycap, not the margin).
+
+### What this implies for sample size
+
+The 47 sessions averaged 22 keys each — too few to separate a 5-point change from
+noise. A round that can answer the maintainer's 10 % question needs on the order
+of **1,000–2,000 keystrokes per configuration**, i.e. ~10 prompts × 40 characters
+each, repeated. The tool can then report the overhead with a confidence interval
+rather than a single ratio.
