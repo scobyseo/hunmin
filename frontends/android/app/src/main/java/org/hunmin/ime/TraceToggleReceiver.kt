@@ -55,6 +55,21 @@ class TraceToggleReceiver : BroadcastReceiver() {
                     File(context.filesDir, HunminInputMethodService.TRACE_FILE),
                     HunminInputMethodService.DEFAULT_LAYOUT,
                 )
+                /* KP27: the broadcast path opens the sinks too, so it writes the
+                 * same meta block as the service's own path — a session id, the
+                 * surface, the settings in force and the device. Measured
+                 * 2026-12-04: without this the toggle-opened log carried only the
+                 * case label, and a round could not be grouped by configuration. */
+                val margin = org.hunmin.ime.EdgeMargin.of(
+                    prefs.getInt(HunminPrefs.KEYPAD_EDGE_MARGIN, EdgeMargin.DEFAULT.percent)
+                ).percent
+                UiTraceRecorder.setSessionMeta(
+                    sessionId = android.os.SystemClock.elapsedRealtime(),
+                    marginPercent = margin,
+                    split = false,          // the broadcast has no window to measure
+                    device = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} " +
+                        "API ${android.os.Build.VERSION.SDK_INT}",
+                )
                 UiTraceRecorder.enable(
                     File(context.filesDir, HunminInputMethodService.UI_TRACE_FILE), case,
                 )

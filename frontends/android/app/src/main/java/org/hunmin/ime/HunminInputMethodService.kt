@@ -1083,6 +1083,28 @@ class HunminInputMethodService : InputMethodService() {
         HunminTraceRecorder.enable(java.io.File(filesDir, TRACE_FILE), layoutId, append = resume)
         // #312 evaluation: the UI-layer sink (gestures, symbol commits, pages,
         // shift) rides the same toggle, its own file.
+        /* KP27: the session and the configuration in force go on the meta line.
+         * They cost nothing (the tier-C conformance checker skips meta) and they
+         * are what makes a cost number comparable: without them a record cannot
+         * say whether it was the 2 % margin or the 8 %, split or not, on which
+         * device. */
+        val margin = try {
+            ImeSettings.edgeMargin().percent
+        } catch (e: Exception) {
+            -1
+        }
+        val cfg = resources.configuration
+        val split = KeypadGeometry.shouldSplit(
+            cfg.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE,
+            minOf(cfg.screenWidthDp, cfg.screenHeightDp),
+        )
+        UiTraceRecorder.setSessionMeta(
+            sessionId = SystemClock.elapsedRealtime(),
+            marginPercent = margin,
+            split = split,
+            device = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} " +
+                "API ${android.os.Build.VERSION.SDK_INT}",
+        )
         UiTraceRecorder.enable(java.io.File(filesDir, UI_TRACE_FILE), case, resume = resume)
     }
 
@@ -1339,20 +1361,21 @@ class HunminInputMethodService : InputMethodService() {
      * A declined key is forwarded explicitly (synthesized events are dropped
      * by the platform's default forwarding — measured, bugs 2/3).
      */
-    private fun dispatchTouchKey(keyCode: Int, metaState: Int) {
-        val target = currentInputConnection ?: return
+    private fun dispatchTouchKey(keyCode: Int, metaState: Int): TouchOutcome {
+        val target = currentInputConnection
+            ?: return TouchOutcome("none", false, "", "")
         val now = SystemClock.uptimeMillis()
         val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, metaState)
         /* Editor policy, shared because it is about the EDITOR, not a surface:
          * a password field gets literal keys, no composition (issue #13). */
         if (isSecureEditor) {
             forwardTouchToApp(target, down, keyCode, metaState)
-            return
+            return TouchOutcome("forwarded", false, "", "")
         }
         val e = touchEngine
         if (e == null) {
             forwardTouchToApp(target, down, keyCode, metaState)
-            return
+            return TouchOutcome("forwarded", false, "", "")
         }
         /* Editor hygiene at a surface switch: the hardware pair may hold a
          * word in flight, and the editor has ONE composing region. Deliver it
@@ -1362,10 +1385,11 @@ class HunminInputMethodService : InputMethodService() {
         if (engine?.preedit()?.isNotEmpty() == true) engine?.commitWord(target)
         if (keyCode == KeyEvent.KEYCODE_SPACE) {
             // The soft surface's own boundary: word delivered, then the space.
+            val word = e.preedit()
             e.commitWord(target)
             target.commitText(" ", 1)
             adoptJudgement(e)
-            return
+            return TouchOutcome("engine", true, word + " ", "")
         }
         val consumed = try {
             e.onKey(keyCode, metaState, target)
@@ -1381,7 +1405,9 @@ class HunminInputMethodService : InputMethodService() {
              * hardware events carry a keyboard source, ours do not. A declined
              * touch key is forwarded EXPLICITLY, down and up. */
             forwardTouchToApp(target, down, keyCode, metaState)
+            return TouchOutcome("forwarded", false, e.preedit(), "")
         }
+        return TouchOutcome("engine", true, e.lastDelivered(), e.preedit())
     }
 
     /** Explicit pass-through of a declined touch key; Enter is the editor's

@@ -1902,3 +1902,20 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   questions it feeds stay with `P05-KEY-GEOM`.
 - Posted the measurements on #367. The recorded text was not pasted anywhere:
   only counts and derived numbers left the device.
+
+## [2026-12-05] create | KP27: one self-sufficient press record, because prompts were refused
+
+- The maintainer refused the prompt-sheet protocol ("나한테 뭐라고 쓰라고 하지 마 …
+  실제 내가 사용하는 패턴과 다를 확률이 너무 커") and asked that the log be good enough
+  to interpret real usage, and to grow toward on-device learning.
+- KP27: one `ui: press` line per press, written after the outcome is known — point
+  (x/y in the keycap, w/h), outcome (engine / forwarded / none / ui), and the
+  engine's commit/preedit. `meta` gains session id, surface, settings in force
+  (edge-margin percent, split) and device — free, because the tier-C conformance
+  checker skips meta; a per-event field would have been a contract change.
+- `input-cost.py --reconstruct` rebuilds each session's final text from the record,
+  so no prompt and no clipboard: measured on the existing phone log, 47 sessions,
+  979 strokes vs 248 ideal = +295 % with the worst sessions listed.
+- The `ui: tap` / `ui: touch` pair is retired; both tools still read it, so the
+  first recording is not lost. Prompt sheets are withdrawn from
+  `docs/INPUT-COST.md` §6 and the PLAN-0.5 row.

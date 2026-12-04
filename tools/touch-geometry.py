@@ -47,7 +47,7 @@ def _records(path: Path) -> list[dict]:
             obj = json.loads(line)
         except json.JSONDecodeError as e:
             raise SystemExit(f"FAIL: {path}:{n}: {e}")
-        if obj.get("ui") == "touch":
+        if obj.get("ui") in ("press", "touch"):   # KP27 prefers `press`
             out.append(obj)
     return out
 

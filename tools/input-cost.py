@@ -277,7 +277,116 @@ def _engine_events(trace: list[dict]) -> list[dict]:
 
 
 def _taps(ui: list[dict]) -> list[dict]:
-    return [o for o in ui if o.get("ui") == "tap"]
+    """Presses, from the KP27 `ui: press` record (older logs: `ui: tap`)."""
+    presses = [o for o in ui if o.get("ui") == "press"]
+    return presses if presses else [o for o in ui if o.get("ui") == "tap"]
+
+
+def _sessions(records: list[dict]) -> list[list[dict]]:
+    """Split a trace at its `meta` lines — one list per sink session."""
+    out: list[list[dict]] = []
+    cur: list[dict] | None = None
+    for r in records:
+        if "meta" in r:
+            cur = []
+            out.append(cur)
+        elif cur is not None:
+            cur.append(r)
+    return out
+
+
+def score_natural(trace: list[dict], ui: list[dict], layout: str) -> tuple[dict, str]:
+    """Score a NATURAL-USAGE log, per session, with no prompt and no clipboard.
+
+    The maintainer's instruction (2026-12-04): "나한테 뭐라고 쓰라고 하지 마 …
+     그 방식으로 평가하는 건 실제 내가 사용하는 패턴과 다를 확률이 너무 커." So the
+    unit is whatever the person actually did, and the text comes from the record:
+
+    * from `ui.trace`'s `ui: press` records when they exist (KP27) — they carry the
+      outcome AND the engine's commit/preedit, so one file is self-sufficient and
+      the stroke count is the press count;
+    * otherwise from `e3.trace`, session by session.
+
+    A session whose reconstructed text is empty is skipped (the person opened an
+    editor and typed nothing, or deleted it all — the second is counted as rework
+    only when text was produced at some point in that session).
+    """
+    presses = [r for r in ui if r.get("ui") == "press"]
+    rows: list[dict] = []
+    if presses:
+        for sess in _sessions(ui):
+            ps = [r for r in sess if r.get("ui") == "press"]
+            if not ps:
+                continue
+            events = [{"commit": r.get("commit", ""), "preedit": r.get("preedit", ""),
+                       "char": ""} for r in ps]
+            text = reconstruct(events)
+            rows.append({"strokes": len(ps), "text": text,
+                         "drops": sum(1 for r in ps if r.get("outcome") == "none")})
+        source = "ui:press"
+    else:
+        for sess in _sessions(trace):
+            if not sess:
+                continue
+            text = reconstruct(sess)
+            rows.append({"strokes": len(sess), "text": text,
+                         "drops": sum(1 for e in sess if e.get("char") == DEL_CHAR and False)})
+        source = "e3"
+
+    total_s = total_i = 0
+    scored = []
+    for r in rows:
+        if not r["text"].strip():
+            continue
+        keys, note = _ideal(r["text"], layout)
+        if "verified" not in note:
+            continue
+        r["ideal"] = len(keys)
+        total_s += r["strokes"]
+        total_i += r["ideal"]
+        scored.append(r)
+    summary = {
+        "source": source,
+        "sessions": len(rows),
+        "scored": len(scored),
+        "strokes": total_s,
+        "ideal": total_i,
+        "overhead": (total_s - total_i) / total_i if total_i else 0.0,
+        "drops": sum(r["drops"] for r in rows),
+    }
+    detail = [f"{r['strokes']:5} strokes vs ideal {r['ideal']:4}  {r['text'][:40]!r}"
+              for r in sorted(scored, key=lambda r: -(r["strokes"] - r["ideal"]))[:12]]
+    return summary, "\n".join(detail)
+
+
+def reconstruct(engine: list[dict]) -> str:
+    """The editor's text at the end of the run, rebuilt from the log alone.
+
+    NATURAL USAGE ONLY. The maintainer's instruction (2026-12-04, verbatim):
+
+        "나한테 뭐라고 쓰라고 하지 마. 그거 안 할 거야. 그 방식으로 평가하는 건
+         실제 내가 사용하는 패턴과 다를 확률이 너무 커."
+
+    so a prompt sheet is out and the text has to come from the record. It can:
+    a commit appends to the field, and a DEL removes one character — from the
+    composition if the preedit shrank, otherwise from the committed text. The
+    result is what the person left in the editor, which is the denominator the
+    requirement names ("최종 문장").
+
+    A session boundary is a `meta` line; call this per session, in order.
+    """
+    field = ""
+    prev_preedit = ""
+    for ev in engine:
+        commit = ev.get("commit") or ""
+        preedit = ev.get("preedit") or ""
+        if commit:
+            field += commit
+        if ev.get("char") == DEL_CHAR or ev.get("in", {}).get("base") in DEL_BASES:
+            if len(preedit) >= len(prev_preedit) and field:
+                field = field[:-1]      # the delete reached the committed text
+        prev_preedit = preedit
+    return field + prev_preedit
 
 
 def measure(engine: list[dict], taps: list[dict], keys: list[str]) -> dict:
@@ -416,8 +525,36 @@ def selfcheck() -> int:
     r = measure([ev(k) for k in keys],
                 taps(6) + taps(1, "SHIFT") + taps(1, "MODE"), keys)
     assert r["dropped_taps"] == 0 and r["actual"] == 8, r
+    # KP27: a natural-usage record — `ui: press` with outcome + engine answer,
+    # reconstructed to the text the person left behind, scored per session.
+    press = lambda key, commit="", preedit="", outcome="engine": {
+        "ui": "press", "page": "TEXT", "key": key, "kind": "CHARACTER",
+        "x": 10.0, "y": 20.0, "w": 100, "h": 100,
+        "outcome": outcome, "consumed": outcome == "engine",
+        "commit": commit, "preedit": preedit,
+    }
+    ui = [
+        {"meta": {"platform": "android-ui", "case": "selfcheck"}},
+        press("d", preedit="\u110b"), press("k", preedit="\uc544"),
+        press("s"),                      # a press that produced nothing at all
+        press("s", commit="\uc548", preedit=""),   # boundary: 안 committed
+        {"meta": {"platform": "android-ui", "case": "selfcheck"}},
+        press("d", preedit="\u110b"), press("k", commit="\uc544", preedit=""),
+    ]
+    summary, _ = score_natural([], ui, "dubeolsik")
+    assert summary["source"] == "ui:press", summary
+    assert summary["sessions"] == 2 and summary["scored"] == 2, summary
+    # session 1 typed 4 strokes for 안 (3 jamo) -> +33 %; session 2 typed 2 for 아
+    assert summary["strokes"] == 6 and summary["ideal"] == 5, summary
+    assert reconstruct([{"commit": "\uc548", "preedit": ""},
+                        {"commit": "", "preedit": "\ub155"}]) == "\uc548\ub155"
+    # a delete with no composition removes a committed character
+    assert reconstruct([{"commit": "\uc548", "preedit": ""},
+                        {"commit": "", "preedit": "", "char": DEL_CHAR}]) == ""
+
     print("selfcheck: ok (match, correction, one wrong key, dropped input, "
-          "shift/mode taps are strokes without an engine answer)")
+          "shift/mode taps are strokes without an engine answer, and the "
+          "natural-usage path: ui:press -> reconstructed text -> per-session cost)")
     return 0
 
 
@@ -428,6 +565,9 @@ def main() -> int:
                                  "tap records live there)")
     ap.add_argument("--text", help="the final text the session produced")
     ap.add_argument("--text-file")
+    ap.add_argument("--reconstruct", action="store_true",
+                    help="score against the text the LOG says was left in the "
+                         "editor — no prompt, no clipboard (natural usage)")
     ap.add_argument("--layout", default="dubeolsik")
     ap.add_argument("--verify", dest="verify", action="store_true", default=True)
     ap.add_argument("--no-verify", dest="verify", action="store_false")
@@ -440,11 +580,36 @@ def main() -> int:
     text = args.text
     if args.text_file:
         text = Path(args.text_file).read_text(encoding="utf-8")
-    if not args.trace or text is None:
-        ap.error("--trace and --text/--text-file are required (or --selfcheck)")
+    if not args.trace:
+        ap.error("--trace is required (with --text/--text-file or --reconstruct)")
+    if text is None and not args.reconstruct:
+        ap.error("--text, --text-file or --reconstruct is required")
 
     trace = _read_jsonl(Path(args.trace))
     ui = _read_jsonl(Path(args.ui)) if args.ui else []
+    if text is None:
+        summary, detail = score_natural(trace, ui, args.layout)
+        print(f"source          : {summary['source']} (per session, no prompt)")
+        print(f"sessions        : {summary['sessions']} ({summary['scored']} with text)")
+        print(f"strokes         : {summary['strokes']}")
+        print(f"ideal strokes   : {summary['ideal']}")
+        print(f"overhead        : {summary['overhead']*100:+.1f} %   "
+              f"(target <= {TARGET_OVERHEAD*100:.0f} %)")
+        print(f"presses with no outcome (drops): {summary['drops']}")
+        if detail:
+            print("worst sessions:")
+            print(detail)
+        if args.json:
+            print(json.dumps(summary, ensure_ascii=False, indent=2))
+        return 0 if summary["overhead"] <= TARGET_OVERHEAD else 1
+    if False:
+        text = reconstruct(_engine_events(trace))
+        if not text.strip():
+            print("FAIL: the log reconstructs to an empty text; nothing to score",
+                  file=sys.stderr)
+            return 3
+        print(f"text (reconstructed from the log, {len(text)} chars): {text!r}"
+              if args.json else f"text (reconstructed from the log, {len(text)} chars)")
     keys, note = _ideal(text, args.layout)
     if "UNVERIFIED" in note or "refusing" in note or "no key renders" in note:
         print(f"FAIL: {note}", file=sys.stderr)

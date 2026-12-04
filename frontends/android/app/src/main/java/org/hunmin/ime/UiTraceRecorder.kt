@@ -32,6 +32,24 @@ object UiTraceRecorder {
     @Volatile private var sink: File? = null
     @Volatile private var open = false
 
+    /** Extra meta fields the caller wants on the next `meta` line (KP27). */
+    @Volatile var metaExtras: String = ""
+
+    /**
+     * KP27's meta block: the session, the surface, the settings in force and the
+     * device. Structured here rather than assembled in the service, because a
+     * JSON fragment built by string concatenation is exactly the kind of thing
+     * that breaks silently (measured: the first attempt produced invalid JSON and
+     * the app did not compile).
+     */
+    fun setSessionMeta(sessionId: Long, marginPercent: Int, split: Boolean, device: String) {
+        metaExtras =
+            "\"session\": $sessionId, " +
+            "\"surface\": \"touch+hardware\", " +
+            "\"settings\": {\"edge_margin_percent\": $marginPercent, \"split\": $split}, " +
+            "\"device\": \"${HunminTraceRecorder.escape(device)}\""
+    }
+
     fun enable(file: File?, caseLabel: String, resume: Boolean = false) {
         disable()
         if (file == null) return
@@ -47,6 +65,11 @@ object UiTraceRecorder {
             meta.append("{\"meta\": {\"platform\": \"android-ui\", \"case\": \"")
             meta.append(HunminTraceRecorder.escape(caseLabel)).append('"')
             if (resume) meta.append(", \"resumed\": true")
+            /* KP27: the session and the configuration in force, on the meta line.
+             * A cost number without them cannot be grouped ("margin 2 % vs 8 %",
+             * "split vs not", two devices), and meta is free: the tier-C
+             * conformance checker skips meta records entirely. */
+            if (metaExtras.isNotEmpty()) meta.append(", ").append(metaExtras)
             meta.append("}}")
             write(meta.toString())
         } catch (e: Exception) {
@@ -83,6 +106,48 @@ object UiTraceRecorder {
                 """"dx": $dx, "dy": $dy, "dur_ms": $durMs, """ +
                 """"recognized": "$recognized", "action": "${HunminTraceRecorder.escape(action)}", """ +
                 """"gates": {"threshold_px": $thresholdPx, "jitter_px": $jitterPx, "return_px": $returnPx}}"""
+        )
+    }
+
+    /**
+     * ONE RECORD PER PRESS, written after the outcome is known (KP27).
+     *
+     * WHY THIS REPLACED THE PAIR (`ui: tap` + `ui: touch` + a matching engine
+     * event). Natural-usage evaluation cannot ask the person to type a prompt,
+     * so everything has to be inferred from the record — and three files that
+     * describe one press are three things that can disagree. Measured on the
+     * first real session (2026-12-04): 1,142 presses should have reached the
+     * adapter, 1,035 did, and the 107 difference could not be attributed because
+     * nothing in the record says what happened to a press. This line does:
+     *
+     *   outcome = engine    the touch engine took the key; [consumed] is its
+     *                       answer and [commit]/[preedit] its effect
+     *   outcome = forwarded the key was declined (or the editor is secure) and
+     *                       went to the app as a key event
+     *   outcome = none      nothing was sent: no input connection, or no engine
+     *   outcome = ui        a UI action with no key event (symbol commit, mode,
+     *                       page, shift)
+     *
+     * [x]/[y] are the press point in the keycap's own pixels and [w]/[h] its size
+     * at press time, so a density or geometry change cannot move yesterday's
+     * points. Nothing here needs a clock: the press and its answer are one line.
+     *
+     * The point is captured on ACTION_DOWN by the caller and held until dispatch;
+     * a press that becomes a gesture is recorded by [gesture] instead.
+     */
+    fun press(
+        page: String, key: String, kind: String,
+        x: Float, y: Float, w: Int, h: Int,
+        outcome: String, consumed: Boolean, commit: String, preedit: String,
+    ) {
+        if (!open) return
+        write(
+            """{"ui": "press", "page": "${HunminTraceRecorder.escape(page)}", """ +
+                """"key": "${HunminTraceRecorder.escape(key)}", "kind": "$kind", """ +
+                """"x": ${"%.1f".format(x)}, "y": ${"%.1f".format(y)}, "w": $w, "h": $h, """ +
+                """"outcome": "$outcome", "consumed": $consumed, """ +
+                """"commit": "${HunminTraceRecorder.escape(commit)}", """ +
+                """"preedit": "${HunminTraceRecorder.escape(preedit)}"}"""
         )
     }
 

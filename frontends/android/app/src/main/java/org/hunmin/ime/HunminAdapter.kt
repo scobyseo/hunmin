@@ -481,6 +481,10 @@ class HunminAdapter(
     /** Get the current preedit text for this engine's input context. */
     fun preedit(): String = if (layer != 0L) native.layerDisplay(layer) else ""
 
+    /** What the last [onKey] delivered to the client — the press record's
+     *  `commit` field (KP27). Empty until a key delivers something. */
+    fun lastDelivered(): String = delivered
+
     /**
      * Push the current preedit to the client.
      *

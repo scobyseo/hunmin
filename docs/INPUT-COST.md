@@ -107,7 +107,7 @@ The first phone session (1,035 engine events, 1,192 presses, 47 editor sessions,
 They are listed here with the cost of fixing each, in the order they block the
 evaluation.
 
-### 6.1 Pairing a press with its engine answer — blocked (highest priority)
+### 6.1 Pairing a press with its engine answer — SOLVED by KP27 (2026-12-05)
 
 **Measured:** 1,142 presses must reach the adapter; 1,035 did. **107 (9.4 %) have
 no engine answer**, and nothing can say which ones.
@@ -122,12 +122,14 @@ Why not:
   change to the tier-C contract (`docs/trace-spec.md` + the checker), not ours
   alone.
 
-**The cheap fix, without touching tier C:** the SERVICE knows the outcome of a
-dispatch (`engine`, forwarded to the app, or nothing), so it can write a
-`ui: dispatch` record with that outcome at dispatch time. Dropped input then needs
-no pairing at all. `meta` lines are skipped by the conformance checker, so a
-**session id, the surface (`touch`/`hardware`), the settings in force (edge
-margin, split) and the device string** can go there for free.
+**What was done (KP27):** one `ui: press` record per press, written after the
+outcome is known, carrying the press point, the outcome (`engine` / `forwarded` /
+`none` / `ui`) and the engine's own commit/preedit — so there is nothing left to
+pair. `meta` lines are skipped by the conformance checker, so the session id, the
+surface, the settings in force and the device string go there for free; a
+per-*event* field would have been a tier-C contract change and was not needed.
+The `ui: tap` / `ui: touch` pair is retired in favour of `ui: press`, and both
+tools still read the older records so the first phone recording keeps scoring.
 
 ### 6.2 A session is not a unit of work — the cost number is dominated by drafting
 
@@ -137,10 +139,14 @@ deleted, replaced), which is editing behaviour, not mistyping. The metric's
 denominator is "the final text", so the number is honest — but it mixes two
 things the maintainer wants apart.
 
-**Fix (protocol, no code):** evaluate on **fixed prompts** — a list of sentences
-to type in the fixture editor — so the intended text is known exactly and every
-session has the same shape. Discarded-draft strokes then become a *separate*
-measurement (a "drafting" row), not noise inside the typing cost.
+**Prompts are withdrawn.** A prompt sheet was proposed here and the maintainer
+rejected it, verbatim (2026-12-04): "나한테 뭐라고 쓰라고 하지 마. 그거 안 할 거야.
+그 방식으로 평가하는 건 실제 내가 사용하는 패턴과 다를 확률이 너무 커." So the unit
+is what the person actually did, and the text comes from the record:
+**`input-cost.py --reconstruct`** rebuilds each session's final text (a commit
+appends, a DEL removes one character) and scores per session with no `--text` at
+all. Separating typing cost from drafting then becomes an analysis question on
+the reconstructed text, not a protocol imposed on the person.
 
 ### 6.3 The final text has to be typed in by hand
 

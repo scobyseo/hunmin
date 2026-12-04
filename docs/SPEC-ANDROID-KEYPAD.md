@@ -1140,3 +1140,62 @@ geometry change:
 *Verified by:* `touch-geometry-selfcheck` (centred, off-centre, edge-heavy
 distributions and the filters), and a measured capture on the AVD (three taps →
 `x/y/w/h` per key).
+
+### KP27. One self-sufficient record per press, so natural usage can be evaluated without prompts (DECIDED)
+
+The maintainer's instruction (2026-12-04, verbatim):
+
+> "나한테 뭐라고 쓰라고 하지 마. 그거 안 할 거야. 그 방식으로 평가하는 건 실제
+> 내가 사용하는 패턴과 다를 확률이 너무 커."
+
+and its direction:
+
+> "어찌 되었든, 너는 내가 실 생활에서 쓰면서 경험한 입력을 해석해 낼 수 있어야
+> 하고 … 가능하면 앱이 기록을 바탕으로 자동으로 개선할 수 있게 발전해야 해.
+> 그 방향으로 가기 위한 로깅을 허용한 거니까, 로그에 부족한 것이 있으면 수정하게
+> 해 줄거야."
+
+So the evaluation must read **what the person actually typed**, and the prompt
+sheet proposed for #367 is withdrawn by this requirement.
+
+**Decided:** the log carries one `ui: press` line per press, written *after* the
+outcome is known, and it is self-sufficient:
+
+```json
+{"ui": "press", "page": "TEXT", "key": "q", "kind": "CHARACTER",
+ "x": 51.0, "y": 60.0, "w": 102, "h": 121,
+ "outcome": "engine", "consumed": true, "commit": "", "preedit": "ㅂ"}
+```
+
+- **`outcome`** — `engine` (the touch engine took it; `consumed`/`commit`/
+  `preedit` are its answer), `forwarded` (declined or secure editor: the key went
+  to the app), `none` (no input connection or no engine), `ui` (a UI action with
+  no key event). This is what the first real session could not answer: 1,142
+  presses should have reached the adapter, 1,035 did, and the 107 difference was
+  unattributable.
+- **The point** (`x`/`y` in the keycap, `w`/`h` its size) rides the same line, so
+  the geometry analysis and the cost analysis read one record each.
+- **The `meta` line carries the session and the configuration** — a session id,
+  the surface, the edge-margin percent and whether the grid is split, and the
+  device string. The tier-C conformance checker skips `meta` records, so this
+  costs nothing in that contract; a per-*event* field would have been a contract
+  change.
+- **The final text is reconstructed from the record**, not requested from the
+  person: a commit appends, a DEL removes one character. `tools/input-cost.py
+  --reconstruct` scores per session with no `--text` at all.
+- The pair `ui: tap` + `ui: touch` is retired in favour of `ui: press`; older logs
+  remain readable by both tools, so the existing phone recording is not lost.
+- This is the input the auto-improvement direction needs: per press, the point,
+  the outcome and the key — enough to learn per-key offsets or hit areas later.
+  The *policy* that would consume such a model is a separate ruling
+  (`docs/PLAN-0.5.md` row `P05-KEY-GEOM`).
+
+*Implementation:* `UiTraceRecorder.press` / `setSessionMeta`, `TouchOutcome`,
+`HunminAdapter.lastDelivered`, `HunminInputMethodService.dispatchTouchKey`'s return,
+`KeypadView`'s press capture and `tap()` dispatch, `TraceToggleReceiver`'s meta —
+`docs/INPUT-COST.md` §6 and `docs/TOUCH-GEOMETRY.md` §1. *Verified by:*
+`input-cost-selfcheck` (the natural-usage path: `ui: press` → reconstructed text →
+per-session cost, plus the reconstruction's DEL rule) and
+`touch-geometry-selfcheck`; measured on the AVD that a press line carries the
+point, the outcome and the engine answer, and that the meta line carries the
+session block.
