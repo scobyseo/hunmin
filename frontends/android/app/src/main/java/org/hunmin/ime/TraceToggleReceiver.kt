@@ -58,9 +58,15 @@ class TraceToggleReceiver : BroadcastReceiver() {
                  * never written as an empty string. */
                 val data = File(context.filesDir, "hunmin-data")
                     .takeIf { it.isDirectory }?.absolutePath
+                /* No layout ids here: this receiver has no engine, so the only
+                 * honest answer is "not yet" -- the service resolves the slots
+                 * against what this build can open and calls setLayouts()
+                 * before the first key, and the meta line is written then
+                 * (issue #374; the earlier DEFAULT_LAYOUT guess put a layout on
+                 * line 1 that the engine had not agreed to). */
                 HunminTraceRecorder.enable(
                     File(context.filesDir, HunminInputMethodService.TRACE_FILE),
-                    HunminInputMethodService.DEFAULT_LAYOUT,
+                    layout = null,
                     data = data,
                 )
                 UiTraceRecorder.enable(

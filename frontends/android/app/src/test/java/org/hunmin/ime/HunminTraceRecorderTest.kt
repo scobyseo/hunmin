@@ -22,7 +22,12 @@ class HunminTraceRecorderTest {
     private fun metaOf(append: Boolean = false): JSONObject {
         val file = File.createTempFile("hunmin-trace-test", ".jsonl")
         try {
-            HunminTraceRecorder.enable(file, "dubeolsik", append = append)
+            HunminTraceRecorder.enable(file, "dubeolsik", append = append,
+                latinLayout = "us-qwerty")
+            /* The meta line is written on the first event, not by enable(): the
+             * layout ids belong to the engine and arrive between the two
+             * (issue #374). */
+            HunminTraceRecorder.event(100, 0, 0, 0, 'd', "", "", true)
             HunminTraceRecorder.disable()
             val first = file.readLines().first { it.isNotBlank() }
             return JSONObject(first).getJSONObject("meta")
@@ -44,6 +49,16 @@ class HunminTraceRecorderTest {
                 meta.getString("engine").endsWith("-dirty") ||
                 meta.getString("engine").length >= 7
         )
+    }
+
+    @Test
+    fun metaNamesBothLayoutSlots() {
+        /* Issue #374, maintainer 2026-12-05: `mode` says which slot produced a
+         * key, so a capture that switched languages is only replayable when the
+         * meta names the layout of each. One id was the earlier shape. */
+        val meta = metaOf()
+        assertEquals("dubeolsik", meta.getString("layout"))
+        assertEquals("us-qwerty", meta.getString("latin_layout"))
     }
 
     @Test

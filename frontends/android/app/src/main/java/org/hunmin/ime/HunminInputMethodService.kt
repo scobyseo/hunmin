@@ -478,6 +478,11 @@ class HunminInputMethodService : InputMethodService() {
             "hunmin: ${HunminNativeBridge.nativeLayoutCount(ctx)} layouts, " +
                 "using $layoutId (한글) and $latinLayoutId (영문)",
         )
+        /* The trace's meta names what the ENGINE resolved, not what a caller
+         * asked for (issue #374). Set here, after the slots are resolved and
+         * before the first key, so a trace the broadcast opened picks them up;
+         * the meta line is written on the first event for exactly this. */
+        HunminTraceRecorder.setLayouts(layoutId, latinLayoutId)
     }
 
     override fun onDestroy() {
@@ -1112,7 +1117,7 @@ class HunminInputMethodService : InputMethodService() {
         HunminTraceRecorder.caseLabel = case
         HunminTraceRecorder.source = source
         HunminTraceRecorder.enable(java.io.File(filesDir, TRACE_FILE), layoutId, append = resume,
-            data = dataDir?.absolutePath)
+            data = dataDir?.absolutePath, latinLayout = latinLayoutId)
         // #312 evaluation: the UI-layer sink (gestures, symbol commits, pages,
         // shift) rides the same toggle, its own file.
         UiTraceRecorder.enable(java.io.File(filesDir, UI_TRACE_FILE), case, resume = resume)

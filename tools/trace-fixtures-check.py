@@ -71,6 +71,12 @@ def main():
         if isinstance(meta, dict):
             for field in schema.unknown_fields(meta, "meta"):
                 fail(f"{name}: meta.{field} is not in the contract")
+            # Both slots (maintainer ruling 2026-12-05): `mode` says which one
+            # produced a key, so a capture that switched languages is only
+            # replayable when the log names the layout of each.
+            if "latin_layout" not in meta:
+                fail(f"{name}: meta.latin_layout is missing -- a capture that "
+                     "switched languages cannot be replayed from one id")
         for n, rec in enumerate(records):
             if "in" not in rec:
                 continue

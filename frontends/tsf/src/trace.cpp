@@ -56,6 +56,10 @@ static hunmin_trace_session *session(void) {
 
 void hunmin_tsf_trace_set_layout(const char *id) { hunmin_trace_session_set_layout(session(), id); }
 
+void hunmin_tsf_trace_set_latin_layout(const char *id) {
+    hunmin_trace_session_set_latin_layout(session(), id);
+}
+
 void hunmin_tsf_trace_reset(void) { hunmin_trace_session_reset(session()); }
 
 void hunmin_tsf_trace_judged(int language) { hunmin_trace_session_judged(session(), language); }

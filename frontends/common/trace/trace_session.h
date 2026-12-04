@@ -69,6 +69,12 @@ hunmin_trace_session *hunmin_trace_session_new(const hunmin_trace_origin *origin
  * once the meta line is written. */
 void hunmin_trace_session_set_layout(hunmin_trace_session *s, const char *id);
 
+/* The latin slot's id, where the frontend has one. `layout` alone answers
+ * "which Hangul layout", and a capture that switched languages needs both to be
+ * replayable -- `mode` says which produced each key (maintainer ruling,
+ * 2026-12-05). */
+void hunmin_trace_session_set_latin_layout(hunmin_trace_session *s, const char *id);
+
 /* Per-key lifecycle: reset, then any of commit/preedit/judged/mode, then the
  * event. `commit` accumulates (a syllable unit commits more than once per key). */
 void hunmin_trace_session_reset(hunmin_trace_session *s);

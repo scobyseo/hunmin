@@ -35,6 +35,7 @@ struct hunmin_trace_session {
     int judged_lang; /* -1 none, else HUNMIN_LANGUAGE_* */
     int mode_lang;   /* -1 unknown, else HUNMIN_LANGUAGE_* */
     char layout_buf[64];
+    char latin_layout_buf[64];
 };
 
 /* "<UTC ISO-8601>", the dialect's `started`. gmtime_r is POSIX, gmtime_s is
@@ -69,6 +70,7 @@ static FILE *trace_sink(hunmin_trace_session *s) {
         hunmin_trace_meta meta = {
             .platform = s->origin.platform,
             .layout = s->layout_buf,
+            .latin_layout = s->latin_layout_buf,
             .data = s->origin.data,
             .case_label = s->origin.case_label,
             .dialect = s->origin.dialect,
@@ -114,6 +116,12 @@ void hunmin_trace_session_set_layout(hunmin_trace_session *s, const char *id) {
     if (!s)
         return;
     snprintf(s->layout_buf, sizeof s->layout_buf, "%s", id ? id : "");
+}
+
+void hunmin_trace_session_set_latin_layout(hunmin_trace_session *s, const char *id) {
+    if (!s)
+        return;
+    snprintf(s->latin_layout_buf, sizeof s->latin_layout_buf, "%s", id ? id : "");
 }
 
 void hunmin_trace_session_reset(hunmin_trace_session *s) {

@@ -27,7 +27,8 @@ import re
 # (name, kind, when) -- `when` is the document's wording, kept short.
 META_FIELDS = (
     ("platform", "str", "always"),
-    ("layout", "str", "always"),
+    ("layout", "str", "always: the hangul slot's id"),
+    ("latin_layout", "str", "when the frontend has a latin slot"),
     ("data", "str", "when the engine's data directory is known"),
     ("case", "str", "always"),
     ("dialect", "str", "always"),
@@ -175,7 +176,7 @@ def unknown_fields(rec, kind="event"):
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WRITER = ROOT / "frontends" / "common" / "trace" / "trace_dialect.c"
 
-_FIELD_STRING = re.compile(r'field_string\(f, &first, "([a-z]+)"')
+_FIELD_STRING = re.compile(r'field_string\(f, &first, "([a-z_]+)"')
 
 # The event fields the writer renders with a literal (they are always present,
 # so the comma and the quoting are written out): name -> the fragment as it

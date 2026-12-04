@@ -318,6 +318,8 @@ void CTextService::ApplyConfigStore() {
      * acceptance). Re-derived here, the place the slots resolve, so a live
      * Apply updates the log the way it updates the layer. */
     hunmin_tsf_trace_set_layout(hangulId_.c_str());
+    /* Both slots (issue #374): `mode` says which produced each key. */
+    hunmin_tsf_trace_set_latin_layout(latinId_.c_str());
 #endif
     LoadToggleKeys(cfg);
     LoadHanjaKey(cfg);

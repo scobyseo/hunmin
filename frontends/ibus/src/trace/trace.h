@@ -25,6 +25,7 @@
  * writes no line for it: one line per press, not two (issue #359). */
 #ifdef HUNMIN_TRACE
 void hunmin_ibus_trace_set_layout(const char *id);
+void hunmin_ibus_trace_set_latin_layout(const char *id);
 void hunmin_ibus_trace_reset(void);
 void hunmin_ibus_trace_commit(const char *text);
 void hunmin_ibus_trace_preedit(const char *text);
@@ -33,6 +34,7 @@ void hunmin_ibus_trace_mode(int language);
 void hunmin_ibus_trace_event(const hunmin_key_event *ev, int consumed, unsigned int raw,
                              int is_release);
 #define HUNMIN_TRACE_SET_LAYOUT(id) hunmin_ibus_trace_set_layout(id)
+#define HUNMIN_TRACE_SET_LATIN_LAYOUT(id) hunmin_ibus_trace_set_latin_layout(id)
 #define HUNMIN_TRACE_RESET() hunmin_ibus_trace_reset()
 #define HUNMIN_TRACE_COMMIT(t) hunmin_ibus_trace_commit(t)
 #define HUNMIN_TRACE_PREEDIT(t) hunmin_ibus_trace_preedit(t)
@@ -41,6 +43,7 @@ void hunmin_ibus_trace_event(const hunmin_key_event *ev, int consumed, unsigned 
 #define HUNMIN_TRACE_EVENT(e, used, raw, rel) hunmin_ibus_trace_event((e), (used), (raw), (rel))
 #else
 #define HUNMIN_TRACE_SET_LAYOUT(id) ((void)0)
+#define HUNMIN_TRACE_SET_LATIN_LAYOUT(id) ((void)0)
 #define HUNMIN_TRACE_RESET() ((void)0)
 #define HUNMIN_TRACE_COMMIT(t) ((void)0)
 #define HUNMIN_TRACE_PREEDIT(t) ((void)0)

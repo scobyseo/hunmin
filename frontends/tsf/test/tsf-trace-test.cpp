@@ -93,6 +93,7 @@ TEST(Trace, MetaNamesTheProducerAndTheDataItRead) {
     remove(log.c_str());
     _putenv_s("HUNMIN_TRACE_OUT", log.c_str());
     hunmin_tsf_trace_set_layout("sin3-p2");
+    hunmin_tsf_trace_set_latin_layout("us-qwerty");
 
     /* Key 1: the engine judged the word Latin and switched; the layer is Latin
      * after the key, Hangul was the mode the key was typed in. */
@@ -139,6 +140,13 @@ TEST(Trace, MetaNamesTheProducerAndTheDataItRead) {
     ASSERT_TRUE(cJSON_IsString(layout)) << "meta.layout must be present (the checker requires it): " << metaLine;
     EXPECT_STREQ("sin3-p2", layout->valuestring) << "the id the slot resolved, not the literal empty string";
 
+    /* Both slots (maintainer ruling, 2026-12-05): `mode` says which one produced
+     * each key, so a capture that switched languages is only replayable when the
+     * meta names the layout of each. */
+    cJSON *latin = field(meta, "latin_layout");
+    ASSERT_TRUE(cJSON_IsString(latin)) << "meta.latin_layout is the second slot: " << metaLine;
+    EXPECT_STREQ("us-qwerty", latin->valuestring);
+
     cJSON *data = field(meta, "data");
     ASSERT_TRUE(cJSON_IsString(data)) << "meta.data is what tools/personal-log-check.py requires: " << metaLine;
     EXPECT_EQ(std::string(HUNMIN_TSF_DATA_DIR), data->valuestring) << "the directory the engine resolved";
@@ -164,8 +172,8 @@ TEST(Trace, MetaNamesTheProducerAndTheDataItRead) {
 
     /* Order: the dialect's, once (frontends/common/trace/trace_dialect.c). */
     EXPECT_TRUE(inOrder(metaLine,
-                        {"\"platform\"", "\"layout\"", "\"data\"", "\"case\"", "\"dialect\"",
-                         "\"started\"", "\"engine\""}))
+                        {"\"platform\"", "\"layout\"", "\"latin_layout\"", "\"data\"", "\"case\"",
+                         "\"dialect\"", "\"started\"", "\"engine\""}))
         << metaLine;
     cJSON_Delete(root);
 

@@ -658,6 +658,9 @@ private:
              * (issue #374). The meta line is written on the first event, after
              * this, so it never has to guess. */
             hunmin_trace_session_set_layout(traceSession(), hunmin_buffered_preedit_layout_id(preedit_));
+            /* Both slots: `mode` says which one produced each key, so a capture
+             * that switched languages is replayable (issue #374). */
+            hunmin_trace_session_set_latin_layout(traceSession(), latin.c_str());
 #endif
         }
     }

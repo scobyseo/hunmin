@@ -1,4 +1,4 @@
-{"meta": {"platform": "android", "layout": "sin3-p2", "data": "/data/user/0/org.hunmin.ime/files/hunmin-data", "case": "fixture", "dialect": "personal-key", "started": "2026-12-05T00:00:00Z", "engine": "5c8719c0a1b2c3d4e5f60718293a4b5c6d7e8f90"}}
+{"meta": {"platform": "android", "layout": "sin3-p2", "latin_layout": "us-qwerty", "data": "/data/user/0/org.hunmin.ime/files/hunmin-data", "case": "fixture", "dialect": "personal-key", "started": "2026-12-05T00:00:00Z", "engine": "5c8719c0a1b2c3d4e5f60718293a4b5c6d7e8f90"}}
 {"in": {"base": 100, "shift": 0, "mods": 0, "id": 0}, "char": "d", "commit": "", "preedit": "ㅇ", "mode": "hangul", "t": 10, "consumed": true}
 {"in": {"base": 107, "shift": 0, "mods": 0, "id": 0}, "char": "k", "commit": "", "preedit": "아", "mode": "hangul", "t": 42, "consumed": true}
 {"in": {"base": 115, "shift": 0, "mods": 0, "id": 0}, "char": "s", "commit": "", "preedit": "안", "mode": "hangul", "t": 77, "consumed": true}

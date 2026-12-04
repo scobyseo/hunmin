@@ -12,8 +12,8 @@
  * for its language; this is the one for C and C++.
  *
  * The field set and its ORDER live in trace_dialect.c and nowhere else:
- *   meta:  platform, layout, data, case, dialect, started, engine, source,
- *          resumed                                   (absent fields are skipped)
+ *   meta:  platform, layout, latin_layout, data, case, dialect, started,
+ *          engine, source, resumed                   (absent fields are skipped)
  *   event: in, char, commit, preedit, judged, mode, lang, t, raw, consumed
  *          (optional fields are skipped)
  * A field added here is added for every C/C++ producer at once; a field added
@@ -43,7 +43,8 @@ extern "C" {
  * value is honest, an empty string pretending to be a path is not. */
 typedef struct hunmin_trace_meta {
     const char *platform;   /* x11 | win32 | android */
-    const char *layout;
+    const char *layout;      /* the hangul slot's id */
+    const char *latin_layout; /* the latin slot's id (two-slot frontends) */
     const char *data;       /* the data directory the engine ran with */
     const char *case_label; /* rendered as "case" */
     const char *dialect;    /* "personal-key" */

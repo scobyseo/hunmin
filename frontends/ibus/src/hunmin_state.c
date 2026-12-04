@@ -502,6 +502,10 @@ const char *hunmin_state_layout_id(const hunmin_state *s) {
     return s && s->layer ? hunmin_buffered_preedit_layout_id(s->layer) : "";
 }
 
+const char *hunmin_state_latin_layout_id(const hunmin_state *s) {
+    return (s && s->latin_id) ? s->latin_id : "";
+}
+
 const char *hunmin_state_hangul_layout_id(const hunmin_state *s) {
     return s ? (s->hangul_id ? s->hangul_id : "") : "";
 }

@@ -227,6 +227,29 @@ the value is missing, dirty, or absent from the clone. *Ruling:* issue #374,
 *Verified by:* `build-id-spelling`, `trace-dialect-vector`,
 `engine-d1-ibus-trace-judged`.
 
+### FE20. One evaluation over every frontend's trace
+
+Every producer of the personal key log writes the same field set with the same
+meaning — the build that wrote it, **both layout slots it was typing with**, the
+data it read, and per key the engine's judgement, the layer's language and the
+session clock — through one writer per language and one shared session per
+runtime. A value a producer cannot know is omitted, and a declared table records
+which producer cannot write which field, so an absence is either a defect or a
+statement and never a guess. One reader (`tools/trace_schema.py`) defines the
+field set, what counts as a press and the release rule, and every analysis tool
+reads captures through it, so the same session yields the same counts on every
+frontend.
+
+**The on-screen keyboard is its own surface.** Its layout is a keypad
+definition, not a desktop layout id, and this requirement does not make them
+equal: what it requires is that the capture states which layout produced each
+key, so an evaluation can tell a keypad's output from a hardware layout's.
+*Ruling:* maintainer, 2026-12-05. *Implementation:*
+`frontends/common/trace/trace_session.c`, `frontends/common/trace/trace_dialect.c`,
+`frontends/android/app/src/main/java/org/hunmin/ime/HunminTraceRecorder.kt`,
+`tools/trace_schema.py`. *Verified by:* `trace-fixtures`, `tsf-trace-writer`,
+`trace-dialect-vector`, `engine-d1-judgement`, `engine-android-e1`.
+
 ### FE18. Backspace edits the composing word; it never commits it
 
 The maintainer's words (2026-11-26, verbatim):

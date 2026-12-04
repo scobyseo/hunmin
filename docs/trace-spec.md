@@ -349,7 +349,8 @@ copies of the dialect is what let the three escapers drift (issue #374).
 | meta field | type | when |
 |---|---|---|
 | `platform` | string | always |
-| `layout` | string | always (may be empty when the adapter cannot resolve it) |
+| `layout` | string | always: the id the engine resolved for the **hangul** slot (may be empty when it cannot) |
+| `latin_layout` | string | when the frontend has a second (Latin) slot — its resolved id |
 | `data` | string | when the engine's data directory is known (`hunmin_tsf_data_dir()` for the TIP; the resolved directory, never a second read of an environment variable) |
 | `case` | string | always |
 | `dialect` | string | always (`personal-key`) |
@@ -479,6 +480,18 @@ Each frontend produces this dialect only in an opt-in build or an explicitly
 enabled session; the default path writes nothing. The sink is not part of tier C's
 runner and emits no `{"kind":...}` records — those belong to the older build-flag
 sink in fcitx5 and are not used for personal logs.
+
+**A capture names BOTH slots it was typing with.** `mode` says which slot
+produced each key, so one layout id could not describe a sentence that switched
+languages — and a replay of that sentence needs the id of each (maintainer
+ruling, 2026-12-05). A frontend with a single slot omits `latin_layout`.
+
+**The on-screen keyboard is its own surface** (same ruling). Android's keypad
+layouts are keypad definitions, not the desktop layout ids, and the dialect does
+not make them equal: what a capture must state is which layout produced each
+key, so an evaluation can tell a keypad's output from a hardware layout's. A
+frontend that cannot name its keypad layout omits the field rather than
+inventing the id it thinks the desktop would have used.
 
 **The session is common code, and it is where the values come from.** The C/C++
 byte writer (`trace_dialect.c`) has a sibling: `frontends/common/trace/trace_session.c`

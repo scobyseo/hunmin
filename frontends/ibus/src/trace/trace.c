@@ -68,6 +68,10 @@ void hunmin_ibus_trace_set_layout(const char *id) {
     hunmin_trace_session_set_layout(session(), id);
 }
 
+void hunmin_ibus_trace_set_latin_layout(const char *id) {
+    hunmin_trace_session_set_latin_layout(session(), id);
+}
+
 void hunmin_ibus_trace_reset(void) { hunmin_trace_session_reset(session()); }
 
 void hunmin_ibus_trace_commit(const char *text) { hunmin_trace_session_commit(session(), text); }

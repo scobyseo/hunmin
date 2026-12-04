@@ -33,6 +33,10 @@
  * never has to guess. Empty means "not resolved", which the dialect allows. */
 void hunmin_tsf_trace_set_layout(const char *id);
 
+/* The latin slot's id (issue #374, maintainer 2026-12-05): `mode` says which
+ * slot produced each key, so a capture that switched languages needs both. */
+void hunmin_tsf_trace_set_latin_layout(const char *id);
+
 /* One key, one line: clear the previous key's commit/preedit/judgement first.
  * Called at the top of each key handler that can trace. */
 void hunmin_tsf_trace_reset(void);

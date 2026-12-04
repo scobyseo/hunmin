@@ -53,7 +53,11 @@ void hunmin_trace_write_meta(FILE *f, const hunmin_trace_meta *m) {
      * the optional provenance, so the two fields that identify the run are
      * adjacent. */
     field_string(f, &first, "platform", m->platform);
+    /* Both slots (issue #374, maintainer 2026-12-05): a capture that switched
+     * languages is only replayable when the log names the layout of each, and
+     * `mode` says which one produced a key. */
     field_string(f, &first, "layout", m->layout);
+    field_string(f, &first, "latin_layout", m->latin_layout);
     field_string(f, &first, "data", m->data);
     field_string(f, &first, "case", m->case_label);
     field_string(f, &first, "dialect", m->dialect);
