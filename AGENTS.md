@@ -267,7 +267,10 @@ Two rules follow from this and they are not optional:
 - 같은 실패를 반복하지 않는다. stale 결과를 다시 돌리기 전에 최신 결과를 확인한다.
 - 같은 도구·같은 오류가 **2회** 연속이면 거기서 멈추고, 무엇이 틀렸는지 한 문장으로 적은 뒤 접근법을 바꾼다. 그대로 재실행하지 않는다.
 - 편집은 이전 읽기 결과를 근거로 하지 않는다. 직전에 다시 읽은 정확한 문자열로 한 번에 적용하고, 실패하면 파일을 다시 읽은 뒤 전략을 바꾼다.
-- 긴 CLI 문자열(이슈 본문, PR 본문, automation prompt 등)은 셸 백틱·명령치환을 쓰지 말고 `--body-file` / `--text-file` / `--prompt-file`로 전달한다.
+- 긴 CLI 문자열(이슈 본문, PR 본문, automation prompt 등)은 셸 백틱·명령치환을 쓰지 말고 `--body-file` / `--text-file` / `--prompt-file`로 전달한다. 셸에 인라인 스크립트(`python3 -c '…'` 같은 형태)를 넣지 않는다. 중첩 인용은 한 번에 깨지므로 heredoc이나 파일로 넘긴다.
+- 빌드·테스트 명령의 출력을 파이프로 걸러 호출하지 않는다. 전체 출력을 파일로 남기고(`… 2>&1 | tee /tmp/build.log`) 그 파일에서 원인을 찾는다. 한 줄로 줄인 실패는 원인을 지워서, 같은 빌드를 다시 돌리게 만든다.
+- 재빌드가 필요한 실험을 설계하지 않는다. 확인할 분기는 런타임 인자나 플래그로 두고 한 번 빌드해 양쪽을 돌린다. 실험 코드는 결과를 로그로 남기고, 답이 나오면 되돌린다.
+- Android 계측 테스트 메서드 이름에 공백을 넣지 않는다. 백틱 이름은 DEX `SimpleName` 제약으로 R8에서 빌드가 실패한다.
 - **Keep the documents consistent, and ask when two disagree.** Where two
   documents contradict, do not pick the newer one — the older may encode a
   decision, or the newer measurement may be wrong.
