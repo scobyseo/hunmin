@@ -468,11 +468,23 @@ enabled session; the default path writes nothing. The sink is not part of tier C
 runner and emits no `{"kind":...}` records — those belong to the older build-flag
 sink in fcitx5 and are not used for personal logs.
 
+**The session is common code, and it is where the values come from.** The C/C++
+byte writer (`trace_dialect.c`) has a sibling: `frontends/common/trace/trace_session.c`
+owns the once-per-process `meta` line, the `judged`/`mode`/`t` values, the
+commit/preedit accumulator and the release rule, so one frontend cannot produce a
+richer line than another. A frontend supplies only what only it knows: the
+platform string, the resolved data directory, the layout id, the engine calls
+that yield the judgement and the layer's language, and a monotonic clock. The
+state, as of 2026-12-05: IBus runs this session; fcitx5 and TSF still carry their
+own value halves, and `judged`/`mode`/`t` are absent from their logs — that gap
+is the reason the session exists and is being closed frontend by frontend.
+
 Producers: fcitx5 (`frontends/fcitx5/src/hunminadapter.cpp`, `-DHUNMIN_TRACE=ON`),
 Android (`HunminTraceRecorder.kt`), TSF (`frontends/tsf/src/trace.cpp`, the values,
 rendered by the shared writer) and, since 2026-11-22, the IBus engine (issue #292).
-IBus keeps the sink in `frontends/ibus/src/trace/` behind the same `HUNMIN_TRACE`
-option; a default build has neither the sink nor the `HUNMIN_TRACE_OUT` getenv, and
+IBus keeps its own adapter shim in `frontends/ibus/src/trace/` behind the same
+`HUNMIN_TRACE` option; a default build has neither the sink nor the
+`HUNMIN_TRACE_OUT` getenv, and
 ctest `trace-optout-ibus` asserts that. The TIP's sink is its own TU rather than a
 block inside `keydispatch.cpp` so that ctest `tsf-trace-writer` compiles and asserts
 it in **every** TSF configure — measured 2026-12-05: the TIP's copy is compiled only
