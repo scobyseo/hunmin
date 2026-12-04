@@ -1080,7 +1080,8 @@ class HunminInputMethodService : InputMethodService() {
         }
         HunminTraceRecorder.caseLabel = case
         HunminTraceRecorder.source = source
-        HunminTraceRecorder.enable(java.io.File(filesDir, TRACE_FILE), layoutId, append = resume)
+        HunminTraceRecorder.enable(java.io.File(filesDir, TRACE_FILE), layoutId, append = resume,
+            data = dataDir?.absolutePath)
         // #312 evaluation: the UI-layer sink (gestures, symbol commits, pages,
         // shift) rides the same toggle, its own file.
         UiTraceRecorder.enable(java.io.File(filesDir, UI_TRACE_FILE), case, resume = resume)

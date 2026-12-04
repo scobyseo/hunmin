@@ -9,20 +9,22 @@
 # WHY THIS EXISTS. Two failures cost a session each, and both are invisible from
 # the outside:
 #
-#   1. The installed trace engine can be an OLD build. On 2026-12-04 the wrapper
-#      at /usr/bin/hunmin-ibus exec'd an engine from 2026-11-27, so a "post-fix"
-#      session log still carried one release line per press (1441 of 1550
-#      no-`mode` lines) and a meta line of the old broken shape. Nothing in the
-#      log says which build wrote it, so the log gets analysed as if it were
-#      current.
+#   1. A log is analysed days later, next to another log from another build.
+#      Until issue #374 nothing in the file said which build wrote it, so this
+#      script compared the installed engine's bytes with the one just built.
+#      That comparison was path-dependent (the engine embeds its build
+#      directory, so a rebuild in another worktree read as "an OLDER build"),
+#      and `meta.engine` now answers the question from the log itself. The
+#      comparison is RETIRED; what remains is whether the sink is installed at
+#      all, and the build id this branch will write.
 #   2. IBus spawns the engine with the DAEMON's environment. A HUNMIN_TRACE_OUT
 #      left there by another session (measured: ~/hunmin-traces/fe18.jsonl)
 #      diverts the log. `enable` writes a wrapper that owns the variable
 #      (issue #369, commit 17f7c43), so this check reports what the daemon
 #      carries rather than trusting it.
 #
-# Exit: 0 ready (wrapper installed and the installed engine is the one just
-# built), 1 not ready (the printed commands fix it), 2 no trace build.
+# Exit: 0 ready (wrapper installed, a trace build exists, data is present),
+# 1 not ready (the printed commands fix it), 2 no trace build.
 set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -51,6 +53,12 @@ else
     exit 2
 fi
 say "        sha256 $(sha256sum "$BUILT" | cut -d' ' -f1)"
+BUILD_ID_HEADER="$ROOT/build-trace/generated/hunmin-build-id.h"
+if [ -f "$BUILD_ID_HEADER" ]; then
+    say "        meta.engine $(sed -n 's/^#define HUNMIN_BUILD_ID "\(.*\)"$/\1/p' "$BUILD_ID_HEADER")"
+else
+    warn "no $BUILD_ID_HEADER — rebuild so the log can name its producer"
+fi
 
 say "=== 2. what is installed"
 if [ -f "$WRAPPER" ] && head -2 "$WRAPPER" | grep -q "hunmin trace wrapper"; then
@@ -59,11 +67,10 @@ else
     warn "$WRAPPER is not the trace wrapper — logging is off until 'enable'"
 fi
 if [ -f "$INSTALLED" ]; then
-    if cmp -s "$INSTALLED" "$BUILT"; then
-        ok "the installed engine IS this branch's build"
-    else
-        bad "the installed engine is an OLDER build ($(sha256sum "$INSTALLED" | cut -d' ' -f1))"
-    fi
+    # The build's identity is in the log now (`meta.engine`), not in a byte
+    # comparison: the engine embeds its build directory, so cmp across
+    # worktrees is a false "OLDER build" (retired with issue #374).
+    ok "an engine is installed at $INSTALLED — the log's meta.engine names it"
 else
     warn "no installed engine at $INSTALLED"
 fi
@@ -100,12 +107,13 @@ cat <<EOF
   sudo $ROOT/tools/ibus-trace-enable.sh disable && ibus restart
 EOF
 
-if [ -f "$INSTALLED" ] && cmp -s "$INSTALLED" "$BUILT"; then
+if [ -f "$WRAPPER" ] && head -2 "$WRAPPER" | grep -q "hunmin trace wrapper" \
+    && [ -d "$DATA/layouts" ]; then
     ready=1
 fi
 say ""
 if [ "$ready" = 1 ]; then
-    say "READY: the installed engine is this branch's build."
+    say "READY: the wrapper and data are in place; the log will carry meta.engine."
     exit 0
 fi
 say "NOT READY: run 'enable' above; that installs THIS build over the current engine."

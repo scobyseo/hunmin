@@ -81,7 +81,10 @@ hunmin_editor_hint editorHintForCapabilities(const CapabilityFlags &flags) {
 } // namespace
 
 #ifdef HUNMIN_TRACE
-#include <cJSON.h>
+#include <ctime>
+
+#include "hunmin-build-id.h"
+#include "trace_dialect.h"
 
 /* Tier C trace mode (docs/trace-spec.md step 2), enabled at build time with
  * -DHUNMIN_TRACE=ON and compiled out entirely otherwise, so a packaged addon
@@ -93,19 +96,10 @@ hunmin_editor_hint editorHintForCapabilities(const CapabilityFlags &flags) {
  * would be testing a different adapter than the one released. */
 namespace {
 
-/* Write `s` as a JSON string, quotes included: cJSON does the escaping, and it
- * is already in the process (libhunmin compiles it and this addon links hunmin).
- * The 6-line loop this replaces escaped only the quote and the backslash, so a
- * raw newline in a commit or a preedit could split a line and make the capture
- * unparseable -- the one failure a key log cannot report about itself (#359). */
-void traceJson(FILE *f, const std::string &s) {
-    cJSON *node = cJSON_CreateString(s.c_str());
-    char *quoted = node ? cJSON_PrintUnformatted(node) : nullptr;
-    fputs(quoted ? quoted : "\"\"", f); /* a trace never takes the IME down */
-    cJSON_free(quoted);
-    cJSON_Delete(node);
-}
-
+/* The line's bytes come from frontends/common/trace/trace_dialect.c, the one
+ * C/C++ writer (issue #374). This block used to carry its own field order and
+ * its own cJSON escaper; the TSF TIP could not use cJSON, so the copies had
+ * already begun to differ. */
 FILE *traceSink() {
     static FILE *sink = nullptr;
     static bool opened = false;
@@ -116,9 +110,23 @@ FILE *traceSink() {
         if (!sink) {
             sink = stderr;
         }
-        fputs("{\"meta\":{\"platform\":\"x11\",\"layout\":\"\","
-              "\"case\":\"personal\",\"dialect\":\"personal-key\"}}\n",
-              sink);
+        char started[32] = "";
+        const std::time_t wall = std::time(nullptr);
+        std::tm tm_utc{};
+        if (gmtime_r(&wall, &tm_utc) != nullptr)
+            std::strftime(started, sizeof started, "%Y-%m-%dT%H:%M:%SZ", &tm_utc);
+        const char *data = std::getenv("HUNMIN_DATA_PATH");
+        /* `engine` is the build-time revision (issue #374): a capture analysed
+         * days later next to another build's capture must say which is which. */
+        hunmin_trace_meta meta{};
+        meta.platform = "x11";
+        meta.layout = "";
+        meta.data = (data && *data) ? data : nullptr;
+        meta.case_label = "personal";
+        meta.dialect = "personal-key";
+        meta.started = started;
+        meta.engine = HUNMIN_BUILD_ID;
+        hunmin_trace_write_meta(sink, &meta);
         fflush(sink);
     }
     return sink;
@@ -126,14 +134,13 @@ FILE *traceSink() {
 
 void traceEvent(const hunmin_key_event &ev, const std::string &commit, const std::string &preedit, bool consumed) {
     FILE *f = traceSink();
-    fprintf(f,
-            "{\"in\":{\"base\":%u,\"shift\":%u,\"mods\":%u,\"id\":%u},"
-            "\"commit\":",
-            ev.base, ev.shift, ev.mods, (unsigned)ev.id);
-    traceJson(f, commit);
-    fputs(",\"preedit\":", f);
-    traceJson(f, preedit);
-    fprintf(f, ",\"consumed\":%s}\n", consumed ? "true" : "false");
+    hunmin_trace_event e{};
+    e.key = &ev;
+    e.commit = commit.c_str();
+    e.preedit = preedit.c_str();
+    e.t_ms = -1; /* this adapter has no session clock */
+    e.consumed = consumed ? 1 : 0;
+    hunmin_trace_write_event(f, &e);
     fflush(f);
 }
 
@@ -575,9 +582,7 @@ public:
         if (const char *s = hunmin_buffered_preedit_commit_word(preedit_); s && *s) {
 #ifdef HUNMIN_TRACE
             FILE *f = traceSink();
-            fputs("{\"flush\":", f);
-            traceJson(f, s);
-            fputs("}\n", f);
+            hunmin_trace_write_flush(f, s);
             fflush(f);
 #endif
             ic_->commitString(s);

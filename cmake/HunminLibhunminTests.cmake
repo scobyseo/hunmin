@@ -22,6 +22,24 @@ hunmin_add_test(NAME version-strings-agree
                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/version-strings-agree.py
                 LABELS tier-A)
 
+# The three spellings of meta.engine (sha, <sha>-dirty, unknown) are a contract,
+# and the two easy-to-get-wrong ones are dirty and a tree with no .git
+# (docs/trace-spec.md, issue #374).
+hunmin_add_test(NAME build-id-spelling
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/build-id-check.py
+                LABELS tier-G)
+
+# One expected byte set for the one C/C++ trace writer (issue #374). The three
+# frontends call the same functions; this asserts the bytes, not each caller.
+add_executable(trace-dialect-vector libhunmin/tests/trace-dialect-vector.c
+               frontends/common/trace/trace_dialect.c)
+target_include_directories(trace-dialect-vector PRIVATE
+                           libhunmin/include frontends/common/trace)
+hunmin_add_test(NAME trace-dialect-vector
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/trace-dialect-vector.py
+                        $<TARGET_FILE:trace-dialect-vector>
+                LABELS tier-A)
+
 add_executable(editor-hint-test libhunmin/tests/editor-hint-test.cpp)
 target_link_libraries(editor-hint-test PRIVATE hunmin GTest::gtest_main)
 target_link_options(editor-hint-test PRIVATE ${HUNMIN_TEST_LINK_OPTS})

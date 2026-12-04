@@ -1,0 +1,5 @@
+{"meta":{"platform":"x11","layout":"dubeolsik","data":"/usr/share/hunmin","case":"vector","dialect":"personal-key","started":"2026-12-04T00:00:00Z","engine":"0123456789abcdef0123456789abcdef01234567","source":"tests/golden/x.jsonl","resumed":true}}
+{"in":{"base":100,"shift":0,"mods":0,"id":0},"char":"d","commit":"","preedit":"ㅇ","judged":"hangul","mode":"hangul","t":12,"raw":100,"consumed":true}
+{"in":{"base":32,"shift":0,"mods":0,"id":0},"commit":"hello","preedit":"","judged":"latin","mode":"latin","t":42,"consumed":false}
+{"in":{"base":113,"shift":0,"mods":0,"id":0},"char":"q","commit":"a\"b\\c\nd\te\u0001f","preedit":"","consumed":false}
+{"flush":"hello"}

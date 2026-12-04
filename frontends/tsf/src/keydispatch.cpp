@@ -20,6 +20,14 @@
 #ifdef HUNMIN_TRACE
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
+
+#include "hunmin-build-id.h"
+/* The one C/C++ writer (issue #374). It carries the complete explicit escaper,
+ * not cJSON, because a TIP is loaded by registry path and links whatever engine
+ * archive the build found -- under MSVC, hunmin.dll exports the hunmin_* API
+ * and not cJSON_*, so the shared writer is the only one all three can use. */
+#include "trace_dialect.h"
 namespace {
 FILE *traceSink() {
     static FILE *sink = nullptr;
@@ -30,48 +38,35 @@ FILE *traceSink() {
         sink = (path && *path) ? fopen(path, "a") : nullptr;
         if (!sink)
             sink = stderr;
-        fputs("{\"meta\":{\"platform\":\"win32\",\"layout\":\"\","
-              "\"case\":\"personal\",\"dialect\":\"personal-key\"}}\n",
-              sink);
+        char started[32] = "";
+        const std::time_t wall = std::time(nullptr);
+        if (const std::tm *tm_utc = std::gmtime(&wall))
+            std::strftime(started, sizeof started, "%Y-%m-%dT%H:%M:%SZ", tm_utc);
+        const char *data = std::getenv("HUNMIN_DATA_PATH");
+        /* `engine` is the build-time revision (issue #374): a capture analysed
+         * days later next to another build's capture must say which is which. */
+        hunmin_trace_meta meta{};
+        meta.platform = "win32";
+        meta.layout = "";
+        meta.data = (data && *data) ? data : nullptr;
+        meta.case_label = "personal";
+        meta.dialect = "personal-key";
+        meta.started = started;
+        meta.engine = HUNMIN_BUILD_ID;
+        hunmin_trace_write_meta(sink, &meta);
         fflush(sink);
     }
     return sink;
 }
-/* Write `s` as a JSON string, quotes included, escaping EVERYTHING JSON requires:
- * the quote and the backslash, the three short forms, and every other control
- * character as \u00XX. This is the Android recorder's rule (HunminTraceRecorder
- * .escape) written in C++, and it is spelled out here rather than taken from
- * cJSON because a TIP is loaded by registry path and links whatever engine
- * archive the build found -- under MSVC, hunmin.dll exports the hunmin_* API and
- * not cJSON_*, so a trace build must not depend on those symbols. The 6-line
- * loop this replaces escaped only the quote and the backslash, so a raw newline
- * in a commit or a preedit could split a line and make the capture unparseable
- * -- the one failure a key log cannot report about itself (issue #359). */
-void traceJson(FILE *f, const std::string &s) {
-    fputc('"', f);
-    for (unsigned char c : s) {
-        switch (c) {
-        case '"': fputs("\\\"", f); break;
-        case '\\': fputs("\\\\", f); break;
-        case '\n': fputs("\\n", f); break;
-        case '\r': fputs("\\r", f); break;
-        case '\t': fputs("\\t", f); break;
-        default:
-            if (c < 0x20)
-                fprintf(f, "\\u%04x", c);
-            else
-                fputc(c, f);
-        }
-    }
-    fputc('"', f);
-}
 void traceEvent(const hunmin_key_event &ev, const std::string &commit, const std::string &preedit, bool consumed) {
     FILE *f = traceSink();
-    fprintf(f, "{\"in\":{\"base\":%u,\"shift\":%u,\"mods\":%u,\"id\":%u},\"commit\":", ev.base, ev.shift, ev.mods, (unsigned)ev.id);
-    traceJson(f, commit);
-    fputs(",\"preedit\":", f);
-    traceJson(f, preedit);
-    fprintf(f, ",\"consumed\":%s}\n", consumed ? "true" : "false");
+    hunmin_trace_event e{};
+    e.key = &ev;
+    e.commit = commit.c_str();
+    e.preedit = preedit.c_str();
+    e.t_ms = -1; /* the TIP has no session clock */
+    e.consumed = consumed ? 1 : 0;
+    hunmin_trace_write_event(f, &e);
     fflush(f);
 }
 } // namespace

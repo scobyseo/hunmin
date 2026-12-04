@@ -22,6 +22,8 @@ WHAT IT CHECKS, per file:
                  replay must read (a replay against the wrong one produced 229
                  flips where the log showed 18, 2026-11-28)
   presses        event lines that carry `mode` -- one per key the person pressed
+  engine         the source revision the log's build named, and whether a
+                 structural defect can be judged with it (issue #374)
   release echoes the defect's signature: a line with no `mode`, empty
                  `commit`/`preedit`, `consumed: false`, and the same `in.base`
                  as a press within a few events (IBus delivered them one key
@@ -38,6 +40,15 @@ construction (release echoes) and that nothing in the file is unreadable. A
 session where the person typed 40 keys and the log says 38 is only visible by
 comparing the two numbers by hand -- which is why `presses` is printed.
 
+WHICH BUILD WROTE IT (issue #374). `meta.engine` names the source revision. The
+maintainer's rule for a structural defect in an old capture: it is *explained*
+when the log's sha does not contain the fix, *an anomaly* only when it does, and
+`unknown`, `<sha>-dirty` or a sha absent from the clone means **cannot judge** --
+never "assume fine". That rule needs the fix commit, which this tool cannot
+know, so it is applied when `--fix REV` is given (with `--repo`, default: this
+checkout). Without `--fix` the old behaviour stands: a release echo is a
+failure, because there is no evidence that it predates anything.
+
 USAGE
   tools/personal-log-check.py --log ~/.local/state/hunmin/key-log-*.jsonl
   tools/personal-log-check.py --latest        # the newest log in the default dir
@@ -47,8 +58,12 @@ USAGE
 import argparse
 import json
 import pathlib
+import re
+import subprocess
 import sys
 import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 REQUIRED_META = ("platform", "layout", "data", "dialect")
 
@@ -124,7 +139,46 @@ def looks_like_release(recent, rec):
     return any("mode" in p and base_of(p) == base for p in recent)
 
 
-def check(path):
+def _git(repo, *args):
+    """Run a read-only git command; None when it cannot answer."""
+    try:
+        result = subprocess.run(["git", "-C", str(repo), *args],
+                                capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def engine_state(meta, repo=None, fix=None):
+    """(engine value, verdict) for `meta.engine`, never a guess.
+
+    The three non-judgeable spellings are contractual (docs/trace-spec.md,
+    issue #374): absent (a capture older than the field), `unknown` (built with
+    no .git), `<sha>-dirty` (the content is not the named commit). A clean sha
+    is judgeable only if this clone has it; with `fix` it is then either the
+    fix's ancestor (explained) or not (an anomaly).
+    """
+    engine = (meta or {}).get("engine")
+    if not engine:
+        return None, "absent (capture older than meta.engine: cannot judge)"
+    if engine == "unknown":
+        return engine, "unknown (no .git at build time: cannot judge)"
+    if engine.endswith("-dirty"):
+        return engine, "dirty (content is not the named commit: cannot judge)"
+    if not re.fullmatch(r"[0-9a-fA-F]{7,40}", engine):
+        return engine, "not a commit sha: cannot judge"
+    if repo is None or _git(repo, "rev-parse", "--verify", f"{engine}^{{commit}}") is None:
+        return engine, "sha absent from this clone: cannot judge"
+    if not fix:
+        return engine, "clean sha (pass --fix REV to judge a structural defect)"
+    if _git(repo, "rev-parse", "--verify", f"{fix}^{{commit}}") is None:
+        return engine, f"fix {fix} absent from this clone: cannot judge"
+    if _git(repo, "merge-base", "--is-ancestor", fix, engine) is not None:
+        return engine, "contains the fix"
+    return engine, "predates the fix (defect explained)"
+
+
+def check(path, repo=None, fix=None):
     lines, records, errors = read_log(path)
     meta = records[0].get("meta") if records and "meta" in records[0] else None
     events = [r for r in records if "in" in r]
@@ -162,14 +216,26 @@ def check(path):
         if missing:
             problems.append("meta lacks " + ", ".join(missing))
     if echoes or keysym_echoes:
-        problems.append("%d release echo(es): a key release was logged as an event"
-                        % echo_count)
+        # Issue #374: a capture from before the fix is *explained*, not an
+        # anomaly -- but only when the log names a build and that build can be
+        # placed against `fix`. Without --fix the old verdict stands.
+        engine, verdict = engine_state(meta, repo, fix)
+        if fix and (verdict == "predates the fix (defect explained)"
+                    or "cannot judge" in verdict):
+            pass
+        else:
+            problems.append("%d release echo(es): a key release was logged as an event"
+                            % echo_count)
+
+    engine, engine_verdict = engine_state(meta, repo, fix)
 
     return {
         "path": str(path),
         "lines": len([l for l in lines if l.strip()]),
         "records": len(records),
         "meta": meta,
+        "engine": engine,
+        "engine_verdict": engine_verdict,
         "events": len(events),
         "presses": len(presses),
         "declined": len(declined),
@@ -188,6 +254,7 @@ def report(result):
     if meta:
         print(f"  meta platform={meta.get('platform')!r} layout={meta.get('layout')!r} "
               f"data={meta.get('data')!r} started={meta.get('started')!r}")
+        print(f"  engine {result.get('engine')!r}: {result.get('engine_verdict')}")
     for err in result["parse_errors"]:
         print(f"  line {err['line']}: {err['error']}: {err['text']}")
     if result["problems"]:
@@ -256,6 +323,11 @@ def main():
                          "$XDG_STATE_HOME/hunmin (default ~/.local/state/hunmin)")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--selfcheck", action="store_true")
+    ap.add_argument("--repo", type=pathlib.Path, default=ROOT,
+                    help="clone used to place meta.engine against --fix (default: this checkout)")
+    ap.add_argument("--fix", metavar="REV",
+                    help="the commit that fixed the defect: a release echo is explained "
+                         "when the log's sha predates it, an anomaly when it contains it")
     args = ap.parse_args()
     if args.selfcheck:
         return selfcheck()
@@ -273,7 +345,7 @@ def main():
         print(f"latest: {args.log[0]}")
     if not args.log:
         ap.error("--log (or --latest) is an argument, never a default")
-    results = [check(p) for p in args.log]
+    results = [check(p, args.repo, args.fix) for p in args.log]
     if args.json:
         print(json.dumps(results, ensure_ascii=False, indent=1))
     else:

@@ -36,9 +36,12 @@ GAP_MS = 3000  # a person switching apps and window focus; stated, not inferred
 
 def read_log(path):
     meta, events = None, []
-    # XTEST delivers press and release; the IBus engine logs both. Only the
-    # press carries `mode` and is the key the engine handled. A release is a
-    # duplicate event with no mode and must not start a new word.
+    # COMPATIBILITY WITH CAPTURES OLDER THAN #359 (2026-12-04). Those logs wrote
+    # a release for every press; only the press carries `mode`, so the first
+    # mode-bearing line switches the reader to presses-only. A current capture
+    # never needs it (the sink returns before a release, issue #359), and the
+    # log's `meta.engine` now says whether the capture predates the fix, so this
+    # is kept only because a past capture stays evidence (issue #374).
     presses_only = False
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
@@ -48,9 +51,11 @@ def read_log(path):
             try:
                 rec = json.loads(line)
             except json.JSONDecodeError:
-                # A trace build with HUNMIN_DATA_PATH writes meta.data with
-                # doubled quotes (trace.c emits the quotes itself). The event
-                # lines are intact; do not lose the whole capture over meta.
+                # COMPATIBILITY WITH CAPTURES OLDER THAN #359: meta.data was
+                # wrapped in a second pair of quotes (trace.c emitted them
+                # itself), so line 1 did not parse. The event lines are intact;
+                # do not lose the whole capture over meta. A current log's meta
+                # parses (tools/personal-log-check.py asserts it).
                 if '"meta"' in line:
                     rec = {"meta": {"parse_error": "doubled quotes in data"}}
                 else:

@@ -61,14 +61,13 @@ if(HUNMIN_TRACE)
   # trace/ is opt-in measurement infrastructure: it carries the T2-1 sink and
   # is not part of the shipped adapter's 1000-line budget (the invariant check
   # counts only the top-level src/*.c and src/*.h files).
-  # cJSON does the sink's string escaping (issue #359). Compiled in here rather
-  # than taken from libhunmin: libhunmin carries third_party/cJSON but its
-  # exports are not part of the tracked ABI (libhunmin/tests/abi/symbols.txt
-  # lists hunmin_* only), and a trace build must not depend on an untracked one.
+  # cJSON left this block with issue #374: the sink now uses the one C/C++
+  # writer, frontends/common/trace/trace_dialect.c, whose complete escaper is
+  # shared with the TSF TIP (which cannot link cJSON from MSVC's hunmin.dll).
   target_sources(hunmin_ibus_engine PRIVATE src/trace/trace.c
-                 ${CMAKE_SOURCE_DIR}/third_party/cJSON/cJSON.c)
+                 ${CMAKE_SOURCE_DIR}/frontends/common/trace/trace_dialect.c)
   target_include_directories(hunmin_ibus_engine PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/trace
-                             ${CMAKE_SOURCE_DIR}/third_party/cJSON)
+                             ${CMAKE_SOURCE_DIR}/frontends/common/trace)
   target_compile_definitions(hunmin_ibus_engine PRIVATE HUNMIN_TRACE=1)
 endif()
 # A dev package unpacked under a prefix (no root needed) supplies the headers;

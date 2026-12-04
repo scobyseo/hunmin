@@ -214,6 +214,19 @@ schema's two values, the autoswitch row follows the data gate, a capture appends
 what cannot fire, and a removal writes the shortened list. Its pixels are not asserted — that is
 what a manual check is for.
 
+### FE19. Every trace names its producer
+
+A trace states the source revision the binary was built from — `meta.engine`, a
+commit sha, `<sha>-dirty` when tracked files were modified, or `unknown` when
+there was no `.git` — generated at build time rather than configure time. A
+structural defect in an old capture is *explained* when the log's sha does not
+contain the fix, *an anomaly* only when it does, and **cannot be judged** when
+the value is missing, dirty, or absent from the clone. *Ruling:* issue #374,
+2026-12-04. *Implementation:* `tools/gen-build-id.cmake`,
+`tools/personal-log-check.py`, `frontends/common/trace/trace_dialect.c`.
+*Verified by:* `build-id-spelling`, `trace-dialect-vector`,
+`engine-d1-ibus-trace-judged`.
+
 ### FE18. Backspace edits the composing word; it never commits it
 
 The maintainer's words (2026-11-26, verbatim):

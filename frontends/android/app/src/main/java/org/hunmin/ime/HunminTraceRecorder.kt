@@ -47,7 +47,7 @@ object HunminTraceRecorder {
      * ends with tracing off rather than an exception.
      */
     fun enable(file: File?, layout: String, platform: String = "android",
-               append: Boolean = false) {
+               append: Boolean = false, data: String? = null) {
         disable()
         if (file == null) return
         try {
@@ -60,12 +60,31 @@ object HunminTraceRecorder {
             if (!append) file.writeText("")
             sink = file
             open = true
-            val src = if (source.isEmpty()) "" else """, "source": "$source""""
-            write(
-                """{"meta": {"platform": "$platform", "layout": "$layout", """ +
-                    """"case": "$caseLabel", "dialect": "personal-key"$src""" +
-                    (if (append) """, "resumed": true""" else "") + "}}"
+            /* The field set and its order are the dialect's, one table for every
+             * frontend (docs/trace-spec.md, issue #374):
+             *   platform, layout, data, case, dialect, started, engine,
+             *   source, resumed
+             * `engine` names the build (HunminBuildId is generated at build
+             * time); `started` is the wall clock at the first line, so a log
+             * lines up against a session or a journal. A field that is unknown
+             * is OMITTED, not written empty: an absent value is honest. */
+            val started = java.text.SimpleDateFormat(
+                "yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US
+            ).apply {
+                timeZone = java.util.TimeZone.getTimeZone("UTC")
+            }.format(java.util.Date())
+            val fields = mutableListOf(
+                """"platform": ${quote(platform)}""",
+                """"layout": ${quote(layout)}""",
             )
+            if (!data.isNullOrEmpty()) fields += """"data": ${quote(data)}"""
+            fields += """"case": ${quote(caseLabel)}"""
+            fields += """"dialect": "personal-key""""
+            fields += """"started": ${quote(started)}"""
+            fields += """"engine": ${quote(HunminBuildId.VALUE)}"""
+            if (source.isNotEmpty()) fields += """"source": ${quote(source)}"""
+            if (append) fields += """"resumed": true"""
+            write("""{"meta": {""" + fields.joinToString(", ") + "}}")
         } catch (e: Exception) {
             Log.w(TAG, "cannot open a trace at $file; continuing without it", e)
             disable()
@@ -124,6 +143,9 @@ object HunminTraceRecorder {
         }
     }
 
+    /** A JSON string literal, quotes included -- the one place a value is quoted. */
+    private fun quote(s: String): String = "\u0022" + escape(s) + "\u0022"
+
     /** JSON string escaping, for the text fields. Shared with [UiTraceRecorder]. */
     internal fun escape(s: String): String {
         val sb = StringBuilder(s.length + 8)
@@ -135,7 +157,7 @@ object HunminTraceRecorder {
                 '\r' -> sb.append("\\r")
                 '\t' -> sb.append("\\t")
                 else ->
-                    if (c < ' ' || c == ' ' || c == ' ') {
+                    if (c < ' ' || c == '\u2028' || c == '\u2029') {
                         sb.append(String.format("\\u%04x", c.code))
                     } else {
                         sb.append(c)

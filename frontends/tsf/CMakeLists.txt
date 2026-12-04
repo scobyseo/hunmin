@@ -30,6 +30,21 @@ endif()
 
 option(HUNMIN_TRACE "Build the opt-in personal key-log sink (default OFF)" OFF)
 
+# The build id header, generated at BUILD time (docs/trace-spec.md
+# `meta.engine`, issue #374). Configured standalone too, so this directory
+# carries its own copy rather than borrowing the root build's; the target name
+# is distinct because this directory is ALSO added as a subdirectory of the
+# root project on Windows, where `hunmin-build-id` already exists.
+set(HUNMIN_TSF_GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
+file(MAKE_DIRECTORY ${HUNMIN_TSF_GENERATED_DIR})
+add_custom_target(hunmin-tsf-build-id ALL
+  COMMAND ${CMAKE_COMMAND}
+          -DSRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../..
+          -DOUT=${HUNMIN_TSF_GENERATED_DIR}/hunmin-build-id.h
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/gen-build-id.cmake
+  BYPRODUCTS ${HUNMIN_TSF_GENERATED_DIR}/hunmin-build-id.h
+  COMMENT "Recording the source revision the TIP is built from")
+
 add_library(hunmin-tsf MODULE
     src/dllmain.cpp
     src/tsf.cpp
@@ -56,6 +71,12 @@ add_library(hunmin-tsf MODULE
 
 if(HUNMIN_TRACE)
   target_compile_definitions(hunmin-tsf PRIVATE HUNMIN_TRACE=1)
+  # The one C/C++ trace writer (issue #374): a complete explicit escaper rather
+  # than cJSON, because the TIP links whatever engine archive the build found
+  # and MSVC's hunmin.dll does not export cJSON_*. This replaces the TIP's own
+  # copy of the field set and the escaper.
+  target_sources(hunmin-tsf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common/trace/trace_dialect.c)
+  target_include_directories(hunmin-tsf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common/trace)
 endif()
 
 # Component TUs own their caches: the shell includes no .cpp and the
@@ -77,7 +98,9 @@ target_compile_definitions(hunmin-tsf PRIVATE UNICODE _UNICODE)
 # DLL and hit C1083 on hunmin.h).
 target_include_directories(hunmin-tsf PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../../libhunmin/include
+    ${HUNMIN_TSF_GENERATED_DIR}
 )
+add_dependencies(hunmin-tsf hunmin-tsf-build-id)
 # Link the engine statically (see the note in the top-level CMakeLists.txt).
 # A TIP is loaded by its registry path alone: nothing sets a search path for
 # its dependencies, and the DLL's own directory is not searched for them, so a

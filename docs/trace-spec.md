@@ -332,11 +332,54 @@ the mapping, and personal logs keep shared events because their job is to measur
 behaviour after the mapping.
 
 One line per event, UTF-8, LF-terminated. **Every string field is escaped
-completely**, so no value can end its line early: the two Linux sinks use the
-vendored cJSON, the TSF TIP and the Android recorder carry the same explicit
-table (quote, backslash, `\n`, `\r`, `\t`, every other control character as
-`\u00XX`). A hand-written escaper that covered only the quote and the backslash
-is what let a raw newline split a record into two unreadable lines (issue #359).
+completely**, so no value can end its line early. Since issue #374 every C/C++
+producer calls **one writer**, `frontends/common/trace/trace_dialect.c`, and the
+Android recorder is the one writer for Kotlin. The C/C++ writer carries the
+explicit complete table (quote, backslash, `\n`, `\r`, `\t`, every other
+control character as `\u00XX`) rather than cJSON: the TSF TIP links whatever
+engine archive the build found and MSVC's `hunmin.dll` does not export
+`cJSON_*`, so cJSON would work on two frontends and fail on the third. A
+hand-written escaper that covered only the quote and the backslash is what let
+a raw newline split a record into two unreadable lines (issue #359), and three
+copies of the dialect is what let the three escapers drift (issue #374).
+
+**The field set and its order are the dialect's.** The C/C++ table, rendered by
+`hunmin_trace_write_meta` and `hunmin_trace_write_event`:
+
+| meta field | type | when |
+|---|---|---|
+| `platform` | string | always |
+| `layout` | string | always (may be empty when the adapter cannot resolve it) |
+| `data` | string | when the engine's data directory is known |
+| `case` | string | always |
+| `dialect` | string | always (`personal-key`) |
+| `started` | string | when the sink can read a clock |
+| `engine` | string | always (sha, `<sha>-dirty`, or `unknown`) |
+| `source` | string | optional provenance |
+| `resumed` | true | only for a re-opened session |
+
+| event field | type | when |
+|---|---|---|
+| `in` | object | always: `base`, `shift`, `mods`, `id` |
+| `char` | string | when the adapter chose a readable character |
+| `commit` | string | always (empty when none) |
+| `preedit` | string | always (empty when none) |
+| `judged` | string | when the engine judged this key |
+| `mode` | string | when the layer's language is known |
+| `lang` | true | on the frontend's Han/Eng key |
+| `t` | number | when the sink has a session clock |
+| `raw` | number | diagnostic only (`HUNMIN_TRACE_RAW`) |
+| `consumed` | bool | always |
+
+A field added to one producer and not the other is the duplication this table
+prevents: the C/C++ writers render it here, once, and `trace-dialect-vector`
+asserts the bytes (`tests/trace/dialect-vector.jsonl`).
+
+**The release rule is the dialect's, not one frontend's.** A key release is not
+an event: fcitx5 returns before its own sink, IBus returns before opening the
+file, and the TSF and Android key paths deliver presses only. `engine-d1-ibus-trace-judged`
+replays a press+release pair and asserts one line; the other three are checked
+by the same rule where their key path is fed.
 Line 1 is a `meta` object with the same
 fields as tier C's `meta`, plus `dialect: "personal-key"` and (since 2026-11-27)
 `started: "<UTC ISO-8601>"`, the wall clock at the log's first line, so a log can
@@ -344,7 +387,21 @@ be lined up against a session or a journal, and (since 2026-11-28) `data: "<dir>
 the `HUNMIN_DATA_PATH` the engine ran with. **A replay of the same keys is only
 faithful against the same data**: a dev build defaults to its own install prefix and
 the packaged one to `/usr/share/hunmin`, and the two layout files differ — a replay
-against the wrong one produced 229 flips where the log showed 18. Each event line is:
+against the wrong one produced 229 flips where the log showed 18.
+
+Since 2026-12-04 (issue #374) `meta` also carries **`engine`**, the source
+revision the binary was built from: the commit sha, `<sha>-dirty` when tracked
+files were modified, or the literal `unknown` when there was no `.git` (a deb,
+Mingw or chroot build). It is generated at **build** time —
+`tools/gen-build-id.cmake` writes `hunmin-build-id.h` — because a configure-time
+value lies after `git checkout`, and a dirty build that claims a clean sha lies
+about its content. A log from before the field existed has no `engine`, and that
+means **cannot judge**, not "fine". The analyser's rule
+(`tools/personal-log-check.py --fix REV`) follows from it: a structural defect is
+*explained* when the log's sha does not contain the fix
+(`git merge-base --is-ancestor <fix> <log-sha>`), *an anomaly* only when it does,
+and `unknown`, `-dirty` or a sha absent from the clone is **cannot judge**.
+Each event line is:
 
 ```json
 {"in": {"base": 97, "shift": 0, "mods": 0, "id": 1}, "char": "a", "commit": "", "preedit": "ㄱ", "consumed": true}

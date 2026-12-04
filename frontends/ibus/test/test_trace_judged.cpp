@@ -25,6 +25,7 @@
 
 extern "C" {
 #include "cJSON.h"
+#include "hunmin-build-id.h"
 #include "hunmin_state.h"
 #include "trace.h"
 }
@@ -243,6 +244,17 @@ TEST_F(TraceJudged, EveryLineOfTheLogParsesAsJson) {
     cJSON *dialect = cJSON_GetObjectItemCaseSensitive(object, "dialect");
     ASSERT_TRUE(cJSON_IsString(dialect)) << meta;
     EXPECT_STREQ("personal-key", dialect->valuestring) << meta;
+    /* Issue #374: the meta names the source revision the binary was built from,
+     * because a log is analysed days later next to logs from other builds. The
+     * generated header is the only source; a missing field or a value that is
+     * not the configured one is what this asserts. */
+    cJSON *engine = cJSON_GetObjectItemCaseSensitive(object, "engine");
+    ASSERT_TRUE(cJSON_IsString(engine)) << meta;
+    EXPECT_STREQ(HUNMIN_BUILD_ID, engine->valuestring) << meta;
+    EXPECT_TRUE(std::string(HUNMIN_BUILD_ID) == "unknown" ||
+                std::strchr(HUNMIN_BUILD_ID, '-') != nullptr ||
+                std::string(HUNMIN_BUILD_ID).size() >= 7)
+        << "build id must be a sha, <sha>-dirty, or unknown: " << HUNMIN_BUILD_ID;
     cJSON_Delete(root);
 }
 

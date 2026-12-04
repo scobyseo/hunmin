@@ -34,9 +34,11 @@ set_tests_properties(engine-d1-ibus PROPERTIES LABELS "tier-D1"
 # hunmin-sim -- asserting "the log parses" against a real parser, not a grep.
 add_executable(testhunminibustracejudged test_trace_judged.cpp
     ../src/hunmin_state.c ../src/trace/trace.c
+    ${CMAKE_SOURCE_DIR}/frontends/common/trace/trace_dialect.c
     ${CMAKE_SOURCE_DIR}/third_party/cJSON/cJSON.c)
 target_include_directories(testhunminibustracejudged PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src ${CMAKE_CURRENT_SOURCE_DIR}/../src/trace
+    ${CMAKE_SOURCE_DIR}/frontends/common/trace
     ${CMAKE_SOURCE_DIR}/third_party/cJSON)
 target_compile_definitions(testhunminibustracejudged PRIVATE HUNMIN_TRACE=1)
 target_link_libraries(testhunminibustracejudged PRIVATE GTest::gtest_main hunmin)

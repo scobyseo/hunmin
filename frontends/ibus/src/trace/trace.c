@@ -5,12 +5,13 @@
  */
 #include "trace.h"
 
+#include "hunmin-build-id.h"
+#include "trace_dialect.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-
-#include <cJSON.h>
 
 /* T2-1's personal key log for the IBus frontend: the same dialect fcitx5,
  * Android and TSF emit (docs/trace-spec.md §"Personal key log"). This lives
@@ -37,8 +38,6 @@ static long long opened_ms = -1;
  * key, after init, so this is always populated for a real run. */
 static char layout_buf[64] = "";
 
-static void trace_json(FILE *f, const char *s);
-
 static long long now_ms(void) {
     struct timespec ts;
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
@@ -54,53 +53,37 @@ static FILE *trace_sink(void) {
         const char *path = getenv("HUNMIN_TRACE_OUT");
         sink = (path && *path) ? fopen(path, "a") : stderr;
         opened_ms = now_ms();
-        fputs("{\"meta\":{\"platform\":\"x11\",\"layout\":", sink);
-        trace_json(sink, layout_buf);
         char started[32] = "";
         const time_t wall = time(NULL);
         struct tm tm_utc;
         if (gmtime_r(&wall, &tm_utc) != NULL)
             strftime(started, sizeof started, "%Y-%m-%dT%H:%M:%SZ", &tm_utc);
-        /* Which DATA this log was produced with. A replay of the same keys is only
-         * faithful against the same layouts and dictionary: the dev lib defaults to
-         * its own install prefix and the packaged one to /usr/share/hunmin, and the
-         * two files differ (measured 2026-11-28, personal-log-flips found 18 flips in
-         * the log and 229 in a replay that read the checkout's data). trace_json()
-         * writes the quotes itself (that is why `layout` above is passed bare); a
-         * second pair here made the value `"""` and the whole meta line
-         * unparseable, so `jq . FILE` failed on line 1 (issue #359). */
+        /* Which DATA this log was produced with. A replay of the same keys is
+         * only faithful against the same layouts and dictionary: the dev lib
+         * defaults to its own install prefix and the packaged one to
+         * /usr/share/hunmin, and the two files differ (measured 2026-11-28:
+         * 18 flips in the log, 229 in a replay that read the checkout's data).
+         * An absent value is omitted, never written as an empty string. */
         const char *data_env = getenv("HUNMIN_DATA_PATH");
-        fputs(",\"data\":", sink);
-        trace_json(sink, data_env && *data_env ? data_env : "");
-        fputs(",\"case\":\"personal\",\"dialect\":\"personal-key\",\"started\":\"", sink);
-        fputs(started, sink);
-        fputs("\"}}\n", sink);
+        /* The field set and its order live in trace_dialect.c, once for every
+         * C/C++ producer (issue #374). `engine` is the build-time revision
+         * (docs/trace-spec.md `meta.engine`), because a log analysed days
+         * later next to another build's log must say which is which. */
+        hunmin_trace_meta meta = {
+            .platform = "x11",
+            .layout = layout_buf,
+            .data = (data_env && *data_env) ? data_env : NULL,
+            .case_label = "personal",
+            .dialect = "personal-key",
+            .started = started,
+            .engine = HUNMIN_BUILD_ID,
+            .source = NULL,
+            .resumed = 0,
+        };
+        hunmin_trace_write_meta(sink, &meta);
         fflush(sink);
     }
     return sink;
-}
-
-/* Write `s` as a JSON string, quotes included.
- *
- * The escaping is the vendored cJSON's job, not a hand-written loop. cJSON is
- * already in every binary that carries this sink -- libhunmin compiles it
- * (HUNMIN_CORE_SOURCES) and links to the frontends, and hunmin_static embeds it
- * for the TSF side -- so this adds no dependency and cannot drift from complete:
- * the 6-line version it replaces escaped the quote and the backslash only, which
- * left a raw newline (a data directory, a commit string) able to split a line,
- * i.e. produce a file no runner can parse -- the one failure a key log cannot
- * report about itself (issue #359). fcitx5 carries the same 6-line call; the TSF
- * TIP and the Android recorder use an explicit complete table instead, because a
- * TIP links whatever engine archive the build found and MSVC's hunmin.dll does
- * not export cJSON_*. */
-static void trace_json(FILE *f, const char *s) {
-    cJSON *node = cJSON_CreateString(s ? s : "");
-    char *quoted = node ? cJSON_PrintUnformatted(node) : NULL;
-    /* A trace must not take the input method down: on allocation failure the
-     * field degrades to an empty string, and the line stays JSON. */
-    fputs(quoted ? quoted : "\"\"", f);
-    cJSON_free(quoted);
-    cJSON_Delete(node);
 }
 
 void hunmin_ibus_trace_reset(void) {
@@ -137,31 +120,30 @@ void hunmin_ibus_trace_event(const hunmin_key_event *ev, int consumed, unsigned 
      * per key (measured 329 presses / 659 lines, issue #359). */
     if (is_release) return;
     FILE *f = trace_sink();
-    fprintf(f,
-            "{\"in\":{\"base\":%u,\"shift\":%u,\"mods\":%u,\"id\":%u},"
-            "\"commit\":",
-            ev->base, ev->shift, ev->mods, (unsigned)ev->id);
-    trace_json(f, commit_buf);
-    fputs(",\"preedit\":", f);
-    trace_json(f, preedit_buf);
+    /* The rewrite, spelled the way hunmin-sim's --judge --trace spells it, so a
+     * reader (and tools/gen-conformance.py's consumer) needs one vocabulary. */
+    const char *judged = judged_lang < 0 ? NULL
+                         : judged_lang == HUNMIN_LANGUAGE_LATIN ? "latin" : "hangul";
+    const char *mode = mode_lang < 0 ? NULL
+                       : mode_lang == HUNMIN_LANGUAGE_LATIN ? "latin" : "hangul";
     /* Diagnostic-only raw IBus keyval: base is 0 for every unmapped key, so
      * without this a Hangul press and a Right Alt press are indistinguishable
      * in the log. Off unless HUNMIN_TRACE_RAW is set. */
-    if (getenv("HUNMIN_TRACE_RAW")) fprintf(f, ",\"raw\":%u", raw);
-    /* The rewrite, spelled the way hunmin-sim's --judge --trace spells it, so a
-     * reader (and tools/gen-conformance.py's consumer) needs one vocabulary. */
-    if (judged_lang >= 0)
-        fprintf(f, ",\"judged\":\"%s\"",
-                judged_lang == HUNMIN_LANGUAGE_LATIN ? "latin" : "hangul");
-    if (mode_lang >= 0)
-        fprintf(f, ",\"mode\":\"%s\"",
-                mode_lang == HUNMIN_LANGUAGE_LATIN ? "latin" : "hangul");
-    /* The Han/Eng key: it is CONSUMED (the engine toggles), so a reader that
-     * segmented words by `consumed` would glue it onto the next word. It is not
-     * typing — it is the person changing their assumption — and the intent model
-     * (docs/MODES-MEASUREMENT.md §1.6) needs it named. */
-    if (ev->language_key) fputs(",\"lang\":true", f);
-    if (opened_ms >= 0) fprintf(f, ",\"t\":%lld", now_ms() - opened_ms);
-    fprintf(f, ",\"consumed\":%s}\n", consumed ? "true" : "false");
+    hunmin_trace_event e = {
+        .key = ev,
+        .char_text = NULL,
+        .commit = commit_buf,
+        .preedit = preedit_buf,
+        .judged = judged,
+        .mode = mode,
+        .t_ms = opened_ms >= 0 ? now_ms() - opened_ms : -1,
+        .has_raw = getenv("HUNMIN_TRACE_RAW") != NULL,
+        .raw = raw,
+        .consumed = consumed,
+    };
+    /* `lang` (the Han/Eng key) is read from ev->language_key by the writer: it
+     * is CONSUMED, so a reader that segmented words by `consumed` would glue it
+     * onto the next word (docs/MODES-MEASUREMENT.md §1.6). */
+    hunmin_trace_write_event(f, &e);
     fflush(f);
 }
