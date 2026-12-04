@@ -491,8 +491,14 @@ state, as of 2026-12-05: IBus, fcitx5 and TSF run this session — the TIP's shi
 adds the judgement `ApplyJudgement` takes, the layer's post-key language and
 `GetTickCount64`; the fcitx5 addon adds the same judgement, the layer's language
 and `steady_clock`, and its `engine-d1-judgement` replay asserts the resulting
-log. Android still has its own writer, aligned by value only — the last producer
-without the session.
+log. Android is the one producer that cannot share the C session: the "one
+writer per language" rule gives Kotlin its own (`HunminTraceRecorder`), which now
+writes the same fields in the same order — `judged` and `mode` at the point the
+service takes the engine's judgement (the line is written AFTER it, the order
+the other three have), `t` from `System.nanoTime()`, and `char` only when the
+adapter chose one. A key Android handles outside the adapter — the boundary
+space, which is where every judgement happens — writes its own line for the same
+reason; before that the one key that matters most had no line at all.
 
 Producers: fcitx5 (`frontends/fcitx5/src/hunminadapter.cpp`, `-DHUNMIN_TRACE=ON`),
 Android (`HunminTraceRecorder.kt`), TSF (`frontends/tsf/src/trace.cpp`, the values,

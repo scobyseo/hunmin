@@ -32,23 +32,23 @@ producer's shape, because no build on this host can produce all four at once
 | `ibus.jsonl` | `engine-d1-ibus-trace-judged`'s own log (the IBus key path plus the sink), run 2026-12-05 |
 | `fcitx5.jsonl` | a real `engine-d1-judgement` corpus replay with `-DHUNMIN_TRACE=ON` (203 lines; the per-key shape here is cut from it, 2026-12-05) |
 | `tsf.jsonl` | `tsf-trace-writer`'s assertions on the TIP's sink (2026-12-05) — the Windows data path is a real backslash path, so the reader is exercised on escaped JSON |
-| `android.jsonl` | the device log pasted in #374's comment (`TraceToggleReceiver`, AVD `hunmin-e2e`, 2026-12-04), with `char` written the way `HunminTraceRecorder` writes it: always, `null` when the adapter has none |
+| `android.jsonl` | the device log pasted in #374's comment (`TraceToggleReceiver`, AVD `hunmin-e2e`, 2026-12-04), then aligned with step 4 of #374 (judged/mode/t added, `char` omitted when absent) and re-measured through `HunminTraceRecorderTest` |
 
 The `engine` value is the placeholder `5c8719c0…` in all four, because the
 fixture's job is the shape of a line, not which build wrote a particular file.
 `tools/personal-log-check.py` will report it as "sha absent from this clone:
 cannot judge" — that is the intended answer for a sha this clone does not have.
 
-## The declared gap
+## The declared table, not a smoothed-over gap
 
-`android` does not write `judged`, `mode` or `t` yet: its recorder is the last
-producer outside the shared session (`frontends/common/trace/trace_session.c`),
-and that is step 4 of #374. The checker holds this as a table
-(`PRESENCE` in `tools/trace-fixtures-check.py`) rather than smoothing it out, so
-a producer can neither gain nor lose a field without the table moving in the
-same change.
+Each producer's set of optional fields is asserted against a table (`PRESENCE` in
+`tools/trace-fixtures-check.py`), so a producer can neither gain nor lose a
+field without the table moving in the same change. The table was the record of
+a real gap while step 4 was open: Android wrote none of `judged`/`mode`/`t`
+until its recorder was aligned with the contract, and it wrote `"char": null`
+where the C/C++ writer omits the field. Both are now the same as the other
+three, asserted by `HunminTraceRecorderTest.anEventCarriesTheSameFieldsAsEveryOtherProducer`.
 
-Also recorded, not yet fixed: the Android recorder writes `"char": null` where
-the C/C++ writer OMITS the field when the adapter chose no character. A reader
-treats both as "no character"; one spelling is the contract's, and aligning the
-recorder belongs with step 4 too.
+Android still has its OWN writer: the "one writer per language" rule means C and
+C++ share `frontends/common/trace/trace_dialect.c`, and Kotlin has one — this
+recorder — which the fixture test holds to the same bytes-level contract.

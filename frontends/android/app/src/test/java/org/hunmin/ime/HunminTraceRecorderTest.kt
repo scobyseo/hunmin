@@ -12,6 +12,7 @@ package org.hunmin.ime
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -43,6 +44,42 @@ class HunminTraceRecorderTest {
                 meta.getString("engine").endsWith("-dirty") ||
                 meta.getString("engine").length >= 7
         )
+    }
+
+    @Test
+    fun anEventCarriesTheSameFieldsAsEveryOtherProducer() {
+        /* Issue #374: the four logs used to carry different information in the
+         * same format. `judged` and `mode` are what separate "the person typed
+         * Latin" from "the engine rewrote the word", and `t` is what makes
+         * "noticed and stopped" visible -- none of them existed here. `char` is
+         * written only when the adapter chose one: the C/C++ writer omits it,
+         * and a JSON null was a fourth spelling of the same absence. */
+        val file = File.createTempFile("hunmin-trace-event", ".jsonl")
+        try {
+            HunminTraceRecorder.enable(file, "sin3-p2")
+            HunminTraceRecorder.event(100, 0, 0, 0, 'd', "", "ㅇ", true,
+                judged = "latin", mode = "latin")
+            HunminTraceRecorder.event(32, 0, 0, 0, null, "안", "", false, mode = "hangul")
+            HunminTraceRecorder.disable()
+
+            val lines = file.readLines().filter { it.isNotBlank() }
+            assertEquals(3, lines.size) /* meta + two events */
+            val first = JSONObject(lines[1])
+            assertEquals("latin", first.getString("judged"))
+            assertEquals("latin", first.getString("mode"))
+            assertEquals("d", first.getString("char"))
+            assertTrue("t must be written once the session is open", first.has("t"))
+            assertTrue("t is milliseconds since the log opened", first.getLong("t") >= 0L)
+
+            val second = JSONObject(lines[2])
+            assertFalse("no judgement on this key", second.has("judged"))
+            assertEquals("hangul", second.getString("mode"))
+            assertFalse("an absent char is omitted, not null", second.has("char"))
+            assertTrue(second.getLong("t") >= first.getLong("t")) /* monotone */
+        } finally {
+            HunminTraceRecorder.disable()
+            file.delete()
+        }
     }
 
     @Test

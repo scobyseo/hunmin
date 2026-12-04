@@ -37,6 +37,12 @@ object HunminTraceRecorder {
     /** Free-form label tying this session to a checklist step. */
     @Volatile var caseLabel: String = "manual"
 
+    /** Monotonic start of the session, for the event's `t` field. System.nanoTime
+     *  is monotonic and JVM-visible, so the tier E1 unit test can exercise the
+     *  field without an Android runtime. -1 until [enable], so a line can never
+     *  carry a clock that started before the log did. */
+    @Volatile private var startedMs: Long = -1L
+
     /** Optional provenance: the tier A case this replays. */
     @Volatile var source: String = ""
 
@@ -60,6 +66,7 @@ object HunminTraceRecorder {
             if (!append) file.writeText("")
             sink = file
             open = true
+            startedMs = System.nanoTime() / 1_000_000
             /* The field set and its order are the dialect's, one table for every
              * frontend (docs/trace-spec.md, issue #374):
              *   platform, layout, data, case, dialect, started, engine,
@@ -94,6 +101,7 @@ object HunminTraceRecorder {
     fun disable() {
         open = false
         sink = null
+        startedMs = -1L
     }
 
     val isEnabled: Boolean get() = open
@@ -120,14 +128,28 @@ object HunminTraceRecorder {
         commit: String,
         preedit: String,
         consumed: Boolean,
+        judged: String? = null,
+        mode: String? = null,
     ) {
         if (!open) return
-        val ch = if (engineChar == null) "null" else "\"${escape(engineChar.toString())}\""
-        write(
-            """{"in": {"base": $base, "shift": $shift, "mods": $mods, "id": $id}, """ +
-                """"char": $ch, "commit": "${escape(commit)}", """ +
-                """"preedit": "${escape(preedit)}", "consumed": $consumed}"""
-        )
+        val parts = mutableListOf<String>()
+        parts += """"in": {"base": $base, "shift": $shift, "mods": $mods, "id": $id}"""
+        /* `char` only when the adapter chose one: the C/C++ writer OMITS the
+         * field otherwise, and one spelling is the contract's (issue #374). A
+         * JSON `null` here was a fourth shape of the same absence. */
+        if (engineChar != null) parts += """"char": ${quote(engineChar.toString())}"""
+        parts += """"commit": ${quote(commit)}"""
+        parts += """"preedit": ${quote(preedit)}"""
+        /* The engine's judgement for this key and the layer's language AFTER
+         * it (docs/trace-spec.md): with `commit` alone a log cannot tell a
+         * person typing Latin from the engine rewriting the word. */
+        if (judged != null) parts += """"judged": ${quote(judged)}"""
+        if (mode != null) parts += """"mode": ${quote(mode)}"""
+        /* Milliseconds since the log opened: "noticed and stopped" is only
+         * visible with a clock. Absent, never faked, before [enable]. */
+        if (startedMs >= 0L) parts += """"t": ${System.nanoTime() / 1_000_000 - startedMs}"""
+        parts += """"consumed": $consumed"""
+        write("{" + parts.joinToString(", ") + "}")
     }
 
     fun close() = disable()

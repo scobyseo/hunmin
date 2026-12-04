@@ -367,18 +367,52 @@ class HunminAdapter(
         if (delivered.isNotEmpty()) ic_.commitText(delivered, 1)
         updatePreedit(ic_)
         if (tracing) {
-            HunminTraceRecorder.event(
-                base.code,
-                if (HunminKeyRegistry.isShiftOn(metaState)) 1 else 0,
-                if (HunminKeyRegistry.isModifierChord(metaState)) HUNMIN_MOD_CHORD else 0,
-                HUNMIN_KEY_TEXT,
-                tracedChar, delivered, preedit(), used)
+            /* Recorded, not written: the service writes the line AFTER it takes
+             * the engine's judgement, so `judged` and the mode the switch
+             * adopted are in it -- the order IBus, fcitx5 and TSF have (issue
+             * #374). This adapter is the only place that knows what the key
+             * MEANT; the service is the only place that knows the judgement. */
+            lastKeyTrace = KeyTrace(
+                base = base.code,
+                shift = if (HunminKeyRegistry.isShiftOn(metaState)) 1 else 0,
+                mods = if (HunminKeyRegistry.isModifierChord(metaState)) HUNMIN_MOD_CHORD else 0,
+                id = HUNMIN_KEY_TEXT,
+                char = tracedChar,
+                commit = delivered,
+                preedit = preedit(),
+                consumed = used)
         }
         return used
     }
 
     /** What the last onKey delivered to the client, for the trace. */
     private var delivered: String = ""
+
+    /**
+     * What the adapter decided the last key meant, for the tier E3 trace: the
+     * unshifted base, the modifier bits travelling verbatim, and what the key
+     * produced. Set only while tracing; the service clears it once the line is
+     * written (issue #374).
+     */
+    data class KeyTrace(
+        val base: Int,
+        val shift: Int,
+        val mods: Int,
+        val id: Int,
+        val char: Char?,
+        val commit: String,
+        val preedit: String,
+        val consumed: Boolean,
+    )
+
+    var lastKeyTrace: KeyTrace? = null
+
+    /** Hand the pending trace to the service, exactly once. */
+    fun takeKeyTrace(): KeyTrace? {
+        val t = lastKeyTrace
+        lastKeyTrace = null
+        return t
+    }
 
     /**
      * Commit the word-so-far to the client and clear the buffer.

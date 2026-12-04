@@ -27,15 +27,15 @@ FIXTURES = ROOT / "tests" / "trace" / "fixtures"
 PLATFORMS = ("ibus", "fcitx5", "tsf", "android")
 
 # What each producer writes TODAY (measured 2026-12-05). This table is a
-# statement of capability, not a target: `android` still lacks judged/mode/t
-# (its recorder is the last one outside the shared session, step 4 of #374), and
-# the point of asserting it is that a producer can neither gain nor lose a field
-# without this table moving in the same change.
+# statement of capability, not a target: the point of asserting it is that a
+# producer can neither gain nor lose a field without this table moving in the
+# same change. Android's row was empty until step 4 of #374 gave its recorder
+# `judged`/`mode`/`t`.
 PRESENCE = {
     "ibus": {"mode", "judged", "t"},
     "fcitx5": {"mode", "judged", "t"},
     "tsf": {"mode", "judged", "t"},
-    "android": set(),
+    "android": {"mode", "judged", "t"},
 }
 
 # The session the fixtures carry: 안 from three keys, the boundary space that
