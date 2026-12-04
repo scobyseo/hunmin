@@ -38,6 +38,10 @@ hunmin_add_test(NAME personal-log-flips-selfcheck COMMAND ${Python3_EXECUTABLE} 
 # The intent model (docs/MODES-MEASUREMENT.md §1.6): a kept rewrite, an UNDONE
 # rewrite and a plain typo must be three different classes. No build needed.
 hunmin_add_test(NAME personal-log-words-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/personal-log-words.py --selfcheck LABELS tier-G)
+# The log's own usability check (issue #359): a clean log must be accepted, and
+# the two defects that made it lie -- a release written as an event, and a meta
+# line that is not JSON -- must both be rejected. No build, no corpus.
+hunmin_add_test(NAME personal-log-check-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/personal-log-check.py --selfcheck LABELS tier-G)
 # Track 4 prefix-match measurement guard (issue #300): fixture aggregates,
 # greedy-vs-optimal gap, negative control. No corpus, no engine needed.
 hunmin_add_test(NAME hanja-prefix-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/measure-hanja-prefix.py --selfcheck LABELS tier-G)

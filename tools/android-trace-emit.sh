@@ -6,7 +6,8 @@
 #
 #   tools/android-trace-emit.sh <trace.in>
 #
-# Exit codes: 0 success, 1 error, 77 skip (no JDK / no shim / no SDK)
+# Exit codes: 0 success, 1 error, 77 skip (no JDK / no shim / no SDK /
+# the classpath cannot be acquired -- see "classpath cache" below)
 #
 # This is the Android counterpart of frontends/fcitx5/build/trace-emit.
 # It runs on the HOST (JVM), not on the emulator.
@@ -146,18 +147,61 @@ fi
 # that tree, and a cache that lives inside it would be invalidated constantly.
 CACHE="$HUNMIN_BUILD_DIR/android-trace-emit-classpath.txt"
 LOCK="$HUNMIN_BUILD_DIR/android-trace-emit-classpath.lock"
+# A concluded "cannot acquire the classpath", remembered next to the cache.
+MARKER="$CACHE.unavailable"
 mkdir -p "$(dirname "$CACHE")"
 
-# Newest mtime over everything whose change can invalidate the classpath.
+# Newest mtime over everything whose change can invalidate the classpath
+# (relative to $1, the file whose staleness is being decided).
 newest_source_mtime() {
     find app/src app/build.gradle.kts app/proguard-rules.pro \
             settings.gradle.kts build.gradle.kts gradle/wrapper \
-         -newer "$CACHE" -print -quit 2>/dev/null || true
+         -newer "$1" -print -quit 2>/dev/null || true
 }
 
 cache_is_fresh() {
     [ -s "$CACHE" ] || return 1
-    [ -z "$(newest_source_mtime)" ]
+    [ -z "$(newest_source_mtime "$CACHE")" ]
+}
+
+# An acquisition failure is remembered for as long as the Android sources are
+# unchanged, so ONE resolver fault costs ONE Gradle attempt. Measured 2026-12-02:
+# a Maven Central 429 cost 17 attempts of 27-63 s, and the suite reported 17
+# failed traces instead of one unavailable dependency. A remembered failure is a
+# SKIP and it carries its reason -- a skip is not a pass (docs/TESTING.md), so
+# the run says why there is no Android corpus rather than going quiet.
+# HUNMIN_CLASSPATH_RETRY=1 forgets it (a network that came back).
+marker_is_fresh() {
+    [ -s "$MARKER" ] || return 1
+    [ -z "$(newest_source_mtime "$MARKER")" ]
+}
+
+# Acquire the classpath, or decide WHY it could not be acquired. Failing to
+# ACQUIRE INPUTS (resolver, network, SDK) is an environment skip; failing to
+# BUILD what is in this tree stays an error, so a Kotlin compile error in the
+# trace emitter cannot hide behind a skip. Returns non-zero with $MARKER
+# written when the failure is an acquisition one, and with it absent otherwise.
+resolve_classpath() {
+    if ./gradlew --quiet :app:printTraceEmitClasspath >"$CACHE.tmp" 2>"$CACHE.log"; then
+        rm -f "$CACHE.log" "$MARKER"
+        mv -f "$CACHE.tmp" "$CACHE"
+        return 0
+    fi
+    local out
+    out="$(cat "$CACHE.tmp" "$CACHE.log" 2>/dev/null || true)"
+    rm -f "$CACHE.tmp"
+    case "$out" in
+    *"Could not resolve"*|*"Could not GET"*|*"Could not HEAD"*|\
+    *"status code 4"*|*"status code 5"*|*"UnknownHost"*|\
+    *"Connect timed out"*|*"Connection refused"*|*"SDK location not found"*)
+        printf '%s\n' "$out" >"$MARKER"
+        rm -f "$CACHE.log"
+        return 1
+        ;;
+    esac
+    printf '%s\n' "$out" >&2
+    rm -f "$CACHE.log"
+    return 2
 }
 
 refresh_cache() {
@@ -175,10 +219,11 @@ refresh_cache() {
             exec {lockfd}>&-
             return 0
         fi
-        ./gradlew --quiet :app:printTraceEmitClasspath >"$CACHE.tmp"
-        mv -f "$CACHE.tmp" "$CACHE"
+        resolve_classpath
+        rc=$?
         flock -u "$lockfd"
         exec {lockfd}>&-
+        [ "$rc" -eq 0 ] || return "$rc"
     else
         local waited=0
         while ! mkdir "$LOCK" 2>/dev/null; do
@@ -192,14 +237,34 @@ refresh_cache() {
             rmdir "$LOCK" 2>/dev/null || true
             return 0
         fi
-        ./gradlew --quiet :app:printTraceEmitClasspath >"$CACHE.tmp"
-        mv -f "$CACHE.tmp" "$CACHE"
+        resolve_classpath
+        rc=$?
         rmdir "$LOCK" 2>/dev/null || true
+        [ "$rc" -eq 0 ] || return "$rc"
     fi
 }
 
+if [ -n "${HUNMIN_CLASSPATH_RETRY:-}" ]; then
+    rm -f "$MARKER"
+fi
 if ! cache_is_fresh; then
-    refresh_cache
+    if marker_is_fresh; then
+        echo "trace-emit: skip -- the classpath could not be acquired here:" >&2
+        sed -n '1,12p' "$MARKER" >&2
+        echo "trace-emit: rm $MARKER (or HUNMIN_CLASSPATH_RETRY=1) to try again" >&2
+        exit 77
+    fi
+    rc=0
+    refresh_cache || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        if [ -s "$MARKER" ]; then
+            echo "trace-emit: skip -- the classpath could not be acquired:" >&2
+            sed -n '1,12p' "$MARKER" >&2
+            exit 77
+        fi
+        echo "trace-emit: Gradle failed while building the trace emitter (not a skip)" >&2
+        exit 1
+    fi
 fi
 
 # --quiet is NOT used here. If the classpath cannot be built the failure must
