@@ -24,6 +24,7 @@
 #include <string>
 
 extern "C" {
+#include "cJSON.h"
 #include "hunmin_state.h"
 #include "trace.h"
 }
@@ -96,17 +97,41 @@ class TraceJudged : public ::testing::Test {
      * MODE records the layer's language after it, the event line prints both).
      * Reproducing the four calls here is what lets the state path and the sink
      * be tested without an IBus bus; the engine's own call sites are the four
-     * lines in hunmin_process_key_event(). */
-    void type(const char *keys) {
-        for (const char *p = keys; *p; ++p) {
-            hunmin_key_event ev = {};
-            ev.base = static_cast<uint32_t>(static_cast<unsigned char>(*p));
-            ev.id = HUNMIN_KEY_TEXT;
-            hunmin_ibus_trace_reset();
-            const int used = hunmin_state_key(s_, &ev);
+     * lines in hunmin_process_key_event().
+     *
+     * A release takes the engine's OTHER path: it never reaches the state, so
+     * the mode is -1 (declined()), and it is marked as a release for the sink. */
+    void key(uint32_t base, bool release) {
+        hunmin_key_event ev = {};
+        ev.base = base;
+        ev.id = HUNMIN_KEY_TEXT;
+        hunmin_ibus_trace_reset();
+        int used = 0;
+        if (release) {
+            hunmin_ibus_trace_mode(-1);
+        } else {
+            used = hunmin_state_key(s_, &ev);
             hunmin_ibus_trace_mode(hunmin_state_language(s_));
-            hunmin_ibus_trace_event(&ev, used, ev.base);
         }
+        hunmin_ibus_trace_event(&ev, used, ev.base, release ? 1 : 0);
+    }
+    void type(const char *keys) {
+        for (const char *p = keys; *p; ++p)
+            key(static_cast<uint32_t>(static_cast<unsigned char>(*p)), false);
+    }
+    /* Event lines, i.e. every line that is not a meta line. The meta line is
+     * written once per process, so it is NOT necessarily line 1 of own_log(). */
+    static int event_lines(const std::string &log) {
+        int n = 0;
+        for (size_t start = 0; start < log.size();) {
+            size_t end = log.find('\n', start);
+            if (end == std::string::npos) end = log.size();
+            const std::string line = log.substr(start, end - start);
+            start = end + 1;
+            if (line.empty()) continue;
+            if (line.find("\"meta\":") == std::string::npos) ++n;
+        }
+        return n;
     }
     std::string path_ = "/tmp/hunmin-trace-judged-test.jsonl";
     size_t offset_ = 0;
@@ -175,6 +200,102 @@ TEST_F(TraceJudged, AWordThatKeepsItsModeLogsNoJudgement) {
     ASSERT_FALSE(log.empty());
     EXPECT_EQ(0, judged_lines(log, "latin") + judged_lines(log, "hangul"))
         << "한글 was typed and kept, so nothing was rewritten: log was\n" << log;
+}
+
+/* Issue #359: the meta line carried `"data":"""` -- trace_json() already
+ * writes the quotes, and the sink wrote a second pair around it -- so `jq .
+ * FILE` failed on line 1 and no consumer could attribute anything after it.
+ * Every line of the log is asserted to parse, not only line 1: a field added
+ * to an event line can break the file the same way. */
+TEST_F(TraceJudged, EveryLineOfTheLogParsesAsJson) {
+    type("hello ");
+    /* The WHOLE file, meta line included: the sink opens it once per process,
+     * so the meta line belongs to whichever test ran first. */
+    const std::string whole = slurp(path_.c_str());
+    ASSERT_FALSE(whole.empty()) << "the sink wrote nothing";
+    int lines = 0;
+    for (size_t start = 0; start < whole.size();) {
+        size_t end = whole.find('\n', start);
+        if (end == std::string::npos) end = whole.size();
+        const std::string line = whole.substr(start, end - start);
+        start = end + 1;
+        if (line.empty()) continue;
+        cJSON *root = cJSON_Parse(line.c_str());
+        ASSERT_NE(nullptr, root) << "line " << lines + 1 << " is not JSON: " << line;
+        cJSON_Delete(root);
+        ++lines;
+    }
+    EXPECT_EQ(6, event_lines(own_log()))
+        << "hello + space is six event lines, and every one parses: " << own_log();
+    EXPECT_GE(lines, 7) << "six event lines and the meta line: " << whole;
+
+    /* And `meta.data` is the directory the state was given, so a replay reads
+     * the same layouts and dictionaries (2026-11-28: the wrong one produced 229
+     * flips where the log showed 18). */
+    const std::string meta = whole.substr(0, whole.find('\n'));
+    cJSON *root = cJSON_Parse(meta.c_str());
+    ASSERT_NE(nullptr, root) << "the meta line is not JSON: " << meta;
+    cJSON *object = cJSON_GetObjectItemCaseSensitive(root, "meta");
+    ASSERT_TRUE(cJSON_IsObject(object)) << meta;
+    cJSON *data = cJSON_GetObjectItemCaseSensitive(object, "data");
+    ASSERT_TRUE(cJSON_IsString(data)) << meta;
+    EXPECT_EQ(std::string(getenv("HUNMIN_DATA_PATH")), data->valuestring) << meta;
+    cJSON *dialect = cJSON_GetObjectItemCaseSensitive(object, "dialect");
+    ASSERT_TRUE(cJSON_IsString(dialect)) << meta;
+    EXPECT_STREQ("personal-key", dialect->valuestring) << meta;
+    cJSON_Delete(root);
+}
+
+/* Issue #359: IBus delivers a release for every press and the release branch
+ * reaches the sink through declined(), so a session of N presses wrote 2N lines
+ * -- 659 for 329 presses -- and a released BackSpace was logged with the raw X11
+ * keysym (65288) as `in.base` where the press has 0x08, so a DEL analysis saw
+ * twice as many keys as the person typed. A release is not an event: one line
+ * per press, and the release leaves no trace at all. */
+TEST_F(TraceJudged, AReleaseIsNotAnEvent) {
+    const int before = event_lines(own_log());
+    key(0x08, false); /* BackSpace press: a normal event, consumed or not */
+    key(0x08, true);  /* ...and the release IBus sends after it */
+    const std::string log = own_log();
+    ASSERT_FALSE(log.empty());
+    EXPECT_EQ(before + 1, event_lines(log))
+        << "the press is one line and the release is none: log was\n" << log;
+    EXPECT_EQ(std::string::npos, log.find("\"base\":65288"))
+        << "the release's raw keysym was recorded as a key: " << log;
+    EXPECT_NE(std::string::npos, log.find("\"base\":8,"))
+        << "the press itself must still be there: " << log;
+}
+
+/* Issue #359: every string field is escaped COMPLETELY, so no value can end a
+ * line early. The escaper this replaced covered `"` and `\\` only, which left a
+ * raw newline -- a data directory, a commit or a preedit -- able to split a
+ * record into two unparseable lines. The value below carries all four kinds: a
+ * quote, a backslash, the two short escapes, and a control character that only
+ * `\u00XX` can write. */
+TEST_F(TraceJudged, AStringFieldCannotBreakTheLine) {
+    const std::string nasty = "a\"b\\c\nd\te\x01" "f";
+    hunmin_key_event ev = {};
+    ev.base = 'q';
+    ev.id = HUNMIN_KEY_TEXT;
+    hunmin_ibus_trace_reset();
+    hunmin_ibus_trace_commit(nasty.c_str());
+    hunmin_ibus_trace_preedit(nasty.c_str());
+    hunmin_ibus_trace_mode(HUNMIN_LANGUAGE_HANGUL);
+    hunmin_ibus_trace_event(&ev, 1, ev.base, 0);
+
+    const std::string log = own_log();
+    ASSERT_EQ(1, event_lines(log)) << "a value split the record: " << log;
+    const std::string line = log.substr(0, log.find('\n'));
+    cJSON *root = cJSON_Parse(line.c_str());
+    ASSERT_NE(nullptr, root) << "the line is not JSON: " << line;
+    const cJSON *commit = cJSON_GetObjectItemCaseSensitive(root, "commit");
+    const cJSON *preedit = cJSON_GetObjectItemCaseSensitive(root, "preedit");
+    ASSERT_TRUE(cJSON_IsString(commit)) << line;
+    ASSERT_TRUE(cJSON_IsString(preedit)) << line;
+    /* Round trip: the analyser must read back the bytes the engine had. */
+    EXPECT_EQ(nasty, std::string(commit->valuestring)) << line;
+    EXPECT_EQ(nasty, std::string(preedit->valuestring)) << line;
+    cJSON_Delete(root);
 }
 
 } // namespace

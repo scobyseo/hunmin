@@ -83,6 +83,40 @@ measurement first, not which design.
 One decision per message. A long analysis may not end with a question — the question
 goes at the top, in this shape, or not at all.
 
+## 2c. The architect's frame — every analysis answer has three slots
+
+The maintainer is this project's **architect**; the agent is the developer working
+with them. An architect does not hold the implementation in their head: they need
+to know *what was required*, *which layer failed*, and *which alternative was taken
+and why*. A reply in a peer-developer register ("we changed X because the loop was
+Y") presupposes the reader remembers the mechanism, and that presupposition is the
+defect the maintainer named on 2026-12-02: the replies were "very shallow and
+required knowing a great deal", and the three-slot frame had to be typed out for
+the agent after four rounds.
+
+So an analysis reply is three slots, conclusion first, in this order:
+
+1. **Requirement** — what is being evaluated or fixed, in the person's terms, and
+   whether anything else in the tree already answers it. Substitutability is what
+   decides whether the item may be dropped to save cost; state it, do not imply it.
+2. **The layer the failure belongs to** — design (the mechanism), implementation
+   (one instance of it), or the **instrument** (the thing that measures). Name the
+   layer and give the evidence that excludes the other two; this classification is
+   what decides "fix the engine", "fix one call site" or "fix the measurement",
+   and getting it wrong sends the work to the wrong file.
+3. **Alternative chosen and its rationale** — the options, the one taken, the single
+   deciding reason, and what it does **not** cover. An alternative that removes a
+   *class* beats one that fixes an instance, and saying so is the rationale.
+
+Mechanism — file paths, symbols, byte-level facts, commit ids — goes to the commit
+message, the document, or an appendix after slot 3. Never between slots, and never
+as a substitute for one. If a sentence needs the reader to join it with a fact from
+five paragraphs earlier, it belongs in a document, not in the reply.
+
+A decision request may not precede slots 1-3: asking "which do you prefer" before
+the requirement and the failing layer are on the table is what makes a person who
+has the judgement unable to use it.
+
 ## 3. Premise check — at the start, and after any fetch or rebase
 
 1. Run `tools/agent-brief.sh <issue>`: it prints the issue and (if stated) its
@@ -272,3 +306,13 @@ asking again.
   **Change:** a passive trace is a finding about logging, not a verdict on
   observed behaviour; say that before calling anything unverified.
   **Revert:** delete this line.
+- **2026-12-02 / friction:** four rounds of question-and-answer were spent on *what a
+  test is worth* because the replies were written in a peer-developer register — the
+  mechanism first, the requirement and the failing layer never stated — and the
+  maintainer had to type out the architect's own three-slot frame before the work
+  could be understood ("S/W 아키텍트가 문제를 분석하고 이해해 가는 과정이 저것").
+  **Missing information:** the shape of an analysis reply for the person making the
+  decisions — *asked*, though it was collectable from §1's deliverable slot and §2's
+  density rules, which already imply "requirement first". **Change:** §2c, and the
+  same task was then re-told in those three slots and matched what the maintainer
+  had been driving at. **Revert:** delete §2c and this line.

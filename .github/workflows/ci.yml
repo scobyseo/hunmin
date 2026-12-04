@@ -333,7 +333,7 @@ jobs:
       # not evidence about 22.04's only frontend; a SKIP of engine-d2-ibus-ui
       # (no session bus) is likewise not a pass. Fail the job if any of the
       # three lanes is missing, skipped or failed.
-      - name: IBus + fcitx5 lanes registered and passed (a skip is not a pass)
+      - name: Every lane registered and passed (a skip is not a pass)
         run: |
           python3 - <<'PY'
           import sys
@@ -377,10 +377,18 @@ jobs:
           for c in fcitx_c:
               if c.get("status") != "run" or c.find("skipped") is not None or c.find("failure") is not None:
                   bad.append(c.get("name") + ": status=" + str(c.get("status")))
-          if bad:
-              print("::error::IBus + fcitx5 lanes did not register and pass: " + "; ".join(bad))
+          # EVERY other failure fails this job too. The allow-list above
+          # catches a lane that vanished; it cannot catch a test that RAN and
+          # failed outside it, and with ctest's exit suppressed that red was
+          # invisible: measured 2026-12-02 on PR #369, 17 tier-C Android
+          # conformance tests failed (Maven 429 while resolving org.json) and
+          # this job reported success. A skip is not a pass, and neither is a
+          # green job with red tests in it.
+          failed = sorted(n for n, c in cases.items() if c.find("failure") is not None)
+          if failed:
+              print("::error::tests failed: " + ", ".join(failed))
               sys.exit(1)
-          print("IBus + fcitx5 lanes registered and passed: " + ", ".join(expected))
+          print("IBus + fcitx5 lanes registered and passed, no test failed: " + ", ".join(expected))
           PY
       # ctest's own exit code is suppressed so all tests run and are recorded
       # (JUnit + timing) regardless of pass/fail; the IBus gate above and the
@@ -426,6 +434,49 @@ jobs:
   # -- E0 (engine on device), E1 (adapter against the real engine) and E2 (the
   # APK typed into with real key events) -- plus the mutation self-test that
   # proves E1 can fail at all.
+  trace:
+    # The personal-key sinks (`-DHUNMIN_TRACE=ON`) were compiled by NO job:
+    # `HUNMIN_TRACE_BUILD` is the different tier-C emitter option and the linux
+    # job sets only that, so the fcitx5 adapter's sink, the IBus engine's sink
+    # wiring and the cJSON the two trace targets compile could stop building
+    # with every lane green. (The D1 case always compiles trace.c itself, which
+    # is why the escaping stayed tested while the wiring did not.) This job
+    # builds the tree the way a person measuring their own typing does, proves
+    # the option took effect, and runs the D1 lanes.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6 # a runaway guard, not a fit: tune with a measurement
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install build deps
+        # The linux job's list minus what only its Android tier needs. Kept as
+        # one line per stack so a failure names the stack: `--no-install-
+        # recommends` on the fcitx5 line is what keeps the frontend stack out
+        # without dropping the dbus session bus the D2 lane needs.
+        run: |
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::https::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::https::Timeout=30 install -y cmake ninja-build pkg-config \
+            build-essential python3 libxkbcommon-dev libx11-dev libibus-1.0-dev ibus
+          sudo apt-get -o Acquire::Retries=5 -o Acquire::https::Timeout=30 install -y --no-install-recommends \
+            libfcitx5core-dev fcitx5-modules-dev fcitx5-modules fcitx5
+      - run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DHUNMIN_TRACE=ON
+      - run: cmake --build build -j4
+      # A build that silently lost the option would pass every assertion below
+      # by doing nothing, which is the failure mode this job exists to catch.
+      - name: The sink is in the binaries (a build without it proves nothing)
+        run: |
+          nm build/frontends/ibus/hunmin-ibus | grep -q ' T hunmin_ibus_trace_event' || {
+            echo "::error::the IBus engine was built without the personal-key sink"
+            exit 1
+          }
+          strings build/fcitx5-addon/libhunmin.so | grep -q HUNMIN_TRACE_OUT || {
+            echo "::error::the fcitx5 addon was built without the personal-key sink"
+            exit 1
+          }
+      # D1 only: the sinks and the key path, no bus, no display. `-LE mutation`
+      # because frontend-mutations carries the D1 label too and rewrites the
+      # tree.
+      - run: ctest --test-dir build -j4 -L tier-D1 -LE mutation --output-on-failure
+
   android:
     name: android (emulator)
     # A system-image download plus a boot, so it runs only for changes that can

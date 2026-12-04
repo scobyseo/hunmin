@@ -36,6 +36,10 @@
 #   NOT       an apt upgrade or reinstall of hunmin-ibus: dpkg overwrites
 #             /usr/bin/hunmin-ibus, the wrapper disappears, logging stops and the
 #             input method is simply the packaged one again. Re-run `enable`.
+#   NOT       an inherited TRACE_OUT or HUNMIN_DATA_PATH: the wrapper names both
+#             itself, because the daemon's environment is shared with whatever else
+#             runs on the machine (measured 2026-12-04: another session's
+#             HUNMIN_TRACE_OUT was in the daemon and would have taken this log).
 #   NOT       a dev build's default data dir: libhunmin compiled with prefix
 #             /usr/local looks in /usr/local/share/hunmin, which has no layouts,
 #             and an engine with no layouts declines EVERY key. The wrapper
@@ -187,12 +191,16 @@ dir="\$HOME/.local/state/hunmin"
 # packaged one rather than leaving the person without an input method.
 [ -x $INSTALL_BIN ] || exec $BACKUP "\$@"
 umask 077
-: "\${HUNMIN_TRACE_OUT:=\$dir/key-log-\$(date +%Y%m%d-%H%M%S)-\$\$.jsonl}"
+# OWNED, not inherited. IBus starts the engine with the DAEMON's environment, so a
+# TRACE_OUT someone else set (another session's harness, measured 2026-12-04:
+# ~/hunmin-traces/fe18.jsonl) would divert this engine's log into that file and mix
+# two purposes. The wrapper names its own file, always.
+HUNMIN_TRACE_OUT="\$dir/key-log-\$(date +%Y%m%d-%H%M%S)-\$\$.jsonl"
 export HUNMIN_TRACE_OUT
 export HUNMIN_TRACE_RAW=1
-# Without this the engine finds no layouts and silently declines every key: the
-# lib is a /usr/local build whose compiled default data dir is empty here.
-: "\${HUNMIN_DATA_PATH:=$TRACE_DATA}"
+# OWNED for the same reason: the lib is a /usr/local build whose compiled default
+# data dir is empty here, and an inherited one could point at a test worktree.
+HUNMIN_DATA_PATH="$TRACE_DATA"
 export HUNMIN_DATA_PATH
 LD_LIBRARY_PATH="$INSTALL_DIR\${LD_LIBRARY_PATH:+:\$LD_LIBRARY_PATH}"
 export LD_LIBRARY_PATH

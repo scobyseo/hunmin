@@ -263,11 +263,21 @@ static void publish_mode(HunminIbusEngine *self) {
 /* ------------------------------------------------------------ the vfuncs */
 
 /* Record a key the engine did not take; the shared ev carries the raw keyval
- * as a TEXT event, the same convention fcitx5's personal log uses for F9. */
-static int declined(guint keyval) {
+ * as a TEXT event, the same convention fcitx5's personal log uses for F9.
+ * `state` is the IBus event word so a RELEASE is marked as one: it is declined
+ * like any other key but it is not a key press, and the sink drops it
+ * (docs/trace-spec.md §"Personal key log", issue #359). */
+static int declined(guint keyval, guint state) {
+#ifdef HUNMIN_TRACE
     const hunmin_key_event ev = { .base = keyval, .id = HUNMIN_KEY_TEXT };
     HUNMIN_TRACE_MODE(-1); /* no state change follows a declined key */
-    HUNMIN_TRACE_EVENT(&ev, 0, keyval);
+    HUNMIN_TRACE_EVENT(&ev, 0, keyval, (state & IBUS_RELEASE_MASK) != 0);
+#else
+    /* A shipped engine has no sink: the two arguments exist only to describe
+     * the key to one. */
+    (void)keyval;
+    (void)state;
+#endif
     return FALSE;
 }
 
@@ -276,17 +286,17 @@ static gboolean hunmin_process_key_event(IBusEngine *engine, guint keyval, guint
     (void)keycode;
     HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(engine);
     HUNMIN_TRACE_RESET();
-    if (self->state == NULL) return declined(keyval);
+    if (self->state == NULL) return declined(keyval, state);
     /* R3's platform-local half: a secure field receives the raw key. The
      * composition was already purged when the content-type signal arrived; do
      * not reset again here, or every key would publish an empty preedit. */
-    if (hunmin_editor_hint_should_bypass_engine(self->editor_hint)) return declined(keyval);
+    if (hunmin_editor_hint_should_bypass_engine(self->editor_hint)) return declined(keyval, state);
     /* IBus delivers releases too; the key path is press-driven. */
-    if (state & IBUS_RELEASE_MASK) return declined(keyval);
+    if (state & IBUS_RELEASE_MASK) return declined(keyval, state);
     /* A bare modifier is not composition input and must not end the word in
      * flight (fcitx5's adapter makes the same exception for Shift). */
     if (keyval == IBUS_KEY_Shift_L || keyval == IBUS_KEY_Shift_R)
-        return declined(keyval);
+        return declined(keyval, state);
 
     /* The Hanja window's open/close key is outside the printable window the
      * state feeds; presentation is this object's half (fcitx5's F9 split).
@@ -303,7 +313,7 @@ static gboolean hunmin_process_key_event(IBusEngine *engine, guint keyval, guint
     if (keyval == IBUS_KEY_Hangul_Hanja || keyval == IBUS_KEY_Control_R) {
         const int used = hunmin_state_toggle_candidates(self->state) ? TRUE : FALSE;
         const hunmin_key_event ev = { .base = keyval, .id = HUNMIN_KEY_TEXT };
-        HUNMIN_TRACE_EVENT(&ev, used, keyval);
+        HUNMIN_TRACE_EVENT(&ev, used, keyval, 0);
         return used;
     }
 
@@ -336,7 +346,7 @@ static gboolean hunmin_process_key_event(IBusEngine *engine, guint keyval, guint
      * readable, and with `judged` it separates "the person was in Latin" from
      * "the engine switched". */
     HUNMIN_TRACE_MODE(hunmin_state_language(self->state));
-    HUNMIN_TRACE_EVENT(&ev, used, keyval);
+    HUNMIN_TRACE_EVENT(&ev, used, keyval, 0);
     publish_mode(self);
     return used;
 }

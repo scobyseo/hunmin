@@ -37,12 +37,31 @@ FILE *traceSink() {
     }
     return sink;
 }
+/* Write `s` as a JSON string, quotes included, escaping EVERYTHING JSON requires:
+ * the quote and the backslash, the three short forms, and every other control
+ * character as \u00XX. This is the Android recorder's rule (HunminTraceRecorder
+ * .escape) written in C++, and it is spelled out here rather than taken from
+ * cJSON because a TIP is loaded by registry path and links whatever engine
+ * archive the build found -- under MSVC, hunmin.dll exports the hunmin_* API and
+ * not cJSON_*, so a trace build must not depend on those symbols. The 6-line
+ * loop this replaces escaped only the quote and the backslash, so a raw newline
+ * in a commit or a preedit could split a line and make the capture unparseable
+ * -- the one failure a key log cannot report about itself (issue #359). */
 void traceJson(FILE *f, const std::string &s) {
     fputc('"', f);
-    for (char c : s) {
-        if (c == '"' || c == '\\')
-            fputc('\\', f);
-        fputc(c, f);
+    for (unsigned char c : s) {
+        switch (c) {
+        case '"': fputs("\\\"", f); break;
+        case '\\': fputs("\\\\", f); break;
+        case '\n': fputs("\\n", f); break;
+        case '\r': fputs("\\r", f); break;
+        case '\t': fputs("\\t", f); break;
+        default:
+            if (c < 0x20)
+                fprintf(f, "\\u%04x", c);
+            else
+                fputc(c, f);
+        }
     }
     fputc('"', f);
 }
