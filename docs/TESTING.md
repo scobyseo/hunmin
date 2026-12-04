@@ -264,13 +264,17 @@ been measuring the same thing the PR measured.
 **Which event runs which rung is `.github/workflows/ci.yml`'s routing** — that
 file states it, this one states what each rung CONTAINS.
 
-**As of 2026-11-01 CI has no commit rung and runs two jobs.** The maintainer's
-instructions, verbatim — "now enable mingw test only, and disable all others
-until i request." then "let's disable commit test too. only pr-test is enough." —
-leave `mingw` (a cross-compile) running on every event and `linux` (this PR rung,
-`-LE tier-E1`) on a pull request. Every other job is `if: false` with its
-previous condition kept in a comment beside it; re-enabling one is deleting that
-line.
+**As of 2026-12-04 CI has no commit rung.** The maintainer's instructions of
+2026-11-01, verbatim — "now enable mingw test only, and disable all others until
+i request." then "let's disable commit test too. only pr-test is enough." — are
+why it is absent. **What each rung contains is the routing table at the top of
+`.github/workflows/ci.yml`**, one home, cited here rather than copied: `mingw` on
+every event; `linux` (this PR rung, `-LE tier-E1`) on a pull request; the
+packaging jobs, `windows-tsf`, `nightly-fuzz` and — since 2026-12-04 — the
+`android (emulator)` job (E0/E1 on device plus both E2 suites) on the nightly
+rung. That last one is issue #368's own lesson: with the job `if: false`, no
+trigger reached the only place the device tiers run, so four failing Espresso
+assertions sat inside a green CI for two months.
 
 So **this commit level is a LOCAL selection**, not a CI job: `ctest -L guard` is
 how a person gates their own commit, and the PR rung contains the same tests

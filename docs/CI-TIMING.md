@@ -622,13 +622,21 @@ The third one had holes, and they are fixed here.
 
 ### How it runs
 
-Enabled jobs only, from `.github/workflows/ci.yml` as it stands: **`linux`**, on
-pull requests, ceiling 3 minutes; **`mingw`**, on every trigger, ceiling 3
-minutes, build-only (no ctest). `android`, `deb`, `android-release`, `windows`
-and `nightly-fuzz` all carry `if: false`. And nothing runs at all today: issue
-#102 is the account-level billing failure, and the repository reports
-`actions/permissions: enabled=false` (checked 2026-11-04), so every job starts
-and dies in seconds.
+**The set of enabled jobs is the routing table at the top of
+`.github/workflows/ci.yml`, and it is not restated here.** This paragraph was
+where it used to live, and it drifted: measured 2026-12-04 it named `linux` and
+`mingw` as the only enabled jobs while `deb`, `ibus-jammy`, `ibus-jammy-package`,
+`windows-tsf`, `nightly-fuzz` and (since that day) `android` were running on the
+nightly or PR rung. A figure with one home cannot drift; a second copy always
+does.
+
+Account-level billing (issue #102) no longer gates runs: it closed 2026-11-08,
+and both rungs have run since — PR #370 on 2026-12-04 (linux 3m50s, mingw 35s,
+windows 28s, all passing) and that night's schedule (linux, mingw, deb,
+windows-tsf and fuzz passing; the two ibus jobs cancelled mid-install). The
+`android` job joined the nightly rung on 2026-12-04 (issue #368): it is the only
+trigger path to the device tiers, and its 45-minute ceiling is why it is not on
+the PR rung.
 
 ### Where the time goes
 
@@ -731,7 +739,9 @@ without knowing its own expected cost, which is the number under measurement.
 - D3's stage directories (`/tmp/hunmin-d3.*`, with `fcitx5.log`,
   `harness.log` and the gate dump) are deleted unless `HUNMIN_D3_KEEP=1`. D3
   skips on the runner, so this is a local-debug gap, not a CI one.
-- The `android` job's emulator log-on-failure step lives inside a disabled job.
+- The `android` job's emulator log-on-failure step was inside a disabled job
+  until 2026-12-04, when the job joined the nightly rung (issue #368). What is
+  still missing is a run: the job had not executed since 2026-11-01.
 
 **Evidence status.** None of the above has run in CI: the workflow is disabled
 at the account level, so the two workflow edits are unexecuted and are recorded
@@ -845,6 +855,65 @@ issue #316's lanes: the original `engine-d3-ibus` would have hit it on the
 first nightly too — the job had never run in CI before this dispatch.
 
 ---
+
+### 8b. apt: the ceiling is the clock, the retries belong to the URI (2026-12-04)
+
+Measured from the nightly rung's last eight runs (`gh run list --event schedule
+--limit 8`, 2026-12-04). Five of the six most recent did not succeed, and **three
+of those five stopped in an apt step**:
+
+| run | conclusion | the job that decided it | apt |
+|---|---|---|---|
+| 47263120413 | cancelled | `ibus-jammy`, in **Install build and D3 deps** (3-min ceiling) | yes |
+| 47014478281 | cancelled | `ibus-jammy-package`, in **Install build deps** → `apt-get update` (5-min ceiling) | yes |
+| 46739721794 | success | — | — |
+| 46425224384 | failure | `linux`, `deb`, `nightly-fuzz`, all at `apt-get install` (503 / Connection failed) | yes |
+| 46258285991 | failure | `Windows TSF tier F1` | no |
+| 46140006786 | failure | `deb`, `modes-rewrites-selfcheck` | no (fixed in #345) |
+
+**What consumed the 5 minutes** (47014478281, job 143940390867):
+
+```
+01:47:42  apt-get update starts
+01:48:17  first Ign:                                35 s
+01:48:17 → 01:48:49  Ign: at +0,+1,+2,+4,+8,+16 s  32 s   (apt's backoff)
+01:48:49 → 01:52:54  no output at all             245 s   (cut by the ceiling)
+```
+
+245 s is consistent with two fetches left on apt's default
+`Acquire::http::Timeout` of 120 s, and that run's URIs were **32 ×
+`http://azure.archive.ubuntu.com` and 4 × `https://archive.ubuntu.com`**. The
+flag the workflow carried, `Acquire::https::Timeout=30`, governed the four and
+not the thirty-two — on the http path `Retries=5` only multiplied the attempts.
+
+**The arithmetic, and where it closes.** Worst case per job is (URIs) ×
+(attempts) × (timeout), and the ceiling is per job while the timeout is per URI:
+
+| settings | per URI | worst case |
+|---|---|---|
+| before (`https=30`, `Retries=5`, http default 120) | 6 × 120 = 720 s | unbounded in practice; the job ceiling is the only bound |
+| now (`http=15`, `https=15`, `Retries=2`) | 3 × 15 = 45 s | 36 × 45 = 1620 s |
+| (`http=15`, `https=15`, `Retries=0`) | 15 s | 36 × 15 = 540 s |
+
+So per-URI tuning cannot *guarantee* a 300 s job. Replayed against the measured
+run the current setting fits: 35 s → ~15-20 s for the initial attempt, the 32 s
+backoff unchanged, two 120 s defaults → two 15 s, i.e. ~80 s of apt against the
+312 s actually spent, leaving ~175 s of a 300 s job for setup, checkbuilddeps,
+build and upload. For a hard bound the wall clock has to be cut directly
+(`timeout 200 sudo apt-get ...`), and that is incompatible with retrying the
+whole command — retries belong to the URI, the ceiling belongs to the clock.
+
+**Applied 2026-12-04** (#371): both schemes on every apt line in `ci.yml` and
+`release.yml`, `Retries=2`. **Not applied**: either jammy ceiling — 3 min
+(`ibus-jammy`) and 5 min (`ibus-jammy-package`), §8 has what those jobs last
+measured — because a red night is currently as likely to be the install as the
+tier, and the number should be re-read after a few nights of the new setting
+rather than moved on one replay.
+
+**Not claimed**: that the 245 s stall is two 120 s timeouts — the log shows no
+traffic in that window, so the duration is consistent with it, not proof of which
+fetch hung; and that the other two non-success runs are unrelated to CI
+reliability, only that they are not this step.
 
 ## 6. The local budgets were already over on master; the T3-3 delta (2026-11-22)
 
