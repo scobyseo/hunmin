@@ -30,7 +30,7 @@ import argparse
 import pathlib
 import sys
 
-from PIL import Image
+from PIL import Image  # type: ignore[import] -- Pillow is a build-tool dependency, not a runtime one
 try:  # issue #272 phase 2: one ROOT derivation, with a file-relative fallback
     from _common import ROOT as _COMMON_ROOT
 except ImportError:  # run from outside tools/: derive from this file

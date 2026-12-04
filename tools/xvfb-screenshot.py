@@ -15,10 +15,10 @@ def main() -> int:
         print(__doc__, file=sys.stderr)
         return 2
     try:
-        import gi
+        import gi  # type: ignore[import] -- PyGObject is an optional host dependency
 
         gi.require_version("Gdk", "3.0")
-        from gi.repository import Gdk  # pyright: ignore[reportAttributeAccessIssue] -- gi.repository is dynamic
+        from gi.repository import Gdk  # type: ignore[import] -- dynamic, and an optional host dependency
     except Exception as exc:  # noqa: BLE001 - missing gi is a skip, not a crash
         print(f"xvfb-screenshot: no Gdk via gobject-introspection: {exc}", file=sys.stderr)
         return 77
