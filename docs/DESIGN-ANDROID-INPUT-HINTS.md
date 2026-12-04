@@ -472,7 +472,7 @@ mapping, and the design's no-engine claim is itself the thing to pin:
 | the inputType→mode classification (all modes, the constants asserted) | tier E1 (JVM) | the SecureEditorTest method: javap-verified constants, pure-function decision table, planted regressions per mode |
 | the page policy (secure→English page, numeric→pad, KP9 return memory) | tier E1 | `KeypadState`/pure-model decision tests, the `KeypadModelTest` family |
 | the numeric data contract (`numeric.json`: shape, provenance, id vocabulary) | ctest data check | the `tools/symbol-data-check.py` family, one row per asset |
-| numeric round: pad auto-shows in a NUMBER field, digits and symbols land, return key works | tier E2E | `TestActivity` gains inputType-specific fields; the existing uiautomator round shape |
+| numeric round: pad auto-shows in a NUMBER field, digits and symbols land, return key works | tier E2E | the fixture editor `org.hunmin.testeditor` already has `numberEditor`; the existing uiautomator round shape |
 | secure round: English page forced, raw Latin in the editor, 한/영 inert, trace skipped | tier E2E | the existing Espresso/E2E secure round extended |
 | the engine's non-involvement | tier B/A | `abi` and `schema-contract` unchanged — the negative assertion is the design's claim; the ABI symbol list and the engine data dir gain nothing |
 | email/URI/TYPE_NULL once ruled | E2E or E1 | per the ruling; TYPE_NULL is a device probe |

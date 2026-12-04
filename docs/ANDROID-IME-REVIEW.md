@@ -196,7 +196,6 @@ re-themed to the M3 roles per F4), Compact HUD (shipped).
 | `LayoutRegistry`/`LayoutEntry`/`ToolbarState`/`LayoutMode`/`ToolbarStyle`/`ImeSettings` (LayoutRegistry.kt) | 174 | Layout list logic + mode enum + strip-state value + settings bus | none | Fine, but the file holds five responsibilities — a "kitchen-drawer" file |
 | `PermissionRequestActivity` | 145 | Permission host | VoiceLauncher.hasPermission | Clean; single-purpose |
 | `KeyboardLayoutReceiver` | 101 | Keyboard-layout XML broadcast | none | Clean |
-| `TestActivity`/espresso | — | test-only | — | — |
 
 ### Dependency graph (mechanical, non-test, non-JNI-receiver)
 

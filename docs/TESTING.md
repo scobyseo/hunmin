@@ -1509,10 +1509,39 @@ event's own modifiers.
   cast has no path to succeeding, and a service started that way is not *the*
   IME. The suite instead enables and selects the IME from inside the test process
   with `UiAutomation.executeShellCommand()` (the same shell command
-  `adb shell ime set` runs), focuses a real `EditText` in `TestActivity`, and
-  sends keys with `Instrumentation.sendKeySync()` — the path a hardware keyboard
-  takes, which `ViewActions.typeText()` is not.
-  **Measured on the AVD, 2026-10-13: 12 of 12 tests execute and pass.**
+  `adb shell ime set` runs), brings up the fixture editor `org.hunmin.testeditor`
+  — which lives in its own app process, see the #368 note below — and sends keys
+  with `Instrumentation.sendKeySync()` — the path a hardware keyboard takes, which
+  `ViewActions.typeText()` is not. The result is read back out of the platform's
+  own view tree with UiAutomator: under an IME the app holds no window focus, and
+  the tier's job is to assert what the platform displays rather than what hunmin's
+  own log believes.
+  **Measured on the AVD 2026-12-04 (issue #368): the whole suite executes and
+  passes, four consecutive runs, ~25 s.** Reaching that was a harness change, not
+  a product change. The fixture editor used to be a `TestActivity` inside this
+  app, so the IME service and its client were one process; `dumpsys input_method`
+  then showed the editor served (`mServedInputConnection=Editable...`) beside an
+  IME binding that was a fallback `BaseInputConnection`, so keys reached
+  `onKeyDown`, the engine composed `ㅍ기ㅈ` correctly, and the field stayed `""`
+  because the composition went into a buffer nobody displays. Neither
+  `requestFocus()` versus a tap, nor rebinding the IME after the editor existed,
+  moved it (n=5). With the editor in its own process the same keystream commits
+  `ㅍ기ㅈ`, `dumpsys` shows `mInputBinding=InputBinding{BinderProxy ...}` and
+  `mInputShown=true`, and the suite reads the text back through UiAutomator.
+  **The product was never the cause**: the same keys into the same editor from
+  the shell (`tools/android-e2e.sh`) committed `ㅍ기ㅈ` throughout, and every
+  expected string re-derives from `hunmin-sim`.
+  The suite still proves the surface before asserting on it — `setUp` types a
+  digit and requires it to read back, and a failure prints the `dumpsys
+  input_method` lines — so an arrangement that stops serving the editor reports
+  the harness instead of four correct expectations as failures.
+  `secure_field_does_not_compose_Hangul` asserts a COUNT rather than the letters:
+  the platform exposes a password field masked (`••••` for `pass`), so the claim
+  is "four keys arrived as four characters, not composed syllables", which is
+  exactly what the defect it was born from fails — `퓬ㄴ` is two characters.
+  The 2026-10-13 "12 of 12" figure was the same six `@Test` methods counted
+  twice — `am instrument -r` prints a start record and an end record per test —
+  and `tools/android-espresso.sh` counts end records now.
   The tier found a real adapter defect on its first full run, which is the reason
   it exists: `secure_field_does_not_compose_Hangul` sent `p,a,s,s` into a
   password editor and the field read `퓬ㄴ` with `ime-target=true` — the keys
@@ -1542,9 +1571,12 @@ event's own modifiers.
   `NoSuchMethodException: android.hardware.input.InputManager.getInstance []`,
   the reflective resolution Espresso's event injector needs, so a "whatever is
   attached" default would install the APK on the maintainer's own phone and fail
-  seven times. And the previous `default_input_method` is snapshotted and
-  restored on exit, because `ime set` is a Secure-setting write that survives
-  reboot.
+  seven times. (The suite no longer calls `Espresso.onView()` — it reads the
+  accessibility tree since #368 — so that exact failure is history; the rule stays
+  because `ime set` on someone's own phone changes the keyboard they type on, and
+  a tier is not allowed to do that to a session surface.) And the previous
+  `default_input_method` is snapshotted and restored on exit, because `ime set` is
+  a Secure-setting write that survives reboot.
   **Not covered, and not claimed anywhere:** the candidate-view, Hanja-F9 and
   `inputView` show/hide assertions from the original nine were never reachable
   and remain unwritten.

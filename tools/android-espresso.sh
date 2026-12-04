@@ -16,10 +16,10 @@
 #   have run by hand.
 #
 #   This script is that command, registered in CMakeLists.txt next to the E0/E2
-#   tiers. Its job is narrow: build the instrumentation APK, install it beside
-#   the app, run the suite through `am instrument`, and FAIL if no test ran --
-#   the failure shape this issue is about. What the tests themselves assert is
-#   the suite's business.
+#   tiers. Its job is narrow: build the instrumentation APK and its fixture
+#   editor, install them beside the app, run the suite through `am instrument`,
+#   and FAIL if no test ran -- the failure shape this issue is about. What the
+#   tests themselves assert is the suite's business.
 #
 # HOW THE SUITE DRIVES THE IME, and why this script does not prepare anything:
 #
@@ -27,9 +27,11 @@
 #   selects the IME from inside the test process, through
 #   UiAutomation.executeShellCommand() -- the same shell command `adb shell ime
 #   set` runs, from inside the instrumentation process, so no host-side
-#   preparation of Secure settings is needed. It then focuses a real EditText in
-#   TestActivity and sends keys with Instrumentation.sendKeySync(), which is the
-#   path a hardware keyboard takes.
+#   preparation of Secure settings is needed. It then brings up the fixture
+#   editor (`org.hunmin.testeditor`, a SEPARATE app process -- see the #368 note
+#   below), focuses it, sends keys with Instrumentation.sendKeySync() -- the
+#   path a hardware keyboard takes -- and reads the result back out of the
+#   platform's own view tree with UiAutomator.
 #
 #   The one thing it cannot do is restore the device's previous IME selection:
 #   after `ime set` the hunmin IME stays current until someone changes it back.
@@ -75,6 +77,13 @@ JDK="${JAVA_HOME:-$HOME/toolchains/jdk-17.0.20.1+1}"
 # and on that image the hidden-API surface it needs is not there. So a "use
 # whatever device is attached" default would install hunmin's APK on the
 # maintainer's own phone, select the IME, and fail seven times.
+#
+# The suite no longer calls Espresso.onView() -- since issue #368 it reads the
+# accessibility tree with UiAutomator -- so that exact failure is history. The
+# rule stays, for a reason that did not change: `ime set` on a developer's own
+# phone changes the keyboard they type on, and a tier may not do that to a
+# person's session surface. The AVD is the tier's device, declared and booted
+# here, and the previous selection is restored on exit.
 #
 # So the tier declares its device: HUNMIN_AVD, defaulting to the documented
 # hunmin-e2e. When no AVD of that name exists and no emulator can be booted, it
@@ -177,19 +186,32 @@ export JAVA_HOME="$JDK"
 export PATH="$JDK/bin:$PATH"
 export ANDROID_NDK="${ANDROID_NDK:-$ANDROID_HOME/ndk/27.3.13750724}"
 
-echo "== gradlew assembleDebug assembleDebugAndroidTest"
-./gradlew --quiet :app:assembleDebug :app:assembleDebugAndroidTest \
-  || fail "the instrumentation APK did not build"
+# The fixture editor is a SECOND APP, and it is the point (issue #368): with
+# the editor inside this app, the IME service and its client share a process and
+# the platform hands the IME session a fallback BaseInputConnection -- keys
+# arrive, the engine composes, and the field stays empty. Its own process is
+# what makes the assertions measure the platform instead of a buffer nobody
+# displays. The suite launches it by explicit ComponentName (a launch-intent
+# query is filtered by API 30+ package visibility), so it must be installed.
+EDITOR_PKG="org.hunmin.testeditor"
+EDITOR_APK_REL="testeditor/build/outputs/apk/debug/testeditor-debug.apk"
+
+echo "== gradlew assembleDebug assembleDebugAndroidTest (and the fixture editor)"
+./gradlew --quiet :app:assembleDebug :app:assembleDebugAndroidTest :testeditor:assembleDebug \
+  || fail "the instrumentation APK or the fixture editor did not build"
 
 APP_APK=$(ls "$APP"/app/build/outputs/apk/debug/hunmin-*.apk 2>/dev/null | head -1)
 APP_APK=${APP_APK:-"$APP/app/build/outputs/apk/debug/hunmin-none.apk"}
 TEST_APK="$APP/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
-[ -f "$APP_APK" ]  || fail "no $APP_APK"
-[ -f "$TEST_APK" ] || fail "no $TEST_APK"
+EDITOR_APK="$APP/$EDITOR_APK_REL"
+[ -f "$APP_APK" ]   || fail "no $APP_APK"
+[ -f "$TEST_APK" ]  || fail "no $TEST_APK"
+[ -f "$EDITOR_APK" ] || fail "no $EDITOR_APK (the suite's editor is $EDITOR_PKG)"
 
-echo "== installing both APKs"
-adb install -r -g "$APP_APK"  >/dev/null || fail "adb install (app) failed"
-adb install -r -g "$TEST_APK" >/dev/null || fail "adb install (androidTest) failed"
+echo "== installing the three APKs"
+adb install -r -g "$APP_APK"    >/dev/null || fail "adb install (app) failed"
+adb install -r -g "$TEST_APK"   >/dev/null || fail "adb install (androidTest) failed"
+adb install -r -g "$EDITOR_APK" >/dev/null || fail "adb install (fixture editor) failed"
 
 # --- run --------------------------------------------------------------------
 echo "== am instrument $RUNNER"
@@ -202,21 +224,42 @@ printf '%s\n' "$OUT"
 # A green exit code from am instrument is not enough: `adb shell` returns the
 # remote command's status, and an INSTRUMENTATION_CODE of 0 with zero tests
 # executed is exactly the "Passed having run nothing" shape this issue records.
-tests="$(printf '%s\n' "$OUT" | grep -c '^INSTRUMENTATION_STATUS: test=' || true)"
-bad="$(printf '%s\n' "$OUT" | grep -c '^INSTRUMENTATION_STATUS_CODE: -[12]$' || true)"
+#
+# COUNT END RECORDS, NOT `test=` LINES (measured 2026-12-03, issue #368). With
+# `-r`, `am instrument` prints `INSTRUMENTATION_STATUS: test=<name>` once when a
+# test STARTS (STATUS_CODE 1) and once when it ENDS (STATUS_CODE 0 for a pass,
+# negative for a failure). Counting the `test=` lines therefore doubled every
+# count: this suite has six @Test methods and the script reported "12 tests
+# executed" -- a figure that reached docs/TESTING.md and docs/REMAINING-WORK.md
+# as "12 of 12 tests pass". The 12 was the doubling; the 6 was the suite.
+#
+# So: a test ENDS exactly once, and every end record is a status code of 0 or
+# negative. That is the count. -1 (error) and -2 (failure) are the failures; a
+# -3 (ignored) or -4 (assumption failure) is a test that did not assert, and
+# calling it a failure would be the same "a green run means nothing" trade in
+# the other direction.
+tests="$(printf '%s\n' "$OUT" | grep -cE '^INSTRUMENTATION_STATUS_CODE: (0|-[0-9]+)$' || true)"
+bad="$(printf '%s\n' "$OUT" | grep -cE '^INSTRUMENTATION_STATUS_CODE: -[12]$' || true)"
 [ "${tests:-0}" -gt 0 ] || fail "no test executed: the suite ran nothing (tests=$tests)"
 
 # A failing assertion is a FINDING, not automatically a red build. The tier's
-# first full run measured 12 of 12 passing -- and the run before that caught a
-# real adapter defect (the IME composed Hangul into a password editor), which
-# is the outcome a registered tier is for. The suite asserts; the product is
-# fixed; the defect is recorded in docs/TESTING.md tier E2.
+# first full run passed, and the run before it caught a real adapter defect (the
+# IME composed Hangul into a password editor), which is the outcome a registered
+# tier is for. The suite asserts; the product is fixed; the defect is recorded
+# in docs/TESTING.md tier E2.
 #
-# Three outcomes, and only the first is this script failing:
+# Four outcomes, and only the first is this script failing:
 #   0 tests executed -> FAIL. The suite ran nothing; that is issue #13.
 #   tests executed, none failed -> PASS.
 #   tests executed, some failed -> PASS WITH FAILURES. The suite ran and its
 #     assertions fired, so the failure is the product's, not the harness's.
+#   a test stopped in the COMPOSE-SURFACE PRECONDITION -> PASS WITH FAILURES
+#     too, printed the same way, but read it differently: setUp types a digit and
+#     records what it read back, and every test that asserts composed text
+#     requires it to be that digit (#368). Such a failure is the harness, not the
+#     product -- the message carries the `dumpsys input_method` facts -- and no
+#     assertion in that test measured anything. It exits 0 here for the same
+#     reason the assertion failures do: this script reports, it does not rule.
 if [ "${bad:-0}" -gt 0 ]; then
   echo "PASS WITH FAILURES: $tests tests executed, $bad failed" >&2
   exit 0
