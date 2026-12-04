@@ -40,6 +40,7 @@ comparing the two numbers by hand -- which is why `presses` is printed.
 
 USAGE
   tools/personal-log-check.py --log ~/.local/state/hunmin/key-log-*.jsonl
+  tools/personal-log-check.py --latest        # the newest log in the default dir
   tools/personal-log-check.py --log LOG --json
   tools/personal-log-check.py --selfcheck      # synthesises logs, proves both halves
 """
@@ -250,13 +251,28 @@ def selfcheck():
 def main():
     ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     ap.add_argument("--log", type=pathlib.Path, nargs="+")
+    ap.add_argument("--latest", action="store_true",
+                    help="check the newest key-log-*.jsonl in "
+                         "$XDG_STATE_HOME/hunmin (default ~/.local/state/hunmin)")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--selfcheck", action="store_true")
     args = ap.parse_args()
     if args.selfcheck:
         return selfcheck()
+    if args.latest:
+        if args.log:
+            ap.error("--latest and --log are alternatives")
+        import os
+        state = pathlib.Path(os.environ.get("XDG_STATE_HOME",
+                                            pathlib.Path.home() / ".local" / "state"))
+        found = sorted((state / "hunmin").glob("key-log-*.jsonl"),
+                       key=lambda p: p.stat().st_mtime)
+        if not found:
+            ap.error(f"no key-log-*.jsonl under {state / 'hunmin'} -- is the log enabled?")
+        args.log = [found[-1]]
+        print(f"latest: {args.log[0]}")
     if not args.log:
-        ap.error("--log is an argument, never a default")
+        ap.error("--log (or --latest) is an argument, never a default")
     results = [check(p) for p in args.log]
     if args.json:
         print(json.dumps(results, ensure_ascii=False, indent=1))
