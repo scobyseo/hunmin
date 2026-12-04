@@ -6,6 +6,22 @@ add_executable(expr-test tools/expr_test.c)
 target_include_directories(expr-test PRIVATE libhunmin/src)
 target_sources(expr-test PRIVATE libhunmin/src/expr.c)
 hunmin_add_test(NAME expr-vectors COMMAND expr-test LABELS tier-A)
+add_executable(version-string-test libhunmin/tests/version-string-test.cpp)
+target_link_libraries(version-string-test PRIVATE hunmin GTest::gtest_main)
+target_link_options(version-string-test PRIVATE ${HUNMIN_TEST_LINK_OPTS})
+# The expected value comes from the same CMake line the generated header does:
+# a literal here would be a second home, and the two could drift like the
+# "0.1.0" hunmin_version_string() did (issue #374).
+target_compile_definitions(version-string-test PRIVATE HUNMIN_EXPECT_VERSION="${PROJECT_VERSION}")
+hunmin_add_test(NAME version-string COMMAND version-string-test LABELS tier-A)
+
+# Every home of the version, not only the C string: a bump in CMakeLists.txt
+# alone leaves debian/changelog behind and this is red (docs/SPEC-RELEASE.md
+# REL15). It reads the tree, not a build product, so it needs no data path.
+hunmin_add_test(NAME version-strings-agree
+                COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/version-strings-agree.py
+                LABELS tier-A)
+
 add_executable(editor-hint-test libhunmin/tests/editor-hint-test.cpp)
 target_link_libraries(editor-hint-test PRIVATE hunmin GTest::gtest_main)
 target_link_options(editor-hint-test PRIVATE ${HUNMIN_TEST_LINK_OPTS})
@@ -17,7 +33,7 @@ hunmin_add_test(NAME engine-candidates COMMAND candidate-tables-test LABELS tier
 add_executable(commit-text-test libhunmin/tests/commit-text-test.cpp)
 target_link_libraries(commit-text-test PRIVATE GTest::gtest_main)
 target_link_options(commit-text-test PRIVATE ${HUNMIN_TEST_LINK_OPTS})
-target_include_directories(commit-text-test PRIVATE libhunmin/include libhunmin/src third_party/cJSON)
+target_include_directories(commit-text-test PRIVATE libhunmin/include libhunmin/src ${HUNMIN_GENERATED_DIR} third_party/cJSON)
 # Engine sources are compiled in here, so the dllimport defaults would contradict them (DESIGN-BUILD.md file layout).
 target_compile_definitions(commit-text-test PRIVATE HUNMIN_STATIC)
 target_sources(commit-text-test PRIVATE libhunmin/src/version.c libhunmin/src/tables.c libhunmin/src/schema_loader.c libhunmin/src/expr.c libhunmin/src/ic.c libhunmin/src/candidate_tables.c libhunmin/src/wordset.c third_party/cJSON/cJSON.c)

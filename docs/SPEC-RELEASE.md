@@ -148,6 +148,21 @@ merged by pull request; an agent measures and reports, and records no verdict.
 *Verified by:* `none` — a process requirement; what it buys is read from the
 record, not asserted by a test.
 
+### REL15. The release version has one home, and a release cannot forget it
+
+The release version is written in exactly one place: the root `CMakeLists.txt`
+`project(hunmin ... VERSION x.y.z)` line. Every other home derives from it --
+`hunmin_version_string()` (a generated header), the Android
+`versionName`/`versionCode`, the Windows installer's version, and the release
+script's tag, asset names and notes path. `debian/changelog` is the one home
+that cannot be generated, so it is checked against the project version, and a
+bump that edits only `CMakeLists.txt` is red. *Ruling:* issue #374, 2026-12-04
+-- seven homes carried the version, two disagreed (`hunmin_version_string()`
+said `0.1.0` while the project said `0.3.0`), and nothing compared them.
+*Implementation:* `CMakeLists.txt` (`HUNMIN_GENERATED_DIR`),
+`tools/version-strings-agree.py`, `tools/release-preflight.sh`.
+*Verified by:* `version-strings-agree`, `version-string`.
+
 ## Not requirements (recorded so they are not promoted by accident)
 
 These read like obligations and are measurements a tool derives:

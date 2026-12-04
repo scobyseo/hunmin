@@ -13,6 +13,27 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// The release version has ONE home: the root CMakeLists.txt
+// `project(hunmin LANGUAGES C VERSION x.y.z)` line. The Android homes derive
+// from it -- a hand-edited versionName here disagreed with libhunmin's own
+// string once already (docs/SPEC-RELEASE.md REL15, issue #374).
+// versionCode is derived the same way: major*10000 + minor*100 + patch, so it
+// is monotonic across a version bump and cannot be forgotten either.
+val hunminProjectVersion: String = run {
+    val cmake = rootProject.file("../../CMakeLists.txt")
+    val match = Regex("""project\(\s*hunmin\b[^)]*\bVERSION\s+([0-9]+\.[0-9]+\.[0-9]+)""")
+        .find(cmake.readText())
+        ?: throw GradleException(
+            "no project(hunmin ... VERSION x.y.z) line in ${cmake.path}"
+        )
+    match.groupValues[1]
+}
+
+fun hunminVersionCode(version: String): Int {
+    val (major, minor, patch) = version.split('.').map { it.toInt() }
+    return major * 10_000 + minor * 100 + patch
+}
+
 // The engine's tables ship as APK assets, and they ship from ONE place: the
 // repo's libhunmin/data. Copying them into frontends/android/ would be a second
 // copy of the normative layout definitions -- the exact thing AGENTS.md's
@@ -130,8 +151,8 @@ android {
         // lower would mean a .so nobody has ever run.
         minSdk = 24
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = hunminVersionCode(hunminProjectVersion)
+        versionName = hunminProjectVersion
 
         externalNativeBuild {
             cmake {

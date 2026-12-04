@@ -3,6 +3,14 @@
 # clangd needs a compilation database (gitignored).
 cmake_minimum_required(VERSION 3.22)
 project(hunmin LANGUAGES C VERSION 0.3.0)
+# The version has ONE home: this project() line (docs/SPEC-RELEASE.md REL15,
+# issue #374). Every other string -- hunmin_version_string(), debian/changelog,
+# the Android versionName/versionCode, the Windows installer and the release
+# script's tag/asset names -- is derived from it or refused by
+# tools/version-strings-agree.py. The generated header is the C/C++ derivation.
+set(HUNMIN_GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
+file(MAKE_DIRECTORY ${HUNMIN_GENERATED_DIR})
+configure_file(libhunmin/include/hunmin-version.h.in ${HUNMIN_GENERATED_DIR}/hunmin-version.h @ONLY)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 # MSVC exports via CMAKE_WINDOWS_EXPORT_ALL_SYMBOLS; PE flags stay MinGW-only (DESIGN-BUILD.md).
@@ -28,7 +36,7 @@ endif()
 # One source list, shared for POSIX and static for the Windows TSF TIP (DESIGN-BUILD.md).
 set(HUNMIN_CORE_SOURCES libhunmin/src/version.c libhunmin/src/tables.c libhunmin/src/schema_loader.c libhunmin/src/expr.c libhunmin/src/ic.c libhunmin/src/buffered_preedit.c libhunmin/src/candidate_tables.c libhunmin/src/wordset.c libhunmin/src/hangul_valid.c third_party/cJSON/cJSON.c)
 add_library(hunmin SHARED ${HUNMIN_CORE_SOURCES})
-target_include_directories(hunmin PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/include)
+target_include_directories(hunmin PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/include ${HUNMIN_GENERATED_DIR})
 target_include_directories(hunmin PRIVATE third_party/cJSON libhunmin/src)
 set_target_properties(hunmin PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION 0 POSITION_INDEPENDENT_CODE ON)
 target_compile_definitions(hunmin PRIVATE HUNMIN_BUILDING_DLL HUNMIN_DEFAULT_DATA_DIR=\"${CMAKE_INSTALL_FULL_DATADIR}/hunmin\")
@@ -36,7 +44,7 @@ if(WIN32 AND NOT MSVC)
   target_link_options(hunmin PRIVATE -Wl,--export-all-symbols)
 endif()
 add_library(hunmin_static STATIC ${HUNMIN_CORE_SOURCES})
-target_include_directories(hunmin_static PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/include)
+target_include_directories(hunmin_static PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/include ${HUNMIN_GENERATED_DIR})
 target_include_directories(hunmin_static PRIVATE third_party/cJSON libhunmin/src)
 set_target_properties(hunmin_static PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_definitions(hunmin_static PUBLIC HUNMIN_STATIC)

@@ -151,7 +151,7 @@ writes. *Refuted by:* `none` — the rule is enforced by review, not by a test.
 
 Design decides the package format, the staging layout, the registration
 mechanism and where state is stored. *Children:*
-`docs/SPEC-RELEASE.md` REL1–REL12, `docs/SPEC-TSF.md#§TSF17`.
+`docs/SPEC-RELEASE.md` REL1–REL12 and REL15, `docs/SPEC-TSF.md#§TSF17`.
 *Implemented by:* `tools/build-windows-installer.sh`, `debian/`,
 `frontends/tsf/src/registration.cpp`. *Refuted by:* `none` — clean-machine
 rounds are device-bound.

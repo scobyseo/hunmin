@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the Windows 0.2 installer (issue #99): the release package a user
+# Build the Windows installer (issue #99): the release package a user
 # installs by double-clicking, replacing the dev-period regsvr32-over-a-
 # build-tree staging.
 #
@@ -38,7 +38,11 @@ BUILD=build-msvc
 TSF_BUILD="frontends/tsf/$BUILD"
 OUT="$BUILD/installer"
 STAGE="$OUT/stage"
-APP_VERSION=0.3.0
+# The release version has ONE home: the root CMakeLists project(VERSION) line
+# (docs/SPEC-RELEASE.md REL15, issue #374). A typed literal here is how the
+# installer and libhunmin's own version string drifted apart.
+APP_VERSION=$(sed -n 's/^project(hunmin LANGUAGES C VERSION \([0-9][0-9.]*\)).*/\1/p' CMakeLists.txt)
+[ -n "$APP_VERSION" ] || { echo "no project(hunmin ... VERSION x.y.z) in CMakeLists.txt" >&2; exit 1; }
 GENERATOR="${HUNMIN_CMAKE_GENERATOR:-Visual Studio 17 2022}"
 
 # --- toolchain locations: env override first, then the known shapes ------
