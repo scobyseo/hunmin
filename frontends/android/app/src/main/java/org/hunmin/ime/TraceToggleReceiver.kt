@@ -51,9 +51,17 @@ class TraceToggleReceiver : BroadcastReceiver() {
                 // stored label either way.
                 HunminTraceRecorder.caseLabel = case
                 HunminTraceRecorder.source = source
+                /* The service's extracted data dir, when it exists: a replay of
+                 * this log is only faithful against the same layouts and
+                 * dictionary, and tools/personal-log-check.py requires `data`.
+                 * Absent (first run, before the service extracted) is omitted,
+                 * never written as an empty string. */
+                val data = File(context.filesDir, "hunmin-data")
+                    .takeIf { it.isDirectory }?.absolutePath
                 HunminTraceRecorder.enable(
                     File(context.filesDir, HunminInputMethodService.TRACE_FILE),
                     HunminInputMethodService.DEFAULT_LAYOUT,
+                    data = data,
                 )
                 UiTraceRecorder.enable(
                     File(context.filesDir, HunminInputMethodService.UI_TRACE_FILE), case,
