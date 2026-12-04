@@ -26,6 +26,15 @@
 #include "trace.h"
 #endif /* HUNMIN_TRACE */
 
+#ifdef HUNMIN_TRACE
+/* One trace line. `mode` is the layer's language AFTER the key (a judgement's
+ * switch included), and this is the ONE place the TIP reads it (#374). */
+void CTextService::TraceKey(const hunmin_key_event &ev, const char *commit, const char *preedit, bool consumed) {
+    hunmin_tsf_trace_mode(preedit_ ? hunmin_buffered_preedit_language(preedit_) : -1);
+    hunmin_tsf_trace_event(&ev, commit, preedit, consumed ? 1 : 0);
+}
+#endif
+
 STDMETHODIMP CTextService::OnTestKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lParam, BOOL *pfEat) {
     (void)lParam;
     /* The previous key's deferred doc write runs before this key is
@@ -448,10 +457,11 @@ bool CTextService::IsKeyOfPassage(WPARAM wParam) {
 void CTextService::DrainAndPass(ITfContext *pic, WPARAM wParam, BOOL *pfEat, const char *tag) {
 #ifdef HUNMIN_TRACE
     {
+        hunmin_tsf_trace_reset(); /* one key = one line: no value survives */
         hunmin_key_event ev{};
         ev.base = VkToBase(wParam);
         ev.id = (wParam == VK_RETURN) ? HUNMIN_KEY_ENTER : HUNMIN_KEY_TEXT;
-        hunmin_tsf_trace_event(&ev, "", "", 0);
+        TraceKey(ev, "", "", false);
     }
 #endif
     BoundaryFlush(pic);
@@ -545,6 +555,11 @@ bool CTextService::IsModifierVk(WPARAM wParam) {
  * the boundary drain runs and the key passes (pfEat stays FALSE) -
  * the fcitx/android "used=FALSE => passthrough" contract. */
 void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
+#ifdef HUNMIN_TRACE
+    /* The first call of the key: clear the previous key's commit, preedit and
+     * judgement so nothing can leak across the line boundary (#374). */
+    hunmin_tsf_trace_reset();
+#endif
     /* One snapshot of the modifier state for this event. The chord rule
      * below and the shift bit handed to the engine both read it, so the
      * decision and the bit can never disagree, and the harness's
@@ -569,7 +584,7 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
             hunmin_key_event modEv{};
             modEv.base = static_cast<uint32_t>(wParam);
             modEv.id = HUNMIN_KEY_TEXT;
-            hunmin_tsf_trace_event(&modEv, "", "", 0);
+            TraceKey(modEv, "", "", false);
         }
 #endif
         /* A bare modifier is not text and must not disturb the composition. */
@@ -587,7 +602,7 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
     ev.id = HUNMIN_KEY_TEXT; /* a TSF key of passage never reaches this path */
     if (hunmin_buffered_preedit_classify(preedit_, &ev) != HUNMIN_KEY_FEED) {
 #ifdef HUNMIN_TRACE
-        hunmin_tsf_trace_event(&ev, "", "", 0);
+        TraceKey(ev, "", "", false);
 #endif
         cand_->Close();
         BoundaryFlush(pic);
@@ -609,13 +624,23 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
          * discarded before it was read). */
         if (out.commit && *out.commit)
             InsertText(pic, HunminUtf8ToWide(out.commit));
-#ifdef HUNMIN_TRACE
-        hunmin_tsf_trace_event(&ev, out.commit ? out.commit : "", out.preedit ? out.preedit : "", 0);
-#endif
         /* The engine judged the word it just delivered; the mode change is the
          * frontend's half (ruled 2026-11-01, #164). Asked after the delivery so
-         * the text inserted above is the one the judgement was made on. */
-        ApplyJudgement(pic);
+         * the text inserted above is the one the judgement was made on.
+         *
+         * The trace line comes AFTER it, so `judged` (taken in ApplyJudgement)
+         * and `mode` (the layer's language after the switch) are the ones this
+         * key produced -- the order IBus's key path already has. The strings
+         * are copied first: ApplyJudgement makes engine calls, and out.commit /
+         * out.preedit are borrowed until the next one. */
+#ifdef HUNMIN_TRACE
+        const std::string commitCopy = out.commit ? out.commit : "";
+        const std::string preeditCopy = out.preedit ? out.preedit : "";
+#endif
+        const std::string switched = ApplyJudgement(pic);
+#ifdef HUNMIN_TRACE
+        TraceKey(ev, (commitCopy + switched).c_str(), preeditCopy.c_str(), false);
+#endif
         return;
     }
     /* A per-syllable commit unit would hand text back on a consumed key; the
@@ -624,9 +649,6 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
      * knowing which unit is in use. */
     if (out.commit && *out.commit)
         InsertText(pic, HunminUtf8ToWide(out.commit));
-#ifdef HUNMIN_TRACE
-    hunmin_tsf_trace_event(&ev, out.commit ? out.commit : "", out.preedit ? out.preedit : "", 1);
-#endif
     hunmin_logger.log(" consumed, display len=%zu preedit=%s\n", ComposeDisplay().size(), out.preedit ? out.preedit : "");
     /* R4 (SPEC-MODES ReqMode4): a consumed symbol is a word boundary, so a
      * consumed key CAN deliver the word here -- and the layer judged it in
@@ -635,8 +657,18 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
      * so take it HERE. Mid-word deliveries (the syllable unit's per-syllable
      * commits, a cap flush) answer -1 and this call does nothing -- the same
      * contract the declined path and BoundaryFlush already rely on. */
+#ifdef HUNMIN_TRACE
+    const std::string commitCopy = out.commit ? out.commit : "";
+    const std::string preeditCopy = out.preedit ? out.preedit : "";
+#endif
+    std::string switched;
     if (out.commit && *out.commit)
-        ApplyJudgement(pic);
+        switched = ApplyJudgement(pic);
+#ifdef HUNMIN_TRACE
+    /* After ApplyJudgement: `judged` and the post-switch `mode` belong to this
+     * key's line, and the copies above keep the borrowed strings alive. */
+    TraceKey(ev, (commitCopy + switched).c_str(), preeditCopy.c_str(), true);
+#endif
 
     /* Issue #119: the legacy interim path when the host was detected
      * terminating compositions mid-word (or the env said so); the #98

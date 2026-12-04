@@ -277,8 +277,10 @@ public:
      * the boundary and has already delivered the word in the judged language;
      * this performs the MODE half -- the layer's switch, then the two host
      * surfaces that show it. Called after every key, and it does nothing when
-     * the engine has no judgement. */
-    void ApplyJudgement(ITfContext *pic);
+     * the engine has no judgement. Returns the boundary text the switch itself
+     * inserted (empty in the normal case), which belongs to the key's trace
+     * line the same way fcitx5 adds its own `switched` string. */
+    std::string ApplyJudgement(ITfContext *pic);
     /* ReqMode13's state as THIS delivery can honour it (issue #175, ruled
      * 2026-11-02: "interim model cannot support autoswitch"). The interim path
      * moves the finished word into the document per key, so at its boundary the
@@ -386,6 +388,11 @@ private:
     static bool IsModifierVk(WPARAM wParam);
     void HarvestFinalised();
     void FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat);
+#ifdef HUNMIN_TRACE
+    /* One trace line: the layer's language AFTER the key is the session's
+     * `mode`, so this is the ONE place the TIP reads it (issue #374). */
+    void TraceKey(const hunmin_key_event &ev, const char *commit, const char *preedit, bool consumed);
+#endif
     void CompositionEnd(ITfContext *pic, const std::wstring &text);
     void DetachComposition();
     /* Drop the shown composition WITHOUT delivering or judging it (a hint

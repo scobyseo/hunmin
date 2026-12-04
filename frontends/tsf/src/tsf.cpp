@@ -369,7 +369,10 @@ void CTextService::ApplyAutoswitch() {
     hunmin_buffered_preedit_set_option(preedit_, "autoswitch", AutoswitchOn() ? 1 : 0);
 }
 
-void CTextService::ApplyJudgement(ITfContext *pic) {
+std::string CTextService::ApplyJudgement(ITfContext *pic) {
+    std::string switched;
+    if (!preedit_)
+        return switched;
     /* ReqMode8, ruled 2026-11-01 (#164): the engine judges and delivers the word; the
      * frontend performs the switch. Asking costs one call and answers -1 in the
      * common case (the switch is off, the word was too short, or both readings
@@ -381,20 +384,31 @@ void CTextService::ApplyJudgement(ITfContext *pic) {
      * compartment the host stores, and the langbar. */
     const int judged = hunmin_buffered_preedit_take_judgement(preedit_);
     if (judged < 0)
-        return;
+        return switched;
+#ifdef HUNMIN_TRACE
+    /* Recorded even when it agrees with the current language: the log's
+     * question is "did the engine judge this word?", and a no-switch judgement
+     * is still the engine's answer. IBus writes it at the same point. */
+    hunmin_tsf_trace_judged(judged);
+#endif
     if (judged == hunmin_buffered_preedit_language(preedit_))
-        return; /* already there */
+        return switched; /* already there */
     hunmin_key_result out{};
     if (!hunmin_buffered_preedit_toggle_language(preedit_, &out))
-        return;
+        return switched;
     /* A one-language layer cannot reach here, but the boundary the switch
-     * performs may still hold text; deliver it rather than drop it. */
-    if (out.commit && out.commit[0])
+     * performs may still hold text; deliver it rather than drop it. Copied to
+     * `switched` before the next engine call: the trace line needs it, and
+     * out.commit is borrowed until then. */
+    if (out.commit && out.commit[0]) {
         InsertText(pic, HunminUtf8ToWide(out.commit));
+        switched = out.commit;
+    }
     hangulMode_ = (hunmin_buffered_preedit_language(preedit_) == HUNMIN_LANGUAGE_HANGUL);
     UpdateConversionCompartment();
     UpdateLangBarItem(threadMgr_);
     hunmin_logger.log(" autoswitch -> mode=%s\n", hangulMode_ ? "hangul" : "english");
+    return switched;
 }
 
 void CTextService::ToggleModeCore(ITfContext *pic) {

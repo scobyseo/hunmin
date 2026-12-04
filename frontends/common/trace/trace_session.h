@@ -87,6 +87,11 @@ void hunmin_trace_session_mode(hunmin_trace_session *s, int language);
 void hunmin_trace_session_event(hunmin_trace_session *s, const hunmin_key_event *ev,
                                 int consumed, unsigned int raw, int is_release);
 
+/* The teardown line `{"flush":"<text>"}` a frontend writes when it hands a word
+ * over outside a key (fcitx5's commit point). It opens the sink if this is the
+ * first call, so a log that never typed still has its meta line first. */
+void hunmin_trace_session_flush(hunmin_trace_session *s, const char *text);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

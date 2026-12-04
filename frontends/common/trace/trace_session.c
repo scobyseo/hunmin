@@ -17,8 +17,17 @@
 #include <string.h>
 #include <time.h>
 
+/* The origin's strings are COPIED in, not pointed at: a frontend builds its
+ * origin on the stack (a resolved data path is a local buffer), and the session
+ * outlives it. Measured 2026-12-05: the TIP's data path was a stack buffer, and
+ * the meta line carried the stack's next occupant instead of the directory. */
 struct hunmin_trace_session {
     hunmin_trace_origin origin;
+    char platform_buf[32];
+    char data_buf[2048];
+    char case_buf[64];
+    char dialect_buf[32];
+    char source_buf[512];
     FILE *sink; /* non-NULL once the file (or stderr) is chosen: ISA opened */
     long long opened_ms;
     char commit_buf[512];
@@ -74,12 +83,27 @@ static FILE *trace_sink(hunmin_trace_session *s) {
     return s->sink;
 }
 
+/* An absent value stays absent (NULL), never an empty string pretending to be
+ * one -- the dialect's rule for every optional field. */
+static const char *copy_in(char *dst, size_t cap, const char *src) {
+    if (!src || !*src)
+        return NULL;
+    snprintf(dst, cap, "%s", src);
+    return dst;
+}
+
 hunmin_trace_session *hunmin_trace_session_new(const hunmin_trace_origin *origin) {
     hunmin_trace_session *s = calloc(1, sizeof *s);
     if (!s)
         return NULL;
-    if (origin)
+    if (origin) {
         s->origin = *origin;
+        s->origin.platform = copy_in(s->platform_buf, sizeof s->platform_buf, origin->platform);
+        s->origin.data = copy_in(s->data_buf, sizeof s->data_buf, origin->data);
+        s->origin.case_label = copy_in(s->case_buf, sizeof s->case_buf, origin->case_label);
+        s->origin.dialect = copy_in(s->dialect_buf, sizeof s->dialect_buf, origin->dialect);
+        s->origin.source = copy_in(s->source_buf, sizeof s->source_buf, origin->source);
+    }
     s->judged_lang = -1;
     s->mode_lang = -1;
     s->opened_ms = -1;
@@ -130,6 +154,14 @@ static const char *language_word(int language) {
     if (language < 0)
         return NULL;
     return language == HUNMIN_LANGUAGE_LATIN ? "latin" : "hangul";
+}
+
+void hunmin_trace_session_flush(hunmin_trace_session *s, const char *text) {
+    if (!s)
+        return;
+    FILE *f = trace_sink(s);
+    hunmin_trace_write_flush(f, text);
+    fflush(f);
 }
 
 void hunmin_trace_session_event(hunmin_trace_session *s, const hunmin_key_event *ev,

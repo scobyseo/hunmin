@@ -3,21 +3,25 @@
  *
  * SPDX-License-Identifier: LGPL-2.1-or-later
  *
- * tsf-trace-test.cpp - the TIP's personal key-log sink, asserted (issue #374).
+ * tsf-trace-test.cpp - the TIP's personal key log, asserted (issue #374).
  *
  * The sink used to be an anonymous namespace inside keydispatch.cpp, compiled
  * only under -DHUNMIN_TRACE -- which no CI job passed on Windows, so nothing
  * compiled it and nothing checked what it wrote. This target always compiles
- * it (src/trace.cpp) and asserts the VALUES the TIP supplies, plus the bytes
- * they land as: the field set and its order come from the shared writer, and a
- * TSF-local renderer would be the fourth copy issue #374 removed.
+ * it (src/trace.cpp over the shared session) and asserts the VALUES the TIP
+ * supplies and the bytes they land as: the field set and its order come from
+ * the shared writer, and a TSF-local renderer would be the fourth copy issue
+ * #374 removed.
  *
- * The two defects this covers were both measured on 2026-12-05:
- *   - `meta.data` was read from HUNMIN_DATA_PATH, which the TIP never sets
- *     (its own source is HUNMIN_DATA_DIR / <module>\data), so a real capture
- *     was refused by tools/personal-log-check.py: "meta lacks data";
+ * What each case is here for:
+ *   - `meta.data` was read from HUNMIN_DATA_PATH, which the TIP never sets (its
+ *     own source is HUNMIN_DATA_DIR / <module>\data), so a real capture was
+ *     refused by tools/personal-log-check.py: "meta lacks data" (2026-12-05);
  *   - `meta.layout` was the literal "", so the id the engine resolved never
- *     reached the log.
+ *     reached the log;
+ *   - `judged`/`mode`/`t` were absent from every TSF line while IBus wrote
+ *     them: the four logs carried different information in the same format;
+ *   - `reset` is what keeps one key's values out of the next key's line.
  */
 #include <gtest/gtest.h>
 
@@ -64,7 +68,7 @@ std::vector<std::string> readLines(const std::string &path) {
 }
 
 /* The field ORDER is the dialect's, so a TSF-only reorder must be visible as
- * a byte fact rather than as prose. Returns false when `needle` is absent. */
+ * a byte fact rather than as prose. */
 bool inOrder(const std::string &line, const std::vector<std::string> &needles) {
     size_t at = 0;
     for (const std::string &n : needles) {
@@ -75,6 +79,8 @@ bool inOrder(const std::string &line, const std::vector<std::string> &needles) {
     }
     return true;
 }
+
+cJSON *field(cJSON *object, const char *name) { return cJSON_GetObjectItemCaseSensitive(object, name); }
 
 } // namespace
 
@@ -88,18 +94,27 @@ TEST(Trace, MetaNamesTheProducerAndTheDataItRead) {
     _putenv_s("HUNMIN_TRACE_OUT", log.c_str());
     hunmin_tsf_trace_set_layout("sin3-p2");
 
+    /* Key 1: the engine judged the word Latin and switched; the layer is Latin
+     * after the key, Hangul was the mode the key was typed in. */
+    hunmin_tsf_trace_reset();
+    hunmin_tsf_trace_judged(HUNMIN_LANGUAGE_LATIN);
+    hunmin_tsf_trace_mode(HUNMIN_LANGUAGE_LATIN);
     hunmin_key_event press{};
     press.base = 'd';
     press.id = HUNMIN_KEY_TEXT;
     hunmin_tsf_trace_event(&press, "", "ㅇ", 1);
 
+    /* Key 2: no judgement (the engine kept the language), mode still known. */
+    hunmin_tsf_trace_reset();
+    hunmin_tsf_trace_mode(HUNMIN_LANGUAGE_LATIN);
     hunmin_key_event space{};
     space.base = ' ';
     space.id = HUNMIN_KEY_TEXT;
     hunmin_tsf_trace_event(&space, "안", "", 0);
 
-    /* Every escape kind in one field, through the shared writer: quote,
-     * backslash, \n, \t, and a control character only \u00XX can write. */
+    /* Key 3: reset and then nothing set -- the previous key's judgement and mode
+     * must NOT leak into this line, and every escape kind rides one field. */
+    hunmin_tsf_trace_reset();
     hunmin_key_event nasty{};
     nasty.base = 'q';
     nasty.id = HUNMIN_KEY_TEXT;
@@ -107,78 +122,92 @@ TEST(Trace, MetaNamesTheProducerAndTheDataItRead) {
 
     const std::vector<std::string> lines = readLines(log);
     remove(log.c_str());
-    ASSERT_EQ(4u, lines.size()) << "meta + three events, one line each:\n" << (lines.empty() ? "" : lines[0]);
+    ASSERT_EQ(4u, lines.size()) << "meta + three events, one line each";
 
     /* --- the meta line ---------------------------------------------------- */
     const std::string &metaLine = lines[0];
     cJSON *root = cJSON_Parse(metaLine.c_str());
     ASSERT_NE(nullptr, root) << "meta is not JSON: " << metaLine;
-    cJSON *meta = cJSON_GetObjectItemCaseSensitive(root, "meta");
+    cJSON *meta = field(root, "meta");
     ASSERT_TRUE(cJSON_IsObject(meta)) << metaLine;
 
-    cJSON *platform = cJSON_GetObjectItemCaseSensitive(meta, "platform");
+    cJSON *platform = field(meta, "platform");
     ASSERT_TRUE(cJSON_IsString(platform)) << metaLine;
     EXPECT_STREQ("win32", platform->valuestring);
 
-    cJSON *layout = cJSON_GetObjectItemCaseSensitive(meta, "layout");
-    ASSERT_TRUE(cJSON_IsString(layout)) << "meta.layout must be present (checker requires it): " << metaLine;
+    cJSON *layout = field(meta, "layout");
+    ASSERT_TRUE(cJSON_IsString(layout)) << "meta.layout must be present (the checker requires it): " << metaLine;
     EXPECT_STREQ("sin3-p2", layout->valuestring) << "the id the slot resolved, not the literal empty string";
 
-    cJSON *data = cJSON_GetObjectItemCaseSensitive(meta, "data");
+    cJSON *data = field(meta, "data");
     ASSERT_TRUE(cJSON_IsString(data)) << "meta.data is what tools/personal-log-check.py requires: " << metaLine;
     EXPECT_EQ(std::string(HUNMIN_TSF_DATA_DIR), data->valuestring) << "the directory the engine resolved";
 
-    cJSON *dialect = cJSON_GetObjectItemCaseSensitive(meta, "dialect");
+    cJSON *dialect = field(meta, "dialect");
     ASSERT_TRUE(cJSON_IsString(dialect)) << metaLine;
     EXPECT_STREQ("personal-key", dialect->valuestring);
 
-    cJSON *started = cJSON_GetObjectItemCaseSensitive(meta, "started");
+    cJSON *started = field(meta, "started");
     ASSERT_TRUE(cJSON_IsString(started)) << metaLine;
     EXPECT_EQ(20u, strlen(started->valuestring)) << "UTC ISO-8601: " << started->valuestring;
     EXPECT_EQ('Z', started->valuestring[19]) << started->valuestring;
 
     /* The build-time revision (issue #374's first half), from the same header
      * the sink includes: a log analysed days later must name its build. */
-    cJSON *engine = cJSON_GetObjectItemCaseSensitive(meta, "engine");
+    cJSON *engine = field(meta, "engine");
     ASSERT_TRUE(cJSON_IsString(engine)) << metaLine;
     EXPECT_STREQ(HUNMIN_BUILD_ID, engine->valuestring);
 
     /* Absent values are omitted, never invented: no provenance fields here. */
-    EXPECT_EQ(nullptr, cJSON_GetObjectItemCaseSensitive(meta, "source")) << metaLine;
-    EXPECT_EQ(nullptr, cJSON_GetObjectItemCaseSensitive(meta, "resumed")) << metaLine;
+    EXPECT_EQ(nullptr, field(meta, "source")) << metaLine;
+    EXPECT_EQ(nullptr, field(meta, "resumed")) << metaLine;
 
     /* Order: the dialect's, once (frontends/common/trace/trace_dialect.c). */
     EXPECT_TRUE(inOrder(metaLine,
                         {"\"platform\"", "\"layout\"", "\"data\"", "\"case\"", "\"dialect\"",
                          "\"started\"", "\"engine\""}))
         << metaLine;
-
     cJSON_Delete(root);
 
-    /* --- the event lines -------------------------------------------------- */
+    /* --- key 1: the judgement, the mode, the clock ------------------------ */
     cJSON *first = cJSON_Parse(lines[1].c_str());
     ASSERT_NE(nullptr, first) << lines[1];
-    cJSON *in = cJSON_GetObjectItemCaseSensitive(first, "in");
+    cJSON *in = field(first, "in");
     ASSERT_TRUE(cJSON_IsObject(in)) << lines[1];
-    EXPECT_EQ((int)'d', cJSON_GetObjectItemCaseSensitive(in, "base")->valueint);
-    EXPECT_STREQ("ㅇ", cJSON_GetObjectItemCaseSensitive(first, "preedit")->valuestring);
-    EXPECT_TRUE(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(first, "consumed")));
-    /* The TIP has no session clock: `t` is omitted rather than faked. */
-    EXPECT_EQ(nullptr, cJSON_GetObjectItemCaseSensitive(first, "t")) << lines[1];
+    EXPECT_EQ((int)'d', field(in, "base")->valueint);
+    EXPECT_STREQ("ㅇ", field(first, "preedit")->valuestring);
+    EXPECT_TRUE(cJSON_IsTrue(field(first, "consumed")));
+    cJSON *judged = field(first, "judged");
+    ASSERT_TRUE(cJSON_IsString(judged)) << "the engine judged this word: " << lines[1];
+    EXPECT_STREQ("latin", judged->valuestring) << lines[1];
+    cJSON *mode = field(first, "mode");
+    ASSERT_TRUE(cJSON_IsString(mode)) << lines[1];
+    EXPECT_STREQ("latin", mode->valuestring) << "the layer's language AFTER the key";
+    cJSON *t1 = field(first, "t");
+    ASSERT_TRUE(cJSON_IsNumber(t1)) << "the session clock, borrowed from GetTickCount64: " << lines[1];
+    const double firstT = t1->valuedouble;
     cJSON_Delete(first);
 
+    /* --- key 2: a key with no judgement, still a mode --------------------- */
     cJSON *second = cJSON_Parse(lines[2].c_str());
     ASSERT_NE(nullptr, second) << lines[2];
-    EXPECT_STREQ("안", cJSON_GetObjectItemCaseSensitive(second, "commit")->valuestring);
-    EXPECT_STREQ("", cJSON_GetObjectItemCaseSensitive(second, "preedit")->valuestring)
+    EXPECT_STREQ("안", field(second, "commit")->valuestring);
+    EXPECT_STREQ("", field(second, "preedit")->valuestring)
         << "an empty value is written, not omitted: the dialect says so";
-    EXPECT_TRUE(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(second, "consumed")));
+    EXPECT_TRUE(cJSON_IsFalse(field(second, "consumed")));
+    EXPECT_EQ(nullptr, field(second, "judged")) << "no judgement this key: " << lines[2];
+    EXPECT_STREQ("latin", field(second, "mode")->valuestring) << lines[2];
+    cJSON *t2 = field(second, "t");
+    ASSERT_TRUE(cJSON_IsNumber(t2)) << lines[2];
+    EXPECT_GE(t2->valuedouble, firstT) << "monotone: " << lines[2];
     cJSON_Delete(second);
 
-    /* The escaping is the shared writer's, so the TSF's line has to show it. */
-    EXPECT_NE(std::string::npos, lines[3].find("\"a\\\"b\\\\c\\nd\\te\\u0001f\"")) << lines[3];
+    /* --- key 3: nothing leaked, and the escaping is the shared writer's --- */
     cJSON *third = cJSON_Parse(lines[3].c_str());
     ASSERT_NE(nullptr, third) << "the escaped line must still parse: " << lines[3];
-    EXPECT_STREQ("a\"b\\c\nd\te\x01" "f", cJSON_GetObjectItemCaseSensitive(third, "preedit")->valuestring);
+    EXPECT_EQ(nullptr, field(third, "judged")) << "key 1's judgement must not follow: " << lines[3];
+    EXPECT_EQ(nullptr, field(third, "mode")) << "key 2's mode must not follow: " << lines[3];
+    EXPECT_NE(std::string::npos, lines[3].find("\"a\\\"b\\\\c\\nd\\te\\u0001f\"")) << lines[3];
+    EXPECT_STREQ("a\"b\\c\nd\te\x01" "f", field(third, "preedit")->valuestring);
     cJSON_Delete(third);
 }

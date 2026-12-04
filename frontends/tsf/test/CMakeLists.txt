@@ -110,6 +110,7 @@ endif()
 # configure compiles it. It asserts meta.data/layout/engine and the escaping.
 add_executable(tsf-trace-writer tsf-trace-test.cpp
     ../src/trace.cpp ../src/datadir.cpp
+    ${HUNMIN_TSF_REPO_ROOT}/frontends/common/trace/trace_session.c
     ${HUNMIN_TSF_REPO_ROOT}/frontends/common/trace/trace_dialect.c
     ${HUNMIN_TSF_REPO_ROOT}/third_party/cJSON/cJSON.c)
 target_compile_definitions(tsf-trace-writer PRIVATE UNICODE _UNICODE)
