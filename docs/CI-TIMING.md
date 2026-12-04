@@ -856,6 +856,65 @@ first nightly too — the job had never run in CI before this dispatch.
 
 ---
 
+### 8b. apt: the ceiling is the clock, the retries belong to the URI (2026-12-04)
+
+Measured from the nightly rung's last eight runs (`gh run list --event schedule
+--limit 8`, 2026-12-04). Five of the six most recent did not succeed, and **three
+of those five stopped in an apt step**:
+
+| run | conclusion | the job that decided it | apt |
+|---|---|---|---|
+| 47263120413 | cancelled | `ibus-jammy`, in **Install build and D3 deps** (3-min ceiling) | yes |
+| 47014478281 | cancelled | `ibus-jammy-package`, in **Install build deps** → `apt-get update` (5-min ceiling) | yes |
+| 46739721794 | success | — | — |
+| 46425224384 | failure | `linux`, `deb`, `nightly-fuzz`, all at `apt-get install` (503 / Connection failed) | yes |
+| 46258285991 | failure | `Windows TSF tier F1` | no |
+| 46140006786 | failure | `deb`, `modes-rewrites-selfcheck` | no (fixed in #345) |
+
+**What consumed the 5 minutes** (47014478281, job 143940390867):
+
+```
+01:47:42  apt-get update starts
+01:48:17  first Ign:                                35 s
+01:48:17 → 01:48:49  Ign: at +0,+1,+2,+4,+8,+16 s  32 s   (apt's backoff)
+01:48:49 → 01:52:54  no output at all             245 s   (cut by the ceiling)
+```
+
+245 s is consistent with two fetches left on apt's default
+`Acquire::http::Timeout` of 120 s, and that run's URIs were **32 ×
+`http://azure.archive.ubuntu.com` and 4 × `https://archive.ubuntu.com`**. The
+flag the workflow carried, `Acquire::https::Timeout=30`, governed the four and
+not the thirty-two — on the http path `Retries=5` only multiplied the attempts.
+
+**The arithmetic, and where it closes.** Worst case per job is (URIs) ×
+(attempts) × (timeout), and the ceiling is per job while the timeout is per URI:
+
+| settings | per URI | worst case |
+|---|---|---|
+| before (`https=30`, `Retries=5`, http default 120) | 6 × 120 = 720 s | unbounded in practice; the job ceiling is the only bound |
+| now (`http=15`, `https=15`, `Retries=2`) | 3 × 15 = 45 s | 36 × 45 = 1620 s |
+| (`http=15`, `https=15`, `Retries=0`) | 15 s | 36 × 15 = 540 s |
+
+So per-URI tuning cannot *guarantee* a 300 s job. Replayed against the measured
+run the current setting fits: 35 s → ~15-20 s for the initial attempt, the 32 s
+backoff unchanged, two 120 s defaults → two 15 s, i.e. ~80 s of apt against the
+312 s actually spent, leaving ~175 s of a 300 s job for setup, checkbuilddeps,
+build and upload. For a hard bound the wall clock has to be cut directly
+(`timeout 200 sudo apt-get ...`), and that is incompatible with retrying the
+whole command — retries belong to the URI, the ceiling belongs to the clock.
+
+**Applied 2026-12-04** (#371): both schemes on every apt line in `ci.yml` and
+`release.yml`, `Retries=2`. **Not applied**: either jammy ceiling — 3 min
+(`ibus-jammy`) and 5 min (`ibus-jammy-package`), §8 has what those jobs last
+measured — because a red night is currently as likely to be the install as the
+tier, and the number should be re-read after a few nights of the new setting
+rather than moved on one replay.
+
+**Not claimed**: that the 245 s stall is two 120 s timeouts — the log shows no
+traffic in that window, so the duration is consistent with it, not proof of which
+fetch hung; and that the other two non-success runs are unrelated to CI
+reliability, only that they are not this step.
+
 ## 6. The local budgets were already over on master; the T3-3 delta (2026-11-22)
 
 Measured for issue #299 before pushing its tests, on this host (16 cores,
