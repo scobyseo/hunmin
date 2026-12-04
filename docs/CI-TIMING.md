@@ -622,13 +622,21 @@ The third one had holes, and they are fixed here.
 
 ### How it runs
 
-Enabled jobs only, from `.github/workflows/ci.yml` as it stands: **`linux`**, on
-pull requests, ceiling 3 minutes; **`mingw`**, on every trigger, ceiling 3
-minutes, build-only (no ctest). `android`, `deb`, `android-release`, `windows`
-and `nightly-fuzz` all carry `if: false`. And nothing runs at all today: issue
-#102 is the account-level billing failure, and the repository reports
-`actions/permissions: enabled=false` (checked 2026-11-04), so every job starts
-and dies in seconds.
+**The set of enabled jobs is the routing table at the top of
+`.github/workflows/ci.yml`, and it is not restated here.** This paragraph was
+where it used to live, and it drifted: measured 2026-12-04 it named `linux` and
+`mingw` as the only enabled jobs while `deb`, `ibus-jammy`, `ibus-jammy-package`,
+`windows-tsf`, `nightly-fuzz` and (since that day) `android` were running on the
+nightly or PR rung. A figure with one home cannot drift; a second copy always
+does.
+
+Account-level billing (issue #102) no longer gates runs: it closed 2026-11-08,
+and both rungs have run since — PR #370 on 2026-12-04 (linux 3m50s, mingw 35s,
+windows 28s, all passing) and that night's schedule (linux, mingw, deb,
+windows-tsf and fuzz passing; the two ibus jobs cancelled mid-install). The
+`android` job joined the nightly rung on 2026-12-04 (issue #368): it is the only
+trigger path to the device tiers, and its 45-minute ceiling is why it is not on
+the PR rung.
 
 ### Where the time goes
 
@@ -731,7 +739,9 @@ without knowing its own expected cost, which is the number under measurement.
 - D3's stage directories (`/tmp/hunmin-d3.*`, with `fcitx5.log`,
   `harness.log` and the gate dump) are deleted unless `HUNMIN_D3_KEEP=1`. D3
   skips on the runner, so this is a local-debug gap, not a CI one.
-- The `android` job's emulator log-on-failure step lives inside a disabled job.
+- The `android` job's emulator log-on-failure step was inside a disabled job
+  until 2026-12-04, when the job joined the nightly rung (issue #368). What is
+  still missing is a run: the job had not executed since 2026-11-01.
 
 **Evidence status.** None of the above has run in CI: the workflow is disabled
 at the account level, so the two workflow edits are unexecuted and are recorded

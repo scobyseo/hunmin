@@ -21,17 +21,24 @@ name: ci
 # The two artefacts have different dependency sets by ruling (IBus 1.5.26, no
 # fcitx5, for jammy). The other jobs stay `if: false`.
 #
+# UPDATE 2026-12-04 (issue #368, maintainer request): `android (emulator)` joins
+# the nightly rung. Its absence was not cosmetic -- with `if: false` no trigger
+# reached the only job that runs the device tiers, so four failing Espresso
+# assertions sat inside a green CI and a doc sentence said the suite passed. The
+# PR rung stays off: the AVD boot has a 45-minute ceiling.
+#
 # THERE IS NO COMMIT RUNG IN CI, by the second instruction. docs/TESTING.md's
 # commit level (`ctest -L guard`, 19.4 s on the reference host) stays a LOCAL
 # selection -- that is where a sub-minute gate belongs and how it is meant to be
 # run, and the PR rung contains it anyway.
 #
-# NOTHING HERE RUNS TODAY: issue #102 is the account-level Actions billing
-# failure, and every job it starts dies in about three seconds with "job was not
-# started because recent account payments have failed or your spending limit
-# needs to be increased". So the set below is what runs when #102 is fixed, not
-# evidence about the tree in the meantime -- and which set that should be is the
-# maintainer's call after #102, not this file's.
+# HISTORY, superseded 2026-12-04: issue #102 was the account-level Actions
+# billing failure, and every job it started died in about three seconds with "job
+# was not started because recent account payments have failed or your spending
+# limit needs to be increased". #102 was closed 2026-11-08 and jobs run again --
+# measured 2026-12-04: PR #370 ran linux (3m50s), mingw (35s) and windows (28s)
+# to green, and that night's schedule ran linux, mingw, deb, windows-tsf and the
+# fuzz job to green (the two ibus jobs were cancelled mid-install).
 #
 # The ladder these jobs belong to is docs/TESTING.md §"The three levels"
 # (commit < PR < nightly == release). When they are all on again, the routing is:
@@ -40,8 +47,9 @@ name: ci
 #   pull_request      the PR rung -- linux (`-LE tier-E1`) and mingw only
 #   schedule          nightly -- linux (for the fcitx5 artefact), deb (noble
 #                     artefact), ibus-jammy (22.04 artefact + IBus D1/D2/D3),
-#                     windows-tsf (tier F1), and mingw. The release APK and fuzz
-#                     jobs stay disabled.
+#                     windows-tsf (tier F1), mingw, and android (emulator: E0,
+#                     E1, E2 and the Espresso suite). The release APK job stays
+#                     disabled.
 #   workflow_dispatch everything, by hand
 #
 # Before 2026-11-01 every push paid all of it: 45 min (android), 45 min (deb) and
@@ -422,13 +430,28 @@ jobs:
     #     "green CI is compatible with a broken release build" failure the issue
     #     is about. (Measured: two commits touching tools/android-mutations.py
     #     and debian/rules triggered no run at all.)
-    # DISABLED 2026-11-01 -- see the header. Re-enable with the expression this
-    # replaced:
+    # NIGHTLY RUNG since 2026-12-04 (maintainer request). The reason is measured,
+    # not stylistic: this job is the ONLY trigger path to the device tiers, and
+    # while it carried `if: false` no trigger reached it -- not pull_request, not
+    # schedule, not workflow_dispatch. That is how issue #368's four failing
+    # assertions lived inside a green CI for two months, and how
+    # docs/TESTING.md could say "12 of 12 pass" about a suite of six.
+    #
+    # Nightly only, not the PR rung: an AVD boot is the most expensive thing this
+    # workflow does (45-minute ceiling below; measured 45 min per push before
+    # 2026-11-01), so a PR does not pay for it. `workflow_dispatch` is included
+    # because the header's routing says a manual dispatch runs everything -- and
+    # it is the only way to test a change to this job without waiting a day.
+    #
+    # The PR rung is one edit away; it was this job's condition before 2026-11-01:
     #   github.event_name != 'push' &&
     #   (!cancelled() && !contains(github.event.head_commit.message, '[skip android]'))
-    # An AVD boot is the most expensive thing this workflow does, and the Espresso
-    # E2 tier depends on this job, so the PR rung is where it belongs.
-    if: false
+    #
+    # THE FIRST RUNS ARE THE VERIFICATION, and expect noise: this job has not
+    # executed since 2026-11-01, and the nightly rung's own last six runs were
+    # one success, three failures and two cancellations (measured 2026-12-04,
+    # `gh run list --event schedule`).
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     # NOT 5 minutes: this job downloads the Android SDK, creates an AVD, boots
     # an emulator and runs two instrumentation suites inside it. The SDK install
