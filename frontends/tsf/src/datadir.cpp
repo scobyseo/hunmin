@@ -26,21 +26,36 @@
  * dialog's layout lists can never disagree with the adapter's about where
  * the data came from. */
 hunmin_ctx *hunmin_ctx_from_module() {
+    char dir[MAX_PATH * 3];
+    hunmin_tsf_data_dir(dir, sizeof dir);
+    if (dir[0] == '\0')
+        return nullptr;
+    /* Exactly one directory: the priority chain picks one, and a second entry
+     * would hold the same tree twice (see the additive-search note above). */
+    const char *dirs[1] = {dir};
+    return hunmin_ctx_new(dirs, 1);
+}
+
+/* The resolution itself, and the ONLY copy of it: the engine and the trace's
+ * `meta.data` read the same answer (issue #374). `out` is UTF-8, empty when
+ * nothing was found. */
+void hunmin_tsf_data_dir(char *out, size_t cap) {
     wchar_t envW[MAX_PATH];
     wchar_t modDir[MAX_PATH];
-    char dirs[2][MAX_PATH * 3];
-    int argc = 0;
+
+    if (!out || cap == 0)
+        return;
+    out[0] = '\0';
 
     HMODULE hMod = GetModuleHandleW(L"hunmin-tsf.dll");
     if (!hMod)
-        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)(const void *)hunmin_ctx_from_module, &hMod);
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)(const void *)hunmin_tsf_data_dir, &hMod);
     if (hMod)
         GetModuleFileNameW(hMod, modDir, MAX_PATH);
 
     if (GetEnvironmentVariableW(L"HUNMIN_DATA_DIR", envW, MAX_PATH) > 0 &&
         (GetFileAttributesW(envW) & FILE_ATTRIBUTE_DIRECTORY) == FILE_ATTRIBUTE_DIRECTORY) {
-        WideCharToMultiByte(CP_UTF8, 0, envW, -1, dirs[argc], sizeof(dirs[argc]), nullptr, nullptr);
-        ++argc;
+        WideCharToMultiByte(CP_UTF8, 0, envW, -1, out, (int)cap, nullptr, nullptr);
         hunmin_logger.log("env data dir: %ls\n", envW);
     } else if (hMod) {
         PathRemoveFileSpecW(modDir);
@@ -52,8 +67,7 @@ hunmin_ctx *hunmin_ctx_from_module() {
         if (attrMod != INVALID_FILE_ATTRIBUTES && (attrMod & FILE_ATTRIBUTE_DIRECTORY) == FILE_ATTRIBUTE_DIRECTORY) {
             /* Shipped shape: data beside the module. Do not also climb to the
              * repo - one tree in the search path, or every layout loads twice. */
-            WideCharToMultiByte(CP_UTF8, 0, candMod, -1, dirs[argc], sizeof(dirs[argc]), nullptr, nullptr);
-            ++argc;
+            WideCharToMultiByte(CP_UTF8, 0, candMod, -1, out, (int)cap, nullptr, nullptr);
         } else {
             /* Dev checkout: climb to the repo's libhunmin\data. */
             wchar_t repo[MAX_PATH];
@@ -66,17 +80,11 @@ hunmin_ctx *hunmin_ctx_from_module() {
             hunmin_logger.log("climb=%ls dir=%d\n", cand,
                               (attrRepo != INVALID_FILE_ATTRIBUTES) && ((attrRepo & FILE_ATTRIBUTE_DIRECTORY) == FILE_ATTRIBUTE_DIRECTORY));
             if (attrRepo != INVALID_FILE_ATTRIBUTES && (attrRepo & FILE_ATTRIBUTE_DIRECTORY) == FILE_ATTRIBUTE_DIRECTORY) {
-                WideCharToMultiByte(CP_UTF8, 0, cand, -1, dirs[argc], sizeof(dirs[argc]), nullptr, nullptr);
-                ++argc;
+                WideCharToMultiByte(CP_UTF8, 0, cand, -1, out, (int)cap, nullptr, nullptr);
             }
         }
     }
-    hunmin_logger.log("argc=%d hMod=%p\n", argc, (void *)hMod);
-
-    if (argc == 0)
-        return nullptr;
-    const char *argv2[2] = {dirs[0], dirs[1]};
-    return hunmin_ctx_new(argv2, argc);
+    hunmin_logger.log("data dir resolved=%s\n", out);
 }
 
 void hunmin_tsf_resolve_layout_slot(const hunmin_ctx *ctx, const std::string &stored, const char *def, bool wantHangul, std::string *outId) {

@@ -12,6 +12,10 @@
  */
 #include "tsf.h"
 
+#ifdef HUNMIN_TRACE
+#include "trace.h" /* hunmin_tsf_trace_set_layout: meta.layout for the sink */
+#endif
+
 #include "candidates.h"
 #include "delivery.h"
 #include "displayattr.h" /* the provider forwards + DisplayAttr construction */
@@ -308,6 +312,13 @@ void CTextService::ApplyConfigStore() {
     autoswitch_ = cfg.autoswitch;
     hunmin_tsf_resolve_layout_slot(ctx_, cfg.hangulLayout, kHangulDefaultId, true, &hangulId_);
     hunmin_tsf_resolve_layout_slot(ctx_, cfg.latinLayout, kLatinDefaultId, false, &latinId_);
+#ifdef HUNMIN_TRACE
+    /* The trace's `meta.layout` is the id the ENGINE resolved, not the stored
+     * one a stale registry value may name (the slot check above is the same
+     * acceptance). Re-derived here, the place the slots resolve, so a live
+     * Apply updates the log the way it updates the layer. */
+    hunmin_tsf_trace_set_layout(hangulId_.c_str());
+#endif
     LoadToggleKeys(cfg);
     LoadHanjaKey(cfg);
     /* The candidate window belongs to a composition the ic swap below

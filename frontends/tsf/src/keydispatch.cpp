@@ -18,58 +18,12 @@
 #include <string>
 
 #ifdef HUNMIN_TRACE
-#include <cstdio>
-#include <cstdlib>
-#include <ctime>
-
-#include "hunmin-build-id.h"
-/* The one C/C++ writer (issue #374). It carries the complete explicit escaper,
- * not cJSON, because a TIP is loaded by registry path and links whatever engine
- * archive the build found -- under MSVC, hunmin.dll exports the hunmin_* API
- * and not cJSON_*, so the shared writer is the only one all three can use. */
-#include "trace_dialect.h"
-namespace {
-FILE *traceSink() {
-    static FILE *sink = nullptr;
-    static bool opened = false;
-    if (!opened) {
-        opened = true;
-        const char *path = getenv("HUNMIN_TRACE_OUT");
-        sink = (path && *path) ? fopen(path, "a") : nullptr;
-        if (!sink)
-            sink = stderr;
-        char started[32] = "";
-        const std::time_t wall = std::time(nullptr);
-        if (const std::tm *tm_utc = std::gmtime(&wall))
-            std::strftime(started, sizeof started, "%Y-%m-%dT%H:%M:%SZ", tm_utc);
-        const char *data = std::getenv("HUNMIN_DATA_PATH");
-        /* `engine` is the build-time revision (issue #374): a capture analysed
-         * days later next to another build's capture must say which is which. */
-        hunmin_trace_meta meta{};
-        meta.platform = "win32";
-        meta.layout = "";
-        meta.data = (data && *data) ? data : nullptr;
-        meta.case_label = "personal";
-        meta.dialect = "personal-key";
-        meta.started = started;
-        meta.engine = HUNMIN_BUILD_ID;
-        hunmin_trace_write_meta(sink, &meta);
-        fflush(sink);
-    }
-    return sink;
-}
-void traceEvent(const hunmin_key_event &ev, const std::string &commit, const std::string &preedit, bool consumed) {
-    FILE *f = traceSink();
-    hunmin_trace_event e{};
-    e.key = &ev;
-    e.commit = commit.c_str();
-    e.preedit = preedit.c_str();
-    e.t_ms = -1; /* the TIP has no session clock */
-    e.consumed = consumed ? 1 : 0;
-    hunmin_trace_write_event(f, &e);
-    fflush(f);
-}
-} // namespace
+/* The sink is its own TU (trace.h/trace.cpp): the VALUES are decided there,
+ * the BYTES in frontends/common/trace/trace_dialect.c, and the sink is
+ * compiled and asserted by the `tsf-trace-writer` target even when the TIP is
+ * not built with -DHUNMIN_TRACE -- it used to be compiled by nothing at all
+ * (#374). */
+#include "trace.h"
 #endif /* HUNMIN_TRACE */
 
 STDMETHODIMP CTextService::OnTestKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lParam, BOOL *pfEat) {
@@ -497,7 +451,7 @@ void CTextService::DrainAndPass(ITfContext *pic, WPARAM wParam, BOOL *pfEat, con
         hunmin_key_event ev{};
         ev.base = VkToBase(wParam);
         ev.id = (wParam == VK_RETURN) ? HUNMIN_KEY_ENTER : HUNMIN_KEY_TEXT;
-        traceEvent(ev, "", "", false);
+        hunmin_tsf_trace_event(&ev, "", "", 0);
     }
 #endif
     BoundaryFlush(pic);
@@ -615,7 +569,7 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
             hunmin_key_event modEv{};
             modEv.base = static_cast<uint32_t>(wParam);
             modEv.id = HUNMIN_KEY_TEXT;
-            traceEvent(modEv, "", "", false);
+            hunmin_tsf_trace_event(&modEv, "", "", 0);
         }
 #endif
         /* A bare modifier is not text and must not disturb the composition. */
@@ -633,7 +587,7 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
     ev.id = HUNMIN_KEY_TEXT; /* a TSF key of passage never reaches this path */
     if (hunmin_buffered_preedit_classify(preedit_, &ev) != HUNMIN_KEY_FEED) {
 #ifdef HUNMIN_TRACE
-        traceEvent(ev, "", "", false);
+        hunmin_tsf_trace_event(&ev, "", "", 0);
 #endif
         cand_->Close();
         BoundaryFlush(pic);
@@ -656,7 +610,7 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
         if (out.commit && *out.commit)
             InsertText(pic, HunminUtf8ToWide(out.commit));
 #ifdef HUNMIN_TRACE
-        traceEvent(ev, out.commit ? out.commit : "", out.preedit ? out.preedit : "", false);
+        hunmin_tsf_trace_event(&ev, out.commit ? out.commit : "", out.preedit ? out.preedit : "", 0);
 #endif
         /* The engine judged the word it just delivered; the mode change is the
          * frontend's half (ruled 2026-11-01, #164). Asked after the delivery so
@@ -671,7 +625,7 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
     if (out.commit && *out.commit)
         InsertText(pic, HunminUtf8ToWide(out.commit));
 #ifdef HUNMIN_TRACE
-    traceEvent(ev, out.commit ? out.commit : "", out.preedit ? out.preedit : "", true);
+    hunmin_tsf_trace_event(&ev, out.commit ? out.commit : "", out.preedit ? out.preedit : "", 1);
 #endif
     hunmin_logger.log(" consumed, display len=%zu preedit=%s\n", ComposeDisplay().size(), out.preedit ? out.preedit : "");
     /* R4 (SPEC-MODES ReqMode4): a consumed symbol is a word boundary, so a

@@ -1180,6 +1180,16 @@ jobs:
         run: cmake --build frontends/tsf/build-msvc --config Release
       - name: Run tier F1
         run: ctest --test-dir frontends/tsf/build-msvc -C Release --output-on-failure -L tier-F1
+      # The TIP's trace shape (`-DHUNMIN_TRACE=ON`) is compiled by NO other job:
+      # `trace` is the Linux IBus/fcitx5 pair, and the tier-F1 configure above
+      # leaves the sink out (it turns every tier-F1 run's stderr into a log).
+      # The sink TU itself is covered by tsf-trace-writer above; this step is
+      # the TIP that actually carries it, so the shipped shape cannot rot.
+      - name: Configure TSF trace TIP
+        working-directory: frontends/tsf
+        run: cmake --preset tsf-windows-vs2022 -B build-msvc-trace -DHUNMIN_TRACE=ON -DBUILD_TESTING=OFF
+      - name: Build TSF trace TIP
+        run: cmake --build frontends/tsf/build-msvc-trace --config Release --target hunmin-tsf
 
   # Tier E4: nightly soak / fuzz with LeakSanitizer
   # Runs nightly at 03:00 UTC. Builds with LeakSanitizer, generates random

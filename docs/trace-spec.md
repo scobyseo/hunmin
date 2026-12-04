@@ -350,7 +350,7 @@ copies of the dialect is what let the three escapers drift (issue #374).
 |---|---|---|
 | `platform` | string | always |
 | `layout` | string | always (may be empty when the adapter cannot resolve it) |
-| `data` | string | when the engine's data directory is known |
+| `data` | string | when the engine's data directory is known (`hunmin_tsf_data_dir()` for the TIP; the resolved directory, never a second read of an environment variable) |
 | `case` | string | always |
 | `dialect` | string | always (`personal-key`) |
 | `started` | string | when the sink can read a clock |
@@ -377,17 +377,28 @@ asserts the bytes (`tests/trace/dialect-vector.jsonl`).
 
 **The release rule is the dialect's, not one frontend's.** A key release is not
 an event: fcitx5 returns before its own sink, IBus returns before opening the
-file, and the TSF and Android key paths deliver presses only. `engine-d1-ibus-trace-judged`
+file, and the TSF and Android key paths deliver presses only — the TIP has one
+sink entry point (`hunmin_tsf_trace_event`) and `OnKeyUp` has no call site.
+`engine-d1-ibus-trace-judged`
 replays a press+release pair and asserts one line; the other three are checked
 by the same rule where their key path is fed.
 Line 1 is a `meta` object with the same
 fields as tier C's `meta`, plus `dialect: "personal-key"` and (since 2026-11-27)
 `started: "<UTC ISO-8601>"`, the wall clock at the log's first line, so a log can
 be lined up against a session or a journal, and (since 2026-11-28) `data: "<dir>"`,
-the `HUNMIN_DATA_PATH` the engine ran with. **A replay of the same keys is only
+the data directory the engine actually read. **A replay of the same keys is only
 faithful against the same data**: a dev build defaults to its own install prefix and
 the packaged one to `/usr/share/hunmin`, and the two layout files differ — a replay
 against the wrong one produced 229 flips where the log showed 18.
+
+The value is the **resolved** directory, not an environment variable read a second
+time: IBus and fcitx5 run with `HUNMIN_DATA_PATH` when set (else the install
+directory compiled in), and the TIP resolves `HUNMIN_DATA_DIR`, else `<module>\data`,
+else the checkout climb — `hunmin_tsf_data_dir()` is that one resolution, and both
+the engine and the sink call it. Reading a variable instead was a measured defect
+(2026-12-05, issue #374): no TIP host sets `HUNMIN_DATA_PATH`, so a real TSF capture
+carried no `data` at all and `tools/personal-log-check.py` refused the log with
+"meta lacks data".
 
 Since 2026-12-04 (issue #374) `meta` also carries **`engine`**, the source
 revision the binary was built from: the commit sha, `<sha>-dirty` when tracked
@@ -458,11 +469,15 @@ runner and emits no `{"kind":...}` records — those belong to the older build-f
 sink in fcitx5 and are not used for personal logs.
 
 Producers: fcitx5 (`frontends/fcitx5/src/hunminadapter.cpp`, `-DHUNMIN_TRACE=ON`),
-Android (`HunminTraceRecorder.kt`), TSF (`frontends/tsf/src/keydispatch.cpp`) and,
-since 2026-11-22, the IBus engine (issue #292). IBus keeps the sink in
-`frontends/ibus/src/trace/` behind the same `HUNMIN_TRACE` option; a default build
-has neither the sink nor the `HUNMIN_TRACE_OUT` getenv, and ctest `trace-optout-ibus`
-asserts that. Its `meta.platform` is `x11` because the D3 host is X11. The `judged`
+Android (`HunminTraceRecorder.kt`), TSF (`frontends/tsf/src/trace.cpp`, the values,
+rendered by the shared writer) and, since 2026-11-22, the IBus engine (issue #292).
+IBus keeps the sink in `frontends/ibus/src/trace/` behind the same `HUNMIN_TRACE`
+option; a default build has neither the sink nor the `HUNMIN_TRACE_OUT` getenv, and
+ctest `trace-optout-ibus` asserts that. The TIP's sink is its own TU rather than a
+block inside `keydispatch.cpp` so that ctest `tsf-trace-writer` compiles and asserts
+it in **every** TSF configure — measured 2026-12-05: the TIP's copy is compiled only
+under `-DHUNMIN_TRACE`, and no CI job passed that flag on Windows (the `trace` job
+is the Linux IBus/fcitx5 pair), so the sink was compiled by nothing at all. Its `meta.platform` is `x11` because the D3 host is X11. The `judged`
 field is set at the one place the engine acts on a judgement
 (`apply_judgement`, `frontends/ibus/src/hunmin_state.c`) and asserted by ctest
 `engine-d1-ibus-trace-judged`, which compiles the state object with

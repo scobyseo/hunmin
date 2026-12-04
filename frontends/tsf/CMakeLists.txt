@@ -75,7 +75,14 @@ if(HUNMIN_TRACE)
   # than cJSON, because the TIP links whatever engine archive the build found
   # and MSVC's hunmin.dll does not export cJSON_*. This replaces the TIP's own
   # copy of the field set and the escaper.
-  target_sources(hunmin-tsf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common/trace/trace_dialect.c)
+  #
+  # src/trace.cpp is the TIP's VALUE half (platform/layout/data/engine and the
+  # event's consumed flag); the writer above renders the bytes. The sink is
+  # compiled by `tsf-trace-writer` (test/) in every configure, so this build
+  # flag is no longer the only thing that compiles it.
+  target_sources(hunmin-tsf PRIVATE
+      src/trace.cpp
+      ${CMAKE_CURRENT_SOURCE_DIR}/../common/trace/trace_dialect.c)
   target_include_directories(hunmin-tsf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common/trace)
 endif()
 

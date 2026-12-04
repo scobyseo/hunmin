@@ -11,6 +11,7 @@
 #ifndef HUNMIN_TSF_DATADIR_H_
 #define HUNMIN_TSF_DATADIR_H_
 
+#include <cstddef>
 #include <string>
 
 #include "hunmin.h"
@@ -19,6 +20,13 @@
  * repo checkout climb. Returns NULL when none exists or the engine
  * cannot be created. */
 hunmin_ctx *hunmin_ctx_from_module(void);
+
+/* The directory hunmin_ctx_from_module() resolves (UTF-8, absolute), or an
+ * empty string when none exists. ONE resolution serves both the engine and the
+ * trace's `meta.data` (issue #374): the sink used to read HUNMIN_DATA_PATH,
+ * which the engine honours but a TIP host never sets -- so a real TSF capture
+ * carried no `data` at all and tools/personal-log-check.py refused it. */
+void hunmin_tsf_data_dir(char *out, size_t cap);
 
 /* Accept a stored layout id only when the engine can instantiate it AND
  * its mode matches the slot. A stale registry value naming a latin
