@@ -24,8 +24,10 @@ WHAT IT CHECKS, per file:
   presses        event lines that carry `mode` -- one per key the person pressed
   release echoes the defect's signature: a line with no `mode`, empty
                  `commit`/`preedit`, `consumed: false`, and the same `in.base`
-                 as the line before it. Reported as a FAILURE because it means
-                 the log is not a count of presses.
+                 as a press within a few events (IBus delivered them one key
+                 apart, measured 2026-12-04), or the raw keysym of a press the
+                 file also carries (`65288` for `0x08`). Reported as a FAILURE
+                 because it means the log is not a count of presses.
   declined       event lines with no `mode` that are NOT release echoes: bare
                  modifiers and keys the engine let through. These are expected
                  (the dialect requires recording them); listed, not failed.
@@ -70,24 +72,55 @@ def read_log(path):
     return lines, records, errors
 
 
-def looks_like_release(prev, rec):
+# X11 keysyms whose press the engine carries as the low byte. A release is
+# logged with the RAW keysym, so `0xff08` on a line whose press is `0x08` is the
+# same key seen twice (issue #359 measured exactly this for BackSpace: 18 press
+# lines and 18 release lines).
+KEYSYM_TO_BASE = {0xFF08: 0x08, 0xFF09: 0x09, 0xFF0D: 0x0D, 0xFF1B: 0x1B, 0xFFFF: 0x7F}
+
+
+def keysym_of_press(base):
+    """The keysym a release of this press would carry, or None if unknown."""
+    if base is None:
+        return None
+    for keysym, low in KEYSYM_TO_BASE.items():
+        if low == base:
+            return keysym
+    return None
+
+
+# How far back a release may sit from its press. IBus delivered them one key
+# apart in a real session (measured 2026-12-04: press(106), press(103),
+# release(106), press(119), release(103)), so adjacency alone under-counts.
+RELEASE_LOOKBACK = 4
+
+
+def base_of(rec):
+    """`in.base`, or None -- one accessor so the type stays one thing."""
+    inner = rec.get("in")
+    return inner.get("base") if isinstance(inner, dict) else None
+
+
+def looks_like_release(recent, rec):
     """The defect's signature, as narrowly as it can be stated.
 
-    The press it follows must itself be a press (it carries `mode`); a release
-    line carries none, because the engine's release branch reaches the sink
-    through declined(), which sets the mode to "none". Both the base and the
-    empty output are required, so two consecutive Han/Eng presses are not
-    mistaken for one press and its release.
+    A release line carries no `mode` (the engine's release branch reaches the
+    sink through declined(), which sets the mode to "none"), no output, and
+    `consumed: false`; the press it belongs to carries a `mode` and the same
+    `in.base`, within RELEASE_LOOKBACK events. That window is what keeps a
+    legitimate declined press (a bare modifier, a chord the application owns)
+    from being mistaken for an echo, and it is why this stays a heuristic: a
+    log written before #359 cannot prove which of two identical lines was the
+    release, and a log written after it has neither.
     """
-    if prev is None or "mode" not in prev:
-        return False
     if "mode" in rec:
         return False
     if rec.get("consumed") not in (False, 0):
         return False
     if rec.get("commit") or rec.get("preedit"):
         return False
-    return (rec.get("in") or {}).get("base") == (prev.get("in") or {}).get("base")
+    base = base_of(rec)
+    return any("mode" in p and base_of(p) == base for p in recent)
 
 
 def check(path):
@@ -97,13 +130,26 @@ def check(path):
     presses = [r for r in events if "mode" in r]
     declined = [r for r in events if "mode" not in r]
     echoes = []
-    prev = None
+    recent = []
     for rec in records:
         if "in" not in rec:
             continue
-        if looks_like_release(prev, rec):
+        if looks_like_release(recent, rec):
             echoes.append(rec)
-        prev = rec
+        recent = (recent + [rec])[-RELEASE_LOOKBACK:]
+
+    # The same defect seen from the other side: a special key's release carries
+    # the raw X11 keysym where its press carries the low byte, so the adjacency
+    # rule above cannot pair them. A keysym line is an echo when the press it
+    # belongs to is in the file at all -- that is the issue's own criterion
+    # ("no line carries a keysym as in.base for a key that was also logged").
+    press_bases = {base_of(r) for r in presses}
+    keysym_echoes = []
+    for rec in declined:
+        keysym = base_of(rec)
+        if keysym in KEYSYM_TO_BASE and KEYSYM_TO_BASE[keysym] in press_bases:
+            keysym_echoes.append(rec)
+    echo_count = len(echoes) + len([r for r in keysym_echoes if r not in echoes])
 
     problems = []
     if errors:
@@ -114,8 +160,9 @@ def check(path):
         missing = [k for k in REQUIRED_META if k not in meta]
         if missing:
             problems.append("meta lacks " + ", ".join(missing))
-    if echoes:
-        problems.append("%d release echo(es): a key release was logged as an event" % len(echoes))
+    if echoes or keysym_echoes:
+        problems.append("%d release echo(es): a key release was logged as an event"
+                        % echo_count)
 
     return {
         "path": str(path),
@@ -125,7 +172,7 @@ def check(path):
         "events": len(events),
         "presses": len(presses),
         "declined": len(declined),
-        "release_echoes": len(echoes),
+        "release_echoes": echo_count,
         "parse_errors": errors[:5],
         "problems": problems,
     }
