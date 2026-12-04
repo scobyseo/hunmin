@@ -434,8 +434,12 @@ jobs:
     # not stylistic: this job is the ONLY trigger path to the device tiers, and
     # while it carried `if: false` no trigger reached it -- not pull_request, not
     # schedule, not workflow_dispatch. That is how issue #368's four failing
-    # assertions lived inside a green CI for two months, and how
-    # docs/TESTING.md could say "12 of 12 pass" about a suite of six.
+    # assertions could be found only by a local run (measured 2026-12-01) while
+    # CI stayed green, and how docs/TESTING.md could say "12 of 12 pass" about a
+    # suite of six. The timeline, because it bounds the claim: the suite passed
+    # on 2026-10-13, this job was disabled 2026-11-01, and between then and
+    # 2026-12-04 no CI job ran the tier at all -- so the failure state's age is
+    # unknown, not two months.
     #
     # Nightly only, not the PR rung: an AVD boot is the most expensive thing this
     # workflow does (45-minute ceiling below; measured 45 min per push before
