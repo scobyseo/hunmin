@@ -28,6 +28,7 @@
 #include <fcitx/inputmethodmanager.h>
 #include <fcitx/inputpanel.h>
 #include <fcitx/text.h>
+#include <chrono>
 #include <fstream>
 
 namespace fcitx {
@@ -83,8 +84,7 @@ hunmin_editor_hint editorHintForCapabilities(const CapabilityFlags &flags) {
 #ifdef HUNMIN_TRACE
 #include <ctime>
 
-#include "hunmin-build-id.h"
-#include "trace_dialect.h"
+#include "trace_session.h"
 
 /* Tier C trace mode (docs/trace-spec.md step 2), enabled at build time with
  * -DHUNMIN_TRACE=ON and compiled out entirely otherwise, so a packaged addon
@@ -96,52 +96,43 @@ hunmin_editor_hint editorHintForCapabilities(const CapabilityFlags &flags) {
  * would be testing a different adapter than the one released. */
 namespace {
 
-/* The line's bytes come from frontends/common/trace/trace_dialect.c, the one
- * C/C++ writer (issue #374). This block used to carry its own field order and
- * its own cJSON escaper; the TSF TIP could not use cJSON, so the copies had
- * already begun to differ. */
-FILE *traceSink() {
-    static FILE *sink = nullptr;
-    static bool opened = false;
-    if (!opened) {
-        opened = true;
-        const char *path = getenv("HUNMIN_TRACE_OUT");
-        sink = (path && *path) ? fopen(path, "a") : nullptr;
-        if (!sink) {
-            sink = stderr;
-        }
-        char started[32] = "";
-        const std::time_t wall = std::time(nullptr);
-        std::tm tm_utc{};
-        if (gmtime_r(&wall, &tm_utc) != nullptr)
-            std::strftime(started, sizeof started, "%Y-%m-%dT%H:%M:%SZ", &tm_utc);
-        const char *data = std::getenv("HUNMIN_DATA_PATH");
-        /* `engine` is the build-time revision (issue #374): a capture analysed
-         * days later next to another build's capture must say which is which. */
-        hunmin_trace_meta meta{};
-        meta.platform = "x11";
-        meta.layout = "";
-        meta.data = (data && *data) ? data : nullptr;
-        meta.case_label = "personal";
-        meta.dialect = "personal-key";
-        meta.started = started;
-        meta.engine = HUNMIN_BUILD_ID;
-        hunmin_trace_write_meta(sink, &meta);
-        fflush(sink);
-    }
-    return sink;
+/* Milliseconds from a monotonic source: `t` is the delta from the log's first
+ * line, not a wall clock ("the person noticed and stopped" is only visible
+ * with time -- docs/trace-spec.md). */
+long long steadyNowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
 }
 
-void traceEvent(const hunmin_key_event &ev, const std::string &commit, const std::string &preedit, bool consumed) {
-    FILE *f = traceSink();
-    hunmin_trace_event e{};
-    e.key = &ev;
-    e.commit = commit.c_str();
-    e.preedit = preedit.c_str();
-    e.t_ms = -1; /* this adapter has no session clock */
-    e.consumed = consumed ? 1 : 0;
-    hunmin_trace_write_event(f, &e);
-    fflush(f);
+/* The data directory the engine READ: HUNMIN_DATA_PATH when it is set (the
+ * engine's own first choice), else the installed default this addon compiles
+ * in. Naming the resolved one is the point -- a log must not say "unknown"
+ * about something the addon knows (issue #374; the TIP had the same defect and
+ * it made tools/personal-log-check.py refuse a real capture). */
+const char *resolvedDataDir() {
+    const char *env = std::getenv("HUNMIN_DATA_PATH");
+    if (env && *env) {
+        return env;
+    }
+    return HUNMIN_DEFAULT_DATA_DIR;
+}
+
+/* The session is common code (frontends/common/trace/trace_session.c, issue
+ * #374): the meta line, `judged`/`mode`/`t` and the release rule live there
+ * once for every C/C++ frontend. This block keeps only what fcitx5 knows. */
+hunmin_trace_session *traceSession() {
+    static hunmin_trace_session *session = nullptr;
+    if (!session) {
+        hunmin_trace_origin origin{};
+        origin.platform = "x11";
+        origin.data = resolvedDataDir();
+        origin.case_label = "personal";
+        origin.dialect = "personal-key";
+        origin.now_ms = steadyNowMs;
+        session = hunmin_trace_session_new(&origin);
+    }
+    return session;
 }
 
 } // namespace
@@ -289,6 +280,11 @@ public:
         if (!preedit_) {
             return; // bad layout id: key passes through to the client
         }
+#ifdef HUNMIN_TRACE
+        /* One key = one line: clear the previous key's commit, preedit and
+         * judgement so no value can leak across the boundary (issue #374). */
+        hunmin_trace_session_reset(traceSession());
+#endif
 
         auto sym = keyEvent.key().sym();
 #ifdef HUNMIN_TRACE
@@ -296,7 +292,7 @@ public:
             hunmin_key_event shiftEv{};
             shiftEv.base = static_cast<uint32_t>(sym);
             shiftEv.id = HUNMIN_KEY_TEXT;
-            traceEvent(shiftEv, "", "", false);
+            traceKey(shiftEv, "", "", false);
             return;
         }
 #else
@@ -326,7 +322,7 @@ public:
             hunmin_key_event f9Ev{};
             f9Ev.base = static_cast<uint32_t>(sym);
             f9Ev.id = HUNMIN_KEY_TEXT;
-            traceEvent(f9Ev, "", "", f9Open);
+            traceKey(f9Ev, "", "", f9Open);
 #endif
             if (f9Open) {
                 closeCandidates();
@@ -376,7 +372,7 @@ public:
 
         if (action == HUNMIN_KEY_CANDIDATE) {
 #ifdef HUNMIN_TRACE
-            traceEvent(ev, "", "", true);
+            traceKey(ev, "", "", true);
 #endif
             auto list = ic_->inputPanel().candidateList();
             switch (sym) {
@@ -451,7 +447,7 @@ public:
              * the client. The same flush + pass this adapter used to spell out
              * in two separate branches. */
 #ifdef HUNMIN_TRACE
-            traceEvent(ev, "", "", false);
+            traceKey(ev, "", "", false);
 #endif
             flush();
             updateUI();
@@ -495,7 +491,7 @@ public:
         }
 #ifdef HUNMIN_TRACE
         const std::string delivered = justDelivered + switched;
-        traceEvent(ev, delivered, justComposing, used);
+        traceKey(ev, delivered, justComposing, used);
 #endif
         updateUI();
         // Only consume what the layer actually took: a declined key belongs to
@@ -504,6 +500,18 @@ public:
             keyEvent.filterAndAccept();
         }
     }
+
+#ifdef HUNMIN_TRACE
+    /* One trace line. `mode` is the layer's language AFTER the key (a
+     * judgement's switch included), and this is the ONE place fcitx5 reads it;
+     * the rest of the line comes from the shared session (issue #374). */
+    void traceKey(const hunmin_key_event &ev, const std::string &commit, const std::string &preedit, bool consumed) {
+        hunmin_trace_session_mode(traceSession(), preedit_ ? hunmin_buffered_preedit_language(preedit_) : -1);
+        hunmin_trace_session_commit(traceSession(), commit.c_str());
+        hunmin_trace_session_preedit(traceSession(), preedit.c_str());
+        hunmin_trace_session_event(traceSession(), &ev, consumed ? 1 : 0, 0, 0);
+    }
+#endif
 
     /* ReqMode8's judgement, the MODE half (docs/SPEC-MODES.md; ruled 2026-11-01,
      * issue #164): the engine judged the finished word and delivered it in the
@@ -520,7 +528,16 @@ public:
             return {};
         }
         const int judged = hunmin_buffered_preedit_take_judgement(preedit_);
-        if (judged < 0 || judged == hunmin_buffered_preedit_language(preedit_)) {
+        if (judged < 0) {
+            return {};
+        }
+#ifdef HUNMIN_TRACE
+        /* Recorded even when it agrees with the current language: the log's
+         * question is "did the engine judge this word?", and a no-switch
+         * judgement is still the engine's answer (IBus writes it here too). */
+        hunmin_trace_session_judged(traceSession(), judged);
+#endif
+        if (judged == hunmin_buffered_preedit_language(preedit_)) {
             return {};
         }
         hunmin_key_result out{};
@@ -581,9 +598,7 @@ public:
         }
         if (const char *s = hunmin_buffered_preedit_commit_word(preedit_); s && *s) {
 #ifdef HUNMIN_TRACE
-            FILE *f = traceSink();
-            hunmin_trace_write_flush(f, s);
-            fflush(f);
+            hunmin_trace_session_flush(traceSession(), s);
 #endif
             ic_->commitString(s);
         }
@@ -637,6 +652,13 @@ private:
              * ON and the row must not claim a state the engine does not hold
              * (issue #176's fourth checklist item). */
             engine_->recordAutoswitch(applyAutoswitch(*engine_->config().autoswitch ? 1 : 0));
+#ifdef HUNMIN_TRACE
+            /* `meta.layout` is the id the LAYER resolved, not the stored string
+             * a stale config may name -- the same rule the TIP follows
+             * (issue #374). The meta line is written on the first event, after
+             * this, so it never has to guess. */
+            hunmin_trace_session_set_layout(traceSession(), hunmin_buffered_preedit_layout_id(preedit_));
+#endif
         }
     }
 

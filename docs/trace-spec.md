@@ -475,11 +475,12 @@ commit/preedit accumulator and the release rule, so one frontend cannot produce 
 richer line than another. A frontend supplies only what only it knows: the
 platform string, the resolved data directory, the layout id, the engine calls
 that yield the judgement and the layer's language, and a monotonic clock. The
-state, as of 2026-12-05: IBus and TSF run this session (the TIP's shim adds the
-judgement `ApplyJudgement` takes, the layer's post-key language, and
-`GetTickCount64` as the clock); fcitx5 still carries its own value half, so
-`judged`/`mode`/`t` are absent from its logs — that gap is the reason the
-session exists and is being closed frontend by frontend.
+state, as of 2026-12-05: IBus, fcitx5 and TSF run this session — the TIP's shim
+adds the judgement `ApplyJudgement` takes, the layer's post-key language and
+`GetTickCount64`; the fcitx5 addon adds the same judgement, the layer's language
+and `steady_clock`, and its `engine-d1-judgement` replay asserts the resulting
+log. Android still has its own writer, aligned by value only — the last producer
+without the session.
 
 Producers: fcitx5 (`frontends/fcitx5/src/hunminadapter.cpp`, `-DHUNMIN_TRACE=ON`),
 Android (`HunminTraceRecorder.kt`), TSF (`frontends/tsf/src/trace.cpp`, the values,

@@ -108,6 +108,15 @@ target_link_libraries(testjudgement Fcitx5::Core Fcitx5::Module::TestFrontend)
 add_dependencies(testjudgement copy-addon copy-im copy-test-modules)
 add_test(NAME engine-d1-judgement COMMAND testjudgement)
 set_tests_properties(engine-d1-judgement PROPERTIES LABELS "tier-D1")
+# The personal key log rides the same binary (issue #374): it already replays
+# the judgement corpus through the real addon, which is the only place a
+# `judged` value, a mode switch and a session clock are produced. The trace
+# build compiles the assertion; the sink it reads is the ADDON's, so the two
+# definitions must agree -- hence the same option drives both.
+if(HUNMIN_TRACE)
+  target_compile_definitions(testjudgement PRIVATE HUNMIN_TRACE=1)
+  target_include_directories(testjudgement PRIVATE ${CMAKE_BINARY_DIR}/generated)
+endif()
 
 # Tier D2: assert the InputPanel preedit the adapter publishes (text,
 # clearing, cursor, and both capability branches). See docs/TESTING.md D2.
