@@ -21,11 +21,15 @@ target_compile_definitions(hunmin_addon PRIVATE
 # dlopen this exact .so, so the traced binary is the shipped one.
 option(HUNMIN_TRACE "Build the addon with the tier-C trace sink" OFF)
 if(HUNMIN_TRACE)
-  # cJSON does the trace sink's string escaping (issue #359). Compiled into the
-  # addon rather than linked from libhunmin: libhunmin's exports are not part of
-  # the tracked ABI (libhunmin/tests/abi/symbols.txt lists hunmin_* only).
-  target_sources(hunmin_addon PRIVATE ${CMAKE_SOURCE_DIR}/third_party/cJSON/cJSON.c)
-  target_include_directories(hunmin_addon PRIVATE ${CMAKE_SOURCE_DIR}/third_party/cJSON)
+  # The one C/C++ writer and the one session (issue #374): the bytes and the
+  # values, shared with IBus and the TSF TIP. The writer carries a complete
+  # explicit escaper instead of cJSON because the TSF TIP cannot link cJSON_*
+  # from MSVC's hunmin.dll -- the split the old two-implementation arrangement
+  # recorded.
+  target_sources(hunmin_addon PRIVATE
+      ${CMAKE_SOURCE_DIR}/frontends/common/trace/trace_session.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/trace/trace_dialect.c)
+  target_include_directories(hunmin_addon PRIVATE ${CMAKE_SOURCE_DIR}/frontends/common/trace)
   target_compile_definitions(hunmin_addon PRIVATE HUNMIN_TRACE)
 endif()
 

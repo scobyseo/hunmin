@@ -54,6 +54,14 @@ internal const val HUNMIN_LANGUAGE_LATIN = 1
  * line could not pass on this frontend: the second half of the sentence, typed
  * after the first switch, was judged HANGUL and lost.
  */
+/** The dialect's word for a HUNMIN_LANGUAGE_*, or null for "no judgement".
+ *  One spelling for `judged` and `mode` (docs/trace-spec.md, issue #374). */
+internal fun languageWord(language: Int): String? = when (language) {
+    HUNMIN_LANGUAGE_HANGUL -> "hangul"
+    HUNMIN_LANGUAGE_LATIN -> "latin"
+    else -> null
+}
+
 internal fun judgedModeDiffers(judged: Int, isHangulMode: Boolean): Boolean {
     if (judged < 0) return false
     val current = if (isHangulMode) HUNMIN_LANGUAGE_HANGUL else HUNMIN_LANGUAGE_LATIN
@@ -470,6 +478,11 @@ class HunminInputMethodService : InputMethodService() {
             "hunmin: ${HunminNativeBridge.nativeLayoutCount(ctx)} layouts, " +
                 "using $layoutId (한글) and $latinLayoutId (영문)",
         )
+        /* The trace's meta names what the ENGINE resolved, not what a caller
+         * asked for (issue #374). Set here, after the slots are resolved and
+         * before the first key, so a trace the broadcast opened picks them up;
+         * the meta line is written on the first event for exactly this. */
+        HunminTraceRecorder.setLayouts(layoutId, latinLayoutId)
     }
 
     override fun onDestroy() {
@@ -720,9 +733,21 @@ class HunminInputMethodService : InputMethodService() {
             // once through commitWord (issue #75), then the space itself is
             // forwarded -- the space does not go through the engine. Not in a
             // password editor: no composition, the guard below returns the key.
-            e.commitWord(target)
+            val word = e.commitWord(target)
             target.commitText(" ", 1)
-            adoptJudgement(e)
+            val judged = adoptJudgement(e)
+            /* This branch returns before HunminAdapter.onKey, so without this
+             * the ONE key every judgement happens on produced no line at all
+             * (issue #374). The space is the boundary: the word it delivered is
+             * the line's `commit`, and the engine declined the key itself
+             * (`consumed: false`), which is what the other three log too. */
+            if (HunminTraceRecorder.isEnabled) {
+                HunminTraceRecorder.event(
+                    ' '.code, 0, 0, 0 /* HUNMIN_KEY_TEXT: the engine's id, not the keycode */,
+                    null, word, "", false,
+                    judged = languageWord(judged),
+                    mode = languageWord(if (isHangulMode) HUNMIN_LANGUAGE_HANGUL else HUNMIN_LANGUAGE_LATIN))
+            }
             return true
         }
 
@@ -817,7 +842,17 @@ class HunminInputMethodService : InputMethodService() {
          * the Latin slot was active was TAKEN and dropped -- take_judgement is
          * consuming -- and the E1 gate's symmetric line ("typed in one stream,
          * both directions") could never pass on this frontend. */
-        adoptJudgement(e)
+        val judged = adoptJudgement(e)
+        /* The trace line goes AFTER the judgement (issue #374): `judged` and the
+         * mode the switch adopted belong to this key's line, the order IBus,
+         * fcitx5 and TSF have. The adapter recorded what it decided; the
+         * judgement is only here. */
+        e?.takeKeyTrace()?.let { tr ->
+            HunminTraceRecorder.event(
+                tr.base, tr.shift, tr.mods, tr.id, tr.char, tr.commit, tr.preedit, tr.consumed,
+                judged = languageWord(judged),
+                mode = languageWord(if (isHangulMode) HUNMIN_LANGUAGE_HANGUL else HUNMIN_LANGUAGE_LATIN))
+        }
         return if (consumed) true else super.onKeyDown(keyCode, event)
     }
 
@@ -830,7 +865,7 @@ class HunminInputMethodService : InputMethodService() {
      * returns early — because `takeJudgement` is consuming: a judgement left
      * pending on one path is a switch that never fires.
      */
-    private fun adoptJudgement(e: HunminAdapter?) {
+    private fun adoptJudgement(e: HunminAdapter?): Int {
         val judged = e?.takeJudgement() ?: -1
         /* Logged because the judgement is invisible otherwise: it is a value the
          * engine produces once per boundary and the frontend consumes, so "the
@@ -841,6 +876,7 @@ class HunminInputMethodService : InputMethodService() {
             // #352: automatic judgement still reports the mode it adopted.
             toggleHangulEnglish(ModeToggleOrigin.AUTOMATIC_JUDGEMENT)
         }
+        return judged
     }
 
     /**
@@ -1080,7 +1116,8 @@ class HunminInputMethodService : InputMethodService() {
         }
         HunminTraceRecorder.caseLabel = case
         HunminTraceRecorder.source = source
-        HunminTraceRecorder.enable(java.io.File(filesDir, TRACE_FILE), layoutId, append = resume)
+        HunminTraceRecorder.enable(java.io.File(filesDir, TRACE_FILE), layoutId, append = resume,
+            data = dataDir?.absolutePath, latinLayout = latinLayoutId)
         // #312 evaluation: the UI-layer sink (gestures, symbol commits, pages,
         // shift) rides the same toggle, its own file.
         UiTraceRecorder.enable(java.io.File(filesDir, UI_TRACE_FILE), case, resume = resume)

@@ -1,0 +1,14 @@
+/*
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ *
+ * Generated from the root CMakeLists.txt `project(hunmin ... VERSION x.y.z)`
+ * line by configure_file(). That line is the single source of the version
+ * (docs/SPEC-RELEASE.md REL15); a home that is not derived from it is a
+ * disagreement tools/version-strings-agree.py refuses.
+ */
+#ifndef HUNMIN_VERSION_H
+#define HUNMIN_VERSION_H
+
+#define HUNMIN_VERSION_STRING "@PROJECT_VERSION@"
+
+#endif /* HUNMIN_VERSION_H */

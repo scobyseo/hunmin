@@ -22,6 +22,8 @@ WHAT IT CHECKS, per file:
                  replay must read (a replay against the wrong one produced 229
                  flips where the log showed 18, 2026-11-28)
   presses        event lines that carry `mode` -- one per key the person pressed
+  engine         the source revision the log's build named, and whether a
+                 structural defect can be judged with it (issue #374)
   release echoes the defect's signature: a line with no `mode`, empty
                  `commit`/`preedit`, `consumed: false`, and the same `in.base`
                  as a press within a few events (IBus delivered them one key
@@ -38,6 +40,15 @@ construction (release echoes) and that nothing in the file is unreadable. A
 session where the person typed 40 keys and the log says 38 is only visible by
 comparing the two numbers by hand -- which is why `presses` is printed.
 
+WHICH BUILD WROTE IT (issue #374). `meta.engine` names the source revision. The
+maintainer's rule for a structural defect in an old capture: it is *explained*
+when the log's sha does not contain the fix, *an anomaly* only when it does, and
+`unknown`, `<sha>-dirty` or a sha absent from the clone means **cannot judge** --
+never "assume fine". That rule needs the fix commit, which this tool cannot
+know, so it is applied when `--fix REV` is given (with `--repo`, default: this
+checkout). Without `--fix` the old behaviour stands: a release echo is a
+failure, because there is no evidence that it predates anything.
+
 USAGE
   tools/personal-log-check.py --log ~/.local/state/hunmin/key-log-*.jsonl
   tools/personal-log-check.py --latest        # the newest log in the default dir
@@ -47,10 +58,14 @@ USAGE
 import argparse
 import json
 import pathlib
+import re
+import subprocess
 import sys
 import tempfile
 
-REQUIRED_META = ("platform", "layout", "data", "dialect")
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+import trace_schema as schema  # noqa: E402  (path set above, one home: tools/trace_schema.py)
 
 
 def read_log(path):
@@ -73,107 +88,86 @@ def read_log(path):
     return lines, records, errors
 
 
-# X11 keysyms whose press the engine carries as the low byte. A release is
-# logged with the RAW keysym, so `0xff08` on a line whose press is `0x08` is the
-# same key seen twice (issue #359 measured exactly this for BackSpace: 18 press
-# lines and 18 release lines).
-KEYSYM_TO_BASE = {0xFF08: 0x08, 0xFF09: 0x09, 0xFF0D: 0x0D, 0xFF1B: 0x1B, 0xFFFF: 0x7F}
-
-
-def keysym_of_press(base):
-    """The keysym a release of this press would carry, or None if unknown."""
-    if base is None:
+def _git(repo, *args):
+    """Run a read-only git command; None when it cannot answer."""
+    try:
+        result = subprocess.run(["git", "-C", str(repo), *args],
+                                capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
         return None
-    for keysym, low in KEYSYM_TO_BASE.items():
-        if low == base:
-            return keysym
-    return None
+    return result.stdout.strip() if result.returncode == 0 else None
 
 
-# How far back a release may sit from its press. IBus delivered them one key
-# apart in a real session (measured 2026-12-04: press(106), press(103),
-# release(106), press(119), release(103)), so adjacency alone under-counts.
-RELEASE_LOOKBACK = 4
+def engine_state(meta, repo=None, fix=None):
+    """(engine value, verdict) for `meta.engine`, never a guess.
 
-
-def base_of(rec):
-    """`in.base`, or None -- one accessor so the type stays one thing."""
-    inner = rec.get("in")
-    return inner.get("base") if isinstance(inner, dict) else None
-
-
-def looks_like_release(recent, rec):
-    """The defect's signature, as narrowly as it can be stated.
-
-    A release line carries no `mode` (the engine's release branch reaches the
-    sink through declined(), which sets the mode to "none"), no output, and
-    `consumed: false`; the press it belongs to carries a `mode` and the same
-    `in.base`, within RELEASE_LOOKBACK events. That window is what keeps a
-    legitimate declined press (a bare modifier, a chord the application owns)
-    from being mistaken for an echo, and it is why this stays a heuristic: a
-    log written before #359 cannot prove which of two identical lines was the
-    release, and a log written after it has neither.
+    The three non-judgeable spellings are contractual (docs/trace-spec.md,
+    issue #374): absent (a capture older than the field), `unknown` (built with
+    no .git), `<sha>-dirty` (the content is not the named commit). A clean sha
+    is judgeable only if this clone has it; with `fix` it is then either the
+    fix's ancestor (explained) or not (an anomaly).
     """
-    if "mode" in rec:
-        return False
-    if rec.get("consumed") not in (False, 0):
-        return False
-    if rec.get("commit") or rec.get("preedit"):
-        return False
-    base = base_of(rec)
-    return any("mode" in p and base_of(p) == base for p in recent)
+    engine = (meta or {}).get("engine")
+    if not engine:
+        return None, "absent (capture older than meta.engine: cannot judge)"
+    if engine == "unknown":
+        return engine, "unknown (no .git at build time: cannot judge)"
+    if engine.endswith("-dirty"):
+        return engine, "dirty (content is not the named commit: cannot judge)"
+    if not re.fullmatch(r"[0-9a-fA-F]{7,40}", engine):
+        return engine, "not a commit sha: cannot judge"
+    if repo is None or _git(repo, "rev-parse", "--verify", f"{engine}^{{commit}}") is None:
+        return engine, "sha absent from this clone: cannot judge"
+    if not fix:
+        return engine, "clean sha (pass --fix REV to judge a structural defect)"
+    if _git(repo, "rev-parse", "--verify", f"{fix}^{{commit}}") is None:
+        return engine, f"fix {fix} absent from this clone: cannot judge"
+    if _git(repo, "merge-base", "--is-ancestor", fix, engine) is not None:
+        return engine, "contains the fix"
+    return engine, "predates the fix (defect explained)"
 
 
-def check(path):
+def check(path, repo=None, fix=None):
     lines, records, errors = read_log(path)
     meta = records[0].get("meta") if records and "meta" in records[0] else None
-    events = [r for r in records if "in" in r]
-    presses = [r for r in events if "mode" in r]
-    declined = [r for r in events if "mode" not in r]
-    echoes = []
-    recent = []
-    for rec in records:
-        if "in" not in rec:
-            continue
-        if looks_like_release(recent, rec):
-            echoes.append(rec)
-        recent = (recent + [rec])[-RELEASE_LOOKBACK:]
-
-    # The same defect seen from the other side: a special key's release carries
-    # the raw X11 keysym where its press carries the low byte, so the adjacency
-    # rule above cannot pair them. A keysym line is an echo when the press it
-    # belongs to is in the file at all -- that is the issue's own criterion
-    # ("no line carries a keysym as in.base for a key that was also logged").
-    press_bases = {base_of(r) for r in presses}
-    keysym_echoes = []
-    for rec in declined:
-        keysym = base_of(rec)
-        if keysym in KEYSYM_TO_BASE and KEYSYM_TO_BASE[keysym] in press_bases:
-            keysym_echoes.append(rec)
-    echo_count = len(echoes) + len([r for r in keysym_echoes if r not in echoes])
+    # The counts, the press rule and the release-echo rule live in ONE home
+    # (tools/trace_schema.py, issue #374): an analyser that decided "a press is
+    # a line with a mode" read a TSF or fcitx5 capture as 0 presses, because
+    # only IBus wrote that field.
+    counts = schema.analyze(records)
+    echoes = counts["release_echoes"]
 
     problems = []
     if errors:
         problems.append("%d line(s) are not JSON" % len(errors))
-    if meta is None:
-        problems.append("no meta line (line 1 must be the meta object)")
-    else:
-        missing = [k for k in REQUIRED_META if k not in meta]
-        if missing:
-            problems.append("meta lacks " + ", ".join(missing))
-    if echoes or keysym_echoes:
-        problems.append("%d release echo(es): a key release was logged as an event"
-                        % echo_count)
+    problems.extend(schema.check_meta(meta))
+    if echoes:
+        # Issue #374: a capture from before the fix is *explained*, not an
+        # anomaly -- but only when the log names a build and that build can be
+        # placed against `fix`. Without --fix the old verdict stands.
+        engine, verdict = engine_state(meta, repo, fix)
+        if fix and (verdict == "predates the fix (defect explained)"
+                    or "cannot judge" in verdict):
+            pass
+        else:
+            problems.append("%d release echo(es): a key release was logged as an event"
+                            % echoes)
+
+    engine, engine_verdict = engine_state(meta, repo, fix)
 
     return {
         "path": str(path),
         "lines": len([l for l in lines if l.strip()]),
         "records": len(records),
         "meta": meta,
-        "events": len(events),
-        "presses": len(presses),
-        "declined": len(declined),
-        "release_echoes": echo_count,
+        "engine": engine,
+        "engine_verdict": engine_verdict,
+        "events": counts["events"],
+        "presses": counts["presses"],
+        "declined": counts["declined"],
+        "judged": counts["judged"],
+        "no_consumed": counts["no_consumed"],
+        "release_echoes": counts["release_echoes"],
         "parse_errors": errors[:5],
         "problems": problems,
     }
@@ -184,10 +178,12 @@ def report(result):
     print(f"log {result['path']}")
     print(f"  lines {result['lines']}  events {result['events']}  "
           f"presses {result['presses']}  declined {result['declined']}  "
+          f"judged {result['judged']}  "
           f"release echoes {result['release_echoes']}")
     if meta:
         print(f"  meta platform={meta.get('platform')!r} layout={meta.get('layout')!r} "
               f"data={meta.get('data')!r} started={meta.get('started')!r}")
+        print(f"  engine {result.get('engine')!r}: {result.get('engine_verdict')}")
     for err in result["parse_errors"]:
         print(f"  line {err['line']}: {err['error']}: {err['text']}")
     if result["problems"]:
@@ -256,6 +252,11 @@ def main():
                          "$XDG_STATE_HOME/hunmin (default ~/.local/state/hunmin)")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--selfcheck", action="store_true")
+    ap.add_argument("--repo", type=pathlib.Path, default=ROOT,
+                    help="clone used to place meta.engine against --fix (default: this checkout)")
+    ap.add_argument("--fix", metavar="REV",
+                    help="the commit that fixed the defect: a release echo is explained "
+                         "when the log's sha predates it, an anomaly when it contains it")
     args = ap.parse_args()
     if args.selfcheck:
         return selfcheck()
@@ -273,7 +274,7 @@ def main():
         print(f"latest: {args.log[0]}")
     if not args.log:
         ap.error("--log (or --latest) is an argument, never a default")
-    results = [check(p) for p in args.log]
+    results = [check(p, args.repo, args.fix) for p in args.log]
     if args.json:
         print(json.dumps(results, ensure_ascii=False, indent=1))
     else:

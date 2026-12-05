@@ -93,7 +93,8 @@ tools/orchestrate.sh settle --dispatch ctx_… --decision release|retain
    Dispatch, and decide each settled terminal's next owner. Only then
    `check --ack <delivery_id> --wait …` to take the next batch.
 6. **Settle, exactly once per accepted report:** reuse the terminal with a follow-up
-   Dispatch, or `worker-retain` it, or `worker-release` it. Release is post-settlement
+   Dispatch, or keep it open (`worker-keep-open`; `worker-retain` before Orca
+   1.4.290), or `worker-release` it. Release is post-settlement
    cleanup, not cancellation.
 7. **Do not end the coordinator turn while `worker-list --terminal-state reclaimable`
    returns a row.** That command is the audit of "what still owes a decision".

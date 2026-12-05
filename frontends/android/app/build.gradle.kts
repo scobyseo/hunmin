@@ -13,6 +13,79 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// The release version has ONE home: the root CMakeLists.txt
+// `project(hunmin LANGUAGES C VERSION x.y.z)` line. The Android homes derive
+// from it -- a hand-edited versionName here disagreed with libhunmin's own
+// string once already (docs/SPEC-RELEASE.md REL15, issue #374).
+// versionCode is derived the same way: major*10000 + minor*100 + patch, so it
+// is monotonic across a version bump and cannot be forgotten either.
+val hunminProjectVersion: String = run {
+    val cmake = rootProject.file("../../CMakeLists.txt")
+    val match = Regex("""project\(\s*hunmin\b[^)]*\bVERSION\s+([0-9]+\.[0-9]+\.[0-9]+)""")
+        .find(cmake.readText())
+        ?: throw GradleException(
+            "no project(hunmin ... VERSION x.y.z) line in ${cmake.path}"
+        )
+    match.groupValues[1]
+}
+
+fun hunminVersionCode(version: String): Int {
+    val (major, minor, patch) = version.split('.').map { it.toInt() }
+    return major * 10_000 + minor * 100 + patch
+}
+
+// The trace meta names the source revision the app was built from (issue #374,
+// docs/trace-spec.md `meta.engine`). This is a BUILD-time task, not a
+// configuration-time value: a stale Gradle daemon or a checkout after
+// configuration must not leave the previous sha in the next APK. A tree with no
+// .git says `unknown`; tracked modifications append `-dirty`. The file is
+// written only when the value changes, so an unchanged build does not
+// recompile every Kotlin TU.
+val generateHunminBuildId by tasks.registering {
+    val outDir = layout.buildDirectory.dir("generated/hunminBuildId/kotlin")
+    outputs.dir(outDir)
+    outputs.upToDateWhen { false }
+    outputs.cacheIf { false }
+    doLast {
+        val repo = rootProject.file("../..")
+        fun git(vararg args: String): String? = try {
+            val process = ProcessBuilder("git", *args)
+                .directory(repo)
+                .redirectErrorStream(true)
+                .start()
+            val text = process.inputStream.bufferedReader().readText().trim()
+            if (process.waitFor() == 0) text else null
+        } catch (e: Exception) {
+            null
+        }
+        val sha = git("rev-parse", "--verify", "HEAD")
+            ?.takeIf { Regex("^[0-9a-fA-F]+$").matches(it) }
+        val id = if (sha == null) {
+            "unknown"
+        } else {
+            val dirty = git("status", "--porcelain", "--untracked-files=no")
+            if (dirty.isNullOrEmpty()) sha else "$sha-dirty"
+        }
+        val file = outDir.get().file("org/hunmin/ime/HunminBuildId.kt").asFile
+        file.parentFile.mkdirs()
+        val content = """// Generated at build time by the generateHunminBuildId task -- do not edit.
+package org.hunmin.ime
+
+object HunminBuildId {
+    const val VALUE: String = "$id"
+}
+"""
+        if (!file.exists() || file.readText() != content) file.writeText(content)
+    }
+}
+tasks.named("preBuild") { dependsOn(generateHunminBuildId) }
+// preBuild is an ancestor of every variant's compile, but the Kotlin source
+// that references HunminBuildId is compiled by a task whose only guaranteed
+// ordering is against preBuild; make the dependency explicit on every variant.
+tasks.matching { it.name.matches(Regex("compile.*Kotlin")) }.configureEach {
+    dependsOn(generateHunminBuildId)
+}
+
 // The engine's tables ship as APK assets, and they ship from ONE place: the
 // repo's libhunmin/data. Copying them into frontends/android/ would be a second
 // copy of the normative layout definitions -- the exact thing AGENTS.md's
@@ -130,8 +203,8 @@ android {
         // lower would mean a .so nobody has ever run.
         minSdk = 24
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = hunminVersionCode(hunminProjectVersion)
+        versionName = hunminProjectVersion
 
         externalNativeBuild {
             cmake {
@@ -275,6 +348,8 @@ android {
 
     sourceSets {
         getByName("main") {
+            // Generated at build time: org.hunmin.ime.HunminBuildId (issue #374).
+            java.srcDir(layout.buildDirectory.dir("generated/hunminBuildId/kotlin"))
             // The engine's data ships inside the APK as assets. libhunmin's
             // loader is a filesystem layout scanner -- it opens <dir>/compose/
             // and <dir>/layouts/*.json with opendir/fopen -- so the service

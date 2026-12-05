@@ -54,10 +54,14 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <vector>
 
 #include "cJSON.h"
+#ifdef HUNMIN_TRACE
+#include "hunmin-build-id.h"
+#endif
 #include "fcitx-config/rawconfig.h"
 #include <fcitx-utils/eventdispatcher.h>
 #include <fcitx-utils/key.h>
@@ -282,6 +286,89 @@ bool runCase(ICUUID uuid, const Case &c, int &skipped) {
 
 } // namespace
 
+#ifdef HUNMIN_TRACE
+/* The log this binary just wrote: one line per press, `mode` and `t` on every
+ * event, `judged` on the keys the engine judged, and a meta line that names the
+ * data directory, the layout the engine resolved, and the build. Each of these
+ * was missing from fcitx5's log until the adapter moved onto the shared
+ * session (issue #374), and nothing asserted them because the keys this binary
+ * already replays are the only ones that can produce them. */
+static bool checkTraceLog() {
+    const char *path = getenv("HUNMIN_TRACE_OUT");
+    if (!path || !*path) {
+        std::printf("  FAIL trace: HUNMIN_TRACE_OUT is not set\n");
+        return false;
+    }
+    std::ifstream in(path);
+    if (!in) {
+        std::printf("  FAIL trace: no log at %s (the sink never opened?)\n", path);
+        return false;
+    }
+    std::string metaLine;
+    std::getline(in, metaLine);
+    cJSON *root = cJSON_Parse(metaLine.c_str());
+    cJSON *meta = root ? cJSON_GetObjectItemCaseSensitive(root, "meta") : nullptr;
+    bool ok = true;
+    if (!cJSON_IsObject(meta)) {
+        std::printf("  FAIL trace: line 1 is not a meta object: %s\n", metaLine.c_str());
+        cJSON_Delete(root);
+        return false;
+    }
+    for (const char *name : {"platform", "layout", "data", "dialect", "started", "engine"}) {
+        cJSON *v = cJSON_GetObjectItemCaseSensitive(meta, name);
+        if (!cJSON_IsString(v) || v->valuestring[0] == '\0') {
+            std::printf("  FAIL trace: meta.%s is missing or empty: %s\n", name, metaLine.c_str());
+            ok = false;
+        }
+    }
+    if (cJSON *engine = cJSON_GetObjectItemCaseSensitive(meta, "engine"))
+        if (cJSON_IsString(engine) && std::strcmp(engine->valuestring, HUNMIN_BUILD_ID) != 0) {
+            std::printf("  FAIL trace: meta.engine %s is not the build's %s\n",
+                        engine->valuestring, HUNMIN_BUILD_ID);
+            ok = false;
+        }
+    cJSON_Delete(root);
+
+    int events = 0, judged = 0;
+    double lastT = -1;
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.find("\"in\"") == std::string::npos)
+            continue;
+        ++events;
+        if (line.find("\"mode\"") == std::string::npos) {
+            std::printf("  FAIL trace: no mode on the key line: %s\n", line.c_str());
+            ok = false;
+        }
+        if (line.find("\"judged\"") != std::string::npos)
+            ++judged;
+        const size_t at = line.find("\"t\":");
+        if (at == std::string::npos) {
+            std::printf("  FAIL trace: no t on the key line: %s\n", line.c_str());
+            ok = false;
+            continue;
+        }
+        const double t = std::strtod(line.c_str() + at + 4, nullptr);
+        if (t < lastT) {
+            std::printf("  FAIL trace: t went backwards (%f < %f): %s\n", t, lastT, line.c_str());
+            ok = false;
+        }
+        lastT = t;
+    }
+    if (events == 0) {
+        std::printf("  FAIL trace: the log has no key lines\n");
+        ok = false;
+    }
+    if (judged == 0) {
+        std::printf("  FAIL trace: the corpus judges words, but no line carries judged\n");
+        ok = false;
+    }
+    std::printf("  %s trace: %d event line(s), %d judged, meta names data+layout+build\n",
+                ok ? "ok  " : "FAIL", events, judged);
+    return ok;
+}
+#endif /* HUNMIN_TRACE */
+
 static void scheduleEvent(Instance *instance) {
     hunmin_test::dispatcher(instance).schedule([instance]() {
         auto *hunmin = instance->addonManager().addon("hunmin", true);
@@ -316,6 +403,16 @@ static void scheduleEvent(Instance *instance) {
 
         std::printf("testjudgement: %zu ran, %d skipped, %d failed\n", cases.size() - skipped, skipped, failed);
         g_failed = failed;
+#ifdef HUNMIN_TRACE
+        /* Issue #374: one evaluation must work on every frontend's log, so this
+         * binary -- which already replays the judgement corpus through the REAL
+         * addon -- also proves the personal key log is complete. It is the only
+         * place fcitx5's `judged`/`mode`/`t` wiring is asserted: the session
+         * renders them, this adapter supplies them. */
+        if (!checkTraceLog())
+            failed++;
+        g_failed = failed;
+#endif
         instance->deactivate();
     });
     hunmin_test::dispatcher(instance).schedule([instance]() { instance->exit(); });
@@ -323,6 +420,14 @@ static void scheduleEvent(Instance *instance) {
 
 int main() {
     setenv("HUNMIN_DATA_PATH", TESTING_SOURCE_DIR "/libhunmin/data", 1);
+#ifdef HUNMIN_TRACE
+    /* The path the trace assertion at the end reads back. Set before the first
+     * key: the sink opens on it once and never re-opens (issue #374). Removed
+     * first, because the sink APPENDS: a second run in the same build tree
+     * would otherwise make the clock look like it went backwards. */
+    std::remove(TESTING_BINARY_DIR "/testjudgement-trace.jsonl");
+    setenv("HUNMIN_TRACE_OUT", TESTING_BINARY_DIR "/testjudgement-trace.jsonl", 1);
+#endif
     hunmin_test::setupTestingEnvironmentPath(TESTING_BINARY_DIR, {TEST_ADDON_DIR}, {TEST_DATA_DIR});
     char arg0[] = "testjudgement";
     char arg1[] = "--disable=all";

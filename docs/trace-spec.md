@@ -332,19 +332,100 @@ the mapping, and personal logs keep shared events because their job is to measur
 behaviour after the mapping.
 
 One line per event, UTF-8, LF-terminated. **Every string field is escaped
-completely**, so no value can end its line early: the two Linux sinks use the
-vendored cJSON, the TSF TIP and the Android recorder carry the same explicit
-table (quote, backslash, `\n`, `\r`, `\t`, every other control character as
-`\u00XX`). A hand-written escaper that covered only the quote and the backslash
-is what let a raw newline split a record into two unreadable lines (issue #359).
+completely**, so no value can end its line early. Since issue #374 every C/C++
+producer calls **one writer**, `frontends/common/trace/trace_dialect.c`, and the
+Android recorder is the one writer for Kotlin. The C/C++ writer carries the
+explicit complete table (quote, backslash, `\n`, `\r`, `\t`, every other
+control character as `\u00XX`) rather than cJSON: the TSF TIP links whatever
+engine archive the build found and MSVC's `hunmin.dll` does not export
+`cJSON_*`, so cJSON would work on two frontends and fail on the third. A
+hand-written escaper that covered only the quote and the backslash is what let
+a raw newline split a record into two unreadable lines (issue #359), and three
+copies of the dialect is what let the three escapers drift (issue #374).
+
+**The field set and its order are the dialect's.** The C/C++ table, rendered by
+`hunmin_trace_write_meta` and `hunmin_trace_write_event`:
+
+| meta field | type | when |
+|---|---|---|
+| `platform` | string | always |
+| `layout` | string | always: the id the engine resolved for the **hangul** slot (may be empty when it cannot) |
+| `latin_layout` | string | when the frontend has a second (Latin) slot — its resolved id |
+| `data` | string | when the engine's data directory is known (`hunmin_tsf_data_dir()` for the TIP; the resolved directory, never a second read of an environment variable) |
+| `case` | string | always |
+| `dialect` | string | always (`personal-key`) |
+| `started` | string | when the sink can read a clock |
+| `engine` | string | always (sha, `<sha>-dirty`, or `unknown`) |
+| `source` | string | optional provenance |
+| `resumed` | true | only for a re-opened session |
+
+| event field | type | when |
+|---|---|---|
+| `in` | object | always: `base`, `shift`, `mods`, `id` |
+| `char` | string | when the adapter chose a readable character |
+| `commit` | string | always (empty when none) |
+| `preedit` | string | always (empty when none) |
+| `judged` | string | when the engine judged this key |
+| `mode` | string | when the layer's language is known |
+| `lang` | true | on the frontend's Han/Eng key |
+| `t` | number | when the sink has a session clock |
+| `raw` | number | diagnostic only (`HUNMIN_TRACE_RAW`) |
+| `consumed` | bool | always |
+
+A field added to one producer and not the other is the duplication this table
+prevents: the C/C++ writers render it here, once, and `trace-dialect-vector`
+asserts the bytes (`tests/trace/dialect-vector.jsonl`).
+
+**The reader has one home too.** `tools/trace_schema.py` is this table in code:
+the field set and its order, which fields a log cannot be read without, and the
+two rules each tool used to re-decide for itself — what counts as a press, and
+which lines are release echoes from a capture older than #359. It also parses
+the C writer's field list, so a field added on one side alone is red. Measured
+2026-12-05, the reason both exist: the press count was "the line has a `mode`",
+which only IBus wrote, so a real TSF or fcitx5 capture was reported as
+"0 presses" — one format, two answers. ctest `trace-fixtures` now reads one
+fixture per producer of the same session (`tests/trace/fixtures/`, whose README
+records where each shape came from) and asserts that the counts agree across all
+four.
+
+**The release rule is the dialect's, not one frontend's.** A key release is not
+an event: fcitx5 returns before its own sink, IBus returns before opening the
+file, and the TSF and Android key paths deliver presses only — the TIP has one
+sink entry point (`hunmin_tsf_trace_event`) and `OnKeyUp` has no call site.
+`engine-d1-ibus-trace-judged`
+replays a press+release pair and asserts one line; the other three are checked
+by the same rule where their key path is fed.
 Line 1 is a `meta` object with the same
 fields as tier C's `meta`, plus `dialect: "personal-key"` and (since 2026-11-27)
 `started: "<UTC ISO-8601>"`, the wall clock at the log's first line, so a log can
 be lined up against a session or a journal, and (since 2026-11-28) `data: "<dir>"`,
-the `HUNMIN_DATA_PATH` the engine ran with. **A replay of the same keys is only
+the data directory the engine actually read. **A replay of the same keys is only
 faithful against the same data**: a dev build defaults to its own install prefix and
 the packaged one to `/usr/share/hunmin`, and the two layout files differ — a replay
-against the wrong one produced 229 flips where the log showed 18. Each event line is:
+against the wrong one produced 229 flips where the log showed 18.
+
+The value is the **resolved** directory, not an environment variable read a second
+time: IBus and fcitx5 run with `HUNMIN_DATA_PATH` when set (else the install
+directory compiled in), and the TIP resolves `HUNMIN_DATA_DIR`, else `<module>\data`,
+else the checkout climb — `hunmin_tsf_data_dir()` is that one resolution, and both
+the engine and the sink call it. Reading a variable instead was a measured defect
+(2026-12-05, issue #374): no TIP host sets `HUNMIN_DATA_PATH`, so a real TSF capture
+carried no `data` at all and `tools/personal-log-check.py` refused the log with
+"meta lacks data".
+
+Since 2026-12-04 (issue #374) `meta` also carries **`engine`**, the source
+revision the binary was built from: the commit sha, `<sha>-dirty` when tracked
+files were modified, or the literal `unknown` when there was no `.git` (a deb,
+Mingw or chroot build). It is generated at **build** time —
+`tools/gen-build-id.cmake` writes `hunmin-build-id.h` — because a configure-time
+value lies after `git checkout`, and a dirty build that claims a clean sha lies
+about its content. A log from before the field existed has no `engine`, and that
+means **cannot judge**, not "fine". The analyser's rule
+(`tools/personal-log-check.py --fix REV`) follows from it: a structural defect is
+*explained* when the log's sha does not contain the fix
+(`git merge-base --is-ancestor <fix> <log-sha>`), *an anomaly* only when it does,
+and `unknown`, `-dirty` or a sha absent from the clone is **cannot judge**.
+Each event line is:
 
 ```json
 {"in": {"base": 97, "shift": 0, "mods": 0, "id": 1}, "char": "a", "commit": "", "preedit": "ㄱ", "consumed": true}
@@ -400,12 +481,49 @@ enabled session; the default path writes nothing. The sink is not part of tier C
 runner and emits no `{"kind":...}` records — those belong to the older build-flag
 sink in fcitx5 and are not used for personal logs.
 
+**A capture names BOTH slots it was typing with.** `mode` says which slot
+produced each key, so one layout id could not describe a sentence that switched
+languages — and a replay of that sentence needs the id of each (maintainer
+ruling, 2026-12-05). A frontend with a single slot omits `latin_layout`.
+
+**The on-screen keyboard is its own surface** (same ruling). Android's keypad
+layouts are keypad definitions, not the desktop layout ids, and the dialect does
+not make them equal: what a capture must state is which layout produced each
+key, so an evaluation can tell a keypad's output from a hardware layout's. A
+frontend that cannot name its keypad layout omits the field rather than
+inventing the id it thinks the desktop would have used.
+
+**The session is common code, and it is where the values come from.** The C/C++
+byte writer (`trace_dialect.c`) has a sibling: `frontends/common/trace/trace_session.c`
+owns the once-per-process `meta` line, the `judged`/`mode`/`t` values, the
+commit/preedit accumulator and the release rule, so one frontend cannot produce a
+richer line than another. A frontend supplies only what only it knows: the
+platform string, the resolved data directory, the layout id, the engine calls
+that yield the judgement and the layer's language, and a monotonic clock. The
+state, as of 2026-12-05: IBus, fcitx5 and TSF run this session — the TIP's shim
+adds the judgement `ApplyJudgement` takes, the layer's post-key language and
+`GetTickCount64`; the fcitx5 addon adds the same judgement, the layer's language
+and `steady_clock`, and its `engine-d1-judgement` replay asserts the resulting
+log. Android is the one producer that cannot share the C session: the "one
+writer per language" rule gives Kotlin its own (`HunminTraceRecorder`), which now
+writes the same fields in the same order — `judged` and `mode` at the point the
+service takes the engine's judgement (the line is written AFTER it, the order
+the other three have), `t` from `System.nanoTime()`, and `char` only when the
+adapter chose one. A key Android handles outside the adapter — the boundary
+space, which is where every judgement happens — writes its own line for the same
+reason; before that the one key that matters most had no line at all.
+
 Producers: fcitx5 (`frontends/fcitx5/src/hunminadapter.cpp`, `-DHUNMIN_TRACE=ON`),
-Android (`HunminTraceRecorder.kt`), TSF (`frontends/tsf/src/keydispatch.cpp`) and,
-since 2026-11-22, the IBus engine (issue #292). IBus keeps the sink in
-`frontends/ibus/src/trace/` behind the same `HUNMIN_TRACE` option; a default build
-has neither the sink nor the `HUNMIN_TRACE_OUT` getenv, and ctest `trace-optout-ibus`
-asserts that. Its `meta.platform` is `x11` because the D3 host is X11. The `judged`
+Android (`HunminTraceRecorder.kt`), TSF (`frontends/tsf/src/trace.cpp`, the values,
+rendered by the shared writer) and, since 2026-11-22, the IBus engine (issue #292).
+IBus keeps its own adapter shim in `frontends/ibus/src/trace/` behind the same
+`HUNMIN_TRACE` option; a default build has neither the sink nor the
+`HUNMIN_TRACE_OUT` getenv, and
+ctest `trace-optout-ibus` asserts that. The TIP's sink is its own TU rather than a
+block inside `keydispatch.cpp` so that ctest `tsf-trace-writer` compiles and asserts
+it in **every** TSF configure — measured 2026-12-05: the TIP's copy is compiled only
+under `-DHUNMIN_TRACE`, and no CI job passed that flag on Windows (the `trace` job
+is the Linux IBus/fcitx5 pair), so the sink was compiled by nothing at all. Its `meta.platform` is `x11` because the D3 host is X11. The `judged`
 field is set at the one place the engine acts on a judgement
 (`apply_judgement`, `frontends/ibus/src/hunmin_state.c`) and asserted by ctest
 `engine-d1-ibus-trace-judged`, which compiles the state object with

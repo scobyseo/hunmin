@@ -28,7 +28,7 @@ ids is a second place to edit per layout).
 
 Discharged by putting the behaviour in the library and leaving each frontend an
 adapter: one key rule, one word buffer, one delivery rule, one corpus.
-*Children:* `docs/SPEC-FRONTEND.md` (FE1–FE18, the common requirements),
+*Children:* `docs/SPEC-FRONTEND.md` (FE1–FE20, the common requirements),
 `docs/SPEC-TSF.md` (TSF1–TSF19, where only TSF differs), and the fcitx5/Android
 adapters. *Implemented by:* `libhunmin/src/buffered_preedit.c`,
 `frontends/fcitx5/src/hunminadapter.cpp`, `frontends/tsf/src/keydispatch.cpp`,
@@ -151,7 +151,7 @@ writes. *Refuted by:* `none` — the rule is enforced by review, not by a test.
 
 Design decides the package format, the staging layout, the registration
 mechanism and where state is stored. *Children:*
-`docs/SPEC-RELEASE.md` REL1–REL12, `docs/SPEC-TSF.md#§TSF17`.
+`docs/SPEC-RELEASE.md` REL1–REL12 and REL15, `docs/SPEC-TSF.md#§TSF17`.
 *Implemented by:* `tools/build-windows-installer.sh`, `debian/`,
 `frontends/tsf/src/registration.cpp`. *Refuted by:* `none` — clean-machine
 rounds are device-bound.
@@ -194,6 +194,8 @@ map and rerun.
 | TSF2 | A2 | FE3 | A2 |
 | FE6 | A2 | FE9 | A2 |
 | FE18 | A2 | TSF19 | A2 |
+| FE19 | A2 | | |
+| FE20 | A2 | | |
 | FE11 | A2 | TSF9 | A3 |
 | FE16 | A2 | FE17 | A2 |
 | TSF10 | A3 | TSF11 | A3 |

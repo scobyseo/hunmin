@@ -45,6 +45,17 @@
 # `orca` only when it demonstrably is Orca.
 set -euo pipefail
 
+# The CLI answers UTF-8 JSON and every check below parses it with python3. On a
+# CP949 host (this workspace's Windows), python3 decodes stdin with the locale
+# codec and dies before the check runs -- measured 2026-12-05: `doctor` reported
+# `UnicodeDecodeError: 'cp949' codec can't decode byte 0xe2` and the whole
+# wrapper was unusable, so the dispatch was done by hand. PYTHONUTF8 fixes it for
+# every embedded snippet at once, and it must live HERE rather than in the
+# caller's shell: the tool is run by agents whose environment it does not own.
+# (The 2026-11-29 changelog entry left a similar tool alone because that one only
+# PRINTED prose; this one PARSES JSON, so the locale is a correctness input.)
+export PYTHONUTF8=1
+
 DRY_RUN=0
 ORCA=""
 CONTEXT=""
@@ -173,7 +184,10 @@ want = {
     "orchestration worker-read": ["--dispatch", "--source", "--limit", "--json"],
     "orchestration worker-list": ["--terminal-state", "--json"],
     "orchestration worker-release": ["--dispatch", "--json"],
-    "orchestration worker-retain": ["--dispatch", "--json"],
+    # `worker-retain` on Orca 1.4.219; renamed `worker-keep-open` by 1.4.290.
+    # The verb this host has is the one checked -- the script's whole point is to
+    # refuse to guess, and an Orca upgrade is exactly when that matters.
+    "orchestration worker-keep-open": ["--dispatch", "--json"],
     "orchestration check": ["--wait", "--types", "--timeout-ms", "--json"],
     "orchestration reply": ["--id", "--body", "--json"],
 }
@@ -351,7 +365,7 @@ cmd_settle() {
         release) run --dispatch --json -- \
                      orchestration worker-release --dispatch "$dispatch" --json ;;
         retain)  run --dispatch --json -- \
-                     orchestration worker-retain --dispatch "$dispatch" --json ;;
+                     orchestration worker-keep-open --dispatch "$dispatch" --json ;;
         *) die "settle: --decision is release or retain, nothing else" ;;
     esac
 }

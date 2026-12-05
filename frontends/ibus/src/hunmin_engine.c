@@ -556,6 +556,7 @@ static void hunmin_ibus_engine_init(HunminIbusEngine *self) {
      * not the requested env id, which may have failed to load. Available here
      * before the first key builds a layer. */
     HUNMIN_TRACE_SET_LAYOUT(hunmin_state_hangul_layout_id(self->state));
+    HUNMIN_TRACE_SET_LATIN_LAYOUT(hunmin_state_latin_layout_id(self->state));
 
     /* The same seam for the automatic switch, used by the real-use script so a
      * person can feel the D1-proven judgement path. Absent, the store's value

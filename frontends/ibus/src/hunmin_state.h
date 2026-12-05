@@ -132,6 +132,11 @@ const char *hunmin_state_layout_id(const hunmin_state *s);
  * layer. Used by the opt-in trace's meta so a log states which layout it is
  * evidence about; hunmin_state_layout_id() is empty until a layer exists. */
 const char *hunmin_state_hangul_layout_id(const hunmin_state *s);
+
+/* The latin slot's id (the layer's second slot), "" before one exists. The
+ * personal key log records both slots: `mode` says which produced a key, and a
+ * capture that switched languages is only replayable with both (issue #374). */
+const char *hunmin_state_latin_layout_id(const hunmin_state *s);
 const char *hunmin_state_preedit(const hunmin_state *s);
 
 #ifdef __cplusplus

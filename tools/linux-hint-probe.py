@@ -13,11 +13,11 @@ import argparse
 import os
 import sys
 
-import gi
+import gi  # type: ignore[import] -- PyGObject is an optional host dependency (Linux/X11)
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, GLib, Gtk  # pyright: ignore[reportAttributeAccessIssue] -- gi.repository is dynamic
+from gi.repository import Gdk, GLib, Gtk  # type: ignore[import] -- dynamic, and an optional host dependency
 
 
 def main() -> int:

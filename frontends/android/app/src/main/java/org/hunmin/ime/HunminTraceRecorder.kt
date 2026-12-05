@@ -37,6 +37,33 @@ object HunminTraceRecorder {
     /** Free-form label tying this session to a checklist step. */
     @Volatile var caseLabel: String = "manual"
 
+    /** Monotonic start of the session, for the event's `t` field. System.nanoTime
+     *  is monotonic and JVM-visible, so the tier E1 unit test can exercise the
+     *  field without an Android runtime. Set when the meta line is WRITTEN (the
+     *  first event), not by [enable], so `t` counts from the log's first line. */
+    @Volatile private var startedMs: Long = -1L
+
+    /* The meta line is written LAZILY, on the first event -- the shape every
+     * C/C++ session has (frontends/common/trace/trace_session.c). Android has
+     * two ways in: the service resolves the layout slots, and the tier E3
+     * broadcast opens the file before the service has. An eager meta line wrote
+     * the BROADCAST's guess instead of the engine's answer, so a device capture
+     * measured 2026-12-05 carried no `latin_layout` at all. The service now sets
+     * the ids between enable() and the first key (#374). */
+    @Volatile private var pendingPlatform: String = "android"
+    @Volatile private var pendingLayout: String? = null
+    @Volatile private var pendingLatinLayout: String? = null
+    @Volatile private var pendingData: String? = null
+    @Volatile private var pendingAppend: Boolean = false
+    @Volatile private var metaWritten: Boolean = false
+
+    /** Both slots the SERVICE resolved, so a capture that switched languages is
+     *  replayable. Called after enable(), before the first key. */
+    fun setLayouts(hangul: String?, latin: String?) {
+        pendingLayout = hangul
+        pendingLatinLayout = latin
+    }
+
     /** Optional provenance: the tier A case this replays. */
     @Volatile var source: String = ""
 
@@ -46,8 +73,8 @@ object HunminTraceRecorder {
      * Tracing must never be the reason an IME misbehaves, so every failure here
      * ends with tracing off rather than an exception.
      */
-    fun enable(file: File?, layout: String, platform: String = "android",
-               append: Boolean = false) {
+    fun enable(file: File?, layout: String?, platform: String = "android",
+               append: Boolean = false, data: String? = null, latinLayout: String? = null) {
         disable()
         if (file == null) return
         try {
@@ -60,21 +87,74 @@ object HunminTraceRecorder {
             if (!append) file.writeText("")
             sink = file
             open = true
-            val src = if (source.isEmpty()) "" else """, "source": "$source""""
-            write(
-                """{"meta": {"platform": "$platform", "layout": "$layout", """ +
-                    """"case": "$caseLabel", "dialect": "personal-key"$src""" +
-                    (if (append) """, "resumed": true""" else "") + "}}"
-            )
+            pendingPlatform = platform
+            /* The layout slots belong to the ENGINE: the service resolves them
+             * and calls setLayouts(). An enable() with no ids (the tier E3
+             * broadcast has no engine) must not wipe them -- measured
+             * 2026-12-05: the broadcast's enable() cleared the ids the service
+             * had just set, and the capture carried no layout at all. */
+            if (layout != null) pendingLayout = layout
+            if (latinLayout != null) pendingLatinLayout = latinLayout
+            pendingData = data
+            pendingAppend = append
+            metaWritten = false
         } catch (e: Exception) {
             Log.w(TAG, "cannot open a trace at $file; continuing without it", e)
             disable()
         }
     }
 
+    /**
+     * The meta line, once, on the first event (docs/trace-spec.md, issue #374).
+     *
+     * It is NOT written by [enable]: the layout slots belong to the engine --
+     * the service resolves them against what this build can open -- and the
+     * tier E3 broadcast opens the file before the service has answered. Writing
+     * it eagerly put the broadcast's guess on line 1 and left `latin_layout`
+     * out of a measured device capture (2026-12-05). The field set and its
+     * order are the dialect's, one table for every frontend:
+     *   platform, layout, latin_layout, data, case, dialect, started, engine,
+     *   source, resumed
+     * A field that is unknown is OMITTED, not written empty: an absent value is
+     * honest.
+     */
+    private fun writeMeta() {
+        if (!open || metaWritten) return
+        metaWritten = true
+        startedMs = System.nanoTime() / 1_000_000
+        val started = java.text.SimpleDateFormat(
+            "yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US
+        ).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }.format(java.util.Date())
+        /* Copied to locals: the pending fields are @Volatile, so the compiler
+         * cannot smart-cast them across the null checks. */
+        val layout = pendingLayout
+        val latin = pendingLatinLayout
+        val data = pendingData
+        val fields = mutableListOf(""""platform": ${quote(pendingPlatform)}""")
+        /* Both slots (maintainer ruling 2026-12-05): `mode` says which one
+         * produced each key, so a capture that switched languages needs both. */
+        if (!layout.isNullOrEmpty()) fields += """"layout": ${quote(layout)}"""
+        if (!latin.isNullOrEmpty()) fields += """"latin_layout": ${quote(latin)}"""
+        if (!data.isNullOrEmpty()) fields += """"data": ${quote(data)}"""
+        fields += """"case": ${quote(caseLabel)}"""
+        fields += """"dialect": "personal-key""""
+        fields += """"started": ${quote(started)}"""
+        fields += """"engine": ${quote(HunminBuildId.VALUE)}"""
+        if (source.isNotEmpty()) fields += """"source": ${quote(source)}"""
+        if (pendingAppend) fields += """"resumed": true"""
+        write("""{"meta": {""" + fields.joinToString(", ") + "}}")
+    }
+
     fun disable() {
         open = false
         sink = null
+        startedMs = -1L
+        metaWritten = false
+        /* The layout slots survive: they are what the engine resolved, not what
+         * this log opened with. */
+        pendingData = null
     }
 
     val isEnabled: Boolean get() = open
@@ -101,14 +181,29 @@ object HunminTraceRecorder {
         commit: String,
         preedit: String,
         consumed: Boolean,
+        judged: String? = null,
+        mode: String? = null,
     ) {
         if (!open) return
-        val ch = if (engineChar == null) "null" else "\"${escape(engineChar.toString())}\""
-        write(
-            """{"in": {"base": $base, "shift": $shift, "mods": $mods, "id": $id}, """ +
-                """"char": $ch, "commit": "${escape(commit)}", """ +
-                """"preedit": "${escape(preedit)}", "consumed": $consumed}"""
-        )
+        writeMeta()
+        val parts = mutableListOf<String>()
+        parts += """"in": {"base": $base, "shift": $shift, "mods": $mods, "id": $id}"""
+        /* `char` only when the adapter chose one: the C/C++ writer OMITS the
+         * field otherwise, and one spelling is the contract's (issue #374). A
+         * JSON `null` here was a fourth shape of the same absence. */
+        if (engineChar != null) parts += """"char": ${quote(engineChar.toString())}"""
+        parts += """"commit": ${quote(commit)}"""
+        parts += """"preedit": ${quote(preedit)}"""
+        /* The engine's judgement for this key and the layer's language AFTER
+         * it (docs/trace-spec.md): with `commit` alone a log cannot tell a
+         * person typing Latin from the engine rewriting the word. */
+        if (judged != null) parts += """"judged": ${quote(judged)}"""
+        if (mode != null) parts += """"mode": ${quote(mode)}"""
+        /* Milliseconds since the log opened: "noticed and stopped" is only
+         * visible with a clock. Absent, never faked, before [enable]. */
+        if (startedMs >= 0L) parts += """"t": ${System.nanoTime() / 1_000_000 - startedMs}"""
+        parts += """"consumed": $consumed"""
+        write("{" + parts.joinToString(", ") + "}")
     }
 
     fun close() = disable()
@@ -124,6 +219,9 @@ object HunminTraceRecorder {
         }
     }
 
+    /** A JSON string literal, quotes included -- the one place a value is quoted. */
+    private fun quote(s: String): String = "\u0022" + escape(s) + "\u0022"
+
     /** JSON string escaping, for the text fields. Shared with [UiTraceRecorder]. */
     internal fun escape(s: String): String {
         val sb = StringBuilder(s.length + 8)
@@ -135,7 +233,7 @@ object HunminTraceRecorder {
                 '\r' -> sb.append("\\r")
                 '\t' -> sb.append("\\t")
                 else ->
-                    if (c < ' ' || c == ' ' || c == ' ') {
+                    if (c < ' ' || c == '\u2028' || c == '\u2029') {
                         sb.append(String.format("\\u%04x", c.code))
                     } else {
                         sb.append(c)

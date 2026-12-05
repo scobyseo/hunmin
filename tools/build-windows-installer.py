@@ -32,10 +32,20 @@ import subprocess
 import sys
 from pathlib import Path
 
-APP_VERSION = "0.3.0"
 GENERATOR = os.environ.get("HUNMIN_CMAKE_GENERATOR", "Visual Studio 17 2022")
 
 ROOT = Path(__file__).resolve().parent.parent
+
+# One home for the release version: the root CMakeLists project(VERSION) line
+# (docs/SPEC-RELEASE.md REL15, issue #374). Typing it here is how this file and
+# libhunmin's own string disagreed ("0.1.0" vs "0.3.0").
+_cmake_match = re.search(
+    r"project\(\s*hunmin\b[^)]*\bVERSION\s+([0-9]+\.[0-9]+\.[0-9]+)",
+    (ROOT / "CMakeLists.txt").read_text(encoding="utf-8"),
+)
+if not _cmake_match:
+    raise SystemExit(f"no project(hunmin ... VERSION x.y.z) in {ROOT / 'CMakeLists.txt'}")
+APP_VERSION = _cmake_match.group(1)
 BUILD = ROOT / "build-msvc"
 TSF_BUILD = ROOT / "frontends" / "tsf" / "build-msvc"
 OUT = BUILD / "installer"

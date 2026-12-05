@@ -102,6 +102,38 @@ endif()
 # reports rc 0, which reads as a pass, so the contract is decided before
 # gtest runs. add_test calls are written out literally (no loop variable)
 # because tools/docs-lint.py check 6 greps the sources for add_test(NAME id).
+# The TIP's personal key-log sink (issue #374). Compiled ALWAYS, unlike the
+# TIP's own copy which needs -DHUNMIN_TRACE: no CI job built that shape on
+# Windows (the `trace` job is Linux, and `windows-tsf` configures without the
+# flag), so the sink was compiled by nothing and asserted by nothing. This
+# target is one TU + the shared writer + the build-time id, so every TSF
+# configure compiles it. It asserts meta.data/layout/engine and the escaping.
+add_executable(tsf-trace-writer tsf-trace-test.cpp
+    ../src/trace.cpp ../src/datadir.cpp
+    ${HUNMIN_TSF_REPO_ROOT}/frontends/common/trace/trace_session.c
+    ${HUNMIN_TSF_REPO_ROOT}/frontends/common/trace/trace_dialect.c
+    ${HUNMIN_TSF_REPO_ROOT}/third_party/cJSON/cJSON.c)
+target_compile_definitions(tsf-trace-writer PRIVATE UNICODE _UNICODE)
+target_include_directories(tsf-trace-writer PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
+    ${HUNMIN_TSF_GENERATED_DIR}
+    ${HUNMIN_TSF_REPO_ROOT}/libhunmin/include
+    ${HUNMIN_TSF_REPO_ROOT}/frontends/common/trace
+    ${HUNMIN_TSF_REPO_ROOT}/third_party/cJSON)
+target_link_libraries(tsf-trace-writer PRIVATE
+    ${HUNMIN_ENGINE_LIB}
+    GTest::gtest_main
+    ole32
+    user32
+    advapi32
+    shlwapi)
+# The header the sink and the test both include, written at BUILD time.
+add_dependencies(tsf-trace-writer hunmin-tsf-build-id)
+add_test(NAME tsf-trace-writer COMMAND tsf-trace-writer)
+set_tests_properties(tsf-trace-writer PROPERTIES
+  LABELS "tier-F1"
+  TIMEOUT 120)
+
 add_executable(tsf-test tsf-test.cpp
     tsf-config-test.cpp tsf-judgement-test.cpp tsf-settings-test.cpp tsf-candidate-test.cpp
     tsf-inputscope-test.cpp tsf-passthrough-test.cpp

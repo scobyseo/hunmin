@@ -24,8 +24,9 @@
 #   tools/release-0.3.sh --yes      # tag, push, create the release, upload, verify
 set -uo pipefail
 
-VERSION=0.3.0
-TAG=0.3.0
+VERSION=$(sed -n 's/^project(hunmin LANGUAGES C VERSION \([0-9][0-9.]*\)).*/\1/p' "$(cd "$(dirname "$0")/.." && pwd)/CMakeLists.txt")
+[ -n "$VERSION" ] || { echo "no project(hunmin ... VERSION x.y.z) in CMakeLists.txt" >&2; exit 1; }
+TAG=$VERSION
 DRY_RUN=1
 for arg in "$@"; do
     case "$arg" in
@@ -61,6 +62,9 @@ do_or_print() {
         eval "$@"
     fi
 }
+
+step "preflight: version homes and build id"
+"$ROOT/tools/release-preflight.sh" || { say "  preflight failed -- refusing to tag"; exit 1; }
 
 step "preconditions"
 fail=0
