@@ -302,6 +302,57 @@ Two rules follow from this and they are not optional:
   `gh release create`) always need a separate confirmation, since they are
   irreversible.
 
+## 기술 조사 및 채택 절차
+
+0.4 이후에도 사용성 개선 항목을 추가할 때마다, 다음 절차에 따라 기술을 조사하고 채택 여부를 결정한다. 이 지침은 `docs/USABILITY-0.4-PLAN.md`의 살아있는 작업 규칙이다.
+
+- **기술 조사 단계:** 새로운 사용성 개선 아이템(예: 경량 LLM 기반 언어 식별, 자소 수준 오타 교정, 터치 히트맵 등)을 다룰 때는 다음 순서로 조사한다.
+  1. **트리 내 기존 문서 확인:** `docs/MODES-PRIOR-ART.md`, `docs/TOUCH-GEOMETRY.md`, `docs/ANDROID-KOREAN-IME-SURVEY.md`, `docs/SPEC-MODES.md` 등에서 이미 기록된 선행 기술이 있는지 확인한다. 중복 기록을 피한다.
+  2. **웹 검색:** 관련 논문, 특허, 상용 제품 문서를 검색한다. 저자, 제목, 학회/출판사, 연도, DOI/특허번호를 기록한다.
+  3. **전문 여부 확인:** 초록·메타데이터만 읽었는지, 전문까지 읽었는지 명확히 한다. 전문 미확인 시 등급을 `readable-prior-art` (메타데이터만)으로 기록한다.
+  4. **상용 제품 확인:** Catchtype, SwiftKey, Gboard 등 상용 제품이 해당 기술을 제공하는지 확인한다. 소스가 비공개이면 `reported` 등급으로, 자체 보고임을 명시한다.
+  5. **라이선스 확인:** 논문·특허·제품 데이터의 라이선스를 확인한다. CC BY-SA 4.0 등 ShareAlike 조항이 있으면 krdict처럼 별도 디렉터리로 격리할 필요가 있는지 검토한다.
+
+- **증거 등급 부여:** `docs/MODES-MEASUREMENT.md` §5 rule 7을 따른다.
+  - `engine-measured`: 이 트리의 빌드된 엔진으로 재현 가능한 측정 (`tools/input-cost.py`, `ctest` 통과)
+  - `readable-prior-art`: 논문·특허 메타데이터 또는 읽을 수 있는 소스 코드에서 확인된 사실 (LDE 논문 초록, 이긍해 특허 청구항)
+  - `reported`: 유지자 경험 또는 제조사 자체 보고, 독립 재현 아님 (Catchtype 정확도 1,000단어당 1회)
+  - `unverifiable-here`: 이 머신에서 확인할 수 없음 (상용 제품, 다른 환경) (Gboard 개인화 모델 상세 동작)
+
+- **코드 복사 금지 규칙:** AGENTS.md "Never copy upstream code"를 따른다.
+  - kime (GPL-3)는 **읽기만** 하고, 행동 사실은 `docs/`에 기록하되 코드는 복사하지 않는다.
+  - libhangul은 시스템 라이브러리로, 패치하지 않는다.
+  - 논문·특허에서 알고리즘 아이디어를 얻더라도, hunmin의 코드는 자체 구현한다.
+  - 행동 사실(what)은 기록하되, 구현 코드(how)는 복사하지 않는다.
+
+- **기술 채택 우선순위:** 기술을 0.4에 넣을지 이후 마일스톤에 넣을지 결정할 때는 다음 기준을 적용한다.
+  - **P0 (0.4 필수):** U1–U10 수용 기준 달성에 직접 필요한 기술. KP27 트레이스, 경량 언어 식별 모델 프로토타입 등.
+  - **P1 (0.4 후보):** 0.4에 넣으면 좋으나 유지자 판정 필요. 물리 키보드 오타 교정, 도메인 식별 기반 수집 등.
+  - **P2 (이후 마일스톤):** 도메인 식별 신뢰도 확보 후 착수. 터치 모델 × 언어 모델, 도메인별 입력 모드 자동 전환 등.
+  - **P3 (보류):** 도메인 식별이 "쉬운 문제가 아님" (arXiv 2404.01785). 전체 구현 지연 우려.
+
+- **검증 방법:** 기술 채택 시 다음을 검증한다.
+  - **ctest:** `ctest --test-dir build -j16 -LE slow` 통과
+  - **ctest selfcheck:** 해당 도구의 자체 셀프체크 (예: `input-cost-selfcheck`, `touch-geometry-selfcheck`)
+  - **예산:** `tools/ci-time-budget.sh build` 실행 전 측정 (새 테스트 추가 전 필수)
+  - **코드 복사 금지:** `git diff`로 upstream 코드 미포함 확인
+  - **문서화:** `docs-lint`, `wiki-lint`, `req-map` 통과
+
+- **문서화 방법:** 조사 결과는 다음 위치에 기록한다.
+  - **사용성 계획:** `docs/USABILITY-0.4-PLAN.md`
+  - **선행 기술 조사:** `docs/MODES-PRIOR-ART.md`, `docs/TOUCH-GEOMETRY.md` 등 기존 문서에 섹션 추가
+  - **이슈:** GitHub issue에 `## Premises`, `## Out of scope` 포함. 제목 형식 `[<scope>] <brief>`
+  - **REQ id:** 새 요구사항이 필요하면 SPEC 항목과 REQ-MAP 행을 이슈보다 먼저 작성
+
+- **작업 완료 체크리스트:** 각 기술 조사 작업 완료 시 다음을 확인한다.
+  - [ ] 트리 내 기존 문서와 중복 확인됨
+  - [ ] 논문/특허/제품 출처가 명확히 기록됨
+  - [ ] 증거 등급이 부여됨 (`engine-measured` / `readable-prior-art` / `reported` / `unverifiable-here`)
+  - [ ] 코드 복사 금지 규칙 준수 확인됨
+  - [ ] 채택 우선순위 (P0–P3) 결정됨
+  - [ ] 검증 방법 (ctest, selfcheck, 예산) 기록됨
+  - [ ] 문서화 위치 결정됨 (`docs/` 또는 이슈)
+
 ## The wiki
 
 `wiki/` is **not** a second copy of `docs/`.
