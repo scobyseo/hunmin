@@ -311,7 +311,7 @@ Two rules follow from this and they are not optional:
   2. **웹 검색:** 관련 논문, 특허, 상용 제품 문서를 검색한다. 저자, 제목, 학회/출판사, 연도, DOI/특허번호를 기록한다.
   3. **전문 여부 확인:** 초록·메타데이터만 읽었는지, 전문까지 읽었는지 명확히 한다. 전문 미확인 시 등급을 `readable-prior-art` (메타데이터만)으로 기록한다.
   4. **상용 제품 확인:** Catchtype, SwiftKey, Gboard 등 상용 제품이 해당 기술을 제공하는지 확인한다. 소스가 비공개이면 `reported` 등급으로, 자체 보고임을 명시한다.
-  5. **라이선스 확인:** 논문·특허·제품 데이터의 라이선스를 확인한다. CC BY-SA 4.0 등 ShareAsLike 조항이 있으면 krdict처럼 별도 디렉터리로 격리할 필요가 있는지 검토한다.
+  5. **라이선스 확인:** 논문·특허·제품 데이터의 라이선스를 확인한다. CC BY-SA 4.0 등 ShareAlike 조항이 있으면 krdict처럼 별도 디렉터리로 격리할 필요가 있는지 검토한다.
 
 - **증거 등급 부여:** `docs/MODES-MEASUREMENT.md` §5 rule 7을 따른다.
   - `engine-measured`: 이 트리의 빌드된 엔진으로 재현 가능한 측정 (`tools/input-cost.py`, `ctest` 통과)
