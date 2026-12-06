@@ -93,6 +93,66 @@ class UiTraceRecorderTest {
     }
 
     @Test
+    fun aPressIsOneRecordWithItsOutcomeAndTheSessionClock() {
+        /* KP27: one line per press, written after the outcome is known, with
+         * the point and the engine's own answer on it. Before this the press
+         * was two records plus an engine event to pair, and the 9.4 % of presses
+         * that reached nothing could not be attributed (measured 2026-12-04). */
+        val f = File.createTempFile("ui-trace-press", ".jsonl")
+        try {
+            UiTraceRecorder.setSessionMeta(marginPercent = 2, split = false, device = "test device")
+            UiTraceRecorder.enable(f, "kp27")
+            UiTraceRecorder.press("TEXT", "q", "CHARACTER", 51f, 60f, 102, 121,
+                "engine", consumed = true, commit = "안", preedit = "ㄴ")
+            UiTraceRecorder.disable()
+            val lines = f.readLines().filter { it.isNotBlank() }.map { JSONObject(it) }
+            assertEquals(2, lines.size)
+            val meta = lines[0].getJSONObject("meta")
+            assertTrue("the ui meta names the session (KP27)", meta.has("started"))
+            assertEquals("touch+hardware", meta.getString("surface"))
+            assertEquals(2, meta.getJSONObject("settings").getInt("edge_margin_percent"))
+            assertFalse(meta.getJSONObject("settings").getBoolean("split"))
+            assertEquals("test device", meta.getString("device"))
+
+            val p = lines[1]
+            assertEquals("press", p.getString("ui"))
+            assertEquals("engine", p.getString("outcome"))
+            assertTrue(p.getBoolean("consumed"))
+            assertEquals("안", p.getString("commit"))
+            assertEquals("ㄴ", p.getString("preedit"))
+            assertEquals(51.0, p.getDouble("x"), 0.01)
+            assertEquals(60.0, p.getDouble("y"), 0.01)
+            assertEquals(102, p.getInt("w"))
+            assertEquals(121, p.getInt("h"))
+            assertTrue("a press carries the session clock", p.has("t"))
+            assertTrue(p.getLong("t") >= 0L)
+        } finally {
+            UiTraceRecorder.disable()
+            f.delete()
+        }
+    }
+
+    @Test
+    fun aPressThatReachedNothingSaysSo() {
+        // The `none` outcome is the whole point of KP27: a press the adapter
+        // never saw is a finding, not an absence (the 107 presses, 9.4 %).
+        val f = File.createTempFile("ui-trace-drop", ".jsonl")
+        try {
+            UiTraceRecorder.enable(f, "kp27-drop")
+            UiTraceRecorder.press("TEXT", "r", "CHARACTER", 1f, 2f, 10, 20,
+                "none", consumed = false, commit = "", preedit = "")
+            UiTraceRecorder.disable()
+            val p = f.readLines().filter { it.isNotBlank() }
+                .map { JSONObject(it) }.first { it.optString("ui") == "press" }
+            assertEquals("none", p.getString("outcome"))
+            assertFalse(p.getBoolean("consumed"))
+        } finally {
+            UiTraceRecorder.disable()
+            f.delete()
+        }
+    }
+
+    @Test
     fun offMeansNoWritesAndNoFile() {
         val f = File.createTempFile("ui-trace-test", ".jsonl")
         f.delete()   // the sink must not create it while off

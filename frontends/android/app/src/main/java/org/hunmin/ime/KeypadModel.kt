@@ -741,6 +741,26 @@ object KeypadGeometry {
  * value through the window and one through the store), so the experiment the
  * maintainer asked for is repeatable rather than a matter of memory.
  */
+/**
+ * KP27: what a touch press did — the service's answer, carried into the press
+ * record so the log cannot disagree with what happened.
+ *
+ * [outcome] is `engine` (the touch engine took the key; [consumed]/[commit]/
+ * [preedit] are its answer), `forwarded` (declined or secure editor: the key
+ * went to the app as a key event), `none` (no input connection or no engine),
+ * or `ui` (a UI action with no key event: symbol commit, mode, page, shift).
+ *
+ * Measured reason (2026-12-04): 1,142 presses should have reached the adapter
+ * and 1,035 did; without this value the 107 (9.4 %) could not be attributed to
+ * anything. A record written AFTER the answer is known needs no pairing.
+ */
+data class TouchOutcome(
+    val outcome: String,
+    val consumed: Boolean,
+    val commit: String,
+    val preedit: String,
+)
+
 enum class EdgeMargin(val percent: Int, val label: String) {
     NONE(0, "여백 없음"),
     ONE(1, "1 %"),

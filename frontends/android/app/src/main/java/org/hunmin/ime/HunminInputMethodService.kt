@@ -1114,6 +1114,25 @@ class HunminInputMethodService : InputMethodService() {
             Log.i(TAG, "hunmin: trace not opened in a secure editor")
             return
         }
+        /* KP27: one session for both sinks — the same `started`, and the same
+         * monotonic origin for every `t`. Both metas name it, so the physical
+         * and the on-screen record of one session can be read together; before
+         * this they carried different markers (measured 2026-12-04). */
+        TraceSession.begin()
+        /* The configuration in force rides the ui meta (free: the conformance
+         * checker skips meta). Without it a cost number cannot say whether it
+         * was the 2 % margin or the 8 %, split or not, on which device. */
+        val cfg = resources.configuration
+        val split = KeypadGeometry.shouldSplit(
+            cfg.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE,
+            minOf(cfg.screenWidthDp, cfg.screenHeightDp),
+        )
+        UiTraceRecorder.setSessionMeta(
+            marginPercent = readEdgeMargin().percent,
+            split = split,
+            device = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} " +
+                "API ${android.os.Build.VERSION.SDK_INT}",
+        )
         HunminTraceRecorder.caseLabel = case
         HunminTraceRecorder.source = source
         HunminTraceRecorder.enable(java.io.File(filesDir, TRACE_FILE), layoutId, append = resume,
@@ -1126,6 +1145,9 @@ class HunminInputMethodService : InputMethodService() {
     private fun closeTrace() {
         HunminTraceRecorder.close()
         UiTraceRecorder.disable()
+        /* The session ends with the last sink (KP27); the next enable starts a
+         * new one with a new `started`. */
+        TraceSession.end()
     }
 
     /**
@@ -1375,21 +1397,27 @@ class HunminInputMethodService : InputMethodService() {
      * judgement, secure editor), not because the surfaces share an engine.
      * A declined key is forwarded explicitly (synthesized events are dropped
      * by the platform's default forwarding — measured, bugs 2/3).
+     *
+     * Returns WHAT HAPPENED as [TouchOutcome] (KP27): the press record is
+     * written after this answer is known, so a press that never reached the
+     * adapter is visible as `none`/`forwarded` instead of being unaccounted for
+     * (measured 2026-12-04: 107 of 1,142 presses, 9.4 %, had no answer).
      */
-    private fun dispatchTouchKey(keyCode: Int, metaState: Int) {
-        val target = currentInputConnection ?: return
+    private fun dispatchTouchKey(keyCode: Int, metaState: Int): TouchOutcome {
+        val target = currentInputConnection
+            ?: return TouchOutcome("none", false, "", "")
         val now = SystemClock.uptimeMillis()
         val down = KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0, metaState)
         /* Editor policy, shared because it is about the EDITOR, not a surface:
          * a password field gets literal keys, no composition (issue #13). */
         if (isSecureEditor) {
             forwardTouchToApp(target, down, keyCode, metaState)
-            return
+            return TouchOutcome("forwarded", false, "", "")
         }
         val e = touchEngine
         if (e == null) {
             forwardTouchToApp(target, down, keyCode, metaState)
-            return
+            return TouchOutcome("forwarded", false, "", "")
         }
         /* Editor hygiene at a surface switch: the hardware pair may hold a
          * word in flight, and the editor has ONE composing region. Deliver it
@@ -1399,10 +1427,11 @@ class HunminInputMethodService : InputMethodService() {
         if (engine?.preedit()?.isNotEmpty() == true) engine?.commitWord(target)
         if (keyCode == KeyEvent.KEYCODE_SPACE) {
             // The soft surface's own boundary: word delivered, then the space.
+            val word = e.preedit()
             e.commitWord(target)
             target.commitText(" ", 1)
             adoptJudgement(e)
-            return
+            return TouchOutcome("engine", true, word + " ", "")
         }
         val consumed = try {
             e.onKey(keyCode, metaState, target)
@@ -1418,7 +1447,9 @@ class HunminInputMethodService : InputMethodService() {
              * hardware events carry a keyboard source, ours do not. A declined
              * touch key is forwarded EXPLICITLY, down and up. */
             forwardTouchToApp(target, down, keyCode, metaState)
+            return TouchOutcome("forwarded", false, e.preedit(), "")
         }
+        return TouchOutcome("engine", true, e.lastDelivered(), e.preedit())
     }
 
     /** Explicit pass-through of a declined touch key; Enter is the editor's

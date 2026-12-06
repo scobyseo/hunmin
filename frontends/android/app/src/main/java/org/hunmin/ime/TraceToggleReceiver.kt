@@ -49,6 +49,21 @@ class TraceToggleReceiver : BroadcastReceiver() {
                 // Open now too, when this process already hosts the sinks (the
                 // service may be alive); a later service start resumes from the
                 // stored label either way.
+                /* KP27: the broadcast opens the sinks too, so it opens the
+                 * SESSION too — one `started`/clock origin for both files. The
+                 * measured reason (2026-12-04): the toggle-opened log carried
+                 * only the case label, and a round could not be grouped by
+                 * configuration or lined up with the engine's log. */
+                TraceSession.begin()
+                val margin = EdgeMargin.of(
+                    prefs.getInt(HunminPrefs.KEYPAD_EDGE_MARGIN, EdgeMargin.DEFAULT.percent)
+                ).percent
+                UiTraceRecorder.setSessionMeta(
+                    marginPercent = margin,
+                    split = false,   // the broadcast has no window to measure
+                    device = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} " +
+                        "API ${android.os.Build.VERSION.SDK_INT}",
+                )
                 HunminTraceRecorder.caseLabel = case
                 HunminTraceRecorder.source = source
                 /* The service's extracted data dir, when it exists: a replay of
@@ -81,6 +96,7 @@ class TraceToggleReceiver : BroadcastReceiver() {
                     .apply()
                 HunminTraceRecorder.close()
                 UiTraceRecorder.disable()
+                TraceSession.end()
                 Log.i(TAG, "hunmin: trace closed by broadcast")
             }
             "mark" -> UiTraceRecorder.mark(intent.getStringExtra("label") ?: "")

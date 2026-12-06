@@ -388,6 +388,10 @@ class HunminAdapter(
     /** What the last onKey delivered to the client, for the trace. */
     private var delivered: String = ""
 
+    /** What the last [onKey] delivered — the press record's `commit` field
+     *  (KP27). Empty until a key delivers something. */
+    fun lastDelivered(): String = delivered
+
     /**
      * What the adapter decided the last key meant, for the tier E3 trace: the
      * unshifted base, the modifier bits travelling verbatim, and what the key

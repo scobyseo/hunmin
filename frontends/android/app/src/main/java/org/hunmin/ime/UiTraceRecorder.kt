@@ -19,6 +19,14 @@
  * JSONL dialect and never mix into it. Same lifecycle: OFF unless enabled by
  * the same debuggable-guarded broadcast (tools/e3-trace.sh), one Boolean
  * check per event when off, every failure ends with tracing off.
+ *
+ * ONE SESSION WITH THE ENGINE SINK (KP27). `meta.started` and every record's
+ * `t` come from `TraceSession`, so a ui record and an engine event name the
+ * same session and count from the same monotonic origin. The meta line also
+ * carries the surface, the settings in force and the device, and every press
+ * carries its outcome — the measured reason (2026-12-04): 107 of 1,142 presses
+ * (9.4 %) could not be paired with an engine answer, and no time could be
+ * attributed to anything on this surface.
  */
 package org.hunmin.ime
 
@@ -32,6 +40,30 @@ object UiTraceRecorder {
     @Volatile private var sink: File? = null
     @Volatile private var open = false
 
+    /** The session block the caller wants on the next `meta` line (KP27).
+     *  Structured as JSON *fields* here, never as a fragment glued in by the
+     *  caller: a hand-assembled fragment is what produced invalid JSON once
+     *  already. */
+    @Volatile private var sessionFields: String = ""
+
+    /**
+     * KP27's meta block: the surface, the settings in force and the device.
+     * The session id and the clock are NOT passed in — they come from
+     * [TraceSession], which the engine sink reads too, so the two metas cannot
+     * disagree about which session they belong to.
+     *
+     * A cost number without the settings cannot be compared (2 % vs 8 % edge
+     * margin, split or not, on two devices), and `meta` is free: the tier-C
+     * conformance checker skips meta records entirely, so this is not a
+     * per-event contract change.
+     */
+    fun setSessionMeta(marginPercent: Int, split: Boolean, device: String) {
+        sessionFields =
+            "\"surface\": \"touch+hardware\", " +
+            "\"settings\": {\"edge_margin_percent\": $marginPercent, \"split\": $split}, " +
+            "\"device\": \"${HunminTraceRecorder.escape(device)}\""
+    }
+
     fun enable(file: File?, caseLabel: String, resume: Boolean = false) {
         disable()
         if (file == null) return
@@ -43,10 +75,17 @@ object UiTraceRecorder {
             if (!resume) file.writeText("")
             sink = file
             open = true
-            val meta = StringBuilder(160)
+            val meta = StringBuilder(320)
             meta.append("{\"meta\": {\"platform\": \"android-ui\", \"case\": \"")
             meta.append(HunminTraceRecorder.escape(caseLabel)).append('"')
+            /* KP27: the session id both sinks carry (`started`) and the clock
+             * origin `t` counts from. Beginning here as well as in the engine
+             * sink is harmless: TraceSession joins a session that is already
+             * open. */
+            meta.append(", \"started\": \"")
+            meta.append(HunminTraceRecorder.escape(TraceSession.begin())).append('"')
             if (resume) meta.append(", \"resumed\": true")
+            if (sessionFields.isNotEmpty()) meta.append(", ").append(sessionFields)
             meta.append("}}")
             write(meta.toString())
         } catch (e: Exception) {
@@ -87,51 +126,58 @@ object UiTraceRecorder {
     }
 
     /**
-     * A keycap TAP — the input side, before the engine answers.
+     * ONE RECORD PER PRESS, written after the outcome is known (KP27).
      *
-     * WHY THIS EXISTS. `e3.trace` records what the ADAPTER decided, so a press
-     * that never reached it (no input connection, a declined dispatch, a tap on
-     * a key whose callback is not wired) left no record at all — and an
-     * evaluation of typing cost cannot tell "I typed it and nothing happened"
-     * from "I never typed it". This line makes every press visible; the engine's
-     * answer is the `e3.trace` event that follows (or the absence of one).
+     * WHY THIS REPLACED THE PAIR (`ui: tap` + `ui: touch` + a matching engine
+     * event). Natural-usage evaluation cannot ask the person to type a prompt,
+     * so everything has to be inferred from the record — and two files that
+     * describe one press are two things that can disagree. Measured on the
+     * first real session (2026-12-04): 1,142 presses should have reached the
+     * adapter, 1,035 did, and the 107 difference could not be attributed
+     * because nothing in the record says what happened to a press. This line
+     * does:
      *
-     * [keyCode]/[meta] are what the tap resolved to, so a wrong-key analysis can
-     * compare the keycap the person hit with the character the engine produced.
+     *   outcome = engine    the touch engine took the key; [consumed] is its
+     *                       answer and [commit]/[preedit] its effect
+     *   outcome = forwarded the key was declined (or the editor is secure) and
+     *                       went to the app as a key event
+     *   outcome = none      nothing was sent: no input connection, or no engine
+     *   outcome = ui        a UI action with no key event (symbol commit, mode,
+     *                       page, shift)
+     *
+     * [x]/[y] are the press point in the keycap's own pixels and [w]/[h] its
+     * size at press time, so a density or geometry change cannot move
+     * yesterday's points; they are omitted when no finger position exists (an
+     * accessibility click), never fabricated. The clock is the session's
+     * ([write] stamps `t`), so this press and the engine's answer are comparable.
+     *
+     * The point is captured on ACTION_DOWN by the caller and held until
+     * dispatch; a press that becomes a gesture is recorded by [gesture]
+     * instead, because a gesture is a pointer decision, not a key outcome.
      */
-    fun tap(page: String, key: String, kind: String, keyCode: Int, meta: Int) {
+    fun press(
+        page: String, key: String, kind: String,
+        x: Float, y: Float, w: Int, h: Int,
+        outcome: String, consumed: Boolean, commit: String, preedit: String,
+    ) {
         if (!open) return
-        write(
-            """{"ui": "tap", "page": "${HunminTraceRecorder.escape(page)}", """ +
-                """"key": "${HunminTraceRecorder.escape(key)}", "kind": "$kind", """ +
-                """"keycode": $keyCode, "meta": $meta}"""
-        )
-    }
-
-    /**
-     * WHERE inside the keycap the finger landed — the touch geometry (KP26).
-     *
-     * WHY. The four-way cost classification says a stroke was wasted; it cannot
-     * say whether the finger was in the middle of the key or on the seam between
-     * two, which is the difference between "key too small" and "hit area
-     * misplaced". [x]/[y] are the press point in the keycap's own coordinate
-     * system and [w]/[h] its size at press time, so a reader can compute the
-     * normalised position (x/w, y/h) and the distance to the nearest edge — and,
-     * across many presses of one key, the centroid and spread of where that key
-     * is actually touched (docs/TOUCH-GEOMETRY.md).
-     *
-     * Raw device pixels, deliberately: the keycap's own size is logged with the
-     * point, so a density or a geometry change cannot make yesterday's points
-     * look like today's.
-     */
-    fun touch(page: String, key: String, kind: String, x: Float, y: Float, w: Int, h: Int) {
-        if (!open) return
-        write(
-            """{"ui": "touch", "page": "${HunminTraceRecorder.escape(page)}", """ +
-                """"key": "${HunminTraceRecorder.escape(key)}", "kind": "$kind", """ +
-                """"x": ${"%.1f".format(x)}, "y": ${"%.1f".format(y)}, """ +
-                """"w": $w, "h": $h}"""
-        )
+        val parts = mutableListOf<String>()
+        parts += "\"ui\": \"press\""
+        parts += "\"page\": \"" + HunminTraceRecorder.escape(page) + "\""
+        parts += "\"key\": \"" + HunminTraceRecorder.escape(key) + "\", \"kind\": \"" + kind + "\""
+        /* The point is written only when a finger produced it. An accessibility
+         * click reaches tap() without a DOWN, and a fabricated centre would be
+         * a measurement nobody took — the field is omitted instead, the same
+         * rule the dialect has for every absent value. */
+        if (w > 0 && h > 0) {
+            parts += "\"x\": " + String.format(java.util.Locale.US, "%.1f", x)
+            parts += "\"y\": " + String.format(java.util.Locale.US, "%.1f", y)
+            parts += "\"w\": " + w + ", \"h\": " + h
+        }
+        parts += "\"outcome\": \"" + outcome + "\", \"consumed\": " + consumed
+        parts += "\"commit\": \"" + HunminTraceRecorder.escape(commit) + "\""
+        parts += "\"preedit\": \"" + HunminTraceRecorder.escape(preedit) + "\""
+        write("{" + parts.joinToString(", ") + "}")
     }
 
     /** A direct symbol commit (KP11): the page it came from, the whole entry. */
@@ -164,7 +210,14 @@ object UiTraceRecorder {
     private fun write(line: String) {
         val f = sink ?: return
         try {
-            f.appendText(line + "\n")
+            /* Every EVENT line carries the session clock (KP27), stamped here
+             * rather than in each builder so a new record type cannot forget
+             * it. The meta line is first and is not an event: `t` on it would
+             * be 0 by definition and the dialect's meta has `started` instead. */
+            val t = TraceSession.nowMs()
+            val stamped = if (t >= 0L && !line.startsWith("{\"meta\""))
+                "{\"t\": $t, " + line.substring(1) else line
+            f.appendText(stamped + "\n")
         } catch (e: Exception) {
             Log.w(TAG, "ui trace write failed; disabling", e)
             disable()

@@ -513,6 +513,15 @@ adapter chose one. A key Android handles outside the adapter — the boundary
 space, which is where every judgement happens — writes its own line for the same
 reason; before that the one key that matters most had no line at all.
 
+**Android's `started` is also its session id** (KP27, issue #377). That platform
+has TWO sinks per session — the key log this section describes and
+`ui.trace` — and they must be identifiable as one session before any number is
+read from them. `TraceSession` generates the wall clock once when the sinks
+open, and both `meta` lines carry the same value; `t` on a ui record and `t` on
+an engine event then count from one monotonic origin. A resumed segment keeps
+the id and marks `resumed: true`, so the value names the session rather than the
+segment — which is why the field is a session id here and not only a timestamp.
+
 Producers: fcitx5 (`frontends/fcitx5/src/hunminadapter.cpp`, `-DHUNMIN_TRACE=ON`),
 Android (`HunminTraceRecorder.kt`), TSF (`frontends/tsf/src/trace.cpp`, the values,
 rendered by the shared writer) and, since 2026-11-22, the IBus engine (issue #292).
