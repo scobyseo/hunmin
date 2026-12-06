@@ -205,6 +205,18 @@ item `REMAINING-WORK.md` §3 recorded as "no priority has been assigned to it by
 anyone" — the assignment is now made, and the board pointer at the top of that file
 reflects the plan, not the item rows (status claims stay there; this lane cites).
 
+**Goal of the lane (revised 2026-12-06).** The lane's purpose is to reduce the time
+from the first input to the text the person finally accepts, on **both** the physical
+and the on-screen keyboard. Total keystrokes and deletions are diagnostics that explain
+where the time went, not the outcome. Three constraints bind the measurement:
+the maintainer cannot run another input method alongside this one, so **there is no
+cross-product comparison and no commercial baseline**; the personal key log is analysed
+locally and never shared; and the sample is one person, so effects are judged by
+within-person ON/OFF comparison rather than by a population statistic or an absolute
+pass line. Completion remains the maintainer's judgement that the quality is "0.4
+level". Method, cause taxonomy, technique catalogue, experiment order and reversal
+signals: `docs/USABILITY-0.4-PLAN.md`. The four tracks below are means to that goal.
+
 **Common area (all tracks):** widen `libhunmin` + `hunmin_buffered_preedit` and
 the frontend contract (`docs/FRONTEND-EQUIVALENCE.md`, `docs/FRONTEND-CONTRACT.md`)
 so every frontend reuses the same shared layer; each frontend stays thin (FE11).
@@ -217,9 +229,11 @@ the milestone work — listed below); implementation issues follow, one per PR.
 - **Phase A — baseline + rulings.** Capture the `ctest -N` baseline; file the
   ruling issues in "Decisions" below; record each ruling in `docs/` + wiki.
 - **Phase B — Track 3 keypad** (frontend-only, smallest, shippable first).
-- **Phase C — Track 2 gates** (G1–G2 below; the earlier G0 reproduce gate is retired).
+- **Phase C — Track 2 judgement measurement** (G1–G2 below, read as diagnostics since
+  2026-12-06, not pass lines; the earlier G0 reproduce gate is retired).
 - **Phase D — Track 1 stand-alone IME** D1/D2 → D3 full-stack.
-- **Phase E — Track 2 expectability/latency** (G3/G4) + Track 1 candidate gate.
+- **Phase E — Track 2 expectability/latency** (G3/G4 as diagnostics, subordinate to the
+  design comparison in #339) + Track 1 candidate gate.
 - **Phase F — Track 4 partial-match Hanja** (engine lookup first, then frontend
   window re-open on the remainder).
 
