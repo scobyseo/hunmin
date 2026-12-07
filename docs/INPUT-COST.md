@@ -103,6 +103,12 @@ session id, so one person's session is one measurement, not two. A run whose
 files name a different session prints `MISMATCH` — the two files are not one
 session and their numbers must not be combined.
 
+The reader's two-file path is pinned by `tests/input-cost/`: one session with a
+dropped press and a delete inside the composition, **shaped, not captured** (its
+README names which lines came from `hunmin-sim` and which were synthesised).
+`input-cost-selfcheck` reads it, so the pairing, the counts, the `t` spans and
+the delete rule cannot regress without a red guard.
+
 Output for a known text (the `--text` path is unchanged):
 
 ```

@@ -1,0 +1,9 @@
+{"meta": {"platform": "android", "layout": "dubeolsik", "latin_layout": "us-qwerty", "data": "fixture", "case": "input-cost-fixture", "dialect": "personal-key", "started": "2026-12-06T00:00:00Z", "engine": "unknown"}}
+{"in": {"base": 100, "shift": 0, "mods": 0, "id": 1}, "char": "d", "commit": "", "preedit": "ㅇ", "mode": "hangul", "t": 12, "consumed": true}
+{"in": {"base": 107, "shift": 0, "mods": 0, "id": 1}, "char": "k", "commit": "", "preedit": "아", "mode": "hangul", "t": 42, "consumed": true}
+{"in": {"base": 115, "shift": 0, "mods": 0, "id": 1}, "char": "s", "commit": "", "preedit": "안", "mode": "hangul", "t": 72, "consumed": true}
+{"in": {"base": 115, "shift": 0, "mods": 0, "id": 1}, "char": "s", "commit": "안", "preedit": "ㄴ", "mode": "hangul", "t": 102, "consumed": true}
+{"in": {"base": 117, "shift": 0, "mods": 0, "id": 1}, "char": "u", "commit": "", "preedit": "녀", "mode": "hangul", "t": 152, "consumed": true}
+{"in": {"base": 8, "shift": 0, "mods": 0, "id": 1}, "char": "\b", "commit": "", "preedit": "ㄴ", "mode": "hangul", "t": 212, "consumed": true}
+{"in": {"base": 117, "shift": 0, "mods": 0, "id": 1}, "char": "u", "commit": "", "preedit": "녀", "mode": "hangul", "t": 242, "consumed": true}
+{"in": {"base": 100, "shift": 0, "mods": 0, "id": 1}, "char": "d", "commit": "", "preedit": "녕", "mode": "hangul", "t": 272, "consumed": true}

@@ -691,10 +691,29 @@ def selfcheck() -> int:
     p = sink_pairing(trace, old)
     assert p["ui_predates_kp27"] and not p["same_session"], p
 
+    # The only TWO-FILE session the reader has (tests/input-cost/, shaped not
+    # captured — its README names which lines are derived and which are
+    # synthesised). E1 covers the recorder shapes and the assertions above use
+    # in-memory dicts; nothing else reads an e3.trace AND a ui.trace and checks
+    # that they are one session, so this is the test that would have caught the
+    # reconstruct rule regressing on a real record shape.
+    fixture = ROOT / "tests" / "input-cost"
+    fe = _read_jsonl(fixture / "session.e3.trace")
+    fu = _read_jsonl(fixture / "session.ui.trace")
+    p = sink_pairing(fe, fu)
+    assert p["same_session"], p
+    assert (p["presses"], p["engine_events"]) == (9, 8), p
+    assert p["outcomes"] == {"engine": 8, "none": 1}, p
+    assert p["ui_t"] == [10, 270] and p["engine_t"] == [12, 272], p
+    summary, _ = score_natural(fe, fu, "dubeolsik", require_verified=False)
+    assert (summary["strokes"], summary["ideal"], summary["drops"]) == (9, 6, 1), summary
+    assert reconstruct(fe[1:]) == "\uc548\ub155", reconstruct(fe[1:])
+
     print("selfcheck: ok (match, correction, one wrong key, dropped input, "
-          "shift/mode taps are strokes without an engine answer, and the "
+          "shift/mode taps are strokes without an engine answer, the "
           "natural-usage path: ui:press -> reconstructed text -> per-session "
-          "cost, plus the two sinks' shared session id and clock)")
+          "cost, the two sinks' shared session id and clock, and the two-file "
+          "session in tests/input-cost/)")
     return 0
 
 
