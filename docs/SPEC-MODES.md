@@ -1,8 +1,8 @@
 # SPEC-MODES — Hangul/latin automatic determination (hangul/latin mode guessing)
 
 Status: **Requirements settled. ReqMode8's judgement ships** — the engine decides at the
-boundary and each frontend acts on `hunmin_buffered_preedit_take_judgement()` — **and
-its cases are `tests/golden/judgement-r8.jsonl`** (ctest `engine-golden-judgement`).
+boundary and each frontend acts on the engine's judgement — **and its cases are the
+r8 judgement golden** (the map's verified column names the check).
 
 **2026-11-01:** What ReqMode8's `english_valid`/`hangul_valid` look up is settled
 (§ReqMode8 below): `english_valid` is an **English dictionary lookup** (hunspell
@@ -135,16 +135,16 @@ and delivered identically in fcitx5, Android, and (planned) Windows. Two
 frontends must never answer differently on the same word.
 
 **The owner and the mechanism are not requirements — they are a design
-decision.** The current implementation is an *adaptor*: `frontends/fcitx5/src/language_detect.*`
-keeps a shadow `hunmin_ctx` on the Latin layout and replays the buffered word
+decision.** The current implementation is an *adaptor*: it keeps a shadow engine
+context on the Latin layout and replays the buffered word
 at the judgement boundary. An engine-owned variant is the alternative. Both
 satisfy the requirement above. Which one wins is recorded in the ReqMode8
 architecture decision, not in this document.
 
 *State, updated 2026-11-03: the adaptor sentence above describes the tree before #167, and the
 adaptor it names was retired by #164. The replay now lives in the shared layer
-(`latin_reading()` in `libhunmin/src/buffered_preedit.c`, pinned by
-`engine-wordset`), and that layer evaluates ReqMode8's formula at the boundary
+(the shared layer's Latin reading, pinned by its own test), and that layer
+evaluates ReqMode8's formula at the boundary
 (`judge_boundary`, issue #168). The requirement half of this section is
 unchanged. Which component owns the judgement was ruled 2026-11-01 (#164): **the
 engine judges, the frontend performs the switch** — the ruling and what it did
@@ -191,11 +191,9 @@ The "extend to the delimiter" rule has one exception (anticipated in this requir
 bytes of UTF-8**, and at that point the word's **first half is committed** — in the
 current language, unjudged — while the remainder keeps composing.
 
-- **Where:** the shared layer's word buffer (`hunmin_buffered_preedit`,
-  `word_flush_half`), so the three frontends inherit it and #168's judgement call
-  site sits above it unchanged. Measured on this branch:
-  `libhunmin/tests/buffered-preedit-test.cpp`
-  (`TheCapCommitsTheFirstHalfAndLosesNothing`, `TheCapIsConfigurableAndZeroMeansNoCap`).
+- **Where:** the shared layer's word buffer, so the three frontends inherit it and
+  #168's judgement call site sits above it unchanged. Measured on this branch by
+  the buffered-preedit test (the map's verified column names it).
 - **The value is an option, not a constant:** `hunmin_buffered_preedit_set_option(l,
   "word_cap", bytes)`, read back with `..._get_option`, `0` = no cap (the
   pre-ruling behaviour). 256 is the default. No frontend reads it yet.
@@ -345,12 +343,9 @@ have been underestimated.
 
 ### Measurement method
 
-`tools/modes-glued.py` — counts the two corpora with the same statistic and
+The comparison counts the two corpora with the same statistic and
 separates out `·`. 624 **streams the original zip** (3.9 GB, no decompression).
-
-```sh
-tools/modes-glued.py --both 2000      # 2,000 records against 4,000 pages
-```
+`docs/MODES-MEASUREMENT.md` §3 names the tool and its invocation.
 
 Because the two corpora differ in size, **a ratio against hangul runs is used
 rather than a count.** The tool judges the ratio difference itself as
@@ -384,8 +379,7 @@ change to a judgement rule and not to data, so it is decided here rather than in
 ReqMode4.
 
 **This requires changing an engine invariant.** The current engine commits a
-completed syllable immediately (`libhunmin/src/ic.c:171,184,192,200` — calls to
-`save_commit()`). Measurement evidence:
+completed syllable immediately. Measurement evidence:
 
     $ hunmin-sim --layout dubeolsik --keys 'world' --trace
     {"in":"w"} commit=''    preedit='ㅈ'
@@ -397,7 +391,7 @@ completed syllable immediately (`libhunmin/src/ic.c:171,184,192,200` — calls t
 The typo `재` in `world` is committed **before** the space arrives. As the
 requirement says, the whole of `world` should accumulate in the buffer and be
 judged once at the end. `preedit` likewise has to hold the whole word — the
-current `save_preedit()` (`ic.c:127-128`) renders **only one**
+current `save_preedit()` renders **only one**
 `jaso_to_string(cho, jung, jong)`, so it is a single-syllable preedit, and this
 has to change too.
 
@@ -587,7 +581,7 @@ DICTIONARY" now names its dictionary, its artefact and its extension point.
 | what | value |
 |---|---|
 | dictionary | hunspell `en_US` (SCOWL size 60 family), expanded one affix level at build-authoring time |
-| artefact | `libhunmin/data/modes/en-US.json`, generated by `tools/en-us2data.py`; `meta.json` and `LICENSE.md` beside it |
+| artefact | `libhunmin/data/modes/en-US.json`, with `meta.json` and `LICENSE.md` beside it |
 | licence | SCOWL permission notice (attribution, redistribution and sale permitted) + BSD `.aff` — `libhunmin/data/modes/LICENSE.md` |
 | user words | a plain-text file (one word per line, `#` comments), merged into the same lookup; `hunmin_buffered_preedit_load_user_words`, with `..._add_user_word` as the editing path |
 | presence | absent data is a normal state (B3): `..._english_ready` answers 0 and every lookup answers 0 |
@@ -595,7 +589,7 @@ DICTIONARY" now names its dictionary, its artefact and its extension point.
 The comparison that priced four candidate dictionaries, and the corpus-list
 baseline, was withdrawn on 2026-11-08; what decided the choice, and what it left
 open, is `wiki/decisions/2026-11-01-the-english-source-is-hunspell-en-us-plus-a-user-dictionary.md`,
-and `tools/modes-dict-probe.py` re-derives the comparison. The user dictionary is
+and the dictionary probe re-derives the comparison. The user dictionary is
 the ruled answer to the gap that measurement found — `kbs` `mbc` `fifa` are in no
 English dictionary, so a person's own words are the only thing that can make them
 `english_valid`.
@@ -619,8 +613,8 @@ it — not a change to the default rule.
 So `hangul_valid` keeps its modern definition on a layout that composes only the
 modern 19/21/28. A layout that can emit a jamo outside those sets — measured
 2026-11-01: **six of the fifteen shipped layouts** — is judged by the SAME rule
-with the **extended sets** (`tables.c`'s `hm_is_choseong` / `hm_is_jungseong` /
-`hm_is_jongseong`, i.e. the conjoining blocks including both extension planes). A
+with the **extended sets** (the engine's extended jamo sets — choseong, jungseong,
+jongseong — i.e. the conjoining blocks including both extension planes). A
 group is still `(cho)(jung)(jong)` and a leading choseong is still required; only
 the sets widen. That is what keeps the ruling's own boundary case intact:
 `랴ㅜㄷ` is still **not** valid (ㅜㄷ has no leading cho — the composer writes the
@@ -639,7 +633,7 @@ per-frontend list (ReqMode3's one-rule rule):
 | does this layout need the widened rule | `hunmin_ctx_layout_old_hangul` |
 
 Both layout answers are **derived at load time** from the layout's own keys and
-combination table (`schema_loader.c` `compute_capability`), never declared in the
+combination table at load time, never declared in the
 JSON: a new layout cannot forget to answer, and the answer cannot drift from the
 data it is about. Two routes reach an archaic jamo and both are scanned — a key
 row that maps straight to one, and a combination that produces one; measured, all
@@ -653,7 +647,6 @@ set, `hunmin_hangul_valid` otherwise; the boundary's own guard reads the same
 load-time `composes_hangul` flag behind `hunmin_ctx_layout_autoswitch_capable`, so
 a layout that composes no Hangul has no syllables to judge and the feature stays
 disabled there rather than guessing. The requirement text above is unchanged.
-
 
 ## ReqMode9. Short words are not switched [D]
 > "짧은 단어에서 이런 변환이 일어나는 건 위험성이 크고, 단순 오타에 대한
@@ -675,8 +668,8 @@ requirement says only that there is one. The value chosen 2026-11-01 with issue
 So the measure is what the person pressed, not characters typed and not syllables
 produced — a syllable is 2–3 keys on 두벌식, so the three units disagree on the same
 word (`안녕` is 6 keys, 2 characters, 2 syllables). The guard is
-`JUDGE_MIN_KEYS 3` in `libhunmin/src/buffered_preedit.c`, and
-`tools/modes-boundary-probe.py` measures what that N partitions in the same unit.
+`JUDGE_MIN_KEYS 3` in the shared layer, and the boundary probe measures what
+that N partitions in the same unit.
 **Corrected 2026-11-01:** this paragraph first read "three characters" (the ruling's
 own wording was `3자`); the unit the maintainer then named is key inputs. The wiki
 page (`wiki/decisions/2026-11-01-the-engine-judges-the-frontend-switches.md`)
@@ -757,8 +750,7 @@ conversation:
 1. **No per-frontend settings store is needed** — still true. The state is in the
    engine and the UI is a thin layer that reads and writes it.
 2. **`hunmin_ic_set_option()` is the precedent for the new option** — still
-   used. The preprocessing-expression override already passes through there
-   (`ic.c:610`).
+   used. The preprocessing-expression override already passes through there.
 
 **The undecided parts were moved to E5** (assignment, default value). Below only
 records the current factual relationships (not a measurement):
@@ -789,7 +781,7 @@ that it shipped. (§ReqMode15 is the same identity for the words the switch does
 and the price of turning it off mid-word.)
 
 - **"The previous behaviour" is a recorded thing, not a memory.** The oracle is
-  the tier-A corpus in `tests/golden/`, recorded before the judgement existed
+  the tier-A corpus, recorded before the judgement existed
   and still asserted against `hunmin_ic` (issue #179). A build with the feature
   and a build without it answer that corpus identically — the same bytes, at
   whichever commit policy a frontend is set to, not "the suite is still green".
@@ -816,12 +808,6 @@ and the price of turning it off mid-word.)
   person might type. Nothing in the tree enumerates those, and ③ is where the
   remaining gap would be measured.
 
-*Verified by:* ctest `engine-off-identity` (`tools/off-identity-check.py` over
-`hunmin-sim --off-check`) — the tier-A goldens and the tier-C x11 inputs are
-driven through `hunmin_buffered_preedit` with `autoswitch` written 0 and read
-back, at both commit policies, and the text a person sees is compared byte for
-byte against `hunmin_ic`, the engine those corpora were recorded on.
-
 ## ReqMode15. The switch costs no word [D]
 
 > 이상적으로는 어느 모드에서든 사용자가 의도적으로 해당 모드의 문자열을 모두
@@ -847,11 +833,6 @@ that remedy real, and one thing is explicitly not claimed.
   ReqMode11's accepted cost, counted in ReqMode12. The ideal in the sentence above — every
   mode producing all of its own strings — is ③'s target, which has no pass line
   (`docs/MODES-MEASUREMENT.md` §1.3) and is not judged a defect.
-
-*Verified by:* ctest `engine-off-identity`, whose `--off-check` drives every
-judgement case the corpus records as switching through the off path against the
-engine with the switch itself as the control; and `engine-buffered-preedit`'s
-`LayerTest.TurningTheSwitchOffMidWordLosesNothing` for the mid-word flip.
 
 ---
 
@@ -898,7 +879,7 @@ gate is the maintainer's own mixed sentence.
 
 - **Mechanism:** the other half of the pair is the *Hangul reading* of the keys typed
   in Latin mode — the same shadow the existing direction uses, replayed through the
-  frontend's Hangul layout (`hangul_reading()` in `libhunmin/src/buffered_preedit.c`).
+  frontend's Hangul layout (the shared layer's Hangul reading).
   The rule is unchanged: switch only when `hangul_valid(reading) ∧ ¬english_valid(word)`.
 - **The guard is shared:** ReqMode9's three key inputs apply to both directions, and
   `autoswitch` OFF turns both off (one state, not half a feature).
@@ -911,7 +892,7 @@ gate is the maintainer's own mixed sentence.
 - **What the ruling did not measure, and what the risk is:** the return direction's
   misfire surface is the short-word space. With ReqMode9's guard applied it switches on
   a measurable share of every three-key string and a smaller one of four-key
-  strings (`tools/modes-boundary-probe.py` counts both) — a typo like `helo` is not an English word and
+  strings (the boundary probe counts both) — a typo like `helo` is not an English word and
   its Hangul reading is well-formed, so it would flip to Hangul. Whether that rate is
   acceptable is a ruling nobody has made; the corpus that would weight it
   does not exist here (`docs/MODES-MEASUREMENT.md` §6).
@@ -933,13 +914,13 @@ ReqMode4 extends the buffer up to the delimiter, but the cost is that the preedi
 to the length of a word. So a cap exists:
 
 - The buffer of `hunmin_ic` is `STR_CAP` 64 ucschar (libhangul parity,
-  `hunmin_internal.h`). Exceeding it would cut the text silently.
-  **[Corrected 2026-11-01: this file used to name `ic.c`, which holds no
-  `STR_CAP`, and to call the constant "the effective ceiling on buffer
+  the constant is internal). Exceeding it would cut the text silently.
+  **[Corrected 2026-11-01: this note used to name an engine source file that
+  holds no `STR_CAP`, and to call the constant "the effective ceiling on buffer
   extension". Both reading and measurement disagree with the second claim — the
   shipped path's buffer is the shared layer's `word`, a heap string with no
   ceiling, while the constant sizes a per-ic array that every shipped caller
-  drains once per key. `tools/modes-boundary-probe.py` re-derives the counts.]**
+  drains once per key. The boundary probe re-derives the counts.]**
   Even below that, editors react to the preedit length (varies per app,
   unmeasured).
 
@@ -983,8 +964,8 @@ N at which (b) is minimal.
 
 *Value ruled 2026-11-01, and priced 2026-11-01:* ReqMode9 carries the number and its
 unit — **three key inputs**, clarified 2026-11-01 ("키입력 세개로 명확히 하자") — and
-`libhunmin/src/buffered_preedit.c` implements exactly that as `JUDGE_MIN_KEYS 3`.
-the sweep `tools/modes-boundary-probe.py` runs is in keys typed, so its `3` row is
+the shared layer implements exactly that as `JUDGE_MIN_KEYS 3`.
+the sweep the boundary probe runs is in keys typed, so its `3` row is
 the class the shipped guard admits: an earlier draft of this note recorded a
 characters-versus-keys discrepancy; the maintainer's clarification closed it in
 favour of keys, and the difference it would have made is measurable (`안녕` is 6 keys
@@ -1102,7 +1083,7 @@ problem comes back in real time. **The two options are mutually exclusive.**
 
 *Priced 2026-11-01:* the felt experience is not measurable here, but the number of
 times it would flip is counted over the shipped dictionary by
-`tools/modes-boundary-probe.py`, and the exclusivity above holds only if the
+the boundary probe, and the exclusivity above holds only if the
 buffer cap is small — a cap in kilobytes never creates the second judgement point.
 
 ### Ruling 2026-11-01 — the timing is an option, and per-key is the default [D]
@@ -1130,7 +1111,7 @@ flicker, not the quiet boundary.
   stream still does not work, and E6 was never the reason: the judgement only fires
   in Hangul mode, so after the first switch every later Korean word is delivered as
   Latin (`sms`, `whdms`, `dlqkTek`). That is the symmetric rule — E1 — and it is
-  still unruled (measured by `tools/modes-boundary-probe.py`).
+  still unruled (measured by the boundary probe).
 
 ### Measured 2026-11-24 (issue #295) — the flips, and a stability knob
 
@@ -1149,11 +1130,11 @@ removal of the one-key flash. It is not `judge_timing`: the judgement still runs
 at every key, `take_judgement` still answers once per word at the boundary, and
 the delivered text is byte-identical at every value (tier-A
 `engine-buffered-preedit`, and the golden cases `e6-*` in
-`tests/golden/judgement-r8.jsonl` pin the per-key display beside an unchanged
+the r8 judgement golden pin the per-key display beside an unchanged
 commit).
 
 Measured on two pinned corpora, one run each at `judge_hold` 0 and 1
-(`tools/modes-metrics.py --judge-hold N`; the corpora and their pins live outside
+(the metrics harness; the corpora and their pins live outside
 the repository per AGENTS.md, and both runs cross-checked against `hunmin-sim
 --judge` with zero mismatches):
 
@@ -1165,7 +1146,7 @@ the repository per AGENTS.md, and both runs cross-checked against `hunmin-sim
 The Hangul-typed stratum (E6's own complaint) falls from 1,513 to 273 flips on
 kldp-772 and 1,031 to 198 on wiki-2500; the Latin-typed stratum (its E1 mirror)
 from 1,033 to 204 and 656 to 106. Nothing below ReqMode9's guard flipped in
-either run. The dictionary population of `tools/modes-boundary-probe.py` (64.05%
+either run. The dictionary population of the boundary probe (64.05%
 of forms flipping at least once) is measured at the shipped default and is
 unchanged by this.
 
@@ -1173,8 +1154,8 @@ unchanged by this.
 rendering is untouched; whether the default becomes `1` (fewer flashes, a genuine
 mid-word flip shown one key later) is a ruling on E6, and the measurement above
 is what it would be made from. The gate fixture
-`tests/fixtures/modes-gates/g3/` holds both runs and the graded report;
-`tools/autoswitch-gates.py --flip-baseline` grades the pair (G1 still reads as a
+the G3 gate fixture holds both runs and the graded report;
+the gate grader's flip baseline grades the pair (G1 still reads as a
 finding on those corpora, unchanged by this work).
 
 ## E7. How to prove identical behaviour on Android/Windows [E]
@@ -1190,7 +1171,7 @@ keyboard yet, so stage (b) of E2 cannot currently be verified — it is left in 
 document as it is.
 
 **Measured 2026-11-04 (issue #180, E7):** stage (b) now runs on all three
-frontends against one corpus (`tests/golden/judgement-r8.jsonl`): fcitx5 at
+frontends against one corpus (the r8 judgement golden): fcitx5 at
 tier D1 (`engine-d1-judgement`, replays every case whose start mode the host
 owns and skips `mode: latin` — the starting language is the host's there),
 Android at tier E1 (`JudgementCorpusTest`, every case through the real pair
@@ -1203,7 +1184,6 @@ boundary — the identity E7 asks for. What is still NOT covered: the felt
 display flicker at `judge_timing` 1 (a display-quality judgement, not identity),
 and the tier-C corpus path on Android, which bypasses the adapter
 (`TC-SHIFTARROW-BLIND`, issue #39's scope, not E7's).
-
 
 ## E8. A Sino-Korean compound marker is not a delimiter [E]
 

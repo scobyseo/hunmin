@@ -13,15 +13,22 @@ strokes classified by cause:
 
     corrections   a delete (the engine's DEL) — the stroke and the retype both
                   count as extra
-    dropped taps  a keycap press in ui.trace with NO engine event after it: the
-                  press never reached the adapter (no input connection, a
-                  declined dispatch, an unwired callback). This is the "특정 키
-                  입력이 들어가지 않는" case, and it is only visible because
-                  KP25 added the tap record.
+    dropped taps  a keycap press with NO engine event after it: the press
+                  never reached the adapter (no input connection, a declined
+                  dispatch, an unwired callback). This is the "특정 키 입력이
+                  들어가지 않는" case, and it is only visible because KP25
+                  added the press record. Since KP27 the press carries its own
+                  `outcome`, so it is also readable from ui.trace alone.
     wrong keys    an engine event whose character is not the next one the text
                   needed — the "엉뚱한 키가 눌린" case; the expected and the
                   produced character are both printed, with the key id that was
                   hit.
+
+NATURAL USAGE, NO PROMPT. `--reconstruct` takes the final text from the log
+instead of from the person: a `ui: press` commit appends, a delete removes one
+character, and the session boundaries are the `meta` lines. The maintainer's
+instruction (2026-12-04, verbatim): "나한테 뭐라고 쓰라고 하지 마. 그거 안 할
+거야. 그 방식으로 평가하는 건 실제 내가 사용하는 패턴과 다를 확률이 너무 커."
 
 IDEAL STROKES, AND WHY IT IS DERIVED THIS WAY. One stroke per jamo of the final
 text (a precomposed syllable decomposes under NFD; a 된소리 such as ㅃ is ONE
@@ -35,6 +42,7 @@ other key tools follow.
 
 USAGE
   tools/input-cost.py --trace e3.trace --ui ui.trace --text "안녕하세요"
+  tools/input-cost.py --trace e3.trace --ui ui.trace --reconstruct
   tools/input-cost.py --trace e3.trace --text-file final.txt --json
   tools/input-cost.py --selfcheck
 
@@ -54,6 +62,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "libhunmin" / "data"
 SIM = ROOT / "build" / "hunmin-sim"
+# Windows builds name the binary with the platform suffix; `Path.exists()` on
+# "hunmin-sim" is false here, which read as "hunmin-sim not built" and made the
+# ideal UNVERIFIED on a host that had built it (measured 2026-12-06).
+if not SIM.exists() and (ROOT / "build" / "hunmin-sim.exe").exists():
+    SIM = ROOT / "build" / "hunmin-sim.exe"
 
 # How a correction enters the trace, MEASURED on the AVD 2026-12-01: the
 # adapter resolves the backspace to `char: "\x08"` and records `base: 8` (the
@@ -62,6 +75,10 @@ SIM = ROOT / "build" / "hunmin-sim"
 # change of mapping cannot silently turn every correction into an "extra key".
 DEL_BASES = (8, 67)
 DEL_CHAR = "\x08"
+# KP27: the on-screen delete is a press record, and its key id is the keypad's
+# own name for the key. No engine event carries the keycode there — the press
+# line has `key`/`kind` and the engine's preedit before and after.
+DEL_KEY = "backspace"
 
 TARGET_OVERHEAD = 0.10
 
@@ -277,7 +294,209 @@ def _engine_events(trace: list[dict]) -> list[dict]:
 
 
 def _taps(ui: list[dict]) -> list[dict]:
-    return [o for o in ui if o.get("ui") == "tap"]
+    """Presses, from the KP27 `ui: press` record (older logs: `ui: tap`)."""
+    presses = [o for o in ui if o.get("ui") == "press"]
+    return presses if presses else [o for o in ui if o.get("ui") == "tap"]
+
+
+def _meta(records: list[dict]) -> dict:
+    """The first `meta` object, or {} — one accessor for both sinks."""
+    for r in records:
+        m = r.get("meta")
+        if isinstance(m, dict):
+            return m
+    return {}
+
+
+def _sessions(records: list[dict]) -> list[tuple[dict, list[dict]]]:
+    """Split a trace at its `meta` lines -> [(meta, [records])].
+
+    A resumed session writes a second meta line with `resumed: true`; it names
+    the same session (`started`), so splitting there and summing per session is
+    what makes a service restart one measurement instead of two.
+    """
+    out: list[tuple[dict, list[dict]]] = []
+    cur: list[dict] | None = None
+    meta: dict = {}
+    for r in records:
+        m = r.get("meta")
+        if isinstance(m, dict):
+            meta = m
+            cur = []
+            out.append((meta, cur))
+        elif cur is not None:
+            cur.append(r)
+    return out
+
+
+def reconstruct(engine: list[dict]) -> str:
+    """The editor's text at the end of the run, rebuilt from the log alone.
+
+    NATURAL USAGE ONLY. The maintainer's instruction (2026-12-04, verbatim):
+
+        "나한테 뭐라고 쓰라고 하지 마. 그거 안 할 거야. 그 방식으로 평가하는 건
+         실제 내가 사용하는 패턴과 다를 확률이 너무 커."
+
+    so a prompt sheet is out and the text has to come from the record. It can:
+    a commit appends to the field, and a DEL removes one character — from the
+    composition if one is on screen, otherwise from the committed text. The
+    result is what the person left in the editor, which is the denominator the
+    requirement names ("최종 문장").
+
+    A session boundary is a `meta` line; call this per session, in order. Both
+    record shapes are accepted: an engine event names the delete by `in.base`
+    (or a raw `char`), a KP27 press record by `key` (the keypad's own id).
+
+    A delete removes a character from the COMPOSITION when one is on screen,
+    and from the committed text only when there is none — which is what the
+    editor does with the cursor at the end of the composing region. That is
+    why the test is "preedit empty before and after" and not a length compare:
+    the preedit is an NFC snapshot, so 녕 → 녀 is 1 → 1 characters (measured;
+    a length rule would delete a committed character that the editor kept).
+
+    KNOWN GAP, stated rather than smoothed over: a key forwarded to the app
+    (`outcome: forwarded`) is not rebuilt from its key id — its text is the
+    app's, not the engine's. On the on-screen surface that is Enter and the
+    editor's own keys; a session that used them reconstructs short by those
+    characters, and the report says the press count so the gap is visible.
+    """
+    field = ""
+    prev_preedit = ""
+    for ev in engine:
+        commit = ev.get("commit") or ""
+        preedit = ev.get("preedit") or ""
+        if commit:
+            field += commit
+        is_del = (ev.get("char") == DEL_CHAR
+                  or ev.get("in", {}).get("base") in DEL_BASES
+                  or ev.get("key") == DEL_KEY)
+        if is_del and not preedit and not prev_preedit and field:
+            field = field[:-1]      # the delete reached the committed text
+        prev_preedit = preedit
+    return field + prev_preedit
+
+
+def score_natural(trace: list[dict], ui: list[dict], layout: str,
+                  require_verified: bool = True) -> tuple[dict, str]:
+    """Score a NATURAL-USAGE log, per session, with no prompt and no clipboard.
+
+    The unit is whatever the person actually did, and the text comes from the
+    record:
+
+    * from `ui.trace`'s `ui: press` records when they exist (KP27) — they carry
+      the outcome AND the engine's commit/preedit, so one file is self-sufficient
+      and the stroke count is the press count;
+    * otherwise from `e3.trace`, session by session.
+
+    A session whose reconstructed text is empty is skipped (the person opened an
+    editor and typed nothing, or deleted it all — the second is counted as
+    rework only when text was produced at some point in that session).
+    """
+    presses = [r for r in ui if r.get("ui") == "press"]
+    rows: list[dict] = []
+    if presses:
+        for meta, sess in _sessions(ui):
+            ps = [r for r in sess if r.get("ui") == "press"]
+            if not ps:
+                continue
+            events = [{"commit": r.get("commit", ""),
+                       "preedit": r.get("preedit", ""),
+                       "key": r.get("key", ""), "char": ""} for r in ps]
+            rows.append({"session": meta.get("started"),
+                         "strokes": len(ps), "text": reconstruct(events),
+                         "drops": sum(1 for r in ps if r.get("outcome") == "none")})
+        source = "ui:press"
+    else:
+        for meta, sess in _sessions(trace):
+            if not sess:
+                continue
+            rows.append({"session": meta.get("started"),
+                         "strokes": len(sess), "text": reconstruct(sess),
+                         # Not observable from the engine log alone: it has no
+                         # press record and therefore no outcome to count.
+                         "drops": 0})
+        source = "e3"
+
+    total_s = total_i = 0
+    scored = []
+    for r in rows:
+        if not r["text"].strip():
+            continue
+        keys, note = _ideal(r["text"], layout)
+        if require_verified and "verified" not in note:
+            continue
+        r["ideal"] = len(keys)
+        total_s += r["strokes"]
+        total_i += r["ideal"]
+        scored.append(r)
+    summary = {
+        "source": source,
+        "sessions": len(rows),
+        "scored": len(scored),
+        "strokes": total_s,
+        "ideal": total_i,
+        "overhead": (total_s - total_i) / total_i if total_i else 0.0,
+        "drops": sum(r["drops"] for r in rows),
+        "session_ids": sorted({r["session"] for r in rows if r.get("session")}),
+    }
+    detail = [f"{r['strokes']:5} strokes vs ideal {r['ideal']:4}  {r['text'][:40]!r}"
+              for r in sorted(scored, key=lambda r: -(r["strokes"] - r["ideal"]))[:12]]
+    return summary, "\n".join(detail)
+
+
+def sink_pairing(trace: list[dict], ui: list[dict]) -> dict:
+    """The two Android sinks of ONE session, as one reader sees them (KP27).
+
+    `e3.trace` and `ui.trace` are written by the same session when the session
+    id (`meta.started`) and the monotonic origin (`t`) are shared. This is the
+    reader that asks whether that is true: same id, and per-record `t` on both,
+    so an on-screen press and an engine answer can be put on one timeline.
+
+    A missing `started` on the ui side is not a mismatch — it is a log written
+    before KP27, and it says so.
+    """
+    em, um = _meta(trace), _meta(ui)
+    e_started, u_started = em.get("started"), um.get("started")
+    e_t = [r["t"] for r in _engine_events(trace) if isinstance(r.get("t"), int)]
+    u_t = [r["t"] for r in _taps(ui) if isinstance(r.get("t"), int)]
+    outcomes: dict[str, int] = {}
+    for r in _taps(ui):
+        o = r.get("outcome")
+        if o:
+            outcomes[o] = outcomes.get(o, 0) + 1
+    return {
+        "engine_started": e_started,
+        "ui_started": u_started,
+        "same_session": bool(e_started) and e_started == u_started,
+        "ui_predates_kp27": bool(ui) and bool(e_started) and not u_started,
+        "engine_events": len(_engine_events(trace)),
+        "presses": len(_taps(ui)),
+        "outcomes": outcomes,
+        "engine_t": [min(e_t), max(e_t)] if e_t else None,
+        "ui_t": [min(u_t), max(u_t)] if u_t else None,
+    }
+
+
+def report_pairing(p: dict) -> None:
+    """Print the pairing lines; a MISMATCH is a finding, not a failure."""
+    if p["same_session"]:
+        print(f"session         : {p['ui_started']} (both sinks)")
+    elif p["ui_predates_kp27"]:
+        print("session         : unpaired — ui.trace predates KP27 (no `started`)")
+    elif p["engine_started"] and p["ui_started"]:
+        print(f"session         : MISMATCH  e3 {p['engine_started']!r} vs "
+              f"ui {p['ui_started']!r} — the two files are not one session")
+    elif p["engine_started"] and not p["presses"]:
+        print(f"session         : {p['engine_started']} (e3 only — no ui.trace handed in)")
+    print(f"presses         : {p['presses']}   engine events: {p['engine_events']}")
+    if p["outcomes"]:
+        keys = ("engine", "forwarded", "none", "ui")
+        print("outcomes        : " + ", ".join(
+            f"{k} {p['outcomes'].get(k, 0)}" for k in keys
+            if p["outcomes"].get(k, 0) or k in p["outcomes"]))
+    for label, span in (("e3.trace", p["engine_t"]), ("ui.trace", p["ui_t"])):
+        if span:
+            print(f"t {label:11}: {span[0]}..{span[1]} ms")
 
 
 def measure(engine: list[dict], taps: list[dict], keys: list[str]) -> dict:
@@ -416,8 +635,85 @@ def selfcheck() -> int:
     r = measure([ev(k) for k in keys],
                 taps(6) + taps(1, "SHIFT") + taps(1, "MODE"), keys)
     assert r["dropped_taps"] == 0 and r["actual"] == 8, r
+
+    # KP27: a natural-usage record — `ui: press` with outcome + engine answer,
+    # reconstructed to the text the person left behind, scored per session.
+    press = lambda key, commit="", preedit="", outcome="engine", t=0: {
+        "ui": "press", "page": "TEXT", "key": key, "kind": "CHARACTER",
+        "x": 10.0, "y": 20.0, "w": 100, "h": 100, "t": t,
+        "outcome": outcome, "consumed": outcome == "engine",
+        "commit": commit, "preedit": preedit,
+    }
+    ui = [
+        {"meta": {"platform": "android-ui", "case": "selfcheck", "started": "S"}},
+        press("d", preedit="\u110b", t=10), press("k", preedit="\uc544", t=40),
+        press("s", outcome="none", t=60),   # a press that produced nothing at all
+        press("s", commit="\uc548", preedit="", t=90),   # boundary: 안 committed
+        {"meta": {"platform": "android-ui", "case": "selfcheck", "started": "S"}},
+        press("d", preedit="\u110b", t=120), press("k", commit="\uc544", preedit="", t=150),
+    ]
+    summary, _ = score_natural([], ui, "dubeolsik", require_verified=False)
+    assert summary["source"] == "ui:press", summary
+    assert summary["sessions"] == 2 and summary["scored"] == 2, summary
+    assert summary["session_ids"] == ["S"], summary
+    # session 1 typed 4 strokes for 안 (3 jamo) -> +33 %; session 2 typed 2 for 아
+    assert summary["strokes"] == 6 and summary["ideal"] == 5, summary
+    assert summary["drops"] == 1, summary
+    assert reconstruct([{"commit": "\uc548", "preedit": ""},
+                        {"commit": "", "preedit": "\ub155"}]) == "\uc548\ub155"
+    # a delete with no composition removes a committed character — both shapes:
+    # an engine event (`char`/`in.base`) and a KP27 press (`key`)
+    assert reconstruct([{"commit": "\uc548", "preedit": ""},
+                        {"commit": "", "preedit": "", "char": DEL_CHAR}]) == ""
+    assert reconstruct([{"commit": "\uc548", "preedit": ""},
+                        {"commit": "", "preedit": "", "key": DEL_KEY}]) == ""
+    # a delete INSIDE the composition leaves the committed text alone
+    assert reconstruct([{"commit": "\uc548", "preedit": "\ub155"},
+                        {"commit": "", "preedit": "\ub140", "key": DEL_KEY}]) == "\uc548\ub140"
+    # emptying the composition does not reach back into the committed text
+    assert reconstruct([{"commit": "\uc548", "preedit": "\ub155"},
+                        {"commit": "", "preedit": "", "key": DEL_KEY}]) == "\uc548"
+
+    # KP27's pairing: one session id and one monotonic origin on both sinks.
+    trace = [{"meta": {"platform": "android", "started": "S"}},
+             {"in": {"base": 100}, "commit": "", "preedit": "\u110b", "t": 12}]
+    p = sink_pairing(trace, ui)
+    assert p["same_session"] and p["presses"] == 6 and p["engine_events"] == 1, p
+    assert p["ui_t"] == [10, 150] and p["engine_t"] == [12, 12], p
+    assert p["outcomes"] == {"engine": 5, "none": 1}, p
+    # a different session id is reported as a mismatch, not smoothed over
+    other = [{"meta": {"platform": "android-ui", "started": "T"}},
+             press("d", preedit="\u110b", t=1)]
+    assert not sink_pairing(trace, other)["same_session"]
+    # a ui log from before KP27 has no `started`: unpaired, not mismatched
+    old = [{"meta": {"platform": "android-ui", "case": "old"}},
+           {"ui": "tap", "kind": "CHARACTER"}]
+    p = sink_pairing(trace, old)
+    assert p["ui_predates_kp27"] and not p["same_session"], p
+
+    # The only TWO-FILE session the reader has (tests/input-cost/, shaped not
+    # captured — its README names which lines are derived and which are
+    # synthesised). E1 covers the recorder shapes and the assertions above use
+    # in-memory dicts; nothing else reads an e3.trace AND a ui.trace and checks
+    # that they are one session, so this is the test that would have caught the
+    # reconstruct rule regressing on a real record shape.
+    fixture = ROOT / "tests" / "input-cost"
+    fe = _read_jsonl(fixture / "session.e3.trace")
+    fu = _read_jsonl(fixture / "session.ui.trace")
+    p = sink_pairing(fe, fu)
+    assert p["same_session"], p
+    assert (p["presses"], p["engine_events"]) == (9, 8), p
+    assert p["outcomes"] == {"engine": 8, "none": 1}, p
+    assert p["ui_t"] == [10, 270] and p["engine_t"] == [12, 272], p
+    summary, _ = score_natural(fe, fu, "dubeolsik", require_verified=False)
+    assert (summary["strokes"], summary["ideal"], summary["drops"]) == (9, 6, 1), summary
+    assert reconstruct(fe[1:]) == "\uc548\ub155", reconstruct(fe[1:])
+
     print("selfcheck: ok (match, correction, one wrong key, dropped input, "
-          "shift/mode taps are strokes without an engine answer)")
+          "shift/mode taps are strokes without an engine answer, the "
+          "natural-usage path: ui:press -> reconstructed text -> per-session "
+          "cost, the two sinks' shared session id and clock, and the two-file "
+          "session in tests/input-cost/)")
     return 0
 
 
@@ -428,6 +724,9 @@ def main() -> int:
                                  "tap records live there)")
     ap.add_argument("--text", help="the final text the session produced")
     ap.add_argument("--text-file")
+    ap.add_argument("--reconstruct", action="store_true",
+                    help="score against the text the LOG says was left in the "
+                         "editor — no prompt, no clipboard (natural usage)")
     ap.add_argument("--layout", default="dubeolsik")
     ap.add_argument("--verify", dest="verify", action="store_true", default=True)
     ap.add_argument("--no-verify", dest="verify", action="store_false")
@@ -440,11 +739,37 @@ def main() -> int:
     text = args.text
     if args.text_file:
         text = Path(args.text_file).read_text(encoding="utf-8")
-    if not args.trace or text is None:
-        ap.error("--trace and --text/--text-file are required (or --selfcheck)")
+    if not args.trace:
+        ap.error("--trace is required (with --text/--text-file or --reconstruct)")
+    if text is None and not args.reconstruct:
+        ap.error("--text, --text-file or --reconstruct is required")
 
     trace = _read_jsonl(Path(args.trace))
     ui = _read_jsonl(Path(args.ui)) if args.ui else []
+    if text is None:
+        # natural usage: the text comes from the record, not from a prompt.
+        summary, detail = score_natural(trace, ui, args.layout)
+        summary["pairing"] = sink_pairing(trace, ui)
+        if args.json:
+            print(json.dumps(summary, ensure_ascii=False, indent=2))
+        else:
+            report_pairing(summary["pairing"])
+            print(f"source          : {summary['source']} (per session, no prompt)")
+            print(f"sessions        : {summary['sessions']} ({summary['scored']} with text)")
+            print(f"strokes         : {summary['strokes']}")
+            print(f"ideal strokes   : {summary['ideal']}")
+            print(f"overhead        : {summary['overhead']*100:+.1f} %   "
+                  f"(target <= {TARGET_OVERHEAD*100:.0f} %)")
+            print(f"drops           : {summary['drops']} press(es) with no engine "
+                  "answer (outcome none)")
+            if detail:
+                print("worst sessions:")
+                print(detail)
+        if summary["scored"] == 0:
+            print("FAIL: the log reconstructs to no scorable session — nothing to "
+                  "divide by", file=sys.stderr)
+            return 3
+        return 0 if summary["overhead"] <= TARGET_OVERHEAD else 1
     keys, note = _ideal(text, args.layout)
     if "UNVERIFIED" in note or "refusing" in note or "no key renders" in note:
         print(f"FAIL: {note}", file=sys.stderr)

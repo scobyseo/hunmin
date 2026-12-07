@@ -1,0 +1,10 @@
+{"meta": {"platform": "android-ui", "case": "input-cost-fixture", "started": "2026-12-06T00:00:00Z", "surface": "touch+hardware", "settings": {"edge_margin_percent": 2, "split": false}, "device": "fixture API 35"}}
+{"t": 10, "ui": "press", "page": "TEXT", "key": "d", "kind": "CHARACTER", "x": 51.0, "y": 60.0, "w": 102, "h": 121, "outcome": "engine", "consumed": true, "commit": "", "preedit": "ㅇ"}
+{"t": 40, "ui": "press", "page": "TEXT", "key": "k", "kind": "CHARACTER", "x": 52.0, "y": 61.0, "w": 102, "h": 121, "outcome": "engine", "consumed": true, "commit": "", "preedit": "아"}
+{"t": 70, "ui": "press", "page": "TEXT", "key": "s", "kind": "CHARACTER", "x": 53.0, "y": 62.0, "w": 102, "h": 121, "outcome": "engine", "consumed": true, "commit": "", "preedit": "안"}
+{"t": 100, "ui": "press", "page": "TEXT", "key": "s", "kind": "CHARACTER", "x": 53.0, "y": 62.0, "w": 102, "h": 121, "outcome": "engine", "consumed": true, "commit": "안", "preedit": "ㄴ"}
+{"t": 120, "ui": "press", "page": "TEXT", "key": "u", "kind": "CHARACTER", "x": 54.0, "y": 63.0, "w": 102, "h": 121, "outcome": "none", "consumed": false, "commit": "", "preedit": "ㄴ"}
+{"t": 150, "ui": "press", "page": "TEXT", "key": "u", "kind": "CHARACTER", "x": 54.0, "y": 63.0, "w": 102, "h": 121, "outcome": "engine", "consumed": true, "commit": "", "preedit": "녀"}
+{"t": 210, "ui": "press", "page": "TEXT", "key": "backspace", "kind": "FUNCTION", "x": 90.0, "y": 63.0, "w": 102, "h": 121, "outcome": "engine", "consumed": true, "commit": "", "preedit": "ㄴ"}
+{"t": 240, "ui": "press", "page": "TEXT", "key": "u", "kind": "CHARACTER", "x": 54.0, "y": 63.0, "w": 102, "h": 121, "outcome": "engine", "consumed": true, "commit": "", "preedit": "녀"}
+{"t": 270, "ui": "press", "page": "TEXT", "key": "d", "kind": "CHARACTER", "x": 51.0, "y": 60.0, "w": 102, "h": 121, "outcome": "engine", "consumed": true, "commit": "", "preedit": "녕"}

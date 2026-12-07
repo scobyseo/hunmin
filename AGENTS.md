@@ -493,7 +493,10 @@ RECORD_AUDIO permission request`.
 
 - Every task issue carries a **Verification** checklist naming the command or
   tree fact that would prove it, e.g. `ctest --test-dir build -j16 -LE slow`, or
-  `grep -n "HUNMIN_AVD" tools/android-e2e.sh`.
+  `grep -n "HUNMIN_AVD" tools/android-e2e.sh`. Each item names its evidence
+  source `[ctest]` / `[AVD]` / `[device]` / `[person]`; `docs/TESTING.md`
+  § "Where a claim is measured" decides which, and `tools/agent-brief.sh` warns
+  on an untagged item ("both" is not a default).
 - 이슈 코멘트에서 목표 방향이 바뀌면 이슈의 주요 목표/방향 변경으로 기록한다.
 - The in-repo status board `docs/REMAINING-WORK.md` keeps its machine-readable
   assertion table; `tools/docs-lint.py` check 6 parses it. A claim in an issue

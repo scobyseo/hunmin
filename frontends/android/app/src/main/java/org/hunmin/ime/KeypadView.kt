@@ -41,8 +41,10 @@ import android.widget.TextView
 
 class KeypadView(context: Context) : LinearLayout(context) {
 
-    /** A character/function keycap tap: the shared key path's two arguments. */
-    var onCharacterKey: ((keyCode: Int, metaState: Int) -> Unit)? = null
+    /** A character/function keycap tap: the shared key path's two arguments.
+     *  Its answer is returned so the press record can carry the outcome (KP27);
+     *  `null` means the callback was not wired, i.e. nothing was sent. */
+    var onCharacterKey: ((keyCode: Int, metaState: Int) -> TouchOutcome?)? = null
 
     /** A symbol-page character tap: KP11's direct commit (service flushes first). */
     var onSymbol: ((String) -> Unit)? = null
@@ -177,6 +179,22 @@ class KeypadView(context: Context) : LinearLayout(context) {
 
     /** KP24's setting in force; the service keeps it in step with the store. */
     private var edgeMargin: EdgeMargin = EdgeMargin.DEFAULT
+
+    /* KP27: where the finger landed on the keycap, captured on ACTION_DOWN. The
+     * tap may still become a gesture, in which case `ui: gesture` records it and
+     * `tap()` never runs; a press point left over from the previous press is
+     * therefore never bundled with a new outcome — [takePress] hands it out once
+     * and clears it. */
+    private var pressX = -1f
+    private var pressY = -1f
+    private var pressW = 0
+    private var pressH = 0
+
+    private fun takePress(): FloatArray {
+        val taken = floatArrayOf(pressX, pressY, pressW.toFloat(), pressH.toFloat())
+        pressX = -1f; pressY = -1f; pressW = 0; pressH = 0
+        return taken
+    }
 
     /**
      * KP24: the palm margin choice. Re-lays the grid out immediately, so a
@@ -571,14 +589,11 @@ class KeypadView(context: Context) : LinearLayout(context) {
                     if (keypressHaptics()) {
                         v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                     }
-                    /* KP26: the press POINT, not just which keycap won it. The
-                     * cost metric (KP25) can say a stroke was wasted; only the
-                     * position can say the finger was on the seam between two
-                     * keys. Logged on DOWN, before any gesture decision. */
-                    UiTraceRecorder.touch(
-                        state.page.name, key.id, key.kind.name,
-                        ev.x, ev.y, v.width, v.height,
-                    )
+                    /* KP27: the press point is captured here and written WITH
+                     * its outcome in tap() — one line per press, after the
+                     * engine answered, instead of a `ui: touch` on DOWN that a
+                     * reader had to pair and a `ui: tap` that guessed. */
+                    pressX = ev.x; pressY = ev.y; pressW = v.width; pressH = v.height
                     downX = ev.x; downY = ev.y
                     pointerDown = true
                     gestureFired = false; armed = null
@@ -694,13 +709,25 @@ class KeypadView(context: Context) : LinearLayout(context) {
     }
 
     private fun tap(key: KeypadKey) {
-        /* KP25 (input cost): every press is recorded BEFORE the engine answers,
-         * so a press that produces no engine event is visible as a dropped tap
-         * rather than as "nothing happened". See docs/INPUT-COST.md. */
-        UiTraceRecorder.tap(
-            state.page.name, key.id, key.kind.name,
-            key.keyCode, if (state.shiftActive) KeypadModel.META_SHIFT_ON else 0,
-        )
+        /* KP27: ONE line per press, after the outcome is known. For a character
+         * key the outcome is the service's answer (engine / forwarded / none);
+         * for a UI key it is the action itself. The point captured on
+         * ACTION_DOWN rides the same line, so the cost and the geometry
+         * analyses read one record each. See docs/INPUT-COST.md. */
+        fun record(outcome: String, consumed: Boolean = false, commit: String = "", preedit: String = "") {
+            val p = takePress()
+            UiTraceRecorder.press(
+                state.page.name, key.id, key.kind.name,
+                p[0], p[1], p[2].toInt(), p[3].toInt(),
+                outcome, consumed, commit, preedit,
+            )
+        }
+        fun recordAnswer(answer: TouchOutcome?) {
+            record(
+                answer?.outcome ?: "none", answer?.consumed ?: false,
+                answer?.commit ?: "", answer?.preedit ?: "",
+            )
+        }
         when (key.kind) {
             KeypadKey.Kind.CHARACTER, KeypadKey.Kind.DIGIT -> {
                 // The one-shot shift rides the metaState, exactly as a hardware
@@ -714,16 +741,18 @@ class KeypadView(context: Context) : LinearLayout(context) {
                     // The frequent keys' shift alternate is their hint (? "),
                     // not the app keymap's physical shift (< >) — measured bug.
                     onSymbol?.invoke(alternate)
+                    record("ui", commit = alternate)
                 } else {
-                    onCharacterKey?.invoke(key.keyCode, meta)
+                    recordAnswer(onCharacterKey?.invoke(key.keyCode, meta))
                 }
                 if (meta != 0) rebuild()
             }
             KeypadKey.Kind.FUNCTION ->
                 // Function keys do not consume the one-shot (design §4).
-                onCharacterKey?.invoke(key.keyCode, 0)
+                recordAnswer(onCharacterKey?.invoke(key.keyCode, 0))
             KeypadKey.Kind.SHIFT -> {
                 state.tapShift()
+                record("ui", commit = if (state.shiftActive) "shift-on" else "shift-off")
                 rebuild()
             }
             KeypadKey.Kind.MODE ->
@@ -734,31 +763,45 @@ class KeypadView(context: Context) : LinearLayout(context) {
                     val hangul = state.returnToText()
                     logPage(from, "tap")
                     onReturnToText?.invoke(hangul)
+                    record("ui", commit = "return-to-text")
                     rebuild()
                 } else if (!hintForcedEnglish) {
                     // #333 R4: a password editor's 한/영 is inert, not hidden
                     // — the KP13 grid and KP9 slots survive the forced page.
                     onToggleLanguage?.invoke()
+                    record("ui", commit = "language-toggle")
+                } else {
+                    record("ui", commit = "language-inert")
                 }
             KeypadKey.Kind.SYMBOLS_PAGE -> when (state.page) {
                 KeypadState.Page.TEXT -> {
-                    if (symbols == null) return  // no asset: the page cannot be drawn
+                    if (symbols == null) {
+                        record("ui")   // no asset: the page cannot be drawn
+                        return
+                    }
                     val from = state.page
                     state.enterSymbols(hangulMode)
                     logPage(from, "tap")
+                    record("ui", commit = "symbols-page")
                     rebuild()
                 }
-                // 기호 on its own page: tap stays (the gesture opens the picker).
-                KeypadState.Page.SYMBOLS -> Unit
+                // 기호 on its own page: the tap intentionally does nothing (the
+                // gesture opens the picker) — recorded so every press is
+                // counted, with no key event claimed.
+                KeypadState.Page.SYMBOLS -> record("ui")
                 // 기호 1 on any other symbol page: back to Tier 1 (KP9's mode row).
                 else -> {
                     val from = state.page
                     state.returnToSymbols()
                     logPage(from, "tap")
+                    record("ui", commit = "symbols-page-1")
                     rebuild()
                 }
             }
-            KeypadKey.Kind.SYMBOL -> onSymbol?.invoke(key.id)
+            KeypadKey.Kind.SYMBOL -> {
+                onSymbol?.invoke(key.id)
+                record("ui", commit = key.id)
+            }
         }
     }
 

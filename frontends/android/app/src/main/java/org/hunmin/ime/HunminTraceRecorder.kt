@@ -37,11 +37,11 @@ object HunminTraceRecorder {
     /** Free-form label tying this session to a checklist step. */
     @Volatile var caseLabel: String = "manual"
 
-    /** Monotonic start of the session, for the event's `t` field. System.nanoTime
-     *  is monotonic and JVM-visible, so the tier E1 unit test can exercise the
-     *  field without an Android runtime. Set when the meta line is WRITTEN (the
-     *  first event), not by [enable], so `t` counts from the log's first line. */
-    @Volatile private var startedMs: Long = -1L
+    /* The clock and the session id are NOT this sink's (KP27): `TraceSession`
+     * owns one wall clock (`started`, the session id both Android sinks carry)
+     * and one monotonic origin (`t`), so a ui record and an engine event are on
+     * the same timeline. A second origin here is exactly what made the two
+     * files unpairable (measured 2026-12-04). */
 
     /* The meta line is written LAZILY, on the first event -- the shape every
      * C/C++ session has (frontends/common/trace/trace_session.c). Android has
@@ -116,17 +116,14 @@ object HunminTraceRecorder {
      *   platform, layout, latin_layout, data, case, dialect, started, engine,
      *   source, resumed
      * A field that is unknown is OMITTED, not written empty: an absent value is
-     * honest.
+     * honest. `started` comes from `TraceSession`, so the ui sink's meta names
+     * the same session and the same origin (KP27) — a resumed segment keeps
+     * the id, and `resumed: true` marks the seam.
      */
     private fun writeMeta() {
         if (!open || metaWritten) return
         metaWritten = true
-        startedMs = System.nanoTime() / 1_000_000
-        val started = java.text.SimpleDateFormat(
-            "yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US
-        ).apply {
-            timeZone = java.util.TimeZone.getTimeZone("UTC")
-        }.format(java.util.Date())
+        val started = TraceSession.begin()
         /* Copied to locals: the pending fields are @Volatile, so the compiler
          * cannot smart-cast them across the null checks. */
         val layout = pendingLayout
@@ -150,7 +147,6 @@ object HunminTraceRecorder {
     fun disable() {
         open = false
         sink = null
-        startedMs = -1L
         metaWritten = false
         /* The layout slots survive: they are what the engine resolved, not what
          * this log opened with. */
@@ -199,9 +195,12 @@ object HunminTraceRecorder {
          * person typing Latin from the engine rewriting the word. */
         if (judged != null) parts += """"judged": ${quote(judged)}"""
         if (mode != null) parts += """"mode": ${quote(mode)}"""
-        /* Milliseconds since the log opened: "noticed and stopped" is only
-         * visible with a clock. Absent, never faked, before [enable]. */
-        if (startedMs >= 0L) parts += """"t": ${System.nanoTime() / 1_000_000 - startedMs}"""
+        /* Milliseconds since the session opened (TraceSession's origin, shared
+         * with the ui sink): "noticed and stopped" is only visible with a
+         * clock, and a time is only comparable when the other surface counts
+         * from the same instant (KP27). */
+        val t = TraceSession.nowMs()
+        if (t >= 0L) parts += """"t": $t"""
         parts += """"consumed": $consumed"""
         write("{" + parts.joinToString(", ") + "}")
     }

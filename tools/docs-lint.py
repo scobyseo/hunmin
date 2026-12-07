@@ -666,6 +666,44 @@ def check_mutation_anchors() -> None:
             )
 
 
+# --------------------------------------------------------------------------
+# 7. SPEC files carry requirement text, not implementation or verification
+# --------------------------------------------------------------------------
+# Measured 2026-12-06 (issue #377's follow-up): 189 labelled clauses across six
+# SPEC files -- 80 `*Implementation:*`, 12 `*Implemented by:*`, 35
+# `*Verified by:*`, 62 `*Refuted by:*` -- plus three `file:line` citations.
+# docs/REQ-MAP.md already carries all of it per requirement id, so the SPEC copy
+# was a second home that goes stale on the next rename: that is how §KP25/§KP26
+# came to describe `ui: tap`/`ui: touch` months after the record changed, and a
+# requirement should need an edit only when the requirement changes.
+SPEC_TRACEABILITY = re.compile(
+    r"(?<!\*)\*(Implementation|Implemented by|Verified by|Refuted by):\*(?!\*)")
+SPEC_FILE_LINE = re.compile(r"[\w./-]+\.(?:c|h|cpp|kt|py|sh):\d")
+# A repository PATH in a SPEC -- the code, the tools, the tests. Data paths are
+# the requirement's subject (`libhunmin/data/`, the vendored `data-orig/`) and
+# stay; a bare filename (`merge.py` from upstream) is provenance, not a pointer.
+SPEC_REPO_PATH = re.compile(
+    r"(?<![\w/])(?:frontends|libhunmin/(?:src|include|tests)|tools|cmake|tests|debian)/")
+
+
+def check_spec_traceability() -> None:
+    """A SPEC names requirements; pointers live in the map, mechanisms in docs."""
+    specs = [d for d in DOCS if os.path.basename(d).startswith("SPEC-")]
+    for rel in specs:
+        for n, _line in lines_of(rel, SPEC_TRACEABILITY.pattern):
+            err(f"{rel}:{n}: implementation/verification label in a SPEC -- the "
+                f"pointer belongs in docs/REQ-MAP.md, the mechanism in a design "
+                f"or measurement doc (`*Implementation:*`, `*Implemented by:*`, "
+                f"`*Verified by:*`, `*Refuted by:*` are the map's columns)")
+        for n, _line in lines_of(rel, SPEC_FILE_LINE.pattern):
+            err(f"{rel}:{n}: file:line citation -- line numbers rot on every "
+                f"edit; name the symbol or the heading, in docs/REQ-MAP.md")
+        for n, _line in lines_of(rel, SPEC_REPO_PATH.pattern):
+            err(f"{rel}:{n}: repository path in a SPEC -- code, tools and tests "
+                f"are the map's pointers; data paths are the requirement's "
+                f"subject and are allowed")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--build-dir")
@@ -680,6 +718,7 @@ def main() -> int:
     check_wiki_index_count()
     check_remaining_work()
     check_mutation_anchors()
+    check_spec_traceability()
 
     for w in warnings:
         print(f"warn: {w}", file=sys.stderr)

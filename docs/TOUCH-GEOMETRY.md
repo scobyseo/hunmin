@@ -5,12 +5,13 @@ Requirement: `docs/SPEC-ANDROID-KEYPAD.md#§KP26`. Related: KP25 (typing cost �
 
 ## 1. What is recorded, and why it is the point rather than the key
 
-Every press writes one line to `ui.trace`, on ACTION_DOWN, before any gesture
-decision:
+Every press writes one line to `ui.trace` — the point is captured on ACTION_DOWN
+and written with the outcome on ACTION_UP (KP27's `ui: press`):
 
 ```json
-{"ui": "touch", "page": "TEXT", "key": "q", "kind": "CHARACTER",
- "x": 51.0, "y": 60.0, "w": 102, "h": 121}
+{"t": 10, "ui": "press", "page": "TEXT", "key": "q", "kind": "CHARACTER",
+ "x": 51.0, "y": 60.0, "w": 102, "h": 121,
+ "outcome": "engine", "consumed": true, "commit": "", "preedit": "ㅂ"}
 ```
 
 `x`/`y` are the press point in the keycap's own pixels; `w`/`h` are the keycap's
@@ -21,6 +22,10 @@ changing tomorrow must not silently move yesterday's points.
 Before this, the trace had no position at all: `ui: gesture` carries `dx`/`dy`,
 which is displacement *from* the down point and is 0 for a tap. A press on the
 seam between two keys and a press in the middle of one were the same record.
+The geometry record was a separate `ui: touch` line until KP27 folded it into the
+press: one press, one line, so the cost reader and this one cannot disagree about
+which presses happened. A capture from before that still reads (the older
+`ui: touch` line is accepted).
 
 ## 2. What the numbers say
 

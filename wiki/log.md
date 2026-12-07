@@ -1887,3 +1887,74 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
 - The maintainer's proposal is `docs/PLAN-0.5.md` row `P05-KEY-GEOM`: three
   designs, the gate is a ruling that names which one and whether the offset is
   per-device or per-person; no implementation until then.
+
+## [2026-12-06] create | KP27 transferred to master: one press record, one clock, one session id (#377)
+
+- Issue #377 is the KP27 transfer from `task/367-typing-cost-measurement`
+  (`6777017`), NOT a wholesale branch merge; the branch was verified against
+  current master rather than merged (master had moved to `381a1ed`; `tools/input-cost.py`
+  and `tools/touch-geometry.py` were byte-identical, so the tool half applied cleanly).
+- The 2026-12-06 status revision defines the acceptance: the on-screen side needs
+  **one monotonic clock per record and one session id shared by both sinks**, because
+  the measured 2026-12-04 session could pair 1,035 of 1,142 presses and time nothing
+  on that surface. Implementation: `TraceSession.kt` owns the wall clock (`meta.started`,
+  the session id both metas carry) and one monotonic origin (`t`); `UiTraceRecorder`
+  stamps `t` on every event and writes the surface/settings/device block in `meta`;
+  `HunminTraceRecorder` reads the same clock instead of starting its own.
+- `ui: press` replaces `ui: tap` + `ui: touch`: one line per press, written after the
+  outcome is known (`engine` / `forwarded` / `none` / `ui`), carrying the point and the
+  engine's `consumed`/`commit`/`preedit`. The 9.4 % that could not be paired is now
+  counted as `outcome: none`; it is a different measurement from the KP27 reconstruction
+  result and is not a before/after pair.
+- `tools/input-cost.py --reconstruct` rebuilds each session's text from the log
+  (a commit appends, a delete removes one character; a delete inside the composing
+  region does not reach committed text), and reports the two sinks' session id and
+  `t` spans so a mismatched pair is visible before a number is read. Selfchecks
+  extended (natural path, the delete rule, the pairing). Verified locally:
+  `python3 tools/input-cost.py --selfcheck`, `tools/touch-geometry.py --selfcheck`,
+  `ctest -LE slow` (the two Android shell tiers on this host are the documented
+  baseline red; `engine-android-espresso` failed only when run in parallel with
+  `engine-android-e2e`, and passes alone), tier E1 `tools/android-unit.sh`
+  243/243.
+- `tools/ci-time-budget.sh build` measured inner loop 976.7 s (budget 30 s) and
+  slow 66.0 s (budget 60 s) — both numbers on a host where ANDROID_HOME registers
+  the E1/E2 tiers the 30 s figure excludes, so they are a host delta, not a
+  change from this diff: the added cost is three JVM cases in tier E1 and
+  sub-second assertions inside two existing selfchecks. The script's third
+  measurement (`suite -LE mutation`) was stopped after the E2 AVD wedged an
+  `adb shell` for 90 minutes; the earlier full `-LE slow` run had completed in
+  1,196 s, so the suite itself was already measured.
+- Not done, deliberately: no new REQ id or SPEC edit (#377's out-of-scope), so
+  `docs/SPEC-ANDROID-KEYPAD.md` §KP25/§KP26 still name `ui: tap`/`ui: touch` — a
+  maintainer-approved SPEC edit is the remaining step for those two paragraphs.
+
+## [2026-12-06] create | evidence source is a decision, and SPEC files stop carrying implementation
+
+- Two requests in the #377 session were not decisions: a SPEC edit for a retried
+  function name, and a device round for a mechanism the AVD instantiates. The
+  rule was missing, so both were added:
+  - `docs/TESTING.md` § "Where a claim is measured": the AVD-blind variable
+    decides. No such variable → the AVD is the evaluation and the device round is
+    skipped; the AVD stage is a *reach gate* only when a device round follows.
+    Each issue Verification item now carries `[ctest]` / `[AVD]` / `[device]` /
+    `[person]`, and `tools/agent-brief.sh` prints the tags and warns on an
+    untagged item. #377 itself printed five UNTAGGED items — the mechanical
+    default this replaces.
+  - `docs/AGENT-WORKING-PROTOCOL.md` §2b: a request must fill "without <R>,
+    <named verification item> cannot be closed"; if it cannot, the item is a
+    fact for the report (`measured`, `not measured`, or a known debt).
+- `docs/SPEC-*.md` carried 189 implementation/verification clauses (80
+  `*Implementation:*`, 12 `*Implemented by:*`, 35 `*Verified by:*`, 62
+  `*Refuted by:*`) plus three `file:line` citations, all duplicated in
+  `docs/REQ-MAP.md`. They were deleted; the map's rows were checked to carry the
+  same content (its status column already held the reasons). The one clause that
+  was not a duplicate (KP11's reopening condition) was already stated in
+  `docs/DESIGN-ANDROID-SYMBOLS.md` § Decision. `docs-lint` check 7 now fails on
+  both classes, so a requirement needs an edit only when the requirement does.
+- The inline class followed in the same session: repository paths (code, tools,
+  tests, `debian/`) were replaced by behaviour or artefact names, with the map's
+  verified column owning the pointer; identifiers and data paths stayed (a data
+  path is the schema requirement's subject, and upstream provenance
+  (`data-orig/`) is not our implementation). check 7 now fails on the four
+  labels, on `file:line`, and on a repository path; `libhunmin/data/` and
+  `data-orig/` are allowed explicitly.

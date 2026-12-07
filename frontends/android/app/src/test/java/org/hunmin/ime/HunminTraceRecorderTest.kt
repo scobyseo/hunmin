@@ -62,6 +62,48 @@ class HunminTraceRecorderTest {
     }
 
     @Test
+    fun bothSinksNameTheSameSessionAndShareOneClock() {
+        /* KP27's acceptance: the engine sink and the ui sink describe ONE
+         * session — the same `started` (the session id) and `t` from the same
+         * monotonic origin — so one reader can put an on-screen press and an
+         * engine answer on one timeline. Measured before this (2026-12-04): the
+         * two wrote different markers, and 107 of 1,142 presses could not be
+         * paired with an answer. */
+        TraceSession.end()
+        val e = File.createTempFile("shared-session-e3", ".jsonl")
+        val u = File.createTempFile("shared-session-ui", ".jsonl")
+        try {
+            HunminTraceRecorder.enable(e, "dubeolsik")
+            UiTraceRecorder.setSessionMeta(marginPercent = 2, split = false, device = "test")
+            UiTraceRecorder.enable(u, "kp27")
+            HunminTraceRecorder.event(100, 0, 0, 0, 'd', "", "ㅇ", true)
+            UiTraceRecorder.press("TEXT", "d", "CHARACTER", 1f, 2f, 3, 4,
+                "engine", consumed = true, commit = "", preedit = "ㅇ")
+            HunminTraceRecorder.disable()
+            UiTraceRecorder.disable()
+
+            val engineLines = e.readLines().filter { it.isNotBlank() }
+            val uiLines = u.readLines().filter { it.isNotBlank() }
+            val engineStarted = JSONObject(engineLines[0]).getJSONObject("meta")
+                .getString("started")
+            val uiStarted = JSONObject(uiLines[0]).getJSONObject("meta")
+                .getString("started")
+            assertEquals("one session, one id", engineStarted, uiStarted)
+
+            val engineT = JSONObject(engineLines[1]).getLong("t")
+            val uiT = JSONObject(uiLines[1]).getLong("t")
+            assertTrue("both clocks count from the same origin: $engineT vs $uiT",
+                kotlin.math.abs(engineT - uiT) < 1_000L)
+        } finally {
+            HunminTraceRecorder.disable()
+            UiTraceRecorder.disable()
+            TraceSession.end()
+            e.delete()
+            u.delete()
+        }
+    }
+
+    @Test
     fun anEventCarriesTheSameFieldsAsEveryOtherProducer() {
         /* Issue #374: the four logs used to carry different information in the
          * same format. `judged` and `mode` are what separate "the person typed

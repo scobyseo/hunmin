@@ -8,9 +8,11 @@ in the wrong place", and across many presses of one key it is a distribution: th
 centroid says where the person aims, the spread says how consistently, and the
 near-edge share says how often the press was one rounding error from a neighbour.
 
-Input is the UI trace's `ui: touch` records (contract: docs/TOUCH-GEOMETRY.md):
-    {"ui":"touch","page":"TEXT","key":"q","kind":"CHARACTER",
-     "x":12.0,"y":40.0,"w":82,"h":121}
+Input is the UI trace's press records — KP27's `ui: press` line, which carries
+the point with the outcome; the older `ui: touch` line is still read so a
+capture from before KP27 scores (contract: docs/TOUCH-GEOMETRY.md):
+    {"ui":"press","page":"TEXT","key":"q","kind":"CHARACTER",
+     "x":12.0,"y":40.0,"w":82,"h":121,"outcome":"engine",...}
 `x`/`y` are the press point in the keycap's own pixels, `w`/`h` its size at press
 time, so every position is normalised here — a density or geometry change cannot
 silently move yesterday's points.
@@ -47,7 +49,7 @@ def _records(path: Path) -> list[dict]:
             obj = json.loads(line)
         except json.JSONDecodeError as e:
             raise SystemExit(f"FAIL: {path}:{n}: {e}")
-        if obj.get("ui") == "touch":
+        if obj.get("ui") in ("press", "touch"):   # KP27 prefers `press`
             out.append(obj)
     return out
 
@@ -61,6 +63,12 @@ def summarise(records: list[dict], page: str | None = None,
             continue
         w, h = r.get("w"), r.get("h")
         if not w or not h:
+            # A KP27 press without a point is a real shape: an accessibility
+            # click reaches the key without a finger on it. It is skipped, not
+            # failed — the older `touch` record had no such case, so a missing
+            # size there is still malformed.
+            if r.get("ui") == "press":
+                continue
             raise SystemExit("FAIL: a touch record has no w/h; cannot normalise")
         # Reject impossible geometry rather than folding it into the average.
         x, y = float(r["x"]), float(r["y"])
@@ -129,7 +137,18 @@ def selfcheck() -> int:
     # a page filter and a small-sample filter behave
     assert summarise(records, page="SYMBOLS") == {}
     assert summarise(records, min_samples=7) == {}
-    print("selfcheck: ok (centred, off-centre, edge-heavy, page/min-sample filters)")
+    # KP27's `ui: press` carries the same point/size and is read as a press
+    # record; the older `ui: touch` stays readable so a pre-KP27 capture scores.
+    press = {"ui": "press", "page": "TEXT", "key": "k", "kind": "CHARACTER",
+             "x": 50.0, "y": 50.0, "w": 100, "h": 100, "outcome": "engine"}
+    assert summarise([press])["k"]["n"] == 1, summarise([press])
+    # an accessibility click writes a press with no finger position: skipped,
+    # not a malformed record
+    no_point = dict(press, key="m")
+    no_point.pop("x"); no_point.pop("y"); no_point.pop("w"); no_point.pop("h")
+    assert summarise([no_point]) == {}, summarise([no_point])
+    print("selfcheck: ok (centred, off-centre, edge-heavy, page/min-sample "
+          "filters, the KP27 press record)")
     return 0
 
 

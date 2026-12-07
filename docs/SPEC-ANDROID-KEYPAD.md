@@ -37,7 +37,7 @@ Observable outcome, in three parts:
 
 The mechanism that satisfies this — a QWERTY-positioned symbol page, a third
 per-key row, long-press pairing on the number row, or another arrangement — is
-the open choice of issue #298. *Implementation:* none. *Refuted by:* none yet.
+the open choice of issue #298.
 
 ### KP2. Functional keys separated, compact and non-physical; one shift
 
@@ -60,8 +60,6 @@ Observable outcome:
 The placement that satisfies this is a geometry/presentation decision (Track 3),
 not an engine change: the engine already treats space/enter/backspace as named
 keys and shift as a per-event modifier (`docs/SPEC-FRONTEND.md#§FE6`).
-*Implementation:* partial (#299) — one one-shot shift, separated compact
-functional keys: `docs/DESIGN-ANDROID-KEYPAD.md` §3–§4. *Refuted by:* none yet.
 
 ### KP3. Frequency-based placement and visual emphasis — symbols and the main keypad (endorsed directions)
 
@@ -97,11 +95,11 @@ can pull away from the physical-position familiarity KP1 asks for, whereas
 *emphasis* keeps the positions and adds salience, so it improves discoverability
 without spending screen space or shrinking targets. Both need a symbol-frequency
 source; a first prose measurement and its method are in
-`docs/ANDROID-SYMBOL-INTERACTION.md` (`tools/symbol-frequency.py`), and the bulk
+`docs/ANDROID-SYMBOL-INTERACTION.md`, and the bulk
 corpora live outside the repository. Emphasis
 must not rely on colour alone (accessibility, `docs/SPEC-FRONTEND.md` usability;
 ISO 25010 user error protection / appropriateness recognizability). The choice and
-combination are open. *Implementation:* none. *Refuted by:* none yet.
+combination are open.
 
 ### KP4. Mode separation; very frequent symbols default-visible in Hangul/English mode (stated direction)
 
@@ -118,9 +116,6 @@ page. This is the synthesis of KP1 (minimal touch for the frequent set) and KP3
 comma/period on the main bottom row). It is consistent with the recorded
 criteria; the **exact symbol set, its geometry, and how the separation is
 realised** (separate page vs layer) remain the open mechanism of issue #298.
-*Implementation:* partial (#299) — mode pages separated; `, .` default-visible
-in every text mode: `docs/DESIGN-ANDROID-KEYPAD.md` §3. The set beyond `, .`
-is open. *Refuted by:* none yet.
 
 ### KP5. Number-row symbols by long-press AND swipe-up; accidental swipes preventable (stated direction)
 
@@ -139,8 +134,6 @@ Stated direction and requirement:
 - How symbols are shown on screen is an open question; the analysis and prior
   art are in `docs/ANDROID-SYMBOL-INTERACTION.md` (gesture-disambiguation
   defences and the corner-hint / popup-preview display). The mechanism is open.
-
-*Implementation:* none. *Refuted by:* none yet.
 
 ### KP6. Symbol page: no shift, navigation keys instead; Korean special symbols inputtable (stated direction)
 
@@ -209,10 +202,7 @@ physical pairing. This sub-decision is settled; the data home, navigation-key se
 and Tier 2 inventory remain open (#298).
 
 The navigation-key set, the Tier 2 inventory/grouping, and the data home that
-makes them inputtable are open mechanism (#298). *Implementation:* partial
-(#297/#299) — the Tier 1 page and nav row are drawn from the app-read asset
-and tap-verified: `docs/DESIGN-ANDROID-KEYPAD.md` §4; Tier 2 is #312 (KP10).
-*Refuted by:* none yet.
+makes them inputtable are open mechanism (#298).
 
 Navigation-key order — decided (2026-11-22, verbatim): "home pgup pgdn end 순서로
 변경." So the editing cluster reads **Home · PgUp · PgDn · End** (Tab leading,
@@ -298,17 +288,7 @@ exception table — the 기호 mode key opens the page picker on both gestures
 (KP10), backspace long-press is word-delete repeat (KP14, resolving KP17's
 anticipated word-delete), and "등" leaves further exceptions open (the shift
 key's capslock above is the earlier candidate). An exception is a recorded
-per-key fact, not a new gesture vocabulary. *Implementation:* partial (#312,
-2026-11-23) — the gesture layer is wired: `KeypadModel.gestureAction` (the
-exception table), `isSwipeUp`/`returnedToOrigin` (KP5 gates), `KeypadView`'s
-pointer state machine (swipe-up commits on release, long-press at the system
-timeout, movement-vs-time separation), the per-event shift bit leaving the
-one-shot untouched. The decided shift state machine is wired: shift's
-gestures lock capslock, a tap while locked releases it. *Verified by:*
-engine-android-e1 (`KeypadGestureTest`); engine-android-e2e (gesture round:
-swipe-up=shift on digits/letters/jamo, the KP5 short-drift tap, long-press
-equivalence, the KP16 hint promise in both modes, capslock lock/release).
-*Refuted by:* none yet.
+per-key fact, not a new gesture vocabulary.
 
 ### KP8. Per-key swipe directions may vary, bounded by learnability (stated direction + constraint)
 
@@ -327,7 +307,7 @@ the burden is **recognition over recall**: visible per-direction hints (KP3), a
 consistent mapping across keys (e.g. up = alternate everywhere), and a small cap
 on directions per key. How many directions, which functions, and the hint design
 are open mechanism; the constraint is that a person can use it without
-memorising a table. *Implementation:* none. *Refuted by:* none yet.
+memorising a table.
 
 ### KP9. Positional consistency across modes; symbol-page functional keys (stated direction)
 
@@ -365,10 +345,7 @@ just the mode-return keys (`한/영`, `기호 1`), in the same slots as Tier 1.
 A layout that follows (bottom row mirrors the text modes' `[한/영][기호]…`):
 `[한/영] [Tier 2] [←] [↑] [↓] [→]`, backspace on the navigation row. The exact
 geometry is provisional; the binding rules are positional consistency and the
-space/enter removal. *Implementation:* partial (#299) — no space/enter on the
-page, arrows in the space slot, 한/영 returns to the original mode (tap-verified
-on the AVD): `docs/DESIGN-ANDROID-KEYPAD.md` §4; the Tier 2 slot is #312.
-*Refuted by:* none yet.
+space/enter removal.
 
 ### KP10. Symbol selection by swipe/long-press preferred over a Tier 2 button; extension split out (stated direction)
 
@@ -441,21 +418,7 @@ settled with reference to `https://symbl.cc/kr/collections/` (maintainer,
 separate issue, #312** (`[android] extend symbol selection via swipe/long-press on
 symbol keys`). The gesture wiring, the page picker and the symbol pages are
 #312's work; the pages' data home is KP11's app-read symbol data file, with the
-engine uninvolved. *Implementation:* partial (#312, 2026-11-23) — the 기호
-mode-key gesture opens a non-focusable popup above the key; the extended page
-ships the designed Tier 2 panel as app-read data (`keypad/symbols-extended.json`);
-the 기호 slot is restored on the Tier 1 screen (KP9); page navigation and the
-KP9 returns are device-verified. The decided symbol-screen navigation is
-wired: swipe-up/down on a symbol key cycle the symbol sets (the recorded
-reading of "기호 조합"), swipe-left stays KP14 backspace. The four symbol
-pages ship PROVISIONALLY under the 2026-11-23 direction above: 확장 기호
-(the ruled 40 base + 20 additions, 6×10), 수식 기호 (40), 이모지 (curated 40),
-카모지 (curated 30, a full-width list) — picker data-driven, usability
-evaluation is the next step; selection criteria proposed in the design doc. The
-off-target variant-mapping implementation was removed (drift record above);
-design: `docs/DESIGN-ANDROID-SYMBOL-GESTURES.md`. *Verified by:*
-keypad-symbol-data; engine-android-e1; engine-android-e2e (picker round).
-*Refuted by:* none yet.
+engine uninvolved.
 
 ### KP11. Symbol screen data home — app-read data file, engine uninvolved (DECIDED)
 
@@ -475,11 +438,7 @@ Consequences: the engine's Hangul/Latin composition is untouched; the symbol
 screen does not appear in the engine's layout/settings list (no visibility
 contract needed, unlike B3); the data file's format and validation are a
 frontend data contract, settled at implementation. The gesture-variant mapping
-(KP10) is #312. *Implementation:* #297 (data + contract) and #299 (UI wiring:
-the app draws the page, flushes the pending word, then commits the symbol
-directly — `docs/DESIGN-ANDROID-KEYPAD.md` §1). *Refuted by:* a future need to
-share the symbol screen across frontends would reopen the data home (move
-toward B3).
+(KP10) is #312.
 
 ### KP12. The soft keypad auto-shows only without a physical keyboard (DECIDED)
 
@@ -499,13 +458,7 @@ Mechanism (implementation, not part of the requirement): the platform's own
 `Configuration.keyboard` / `hardKeyboardHidden` answer presence, and the
 platform's standard user opt-in `show_ime_with_hard_keyboard` is an EXPLICIT
 request for the soft keyboard, not an automatic appearance — it is honoured as
-the exception it is. *Implementation:* `KeypadVisibility` (decision table),
-service wiring in `onCreateInputView` / `onConfigurationChanged`
-(`docs/DESIGN-ANDROID-KEYPAD.md` §8). *Verified by:* tier E1
-`KeypadModelTest` (decision table), tier E2 (BOTH paths measured on the AVD,
-which reports a QWERTY keyboard exposed: opt-in 0 hides the grid with the
-strip staying, opt-in 1 shows it; the maintainer's phone confirmed auto-show
-on a NOKEYS device).
+the exception it is.
 
 ### KP13. The decided keypad UI is the mockup picture (DECIDED)
 
@@ -541,11 +494,6 @@ Scope notes, so the picture and the later rulings read together:
   omits that slot, and the bottom row reads `[한/영] [←] [↑] [↓] [→]`.
 - The picture draws a light palette; night-mode adaptation is not drawn and
   stays open.
-
-*Implementation:* `KeypadModel.textRows` (the picture's geometry),
-`KeypadView` (the picture's palette/proportions/hints) —
-`docs/DESIGN-ANDROID-KEYPAD.md`. *Verified by:* engine-android-e1
-(`KeypadModelTest`, `KeypadTouchGoldenTest`), engine-android-e2e (touch round).
 
 ### KP14. Long swipe-left anywhere is backspace, with a configurable delete unit (REQUESTED)
 
@@ -632,16 +580,6 @@ the stated reason above (repeat tapping is hard), consistent with KP17's
 opposite-UX rationale. The interval is the maintainer's estimate ("정도",
 "같아"): a provisional tuning constant, not a measured optimum.
 
-*Implementation:* `KeypadModel` (gesture decision, `DeleteUnit`), `KeypadView`
-(touch handling), `HunminInputMethodService` (delete units, setting),
-`OverlayActivity` (키패드 section) — `docs/DESIGN-ANDROID-KEYPAD.md`.
-Backspace long-press repeat wired 2026-11-23 (#312): `KeypadView`'s word-repeat
-timer (`WORD_REPEAT_INTERVAL_MS`) into `HunminInputMethodService#deleteByUnit`
-(WORD, the ruling's unit, not the swipe-left setting's). *Verified by:*
-engine-android-e1 (decision table, unit vocabulary, gesture table + interval),
-engine-android-e2e (swipe on the device, per-unit deletion; the long-press
-repeat round pending).
-
 ### KP15. Bottom row amended: comma left of space (DECIDED)
 
 The maintainer's words (2026-11-22, verbatim):
@@ -655,10 +593,6 @@ the space bar sits further toward the right hand. This amends the KP13 picture
 (the mockup artefacts are updated to match; the picture and the ruling must not
 drift). The period stays to the space's right; KP9's positional consistency
 holds — the row is the same in Hangul and English modes.
-
-*Implementation:* `KeypadModel.textRows` bottom row;
-`docs/android-keypad-mockup.html` / `.md` amended. *Verified by:*
-engine-android-e1 (`KeypadModelTest` row order), engine-android-e2e (taps).
 
 ### KP16. Shift on the frequent , . keys yields the hinted alternate — same result as the gesture (DECIDED)
 
@@ -683,10 +617,6 @@ Shift+, as `<` and Shift+. as `>`. The fix commits the hint character through
 the symbol path (pending word flushed first), for the two frequent keys only,
 in every mode and layout. Digits keep the engine/app path — their physical
 shift already matches the hints (! @ # …). The hardware key path is untouched.
-
-*Implementation:* `KeypadModel.shiftedFrequentAlternate`, `KeypadView` tap
-dispatch — `docs/DESIGN-ANDROID-KEYPAD.md`. *Verified by:* engine-android-e1
-(`KeypadModelTest`), engine-android-e2e (shift taps on the device).
 
 KP16 display rule (maintainer, 2026-11-22, verbatim):
 
@@ -732,12 +662,6 @@ of this mechanism tied the layout to visibility and rebuilt the engine on
 transition; that coupling is what the ruling rejected. The settings window
 stores the hardware choice, inert for the soft surface.
 
-*Implementation:* `KeypadModel.SOFT_HANGUL_LAYOUT` / `SOFT_LATIN_LAYOUT`,
-the service's touch engine pair and touch dispatch —
-`docs/DESIGN-ANDROID-KEYPAD.md`. *Verified by:* engine-android-e1 (constants,
-touch golden), engine-android-e2e (the touch round composes 두벌식; the
-hardware round keeps sin3-p2 — the surfaces are independent).
-
 Rationale for the independence (maintainer, 2026-11-22, verbatim):
 
 > "이 결정을 하는 이유는, 물리 키보드와 소프트 키보드의 UX가 전혀 다르기 때문이야.
@@ -768,13 +692,6 @@ recommendation are in `docs/DESIGN-ANDROID-SYMBOL-GESTURES.md` §6. The entry
 mechanism is KP10's picker; the data home is KP11's app-read pattern. Kaomoji
 are **strings, not single-character keys**, so the symbol data contract needs
 a string-page kind — a frontend data-contract extension, no engine change.
-*Implementation:* partial (#312, 2026-11-23) — a provisional curated page
-(30: the classics the reference site lacks + font-safe members of its
-9,419) ships as `keypad/kaomoji.json`, a scrollable full-width list with the
-mode row fixed below (KP9); whole strings commit through the flush-then-
-commit seam; E1 commit golden + E2E picker round verify. Device font
-verification and the inventory's growth are the usability evaluation's work.
-*Refuted by:* none yet.
 
 ### KP19. UI-originated 한/영 toggles do not launch the toast Activity (DECIDED)
 
@@ -793,19 +710,6 @@ a toggle, not its effect: every path still flips both language slots and
 refreshes the keypad and strip. Option C (an in-IME indicator on all paths)
 stays an unruled alternative rather than a hidden fallback; option B (no toast
 anywhere) conflicts with the quoted constraint.
-
-*Implementation:* `ModeToggleOrigin` and the origin argument of
-`HunminInputMethodService.toggleHangulEnglish` —
-`frontends/android/app/src/main/java/org/hunmin/ime`. *Verified by:*
-engine-android-e1 (origin-to-feedback table, JVM) and engine-android-e2e (the
-shared rounds stay green). The environment-bound focus-rebind round is
-`tools/android-toast-origin-check.sh`: an A/B on the AVD showed the pre-fix
-keypad tap appending a resumed UI-trace session and starting `OverlayActivity`,
-while the fixed APK did neither for the keypad or the strip. The same round on
-the maintainer's USB phone (R5KL808WBPN, `HUNMIN_PRESERVE_DEVICE=1`) confirmed
-it there: resumed sessions stayed at 3 across both UI taps, no `OverlayActivity`
-start followed either, both keycap labels followed the mode, and keycode 218
-started one `OverlayActivity` while switching back. *Refuted by:* none yet.
 
 > **Numbering note.** These five requirements were written as KP18-KP22 and
 > renumbered to KP20-KP24 when they were rebased onto a master that had
@@ -839,15 +743,6 @@ platform contract, not a design choice:
   marked not-important for accessibility: the keycap frame is the one announced
   node, and those texts are reused-information or #312 gesture affordances.
 
-*Implementation:* `KeypadView.accessibleName`, the accessibility delegate that
-sets the node's view-id resource name, the keypad strings in
-`res/values/strings.xml`; `KeypadKey.testId` is the identity —
-`docs/DESIGN-ANDROID-KEYPAD.md#§14 Accessibility names and the identity channel`.
-*Verified by:* engine-android-e1 (`KeypadModelTest`: identities are machine
-strings, never labels), engine-android-e2e (`tools/keycap-accessibility-check.py`
-over the platform hierarchy: every keycap named, no name equal to an identity;
-the armed shift reports its state; the strip's fallback checks unchanged).
-
 ### KP21. One keyboard-tap haptic per key press, gated by the platform's keypress-vibration switch (DECIDED)
 
 Source: issue #296, same scope sentence ("haptic feedback … follows Android
@@ -879,14 +774,6 @@ IME rather than a one-line call:
 - **Applicable at press time**, so a change in Settings takes effect without
   restarting the IME; the switch gates the vibration, not the input.
 
-*Implementation:* `KeypadHaptics` (the pure decision),
-`KeypadView.keypressHaptics` (reads the two settings), the ACTION_DOWN branch of
-the keycap touch listener — `docs/DESIGN-ANDROID-KEYPAD.md#§15 Haptic feedback (KP21)`.
-*Verified by:* engine-android-e1 (`KeypadModelTest`: the decision table),
-engine-android-e2e (the platform's own vibration record, `dumpsys
-vibrator_manager`: a `finished` `category=KEYBOARD` record per press with the
-switch on, **no record at all** with it off, and the key still types).
-
 ### KP22. Landscape keeps the key grid within half the display, with rows that shrink but stay usable (DECIDED)
 
 Source: issue #296, same scope sentence ("landscape conventions"). The
@@ -906,14 +793,6 @@ a hardware-keyboard IME and leaves the soft keypad's height unmanaged.
 - The rule is a pure function of the orientation and the reported screen
   height, so a rotation is a re-layout and nothing else; the key grid's
   accessible names and touch behaviour are identical at the smaller row height.
-
-*Implementation:* `KeypadGeometry.rowHeightDp`, `KeypadView.rowView`,
-`HunminInputMethodService.onConfigurationChanged` —
-`docs/DESIGN-ANDROID-KEYPAD.md#§16 Landscape (KP22)`. *Verified by:*
-engine-android-e1 (`KeypadModelTest`: the bound, the floor, portrait unchanged),
-engine-android-e2e (`tools/keypad-geometry-check.py` on a real rotation: the
-grid's share of the display, rows strictly shorter than portrait, accessible
-names intact, and a tap still types).
 
 ### KP23. Landscape on a tablet-class display splits into two halves around a centre gap, and the centre keys are distributed (REQUESTED)
 
@@ -970,16 +849,6 @@ The split's own palm margin is **not** a split property: the maintainer
 reported the edge contact as general and it became its own requirement, KP24
 (below). KP23 only says the margin applies to the half, not to the pair.
 
-*Implementation:* `KeypadGeometry.shouldSplit` / `splitGapDp`, `KeypadSplit`
-(the row rule), `KeypadView.gridGeometry` / `rowView` —
-`docs/DESIGN-ANDROID-KEYPAD.md#§17 The landscape split (KP23)`. *Verified by:*
-engine-android-e1 (`KeypadModelTest`: the trigger table, the gap and margin
-bounds, the alternating middle key, the two space bars, no key lost or
-duplicated, the symbol page under the same rule), engine-android-e2e
-(`tools/keypad-split-check.py` on a real 975×610 dp display: 5 split rows, a
-396 px centre gap, `g|h` and `c|v` boundaries, two space bars, both typing; and
-on the phone's own landscape: no gap, one space bar).
-
 ### KP24. The palm margin at the display edge is a user setting, in every layout and orientation (DECIDED)
 
 The maintainer's reports, verbatim (2026-11-23), in the order they were given:
@@ -1029,19 +898,6 @@ platform's 134 px cutout inset on the left. Choosing **8 % in the window** was
 measured end to end: the store holds `keypad_edge_margin=8`, the grid's margin
 tripled to ≥ 60 px, and the overlap guard still passes.
 
-*Implementation:* `EdgeMargin` (the choices and the default),
-`KeypadGeometry.edgeInsetDp`, `KeypadView.setEdgeMargin` / `gridGeometry` /
-`rowView` / `narrowestKeyDp`, `HunminPrefs.KEYPAD_EDGE_MARGIN`, the service's
-`readEdgeMargin` and `ImeSettings.onEdgeMarginChosen`, `OverlayActivity`'s
-키패드 section — `docs/DESIGN-ANDROID-KEYPAD.md#§16 Landscape (KP22)` (the width
-cost per percentage) and `#§17 The landscape split (KP23)`. *Verified by:*
-engine-android-e1 (`KeypadModelTest`: the choices round-trip, the percentage
-arithmetic per choice, and the key-width cost table), engine-android-e2e
-(`tools/keypad-split-check.py` with `--display-width-px` / `--min-edge-inset-px`
-on the text page in portrait, the symbol page, the phone's landscape and the
-tablet split at the default; then the settings window's 가장자리 여백 list, the
-8 % choice, the store's value and the widened margin re-measured).
-
 ### KP25. Input cost: strokes over the minimum the final text needed, and the cause of every extra stroke (DECIDED)
 
 The maintainer's quality target (2026-12-01, verbatim):
@@ -1075,9 +931,9 @@ impression:
   | extra gesture/symbol strokes | the `ui.trace` gesture and symbol records |
 - **The log must be able to answer "why".** That is a requirement on the trace,
   not on the person: a press that never reaches the adapter must leave a record
-  (the `ui: tap` line, added for this requirement — before it a dropped press was
-  indistinguishable from a press that never happened), and the engine's answer
-  must carry the key, the commit and the preedit (`e3.trace`, already the case).
+  of its own, so a dropped press is not indistinguishable from a press that never
+  happened, and the engine's answer must carry the key, the commit and the
+  preedit. The record's shape and the reader are `docs/INPUT-COST.md` §1.
 - **The ideal is verified, never asserted.** The derived key stream is replayed
   through `hunmin-sim`; if the replay does not reproduce the text, the tool
   refuses to print a ratio rather than divide by a wrong denominator
@@ -1086,14 +942,6 @@ impression:
   Track 2's design proposals (the maintainer: "이건 T2에서도 동일하게 품질 목표로
   삼아도 될 것 같아"), recorded as a pointer in `docs/MILESTONES.md` §Track 2
   rather than a second copy of the text here.
-
-*Implementation:* `tools/input-cost.py` (the evaluator and its `--selfcheck`),
-`UiTraceRecorder.tap` + `KeypadView.tap` (the press record) —
-`docs/INPUT-COST.md` is the procedure (how to record, pull and score a session).
-*Verified by:* `input-cost-selfcheck` (the classifier on synthetic logs: a match,
-a correction, one wrong key without a cascade, dropped input, and shift/mode taps
-counted as strokes with no engine answer), and the trace fields the device tier
-already exercises (`engine-android-e2e`).
 
 ### KP26. Every press records WHERE in the keycap it landed, so hit-area errors are measurable (DECIDED)
 
@@ -1106,37 +954,20 @@ The maintainer's requirement (2026-12-01, verbatim):
 
 Check performed before this requirement was written: the trace carried no usable
 position. `ui: gesture` held `dx`/`dy` — displacement *from* the down point, which
-is 0 for a tap — and `ui: tap` held the key identity only. A press on the seam
+is 0 for a tap — and the press record held the key's identity only, not where the
+finger landed. A press on the seam
 between two keys and a press in the centre of one were therefore identical in the
 log, and the "ambiguous press" class the maintainer wants measured could not be
 counted at all.
 
 **Decided:** every press records its point **in the keycap's own coordinate
 system together with the keycap's size**, so the data survives a density or
-geometry change:
+geometry change. The record's shape and the reader that turns it into per-key
+centroids, spread and near-edge share are `docs/TOUCH-GEOMETRY.md` §1.
 
-```
-{"ui": "touch", "page": "TEXT", "key": "q", "kind": "CHARACTER",
- "x": 51.0, "y": 60.0, "w": 102, "h": 121}
-```
-
-- Logged on ACTION_DOWN, before any gesture decision, so a press that becomes a
-  swipe or that is declined still carries its point.
 - The point is raw pixels *and* `w`/`h` are logged with it: the reader normalises
   (`x/w`, `y/h`), so a keycap resized tomorrow does not move yesterday's points.
-- `tools/touch-geometry.py` turns the records into what the question needs: per
-  key, the press count, the **centroid** (where the person aims), the **spread**
-  (how consistently) and the **near-edge share** (how often the press was one
-  rounding error from a neighbour). Its `--selfcheck` is ctest
-  `touch-geometry-selfcheck`, and it refuses to report from zero records rather
-  than printing an empty table that reads as "every key is centred".
 - What this does **not** decide, and does not implement: changing key sizes or
   shifting hit areas from the measured centroids. That is a design proposal with
   its own gate — `docs/PLAN-0.5.md` row `P05-KEY-GEOM`, where the idea, the
   evidence it needs and the per-user/per-device question are recorded.
-
-*Implementation:* `UiTraceRecorder.touch` + `KeypadView`'s ACTION_DOWN branch,
-`tools/touch-geometry.py` — procedure and analysis in `docs/TOUCH-GEOMETRY.md`.
-*Verified by:* `touch-geometry-selfcheck` (centred, off-centre, edge-heavy
-distributions and the filters), and a measured capture on the AVD (three taps →
-`x/y/w/h` per key).

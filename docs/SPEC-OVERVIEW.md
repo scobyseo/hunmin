@@ -17,10 +17,7 @@ Numbered as the maintainer numbered them.
 Discharged by the data-driven layout contract rather than by code: a layout is a
 JSON file, and adding one needs no engine or frontend change.
 *Children:* `docs/SPEC-SCHEMA.md` (the JSON contract), `docs/HOWTO-NEW-LAYOUT.md`
-(the procedure). *Implemented by:* `libhunmin/src/schema_loader.c`,
-`libhunmin/data/layouts/`. *Refuted by:* `engine-golden-*` (one golden per
-layout), `schema-contract`, `frontend-invariants` (I11: a picker that hardcodes
-ids is a second place to edit per layout).
+(the procedure).
 
 ## A2. Three frontends, one behaviour
 
@@ -30,11 +27,7 @@ Discharged by putting the behaviour in the library and leaving each frontend an
 adapter: one key rule, one word buffer, one delivery rule, one corpus.
 *Children:* `docs/SPEC-FRONTEND.md` (FE1–FE20, the common requirements),
 `docs/SPEC-TSF.md` (TSF1–TSF19, where only TSF differs), and the fcitx5/Android
-adapters. *Implemented by:* `libhunmin/src/buffered_preedit.c`,
-`frontends/fcitx5/src/hunminadapter.cpp`, `frontends/tsf/src/keydispatch.cpp`,
-`frontends/android/app/src/main/java/org/hunmin/ime/HunminAdapter.kt`.
-*Refuted by:* `engine-buffered-preedit`, `engine-key-rule`, the win32 and android
-conformance traces, `frontend-invariants`.
+adapters.
 
 ## A3. Hanja, word candidates first
 
@@ -45,10 +38,7 @@ A lookup is keyed on the whole buffered word; when that misses, the last syllabl
 is retried alone and only that syllable is replaced.
 *Children:* `docs/SPEC-TSF.md#§TSF9` (the window and its key),
 `docs/SPEC-TSF.md#§TSF10` (the fallback), `docs/SPEC-TSF.md#§TSF11` (the interim
-path's one-character rule). *Implemented by:*
-`libhunmin/src/candidate_tables.c#hunmin_suggest_count`,
-`frontends/tsf/src/candidates.cpp#LastSyllableOf`. *Refuted by:*
-`engine-candidates`, `tsf-test` (candidate group).
+path's one-character rule).
 
 ## A4. Both preedit units
 
@@ -59,10 +49,7 @@ boundary or as each syllable is finalised. It exists because classic hosts end a
 composition per key and modern ones do not.
 *Children:* `docs/SPEC-FRONTEND.md#§FE5` (the unit is a preference),
 `docs/SPEC-TSF.md#§TSF1` (composition preedit), `docs/SPEC-TSF.md#§TSF4` (the
-interim document path). *Implemented by:*
-`libhunmin/include/hunmin.h#HUNMIN_COMMIT_AT_BOUNDARY`,
-`frontends/tsf/src/delivery.cpp#InterimDelivery`. *Refuted by:*
-`engine-buffered-preedit`, `tsf-test` (`LegacyTest.CommitUnit*`).
+interim document path).
 
 ## A5. Configurable across the board
 
@@ -73,10 +60,7 @@ order (environment seam → per-user store → cross-frontend default) and one
 control per surface that shows it.
 *Children:* `docs/SPEC-TSF.md#§TSF12` (the read order),
 `docs/SPEC-TSF.md#§TSF15` (both surfaces), `docs/SPEC-FRONTEND.md#§FE5` (the
-commit unit as a setting). *Implemented by:* `frontends/tsf/src/config.cpp`,
-`frontends/fcitx5/src/config.h`, `frontends/android/.../ImeSettings`. *Refuted
-by:* `tsf-test` (config group); the fcitx5 and Android settings are asserted in
-their own tiers.
+commit unit as a setting).
 
 ## A6. Every aspect covered, cheaply
 
@@ -85,9 +69,7 @@ their own tiers.
 Coverage is a labelled suite where a tier is selected by label, every tier runs
 inside a time budget, and a test that cannot fail is treated as no test.
 *Children:* `docs/SPEC-RELEASE.md#§REL13` (budgets are rules); the label
-vocabulary in `docs/TESTING.md`. *Implemented by:* `tools/ci-time-budget.sh`,
-`tools/frontend-mutations.py` (the guards are shown capable of failing).
-*Refuted by:* `tools/ci-time-budget.sh` itself, `frontend-mutations`.
+vocabulary in `docs/TESTING.md`.
 
 ## A7. Developed by AI under human instruction
 
@@ -96,9 +78,7 @@ vocabulary in `docs/TESTING.md`. *Implemented by:* `tools/ci-time-budget.sh`,
 The working surface is an issue, the unit of work is a worktree, and a decision
 is the maintainer's: an agent measures and reports, and records no verdict.
 *Children:* the `AGENTS.md` sections "Working rules", "GitHub issue tracking" and
-"Requirement traceability". *Implemented by:* `tools/orchestrate.sh`,
-`docs/ORCHESTRATION.md`. *Refuted by:* `none` — a process requirement; what it
-buys is checked by reading the record, not by a test.
+"Requirement traceability".
 
 # Provisional requirements (adopted 2026-10-25, wording to be revisited)
 
@@ -114,9 +94,7 @@ phrasing. Each names an observable outcome and deliberately names no mechanism.
 > *Provisional — wording to be revisited.*
 
 Design decides the state machine, where composing state lives, when a syllable
-finalises, and what backspace and flush do. *Implemented by:*
-`libhunmin/src/ic.c`, `libhunmin/src/tables.c`. *Refuted by:* the per-layout
-goldens (`engine-golden-*`), `engine-process-key`, `engine-commit-text`.
+finalises, and what backspace and flush do.
 
 ## A9. A language change only when the reading is unambiguous
 
@@ -128,10 +106,6 @@ goldens (`engine-golden-*`), `engine-process-key`, `engine-commit-text`.
 Design decides what a reading is (dictionary, syllable structure, frequency),
 when it is judged, and any threshold. *Children:* `docs/SPEC-MODES.md` ReqMode1–ReqMode13
 with their ReqMode7/ReqMode8/ReqMode13 amendments, and `docs/SPEC-FRONTEND.md#§FE7`.
-*Implemented by:* `libhunmin/src/buffered_preedit.c#judge_boundary`, with the answer
-`hunmin_buffered_preedit_take_judgement` (the fcitx5 detector it replaced was
-retired 2026-11-01, #164). *Refuted by:* `engine-wordset` — the formula's three
-lines, both-valid/both-invalid and ReqMode9's guard each have a case.
 
 ## A10. Data carries its terms and its provenance
 
@@ -139,9 +113,7 @@ lines, both-valid/both-invalid and ReqMode9's guard each have a case.
 > and every generated artefact must record how it was produced."
 > *Provisional — wording to be revisited.*
 
-Design decides the file formats and where the record lives. *Implemented by:* the
-per-directory `libhunmin/data/*/LICENSE.md` and the `meta.json` each generator
-writes. *Refuted by:* `none` — the rule is enforced by review, not by a test.
+Design decides the file formats and where the record lives.
 
 ## A11. Install works, uninstall leaves nothing behind
 
@@ -152,9 +124,6 @@ writes. *Refuted by:* `none` — the rule is enforced by review, not by a test.
 Design decides the package format, the staging layout, the registration
 mechanism and where state is stored. *Children:*
 `docs/SPEC-RELEASE.md` REL1–REL12 and REL15, `docs/SPEC-TSF.md#§TSF17`.
-*Implemented by:* `tools/build-windows-installer.sh`, `debian/`,
-`frontends/tsf/src/registration.cpp`. *Refuted by:* `none` — clean-machine
-rounds are device-bound.
 
 ## A12. Text that is not typed is delivered verbatim
 
@@ -163,10 +132,7 @@ rounds are device-bound.
 > *Provisional — wording to be revisited.*
 
 Design decides the path, its API, and its ordering against a pending word.
-*Children:* `docs/SPEC-FRONTEND.md#§FE8`. *Implemented by:*
-`libhunmin/include/hunmin.h#hunmin_buffered_preedit_external_text`.
-*Refuted by:* `none` — one frontend exposes the path, so the requirement has one
-exerciser.
+*Children:* `docs/SPEC-FRONTEND.md#§FE8`.
 
 ## A13. A frontend keeps working across versions
 
@@ -175,14 +141,11 @@ exerciser.
 > exists."
 > *Provisional — wording to be revisited.*
 
-Design decides the symbol policy and how an addition is enforced. *Implemented
-by:* `libhunmin/include/hunmin.h#hunmin_buffered_preedit_new` and the committed
-symbol list beside it. *Refuted by:* `none` — the symbol diff is a review step
-except on the runner-side `abi` test.
+Design decides the symbol policy and how an addition is enforced.
 
 ## Child index — every requirement id and its parent
 
-Derived from `docs/REQ-MAP.md`, whose `parent` column `tools/req-map-check.py`
+Derived from `docs/REQ-MAP.md`, whose `parent` column the build
 enforces (a requirement with no parent, or an abstract requirement with no child,
 fails the build). This table is a rendered view, not a second home: change the
 map and rerun.
