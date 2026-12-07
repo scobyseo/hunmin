@@ -394,6 +394,43 @@ all 57 registrations and `ctest -N -L tier-A` reported `Total Tests: 0`.
 
 ---
 
+## Where a claim is measured — JVM / AVD / device / the person
+
+The evidence source is chosen by **what the claim depends on**, not by how
+important the feature feels. The input is the requirement plus the diff — never
+an issue's checklist (a checklist can be wrong; this rule decides, and the
+checklist is corrected to match it, with the reason recorded).
+
+1. Pull the variables out of the claim.
+2. **Can you name a variable the AVD cannot instantiate?**
+   - **No** → the AVD (or the JVM) *is* the evaluation. The device round is
+     **skipped in this issue**, and the AVD test asserts the claim to the end —
+     it is not a smoke test.
+   - **Yes, and the AVD approximates it** (density, window insets, rotation, API
+     level) → the AVD is an instance of that variable. A device round is added
+     only when the claim is about the variable's real distribution.
+   - **Yes, and the AVD cannot** (a named OEM/device, a physical keyboard,
+     haptics or another sensor, a real third-party app, the person's own
+     usage) → the device round is **required**. **Only then** is the AVD stage a
+     *reach gate* — "a device evaluation is possible at all" — and it must enter
+     through the same path the device round uses, or it proves reach for a
+     different path.
+3. Record the answer in the issue, one line: `AVD-blind variable: none` or
+   `AVD-blind variable: <name>`.
+
+A stage added without a named AVD-blind variable is duplicate cost; a device
+round absent while one is named is an unmeasured claim. Neither is decided by
+habit: **"both" is not a default.** If step 2 yields "no AVD-blind variable"
+but the AVD also cannot assert the claim to the end, the claim itself is
+under-specified — that is a requirement question, not a reason to test twice.
+
+**Issue tag.** Every Verification item names its evidence source:
+`[ctest]` (host/JVM), `[AVD]`, `[device]`, or `[person]` (the maintainer's own
+session). `tools/agent-brief.sh` prints the tags and warns on an untagged item;
+this section is what the tag means. A `[device]`/`[person]` item whose only
+AVD-blind variable is the person's usage belongs to the release evaluation
+(`docs/USABILITY-0.4-PLAN.md` §5), not to a feature issue's acceptance.
+
 ## Tier A — Engine unit + golden tests (host, C) 🤖📦
 
 - **Golden transcripts** `tests/golden/<layout>.jsonl` — one file per layout, one case per

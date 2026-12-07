@@ -83,6 +83,14 @@ measurement first, not which design.
 One decision per message. A long analysis may not end with a question — the question
 goes at the top, in this shape, or not at all.
 
+**A request is not a decision.** Before writing one, fill this sentence: "without
+<R>, <named verification item> cannot be closed." If it cannot be filled, the item
+is not a request — it is a fact for the report: `measured`, `not measured` (with
+the command that would fill it), or a known debt with its owner. The evidence
+source of a verification item is `docs/TESTING.md` § "Where a claim is measured";
+"both the emulator and the device" is not a default, and neither is a reviewer's
+silence.
+
 ## 2c. The architect's frame — every analysis answer has three slots
 
 The maintainer is this project's **architect**; the agent is the developer working

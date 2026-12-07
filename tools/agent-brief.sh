@@ -78,6 +78,26 @@ if not paths: print("  (none)")
 '
 
 say ""
+say "=== evidence source per verification item (docs/TESTING.md \"Where a claim is measured\")"
+printf '%s' "$json" | python3 -c '
+import json,sys,re
+b=json.load(sys.stdin).get("body") or ""
+items=[l.strip() for l in b.splitlines() if re.match(r"^\s*-\s*\[[ xX]\]", l)]
+if not items:
+    print("  (no Verification checklist found — the evidence source is not stated)")
+else:
+    bad=0
+    for it in items:
+        m=re.search(r"\[(ctest|AVD|device|person)\]", it)
+        if m is None: bad+=1
+        text=re.sub(r"^\s*-\s*\[[ xX]\]\s*", "", it)
+        print("  %-8s " % (m.group(1) if m else "UNTAGGED") + text[:110])
+    if bad:
+        print("  WARNING: %d item(s) name no evidence source - [ctest] [AVD] [device] [person]." % bad)
+        print("           docs/TESTING.md decides which one; \"both\" is not a default.")
+'
+
+say ""
 say "=== what changed on origin/master since the issue was filed (creation timestamp)"
 filed=$(printf '%s' "$json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["createdAt"])')
 git log --oneline --no-merges --since="$filed" origin/master 2>/dev/null | head -12 \
