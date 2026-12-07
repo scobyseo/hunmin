@@ -1150,6 +1150,12 @@ either run. The dictionary population of the boundary probe (64.05%
 of forms flipping at least once) is measured at the shipped default and is
 unchanged by this.
 
+**Reproduced on `master` `a121cc8` (2026-12-04),** with the same pins and 38 commits of
+unrelated work merged since: identical to the last digit (2,546 → 477 and 1,687 → 304,
+`q` −4.379396 / −6.320790, flip-backs 591 → 37 / 432 → 35). The judgement and the
+display did not move, so a later run that differs is a change in this feature, not
+drift.
+
 **The default is not settled here.** `judge_hold` ships at `0`, so the ruled
 rendering is untouched; whether the default becomes `1` (fewer flashes, a genuine
 mid-word flip shown one key later) is a ruling on E6, and the measurement above
