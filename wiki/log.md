@@ -1927,3 +1927,32 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
 - Not done, deliberately: no new REQ id or SPEC edit (#377's out-of-scope), so
   `docs/SPEC-ANDROID-KEYPAD.md` §KP25/§KP26 still name `ui: tap`/`ui: touch` — a
   maintainer-approved SPEC edit is the remaining step for those two paragraphs.
+
+## [2026-12-06] create | evidence source is a decision, and SPEC files stop carrying implementation
+
+- Two requests in the #377 session were not decisions: a SPEC edit for a retried
+  function name, and a device round for a mechanism the AVD instantiates. The
+  rule was missing, so both were added:
+  - `docs/TESTING.md` § "Where a claim is measured": the AVD-blind variable
+    decides. No such variable → the AVD is the evaluation and the device round is
+    skipped; the AVD stage is a *reach gate* only when a device round follows.
+    Each issue Verification item now carries `[ctest]` / `[AVD]` / `[device]` /
+    `[person]`, and `tools/agent-brief.sh` prints the tags and warns on an
+    untagged item. #377 itself printed five UNTAGGED items — the mechanical
+    default this replaces.
+  - `docs/AGENT-WORKING-PROTOCOL.md` §2b: a request must fill "without <R>,
+    <named verification item> cannot be closed"; if it cannot, the item is a
+    fact for the report (`measured`, `not measured`, or a known debt).
+- `docs/SPEC-*.md` carried 189 implementation/verification clauses (80
+  `*Implementation:*`, 12 `*Implemented by:*`, 35 `*Verified by:*`, 62
+  `*Refuted by:*`) plus three `file:line` citations, all duplicated in
+  `docs/REQ-MAP.md`. They were deleted; the map's rows were checked to carry the
+  same content (its status column already held the reasons). The one clause that
+  was not a duplicate (KP11's reopening condition) was already stated in
+  `docs/DESIGN-ANDROID-SYMBOLS.md` § Decision. `docs-lint` check 7 now fails on
+  both classes, so a requirement needs an edit only when the requirement does.
+- Still inline, next task: ~30 implementation/tool mentions woven into
+  requirement prose, concentrated in SPEC-MODES (23) and SPEC-SCHEMA (24,
+  mostly data paths that are the requirement's subject). They need per-section
+  moves to the design/measurement docs, which is why check 7 covers the labelled
+  class and `file:line` now and the source-path class will land with that sweep.

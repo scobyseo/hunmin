@@ -384,8 +384,7 @@ change to a judgement rule and not to data, so it is decided here rather than in
 ReqMode4.
 
 **This requires changing an engine invariant.** The current engine commits a
-completed syllable immediately (`libhunmin/src/ic.c:171,184,192,200` — calls to
-`save_commit()`). Measurement evidence:
+completed syllable immediately. Measurement evidence:
 
     $ hunmin-sim --layout dubeolsik --keys 'world' --trace
     {"in":"w"} commit=''    preedit='ㅈ'
@@ -397,7 +396,7 @@ completed syllable immediately (`libhunmin/src/ic.c:171,184,192,200` — calls t
 The typo `재` in `world` is committed **before** the space arrives. As the
 requirement says, the whole of `world` should accumulate in the buffer and be
 judged once at the end. `preedit` likewise has to hold the whole word — the
-current `save_preedit()` (`ic.c:127-128`) renders **only one**
+current `save_preedit()` renders **only one**
 `jaso_to_string(cho, jung, jong)`, so it is a single-syllable preedit, and this
 has to change too.
 
@@ -654,7 +653,6 @@ load-time `composes_hangul` flag behind `hunmin_ctx_layout_autoswitch_capable`, 
 a layout that composes no Hangul has no syllables to judge and the feature stays
 disabled there rather than guessing. The requirement text above is unchanged.
 
-
 ## ReqMode9. Short words are not switched [D]
 > "짧은 단어에서 이런 변환이 일어나는 건 위험성이 크고, 단순 오타에 대한
 > 방어로도 좋지 않은 것 같아."
@@ -757,8 +755,7 @@ conversation:
 1. **No per-frontend settings store is needed** — still true. The state is in the
    engine and the UI is a thin layer that reads and writes it.
 2. **`hunmin_ic_set_option()` is the precedent for the new option** — still
-   used. The preprocessing-expression override already passes through there
-   (`ic.c:610`).
+   used. The preprocessing-expression override already passes through there.
 
 **The undecided parts were moved to E5** (assignment, default value). Below only
 records the current factual relationships (not a measurement):
@@ -816,12 +813,6 @@ and the price of turning it off mid-word.)
   person might type. Nothing in the tree enumerates those, and ③ is where the
   remaining gap would be measured.
 
-*Verified by:* ctest `engine-off-identity` (`tools/off-identity-check.py` over
-`hunmin-sim --off-check`) — the tier-A goldens and the tier-C x11 inputs are
-driven through `hunmin_buffered_preedit` with `autoswitch` written 0 and read
-back, at both commit policies, and the text a person sees is compared byte for
-byte against `hunmin_ic`, the engine those corpora were recorded on.
-
 ## ReqMode15. The switch costs no word [D]
 
 > 이상적으로는 어느 모드에서든 사용자가 의도적으로 해당 모드의 문자열을 모두
@@ -847,11 +838,6 @@ that remedy real, and one thing is explicitly not claimed.
   ReqMode11's accepted cost, counted in ReqMode12. The ideal in the sentence above — every
   mode producing all of its own strings — is ③'s target, which has no pass line
   (`docs/MODES-MEASUREMENT.md` §1.3) and is not judged a defect.
-
-*Verified by:* ctest `engine-off-identity`, whose `--off-check` drives every
-judgement case the corpus records as switching through the off path against the
-engine with the switch itself as the control; and `engine-buffered-preedit`'s
-`LayerTest.TurningTheSwitchOffMidWordLosesNothing` for the mid-word flip.
 
 ---
 
@@ -1203,7 +1189,6 @@ boundary — the identity E7 asks for. What is still NOT covered: the felt
 display flicker at `judge_timing` 1 (a display-quality judgement, not identity),
 and the tier-C corpus path on Android, which bypasses the adapter
 (`TC-SHIFTARROW-BLIND`, issue #39's scope, not E7's).
-
 
 ## E8. A Sino-Korean compound marker is not a delimiter [E]
 
