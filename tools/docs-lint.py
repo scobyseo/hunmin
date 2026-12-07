@@ -679,6 +679,11 @@ def check_mutation_anchors() -> None:
 SPEC_TRACEABILITY = re.compile(
     r"(?<!\*)\*(Implementation|Implemented by|Verified by|Refuted by):\*(?!\*)")
 SPEC_FILE_LINE = re.compile(r"[\w./-]+\.(?:c|h|cpp|kt|py|sh):\d")
+# A repository PATH in a SPEC -- the code, the tools, the tests. Data paths are
+# the requirement's subject (`libhunmin/data/`, the vendored `data-orig/`) and
+# stay; a bare filename (`merge.py` from upstream) is provenance, not a pointer.
+SPEC_REPO_PATH = re.compile(
+    r"(?<![\w/])(?:frontends|libhunmin/(?:src|include|tests)|tools|cmake|tests|debian)/")
 
 
 def check_spec_traceability() -> None:
@@ -693,6 +698,10 @@ def check_spec_traceability() -> None:
         for n, _line in lines_of(rel, SPEC_FILE_LINE.pattern):
             err(f"{rel}:{n}: file:line citation -- line numbers rot on every "
                 f"edit; name the symbol or the heading, in docs/REQ-MAP.md")
+        for n, _line in lines_of(rel, SPEC_REPO_PATH.pattern):
+            err(f"{rel}:{n}: repository path in a SPEC -- code, tools and tests "
+                f"are the map's pointers; data paths are the requirement's "
+                f"subject and are allowed")
 
 
 def main() -> int:

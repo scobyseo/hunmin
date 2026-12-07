@@ -3,7 +3,8 @@
 Files: `libhunmin/data/layouts/*.json` (one per keyboard layout) and
 `libhunmin/data/compose/*.json` (jamo combination tables). Layouts are **discovered at
 runtime** from configured directories; adding a layout never touches code.
-All files are UTF-8 JSON, deterministically ordered, validated by `tools/doctor.py`.
+All files are UTF-8 JSON, deterministically ordered, and validated mechanically
+(the map's verified column names the check).
 
 ## Layout file
 
@@ -14,7 +15,7 @@ All files are UTF-8 JSON, deterministically ordered, validated by `tools/doctor.
 | `name` | `{"en":..., "ko":...}` display names |
 | `aliases` | legacy ids (e.g. libhangul `"2"`, `"39"`) |
 | `engine` | `"std"` (libhangul-portable jamo composition), `"h3"` (std + `case` expression values, 날개셋 semantics), or `"romaja"` (sequence engine, P1+) |
-| `mode` | `"hangul"` or `"latin"` — which half of the two-mode IME this layout belongs to. **Required.** Read by the engine and exposed as `hunmin_ctx_layout_mode(ctx, i)`; the Android settings window splits its layout list on it (issue #12). Absent or unrecognised means `"hangul"` in the engine so a typo costs one mis-filed row rather than the layout — `tools/doctor.py` is what makes the typo fail instead. `romaja` is `hangul`: it is typed in Latin but composes Hangul, and the mode says what the layout *produces*. |
+| `mode` | `"hangul"` or `"latin"` — which half of the two-mode IME this layout belongs to. **Required.** Read by the engine and exposed as `hunmin_ctx_layout_mode(ctx, i)`; the Android settings window splits its layout list on it (issue #12). Absent or unrecognised means `"hangul"` in the engine so a typo costs one mis-filed row rather than the layout — the data gate is what makes the typo fail instead. `romaja` is `hangul`: it is typed in Latin but composes Hangul, and the mode says what the layout *produces*. |
 | `libhangulType` | provenance for std engines: `jamo`, `jamo-yet`, `jaso`, `jaso-yet` — selects the exact algorithm ported from libhangul (defaults to `jaso` when absent) |
 | `source` | provenance string (normative origin of the arrangement) |
 | `compose` | ordered ids of `data/compose/` tables this layout uses |
@@ -23,7 +24,7 @@ All files are UTF-8 JSON, deterministically ordered, validated by `tools/doctor.
 
 **No field declares whether the modes judgement can run on a layout.** That is
 derived from the file's own `keys` and `compose` tables at load time
-(`schema_loader.c` `compute_capability`) and answered by
+and answered by
 `hunmin_ctx_layout_autoswitch_capable` / `hunmin_ctx_layout_old_hangul`: a layout
 whose keys emit no jamo composes no Hangul, and one that emits a jamo outside the
 modern 19/21/28 needs `hunmin_hangul_valid_old()`. The derivation is deliberate —
@@ -80,13 +81,13 @@ Three separate schemas, each `{"version":…,"schema":"hunmin.<name>/…","entri
 its own directory; merging them would drag CC-BY-SA 2.0 KR (`krdict`) under the LGPL
 parts of the project.
 
-Consumed by `hunmin_suggest_count()` and friends (`libhunmin/src/candidate_tables.c`), which
+Consumed by `hunmin_suggest_count()` and friends, which
 binary-searches each table. **The sort order of every file is therefore load-bearing:**
 it must be sorted by the field the engine searches — `entries` key for `hanja`, `ko`
 for `krdict`, `reading` for `idioms`, all in UTF-8 byte order. `idioms` was first
 generated sorted by `hanja`, which left every idiom lookup silently missing until a
 tier-A test caught it. Each converter now sorts by its own search key and the
-ordering is asserted by `libhunmin/tests/candidate-tables-test.cpp`.
+ordering is asserted by the candidate-tables test (the map names it).
 
 Candidate order returned to a caller: idioms, then words, then bare syllable
 candidates. Glossed senses therefore lead a lookup. `krdict` is not length-gated —
@@ -102,7 +103,7 @@ and they are real words.
 ### `hunmin.hanja/2` (was `/1`)
 
 Version 2 changed the candidate value from a bare Hanja string to an object so the
-gloss that libhangul already carried (and `hanja2data.py` used to drop) is shipped,
+gloss that libhangul already carried (and the converter used to drop) is shipped,
 plus an English gloss and a conservative usage tag from Unihan 18.0.0:
 
 ```json
@@ -120,7 +121,7 @@ plus an English gloss and a conservative usage tag from Unihan 18.0.0:
   /`学` are missed (Korea uses them in personal names) rather than mislabelled.
   A wrong tag is worse than a missing one.
 
-`load_hanja` (`libhunmin/src/candidate_tables.c`) builds `detail` as `"ko | en [tag]"`,
+`load_hanja` builds `detail` as `"ko | en [tag]"`,
 dropping empty halves and the bar, so a frontend renders it verbatim with no new
 ABI symbol. The candidate `entries` key is still the sort key and upstream
 frequency order is unchanged. Coverage (top-64 window): 39% Korean gloss,
@@ -129,9 +130,9 @@ Unihan version) is pinned in `meta`; see `docs/HANJA-GLOSS-DESIGN.md` for the
 measurement that chose this design and the options rejected.
 
 Order is meaningful in all three: it is upstream frequency order, reproduced rather than
-re-derived (`hanja/` reimplements libhangul's `merge.py`; see Provenance below).
-⚠️ `hunmin-doctor` lints `hanja/`, `krdict/`, `idioms/` and `modes/` (`tools/doctor.py`
-`check_hanja`/`check_krdict`/`check_idioms`/`check_modes`), so the CI data gate reaches
+re-derived (`hanja/` reimplements libhangul's merge; see Provenance below).
+⚠️ The data gate lints `hanja/`, `krdict/`, `idioms/` and `modes/` (`check_hanja` /
+`check_krdict` / `check_idioms` / `check_modes`), so the CI data gate reaches
 them. **This list is the one home for "which directories are linted":** a new data
 directory without a check here is data the gate does not reach.
 
@@ -142,7 +143,7 @@ hunspell `en_US` + a user dictionary; the ruling and its record are
 `wiki/decisions/2026-11-01-the-english-source-is-hunspell-en-us-plus-a-user-dictionary.md`).
 
 `data/modes/en-US.json` — a JSON **array of strings**, lowercase, sorted,
-`[a-z]` plus an internal `'` or `-`. Generated by `tools/en-us2data.py` from
+`[a-z]` plus an internal `'` or `-`. Generated by the data converter from
 hunspell `en_US.dic` + `.aff` with one level of affix expansion; never
 hand-edited. An object form `{"words": [...]}` is accepted by the loader so a
 later schema can carry metadata beside the words.
@@ -183,7 +184,7 @@ narrow: it may carry metadata only together with the code that reads it. A fact
 ### What the lookup does, and what it does not
 
 The lookup's policy belongs to this section, not to the loader's implementation:
-`wordset.c` may only do what is written here.
+the loader may only do what is written here.
 
 | question | rule |
 |---|---|
@@ -206,7 +207,7 @@ has one. Both answer the same three states, and **every lookup fails closed**:
 | `-1` | no searched directory holds the file | `0` — absent data is B3's normal state: the feature is off, not "everything is English" |
 | `0` | the file is found and does not parse | `0` — an installed-but-broken dictionary is an error, never an empty dictionary |
 
-⚙️ `tools/doctor.py` `check_modes` is this section mechanically: word shape and
+⚙️ The data gate's `check_modes` is this section mechanically: word shape and
 lowercase, strictly sorted and unique, `meta.json`'s required groups and nested
 keys, `method.word_shape` equal to the pattern the check enforces (so the
 declared policy and the checked one are one string), `counts.shipped` equal to
@@ -237,7 +238,7 @@ fact rather than 118k lines of stderr.
 on every shape in the table, so a file that ships never warns at runtime; this
 half exists for the file that arrived by another road — a damaged download, a
 hand-merged list, a repackaging distro. The tree stays strict, the runtime
-degrades loudly, and `libhunmin/tests/wordset-test.cpp` asserts the runtime half:
+degrades loudly, and the word-set test asserts the runtime half:
 a schema-violating file loads `1`, keeps its good words, and names the bad ones.
 
 **The user dictionary is not in this directory.** It is a plain text file the
@@ -251,23 +252,24 @@ persistence for words added through `hunmin_buffered_preedit_add_user_word`.
 JSONL: line 1 `{"meta":{...}}`; then one line per event
 `{"in":{"ch":"q"}|{"key":"backspace"},"commit":"…","preedit":"…"}`
 read after each engine step — exactly how frontends consume an IME. The `ref-*`
-reference corpora are libhangul transcripts: `tools/gen-golden-libhangul.c` reproduces them,
+reference corpora are libhangul transcripts: the libhangul oracle harness reproduces them,
 and that harness is built **only** under `-DHUNMIN_LIBHANGUL_ORACLE=ON` — the default
 configure neither finds libhangul nor registers a test that needs it. The committed
 `ref-*.jsonl` are frozen, and ctest `golden-integrity` guards them against an accidental
-edit through `tests/golden/SHA256SUMS` (`tools/golden-checksums.py`). Re-derivation
-against a libhangul is the on-demand check `tools/oracle-check.sh
-<prefix-or-build-dir>`, run at a release/milestone boundary and on a composition-path
+edit through the golden checksums. Re-derivation
+against a libhangul is the on-demand oracle check, run at a release/milestone boundary
+and on a composition-path
 change — the procedure and its cadence are `docs/TESTING.md` "Tier A".
 (`ref-dvorak.jsonl` and `ref-colemak.jsonl` are the exception: hunmin's own Latin-layout
 transcripts, not libhangul output, because libhangul's keyboard set — frozen at 0.2.0 —
-has no id for either. `tests/golden/SHA256SUMS` carries the same note.)
+has no id for either. The golden checksums carry the same note.)
 
 A shifted key has two spellings and both are legal: the resolved character (`"X"` for
 Shift+x, `"!"` for Shift+1 — the convention every family uses) or the base character with
 `"shift": true`, which is what `hunmin-sim --trace` records when a key is driven with an
 explicit modifier and what tier A may carry without resolving it. `hunmin-sim --check` and
-`tools/gen-conformance.py` must treat them as the same key: an event that ignores the
+The
+conformance generator must treat them as the same key: an event that ignores the
 field replays the base key and measures the wrong row (ctest `engine-golden-shift-field`
 is the fixture that fails when they do).
 
@@ -275,7 +277,7 @@ BackSpace likewise has two spellings, and they are the same key: `{"key":"backsp
 (what the libhangul-derived reference corpora write) and `{"ch":"\u0008"}`, which is what
 `hunmin-sim --trace` records — a golden the engine's own writer produced never contains
 the word "backspace". A converter that knows only one refuses the other outright: measured
-2026-11-03, `tools/gen-conformance.py` answered `no X11 keysym known for '\x08'` and
+2026-11-03, the conformance generator answered `no X11 keysym known for '\x08'` and
 refused a whole golden whose only unusual key was an empty-buffer BackSpace (issue #229).
 
 ### Projection corpora (`meta.assert = "projection"`)
@@ -293,8 +295,8 @@ that still survives, the in-flight preedit on top, and — because the engine ne
 sees it — the CLIENT's own edit for a key the driver DECLINES (a BackSpace removes
 the last code point, a printable key is inserted). It is the one quantity that does
 not depend on the commit unit (docs/DESIGN-FRONTEND.md §5.2), which is why tier A
-asserts it per key. The two implementations are `tools/sim.c`'s checker and
-`tools/_projection.py`, so a generator and a checker cannot silently agree on a
+asserts it per key. The two implementations are the simulator's checker and
+the projection helper, so a generator and a checker cannot silently agree on a
 wrong rule.
 
 A line carries `visible` **or** `commit`/`preedit`, never both: an assertion that
@@ -303,7 +305,7 @@ offers two answers leaves the reader unsure which one is the contract. Under
 
 The per-key `commit`/`preedit`/`consumed` split is still asserted — by tier C
 (`docs/trace-spec.md`), whose traces are generated from the engine
-(`tools/gen-conformance.py --sim`) rather than copied from a projection corpus,
+rather than copied from a projection corpus,
 and cross-checked against that corpus's `visible`. A corpus that keeps the split
 (ref-*, patim's `mode: "total"`, the judgement corpus) is unchanged; `total` is
 NOT `visible`: it is patim's per-step composing-else-commit, not the cumulative
@@ -316,6 +318,6 @@ functional data; each layout's `source` field records its normative origin for r
 
 `data-orig/hanja/` vendors libhangul 0.2.0's hanja dictionary — **BSD-3-Clause**, not
 LGPL — together with the frequency and compatibility tables and the upstream `merge.py`
-whose sorting algorithm `tools/hanja2data.py` reimplements. The shipped `hanja.txt` is
+whose sorting algorithm the hanja converter reimplements. The shipped `hanja.txt` is
 unsorted because upstream sorts at build time, so candidate order is reproduced here.
 See `libhunmin/data/hanja/LICENSE.md`.

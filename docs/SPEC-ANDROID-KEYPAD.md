@@ -95,7 +95,7 @@ can pull away from the physical-position familiarity KP1 asks for, whereas
 *emphasis* keeps the positions and adds salience, so it improves discoverability
 without spending screen space or shrinking targets. Both need a symbol-frequency
 source; a first prose measurement and its method are in
-`docs/ANDROID-SYMBOL-INTERACTION.md` (`tools/symbol-frequency.py`), and the bulk
+`docs/ANDROID-SYMBOL-INTERACTION.md`, and the bulk
 corpora live outside the repository. Emphasis
 must not rely on colour alone (accessibility, `docs/SPEC-FRONTEND.md` usability;
 ISO 25010 user error protection / appropriateness recognizability). The choice and

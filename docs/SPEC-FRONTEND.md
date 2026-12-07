@@ -89,7 +89,7 @@ ones; adding capability never removes or redefines an exported symbol. *Ruling:*
 
 Voice input and any other externally produced text reaches the client as it
 arrived, after the pending word is delivered; it is never fed through the jamo
-pipeline. *Ruling:* `libhunmin/include/hunmin.h` ("must reach the client as-is
+pipeline. *Ruling:* the engine's external-text contract ("must reach the client as-is
 and must NOT be fed through the jamo pipeline").
 
 ### FE9. What is shown comes from the layer
@@ -163,9 +163,9 @@ data it read, and per key the engine's judgement, the layer's language and the
 session clock — through one writer per language and one shared session per
 runtime. A value a producer cannot know is omitted, and a declared table records
 which producer cannot write which field, so an absence is either a defect or a
-statement and never a guess. One reader (`tools/trace_schema.py`) defines the
-field set, what counts as a press and the release rule, and every analysis tool
-reads captures through it, so the same session yields the same counts on every
+statement and never a guess. One reader defines the field set, what counts as a
+press and the release rule (`docs/trace-spec.md`), and every analysis tool reads
+captures through it, so the same session yields the same counts on every
 frontend.
 
 **The on-screen keyboard is its own surface.** Its layout is a keypad

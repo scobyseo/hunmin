@@ -56,7 +56,7 @@ P→;, "right-vowel" variants for i/o/p match kime's `ㅁㅡ`, `ㅊㅜ`, `ㅋㅗ
    `seq` primitive;CapsLock/W modes, ㄸ/ㅃ/ㅉ via 2024 combos.
 5. 옛한글 UserCompo rules → separate compose table; 2 withdrawn 2022-12-24 rules excluded.
 
-## Seed golden cases (from pat.im text; encode in tests/golden/sin3-p2.jsonl)
+## Seed golden cases (from pat.im text; encoded in the sin3-p2 golden)
 
 `cq`→ㄱㅅ(initials across syllables) vs `cQ`→ㄳ batchim; 갭(e a G_) vs 겹; 앞/갚
 same-key repeat (ㅏ+ㅍ); 듣/뜯 (ㅡ+ㄷ); 있 (ㅣ+ㅆ repeat); 높/깊/싶/덮/엎 retention
@@ -85,7 +85,7 @@ Lifted ist conditions are *the* specification once rewritten per these rules
    noted, harmless). h/H double-tap guards with unknown small unit ids stay
    inert while h=H=0 (default); decode = open item (needs 날개셋 unit table).
 
-Oracle corpora in CI: tests/golden/patim-sin3-p2-basic.jsonl (106 asserted
+Oracle corpora in CI: the patim sin3-p2 golden (106 asserted
 steps, 3 cases excluded: patim-only araea-djamo chains + their z=ㅢ table
 deviation) and hand-derived manual-sin3-p2{,-yet}.jsonl (syllable-formula and
 Unicode-name-verified literals). kime tests transcribed as behavior facts.
@@ -103,8 +103,8 @@ semantic via jongonlyFresh; `T=` assignments are the sole stripped form).
 AutomataTable slot conditions compare against that slot's *codepoints*, so
 `id == codepoint` can never be true at runtime. Conversion policy:
 
-- Every `D/E/F` comparison is checked against explicit tables in
-  `tools/jamo.py`: `UNIT_ID_CHO = {0x8A: …}` (ㅇ z+ㅇ tier guard) and
+- Every `D/E/F` comparison is checked against explicit tables:
+  `UNIT_ID_CHO = {0x8A: …}` (ㅇ z+ㅇ tier guard) and
   `UNIT_ID_JONG = {24, 86, 161} → 0x11AE/0x11B8/0x11BD` (the 2024 윗글 받침
   rows: shift-G/E/V `F==24/86/161` = 받침 ㄷ/ㅂ/ㅈ). Rewritten comparisons
   become live; everything else stays as written (always-false) and is
@@ -128,7 +128,7 @@ branch. Safe because no pre-2024 layout has a `(jong, choseong)` compose row
 reachable here — the only such rows are these three, so dubeolsik/libhangul
 parity is untouched (17/17).
 
-## P2 gate corpora (tests/golden/p2-*.jsonl)
+## P2 gate corpora (one golden per corpus, `p2-*`)
 
 One golden per pat.im/1136 section (PLAN.md:85), wired as
 `engine-golden-p2-*` ctest targets. Expected values are the section's
@@ -168,7 +168,7 @@ explicit-modifier key entry point; the case endpoint moves into the engine.
 
 **This is engine-interface behaviour justification (hard rule), recorded
 2026-10-18.** The wrapper reuses the loader's own US-QWERTY shift map
-(`schema_loader.c` `BASE[]`/`SHIFTED[]`, one home -- §0-4 of the options doc):
+(one home -- §0-4 of the options doc):
 `hunmin_ic_process_key(ic, base, shift)` maps `(base, shift)` to the same
 `ch` the legacy call was always handed. No new US table, no layout-JSON
 change, no expression or state-machine change; `hunmin_ic_process` is

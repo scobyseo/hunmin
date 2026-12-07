@@ -19,8 +19,8 @@ build phase and is never the release number. *Ruling:* issue #9, 2026-10-12 —
 "the release is 0.1.0 and the -pN suffix is the Android build phase", superseded
 for this release by the maintainer's 2026-10-29 release instruction — "this task
 is to release v0.2 ; so open PR, merge, release, and close the issue" — which
-sets the version to `0.2.0` in `CMakeLists.txt`, `debian/changelog` and the tag,
-with `frontends/android/app/build.gradle.kts` carrying `0.2.0-p5` and
+sets the version to `0.2.0` in the tree's version files and the tag,
+with the Android build carrying `0.2.0-p5` and
 `versionCode = 2`.
 
 ### REL2
@@ -45,7 +45,7 @@ A script whose run can publish defaults to PRINTING what it would do:
 the irreversible steps are the tag push and the public release, so a bare
 invocation must not perform them. *Ruling:* derived, measured 2026-10-16 —
 `DRY_RUN` defaulted to 0 while the usage line advertised a dry run, and a bare
-`tools/release-0.1.sh` took the real path end to end.
+invocation took the real path end to end.
 
 ### REL5
 
@@ -82,7 +82,7 @@ derived from the installer's uninstall-residue rounds.
 ### REL9
 
 CI builds the `.deb` and runs the test suite INSIDE the package build
-(`debian/rules` `override_dh_auto_test`), not skipped — the issue's verification
+(the package's own test override), not skipped — the issue's verification
 requires that. *Ruling:* issue #8, 2026-10-13.
 
 ### REL10
@@ -123,13 +123,13 @@ merged by pull request; an agent measures and reports, and records no verdict.
 
 ### REL15. The release version has one home, and a release cannot forget it
 
-The release version is written in exactly one place: the root `CMakeLists.txt`
-`project(hunmin ... VERSION x.y.z)` line. Every other home derives from it --
+The release version is written in exactly one place: the project's version
+declaration. Every other home derives from it --
 `hunmin_version_string()` (a generated header), the Android
 `versionName`/`versionCode`, the Windows installer's version, and the release
-script's tag, asset names and notes path. `debian/changelog` is the one home
+script's tag, asset names and notes path. The changelog is the one home
 that cannot be generated, so it is checked against the project version, and a
-bump that edits only `CMakeLists.txt` is red. *Ruling:* issue #374, 2026-12-04
+bump that edits only the declaration is red. *Ruling:* issue #374, 2026-12-04
 -- seven homes carried the version, two disagreed (`hunmin_version_string()`
 said `0.1.0` while the project said `0.3.0`), and nothing compared them.
 

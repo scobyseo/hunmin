@@ -54,7 +54,7 @@ phase, so the boundary must happen in the test phase. *Ruling:* issue #119.
 modifiers; a malformed entry never swallows a key; the bare physical Han/Eng key
 is a platform alternate no rebinding can remove; a toggle is a composition
 boundary. *Ruling:* maintainer instruction 2026-10-17, the Android
-`KeyBinding.kt` port.
+key-binding port.
 
 ### TSF7. A chord flushes and passes
 

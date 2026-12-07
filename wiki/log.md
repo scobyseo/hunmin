@@ -1951,8 +1951,10 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   was not a duplicate (KP11's reopening condition) was already stated in
   `docs/DESIGN-ANDROID-SYMBOLS.md` § Decision. `docs-lint` check 7 now fails on
   both classes, so a requirement needs an edit only when the requirement does.
-- Still inline, next task: ~30 implementation/tool mentions woven into
-  requirement prose, concentrated in SPEC-MODES (23) and SPEC-SCHEMA (24,
-  mostly data paths that are the requirement's subject). They need per-section
-  moves to the design/measurement docs, which is why check 7 covers the labelled
-  class and `file:line` now and the source-path class will land with that sweep.
+- The inline class followed in the same session: repository paths (code, tools,
+  tests, `debian/`) were replaced by behaviour or artefact names, with the map's
+  verified column owning the pointer; identifiers and data paths stayed (a data
+  path is the schema requirement's subject, and upstream provenance
+  (`data-orig/`) is not our implementation). check 7 now fails on the four
+  labels, on `file:line`, and on a repository path; `libhunmin/data/` and
+  `data-orig/` are allowed explicitly.

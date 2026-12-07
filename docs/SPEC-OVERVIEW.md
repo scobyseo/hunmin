@@ -141,13 +141,11 @@ Design decides the path, its API, and its ordering against a pending word.
 > exists."
 > *Provisional — wording to be revisited.*
 
-Design decides the symbol policy and how an addition is enforced. *Implemented
-by:* `libhunmin/include/hunmin.h#hunmin_buffered_preedit_new` and the committed
-symbol list beside it.
+Design decides the symbol policy and how an addition is enforced.
 
 ## Child index — every requirement id and its parent
 
-Derived from `docs/REQ-MAP.md`, whose `parent` column `tools/req-map-check.py`
+Derived from `docs/REQ-MAP.md`, whose `parent` column the build
 enforces (a requirement with no parent, or an abstract requirement with no child,
 fails the build). This table is a rendered view, not a second home: change the
 map and rerun.
