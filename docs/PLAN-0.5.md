@@ -36,8 +36,9 @@ a REQ id exists only after the corresponding SPEC entry and REQ-MAP row land.
 - **Partial-match Hanja.** Track 4 (#286/#301) is a 0.4 lane. HPX measured a
   prefix recommendation saving 2,542–3,288 selection keys per 1,000
   multi-syllable tokens with automatic re-open, versus 866–1,561 with F9 each
-  round (`engine-measured`, `docs/OPTIONS-MEASURED.md#HPX-3`). Its pass line,
-  remainder handling and consumed-length ABI shape are still rulings. Anything
+  round (`engine-measured`, `docs/OPTIONS-MEASURED.md#HPX-3`). The remainder
+  handling, the consumed-length ABI shape and the list policy are ruled in
+  `docs/SPEC-FRONTEND.md#§FE21`; the pass line is still a ruling. Anything
   Track 4 does not finish is a carry-in, not a new idea.
 - **Design comparisons.** #339 prices hint / explicit trigger / stem+particle
   on one reviewed case set; #307 separates user-selected domain modes from

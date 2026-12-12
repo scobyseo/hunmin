@@ -195,3 +195,35 @@ the whole word instead: 9 of 34 backspaces in one session left text behind
 (`ㅅ`, `ㅈㅇ`, `ㅓ`, `ㄱ`, `ㅅㅍㅣ`), and `hunmin-sim --layer word --keys
 $'rkrk\b\b\b'` deterministically yields `commit '가'`. The same keys on the ic
 path delete fully, which is the divergence this requirement removes.
+
+### FE21. A Hanja selection converts exactly the span it was offered for
+
+A candidate may cover any part of the buffered word, from one syllable to all
+of it. Each candidate carries the span it covers; selecting it replaces that
+span at its position and leaves the text before and after it unchanged. The
+uncovered remainder keeps composing and the window re-opens on it, until the
+buffer is consumed.
+
+At every round the first entry is the round's buffer as Hangul, then the
+longest dictionary match of it, and within one match the table's frequency
+order. The Hangul entry keeps its span as typed and the conversion moves past
+it. The match length can be stepped shorter and longer again, so a shorter
+conversion is reachable without leaving the window.
+
+While a conversion is in progress the Hanja key cancels it: every round already
+selected is undone and the buffered word is the Hangul it was before the first
+round. Escape ends the conversion instead and keeps what is shown. Cancelling
+is one gesture, not one per round.
+
+The cursor stays at the end of the composing text. The split is the engine's,
+never a frontend's (FE3).
+*Ruling:* issue #301.
+
+### FE22. A selected Hanja converts back to Hangul where the platform can read it
+
+With Hanja text selected in the client and no composition, the Hanja key offers
+the Hangul readings of the selection, and choosing one replaces the selection.
+A Hanja that reads several ways offers each reading. Where the platform cannot
+read or replace the selection the key does nothing, and the design document
+records which frontend can.
+*Ruling:* issue #389 (Track 4, #286).

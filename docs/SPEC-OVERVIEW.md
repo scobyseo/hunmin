@@ -34,9 +34,14 @@ adapters.
 > "should support hanja input with word candidates, and also single char as
 > fallback"
 
-A lookup is keyed on the whole buffered word; when that misses, the last syllable
-is retried alone and only that syllable is replaced.
+A lookup offers the longest dictionary match of the buffered word as Hanja
+candidates, with the buffer itself kept as Hangul first and the single-syllable
+candidates below it when nothing longer matches. Choosing a candidate replaces
+exactly the span it covers; the rest keeps composing and the window re-opens on
+it, and one gesture cancels the whole conversion.
 *Children:* `docs/SPEC-TSF.md#§TSF9` (the window and its key),
+`docs/SPEC-FRONTEND.md#§FE21` (a selection converts exactly its span),
+`docs/SPEC-FRONTEND.md#§FE22` (a selected Hanja converts back to Hangul),
 `docs/SPEC-TSF.md#§TSF10` (the fallback), `docs/SPEC-TSF.md#§TSF11` (the interim
 path's one-character rule).
 

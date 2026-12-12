@@ -79,7 +79,7 @@ binding falls back to the default so the window can never become unreachable.
 
 When a whole-word lookup finds nothing over a multi-syllable buffer, the lookup
 retries with the last syllable, the commit replaces only that syllable, and the
-rest stays Hangul. *Ruling:* maintainer note (issue #67), shipped by issue #100.
+rest stays composing under FE21. *Ruling:* maintainer note (issue #67), shipped by issue #100.
 
 ### TSF11. Interim candidate: in-flight anchor, one character only
 

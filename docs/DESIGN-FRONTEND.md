@@ -661,6 +661,15 @@ normalisation.
 | ReqMode8 language detection | no: the engine judges, the adapter acts | no: same | no: same | resolved 2026-11-01 (#164) — the judgement is the engine's for all three, and each frontend performs only the switch its host allows |
 | voice / external text | — | yes | — | allowed, but invariant 5 is exercised on one frontend only |
 
+**Candidate-window keys, Hanja list (T4-2).** Where a frontend has a hardware
+candidate window (fcitx5, IBus, TSF), `Left`/`Right` step the Hanja match length
+shorter/longer and `Up`/`Down` move the candidate cursor; the two pairs used to
+be duplicates, which is why the reassignment costs no reachable action.
+`PageUp`/`PageDown` stay paging, because a one-syllable level is ~35 candidates on
+average (measured 2026-12-06). Android's Hanja UI is a dialog
+(`OverlayActivity`), not a candidate window, so the same action is a control
+there, not a key.
+
 ### 8.3 Open asymmetries, to be resolved where the platform allows
 
 1. **~~Han/Eng is not normalised (§4).~~** Resolved for the two frontends that
@@ -1198,11 +1207,15 @@ showed that a prose rule nobody can execute catches nothing. Run
    comment/auxDown split — and the maintainer's 2026-11-22 ruling raising the
    budget to 1000 so that fallback did not have to be shaved to fit (the fcitx5
    adapter measured 713, the IBus adapter 698, against the old 700).
-9. **The Hanja window never reads or rewrites surrounding text.**
+9. **The Hanja window never REQUIRES surrounding text.**
    Check (I9): no `SurroundingText` / `getSurroundingText` /
-   `deleteSurroundingText` / `setCursorPos` call anywhere in `hunminadapter.cpp`;
-   `openCandidates()` reads `hunmin_ic_preedit()` and nothing else;
-   `commitCandidate()` commits and resets rather than re-inserting.
+   `deleteSurroundingText` / `setCursorPos` call anywhere in `hunminadapter.cpp`
+   on the forward candidate path; `openCandidates()` reads
+   `hunmin_ic_preedit()` and nothing else; `commitCandidate()` commits and resets
+   rather than re-inserting. FE22's reverse conversion is the one exception and
+   it is capability-scoped: it reads and replaces the selection only where the
+   platform provides it, and does nothing where it does not, so the forward path
+   still works in a client that implements none of it.
    PLAN.md's P3 note records why from the fcitx5 wiki Q&A: many clients do not
    implement it at all (XIM clients, SDL, terminals) and it is buggy in browsers
    and embedded terminals, so depending on it is worse than working without it.
