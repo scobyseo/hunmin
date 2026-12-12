@@ -147,4 +147,71 @@ TEST_F(SuggestTest, ListIsReplacedNotAppended) {
     EXPECT_NE(hunmin_suggest_text(ctx_, 0)[0], 0) << "count() re-populated the list";
 }
 
+/* --- prefix conversion (FE21, #301) ---
+ *
+ * The expected spans are byte lengths of the strings in this file, and the
+ * expected longest match is read from the data: 대한민국 is a krdict key,
+ * 대한 is a word, and 대 has hanja -- so a 4-syllable buffer has three lengths
+ * to step through. */
+
+TEST_F(SuggestTest, PrefixOffersHangulFirstAndTheLongestSpan) {
+    const char *w = "대한민국의"; /* 15 bytes */
+    int n = hunmin_suggest_prefix(ctx_, w);
+    ASSERT_GT(n, 0) << "the longest match is 대한민국";
+    EXPECT_STREQ(hunmin_suggest_kind(ctx_, 0), "hangul") << "candidate 0 is the buffer as typed";
+    EXPECT_STREQ(hunmin_suggest_text(ctx_, 0), w);
+    EXPECT_EQ(hunmin_suggest_consumed(ctx_, 0), (int)strlen(w)) << "keeping it covers the whole buffer";
+    EXPECT_EQ(hunmin_suggest_consumed(ctx_, 1), (int)strlen("대한민국")) << "the next candidate covers the longest match";
+    EXPECT_LT(hunmin_suggest_consumed(ctx_, 1), (int)strlen(w));
+}
+
+TEST_F(SuggestTest, StepWalksShorterAndBackToTheSameList) {
+    ASSERT_GT(hunmin_suggest_prefix(ctx_, "대한민국의"), 0);
+    const int longest = hunmin_suggest_consumed(ctx_, 1);
+    ASSERT_EQ(longest, (int)strlen("대한민국"));
+
+    int n = hunmin_suggest_step(ctx_, -1);
+    ASSERT_GT(n, 0);
+    EXPECT_EQ(hunmin_suggest_consumed(ctx_, 1), (int)strlen("대한"));
+    EXPECT_STREQ(hunmin_suggest_text(ctx_, 0), "대한민국의") << "the Hangul entry still covers the buffer";
+
+    n = hunmin_suggest_step(ctx_, -1);
+    ASSERT_GT(n, 0);
+    EXPECT_EQ(hunmin_suggest_consumed(ctx_, 1), (int)strlen("대"));
+
+    EXPECT_EQ(hunmin_suggest_step(ctx_, -1), n) << "no shorter match: the list is unchanged";
+
+    ASSERT_GT(hunmin_suggest_step(ctx_, 1), 0);
+    EXPECT_EQ(hunmin_suggest_consumed(ctx_, 1), (int)strlen("대한"));
+    ASSERT_GT(hunmin_suggest_step(ctx_, 1), 0);
+    EXPECT_EQ(hunmin_suggest_consumed(ctx_, 1), longest);
+    EXPECT_EQ(hunmin_suggest_consumed(ctx_, 1), (int)strlen("대한민국"));
+}
+
+TEST_F(SuggestTest, PrefixFallsBackToOneSyllable) {
+    /* 본근 has no multi-syllable key; the one-syllable fallback is 본. */
+    ASSERT_GT(hunmin_suggest_prefix(ctx_, "본근"), 0);
+    EXPECT_EQ(hunmin_suggest_consumed(ctx_, 0), (int)strlen("본근"));
+    EXPECT_EQ(hunmin_suggest_consumed(ctx_, 1), (int)strlen("본"));
+    EXPECT_STREQ(hunmin_suggest_text(ctx_, 1), "本") << "hanja.json lists 本 first for 본";
+}
+
+TEST_F(SuggestTest, CancelEmptiesTheSession) {
+    ASSERT_GT(hunmin_suggest_prefix(ctx_, "대한민국의"), 0);
+    EXPECT_EQ(hunmin_suggest_cancel(ctx_), 0);
+    EXPECT_EQ(hunmin_suggest_text(ctx_, 0)[0], 0) << "the list is empty";
+    EXPECT_EQ(hunmin_suggest_consumed(ctx_, 0), 0);
+    EXPECT_EQ(hunmin_suggest_step(ctx_, -1), 0) << "no session to step";
+}
+
+TEST_F(SuggestTest, PrefixMissesAndTheNeverNullContract) {
+    EXPECT_EQ(hunmin_suggest_prefix(ctx_, "없는말xyz"), 0) << "no prefix has candidates";
+    EXPECT_EQ(hunmin_suggest_prefix(ctx_, ""), 0);
+    EXPECT_EQ(hunmin_suggest_prefix(ctx_, nullptr), 0);
+    EXPECT_EQ(hunmin_suggest_prefix(nullptr, "대한민국"), 0);
+    EXPECT_EQ(hunmin_suggest_consumed(ctx_, -1), 0);
+    EXPECT_EQ(hunmin_suggest_consumed(ctx_, 9999), 0);
+    EXPECT_EQ(hunmin_suggest_step(ctx_, -1), 0) << "no session after a miss";
+}
+
 } // namespace

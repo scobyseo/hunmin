@@ -171,10 +171,31 @@ int hunmin_suggest_count(hunmin_ctx *ctx, const char *hangul);
 const char *hunmin_suggest_text(hunmin_ctx *ctx, int i);
 const char *hunmin_suggest_detail(hunmin_ctx *ctx, int i);
 
-/* "hanja" | "idiom" | "word" -- which table a candidate came from, or
- * "" if out of range. Lets a frontend label the list without inferring it
- * from the text. */
+/* "hanja" | "idiom" | "word" | "hangul" -- which table a candidate came
+ * from ("hangul" is the round's buffer itself, offered first by the prefix
+ * lookup), or "" if out of range. Lets a frontend label the list without
+ * inferring it from the text. */
 const char *hunmin_suggest_kind(hunmin_ctx *ctx, int i);
+
+/* --- Hanja prefix conversion (FE21, issue #301) ---
+ *
+ * hunmin_suggest_prefix() fills the same list for the longest dictionary match
+ * of `hangul` instead of requiring an exact key. Candidate 0 is `hangul`
+ * itself, kind "hangul": choosing it keeps the buffer as typed. Every candidate
+ * reports how many UTF-8 bytes of `hangul` it covers (hunmin_suggest_consumed),
+ * so a frontend replaces exactly that span and keeps the rest composing.
+ *
+ * hunmin_suggest_step() moves the match to the next shorter (-1) or longer
+ * (+1) prefix that has candidates, in the same session, and returns the list
+ * size (unchanged at either end). hunmin_suggest_cancel() discards the session
+ * and empties the list. All of them share the lifetime rule above: results are
+ * valid until the next hunmin_suggest_* call. */
+int hunmin_suggest_prefix(hunmin_ctx *ctx, const char *hangul);
+int hunmin_suggest_step(hunmin_ctx *ctx, int delta);
+int hunmin_suggest_cancel(hunmin_ctx *ctx);
+
+/* UTF-8 bytes of `hangul` covered by candidate i, 0 when out of range. */
+int hunmin_suggest_consumed(hunmin_ctx *ctx, int i);
 
 /* --- Shared buffered / syllable preedit object (issue #128)
  *
