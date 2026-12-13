@@ -727,11 +727,15 @@ the value:**
   be able to find out that an on/off key combination exists. A feature that
   cannot be discovered is a feature that does not exist.
 - **It has to be explainable** — the UI has to know which key it is (for example
-  "Alt+한/영") so the frontend does not hardcode it. **This information is
-  provided by the engine.** The assignment is decided in E5, but if each frontend
-  knew it on its own, the three frontends would each advertise a different key.
+  "Alt+한/영") so the frontend does not hardcode it. **The chord half is provided
+  by the engine**; the base half is the platform's own configured key and the platform
+  names it (DECIDED 2026-12-13, E5: the base belongs to the platform, the chord to the
+  engine). If each frontend knew the *chord* on its own, the three frontends would each
+  advertise a different modifier — that is what the engine's value prevents.
 - **It has to be changeable** — allow the assignment to be changed in the UI
-  (surface A; the engine reads it again at judgement time).
+  (surface A; the engine reads it again at judgement time). The base half is changed
+  where the platform already changes its 한/영 key; this surface does not invent a second
+  place for it (same ruling).
 - **Whether ON or OFF is the default — DECIDED 2026-10-11: OFF, until release
   0.3.** Maintainer: "B3 는 0.3 전까지 off를 기본으로 하자. 자동변환에 필요한
   사전이든 뭐든 추가 데이터는 별도 배포를 가정하고 그 데이터가 있을때만 기능을 켤
@@ -1013,6 +1017,45 @@ special work") and a refusal passing the key through
 (`wiki/decisions/2026-10-31-special-functions-engine-resolved-frontend-implemented.md`).
 Still open: whether the addon may shadow fcitx5's default `Hangul` trigger, and where a
 changed composition is stored when no store crosses platforms.
+
+### The compound is built on the configured key — DECIDED 2026-12-13 (issue #375)
+The maintainer, verbatim:
+
+> 한영자동변환 모드 선택이나, 음성입력 등에 한영키를 정확한 한영키로
+> 제한하고 있는데, 그게 아니라 한영변환으로 지정된 키와의 조합으로 바꿀 거야.
+> 즉 right alt가 한영전환으로 설정되어 있으면 left ctrl + right alt 조합으로
+> 자동변환모드를 전환할 수 있게 하는 거야.
+
+The ruling above was written as "한/영", the fixed key, while every platform lets the
+person move that binding — so the compound had two possible bases and this item did not
+say which. This ruling closes it:
+
+- **The base is the key the person configured as 한/영**, on every platform. With
+  오른쪽 Alt configured as 한/영, the single press switches the language and
+  Ctrl + 오른쪽 Alt services `AUTOSWITCH`.
+- **The base key belongs to the platform; the chord belongs to the engine.** The engine
+  resolves a chord and never matches a key: a frontend reports "this press was the
+  language key" with the chord bits beside it, and that report is what the composite
+  rests on. Which physical key that is is the platform's own setting and stays where the
+  person already sets it — an input method with its own toggle-key store uses that store,
+  and one whose toggle key is the host's setting uses that setting. The modifier↔function
+  assignment is the engine's value and is unchanged by this ruling.
+- **The UI names the configured key.** What is written on screen must be what works
+  (ReqMode13), and that rule covers the base half too: a row that says 한/영 while the
+  person configured 오른쪽 Alt is the drift this item forbids. Only the platform knows
+  what its own key is called, so the platform names it.
+- **With nothing configured, the fixed 한/영 key is the base**, so an install that sets
+  nothing behaves exactly as it does today.
+- **The single press is still the manual switch** on whichever key is the base, and a
+  chord with nothing bound still degrades to that switch instead of becoming a dead key.
+- **A configured base that is itself a modifier toggles immediately on its single press**
+  and is not held as a prefix, so an application chord that uses that key still reaches
+  the application (`docs/OPTIONS-MEASURED.md` §HEK-3).
+
+The two platform limits are measurements, not rules, and are recorded outside this item:
+the compound can only be claimed where a watcher runs before the host's own hotkey, and
+whether a bare modifier can be one of those hotkeys is not measured yet
+(`docs/OPTIONS-MEASURED.md` §E5-2 addendum 2).
 
 The sentence the earlier revision of this item rested on — that F9 is occupied by the
 preprocessing expression and that Android has no AOSP keycode — was measured 2026-10-31
