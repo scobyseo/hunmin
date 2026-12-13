@@ -143,3 +143,6 @@ joined (word-sense distortion).
 3. `hunmin.hanja/2` vs a `hanja/1`-compatible mixed form (string-or-object).
    `doctor.py` currently pins `/1`; v2 is cleaner and matches the project's
    versioned-schema convention, but breaks the v1 file.
+4. Gloss for a candidate that covers only part of the buffer: the **word
+   meaning** from krdict, not a per-character concatenation. *Ruling:*
+   maintainer, 2026-12-12 (FE21, #301).
