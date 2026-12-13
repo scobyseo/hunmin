@@ -202,4 +202,16 @@ object HunminNativeBridge {
     @JvmStatic external fun nativeSuggestDetail(ctx: Long, i: Int): String
 
     @JvmStatic external fun nativeSuggestKind(ctx: Long, i: Int): String
+
+    /** FE21's prefix round (issue #303): candidate 0 is the buffer as Hangul. */
+    @JvmStatic external fun nativeSuggestPrefix(ctx: Long, hangul: String): Int
+
+    /** Moves the round's match one step shorter (-1) or longer (+1). */
+    @JvmStatic external fun nativeSuggestStep(ctx: Long, delta: Int): Int
+
+    /** UTF-8 bytes of the round's buffer candidate [i] covers. */
+    @JvmStatic external fun nativeSuggestConsumed(ctx: Long, i: Int): Int
+
+    /** Drops the conversion session (the Hanja-key cancel). */
+    @JvmStatic external fun nativeSuggestCancel(ctx: Long): Int
 }

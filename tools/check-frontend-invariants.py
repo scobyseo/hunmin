@@ -164,8 +164,10 @@ def main() -> int:
     # ...and the candidates must come from the engine's own preedit, so there is
     # no path by which client text could reach the lookup.
     cand = between(code, "bool openCandidates()", "void closeCandidates()")
+    # FE21 (#301/#303): the prefix entry point is the round's lookup -- it
+    # carries the span each candidate covers, which the exact lookup cannot.
     check("I9 candidates are looked up from the composing text only",
-          bool(cand and "hunmin_buffered_preedit_display" in cand and "hunmin_suggest_count" in cand
+          bool(cand and "hunmin_buffered_preedit_display" in cand and "hunmin_suggest_prefix" in cand
                and not re.search(r"surrounding|deleteSurrounding", cand, re.I)),
           "openCandidates() must read the layer's display string, nothing else")
     # Choosing a candidate replaces the composition; it must not re-insert text

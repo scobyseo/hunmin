@@ -54,13 +54,25 @@ one character at a time).
 
 | Key | While the window is open | Window closed |
 |---|---|---|
-| Hanja key (the configured binding; default the bare physical Hanja key, VK 0x19) | close | open (nothing: passes through, both test and down) |
+| Hanja key (the configured binding; default the bare physical Hanja key, VK 0x19) | close; during a conversion, undo every round in one gesture (FE21) | open (nothing: passes through, both test and down) |
 | `1`..`9` / `0` | commit that page-relative candidate | — |
-| Up/Down/Left/Right | move the cursor (clamped, no rotation — recorded divergence from fcitx5, which rotates) | — |
+| Up/Down | move the cursor (clamped, no rotation — recorded divergence from fcitx5, which rotates) | — |
+| Left/Right | step the match shorter/longer (T4-2; the pre-T4-2 pair duplicated the cursor) | — |
 | PageUp/PageDown | move one page of 10; the cursor follows | — |
-| Return | commit the cursor entry (starts on 0, the highest-frequency candidate) | passes through (normal boundary) |
-| Esc | close, composition untouched | passes through |
-| any other key | close and fall through — typing continues instead of being swallowed | normal path |
+| Return | commit the cursor entry (starts on 0, the round's buffer as Hangul; the match is 1) | passes through (normal boundary) |
+| Esc | conversion: end it and keep what is shown, delivered as one commit; no round chosen: close, composition untouched | passes through |
+| any other key | end a conversion keeping what is shown (or close), then fall through — typing continues instead of being swallowed | normal path |
+
+- **The round is FE21's prefix lookup** (`hunmin_suggest_prefix`, issue #301):
+  candidate 0 is the whole buffered word as Hangul, then the longest dictionary
+  match of it, and every candidate carries the UTF-8 span it covers. A
+  selection converts exactly that span; when Hangul is left over, the window
+  re-opens on the remainder and the composition shows converted prefix +
+  remainder through the shell's conversion-display override
+  (`CTextService::SetConversionDisplay`, `ComposeDisplay`). Nothing is
+  committed until the session ends. Issue #100's last-syllable fallback is kept
+  for the case FE21 cannot express -- no prefix of the buffer has any candidate
+  -- and is not used when a prefix match exists.
 
 - **Page cap = 10** (`kMaxCandidatePageSize`), the value the fcitx5 label
   ceiling forced and the maintainer ruled for issue #45 (hunminadapter.cpp
@@ -69,10 +81,12 @@ one character at a time).
   show more — but the digits can only reach one page, so the same ruled
   number is kept and PageUp/PageDown are what the rest of the list sits
   behind.
-- **Commit replaces the whole buffered word.** `hunmin_ic_reset()` drops the
-  composition the list was anchored to, the layer's word is
-  replaced by the chosen text, and the normal boundary path inserts it
-  exactly once. The Hangul is never typed into the document, so there is
+- **Finishing a conversion delivers once.** The rounds stay in the
+  composition (the layer still holds the round's Hangul), and the finish --
+  buffer consumed, Escape, or a non-window key -- resets the layer and ends the
+  composition with converted prefix + remainder, so the client receives one
+  text. Cancelling delivers nothing and restores the composition from the
+  layer. The Hangul is never typed into the document before that, so there is
   nothing to delete and no surrounding-text surgery anywhere — the same
   invariant I9 the fcitx5 frontend holds (DESIGN-FRONTEND.md Part B §5).
 - **Boundaries close the window.** A mode toggle (or a settings-Apply

@@ -21,6 +21,7 @@ import android.view.KeyEvent
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -112,10 +113,38 @@ class OverlayActivity : AppCompatActivity() {
             if (detail.isEmpty()) text else "$text  ($detail)"
         }.toTypedArray()
 
+        /* A dialog, not a candidate window, so the two motions T4-2 puts on
+         * Left/Right are controls here (DESIGN-FRONTEND §8.2). They broadcast
+         * back to the service, which steps the engine's round and re-opens this
+         * dialog with the new list. */
+        var selectionSent = false
+        val stepRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(24, 8, 24, 8)
+        }
+        fun step(delta: Int) {
+            selectionSent = true // the session continues, not cancels
+            sendBroadcast(Intent(ACTION_HANJA_STEP).apply {
+                setPackage(packageName)
+                putExtra(EXTRA_HANJA_STEP, delta)
+            })
+            finish()
+        }
+        stepRow.addView(
+            Button(this).apply { text = "짧게"; setOnClickListener { step(-1) } },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+        stepRow.addView(
+            Button(this).apply { text = "길게"; setOnClickListener { step(+1) } },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f),
+        )
+
         dialog = AlertDialog.Builder(this)
             .setTitle("한자 선택: $preedit")
+            .setView(stepRow)
             .setItems(items) { _, which ->
                 val selected = candidates[which]
+                selectionSent = true
                 // An IME Service cannot receive an activity result, so the
                 // selection goes back over a broadcast the service listens for
                 // (see ACTION_HANJA_SELECTED and HanjaReceiver in
@@ -123,13 +152,21 @@ class OverlayActivity : AppCompatActivity() {
                 val result = Intent(ACTION_HANJA_SELECTED).apply {
                     setPackage(packageName)
                     putExtra(EXTRA_SELECTED_HANJA, selected)
+                    putExtra(EXTRA_SELECTED_INDEX, which)
                 }
                 sendBroadcast(result)
                 finish()
             }
             .setNegativeButton("취소") { _, _ -> finish() }
             .setOnCancelListener { finish() }
-            .setOnDismissListener { finish() }
+            .setOnDismissListener {
+                // Back/cancel is FE21's one-gesture undo. A selection or a step
+                // already told the service what to do, so neither is cancelled.
+                if (!selectionSent) {
+                    sendBroadcast(Intent(ACTION_HANJA_CANCELLED).apply { setPackage(packageName) })
+                }
+                finish()
+            }
             .show()
     }
 
@@ -894,6 +931,12 @@ class OverlayActivity : AppCompatActivity() {
         /** Sent back to the IME when the user picks a Hanja candidate. */
         const val ACTION_HANJA_SELECTED = "org.hunmin.ime.action.HANJA_SELECTED"
 
+        /** Sent back when the dialog is dismissed without a choice (FE21 cancel). */
+        const val ACTION_HANJA_CANCELLED = "org.hunmin.ime.action.HANJA_CANCELLED"
+
+        /** Sent back when a step control asks for a shorter/longer match. */
+        const val ACTION_HANJA_STEP = "org.hunmin.ime.action.HANJA_STEP"
+
         const val EXTRA_HANJA_PREEDIT = "preedit"
         const val EXTRA_HANJA_CANDIDATES = "candidates"
         const val EXTRA_HANJA_DETAILS = "details"
@@ -911,6 +954,8 @@ class OverlayActivity : AppCompatActivity() {
 
         const val RESULT_HANJA_SELECTED = 1
         const val EXTRA_SELECTED_HANJA = "selected_hanja"
+        const val EXTRA_SELECTED_INDEX = "selected_index"
+        const val EXTRA_HANJA_STEP = "step"
 
         fun startHanja(activity: Activity, preedit: String, candidates: Array<String>, details: Array<String>) {
             val intent = Intent(activity, OverlayActivity::class.java).apply {

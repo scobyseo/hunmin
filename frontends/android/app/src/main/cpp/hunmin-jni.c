@@ -459,6 +459,41 @@ JNIEXPORT jstring JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeSuggestKi
     return str_or_empty(env, c ? hunmin_suggest_kind(c, i) : NULL);
 }
 
+/* FE21's prefix round (issue #303): the adapter reads these four beside the
+ * existing list accessors, so a partial selection can split the buffer without
+ * any per-frontend Hanja knowledge. */
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeSuggestPrefix(JNIEnv *env, jclass k, jlong ctx, jstring hangul) {
+    (void)k;
+    hunmin_ctx *c = (hunmin_ctx *)(intptr_t)ctx;
+    if (!c) return 0;
+    char *h = dup_java_string(env, hangul);
+    if (!h) return 0;
+    jint n = (jint)hunmin_suggest_prefix(c, h);
+    free(h);
+    return n;
+}
+
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeSuggestStep(JNIEnv *env, jclass k, jlong ctx, jint delta) {
+    (void)env;
+    (void)k;
+    hunmin_ctx *c = (hunmin_ctx *)(intptr_t)ctx;
+    return c ? (jint)hunmin_suggest_step(c, (int)delta) : 0;
+}
+
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeSuggestConsumed(JNIEnv *env, jclass k, jlong ctx, jint i) {
+    (void)env;
+    (void)k;
+    hunmin_ctx *c = (hunmin_ctx *)(intptr_t)ctx;
+    return c ? (jint)hunmin_suggest_consumed(c, (int)i) : 0;
+}
+
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeSuggestCancel(JNIEnv *env, jclass k, jlong ctx) {
+    (void)env;
+    (void)k;
+    hunmin_ctx *c = (hunmin_ctx *)(intptr_t)ctx;
+    return c ? (jint)hunmin_suggest_cancel(c) : 0;
+}
+
 /* --- special functions -----------------------------------------------------
  *
  * The ruling of 2026-10-31: modifier + 한/영 is the namespace for special

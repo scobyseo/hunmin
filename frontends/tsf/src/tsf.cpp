@@ -324,7 +324,9 @@ void CTextService::ApplyConfigStore() {
     LoadToggleKeys(cfg);
     LoadHanjaKey(cfg);
     /* The candidate window belongs to a composition the ic swap below
-     * drops: close it with Apply, like the mode toggle does (issue #67). */
+     * drops: finish a live conversion keeping what is shown, then close it
+     * with Apply, like the mode toggle does (issue #67). */
+    cand_->FinishConversion(lastCtx_);
     cand_->Close();
     RebuildLayer();
     hunmin_logger.log("  applied hangul=%s latin=%s layer=%p\n", hangulId_.c_str(), latinId_.c_str(), (void *)preedit_);
@@ -414,6 +416,9 @@ std::string CTextService::ApplyJudgement(ITfContext *pic) {
 }
 
 void CTextService::ToggleModeCore(ITfContext *pic) {
+    /* A live conversion is finished with what is shown before the mode
+     * boundary drains the layer (FE21, issue #303). */
+    cand_->FinishConversion(pic);
     cand_->Close();
     /* The language action is the LAYER's (FE7): the boundary, the switch and
      * the other layout's ic attach, in one place, so the three frontends cannot
@@ -551,6 +556,8 @@ STDMETHODIMP CTextService::Deactivate() {
      * first: the composed word stays there as committed text and the
      * buffers drain, so the plain-insert path below only handles what
      * is left when no composition could ever be started. */
+    if (cand_)
+        cand_->FinishConversion(lastCtx_);
     DetachComposition();
     // The layer finalises on commit_word, which InsertBufferedWord calls.
     if (lastCtx_)
@@ -680,10 +687,13 @@ HunminTsfSnapshot CTextService::Snapshot() {
     s.layer = preedit_;
     s.display = ComposeDisplay();
     s.composing = ComposeInFlight();
+    if (cand_)
+        cand_->Observe(&s);
     /* The finished half is the display without its in-flight tail. Computed
      * rather than taken, because taking would advance the layer -- a snapshot
-     * is a read. */
-    if (s.composing.size() <= s.display.size())
+     * is a read. During a conversion (FE21, #303) the display is the session's
+     * override, not the layer's text, so the halves do not subtract. */
+    if (!s.candConverting && s.composing.size() <= s.display.size())
         s.finished = s.display.substr(0, s.display.size() - s.composing.size());
     s.hangulMode = hangulMode_;
     s.editorHint = (int)editorHint_;
@@ -699,8 +709,6 @@ HunminTsfSnapshot CTextService::Snapshot() {
     s.lastSpecial = lastSpecial_;
     s.hangulId = hangulId_;
     s.latinId = latinId_;
-    if (cand_)
-        cand_->Observe(&s);
     return s;
 }
 

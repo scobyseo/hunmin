@@ -90,6 +90,13 @@ struct HunminTsfSnapshot {
     int candTop = 0; /* first index of the visible 10-row page */
     bool candFallback = false;
     std::string candSource;
+    /* FE21's conversion session (issue #303): true once a candidate was
+     * chosen; accepted is the converted prefix(es), remaining the uncovered
+     * Hangul of the current round. The composition shows accepted + remaining
+     * while the window re-opens on the latter. */
+    bool candConverting = false;
+    std::string candAccepted;
+    std::string candRemaining;
 };
 
 /* The slot the shell's behaviour plugs into: what a delivery
@@ -193,6 +200,13 @@ struct CandBackend {
      * thread's GUITHREADINFO caret. Screen coordinates out. False means
      * the host reported nothing drawable - the popup hide path. */
     virtual bool CaretRect(ITfContext *pic, RECT *rcOut, bool *haveCaretOut, GUITHREADINFO *gtiOut) = 0;
+    /* FE21's conversion display (issue #303): while a session is live the
+     * composition shows the converted text plus the remainder, not the
+     * layer's display. Empty clears the override. */
+    virtual void SetConversionDisplay(const std::string &utf8) = 0;
+    /* Re-publish the composition after the override changed (or was
+     * cleared). The native path rewrites the live ITfComposition. */
+    virtual void ConversionDisplayChanged(ITfContext *pic) = 0;
 };
 
 /* The candidate flow the shell drives (issue #67): the open/close/motion
@@ -204,6 +218,9 @@ struct Candidates {
     virtual bool Active() const = 0;
     virtual void Open(ITfContext *pic) = 0;
     virtual void Close() = 0;
+    /* A boundary arrived while a FE21 conversion is live: end it keeping what
+     * is shown (one commit) before the boundary drains the layer. */
+    virtual void FinishConversion(ITfContext *pic) = 0;
     /* The toggle handler: opens, closes, or is refused for a
      * candidate-less anchor; eats exactly when the window answered. */
     virtual void Toggle(ITfContext *pic, unsigned long vk, BOOL *pfEat) = 0;
@@ -320,6 +337,8 @@ public:
     Delivery *ActiveDelivery() override { return delivery_; }
     hunmin_ctx *EngineContext() override { return ctx_; }
     bool CaretRect(ITfContext *pic, RECT *rcOut, bool *haveCaretOut, GUITHREADINFO *gtiOut) override;
+    void SetConversionDisplay(const std::string &utf8) override;
+    void ConversionDisplayChanged(ITfContext *pic) override;
     /* HunminDeliveryRegistry */
     void RegisterDeliveryFactory(HunminDeliveryFactory *factory) override;
     bool UseDelivery(const char *name) override;
@@ -445,6 +464,10 @@ private:
     ITfComposition *composition_;
     ITfContext *compCtx_;
     std::wstring compText_;
+    /* FE21 (#303): the conversion display override. Non-empty only while a
+     * candidate-conversion session is live; ComposeDisplay prefers it and
+     * ComposeReset drops it. */
+    std::wstring conversionDisplay_;
     /* Issue #144: a host that is NOT a classic edit control terminated our
      * composition mid-word and fused the composition text into its own
      * document. The native path stays (the interim path's EM writes reach

@@ -519,13 +519,30 @@ void CTextService::InsertText(ITfContext *pic, const std::wstring &text) {
 
 /* The seam's text readers (issue #128): the layer's display and its two
  * halves. All three are reads -- none of them consumes a key. */
-std::wstring CTextService::ComposeDisplay() { return preedit_ ? HunminUtf8ToWide(hunmin_buffered_preedit_display(preedit_)) : std::wstring(); }
+std::wstring CTextService::ComposeDisplay() {
+    if (!conversionDisplay_.empty())
+        return conversionDisplay_;
+    return preedit_ ? HunminUtf8ToWide(hunmin_buffered_preedit_display(preedit_)) : std::wstring();
+}
+
+/* FE21 (#303): the candidate session's display override. The native
+ * composition must keep showing the converted prefix plus the remainder while
+ * the window re-opens; the layer itself still holds the round's Hangul, which
+ * is what makes cancelling a whole session one gesture. */
+void CTextService::SetConversionDisplay(const std::string &utf8) {
+    conversionDisplay_ = HunminUtf8ToWide(utf8.c_str());
+}
+
+void CTextService::ConversionDisplayChanged(ITfContext *pic) { CompositionWrite(pic); }
 
 std::wstring CTextService::ComposeInFlight() { return preedit_ ? HunminUtf8ToWide(hunmin_buffered_preedit_composing(preedit_)) : std::wstring(); }
 
 std::wstring CTextService::TakeFinishedWord() { return preedit_ ? HunminUtf8ToWide(hunmin_buffered_preedit_take_word(preedit_)) : std::wstring(); }
 
 void CTextService::ComposeReset() {
+    /* The override belongs to the composition being dropped: a reset that
+     * kept it would show a session over a layer that no longer has it. */
+    conversionDisplay_.clear();
     if (preedit_)
         hunmin_buffered_preedit_reset(preedit_);
 }

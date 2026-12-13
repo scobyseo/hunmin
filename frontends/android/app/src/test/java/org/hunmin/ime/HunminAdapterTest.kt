@@ -388,6 +388,54 @@ class HunminAdapterTest {
     }
 
     @Test
+    fun `a partial Hanja selection keeps the remainder composing and cancels in one gesture`() {
+        // FE21 (#303): the round is the buffer, candidate 0 is that buffer as
+        // Hangul, a selection converts exactly its span, the remainder keeps
+        // composing, and cancelling the session restores the original text with
+        // nothing delivered. The keys come from tools/jamo-keytable.py.
+        val ic = RecordingInputConnection()
+        val engine = HunminAdapter(ctx, "sin3-p2")
+        for (k in "uemfsidskbcjid") engine.typeChar(k, ic)
+        assertEquals("대한민국의", ic.composing())
+
+        assertTrue("no prefix candidates", engine.beginCandidates("대한민국의") >= 2)
+        assertTrue("the round must be open for the step control", engine.candidatesOpen())
+        assertEquals("candidate 0 is the round's buffer", "대한민국의", engine.suggestText(0))
+        assertEquals("the longest match follows it", "大韓民國", engine.suggestText(1))
+
+        // The stepper moves the match shorter and longer again -- before any
+        // selection, which is the first round the dialog shows.
+        assertTrue(engine.stepCandidates(-1) >= 1)
+        assertFalse("Left did not step to a shorter match", engine.suggestText(1) == "大韓民國")
+        assertEquals(2, engine.stepCandidates(+1))
+        assertEquals("大韓民國", engine.suggestText(1))
+
+        // One round: 大韓民國 converts, 의 keeps composing, the dialog re-opens.
+        val next = engine.chooseCandidate(ic, 1)
+        assertTrue("the remainder did not re-open a round", next > 0)
+        assertEquals("大韓民國의", engine.conversionDisplay())
+        // The layer still holds the whole buffer, which is what makes cancel a
+        // state drop rather than surrounding-text surgery.
+        assertEquals("대한민국의", engine.preedit())
+        assertEquals("의", engine.suggestText(0))
+        assertTrue(engine.conversionActive())
+
+        // The Hanja key cancels the session: original Hangul back, no commit.
+        engine.cancelConversion(ic)
+        assertEquals("대한민국의", ic.composing())
+        assertEquals("cancel must not deliver anything", "", ic.text())
+        assertFalse(engine.conversionActive())
+
+        // A full walk delivers once: the converted prefix plus the remainder.
+        assertTrue(engine.beginCandidates("대한민국의") >= 2)
+        assertTrue("the match did not re-open", engine.chooseCandidate(ic, 1) > 0)
+        assertEquals("choosing row 0 accepts the remainder as typed", 0, engine.chooseCandidate(ic, 0))
+        assertEquals("大韓民國의", ic.text())
+        assertEquals("", ic.composing())
+        engine.close()
+    }
+
+    @Test
     fun `a modifier chord does not silently swallow the composition`() {
         // Bug 2's core, at the layer E1 owns. HunminAdapter.onKey flushes on a
         // modifier chord -- correct for the engine, which must not compose
