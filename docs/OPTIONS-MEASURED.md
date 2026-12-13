@@ -3259,6 +3259,13 @@ because the tables load lazily). A longest-prefix search is at most one probe
 per syllable of the buffer per round: microseconds per F9. The existing sorted
 array + binary search is a viable starting structure; no new index is urgent.
 
+Measured again 2026-12-12 through the prefix entry point itself
+(`hunmin_suggest_prefix`, FE21/#301, `tools/measure-suggest-prefix.py`): **1.35
+µs** for the whole longest-prefix walk and **0.30 µs** for one shorter step,
+against **0.85 µs** for the exact probe in the same harness over eight buffers.
+The absolute exact figure differs from the 1.9–2.0 µs above because the harness
+and the inputs differ; what this second run records is the ratio, about 1.6×.
+
 Worked examples from the artefacts (rounds baseline → greedy): `대한민국의`
 5 → 2 (`[대한민국] + [의]`), `일반적으로` 4 → 2 (`[일반적] + [으] + [로]`, 으 has
 no hanja reading and commits free), `국가대표팀` 4 → 1 (`[국가대표] + [팀]`),

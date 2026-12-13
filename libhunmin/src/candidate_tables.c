@@ -21,7 +21,7 @@
 
 #include "cJSON.h"
 
-typedef enum { SK_HANJA, SK_WORD, SK_IDIOM, SK_NONE } sug_kind;
+typedef enum { SK_HANJA, SK_WORD, SK_IDIOM, SK_HANGUL, SK_NONE } sug_kind;
 
 /* One record, three strings, each its own allocation. They are not stored as
  * three parallel blobs under a shared offset: the strings have different
@@ -47,6 +47,7 @@ typedef struct {
     sug_kind kind;
     char text[64];
     char detail[192];
+    int consumed; /* UTF-8 bytes of the lookup string this candidate covers */
 } sug_item;
 
 typedef struct {
@@ -262,20 +263,31 @@ static int lower_bound(const sug_table *t, const char *key) {
     return lo;
 }
 
-static void push(sug_kind kind, const char *text, const char *detail) {
-    if (g_list.n >= SUG_MAX) return;
+static int list_slot(void) {
+    if (g_list.n >= SUG_MAX) return -1;
     if (g_list.n >= g_list.cap) {
         int cap = g_list.cap ? g_list.cap * 2 : 32;
         if (cap > SUG_MAX) cap = SUG_MAX;
         sug_item *v = realloc(g_list.v, (size_t)cap * sizeof *v);
-        if (!v) return;
+        if (!v) return -1;
         g_list.v = v;
         g_list.cap = cap;
     }
-    sug_item *it = &g_list.v[g_list.n++];
+    return g_list.n;
+}
+
+/* consumed is the span of the lookup string this candidate covers: the whole
+ * string for an exact hit, the matched prefix for a prefix hit. */
+static int push(sug_kind kind, const char *text, const char *detail, int consumed) {
+    int i = list_slot();
+    if (i < 0) return 0;
+    sug_item *it = &g_list.v[i];
     it->kind = kind;
+    it->consumed = consumed;
     snprintf(it->text, sizeof it->text, "%s", text ? text : "");
     snprintf(it->detail, sizeof it->detail, "%s", detail ? detail : "");
+    g_list.n++;
+    return 1;
 }
 
 static void list_reset(void) { g_list.n = 0; /* the buffer is reused; nothing to free */ }
@@ -296,6 +308,21 @@ static int syllables(const char *s) {
     return n;
 }
 
+static int push_matches(const sug_table *t, const char *key, sug_kind kind, int consumed) {
+    if (t->loaded <= 0) return 0;
+    int added = 0;
+    for (int i = lower_bound(t, key); i < t->n && !strcmp(t->v[i].key, key); i++)
+        added += push(kind, t->v[i].text, t->v[i].detail, consumed);
+    return added;
+}
+
+static int count_matches(const sug_table *t, const char *key) {
+    if (t->loaded <= 0) return 0;
+    int n = 0;
+    for (int i = lower_bound(t, key); i < t->n && !strcmp(t->v[i].key, key); i++) n++;
+    return n;
+}
+
 int hunmin_suggest_count(hunmin_ctx *ctx, const char *hangul) {
     list_reset();
     /* ctx selects the data dirs (ctx->data_dir when set) and a NULL one is a
@@ -312,20 +339,13 @@ int hunmin_suggest_count(hunmin_ctx *ctx, const char *hangul) {
      * buried under syllable candidates. The idiom table alone is gated on
      * length; krdict is not, because it holds 527 one-character entries that
      * are real words (壽 "a long life", 手 "a game of go" for 수). */
-    int syl = syllables(hangul);
-
-    if (syl >= 4 && ensure(&g_idiom, dirs, n, "idioms", "idioms", SK_IDIOM) > 0) {
-        for (int i = lower_bound(&g_idiom, hangul); i < g_idiom.n && !strcmp(g_idiom.v[i].key, hangul); i++)
-            push(SK_IDIOM, g_idiom.v[i].text, g_idiom.v[i].detail);
-    }
-    if (ensure(&g_word, dirs, n, "krdict", "krdict", SK_WORD) > 0) {
-        for (int i = lower_bound(&g_word, hangul); i < g_word.n && !strcmp(g_word.v[i].key, hangul); i++)
-            push(SK_WORD, g_word.v[i].text, g_word.v[i].detail);
-    }
-    if (ensure(&g_hanja, dirs, n, "hanja", "hanja", SK_HANJA) > 0) {
-        for (int i = lower_bound(&g_hanja, hangul); i < g_hanja.n && !strcmp(g_hanja.v[i].key, hangul); i++)
-            push(SK_HANJA, g_hanja.v[i].text, g_hanja.v[i].detail);
-    }
+    const int consumed = (int)strlen(hangul);
+    if (syllables(hangul) >= 4 && ensure(&g_idiom, dirs, n, "idioms", "idioms", SK_IDIOM) > 0)
+        push_matches(&g_idiom, hangul, SK_IDIOM, consumed);
+    if (ensure(&g_word, dirs, n, "krdict", "krdict", SK_WORD) > 0)
+        push_matches(&g_word, hangul, SK_WORD, consumed);
+    if (ensure(&g_hanja, dirs, n, "hanja", "hanja", SK_HANJA) > 0)
+        push_matches(&g_hanja, hangul, SK_HANJA, consumed);
     return g_list.n;
 }
 
@@ -346,6 +366,163 @@ const char *hunmin_suggest_kind(hunmin_ctx *ctx, int i) {
     case SK_HANJA: return "hanja";
     case SK_WORD: return "word";
     case SK_IDIOM: return "idiom";
+    case SK_HANGUL: return "hangul";
     default: return "";
     }
+}
+/* --- Prefix conversion (FE21, issue #301) ---
+ *
+ * The exact lookup above needs the whole buffer to be a key. Most typed words
+ * are not (measured: 22% of corpus tokens hit exactly, 0.3% of forms --
+ * docs/OPTIONS-MEASURED.md §HPX-3), so a prefix lookup offers the longest
+ * dictionary match instead, and the caller keeps the rest composing.
+ *
+ * The session is the string the conversion started from and the match length
+ * currently shown. Step moves that length one dictionary match shorter or
+ * longer; cancel forgets the session. Candidate 0 of every fill is the round's
+ * buffer as Hangul, so "keep what I typed" is one selection rather than
+ * closing the window.
+ *
+ * Serial, like the rest of this file: one process-wide list and session.
+ */
+
+static struct {
+    char *buf; /* the conversion's input, kept for stepping back up */
+    int len;   /* bytes of buf the current match covers */
+    int active;
+} g_session;
+
+static void session_clear(void) {
+    free(g_session.buf);
+    memset(&g_session, 0, sizeof g_session);
+}
+
+/* Length of the UTF-8 sequence starting at s[len], or 1 for a byte that is not
+ * a lead byte (malformed input is walked byte by byte, never past the end). */
+static int utf8_step(const char *s, int len) {
+    const unsigned char c = (unsigned char)s[len];
+    if (c < 0x80) return 1;
+    if ((c & 0xE0) == 0xC0) return 2;
+    if ((c & 0xF0) == 0xE0) return 3;
+    if ((c & 0xF8) == 0xF0) return 4;
+    return 1;
+}
+
+static int prev_boundary(const char *s, int len) {
+    if (len <= 0) return 0;
+    len--;
+    while (len > 0 && ((unsigned char)s[len] & 0xC0) == 0x80) len--;
+    return len;
+}
+
+/* -1 at the end of the string. */
+static int next_boundary(const char *s, int len) {
+    const int n = (int)strlen(s);
+    if (len >= n) return -1;
+    const int step = utf8_step(s, len);
+    return len + step <= n ? len + step : -1;
+}
+
+/* Candidates at exactly len bytes of the session buffer, counted without
+ * filling the list. The buffer is NUL-terminated at len in place: it is this
+ * file's own copy, and the byte is restored before returning. */
+static int count_at(int len) {
+    char *buf = g_session.buf;
+    const char saved = buf[len];
+    buf[len] = 0;
+    int n = 0;
+    if (syllables(buf) >= 4) n += count_matches(&g_idiom, buf);
+    n += count_matches(&g_word, buf);
+    n += count_matches(&g_hanja, buf);
+    buf[len] = saved;
+    return n;
+}
+
+static int fill_at(int len) {
+    char *buf = g_session.buf;
+    const char saved = buf[len];
+    buf[len] = 0;
+    list_reset();
+    if (syllables(buf) >= 4) push_matches(&g_idiom, buf, SK_IDIOM, len);
+    push_matches(&g_word, buf, SK_WORD, len);
+    push_matches(&g_hanja, buf, SK_HANJA, len);
+    buf[len] = saved;
+    if (g_list.n == 0) return 0;
+
+    /* Candidate 0 is the round's buffer as Hangul. Its span is the whole
+     * buffer, not the match, because choosing it keeps the text as typed. */
+    if (list_slot() >= 0) {
+        memmove(&g_list.v[1], &g_list.v[0], (size_t)g_list.n * sizeof *g_list.v);
+        sug_item *it = &g_list.v[0];
+        it->kind = SK_HANGUL;
+        it->consumed = (int)strlen(g_session.buf);
+        snprintf(it->text, sizeof it->text, "%s", g_session.buf);
+        it->detail[0] = 0;
+        g_list.n++;
+    }
+    return g_list.n;
+}
+
+static int longest_at_or_below(int len) {
+    for (; len > 0; len = prev_boundary(g_session.buf, len))
+        if (count_at(len)) return len;
+    return 0;
+}
+
+int hunmin_suggest_prefix(hunmin_ctx *ctx, const char *hangul) {
+    list_reset();
+    if (!ctx || !hangul || !*hangul) {
+        session_clear();
+        return 0;
+    }
+    const char *const *dirs = NULL;
+    const int n = hm_data_dirs(ctx, &dirs);
+    if (n <= 0) {
+        session_clear();
+        return 0;
+    }
+    ensure(&g_word, dirs, n, "krdict", "krdict", SK_WORD);
+    ensure(&g_hanja, dirs, n, "hanja", "hanja", SK_HANJA);
+    /* The anchor is never longer than the buffer, so the idiom gate can only
+     * open when the buffer itself reaches four syllables. */
+    if (syllables(hangul) >= 4) ensure(&g_idiom, dirs, n, "idioms", "idioms", SK_IDIOM);
+
+    session_clear();
+    g_session.buf = dupn(hangul);
+    if (!g_session.buf) return 0;
+    g_session.active = 1;
+
+    const int len = longest_at_or_below((int)strlen(hangul));
+    if (len == 0) {
+        session_clear();
+        return 0;
+    }
+    g_session.len = len;
+    return fill_at(len);
+}
+
+int hunmin_suggest_step(hunmin_ctx *ctx, int delta) {
+    if (!ctx || !g_session.active || delta == 0) return g_list.n;
+    const int full = (int)strlen(g_session.buf);
+    int len = g_session.len;
+    for (;;) {
+        len = delta < 0 ? prev_boundary(g_session.buf, len) : next_boundary(g_session.buf, len);
+        if (len <= 0 || len > full) return g_list.n; /* no such match: unchanged */
+        if (count_at(len)) {
+            g_session.len = len;
+            return fill_at(len);
+        }
+    }
+}
+
+int hunmin_suggest_cancel(hunmin_ctx *ctx) {
+    if (!ctx) return 0;
+    session_clear();
+    list_reset();
+    return 0;
+}
+
+int hunmin_suggest_consumed(hunmin_ctx *ctx, int i) {
+    if (!ctx || !g_list.v || i < 0 || i >= g_list.n) return 0;
+    return g_list.v[i].consumed;
 }

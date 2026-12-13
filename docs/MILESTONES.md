@@ -555,14 +555,17 @@ the single-char fallback is already frontend-drifted (TSF retries the last
 syllable; fcitx5/Android offer nothing on an OOV buffer). The pass-line
 population and numeric line remain rulings, not measurements.
 
-**Decisions (earlier issues):** longest-prefix vs frequency-ranked match;
-whether single-char candidates stay as fallback below the prefix; consumed-length
-representation in the ABI (`hunmin_suggest_*` extension vs new entry point);
-remainder handling (fresh composition vs in-place); prefix-search data structure
-and its measured cost; gloss coverage for partial candidates
-(`docs/HANJA-GLOSS-DESIGN.md` hanja/2 approval is a separate open item);
-window re-open behaviour per frontend (F9, TSF candidate window, Android
-candidates view from Track 3); keystroke-saved pass line on a pinned corpus,
+**Decisions (earlier issues):** match rule and list policy (ruled: longest
+match only, steppable shorter/longer, Hangul entry first, cursor after the
+remainder -- `docs/SPEC-FRONTEND.md#§FE21`); single-char candidates (the anchor
+when nothing longer matches); consumed-length representation in the ABI (per
+candidate vs per list -- still open); remainder handling (ruled: in-place
+composing session, `§FE21`); cancel (ruled: one gesture, the Hanja key,
+`§FE21`); prefix-search data structure and its measured cost; gloss coverage
+for partial candidates (`docs/HANJA-GLOSS-DESIGN.md` hanja/2 approval is a
+separate open item); window re-open behaviour per frontend (ruled: the window
+re-opens on the remainder; the per-frontend key placement is in
+`docs/DESIGN-FRONTEND.md`); keystroke-saved pass line on a pinned corpus,
 shaped like Track 2's G1/G2.
 
 **Next-lane intake, not a lane:** ideas found while shipping 0.4 (autocomplete,

@@ -57,8 +57,12 @@ hunmin_ic_process_key
 hunmin_ic_reset
 hunmin_ic_set_option
 hunmin_special_name
+hunmin_suggest_cancel
+hunmin_suggest_consumed
 hunmin_suggest_count
 hunmin_suggest_detail
 hunmin_suggest_kind
+hunmin_suggest_prefix
+hunmin_suggest_step
 hunmin_suggest_text
 hunmin_version_string
