@@ -49,8 +49,9 @@ TEST_F(CandidateTest, HanjaKeyOpensTheWindowOverTheWholeWord) {
     Key(VK_HANJA, &eat);
     EXPECT_EQ(eat, TRUE) << "case 2: Hanja-key down did not eat";
     EXPECT_TRUE(Snap().candActive) << "case 2: window not active after the Hanja key";
-    /* krdict dedupe merged the sense rows, tools/krdict-dedupe.py. */
-    EXPECT_EQ(Snap().candCount, 1) << "case 2: candidate count";
+    /* FE21: candidate 0 is the buffer as Hangul, the deduped 安寧 row follows
+     * (krdict dedupe merged the sense rows, tools/krdict-dedupe.py). */
+    EXPECT_EQ(Snap().candCount, 2) << "case 2: candidate count";
     EXPECT_EQ(Snap().candCursor, 0) << "case 2: cursor";
     EXPECT_EQ(Snap().candTop, 0) << "case 2: top";
     EXPECT_EQ(Snap().candSource, kAnchorAnNyeng) << "case 2: anchored to the whole word";
@@ -62,14 +63,16 @@ TEST_F(CandidateTest, HanjaKeyOpensTheWindowOverTheWholeWord) {
     Teardown();
 }
 
-/* 3. Return commits the cursor (c0): exactly one insert, the Hanja text,
- * window closed, buffer empty, engine reset. */
+/* 3. Return commits the cursor: exactly one insert, the Hanja text,
+ * window closed, buffer empty, engine reset. Candidate 0 is the buffer
+ * (FE21), so Down moves onto the 安寧 match first. */
 TEST_F(CandidateTest, ReturnCommitsTheCursor) {
     Begin();
     TypeAnNyeng(*this);
     Key(VK_HANJA);
-    std::string expected(hunmin_suggest_text(Snap().ctx, 0));
-    EXPECT_FALSE(expected.empty()) << "case 3: candidate 0 text empty";
+    Key(VK_DOWN);
+    std::string expected(hunmin_suggest_text(Snap().ctx, 1));
+    EXPECT_FALSE(expected.empty()) << "case 3: candidate 1 text empty";
     BOOL eat = FALSE;
     Key(VK_RETURN, &eat);
     EXPECT_EQ(eat, TRUE) << "case 3: Return not consumed";
@@ -81,16 +84,15 @@ TEST_F(CandidateTest, ReturnCommitsTheCursor) {
 }
 
 /* 4. Down moves the cursor; the moved cursor commits with Return.
- * (krdict-dedupe merged the two 安寧 rows to one, so a one-row list
- * clamps Down at the last row: cursor stays 0 and Return still commits
- * that row.) */
-TEST_F(CandidateTest, DownClampsAndReturnStillCommits) {
+ * FE21's buffer entry makes every list at least two rows, so Down is a
+ * real move rather than a clamp. */
+TEST_F(CandidateTest, DownMovesAndReturnCommitsTheCursor) {
     Begin();
     TypeAnNyeng(*this);
     Key(VK_HANJA);
     Key(VK_DOWN);
-    EXPECT_EQ(Snap().candCursor, 0) << "case 4: cursor after Down on a 1-row list, want 0 (clamped)";
-    std::string expected(hunmin_suggest_text(Snap().ctx, 0));
+    EXPECT_EQ(Snap().candCursor, 1) << "case 4: cursor after Down";
+    std::string expected(hunmin_suggest_text(Snap().ctx, 1));
     Key(VK_RETURN);
     AssertCompositionEnded(expected.c_str(), "case 4");
     Teardown();
@@ -119,23 +121,23 @@ TEST_F(CandidateTest, OutOfRangeDigitDrainsAndPasses) {
     TypeAnNyeng(*this);
     Key(VK_HANJA);
     BOOL eat = TRUE;
-    Key('2', &eat);
-    EXPECT_EQ(eat, FALSE) << "case 6: digit '2' past the end was consumed";
+    Key('3', &eat);
+    EXPECT_EQ(eat, FALSE) << "case 6: digit '3' past the end was consumed";
     AssertCompositionEnded(kAnchorAnNyeng, "case 6");
     EXPECT_FALSE(Snap().candActive) << "case 6: window left open after the drain";
     Teardown();
 }
 
-/* 6b. In-range digit select commits the page-relative index — one-row
- * list: digit '1' commits row 0 (the only one). */
+/* 6b. In-range digit select commits the page-relative index — digit '2'
+ * is the 安寧 match (row 0 is the buffer under FE21). */
 TEST_F(CandidateTest, InRangeDigitCommits) {
     Begin();
     TypeAnNyeng(*this);
     Key(VK_HANJA);
-    std::string expected(hunmin_suggest_text(Snap().ctx, 0));
+    std::string expected(hunmin_suggest_text(Snap().ctx, 1));
     BOOL eat = TRUE;
-    Key('1', &eat);
-    EXPECT_EQ(eat, TRUE) << "case 6b: in-range digit '1' not consumed";
+    Key('2', &eat);
+    EXPECT_EQ(eat, TRUE) << "case 6b: in-range digit '2' not consumed";
     AssertCompositionEnded(expected.c_str(), "case 6b");
     EXPECT_FALSE(Snap().candActive) << "case 6b: window left open after digit commit";
     Teardown();
@@ -163,11 +165,12 @@ TEST_F(CandidateTest, EscClosesAndTypingContinues) {
     Teardown();
 }
 
-/* 8. Zero whole-word candidates, multi-syllable word: `rkrkrk` ->
- * `가가가` (0 hits over the word; the LAST syllable `가` has 65).
- * Issue #100: the fallback list OPENS, anchored to the last syllable,
- * and the key is eaten in both phases (one decision). */
-TEST_F(CandidateTest, FallbackListOpensAnchoredToTheLastSyllable) {
+/* 8. Multi-syllable word with a prefix match: `rkrkrk` -> `가가가`.
+ * FE21 (#301) makes the longest dictionary prefix the round, so the list
+ * opens on the WHOLE buffer (candidate 0) plus the `가` match -- not as a
+ * last-syllable fallback. Issue #100's fallback remains the no-prefix-at-all
+ * case (case 16). */
+TEST_F(CandidateTest, PrefixListOpensOnTheLongestMatch) {
     Begin();
     Type("rkrkrk");
     AssertWordbuf(kAnchorGaGa, "rkrkrk");
@@ -175,13 +178,12 @@ TEST_F(CandidateTest, FallbackListOpensAnchoredToTheLastSyllable) {
     BOOL testEat = FALSE, eat = FALSE;
     TestKey(VK_HANJA, &testEat);
     Key(VK_HANJA, &eat);
-    EXPECT_EQ(testEat, TRUE) << "case 8: Hanja-key test did not eat over the fallback list";
-    EXPECT_EQ(eat, TRUE) << "case 8: Hanja-key down did not eat over the fallback list";
-    EXPECT_TRUE(Snap().candActive) << "case 8: fallback list did not open";
-    EXPECT_TRUE(Snap().candFallback) << "case 8: list not marked as a syllable-fallback list";
-    EXPECT_EQ(Snap().candSource, kAnchorGa) << "case 8: anchored to the last syllable";
-    /* The measured 65-row `가` list. */
-    EXPECT_GE(Snap().candCount, 11) << "case 8: fallback list count";
+    EXPECT_EQ(testEat, TRUE) << "case 8: Hanja-key test did not eat over the prefix list";
+    EXPECT_EQ(eat, TRUE) << "case 8: Hanja-key down did not eat over the prefix list";
+    EXPECT_TRUE(Snap().candActive) << "case 8: prefix list did not open";
+    EXPECT_FALSE(Snap().candFallback) << "case 8: a prefix match is not a fallback list";
+    EXPECT_EQ(Snap().candSource, kAnchorGaGaGa) << "case 8: anchored to the whole buffer";
+    EXPECT_GE(Snap().candCount, 11) << "case 8: prefix list count";
     AssertNoInsert("case 8");
     Teardown();
 }
@@ -312,19 +314,22 @@ TEST_F(CandidateTest, ConfiguredKeyIsTheStoresWord) {
     EXPECT_EQ(testEat, TRUE) << "case 15: configured F9 not eaten in test phase";
     EXPECT_EQ(eat, TRUE) << "case 15: configured F9 not eaten in down phase";
     EXPECT_TRUE(Snap().candActive) << "case 15: configured F9 did not open the window";
-    EXPECT_EQ(Snap().candCount, 1) << "case 15: walking the env seam (deduped)";
+    EXPECT_EQ(Snap().candCount, 2) << "case 15: walking the env seam (deduped)";
     _putenv_s("HUNMIN_TSF_HANJA_KEY", "");
     Teardown();
 }
 
-/* 16. Issue #100: a fallback list's commit replaces ONLY the last
- * syllable. `rkrkrk` -> the `가` fallback list; committing row 0 inserts
- * `가가` + the chosen Hanja (the word prefix stays Hangul), exactly one
- * insert, the buffer drains once like the ordinary commit. */
+/* 16. Issue #100 still owns the no-prefix case: `qnpfrrk` composes `뷁가`
+ * (뷁 has no table entry at all, so FE21's prefix lookup returns 0) and the
+ * LAST syllable's list opens. Committing row 0 inserts `뷁` + the chosen
+ * Hanja (the word prefix stays Hangul), exactly one insert, buffer drained
+ * once like the ordinary commit. */
 TEST_F(CandidateTest, FallbackCommitReplacesOnlyTheLastSyllable) {
     Begin();
-    Type("rkrkrk");
-    Key(VK_HANJA); /* opens the last-syllable fallback list (case 8) */
+    Type("qnpfrrk");
+    EXPECT_EQ(utf8(Snap().finished), std::string("\xEB\xB7\x81")) << "case 16: finished half is not 뷁";
+    AssertPreedit(kAnchorGa, "case 16");
+    Key(VK_HANJA); /* no prefix match -> the last-syllable fallback list */
     EXPECT_TRUE(Snap().candFallback) << "case 16: fallback list did not open";
     std::string expected(hunmin_suggest_text(Snap().ctx, 0));
     EXPECT_FALSE(expected.empty()) << "case 16: candidate 0 text empty against the data";
@@ -339,7 +344,7 @@ TEST_F(CandidateTest, FallbackCommitReplacesOnlyTheLastSyllable) {
          * entry per NON-composition SetText). Exactly one fused content
          * and zero plain inserts is the one-insert contract here. */
         EXPECT_FALSE(Snap().candActive) << "case 16: window still open after fallback commit";
-        AssertCompositionEnded((std::string(kAnchorGaGa) + expected).c_str(), "case 16");
+        AssertCompositionEnded((std::string("\xEB\xB7\x81") + expected).c_str(), "case 16");
         AssertNoInsert("case 16");
         AssertWordbuf(nullptr, "case 16");
         AssertPreedit(nullptr, "case 16");
@@ -347,15 +352,16 @@ TEST_F(CandidateTest, FallbackCommitReplacesOnlyTheLastSyllable) {
     Teardown();
 }
 
-/* 17. Zero-and-zero (`rkel` -> `가디`: 0 whole-word, 0 on the last
- * syllable 디 — measured): the Hanja key passes through in both phases,
- * no window, no state, no insert. */
+/* 17. Zero-and-zero (`qnpfrqnpfr` -> `뷁뷁`: 0 prefix, 0 on the last
+ * syllable, measured): the Hanja key passes through in both phases,
+ * no window, no state, no insert. `rkel` (가디) no longer belongs here:
+ * FE21 finds `가` as a prefix and opens the round legitimately. */
 TEST_F(CandidateTest, ZeroAndZeroPassesThrough) {
     Begin();
-    Type("rkel");
-    EXPECT_EQ(utf8(Snap().finished) + std::string(hunmin_buffered_preedit_composing(Snap().layer)), std::string(kAnchorGa) + "\xEB\x94\x94")
-        << "case 17: composed buffer is not ga-di";
-    AssertPreedit("\xEB\x94\x94", "case 17");
+    Type("qnpfrqnpfr");
+    EXPECT_EQ(utf8(Snap().finished) + std::string(hunmin_buffered_preedit_composing(Snap().layer)), std::string("\xEB\xB7\x81\xEB\xB7\x81"))
+        << "case 17: composed buffer is not 뷁뷁";
+    AssertPreedit("\xEB\xB7\x81", "case 17");
     BOOL testEat = TRUE, eat = TRUE;
     TestKey(VK_HANJA, &testEat);
     Key(VK_HANJA, &eat);
@@ -363,6 +369,74 @@ TEST_F(CandidateTest, ZeroAndZeroPassesThrough) {
     EXPECT_EQ(eat, FALSE) << "case 17: Hanja-key down ate on a zero-and-zero buffer";
     EXPECT_FALSE(Snap().candActive) << "case 17: state active on a zero-and-zero buffer";
     AssertNoInsert("case 17");
+    Teardown();
+}
+
+/* 19. FE21 partial conversion (issue #303): a selection converts exactly
+ * its span, the remainder keeps composing in the same composition, the
+ * window re-opens on it, and the Hanja key cancels every round in one
+ * gesture. `rkrkrk` -> 가가가; row 1 is 可, which covers one syllable. */
+TEST_F(CandidateTest, PrefixConversionReopensAndCancels) {
+    Begin();
+    Type("rkrkrk");
+    Key(VK_HANJA);
+    ASSERT_TRUE(Snap().candActive) << "case 19: no window";
+    ASSERT_EQ(Snap().candSource, kAnchorGaGaGa) << "case 19: the round must be the whole buffer";
+    std::string hanja(hunmin_suggest_text(Snap().ctx, 1));
+    ASSERT_FALSE(hanja.empty()) << "case 19: no match to convert with";
+
+    /* One round: the first 가 becomes 可, 가가 keeps composing, the window
+     * re-opens on it, and the composition shows converted + remainder. */
+    Key('2');
+    EXPECT_TRUE(Snap().candConverting) << "case 19: the session did not start";
+    EXPECT_TRUE(Snap().candActive) << "case 19: the window did not re-open";
+    EXPECT_EQ(Snap().candSource, kAnchorGaGa) << "case 19: the re-opened round is the remainder";
+    EXPECT_EQ(utf8(Snap().display), hanja + kAnchorGaGa) << "case 19: the display is converted prefix + remainder";
+    EXPECT_EQ(Snap().candRemaining, kAnchorGaGa) << "case 19: uncovered remainder";
+    AssertCompositionText((hanja + kAnchorGaGa).c_str(), "case 19 (one round)");
+    AssertNoInsert("case 19 (nothing is delivered mid-session)");
+
+    /* The Hanja key cancels: every round is undone, the Hangul buffer is
+     * back, and nothing reached the document. */
+    Key(VK_HANJA);
+    EXPECT_FALSE(Snap().candActive) << "case 19: cancel left the window open";
+    EXPECT_FALSE(Snap().candConverting) << "case 19: cancel left the session active";
+    AssertCompositionText(kAnchorGaGaGa, "case 19 (after cancel)");
+    AssertNoInsert("case 19 (cancel delivered nothing)");
+
+    /* Again, then Escape: the shown text is kept and delivered once. */
+    Key(VK_HANJA);
+    ASSERT_TRUE(Snap().candActive) << "case 19: the window did not re-open after cancel";
+    Key('2');
+    ASSERT_TRUE(Snap().candActive) << "case 19: no re-open before Escape";
+    Key(VK_ESCAPE);
+    EXPECT_FALSE(Snap().candActive) << "case 19: Escape left the window open";
+    AssertCompositionEnded((hanja + kAnchorGaGa).c_str(), "case 19 (Escape keeps what is shown)");
+    AssertWordbuf(nullptr, "case 19 (Escape)");
+    AssertPreedit(nullptr, "case 19 (Escape)");
+
+    /* A full walk consumes the buffer: three rounds, one delivery. */
+    Type("rkrkrk");
+    Key(VK_HANJA);
+    for (int round = 0; round < 3; ++round) {
+        Key('2');
+        if (round < 2)
+            EXPECT_TRUE(Snap().candActive) << "case 19: round " << round << " did not re-open";
+    }
+    EXPECT_FALSE(Snap().candActive) << "case 19: the window stayed open on an empty remainder";
+    AssertCompositionEnded((hanja + hanja + hanja).c_str(), "case 19 (buffer consumed)");
+    AssertNoInsert("case 19 (one fused delivery, no plain inserts)");
+
+    /* A boundary (the mode toggle) ends a live conversion with what is shown
+     * instead of draining the layer underneath it. */
+    Type("rkrkrk");
+    Key(VK_HANJA);
+    Key('2');
+    ASSERT_TRUE(Snap().candConverting) << "case 19: no live session before the boundary";
+    Key(HUNMIN_TSF_VIRTUAL_HANGEUL); /* language chord: a boundary */
+    AssertCompositionEnded((hanja + kAnchorGaGa).c_str(), "case 19 (boundary keeps what is shown)");
+    EXPECT_FALSE(Snap().candConverting) << "case 19: the boundary left the session live";
+    EXPECT_FALSE(Snap().candActive) << "case 19: the boundary left the window open";
     Teardown();
 }
 

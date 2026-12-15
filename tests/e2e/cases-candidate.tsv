@@ -19,23 +19,23 @@
 # that is the coverage claim, and the repro is tools/repro-f9-candidates.sh.
 #
 # Expectations measured 2026-10-15 with the repro script
-# (tools/repro-f9-candidates.sh) on the same build, not derived from the sim:
-# 간 = sin3-p2 `kfs` resolves to 67 candidates; Return picks the cursor's
-# candidate (刊); Down steps the cursor and Return picks 肝. A case with no
-# trailing space leaves 간 in the preedit, so F9 opens over it and only the
-# explicit Return commits.
-# NOTE: `Down,Return` and `Page_Down,Return` both commit 肝, and that is NOT
-# the two keys doing the same thing -- 肝 sits at candidate index 1 (a krdict
-# word sense) and index 10 (a hanja), so cursor-move and page-move land on the
-# same character by coincidence. `Down,Down,Return` -> 間 (index 2) and
-# `Page_Down,Page_Down,Return` -> 竿 (index 20) are what distinguish them. See
-# wiki/raw/measurements/2026-10-15-f9-candidate-ctest-tier.md.
+# (tools/repro-f9-candidates.sh) on the same build, not derived from the sim.
+# FE21 (#301/#303) later made candidate 0 the round's buffer as Hangul, so
+# 간 = sin3-p2 `kfs` resolves to 68 candidates: 0 is 간, 1 is 刊, 2 is 肝, ...
+# Return picks the cursor's candidate (candidate 0 = 간 as typed); Down steps
+# the cursor to index 1 and Return picks 刊. A case with no trailing space
+# leaves 간 in the preedit, so F9 opens over it and only the explicit Return
+# commits. (The 2026-10-15 measurement had 刊 at index 0 and 肝 at index 1 over
+# 67 candidates; those counts and indices are pre-FE21 history. `Down,Return`
+# and `Page_Down,Return` both committed 肝 then, by coincidence of index 1 and
+# 10; the current cases assert Return -> 간 and Down,Return -> 刊.)
 #
-# The deep case: 67 candidates, the page that aborted fcitx5 uncapped.
+# The deep case: 간's list (68 candidates now), the page that aborted fcitx5
+# uncapped.
 sin3-p2	kfs{F9}
-# Return picks the first candidate of the capped page.
-sin3-p2	kfs{F9}{Return}	COMMIT:刊
-# Down steps the cursor to index 1, then Return picks the candidate there.
-sin3-p2	kfs{F9}{Down},{Return}	COMMIT:肝
-# 낙: an 11-candidate syllable, one past the pre-cap abort edge.
+# Return picks candidate 0 of the capped page: the round's buffer as Hangul.
+sin3-p2	kfs{F9}{Return}	COMMIT:간
+# Down steps the cursor to index 1 (刊), then Return picks it.
+sin3-p2	kfs{F9}{Down},{Return}	COMMIT:刊
+# 낙: a 12-candidate syllable, one past the pre-cap abort edge.
 sin3-p2	hfc{F9}

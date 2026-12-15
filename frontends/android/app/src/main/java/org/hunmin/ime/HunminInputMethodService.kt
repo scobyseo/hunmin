@@ -1064,6 +1064,11 @@ class HunminInputMethodService : InputMethodService() {
             Log.w(TAG, "hunmin: Hanja window requested but engine is null")
             return
         }
+        // FE21: during a conversion the Hanja key is the one-gesture cancel.
+        if (e.conversionActive()) {
+            currentInputConnection?.let { e.cancelConversion(it) }
+            return
+        }
         val preedit = e.preedit()
         val reverse = preedit.isEmpty()
         val source = if (reverse) {
@@ -1081,29 +1086,39 @@ class HunminInputMethodService : InputMethodService() {
         } else {
             preedit
         }
-        val count = if (reverse) e.suggestReverse(source) else e.suggestCount(source)
+        val count = if (reverse) e.suggestReverse(source) else e.beginCandidates(preedit)
         if (count == 0) {
             Log.i(TAG, "hunmin: no Hanja candidates for '$source'")
             return
         }
+        launchHanjaList(preedit, count, reverse)
+    }
 
-        // Build candidate list. detail is the engine's "ko | en [tag]" gloss
-        // (hunmin.hanja/2); the kind label (hanja/word/idiom) is dropped —
-        // the gloss itself says what the candidate is, and a "hanja:" prefix
-        // in front of an already-glossed candidate was pure noise.
+    /**
+     * Show the engine's current candidate list for [round].
+     *
+     * The list is read here and shipped in the intent because the dialog is a
+     * separate Activity; the conversion session itself stays in the adapter.
+     * detail is the engine's "ko | en [tag]" gloss (hunmin.hanja/2); the kind
+     * label (hanja/word/idiom) is dropped — the gloss itself says what the
+     * candidate is, and a "hanja:" prefix in front of an already-glossed
+     * candidate was pure noise.
+     */
+    private fun launchHanjaList(round: String, count: Int, reverse: Boolean = false) {
+        val e = engine ?: return
         val candidates = mutableListOf<String>()
         val details = mutableListOf<String>()
         for (i in 0 until count) {
-            val text = e.suggestText(i)
-            val detail = e.suggestDetail(i)
-            candidates.add(text)
-            details.add(detail)
+            candidates.add(e.suggestText(i))
+            details.add(e.suggestDetail(i))
         }
-
-        // Launch OverlayActivity to show dialog
+        // The title shows what is on screen (converted prefix + remainder) while
+        // a session is live; the list itself is the remainder's round. A reverse
+        // list (FE22) is for the selected Hanja text.
+        val shown = if (!reverse && e.conversionActive()) e.conversionDisplay() else round
         val intent = android.content.Intent(this, OverlayActivity::class.java).apply {
             action = OverlayActivity.ACTION_SHOW_HANJA
-            putExtra(OverlayActivity.EXTRA_HANJA_PREEDIT, source)
+            putExtra(OverlayActivity.EXTRA_HANJA_PREEDIT, shown)
             putExtra(OverlayActivity.EXTRA_HANJA_CANDIDATES, candidates.toTypedArray())
             putExtra(OverlayActivity.EXTRA_HANJA_DETAILS, details.toTypedArray())
             putExtra(OverlayActivity.EXTRA_HANJA_REVERSE, reverse)
@@ -1194,32 +1209,71 @@ class HunminInputMethodService : InputMethodService() {
      */
     private val hanjaReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action != OverlayActivity.ACTION_HANJA_SELECTED) return
-            val selected = intent.getStringExtra(OverlayActivity.EXTRA_SELECTED_HANJA)
-            if (selected.isNullOrEmpty()) return
             val target = currentInputConnection
-            val reverse = intent.getBooleanExtra(OverlayActivity.EXTRA_HANJA_REVERSE, false)
-            val ok = if (target != null) {
+            val e = engine
+            val action = intent?.action
+            if (action == OverlayActivity.ACTION_HANJA_SELECTED) {
+                val selected = intent.getStringExtra(OverlayActivity.EXTRA_SELECTED_HANJA)
+                val reverse = intent.getBooleanExtra(OverlayActivity.EXTRA_HANJA_REVERSE, false)
+                val index = intent.getIntExtra(OverlayActivity.EXTRA_SELECTED_INDEX, -1)
+                if (target == null) return
                 if (reverse) {
-                    engine?.replaceSelection(target, selected) ?: false
-                } else {
-                    engine?.commitHanja(target, selected)
-                    true
+                    // FE22: replace the selected Hanja with the chosen Hangul reading.
+                    if (!selected.isNullOrEmpty()) {
+                        val ok = e?.replaceSelection(target, selected) ?: false
+                        Log.i(TAG, "hunmin: Hanja selected '$selected' reverse=true committed=$ok")
+                    }
+                    return
                 }
-            } else {
-                false
+                if (e != null && index >= 0) {
+                    // FE21: a selection converts its span; a non-empty remainder
+                    // keeps composing and re-opens the dialog on it, while an
+                    // empty one delivers the whole session.
+                    val next = e.chooseCandidate(target, index)
+                    if (next > 0) {
+                        e.updatePreedit(target)
+                        launchHanjaList(e.conversionRound(), next)
+                    } else {
+                        e.updatePreedit(target)
+                    }
+                    Log.i(TAG, "hunmin: Hanja index=$index next=$next")
+                } else if (!selected.isNullOrEmpty()) {
+                    // Pre-#303 callers send the text only.
+                    e?.commitHanja(target, selected)
+                    Log.i(TAG, "hunmin: Hanja selected '$selected' committed")
+                }
+                return
             }
-            Log.i(TAG, "hunmin: Hanja selected '$selected' reverse=$reverse committed=$ok")
+            when (action) {
+                OverlayActivity.ACTION_HANJA_CANCELLED -> {
+                    // Back/cancel in the dialog is the one-gesture cancel (FE21):
+                    // the whole session is undone, nothing was delivered. A no-op
+                    // when no round was chosen (and for a reverse list).
+                    if (target != null) e?.cancelConversion(target)
+                }
+                OverlayActivity.ACTION_HANJA_STEP -> {
+                    val delta = intent.getIntExtra(OverlayActivity.EXTRA_HANJA_STEP, 0)
+                    // Stepping is legal on the first round too (FE21: the match
+                    // can be stepped before anything is chosen).
+                    if (e == null || !e.candidatesOpen() || delta == 0) return
+                    val n = e.stepCandidates(delta)
+                    if (n > 0) launchHanjaList(e.conversionRound(), n)
+                }
+            }
         }
     }
 
     private fun registerHanjaReceiver() {
+        val filter = IntentFilter().apply {
+            addAction(OverlayActivity.ACTION_HANJA_SELECTED)
+            addAction(OverlayActivity.ACTION_HANJA_CANCELLED)
+            addAction(OverlayActivity.ACTION_HANJA_STEP)
+        }
         @Suppress("DEPRECATION")
         if (android.os.Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(hanjaReceiver, IntentFilter(OverlayActivity.ACTION_HANJA_SELECTED),
-                             Context.RECEIVER_EXPORTED)
+            registerReceiver(hanjaReceiver, filter, Context.RECEIVER_EXPORTED)
         } else {
-            registerReceiver(hanjaReceiver, IntentFilter(OverlayActivity.ACTION_HANJA_SELECTED))
+            registerReceiver(hanjaReceiver, filter)
         }
     }
 

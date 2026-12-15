@@ -214,6 +214,89 @@ TEST_F(SuggestTest, PrefixMissesAndTheNeverNullContract) {
     EXPECT_EQ(hunmin_suggest_step(ctx_, -1), 0) << "no session after a miss";
 }
 
+/* --- the frontend-neutral conversion session (FE21, #303) ---
+ *
+ * The split, the accumulated prefixes, the re-open and the finish/cancel
+ * decisions live here so the four frontends cannot drift. */
+
+TEST_F(SuggestTest, ConversionSessionSplitsAndFinishes) {
+    hunmin_conversion *conv = hunmin_conversion_new(ctx_);
+    ASSERT_NE(conv, nullptr);
+
+    /* begin opens the round and returns the prefix list size. */
+    ASSERT_GT(hunmin_conversion_begin(conv, "대한민국의"), 0);
+    EXPECT_EQ(hunmin_conversion_active(conv), 0) << "no selection yet";
+    EXPECT_STREQ(hunmin_conversion_round(conv), "대한민국의");
+    EXPECT_STREQ(hunmin_conversion_display(conv), "") << "nothing selected, nothing to show";
+
+    /* Select the longest match (大韓民國, 12 bytes): 의 stays composing and the
+     * list becomes the remainder's round. */
+    std::string match(hunmin_suggest_text(ctx_, 1));
+    ASSERT_STREQ(match.c_str(), "大韓民國");
+    ASSERT_GT(hunmin_conversion_select(conv, match.c_str(), hunmin_suggest_consumed(ctx_, 1)), 0);
+    EXPECT_EQ(hunmin_conversion_active(conv), 1);
+    EXPECT_STREQ(hunmin_conversion_round(conv), "의");
+    EXPECT_STREQ(hunmin_conversion_display(conv), "大韓民國의");
+    EXPECT_STREQ(hunmin_suggest_text(ctx_, 0), "의") << "the engine list is the remainder's round";
+
+    /* Finish keeps what is shown and empties the suggest list. */
+    const char *shown = hunmin_conversion_finish(conv);
+    ASSERT_NE(shown, nullptr);
+    EXPECT_STREQ(shown, "大韓民國의");
+    EXPECT_EQ(hunmin_conversion_active(conv), 0);
+    EXPECT_STREQ(hunmin_conversion_round(conv), "");
+    EXPECT_STREQ(hunmin_suggest_text(ctx_, 0), "") << "finish cancels the engine list";
+    EXPECT_EQ(hunmin_conversion_finish(conv), nullptr) << "no round chosen: nothing to deliver";
+    hunmin_conversion_free(conv);
+}
+
+TEST_F(SuggestTest, ConversionSelectConsumesTheBuffer) {
+    hunmin_conversion *conv = hunmin_conversion_new(ctx_);
+    ASSERT_NE(conv, nullptr);
+
+    /* Row 0 is the whole buffer as Hangul: it consumes the buffer and ends. */
+    ASSERT_GT(hunmin_conversion_begin(conv, "대한민국의"), 0);
+    std::string all(hunmin_suggest_text(ctx_, 0));
+    ASSERT_STREQ(all.c_str(), "대한민국의");
+    EXPECT_EQ(hunmin_conversion_select(conv, all.c_str(), hunmin_suggest_consumed(ctx_, 0)), 0);
+    EXPECT_EQ(hunmin_conversion_active(conv), 0);
+    EXPECT_STREQ(hunmin_conversion_display(conv), "대한민국의");
+
+    /* A remainder with no candidates ends the session with prefix + remainder. */
+    ASSERT_GT(hunmin_conversion_begin(conv, "일반적으로"), 0);
+    std::string general(hunmin_suggest_text(ctx_, 1));
+    ASSERT_STREQ(general.c_str(), "一般的");
+    EXPECT_EQ(hunmin_conversion_select(conv, general.c_str(), hunmin_suggest_consumed(ctx_, 1)), 0);
+    EXPECT_STREQ(hunmin_conversion_display(conv), "一般的으로");
+
+    /* Cancel undoes an active round and empties the list. */
+    ASSERT_GT(hunmin_conversion_begin(conv, "대한민국의"), 0);
+    std::string match(hunmin_suggest_text(ctx_, 1));
+    ASSERT_GT(hunmin_conversion_select(conv, match.c_str(), hunmin_suggest_consumed(ctx_, 1)), 0);
+    EXPECT_EQ(hunmin_conversion_active(conv), 1);
+    hunmin_conversion_cancel(conv);
+    EXPECT_EQ(hunmin_conversion_active(conv), 0);
+    EXPECT_STREQ(hunmin_conversion_display(conv), "");
+    EXPECT_STREQ(hunmin_conversion_round(conv), "");
+    EXPECT_STREQ(hunmin_suggest_text(ctx_, 0), "") << "cancel empties the list";
+
+    /* A miss leaves an idle session; the never-null contract holds. */
+    EXPECT_EQ(hunmin_conversion_begin(conv, "없는말xyz"), 0);
+    EXPECT_STREQ(hunmin_conversion_round(conv), "");
+    EXPECT_STREQ(hunmin_conversion_display(conv), "");
+    EXPECT_EQ(hunmin_conversion_select(conv, "可", 3), -1) << "no round open";
+    EXPECT_EQ(hunmin_conversion_begin(nullptr, "대한민국"), 0);
+    EXPECT_EQ(hunmin_conversion_select(nullptr, "可", 3), -1);
+    EXPECT_EQ(hunmin_conversion_active(nullptr), 0);
+    EXPECT_STREQ(hunmin_conversion_display(nullptr), "");
+    EXPECT_STREQ(hunmin_conversion_round(nullptr), "");
+    EXPECT_EQ(hunmin_conversion_finish(nullptr), nullptr);
+    hunmin_conversion_cancel(nullptr);
+    hunmin_conversion_free(nullptr);
+    EXPECT_EQ(hunmin_conversion_new(nullptr), nullptr);
+    hunmin_conversion_free(conv);
+}
+
 /* --- reverse Hanja selection (FE22, #389) ---
  *
  * The expected readings are the shipped tables' own: 水 has one reading (수);

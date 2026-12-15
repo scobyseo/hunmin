@@ -197,6 +197,59 @@ int hunmin_suggest_cancel(hunmin_ctx *ctx);
 /* UTF-8 bytes of `hangul` covered by candidate i, 0 when out of range. */
 int hunmin_suggest_consumed(hunmin_ctx *ctx, int i);
 
+/* --- FE21 conversion session (issues #301, #303) ---
+ *
+ * The frontend-neutral state of one partial-Hanja conversion: the current
+ * round's buffer, the converted prefixes chosen so far, and the uncovered
+ * remainder. The engine already owns the span (hunmin_suggest_consumed) and
+ * stepping (hunmin_suggest_step); this owns the split, so no frontend has to
+ * re-derive which bytes a selection covers or how the remainder is sliced.
+ *
+ * A session starts with a round (begin), converts a span (select), and ends by
+ * consuming the buffer (select returns 0), by keeping what is shown (finish),
+ * or by undoing every round (cancel). The layer is never touched here: the
+ * caller resets its own layer and commits display() when a session ends with
+ * text. While a session is active, display() is what the client should show
+ * (converted prefix + remainder); round() is the uncovered Hangul of the
+ * current round.
+ *
+ * Lifetime: the returned strings are owned by the session and stay valid until
+ * the next hunmin_conversion_* call on it (the same rule as hunmin_suggest_*). */
+typedef struct hunmin_conversion hunmin_conversion;
+
+HUNMIN_EXPORT hunmin_conversion *hunmin_conversion_new(hunmin_ctx *ctx);
+HUNMIN_EXPORT void hunmin_conversion_free(hunmin_conversion *conv);
+
+/* Start a round on `buffer` (the text the candidate list is for). Returns the
+ * candidate count from hunmin_suggest_prefix, 0 when none (the session is then
+ * idle). Calling it again drops any previous session. */
+HUNMIN_EXPORT int hunmin_conversion_begin(hunmin_conversion *conv, const char *buffer);
+
+/* Apply `text` covering `consumed` UTF-8 bytes of the current round. Returns
+ * the next round's candidate count when Hangul is left over (the list is the
+ * remainder's round and the caller refreshes it), 0 when the session finished
+ * (display() is the text to deliver), -1 when `text` is empty or no round is
+ * open (nothing changed). */
+HUNMIN_EXPORT int hunmin_conversion_select(hunmin_conversion *conv, const char *text, int consumed);
+
+/* End an active session keeping what is shown. Returns the text to deliver,
+ * or NULL when no round had been chosen (the composition is untouched). */
+HUNMIN_EXPORT const char *hunmin_conversion_finish(hunmin_conversion *conv);
+
+/* Undo every round: the session ends with nothing to deliver and the engine's
+ * suggest list is emptied. The caller restores its layer's own display. */
+HUNMIN_EXPORT void hunmin_conversion_cancel(hunmin_conversion *conv);
+
+/* Non-zero once at least one round has been chosen. */
+HUNMIN_EXPORT int hunmin_conversion_active(const hunmin_conversion *conv);
+
+/* What the client should show: converted prefix + remainder while active, the
+ * finished text after finish/select ended a session, "" otherwise. */
+HUNMIN_EXPORT const char *hunmin_conversion_display(const hunmin_conversion *conv);
+
+/* The current round's uncovered Hangul, "" when no round is open. */
+HUNMIN_EXPORT const char *hunmin_conversion_round(const hunmin_conversion *conv);
+
 /* --- Reverse Hanja selection (FE22, issue #389) ---
  *
  * hunmin_suggest_reverse() fills the same candidate list for Hanja `hanja`

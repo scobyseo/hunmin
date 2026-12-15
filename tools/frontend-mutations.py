@@ -116,7 +116,7 @@ MUTATIONS: list[tuple[str, str, str, bool, bool, bool]] = [
     ),
     (
         "D2-cursor-at-zero",
-        "text.setCursor(std::strlen(shown));",
+        "text.setCursor(static_cast<int>(shown.size()));",
         "",
         False,
         False,

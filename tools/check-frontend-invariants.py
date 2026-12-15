@@ -168,9 +168,12 @@ def main() -> int:
     cand = between(code, "bool openCandidates()", "void closeCandidates()")
     cap_at = cand.find("CapabilityFlag::SurroundingText")
     cand_forward = cand[:cap_at] if cap_at >= 0 else cand
+    # FE21 (#301/#303): the core conversion session's begin is the round's
+    # lookup -- it carries the span each candidate covers, which the exact
+    # lookup cannot.
     check("I9 forward candidates are looked up from the composing text only",
           bool(cand_forward and "hunmin_buffered_preedit_display" in cand_forward
-               and "hunmin_suggest_count" in cand_forward
+               and "hunmin_conversion_begin" in cand_forward
                and not re.search(r"surrounding|deleteSurrounding", cand_forward, re.I)),
           "openCandidates() must read the layer's display string before the FE22 gate")
     check("I9 reverse selection lookup is capability-gated",
@@ -185,7 +188,7 @@ def main() -> int:
     forward_commit_at = commit.find("hunmin_buffered_preedit_reset(preedit_)")
     forward_commit = commit[forward_commit_at:] if forward_commit_at >= 0 else ""
     check("I9 choosing a forward candidate does not re-insert text",
-          bool(forward_commit and "commitString(hanja)" in forward_commit
+          bool(forward_commit and "commitString(shown.c_str())" in forward_commit
                and not re.search(r"deleteSurrounding|setCursorPos|Surrounding", forward_commit)),
           "commitCandidate() commits and resets on the forward path, no re-insertion")
     check("I9 reverse selection replacement is capability-gated and selection-scoped",
@@ -311,6 +314,8 @@ def main() -> int:
     # (docs/MILESTONES.md §0.4 Track 1), and applying the existing number twice
     # pre-empts nothing. Its behaviour is asserted by engine-d1-ibus and
     # engine-d2-ibus-ui; this is the shape rule a grep can hold for free.
+    # 2026-12-13 (#303): FE21's conversion session moved to the core
+    # (hunmin_conversion_*), and the IBus adapter measured 998 at that change.
     ibus_src = _COMMON_ROOT / "frontends/ibus/src"
     if ibus_src.is_dir():
         counted = 0

@@ -424,14 +424,15 @@ TEST_F(LegacyTest, HanjaCommitReplacesOnlyTheInFlightSyllable) {
     Key(VK_HANJA, &openEat);
     EXPECT_TRUE(Snap().candActive) << "the per-syllable anchor must open candidates";
     /* Capture the candidate the commit will take, before the commit's own
-     * suggest calls invalidate the pointer (the candidate-test pattern). */
-    std::string expected(hunmin_suggest_text(Snap().ctx, 0));
-    ASSERT_FALSE(expected.empty()) << "candidate 0 text empty";
+     * suggest calls invalidate the pointer (the candidate-test pattern).
+     * FE21: row 0 is the in-flight Hangul, the Hanja match is row 1. */
+    std::string expected(hunmin_suggest_text(Snap().ctx, 1));
+    ASSERT_FALSE(expected.empty()) << "candidate 1 text empty";
 
-    Key((WPARAM)'1'); /* the digit submits candidate 0 */
+    Key((WPARAM)'2'); /* the digit submits the page-relative row 1 */
     FlushDocWrites();
     std::wstring hanjaWide = utf8Of(expected.c_str());
-    ASSERT_EQ(hanjaWide.size(), (size_t)1) << "the one-char ruling: candidate 0 is one char";
+    ASSERT_EQ(hanjaWide.size(), (size_t)1) << "the one-char ruling: the match is one char";
     EXPECT_EQ(CtrlText(ctrl), std::wstring() + L'\uC548' + hanjaWide[0]) << "the hanja replaced the in-flight syllable; the prefix stays";
     LegacyTeardown();
 }

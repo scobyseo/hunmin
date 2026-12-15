@@ -527,6 +527,163 @@ int hunmin_suggest_consumed(hunmin_ctx *ctx, int i) {
     return g_list.v[i].consumed;
 }
 
+/* --- FE21 conversion session (issues #301, #303) ---
+ *
+ * The frontend-neutral half of a partial conversion: which round is being
+ * shown, the converted prefixes accumulated so far, and the uncovered
+ * remainder. The frontends render and route keys; this decides the split so
+ * the four of them cannot disagree about it.
+ *
+ * The session drives the same process-wide suggest list as the API above
+ * (select calls hunmin_suggest_prefix on the remainder), so it is serial in
+ * the same way. Strings it returns are owned by the session. */
+
+struct hunmin_conversion {
+    hunmin_ctx *ctx;
+    char *accepted;  /* converted prefixes, owned */
+    char *remaining; /* the current round's uncovered Hangul, owned */
+    char *display;   /* cached accepted+remaining or the finished text, owned */
+    int active;      /* at least one selection was made */
+};
+
+/* Replace c->display with a+b (either may be NULL/empty). */
+static int conversion_set_display(hunmin_conversion *c, const char *a, const char *b) {
+    const size_t na = a ? strlen(a) : 0;
+    const size_t nb = b ? strlen(b) : 0;
+    char *p = malloc(na + nb + 1);
+    if (!p) return 0;
+    if (na) memcpy(p, a, na);
+    if (nb) memcpy(p + na, b, nb);
+    p[na + nb] = 0;
+    free(c->display);
+    c->display = p;
+    return 1;
+}
+
+/* End an active session keeping what is shown: cache the display, drop the
+ * halves, and empty the suggest list (the window closes with it). */
+static void conversion_finish_active(hunmin_conversion *c) {
+    conversion_set_display(c, c->accepted, c->remaining);
+    free(c->accepted);
+    c->accepted = NULL;
+    free(c->remaining);
+    c->remaining = NULL;
+    c->active = 0;
+    if (c->ctx) hunmin_suggest_cancel(c->ctx);
+}
+
+hunmin_conversion *hunmin_conversion_new(hunmin_ctx *ctx) {
+    if (!ctx) return NULL;
+    hunmin_conversion *c = calloc(1, sizeof *c);
+    if (c) c->ctx = ctx;
+    return c;
+}
+
+void hunmin_conversion_free(hunmin_conversion *conv) {
+    if (!conv) return;
+    free(conv->accepted);
+    free(conv->remaining);
+    free(conv->display);
+    free(conv);
+}
+
+int hunmin_conversion_begin(hunmin_conversion *conv, const char *buffer) {
+    if (!conv) return 0;
+    free(conv->accepted);
+    conv->accepted = NULL;
+    free(conv->remaining);
+    conv->remaining = NULL;
+    free(conv->display);
+    conv->display = NULL;
+    conv->active = 0;
+    if (!buffer || !*buffer) {
+        if (conv->ctx) hunmin_suggest_cancel(conv->ctx);
+        return 0;
+    }
+    char *round = dupn(buffer);
+    if (!round) return 0;
+    const int n = hunmin_suggest_prefix(conv->ctx, buffer);
+    if (n <= 0) {
+        free(round);
+        return 0;
+    }
+    conv->remaining = round;
+    return n;
+}
+
+int hunmin_conversion_select(hunmin_conversion *conv, const char *text, int consumed) {
+    if (!conv || !text || !*text) return -1;
+    if (!conv->remaining || !*conv->remaining) return -1; /* no round open */
+
+    const size_t full = strlen(conv->remaining);
+    size_t cut = consumed > 0 ? (size_t)consumed : 0;
+    if (cut > full) cut = full;
+    char *rest = dupn(conv->remaining + cut);
+    if (!rest) return -1;
+    const size_t al = conv->accepted ? strlen(conv->accepted) : 0;
+    const size_t tl = strlen(text);
+    char *acc = malloc(al + tl + 1);
+    if (!acc) {
+        free(rest);
+        return -1;
+    }
+    if (al) memcpy(acc, conv->accepted, al);
+    memcpy(acc + al, text, tl + 1);
+    free(conv->accepted);
+    conv->accepted = acc;
+    free(conv->remaining);
+    conv->remaining = rest;
+    conv->active = 1;
+
+    if (!*rest) {
+        conversion_finish_active(conv);
+        return 0;
+    }
+    const int n = hunmin_suggest_prefix(conv->ctx, rest);
+    if (n <= 0) {
+        conversion_finish_active(conv);
+        return 0;
+    }
+    conversion_set_display(conv, conv->accepted, conv->remaining);
+    return n;
+}
+
+const char *hunmin_conversion_finish(hunmin_conversion *conv) {
+    if (!conv) return NULL;
+    if (!conv->active) {
+        free(conv->display);
+        conv->display = NULL;
+        if (conv->ctx) hunmin_suggest_cancel(conv->ctx);
+        return NULL;
+    }
+    conversion_finish_active(conv);
+    return conv->display ? conv->display : "";
+}
+
+void hunmin_conversion_cancel(hunmin_conversion *conv) {
+    if (!conv) return;
+    free(conv->accepted);
+    conv->accepted = NULL;
+    free(conv->remaining);
+    conv->remaining = NULL;
+    free(conv->display);
+    conv->display = NULL;
+    conv->active = 0;
+    if (conv->ctx) hunmin_suggest_cancel(conv->ctx);
+}
+
+int hunmin_conversion_active(const hunmin_conversion *conv) {
+    return conv ? conv->active : 0;
+}
+
+const char *hunmin_conversion_display(const hunmin_conversion *conv) {
+    return (conv && conv->display) ? conv->display : "";
+}
+
+const char *hunmin_conversion_round(const hunmin_conversion *conv) {
+    return (conv && conv->remaining) ? conv->remaining : "";
+}
+
 /* --- Reverse lookup (FE22, issue #389) ---
  *
  * A selected Hanja string (one character or a word) becomes its Hangul

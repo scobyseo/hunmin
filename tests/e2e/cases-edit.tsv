@@ -25,8 +25,8 @@ dubeolsik	wnrsms skfRkwlg ksmfdmf dnfjfj gks wja qnRmfjadl djqtrlfmf{Return}	str
 dubeolsik	dkssud{BackSpace}ud{BackSpace}	stream
 # mode toggle is a boundary: 한/영 switch flushes the buffered word
 dubeolsik	dkssud^	stream
-# candidate window: type 간, open window, pick first candidate, commits 刊
-sin3-p2	kfc{F9}{Return}	stream	COMMIT:各
+# candidate window: type 각, open window, step to the first Hanja match, commits 各
+sin3-p2	kfc{F9}{Down}{Return}	stream	COMMIT:各
 # escape closes the candidate window without committing the candidate
 sin3-p2	kfc{F9}{Escape}	stream
 # backspace after full word buffer: type 한글, BS edits pending syllable

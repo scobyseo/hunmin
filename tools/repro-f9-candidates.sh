@@ -7,7 +7,7 @@
 #
 #   tools/repro-f9-candidates.sh [keys] [after]
 #
-#   keys    sin3-p2 keys for the syllable (default kfs = 간, 67 candidates)
+#   keys    sin3-p2 keys for the syllable (default kfs = 간, 68 candidates)
 #   after   comma-separated keys sent AFTER F9, to show the window still works:
 #           Down,Return / Page_Down,Return / Escape
 #
@@ -19,7 +19,7 @@
 # hunmin half of this path and neither can reach the crash:
 #
 #   * engine-d2-ui drives HunminState through fcitx5's testfrontend and asserts
-#     the InputPanel, and it DOES open the F9 window on 간 (67 candidates, see
+#     the InputPanel, and it DOES open the F9 window on 간 (68 candidates, see
 #     frontends/fcitx5/test/testhunminui.cpp). testfrontend has no UI addon, so
 #     nothing ever reads candidateList->label().
 #   * engine-d3-* runs the whole stack but tests/e2e/run-d3.sh lists classicui

@@ -1371,15 +1371,18 @@ event's own modifiers.
   `{F9}`/`{Return}`/`{Down}` named-keysym tokens (XK_F9 = 0xFFC6, not F5 — an
   earlier run sent F5 and the transcript read "F9 committed the syllable").
   Named keys must be braced: a bare `Return` is six Latin characters, and
-  `kfs{F9}Return` committed `간|ᅟᅥᆸ|ㅋ|더` instead of `刊` until it was
-  `kfs{F9}{Return}`. And F9 opens the window **asynchronously**, so the
+  `kfs{F9}Return` committed `간|ᅟᅥᆸ|ㅋ|더` instead of the candidate it was
+  meant to pick (刊 at the time, pre-FE21) until it was `kfs{F9}{Return}`. And
+  F9 opens the window **asynchronously**, so the
   injector settles 0.8s after it: a `Return` at the default 40ms arrives
   before `candidateActive()` is true, is not handled as a candidate key,
   flushes the source syllable to the client, and the rest lands as Latin
   garbage. The case file `tests/e2e/cases-candidate.tsv` carries a
   hand-written expected-commit column (the sim cannot type `{F9}`, so a
   sim-derived expectation would be a fiction); the expectations were verified
-  against `tools/repro-f9-candidates.sh` on the same build. Skips rc 77 like
+  against `tools/repro-f9-candidates.sh` on the same build, and re-measured on
+  the Linux desktop after FE21 made candidate 0 the buffer (#303): `{F9}{Return}`
+  commits 간 and `{F9}{Down},{Return}` commits 刊. Skips rc 77 like
   every D3 variant and shares the `reserve_display` reservation, so it cannot
   collide with a concurrent `engine-d3-x11` run.
   ⚠️ **What this test costs, measured 2026-10-15, and it is not free.**

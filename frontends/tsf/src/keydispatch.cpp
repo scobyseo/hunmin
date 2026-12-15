@@ -81,8 +81,11 @@ STDMETHODIMP CTextService::OnTestKeyDown(ITfContext *pic, WPARAM wParam, LPARAM 
          * selected Hanja is looked up in reverse (FE22). The suggest lookup
          * is a read of tables already in memory (plus a read-only selection
          * read where the platform has one). */
+        /* An open window answers the toggle without a lookup: a live
+         * conversion must not be reset by the test phase before the down
+         * phase cancels it (issue #303). */
         bool fallback = false, reverse = false;
-        eat = cand_->ListCount(pic, &fallback, &reverse) > 0 ? TRUE : FALSE;
+        eat = cand_->Active() || cand_->ListCount(pic, &fallback, &reverse) > 0 ? TRUE : FALSE;
     } else if (!hangulMode_ && !AutoswitchOn())
         /* The English passthrough (ruled 2026-11-02: with autoswitch ON the
          * engine keeps the keys so ReqMode8's E1 line can answer Hangul). Both key
@@ -364,7 +367,9 @@ void CTextService::ApplyLanguageKeyPress(ITfContext *pic, WPARAM wParam, LPARAM 
     const int fn = hunmin_buffered_preedit_special(preedit_, &ev);
     if (fn > 0) {
         /* The function performed. It is a boundary like any other action: what
-         * was composing belongs to the text before it. */
+         * was composing belongs to the text before it. A live conversion is
+         * delivered first, keeping what is shown (FE21). */
+        cand_->FinishConversion(pic);
         BoundaryFlush(pic);
         cand_->Close();
         if (pfEat)
@@ -608,6 +613,7 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
 #ifdef HUNMIN_TRACE
         TraceKey(ev, "", "", false);
 #endif
+        cand_->FinishConversion(pic);
         cand_->Close();
         BoundaryFlush(pic);
         if (pfEat)

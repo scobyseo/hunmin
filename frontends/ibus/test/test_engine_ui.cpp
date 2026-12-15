@@ -385,7 +385,9 @@ TEST_F(IbusUiTest, LookupTableIsPublishedForTheHanjaList) {
     EXPECT_EQ(table.page_size, std::min<guint>(9u, table.candidates.size()))
         << "the page is the host ceiling, and a shorter list keeps its own size";
     ASSERT_GT(table.candidates.size(), 9u) << "the case must exercise pagination";
-    EXPECT_EQ(table.candidates[0], "可");
+    /* FE21: row 0 is the round's buffer as Hangul; the match follows. */
+    EXPECT_EQ(table.candidates[0], "가");
+    EXPECT_EQ(table.candidates[1], "可");
     EXPECT_EQ(table.cursor, 0u);
     EXPECT_GT(captured_.shows, 0);
 
@@ -516,17 +518,21 @@ TEST_F(IbusUiTest, CandidateGlossRidesTheAuxiliaryTextAndTracksTheCursor) {
     captured_.aux.clear();
     ASSERT_TRUE(Key(IBUS_KEY_Hangul_Hanja));
     ASSERT_FALSE(captured_.aux.empty()) << "opening the list published no auxiliary text";
+    /* FE21 makes row 0 the Hangul buffer, which has no gloss; the first Hanja
+     * match is row 1, so the gloss appears once the cursor steps onto it. */
     const std::string gloss0 = hunmin_state_candidate_detail(state, 0);
-    ASSERT_FALSE(gloss0.empty()) << "가's first candidate carries a gloss in the data";
-    EXPECT_EQ(captured_.aux.back().text, gloss0);
-    EXPECT_TRUE(captured_.aux.back().visible);
-    /* The candidate text is unchanged by the gloss presentation. */
+    EXPECT_TRUE(gloss0.empty()) << "the buffer entry carries no gloss";
+    EXPECT_FALSE(captured_.aux.back().visible) << "no gloss on the Hangul entry";
+    EXPECT_EQ(captured_.aux.back().text, "");
     ASSERT_FALSE(captured_.tables.empty());
-    EXPECT_EQ(captured_.tables.back().candidates[0], "可");
+    EXPECT_EQ(captured_.tables.back().candidates[0], "가");
+    EXPECT_EQ(captured_.tables.back().candidates[1], "可");
 
     EXPECT_TRUE(Key(IBUS_KEY_Down));
     const std::string gloss1 = hunmin_state_candidate_detail(state, 1);
+    ASSERT_FALSE(gloss1.empty()) << "可 carries a gloss in the data";
     ASSERT_FALSE(captured_.aux.empty());
+    EXPECT_TRUE(captured_.aux.back().visible);
     EXPECT_EQ(captured_.aux.back().text, gloss1) << "the gloss must track the cursor";
     EXPECT_NE(gloss1, gloss0) << "the case must distinguish the two candidates' glosses";
 
@@ -536,8 +542,9 @@ TEST_F(IbusUiTest, CandidateGlossRidesTheAuxiliaryTextAndTracksTheCursor) {
     EXPECT_FALSE(captured_.aux.back().visible);
     EXPECT_EQ(captured_.aux.back().text, "");
 
-    /* Re-open and commit: the gloss clears on the commit path too. */
+    /* Re-open, step onto the match and commit: the gloss clears too. */
     ASSERT_TRUE(Key(IBUS_KEY_Hangul_Hanja));
+    EXPECT_TRUE(Key(IBUS_KEY_Down));
     EXPECT_TRUE(Key(IBUS_KEY_Return));
     ASSERT_FALSE(captured_.aux.empty());
     EXPECT_FALSE(captured_.aux.back().visible);
@@ -649,8 +656,41 @@ TEST_F(IbusUiTest, CandidateClickedCommitsTheChosenText) {
     EXPECT_GT(captured_.hides, 0);
 }
 
+/* FE21 partial conversion (#303) on the host surface: a selection publishes
+ * the remainder as the new table, the converted prefix + remainder as the
+ * preedit, and the Hanja key cancels the whole session in one gesture. */
+TEST_F(IbusUiTest, PartialSelectionReopensTheLookupTableOnTheRemainder) {
+    /* 대한민국의 in dubeolsik; the keys are engine-measured. */
+    Type("eogksalsrnrdml");
+    ASSERT_TRUE(Key(IBUS_KEY_Hangul_Hanja));
+    ASSERT_FALSE(captured_.tables.empty());
+    EXPECT_EQ(captured_.tables.back().candidates[0], "대한민국의");
+    EXPECT_EQ(captured_.tables.back().candidates[1], "大韓民國");
+
+    ASSERT_TRUE(Key(IBUS_KEY_Down));
+    const size_t showsBefore = captured_.shows;
+    captured_.commits.clear();
+    ASSERT_TRUE(Key(IBUS_KEY_Return));
+    ASSERT_FALSE(captured_.tables.empty());
+    EXPECT_TRUE(captured_.tables.back().visible) << "the table must stay shown";
+    EXPECT_EQ(captured_.tables.back().candidates[0], "의")
+        << "the round is the uncovered remainder";
+    ASSERT_FALSE(captured_.preedits.empty());
+    EXPECT_EQ(captured_.preedits.back().text, "大韓民國의");
+    EXPECT_TRUE(captured_.commits.empty()) << "nothing is delivered mid-session";
+    EXPECT_GT(captured_.shows, showsBefore) << "the host was not shown the new list";
+
+    /* The Hanja key cancels every round: the composition is the original
+     * Hangul again and no text reached the client. */
+    ASSERT_TRUE(Key(IBUS_KEY_Hangul_Hanja));
+    ASSERT_FALSE(captured_.preedits.empty());
+    EXPECT_EQ(captured_.preedits.back().text, "대한민국의");
+    EXPECT_TRUE(captured_.commits.empty());
+    EXPECT_GT(captured_.hides, 0) << "cancel must hide the host window";
+}
+
 /* Paging keys are the panel's vfuncs, not key events: the cursor moves by a
- * page and the published table says where Return will land. 가 has 64
+ * page and the published table says where Return will land. 가 has 65
  * candidates against a page of 9, so this is the pagination path. */
 TEST_F(IbusUiTest, PageDownAndPageUpMoveTheCursorByAPage) {
     Type("rk");

@@ -200,25 +200,31 @@ void scheduleEvent(Instance *instance) {
          * UX as IBus FE16 option A (issue #319). The expected string is the
          * same on both branches: U+4B0C's Unihan definition, from hanja.json. */
         const std::string pushedGloss = "the wind blows, blown by the wind";
+        // FE21: candidate 0 is the round's buffer as Hangul; the match comes
+        // next. 푸 has exactly one candidate in hanja.json, U+4B0C, and no
+        // frequency data -- asserted from the file rather than remembered.
+        FCITX_ASSERT(list->size() == 2) << list->size();
+        FCITX_ASSERT(list->candidate(0).text().toString() == "\ud478")
+            << "candidate 0 is the round's buffer, not '" << list->candidate(0).text().toString() << "'";
+        FCITX_ASSERT(list->candidate(1).text().toString() == "\u4b0c") << list->candidate(1).text().toString();
 #ifdef HUNMIN_FCITX_CANDIDATE_COMMENT
-        FCITX_ASSERT(list->candidate(0).comment().toString() == pushedGloss)
-            << "gloss is '" << list->candidate(0).comment().toString() << "'";
+        FCITX_ASSERT(list->candidate(1).comment().toString() == pushedGloss)
+            << "gloss is '" << list->candidate(1).comment().toString() << "'";
         // The comment branch must NOT also write auxDown: one gloss, one home.
         FCITX_ASSERT(ic->inputPanel().auxDown().empty()) << "comment branch wrote auxDown too";
 #else
+        // auxDown carries the CURSOR'S gloss; candidate 0 is the Hangul entry,
+        // so step onto the match before reading the slot.
+        tap(uuid, Key("Down"));
         FCITX_ASSERT(ic->inputPanel().auxDown().toString() == pushedGloss)
             << "auxDown gloss is '" << ic->inputPanel().auxDown().toString() << "'";
 #endif
-        // 푸 has exactly one candidate in hanja.json, U+4B0C, and no
-        // frequency data -- asserted from the file rather than remembered.
-        FCITX_ASSERT(list->size() == 1) << list->size();
-        FCITX_ASSERT(list->candidate(0).text().toString() == "\u4b0c") << list->candidate(0).text().toString();
 
         // Choosing a candidate commits the Hanja in place of the preedit it
         // came from. DisplayOnlyCandidateWord would silently drop it.
         // 푸's only candidate is U+4B0C, per hanja.json.
         tf->call<ITestFrontend::pushCommitExpectation>("\u4b0c");
-        list->candidate(0).select(ic);
+        list->candidate(1).select(ic);
         FCITX_ASSERT(!ic->inputPanel().candidateList()) << "choosing did not close the window";
 #ifndef HUNMIN_FCITX_CANDIDATE_COMMENT
         FCITX_ASSERT(ic->inputPanel().auxDown().empty()) << "choosing left a stale gloss in auxDown";
@@ -438,8 +444,12 @@ void scheduleEvent(Instance *instance) {
         FCITX_ASSERT(hanList) << "no window for 간";
         FCITX_ASSERT(hanList->layoutHint() == CandidateLayoutHint::Vertical)
             << "the candidate window must be vertical, not " << static_cast<int>(hanList->layoutHint());
-        FCITX_ASSERT(hanList->candidate(0).text().toString() == "\u520a")
-            << "first candidate is '" << hanList->candidate(0).text().toString() << "', expected 刊";
+        // FE21: candidate 0 is the round's buffer as Hangul, so the first
+        // dictionary match is index 1.
+        FCITX_ASSERT(hanList->candidate(0).text().toString() == "\uac04")
+            << "candidate 0 is the round's buffer, not '" << hanList->candidate(0).text().toString() << "'";
+        FCITX_ASSERT(hanList->candidate(1).text().toString() == "\u520a")
+            << "first match is '" << hanList->candidate(1).text().toString() << "', expected 刊";
 
         /* THE PAGE SIZE MUST NOT EXCEED FCITX5'S LABEL CEILING (issue #45).
          *
@@ -471,16 +481,20 @@ void scheduleEvent(Instance *instance) {
                                                    << "fcitx5 will abort";
             // Exact, so the cap cannot silently shrink a list that already
             // fits: the page is the whole list when it fits, the ceiling when
-            // it does not. 67 -> 10, and 푸's 1 -> 1.
+            // it does not. 간's 68 -> 10, and 푸's 2 -> 2.
             FCITX_ASSERT(common->pageSize() == std::min(common->totalSize(), 10))
                 << "page size " << common->pageSize() << " for a list of " << common->totalSize();
         }
 
-        // Down once moves the cursor to the second candidate, and the key is
-        // ours -- an arrow key that reached the engine would type a character.
+        // Down moves the cursor, and the key is ours -- an arrow key that
+        // reached the engine would type a character. Candidate 0 is the
+        // buffer (간), 1 is 刊, so 肝 is two steps down.
         FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(kbUuid, Key(FcitxKey_Down), false)) << "Down must be consumed by the candidate window";
         FCITX_ASSERT(hanList->cursorIndex() == 1) << "Down did not move the cursor (index " << hanList->cursorIndex() << ", size=" << hanList->size()
                                                   << ")";
+        FCITX_ASSERT(hanList->candidate(hanList->cursorIndex()).text().toString() == "\u520a") << "cursor is not on 刊";
+        FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(kbUuid, Key(FcitxKey_Down), false)) << "the second Down must be consumed too";
+        FCITX_ASSERT(hanList->cursorIndex() == 2) << "the second Down did not move the cursor";
         FCITX_ASSERT(hanList->candidate(hanList->cursorIndex()).text().toString() == "\u809d") << "cursor is not on 肝";
 
         // Return commits the candidate under the cursor and closes the window,
@@ -508,6 +522,89 @@ void scheduleEvent(Instance *instance) {
         instance->deactivate();
         instance->activate();
 
+        // --- FE21 partial conversion (issue #303): a selection converts
+        // exactly its span, the remainder keeps composing, the window
+        // re-opens on it, and the Hanja key undoes every round.
+        //
+        // 대한민국의 -> 大韓民國 (consumed 12 bytes) leaves 의 composing, and
+        // 의 has candidates of its own, so the re-open round is observable.
+        // The keys come from tools/jamo-keytable.py, not from a hand map.
+        auto convUuid = tf->call<ITestFrontend::createInputContext>("convapp");
+        FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(convUuid, Key("Control+space"), false));
+        auto *cic = instance->inputContextManager().findByUUID(convUuid);
+        FCITX_ASSERT(cic) << "no input context for the conversion test";
+        FCITX_ASSERT(instance->inputMethod(cic) == "hunmin");
+        for (const char *k : {"u", "e", "m", "f", "s", "i", "d", "s", "k", "b", "c", "j", "i", "d"}) {
+            tap(convUuid, Key(k));
+        }
+        FCITX_ASSERT(panelOf(cic).toString() == "\ub300\ud55c\ubbfc\uad6d\uc758")
+            << "setup did not compose: '" << panelOf(cic).toString() << "'";
+        FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(convUuid, Key(FcitxKey_F9), false));
+        auto convList = cic->inputPanel().candidateList();
+        FCITX_ASSERT(convList) << "F9 on 대한민국의 must open the window";
+        FCITX_ASSERT(convList->size() >= 2) << "no prefix candidate for 대한민국의";
+        FCITX_ASSERT(convList->candidate(0).text().toString() == "\ub300\ud55c\ubbfc\uad6d\uc758")
+            << "candidate 0 is '" << convList->candidate(0).text().toString() << "'";
+        FCITX_ASSERT(convList->candidate(1).text().toString() == "\u5927\u97d3\u6c11\u570b")
+            << "longest match is '" << convList->candidate(1).text().toString() << "'";
+
+        // Left/Right step the match length, shorter/longer (T4-2).
+        FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(convUuid, Key(FcitxKey_Left), false));
+        convList = cic->inputPanel().candidateList();
+        FCITX_ASSERT(convList && convList->candidate(1).text().toString() != "\u5927\u97d3\u6c11\u570b")
+            << "Left did not step to a shorter match";
+        FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(convUuid, Key(FcitxKey_Right), false));
+        convList = cic->inputPanel().candidateList();
+        FCITX_ASSERT(convList && convList->candidate(1).text().toString() == "\u5927\u97d3\u6c11\u570b")
+            << "Right did not step back to the longest match";
+
+        // Choose the match: the converted span lands, the remainder keeps
+        // composing, and the window re-opens on it.
+        convList->candidate(1).select(cic);
+        FCITX_ASSERT(panelOf(cic).toString() == "\u5927\u97d3\u6c11\u570b\uc758")
+            << "the remainder must keep composing, got '" << panelOf(cic).toString() << "'";
+        convList = cic->inputPanel().candidateList();
+        FCITX_ASSERT(convList) << "the window did not re-open on the remainder";
+        FCITX_ASSERT(convList->candidate(0).text().toString() == "\uc758")
+            << "the re-opened round is '" << convList->candidate(0).text().toString() << "'";
+
+        // The Hanja key during a conversion cancels it in one gesture: every
+        // round chosen is undone and the original Hangul buffer is back.
+        FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(convUuid, Key(FcitxKey_F9), false));
+        FCITX_ASSERT(!cic->inputPanel().candidateList()) << "cancel left the window open";
+        FCITX_ASSERT(panelOf(cic).toString() == "\ub300\ud55c\ubbfc\uad6d\uc758")
+            << "cancel did not restore the buffer, got '" << panelOf(cic).toString() << "'";
+
+        // Choose again and end with Escape: what is shown is kept, delivered
+        // as one commit rather than round by round.
+        FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(convUuid, Key(FcitxKey_F9), false));
+        convList = cic->inputPanel().candidateList();
+        FCITX_ASSERT(convList) << "the second F9 did not re-open";
+        convList->candidate(1).select(cic);
+        FCITX_ASSERT(panelOf(cic).toString() == "\u5927\u97d3\u6c11\u570b\uc758");
+        tf->call<ITestFrontend::pushCommitExpectation>("\u5927\u97d3\u6c11\u570b\uc758");
+        FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(convUuid, Key(FcitxKey_Escape), false));
+        FCITX_ASSERT(!cic->inputPanel().candidateList()) << "Escape left the window open";
+        FCITX_ASSERT(panelOf(cic).toString().empty()) << "Escape left the composition behind";
+
+        // A remainder with no candidates ends the conversion: the shown text
+        // (converted prefix + Hangul remainder) is committed and the window
+        // closes. 일반적으로 -> 一般的 leaves 으로, which has no table entry.
+        for (const char *k : {"j", "d", "w", ";", "f", "s", "l", "r", "c", "j", "g", "y", "v"}) {
+            tap(convUuid, Key(k));
+        }
+        FCITX_ASSERT(panelOf(cic).toString() == "\uc77c\ubc18\uc801\uc73c\ub85c")
+            << "setup did not compose: '" << panelOf(cic).toString() << "'";
+        FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(convUuid, Key(FcitxKey_F9), false));
+        convList = cic->inputPanel().candidateList();
+        FCITX_ASSERT(convList && convList->size() >= 2);
+        FCITX_ASSERT(convList->candidate(1).text().toString() == "\u4e00\u822c\u7684")
+            << "longest match is '" << convList->candidate(1).text().toString() << "'";
+        tf->call<ITestFrontend::pushCommitExpectation>("\u4e00\u822c\u7684\uc73c\ub85c");
+        convList->candidate(1).select(cic);
+        FCITX_ASSERT(!cic->inputPanel().candidateList())
+            << "the window stayed open with no candidates for the remainder";
+        FCITX_ASSERT(panelOf(cic).toString().empty()) << "the finished conversion left a preedit";
         // --- FE22 reverse Hanja selection: with no composition, F9 offers the
         // Hangul readings of the surrounding selection only where the client
         // advertises SurroundingText, and choosing one replaces the selection.

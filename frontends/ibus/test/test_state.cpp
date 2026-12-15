@@ -231,9 +231,12 @@ TEST_F(IbusStateTest, CandidateListOpensForTheComposingWord) {
     Type("rk");
     ASSERT_EQ(rec_.preedit, "가");
     EXPECT_EQ(hunmin_state_toggle_candidates(state_), 1);
-    ASSERT_GT(hunmin_state_candidate_count(state_), 0);
-    EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 0)), "可")
-        << "upstream frequency order, first entry";
+    ASSERT_GT(hunmin_state_candidate_count(state_), 1);
+    /* FE21: row 0 is the round's buffer as Hangul; the match follows. */
+    EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 0)), "가")
+        << "candidate 0 is the round's buffer";
+    EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 1)), "可")
+        << "upstream frequency order, first match";
     EXPECT_EQ(rec_.list_events, 1);
     EXPECT_TRUE(rec_.list_open);
     EXPECT_EQ(hunmin_state_candidate_cursor(state_), 0);
@@ -250,6 +253,82 @@ TEST_F(IbusStateTest, CandidateListOpensForTheComposingWord) {
     EXPECT_EQ(rec_.preedit, "") << "the composition the candidate came from is dropped";
     EXPECT_FALSE(rec_.list_open);
     EXPECT_EQ(hunmin_state_candidate_count(state_), 0);
+}
+
+/* FE21 partial conversion (#303): a selection converts exactly its span, the
+ * remainder keeps composing, the window re-opens on it, the Hanja key cancels
+ * every round, Escape keeps what is shown, and a boundary finishes the session
+ * with one commit. dubeolsik keys checked against hunmin-sim. */
+TEST_F(IbusStateTest, PartialSelectionReopensOnTheRemainderAndTheHanjaKeyCancels) {
+    const char *kDaehan = "eogksalsrnrdml"; /* 대한민국의 (dubeolsik, engine-measured) */
+    Type(kDaehan);
+    ASSERT_EQ(rec_.preedit, "대한민국의");
+    ASSERT_EQ(hunmin_state_toggle_candidates(state_), 1);
+    ASSERT_GT(hunmin_state_candidate_count(state_), 1);
+    EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 0)), "대한민국의");
+    EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 1)), "大韓民國");
+
+    /* Left/Right step the match; Up/Down stay the cursor (T4-2). */
+    EXPECT_EQ(Named(HUNMIN_KEY_LEFT), 1);
+    EXPECT_NE(std::string(hunmin_state_candidate_text(state_, 1)), "大韓民國");
+    EXPECT_EQ(Named(HUNMIN_KEY_RIGHT), 1);
+    EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 1)), "大韓民國");
+    EXPECT_EQ(Named(HUNMIN_KEY_DOWN), 1);
+    EXPECT_EQ(hunmin_state_candidate_cursor(state_), 1);
+    EXPECT_EQ(Named(HUNMIN_KEY_UP), 1);
+    EXPECT_EQ(hunmin_state_candidate_cursor(state_), 0);
+
+    /* One round: 大韓民國 converts, 의 keeps composing, the list re-opens. */
+    EXPECT_EQ(Named(HUNMIN_KEY_DOWN), 1);
+    rec_.Clear();
+    EXPECT_EQ(Named(HUNMIN_KEY_ENTER), 1);
+    EXPECT_TRUE(rec_.list_open) << "the window did not re-open on the remainder";
+    EXPECT_EQ(rec_.preedit, "大韓民國의");
+    EXPECT_EQ(std::string(hunmin_state_preedit(state_)), "大韓民國의")
+        << "the preedit getter must report the conversion display";
+    ASSERT_GT(hunmin_state_candidate_count(state_), 0);
+    EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 0)), "의");
+    EXPECT_TRUE(rec_.committed.empty()) << "nothing is delivered mid-session";
+
+    /* The Hanja key cancels every round; the layer still holds the buffer. */
+    EXPECT_EQ(hunmin_state_toggle_candidates(state_), 1);
+    EXPECT_FALSE(rec_.list_open);
+    EXPECT_EQ(rec_.preedit, "대한민국의");
+    EXPECT_TRUE(rec_.committed.empty());
+
+    /* Escape ends the conversion keeping what is shown: one commit. */
+    ASSERT_EQ(hunmin_state_toggle_candidates(state_), 1);
+    EXPECT_EQ(Named(HUNMIN_KEY_DOWN), 1);
+    EXPECT_EQ(Named(HUNMIN_KEY_ENTER), 1);
+    ASSERT_TRUE(rec_.list_open);
+    rec_.Clear();
+    EXPECT_EQ(Named(HUNMIN_KEY_ESCAPE), 1);
+    EXPECT_FALSE(rec_.list_open);
+    EXPECT_EQ(rec_.committed, "大韓民國의");
+    EXPECT_EQ(rec_.preedit, "");
+
+    /* Consuming the buffer: row 0 of the remainder round keeps 의 as typed. */
+    Type(kDaehan);
+    ASSERT_EQ(hunmin_state_toggle_candidates(state_), 1);
+    EXPECT_EQ(Named(HUNMIN_KEY_DOWN), 1);
+    EXPECT_EQ(Named(HUNMIN_KEY_ENTER), 1);
+    ASSERT_TRUE(rec_.list_open);
+    rec_.Clear();
+    EXPECT_EQ(Named(HUNMIN_KEY_ENTER), 1);
+    EXPECT_EQ(rec_.committed, "大韓民國의");
+    EXPECT_EQ(rec_.preedit, "");
+    EXPECT_FALSE(rec_.list_open);
+
+    /* A boundary (space) finishes the session with what is shown. */
+    Type(kDaehan);
+    ASSERT_EQ(hunmin_state_toggle_candidates(state_), 1);
+    EXPECT_EQ(Named(HUNMIN_KEY_DOWN), 1);
+    EXPECT_EQ(Named(HUNMIN_KEY_ENTER), 1);
+    ASSERT_TRUE(rec_.list_open);
+    rec_.Clear();
+    EXPECT_EQ(Key(' '), 0);
+    EXPECT_EQ(rec_.committed, "大韓民國의");
+    EXPECT_EQ(rec_.preedit, "");
 }
 
 TEST_F(IbusStateTest, CandidateKeyWithoutCandidatesIsDeclined) {
