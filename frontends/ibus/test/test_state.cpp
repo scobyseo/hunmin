@@ -21,6 +21,8 @@
 #include <hunmin.h>
 
 #include <string>
+#include <utility>
+#include <vector>
 
 extern "C" {
 #include "hunmin_state.h"
@@ -35,6 +37,7 @@ struct Recording {
     int cursor = -1;
     int list_events = 0;
     bool list_open = false;
+    std::vector<std::pair<int, unsigned int>> deleted; /* FE22 */
 
     void Clear() {
         committed.clear();
@@ -57,6 +60,10 @@ void on_candidates(void *user, int open) {
     ++r->list_events;
 }
 
+void on_delete_surrounding(void *user, int offset, unsigned int nchars) {
+    static_cast<Recording *>(user)->deleted.emplace_back(offset, nchars);
+}
+
 class IbusStateTest : public ::testing::Test {
 protected:
     void SetUp() override {
@@ -66,6 +73,7 @@ protected:
         sink_.commit = on_commit;
         sink_.preedit = on_preedit;
         sink_.candidates = on_candidates;
+        sink_.delete_surrounding = on_delete_surrounding;
         hunmin_state_set_sink(state_, &sink_);
     }
 
@@ -248,6 +256,40 @@ TEST_F(IbusStateTest, CandidateKeyWithoutCandidatesIsDeclined) {
     EXPECT_EQ(hunmin_state_toggle_candidates(state_), 0)
         << "F9 with nothing composing reaches the client";
     EXPECT_EQ(rec_.list_events, 0);
+}
+
+/* FE22: with no composition and a host-provided selection, the Hanja key
+ * offers the reverse readings and choosing one deletes that selection before
+ * committing the chosen Hangul text. 水 -> 수; 樂 offers all four readings. */
+TEST_F(IbusStateTest, ReverseHanjaSelectionOffersReadingsAndReplacesSelection) {
+    hunmin_state_set_selection(state_, "\xE6\xB0\xB4", -1, 1);
+    rec_.deleted.clear();
+    ASSERT_EQ(hunmin_state_toggle_candidates(state_), 1);
+    ASSERT_EQ(hunmin_state_candidate_count(state_), 1);
+    EXPECT_STREQ(hunmin_state_candidate_text(state_, 0), "\xEC\x88\x98");
+    EXPECT_TRUE(rec_.list_open);
+
+    rec_.Clear();
+    EXPECT_EQ(Named(HUNMIN_KEY_ENTER), 1);
+    EXPECT_EQ(rec_.committed, "\xEC\x88\x98");
+    ASSERT_EQ(rec_.deleted.size(), 1u);
+    EXPECT_EQ(rec_.deleted[0].first, -1);
+    EXPECT_EQ(rec_.deleted[0].second, 1u);
+    EXPECT_FALSE(rec_.list_open);
+
+    /* Ambiguous Hanja lists every reading in table order; without a deletable
+     * selection the key is declined. */
+    hunmin_state_set_selection(state_, "\xE6\xA8\x82", -1, 1);
+    ASSERT_EQ(hunmin_state_toggle_candidates(state_), 1);
+    EXPECT_EQ(hunmin_state_candidate_count(state_), 4);
+    EXPECT_STREQ(hunmin_state_candidate_text(state_, 0), "\xEB\x82\x99");
+    EXPECT_EQ(Named(HUNMIN_KEY_ESCAPE), 1);
+
+    sink_.delete_surrounding = nullptr;
+    hunmin_state_set_sink(state_, &sink_);
+    hunmin_state_set_selection(state_, "\xE6\xB0\xB4", -1, 1);
+    EXPECT_EQ(hunmin_state_toggle_candidates(state_), 0)
+        << "a host that cannot replace a selection gets no reverse list";
 }
 
 TEST_F(IbusStateTest, EscapeClosesTheListWithoutCommitting) {

@@ -370,6 +370,34 @@ class HunminAdapterTest {
     }
 
     @Test
+    fun `reverse Hanja selection replaces only a readable selection`() {
+        val ic = RecordingInputConnection()
+        val engine = HunminAdapter(ctx, "sin3-p2")
+        // FE22 via JNI: 手 -> 수 (one reading) and 根本 -> 근본 (krdict word).
+        assertEquals(1, engine.suggestReverse("手"))
+        assertEquals("수", engine.suggestText(0))
+        assertEquals(1, engine.suggestReverse("根本"))
+        assertEquals("근본", engine.suggestText(0))
+        assertEquals(0, engine.suggestReverse("not hanja"))
+
+        // A client whose getSelectedText returns null cannot be read: no commit.
+        ic.selectionEnabled = true
+        ic.selectedText = null
+        assertEquals("", engine.selectedText(ic))
+        assertFalse(engine.replaceSelection(ic, "수"))
+        assertTrue(ic.commits.isEmpty())
+
+        // A client that provides a selection is replaced with the reading.
+        ic.selectedText = "水"
+        assertEquals("水", engine.selectedText(ic))
+        assertTrue(engine.replaceSelection(ic, "수"))
+        assertEquals(listOf("수"), ic.commits)
+        assertTrue("selection-capable client must not count as an I9 violation: ${ic.violations}",
+            ic.violations.isEmpty())
+        engine.close()
+    }
+
+    @Test
     fun `a Hanja commit replaces the composition, never appends after it`() {
         // Bug 3's core: the Hanja broadcast path commits through commitHanja.
         // If it did not take the in-flight composition first, the Hangul would

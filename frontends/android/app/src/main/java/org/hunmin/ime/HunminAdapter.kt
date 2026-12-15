@@ -19,9 +19,11 @@
  *    function row is a modifier combination — so the trigger has to be chosen
  *    per-device or deferred to P3's own decision. tools/keymap-fixture.py
  *    declares F9 in ANDROID_UNREACHABLE for exactly this reason.
- *  - No surrounding text. Invariant I9: many Android clients implement
- *    getTextBeforeCursor badly or not at all, and the Fcitx5 addon is forbidden
- *    from reading it for the same reason.
+ *  - No surrounding text on the forward path. Invariant I9: many Android
+ *    clients implement getTextBeforeCursor badly or not at all. FE22's reverse
+ *    Hanja selection is the one capability-scoped exception: it reads
+ *    getSelectedText() only when the Hanja key is pressed with no composition
+ *    and replaces the selection only when the client supplied one.
  *
  * This class holds the hunmin_ic, one per InputConnection, and nothing else
  * does. Two visible editors must not share a composition buffer.
@@ -95,6 +97,7 @@ class HunminAdapter(
         fun layerSpecialChord(layer: Long, fn: Int): Int
         // Hanja candidates (P3)
         fun suggestCount(ctx: Long, hangul: String): Int
+        fun suggestReverse(ctx: Long, hanja: String): Int
         fun suggestText(ctx: Long, i: Int): String
         fun suggestDetail(ctx: Long, i: Int): String
         fun suggestKind(ctx: Long, i: Int): String
@@ -139,6 +142,7 @@ class HunminAdapter(
             HunminNativeBridge.nativeLayerSpecialChord(layer, fn)
         // Hanja candidates (P3)
         override fun suggestCount(ctx: Long, hangul: String) = HunminNativeBridge.nativeSuggestCount(ctx, hangul)
+        override fun suggestReverse(ctx: Long, hanja: String) = HunminNativeBridge.nativeSuggestReverse(ctx, hanja)
         override fun suggestText(ctx: Long, i: Int) = HunminNativeBridge.nativeSuggestText(ctx, i)
         override fun suggestDetail(ctx: Long, i: Int) = HunminNativeBridge.nativeSuggestDetail(ctx, i)
         override fun suggestKind(ctx: Long, i: Int) = HunminNativeBridge.nativeSuggestKind(ctx, i)
@@ -472,6 +476,33 @@ class HunminAdapter(
     }
 
     /**
+     * FE22: the client's currently selected text, or "" when this client does
+     * not provide one (getSelectedText returns null or throws). No surrounding
+     * text is read here — only the selection, on the Hanja-key path.
+     */
+    fun selectedText(ic_: InputConnection): String =
+        try {
+            ic_.getSelectedText(0)?.toString().orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+
+    /**
+     * FE22: replace the current selection with [text]. Returns false and makes
+     * no commit when the client has no readable/selected text, so a platform
+     * that cannot replace the selection leaves the document untouched.
+     */
+    fun replaceSelection(ic_: InputConnection, text: String): Boolean {
+        if (text.isEmpty()) return false
+        if (selectedText(ic_).isEmpty()) return false
+        return try {
+            ic_.commitText(text, 1)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
      * Invariant 5: commit text that came from outside the keyboard.
      *
      * Voice input lands here and nowhere else. The whole point is that this
@@ -506,6 +537,9 @@ class HunminAdapter(
 
     /** Get the number of Hanja candidates for the given Hangul text. */
     fun suggestCount(hangul: String): Int = native.suggestCount(ctx, hangul)
+
+    /** FE22: get the Hangul reading candidates for selected Hanja text. */
+    fun suggestReverse(hanja: String): Int = native.suggestReverse(ctx, hanja)
 
     /** Get the Hanja candidate text at index [i]. */
     fun suggestText(i: Int): String = native.suggestText(ctx, i)

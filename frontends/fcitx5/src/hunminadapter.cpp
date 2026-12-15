@@ -27,7 +27,9 @@
 #include <fcitx/inputmethodgroup.h>
 #include <fcitx/inputmethodmanager.h>
 #include <fcitx/inputpanel.h>
+#include <fcitx/surroundingtext.h>
 #include <fcitx/text.h>
+#include <algorithm>
 #include <chrono>
 #include <fstream>
 
@@ -225,24 +227,48 @@ public:
      * The candidate list is held per-context, because it belongs to the
      * preedit that produced it and must not leak across focus changes. */
     bool openCandidates() {
+        candidateReverse_ = false;
         const char *shown = hunmin_buffered_preedit_display(preedit_);
-        if (!shown || !*shown) {
+        if (shown && *shown) {
+            candidateCount_ = hunmin_suggest_count(engine_->ctx(), shown);
+            if (candidateCount_ <= 0) {
+                return false;
+            }
+            /* Keep the Hangul we looked up: a boundary flush would commit it,
+             * and the window has to stay anchored to the preedit, not to a
+             * committed string. */
+            candidateSource_ = shown;
+            updateCandidateList();
+            return true;
+        }
+        /* FE22: with no composition, a client selection of Hanja converts
+         * back to Hangul. This is the one capability-scoped selection read;
+         * a client that does not advertise SurroundingText (or has no
+         * selection) gets no window and F9 stays the client's key (I9). */
+        if (!ic_->capabilityFlags().test(CapabilityFlag::SurroundingText)) {
             return false;
         }
-        candidateCount_ = hunmin_suggest_count(engine_->ctx(), shown);
+        const SurroundingText &sur = ic_->surroundingText();
+        if (!sur.isValid()) {
+            return false;
+        }
+        const std::string selected = sur.selectedText();
+        if (selected.empty()) {
+            return false;
+        }
+        candidateCount_ = hunmin_suggest_reverse(engine_->ctx(), selected.c_str());
         if (candidateCount_ <= 0) {
             return false;
         }
-        /* Keep the Hangul we looked up: a boundary flush would commit it,
-         * and the window has to stay anchored to the preedit, not to a
-         * committed string. */
-        candidateSource_ = shown;
+        candidateReverse_ = true;
+        candidateSource_ = selected;
         updateCandidateList();
         return true;
     }
 
     void closeCandidates() {
         candidateCount_ = 0;
+        candidateReverse_ = false;
         candidateSource_.clear();
         if (preedit_) {
             // nullptr clears the window. CandidateList is abstract, so there
@@ -263,6 +289,30 @@ public:
      * that has to happen -- no deleteSurroundingText, which PLAN.md's P3 note
      * rules out for the F9 flow. */
     void commitCandidate(const std::string &hanja) {
+        if (candidateReverse_) {
+            /* FE22: replace the selected Hanja text with the chosen Hangul
+             * reading. The selection is re-read; a client whose selection moved
+             * or vanished gets no edit rather than an insert at the caret. */
+            const SurroundingText &sur = ic_->surroundingText();
+            const bool readable = ic_->capabilityFlags().test(CapabilityFlag::SurroundingText) && sur.isValid();
+            const std::string selected = readable ? sur.selectedText() : std::string();
+            if (!readable || selected.empty() || selected != candidateSource_) {
+                closeCandidates();
+                updateUI();
+                return;
+            }
+            const unsigned int cursor = sur.cursor();
+            const unsigned int anchor = sur.anchor();
+            const unsigned int start = std::min(cursor, anchor);
+            const unsigned int count = (cursor > anchor ? cursor - anchor : anchor - cursor);
+            const int offset = -static_cast<int>(cursor - start);
+            ic_->deleteSurroundingText(offset, count);
+            ic_->surroundingText().deleteText(offset, count);
+            closeCandidates();
+            ic_->commitString(hanja);
+            updateUI();
+            return;
+        }
         if (preedit_) {
             // Drop what was composing first, so the preedit the client sees
             // afterwards is empty rather than the source Hangul.
@@ -714,6 +764,7 @@ private:
     int policy_ = -1; /* HUNMIN_COMMIT_*, the policy preedit_ was built with */
     std::string layout_;
     int candidateCount_ = 0;
+    bool candidateReverse_ = false;
     std::string candidateSource_;
 };
 

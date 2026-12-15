@@ -84,8 +84,8 @@ one character at a time).
   that refuses the selection read or replace leaves the key a pass-through or
   the document unchanged — the mock has cases for both refusals. The forward
   path above is untouched and never requires surrounding text (I9); the
-  capability table is in DESIGN-FRONTEND.md §5.4, and the live host round is
-  `[device]`.
+  capability table (all four frontends, each capability-gated) is in
+  DESIGN-FRONTEND.md §5.4, and the live host round is `[device]`.
 - **Boundaries close the window.** A mode toggle (or a settings-Apply
   rebuild, issue #71) is a composition boundary: the candidate list belongs
   to the composition being flushed, so it closes with it and the buffered
