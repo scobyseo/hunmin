@@ -89,6 +89,7 @@ struct HunminTsfSnapshot {
     int candCursor = 0; /* global 0-based cursor */
     int candTop = 0; /* first index of the visible 10-row page */
     bool candFallback = false;
+    bool candReverse = false; /* FE22: the list is the selected Hanja's readings */
     std::string candSource;
 };
 
@@ -193,6 +194,13 @@ struct CandBackend {
      * thread's GUITHREADINFO caret. Screen coordinates out. False means
      * the host reported nothing drawable - the popup hide path. */
     virtual bool CaretRect(ITfContext *pic, RECT *rcOut, bool *haveCaretOut, GUITHREADINFO *gtiOut) = 0;
+    /* FE22: read the client's current selection through the platform's
+     * selection API (ITfContext/ITfRange). False when the platform refuses
+     * or has no selection surface; an empty selection is true with "". */
+    virtual bool ReadSelection(ITfContext *pic, std::string *utf8Out) = 0;
+    /* FE22: replace a non-empty selection with the chosen Hangul reading.
+     * False when the selection cannot be read/replaced (nothing written). */
+    virtual bool ReplaceSelection(ITfContext *pic, const std::wstring &text) = 0;
 };
 
 /* The candidate flow the shell drives (issue #67): the open/close/motion
@@ -218,8 +226,10 @@ struct Candidates {
      * one decision): the whole buffered word is looked up first, and when
      * that yields 0 while the word has more than one syllable, the LAST
      * syllable is looked up instead (issue #100). *fallback returns true
-     * when the list would anchor to the last syllable. */
-    virtual int ListCount(bool *fallback) = 0;
+     * when the list would anchor to the last syllable. With no composition
+     * it reads the client selection and looks the Hanja up in reverse
+     * (FE22); *reverse returns true for that list. */
+    virtual int ListCount(ITfContext *pic, bool *fallback, bool *reverse) = 0;
     /* The tier-F1 observation channel: fold the flow's own state into
      * the shell's snapshot (the cand* fields). */
     virtual void Observe(HunminTsfSnapshot *out) = 0;
@@ -320,6 +330,8 @@ public:
     Delivery *ActiveDelivery() override { return delivery_; }
     hunmin_ctx *EngineContext() override { return ctx_; }
     bool CaretRect(ITfContext *pic, RECT *rcOut, bool *haveCaretOut, GUITHREADINFO *gtiOut) override;
+    bool ReadSelection(ITfContext *pic, std::string *utf8Out) override;
+    bool ReplaceSelection(ITfContext *pic, const std::wstring &text) override;
     /* HunminDeliveryRegistry */
     void RegisterDeliveryFactory(HunminDeliveryFactory *factory) override;
     bool UseDelivery(const char *name) override;
@@ -347,6 +359,8 @@ private:
     /* The boundary insert and the caret-rect fetch edit sessions. */
     class FlushSession;
     class RectSession;
+    class SelectionReadSession;
+    class SelectionReplaceSession;
     /* Issue #144: take back the text a non-edit host fused into its document
      * when it terminated our composition, so the next composition replaces it
      * rather than appending after it. */

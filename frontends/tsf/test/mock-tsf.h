@@ -328,6 +328,10 @@ public:
     // nothing; otherwise GetValue returns an ITfInputScope over these scopes.
     std::vector<InputScope> inputScopes;
     int inputScopeReads = 0;
+    /* FE22: a host with no usable selection surface can refuse the read.
+     * S_OK is the default (the ordinary mock host); tests set a failure to
+     * assert the Hanja key no-ops where the platform cannot read it. */
+    HRESULT getSelectionHr = S_OK;
 
     // Composition channel (issue #98): what StartComposition/EndComposition
     // did, the rewritten composition text per SetText through a composition
@@ -375,6 +379,8 @@ public:
         (void)ec;
         if (pcFetched)
             *pcFetched = 0;
+        if (FAILED(getSelectionHr))
+            return getSelectionHr;
         if (ulIndex != TF_DEFAULT_SELECTION || ulCount < 1 || !pSelection)
             return E_INVALIDARG;
         // The adapter reads .range only; .style stays the default selection

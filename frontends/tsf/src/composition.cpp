@@ -597,6 +597,147 @@ private:
     CTextService *svc_;
 };
 
+/* FE22 selection read: one read-only edit session over the current
+ * selection, through TSF's own ITfRange::GetText (never surrounding text).
+ * The loop grows the buffer until GetText reports fewer than cchMax chars,
+ * so a Hanja word longer than the first allocation is read whole. A host
+ * that refuses GetSelection/GetText leaves ok false and the key no-ops. */
+class CTextService::SelectionReadSession : public ITfEditSession {
+public:
+    explicit SelectionReadSession(ITfContext *ctx) : ref_(1), ctx_(ctx) {}
+    STDMETHOD(QueryInterface)(REFIID riid, void **ppv) override {
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfEditSession)) {
+            *ppv = this;
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHOD_(ULONG, AddRef)() override { return (ULONG)InterlockedIncrement(&ref_); }
+    STDMETHOD_(ULONG, Release)() override {
+        ULONG r = (ULONG)InterlockedDecrement(&ref_);
+        if (r == 0)
+            delete this;
+        return r;
+    }
+    STDMETHOD(DoEditSession)(TfEditCookie ec) override {
+        TF_SELECTION sel;
+        ULONG fetched = 0;
+        if (FAILED(ctx_->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) || fetched != 1 || !sel.range)
+            return S_OK;
+        ULONG cap = 256;
+        for (;;) {
+            std::wstring buf((size_t)cap, L'\0');
+            ULONG got = 0;
+            HRESULT hr = sel.range->GetText(ec, 0, &buf[0], cap, &got);
+            if (FAILED(hr))
+                break;
+            if (got < cap || cap >= 4096) {
+                buf.resize((size_t)got);
+                text_.swap(buf);
+                ok_ = true;
+                break;
+            }
+            cap *= 2;
+        }
+        sel.range->Release();
+        return S_OK;
+    }
+    bool ok() const { return ok_; }
+    const std::wstring &text() const { return text_; }
+
+private:
+    LONG ref_;
+    ITfContext *ctx_;
+    std::wstring text_;
+    bool ok_ = false;
+};
+
+/* FE22 selection replace: one read-write edit session replaces a NON-empty
+ * selection with the chosen reading, collapses the caret after it and hands
+ * the selection back. The non-empty check keeps a host whose selection moved
+ * to a caret from receiving an insert where the user expected a replace. */
+class CTextService::SelectionReplaceSession : public ITfEditSession {
+public:
+    SelectionReplaceSession(ITfContext *ctx, const std::wstring &text) : ref_(1), ctx_(ctx), text_(text) {}
+    STDMETHOD(QueryInterface)(REFIID riid, void **ppv) override {
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfEditSession)) {
+            *ppv = this;
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHOD_(ULONG, AddRef)() override { return (ULONG)InterlockedIncrement(&ref_); }
+    STDMETHOD_(ULONG, Release)() override {
+        ULONG r = (ULONG)InterlockedDecrement(&ref_);
+        if (r == 0)
+            delete this;
+        return r;
+    }
+    STDMETHOD(DoEditSession)(TfEditCookie ec) override {
+        TF_SELECTION sel;
+        ULONG fetched = 0;
+        if (FAILED(ctx_->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) || fetched != 1 || !sel.range)
+            return S_OK;
+        WCHAR probe = 0;
+        ULONG covered = 0;
+        if (SUCCEEDED(sel.range->GetText(ec, 0, &probe, 1, &covered)) && covered > 0) {
+            if (SUCCEEDED(sel.range->SetText(ec, 0, text_.c_str(), -1))) {
+                sel.range->Collapse(ec, TF_ANCHOR_END);
+                TF_SELECTION ns = {};
+                ns.range = sel.range;
+                ns.style.ase = TF_AE_END;
+                ns.style.fInterimChar = FALSE;
+                ctx_->SetSelection(ec, 1, &ns);
+                ok_ = true;
+            }
+        }
+        sel.range->Release();
+        return S_OK;
+    }
+    bool ok() const { return ok_; }
+
+private:
+    LONG ref_;
+    ITfContext *ctx_;
+    std::wstring text_;
+    bool ok_ = false;
+};
+
+bool CTextService::ReadSelection(ITfContext *pic, std::string *utf8Out) {
+    if (utf8Out)
+        utf8Out->clear();
+    if (!pic)
+        return false;
+    SelectionReadSession *rs = new SelectionReadSession(pic);
+    HRESULT hr = S_OK;
+    pic->RequestEditSession(clientId_, rs, TF_ES_SYNC | TF_ES_READ, &hr);
+    const bool ok = SUCCEEDED(hr) && rs->ok();
+    const std::string out = HunminWideToUtf8(rs->text());
+    rs->Release();
+    if (!ok)
+        return false;
+    if (utf8Out)
+        *utf8Out = out;
+    hunmin_logger.log("selection read chars=%zu\n", out.size());
+    return true;
+}
+
+bool CTextService::ReplaceSelection(ITfContext *pic, const std::wstring &text) {
+    if (!pic || text.empty())
+        return false;
+    SelectionReplaceSession *rs = new SelectionReplaceSession(pic, text);
+    HRESULT hr = S_OK;
+    pic->RequestEditSession(clientId_, rs, TF_ES_SYNC | TF_ES_READWRITE, &hr);
+    const bool ok = SUCCEEDED(hr) && rs->ok();
+    rs->Release();
+    hunmin_logger.log("selection replace ok=%d chars=%zu\n", ok ? 1 : 0, text.size());
+    return ok;
+}
+
 bool CTextService::CaretRect(ITfContext *pic, RECT *rcOut, bool *haveCaretOut, GUITHREADINFO *gtiOut) {
     hasPreeditRect_ = false;
     RectSession *rs = new RectSession(pic, this);

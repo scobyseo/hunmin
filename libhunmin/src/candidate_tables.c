@@ -526,3 +526,62 @@ int hunmin_suggest_consumed(hunmin_ctx *ctx, int i) {
     if (!ctx || !g_list.v || i < 0 || i >= g_list.n) return 0;
     return g_list.v[i].consumed;
 }
+
+/* --- Reverse lookup (FE22, issue #389) ---
+ *
+ * A selected Hanja string (one character or a word) becomes its Hangul
+ * readings. The forward tables are scanned by `text` rather than inverted at
+ * load time: a key press is rare and the three tables are process-wide, and a
+ * scan preserves each table's own order without a second allocation or sort
+ * tie-break. Sources are consulted in candidate-table order (hanja, krdict,
+ * idioms); a reading already in the list is kept once, with its first gloss.
+ *
+ * krdict carries affix notation in the Hangul key ("-가", "수-"), which is a
+ * morphological tag, not part of the text a replacement inserts. The marker is
+ * trimmed before the reading is offered, so 手's `-수` and `수` collapse to 수
+ * and the candidate is always valid Hangul text. */
+static int reverse_matches(const sug_table *t, const char *hanja, sug_kind kind, int consumed) {
+    if (t->loaded <= 0) return 0;
+    int added = 0;
+    for (int i = 0; i < t->n; i++) {
+        if (strcmp(t->v[i].text, hanja) != 0) continue;
+        const char *key = t->v[i].key;
+        while (*key == '-') key++;
+        size_t len = strlen(key);
+        while (len > 0 && key[len - 1] == '-') len--;
+        if (len == 0 || len >= 64) continue;
+        char reading[64];
+        memcpy(reading, key, len);
+        reading[len] = 0;
+        int dup = 0;
+        for (int j = 0; j < g_list.n; j++) {
+            if (strcmp(g_list.v[j].text, reading) == 0) {
+                /* A Hanja reading may have an empty gloss while a krdict sense
+                 * has a meaning; keep the better detail without reordering. */
+                if (g_list.v[j].detail[0] == 0 && t->v[i].detail && t->v[i].detail[0])
+                    snprintf(g_list.v[j].detail, sizeof g_list.v[j].detail, "%s", t->v[i].detail);
+                dup = 1;
+                break;
+            }
+        }
+        if (!dup) added += push(kind, reading, t->v[i].detail, consumed);
+    }
+    return added;
+}
+
+int hunmin_suggest_reverse(hunmin_ctx *ctx, const char *hanja) {
+    session_clear();
+    list_reset();
+    if (!ctx || !hanja || !*hanja) return 0;
+    const char *const *dirs = NULL;
+    const int n = hm_data_dirs(ctx, &dirs);
+    if (n <= 0) return 0;
+    ensure(&g_hanja, dirs, n, "hanja", "hanja", SK_HANJA);
+    ensure(&g_word, dirs, n, "krdict", "krdict", SK_WORD);
+    ensure(&g_idiom, dirs, n, "idioms", "idioms", SK_IDIOM);
+    const int consumed = (int)strlen(hanja);
+    reverse_matches(&g_hanja, hanja, SK_HANJA, consumed);
+    reverse_matches(&g_word, hanja, SK_WORD, consumed);
+    reverse_matches(&g_idiom, hanja, SK_IDIOM, consumed);
+    return g_list.n;
+}

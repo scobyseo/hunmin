@@ -55,6 +55,7 @@ struct Captured {
     std::vector<PreeditEvent> preedits;
     std::vector<TableEvent> tables;
     std::vector<PreeditEvent> aux; /* FE16: auxiliary text events, same shape */
+    std::vector<std::pair<int, guint>> deletes; /* FE22 DeleteSurroundingText */
     std::vector<std::string> prop_labels;
     /* Issue #342: the diagnostic property's own label, kept separate so the
      * mode-label assertions do not have to know about it. */
@@ -106,6 +107,11 @@ void on_signal(GDBusConnection *, const gchar *, const gchar *, const gchar *, c
         cap->tables.push_back(ev);
         if (object) g_object_unref(object);
         g_variant_unref(serialized);
+    } else if (g_strcmp0(member, "DeleteSurroundingText") == 0) {
+        gint offset = 0;
+        guint nchars = 0;
+        g_variant_get(params, "(iu)", &offset, &nchars);
+        cap->deletes.emplace_back((int)offset, nchars);
     } else if (g_strcmp0(member, "ShowLookupTable") == 0) {
         ++cap->shows;
     } else if (g_strcmp0(member, "HideLookupTable") == 0) {
@@ -463,6 +469,47 @@ TEST_F(IbusUiTest, KeyTranslationKeepsTheLayoutRowAndTheCapsInversionApart) {
  * not a hardcoded string -- one source for the gloss, the signal is what is
  * asserted. The candidate text itself must stay bare Hanja: option A's whole
  * point is that the shared candidate expectations do not move. */
+/* FE22: with no composition, the Hanja trigger reads the client selection
+ * from set-surrounding-text (only when the client advertises surrounding
+ * text), offers the Hangul readings, and Return deletes that selection before
+ * committing the chosen reading. */
+TEST_F(IbusUiTest, ReverseHanjaSelectionDeletesSelectionAndCommitsReading) {
+    auto *klass = IBUS_ENGINE_GET_CLASS(engine_);
+    klass->set_capabilities(engine_, IBUS_CAP_SURROUNDING_TEXT);
+    /* ab水cd, selection 水 = chars [2,3): cursor 3, anchor 2. */
+    IBusText *surrounding = ibus_text_new_from_string("ab\xE6\xB0\xB4" "cd");
+    g_object_ref_sink(surrounding);
+    klass->set_surrounding_text(engine_, surrounding, 3, 2);
+    g_object_unref(surrounding);
+
+    captured_.tables.clear();
+    captured_.deletes.clear();
+    ASSERT_TRUE(Key(IBUS_KEY_Hangul_Hanja));
+    ASSERT_FALSE(captured_.tables.empty());
+    ASSERT_TRUE(captured_.tables.back().visible);
+    ASSERT_EQ(captured_.tables.back().candidates.size(), 1u);
+    EXPECT_EQ(captured_.tables.back().candidates[0], "\xEC\x88\x98");
+
+    captured_.commits.clear();
+    EXPECT_TRUE(Key(IBUS_KEY_Return));
+    ASSERT_EQ(captured_.deletes.size(), 1u);
+    EXPECT_EQ(captured_.deletes[0].first, -1);
+    EXPECT_EQ(captured_.deletes[0].second, 1u);
+    ASSERT_FALSE(captured_.commits.empty());
+    EXPECT_EQ(captured_.commits.back(), "\xEC\x88\x98");
+
+    /* Without the surrounding-text capability the same trigger passes through. */
+    klass->set_capabilities(engine_, 0);
+    surrounding = ibus_text_new_from_string("ab\xE6\xB0\xB4" "cd");
+    g_object_ref_sink(surrounding);
+    klass->set_surrounding_text(engine_, surrounding, 3, 2);
+    g_object_unref(surrounding);
+    captured_.tables.clear();
+    EXPECT_FALSE(Key(IBUS_KEY_Hangul_Hanja))
+        << "Hanja key on an unreadable selection must reach the client";
+    EXPECT_TRUE(captured_.tables.empty());
+}
+
 TEST_F(IbusUiTest, CandidateGlossRidesTheAuxiliaryTextAndTracksTheCursor) {
     hunmin_state *state = hunmin_ibus_engine_state(HUNMIN_IBUS_ENGINE(engine_));
     Type("rk");

@@ -24,7 +24,10 @@
  * instead of returning a harmless default. Invariant I9 forbids the adapter from
  * reading or rewriting surrounding text -- many clients implement it badly or
  * not at all -- so a fake that quietly answered those calls would let a real
- * violation pass. A non-empty [violations] is a test failure.
+ * violation pass. A non-empty [violations] is a test failure. FE22 makes
+ * getSelectedText the one explicit exception: a test opts into it with
+ * selectionEnabled = true and models a client's current selection in
+ * selectedText (null for the clients that supply nothing).
  *
  * Note there is deliberately NO `setComposingRegion` recording: the adapter sets
  * the composing region implicitly by calling setComposingText, and a fake that
@@ -71,6 +74,16 @@ class RecordingInputConnection : InputConnection {
      * reads, no surrounding-text rewrites.
      */
     val violations = mutableListOf<String>()
+
+    /** FE22: a client that implements the selection surface opts in here.
+     * Default false keeps getSelectedText a recorded I9 violation. */
+    var selectionEnabled = false
+
+    /** The text a selection-aware client currently has selected; null models
+     * the many Android clients that implement getSelectedText as null. */
+    var selectedText: CharSequence? = null
+    var selectionQueries = 0
+        private set
 
     /** Everything the user would see, concatenated — what most tests assert. */
     fun text(): String = commits.joinToString("")
@@ -121,8 +134,12 @@ class RecordingInputConnection : InputConnection {
     }
 
     override fun getSelectedText(flags: Int): CharSequence? {
-        forbid("getSelectedText")
-        return null
+        if (!selectionEnabled) {
+            forbid("getSelectedText")
+            return null
+        }
+        selectionQueries++
+        return selectedText
     }
 
     override fun getSurroundingText(beforeLength: Int, afterLength: Int, flags: Int):

@@ -1054,22 +1054,36 @@ class HunminInputMethodService : InputMethodService() {
         showIndicator(text)
     }
 
-    /** Open Hanja candidate window for current preedit. */
+    /**
+     * Open the Hanja candidate window for the current preedit, or (FE22) for
+     * the client's selected Hanja text when there is no composition.
+     */
     private fun openHanjaWindow() {
         val e = engine
         if (e == null) {
             Log.w(TAG, "hunmin: Hanja window requested but engine is null")
             return
         }
-        // Commit any in-flight composition first
         val preedit = e.preedit()
-        if (preedit.isEmpty()) {
-            Log.i(TAG, "hunmin: no preedit for Hanja lookup")
-            return
+        val reverse = preedit.isEmpty()
+        val source = if (reverse) {
+            val target = currentInputConnection
+            if (target == null) {
+                Log.i(TAG, "hunmin: no input connection for Hanja selection lookup")
+                return
+            }
+            val selected = e.selectedText(target)
+            if (selected.isEmpty()) {
+                Log.i(TAG, "hunmin: no preedit or selected Hanja for Hanja lookup")
+                return
+            }
+            selected
+        } else {
+            preedit
         }
-        val count = e.suggestCount(preedit)
+        val count = if (reverse) e.suggestReverse(source) else e.suggestCount(source)
         if (count == 0) {
-            Log.i(TAG, "hunmin: no Hanja candidates for '$preedit'")
+            Log.i(TAG, "hunmin: no Hanja candidates for '$source'")
             return
         }
 
@@ -1089,9 +1103,10 @@ class HunminInputMethodService : InputMethodService() {
         // Launch OverlayActivity to show dialog
         val intent = android.content.Intent(this, OverlayActivity::class.java).apply {
             action = OverlayActivity.ACTION_SHOW_HANJA
-            putExtra(OverlayActivity.EXTRA_HANJA_PREEDIT, preedit)
+            putExtra(OverlayActivity.EXTRA_HANJA_PREEDIT, source)
             putExtra(OverlayActivity.EXTRA_HANJA_CANDIDATES, candidates.toTypedArray())
             putExtra(OverlayActivity.EXTRA_HANJA_DETAILS, details.toTypedArray())
+            putExtra(OverlayActivity.EXTRA_HANJA_REVERSE, reverse)
             addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         startActivity(intent)
@@ -1183,13 +1198,18 @@ class HunminInputMethodService : InputMethodService() {
             val selected = intent.getStringExtra(OverlayActivity.EXTRA_SELECTED_HANJA)
             if (selected.isNullOrEmpty()) return
             val target = currentInputConnection
+            val reverse = intent.getBooleanExtra(OverlayActivity.EXTRA_HANJA_REVERSE, false)
             val ok = if (target != null) {
-                engine?.commitHanja(target, selected)
-                true
+                if (reverse) {
+                    engine?.replaceSelection(target, selected) ?: false
+                } else {
+                    engine?.commitHanja(target, selected)
+                    true
+                }
             } else {
                 false
             }
-            Log.i(TAG, "hunmin: Hanja selected '$selected' committed=$ok")
+            Log.i(TAG, "hunmin: Hanja selected '$selected' reverse=$reverse committed=$ok")
         }
     }
 

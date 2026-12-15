@@ -156,25 +156,44 @@ def main() -> int:
     # Against `code`, not `raw`: hunminadapter.cpp has a comment saying the adapter
     # deliberately avoids deleteSurroundingText, and a prose mention of the
     # forbidden call must not fail the check that forbids it.
-    check("I9 adapter never reads or rewrites surrounding text",
-          not re.search(r"SurroundingText|getSurroundingText|deleteSurroundingText|"
-                        r"setCursorPos|capabilityFlags\(\)\.test\(CapabilityFlag::Surrounding",
-                        code),
-          "PLAN.md P3: the F9 flow must not depend on surrounding text")
-    # ...and the candidates must come from the engine's own preedit, so there is
-    # no path by which client text could reach the lookup.
+    # FE22 allows selection access ONLY on the reverse path behind
+    # CapabilityFlag::SurroundingText; surrounding-text APIs on the forward path
+    # remain forbidden.
+    check("I9 adapter never reads surrounding text (`getSurroundingText`) or moves the cursor (`setCursorPos`)",
+          not re.search(r"getSurroundingText|setCursorPos", code),
+          "PLAN.md P3: the F9 forward flow must not depend on surrounding text")
+    # ...and the forward candidates must come from the engine's own preedit, so
+    # no path by which client text could reach the forward lookup. The reverse
+    # branch starts only after the capability test.
     cand = between(code, "bool openCandidates()", "void closeCandidates()")
-    check("I9 candidates are looked up from the composing text only",
-          bool(cand and "hunmin_buffered_preedit_display" in cand and "hunmin_suggest_count" in cand
-               and not re.search(r"surrounding|deleteSurrounding", cand, re.I)),
-          "openCandidates() must read the layer's display string, nothing else")
-    # Choosing a candidate replaces the composition; it must not re-insert text
-    # behind it, which is what a surrounding-text rewrite would look like.
+    cap_at = cand.find("CapabilityFlag::SurroundingText")
+    cand_forward = cand[:cap_at] if cap_at >= 0 else cand
+    check("I9 forward candidates are looked up from the composing text only",
+          bool(cand_forward and "hunmin_buffered_preedit_display" in cand_forward
+               and "hunmin_suggest_count" in cand_forward
+               and not re.search(r"surrounding|deleteSurrounding", cand_forward, re.I)),
+          "openCandidates() must read the layer's display string before the FE22 gate")
+    check("I9 reverse selection lookup is capability-gated",
+          bool(cand and cap_at >= 0
+               and "capabilityFlags().test(CapabilityFlag::SurroundingText)" in cand
+               and "hunmin_suggest_reverse" in cand),
+          "FE22 openCandidates must require CapabilityFlag::SurroundingText")
+    # Choosing a forward candidate replaces the composition; it must not
+    # re-insert text behind it. The reverse branch (FE22) is explicitly
+    # capability-gated, re-reads the selection and only deletes that selection.
     commit = between(code, "void commitCandidate(", "const std::string &candidateSource()")
-    check("I9 choosing a candidate does not re-insert text",
-          bool(commit and "commitString" in commit and "hunmin_buffered_preedit_reset" in commit
-               and not re.search(r"deleteSurrounding|setCursorPos|Surrounding", commit)),
-          "commitCandidate() commits and resets, no re-insertion")
+    forward_commit_at = commit.find("hunmin_buffered_preedit_reset(preedit_)")
+    forward_commit = commit[forward_commit_at:] if forward_commit_at >= 0 else ""
+    check("I9 choosing a forward candidate does not re-insert text",
+          bool(forward_commit and "commitString(hanja)" in forward_commit
+               and not re.search(r"deleteSurrounding|setCursorPos|Surrounding", forward_commit)),
+          "commitCandidate() commits and resets on the forward path, no re-insertion")
+    check("I9 reverse selection replacement is capability-gated and selection-scoped",
+          bool(commit and "if (candidateReverse_)" in commit
+               and "CapabilityFlag::SurroundingText" in commit
+               and "deleteSurroundingText(" in commit
+               and "surroundingText()" in commit),
+          "FE22 commitCandidate must re-check capability and replace only the selection")
 
     # I8 -- the "frontends stay thin" budget (PLAN.md invariant 4, <~1000 LOC).
     # This is a *rule*, not a description, so it is measured rather than written

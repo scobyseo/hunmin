@@ -444,3 +444,134 @@ TEST_F(CandidateTest, CapsLockDrivesTheYethangulPVariable) {
     AssertPreedit("\xE3\x85\x87", "caps 21: plain tier with CapsLock off");
     Teardown();
 }
+
+/* --- FE22 reverse Hanja selection (issue #389) ---
+ *
+ * With Hanja text selected in the client and no composition, the Hanja key
+ * offers the Hangul readings of the selection through the same candidate
+ * flow; choosing one replaces the selection. The selection is set in the
+ * mock document/selection state (what a client hands the TIP), and the
+ * assertions read the document, not a log line. */
+namespace {
+struct ReverseSelectionTest : public CandidateTest {
+    /* Replace the document with `before + selected + after` and select only
+     * `selected` (UTF-16 anchors, the mock's selection model). */
+    void HostSelectHanja(const char *before, const char *selected, const char *after) {
+        std::wstring b = utf8Of(before);
+        std::wstring s = utf8Of(selected);
+        std::wstring a = utf8Of(after);
+        ctx->doc = b + s + a;
+        const LONG start = (LONG)b.size();
+        const LONG end = start + (LONG)s.size();
+        tsfmock::MockRange *range = new tsfmock::MockRange(ctx, start, end);
+        TF_SELECTION sel = {};
+        sel.range = range;
+        ASSERT_EQ(ctx->SetSelection(tsfmock::MockContext::kCookie, 1, &sel), S_OK);
+        range->Release();
+    }
+};
+} /* namespace */
+
+TEST_F(ReverseSelectionTest, SelectedHanjaOffersItsHangulReadingAndReplacesInPlace) {
+    Begin();
+    /* 水 (E6 B0 B4) -> 수 (EC 88 98) */
+    HostSelectHanja("ab", "\xE6\xB0\xB4", "cd");
+    BOOL testEat = FALSE, eat = FALSE;
+    TestKey(VK_HANJA, &testEat);
+    Key(VK_HANJA, &eat);
+    EXPECT_EQ(testEat, TRUE) << "selected Hanja: test phase did not eat the Hanja key";
+    EXPECT_EQ(eat, TRUE) << "selected Hanja: down phase did not eat the Hanja key";
+    EXPECT_TRUE(Snap().candActive) << "the reading list did not open";
+    EXPECT_TRUE(Snap().candReverse) << "the list was not marked as reverse selection";
+    EXPECT_EQ(Snap().candCount, 1) << "水 has one reading";
+    EXPECT_EQ(Snap().candSource, "\xE6\xB0\xB4") << "anchored to the selected Hanja";
+    EXPECT_EQ(std::string(hunmin_suggest_text(Snap().ctx, 0)), "\xEC\x88\x98");
+    Key(VK_RETURN, &eat);
+    EXPECT_EQ(eat, TRUE) << "Return did not commit the reading";
+    EXPECT_EQ(ctx->doc, utf8Of("ab\xEC\x88\x98" "cd")) << "the selected Hanja was not replaced in place";
+    EXPECT_FALSE(Snap().candActive) << "window stayed open after replacement";
+    EXPECT_EQ(ctx->compositionStarts, 0) << "reverse selection must not open a composition";
+    Teardown();
+}
+
+TEST_F(ReverseSelectionTest, AmbiguousHanjaOffersEachReadingAndDigitPicksOne) {
+    Begin();
+    /* 樂 (E6 A8 82) -> 낙/락/악/요; digit 2 picks 락 (EB 9D BD). */
+    HostSelectHanja("x", "\xE6\xA8\x82", "y");
+    Key(VK_HANJA);
+    ASSERT_TRUE(Snap().candActive);
+    ASSERT_TRUE(Snap().candReverse);
+    ASSERT_EQ(Snap().candCount, 4) << "樂 reads four ways in hanja.json";
+    EXPECT_EQ(std::string(hunmin_suggest_text(Snap().ctx, 0)), "\xEB\x82\x99");
+    EXPECT_EQ(std::string(hunmin_suggest_text(Snap().ctx, 1)), "\xEB\x9D\xBD");
+    BOOL eat = FALSE;
+    Key('2', &eat);
+    EXPECT_EQ(eat, TRUE) << "digit 2 was not consumed by the reading list";
+    EXPECT_EQ(ctx->doc, utf8Of("x\xEB\x9D\xBDy")) << "the chosen reading did not replace the selection";
+    EXPECT_FALSE(Snap().candActive);
+    Teardown();
+}
+
+TEST_F(ReverseSelectionTest, SelectedHanjaWordReversesThroughKrdict) {
+    Begin();
+    /* 根本 (E6 A0 B9 E6 9C AC) -> 근본 (EA B7 BC EB B3 B8). */
+    HostSelectHanja("", "\xE6\xA0\xB9\xE6\x9C\xAC", "");
+    Key(VK_HANJA);
+    ASSERT_TRUE(Snap().candActive);
+    ASSERT_TRUE(Snap().candReverse);
+    ASSERT_EQ(Snap().candCount, 1);
+    EXPECT_EQ(std::string(hunmin_suggest_text(Snap().ctx, 0)), "\xEA\xB7\xBC\xEB\xB3\xB8");
+    BOOL eat = FALSE;
+    Key(VK_RETURN, &eat);
+    EXPECT_EQ(eat, TRUE);
+    EXPECT_EQ(ctx->doc, utf8Of("\xEA\xB7\xBC\xEB\xB3\xB8"));
+    Teardown();
+}
+
+TEST_F(ReverseSelectionTest, NonHanjaSelectionLeavesTheKeyToTheClient) {
+    Begin();
+    ctx->doc = L"hello";
+    tsfmock::MockRange *range = new tsfmock::MockRange(ctx, 0, 5);
+    TF_SELECTION sel = {};
+    sel.range = range;
+    ASSERT_EQ(ctx->SetSelection(tsfmock::MockContext::kCookie, 1, &sel), S_OK);
+    range->Release();
+    BOOL testEat = TRUE, eat = TRUE;
+    TestKey(VK_HANJA, &testEat);
+    Key(VK_HANJA, &eat);
+    EXPECT_EQ(testEat, FALSE) << "non-Hanja selection: test phase ate the key";
+    EXPECT_EQ(eat, FALSE) << "non-Hanja selection: down phase ate the key";
+    EXPECT_FALSE(Snap().candActive);
+    EXPECT_EQ(ctx->doc, L"hello") << "the selection was touched";
+    EXPECT_EQ(ctx->insertions.size(), (size_t)0);
+    Teardown();
+}
+
+TEST_F(ReverseSelectionTest, PlatformSelectionReadFailureIsANoOp) {
+    Begin();
+    HostSelectHanja("", "\xE6\xB0\xB4", "");
+    ctx->getSelectionHr = E_FAIL; /* host has no selection surface */
+    BOOL testEat = TRUE, eat = TRUE;
+    TestKey(VK_HANJA, &testEat);
+    Key(VK_HANJA, &eat);
+    EXPECT_EQ(testEat, FALSE) << "unreadable selection: test phase ate the key";
+    EXPECT_EQ(eat, FALSE) << "unreadable selection: down phase ate the key";
+    EXPECT_FALSE(Snap().candActive) << "a list opened without a readable selection";
+    EXPECT_EQ(ctx->doc, utf8Of("\xE6\xB0\xB4")) << "the document changed";
+    Teardown();
+}
+
+TEST_F(ReverseSelectionTest, PlatformSelectionReplaceFailureLeavesTheDocumentAlone) {
+    Begin();
+    HostSelectHanja("", "\xE6\xB0\xB4", "");
+    Key(VK_HANJA);
+    ASSERT_TRUE(Snap().candActive);
+    ctx->getSelectionHr = E_FAIL; /* selection became unreachable before choose */
+    BOOL eat = FALSE;
+    Key(VK_RETURN, &eat);
+    EXPECT_EQ(eat, TRUE) << "Return belongs to the open reading list";
+    EXPECT_FALSE(Snap().candActive) << "window stayed open after refused replace";
+    EXPECT_EQ(ctx->doc, utf8Of("\xE6\xB0\xB4")) << "refused replace must not touch the document";
+    EXPECT_EQ(ctx->insertions.size(), (size_t)0);
+    Teardown();
+}
