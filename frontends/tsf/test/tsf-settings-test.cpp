@@ -204,7 +204,7 @@ TEST_F(TsfSettingsTest, TheAutomaticSwitchRowComesFromTheEngine) {
     /* A configured toggle key is the base (docs/SPEC-MODES.md §E5, ruled
      * 2026-12-13, issue #375): the row names THAT key, not the fixed one. The
      * store is the Android grammar `v1:<vk>:<mods>`; 165 is VK_RMENU. */
-    hunmin_tsf_autoswitch_row(ctx_, "dubeolsik", "us-qwerty", "v1:165:0", 1, &row);
+    hunmin_tsf_autoswitch_row(ctx_, "dubeolsik", "us-qwerty", "v1:165:0", 1, nullptr, &row);
     EXPECT_EQ(row.available, 1);
     EXPECT_STREQ(row.key, "Ctrl+\xEC\x98\xA4\xEB\xA5\xB8\xEC\xAA\xBD\x20\x41\x6C\x74")
         << "the row names the configured key (UTF-8: Ctrl+오른쪽 Alt)";
@@ -213,7 +213,7 @@ TEST_F(TsfSettingsTest, TheAutomaticSwitchRowComesFromTheEngine) {
 
     /* A stored chord (mods != 0) is a shortcut, not the language key: with no
      * bare entry the fixed Han/Eng name is the fallback. */
-    hunmin_tsf_autoswitch_row(ctx_, "dubeolsik", "us-qwerty", "v1:32:2", 1, &row);
+    hunmin_tsf_autoswitch_row(ctx_, "dubeolsik", "us-qwerty", "v1:32:2", 1, nullptr, &row);
     EXPECT_STREQ(row.key, "Ctrl+\xED\x95\x9C\x2F\xEC\x98\x81") << "no bare entry falls back to the fixed key";
 
     /* Stored OFF: the same row, unchecked -- the value is read, not assumed. */
