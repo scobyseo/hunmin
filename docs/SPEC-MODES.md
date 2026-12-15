@@ -1044,6 +1044,11 @@ say which. This ruling closes it:
   (ReqMode13), and that rule covers the base half too: a row that says 한/영 while the
   person configured 오른쪽 Alt is the drift this item forbids. Only the platform knows
   what its own key is called, so the platform names it.
+- **Where the platform's setting is a list, every entry the person can press as 한/영 is
+  a base**, and the row names this IME's own language key among them rather than the
+  whole list. Measured 2026-12-16 (fcitx5 5.1.19): taking only the first entry of a
+  shipped list built for every language stops the platform's own key working, which is
+  the behaviour the fallback below exists to keep.
 - **With nothing configured, the fixed 한/영 key is the base**, so an install that sets
   nothing behaves exactly as it does today.
 - **The single press is still the manual switch** on whichever key is the base, and a
