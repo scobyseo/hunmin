@@ -8,6 +8,7 @@
  * store, no COM.
  */
 #include "settingsrows.h"
+#include "keybinding.h"
 
 #include <cstdio>
 #include <cstring>
@@ -56,10 +57,16 @@ static const char *modsText(unsigned mods, char *buf, size_t cap) {
     return buf;
 }
 
-void hunmin_tsf_autoswitch_row(hunmin_ctx *ctx, const char *hangulId, const char *latinId, int stored, HunminTsfAutoswitchRow *out) {
+void hunmin_tsf_autoswitch_row(hunmin_ctx *ctx, const char *hangulId, const char *latinId, const char *toggleKeys, int stored,
+                               HunminTsfAutoswitchRow *out) {
     if (!out)
         return;
     memset(out, 0, sizeof *out);
+    /* The base half is the platform's (docs/SPEC-MODES.md §E5, ruled
+     * 2026-12-13, issue #375): name the language key the person configured, so a
+     * moved toggle key does not leave the row claiming the fixed one. */
+    char baseName[HUNMIN_TSF_KEYNAME_CAP];
+    hunmin_tsf_toggle_keyname(toggleKeys, baseName, sizeof baseName);
     /* B3's gate first: it answers even when no layer can be built, which is the
      * state a machine without the separate data package is in. */
     out->available = (ctx && hunmin_ctx_autoswitch_data_present(ctx)) ? 1 : 0;
@@ -70,10 +77,9 @@ void hunmin_tsf_autoswitch_row(hunmin_ctx *ctx, const char *hangulId, const char
     if (layer) {
         char mods[24];
         const unsigned chord = hunmin_buffered_preedit_special_chord(layer, HUNMIN_SPECIAL_AUTOSWITCH);
-        /* The key's NAME is the platform's (the physical Han/Eng key); only the
-         * chord half is the engine's. A frontend on a host with a different
-         * physical key passes its own name here -- no frontend spells Ctrl. */
-        snprintf(out->key, sizeof out->key, "%s\uD55C/\uC601", modsText(chord, mods, sizeof mods));
+        /* The key's NAME is the platform's (the configured language key); only
+         * the chord half is the engine's. No frontend spells Ctrl. */
+        snprintf(out->key, sizeof out->key, "%s%s", modsText(chord, mods, sizeof mods), baseName);
         /* Hand the stored preference to the layer the way the adapter does, then
          * read back what the ENGINE settled on: a 1 the engine refused (data
          * absent) reads 0 here without the dialog guessing. */
@@ -86,7 +92,7 @@ void hunmin_tsf_autoswitch_row(hunmin_ctx *ctx, const char *hangulId, const char
          * hold it, so the row reports OFF rather than a stored 1 the engine would
          * refuse. */
         out->value = 0;
-        snprintf(out->key, sizeof out->key, "Ctrl+\uD55C/\uC601");
+        snprintf(out->key, sizeof out->key, "Ctrl+%s", baseName);
     }
     /* Issue #215, ruled 2026-11-05: the dialog cannot know a host's delivery
      * mode, so the label names the condition instead of the host's state --

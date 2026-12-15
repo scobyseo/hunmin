@@ -59,11 +59,15 @@ class AutoSwitchSettingsTest {
         assumeTrue("libhunmin data tables missing at $dataDir", dataDir.isDirectory)
     }
 
-    private fun open(dir: File = dataDir): AutoSwitchSettings =
+    private fun open(
+        dir: File = dataDir,
+        languageKeyName: () -> String = { "한/영" },
+    ): AutoSwitchSettings =
         AutoSwitchSettings(
             dataDir = dir,
             readStored = { stored },
             writeStored = { value -> stored = value; writes++ },
+            languageKeyName = languageKeyName,
         )
 
     @Test
@@ -74,6 +78,15 @@ class AutoSwitchSettingsTest {
             assertEquals("the key the hook honours, named by the engine", "Ctrl+한/영", state.key)
             assertTrue("the shipped install carries the modes data", state.dataPresent)
             assertTrue("off, chosen is a usable row", state.usable)
+        }
+    }
+
+    @Test
+    fun `the row names the configured language key, not the fixed one`() {
+        // docs/SPEC-MODES.md §E5, ruled 2026-12-13 (#375): with a key configured
+        // the row names THAT key; the engine still owns the chord half.
+        open(languageKeyName = { "오른쪽 Alt" }).use { settings ->
+            assertEquals("Ctrl+오른쪽 Alt", settings.state().key)
         }
     }
 

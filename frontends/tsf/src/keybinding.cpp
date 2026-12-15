@@ -13,6 +13,7 @@
 #include "keybinding.h"
 
 #include <ctype.h>
+#include <stdio.h>
 #include <string.h>
 #include <windows.h>
 
@@ -66,6 +67,45 @@ int hunmin_tsf_keybindings_match(const HunminKeyCombo *bindings, int count, unsi
             return 1;
     }
     return 0;
+}
+
+const char *hunmin_tsf_keyname(unsigned int vk, char *buf, size_t cap) {
+    if (buf == nullptr || cap == 0)
+        return "";
+    const char *name = nullptr;
+    switch (vk) {
+    case HUNMIN_TSF_VIRTUAL_HANGEUL: name = "\uD55C/\uC601"; break;
+    case HUNMIN_TSF_VIRTUAL_HANJA: name = "\uD55C\uC790"; break;
+    case 0xA5u: name = "\uC624\uB978\uCABD Alt"; break; /* VK_RMENU */
+    case 0xA4u: name = "\uC67C\uCABD Alt"; break; /* VK_LMENU */
+    case 0xA3u: name = "\uC624\uB978\uCABD Ctrl"; break; /* VK_RCONTROL */
+    case 0xA2u: name = "\uC67C\uCABD Ctrl"; break; /* VK_LCONTROL */
+    case 0xA1u: name = "\uC624\uB978\uCABD Shift"; break; /* VK_RSHIFT */
+    case 0xA0u: name = "\uC67C\uCABD Shift"; break; /* VK_LSHIFT */
+    case 0x20u: name = "Space"; break; /* VK_SPACE */
+    case 0x0Du: name = "Enter"; break; /* VK_RETURN */
+    case 0x09u: name = "Tab"; break; /* VK_TAB */
+    case 0x1Bu: name = "Esc"; break; /* VK_ESCAPE */
+    case 0x14u: name = "Caps Lock"; break; /* VK_CAPITAL */
+    default: break;
+    }
+    if (name != nullptr)
+        snprintf(buf, cap, "%s", name);
+    else
+        snprintf(buf, cap, "VK 0x%02X", vk);
+    return buf;
+}
+
+const char *hunmin_tsf_toggle_keyname(const char *toggleKeys, char *buf, size_t cap) {
+    if (buf == nullptr || cap == 0)
+        return "";
+    HunminKeyCombo combos[16];
+    const int n = hunmin_tsf_keybindings_parse(toggleKeys, combos, 16);
+    for (int i = 0; i < n; ++i) {
+        if (combos[i].mods == 0u)
+            return hunmin_tsf_keyname(combos[i].vk, buf, cap);
+    }
+    return hunmin_tsf_keyname(HUNMIN_TSF_VIRTUAL_HANGEUL, buf, cap);
 }
 
 /* The thread input state: the platform provider is the default; a harness

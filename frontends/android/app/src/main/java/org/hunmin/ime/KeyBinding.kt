@@ -367,6 +367,19 @@ object KeyBindings {
         return all.any { it.keyCode == keyCode }
     }
 
+    /**
+     * The platform's name for the key the person configured as 한/영
+     * (docs/SPEC-MODES.md §E5, ruled 2026-12-13, issue #375: the compound's base
+     * is the CONFIGURED key, and the settings row names it).
+     *
+     * A stored HANGUL_ENG binding is the setting; with nothing stored the keys
+     * that work are the platform alternates (bare Right Alt, LANGUAGE_SWITCH,
+     * KANA 218), and the platform calls that set 한/영 -- the fallback the ruling
+     * keeps for an install that configures nothing.
+     */
+    fun languageKeyName(store: KeyBindingRepository): String =
+        stored(store, KeyAction.HANGUL_ENG)?.let { SpecialFunction.keyName(it.keyCode) } ?: "한/영"
+
     fun set(store: KeyBindingRepository, action: KeyAction, combo: KeyCombo) {
         store.write(action.prefKey, combo.encode())
     }
