@@ -121,6 +121,29 @@ private:
     std::string baseName_ = "한/영";
 };
 
+/* The stored special-function modifier override (#375, SPEC-MODES §E5 amended
+ * 2026-12-06): a modifier held with the configured 한/영 key carries the engine's
+ * function. Empty = nothing stored, so the engine default stays in force; the
+ * named modifier replaces it on every fresh layer through the engine's table
+ * (special_bind), so the dialog and the key hook read the same value. */
+struct SpecialModAnnotation : public EnumAnnotation {
+    void dumpDescription(RawConfig &config) const {
+        EnumAnnotation::dumpDescription(config);
+        config.setValueByPath("Enum/0", "");
+        config.setValueByPath("EnumI18n/0", _("엔진 기본"));
+        config.setValueByPath("Enum/1", "ctrl");
+        config.setValueByPath("EnumI18n/1", "Ctrl");
+        config.setValueByPath("Enum/2", "alt");
+        config.setValueByPath("EnumI18n/2", "Alt");
+        config.setValueByPath("Enum/3", "shift");
+        config.setValueByPath("EnumI18n/3", "Shift");
+        config.setValueByPath("Enum/4", "ctrl+alt");
+        config.setValueByPath("EnumI18n/4", "Ctrl+Alt");
+        config.setValueByPath("Enum/5", "super");
+        config.setValueByPath("EnumI18n/5", "Super");
+    }
+};
+
 FCITX_CONFIGURATION(HunminConfig,
                     /* Hangul layout picker: layouts with mode="hangul" (두벌식, 세벌식, etc.) */
                     OptionWithAnnotation<std::string, LayoutAnnotation> hangulLayout{this, "HangulLayout", _("한글 배열"), "sin3-p2"};
@@ -134,7 +157,9 @@ FCITX_CONFIGURATION(HunminConfig,
                      * so the engine's B3 data gate is the thing that decides
                      * whether ON can be held at all. OFF is the ruling of
                      * 2026-10-11 (B3) and therefore the default here too. */
-                    OptionWithAnnotation<bool, AutoswitchAnnotation> autoswitch{this, "AutoSwitch", _("자동 한/영 전환"), false};);
+                    OptionWithAnnotation<bool, AutoswitchAnnotation> autoswitch{this, "AutoSwitch", _("자동 한/영 전환"), false};
+                    OptionWithAnnotation<std::string, SpecialModAnnotation> autoSwitchMod{this, "AutoSwitchMod", _("자동 전환 수정자"), ""};
+                    OptionWithAnnotation<std::string, SpecialModAnnotation> voiceMod{this, "VoiceMod", _("음성 입력 수정자"), ""};);
 
 } // namespace fcitx
 

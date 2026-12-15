@@ -335,6 +335,22 @@ void scheduleEvent(Instance *instance) {
             // The chord-flipped value must survive a config reload.
             hunmin->reloadConfig();
             FCITX_ASSERT(!cfg->autoswitch.value()) << "autoswitch reverted after reload";
+
+            // #375: a stored modifier override replaces the Ctrl literal in the
+            // watcher. With AutoSwitchMod = alt, Alt+Hangul toggles and Ctrl+
+            // Hangul no longer does.
+            {
+                RawConfig raw;
+                raw.setValueByPath("AutoSwitchMod", "alt");
+                hunmin->setConfig(raw);
+                press(uuid, Key(FcitxKey_Hangul, KeyState::Ctrl));
+                FCITX_ASSERT(!cfg->autoswitch.value()) << "Ctrl+Hangul must not toggle after the override";
+                press(uuid, Key(FcitxKey_Hangul, KeyState::Alt));
+                FCITX_ASSERT(cfg->autoswitch.value()) << "Alt+Hangul toggles after the override";
+                RawConfig reset;
+                reset.setValueByPath("AutoSwitchMod", "");
+                hunmin->setConfig(reset);
+            }
         }
 
         instance->deactivate();
