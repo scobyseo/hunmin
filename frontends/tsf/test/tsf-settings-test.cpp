@@ -189,7 +189,7 @@ TEST_F(TsfSettingsTest, TheAutomaticSwitchRowComesFromTheEngine) {
 
     /* The installed tree: the data gate passes, the chord is the engine's
      * default (Ctrl), and the stored 1 round-trips through the layer. */
-    hunmin_tsf_autoswitch_row(ctx_, "dubeolsik", "us-qwerty", 1, &row);
+    hunmin_tsf_autoswitch_row(ctx_, "dubeolsik", "us-qwerty", "", 1, &row);
     EXPECT_EQ(row.available, 1) << "libhunmin/data carries modes/en-US.json";
     EXPECT_EQ(row.value, 1) << "the stored value reached the engine and came back";
     EXPECT_STREQ(row.key, "Ctrl+\xED\x95\x9C/\xEC\x98\x81") << "the chord is the engine's, the key name is the platform's (UTF-8 한/영)";
@@ -201,15 +201,30 @@ TEST_F(TsfSettingsTest, TheAutomaticSwitchRowComesFromTheEngine) {
                  "\x20\xEC\x95\xB1\xEC\x97\x90\xEC\x84\x9C\xEB\xA7\x8C\x2C\x20\x43\x74\x72\x6C\x2B\xED\x95\x9C\x2F\xEC\x98\x81\x29")
         << "the label qualifies the host without guessing it: '" << row.label << "'";
 
+    /* A configured toggle key is the base (docs/SPEC-MODES.md §E5, ruled
+     * 2026-12-13, issue #375): the row names THAT key, not the fixed one. The
+     * store is the Android grammar `v1:<vk>:<mods>`; 165 is VK_RMENU. */
+    hunmin_tsf_autoswitch_row(ctx_, "dubeolsik", "us-qwerty", "v1:165:0", 1, &row);
+    EXPECT_EQ(row.available, 1);
+    EXPECT_STREQ(row.key, "Ctrl+\xEC\x98\xA4\xEB\xA5\xB8\xEC\xAA\xBD\x20\x41\x6C\x74")
+        << "the row names the configured key (UTF-8: Ctrl+오른쪽 Alt)";
+    EXPECT_NE(std::string(row.label).find(row.key), std::string::npos)
+        << "the label names the configured key: '" << row.label << "'";
+
+    /* A stored chord (mods != 0) is a shortcut, not the language key: with no
+     * bare entry the fixed Han/Eng name is the fallback. */
+    hunmin_tsf_autoswitch_row(ctx_, "dubeolsik", "us-qwerty", "v1:32:2", 1, &row);
+    EXPECT_STREQ(row.key, "Ctrl+\xED\x95\x9C\x2F\xEC\x98\x81") << "no bare entry falls back to the fixed key";
+
     /* Stored OFF: the same row, unchecked -- the value is read, not assumed. */
-    hunmin_tsf_autoswitch_row(ctx_, "dubeolsik", "us-qwerty", 0, &row);
+    hunmin_tsf_autoswitch_row(ctx_, "dubeolsik", "us-qwerty", "", 0, &row);
     EXPECT_EQ(row.available, 1);
     EXPECT_EQ(row.value, 0) << "off by choice is a value the engine answers";
 
     /* No context at all is the "data missing" state as far as the row can tell:
      * the control is disabled AND the label says why (ReqMode13: discoverability
      * applies to the disabled state too). */
-    hunmin_tsf_autoswitch_row(nullptr, nullptr, nullptr, 1, &row);
+    hunmin_tsf_autoswitch_row(nullptr, nullptr, nullptr, "", 1, &row);
     EXPECT_EQ(row.available, 0) << "no data gate answer means not available";
     EXPECT_EQ(row.value, 0) << "a stored 1 cannot be shown as ON when the data is absent";
     EXPECT_NE(std::string(row.label).find(row.key), std::string::npos) << "the disabled row still names the key: '" << row.label << "'";

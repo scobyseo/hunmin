@@ -8,6 +8,7 @@
  * All composition logic lives in libhunmin ??keep this file small (rule #4).
  */
 #include "hunminadapter.h"
+#include "languagekey.h"
 #include <hunmin/editor_hint.h>
 #include <cstdlib>
 #include <cstring>
@@ -914,11 +915,24 @@ HunminAdapter::HunminAdapter(Instance *instance) : instance_(instance), factory_
         if (instance_->inputMethod(ke->inputContext()) != "hunmin") {
             return;
         }
-        /* Match Ctrl+Hangul only. Shift is not included here: the 2026-10-31
-         * ruling reserves Shift+????for a future manual-toggle chord, and
-         * this watcher only services AUTOSWITCH (fn == 2). */
+        /* Match the CONFIGURED language key with Ctrl (docs/SPEC-MODES.md §E5,
+         * ruled 2026-12-13, issue #375): the base is the key the person set as
+         * 한/영 on this desktop, not the fixed keysym, and with nothing
+         * configured the helper answers the fixed key, so an install that sets
+         * nothing keeps the pre-ruling behaviour. Shift is not matched here:
+         * this watcher services AUTOSWITCH only (fn == 2). */
         KeyStates ctrl(KeyState::Ctrl);
-        if (ke->rawKey().sym() != FcitxKey_Hangul || !(ke->rawKey().states() & ctrl)) {
+        if (!(ke->rawKey().states() & ctrl)) {
+            return;
+        }
+        bool isLanguageKey = false;
+        for (const Key &languageKey : configuredLanguageKeys(instance_->globalConfig().triggerKeys())) {
+            if (ke->rawKey().sym() == languageKey.sym()) {
+                isLanguageKey = true;
+                break;
+            }
+        }
+        if (!isLanguageKey) {
             return;
         }
         /* The throwaway layer is only to confirm the chord is bound and
@@ -1097,6 +1111,10 @@ void HunminAdapter::refreshAutoswitchRow() {
     }
     config_.autoswitch.annotation().setChord(autoswitchChord_);
     config_.autoswitch.annotation().setDataPresent(autoswitchDataPresent_);
+    /* The label's base half is the platform's (docs/SPEC-MODES.md §E5, ruled
+     * 2026-12-13): name the key this desktop actually has configured, so a
+     * moved language switch does not leave the row claiming 한/영. */
+    config_.autoswitch.annotation().setBaseName(languageKeyName(configuredLanguageKey(instance_->globalConfig().triggerKeys())));
 }
 
 void HunminAdapter::setConfig(const fcitx::RawConfig &rawConfig) {

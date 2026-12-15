@@ -6,6 +6,8 @@
 #ifndef HUNMIN_TSF_KEYBINDING_H_
 #define HUNMIN_TSF_KEYBINDING_H_
 
+#include <stddef.h>
+
 /* The mode-toggle key bindings (issue #66 / #71 discussion.
  *
  * Direct port of frontends/android KeyBinding.kt's semantics into Windows
@@ -75,6 +77,17 @@ int hunmin_tsf_keybindings_parse(const char *list, HunminKeyCombo *out, int cap)
  * against the same state the next decision sees, and the mock harness
  * injects state, so the point of truth stays outside this module. */
 int hunmin_tsf_keybindings_match(const HunminKeyCombo *bindings, int count, unsigned int vk, unsigned int modsState);
+
+/* The platform's word for a key (docs/SPEC-MODES.md §E5, ruled 2026-12-13,
+ * issue #375: the compound's base is the CONFIGURED key and the settings row
+ * names it). Writes a UTF-8 name into buf and returns it; an unknown vk prints
+ * its number so the row is never empty or wrong about which key. */
+const char *hunmin_tsf_keyname(unsigned int vk, char *buf, size_t cap);
+
+/* The name of the configured language key from the stored toggle list: the
+ * first BARE entry (mods 0), else the fixed Han/Eng name -- the same fallback
+ * the match path keeps by appending bare Han/Eng to the list. */
+const char *hunmin_tsf_toggle_keyname(const char *toggleKeys, char *buf, size_t cap);
 
 /* The modifier bits the current thread input state implies. Shift/Control/Alt
  * via the aggregate vks; the family rule only (the VK names a side binding). */
