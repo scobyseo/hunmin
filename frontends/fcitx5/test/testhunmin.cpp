@@ -343,7 +343,7 @@ void scheduleEvent(Instance *instance) {
                 RawConfig raw;
                 raw.setValueByPath("AutoSwitchMod", "alt");
                 hunmin->setConfig(raw);
-                press(uuid, Key(FcitxKey_Hangul, KeyState::Ctrl));
+                press(uuid, Key(FcitxKey_Hangul, KeyState::Ctrl), false);
                 FCITX_ASSERT(!cfg->autoswitch.value()) << "Ctrl+Hangul must not toggle after the override";
                 press(uuid, Key(FcitxKey_Hangul, KeyState::Alt));
                 FCITX_ASSERT(cfg->autoswitch.value()) << "Alt+Hangul toggles after the override";
