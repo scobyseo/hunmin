@@ -670,19 +670,23 @@ average (measured 2026-12-06). Android's Hanja UI is a dialog
 (`OverlayActivity`), not a candidate window, so the same action is a control
 there, not a key.
 
-**The FE21 conversion session (T4-3, issue #303).** A selection converts the
-span the engine reported and leaves the rest composing; the window re-opens on
-the remainder. fcitx5 and TSF keep the converted prefix plus the remainder as
-the preedit/composition -- TSF through the shell's conversion-display override,
-because its composition text is the layer's display -- so the layer still holds
-the round's Hangul and the Hanja key can undo every round without touching
-surrounding text (I9). Android's dialog is a separate activity: the adapter
-holds the session, a selection broadcasts the row index, and the service
-re-opens the dialog on the remainder; the dialog's two step controls broadcast
-the T4-2 step, and Back/cancel broadcasts the one-gesture undo. The pre-FE21
-last-syllable fallback (`docs/SPEC-TSF.md#§TSF10`) runs only when no prefix of
-the buffer has a candidate; a prefix match -- including the first syllable --
-is the round, as FE21 requires.
+**The FE21 conversion session (T4-3, issue #303).** The core owns the session
+state machine (`hunmin_conversion_*` in `libhunmin/src/candidate_tables.c`):
+the round's buffer, the converted prefixes, the UTF-8 span split, the re-open
+decision and finish/cancel, so the four frontends cannot drift on any of them.
+A selection converts the span the engine reported and leaves the rest
+composing; the window re-opens on the remainder. fcitx5, TSF and IBus render
+the session's display as their preedit/composition (TSF through the shell's
+conversion-display override, because its composition text is the layer's
+display) and Android carries the same handle through JNI; the layer still
+holds the round's Hangul, so the Hanja key can undo every round without
+touching surrounding text (I9). Android's dialog is a separate activity: a
+selection broadcasts the row index and the service re-opens the dialog on the
+remainder; the dialog's two step controls broadcast the T4-2 step, and
+Back/cancel broadcasts the one-gesture undo. The pre-FE21 last-syllable
+fallback (`docs/SPEC-TSF.md#§TSF10`) runs only when no prefix of the buffer has
+a candidate; a prefix match -- including the first syllable -- is the round,
+as FE21 requires.
 
 ### 8.3 Open asymmetries, to be resolved where the platform allows
 

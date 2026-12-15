@@ -208,6 +208,7 @@ public:
         if (preedit_) {
             hunmin_buffered_preedit_free(preedit_);
         }
+        hunmin_conversion_free(conversion_);
     }
 
     /* --- Hanja candidates (P3) ---
@@ -231,11 +232,14 @@ public:
         if (!shown || !*shown) {
             return false;
         }
-        /* The prefix entry point (FE21): candidate 0 is the round's buffer as
-         * Hangul, then the longest dictionary match of it, and each candidate
-         * carries the span it covers. The exact lookup cannot express the
-         * remainder flow at all. */
-        candidateCount_ = hunmin_suggest_prefix(engine_->ctx(), shown);
+        if (!conversion_) {
+            conversion_ = hunmin_conversion_new(engine_->ctx());
+        }
+        if (!conversion_) {
+            return false;
+        }
+        /* The core owns the FE21 round and its split. */
+        candidateCount_ = hunmin_conversion_begin(conversion_, shown);
         if (candidateCount_ <= 0) {
             return false;
         }
@@ -250,8 +254,10 @@ public:
     void closeCandidates() {
         candidateCount_ = 0;
         candidateSource_.clear();
+        if (conversion_) {
+            hunmin_conversion_cancel(conversion_);
+        }
         if (preedit_) {
-            hunmin_suggest_cancel(engine_->ctx());
             // nullptr clears the window. CandidateList is abstract, so there
             // is no empty value to assign.
             ic_->inputPanel().setCandidateList(nullptr);
@@ -262,52 +268,35 @@ public:
 
     bool candidateActive() const { return candidateCount_ > 0; }
 
-    /* Choose a candidate: convert the span it covers and, when Hangul is left
-     * over, re-open the window on the remainder (FE21).
-     *
-     * Nothing is committed to the client until the conversion ends. The whole
-     * session -- converted text plus the uncovered remainder -- is shown as
-     * one preedit, which is what lets the Hanja key undo every round already
-     * chosen without reading or rewriting surrounding text (I9). */
+    /* Choose a candidate: the core session converts the span and re-opens on
+     * the remainder when Hangul is left (FE21). Nothing reaches the client
+     * until the session ends, which is what lets the Hanja key undo every
+     * round without touching surrounding text (I9). */
     void commitCandidate(const std::string &text, int consumed) {
-        if (!preedit_) {
+        if (!preedit_ || !conversion_) {
             return;
         }
-        if (!converting_) {
-            converting_ = true;
-            conversionAccepted_.clear();
-            conversionRemaining_ = candidateSource_;
-        }
-        /* The engine reports the span in UTF-8 bytes of the round's buffer;
-         * candidate 0 covers the whole of it. */
-        const size_t span = consumed > 0 ? std::min(static_cast<size_t>(consumed), conversionRemaining_.size()) : 0;
-        conversionAccepted_ += text;
-        const std::string rest = conversionRemaining_.substr(span);
-        conversionRemaining_ = rest;
-        if (rest.empty()) {
-            finishConversion();
+        const int n = hunmin_conversion_select(conversion_, text.c_str(), consumed);
+        if (n < 0) {
             return;
         }
-        const int n = hunmin_suggest_prefix(engine_->ctx(), rest.c_str());
-        if (n <= 0) {
-            finishConversion();
+        if (n == 0) {
+            deliverFinishedConversion();
             return;
         }
         candidateCount_ = n;
-        candidateSource_ = rest;
+        candidateSource_ = hunmin_conversion_round(conversion_);
         updateCandidateList();
         updateUI();
     }
 
-    /* Escape, or a key that is not the window's: end the conversion and keep
-     * what is shown (FE21). The whole display is delivered as one commit. */
-    void finishConversion() {
-        if (!preedit_) {
-            return;
-        }
+    /* Deliver what the session ended with as one commit, then clear the
+     * layer and the window. */
+    void deliverFinishedConversion() {
         const std::string shown = conversionDisplay();
-        clearConversion();
-        hunmin_buffered_preedit_reset(preedit_);
+        if (preedit_) {
+            hunmin_buffered_preedit_reset(preedit_);
+        }
         closeCandidates();
         if (!shown.empty()) {
             ic_->commitString(shown.c_str());
@@ -315,24 +304,31 @@ public:
         updateUI();
     }
 
-    /* The Hanja key during a conversion: every round chosen is undone and the
-     * buffered word is the Hangul it was before the first round (FE21). No key
-     * reached the layer during the session, so it still holds that Hangul;
-     * dropping the display override restores it and no client text is touched. */
+    /* Escape or a boundary: end the conversion keeping what is shown (FE21). */
+    void finishConversion() {
+        if (!preedit_ || !conversionActive()) {
+            return;
+        }
+        hunmin_conversion_finish(conversion_);
+        deliverFinishedConversion();
+    }
+
+    /* The Hanja key during a conversion: the core undoes every round (FE21).
+     * No key reached the layer during the session, so it still holds the
+     * original Hangul; clearing the display restores it, no client text is
+     * touched. */
     void cancelConversion() {
-        clearConversion();
+        if (conversion_) {
+            hunmin_conversion_cancel(conversion_);
+        }
         closeCandidates();
         updateUI();
     }
 
-    std::string conversionDisplay() const {
-        return converting_ ? conversionAccepted_ + conversionRemaining_ : std::string();
-    }
+    bool conversionActive() const { return conversion_ && hunmin_conversion_active(conversion_); }
 
-    void clearConversion() {
-        converting_ = false;
-        conversionAccepted_.clear();
-        conversionRemaining_.clear();
+    std::string conversionDisplay() const {
+        return conversion_ ? std::string(hunmin_conversion_display(conversion_)) : std::string();
     }
 
     const std::string &candidateSource() const { return candidateSource_; }
@@ -379,14 +375,14 @@ public:
          * candidates opens one, and anything else returns unconsumed so F9
          * reaches the client. */
         if (sym == FcitxKey_F9) {
-            const bool f9Open = converting_ || candidateActive();
+            const bool f9Open = conversionActive() || candidateActive();
 #ifdef HUNMIN_TRACE
             hunmin_key_event f9Ev{};
             f9Ev.base = static_cast<uint32_t>(sym);
             f9Ev.id = HUNMIN_KEY_TEXT;
             traceKey(f9Ev, "", "", f9Open);
 #endif
-            if (converting_) {
+            if (conversionActive()) {
                 /* One gesture, during the session: every round chosen is
                  * undone and the Hangul buffer is back as it was (FE21). */
                 cancelConversion();
@@ -514,7 +510,7 @@ public:
                 return;
             }
             case FcitxKey_Escape:
-                if (converting_) {
+                if (conversionActive()) {
                     /* Escape ends the conversion and keeps what is shown
                      * (FE21); with no round chosen it only closes. */
                     finishConversion();
@@ -537,9 +533,7 @@ public:
 #ifdef HUNMIN_TRACE
             traceKey(ev, "", "", false);
 #endif
-            if (converting_) {
-                finishConversion();
-            }
+            finishConversion();
             flush();
             updateUI();
             return;
@@ -552,7 +546,7 @@ public:
         // continues where the user left off instead of being swallowed by an
         // invisible window. A conversion is ended first, keeping what is
         // shown (FE21), so the key acts on text that is actually there.
-        if (converting_) {
+        if (conversionActive()) {
             finishConversion();
         } else if (candidateActive()) {
             closeCandidates();
@@ -675,13 +669,12 @@ public:
      * needless empty preedit to the client. */
     bool hasComposition() const {
         if (!preedit_) return false;
-        if (converting_) return true;
+        if (conversionActive()) return true;
         const char *shown = hunmin_buffered_preedit_display(preedit_);
         return shown && *shown;
     }
 
     void reset() {
-        clearConversion();
         if (preedit_) {
             hunmin_buffered_preedit_reset(preedit_);
         }
@@ -716,12 +709,10 @@ private:
             return;
         }
         if (preedit_) {
-            if (converting_) {
-                /* A layer is judged by its layout and policy; when either
-                 * changes mid-session the shown conversion is delivered before
-                 * the layer it was over is gone. */
-                finishConversion();
-            }
+            /* A layer is judged by its layout and policy; when either changes
+             * mid-session the shown conversion is delivered before the layer it
+             * was over is gone. */
+            finishConversion();
             flush();
             hunmin_buffered_preedit_free(preedit_);
             preedit_ = nullptr;
@@ -823,11 +814,9 @@ private:
     std::string layout_;
     int candidateCount_ = 0;
     std::string candidateSource_;
-    /* The Hanja conversion session (FE21): set by the first selection, live
-     * until the buffer is consumed, Escape, or the Hanja key. */
-    bool converting_ = false;
-    std::string conversionAccepted_; /* converted prefixes, in selection order */
-    std::string conversionRemaining_; /* the uncovered Hangul of this round */
+    /* FE21 conversion session (issue #303): the core owns the split; the
+     * layer still holds the round's Hangul, so cancel touches no client text. */
+    hunmin_conversion *conversion_ = nullptr;
 };
 
 HunminCandidateWord::HunminCandidateWord(Text text, Text comment, HunminAdapter *engine, InputContext *ic, std::string hanja, int consumed)

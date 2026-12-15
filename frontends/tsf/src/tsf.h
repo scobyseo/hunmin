@@ -95,7 +95,6 @@ struct HunminTsfSnapshot {
      * Hangul of the current round. The composition shows accepted + remaining
      * while the window re-opens on the latter. */
     bool candConverting = false;
-    std::string candAccepted;
     std::string candRemaining;
 };
 

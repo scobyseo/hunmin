@@ -20,6 +20,11 @@
  * tier D3's job (issue #292), and it is where a different number gets measured. */
 #define HUNMIN_CANDIDATE_PAGE_SIZE 9
 
+typedef struct {
+    char *text;
+    char *detail;
+} cand_row;
+
 struct hunmin_state {
     hunmin_ctx *ctx;
     hunmin_buffered_preedit *layer;
@@ -40,10 +45,13 @@ struct hunmin_state {
     /* The candidate list. Owned copies: the engine's ctx answers are borrowed
      * until its next hunmin_suggest_* call, and the list must survive the
      * key that closes it. */
-    char **cand_text;
-    char **cand_detail;
+    cand_row *cand;
     int cand_count;
     int cand_cursor;
+
+    /* FE21 conversion session (issue #303): the core owns the split; the
+     * layer still holds the round's Hangul, so a cancel is a state drop. */
+    hunmin_conversion *conv;
 };
 
 /* ------------------------------------------------------------------ helpers */
@@ -61,9 +69,14 @@ static void emit_commit(hunmin_state *s, const char *text) {
     if (s->sink.commit) s->sink.commit(s->sink.user, text);
 }
 
+static const char *current_display(const hunmin_state *s) {
+    if (s->conv && hunmin_conversion_active(s->conv)) return hunmin_conversion_display(s->conv);
+    return s->layer ? hunmin_buffered_preedit_display(s->layer) : "";
+}
+
 static void emit_preedit(hunmin_state *s) {
     if (!s->sink.preedit) return;
-    const char *shown = s->layer ? hunmin_buffered_preedit_display(s->layer) : "";
+    const char *shown = current_display(s);
     if (!shown) shown = "";
     /* IBus counts the cursor in characters, not bytes (ibus_engine_update_
      * preedit_text takes a guint cursor_pos over the text's characters). The
@@ -76,13 +89,11 @@ static void emit_preedit(hunmin_state *s) {
 
 static void candidates_clear(hunmin_state *s) {
     for (int i = 0; i < s->cand_count; ++i) {
-        free(s->cand_text[i]);
-        free(s->cand_detail[i]);
+        free(s->cand[i].text);
+        free(s->cand[i].detail);
     }
-    free(s->cand_text);
-    free(s->cand_detail);
-    s->cand_text = NULL;
-    s->cand_detail = NULL;
+    free(s->cand);
+    s->cand = NULL;
     s->cand_count = 0;
     s->cand_cursor = 0;
 }
@@ -92,9 +103,62 @@ static void candidates_notify(hunmin_state *s, int open) {
 }
 
 static void candidates_close(hunmin_state *s) {
+    /* The list and any live session go together: a close that reached here
+     * without finish_conversion abandons the conversion rather than leaving a
+     * display over a layer that no longer has it. Boundary callers finish
+     * first. */
+    if (s->conv) hunmin_conversion_cancel(s->conv);
     if (s->cand_count == 0) return;
     candidates_clear(s);
     candidates_notify(s, 0);
+}
+
+/* Refill the list from the engine's current round (open or stepped). The
+ * session's remaining buffer is untouched; returns the kept count. */
+static int candidates_fill(hunmin_state *s, int n) {
+    candidates_clear(s);
+    if (n <= 0) return 0;
+    cand_row *rows = calloc((size_t)n, sizeof *rows);
+    if (!rows) return 0;
+    int kept = 0;
+    for (int i = 0; i < n; ++i) {
+        const char *t = hunmin_suggest_text(s->ctx, i);
+        if (!t || !*t) continue;
+        char *tx = dup_or_empty(t);
+        char *dt = dup_or_empty(hunmin_suggest_detail(s->ctx, i));
+        if (!tx || !dt) {
+            free(tx);
+            free(dt);
+            break;
+        }
+        rows[kept].text = tx;
+        rows[kept].detail = dt;
+        ++kept;
+    }
+    if (kept == 0) {
+        free(rows);
+        return 0;
+    }
+    s->cand = rows;
+    s->cand_count = kept;
+    s->cand_cursor = 0;
+    return kept;
+}
+
+/* Deliver what the conversion ended with, reset the layer, close the list. */
+static void deliver_conversion(hunmin_state *s) {
+    const char *shown = hunmin_conversion_display(s->conv);
+    if (s->layer) hunmin_buffered_preedit_reset(s->layer);
+    if (shown && *shown) emit_commit(s, shown);
+    candidates_close(s);
+    emit_preedit(s);
+}
+
+/* The session ends keeping what is shown: one commit, not one per round. */
+static void finish_conversion(hunmin_state *s) {
+    if (!s || !s->conv || !hunmin_conversion_active(s->conv)) return;
+    hunmin_conversion_finish(s->conv);
+    deliver_conversion(s);
 }
 
 /* Close the open list because the next key is not one of its keys: the same
@@ -125,6 +189,9 @@ static bool ensure_layer(hunmin_state *s) {
     if (!s->ctx) return false;
     if (s->layer) {
         if (hunmin_buffered_preedit_commit_policy(s->layer) == s->policy) return true;
+        /* A conversion belongs to the layer being replaced: deliver what is
+         * shown before the layer (and with it the session) is gone. */
+        finish_conversion(s);
         emit_commit(s, hunmin_buffered_preedit_commit_word(s->layer));
         layer_free(s);
     }
@@ -151,8 +218,8 @@ hunmin_state *hunmin_state_new(const char *const *dirs, int ndirs) {
     hunmin_state *s = calloc(1, sizeof *s);
     if (!s) return NULL;
     s->ctx = hunmin_ctx_new(dirs, ndirs);
-    if (!s->ctx) {
-        free(s);
+    if (!s->ctx || !(s->conv = hunmin_conversion_new(s->ctx))) {
+        hunmin_state_free(s);
         return NULL;
     }
     s->hangul_id = dup_or_empty("dubeolsik");
@@ -168,6 +235,7 @@ hunmin_state *hunmin_state_new(const char *const *dirs, int ndirs) {
 void hunmin_state_free(hunmin_state *s) {
     if (!s) return;
     candidates_clear(s);
+    hunmin_conversion_free(s->conv);
     layer_free(s);
     free(s->hangul_id);
     free(s->latin_id);
@@ -193,6 +261,7 @@ bool hunmin_state_set_layouts(hunmin_state *s, const char *hangul_id, const char
         return false;
     }
     if (s->layer) {
+        finish_conversion(s);
         emit_commit(s, hunmin_buffered_preedit_commit_word(s->layer));
         layer_free(s);
     }
@@ -213,7 +282,8 @@ bool hunmin_state_set_commit_policy(hunmin_state *s, int policy) {
     s->policy = policy;
     if (!s->layer) return true;
     /* Same reason as a layout change: deliver what was composing under the old
-     * policy, then build the new one. */
+     * policy, then build the new one. A live conversion is delivered first. */
+    finish_conversion(s);
     emit_commit(s, hunmin_buffered_preedit_commit_word(s->layer));
     layer_free(s);
     const bool ok = ensure_layer(s);
@@ -227,6 +297,7 @@ int hunmin_state_set_language(hunmin_state *s, int language) {
     if (!s) return language == HUNMIN_LANGUAGE_LATIN ? HUNMIN_LANGUAGE_LATIN
                                                      : HUNMIN_LANGUAGE_HANGUL;
     if (!ensure_layer(s)) return hunmin_state_language(s);
+    if (hunmin_conversion_active(s->conv)) finish_conversion(s);
     if (hunmin_buffered_preedit_language(s->layer) == language) return language;
     hunmin_key_result out = {0};
     if (!hunmin_buffered_preedit_toggle_language(s->layer, &out)) return hunmin_state_language(s);
@@ -293,26 +364,36 @@ static void apply_judgement(hunmin_state *s, char **switched_out) {
 static int handle_candidate_key(hunmin_state *s, const hunmin_key_event *ev) {
     switch (ev->id) {
     case HUNMIN_KEY_ESCAPE:
-        candidates_close(s);
+        /* Escape ends a conversion and keeps what is shown (FE21); with no
+         * round chosen it only closes. */
+        if (hunmin_conversion_active(s->conv))
+            finish_conversion(s);
+        else
+            candidates_close(s);
         return 1;
     case HUNMIN_KEY_ENTER:
         /* Commit whatever the cursor is on. The cursor starts at 0, the
-         * highest-frequency candidate, so a plain Return after the open key
-         * picks the best match -- the common case, the same rule fcitx5's
-         * adapter applies. */
+         * round's buffer as Hangul (FE21), so a plain Return keeps it as
+         * typed; the dictionary match is row 1. */
         hunmin_state_candidate_commit(s, s->cand_cursor);
         return 1;
     case HUNMIN_KEY_UP:
-    case HUNMIN_KEY_LEFT:
         if (s->cand_count > 0)
             s->cand_cursor = (s->cand_cursor + s->cand_count - 1) % s->cand_count;
         candidates_notify(s, 1);
         return 1;
     case HUNMIN_KEY_DOWN:
-    case HUNMIN_KEY_RIGHT:
         if (s->cand_count > 0) s->cand_cursor = (s->cand_cursor + 1) % s->cand_count;
         candidates_notify(s, 1);
         return 1;
+    case HUNMIN_KEY_LEFT:
+    case HUNMIN_KEY_RIGHT: {
+        /* Left/Right step the match length, shorter/longer (T4-2,
+         * DESIGN-FRONTEND §8.2). */
+        const int n = hunmin_suggest_step(s->ctx, ev->id == HUNMIN_KEY_LEFT ? -1 : 1);
+        if (n > 0 && candidates_fill(s, n) > 0) candidates_notify(s, 1);
+        return 1;
+    }
     case HUNMIN_KEY_PAGE_UP: {
         int target = s->cand_cursor - HUNMIN_CANDIDATE_PAGE_SIZE;
         s->cand_cursor = target > 0 ? target : 0;
@@ -338,6 +419,7 @@ int hunmin_state_key(hunmin_state *s, const hunmin_key_event *ev) {
     const hunmin_key_action action = hunmin_buffered_preedit_classify(s->layer, ev);
 
     if (action == HUNMIN_KEY_LANGUAGE_TOGGLE) {
+        finish_conversion(s);
         hunmin_key_result out = {0};
         const int toggled = hunmin_buffered_preedit_toggle_language(s->layer, &out);
         if (toggled) {
@@ -357,6 +439,7 @@ int hunmin_state_key(hunmin_state *s, const hunmin_key_event *ev) {
          * chord): the binding table ships empty, so classify() only answers
          * this for a chord someone seeded. Treat it as the plain toggle rather
          * than a dead key, which is the rule an unbound chord already gets. */
+        finish_conversion(s);
         hunmin_key_result out = {0};
         const int toggled = hunmin_buffered_preedit_toggle_language(s->layer, &out);
         emit_commit(s, out.commit);
@@ -365,6 +448,8 @@ int hunmin_state_key(hunmin_state *s, const hunmin_key_event *ev) {
     }
     if (action == HUNMIN_KEY_CANDIDATE) return handle_candidate_key(s, ev);
     if (action == HUNMIN_KEY_BOUNDARY_PASS) {
+        /* A live conversion is delivered first, keeping what is shown. */
+        finish_conversion(s);
         candidates_close_if_open(s);
         /* The key belongs to the client; the word in flight does not. */
         emit_commit(s, hunmin_buffered_preedit_commit_word(s->layer));
@@ -374,7 +459,9 @@ int hunmin_state_key(hunmin_state *s, const hunmin_key_event *ev) {
 
     /* HUNMIN_KEY_FEED. Any other key closes an open window and falls through,
      * so typing continues where the user left off instead of being swallowed
-     * by an invisible window. */
+     * by an invisible window. A conversion is ended first, keeping what is
+     * shown, so the key acts on text that is actually there. */
+    finish_conversion(s);
     candidates_close_if_open(s);
 
     hunmin_buffered_preedit_set_option(s->layer, "caps", s->caps);
@@ -399,53 +486,31 @@ int hunmin_state_key(hunmin_state *s, const hunmin_key_event *ev) {
 int hunmin_state_toggle_candidates(hunmin_state *s) {
     if (!s) return 0;
     if (s->cand_count > 0) {
+        /* The Hanja key during a conversion cancels every round in one gesture
+         * (FE21); with no round chosen it only closes. */
+        const int was = hunmin_conversion_active(s->conv);
         candidates_close(s);
+        if (was) emit_preedit(s);
         return 1;
     }
     if (!ensure_layer(s)) return 0;
     const char *shown = hunmin_buffered_preedit_display(s->layer);
     if (!shown || !*shown) return 0;
-    const int n = hunmin_suggest_count(s->ctx, shown);
+    /* FE21 (#301): candidate 0 is the round's buffer as Hangul, then the
+     * longest dictionary match; the core session owns the split. */
+    const int n = hunmin_conversion_begin(s->conv, shown);
     if (n <= 0) return 0;
-    char **texts = calloc((size_t)n, sizeof *texts);
-    char **details = calloc((size_t)n, sizeof *details);
-    if (!texts || !details) {
-        free(texts);
-        free(details);
+    if (candidates_fill(s, n) == 0) {
+        hunmin_conversion_cancel(s->conv);
         return 0;
     }
-    int kept = 0;
-    for (int i = 0; i < n; ++i) {
-        const char *t = hunmin_suggest_text(s->ctx, i);
-        if (!t || !*t) continue;
-        texts[kept] = dup_or_empty(t);
-        details[kept] = dup_or_empty(hunmin_suggest_detail(s->ctx, i));
-        if (!texts[kept] || !details[kept]) {
-            free(texts[kept]);
-            free(details[kept]);
-            break;
-        }
-        ++kept;
-    }
-    if (kept == 0) {
-        for (int i = 0; i < n; ++i) {
-            free(texts[i]);
-            free(details[i]);
-        }
-        free(texts);
-        free(details);
-        return 0;
-    }
-    s->cand_text = texts;
-    s->cand_detail = details;
-    s->cand_count = kept;
-    s->cand_cursor = 0;
     candidates_notify(s, 1);
     return 1;
 }
 
 void hunmin_state_flush(hunmin_state *s) {
     if (!s || !s->layer) return;
+    finish_conversion(s);
     candidates_close(s);
     emit_commit(s, hunmin_buffered_preedit_commit_word(s->layer));
     emit_preedit(s);
@@ -462,13 +527,17 @@ int hunmin_state_candidates_open(const hunmin_state *s) { return s && s->cand_co
 
 int hunmin_state_candidate_commit(hunmin_state *s, int i) {
     if (!s || i < 0 || i >= s->cand_count) return 0;
-    char *chosen = dup_or_empty(s->cand_text[i]);
+    char *chosen = dup_or_empty(s->cand[i].text);
     if (!chosen) return 0;
-    if (s->layer) hunmin_buffered_preedit_reset(s->layer);
-    candidates_clear(s);
-    candidates_notify(s, 0);
-    emit_commit(s, chosen);
+    const int consumed = hunmin_suggest_consumed(s->ctx, i);
+    const int n = hunmin_conversion_select(s->conv, chosen, consumed);
     free(chosen);
+    if (n < 0) return 0;
+    if (n == 0) {
+        deliver_conversion(s);
+        return 1;
+    }
+    if (candidates_fill(s, n) > 0) candidates_notify(s, 1);
     emit_preedit(s);
     return 1;
 }
@@ -477,12 +546,12 @@ int hunmin_state_candidate_count(const hunmin_state *s) { return s ? s->cand_cou
 
 const char *hunmin_state_candidate_text(const hunmin_state *s, int i) {
     if (!s || i < 0 || i >= s->cand_count) return "";
-    return s->cand_text[i];
+    return s->cand[i].text;
 }
 
 const char *hunmin_state_candidate_detail(const hunmin_state *s, int i) {
     if (!s || i < 0 || i >= s->cand_count) return "";
-    return s->cand_detail[i];
+    return s->cand[i].detail;
 }
 
 int hunmin_state_candidate_cursor(const hunmin_state *s) { return s ? s->cand_cursor : 0; }
@@ -511,7 +580,5 @@ const char *hunmin_state_hangul_layout_id(const hunmin_state *s) {
 }
 
 const char *hunmin_state_preedit(const hunmin_state *s) {
-    if (!s || !s->layer) return "";
-    const char *shown = hunmin_buffered_preedit_display(s->layer);
-    return shown ? shown : "";
+    return s ? current_display(s) : "";
 }

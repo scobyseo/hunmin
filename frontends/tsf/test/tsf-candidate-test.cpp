@@ -391,7 +391,7 @@ TEST_F(CandidateTest, PrefixConversionReopensAndCancels) {
     EXPECT_TRUE(Snap().candConverting) << "case 19: the session did not start";
     EXPECT_TRUE(Snap().candActive) << "case 19: the window did not re-open";
     EXPECT_EQ(Snap().candSource, kAnchorGaGa) << "case 19: the re-opened round is the remainder";
-    EXPECT_EQ(Snap().candAccepted, hanja) << "case 19: converted prefix";
+    EXPECT_EQ(utf8(Snap().display), hanja + kAnchorGaGa) << "case 19: the display is converted prefix + remainder";
     EXPECT_EQ(Snap().candRemaining, kAnchorGaGa) << "case 19: uncovered remainder";
     AssertCompositionText((hanja + kAnchorGaGa).c_str(), "case 19 (one round)");
     AssertNoInsert("case 19 (nothing is delivered mid-session)");

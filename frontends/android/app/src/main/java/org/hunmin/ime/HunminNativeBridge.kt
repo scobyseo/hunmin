@@ -214,4 +214,15 @@ object HunminNativeBridge {
 
     /** Drops the conversion session (the Hanja-key cancel). */
     @JvmStatic external fun nativeSuggestCancel(ctx: Long): Int
+
+    /* FE21's frontend-neutral conversion session (issue #303). */
+    @JvmStatic external fun nativeConversionNew(ctx: Long): Long
+    @JvmStatic external fun nativeConversionFree(conv: Long)
+    @JvmStatic external fun nativeConversionBegin(conv: Long, buffer: String): Int
+    @JvmStatic external fun nativeConversionSelect(conv: Long, text: String, consumed: Int): Int
+    @JvmStatic external fun nativeConversionFinish(conv: Long): String
+    @JvmStatic external fun nativeConversionCancel(conv: Long)
+    @JvmStatic external fun nativeConversionActive(conv: Long): Boolean
+    @JvmStatic external fun nativeConversionDisplay(conv: Long): String
+    @JvmStatic external fun nativeConversionRound(conv: Long): String
 }

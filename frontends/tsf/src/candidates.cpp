@@ -59,7 +59,7 @@ static std::string LastSyllableOf(const std::string &s) {
 class HunminCandidates : public Candidates {
 public:
     explicit HunminCandidates(CandBackend &backend) : backend_(&backend) {}
-    ~HunminCandidates() override = default;
+    ~HunminCandidates() override { hunmin_conversion_free(conv_); }
 
     /* --- the flow state (the tier-F1 Snapshot reads these through the
      * shell) --- */
@@ -69,11 +69,11 @@ public:
     int candTop_ = 0; /* first index of the visible 10-row page */
     std::string candSource_; /* the Hangul the list was looked up for */
     bool candFallback_ = false; /* the list came from the last-syllable fallback (issue #100) */
-    /* FE21's conversion session (issue #303): set by the first selection, live
-     * until the buffer is consumed, Escape, or the Hanja key. */
-    bool candConverting_ = false;
-    std::string candAccepted_; /* converted prefixes, in selection order */
-    std::string candRemaining_; /* the uncovered Hangul of this round */
+    /* FE21's conversion session (issue #303): the core owns the split. The
+     * handle follows the engine ctx: a service deactivate/activate replaces
+     * ctx_ while this object (and cand_) lives on. */
+    hunmin_conversion *conv_ = nullptr;
+    hunmin_ctx *convCtx_ = nullptr;
     HunminCandWindow candWnd_;
 
     /* --- Candidates --- */
@@ -96,7 +96,8 @@ public:
          * here without FinishConversion (a security purge, a torn-down layer)
          * ABANDONS the conversion rather than leaving an override over a layer
          * that no longer has it. Boundary callers call FinishConversion first. */
-        ClearConversion();
+        if (conv_ && convCtx_ == backend_->EngineContext())
+            hunmin_conversion_cancel(conv_);
         backend_->SetConversionDisplay("");
         candActive_ = false;
         candCount_ = 0;
@@ -106,15 +107,12 @@ public:
         candWnd_.Hide();
     }
 
-    void FinishConversion(ITfContext *pic) override {
-        if (candConverting_)
-            Finish(pic);
-    }
+    void FinishConversion(ITfContext *pic) override { Finish(pic); }
 
     /* The candidate-window key (issue #67): the configured binding
      * (default the bare physical Hanja key) toggles the window. */
     void Toggle(ITfContext *pic, unsigned long vk, BOOL *pfEat) override {
-        if (candConverting_) {
+        if (Converting()) {
             /* One gesture during the session: every round chosen is undone
              * and the Hangul buffer is back as it was (FE21). */
             Cancel(pic);
@@ -145,7 +143,7 @@ public:
         case VK_ESCAPE:
             /* Escape ends a conversion and keeps what is shown (FE21);
              * with no round chosen it only closes. */
-            if (candConverting_)
+            if (Converting())
                 Finish(pic);
             else
                 Close();
@@ -213,7 +211,7 @@ public:
              * or close, then fall through to the normal path, so typing
              * continues where the user left off instead of being swallowed by
              * an invisible window (fcitx5: the default rule). */
-            if (candConverting_)
+            if (Converting())
                 Finish(pic);
             else
                 Close();
@@ -236,9 +234,8 @@ public:
         out->candTop = candTop_;
         out->candFallback = candFallback_;
         out->candSource = candSource_;
-        out->candConverting = candConverting_;
-        out->candAccepted = candAccepted_;
-        out->candRemaining = candRemaining_;
+        out->candConverting = Converting();
+        out->candRemaining = conv_ ? hunmin_conversion_round(conv_) : "";
     }
 
     /* The candidate-count decision BOTH phases share (test and down are
@@ -254,11 +251,11 @@ public:
             *fallback = false;
         hunmin_ctx *ctx = backend_->EngineContext();
         if (ctx && !word.empty()) {
-            /* FE21 (#301): the prefix entry point is the whole-word lookup
+            /* FE21 (#301): the core session's begin is the whole-word lookup
              * now; candidate 0 is the buffer as Hangul and the match follows.
              * A whole-word miss with no prefix match at all still retries the
              * last syllable (TSF10, unchanged below). */
-            int n = hunmin_suggest_prefix(ctx, word.c_str());
+            int n = hunmin_conversion_begin(Conversion(), word.c_str());
             if (n > 0)
                 return n;
             std::string last = LastSyllableOf(word);
@@ -331,71 +328,75 @@ private:
             Close();
             return;
         }
-        /* FE21 round: convert exactly the span the candidate covers, keep the
-         * uncovered Hangul composing, and re-open the window on it. Nothing is
-         * delivered until the session ends, which is what makes cancel one
-         * gesture and keeps the forward path free of surrounding text. */
-        if (!candConverting_) {
-            candConverting_ = true;
-            candAccepted_.clear();
-            candRemaining_ = candSource_;
-        }
+        /* FE21 round: the core session converts exactly the span the
+         * candidate covers, keeps the uncovered Hangul composing, and
+         * re-opens the window on it. Nothing is delivered until the session
+         * ends, which is what makes cancel one gesture and keeps the forward
+         * path free of surrounding text. */
         const int consumed = hunmin_suggest_consumed(ctx, idx);
-        size_t span = consumed > 0 ? (size_t)consumed : 0; /* windows.h owns min */
-        if (span > candRemaining_.size())
-            span = candRemaining_.size();
-        candAccepted_ += hanja;
-        candRemaining_ = candRemaining_.substr(span);
-        if (candRemaining_.empty()) {
-            Finish(pic);
+        const int n = hunmin_conversion_select(Conversion(), hanja.c_str(), consumed);
+        if (n < 0)
+            return;
+        if (n == 0) {
+            Deliver(pic);
             return;
         }
-        const int n = hunmin_suggest_prefix(ctx, candRemaining_.c_str());
-        if (n <= 0) {
-            Finish(pic);
-            return;
-        }
-        candSource_ = candRemaining_;
+        candSource_ = hunmin_conversion_round(conv_);
         candCount_ = n;
         candCursor_ = 0;
         candTop_ = 0;
         if (!backend_->ActiveDelivery()->OwnsDocumentText()) {
             /* The interim path keeps its text in the document and never runs a
              * multi-syllable round (its anchor is the in-flight syllable). */
-            backend_->SetConversionDisplay(candAccepted_ + candRemaining_);
+            backend_->SetConversionDisplay(hunmin_conversion_display(conv_));
             backend_->ConversionDisplayChanged(pic);
         }
         Update(pic);
+    }
+
+    /* Deliver what the session ended with as one commit, then close. */
+    void Deliver(ITfContext *pic) {
+        const std::string shown(hunmin_conversion_display(conv_));
+        backend_->SetConversionDisplay("");
+        backend_->ActiveDelivery()->CandidateCommit(pic, HunminUtf8ToWide(shown.c_str()));
+        Close();
     }
 
     /* The session ends keeping what is shown: one commit, not one per round.
      * Idempotent enough for a boundary that arrives twice: no session, no
      * commit. */
     void Finish(ITfContext *pic) {
-        if (!candConverting_)
+        if (!conv_ || !hunmin_conversion_active(conv_))
             return;
-        const std::string shown = candAccepted_ + candRemaining_;
-        ClearConversion();
-        backend_->SetConversionDisplay("");
-        backend_->ActiveDelivery()->CandidateCommit(pic, HunminUtf8ToWide(shown.c_str()));
-        Close();
+        hunmin_conversion_finish(conv_);
+        Deliver(pic);
     }
 
     /* The Hanja key during a session: undo every round. The layer still holds
      * the Hangul the session started from -- no key reached it -- so clearing
      * the override restores the composition without touching the document. */
     void Cancel(ITfContext *pic) {
-        ClearConversion();
+        if (conv_ && convCtx_ == backend_->EngineContext())
+            hunmin_conversion_cancel(conv_);
         backend_->SetConversionDisplay("");
         backend_->ConversionDisplayChanged(pic);
         Close();
     }
 
-    void ClearConversion() {
-        candConverting_ = false;
-        candAccepted_.clear();
-        candRemaining_.clear();
+    hunmin_conversion *Conversion() {
+        hunmin_ctx *ctx = backend_->EngineContext();
+        if (conv_ && convCtx_ != ctx) {
+            hunmin_conversion_free(conv_);
+            conv_ = nullptr;
+        }
+        if (!conv_) {
+            conv_ = hunmin_conversion_new(ctx);
+            convCtx_ = ctx;
+        }
+        return conv_;
     }
+
+    bool Converting() const { return conv_ && hunmin_conversion_active(conv_); }
 
     void Update(ITfContext *pic) {
         if (!candActive_ || !pic || !backend_->Layer()) {

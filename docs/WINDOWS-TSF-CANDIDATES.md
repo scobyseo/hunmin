@@ -63,16 +63,17 @@ one character at a time).
 | Esc | conversion: end it and keep what is shown, delivered as one commit; no round chosen: close, composition untouched | passes through |
 | any other key | end a conversion keeping what is shown (or close), then fall through — typing continues instead of being swallowed | normal path |
 
-- **The round is FE21's prefix lookup** (`hunmin_suggest_prefix`, issue #301):
-  candidate 0 is the whole buffered word as Hangul, then the longest dictionary
-  match of it, and every candidate carries the UTF-8 span it covers. A
-  selection converts exactly that span; when Hangul is left over, the window
-  re-opens on the remainder and the composition shows converted prefix +
-  remainder through the shell's conversion-display override
-  (`CTextService::SetConversionDisplay`, `ComposeDisplay`). Nothing is
-  committed until the session ends. Issue #100's last-syllable fallback is kept
-  for the case FE21 cannot express -- no prefix of the buffer has any candidate
-  -- and is not used when a prefix match exists.
+- **The round is FE21's prefix lookup** (`hunmin_conversion_*` in the core,
+  issues #301/#303): candidate 0 is the whole buffered word as Hangul, then the
+  longest dictionary match of it, and every candidate carries the UTF-8 span it
+  covers. The core owns the session state, the span split, the re-open and the
+  finish/cancel decisions; the TSF adapter only renders. A selection converts
+  exactly that span; when Hangul is left over, the window re-opens on the
+  remainder and the composition shows converted prefix + remainder through the
+  shell's conversion-display override (`CTextService::SetConversionDisplay`,
+  `ComposeDisplay`). Nothing is committed until the session ends. Issue #100's
+  last-syllable fallback is kept for the case FE21 cannot express -- no prefix
+  of the buffer has any candidate -- and is not used when a prefix match exists.
 
 - **Page cap = 10** (`kMaxCandidatePageSize`), the value the fcitx5 label
   ceiling forced and the maintainer ruled for issue #45 (hunminadapter.cpp

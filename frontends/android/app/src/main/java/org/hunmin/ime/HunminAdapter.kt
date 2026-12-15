@@ -103,6 +103,16 @@ class HunminAdapter(
         fun suggestStep(ctx: Long, delta: Int): Int
         fun suggestConsumed(ctx: Long, i: Int): Int
         fun suggestCancel(ctx: Long): Int
+        // FE21's conversion session (issue #303)
+        fun conversionNew(ctx: Long): Long
+        fun conversionFree(conv: Long)
+        fun conversionBegin(conv: Long, buffer: String): Int
+        fun conversionSelect(conv: Long, text: String, consumed: Int): Int
+        fun conversionFinish(conv: Long): String
+        fun conversionCancel(conv: Long)
+        fun conversionActive(conv: Long): Boolean
+        fun conversionDisplay(conv: Long): String
+        fun conversionRound(conv: Long): String
     }
 
     private object JniOps : NativeOps {
@@ -151,6 +161,15 @@ class HunminAdapter(
         override fun suggestStep(ctx: Long, delta: Int) = HunminNativeBridge.nativeSuggestStep(ctx, delta)
         override fun suggestConsumed(ctx: Long, i: Int) = HunminNativeBridge.nativeSuggestConsumed(ctx, i)
         override fun suggestCancel(ctx: Long) = HunminNativeBridge.nativeSuggestCancel(ctx)
+        override fun conversionNew(ctx: Long) = HunminNativeBridge.nativeConversionNew(ctx)
+        override fun conversionFree(conv: Long) = HunminNativeBridge.nativeConversionFree(conv)
+        override fun conversionBegin(conv: Long, buffer: String) = HunminNativeBridge.nativeConversionBegin(conv, buffer)
+        override fun conversionSelect(conv: Long, text: String, consumed: Int) = HunminNativeBridge.nativeConversionSelect(conv, text, consumed)
+        override fun conversionFinish(conv: Long) = HunminNativeBridge.nativeConversionFinish(conv)
+        override fun conversionCancel(conv: Long) = HunminNativeBridge.nativeConversionCancel(conv)
+        override fun conversionActive(conv: Long) = HunminNativeBridge.nativeConversionActive(conv)
+        override fun conversionDisplay(conv: Long) = HunminNativeBridge.nativeConversionDisplay(conv)
+        override fun conversionRound(conv: Long) = HunminNativeBridge.nativeConversionRound(conv)
     }
 
     /** 0 when the layout id is unknown or unsupported — the engine declines. */
@@ -507,9 +526,8 @@ class HunminAdapter(
     fun reset(ic_: InputConnection) {
         if (layer == 0L) return
         // A conversion session is a composition too: dropping the layer means
-        // dropping its display override and engine list with it.
-        clearConversion()
-        native.suggestCancel(ctx)
+        // dropping its session and engine list with it.
+        if (conv != 0L) native.conversionCancel(conv) else native.suggestCancel(ctx)
         // The word is the layer's now, so dropping it is one call: leaving it
         // would show a word the engine has already forgotten.
         native.layerReset(layer)
@@ -532,17 +550,10 @@ class HunminAdapter(
 
     /* --- FE21 partial conversion (issue #303) ---
      *
-     * A round is the buffer the engine looked up; a selection converts exactly
-     * the span the candidate covers and leaves the rest composing. Nothing is
-     * delivered until the session ends, so the layer still holds the original
-     * Hangul and cancelling every round is one state drop, not document
-     * surgery. The service owns the dialog; this owns the session. */
-    private var converting = false
-    private val accepted = StringBuilder()
-    private var remaining = ""
-    private var candidateRound = ""
-    /** A dialog round is live (stepping is legal before any selection). */
-    private var roundOpen = false
+     * The core session owns the split, the accumulated prefixes and the
+     * finish/cancel decisions; this adapter only carries the handle and the
+     * host delivery. The service owns the dialog. */
+    private var conv: Long = 0L
 
     /**
      * Start a round on [hangul] and return its candidate count (0: none).
@@ -550,96 +561,63 @@ class HunminAdapter(
      */
     fun beginCandidates(hangul: String): Int {
         if (layer == 0L) return 0
-        candidateRound = hangul
-        remaining = hangul
-        val n = native.suggestPrefix(ctx, hangul)
-        roundOpen = n > 0
-        return n
+        if (conv == 0L) conv = native.conversionNew(ctx)
+        if (conv == 0L) return 0
+        return native.conversionBegin(conv, hangul)
     }
 
     /** True while a dialog round exists (a step control may act). */
-    fun candidatesOpen(): Boolean = roundOpen
+    fun candidatesOpen(): Boolean = conv != 0L && native.conversionRound(conv).isNotEmpty()
 
     /** Step the round's match one shorter (-1) or longer (+1). */
     fun stepCandidates(delta: Int): Int =
-        if (layer != 0L && roundOpen) native.suggestStep(ctx, delta) else 0
+        if (layer != 0L && candidatesOpen()) native.suggestStep(ctx, delta) else 0
 
     /** UTF-8 bytes of the round's buffer candidate [i] covers. */
     fun candidateConsumed(i: Int): Int = if (layer != 0L) native.suggestConsumed(ctx, i) else 0
 
     /** True while at least one round has been chosen. */
-    fun conversionActive(): Boolean = converting
+    fun conversionActive(): Boolean = conv != 0L && native.conversionActive(conv)
 
     /** What the client should show while the session is live. */
-    fun conversionDisplay(): String = if (converting) accepted.toString() + remaining else ""
+    fun conversionDisplay(): String = if (conv != 0L) native.conversionDisplay(conv) else ""
 
     /** The current round's uncovered Hangul. */
-    fun conversionRound(): String = remaining
+    fun conversionRound(): String = if (conv != 0L) native.conversionRound(conv) else ""
 
     /**
      * Apply the candidate at [index] to the current round.
      *
      * @return the next round's candidate count (> 0: re-open on [conversionRound]),
-     *         0 when the session finished and [finishConversion] delivered it,
+     *         0 when the session finished and the shown text was delivered,
      *         -1 when there was nothing to convert.
      */
     fun chooseCandidate(ic_: InputConnection, index: Int): Int {
-        if (layer == 0L) return -1
+        if (layer == 0L || conv == 0L) return -1
         val text = native.suggestText(ctx, index)
         if (text.isEmpty()) return -1
-        if (!converting) {
-            converting = true
-            accepted.setLength(0)
-            remaining = candidateRound
-        }
-        /* The engine reports the span in UTF-8 bytes; slice by bytes so a
-         * multi-byte syllable boundary is never cut in half. */
-        val bytes = remaining.toByteArray(Charsets.UTF_8)
-        val span = candidateConsumed(index).coerceIn(0, bytes.size)
-        accepted.append(text)
-        remaining = String(bytes, span, bytes.size - span, Charsets.UTF_8)
-        if (remaining.isEmpty()) {
-            finishConversion(ic_)
+        val consumed = native.suggestConsumed(ctx, index)
+        val n = native.conversionSelect(conv, text, consumed)
+        if (n < 0) return -1
+        if (n == 0) {
+            val shown = native.conversionDisplay(conv)
+            native.layerReset(layer)
+            if (shown.isNotEmpty()) ic_.commitText(shown, 1)
+            updatePreedit(ic_)
             return 0
         }
-        val n = native.suggestPrefix(ctx, remaining)
-        if (n <= 0) {
-            finishConversion(ic_)
-            return 0
-        }
-        candidateRound = remaining
         return n
     }
 
     /** The Hanja key during a session: undo every round in one gesture. */
     fun cancelConversion(ic_: InputConnection) {
-        roundOpen = false
-        if (!converting) {
-            native.suggestCancel(ctx)
-            return
-        }
-        clearConversion()
-        native.suggestCancel(ctx)
+        if (conv == 0L) return
+        val wasActive = native.conversionActive(conv)
+        native.conversionCancel(conv)
+        if (!wasActive) return
         // The layer never left the original buffer, so its display is the
         // restored composition; no text was delivered to take back.
         updatePreedit(ic_)
-    }
-
-    private fun finishConversion(ic_: InputConnection) {
-        val shown = accepted.toString() + remaining
-        clearConversion()
-        native.layerReset(layer)
-        native.suggestCancel(ctx)
-        if (shown.isNotEmpty()) ic_.commitText(shown, 1)
-        updatePreedit(ic_)
-    }
-
-    private fun clearConversion() {
-        converting = false
-        roundOpen = false
-        accepted.setLength(0)
-        remaining = ""
-        candidateRound = ""
     }
 
     /** Get the current preedit text for this engine's input context. */
@@ -669,13 +647,17 @@ class HunminAdapter(
         // What the user reads: the conversion session's display while one is
         // live (the converted prefix + the uncovered remainder), otherwise
         // the layer's display string.
-        val shown = if (converting) conversionDisplay() else native.layerDisplay(layer)
+        val shown = if (conversionActive()) conversionDisplay() else native.layerDisplay(layer)
         if (shown.isEmpty() && !composing) return
         ic_.setComposingText(shown, 1)
         composing = shown.isNotEmpty()
     }
 
     override fun close() {
+        if (conv != 0L) {
+            native.conversionFree(conv)
+            conv = 0L
+        }
         if (layer != 0L) {
             native.layerFree(layer)
             layer = 0L

@@ -85,8 +85,11 @@ STDMETHODIMP CTextService::OnTestKeyDown(ITfContext *pic, WPARAM wParam, LPARAM 
          * when the whole word yields 0 - and in the zero-and-zero case
          * the key belongs to the client. The suggest lookup is a read
          * of tables already in memory. */
+        /* An open window answers the toggle without a lookup: a live
+         * conversion must not be reset by the test phase before the down
+         * phase cancels it (issue #303). */
         bool fallback = false;
-        eat = cand_->ListCount(&fallback) > 0 ? TRUE : FALSE;
+        eat = cand_->Active() || cand_->ListCount(&fallback) > 0 ? TRUE : FALSE;
     } else if (hunmin_tsf_keymods_from_state() & (HUNMIN_TSF_KEYMOD_CTRL | HUNMIN_TSF_KEYMOD_ALT)) {
         /* Mirror of the down-side chord rule: a Ctrl/Alt chord belongs
          * to the app (Ctrl+A is not composition input) - test phase

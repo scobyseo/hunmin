@@ -164,10 +164,11 @@ def main() -> int:
     # ...and the candidates must come from the engine's own preedit, so there is
     # no path by which client text could reach the lookup.
     cand = between(code, "bool openCandidates()", "void closeCandidates()")
-    # FE21 (#301/#303): the prefix entry point is the round's lookup -- it
-    # carries the span each candidate covers, which the exact lookup cannot.
+    # FE21 (#301/#303): the core conversion session's begin is the round's
+    # lookup -- it carries the span each candidate covers, which the exact
+    # lookup cannot.
     check("I9 candidates are looked up from the composing text only",
-          bool(cand and "hunmin_buffered_preedit_display" in cand and "hunmin_suggest_prefix" in cand
+          bool(cand and "hunmin_buffered_preedit_display" in cand and "hunmin_conversion_begin" in cand
                and not re.search(r"surrounding|deleteSurrounding", cand, re.I)),
           "openCandidates() must read the layer's display string, nothing else")
     # Choosing a candidate replaces the composition; it must not re-insert text
@@ -294,6 +295,8 @@ def main() -> int:
     # (docs/MILESTONES.md §0.4 Track 1), and applying the existing number twice
     # pre-empts nothing. Its behaviour is asserted by engine-d1-ibus and
     # engine-d2-ibus-ui; this is the shape rule a grep can hold for free.
+    # 2026-12-13 (#303): FE21's conversion session moved to the core
+    # (hunmin_conversion_*), and the IBus adapter measured 998 at that change.
     ibus_src = _COMMON_ROOT / "frontends/ibus/src"
     if ibus_src.is_dir():
         counted = 0

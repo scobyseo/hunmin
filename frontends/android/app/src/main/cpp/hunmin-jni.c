@@ -494,6 +494,65 @@ JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeSuggestCance
     return c ? (jint)hunmin_suggest_cancel(c) : 0;
 }
 
+/* FE21's frontend-neutral conversion session (issue #303): the core owns the
+ * split; Kotlin only renders and routes keys. */
+JNIEXPORT jlong JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeConversionNew(JNIEnv *env, jclass k, jlong ctx) {
+    (void)env;
+    (void)k;
+    return (jlong)(intptr_t)hunmin_conversion_new((hunmin_ctx *)(intptr_t)ctx);
+}
+
+JNIEXPORT void JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeConversionFree(JNIEnv *env, jclass k, jlong conv) {
+    (void)env;
+    (void)k;
+    hunmin_conversion_free((hunmin_conversion *)(intptr_t)conv);
+}
+
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeConversionBegin(JNIEnv *env, jclass k, jlong conv, jstring buffer) {
+    (void)k;
+    char *b = dup_java_string(env, buffer);
+    if (!b) return 0;
+    jint n = (jint)hunmin_conversion_begin((hunmin_conversion *)(intptr_t)conv, b);
+    free(b);
+    return n;
+}
+
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeConversionSelect(JNIEnv *env, jclass k, jlong conv, jstring text, jint consumed) {
+    (void)k;
+    char *t = dup_java_string(env, text);
+    if (!t) return -1;
+    jint n = (jint)hunmin_conversion_select((hunmin_conversion *)(intptr_t)conv, t, (int)consumed);
+    free(t);
+    return n;
+}
+
+JNIEXPORT jstring JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeConversionFinish(JNIEnv *env, jclass k, jlong conv) {
+    (void)k;
+    return str_or_empty(env, hunmin_conversion_finish((hunmin_conversion *)(intptr_t)conv));
+}
+
+JNIEXPORT void JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeConversionCancel(JNIEnv *env, jclass k, jlong conv) {
+    (void)env;
+    (void)k;
+    hunmin_conversion_cancel((hunmin_conversion *)(intptr_t)conv);
+}
+
+JNIEXPORT jboolean JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeConversionActive(JNIEnv *env, jclass k, jlong conv) {
+    (void)env;
+    (void)k;
+    return hunmin_conversion_active((const hunmin_conversion *)(intptr_t)conv) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeConversionDisplay(JNIEnv *env, jclass k, jlong conv) {
+    (void)k;
+    return str_or_empty(env, hunmin_conversion_display((const hunmin_conversion *)(intptr_t)conv));
+}
+
+JNIEXPORT jstring JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeConversionRound(JNIEnv *env, jclass k, jlong conv) {
+    (void)k;
+    return str_or_empty(env, hunmin_conversion_round((const hunmin_conversion *)(intptr_t)conv));
+}
+
 /* --- special functions -----------------------------------------------------
  *
  * The ruling of 2026-10-31: modifier + 한/영 is the namespace for special
