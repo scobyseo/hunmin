@@ -62,12 +62,18 @@ extern "C" {
  * is absent (B3), so a stored 1 on a machine without the word list comes back 0.
  */
 #define HUNMIN_TSF_ENV_AUTOSWITCH "HUNMIN_TSF_AUTOSWITCH"
+/* The stored function->modifier overrides (SPEC-MODES §E5 amended 2026-12-06,
+ * issue #375): the same "v1:<fn>:<mods>;..." grammar as the key bindings, where
+ * <fn> is hunmin.h's hunmin_special_function and <mods> the HUNMIN_MOD_* bits.
+ * Empty = nothing stored, so the engine's ruled defaults stay in force. */
+#define HUNMIN_TSF_ENV_SPECIAL_MODS "HUNMIN_TSF_SPECIAL_MODS"
 #define HUNMIN_TSF_REGVAL_HANGUL "HangulLayout"
 #define HUNMIN_TSF_REGVAL_LATIN "LatinLayout"
 #define HUNMIN_TSF_REGVAL_TOGGLE "HangulEngKeys"
 #define HUNMIN_TSF_REGVAL_HANJAKEY "HanjaKey"
 #define HUNMIN_TSF_REGVAL_COMMITUNIT "CommitUnit"
 #define HUNMIN_TSF_REGVAL_AUTOSWITCH "Autoswitch"
+#define HUNMIN_TSF_REGVAL_SPECIAL_MODS "SpecialMods"
 
 /* Slots are fixed-size: layout ids are short ASCII strings and the engine
  * compares them by exact bytes; 64 covers every id in libhunmin/data. */
@@ -80,6 +86,7 @@ extern "C" {
  * key, not F9, and the key is selectable in the settings dialog). */
 #define HUNMIN_TSF_HANJA_KEY_CAP 32
 #define HUNMIN_TSF_COMMIT_UNIT_CAP 16
+#define HUNMIN_TSF_SPECIAL_MODS_CAP 128
 
 typedef struct HunminTsfConfig {
     char hangulLayout[HUNMIN_TSF_LAYOUT_ID_CAP];
@@ -96,6 +103,9 @@ typedef struct HunminTsfConfig {
     char hanjaKey[HUNMIN_TSF_HANJA_KEY_CAP];
     /* "word" (default) or "syllable"; see HUNMIN_TSF_ENV_COMMIT_UNIT. */
     char commitUnit[HUNMIN_TSF_COMMIT_UNIT_CAP];
+    /* The special-function modifier overrides, "v1:<fn>:<mods>;..." (issue
+     * #375): empty means every function keeps the engine's default chord. */
+    char specialMods[HUNMIN_TSF_SPECIAL_MODS_CAP];
     /* ReqMode13's ON/OFF, as a person's preference: 0 = off (the B3 default),
      * 1 = on. The layer is told with hunmin_buffered_preedit_set_option(l,
      * "autoswitch", …) once per rebuild, and the engine's own refusal (data

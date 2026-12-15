@@ -189,7 +189,7 @@ TEST_F(TsfSettingsTest, TheAutomaticSwitchRowComesFromTheEngine) {
 
     /* The installed tree: the data gate passes, the chord is the engine's
      * default (Ctrl), and the stored 1 round-trips through the layer. */
-    hunmin_tsf_autoswitch_row(ctx_, "dubeolsik", "us-qwerty", "", 1, &row);
+    hunmin_tsf_autoswitch_row(ctx_, "dubeolsik", "us-qwerty", "", 1, nullptr, &row);
     EXPECT_EQ(row.available, 1) << "libhunmin/data carries modes/en-US.json";
     EXPECT_EQ(row.value, 1) << "the stored value reached the engine and came back";
     EXPECT_STREQ(row.key, "Ctrl+\xED\x95\x9C/\xEC\x98\x81") << "the chord is the engine's, the key name is the platform's (UTF-8 한/영)";
@@ -217,14 +217,14 @@ TEST_F(TsfSettingsTest, TheAutomaticSwitchRowComesFromTheEngine) {
     EXPECT_STREQ(row.key, "Ctrl+\xED\x95\x9C\x2F\xEC\x98\x81") << "no bare entry falls back to the fixed key";
 
     /* Stored OFF: the same row, unchecked -- the value is read, not assumed. */
-    hunmin_tsf_autoswitch_row(ctx_, "dubeolsik", "us-qwerty", "", 0, &row);
+    hunmin_tsf_autoswitch_row(ctx_, "dubeolsik", "us-qwerty", "", 0, nullptr, &row);
     EXPECT_EQ(row.available, 1);
     EXPECT_EQ(row.value, 0) << "off by choice is a value the engine answers";
 
     /* No context at all is the "data missing" state as far as the row can tell:
      * the control is disabled AND the label says why (ReqMode13: discoverability
      * applies to the disabled state too). */
-    hunmin_tsf_autoswitch_row(nullptr, nullptr, nullptr, "", 1, &row);
+    hunmin_tsf_autoswitch_row(nullptr, nullptr, nullptr, "", 1, nullptr, &row);
     EXPECT_EQ(row.available, 0) << "no data gate answer means not available";
     EXPECT_EQ(row.value, 0) << "a stored 1 cannot be shown as ON when the data is absent";
     EXPECT_NE(std::string(row.label).find(row.key), std::string::npos) << "the disabled row still names the key: '" << row.label << "'";
@@ -235,6 +235,20 @@ TEST_F(TsfSettingsTest, TheAutomaticSwitchRowComesFromTheEngine) {
                  "\x20\xEC\x88\x98\x20\xEC\x97\x86\xEC\x9D\x8C")
         << "the disabled row says which data is missing: '" << row.label << "'";
     EXPECT_NE(row.label[0], '\0') << "a disabled row that says nothing is the defect this guards";
+}
+
+/* 2c. The stored special-function modifier override (#375, SPEC-MODES §E5
+ * amended 2026-12-06): the row names the chord a press would actually service,
+ * so a stored override must replace the engine default on the probe layer;
+ * an empty store still shows the engine's own default. */
+TEST_F(TsfSettingsTest, TheAutomaticSwitchRowNamesTheStoredModifierOverride) {
+    HunminTsfAutoswitchRow row;
+    hunmin_tsf_autoswitch_row(ctx_, "dubeolsik", "us-qwerty", "", 0, "v1:2:2", &row);
+    EXPECT_EQ(row.available, 1);
+    EXPECT_STREQ(row.key, "Alt+\xED\x95\x9C/\xEC\x98\x81") << "AUTOSWITCH remapped to Alt (v1:2:2) is what the row shows";
+
+    hunmin_tsf_autoswitch_row(ctx_, "dubeolsik", "us-qwerty", "", 0, "", &row);
+    EXPECT_STREQ(row.key, "Ctrl+\xED\x95\x9C/\xEC\x98\x81") << "an empty store keeps the engine default";
 }
 
 /* 3. ApplyConfigStore re-reads the store into the LIVE adapter (env
