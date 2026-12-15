@@ -226,12 +226,16 @@ class SettingsActivity : AppCompatActivity() {
             dataDir = dir
             if (dir != null) {
                 val prefs = getSharedPreferences(HunminPrefs.FILE, MODE_PRIVATE)
+                /* The row names the key the person configured as 한/영, so the
+                 * screen reads the binding store the key hook reads (#375). */
+                val keys = KeyBindings.from(this)
                 offline = AutoSwitchSettings(
                     dataDir = dir,
                     readStored = { prefs.getBoolean(HunminPrefs.AUTOSWITCH, false) },
                     writeStored = { value ->
                         prefs.edit().putBoolean(HunminPrefs.AUTOSWITCH, value).apply()
                     },
+                    languageKeyName = { KeyBindings.languageKeyName(keys) },
                 )
             }
         }

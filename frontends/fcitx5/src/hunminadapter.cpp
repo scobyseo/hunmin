@@ -8,6 +8,7 @@
  * All composition logic lives in libhunmin ??keep this file small (rule #4).
  */
 #include "hunminadapter.h"
+#include "languagekey.h"
 #include <hunmin/editor_hint.h>
 #include <cstdlib>
 #include <cstring>
@@ -27,7 +28,9 @@
 #include <fcitx/inputmethodgroup.h>
 #include <fcitx/inputmethodmanager.h>
 #include <fcitx/inputpanel.h>
+#include <fcitx/surroundingtext.h>
 #include <fcitx/text.h>
+#include <algorithm>
 #include <chrono>
 #include <fstream>
 
@@ -228,31 +231,55 @@ public:
      * The candidate list is held per-context, because it belongs to the
      * preedit that produced it and must not leak across focus changes. */
     bool openCandidates() {
+        candidateReverse_ = false;
         const char *shown = hunmin_buffered_preedit_display(preedit_);
-        if (!shown || !*shown) {
+        if (shown && *shown) {
+            if (!conversion_) {
+                conversion_ = hunmin_conversion_new(engine_->ctx());
+            }
+            if (!conversion_) {
+                return false;
+            }
+            /* The core owns the FE21 round and its split. */
+            candidateCount_ = hunmin_conversion_begin(conversion_, shown);
+            if (candidateCount_ <= 0) {
+                return false;
+            }
+            /* Keep the Hangul we looked up: a boundary flush would commit it,
+             * and the window has to stay anchored to the preedit, not to a
+             * committed string. */
+            candidateSource_ = shown;
+            updateCandidateList();
+            return true;
+        }
+        /* FE22: with no composition, a client selection of Hanja converts
+         * back to Hangul. This is the one capability-scoped selection read;
+         * a client that does not advertise SurroundingText (or has no
+         * selection) gets no window and F9 stays the client's key (I9). */
+        if (!ic_->capabilityFlags().test(CapabilityFlag::SurroundingText)) {
             return false;
         }
-        if (!conversion_) {
-            conversion_ = hunmin_conversion_new(engine_->ctx());
-        }
-        if (!conversion_) {
+        const SurroundingText &sur = ic_->surroundingText();
+        if (!sur.isValid()) {
             return false;
         }
-        /* The core owns the FE21 round and its split. */
-        candidateCount_ = hunmin_conversion_begin(conversion_, shown);
+        const std::string selected = sur.selectedText();
+        if (selected.empty()) {
+            return false;
+        }
+        candidateCount_ = hunmin_suggest_reverse(engine_->ctx(), selected.c_str());
         if (candidateCount_ <= 0) {
             return false;
         }
-        /* Keep the Hangul we looked up: a boundary flush would commit it,
-         * and the window has to stay anchored to the preedit, not to a
-         * committed string. */
-        candidateSource_ = shown;
+        candidateReverse_ = true;
+        candidateSource_ = selected;
         updateCandidateList();
         return true;
     }
 
     void closeCandidates() {
         candidateCount_ = 0;
+        candidateReverse_ = false;
         candidateSource_.clear();
         if (conversion_) {
             hunmin_conversion_cancel(conversion_);
@@ -268,11 +295,33 @@ public:
 
     bool candidateActive() const { return candidateCount_ > 0; }
 
-    /* Choose a candidate: the core session converts the span and re-opens on
-     * the remainder when Hangul is left (FE21). Nothing reaches the client
-     * until the session ends, which is what lets the Hanja key undo every
-     * round without touching surrounding text (I9). */
+    /* Commit a chosen Hanja: FE22 reverses a client selection to Hangul;
+     * FE21 converts the span the core reports and re-opens on the remainder. */
     void commitCandidate(const std::string &text, int consumed) {
+        if (candidateReverse_) {
+            /* FE22: replace the selected Hanja text with the chosen Hangul
+             * reading. The selection is re-read; a client whose selection moved
+             * or vanished gets no edit rather than an insert at the caret. */
+            const SurroundingText &sur = ic_->surroundingText();
+            const bool readable = ic_->capabilityFlags().test(CapabilityFlag::SurroundingText) && sur.isValid();
+            const std::string selected = readable ? sur.selectedText() : std::string();
+            if (!readable || selected.empty() || selected != candidateSource_) {
+                closeCandidates();
+                updateUI();
+                return;
+            }
+            const unsigned int cursor = sur.cursor();
+            const unsigned int anchor = sur.anchor();
+            const unsigned int start = std::min(cursor, anchor);
+            const unsigned int count = (cursor > anchor ? cursor - anchor : anchor - cursor);
+            const int offset = -static_cast<int>(cursor - start);
+            ic_->deleteSurroundingText(offset, count);
+            ic_->surroundingText().deleteText(offset, count);
+            closeCandidates();
+            ic_->commitString(text);
+            updateUI();
+            return;
+        }
         if (!preedit_ || !conversion_) {
             return;
         }
@@ -813,6 +862,7 @@ private:
     int policy_ = -1; /* HUNMIN_COMMIT_*, the policy preedit_ was built with */
     std::string layout_;
     int candidateCount_ = 0;
+    bool candidateReverse_ = false;
     std::string candidateSource_;
     /* FE21 conversion session (issue #303): the core owns the split; the
      * layer still holds the round's Hangul, so cancel touches no client text. */
@@ -965,11 +1015,24 @@ HunminAdapter::HunminAdapter(Instance *instance) : instance_(instance), factory_
         if (instance_->inputMethod(ke->inputContext()) != "hunmin") {
             return;
         }
-        /* Match Ctrl+Hangul only. Shift is not included here: the 2026-10-31
-         * ruling reserves Shift+????for a future manual-toggle chord, and
-         * this watcher only services AUTOSWITCH (fn == 2). */
+        /* Match the CONFIGURED language key with Ctrl (docs/SPEC-MODES.md §E5,
+         * ruled 2026-12-13, issue #375): the base is the key the person set as
+         * 한/영 on this desktop, not the fixed keysym, and with nothing
+         * configured the helper answers the fixed key, so an install that sets
+         * nothing keeps the pre-ruling behaviour. Shift is not matched here:
+         * this watcher services AUTOSWITCH only (fn == 2). */
         KeyStates ctrl(KeyState::Ctrl);
-        if (ke->rawKey().sym() != FcitxKey_Hangul || !(ke->rawKey().states() & ctrl)) {
+        if (!(ke->rawKey().states() & ctrl)) {
+            return;
+        }
+        bool isLanguageKey = false;
+        for (const Key &languageKey : configuredLanguageKeys(instance_->globalConfig().triggerKeys())) {
+            if (ke->rawKey().sym() == languageKey.sym()) {
+                isLanguageKey = true;
+                break;
+            }
+        }
+        if (!isLanguageKey) {
             return;
         }
         /* The throwaway layer is only to confirm the chord is bound and
@@ -1148,6 +1211,10 @@ void HunminAdapter::refreshAutoswitchRow() {
     }
     config_.autoswitch.annotation().setChord(autoswitchChord_);
     config_.autoswitch.annotation().setDataPresent(autoswitchDataPresent_);
+    /* The label's base half is the platform's (docs/SPEC-MODES.md §E5, ruled
+     * 2026-12-13): name the key this desktop actually has configured, so a
+     * moved language switch does not leave the row claiming 한/영. */
+    config_.autoswitch.annotation().setBaseName(languageKeyName(configuredLanguageKey(instance_->globalConfig().triggerKeys())));
 }
 
 void HunminAdapter::setConfig(const fcitx::RawConfig &rawConfig) {

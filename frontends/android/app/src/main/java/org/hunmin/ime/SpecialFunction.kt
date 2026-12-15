@@ -20,6 +20,8 @@
  */
 package org.hunmin.ime
 
+import android.view.KeyEvent
+
 object SpecialFunction {
     const val NONE = 0
 
@@ -36,12 +38,15 @@ object SpecialFunction {
      * "the UI has to know which key it is ... this information is provided by
      * the engine").
      *
-     * The 한/영 half is not a bit: it is the platform's own language key, which
-     * is why it is spelled here and the modifier is not. An empty answer means
-     * the engine holds no chord for the function, and the row must say so rather
+     * The base half is not a bit: it is the key the person configured as 한/영
+     * (docs/SPEC-MODES.md §E5, ruled 2026-12-13, issue #375), named here by
+     * [keyName] and passed in by the caller that read the store. The default
+     * "한/영" is what an install with nothing configured shows -- the platform's
+     * word for the keys that work with no store. An empty answer means the
+     * engine holds no chord for the function, and the row must say so rather
      * than invent one.
      */
-    fun chordLabel(mods: Int): String {
+    fun chordLabel(mods: Int, baseName: String = "한/영"): String {
         if (mods == 0) return ""
         val parts = mutableListOf<String>()
         if (mods and MOD_CTRL != 0) parts += "Ctrl"
@@ -49,7 +54,30 @@ object SpecialFunction {
         if (mods and MOD_SHIFT != 0) parts += "Shift"
         if (mods and MOD_GUI != 0) parts += "Win"
         if (parts.isEmpty()) return ""
-        return parts.joinToString("+") + "+한/영"
+        return parts.joinToString("+") + "+" + baseName.ifEmpty { "한/영" }
+    }
+
+    /**
+     * The platform's word for a key the person configured (docs/SPEC-MODES.md
+     * §E5, ruled 2026-12-13, issue #375: the base of the compound is the
+     * configured key, and the row names it -- only this side knows what its own
+     * key is called). Common keys get their read-aloud name; anything else
+     * prints its keycode so the row is never empty or wrong about which key.
+     */
+    fun keyName(keyCode: Int): String = when (keyCode) {
+        KeyEvent.KEYCODE_LANGUAGE_SWITCH, KANA_KEYCODE -> "한/영"
+        KeyEvent.KEYCODE_ALT_RIGHT -> "오른쪽 Alt"
+        KeyEvent.KEYCODE_ALT_LEFT -> "왼쪽 Alt"
+        KeyEvent.KEYCODE_CTRL_RIGHT -> "오른쪽 Ctrl"
+        KeyEvent.KEYCODE_CTRL_LEFT -> "왼쪽 Ctrl"
+        KeyEvent.KEYCODE_SHIFT_RIGHT -> "오른쪽 Shift"
+        KeyEvent.KEYCODE_SHIFT_LEFT -> "왼쪽 Shift"
+        KeyEvent.KEYCODE_SPACE -> "Space"
+        KeyEvent.KEYCODE_ENTER -> "Enter"
+        KeyEvent.KEYCODE_TAB -> "Tab"
+        KeyEvent.KEYCODE_ESCAPE -> "Esc"
+        KeyEvent.KEYCODE_CAPS_LOCK -> "Caps Lock"
+        else -> "Key $keyCode"
     }
 
     /* hunmin.h HUNMIN_MOD_* — contract values, pinned by EngineModsTest. */

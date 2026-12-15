@@ -690,7 +690,7 @@ bool hunmin_tsf_settings_dialog_run(HWND parent) {
         std::string hangulId, latinId;
         hunmin_tsf_resolve_layout_slot(s.ctx, s.cfg.hangulLayout, "sin3-p2", true, &hangulId);
         hunmin_tsf_resolve_layout_slot(s.ctx, s.cfg.latinLayout, "us-qwerty", false, &latinId);
-        hunmin_tsf_autoswitch_row(s.ctx, hangulId.c_str(), latinId.c_str(), s.cfg.autoswitch, &s.featureRow);
+        hunmin_tsf_autoswitch_row(s.ctx, hangulId.c_str(), latinId.c_str(), s.cfg.toggleKeys, s.cfg.autoswitch, &s.featureRow);
     }
     hunmin_logger.log("settings: open rows hangul=%zu latin=%zu autoswitch=%d available=%d key=%s\n", s.hangulRows.size(), s.latinRows.size(),
                       s.featureRow.value, s.featureRow.available, s.featureRow.key);

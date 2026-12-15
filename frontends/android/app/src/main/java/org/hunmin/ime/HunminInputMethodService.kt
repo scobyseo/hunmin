@@ -1054,7 +1054,10 @@ class HunminInputMethodService : InputMethodService() {
         showIndicator(text)
     }
 
-    /** Open Hanja candidate window for current preedit. */
+    /**
+     * Open the Hanja candidate window for the current preedit, or (FE22) for
+     * the client's selected Hanja text when there is no composition.
+     */
     private fun openHanjaWindow() {
         val e = engine
         if (e == null) {
@@ -1067,16 +1070,28 @@ class HunminInputMethodService : InputMethodService() {
             return
         }
         val preedit = e.preedit()
-        if (preedit.isEmpty()) {
-            Log.i(TAG, "hunmin: no preedit for Hanja lookup")
-            return
+        val reverse = preedit.isEmpty()
+        val source = if (reverse) {
+            val target = currentInputConnection
+            if (target == null) {
+                Log.i(TAG, "hunmin: no input connection for Hanja selection lookup")
+                return
+            }
+            val selected = e.selectedText(target)
+            if (selected.isEmpty()) {
+                Log.i(TAG, "hunmin: no preedit or selected Hanja for Hanja lookup")
+                return
+            }
+            selected
+        } else {
+            preedit
         }
-        val count = e.beginCandidates(preedit)
+        val count = if (reverse) e.suggestReverse(source) else e.beginCandidates(preedit)
         if (count == 0) {
-            Log.i(TAG, "hunmin: no Hanja candidates for '$preedit'")
+            Log.i(TAG, "hunmin: no Hanja candidates for '$source'")
             return
         }
-        launchHanjaList(preedit, count)
+        launchHanjaList(preedit, count, reverse)
     }
 
     /**
@@ -1089,7 +1104,7 @@ class HunminInputMethodService : InputMethodService() {
      * candidate is, and a "hanja:" prefix in front of an already-glossed
      * candidate was pure noise.
      */
-    private fun launchHanjaList(round: String, count: Int) {
+    private fun launchHanjaList(round: String, count: Int, reverse: Boolean = false) {
         val e = engine ?: return
         val candidates = mutableListOf<String>()
         val details = mutableListOf<String>()
@@ -1098,13 +1113,15 @@ class HunminInputMethodService : InputMethodService() {
             details.add(e.suggestDetail(i))
         }
         // The title shows what is on screen (converted prefix + remainder) while
-        // a session is live; the list itself is the remainder's round.
-        val shown = if (e.conversionActive()) e.conversionDisplay() else round
+        // a session is live; the list itself is the remainder's round. A reverse
+        // list (FE22) is for the selected Hanja text.
+        val shown = if (!reverse && e.conversionActive()) e.conversionDisplay() else round
         val intent = android.content.Intent(this, OverlayActivity::class.java).apply {
             action = OverlayActivity.ACTION_SHOW_HANJA
             putExtra(OverlayActivity.EXTRA_HANJA_PREEDIT, shown)
             putExtra(OverlayActivity.EXTRA_HANJA_CANDIDATES, candidates.toTypedArray())
             putExtra(OverlayActivity.EXTRA_HANJA_DETAILS, details.toTypedArray())
+            putExtra(OverlayActivity.EXTRA_HANJA_REVERSE, reverse)
             addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         startActivity(intent)
@@ -1194,42 +1211,53 @@ class HunminInputMethodService : InputMethodService() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val target = currentInputConnection
             val e = engine
-            when (intent?.action) {
+            val action = intent?.action
+            if (action == OverlayActivity.ACTION_HANJA_SELECTED) {
+                val selected = intent.getStringExtra(OverlayActivity.EXTRA_SELECTED_HANJA)
+                val reverse = intent.getBooleanExtra(OverlayActivity.EXTRA_HANJA_REVERSE, false)
+                val index = intent.getIntExtra(OverlayActivity.EXTRA_SELECTED_INDEX, -1)
+                if (target == null) return
+                if (reverse) {
+                    // FE22: replace the selected Hanja with the chosen Hangul reading.
+                    if (!selected.isNullOrEmpty()) {
+                        val ok = e?.replaceSelection(target, selected) ?: false
+                        Log.i(TAG, "hunmin: Hanja selected '$selected' reverse=true committed=$ok")
+                    }
+                    return
+                }
+                if (e != null && index >= 0) {
+                    // FE21: a selection converts its span; a non-empty remainder
+                    // keeps composing and re-opens the dialog on it, while an
+                    // empty one delivers the whole session.
+                    val next = e.chooseCandidate(target, index)
+                    if (next > 0) {
+                        e.updatePreedit(target)
+                        launchHanjaList(e.conversionRound(), next)
+                    } else {
+                        e.updatePreedit(target)
+                    }
+                    Log.i(TAG, "hunmin: Hanja index=$index next=$next")
+                } else if (!selected.isNullOrEmpty()) {
+                    // Pre-#303 callers send the text only.
+                    e?.commitHanja(target, selected)
+                    Log.i(TAG, "hunmin: Hanja selected '$selected' committed")
+                }
+                return
+            }
+            when (action) {
                 OverlayActivity.ACTION_HANJA_CANCELLED -> {
-                    // Back/cancel in the dialog is the one-gesture cancel
-                    // (FE21): the whole session is undone, nothing was
-                    // delivered. A no-op when no round was chosen.
+                    // Back/cancel in the dialog is the one-gesture cancel (FE21):
+                    // the whole session is undone, nothing was delivered. A no-op
+                    // when no round was chosen (and for a reverse list).
                     if (target != null) e?.cancelConversion(target)
                 }
                 OverlayActivity.ACTION_HANJA_STEP -> {
                     val delta = intent.getIntExtra(OverlayActivity.EXTRA_HANJA_STEP, 0)
-                    // Stepping is legal on the first round too (FE21: the
-                    // match can be stepped before anything is chosen).
+                    // Stepping is legal on the first round too (FE21: the match
+                    // can be stepped before anything is chosen).
                     if (e == null || !e.candidatesOpen() || delta == 0) return
                     val n = e.stepCandidates(delta)
                     if (n > 0) launchHanjaList(e.conversionRound(), n)
-                }
-                OverlayActivity.ACTION_HANJA_SELECTED -> {
-                    val selected = intent.getStringExtra(OverlayActivity.EXTRA_SELECTED_HANJA)
-                    val index = intent.getIntExtra(OverlayActivity.EXTRA_SELECTED_INDEX, -1)
-                    if (target == null) return
-                    if (e != null && index >= 0) {
-                        // FE21: a selection converts its span; a non-empty
-                        // remainder keeps composing and re-opens the dialog on
-                        // it, while an empty one delivers the whole session.
-                        val next = e.chooseCandidate(target, index)
-                        if (next > 0) {
-                            e.updatePreedit(target)
-                            launchHanjaList(e.conversionRound(), next)
-                        } else {
-                            e.updatePreedit(target)
-                        }
-                        Log.i(TAG, "hunmin: Hanja index=$index next=$next")
-                    } else if (!selected.isNullOrEmpty()) {
-                        // Pre-#303 callers send the text only.
-                        e?.commitHanja(target, selected)
-                        Log.i(TAG, "hunmin: Hanja selected '$selected' committed")
-                    }
                 }
             }
         }

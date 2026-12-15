@@ -297,4 +297,51 @@ TEST_F(SuggestTest, ConversionSelectConsumesTheBuffer) {
     hunmin_conversion_free(conv);
 }
 
+/* --- reverse Hanja selection (FE22, #389) ---
+ *
+ * The expected readings are the shipped tables' own: 水 has one reading (수);
+ * 樂 has four (낙/락/악/요, hanja.json order); 手 is ambiguous only through
+ * krdict's `-수`/`수` affix pair, which must collapse to the one Hangul text
+ * 수; 根本 is a multi-character word (krdict 근본). */
+
+TEST_F(SuggestTest, ReverseOneReadingHanja) {
+    int n = hunmin_suggest_reverse(ctx_, "水");
+    ASSERT_EQ(n, 1) << "水 has one reading";
+    expect(ctx_, 0, "hanja", "수", "물 수, 고를 수 | water, liquid, lotion, juice");
+    EXPECT_EQ(hunmin_suggest_consumed(ctx_, 0), (int)strlen("水"));
+}
+
+TEST_F(SuggestTest, ReverseAmbiguousHanjaListsEveryReadingInTableOrder) {
+    int n = hunmin_suggest_reverse(ctx_, "樂");
+    ASSERT_EQ(n, 4) << "樂 has four readings in hanja.json";
+    EXPECT_STREQ(hunmin_suggest_text(ctx_, 0), "낙");
+    EXPECT_STREQ(hunmin_suggest_text(ctx_, 1), "락");
+    EXPECT_STREQ(hunmin_suggest_text(ctx_, 2), "악");
+    EXPECT_STREQ(hunmin_suggest_text(ctx_, 3), "요");
+    EXPECT_STREQ(hunmin_suggest_kind(ctx_, 0), "hanja");
+}
+
+TEST_F(SuggestTest, ReverseAffixMarkerCollapsesToTheReading) {
+    int n = hunmin_suggest_reverse(ctx_, "手");
+    ASSERT_EQ(n, 1) << "krdict -수/수 collapse to one reading";
+    EXPECT_STREQ(hunmin_suggest_text(ctx_, 0), "수");
+    EXPECT_STREQ(hunmin_suggest_kind(ctx_, 0), "hanja") << "the hanja reading's gloss wins";
+}
+
+TEST_F(SuggestTest, ReverseWordComesFromKrdict) {
+    int n = hunmin_suggest_reverse(ctx_, "根本");
+    ASSERT_EQ(n, 1) << "根本 has one krdict reading";
+    expect(ctx_, 0, "word", "근본", "어떤 것의 본질이나 바탕.");
+    EXPECT_EQ(hunmin_suggest_consumed(ctx_, 0), (int)strlen("根本"));
+}
+
+TEST_F(SuggestTest, ReverseUnknownAndNullContract) {
+    EXPECT_EQ(hunmin_suggest_reverse(ctx_, "없는한자"), 0) << "unknown string yields 0";
+    EXPECT_EQ(hunmin_suggest_reverse(ctx_, ""), 0);
+    EXPECT_EQ(hunmin_suggest_reverse(ctx_, nullptr), 0);
+    EXPECT_EQ(hunmin_suggest_reverse(nullptr, "水"), 0);
+    EXPECT_EQ(hunmin_suggest_reverse(ctx_, "水"), 1) << "list replaced after misses";
+    EXPECT_EQ(hunmin_suggest_text(ctx_, 1)[0], 0) << "past-the-end is empty after reverse";
+}
+
 } // namespace

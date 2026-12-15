@@ -441,6 +441,19 @@ JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeSuggestCount
     return n;
 }
 
+/* FE22 reverse selection: a selected Hanja string -> Hangul readings. */
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeSuggestReverse(JNIEnv *env, jclass k, jlong ctx, jstring hanja) {
+    (void)env;
+    (void)k;
+    hunmin_ctx *c = (hunmin_ctx *)(intptr_t)ctx;
+    if (!c) return 0;
+    char *h = dup_java_string(env, hanja);
+    if (!h) return 0;
+    jint n = (jint)hunmin_suggest_reverse(c, h);
+    free(h);
+    return n;
+}
+
 JNIEXPORT jstring JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeSuggestText(JNIEnv *env, jclass k, jlong ctx, jint i) {
     (void)k;
     hunmin_ctx *c = (hunmin_ctx *)(intptr_t)ctx;

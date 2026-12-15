@@ -250,6 +250,21 @@ HUNMIN_EXPORT const char *hunmin_conversion_display(const hunmin_conversion *con
 /* The current round's uncovered Hangul, "" when no round is open. */
 HUNMIN_EXPORT const char *hunmin_conversion_round(const hunmin_conversion *conv);
 
+/* --- Reverse Hanja selection (FE22, issue #389) ---
+ *
+ * hunmin_suggest_reverse() fills the same candidate list for Hanja `hanja`
+ * (one character or a multi-character word): each candidate's text is one
+ * Hangul reading to insert, its detail is the table's gloss/meaning, and its
+ * kind names the source table ("hanja", "word", "idiom"). The existing
+ * hunmin_suggest_text/detail/kind/consumed accessors read the list; consumed
+ * is the whole input in UTF-8 bytes, because choosing a reading replaces the
+ * whole selection. Ambiguous Hanja offer every reading in table order (hanja,
+ * then krdict, then idioms), with duplicate readings collapsed to the first;
+ * krdict affix markers ("-수", "수-") are trimmed so every candidate is text
+ * that can replace the selection. Returns 0 for an unknown string, empty/NULL
+ * input, or a NULL ctx; never NULL. */
+int hunmin_suggest_reverse(hunmin_ctx *ctx, const char *hanja);
+
 /* --- Shared buffered / syllable preedit object (issue #128)
  *
  * One level above hunmin_ic, not a second engine: it owns the word buffer and

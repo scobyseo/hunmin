@@ -77,6 +77,8 @@ static void sink_preedit(void *user, const char *text, int cursor) {
                                               IBUS_ENGINE_PREEDIT_CLEAR);
 }
 
+static void sink_delete_surrounding(void *user, int offset, unsigned int nchars) { ibus_engine_delete_surrounding_text(IBUS_ENGINE(user), offset, nchars); }
+
 static void sink_candidates(void *user, int open) {
     IBusEngine *engine = IBUS_ENGINE(user);
     HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(user);
@@ -280,6 +282,27 @@ static int declined(guint keyval, guint state) {
 #endif
     return FALSE;
 }
+
+static void hunmin_set_capabilities(IBusEngine *engine, guint caps) {
+    engine->client_capabilities = caps;
+    HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(engine);
+    if (self->state && !(caps & IBUS_CAP_SURROUNDING_TEXT)) hunmin_state_set_selection(self->state, NULL, 0, 0);
+}
+
+static void hunmin_set_surrounding_text(IBusEngine *engine, IBusText *text, guint cursor, guint anchor) {
+    HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(engine);
+    if (!self->state) return;
+    const gchar *s = text ? text->text : NULL;
+    const glong len = (s && (engine->client_capabilities & IBUS_CAP_SURROUNDING_TEXT)) ? g_utf8_strlen(s, -1) : -1;
+    if (len < 0 || cursor > (guint)len || anchor > (guint)len || cursor == anchor) { hunmin_state_set_selection(self->state, NULL, 0, 0); return; }
+    const guint start = cursor < anchor ? cursor : anchor, end = cursor < anchor ? anchor : cursor;
+    const gchar *begin = g_utf8_offset_to_pointer(s, (glong)start), *finish = g_utf8_offset_to_pointer(s, (glong)end);
+    gchar *selected = g_strndup(begin, (gsize)(finish - begin));
+    hunmin_state_set_selection(self->state, selected, (int)start - (int)cursor, (unsigned int)(end - start));
+    g_free(selected);
+}
+
+static void hunmin_enable(IBusEngine *engine) { ibus_engine_get_surrounding_text(engine, NULL, NULL, NULL); }
 
 static gboolean hunmin_process_key_event(IBusEngine *engine, guint keyval, guint keycode,
                                          guint state) {
@@ -485,6 +508,8 @@ static void hunmin_ibus_engine_class_init(HunminIbusEngineClass *klass) {
     object_class->dispose = hunmin_ibus_engine_dispose;
     engine_class->process_key_event = hunmin_process_key_event;
     engine_class->set_content_type = hunmin_set_content_type;
+    engine_class->enable = hunmin_enable; engine_class->set_capabilities = hunmin_set_capabilities;
+    engine_class->set_surrounding_text = hunmin_set_surrounding_text;
     engine_class->focus_in = hunmin_focus_in;
     engine_class->focus_out = hunmin_focus_out;
     engine_class->reset = hunmin_reset;
@@ -511,6 +536,7 @@ static void hunmin_ibus_engine_init(HunminIbusEngine *self) {
     self->sink.commit = sink_commit;
     self->sink.preedit = sink_preedit;
     self->sink.candidates = sink_candidates;
+    self->sink.delete_surrounding = sink_delete_surrounding;
     if (self->state) hunmin_state_set_sink(self->state, &self->sink);
 
     /* Host-visible mode indicator (IBus panel language bar). */

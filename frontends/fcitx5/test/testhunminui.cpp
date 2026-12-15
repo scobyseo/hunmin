@@ -605,6 +605,45 @@ void scheduleEvent(Instance *instance) {
         FCITX_ASSERT(!cic->inputPanel().candidateList())
             << "the window stayed open with no candidates for the remainder";
         FCITX_ASSERT(panelOf(cic).toString().empty()) << "the finished conversion left a preedit";
+        // --- FE22 reverse Hanja selection: with no composition, F9 offers the
+        // Hangul readings of the surrounding selection only where the client
+        // advertises SurroundingText, and choosing one replaces the selection.
+        // 水 -> 수; without the capability the same F9 stays the client's key.
+        {
+            auto revUuid = tf->call<ITestFrontend::createInputContext>("revapp");
+            FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(revUuid, Key("Control+space"), false));
+            auto *ric = instance->inputContextManager().findByUUID(revUuid);
+            FCITX_ASSERT(ric) << "no input context for the reverse selection test";
+            FCITX_ASSERT(instance->inputMethod(ric) == "hunmin");
+
+            // ab水cd: select only 水 (character offsets 2..3).
+            const std::string surrounding = std::string("ab\xe6\xb0\xb4") + "cd";
+            ric->setCapabilityFlags(CapabilityFlags(CapabilityFlag::SurroundingText));
+            ric->surroundingText().setText(surrounding, 3, 2);
+            FCITX_ASSERT(ric->surroundingText().selectedText() == "\xe6\xb0\xb4");
+            FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(revUuid, Key(FcitxKey_F9), false))
+                << "F9 on a selected Hanja must open the reading list";
+            auto revList = ric->inputPanel().candidateList();
+            FCITX_ASSERT(revList) << "selected Hanja produced no candidate list";
+            FCITX_ASSERT(revList->size() == 1) << revList->size();
+            FCITX_ASSERT(revList->candidate(0).text().toString() == "\xec\x88\x98")
+                << revList->candidate(0).text().toString();
+            tf->call<ITestFrontend::pushCommitExpectation>("\xec\x88\x98");
+            revList->candidate(0).select(ric);
+            FCITX_ASSERT(!ric->inputPanel().candidateList()) << "choosing did not close the reading list";
+            FCITX_ASSERT(ric->surroundingText().selectedText().empty())
+                << "the selected Hanja was not deleted from the client cache";
+            FCITX_ASSERT(ric->surroundingText().text() == "abcd")
+                << "surrounding text after delete is '" << ric->surroundingText().text() << "'";
+
+            // Without SurroundingText the same selection is unreadable: F9
+            // reaches the client and opens nothing.
+            ric->setCapabilityFlags(CapabilityFlags());
+            ric->surroundingText().setText(surrounding, 3, 2);
+            FCITX_ASSERT(!tf->call<ITestFrontend::sendKeyEvent>(revUuid, Key(FcitxKey_F9), false))
+                << "F9 without the SurroundingText capability must pass through";
+            FCITX_ASSERT(!ric->inputPanel().candidateList());
+        }
 
         // --- editor hints (issue #343): a sensitive field gets raw keys.
         // New context, after the explicit deactivate/activate above consumed

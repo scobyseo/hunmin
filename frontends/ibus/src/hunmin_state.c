@@ -48,6 +48,11 @@ struct hunmin_state {
     cand_row *cand;
     int cand_count;
     int cand_cursor;
+    /* FE22 reverse selection (from the host). */
+    int cand_reverse;
+    char *selection_text; /* FE22: owned UTF-8 selection */
+    int selection_offset;
+    unsigned int selection_nchars;
 
     /* FE21 conversion session (issue #303): the core owns the split; the
      * layer still holds the round's Hangul, so a cancel is a state drop. */
@@ -96,6 +101,7 @@ static void candidates_clear(hunmin_state *s) {
     s->cand = NULL;
     s->cand_count = 0;
     s->cand_cursor = 0;
+    s->cand_reverse = 0;
 }
 
 static void candidates_notify(hunmin_state *s, int open) {
@@ -109,8 +115,7 @@ static void candidates_close(hunmin_state *s) {
      * first. */
     if (s->conv) hunmin_conversion_cancel(s->conv);
     if (s->cand_count == 0) return;
-    candidates_clear(s);
-    candidates_notify(s, 0);
+    candidates_clear(s); candidates_notify(s, 0);
 }
 
 /* Refill the list from the engine's current round (open or stepped). The
@@ -170,8 +175,7 @@ static void candidates_close_if_open(hunmin_state *s) {
 
 static void layer_free(hunmin_state *s) {
     if (!s->layer) return;
-    hunmin_buffered_preedit_free(s->layer);
-    s->layer = NULL;
+    hunmin_buffered_preedit_free(s->layer); s->layer = NULL;
 }
 
 /* Build the layer, or keep the live one. A rebuild delivers the old word first:
@@ -239,8 +243,18 @@ void hunmin_state_free(hunmin_state *s) {
     layer_free(s);
     free(s->hangul_id);
     free(s->latin_id);
+    free(s->selection_text);
     if (s->ctx) hunmin_ctx_free(s->ctx);
     free(s);
+}
+
+void hunmin_state_set_selection(hunmin_state *s, const char *selected, int offset, unsigned int nchars) {
+    if (!s) return;
+    if (s->cand_reverse) candidates_close(s);
+    free(s->selection_text); s->selection_text = NULL; s->selection_offset = 0; s->selection_nchars = 0;
+    if (!selected || !*selected || nchars == 0) return;
+    s->selection_text = dup_or_empty(selected);
+    if (s->selection_text) { s->selection_offset = offset; s->selection_nchars = nchars; }
 }
 
 void hunmin_state_set_sink(hunmin_state *s, const hunmin_state_sink *sink) {
@@ -495,15 +509,18 @@ int hunmin_state_toggle_candidates(hunmin_state *s) {
     }
     if (!ensure_layer(s)) return 0;
     const char *shown = hunmin_buffered_preedit_display(s->layer);
-    if (!shown || !*shown) return 0;
-    /* FE21 (#301): candidate 0 is the round's buffer as Hangul, then the
-     * longest dictionary match; the core session owns the split. */
-    const int n = hunmin_conversion_begin(s->conv, shown);
+    const int reverse = (!shown || !*shown);
+    const char *lookup = reverse ? s->selection_text : shown;
+    if (!lookup || !*lookup || (reverse && (s->selection_nchars == 0 || !s->sink.delete_surrounding))) return 0;
+    /* FE21: the core session's begin is the forward lookup; FE22: a host
+     * selection is looked up in reverse. */
+    const int n = reverse ? hunmin_suggest_reverse(s->ctx, lookup) : hunmin_conversion_begin(s->conv, shown);
     if (n <= 0) return 0;
     if (candidates_fill(s, n) == 0) {
-        hunmin_conversion_cancel(s->conv);
+        if (!reverse) hunmin_conversion_cancel(s->conv);
         return 0;
     }
+    s->cand_reverse = reverse;
     candidates_notify(s, 1);
     return 1;
 }
@@ -529,6 +546,22 @@ int hunmin_state_candidate_commit(hunmin_state *s, int i) {
     if (!s || i < 0 || i >= s->cand_count) return 0;
     char *chosen = dup_or_empty(s->cand[i].text);
     if (!chosen) return 0;
+    if (s->cand_reverse) {
+        /* FE22: replace the host's selected Hanja with the chosen reading. */
+        const int offset = s->selection_offset;
+        const unsigned int nchars = s->selection_nchars;
+        candidates_clear(s);
+        candidates_notify(s, 0);
+        free(s->selection_text);
+        s->selection_text = NULL;
+        s->selection_offset = 0;
+        s->selection_nchars = 0;
+        if (s->sink.delete_surrounding) s->sink.delete_surrounding(s->sink.user, offset, nchars);
+        emit_commit(s, chosen);
+        free(chosen);
+        emit_preedit(s);
+        return 1;
+    }
     const int consumed = hunmin_suggest_consumed(s->ctx, i);
     const int n = hunmin_conversion_select(s->conv, chosen, consumed);
     free(chosen);

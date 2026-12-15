@@ -46,6 +46,10 @@ typedef struct hunmin_state_sink {
      * hunmin_state_candidate_*() -- the same accessors the D1 sink uses, so
      * one list has one home. */
     void (*candidates)(void *user, int open);
+    /* FE22: replace the host's current selection. `offset` is the selection
+     * start relative to the cursor in characters (negative before the cursor),
+     * `nchars` its length. NULL means the host cannot replace a selection. */
+    void (*delete_surrounding)(void *user, int offset, unsigned int nchars);
 } hunmin_state_sink;
 
 /* dirs may be NULL/0, in which case the engine resolves HUNMIN_DATA_PATH and
@@ -93,11 +97,19 @@ void hunmin_state_set_caps(hunmin_state *s, int on);
  * owns the trigger, the frontend says so and the engine performs the switch). */
 int hunmin_state_key(hunmin_state *s, const hunmin_key_event *ev);
 
+/* FE22: the host's selected text (UTF-8) when there is no composition, with
+ * the selection start relative to the cursor and its length in characters.
+ * NULL/empty/nchars == 0 clears the selection. */
+void hunmin_state_set_selection(hunmin_state *s, const char *selected, int offset,
+                                unsigned int nchars);
+
 /* The Hanja window's open/close key (F9 in this tree's catalogue). Returns
  * true when it acted: an open list closes, and a preedit with candidates opens
- * one. A preedit with no candidates returns false so the key reaches the
- * client, the same rule fcitx5's D2 lane asserts. */
+ * one. With no preedit, a host-provided selection is looked up in reverse
+ * (FE22) when the sink can replace it. A miss returns false so the key reaches
+ * the client, the same rule fcitx5's D2 lane asserts. */
 int hunmin_state_toggle_candidates(hunmin_state *s);
+
 
 /* Focus change: the composing word is not lost, it is delivered, then the
  * composition is dropped. */

@@ -323,6 +323,27 @@ surface and the engine runs the engine defaults.
 
 All three frontends are on the layer (§8.1): TSF keeps no `wordbuf_` — the seam exposes the layer and its two halves (commit 66a446c).
 
+### 5.4 FE22 reverse Hanja selection: platform capability table
+
+FE22 (issue #389) needs the client's selected Hanja text and a way to replace
+that selection. The platform surface differs by frontend, and in three of them
+it is a client capability rather than a platform guarantee. This is the table
+the requirement asks the design document to keep; the live per-client results
+remain a `[person]` measurement where the platform depends on the client.
+
+| Frontend | What the platform exposes | When it can read/replace | Status in this tree |
+|---|---|---|---|
+| TSF | `ITfContext::GetSelection` → `ITfRange::GetText` / `SetText` in synchronous edit sessions | Any host whose TSF text service answers the selection read; a host that refuses leaves the key a pass-through (no list, no document edit) | **Implemented (FE22):** the Hanja key with no composition reads the selection, calls `hunmin_suggest_reverse`, opens the reading list, and replaces the selection with the chosen reading. Mock-pinned (`tsf-test`); the live Windows host path is `[device]` and was not re-measured here. Both native and interim TSF delivery use the same selection edit session, so a host that cannot read it is a no-op. |
+| fcitx5 | `CapabilityFlag::SurroundingText` + `InputContext::surroundingText()` (`selectedText()`, cursor/anchor); `deleteSurroundingText` + `commitString` | Only where the client advertises and implements the surrounding-text capability; many clients (XIM, SDL, terminals) do not. The forward Hanja path still never requires it (I9). | **Implemented (FE22):** the Hanja/F9 path with no composition reads the selected text, calls `hunmin_suggest_reverse`, and choosing a reading calls `deleteSurroundingText(offset, count)` then `commitString(reading)`. Without `SurroundingText`, or with a selection that changed or vanished, the path is a no-op and the key passes. Pinned by `testhunminui`; live client confirmations remain `[person]`. |
+| IBus | `IBusEngine` `set-surrounding-text` / `RequireSurroundingText` plus `IBUS_CAP_SURROUNDING_TEXT`; `ibus_engine_delete_surrounding_text` | Only where the client advertises surrounding text and answers the request the engine makes in its `enable` handler | **Implemented (FE22):** the engine requests surrounding text on enable, stores the selection only when the client advertises the capability, offers reverse readings on the Hanja key, and Return/click emits `DeleteSurroundingText` before committing the reading. A client without the capability or a selection gets a pass-through. Pinned by `engine-d1-ibus` and `engine-d2-ibus-ui`; live client confirmations remain `[person]`. |
+| Android | `InputConnection.getSelectedText()` / selection-replacing `commitText()`; many editors return null or lose the selection when the Hanja dialog Activity starts | Only where the editor implements selection; the Activity round-trip makes the current selection unreadable in common editors | **Implemented (FE22, capability-gated):** with no preedit the Hanja key reads `getSelectedText()`, calls JNI `suggestReverse`, and the chosen reading is committed only after re-reading a non-empty selection (`replaceSelection`), so an editor that returns null is a no-op. The forward preedit path is unchanged (I9). Pinned by `engine-android-e1`; the live Activity round-trip on a device is `[device]` / `[person]`. |
+
+The engine side is shared: `hunmin_suggest_reverse()` reads the inverted
+`hanja.json` / `krdict.json` / `idioms.json` tables (no new data file), trims
+krdict's affix markers so a candidate is always insertable Hangul text, and
+returns every reading of an ambiguous Hanja in table order. A frontend calls it
+only after reading a non-empty selection through its own platform surface.
+
 ## 6. One corpus, every frontend, both TSF modes
 
 Input behavior is defined once and run everywhere:
@@ -1226,14 +1247,19 @@ showed that a prose rule nobody can execute catches nothing. Run
    budget to 1000 so that fallback did not have to be shaved to fit (the fcitx5
    adapter measured 713, the IBus adapter 698, against the old 700).
 9. **The Hanja window never REQUIRES surrounding text.**
-   Check (I9): no `SurroundingText` / `getSurroundingText` /
-   `deleteSurroundingText` / `setCursorPos` call anywhere in `hunminadapter.cpp`
-   on the forward candidate path; `openCandidates()` reads
-   `hunmin_ic_preedit()` and nothing else; `commitCandidate()` commits and resets
-   rather than re-inserting. FE22's reverse conversion is the one exception and
-   it is capability-scoped: it reads and replaces the selection only where the
-   platform provides it, and does nothing where it does not, so the forward path
-   still works in a client that implements none of it.
+   Check (I9): no `getSurroundingText` / `setCursorPos` call anywhere in
+   `hunminadapter.cpp`; on the forward candidate path `openCandidates()` reads
+   `hunmin_buffered_preedit_display()` (or its predecessor `hunmin_ic_preedit()`)
+   and nothing else, and `commitCandidate()` commits and resets rather than
+   re-inserting. FE22's reverse conversion is the one exception and it is
+   capability-scoped: `openCandidates()` enters it only after
+   `CapabilityFlag::SurroundingText` (so a client without the capability gets no
+   window), and the reverse branch of `commitCandidate()` re-checks the capability
+   and the selection before calling `deleteSurroundingText`; where the platform
+   cannot read or replace it, the key does nothing and the forward path still
+   works in a client that implements none of it. TSF's implementation (§5.4) is
+   on the separate `ReadSelection`/`ReplaceSelection` seam and its own edit
+   sessions; it never touches the forward candidate path.
    PLAN.md's P3 note records why from the fcitx5 wiki Q&A: many clients do not
    implement it at all (XIM clients, SDL, terminals) and it is buggy in browsers
    and embedded terminals, so depending on it is worse than working without it.

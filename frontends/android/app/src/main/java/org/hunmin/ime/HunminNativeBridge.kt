@@ -197,6 +197,9 @@ object HunminNativeBridge {
 
     @JvmStatic external fun nativeSuggestCount(ctx: Long, hangul: String): Int
 
+    /** FE22 reverse selection lookup: Hanja text -> Hangul reading candidates. */
+    @JvmStatic external fun nativeSuggestReverse(ctx: Long, hanja: String): Int
+
     @JvmStatic external fun nativeSuggestText(ctx: Long, i: Int): String
 
     @JvmStatic external fun nativeSuggestDetail(ctx: Long, i: Int): String

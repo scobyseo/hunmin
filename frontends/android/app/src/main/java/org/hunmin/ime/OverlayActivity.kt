@@ -102,6 +102,7 @@ class OverlayActivity : AppCompatActivity() {
         val preedit = intent?.getStringExtra(EXTRA_HANJA_PREEDIT) ?: return finish()
         val candidates = intent?.getStringArrayExtra(EXTRA_HANJA_CANDIDATES) ?: return finish()
         val details = intent?.getStringArrayExtra(EXTRA_HANJA_DETAILS) ?: return finish()
+        val reverse = intent?.getBooleanExtra(EXTRA_HANJA_REVERSE, false) ?: false
 
         Log.d(TAG, "showHanjaDialog preedit=$preedit, candidates=${candidates.size}")
 
@@ -122,6 +123,9 @@ class OverlayActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(24, 8, 24, 8)
         }
+        // FE22's reverse list is one lookup of the selected Hanja with no match
+        // length to step, so the step controls only apply to a forward round.
+        if (reverse) stepRow.visibility = View.GONE
         fun step(delta: Int) {
             selectionSent = true // the session continues, not cancels
             sendBroadcast(Intent(ACTION_HANJA_STEP).apply {
@@ -153,6 +157,7 @@ class OverlayActivity : AppCompatActivity() {
                     setPackage(packageName)
                     putExtra(EXTRA_SELECTED_HANJA, selected)
                     putExtra(EXTRA_SELECTED_INDEX, which)
+                    putExtra(EXTRA_HANJA_REVERSE, reverse)
                 }
                 sendBroadcast(result)
                 finish()
@@ -940,6 +945,7 @@ class OverlayActivity : AppCompatActivity() {
         const val EXTRA_HANJA_PREEDIT = "preedit"
         const val EXTRA_HANJA_CANDIDATES = "candidates"
         const val EXTRA_HANJA_DETAILS = "details"
+        const val EXTRA_HANJA_REVERSE = "reverse"
         const val EXTRA_TOAST_TEXT = "text"
 
         // Section to open on, when the caller wants somewhere deeper than the
@@ -957,12 +963,14 @@ class OverlayActivity : AppCompatActivity() {
         const val EXTRA_SELECTED_INDEX = "selected_index"
         const val EXTRA_HANJA_STEP = "step"
 
-        fun startHanja(activity: Activity, preedit: String, candidates: Array<String>, details: Array<String>) {
+        fun startHanja(activity: Activity, preedit: String, candidates: Array<String>, details: Array<String>,
+                       reverse: Boolean = false) {
             val intent = Intent(activity, OverlayActivity::class.java).apply {
                 action = ACTION_SHOW_HANJA
                 putExtra(EXTRA_HANJA_PREEDIT, preedit)
                 putExtra(EXTRA_HANJA_CANDIDATES, candidates)
                 putExtra(EXTRA_HANJA_DETAILS, details)
+                putExtra(EXTRA_HANJA_REVERSE, reverse)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             activity.startActivity(intent)

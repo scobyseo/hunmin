@@ -10,6 +10,7 @@
 #include "harness_compat.h"
 #include "testfrontend_public.h"
 #include "../src/config.h"
+#include "../src/languagekey.h"
 #include <cstdlib>
 #include <fcitx-utils/eventdispatcher.h>
 #include <fcitx-utils/key.h>
@@ -268,6 +269,54 @@ void scheduleEvent(Instance *instance) {
         press(uuid, Key("l"));
         press(uuid, Key("o"));
         press(uuid, Key("space"), false);
+
+        // The compound's base is the CONFIGURED key (docs/SPEC-MODES.md §E5,
+        // ruled 2026-12-13, issue #375). This platform's store is fcitx's own
+        // trigger list, so the rule is: a bare entry is the language key, an
+        // entry that already carries a modifier is a shortcut and is skipped,
+        // and an empty list answers the fixed key -- the fallback that keeps an
+        // install which configures nothing behaving exactly as before.
+        {
+            const Key bare = Key(FcitxKey_Zenkaku_Hankaku);
+            const Key shortcut = Key(FcitxKey_space, KeyState::Ctrl);
+            const KeyList onlyShortcut{shortcut};
+            const KeyList shipped{shortcut, bare, Key(FcitxKey_Hangul)};
+            /* Every bare entry is a base: taking only the first picked
+             * Zenkaku_Hankaku out of the shipped list and stopped Ctrl+Hangul
+             * (measured 2026-12-16 on 5.1.19). */
+            const KeyList bases = configuredLanguageKeys(shipped);
+            FCITX_ASSERT(bases.size() == 2) << "the shortcut is not a base, both bare entries are";
+            FCITX_ASSERT(bases.front().sym() == bare.sym());
+            FCITX_ASSERT(configuredLanguageKeys(onlyShortcut).size() == 1 &&
+                         configuredLanguageKeys(onlyShortcut).front().sym() == FcitxKey_Hangul)
+                << "no bare entry falls back to the fixed key";
+            FCITX_ASSERT(configuredLanguageKeys(KeyList{}).front().sym() == FcitxKey_Hangul)
+                << "an empty list falls back to the fixed key";
+            /* The row names one: this IME's own key wins over the JIS default. */
+            FCITX_ASSERT(configuredLanguageKey(shipped).sym() == FcitxKey_Hangul)
+                << "the row names the Korean key, not the JIS one";
+            // ReqMode13: the row names the key, so moving the switch cannot leave
+            // the row advertising 한/영.
+            FCITX_ASSERT(languageKeyName(Key(FcitxKey_Hangul)) == "한/영");
+            FCITX_ASSERT(languageKeyName(bare) == bare.toString());
+            FCITX_ASSERT(languageKeyName(Key(FcitxKey_Alt_R)) == "오른쪽 Alt")
+                << "a side-specific modifier is named by its side, not by its keysym";
+        }
+
+        // ...and the row draws that name instead of the literal (issue #375).
+        {
+            HunminConfig named;
+            named.autoswitch.annotation().setBaseName(languageKeyName(Key(FcitxKey_Alt_R)));
+            RawConfig desc;
+            named.dumpDescription(desc);
+            const std::string *row = desc.valueByPath("HunminConfig/AutoSwitch/Description");
+            FCITX_ASSERT(row && row->find(languageKeyName(Key(FcitxKey_Alt_R))) != std::string::npos)
+                << "row: " << (row ? *row : std::string("(absent)"));
+            // The FEATURE's name is "자동 한/영 전환", so the pre-ruling spelling is
+            // the parenthesised key half, and that is what must be gone.
+            FCITX_ASSERT(row && row->find(" + 한/영)") == std::string::npos)
+                << "row still names the fixed key: " << (row ? *row : std::string("(absent)"));
+        }
 
         // Route 2 (PreInputMethod watcher): Ctrl+Hangul is claimed by the
         // watcher while hunmin is the active IM, and the engine's special
