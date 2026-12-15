@@ -24,6 +24,10 @@ Measured against the shipped tables (2026-10-17, scratch probe over
 | `중국` | 1 | 中國 (word) |
 | `가가호호` | 3 | 家家戶戶 (idiom), 家家戶戶 (word) ×2 |
 
+*(The table is the exact lookup measured 2026-10-17; since FE21, #301, the
+prefix round prepends the buffer as candidate 0, so a frontend's list has one
+more entry — 간 is 68, with 간 at 0 and 刊 at 1.)*
+
 This is what makes the "type one hangul word, press F9, pick the term"
 flow work with no engine change — the user's request behind issue #67's
 candidate half ("잘 알려진 한자 용어들을 사전에서 찾기. 한 자씩 입력하는 건
