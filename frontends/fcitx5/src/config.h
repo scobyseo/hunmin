@@ -88,14 +88,20 @@ struct AutoswitchAnnotation {
             return;
         }
         const std::string chord = chordText(mods_);
-        config.setValueByPath("Description", chord.empty() ? name : name + " (" + chord + _(" + 한/영") + ")");
+        config.setValueByPath("Description", chord.empty() ? name : name + " (" + chord + " + " + baseName_ + ")");
         config.setValueByPath("ToolTip", _("한/영 키를 누르면 지금 언어가 바뀝니다. 이 기능은 그 위에서, 같은 키 조합으로도 켜고 끌 수 있습니다."));
     }
 
+    /* The base half of the compound (docs/SPEC-MODES.md §E5, ruled 2026-12-13,
+     * issue #375): the key the person configured as 한/영, named by the
+     * platform, because only the platform knows what its own key is called.
+     * Empty normalises to the fixed key's name, so a build that never sets it
+     * draws the pre-ruling text. The chord half stays the engine's. */
+    void setBaseName(std::string name) { baseName_ = name.empty() ? std::string("한/영") : std::move(name); }
+
 private:
-    /* The modifier is the engine's; "한/영" is this platform's name for the
-     * language key (fcitx5's Hangul keysym), and the frontend is the side that
-     * knows what its own key is called (docs/DESIGN-FRONTEND.md Part A §3). */
+    /* The modifier is the engine's; the base key is this platform's and arrives
+     * through setBaseName() (docs/DESIGN-FRONTEND.md Part A §3). */
     static std::string chordText(unsigned mods) {
         std::string text;
         auto add = [&text](const char *part) {
@@ -112,6 +118,7 @@ private:
 
     unsigned mods_ = HUNMIN_MOD_CTRL;
     bool present_ = true;
+    std::string baseName_ = "한/영";
 };
 
 FCITX_CONFIGURATION(HunminConfig,

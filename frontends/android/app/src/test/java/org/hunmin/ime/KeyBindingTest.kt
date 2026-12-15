@@ -196,6 +196,22 @@ class KeyBindingTest {
     }
 
     @Test
+    fun `the row names the configured language key, and the fallback when nothing is stored`() {
+        // docs/SPEC-MODES.md §E5, ruled 2026-12-13 (#375): the compound's base is
+        // the CONFIGURED key and the row names it, so moving the toggle cannot
+        // leave the row claiming 한/영. With nothing stored the working keys are
+        // the platform alternates, which this platform calls 한/영.
+        val store = MapStore()
+        assertEquals("한/영", KeyBindings.languageKeyName(store))
+        KeyBindings.set(store, KeyAction.HANGUL_ENG, KeyCombo(KeyEvent.KEYCODE_ALT_RIGHT))
+        assertEquals("오른쪽 Alt", KeyBindings.languageKeyName(store))
+        assertEquals(
+            "Ctrl+오른쪽 Alt",
+            SpecialFunction.chordLabel(0x1, KeyBindings.languageKeyName(store)),
+        )
+    }
+
+    @Test
     fun `the hanja default is EISU and a rebind takes it away`() {
         // The ruling's "configurable" half. A platform alternate would keep
         // firing beside the stored chord, so the physical 한자 key could never be

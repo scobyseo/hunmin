@@ -230,6 +230,17 @@ class AutoSwitchTest {
     }
 
     @Test
+    fun `the base half of the chord is the configured key's platform name`() {
+        // docs/SPEC-MODES.md §E5, ruled 2026-12-13 (#375): the platform names the
+        // key it has configured as 한/영, and an unknown keycode still prints
+        // something the row can show rather than an empty string.
+        assertEquals("Ctrl+오른쪽 Alt", SpecialFunction.chordLabel(0x1, "오른쪽 Alt"))
+        assertEquals("한/영", SpecialFunction.keyName(android.view.KeyEvent.KEYCODE_LANGUAGE_SWITCH))
+        assertEquals("오른쪽 Alt", SpecialFunction.keyName(android.view.KeyEvent.KEYCODE_ALT_RIGHT))
+        assertEquals("Key 999", SpecialFunction.keyName(999))
+    }
+
+    @Test
     fun `the adapter reports no value when it has no layer`() {
         /* null, not 0: the settings row must be able to say "cannot answer"
          * instead of showing an OFF it did not read. */

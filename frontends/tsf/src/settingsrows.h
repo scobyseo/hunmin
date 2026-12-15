@@ -37,9 +37,11 @@ int hunmin_tsf_rows_for_mode(hunmin_ctx *ctx, bool hangul, HunminTsfLayoutRow *r
  *     answers after the stored preference was handed to a layer built for this
  *     pair, i.e. the engine's veto (data absent, B3/#169) is already applied;
  *   - `key` is the chord the engine holds for HUNMIN_SPECIAL_AUTOSWITCH plus the
- *     platform's own name for the physical Han/Eng key -- the chord half is the
- *     engine's by ruling, the key's NAME is the one thing only the platform
- *     knows (docs/DESIGN-FRONTEND.md Part A §3 item 1);
+ *     platform's own name for the CONFIGURED language key (`toggleKeys`, ruled
+ *     2026-12-13, issue #375: the compound's base is the configured key; with
+ *     nothing configured the fixed Han/Eng name is the fallback) -- the chord
+ *     half is the engine's by ruling, the key's NAME is the one thing only the
+ *     platform knows (docs/DESIGN-FRONTEND.md Part A §3 item 1);
  *   - `available` is the data gate, and `label` carries the reason when it is 0.
  *     Every label also names the support condition ("지원 앱에서만"): the dialog
  *     is a separate process and cannot know a host's delivery mode, so it states
@@ -56,6 +58,7 @@ typedef struct HunminTsfAutoswitchRow {
     char label[HUNMIN_TSF_FEATURE_LABEL_CAP]; /* UTF-8 checkbox text, incl. the reason */
 } HunminTsfAutoswitchRow;
 
-void hunmin_tsf_autoswitch_row(hunmin_ctx *ctx, const char *hangulId, const char *latinId, int stored, HunminTsfAutoswitchRow *out);
+void hunmin_tsf_autoswitch_row(hunmin_ctx *ctx, const char *hangulId, const char *latinId, const char *toggleKeys, int stored,
+                               HunminTsfAutoswitchRow *out);
 
 #endif /* HUNMIN_TSF_SETTINGSROWS_H_ */
