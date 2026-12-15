@@ -323,6 +323,28 @@ surface and the engine runs the engine defaults.
 
 All three frontends are on the layer (§8.1): TSF keeps no `wordbuf_` — the seam exposes the layer and its two halves (commit 66a446c).
 
+### 5.4 FE22 reverse Hanja selection: platform capability table
+
+FE22 (issue #389) needs the client's selected Hanja text and a way to replace
+that selection. The platform surface differs by frontend, and in three of them
+it is a client capability rather than a platform guarantee. This is the table
+the requirement asks the design document to keep; the live per-client results
+remain a `[person]` measurement where the platform depends on the client.
+
+| Frontend | What the platform exposes | When it can read/replace | Status in this tree |
+|---|---|---|---|
+| TSF | `ITfContext::GetSelection` → `ITfRange::GetText` / `SetText` in synchronous edit sessions | Any host whose TSF text service answers the selection read; a host that refuses leaves the key a pass-through (no list, no document edit) | **Implemented (FE22):** the Hanja key with no composition reads the selection, calls `hunmin_suggest_reverse`, opens the reading list, and replaces the selection with the chosen reading. Mock-pinned (`tsf-test`); the live Windows host path is `[device]` and was not re-measured here. Both native and interim TSF delivery use the same selection edit session, so a host that cannot read it is a no-op. |
+| fcitx5 | `InputContext` surrounding-text / selected-text capability; many clients (XIM, SDL, terminals) implement none of it | Only where the client advertises and implements the surrounding/selection surface; the forward Hanja path deliberately never requires it (I9) | Not wired: the key does nothing there, which is the required behaviour where the capability is absent. Any future wiring must gate on the client capability and keep the forward path independent (I9). |
+| IBus | `IBusEngine` surrounding-text surface; client-dependent for the same reason as fcitx5 | Only where the client implements IBus surrounding text | Not wired: the key does nothing there (same capability rule as fcitx5). |
+| Android | `InputConnection.getSelectedText()` / selection-replacing `commitText()`; many editors return null or lose the selection when the Hanja dialog Activity starts | Only where the editor implements selection; the Activity round-trip makes the current selection unreadable in common editors | Not wired: the key does nothing there; the existing forward Hanja flow remains preedit-anchored (invariant I9). |
+
+The engine side is shared: `hunmin_suggest_reverse()` reads the inverted
+`hanja.json` / `krdict.json` / `idioms.json` tables (no new data file), trims
+krdict's affix markers so a candidate is always insertable Hangul text, and
+returns every reading of an ambiguous Hanja in table order. A frontend only
+evers calls it after reading a non-empty selection through its own platform
+surface.
+
 ## 6. One corpus, every frontend, both TSF modes
 
 Input behavior is defined once and run everywhere:
@@ -1211,11 +1233,14 @@ showed that a prose rule nobody can execute catches nothing. Run
    Check (I9): no `SurroundingText` / `getSurroundingText` /
    `deleteSurroundingText` / `setCursorPos` call anywhere in `hunminadapter.cpp`
    on the forward candidate path; `openCandidates()` reads
-   `hunmin_ic_preedit()` and nothing else; `commitCandidate()` commits and resets
-   rather than re-inserting. FE22's reverse conversion is the one exception and
-   it is capability-scoped: it reads and replaces the selection only where the
-   platform provides it, and does nothing where it does not, so the forward path
-   still works in a client that implements none of it.
+   `hunmin_buffered_preedit_display()` (or its predecessor `hunmin_ic_preedit()`)
+   and nothing else; `commitCandidate()` commits and resets rather than
+   re-inserting. FE22's reverse conversion is the one exception and it is
+   capability-scoped: it reads and replaces the selection only where the platform
+   provides it, and does nothing where it does not, so the forward path still
+   works in a client that implements none of it. TSF's implementation (§5.4) is
+   on the separate `ReadSelection`/`ReplaceSelection` seam and its own edit
+   sessions; it never touches the forward candidate path.
    PLAN.md's P3 note records why from the fcitx5 wiki Q&A: many clients do not
    implement it at all (XIM clients, SDL, terminals) and it is buggy in browsers
    and embedded terminals, so depending on it is worse than working without it.

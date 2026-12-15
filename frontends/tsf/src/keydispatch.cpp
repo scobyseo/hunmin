@@ -72,22 +72,24 @@ STDMETHODIMP CTextService::OnTestKeyDown(ITfContext *pic, WPARAM wParam, LPARAM 
          * same shared-predicate rule the toggle uses (test and down are
          * one decision). */
         eat = TRUE;
-    else if (!hangulMode_ && !AutoswitchOn())
+    else if (hunmin_tsf_keybindings_match(&hanjaCombo_, 1, (unsigned)wParam, hunmin_tsf_keymods_from_state())) {
+        /* Mirror the down decision exactly (no look-ahead lie): the
+         * window opens when the buffered word has candidates - the
+         * whole-word lookup, or issue #100's last-syllable fallback
+         * when the whole word yields 0 - and in the zero-and-zero case
+         * the key belongs to the client. With no composition the client's
+         * selected Hanja is looked up in reverse (FE22). The suggest lookup
+         * is a read of tables already in memory (plus a read-only selection
+         * read where the platform has one). */
+        bool fallback = false, reverse = false;
+        eat = cand_->ListCount(pic, &fallback, &reverse) > 0 ? TRUE : FALSE;
+    } else if (!hangulMode_ && !AutoswitchOn())
         /* The English passthrough (ruled 2026-11-02: with autoswitch ON the
          * engine keeps the keys so ReqMode8's E1 line can answer Hangul). Both key
          * phases answer the same way, or the host loses a key the down phase
          * would have claimed. */
         eat = FALSE;
-    else if (hangulMode_ && hunmin_tsf_keybindings_match(&hanjaCombo_, 1, (unsigned)wParam, hunmin_tsf_keymods_from_state())) {
-        /* Mirror the down decision exactly (no look-ahead lie): the
-         * window opens when the buffered word has candidates - the
-         * whole-word lookup, or issue #100's last-syllable fallback
-         * when the whole word yields 0 - and in the zero-and-zero case
-         * the key belongs to the client. The suggest lookup is a read
-         * of tables already in memory. */
-        bool fallback = false;
-        eat = cand_->ListCount(&fallback) > 0 ? TRUE : FALSE;
-    } else if (hunmin_tsf_keymods_from_state() & (HUNMIN_TSF_KEYMOD_CTRL | HUNMIN_TSF_KEYMOD_ALT)) {
+    else if (hunmin_tsf_keymods_from_state() & (HUNMIN_TSF_KEYMOD_CTRL | HUNMIN_TSF_KEYMOD_ALT)) {
         /* Mirror of the down-side chord rule: a Ctrl/Alt chord belongs
          * to the app (Ctrl+A is not composition input) - test phase
          * answers the same uneaten the down phase will act on. The gate is
@@ -205,6 +207,15 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lPar
         ApplyModeToggle(pic, wParam, lParam, pfEat);
         return S_OK;
     }
+    /* The candidate toggle comes before the English passthrough: the forward
+     * lookup is still a Hangul-mode thing (it needs a composing buffer), but
+     * FE22's reverse selection lookup needs no composition and works in either
+     * mode where the platform can read the selection. With no buffer and no
+     * selected Hanja ListCount is 0 and the key passes as before. */
+    if (IsCandidateToggle(wParam)) {
+        cand_->Toggle(pic, (unsigned long)wParam, pfEat);
+        return S_OK;
+    }
     /* The English passthrough, ruled 2026-11-02: "autoswitch ON stops English
      * passthrough to support eng -> han support". With the switch on the engine
      * keeps seeing the keys in Latin mode too, so ReqMode8's E1 line can judge a word
@@ -224,14 +235,7 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lPar
             hostInsertPending_ = true;
         return S_OK; // passthrough English
     }
-    /* The two candidate surfaces stay Hangul-mode things: a Hanja lookup of a
-     * Latin word is not a question anyone asked, and opening a list in English
-     * mode would make a passthrough key dead. */
-    if (hangulMode_ && IsCandidateToggle(wParam)) {
-        cand_->Toggle(pic, (unsigned long)wParam, pfEat);
-        return S_OK;
-    }
-    if (hangulMode_ && cand_->Active() && cand_->ListKey(pic, (unsigned long)wParam, pfEat))
+    if (cand_->Active() && cand_->ListKey(pic, (unsigned long)wParam, pfEat))
         return S_OK;
     if (IsKeyOfPassage(wParam)) {
         DrainAndPass(pic, wParam, pfEat, "edit key");

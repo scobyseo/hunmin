@@ -75,6 +75,17 @@ one character at a time).
   exactly once. The Hangul is never typed into the document, so there is
   nothing to delete and no surrounding-text surgery anywhere — the same
   invariant I9 the fcitx5 frontend holds (DESIGN-FRONTEND.md Part B §5).
+- **Reverse selection (FE22, issue #389).** With no composition, the Hanja key
+  reads the client selection through one read-only TSF edit session
+  (`ITfContext::GetSelection` + `ITfRange::GetText`), looks it up with
+  `hunmin_suggest_reverse()`, and opens the same list with the Hangul readings.
+  Choosing one replaces the selection in a read-write edit session
+  (`ITfRange::SetText`, collapse, `SetSelection`) and closes the list. A host
+  that refuses the selection read or replace leaves the key a pass-through or
+  the document unchanged — the mock has cases for both refusals. The forward
+  path above is untouched and never requires surrounding text (I9); the
+  capability table is in DESIGN-FRONTEND.md §5.4, and the live host round is
+  `[device]`.
 - **Boundaries close the window.** A mode toggle (or a settings-Apply
   rebuild, issue #71) is a composition boundary: the candidate list belongs
   to the composition being flushed, so it closes with it and the buffered

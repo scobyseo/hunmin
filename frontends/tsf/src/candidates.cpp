@@ -69,6 +69,8 @@ public:
     int candTop_ = 0; /* first index of the visible 10-row page */
     std::string candSource_; /* the Hangul the list was looked up for */
     bool candFallback_ = false; /* the list came from the last-syllable fallback (issue #100) */
+    bool candReverse_ = false; /* the list is reverse readings for the client selection (FE22) */
+    std::string pendingReverseSource_; /* selection read by ListCount, consumed in Open */
     HunminCandWindow candWnd_;
 
     /* --- Candidates --- */
@@ -78,9 +80,9 @@ public:
      * may not flush anything (fcitx5's openCandidates rule:
      * hunmin_ic_flush would commit the anchor out from under the list). */
     void Open(ITfContext *pic) override {
-        bool fallback = false;
-        int n = ListCount(&fallback);
-        CountToState(n, fallback);
+        bool fallback = false, reverse = false;
+        int n = ListCount(pic, &fallback, &reverse);
+        CountToState(n, fallback, reverse);
         if (!candActive_)
             return;
         Update(pic);
@@ -91,7 +93,9 @@ public:
         candCount_ = 0;
         candCursor_ = 0;
         candTop_ = 0;
+        candReverse_ = false;
         candSource_.clear();
+        pendingReverseSource_.clear();
         candWnd_.Hide();
     }
 
@@ -194,6 +198,7 @@ public:
         out->candCursor = candCursor_;
         out->candTop = candTop_;
         out->candFallback = candFallback_;
+        out->candReverse = candReverse_;
         out->candSource = candSource_;
     }
 
@@ -204,10 +209,12 @@ public:
      * looked up instead (issue #100). The returned pair is (count,
      * fallback): count 0 means the key belongs to the client in both
      * phases; a fallback count > 0 opens a syllable-anchored list. */
-    int ListCount(bool *fallback) override {
-        std::string word = backend_->ActiveDelivery()->CandidateAnchor();
+    int ListCount(ITfContext *pic, bool *fallback, bool *reverse) override {
         if (fallback)
             *fallback = false;
+        if (reverse)
+            *reverse = false;
+        std::string word = backend_->ActiveDelivery()->CandidateAnchor();
         hunmin_ctx *ctx = backend_->EngineContext();
         if (ctx && !word.empty()) {
             int n = hunmin_suggest_count(ctx, word.c_str());
@@ -222,15 +229,32 @@ public:
                     return n;
                 }
             }
+            /* A composition owns the Hanja key even on a miss (FE22 is for
+             * selected client text with no composition). */
+            return 0;
         }
-        return 0;
+        if (!ctx || !pic)
+            return 0;
+        std::string selected;
+        if (!backend_->ReadSelection(pic, &selected) || selected.empty())
+            return 0;
+        int n = hunmin_suggest_reverse(ctx, selected.c_str());
+        if (n > 0) {
+            pendingReverseSource_ = selected;
+            if (reverse)
+                *reverse = true;
+        }
+        return n;
     }
 
 private:
-    /* Recompute the list state from a (count, fallback) lookup answer. */
-    void CountToState(int n, bool fallback) {
+    /* Recompute the list state from a (count, fallback, reverse) answer. */
+    void CountToState(int n, bool fallback, bool reverse) {
         candFallback_ = fallback;
-        if (fallback) {
+        candReverse_ = reverse;
+        if (reverse) {
+            candSource_ = pendingReverseSource_;
+        } else if (fallback) {
             candSource_ = LastSyllableOf(backend_->ActiveDelivery()->CandidateAnchor());
         } else {
             candSource_ = backend_->ActiveDelivery()->CandidateAnchor();
@@ -273,6 +297,17 @@ private:
         std::string hanja(hunmin_suggest_text(ctx, idx));
         if (hanja.empty())
             return;
+        if (candReverse_) {
+            /* FE22: replace the selected Hanja text with the chosen Hangul
+             * reading. No composition exists (Open required an empty anchor),
+             * so this is a selection edit, not a composition end. A host that
+             * cannot read/replace the selection leaves the document untouched. */
+            std::wstring reading = HunminUtf8ToWide(hanja.c_str());
+            bool replaced = backend_->ReplaceSelection(pic, reading);
+            hunmin_logger.log(" reverse hanja idx=%d reading=%s replaced=%d\n", idx, hanja.c_str(), replaced ? 1 : 0);
+            Close();
+            return;
+        }
         /* Capture the word anchor BEFORE the commit: on a last-syllable
          * fallback list (issue #100) the buffered word's own state is what
          * the replacement is computed from, and the commit resets the
