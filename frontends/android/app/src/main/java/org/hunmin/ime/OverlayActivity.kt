@@ -747,11 +747,14 @@ class OverlayActivity : AppCompatActivity() {
      */
     private fun showSpecialModifierDialog(fn: Int, label: String) {
         val choices = SpecialBindings.choices()
+        /* Index 0 clears the stored override, so the engine's shipped default
+         * is back in force; the rest store the chosen modifier bits. */
+        val items = listOf("엔진 기본값으로") + choices.map { it.first }
         AlertDialog.Builder(this)
             .setTitle("$label 수정자")
-            .setItems(choices.map { it.first }.toTypedArray()) { _, which ->
+            .setItems(items.toTypedArray()) { _, which ->
                 val store = KeyBindings.from(this)
-                SpecialBindings.set(store, fn, choices[which].second)
+                SpecialBindings.set(store, fn, if (which == 0) null else choices[which - 1].second)
                 ImeSettings.applySpecialBindings()
                 dialog?.dismiss()
                 showKeyBindingSection()
