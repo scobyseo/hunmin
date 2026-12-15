@@ -197,6 +197,14 @@ object ImeSettings {
      *  the window names the key the engine honours instead of spelling one. */
     var autoSwitchChord: () -> Int? = { null }
 
+    /** The chord the engine holds for any special function (#375), so the
+     *  dialog shows the stored override after it is bound. */
+    var specialChord: (Int) -> Int? = { null }
+
+    /** Re-seed the stored function->modifier overrides onto the live layers,
+     *  called by the dialog right after it writes one (#375). */
+    var applySpecialBindings: () -> Unit = {}
+
     /** Whether this install carries the modes data at all (B3's gate, #169).
      *  False is why a row is disabled, and it is a different sentence from
      *  "off, chosen". */
