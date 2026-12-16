@@ -65,9 +65,13 @@ case "$(uname -s)" in
         SHIM="${SHIM%.so}.dll"
         ;;
 esac
-if [ ! -f "$SHIM" ]; then
-  "$ROOT/tools/build-host-jni.sh" || exit $?
-fi
+# Called UNCONDITIONALLY, not behind `[ ! -f "$SHIM" ]`: build-host-jni.sh's
+# shim_is_fresh() skips the compile when the shim is newer than both
+# hunmin-jni.c and the real engine, and that check was unreachable while this
+# call sat behind the existence test. Measured 2026-11-22 (docs/CI-TIMING.md
+# §6) and 2026-12-16 (#375): a stale shim from an older tree failed tier E1
+# with UnsatisfiedLinkError on every newly added JNI symbol.
+"$ROOT/tools/build-host-jni.sh" || exit $?
 export HUNMIN_JNI_LIB="$SHIM"
 case "$(uname -s)" in
     MINGW*|MSYS*|CYGWIN*)

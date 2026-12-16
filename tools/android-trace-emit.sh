@@ -126,21 +126,26 @@ case "$(uname -s)" in
         SHIM="$HUNMIN_BUILD_DIR/libhunjni-host.dll"
         ;;
 esac
-if [ ! -f "$SHIM" ]; then
-    # Build-log to stderr, stdout left clean.
-    #
-    # trace-check.py parses this script's ENTIRE stdout as JSONL (it feeds
-    # proc.stdout straight to load_text_as_records), so a single non-JSON line
-    # here fails the test. build-host-jni.sh prints its ldd proof and the
-    # output path to stdout for a human running it by hand, and on a cold
-    # build/ that text landed in front of TraceEmit's output and every one of
-    # the fourteen Android conformance tests failed deterministically.
-    #
-    # The build log is not discarded -- it goes to stderr, which trace-check.py
-    # prints only on failure. Fixing it at the call site rather than in
-    # build-host-jni.sh keeps that script useful when run directly.
-    "$ROOT/tools/build-host-jni.sh" >&2 || exit $?
-fi
+# Build-log to stderr, stdout left clean.
+#
+# trace-check.py parses this script's ENTIRE stdout as JSONL (it feeds
+# proc.stdout straight to load_text_as_records), so a single non-JSON line
+# here fails the test. build-host-jni.sh prints its ldd proof and the
+# output path to stdout for a human running it by hand, and on a cold
+# build/ that text landed in front of TraceEmit's output and every one of
+# the fourteen Android conformance tests failed deterministically.
+#
+# The build log is not discarded -- it goes to stderr, which trace-check.py
+# prints only on failure. Fixing it at the call site rather than in
+# build-host-jni.sh keeps that script useful when run directly.
+#
+# Called UNCONDITIONALLY, not behind `[ ! -f "$SHIM" ]`: build-host-jni.sh's
+# shim_is_fresh() skips the compile when the shim is newer than both
+# hunmin-jni.c and the real engine, and that check was unreachable while this
+# call sat behind the existence test. Measured 2026-11-22 (docs/CI-TIMING.md
+# §6) and 2026-12-16 (#375): a stale shim from an older tree failed tier E1
+# with UnsatisfiedLinkError on every newly added JNI symbol.
+"$ROOT/tools/build-host-jni.sh" >&2 || exit $?
 
 # --- classpath cache ------------------------------------------------------
 # Outside app/build on purpose: `gradlew clean` or a `--rerun-tasks` storm wipes
