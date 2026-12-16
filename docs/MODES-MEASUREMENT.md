@@ -225,11 +225,11 @@ person repair constantly rather than toggle.
 
 | | shape | reads | what it costs, and where it fails |
 |---|---|---|---|
-| T1 | **zero toggles per sentence** | `u = 0` | Binary, and it forbids the behaviour ReqMode7 explicitly permits (a person may deliberately type an awkward word). A single deliberate word for one sentence fails it |
-| T2 | **rate cap**, e.g. "≤1 per 10 sentences" | `u·t/sentences` | Attainable and readable, but it hides `t`: one toggle per 10 sentences is excellent on dense text and impossible to beat on sparse text if `t` itself is small |
-| T3 | **ratio to the manual baseline**, `u ≤ X%` | `u` | The same quantity as T2 divided by the corpus's own `t`; corpus-invariant for the same reason K2 is. Must be stated with the `k` it assumes, or ② and ②b can be ruled into a negative `r` |
+| `METRIC-zero-toggles-per-sentence` | **zero toggles per sentence** | `u = 0` | Binary, and it forbids the behaviour ReqMode7 explicitly permits (a person may deliberately type an awkward word). A single deliberate word for one sentence fails it |
+| `METRIC-rate-cap` | **rate cap**, e.g. "≤1 per 10 sentences" | `u·t/sentences` | Attainable and readable, but it hides `t`: one toggle per 10 sentences is excellent on dense text and impossible to beat on sparse text if `t` itself is small |
+| `METRIC-ratio-to-manual-baseline` | **ratio to the manual baseline**, `u ≤ X%` | `u` | The same quantity as `METRIC-rate-cap` divided by the corpus's own `t`; corpus-invariant for the same reason K2 is. Must be stated with the `k` it assumes, or ② and ②b can be ruled into a negative `r` |
 
-T2 and T3 are the same quantity scaled by the corpus's own `t`, so they agree only
+`METRIC-rate-cap` and `METRIC-ratio-to-manual-baseline` are the same quantity scaled by the corpus's own `t`, so they agree only
 when `t` is fixed. The ruling has to say which is *binding*.
 
 **The misfire budget a pair implies** — `r ≤ (1-u-q)/(2k+1)`:

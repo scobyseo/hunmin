@@ -383,7 +383,7 @@ harness (`tools/modes-metrics.py`, ctest `modes-metrics-selfcheck`) emits the qu
 below; no new harness is needed for INDICATOR-no-net-loss–INDICATOR-pool-capture. Issue #307 carries the domain-mode discussion.
 
 - **INDICATOR-no-net-loss** — `q_pool_share_measured ≥ 0` on the pinned corpus.
-- **INDICATOR-pool-capture** — stepwise pool-share + manual-intervention lines (K2/T3
+- **INDICATOR-pool-capture** — stepwise pool-share + manual-intervention lines (K2/`METRIC-ratio-to-manual-baseline`
   corpus-invariant shapes), each stated with its implied misfire budget at the
   measured repair cost, plus a wrong-direction guard per direction.
 - **INDICATOR-expectability** — mid-word display flips reduced at equal pool share

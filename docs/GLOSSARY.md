@@ -121,10 +121,13 @@ old `R9`/`R11`/`R12` shorthand for them was exported as `ReqMode9`/`ReqMode11`/
 | R6 (input hints) | `HINT-forced-mode-indicator` | same doc — the forced-mode indicator |
 | R7 (input hints) | `HINT-type-null` | same doc — `TYPE_NULL`: compose or raw |
 | R8 (input hints) | `HINT-enter-keycap-and-caps` | same doc — enter keycap label, caps-flag auto-arm |
-| T1 | `TRACK-linux-standalone-ime` | `docs/MILESTONES.md` §0.4 — Linux stand-alone IME |
-| T2 | `TRACK-autoswitch-improvement` | same section — auto-switch improvement |
-| T3 | `TRACK-android-keypads` | same section — Android virtual keypads |
-| T4 | `TRACK-partial-match-hanja` | same section — partial-match Hanja |
+| T1 (0.4 track) | `TRACK-linux-standalone-ime` | `docs/MILESTONES.md` §0.4 — Linux stand-alone IME |
+| T2 (0.4 track) | `TRACK-autoswitch-improvement` | same section — auto-switch improvement |
+| T3 (0.4 track) | `TRACK-android-keypads` | same section — Android virtual keypads |
+| T4 (0.4 track) | `TRACK-partial-match-hanja` | same section — partial-match Hanja |
+| T1 (metric shape) | `METRIC-zero-toggles-per-sentence` | `docs/MODES-MEASUREMENT.md` §2.3 — the ②b shape "zero toggles per sentence" |
+| T2 (metric shape) | `METRIC-rate-cap` | same doc — the ②b shape "rate cap", e.g. ≤1 per 10 sentences |
+| T3 (metric shape) | `METRIC-ratio-to-manual-baseline` | same doc — the ②b shape "ratio to the manual baseline", `u ≤ X%` |
 | G0 (auto-switch indicator) | `INDICATOR-baseline-reproduce` | `docs/MODES-GATES.md` — reproduce the recorded baseline (retired 2026-11-21) |
 | G1 (auto-switch indicator) | `INDICATOR-no-net-loss` | same doc — autoswitch costs no more keys than pressing 한/영 |
 | G2 (auto-switch indicator) | `INDICATOR-pool-capture` | same doc — how many transitions are captured |
@@ -163,7 +166,6 @@ The label is the command form: `ctest -LE tier-E1` excludes the unit tier, and
 `-L tier-E` selects the three labelled tiers. The Bluetooth-keyboard tier and
 the voice tier are manual and have no ctest label.
 
-**Same letters, different family — not renamed.** These keep their ids because
-they never meant what the rows above meant: the pass-line metric shapes
-`T1`/`T2`/`T3` in `docs/MODES-MEASUREMENT.md` §2 and the board ids `B1`-`B9`,
-`M1`-`M5`.
+**Kept ids.** These are not old ids under another meaning: the board ids
+`B1`-`B9`, `M1`-`M5`, and the plan row ids `P05-…`. They were never part of a
+colliding letter-plus-number family.

@@ -8,7 +8,7 @@ not replay text itself and sets no numeric INDICATOR-pool-capture line (MODES-me
 - **INDICATOR-no-net-loss — no net loss:** autoswitch must cost no more keys than pressing 한/영 by
   hand. `q = (keys_off - keys_on)/transitions >= 0`.
 - **INDICATOR-pool-capture — pool capture:** how many transitions are captured (`q`, K2) and how many
-  still need a manual press (`u`, T3). A ruled pair implies a misfire budget
+  still need a manual press (`u`, `METRIC-ratio-to-manual-baseline`). A ruled pair implies a misfire budget
   `r <= (1-u-q)/(2k+1)` at the run's measured repair cost `k`. Wrong-direction
   switches are checked separately in each direction.
 - **INDICATOR-expectability — expectability:** mid-word display flips reduced at an EQUAL pool share
@@ -20,7 +20,7 @@ not replay text itself and sets no numeric INDICATOR-pool-capture line (MODES-me
   arm. Equal `q` is not a formality — a flip reduction bought by switching less
   is not the comparison INDICATOR-expectability asks for, and that mutation turns the checker red.
 
-A result belongs to its pinned corpus. K2/T3 are corpus-invariant shapes, but
+A result belongs to its pinned corpus. K2/`METRIC-ratio-to-manual-baseline` are corpus-invariant shapes, but
 INDICATOR-no-net-loss's sign and the overall-keystroke reading are not: changing the population
 needs a new pin and a new run, never a reused verdict.
 
