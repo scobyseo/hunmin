@@ -56,7 +56,7 @@ discriminates (it is not a rubber stamp on Latin input), are
   describe them are deleted or kept as the record.** `§ReqMode8` left that open by
   name and it still has no issue. This is the one item in B1's neighbourhood that
   is genuinely undecided, and it is about the *English* list, not the Hangul one.
-- **Whether E1 (the symmetric-rule measurement) gets an owner.** It now needs a
+- **Whether the symmetric-rule measurement (`MODES-symmetric-rule`) gets an owner.** It now needs a
   corpus of typed Korean plus the shipped `en-US.json`, and no Korean dictionary —
   the krdict `pos` route its text names left the 2026-10-05 boundary.
 - **Whether `§ReqMode8`'s trailing "left open … whether ReqMode9's threshold is re-based"

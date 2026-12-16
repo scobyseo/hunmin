@@ -39,7 +39,7 @@ confidence: high
 - It does not settle B1 (the hangul judgement source), which is still open and
   gates any implementation of the judgement formula. The adaptor owns the
   mechanism; the source remains a maintainer decision.
-- It does not settle E2/E3/E6/E7 or ReqMode9's thresholds — those are measured,
+- It does not settle MODES-buffer-cap/MODES-short-word-threshold/MODES-display-flicker/MODES-android-windows-identity or ReqMode9's thresholds — those are measured,
   not designed.
 
 ## Why adaptor

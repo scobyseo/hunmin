@@ -1,5 +1,5 @@
 ---
-title: E5 — modifier + 한/영 carries the special functions, on all three frontends
+title: MODES-key-assignment — modifier + 한/영 carries the special functions, on all three frontends
 created: 2026-10-31
 updated: 2026-10-31
 type: decision
@@ -12,9 +12,9 @@ sources:
 confidence: high
 ---
 
-# E5 — modifier + 한/영 carries the special functions, on all three frontends
+# MODES-key-assignment — modifier + 한/영 carries the special functions, on all three frontends
 
-Closes the **assignment half of E5** (`docs/SPEC-MODES.md` §E5, issue #159) that the
+Closes the **assignment half of MODES-key-assignment** (`docs/SPEC-MODES.md` §MODES-key-assignment, issue #159) that the
 2026-10-12 ruling left open: that ruling fixed the 0.1 shipping state
 ([[2026-10-12-auto-toggle-disabled-by-default-in-0-1]]), not what a single press and a
 compound press mean.
@@ -43,7 +43,7 @@ and, when asked what the phrasing left unclear about the default and about chang
    the value may not be three per-frontend choices that happen to agree.
 4. **It is the default, not an option someone opts into** — and **the composition is
    selectable in the config dialog.** So the assignment is *remappable*, and the surface
-   is the settings dialog each frontend already has, which answers the E5 sub-question
+   is the settings dialog each frontend already has, which answers the MODES-key-assignment sub-question
    "whether the assignment can be changed" and ReqMode13's "it has to be changeable"
    bullet. Per ReqMode13 the dialog must show the composition the engine actually
    honours, not a value the frontend invented.
@@ -93,7 +93,7 @@ to answer and one that arrives as "may the engine own the table" is already answ
 
 The measurement behind it is not repeated here: `docs/OPTIONS-MEASURED.md` §E5-0 through
 §E5-5 hold the premise checks, the collision map per platform and the priced options, and
-`docs/SPEC-MODES.md` §E5 holds the requirement text.
+`docs/SPEC-MODES.md` §MODES-key-assignment holds the requirement text.
 
 See [[decisions-belong-to-the-maintainer]] — a ruling recorded because the maintainer
 made it, with the sub-decisions it did not make listed rather than absorbed.

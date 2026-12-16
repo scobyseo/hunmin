@@ -15,11 +15,11 @@ generated (exempt).
 
 | Area | REQ | Design/mechanism | Implementation notes |
 |---|---|---|---|
-| ReqMode8/E1 judgement at boundary | ReqMode8, ReqMode8, ReqMode3, ReqMode9, ReqMode10 | `docs/DESIGN-MODES.md#§1`; `docs/SPEC-SCHEMA.md#English word list` | `judge_boundary`, `take_judgement`, ReqMode9 `JUDGE_MIN_KEYS`, per-syllable => no retroactive judgement |
+| ReqMode8/MODES-symmetric-rule judgement at boundary | ReqMode8, ReqMode8, ReqMode3, ReqMode9, ReqMode10 | `docs/DESIGN-MODES.md#§1`; `docs/SPEC-SCHEMA.md#English word list` | `judge_boundary`, `take_judgement`, ReqMode9 `JUDGE_MIN_KEYS`, per-syllable => no retroactive judgement |
 | B3/ReqMode13 autoswitch state & gate | ReqMode13, ReqMode13 | `docs/DESIGN-MODES.md#§3` | `autoswitch` option, `hunmin_ctx_autoswitch_data_present`, `special_peek`/`special` for `HUNMIN_SPECIAL_AUTOSWITCH` |
 | ReqMode4 word cap/overflow | ReqMode4, ReqMode4 | `docs/DESIGN-MODES.md#§2` | `word_flush_half`, UTF-8 boundary cut, no judgement on flushed half |
-| E5 special chords | E5, ReqMode13 family | `docs/DESIGN-MODES.md#§3` | `special_mods`/`special_host`, one resolver for peek+perform |
-| E6 judged display timing | E6, ReqMode8, ReqMode10 | `docs/DESIGN-MODES.md#§1` (display/policy context), `docs/SPEC-MODES.md` §E6 | `judge_timing`, `judged_display` (display only) |
+| MODES-key-assignment special chords | MODES-key-assignment, ReqMode13 family | `docs/DESIGN-MODES.md#§3` | `special_mods`/`special_host`, one resolver for peek+perform |
+| MODES-display-flicker judged display timing | MODES-display-flicker, ReqMode8, ReqMode10 | `docs/DESIGN-MODES.md#§1` (display/policy context), `docs/SPEC-MODES.md` §MODES-display-flicker | `judge_timing`, `judged_display` (display only) |
 | ReqMode8/3 readings & validity | ReqMode8, ReqMode8 | `docs/DESIGN-MODES.md#§1`; `docs/MODES-MEASUREMENT.md#§1` | replayed `latin_out`/`hangul_out`, `hangul_valid_for` widened sets |
 
 ## ReqMode8 judgement — judge_boundary implementation
@@ -37,7 +37,7 @@ records core implementation decisions that were repeated in
   the Hangul reading is not well-formed for the active Hangul layout
   (ReqMode8 uses widened 옛한글 sets where the layout composes archaic jamo).
   A layout that composes no Hangul abstains.
-- **Latin-mode / E1 line:** symmetric check over the Hangul reading in
+- **Latin-mode / MODES-symmetric-rule line:** symmetric check over the Hangul reading in
   `hangul_out` vs the typed Latin word; switches when Hangul reading is
   well-formed and the Latin text is not a dictionary word. Requires Hangul
   syllable validity; a non-Hangul-composing layout cannot produce a valid
@@ -59,7 +59,7 @@ REQ: `docs/SPEC-MODES.md` ReqMode8/ReqMode8. Implementation fields/helpers in
   finished word's keys replayed through the Latin layout (ReqMode2 shadow reading).
   `keys` stores (base,shift) slots for the word in flight.
 - `hangul_out` is the Hangul reading replayed through the Hangul layout for the
-  symmetric/E1 path.
+  symmetric/MODES-symmetric-rule path.
 - ReqMode8: Hangul validity uses widened 옛한글 sets when the active Hangul
   layout composes archaic jamo (`hangul_valid_for`).
 
@@ -104,9 +104,9 @@ modes data). Implementation: `ic`/`buffered_preedit` autoswitch option,
 - A serviced autoswitch special press flips the engine-owned state; refused
   or unrelated events leave state unchanged.
 
-## E5 special-function chords
+## MODES-key-assignment special-function chords
 
-REQ: `docs/SPEC-MODES.md` §E5. Implementation: `special_mods`/`special_host`,
+REQ: `docs/SPEC-MODES.md` §MODES-key-assignment. Implementation: `special_mods`/`special_host`,
 `hunmin_buffered_preedit_special_{peek,set_mods,set_host}`.
 
 - Function→chord mapping is seeded by frontend defaults/store; zero/absent
@@ -114,9 +114,9 @@ REQ: `docs/SPEC-MODES.md` §E5. Implementation: `special_mods`/`special_host`,
 - Peek is the test/claim path; `special()` performs and must resolve the same
   gesture (one resolver, two entry points).
 
-## E6 judged display (judge_timing)
+## MODES-display-flicker judged display (judge_timing)
 
-REQ: `docs/SPEC-MODES.md` §E6 (ruled: default shows judgement per key).
+REQ: `docs/SPEC-MODES.md` §MODES-display-flicker (ruled: default shows judgement per key).
 Implementation: `buffered_preedit.c#judged_display`, `judge_timing` option.
 
 - Returns text to **show** for the in-flight word when `judge_timing==1`
@@ -127,7 +127,7 @@ Implementation: `buffered_preedit.c#judged_display`, `judge_timing` option.
   still happen at the boundary (`judge_boundary`, `take_judgement`) per ReqMode10.
 - Cost accepted by ruling: per-key replay is O(keys) (bounded by 256 B word
   cap) and can flicker (counted by `tools/modes-boundary-probe.py`; the ruling is
-  `docs/SPEC-MODES.md` §E6).
+  `docs/SPEC-MODES.md` §MODES-display-flicker).
 - Option: `judge_timing` 1 = per key (default), 0 = boundary only.
 - Option: `judge_hold` (issue #295, G3). `0` = the per-key display adopts a
   changed verdict at once (the ruled default's rendering); `N>0` = it waits until

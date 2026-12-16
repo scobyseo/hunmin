@@ -32,7 +32,7 @@ and are not a home anybody can cite as current.
 | TST | what a test-framework migration would cost | **decided: option 1b**, shipped (#109) |
 | IC | the case-encoding `ch` input | **decided: option B**, recorded (#87 close) |
 | URM | whether `DllUnregisterServer` mirrors the Start-menu shortcut and `RemoveLanguageProfile` | **Q1 decided: option C**, shipped (#146); Q2 measured 2026-10-30 — the residue is the per-user `Enable` key, one ruling away |
-| HEK | whether the Han/Eng key can act as a held modifier in each frontend environment, and what the compound press would cost | measured per environment (Windows live, Android emulator, fcitx5 read-only); the **compound's action is decided** 2026-10-31 — `docs/SPEC-MODES.md` §E5, §E5 status below |
+| HEK | whether the Han/Eng key can act as a held modifier in each frontend environment, and what the compound press would cost | measured per environment (Windows live, Android emulator, fcitx5 read-only); the **compound's action is decided** 2026-10-31 — `docs/SPEC-MODES.md` §MODES-key-assignment, §E5 status below |
 | E5 | the 한/영 key: what each single-press / compound-press assignment costs, and its premises | **assignment decided 2026-10-31**: single = manual switch, modifier + 한/영 = special-function namespace, default, remappable in the config dialog, all three frontends; per-function modifier still open (#159) |
 | IBC | the IBus frontend's config store and settings surface: the five option rows, where they live, what edits them, and how a test can touch them without touching the user's | **decided 2026-11-22**, see §IBC-4 — GSettings store, separate setup app, five rows, live apply, own binary package; implementation not started |
 | PLT | a second Linux frontend: which host mechanism it plugs into (IBus engine, XIM, immodules, Wayland IME) and what each costs | open (#289); the IBus row measured end to end on this host; scoped 2026-11-09 to adding an Ubuntu 22.04 distribution, which jammy's own package inventory turned into a frontend question; **the 22.04 target is decided the same day** — IBus only, fcitx5 given up for it (§PLT-7, `wiki/decisions/2026-11-09-the-22-04-release-ships-ibus-only.md`), while the other targets and the six sub-decisions stay open |
@@ -1647,7 +1647,7 @@ recorded, not hidden. And question 2 (§URM-4) is untouched — nothing here cal
 ## HEK — the Han/Eng key as a modifier: can each environment deliver it?
 
 **Measurements only. No option is recommended here, and the compound press's
-action is not decided here** (that is SPEC-MODES E5, issue #159). This section
+action is not decided here** (that is SPEC-MODES §MODES-key-assignment, issue #159). This section
 prices the *key shape* the E5 question needs — the Han/Eng key held while a
 second key arrives — in each frontend environment, and records what the Windows
 frontend now does with it.
@@ -1655,7 +1655,7 @@ frontend now does with it.
 **Answered later the same day (2026-10-31), so read §HEK-4 with this in hand:** the
 maintainer ruled for **modifier + 한/영** — shape **B** below — as the default, on all
 three frontends, with the composition remappable in the config dialog
-(`docs/SPEC-MODES.md` §E5; `wiki/decisions/2026-10-31-han-eng-modifier-compound-special-functions.md`;
+(`docs/SPEC-MODES.md` §MODES-key-assignment; `wiki/decisions/2026-10-31-han-eng-modifier-compound-special-functions.md`;
 the assignment itself is priced in §E5-3). The TSF change shipped by this section's branch
 implements shape **A** — the Han/Eng key itself held, single press settled on release.
 Under B no frontend needs that arming to express the assignment, and it carries the
@@ -1865,7 +1865,7 @@ switch on/off") cannot be built on any frontend.
 
 ## E5 — the 한/영 key: what each single-press / compound-press assignment costs
 
-Status: **open** (issue #159). The requirement is `docs/SPEC-MODES.md` §E5 and the
+Status: **open** (issue #159). The requirement is `docs/SPEC-MODES.md` §MODES-key-assignment and the
 hook's placement is `docs/DESIGN-MODES.md` §3; neither is restated here. What is
 priced here is the assignment those two leave open, and the two *mechanisms* the words
 "단일 입력 / 복합 입력" can mean.
@@ -1882,7 +1882,7 @@ layers that exist and a sequence does not.
 
 ### E5-0 The premises, checked first
 
-Four premises are carried by the issue, `docs/SPEC-MODES.md` §E5 and
+Four premises are carried by the issue, `docs/SPEC-MODES.md` §MODES-key-assignment and
 `docs/DESIGN-MODES.md` §3. `AGENTS.md` asks for stated premises to be checked as
 carefully as one's own result, so each was run against the tree before anything was
 priced.
@@ -1912,7 +1912,7 @@ Re-measured here against the adapter (`AutoSwitchTest`, `AutoSwitchGateTest`, ti
 with `modes/` present the switch decides an English-valid buffer, and with `modes/` absent
 the option write is refused and the judgement abstains. What the row was *about* — that the
 0.1 lane chose inert over working — is a dated decision, and it is marked superseded
-where it lives (`docs/SPEC-MODES.md` §E5, `docs/MILESTONES.md` §0.1). The row is left as
+where it lives (`docs/SPEC-MODES.md` §MODES-key-assignment, `docs/MILESTONES.md` §0.1). The row is left as
 measured on its own date.
 
 **Premise 2, measured.** `javap` is not installed on this host, so
@@ -2282,7 +2282,7 @@ and Shift is a free slot a frontend or a store may bind, not the default for eit
   this box (no cmake, no headers), so every claim in that addendum is code-shape, not
   observed keystrokes. The version the tree requires (>= 5.1.13) is what CI builds.
 - Changed files: `docs/OPTIONS-MEASURED.md` (this section and the header table),
-  `docs/SPEC-MODES.md` §E5 and `docs/DESIGN-MODES.md` §3 (a one-line pointer each —
+  `docs/SPEC-MODES.md` §MODES-key-assignment and `docs/DESIGN-MODES.md` §3 (a one-line pointer each —
   no requirement text moves).
 - Changed by §E5-6 (engine): `libhunmin/include/hunmin.h` (the appended enum value),
   `libhunmin/src/buffered_preedit.c` (`classify`), `libhunmin/tests/key-rule-test.cpp`

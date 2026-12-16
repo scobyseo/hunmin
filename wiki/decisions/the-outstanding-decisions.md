@@ -40,7 +40,7 @@ the record of the evidence, not the current definition. Whether board row B1 is
 therefore retired — and what happens to the corpus list this page's siblings still
 describe — is issue #161, priced in `docs/OPTIONS-MEASURED.md` §B1.
 
-## D2. E1 — whether the symmetry rule holds
+## D2. MODES-symmetric-rule — whether the symmetry rule holds
 
 ReqMode8's second line (english mode → hangul) is implemented-or-not independent of
 the first. The corpus now makes the measurement possible: krdict carries `pos`,
@@ -99,7 +99,7 @@ to *find the design*, not grade the shipped one), the three proposals are quoted
   and UX decision, not an engine one.
 - **D8. What #295 is from now on** — a gate on whichever display ships, a
   regression line only, or retired in favour of D6's comparison — and what happens
-  to `judge_hold` (keep at its 0 default, make 1 the default — an E6 ruling — or
+  to `judge_hold` (keep at its 0 default, make 1 the default — a MODES-display-flicker ruling — or
   delete it with the display it steadies).
 - **D9. Whether a live session may be logged** — a trace build behind the
   maintainer's real typing means replacing `/usr/bin/hunmin-ibus` (or a runtime

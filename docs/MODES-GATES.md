@@ -1,7 +1,7 @@
 # MODES-GATES — G1/G2/G3 checker
 
 `tools/autoswitch-gates.py` grades a `tools/modes-metrics.py` report. It does
-not replay text itself and sets no numeric G2 line (E4/B2 owns those numbers).
+not replay text itself and sets no numeric G2 line (MODES-metric-pass-line/B2 owns those numbers).
 
 ## Gates in one line each
 
@@ -12,7 +12,7 @@ not replay text itself and sets no numeric G2 line (E4/B2 owns those numbers).
   `r <= (1-u-q)/(2k+1)` at the run's measured repair cost `k`. Wrong-direction
   switches are checked separately in each direction.
 - **G3 — expectability:** mid-word display flips reduced at an EQUAL pool share
-  (E6). Graded only when a baseline step is named: every other step must carry the
+  (MODES-display-flicker). Graded only when a baseline step is named: every other step must carry the
   same corpus sha256, the same `q_pool_share_measured` to the digit, strictly
   fewer `flips.total`, no more `words_with_a_flip`, and zero
   `flips_below_the_guard`. The unit is `docs/MODES-MEASUREMENT.md` §2.5: a change
@@ -83,7 +83,7 @@ the pair, not the feature's overall worth.
 
 The same comparison on the 772-sentence KLDP rating corpus (outside the
 repository, unsuited to redistribution) reads 2,546 → 477 at an identical
-−4.379396; the figures and their provenance are in `docs/SPEC-MODES.md` §E6.
+−4.379396; the figures and their provenance are in `docs/SPEC-MODES.md` §MODES-display-flicker.
 
 The knob is an option, not the default: `judge_hold` ships at 0, so this gate
 grades a maintainer-visible choice rather than a behaviour change.

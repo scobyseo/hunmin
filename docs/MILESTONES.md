@@ -16,7 +16,7 @@ places"). Item ids (B1–B9, §2's items, W/N rows) are cited, never restated.
 |---|---|
 | 0.1 | fcitx5 + Android first edition |
 | 0.2 | Windows TSF frontend (P6) |
-| 0.3 | 자동 한/영 전환 (the language detection feature, ReqMode8/E5) |
+| 0.3 | 자동 한/영 전환 (the language detection feature, ReqMode8/MODES-key-assignment) |
 | 0.4 | Linux stand-alone IME + auto-switch improvement + Android 소프트 키보드 + 한자 부분 매칭 |
 | 1.0 | after a usage-polish pass |
 
@@ -54,7 +54,7 @@ B9 — so what is left on it is the measurement list further down and
   0.3**, so the language detection feature and `REMAINING-WORK.md` §2 leave the
     0.1 lane. The ruling and the separate-data-package
   direction are in `wiki/decisions/2026-10-11-auto-switch-off-by-default.md`.
-- ~~**B4** — the 한/영 key (E5). Voice-input stage 2 (Right Alt + Enter
+- ~~**B4** — the 한/영 key (MODES-key-assignment). Voice-input stage 2 (Right Alt + Enter
   auto-toggle) is a stub in the tree; 0.1 either ships it inert or ships it
   working. Either is shippable; silence is not.~~ **DECIDED 2026-10-12: 0.1
   ships it inert, by disabling the default key composition** — no default chord
@@ -65,7 +65,7 @@ B9 — so what is left on it is the measurement list further down and
   **SUPERSEDED 2026-11-02 (issue #174):** the engine half landed (#164/#165/#169)
   and Android implements the feature, so the dispatch fires and the row reports
   the engine's value; the inert shipping state no longer describes the tree.
-  The **E5 assignment itself** (single vs compound meaning) is not decided by
+  The **MODES-key-assignment itself** (single vs compound meaning) is not decided by
   this and lands here in 0.3 as before.
 - ~~**B9** — the ReqMode8/ReqMode3 documentation contradiction. A release must not ship two
   documents describing two architectures as one.~~ **DECIDED 2026-10-14: ReqMode8 is
@@ -168,10 +168,10 @@ direction; the mechanism is new work:
   after B1's retirement:
 
 - They are no longer children of a source question. §2's five items (③-bis
-  wrong-direction switch metric, E1 symmetry, E2/E3/E6/E7 thresholds, third-party
+  wrong-direction switch metric, MODES-symmetric-rule, MODES-buffer-cap/MODES-short-word-threshold/MODES-display-flicker/MODES-android-windows-identity thresholds, third-party
   correctness 두/세벌식, word-list schema) now wait on the judgement's implementation
   (#166, #168), on a harness (#181), or on their own rulings (#163, #180) — E1 has
-  since been ruled and implemented (§E1, 2026-11-01), so none of them is ownerless.
+  since been ruled and implemented (§MODES-symmetric-rule, 2026-11-01), so none of them is ownerless.
 - ~~B2 — the pass lines for all three metrics — is the exit gate: the feature is
   shippable when its own metrics have a number the maintainer set.~~ **Retired as
   this lane's exit gate 2026-11-08.** The maintainer's words: *"no measurement
@@ -184,7 +184,7 @@ direction; the mechanism is new work:
   release gate로 보자."* The maintainer's mixed sentence
   `English는 좋은 Language입니다` typed as one key stream must come out in the languages
   the person meant — Hangul to English for the two English words and English to
-  Hangul for the three Korean ones (E1). It is pinned by
+  Hangul for the three Korean ones (MODES-symmetric-rule). It is pinned by
   `WordSetTest.TheZeroThreeGateMixedSentenceWorksInOneStream`, which fails when
   either direction is removed; the sentence's expectations are the engine's own
   rendering per word, not typed Hangul.
@@ -387,7 +387,7 @@ below; no new harness is needed for G1–G2. Issue #307 carries the domain-mode 
   corpus-invariant shapes), each stated with its implied misfire budget at the
   measured repair cost, plus a wrong-direction guard per direction.
 - **G3 expectability** — mid-word display flips reduced at equal pool share
-  (E6 flicker, `docs/SPEC-MODES.md` E6); changing the ruled per-key default is
+  (MODES-display-flicker, `docs/SPEC-MODES.md` §MODES-display-flicker); changing the ruled per-key default is
   a ruling, not an optimization.
 - **G4 latency** — per-keystroke wall time of the display path measured first,
   numeric line set after the first measurement (no baseline exists today).
@@ -401,17 +401,17 @@ arithmetic and current finding.
 **Measured 2026-11-24 (issue #295, G3).** The report now emits the mid-word display
 flips (`docs/MODES-MEASUREMENT.md` §2.5) and the checker grades a pair of runs at
 an equal pool share. On the pinned corpora one key of display stability cuts the
-flips by roughly 80–82% with `q` unchanged to the digit; the mechanism is E6's
+flips by roughly 80–82% with `q` unchanged to the digit; the mechanism is MODES-display-flicker's
 `judge_hold` option, which ships at its `0` (the ruled rendering) because the
 default is a ruling and not an optimisation. The numbers, the option's contract
-and the open default question are in `docs/SPEC-MODES.md` §E6; the gate's inputs
+and the open default question are in `docs/SPEC-MODES.md` §MODES-display-flicker; the gate's inputs
 and fixture are in `docs/MODES-GATES.md`. Issue #239 (옛한글 byte-exact) stays a separate
 SPEC decision and is not folded into these gates.
 
 **Decisions (earlier issues):** target corpus population (typed messages vs broad
 text); aggregation (per-sentence mean vs corpus-wide ratio); assumed repair cost
 `k`; whether a repair counts as a manual intervention; two numbers or three for
-E4/B2; data-absent precondition statement; the numeric G1–G4 lines themselves;
+MODES-metric-pass-line/B2; data-absent precondition statement; the numeric G1–G4 lines themselves;
 R9 threshold re-basing now that `hangul_valid` is structural; second-dictionary
 distribution shape; `word_cap`/`judge_timing` settings rows; app preedit-tolerance
 measurement.

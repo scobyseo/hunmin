@@ -119,13 +119,13 @@ Maintainer, 2026-11-02:
 
 > autoswitch ON stops English passthrough to support eng -> han support
 
-ReqMode8's E1 line (ruled 2026-11-01, "E1도 당연히 지원해야지") judges a word typed in
+ReqMode8's MODES-symmetric-rule line (ruled 2026-11-01, "E1도 당연히 지원해야지") judges a word typed in
 Latin mode, and TSF fed the engine only in Hangul mode: `OnTestKeyDown` answered
 `eat = FALSE` for everything once `hangulMode_` was false and `OnKeyDown` returned
 at `if (!hangulMode_) return S_OK; // passthrough English`. Measured before the
 change, on the shipped data with the switch ON: `sms` + space in Latin mode left
 the mode Latin, the client document unchanged, and the test phase for `D` answered
-`eat = 0` — the E1 half, and with it the 0.3 gate sentence, could not fire on TSF
+`eat = 0` — the MODES-symmetric-rule half, and with it the 0.3 gate sentence, could not fire on TSF
 at all.
 
 How it is implemented, in both key phases (they must answer alike or the host
@@ -405,7 +405,7 @@ judgements taken in order, and the mode after the boundary, with per-key
 delivery timing where the timing is the assertion (ReqMode6's digit run). Its cases
 are the lines of SPEC-MODES ReqMode8's formula and the guards around it: the two
 switch directions, both-valid and both-invalid, ReqMode9's guard from each side, ReqMode4's
-boundary-only moment, ReqMode13's off-is-the-identity state, E1's 0.3 gate sentence
+boundary-only moment, ReqMode13's off-is-the-identity state, MODES-symmetric-rule's 0.3 gate sentence
 typed as one stream, and the 세벌식 최종 cases ReqMode6 is actually about (its digit row
 is the jongseong jamo ᇂ ᆻ ᆸ, so committing each key on its own is what ReqMode6
 forbids).
@@ -840,7 +840,7 @@ is written down here as a contract instead.** The inventory that produced it is
 | what counts as valid in either reading | `hunmin_buffered_preedit_latin_text`, `hunmin_hangul_valid*`, `english_valid` | ReqMode8 |
 | the short-word guard | `JUDGE_MIN_KEYS` | ReqMode9 |
 | the `autoswitch` value, its data gate, and the read-back | `set/get_option("autoswitch")`, `hunmin_ctx_autoswitch_data_present` | ReqMode13, B3 |
-| the special-chord binding and its resolution | the `special_*` family | E5, ReqMode13 |
+| the special-chord binding and its resolution | the `special_*` family | MODES-key-assignment, ReqMode13 |
 | the key classification a frontend acts on | `hunmin_buffered_preedit_classify` | FE2 |
 | the word buffer, its cap and the flush | `word_cap`, `word_flush_half` | ReqMode4 |
 

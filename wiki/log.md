@@ -226,11 +226,11 @@
   release 0.3, and its additional data ships as a separate distribution, the
   feature enable-able only where that data is present. The ruling is quoted
   verbatim in `raw/sessions/2026-10-11-b3-off-default-and-the-data-gate.md`.
-- **Consequential updates, not wiki actions:** `docs/SPEC-MODES.md` ReqMode13 and E5
+- **Consequential updates, not wiki actions:** `docs/SPEC-MODES.md` ReqMode13 and MODES-key-assignment
   (the default was undecided in two places; both updated in one pass, because
   updating one is the two-homes defect 짠7 of `docs/REMAINING-WORK.md` describes)
 , `docs/REMAINING-WORK.md` B3 row and voice stage 8, `docs/MILESTONES.md` 0.1/0.3
-  lanes. D1, E5-assignment and B2 are named as NOT closed by this ruling.
+  lanes. D1, MODES-key-assignment and B2 are named as NOT closed by this ruling.
 - `wiki/index.md` listed both pages; total pages 21.
 ## [2026-10-11] create | Orca orchestration path measured; playbook + script
 
@@ -368,10 +368,10 @@
   the chord, and the settings row renders disabled with badge 誘몄젙 (0.3) ??  the ReqMode13 divergence (screen advertising a chord whose action logs "not
   yet implemented") removed. The ruling is quoted verbatim in
   `raw/sessions/2026-10-12-b4-auto-toggle-inert-in-0-1.md`.
-- **What it does not close:** the E5 assignment itself (single vs compound),
+- **What it does not close:** the MODES-key-assignment itself (single vs compound),
   B1/D1, B2 ??all named on the decision page; the assignment stays a 0.3-lane
   item per `docs/MILESTONES.md`.
-- **Consequential updates, not wiki actions:** `docs/SPEC-MODES.md` E5 (0.1
+- **Consequential updates, not wiki actions:** `docs/SPEC-MODES.md` §MODES-key-assignment (0.1
   shipping-state bullet), `docs/REMAINING-WORK.md` B4 row, voice stage 2 and
   stage 8, `docs/MILESTONES.md` 0.1 lane; `KeyBindingTest` pins the binding-layer
   behaviour (no default, stored binding still matches, dispatch skip is the
@@ -816,7 +816,7 @@ both 0 errors.
 Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
 `python3 tools/wiki-lint.py` (0 errors).
 
-## [2026-10-31] create | E5's assignment ruled: modifier + ???? default and remappable (#159)
+## [2026-10-31] create | MODES-key-assignment ruled: modifier + ???? default and remappable (#159)
 
 - `wiki/decisions/2026-10-31-han-eng-modifier-compound-special-functions.md`: the
   maintainer's two sentences verbatim (compound = the special-function namespace, on all
@@ -835,7 +835,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
 - `wiki/decisions/2026-10-31-hanja-key-default-f9-was-a-test-scaffold.md`: the
   maintainer's sentence verbatim, the three parts of what it rules, and the two things
   it leaves open (F9 as an accepted alternate, because the conformance corpus drives it;
-  and the store question it shares with the E5 assignment).
+  and the store question it shares with the MODES-key-assignment).
 - What already matched, recorded rather than re-implemented: TSF's `hanjaKey` default is
   the bare Hanja key (`docs/SPEC-TSF.md` 짠TSF9, issue #67) and Android carries
   `KEYCODE_EISU` as a `platformAlternates` entry, while Android's *row* reads "not set"
@@ -869,7 +869,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   the voice stage 8 row, the assertion table's decision-blocked comment,
   MILESTONES' "hostage to B1" lines, and PLAN's P8 "judgement source" row.
 - Left open and named: the corpus-list delete-or-keep question 짠ReqMode8 wrote down,
-  E1's lack of an owner, and 짠ReqMode8's stale "left open" sentence against ReqMode9.
+  MODES-symmetric-rule's lack of an owner, and 짠ReqMode8's stale "left open" sentence against ReqMode9.
 
 ## [2026-11-01] rule | ?쏇븳湲 layouts get the widened validity rule, per layout (#166)
 
@@ -896,15 +896,15 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   (the #164 session: what it created, what it overturned, what it left pending
   with an issue number each) and added it to `index.md`.
 - Created `decisions/2026-11-01-the-symmetric-rule-ships-and-the-0-3-gate.md`
-  (E1 ruled and implemented; the mixed sentence is the 0.3 gate) and added it to
+  (MODES-symmetric-rule ruled and implemented; the mixed sentence is the 0.3 gate) and added it to
   `index.md`.
 - Created `decisions/2026-11-01-the-judgement-timing-is-per-key-by-default.md`
-  (E6 ruled, issue #163: `judge_timing` 1/0, per key by default, display-only) and
+  (MODES-display-flicker ruled, issue #163: `judge_timing` 1/0, per key by default, display-only) and
   added it to `index.md`.
 - Corrected `decisions/2026-11-01-the-engine-judges-the-frontend-switches.md`:
   ReqMode9's threshold unit is **key inputs**, named by the maintainer
   ("3. ?ㅼ엯???멸컻濡?紐낇솗???섏옄."), not the `3?? the page had repeated from the
-  ruling's wording. Same correction in `docs/SPEC-MODES.md` 짠ReqMode9/짠E3 and
+  ruling's wording. Same correction in `docs/SPEC-MODES.md` 짠ReqMode9/§MODES-short-word-threshold and
   `docs/OPTIONS-MEASURED.md` 짠MRO/짠BND-3.
 - Created `decisions/2026-11-01-one-dict-by-default-the-release-page-later.md`
   (issue #172 ruled: "Recommends.", one dict by default because there is no
@@ -928,7 +928,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
 - The two rulings from the maintainer's message that answered issue #175's findings,
   quoted verbatim: the interim delivery cannot carry the switch (structural ??the word
   leaves the layer per key, so there is nothing whole to judge), and with the switch ON
-  English stops passing through so ReqMode8's E1 line reaches the engine. The page records
+  English stops passing through so ReqMode8's MODES-symmetric-rule line reaches the engine. The page records
   what each authorises and the three things neither decides (the settings row on a host
   that ignores it, #215; the live cost of routing English keys, #216; the separate
   syllable-commit dependency, #207).
@@ -1646,7 +1646,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
 - Created [[2026-11-24-t2-3-g3-expectability]]: the unit a mid-word display flip
   needed (`docs/MODES-MEASUREMENT.md` §2.5 — rendered language, raw ON arm, no
   language on delimiter/digit keys), the 37% gap between the repaired and raw arms
-  that caught the first counter, E6's `judge_hold` option and why the default was
+  that caught the first counter, MODES-display-flicker's `judge_hold` option and why the default was
   not moved ([[2026-11-01-the-judgement-timing-is-per-key-by-default]]), and the two
   pinned-corpus runs: 2,546 → 477 and 1,687 → 304 flips at an identical `q`, with
   the digit-flip-back count falling 94%. Index updated.
@@ -1666,7 +1666,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   measurement decisions, no design proposals) and #295's verification line. Records
   the three proposals verbatim (hint / explicit trigger / stem+particle), which of
   the committed G3 pieces survive each, the T1/T3 surfaces they would reuse (host
-  candidates + FE16 gloss, FE17's five rows, the E5 chord namespace, KP14
+  candidates + FE16 gloss, FE17's five rows, the MODES-key-assignment chord namespace, KP14
   gestures), the repair-cost arithmetic showing `k` is not the lever, and three
   priced experiments. Also lands `tools/modes-mixed-tokens.py` and
   `docs/MODES-MEASUREMENT.md` §1.5 for proposal 3's population, which the sentence

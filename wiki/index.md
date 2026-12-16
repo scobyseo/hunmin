@@ -42,7 +42,7 @@
   `req-map` could not see the section at all.
 - [[2026-11-02-interim-cannot-support-autoswitch-and-on-stops-passthrough]] — two rulings
   from one message: the interim delivery cannot carry the switch (and why it is
-  structural), and with the switch on English stops passing through so ReqMode8's E1 line
+  structural), and with the switch on English stops passing through so ReqMode8's MODES-symmetric-rule line
   can judge; what each leaves open is in the page, not here.
 - [[2026-11-05-the-settings-row-names-the-support-condition]] — the row says
   `자동 한/영 전환 (지원 앱에서만, Ctrl+한/영)`: the dialog has no host handle, so
@@ -50,7 +50,7 @@
 - [[decisions-belong-to-the-maintainer]] — the standing instruction that
   measurements are the agent's and rulings are the maintainer's, and the three
   later instances where it bound.
-- [[the-outstanding-decisions]] — D1 hangul judgement method, D2 E1 symmetry,
+- [[the-outstanding-decisions]] — D1 hangul judgement method, D2 MODES-symmetric-rule,
   D3 whether 119 may inform a shipped list, D4 whether this wiki stays, and
   D5–D9 Track 2's design questions (what "more data" means, which design is
   prototyped first, whether the user dictionary is a lever, what #295 becomes,
@@ -67,7 +67,7 @@
 - [[2026-10-11-auto-switch-off-by-default]] — B3 ruled: the automatic
   Hangul/English switch is OFF by default until 0.3, and its additional data
   ships separately, the feature enable-able only where the data is present.
-  What the ruling does *not* close (D1, E5's assignment, B2) is named.
+  What the ruling does *not* close (D1, MODES-key-assignment, B2) is named.
 - [[2026-10-12-versionname-keeps-the-phase-suffix]] — issue #9 ruled: release
   0.1's Android `versionName` stays `0.1.0-p5` (and the keymaps APK
   `0.1.0-p5.5`) — `0.1.0` is the release, `-pN` the build phase. What the
@@ -94,7 +94,7 @@
 - [[2026-10-12-auto-toggle-disabled-by-default-in-0-1]] — B4's 0.1 half ruled:
   the auto Hangul/English toggle ships inert in 0.1, by disabling the default
   key composition — no default chord, the dispatch skips the action, the
-  settings row shows 미정 (0.3). The E5 assignment itself stays open for 0.3.
+  settings row shows 미정 (0.3). The MODES-key-assignment itself stays open for 0.3.
 - [[2026-10-13-b8-keystore-path-resolved]] — issue #1 (B8) ruled:
   the keystore config lives in gitignored `local.properties`
   (`frontends/android/local.properties`); nothing in committed build config
@@ -109,11 +109,11 @@
 - [[2026-11-01-the-engine-judges-the-frontend-switches]] — the judgement is the
   engine's and the switch is each frontend's; ReqMode9's threshold at three key
   inputs, and the fcitx5 detector retired.
-- [[2026-11-01-the-judgement-timing-is-per-key-by-default]] — E6 ruled: both
+- [[2026-11-01-the-judgement-timing-is-per-key-by-default]] — MODES-display-flicker ruled: both
   judgement timings ship as the `judge_timing` option and the per-key flicker is
   the default; the delivered text is identical either way (64.05% of dictionary
   forms flip back inside the word under the default, with ReqMode9's guard applied).
-- [[2026-11-01-the-symmetric-rule-ships-and-the-0-3-gate]] — E1 ruled: both lines
+- [[2026-11-01-the-symmetric-rule-ships-and-the-0-3-gate]] — MODES-symmetric-rule ruled: both lines
   of ReqMode8's formula ship (the Hangul reading of Latin-mode keys), and the 0.3 gate is
   the maintainer's mixed sentence `English는 좋은 Language입니다` typed as one stream.
 - [[2026-11-01-one-dict-by-default-the-release-page-later]] — issue #172 ruled:
@@ -133,7 +133,7 @@
   rule already matches. What the ruling does not close: the tier-F1
   behavioural pin waits on ctrl/alt mods bits trace-spec.md does not define,
   and the chord-chain order ahead of the chord block is recorded, not decided.
-- [[2026-10-31-han-eng-modifier-compound-special-functions]] — E5's assignment
+- [[2026-10-31-han-eng-modifier-compound-special-functions]] — MODES-key-assignment
   ruled: single press stays the manual Hangul/English switch, and modifier +
   한/영 is the **namespace** for special functions (voice input, auto-mode
   switch), on all three frontends. What it does not close: which modifier
@@ -145,7 +145,7 @@
   F9 was a test scaffold and is not the product default, and the binding is
   configurable in the settings dialog. What it does not close: whether F9 stays
   accepted as an alternate (the conformance corpus drives `{F9}`), and the
-  engine-vs-frontend store question it shares with the E5 assignment.
+  engine-vs-frontend store question it shares with the MODES-key-assignment.
 - [[2026-10-31-special-functions-engine-resolved-frontend-implemented]] — the
   mechanism behind that assignment: the frontend supplies its key codes, the engine
   owns the function→chord binding, the resolution and the refusal, and it invokes
@@ -162,7 +162,7 @@
   ReqMode8's English half ruled: hunspell `en_US` ships as `en-US.json` and a
   person's own words merge at lookup; the Korean-typed Latin gap (`kbs`, `fifa`)
   is accepted and asserted, not filled. The curated supplement stays deferred.
-- [[2026-11-01-the-buffer-cap-is-256-bytes-configurable]] — E2 ruled after a
+- [[2026-11-01-the-buffer-cap-is-256-bytes-configurable]] — MODES-buffer-cap ruled after a
   4 KB steer: `word_cap` is bytes of UTF-8, 256 by default, `0` meaning none,
   and an overflow commits the first half losslessly at a syllable boundary.
 - [[2026-11-01-the-reqmode6-tier-examples-are-the-shift-row]] — the requirement's
@@ -227,7 +227,7 @@
   three priced experiments.
 - [[2026-11-24-t2-3-g3-expectability]] — issue #295 (G3): the mid-word display
   flip gets a unit (`docs/MODES-MEASUREMENT.md` §2.5), `modes-metrics` counts it on
-  the raw ON arm, `autoswitch-gates` grades a pair at an equal pool share, and E6's
+  the raw ON arm, `autoswitch-gates` grades a pair at an equal pool share, and MODES-display-flicker's
   `judge_hold` option cuts the flips ~80% at an unchanged `q`. Ships at 0: the
   default stays a ruling.
 - [[2026-11-22-ibus-coverage-parity]] — issue #316: the fcitx5↔IBus evaluation
