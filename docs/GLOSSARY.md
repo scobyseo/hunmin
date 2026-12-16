@@ -77,3 +77,68 @@ to use.
 | "suffix" / "ending" interchangeably | **josa** / **eomi** | different categories; a josa attaches to a noun, an eomi to a verb stem |
 | ~~NIKL~~ / ~~NIKE~~ for 국립국어원 | **국립국어원** | no such abbreviation |
 | "stakeholder" / "synergy" | — | general, but this repo has been bitten by jargon once already (the glossary itself) |
+## Renamed identifiers
+
+A letter plus a number means nothing by itself and collided across documents —
+`E6` was a SPEC-MODES item, an Android test tier and a 0.4 plan experiment at
+the same time. Every such id now carries its area and a slug (the rule is in
+`AGENTS.md`, "A new id is `<AREA>-<descriptive-slug>`"). This table is how an
+**older text stays readable**: `wiki/raw/` session records are dated and are
+never rewritten, so a page that says `E6` is resolved here.
+
+Renamed 2026-12-17 (issue #394). Requirement ids that `docs/REQ-MAP.md` checks
+by number (`ReqMode*`, `KP*`, `FE*`, `REL*`, `TSF*`) were **not** renamed; the
+old `R9`/`R11`/`R12` shorthand for them was exported as `ReqMode9`/`ReqMode11`/
+`ReqMode12`.
+
+| old id | new id | where it lives |
+|---|---|---|
+| E1 | `MODES-symmetric-rule` | `docs/SPEC-MODES.md` §2 — does the symmetric rule hold |
+| E2 | `MODES-buffer-cap` | `docs/SPEC-MODES.md` §2 — buffer extension cap |
+| E3 | `MODES-short-word-threshold` | `docs/SPEC-MODES.md` §2 — short-word threshold |
+| E4 | `MODES-metric-pass-line` | `docs/SPEC-MODES.md` §2 — metric pass line |
+| E5 | `MODES-key-assignment` | `docs/SPEC-MODES.md` §2 — assignment of the Hangul/English key |
+| E6 | `MODES-display-flicker` | `docs/SPEC-MODES.md` §2 — display method, the flicker (도깨비) |
+| E7 | `MODES-android-windows-identity` | `docs/SPEC-MODES.md` §2 — identical behaviour on Android/Windows |
+| E8 | `MODES-compound-marker` | `docs/SPEC-MODES.md` §2 — a Sino-Korean compound marker is not a delimiter |
+| D5 | `DECISION-more-data-meaning` | `wiki/decisions/the-outstanding-decisions.md` — what "more data" means |
+| D6 | `DECISION-first-prototype` | same page — which design is prototyped first |
+| D7 | `DECISION-user-dictionary-lever` | same page — whether the user dictionary is a lever |
+| D8 | `DECISION-295-display-role` | same page — what #295 is from now on |
+| D9 | `DECISION-session-logging` | same page — whether a live session may be logged |
+| R1 | `HINT-numeric-surface` | `docs/DESIGN-ANDROID-INPUT-HINTS.md` §9 — the numeric surface |
+| R2 | `HINT-numeric-key-set` | same doc — the numeric key set |
+| R3 | `HINT-engine-role` | same doc — the engine's role (ruled A1, 2026-11-29) |
+| R4 | `HINT-password-surface` | same doc — the password surface |
+| R5 | `HINT-email-uri-judgement` | same doc — judgement in email/URI fields |
+| R6 | `HINT-forced-mode-indicator` | same doc — the forced-mode indicator |
+| R7 | `HINT-type-null` | same doc — `TYPE_NULL`: compose or raw |
+| R8 | `HINT-enter-keycap-and-caps` | same doc — enter keycap label, caps-flag auto-arm |
+| T1 | `TRACK-linux-standalone-ime` | `docs/MILESTONES.md` §0.4 — Linux stand-alone IME |
+| T2 | `TRACK-autoswitch-improvement` | same section — auto-switch improvement |
+| T3 | `TRACK-android-keypads` | same section — Android virtual keypads |
+| T4 | `TRACK-partial-match-hanja` | same section — partial-match Hanja |
+| G0 | `INDICATOR-baseline-reproduce` | `docs/MODES-GATES.md` — reproduce the recorded baseline (retired 2026-11-21) |
+| G1 | `INDICATOR-no-net-loss` | same doc — autoswitch costs no more keys than pressing 한/영 |
+| G2 | `INDICATOR-pool-capture` | same doc — how many transitions are captured |
+| G3 | `INDICATOR-expectability` | same doc — mid-word display flips at an equal pool size |
+| G4 | `INDICATOR-latency` | same doc — per-keystroke wall time of the display path |
+
+**Track sub-units** keep their index under the new prefix: `T1-3` →
+`TRACK-linux-standalone-ime-3`, and likewise `T1-4`, `T2-1`, `T2-3`, `T3-1`,
+`T3-2`, `T3-3`, `T3-4`, `T4-1`, `T4-2`, `T4-3`.
+
+**Retired, with no replacement id.** `U1`-`U10` (the 0.4 usability collection
+indicators) were withdrawn by the 2026-12-06 plan revision, which replaced the
+collection table with the named diagnostic table in
+`docs/USABILITY-0.4-PLAN.md` §2.2. They have no home and no slug; the two
+leftover mentions in that document's change table name the *withdrawn*
+artefact.
+
+**Same letters, different family — not renamed.** These keep their ids because
+they never meant what the rows above meant: the Android test tiers `E0`-`E4`
+(`docs/TESTING.md`); the symbol curation gates `G1`/`G2`/`G3` in
+`docs/DESIGN-ANDROID-SYMBOL-GESTURES.md`; the pass-line metric shapes
+`T1`/`T2`/`T3` in `docs/MODES-MEASUREMENT.md` §2; the symbol criteria `R1`-`R3`
+in `docs/DESIGN-ANDROID-SYMBOL-GESTURES.md`; `docs/OPTIONS-MEASURED.md`'s own
+`E5`/`E5-0`..`E5-7` section numbering; and the board ids `B1`-`B9`, `M1`-`M5`.
