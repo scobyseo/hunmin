@@ -319,7 +319,7 @@ def main() -> int:
     ibus_src = _COMMON_ROOT / "frontends/ibus/src"
     if ibus_src.is_dir():
         counted = 0
-        # Only the shipped adapter counts. src/trace/ is the opt-in T2-1 key
+        # Only the shipped adapter counts. src/trace/ is the opt-in TRACK-autoswitch-improvement-1 key
         # log, compiled out of released engines and therefore not adapter
         # logic; CMakeLists declares it under HUNMIN_TRACE.
         parts = {}

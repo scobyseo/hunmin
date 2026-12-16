@@ -3,7 +3,7 @@
 """Count a Latin stem with a Korean particle attached — `IBM은`, `GPT는`, `API를`.
 
 Docs: `docs/MODES-MEASUREMENT.md` §1.5 (the unit and the reading), `docs/SPEC-MODES.md`
-§E1 (the symmetric rule this population sits outside of).
+§MODES-symmetric-rule (the symmetric rule this population sits outside of).
 
 WHY THIS EXISTS. The judgement reads one eojeol as one language: the keys are
 replayed on the other layout and the whole token is or is not a dictionary word.

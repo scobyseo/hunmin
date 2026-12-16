@@ -48,7 +48,7 @@ except ImportError:  # run from outside tools/: derive from this file
 # one in debian/control, and a `git mv` of the .install file.
 WORDS_PACKAGE = "hunmin-en-us"
 BASE_PACKAGE = "hunmin"
-# T1-4 (issue #292): frontend-neutral data moved out of `hunmin` so an
+# TRACK-linux-standalone-ime-4 (issue #292): frontend-neutral data moved out of `hunmin` so an
 # IBus-only jammy install obtains layouts/compose without fcitx5.
 DATA_PACKAGE = "hunmin-data"
 DATA_PREFIX = "usr/share/hunmin"  # CMAKE_INSTALL_DATADIR's default

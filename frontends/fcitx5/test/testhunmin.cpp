@@ -270,7 +270,7 @@ void scheduleEvent(Instance *instance) {
         press(uuid, Key("o"));
         press(uuid, Key("space"), false);
 
-        // The compound's base is the CONFIGURED key (docs/SPEC-MODES.md §E5,
+        // The compound's base is the CONFIGURED key (docs/SPEC-MODES.md §MODES-key-assignment,
         // ruled 2026-12-13, issue #375). This platform's store is fcitx's own
         // trigger list, so the rule is: a bare entry is the language key, an
         // entry that already carries a modifier is a shortcut and is skipped,

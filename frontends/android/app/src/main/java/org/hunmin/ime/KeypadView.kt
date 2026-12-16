@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: LGPL-2.1-or-later
  *
- * KeypadView — the soft keypad's pixels (issue #299, T3-3).
+ * KeypadView — the soft keypad's pixels (issue #299, TRACK-android-keypads-3).
  *
  * THE UI IS THE DECIDED MOCKUP PICTURE (KP13, maintainer 2026-11-22:
  * "docs/android-keypad-mockup.html 로 정했잖아?"). Palette, proportions, corner
@@ -84,7 +84,7 @@ class KeypadView(context: Context) : LinearLayout(context) {
     private var kaomoji: SymbolScreen? = null
     private var numeric: SymbolScreen? = null
     private var hangulMode = true
-    /** #333/R4: a secure editor forces the English page; 한/영 is inert. */
+    /** #333/HINT-password-surface: a secure editor forces the English page; 한/영 is inert. */
     private var hintForcedEnglish = false
 
     /* The mockup's palette (docs/android-keypad-mockup.html :root). The picture
@@ -134,10 +134,10 @@ class KeypadView(context: Context) : LinearLayout(context) {
     fun setNumeric(screen: SymbolScreen?) { numeric = screen; rebuild() }
 
     /**
-     * The current editor's shared hint (#333, R3=A1). The decision itself
+     * The current editor's shared hint (#333, HINT-engine-role=A1). The decision itself
      * comes from [bypassComposition] in the service; the view only presents
      * it: a secure editor shows the English QWERTY page with an inert 한/영
-     * key (R4), a numeric/phone/datetime editor shows the numeric pad, and
+     * key (HINT-password-surface), a numeric/phone/datetime editor shows the numeric pad, and
      * plain text keeps the decided picture.
      */
     fun setHint(hint: EditorHint, hangul: Boolean) {
@@ -766,7 +766,7 @@ class KeypadView(context: Context) : LinearLayout(context) {
                     record("ui", commit = "return-to-text")
                     rebuild()
                 } else if (!hintForcedEnglish) {
-                    // #333 R4: a password editor's 한/영 is inert, not hidden
+                    // #333 HINT-password-surface: a password editor's 한/영 is inert, not hidden
                     // — the KP13 grid and KP9 slots survive the forced page.
                     onToggleLanguage?.invoke()
                     record("ui", commit = "language-toggle")

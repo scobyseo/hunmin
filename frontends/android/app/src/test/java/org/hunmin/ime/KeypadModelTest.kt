@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: LGPL-2.1-or-later
  *
- * Tier E1, the soft keypad's decisions (issue #299, T3-3).
+ * Tier E1, the soft keypad's decisions (issue #299, TRACK-android-keypads-3).
  *
  * No JNI, no engine, no Android runtime: KeypadModel/KeypadState/KeypadVisibility
  * are pure Kotlin, so every decision the view renders is asserted here on a

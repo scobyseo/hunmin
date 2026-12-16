@@ -881,7 +881,7 @@ if "$ADB" shell run-as "$PKG" test -f "$KEY_PREFS" 2>/dev/null; then
 fi
 echo "the binding was removed again, so the tier is repeatable"
 
-# --- T3-3: the soft keypad, through real taps (issue #299) ------------------
+# --- TRACK-android-keypads-3: the soft keypad, through real taps (issue #299) ------------------
 #
 # WHY THIS SECTION. Everything above drives the IME with hardware key events.
 # The soft keypad is a second input surface, and its claim is that a tap is
@@ -1732,7 +1732,7 @@ GONE="$(field_text)"
 tap_desc 'key:x'
 echo "swipe-left moves the cursor on space and still deletes elsewhere (KP14 exception)"
 
-# --- T3-#333: editor hints (numeric pad and password surface) -------------
+# --- TRACK-android-keypads, issue #333: editor hints (numeric pad and password surface) -------------
 #
 # The tier's earlier rounds all use the plain editor. These two focus the
 # fixture's NUMBER and PASSWORD editors and read the platform's own hierarchy:

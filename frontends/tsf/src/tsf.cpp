@@ -298,7 +298,7 @@ void CTextService::RebuildLayer() {
              * judgement then abstains instead of calling every word not-English. */
             hunmin_buffered_preedit_load_english_shipped(preedit_);
             /* The engine resolves a compound press and calls back into this host
-             * for the platform half (SPEC-MODES §E5, ruled 2026-10-31). It is
+             * for the platform half (SPEC-MODES §MODES-key-assignment, ruled 2026-10-31). It is
              * registered once per layer, beside the layer's construction, so a
              * rebuilt layer cannot end up with the previous host's state. */
             hunmin_special_host host{};

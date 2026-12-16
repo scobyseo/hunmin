@@ -103,7 +103,7 @@ def split_tokens(keys):
     """--keys is characters plus {token}s.
 
     Tokens exist because the Han/Eng key is not typed, it is PRESSED AND HELD
-    (E5, issue #159): `{L}` is a single press (the toggle), `{L+xy}` holds it
+    (MODES-key-assignment, issue #159): `{L}` is a single press (the toggle), `{L+xy}` holds it
     while typing xy (the compound press). Everything else stays one character
     per key so the ordinary golden rounds read as before.
     """

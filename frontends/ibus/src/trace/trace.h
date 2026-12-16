@@ -8,7 +8,7 @@
 
 #include <hunmin.h>
 
-/* Opt-in T2-1 personal key log (docs/trace-spec.md). Compiled only with
+/* Opt-in TRACK-autoswitch-improvement-1 personal key log (docs/trace-spec.md). Compiled only with
  * -DHUNMIN_TRACE=ON; the macros are no-ops in a shipped engine, so the key
  * path carries no sink and no getenv unless deliberately built with one.
  *

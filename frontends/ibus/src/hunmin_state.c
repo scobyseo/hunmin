@@ -362,7 +362,7 @@ static int handle_candidate_key(hunmin_state *s, const hunmin_key_event *ev) {
         if (s->cand_count > 0) s->cand_cursor = (s->cand_cursor + 1) % s->cand_count;
         candidates_notify(s, 1); return 1;
     case HUNMIN_KEY_LEFT: case HUNMIN_KEY_RIGHT: {
-        /* Left/Right step the match length, shorter/longer (T4-2). */
+        /* Left/Right step the match length, shorter/longer (TRACK-partial-match-hanja-2). */
         const int n = hunmin_suggest_step(s->ctx, ev->id == HUNMIN_KEY_LEFT ? -1 : 1);
         if (n > 0 && candidates_fill(s, n) > 0) candidates_notify(s, 1);
         return 1;

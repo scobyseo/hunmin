@@ -3,7 +3,7 @@
 """Read a personal key log with the maintainer's model of typing intent.
 
 Docs: `docs/MODES-MEASUREMENT.md` §1.6 (the model and the units),
-`docs/trace-spec.md` §"Personal key log" (the fields), `docs/SPEC-MODES.md` §E6.
+`docs/trace-spec.md` §"Personal key log" (the fields), `docs/SPEC-MODES.md` §MODES-display-flicker.
 
 THE MODEL, in the maintainer's words (2026-11-27, verbatim):
 

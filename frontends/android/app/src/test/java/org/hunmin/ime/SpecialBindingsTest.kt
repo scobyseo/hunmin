@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  *
  * Tier E1: the stored function->modifier overrides (issue #375, SPEC-MODES
- * §E5 amended 2026-12-06) through the REAL JNI shim and the real engine.
+ * §MODES-key-assignment amended 2026-12-06) through the REAL JNI shim and the real engine.
  *
  * What this pins:
  *  - the store is only the override: with nothing stored the engine's ruled

@@ -12,7 +12,7 @@
 
 namespace fcitx {
 
-/* Which keys are 한/영 on this desktop (docs/SPEC-MODES.md §E5, ruled
+/* Which keys are 한/영 on this desktop (docs/SPEC-MODES.md §MODES-key-assignment, ruled
  * 2026-12-13, issue #375: the compound is built on the CONFIGURED key, not on
  * the fixed one).
  *

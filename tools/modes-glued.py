@@ -15,7 +15,7 @@ answer trustworthy. Measured: 0.577% vs 0.522% -- they agree.
 THE MIDDLE DOT IS NOT A SEPARATOR. `초·중` (초등·중등), `노무현·정몽준` join two
 hanja inside ONE eojeol. Counting them as "a symbol glued to hangul" conflates
 the exception with the rule, so they are tallied separately and excluded from
-the punctuation figure (SPEC-MODES E8).
+the punctuation figure (SPEC-MODES §MODES-compound-marker).
 
 Sizes differ by an order of magnitude, so the comparison is a RATE against
 hangul runs, never a raw count.

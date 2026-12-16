@@ -201,7 +201,7 @@ TEST_F(TsfSettingsTest, TheAutomaticSwitchRowComesFromTheEngine) {
                  "\x20\xEC\x95\xB1\xEC\x97\x90\xEC\x84\x9C\xEB\xA7\x8C\x2C\x20\x43\x74\x72\x6C\x2B\xED\x95\x9C\x2F\xEC\x98\x81\x29")
         << "the label qualifies the host without guessing it: '" << row.label << "'";
 
-    /* A configured toggle key is the base (docs/SPEC-MODES.md §E5, ruled
+    /* A configured toggle key is the base (docs/SPEC-MODES.md §MODES-key-assignment, ruled
      * 2026-12-13, issue #375): the row names THAT key, not the fixed one. The
      * store is the Android grammar `v1:<vk>:<mods>`; 165 is VK_RMENU. */
     hunmin_tsf_autoswitch_row(ctx_, "dubeolsik", "us-qwerty", "v1:165:0", 1, nullptr, &row);
@@ -237,7 +237,7 @@ TEST_F(TsfSettingsTest, TheAutomaticSwitchRowComesFromTheEngine) {
     EXPECT_NE(row.label[0], '\0') << "a disabled row that says nothing is the defect this guards";
 }
 
-/* 2c. The stored special-function modifier override (#375, SPEC-MODES §E5
+/* 2c. The stored special-function modifier override (#375, SPEC-MODES §MODES-key-assignment
  * amended 2026-12-06): the row names the chord a press would actually service,
  * so a stored override must replace the engine default on the probe layer;
  * an empty store still shows the engine's own default. */

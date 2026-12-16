@@ -51,8 +51,8 @@ struct hunmin_buffered_preedit {
     size_t commitcap;
     char *preedit_out;
     size_t preeditcap;
-    /* E5 function->chord mapping + host (docs/SPEC-MODES.md §E5;
-     * DESIGN-CORE.md#e5-special-function-chords). Zero = not bound. */
+    /* MODES-key-assignment function->chord mapping + host (docs/SPEC-MODES.md §MODES-key-assignment;
+     * DESIGN-CORE.md#modes-key-assignment-special-function-chords). Zero = not bound. */
     unsigned special_mods[HUNMIN_SPECIAL_LIMIT];
     hunmin_special_host special_host;
     bool special_host_set;
@@ -67,10 +67,10 @@ struct hunmin_buffered_preedit {
      * no longer describes the word on screen (a delete cannot un-press the keys
      * that produced the text). Readings are not taken for the rest of the word. */
     bool keys_unreliable;
-    /* E6 judge_timing (DESIGN-CORE.md#e6-judged-display-judge_timing):
+    /* MODES-display-flicker judge_timing (DESIGN-CORE.md#modes-display-flicker-judged-display-judge_timing):
      * 1=per key (default), 0=boundary only. */
     int judge_timing;
-    /* E6 display stability (issue #295): how many EXTRA keys of the same verdict
+    /* MODES-display-flicker display stability (issue #295): how many EXTRA keys of the same verdict
      * the per-key display waits for before it adopts a changed judgement. 0 =
      * adopt at once (the ruled default's rendering), N>0 = wait for N+1 agreeing
      * keys. Display only: the boundary judgement and the delivered text are the
@@ -82,7 +82,7 @@ struct hunmin_buffered_preedit {
     int judge_shown;   /* what the last render showed: 1 = the other language, 0 = the mode's */
     char *judged_out; /* the per-key display's reading, owned */
     size_t judgedcap;
-    /* E1/ReqMode8 replayed readings (DESIGN-CORE.md#r8-정정-23-readings-and-validity). */
+    /* MODES-symmetric-rule/ReqMode8 replayed readings (DESIGN-CORE.md#r8-정정-23-readings-and-validity). */
     char *hangul_out;
     size_t hangulcap;
     char *latin_out; /* finished word's reading; "" while composing */
@@ -273,8 +273,8 @@ static const char *word_flush_half(hunmin_buffered_preedit *l) {
     return out;
 }
 
-/* E6 per-key judged display (SPEC-MODES E6). Multi-place rationale:
- * docs/DESIGN-CORE.md#e6-judged-display-judge_timing. Display only; no
+/* MODES-display-flicker per-key judged display (SPEC-MODES §MODES-display-flicker). Multi-place rationale:
+ * docs/DESIGN-CORE.md#modes-display-flicker-judged-display-judge_timing. Display only; no
  * delivery/switch/recorded judgement (ReqMode10).
  *
  * `advance` is true for exactly one call per consumed key: the one inside
@@ -319,7 +319,7 @@ static const char *judged_display(hunmin_buffered_preedit *l, const char *shown_
         verdict = reading && *reading && hm_wordset_has(l->english, reading) &&
                   !hangul_valid_for(l, shown_text); /* both valid: keep the mode */
     } else {
-        /* E1: the word on screen is Latin; the other half is its Hangul reading,
+        /* MODES-symmetric-rule: the word on screen is Latin; the other half is its Hangul reading,
          * and the judgement fires when that reads as syllables and the Latin does
          * not read as a word. */
         reading = replay_reading(l, l->hangul_id, &l->judged_out, &l->judgedcap);
@@ -335,7 +335,7 @@ static const char *judged_display(hunmin_buffered_preedit *l, const char *shown_
         return NULL;
     }
 
-    /* E6 stability (issue #295). A changed verdict is ADOPTED only after it has
+    /* MODES-display-flicker stability (issue #295). A changed verdict is ADOPTED only after it has
      * held for `judge_hold + 1` consecutive keys, so a one-key flash never
      * reaches the screen while a word that really is the other language still
      * gets there, one key later. The rejected keys count toward the run, so the
@@ -421,8 +421,8 @@ hunmin_buffered_preedit *hunmin_buffered_preedit_new(hunmin_ctx *ctx, const char
     if (!l) return NULL;
     l->ctx = ctx;
     l->cap = WORD_CAP;
-    l->judge_timing = 1; /* E6 ruled 2026-11-01: per key by default */
-    l->judge_hold = 0;   /* E6's stability knob is opt-in (issue #295: the ruled
+    l->judge_timing = 1; /* MODES-display-flicker ruled 2026-11-01: per key by default */
+    l->judge_hold = 0;   /* MODES-display-flicker's stability knob is opt-in (issue #295: the ruled
                           * default's rendering is unchanged until it is ruled) */
     l->judge_verdict = -1;
     l->hangul_id = dup_or_null(hangul_layout_id);
@@ -464,7 +464,7 @@ void hunmin_buffered_preedit_free(hunmin_buffered_preedit *l) {
 
 /* ------------------------------------------------------------------- keys */
 
-/* ReqMode8 judgement (SPEC-MODES ReqMode8/ReqMode8/E1, ReqMode3; REQ-MAP ReqMode8). Multi-place
+/* ReqMode8 judgement (SPEC-MODES ReqMode8/ReqMode8/MODES-symmetric-rule, ReqMode3; REQ-MAP ReqMode8). Multi-place
  * rationale: docs/DESIGN-CORE.md#r8-judgement--judge_boundary-implementation
  * (formula/ownership: docs/DESIGN-MODES.md#1).
  * Returns replacement text to deliver, or NULL to deliver the Hangul word. */
@@ -486,7 +486,7 @@ static const char *judge_boundary(hunmin_buffered_preedit *l, size_t keys) {
         return l->latin_out;
     }
 
-    /* E1 symmetric line (SPEC-MODES ReqMode8). */
+    /* MODES-symmetric-rule symmetric line (SPEC-MODES ReqMode8). */
     const char *reading = l->hangul_out;
     if (!reading || !*reading) return NULL;
     const bool english_valid = hm_wordset_has(l->english, l->word ? l->word : "");
@@ -500,7 +500,7 @@ static const char *judge_boundary(hunmin_buffered_preedit *l, size_t keys) {
  * judge=false only for Han/Eng (ReqMode13 before inference, #170): readings still
  * taken because latin_text() contract is separate. latin_reading() runs before
  * delivery split (both modes; PER_SYLLABLE keeps no word buffer). hangul_reading()
- * must run here in Latin mode, before keys_clear(), for E1 symmetry (#168). */
+ * must run here in Latin mode, before keys_clear(), for MODES-symmetric-rule symmetry (#168). */
 static const char *boundary(hunmin_buffered_preedit *l, bool judge) {
     const char *flushed = hunmin_ic_flush(l->ic);
     if (!flushed) flushed = "";
@@ -522,7 +522,7 @@ static const char *boundary(hunmin_buffered_preedit *l, bool judge) {
      * be acted on after the next one starts, and a boundary that judges nothing
      * (a chord, a mode toggle, an abandoned word) clears the answer. */
     l->judged = -1;
-    /* The display's stability run belongs to the word that just ended (E6, issue
+    /* The display's stability run belongs to the word that just ended (MODES-display-flicker, issue
      * #295): the next word starts from its mode's own language, unheld. */
     l->judge_run = 0;
     l->judge_verdict = -1;
@@ -760,7 +760,7 @@ bool hunmin_buffered_preedit_set_option(hunmin_buffered_preedit *l, const char *
         l->cap = (size_t)value;
         return true;
     }
-    /* E6's option: 1 = judge at every key (the default), 0 = at the boundary only.
+    /* MODES-display-flicker's option: 1 = judge at every key (the default), 0 = at the boundary only.
      * A change takes effect on the next rendered key; nothing already displayed is
      * rewritten, which is ReqMode10 seen from the display side. */
     if (!strcmp(name, "judge_timing")) {
@@ -772,7 +772,7 @@ bool hunmin_buffered_preedit_set_option(hunmin_buffered_preedit *l, const char *
         l->judge_shown = 0;
         return true;
     }
-    /* E6's stability knob (issue #295): 0 = a changed judgement is shown at once
+    /* MODES-display-flicker's stability knob (issue #295): 0 = a changed judgement is shown at once
      * (the ruled default's rendering), N>0 = the display waits until N+1
      * consecutive keys agree. It changes the display only; the boundary
      * judgement and the delivered text do not read it. */
@@ -902,7 +902,7 @@ hunmin_key_action hunmin_buffered_preedit_classify(const hunmin_buffered_preedit
      * fact and stays in the adapter). */
     if (ev->language_key) {
         /* The compound press is whichever chord has a function bound to it
-         * (ruled 2026-10-31, docs/SPEC-MODES.md §E5). SHIFT is admitted HERE and
+         * (ruled 2026-10-31, docs/SPEC-MODES.md §MODES-key-assignment). SHIFT is admitted HERE and
          * only here: for characters it is a layout row (ev->shift selects a row),
          * while Shift + the language key is a special combination by ruling --
          * "if it is used with normal characters, work as capitalize. but with
@@ -988,7 +988,7 @@ int hunmin_buffered_preedit_special(hunmin_buffered_preedit *l, const hunmin_key
      * claims and the gesture the down services would drift apart. */
     const int fn = hunmin_buffered_preedit_special_peek(l, ev);
     if (fn <= 0) return fn;
-    /* B3/E5: engine owns AUTOSWITCH transition (DESIGN-CORE.md#b3-autoswitch-data-gate-and-default, #e5-special-function-chords);
+    /* B3/MODES-key-assignment: engine owns AUTOSWITCH transition (DESIGN-CORE.md#b3-autoswitch-data-gate-and-default, #modes-key-assignment-special-function-chords);
      * only serviced press flips; refusal/not-ours leaves state unchanged. */
     if (fn == HUNMIN_SPECIAL_AUTOSWITCH && l->ic) l->ic->autoswitch = !l->ic->autoswitch;
     if (l->special_host.perform) l->special_host.perform(l->special_host.user, (hunmin_special_function)fn);

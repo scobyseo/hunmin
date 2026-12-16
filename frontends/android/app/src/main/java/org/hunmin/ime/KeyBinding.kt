@@ -264,7 +264,7 @@ enum class KeyAction(
         // 2026-10-11 Shift + KANA instruction. Shift is not a chord bit in the
         // engine -- it selects a layout row -- so the default had to move to the
         // engine's chord vocabulary to be one rule instead of three; the engine's
-        // own default is HUNMIN_MOD_ALT for VOICE (docs/SPEC-MODES.md §E5,
+        // own default is HUNMIN_MOD_ALT for VOICE (docs/SPEC-MODES.md §MODES-key-assignment,
         // wiki/decisions/2026-10-31-special-functions-engine-resolved-frontend-implemented.md).
         defaults = listOf(KeyCombo(KANA_KEYCODE, KeyBinding.META_ALT_LEFT)),
     ),
@@ -369,7 +369,7 @@ object KeyBindings {
 
     /**
      * The platform's name for the key the person configured as 한/영
-     * (docs/SPEC-MODES.md §E5, ruled 2026-12-13, issue #375: the compound's base
+     * (docs/SPEC-MODES.md §MODES-key-assignment, ruled 2026-12-13, issue #375: the compound's base
      * is the CONFIGURED key, and the settings row names it).
      *
      * A stored HANGUL_ENG binding is the setting; with nothing stored the keys

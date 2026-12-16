@@ -329,8 +329,8 @@ HUNMIN_EXPORT void hunmin_buffered_preedit_reset(hunmin_buffered_preedit *l);
  * three are the layer's, each specified in the SPEC: "word_cap" (bytes of UTF-8,
  * 0 = no cap; an overflow commits the word's first half and the tail keeps
  * composing — §ReqMode4), "judge_timing" (1 = judge at every key, the
- * flicker default; 0 = at the boundary only — §E6) and "judge_hold" (issue #295,
- * §E6: 0 = the per-key display adopts a changed judgement at once, the shipped
+ * flicker default; 0 = at the boundary only — §MODES-display-flicker) and "judge_hold" (issue #295,
+ * §MODES-display-flicker: 0 = the per-key display adopts a changed judgement at once, the shipped
  * default; N>0 = it waits until the judgement has agreed for N+1 consecutive
  * keys, which removes one-key flashes at the cost of one key of display
  * latency). judge_timing and judge_hold change the display and never the
@@ -370,7 +370,7 @@ typedef enum hunmin_key_action {
     HUNMIN_KEY_BOUNDARY_PASS = 1,  /* deliver word; pass key to client */
     HUNMIN_KEY_LANGUAGE_TOGGLE = 2,/* boundary, then other language */
     HUNMIN_KEY_CANDIDATE = 3,     /* frontend routes key to open candidate list */
-    /* Han/Eng + chord modifier: special function (SPEC-MODES E5). Appended for ABI.
+    /* Han/Eng + chord modifier: special function (SPEC-MODES §MODES-key-assignment). Appended for ABI.
      * SHIFT is admitted only here (Shift+Han/Eng special; char Shift selects row;
      * SHIFT not a chord mod). Unbound chord remains plain toggle. */
     HUNMIN_KEY_LANGUAGE_CHORD = 4

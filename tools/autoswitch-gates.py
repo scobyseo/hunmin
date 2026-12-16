@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Grade G1/G2 from a `tools/modes-metrics.py` report; set no G2 pass line.
+"""Grade INDICATOR-no-net-loss/INDICATOR-pool-capture from a `tools/modes-metrics.py` report; set no INDICATOR-pool-capture pass line.
 
 This is a checker, not a second harness. `tools/modes-metrics.py` already emits
 the replay, the pool share, the manual-intervention share, the measured repair
@@ -8,24 +8,24 @@ cost and the wrong-direction counts (docs/MODES-MEASUREMENT.md §1.2/§1.4/§2).
 This tool reads those numbers, verifies that the run used a pinned corpus, and
 applies only the gates that are already ruled:
 
-  * G1 -- `q_pool_share_measured >= 0` on the pinned corpus.
-  * G2 -- report the stepwise K2 (`q`) and T3 (`u`) lines with the misfire
+  * INDICATOR-no-net-loss -- `q_pool_share_measured >= 0` on the pinned corpus.
+  * INDICATOR-pool-capture -- report the stepwise K2 (`q`) and METRIC-ratio-to-manual-baseline (`u`) lines with the misfire
     budget implied by the run's own `k`: `r <= (1-u-q)/(2k+1)`. No number is
     graded unless the maintainer passes one with `--line Q U`.
   * wrong-direction guard -- zero switches against the typed script, broken out
     by direction. A rate is printed beside each count, but the guard itself is
     the predicate "no wrong-direction switch", not a numeric rate that this tool
     would be inventing.
-  * G3 -- mid-word display flips reduced at an EQUAL pool share. Only graded when
+  * INDICATOR-expectability -- mid-word display flips reduced at an EQUAL pool share. Only graded when
     the caller names a baseline step with `--flip-baseline NAME`: every other
     step must carry the same corpus sha256, the same `q_pool_share_measured`
     (exactly -- a display change that moved the pool share is not the comparison
-    G3 asks for), strictly fewer `flips.total`, no more `words_with_a_flip`, and
+    INDICATOR-expectability asks for), strictly fewer `flips.total`, no more `words_with_a_flip`, and
     zero `flips_below_the_guard`. Without a baseline it is reported, not graded.
 
-The G2 arithmetic uses `q_pool_share_model` because that is the quantity the
+The INDICATOR-pool-capture arithmetic uses `q_pool_share_model` because that is the quantity the
 budget formula is derived from; `q_pool_share_measured` is reported beside it
-and is the quantity G1 grades. The tool fails when the two disagree with the
+and is the quantity INDICATOR-no-net-loss grades. The tool fails when the two disagree with the
 harness's own `a/r/u/k` identity, so a change in the model cannot quietly move
 the budget line.
 
@@ -294,7 +294,7 @@ def number_or_none(totals, key):
 
 
 def grade_g3(baseline, candidate):
-    """G3: fewer mid-word display flips at an equal pool share.
+    """INDICATOR-expectability: fewer mid-word display flips at an equal pool share.
 
     `baseline` and `candidate` are whole reports from `modes-metrics.py` runs of
     the same pinned corpus with one display setting changed. The pool share must
@@ -526,7 +526,7 @@ def selfcheck():
     tests.append(("ruled G2 line",
                   evaluate_step("line", report, pin, pin_path, [(0.7, 0.1)])))
 
-    # G3: a flip drop at an equal pool share passes, and each way of buying it
+    # INDICATOR-expectability: a flip drop at an equal pool share passes, and each way of buying it
     # wrongly -- fewer flips at a different q, no drop at all, a stale harness --
     # has to turn red.
     def with_flips(total, words_with_a_flip=10, below_guard=0, q=None):

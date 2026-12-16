@@ -3,7 +3,7 @@
  *
  * SPDX-License-Identifier: LGPL-2.1-or-later
  *
- * editor_hint.h — the ONE frontend-shared editor-hint contract (R3 on #333).
+ * editor_hint.h — the ONE frontend-shared editor-hint contract (HINT-engine-role on #333).
  *
  * Direction: frontends -> libhunmin. Each frontend reads its own platform
  * signal (Android EditorInfo, fcitx5 CapabilityFlag, IBus purpose/hints, TSF
@@ -34,7 +34,7 @@ typedef enum hunmin_editor_hint {
     HUNMIN_EDITOR_HINT_SENSITIVE,
     HUNMIN_EDITOR_HINT_DISABLED,
     /* Ordinary modes: carried in the vocabulary, no bypass today. Any
-     * autoswitch policy for them is a separate ruling (#333 §9 R5). */
+     * autoswitch policy for them is a separate ruling (#333 §9 HINT-email-uri-judgement). */
     HUNMIN_EDITOR_HINT_NUMERIC,
     HUNMIN_EDITOR_HINT_PHONE,
     HUNMIN_EDITOR_HINT_EMAIL,

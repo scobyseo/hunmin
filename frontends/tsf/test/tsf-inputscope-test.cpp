@@ -8,7 +8,7 @@
  * the TSF-specific read and purge are asserted through the real adapter over
  * the mock GetProperty(GUID_PROP_INPUTSCOPE) channel.
  *
- * Ruling: #333 §9 R3 (maintainer, 2026-11-29) -- frontend-local hint mode,
+ * Ruling: #333 §9 HINT-engine-role (maintainer, 2026-11-29) -- frontend-local hint mode,
  * ONE shared pure policy function, no engine mode flag and no ABI change.
  * engine-measured against this tree, not a claim about real applications.
  */

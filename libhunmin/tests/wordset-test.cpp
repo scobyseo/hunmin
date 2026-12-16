@@ -470,7 +470,7 @@ hunmin_buffered_preedit *pair_layer(hunmin_ctx *ctx, int autoswitch, int policy 
 
 } // namespace
 
-/* E6 (docs/SPEC-MODES.md §E6, ruled 2026-11-01: the maintainer chose this as the
+/* MODES-display-flicker (docs/SPEC-MODES.md §MODES-display-flicker, ruled 2026-11-01: the maintainer chose this as the
  * DEFAULT — "옵션처리하자. 설정할 수 있게. default는 B로."). The option is
  * `judge_timing`: 1 = the judgement is shown at every key (the flicker the item
  * describes), 0 = only at the boundary. What must hold either way is that the
@@ -532,7 +532,7 @@ std::string render_with(hunmin_ctx *ctx, const char *layout, const std::string &
  * `English는 좋은 Language입니다` typed as ONE key stream with `autoswitch` on and
  * the shipped dictionary: every word must come out in the language the person meant,
  * which needs BOTH lines of ReqMode8's formula — Hangul to English for `English` and
- * `Language`, English to Hangul for `는`, `좋은` and `입니다` (E1).
+ * `Language`, English to Hangul for `는`, `좋은` and `입니다` (MODES-symmetric-rule).
  *
  * The expectation is the engine's own text for each word on the layout that word was
  * meant in (`render_with`), never typed Hangul and never a hand-written English
@@ -638,7 +638,7 @@ TEST_F(WordSetTest, TheJudgementTimingChangesTheDisplayAndNeverTheText) {
 }
 
 TEST_F(WordSetTest, PerKeyTimingFlickersOnAnEnglishWordAndBoundaryTimingDoesNot) {
-    /* The shape E6's ruling produces (docs/SPEC-MODES.md §E6), with ReqMode9's three-key
+    /* The shape MODES-display-flicker's ruling produces (docs/SPEC-MODES.md §MODES-display-flicker), with ReqMode9's three-key
      * guard applied: the first two keys of any word are never judged, so a flip can
      * only start at key 3. `hello` therefore flips once (Hangul, Hangul, Hangul,
      * Latin, Latin); `alphabetically` flips back and forth 11 times. The count is a
@@ -667,7 +667,7 @@ TEST_F(WordSetTest, PerKeyTimingFlickersOnAnEnglishWordAndBoundaryTimingDoesNot)
 }
 
 /* Issue #221, measured in the engine rather than in TSF: the same per-key
- * display, E1 direction. `english` typed in Latin mode shows `E En Eng`
+ * display, MODES-symmetric-rule direction. `english` typed in Latin mode shows `E En Eng`
  * then the Hangul reading `뚜히` at the fourth key, then Latin again --
  * the live TSF round read exactly that (`preedit=뚜히` at key `l`, 5 of 5
  * ON rounds). The condition is `judged_display`'s Latin branch: the prefix
@@ -714,11 +714,11 @@ TEST_F(WordSetTest, PerKeyTimingInLatinModeShowsHangulForEnglishThenReturns) {
     EXPECT_EQ(per_key, boundary);
 }
 
-/* E6's stability knob (issue #295, G3 expectability). `judge_hold` is how many
+/* MODES-display-flicker's stability knob (issue #295, INDICATOR-expectability). `judge_hold` is how many
  * EXTRA keys the per-key display waits for before it adopts a changed judgement;
  * 0 is the ruled default's rendering (adopt at once). What must hold at every
- * value is the E6 property the ruling already pins: the display moves, the text
- * and the recorded judgement do not -- which is why a lower flip count is a G3
+ * value is the MODES-display-flicker property the ruling already pins: the display moves, the text
+ * and the recorded judgement do not -- which is why a lower flip count is an INDICATOR-expectability
  * result at an equal pool share rather than a change of behaviour. */
 namespace {
 
@@ -780,7 +780,7 @@ TEST_F(WordSetTest, JudgeHoldIsAnOptionWhoseDefaultIsTheShippedRendering) {
 TEST_F(WordSetTest, TheHoldReducesTheFlickerAndNeverMovesTheText) {
     /* One key of agreement removes the flash-and-return shape entirely: at 0
      * `alphabetically` renders the other language at alternating keys, and at 1
-     * never. That is the whole E6 complaint (도깨비) in one word. */
+     * never. That is the whole MODES-display-flicker complaint (도깨비) in one word. */
     hunmin_buffered_preedit *immediate = pair_layer(ctx_, 1);
     hunmin_buffered_preedit *held = pair_layer(ctx_, 1);
     ASSERT_NE(immediate, nullptr);
@@ -792,8 +792,8 @@ TEST_F(WordSetTest, TheHoldReducesTheFlickerAndNeverMovesTheText) {
     const std::vector<std::string> b = display_run(held, "alphabetically ", &commit_b);
     EXPECT_GT(display_changes_of(a), 1) << "the shipped rendering flickers on a long English word";
     EXPECT_EQ(0, display_changes_of(b)) << "one key of agreement is enough to keep this word's screen still";
-    /* Same delivered text and same judgement, which is what makes this a G3
-     * result at an equal pool share and not a behaviour change (E6's ruling). */
+    /* Same delivered text and same judgement, which is what makes this an INDICATOR-expectability
+     * result at an equal pool share and not a behaviour change (MODES-display-flicker's ruling). */
     EXPECT_EQ(commit_a, commit_b);
     const int judged_a = hunmin_buffered_preedit_take_judgement(immediate);
     const int judged_b = hunmin_buffered_preedit_take_judgement(held);
@@ -823,7 +823,7 @@ TEST_F(WordSetTest, TheHoldDelaysAGenuineFlipAndKeepsTheFlashOutOfTheE1Direction
     EXPECT_EQ(1, display_changes_of(a));
     EXPECT_EQ(1, display_changes_of(b)) << "the genuine flip is not lost, only delayed";
 
-    /* issue #221's flash, E1 direction: at hold 0 `english` in Latin mode renders
+    /* issue #221's flash, MODES-symmetric-rule direction: at hold 0 `english` in Latin mode renders
      * the Hangul reading at key 4 and returns at 5; at hold 1 it never does. */
     hunmin_buffered_preedit *latin_immediate = pair_layer(ctx_, 1);
     hunmin_buffered_preedit *latin_held = pair_layer(ctx_, 1);

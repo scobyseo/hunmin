@@ -3,7 +3,7 @@
  *
  * SPDX-License-Identifier: LGPL-2.1-or-later
  *
- * Tier F1, the judgement CORPUS lane (issue #180, E7).
+ * Tier F1, the judgement CORPUS lane (issue #180, MODES-android-windows-identity).
  *
  * docs/DESIGN-FRONTEND.md Part A §6.2.1 records the maintainer's ruling: every
  * frontend is evaluated against the same corpus, and a frontend's own
@@ -379,7 +379,7 @@ void RunCase(TsfJudgementTest *t, const CorpusCase &c, bool interim) {
     const std::string wantMode = expectSwitch ? c.modeAfter : c.mode;
 
     t->type(s, interim, c.keys, "case keys");
-    /* R4 made a consumed symbol a boundary too, so a trailing space is not the
+    /* ReqMode4 made a consumed symbol a boundary too, so a trailing space is not the
      * only bounded shape. The corpus's non-empty commit is the observable that
      * says the case delivered at a boundary; an empty commit is the in-flight
      * case (`r4-nothing-is-judged-in-flight`). */

@@ -155,7 +155,7 @@ public:
             break;
         case VK_LEFT:
         case VK_RIGHT: {
-            /* Left/Right step the match length, shorter/longer (T4-2,
+            /* Left/Right step the match length, shorter/longer (TRACK-partial-match-hanja-2,
              * DESIGN-FRONTEND §8.2). */
             const int d = (vk == VK_LEFT) ? -1 : 1;
             const int n = hunmin_suggest_step(backend_->EngineContext(), d);

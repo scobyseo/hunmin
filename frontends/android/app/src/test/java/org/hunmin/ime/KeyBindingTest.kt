@@ -197,7 +197,7 @@ class KeyBindingTest {
 
     @Test
     fun `the row names the configured language key, and the fallback when nothing is stored`() {
-        // docs/SPEC-MODES.md §E5, ruled 2026-12-13 (#375): the compound's base is
+        // docs/SPEC-MODES.md §MODES-key-assignment, ruled 2026-12-13 (#375): the compound's base is
         // the CONFIGURED key and the row names it, so moving the toggle cannot
         // leave the row claiming 한/영. With nothing stored the working keys are
         // the platform alternates, which this platform calls 한/영.

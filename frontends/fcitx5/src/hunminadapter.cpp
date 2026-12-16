@@ -68,7 +68,7 @@ void applySpecialModsToLayer(hunmin_buffered_preedit *layer, const HunminConfig 
         hunmin_buffered_preedit_special_bind(layer, HUNMIN_SPECIAL_VOICE, mods);
 }
 
-/* fcitx5's side of R3: translate its capability bits into the common value.
+/* fcitx5's side of HINT-engine-role: translate its capability bits into the common value.
  * Priority is deliberate -- a field that says both Password and Digit is a
  * password first. The policy that follows is the shared pure function; this
  * function only names what fcitx5 reported. */
@@ -524,7 +524,7 @@ public:
             case FcitxKey_Right:
             case FcitxKey_KP_Right: {
                 /* Left/Right step the match length, shorter/longer
-                 * (T4-2, DESIGN-FRONTEND §8.2): the two pairs used to
+                 * (TRACK-partial-match-hanja-2, DESIGN-FRONTEND §8.2): the two pairs used to
                  * duplicate the cursor movement, so this reassignment
                  * costs no reachable action. */
                 const int step = (sym == FcitxKey_Left || sym == FcitxKey_KP_Left) ? -1 : 1;
@@ -1046,7 +1046,7 @@ HunminAdapter::HunminAdapter(Instance *instance) : instance_(instance), factory_
         if (instance_->inputMethod(ke->inputContext()) != "hunmin") {
             return;
         }
-        /* Match the CONFIGURED language key (docs/SPEC-MODES.md §E5, ruled
+        /* Match the CONFIGURED language key (docs/SPEC-MODES.md §MODES-key-assignment, ruled
          * 2026-12-13, issue #375) with the engine's chord for AUTOSWITCH: the
          * base is the key the person set as 한/영 on this desktop (with nothing
          * configured the helper answers the fixed key), and the modifier bits
@@ -1134,7 +1134,7 @@ void HunminAdapter::keyEvent(const InputMethodEntry &entry, KeyEvent &keyEvent) 
     auto *state = keyEvent.inputContext()->propertyFor(&factory_);
     if (hunmin_editor_hint_should_bypass_engine(
             editorHintForCapabilities(keyEvent.inputContext()->capabilityFlags()))) {
-        /* R3's platform-local half: drop the word in flight SILENTLY (flush
+        /* HINT-engine-role's platform-local half: drop the word in flight SILENTLY (flush
          * would commit Hangul into a password the person must type in Latin),
          * clear any candidate window that belonged to it, and decline the key
          * so the client receives the literal keystroke. */
@@ -1254,7 +1254,7 @@ void HunminAdapter::refreshAutoswitchRow() {
     }
     config_.autoswitch.annotation().setChord(autoswitchChord_);
     config_.autoswitch.annotation().setDataPresent(autoswitchDataPresent_);
-    /* The label's base half is the platform's (docs/SPEC-MODES.md §E5, ruled
+    /* The label's base half is the platform's (docs/SPEC-MODES.md §MODES-key-assignment, ruled
      * 2026-12-13): name the key this desktop actually has configured, so a
      * moved language switch does not leave the row claiming 한/영. */
     config_.autoswitch.annotation().setBaseName(languageKeyName(configuredLanguageKey(instance_->globalConfig().triggerKeys())));

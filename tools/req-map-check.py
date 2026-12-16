@@ -324,7 +324,7 @@ def spec_requirement_ids() -> dict[str, list[str]]:
     title made P1/P2 look like requirements. SPEC-MODES §1 ("Settled
     requirements (DECIDED)") is the only requirement section in the tree; its
     §2 says of itself that each item "is an implementation parameter, not a
-    requirement", so E1..E8 are not collected.
+    requirement", so the MODES-* items are not collected.
     """
     found: dict[str, list[str]] = {}
     for spec in sorted(glob.glob(os.path.join(ROOT, "docs", "SPEC-*.md"))):

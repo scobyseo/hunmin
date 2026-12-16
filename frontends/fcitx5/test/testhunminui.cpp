@@ -548,7 +548,7 @@ void scheduleEvent(Instance *instance) {
         FCITX_ASSERT(convList->candidate(1).text().toString() == "\u5927\u97d3\u6c11\u570b")
             << "longest match is '" << convList->candidate(1).text().toString() << "'";
 
-        // Left/Right step the match length, shorter/longer (T4-2).
+        // Left/Right step the match length, shorter/longer (TRACK-partial-match-hanja-2).
         FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(convUuid, Key(FcitxKey_Left), false));
         convList = cic->inputPanel().candidateList();
         FCITX_ASSERT(convList && convList->candidate(1).text().toString() != "\u5927\u97d3\u6c11\u570b")

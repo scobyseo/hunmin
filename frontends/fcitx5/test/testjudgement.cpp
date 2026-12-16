@@ -32,7 +32,7 @@
  *     is the reading of `mode_after`. A frontend that took the judgement but
  *     failed to switch fails there.
  *
- * The engine's on/off state for the judgement (SPEC-MODES §E5, ruled 2026-10-31)
+ * The engine's on/off state for the judgement (SPEC-MODES §MODES-key-assignment, ruled 2026-10-31)
  * is a VALUE, and the corpus's `autoswitch` field states it per case. Before #178
  * this lane could not exist: the addon had no surface that could turn the
  * judgement on, so every case would have measured the OFF identity path.

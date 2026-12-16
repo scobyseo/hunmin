@@ -64,7 +64,7 @@ void hunmin_tsf_autoswitch_row(hunmin_ctx *ctx, const char *hangulId, const char
     if (!out)
         return;
     memset(out, 0, sizeof *out);
-    /* The base half is the platform's (docs/SPEC-MODES.md §E5, ruled
+    /* The base half is the platform's (docs/SPEC-MODES.md §MODES-key-assignment, ruled
      * 2026-12-13, issue #375): name the language key the person configured, so a
      * moved toggle key does not leave the row claiming the fixed one. */
     char baseName[HUNMIN_TSF_KEYNAME_CAP];

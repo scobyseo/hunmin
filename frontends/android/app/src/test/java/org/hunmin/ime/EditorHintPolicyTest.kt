@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: LGPL-2.1-or-later
  *
- * Tier E1: the SHARED hint policy (issue #333, R3 ruled A1).
+ * Tier E1: the SHARED hint policy (issue #333, HINT-engine-role ruled A1).
  *
  * The decision is one pure function used by all three frontends; it is
  * asserted here on a plain JVM so a desktop port cannot silently diverge on
