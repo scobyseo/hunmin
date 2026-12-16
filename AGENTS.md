@@ -297,6 +297,16 @@ Two rules follow from this and they are not optional:
   write the full name — `국립국어원` / National Institute of Korean Language,
   never `NIKE` or `NIKL`. `docs/GLOSSARY.md` is the reference; `docs-lint`
   warns on the two wrong forms because this file names them in order to ban them.
+- **A new id is `<AREA>-<descriptive-slug>`, never a lone letter plus a number.**
+  A decision item, experiment, hypothesis, indicator or track is named for what it
+  is — `MODES-display-flicker`, `DECISION-more-data-meaning`,
+  `HINT-password-surface`, `TRACK-linux-standalone-ime`, `INDICATOR-pool-capture` —
+  because `E6` meant a SPEC-MODES item, an Android test tier and a plan experiment
+  at the same time, and every reader had to ask which one. **Requirement ids that
+  `docs/REQ-MAP.md` checks by number keep their numbers** (`ReqMode*`, `KP*`, `FE*`,
+  `REL*`, `TSF*`) and are named at first use; a shorthand such as `R11` is expanded
+  to `ReqMode11`, not renamed. The retired numeric ids are mapped in
+  `docs/GLOSSARY.md` §"renamed identifiers".
 - **Push follows the request.** "Create a PR" or "merge this" is itself
   explicit permission to push that task branch to the remote and to update the
   same branch/PR while the request is active; do not ask again for each push.
