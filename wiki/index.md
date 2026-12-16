@@ -225,7 +225,7 @@
   verbatim, inventories the T1/T3 surfaces they would reuse, prices repair cost
   out of the recorded runs (the misfire *rate* is the lever, not `k`), and gives
   three priced experiments.
-- [[2026-11-24-t2-3-g3-expectability]] — issue #295 (G3): the mid-word display
+- [[2026-11-24-t2-3-g3-expectability]] — issue #295 (INDICATOR-expectability): the mid-word display
   flip gets a unit (`docs/MODES-MEASUREMENT.md` §2.5), `modes-metrics` counts it on
   the raw ON arm, `autoswitch-gates` grades a pair at an equal pool share, and MODES-display-flicker's
   `judge_hold` option cuts the flips ~80% at an unchanged `q`. Ships at 0: the

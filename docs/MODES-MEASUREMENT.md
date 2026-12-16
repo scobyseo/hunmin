@@ -268,9 +268,9 @@ measured value:
    present — B3's data gate). A metric that can be met by not switching needs the
    OFF-by-default state stated as a precondition, not silently averaged in.
 
-## 2.5 What G3 counts: a mid-word display flip
+## 2.5 What INDICATOR-expectability counts: a mid-word display flip
 
-G3 (`docs/MILESTONES.md` §0.4 Track 2) asks for fewer mid-word display flips **at an
+INDICATOR-expectability (`docs/MILESTONES.md` §0.4 Track 2) asks for fewer mid-word display flips **at an
 equal pool share**, i.e. while §2.1's `q` does not move. The two halves fix the
 unit: it has to be a quantity that can change while `a`, `r`, `u` and `q` cannot,
 and that quantity is the screen.

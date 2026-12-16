@@ -3325,7 +3325,7 @@ differs is where the segmentation lives and what it costs to build:
 
 What this measurement does **not** settle, and no reading of it should pretend
 to: the pass-line population and numeric line (a ruling, shaped like Track 2's
-G1/G2 on a pinned corpus); candidate rank and therefore the paging term; the
+INDICATOR-no-net-loss/INDICATOR-pool-capture on a pinned corpus); candidate rank and therefore the paging term; the
 re-open behaviour per frontend; gloss coverage for partial candidates
 (`docs/HANJA-GLOSS-DESIGN.md`, separate open item); and the engine-side
 implementation cost beyond the probe timing (the consumed-length ABI shape is

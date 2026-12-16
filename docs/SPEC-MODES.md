@@ -1163,7 +1163,7 @@ flicker, not the quiet boundary.
 
 ### Measured 2026-11-24 (issue #295) — the flips, and a stability knob
 
-G3 (`docs/MILESTONES.md` §0.4 Track 2) asks for the flips **reduced at an equal
+INDICATOR-expectability (`docs/MILESTONES.md` §0.4 Track 2) asks for the flips **reduced at an equal
 pool share**. The unit is `docs/MODES-MEASUREMENT.md` §2.5: a change of the language
 a preedit renders, inside one eojeol. Because it is a display quantity, the pool
 share is unchanged by construction, and the two runs below report the same `q` to
@@ -1202,8 +1202,8 @@ unchanged by this.
 rendering is untouched; whether the default becomes `1` (fewer flashes, a genuine
 mid-word flip shown one key later) is a ruling on MODES-display-flicker, and the measurement above
 is what it would be made from. The gate fixture
-the G3 gate fixture holds both runs and the graded report;
-the gate grader's flip baseline grades the pair (G1 still reads as a
+the INDICATOR-expectability gate fixture holds both runs and the graded report;
+the gate grader's flip baseline grades the pair (INDICATOR-no-net-loss still reads as a
 finding on those corpora, unchanged by this work).
 
 ## MODES-android-windows-identity. How to prove identical behaviour on Android/Windows [E]

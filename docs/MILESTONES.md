@@ -229,10 +229,10 @@ the milestone work — listed below); implementation issues follow, one per PR.
 - **Phase A — baseline + rulings.** Capture the `ctest -N` baseline; file the
   ruling issues in "Decisions" below; record each ruling in `docs/` + wiki.
 - **Phase B — Track 3 keypad** (frontend-only, smallest, shippable first).
-- **Phase C — Track 2 judgement measurement** (G1–G2 below, read as diagnostics since
-  2026-12-06, not pass lines; the earlier G0 reproduce gate is retired).
+- **Phase C — Track 2 judgement measurement** (INDICATOR-no-net-loss–INDICATOR-pool-capture below, read as diagnostics since
+  2026-12-06, not pass lines; the earlier INDICATOR-baseline-reproduce gate is retired).
 - **Phase D — Track 1 stand-alone IME** D1/D2 → D3 full-stack.
-- **Phase E — Track 2 expectability/latency** (G3/G4 as diagnostics, subordinate to the
+- **Phase E — Track 2 expectability/latency** (INDICATOR-expectability/INDICATOR-latency as diagnostics, subordinate to the
   design comparison in #339) + Track 1 candidate gate.
 - **Phase F — Track 4 partial-match Hanja** (engine lookup first, then frontend
   window re-open on the remainder).
@@ -317,14 +317,14 @@ runs engine defaults, and `HUNMIN_IBUS_LAYOUT` is still a D3 test seam rather th
 
 ### Track 2 — auto-switch improvement (correctness, expectability, …)
 
-The earlier "reproduce the recorded baseline" gate (G0) is **retired** on the
+The earlier "reproduce the recorded baseline" gate (INDICATOR-baseline-reproduce) is **retired** on the
 maintainer's 2026-11-21 instruction: the baseline figures and the corpus behind them
 were removed on 2026-11-08 together with `docs/MODES-METRICS.md`, and the judgement
 definition changed, so there is nothing left to reproduce and no pass line to compare
 against. The retirement and its reason are recorded in
 `wiki/raw/sessions/2026-11-21-modes-failures-and-the-domain-mode-idea.md`.
 
-**Purpose (recorded 2026-11-27).** The maintainer stopped the G3 lane on this,
+**Purpose (recorded 2026-11-27).** The maintainer stopped the INDICATOR-expectability lane on this,
 verbatim:
 
 > "내가 기대하는 건 이런 아이디어들을 제안하고, 구현해서 실험해 보는 걸 T2의 주요
@@ -345,7 +345,7 @@ are quoted in `wiki/raw/sessions/2026-11-27-t2-direction-and-the-three-proposals
 §1 with their costs, and the shipped practice they are compared against is
 `docs/MODES-PRIOR-ART.md`. What that binds every issue in this track to:
 
-- **Name the design the issue serves.** G1–G4 grade the shipped judgement (deliver,
+- **Name the design the issue serves.** INDICATOR-no-net-loss–INDICATOR-latency grade the shipped judgement (deliver,
   then let the person repair), so an issue that only tightens a gate keeps that
   design and has to say so.
 - **A proposal carries its cost and what would falsify it** in the track's own
@@ -380,25 +380,25 @@ a reproduced number (findings, not rulings — same session page carries the det
 Improvement therefore means firing more *correctly*, not firing more — success stays
 ReqMode11/ReqMode12's keystroke aim with repairs priced in (`docs/SPEC-MODES.md` §ReqMode11/§ReqMode12). The
 harness (`tools/modes-metrics.py`, ctest `modes-metrics-selfcheck`) emits the quantities
-below; no new harness is needed for G1–G2. Issue #307 carries the domain-mode discussion.
+below; no new harness is needed for INDICATOR-no-net-loss–INDICATOR-pool-capture. Issue #307 carries the domain-mode discussion.
 
-- **G1 no net loss** — `q_pool_share_measured ≥ 0` on the pinned corpus.
-- **G2 pool capture** — stepwise pool-share + manual-intervention lines (K2/T3
+- **INDICATOR-no-net-loss no net loss** — `q_pool_share_measured ≥ 0` on the pinned corpus.
+- **INDICATOR-pool-capture pool capture** — stepwise pool-share + manual-intervention lines (K2/T3
   corpus-invariant shapes), each stated with its implied misfire budget at the
   measured repair cost, plus a wrong-direction guard per direction.
-- **G3 expectability** — mid-word display flips reduced at equal pool share
+- **INDICATOR-expectability expectability** — mid-word display flips reduced at equal pool share
   (MODES-display-flicker, `docs/SPEC-MODES.md` §MODES-display-flicker); changing the ruled per-key default is
   a ruling, not an optimization.
-- **G4 latency** — per-keystroke wall time of the display path measured first,
+- **INDICATOR-latency latency** — per-keystroke wall time of the display path measured first,
   numeric line set after the first measurement (no baseline exists today).
 
 Every run uses a sha256-pinned corpus artefact (provenance in `meta.json`, bulk
 corpora stay outside the repo per AGENTS.md) and is stratified by direction,
-guard class, and token class. `tools/autoswitch-gates.py` grades G1/G2 from the
+guard class, and token class. `tools/autoswitch-gates.py` grades INDICATOR-no-net-loss/INDICATOR-pool-capture from the
 `tools/modes-metrics.py` report; `docs/MODES-GATES.md` records its inputs,
 arithmetic and current finding.
 
-**Measured 2026-11-24 (issue #295, G3).** The report now emits the mid-word display
+**Measured 2026-11-24 (issue #295, INDICATOR-expectability).** The report now emits the mid-word display
 flips (`docs/MODES-MEASUREMENT.md` §2.5) and the checker grades a pair of runs at
 an equal pool share. On the pinned corpora one key of display stability cuts the
 flips by roughly 80–82% with `q` unchanged to the digit; the mechanism is MODES-display-flicker's
@@ -411,7 +411,7 @@ SPEC decision and is not folded into these gates.
 **Decisions (earlier issues):** target corpus population (typed messages vs broad
 text); aggregation (per-sentence mean vs corpus-wide ratio); assumed repair cost
 `k`; whether a repair counts as a manual intervention; two numbers or three for
-MODES-metric-pass-line/B2; data-absent precondition statement; the numeric G1–G4 lines themselves;
+MODES-metric-pass-line/B2; data-absent precondition statement; the numeric INDICATOR-no-net-loss–INDICATOR-latency lines themselves;
 ReqMode9 threshold re-basing now that `hangul_valid` is structural; second-dictionary
 distribution shape; `word_cap`/`judge_timing` settings rows; app preedit-tolerance
 measurement.
@@ -566,7 +566,7 @@ for partial candidates (`docs/HANJA-GLOSS-DESIGN.md` hanja/2 approval is a
 separate open item); window re-open behaviour per frontend (ruled: the window
 re-opens on the remainder; the per-frontend key placement is in
 `docs/DESIGN-FRONTEND.md`); keystroke-saved pass line on a pinned corpus,
-shaped like Track 2's G1/G2.
+shaped like Track 2's INDICATOR-no-net-loss/INDICATOR-pool-capture.
 
 **Next-lane intake, not a lane:** ideas found while shipping 0.4 (autocomplete,
 remaining hint policies, carry-ins) are collected in `docs/PLAN-0.5.md`. The

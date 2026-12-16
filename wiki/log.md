@@ -1641,7 +1641,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   implementation was removed; the corrected design is
   docs/DESIGN-ANDROID-SYMBOL-GESTURES.md. Index updated.
 
-## [2026-11-24] create | TRACK-autoswitch-improvement-3 G3 expectability (#295)
+## [2026-11-24] create | TRACK-autoswitch-improvement-3 INDICATOR-expectability (#295)
 
 - Created [[2026-11-24-t2-3-g3-expectability]]: the unit a mid-word display flip
   needed (`docs/MODES-MEASUREMENT.md` §2.5 — rendered language, raw ON arm, no
@@ -1665,7 +1665,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   testing alternatives, checked against #284's scope and Decisions list (eleven
   measurement decisions, no design proposals) and #295's verification line. Records
   the three proposals verbatim (hint / explicit trigger / stem+particle), which of
-  the committed G3 pieces survive each, the TRACK-linux-standalone-ime/TRACK-android-keypads surfaces they would reuse (host
+  the committed INDICATOR-expectability pieces survive each, the TRACK-linux-standalone-ime/TRACK-android-keypads surfaces they would reuse (host
   candidates + FE16 gloss, FE17's five rows, the MODES-key-assignment chord namespace, KP14
   gestures), the repair-cost arithmetic showing `k` is not the lever, and three
   priced experiments. Also lands `tools/modes-mixed-tokens.py` and
@@ -1677,10 +1677,10 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
 - [[2026-11-27-t2-direction-and-the-three-proposals]] updated with §8 (prior art:
   Mozc's keymap, Rime's `recognizer/patterns`, the Korean IMEs on this machine — and
   the premise that got corrected before it became prose: `Tab`'s meaning in our Linux
-  hosts is unmeasured) and §9 (what #295 should become: keep the measurement, make G3
+  hosts is unmeasured) and §9 (what #295 should become: keep the measurement, make INDICATOR-expectability
   a regression line, hold `judge_hold`, file the comparison as its own issue).
 - Recorded Track 2's **purpose** in `docs/MILESTONES.md` §0.4 Track 2 and mirrored it
-  into issues #284 (the track), #295 (G3) and #293 (G4): each issue names the design
+  into issues #284 (the track), #295 (INDICATOR-expectability) and #293 (INDICATOR-latency): each issue names the design
   it serves, carries its cost and falsifier, and leaves the ruling to the maintainer.
 - Created `docs/MODES-PRIOR-ART.md`.
 

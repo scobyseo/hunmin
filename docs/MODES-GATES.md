@@ -1,27 +1,27 @@
-# MODES-GATES — G1/G2/G3 checker
+# MODES-GATES — INDICATOR-no-net-loss/INDICATOR-pool-capture/INDICATOR-expectability checker
 
 `tools/autoswitch-gates.py` grades a `tools/modes-metrics.py` report. It does
-not replay text itself and sets no numeric G2 line (MODES-metric-pass-line/B2 owns those numbers).
+not replay text itself and sets no numeric INDICATOR-pool-capture line (MODES-metric-pass-line/B2 owns those numbers).
 
 ## Gates in one line each
 
-- **G1 — no net loss:** autoswitch must cost no more keys than pressing 한/영 by
+- **INDICATOR-no-net-loss — no net loss:** autoswitch must cost no more keys than pressing 한/영 by
   hand. `q = (keys_off - keys_on)/transitions >= 0`.
-- **G2 — pool capture:** how many transitions are captured (`q`, K2) and how many
+- **INDICATOR-pool-capture — pool capture:** how many transitions are captured (`q`, K2) and how many
   still need a manual press (`u`, T3). A ruled pair implies a misfire budget
   `r <= (1-u-q)/(2k+1)` at the run's measured repair cost `k`. Wrong-direction
   switches are checked separately in each direction.
-- **G3 — expectability:** mid-word display flips reduced at an EQUAL pool share
+- **INDICATOR-expectability — expectability:** mid-word display flips reduced at an EQUAL pool share
   (MODES-display-flicker). Graded only when a baseline step is named: every other step must carry the
   same corpus sha256, the same `q_pool_share_measured` to the digit, strictly
   fewer `flips.total`, no more `words_with_a_flip`, and zero
   `flips_below_the_guard`. The unit is `docs/MODES-MEASUREMENT.md` §2.5: a change
   of the language a preedit renders, inside one eojeol, measured on the raw ON
   arm. Equal `q` is not a formality — a flip reduction bought by switching less
-  is not the comparison G3 asks for, and that mutation turns the checker red.
+  is not the comparison INDICATOR-expectability asks for, and that mutation turns the checker red.
 
 A result belongs to its pinned corpus. K2/T3 are corpus-invariant shapes, but
-G1's sign and the overall-keystroke reading are not: changing the population
+INDICATOR-no-net-loss's sign and the overall-keystroke reading are not: changing the population
 needs a new pin and a new run, never a reused verdict.
 
 The ids' wording is in `docs/MILESTONES.md` §0.4 Track 2; the units are in
@@ -34,7 +34,7 @@ The ids' wording is in `docs/MILESTONES.md` §0.4 Track 2; the units are in
   against the run and, if present, the file on disk.
 - **Report:** `tools/modes-metrics.py --corpus … --json-out …`. The checker uses
   the sibling `.meta.json` (engine/data hashes, cross-check, totals, and the
-  `flips` block G3 reads). The display setting a run measured is recorded there as
+  `flips` block INDICATOR-expectability reads). The display setting a run measured is recorded there as
   `flips.judge_hold` — `tools/modes-metrics.py --judge-hold N`.
 
 Paths are arguments. Bulk corpora stay outside the repository (AGENTS.md).
@@ -42,8 +42,8 @@ Paths are arguments. Bulk corpora stay outside the repository (AGENTS.md).
 ## Checks
 
 - Pin/provenance must match; harness cross-check must have zero mismatches.
-- G1 uses `q_pool_share_measured`, not the model's q.
-- G2 is report-only unless `--line Q U` supplies a maintainer-ruled pair; then
+- INDICATOR-no-net-loss uses `q_pool_share_measured`, not the model's q.
+- INDICATOR-pool-capture is report-only unless `--line Q U` supplies a maintainer-ruled pair; then
   `q >= Q` and `u <= U` are graded and that line's budget is printed.
 - Wrong-direction guard: zero switches against the typed script for both
   `hangul->latin` and `latin->hangul`; the count is cross-checked against the
@@ -54,16 +54,16 @@ judgement.
 
 ## Current finding
 
-### G1/G2 — the smoke fixture
+### INDICATOR-no-net-loss/INDICATOR-pool-capture — the smoke fixture
 
 `tests/fixtures/modes-gates/` holds the pin, the metrics meta, and the generated
 gate report. This is a checker smoke run on broad Wikipedia prose, **not evidence
-for the target population**: it shows the checker runs end-to-end, and that G1 is
+for the target population**: it shows the checker runs end-to-end, and that INDICATOR-no-net-loss is
 not met on this corpus while both direction guards pass. Do not cite it as a
-general G1 result. A target corpus needs its own pin and its own run.
+general INDICATOR-no-net-loss result. A target corpus needs its own pin and its own run.
 
 Both pinned corpora (this one and kldp-772) were re-run on the build that carries
-G3's display change: every G1/G2 total is identical to the 2026-11-22 runs, down
+INDICATOR-expectability's display change: every INDICATOR-no-net-loss/INDICATOR-pool-capture total is identical to the 2026-11-22 runs, down
 to the last digit, and only the new `flips` block differs. That is the strong form
 of "at an equal pool share" — not merely equal within the pair, but equal to the
 runs already recorded. (On an unruled run `r_within_budget` is true by
@@ -71,14 +71,14 @@ construction: the budget line is `(1-u-q)/(2k+1)` and `q` is defined as
 `1-u-(2k+1)r`, so `r_max = r`. It is a consistency check, not a pass; a ruled
 `(q, u)` line is what makes it bind.)
 
-### G3 — measured 2026-11-24 (issue #295)
+### INDICATOR-expectability — measured 2026-11-24 (issue #295)
 
 `tests/fixtures/modes-gates/g3/` holds the pair: one `wiki-2500` run at
 `judge_hold` 0 (the shipped rendering) and one at 1, plus the graded report. 1,687
 mid-word flips become 304 at the same `q_pool_share_measured` (−6.320790 in both),
 and the words that flip back inside themselves (the 도깨비 shape) fall from 432 to
-35. It is a checker smoke run on Wikipedia prose, like the G1/G2 fixture: not
-evidence for the target population, and G1 still fails on this corpus — G3 grades
+35. It is a checker smoke run on Wikipedia prose, like the INDICATOR-no-net-loss/INDICATOR-pool-capture fixture: not
+evidence for the target population, and INDICATOR-no-net-loss still fails on this corpus — INDICATOR-expectability grades
 the pair, not the feature's overall worth.
 
 The same comparison on the 772-sentence KLDP rating corpus (outside the
@@ -104,7 +104,7 @@ open rather than being settled by this probe. A scratch probe of 10 forum items,
 10 blog items and three wiki pages yielded 74 candidates under the existing
 sentence filter (blog 60, forum 9, wiki 5). Its JSONL, pin, run and gate report
 live outside the repository. They were run through the gates for rating only:
-G1 fails there too and both direction guards pass. No redistribution or
+INDICATOR-no-net-loss fails there too and both direction guards pass. No redistribution or
 target-population claim follows from that run.
 
 ### Rating collection — repeatable and extensible
@@ -145,12 +145,12 @@ a corpus where every Latin word is ordinary dictionary vocabulary. It also is
 not a clean autoswitch test: those are exactly the words a user dictionary could
 absorb, so the run prices dictionary coverage as much as judgement.
 
-The replay itself graded 772 sentences with zero cross-check mismatches. G1 is
+The replay itself graded 772 sentences with zero cross-check mismatches. INDICATOR-no-net-loss is
 not met and both direction guards pass; the 973 wrong deliveries are dominated
 by transitions where no switch fired, not by switches in the wrong direction.
 On the token mix the maintainer said, verbatim, *"뭐 나름 나쁘지 않은 것 같아.
 저 비율이면."* That accepts the 772 sentences as a rating source; it does not
-set a G1/G2 pass line or close the issue.
+set an INDICATOR-no-net-loss/INDICATOR-pool-capture pass line or close the issue.
 
 ## Reproduce
 
@@ -171,7 +171,7 @@ tools/autoswitch-gates.py check --step <name> <run>.jsonl.meta.json \
 
 `ctest modes-gates-selfcheck` proves the guards bite: a negative pool share, a
 wrong-direction switch in either direction alone, a stale pin, broken harness
-arithmetic, an unmet G2 line, and five wrong ways to buy a G3 flip drop (no drop,
+arithmetic, an unmet INDICATOR-pool-capture line, and five wrong ways to buy an INDICATOR-expectability flip drop (no drop,
 a drop at a different pool share, more flickering words, a flip below the guard,
 a report with no `flips` block) each turn the checker red. It needs no corpus and
 no build.
