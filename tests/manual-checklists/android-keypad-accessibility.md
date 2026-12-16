@@ -1,4 +1,4 @@
-# Android — the soft keypad's accessibility, haptics and landscape (issue #296, T3-4)
+# Android — the soft keypad's accessibility, haptics and landscape (issue #296, TRACK-android-keypads-4)
 
 **A device checklist for the three things a JVM tier cannot hear, feel or
 rotate.** What the host and the emulator already prove: the announced name of
