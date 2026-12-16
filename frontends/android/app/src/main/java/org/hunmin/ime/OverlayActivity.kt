@@ -649,6 +649,83 @@ class OverlayActivity : AppCompatActivity() {
             }
         }
 
+        /* The special-function modifier (#375, SPEC-MODES §E5 amended 2026-12-06):
+         * a modifier held with the configured 한/영 key carries the function the
+         * ENGINE bound to it, so the shown value comes from the engine after the
+         * stored override is applied. Choosing here writes the override and
+         * re-seeds the live layers; with nothing stored the engine's defaults
+         * (AUTOSWITCH = Ctrl, VOICE = Alt) stay in force. */
+        container.addView(View(this).apply {
+            setBackgroundColor(palette.divider)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
+                setMargins(dp(6), 0, dp(6), 0)
+            }
+        })
+        container.addView(TextView(this).apply {
+            text = "특수 기능 수정자 (한/영 키와 함께)"
+            textSize = 12f
+            setTextColor(palette.textSecondary)
+            setPadding(dp(6), dp(8), dp(6), dp(4))
+        })
+        val specialRows = listOf(
+            SpecialFunction.AUTOSWITCH to "자동 한/영 토글",
+            SpecialFunction.VOICE to "음성 입력",
+        )
+        specialRows.forEachIndexed { index, (fn, label) ->
+            val mods = ImeSettings.specialChord(fn) ?: SpecialBindings.stored(store, fn) ?: 0
+            val chordText = SpecialFunction.chordLabel(mods).ifEmpty { NOT_SET }
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(38)
+                setPadding(dp(8), dp(4), dp(8), dp(4))
+                isClickable = true
+                val outValue = TypedValue()
+                theme.resolveAttribute(android.R.attr.selectableItemBackground, outValue, true)
+                setBackgroundResource(outValue.resourceId)
+                setOnClickListener { showSpecialModifierDialog(fn, label) }
+            }
+            row.addView(TextView(this).apply {
+                text = label
+                textSize = 13f
+                setTextColor(palette.textPrimary)
+                maxLines = 1
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { marginEnd = dp(8) }
+            })
+            row.addView(TextView(this).apply {
+                text = chordText
+                textSize = 12f
+                setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                setTextColor(palette.textPrimary)
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                gravity = Gravity.END
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    1f,
+                )
+                setPadding(dp(8), dp(4), dp(8), dp(4))
+                background = GradientDrawable().apply {
+                    setColor(palette.keyBg)
+                    setStroke(dp(1), palette.keyBorder)
+                    cornerRadius = dp(6).toFloat()
+                }
+            })
+            container.addView(row)
+            if (index < specialRows.lastIndex) {
+                container.addView(View(this).apply {
+                    setBackgroundColor(palette.divider)
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
+                        setMargins(dp(6), 0, dp(6), 0)
+                    }
+                })
+            }
+        }
+
         dialog?.dismiss()
         // No setTitle: the container already carries its own header, and a title
         // above it would print "키 바인딩" twice.
@@ -663,6 +740,32 @@ class OverlayActivity : AppCompatActivity() {
             ViewGroup.LayoutParams.WRAP_CONTENT,
         )
     }
+    /**
+     * Pick the modifier that carries a special function with the 한/영 key
+     * (#375). Writes the override and re-seeds the live layers, then returns to
+     * the list so the row shows the engine's answer.
+     */
+    private fun showSpecialModifierDialog(fn: Int, label: String) {
+        val choices = SpecialBindings.choices()
+        /* Index 0 clears the stored override, so the engine's shipped default
+         * is back in force; the rest store the chosen modifier bits. */
+        val items = listOf("엔진 기본값으로") + choices.map { it.first }
+        AlertDialog.Builder(this)
+            .setTitle("$label 수정자")
+            .setItems(items.toTypedArray()) { _, which ->
+                val store = KeyBindings.from(this)
+                SpecialBindings.set(store, fn, if (which == 0) null else choices[which - 1].second)
+                ImeSettings.applySpecialBindings()
+                dialog?.dismiss()
+                showKeyBindingSection()
+            }
+            .setNegativeButton("취소") { _, _ ->
+                dialog?.dismiss()
+                showKeyBindingSection()
+            }
+            .show()
+    }
+
     /**
      * The capture dialog, now with a live chord preview: modifiers pressed so
      * far render in the preview before the final key commits the binding.

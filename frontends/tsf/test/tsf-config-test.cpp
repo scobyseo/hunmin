@@ -137,16 +137,18 @@ TEST_F(TsfConfigTest, RegistryRoundTripAndUnterminatedId) {
     strcpy_s(write.hangulLayout, "sebeolsik-3-90");
     strcpy_s(write.latinLayout, "dvorak");
     strcpy_s(write.hanjaKey, "v1:120:0");
+    strcpy_s(write.specialMods, "v1:2:4"); /* the stored special modifier override (#375) */
     write.autoswitch = 1; /* ReqMode13's ON/OFF (issue #175) */
     EXPECT_EQ(hunmin_tsf_config_save(selftest, &write), TRUE) << "save returned FALSE";
     int rc = hunmin_tsf_config_load(selftest, &cfg_);
     EXPECT_GE(rc, 1) << "load from registry failed entirely";
     rc = hunmin_tsf_config_load(selftest, &cfg_);
-    EXPECT_EQ(rc, 3) << "load from registry should report 3 registry-sourced slots "
+    EXPECT_EQ(rc, 4) << "load from registry should report 4 registry-sourced slots "
                         "(the empty toggle list is not one of them)";
     EXPECT_STREQ(cfg_.hangulLayout, "sebeolsik-3-90") << "round trip hangul";
     EXPECT_STREQ(cfg_.latinLayout, "dvorak") << "round trip latin";
     EXPECT_STREQ(cfg_.hanjaKey, "v1:120:0") << "round trip hanja key";
+    EXPECT_STREQ(cfg_.specialMods, "v1:2:4") << "round trip special modifier override (#375)";
     EXPECT_EQ(cfg_.autoswitch, 1) << "round trip autoswitch (ReqMode13's ON/OFF)";
 
     /* 5. An unterminated id is rejected, never truncated. */
@@ -404,6 +406,35 @@ TEST_F(TsfConfigTest, TheHanEngKeyCarriesTheSpecialFunctionOnAChord) {
     mctx->Release();
     dm->Release();
     tm->Release();
+}
+
+/* The stored special-function modifier override (#375) reaches the LIVE layer:
+ * the key hook and the settings row then read the same bound chord, and the
+ * engine default that the override replaced stops resolving. */
+TEST_F(TsfConfigTest, AStoredSpecialModifierOverrideReachesTheLiveLayer) {
+    _putenv_s(HUNMIN_TSF_ENV_HANGUL_LAYOUT, "dubeolsik");
+    _putenv_s(HUNMIN_TSF_ENV_LATIN_LAYOUT, "us-qwerty");
+    _putenv_s(HUNMIN_TSF_ENV_SPECIAL_MODS, "v1:2:4"); /* AUTOSWITCH -> Win/GUI */
+
+    tsfmock::MockThreadMgr *tm = new tsfmock::MockThreadMgr();
+    tsfmock::MockContext *mctx = new tsfmock::MockContext();
+    tsfmock::MockDocumentMgr *dm = new tsfmock::MockDocumentMgr(mctx);
+    mctx->AddRef();
+    CTextService *svc = new CTextService();
+    svc->Activate(tm, 1);
+    g_mockKeyState[VK_SHIFT & 0xFF] = 0;
+    hunmin_buffered_preedit *layer = Snap(svc).layer;
+    ASSERT_NE(layer, nullptr);
+    EXPECT_EQ(hunmin_buffered_preedit_special_chord(layer, HUNMIN_SPECIAL_AUTOSWITCH), HUNMIN_MOD_GUI)
+        << "the stored override replaced the default on the live layer";
+    EXPECT_EQ(hunmin_buffered_preedit_special_chord(layer, HUNMIN_SPECIAL_VOICE), HUNMIN_MOD_ALT)
+        << "a function with no stored entry keeps the engine default";
+
+    svc->Release();
+    mctx->Release();
+    dm->Release();
+    tm->Release();
+    _putenv_s(HUNMIN_TSF_ENV_SPECIAL_MODS, "");
 }
 
 /* ReqMode13's surface A, performed by the ADAPTER (issue #175). The ruling of

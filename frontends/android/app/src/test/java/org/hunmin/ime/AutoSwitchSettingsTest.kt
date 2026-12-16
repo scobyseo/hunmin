@@ -159,4 +159,16 @@ class AutoSwitchSettingsTest {
             assertFalse(state.usable)
         }
     }
+
+    @Test
+    fun `a stored modifier override is what the offline row names`() {
+        AutoSwitchSettings(
+            dataDir = dataDir,
+            readStored = { stored },
+            writeStored = { value -> stored = value },
+            readBindings = { mapOf(SpecialFunction.AUTOSWITCH to SpecialFunction.MOD_ALT) },
+        ).use { settings ->
+            assertEquals("Alt+한/영", settings.state().key)
+        }
+    }
 }

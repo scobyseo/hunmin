@@ -34,6 +34,10 @@ internal class AutoSwitchSettings(
      * store out of this class -- it only needs the word, and the default is what
      * an install with nothing configured shows. */
     private val languageKeyName: () -> String = { "한/영" },
+    /** The stored function->modifier overrides (#375): an offline probe layer
+     *  has to be seeded the way the IME's layer is, or the row would name the
+     *  engine default while the live IME honours the person's choice. */
+    private val readBindings: () -> Map<Int, Int> = { emptyMap() },
 ) : AutoCloseable {
 
     private var ctx: Long = 0
@@ -50,6 +54,9 @@ internal class AutoSwitchSettings(
             )
         }
         if (layer != 0L) {
+            for ((fn, mods) in readBindings()) {
+                HunminNativeBridge.nativeLayerSpecialBind(layer, fn, mods)
+            }
             /* Seed the fresh layer with the last answer and record what the
              * engine made of it. A stored ON on an install that lost its modes
              * data is refused here, exactly as the service's restore path

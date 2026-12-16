@@ -449,6 +449,9 @@ private:
     /* The commit unit the layer is built with (issue #128): "word" or
      * "syllable", from HunminTsfConfig. ApplyConfigStore refreshes it. */
     char commitUnit_[HUNMIN_TSF_COMMIT_UNIT_CAP] = "word";
+    /* The special-function modifier overrides (#375), "v1:<fn>:<mods>;..." as
+     * stored; RebuildLayer seeds them onto the layer with special_bind. */
+    char specialMods_[HUNMIN_TSF_SPECIAL_MODS_CAP] = "";
     /* ReqMode13's ON/OFF as the layer was last told it (issue #175): the
      * engine's value, not a second setting -- the dialog reads the engine and
      * the engine vetoes this where its data is absent (B3, #169). */

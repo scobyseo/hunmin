@@ -81,10 +81,73 @@ object SpecialFunction {
     }
 
     /* hunmin.h HUNMIN_MOD_* — contract values, pinned by EngineModsTest. */
-    private const val MOD_CTRL = 0x1
-    private const val MOD_ALT = 0x2
-    private const val MOD_GUI = 0x4
-    private const val MOD_SHIFT = 0x8
+    const val MOD_CTRL = 0x1
+    const val MOD_ALT = 0x2
+    const val MOD_GUI = 0x4
+    const val MOD_SHIFT = 0x8
+}
+
+/**
+ * Stored overrides of the engine's function -> modifier table (SPEC-MODES §E5,
+ * amended 2026-12-06 by issue #375).
+ *
+ * A frontend never invents the table: the engine ships the defaults
+ * (AUTOSWITCH = Ctrl, VOICE = Alt) and resolves a chord from it. What is
+ * stored here is only the person's override, applied onto every fresh layer
+ * with `hunmin_buffered_preedit_special_bind()` -- the engine's one value is
+ * what the dialog and the key hook both read back.
+ *
+ * The string uses the same grammar as the key bindings (`v1:<a>:<b>`, entries
+ * joined by ';', decimal, an absent entry = the engine default). Here `<a>` is
+ * the special function number and `<b>` its HUNMIN_MOD_* bits; unparseable
+ * entries are skipped rather than guessed at, matching `KeyBinding.decode`.
+ */
+object SpecialBindings {
+    const val PREF_KEY = "special_mods"
+
+    fun parse(raw: String?): Map<Int, Int> {
+        if (raw.isNullOrEmpty()) return emptyMap()
+        val out = LinkedHashMap<Int, Int>()
+        for (part in raw.split(';')) {
+            if (part.isEmpty()) continue
+            val fields = part.split(':')
+            if (fields.size != 3 || fields[0] != "v1") continue
+            val fn = fields[1].toIntOrNull() ?: continue
+            val mods = fields[2].toIntOrNull() ?: continue
+            if (fn <= 0 || mods < 0) continue
+            out[fn] = mods
+        }
+        return out
+    }
+
+    fun encode(map: Map<Int, Int>): String =
+        map.entries.sortedBy { it.key }.joinToString(";") { "v1:${it.key}:${it.value}" }
+
+    /** The stored modifier for [fn], or null when the engine's default applies. */
+    fun stored(store: KeyBindingRepository, fn: Int): Int? =
+        parse(store.read(PREF_KEY))[fn]
+
+    fun set(store: KeyBindingRepository, fn: Int, mods: Int?) {
+        val map = parse(store.read(PREF_KEY)).toMutableMap()
+        if (mods == null) map.remove(fn) else map[fn] = mods
+        store.write(PREF_KEY, encode(map))
+    }
+
+    /** Seed the stored overrides onto [adapter]; an absent entry leaves the
+     *  engine's default in force. */
+    fun apply(adapter: HunminAdapter, store: KeyBindingRepository) {
+        if (!adapter.isUsable) return
+        for ((fn, mods) in parse(store.read(PREF_KEY))) adapter.specialBind(fn, mods)
+    }
+
+    /** The modifier choices the settings dialog offers, in hunmin.h bits. */
+    fun choices(): List<Pair<String, Int>> = listOf(
+        "Ctrl" to SpecialFunction.MOD_CTRL,
+        "Alt" to SpecialFunction.MOD_ALT,
+        "Shift" to SpecialFunction.MOD_SHIFT,
+        "Ctrl+Alt" to (SpecialFunction.MOD_CTRL or SpecialFunction.MOD_ALT),
+        "Win" to SpecialFunction.MOD_GUI,
+    )
 }
 
 /**

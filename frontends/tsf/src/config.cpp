@@ -76,6 +76,33 @@ static void loadToggleKeys(HKEY root, char *dst) {
     copyStr("", dst, HUNMIN_TSF_TOGGLE_KEYS_CAP); /* nothing configured: env empty + registry miss */
 }
 
+/* The stored special-function modifier overrides (#375): env wins, then the
+ * registry string, then "" (nothing stored -> the engine's defaults). A distinct
+ * buffer from loadSlot's envBuf, whose 64-byte copy would truncate this slot. */
+static int loadSpecialMods(HKEY root, char *dst) {
+    char envBuf[HUNMIN_TSF_SPECIAL_MODS_CAP];
+    if (GetEnvironmentVariableA(HUNMIN_TSF_ENV_SPECIAL_MODS, envBuf, (DWORD)sizeof(envBuf)) > 0 && envBuf[0] != '\0') {
+        copyStr(envBuf, dst, HUNMIN_TSF_SPECIAL_MODS_CAP);
+        return 0;
+    }
+    if (root) {
+        HKEY key = nullptr;
+        if (RegOpenKeyExA(root, HUNMIN_TSF_CONFIG_ROOT_RELPATH, 0, KEY_READ, &key) == ERROR_SUCCESS) {
+            DWORD type = 0;
+            BYTE buf[HUNMIN_TSF_SPECIAL_MODS_CAP];
+            DWORD size = (DWORD)sizeof(buf);
+            LONG got = RegQueryValueExA(key, HUNMIN_TSF_REGVAL_SPECIAL_MODS, nullptr, &type, buf, &size);
+            RegCloseKey(key);
+            if (got == ERROR_SUCCESS && type == REG_SZ && (int)size > 0 && buf[0] != '\0') {
+                copyStr((const char *)buf, dst, HUNMIN_TSF_SPECIAL_MODS_CAP);
+                return 1;
+            }
+        }
+    }
+    copyStr("", dst, HUNMIN_TSF_SPECIAL_MODS_CAP);
+    return 0;
+}
+
 /* A flag slot: the same env -> registry -> default chain, parsed as "1" = on.
  * Anything else (absent, empty, a typo) means OFF, which is the B3 default and
  * the fail-closed direction: a corrupted store must not enable a feature nobody
@@ -108,6 +135,9 @@ extern "C" int hunmin_tsf_config_load(HKEY root, HunminTsfConfig *out) {
      * the registry must not silently change the unit. */
     if (strcmp(out->commitUnit, "syllable") != 0)
         snprintf(out->commitUnit, HUNMIN_TSF_COMMIT_UNIT_CAP, "%s", "word");
+    /* The stored function->modifier overrides (#375), applied onto the layer at
+     * rebuild so the key hook and the dialog read the same bound chord. */
+    fromReg += loadSpecialMods(root, out->specialMods);
     /* ReqMode13's ON/OFF (issue #175), written by the settings dialog and read
      * once per Activate/Apply. OFF unless the store says "1" (B3). */
     out->autoswitch = loadFlag(root, HUNMIN_TSF_ENV_AUTOSWITCH, HUNMIN_TSF_REGVAL_AUTOSWITCH);
@@ -119,7 +149,8 @@ extern "C" BOOL hunmin_tsf_config_save(HKEY root, const HunminTsfConfig *cfg) {
         return FALSE;
     if (memchr(cfg->hangulLayout, '\0', HUNMIN_TSF_LAYOUT_ID_CAP) == nullptr || memchr(cfg->latinLayout, '\0', HUNMIN_TSF_LAYOUT_ID_CAP) == nullptr ||
         memchr(cfg->toggleKeys, '\0', HUNMIN_TSF_TOGGLE_KEYS_CAP) == nullptr || memchr(cfg->hanjaKey, '\0', HUNMIN_TSF_HANJA_KEY_CAP) == nullptr ||
-        memchr(cfg->commitUnit, '\0', HUNMIN_TSF_COMMIT_UNIT_CAP) == nullptr)
+        memchr(cfg->commitUnit, '\0', HUNMIN_TSF_COMMIT_UNIT_CAP) == nullptr ||
+        memchr(cfg->specialMods, '\0', HUNMIN_TSF_SPECIAL_MODS_CAP) == nullptr)
         return FALSE; /* unterminated field: reject, never truncate */
     HKEY key = nullptr;
     if (RegCreateKeyExA(root, HUNMIN_TSF_CONFIG_ROOT_RELPATH, 0, nullptr, 0, KEY_WRITE, nullptr, &key, nullptr) != ERROR_SUCCESS)
@@ -130,13 +161,14 @@ extern "C" BOOL hunmin_tsf_config_save(HKEY root, const HunminTsfConfig *cfg) {
     struct {
         const char *name;
         const char *value;
-    } vals[6] = {{HUNMIN_TSF_REGVAL_HANGUL, cfg->hangulLayout},
+    } vals[7] = {{HUNMIN_TSF_REGVAL_HANGUL, cfg->hangulLayout},
                  {HUNMIN_TSF_REGVAL_LATIN, cfg->latinLayout},
                  {HUNMIN_TSF_REGVAL_TOGGLE, cfg->toggleKeys},
                  {HUNMIN_TSF_REGVAL_HANJAKEY, cfg->hanjaKey},
                  {HUNMIN_TSF_REGVAL_COMMITUNIT, cfg->commitUnit},
-                 {HUNMIN_TSF_REGVAL_AUTOSWITCH, autoswitchText}};
-    for (int i = 0; i < 6; ++i) {
+                 {HUNMIN_TSF_REGVAL_AUTOSWITCH, autoswitchText},
+                 {HUNMIN_TSF_REGVAL_SPECIAL_MODS, cfg->specialMods}};
+    for (int i = 0; i < 7; ++i) {
         if (RegSetValueExA(key, vals[i].name, 0, REG_SZ, (const BYTE *)vals[i].value, (DWORD)strlen(vals[i].value) + 1) != ERROR_SUCCESS) {
             RegCloseKey(key);
             return FALSE;
