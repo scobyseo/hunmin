@@ -125,7 +125,7 @@ A decision request may not precede slots 1-3: asking "which do you prefer" befor
 the requirement and the failing layer are on the table is what makes a person who
 has the judgement unable to use it.
 
-## 3. Premise check — at the start, and after any fetch or rebase
+## 3. Premise check — at the start, after any fetch or rebase, and at merge
 
 1. Run `tools/agent-brief.sh <issue>`: it prints the issue and (if stated) its
    premises and out-of-scope lines, the paths it names and whether they exist, the
@@ -136,6 +136,11 @@ has the judgement unable to use it.
    filed.
 3. If a premise changed, say so **before** executing, and say which line of the
    issue it invalidates.
+4. At merge, run the same comparison outward:
+   `gh api 'repos/scobyseo/hunmin/issues?state=open&per_page=100' --jq '.[] | "\(.number)\t\(.title)"'`
+   lists the candidates, and `tools/agent-brief.sh <n>` reads one. Which issues
+   count, and the comment owed to each, are AGENTS.md "Merge is a coordination
+   point, not the end of the task" — the rule lives there, not here.
 
 This is the mechanism the maintainer named as missing: an issue written with enough
 context, then overtaken by later commits, silently measures the wrong thing.
@@ -187,6 +192,8 @@ method while the agent diagnosed, and both of them paid for it.
 
 - was the contract stated, and did the deliverable match it?
 - did any premise change mid-task, and was it reported before the work moved?
+- which open issues did this diff change, and is each named in the PR body (before
+  merge) or commented on (after)?
 - how many units went the wrong way, and which section above would have caught it?
 - **does `git status` show anything uncommitted?** A fix left in the worktree is
   invisible to `master` and to the next session: on 2026-11-28 the counterfactual

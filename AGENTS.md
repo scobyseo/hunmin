@@ -489,6 +489,25 @@ RECORD_AUDIO permission request`.
   `Fixes #N` in the PR body links the PR to the issue; the issue itself is closed
   only after verification has passed.
 
+**Merge is a coordination point, not the end of the task.** A diff lands in a
+tree that other open issues were written against, so the merge carries an
+outward check as well as an inward one:
+
+- **Before the merge**, the PR body names every open issue the diff touches, one
+  line each with the tree fact: the issue's Verification now asserts something
+  this diff makes true or false, a count/path/premise its body states has moved,
+  a REQ row or board assertion it cites changed state, or the diff forecloses the
+  approach it proposes. An issue the diff does not touch is not named.
+- **After the merge**, each named issue gets one comment naming the PR and the
+  tree fact. The comment reports; it does not restate the diff, ask for a
+  decision, or close anything — a PR closes at most one issue, and the
+  maintainer closes issues.
+
+This is the merge-side half of the premise check (protocol §3), and why it is
+written down: a change that silently makes another issue's premise stale costs
+that issue a whole task. A broadcast to every open issue is the opposite failure
+and is not this rule.
+
 **Evidence and audit.**
 
 - Every task issue carries a **Verification** checklist naming the command or

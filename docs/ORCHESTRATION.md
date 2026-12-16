@@ -255,6 +255,8 @@ Constraints:
 - Do NOT change <boundary> to make this pass. A failure here IS the measurement.
 - Do NOT touch libhunmin/, libhunmin/data/, the ABI symbol list, or any golden.
 - Do NOT merge to master. Do NOT close the issue -- the maintainer closes issues.
+- Report in `worker_done` the open issues this change affects: one line each
+  (number + the tree fact). Do not comment on them; do not close them.
 - Host setup: export JAVA_HOME=…, ANDROID_HOME=…, ANDROID_NDK=…
 - `data-selfcheck` is red in a fresh worktree regardless; it needs the gitignored
   국립국어원 dump. Do not read it as your regression.
