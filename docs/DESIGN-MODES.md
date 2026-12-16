@@ -113,7 +113,7 @@ Three consequences for this document:
   assignment (which modifier carries which function); each frontend maps it to its own
   keycode (KANA 218 / `LANGUAGE_SWITCH` / bare `ALT_RIGHT`; `VK_HANGEUL`; fcitx5's
   `FcitxKey_Hangul`, which needs the trigger-ownership answer first — collision map:
-  `docs/OPTIONS-MEASURED.md` §E5-2).
+  `docs/OPTIONS-MEASURED.md` §KEY-ASSIGN-2).
 
 Still open, and named in the ruling record: which modifier carries which function,
 whether the addon may shadow fcitx5's default `Hangul` trigger, and where a changed

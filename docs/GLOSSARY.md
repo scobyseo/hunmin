@@ -97,7 +97,9 @@ old `R9`/`R11`/`R12` shorthand for them was exported as `ReqMode9`/`ReqMode11`/
 | E2 | `MODES-buffer-cap` | `docs/SPEC-MODES.md` §2 — buffer extension cap |
 | E3 | `MODES-short-word-threshold` | `docs/SPEC-MODES.md` §2 — short-word threshold |
 | E4 | `MODES-metric-pass-line` | `docs/SPEC-MODES.md` §2 — metric pass line |
-| E5 | `MODES-key-assignment` | `docs/SPEC-MODES.md` §2 — assignment of the Hangul/English key |
+| E5 (SPEC-MODES §2) | `MODES-key-assignment` | `docs/SPEC-MODES.md` §2 — assignment of the Hangul/English key |
+| E5 (OPTIONS-MEASURED §) | `KEY-ASSIGN` | `docs/OPTIONS-MEASURED.md` — the 한/영 key: what each single-press / compound-press assignment costs |
+| E5-0 … E5-7 (OPTIONS-MEASURED §) | `KEY-ASSIGN-0` … `KEY-ASSIGN-7` | same doc — the seven subsections: premises, frontends, collision map, options, ruling inputs, summary, shared rule, provenance |
 | E6 | `MODES-display-flicker` | `docs/SPEC-MODES.md` §2 — display method, the flicker (도깨비) |
 | E7 | `MODES-android-windows-identity` | `docs/SPEC-MODES.md` §2 — identical behaviour on Android/Windows |
 | E8 | `MODES-compound-marker` | `docs/SPEC-MODES.md` §2 — a Sino-Korean compound marker is not a delimiter |
@@ -140,5 +142,5 @@ they never meant what the rows above meant: the Android test tiers `E0`-`E4`
 (`docs/TESTING.md`); the symbol curation gates `G1`/`G2`/`G3` in
 `docs/DESIGN-ANDROID-SYMBOL-GESTURES.md`; the pass-line metric shapes
 `T1`/`T2`/`T3` in `docs/MODES-MEASUREMENT.md` §2; the symbol criteria `R1`-`R3`
-in `docs/DESIGN-ANDROID-SYMBOL-GESTURES.md`; `docs/OPTIONS-MEASURED.md`'s own
-`E5`/`E5-0`..`E5-7` section numbering; and the board ids `B1`-`B9`, `M1`-`M5`.
+in `docs/DESIGN-ANDROID-SYMBOL-GESTURES.md`; and the board ids `B1`-`B9`,
+`M1`-`M5`.

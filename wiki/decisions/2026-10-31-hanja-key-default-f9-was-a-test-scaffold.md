@@ -17,7 +17,7 @@ confidence: high
 Ties off the F9 question that `docs/SPEC-MODES.md` §MODES-key-assignment carried as a constraint and that
 the 2026-10-31 measurement found false in both halves
 ([[2026-10-31-han-eng-modifier-compound-special-functions]] records the sibling ruling;
-the measurement is `docs/OPTIONS-MEASURED.md` §E5-0).
+the measurement is `docs/OPTIONS-MEASURED.md` §KEY-ASSIGN-0).
 
 **Maintainer, 2026-10-31** (verbatim):
 

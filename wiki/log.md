@@ -822,9 +822,9 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   maintainer's two sentences verbatim (compound = the special-function namespace, on all
   three frontends; default behaviour, composition selectable in the config dialog), and
   the sub-decisions that were *not* made, listed rather than absorbed.
-- Consequential updates, not wiki actions: `docs/SPEC-MODES.md` 짠E5 (assignment decided
+- Consequential updates, not wiki actions: `docs/SPEC-MODES.md` §MODES-key-assignment (assignment decided
   ??`[D]`, remaining parameters named), `docs/DESIGN-MODES.md` 짠3 (the hook's
-  allocation), `docs/OPTIONS-MEASURED.md` 짠E5 header row (짠E5-3's option 1/2 family is
+  allocation), `docs/OPTIONS-MEASURED.md` §KEY-ASSIGN header row (§KEY-ASSIGN-3's option 1/2 family is
   what was chosen; the modifier-per-function slot stays open), `docs/REMAINING-WORK.md`
   B4 (the "assignment still open" clause is superseded).
 - No implementation: the tree has no `autoswitch` option and no compound hook on any of

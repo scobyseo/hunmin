@@ -1006,7 +1006,7 @@ So: a single press is the manual Hangul/English switch; a modifier held with 한
 and the composition is **selectable in the config dialog** — i.e. remappable, through the
 surface each frontend already has. The ruling is recorded in
 `wiki/decisions/2026-10-31-han-eng-modifier-compound-special-functions.md`; the priced
-options and the per-platform collision map are `docs/OPTIONS-MEASURED.md` §E5.
+options and the per-platform collision map are `docs/OPTIONS-MEASURED.md` §KEY-ASSIGN.
 
 **What the ruling left as parameters, not as requirement gaps** (each is still open and
 each is the maintainer's): ~~which modifier carries which function~~ **decided the same day** —
@@ -1060,13 +1060,13 @@ say which. This ruling closes it:
 The two platform limits are measurements, not rules, and are recorded outside this item:
 the compound can only be claimed where a watcher runs before the host's own hotkey, and
 whether a bare modifier can be one of those hotkeys is not measured yet
-(`docs/OPTIONS-MEASURED.md` §E5-2 addendum 2).
+(`docs/OPTIONS-MEASURED.md` §KEY-ASSIGN-2 addendum 2).
 
 The sentence the earlier revision of this item rested on — that F9 is occupied by the
 preprocessing expression and that Android has no AOSP keycode — was measured 2026-10-31
 and **neither half holds as stated**: F9 is no layout key and the 전처리수식 keys are
 `flags` overrides, and `KeyEvent.KEYCODE_F9` is 139. What constrains the assignment is the
-per-platform collision map (`docs/OPTIONS-MEASURED.md` §E5-2).
+per-platform collision map (`docs/OPTIONS-MEASURED.md` §KEY-ASSIGN-2).
 
 **ReqMode13 added one more requirement to this item.** The assignment is now shown
 verbatim as instructions in the UI (surface B), so **there is not a single
@@ -1103,7 +1103,7 @@ actually works diverge, that is not allowed:
 **What is a measurement:** the assignment itself was a design decision, not a
 measurement target, and it is now ruled; the constraint that was supposed to
 precede it (Android/F9) did not hold and was corrected instead of confirmed
-(measurement: `docs/OPTIONS-MEASURED.md` §E5-0). ~~The default is decided from
+(measurement: `docs/OPTIONS-MEASURED.md` §KEY-ASSIGN-0). ~~The default is decided from
 the result of a usability evaluation.~~ The auto-switch *on/off* default was
 ruled on 2026-10-11 (OFF until 0.3, data-gated; see MODES-key-assignment's default bullet above and
 the wiki decision page) — no usability evaluation was needed for it, and none is

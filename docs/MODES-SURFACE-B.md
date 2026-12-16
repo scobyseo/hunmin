@@ -125,7 +125,7 @@ tree should assert the refused write instead, as the engine's tier-A cases do.
 
 - **Making the key actually fire.** On fcitx5 the addon dispatches no special-function
   chord at all, so the row is currently the only surface that flips the state; the
-  measured cost of the fix is [`docs/OPTIONS-MEASURED.md` §E5-2 addendum 2](docs/OPTIONS-MEASURED.md#E5-2-addendum-2-the-chord-executed-on-this-host-measured-2026-11-01).
+  measured cost of the fix is [`docs/OPTIONS-MEASURED.md` §KEY-ASSIGN-2 addendum 2](docs/OPTIONS-MEASURED.md#KEY-ASSIGN-2-addendum-2-the-chord-executed-on-this-host-measured-2026-11-01).
 - **The switch itself** (#164's ruling), the OFF-never-changes-behaviour invariant (#179)
   and the three-frontend equivalence test (#180).
 
@@ -136,4 +136,4 @@ Measured 2026-11-01 on this host: fcitx5 5.1.19 from the `hunmin-fcitx5-dev` pre
 `AutoswitchAnnotation` text read back out of `Configuration::dumpDescription()`. What was
 **read, not run**: Android's rows (`frontends/android/app/src/main/java/org/hunmin/ime/OverlayActivity.kt`)
 and TSF's dialog — no device, no Windows host in this session. The fcitx5 dispatch
-measurement lives in `docs/OPTIONS-MEASURED.md` §E5-2 addendum 2, not here.
+measurement lives in `docs/OPTIONS-MEASURED.md` §KEY-ASSIGN-2 addendum 2, not here.

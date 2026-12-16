@@ -243,7 +243,7 @@ Cited, not restated — each carries its own content and its own state.
 | Issue | Gate | State |
 |---|---|---|
 | #1 — B8, the keystore path | packaging the signed APK | **Closed 2026-10-13.** Ruling: `wiki/decisions/2026-10-13-b8-keystore-path-resolved.md` |
-| #2 — B4, the E5 한/영 key | 0.1's Android behaviour | **Closed 2026-10-11.** Ruling: `wiki/decisions/2026-10-12-auto-toggle-disabled-by-default-in-0-1.md` |
+| #2 — B4, the key assignment (`MODES-key-assignment`) | 0.1's Android behaviour | **Closed 2026-10-11.** Ruling: `wiki/decisions/2026-10-12-auto-toggle-disabled-by-default-in-0-1.md` |
 | #3 — B9, the ReqMode8/ReqMode3 contradiction | shipping one architecture description | **Closed 2026-10-14.** Ruling: `wiki/decisions/2026-10-13-r8-mode-guessing-is-adaptor-owned.md`; see also `docs/architecture.md` |
 | #4 — the ReqMode8 shrinker path end-to-end | release-build confidence | **Closed**; measured 2026-10-11, procedure in §3.2's pointer |
 | #5 — tier E3 device sign-off | the P5 gate | **Closed 2026-10-11**; the device rows remain unticked (§4) |
