@@ -2,7 +2,7 @@
 
 Status: **design and measurement record**, not a requirement home. The
 requirement is `docs/SPEC-TSF.md#§TSF19`; the shared decision function is
-`libhunmin/include/hunmin/editor_hint.h`. The platform split and the R3 ruling
+`libhunmin/include/hunmin/editor_hint.h`. The platform split and the HINT-engine-role ruling
 are recorded in issue #344's comment and in
 `docs/DESIGN-ANDROID-INPUT-HINTS.md#§9 Ruling questions` (on the parallel,
 unmerged #333 branch). Requirement prose is not restated here.
@@ -36,7 +36,7 @@ Both `OnTestKeyDown` and `OnKeyDown` answer the same way, because a host that
 accepts a test-phase claim never calls the down phase.
 
 Only the password family bypasses. Autoswitch policy for URL/email/numeric is
-#333 §9 R5 and stays open, so those hints are mapped and reported but do not
+#333 §9 HINT-email-uri-judgement and stays open, so those hints are mapped and reported but do not
 change behaviour. `IS_PRIVATE` is mapped but is not treated as a password
 decision. Fail-open is the rule: a missing property or unknown scope is
 `HUNMIN_EDITOR_HINT_DEFAULT`.

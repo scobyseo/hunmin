@@ -140,7 +140,7 @@ When the context advertises a password-family InputScope (`IS_PASSWORD`,
 numeric/alphanumeric password or PIN scopes), both key phases pass the key to
 the application unchanged: no composition starts, an in-flight composition is
 purged without delivery, and no judgement runs. Other scopes are mapped and
-reported but keep the ordinary composition path. *Ruling:* issue #333 §9 R3,
+reported but keep the ordinary composition path. *Ruling:* issue #333 §9 HINT-engine-role,
 2026-11-29 — the frontend owns the hint mode, the DECISION LOGIC is shared as
 a pure function, and there is no engine mode flag or ABI change.
 

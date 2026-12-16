@@ -20,11 +20,11 @@ a REQ id exists only after the corresponding SPEC entry and REQ-MAP row land.
 
 ## 1. What 0.4 leaves open, and what that means for 0.5
 
-- **Input hints.** R3 is ruled: each frontend reads its own signal, a single
+- **Input hints.** HINT-engine-role is ruled: each frontend reads its own signal, a single
   pure function decides, and the engine gains no mode flag or ABI symbol
-  (#333 §9 R3). The Windows half now reads `GUID_PROP_INPUTSCOPE` and suppresses
+  (#333 §9 HINT-engine-role). The Windows half now reads `GUID_PROP_INPUTSCOPE` and suppresses
   composition in secure fields (`docs/SPEC-TSF.md#§TSF19`); the Linux half
-  (#343) and the Android surface (#333) are separate lanes. R1, R2 and R4–R8
+  (#343) and the Android surface (#333) are separate lanes. HINT-numeric-surface, HINT-numeric-key-set and HINT-password-surface–HINT-enter-keycap-and-caps
   are still open. `engine-measured`.
 - **Autocomplete.** #308 defines a mid-eojeol suggestion feature distinct from
   the whole-buffer Hanja path. The candidate API (`hunmin_suggest_*`) and three
@@ -60,7 +60,7 @@ observable that will close the resulting issue.
 |---|---|---|---|---|---|---|
 | P05-AC-GATE | Autocomplete ruling: when to show, what to suggest, how many, what selection does to the buffer | #308 | API and three candidate windows exist; no REQ and four unruled questions (`engine-measured`) | maintainer answers #308’s four questions **and** rules whether 0.5 exists; REQ entry + REQ-MAP row written first | `[engine] autocomplete ruling gate (question)` | a SPEC id and a map row; no code |
 | P05-AC-LEX | Completion lexicon with provenance, licence, search key and `doctor.py` rule | #308; `docs/SPEC-SCHEMA.md` | `krdict` is shaped for Hanja lookup; bulk corpora stay outside the repository (`engine-measured`) | P05-AC-GATE ruling names the source and its terms | `[data] completion lexicon provenance and schema (task)` | `schema-contract`, `tools/doctor.py`; provenance beside the artefact |
-| P05-AC-POLICY | Extend the shared pure hint policy with a completion filter/suppression answer; keep the mechanism in each frontend | #333 §9 R3; #344; #343 | only password bypass is ruled (`TSF19`); URL/email judgement is #333 §9 R5 (`engine-measured`) | REQ row exists; R5 decision recorded; TSF and Linux signal tables recorded | `[frontend] shared hint-to-completion policy (task)` | `tsf-test` plus the Linux/Android lanes; no new engine mode flag |
+| P05-AC-POLICY | Extend the shared pure hint policy with a completion filter/suppression answer; keep the mechanism in each frontend | #333 §9 HINT-engine-role; #344; #343 | only password bypass is ruled (`TSF19`); URL/email judgement is #333 §9 R5 (`engine-measured`) | REQ row exists; R5 decision recorded; TSF and Linux signal tables recorded | `[frontend] shared hint-to-completion policy (task)` | `tsf-test` plus the Linux/Android lanes; no new engine mode flag |
 | P05-AC-UI | Render a `completion` candidate kind through the existing windows on all three frontends | #308; `libhunmin/include/hunmin.h` | candidate windows exist; fcitx5’s adapter is near FE11’s thin-adapter budget (`engine-measured`; #308's size estimate is not a measurement) | ABI acceptance if a new symbol is needed; P05-AC-LEX and P05-AC-POLICY | `[frontend] completion candidates through the existing window (task)` | three frontend candidate tests; `tools/ci-time-budget.sh` before adding them |
 | P05-T4-CARRY | Track 4 leftovers: pass line, remainder handling, window re-open per frontend | #286/#301; `docs/OPTIONS-MEASURED.md#HPX-3` | HPX measurement exists; the ruling values do not (`engine-measured`) | maintainer rules the pass line and ABI contract; 0.4 close review says what actually shipped | `[0.5] Track 4 carry-in: <named decision> (task)` | engine prefix test + frontend re-open tests; `abi` |
 | P05-T2-CARRY | Implementation of the design #339 selects (hint / explicit trigger / stem+particle) | #339 | case-set measurement is the track’s purpose; no design is selected (#339) | maintainer selects a design from the measured case set; REQ row for the new behaviour | `[engine] implement the selected T2 design (task)` | the same case set used for the comparison; `ctest -j16 -LE slow` |
@@ -90,7 +90,7 @@ here”. If two rows describe one design, merge them rather than filing twice.
 | date | source | slug added or changed | what the signal was |
 |---|---|---|---|
 | 2026-12-05 | maintainer ruling "1 -> 0.5로 보내자"; #380, #381 | P05-LID, P05-TYPO | 둘 다 0.4가 아니라 다음 마일스톤 — `docs/USABILITY-0.4-PLAN.md` §3.1/§11/§12/§13/§14.4를 그 판정에 맞춤 |
-| 2026-11-29 | #344 comment (R3) and this tree | P05-AC-GATE, P05-AC-POLICY, P05-LIVE-HINT | shared pure policy ruled; only password bypass implemented; live table absent |
+| 2026-11-29 | #344 comment (HINT-engine-role) and this tree | P05-AC-GATE, P05-AC-POLICY, P05-LIVE-HINT | shared pure policy ruled; only password bypass implemented; live table absent |
 | 2026-12-06 | maintainer constraints (no cross-product comparison; local-only personal log; one evaluator) and the 0.4 usability research pass | P05-REPORT, P05-EVIDENCE, P05-KEY-GEOM-HEATMAP, P05-POSTHOC, P05-MULTI-CANDIDATE, P05-DELETION-OVERSHOOT, P05-SAME-TEXT-RETYPE, P05-SURFACE-TRANSFER, P05-DEVICE-PERSON-OFFSET | #378, #379, #382 moved out of 0.4; the maintainer's post-hoc-correction and multi-candidate ideas recorded with their gaps |
 
 ## 4. Handoff at the 0.4 release

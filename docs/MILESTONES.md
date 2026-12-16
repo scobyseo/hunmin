@@ -378,7 +378,7 @@ a reproduced number (findings, not rulings — same session page carries the det
   (unverified observation; needs a frontend and a reproduction).
 
 Improvement therefore means firing more *correctly*, not firing more — success stays
-R11/R12's keystroke aim with repairs priced in (`docs/SPEC-MODES.md` R11/R12). The
+ReqMode11/ReqMode12's keystroke aim with repairs priced in (`docs/SPEC-MODES.md` §ReqMode11/§ReqMode12). The
 harness (`tools/modes-metrics.py`, ctest `modes-metrics-selfcheck`) emits the quantities
 below; no new harness is needed for G1–G2. Issue #307 carries the domain-mode discussion.
 
@@ -412,7 +412,7 @@ SPEC decision and is not folded into these gates.
 text); aggregation (per-sentence mean vs corpus-wide ratio); assumed repair cost
 `k`; whether a repair counts as a manual intervention; two numbers or three for
 MODES-metric-pass-line/B2; data-absent precondition statement; the numeric G1–G4 lines themselves;
-R9 threshold re-basing now that `hangul_valid` is structural; second-dictionary
+ReqMode9 threshold re-basing now that `hangul_valid` is structural; second-dictionary
 distribution shape; `word_cap`/`judge_timing` settings rows; app preedit-tolerance
 measurement.
 
