@@ -915,7 +915,7 @@ traffic in that window, so the duration is consistent with it, not proof of whic
 fetch hung; and that the other two non-success runs are unrelated to CI
 reliability, only that they are not this step.
 
-## 6. The local budgets were already over on master; the T3-3 delta (2026-11-22)
+## 6. The local budgets were already over on master; the TRACK-android-keypads-3 delta (2026-11-22)
 
 Measured for issue #299 before pushing its tests, on this host (16 cores,
 ANDROID_HOME/JAVA_HOME/ANDROID_NDK set, no ANDROID_SERIAL — so tier E2 skips
@@ -924,7 +924,7 @@ in the budget runs exactly as it does on a host with no device):
 | tree | inner `-LE slow` (budget 30 s) | slow `-L slow` (budget 60 s) |
 |---|---|---|
 | master `9cb066c`, green baseline | **38.0 s** (127%) | **90.7 s** (151%) |
-| task branch (T3-3 phase 1+2) | 38.1 s (+0.1 s) | 98.0 s (+7.3 s) |
+| task branch (TRACK-android-keypads-3 phase 1+2) | 38.1 s (+0.1 s) | 98.0 s (+7.3 s) |
 | task branch FINAL (KP12–KP17, pre-PR) | 40.2 s (+2.2 s) | 116.8 s (+26.1 s) |
 
 Two findings, neither smoothed over:
@@ -936,7 +936,7 @@ Two findings, neither smoothed over:
   baseline. Rebuilding the shim (`tools/build-host-jni.sh`, the documented
   remedy) produced the green baseline above. A baseline measured on a red
   tree is not a baseline.
-- **The T3-3 delta grew to +2.2 s inner / +26.1 s slow at the final pre-PR
+- **The TRACK-android-keypads-3 delta grew to +2.2 s inner / +26.1 s slow at the final pre-PR
   measurement**: 26 new E1 JVM tests (the lane is ~24 s total) plus ~600 lines
   of new Kotlin compiled in EACH android-mutations sandbox build — the
   dominant cost, inherent to adding the surface, not trimmable without
@@ -954,7 +954,7 @@ section) — measured 305.3 s at the KP14 stage; the KP16 assertions and the ove
 this session (the main checkout has no APK built), so no delta is claimed for
 it; the growth is asserted coverage, and the tier's ctest timeout is 1200 s.
 
-The T3-4 round (#296) adds accessibility-name, haptics and landscape sections
+The TRACK-android-keypads-4 round (#296) adds accessibility-name, haptics and landscape sections
 and was measured at **411 s end to end** on this host (AVD without KVM access —
 `scoby` is not in the `kvm` group, so the system image runs unaccelerated and
 every `input`/`uiautomator` round trip is slow). The three new sections alone
@@ -972,7 +972,7 @@ job, which excludes tier E1 and skips D3, not about these local numbers.
 
 ---
 
-## 7. The T3-4 measurement (2026-11-23, #296), measured WITH a device attached
+## 7. The TRACK-android-keypads-4 measurement (2026-11-23, #296), measured WITH a device attached
 
 §6's numbers were taken with **no device attached**, so tier E2 skipped. This
 host had `emulator-5554` attached and `ANDROID_SERIAL` exported, so the same
@@ -996,7 +996,7 @@ names, both KP21 vibration arms, KP22 rotation) timed **49.4 s** on their own;
 that is this task's entire device cost, and it is inside the tier's 1200 s
 timeout.
 
-The slow tier reads 97.1 s here against §6's 116.8 s at the T3-3 final — that
+The slow tier reads 97.1 s here against §6's 116.8 s at the TRACK-android-keypads-3 final — that
 is **not** a delta claim: the runs differ (a different AVD state, warm Gradle
 caches, and `android-mutations` sandbox builds that this run reused). What
 #296 added to that tier is four JVM cases inside the existing `KeypadModelTest`

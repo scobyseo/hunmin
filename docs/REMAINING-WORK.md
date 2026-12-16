@@ -154,13 +154,13 @@ Ordered so that each step leaves the repo in a state where the next is measurabl
 - **A soft keyboard.** The input view is a layout strip plus a mic, not keys. No priority has
   been assigned to it by anyone; that assignment is a maintainer call. **Assigned
   2026-10-11: it is release 0.4, goal 두벌식 + qwerty + 기호 입력 지원 — see
-  `docs/MILESTONES.md`.** **Built 2026-11-22 (#299, T3-3):** the key grid and the
+  `docs/MILESTONES.md`.** **Built 2026-11-22 (#299, TRACK-android-keypads-3):** the key grid and the
   symbol page are drawn from data, touch enters the hardware key path, and the
   grid auto-shows only without a physical keyboard (KP12, maintainer 2026-11-22).
   Mechanism and verification: `docs/DESIGN-ANDROID-KEYPAD.md`. The UI is the
   decided mockup picture (KP13); the long swipe-left delete with configurable
   키/음절/단어/전체 unit is built (KP14, maintainer request 2026-11-22).
-  **Accessibility, haptics and landscape built 2026-11-23 (#296, T3-4):** every
+  **Accessibility, haptics and landscape built 2026-11-23 (#296, TRACK-android-keypads-4):** every
   keycap announces a name rather than its test identity (KP20 — the identity
   moved to the node's view-id resource name after measuring that the platform
   hierarchy carried `content-desc="key:q"`), a press gives one `KEYBOARD_TAP`
@@ -800,7 +800,7 @@ METRICS-HARNESS-181 | path-present | tools/modes-metrics.py | present | issue #1
 METRICS-LITERAL-PROBE-181 | grep | tools/modes-metrics.py:probe_literals | present | the correction that followed the first run: the replay typed a punctuation character as its own ASCII key, but sin3-p2 types `; " '` as Shift+P / Shift+K / Shift+J, so 30 sentences read as "untypeable" when they are typeable. The map is probed from `hunmin-sim --batch` and a key counts only when it delivers the character AND leaves nothing composing; the selfcheck asserts the map has a key for `;`. Recorded as void numbers in `docs/MODES-MEASUREMENT.md` §6
 METRICS-CORPUS-TOOL-181 | path-present | tools/build-modes-sentences.py | present | issue #181's precondition: the corpus is an argument and its provenance is written by the tool that produced it (source sha256, per-filter drop counts, window, what it does not represent), so the rule that a corpus constructed in-session is void is answerable by re-running the extraction. `--selfcheck` reads the artefact back and fails on an empty or single-script corpus
 METRICS-SELFCHECK-181 | ctest | modes-metrics-selfcheck | registered | the guard that can fail: the OFF arm must round-trip a mixed sentence, the comparator must notice a changed one, the transition count must match a hand count, and the ctypes replay must agree with `hunmin-sim --judge`. Registered in tier-G; the key table caches in the build dir keyed on the layout's sha256 (6.5 s cold, 0.17 s cached)
-# -------------------------------------------  issue #288 (0.4 T1-3: IBus D1/D2, 2026-11-22)
+# -------------------------------------------  issue #288 (0.4 TRACK-linux-standalone-ime-3: IBus D1/D2, 2026-11-22)
 # The frontend is registered only where `ibus-1.0 >= 1.5.26` is found, so the
 # ctest rows below are present in this host's configuration and absent on a host
 # without libibus headers -- the same configuration-dependence the Android rows
@@ -812,7 +812,7 @@ IBUS-FLOOR-288 | grep | CMakeLists.txt:ibus-1.0>=1.5.26 | present | the compile-
 IBUS-D1-288 | ctest | engine-d1-ibus | registered | tier D1, 11 cases through a recording sink: boundary delivery, backspace over a syllable and on empty, the language key, autoswitch ON and OFF, the Hanja list and Return, Escape, flush/reset, a policy change
 IBUS-D1-CORPUS-288 | ctest | engine-d1-ibus-judgement | registered | FE10: replays every case of `tests/golden/judgement-r8.jsonl` (20 cases, including the two `mode: latin` ones fcitx5's lane skips, because this frontend can SET the starting mode) and asserts `step_commits`, `mode_after` and each probe
 IBUS-D2-288 | ctest | engine-d2-ibus-ui | registered | tier D2: the real engine on a private session bus (GTestDBus), asserting `CommitText`, `UpdatePreeditText` (text, character-index cursor, visibility), `UpdateLookupTable` (page size, candidates, cursor) and show/hide, plus that a declined key returns FALSE
-# -------------------------------------------  issue #300 (0.4 T4-1: prefix-match measurement)
+# -------------------------------------------  issue #300 (0.4 TRACK-partial-match-hanja-1: prefix-match measurement)
 # The measurement is recorded, not ruled on: figures and provenance live once in
 # docs/OPTIONS-MEASURED.md §HPX; the corpus artefacts are sha256-pinned outside the
 # repository. The row asserts the tool's guard, which needs no corpus and no engine.

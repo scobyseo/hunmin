@@ -303,7 +303,7 @@ JNI cannot return a struct, so a key's answer is three reads of layer state:
 through `hunmin_buffered_preedit_external_text`, which delivers the word first
 and then the engine's pass-through, keeping invariant 5's ordering.
 
-**IBus, 0.4 T1 (issue #288).** The IBus frontend is split in two files on
+**IBus, 0.4 TRACK-linux-standalone-ime (issue #288).** The IBus frontend is split in two files on
 purpose. `hunmin_state.c` is the key path and includes no IBus header: it holds
 the `hunmin_buffered_preedit`, maps `hunmin_key_event` to the layer, performs the
 judgement's mode half and owns the Hanja list, and reports what happened to a
@@ -682,7 +682,7 @@ normalisation.
 | ReqMode8 language detection | no: the engine judges, the adapter acts | no: same | no: same | resolved 2026-11-01 (#164) — the judgement is the engine's for all three, and each frontend performs only the switch its host allows |
 | voice / external text | — | yes | — | allowed, but invariant 5 is exercised on one frontend only |
 
-**Candidate-window keys, Hanja list (T4-2).** Where a frontend has a hardware
+**Candidate-window keys, Hanja list (TRACK-partial-match-hanja-2).** Where a frontend has a hardware
 candidate window (fcitx5, IBus, TSF), `Left`/`Right` step the Hanja match length
 shorter/longer and `Up`/`Down` move the candidate cursor; the two pairs used to
 be duplicates, which is why the reassignment costs no reachable action.
@@ -691,7 +691,7 @@ average (measured 2026-12-06). Android's Hanja UI is a dialog
 (`OverlayActivity`), not a candidate window, so the same action is a control
 there, not a key.
 
-**The FE21 conversion session (T4-3, issue #303).** The core owns the session
+**The FE21 conversion session (TRACK-partial-match-hanja-3, issue #303).** The core owns the session
 state machine (`hunmin_conversion_*` in `libhunmin/src/candidate_tables.c`):
 the round's buffer, the converted prefixes, the UTF-8 span split, the re-open
 decision and finish/cancel, so the four frontends cannot drift on any of them.
@@ -703,7 +703,7 @@ display) and Android carries the same handle through JNI; the layer still
 holds the round's Hangul, so the Hanja key can undo every round without
 touching surrounding text (I9). Android's dialog is a separate activity: a
 selection broadcasts the row index and the service re-opens the dialog on the
-remainder; the dialog's two step controls broadcast the T4-2 step, and
+remainder; the dialog's two step controls broadcast the TRACK-partial-match-hanja-2 step, and
 Back/cancel broadcasts the one-gesture undo. The pre-FE21 last-syllable
 fallback (`docs/SPEC-TSF.md#§TSF10`) runs only when no prefix of the buffer has
 a candidate; a prefix match -- including the first syllable -- is the round,
@@ -747,7 +747,7 @@ Not on this list, deliberately: the per-frontend key mapping, the presentation
 APIs, and TSF's two delivery modes. Those are the differences §3 permits, and
 normalising them would be the thing that reintroduces drift.
 
-### 8.4 The fourth frontend: IBus (0.4 T1, added 2026-11-22)
+### 8.4 The fourth frontend: IBus (0.4 TRACK-linux-standalone-ime, added 2026-11-22)
 
 §8.1 and §8.2 were measured over three frontends and are left as that dated
 record. The IBus engine's rows against them:

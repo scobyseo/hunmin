@@ -1570,7 +1570,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   anchor had drifted from the trace call's current shape. Created
   [[2026-11-22-t3-2-symbol-data-and-issue-alignment]]; index updated.
 
-## [2026-11-22] create | T3-3 soft keyboard UI session record
+## [2026-11-22] create | TRACK-android-keypads-3 soft keyboard UI session record
 
 - Created [[2026-11-22-t3-3-soft-keyboard-ui]]: issue #299's keypad build, the
   KP12 ruling recorded verbatim, the seven measured mistakes, and the E1/E2
@@ -1616,7 +1616,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   edited in a real database, and a narrowed fifth row leaving `Hangul` to the daemon on a `kr`
   layout.
 
-## [2026-11-23] create | T4-1 prefix-match measurement session (#300)
+## [2026-11-23] create | TRACK-partial-match-hanja-1 prefix-match measurement session (#300)
 
 - `raw/sessions/2026-11-23-t4-1-prefix-match-measurement.md` — the instrument,
   the three pinned registers, the three stated premises that did not hold, and
@@ -1641,7 +1641,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   implementation was removed; the corrected design is
   docs/DESIGN-ANDROID-SYMBOL-GESTURES.md. Index updated.
 
-## [2026-11-24] create | T2-3 G3 expectability (#295)
+## [2026-11-24] create | TRACK-autoswitch-improvement-3 G3 expectability (#295)
 
 - Created [[2026-11-24-t2-3-g3-expectability]]: the unit a mid-word display flip
   needed (`docs/MODES-MEASUREMENT.md` §2.5 — rendered language, raw ON arm, no
@@ -1661,18 +1661,18 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
 ## [2026-11-27] create | T2 방향: 세 가지 제안과 이슈 트리와의 간극
 
 - Created [[2026-11-27-t2-direction-and-the-three-proposals]]: the maintainer's
-  worry that T2 is grading the shipped design instead of proposing, building and
+  worry that TRACK-autoswitch-improvement is grading the shipped design instead of proposing, building and
   testing alternatives, checked against #284's scope and Decisions list (eleven
   measurement decisions, no design proposals) and #295's verification line. Records
   the three proposals verbatim (hint / explicit trigger / stem+particle), which of
-  the committed G3 pieces survive each, the T1/T3 surfaces they would reuse (host
+  the committed G3 pieces survive each, the TRACK-linux-standalone-ime/TRACK-android-keypads surfaces they would reuse (host
   candidates + FE16 gloss, FE17's five rows, the MODES-key-assignment chord namespace, KP14
   gestures), the repair-cost arithmetic showing `k` is not the lever, and three
   priced experiments. Also lands `tools/modes-mixed-tokens.py` and
   `docs/MODES-MEASUREMENT.md` §1.5 for proposal 3's population, which the sentence
   corpora drop by construction. Index updated.
 
-## [2026-11-27] update | T2 목적을 기록하고 선행 사례를 조사
+## [2026-11-27] update | TRACK-autoswitch-improvement 목적을 기록하고 선행 사례를 조사
 
 - [[2026-11-27-t2-direction-and-the-three-proposals]] updated with §8 (prior art:
   Mozc's keymap, Rime's `recognizer/patterns`, the Korean IMEs on this machine — and
@@ -1762,7 +1762,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   and C, the maintainer answered "a", and the requirement now lives in
   `docs/SPEC-ANDROID-KEYPAD.md#§KP21` (KP21 in `docs/REQ-MAP.md`). No index
   change: the page was already listed.
-## [2026-11-23] create | T3-4 accessibility / haptics / landscape (#296)
+## [2026-11-23] create | TRACK-android-keypads-4 accessibility / haptics / landscape (#296)
 
 - Created [[2026-11-23-t3-4-accessibility-haptics-landscape]]: KP20 (accessible
   name vs test identity, measured `content-desc="key:q"`), KP21 (one
@@ -1778,7 +1778,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   dump after a refused UiAutomation registration, and a keycap missing from one
   dump is now retried once.
 
-## [2026-11-26] update | T3-4 gains the landscape split (KP23, #296)
+## [2026-11-26] update | TRACK-android-keypads-4 gains the landscape split (KP23, #296)
 
 - Extended [[2026-11-23-t3-4-accessibility-haptics-landscape]] with the split:
   the maintainer's request recorded verbatim as KP23, the survey (one measured

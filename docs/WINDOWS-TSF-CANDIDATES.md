@@ -61,7 +61,7 @@ one character at a time).
 | Hanja key (the configured binding; default the bare physical Hanja key, VK 0x19) | close; during a conversion, undo every round in one gesture (FE21) | open (nothing: passes through, both test and down) |
 | `1`..`9` / `0` | commit that page-relative candidate | — |
 | Up/Down | move the cursor (clamped, no rotation — recorded divergence from fcitx5, which rotates) | — |
-| Left/Right | step the match shorter/longer (T4-2; the pre-T4-2 pair duplicated the cursor) | — |
+| Left/Right | step the match shorter/longer (TRACK-partial-match-hanja-2; the pre-TRACK-partial-match-hanja-2 pair duplicated the cursor) | — |
 | PageUp/PageDown | move one page of 10; the cursor follows | — |
 | Return | commit the cursor entry (starts on 0, the round's buffer as Hangul; the match is 1) | passes through (normal boundary) |
 | Esc | conversion: end it and keep what is shown, delivered as one commit; no round chosen: close, composition untouched | passes through |

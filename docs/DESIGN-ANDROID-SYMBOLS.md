@@ -300,7 +300,7 @@ need to share the symbol screen across frontends (move toward B3).
 The symbol-screen build itself is the follow-up implementation to this decision,
 not part of #298 (the decision issue).
 
-## Implementation — the data contract (T3-2, issue #297)
+## Implementation — the data contract (TRACK-android-keypads-2, issue #297)
 
 The app-read data file is
 `frontends/android/app/src/main/assets/keypad/symbols.json` — a committed

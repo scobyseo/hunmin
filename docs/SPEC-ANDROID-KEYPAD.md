@@ -542,7 +542,7 @@ Swipe-left on a non-space key keeps KP14's delete, and the delete unit setting
 still governs only the delete (the cursor step is one, not a unit).
 
 Backspace long-press — the original request, with its reasoning (2026-11-22,
-verbatim, from the T3-3 session; tracked in the #312 comment of 2026-11-22):
+verbatim, from the TRACK-android-keypads-3 session; tracked in the #312 comment of 2026-11-22):
 
 > "long press는 별도 task로 진행한다고 했으니, 그 task에 이 내용 추가해 줘."
 > "뭐냐면, backspace를 길게 누르면 적당한 시간간격으로 단어 단위로 삭제를 해주면

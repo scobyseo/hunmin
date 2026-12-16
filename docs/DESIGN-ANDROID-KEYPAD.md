@@ -1,4 +1,4 @@
-# DESIGN-ANDROID-KEYPAD — the soft keyboard UI (issue #299, T3-3)
+# DESIGN-ANDROID-KEYPAD — the soft keyboard UI (issue #299, TRACK-android-keypads-3)
 
 Status: **implementation design for issue #299**, the soft-keyboard UI sub-issue
 of Track 3 (#285). The rulings that govern it are KP11 (symbol screen data home,

@@ -269,7 +269,7 @@ package inventory in `docs/OPTIONS-MEASURED.md` §PLT-7. The list above is not n
 otherwise: the same target's package layout, the dev-distro addon, the candidate UI, the
 config store, the build host and FE11's reading are still open.
 
-**Measured 2026-11-22 (issue #288, T1-3):** the engine exists.
+**Measured 2026-11-22 (issue #288, TRACK-linux-standalone-ime-3):** the engine exists.
 `frontends/ibus/` builds against **libibus 1.5.26** (22.04's own) and 26.04's 1.5.34 from
 one source — the two header sets were diffed and differ by two symbols, neither used. D1 and
 D2 are registered and green (`engine-d1-ibus`, `engine-d1-ibus-judgement`,
@@ -277,7 +277,7 @@ D2 are registered and green (`engine-d1-ibus`, `engine-d1-ibus-judgement`,
 and a one-off run through a real `ibus-daemon` + GTK client delivered `안녕 ` (ad-hoc at
 the time).
 
-**Implemented 2026-11-22 (issue #292, T1-4).** That ad-hoc run is now a ctest:
+**Implemented 2026-11-22 (issue #292, TRACK-linux-standalone-ime-4).** That ad-hoc run is now a ctest:
 `engine-d3-ibus` drives a real daemon + GTK client through the shared
 `tests/e2e/run-d3.sh` with `hunmin-sim --trace --layer word` expectations, and is
 green. The candidate gate is satisfied by documentation rather than a window:
@@ -287,7 +287,7 @@ this frontend uses IBus's host lookup table, whose page size and contents
 package and the frontend-neutral data in `hunmin-data`, so the jammy artefact
 carries no fcitx5 dependency and still has its layouts — and FE14's licence
 and provenance files are now present beside every data directory, enforced by
-`schema-contract`. The IBus frontend also carries T2-1's opt-in personal key log
+`schema-contract`. The IBus frontend also carries TRACK-autoswitch-improvement-1's opt-in personal key log
 (`docs/trace-spec.md`), compiled out of shipped builds.
 
 **CI activated 2026-11-22, maintainer request.** Both packaging jobs run on the
@@ -543,7 +543,7 @@ selection on fcitx5/TSF/Android, so the presentation half is mostly reuse; the
 open half is the lookup contract and what happens to the remainder of the
 buffer (re-compose as Hangul, commit as-is, or keep in preedit).
 
-**Measured 2026-11-23 (issue #300, T4-1):** the measurement exists —
+**Measured 2026-11-23 (issue #300, TRACK-partial-match-hanja-1):** the measurement exists —
 `tools/measure-hanja-prefix.py` (guard: ctest `hanja-prefix-selfcheck`) on three
 sha256-pinned frequency lists (kowiki, AIHub 119, AIHub 624), engine-cross-checked
 via `hunmin_suggest_count`. Figures, model assumptions, corpus pins and the

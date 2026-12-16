@@ -65,7 +65,7 @@ not only in a commit message.
 
 1. **What** — whether new issues carry `## Premises` and `## Out of scope`, and
    whether a changed premise is recorded on the issue. **Why now** — the next issues
-   (the T2 design comparison, and whatever the collected log produces) are the ones
+   (the `TRACK-autoswitch-improvement` design comparison, and whatever the collected log produces) are the ones
    this session's failures came from.
 2. **Options**: **A** the two template fields + the dated-line convention; **B** a
    per-track premise register; **C** leave issues as they are and rely on the

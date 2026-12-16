@@ -14,7 +14,7 @@ wins and this file is corrected.
 One session's measured losses, all recorded in
 `wiki/raw/sessions/2026-11-27-t2-direction-and-the-three-proposals.md` and its §10:
 
-- Three units of work went in a direction the maintainer did not ask for: T2 turned
+- Three units of work went in a direction the maintainer did not ask for: TRACK-autoswitch-improvement turned
   into gate measurement, a metric replaced per-case detection, and an idea nobody
   requested (a user dictionary) appeared in a decision list.
 - One system change broke the maintainer's input method and took three recovery

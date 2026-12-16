@@ -446,7 +446,7 @@ a selection lever for iterating on it, the default runs every round).
 602.4 s / slow 115.8 s locally — both over, dominated by the PRE-EXISTING
 structural fact that tier E2 is not labelled `slow` and runs inside the inner
 loop (recorded in the wiki's symbol-layer-options page); the gesture round
-adds ~2 min to E2 (553 s full, was ~305 s at T3-3). The CI linux job excludes
+adds ~2 min to E2 (553 s full, was ~305 s at TRACK-android-keypads-3). The CI linux job excludes
 the android tiers; the android job carries them. Labelling E2 `slow` (or a
 CI-side split of the gesture round) is a CI-structure decision for the
 maintainer — recorded, not decided; the round's sleeps are tuned for emulator
