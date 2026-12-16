@@ -52,7 +52,7 @@
   later instances where it bound.
 - [[the-outstanding-decisions]] — D1 hangul judgement method, D2 MODES-symmetric-rule,
   D3 whether 119 may inform a shipped list, D4 whether this wiki stays, and
-  D5–D9 Track 2's design questions (what "more data" means, which design is
+  DECISION-more-data-meaning–DECISION-session-logging, Track 2's design questions (what "more data" means, which design is
   prototyped first, whether the user dictionary is a lever, what #295 becomes,
   whether a live session may be logged).
 - [[2026-11-01-b1-retired-the-hangul-judgement-needs-no-source]] — B1 retired by the

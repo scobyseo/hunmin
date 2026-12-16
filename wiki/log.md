@@ -1699,10 +1699,10 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   `engine-d1-ibus-trace-judged`; `trace-optout-ibus` still proves a shipped engine
   carries neither the sink nor its env var.
 
-## [2026-11-27] update | T2의 열린 결정을 한 곳에 (D5–D9)
+## [2026-11-27] update | T2의 열린 결정을 한 곳에 (DECISION-more-data-meaning–DECISION-session-logging)
 
-- [[the-outstanding-decisions]] gained D5–D9, in dependency order, for the
-  automatic switch: what "more data" means and when it is enough (D5, blocks the
+- [[the-outstanding-decisions]] gained five `DECISION-*` items, in dependency order, for the
+  automatic switch: what "more data" means and when it is enough (DECISION-more-data-meaning, blocks the
   rest), which design is prototyped first, whether the user dictionary is a Track 2
   lever, what #295 is from now on (and `judge_hold`'s disposal), and whether a live
   session may be logged. Recorded, not answered — each is the maintainer's.
