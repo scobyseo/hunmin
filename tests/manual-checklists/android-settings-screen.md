@@ -3,7 +3,7 @@
 **A device checklist, written before the emulator round and kept for the physical
 one.** The host can prove the screen is registered (`aapt2 dump xmltree --file
 res/xml/method.xml` shows `android:settingsActivity`) and that its state source
-answers the engine (`AutoSwitchSettingsTest`, tier E1). The steps below were run
+answers the engine (`AutoSwitchSettingsTest`, unit tier). The steps below were run
 on the emulator on 2026-11-03 (see "Run" at the end); what a real device adds is
 what an emulator does not have — an OEM's IME switcher, a physical keyboard, and
 a battery-restarted process.
@@ -16,7 +16,7 @@ design (AGENTS.md, "Working rules").
 
 ```sh
 cd frontends/android && ./gradlew :app:assembleDebug   # the APK the steps use
-# on the attached device (tools/android-e2e.sh runs the whole tier-E2 flow and
+# on the attached device (tools/android-e2e.sh runs the whole end-to-end tier flow and
 # installs it itself, but it also types into the emulator, so a device session
 # installs by hand):
 adb install -r -g app/build/outputs/apk/debug/hunmin-*-debug.apk
@@ -86,7 +86,7 @@ out of the platform's own view hierarchy, not from the IME's log.
 | 4 the gate when data is absent | **NOT REPRODUCIBLE this way.** Deleting `files/hunmin-data/modes/` and forcing the IME to stop makes `HunminDataInstaller.install` re-extract it from the APK (the stamp no longer matches), so the row is enabled again on the next open. The absent-data row was measured instead as the state of the shipped APK *before* the installer fix below; the E1 fixtures (`AutoSwitchSettingsTest`, `AutoSwitchGateTest`) stay the oracle for that state |
 | 5 a change reaches a running editor | **PASS.** Editor alive, toggle ON on this screen, return, type `hello ` → `hello`; the same word before the toggle delivered `ㅗ디ㅣㅐ` (dubeolsik, Hangul mode). No IME restart between the two |
 | 6 a change with no editor open | **PASS.** With no editor in front: toggle OFF, then open the editor and type `hello ` → `ㅗ디ㅣㅐ` |
-| 7 the switch cannot drive itself | not reached: the guard matters only while the row is enabled and the engine refuses, and the refusal state cannot be built on a device (step 4). Covered by the E1 gate fixture instead |
+| 7 the switch cannot drive itself | not reached: the guard matters only while the row is enabled and the engine refuses, and the refusal state cannot be built on a device (step 4). Covered by the unit tier gate fixture instead |
 
 **Defect found by this run, fixed in the same branch.** The APK packaged
 `assets/data/modes/en-US.json` (the asset sync copies `libhunmin/data` minus

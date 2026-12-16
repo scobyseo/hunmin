@@ -79,7 +79,7 @@ state.
 
 ## The shape of the mistake, which is the third instance
 
-`f904d6a` named two earlier instances in this same piece of work — the tier E2
+`f904d6a` named two earlier instances in this same piece of work — the end-to-end tier
 skip and the unregistered Android tiers — and stated the common shape: *a check
 that asserts existence where it needed to assert identity*. This is the same
 shape again, one level out. Every assertion about the release was about

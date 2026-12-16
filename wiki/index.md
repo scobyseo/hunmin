@@ -272,7 +272,7 @@
   with the engine uninvolved. The maintainer chose KP11, the three TRACK-android-keypads issues and
   three doc sentences were brought back in line, and the data file + content
   checker + commit-path golden were built. Also records two pre-existing reds
-  the work uncovered (a `meta.json` scan in tier E1, a stale mutation anchor).
+  the work uncovered (a `meta.json` scan in the unit tier, a stale mutation anchor).
 - [[2026-11-21-modes-failures-and-the-domain-mode-idea]] — the maintainer's
   distilled intent for auto-switch (zero manual presses, no wrong judgement,
   deliberate awkward words accepted), four live failures traced to code (sin3-p2
@@ -353,10 +353,10 @@
 - [[2026-11-22-fcitx5-retirement-ci-cost]] — fcitx5 퇴역 시 CI 비용 실측 A/B: 빌드 −44%, PR 스위트 −53%, 콜드패스 197s 소멸 (결정 아닌 측정).
 
 - [[2026-10-16-android-e2e-keys-bypass-the-ime]] — **two findings.** Closed:
-  tier E2 had been asserting nothing, because `dump_ui` was defined below its
+  the end-to-end tier had been asserting nothing, because `dump_ui` was defined below its
   first call *and* its validity check (`wc -l` on a single-line XML dump) could
   never pass — every tap and every read failed, and a skip is exit 77, so the
-  tier reported 100% passed over zero assertions. Fixed; E2 then ran to
+  tier reported 100% passed over zero assertions. Fixed; the end-to-end tier then ran to
   completion twice (108 s each). Open and **not root-caused**: injected keys now
   reach the field as literal ASCII while dumpsys says the IME is current,
   connected, bound, shown and visible. Five hypotheses tested and refuted, each
@@ -422,7 +422,7 @@
 - [[2026-11-22-symbol-layer-options]] — issue #298's third-row premise measured
   against the built engine: the loader ignores a `symbol` row, `doctor.py`
   rejects it, and the reserved `alt` row is accepted but ignored. The probe
-  procedure, the baseline E2/budget finding and the open doctor-doc contradiction.
+  procedure, the baseline end-to-end tier / budget finding and the open doctor-doc contradiction.
 - [[2026-11-22-android-korean-ime-survey]] — how open-source Android IMEs compose
   Hangul: 두벌식 is the common denominator, 천지인 is rare, and the mainstream
   symbol mechanism is a separate page. The maintainer's 두벌식 clarification and
@@ -587,7 +587,7 @@ from an `active` page. That is the failure this wiki was created for.- [[2026-10
 - [[2026-11-04-coverage-golden-per-layout]] - one coverage golden per layout
 - [[2026-11-04-shared-edit-key-catalogue-was-executed]] - a 2026-10-25 note
   found untracked at the root: seven edit-key sequences, already asserted on all
-  three frontends except EK7 on TSF, and the E1-E7 label collision it exposed.
+  three frontends except EK7 on TSF, and the `EK1`-`EK7` versus `E1`-`E7` label collision it exposed.
   (issue #227): the slot unit, the gate that refuses a thin file, and the four
   instrument defects that every number that would not move exposed.
   second half: one designed case (`0123456789 \b`) for each x11 layout, so the

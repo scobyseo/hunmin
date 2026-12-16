@@ -139,7 +139,7 @@ verification that covers it:
   The chip and segment backgrounds are state-list drawables with a
   `state_focused` ring (primary outline on the chip and unselected
   segment, on-primary on the filled half), so focus is visible in both
-  palettes. Verified: `assembleDebug` green, tier E1 97/97. The visual
+  palettes. Verified: `assembleDebug` green, the unit tier 97/97. The visual
   confirmation — arrow keys moving a visible ring — is the emulator leg,
   environment-bound in issue #33.
 - **F7 — filled.** `android:enableOnBackInvokedCallback="true"` on
@@ -150,7 +150,7 @@ verification that covers it:
   state assembly). Verified: `assembleDebug` green after the deletion,
   `grep DockToolbar` returns nothing.
 - **Verification for the whole fill**: `tools/android-unit.sh` → **PASS:
-  97/97 tier E1 tests ran and passed** (zero skips, the wrapper asserts
+  97/97 unit tier tests ran and passed** (zero skips, the wrapper asserts
   them); `assembleDebug` green for both ABIs; the emulator e2e
   (`tools/android-e2e.sh`) is environment-bound and recorded as unrun in
   issue #33.
@@ -254,7 +254,7 @@ HunminDataInstaller → (filesDir) HunminInputMethodService
 - **S6 — the pure-layer discipline is the strong result.** `KeyBinding`,
   `HunminKeyRegistry`, `LayoutRegistry`, `VoiceLauncher.decide/decidePermission`,
   `ToolbarState` are framework-free and JVM-testable, which is what makes the
-  tier E1 suite possible without Robolectric. `HunminAdapter` reaches the
+  unit tier suite possible without Robolectric. `HunminAdapter` reaches the
   framework only through two injected seams (`NativeOps`, `InputConnection`
   recording fake). Minimal-dependency question asked of each class: **yes for
   13 of 16 production types; the two wide classes (service, overlay) and the

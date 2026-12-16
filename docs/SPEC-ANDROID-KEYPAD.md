@@ -450,7 +450,7 @@ Observable outcome: the soft key grid appears **automatically only when no
 physical keyboard is attached**. With a physical keyboard present and exposed,
 the input view stays the strip alone — the hardware path is the product there,
 and a key grid over it is noise. The strip itself must remain in every case:
-it is the IME window hardware key events arrive through (the B1 fact tier E2
+it is the IME window hardware key events arrive through (the B1 fact: the end-to-end tier
 measures, `docs/DESIGN-FRONTEND.md` Part B §3); hiding the whole input view
 would break the hardware path this requirement protects.
 

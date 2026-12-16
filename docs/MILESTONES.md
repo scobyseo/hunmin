@@ -86,7 +86,7 @@ B9 — so what is left on it is the measurement list further down and
   (job `android-release`, issue #8) but never typed into there — and the release
   `signingConfig` still hardcodes a keystore (#1), so a CI release build proves the build,
   not a releasable signature (both tracked: #8, #1).
-- The **tier E3 physical-device sign-off** (three rows,
+- The **Bluetooth-keyboard tier physical-device sign-off** (three rows,
   `tests/manual-checklists/tier-e3-bt-keyboard.md`). This is the last open line of the
   P5 gate.
 

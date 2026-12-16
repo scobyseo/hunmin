@@ -1222,7 +1222,7 @@ document as it is.
 frontends against one corpus (the r8 judgement golden): fcitx5 at
 tier D1 (`engine-d1-judgement`, replays every case whose start mode the host
 owns and skips `mode: latin` — the starting language is the host's there),
-Android at tier E1 (`JudgementCorpusTest`, every case through the real pair
+Android at the unit tier (`JudgementCorpusTest`, every case through the real pair
 adapter, no skips), and TSF at tier F1 (`TsfJudgementTest.CorpusReplay`, every
 case through the real adapter over the mock layer, no skips). The one difference
 taken is named in each lane: TSF's native delivery inserts completed syllables

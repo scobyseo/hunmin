@@ -375,7 +375,7 @@ where it is cheap and real:
   equality over the same key sequences;
 - fcitx5 D1 — one key sequence typed under both units, against one set of
   `hunmin-sim --trace` expectations;
-- Android E1 — 116 cases on the buffered unit, the one Android ships.
+- Android unit tier — 116 cases on the buffered unit, the one Android ships.
 
 **Why not the corpus, measured rather than assumed.** A `PER_SYLLABLE` run of
 `tests/conformance/win32/prose.trace.in` through `tsf-trace-emit` fails at event
@@ -462,7 +462,7 @@ Getting there needed two things the addon did not have, both found by building i
   silently dropped: `hello ` delivered nothing. TSF and Android read the commit
   before their judgement call and were never affected. Fixed by copying first.
 
-**The Android lane exists: `engine-android-e1`** (`JudgementCorpusTest`, tier E1,
+**The Android lane exists: `engine-android-e1`** (`JudgementCorpusTest`, unit tier,
 issue #211), and it reads the same corpus file. It replays every case through the
 real pair adapter (`HunminAdapter` + the host JNI shim) and asserts three things
 the adapter can get wrong: the per-key delivered text (`step_commits`, so ReqMode6's
@@ -1376,7 +1376,7 @@ Enter, punctuation, an arrow, an unmapped keycode — and
 `super.onKeyDown()`. The adapter never calls `InputConnection.sendKeyEvent`:
 doing both would deliver the character twice.
 
-That makes `onKey`'s boolean the tier-E1 instrument for pass-through, and it is
+That makes `onKey`'s boolean the unit-tier instrument for pass-through, and it is
 what the edit-key cases assert (`enter after a committed word is not consumed`,
 `comma after a word commits the word and passes through`). An earlier revision
 of those cases counted `sendKeyEvent` payloads on the recording fake, which the
@@ -1414,7 +1414,7 @@ signature says `jclass` — both are pointers to `_jobject`, so nothing crashes)
 and the layout tables are extracted from APK assets to `filesDir` because
 libhunmin's loader is a filesystem scanner that `opendir`s `<dir>/layouts`.
 
-### B3. Tier E1 can be green while measuring nothing — twice over
+### B3. The unit tier can be green while measuring nothing — twice over
 
 Both of these shipped here, and both are now guarded:
 
@@ -1427,13 +1427,13 @@ Both of these shipped here, and both are now guarded:
   variable leaves it `UP-TO-DATE` and the report on disk is the previous run's.
   The script passes `--rerun-tasks` for that reason.
 
-### B4. Tier E2's assertion must not be anything hunmin wrote
+### B4. The end-to-end tier's assertion must not be anything hunmin wrote
 
 `tools/android-e2e.sh` reads the committed text out of the platform's own view
 hierarchy with `uiautomator`. A trace sink or a log line would be our code
 judging our own code: a wrong adapter is wrong in its log too. Four platform
 facts the harness encodes after each produced a misleading result first — see
-TESTING.md tier E2 for the list and the measurements.
+TESTING.md's end-to-end tier for the list and the measurements.
 
 ### Invariants for this frontend
 
@@ -1483,9 +1483,9 @@ There is also no `RecognizerIntent.ACTION_VOICE_INPUT` and no
 `EXTRA_LANGUAGE_MODEL` is unset. Two constants that existed in the first draft of
 this and did not compile.
 
-### B7. The tier E3 trace sink, and where it must be enabled
+### B7. The Bluetooth-keyboard tier trace sink, and where it must be enabled
 
-A tier-C trace sink lives in the **shipped** APK, not only in a test build. E3's
+A tier-C trace sink lives in the **shipped** APK, not only in a test build. The Bluetooth-keyboard tier's
 whole premise is that a manual session on a real keyboard leaves a trace behind, and
 that is only true of the IME the person is holding — the same reasoning
 `check-frontend-invariants.py` I10 records for the fcitx5 addon, where five
@@ -1501,7 +1501,7 @@ Three constraints, each measured:
   writing, and that has to hold for any packaging.
 - **Enabled after the IME owns the field, not before.** The receiver lives in the
   service, so opening the sink before the warm-up keypress leaves the file present
-  with its `meta` line and records nothing afterwards. E2 asserts the event count
+  with its `meta` line and records nothing afterwards. The end-to-end tier asserts the event count
   for exactly this reason: a sink that records nothing produces a file that looks
   like a result.
 

@@ -35,7 +35,7 @@ mode (tap = Tier 1, swipe-up = picker).
   (AOSP, javap-verified), a one-shot shift (#299), and digit corner hints
   derived from `HunminKeyRegistry`'s shift column (`1<!>` … `0<)>`); a shifted
   digit tap already delivers `! @ # …` through the engine/app path, pinned by
-  tier E1/E2. Gesture 1 is therefore **recognition + routing into an existing
+  the unit and end-to-end tiers. Gesture 1 is therefore **recognition + routing into an existing
   path** — no engine, ABI or composition-schema change, no new symbol data.
 - **The 기호 mode key exists** in the text keypads' bottom row (the KP13/KP15
   picture). The symbol screen's bottom row currently lacks the 기호 slot —
@@ -93,7 +93,7 @@ Mostly settled by the ruling; what remains is mechanism:
   deletion until release. The shift bit is per-event; the one-shot state is
   untouched. Provisional tuning constants: the 60 dp gate (shared with
   KP14), 10 dp jitter, 12 dp return radius — all named in the view, all
-  tunable without a decision change. E1 pins the table and gates
+  tunable without a decision change. The unit tier pins the table and gates
   (`KeypadGestureTest`); the device round and the picker popup are the next
   phases.
 - **Two device findings (2026-11-23, E2E gesture round)**:
@@ -101,14 +101,14 @@ Mostly settled by the ruling; what remains is mechanism:
   boundary-and-pass dropped the shift bit — shift+1 typed `1`, breaking the
   corner hint's promise; fixed by KP16's decided rule (the digit's touch-shift
   alternate is its drawn hint, via the symbol path — `shiftedDigitAlternate`,
-  E1-pinned, Hangul-mode E2E round added). (B) A fast 2-key-height swipe-up
+  unit-tier-pinned, Hangul-mode E2E round added). (B) A fast 2-key-height swipe-up
   from the NUMBER row can leave the IME window and be stolen by a system
   gesture (observed once: systemui came forward); 1.5 key heights at 150 ms
   stays over the gate and inside the window. The top row has little headroom
   above it — gate tuning or a direction-aware threshold is a measurement
   item, recorded not decided. (C) The picker path TEXT→EXTENDED bypassed
   `enterSymbols`, so the KP9 return memory kept its stale default and 한/영
-  toggled instead of restoring — fixed in `KeypadState.enterExtended`, E1 +
+  toggled instead of restoring — fixed in `KeypadState.enterExtended`, the unit tier +
   E2E pinned. (D) `commitSymbolFromTouch` validated against the Tier 1 screen
   only and rejected the extended panel's own symbols — fixed to validate
   against the page the key belongs to. (E) The picker popup is NON-focusable:
@@ -122,7 +122,7 @@ Mostly settled by the ruling; what remains is mechanism:
   pages that have data, wrapping — the recorded reading of "기호 조합"),
   long-press follows the equivalence, swipe-left stays KP14 backspace.
   Swipe-down on text keys and the 기호 key is UNRULED — a NONE cell, not a
-  silent copy of swipe-up. E1 pins the table + state; the E2E gesture round
+  silent copy of swipe-up. The unit tier pins the table + state; the E2E gesture round
   verifies capslock lock/release and the set cycle on the AVD.
 - **Provisional lists shipped (2026-11-23)** — under the maintainer's
   direction "심볼 목록은 일단 구현해 보고 사용성을 평가하면서 개선해보자" and
@@ -146,7 +146,7 @@ Mostly settled by the ruling; what remains is mechanism:
   lists the pages that have data — 확장 기호 today; 수식 기호 / 이모지 / 카모지
   appear when their inventories are ruled and shipped, not as disabled
   placeholders. Full E2E green on the AVD (553 s, all rounds incl. the
-  gesture round); E1 pins the contracts and the state.
+  gesture round); the unit tier pins the contracts and the state.
 
 ## 4. Gesture 2 — open mechanisms, comparable
 
@@ -164,7 +164,7 @@ long-press-equivalence ruling (2026-11-23, verbatim in the SPEC).
 **Page content and data home** (KP11: app-read data, engine uninvolved):
 the inventories are proposed in §5 with reference to symbl.cc, as the
 maintainer directed. Each page ships as app-read JSON under `assets/keypad/`
-with the checker extended per page and an E1 commit golden (the #297 pattern).
+with the checker extended per page and a unit tier commit golden (the #297 pattern).
 
 **Return navigation:** each page's bottom row carries the mode keys
 (`[한/영] [기호]`, the Tier 2 panel's designed `[한/영] [기호 1]`); picker
@@ -352,7 +352,7 @@ The maintainer is evaluating the shipped lists in real use: "쓰다 보니 입�
 안되고 수정했는지, 그 이유는 뭔지 파악해 보고 싶네?" Two findings and the
 instrument:
 
-- **The existing trace was not enough, and not reachable.** The E3 sink
+- **The existing trace was not enough, and not reachable.** The Bluetooth-keyboard tier sink
   (`HunminTraceRecorder`, `tools/e3-trace.sh`) records ENGINE key events only,
   is OFF by default, and its broadcast is debuggable-guarded — the release
   build on the phone had no logging channel at all. The expectation mismatches
@@ -364,7 +364,7 @@ instrument:
   "long-press가 너무 긴데. 200ms 이하로 테스트해보고 싶어." and "설정할 수 있게
   하는 게 제일 좋아. 일단 그 값으로 테스트해 보려고 해." → DECIDED: a setting
   (설정 → 길게 누르기, presets `LONG_PRESS_CHOICES_MS` 100–500 ms, default
-  `KeypadModel.LONG_PRESS_TIMEOUT_MS = 200` provisional; E1-pinned, E2E
+  `KeypadModel.LONG_PRESS_TIMEOUT_MS = 200` provisional; unit-tier-pinned, E2E
   derives the default from the source). The view reads the stored value the
   window writes — one value, not two (the KP14 pattern). The trade-off to
   watch: a SLOW swipe can fire long-press before it passes the distance gate;
@@ -408,7 +408,7 @@ repo (`~/work/hunmin-measurements/usability-eval-312-2026-11-26/`, with
 | # | measured in the trace | maintainer's ruling | outcome |
 |---|---|---|---|
 | 1 | backspace **committed** the composing word: 9 of 34 backspaces (26%) returned `consumed=false` with a commit; 8 of 39 typed characters were leftover jamo (`ㅅ`, `ㅈㅇ`, `ㅓ`, `ㄱ`, `ㅅㅍㅣ`). Reproduced deterministically: `hunmin-sim --layer word --keys $'rkrk\b\b\b'` → `commit '가'`; the ic path deletes normally | engine fix, both surfaces alike, its own issue | **issue #332**, requirement `docs/SPEC-FRONTEND.md#§FE18` — fixed in #332, not here (the Android gesture work is #312); the post-fix walk is in FE18 |
-| 2 | swipe-left on the **space bar** deleted text (2×, `dx ≈ -161`) | "커서 이동으로 수정하자" | implemented: `KeypadModel.swipeLeftAction` → `CURSOR_LEFT` on space, `DELETE` elsewhere; E1 pins the exception, the E2E round asserts `ab` + swipe-left + `x` → `axb` |
+| 2 | swipe-left on the **space bar** deleted text (2×, `dx ≈ -161`) | "커서 이동으로 수정하자" | implemented: `KeypadModel.swipeLeftAction` → `CURSOR_LEFT` on space, `DELETE` elsewhere; the unit tier pins the exception, the E2E round asserts `ab` + swipe-left + `x` → `axb` |
 | 3 | two upward-left swipes on `t` (`dx = -63 / -117`) were read as swipe-up and typed `ㅆ` | "이건 시프트를 의도한 게 맞아" | no change: the recognition was correct; recorded so a future reader does not re-open it |
 
 Gesture health in the same session: 300 taps, 3 long-press, 6 swipe-up, 1
@@ -444,10 +444,10 @@ a selection lever for iterating on it, the default runs every round).
 
 **Budget measurement (2026-11-23, `tools/ci-time-budget.sh`)**: inner loop
 602.4 s / slow 115.8 s locally — both over, dominated by the PRE-EXISTING
-structural fact that tier E2 is not labelled `slow` and runs inside the inner
+structural fact that the end-to-end tier is not labelled `slow` and runs inside the inner
 loop (recorded in the wiki's symbol-layer-options page); the gesture round
-adds ~2 min to E2 (553 s full, was ~305 s at TRACK-android-keypads-3). The CI linux job excludes
-the android tiers; the android job carries them. Labelling E2 `slow` (or a
+adds ~2 min to the end-to-end tier (553 s full, was ~305 s at TRACK-android-keypads-3). The CI linux job excludes
+the android tiers; the android job carries them. Labelling the end-to-end tier `slow` (or a
 CI-side split of the gesture round) is a CI-structure decision for the
 maintainer — recorded, not decided; the round's sleeps are tuned for emulator
 reliability and were not shaved to fit a budget the lane already exceeded.

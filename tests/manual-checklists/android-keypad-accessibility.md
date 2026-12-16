@@ -2,7 +2,7 @@
 
 **A device checklist for the three things a JVM tier cannot hear, feel or
 rotate.** What the host and the emulator already prove: the announced name of
-every keycap and the identity channel (tier E2, `tools/keycap-accessibility-check.py`),
+every keycap and the identity channel (the end-to-end tier, `tools/keycap-accessibility-check.py`),
 one `KEYBOARD_TAP` per press with the platform's own vibration record read in
 both switch arms, and the landscape grid's share of the display after a real
 rotation (`tools/keypad-geometry-check.py`). Below is what only a person with a
@@ -24,7 +24,7 @@ adb shell ime set    org.hunmin.ime/.HunminInputMethodService
 
 TalkBack: Settings → Accessibility → TalkBack → On. On an emulator with no
 TalkBack installed, `adb install` the Accessibility Suite APK first — the AVD
-image used for tier E2 does ship it
+image used for the end-to-end tier does ship it
 (`com.google.android.marvin.talkback`), and the tier's dumps do not depend on
 it being enabled.
 
@@ -141,7 +141,7 @@ platform's own opt-in: `adb shell settings put secure show_ime_with_hard_keyboar
 
 No physical-device run yet. The emulator measurements that this checklist
 complements are in `docs/DESIGN-ANDROID-KEYPAD.md` §14–§16 and in
-`docs/CI-TIMING.md`'s tier-E2 paragraph. The AVD is booted `-no-audio` (so
+`docs/CI-TIMING.md`'s end-to-end tier paragraph. The AVD is booted `-no-audio` (so
 TalkBack's speech cannot be heard) and its vibrator is a software HAL (so the
 vibration can be recorded but not felt) — which is exactly why steps 1–4, 7–10
 and 13 are listed here as unmeasured rather than claimed.

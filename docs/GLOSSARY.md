@@ -103,6 +103,11 @@ old `R9`/`R11`/`R12` shorthand for them was exported as `ReqMode9`/`ReqMode11`/
 | E6 | `MODES-display-flicker` | `docs/SPEC-MODES.md` §2 — display method, the flicker (도깨비) |
 | E7 | `MODES-android-windows-identity` | `docs/SPEC-MODES.md` §2 — identical behaviour on Android/Windows |
 | E8 | `MODES-compound-marker` | `docs/SPEC-MODES.md` §2 — a Sino-Korean compound marker is not a delimiter |
+| E0 | `engine-on-device tier` | `docs/TESTING.md` Tier E — the tier-A goldens replayed through libhunmin on the device; ctest label `tier-E0` |
+| E1 | `unit tier` | same — JVM unit tests over the adapter and the real engine; ctest label `tier-E1` |
+| E2 | `end-to-end tier` | same — the emulator e2e and Espresso instrumentation suites; ctest label `tier-E2` |
+| E3 | `Bluetooth-keyboard tier` | same — the physical BT-keyboard manual matrix; manual, no ctest label |
+| E4 | `voice tier` | same — the voice check with a person in the loop, plus the nightly soak; manual, no ctest label |
 | D5 | `DECISION-more-data-meaning` | `wiki/decisions/the-outstanding-decisions.md` — what "more data" means |
 | D6 | `DECISION-first-prototype` | same page — which design is prototyped first |
 | D7 | `DECISION-user-dictionary-lever` | same page — whether the user dictionary is a lever |
@@ -137,9 +142,23 @@ collection table with the named diagnostic table in
 leftover mentions in that document's change table name the *withdrawn*
 artefact.
 
+**Android device tier names and ctest labels.** The tiers are called by their
+word name in prose and by the ctest label — the command form — in commands:
+
+| word name | ctest label (command form) | what it runs |
+|---|---|---|
+| engine-on-device tier | `tier-E0` | `engine-android-goldens` — the tier-A goldens replayed through libhunmin on the device |
+| unit tier | `tier-E1` | `engine-android-e1` — the JVM unit tests over the adapter and the real engine |
+| end-to-end tier | `tier-E2` | `engine-android-e2e` and `engine-android-espresso` — the emulator e2e and Espresso instrumentation suites |
+| Bluetooth-keyboard tier | — (manual; no ctest label) | `tests/manual-checklists/tier-e3-bt-keyboard.md` |
+| voice tier | — (manual; no ctest label) | `tools/android-voice-check.sh`, `tests/manual-checklists/tier-e4-voice.md` |
+
+The label is the command form: `ctest -LE tier-E1` excludes the unit tier, and
+`-L tier-E` selects the three labelled tiers. The Bluetooth-keyboard tier and
+the voice tier are manual and have no ctest label.
+
 **Same letters, different family — not renamed.** These keep their ids because
-they never meant what the rows above meant: the Android test tiers `E0`-`E4`
-(`docs/TESTING.md`); the symbol curation gates `G1`/`G2`/`G3` in
+they never meant what the rows above meant: the symbol curation gates `G1`/`G2`/`G3` in
 `docs/DESIGN-ANDROID-SYMBOL-GESTURES.md`; the pass-line metric shapes
 `T1`/`T2`/`T3` in `docs/MODES-MEASUREMENT.md` §2; the symbol criteria `R1`-`R3`
 in `docs/DESIGN-ANDROID-SYMBOL-GESTURES.md`; and the board ids `B1`-`B9`,

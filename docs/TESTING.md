@@ -60,11 +60,17 @@ answers "what does this test cost me, and what does it do to my working tree?"
 | `tier-B` | ABI and data contracts (`abi`, `schema-contract`, `krdict-fixture`) |
 | `tier-C` | cross-platform adapter conformance + the keycode fixtures |
 | `tier-D1` / `tier-D2` / `tier-D3` | the desktop tiers below, on both Linux frontends |
-| `tier-E0` / `tier-E1` / `tier-E2` | the automated Android tiers below |
+| `tier-E0` | the engine-on-device tier below — the tier-A goldens replayed through libhunmin on the device |
+| `tier-E1` | the unit tier below — JVM unit tests over the adapter and the real engine |
+| `tier-E2` | the end-to-end tier below — the emulator e2e and Espresso instrumentation suites |
 | `tier-G` | process: `docs-lint`, `modes-corpus-selfcheck` |
 | `mutation` | the test rewrites repo source and rebuilds, to prove a guard can fail |
 | `slow` | measured ≥ 2 s on the host where the label was assigned |
 | `guard` | cheap enough to run on **every commit**; orthogonal to the tier axis |
+
+The Bluetooth-keyboard tier and the voice tier are manual Android tiers with no ctest
+label (see Tier E below). The label is the command form of the tier name: `ctest -LE tier-E1`
+selects the unit tier.
 
 Two membership facts that are not derivable from the tier name:
 
@@ -123,7 +129,7 @@ ctest --test-dir build -j4 -L guard          # the commit-level check (see below
 
 `-L`/`-LE` take a **regex matched unanchored against each label**, which is what
 makes the families work: `-L tier-D` selects tier-D1, -D2 and -D3 together, and
-`-L tier-E` selects E0, E1 and E2. There is no `tier-D` label of its own, and
+`-L tier-E` selects the engine-on-device, unit and end-to-end tiers. There is no `tier-D` label of its own, and
 that is intentional — one that matched only itself would be a label whose
 meaning depends on the regex you typed.
 
@@ -135,13 +141,13 @@ one run each, `ctest -j16`:
 |---|---|
 | default (no Android toolchain in the environment) | 56 |
 | `JAVA_HOME` + `ANDROID_HOME` exported — **the row below** | 58 |
-| … plus `ANDROID_NDK` and `adb`, which register tier E0 and E2 | 60 |
+| … plus `ANDROID_NDK` and `adb`, which register the engine-on-device and end-to-end tiers | 60 |
 | … plus `-DHUNMIN_TRACE_BUILD=ON` (all of the above) | 178 |
 
 This branch adds **one** registration, `engine-android-espresso`
 (`tools/android-espresso.sh`), and it appears only where the Android toolchain
 is present — measured 0 occurrences in a no-toolchain configure, so it is
-inside the `ANDROID_NDK` + `adb` guard with E0/E2 as intended.
+inside the `ANDROID_NDK` + `adb` guard with the engine-on-device and end-to-end tiers as intended.
 
 Re-measured 2026-10-13 in a clean `env -i`, master then this branch, `ctest -N`
 on a freshly configured tree:
@@ -258,8 +264,8 @@ been measuring the same thing the PR measured.
 | Level | Command | Measured, this host | Contains |
 |---|---|---|---|
 | **commit** | `ctest --test-dir build -j4 -L guard` | **19.4 s**, 7 tests | 4 guaranteed + 3 conditional — see below |
-| **PR** | `ctest --test-dir build -j4 -LE 'tier-E1'` | ~78 s projected for CI; **251 s** local at `-j4` | everything above, plus tiers A–D, E0/E2, the mutation self-tests |
-| **nightly == release** | `tools/release-gate.sh` | 234 s at `-j4`, 184 tests, 2 declared skips | everything, tier E1 included, plus the artefacts |
+| **PR** | `ctest --test-dir build -j4 -LE 'tier-E1'` | ~78 s projected for CI; **251 s** local at `-j4` | everything above, plus tiers A–D, the engine-on-device and end-to-end tiers, the mutation self-tests |
+| **nightly == release** | `tools/release-gate.sh` | 234 s at `-j4`, 184 tests, 2 declared skips | everything, the unit tier included, plus the artefacts |
 
 **Which event runs which rung is `.github/workflows/ci.yml`'s routing** — that
 file states it, this one states what each rung CONTAINS.
@@ -271,7 +277,7 @@ why it is absent. **What each rung contains is the routing table at the top of
 `.github/workflows/ci.yml`**, one home, cited here rather than copied: `mingw` on
 every event; `linux` (this PR rung, `-LE tier-E1`) on a pull request; the
 packaging jobs, `windows-tsf`, `nightly-fuzz` and — since 2026-12-04 — the
-`android (emulator)` job (E0/E1 on device plus both E2 suites) on the nightly
+`android (emulator)` job (the engine-on-device and unit tiers on device plus both end-to-end suites) on the nightly
 rung. That last one is issue #368's own lesson: with the job `if: false`, no
 trigger reached the only place the device tiers run, so four failing Espresso
 assertions sat inside a green CI for two months.
@@ -1412,7 +1418,7 @@ event's own modifiers.
 
 ## Tier E — Android integration 🤖 (emulator CI) + 🧑 device matrix
 
-- **E0 engine-on-device** ✅ (2026-10-03): the tier-A goldens replayed through
+- **Engine-on-device tier** ✅ (2026-10-03): the tier-A goldens replayed through
   libhunmin *on the device*, before any adapter exists.
   `tools/build-android.sh <abi>` cross-compiles the core with the NDK's clang
   (no ndk-build; `cmake/android.toolchain.cmake`), and
@@ -1426,7 +1432,7 @@ event's own modifiers.
   is green" on Linux says nothing about Android until this passes.
   Mutation-tested: restoring the unstable dedup turns it red on-device while the
   host suite stays green.
-- **E1 JVM unit** ✅ (2026-10-03): 19 tests, `ctest engine-android-e1`, via
+- **Unit tier (JVM)** ✅ (2026-10-03): 19 tests, `ctest engine-android-e1`, via
   `tools/android-unit.sh`. The adapter runs against the REAL engine — the same
   `hunmin-jni.c` the APK ships, compiled for the host and linked to the host
   `build/libhunmin.so` (`tools/build-host-jni.sh`) — and a
@@ -1479,7 +1485,7 @@ event's own modifiers.
   neither implies the other. Verified to fail by patching a real `libhunjni.so`
   back to `p_align 0x1000`. rc 77 with no APK, so the inner loop stays green —
   build `tools/build-android.sh <abi>` + `./gradlew assembleDebug` first.
-- **E2 emulator e2e** ✅ (2026-10-03, `ctest engine-android-e2e`,
+- **End-to-end tier — emulator e2e** ✅ (2026-10-03, `ctest engine-android-e2e`,
   `tools/android-e2e.sh`): the real APK on the emulator, asserted end to end.
   Install → `ime enable` + `ime set` → focus a real `EditText` → inject real key
   events → read the committed text back out of the platform's own view
@@ -1489,7 +1495,7 @@ event's own modifiers.
   the test would pass. `uiautomator` has no knowledge of hunmin. Measured:
   `dkssud` under `sin3-p2` puts exactly `ㅎ곈디` in the field, byte-identical to
   `hunmin-sim --trace`.
-  This tier exists because E1 structurally cannot fail here: key events reach an
+  This tier exists because the unit tier structurally cannot fail here: key events reach an
   IME through the IME window, and an `InputMethodService` with no input view has
   no such window. Verified on the platform: `mShowInInputMethodPicker=true`, the
   service binds, and one `input keyevent KEYCODE_K` alone produces `ㄱ` in the
@@ -1503,7 +1509,7 @@ event's own modifiers.
   Each run force-stops the IME and removes `shared_prefs/hunmin.xml` (the selected
   layout and the Hangul/English mode). The tier's final F9 leaves English
   selected; without the reset the next run typed literal ASCII. The reset wipes
-  the IME's own layout/mode prefs, so E2 is an AVD tier.
+  the IME's own layout/mode prefs, so the end-to-end tier is an AVD tier.
   Measured platform facts the harness encodes: (1) `input text` injects
   *characters*, never reaching `onKeyDown` -- the text appears whether or not an
   IME is installed, so it proves nothing; `input keyevent KEYCODE_*` is the key
@@ -1539,7 +1545,7 @@ event's own modifiers.
   re-measured, which is the only way to prove a setting that the window,
   the store and the grid all have to agree about; the display is then restored and the same tool asserts the
   phone's own 914x411 dp landscape does NOT split (one space bar, no gap).
-- **E2 Espresso instrumentation** ✅ (2026-10-13, `ctest engine-android-espresso`,
+- **End-to-end tier — Espresso instrumentation** ✅ (2026-10-13, `ctest engine-android-espresso`,
   `tools/android-espresso.sh`): the suite under `app/src/androidTest/`, run through
   `am instrument` on the AVD. It is registered because of issue #13: the suite
   existed, the board's N5 row read "present" — a fact about a *directory* — and no
@@ -1595,7 +1601,7 @@ event's own modifiers.
   by an `isSecureEditor` guard set per-editor in `onStartInput` from
   `isSecureEditorInputType()`, which routes password-editor keys through
   `super.onKeyDown()` — the platform's own insertion path — instead of through
-  either engine. Guarded at tier E1 by `SecureEditorTest`, so a regression is a
+  either engine. Guarded at the unit tier by `SecureEditorTest`, so a regression is a
   JVM failure on every commit rather than only a device one.
   **Two constants were got wrong once and are now verified against android.jar
   (API 35) with `javap -p -v -constants`: `TYPE_MASK_VARIATION` is 0xff0 (4080),
@@ -1624,7 +1630,7 @@ event's own modifiers.
   **Not covered, and not claimed anywhere:** the candidate-view, Hanja-F9 and
   `inputView` show/hide assertions from the original nine were never reachable
   and remain unwritten.
-- **E4 voice check, with a person in the loop** 🧑🎙 (`tools/android-voice-check.sh`,
+- **Voice tier — voice check, with a person in the loop** 🧑🎙 (`tools/android-voice-check.sh`,
   `tests/manual-checklists/tier-e4-voice.md`): the voice path on real hardware, with
   the accuracy judgement left to a human and the *contract* left to the script.
   The split is forced by the platform, not chosen: the transcript comes from
@@ -1639,13 +1645,13 @@ event's own modifiers.
   so it reports the state *after* the session has ended. That timing artefact made
   a real dock defect look fixed for a day — `bind()` was repainting an `ImageView`
   never added to the view tree, so the state was right and the screen was not. No
-  other tier can see that class: E1 asserts the state value, E2 samples a moment
+  other tier can see that class: the unit tier asserts the state value, the end-to-end tier samples a moment
   chosen by the harness.
-  Not registered in ctest, like E3: a test that only passes when someone is at
+  Not registered in ctest, like the Bluetooth-keyboard tier: a test that only passes when someone is at
   the keyboard is not a regression test. The script does not start, clear, or
   force-stop an editor: it waits for the person to focus a text field and then
   asserts the keyboard is up, so no app's saved state is touched.
-- **E2 planned extensions**: GitHub Actions android emulator (x86_64,
+- **End-to-end tier planned extensions**: GitHub Actions android emulator (x86_64,
   API ≥ 30, `-no-window`):
   `adb shell ime enable/set org.hunmin.ime/.HunminService` →
   inject physical-key events. ⚠️ the source is a **positional** argument that comes
@@ -1656,7 +1662,7 @@ event's own modifiers.
   preedit, candidate view via UiAutomator on the IME window, hanja flow via F9-chord.
   Corpus = same golden sequences → identical expectations as D3. Secure-field behavior and
   `inputView` show/hide policy get dedicated negative tests.
-- **E3 physical BT-keyboard matrix** 🧑📦: **checklist written, NO SESSION RUN.**
+- **Bluetooth-keyboard tier — physical BT-keyboard matrix** 🧑📦: **checklist written, NO SESSION RUN.**
   `tests/manual-checklists/tier-e3-bt-keyboard.md` — typing smoke, shift, CapsLock,
   voice, one-tap IME switch and back, focus change mid-composition. Expectations are
   `hunmin-sim` invocations, not remembered answers.
@@ -1666,18 +1672,18 @@ event's own modifiers.
   already records for fcitx5. It is inert unless a broadcast opens it, and only on a
   debuggable build, so a release IME cannot be made to write files. `tools/e3-trace.sh`
   drives open/close/pull over adb.
-  **E2 now proves that round trip on a device**: it enables the sink, types, and
+  **The end-to-end tier now proves that round trip on a device**: it enables the sink, types, and
   asserts the trace holds meta plus an event per key — because a sink that silently
-  records nothing would make every E3 session collect an empty file that reads as
+  records nothing would make every Bluetooth-keyboard tier session collect an empty file that reads as
   "no quirks found", which is the worst possible outcome for a manual tier.
   ⚠️ Enabling the sink is placement-sensitive, and the reason is worth keeping: the
   broadcast is handled by the IME service, so it can only be opened once the service
   is bound to the field being typed into. Enabling it before the warm-up keypress
   leaves the file present with its meta line and every subsequent keystroke
   unrecorded — measured, and it looked like a working sink.
-  Non-automatable forever, and that's accepted: coverage comes from E2 + trace capture.
+  Non-automatable forever, and that's accepted: coverage comes from the end-to-end tier + trace capture.
   **PLAN.md's P5 gate stays open**: no device is signed off.
-- **E4 monkey/soak** (nightly, cheap): random HW-key streams into the emulator IME +
+- **Voice tier — monkey/soak** (nightly, cheap): random HW-key streams into the emulator IME +
   LeakSan/JNI reference checks; crash reports auto-filed.
 
 ## Tier F — Windows TSF (P6) 🤖~ / 🧑
@@ -1760,10 +1766,10 @@ event's own modifiers.
 | Any PR | Tier A+B+C green (host CI, minutes) |
 | Frontend PR | + that platform's Tier D/E/F automated subset |
 | Desktop release | D3 e2e suite green on the Ubuntu LTS + current dev target |
-| Android release | E2 emulator suite green; E3 checklist signed off for listed devices; signed release build |
+| Android release | the end-to-end emulator suite green; the Bluetooth-keyboard tier checklist signed off for listed devices; signed release build |
 | Data-only PR (new layout, external contributor) | A + B(`hunmin-doctor`) + C green; docs/SPEC diff review |
 | Release / milestone boundary, and any composition-path change | libhangul parity: `tools/oracle-check.sh <prefix-or-build-dir>` (`goldens-reproducible` + `parity-sweep`); a difference is a finding, never a golden update |
-| Weekly | fuzz 8h + E4 soak |
+| Weekly | fuzz 8h + voice-tier soak |
 
 - `tools/regen-goldens.sh` regenerates goldens — output always human-reviewed; trace corpora are
   append-only. It needs the on-demand oracle build (`-DHUNMIN_LIBHANGUL_ORACLE=ON`);

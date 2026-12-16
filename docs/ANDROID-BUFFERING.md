@@ -61,7 +61,7 @@ same step: `HunminNativeBridge`, `HunminKeyRegistry`, `HunminDataInstaller`,
 
 ## Adapter state (measured 2026-10-17, issue #75)
 
-Tier E1 (`tools/android-unit.sh`, engine-android-e1): **116/116** with the
+Unit tier (`tools/android-unit.sh`, engine-android-e1): **116/116** with the
 buffering contract asserted — a two-syllable word composes as ONE client
 region ("안녕"), commits nothing per keystroke, and the boundary delivers
 "안녕" once; the tier-A golden corpus (`manual-sin3-p2.jsonl`) is replayed
@@ -72,13 +72,13 @@ stays 16/16 — the buffering lives adapter-side, above the traced ABI.
 
 ## Open questions
 
-- Tier E2/E3 (device): the Espresso suite exercises the service-level Space
-  path on the AVD. Tier E2 is measured by `tools/android-e2e.sh` wherever an
+- The end-to-end and Bluetooth-keyboard tiers (device): the Espresso suite exercises the service-level Space
+  path on the AVD. The end-to-end tier is measured by `tools/android-e2e.sh` wherever an
   accelerated AVD is available; the tier skips by design without one. The
   Espresso half and `android-golden-check.sh` are a separate device lane and
-  remain unmeasured by that shell tier; the E2 assertions that a space
+  remain unmeasured by that shell tier; the end-to-end tier assertions that a space
   commits the syllable are unchanged by the buffer.
 - Whether user-visible replacement of the composing region on commitText
   behaves identically in every client implementation (the standard contract
-  says it does; RecordingInputConnection models it and tier E2 would catch a
+  says it does; RecordingInputConnection models it and the end-to-end tier would catch a
   client that does not).

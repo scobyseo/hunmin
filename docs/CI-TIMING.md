@@ -69,9 +69,9 @@ Two things the issue's table does not show, both from the same log:
   — the exact NDK this repo pins — and `17.0.20+1` as the default JDK. The linux
   job's guard at `CMakeLists.txt:192-193` (`find_program(JAVA_EXECUTABLE java)`
   and `DEFINED ENV{ANDROID_HOME}`) therefore fires on every run, which is why
-  232 s of tier E1 land in a job whose name is `linux`. The android job then
+  232 s of the unit tier land in a job whose name is `linux`. The android job then
   re-runs exactly `engine-android-goldens|engine-android-e1|android-mutations`
-  (the `android` job's tier E0/E1 ctest step in `.github/workflows/ci.yml`).
+  (the `android` job's engine-on-device and unit tier ctest step in `.github/workflows/ci.yml`).
 
 ### The deb job — 13 m 30 s
 
@@ -144,7 +144,7 @@ minutes on its own**, and the reason is structural: `engine-android-e1` is
 runs, so at most one of them can run beside `frontend-mutations`. The trio's
 parallel floor is ~67 s warm; CI's is 252 s cold.
 
-### Cold Gradle is most of tier E1
+### Cold Gradle is most of the unit tier
 
 | `tools/android-unit.sh` | Wall |
 |---|---|
@@ -167,7 +167,7 @@ The four levers the issue names, each with its measured cost and what it costs
 in coverage. **No option is recommended as a decision here**; the deciding
 reason for the order below is stated, and the evidence that would change it.
 
-### A. Stop running tier E1 in the linux job
+### A. Stop running the unit tier in the linux job
 
 `engine-android-e1` and `android-mutations` are already re-run by the android
 job at `ci.yml:166`. Excluding them from the linux job's suite
@@ -177,8 +177,8 @@ about 37 s and the job from 504 s to about 235 s.
 What it costs: the linux job stops being a place where the Android adapter is
 proved to compile and pass on a plain runner. That matters while the android job
 is the red one — the issue records run 38428978810's android job failing at the
-SDK step. Excluding tier E1 from linux in that state makes `linux` green while
-the only job that measures E1 is broken, which is exactly the "green CI is
+SDK step. Excluding the unit tier from linux in that state makes `linux` green while
+the only job that measures the unit tier is broken, which is exactly the "green CI is
 compatible with a broken build" failure issue #8 was about. **Evidence that
 would change the recommendation: the android job green for several runs.** With
 that, A is the largest single win available.
@@ -186,7 +186,7 @@ that, A is the largest single win available.
 ### B. `actions/cache` on `~/.gradle`
 
 Restoring the 661 MB of dependency and build caches into linux, deb and android
-takes E1 from 148 s to about 23 s (warm, measured) and should take
+takes the unit tier from 148 s to about 23 s (warm, measured) and should take
 `android-mutations` from nine cold Gradle runs to nine warm ones — about 3 s
 each against the ~15 s the deb job's 138 s implies. Cache restore costs 5–15 s
 once per job.
@@ -249,8 +249,8 @@ what follows is the applied state rather than the open comparison.
   `frontends/android/gradle.properties` and the wrapper properties, with a
   `restore-keys` fallback so a single dependency bump is a hit rather than a
   miss.
-- **C, `ctest -j4`** in linux, deb (`debian/rules`) and the android job's E0/E1
-  step, and `cmake --build build -j4` in linux. `-j4`, not `-j16`, because the
+- **C, `ctest -j4`** in linux, deb (`debian/rules`) and the android job's
+  engine-on-device and unit tier step, and `cmake --build build -j4` in linux. `-j4`, not `-j16`, because the
   runner has 4 cores.
 - **D, the fcitx5 install tree uploaded by linux and restored by deb.** The deb
   job now declares `needs: linux`, which is the honest failure mode: a deb run
@@ -265,13 +265,13 @@ what follows is the applied state rather than the open comparison.
   comment: the .deb does not ship the Android adapter, and the adapter's gate is
   the android job. **Not applied to the linux job**, for the reason stated under
   option A: the android job is the one that failed at the SDK step in the run
-  measured, so excluding tier E1 from linux would make `linux` green while the
-  only other place E1 runs is broken.
+  measured, so excluding the unit tier from linux would make `linux` green while the
+  only other place the unit tier runs is broken.
 
 With B, C and D, the linux job lands near **130 s** — 22 s apt, a cached
 fcitx5 restore, and a warm parallel ctest — which is the 1–2 minute target. The
 deb job lands near **200 s**: 22 s apt, a fcitx5 restore, and a parallel ctest
-without tier E1. Neither is below 2 minutes yet, and the remaining cost is the
+without the unit tier. Neither is below 2 minutes yet, and the remaining cost is the
 `frontend-mutations` sandbox (9 CMake builds) plus the D3 trio where Xvfb is
 available, neither of which has a lever identified here.
 
@@ -390,8 +390,8 @@ its ceiling is a runaway guard rather than a fit.
 The reason a local green run is not evidence about the CI budget is structural
 and is now measured rather than asserted:
 
-- **tier E1 does not register locally** unless `ANDROID_HOME` is set
-  (`CMakeLists.txt:192`). A host without the Android SDK sees **0** tier-E1
+- **the unit tier does not register locally** unless `ANDROID_HOME` is set
+  (`CMakeLists.txt:192`). A host without the Android SDK sees **0** unit tier
   tests, not skipped ones — the two look identical in a pass/fail summary.
   Measured on this host: `tier-E1: 0`.
 - **tier D3 skips on the runner** (§1: no `xvfb`, no distro fcitx5 modules),
@@ -425,7 +425,7 @@ table in §1 is where to look before raising the number.
 
 ### 5b. From 5 minutes to 3, and the bug the second lever exposed
 
-The 5-minute ceiling was met by one lever (tier E1 exclusion, above). Three
+The 5-minute ceiling was met by one lever (unit tier exclusion, above). Three
 minutes needed a second, because the remaining budget was 235 s against 180 s
 and the largest segment in it was **197 s of fcitx5 5.1.13 built from source on
 every commit with nothing cached** — the job uploaded its install tree for the
@@ -496,7 +496,7 @@ IBus lane not registered (`ibus-1.0 >= 1.5.26` not found on this host).
 
 | tier | wall (-j16) | budget | where it goes (per-test, junit) |
 |---|---|---|---|
-| inner `-LE slow` | 43.4 s | 30 s | `engine-android-espresso` 30.6 s (tier-E2, `RUN_SERIAL`, skips 77 with no device), `builds-android` 9.4 s (gradle `--no-daemon`), `shell-lint` 6.2 s; 135 tests, 106.4 s of test time |
+| inner `-LE slow` | 43.4 s | 30 s | `engine-android-espresso` 30.6 s (end-to-end tier, `RUN_SERIAL`, skips 77 with no device), `builds-android` 9.4 s (gradle `--no-daemon`), `shell-lint` 6.2 s; 135 tests, 106.4 s of test time |
 | slow `-L slow` | 122.6 s | 60 s | `android-mutations` 99.3 s (registers only where `ANDROID_HOME` is set), D3 edit/x11/candidate 40.8/37.9/16.9 s (skip on the runner), `frontend-mutations` 25.5 s, `docs-lint` 11.0 s |
 
 So the 30 s / 60 s figures hold when the device-bound and SDK-bound tests skip
@@ -603,7 +603,7 @@ document would otherwise be used for:
    until a run does.
 2. **The PR-versus-nightly split is deferred, not rejected.** It was raised on
    2026-10-16 and the objections are recorded (per-job trigger scoping, because
-   `android-release` is gated on `push`; tier E1 is the tier that proves the
+   `android-release` is gated on `push`; the unit tier is what proves the
    adapter's `onKeyDown` path, so moving it to nightly is a coverage decision
    rather than a saving). It cannot be costed against runs that never execute,
    so the decision waits for the limitation to lift and is re-opened then.
@@ -918,7 +918,7 @@ reliability, only that they are not this step.
 ## 6. The local budgets were already over on master; the TRACK-android-keypads-3 delta (2026-11-22)
 
 Measured for issue #299 before pushing its tests, on this host (16 cores,
-ANDROID_HOME/JAVA_HOME/ANDROID_NDK set, no ANDROID_SERIAL — so tier E2 skips
+ANDROID_HOME/JAVA_HOME/ANDROID_NDK set, no ANDROID_SERIAL — so the end-to-end tier skips
 in the budget runs exactly as it does on a host with no device):
 
 | tree | inner `-LE slow` (budget 30 s) | slow `-L slow` (budget 60 s) |
@@ -931,20 +931,20 @@ Two findings, neither smoothed over:
 
 - **The over-budget state is pre-existing**, not caused by #299. The first
   baseline attempt read 44.2 s for slow — INVALID: the main checkout's host
-  JNI shim was stale (`UnsatisfiedLinkError: nativeLayerGetOption`), so E1 and
+  JNI shim was stale (`UnsatisfiedLinkError: nativeLayerGetOption`), so the unit tier and
   android-mutations failed fast and their failure time was counted as the
   baseline. Rebuilding the shim (`tools/build-host-jni.sh`, the documented
   remedy) produced the green baseline above. A baseline measured on a red
   tree is not a baseline.
 - **The TRACK-android-keypads-3 delta grew to +2.2 s inner / +26.1 s slow at the final pre-PR
-  measurement**: 26 new E1 JVM tests (the lane is ~24 s total) plus ~600 lines
+  measurement**: 26 new unit tier JVM tests (the lane is ~24 s total) plus ~600 lines
   of new Kotlin compiled in EACH android-mutations sandbox build — the
   dominant cost, inherent to adding the surface, not trimmable without
   dropping coverage. No inner-loop test was added (the inner delta is
   docs-lint/req-map parsing the larger map). The slow tier's other costs
   (the D3 pair ~56 s serial) are unchanged from master. The CI linux job
-  excludes tier E1 and skips D3, so this delta does not spend its 3-minute
-  ceiling; the android job's E1 timeout is 900 s against ~24 s.
+  excludes the unit tier and skips D3, so this delta does not spend its 3-minute
+  ceiling; the android job's unit-tier timeout is 900 s against ~24 s.
 
 The E2E touch round (#299) runs inside `engine-android-e2e`; it skips without
 a device, so it does not enter the table above. With the emulator attached it
@@ -961,20 +961,20 @@ every `input`/`uiautomator` round trip is slow). The three new sections alone
 timed at 49 s (two haptic arms with a settings round trip, a rotation with two
 refocus passes, four dumps and three Python checks). Still inside the 1200 s
 timeout, still skipped on CI (no device there), so no budget line moves. Two
-tier-E2 defects were found and fixed by that work rather than by a budget
+end-to-end tier defects were found and fixed by that work rather than by a budget
 measurement: `dump_ui` could return the PREVIOUS dump after a refused
 UiAutomation registration (measured on this unaccelerated AVD), and `tap_key`
 now retries a keycap that one dump missed — both are flake fixes, not coverage.
 
 No budget line moved. The pre-existing local overage is a finding for the
 maintainer — the levers that meet the CI ceiling (§5) are about the linux
-job, which excludes tier E1 and skips D3, not about these local numbers.
+job, which excludes the unit tier and skips D3, not about these local numbers.
 
 ---
 
 ## 7. The TRACK-android-keypads-4 measurement (2026-11-23, #296), measured WITH a device attached
 
-§6's numbers were taken with **no device attached**, so tier E2 skipped. This
+§6's numbers were taken with **no device attached**, so the end-to-end tier skipped. This
 host had `emulator-5554` attached and `ANDROID_SERIAL` exported, so the same
 command ran the device tiers for real — and the two measurements are therefore
 not comparable. Both are recorded, because a budget number without its
@@ -1002,8 +1002,8 @@ caches, and `android-mutations` sandbox builds that this run reused). What
 #296 added to that tier is four JVM cases inside the existing `KeypadModelTest`
 class, which compile and run with the class.
 
-**So: no CI ceiling moves.** The linux job excludes tier E1 (unchanged) and the
-android job runs E1 against a 900 s timeout; tier E2 skips on the runner, as it
+**So: no CI ceiling moves.** The linux job excludes the unit tier (unchanged) and the
+android job runs the unit tier against a 900 s timeout; the end-to-end tier skips on the runner, as it
 always has. The local inner-loop number is red because a device is attached and
 the tier is honest about the device's cost — a finding for the maintainer, not
 a test to trim: the 49 s is three assertions whose failure modes (a name that
@@ -1028,7 +1028,7 @@ comparison. It remains inside
 the tier's 1200 s timeout and the tier still skips on every CI runner, so no CI
 ceiling moves.
 
-Three tier-E2 flake modes were measured and fixed while making this round
+Three end-to-end tier flake modes were measured and fixed while making this round
 runnable on the unaccelerated AVD, none of them coverage:
 
 - `focus_editor` retried nothing: after a fresh boot the editor activity was

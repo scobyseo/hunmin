@@ -142,7 +142,7 @@ land in the linux job at all because the runner image ships an Android SDK the
 workflow never installs — `ANDROID_HOME=/usr/local/lib/android/sdk` and the
 exact NDK this repo pins are in the image, so the `CMakeLists.txt` guard fires
 on every run and the android job re-runs the same two tests at `ci.yml:166`.
-Cold Gradle is most of tier E1: 126 s against a 23 s warm, measured by
+Cold Gradle is most of the unit tier: 126 s against a 23 s warm, measured by
 emptying `GRADLE_USER_HOME`, and there is no `actions/cache` in the workflow.
 `ctest -j` is real and cheap — 190 → 48 s on the host — but cannot reach the
 1–2 minute target alone, because `engine-android-e1` is `RUN_SERIAL` and
@@ -167,9 +167,9 @@ rather than leaving it unexamined.
 `docs/CI-TIMING.md` record ended at "the choice is the maintainer's"; the
 follow-up commit implements four of its five levers and the fifth for the deb
 job only. `actions/cache` on `~/.gradle` in linux, android and deb (the one
-lever with no coverage trade — E1 is 126 s cold against 23 s warm, measured by
+lever with no coverage trade — the unit tier is 126 s cold against 23 s warm, measured by
 emptying `GRADLE_USER_HOME`); `ctest -j4` in linux, deb and the android job's
-E0/E1 step, `-j4` rather than `-j16` because the runner has 4 cores and this
+engine-on-device and unit tier step, `-j4` rather than `-j16` because the runner has 4 cores and this
 repo has been bitten by oversubscription before; the fcitx5 5.1.13 install tree
 uploaded by linux and restored by deb, which makes `deb` declare
 `needs: linux` and turns 523 s of duplicated source build into one build plus
@@ -180,9 +180,9 @@ reports 15 against the 15 corpus files instead of 16 against 15.
 linux job would take it to ~130 s and past the 1–2 minute target. It is applied
 to `debian/rules` only, because the .deb does not ship the Android adapter. It
 is not applied to the linux job because the android job — the only other place
-tier E1 runs — is the one that failed at the SDK step in the run measured, and
-excluding E1 from linux in that state makes `linux` green while the only job
-that measures E1 is broken. That is a maintainer call about what `linux`
+the unit tier runs — is the one that failed at the SDK step in the run measured, and
+excluding the unit tier from linux in that state makes `linux` green while the only job
+that measures the unit tier is broken. That is a maintainer call about what `linux`
 asserts, and it is recorded in `docs/CI-TIMING.md` §"Options" rather than
 settled here.
 
@@ -196,7 +196,7 @@ data-selfcheck which cannot pass"), and the publish path as a script
 deb` exits 0 with the suite green inside the package build — and the release APK
 builds, signs, installs and composes `ㅎ곈디` on an emulator.
 
-**The defect worth remembering is that tier E2 had stopped asserting.** It reported
+**The defect worth remembering is that the end-to-end tier had stopped asserting.** It reported
 `100% tests passed` over zero assertions, for two independent reasons in
 `tools/android-e2e.sh`: `dump_ui` was defined ~420 lines *below* its first call
 site, and its validity check was `wc -l > 5` on a hierarchy that `uiautomator

@@ -119,7 +119,7 @@ down. So the budgets are enforced, not aspirational:
 | the `linux` CI job, wall clock | **3 min** | `.github/workflows/ci.yml` |
 
 The 3-minute job ceiling is met by two levers, both measured in
-`docs/CI-TIMING.md` §5: excluding tier E1 from the linux job's suite (ctest
+`docs/CI-TIMING.md` §5: excluding the unit tier from the linux job's suite (ctest
 269 s → ~37 s, because the `android` job already runs those tests) and, since
 issue #322, installing the **distro** fcitx5 via apt instead of building 5.1.13
 from source (the floor is now 5.1.7, which Ubuntu 24.04 ships). The 197 s
@@ -138,7 +138,7 @@ the test genuinely cannot be made cheap, it belongs in the `slow` tier and the
 budget line moves with a measurement recorded next to it, not by feel.
 
 **Local and CI do not measure the same suite, and the script says so rather
-than hiding it.** tier E1 registers only where `ANDROID_HOME` is set, so a
+than hiding it.** The unit tier registers only where `ANDROID_HOME` is set, so a
 host without the Android SDK never sees its ~232 s; tier D3 skips on the
 runner image, so CI never pays for what local runs. A green local run is
 therefore not by itself evidence about the CI budget — read the delta the

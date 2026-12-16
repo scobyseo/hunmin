@@ -68,7 +68,7 @@ Three later instances, kept because they show the rule working in both
 directions — the finding reported, and the open question left open rather than
 closed:
 
-- **A second mutation that nothing catches.** Measured in a sandbox, tier E1
+- **A second mutation that nothing catches.** Measured in a sandbox, the unit tier
   stays green, and `docs/OPTIONS-MEASURED.md` §AND-5 records it with three
   options and the note that picking one is the maintainer's. It did not quietly
   become a defect report, and the file was not deleted.

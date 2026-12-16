@@ -652,7 +652,7 @@ EXIT=0     elapsed 0.31 s
 
 (The tenth line is `one tap starts two recognisers`, planted as
 `expect_caught=False` on 2026-10-10 — a re-plant of the real defect as it shipped,
-which tier E1 cannot see because `start()` needs a Context and the
+which the unit tier cannot see because `start()` needs a Context and the
 suite is a plain JVM with no mocking library. See `tools/android-mutations.py`.
 
 `CMakeLists.txt` registers `SKIP_RETURN_CODE 77`, which could never fire
@@ -803,7 +803,7 @@ relied on.
 ### TST-1 What "the suite" is here
 
 `ctest -N` on this host (configured without `ANDROID_HOME`) registers 52
-entries; the workspace-documented 55 includes tier E1, which registers only
+entries; the workspace-documented 55 includes the unit tier, which registers only
 when the Android SDK is found at configure time. Of those 52, most are
 data- or script-driven gates (31 data-driven golden entries
 (`ls tests/golden/*.jsonl | wc -l`), the schema/lint/docs gates, the android
@@ -975,7 +975,7 @@ option-1 surface 13 became 10 and the MSVC-tree registered count 59 became
   libhunmin/tests/ frontends/fcitx5/` → 0 hits.
 - `wc -l` on the five tier-F1 files (2,390 total; mock-tsf.h 658).
 - `ctest --test-dir build-mingw -N` → 52 entries (llvm-mingw configure,
-  no `ANDROID_HOME`; 55 with tier E1 per the workspace record).
+  no `ANDROID_HOME`; 55 with the unit tier per the workspace record).
 - `ls tests/golden/*.jsonl | wc -l` → 31; `wc -l tests/golden/ref-dubeolsik.jsonl`
   → 401 lines.
 - Googletest v1.17.0 tarball downloaded to scratch: 885,595 bytes;
@@ -1908,7 +1908,7 @@ The row above is left as measured on its own date rather than rewritten.
 was a *state of the tree*, and the tree moved: the engine half landed (#164 the judgement,
 #165 the `autoswitch` option, #169 the data gate), the Android dispatch no longer skips
 `AUTO_TOGGLE`, and the settings list reports the engine's value and chord instead of 미정.
-Re-measured here against the adapter (`AutoSwitchTest`, `AutoSwitchGateTest`, tier E1):
+Re-measured here against the adapter (`AutoSwitchTest`, `AutoSwitchGateTest`, unit tier):
 with `modes/` present the switch decides an English-valid buffer, and with `modes/` absent
 the option write is refused and the judgement abstains. What the row was *about* — that the
 0.1 lane chose inert over working — is a dated decision, and it is marked superseded

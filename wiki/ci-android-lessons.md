@@ -108,12 +108,12 @@ parse_bounds() {
 | Android SDK install | ~2 min | Downloads 1GB+ |
 | Emulator boot | 30-60s | Needs KVM |
 | Gradle assembleDebug | 3-5 min | Downloads deps |
-| Tier E2 (android-e2e) | 2-3 min | uiautomator flaky |
+| The end-to-end tier (android-e2e) | 2-3 min | uiautomator flaky |
 
 ## Recommended CI Flow
 1. **Linux job**: All host tests (tier A/B/C/D, conformance)
-2. **Android job**: E0/E1/E2 — E0 (engine on device) and E1 (JVM tests) without emulator; E2 (APK e2e + Espresso) after emulator boot
-3. No E3
+2. **Android job**: the engine-on-device, unit and end-to-end tiers — engine on device and JVM tests without emulator; APK e2e + Espresso after emulator boot
+3. No Bluetooth-keyboard tier
 
 ## Environment Notes
 - GitHub Free/Pro/Team/Enterprise runners: ~14GB total, ~2-3GB free (fixed)
@@ -126,7 +126,8 @@ parse_bounds() {
 - [[2026-10-10-ctest-labels]] — the labels these jobs select.
 
 **Tier-job mapping corrected 2026-10-25:** this page said the Android job runs
-only `E0`/`E1` and that `E2`/`E3` run locally. Measured against the workflow and
-`docs/TESTING.md`: the automated Android tiers are `E0`/`E1`/`E2`, there is no
-`E3`, and the linux job excludes `tier-E1` because the android job already runs
-those tests.
+only the engine-on-device and unit tiers and that the end-to-end and Bluetooth-keyboard
+tiers run locally. Measured against the workflow and `docs/TESTING.md`: the automated
+Android tiers are engine-on-device, unit and end-to-end; the Bluetooth-keyboard tier is
+manual with no ctest label; and the linux job excludes `tier-E1` (the unit tier label)
+because the android job already runs those tests.
