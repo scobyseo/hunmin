@@ -440,7 +440,7 @@ Getting there needed two things the addon did not have, both found by building i
   a replay would have asserted the OFF identity path for all fifteen
   autoswitch-ON cases. The lane unblocks it the ruled way (ReqMode13 surface A):
   the adapter now reports `language_key` for the COMPOUND press (Ctrl+한/영,
-  SPEC-MODES §E5) and acts on `hunmin_buffered_preedit_special()`, and it registers
+  SPEC-MODES §MODES-key-assignment) and acts on `hunmin_buffered_preedit_special()`, and it registers
   a `hunmin_special_host` — without which the engine refuses every function with
   -1 by design. A bare Han/Eng press stays fcitx5's own trigger.
 

@@ -887,7 +887,7 @@ Four layers, cheap→real:
   candidates." It was true when written and is now false; the prediction was correct and
   the prediction was kept as though it were the present tense.)*
 
-### The IBus frontend's D1/D2 (0.4 T1, issue #288)
+### The IBus frontend's D1/D2 (0.4 `TRACK-linux-standalone-ime`, issue #288)
 
 The second Linux frontend repeats the same two tiers over a different host
 interface, and the split is what makes them cheap:

@@ -938,7 +938,7 @@ impression:
   through `hunmin-sim`; if the replay does not reproduce the text, the tool
   refuses to print a ratio rather than divide by a wrong denominator
   (`docs/CODE_RULES.md`).
-- **T2 shares the target.** The same definition and the same 10 % line govern
+- **`TRACK-autoswitch-improvement` shares the target.** The same definition and the same 10 % line govern
   Track 2's design proposals (the maintainer: "이건 T2에서도 동일하게 품질 목표로
   삼아도 될 것 같아"), recorded as a pointer in `docs/MILESTONES.md` §Track 2
   rather than a second copy of the text here.

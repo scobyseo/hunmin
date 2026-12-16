@@ -218,11 +218,11 @@
   and the three stated premises that did not hold (the fallback already
   drifted per frontend, fcitx5's window does not re-open, the krdict licence
   count is stale). Figures live in docs/OPTIONS-MEASURED.md §HPX.
-- [[2026-11-27-t2-direction-and-the-three-proposals]] — T2's direction,
+- [[2026-11-27-t2-direction-and-the-three-proposals]] — TRACK-autoswitch-improvement's direction,
   checked against the issue tree: #284 asked for "fire more correctly" and every
   child is a gate, so the three design proposals (hint / explicit trigger /
   stem+particle) were never written down and never prototyped. Records them
-  verbatim, inventories the T1/T3 surfaces they would reuse, prices repair cost
+  verbatim, inventories the TRACK-linux-standalone-ime/TRACK-android-keypads surfaces they would reuse, prices repair cost
   out of the recorded runs (the misfire *rate* is the lever, not `k`), and gives
   three priced experiments.
 - [[2026-11-24-t2-3-g3-expectability]] — issue #295 (INDICATOR-expectability): the mid-word display
@@ -269,7 +269,7 @@
   dump-visible attribute is spoken).
 - [[2026-11-22-t3-2-symbol-data-and-issue-alignment]] — #297 said "third per-key
   symbol row, no engine change"; #298's ruling (KP11) said an app-read data file
-  with the engine uninvolved. The maintainer chose KP11, the three T3 issues and
+  with the engine uninvolved. The maintainer chose KP11, the three TRACK-android-keypads issues and
   three doc sentences were brought back in line, and the data file + content
   checker + commit-path golden were built. Also records two pre-existing reds
   the work uncovered (a `meta.json` scan in tier E1, a stale mutation anchor).

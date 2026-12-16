@@ -1550,7 +1550,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   없는 것과 표시 경로가 없는 것은 다른 명제. 엔진의 현재 드롭은 선택이지
   불가능이 아니었음. [[2026-11-22-ibus-gloss-paths]]에 기록.
 - fcitx5 5.1.7 폴백도 검증: classicui가 auxDown/customLabel 렌더.
-## [2026-11-22] update | T3 issues aligned to the KP11 ruling, and #297 built
+## [2026-11-22] update | TRACK-android-keypads issues aligned to the KP11 ruling, and #297 built
 
 - Maintainer instruction (verbatim): "T3-1의 결정과 나머지 T3 issue들의 내용이 일치하지
   않으면 지금 고치자. T3-1의 결정으로 대체할 거야." KP11 (`#298`) replaces the
@@ -1658,7 +1658,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   composing word (9/34, reproduced in the oracle, split to #332 / FE18), the
   space bar's swipe-left deleting instead of moving the cursor (ruled, fixed,
   E1 + E2E), and a swipe-up whose "failure" was the intended shift. Index updated.
-## [2026-11-27] create | T2 방향: 세 가지 제안과 이슈 트리와의 간극
+## [2026-11-27] create | TRACK-autoswitch-improvement 방향: 세 가지 제안과 이슈 트리와의 간극
 
 - Created [[2026-11-27-t2-direction-and-the-three-proposals]]: the maintainer's
   worry that TRACK-autoswitch-improvement is grading the shipped design instead of proposing, building and
@@ -1854,7 +1854,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
 
 - The maintainer set the evaluation: ideal strokes vs actual, every extra stroke
   attributed (correction / dropped press / wrong key / extra gesture), 10 % over
-  the ideal declared usable, improving it the goal, and the same target for T2.
+  the ideal declared usable, improving it the goal, and the same target for TRACK-autoswitch-improvement.
   Recorded as `docs/SPEC-ANDROID-KEYPAD.md#§KP25` with the words verbatim.
 - Built `tools/input-cost.py`: ideal derived from the layout's own data (jamo →
   key, compose rules → keystrokes, one stroke per literal/space/mode switch) and

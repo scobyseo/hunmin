@@ -170,7 +170,7 @@ direction; the mechanism is new work:
 - They are no longer children of a source question. §2's five items (③-bis
   wrong-direction switch metric, MODES-symmetric-rule, MODES-buffer-cap/MODES-short-word-threshold/MODES-display-flicker/MODES-android-windows-identity thresholds, third-party
   correctness 두/세벌식, word-list schema) now wait on the judgement's implementation
-  (#166, #168), on a harness (#181), or on their own rulings (#163, #180) — E1 has
+  (#166, #168), on a harness (#181), or on their own rulings (#163, #180) — MODES-symmetric-rule has
   since been ruled and implemented (§MODES-symmetric-rule, 2026-11-01), so none of them is ownerless.
 - ~~B2 — the pass lines for all three metrics — is the exit gate: the feature is
   shippable when its own metrics have a number the maintainer set.~~ **Retired as
@@ -382,14 +382,14 @@ ReqMode11/ReqMode12's keystroke aim with repairs priced in (`docs/SPEC-MODES.md`
 harness (`tools/modes-metrics.py`, ctest `modes-metrics-selfcheck`) emits the quantities
 below; no new harness is needed for INDICATOR-no-net-loss–INDICATOR-pool-capture. Issue #307 carries the domain-mode discussion.
 
-- **INDICATOR-no-net-loss no net loss** — `q_pool_share_measured ≥ 0` on the pinned corpus.
-- **INDICATOR-pool-capture pool capture** — stepwise pool-share + manual-intervention lines (K2/T3
+- **INDICATOR-no-net-loss** — `q_pool_share_measured ≥ 0` on the pinned corpus.
+- **INDICATOR-pool-capture** — stepwise pool-share + manual-intervention lines (K2/T3
   corpus-invariant shapes), each stated with its implied misfire budget at the
   measured repair cost, plus a wrong-direction guard per direction.
-- **INDICATOR-expectability expectability** — mid-word display flips reduced at equal pool share
+- **INDICATOR-expectability** — mid-word display flips reduced at equal pool share
   (MODES-display-flicker, `docs/SPEC-MODES.md` §MODES-display-flicker); changing the ruled per-key default is
   a ruling, not an optimization.
-- **INDICATOR-latency latency** — per-keystroke wall time of the display path measured first,
+- **INDICATOR-latency** — per-keystroke wall time of the display path measured first,
   numeric line set after the first measurement (no baseline exists today).
 
 Every run uses a sha256-pinned corpus artefact (provenance in `meta.json`, bulk
