@@ -113,23 +113,29 @@ old `R9`/`R11`/`R12` shorthand for them was exported as `ReqMode9`/`ReqMode11`/
 | D7 | `DECISION-user-dictionary-lever` | same page — whether the user dictionary is a lever |
 | D8 | `DECISION-295-display-role` | same page — what #295 is from now on |
 | D9 | `DECISION-session-logging` | same page — whether a live session may be logged |
-| R1 | `HINT-numeric-surface` | `docs/DESIGN-ANDROID-INPUT-HINTS.md` §9 — the numeric surface |
-| R2 | `HINT-numeric-key-set` | same doc — the numeric key set |
-| R3 | `HINT-engine-role` | same doc — the engine's role (ruled A1, 2026-11-29) |
-| R4 | `HINT-password-surface` | same doc — the password surface |
-| R5 | `HINT-email-uri-judgement` | same doc — judgement in email/URI fields |
-| R6 | `HINT-forced-mode-indicator` | same doc — the forced-mode indicator |
-| R7 | `HINT-type-null` | same doc — `TYPE_NULL`: compose or raw |
-| R8 | `HINT-enter-keycap-and-caps` | same doc — enter keycap label, caps-flag auto-arm |
+| R1 (input hints) | `HINT-numeric-surface` | `docs/DESIGN-ANDROID-INPUT-HINTS.md` §9 — the numeric surface |
+| R2 (input hints) | `HINT-numeric-key-set` | same doc — the numeric key set |
+| R3 (input hints) | `HINT-engine-role` | same doc — the engine's role (ruled A1, 2026-11-29) |
+| R4 (input hints) | `HINT-password-surface` | same doc — the password surface |
+| R5 (input hints) | `HINT-email-uri-judgement` | same doc — judgement in email/URI fields |
+| R6 (input hints) | `HINT-forced-mode-indicator` | same doc — the forced-mode indicator |
+| R7 (input hints) | `HINT-type-null` | same doc — `TYPE_NULL`: compose or raw |
+| R8 (input hints) | `HINT-enter-keycap-and-caps` | same doc — enter keycap label, caps-flag auto-arm |
 | T1 | `TRACK-linux-standalone-ime` | `docs/MILESTONES.md` §0.4 — Linux stand-alone IME |
 | T2 | `TRACK-autoswitch-improvement` | same section — auto-switch improvement |
 | T3 | `TRACK-android-keypads` | same section — Android virtual keypads |
 | T4 | `TRACK-partial-match-hanja` | same section — partial-match Hanja |
-| G0 | `INDICATOR-baseline-reproduce` | `docs/MODES-GATES.md` — reproduce the recorded baseline (retired 2026-11-21) |
-| G1 | `INDICATOR-no-net-loss` | same doc — autoswitch costs no more keys than pressing 한/영 |
-| G2 | `INDICATOR-pool-capture` | same doc — how many transitions are captured |
-| G3 | `INDICATOR-expectability` | same doc — mid-word display flips at an equal pool size |
-| G4 | `INDICATOR-latency` | same doc — per-keystroke wall time of the display path |
+| G0 (auto-switch indicator) | `INDICATOR-baseline-reproduce` | `docs/MODES-GATES.md` — reproduce the recorded baseline (retired 2026-11-21) |
+| G1 (auto-switch indicator) | `INDICATOR-no-net-loss` | same doc — autoswitch costs no more keys than pressing 한/영 |
+| G2 (auto-switch indicator) | `INDICATOR-pool-capture` | same doc — how many transitions are captured |
+| G3 (auto-switch indicator) | `INDICATOR-expectability` | same doc — mid-word display flips at an equal pool size |
+| G4 (auto-switch indicator) | `INDICATOR-latency` | same doc — per-keystroke wall time of the display path |
+| G1 (symbol curation) | `SYMBOL-font-renderable` | `docs/DESIGN-ANDROID-SYMBOL-GESTURES.md` §5 — device-verified font render, no tofu |
+| G2 (symbol curation) | `SYMBOL-licence-provenance` | same doc — shippable licence terms, source and date recorded beside the artefact |
+| G3 (symbol curation) | `SYMBOL-geometry-budget` | same doc — 10 per row (KP9), page height against the narrow-screen target (KP2) |
+| R1 (symbol criteria) | `SYMBOL-measured-usage` | same doc — measured usage: the kowiki reading (`tools/symbol-frequency.py`) |
+| R2 (symbol criteria) | `SYMBOL-use-case-necessity` | same doc — use-case necessity: registers prose understates, chat/notes |
+| R3 (symbol criteria) | `SYMBOL-reference-commonness` | same doc — reference commonness: symbl collections and IME pages |
 
 **Track sub-units** keep their index under the new prefix: `T1-3` →
 `TRACK-linux-standalone-ime-3`, and likewise `T1-4`, `T2-1`, `T2-3`, `T3-1`,
@@ -158,8 +164,6 @@ The label is the command form: `ctest -LE tier-E1` excludes the unit tier, and
 the voice tier are manual and have no ctest label.
 
 **Same letters, different family — not renamed.** These keep their ids because
-they never meant what the rows above meant: the symbol curation gates `G1`/`G2`/`G3` in
-`docs/DESIGN-ANDROID-SYMBOL-GESTURES.md`; the pass-line metric shapes
-`T1`/`T2`/`T3` in `docs/MODES-MEASUREMENT.md` §2; the symbol criteria `R1`-`R3`
-in `docs/DESIGN-ANDROID-SYMBOL-GESTURES.md`; and the board ids `B1`-`B9`,
+they never meant what the rows above meant: the pass-line metric shapes
+`T1`/`T2`/`T3` in `docs/MODES-MEASUREMENT.md` §2 and the board ids `B1`-`B9`,
 `M1`-`M5`.

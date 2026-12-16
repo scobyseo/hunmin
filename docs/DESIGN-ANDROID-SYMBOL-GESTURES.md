@@ -262,40 +262,40 @@ kaomoji), not a ruling. Three hard gates, then ranked evidence:
 
 | gate | test | why |
 |---|---|---|
-| G1 font-renderable | device-verified on the AVD, no tofu | a missing glyph breaks the whole symbol (kaomoji: 2,968/9,419 flagged by the block heuristic — the heuristic is a screen, the device is the test) |
-| G2 licence + provenance | shippable terms, source + date recorded beside the artefact | the catalog sites are reference only; an artefact without retrievable provenance is not evidence (AGENTS) |
-| G3 geometry budget | 10 per row (KP9), page height vs the narrow-screen target size (KP2) | the extended-page fork (grow/swap/paginate) is this gate applied — a ruling, not a criterion |
+| `SYMBOL-font-renderable` | device-verified on the AVD, no tofu | a missing glyph breaks the whole symbol (kaomoji: 2,968/9,419 flagged by the block heuristic — the heuristic is a screen, the device is the test) |
+| `SYMBOL-licence-provenance` | shippable terms, source + date recorded beside the artefact | the catalog sites are reference only; an artefact without retrievable provenance is not evidence (AGENTS) |
+| `SYMBOL-geometry-budget` | 10 per row (KP9), page height vs the narrow-screen target size (KP2) | the extended-page fork (grow/swap/paginate) is this gate applied — a ruling, not a criterion |
 
 **Ranked evidence — a candidate ships if any source supports it, strongest
 first:**
 
-1. **R1 measured usage** — the kowiki reading (`tools/symbol-frequency.py`).
+1. **SYMBOL-measured-usage** — the kowiki reading (`tools/symbol-frequency.py`).
    The strongest evidence available; register caveat: encyclopedia prose, not
-   chat/passwords. Example: `《》` 525/M, `†‡` 1.6/0.4/M (footnotes) ship on R1.
-2. **R2 use-case necessity** — registers prose understates: passwords (KP1's
+   chat/passwords. Example: `《》` 525/M, `†‡` 1.6/0.4/M (footnotes) ship on `SYMBOL-measured-usage`.
+2. **SYMBOL-use-case-necessity** — registers prose understates: passwords (KP1's
    number row), chat/notes (`※ ₩ ✓ ♡ ★`), maintainer-named items. Marked
    *curated* with the use case stated. Example: `✓✘` (chat), the kaomoji
    classics `(´・ω・｀)` (community use, absent from the reference site).
-3. **R3 reference commonness** — symbl collections (incl. `popular`) and the
+3. **SYMBOL-reference-commonness** — symbl collections (incl. `popular`) and the
    surveyed IMEs' pages: the "일반적으로 많이 제공하는" signal. Register
-   caveat: Western-centric — the Korean core is absent from symbl, so R3
-   alone never drops an R1/R2 item. Example: `¢` (currency collection),
+   caveat: Western-centric — the Korean core is absent from symbl, so
+   `SYMBOL-reference-commonness` alone never drops a `SYMBOL-measured-usage`/`SYMBOL-use-case-necessity` item. Example: `¢` (currency collection),
    emoji from `popular` as a starting curation.
 
 **Ordering within a page**: category groups (KP3 search time), frequency
 order inside a group where measured — the same rule the variant analysis
 used, now applied to page rows.
 
-**Applying it to the open lists**: the 25 extended additions all pass G1
-(pending device verification) and G2; `№ ♬ ⇔ ‥ ✗` are the weakest on R1–R3
-(the trim candidates for 6×10). The math 40 are R1/R3-supported except
-`′ ″ ℃` (R1, Korean needs). Emoji: R3 starting set, a Korean chat corpus
-would re-rank. Kaomoji: G1 is the binding gate; curate font-safe classics +
+**Applying it to the open lists**: the 25 extended additions all pass `SYMBOL-font-renderable`
+(pending device verification) and `SYMBOL-licence-provenance`; `№ ♬ ⇔ ‥ ✗` are the weakest on the three criteria
+(the trim candidates for 6×10). The math 40 are `SYMBOL-measured-usage`/`SYMBOL-reference-commonness`-supported except
+`′ ″ ℃` (`SYMBOL-measured-usage`, Korean needs). Emoji: `SYMBOL-reference-commonness` starting set, a Korean chat corpus
+would re-rank. Kaomoji: `SYMBOL-font-renderable` is the binding gate; curate font-safe classics +
 the site's safe subset, provenance recorded.
 
 *What would change the criteria:* a Korean chat/notes corpus measurement
-(promotes R2 items to R1), the device font survey (G1 results), or a
-maintainer weighting (e.g. R3 above R2 for "commonness first").
+(promotes `SYMBOL-use-case-necessity` items to `SYMBOL-measured-usage`), the device font survey (`SYMBOL-font-renderable` results), or a
+maintainer weighting (e.g. `SYMBOL-reference-commonness` above `SYMBOL-use-case-necessity` for "commonness first").
 
 ## 6. Kaomoji (카모지) — requested 2026-11-23 (KP18)
 
