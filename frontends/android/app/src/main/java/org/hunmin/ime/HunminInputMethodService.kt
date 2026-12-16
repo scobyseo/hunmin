@@ -535,6 +535,12 @@ class HunminInputMethodService : InputMethodService() {
          * never from layoutId/latinLayoutId. Independent of the hardware pair. */
         touchEngine = if (ctx == 0L) null else HunminAdapter(
             ctx, KeypadModel.SOFT_HANGUL_LAYOUT, KeypadModel.SOFT_LATIN_LAYOUT, commitBehavior)
+        /* The person's function->modifier overrides (#375) are seeded onto every
+         * fresh layer before anything can ask it which chord a function holds:
+         * the key hook and the settings row must read the same bound value. */
+        engine?.let { SpecialBindings.apply(it, keyBindings) }
+        latinEngine?.let { SpecialBindings.apply(it, keyBindings) }
+        touchEngine?.let { SpecialBindings.apply(it, keyBindings) }
         /* The special-function host (ruled 2026-10-31) is registered on BOTH
          * layers: the chord is resolved by whichever engine is composing, and a
          * host on only the hangul one would make Alt+한/영 dead in English mode. */
@@ -1740,6 +1746,11 @@ class HunminInputMethodService : InputMethodService() {
         currentInputConnection?.let { current.commitWord(it) }
         current.close()
         val next = HunminAdapter(ctx, id, commitBehavior)
+        /* A fresh layer starts from the engine's defaults; the host and the
+         * stored overrides are re-seeded here so a layout switch does not make
+         * the special-function chords go quiet (#375). */
+        next.registerSpecialHost(specialHost)
+        SpecialBindings.apply(next, keyBindings)
         if (!next.isUsable) {
             // Refuse rather than leave the IME with no engine: the user would
             // get silence instead of the layout they asked for.
@@ -1828,6 +1839,12 @@ class HunminInputMethodService : InputMethodService() {
         ImeSettings.autoSwitchValue = { autoswitchValue() }
         ImeSettings.autoSwitchChord = {
             (engine ?: latinEngine)?.specialChord(SpecialFunction.AUTOSWITCH)
+        }
+        ImeSettings.specialChord = { fn -> (engine ?: latinEngine)?.specialChord(fn) }
+        ImeSettings.applySpecialBindings = {
+            listOfNotNull(engine, latinEngine, touchEngine).forEach {
+                SpecialBindings.apply(it, keyBindings)
+            }
         }
         ImeSettings.autoSwitchDataPresent = {
             (engine ?: latinEngine)?.autoswitchDataPresent() ?: false

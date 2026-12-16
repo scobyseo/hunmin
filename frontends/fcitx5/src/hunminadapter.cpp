@@ -38,6 +38,36 @@ namespace fcitx {
 
 namespace {
 
+/* The stored special-function modifier overrides (#375): an empty option means
+ * "nothing stored", so the engine's ruled default stays in force; otherwise the
+ * named modifier bits replace it on the fresh layer through the engine's own
+ * table, which is what keeps what the dialog shows and what a press services
+ * the same value (ReqMode13). */
+unsigned specialModsFromName(const std::string &name) {
+    if (name == "ctrl")
+        return HUNMIN_MOD_CTRL;
+    if (name == "alt")
+        return HUNMIN_MOD_ALT;
+    if (name == "shift")
+        return HUNMIN_MOD_SHIFT;
+    if (name == "ctrl+alt")
+        return HUNMIN_MOD_CTRL | HUNMIN_MOD_ALT;
+    if (name == "super")
+        return HUNMIN_MOD_GUI;
+    return 0u;
+}
+
+void applySpecialModsToLayer(hunmin_buffered_preedit *layer, const HunminConfig &cfg) {
+    if (!layer)
+        return;
+    const std::string autoName = *cfg.autoSwitchMod;
+    if (const unsigned mods = specialModsFromName(autoName))
+        hunmin_buffered_preedit_special_bind(layer, HUNMIN_SPECIAL_AUTOSWITCH, mods);
+    const std::string voiceName = *cfg.voiceMod;
+    if (const unsigned mods = specialModsFromName(voiceName))
+        hunmin_buffered_preedit_special_bind(layer, HUNMIN_SPECIAL_VOICE, mods);
+}
+
 /* fcitx5's side of R3: translate its capability bits into the common value.
  * Priority is deliberate -- a field that says both Password and Digit is a
  * password first. The policy that follows is the shared pure function; this
@@ -784,6 +814,7 @@ private:
             FCITX_ERROR() << "hunmin: unsupported layout: " << want;
         } else {
             hunmin_buffered_preedit_special_host(preedit_, engine_->specialHost());
+            applySpecialModsToLayer(preedit_, engine_->config());
             /* ReqMode8's `english_valid` reads this list (ReqMode8, ruled 2026-11-01);
              * absent data is a normal state (B3) and the judgement then
              * abstains rather than calling every word not-English. */
@@ -1015,16 +1046,16 @@ HunminAdapter::HunminAdapter(Instance *instance) : instance_(instance), factory_
         if (instance_->inputMethod(ke->inputContext()) != "hunmin") {
             return;
         }
-        /* Match the CONFIGURED language key with Ctrl (docs/SPEC-MODES.md §E5,
-         * ruled 2026-12-13, issue #375): the base is the key the person set as
-         * 한/영 on this desktop, not the fixed keysym, and with nothing
-         * configured the helper answers the fixed key, so an install that sets
-         * nothing keeps the pre-ruling behaviour. Shift is not matched here:
-         * this watcher services AUTOSWITCH only (fn == 2). */
-        KeyStates ctrl(KeyState::Ctrl);
-        if (!(ke->rawKey().states() & ctrl)) {
-            return;
-        }
+        /* Match the CONFIGURED language key (docs/SPEC-MODES.md §E5, ruled
+         * 2026-12-13, issue #375) with the engine's chord for AUTOSWITCH: the
+         * base is the key the person set as 한/영 on this desktop (with nothing
+         * configured the helper answers the fixed key), and the modifier bits
+         * are read from the engine's table after the stored override is applied
+         * instead of a Ctrl literal here, so a remapped modifier is the one that
+         * services the function. The throwaway layer is also what confirms the
+         * chord is bound and serviceable (data gate, host present). The actual
+         * toggle is pushed into every live layer by pushAutoswitch, which is
+         * what the settings row also calls -- one path, one value. */
         bool isLanguageKey = false;
         for (const Key &languageKey : configuredLanguageKeys(instance_->globalConfig().triggerKeys())) {
             if (ke->rawKey().sym() == languageKey.sym()) {
@@ -1035,21 +1066,32 @@ HunminAdapter::HunminAdapter(Instance *instance) : instance_(instance), factory_
         if (!isLanguageKey) {
             return;
         }
-        /* The throwaway layer is only to confirm the chord is bound and
-         * serviceable (data gate, host present). The actual toggle is
-         * pushed into every live layer by pushAutoswitch, which is what
-         * the settings row also calls -- one path, one value. */
         hunmin_key_event ev{};
-        ev.mods |= HUNMIN_MOD_CTRL;
         ev.language_key = 1;
         int serviceable = 0;
         if (ctx_) {
             if (hunmin_buffered_preedit *probe = hunmin_buffered_preedit_new(this->ctx(), this->config().hangulLayout->c_str(),
                                                                              this->config().latinLayout->c_str(), HUNMIN_COMMIT_AT_BOUNDARY)) {
+                applySpecialModsToLayer(probe, this->config());
                 hunmin_buffered_preedit_special_host(probe, specialHost());
-                const int fn = hunmin_buffered_preedit_special_peek(probe, &ev);
-                if (fn > 0)
-                    serviceable = 1;
+                const unsigned chord = hunmin_buffered_preedit_special_chord(probe, HUNMIN_SPECIAL_AUTOSWITCH);
+                const KeyStates states = ke->rawKey().states();
+                bool held = chord != 0;
+                if (chord & HUNMIN_MOD_CTRL)
+                    held = held && states.test(KeyState::Ctrl);
+                if (chord & HUNMIN_MOD_ALT)
+                    held = held && states.test(KeyState::Alt);
+                if (chord & HUNMIN_MOD_GUI)
+                    held = held && (states.test(KeyState::Super) || states.test(KeyState::Hyper));
+                if (chord & HUNMIN_MOD_SHIFT)
+                    held = held && states.test(KeyState::Shift);
+                if (held) {
+                    ev.mods = chord & HUNMIN_MOD_CHORD;
+                    ev.shift = (chord & HUNMIN_MOD_SHIFT) ? 1u : 0u;
+                    const int fn = hunmin_buffered_preedit_special_peek(probe, &ev);
+                    if (fn > 0)
+                        serviceable = 1;
+                }
                 hunmin_buffered_preedit_free(probe);
             }
         }
@@ -1203,6 +1245,7 @@ void HunminAdapter::refreshAutoswitchRow() {
     if (ctx_) {
         if (hunmin_buffered_preedit *probe =
                 hunmin_buffered_preedit_new(ctx_, config_.hangulLayout->c_str(), config_.latinLayout->c_str(), HUNMIN_COMMIT_AT_BOUNDARY)) {
+            applySpecialModsToLayer(probe, config_);
             if (const unsigned chord = hunmin_buffered_preedit_special_chord(probe, HUNMIN_SPECIAL_AUTOSWITCH)) {
                 autoswitchChord_ = chord;
             }

@@ -59,6 +59,6 @@ typedef struct HunminTsfAutoswitchRow {
 } HunminTsfAutoswitchRow;
 
 void hunmin_tsf_autoswitch_row(hunmin_ctx *ctx, const char *hangulId, const char *latinId, const char *toggleKeys, int stored,
-                               HunminTsfAutoswitchRow *out);
+                               const char *specialMods, HunminTsfAutoswitchRow *out);
 
 #endif /* HUNMIN_TSF_SETTINGSROWS_H_ */

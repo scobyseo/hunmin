@@ -23,6 +23,7 @@
 #include "settingsdialog.h"
 
 #include "config.h"
+#include "keybinding.h"
 #include "log.h"
 #include "settings.h"
 #include "settingsrows.h"
@@ -49,6 +50,8 @@
 #define IDC_TOGGLE_CAPTURE 1006
 #define IDC_HANJA_CAPTURE 1007
 #define IDC_COMMIT_LIST 1008
+#define IDC_SPECIAL_AUTO 1009
+#define IDC_SPECIAL_VOICE 1010
 #define IDC_HINT_HANJA 2002
 #define IDC_HINT_TOGGLE 2001
 
@@ -156,6 +159,13 @@ static void addItem(std::vector<WORD> &t, DWORD style, DWORD exStyle, WORD x, WO
 #define TITLE_COMMIT L"\uCEE4\uBC0B \uB2E8\uC704" /* 커밋 단위 — when text reaches the document */
 #define COMMIT_WORD_ROW L"\uB2E8\uC5B4 \uB2E8\uC704 (\uD55C \uBC88\uC5D0)" /* 단어 단위 (한 번에) */
 #define COMMIT_SYL_ROW L"\uC74C\uC808 \uB2E8\uC704" /* 음절 단위 */
+#define TITLE_SPECIAL L"\uD2B9\uC218 \uAE30\uB2A5 \uC218\uC815\uC790 (\uD55C/\uC601 \uD0A4\uC640 \uD568\uAED8)" /* 특수 기능 수정자 (한/영 키와 함께) */
+/* The special-function modifier choices (#375). Index 0 stores nothing, so the
+ * engine's shipped default stays in force; the rest are hunmin.h HUNMIN_MOD_*
+ * bits. The dialog never spells a default chord. */
+static const unsigned kSpecialChoiceMods[6] = {0u, HUNMIN_MOD_CTRL, HUNMIN_MOD_ALT, HUNMIN_MOD_SHIFT,
+                                               HUNMIN_MOD_CTRL | HUNMIN_MOD_ALT, HUNMIN_MOD_GUI};
+static const wchar_t *const kSpecialChoiceLabels[6] = {L"\uAE30\uBCF8\uAC12", L"Ctrl", L"Alt", L"Shift", L"Ctrl+Alt", L"Win"};
 /* The capture button's two labels (WinUI 3의 key-capture flow, interim
  * dialog parity): idle = click me; capturing = the next key records.
  * Escapes, not literals: MSVC reads this TU under the ANSI codepage (949). */
@@ -181,7 +191,7 @@ static std::vector<WORD> buildDialogTemplate() {
     t.push_back(0); /* x */
     t.push_back(0); /* y */
     t.push_back(200);
-    t.push_back(174);
+    t.push_back(210);
     t.push_back(0); /* menu: none */
     t.push_back(0); /* class: standard dialog */
     wstr(t, L"Hunmin settings");
@@ -218,16 +228,22 @@ static std::vector<WORD> buildDialogTemplate() {
      * hunmin_tsf_autoswitch_row(), so the dialog never spells "Ctrl+한/영" and
      * never decides on its own that the feature is unavailable. */
     addItem(t, WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX | WS_TABSTOP, 0, 6, 140, 186, 12, IDC_FEATURE_ROW, ATOM_BUTTON, L"");
+    /* The special-function modifier rows (#375): a modifier held with the
+     * configured 한/영 key carries the engine's function. The stored override
+     * is preselected; index 0 (기본값) leaves the engine's default in force. */
+    addItem(t, WS_CHILD | WS_VISIBLE | WS_GROUP, 0, 10, 154, 186, 10, 0, ATOM_STATIC, TITLE_SPECIAL);
+    addItem(t, WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | CBS_DROPDOWNLIST, 0, 10, 164, 86, 56, IDC_SPECIAL_AUTO, ATOM_COMBOBOX, L"");
+    addItem(t, WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | CBS_DROPDOWNLIST, 0, 106, 164, 86, 56, IDC_SPECIAL_VOICE, ATOM_COMBOBOX, L"");
     /* OK / Cancel. */
-    addItem(t, WS_CHILD | WS_VISIBLE | WS_GROUP | WS_TABSTOP | BS_DEFPUSHBUTTON, 0, 100, 156, 44, 12, IDOK, ATOM_BUTTON, L"OK");
-    addItem(t, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 148, 156, 44, 12, IDCANCEL, ATOM_BUTTON, L"Cancel");
-    /* The template declared exactly the items appended above: 7 statics +
-     * 3 combos + 2 edits + 2 capture buttons + 1 checkbox + 2 buttons =
-     * 17. (The count is derived from the add calls above; USER32 stops
+    addItem(t, WS_CHILD | WS_VISIBLE | WS_GROUP | WS_TABSTOP | BS_DEFPUSHBUTTON, 0, 100, 194, 44, 12, IDOK, ATOM_BUTTON, L"OK");
+    addItem(t, WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 0, 148, 194, 44, 12, IDCANCEL, ATOM_BUTTON, L"Cancel");
+    /* The template declared exactly the items appended above: 8 statics +
+     * 5 combos + 2 edits + 2 capture buttons + 1 checkbox + 2 buttons =
+     * 20. (The count is derived from the add calls above; USER32 stops
      * parsing at cdit, so a wrong number here either truncates children or
      * reads garbage as the first item — the empty-dialog defect
      * instrumentation kept the initdialog kids count as the guard.) */
-    t[cditOff] = 17;
+    t[cditOff] = 20;
     return t;
 }
 
@@ -281,6 +297,27 @@ static void applyAndClose(HWND h, SettingsState *s) {
      * its data is absent either way. The control is disabled in that case, so a
      * refused ON is never recorded from here. */
     s->cfg.autoswitch = SendMessageW(GetDlgItem(h, IDC_FEATURE_ROW), BM_GETCHECK, 0, 0) == BST_CHECKED ? 1 : 0;
+    /* The special-function modifier overrides (#375): a non-default row is
+     * stored as its "v1:<fn>:<mods>" entry; index 0 stores nothing, so the
+     * engine's default stays in force. */
+    {
+        const int fns[2] = {HUNMIN_SPECIAL_AUTOSWITCH, HUNMIN_SPECIAL_VOICE};
+        const int comboIds[2] = {IDC_SPECIAL_AUTO, IDC_SPECIAL_VOICE};
+        std::string mods;
+        for (int k = 0; k < 2; ++k) {
+            const int sel = (int)SendMessageW(GetDlgItem(h, comboIds[k]), CB_GETCURSEL, 0, 0);
+            if (sel <= 0 || sel >= 6)
+                continue;
+            char entry[32];
+            snprintf(entry, sizeof entry, "%sv1:%d:%u", mods.empty() ? "" : ";", fns[k], kSpecialChoiceMods[sel]);
+            mods += entry;
+        }
+        if (mods.size() >= HUNMIN_TSF_SPECIAL_MODS_CAP) {
+            MessageBoxW(h, L"Special modifier list too long.", L"Hunmin settings", MB_OK | MB_ICONWARNING);
+            return;
+        }
+        strncpy_s(s->cfg.specialMods, HUNMIN_TSF_SPECIAL_MODS_CAP, mods.c_str(), _TRUNCATE);
+    }
     if (hunmin_tsf_config_save(HKEY_CURRENT_USER, &s->cfg)) {
         s->applied = true;
         hunmin_logger.log("settings: saved hangul=%s latin=%s keys=%s hanja=%s autoswitch=%d\n", s->cfg.hangulLayout, s->cfg.latinLayout,
@@ -550,6 +587,33 @@ static INT_PTR CALLBACK settingsProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         /* The candidate-window key into its edit (issue #67). */
         std::wstring hk = utf8ToWide(s->cfg.hanjaKey);
         SetWindowTextW(GetDlgItem(h, IDC_HANJA_EDIT), hk.c_str());
+        /* The special-function modifier combos (#375): the stored override
+         * selects its row, nothing stored selects index 0 (engine default). */
+        {
+            HunminKeyCombo parsed[8];
+            const int n = hunmin_tsf_keybindings_parse(s->cfg.specialMods, parsed, 8);
+            const int fns[2] = {HUNMIN_SPECIAL_AUTOSWITCH, HUNMIN_SPECIAL_VOICE};
+            const int comboIds[2] = {IDC_SPECIAL_AUTO, IDC_SPECIAL_VOICE};
+            for (int k = 0; k < 2; ++k) {
+                HWND combo = GetDlgItem(h, comboIds[k]);
+                for (int i = 0; i < 6; ++i)
+                    SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)kSpecialChoiceLabels[i]);
+                unsigned stored = 0;
+                int found = 0;
+                for (int i = 0; i < n; ++i)
+                    if ((int)parsed[i].vk == fns[k]) {
+                        stored = parsed[i].mods;
+                        found = 1;
+                    }
+                int sel = 0;
+                if (found) {
+                    for (int i = 1; i < 6; ++i)
+                        if (kSpecialChoiceMods[i] == stored)
+                            sel = i;
+                }
+                SendMessageW(combo, CB_SETCURSEL, (WPARAM)sel, 0);
+            }
+        }
         /* The automatic-switch row (issue #175): the engine's label (which names
          * the key it honours), the engine's value, and -- when B3's data gate
          * says the dictionary is not installed -- a DISABLED control whose label
@@ -690,7 +754,7 @@ bool hunmin_tsf_settings_dialog_run(HWND parent) {
         std::string hangulId, latinId;
         hunmin_tsf_resolve_layout_slot(s.ctx, s.cfg.hangulLayout, "sin3-p2", true, &hangulId);
         hunmin_tsf_resolve_layout_slot(s.ctx, s.cfg.latinLayout, "us-qwerty", false, &latinId);
-        hunmin_tsf_autoswitch_row(s.ctx, hangulId.c_str(), latinId.c_str(), s.cfg.toggleKeys, s.cfg.autoswitch, &s.featureRow);
+        hunmin_tsf_autoswitch_row(s.ctx, hangulId.c_str(), latinId.c_str(), s.cfg.toggleKeys, s.cfg.autoswitch, s.cfg.specialMods, &s.featureRow);
     }
     hunmin_logger.log("settings: open rows hangul=%zu latin=%zu autoswitch=%d available=%d key=%s\n", s.hangulRows.size(), s.latinRows.size(),
                       s.featureRow.value, s.featureRow.available, s.featureRow.key);

@@ -236,6 +236,9 @@ class SettingsActivity : AppCompatActivity() {
                         prefs.edit().putBoolean(HunminPrefs.AUTOSWITCH, value).apply()
                     },
                     languageKeyName = { KeyBindings.languageKeyName(keys) },
+                    readBindings = {
+                        SpecialBindings.parse(KeyBindings.from(this).read(SpecialBindings.PREF_KEY))
+                    },
                 )
             }
         }

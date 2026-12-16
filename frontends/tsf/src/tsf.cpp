@@ -283,6 +283,15 @@ void CTextService::RebuildLayer() {
              * so a stale stored 1 leaves the feature off rather than half-enabled
              * -- which is why the dialog reads the value back from the layer. */
             ApplyAutoswitch();
+            /* The person's function->modifier overrides (#375) are seeded onto
+             * every rebuilt layer before any key can ask it which chord a
+             * function holds; absent entries keep the engine's defaults. */
+            {
+                HunminKeyCombo overrides[8];
+                const int nOverrides = hunmin_tsf_keybindings_parse(specialMods_, overrides, 8);
+                for (int i = 0; i < nOverrides; ++i)
+                    hunmin_buffered_preedit_special_bind(preedit_, (hunmin_special_function)overrides[i].vk, overrides[i].mods);
+            }
             /* ReqMode8's judgement needs the English list (ReqMode8, ruled
              * 2026-11-01). Loaded per layer, from the same data dirs the
              * layouts came from; absent data is a normal state (B3) and the
@@ -309,6 +318,7 @@ void CTextService::ApplyConfigStore() {
     /* The commit unit the layer is built with (issue #128), from the same
      * env -> registry -> default chain every other setting uses. */
     snprintf(commitUnit_, sizeof commitUnit_, "%s", cfg.commitUnit);
+    snprintf(specialMods_, sizeof specialMods_, "%s", cfg.specialMods);
     autoswitch_ = cfg.autoswitch;
     hunmin_tsf_resolve_layout_slot(ctx_, cfg.hangulLayout, kHangulDefaultId, true, &hangulId_);
     hunmin_tsf_resolve_layout_slot(ctx_, cfg.latinLayout, kLatinDefaultId, false, &latinId_);

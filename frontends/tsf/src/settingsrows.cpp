@@ -10,6 +10,8 @@
 #include "settingsrows.h"
 #include "keybinding.h"
 
+#include "keybinding.h"
+
 #include <cstdio>
 #include <cstring>
 
@@ -58,7 +60,7 @@ static const char *modsText(unsigned mods, char *buf, size_t cap) {
 }
 
 void hunmin_tsf_autoswitch_row(hunmin_ctx *ctx, const char *hangulId, const char *latinId, const char *toggleKeys, int stored,
-                               HunminTsfAutoswitchRow *out) {
+                               const char *specialMods, HunminTsfAutoswitchRow *out) {
     if (!out)
         return;
     memset(out, 0, sizeof *out);
@@ -75,6 +77,15 @@ void hunmin_tsf_autoswitch_row(hunmin_ctx *ctx, const char *hangulId, const char
      * the engine owns the assignment (ReqMode13) and it owns the data veto. */
     hunmin_buffered_preedit *layer = (ctx && hangulId && latinId) ? hunmin_buffered_preedit_new(ctx, hangulId, latinId, HUNMIN_COMMIT_AT_BOUNDARY) : nullptr;
     if (layer) {
+        /* The stored function->modifier overrides (#375) are applied to the
+         * probe too, so the row names the chord a press would actually service
+         * instead of the engine default a stored override replaced. */
+        if (specialMods) {
+            HunminKeyCombo overrides[8];
+            const int nOverrides = hunmin_tsf_keybindings_parse(specialMods, overrides, 8);
+            for (int i = 0; i < nOverrides; ++i)
+                hunmin_buffered_preedit_special_bind(layer, (hunmin_special_function)overrides[i].vk, overrides[i].mods);
+        }
         char mods[24];
         const unsigned chord = hunmin_buffered_preedit_special_chord(layer, HUNMIN_SPECIAL_AUTOSWITCH);
         /* The key's NAME is the platform's (the configured language key); only
