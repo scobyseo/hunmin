@@ -329,7 +329,7 @@
    "repair": "counted, not replayed: backspaces + one 한/영 press if the mode differs from the script typed + the eojeol's keys",
    "match": "a eojeol arrived as typed when its delivery, including the separator the replay typed, equals token + ' '",
    "judge_hold": 0,
-   "judge_hold_meaning": "E6 display stability (issue #295): 0 = the display adopts a changed per-key judgement at once, N>0 = after N+1 consecutive agreeing keys. Display only; the boundary judgement and the delivered text do not read it, so q is unchanged by it"
+   "judge_hold_meaning": "MODES-display-flicker display stability (issue #295): 0 = the display adopts a changed per-key judgement at once, N>0 = after N+1 consecutive agreeing keys. Display only; the boundary judgement and the delivered text do not read it, so q is unchanged by it"
   },
   "generated_at": "2026-11-24T15:01:39+00:00"
  },

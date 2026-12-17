@@ -57,12 +57,12 @@
         }
       ],
       "problems": [
-        "G1: q_pool_share_measured -6.320790 < 0"
+        "INDICATOR-no-net-loss: q_pool_share_measured -6.320790 < 0"
       ]
     }
   ],
   "problems": [
-    "[wiki-2500] G1: q_pool_share_measured -6.320790 < 0"
+    "[wiki-2500] INDICATOR-no-net-loss: q_pool_share_measured -6.320790 < 0"
   ],
   "status": "fail",
   "G2_lines": {

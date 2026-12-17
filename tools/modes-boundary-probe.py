@@ -555,7 +555,7 @@ def find_lib(explicit):
 
 
 def main(argv):
-    ap = argparse.ArgumentParser(description="price SPEC-MODES E2/E3/E6 against the shipped tree")
+    ap = argparse.ArgumentParser(description="price SPEC-MODES §MODES-buffer-cap/§MODES-short-word-threshold/§MODES-display-flicker against the shipped tree")
     ap.add_argument("what", choices=["words", "space", "prefix", "buffer", "digits", "all"])
     ap.add_argument("--data", default=os.path.join(ROOT, "libhunmin", "data"))
     ap.add_argument("--lib", default=None)

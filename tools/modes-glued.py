@@ -188,7 +188,7 @@ def main():
         print(f"\n  punct-rate ratio: {b_['pct_real']}/{a_['pct_real']} = "
               f"{b_['pct_real']/a_['pct_real']:.2f}x  "
               f"({'agree' if 0.5 < b_['pct_real']/a_['pct_real'] < 2 else 'DISAGREE'})")
-    print("\n· is excluded from the separator set (SPEC-MODES E8: it joins hanja "
+    print("\n· is excluded from the separator set (SPEC-MODES §MODES-compound-marker: it joins hanja "
           "inside one eojeol, e.g. 초·중 = 초등·중등).")
     print("'real punct' = , . ; : ? ! glued between two hangul runs.")
 

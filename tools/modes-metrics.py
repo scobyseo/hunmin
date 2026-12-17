@@ -768,7 +768,7 @@ def build_report(cases, sentences_total, not_inputtable, layout, latin,
                 "match": "a eojeol arrived as typed when its delivery, including the "
                          "separator the replay typed, equals token + ' '",
                 "judge_hold": args.judge_hold,
-                "judge_hold_meaning": "E6 display stability (issue #295): 0 = the display "
+                "judge_hold_meaning": "MODES-display-flicker display stability (issue #295): 0 = the display "
                                       "adopts a changed per-key judgement at once, N>0 = "
                                       "after N+1 consecutive agreeing keys. Display only; "
                                       "the boundary judgement and the delivered text do not "
@@ -961,7 +961,7 @@ def selfcheck(args):
                         "'alphabetically' — a flip count over that is blind")
     if f0 < 2:
         problems.append(f"'alphabetically' flipped {f0} times at judge_hold 0; a "
-                        "counter that cannot see the E6 flicker measures nothing")
+                        "counter that cannot see the MODES-display-flicker flicker measures nothing")
     if not f1 < f0:
         problems.append(f"judge_hold 1 did not reduce the flips ({f0} -> {f1})")
     if hold0[1] != hold1[1]:
@@ -996,10 +996,10 @@ def main():
     ap.add_argument("--lib", type=pathlib.Path, default=LIB)
     ap.add_argument("--sim", type=pathlib.Path, default=SIM)
     ap.add_argument("--judge-hold", type=int, default=0, metavar="N",
-                    help="E6 display stability for the ON arm: 0 = adopt a changed "
+                    help="MODES-display-flicker display stability for the ON arm: 0 = adopt a changed "
                          "per-key judgement at once (the shipped default), N>0 = wait "
                          "for N+1 agreeing keys. Display only; q and the delivered "
-                         "text are unchanged by it (docs/SPEC-MODES.md §E6)")
+                         "text are unchanged by it (docs/SPEC-MODES.md §MODES-display-flicker)")
     ap.add_argument("--keytable", type=pathlib.Path,
                     help="read/write the jamo table here instead of probing each run")
     ap.add_argument("--limit", type=int, default=0)
