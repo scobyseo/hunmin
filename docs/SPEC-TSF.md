@@ -145,6 +145,17 @@ reported but keep the ordinary composition path. *Ruling:* issue #333 §9 HINT-e
 2026-11-29 — the frontend owns the hint mode, the DECISION LOGIC is shared as
 a pure function, and there is no engine mode flag or ABI change.
 
+### TSF20. A key for an unfocused edit context passes through untouched
+
+A key that arrives while no edit context has keyboard focus — the keystroke
+sink is unfocused, the thread manager reports no focused document, or the
+focused document's top context is not the context the key is for — is passed
+to the application unchanged in both key phases: not claimed, not fed to the
+layer, and no composition is started or written. Keystroke focus loss discards
+a word in flight without writing it, so it cannot be released into another
+context later; the first focused key starts a fresh composition of one
+character. *Ruling:* maintainer, 2026-12-19 — "포커스가 없을 때는 앱에 곧장 넘기는 게 맞아. 그 때 앱에 전달되지 않는 것도 동작 오류인게, 포커스 없이 키보드 입력으로 동작하는 앱들이 hunmin설치 시에 오작동하곤 했어."
+
 ## Design documents
 
 - `docs/WINDOWS-TSF-BUFFERING.md` — the insert path and the boundary rules.
