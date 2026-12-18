@@ -122,8 +122,8 @@ The last row was a tree fact at that measurement: `ctest -N` registered **16**
 `shift-arrow-selection` under a hand-written name. The duplicate block was
 removed 2026-10-14 (issue #59, §3 option E). The current glob in
 `cmake/HunminConformanceTests.cmake` registers one test per file: **17 files /
-17 tests** on 2026-12-18, and the android job's `-R` for the unit tier is
-`engine-android-e1|android-mutations` (E0 runs after the boot; see
+17 tests** on 2026-12-18, and the android job runs `engine-android-e1` before the
+boot, E0/E2 after it, and `android-mutations` at the end (`if: always()`; see
 §6b "How it runs").
 
 ---
