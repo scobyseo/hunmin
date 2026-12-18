@@ -31,16 +31,24 @@ THE RULES.
                 a delete run, mode switch, other), unless the gap is longer
                 than the idle threshold, when it is idle. Reported at two
                 thresholds so the reader sees how much the choice moves it.
-  deletion run  consecutive `backspace` presses.
-    (a) same-keys retype   the key ids typed right before the run are typed
-                            again, in order, right after it
-    (b) different keys      other text keys follow the run
-    (c) location            per delete: inside the composing word (a preedit
-                            was on screen), committed text, or no effect
-    (d) judged reversion    a run that starts shortly after an engine event
-                            carrying `judged` (needs the clock on both sinks)
-  candidates    every (a)/(b) run, by ui.trace line number, for a person to
-                mark by intent later.
+  deletion run  consecutive `backspace` presses, classified from the
+                COMPLETED text of the editor session (the maintainer's ruling,
+                2026-12-18: the intent is read from the final sentence, so no
+                span is marked by hand). The session text is rebuilt with
+                tools/input-cost.py's reconstruct rule, named with the soft
+                keyboard's Hangul layout (dubeolsik); a delete run is compared
+                with the text retyped at that place before the text was next
+                accepted (a commit with nothing composing, a forwarded space or
+                Enter, or the end of the session):
+    same-text retype    retyped equals deleted (NFC)
+    typo-like           differs by at most the threshold (Levenshtein over
+                        code points; reported at --distance, default 1 and 2)
+    rewording           differs by more
+    abandoned           nothing retyped before the boundary
+    unknown             no final text, or the deleted/retyped text cannot be
+                        recovered; counted, never guessed
+    per class, also: inside the composing word / on committed text, and
+    whether the run followed an engine `judged` rewrite.
   geometry      a press with a point is inside the keycap, on its seam (within
                 --seam of an edge) or outside it; per outcome. A press that
                 landed on a NEIGHBOUR'S keycap is recorded as that neighbour
@@ -51,12 +59,11 @@ THE RULES.
 USAGE
   tools/time-attribution.py --engine e3.trace --ui ui.trace --out DIR
         [--idle-ms 5000 30000] [--seam 0.10] [--window 1 3 5] [--pair-ms 200]
-        [--judge-window-ms 10000]
+        [--judge-window-ms 10000] [--distance 1 2]
   tools/time-attribution.py --selfcheck
 
-Writes DIR/time-attribution.json, DIR/candidates.jsonl (line numbers only) and
-a meta.json beside each. Exit 0 measured, 2 no press record at all, 3 malformed
-input.
+Writes DIR/time-attribution.json and its meta.json beside it. Exit 0
+measured, 2 no press record at all, 3 malformed input.
 """
 from __future__ import annotations
 
@@ -239,6 +246,27 @@ def time_split(presses: list[dict], judged_press_idx: set[int], idle_ms: float,
 
 
 # ----------------------------------------------------------- deletion causes
+def _load_reconstruct():
+    """tools/input-cost.py `reconstruct`, loaded from the same directory: the
+    final text of a session is that function's answer, not a second rule."""
+    import importlib.util
+    here = Path(__file__).resolve().parent / "input-cost.py"
+    spec = importlib.util.spec_from_file_location("hunmin_input_cost", here)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"FAIL: cannot load {here}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.reconstruct  # type: ignore[no-any-return]
+
+
+_RECONSTRUCT = _load_reconstruct()
+# The layout the reconstruction is named with: the SOFT keyboard's fixed
+# Hangul layout (KeypadModel.SOFT_HANGUL_LAYOUT), not the hardware sin3-p2.
+# The reconstruct rule itself reads no layout; the layout is recorded because
+# the KP25 ideal derived from the same text does (issue #405).
+RECONSTRUCT_LAYOUT = "dubeolsik"
+
+
 def deletion_runs(presses: list[dict]) -> list[list[int]]:
     runs: list[list[int]] = []
     cur: list[int] = []
@@ -286,75 +314,250 @@ def _text_after(presses: list[dict], start: int, n: int) -> tuple[list, set[int]
     return out, idx
 
 
-def deletion_causes(presses: list[dict], judged_times: list[float],
-                    judge_window_ms: float) -> tuple[dict, list[dict], set[int]]:
-    runs = deletion_runs(presses)
-    causes = {"same_keys_retype": 0, "different_keys": 0, "no_retype": 0}
-    location = {"composing": 0, "committed_text": 0, "no_effect": 0, "unknown": 0}
-    candidates: list[dict] = []
-    retype_idx: set[int] = set()
-    field = ""            # the reconstruct rule of tools/input-cost.py
-    prev_preedit: str | None = None
-    deletes = 0
+def _levenshtein(a: str, b: str) -> int:
+    """Edit distance over CODE POINTS: one insert, delete or substitution costs 1."""
+    if a == b:
+        return 0
+    if not a or not b:
+        return len(a) + len(b)
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1]
 
+
+def _nfc(s: str) -> str:
+    return unicodedata.normalize("NFC", s)
+
+
+def _nfd(s: str) -> str:
+    return unicodedata.normalize("NFD", s)
+
+
+def session_texts(presses: list[dict]) -> list[str] | None:
+    """The editor's text after every press: committed text plus the composing word.
+
+    The rule is tools/input-cost.py `reconstruct` applied step by step (a
+    commit appends; a delete with no composition on screen before or after
+    removes one committed character), so the last entry IS that function's
+    result for the session. None when a record carries no preedit, which is a
+    capture from before the press record: the text cannot be rebuilt from it.
+    """
+    texts = [""]
+    field = ""
+    prev_preedit: str | None = None
+    for p in presses:
+        rec = p["rec"]
+        preedit = rec.get("preedit")
+        if not isinstance(preedit, str):
+            return None
+        commit = rec.get("commit")
+        if commit:
+            field += commit
+        if classify(rec) == "delete" and not preedit and not prev_preedit and field:
+            field = field[:-1]
+        texts.append(_nfc(field + preedit))
+        prev_preedit = preedit
+    return texts
+
+
+def _removed(before: str, after: str) -> str | None:
+    """What a delete took away: the tail `before` lost. NFC first (whole
+    characters went); else in NFD, because one keystroke can remove a jamo of
+    a syllable and change the rendered character (한 -> 하). None when `after`
+    is not a prefix of `before` in either form: the editor changed the text
+    somewhere else (a cursor move, a hardware key), and nothing is guessed."""
+    if after == before:
+        return ""
+    if len(after) <= len(before) and before.startswith(after):
+        return before[len(after):]
+    fb, fa = _nfd(before), _nfd(after)
+    if len(fa) <= len(fb) and fb.startswith(fa):
+        return _nfc(fb[len(fa):])
+    return None
+
+
+def _is_boundary(rec: dict) -> bool:
+    """A press that accepts the session's text so far: the engine delivered the
+    word (a commit with nothing left composing) or the editor took a key of
+    its own (space, Enter) with nothing composing."""
+    if rec.get("preedit"):
+        return False
+    if rec.get("commit"):
+        return True
+    return outcome_of(rec) == "forwarded" and classify(rec) in ("function", "ui")
+
+
+def classify_run(deleted: str | None, retyped: str | None, final_text: str,
+                 threshold: int) -> tuple[str, int | None]:
+    """(class, distance) for one delete run, or ("unknown", None).
+
+    The maintainer's ruling (2026-12-18): the intent is read from the completed
+    sentence, so nothing is asked of the person. Every class is a RULE over
+    the record; "typo-like" and "rewording" are the same rule at two lines.
+    """
+    if not final_text.strip():
+        return "unknown", None
+    if deleted is None or retyped is None:
+        return "unknown", None
+    if not deleted:
+        return "unknown", None          # the run removed nothing
+    if not retyped:
+        return "abandoned", None
+    if retyped == deleted:
+        return "same_text_retype", 0
+    d = _levenshtein(retyped, deleted)
+    return ("typo_like" if d <= threshold else "rewording"), d
+
+
+CLASSES = ("same_text_retype", "typo_like", "rewording", "abandoned", "unknown")
+# The two lines the maintainer chooses between (spec 2026-12-18): a run whose
+# retyped text is this far from the deleted text is "typo-like".
+DISTANCE_THRESHOLDS = [1, 2]
+UNKNOWN_REASONS = ("session_final_text_empty", "session_text_not_rebuildable",
+                   "deleted_text_unrecoverable", "retyped_text_unrecoverable",
+                   "run_removed_nothing")
+
+
+def deletion_causes(presses: list[dict], judged_times: list[float], judge_window_ms: float,
+                    thresholds: list[int]) -> tuple[dict, set[int]]:
+    runs = deletion_runs(presses)
+    location = {"composing": 0, "committed_text": 0, "no_effect": 0, "unknown": 0}
+    retype_idx: set[int] = set()
+    deletes = 0
+    texts = session_texts(presses)
+    # the final text by the reconstruct function itself, not by this module's copy
+    final_text = _RECONSTRUCT([{"commit": p["rec"].get("commit", ""),
+                                "preedit": p["rec"].get("preedit", ""),
+                                "key": p["rec"].get("key", ""), "char": ""}
+                               for p in presses]) if texts is not None else ""
+    consistent = texts is not None and _nfc(final_text) == texts[-1]
+
+    per_delete_loc: list[str] = []
+    field = ""
+    prev_preedit: str | None = None
     for p in presses:
         rec = p["rec"]
         preedit = rec.get("preedit")
         if rec.get("commit") and isinstance(preedit, str):
             field += rec["commit"]
+        loc = "unknown"
         if classify(rec) == "delete":
             deletes += 1
             if not isinstance(preedit, str):
                 location["unknown"] += 1
             elif prev_preedit:
                 location["composing"] += 1
+                loc = "composing"
             elif not preedit and field:
                 location["committed_text"] += 1
                 field = field[:-1]
+                loc = "committed_text"
             else:
                 location["no_effect"] += 1
+                loc = "no_effect"
         if isinstance(preedit, str):
             prev_preedit = preedit
+        per_delete_loc.append(loc)
 
-    judged_reverts, runs_measurable = 0, 0
+    # per run: what was deleted, what was retyped at that place before the
+    # session's text was next accepted
+    per_run = []
+    unknown_reasons = {r: 0 for r in UNKNOWN_REASONS}
     for run in runs:
-        n = len(run)
-        before = _text_before(presses, run[0], n)
-        after, idx = _text_after(presses, run[-1] + 1, n)
-        if after and len(after) == n and after == before:
-            causes["same_keys_retype"] += 1
-            cls = "same_keys_retype"
-        elif after:
-            causes["different_keys"] += 1
-            cls = "different_keys"
-        else:
-            causes["no_retype"] += 1
-            cls = "no_retype"
-        retype_idx |= idx
-        if cls != "no_retype":
-            candidates.append({
-                "ui_line_first": presses[run[0]]["line"],
-                "ui_line_last": presses[run[-1]]["line"],
-                "deletes": n,
-                "retyped": len(after),
-                "class": cls,
-                "hypothesis": True,
-            })
         t0 = _t(presses[run[0]]["rec"])
-        if judged_times and t0 is not None:
-            runs_measurable += 1
-            if any(0 <= t0 - tj <= judge_window_ms for tj in judged_times):
-                judged_reverts += 1
+        judged = bool(judged_times and t0 is not None
+                      and any(0 <= t0 - tj <= judge_window_ms for tj in judged_times))
+        locs = {per_delete_loc[i] for i in run}
+        if texts is None or not consistent:
+            reason = "session_text_not_rebuildable"
+        elif not final_text.strip():
+            reason = "session_final_text_empty"
+        else:
+            reason = None
+        deleted = retyped = None
+        if reason is None and texts is not None:
+            before, after = texts[run[0]], texts[run[-1] + 1]
+            deleted = _removed(before, after)
+            b = len(presses)
+            for k in range(run[-1] + 1, len(presses)):
+                if _is_boundary(presses[k]["rec"]):
+                    b = k + 1
+                    break
+            # the state at the boundary minus the state right after the run is
+            # what was typed at that place before the text was accepted. When a
+            # LATER delete changed text before the boundary (so the boundary
+            # state no longer extends the post-run state), the run is compared
+            # with what stood there when the next delete run began.
+            retyped = _removed(texts[b], after)
+            if retyped is None:
+                nxt = next((r2[0] for r2 in runs if r2[0] > run[-1]), None)
+                if nxt is not None:
+                    retyped = _removed(texts[nxt], after)
+            if reason is None and deleted is None:
+                reason = "deleted_text_unrecoverable"
+            elif retyped is None:
+                reason = "retyped_text_unrecoverable"
+            elif not deleted:
+                reason = "run_removed_nothing"
+        if reason is not None:
+            unknown_reasons[reason] += 1
+        after_keys, idx = _text_after(presses, run[-1] + 1, len(run))
+        retype_idx |= idx
+        per_run.append({"run": run, "deleted": deleted, "retyped": retyped,
+                        "reason": reason, "judged": judged, "locs": locs,
+                        "deletes": len(run), "retyped_presses": len(after_keys)})
+
+    def table(threshold: int) -> dict:
+        rows = {c: {"runs": 0, "composing": 0, "committed": 0, "mixed_or_no_effect": 0,
+                    "judged_reverts": 0} for c in CLASSES}
+        changed: dict[str, list[float]] = {"typo_like": [], "rewording": []}
+        distances: dict[str, int] = {}
+        for r in per_run:
+            if r["reason"] is not None:
+                cls, d = "unknown", None
+            else:
+                assert r["deleted"] is not None and r["retyped"] is not None
+                cls, d = classify_run(r["deleted"], r["retyped"], final_text, threshold)
+            row = rows[cls]
+            row["runs"] += 1
+            locs = r["locs"] - {"no_effect"}
+            if locs == {"composing"}:
+                row["composing"] += 1
+            elif locs == {"committed_text"}:
+                row["committed"] += 1
+            else:
+                row["mixed_or_no_effect"] += 1
+            row["judged_reverts"] += int(r["judged"])
+            if d is not None and cls in changed:
+                changed[cls].append(d / max(len(r["retyped"]), len(r["deleted"])))
+                key = str(d) if d < 3 else ("3-5" if d <= 5 else "6+")
+                distances[key] = distances.get(key, 0) + 1
+        total = len(per_run)
+        return {
+            "classes": {c: {**v, "share_of_runs": (v["runs"] / total) if total else 0.0}
+                        for c, v in rows.items()},
+            "changed_share_of_characters": {
+                c: {"runs": len(v), "median": _median(v), "mean": (sum(v) / len(v)) if v else None}
+                for c, v in changed.items()},
+            "distance_distribution_differing_runs": dict(sorted(distances.items())),
+            "_changed_lists": changed,
+        }
 
     return {
         "delete_presses": deletes,
         "runs": len(runs),
         "run_lengths": [len(r) for r in runs],
-        "by_cause": causes,
         "by_location": location,
-        "judged_reverts": judged_reverts,
-        "runs_measurable_for_judged": runs_measurable,
-    }, candidates, retype_idx
+        "judged_reverts": sum(1 for r in per_run if r["judged"]),
+        "runs_measurable_for_judged": sum(1 for r in per_run if judged_times and _t(presses[r["run"][0]]["rec"]) is not None),
+        "sessions_with_final_text": int(bool(final_text.strip())),
+        "unknown_reasons": unknown_reasons,
+        "by_threshold": {str(t): table(t) for t in thresholds},
+    }, retype_idx
 
 
 # ----------------------------------------------------------------- geometry
@@ -374,7 +577,9 @@ def geometry_class(rec: dict, seam: float) -> str:
 
 # ------------------------------------------------------------------- report
 def analyse(engine_recs, ui_recs, idle_ms: list[int], seam: float, windows: list[int],
-            pair_ms: float, judge_window_ms: float) -> tuple[dict, list[dict]]:
+            pair_ms: float, judge_window_ms: float,
+            distance_thresholds: list[int] | None = None) -> tuple[dict, list[dict]]:
+    distance_thresholds = distance_thresholds or DISTANCE_THRESHOLDS
     paired, pairing = pair_sessions(segments(engine_recs), segments(ui_recs))
 
     inv = {
@@ -407,10 +612,16 @@ def analyse(engine_recs, ui_recs, idle_ms: list[int], seam: float, windows: list
             "per_session_share": {},
         }
     run_lengths: list[int] = []
-    del_total = {k: 0 for k in ("delete_presses", "runs", "same_keys_retype",
-                                "different_keys", "no_retype", "composing",
-                                "committed_text", "no_effect", "unknown",
-                                "judged_reverts", "runs_measurable_for_judged")}
+    del_total = {k: 0 for k in ("delete_presses", "runs", "composing", "committed_text",
+                                "no_effect", "unknown", "judged_reverts",
+                                "runs_measurable_for_judged", "sessions_with_final_text")}
+    class_total = {str(t): {c: {"runs": 0, "composing": 0, "committed": 0,
+                                "mixed_or_no_effect": 0, "judged_reverts": 0} for c in CLASSES}
+                   for t in distance_thresholds}
+    changed_shares = {str(t): {"typo_like": [], "rewording": []} for t in distance_thresholds}
+    distances_total = {str(t): {} for t in distance_thresholds}
+    candidates: list[dict] = []
+    unknown_reasons_total = {r: 0 for r in UNKNOWN_REASONS}
     geo_all: dict[str, int] = {}
     geo_unanswered: dict[str, dict[str, int]] = {}
     geo_per_key: dict[str, dict[str, int]] = {}
@@ -421,8 +632,6 @@ def analyse(engine_recs, ui_recs, idle_ms: list[int], seam: float, windows: list
     pattern = {"onsets_bare_consonant_after_syllables": 0, "incidents": 0,
                "of_which_two_or_more_syllables": 0,
                "of_which_an_unanswered_press_between_onset_and_reaction": 0}
-    candidates: list[dict] = []
-
     for sess in paired:
         ui_rows = [(n, r) for s in sess["ui"] for n, r in s["rows"] if is_press(r)]
         eng_rows = [(n, r) for s in sess["engine"] for n, r in s["rows"] if is_engine(r)]
@@ -491,17 +700,24 @@ def analyse(engine_recs, ui_recs, idle_ms: list[int], seam: float, windows: list
                 kd = geo_per_key.setdefault(str(rec.get("key")), {})
                 kd[g] = kd.get(g, 0) + 1
 
-        causes, cands, retype_idx = deletion_causes(presses, judged_times, judge_window_ms)
-        del_total["delete_presses"] += causes["delete_presses"]
-        del_total["runs"] += causes["runs"]
-        for k in ("same_keys_retype", "different_keys", "no_retype"):
-            del_total[k] += causes["by_cause"][k]
+        causes, retype_idx = deletion_causes(presses, judged_times, judge_window_ms,
+                                             distance_thresholds)
+        for k in del_total:
+            if k in causes:
+                del_total[k] += causes[k]
         for k in ("composing", "committed_text", "no_effect", "unknown"):
             del_total[k] += causes["by_location"][k]
-        del_total["judged_reverts"] += causes["judged_reverts"]
-        del_total["runs_measurable_for_judged"] += causes["runs_measurable_for_judged"]
         run_lengths.extend(causes["run_lengths"])
-        candidates.extend(cands)
+        for r, n in causes["unknown_reasons"].items():
+            unknown_reasons_total[r] += n
+        for t_key, tbl in causes["by_threshold"].items():
+            for c, row in tbl["classes"].items():
+                for col in class_total[t_key][c]:
+                    class_total[t_key][c][col] += row[col]
+            for c, vals in tbl["_changed_lists"].items():
+                changed_shares[t_key][c].extend(vals)
+            for k, n in tbl["distance_distribution_differing_runs"].items():
+                distances_total[t_key][k] = distances_total[t_key].get(k, 0) + n
 
         if clocked and len(presses) >= 2:
             for ms in idle_ms:
@@ -591,17 +807,35 @@ def analyse(engine_recs, ui_recs, idle_ms: list[int], seam: float, windows: list
         "deletions": {
             "delete_presses": del_total["delete_presses"],
             "runs": del_total["runs"],
-            "by_cause": {k: del_total[k] for k in ("same_keys_retype", "different_keys", "no_retype")},
+            "reconstruct_layout": RECONSTRUCT_LAYOUT,
+            "distance": "Levenshtein over code points (one insert, delete or substitution costs 1), between the deleted text and the text retyped at that place before the session's text was next accepted",
+            "distance_thresholds": list(distance_thresholds),
+            "by_threshold": {
+                t: {
+                    "classes": {c: {**row, "share_of_runs": (row["runs"] / del_total["runs"]) if del_total["runs"] else 0.0}
+                                for c, row in sorted(class_total[t].items(), key=lambda kv: CLASSES.index(kv[0]))},
+                    "changed_share_of_characters": {
+                        c: {"runs": len(v), "median": _median(v), "mean": (sum(v) / len(v)) if v else None}
+                        for c, v in changed_shares[t].items()},
+                    "distance_distribution_differing_runs": dict(sorted(distances_total[t].items())),
+                }
+                for t in class_total},
             "by_location": {k: del_total[k] for k in ("composing", "committed_text", "no_effect", "unknown")},
             "judged_reverts": del_total["judged_reverts"],
             "runs_measurable_for_judged": del_total["runs_measurable_for_judged"],
+            "sessions_with_final_text": del_total["sessions_with_final_text"],
+            "unknown_reasons": unknown_reasons_total,
             "run_length_median_pooled": _median([float(x) for x in run_lengths]),
             "run_length_max": max(run_lengths) if run_lengths else 0,
             "rules": {
-                "same_keys_retype": "hypothesis (docs/USABILITY-0.4-PLAN.md §2.3): the n text keys before the run are the n text keys after it",
-                "different_keys": "rule: text keys other than the deleted ones follow the run (correction or rewording; the two are not separated)",
+                "intent": "the maintainer's ruling (2026-12-18): the intent of a delete run is read from the completed sentence, so no span is marked by hand; each class is a rule over the record",
+                "same_text_retype": "the text retyped at that place before the next boundary (a commit with nothing composing, a forwarded space/Enter, or the end of the session; or, if a later delete intervened, when the next delete run began) equals the deleted text (NFC)",
+                "typo_like": "it differs from the deleted text by at most the threshold (edit distance over code points)",
+                "rewording": "it differs by more than the threshold",
+                "abandoned": "nothing was retyped before the boundary",
+                "unknown": "the session has no final text, the session text cannot be rebuilt, or the deleted or retyped text is not recoverable from it; counted, never guessed",
                 "location": "rule from the press record's preedit before the delete (composing) or its absence with committed text (committed_text)",
-                "judged_reverts": "rule: the run starts within --judge-window-ms of an engine event carrying `judged`; null means the clock did not allow it",
+                "judged_reverts": "rule: the run starts within --judge-window-ms of an engine event carrying `judged`; 0 with no measurable run means the clock did not allow it",
             },
         },
         "geometry": {
@@ -629,9 +863,8 @@ def analyse(engine_recs, ui_recs, idle_ms: list[int], seam: float, windows: list
             **pattern,
             "rule": "a text press first leaves a preedit of complete syllables followed by consonant jamo only, and a delete or a boundary follows before any press adds a vowel; a delete press that leaves that state is not an onset",
         },
-        "candidate_count": len(candidates),
     }
-    return report, candidates
+    return report, []
 
 
 # --------------------------------------------------------------- provenance
@@ -644,7 +877,10 @@ def provenance(engine: Path, ui: Path, args, extra: dict) -> dict:
         "tool": "tools/time-attribution.py",
         "source": {"engine": engine.name, "ui": ui.name},
         "source_sha256": {"engine": sha256(engine), "ui": sha256(ui)},
-        "method": "meta segments paired by `started` where both sinks carry it (else by ordinal position among segments without one); every inter-press gap is attributed to the class of the press that ends it; delete runs are classified by the key ids typed before and after",
+        "method": "meta segments paired by `started` where both sinks carry it (else by ordinal position among segments without one); every inter-press gap is attributed to the class of the press that ends it; delete runs are classified from the session text rebuilt with tools/input-cost.py's reconstruct rule, by comparing the deleted text with the text retyped at that place before the next boundary",
+        "distance": "Levenshtein over code points (one insert, delete or substitution costs 1)",
+        "distance_thresholds": list(getattr(args, "distance", None) or DISTANCE_THRESHOLDS),
+        "reconstruct_layout": RECONSTRUCT_LAYOUT,
         "arguments": {"idle_ms": args.idle_ms, "seam": args.seam, "window": args.window,
                       "pair_ms": args.pair_ms, "judge_window_ms": args.judge_window_ms},
         "created": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -652,33 +888,27 @@ def provenance(engine: Path, ui: Path, args, extra: dict) -> dict:
                      "gaps longer than the idle threshold (counted as idle, not attributed)",
                      "presses without a point (geometry only)"],
         "does_not_represent": [
-            "the person's intent: every deletion cause is a rule over the record (docs/USABILITY-0.4-PLAN.md §2.3), not an observation",
+            "the person's intent as observed: the five classes are rules over the completed text (docs/USABILITY-0.4-PLAN.md §2.3), and the typo-like/rewording line is the maintainer's choice between the reported thresholds",
             "review time as distinct from hesitation",
             "a press that landed on a neighbour's keycap",
             "time in a session without a per-record clock",
         ],
-        "privacy": "no typed text is written; candidates carry ui.trace line numbers only",
+        "privacy": "no typed text is written: counts, ratios and distance distributions only",
         **extra,
     }
 
 
-def write_outputs(out: Path, engine: Path, ui: Path, args) -> tuple[dict, list[dict]]:
-    report, candidates = analyse(read_jsonl(engine), read_jsonl(ui), args.idle_ms, args.seam,
-                                 args.window, args.pair_ms, args.judge_window_ms)
+def write_outputs(out: Path, engine: Path, ui: Path, args) -> dict:
+    report = analyse(read_jsonl(engine), read_jsonl(ui), args.idle_ms, args.seam,
+                     args.window, args.pair_ms, args.judge_window_ms,
+                     getattr(args, "distance", None))[0]
     out.mkdir(parents=True, exist_ok=True)
     (out / "time-attribution.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (out / "time-attribution.meta.json").write_text(
         json.dumps(provenance(engine, ui, args, {"artefact": "time-attribution.json"}),
                    ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    (out / "candidates.jsonl").write_text(
-        "".join(json.dumps(c) + "\n" for c in candidates), encoding="utf-8")
-    (out / "candidates.meta.json").write_text(
-        json.dumps(provenance(engine, ui, args, {
-            "artefact": "candidates.jsonl", "candidate_count": len(candidates),
-            "method": "delete runs followed by text keys, one line per run, ui.trace line numbers only",
-        }), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    return report, candidates
+    return report
 
 
 # ---------------------------------------------------------------- selfcheck
@@ -705,6 +935,10 @@ def _event(t, preedit, commit="", judged=False):
 def selfcheck() -> int:
     """One clocked session and one unclocked one, with answers fixed by hand."""
     gan, gun, han = "\uAC04", "\uAC00", "\u1106"     # 간, 가, ᄒ
+    ga, gana, da, dal, dalg = "\uAC00", "\uAC00\uB098", "\uB2E4", "\uB2EC", "\uB2ED"
+    # 거리: 달->닭 1, 차->카 1, 가나->다라 2, 마바->자차아 3 (the line between typo-like and rewording)
+    ma, maba, ja, jacha, sa, ka, dara = ("\uB9C8", "\uB9C8\uBC14", "\uC790", "\uC790\uCC28\uC544",
+                                         "\uC0AC", "\uCE74", "\uB2E4\uB77C")
     bare2 = "\uAC00\uAC04" + han                       # two syllables then a bare consonant
     s_presses = [
         _press("d", t=0, preedit="A"), _press("k", t=1000, preedit="AB"),
@@ -732,7 +966,7 @@ def selfcheck() -> int:
     ui = [meta("android-ui", "S"), *s_presses, meta("android-ui"), *t_presses]
 
     numbered = lambda recs: list(enumerate(recs, 1))   # what read_jsonl yields
-    rep, cands = analyse(numbered(engine), numbered(ui), [5000, 30000], 0.10, [1, 3, 5], 200, 30000)
+    rep, _ = analyse(numbered(engine), numbered(ui), [5000, 30000], 0.10, [1, 3, 5], 200, 30000)
     inv = rep["inventory"]
     assert (inv["pairing"], inv["sessions_with_presses"], inv["sessions_clocked"],
             inv["sessions_without_clock"], inv["sessions_with_started"]) == \
@@ -759,12 +993,77 @@ def selfcheck() -> int:
 
     dl = rep["deletions"]
     assert (dl["delete_presses"], dl["runs"], dl["run_length_median_pooled"], dl["run_length_max"]) == (6, 4, 1.5, 2), dl      # run lengths 2,1,1,2
-    assert dl["by_cause"] == {"same_keys_retype": 1, "different_keys": 1, "no_retype": 2}, dl
+    # S+T carry no realistic commits, so their four runs read as one abandoned
+    # (nothing retyped before the end of S) and three unknown (T has no final
+    # text, S's first run is followed by a commit the fixture does not model);
+    # the five classes are exercised by session U below.
+    assert dl["runs"] == 4 and dl["sessions_with_final_text"] == 1, dl
+    assert {c: v["runs"] for c, v in dl["by_threshold"]["1"]["classes"].items()} == \
+        {"same_text_retype": 0, "typo_like": 0, "rewording": 0, "abandoned": 1, "unknown": 3}, dl
+    assert dl["unknown_reasons"]["session_final_text_empty"] == 2, dl
+    assert dl["unknown_reasons"]["retyped_text_unrecoverable"] == 1, dl
+    assert "candidates" not in json.dumps(rep), "the span list was withdrawn"
     assert dl["by_location"] == {"composing": 6, "committed_text": 0, "no_effect": 0, "unknown": 0}, dl
     assert dl["judged_reverts"] == 1 and dl["runs_measurable_for_judged"] == 2, dl
-    assert len(cands) == 2 and {c["class"] for c in cands} == {"same_keys_retype", "different_keys"}, cands
-    assert all(set(c) == {"ui_line_first", "ui_line_last", "deletes", "retyped", "class", "hypothesis"}
-               for c in cands), cands
+
+    # Session U: one delete run per class, read from the completed text. The
+    # preedits and commits are synthetic; only their lengths and what the
+    # reconstruct rule makes of them matter.
+    u = [
+        _press("a", t=100000, preedit=ga), _press("b", t=101000, preedit=gana),
+        _press("backspace", t=102000, kind="FUNCTION", preedit=ga),
+        _press("backspace", t=103000, kind="FUNCTION", preedit=""),
+        _press("a", t=104000, preedit=ga), _press("b", t=105000, preedit=gana),
+        _press("space", t=106000, kind="FUNCTION", outcome="forwarded", commit=gana, preedit=""),
+        _press("c", t=110000, preedit=da), _press("d", t=111000, preedit=dal),
+        _press("backspace", t=112000, kind="FUNCTION", preedit=da),
+        _press("e", t=113000, preedit=dalg),
+        _press("space", t=114000, kind="FUNCTION", outcome="forwarded", commit=da + dalg, preedit=""),
+        _press("f", t=120000, preedit=ma), _press("g", t=121000, preedit=maba),
+        _press("backspace", t=122000, kind="FUNCTION", preedit=ma),
+        _press("backspace", t=123000, kind="FUNCTION", preedit=""),
+        _press("h", t=124000, preedit=ja), _press("i", t=125000, preedit=jacha),
+        _press("enter", t=126000, kind="FUNCTION", outcome="forwarded", commit=jacha, preedit=""),
+        _press("j", t=130000, preedit=sa),
+        _press("backspace", t=131000, kind="FUNCTION", preedit=""),
+        _press("haneng", t=135000, kind="MODE", outcome="ui", preedit=""),   # not a delete, not a boundary
+        _press("backspace", t=140000, kind="FUNCTION", preedit=""),        # committed text
+        _press("k", t=141000, preedit=ka),
+        _press("space", t=142000, kind="FUNCTION", outcome="forwarded", commit=ka, preedit=""),
+        _press("a", t=150000, preedit=ga), _press("b", t=151000, preedit=gana),
+        _press("backspace", t=152000, kind="FUNCTION", preedit=ga),
+        _press("backspace", t=153000, kind="FUNCTION", preedit=""),
+        _press("l", t=154000, preedit=dara[:1]), _press("m", t=155000, preedit=dara),
+        _press("enter", t=156000, kind="FUNCTION", outcome="forwarded", commit=dara, preedit=""),
+    ]
+    u_engine = [_event(121500, maba, judged=True)]     # the rewrite U's third run reverts
+    rep_u, _ = analyse(numbered([meta("android", "U"), *u_engine]),
+                       numbered([meta("android-ui", "U"), *u]),
+                       [5000, 30000], 0.10, [1, 3, 5], 200, 1500)
+    du = rep_u["deletions"]
+    assert (du["runs"], du["sessions_with_final_text"]) == (6, 1), du
+    one = {c: v["runs"] for c, v in du["by_threshold"]["1"]["classes"].items()}
+    two = {c: v["runs"] for c, v in du["by_threshold"]["2"]["classes"].items()}
+    assert one == {"same_text_retype": 1, "typo_like": 2, "rewording": 2, "abandoned": 1, "unknown": 0}, one
+    # the run that retyped two different characters moves when the line moves
+    assert two == {"same_text_retype": 1, "typo_like": 3, "rewording": 1, "abandoned": 1, "unknown": 0}, two
+    cols = du["by_threshold"]["1"]["classes"]
+    assert cols["typo_like"]["composing"] == 1 and cols["typo_like"]["committed"] == 1, cols
+    assert cols["rewording"]["judged_reverts"] == 1 and du["judged_reverts"] == 1, cols
+    assert cols["abandoned"]["composing"] == 1, cols
+    assert sum(v["runs"] for v in cols.values()) == 6
+    changed = du["by_threshold"]["1"]["changed_share_of_characters"]
+    assert changed["typo_like"]["runs"] == 2 and changed["typo_like"]["median"] == 1.0, changed
+    assert du["by_threshold"]["1"]["distance_distribution_differing_runs"] == {"1": 2, "2": 1, "3-5": 1}, du
+    assert du["distance"].startswith("Levenshtein") and du["reconstruct_layout"] == "dubeolsik", du
+    assert du["unknown_reasons"] == {r: 0 for r in UNKNOWN_REASONS}, du
+    # a capture whose session text cannot be rebuilt is unknown, not guessed
+    rep_v, _ = analyse(numbered([meta("android")]),
+                       numbered([meta("android-ui"), {"ui": "tap", "key": "a", "kind": "CHARACTER"},
+                                 {"ui": "tap", "key": "backspace", "kind": "FUNCTION"}]),
+                       [5000], 0.10, [1], 200, 10000)
+    assert rep_v["deletions"]["by_threshold"]["1"]["classes"]["unknown"]["runs"] == 1, rep_v["deletions"]
+    assert rep_v["deletions"]["unknown_reasons"]["session_text_not_rebuildable"] == 1, rep_v["deletions"]
 
     geo = rep["geometry"]
     assert geo["by_class_all_presses"] == {"inside": 17, "seam": 1}, geo
@@ -807,19 +1106,19 @@ def selfcheck() -> int:
         (d / "s.ui.trace").write_text("\n".join(json.dumps(x) for x in ui) + "\n", encoding="utf-8")
         args = argparse.Namespace(idle_ms=[5000, 30000], seam=0.10, window=[1, 3, 5],
                                   pair_ms=200, judge_window_ms=30000)
-        _, written = write_outputs(d / "out", d / "s.e3.trace", d / "s.ui.trace", args)
-        for name in ("time-attribution.json", "time-attribution.meta.json",
-                     "candidates.jsonl", "candidates.meta.json"):
+        write_outputs(d / "out", d / "s.e3.trace", d / "s.ui.trace", args)
+        for name in ("time-attribution.json", "time-attribution.meta.json"):
             assert (d / "out" / name).is_file(), name
+        assert not (d / "out" / "candidates.jsonl").exists(), "the span list was withdrawn"
         text = "".join((d / "out" / n).read_text(encoding="utf-8") for n in
-                       ("time-attribution.json", "candidates.jsonl"))
+                       ("time-attribution.json",))
         for leaked in ("ABSU", "ABCD", "\uAC04\u1100"):
             assert leaked not in text, "the report leaked a preedit"
-        assert json.loads((d / "out" / "time-attribution.meta.json").read_text(encoding="utf-8"))["source_sha256"]
-        assert len(written) == 2
+        meta = json.loads((d / "out" / "time-attribution.meta.json").read_text(encoding="utf-8"))
+        assert meta["source_sha256"] and meta["distance"].startswith("Levenshtein") and meta["distance_thresholds"] == [1, 2]
     print("selfcheck: ok (clocked and unclocked sessions, two idle thresholds, "
-          "deletion causes and locations, judged reversion, geometry, "
-          "delete-after-unanswered, the bare-consonant pattern, provenance, no text leaked)")
+          "the five deletion classes at two distance thresholds and their locations, judged reversion, geometry, "
+          "delete-after-unanswered, the bare-consonant pattern, provenance, no span list, no text leaked)")
     return 0
 
 
@@ -838,6 +1137,8 @@ def main(argv=None) -> int:
                     help="how far a press may sit from the judged event it answers (default 200)")
     ap.add_argument("--judge-window-ms", type=float, default=10000.0,
                     help="a delete run within this time after a judged event is a judged reversion candidate (default 10000)")
+    ap.add_argument("--distance", type=int, nargs="+", default=list(DISTANCE_THRESHOLDS),
+                    help="edit distances (code points) counted as typo-like; the split is reported at each (default 1 2)")
     ap.add_argument("--selfcheck", action="store_true")
     args = ap.parse_args(argv)
 
@@ -845,7 +1146,7 @@ def main(argv=None) -> int:
         return selfcheck()
     if not (args.engine and args.ui and args.out):
         ap.error("--engine, --ui and --out are required (or --selfcheck)")
-    report, _ = write_outputs(Path(args.out), Path(args.engine), Path(args.ui), args)
+    report = write_outputs(Path(args.out), Path(args.engine), Path(args.ui), args)
     inv = report["inventory"]
     if inv["presses"] == 0:
         print("time-attribution: no press record (the ui sink was off, or the capture "
@@ -861,11 +1162,13 @@ def main(argv=None) -> int:
             print(f"    {cls:20} {v['ms'] / 1000:8.1f} s  {v['share_of_active']:6.1%}  "
                   f"(per-session median {agg['per_session_median_ms'][cls] / 1000:.1f} s)")
     dl = report["deletions"]
-    cause = dl["by_cause"]
-    print(f"deletes         : {dl['delete_presses']} in {dl['runs']} run(s); "
-          f"same-keys retype {cause['same_keys_retype']}, different keys {cause['different_keys']}, "
-          f"no retype {cause['no_retype']}")
-    print(f"candidates      : {report['candidate_count']} delete run(s) listed by line number")
+    print(f"deletes         : {dl['delete_presses']} in {dl['runs']} run(s); reconstruct layout {dl['reconstruct_layout']}")
+    for t, tbl in dl["by_threshold"].items():
+        print(f"  typo-like at distance <= {t}:")
+        for c, row in tbl["classes"].items():
+            print(f"    {c:18} {row['runs']:5}  {row['share_of_runs']:6.1%}  composing {row['composing']:4}  "
+                  f"committed {row['committed']:4}  after a judged rewrite {row['judged_reverts']:3}")
+    print("  unknown reasons: " + ", ".join(f"{k} {v}" for k, v in dl["unknown_reasons"].items() if v))
     return 0
 
 
