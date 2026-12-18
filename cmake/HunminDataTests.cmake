@@ -17,6 +17,11 @@ if(BUILD_TESTING AND Python3_FOUND)
   # edge-heavy) plus the filters. Device-free; the points it scores come from the
   # `ui: touch` records (docs/TOUCH-GEOMETRY.md).
   hunmin_add_test(NAME touch-geometry-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/touch-geometry.py --selfcheck LABELS tier-B guard)
+  # Issue #367: time attribution over a clocked session, deletion causes by
+  # rule, and the geometry of presses with no engine answer. One clocked and
+  # one unclocked synthetic session; device-free. It writes counts and line
+  # numbers only (docs/USABILITY-0.4-PLAN.md §4).
+  hunmin_add_test(NAME time-attribution-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/time-attribution.py --selfcheck LABELS tier-B guard)
 endif()
 if(BUILD_TESTING AND NOT WIN32)
   hunmin_add_test(NAME abi COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/tools/abi-check.sh $<TARGET_FILE:hunmin> ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/tests/abi/symbols.txt LABELS tier-B guard)
