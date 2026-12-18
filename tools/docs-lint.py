@@ -56,10 +56,11 @@ import subprocess
 import sys
 
 try:
-    from _common import ROOT as _ROOT
+    from _common import ROOT as _ROOT, source_cmake_files as _source_cmake_files
     ROOT = str(_ROOT)
 except ImportError:
     ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    _source_cmake_files = None
 
 DOCS = ["PLAN.md", "README.md", "AGENTS.md"] + sorted(
     os.path.relpath(p, ROOT) for p in glob.glob(os.path.join(ROOT, "docs", "*.md"))
@@ -479,17 +480,24 @@ def rw_evaluate(kind: str, target: str) -> tuple[bool, str]:
         # the `hunmin_add_test` helper (cmake/HunminTestHelpers.cmake), so that
         # spelling must be seen as well -- otherwise the check reads "not
         # registered" for a test the build does register.
-        cmake_files = sorted(glob.glob(os.path.join(ROOT, "**", "CMakeLists.txt"),
-                                       recursive=True)
-                             + glob.glob(os.path.join(ROOT, "cmake", "*.cmake")))
-        for cmake in cmake_files:
-            if "/build" in cmake.replace(os.sep, "/") or "/.git" in cmake.replace(os.sep, "/"):
-                continue
-            with open(cmake, encoding="utf-8", errors="replace") as fh:
-                text = fh.read()
+        if _source_cmake_files is not None:
+            sources = _source_cmake_files(ROOT)
+        else:  # standalone copy without _common: one pruned pass, not a recursive glob
+            sources = []
+            for dp, dns, fns in os.walk(ROOT):
+                dns[:] = [d for d in dns if d != ".git" and not d.startswith("build") and d not in ("node_modules", ".venv")]
+                relbase = os.path.relpath(dp, ROOT).replace(os.sep, "/")
+                for f in fns:
+                    if f == "CMakeLists.txt" or (relbase == "cmake" and f.endswith(".cmake")):
+                        full = os.path.join(dp, f)
+                        try:
+                            sources.append((os.path.relpath(full, ROOT).replace(os.sep, "/"),
+                                            open(full, encoding="utf-8", errors="replace").read()))
+                        except OSError:
+                            pass
+        for rel, text in sources:
             if re.search(rf"(?:add_test|hunmin_add_test)\(\s*(?:NAME\s+)?\[?=?\s*{re.escape(target)}\b",
                          text):
-                rel = os.path.relpath(cmake, ROOT)
                 return True, f"add_test({target}) in {rel}"
         return False, f"no add_test({target}) in any source CMakeLists.txt or cmake/*.cmake"
     if kind == "grep":
