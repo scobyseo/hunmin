@@ -36,6 +36,17 @@ extern "C" {
 HUNMIN_EXPORT const char *hunmin_version_string(void);
 HUNMIN_EXPORT int hunmin_abi_version(void);
 
+/* Compose modern conjoining jamo in `in` to precomposed syllables (Unicode
+ * NFC for Hangul) into `out`. The engine emits conjoining jamo (issue #239);
+ * a frontend that wants modern precomposed syllables calls this before
+ * displaying/delivering. Archaic jamo, compatibility jamo, fillers and
+ * non-Hangul bytes are copied unchanged; a mixed syllable such as
+ * 하 + ᇙ composes its modern L+V portion to 하 and keeps ᇙ.
+ * Returns the byte length written (NUL not included), or -1 on NULL args,
+ * cap 0, or a cap too small for the output. Output is never longer than input
+ * bytes with modern jamo, so cap = strlen(in) + 1 always fits. */
+HUNMIN_EXPORT int hunmin_text_precompose(const char *in, char *out, size_t cap);
+
 typedef struct hunmin_ctx hunmin_ctx;
 typedef struct hunmin_ic hunmin_ic;
 

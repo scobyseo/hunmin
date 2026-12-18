@@ -46,7 +46,7 @@ if(HUNMIN_MSVC_STATIC_RUNTIME AND MSVC)
   set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
 # One source list, shared for POSIX and static for the Windows TSF TIP (DESIGN-BUILD.md).
-set(HUNMIN_CORE_SOURCES libhunmin/src/version.c libhunmin/src/tables.c libhunmin/src/schema_loader.c libhunmin/src/expr.c libhunmin/src/ic.c libhunmin/src/buffered_preedit.c libhunmin/src/candidate_tables.c libhunmin/src/wordset.c libhunmin/src/hangul_valid.c third_party/cJSON/cJSON.c)
+set(HUNMIN_CORE_SOURCES libhunmin/src/version.c libhunmin/src/tables.c libhunmin/src/schema_loader.c libhunmin/src/expr.c libhunmin/src/normalize.c libhunmin/src/ic.c libhunmin/src/buffered_preedit.c libhunmin/src/candidate_tables.c libhunmin/src/wordset.c libhunmin/src/hangul_valid.c third_party/cJSON/cJSON.c)
 add_library(hunmin SHARED ${HUNMIN_CORE_SOURCES})
 target_include_directories(hunmin PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/include ${HUNMIN_GENERATED_DIR})
 target_include_directories(hunmin PRIVATE third_party/cJSON libhunmin/src)

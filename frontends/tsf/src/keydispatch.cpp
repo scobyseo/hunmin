@@ -672,7 +672,7 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
          * judgement with -1 (issue #175: that is how the answer used to be
          * discarded before it was read). */
         if (out.commit && *out.commit)
-            InsertText(pic, HunminUtf8ToWide(out.commit));
+            InsertText(pic, HunminUtf8ToWidePrecomposed(out.commit));
         /* The engine judged the word it just delivered; the mode change is the
          * frontend's half (ruled 2026-11-01, #164). Asked after the delivery so
          * the text inserted above is the one the judgement was made on.
@@ -683,8 +683,8 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
          * are copied first: ApplyJudgement makes engine calls, and out.commit /
          * out.preedit are borrowed until the next one. */
 #ifdef HUNMIN_TRACE
-        const std::string commitCopy = out.commit ? out.commit : "";
-        const std::string preeditCopy = out.preedit ? out.preedit : "";
+        const std::string commitCopy = HunminPrecompose(out.commit);
+        const std::string preeditCopy = HunminPrecompose(out.preedit);
 #endif
         const std::string switched = ApplyJudgement(pic);
 #ifdef HUNMIN_TRACE
@@ -697,7 +697,7 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
      * boundary. Inserting whatever came back covers both without the adapter
      * knowing which unit is in use. */
     if (out.commit && *out.commit)
-        InsertText(pic, HunminUtf8ToWide(out.commit));
+        InsertText(pic, HunminUtf8ToWidePrecomposed(out.commit));
     hunmin_logger.log(" consumed, display len=%zu preedit=%s\n", ComposeDisplay().size(), out.preedit ? out.preedit : "");
     /* SPEC-MODES ReqMode4: a consumed symbol is a word boundary, so a
      * consumed key CAN deliver the word here -- and the layer judged it in
@@ -707,8 +707,8 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
      * commits, a cap flush) answer -1 and this call does nothing -- the same
      * contract the declined path and BoundaryFlush already rely on. */
 #ifdef HUNMIN_TRACE
-    const std::string commitCopy = out.commit ? out.commit : "";
-    const std::string preeditCopy = out.preedit ? out.preedit : "";
+    const std::string commitCopy = HunminPrecompose(out.commit);
+    const std::string preeditCopy = HunminPrecompose(out.preedit);
 #endif
     std::string switched;
     if (out.commit && *out.commit)

@@ -75,4 +75,5 @@ hunmin_suggest_prefix
 hunmin_suggest_reverse
 hunmin_suggest_step
 hunmin_suggest_text
+hunmin_text_precompose
 hunmin_version_string

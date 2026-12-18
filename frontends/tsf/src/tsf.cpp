@@ -415,8 +415,8 @@ std::string CTextService::ApplyJudgement(ITfContext *pic) {
      * `switched` before the next engine call: the trace line needs it, and
      * out.commit is borrowed until then. */
     if (out.commit && out.commit[0]) {
-        InsertText(pic, HunminUtf8ToWide(out.commit));
-        switched = out.commit;
+        InsertText(pic, HunminUtf8ToWidePrecomposed(out.commit));
+        switched = HunminPrecompose(out.commit);
     }
     hangulMode_ = (hunmin_buffered_preedit_language(preedit_) == HUNMIN_LANGUAGE_HANGUL);
     UpdateConversionCompartment();
@@ -440,7 +440,7 @@ void CTextService::ToggleModeCore(ITfContext *pic) {
     hunmin_key_result out;
     const int switched = hunmin_buffered_preedit_toggle_language(preedit_, &out);
     if (out.commit && out.commit[0])
-        InsertText(pic, HunminUtf8ToWide(out.commit));
+        InsertText(pic, HunminUtf8ToWidePrecomposed(out.commit));
     if (switched)
         hangulMode_ = (hunmin_buffered_preedit_language(preedit_) == HUNMIN_LANGUAGE_HANGUL);
     UpdateConversionCompartment();

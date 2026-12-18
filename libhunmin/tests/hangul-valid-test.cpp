@@ -212,17 +212,23 @@ TEST(HangulValidTest, NoRunOfJamoIsEverValid) {
     EXPECT_EQ(0, valid("ㅜㄷ"));
 
     const std::vector<uint32_t> jamo = jamo_set();
-    int wrong = 0;
+    int wrong = 0, allowed = 0;
     for (uint32_t a : jamo) {
         const std::string first = one(a);
         for (uint32_t b : jamo) {
             const std::string pair = first + one(b);
-            if (valid(pair) != 0 || valid("랴" + pair) != 0) {
-                if (wrong < 8) { ADD_FAILURE() << "accepted U+" << std::hex << a << " U+" << b; }
+            /* Modern conjoining jamo are a valid syllable group (issue #239):
+             * (cho 19)(jung 21) is exactly a modern syllable's decomposition.
+             * Every other ordered pair stays invalid, alone or after 랴. */
+            const bool is_syllable = (a >= 0x1100 && a <= 0x1112) && (b >= 0x1161 && b <= 0x1175);
+            if (is_syllable) allowed++;
+            if ((valid(pair) != 0) != is_syllable || (valid("랴" + pair) != 0) != is_syllable) {
+                if (wrong < 8) { ADD_FAILURE() << "pair U+" << std::hex << a << " U+" << b; }
                 wrong++;
             }
         }
     }
+    EXPECT_EQ(19u * 21u, (size_t)allowed);
     EXPECT_EQ(0, wrong) << "over " << jamo.size() << "^2 ordered pairs";
 }
 
@@ -275,7 +281,7 @@ TEST(HangulValidTest, RejectsOldHangulBecauseItCannotPrecompose) {
  * read from the engine, so this cannot pass by the test's own arithmetic. */
 TEST(HangulValidTest, AgreesWithWhatTheEngineRenders) {
     std::string word = typed("dkssud");
-    ASSERT_EQ(std::string("안녕"), word) << "두벌식 dkssud no longer renders 안녕";
+    ASSERT_EQ(std::string("안녕"), word) << "두벌식 dkssud no longer renders 안녕";
     EXPECT_EQ(1, valid(word));
 
     std::string unfinished = typed("dkssudz"); /* the same word, then ㅋ in flight */

@@ -910,8 +910,13 @@ class HunminAdapterTest {
             engine.commitWord(ic)
             engine.close()
 
-            val expectedTotal =
-                c.commits.filter { it.isNotEmpty() }.joinToString("") + c.preedit
+            // The golden is the engine's conjoining-jamo output (issue #239);
+            // the adapter is the frontend and delivers modern precomposed
+            // syllables, so compare against the NFC form of the golden.
+            val expectedTotal = java.text.Normalizer.normalize(
+                c.commits.filter { it.isNotEmpty() }.joinToString("") + c.preedit,
+                java.text.Normalizer.Form.NFC,
+            )
             assertEquals(
                 "case '${c.name}' (keys=${c.keys.joinToString("")}) delivered a " +
                     "different word than the tier A golden",

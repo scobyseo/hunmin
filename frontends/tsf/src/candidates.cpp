@@ -240,7 +240,7 @@ public:
         out->candReverse = candReverse_;
         out->candSource = candSource_;
         out->candConverting = Converting();
-        out->candRemaining = conv_ ? hunmin_conversion_round(conv_) : "";
+        out->candRemaining = conv_ ? HunminPrecompose(hunmin_conversion_round(conv_)) : "";
     }
 
     /* The candidate-count decision BOTH phases share (test and down are
@@ -376,14 +376,14 @@ private:
             Deliver(pic);
             return;
         }
-        candSource_ = hunmin_conversion_round(conv_);
+        candSource_ = HunminPrecompose(hunmin_conversion_round(conv_));
         candCount_ = n;
         candCursor_ = 0;
         candTop_ = 0;
         if (!backend_->ActiveDelivery()->OwnsDocumentText()) {
             /* The interim path keeps its text in the document and never runs a
              * multi-syllable round (its anchor is the in-flight syllable). */
-            backend_->SetConversionDisplay(hunmin_conversion_display(conv_));
+            backend_->SetConversionDisplay(HunminPrecompose(hunmin_conversion_display(conv_)));
             backend_->ConversionDisplayChanged(pic);
         }
         Update(pic);
@@ -391,7 +391,7 @@ private:
 
     /* Deliver what the session ended with as one commit, then close. */
     void Deliver(ITfContext *pic) {
-        const std::string shown(hunmin_conversion_display(conv_));
+        const std::string shown(HunminPrecompose(hunmin_conversion_display(conv_)));
         backend_->SetConversionDisplay("");
         backend_->ActiveDelivery()->CandidateCommit(pic, HunminUtf8ToWide(shown.c_str()));
         Close();

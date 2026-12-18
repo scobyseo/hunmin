@@ -704,7 +704,7 @@ TEST_F(WordSetTest, PerKeyTimingInLatinModeShowsHangulForEnglishThenReturns) {
 
     std::vector<std::string> per_key_shown;
     const std::string per_key = run(1, &per_key_shown);
-    const std::vector<std::string> expected = {"E", "En", "Eng", "뚜히", "Engli", "Englis", "English", ""};
+    const std::vector<std::string> expected = {"E", "En", "Eng", "뚜히", "Engli", "Englis", "English", ""};
     EXPECT_EQ(expected, per_key_shown) << "the per-key display of `english` in Latin mode, key by key";
     EXPECT_EQ("English", per_key) << "the flash is display only: the delivered word is unchanged";
 
@@ -818,7 +818,7 @@ TEST_F(WordSetTest, TheHoldDelaysAGenuineFlipAndKeepsTheFlashOutOfTheE1Direction
     ASSERT_GT(a.size(), 3u);
     ASSERT_GT(b.size(), 4u);
     EXPECT_EQ("hell", a[3]) << "hold 0 shows the Latin reading at the key the judgement first says so";
-    EXPECT_EQ("ㅗ디ㅣ", b[3]) << "hold 1 keeps the mode's rendering at that key";
+    EXPECT_EQ("ㅗ디ㅣ", b[3]) << "hold 1 keeps the mode's rendering at that key";
     EXPECT_EQ("hello", b[4]) << "and adopts it at the next agreeing key";
     EXPECT_EQ(1, display_changes_of(a));
     EXPECT_EQ(1, display_changes_of(b)) << "the genuine flip is not lost, only delayed";
@@ -837,7 +837,7 @@ TEST_F(WordSetTest, TheHoldDelaysAGenuineFlipAndKeepsTheFlashOutOfTheE1Direction
     const std::vector<std::string> d = display_run(latin_held, "english ");
     ASSERT_GT(c.size(), 3u);
     ASSERT_GT(d.size(), 3u);
-    EXPECT_EQ("두히", c[3]) << "the flash issue #221 observed (lower-case keys; the shifted "
+    EXPECT_EQ("두히", c[3]) << "the flash issue #221 observed (lower-case keys; the shifted "
                                 "first key of that test's `English` reads 뚜히)";
     EXPECT_EQ("engl", d[3]) << "held: the screen stays in the mode's language";
     EXPECT_EQ(0, display_changes_of(d));

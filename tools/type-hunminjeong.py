@@ -330,6 +330,7 @@ def build_compose(C, G):
     comp = {
         'ᄊ': c('ᄉ') + c('ᄉ'),   # ㅅ+ㅅ (쌍시옷)
         'ᄍ': c('ᄌ') + c('ᄉ'),   # ㅈ+ㅅ (쌍지읒)
+        'ᄡ': c('ᄇ') + c('ᄉ'),   # ㅂ+ㅅ (입시옷)
         'ᄠ': c('ᄇ') + c('ᄃ'),   # ㅂ+ㄷ
         'ᄫ': c('ᄇ') + c('ᄋ'),   # ㅂ+ㅇ
         'ᄯ': c('ᄉ') + c('ᄃ'),   # ㅅ+ㄷ
@@ -339,11 +340,11 @@ def build_compose(C, G):
     # MEASURED over the layout's own keys (2026-11-04): the constituent-pair
     # guesses above hold for the letters they were written for, but the engine's
     # pairs for these are different, and a wrong pair renders a different letter
-    # (`ᄍ` came out `ᄼ`, `ᄡ` came out `ᄎ`). These are the shortest key pairs that
-    # actually compose each letter in 초성 position, recorded verbatim. The `ᄡ`
-    # entry is the closest typeable spelling on sin3-p2-yet (nn -> modern ᄊ, not
-    # ᄡ); the divergence is recorded rather than hidden (issue #239).
-    measured = {'ᄍ': 'll', 'ᄫ': ';j', 'ᅇ': 'jj', 'ᅙ': 'km', 'ᄡ': 'nn'}
+    # (`ᄍ` came out `ᄼ`). These are the shortest key pairs that actually
+    # compose each letter in 초성 position, recorded verbatim. `ᄡ` now uses its
+    # constituent pair: sin3-p2-yet's slot-aware combine table picks the OHI
+    # (ᄇ,ᄉ)->ᄡ row in the choseong slot instead of mix's jong ᆹ (issue #239).
+    measured = {'ᄍ': 'll', 'ᄫ': ';j', 'ᅇ': 'jj', 'ᅙ': 'km'}
     comp.update({k: v for k, v in measured.items() if all(ch in ALL for ch in v)})
     return {k: v for k, v in comp.items() if v and '?' not in v and v}
 

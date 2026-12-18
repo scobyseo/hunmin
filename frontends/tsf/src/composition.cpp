@@ -412,7 +412,7 @@ void CTextService::CompositionEnd(ITfContext *pic, const std::wstring &text) {
 void CTextService::DetachComposition() {
     if (!composition_ || !compCtx_)
         return;
-    std::wstring text = HunminUtf8ToWide(hunmin_buffered_preedit_commit_word(preedit_));
+    std::wstring text = HunminUtf8ToWidePrecomposed(hunmin_buffered_preedit_commit_word(preedit_));
     CompositionEnd(compCtx_, text);
 }
 
@@ -486,7 +486,7 @@ void CTextService::InsertBufferedWord(ITfContext *pic) {
         ComposeReset();
         return;
     }
-    const std::wstring word = HunminUtf8ToWide(hunmin_buffered_preedit_commit_word(preedit_));
+    const std::wstring word = HunminUtf8ToWidePrecomposed(hunmin_buffered_preedit_commit_word(preedit_));
     if (word.empty())
         return;
     InsertText(pic, word);
@@ -522,7 +522,7 @@ void CTextService::InsertText(ITfContext *pic, const std::wstring &text) {
 std::wstring CTextService::ComposeDisplay() {
     if (!conversionDisplay_.empty())
         return conversionDisplay_;
-    return preedit_ ? HunminUtf8ToWide(hunmin_buffered_preedit_display(preedit_)) : std::wstring();
+    return preedit_ ? HunminUtf8ToWidePrecomposed(hunmin_buffered_preedit_display(preedit_)) : std::wstring();
 }
 
 /* FE21 (#303): the candidate session's display override. The native
@@ -530,14 +530,14 @@ std::wstring CTextService::ComposeDisplay() {
  * the window re-opens; the layer itself still holds the round's Hangul, which
  * is what makes cancelling a whole session one gesture. */
 void CTextService::SetConversionDisplay(const std::string &utf8) {
-    conversionDisplay_ = HunminUtf8ToWide(utf8.c_str());
+    conversionDisplay_ = HunminUtf8ToWidePrecomposed(utf8.c_str());
 }
 
 void CTextService::ConversionDisplayChanged(ITfContext *pic) { CompositionWrite(pic); }
 
-std::wstring CTextService::ComposeInFlight() { return preedit_ ? HunminUtf8ToWide(hunmin_buffered_preedit_composing(preedit_)) : std::wstring(); }
+std::wstring CTextService::ComposeInFlight() { return preedit_ ? HunminUtf8ToWidePrecomposed(hunmin_buffered_preedit_composing(preedit_)) : std::wstring(); }
 
-std::wstring CTextService::TakeFinishedWord() { return preedit_ ? HunminUtf8ToWide(hunmin_buffered_preedit_take_word(preedit_)) : std::wstring(); }
+std::wstring CTextService::TakeFinishedWord() { return preedit_ ? HunminUtf8ToWidePrecomposed(hunmin_buffered_preedit_take_word(preedit_)) : std::wstring(); }
 
 void CTextService::ComposeReset() {
     /* The override belongs to the composition being dropped: a reset that
