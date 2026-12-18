@@ -646,23 +646,26 @@ jobs:
           cd frontends/android
           ./gradlew --no-daemon assembleDebug
 
-      - name: Tier E0 + E1 (engine on device, adapter in the JVM)
-        # No emulator needed for either: E0 pushes the engine and the goldens
-        # over adb, and E1 is a JVM test. This step is what catches a broken
-        # build before the expensive boot below.
+      - name: Tier E1 (adapter in the JVM, no device)
+        # No emulator needed here: E1 is a JVM test and the mutations sandbox
+        # runs it again. This step catches a broken build before the expensive
+        # boot below. E0 is deliberately NOT here: engine-android-goldens
+        # pushes the engine and goldens over adb and returns 77 when no device
+        # is attached, so running it before the boot below made it a permanent
+        # skip (measured 2026-12-18). It runs after the boot, below.
         #
         # Measured 2026-10-14 for issue #59: this is the SECOND run of exactly
-        # these two tests -- the linux job ran them at 148.38 s and 84.31 s
-        # because the runner image ships an Android SDK the workflow never
-        # installs, so the CMakeLists.txt:192 guard fires there too. The linux
-        # job's copy is not removed by this change (option A in
-        # docs/CI-TIMING.md was measured and left as a maintainer call, because
-        # excluding tier E1 from linux makes `linux` green while the android job
-        # -- the only other place E1 runs -- is the one that failed at the SDK
-        # step in run 38428978810). What IS fixed here is that both copies are
-        # now warm: the Gradle cache restored above makes each ~23 s instead of
-        # ~148 s.
-        run: ctest --test-dir build -j4 -R "engine-android-goldens|engine-android-e1|android-mutations" --output-on-failure
+        # these tests -- the linux job ran the unit tier at 148.38 s and
+        # android-mutations at 84.31 s because the runner image ships an Android
+        # SDK the workflow never installs, so the CMakeLists.txt:192 guard fires
+        # there too. The linux job's copy is not removed by this change (option
+        # A in docs/CI-TIMING.md was measured and left as a maintainer call,
+        # because excluding tier E1 from linux makes `linux` green while the
+        # android job -- the only other place E1 runs -- is the one that failed
+        # at the SDK step in run 38428978810). What IS fixed here is that the
+        # copy is warm: the Gradle cache restored above makes it ~23 s instead
+        # of ~148 s.
+        run: ctest --test-dir build -j4 -R "engine-android-e1|android-mutations" --output-on-failure
 
       - name: Free disk space for emulator
         run: |
@@ -693,6 +696,17 @@ jobs:
             sleep 5
           done
           test "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 || { echo "Emulator failed to boot"; kill $EMULATOR_PID 2>/dev/null; exit 1; }
+
+      - name: Tier E0 (engine on device, goldens through libhunmin on bionic)
+        # Runs AFTER the boot: the script pushes the host-built hunmin-sim,
+        # libhunmin.so, the data tree and tests/golden/ over adb and diffs on
+        # the device. Before 2026-12-18 this was part of the pre-boot step and
+        # skipped rc 77 on every run; the tier exists because glibc and bionic
+        # disagreed on compose-row dedup, so a host run cannot replace it.
+        # It has no wall-clock measurement yet (timeout 600 s in CMake); the
+        # scheduled android job's 45-minute ceiling bounds it, and the first
+        # run records the real cost.
+        run: ctest --test-dir build -j4 -R "^engine-android-goldens$" --output-on-failure
 
       - name: Tier E2 (the APK, typed into with real key events)
         # The assertion is the committed text read out of a real EditText with
