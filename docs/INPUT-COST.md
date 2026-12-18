@@ -111,10 +111,14 @@ the delete rule cannot regress without a red guard.
 
 A mixed Android capture (soft keypad plus hardware keyboard) has two surfaces:
 `--per-surface` scores ui:press keypad strokes with the soft Hangul layout
-(dubeolsik by default, `--keypad-layout` to override) and the remaining engine
-events with `--layout`, reporting presses, deletes, ideal strokes, overhead and
-sessions per surface with the unassigned session count (no press records and no
-clock to pair) — never pooled. A single `--layout` run on a mixed capture is
+(dubeolsik by default, `--keypad-layout` to override) and reports its presses,
+deletes, ideal strokes, overhead and sessions (the keypad presses exclude
+nothing; the ideal is from the text reconstructed from the press records).
+The hardware table needs at least one keypad press paired to an engine event
+and the shared clock/session id; otherwise it is not computable and the tool
+prints that line plus the unpaired engine-event count instead of a table. The
+unassigned session count (no press records and no clock to pair) is reported;
+the surfaces are never pooled. A single `--layout` run on a mixed capture is
 refused with a warning naming how many sessions have ideal strokes > presses and
 points at `--per-surface`.
 

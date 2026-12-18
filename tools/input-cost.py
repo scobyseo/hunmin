@@ -50,8 +50,10 @@ USAGE
 A capture that mixes the soft keypad and the hardware keyboard has two
 surfaces with different layouts; `--per-surface` scores keypad presses with
 the soft layout (default dubeolsik) and the remaining engine events with
---layout, reported apart. A single --layout run on such a capture is refused
-with a warning naming how many sessions have ideal strokes > presses.
+--layout, reported apart. The hardware table needs paired keypad presses and
+the shared clock/session id; a clockless capture prints not-computable instead.
+A single --layout run on such a capture is refused with a warning naming how
+many sessions have ideal strokes > presses.
 
 Exit 0 measured, 1 the ratio is over the target or the log disagrees with the
 text, 2 bad input, 3 the ideal stream did not reproduce the text, the log has
@@ -762,6 +764,7 @@ def _classify_capture(trace: list[dict], ui: list[dict]):
             "gestures": gestures,
             "hardware": hardware_events,
             "matched_engine": len(matched),
+            "paired_presses": len(matched),
             "clock": clock,
             "unassigned": unassigned,
         })
@@ -804,6 +807,61 @@ def _score_surface_rows(rows: list[dict], layout: str,
     return out
 
 
+HARDWARE_NOT_COMPUTABLE = (
+    "hardware surface: not computable in this capture (no paired presses; "
+    "a capture with the shared clock and session id is needed)"
+)
+KEYPAD_SCOPE = (
+    "presses exclude nothing; ideal is from the text reconstructed from the "
+    "press records"
+)
+
+
+def surface_report_lines(summary: dict) -> list[str]:
+    """The per-surface tables as text lines (numbers only, no typed text)."""
+    lines = [
+        f"source          : per-surface (keypad {summary['keypad']['layout']}; "
+        f"hardware {summary.get('hardware_layout', '?')})",
+        f"paired keypad presses: {summary['paired_presses']}",
+    ]
+    k = summary["keypad"]
+    lines += [
+        f"keypad ({k['layout']}):",
+        f"  note          : {KEYPAD_SCOPE}",
+        f"  sessions      : {k['sessions']} ({k['scored']} scored)",
+        f"  presses       : {k['presses']}",
+        f"  deletes       : {k['deletes']}",
+        f"  ideal strokes : {k['ideal_strokes']}",
+        f"  overhead      : {k['overhead']*100:+.1f} %   "
+        f"(target <= {TARGET_OVERHEAD*100:.0f} %)",
+    ]
+    if k.get("unverified"):
+        lines.append(f"  unverified    : {k['unverified']} session(s)")
+    if summary.get("hardware") is None:
+        lines += [
+            HARDWARE_NOT_COMPUTABLE,
+            f"  unpaired engine events: {summary['unpaired_engine_events']}",
+        ]
+    else:
+        h = summary["hardware"]
+        lines += [
+            f"hardware ({h['layout']}):",
+            f"  sessions      : {h['sessions']} ({h['scored']} scored)",
+            f"  presses       : {h['presses']}",
+            f"  deletes       : {h['deletes']}",
+            f"  ideal strokes : {h['ideal_strokes']}",
+            f"  overhead      : {h['overhead']*100:+.1f} %   "
+            f"(target <= {TARGET_OVERHEAD*100:.0f} %)",
+        ]
+        if h.get("unverified"):
+            lines.append(f"  unverified    : {h['unverified']} session(s)")
+    lines.append(
+        f"unassigned      : {summary['unassigned']} session(s) "
+        f"({summary['unassigned_with_engine_events']} with engine events; "
+        f"{summary['unassigned_reason']})")
+    return lines
+
+
 def score_surfaces(trace: list[dict], ui: list[dict], hardware_layout: str,
                    keypad_layout: str = "dubeolsik",
                    require_verified: bool = True) -> dict:
@@ -812,10 +870,16 @@ def score_surfaces(trace: list[dict], ui: list[dict], hardware_layout: str,
     keypad: ui.trace press records (plus typing gestures with SHIFTED_KEY that
             reached the soft engine without a press record) against keypad_layout
             (default dubeolsik, the fixed soft Hangul layout).
-    hardware: remaining engine events against hardware_layout (--layout).
+    hardware: remaining engine events against hardware_layout (--layout) only
+              when the shared clock paired at least one keypad press to an
+              engine event; otherwise the hardware table is omitted and the
+              unpaired engine-event count is reported.
     unassigned: sessions with no keypad press records and no clock to pair.
     """
     sessions, mixed = _classify_capture(trace, ui)
+    paired_presses = sum(s["paired_presses"] for s in sessions)
+    unpaired_engine_events = sum(len(s["hardware"]) for s in sessions)
+    clocked = any(s["clock"] for s in sessions)
     key_rows, hw_rows = [], []
     for s in sessions:
         if s["presses"]:
@@ -830,17 +894,28 @@ def score_surfaces(trace: list[dict], ui: list[dict], hardware_layout: str,
             hw_rows.append({"strokes": len(s["hardware"]),
                             "deletes": deletes, "text": text})
     unassigned = [s for s in sessions if s["unassigned"]]
-    return {
+    keypad = _score_surface_rows(key_rows, keypad_layout, require_verified)
+    keypad["press_scope"] = KEYPAD_SCOPE
+    hardware_computable = bool(clocked and paired_presses > 0)
+    summary = {
         "source": "per-surface",
         "mixed": mixed,
-        "keypad": _score_surface_rows(key_rows, keypad_layout, require_verified),
-        "hardware": _score_surface_rows(hw_rows, hardware_layout, require_verified),
+        "paired_presses": paired_presses,
+        "unpaired_engine_events": unpaired_engine_events,
+        "hardware_layout": hardware_layout,
+        "hardware": (_score_surface_rows(hw_rows, hardware_layout, require_verified)
+                     if hardware_computable else None),
+        "hardware_computable": hardware_computable,
+        "keypad": keypad,
         "unassigned": len(unassigned),
         "unassigned_with_engine_events": sum(
             1 for s in unassigned if s["hardware"]),
         "unassigned_engine_events": sum(len(s["hardware"]) for s in unassigned),
         "unassigned_reason": "sessions with no keypad press records and no clock to pair",
     }
+    if not hardware_computable:
+        summary["hardware_reason"] = HARDWARE_NOT_COMPUTABLE
+    return summary
 
 
 def mixed_capture_warning(over_ideal: int, scored: int, layout: str,
@@ -1172,27 +1247,64 @@ def selfcheck() -> int:
     assert s["strokes"] == len(skeys) == s["ideal"] == 6, s
     assert s["overhead"] == 0.0 and s["drops"] == 0, s
 
-    # mixed capture: one soft keypad press (dubeolsik) and one hardware key
-    # (sin3-p2) in the SAME session, unclocked -> two separate tables.
+    # clocked mixed capture: one soft keypad press (dubeolsik) paired to its
+    # engine event, plus one unpaired hardware key (sin3-p2), in the SAME
+    # session -> two separate tables.
+    soft_press = press("d", preedit="\u3147", t=100)
+    kp_ev = {"in": {"base": 100, "shift": 0, "mods": 0, "id": 1},
+             "char": "d", "commit": "", "preedit": "\u3147",
+             "consumed": True, "t": 101}
+    hw_ev = {"in": {"base": 106, "shift": 0, "mods": 0, "id": 2},
+             "char": "j", "commit": "", "preedit": "\u3147",
+             "consumed": True, "t": 200}
+    sm = score_surfaces(
+        [{"meta": {"platform": "android", "layout": "sin3-p2", "started": "S4"}},
+         kp_ev, hw_ev],
+        [{"meta": {"platform": "android-ui", "surface": "touch+hardware",
+                   "started": "S4"}}, soft_press],
+        "sin3-p2")
+    assert sm["mixed"] and sm["paired_presses"] == 1, sm
+    assert sm["unpaired_engine_events"] == 1, sm
+    k = sm["keypad"]
+    assert (k["layout"], k["sessions"], k["scored"]) == ("dubeolsik", 1, 1), k
+    assert (k["presses"], k["deletes"], k["ideal_strokes"]) == (1, 0, 1), k
+    assert k["overhead"] == 0.0 and KEYPAD_SCOPE in k["press_scope"], k
+    h = sm["hardware"]
+    assert h is not None, sm
+    assert (h["layout"], h["sessions"], h["scored"]) == ("sin3-p2", 1, 1), h
+    assert (h["presses"], h["deletes"], h["ideal_strokes"]) == (1, 0, 1), h
+    assert h["overhead"] == 0.0, h
+    assert sm["unassigned"] == 0, sm
+    lines = "\n".join(surface_report_lines(sm))
+    assert KEYPAD_SCOPE in lines and "hardware (sin3-p2):" in lines, lines
+
+    # CLOCKLESS mixed capture: no press pairs to an engine event, so the
+    # hardware table is NOT computable and must not be printed at all; the
+    # keypad table stays (its presses are the press records).
     soft_press = press("d", preedit="\u3147")
     del soft_press["t"]
     hw_ev = {"in": {"base": 106, "shift": 0, "mods": 0, "id": 1},
              "char": "j", "commit": "", "preedit": "\u3147", "consumed": True}
-    sm = score_surfaces(
+    smc = score_surfaces(
         [{"meta": {"platform": "android", "layout": "sin3-p2"}}, hw_ev],
-        [{"meta": {"platform": "android-ui", "surface": "touch+hardware"}}, soft_press],
-        "sin3-p2")
-    assert sm["mixed"], sm
-    for surf, lay in (("keypad", "dubeolsik"), ("hardware", "sin3-p2")):
-        t = sm[surf]
-        assert (t["layout"], t["sessions"], t["scored"]) == (lay, 1, 1), (surf, t)
-        assert (t["presses"], t["deletes"], t["ideal_strokes"]) == (1, 0, 1), (surf, t)
-        assert t["overhead"] == 0.0, (surf, t)
-    assert sm["unassigned"] == 0, sm
+        [{"meta": {"platform": "android-ui", "surface": "touch+hardware"}},
+         soft_press], "sin3-p2")
+    assert smc["paired_presses"] == 0 and smc["hardware"] is None, smc
+    assert smc["unpaired_engine_events"] == 1, smc
+    ck = smc["keypad"]
+    assert (ck["sessions"], ck["scored"], ck["presses"],
+            ck["ideal_strokes"]) == (1, 1, 1, 1), ck
+    clockless_lines = "\n".join(surface_report_lines(smc))
+    assert HARDWARE_NOT_COMPUTABLE in clockless_lines, clockless_lines
+    assert "hardware (" not in clockless_lines, clockless_lines
+    assert clockless_lines.count("overhead") == 1, clockless_lines
+    assert f"paired keypad presses: 0" in clockless_lines, clockless_lines
+    assert "unpaired engine events: 1" in clockless_lines, clockless_lines
+    assert KEYPAD_SCOPE in clockless_lines, clockless_lines
     # no press records and no clock to pair -> unassigned, not guessed hardware
     su = score_surfaces(
         [{"meta": {"platform": "android"}}, hw_ev], [], "sin3-p2")
-    assert su["unassigned"] == 1 and su["hardware"]["sessions"] == 0, su
+    assert su["unassigned"] == 1 and su["hardware"] is None, su
     warn = mixed_capture_warning(33, 99, "sin3-p2")
     assert "33 of 99" in warn and "--per-surface" in warn, warn
 
@@ -1202,10 +1314,12 @@ def selfcheck() -> int:
           "cost, the two sinks' shared session id and clock, the two-file "
           "session in tests/input-cost/, the 세벌식 paths: case-tree jamo "
           "tables for sin3-p2/sin3-p2-yet/sin3-p2-basic, standalone jamo, "
-          "verified replay, a KP27 sin3-p2 ui:press reconstruct session, and "
-          "the mixed-capture per-surface score: one keypad press and one "
-          "hardware key in the same session -> two separate tables, unassigned "
-          "without a press record and a clock, and the single-layout warning)")
+          "verified replay, a KP27 sin3-p2 ui:press reconstruct session, the "
+          "mixed-capture per-surface score: one paired keypad press and one "
+          "hardware key in the same session -> two separate tables, the "
+          "clockless capture -> keypad table plus not-computable hardware "
+          "line and no hardware overhead, unassigned without a press record "
+          "and a clock, and the single-layout warning)")
     return 0
 
 
@@ -1257,29 +1371,19 @@ def main() -> int:
                 print(json.dumps(summary, ensure_ascii=False, indent=2))
             else:
                 report_pairing(summary["pairing"])
-                print(f"source          : per-surface (keypad {args.keypad_layout}; "
-                      f"hardware {args.layout})")
-                for name in ("keypad", "hardware"):
-                    t = summary[name]
-                    print(f"{name} ({t['layout']}):")
-                    print(f"  sessions      : {t['sessions']} ({t['scored']} scored)")
-                    print(f"  presses       : {t['presses']}")
-                    print(f"  deletes       : {t['deletes']}")
-                    print(f"  ideal strokes : {t['ideal_strokes']}")
-                    print(f"  overhead      : {t['overhead']*100:+.1f} %   "
-                          f"(target <= {TARGET_OVERHEAD*100:.0f} %)")
-                    if t.get("unverified"):
-                        print(f"  unverified    : {t['unverified']} session(s)")
-                print(f"unassigned      : {summary['unassigned']} session(s) "
-                      f"({summary['unassigned_with_engine_events']} with engine "
-                      f"events; {summary['unassigned_reason']})")
-            if (summary["keypad"]["scored"] == 0
-                    and summary["hardware"]["scored"] == 0):
+                print("\n".join(surface_report_lines(summary)))
+            any_scored = (summary["keypad"]["scored"] > 0
+                          or (summary["hardware"] is not None
+                              and summary["hardware"]["scored"] > 0))
+            if not any_scored:
                 print("FAIL: no scorable session on either surface", file=sys.stderr)
                 return 3
-            over = any(summary[n]["scored"]
-                       and summary[n]["overhead"] > TARGET_OVERHEAD
-                       for n in ("keypad", "hardware"))
+            over = bool(
+                (summary["keypad"]["scored"]
+                 and summary["keypad"]["overhead"] > TARGET_OVERHEAD)
+                or (summary["hardware"] is not None
+                    and summary["hardware"]["scored"]
+                    and summary["hardware"]["overhead"] > TARGET_OVERHEAD))
             return 1 if over else 0
         summary, detail = score_natural(trace, ui, args.layout)
         summary["pairing"] = sink_pairing(trace, ui)
