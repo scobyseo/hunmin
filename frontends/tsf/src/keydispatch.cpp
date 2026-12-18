@@ -12,6 +12,7 @@
 #include "tsf.h"
 
 #include "delivery.h" /* HUNMIN_TSF_DELIVERY_INTERIM */
+#include "hoststate.h" /* issue #412 host-document state logging */
 #include "inputscope.h" /* GUID_PROP_INPUTSCOPE -> the shared EditorHint */
 #include "utf.h" /* HunminUtf8ToWide: the layer speaks UTF-8 */
 
@@ -48,6 +49,8 @@ STDMETHODIMP CTextService::OnTestKeyDown(ITfContext *pic, WPARAM wParam, LPARAM 
     /* A new classification invalidates the previous test-phase feed (the
      * host may not have called OnKeyDown for it). */
     testDeclinedKey_ = 0;
+    if (wParam == VK_BACK)
+        LogHostState(pic, clientId_, composition_, "bs-state", "test", 0);
     /* Editor hint (#344): a secure field is raw input in BOTH phases. The
      * host never calls down after a test-phase claim here, so the decision
      * and the purge must be identical in the two handlers. */
@@ -135,6 +138,8 @@ STDMETHODIMP CTextService::OnTestKeyDown(ITfContext *pic, WPARAM wParam, LPARAM 
          * #98-verified composition-close shape. */
         const char *pre = preedit_ ? hunmin_buffered_preedit_display(preedit_) : "";
         eat = (legacyMode_ && pre[0] == '\0') ? FALSE : TRUE;
+        if (!eat)
+            LogHostState(pic, clientId_, composition_, "bs-state", "test-declined-pass", 0);
     } else if (preedit_ && (hangulMode_ || AutoswitchOn()) && !IsKeyOfPassage(wParam) && VkToBase(wParam) != 0 && !IsModifierVk(wParam)) {
         /* EVERY feedable key is interested in hangul mode, the OEM
          * punctuation class included. Sin3-p2's jamo live on this row
@@ -188,6 +193,8 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lPar
         /* OnTestKeyDown already fed this key and made the pass/claim
          * decision; the host is only now asking the down phase. */
         testDeclinedKey_ = 0;
+        if (wParam == VK_BACK)
+            LogHostState(pic, clientId_, composition_, "bs-state", "test-declined-pass", 0);
         hunmin_logger.log(" test-phase feed already settled -> pass\n");
         return S_OK;
     }
@@ -661,6 +668,8 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
         return;
     }
     hunmin_key_result out{};
+    if (wParam == VK_BACK)
+        LogHostState(pic, clientId_, composition_, "bs-state", "down-before", 0);
     const bool consumed = hunmin_buffered_preedit_process_key(preedit_, ev.base, ev.shift, &out) != 0;
     if (!consumed) {
         /* A key the engine declines is a boundary AND a pass-through: the layer
@@ -671,8 +680,12 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
          * word it no longer holds, and its boundary is what replaces the
          * judgement with -1 (issue #175: that is how the answer used to be
          * discarded before it was read). */
-        if (out.commit && *out.commit)
-            InsertText(pic, HunminUtf8ToWide(out.commit));
+        size_t committedLen = 0;
+        if (out.commit && *out.commit) {
+            const std::wstring committed = HunminUtf8ToWide(out.commit);
+            committedLen = committed.size();
+            InsertText(pic, committed);
+        }
         /* The engine judged the word it just delivered; the mode change is the
          * frontend's half (ruled 2026-11-01, #164). Asked after the delivery so
          * the text inserted above is the one the judgement was made on.
@@ -690,6 +703,8 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
 #ifdef HUNMIN_TRACE
         TraceKey(ev, (commitCopy + switched).c_str(), preeditCopy.c_str(), false);
 #endif
+        if (wParam == VK_BACK)
+            LogHostState(pic, clientId_, composition_, "bs-state", "declined-pass", committedLen);
         return;
     }
     /* A per-syllable commit unit would hand text back on a consumed key; the
@@ -724,6 +739,8 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
      * native path otherwise stays as is. The doc write is POSTED -
      * never inline in a TSF callback (the measured focus-storm defect). */
     delivery_->Consumed(pic);
+    if (wParam == VK_BACK)
+        LogHostState(pic, clientId_, composition_, "bs-state", "after-write", ComposeDisplay().size());
     if (pfEat)
         *pfEat = TRUE;
 }

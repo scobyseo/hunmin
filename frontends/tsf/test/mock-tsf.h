@@ -116,7 +116,7 @@ private:
 // A range created INSIDE a composition (issue #98) records its writes on the
 // composition channel, not the plain-insert channel — the buffering contract's
 // "exactly one boundary insert" observation must stay about COMMITTED text.
-class MockRange : public ITfRange, public RefCount {
+class MockRange : public ITfRangeACP, public RefCount {
 public:
     MockRange(MockContext *ctx, LONG start, LONG end) : ctx_(ctx), start_(start), end_(end) {}
     MockRange(MockContext *ctx, LONG start, LONG end, bool inComposition) : ctx_(ctx), start_(start), end_(end), inComposition_(inComposition) {}
@@ -124,6 +124,18 @@ public:
     // it. cch < 0 means NUL-terminated.
     STDMETHOD(SetText)(TfEditCookie ec, DWORD dwFlags, const WCHAR *pchText, LONG cch) override;
     STDMETHOD(Collapse)(TfEditCookie ec, TfAnchor aPos) override;
+    STDMETHOD(GetExtent)(LONG *pacpAnchor, LONG *pcch) override {
+        if (pacpAnchor)
+            *pacpAnchor = start_;
+        if (pcch)
+            *pcch = end_ - start_;
+        return S_OK;
+    }
+    STDMETHOD(SetExtent)(LONG acpAnchor, LONG cch) override {
+        (void)acpAnchor;
+        (void)cch;
+        return E_NOTIMPL;
+    }
 
     LONG startForSelection() const { return start_; }
     LONG endForSelection() const { return end_; }
@@ -133,6 +145,11 @@ public:
             return E_INVALIDARG;
         if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfRange)) {
             *ppv = static_cast<ITfRange *>(this);
+            AddRef();
+            return S_OK;
+        }
+        if (IsEqualIID(riid, IID_ITfRangeACP)) {
+            *ppv = static_cast<ITfRangeACP *>(this);
             AddRef();
             return S_OK;
         }
@@ -462,8 +479,21 @@ public:
     STDMETHOD_(ULONG, Release)() override { return RefCount::Release(); }
 
     TSF_MOCK_STUB(InWriteSession, TfClientId tid, BOOL *pfWriteSession)
-    TSF_MOCK_STUB(GetStart, TfEditCookie ec, ITfRange **ppStart)
-    TSF_MOCK_STUB(GetEnd, TfEditCookie ec, ITfRange **ppEnd)
+    STDMETHOD(GetStart)(TfEditCookie ec, ITfRange **ppStart) override {
+        (void)ec;
+        if (!ppStart)
+            return E_INVALIDARG;
+        *ppStart = new MockRange(this, 0, 0);
+        return S_OK;
+    }
+    STDMETHOD(GetEnd)(TfEditCookie ec, ITfRange **ppEnd) override {
+        (void)ec;
+        if (!ppEnd)
+            return E_INVALIDARG;
+        const LONG n = (LONG)doc.size();
+        *ppEnd = new MockRange(this, n, n);
+        return S_OK;
+    }
     TSF_MOCK_STUB(EnumViews, IEnumTfContextViews **ppEnum)
     TSF_MOCK_STUB(GetStatus, TF_STATUS *pdcs)
     STDMETHOD(GetProperty)(REFGUID guidProp, ITfProperty **ppProp) override;

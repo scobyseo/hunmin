@@ -14,6 +14,7 @@
 
 #include "delivery.h" /* HUNMIN_TSF_DELIVERY_INTERIM, CaptureDeadCopy */
 #include "displayattr.h" /* DisplayAttr::Apply */
+#include "hoststate.h" /* issue #412 host-document state logging */
 #include "utf.h" /* HunminUtf8ToWide */
 
 #include <string>
@@ -34,9 +35,10 @@ bool IsClassicEditHost() {
 } /* namespace */
 
 STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie ecWrite, ITfComposition *pComposition) {
-    (void)ecWrite;
     (void)pComposition;
     hunmin_logger.log("OnCompositionTerminated comp=%p display=%zu self=%d\n", (void *)composition_, ComposeDisplay().size(), endingSelf_ ? 1 : 0);
+    if (compCtx_)
+        LogHostStateInSession(compCtx_, ecWrite, composition_, "comp-state", "terminated-before", compText_.size());
     if (endingSelf_) {
         /* Our own EndComposition (issue #98): the composed text is
          * document text by OUR decision, so the buffers drain and the
@@ -46,6 +48,8 @@ STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie ecWrite, ITfComp
             composition_->Release();
             composition_ = nullptr;
         }
+        if (compCtx_)
+            LogHostStateInSession(compCtx_, ecWrite, nullptr, "comp-state", "terminated-after", compText_.size());
         if (compCtx_) {
             compCtx_->Release();
             compCtx_ = nullptr;
@@ -74,6 +78,8 @@ STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie ecWrite, ITfComp
             composition_->Release();
             composition_ = nullptr;
         }
+        if (compCtx_)
+            LogHostStateInSession(compCtx_, ecWrite, nullptr, "comp-state", "terminated-after", compText_.size());
         if (compCtx_) {
             compCtx_->Release();
             compCtx_ = nullptr;
@@ -126,6 +132,8 @@ STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie ecWrite, ITfComp
         composition_->Release();
         composition_ = nullptr;
     }
+    if (compCtx_)
+        LogHostStateInSession(compCtx_, ecWrite, nullptr, "comp-state", "terminated-after", compText_.size());
     if (compCtx_) {
         compCtx_->Release();
         compCtx_ = nullptr;
@@ -174,6 +182,8 @@ public:
     }
     STDMETHOD(DoEditSession)(TfEditCookie ec) override {
         HRESULT hr = S_OK;
+        const size_t tlen = t_ ? wcslen(t_) : 0;
+        bool started = false;
         if (!svc_->composition_) {
             /* First preedit key in this context: the empty selection
              * range becomes the composition. A host that refuses the
@@ -210,6 +220,7 @@ public:
                     if (SUCCEEDED(hs) && svc_->composition_) {
                         svc_->compCtx_ = ctx_;
                         ctx_->AddRef();
+                        started = true;
                     }
                     hunmin_logger.log("composition start hr=0x%lX comp=%p\n", (unsigned long)hs, (void *)svc_->composition_);
                     sel.range->Release();
@@ -235,7 +246,13 @@ public:
                  * copy, the verify refused it, and the key APPENDED
                  * (26 chars for a 7-key word). */
                 svc_->compText_ = t_;
+                if (started)
+                    LogHostStateInSession(ctx_, ec, svc_->composition_, "comp-state", "start", tlen);
+                if (endAfter_)
+                    LogHostStateInSession(ctx_, ec, svc_->composition_, "comp-state", "end-before", tlen);
+                LogHostStateInSession(ctx_, ec, svc_->composition_, "comp-state", "rewrite-before", tlen);
                 hr = range->SetText(ec, 0, t_, -1);
+                LogHostStateInSession(ctx_, ec, svc_->composition_, "comp-state", "rewrite-after", tlen);
                 svc_->displayAttr_->Apply(ctx_, ec, range, endAfter_);
                 /* Caret: the COLLAPSE must never touch the composition's
                  * own range (escaping a collapsed-at-end range would
@@ -294,6 +311,7 @@ public:
                         svc_->compCtx_ = nullptr;
                     }
                 }
+                LogHostStateInSession(ctx_, ec, nullptr, "comp-state", "end-after", tlen);
                 /* The final text is committed, whichever side ended the
                  * composition: a pending fused copy here is stale, and
                  * the next composition must not re-adopt the word the
