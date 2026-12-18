@@ -105,6 +105,12 @@ if(HUNMIN_LIBHANGUL_ORACLE AND NOT HUNMIN_HAS_LIBHANGUL)
 endif()
 # One shell for tests needing POSIX sh; Windows has no sh on PATH (DESIGN-BUILD.md).
 find_program(HUNMIN_SH sh PATHS /bin /usr/bin HINTS "$ENV{ProgramFiles}/Git/usr/bin" "$ENV{ProgramFiles}/Git/bin")
+# ...and one for the scripts written for bash specifically. Discovered HERE, not
+# in the test file that happens to need it first: the test files are included in
+# a fixed order and a later file cannot see a variable an earlier one never set
+# (d3-expectation was registered as a bare .sh path and died at spawn on Windows
+# with BAD_COMMAND, issue #399).
+find_program(HUNMIN_BASH_EXECUTABLE NAMES bash HINTS "$ENV{ProgramFiles}/Git/bin" "$ENV{ProgramFiles}/Git/usr/bin")
 if(HUNMIN_LIBHANGUL_ORACLE AND HUNMIN_HAS_LIBHANGUL AND HUNMIN_SH)
   add_custom_target(goldens COMMAND ${HUNMIN_SH} ${CMAKE_CURRENT_SOURCE_DIR}/tools/regen-goldens.sh ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR})
 endif()

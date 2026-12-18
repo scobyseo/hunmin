@@ -12,7 +12,11 @@ hunmin_add_test(NAME frontend-invariants COMMAND ${Python3_EXECUTABLE} ${CMAKE_C
 # the {F9} token being truncated by a bash parameter expansion, and the word
 # layer's trailing in-flight word being dropped from the expectation -- are
 # caught on any host, in under a second, with no X server.
-hunmin_add_test(NAME d3-expectation COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tools/d3-expectation-test.sh $<TARGET_FILE:hunmin-sim> ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/data LABELS tier-D3 TIMEOUT 60)
+# Through the shell helper, not as a bare .sh path: Windows cannot spawn a
+# shebang script (BAD_COMMAND, issue #399), and the helper runs it through bash
+# there, or reports SKIP 77 when no bash exists.
+hunmin_android_shell_command(HUNMIN_D3_EXPECTATION_COMMAND d3-expectation ${CMAKE_CURRENT_SOURCE_DIR}/tools/d3-expectation-test.sh $<TARGET_FILE:hunmin-sim> ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/data)
+hunmin_add_test(NAME d3-expectation COMMAND ${HUNMIN_D3_EXPECTATION_COMMAND} LABELS tier-D3 TIMEOUT 60 SKIP_RETURN_CODE 77)
 if(HUNMIN_HAS_FCITX5)
   # HUNMIN_MUTATION_CACHE pins the sandbox to this tree's toolchain, not a foreign build*/CMakeCache.txt.
   hunmin_add_test(NAME frontend-mutations COMMAND ${CMAKE_COMMAND} -E env HUNMIN_MUTATION_STRATEGY=sandbox HUNMIN_MUTATION_CACHE=${CMAKE_CURRENT_BINARY_DIR}/CMakeCache.txt ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/frontend-mutations.py LABELS tier-D1 tier-D2 mutation slow TIMEOUT 900)

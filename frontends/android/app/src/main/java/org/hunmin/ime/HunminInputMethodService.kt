@@ -607,6 +607,41 @@ class HunminInputMethodService : InputMethodService() {
     }
 
     /**
+     * The editor reports a new cursor position or selection (issue #399).
+     *
+     * While a composition is in flight, the composing region belongs to the
+     * IME: a cursor that moved off its end means the user tapped or navigated
+     * somewhere else, and the engine buffer no longer matches the text in
+     * front of it. Ending the composition there -- text kept, buffer dropped --
+     * is what lets the next key start at the new cursor instead of re-inserting
+     * the old word over it or pulling the cursor back.
+     *
+     * The values are the client's own report of its selection and composing
+     * range; nothing here reads surrounding text (I9). The composing region is
+     * shared by the three layers below (the soft pair, the hardware pair, the
+     * latin one), so the first layer holding a composition decides and the rest
+     * drop their buffers with it.
+     */
+    override fun onUpdateSelection(
+        oldSelStart: Int, oldSelEnd: Int,
+        newSelStart: Int, newSelEnd: Int,
+        candidatesStart: Int, candidatesEnd: Int,
+    ) {
+        super.onUpdateSelection(
+            oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        val target = currentInputConnection ?: return
+        val layers = listOfNotNull(engine, latinEngine, touchEngine)
+        val owner = layers.firstOrNull { it.isComposing() } ?: return
+        if (!owner.onSelectionUpdate(
+                target, newSelStart, newSelEnd, candidatesStart, candidatesEnd)) {
+            return
+        }
+        layers.forEach { if (it !== owner) it.dropComposition() }
+        Log.d(TAG, "onUpdateSelection: composition ended at selection $newSelStart..$newSelEnd " +
+            "(candidates $candidatesStart..$candidatesEnd)")
+    }
+
+    /**
      * Keep the picker in step with the engine.
      *
      * `setLayout` changes the engine from outside the picker (the service
