@@ -28,15 +28,20 @@ The expected document model is computed from the capture alone:
   expected_len = committed_len + current preedit code points
 
 where committed_len is the model's document text outside the live composition.
-A commit replaces the composition (committed_len += commit code points); a
-passed key of passage first flushes the previous preedit into committed text,
-then a passed text key inserts one host character; a passed BackSpace deletes
-one committed character. When non-text keys are replayed (the default),
-modifier-only rows leave composition state unchanged, Enter models the
-RICHEDIT50W host's two-code-point paragraph break, and Delete models one host
-deletion; a chord flushes the previous preedit. Nothing from the capture's
-commit/preedit text is written into any artefact: only lengths, indices and
-keys.
+The model tracks the committed document as stream tokens and a caret:
+
+  - a commit inserts `commit_len` tokens at the caret;
+  - a forwarded (not consumed) BackSpace removes the token before the caret;
+  - a forwarded text key of passage inserts the host's own character even when
+    the same event also carried a commit;
+  - a boundary event first flushes the previous preedit into committed tokens;
+  - a modifier-only row leaves composition state unchanged, Enter models the
+    RICHEDIT50W host's two-code-point paragraph break and a BackSpace over that
+    break removes both code points, Delete removes one token after the caret,
+    and arrow/Home/End navigation moves the caret over tokens.
+
+Nothing from the capture's commit/preedit text is written into any artefact:
+only lengths, indices and keys.
 
 Compare mode reads the probe's per-key rows and reports the first event where
 the host document is shorter than expected and every later such divergence.
@@ -266,10 +271,33 @@ def build_plan(
         kept.append((ce, category, vk, note))
 
     plan: list[PlannedEvent] = []
-    committed = 0
+    tokens: list[int] = []  # committed stream tokens: 1 per char, 2 for a CRLF paragraph break
+    caret = 0  # token index where composition/insertion currently sits
+    committed = 0  # weighted code-point length of `tokens`
     prev_preedit = 0
     prev_t: int | None = None
     first_t = int(session.events[0].raw.get("t", 0)) if session.events else 0
+
+    def insert_tokens(count: int, weight: int = 1) -> None:
+        nonlocal caret, committed
+        # Tokens inserted at the caret sit between tokens[caret-1] and tokens[caret].
+        for _ in range(count):
+            tokens.insert(caret, weight)
+            caret += 1
+            committed += weight
+
+    def delete_before_caret() -> None:
+        nonlocal caret, committed
+        if caret > 0:
+            w = tokens.pop(caret - 1)
+            caret -= 1
+            committed -= w
+
+    def delete_at_caret() -> None:
+        nonlocal committed
+        if caret < len(tokens):
+            committed -= tokens.pop(caret)
+
     for replay_index, (ce, category, vk, note) in enumerate(kept):
         ev = ce.raw
         inp = ev.get("in", {})
@@ -297,29 +325,47 @@ def build_plan(
             row_preedit = prev_preedit
         elif category == "nontext":
             row_preedit = 0
+            # A key of passage drains the composition at its test phase; the
+            # host action then edits the committed document.
             if prev_preedit > 0:
-                committed += prev_preedit
+                insert_tokens(prev_preedit)
             if vk == 0x0D:  # Enter: RICHEDIT50W inserts CRLF (2 code points)
+                tokens.insert(caret, 2)
+                caret += 1
                 committed += 2
-            elif vk == 0x2E:  # Delete: the host removes one character
-                committed = max(0, committed - 1)
+            elif vk == 0x2E:  # Delete: the host removes the char after the caret
+                delete_at_caret()
+            elif vk == 0x2D:  # Insert: no document length change
+                pass
+            elif vk == 0x25:  # Left
+                caret = max(0, caret - 1)
+            elif vk == 0x27:  # Right
+                caret = min(len(tokens), caret + 1)
+            elif vk == 0x24:  # Home
+                caret = 0
+            elif vk == 0x23:  # End
+                caret = len(tokens)
+            # PageUp/PageDown/Up/Down: line movement is not a length change and
+            # is left as a no-op in this length-only model.
         elif category == "chord":
             row_preedit = 0
             if prev_preedit > 0:
-                committed += prev_preedit
+                insert_tokens(prev_preedit)
         elif category == "toggle":
             row_preedit = prev_preedit
         else:
             row_preedit = preedit_len
             if commit_len > 0:
-                committed += commit_len
+                insert_tokens(commit_len)
             elif not consumed and is_backspace:
-                committed = max(0, committed - 1)
+                delete_before_caret()
             else:
                 if not consumed and prev_preedit > 0 and preedit_len == 0:
-                    committed += prev_preedit
+                    insert_tokens(prev_preedit)
+                # A forwarded text key of passage: the host inserts its own
+                # character even when the same event also carried a commit.
                 if not consumed and not is_backspace:
-                    committed += 1
+                    insert_tokens(1)
         expected_len = committed + row_preedit
         prev_preedit = row_preedit
 
@@ -436,9 +482,10 @@ def build_capture(
         },
         "replay_start_mode": "hangul",
         "expected_model": (
-            "expected_len = committed_len + current preedit code points; text events add commit length or "
-            "flush preedit and add one host character when passed; non-text events flush preedit and model "
-            "Enter as the host's two-character CRLF and Delete as one host deletion; modifier rows leave state unchanged"
+            "expected_len = committed_tokens + preedit code points; the committed model tracks stream tokens "
+            "(CRLF paragraph breaks weigh 2) and a caret, inserts commit_len on a commit, deletes one token for a "
+            "forwarded BackSpace (2 over a paragraph break), inserts the host character for a forwarded text key "
+            "even when commit_len is also present, and flushes the previous preedit on boundary events"
         ),
         "script": script_path.name,
         "expected": expected_path.name,
@@ -572,11 +619,18 @@ def write_probe_trace_from_expected(expected_path: pathlib.Path, probe_path: pat
 def synthetic_capture() -> list[dict]:
     meta = {"meta": {"platform": "win32", "layout": "sin3-p2-basic", "latin_layout": "us-qwerty", "case": "selfcheck"}}
     word = "\uac00"
+    word2 = "\uac00\ub098"
     events = [
+        # One word: a composing key, then a commit that delivers the word.
         {"in": {"base": ord("r"), "shift": 0, "mods": 0, "id": 0}, "commit": "", "preedit": word, "mode": "hangul", "t": 0, "consumed": True},
         {"in": {"base": ord("k"), "shift": 0, "mods": 0, "id": 0}, "commit": word, "preedit": "", "mode": "hangul", "t": 50, "consumed": True},
-        {"in": {"base": 0x08, "shift": 0, "mods": 0, "id": 0}, "commit": "", "preedit": "", "mode": "hangul", "t": 120, "consumed": False},
-        {"in": {"base": 0x20, "shift": 0, "mods": 0, "id": 0}, "commit": "", "preedit": "", "mode": "hangul", "t": 200, "consumed": False},
+        # A space: a forwarded key of passage; the host inserts its own space.
+        {"in": {"base": 0x20, "shift": 0, "mods": 0, "id": 0}, "commit": "", "preedit": "", "mode": "hangul", "t": 120, "consumed": False},
+        # A BackSpace on committed text: declined and forwarded to the host.
+        {"in": {"base": 0x08, "shift": 0, "mods": 0, "id": 0}, "commit": "", "preedit": "", "mode": "hangul", "t": 200, "consumed": False},
+        # A forwarded punctuation key that also carried a commit: the model
+        # must add both the committed text and the host-inserted character.
+        {"in": {"base": ord("."), "shift": 0, "mods": 0, "id": 0}, "commit": word2, "preedit": "", "mode": "hangul", "t": 260, "consumed": False},
     ]
     return [meta] + events
 
@@ -595,15 +649,15 @@ def selfcheck() -> int:
         expected_lengths = [item.expected_len for item in plan]
         vks = [item.vk for item in plan]
         delays = [item.delay_ms for item in plan]
-        if expected_lengths != [1, 1, 0, 1]:
-            raise SystemExit(f"selfcheck: expected lengths {expected_lengths} != [1, 1, 0, 1]")
-        if vks != [0x52, 0x4B, 0x08, 0x20]:
-            raise SystemExit(f"selfcheck: vks {vks} != [0x52, 0x4B, 0x08, 0x20]")
-        if delays != [10, 25, 35, 40]:
-            raise SystemExit(f"selfcheck: delays {delays} != [10, 25, 35, 40]")
+        if expected_lengths != [1, 1, 2, 1, 3]:
+            raise SystemExit(f"selfcheck: expected lengths {expected_lengths} != [1, 1, 2, 1, 3]")
+        if vks != [0x52, 0x4B, 0x20, 0x08, 0xBE]:
+            raise SystemExit(f"selfcheck: vks {vks} != [0x52, 0x4B, 0x20, 0x08, 0xBE]")
+        if delays != [10, 25, 35, 40, 30]:
+            raise SystemExit(f"selfcheck: delays {delays} != [10, 25, 35, 40, 30]")
         for p in (built["script"], built["expected"], built["meta_path"]):
             blob = p.read_text(encoding="utf-8")
-            if "\uac00" in blob:
+            if "\uac00" in blob or "\ub098" in blob:
                 raise SystemExit(f"selfcheck: capture text leaked into {p.name}")
         expected_path = built["expected"]
         good_probe = tmp / "good-probe.txt"
@@ -620,8 +674,8 @@ def selfcheck() -> int:
         if (first["replay_index"], first["expected_len"], first["actual_len"], first["deficit"]) != (1, 1, 0, 1):
             raise SystemExit(f"selfcheck: wrong first divergence {first}")
         print(
-            "selfcheck ok: 4 events, expected lengths [1, 1, 0, 1], "
-            "delays [10, 25, 35, 40], short probe detected at event 1"
+            "selfcheck ok: word/space/backspace/forwarded-punctuation lengths [1, 1, 2, 1, 3], "
+            "short probe detected at event 1"
         )
     return 0
 

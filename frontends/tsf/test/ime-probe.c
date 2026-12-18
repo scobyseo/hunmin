@@ -731,7 +731,7 @@ static DWORD WINAPI replay_thread(LPVOID param) {
             if (delay > 0)
                 Sleep((DWORD)delay);
             send_key_mod((WORD)vk, shift ? TRUE : FALSE, FALSE);
-            Sleep(50);
+            Sleep(80);
             wchar_t text[4096] = {0};
             long s = -1, e = -1;
             POINT pt;
