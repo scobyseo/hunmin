@@ -1,4 +1,4 @@
-# Tier E4 — voice check, with a person in the loop
+# Voice tier — voice check, with a person in the loop
 
 **This is a manual tier, and it is not a gate on recognition accuracy.**
 
@@ -44,18 +44,18 @@ not.
 | `latin-yes` | yes | Latin mode must ask for `en-US`, not `ko-KR` |
 | `silence` | (nothing) | no speech: the session must still end and the key return to idle |
 
-The jamo-pipeline invariant itself is already gated deterministically at tier E1
+The jamo-pipeline invariant itself is already gated deterministically at the unit tier
 (`HunminAdapterTest`: `external text bypasses the jamo pipeline`, commits
 in-flight composition first, does not disturb later typing, refuses malformed
-text). **E4 does not re-test that**; it tests the path around it.
+text). **The voice tier does not re-test that**; it tests the path around it.
 
 ## Why the paint check is in the contract
 
 "The state changed and the screen did not" is a real defect that shipped in the
 dock: `bind()` was repainting an `ImageView` that was never added to the view
 tree, so every mic state change was invisible while the log said `LISTENING` and
-the field was non-null. Tier E1 cannot see it — the state object is correct.
-Tier E2 missed it — it looks for the mic's `content-desc` at a moment chosen by
+the field was non-null. The unit tier cannot see it — the state object is correct.
+The end-to-end tier missed it — it looks for the mic's `content-desc` at a moment chosen by
 the harness, and the session is over by then.
 
 It is a **screencap pixel**, not a `uiautomator` dump, and that is deliberate: a
@@ -81,14 +81,14 @@ writes (default `/tmp/hunmin-voice-check-<timestamp>.txt`) to the issue.
 - `the session never returned to IDLE` — a recogniser callback that never fires;
   the key stays green and the next tap cancels instead of starting.
 - `the recogniser's text never reached the editor` — the commit path, or the
-  editor check (invariant I9 is enforced by `RecordingInputConnection` at E1, so
+  editor check (invariant I9 is enforced by `RecordingInputConnection` at the unit tier, so
   this is the device side of it).
 
 ## Not covered
 
 - Recognition accuracy, by construction (above).
-- Bluetooth/headset routing; the E3 checklist covers input paths, not audio paths.
-- The Hanja, mode and settings keys: tier E2 owns those.
+- Bluetooth/headset routing; the Bluetooth-keyboard tier checklist covers input paths, not audio paths.
+- The Hanja, mode and settings keys: the end-to-end tier owns those.
 
 **Status: measured on hardware 2026-10-12 (issue #11).** The maintainer ran
 the phrases and the run **passed once, with the maintainer speaking** — the

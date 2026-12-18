@@ -119,13 +119,13 @@ Maintainer, 2026-11-02:
 
 > autoswitch ON stops English passthrough to support eng -> han support
 
-ReqMode8's E1 line (ruled 2026-11-01, "E1도 당연히 지원해야지") judges a word typed in
+ReqMode8's MODES-symmetric-rule line (ruled 2026-11-01, "E1도 당연히 지원해야지") judges a word typed in
 Latin mode, and TSF fed the engine only in Hangul mode: `OnTestKeyDown` answered
 `eat = FALSE` for everything once `hangulMode_` was false and `OnKeyDown` returned
 at `if (!hangulMode_) return S_OK; // passthrough English`. Measured before the
 change, on the shipped data with the switch ON: `sms` + space in Latin mode left
 the mode Latin, the client document unchanged, and the test phase for `D` answered
-`eat = 0` — the E1 half, and with it the 0.3 gate sentence, could not fire on TSF
+`eat = 0` — the MODES-symmetric-rule half, and with it the 0.3 gate sentence, could not fire on TSF
 at all.
 
 How it is implemented, in both key phases (they must answer alike or the host
@@ -303,7 +303,7 @@ JNI cannot return a struct, so a key's answer is three reads of layer state:
 through `hunmin_buffered_preedit_external_text`, which delivers the word first
 and then the engine's pass-through, keeping invariant 5's ordering.
 
-**IBus, 0.4 T1 (issue #288).** The IBus frontend is split in two files on
+**IBus, 0.4 TRACK-linux-standalone-ime (issue #288).** The IBus frontend is split in two files on
 purpose. `hunmin_state.c` is the key path and includes no IBus header: it holds
 the `hunmin_buffered_preedit`, maps `hunmin_key_event` to the layer, performs the
 judgement's mode half and owns the Hanja list, and reports what happened to a
@@ -375,7 +375,7 @@ where it is cheap and real:
   equality over the same key sequences;
 - fcitx5 D1 — one key sequence typed under both units, against one set of
   `hunmin-sim --trace` expectations;
-- Android E1 — 116 cases on the buffered unit, the one Android ships.
+- Android unit tier — 116 cases on the buffered unit, the one Android ships.
 
 **Why not the corpus, measured rather than assumed.** A `PER_SYLLABLE` run of
 `tests/conformance/win32/prose.trace.in` through `tsf-trace-emit` fails at event
@@ -405,7 +405,7 @@ judgements taken in order, and the mode after the boundary, with per-key
 delivery timing where the timing is the assertion (ReqMode6's digit run). Its cases
 are the lines of SPEC-MODES ReqMode8's formula and the guards around it: the two
 switch directions, both-valid and both-invalid, ReqMode9's guard from each side, ReqMode4's
-boundary-only moment, ReqMode13's off-is-the-identity state, E1's 0.3 gate sentence
+boundary-only moment, ReqMode13's off-is-the-identity state, MODES-symmetric-rule's 0.3 gate sentence
 typed as one stream, and the 세벌식 최종 cases ReqMode6 is actually about (its digit row
 is the jongseong jamo ᇂ ᆻ ᆸ, so committing each key on its own is what ReqMode6
 forbids).
@@ -440,7 +440,7 @@ Getting there needed two things the addon did not have, both found by building i
   a replay would have asserted the OFF identity path for all fifteen
   autoswitch-ON cases. The lane unblocks it the ruled way (ReqMode13 surface A):
   the adapter now reports `language_key` for the COMPOUND press (Ctrl+한/영,
-  SPEC-MODES §E5) and acts on `hunmin_buffered_preedit_special()`, and it registers
+  SPEC-MODES §MODES-key-assignment) and acts on `hunmin_buffered_preedit_special()`, and it registers
   a `hunmin_special_host` — without which the engine refuses every function with
   -1 by design. A bare Han/Eng press stays fcitx5's own trigger.
 
@@ -462,7 +462,7 @@ Getting there needed two things the addon did not have, both found by building i
   silently dropped: `hello ` delivered nothing. TSF and Android read the commit
   before their judgement call and were never affected. Fixed by copying first.
 
-**The Android lane exists: `engine-android-e1`** (`JudgementCorpusTest`, tier E1,
+**The Android lane exists: `engine-android-e1`** (`JudgementCorpusTest`, unit tier,
 issue #211), and it reads the same corpus file. It replays every case through the
 real pair adapter (`HunminAdapter` + the host JNI shim) and asserts three things
 the adapter can get wrong: the per-key delivered text (`step_commits`, so ReqMode6's
@@ -682,7 +682,7 @@ normalisation.
 | ReqMode8 language detection | no: the engine judges, the adapter acts | no: same | no: same | resolved 2026-11-01 (#164) — the judgement is the engine's for all three, and each frontend performs only the switch its host allows |
 | voice / external text | — | yes | — | allowed, but invariant 5 is exercised on one frontend only |
 
-**Candidate-window keys, Hanja list (T4-2).** Where a frontend has a hardware
+**Candidate-window keys, Hanja list (TRACK-partial-match-hanja-2).** Where a frontend has a hardware
 candidate window (fcitx5, IBus, TSF), `Left`/`Right` step the Hanja match length
 shorter/longer and `Up`/`Down` move the candidate cursor; the two pairs used to
 be duplicates, which is why the reassignment costs no reachable action.
@@ -691,7 +691,7 @@ average (measured 2026-12-06). Android's Hanja UI is a dialog
 (`OverlayActivity`), not a candidate window, so the same action is a control
 there, not a key.
 
-**The FE21 conversion session (T4-3, issue #303).** The core owns the session
+**The FE21 conversion session (TRACK-partial-match-hanja-3, issue #303).** The core owns the session
 state machine (`hunmin_conversion_*` in `libhunmin/src/candidate_tables.c`):
 the round's buffer, the converted prefixes, the UTF-8 span split, the re-open
 decision and finish/cancel, so the four frontends cannot drift on any of them.
@@ -703,7 +703,7 @@ display) and Android carries the same handle through JNI; the layer still
 holds the round's Hangul, so the Hanja key can undo every round without
 touching surrounding text (I9). Android's dialog is a separate activity: a
 selection broadcasts the row index and the service re-opens the dialog on the
-remainder; the dialog's two step controls broadcast the T4-2 step, and
+remainder; the dialog's two step controls broadcast the TRACK-partial-match-hanja-2 step, and
 Back/cancel broadcasts the one-gesture undo. The pre-FE21 last-syllable
 fallback (`docs/SPEC-TSF.md#§TSF10`) runs only when no prefix of the buffer has
 a candidate; a prefix match -- including the first syllable -- is the round,
@@ -747,7 +747,7 @@ Not on this list, deliberately: the per-frontend key mapping, the presentation
 APIs, and TSF's two delivery modes. Those are the differences §3 permits, and
 normalising them would be the thing that reintroduces drift.
 
-### 8.4 The fourth frontend: IBus (0.4 T1, added 2026-11-22)
+### 8.4 The fourth frontend: IBus (0.4 TRACK-linux-standalone-ime, added 2026-11-22)
 
 §8.1 and §8.2 were measured over three frontends and are left as that dated
 record. The IBus engine's rows against them:
@@ -840,7 +840,7 @@ is written down here as a contract instead.** The inventory that produced it is
 | what counts as valid in either reading | `hunmin_buffered_preedit_latin_text`, `hunmin_hangul_valid*`, `english_valid` | ReqMode8 |
 | the short-word guard | `JUDGE_MIN_KEYS` | ReqMode9 |
 | the `autoswitch` value, its data gate, and the read-back | `set/get_option("autoswitch")`, `hunmin_ctx_autoswitch_data_present` | ReqMode13, B3 |
-| the special-chord binding and its resolution | the `special_*` family | E5, ReqMode13 |
+| the special-chord binding and its resolution | the `special_*` family | MODES-key-assignment, ReqMode13 |
 | the key classification a frontend acts on | `hunmin_buffered_preedit_classify` | FE2 |
 | the word buffer, its cap and the flush | `word_cap`, `word_flush_half` | ReqMode4 |
 
@@ -1376,7 +1376,7 @@ Enter, punctuation, an arrow, an unmapped keycode — and
 `super.onKeyDown()`. The adapter never calls `InputConnection.sendKeyEvent`:
 doing both would deliver the character twice.
 
-That makes `onKey`'s boolean the tier-E1 instrument for pass-through, and it is
+That makes `onKey`'s boolean the unit-tier instrument for pass-through, and it is
 what the edit-key cases assert (`enter after a committed word is not consumed`,
 `comma after a word commits the word and passes through`). An earlier revision
 of those cases counted `sendKeyEvent` payloads on the recording fake, which the
@@ -1414,7 +1414,7 @@ signature says `jclass` — both are pointers to `_jobject`, so nothing crashes)
 and the layout tables are extracted from APK assets to `filesDir` because
 libhunmin's loader is a filesystem scanner that `opendir`s `<dir>/layouts`.
 
-### B3. Tier E1 can be green while measuring nothing — twice over
+### B3. The unit tier can be green while measuring nothing — twice over
 
 Both of these shipped here, and both are now guarded:
 
@@ -1427,13 +1427,13 @@ Both of these shipped here, and both are now guarded:
   variable leaves it `UP-TO-DATE` and the report on disk is the previous run's.
   The script passes `--rerun-tasks` for that reason.
 
-### B4. Tier E2's assertion must not be anything hunmin wrote
+### B4. The end-to-end tier's assertion must not be anything hunmin wrote
 
 `tools/android-e2e.sh` reads the committed text out of the platform's own view
 hierarchy with `uiautomator`. A trace sink or a log line would be our code
 judging our own code: a wrong adapter is wrong in its log too. Four platform
 facts the harness encodes after each produced a misleading result first — see
-TESTING.md tier E2 for the list and the measurements.
+TESTING.md's end-to-end tier for the list and the measurements.
 
 ### Invariants for this frontend
 
@@ -1483,9 +1483,9 @@ There is also no `RecognizerIntent.ACTION_VOICE_INPUT` and no
 `EXTRA_LANGUAGE_MODEL` is unset. Two constants that existed in the first draft of
 this and did not compile.
 
-### B7. The tier E3 trace sink, and where it must be enabled
+### B7. The Bluetooth-keyboard tier trace sink, and where it must be enabled
 
-A tier-C trace sink lives in the **shipped** APK, not only in a test build. E3's
+A tier-C trace sink lives in the **shipped** APK, not only in a test build. The Bluetooth-keyboard tier's
 whole premise is that a manual session on a real keyboard leaves a trace behind, and
 that is only true of the IME the person is holding — the same reasoning
 `check-frontend-invariants.py` I10 records for the fcitx5 addon, where five
@@ -1501,7 +1501,7 @@ Three constraints, each measured:
   writing, and that has to hold for any packaging.
 - **Enabled after the IME owns the field, not before.** The receiver lives in the
   service, so opening the sink before the warm-up keypress leaves the file present
-  with its `meta` line and records nothing afterwards. E2 asserts the event count
+  with its `meta` line and records nothing afterwards. The end-to-end tier asserts the event count
   for exactly this reason: a sink that records nothing produces a file that looks
   like a result.
 

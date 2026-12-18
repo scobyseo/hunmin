@@ -62,7 +62,7 @@ extern "C" {
  * is absent (B3), so a stored 1 on a machine without the word list comes back 0.
  */
 #define HUNMIN_TSF_ENV_AUTOSWITCH "HUNMIN_TSF_AUTOSWITCH"
-/* The stored function->modifier overrides (SPEC-MODES §E5 amended 2026-12-06,
+/* The stored function->modifier overrides (SPEC-MODES §MODES-key-assignment amended 2026-12-06,
  * issue #375): the same "v1:<fn>:<mods>;..." grammar as the key bindings, where
  * <fn> is hunmin.h's hunmin_special_function and <mods> the HUNMIN_MOD_* bits.
  * Empty = nothing stored, so the engine's ruled defaults stay in force. */

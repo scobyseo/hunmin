@@ -3,7 +3,7 @@
  *
  * SPDX-License-Identifier: LGPL-2.1-or-later
  *
- * Tier D1, the CORPUS lane for the IBus frontend (0.4 T1, issue #288).
+ * Tier D1, the CORPUS lane for the IBus frontend (0.4 TRACK-linux-standalone-ime, issue #288).
  *
  * FE10 says one corpus evaluates every frontend; this lane replays
  * tests/golden/judgement-r8.jsonl -- the file the shared-layer runner

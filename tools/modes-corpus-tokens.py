@@ -6,7 +6,7 @@ For each whitespace token the script classifier from build-modes-sentences.py is
 used (the same one the corpus filters use). Latin tokens are looked up through
 the engine's own `hunmin_buffered_preedit_english_valid`, not a second word list:
 the question is whether this corpus is dominated by words the shipped English
-data already covers, or by technical/out-of-list forms that exercise E1.
+data already covers, or by technical/out-of-list forms that exercise MODES-symmetric-rule.
 
 Usage
   tools/modes-corpus-tokens.py --corpus CORPUS.jsonl [--out REPORT.json]

@@ -53,12 +53,12 @@ else()
   message(WARNING "glib-compile-schemas not found: the IBus settings store is not built "
                   "(the engine then runs the layer's own defaults)")
 endif()
-# T2-1's personal key log (docs/trace-spec.md), compiled out of the shipped
+# TRACK-autoswitch-improvement-1's personal key log (docs/trace-spec.md), compiled out of the shipped
 # engine by default: no sink and no getenv on the key path unless opted in.
 # The same option name the fcitx5 and TSF frontends use.
 option(HUNMIN_TRACE "Build the opt-in personal key-log sink" OFF)
 if(HUNMIN_TRACE)
-  # trace/ is opt-in measurement infrastructure: it carries the T2-1 sink and
+  # trace/ is opt-in measurement infrastructure: it carries the TRACK-autoswitch-improvement-1 sink and
   # is not part of the shipped adapter's 1000-line budget (the invariant check
   # counts only the top-level src/*.c and src/*.h files).
   # cJSON left this block with issue #374: the sink now uses the one C/C++

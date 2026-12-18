@@ -169,7 +169,7 @@ def _font_safe(ch):
     Shared with the snskeyboard extraction: basic Latin..Latin extensions,
     general punctuation/arrows/math/misc symbols/dingbats, CJK+kana+Hangul,
     fullwidth forms, variation selectors + CJK compatibility forms, emoji.
-    Device font verification is the usability evaluation's job (G1).
+    Device font verification is the usability evaluation's job (SYMBOL-font-renderable).
     """
     cp = ord(ch)
     return (cp < 0x2000 or 0x2000 <= cp <= 0x2BFF

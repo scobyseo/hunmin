@@ -112,7 +112,7 @@ Turn the trace into a corpus in `tests/golden/`, one file per case, in the
 - **Cases are independent.** Each `{"meta": {"case": ...}}` line opens a case
   that starts from a **fresh** `hunmin_ic`. A trailing preedit does not carry
   into the next case, and concatenating cases *without a boundary* is wrong —
-  tier E1 replayed exactly that way once and compared nonsense. That is why a
+  the unit tier replayed exactly that way once and compared nonsense. That is why a
   merged golden (the corpus policy: one trace per family) joins its cases with a
   **space**, a key the engine declines, so the syllable in flight is finalised
   and the next case starts clean; `tools/merge-golden-cases.py` writes the merged

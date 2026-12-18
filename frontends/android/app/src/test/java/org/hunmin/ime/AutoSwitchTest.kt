@@ -214,7 +214,7 @@ class AutoSwitchTest {
     fun `the key the row names is the engine's chord`() {
         /* ReqMode13's "explainable" bullet: the dialog asks for the chord and
          * renders it; it never spells one. Ctrl is HUNMIN_MOD_CTRL and the ruled
-         * AUTOSWITCH default (docs/SPEC-MODES.md §E5). */
+         * AUTOSWITCH default (docs/SPEC-MODES.md §MODES-key-assignment). */
         val adapter = pair()
         val chord = adapter.specialChord(SpecialFunction.AUTOSWITCH)
         assertEquals("the engine's default chord for the automatic switch", 0x1, chord)
@@ -231,7 +231,7 @@ class AutoSwitchTest {
 
     @Test
     fun `the base half of the chord is the configured key's platform name`() {
-        // docs/SPEC-MODES.md §E5, ruled 2026-12-13 (#375): the platform names the
+        // docs/SPEC-MODES.md §MODES-key-assignment, ruled 2026-12-13 (#375): the platform names the
         // key it has configured as 한/영, and an unknown keycode still prints
         // something the row can show rather than an empty string.
         assertEquals("Ctrl+오른쪽 Alt", SpecialFunction.chordLabel(0x1, "오른쪽 Alt"))
@@ -267,7 +267,7 @@ class AutoSwitchTest {
 
     @Test
     fun `the judged mode is adopted in both directions`() {
-        // SPEC-MODES E1's gate line is ONE stream typed in both directions, so
+        // SPEC-MODES §MODES-symmetric-rule's gate line is ONE stream typed in both directions, so
         // the decision that adopts a judgement cannot be directional. The form
         // this replaced was `judged == LATIN && isHangulMode`: it consumed the
         // reverse answer and dropped it (take_judgement is consuming), which is

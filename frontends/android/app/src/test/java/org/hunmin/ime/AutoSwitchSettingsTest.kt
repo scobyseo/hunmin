@@ -83,7 +83,7 @@ class AutoSwitchSettingsTest {
 
     @Test
     fun `the row names the configured language key, not the fixed one`() {
-        // docs/SPEC-MODES.md §E5, ruled 2026-12-13 (#375): with a key configured
+        // docs/SPEC-MODES.md §MODES-key-assignment, ruled 2026-12-13 (#375): with a key configured
         // the row names THAT key; the engine still owns the chord half.
         open(languageKeyName = { "오른쪽 Alt" }).use { settings ->
             assertEquals("Ctrl+오른쪽 Alt", settings.state().key)

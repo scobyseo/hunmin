@@ -42,9 +42,9 @@ confidence: high
 - **§4's ON half is not a functional requirement at all** (refined the same day,
   below): the statement is a *quality* requirement with no pass line. Its
   measurand is ③ *unrepresentability* (`docs/MODES-METRICS.md` §1.3), whose
-  pass line would be E4's and does not exist. So the only obligation standing
+  pass line would be MODES-metric-pass-line's and does not exist. So the only obligation standing
   today is that ③ be measured.
-- **§4's "(E4)" pointer was half right and is now split.** E4 owns the *pass
+- **§4's "(MODES-metric-pass-line)" pointer was half right and is now split.** MODES-metric-pass-line owns the *pass
   line*; ③ owns the *definition*. The old bullet named only the first, which is
   why "untypable input" read as an undefined term.
 
@@ -169,7 +169,7 @@ refinement produced:
   and the two outside citations (`MODES-METRICS` §1.3 and its §8 requirement
   line) now name ReqMode15.
 - **What was deliberately not converted: the ideal sentence.** ReqMode15 quotes it and
-  says it has no pass line; setting one is E4's, and ③ would need a corpus before
+  says it has no pass line; setting one is MODES-metric-pass-line's, and ③ would need a corpus before
   a number could mean anything.
 
 Falsified before claiming: with the autoswitch guard removed, the pair reddens on

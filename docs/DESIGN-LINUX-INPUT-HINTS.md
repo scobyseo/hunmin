@@ -8,11 +8,11 @@ file records what was read, what was run, and where the code lives.
 ## 1. Source of the rule, and the missing parent document
 
 Issue #343 cites `docs/DESIGN-ANDROID-INPUT-HINTS.md` as its parent and points
-at its §5 and §9 R3. That file is **not present** in this checkout or any ref
+at its §5 and §9 HINT-engine-role. That file is **not present** in this checkout or any ref
 fetched from `origin`, and issue #333 has no comments. The rule actually
 available is the maintainer's comment on #343, quoted verbatim:
 
-> R3 = A1 — the frontend owns the hint mode; the DECISION LOGIC is shared as a
+> HINT-engine-role = A1 — the frontend owns the hint mode; the DECISION LOGIC is shared as a
 > pure function across frontends; no engine mode flag, no ABI change. For this
 > Linux issue: read capabilityFlags / set-content-type into a common EditorHint
 > value, call one shared pure policy function (e.g. should_bypass_engine(hint)),

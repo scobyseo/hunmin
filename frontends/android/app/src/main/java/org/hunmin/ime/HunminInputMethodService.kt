@@ -124,7 +124,7 @@ class HunminInputMethodService : InputMethodService() {
         private const val VARIATION_URI = 0x10
 
         /**
-         * The platform signal -> the shared [EditorHint] vocabulary (R3=A1).
+         * The platform signal -> the shared [EditorHint] vocabulary (HINT-engine-role=A1).
          * Pure over an int so it is JVM-testable; no EditorInfo in a unit test.
          * Plain text is the fail-open default — an unmapped variation must
          * leave composition alone.
@@ -141,7 +141,7 @@ class HunminInputMethodService : InputMethodService() {
                     VARIATION_PASSWORD, VARIATION_VISIBLE_PASSWORD, VARIATION_WEB_PASSWORD
                 ) -> EditorHint.PASSWORD
                 // TYPE_NULL (inputType == 0): keep hunmin's measured fail-open
-                // reading (compose, R7 open) — it is a RAW candidate only where
+                // reading (compose, HINT-type-null open) — it is a RAW candidate only where
                 // the maintainer rules otherwise.
                 inputType == 0 -> EditorHint.PLAIN
                 cls == CLASS_NUMBER -> EditorHint.NUMERIC
@@ -293,7 +293,7 @@ class HunminInputMethodService : InputMethodService() {
     private var isSecureEditor: Boolean = false
 
     /**
-     * The current editor's shared hint (#333, R3=A1). Read in onStartInput
+     * The current editor's shared hint (#333, HINT-engine-role=A1). Read in onStartInput
      * from EditorInfo.inputType; the keypad draws it, and [isSecureEditor]
      * is the shared policy's raw-delivery answer.
      */

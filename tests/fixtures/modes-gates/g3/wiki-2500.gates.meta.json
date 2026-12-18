@@ -8,12 +8,12 @@
       {
         "step": "wiki-2500-hold0",
         "path": "tests/fixtures/modes-gates/g3/wiki-2500-hold0.run.meta.json",
-        "sha256": "821f4caa97ef8d13eae692c5e600071a6f5c0227ab0e16e0b8b060da84e895ba"
+        "sha256": "aa48c9c54f482f6e48198f3e3961c4304a09f5b2e51db454d9848f96d4131fb2"
       },
       {
         "step": "wiki-2500-hold1",
         "path": "tests/fixtures/modes-gates/g3/wiki-2500-hold1.run.meta.json",
-        "sha256": "0277a998d5f14c418d59d6153b9786a1a78ca23031b32eb5e2769deacd3da2ea"
+        "sha256": "aa89324af941e2fde004c4973ff4c4f6c46c9a04cfcdcd614a6583301ff33a87"
       }
     ],
     "pin": {
@@ -62,7 +62,7 @@
         }
       ],
       "problems": [
-        "G1: q_pool_share_measured -6.320790 < 0"
+        "INDICATOR-no-net-loss: q_pool_share_measured -6.320790 < 0"
       ],
       "g3": {
         "status": "baseline",
@@ -109,7 +109,7 @@
         }
       ],
       "problems": [
-        "G1: q_pool_share_measured -6.320790 < 0"
+        "INDICATOR-no-net-loss: q_pool_share_measured -6.320790 < 0"
       ],
       "g3": {
         "baseline": "tools/modes-metrics.py",
@@ -142,8 +142,8 @@
     }
   ],
   "problems": [
-    "[wiki-2500-hold0] G1: q_pool_share_measured -6.320790 < 0",
-    "[wiki-2500-hold1] G1: q_pool_share_measured -6.320790 < 0"
+    "[wiki-2500-hold0] INDICATOR-no-net-loss: q_pool_share_measured -6.320790 < 0",
+    "[wiki-2500-hold1] INDICATOR-no-net-loss: q_pool_share_measured -6.320790 < 0"
   ],
   "status": "fail",
   "G3_flip_baseline": "wiki-2500-hold0",

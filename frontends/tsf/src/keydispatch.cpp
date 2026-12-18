@@ -88,7 +88,7 @@ STDMETHODIMP CTextService::OnTestKeyDown(ITfContext *pic, WPARAM wParam, LPARAM 
         eat = cand_->Active() || cand_->ListCount(pic, &fallback, &reverse) > 0 ? TRUE : FALSE;
     } else if (!hangulMode_ && !AutoswitchOn())
         /* The English passthrough (ruled 2026-11-02: with autoswitch ON the
-         * engine keeps the keys so ReqMode8's E1 line can answer Hangul). Both key
+         * engine keeps the keys so ReqMode8's MODES-symmetric-rule line can answer Hangul). Both key
          * phases answer the same way, or the host loses a key the down phase
          * would have claimed. */
         eat = FALSE;
@@ -197,7 +197,7 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lPar
      * window's own key, the open window's list keys, the keys of
      * passage, and finally the composition feed. */
     if (IsLanguageKeyVk(wParam)) {
-        /* The ruled two-part meaning (SPEC-MODES §E5, 2026-10-31): the bare
+        /* The ruled two-part meaning (SPEC-MODES §MODES-key-assignment, 2026-10-31): the bare
          * press (and any chord nothing is bound to) is the manual switch, a
          * chord with a function bound is that function. Which is which is the
          * engine's answer, not the adapter's. */
@@ -221,7 +221,7 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lPar
     }
     /* The English passthrough, ruled 2026-11-02: "autoswitch ON stops English
      * passthrough to support eng -> han support". With the switch on the engine
-     * keeps seeing the keys in Latin mode too, so ReqMode8's E1 line can judge a word
+     * keeps seeing the keys in Latin mode too, so ReqMode8's MODES-symmetric-rule line can judge a word
      * typed there and answer Hangul. The delivered TEXT is unchanged either way
      * (the layer commits each Latin character as the host did, ReqMode5); what changes
      * is who delivers it. With the switch OFF this branch is exactly what
@@ -325,7 +325,7 @@ void CTextService::ApplyModeToggle(ITfContext *pic, WPARAM wParam, LPARAM lParam
                       hangulMode_ ? hangulId_.c_str() : latinId_.c_str());
 }
 
-/* The Han/Eng key's two positions (SPEC-MODES §E5, ruled 2026-10-31): the bare
+/* The Han/Eng key's two positions (SPEC-MODES §MODES-key-assignment, ruled 2026-10-31): the bare
  * press is the manual switch, a chord modifier held with it is the
  * special-function namespace. The engine holds the assignment -- which chord
  * carries which function -- so this translates the platform state into the
@@ -350,7 +350,7 @@ hunmin_key_event CTextService::LanguageKeyEvent(WPARAM wParam) const {
     return ev;
 }
 
-/* The language key, in both of its positions (SPEC-MODES §E5, ruled
+/* The language key, in both of its positions (SPEC-MODES §MODES-key-assignment, ruled
  * 2026-10-31). The engine answers which one this press is: a chord with a
  * function bound is that function, everything else -- the bare press, and a
  * chord nothing is bound to -- is the manual switch, so no press of the key is
@@ -660,7 +660,7 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
     if (out.commit && *out.commit)
         InsertText(pic, HunminUtf8ToWide(out.commit));
     hunmin_logger.log(" consumed, display len=%zu preedit=%s\n", ComposeDisplay().size(), out.preedit ? out.preedit : "");
-    /* R4 (SPEC-MODES ReqMode4): a consumed symbol is a word boundary, so a
+    /* SPEC-MODES ReqMode4: a consumed symbol is a word boundary, so a
      * consumed key CAN deliver the word here -- and the layer judged it in
      * the same process_key. The judgement is the frontend's half (ruled
      * 2026-11-01, #164) and no boundary key of passage follows to drain it,

@@ -262,7 +262,7 @@ TEST_F(TsfConfigTest, AdapterKeyDriveOverTheMockLayer) {
     // The bare Han/Eng key (VK_HANGEUL with NO modifier — the platform
     // alternate) toggles AND is a composition boundary: the pending
     // syllable is flushed and the word inserted exactly once. A bare press is
-    // the manual switch (SPEC-MODES §E5, ruled 2026-10-31); a chord modifier
+    // the manual switch (SPEC-MODES §MODES-key-assignment, ruled 2026-10-31); a chord modifier
     // with it is the special functions, pinned in the case below.
     svc->OnTestKeyDown(mctx, HUNMIN_TSF_VIRTUAL_HANGEUL, 0, &eaten);
     EXPECT_EQ(eaten, TRUE) << "test keydown: the Han/Eng key is interested";
@@ -333,7 +333,7 @@ TEST_F(TsfConfigTest, AdapterKeyDriveOverTheMockLayer) {
     dm->Release();
     tm->Release();
 }
-/* The Han/Eng key's two positions (SPEC-MODES §E5, ruled 2026-10-31): the bare
+/* The Han/Eng key's two positions (SPEC-MODES §MODES-key-assignment, ruled 2026-10-31): the bare
  * press is the manual switch, and a chord modifier held with it is the
  * special-function namespace -- engine-resolved, frontend-performed. Three
  * outcomes, each pinned here because they are what the assignment has to keep
@@ -520,7 +520,7 @@ TEST_F(TsfConfigTest, TheAutomaticSwitchFlipsTheModeAtTheBoundary) {
 /* The English -> Hangul direction, ruled 2026-11-02: *"autoswitch ON stops
  * English passthrough to support eng -> han support"*. Before this the adapter
  * returned at `if (!hangulMode_) return S_OK;` and the engine never saw a key
- * typed in Latin mode, so ReqMode8's E1 line (and the 0.3 gate sentence) could not
+ * typed in Latin mode, so ReqMode8's MODES-symmetric-rule line (and the 0.3 gate sentence) could not
  * fire on TSF at all.
  *
  * One service, two words: `english` switches Hangul -> Latin (the direction the
@@ -765,7 +765,7 @@ TEST_F(TsfConfigTest, QuestionAndCommaThenEnterOnTheNativePath) {
             ASSERT_FALSE(shown.empty()) << "the jamo must still be composing with the word (case " << i << ")";
             EXPECT_GT(mctx->doc.size() + shown.size(), beforePunct.size()) << "the word grew by the composing jamo (case " << i << ")";
         } else {
-            /* VK_OEM_COMMA is a symbol: R4 ends and delivers the word here. */
+            /* VK_OEM_COMMA is a symbol: ReqMode4 ends and delivers the word here. */
             EXPECT_TRUE(shown.empty()) << "the symbol-terminated word is no longer composing";
             EXPECT_GT(mctx->doc.size(), beforePunct.size()) << "the symbol-terminated word landed before Enter";
         }

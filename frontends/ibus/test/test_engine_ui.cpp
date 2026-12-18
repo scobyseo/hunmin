@@ -294,7 +294,7 @@ TEST_F(IbusUiTest, WordIsCommittedAtTheBoundaryAndThePreeditClears) {
     EXPECT_FALSE(captured_.preedits.back().visible) << "the slot is cleared, not left stale";
 }
 
-/* R3 on #343: the IBus lane reads set-content-type and asks the SAME shared
+/* HINT-engine-role on #343: the IBus lane reads set-content-type and asks the SAME shared
  * pure policy the fcitx5 lane asks. A GTK PASSWORD purpose must purge the word
  * without committing it, then let every key through unchanged. */
 TEST_F(IbusUiTest, PasswordPurposePurgesSilentlyAndPassesKeysThrough) {

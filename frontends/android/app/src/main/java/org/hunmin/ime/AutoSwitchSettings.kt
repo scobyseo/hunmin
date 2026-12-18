@@ -30,7 +30,7 @@ internal class AutoSwitchSettings(
     private val readStored: () -> Boolean,
     private val writeStored: (Boolean) -> Unit,
     /* The platform's name for the key the person configured as 한/영
-     * (docs/SPEC-MODES.md §E5, ruled 2026-12-13, issue #375). The lambda keeps the
+     * (docs/SPEC-MODES.md §MODES-key-assignment, ruled 2026-12-13, issue #375). The lambda keeps the
      * store out of this class -- it only needs the word, and the default is what
      * an install with nothing configured shows. */
     private val languageKeyName: () -> String = { "한/영" },

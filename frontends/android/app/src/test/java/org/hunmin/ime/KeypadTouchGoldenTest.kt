@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: LGPL-2.1-or-later
  *
- * Tier E1, the TOUCH golden (issue #299, T3-3): the Latin commit path through
+ * Tier E1, the TOUCH golden (issue #299, TRACK-android-keypads-3): the Latin commit path through
  * the engine survives touch.
  *
  * The issue's verification, stated as what this lane measures: a soft-key tap

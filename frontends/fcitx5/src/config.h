@@ -92,7 +92,7 @@ struct AutoswitchAnnotation {
         config.setValueByPath("ToolTip", _("한/영 키를 누르면 지금 언어가 바뀝니다. 이 기능은 그 위에서, 같은 키 조합으로도 켜고 끌 수 있습니다."));
     }
 
-    /* The base half of the compound (docs/SPEC-MODES.md §E5, ruled 2026-12-13,
+    /* The base half of the compound (docs/SPEC-MODES.md §MODES-key-assignment, ruled 2026-12-13,
      * issue #375): the key the person configured as 한/영, named by the
      * platform, because only the platform knows what its own key is called.
      * Empty normalises to the fixed key's name, so a build that never sets it
@@ -121,7 +121,7 @@ private:
     std::string baseName_ = "한/영";
 };
 
-/* The stored special-function modifier override (#375, SPEC-MODES §E5 amended
+/* The stored special-function modifier override (#375, SPEC-MODES §MODES-key-assignment amended
  * 2026-12-06): a modifier held with the configured 한/영 key carries the engine's
  * function. Empty = nothing stored, so the engine default stays in force; the
  * named modifier replaces it on every fresh layer through the engine's table

@@ -21,7 +21,7 @@ as a diff to review instead of quietly rewriting the corpus.
 Every case here is a line of SPEC-MODES ReqMode8's formula or a guard around it:
 
     english_valid AND NOT hangul_valid   -> switch to English   (line 1)
-    hangul_valid AND NOT english_valid   -> switch to Hangul    (line 2, E1)
+    hangul_valid AND NOT english_valid   -> switch to Hangul    (line 2, MODES-symmetric-rule)
     otherwise                            -> keep the current mode
 
 plus ReqMode9's three-key guard (both sides of it), ReqMode6's digit run (which is why the
@@ -29,7 +29,7 @@ delivery TIMING is asserted as well as the text), ReqMode4's "judged once, at th
 boundary", ReqMode13's off-is-the-identity state, and ReqMode8's widened shape rule on
 a layout that composes archaic jamo.
 
-E6 (issue #295) has cases of its own, and they are the reason `step_preedits` exists:
+MODES-display-flicker (issue #295) has cases of its own, and they are the reason `step_preedits` exists:
 the mid-word display changes at every `judge_timing`/`judge_hold` value while the
 delivered text does not, so a corpus that asserted only the commit could not tell a
 stable screen from a flickering one. A case marked `display=True` records the preedit
@@ -70,10 +70,10 @@ CASES = [
     dict(case="r8-both-invalid-keeps-the-mode", req="ReqMode8", layout="dubeolsik", mode="hangul",
          autoswitch=1, keys="dkssudg ",
          note="the maintainer's own example 안녕ㅎ: neither a Hangul word nor an English one"),
-    # --- ReqMode8 line 2 as a real switch: E1's symmetric direction --------------
+    # --- ReqMode8 line 2 as a real switch: MODES-symmetric-rule's symmetric direction --------------
     dict(case="r8-symmetric-hangul-in-latin-mode", req="ReqMode8", layout="dubeolsik", mode="latin",
          autoswitch=1, keys="dlqslek ",
-         note="E1 (ruled 2026-11-01): typed in Latin mode, reads 입니다 in Hangul, so it switches"),
+         note="MODES-symmetric-rule (ruled 2026-11-01): typed in Latin mode, reads 입니다 in Hangul, so it switches"),
     dict(case="r8-symmetric-english-in-latin-mode", req="ReqMode8", layout="dubeolsik", mode="latin",
          autoswitch=1, keys="hello ",
          note="the same direction where nothing should happen: already the right language"),
@@ -114,17 +114,17 @@ CASES = [
     dict(case="r13-autoswitch-off-is-the-identity", req="ReqMode13", layout="dubeolsik", mode="hangul",
          autoswitch=0, keys="hello ",
          note="with the switch off nothing is looked up and the Hangul reading is delivered"),
-    # --- E1's 0.3 gate: the maintainer's mixed sentence, one stream ------
+    # --- MODES-symmetric-rule's 0.3 gate: the maintainer's mixed sentence, one stream ------
     dict(case="r8-mixed-sentence-gate", req="ReqMode8", layout="dubeolsik", mode="hangul",
          autoswitch=1, keys="\\senglish sms whgdms \\slanguage dlqslek ",
-         note="'English는 좋은 Language입니다' typed as one stream (E1's release gate)"),
-    # --- E6: the per-key display, and its stability knob (issue #295) ----------
+         note="'English는 좋은 Language입니다' typed as one stream (MODES-symmetric-rule's release gate)"),
+    # --- MODES-display-flicker: the per-key display, and its stability knob (issue #295) ----------
     dict(case="e6-flicker-at-every-key", req="E6", layout="dubeolsik", mode="hangul",
          autoswitch=1, keys="hello ", display=True,
-         note="E6 per key, judge_hold 0 (the shipped rendering): the screen shows the Latin reading from the third key and the word still commits whole at the space"),
+         note="MODES-display-flicker per key, judge_hold 0 (the shipped rendering): the screen shows the Latin reading from the third key and the word still commits whole at the space"),
     dict(case="e6-hold-and-the-screen-stays-hangul", req="E6", layout="dubeolsik",
          mode="hangul", autoswitch=1, keys="hello ", judge_hold=1, display=True,
-         note="the same keys at judge_hold 1: the display waits for a second agreeing key, so nothing is shown in the other language -- and the commit is the same 'hello', which is G3's equal-pool-share property in one case"),
+         note="the same keys at judge_hold 1: the display waits for a second agreeing key, so nothing is shown in the other language -- and the commit is the same 'hello', which is INDICATOR-expectability's equal-pool-share property in one case"),
     dict(case="e6-e1-flash-in-latin-mode", req="E6", layout="dubeolsik", mode="latin",
          autoswitch=1, keys="english ", display=True,
          note="issue #221's observed flash, per key: 'Engl' renders as the Hangul reading 두히 at the fourth key and returns one key later; the commit is 'English' either way"),
@@ -210,7 +210,7 @@ def trace(sim, case: dict[str, Any]) -> dict[str, Any]:
     # delivered text; a language toggle can deliver a syllable of its own, and a
     # case where that happens says so rather than carrying an unexplained gap.
     case["step_commits"] = per_key if "".join(per_key) == case["commit"] else None
-    # The display, per key (E6): what the layer RENDERED, not what it delivered.
+    # The display, per key (MODES-display-flicker): what the layer RENDERED, not what it delivered.
     # A flicker is exactly a change here with the commit unchanged, so a case that
     # asks for it records one entry per key and no summarised count -- the count
     # is derivable, and a second copy of it would drift.
@@ -228,7 +228,7 @@ def render(cases):
             "sim": "hunmin-sim --judge --autoswitch N [--judge-hold N] --trace",
             "note": "expected values are the engine's own answers, never hand-typed; "
                     "delivered text excludes delimiter keys, which the client receives. "
-                    "step_preedits is the display per key (E6): the same text at every "
+                    "step_preedits is the display per key (MODES-display-flicker): the same text at every "
                     "judge_timing/judge_hold, so only this field can pin the flicker",
         }
     }

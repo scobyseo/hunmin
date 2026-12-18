@@ -14,10 +14,10 @@ confidence: high
 
 # The Hanja key is the default for 한자 입력 — F9 was a test scaffold
 
-Ties off the F9 question that `docs/SPEC-MODES.md` §E5 carried as a constraint and that
+Ties off the F9 question that `docs/SPEC-MODES.md` §MODES-key-assignment carried as a constraint and that
 the 2026-10-31 measurement found false in both halves
 ([[2026-10-31-han-eng-modifier-compound-special-functions]] records the sibling ruling;
-the measurement is `docs/OPTIONS-MEASURED.md` §E5-0).
+the measurement is `docs/OPTIONS-MEASURED.md` §KEY-ASSIGN-0).
 
 **Maintainer, 2026-10-31** (verbatim):
 
@@ -34,7 +34,7 @@ the measurement is `docs/OPTIONS-MEASURED.md` §E5-0).
    round, `tests/e2e/cases-candidate.tsv`) and it is not to be read as the product
    default any more.
 3. **The binding is configurable in the settings dialog**, on each frontend, as the
-   Han/Eng assignment is (`docs/SPEC-MODES.md` §E5 — same convention: the value is
+   Han/Eng assignment is (`docs/SPEC-MODES.md` §MODES-key-assignment — same convention: the value is
    shown, changeable, and it is the one the hook honours).
 
 ## What this does NOT settle
@@ -45,7 +45,7 @@ the measurement is `docs/OPTIONS-MEASURED.md` §E5-0).
   an implementation choice, not a requirement, and it decides whether the tier-C traces
   change.
 - **Where the value lives.** The ruling says "configurable through the setting dialog",
-  the same shape as E5's composition: the value the dialog shows must be the value the
+  the same shape as MODES-key-assignment's composition: the value the dialog shows must be the value the
   hook honours, so the engine-vs-frontend store question is shared with
   [[2026-10-31-han-eng-modifier-compound-special-functions]] and is not answered twice.
 - **What already matches.** Two of three frontends already default to the Hanja key:
@@ -58,7 +58,7 @@ the measurement is `docs/OPTIONS-MEASURED.md` §E5-0).
 
 The F9 sentence in the issue body and in three documents ("F9 is occupied by the
 preprocessing expression, and Android has no AOSP keycode for it") was the whole
-justification for the earlier shape of E5. The measurement found that the 전처리수식 keys
+justification for the earlier shape of MODES-key-assignment. The measurement found that the 전처리수식 keys
 are the `flags` overrides on z/h/H/w/W and that `KeyEvent.KEYCODE_F9` is 139. This ruling
 is the other half: F9 was scaffolding. Together they retire the constraint rather than
 working around it, and a later reader who finds `{F9}` in a trace should read it as a

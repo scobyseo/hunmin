@@ -39,7 +39,7 @@ object SpecialFunction {
      * the engine").
      *
      * The base half is not a bit: it is the key the person configured as 한/영
-     * (docs/SPEC-MODES.md §E5, ruled 2026-12-13, issue #375), named here by
+     * (docs/SPEC-MODES.md §MODES-key-assignment, ruled 2026-12-13, issue #375), named here by
      * [keyName] and passed in by the caller that read the store. The default
      * "한/영" is what an install with nothing configured shows -- the platform's
      * word for the keys that work with no store. An empty answer means the
@@ -59,7 +59,7 @@ object SpecialFunction {
 
     /**
      * The platform's word for a key the person configured (docs/SPEC-MODES.md
-     * §E5, ruled 2026-12-13, issue #375: the base of the compound is the
+     * §MODES-key-assignment, ruled 2026-12-13, issue #375: the base of the compound is the
      * configured key, and the row names it -- only this side knows what its own
      * key is called). Common keys get their read-aloud name; anything else
      * prints its keycode so the row is never empty or wrong about which key.
@@ -88,7 +88,7 @@ object SpecialFunction {
 }
 
 /**
- * Stored overrides of the engine's function -> modifier table (SPEC-MODES §E5,
+ * Stored overrides of the engine's function -> modifier table (SPEC-MODES §MODES-key-assignment,
  * amended 2026-12-06 by issue #375).
  *
  * A frontend never invents the table: the engine ships the defaults

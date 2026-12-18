@@ -42,7 +42,7 @@
   `req-map` could not see the section at all.
 - [[2026-11-02-interim-cannot-support-autoswitch-and-on-stops-passthrough]] — two rulings
   from one message: the interim delivery cannot carry the switch (and why it is
-  structural), and with the switch on English stops passing through so ReqMode8's E1 line
+  structural), and with the switch on English stops passing through so ReqMode8's MODES-symmetric-rule line
   can judge; what each leaves open is in the page, not here.
 - [[2026-11-05-the-settings-row-names-the-support-condition]] — the row says
   `자동 한/영 전환 (지원 앱에서만, Ctrl+한/영)`: the dialog has no host handle, so
@@ -50,9 +50,9 @@
 - [[decisions-belong-to-the-maintainer]] — the standing instruction that
   measurements are the agent's and rulings are the maintainer's, and the three
   later instances where it bound.
-- [[the-outstanding-decisions]] — D1 hangul judgement method, D2 E1 symmetry,
+- [[the-outstanding-decisions]] — D1 hangul judgement method, D2 MODES-symmetric-rule,
   D3 whether 119 may inform a shipped list, D4 whether this wiki stays, and
-  D5–D9 Track 2's design questions (what "more data" means, which design is
+  DECISION-more-data-meaning–DECISION-session-logging, Track 2's design questions (what "more data" means, which design is
   prototyped first, whether the user dictionary is a lever, what #295 becomes,
   whether a live session may be logged).
 - [[2026-11-01-b1-retired-the-hangul-judgement-needs-no-source]] — B1 retired by the
@@ -67,7 +67,7 @@
 - [[2026-10-11-auto-switch-off-by-default]] — B3 ruled: the automatic
   Hangul/English switch is OFF by default until 0.3, and its additional data
   ships separately, the feature enable-able only where the data is present.
-  What the ruling does *not* close (D1, E5's assignment, B2) is named.
+  What the ruling does *not* close (D1, MODES-key-assignment, B2) is named.
 - [[2026-10-12-versionname-keeps-the-phase-suffix]] — issue #9 ruled: release
   0.1's Android `versionName` stays `0.1.0-p5` (and the keymaps APK
   `0.1.0-p5.5`) — `0.1.0` is the release, `-pN` the build phase. What the
@@ -94,7 +94,7 @@
 - [[2026-10-12-auto-toggle-disabled-by-default-in-0-1]] — B4's 0.1 half ruled:
   the auto Hangul/English toggle ships inert in 0.1, by disabling the default
   key composition — no default chord, the dispatch skips the action, the
-  settings row shows 미정 (0.3). The E5 assignment itself stays open for 0.3.
+  settings row shows 미정 (0.3). The MODES-key-assignment itself stays open for 0.3.
 - [[2026-10-13-b8-keystore-path-resolved]] — issue #1 (B8) ruled:
   the keystore config lives in gitignored `local.properties`
   (`frontends/android/local.properties`); nothing in committed build config
@@ -109,11 +109,11 @@
 - [[2026-11-01-the-engine-judges-the-frontend-switches]] — the judgement is the
   engine's and the switch is each frontend's; ReqMode9's threshold at three key
   inputs, and the fcitx5 detector retired.
-- [[2026-11-01-the-judgement-timing-is-per-key-by-default]] — E6 ruled: both
+- [[2026-11-01-the-judgement-timing-is-per-key-by-default]] — MODES-display-flicker ruled: both
   judgement timings ship as the `judge_timing` option and the per-key flicker is
   the default; the delivered text is identical either way (64.05% of dictionary
   forms flip back inside the word under the default, with ReqMode9's guard applied).
-- [[2026-11-01-the-symmetric-rule-ships-and-the-0-3-gate]] — E1 ruled: both lines
+- [[2026-11-01-the-symmetric-rule-ships-and-the-0-3-gate]] — MODES-symmetric-rule ruled: both lines
   of ReqMode8's formula ship (the Hangul reading of Latin-mode keys), and the 0.3 gate is
   the maintainer's mixed sentence `English는 좋은 Language입니다` typed as one stream.
 - [[2026-11-01-one-dict-by-default-the-release-page-later]] — issue #172 ruled:
@@ -133,7 +133,7 @@
   rule already matches. What the ruling does not close: the tier-F1
   behavioural pin waits on ctrl/alt mods bits trace-spec.md does not define,
   and the chord-chain order ahead of the chord block is recorded, not decided.
-- [[2026-10-31-han-eng-modifier-compound-special-functions]] — E5's assignment
+- [[2026-10-31-han-eng-modifier-compound-special-functions]] — MODES-key-assignment
   ruled: single press stays the manual Hangul/English switch, and modifier +
   한/영 is the **namespace** for special functions (voice input, auto-mode
   switch), on all three frontends. What it does not close: which modifier
@@ -145,7 +145,7 @@
   F9 was a test scaffold and is not the product default, and the binding is
   configurable in the settings dialog. What it does not close: whether F9 stays
   accepted as an alternate (the conformance corpus drives `{F9}`), and the
-  engine-vs-frontend store question it shares with the E5 assignment.
+  engine-vs-frontend store question it shares with the MODES-key-assignment.
 - [[2026-10-31-special-functions-engine-resolved-frontend-implemented]] — the
   mechanism behind that assignment: the frontend supplies its key codes, the engine
   owns the function→chord binding, the resolution and the refusal, and it invokes
@@ -162,7 +162,7 @@
   ReqMode8's English half ruled: hunspell `en_US` ships as `en-US.json` and a
   person's own words merge at lookup; the Korean-typed Latin gap (`kbs`, `fifa`)
   is accepted and asserted, not filled. The curated supplement stays deferred.
-- [[2026-11-01-the-buffer-cap-is-256-bytes-configurable]] — E2 ruled after a
+- [[2026-11-01-the-buffer-cap-is-256-bytes-configurable]] — MODES-buffer-cap ruled after a
   4 KB steer: `word_cap` is bytes of UTF-8, 256 by default, `0` meaning none,
   and an overflow commits the first half losslessly at a syllable boundary.
 - [[2026-11-01-the-reqmode6-tier-examples-are-the-shift-row]] — the requirement's
@@ -218,16 +218,16 @@
   and the three stated premises that did not hold (the fallback already
   drifted per frontend, fcitx5's window does not re-open, the krdict licence
   count is stale). Figures live in docs/OPTIONS-MEASURED.md §HPX.
-- [[2026-11-27-t2-direction-and-the-three-proposals]] — T2's direction,
+- [[2026-11-27-t2-direction-and-the-three-proposals]] — TRACK-autoswitch-improvement's direction,
   checked against the issue tree: #284 asked for "fire more correctly" and every
   child is a gate, so the three design proposals (hint / explicit trigger /
   stem+particle) were never written down and never prototyped. Records them
-  verbatim, inventories the T1/T3 surfaces they would reuse, prices repair cost
+  verbatim, inventories the TRACK-linux-standalone-ime/TRACK-android-keypads surfaces they would reuse, prices repair cost
   out of the recorded runs (the misfire *rate* is the lever, not `k`), and gives
   three priced experiments.
-- [[2026-11-24-t2-3-g3-expectability]] — issue #295 (G3): the mid-word display
+- [[2026-11-24-t2-3-g3-expectability]] — issue #295 (INDICATOR-expectability): the mid-word display
   flip gets a unit (`docs/MODES-MEASUREMENT.md` §2.5), `modes-metrics` counts it on
-  the raw ON arm, `autoswitch-gates` grades a pair at an equal pool share, and E6's
+  the raw ON arm, `autoswitch-gates` grades a pair at an equal pool share, and MODES-display-flicker's
   `judge_hold` option cuts the flips ~80% at an unchanged `q`. Ships at 0: the
   default stays a ruling.
 - [[2026-11-22-ibus-coverage-parity]] — issue #316: the fcitx5↔IBus evaluation
@@ -269,10 +269,10 @@
   dump-visible attribute is spoken).
 - [[2026-11-22-t3-2-symbol-data-and-issue-alignment]] — #297 said "third per-key
   symbol row, no engine change"; #298's ruling (KP11) said an app-read data file
-  with the engine uninvolved. The maintainer chose KP11, the three T3 issues and
+  with the engine uninvolved. The maintainer chose KP11, the three TRACK-android-keypads issues and
   three doc sentences were brought back in line, and the data file + content
   checker + commit-path golden were built. Also records two pre-existing reds
-  the work uncovered (a `meta.json` scan in tier E1, a stale mutation anchor).
+  the work uncovered (a `meta.json` scan in the unit tier, a stale mutation anchor).
 - [[2026-11-21-modes-failures-and-the-domain-mode-idea]] — the maintainer's
   distilled intent for auto-switch (zero manual presses, no wrong judgement,
   deliberate awkward words accepted), four live failures traced to code (sin3-p2
@@ -353,10 +353,10 @@
 - [[2026-11-22-fcitx5-retirement-ci-cost]] — fcitx5 퇴역 시 CI 비용 실측 A/B: 빌드 −44%, PR 스위트 −53%, 콜드패스 197s 소멸 (결정 아닌 측정).
 
 - [[2026-10-16-android-e2e-keys-bypass-the-ime]] — **two findings.** Closed:
-  tier E2 had been asserting nothing, because `dump_ui` was defined below its
+  the end-to-end tier had been asserting nothing, because `dump_ui` was defined below its
   first call *and* its validity check (`wc -l` on a single-line XML dump) could
   never pass — every tap and every read failed, and a skip is exit 77, so the
-  tier reported 100% passed over zero assertions. Fixed; E2 then ran to
+  tier reported 100% passed over zero assertions. Fixed; the end-to-end tier then ran to
   completion twice (108 s each). Open and **not root-caused**: injected keys now
   reach the field as literal ASCII while dumpsys says the IME is current,
   connected, bound, shown and visible. Five hypotheses tested and refuted, each
@@ -422,7 +422,7 @@
 - [[2026-11-22-symbol-layer-options]] — issue #298's third-row premise measured
   against the built engine: the loader ignores a `symbol` row, `doctor.py`
   rejects it, and the reserved `alt` row is accepted but ignored. The probe
-  procedure, the baseline E2/budget finding and the open doctor-doc contradiction.
+  procedure, the baseline end-to-end tier / budget finding and the open doctor-doc contradiction.
 - [[2026-11-22-android-korean-ime-survey]] — how open-source Android IMEs compose
   Hangul: 두벌식 is the common denominator, 천지인 is rare, and the mainstream
   symbol mechanism is a separate page. The maintainer's 두벌식 clarification and
@@ -587,7 +587,7 @@ from an `active` page. That is the failure this wiki was created for.- [[2026-10
 - [[2026-11-04-coverage-golden-per-layout]] - one coverage golden per layout
 - [[2026-11-04-shared-edit-key-catalogue-was-executed]] - a 2026-10-25 note
   found untracked at the root: seven edit-key sequences, already asserted on all
-  three frontends except EK7 on TSF, and the E1-E7 label collision it exposed.
+  three frontends except EK7 on TSF, and the `EK1`-`EK7` versus `E1`-`E7` label collision it exposed.
   (issue #227): the slot unit, the gate that refuses a thin file, and the four
   instrument defects that every number that would not move exposed.
   second half: one designed case (`0123456789 \b`) for each x11 layout, so the

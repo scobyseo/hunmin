@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Grade G1/G2 from a `tools/modes-metrics.py` report; set no G2 pass line.
+"""Grade INDICATOR-no-net-loss/INDICATOR-pool-capture from a `tools/modes-metrics.py` report; set no INDICATOR-pool-capture pass line.
 
 This is a checker, not a second harness. `tools/modes-metrics.py` already emits
 the replay, the pool share, the manual-intervention share, the measured repair
@@ -8,24 +8,24 @@ cost and the wrong-direction counts (docs/MODES-MEASUREMENT.md §1.2/§1.4/§2).
 This tool reads those numbers, verifies that the run used a pinned corpus, and
 applies only the gates that are already ruled:
 
-  * G1 -- `q_pool_share_measured >= 0` on the pinned corpus.
-  * G2 -- report the stepwise K2 (`q`) and T3 (`u`) lines with the misfire
+  * INDICATOR-no-net-loss -- `q_pool_share_measured >= 0` on the pinned corpus.
+  * INDICATOR-pool-capture -- report the stepwise K2 (`q`) and METRIC-ratio-to-manual-baseline (`u`) lines with the misfire
     budget implied by the run's own `k`: `r <= (1-u-q)/(2k+1)`. No number is
     graded unless the maintainer passes one with `--line Q U`.
   * wrong-direction guard -- zero switches against the typed script, broken out
     by direction. A rate is printed beside each count, but the guard itself is
     the predicate "no wrong-direction switch", not a numeric rate that this tool
     would be inventing.
-  * G3 -- mid-word display flips reduced at an EQUAL pool share. Only graded when
+  * INDICATOR-expectability -- mid-word display flips reduced at an EQUAL pool share. Only graded when
     the caller names a baseline step with `--flip-baseline NAME`: every other
     step must carry the same corpus sha256, the same `q_pool_share_measured`
     (exactly -- a display change that moved the pool share is not the comparison
-    G3 asks for), strictly fewer `flips.total`, no more `words_with_a_flip`, and
+    INDICATOR-expectability asks for), strictly fewer `flips.total`, no more `words_with_a_flip`, and
     zero `flips_below_the_guard`. Without a baseline it is reported, not graded.
 
-The G2 arithmetic uses `q_pool_share_model` because that is the quantity the
+The INDICATOR-pool-capture arithmetic uses `q_pool_share_model` because that is the quantity the
 budget formula is derived from; `q_pool_share_measured` is reported beside it
-and is the quantity G1 grades. The tool fails when the two disagree with the
+and is the quantity INDICATOR-no-net-loss grades. The tool fails when the two disagree with the
 harness's own `a/r/u/k` identity, so a change in the model cannot quietly move
 the budget line.
 
@@ -145,24 +145,24 @@ def check_pin(report, pin, pin_path, problems):
     if not expected:
         problems.append("pin has no corpus sha256")
     elif in_report != expected:
-        problems.append(f"G1 precondition: corpus sha256 {in_report} is not pinned "
+        problems.append(f"INDICATOR-no-net-loss precondition: corpus sha256 {in_report} is not pinned "
                         f"{expected}")
     cm = rp.get("meta") or {}
     meta_hash = sha256_bytes(canonical(cm))
     want_meta = (pin.get("provenance") or {}).get("sha256")
     if want_meta and meta_hash != want_meta:
-        problems.append(f"G1 precondition: corpus provenance {meta_hash[:12]}… "
+        problems.append(f"INDICATOR-no-net-loss precondition: corpus provenance {meta_hash[:12]}… "
                         f"is not pinned {want_meta[:12]}…")
     src = (pin.get("provenance") or {}).get("source_sha256")
     if src and (cm.get("source") or {}).get("sha256") != src:
-        problems.append("G1 precondition: the run's source sha256 differs from the pin")
+        problems.append("INDICATOR-no-net-loss precondition: the run's source sha256 differs from the pin")
     # When the pinned bytes are still on this host, check them too; a report that
     # merely repeats a hash is not the same as the file the hash names.
     corpus_path = rp.get("path")
     if corpus_path and pathlib.Path(corpus_path).is_file():
         actual = sha256(corpus_path)
         if actual != expected:
-            problems.append(f"G1 precondition: corpus file on disk {actual} is not "
+            problems.append(f"INDICATOR-no-net-loss precondition: corpus file on disk {actual} is not "
                             f"pinned {expected}")
     if pin.get("schema") != PIN_SCHEMA:
         problems.append(f"{pin_path}: unknown pin schema {pin.get('schema')!r}")
@@ -228,7 +228,7 @@ def evaluate_step(name, report, pin, pin_path, ruled_lines):
 
     g1 = q + EPS >= 0.0
     if not g1:
-        problems.append(f"G1: q_pool_share_measured {q:.6f} < 0")
+        problems.append(f"INDICATOR-no-net-loss: q_pool_share_measured {q:.6f} < 0")
 
     # Per-direction wrong-direction guard, with an instrument cross-check so a
     # renamed or missing direction counter cannot pass vacuously.
@@ -263,7 +263,7 @@ def evaluate_step(name, report, pin, pin_path, ruled_lines):
         line_budget = (1 - lined_u - lined_q) / divisor if divisor else 0.0
         passed = q + EPS >= lined_q and u - EPS <= lined_u
         if not passed:
-            problems.append(f"G2 ruled line q>={lined_q}, u<={lined_u}: "
+            problems.append(f"INDICATOR-pool-capture ruled line q>={lined_q}, u<={lined_u}: "
                             f"q={q:.6f}, u={u:.6f}")
         lines.append({"q": lined_q, "u": lined_u,
                       "r_budget": line_budget, "status": "pass" if passed else "fail"})
@@ -294,7 +294,7 @@ def number_or_none(totals, key):
 
 
 def grade_g3(baseline, candidate):
-    """G3: fewer mid-word display flips at an equal pool share.
+    """INDICATOR-expectability: fewer mid-word display flips at an equal pool share.
 
     `baseline` and `candidate` are whole reports from `modes-metrics.py` runs of
     the same pinned corpus with one display setting changed. The pool share must
@@ -311,39 +311,39 @@ def grade_g3(baseline, candidate):
     bf = bt.get("flips")
     cf = ct.get("flips")
     if not isinstance(bf, dict) or not isinstance(cf, dict):
-        problems.append("G3: a report has no flips block -- re-run "
+        problems.append("INDICATOR-expectability: a report has no flips block -- re-run "
                         "tools/modes-metrics.py, this build predates the unit")
         return record
     bc = (baseline.get("corpus") or {}).get("sha256")
     cc = (candidate.get("corpus") or {}).get("sha256")
     if bc != cc:
-        problems.append(f"G3: the two runs are not the same corpus ({bc} vs {cc})")
+        problems.append(f"INDICATOR-expectability: the two runs are not the same corpus ({bc} vs {cc})")
     bq = number_or_none(bt, "q_pool_share_measured")
     cq = number_or_none(ct, "q_pool_share_measured")
     if bq is None or cq is None:
-        problems.append("G3: a report has no q_pool_share_measured")
+        problems.append("INDICATOR-expectability: a report has no q_pool_share_measured")
     elif abs(bq - cq) > EPS * max(1.0, abs(bq)):
-        problems.append(f"G3: the pool share moved ({bq:.6f} -> {cq:.6f}); a flip "
+        problems.append(f"INDICATOR-expectability: the pool share moved ({bq:.6f} -> {cq:.6f}); a flip "
                         "count at a different pool share is not the comparison")
     missing = False
     for key in ("total", "words_with_a_flip", "words_with_a_flip_back"):
         if not isinstance(bf.get(key), int) or not isinstance(cf.get(key), int):
-            problems.append(f"G3: flips.{key} missing from a report")
+            problems.append(f"INDICATOR-expectability: flips.{key} missing from a report")
             missing = True
     if missing:
         return record
     below = cf.get("flips_below_the_guard")
     if below:
-        problems.append(f"G3 harness: {below} flip(s) below ReqMode9's "
+        problems.append(f"INDICATOR-expectability harness: {below} flip(s) below ReqMode9's "
                         "three-key guard -- the unit is not what it says")
     b_total, c_total = int(bf["total"]), int(cf["total"])
     b_words, c_words = int(bf["words_with_a_flip"]), int(cf["words_with_a_flip"])
     b_back, c_back = int(bf["words_with_a_flip_back"]), int(cf["words_with_a_flip_back"])
     if c_total >= b_total:
-        problems.append(f"G3: mid-word display flips did not fall "
+        problems.append(f"INDICATOR-expectability: mid-word display flips did not fall "
                         f"({b_total} -> {c_total})")
     if c_words > b_words:
-        problems.append(f"G3: more words flicker ({b_words} -> {c_words})")
+        problems.append(f"INDICATOR-expectability: more words flicker ({b_words} -> {c_words})")
     record.update({
         "graded": True,
         "pool_share": {"baseline": bq, "candidate": cq, "equal": bq == cq},
@@ -359,7 +359,7 @@ def grade_g3(baseline, candidate):
 
 
 def print_table(steps):
-    print("step                 K2 q        T3 u        k      r      r_max   G1")
+    print("step                 K2 q        METRIC-ratio-to-manual-baseline u        k      r      r_max   INDICATOR-no-net-loss")
     for s in steps:
         m = s["metrics"]
         print(f"{s['name'][:20]:20} {m['q_pool_share_measured']:8.2%} "
@@ -371,11 +371,11 @@ def print_table(steps):
             if g3.get("graded"):
                 f = g3["flips"]
                 q = g3["pool_share"]
-                print(f"G3 mid-word flips [{s['name']}] {f['baseline']} -> "
+                print(f"INDICATOR-expectability mid-word flips [{s['name']}] {f['baseline']} -> "
                       f"{f['candidate']} at q {q['candidate']:+.6f} "
                       f"(baseline {q['baseline']:+.6f}) -- {g3['status']}")
             else:
-                print(f"G3 mid-word flips [{s['name']}] {g3.get('status')}")
+                print(f"INDICATOR-expectability mid-word flips [{s['name']}] {g3.get('status')}")
         print(f"wrong-direction guard [{s['name']}]")
         for d in s["by_direction"]:
             rate = "n/a" if d["wrong_direction_rate"] is None else \
@@ -423,10 +423,10 @@ def check(args):
     status = "fail" if problems else "pass"
     graded_g3 = [s["g3"] for s in steps if s.get("g3") and s["g3"].get("graded")]
     print(f"autoswitch-gates: {status} -- "
-          f"G1 {'pass' if all(s['g1'] == 'pass' for s in steps) else 'fail'}, "
+          f"INDICATOR-no-net-loss {'pass' if all(s['g1'] == 'pass' for s in steps) else 'fail'}, "
           f"wrong-direction {'pass' if all(s['wrong_direction'] == 'pass' for s in steps) else 'fail'}, "
-          f"G2 {'graded' if args.line else 'reported, not graded'}, "
-          f"G3 {'pass' if graded_g3 and all(g['status'] == 'pass' for g in graded_g3) else ('fail' if graded_g3 else 'not graded')}")
+          f"INDICATOR-pool-capture {'graded' if args.line else 'reported, not graded'}, "
+          f"INDICATOR-expectability {'pass' if graded_g3 and all(g['status'] == 'pass' for g in graded_g3) else ('fail' if graded_g3 else 'not graded')}")
     if args.report_out:
         out = pathlib.Path(args.report_out)
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -501,7 +501,7 @@ def selfcheck():
     bad = copy.deepcopy(report)
     bad["totals"]["q_pool_share_measured"] = -0.01
     bad["totals"]["keys_on"] = 1001
-    tests.append(("G1", evaluate_step("g1", bad, pin, pin_path, [])))
+    tests.append(("INDICATOR-no-net-loss", evaluate_step("g1", bad, pin, pin_path, [])))
 
     for direction in DIRECTIONS:
         bad = copy.deepcopy(report)
@@ -523,10 +523,10 @@ def selfcheck():
     bad["totals"]["q_pool_share_model"] = 0.5
     tests.append(("q arithmetic", evaluate_step("arithmetic", bad, pin, pin_path, [])))
 
-    tests.append(("ruled G2 line",
+    tests.append(("ruled INDICATOR-pool-capture line",
                   evaluate_step("line", report, pin, pin_path, [(0.7, 0.1)])))
 
-    # G3: a flip drop at an equal pool share passes, and each way of buying it
+    # INDICATOR-expectability: a flip drop at an equal pool share passes, and each way of buying it
     # wrongly -- fewer flips at a different q, no drop at all, a stale harness --
     # has to turn red.
     def with_flips(total, words_with_a_flip=10, below_guard=0, q=None):
@@ -554,12 +554,12 @@ def selfcheck():
         ("stale harness", grade_g3(base, synthetic()[0])),
     ]
     if g3_cases[0][1]["problems"]:
-        failures_g3 = ["clean G3 comparison: " + p for p in g3_cases[0][1]["problems"]]
+        failures_g3 = ["clean INDICATOR-expectability comparison: " + p for p in g3_cases[0][1]["problems"]]
     else:
         failures_g3 = []
     for label, result in g3_cases[1:]:
         if not result["problems"]:
-            failures_g3.append(f"G3 {label}: mutation stayed green")
+            failures_g3.append(f"INDICATOR-expectability {label}: mutation stayed green")
 
     failures = []
     for label, result in tests:
@@ -576,8 +576,8 @@ def selfcheck():
         for f in failures:
             print(f"  - {f}", file=sys.stderr)
         return 1
-    print(f"OK  G1, both wrong-direction guards, pin, arithmetic, a ruled G2 "
-          f"line and all {len(g3_cases) - 1} wrong ways to buy a G3 flip drop each "
+    print(f"OK  INDICATOR-no-net-loss, both wrong-direction guards, pin, arithmetic, a ruled INDICATOR-pool-capture "
+          f"line and all {len(g3_cases) - 1} wrong ways to buy an INDICATOR-expectability flip drop each "
           f"turned red ({len(tests)} + {len(g3_cases) - 1} mutations); clean "
           f"reports are green")
     return 0
@@ -590,15 +590,15 @@ def main():
     p_pin.add_argument("--corpus", required=True, type=pathlib.Path)
     p_pin.add_argument("--out", required=True, type=pathlib.Path)
     p_pin.add_argument("--name", default=None)
-    p_check = sub.add_parser("check", help="grade G1/G2 from metrics reports")
+    p_check = sub.add_parser("check", help="grade INDICATOR-no-net-loss/INDICATOR-pool-capture from metrics reports")
     p_check.add_argument("--step", action="append", nargs=2, metavar=("NAME", "REPORT"),
                          default=[], help="repeat for a stepwise report")
     p_check.add_argument("--pin", required=True, type=pathlib.Path)
     p_check.add_argument("--line", action="append", nargs=2, type=float,
                          metavar=("Q", "U"), default=[],
-                         help="a maintainer-ruled K2/T3 pair to grade (repeatable)")
+                         help="a maintainer-ruled K2/METRIC-ratio-to-manual-baseline pair to grade (repeatable)")
     p_check.add_argument("--flip-baseline", metavar="NAME", default=None,
-                         help="one of the --step names: grade G3 (fewer mid-word "
+                         help="one of the --step names: grade INDICATOR-expectability (fewer mid-word "
                               "display flips at an equal pool share) for every other "
                               "step against it")
     p_check.add_argument("--report-out", type=pathlib.Path,

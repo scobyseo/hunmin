@@ -1,4 +1,4 @@
-# DESIGN-ANDROID-KEYPAD — the soft keyboard UI (issue #299, T3-3)
+# DESIGN-ANDROID-KEYPAD — the soft keyboard UI (issue #299, TRACK-android-keypads-3)
 
 Status: **implementation design for issue #299**, the soft-keyboard UI sub-issue
 of Track 3 (#285). The rulings that govern it are KP11 (symbol screen data home,
@@ -15,7 +15,7 @@ is state, and what is pixels:
 
 | seam | file | what it owns |
 |---|---|---|
-| `KeypadKeycaps` / `KeypadModel` / `KeypadState` | `KeypadModel.kt` | pure Kotlin: layout JSON → keycap labels and rows; key id → AOSP keycode; one-shot shift and page state. No Android view classes, so tier E1 drives it on a plain JVM. |
+| `KeypadKeycaps` / `KeypadModel` / `KeypadState` | `KeypadModel.kt` | pure Kotlin: layout JSON → keycap labels and rows; key id → AOSP keycode; one-shot shift and page state. No Android view classes, so the unit tier drives it on a plain JVM. |
 | `KeypadView` | `KeypadView.kt` | rendering and tap dispatch only: rows of keycaps, HudTheme colours, content-desc for the device tier. |
 | service wiring | `HunminInputMethodService.onCreateInputView` | four callbacks into methods the hardware path already uses. |
 
@@ -144,16 +144,16 @@ candidate-window decision is listed among #285's open decisions and stays the
 maintainer's. The measured cost of the alternative, for the ruling:
 `onCreateCandidatesView` adds a second platform surface (a candidates view the
 service must populate, size and dismiss) and a second presentation of the same
-Hanja list the dialog already renders; the dialog path reuses a surface tier E2
+Hanja list the dialog already renders; the dialog path reuses a surface the end-to-end tier
 already exercises. No engine or ABI change is needed by either.
 
 ## 6. Verification
 
-- **Tier E1, `KeypadModelTest`** (no JNI): labels derived from the real layout
+- **Unit tier, `KeypadModelTest`** (no JNI): labels derived from the real layout
   files; every key of dubeolsik / us-qwerty / sin3-p2 reachable exactly once in
   the grid; symbol rows equal the shipped asset; function keycodes equal the
   javap-verified AOSP constants; one-shot shift and page state semantics.
-- **Tier E1, `KeypadTouchGoldenTest`** (real engine via the host JNI shim):
+- **Unit tier, `KeypadTouchGoldenTest`** (real engine via the host JNI shim):
   replays `tests/golden/cultural-pangram-us-qwerty.jsonl` — the tier A corpus —
   through BOTH touch surfaces: letters/digits via the text grid (keycap id +
   one-shot shift → keycode + meta → `HunminAdapter.onKey`), punctuation via the
@@ -162,7 +162,7 @@ already exercises. No engine or ABI change is needed by either.
   issue's golden: the Latin commit path survives touch. A second case pins the
   flush seam: a pending dubeolsik word is delivered BEFORE a symbol-page
   commit, in one order, with no I9 violation.
-- **Tier E2, `tools/android-e2e.sh` touch round**: taps the real keycaps on the
+- **End-to-end tier, `tools/android-e2e.sh` touch round**: taps the real keycaps on the
   emulator (by content-desc, bounds from the platform's own hierarchy) — an
   English word with a shifted letter and a space, a symbol from the symbol
   page, the return key, and a Hangul word on the default layout — and reads the
@@ -205,7 +205,7 @@ The maintainer's requirement (2026-11-22, verbatim): "이 UI는 물리 키보드
 자동으로 뜨는 거야." Recorded as `docs/SPEC-ANDROID-KEYPAD.md#§KP12`.
 
 The decision is a pure function, `KeypadVisibility.autoShown(keyboard,
-hardKeyboardHidden, showImeWithHardKeyboard)`, so tier E1 pins the whole table
+hardKeyboardHidden, showImeWithHardKeyboard)`, so the unit tier pins the whole table
 without a device:
 
 - a physical keyboard is PRESENT AND EXPOSED when `keyboard != KEYBOARD_NOKEYS`
@@ -225,7 +225,7 @@ configuration change). **Only the grid's visibility changes** — the strip, and
 therefore the IME window hardware keys arrive through (B1), is never hidden:
 the requirement protects the hardware path, and hiding the whole input view
 would break it. With the grid gone the input view is byte-for-byte the
-pre-keypad surface, so the hardware round of tier E2 is unaffected.
+pre-keypad surface, so the hardware round of the end-to-end tier is unaffected.
 
 Measurement (updated 2026-11-23): the RUNNING `hunmin-e2e` AVD reports
 `keyboard=2` (QWERTY) exposed with `show_ime_with_hard_keyboard=1` — so E2E
@@ -311,7 +311,7 @@ backspace, configurable 키/음절/단어/전체.
   `hunmin.xml` (`swipe_left_delete`), read by the gesture and shown by the
   window through the same `ImeSettings` bus as the other rows. Default KEY
   (least destructive) — provisional.
-- **Verification**: E1 pins the gesture decision table and the unit vocabulary;
+- **Verification**: the unit tier pins the gesture decision table and the unit vocabulary;
   E2E swipes a real keycap per unit (KEY: ㅎ곈디 → ㅎ곈ㄷ; WORD: the composing
   word dropped; ALL: a committed field cleared) and asserts the settings row
   and its four choices.
@@ -488,7 +488,7 @@ rule is *vibrate iff the keyboard switch allows and touch haptics are not off*.
 Consequences in code:
 
 - `KeypadHaptics.enabled(keyboardVibration, hapticFeedback)` is the pure
-  decision (E1), with `UNSET` for a platform that has no keyboard switch — a
+  decision (unit tier), with `UNSET` for a platform that has no keyboard switch — a
   pre-Android-13 device falls back to the public switch, which on such a device
   is the switch the Settings app writes.
 - `KeypadView.keypressHaptics()` reads both settings **per press**: a change in
@@ -497,7 +497,7 @@ Consequences in code:
 - Nothing is forced: no `FLAG_IGNORE_GLOBAL_SETTING` anywhere, so the platform
   keeps its own filter on top.
 
-Verification is the platform's own record, never a log line of ours: tier E2
+Verification is the platform's own record, never a log line of ours: the end-to-end tier
 asserts a `finished` `category=KEYBOARD` record whose reason is
 `performHapticFeedback` with the keyboard switch on, **no record at all** with
 it off (the signature of our gate, since the platform records every attempt),
@@ -541,7 +541,7 @@ landscape: 44 keycaps, 5 rows, row  95 px, grid 527 px = 48.8% of 1080 px
 ```
 
 with the accessible names intact and a tap still composing (`d`,`k` → 아).
-`tools/keypad-geometry-check.py` is the measurement; tier E2 asserts portrait,
+`tools/keypad-geometry-check.py` is the measurement; the end-to-end tier asserts portrait,
 the rotation, the landscape bound, rows strictly shorter than portrait, the
 names, and the tap.
 
@@ -654,7 +654,7 @@ gap for the most frequent key of all.
 
 ### 17.4 The rules
 
-`KeypadSplit` (pure, tier E1):
+`KeypadSplit` (pure, unit tier):
 
 1. **Even rows halve**: 10 → 5/5, 12 → 6/6, 6 → 3/3.
 2. **An odd row's middle key alternates by row index**, starting on the left:

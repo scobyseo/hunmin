@@ -209,7 +209,7 @@ current language, unjudged — while the remainder keeps composing.
 
 **ReqMode4's judgement moment is otherwise unchanged: still exactly one per word.** The
 flush itself judges nothing — the judgement runs only in `boundary()` (#164) — so
-`§E6`'s flicker stays inert at this cap. What the boundary judges after a flush is
+`§MODES-display-flicker`'s flicker stays inert at this cap. What the boundary judges after a flush is
 the **remainder**: the flush empties the reading's key log, so the judgement sees
 the tail's own reading and key count (pinned by tier-A `engine-buffered-preedit`: a
 400-key word flushed three times reaches the boundary with a 61-key reading).
@@ -297,7 +297,7 @@ these sit right in the middle of real sentences, so as a delimiter they are
 form like `가나,나나` does not exist, or is at the level to be ignored (all 132 are
 valid delimiters). However, if the Sino-Korean compound marker (`·`) becomes a
 delimiter then `노무현·정몽준` is split into two eojeols, so it is split off as
-item **E8 (a Sino-Korean compound marker is not a delimiter)**. This is
+item **MODES-compound-marker (a Sino-Korean compound marker is not a delimiter)**. This is
 conversely **evidence that symbols may be used as delimiters**, so it strengthens
 ReqMode4's conclusion.
 
@@ -338,7 +338,7 @@ gave the same answer.
 **What 624 additionally gives:** a notation compound like `신·구 정권` occurs
 125,974 times in 2,000 records. Wikipedia's `·` is 7,869/4,132,658 = 0.19% while
 624 is 125,974/50,119,004 = 0.25%, so **Sino-Korean compounding is more common in
-news.** So if the E8 (`·` exception) had been measured only on Wikipedia it would
+news.** So if the MODES-compound-marker (`·` exception) had been measured only on Wikipedia it would
 have been underestimated.
 
 ### Measurement method
@@ -496,7 +496,7 @@ Why it changed, and what it requires:
 
 **So the evaluation criterion of this feature is not the error rate but the
 decrease in the number of times a person intervenes and presses on/off.** In this
-direction E3 (short-word threshold) is redefined as well: the threshold is set on
+direction MODES-short-word-threshold is redefined as well: the threshold is set on
 the basis of **"reduces manual intervention"**, not "permits errors". It is not
 decided by which direction of error is more tolerable.
 
@@ -523,9 +523,9 @@ moment the composition buffer completes (space or symbol):
     otherwise (both valid / both invalid)  ->  commit in the current mode
 ```
 
-Whether the second line, the symmetric rule, actually holds was left to E1;
+Whether the second line, the symmetric rule, actually holds was left to MODES-symmetric-rule;
 **ruled 2026-11-01 — it is supported, and a mixed sentence working is the 0.3
-release gate** (§E1).
+release gate** (§MODES-symmetric-rule).
 
 ### The two validities, simplified (2026-10-25)
 
@@ -568,7 +568,7 @@ Consequences worth stating because they are the point of the simplification:
 minimal knowledges to reproduce it with new data and approach."*
 `docs/MODES-DATA.md` and `docs/MODES-METRICS.md` were deleted; what a new
 measurement must keep is in `docs/MODES-MEASUREMENT.md`. The ruling does not
-re-base ReqMode9's threshold (E3) now that `hangul_valid` no longer means "a
+re-base ReqMode9's threshold (MODES-short-word-threshold) now that `hangul_valid` no longer means "a
 word exists"; that remains open with board B1's residue.
 
 ### English validity source: hunspell en_US, plus a user dictionary (2026-11-01)
@@ -655,7 +655,7 @@ disabled there rather than guessing. The requirement text above is unchanged.
 Prohibiting automatic switching of words — this is a requirement: short words
 are not switched.
 
-**The numeric threshold is not a requirement (ruled 2026-10-25).** §2.E3 is
+**The numeric threshold is not a requirement (ruled 2026-10-25).** §2's MODES-short-word-threshold is
 retired: a number here was calibrated against `hangul_valid` meaning "a word
 exists", and ReqMode8 replaced that with a syllable-structure test, so the old
 number measured nothing that exists any more. What length counts as "short" is a
@@ -694,7 +694,7 @@ but a reduction in keystrokes** (ReqMode12).
 > 없고, 계속 개선될 수 있으면 충분하다는 말이야.
 
 The metric is **not accuracy. It is keystroke count.** The pass-line number is
-§2.E4.
+§2's MODES-metric-pass-line.
 
 ## ReqMode13. on/off is a key combination by default, and there must also be a UI [D]
 What the user wanted was **key combination first.**
@@ -729,7 +729,7 @@ the value:**
 - **It has to be explainable** — the UI has to know which key it is (for example
   "Alt+한/영") so the frontend does not hardcode it. **The chord half is provided
   by the engine**; the base half is the platform's own configured key and the platform
-  names it (DECIDED 2026-12-13, E5: the base belongs to the platform, the chord to the
+  names it (DECIDED 2026-12-13, MODES-key-assignment: the base belongs to the platform, the chord to the
   engine). If each frontend knew the *chord* on its own, the three frontends would each
   advertise a different modifier — that is what the engine's value prevents.
 - **It has to be changeable** — allow the assignment to be changed in the UI
@@ -744,7 +744,7 @@ the value:**
   Recorded with its reasoning in
   `wiki/decisions/2026-10-11-auto-switch-off-by-default.md`; the mechanism that
   enforces it is design, recorded in `docs/DESIGN-MODES.md` §3, not in this
-  requirement. (The assignment part of E5 remains undecided; see below.)
+  requirement. (The assignment part of MODES-key-assignment remains undecided; see below.)
 
 ## Does this decision erase the earlier ones
 
@@ -756,7 +756,7 @@ conversation:
 2. **`hunmin_ic_set_option()` is the precedent for the new option** — still
    used. The preprocessing-expression override already passes through there.
 
-**The undecided parts were moved to E5** (assignment, default value). Below only
+**The undecided parts were moved to MODES-key-assignment** (assignment, default value). Below only
 records the current factual relationships (not a measurement):
 
 - **Android's settings screen exists since 2026-11-03 (issue #177).**
@@ -846,11 +846,11 @@ Each item is **an implementation parameter, not a requirement.** Rewrite the
 status marker as `[E]` → `[D]` or "deleted" from the results in
 `docs/MODES-MEASUREMENT.md`.
 
-## E1. Whether the symmetric rule holds [D] — ruled 2026-11-01, implemented
+## MODES-symmetric-rule. Whether the symmetric rule holds [D] — ruled 2026-11-01, implemented
 The second line of ReqMode8 (the direction from English mode over to Hangul) **should
 be implemented**, but in which word list it holds is unmeasured. If there was a
 reason to drop that direction (ReqMode7's asymmetric rule), **that reason was corrected
-on 2026-10-04, so E1 is not "should we throw it away" but "what will we make it
+on 2026-10-04, so MODES-symmetric-rule is not "should we throw it away" but "what will we make it
 hold with."**
 
 In the first investigation this symmetric rule did not hold on krdict (it was
@@ -901,7 +901,7 @@ gate is the maintainer's own mixed sentence.
   acceptable is a ruling nobody has made; the corpus that would weight it
   does not exist here (`docs/MODES-MEASUREMENT.md` §6).
 
-## E2. Buffer extension cap — how far is extending the buffer worthwhile [D] — value ruled 2026-11-01, §ReqMode4
+## MODES-buffer-cap. Buffer extension cap — how far is extending the buffer worthwhile [D] — value ruled 2026-11-01, §ReqMode4
 > 더 이상 확장해도 개선되지 않는 선을 찾아야 해. 아마 내가 앞에 이야기 한
 > 것이 그 지점일거야.
 
@@ -911,7 +911,7 @@ The point the user pointed at is **the preedit length limit.**
 
 **As ReqMode5/ReqMode6 were settled, the character of this item changed.** The ON composition
 buffer is no longer a choice but a **requirement** — it has to hold digit runs
-too (ReqMode6). So E2 no longer asks "should we use a buffer" but only **"where must
+too (ReqMode6). So MODES-buffer-cap no longer asks "should we use a buffer" but only **"where must
 the buffer end."**
 
 ReqMode4 extends the buffer up to the delimiter, but the cost is that the preedit grows
@@ -943,7 +943,7 @@ improvement becomes 0. **ReqMode4's "extend to the end" can be amended depending
 result of this evaluation** — once the cap is fixed, "in groups of at most N
 characters" is added to ReqMode4.
 
-## E3. Short-word threshold [D] — value ruled 2026-11-01, §ReqMode9
+## MODES-short-word-threshold. Short-word threshold [D] — value ruled 2026-11-01, §ReqMode9
 *The paragraphs below are the item as written while N was open; the value that
 closed it, and the unit question it still leaves, are in the note at the end of this
 section.*
@@ -960,7 +960,7 @@ on/off",** not "permits errors". Therefore:
 - The larger N is, the more automatic switching there is and the fewer manual
   interventions, but misfires increase. Which N to pick is decided by **a
   comparison of the two values**, and since that comparison is the same kind of
-  judgement as the pass line (E4), it is not decided without a number.
+  judgement as the pass line (MODES-metric-pass-line), it is not decided without a number.
 
 **What is a measurement:** set N to 2, 3, 4 and measure separately (a) the number
 of misfires in each direction, (b) the number of manual on/off toggles. Find the
@@ -978,7 +978,7 @@ item's own method sentence above still asks for a measured N while ReqMode9 make
 design-time choice; the ruling answered it by choosing, which is the maintainer's
 call and not this note's.
 
-## E4. Metric pass line [E]
+## MODES-metric-pass-line. Metric pass line [E]
 ReqMode12 said success is "enough if the number of keystrokes goes down", but **how
 much** is enough is not specified. Without a scoring line, scoring is impossible
 even when the implementation is finished.
@@ -988,7 +988,7 @@ even when the implementation is finished.
 manual interventions** (②b) is also a scoring target, so the two numbers needed
 now are two. Both are undecided.
 
-## E5. Assignment of the Hangul/English key [D]
+## MODES-key-assignment. Assignment of the Hangul/English key [D]
 > 지금은 한영키를 단순히 한/영 전환을 위해서만 쓰는데, 단일 입력이면 전환,
 > 복합 입력이면 특수 키로 만들어도 괜찮지 않을까? 이 기능을 끄고 켜는 데
 > 쓸 수 있을 것 같은데.
@@ -1006,7 +1006,7 @@ So: a single press is the manual Hangul/English switch; a modifier held with 한
 and the composition is **selectable in the config dialog** — i.e. remappable, through the
 surface each frontend already has. The ruling is recorded in
 `wiki/decisions/2026-10-31-han-eng-modifier-compound-special-functions.md`; the priced
-options and the per-platform collision map are `docs/OPTIONS-MEASURED.md` §E5.
+options and the per-platform collision map are `docs/OPTIONS-MEASURED.md` §KEY-ASSIGN.
 
 **What the ruling left as parameters, not as requirement gaps** (each is still open and
 each is the maintainer's): ~~which modifier carries which function~~ **decided the same day** —
@@ -1060,13 +1060,13 @@ say which. This ruling closes it:
 The two platform limits are measurements, not rules, and are recorded outside this item:
 the compound can only be claimed where a watcher runs before the host's own hotkey, and
 whether a bare modifier can be one of those hotkeys is not measured yet
-(`docs/OPTIONS-MEASURED.md` §E5-2 addendum 2).
+(`docs/OPTIONS-MEASURED.md` §KEY-ASSIGN-2 addendum 2).
 
 The sentence the earlier revision of this item rested on — that F9 is occupied by the
 preprocessing expression and that Android has no AOSP keycode — was measured 2026-10-31
 and **neither half holds as stated**: F9 is no layout key and the 전처리수식 keys are
 `flags` overrides, and `KeyEvent.KEYCODE_F9` is 139. What constrains the assignment is the
-per-platform collision map (`docs/OPTIONS-MEASURED.md` §E5-2).
+per-platform collision map (`docs/OPTIONS-MEASURED.md` §KEY-ASSIGN-2).
 
 **ReqMode13 added one more requirement to this item.** The assignment is now shown
 verbatim as instructions in the UI (surface B), so **there is not a single
@@ -1103,13 +1103,13 @@ actually works diverge, that is not allowed:
 **What is a measurement:** the assignment itself was a design decision, not a
 measurement target, and it is now ruled; the constraint that was supposed to
 precede it (Android/F9) did not hold and was corrected instead of confirmed
-(measurement: `docs/OPTIONS-MEASURED.md` §E5-0). ~~The default is decided from
+(measurement: `docs/OPTIONS-MEASURED.md` §KEY-ASSIGN-0). ~~The default is decided from
 the result of a usability evaluation.~~ The auto-switch *on/off* default was
-ruled on 2026-10-11 (OFF until 0.3, data-gated; see E5's default bullet above and
+ruled on 2026-10-11 (OFF until 0.3, data-gated; see MODES-key-assignment's default bullet above and
 the wiki decision page) — no usability evaluation was needed for it, and none is
 owed for it. What remains is implementation, and the parameters named above.
 
-## E6. Display method — the flicker (도깨비) [D] — ruled 2026-11-01, an option, default per key
+## MODES-display-flicker. Display method — the flicker (도깨비) [D] — ruled 2026-11-01, an option, default per key
 A risk the user pointed at directly.
 
 > 그 와중에 한글 모드이면 일단 한글로 preedit을 제공하다가, 확실히 영어인게
@@ -1122,11 +1122,11 @@ once. The flicker only arises when judgement is moved earlier, into the middle o
 the buffer (every key).
 
 So this item is not "whether to display in the middle" but the corollary of
-**"whether to move judgement earlier"**, and it in turn hits E2 (the cap).
+**"whether to move judgement earlier"**, and it in turn hits MODES-buffer-cap (the cap).
 
 **What is a measurement:** the felt experience in real use (how often it flips
 back) when judging exactly once at the end of the buffer. If that value is judged
-bad, move on to the option of moving judgement earlier, but then E2's preedit
+bad, move on to the option of moving judgement earlier, but then MODES-buffer-cap's preedit
 problem comes back in real time. **The two options are mutually exclusive.**
 
 *Priced 2026-11-01:* the felt experience is not measurable here, but the number of
@@ -1156,14 +1156,14 @@ flicker, not the quiet boundary.
   mean 2.95 — the guard removes the first two chances in every word, which is why it
   is quoted separately.
 - **It is not the mixed-sentence case.** `English는 좋은 Language입니다` typed in one
-  stream still does not work, and E6 was never the reason: the judgement only fires
+  stream still does not work, and MODES-display-flicker was never the reason: the judgement only fires
   in Hangul mode, so after the first switch every later Korean word is delivered as
-  Latin (`sms`, `whdms`, `dlqkTek`). That is the symmetric rule — E1 — and it is
+  Latin (`sms`, `whdms`, `dlqkTek`). That is the symmetric rule — MODES-symmetric-rule — and it is
   still unruled (measured by the boundary probe).
 
 ### Measured 2026-11-24 (issue #295) — the flips, and a stability knob
 
-G3 (`docs/MILESTONES.md` §0.4 Track 2) asks for the flips **reduced at an equal
+INDICATOR-expectability (`docs/MILESTONES.md` §0.4 Track 2) asks for the flips **reduced at an equal
 pool share**. The unit is `docs/MODES-MEASUREMENT.md` §2.5: a change of the language
 a preedit renders, inside one eojeol. Because it is a display quantity, the pool
 share is unchanged by construction, and the two runs below report the same `q` to
@@ -1191,8 +1191,8 @@ the repository per AGENTS.md, and both runs cross-checked against `hunmin-sim
 | kldp-772 (sha256 `c073e8e1ec8a…`) | 6,690 | 2,546 | **477** | 591 → 37 | −4.379396 |
 | wiki-2500 (sha256 `1d3b6e3583f7…`) | 8,927 | 1,687 | **304** | 432 → 35 | −6.320790 |
 
-The Hangul-typed stratum (E6's own complaint) falls from 1,513 to 273 flips on
-kldp-772 and 1,031 to 198 on wiki-2500; the Latin-typed stratum (its E1 mirror)
+The Hangul-typed stratum (MODES-display-flicker's own complaint) falls from 1,513 to 273 flips on
+kldp-772 and 1,031 to 198 on wiki-2500; the Latin-typed stratum (its MODES-symmetric-rule mirror)
 from 1,033 to 204 and 656 to 106. Nothing below ReqMode9's guard flipped in
 either run. The dictionary population of the boundary probe (64.05%
 of forms flipping at least once) is measured at the shipped default and is
@@ -1200,13 +1200,13 @@ unchanged by this.
 
 **The default is not settled here.** `judge_hold` ships at `0`, so the ruled
 rendering is untouched; whether the default becomes `1` (fewer flashes, a genuine
-mid-word flip shown one key later) is a ruling on E6, and the measurement above
+mid-word flip shown one key later) is a ruling on MODES-display-flicker, and the measurement above
 is what it would be made from. The gate fixture
-the G3 gate fixture holds both runs and the graded report;
-the gate grader's flip baseline grades the pair (G1 still reads as a
+the INDICATOR-expectability gate fixture holds both runs and the graded report;
+the gate grader's flip baseline grades the pair (INDICATOR-no-net-loss still reads as a
 finding on those corpora, unchanged by this work).
 
-## E7. How to prove identical behaviour on Android/Windows [E]
+## MODES-android-windows-identity. How to prove identical behaviour on Android/Windows [E]
 ReqMode3 was a decision and the implementation direction is fixed too (an engine rule).
 What remains is **how to prove it.** With an engine rule a single golden file
 makes every frontend follow automatically, but the parts where the frontend holds
@@ -1215,25 +1215,25 @@ verification.
 
 **What is a measurement:** (a) prove the rules with a core golden, (b) compare
 "same key sequence → same result" at each frontend's tier. Android has no soft
-keyboard yet, so stage (b) of E2 cannot currently be verified — it is left in the
+keyboard yet, so stage (b) of MODES-buffer-cap cannot currently be verified — it is left in the
 document as it is.
 
-**Measured 2026-11-04 (issue #180, E7):** stage (b) now runs on all three
+**Measured 2026-11-04 (issue #180, MODES-android-windows-identity):** stage (b) now runs on all three
 frontends against one corpus (the r8 judgement golden): fcitx5 at
 tier D1 (`engine-d1-judgement`, replays every case whose start mode the host
 owns and skips `mode: latin` — the starting language is the host's there),
-Android at tier E1 (`JudgementCorpusTest`, every case through the real pair
+Android at the unit tier (`JudgementCorpusTest`, every case through the real pair
 adapter, no skips), and TSF at tier F1 (`TsfJudgementTest.CorpusReplay`, every
 case through the real adapter over the mock layer, no skips). The one difference
 taken is named in each lane: TSF's native delivery inserts completed syllables
 as typed, so its lane asserts the delivered text cumulatively rather than the
 corpus's per-key timing. Same keys, same delivered text, same mode after the
-boundary — the identity E7 asks for. What is still NOT covered: the felt
+boundary — the identity MODES-android-windows-identity asks for. What is still NOT covered: the felt
 display flicker at `judge_timing` 1 (a display-quality judgement, not identity),
 and the tier-C corpus path on Android, which bypasses the adapter
-(`TC-SHIFTARROW-BLIND`, issue #39's scope, not E7's).
+(`TC-SHIFTARROW-BLIND`, issue #39's scope, not MODES-android-windows-identity's).
 
-## E8. A Sino-Korean compound marker is not a delimiter [E]
+## MODES-compound-marker. A Sino-Korean compound marker is not a delimiter [E]
 
 An item split off by measurement (SPEC-MODES ReqMode4).
 
@@ -1257,7 +1257,7 @@ a space occurs 10,185 times (raw) / 10,183 times (after furniture removal), and
 of those 819 have adjacent whitespace — that is, 819 were typed by a person and
 the rest are wiki furniture. On the basis of 4,000 pages × an average of 3,000
 eojeols, 819 is under 0.03%, so **it is too rare for the metric to ever show up
-as a misreading.** So E8 could be raised to [D], and has been.
+as a misreading.** So MODES-compound-marker could be raised to [D], and has been.
 
 **Settled: `·` is treated as a Sino-Korean compound marker and excluded from
 delimiters.** The remaining sentence punctuation (`. , ? ! :`) is used as

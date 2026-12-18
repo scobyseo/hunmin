@@ -4,7 +4,7 @@ Requirements: `docs/SPEC-MODES.md` ReqMode12, ReqMode14 and ReqMode15. This
 file is the home for **how the judgement is measured and what a fresh
 measurement must preserve**. It is not a record of past figures.
 
-Status: **metric definitions fixed; no pass line (E4, board B2); no current
+Status: **metric definitions fixed; no pass line (MODES-metric-pass-line, board B2); no current
 measurement.** The 2026-10 and 2026-11 readings, the corpus scale tables and the
 50,000-cap derivation were removed on 2026-11-08 together with
 `docs/MODES-DATA.md` and `docs/MODES-METRICS.md`. Most of that material described
@@ -55,7 +55,7 @@ unplayable regardless of mode logic. Compute, among corpus sentences:
 
 (b) is the feature's answer. The frequency of being unable to input when the
 feature is **on** is measurable; whether it is a defect and what pass line it
-gets is E4's, not this section's.
+gets is MODES-metric-pass-line's, not this section's.
 
 ## 1.4 ③-bis Wrong-direction switch
 
@@ -225,11 +225,11 @@ person repair constantly rather than toggle.
 
 | | shape | reads | what it costs, and where it fails |
 |---|---|---|---|
-| T1 | **zero toggles per sentence** | `u = 0` | Binary, and it forbids the behaviour ReqMode7 explicitly permits (a person may deliberately type an awkward word). A single deliberate word for one sentence fails it |
-| T2 | **rate cap**, e.g. "≤1 per 10 sentences" | `u·t/sentences` | Attainable and readable, but it hides `t`: one toggle per 10 sentences is excellent on dense text and impossible to beat on sparse text if `t` itself is small |
-| T3 | **ratio to the manual baseline**, `u ≤ X%` | `u` | The same quantity as T2 divided by the corpus's own `t`; corpus-invariant for the same reason K2 is. Must be stated with the `k` it assumes, or ② and ②b can be ruled into a negative `r` |
+| `METRIC-zero-toggles-per-sentence` | **zero toggles per sentence** | `u = 0` | Binary, and it forbids the behaviour ReqMode7 explicitly permits (a person may deliberately type an awkward word). A single deliberate word for one sentence fails it |
+| `METRIC-rate-cap` | **rate cap**, e.g. "≤1 per 10 sentences" | `u·t/sentences` | Attainable and readable, but it hides `t`: one toggle per 10 sentences is excellent on dense text and impossible to beat on sparse text if `t` itself is small |
+| `METRIC-ratio-to-manual-baseline` | **ratio to the manual baseline**, `u ≤ X%` | `u` | The same quantity as `METRIC-rate-cap` divided by the corpus's own `t`; corpus-invariant for the same reason K2 is. Must be stated with the `k` it assumes, or ② and ②b can be ruled into a negative `r` |
 
-T2 and T3 are the same quantity scaled by the corpus's own `t`, so they agree only
+`METRIC-rate-cap` and `METRIC-ratio-to-manual-baseline` are the same quantity scaled by the corpus's own `t`, so they agree only
 when `t` is fixed. The ruling has to say which is *binding*.
 
 **The misfire budget a pair implies** — `r ≤ (1-u-q)/(2k+1)`:
@@ -262,15 +262,15 @@ measured value:
 3. **`k`**, the mean length of a repaired word: every budget above is per `k`.
 4. **Whether a repair counts as a manual intervention** (②b) or only a mode press
    does.
-5. **Which metric set the numbers cover.** B2 says three, E4 says two; ③-bis is the
+5. **Which metric set the numbers cover.** B2 says three, MODES-metric-pass-line says two; ③-bis is the
    one that needs its own line.
 6. **What happens on a corpus where the feature cannot fire** (no `en-US.json`
    present — B3's data gate). A metric that can be met by not switching needs the
    OFF-by-default state stated as a precondition, not silently averaged in.
 
-## 2.5 What G3 counts: a mid-word display flip
+## 2.5 What INDICATOR-expectability counts: a mid-word display flip
 
-G3 (`docs/MILESTONES.md` §0.4 Track 2) asks for fewer mid-word display flips **at an
+INDICATOR-expectability (`docs/MILESTONES.md` §0.4 Track 2) asks for fewer mid-word display flips **at an
 equal pool share**, i.e. while §2.1's `q` does not move. The two halves fix the
 unit: it has to be a quantity that can change while `a`, `r`, `u` and `q` cannot,
 and that quantity is the screen.
@@ -284,8 +284,8 @@ and that quantity is the screen.
   read as a flip.
 - **Population and strata.** `tools/modes-metrics.py` counts the flips over the
   corpus's eojeol and stratifies by the eojeol's own script: a Hangul eojeol
-  flickering into Latin is E6's complaint, a Latin eojeol flickering back is its
-  E1 mirror. The unit is a change, not a word, so `words_with_a_flip` and
+  flickering into Latin is MODES-display-flicker's complaint, a Latin eojeol flickering back is its
+  MODES-symmetric-rule mirror. The unit is a change, not a word, so `words_with_a_flip` and
   `words_with_a_flip_back` (two or more changes — the 도깨비 shape) are reported
   beside the total.
 - **The arm.** The RAW ON arm: the replay performs every judgement as a frontend
@@ -296,13 +296,13 @@ and that quantity is the screen.
   three key inputs, so a flip inside a shorter eojeol would be a display that
   judged without the guard. `modes-metrics-selfcheck` fails when the detector
   cannot see a known flicker (`alphabetically` on the Hangul layout) or when
-  E6's display-stability setting stops reducing it.
+  MODES-display-flicker's display-stability setting stops reducing it.
 - **What it is not.** A count of how often a person meets the flicker: unweighted
   by token frequency, exactly like §1.1's dictionary figures. The felt experience
-  stays E6's own question.
+  stays MODES-display-flicker's own question.
 
-The display setting that moves this count is E6's `judge_hold`
-(`docs/SPEC-MODES.md` §E6). `q` comes out of the same run, so "at an equal pool
+The display setting that moves this count is MODES-display-flicker's `judge_hold`
+(`docs/SPEC-MODES.md` §MODES-display-flicker). `q` comes out of the same run, so "at an equal pool
 share" is a property of one pair of runs, and `tools/autoswitch-gates.py
 --flip-baseline NAME` grades it (`docs/MODES-GATES.md`).
 
@@ -454,7 +454,7 @@ Their narrative, tables and dated readings are in git history and in the
 
 What the removal does **not** settle, and what stays open:
 
-- E4's pass line for all three metrics (board B2);
+- MODES-metric-pass-line's pass line for all three metrics (board B2);
 - ReqMode9's threshold, now that `hangul_valid` is structural (board B1's
   residue);
 

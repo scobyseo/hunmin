@@ -37,7 +37,7 @@ Implemented as one setter (`CTextService::ApplyAutoswitch`) answering
 delivery changes, so the engine never holds a state this delivery cannot honour.
 Pinned by `TsfConfigTest.TheInterimDeliveryDoesNotHoldTheSwitch`.
 
-**The second** makes ReqMode8's E1 line reachable on TSF. Until it, `OnTestKeyDown`
+**The second** makes ReqMode8's MODES-symmetric-rule line reachable on TSF. Until it, `OnTestKeyDown`
 answered `eat = FALSE` for everything once the mode was Latin and `OnKeyDown`
 returned at the passthrough branch, so a word typed in English mode never reached
 the engine — and the 0.3 gate sentence (`English는 좋은 Language입니다`, tier A

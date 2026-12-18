@@ -21,7 +21,7 @@ Job definitions: `.github/workflows/ci.yml`. Per-job measurements:
 | Job | Proves | Notes |
 |---|---|---|
 | `linux` | the full `ctest` suite + `hunmin-doctor`, configured `-DHUNMIN_TRACE_BUILD=ON` | 3-minute ceiling; the distro fcitx5 (5.1.7) is installed via apt since issue #322, so there is no source build and no cache to miss |
-| `android` | engine cross-build both ABIs, `assembleDebug`, tiers E0/E1/E2 on an AVD | job-level `if:` path filter |
+| `android` | engine cross-build both ABIs, `assembleDebug`, the engine-on-device, unit and end-to-end tiers on an AVD | job-level `if:` path filter |
 | `deb` | `dpkg-buildpackage -us -uc -b -d`, with the suite run **inside** the package build; uploads the `.deb` | |
 | `android-release` | `assembleRelease` both ABIs, throwaway keystore; uploads the APK | **gated** on a push to `master` and `vars.HUNMIN_BUILD_RELEASE == 'true'`, so it is skipped by default |
 | `mingw` | the core cross-builds to Windows | `-DBUILD_TESTING=OFF` |
@@ -243,10 +243,10 @@ Cited, not restated — each carries its own content and its own state.
 | Issue | Gate | State |
 |---|---|---|
 | #1 — B8, the keystore path | packaging the signed APK | **Closed 2026-10-13.** Ruling: `wiki/decisions/2026-10-13-b8-keystore-path-resolved.md` |
-| #2 — B4, the E5 한/영 key | 0.1's Android behaviour | **Closed 2026-10-11.** Ruling: `wiki/decisions/2026-10-12-auto-toggle-disabled-by-default-in-0-1.md` |
+| #2 — B4, the key assignment (`MODES-key-assignment`) | 0.1's Android behaviour | **Closed 2026-10-11.** Ruling: `wiki/decisions/2026-10-12-auto-toggle-disabled-by-default-in-0-1.md` |
 | #3 — B9, the ReqMode8/ReqMode3 contradiction | shipping one architecture description | **Closed 2026-10-14.** Ruling: `wiki/decisions/2026-10-13-r8-mode-guessing-is-adaptor-owned.md`; see also `docs/architecture.md` |
 | #4 — the ReqMode8 shrinker path end-to-end | release-build confidence | **Closed**; measured 2026-10-11, procedure in §3.2's pointer |
-| #5 — tier E3 device sign-off | the P5 gate | **Closed 2026-10-11**; the device rows remain unticked (§4) |
+| #5 — Bluetooth-keyboard tier device sign-off | the P5 gate | **Closed 2026-10-11**; the device rows remain unticked (§4) |
 | #7 — the 0.1 distribution channel | how a user gets 0.1 | **Open.** The channel is ruled and live — a GitHub Release on tag `0.1.0`, published 2026-10-16, scripted in `tools/release-0.1.sh`. Its third verification item (reachable from a clean machine with one command) **fails**: the repository is private until after 0.2, so the asset URL returns 404 unauthenticated. See `wiki/decisions/2026-10-16-the-repository-is-private-until-after-0.2.md` |
 | #8 — CI builds neither 0.1 artefact | artefact reproducibility | **Closed 2026-10-13**: jobs `deb` and `android-release`. The ruling it asked for — must a release use the CI artefacts — is still open; see §1 on whether CI is running at all |
 

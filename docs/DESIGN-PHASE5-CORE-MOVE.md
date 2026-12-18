@@ -120,7 +120,7 @@ Requirement/contract homes remain `docs/SPEC-MODES.md`, `docs/SPEC-FRONTEND.md`,
 - Tier A/G core: `engine-*` (buffered-preedit, key-rule, wordset, hangul-valid,
   golden-judgement, process-key, etc.), `abi`, `schema-contract`, `req-map`.
 - fcitx5: `engine-d1-fcitx5`, `engine-d1-judgement`, `frontend-mutations`, conformance/corpus tests as registered.
-- Android: tier E1 unit/instrumented tests registered in `cmake/HunminAndroidTests.cmake` where SDK present (`AutoSwitch*`, `JudgementCorpusTest`, etc.); `android-mutations`.
+- Android: unit tier unit/instrumented tests registered in `cmake/HunminAndroidTests.cmake` where SDK present (`AutoSwitch*`, `JudgementCorpusTest`, etc.); `android-mutations`.
 - TSF: tests under `frontends/tsf/test` (Windows build/test environment; not registered in this Linux ctest run).
 - Guards: `docs-lint`, `wiki-lint`, `req-map-check`, frontend invariants/FE11 scope per DESIGN-FRONTEND.
 
@@ -152,7 +152,7 @@ No code move made. Facts gathered to identify a host-agnostic, testable D1 slice
 
 ### Recommended next investigation (before any D1 code)
 
-1. Choose **one** seam with existing multi-frontend tests (fcitx5 D1/mutations, Android E1 AutoSwitch/Judgement where available, TSF tier-F1/judgement on Windows).
+1. Choose **one** seam with existing multi-frontend tests (fcitx5 D1/mutations, Android unit tier AutoSwitch/Judgement where available, TSF tier-F1/judgement on Windows).
 2. Define acceptance as **no behavior change**: same commits/preedit/judgement outcomes and host-observable state transitions for covered cases.
 3. Prefer an **additive** core/helper API or documented adapter pattern first; refactor frontends one at a time only when that tier is runnable.
 4. Record the micro-slice in an issue (`[core/frontend] #272 P5/D1: ...`) with verification commands; do not close issues.
@@ -177,7 +177,7 @@ Added/confirmed characterization (tests only):
 Not characterized here (require their environments / no deterministic host-agnostic
 assertion yet):
 
-- Android E1 `takeJudgement`/autoswitch host-apply ordering (needs E1 runner).
+- Android unit tier `takeJudgement`/autoswitch host-apply ordering (needs the unit-tier runner).
 - TSF native/interim/legacy judgement delivery ordering (needs Windows tier per
   `docs/WINDOWS-TSF-DEVENV-CHECKS.md`).
 - A full “apply judgement then re-read state” adapter contract: the host action is

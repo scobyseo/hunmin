@@ -6,14 +6,14 @@ answer was "the rules exist, the shrinker has never run" — see the measured ro
 `docs/REMAINING-WORK.md` §3 ("The ReqMode8 shrinker path end-to-end").
 
 **Status: MEASURED 2026-10-11 on this host (AVD `hunmin-e2e`, API 35, x86_64). All
-four checks below passed.** This is a manual/environment tier like E3: nothing in CI
+four checks below passed.** This is a manual/environment tier like the Bluetooth-keyboard tier: nothing in CI
 runs `assembleRelease` (`tools/ctest-select.sh` cannot reach a device), so re-run it
 by hand after any change to `proguard-rules.pro`, the release `signingConfig`, or the
 JNI shim's CMakeLists.
 
 ## Why this is a checklist and not a script
 
-`tools/android-e2e.sh` asserts against the **debug** APK by design — E2's job is the
+`tools/android-e2e.sh` asserts against the **debug** APK by design — the end-to-end tier's job is the
 platform routing contract, and a debug build is enough for it. The property here is
 different: that the *shrinker* did not take anything the running IME needs. That is
 only visible in a release build, and the acceptance is "the IME installs, appears,

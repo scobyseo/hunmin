@@ -450,7 +450,7 @@ Observable outcome: the soft key grid appears **automatically only when no
 physical keyboard is attached**. With a physical keyboard present and exposed,
 the input view stays the strip alone — the hardware path is the product there,
 and a key grid over it is noise. The strip itself must remain in every case:
-it is the IME window hardware key events arrive through (the B1 fact tier E2
+it is the IME window hardware key events arrive through (the B1 fact: the end-to-end tier
 measures, `docs/DESIGN-FRONTEND.md` Part B §3); hiding the whole input view
 would break the hardware path this requirement protects.
 
@@ -542,7 +542,7 @@ Swipe-left on a non-space key keeps KP14's delete, and the delete unit setting
 still governs only the delete (the cursor step is one, not a unit).
 
 Backspace long-press — the original request, with its reasoning (2026-11-22,
-verbatim, from the T3-3 session; tracked in the #312 comment of 2026-11-22):
+verbatim, from the TRACK-android-keypads-3 session; tracked in the #312 comment of 2026-11-22):
 
 > "long press는 별도 task로 진행한다고 했으니, 그 task에 이 내용 추가해 줘."
 > "뭐냐면, backspace를 길게 누르면 적당한 시간간격으로 단어 단위로 삭제를 해주면
@@ -938,7 +938,7 @@ impression:
   through `hunmin-sim`; if the replay does not reproduce the text, the tool
   refuses to print a ratio rather than divide by a wrong denominator
   (`docs/CODE_RULES.md`).
-- **T2 shares the target.** The same definition and the same 10 % line govern
+- **`TRACK-autoswitch-improvement` shares the target.** The same definition and the same 10 % line govern
   Track 2's design proposals (the maintainer: "이건 T2에서도 동일하게 품질 목표로
   삼아도 될 것 같아"), recorded as a pointer in `docs/MILESTONES.md` §Track 2
   rather than a second copy of the text here.

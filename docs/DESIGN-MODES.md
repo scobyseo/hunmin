@@ -76,10 +76,10 @@ Measurement evidence is in SPEC-MODES ReqMode4 (`world` → `재` is finalized o
 
 ## The fact that the decision happens only once eliminates the ghost
 
-SPEC-MODES E6 wrote that the ghost arises **only when the decision is moved forward to the
+SPEC-MODES §MODES-display-flicker wrote that the ghost arises **only when the decision is moved forward to the
 middle**. If we decide once at the delimiter, the display does not change twice.
 
-Therefore ghost prevention and the space-timing decision are **satisfied at the same time.** E6's
+Therefore ghost prevention and the space-timing decision are **satisfied at the same time.** MODES-display-flicker's
 mutual exclusivity of the options truly holds at the moment we decide to move the decision forward.
 
 ---
@@ -89,7 +89,7 @@ mutual exclusivity of the options truly holds at the moment we decide to move th
 `hunmin_ic_set_option()` has a precedent of accepting a preedit-string override
 (`ic.c:610`). A new option is added here.
 
-## Allocation (SPEC-MODES E5 — DECIDED 2026-10-31)
+## Allocation (SPEC-MODES §MODES-key-assignment — DECIDED 2026-10-31)
 
 The maintainer ruled (verbatim, issue #159; recorded in
 `wiki/decisions/2026-10-31-han-eng-modifier-compound-special-functions.md`): a single
@@ -113,7 +113,7 @@ Three consequences for this document:
   assignment (which modifier carries which function); each frontend maps it to its own
   keycode (KANA 218 / `LANGUAGE_SWITCH` / bare `ALT_RIGHT`; `VK_HANGEUL`; fcitx5's
   `FcitxKey_Hangul`, which needs the trigger-ownership answer first — collision map:
-  `docs/OPTIONS-MEASURED.md` §E5-2).
+  `docs/OPTIONS-MEASURED.md` §KEY-ASSIGN-2).
 
 Still open, and named in the ruling record: which modifier carries which function,
 whether the addon may shadow fcitx5's default `Hangul` trigger, and where a changed
@@ -313,7 +313,7 @@ refused / unbound-is-the-toggle, all three) and, on the engine side,
 ## Can it be expressed as data
 
 AGENTS.md: "Layouts are data, never code." The earlier reading here was that the key
-combination placement could go in as a layout row. **E5's ruling closes that off:** the
+combination placement could go in as a layout row. **MODES-key-assignment's ruling closes that off:** the
 key must behave identically in every layout while the hook is the physical 한/영 key,
 which no layout names (0 non-printable keys across 15 layouts), and the composition has
 to be readable and changeable from the config dialog. So it is an engine-held option
@@ -331,7 +331,7 @@ The cost of the engine invariant change that Plan B (extending the buffer to the
 |---|---|
 | libhangul parity | `hunmin_ic_process()` goes beyond "one key processing" to "word processing". Full re-verification of goldens needed |
 | composition unit change | syllable → word. The composition boundary of every layout changes |
-| `STR_CAP` 64 truncation | When the buffer overflows it is **silently truncated.** The effective ceiling of the cap (SPEC-MODES E2) |
+| `STR_CAP` 64 truncation | When the buffer overflows it is **silently truncated.** The effective ceiling of the cap (SPEC-MODES §MODES-buffer-cap) |
 | preedit length | The point the user warned about directly. Editors differ in reaction (NOT MEASURED) |
 | ROMAJA | The only engine that does not use the composition buffer. What does this side look at when deciding |
 
@@ -391,7 +391,7 @@ conclusion that `len>=2 top200k` is the "practical choice" at its center.
 
 `len>=4` dropping to COST 21.8% is the only power-saving step in the table that
 points in the right direction: **length filters are the direction of the work**
-(SPEC-MODES E3).
+(SPEC-MODES §MODES-short-word-threshold).
 
 ### Keystroke inversion rules — obtained by brute force
 
@@ -431,7 +431,7 @@ measurement rather than a preference:
   The one thing these lessons prove is fatal — a hand-derived jamo→key map — is not in the
   path.
 - **The X11 e2e path cannot answer this question.** It types real key events into
-  a real client, which is why it has no inversion; but E4 grades what the
+  a real client, which is why it has no inversion; but MODES-metric-pass-line grades what the
   *judgement* decided per eojeol, and that answer only exists in
   `hunmin_buffered_preedit` (`take_judgement`, the delivered script). Reading it
   off a client's text afterwards cannot tell a correct switch from a lucky
@@ -456,7 +456,7 @@ otherwise stay green.
 
 # 6. References
 
-- Requirements: `docs/SPEC-MODES.md` (ReqMode4, ReqMode3, ReqMode13, E5; cite REQ ids)
+- Requirements: `docs/SPEC-MODES.md` (ReqMode4, ReqMode3, ReqMode13, MODES-key-assignment; cite REQ ids)
 - Engine: `libhunmin/src/ic.c`, `libhunmin/src/buffered_preedit.c`
 - Measurement, corpus terms, and reproduction: `docs/MODES-MEASUREMENT.md`
 - Core implementation decisions: `docs/DESIGN-CORE.md`

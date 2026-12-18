@@ -6,18 +6,18 @@ now — the four shared preambles and provenance blocks were the duplication, an
 each section keeps its own status, because two of the four have been decided
 since they were written. §URM arrived later, as a section rather than a fifth
 document, because an issue that asks a question and leaves it open belongs in
-the file that already holds the open ones; §HEK and §E5 followed the same way.
+the file that already holds the open ones; §HEK and §KEY-ASSIGN followed the same way.
 
 Section keys are prefixed by subject (`MUT-`, `AND-`, `TST-`, `IC-`, `URM-`,
-`HEK-`, `E5-`, `PLT-`, `IBC-`, `HPX-`) so a cross-document citation stays unambiguous:
-`docs/OPTIONS-MEASURED.md §AND-4.2` is the android sandbox's §4.2. `HEK` and `E5`
+`HEK-`, `KEY-ASSIGN-`, `PLT-`, `IBC-`, `HPX-`) so a cross-document citation stays unambiguous:
+`docs/OPTIONS-MEASURED.md §AND-4.2` is the android sandbox's §4.2. `HEK` and `KEY-ASSIGN`
 are the two halves of issue #159 and are deliberately separate, because they
 answer different questions: **§HEK** measures whether each environment can
-deliver the gesture at all (key shapes), and **§E5** prices what the gesture
-*means* (the assignment). §HEK-4's shapes and §E5-3's assignments are not
+deliver the gesture at all (key shapes), and **§KEY-ASSIGN** prices what the gesture
+*means* (the assignment). §HEK-4's shapes and §KEY-ASSIGN-3's assignments are not
 alternatives to each other.
 
-**The five modes sections that used to sit after §E5 — §EDW, §B1, §PAS, §MRO and
+**The five modes sections that used to sit after §KEY-ASSIGN — §EDW, §B1, §PAS, §MRO and
 §BND — were deleted on 2026-11-08 by the maintainer's order** ("delete the
 measurement history … just leave how to remeasure with new data and new
 approach"). Their rulings survive in `docs/SPEC-MODES.md` and in the wiki's
@@ -32,8 +32,8 @@ and are not a home anybody can cite as current.
 | TST | what a test-framework migration would cost | **decided: option 1b**, shipped (#109) |
 | IC | the case-encoding `ch` input | **decided: option B**, recorded (#87 close) |
 | URM | whether `DllUnregisterServer` mirrors the Start-menu shortcut and `RemoveLanguageProfile` | **Q1 decided: option C**, shipped (#146); Q2 measured 2026-10-30 — the residue is the per-user `Enable` key, one ruling away |
-| HEK | whether the Han/Eng key can act as a held modifier in each frontend environment, and what the compound press would cost | measured per environment (Windows live, Android emulator, fcitx5 read-only); the **compound's action is decided** 2026-10-31 — `docs/SPEC-MODES.md` §E5, §E5 status below |
-| E5 | the 한/영 key: what each single-press / compound-press assignment costs, and its premises | **assignment decided 2026-10-31**: single = manual switch, modifier + 한/영 = special-function namespace, default, remappable in the config dialog, all three frontends; per-function modifier still open (#159) |
+| HEK | whether the Han/Eng key can act as a held modifier in each frontend environment, and what the compound press would cost | measured per environment (Windows live, Android emulator, fcitx5 read-only); the **compound's action is decided** 2026-10-31 — `docs/SPEC-MODES.md` §MODES-key-assignment, §KEY-ASSIGN status below |
+| KEY-ASSIGN | the 한/영 key: what each single-press / compound-press assignment costs, and its premises | **assignment decided 2026-10-31**: single = manual switch, modifier + 한/영 = special-function namespace, default, remappable in the config dialog, all three frontends; per-function modifier still open (#159) |
 | IBC | the IBus frontend's config store and settings surface: the five option rows, where they live, what edits them, and how a test can touch them without touching the user's | **decided 2026-11-22**, see §IBC-4 — GSettings store, separate setup app, five rows, live apply, own binary package; implementation not started |
 | PLT | a second Linux frontend: which host mechanism it plugs into (IBus engine, XIM, immodules, Wayland IME) and what each costs | open (#289); the IBus row measured end to end on this host; scoped 2026-11-09 to adding an Ubuntu 22.04 distribution, which jammy's own package inventory turned into a frontend question; **the 22.04 target is decided the same day** — IBus only, fcitx5 given up for it (§PLT-7, `wiki/decisions/2026-11-09-the-22-04-release-ships-ibus-only.md`), while the other targets and the six sub-decisions stay open |
 | HPX | partial-match Hanja: how often a typed buffer has a dictionary prefix, and what recommending it saves in keystrokes against the single-syllable fallback | measured 2026-11-23 (#300, Track 4); the mechanism, the reopen behaviour and the pass line are #286's rulings, open |
@@ -652,7 +652,7 @@ EXIT=0     elapsed 0.31 s
 
 (The tenth line is `one tap starts two recognisers`, planted as
 `expect_caught=False` on 2026-10-10 — a re-plant of the real defect as it shipped,
-which tier E1 cannot see because `start()` needs a Context and the
+which the unit tier cannot see because `start()` needs a Context and the
 suite is a plain JVM with no mocking library. See `tools/android-mutations.py`.
 
 `CMakeLists.txt` registers `SKIP_RETURN_CODE 77`, which could never fire
@@ -803,7 +803,7 @@ relied on.
 ### TST-1 What "the suite" is here
 
 `ctest -N` on this host (configured without `ANDROID_HOME`) registers 52
-entries; the workspace-documented 55 includes tier E1, which registers only
+entries; the workspace-documented 55 includes the unit tier, which registers only
 when the Android SDK is found at configure time. Of those 52, most are
 data- or script-driven gates (31 data-driven golden entries
 (`ls tests/golden/*.jsonl | wc -l`), the schema/lint/docs gates, the android
@@ -975,7 +975,7 @@ option-1 surface 13 became 10 and the MSVC-tree registered count 59 became
   libhunmin/tests/ frontends/fcitx5/` → 0 hits.
 - `wc -l` on the five tier-F1 files (2,390 total; mock-tsf.h 658).
 - `ctest --test-dir build-mingw -N` → 52 entries (llvm-mingw configure,
-  no `ANDROID_HOME`; 55 with tier E1 per the workspace record).
+  no `ANDROID_HOME`; 55 with the unit tier per the workspace record).
 - `ls tests/golden/*.jsonl | wc -l` → 31; `wc -l tests/golden/ref-dubeolsik.jsonl`
   → 401 lines.
 - Googletest v1.17.0 tarball downloaded to scratch: 885,595 bytes;
@@ -1647,16 +1647,16 @@ recorded, not hidden. And question 2 (§URM-4) is untouched — nothing here cal
 ## HEK — the Han/Eng key as a modifier: can each environment deliver it?
 
 **Measurements only. No option is recommended here, and the compound press's
-action is not decided here** (that is SPEC-MODES E5, issue #159). This section
-prices the *key shape* the E5 question needs — the Han/Eng key held while a
+action is not decided here** (that is SPEC-MODES §MODES-key-assignment, issue #159). This section
+prices the *key shape* the KEY-ASSIGN question needs — the Han/Eng key held while a
 second key arrives — in each frontend environment, and records what the Windows
 frontend now does with it.
 
 **Answered later the same day (2026-10-31), so read §HEK-4 with this in hand:** the
 maintainer ruled for **modifier + 한/영** — shape **B** below — as the default, on all
 three frontends, with the composition remappable in the config dialog
-(`docs/SPEC-MODES.md` §E5; `wiki/decisions/2026-10-31-han-eng-modifier-compound-special-functions.md`;
-the assignment itself is priced in §E5-3). The TSF change shipped by this section's branch
+(`docs/SPEC-MODES.md` §MODES-key-assignment; `wiki/decisions/2026-10-31-han-eng-modifier-compound-special-functions.md`;
+the assignment itself is priced in §KEY-ASSIGN-3). The TSF change shipped by this section's branch
 implements shape **A** — the Han/Eng key itself held, single press settled on release.
 Under B no frontend needs that arming to express the assignment, and it carries the
 behaviour deltas §HEK-3 lists (toggle on the release, auto-repeat re-arms, a typed key no
@@ -1747,7 +1747,7 @@ test-editor activity:
 So the `KEYCODE_LANGUAGE_SWITCH` entry in `KeyAction.HANGUL_ENG.platformAlternates`
 (`KeyBinding.kt`) names a key that, on this image, never reaches the service and
 takes the user *off* hunmin. That is a finding about the tree, separate from
-E5; it is recorded here and not changed in this branch.
+KEY-ASSIGN; it is recorded here and not changed in this branch.
 
 The hold itself is **not measurable by injection**: `adb shell input` emits a
 down and an up as one unit, so a "held key while a second key arrives" ordering
@@ -1803,7 +1803,7 @@ what made the chord believable before it was built. See
 
 ### HEK-4 The options
 
-**A — Han/Eng held as a modifier (the shape measured above).** Gain: the E5
+**A — Han/Eng held as a modifier (the shape measured above).** Gain: the KEY-ASSIGN
 assignment becomes expressible at all, and the press/release distinction lives
 in one place per frontend. Cost: the toggle moves to the release everywhere; an
 engine-side home for the assignment is still owed (ReqMode13); fcitx5 needs
@@ -1822,8 +1822,8 @@ one hand on the Han/Eng key alone, and it is a different gesture from the
 maintainer's phrasing ("han/eng key as modifier"). What would change the answer:
 a ruling that the compound gesture must be the Han/Eng key itself.
 
-**C — leave E5 unshipped.** Gain: no behaviour change in any frontend. Cost:
-E5's assignment stays unexpressible, and the E5 candidate ("compound = automatic
+**C — leave KEY-ASSIGN unshipped.** Gain: no behaviour change in any frontend. Cost:
+KEY-ASSIGN's assignment stays unexpressible, and the KEY-ASSIGN candidate ("compound = automatic
 switch on/off") cannot be built on any frontend.
 
 | surface | A | B | C |
@@ -1863,26 +1863,26 @@ switch on/off") cannot be built on any frontend.
 
 ---
 
-## E5 — the 한/영 key: what each single-press / compound-press assignment costs
+## KEY-ASSIGN — the 한/영 key: what each single-press / compound-press assignment costs
 
-Status: **open** (issue #159). The requirement is `docs/SPEC-MODES.md` §E5 and the
+Status: **open** (issue #159). The requirement is `docs/SPEC-MODES.md` §MODES-key-assignment and the
 hook's placement is `docs/DESIGN-MODES.md` §3; neither is restated here. What is
 priced here is the assignment those two leave open, and the two *mechanisms* the words
 "단일 입력 / 복합 입력" can mean.
 
-The maintainer's question, verbatim (E5):
+The maintainer's question, verbatim (KEY-ASSIGN):
 
 > 지금은 한영키를 단순히 한/영 전환을 위해서만 쓰는데, 단일 입력이면 전환, 복합 입력이면
 > 특수 키로 만들어도 괜찮지 않을까? 이 기능을 끄고 켜는 데 쓸 수 있을 것 같은데.
 
 **복합 입력 has two readings and they are different mechanisms, not two spellings of
 one:** a **chord** (a second key held down with 한/영) and a **sequence** (the same key
-pressed twice, which needs a clock). §E5-3 prices both, because a chord fits the key
+pressed twice, which needs a clock). §KEY-ASSIGN-3 prices both, because a chord fits the key
 layers that exist and a sequence does not.
 
-### E5-0 The premises, checked first
+### KEY-ASSIGN-0 The premises, checked first
 
-Four premises are carried by the issue, `docs/SPEC-MODES.md` §E5 and
+Four premises are carried by the issue, `docs/SPEC-MODES.md` §MODES-key-assignment and
 `docs/DESIGN-MODES.md` §3. `AGENTS.md` asks for stated premises to be checked as
 carefully as one's own result, so each was run against the tree before anything was
 priced.
@@ -1908,11 +1908,11 @@ The row above is left as measured on its own date rather than rewritten.
 was a *state of the tree*, and the tree moved: the engine half landed (#164 the judgement,
 #165 the `autoswitch` option, #169 the data gate), the Android dispatch no longer skips
 `AUTO_TOGGLE`, and the settings list reports the engine's value and chord instead of 미정.
-Re-measured here against the adapter (`AutoSwitchTest`, `AutoSwitchGateTest`, tier E1):
+Re-measured here against the adapter (`AutoSwitchTest`, `AutoSwitchGateTest`, unit tier):
 with `modes/` present the switch decides an English-valid buffer, and with `modes/` absent
 the option write is refused and the judgement abstains. What the row was *about* — that the
 0.1 lane chose inert over working — is a dated decision, and it is marked superseded
-where it lives (`docs/SPEC-MODES.md` §E5, `docs/MILESTONES.md` §0.1). The row is left as
+where it lives (`docs/SPEC-MODES.md` §MODES-key-assignment, `docs/MILESTONES.md` §0.1). The row is left as
 measured on its own date.
 
 **Premise 2, measured.** `javap` is not installed on this host, so
@@ -1944,35 +1944,35 @@ running it: the header parser accepted `XKB_KEY_*`/`XF86XK_*` but not X11's `XK_
 host whose only keysym header is `/usr/include/X11/keysymdef.h` it parsed **0 defines** and
 failed; it now reads 2,111.
 
-**What survives is the constraint that matters for E5, and it is not a keycode absence:**
+**What survives is the constraint that matters for KEY-ASSIGN, and it is not a keycode absence:**
 no measured *input source* on a phone produces keyCode 139 (the F row is a modifier
 combination in hardware), so a phone's on-screen keyboard cannot send F9 while a USB or
 Bluetooth keyboard can, and no measurement of that exists in the tree. F9 is therefore
 available to every *binding layer* in this repo and unavailable to the *phone keyboard* —
-the distinction E5 needs, and neither the sentence in `docs/TESTING.md` nor the one in
+the distinction KEY-ASSIGN needs, and neither the sentence in `docs/TESTING.md` nor the one in
 `docs/REMAINING-WORK.md` B4 (which also cites `docs/TESTING.md:280-281`, a line that has
 moved) says it.
 
-### E5-1 What each frontend does with the 한/영 key today
+### KEY-ASSIGN-1 What each frontend does with the 한/영 key today
 
 | | Android | TSF | fcitx5 |
 |---|---|---|---|
 | the Han/Eng action | `hunmin_buffered_preedit_toggle_language()` over JNI (`frontends/android/app/src/main/cpp/hunmin-jni.c`) | the same symbol, from `ToggleModeCore` (`frontends/tsf/src/tsf.cpp`) | **not in the addon.** fcitx's own trigger owns the key (FE13; `docs/DESIGN-FRONTEND.md` Part A §4, §8.3(1)) |
-| the physical key | `platformAlternates` of `KeyAction.HANGUL_ENG`: bare `ALT_RIGHT`, `LANGUAGE_SWITCH`, KANA `218` — no default chord. **Measured (§HEK-2): `LANGUAGE_SWITCH` (204) never reaches the service on the API 35 image — the framework switches the IME to Gboard instead**; 218 and 212 arrive | `{VK_HANGEUL (0x15), mods 0}` appended by `LoadToggleKeys()` whatever the store says | none by default: `Hangul` is one of fcitx's default `triggerKeys`, consumed before the addon (§E5-2 addendum) |
+| the physical key | `platformAlternates` of `KeyAction.HANGUL_ENG`: bare `ALT_RIGHT`, `LANGUAGE_SWITCH`, KANA `218` — no default chord. **Measured (§HEK-2): `LANGUAGE_SWITCH` (204) never reaches the service on the API 35 image — the framework switches the IME to Gboard instead**; 218 and 212 arrive | `{VK_HANGEUL (0x15), mods 0}` appended by `LoadToggleKeys()` whatever the store says | none by default: `Hangul` is one of fcitx's default `triggerKeys`, consumed before the addon (§KEY-ASSIGN-2 addendum) |
 | stored form | `"v1:<keycode>:<normalised metaState>"`, one per row | `"v1:<vk>:<mods>;…"`, a list per action (`toggleKeys`, `hanjaKey`) | — |
 | remap path | yes: settings window, per action | yes: registry/env list + settings dialog | — |
 | does a compound arrive as a distinct event? | **yes, with no code change**: `modifiersMatch()` compares Shift by equality and Alt/Ctrl by family, so a bare alternate does not fire under a modifier | **yes**: `hunmin_tsf_keybindings_match()` compares the three family bits exactly | — |
 | precedence / ownership order | `HANGUL_ENG` 0 < `VOICE` 1 < `AUTO_TOGGLE` 2 < `HANJA` 3 (`KeyAction.byPrecedence()`) | toggle first (`IsModeToggle`), then the candidate window, then the chord rule | — |
 
 So the tree holds **three** assignments of one abstract action, plus one absence. ReqMode13
-asks for one value with three readers; §E5-3 counts the edits that takes.
+asks for one value with three readers; §KEY-ASSIGN-3 counts the edits that takes.
 
-### E5-2 The collision map — measured, per platform
+### KEY-ASSIGN-2 The collision map — measured, per platform
 
 | chord | Android | TSF | fcitx5 |
 |---|---|---|---|
 | bare 한/영 | `HANGUL_ENG` (three keycodes) | `HANGUL_ENG` (VK_HANGEUL) | fcitx trigger, outside the addon |
-| **Shift + 한/영** | `VOICE` when the keyboard reports 218 (`defaults = Shift+KANA`); free on bare `ALT_RIGHT`. `LANGUAGE_SWITCH` is not a working 한/영 key on the measured image (§HEK-2), so the Shift variant of it is moot | free: exact-bit match means the bare toggle does not fire, and Shift is not part of the chord rule | the keysym is a legal `Key` with a Shift state, but the press is eaten by fcitx's trigger first (§E5-2 addendum) |
+| **Shift + 한/영** | `VOICE` when the keyboard reports 218 (`defaults = Shift+KANA`); free on bare `ALT_RIGHT`. `LANGUAGE_SWITCH` is not a working 한/영 key on the measured image (§HEK-2), so the Shift variant of it is moot | free: exact-bit match means the bare toggle does not fire, and Shift is not part of the chord rule | the keysym is a legal `Key` with a Shift state, but the press is eaten by fcitx's trigger first (§KEY-ASSIGN-2 addendum) |
 | **Alt / Ctrl + 한/영** | free in the binding layer, but bare `ALT_RIGHT` *is* a 한/영 keycode on some keyboards, so the compound is only expressible against KANA / `LANGUAGE_SWITCH` | **intercepted before any handler.** `keydispatch.cpp` `OnTestKeyDown` answers uneaten for a Ctrl/Alt chord in hangul mode, and the measured note there records that a host never calls `OnKeyDown` for a key its test phase passes — the ruled transient-chord rule (2026-10-18, issue #101). The chord would not arrive unless that rule is carved out. | same as Shift: legal as `Key(FcitxKey_Hangul, Alt)`, eaten by the trigger first |
 | Shift + 한자 key | `HANJA` alternate is EISU `212`, bare | `VK_HANJA (0x19)`, bare | — |
 | Shift + Space | consumed as a boundary before the action loop (`onKeyDown` commits the word, then `" "`) | same shape (`VK_SPACE` boundary branch) | free keysym the addon does see |
@@ -1982,7 +1982,7 @@ Two of these are the real prices: **Shift+한/영 already means 음성 입력 on
 keycode 218**, and **Alt/Ctrl + 한/영 cannot reach a TSF handler at all** without editing a
 rule the maintainer ruled on 2026-10-18.
 
-#### E5-2 addendum — fcitx5: not as a modifier; as an event, in two ways (measured 2026-10-31)
+#### KEY-ASSIGN-2 addendum — fcitx5: not as a modifier; as an event, in two ways (measured 2026-10-31)
 
 The question "can the 한/영 key be a modifier in fcitx5" splits into two, and they have
 different answers. Read from fcitx5 `master` on 2026-10-31 (LGPL-2.1; read for semantics,
@@ -2024,7 +2024,7 @@ limit**. Two routes exist:
    mode … Check a hotkey in PostInputMethod phase to trigger the mode; handle all the key
    event in PreInputMethod phase just like regular input method."
 
-Route 2 is the one that matters for E5, and it is not free: it **shadows the user's global
+Route 2 is the one that matters for KEY-ASSIGN, and it is not free: it **shadows the user's global
 trigger** — 한/영 would stop switching input methods for anyone using the addon, which is a
 behaviour change to a setting the user owns, made by an addon rather than by the config
 they can see. Route 1 has the mirror-image cost: the assignment only works after a global
@@ -2043,7 +2043,7 @@ state (`src/engine.cpp`), and it never binds `FcitxKey_Hangul` — it relies on 
 trigger. So there is no prior art in fcitx5 for the 한/영 key meaning anything beyond the
 trigger.
 
-#### E5-2 addendum 2 — the chord, executed on this host (measured 2026-11-01)
+#### KEY-ASSIGN-2 addendum 2 — the chord, executed on this host (measured 2026-11-01)
 
 The addendum above was **read from source, not run** ("no fcitx5 host was driven here").
 There is one now, so the two premises it left open were executed: a 25-line throwaway
@@ -2097,7 +2097,7 @@ something other than `FcitxKey_Hangul`, and whether any application wants
 `Ctrl+Hangul` for itself. Those are environment-bound and they narrow the claim rather
 than support it.
 
-### E5-3 The options
+### KEY-ASSIGN-3 The options
 
 Each is stated as mechanism, what it costs in this tree, and what it loses. Nothing here
 is a verdict: the costs are comparable, and one of them buys a smaller diff for a larger
@@ -2110,7 +2110,7 @@ covers only one; and it must be moved **above `VOICE`** in `byPrecedence()`, or 
 stays 음성 입력 — which reorders the conflict warning too (three tests pin the order).
 *TSF:* free chord, but a new action and a third stored list (`toggleKeys`, `hanjaKey`, and
 this), plus the settings row.
-*fcitx5:* expressible in two ways, neither of them as a modifier (§E5-2 addendum): the
+*fcitx5:* expressible in two ways, neither of them as a modifier (§KEY-ASSIGN-2 addendum): the
 addon registers a `PreInputMethod` watcher and matches `Key(FcitxKey_Hangul, Shift)`,
 shadowing the user's global trigger; or the user removes `Hangul` from TriggerKeys and the
 addon matches it in its own `keyEvent`.
@@ -2119,7 +2119,7 @@ addon matches it in its own `keyEvent`.
 
 **2 — single = manual toggle, compound = Alt/Ctrl + 한/영.**
 *Android:* free, with the caveat that bare Right Alt is itself 한/영 on some hardware.
-*TSF:* blocked by the transient chord rule (§E5-2) — carving it out touches the 2026-10-18
+*TSF:* blocked by the transient chord rule (§KEY-ASSIGN-2) — carving it out touches the 2026-10-18
 ruling and its test-phase mirror, which is the largest single edit in this table.
 *fcitx5:* as option 1, with the chord written `Key(FcitxKey_Hangul, Alt)` and the same
 shadowing or configuration cost.
@@ -2128,11 +2128,11 @@ app", on every Windows host.
 
 **3 — reverse: single = autoswitch on/off, compound = manual toggle.**
 *Cost:* the largest prerequisite of any option, because the autoswitch state does not exist
-in the engine (§E5-0 premise 4), so this is the only one that cannot ship without new
+in the engine (§KEY-ASSIGN-0 premise 4), so this is the only one that cannot ship without new
 engine surface *and* three re-mappings; and it takes the single press away from the
 interaction the physical key exists for on all three platforms.
 *Loses:* ReqMode13 said on/off is "a key combination"; a single press is not a combination, so
-this reading needs ReqMode13 re-read, not just E5 answered.
+this reading needs ReqMode13 re-read, not just KEY-ASSIGN answered.
 
 **4 — compound = the 한/영 key pressed twice.**
 *Cost:* a clock. Every layer decides one event at a time and statelessly
@@ -2146,7 +2146,7 @@ toggles a feature the user did not aim at. Nothing in the tree measures double-p
 **5 — no compound: the single press stays the toggle, and on/off is reachable in the UI
 only.**
 *Cost:* the smallest in the tree — Android already has the disabled row, TSF and fcitx5
-need one settings item each, and the engine still needs the state (§E5-0 premise 4).
+need one settings item each, and the engine still needs the state (§KEY-ASSIGN-0 premise 4).
 *Loses:* ReqMode13's stated preference ("the most preferred way is a key combination, not UI"),
 and the 0.3 row would show 미정 forever.
 
@@ -2158,9 +2158,9 @@ carve-out above the space boundary branch on Android and TSF (`onKeyDown`'s
 state.
 *Loses:* discoverability — Shift+Space is the 한/영 convention of other IMEs, so it reads
 as a language switch rather than as a feature switch; and it does not use the key the
-question is about, so it answers ReqMode13 without answering E5.
+question is about, so it answers ReqMode13 without answering KEY-ASSIGN.
 
-### E5-4 What a ruling has to include
+### KEY-ASSIGN-4 What a ruling has to include
 
 The issue's own verification line ("the assignment appears once in the engine, each
 frontend's row reads it, one tier-A case drives the action") is satisfiable only when the
@@ -2178,13 +2178,13 @@ ruling says all five of these — otherwise the implementer decides the rest by 
    `PreInputMethod` watcher (works with no configuration, shadows the user's own TriggerKeys
    setting) or by requiring that setting to change (no shadowing, but the assignment only
    works once configured). Either answer is implementable; they differ in who owns the key
-   (§E5-2 addendum). This one sentence decides options 1, 2, 3 and 6.
+   (§KEY-ASSIGN-2 addendum). This one sentence decides options 1, 2, 3 and 6.
 
 The engine-side prerequisite is the same for every option and is the one piece that can be
 built before the ruling: one append-only symbol that exposes the assignment (and ReqMode13's
 state), so the three frontends read one value instead of holding three.
 
-### E5-5 Summary
+### KEY-ASSIGN-5 Summary
 
 | option | mechanism | Android | TSF | fcitx5 | loses |
 |---|---|---|---|---|---|
@@ -2193,16 +2193,16 @@ state), so the three frontends read one value instead of holding three.
 | 3 reversed | chord-less | 3 re-mappings | 3 re-mappings | 3 re-mappings | the key's own purpose; contradicts ReqMode13's wording |
 | 4 double press | sequence | clock | clock | clock | silent toggles on a misfire; no measurement |
 | 5 UI only | — | smallest | smallest | smallest | ReqMode13's stated preference |
-| 6 Shift+Space | chord | boundary carve-out | boundary carve-out | **works** | discoverability; does not answer E5 |
+| 6 Shift+Space | chord | boundary carve-out | boundary carve-out | **works** | discoverability; does not answer KEY-ASSIGN |
 
 **If a starting point is wanted rather than a menu:** option 1 keeps the key the user
 already reaches for and needs no new mechanism on two of three frontends; the deciding cost
 is fcitx5, where the key is currently fcitx's own trigger — and since the addon *can* take
-it (§E5-2 addendum), the question that would change this is not "is it possible" but
+it (§KEY-ASSIGN-2 addendum), the question that would change this is not "is it possible" but
 "may an addon shadow the user's TriggerKeys setting", which is a separate ruling, not a
 measurement.
 
-### E5-6 The shared rule now answers the compound — and what each frontend owes
+### KEY-ASSIGN-6 The shared rule now answers the compound — and what each frontend owes
 
 **Engine (changed 2026-10-31, verified here).** `HUNMIN_KEY_LANGUAGE_CHORD = 4` is
 appended to `hunmin_key_action` (`libhunmin/include/hunmin.h`) and
@@ -2228,7 +2228,7 @@ route the Han/Eng press through it. That routing *is* the per-frontend work:
 | frontend | what it owes | the test that would settle it |
 |---|---|---|
 | Android | seed the layer's table from its default and its store (`..._special_bind`), register a host whose `perform` starts the recorder, and stop letting the action loop answer before the engine: the `HANGUL_ENG` match must build the event with `languageKey = true` and the metaState-derived `mods`, then call `..._special()` — `>0` serviced, `0` not a compound, `-1` refused (pass the key through) | a `HunminAdapterTest` case: `layerClassify` with `languageKey=1, mods=ALT` → `4`, plus a service-level case that a bound function is performed and the language did **not** toggle. There is no substitute for the JVM run: `./gradlew :app:testDebugUnitTest` needs JDK + SDK 35, and this host has neither (only `platforms/android-30`) |
-| fcitx5 | three things before any test can pass: report `language_key = 1` for the `Hangul` keysym, stop returning early on releases (a hold state needs the release), and get the keysym past fcitx's trigger (`TriggerKeys` or a `PreInputMethod` watcher — §E5-2 addendum). Then the same three calls as Android, with a host that refuses `VOICE` (`supports()` → 0), because there is no recorder on the platform | a tier-D1 case in `testhunmin`: feed `FcitxKey_Hangul` with the Alt state and assert `..._special()` returns the bound function and the refusal path returns `-1`, plus a release-order case. Not writable here: no fcitx5 tree on this host |
+| fcitx5 | three things before any test can pass: report `language_key = 1` for the `Hangul` keysym, stop returning early on releases (a hold state needs the release), and get the keysym past fcitx's trigger (`TriggerKeys` or a `PreInputMethod` watcher — §KEY-ASSIGN-2 addendum). Then the same three calls as Android, with a host that refuses `VOICE` (`supports()` → 0), because there is no recorder on the platform | a tier-D1 case in `testhunmin`: feed `FcitxKey_Hangul` with the Alt state and assert `..._special()` returns the bound function and the refusal path returns `-1`, plus a release-order case. Not writable here: no fcitx5 tree on this host |
 
 **The dispatch has a home too, ruled the same day** (the maintainer's paragraph quoted in
 `docs/DESIGN-MODES.md` §3): the frontend supplies the key codes and the function
@@ -2257,7 +2257,7 @@ Shift+한/영 is not a dead key.
 The Shift question that used to sit here is therefore closed: the shipped table is Alt/Ctrl,
 and Shift is a free slot a frontend or a store may bind, not the default for either function.
 
-### E5-7 Provenance
+### KEY-ASSIGN-7 Provenance
 
 - Host: Linux, worktree
   `~/orca/workspaces/hunmin/modes-ruling-the-han-eng-key-assignment-e5-singl-2`, branch
@@ -2268,13 +2268,13 @@ and Shift is a free slot a frontend or a store may bind, not the default for eit
   (`47 keys used across 15 layouts (47 printable, 0 named)`), and it skips both
   platform-file checks on this host; a JSON read of every `libhunmin/data/layouts/*.json`
   for `keys` and `flags`; a constant-pool parse of `android.jar` (API 30) for the
-  `KEYCODE_*` values quoted in §E5-0.
+  `KEYCODE_*` values quoted in §KEY-ASSIGN-0.
 - Read, not executed, labelled as such: the TSF behaviour is read from
   `keydispatch.cpp` / `keybinding.cpp` / `tsf.cpp` on Linux — no Windows host was used
   here, so the transient-chord interception is the code's shape, corroborated by the
   2026-10-18 record, not a fresh run. Android's on-device behaviour is likewise unrun: no
   device or emulator.
-- The fcitx5 half (§E5-2 addendum) is read from upstream source, fetched 2026-10-31 from
+- The fcitx5 half (§KEY-ASSIGN-2 addendum) is read from upstream source, fetched 2026-10-31 from
   `gitlab.com/fcitx/fcitx5` (`master`): `src/lib/fcitx-utils/keysym.h`, `key.cpp`,
   `src/lib/fcitx/instance.h`, `instance.cpp`, `globalconfig.cpp`; and
   `gitlab.com/fcitx/fcitx5-hangul` `src/engine.cpp` for the prior-art check. LGPL-2.1 — read
@@ -2282,9 +2282,9 @@ and Shift is a free slot a frontend or a store may bind, not the default for eit
   this box (no cmake, no headers), so every claim in that addendum is code-shape, not
   observed keystrokes. The version the tree requires (>= 5.1.13) is what CI builds.
 - Changed files: `docs/OPTIONS-MEASURED.md` (this section and the header table),
-  `docs/SPEC-MODES.md` §E5 and `docs/DESIGN-MODES.md` §3 (a one-line pointer each —
+  `docs/SPEC-MODES.md` §MODES-key-assignment and `docs/DESIGN-MODES.md` §3 (a one-line pointer each —
   no requirement text moves).
-- Changed by §E5-6 (engine): `libhunmin/include/hunmin.h` (the appended enum value),
+- Changed by §KEY-ASSIGN-6 (engine): `libhunmin/include/hunmin.h` (the appended enum value),
   `libhunmin/src/buffered_preedit.c` (`classify`), `libhunmin/tests/key-rule-test.cpp`
   (the pin, updated). Verification: a standalone C probe compiled against
   `libhunmin/src/*.c` + `third_party/cJSON/cJSON.c` with
@@ -2293,7 +2293,7 @@ and Shift is a free slot a frontend or a store may bind, not the default for eit
   probe is scratch, not committed: the repo's copy of the same matrix is the gtest case,
   and it was not compiled here.
 - **Fixed after it, as its own change with its own verification** (it neither depended on
-  the E5 ruling nor was blocked by it): `tools/keymap-fixture.py`'s circular
+  the KEY-ASSIGN ruling nor was blocked by it): `tools/keymap-fixture.py`'s circular
   `ANDROID_UNREACHABLE` claim, its missing `XK_*` header support, and the false sentence
   the pair kept alive in `docs/TESTING.md`. Planted-failure checked, not just green.
 - Issue #159 stays open and decision-gated: nothing here chooses, and a ruling is the
@@ -3325,7 +3325,7 @@ differs is where the segmentation lives and what it costs to build:
 
 What this measurement does **not** settle, and no reading of it should pretend
 to: the pass-line population and numeric line (a ruling, shaped like Track 2's
-G1/G2 on a pinned corpus); candidate rank and therefore the paging term; the
+INDICATOR-no-net-loss/INDICATOR-pool-capture on a pinned corpus); candidate rank and therefore the paging term; the
 re-open behaviour per frontend; gloss coverage for partial candidates
 (`docs/HANJA-GLOSS-DESIGN.md`, separate open item); and the engine-side
 implementation cost beyond the probe timing (the consumed-length ABI shape is

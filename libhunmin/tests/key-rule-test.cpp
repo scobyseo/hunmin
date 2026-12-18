@@ -369,7 +369,7 @@ TEST_F(KeyRuleTest, ComposingIsTheInFlightSyllableOnly) {
     EXPECT_STREQ(hunmin_buffered_preedit_composing(l_), "ㄴ") << "reading the halves must not consume";
 }
 
-/* ---- the compound press's dispatch (E5, ruled 2026-10-31) ------------------ */
+/* ---- the compound press's dispatch (MODES-key-assignment, ruled 2026-10-31) ------------------ */
 
 TEST_F(KeyRuleTest, TheEngineResolvesAndServicesTheCompoundPress) {
     /* The engine ships the ruled defaults (Table A), so three frontends that
@@ -646,7 +646,7 @@ TEST_F(KeyRuleTest, TheHookIsDecidedBeforeTheBufferIsFed) {
     type(on, "hello");
     /* A syllable is in flight (the whole word is only visible at the boundary:
      * `composing` is the in-flight syllable, and on this layer `display` shows
-     * the judged language per key, E6's default). */
+     * the judged language per key, MODES-display-flicker's default). */
     ASSERT_FALSE(std::string(hunmin_buffered_preedit_composing(on)).empty()) << "premise: a word is composing";
 
     hunmin_key_result press{};

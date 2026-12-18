@@ -87,7 +87,7 @@ unchanged — but the boundary rule assumes the fused copy is still there.
 
 ## The automatic switch, measured live (2026-11-02, issue #216)
 
-ReqMode8's E1 line is judged in the mock; what the client does with the keys was not.
+ReqMode8's MODES-symmetric-rule line is judged in the mock; what the client does with the keys was not.
 This section is the live round: one host, one control, the same keystrokes with
 the switch ON and OFF, and the caret, the undo unit and the selection compared as
 numbers instead of described.
@@ -118,7 +118,7 @@ python3 tools/tsf-autoswitch-round.py --switch on  --layout dubeolsik --keys '{L
 python3 tools/tsf-autoswitch-round.py --switch off --layout dubeolsik --keys '{L}English ' --out build-tsf-round/off
 ```
 
-`{L}` is the 한/영 key (`docs/SPEC-MODES.md` §E5); everything else is typed.
+`{L}` is the 한/영 key (`docs/SPEC-MODES.md` §MODES-key-assignment); everything else is typed.
 
 ### What the engine's delivery costs, and what it does not
 
@@ -219,8 +219,8 @@ in here:
 
   Cause, attributed 2026-11-07 (issue #221): the layer, not the adapter.
   The adapter's log line prints `ComposeDisplay()`, which is the layer's
-  `build_preedit` — and in Latin mode its `judged_display` branch (E1 +
-  E6's per-key default) answers the Hangul reading whenever the prefix is not
+  `build_preedit` — and in Latin mode its `judged_display` branch (MODES-symmetric-rule +
+  MODES-display-flicker's per-key default) answers the Hangul reading whenever the prefix is not
   a dictionary word and the reading is well-formed syllables. At `l` that is
   `Engl` (not a word) over `뚜히` (two syllables); at `i` the reading gains a
   dangling 초성 and stops being well-formed, so the display falls back to
@@ -233,7 +233,7 @@ in here:
   pins the per-key sequence (`E En Eng 뚜히 Engli Englis English`) and that
   the boundary timing shows `Engl` at that key with the same delivered
   text. No TSF code change follows from this attribution: the ruled options
-  are the timing default itself (`judge_timing`, E6) and the E1 per-key
+  are the timing default itself (`judge_timing`, MODES-display-flicker) and the MODES-symmetric-rule per-key
   rule, and changing either is a ruling, not a fix — the priced Hangul
   direction of the same flicker was priced in the withdrawn boundary paper
   (`tools/modes-boundary-probe.py` re-derives it), and its Latin direction is the

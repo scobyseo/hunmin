@@ -182,7 +182,7 @@ composing).
 - **Gap 3 — no hint reaches the keypad at all.** Numeric, phone and datetime
   fields get the full Hangul/English keypad; the hint is unread except for the
   secure guard.
-- **Risk finding — the trace recorders do not consult the guard.** The tier E3
+- **Risk finding — the trace recorders do not consult the guard.** The Bluetooth-keyboard tier
   and UI trace recorders (`HunminTraceRecorder`, `UiTraceRecorder`) log what
   is typed when a trace is enabled, and neither checks `isSecureEditor`
   (`engine-measured`: no secure reference in either file). An evaluation
@@ -206,13 +206,13 @@ then answers exactly three questions, all frontend-local:
 | mode | detection signal | key surface | composition / autoswitch | indicator | return path | engine involvement | tests (§11) | other frontends |
 |---|---|---|---|---|---|---|---|---|
 | plain text | class TEXT, benign variation | the decided picture (KP13) | full; autoswitch per the engine's own state | today's strip | — | full | today's tiers | n/a (baseline) |
-| numeric | class NUMBER (any variation/flag) | the numeric pad (§6, open ruling R1) | none on the pad — keys commit directly (KP11 seam) | strip unchanged; pad is its own indication | the mode-slot key (KP9 slot), like fcitx5-android's `ABC` | none (open R3: an engine mode flag would need a ruling) | E1 policy table; E2E numeric round | fcitx5 `CapabilityFlag::Digit/Number` exists (§12) |
-| phone | class PHONE | the numeric pad reused (open R1: vs a telpad) | none | as numeric | as numeric | none | E1; E2E | fcitx5: no phone capability bit measured |
-| datetime | class DATETIME (3 variations) | the numeric pad, delimiter emphasis per variation (HeliBoard's measured adaptation) — or plain text (open R2) | none on the pad | as numeric | as numeric | none | E1; E2E | none found |
-| password | text 0x80/0x90 **and (open R4) web 0xe0, number 0x10** | the English QWERTY page, 한/영 inert — §7 | none: keys forward raw (already true); no judgement runs (the engine never sees a key) | the strip must show the forced state (open R6) | the next field; no in-field return (the editor asked for it) | none beyond today's guard | SecureEditorTest extension; E2E secure round | fcitx5 `CapabilityFlag::Password`; TSF `InputScope` |
-| email | text 0x20 / web 0xd0 | text keypad; optional domain-key tweak (AOSP precedent, open) | full, judgement open (R5) | today's | — | unchanged | E2E optional | fcitx5: no measured bit |
-| URI | text 0x10 | text keypad | full, judgement open (R5) | today's | — | unchanged | E2E optional | as email |
-| raw editor | `TYPE_NULL` | text keypad (open R7: raw keys?) | today: composes; fcitx5-android measured: raw | today's | — | today's | E2E probe round (open) | fcitx5 honours raw on desktop? unmeasured |
+| numeric | class NUMBER (any variation/flag) | the numeric pad (§6, open ruling HINT-numeric-surface) | none on the pad — keys commit directly (KP11 seam) | strip unchanged; pad is its own indication | the mode-slot key (KP9 slot), like fcitx5-android's `ABC` | none (open HINT-engine-role: an engine mode flag would need a ruling) | unit tier policy table; E2E numeric round | fcitx5 `CapabilityFlag::Digit/Number` exists (§12) |
+| phone | class PHONE | the numeric pad reused (open HINT-numeric-surface: vs a telpad) | none | as numeric | as numeric | none | unit tier; E2E | fcitx5: no phone capability bit measured |
+| datetime | class DATETIME (3 variations) | the numeric pad, delimiter emphasis per variation (HeliBoard's measured adaptation) — or plain text (open HINT-numeric-key-set) | none on the pad | as numeric | as numeric | none | unit tier; E2E | none found |
+| password | text 0x80/0x90 **and (open HINT-password-surface) web 0xe0, number 0x10** | the English QWERTY page, 한/영 inert — §7 | none: keys forward raw (already true); no judgement runs (the engine never sees a key) | the strip must show the forced state (open HINT-forced-mode-indicator) | the next field; no in-field return (the editor asked for it) | none beyond today's guard | SecureEditorTest extension; E2E secure round | fcitx5 `CapabilityFlag::Password`; TSF `InputScope` |
+| email | text 0x20 / web 0xd0 | text keypad; optional domain-key tweak (AOSP precedent, open) | full, judgement open (HINT-email-uri-judgement) | today's | — | unchanged | E2E optional | fcitx5: no measured bit |
+| URI | text 0x10 | text keypad | full, judgement open (HINT-email-uri-judgement) | today's | — | unchanged | E2E optional | as email |
+| raw editor | `TYPE_NULL` | text keypad (open HINT-type-null: raw keys?) | today: composes; fcitx5-android measured: raw | today's | — | today's | E2E probe round (open) | fcitx5 honours raw on desktop? unmeasured |
 | other text variations (`PERSON_NAME`, `FILTER`, `PHONETIC`, …) | variation bits | the text keypad — no distinct surface; listed so the matrix is closed | full | today's | — | unchanged | none | n/a |
 
 The matrix's central claim, priced once and not per row: **the engine is
@@ -255,7 +255,7 @@ shape: the `symbols.json` shape verbatim (`rows` of `kind: symbols/function`,
 mode-slot key as `function` `language-toggle` (KP9: the same slots as every
 mode).
 
-### 6.3 Two concrete key-surface shapes (provisional, for R1/R2)
+### 6.3 Two concrete key-surface shapes (provisional, for HINT-numeric-surface/HINT-numeric-key-set)
 
 Both draw the owner's full set; they differ in geometry ancestry.
 
@@ -291,7 +291,7 @@ KP9 slots exactly, at the cost of 10 narrow symbol targets (~30 dp, the
 density KP6 already accepted for the symbol page). The recommendation is N1
 with the N2 mode row, because the pad is a different task (math and delimiters,
 not typing words) and its geometry ancestor should be the calculator, not the
-text picture — but this is exactly what R1 asks.
+text picture — but this is exactly what HINT-numeric-surface asks.
 
 ### 6.4 Entry, return, and what the engine never sees
 
@@ -312,7 +312,7 @@ text picture — but this is exactly what R1 asks.
   engine tier. The hardware path is untouched (KP17's independence), so a
   physical keyboard on a NUMBER field keeps its existing behavior.
 - **Space**: none on the pad (numbers need none; HeliBoard's number keyboard
-  has no space, fcitx5-android keeps a mini one — open, listed for R1).
+  has no space, fcitx5-android keeps a mini one — open, listed for HINT-numeric-surface).
 
 ## 7. Password
 
@@ -343,7 +343,7 @@ the owner's case states the requirement: "force English input."
 | strategy | what it is | price | verdict-shape |
 |---|---|---|---|
 | **adapter boundary (frontend-only)** | `onStartInput` sets the page + raw-forward policy; the engine never learns the field is secure | none beyond today's code; every mode in §5 composes from the same two seams | recommended; no ABI, no schema, no ReqMode contact |
-| **shared-layer mode flag (engine option)** | an `hunmin_ic` option, e.g. `"secure"`, that suppresses composition engine-side | a new ABI value + a composition-path change in the engine; it is NOT a judgement rule (a suppressed pipeline judges nothing), but it is an engine behavior shaped by a frontend hint — the class of change AGENTS.md's hard rules want justified in a SPEC first | ruled only if a cross-frontend contract is wanted (R3); the fcitx5/TSF signals exist (§12) so the want is real but not measured |
+| **shared-layer mode flag (engine option)** | an `hunmin_ic` option, e.g. `"secure"`, that suppresses composition engine-side | a new ABI value + a composition-path change in the engine; it is NOT a judgement rule (a suppressed pipeline judges nothing), but it is an engine behavior shaped by a frontend hint — the class of change AGENTS.md's hard rules want justified in a SPEC first | ruled only if a cross-frontend contract is wanted (HINT-engine-role); the fcitx5/TSF signals exist (§12) so the want is real but not measured |
 | **raw pass unchanged, no surface forcing** | Gap 2 stays | none | the thing the owner's case asks to end |
 
 ### 7.4 The guard bits (with the strategy above, both are one-line findings)
@@ -356,7 +356,7 @@ the owner's case states the requirement: "force English input."
   finding** (§4) needs the guard to see PIN fields too, so the widening covers
   it.
 - `TYPE_NULL` stays **out** of the secure guard — the guard's own comment
-  records why (a wrong guess kills a plain editor), and TYPE_NULL is R7's own
+  records why (a wrong guess kills a plain editor), and TYPE_NULL is HINT-type-null's own
   question, not a password one.
 
 ### 7.5 The password-specific risks
@@ -380,14 +380,14 @@ the owner's case states the requirement: "force English input."
 
 - **Phone**: reuse the numeric pad (recommended: fewer surfaces, KP9's
   consistency, and a phone number is digits plus `-` which the pad carries) vs
-  a dedicated telpad (HeliBoard's precedent, its own symbols page). R1.
+  a dedicated telpad (HeliBoard's precedent, its own symbols page). HINT-numeric-surface.
 - **Datetime**: fcitx5-android and FlorisBoard give it the text keyboard;
   HeliBoard adapts the number keyboard's delimiters (`/` for date, `:` for
   time — measured). Cheapest honest option: the numeric pad with the
-  variation's delimiter emphasized (KP3's emphasis, not repositioning). R2.
+  variation's delimiter emphasized (KP3's emphasis, not repositioning). HINT-numeric-key-set.
 - **Email / URI**: keep the text keypad. Two open sub-questions: (a) does the
   judgement/autoswitch stay on (an email is Latin in practice, but the
-  judgement exists precisely so the person does not toggle — R5); (b) an
+  judgement exists precisely so the person does not toggle — HINT-email-uri-judgement); (b) an
   optional AOSP-style domain-key tweak (the `.com` on the comma slot,
   `MODE_EMAIL`'s measured precedent) — presentation sugar, listed for
   completeness.
@@ -395,27 +395,27 @@ the owner's case states the requirement: "force English input."
   today composes in such editors (the guard's deliberate exclusion). Terminal
   emulators and games set it; composing Hangul in a terminal is usually RIGHT
   (the terminal is a text editor), which is why the guard's comment chose
-  fail-open. R7 exists because the two readings are both defensible and the
+  fail-open. HINT-type-null exists because the two readings are both defensible and the
   choice is the maintainer's.
 - **Caps flags** (`CAP_CHARACTERS/WORDS/SENTENCES`, `initialCapsMode`): could
   arm the one-shot shift at session start. Small, optional, listed so it is
   not lost; no recommendation until the numeric/password work is ruled.
 
-Status note (2026-11-29): the maintainer ruled **R3 = A1** — the frontend
+Status note (2026-11-29): the maintainer ruled **HINT-engine-role = A1** — the frontend
 owns the modes, and the DECISION LOGIC is shared as pure code across
-frontends; no engine mode flag, no ABI change. R1, R2, R4–R8 stay open.
+frontends; no engine mode flag, no ABI change. HINT-numeric-surface, HINT-numeric-key-set, HINT-password-surface–HINT-enter-keycap-and-caps stay open.
 
 ## 9. Ruling questions (the maintainer decides; the findings above are inputs)
 
 These are recorded open questions in the issue's analysis-first contract. No
 option is picked here.
 
-- **R1 — the numeric surface**: adopt a numeric pad (N1 or N2, §6.3)? and do
+- **HINT-numeric-surface — the numeric surface**: adopt a numeric pad (N1 or N2, §6.3)? and do
   phone fields share it (recommended shape) or get a telpad?
-- **R2 — the numeric key set**: which of the owner's `+ - / * =` and
+- **HINT-numeric-key-set — the numeric key set**: which of the owner's `+ - / * =` and
   `. , : ; ( ) [ ]` sit on keys (and where, per §6.3) vs gesture alternates
   (KP7's open exception cells)? and does datetime emphasize its delimiter?
-- **R3 — the engine's role — RULED A1 (2026-11-29)**: the maintainer chose
+- **HINT-engine-role — the engine's role — RULED A1 (2026-11-29)**: the maintainer chose
   the frontend-local design and, on the cost question, chose to **increase
   shared code**: each frontend reads its own signal and maps it to a common
   `EditorHint` value, then a SINGLE pure policy function (shared header,
@@ -424,16 +424,16 @@ option is picked here.
   signal lifecycle) stays platform-local. Ruled OUT: an engine option / SPEC
   entry / ABI symbol for the mode (the old B strategy). The ruling applies to
   #343 (fcitx5/IBus) and #344 (TSF), which share the policy function.
-- **R4 — the password surface**: English page + inert 한/영 (§7.2's
+- **HINT-password-surface — the password surface**: English page + inert 한/영 (§7.2's
   recommendation), hidden keys, or status quo? and do the guard widenings
   (`WEB_PASSWORD`, number-password) land?
-- **R5 — judgement in email/URI fields**: stay on (the judgement's own
+- **HINT-email-uri-judgement — judgement in email/URI fields**: stay on (the judgement's own
   reason) or force English there too?
-- **R6 — the forced-mode indicator**: what the strip shows while a hint
+- **HINT-forced-mode-indicator — the forced-mode indicator**: what the strip shows while a hint
   forces a state (so a dead 한/영 tap is explained, not mysterious).
-- **R7 — `TYPE_NULL`**: compose (today, fail-open) or raw (fcitx5-android's
+- **HINT-type-null — `TYPE_NULL`**: compose (today, fail-open) or raw (fcitx5-android's
   measured choice)?
-- **R8 — optional, noted for completeness**: the enter keycap label following
+- **HINT-enter-keycap-and-caps — optional, noted for completeness**: the enter keycap label following
   `imeOptions`' action (완료/이동/검색…), and caps-flag auto-arm. No
   recommendation; neither blocks anything above.
 
@@ -469,13 +469,13 @@ mapping, and the design's no-engine claim is itself the thing to pin:
 
 | what | where | shape |
 |---|---|---|
-| the inputType→mode classification (all modes, the constants asserted) | tier E1 (JVM) | the SecureEditorTest method: javap-verified constants, pure-function decision table, planted regressions per mode |
-| the page policy (secure→English page, numeric→pad, KP9 return memory) | tier E1 | `KeypadState`/pure-model decision tests, the `KeypadModelTest` family |
+| the inputType→mode classification (all modes, the constants asserted) | unit tier (JVM) | the SecureEditorTest method: javap-verified constants, pure-function decision table, planted regressions per mode |
+| the page policy (secure→English page, numeric→pad, KP9 return memory) | unit tier | `KeypadState`/pure-model decision tests, the `KeypadModelTest` family |
 | the numeric data contract (`numeric.json`: shape, provenance, id vocabulary) | ctest data check | the `tools/symbol-data-check.py` family, one row per asset |
 | numeric round: pad auto-shows in a NUMBER field, digits and symbols land, return key works | tier E2E | the fixture editor `org.hunmin.testeditor` already has `numberEditor`; the existing uiautomator round shape |
 | secure round: English page forced, raw Latin in the editor, 한/영 inert, trace skipped | tier E2E | the existing Espresso/E2E secure round extended |
 | the engine's non-involvement | tier B/A | `abi` and `schema-contract` unchanged — the negative assertion is the design's claim; the ABI symbol list and the engine data dir gain nothing |
-| email/URI/TYPE_NULL once ruled | E2E or E1 | per the ruling; TYPE_NULL is a device probe |
+| email/URI/TYPE_NULL once ruled | E2E or the unit tier | per the ruling; TYPE_NULL is a device probe |
 
 Nothing here adds an engine test, an ABI symbol, or a layout-data schema
 change — if implementation discovers it needs one of those, that is a finding
@@ -501,7 +501,7 @@ measures: **all of them, for the first ship.**
   frontend-owned; if a ruling later wants the same suppression on the desktop,
   each frontend reads its own signal and applies the same two policies, with
   no shared code forced by it (FE10's corpus already carries the cross-
-  frontend equivalence where it matters). Only R3's cross-frontend mode
+  frontend equivalence where it matters). Only HINT-engine-role's cross-frontend mode
   contract would move any of this into the engine — and that is priced in
   §7.3, not chosen here.
 
@@ -517,22 +517,22 @@ per-platform measurement tables live in those issues, not here.
 The maintainer asked to finish #333's Android half; the desktop halves stay
 with #343/#344 (the parallel-work split above). Choices marked PROVISIONAL
 below are the analysis's recommendations, implemented on that instruction —
-they are **not** recorded as maintainer rulings. R1, R2, R4–R8 remain open;
-R3 is ruled A1.
+they are **not** recorded as maintainer rulings. HINT-numeric-surface, HINT-numeric-key-set, HINT-password-surface–HINT-enter-keycap-and-caps remain open;
+HINT-engine-role is ruled A1.
 
 | What | Where | State |
 |---|---|---|
-| Shared hint vocabulary + the one bypass decision | `frontends/android/app/src/main/java/org/hunmin/ime/EditorHintPolicy.kt` (`EditorHint`, `bypassComposition`) | R3 ruled; Kotlin is this frontend's copy of the shared contract (see the porting note below) |
+| Shared hint vocabulary + the one bypass decision | `frontends/android/app/src/main/java/org/hunmin/ime/EditorHintPolicy.kt` (`EditorHint`, `bypassComposition`) | HINT-engine-role ruled; Kotlin is this frontend's copy of the shared contract (see the porting note below) |
 | `EditorInfo.inputType` → `EditorHint` | `HunminInputMethodService#hintForInputType` | implemented; fail-open `PLAIN` for unknown bits |
 | Secure guard goes through the shared decision | `HunminInputMethodService#isSecureEditorInputType` | implemented; widened to `textWebPassword` (0xe0) and `numberPassword` (0x10) — Gap 1 closed |
 | Trace never opens in a bypassed editor | `HunminInputMethodService#openTrace`, `#resumeTraceIfEnabled` | implemented — the risk finding closed; the key trace also cannot fire because a bypassed key never reaches `HunminAdapter#onKey` |
-| Password surface | `KeypadView#setHint`, `#tap` | PROVISIONAL R4: English QWERTY page, 한/영 inert (not hidden — KP13 slots survive) |
-| Numeric pad, data home | `assets/keypad/numeric.json`, `tools/symbol-data-check.py#validate_numeric`, `KeypadModel#numericRows` | PROVISIONAL R1/N1 + R2: the owner's 23 keys in calculator geometry; app-read data (KP11), engine uninvolved; ctest `keypad-symbol-data` pins the inventory |
+| Password surface | `KeypadView#setHint`, `#tap` | PROVISIONAL HINT-password-surface: English QWERTY page, 한/영 inert (not hidden — KP13 slots survive) |
+| Numeric pad, data home | `assets/keypad/numeric.json`, `tools/symbol-data-check.py#validate_numeric`, `KeypadModel#numericRows` | PROVISIONAL HINT-numeric-surface/N1 + HINT-numeric-key-set: the owner's 23 keys in calculator geometry; app-read data (KP11), engine uninvolved; ctest `keypad-symbol-data` pins the inventory |
 | Automatic entry / positional return | `HunminInputMethodService#refreshKeypad`, `KeypadState#enterNumeric` | implemented: NUMBER/PHONE/DATETIME editors open the pad; the mode-slot key restores the original mode (KP9) |
 | Gestures on the pad | `KeypadView#fireGesture` | deliberately NONE (other than KP14's swipe-left): the pad has no shift row and no symbol-set cycle |
 
 Verification measured 2026-11-29: `python3 tools/symbol-data-check.py` clean
-(23 numeric symbols + negative selfcheck fixtures); tier E1
+(23 numeric symbols + negative selfcheck fixtures); the unit tier
 (`bash tools/android-unit.sh`, build dir `build-mingw`) **225/225 passed** —
 the new tests are `EditorHintPolicyTest` (the shared decision table), two
 `SecureEditorTest` cases (the widened guard, the full classifier) and two
@@ -543,7 +543,7 @@ board error, unrelated).
 **Device E2E measured 2026-11-29.** `tools/android-e2e.sh x86_64` PASS
 includes two new rounds: a NUMBER field shows the pad, commits digits (`12`),
 and its mode slot returns to the text keypad; a password field shows the
-English page with an inert 한/영 and receives a keystroke. E2 requires an
+English page with an inert 한/영 and receives a keystroke. The end-to-end tier requires an
 accelerated AVD and the tier skips by design when no device is available;
 per-host accelerator state belongs in the host fact file, not here.
 
@@ -551,7 +551,7 @@ Three device findings, recorded rather than hidden:
 
 1. The first numeric round read `''`: `commitSymbolFromTouch` validated the
    key against every symbol page except the new numeric one. Fixed; E2E then
-   read the field's own text. E1 could not catch this — the seam is a service
+   read the field's own text. The unit tier could not catch this — the seam is a service
    method, not a pure model — which is why the device round was worth running.
 2. A `TYPE_CLASS_NUMBER` EditText's own `NumberKeyListener` filters `+` out
    of committed text (measured: `1` where the pad sent `1+`). The pad still
@@ -560,14 +560,14 @@ Three device findings, recorded rather than hidden:
    silently work around.
 3. A `textPassword` EditText masks its text to `•` in uiautomator's hierarchy,
    so E2E asserts the surface and that a keystroke arrived; the raw Latin
-   identity stays E1's `SecureEditorTest` contract. An MSYS bash bracketed
+   identity stays the unit tier's `SecureEditorTest` contract. An MSYS bash bracketed
    Hangul range matches `•` too (measured) — no byte-range assertion was kept.
 
 `field_text()` in the E2E harness was also changed to read the FOCUSED
 EditText: with three fixture fields the old "first EditText" reading silently
 reported the wrong field.
 
-**Porting note (R3=A1, consolidated).** The decision is one core-owned pure
+**Porting note (HINT-engine-role=A1, consolidated).** The decision is one core-owned pure
 contract: `libhunmin/include/hunmin/editor_hint.h` defines the closed
 `hunmin_editor_hint` vocabulary and `hunmin_editor_hint_should_bypass_engine()`.
 Android maps `EditorInfo.inputType` into that vocabulary and this Kotlin file

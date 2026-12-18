@@ -78,7 +78,7 @@ int hunmin_tsf_keybindings_parse(const char *list, HunminKeyCombo *out, int cap)
  * injects state, so the point of truth stays outside this module. */
 int hunmin_tsf_keybindings_match(const HunminKeyCombo *bindings, int count, unsigned int vk, unsigned int modsState);
 
-/* The platform's word for a key (docs/SPEC-MODES.md §E5, ruled 2026-12-13,
+/* The platform's word for a key (docs/SPEC-MODES.md §MODES-key-assignment, ruled 2026-12-13,
  * issue #375: the compound's base is the CONFIGURED key and the settings row
  * names it). Writes a UTF-8 name into buf and returns it; an unknown vk prints
  * its number so the row is never empty or wrong about which key. */

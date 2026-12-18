@@ -119,7 +119,7 @@ down. So the budgets are enforced, not aspirational:
 | the `linux` CI job, wall clock | **3 min** | `.github/workflows/ci.yml` |
 
 The 3-minute job ceiling is met by two levers, both measured in
-`docs/CI-TIMING.md` §5: excluding tier E1 from the linux job's suite (ctest
+`docs/CI-TIMING.md` §5: excluding the unit tier from the linux job's suite (ctest
 269 s → ~37 s, because the `android` job already runs those tests) and, since
 issue #322, installing the **distro** fcitx5 via apt instead of building 5.1.13
 from source (the floor is now 5.1.7, which Ubuntu 24.04 ships). The 197 s
@@ -138,7 +138,7 @@ the test genuinely cannot be made cheap, it belongs in the `slow` tier and the
 budget line moves with a measurement recorded next to it, not by feel.
 
 **Local and CI do not measure the same suite, and the script says so rather
-than hiding it.** tier E1 registers only where `ANDROID_HOME` is set, so a
+than hiding it.** The unit tier registers only where `ANDROID_HOME` is set, so a
 host without the Android SDK never sees its ~232 s; tier D3 skips on the
 runner image, so CI never pays for what local runs. A green local run is
 therefore not by itself evidence about the CI budget — read the delta the
@@ -271,6 +271,10 @@ Two rules follow from this and they are not optional:
 - 빌드·테스트 명령의 출력을 파이프로 걸러 호출하지 않는다. 전체 출력을 파일로 남기고(`… 2>&1 | tee /tmp/build.log`) 그 파일에서 원인을 찾는다. 한 줄로 줄인 실패는 원인을 지워서, 같은 빌드를 다시 돌리게 만든다.
 - 재빌드가 필요한 실험을 설계하지 않는다. 확인할 분기는 런타임 인자나 플래그로 두고 한 번 빌드해 양쪽을 돌린다. 실험 코드는 결과를 로그로 남기고, 답이 나오면 되돌린다.
 - Android 계측 테스트 메서드 이름에 공백을 넣지 않는다. 백틱 이름은 DEX `SimpleName` 제약으로 R8에서 빌드가 실패한다.
+- 식별자(REQ id, KP id, E 번호, 이슈 번호, 도구 이름)는 답변에서 처음 쓸 때 그것이 가리키는 것을 함께 적는다. 독자가 다른 문서를 열지 않고 읽을 수 있어야 한다.
+- 답변에서 묶음에 이름을 새로 붙이지 않는다("층", "단계", "레이어" 등). 묶음에 무엇이 들어 있는지 직접 적는다.
+- "게이트"는 릴리스 전에 모든 테스트가 통과해야 한다는 뜻으로만 쓴다. 그 밖의 것은 무엇을 확인하는지와 누가 판단하는지를 적는다.
+- 보내기 전에, 답변에 쓴 식별자를 모두 나열하고 각각 뜻이 적혀 있는지 확인한다.
 - **Keep the documents consistent, and ask when two disagree.** Where two
   documents contradict, do not pick the newer one — the older may encode a
   decision, or the newer measurement may be wrong.
@@ -293,6 +297,16 @@ Two rules follow from this and they are not optional:
   write the full name — `국립국어원` / National Institute of Korean Language,
   never `NIKE` or `NIKL`. `docs/GLOSSARY.md` is the reference; `docs-lint`
   warns on the two wrong forms because this file names them in order to ban them.
+- **A new id is `<AREA>-<descriptive-slug>`, never a lone letter plus a number.**
+  A decision item, experiment, hypothesis, indicator or track is named for what it
+  is — `MODES-display-flicker`, `DECISION-more-data-meaning`,
+  `HINT-password-surface`, `TRACK-linux-standalone-ime`, `INDICATOR-pool-capture` —
+  because `E6` meant a SPEC-MODES item, an Android test tier and a plan experiment
+  at the same time, and every reader had to ask which one. **Requirement ids that
+  `docs/REQ-MAP.md` checks by number keep their numbers** (`ReqMode*`, `KP*`, `FE*`,
+  `REL*`, `TSF*`) and are named at first use; a shorthand such as `R11` is expanded
+  to `ReqMode11`, not renamed. The retired numeric ids are mapped in
+  `docs/GLOSSARY.md` §"renamed identifiers".
 - **Push follows the request.** "Create a PR" or "merge this" is itself
   explicit permission to push that task branch to the remote and to update the
   same branch/PR while the request is active; do not ask again for each push.

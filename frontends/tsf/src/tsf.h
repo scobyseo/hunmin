@@ -401,7 +401,7 @@ private:
     /* The same key with ANY modifiers held: the compound press's entry point. */
     bool IsLanguageKeyVk(WPARAM wParam);
     void ApplyModeToggle(ITfContext *pic, WPARAM wParam, LPARAM lParam, BOOL *pfEat);
-    /* The compound press (SPEC-MODES §E5, ruled 2026-10-31): a chord modifier
+    /* The compound press (SPEC-MODES §MODES-key-assignment, ruled 2026-10-31): a chord modifier
      * held with the Han/Eng key carries a special function instead of switching
      * languages. The BINDING is the engine's value, so the adapter translates
      * (mods, shift) into the shared key event and asks the layer which function

@@ -46,7 +46,7 @@ Two negative results matter as much as the positives:
   of it, and the repo's rule about stated premises is why this says so instead of
   assuming. What would settle it: a D2 UI capture per host with a list open
   (`docs/DESIGN-FRONTEND.md`'s tier). Until then the safe shape for proposal (2) is
-  one of our own E5 special-function chords, which no host claims and every
+  one of our own MODES-key-assignment special-function chords, which no host claims and every
   frontend resolves through one table.
 
 ## 2. What the survey settles (facts, not rulings)
@@ -89,7 +89,7 @@ Two negative results matter as much as the positives:
 | proposal | prior art says | the cheapest thing to try, from this survey |
 |---|---|---|
 | (1) show the alternative | predictions-as-candidates is the shipped convention; nothing rewrites the composing run until the person asks | reuse the **hanja candidate list** path: publish the other-language reading as candidate 0; picking it commits it (already implemented end-to-end on fcitx5/IBus/Android) |
-| (2) convert on a key | Mozc's `F9`/`F10` and the Korean Hanja key are the same gesture; `Tab` carries a different job in each system surveyed (our hosts unmeasured) | add one E5 special function that opens the same list, or converts directly when only one reading is offered |
+| (2) convert on a key | Mozc's `F9`/`F10` and the Korean Hanja key are the same gesture; `Tab` carries a different job in each system surveyed (our hosts unmeasured) | add one MODES-key-assignment special function that opens the same list, or converts directly when only one reading is offered |
 | (3) stem + particle | Rime matches a *pattern* and offers the literal; nobody segments by dictionary | try a pattern (Latin run + a particle from a five-entry list, `docs/MODES-MEASUREMENT.md` §1.5) before trying a segmentation |
 
 The one thing this survey changes in the plan is the order: **the surfaces and the

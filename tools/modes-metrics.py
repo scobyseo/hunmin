@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Measure the hangul/latin autoswitch on a sentence corpus — SPEC-MODES E4.
+"""Measure the hangul/latin autoswitch on a sentence corpus — SPEC-MODES §MODES-metric-pass-line.
 
 Docs: `docs/MODES-MEASUREMENT.md` §1.2 (② sentence replay), §1.4 (③-bis
 wrong-direction switch), §2 (②b manual intervention); the units and the
@@ -9,7 +9,7 @@ hand-built corpus is void is `docs/MODES-MEASUREMENT.md` §3.
 
 WHAT IT REPORTS, and in whose words
 -----------------------------------
-E4 grades numbers nobody has measured: ② the keystroke delta between the
+MODES-metric-pass-line grades numbers nobody has measured: ② the keystroke delta between the
 feature on and off, ②b the manual interventions, ③-bis the switches whose
 direction contradicts the script the person actually typed. MODES-MEASUREMENT §2.1 fixes the
 units: for one text of `n` characters and `t` script transitions (t is exactly
@@ -67,7 +67,7 @@ repairs        counted, not replayed. The mode is corrected on the layer so
 ③-bis is reported as a RATE over switches, never as a switch count (§1.4), and
 with both directions separately: `hangul_typed_to_latin` and its reverse.
 
-The report also carries G3's quantity (SPEC-MODES E6, §2.5): the mid-word DISPLAY
+The report also carries INDICATOR-expectability's quantity (SPEC-MODES §MODES-display-flicker, §2.5): the mid-word DISPLAY
 flips — changes of the language a preedit renders inside one eojeol, counted on
 the raw ON arm and stratified by the eojeol's own script. They are a display
 quantity, so every `a r s u q k` figure above is unchanged by the setting that
@@ -78,7 +78,7 @@ USAGE
   tools/modes-metrics.py --corpus ~/work/hunmin-sentences/wiki-150.jsonl
   tools/modes-metrics.py --corpus CORPUS --json                 # JSONL to stdout
   tools/modes-metrics.py --corpus CORPUS --json-out run.jsonl   # + run.jsonl.meta.json
-  tools/modes-metrics.py --corpus CORPUS --judge-hold 1         # E6 display stability
+  tools/modes-metrics.py --corpus CORPUS --judge-hold 1         # MODES-display-flicker display stability
   tools/modes-metrics.py --selfcheck                            # the guards bite
 
 The corpus is an argument, never a default: a bulk corpus lives outside the
@@ -108,7 +108,7 @@ SIM = REPO / "build" / "hunmin-sim"
 HANGUL, LATIN, OTHER = "hangul", "latin", "other"
 LANG_NAME = {0: HANGUL, 1: LATIN}
 COMMIT_AT_BOUNDARY = 0
-# G3's unit (docs/MODES-MEASUREMENT.md §2.5): the language a preedit RENDERS.
+# INDICATOR-expectability's unit (docs/MODES-MEASUREMENT.md §2.5): the language a preedit RENDERS.
 _HANGUL_RANGES = ((0xAC00, 0xD7A3), (0x1100, 0x11FF), (0x3130, 0x318F),
                   (0xA960, 0xA97F), (0xD7B0, 0xD7FF))
 
@@ -422,7 +422,7 @@ def replay(engine, plan, hangul_id, latin_id, autoswitch, repairs, layer=None,
     commits alone — the same quantity hunmin-sim --judge reports, which is what
     makes the cross-check exact.
 
-    Each token also carries its mid-word DISPLAY flips (G3, MODES-MEASUREMENT
+    Each token also carries its mid-word DISPLAY flips (INDICATOR-expectability, MODES-MEASUREMENT
     §2.5): `flips` counts changes of the language `out.preedit` renders between
     consecutive consumed keys of that eojeol, and `display_keys` how many keys
     rendered a language at all (so a zero can be told from a blind detector).
@@ -597,7 +597,7 @@ def summarise(cases):
 
 
 def summarise_flips(tokens):
-    """G3's quantity: mid-word display flips, counted per eojeol and stratified.
+    """INDICATOR-expectability's quantity: mid-word display flips, counted per eojeol and stratified.
 
     The arm is the RAW ON arm -- autoswitch on, every judgement performed as a
     frontend performs it, no repair applied -- because that is the display the
@@ -611,8 +611,8 @@ def summarise_flips(tokens):
     construction: `judged_display` never delivers, so the pool share q and the
     delivered text are the same whatever this counts. The strata are the
     eojeol's own script, because the two directions ask different questions --
-    a Hangul eojeol flickering into Latin is the E6 complaint, a Latin eojeol
-    flickering back into Hangul is its E1 mirror.
+    a Hangul eojeol flickering into Latin is the MODES-display-flicker complaint, a Latin eojeol
+    flickering back into Hangul is its MODES-symmetric-rule mirror.
 
     `flips_below_the_guard` is the cross-check that the unit means what it says:
     ReqMode9 refuses to judge under three key inputs, so a flip in a shorter
@@ -768,7 +768,7 @@ def build_report(cases, sentences_total, not_inputtable, layout, latin,
                 "match": "a eojeol arrived as typed when its delivery, including the "
                          "separator the replay typed, equals token + ' '",
                 "judge_hold": args.judge_hold,
-                "judge_hold_meaning": "E6 display stability (issue #295): 0 = the display "
+                "judge_hold_meaning": "MODES-display-flicker display stability (issue #295): 0 = the display "
                                       "adopts a changed per-key judgement at once, N>0 = "
                                       "after N+1 consecutive agreeing keys. Display only; "
                                       "the boundary judgement and the delivered text do not "
@@ -947,7 +947,7 @@ def selfcheck(args):
         prev = item["script"]
     if t != 2:
         problems.append(f"transition count {t}, hand count 2")
-    # G3's unit must bite (MODES-MEASUREMENT §2.5): an English word typed on the
+    # INDICATOR-expectability's unit must bite (MODES-MEASUREMENT §2.5): an English word typed on the
     # Hangul layout renders the other language at some keys, the stability knob
     # has to reduce those changes, and the delivered text must not move with it.
     flicker = plan_sentence("alphabetically", table, literals)
@@ -961,7 +961,7 @@ def selfcheck(args):
                         "'alphabetically' — a flip count over that is blind")
     if f0 < 2:
         problems.append(f"'alphabetically' flipped {f0} times at judge_hold 0; a "
-                        "counter that cannot see the E6 flicker measures nothing")
+                        "counter that cannot see the MODES-display-flicker flicker measures nothing")
     if not f1 < f0:
         problems.append(f"judge_hold 1 did not reduce the flips ({f0} -> {f1})")
     if hold0[1] != hold1[1]:
@@ -996,10 +996,10 @@ def main():
     ap.add_argument("--lib", type=pathlib.Path, default=LIB)
     ap.add_argument("--sim", type=pathlib.Path, default=SIM)
     ap.add_argument("--judge-hold", type=int, default=0, metavar="N",
-                    help="E6 display stability for the ON arm: 0 = adopt a changed "
+                    help="MODES-display-flicker display stability for the ON arm: 0 = adopt a changed "
                          "per-key judgement at once (the shipped default), N>0 = wait "
                          "for N+1 agreeing keys. Display only; q and the delivered "
-                         "text are unchanged by it (docs/SPEC-MODES.md §E6)")
+                         "text are unchanged by it (docs/SPEC-MODES.md §MODES-display-flicker)")
     ap.add_argument("--keytable", type=pathlib.Path,
                     help="read/write the jamo table here instead of probing each run")
     ap.add_argument("--limit", type=int, default=0)

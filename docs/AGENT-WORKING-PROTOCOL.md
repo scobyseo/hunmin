@@ -14,7 +14,7 @@ wins and this file is corrected.
 One session's measured losses, all recorded in
 `wiki/raw/sessions/2026-11-27-t2-direction-and-the-three-proposals.md` and its §10:
 
-- Three units of work went in a direction the maintainer did not ask for: T2 turned
+- Three units of work went in a direction the maintainer did not ask for: TRACK-autoswitch-improvement turned
   into gate measurement, a metric replaced per-case detection, and an idea nobody
   requested (a user dictionary) appeared in a decision list.
 - One system change broke the maintainer's input method and took three recovery
@@ -232,6 +232,14 @@ name where the information came from** — `collected: <source>` or `asked`. If 
 same gap recurs with the same answer, the next version collects it instead of
 asking again.
 
+- **2026-12-16 / friction:** a reply called an indicator a "gate", grouped the work into
+  "layers", and used the plan's `E1`–`E8` numbers without naming them, so the maintainer
+  had to ask what each one was — a correction already given in an earlier conversation.
+  **Missing information:** whether those instructions were written anywhere — *collected*
+  (`AGENTS.md`, this file: only the institution-abbreviation rule existed, so a chat
+  instruction did not reach the next session). **Change:** four Working rules in `AGENTS.md`
+  (an identifier is named at first use; no coined names for groupings; "gate" only for the
+  release test check; a first-use check before sending). **Revert:** delete the four rules.
 - **2026-11-28 / friction:** a permission to propose *method* changes was read as a
   permission to file *project* proposals, and it produced one more decision request.
   **Missing information:** what "제안" covered — *asked*, and it was already answerable

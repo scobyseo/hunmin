@@ -164,7 +164,7 @@ pin the behaviour.
 - Frontends: Android needs a touch event that carries the selector; fcitx5/TSF
   need a mapping only if the row is exposed there. The engine owns the rule.
 - Tests: tier A goldens for the row, tier C trace format extension for the
-  selector, Android E1/E2 for the touch path, doctor negative fixtures.
+  selector, Android unit and end-to-end tiers for the touch path, doctor negative fixtures.
 
 **What it preserves.** `A1`, `FE1`, `FE2`, `FE12`: the symbol set is layout
 data, the key rule stays in the engine, and a new layout needs no frontend code.
@@ -257,7 +257,7 @@ symbol grid.
   asset extraction. A new `symbols/` subdir needs asset sync, installer
   extraction and a doctor check.
 - **Testing:** tier A goldens for engine rows; tier C trace format for the
-  selector; Android E1/E2 for touch; doctor negative fixtures. This analysis
+  selector; Android unit and end-to-end tiers for touch; doctor negative fixtures. This analysis
   adds no test registration.
 
 ## 5. What the measurement does not settle
@@ -300,7 +300,7 @@ need to share the symbol screen across frontends (move toward B3).
 The symbol-screen build itself is the follow-up implementation to this decision,
 not part of #298 (the decision issue).
 
-## Implementation — the data contract (T3-2, issue #297)
+## Implementation — the data contract (TRACK-android-keypads-2, issue #297)
 
 The app-read data file is
 `frontends/android/app/src/main/assets/keypad/symbols.json` — a committed
@@ -322,7 +322,7 @@ The contract has one owner per half:
   (KP11: the engine never loads this file). Runs on hosts with no Android SDK.
 - **App path** — `frontends/android/app/src/main/java/org/hunmin/ime/SymbolScreen.kt`
   (`SymbolScreen.parse`, `SymbolScreen.commitSymbol`) parses the asset and
-  commits a symbol key's character directly; `SymbolScreenTest` (tier E1,
+  commits a symbol key's character directly; `SymbolScreenTest` (unit tier,
   `engine-android-e1`) is the golden: every symbol in the shipped file, tap →
   exactly that character through `RecordingInputConnection`, nothing
   composing, no I9 violation. These tests need no JNI shim and never skip.

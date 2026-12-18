@@ -131,7 +131,7 @@
 - **Character-loss trio** ??three Android bugs invisible on this machine (hanja commit
   appended; modifier-only `onKeyDown` reaching the engine flushed in-flight composition;
   Android only copied `layouts`/`compose` and passed no `data_dir` to `hunmin_suggest_count`,
-  so `hanja.json` showed zero candidates). Guards now land in tier E1 (3 tests) and the
+  so `hanja.json` showed zero candidates). Guards now land in the unit tier (3 tests) and the
   16K-alignment check script, and a modes-corpus inventory records that
   `modes-corpus-selfcheck` is already SKIP-not-green because the corpus is not deployable.
 - **16K alignment** ??`libhunjni.so` was 4KB-aligned from the separate AGP
@@ -226,11 +226,11 @@
   release 0.3, and its additional data ships as a separate distribution, the
   feature enable-able only where that data is present. The ruling is quoted
   verbatim in `raw/sessions/2026-10-11-b3-off-default-and-the-data-gate.md`.
-- **Consequential updates, not wiki actions:** `docs/SPEC-MODES.md` ReqMode13 and E5
+- **Consequential updates, not wiki actions:** `docs/SPEC-MODES.md` ReqMode13 and MODES-key-assignment
   (the default was undecided in two places; both updated in one pass, because
   updating one is the two-homes defect 짠7 of `docs/REMAINING-WORK.md` describes)
 , `docs/REMAINING-WORK.md` B3 row and voice stage 8, `docs/MILESTONES.md` 0.1/0.3
-  lanes. D1, E5-assignment and B2 are named as NOT closed by this ruling.
+  lanes. D1, MODES-key-assignment and B2 are named as NOT closed by this ruling.
 - `wiki/index.md` listed both pages; total pages 21.
 ## [2026-10-11] create | Orca orchestration path measured; playbook + script
 
@@ -259,7 +259,7 @@
   harness (`input keyevent` has no `--meta`; `OverlayActivity` is correctly not exported),
   and the numeric binding format with the reason.
 - **New durable artefacts:** `frontends/android/app/src/main/java/org/hunmin/ime/KeyBinding.kt`
-  and a tier-E2 section in `tools/android-e2e.sh` that drives the real window on the
+  and an end-to-end tier section in `tools/android-e2e.sh` that drives the real window on the
   emulator and cleans up after itself.
 - **Consequential, not wiki actions:** `docs/REMAINING-WORK.md` voice stage 7 (Planned ??  Done) and two new 짠7.5 assertion rows that the tree can contradict.
 - **A finding, not a verdict:** N5's `frontends/android/app/src/androidTest/` does not
@@ -300,12 +300,12 @@
   the session lasts ~5 s and a dump takes longer than that ??the read landed after
   the state had ended. Validated the replacement pixel gate against both states of
   the same screenshot: `#43A047` listening, `#F3EDF7` idle.
-- **Tier E4 written** (`tools/android-voice-check.sh`, `tests/manual-checklists/tier-e4-voice.md`):
+- **Voice tier written** (`tools/android-voice-check.sh`, `tests/manual-checklists/tier-e4-voice.md`):
   the script gates our half of the voice path and a person judges intelligibility,
   because `SpeechRecognizer` cannot be replayed and an accuracy threshold would be
   a network-day test. C turned out to already exist: `HunminEngineTest` gates
-  invariant 5 at E1, so E4 tests the path around it.
-- **Still missing:** a completed E4 run end to end. The script asks a person for a
+  invariant 5 at the unit tier, so the voice tier tests the path around it.
+- **Still missing:** a completed voice tier run end to end. The script asks a person for a
   focused editor by design and refuses otherwise; each of its state and pixel checks
   has been measured by hand on SM-S938N, the loop has not.
 
@@ -368,10 +368,10 @@
   the chord, and the settings row renders disabled with badge 誘몄젙 (0.3) ??  the ReqMode13 divergence (screen advertising a chord whose action logs "not
   yet implemented") removed. The ruling is quoted verbatim in
   `raw/sessions/2026-10-12-b4-auto-toggle-inert-in-0-1.md`.
-- **What it does not close:** the E5 assignment itself (single vs compound),
+- **What it does not close:** the MODES-key-assignment itself (single vs compound),
   B1/D1, B2 ??all named on the decision page; the assignment stays a 0.3-lane
   item per `docs/MILESTONES.md`.
-- **Consequential updates, not wiki actions:** `docs/SPEC-MODES.md` E5 (0.1
+- **Consequential updates, not wiki actions:** `docs/SPEC-MODES.md` §MODES-key-assignment (0.1
   shipping-state bullet), `docs/REMAINING-WORK.md` B4 row, voice stage 2 and
   stage 8, `docs/MILESTONES.md` 0.1 lane; `KeyBindingTest` pins the binding-layer
   behaviour (no default, stored binding still matches, dispatch skip is the
@@ -747,10 +747,10 @@
   name. Page count moved 58 ??60.
 - `wiki/test-scenario-guide.md`: the tier table contradicted `docs/TESTING.md`;
   replaced with a pointer to `짠The vocabulary` and the three specific errors
-  named (tier-B, tier-D, E3).
+  named (tier-B, tier-D, the Bluetooth-keyboard tier).
 - `wiki/ci-android-lessons.md`: the Recommended CI Flow section and the tier-job
   mapping corrected to match the workflow and `docs/TESTING.md` (automated
-  Android tiers are E0/E1/E2, no E3).
+  Android tiers are engine-on-device, unit and end-to-end; the Bluetooth-keyboard tier is manual).
 - `wiki/index.md`: dropped the hand-maintained page count (points at
   `python tools/wiki-lint.py` instead).
 - `tools/docs-lint.py`: the cross-check of index.md's page count removed.
@@ -816,15 +816,15 @@ both 0 errors.
 Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
 `python3 tools/wiki-lint.py` (0 errors).
 
-## [2026-10-31] create | E5's assignment ruled: modifier + ???? default and remappable (#159)
+## [2026-10-31] create | MODES-key-assignment ruled: modifier + ???? default and remappable (#159)
 
 - `wiki/decisions/2026-10-31-han-eng-modifier-compound-special-functions.md`: the
   maintainer's two sentences verbatim (compound = the special-function namespace, on all
   three frontends; default behaviour, composition selectable in the config dialog), and
   the sub-decisions that were *not* made, listed rather than absorbed.
-- Consequential updates, not wiki actions: `docs/SPEC-MODES.md` 짠E5 (assignment decided
+- Consequential updates, not wiki actions: `docs/SPEC-MODES.md` §MODES-key-assignment (assignment decided
   ??`[D]`, remaining parameters named), `docs/DESIGN-MODES.md` 짠3 (the hook's
-  allocation), `docs/OPTIONS-MEASURED.md` 짠E5 header row (짠E5-3's option 1/2 family is
+  allocation), `docs/OPTIONS-MEASURED.md` §KEY-ASSIGN header row (§KEY-ASSIGN-3's option 1/2 family is
   what was chosen; the modifier-per-function slot stays open), `docs/REMAINING-WORK.md`
   B4 (the "assignment still open" clause is superseded).
 - No implementation: the tree has no `autoswitch` option and no compound hook on any of
@@ -835,7 +835,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
 - `wiki/decisions/2026-10-31-hanja-key-default-f9-was-a-test-scaffold.md`: the
   maintainer's sentence verbatim, the three parts of what it rules, and the two things
   it leaves open (F9 as an accepted alternate, because the conformance corpus drives it;
-  and the store question it shares with the E5 assignment).
+  and the store question it shares with the MODES-key-assignment).
 - What already matched, recorded rather than re-implemented: TSF's `hanjaKey` default is
   the bare Hanja key (`docs/SPEC-TSF.md` 짠TSF9, issue #67) and Android carries
   `KEYCODE_EISU` as a `platformAlternates` entry, while Android's *row* reads "not set"
@@ -869,7 +869,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   the voice stage 8 row, the assertion table's decision-blocked comment,
   MILESTONES' "hostage to B1" lines, and PLAN's P8 "judgement source" row.
 - Left open and named: the corpus-list delete-or-keep question 짠ReqMode8 wrote down,
-  E1's lack of an owner, and 짠ReqMode8's stale "left open" sentence against ReqMode9.
+  MODES-symmetric-rule's lack of an owner, and 짠ReqMode8's stale "left open" sentence against ReqMode9.
 
 ## [2026-11-01] rule | ?쏇븳湲 layouts get the widened validity rule, per layout (#166)
 
@@ -896,15 +896,15 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   (the #164 session: what it created, what it overturned, what it left pending
   with an issue number each) and added it to `index.md`.
 - Created `decisions/2026-11-01-the-symmetric-rule-ships-and-the-0-3-gate.md`
-  (E1 ruled and implemented; the mixed sentence is the 0.3 gate) and added it to
+  (MODES-symmetric-rule ruled and implemented; the mixed sentence is the 0.3 gate) and added it to
   `index.md`.
 - Created `decisions/2026-11-01-the-judgement-timing-is-per-key-by-default.md`
-  (E6 ruled, issue #163: `judge_timing` 1/0, per key by default, display-only) and
+  (MODES-display-flicker ruled, issue #163: `judge_timing` 1/0, per key by default, display-only) and
   added it to `index.md`.
 - Corrected `decisions/2026-11-01-the-engine-judges-the-frontend-switches.md`:
   ReqMode9's threshold unit is **key inputs**, named by the maintainer
   ("3. ?ㅼ엯???멸컻濡?紐낇솗???섏옄."), not the `3?? the page had repeated from the
-  ruling's wording. Same correction in `docs/SPEC-MODES.md` 짠ReqMode9/짠E3 and
+  ruling's wording. Same correction in `docs/SPEC-MODES.md` 짠ReqMode9/§MODES-short-word-threshold and
   `docs/OPTIONS-MEASURED.md` 짠MRO/짠BND-3.
 - Created `decisions/2026-11-01-one-dict-by-default-the-release-page-later.md`
   (issue #172 ruled: "Recommends.", one dict by default because there is no
@@ -928,7 +928,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
 - The two rulings from the maintainer's message that answered issue #175's findings,
   quoted verbatim: the interim delivery cannot carry the switch (structural ??the word
   leaves the layer per key, so there is nothing whole to judge), and with the switch ON
-  English stops passing through so ReqMode8's E1 line reaches the engine. The page records
+  English stops passing through so ReqMode8's MODES-symmetric-rule line reaches the engine. The page records
   what each authorises and the three things neither decides (the settings row on a host
   that ignores it, #215; the live cost of routing English keys, #216; the separate
   syllable-commit dependency, #207).
@@ -939,7 +939,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   service's dispatch fires `AUTO_TOGGLE`, the press writes the engine's
   `autoswitch` value through `HunminAdapter.setAutoswitch` (the read-back, never
   the request), and the settings list reports the engine's value and the
-  engine's chord. Measured at tier E1 with a designed case each way plus the
+  engine's chord. Measured at the unit tier with a designed case each way plus the
   control and a data-absent fixture (`AutoSwitchTest`, `AutoSwitchGateTest`).
 - The 2026-10-12 decision's mechanism sentence expected the row to be re-enabled
   "by giving it a default again"; the default chord stays empty instead, because
@@ -1132,7 +1132,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   been filled without anyone updating it. Recorded as
   [[2026-11-04-shared-edit-key-catalogue-was-executed]], the root file deleted
   (no history was lost: it had none), and two board rows added ??  `EDITKEY-CATALOGUE-95` and `EDITKEY-EK7-TSF`, the one real gap, which stays a
-  ruling rather than an agent's test. Also noted: the note's E1-E7 labels collide
+  ruling rather than an agent's test. Also noted: the note's `E1`-`E7` labels collide
   with the automatic-switch experiments, so the record uses EK1-EK7.
 
 - **2026-11-04** ??issue #246's eight red `HunminAdapterTest` cases became one
@@ -1144,7 +1144,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   The real one: the layer's `toggle_language()` commits the pending word and
   Android discarded it, so a ????press lost the word being composed ??TSF and
   fcitx5 both insert it. Fixed, and `no-toggle-delivery` is the tenth planted
-  mutation. Tier E1: 156/156 green in 9 s; `android-mutations` 10 caught + 1
+  mutation. Unit tier: 156/156 green in 9 s; `android-mutations` 10 caught + 1
   recorded gap. The `slow` tier is over its 60 s budget with or without the new
   mutation ??recorded, not re-decided. New page:
   [[2026-11-04-tier-e1s-eight-reds-were-seven-tests]]; board rows
@@ -1270,7 +1270,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   premise was measured false against the built loader and key API; the probe
   procedure is `tools/measure-symbol-layer.py`, and the comparable designs are
   `docs/DESIGN-ANDROID-SYMBOLS.md`. No ruling is recorded.
-- Baseline findings left open: the inner loop ran tier E2 because E2 is not
+- Baseline findings left open: the inner loop ran the end-to-end tier because it is not
   labelled `slow`, and one Espresso run hit an emulator disappearance race
   before passing alone. `docs/TESTING.md`'s stale doctor-coverage warning was
   recorded as a contradiction, not silently resolved.
@@ -1550,7 +1550,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   없는 것과 표시 경로가 없는 것은 다른 명제. 엔진의 현재 드롭은 선택이지
   불가능이 아니었음. [[2026-11-22-ibus-gloss-paths]]에 기록.
 - fcitx5 5.1.7 폴백도 검증: classicui가 auxDown/customLabel 렌더.
-## [2026-11-22] update | T3 issues aligned to the KP11 ruling, and #297 built
+## [2026-11-22] update | TRACK-android-keypads issues aligned to the KP11 ruling, and #297 built
 
 - Maintainer instruction (verbatim): "T3-1의 결정과 나머지 T3 issue들의 내용이 일치하지
   않으면 지금 고치자. T3-1의 결정으로 대체할 거야." KP11 (`#298`) replaces the
@@ -1562,18 +1562,18 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   paragraph, `docs/REQ-MAP.md` KP10 row).
 - Built #297: `assets/keypad/symbols.json` (KP6's ruled rows, function ids only),
   `tools/symbol-data-check.py` (ctest `keypad-symbol-data`, tier-B guard),
-  `SymbolScreen.kt` + `SymbolScreenTest.kt` (tier E1 commit-path golden). KP11's
+  `SymbolScreen.kt` + `SymbolScreenTest.kt` (unit tier commit-path golden). KP11's
   REQ-MAP row moved from `none` to `partial` with those pointers.
-- Fixed two pre-existing reds the work uncovered, both unreachable while tier E1
+- Fixed two pre-existing reds the work uncovered, both unreachable while the unit tier
   was already failing: `HunminAdapterTest.every layout key has a keycode` scanned
   `layouts/meta.json` (no `keys` object), and the `always-consume` mutation
   anchor had drifted from the trace call's current shape. Created
   [[2026-11-22-t3-2-symbol-data-and-issue-alignment]]; index updated.
 
-## [2026-11-22] create | T3-3 soft keyboard UI session record
+## [2026-11-22] create | TRACK-android-keypads-3 soft keyboard UI session record
 
 - Created [[2026-11-22-t3-3-soft-keyboard-ui]]: issue #299's keypad build, the
-  KP12 ruling recorded verbatim, the seven measured mistakes, and the E1/E2
+  KP12 ruling recorded verbatim, the seven measured mistakes, and the unit/end-to-end tier
   results. Index updated.
 
 ## [2026-11-22] create | IBus 설정 저장소·UI 판정 (#327)
@@ -1616,7 +1616,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   edited in a real database, and a narrowed fifth row leaving `Hangul` to the daemon on a `kr`
   layout.
 
-## [2026-11-23] create | T4-1 prefix-match measurement session (#300)
+## [2026-11-23] create | TRACK-partial-match-hanja-1 prefix-match measurement session (#300)
 
 - `raw/sessions/2026-11-23-t4-1-prefix-match-measurement.md` — the instrument,
   the three pinned registers, the three stated premises that did not hold, and
@@ -1628,7 +1628,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
 - Created [[2026-11-23-312-symbol-variants]]: issue #312's provisional Tier 2
   variant mapping (shape-family hosts, frequency order), the comparable designs
   in docs/DESIGN-ANDROID-SYMBOL-VARIANTS.md, the structure-only contract +
-  selfcheck in tools/symbol-data-check.py, and the E1 parse lane. The kowiki
+  selfcheck in tools/symbol-data-check.py, and the unit tier parse lane. The kowiki
   reading was re-run and reproduced; no verdict recorded. Index updated.
 
 ## [2026-11-23] update | 312 drift corrected — variant mapping removed, rulings recorded
@@ -1641,12 +1641,12 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   implementation was removed; the corrected design is
   docs/DESIGN-ANDROID-SYMBOL-GESTURES.md. Index updated.
 
-## [2026-11-24] create | T2-3 G3 expectability (#295)
+## [2026-11-24] create | TRACK-autoswitch-improvement-3 INDICATOR-expectability (#295)
 
 - Created [[2026-11-24-t2-3-g3-expectability]]: the unit a mid-word display flip
   needed (`docs/MODES-MEASUREMENT.md` §2.5 — rendered language, raw ON arm, no
   language on delimiter/digit keys), the 37% gap between the repaired and raw arms
-  that caught the first counter, E6's `judge_hold` option and why the default was
+  that caught the first counter, MODES-display-flicker's `judge_hold` option and why the default was
   not moved ([[2026-11-01-the-judgement-timing-is-per-key-by-default]]), and the two
   pinned-corpus runs: 2,546 → 477 and 1,687 → 304 flips at an identical `q`, with
   the digit-flip-back count falling 94%. Index updated.
@@ -1657,30 +1657,30 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   UI trace sink (316 gestures / 272 engine keys). Backspace committing the
   composing word (9/34, reproduced in the oracle, split to #332 / FE18), the
   space bar's swipe-left deleting instead of moving the cursor (ruled, fixed,
-  E1 + E2E), and a swipe-up whose "failure" was the intended shift. Index updated.
-## [2026-11-27] create | T2 방향: 세 가지 제안과 이슈 트리와의 간극
+  the unit tier + E2E), and a swipe-up whose "failure" was the intended shift. Index updated.
+## [2026-11-27] create | TRACK-autoswitch-improvement 방향: 세 가지 제안과 이슈 트리와의 간극
 
 - Created [[2026-11-27-t2-direction-and-the-three-proposals]]: the maintainer's
-  worry that T2 is grading the shipped design instead of proposing, building and
+  worry that TRACK-autoswitch-improvement is grading the shipped design instead of proposing, building and
   testing alternatives, checked against #284's scope and Decisions list (eleven
   measurement decisions, no design proposals) and #295's verification line. Records
   the three proposals verbatim (hint / explicit trigger / stem+particle), which of
-  the committed G3 pieces survive each, the T1/T3 surfaces they would reuse (host
-  candidates + FE16 gloss, FE17's five rows, the E5 chord namespace, KP14
+  the committed INDICATOR-expectability pieces survive each, the TRACK-linux-standalone-ime/TRACK-android-keypads surfaces they would reuse (host
+  candidates + FE16 gloss, FE17's five rows, the MODES-key-assignment chord namespace, KP14
   gestures), the repair-cost arithmetic showing `k` is not the lever, and three
   priced experiments. Also lands `tools/modes-mixed-tokens.py` and
   `docs/MODES-MEASUREMENT.md` §1.5 for proposal 3's population, which the sentence
   corpora drop by construction. Index updated.
 
-## [2026-11-27] update | T2 목적을 기록하고 선행 사례를 조사
+## [2026-11-27] update | TRACK-autoswitch-improvement 목적을 기록하고 선행 사례를 조사
 
 - [[2026-11-27-t2-direction-and-the-three-proposals]] updated with §8 (prior art:
   Mozc's keymap, Rime's `recognizer/patterns`, the Korean IMEs on this machine — and
   the premise that got corrected before it became prose: `Tab`'s meaning in our Linux
-  hosts is unmeasured) and §9 (what #295 should become: keep the measurement, make G3
+  hosts is unmeasured) and §9 (what #295 should become: keep the measurement, make INDICATOR-expectability
   a regression line, hold `judge_hold`, file the comparison as its own issue).
 - Recorded Track 2's **purpose** in `docs/MILESTONES.md` §0.4 Track 2 and mirrored it
-  into issues #284 (the track), #295 (G3) and #293 (G4): each issue names the design
+  into issues #284 (the track), #295 (INDICATOR-expectability) and #293 (INDICATOR-latency): each issue names the design
   it serves, carries its cost and falsifier, and leaves the ruling to the maintainer.
 - Created `docs/MODES-PRIOR-ART.md`.
 
@@ -1699,10 +1699,10 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   `engine-d1-ibus-trace-judged`; `trace-optout-ibus` still proves a shipped engine
   carries neither the sink nor its env var.
 
-## [2026-11-27] update | T2의 열린 결정을 한 곳에 (D5–D9)
+## [2026-11-27] update | T2의 열린 결정을 한 곳에 (DECISION-more-data-meaning–DECISION-session-logging)
 
-- [[the-outstanding-decisions]] gained D5–D9, in dependency order, for the
-  automatic switch: what "more data" means and when it is enough (D5, blocks the
+- [[the-outstanding-decisions]] gained five `DECISION-*` items, in dependency order, for the
+  automatic switch: what "more data" means and when it is enough (DECISION-more-data-meaning, blocks the
   rest), which design is prototyped first, whether the user dictionary is a Track 2
   lever, what #295 is from now on (and `judge_hold`'s disposal), and whether a live
   session may be logged. Recorded, not answered — each is the maintainer's.
@@ -1762,7 +1762,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   and C, the maintainer answered "a", and the requirement now lives in
   `docs/SPEC-ANDROID-KEYPAD.md#§KP21` (KP21 in `docs/REQ-MAP.md`). No index
   change: the page was already listed.
-## [2026-11-23] create | T3-4 accessibility / haptics / landscape (#296)
+## [2026-11-23] create | TRACK-android-keypads-4 accessibility / haptics / landscape (#296)
 
 - Created [[2026-11-23-t3-4-accessibility-haptics-landscape]]: KP20 (accessible
   name vs test identity, measured `content-desc="key:q"`), KP21 (one
@@ -1773,12 +1773,12 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   rows; design in `docs/DESIGN-ANDROID-KEYPAD.md` §14–§16; manual checklist
   `tests/manual-checklists/android-keypad-accessibility.md`.
 - New guards: `tools/keycap-accessibility-check.py` and
-  `tools/keypad-geometry-check.py`, both driven from tier E2. Fixed two tier-E2
+  `tools/keypad-geometry-check.py`, both driven from the end-to-end tier. Fixed two end-to-end tier
   flake modes measured on the unaccelerated AVD: `dump_ui` returned the previous
   dump after a refused UiAutomation registration, and a keycap missing from one
   dump is now retried once.
 
-## [2026-11-26] update | T3-4 gains the landscape split (KP23, #296)
+## [2026-11-26] update | TRACK-android-keypads-4 gains the landscape split (KP23, #296)
 
 - Extended [[2026-11-23-t3-4-accessibility-haptics-landscape]] with the split:
   the maintainer's request recorded verbatim as KP23, the survey (one measured
@@ -1789,7 +1789,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   `c|v` boundaries, 45 keycaps, both space bars typing; the phone's own landscape
   does not split. New guard `tools/keypad-split-check.py`; SPEC §KP23, REQ-MAP
   row, design §17, REMAINING-WORK bullet, manual checklist steps 15–18,
-  TESTING's E2 round and CI-TIMING §7.1 updated.
+  TESTING's end-to-end tier round and CI-TIMING §7.1 updated.
 
 ## [2026-11-26] update | the split gains palm margins (KP23 amendment, #296)
 
@@ -1800,9 +1800,9 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   edge where a phone's thumbs hold it.
 - Measured on the 2560 px tablet display: 158 px left / 159 px right (≈60 dp)
   against the pre-amendment 6 px, centre gap unchanged at 396 px, both halves
-  still typing; the phone's landscape keeps no added margin. E1 pins the margin
+  still typing; the phone's landscape keeps no added margin. The unit tier pins the margin
   table; `tools/keypad-split-check.py` grew `--display-width-px` /
-  `--min-edge-inset-px` and tier E2 asserts it. Six percent is a first value, not
+  `--min-edge-inset-px` and the end-to-end tier asserts it. Six percent is a first value, not
   a measured preference — the manual checklist gained a palm step.
 
 ## [2026-11-26] update | the palm margin is every layout's, not the split's (KP24, #296)
@@ -1831,7 +1831,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   side in portrait, so using it as the short side gave every portrait phone the
   tablet branch (measured 50 dp where 10 was intended).
 - SPEC §KP24, REQ-MAP, design §16/§17, REMAINING-WORK, the manual checklist and
-  this page updated; tier E2 green with the new minima.
+  this page updated; the end-to-end tier green with the new minima.
 
 ## [2026-11-26] update | the palm margin becomes a setting (KP24, #296)
 
@@ -1854,7 +1854,7 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
 
 - The maintainer set the evaluation: ideal strokes vs actual, every extra stroke
   attributed (correction / dropped press / wrong key / extra gesture), 10 % over
-  the ideal declared usable, improving it the goal, and the same target for T2.
+  the ideal declared usable, improving it the goal, and the same target for TRACK-autoswitch-improvement.
   Recorded as `docs/SPEC-ANDROID-KEYPAD.md#§KP25` with the words verbatim.
 - Built `tools/input-cost.py`: ideal derived from the layout's own data (jamo →
   key, compose rules → keystrokes, one stroke per literal/space/mode switch) and
@@ -1914,14 +1914,14 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   `python3 tools/input-cost.py --selfcheck`, `tools/touch-geometry.py --selfcheck`,
   `ctest -LE slow` (the two Android shell tiers on this host are the documented
   baseline red; `engine-android-espresso` failed only when run in parallel with
-  `engine-android-e2e`, and passes alone), tier E1 `tools/android-unit.sh`
+  `engine-android-e2e`, and passes alone), the unit tier `tools/android-unit.sh`
   243/243.
 - `tools/ci-time-budget.sh build` measured inner loop 976.7 s (budget 30 s) and
   slow 66.0 s (budget 60 s) — both numbers on a host where ANDROID_HOME registers
-  the E1/E2 tiers the 30 s figure excludes, so they are a host delta, not a
-  change from this diff: the added cost is three JVM cases in tier E1 and
+  the unit/end-to-end tiers the 30 s figure excludes, so they are a host delta, not a
+  change from this diff: the added cost is three JVM cases in the unit tier and
   sub-second assertions inside two existing selfchecks. The script's third
-  measurement (`suite -LE mutation`) was stopped after the E2 AVD wedged an
+  measurement (`suite -LE mutation`) was stopped after the end-to-end tier AVD wedged an
   `adb shell` for 90 minutes; the earlier full `-LE slow` run had completed in
   1,196 s, so the suite itself was already measured.
 - Not done, deliberately: no new REQ id or SPEC edit (#377's out-of-scope), so

@@ -115,7 +115,7 @@ ANDROID_KEYCODES = {
 # layout key at all (0 named keys across the 15 layouts). What is true is
 # narrower and is not a keycode fact: no on-screen input source on a phone
 # produces 139, which is why the F9 flow lives in the adapters
-# (docs/OPTIONS-MEASURED.md §E5-0).
+# (docs/OPTIONS-MEASURED.md §KEY-ASSIGN-0).
 ANDROID_UNREACHABLE: dict[str, str] = {}
 
 failures: list[str] = []

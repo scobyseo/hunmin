@@ -113,7 +113,7 @@ static void sink_candidates(void *user, int open) {
 
 /* ------------------------------------------------------------- editor hint */
 
-/* IBus's side of R3: GTK's purposes arrive verbatim through set-content-type.
+/* IBus's side of HINT-engine-role: GTK's purposes arrive verbatim through set-content-type.
  * `hints` is carried for the common shape but carries no suppression bit on
  * this lane -- a GTK password field is a PURPOSE, not a hint. */
 static hunmin_editor_hint hunmin_ibus_editor_hint(guint purpose, guint hints) {
@@ -310,7 +310,7 @@ static gboolean hunmin_process_key_event(IBusEngine *engine, guint keyval, guint
     HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(engine);
     HUNMIN_TRACE_RESET();
     if (self->state == NULL) return declined(keyval, state);
-    /* R3's platform-local half: a secure field receives the raw key. The
+    /* HINT-engine-role's platform-local half: a secure field receives the raw key. The
      * composition was already purged when the content-type signal arrived; do
      * not reset again here, or every key would publish an empty preedit. */
     if (hunmin_editor_hint_should_bypass_engine(self->editor_hint)) return declined(keyval, state);

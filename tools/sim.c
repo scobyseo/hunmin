@@ -463,7 +463,7 @@ static int check_file(hunmin_ctx *ctx, const char *path, const char *force_layou
  * read take_judgement(), and when it answers a language, act on it. What is
  * observable from outside and what a golden case pins is therefore exactly
  * three facts — the text delivered, the judgements taken (in order), and the
- * mode the layer is left in. The preedit is deliberately not part of it: E6
+ * mode the layer is left in. The preedit is deliberately not part of it: MODES-display-flicker
  * makes the display an option, and the corpus may not depend on which one.
  */
 static const char *lang_name(int v) {
@@ -524,7 +524,7 @@ static hunmin_buffered_preedit *judge_layer(hunmin_ctx *ctx, const char *layout,
     if (!l) return NULL;
     hunmin_buffered_preedit_load_english_shipped(l);
     if (autoswitch >= 0) hunmin_buffered_preedit_set_option(l, "autoswitch", autoswitch ? 1 : 0);
-    /* E6 display stability (issue #295). Only the per-key display reads it, so a
+    /* MODES-display-flicker display stability (issue #295). Only the per-key display reads it, so a
      * corpus that does not name it gets the shipped default: 0. */
     if (judge_hold > 0) hunmin_buffered_preedit_set_option(l, "judge_hold", judge_hold);
     if (start_latin) {
@@ -542,10 +542,10 @@ static hunmin_buffered_preedit *judge_layer(hunmin_ctx *ctx, const char *layout,
  *    "commit":"hello","judged":["latin"],"mode_after":"latin"}
  *
  * Optional fields, each asserted only when present:
- *   "judge_hold": N       E6 display stability for this case (default 0)
+ *   "judge_hold": N       MODES-display-flicker display stability for this case (default 0)
  *   "step_preedits": [..] the preedit RENDERED at each key -- the display
  *                         gate, for the cases whose delivered text is the same
- *                         at every setting (E6's flicker, issue #295)
+ *                         at every setting (MODES-display-flicker's flicker, issue #295)
  *
  * The first four fields are the INPUT a person is replaying; the last three are
  * what the engine answered and are what the checker asserts. `mode` is the mode
@@ -625,7 +625,7 @@ static int check_judge_file(hunmin_ctx *ctx, const char *path, const char *force
                     fails++;
                 }
             }
-            /* The DISPLAY, per key, when a case is about the display. E6's
+            /* The DISPLAY, per key, when a case is about the display. MODES-display-flicker's
              * flicker (and its stability knob) lives here: the delivered text is
              * identical at every judge_timing/judge_hold value, so the final
              * commit cannot tell a stable screen from a flickering one. */

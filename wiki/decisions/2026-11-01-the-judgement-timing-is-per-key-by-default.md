@@ -24,7 +24,7 @@ Two timings ship, and the flicker is the default:
 | `1` | the judged language at **every key** — the word flips back and forth (도깨비) | **default** |
 | `0` | the current mode's rendering until the delimiter, judged once | available |
 
-`docs/SPEC-MODES.md` §E6 carries the requirement; the shipped seam is
+`docs/SPEC-MODES.md` §MODES-display-flicker carries the requirement; the shipped seam is
 `hunmin_buffered_preedit_set_option(l, "judge_timing", v)` with `judged_display()`
 behind `build_preedit()` in `libhunmin/src/buffered_preedit.c`.
 
@@ -46,6 +46,6 @@ word, mean 2.59 changes, `alphabetically` 11. Without the guard the figure is
 
 **Left open, and it is not this ruling's subject:** the mixed sentence
 `English는 좋은 Language입니다` typed in one stream still fails after the first word,
-because the judgement only fires in Hangul mode — the return direction is E1, which
+because the judgement only fires in Hangul mode — the return direction is MODES-symmetric-rule, which
 has no ruling and no owner. See [[the-outstanding-decisions]] for where each mode
 item stands.

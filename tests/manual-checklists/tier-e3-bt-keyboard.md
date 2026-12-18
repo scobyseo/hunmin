@@ -1,7 +1,7 @@
-# Tier E3 — physical BT-keyboard checklist
+# Bluetooth-keyboard tier — physical BT-keyboard checklist
 
 **This is a manual tier and cannot be automated.** No amount of emulator work
-replaces it: what E3 exists to find is the set of things a real keyboard, a real
+replaces it: what the Bluetooth-keyboard tier exists to find is the set of things a real keyboard, a real
 OEM's IME switcher and a real user's hands do that an emulator never will.
 
 **Status: NOT STARTED. No device has been signed off.** The tooling it needs —
@@ -20,7 +20,7 @@ Sessions must still be run on physical devices with BT keyboards for full sign-o
 
 ## Why a session must record a trace
 
-The point of E3 is not the pass/fail column. It is that **every session leaves
+The point of the Bluetooth-keyboard tier is not the pass/fail column. It is that **every session leaves
 behind a tier-C trace**, so a device quirk becomes regression data instead of a
 story someone remembers. `tests/conformance/android-<device>.trace.gold` is the
 artefact; a finding with no trace is a finding that gets rediscovered.
@@ -36,7 +36,7 @@ tools/e3-trace.sh pull                  # writes tests/conformance/<name>.trace
 
 ## Target devices
 
-At least one One UI phone and one tablet, per TESTING.md tier E3. One UI is not
+At least one One UI phone and one tablet, per TESTING.md's Bluetooth-keyboard tier. One UI is not
 optional: Samsung's IME switcher and its handling of a third-party IME is a
 different code path from AOSP's, and the plan already assumes it (see the voice
 risk entry — Samsung's `SpeechRecognizer` availability varies).
@@ -115,12 +115,12 @@ been granted the IME says so and keeps typing — that is the correct outcome,
 not a failure. An IME has no permission-request hook (DESIGN-FRONTEND.md Part B B5),
 so the grant happens in system settings. ☐
 
-**On emulator (tier E2):** `tools/android-e2e.sh` taps the mic button in both
+**On emulator (the end-to-end tier):** `tools/android-e2e.sh` taps the mic button in both
 granted and revoked states, verifies the platform reports the permission state
 correctly, and asserts the keyboard still types after a denied tap. The voice
 result itself is unobservable on the emulator (no SpeechRecognizer service, and
 `pm revoke` puts the permission in AppOps `ignore` mode which is a silent
-deny), so the *effect* of the tap is verified at tier E1 via
+deny), so the *effect* of the tap is verified at the unit tier via
 `VoiceLauncher.decidePermission` unit tests. ☐
 
 ### 5. One-tap IME switch, and back
@@ -155,7 +155,7 @@ unreproducible.
 
 ## What this tier cannot tell you
 
-- Anything about the engine. E0/E1/E2 cover that, on a device, automatically.
+- Anything about the engine. The engine-on-device, unit and end-to-end tiers cover that, on a device, automatically.
 - Whether a *specific* OEM build behaves like the ones tested here. One signed
   off is a sample, not a guarantee, and the tier says so rather than implying
   coverage it does not have.

@@ -3,7 +3,7 @@
 """Read a personal key log: how much does the screen flicker, and what would fix it.
 
 Docs: `docs/MODES-MEASUREMENT.md` §2.5 (the flip unit), `docs/trace-spec.md`
-§"Personal key log" (the format), `docs/SPEC-MODES.md` §E6 (`judge_hold`).
+§"Personal key log" (the format), `docs/SPEC-MODES.md` §MODES-display-flicker (`judge_hold`).
 
 WHY THIS EXISTS. The maintainer's requirement (2026-11-27) is not a corpus metric
 ("method X reduces problem Y") but a **case-attributed** one: from what actually

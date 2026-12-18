@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Price the three parameters of the judgement boundary: SPEC-MODES §E2, §E3, §E6.
+"""Price the three parameters of the judgement boundary: SPEC-MODES §MODES-buffer-cap, §MODES-short-word-threshold, §MODES-display-flicker.
 
 Docs: the requirement text in `docs/SPEC-MODES.md` ReqMode4/ReqMode9 and
-§E2/§E3/§E6, and the structural half of ReqMode8's formula (the syllable test)
+§MODES-buffer-cap/§MODES-short-word-threshold/§MODES-display-flicker, and the structural half of ReqMode8's formula (the syllable test)
 that this probe also counts against.
 
 WHY A TOOL. The three items share one question — how far the composition buffer
@@ -24,25 +24,25 @@ WHAT IT MEASURES, and the unit each number is in:
           `english_valid`, hangul_valid of its Hangul-layout rendering),
           which is ReqMode8's pair. `english_valid ∧ ¬hangul_valid` switches to
           English, `¬english_valid ∧ hangul_valid` switches to Hangul (the
-          symmetric rule, E1), and ReqMode9's guard means "no switch below three key
+          symmetric rule, MODES-symmetric-rule), and ReqMode9's guard means "no switch below three key
           inputs" -- so the table carries both the validity classes and the
           class each one leaves after the guard.
           The four classes are counted, not sampled: the space is small enough.
-  prefix  what showing the judgement at every key costs (E6, now the shipped
+  prefix  what showing the judgement at every key costs (MODES-display-flicker, now the shipped
           default): for each dictionary form, the ReqMode8 decision at every prefix, and
           how often the displayed language changes inside the word -- the 도깨비
           flicker. ReqMode9's three-key guard is applied, because a buffer under it is
           judged by nothing; the unguarded figure is 94.18% and the guarded one
           64.05%, so the guard is quoted as part of the measurement. The count is taken
-          at the shipped display setting (`judge_hold` 0, SPEC-MODES §E6); the same
+          at the shipped display setting (`judge_hold` 0, SPEC-MODES §MODES-display-flicker); the same
           word list at a stability setting above 0 flips far less, which is measured
           on corpora by `tools/modes-metrics.py` and is not claimed here. Counted over
           the whole shipped list, not a sample.
-  buffer  where the buffer actually ends today (E2), measured, not read: the
+  buffer  where the buffer actually ends today (MODES-buffer-cap), measured, not read: the
           shared layer is driven key by key past its cap (256 B since ReqMode4,
           2026-11-01) and the preedit, the mid-word commits and the total
           delivered text are compared with what was typed. The raw `hunmin_ic`
-          path is measured beside it, because §E2's premise was about `STR_CAP`
+          path is measured beside it, because §MODES-buffer-cap's premise was about `STR_CAP`
           and that constant belongs to that path.
 
 THE ENGINE IS THE ORACLE. Rendering, composition and `hangul_valid` come from
@@ -432,7 +432,7 @@ def measure_buffer(engine):
             "lossless": delivered == syl * BYTES_PER_SYLLABLE,
             "over_cap": bool(cap) and maxpre > cap,
         })
-    # The raw ic path §E2's premise is about. Its `commit[STR_CAP]` accumulates,
+    # The raw ic path §MODES-buffer-cap's premise is about. Its `commit[STR_CAP]` accumulates,
     # so the question is how much one read can ever return: the commit is cleared
     # at the entry of every process call, and a finished syllable is at most three
     # characters, so the cap is either reachable in one read or it is not. Both
@@ -555,7 +555,7 @@ def find_lib(explicit):
 
 
 def main(argv):
-    ap = argparse.ArgumentParser(description="price SPEC-MODES E2/E3/E6 against the shipped tree")
+    ap = argparse.ArgumentParser(description="price SPEC-MODES §MODES-buffer-cap/§MODES-short-word-threshold/§MODES-display-flicker against the shipped tree")
     ap.add_argument("what", choices=["words", "space", "prefix", "buffer", "digits", "all"])
     ap.add_argument("--data", default=os.path.join(ROOT, "libhunmin", "data"))
     ap.add_argument("--lib", default=None)

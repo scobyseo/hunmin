@@ -268,7 +268,7 @@ TEST_F(IbusStateTest, PartialSelectionReopensOnTheRemainderAndTheHanjaKeyCancels
     EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 0)), "대한민국의");
     EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 1)), "大韓民國");
 
-    /* Left/Right step the match; Up/Down stay the cursor (T4-2). */
+    /* Left/Right step the match; Up/Down stay the cursor (TRACK-partial-match-hanja-2). */
     EXPECT_EQ(Named(HUNMIN_KEY_LEFT), 1);
     EXPECT_NE(std::string(hunmin_state_candidate_text(state_, 1)), "大韓民國");
     EXPECT_EQ(Named(HUNMIN_KEY_RIGHT), 1);

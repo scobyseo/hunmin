@@ -8,7 +8,7 @@
  * lumped "some chord" value could never resolve it. These cases pin the mapping
  * per family, and pin that Shift stays out of it — Shift is a layout row, and a
  * Shift+한/영 press must not become a special function
- * (docs/SPEC-MODES.md §E5, ruled 2026-10-31).
+ * (docs/SPEC-MODES.md §MODES-key-assignment, ruled 2026-10-31).
  */
 package org.hunmin.ime
 

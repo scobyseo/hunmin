@@ -18,7 +18,7 @@ confidence: high
 
 > "E1도 당연히 지원해야지. 내 예제가 동작하는 것까지를 0.3 release gate로 보자."
 
-E1 had been open since ReqMode8 was written: the formula's second line (English → Hangul)
+MODES-symmetric-rule had been open since ReqMode8 was written: the formula's second line (English → Hangul)
 was implemented on neither side, and the item asked which word list would make it
 hold. The ruling answers by building it — both lines ship — and by naming the gate
 that proves it.
@@ -47,8 +47,8 @@ weight that by how often people type it, and the language's own metrics
 ([[the-outstanding-decisions]] D2-adjacent) still have no pass line. Recorded here as
 the cost the gate accepts, not as a defect.
 
-**Where each mode item now stands:** E2 (cap 256 B, half-flush), E3 (three key
-inputs) and E6 (`judge_timing`, per-key default) are shipped, E1 is shipped by this
-ruling, and E7 — proving it identical on every frontend — is #180 and remains open.
+**Where each mode item now stands:** MODES-buffer-cap (cap 256 B, half-flush), MODES-short-word-threshold (three key
+inputs) and MODES-display-flicker (`judge_timing`, per-key default) are shipped, MODES-symmetric-rule is shipped by this
+ruling, and MODES-android-windows-identity — proving it identical on every frontend — is #180 and remains open.
 The judgement timing's own page is
 [[2026-11-01-the-judgement-timing-is-per-key-by-default]].

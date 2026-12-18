@@ -13,7 +13,7 @@ confidence: high
 
 # The buffer cap is 256 bytes by default and configurable
 
-**Ruling (2026-11-01, issue #163, E2).** The maintainer's steer, verbatim, given
+**Ruling (2026-11-01, issue #163, MODES-buffer-cap).** The maintainer's steer, verbatim, given
 mid-session while the parameter was being priced:
 
 > "buffer cap should be reasonable; at least longest english word should be

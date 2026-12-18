@@ -114,7 +114,7 @@ class OverlayActivity : AppCompatActivity() {
             if (detail.isEmpty()) text else "$text  ($detail)"
         }.toTypedArray()
 
-        /* A dialog, not a candidate window, so the two motions T4-2 puts on
+        /* A dialog, not a candidate window, so the two motions TRACK-partial-match-hanja-2 puts on
          * Left/Right are controls here (DESIGN-FRONTEND §8.2). They broadcast
          * back to the service, which steps the engine's round and re-opens this
          * dialog with the new list. */
@@ -583,7 +583,7 @@ class OverlayActivity : AppCompatActivity() {
             // feature landed (#164/#165/#169), so a chord stored here flips the
             // engine's own `autoswitch` value. Its row no longer says 미정: the
             // ruled ASSIGNMENT is the engine's Ctrl+한/영 (docs/SPEC-MODES.md
-            // §E5), which the settings list names, and this row is an extra,
+            // §MODES-key-assignment), which the settings list names, and this row is an extra,
             // user-chosen binding on the same state -- not a second assignment.
 
             val row = LinearLayout(this).apply {
@@ -649,7 +649,7 @@ class OverlayActivity : AppCompatActivity() {
             }
         }
 
-        /* The special-function modifier (#375, SPEC-MODES §E5 amended 2026-12-06):
+        /* The special-function modifier (#375, SPEC-MODES §MODES-key-assignment amended 2026-12-06):
          * a modifier held with the configured 한/영 key carries the function the
          * ENGINE bound to it, so the shown value comes from the engine after the
          * stored override is applied. Choosing here writes the override and

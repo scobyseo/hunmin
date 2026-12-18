@@ -45,13 +45,13 @@ followed, when asked *how*, by the mechanism:
      **미정 (0.3)**, and does not open the capture dialog. This is the
      ReqMode13 constraint satisfied: the screen no longer advertises a chord
      whose action logs "not yet implemented" (the divergence
-     `docs/SPEC-MODES.md` E5 forbids).
+     `docs/SPEC-MODES.md` §MODES-key-assignment forbids).
 
 ## What this does NOT close
 
-- **The E5 assignment itself** — which key is the 한/영 key, and whether single
+- **The MODES-key-assignment itself** — which key is the 한/영 key, and whether single
   vs compound input mean manual switch vs auto-toggle on/off. Still undecided
-  (`docs/SPEC-MODES.md` E5), still a 0.3-lane item (`docs/MILESTONES.md`).
+  (`docs/SPEC-MODES.md` §MODES-key-assignment), still a 0.3-lane item (`docs/MILESTONES.md`).
   The F9 constraint (occupied by 전처리수식, no `KEYCODE_F9` on Android) still
   applies to that future assignment.
 - **B1 / D1 — the hangul judgement source.** Stage 8 (engine integration)
@@ -82,7 +82,7 @@ Implemented rather than kept inert, because the state this page ruled about has
 changed: the engine half landed ([[2026-11-01-the-engine-judges-the-frontend-switches]]
 — the timing; issues #164/#165/#169 — the judgement, the `autoswitch` option and
 B3's data gate), and issue #174 asks for the Android frontend to implement it.
-Measured 2026-11-02, tier E1 (`AutoSwitchTest`, `AutoSwitchGateTest`):
+Measured 2026-11-02, unit tier (`AutoSwitchTest`, `AutoSwitchGateTest`):
 
 - the service's dispatch **fires** `AUTO_TOGGLE` again, and the press writes the
   engine's `autoswitch` value — the read-back, never the request, so the row

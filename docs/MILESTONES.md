@@ -16,7 +16,7 @@ places"). Item ids (B1–B9, §2's items, W/N rows) are cited, never restated.
 |---|---|
 | 0.1 | fcitx5 + Android first edition |
 | 0.2 | Windows TSF frontend (P6) |
-| 0.3 | 자동 한/영 전환 (the language detection feature, ReqMode8/E5) |
+| 0.3 | 자동 한/영 전환 (the language detection feature, ReqMode8/MODES-key-assignment) |
 | 0.4 | Linux stand-alone IME + auto-switch improvement + Android 소프트 키보드 + 한자 부분 매칭 |
 | 1.0 | after a usage-polish pass |
 
@@ -54,7 +54,7 @@ B9 — so what is left on it is the measurement list further down and
   0.3**, so the language detection feature and `REMAINING-WORK.md` §2 leave the
     0.1 lane. The ruling and the separate-data-package
   direction are in `wiki/decisions/2026-10-11-auto-switch-off-by-default.md`.
-- ~~**B4** — the 한/영 key (E5). Voice-input stage 2 (Right Alt + Enter
+- ~~**B4** — the 한/영 key (MODES-key-assignment). Voice-input stage 2 (Right Alt + Enter
   auto-toggle) is a stub in the tree; 0.1 either ships it inert or ships it
   working. Either is shippable; silence is not.~~ **DECIDED 2026-10-12: 0.1
   ships it inert, by disabling the default key composition** — no default chord
@@ -65,7 +65,7 @@ B9 — so what is left on it is the measurement list further down and
   **SUPERSEDED 2026-11-02 (issue #174):** the engine half landed (#164/#165/#169)
   and Android implements the feature, so the dispatch fires and the row reports
   the engine's value; the inert shipping state no longer describes the tree.
-  The **E5 assignment itself** (single vs compound meaning) is not decided by
+  The **MODES-key-assignment itself** (single vs compound meaning) is not decided by
   this and lands here in 0.3 as before.
 - ~~**B9** — the ReqMode8/ReqMode3 documentation contradiction. A release must not ship two
   documents describing two architectures as one.~~ **DECIDED 2026-10-14: ReqMode8 is
@@ -86,7 +86,7 @@ B9 — so what is left on it is the measurement list further down and
   (job `android-release`, issue #8) but never typed into there — and the release
   `signingConfig` still hardcodes a keystore (#1), so a CI release build proves the build,
   not a releasable signature (both tracked: #8, #1).
-- The **tier E3 physical-device sign-off** (three rows,
+- The **Bluetooth-keyboard tier physical-device sign-off** (three rows,
   `tests/manual-checklists/tier-e3-bt-keyboard.md`). This is the last open line of the
   P5 gate.
 
@@ -168,10 +168,10 @@ direction; the mechanism is new work:
   after B1's retirement:
 
 - They are no longer children of a source question. §2's five items (③-bis
-  wrong-direction switch metric, E1 symmetry, E2/E3/E6/E7 thresholds, third-party
+  wrong-direction switch metric, MODES-symmetric-rule, MODES-buffer-cap/MODES-short-word-threshold/MODES-display-flicker/MODES-android-windows-identity thresholds, third-party
   correctness 두/세벌식, word-list schema) now wait on the judgement's implementation
-  (#166, #168), on a harness (#181), or on their own rulings (#163, #180) — E1 has
-  since been ruled and implemented (§E1, 2026-11-01), so none of them is ownerless.
+  (#166, #168), on a harness (#181), or on their own rulings (#163, #180) — MODES-symmetric-rule has
+  since been ruled and implemented (§MODES-symmetric-rule, 2026-11-01), so none of them is ownerless.
 - ~~B2 — the pass lines for all three metrics — is the exit gate: the feature is
   shippable when its own metrics have a number the maintainer set.~~ **Retired as
   this lane's exit gate 2026-11-08.** The maintainer's words: *"no measurement
@@ -184,7 +184,7 @@ direction; the mechanism is new work:
   release gate로 보자."* The maintainer's mixed sentence
   `English는 좋은 Language입니다` typed as one key stream must come out in the languages
   the person meant — Hangul to English for the two English words and English to
-  Hangul for the three Korean ones (E1). It is pinned by
+  Hangul for the three Korean ones (MODES-symmetric-rule). It is pinned by
   `WordSetTest.TheZeroThreeGateMixedSentenceWorksInOneStream`, which fails when
   either direction is removed; the sentence's expectations are the engine's own
   rendering per word, not typed Hangul.
@@ -229,10 +229,10 @@ the milestone work — listed below); implementation issues follow, one per PR.
 - **Phase A — baseline + rulings.** Capture the `ctest -N` baseline; file the
   ruling issues in "Decisions" below; record each ruling in `docs/` + wiki.
 - **Phase B — Track 3 keypad** (frontend-only, smallest, shippable first).
-- **Phase C — Track 2 judgement measurement** (G1–G2 below, read as diagnostics since
-  2026-12-06, not pass lines; the earlier G0 reproduce gate is retired).
+- **Phase C — Track 2 judgement measurement** (INDICATOR-no-net-loss–INDICATOR-pool-capture below, read as diagnostics since
+  2026-12-06, not pass lines; the earlier INDICATOR-baseline-reproduce gate is retired).
 - **Phase D — Track 1 stand-alone IME** D1/D2 → D3 full-stack.
-- **Phase E — Track 2 expectability/latency** (G3/G4 as diagnostics, subordinate to the
+- **Phase E — Track 2 expectability/latency** (INDICATOR-expectability/INDICATOR-latency as diagnostics, subordinate to the
   design comparison in #339) + Track 1 candidate gate.
 - **Phase F — Track 4 partial-match Hanja** (engine lookup first, then frontend
   window re-open on the remainder).
@@ -269,7 +269,7 @@ package inventory in `docs/OPTIONS-MEASURED.md` §PLT-7. The list above is not n
 otherwise: the same target's package layout, the dev-distro addon, the candidate UI, the
 config store, the build host and FE11's reading are still open.
 
-**Measured 2026-11-22 (issue #288, T1-3):** the engine exists.
+**Measured 2026-11-22 (issue #288, TRACK-linux-standalone-ime-3):** the engine exists.
 `frontends/ibus/` builds against **libibus 1.5.26** (22.04's own) and 26.04's 1.5.34 from
 one source — the two header sets were diffed and differ by two symbols, neither used. D1 and
 D2 are registered and green (`engine-d1-ibus`, `engine-d1-ibus-judgement`,
@@ -277,7 +277,7 @@ D2 are registered and green (`engine-d1-ibus`, `engine-d1-ibus-judgement`,
 and a one-off run through a real `ibus-daemon` + GTK client delivered `안녕 ` (ad-hoc at
 the time).
 
-**Implemented 2026-11-22 (issue #292, T1-4).** That ad-hoc run is now a ctest:
+**Implemented 2026-11-22 (issue #292, TRACK-linux-standalone-ime-4).** That ad-hoc run is now a ctest:
 `engine-d3-ibus` drives a real daemon + GTK client through the shared
 `tests/e2e/run-d3.sh` with `hunmin-sim --trace --layer word` expectations, and is
 green. The candidate gate is satisfied by documentation rather than a window:
@@ -287,7 +287,7 @@ this frontend uses IBus's host lookup table, whose page size and contents
 package and the frontend-neutral data in `hunmin-data`, so the jammy artefact
 carries no fcitx5 dependency and still has its layouts — and FE14's licence
 and provenance files are now present beside every data directory, enforced by
-`schema-contract`. The IBus frontend also carries T2-1's opt-in personal key log
+`schema-contract`. The IBus frontend also carries TRACK-autoswitch-improvement-1's opt-in personal key log
 (`docs/trace-spec.md`), compiled out of shipped builds.
 
 **CI activated 2026-11-22, maintainer request.** Both packaging jobs run on the
@@ -317,14 +317,14 @@ runs engine defaults, and `HUNMIN_IBUS_LAYOUT` is still a D3 test seam rather th
 
 ### Track 2 — auto-switch improvement (correctness, expectability, …)
 
-The earlier "reproduce the recorded baseline" gate (G0) is **retired** on the
+The earlier "reproduce the recorded baseline" gate (INDICATOR-baseline-reproduce) is **retired** on the
 maintainer's 2026-11-21 instruction: the baseline figures and the corpus behind them
 were removed on 2026-11-08 together with `docs/MODES-METRICS.md`, and the judgement
 definition changed, so there is nothing left to reproduce and no pass line to compare
 against. The retirement and its reason are recorded in
 `wiki/raw/sessions/2026-11-21-modes-failures-and-the-domain-mode-idea.md`.
 
-**Purpose (recorded 2026-11-27).** The maintainer stopped the G3 lane on this,
+**Purpose (recorded 2026-11-27).** The maintainer stopped the INDICATOR-expectability lane on this,
 verbatim:
 
 > "내가 기대하는 건 이런 아이디어들을 제안하고, 구현해서 실험해 보는 걸 T2의 주요
@@ -345,7 +345,7 @@ are quoted in `wiki/raw/sessions/2026-11-27-t2-direction-and-the-three-proposals
 §1 with their costs, and the shipped practice they are compared against is
 `docs/MODES-PRIOR-ART.md`. What that binds every issue in this track to:
 
-- **Name the design the issue serves.** G1–G4 grade the shipped judgement (deliver,
+- **Name the design the issue serves.** INDICATOR-no-net-loss–INDICATOR-latency grade the shipped judgement (deliver,
   then let the person repair), so an issue that only tightens a gate keeps that
   design and has to say so.
 - **A proposal carries its cost and what would falsify it** in the track's own
@@ -378,41 +378,41 @@ a reproduced number (findings, not rulings — same session page carries the det
   (unverified observation; needs a frontend and a reproduction).
 
 Improvement therefore means firing more *correctly*, not firing more — success stays
-R11/R12's keystroke aim with repairs priced in (`docs/SPEC-MODES.md` R11/R12). The
+ReqMode11/ReqMode12's keystroke aim with repairs priced in (`docs/SPEC-MODES.md` §ReqMode11/§ReqMode12). The
 harness (`tools/modes-metrics.py`, ctest `modes-metrics-selfcheck`) emits the quantities
-below; no new harness is needed for G1–G2. Issue #307 carries the domain-mode discussion.
+below; no new harness is needed for INDICATOR-no-net-loss–INDICATOR-pool-capture. Issue #307 carries the domain-mode discussion.
 
-- **G1 no net loss** — `q_pool_share_measured ≥ 0` on the pinned corpus.
-- **G2 pool capture** — stepwise pool-share + manual-intervention lines (K2/T3
+- **INDICATOR-no-net-loss** — `q_pool_share_measured ≥ 0` on the pinned corpus.
+- **INDICATOR-pool-capture** — stepwise pool-share + manual-intervention lines (K2/`METRIC-ratio-to-manual-baseline`
   corpus-invariant shapes), each stated with its implied misfire budget at the
   measured repair cost, plus a wrong-direction guard per direction.
-- **G3 expectability** — mid-word display flips reduced at equal pool share
-  (E6 flicker, `docs/SPEC-MODES.md` E6); changing the ruled per-key default is
+- **INDICATOR-expectability** — mid-word display flips reduced at equal pool share
+  (MODES-display-flicker, `docs/SPEC-MODES.md` §MODES-display-flicker); changing the ruled per-key default is
   a ruling, not an optimization.
-- **G4 latency** — per-keystroke wall time of the display path measured first,
+- **INDICATOR-latency** — per-keystroke wall time of the display path measured first,
   numeric line set after the first measurement (no baseline exists today).
 
 Every run uses a sha256-pinned corpus artefact (provenance in `meta.json`, bulk
 corpora stay outside the repo per AGENTS.md) and is stratified by direction,
-guard class, and token class. `tools/autoswitch-gates.py` grades G1/G2 from the
+guard class, and token class. `tools/autoswitch-gates.py` grades INDICATOR-no-net-loss/INDICATOR-pool-capture from the
 `tools/modes-metrics.py` report; `docs/MODES-GATES.md` records its inputs,
 arithmetic and current finding.
 
-**Measured 2026-11-24 (issue #295, G3).** The report now emits the mid-word display
+**Measured 2026-11-24 (issue #295, INDICATOR-expectability).** The report now emits the mid-word display
 flips (`docs/MODES-MEASUREMENT.md` §2.5) and the checker grades a pair of runs at
 an equal pool share. On the pinned corpora one key of display stability cuts the
-flips by roughly 80–82% with `q` unchanged to the digit; the mechanism is E6's
+flips by roughly 80–82% with `q` unchanged to the digit; the mechanism is MODES-display-flicker's
 `judge_hold` option, which ships at its `0` (the ruled rendering) because the
 default is a ruling and not an optimisation. The numbers, the option's contract
-and the open default question are in `docs/SPEC-MODES.md` §E6; the gate's inputs
+and the open default question are in `docs/SPEC-MODES.md` §MODES-display-flicker; the gate's inputs
 and fixture are in `docs/MODES-GATES.md`. Issue #239 (옛한글 byte-exact) stays a separate
 SPEC decision and is not folded into these gates.
 
 **Decisions (earlier issues):** target corpus population (typed messages vs broad
 text); aggregation (per-sentence mean vs corpus-wide ratio); assumed repair cost
 `k`; whether a repair counts as a manual intervention; two numbers or three for
-E4/B2; data-absent precondition statement; the numeric G1–G4 lines themselves;
-R9 threshold re-basing now that `hangul_valid` is structural; second-dictionary
+MODES-metric-pass-line/B2; data-absent precondition statement; the numeric INDICATOR-no-net-loss–INDICATOR-latency lines themselves;
+ReqMode9 threshold re-basing now that `hangul_valid` is structural; second-dictionary
 distribution shape; `word_cap`/`judge_timing` settings rows; app preedit-tolerance
 measurement.
 
@@ -543,7 +543,7 @@ selection on fcitx5/TSF/Android, so the presentation half is mostly reuse; the
 open half is the lookup contract and what happens to the remainder of the
 buffer (re-compose as Hangul, commit as-is, or keep in preedit).
 
-**Measured 2026-11-23 (issue #300, T4-1):** the measurement exists —
+**Measured 2026-11-23 (issue #300, TRACK-partial-match-hanja-1):** the measurement exists —
 `tools/measure-hanja-prefix.py` (guard: ctest `hanja-prefix-selfcheck`) on three
 sha256-pinned frequency lists (kowiki, AIHub 119, AIHub 624), engine-cross-checked
 via `hunmin_suggest_count`. Figures, model assumptions, corpus pins and the
@@ -566,7 +566,7 @@ for partial candidates (`docs/HANJA-GLOSS-DESIGN.md` hanja/2 approval is a
 separate open item); window re-open behaviour per frontend (ruled: the window
 re-opens on the remainder; the per-frontend key placement is in
 `docs/DESIGN-FRONTEND.md`); keystroke-saved pass line on a pinned corpus,
-shaped like Track 2's G1/G2.
+shaped like Track 2's INDICATOR-no-net-loss/INDICATOR-pool-capture.
 
 **Next-lane intake, not a lane:** ideas found while shipping 0.4 (autocomplete,
 remaining hint policies, carry-ins) are collected in `docs/PLAN-0.5.md`. The

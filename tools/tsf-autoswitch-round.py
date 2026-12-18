@@ -19,7 +19,7 @@ polls it after each key; no keystroke is spent on reading.
   python3 tools/tsf-autoswitch-round.py --switch off --keys '{L}English ' --out build-tsf-round/off-english
 
 --keys is the same mini-language as tsf-devhost-round.py: characters, plus
-{L} for the Han/Eng key (see docs/SPEC-MODES.md §E5) -- and, on top of it,
+{L} for the Han/Eng key (see docs/SPEC-MODES.md §MODES-key-assignment) -- and, on top of it,
 {UNDO} and {SELALL} so one round can measure the keyboard's own edit keys:
 
   '{L}English {UNDO}{UNDO}{UNDO}'        the undo units, one row per step

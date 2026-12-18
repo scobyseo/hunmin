@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  *
  * EditorHintPolicy — the SHARED decision for editor-provided input hints
- * (issue #333, R3 ruled A1 2026-11-29).
+ * (issue #333, HINT-engine-role ruled A1 2026-11-29).
  *
  * Ruling (maintainer, 2026-11-29): the frontend owns the hint mode, and the
  * DECISION LOGIC is shared code. Every frontend reads its own platform signal

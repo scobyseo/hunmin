@@ -84,7 +84,7 @@ export ANDROID_NDK=$ANDROID_HOME/ndk/27.3.13750724
 export PATH=$JAVA_HOME/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH
 ```
 
-Tier E2 requires an accelerated x86_64 AVD — KVM on Linux, WHPX on Windows —
+The end-to-end tier requires an accelerated x86_64 AVD — KVM on Linux, WHPX on Windows —
 at the version required by the pinned SDK tools. `emulator -accel-check` is the
 availability probe. `tools/android-e2e.sh` launches headless with
 `-no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot`,
@@ -119,7 +119,7 @@ $BT/apksigner sign --ks $ANDROID_HOME/debug.keystore \
 adb install -r -g /tmp/aligned.apk
 ```
 
-A release build installed this way must ignore the tier E3 trace broadcast and
+A release build installed this way must ignore the Bluetooth-keyboard tier trace broadcast and
 refuse `run-as`; that is `FLAG_DEBUGGABLE` doing its job.
 
 For key injection through `adb`, the source is a positional argument before the
@@ -189,8 +189,8 @@ CI mirrors the lanes locally so no dual-boot is required:
 
 | lane | what it provides |
 |---|---|
-| `linux` | engine, fcitx5, IBus, cheap tiers; tier E1 excluded (the `android` job runs it) |
-| `android` | SDK, both ABI cross-builds, device tiers E0/E1/E2 |
+| `linux` | engine, fcitx5, IBus, cheap tiers; the unit tier excluded (the `android` job runs it) |
+| `android` | SDK, both ABI cross-builds, device tiers: engine-on-device, unit and end-to-end |
 | `deb` | package build with the suite inside it |
 | `mingw` | portable Windows core build |
 | `nightly-fuzz` | fuzz tier on a schedule |
