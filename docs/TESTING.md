@@ -44,7 +44,7 @@ exception is one recipe with its reason attached rather than a workflow-wide
 
 Test names are partly machine-generated. The Android tier-C registrations are
 named from the corpus filename —
-`engine-android-conformance-tests_conformance_android_basic-syllables-case01.trace.in`
+`engine-android-conformance-tests_conformance_android_basic-syllables.trace.in`
 — so renaming a case label silently breaks anyone's saved `-R` expression, with
 no error anywhere. A label is declared once next to the test that earns it and
 does not move when the corpus does.
@@ -63,6 +63,8 @@ answers "what does this test cost me, and what does it do to my working tree?"
 | `tier-E0` | the engine-on-device tier below — the tier-A goldens replayed through libhunmin on the device |
 | `tier-E1` | the unit tier below — JVM unit tests over the adapter and the real engine |
 | `tier-E2` | the end-to-end tier below — the emulator e2e and Espresso instrumentation suites |
+| `tier-E` | the Android toolchain check outside a device tier (`align-16k`) |
+| `tier-F1` | the Windows TSF mock/conformance tier (`tsf-mock-*`, `tsf-test`, `tsf-trace-writer`) |
 | `tier-G` | process: `docs-lint`, `modes-corpus-selfcheck` |
 | `mutation` | the test rewrites repo source and rebuilds, to prove a guard can fail |
 | `slow` | measured ≥ 2 s on the host where the label was assigned |
@@ -91,14 +93,16 @@ Two membership facts that are not derivable from the tier name:
   POSIX configure (issue #202).
 - **`frontend-mutations` carries both `tier-D1` and `tier-D2`.** It plants each
   mutation and requires something to catch it, and what catches it is
-  `ctest -R engine-d1-fcitx5` and `ctest -R engine-d2-ui`
-  (`tools/frontend-mutations.py:334-338`). It belongs to both tiers and to
+  `ctest -R engine-d1-fcitx5` and `ctest -R engine-d2-ui` (the selections in
+  `tools/frontend-mutations.py`). It belongs to both tiers and to
   neither alone, so it says so with two labels rather than being hidden behind
   a synthetic "tier-D-mutations".
-- **`tier-C` covers both platforms.** The 87 X11 `conformance-*` and the 14
-  Android `engine-android-conformance-*` tests are the same tier on different
-  adapters — that is what makes the corpus a cross-platform contract. Narrow to
-  one with `-R conformance-` / `-R engine-android-conformance-`.
+- **`tier-C` covers the platform adapters.** 24 X11 source traces are replayed
+  by the fcitx5 emitter (`conformance-*`) and the IBus emitter
+  (`conformance-ibus-*`), and 17 Android traces are replayed by
+  `engine-android-conformance-*`; the win32 dialect is replayed by tier F1
+  (`tsf-mock-*`). Narrow to one with `-R conformance-` /
+  `-R engine-android-conformance-` / `-L tier-F1`.
 
 `slow` is a measured cut, not a round number: on this host the seven slowest
 tests take 2.8–50.3 s and the eighth takes 1.7 s, so any cut in (1.7, 2.8] s
@@ -129,13 +133,18 @@ ctest --test-dir build -j4 -L guard          # the commit-level check (see below
 
 `-L`/`-LE` take a **regex matched unanchored against each label**, which is what
 makes the families work: `-L tier-D` selects tier-D1, -D2 and -D3 together, and
-`-L tier-E` selects the engine-on-device, unit and end-to-end tiers. There is no `tier-D` label of its own, and
+`-L tier-E` selects the engine-on-device, unit, end-to-end and `align-16k` checks
+(the last carries the label `tier-E`). There is no `tier-D` label of its own, and
 that is intentional — one that matched only itself would be a label whose
 meaning depends on the regex you typed.
 
-Counts are **configuration-dependent** and so are the numbers below. Measured
-2026-10-10 on the maintainer's host, `-DCMAKE_BUILD_TYPE=RelWithDebInfo`,
-one run each, `ctest -j16`:
+Counts are **configuration-dependent** and so are the numbers below. The
+tables that follow are dated historical measurements, not a current total; read
+`ctest -N` or `tools/ci-env-snapshot.sh` for the current build. (On 2026-12-19 a
+Windows llvm-mingw configure with `ANDROID_HOME` and no fcitx5/IBus/MSVC/trace
+build registered 126 tests; the Linux CI run on 2026-11-22 reported 176.) The
+2026-10-10 table was measured on the maintainer's host,
+`-DCMAKE_BUILD_TYPE=RelWithDebInfo`, one run each, `ctest -j16`:
 
 | configuration | tests |
 |---|---|
@@ -600,7 +609,10 @@ VK codes) and presents text buffers differently. Solution:
    (platform event, mods) → hunmin key id for *every key the layouts use*, both shift and
    alt, plus CapsLock interaction. These tables are where adapters actually break.
 
-⚠️ **Status (2026-10-03): steps 1 and 3 exist for fcitx5/X11; 2 and 4 do not.**
+⚠️ **Historical status (2026-10-03): at that date steps 1 and 3 existed for
+fcitx5/X11 while 2 and 4 did not; the rest of this section records what was
+added after — step 2 (`-DHUNMIN_TRACE=ON`) and step 4 (`keymap-fixture`) are
+implemented now.**
 
 Implemented: `docs/trace-spec.md` (the format, with its invariants); the corpus under
 `tests/conformance/<platform>/`, **generated** from tier A goldens by
@@ -608,7 +620,7 @@ Implemented: `docs/trace-spec.md` (the format, with its invariants); the corpus 
 replays a trace through a real adapter and diffs it, exit 1 on mismatch and 77 to skip;
 and `frontends/fcitx5/test/trace-emit.cpp`, which does that for fcitx5/X11.
 
-**24 traces, 685 events**`conformance-*` (`-DHUNMIN_TRACE_BUILD=ON`), plus `conformance-coverage`, which asserts
+**24 traces, 694 events**`conformance-*` (`-DHUNMIN_TRACE_BUILD=ON`), plus `conformance-coverage`, which asserts
 that every tier-A case of every family the corpus replays has a trace and that every
 trace belongs to a recorded family (`tools/conformance-coverage.py`). Eight of the
 twenty-four are the per-layout word probes of issue #186 (`words-<layout>`, one case
@@ -784,13 +796,14 @@ decision.
   policy, and the text arrives at a different point under the other.
 - **families** — which tier-A goldens the dialect replays at all.
 
-Measured 2026-11-03 (`tier-c-wiring-coverage.py`, this host):
+Measured 2026-12-19 (`tier-c-wiring-coverage.py`, this host; the Android
+figures now include the AOSP keycode/mod encoding and the adapter path):
 
 | dialect | events | consumed | passed | layout keys pressed |
 |---|---|---|---|---|
-| x11 | 685 | 492 | 193 | 38/47 (sin3-p2), 28/47 (yet), 24/47 (basic), 22/47 (sebeolsik-final), 15/26 (dubeolsik); 2/47-2/26 for the eight one-word probes |
-| win32 | 688 | 490 | 198 | 27/47, 13/47, 17/47 |
-| android | 1191 | 1008 | 183 | 46/47 (colemak, dvorak, us-qwerty), 34/47 (sin3-p2), 24/26 (dubeolsik), 14/47 (basic) |
+| x11 | 694 | 498 | 196 | 38/47 (sin3-p2), 28/47 (yet), 24/47 (basic), 22/47 (sebeolsik-final), 15/26 (dubeolsik); 2/47-2/26 for the eight one-word probes |
+| win32 | 797 | 507 | 290 | 26/26 (dubeolsik), 27/47 (sin3-p2), 13/47 (basic), 17/47 (yet) |
+| android | 1947 | 1686 | 261 | 47/47 (colemak, dvorak, us-qwerty), 38/47 (sin3-p2), 24/26 (dubeolsik), 14/47 (basic) |
 
 Three gaps that follow, none of them a defect in a frontend:
 
@@ -824,10 +837,16 @@ Three gaps that follow, none of them a defect in a frontend:
    "fcitx5 and Android agree" is measured on; the designed families, the cultural texts
    and the P2 gate corpora are replayed on one dialect each.
 
-One fidelity point, separate from coverage: the android dialect writes printable keys as
-their **ASCII** value (`tools/gen-conformance.py` `ANDROID_KEYCODES`), not as
-`android.view.KeyEvent.KEYCODE_*`, so those traces drive the JNI shim's own table; the
-real constants are covered by ctest `keymap-fixture`, not by the corpus.
+The Android dialect carries AOSP `KEYCODE_*` values plus `mods` bits
+(`0x01` = `META_SHIFT_ON`, `0x00100000` = `META_CAPS_LOCK_ON`); the generator's
+table is checked against android.jar by ctest `keymap-fixture`. The plain-Java
+runner (`tools/android-trace-emit/org/hunmin/ime/TraceEmit.java`, issue #410)
+drives the shared buffered layer with the same AOSP keycode -> US-QWERTY base,
+caps option and modifier-chord classification `HunminAdapter.onKey` uses, so the
+corpus exercises that keycode/`metaState` path rather than only the raw JNI
+`nativeProcess` call. It does not instantiate the Kotlin adapter; the adapter's
+own unit coverage stays tier E1. All Android traces name `commit_mode: syllable`
+so tier A's per-key expectations are observed at the recorded delivery points.
 
 **Equivalence extension (2026-10-24, requirement).** The rule in
 `docs/DESIGN-FRONTEND.md` Part A makes this tier the cross-frontend authority:
@@ -841,14 +860,16 @@ the expectations must not be duplicated per frontend.
 
 The Android corpus **runs** (corrected 2026-11-03; the paragraph here said it had "one
 `.trace.in` and no `.gold`", which the tree stopped matching). `tests/conformance/android/`
-holds 2 traces and their `.gold`: `basic-syllables` generated from one tier-A golden
-(`p2-2-1-basic.jsonl`, layout `sin3-p2-basic`, one case since the 2026-11-03 merge) and one
-designed trace, `shift-arrow-selection`. `tools/android-trace-emit.sh` is the
-runner: it replays each trace through the Android adapter on the host JVM via the JNI shim
-(no emulator, one cached classpath, `java` per trace), emitting the observed trace for
-`trace-check.py` to diff. Both register as `engine-android-conformance-*` and pass here;
-where there is no JDK, shim or SDK the runner exits 77 and the tests skip, which is what
-the earlier note was reading.
+holds 17 trace/`.gold` pairs: `basic-syllables` from one tier-A golden
+(`p2-2-1-basic.jsonl`, layout `sin3-p2-basic`), the eight word probes, seven cultural
+text traces, and the designed `shift-arrow-selection`. `tools/android-trace-emit.sh`
+is the runner: it compiles the plain Java emitter with javac and replays each trace
+through the shared buffered layer with the adapter-equivalent keycode/mods mapping
+(no emulator, no Gradle, `java` per trace), validates the observed
+commit/preedit/consumed against the `.in`, and emits it for `trace-check.py` to
+diff. All 17 register as `engine-android-conformance-*` and pass here; where there
+is no JDK or host JNI shim the runner exits 77 and the tests skip, which is what the
+earlier note was reading.
 
 **The two dialects still replay different corpora, and that is the remaining gap.**
 Android replays `p2-2-1-basic`, the eight per-layout word probes and the cultural texts
@@ -1406,10 +1427,12 @@ event's own modifiers.
   injector's 0.8 s after F9 plus the runner's 1.5 s, over four cases. The
   settle is the compressible part and it is the next thing to attack if the
   `slow` budget needs room; the fcitx5 start is not.
-  **And the budget this lands in was already over.** The `slow` tier is
+  **And the budget this lands in was already over.** The `slow` tier was
   **184.84 s** against the 60 s budget AGENTS.md sets — a 3× overrun that
-  predates this test, because the three GTK/X11 D3 runs are ~48 s each. This
-  test did not create the overrun and did not fit inside it; see
+  predates this test, because the three GTK/X11 D3 runs are ~48 s each. (The
+  2026-11-22 measurement in `docs/D3-PERFORMANCE.md` supersedes these numbers:
+  gtk3 36.0–36.9 s, gtk4 35.19 s, slow tier ~100.66 s — still over the 60 s
+  budget.) This test did not create the overrun and did not fit inside it; see
   `docs/CI-TIMING.md` and `tools/ci-time-budget.sh`, which is where the
   overrun is measured rather than argued about. The honest summary: tier D3
   as a whole needs a structural decision (fewer cases, shared fcitx5 across
@@ -1427,7 +1450,7 @@ event's own modifiers.
   `tools/build-android.sh <abi>` cross-compiles the core with the NDK's clang
   (no ndk-build; `cmake/android.toolchain.cmake`), and
   `tools/android-golden-check.sh` pushes the binaries, the shipped `data/` and
-  `tests/golden/` and diffs all 21 corpora — ctest `engine-android-goldens`,
+  `tests/golden/` and replays every `tests/golden/*.jsonl` corpus — ctest `engine-android-goldens`,
   rc 77 without a device or SDK. This is the only tier that runs on bionic, and
   it is here because it earned its place: replaying the goldens on the emulator
   found engine output that depended on the C library (compose dedup after an
@@ -1436,8 +1459,9 @@ event's own modifiers.
   is green" on Linux says nothing about Android until this passes.
   Mutation-tested: restoring the unstable dedup turns it red on-device while the
   host suite stays green.
-- **Unit tier (JVM)** ✅ (2026-10-03): 19 tests, `ctest engine-android-e1`, via
-  `tools/android-unit.sh`. The adapter runs against the REAL engine — the same
+- **Unit tier (JVM)** ✅ (2026-10-03; extended since): `ctest engine-android-e1`,
+  via `tools/android-unit.sh` (259/259 on 2026-12-19; the script prints the
+  current count). The adapter runs against the REAL engine — the same
   `hunmin-jni.c` the APK ships, compiled for the host and linked to the host
   `build/libhunmin.so` (`tools/build-host-jni.sh`) — and a
   `RecordingInputConnection` that records `commitText`/`setComposingText` and
@@ -1453,10 +1477,10 @@ event's own modifiers.
   Expectations come from the repo's own tier-A corpora, replayed **case by
   case** (each `{"meta":{"case":...}}` opens a fresh `hunmin_ic`, as
   `hunmin-sim` does); concatenating the cases into one stream interleaves them
-  and compares nonsense. `ctest android-mutations` plants ten defects and
-  requires all ten to be caught; one further candidate is deliberately NOT
-  planted because it was measured to be unobservable, and it is documented as
-  such in both `HunminAdapterTest` and `tools/android-mutations.py`. The tier
+  and compares nonsense. `ctest android-mutations` plants eleven defects and
+  requires all eleven to be caught, including `voice-double-start` (closed
+  2026-12-19 by driving `VoiceSession.start()` through its permission-gate and
+  path-picker seams); a surviving mutation fails the harness. The tier
   runs the unmutated suite once before planting anything, because a checkout
   that is already red reports every mutation as "caught" for the wrong reason; see
   `docs/OPTIONS-MEASURED.md` §AND-4.2 for the measurement and §AND-2/§AND-3 for
@@ -1743,6 +1767,10 @@ event's own modifiers.
   the caps family (issue #184) brought it to 12 traces / 21 cases / 797
   events and tier-F1 to 25/25 green, with every `.gold` equal to its `.in` on
   all 797 events.
+
+  The current registration is **26 entries**: the 12 traces in both delivery
+  modes (`tsf-mock-native-*` / `tsf-mock-interim-*`, 24 entries), `tsf-test`,
+  and `tsf-trace-writer` (issue #374).
 
   Caps-on `k/` is now covered (issue #184): win32 `mods` bit `0x02` is the
   CapsLock state, and `tests/conformance/win32/manual-sin3-p2-yet.trace.in`

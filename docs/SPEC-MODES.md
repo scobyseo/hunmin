@@ -1229,9 +1229,10 @@ taken is named in each lane: TSF's native delivery inserts completed syllables
 as typed, so its lane asserts the delivered text cumulatively rather than the
 corpus's per-key timing. Same keys, same delivered text, same mode after the
 boundary — the identity MODES-android-windows-identity asks for. What is still NOT covered: the felt
-display flicker at `judge_timing` 1 (a display-quality judgement, not identity),
-and the tier-C corpus path on Android, which bypasses the adapter
-(`TC-SHIFTARROW-BLIND`, issue #39's scope, not MODES-android-windows-identity's).
+display flicker at `judge_timing` 1 (a display-quality judgement, not identity).
+The tier-C corpus path on Android now replays through the shared buffered layer
+with the adapter's AOSP keycode/mods/classify mapping (2026-12-19;
+`TC-SHIFTARROW-BLIND` closed), so it is no longer an engine-only bypass.
 
 ## MODES-compound-marker. A Sino-Korean compound marker is not a delimiter [E]
 
