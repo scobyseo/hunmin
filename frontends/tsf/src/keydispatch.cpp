@@ -41,6 +41,10 @@ STDMETHODIMP CTextService::OnTestKeyDown(ITfContext *pic, WPARAM wParam, LPARAM 
      * classified - a keystroke storm must not reorder the doc writes
      * behind the engine state. */
     FlushPendingDocWrites();
+    /* A key in another document must not consult notes recorded against the
+     * previous one - the down phase repeats this in TrackKeyContext, and the
+     * test phase reaches the boundary path (space, Enter) first. */
+    SettleOldDocumentNotes(pic);
     /* A new classification invalidates the previous test-phase feed (the
      * host may not have called OnKeyDown for it). */
     testDeclinedKey_ = 0;
@@ -280,12 +284,28 @@ void CTextService::PurgeHintComposition(ITfContext *pic) {
     ComposeReset();
 }
 
+/* The notes about CLIENT text (hostFusedCopy_, hostInsertPending_) describe a
+ * document. When the key context changes, that document is behind us: the word
+ * the host fused there is committed text, so the layer's copy is dropped
+ * instead of being re-adopted (which rewrote text in the new document that
+ * merely matched) or re-delivered (which would land it twice). */
+void CTextService::SettleOldDocumentNotes(ITfContext *pic) {
+    if (!lastCtx_ || lastCtx_ == pic)
+        return;
+    hostInsertPending_ = false;
+    if (!hostFusedCopy_.empty()) {
+        hunmin_logger.log(" context switch: dropping the fused copy note (%zu chars)\n", hostFusedCopy_.size());
+        hostFusedCopy_.clear();
+        ComposeReset();
+    }
+}
+
 void CTextService::TrackKeyContext(ITfContext *pic) {
     if (lastCtx_ == pic)
         return;
+    SettleOldDocumentNotes(pic);
     if (lastCtx_)
         lastCtx_->Release();
-    hostInsertPending_ = false; /* the client text belonged to the old document */
     lastCtx_ = pic;
     if (lastCtx_)
         lastCtx_->AddRef();
@@ -576,9 +596,10 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
      * registered provider. */
     const unsigned int mods = hunmin_tsf_keymods_from_state();
     /* Ctrl+V in hangul mode is also the client's text, not a composition key
-     * (issue #350's paste shape): the host inserts after this pass. */
-    if ((mods & HUNMIN_TSF_KEYMOD_CTRL) && wParam == 'V')
-        hostInsertPending_ = true;
+     * (issue #350's paste shape): the host inserts after this pass, so the note
+     * is set AFTER the boundary this same key triggers (the non-feed branch
+     * below clears it) - issue #401. */
+    const bool clientPaste = ((mods & HUNMIN_TSF_KEYMOD_CTRL) != 0) && wParam == 'V';
     /* The engine caps option, fed per event beside the modifier snapshot
      * (issue #112, ruling "wire and make it common to all platform"):
      * one set per key event, 1 when the platform CapsLock is toggled on,
@@ -616,6 +637,8 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
         cand_->FinishConversion(pic);
         cand_->Close();
         BoundaryFlush(pic);
+        if (clientPaste)
+            hostInsertPending_ = true; /* the host pastes now, not before the boundary */
         if (pfEat)
             *pfEat = FALSE;
         hunmin_logger.log(" classifier: boundary -> commit + passthrough\n");

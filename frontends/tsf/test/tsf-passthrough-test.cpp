@@ -117,3 +117,54 @@ TEST_F(PassthroughBoundaryTest, PasteSelectedByTheHostSurvivesTheNextComposition
     EXPECT_EQ(ctx->doc, utf8Of("paste\uAC00")) << "pasted text must survive a selected host insert";
     Teardown();
 }
+
+TEST_F(PassthroughBoundaryTest, FocusSwitchToAnotherDocumentKeepsItsText) {
+    /* Issue #401: the fused-copy note belongs to the document it was recorded
+     * in. A key in another document used to re-adopt it and rewrite the new
+     * document's own text when that text happened to match. */
+    _putenv_s("HUNMIN_TSF_TOGGLE_KEYS", "v1:21:0");
+    Begin();
+    Type("dk"); /* dubeolsik: 아 */
+    const std::wstring fused = ctx->compositionText;
+    ASSERT_FALSE(fused.empty()) << "the composition has text to fuse";
+    ctx->HostTerminateComposition();
+    svc->OnCompositionTerminated(tsfmock::MockContext::kCookie, nullptr);
+
+    /* The next document already holds the same text, with the caret after it. */
+    tsfmock::MockContext *next = new tsfmock::MockContext();
+    {
+        tsfmock::MockRange *ins = new tsfmock::MockRange(next, 0, 0);
+        ASSERT_EQ(ins->SetText(tsfmock::MockContext::kCookie, 0, fused.c_str(), -1), S_OK);
+        ins->Release();
+        tsfmock::MockRange *caret = new tsfmock::MockRange(next, (LONG)fused.size(), (LONG)fused.size());
+        TF_SELECTION sel = {};
+        sel.range = caret;
+        ASSERT_EQ(next->SetSelection(tsfmock::MockContext::kCookie, 1, &sel), S_OK);
+        caret->Release();
+    }
+    ASSERT_EQ(next->doc, fused);
+    BOOL testEat = FALSE, downEat = FALSE;
+    svc->OnTestKeyDown(next, 'R', 0, &testEat);
+    svc->OnKeyDown(next, 'R', 0, &downEat);
+    EXPECT_EQ(next->doc.compare(0, fused.size(), fused), 0) << "the new document's own text stays";
+    EXPECT_EQ(next->doc.size(), fused.size() + Snap().display.size()) << "the composition lands after it";
+    next->Release();
+    Teardown();
+}
+
+TEST_F(PassthroughBoundaryTest, HangulModePasteLeavesThePastedTextBeforeTheComposition) {
+    /* Issue #401: Ctrl+V's own chord boundary used to clear the pending-insert
+     * note before the host pasted, so the next composition rewrote the paste. */
+    _putenv_s("HUNMIN_TSF_TOGGLE_KEYS", "v1:21:0");
+    Begin();
+    ASSERT_TRUE(Snap().hangulMode) << "paste case starts in Hangul mode";
+    g_mockKeyState[VK_CONTROL & 0xFF] = (SHORT)-32768;
+    Key('V');
+    g_mockKeyState[VK_CONTROL & 0xFF] = 0;
+    HostInsert("paste", true);
+    ASSERT_EQ(ctx->doc, L"paste") << "the host owns the pasted text";
+    Type("rk"); /* dubeolsik: 가 */
+    Key(VK_SPACE);
+    EXPECT_EQ(ctx->doc, utf8Of("paste\uAC00")) << "the pasted text must survive the next composition";
+    Teardown();
+}
