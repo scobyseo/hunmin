@@ -156,7 +156,10 @@ struct CandidateTest : public ::testing::Test {
     }
     void AssertPreedit(const char *utf8Expected, const char *what) {
         HunminTsfSnapshot s = Snap();
-        EXPECT_EQ(std::string(s.layer ? hunmin_buffered_preedit_composing(s.layer) : ""), std::string(utf8Expected ? utf8Expected : ""))
+        /* The frontend's display of the in-flight syllable: the layer keeps
+         * the engine's conjoining jamo (issue #239), Snapshot().composing is
+         * the precomposed text this frontend shows. */
+        EXPECT_EQ(utf8(s.composing), std::string(utf8Expected ? utf8Expected : ""))
             << what << ": preedit";
     }
     void AssertNoInsert(const char *what) { EXPECT_EQ(ctx->insertions.size(), (size_t)0) << what << ": insertions happened, want none"; }
