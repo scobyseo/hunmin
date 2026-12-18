@@ -275,6 +275,7 @@ Two rules follow from this and they are not optional:
 - 답변에서 묶음에 이름을 새로 붙이지 않는다("층", "단계", "레이어" 등). 묶음에 무엇이 들어 있는지 직접 적는다.
 - "게이트"는 릴리스 전에 모든 테스트가 통과해야 한다는 뜻으로만 쓴다. 그 밖의 것은 무엇을 확인하는지와 누가 판단하는지를 적는다.
 - 보내기 전에, 답변에 쓴 식별자를 모두 나열하고 각각 뜻이 적혀 있는지 확인한다.
+- 영어 단어를 그대로 옮겨 한국어에 없는 표현을 만들지 않는다. 코드의 동작은 한국어에서 실제로 쓰는 동사로 적는다(예: "flag를 세운다"가 아니라 "변수 값을 참으로 바꾼다", "set한다"가 아니라 "값을 정한다"). 기술 용어와 코드 식별자는 원어 그대로 쓰고, 그 뜻을 풀 때만 자연스러운 한국어를 고른다.
 - **Keep the documents consistent, and ask when two disagree.** Where two
   documents contradict, do not pick the newer one — the older may encode a
   decision, or the newer measurement may be wrong.

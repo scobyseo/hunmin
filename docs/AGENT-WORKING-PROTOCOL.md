@@ -232,6 +232,12 @@ name where the information came from** — `collected: <source>` or `asked`. If 
 same gap recurs with the same answer, the next version collects it instead of
 asking again.
 
+- **2026-12-18 / friction:** a reply said "표시를 세운다" for a code flag being set — a
+  calque of "set the flag" that no Korean speaker uses, so the maintainer asked what it
+  was translated from and which word was meant. **Missing information:** none — *asked*.
+  **Change:** one Working rule in `AGENTS.md`: do not make expressions Korean does not
+  have by translating an English word word for word; use a Korean verb for the action.
+  **Revert:** delete that rule.
 - **2026-12-16 / friction:** a reply called an indicator a "gate", grouped the work into
   "layers", and used the plan's `E1`–`E8` numbers without naming them, so the maintainer
   had to ask what each one was — a correction already given in an earlier conversation.
