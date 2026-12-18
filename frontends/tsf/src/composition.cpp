@@ -194,27 +194,51 @@ public:
                 TF_SELECTION sel;
                 ULONG fetched = 0;
                 if (SUCCEEDED(ctx_->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) && fetched == 1 && sel.range) {
+                    long selStart = -1, selEnd = -1;
+                    HunminRangeExtent(sel.range, &selStart, &selEnd);
+                    const size_t fusedLen = svc_->hostFusedCopy_.size();
                     /* A host that fused our last composition into its document
                      * (issue #144) keeps that copy: start this composition one
                      * range earlier so its first write REPLACES the copy
                      * instead of appending after it. */
                     const bool adopted = svc_->AdoptHostFusedCopy(ec, sel.range);
+                    const size_t adoptedLen = adopted ? fusedLen : 0;
                     /* Issue #350: a client-owned key (English passthrough,
                      * Ctrl+V) may have inserted text that the host hands
                      * back as a non-empty selection. A fused copy of OUR
                      * composition is ours to replace; anything else at this
                      * boundary belongs to the client, so start AFTER it
                      * instead of overwriting it. */
+                    const bool pendingBefore = svc_->hostInsertPending_;
+                    HRESULT getHr = E_UNEXPECTED;
+                    ULONG covered = 0;
+                    bool gotText = false;
                     if (svc_->hostInsertPending_) {
                         if (!adopted) {
                             WCHAR first = 0;
-                            ULONG covered = 0;
-                            if (SUCCEEDED(sel.range->GetText(ec, 0, &first, 1, &covered)) && covered > 0) {
+                            getHr = sel.range->GetText(ec, 0, &first, 1, &covered);
+                            gotText = true;
+                            if (SUCCEEDED(getHr) && covered > 0) {
                                 sel.range->Collapse(ec, TF_ANCHOR_END);
                                 hunmin_logger.log(" host insert: kept client text before composition\n");
                             }
                         }
                         svc_->hostInsertPending_ = false;
+                    }
+                    long passStart = -1, passEnd = -1;
+                    HunminRangeExtent(sel.range, &passStart, &passEnd);
+                    {
+                        char hrText[16];
+                        if (gotText)
+                            snprintf(hrText, sizeof hrText, "0x%08lX", (unsigned long)getHr);
+                        else
+                            snprintf(hrText, sizeof hrText, "none");
+                        hunmin_logger.log(
+                            "comp-state pid=%lu doclen=%ld sel=[%ld,%ld) comp=[-1,-1) textlen=%zu phase=first-key "
+                            "adopted=%d adoptedlen=%zu pending=%d gethr=%s covered=%ld start=[%ld,%ld)\n",
+                            (unsigned long)GetCurrentProcessId(), HunminContextDocLen(ctx_, ec), selStart, selEnd, tlen,
+                            adopted ? 1 : 0, adoptedLen, pendingBefore ? 1 : 0, hrText, gotText ? (long)covered : -1L,
+                            passStart, passEnd);
                     }
                     HRESULT hs = cc->StartComposition(ec, sel.range, static_cast<ITfCompositionSink *>(svc_), &svc_->composition_);
                     if (SUCCEEDED(hs) && svc_->composition_) {

@@ -36,6 +36,60 @@ void CTextService::TraceKey(const hunmin_key_event &ev, const char *commit, cons
 }
 #endif
 
+#ifdef HUNMIN_TRACE
+/* The character the TIP hands to the host for an English-passthrough key
+ * (#412, ruling 2026-12-19): shifted or unshifted US-QWERTY of the base value
+ * VkToBase produced. Control/Alt chords and non-printing keys have none. */
+static const char *EnglishPassthroughChar(uint32_t base, unsigned int mods, char *buf, size_t cap) {
+    if (buf && cap)
+        buf[0] = '\0';
+    if (mods & (HUNMIN_TSF_KEYMOD_CTRL | HUNMIN_TSF_KEYMOD_ALT))
+        return "";
+    const bool shift = (mods & HUNMIN_TSF_KEYMOD_SHIFT) != 0;
+    if (base >= 'a' && base <= 'z') {
+        if (!buf || cap < 2)
+            return "";
+        buf[0] = (char)(shift ? base - 'a' + 'A' : base);
+        buf[1] = '\0';
+        return buf;
+    }
+    if (base >= '0' && base <= '9') {
+        static const char *kShiftedDigits[] = {")", "!", "@", "#", "$", "%", "^", "&", "*", "("};
+        if (shift)
+            return kShiftedDigits[base - '0'];
+        if (!buf || cap < 2)
+            return "";
+        buf[0] = (char)base;
+        buf[1] = '\0';
+        return buf;
+    }
+    if (base == ' ')
+        return " ";
+    if (shift) {
+        switch (base) {
+        case ';': return ":";
+        case '\'': return "\"";
+        case ',': return "<";
+        case '.': return ">";
+        case '/': return "?";
+        case '`': return "~";
+        case '[': return "{";
+        case '\\': return "|";
+        case ']': return "}";
+        case '-': return "_";
+        case '=': return "+";
+        default: break;
+        }
+    }
+    if (base >= 0x21 && base <= 0x7E && buf && cap >= 2) {
+        buf[0] = (char)base;
+        buf[1] = '\0';
+        return buf;
+    }
+    return "";
+}
+#endif /* HUNMIN_TRACE */
+
 STDMETHODIMP CTextService::OnTestKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lParam, BOOL *pfEat) {
     (void)lParam;
     /* The previous key's deferred doc write runs before this key is
@@ -245,8 +299,25 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lPar
          * the host hands it back as a selection (issue #350). A modifier
          * itself is not text; Ctrl+V is the paste gesture we can see. */
         const uint32_t base = VkToBase(wParam);
-        if ((base >= 0x20 && base <= 0x7E) || ((hunmin_tsf_keymods_from_state() & HUNMIN_TSF_KEYMOD_CTRL) && wParam == 'V'))
+        const unsigned int mods = hunmin_tsf_keymods_from_state();
+        const bool pasteGesture = (mods & HUNMIN_TSF_KEYMOD_CTRL) && wParam == 'V';
+        if ((base >= 0x20 && base <= 0x7E) || pasteGesture) {
             hostInsertPending_ = true;
+            LogHostState(pic, clientId_, composition_, "pass-state", "english", 0);
+        }
+#ifdef HUNMIN_TRACE
+        /* One personal-key-log line per English-passthrough key (issue #412):
+         * modifiers on their own and the Ctrl+V paste gesture get no line. */
+        if (!(IsModifierVk(wParam) && wParam != VK_TAB) && !pasteGesture) {
+            hunmin_key_event ev{};
+            ev.base = base;
+            ev.shift = (mods & HUNMIN_TSF_KEYMOD_SHIFT) ? 1u : 0u;
+            ev.mods = (mods & (HUNMIN_TSF_KEYMOD_CTRL | HUNMIN_TSF_KEYMOD_ALT)) ? HUNMIN_MOD_CHORD : 0u;
+            ev.id = HUNMIN_KEY_TEXT;
+            char chbuf[2] = {0, 0};
+            hunmin_tsf_trace_passthrough(&ev, EnglishPassthroughChar(base, mods, chbuf, sizeof chbuf));
+        }
+#endif
         return S_OK; // passthrough English
     }
     if (cand_->Active() && cand_->ListKey(pic, (unsigned long)wParam, pfEat))

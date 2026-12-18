@@ -51,18 +51,26 @@ inline bool HunminRangeExtent(ITfRange *range, long *start, long *end) {
     return true;
 }
 
-inline HunminHostState ReadHostState(ITfContext *ctx, TfEditCookie ec, ITfComposition *composition) {
-    HunminHostState state;
+inline long HunminContextDocLen(ITfContext *ctx, TfEditCookie ec) {
     if (!ctx)
-        return state;
+        return -1;
     ITfRange *end = nullptr;
+    long doclen = -1;
     if (SUCCEEDED(ctx->GetEnd(ec, &end)) && end) {
         long start = -1;
         long stop = -1;
         if (HunminRangeExtent(end, &start, &stop))
-            state.doclen = stop;
+            doclen = stop;
         end->Release();
     }
+    return doclen;
+}
+
+inline HunminHostState ReadHostState(ITfContext *ctx, TfEditCookie ec, ITfComposition *composition) {
+    HunminHostState state;
+    if (!ctx)
+        return state;
+    state.doclen = HunminContextDocLen(ctx, ec);
     TF_SELECTION sel = {};
     ULONG fetched = 0;
     if (SUCCEEDED(ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) && fetched == 1 && sel.range) {

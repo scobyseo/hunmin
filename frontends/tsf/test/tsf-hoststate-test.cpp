@@ -12,6 +12,7 @@
  */
 #include <gtest/gtest.h>
 
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -103,7 +104,21 @@ bool ParseStateLine(const std::string &line, ParsedState *out) {
     return true;
 }
 
-struct HostStateLogTest : public CandidateTest {};
+struct HostStateLogTest : public CandidateTest {
+    /* The host writing its own passthrough character at the caret. */
+    void HostInsert(const char *ascii) {
+        const std::wstring text(ascii, ascii + std::strlen(ascii));
+        const LONG start = (LONG)ctx->doc.size();
+        tsfmock::MockRange *range = new tsfmock::MockRange(ctx, start, start);
+        ASSERT_EQ(range->SetText(tsfmock::MockContext::kCookie, 0, text.c_str(), -1), S_OK);
+        range->Release();
+        tsfmock::MockRange *caret = new tsfmock::MockRange(ctx, (LONG)ctx->doc.size(), (LONG)ctx->doc.size());
+        TF_SELECTION sel = {};
+        sel.range = caret;
+        ASSERT_EQ(ctx->SetSelection(tsfmock::MockContext::kCookie, 1, &sel), S_OK);
+        caret->Release();
+    }
+};
 
 TEST_F(HostStateLogTest, BackspaceAndCompositionLinesAreParseable) {
     HostStateCapture capture;
@@ -164,6 +179,91 @@ TEST_F(HostStateLogTest, BackspaceAndCompositionLinesAreParseable) {
     EXPECT_TRUE(haveAfter) << "no bs-state after-write line for the consumed BackSpace";
     EXPECT_LE(afterDoclen, beforeDoclen) << "doclen grew across the consumed BackSpace (before=" << beforeDoclen << " after=" << afterDoclen << ")";
     EXPECT_TRUE(sawDeclined) << "no declined-pass bs-state line for the forwarded BackSpace";
+
+    Teardown();
+}
+
+
+/* Issue #412 how-found (A/B): English mode types a short Latin word, the
+ * Han/Eng key toggles back to Hangul, and the first Hangul key starts a
+ * composition. The pass-state line records the selection when the host inserted
+ * the client text, and the comp-state phase=first-key line records the
+ * selection, GetText result and offsets finally passed to StartComposition. */
+TEST_F(HostStateLogTest, EnglishWordToggleFirstHangulLogsPassAndFirstKeyState) {
+    HostStateCapture capture;
+    Begin();
+    ASSERT_TRUE(Snap().hangulMode) << "starts in Hangul mode";
+
+    Key(HUNMIN_TSF_VIRTUAL_HANGEUL); /* English mode */
+    ASSERT_FALSE(Snap().hangulMode) << "Han/Eng key enters English passthrough";
+
+    for (const char *p = "mut"; *p; ++p) {
+        Key((WPARAM)std::toupper((unsigned char)*p)); /* English passthrough branch */
+        HostInsert(std::string(1, *p).c_str()); /* the host writes the key itself */
+    }
+    ASSERT_EQ(ctx->doc, std::wstring(L"mut")) << "the host-owned Latin word";
+    const LONG lenBeforeHangul = (LONG)ctx->doc.size();
+
+    Key(HUNMIN_TSF_VIRTUAL_HANGEUL); /* back to Hangul */
+    ASSERT_TRUE(Snap().hangulMode) << "Han/Eng key returns to Hangul";
+    Key('R'); /* dubeolsik: first Hangul key starts the composition */
+    Key('K'); /* completes the one syllable */
+
+    EXPECT_EQ(ctx->doc.size(), (size_t)(lenBeforeHangul + 1)) << "one Hangul syllable is one character";
+    EXPECT_EQ(ctx->doc.substr(0, (size_t)lenBeforeHangul), std::wstring(L"mut")) << "the Latin word is not overwritten";
+
+    const std::vector<std::string> lines = capture.Lines();
+    int passLines = 0;
+    int firstKeyLines = 0;
+    bool passParseable = false;
+    ParsedState firstKey;
+    long startStart = -1, startEnd = -1;
+    int adopted = -1, pending = -1;
+    long covered = -999, adoptedLen = -1;
+    std::string gethr;
+    for (const std::string &line : lines) {
+        if (line.rfind("pass-state ", 0) == 0) {
+            ++passLines;
+            ParsedState st;
+            /* pass-state uses the shared host-state format (phase=english).
+             * No composition is open in English mode, so comp may be [-1,-1). */
+            if (ParseStateLine(line, &st) && st.pid > 0 && st.doclen >= 0 && st.selStart >= 0 && st.selEnd >= 0)
+                passParseable = true;
+        } else if (line.rfind("comp-state ", 0) == 0 && line.find("phase=first-key") != std::string::npos) {
+            ++firstKeyLines;
+            char hr[16] = {0};
+            long selS = -1, selE = -1, cs = -1, ce = -1, doclen = -1, textlen = -1;
+            const int got = std::sscanf(
+                line.c_str(),
+                "comp-state pid=%*lu doclen=%ld sel=[%ld,%ld) comp=[%ld,%ld) textlen=%ld phase=first-key "
+                "adopted=%d adoptedlen=%ld pending=%d gethr=%15s covered=%ld start=[%ld,%ld)",
+                &doclen, &selS, &selE, &cs, &ce, &textlen, &adopted, &adoptedLen, &pending, hr, &covered,
+                &startStart, &startEnd);
+            if (got == 13) {
+                firstKey.tag = "comp-state";
+                firstKey.phase = "first-key";
+                firstKey.doclen = doclen;
+                firstKey.selStart = selS;
+                firstKey.selEnd = selE;
+                gethr = hr;
+            }
+        }
+    }
+
+    EXPECT_GE(passLines, 3) << "one pass-state line per English key that set hostInsertPending_";
+    EXPECT_TRUE(passParseable) << "pass-state line must be parseable with pid/doclen/sel";
+    EXPECT_EQ(firstKeyLines, 1) << "exactly one first-key comp-state line";
+    EXPECT_EQ(firstKey.phase, "first-key") << "first-key line parseable";
+    EXPECT_EQ(firstKey.doclen, lenBeforeHangul) << "doclen before the Hangul composition starts";
+    EXPECT_EQ(firstKey.selStart, lenBeforeHangul) << "selection start before StartComposition";
+    EXPECT_EQ(firstKey.selEnd, lenBeforeHangul) << "selection end before StartComposition";
+    EXPECT_EQ(pending, 1) << "hostInsertPending_ was set by the English word";
+    EXPECT_EQ(adopted, 0) << "no fused copy in this synthetic case";
+    EXPECT_EQ(adoptedLen, 0);
+    EXPECT_EQ(covered, 0) << "collapsed selection: GetText reports zero covered characters";
+    EXPECT_EQ(startStart, lenBeforeHangul) << "offset passed to StartComposition";
+    EXPECT_EQ(startEnd, lenBeforeHangul) << "offset passed to StartComposition";
+    EXPECT_FALSE(gethr.empty()) << "gethr token present";
 
     Teardown();
 }

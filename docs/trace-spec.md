@@ -441,7 +441,7 @@ Each event line is:
 | `char` | optional adapter-chosen character, for readability; not the input |
 | `commit` / `preedit` / `consumed` | the same output fields as tier C |
 | `lang` | **added 2026-11-27:** present when this key was the frontend's Han/Eng key. It is *consumed* by the engine, so a reader that segmented words by `consumed` would glue it onto the next word; it is the person changing their assumption, not typing (`docs/MODES-MEASUREMENT.md` §1.6) |
-| `mode` | **added 2026-11-27:** the layer's language AFTER this key, `"latin"` or `"hangul"`. With `preedit` it is what makes a flicker readable — the same text rendered by the other language is the flip (`docs/MODES-MEASUREMENT.md` §2.5), and with `judged` it separates "the person was in Latin" from "the engine switched" |
+| `mode` | **added 2026-11-27:** the layer's language AFTER this key, `"latin"` or `"hangul"`. With `preedit` it is what makes a flicker readable — the same text rendered by the other language is the flip (`docs/MODES-MEASUREMENT.md` §2.5), and with `judged` it separates "the person was in Latin" from "the engine switched". The TSF English-passthrough line added 2026-12-19 uses `"latin"` for a key it handed to the host without the engine seeing it. |
 | `t` | **added 2026-11-27:** milliseconds since the log opened (monotonic). "The person noticed and stopped" is only visible with a clock; it is also the first half of telling a typo from a repair (the second half is the key relation, which no field can supply) |
 | `judged` | **added 2026-11-27:** the language the engine's judgement acted on for THIS key, `"latin"` or `"hangul"`; absent when the key was not judged. It is the rewrite itself — a `commit` of Hangul cannot tell "the person typed Hangul" from "the engine replaced it", which is the only event Track 2 exists to measure (`docs/MILESTONES.md` §0.4 Track 2 purpose). Spelled exactly as `hunmin-sim --judge --trace` spells it, so one vocabulary reads both |
 
@@ -465,6 +465,16 @@ and must be recorded, not only keys the engine consumed. It is a normal event li
 with `commit: ""`, `preedit: ""` and `consumed: false`, followed by a separate
 `flush` line if the boundary delivered a buffered word. Recording only consumed
 keys loses exactly the boundary cases where behaviour diverges from expectation.
+
+**English passthrough on the TSF TIP (added 2026-12-19, issue #412).** A key in
+English mode takes the TIP's passthrough branch and never reaches the engine, so
+it gets its own line through the same writer: `in` is the shared event with
+`id = HUNMIN_KEY_TEXT`, `consumed: false`, `preedit: ""`, `mode: "latin"`, and
+`commit` is the shifted or unshifted US-QWERTY character of `in.base` (empty for a
+non-printing key or a Ctrl/Alt chord). Bare modifier keys and the Ctrl+V paste
+gesture get no line. **A passthrough line reports what the TIP handed to the host,
+not what the host did with it** — the same caveat the Android `forwarded` outcome
+carries; the host may still edit, drop or transform the character.
 
 A key **release** is not an event. IBus delivers a release for every press
 (measured 2026-11-29: 659 lines for 329 presses), so a sink that recorded both
