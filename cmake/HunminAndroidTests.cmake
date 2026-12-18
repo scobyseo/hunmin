@@ -2,9 +2,6 @@
 if(NOT BUILD_TESTING OR NOT Python3_FOUND)
   return()
 endif()
-if(WIN32)
-  find_program(HUNMIN_BASH_EXECUTABLE NAMES bash HINTS "$ENV{ProgramFiles}/Git/bin" "$ENV{ProgramFiles}/Git/usr/bin")
-endif()
 find_program(JAVA_EXECUTABLE java HINTS $ENV{JAVA_HOME}/bin)
 # Sandbox strategy is named so CI is deterministic; in-tree is the caller's to honour (docs/DESIGN-BUILD.md#android-sandbox-mutations).
 if(JAVA_EXECUTABLE AND DEFINED ENV{ANDROID_HOME})
