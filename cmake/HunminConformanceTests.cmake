@@ -51,11 +51,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/android-trace-emit.sh")
       file(RELATIVE_PATH rel "${CMAKE_CURRENT_SOURCE_DIR}" "${t_real}")
       string(REGEX REPLACE "[^A-Za-z0-9._-]" "_" name "${rel}")
       hunmin_add_test(NAME engine-android-conformance-${name} COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/trace-check.py "${t_real}" --runner ${CMAKE_CURRENT_SOURCE_DIR}/tools/android-trace-emit.sh LABELS tier-C SKIP_RETURN_CODE 77 TIMEOUT 120 ENVIRONMENT "HUNMIN_BUILD_DIR=${CMAKE_BINARY_DIR}")
-      list(APPEND HUNMIN_ANDROID_CONFORMANCE_TEST_NAMES engine-android-conformance-${name})
-      # These run java against the classpath that builds-android materialises
-      # in its single Gradle call (issue #410); keep them high-priority once
-      # their dependency finishes.
-      set_tests_properties(engine-android-conformance-${name} PROPERTIES COST 60.0)
+      # The Java emitter (tools/android-trace-emit) needs no Gradle; keep
+      # these small tests high-priority so they finish alongside the long ones.
+      set_tests_properties(engine-android-conformance-${name} PROPERTIES COST 50.0)
     endforeach()
   else()
     message(STATUS "Tier C Android: no trace files found")
