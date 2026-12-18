@@ -117,10 +117,26 @@ TWINS = {}
 # A representative 초성 key (ㄱ = k) used to prime the buffer so a vowel key
 # is emitted as a 중성, and a cho+jung (가 = kf) to prime for 종성. The 초성
 # table is built first, so the prime uses whatever ㄱ maps to.
+_RENDER_CACHE: dict[tuple, dict[str, tuple[str, ...]]] = {}
+
+
 def _render_all(seqs, layout):
-    """Render every candidate in ONE subprocess; return {seq: jamo-tuple}."""
+    """Render every candidate in ONE subprocess; return {seq: jamo-tuple}.
+
+    Cache the result per (layout, simulator, inputs): probe_cho/probe_jung/
+    probe_jong ask the same batches repeatedly for different target jamo (488
+    sim --batch spawns, measured 2026-12-18). The inputs and simulator are in
+    the key so a changed build or override cannot reuse a stale table.
+    """
+    seqs = list(seqs)
+    key = (layout, str(SIM_OVERRIDE or SIM), str(DATA), tuple(seqs))
+    cached = _RENDER_CACHE.get(key)
+    if cached is not None:
+        return cached
     recs = batch(seqs, layout)
-    return {rec["keys"]: tuple(jamo(rec["preedit"])) for rec in recs}
+    out = {rec["keys"]: tuple(jamo(rec["preedit"])) for rec in recs}
+    _RENDER_CACHE[key] = out
+    return out
 
 
 def _cho_probe_keys(layout):

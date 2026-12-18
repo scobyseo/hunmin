@@ -20,6 +20,7 @@ hunmin_add_test(NAME d3-expectation COMMAND ${HUNMIN_D3_EXPECTATION_COMMAND} LAB
 if(HUNMIN_HAS_FCITX5)
   # HUNMIN_MUTATION_CACHE pins the sandbox to this tree's toolchain, not a foreign build*/CMakeCache.txt.
   hunmin_add_test(NAME frontend-mutations COMMAND ${CMAKE_COMMAND} -E env HUNMIN_MUTATION_STRATEGY=sandbox HUNMIN_MUTATION_CACHE=${CMAKE_CURRENT_BINARY_DIR}/CMakeCache.txt ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/frontend-mutations.py LABELS tier-D1 tier-D2 mutation slow TIMEOUT 900)
+  set_tests_properties(frontend-mutations PROPERTIES COST 25.0)
 endif()
 find_package(X11)
 find_program(PKG_CONFIG_EXECUTABLE pkg-config)

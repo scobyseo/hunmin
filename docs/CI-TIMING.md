@@ -701,7 +701,7 @@ stated, because that is what makes an output worth printing.
 | tools, each `path` or `MISSING` | which tier *could* have run |
 | fcitx5 version | whether the addon's 5.1.13 floor is met |
 | **build configuration from the CMake cache** — generator, build type, `BUILD_TESTING`, `HUNMIN_TRACE_BUILD`, both compilers, `CMAKE_PREFIX_PATH`, `Fcitx5Core_DIR` | what the suite was built *to do*, as opposed to what the command line asked for |
-| **cache outcomes** — `HUNMIN_CI_CACHE_FCITX5`, `HUNMIN_CI_CACHE_GRADLE` | the one fact that explains a job 197 s longer than the last |
+| **cache outcomes** — `HUNMIN_CI_CACHE_FCITX5`, `HUNMIN_CI_CACHE_GRADLE`, `HUNMIN_CI_CACHE_GRADLE_BUILD` | the one fact that explains a job 197 s longer than the last |
 | registered tests per label | how many of each tier this configuration actually has |
 | data inputs, `present`/`ABSENT` | a missing table reads as a skip, not a pass |
 
@@ -1056,3 +1056,70 @@ AVD's copy was uninstalled and reinstalled (the tier's own runs wipe its prefs,
 so this loses nothing), but the build-cache/signing interaction is a
 build-configuration finding for the maintainer, not something to paper over in
 the harness.
+
+---
+
+## 9. Linux PR-rung test wall time (2026-12-19, issue #410)
+
+Measured against PR #409's successful `linux` run (run 50335493243: ctest
+real **122.17 s**, job wall **227 s**, 192 registered tests) while the maintainer
+asked to reduce the Linux test time with identical coverage.
+
+### What was changed, and why
+
+- **Android tier-C trace emitter is plain Java, compiled by javac.**
+  `frontends/android/app/src/test/.../TraceEmit.kt` (unit-test source set) and
+  the `:app:printTraceEmitClasspath` / `:app:runTraceEmit` Gradle tasks are
+  replaced by `tools/android-trace-emit/org/hunmin/ime/TraceEmit.java` + a
+  minimal `HunminNativeBridge.java` whose static native names are the JNI
+  symbols `hunmin-jni.c` exports. `tools/android-trace-emit.sh` compiles the
+  two files with the JDK's javac into `HUNMIN_BUILD_DIR/android-trace-emit-java`
+  and runs java; it needs **no Gradle, Kotlin, Android SDK or unit-test source
+  set** (a standalone conformance run still works). The first classpath
+  materialisation that cost 19.0–52.5 s per CI run is gone, and all 17 Android
+  tier-C tests now pass in ~0.3–0.6 s each after the one ~2 s javac compile.
+- **Gradle build cache content key.** The original cache entry (`Linux-gradle-
+  d0bd76...`, created 2026-11-22) was keyed only on `gradle.properties` and the
+  wrapper properties, so its `build-cache-1` entries missed after Android
+  changed. The existing whole-Gradle cache is kept; a second cache step stores
+  `~/.gradle/caches/build-cache-1` under
+  `Linux-gradle-build-<hash of Android sources and build files>`. Snapshot
+  reports `HUNMIN_CI_CACHE_GRADLE` and `HUNMIN_CI_CACHE_GRADLE_BUILD`. A first
+  attempt to combine `builds-android` and `printTraceEmitClasspath` in **one**
+  Gradle invocation was measured at 86.9 s for that invocation and was replaced
+  by the Java emitter; `builds-android` is back to its plain `assembleDebug`
+  call and stays `RUN_SERIAL` (overlapping it with the CPU-heavy tests doubled
+  both sides: `builds-android` 29→98 s, `frontend-mutations` 25→54 s).
+- **`jamo-keytable._render_all` memoisation.** `probe_cho/jung/jong` asked
+  `hunmin-sim --batch` for the same render batches repeatedly (488 spawns
+  measured on a cold keytable build). A prototype on Windows measured
+  `build_table('sin3-p2')` **16.66 s → 1.31 s** with the same 137 keys and
+  identical not-found list; on the CI runner `modes-metrics-selfcheck` went
+  from **14.67 s** (baseline) to **2.55–2.99 s** (three runs).
+- **`IbusUiTest` Settle deadline.** The suite-shared `GTestDBus` experiment
+  gave no measured saving and produced missing-signal flakes, so it was
+  reverted to the original per-test private bus. The real cost was `Settle()`'s
+  **2 s no-signal deadline**, paid in full by every declined key/chord; it is
+  now **250 ms** (private bus delivery is ~1 ms). `engine-d2-ibus-ui`:
+  **19.44 s → 6.76 s**, 23/23 cases passing.
+- **CTest scheduling.** `COST` properties from measured CI durations make
+  `ctest --test-dir build -j4` start long tests first on a fresh build dir.
+  `builds-android` stays `RUN_SERIAL TRUE`; Android conformance runs alongside
+  the CPU-heavy tests now that it needs no Gradle.
+
+### Measured runs (linux job, PR #411)
+
+| run | cache (whole / build) | ctest real | job wall | notes |
+|---|---|---:|---:|---|
+| PR #409 baseline (50335493243) | hit (old key) | 122.17 s | 227 s | 192 tests |
+| 50343616074 rerun | hit / hit | **77.98 s** | **2 m 43 s** | before the Java emitter; `modes-metrics` 2.58 s, `engine-d2-ibus-ui` 22.15 s before Settle cap |
+| 50351584003 | hit / hit | 98.83 s | 3 m 22 s | Java emitter; `engine-d2-ibus-ui` 7.26 s; `builds-android` overlapped at 98.4 s (reverted to RUN_SERIAL) |
+| 50353890227 | hit / hit | 94.77 s | 3 m 3 s | `builds-android` 50.69 s alone, `frontend-mutations` 41.21 s, `docs-lint` 24.66 s, `shell-lint` 19.29 s, `engine-d2-ibus-ui` 6.76 s, `modes-metrics-selfcheck` 2.55 s, Android conformance 0.3–1.7 s each |
+| 50354743750 (docs commit) | hit / hit | **65.42 s** | **2 m 24 s** | `builds-android` 36.70 s alone, `engine-d2-ibus-ui` 5.26 s, `modes-metrics-selfcheck` 1.65 s |
+
+Across the green runs the comparable, repeatable gains are
+`modes-metrics-selfcheck` (~14.7 → ~2.5–3 s) and `engine-d2-ibus-ui`
+(~19.4 → ~6.8 s), plus removal of the 19–52 s Android classpath wait; the
+remaining wall is dominated by `builds-android` (Gradle/native, runner
+dependent) and the CPU-heavy parallel block (`frontend-mutations`, `docs-lint`,
+`shell-lint`), which varies with runner speed.
