@@ -52,9 +52,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/android-trace-emit.sh")
       string(REGEX REPLACE "[^A-Za-z0-9._-]" "_" name "${rel}")
       hunmin_add_test(NAME engine-android-conformance-${name} COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/trace-check.py "${t_real}" --runner ${CMAKE_CURRENT_SOURCE_DIR}/tools/android-trace-emit.sh LABELS tier-C SKIP_RETURN_CODE 77 TIMEOUT 120 ENVIRONMENT "HUNMIN_BUILD_DIR=${CMAKE_BINARY_DIR}")
       list(APPEND HUNMIN_ANDROID_CONFORMANCE_TEST_NAMES engine-android-conformance-${name})
-      # The first classpath materialisation is the largest single test cost
-      # on a cold Gradle build cache; give the group enough priority that
-      # builds-android (which DEPENDS on it) can start as soon as they finish.
+      # These run java against the classpath that builds-android materialises
+      # in its single Gradle call (issue #410); keep them high-priority once
+      # their dependency finishes.
       set_tests_properties(engine-android-conformance-${name} PROPERTIES COST 60.0)
     endforeach()
   else()

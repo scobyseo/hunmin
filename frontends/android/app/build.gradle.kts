@@ -521,7 +521,17 @@ tasks.register("printTraceEmitClasspath") {
     description = "Print the tier C trace-emitter classpath (one path per line)"
     dependsOn("compileDebugUnitTestKotlin", "compileDebugUnitTestJavaWithJavac")
     doLast {
-        traceEmitClasspath().files.forEach { println(it.absolutePath) }
+        val out = project.findProperty("traceEmitClasspathOut") as? String
+        if (out != null) {
+            /* tools/builds-android.py runs this task in the same Gradle call as
+             * assembleDebug (issue #410): write the classpath to a file so
+             * build output cannot contaminate it. */
+            val file = file(out)
+            file.parentFile?.mkdirs()
+            file.writeText(traceEmitClasspath().files.joinToString("\n") { it.absolutePath } + "\n")
+        } else {
+            traceEmitClasspath().files.forEach { println(it.absolutePath) }
+        }
     }
 }
 
