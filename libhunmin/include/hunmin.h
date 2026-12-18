@@ -4,6 +4,7 @@
 /* libhunmin — portable Hangul input engine. LGPL-2.1+ (see LICENSE).
  * ABI policy: append-only; layout identity is always a string. */
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
