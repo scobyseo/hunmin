@@ -63,6 +63,11 @@ import time
 HERE = pathlib.Path(__file__).resolve().parent
 DATA = HERE.parent / "libhunmin" / "data"
 LIB = HERE.parent / "build" / "libhunmin.so"
+try:
+    from _common import native_tools_path
+except ImportError:
+    def native_tools_path(explicit=None, sim=None):
+        return pathlib.Path(explicit) if explicit else None
 
 SCHEMA = "hunmin.hanja-prefix-report/1"
 PAGE = 10  # fcitx5 kMaxCandidatePageSize / TSF 10-row page; exposure ceiling
@@ -327,6 +332,77 @@ class Stats:
             })
 
 
+class NativeStats(Stats):
+    """Stats populated from the Rust helper's JSON (issue #408)."""
+
+    @classmethod
+    def from_dict(cls, d):
+        s = cls()
+        for k, v in d.items():
+            if k in ("prefix_len_hist", "savings_hist"):
+                setattr(s, k, collections.Counter({int(kk): vv for kk, vv in v.items()}))
+            else:
+                setattr(s, k, v)
+        return s
+
+
+class _Len:
+    def __init__(self, n):
+        self._n = n
+
+    def __len__(self):
+        return self._n
+
+
+class NativeTables:
+    """The Tables fields summarize/write_meta read, from the Rust helper's counts.
+
+    Python still computes the three file sha256s and keeps the paths (they are
+    provenance, not the hot loop).
+    """
+
+    def __init__(self, data_dir, meta):
+        self.data_dir = pathlib.Path(data_dir)
+        kp = self.data_dir / "krdict" / "krdict.json"
+        ip = self.data_dir / "idioms" / "idioms.json"
+        hp = self.data_dir / "hanja" / "hanja.json"
+        self.paths = {"krdict": kp, "idioms": ip, "hanja": hp}
+        self.sha = {k: sha256(p) for k, p in self.paths.items()}
+        self.krdict_entries = meta["krdict_entries"]
+        self.krdict_excluded_keys = meta["krdict_excluded_keys"]
+        self.idiom_entries = meta["idiom_entries"]
+        self.hanja_entries = meta["hanja_entries"]
+        self.words = _Len(meta["words_distinct"])
+        self.idioms = _Len(meta["idioms_distinct"])
+        self.hanja = _Len(meta["hanja_distinct"])
+
+
+def native_measure(tool, data_dir, corpus, fmt, top):
+    cmd = [str(tool), "hanja-prefix", "--data", str(data_dir),
+           "--corpus", str(corpus), "--format", fmt, "--top", str(top or 0)]
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", timeout=3600)
+    if r.returncode != 0:
+        raise SystemExit(f"{' '.join(cmd)} failed: {r.stderr.strip()[:500]}")
+    return json.loads(r.stdout)
+
+
+def _native_stat_mismatches(s, d):
+    fields = [f for f in vars(s) if f not in ("prefix_len_hist", "savings_hist", "examples")]
+    bad = []
+    for f in fields:
+        a = getattr(s, f)
+        b = d.get(f)
+        if a != b:
+            bad.append((f, a, b))
+    for f in ("prefix_len_hist", "savings_hist"):
+        if getattr(s, f) != collections.Counter({int(k): v for k, v in d.get(f, {}).items()}):
+            bad.append((f, dict(getattr(s, f)), d.get(f)))
+    if s.examples != d.get("examples"):
+        bad.append(("examples", s.examples[:1], d.get("examples", [])[:1]))
+    return bad
+
+
 def rate(num, den):
     return round(num / den, 6) if den else None
 
@@ -546,26 +622,17 @@ def write_meta(out_path, args, fmt, tables, extra=None):
     return mp
 
 
-def run_measure(args):
-    tables = Tables(args.data)
-    fmt = args.format
-    stats = Stats()
+def run_measure(args, tool):
     t0 = time.perf_counter()
-    seen = 0
-    for form, count in read_corpus(args.corpus, fmt):
-        stats.observe(tables, form, count)
-        seen += 1
-        if args.top and seen >= args.top:
-            break
-    # read_corpus sniffed the orientation; recover it for the record
-    if fmt == "auto":
-        with open(args.corpus, encoding="utf-8") as f:
-            a = f.readline().rstrip("\n").split("\t")
-        fmt = "count-form" if a[0].isdigit() else "form-count"
+    native = native_measure(tool, args.data, args.corpus, args.format, args.top)
+    fmt = native["format"]
+    stats = NativeStats.from_dict(native["stats"])
+    tables = NativeTables(args.data, native["table"])
     rep = summarize(tables, stats, fmt, args.corpus, args.top or None)
     rep["wall_seconds"] = round(time.perf_counter() - t0, 1)
     if args.verify:
-        rep["engine_verify"] = engine_verify(tables, args.corpus, fmt, args.verify, args.lib)
+        py_tables = Tables(args.data)
+        rep["engine_verify"] = engine_verify(py_tables, args.corpus, fmt, args.verify, args.lib)
         if rep["engine_verify"]["mismatches"]:
             raise SystemExit("engine cross-check found mismatches — the table view drifted")
     if args.out:
@@ -624,7 +691,7 @@ def _fixture(root):
     return d, corpus
 
 
-def selfcheck():
+def selfcheck(tool):
     with tempfile.TemporaryDirectory(prefix="hanja-prefix-selfcheck-") as root:
         d, corpus = _fixture(root)
         t = Tables(d)
@@ -667,6 +734,17 @@ def selfcheck():
         assert s.g_hanja_rounds_w == 37 and s.g_hanja_cand_sum_w == 37
         assert s.g_word_overpage_w == 0 and s.g_hanja_overpage_w == 0
 
+        # The Rust helper (issue #408) must reproduce every Stats field of the
+        # Python reference on the same fixture, including auto format sniffing.
+        native = native_measure(tool, d, corpus, "auto", 0)
+        assert native["format"] == "count-form", native["format"]
+        bad = _native_stat_mismatches(s, native["stats"])
+        assert not bad, f"native/Rust stats mismatch: {bad[:5]}"
+        assert native["table"]["krdict_excluded_keys"] == 1, native["table"]
+        assert native["table"]["words_distinct"] == 5, native["table"]
+        assert native["table"]["idioms_distinct"] == 1, native["table"]
+        assert native["table"]["hanja_distinct"] == 5, native["table"]
+
         # the greedy rule can be worse than the optimum: fixture 가나다라 with the
         # idiom removed and 나다라 added as a word — greedy 가나+다+라=3, optimal 가+나다라=2
         (d / "idioms" / "idioms.json").write_text('{"entries": []}', encoding="utf-8")
@@ -700,13 +778,22 @@ def main():
     ap.add_argument("--top", type=int, default=0, help="cap rows (frequency order); 0 = all")
     ap.add_argument("--verify", type=int, default=0,
                     help="cross-check N frequency-ordered forms against hunmin_suggest_count")
+    ap.add_argument("--native-tools", type=pathlib.Path,
+                    help="path to the Rust hunmin-tools binary (default: "
+                         "HUNMIN_TOOLS_BIN or build/hunmin-tools)")
     ap.add_argument("--selfcheck", action="store_true")
     args = ap.parse_args()
+    tool = native_tools_path(args.native_tools)
+    if tool is None:
+        print("skip: hunmin-tools binary not found (Rust helper, issue #408) — "
+              "build it with cmake --build <build-dir> (needs cargo) or pass "
+              "--native-tools", file=sys.stderr)
+        return 77
     if args.selfcheck:
-        return selfcheck()
+        return selfcheck(tool)
     if not args.corpus:
         ap.error("--corpus is required unless --selfcheck")
-    return run_measure(args)
+    return run_measure(args, tool)
 
 
 if __name__ == "__main__":

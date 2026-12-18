@@ -95,12 +95,16 @@ import json
 import pathlib
 import subprocess
 import sys
+import tempfile
 from typing import Any
 
 try:
-    from _common import ROOT as REPO
+    from _common import ROOT as REPO, native_tools_path
 except ImportError:
     REPO = pathlib.Path(__file__).resolve().parents[1]
+
+    def native_tools_path(explicit=None, sim=None):
+        return pathlib.Path(explicit) if explicit else None
 DATA = REPO / "libhunmin" / "data"
 LIB = REPO / "build" / "libhunmin.so"
 SIM = REPO / "build" / "hunmin-sim"
@@ -534,6 +538,53 @@ def sim_judge(engine_path, data, layout, latin, keys, autoswitch):
     return json.loads(lines[-1])
 
 
+def sim_judge_batch(engine_path, data, layout, latin, keys_list, autoswitch):
+    """`hunmin-sim --judge-batch` — one spawn for many key strings.
+
+    A corpus cross-check spawns one process per checked sentence otherwise
+    (~100 ms each measured 2026-12-18: 30 spawns = 3.1 s for 300 sentences).
+    The output is one JSON object per input line, in order.
+    """
+    if not keys_list:
+        return []
+    cmd = [str(engine_path), "--data", str(data), "--layout", layout,
+           "--latin", latin, "--judge-batch", "--autoswitch", str(autoswitch)]
+    payload = "\n".join(keys_list) + "\n"
+    r = subprocess.run(cmd, input=payload, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=600)
+    if r.returncode != 0:
+        raise SystemExit(f"{' '.join(cmd)} failed: {r.stderr.strip()[:300]}")
+    lines = [l for l in r.stdout.splitlines() if l.strip().startswith("{")]
+    if len(lines) != len(keys_list):
+        raise SystemExit(f"{' '.join(cmd)} returned {len(lines)} result line(s) "
+                         f"for {len(keys_list)} key string(s)")
+    return [json.loads(l) for l in lines]
+
+
+def native_modes_replay(tool, libpath, data, layout, latin, judge_hold,
+                        keytable_path, sentences):
+    """Run the Rust replay loop (issue #408) for [(id, text)] sentences.
+
+    Returns the parsed JSON objects in input order: each has keys, off, and
+    (for inputtable sentences) raw and on, in the same shape the Python replay
+    returned. Python still owns planning inputs (keytable), summary and report.
+    """
+    cmd = [str(tool), "modes-replay", "--lib", str(libpath),
+           "--data", str(data), "--layout", layout, "--latin", latin,
+           "--keytable", str(keytable_path), "--judge-hold", str(judge_hold)]
+    payload = "".join(json.dumps({"id": rid, "text": text}, ensure_ascii=False) + "\n"
+                      for rid, text in sentences)
+    r = subprocess.run(cmd, input=payload, capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=3600)
+    if r.returncode != 0:
+        raise SystemExit(f"{' '.join(cmd)} failed: {r.stderr.strip()[:500]}")
+    lines = [l for l in r.stdout.splitlines() if l.strip()]
+    if len(lines) != len(sentences):
+        raise SystemExit(f"{' '.join(cmd)} returned {len(lines)} result line(s) "
+                         f"for {len(sentences)} sentence(s)")
+    return [json.loads(l) for l in lines]
+
+
 # ---------------------------------------------------------------- metrics
 
 def summarise(cases):
@@ -824,57 +875,66 @@ def read_corpus(path):
 # ------------------------------------------------------------------- run
 
 def run(args):
+    tool = getattr(args, "native_tools_path", None)
+    if tool is None:
+        raise SystemExit("no native hunmin-tools binary resolved")
     table_blob = load_keytable(args.layout, args.keytable, args.sim, args.data)
-    table = table_blob["table"]
-    literals = table_blob.get("literals", {})
-    engine = Engine(args.lib, args.data)
-    shared = engine.layer(args.layout, args.latin, 1)
     corpus_meta, rows = read_corpus(args.corpus)
     if args.limit:
         rows = rows[:args.limit]
+    kt_path = args.keytable
+    tmp_kt = None
+    if kt_path is None:
+        tmp = tempfile.NamedTemporaryFile("w", suffix=".keytable.json", delete=False,
+                                          encoding="utf-8")
+        json.dump(table_blob, tmp, ensure_ascii=False)
+        tmp.close()
+        kt_path = pathlib.Path(tmp.name)
+        tmp_kt = kt_path
+    results = native_modes_replay(
+        tool, args.lib, args.data, args.layout, args.latin, args.judge_hold, kt_path,
+        [(row["id"], row["text"]) for row in rows])
+    if tmp_kt is not None:
+        try:
+            tmp_kt.unlink()
+        except OSError:
+            pass
 
     cases, not_inputtable, mismatches, flip_tokens = [], [], [], []
     checked = 0
+    pending_cross = []
     every = max(1, args.cross_check_every)
-    for index, row in enumerate(rows):
+    for index, (row, res) in enumerate(zip(rows, results)):
         text = row["text"]
-        plan = plan_sentence(text, table, literals)
-        keys_all = sim_keys([e for item in plan for e in item["events"] + [item["space"]]])
+        off = res["off"]
+        off_tokens = off["tokens"]
+        off_text = off["delivered"]
         # The OFF arm is the control: the text must be typeable as written.
-        off_tokens, off_text, _, _, _ = replay(engine, plan, args.layout,
-                                               args.latin, 0, False, shared,
-                                               args.judge_hold)
         if off_text != text + " ":
             not_inputtable.append({
                 "id": row["id"], "text": text, "delivered": off_text,
-                "missing_jamo": sorted({j for i in plan for j in i["missing"]}),
+                "missing_jamo": res.get("missing_all", []),
                 "reason": "the OFF arm did not deliver the sentence as written",
             })
             continue
         # Raw ON replay (no repairs) — this is the arm hunmin-sim --judge replays,
         # so it is the one the cross-check can compare byte for byte.
-        raw_tokens, _, raw_commit, raw_judged, raw_mode = replay(
-            engine, plan, args.layout, args.latin, 1, False, shared,
-            args.judge_hold)
+        raw = res["raw"]
+        raw_tokens = raw["tokens"]
+        raw_commit = raw["commit_only"]
+        raw_judged = raw["judged_all"]
+        raw_mode = raw["mode_after"]
         flip_tokens.extend(raw_tokens)
         # Every Nth sentence by default: hunmin-sim reloads the English list per
         # process, ~130 ms a spawn, so a full corpus of them would dominate the
         # run. The sample is deterministic (every Nth), not random, and one
         # mismatch fails the whole run.
         if not args.no_cross_check and index % every == 0:
-            cli = sim_judge(args.sim, args.data, args.layout, args.latin, keys_all, 1)
-            checked += 1
-            if (cli["delivered"] != raw_commit or cli["judged"] != raw_judged
-                    or cli["mode_after"] != raw_mode):
-                mismatches.append({
-                    "id": row["id"],
-                    "cli": cli,
-                    "ctypes": {"delivered": raw_commit, "judged": raw_judged,
-                               "mode_after": raw_mode},
-                })
-        on_tokens, _, _, on_judged, on_mode = replay(
-            engine, plan, args.layout, args.latin, 1, True, shared,
-            args.judge_hold)
+            pending_cross.append((row["id"], res["keys"], raw_commit, raw_judged, raw_mode))
+        on = res["on"]
+        on_tokens = on["tokens"]
+        on_judged = on["judged_all"]
+        on_mode = on["mode_after"]
         keys_typed = sum(r["keys"] for r in on_tokens)
         presses_off = sum(r["presses"] for r in off_tokens)
         repair_keys = sum(r["repair"] for r in on_tokens)
@@ -888,7 +948,19 @@ def run(args):
             "judged": on_judged, "mode_after": on_mode,
         })
 
-    shared.close()
+    if pending_cross:
+        cli_results = sim_judge_batch(args.sim, args.data, args.layout, args.latin,
+                                      [p[1] for p in pending_cross], 1)
+        for (rid, _keys, raw_commit, raw_judged, raw_mode), cli in zip(pending_cross, cli_results):
+            checked += 1
+            if (cli["delivered"] != raw_commit or cli["judged"] != raw_judged
+                    or cli["mode_after"] != raw_mode):
+                mismatches.append({
+                    "id": rid,
+                    "cli": cli,
+                    "ctypes": {"delivered": raw_commit, "judged": raw_judged,
+                               "mode_after": raw_mode},
+                })
     if mismatches:
         for m in mismatches[:3]:
             print(f"CROSS-CHECK FAIL {m['id']}: sim={m['cli']} ctypes={m['ctypes']}",
@@ -975,6 +1047,34 @@ def selfcheck(args):
                     sim_keys([e for item in plan for e in item["events"] + [item["space"]]]), 1)
     if cli["delivered"] != commit or cli["judged"] != judged:
         problems.append(f"cross-check disagrees: sim={cli} ctypes={commit!r}/{judged}")
+    # The Rust helper (issue #408) must agree with the Python replay on the same
+    # sentences; a helper that is only wired into run() without this comparison
+    # could silently return a different model.
+    kt_path = args.keytable
+    tmp_kt = None
+    if kt_path is None:
+        tmp = tempfile.NamedTemporaryFile("w", suffix=".keytable.json", delete=False,
+                                          encoding="utf-8")
+        json.dump(table_blob, tmp, ensure_ascii=False)
+        tmp.close()
+        kt_path = pathlib.Path(tmp.name)
+        tmp_kt = kt_path
+    nres = native_modes_replay(args.native_tools_path, args.lib, args.data,
+                               args.layout, args.latin, 0, kt_path,
+                               [("self1", text), ("self2", "alphabetically")])
+    if tmp_kt is not None:
+        try:
+            tmp_kt.unlink()
+        except OSError:
+            pass
+    if nres[0]["off"]["tokens"] != off_tokens:
+        problems.append("native and Python OFF replay tokens disagree")
+    if nres[0]["raw"]["tokens"] != on_tokens:
+        problems.append("native and Python RAW replay tokens disagree")
+    if (nres[0]["raw"]["commit_only"] != commit
+            or nres[0]["raw"]["judged_all"] != judged
+            or nres[0]["raw"]["mode_after"] != mode):
+        problems.append("native and Python RAW delivered/judged/mode disagree")
     if problems:
         print("SELFCHECK FAIL", file=sys.stderr)
         for p in problems:
@@ -1010,9 +1110,19 @@ def main():
     ap.add_argument("--cross-check-every", type=int, default=10,
                     help="compare every Nth sentence with hunmin-sim --judge "
                          "(1 = all, default 10; one mismatch fails the run)")
+    ap.add_argument("--native-tools", type=pathlib.Path,
+                    help="path to the Rust hunmin-tools binary (default: beside "
+                         "--sim, HUNMIN_TOOLS_BIN, or build/hunmin-tools)")
     ap.add_argument("--selfcheck", action="store_true")
     args = ap.parse_args()
 
+    tool = native_tools_path(args.native_tools, sim=args.sim)
+    if tool is None:
+        print("skip: hunmin-tools binary not found (Rust helper, issue #408) — "
+              "build it with cmake --build <build-dir> (needs cargo) or pass "
+              "--native-tools", file=sys.stderr)
+        return 77
+    args.native_tools_path = tool
     if args.selfcheck:
         return selfcheck(args)
     if not args.corpus:

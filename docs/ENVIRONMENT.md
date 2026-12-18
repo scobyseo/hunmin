@@ -169,6 +169,37 @@ the distro `libibus-1.0.so.5` at run time; the compile-time floor is 1.5.26
 The build needs neither `ibus-daemon` (D1 uses the engine directly) nor a
 display (D2 uses `GTestDBus`).
 
+## Batch 6 — Rust tool helpers (`hunmin-tools`, issue #408)
+
+The evaluation tools `tools/modes-metrics.py` (sentence replay) and
+`tools/measure-hanja-prefix.py` (corpus prefix loop) call a small native helper,
+`hunmin-tools`, whose sources live in `tools/native/` (Rust, edition 2021).
+Python still owns corpus reading, key-table probing, report assembly,
+`--selfcheck` and `--verify`; the helper is built from the same tree by CMake.
+
+- **Requirement:** `cargo` and `rustc` from a stable toolchain (`rustup` default
+  toolchain). The tree was built and tested with rustc/cargo 1.100.1 on
+  2026-12-19; no nightly features are used. Dependencies are `serde`,
+  `serde_json`, `libloading` from crates.io (no vendored crates; `Cargo.lock`
+  is committed and CMake builds with `--locked`).
+- **Install — Windows:** `winget install Rustlang.Rustup` (or run
+  `rustup-init.exe` from <https://rustup.rs>), then make sure
+  `%USERPROFILE%\.cargo\bin` is on `PATH` — `rustup` adds it for new shells;
+  an existing shell needs `export PATH="$HOME/.cargo/bin:$PATH"`.
+- **Install — Linux:** `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y`
+  (preferred: current stable), then `source "$HOME/.cargo/env"`. The distro
+  alternative is `sudo apt install rustc cargo`, whose version may lag.
+- **Build and navigation:** a normal configure finds `cargo` (also via
+  `CARGO_HOME`, `%USERPROFILE%\.cargo\bin`, `$HOME/.cargo/bin`) and the default
+  build target produces `<build-dir>/hunmin-tools` (`hunmin-tools.exe` on
+  Windows). Pass `--native-tools PATH` (or set `HUNMIN_TOOLS_BIN`) when the
+  helper lives elsewhere; the tools also look beside `--sim`. A missing helper
+  (and therefore missing `cargo`) makes the two selfchecks exit 77 with a skip
+  message naming the binary and `cargo`, never a silent green.
+- **CI:** the `linux` job installs stable Rust with
+  `dtolnay/rust-toolchain@stable` before configure; jobs that build only a
+  named C target do not build the helper.
+
 ## LSP — off by default
 
 `opencode` starts without LSP because `opencode.json` deliberately omits the
@@ -199,6 +230,11 @@ CI mirrors the lanes locally so no dual-boot is required:
 See `.github/workflows/ci.yml` for the current selection and
 `docs/CI-TIMING.md` for the measured budgets; local timing numbers belong in
 that measurement document, with their own provenance, not here.
+
+The `linux` job installs stable Rust (`dtolnay/rust-toolchain@stable`) so CMake
+builds the `hunmin-tools` helper for the two native selfchecks
+(`modes-metrics-selfcheck`, `hanja-prefix-selfcheck`); without `cargo` those
+builds are skipped and the two tests exit 77 naming the missing helper.
 
 ## Windows 0.2 development environment
 

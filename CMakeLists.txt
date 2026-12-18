@@ -118,6 +118,40 @@ endif()
 add_executable(hunmin-sim tools/sim.c)
 target_include_directories(hunmin-sim PRIVATE third_party/cJSON)
 target_link_libraries(hunmin-sim PRIVATE hunmin)
+# Rust helpers for evaluation tools (issue #408): modes replay and Hanja-prefix
+# measurement. Loaded at runtime beside hunmin-sim; the two selfchecks exit 77
+# naming cargo/hunmin-tools when this target was not built.
+option(HUNMIN_BUILD_RUST_TOOLS "Build the Rust hunmin-tools helper when cargo is found" ON)
+set(HUNMIN_TOOLS_BIN "")
+if(HUNMIN_BUILD_RUST_TOOLS)
+  find_program(CARGO_EXECUTABLE NAMES cargo cargo.exe HINTS
+    "$ENV{CARGO_HOME}/bin" "$ENV{USERPROFILE}/.cargo/bin" "$ENV{HOME}/.cargo/bin")
+  if(CARGO_EXECUTABLE)
+    set(HUNMIN_TOOLS_BIN "${CMAKE_BINARY_DIR}/hunmin-tools${CMAKE_EXECUTABLE_SUFFIX}")
+    set(HUNMIN_RUST_TARGET_DIR "${CMAKE_BINARY_DIR}/rust-target")
+    set(HUNMIN_RUST_SOURCES
+      ${CMAKE_CURRENT_SOURCE_DIR}/tools/native/Cargo.toml
+      ${CMAKE_CURRENT_SOURCE_DIR}/tools/native/Cargo.lock
+      ${CMAKE_CURRENT_SOURCE_DIR}/tools/native/src/main.rs
+      ${CMAKE_CURRENT_SOURCE_DIR}/tools/native/src/modes.rs
+      ${CMAKE_CURRENT_SOURCE_DIR}/tools/native/src/hanja.rs)
+    add_custom_command(
+      OUTPUT "${HUNMIN_TOOLS_BIN}"
+      COMMAND "${CARGO_EXECUTABLE}" build --release --locked
+        --manifest-path "${CMAKE_CURRENT_SOURCE_DIR}/tools/native/Cargo.toml"
+        --target-dir "${HUNMIN_RUST_TARGET_DIR}"
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "${HUNMIN_RUST_TARGET_DIR}/release/hunmin-tools${CMAKE_EXECUTABLE_SUFFIX}"
+        "${HUNMIN_TOOLS_BIN}"
+      DEPENDS ${HUNMIN_RUST_SOURCES}
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/tools/native"
+      COMMENT "Building Rust hunmin-tools helper"
+      VERBATIM)
+    add_custom_target(hunmin-tools-native ALL DEPENDS "${HUNMIN_TOOLS_BIN}")
+  else()
+    message(STATUS "cargo not found: Rust hunmin-tools helper disabled (issue #408)")
+  endif()
+endif()
 if(NOT MSVC)
   install(TARGETS hunmin hunmin-sim LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR} RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 else()
