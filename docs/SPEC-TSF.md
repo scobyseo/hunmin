@@ -32,7 +32,8 @@ window is an EDIT-family control (`EDIT`, `RichEdit20W`, `RICHEDIT50W`), the
 only kind the interim path's `EM_REPLACESEL` writes reach. Any other host keeps
 the native path, and the composition text that host fused into its document is
 re-adopted by the next composition, which starts one range earlier so its first
-write replaces the copy. *Ruling:* issue #119 — "file issue to implement legacy
+write replaces the copy; the note is document-scoped, which is
+`docs/SPEC-FRONTEND.md#§FE23`. *Ruling:* issue #119 — "file issue to implement legacy
 support". The class condition is measurement from issue #144 (2026-10-28,
 `docs/TSF-INTERIM-INPUT-SPIKE.md#§3-F`; *ruled* 2026-10-29 (maintainer
 instruction, issue #144: "merge and close").

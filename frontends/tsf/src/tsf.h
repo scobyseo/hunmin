@@ -363,6 +363,7 @@ public:
      * (the composition moves with it) and the entry settle of a posted
      * doc write. */
     void TrackKeyContext(ITfContext *pic);
+    void SettleOldDocumentNotes(ITfContext *pic);
     void FlushPendingDocWrites() { delivery_->FlushPending(); }
     /* Read GUID_PROP_INPUTSCOPE through the shared mapping and apply the
      * shared pure policy. A bypass purges the in-flight composition here,

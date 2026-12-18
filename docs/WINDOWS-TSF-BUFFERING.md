@@ -85,6 +85,39 @@ observed (the termination IS the host keeping the text), and the re-adopt path
 still refuses to take a copy the document does not carry, so the residue case is
 unchanged — but the boundary rule assumes the fused copy is still there.
 
+## The client-text notes are document-scoped (2026-12-18, issue #401)
+
+Two adapter notes record text the CLIENT put in a document: `hostFusedCopy_`
+(the word the host fused when it terminated our composition) and
+`hostInsertPending_` (a passed-through key or Ctrl+V, issue #350). Both were
+read as thread-global, and tier-F1 reproduced two rewrites on the current tree:
+
+- **after a context switch**, the next composition re-adopted the previous
+  document's fused copy when the new document's text merely matched it: context
+  B holding `아` with the caret after it, first composition key `R`, and B's
+  `아` was rewritten to `악`;
+- **in Hangul mode**, Ctrl+V's own chord boundary cleared the pending note
+  before the host pasted, so the next composition rewrote the pasted text:
+  `paste` inserted and selected, then `rk`, left the document `가`.
+
+The rule now, and `docs/SPEC-FRONTEND.md` §FE23 is the requirement: at every
+key in another context, `SettleOldDocumentNotes` keeps the fused note only when
+both contexts report the same `ITfDocumentMgr` - a second view of one document
+still continues the word - and otherwise drops it with the layer's word,
+because the old document already holds the text. The pending-insert note never
+crosses a context. Ctrl+V's note is taken after the chord boundary instead of
+before it.
+
+Pinned by `PassthroughBoundaryTest.FocusSwitchToAnotherDocumentKeepsItsText`,
+`FocusSwitchWithinTheSameDocumentStillReAdopts` and
+`HangulModePasteLeavesThePastedTextBeforeTheComposition` (the first and third
+fail on the parent commit; the second fails if the document check is removed).
+
+What the log cannot say: whether a host hands pasted text back as a selection,
+and whether the reported loss of a `V` is either of these shapes - the TIP log
+carries no host-side document text, so a live replay is still the measurement
+that would settle it.
+
 ## The automatic switch, measured live (2026-11-02, issue #216)
 
 ReqMode8's MODES-symmetric-rule line is judged in the mock; what the client does with the keys was not.
