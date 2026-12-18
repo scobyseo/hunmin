@@ -61,6 +61,9 @@ class TraceToggleReceiver : BroadcastReceiver() {
                 UiTraceRecorder.setSessionMeta(
                     marginPercent = margin,
                     split = false,   // the broadcast has no window to measure
+                    deleteUnit = DeleteUnit.of(
+                        prefs.getString(HunminPrefs.SWIPE_LEFT_DELETE, null)
+                    ).pref,
                     device = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} " +
                         "API ${android.os.Build.VERSION.SDK_INT}",
                 )
