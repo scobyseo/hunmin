@@ -231,21 +231,17 @@ jobs:
       # key rather than serving a classpath built for a different dependency set.
       # The restore-keys fall back to the newest cache, so a single dependency
       # bump is a hit rather than a miss.
-      - name: Restore the Gradle dependencies cache
-        id: gradle-deps-cache
+      - name: Restore the Gradle cache
+        id: gradle-cache
         uses: actions/cache@v6
         with:
           path: |
-            ~/.gradle/caches/modules-2
-            ~/.gradle/caches/jars-9
-            ~/.gradle/caches/transforms-4
-            ~/.gradle/caches/8.7
+            ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-deps-${{ hashFiles('frontends/android/gradle.properties', 'frontends/android/gradle/wrapper/gradle-wrapper.properties', 'frontends/android/build.gradle.kts', 'frontends/android/settings.gradle.kts', 'frontends/android/app/build.gradle.kts', 'frontends/android/keymaps/build.gradle.kts', 'frontends/android/testeditor/build.gradle.kts') }}
+          key: ${{ runner.os }}-gradle-${{ hashFiles('frontends/android/gradle.properties', 'frontends/android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
-            ${{ runner.os }}-gradle-deps-
             ${{ runner.os }}-gradle-
-      - name: Restore the Gradle build cache
+      - name: Restore the Gradle build cache (content-keyed)
         id: gradle-build-cache
         uses: actions/cache@v6
         with:
@@ -297,7 +293,7 @@ jobs:
         # not visible from inside the tree. (The fcitx5 cache outcome used to be
         # passed too; issue #322 removed the fcitx5 source build and its cache.)
         env:
-          HUNMIN_CI_CACHE_GRADLE_DEPS: ${{ steps.gradle-deps-cache.outputs.cache-hit || 'miss' }}
+          HUNMIN_CI_CACHE_GRADLE: ${{ steps.gradle-cache.outputs.cache-hit || 'miss' }}
           HUNMIN_CI_CACHE_GRADLE_BUILD: ${{ steps.gradle-build-cache.outputs.cache-hit || 'miss' }}
         run: ./tools/ci-env-snapshot.sh build | tee ci-env-snapshot.txt
       # -j4, measured 2026-10-14 for issue #59. On this host the same suite is
@@ -570,21 +566,17 @@ jobs:
       # The restore-keys fall back to the newest cache for the same wrapper
       # version, which is what makes a single dependency bump a hit rather than
       # a miss.
-      - name: Restore the Gradle dependencies cache
-        id: gradle-deps-cache
+      - name: Restore the Gradle cache
+        id: gradle-cache
         uses: actions/cache@v6
         with:
           path: |
-            ~/.gradle/caches/modules-2
-            ~/.gradle/caches/jars-9
-            ~/.gradle/caches/transforms-4
-            ~/.gradle/caches/8.7
+            ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-deps-${{ hashFiles('frontends/android/gradle.properties', 'frontends/android/gradle/wrapper/gradle-wrapper.properties', 'frontends/android/build.gradle.kts', 'frontends/android/settings.gradle.kts', 'frontends/android/app/build.gradle.kts', 'frontends/android/keymaps/build.gradle.kts', 'frontends/android/testeditor/build.gradle.kts') }}
+          key: ${{ runner.os }}-gradle-${{ hashFiles('frontends/android/gradle.properties', 'frontends/android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
-            ${{ runner.os }}-gradle-deps-
             ${{ runner.os }}-gradle-
-      - name: Restore the Gradle build cache
+      - name: Restore the Gradle build cache (content-keyed)
         id: gradle-build-cache
         uses: actions/cache@v6
         with:
@@ -817,21 +809,17 @@ jobs:
       # because the exclusion above is a packaging decision that could be
       # revisited, at which point this is what makes the difference between
       # 324 s and 25 s.
-      - name: Restore the Gradle dependencies cache
-        id: gradle-deps-cache
+      - name: Restore the Gradle cache
+        id: gradle-cache
         uses: actions/cache@v6
         with:
           path: |
-            ~/.gradle/caches/modules-2
-            ~/.gradle/caches/jars-9
-            ~/.gradle/caches/transforms-4
-            ~/.gradle/caches/8.7
+            ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-deps-${{ hashFiles('frontends/android/gradle.properties', 'frontends/android/gradle/wrapper/gradle-wrapper.properties', 'frontends/android/build.gradle.kts', 'frontends/android/settings.gradle.kts', 'frontends/android/app/build.gradle.kts', 'frontends/android/keymaps/build.gradle.kts', 'frontends/android/testeditor/build.gradle.kts') }}
+          key: ${{ runner.os }}-gradle-${{ hashFiles('frontends/android/gradle.properties', 'frontends/android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
-            ${{ runner.os }}-gradle-deps-
             ${{ runner.os }}-gradle-
-      - name: Restore the Gradle build cache
+      - name: Restore the Gradle build cache (content-keyed)
         id: gradle-build-cache
         uses: actions/cache@v6
         with:
