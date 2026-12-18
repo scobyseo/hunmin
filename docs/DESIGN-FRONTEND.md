@@ -1384,6 +1384,52 @@ adapter never sends, so they could only ever read zero — the assertion measure
 the fake, not the contract. The fake records the call now so a future
 double-delivery would be visible rather than swallowed by a stub.
 
+### A5. The editor's selection is the composition's boundary
+
+A composition is only current while the client's cursor sits at its end. When
+the user taps elsewhere in the document -- or inside the composing word -- the
+editor moves the cursor, and the engine buffer no longer describes the text in
+front of it. Two visible defects follow from ignoring that: the next
+`setComposingText` inserts the old word at the new cursor (the syllable appears
+twice), or it puts the cursor back at the old composing end (the touch seems to
+do nothing at all).
+
+`HunminInputMethodService.onUpdateSelection` therefore hands the client's
+selection and composing range to whichever layer holds a composition
+(`HunminAdapter.onSelectionUpdate`, issue #399):
+
+- cursor at the end of the reported composing region: the composition stands;
+- cursor anywhere else while the region is reported, or inside it: the
+  composition is ended with `finishComposingText()` -- the typed text stays as
+  ordinary text, the engine buffer is dropped, and no composing update is
+  emitted at the new cursor (`setComposingText("", 1)` there would edit the
+  character before the cursor, the defect `updatePreedit` documents);
+- no composing region reported at all: ignored until a region has been seen
+  once for this composition, because an editor that never reports one sends the
+  same `-1` on every callback and must keep typing normally.
+
+This is not a surrounding-text read (invariant I9): the selection and
+composing positions are the client's own report of its state, not a query for
+the text around the cursor. No `getTextBeforeCursor` / `getSurroundingText`
+call is added, which is what the issue's I9 checklist item asks to verify.
+After the ending, the next key starts a NEW composition at the cursor: the
+committed text is not re-read, so a vowel typed there does not combine with
+the syllable before it. That is the cost of I9, stated rather than hidden.
+The unit tier pins the adapter's decision (`HunminAdapterTest`); that a real
+touch actually moves the cursor afterwards is a `[device]` claim. Measured
+2026-12-18 on the `hunmin-e2e` emulator (API 35, x86_64), same keys on both
+builds: composing `ㅌㄱ`, tap at the start of it, then `r`.
+
+| Build | Result | Reading |
+|---|---|---|
+| before | `ㅌㄱ` -> `ㅌ거` | the tap was undone: the buffer kept composing at its old end |
+| after | `ㅌㄱ` -> `ㅌㅌㄱ` | the composition ended at the tap; the new key started there and the old text stayed |
+| after, tap outside the region (`ㅌㄱ ㅌㄱ`, tap the first word, `r`) | `ㅌㅌㄱ ㅌㄱ` | no loss, no overlap |
+
+The emulator round used hardware key events to compose; the soft keypad reaches
+the same `onUpdateSelection` entry point through `touchEngine`, which the unit
+tier covers as an adapter.
+
 ### B1. A hardware-key IME still needs an input view — measured, not assumed
 
 `onCreateInputView` returns an empty `View`, not null, and

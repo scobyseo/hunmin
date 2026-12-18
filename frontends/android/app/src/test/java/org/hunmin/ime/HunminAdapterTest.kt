@@ -310,6 +310,101 @@ class HunminAdapterTest {
     }
 
     @Test
+    fun `a selection at the end of the composing word keeps the composition`() {
+        // Issue #399: a cursor at the composing end is what every key of ours
+        // leaves behind, so it must not be mistaken for the user moving away.
+        val ic = RecordingInputConnection()
+        val engine = HunminAdapter(ctx, "dubeolsik")
+        assumeTrue(engine.isUsable)
+        engine.typeChar('r', ic)
+        engine.typeChar('k', ic)
+        assertEquals("가", ic.composing())
+        val ended = engine.onSelectionUpdate(ic, 2, 2, 0, 2)
+        assertFalse("the cursor is still at the composing end", ended)
+        assertEquals("no composing region may be ended", 0, ic.finishedComposing)
+        engine.typeChar('s', ic)
+        assertEquals("간", ic.composing())
+        engine.close()
+    }
+
+    @Test
+    fun `a cursor moved off the composing word ends it and keeps the text`() {
+        // Issue #399: the user taps elsewhere while a syllable is in flight.
+        // The engine buffer must be dropped at that point, or the next key
+        // re-inserts the old word at the new cursor (a duplicated syllable) or
+        // drags the cursor back to the old composing end (the touch "fails").
+        val ic = RecordingInputConnection()
+        val engine = HunminAdapter(ctx, "dubeolsik")
+        assumeTrue(engine.isUsable)
+        engine.typeChar('r', ic)
+        engine.typeChar('k', ic)
+        assertEquals("가", ic.composing())
+
+        val ended = engine.onSelectionUpdate(ic, 0, 0, 0, 2)
+        assertTrue("a cursor outside the region ends the composition", ended)
+        assertEquals("the client's composing region ends exactly once", 1, ic.finishedComposing)
+        assertFalse(engine.isComposing())
+        // Ending is not deleting: the typed text stays, as ordinary text.
+        assertEquals("가", ic.composings.filter { it.isNotEmpty() }.last())
+        assertEquals(emptyList<String>(), ic.commits)
+        assertTrue("no surrounding-text access (I9): ${ic.violations}", ic.violations.isEmpty())
+
+        // The next key starts a new composition instead of extending the old.
+        engine.typeChar('r', ic)
+        assertEquals("ㄱ", ic.composing())
+        engine.close()
+    }
+
+    @Test
+    fun `a cursor inside the composing word ends it too`() {
+        // The engine composes at the end of its buffer; a cursor in the middle
+        // is a position it cannot describe, so the same ending applies.
+        val ic = RecordingInputConnection()
+        val engine = HunminAdapter(ctx, "dubeolsik")
+        assumeTrue(engine.isUsable)
+        engine.typeChar('r', ic)
+        engine.typeChar('k', ic)
+        assertTrue(engine.onSelectionUpdate(ic, 1, 1, 0, 2))
+        assertEquals(1, ic.finishedComposing)
+        assertFalse(engine.isComposing())
+        engine.close()
+    }
+
+    @Test
+    fun `a client that never reports a composing region keeps the composition`() {
+        // candidatesStart/End = -1 is also what an editor that does not report
+        // the region sends on EVERY callback. Abandoning on that would break
+        // typing in those editors, so the first unreported callback is ignored
+        // and only a region we have seen reported can later go away.
+        val ic = RecordingInputConnection()
+        val engine = HunminAdapter(ctx, "dubeolsik")
+        assumeTrue(engine.isUsable)
+        engine.typeChar('r', ic)
+        engine.typeChar('k', ic)
+        assertFalse(engine.onSelectionUpdate(ic, 0, 0, -1, -1))
+        assertEquals(0, ic.finishedComposing)
+        assertTrue(engine.isComposing())
+        engine.close()
+    }
+
+    @Test
+    fun `a reported composing region that the editor then drops ends the composition`() {
+        // Most editors finish the composing text themselves when the user taps
+        // outside, so the callback arrives with no region at all. After one
+        // reported region that is a real ending, not an unreporting client.
+        val ic = RecordingInputConnection()
+        val engine = HunminAdapter(ctx, "dubeolsik")
+        assumeTrue(engine.isUsable)
+        engine.typeChar('r', ic)
+        engine.typeChar('k', ic)
+        assertFalse(engine.onSelectionUpdate(ic, 2, 2, 0, 2))
+        assertTrue(engine.onSelectionUpdate(ic, 0, 0, -1, -1))
+        assertEquals(1, ic.finishedComposing)
+        assertFalse(engine.isComposing())
+        engine.close()
+    }
+
+    @Test
     fun `space is declined by the engine and reaches the client`() {
         // Invariant 3: consumption follows the ENGINE's decision, not the
         // keycode table's. Space composes nothing, so it must pass through --

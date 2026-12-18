@@ -562,7 +562,94 @@ class HunminAdapter(
         // The word is the layer's now, so dropping it is one call: leaving it
         // would show a word the engine has already forgotten.
         native.layerReset(layer)
+        sawComposingRegion = false
         updatePreedit(ic_)
+    }
+
+    /** Whether this adapter currently has a composition in the client.
+     *  The selection reconciliation below is the region's, and the region is
+     *  shared by every layer on this editor, so the service asks first. */
+    fun isComposing(): Boolean = composing
+
+    /**
+     * Set once a client has reported our composing region back to us. It is
+     * what tells "the editor dropped the region" apart from "this editor
+     * never reports regions", which look identical in `onUpdateSelection`
+     * (both arrive as candidatesStart/End = -1) and must not be treated alike.
+     */
+    private var sawComposingRegion = false
+
+    /**
+     * Reconcile the engine buffer with a selection change the CLIENT reports
+     * (issue #399, `InputMethodService.onUpdateSelection`).
+     *
+     * The composition on screen is ours only while the cursor sits at its
+     * end. When the user taps elsewhere -- or inside the composing word -- the
+     * editor moves the cursor and the engine buffer no longer describes the
+     * text in front of it: the next `setComposingText` would insert the old
+     * word at the new position (the syllable appears twice) or drag the cursor
+     * back to the old composing end (the touch "does not work").
+     *
+     * This reads the selection and composing range the client reports. It
+     * does NOT read surrounding text (invariant I9): no getTextBeforeCursor,
+     * no getSurroundingText. Those positions are the client's own report of
+     * its state, not a query for text.
+     *
+     * @return true when a composition was ended by this call.
+     */
+    fun onSelectionUpdate(
+        ic_: InputConnection,
+        newSelStart: Int,
+        newSelEnd: Int,
+        candidatesStart: Int,
+        candidatesEnd: Int,
+    ): Boolean {
+        if (layer == 0L || !composing) return false
+        /* The client still reports our composing region and the cursor is at
+         * its end: exactly the state every key of ours leaves behind, so the
+         * composition stands. */
+        if (candidatesStart >= 0 && candidatesEnd >= 0 &&
+            newSelStart == candidatesEnd && newSelEnd == candidatesEnd
+        ) {
+            sawComposingRegion = true
+            return false
+        }
+        /* A reported region with the cursor elsewhere is the user moving
+         * inside it; no region at all after we saw one means the editor has
+         * already ended it (a tap outside does that in most editors). An
+         * editor that never reports the region looks like the second case on
+         * every callback, so the latch keeps us from ending a composition the
+         * client simply does not describe. */
+        if (candidatesEnd < 0 && !sawComposingRegion) return false
+        abandonComposition(ic_)
+        return true
+    }
+
+    /**
+     * End the composition where the client put it: the text stays as ordinary
+     * committed text, the engine buffer is dropped, and no composing update is
+     * emitted at the new cursor -- `setComposingText("", 1)` there would edit
+     * the character before the cursor, the defect [updatePreedit] documents.
+     */
+    fun abandonComposition(ic_: InputConnection) {
+        if (layer == 0L) return
+        if (conv != 0L) native.conversionCancel(conv) else native.suggestCancel(ctx)
+        native.layerReset(layer)
+        if (composing) {
+            ic_.finishComposingText()
+            composing = false
+        }
+        sawComposingRegion = false
+    }
+
+    /** Drop this layer's buffer without touching the client. Used when another
+     *  layer already ended the one composing region they share. */
+    fun dropComposition() {
+        if (layer == 0L) return
+        if (conv != 0L) native.conversionCancel(conv) else native.suggestCancel(ctx)
+        native.layerReset(layer)
+        composing = false
+        sawComposingRegion = false
     }
 
     // ------------------------------------------------------------ Hanja (P3)
@@ -685,6 +772,10 @@ class HunminAdapter(
         if (shown.isEmpty() && !composing) return
         ic_.setComposingText(shown, 1)
         composing = shown.isNotEmpty()
+        // A composition that just ended starts over next time: the region the
+        // client reported belonged to the one that is gone (see
+        // [sawComposingRegion]).
+        if (!composing) sawComposingRegion = false
     }
 
     override fun close() {
