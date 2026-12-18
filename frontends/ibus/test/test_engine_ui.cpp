@@ -155,9 +155,15 @@ protected:
         suite_dbus_ = g_test_dbus_new(G_TEST_DBUS_NONE);
         g_test_dbus_up(suite_dbus_);
         ibus_init();
+        GError *error = nullptr;
+        suite_connection_ = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &error);
+        if (!suite_connection_) {
+            g_warning("no private session bus: %s", error ? error->message : "?");
+        }
     }
 
     static void TearDownTestSuite() {
+        if (suite_connection_) g_clear_object(&suite_connection_);
         if (suite_dbus_) {
             g_test_dbus_down(suite_dbus_);
             g_clear_object(&suite_dbus_);
@@ -174,10 +180,9 @@ protected:
          * first written. A case that needs another layout sets it itself
          * (LayoutOverrideKeepsTheLanguageKeyAlive, CapsLockBlocksTheSymbolTier). */
         setenv("HUNMIN_IBUS_LAYOUT", "dubeolsik", 1);
-        GError *error = nullptr;
-        connection_ = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &error);
+        connection_ = suite_connection_;
         if (!connection_) {
-            GTEST_SKIP() << "no private session bus: " << (error ? error->message : "?");
+            GTEST_SKIP() << "no private session bus";
         }
         /* One private bus is shared by the suite, so each engine gets its own
          * object path: the previous test's object is unregistered by unref, but
@@ -199,7 +204,7 @@ protected:
     void TearDown() override {
         if (subscription_) g_dbus_connection_signal_unsubscribe(connection_, subscription_);
         if (engine_) g_object_unref(engine_);
-        if (connection_) g_object_unref(connection_);
+        connection_ = nullptr;
     }
 
     /* A key as IBus delivers it: keyval, keycode, modifier state. Waits for the
@@ -267,6 +272,7 @@ protected:
     }
 
     static GTestDBus *suite_dbus_;
+    static GDBusConnection *suite_connection_;
     static int path_seq_;
     std::string object_path_;
     GDBusConnection *connection_ = nullptr;
@@ -277,6 +283,7 @@ protected:
 };
 
 GTestDBus *IbusUiTest::suite_dbus_ = nullptr;
+GDBusConnection *IbusUiTest::suite_connection_ = nullptr;
 int IbusUiTest::path_seq_ = 0;
 
 /* The preedit is the state's display and the cursor is a CHARACTER index; both
