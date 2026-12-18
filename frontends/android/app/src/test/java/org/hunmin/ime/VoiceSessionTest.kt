@@ -10,10 +10,9 @@
  *
  * These tests run in a plain JVM. They need no Android runtime and no mocking
  * framework, which is why the decision rule ([VoiceLauncher.decide]) is a pure
- * function of two booleans and the recogniser half ([VoiceSession.startInProcess])
- * is reachable without a Context. Both splits are recorded in the code as
- * deliberate; Robolectric was considered and rejected as too heavy a dependency
- * for a rule this small.
+ * function of two booleans, the recogniser half ([VoiceSession.startInProcess])
+ * is reachable without a Context, and `start()` itself has an explicit seam for
+ * the permission gate and the path choice.
  *
  * The invariant-5 assertions -- that spoken text never reaches
  * hunmin_ic_process -- live in HunminAdapterTest, where the real engine is.
@@ -189,13 +188,24 @@ class VoiceSessionTest {
     fun `one tap starts the recogniser exactly once`() {
         // `start()` carried two startInProcess() calls in a row from 7914ee3:
         // every tap built two SpeechRecognizers, orphaned the first, and only
-        // ever stopped the second. Reaching this through start() was impossible
-        // on a JVM (it needs a Context), so tier E1 was green throughout --
-        // measured by re-planting the second call and getting 34/34 again.
+        // ever stopped the second. The old test only reached launchOn(), so
+        // re-planting the second call stayed green; this drives start() itself
+        // through the permission-gate and path-picker seams.
         val fake = FakeRecognizer { "가" to "" }
-        val (s, _) = capture(fake)
-        s.launchOn(VoicePath.SPEECH_RECOGNIZER)
-        assertEquals("one tap must build one recogniser", 1, fake.starts)
+        var builds = 0
+        val gate = object : PermissionGate {
+            override fun granted() = true
+            override fun canAsk() = false
+            override fun ask() = false
+        }
+        val s = VoiceSession.forStartTest(
+            recognizerFactory = { builds++; fake },
+            permissionGate = gate,
+            pathPicker = { VoicePath.SPEECH_RECOGNIZER },
+        )
+        s.start()
+        assertEquals("one tap must build one recogniser", 1, builds)
+        assertEquals("the one recogniser must be started once", 1, fake.starts)
     }
 
     @Test
