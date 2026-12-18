@@ -49,7 +49,13 @@ SIM = _DEFAULT_SIM
 # that builds elsewhere (build-wsl, debian's obj dir) sets it explicitly.
 # `tools/modes-metrics.py` does, because the ctest lane passes its own
 # --sim and the jamo probe is one of three sim consumers in that harness.
-SIM_OVERRIDE = None
+SIM_OVERRIDE: pathlib.Path | None = None
+
+
+def set_sim(sim_path):
+    """Override the sim binary batch() drives (kept in the module variable)."""
+    global SIM_OVERRIDE
+    SIM_OVERRIDE = pathlib.Path(sim_path)
 
 CHOSEONG = ['ㄱ','ㄲ','ㄴ','ㄷ','ㄸ','ㄹ','ㅁ','ㅂ','ㅃ','ㅅ','ㅆ','ㅇ','ㅈ','ㅉ','ㅊ','ㅋ','ㅌ','ㅍ','ㅎ']
 JUNGSEONG = ['ㅏ','ㅐ','ㅑ','ㅒ','ㅓ','ㅔ','ㅕ','ㅖ','ㅗ','ㅘ','ㅙ','ㅚ','ㅛ','ㅜ','ㅝ','ㅞ','ㅟ','ㅠ','ㅡ','ㅢ','ㅣ']

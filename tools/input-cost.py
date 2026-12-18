@@ -68,6 +68,7 @@ import subprocess
 import sys
 import unicodedata
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "libhunmin" / "data"
@@ -225,11 +226,11 @@ def _direct_jamo_keys(j: str, table: dict[str, str],
     return []
 
 
-_KT = None
+_KT: Any = None
 _CASE_TREE_TABLES: dict[str, tuple[dict, set[str]]] = {}
 
 
-def _load_keytable_tool():
+def _load_keytable_tool() -> Any:
     """Load tools/jamo-keytable.py, the per-slot probe table for 세벌식."""
     global _KT
     if _KT is None:
@@ -237,9 +238,9 @@ def _load_keytable_tool():
             "jamo_keytable", ROOT / "tools" / "jamo-keytable.py")
         if spec is None or spec.loader is None:
             raise RuntimeError("cannot load tools/jamo-keytable.py")
-        mod = importlib.util.module_from_spec(spec)
+        mod: Any = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        mod.SIM_OVERRIDE = SIM
+        mod.set_sim(SIM)
         _KT = mod
     return _KT
 
@@ -306,7 +307,8 @@ def _ideal(text: str, layout: str) -> tuple[list[str], str]:
     case_tree = _case_tree_layout(layout)
     if case_tree and not SIM.exists():
         return [], "hunmin-sim not built: the ideal is UNVERIFIED"
-    rules = None if case_tree else _compose_rules(layout)
+    rules: dict[str, tuple[str, str]] = ({} if case_tree
+                                         else _compose_rules(layout))
     table = (_case_tree_jamo_table(layout, text) if case_tree
              else _layout_jamo_keys(layout))
     keys: list[str] = []
