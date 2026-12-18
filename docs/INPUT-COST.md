@@ -155,6 +155,14 @@ and the reason is recorded in `docs/CODE_RULES.md`: six harnesses once returned
 confident zeros from hand-derived mappings. A denominator that is silently wrong
 is worse than no measurement.
 
+For layouts whose key values are case trees (`sin3-p2`, `sin3-p2-yet`,
+`sin3-p2-basic`), the per-slot jamo → key table is probed from the engine by
+`tools/jamo-keytable.py` (the tool `tools/input-cost.py` chains to instead of
+inverting the layout JSON); `tools/sin3p2-ksgen.py` is the deeper automaton
+search where slot state matters. The stream is replayed word by word because a
+space is inserted by the client, not the engine; a stream that does not replay
+is reported as unverified rather than scored.
+
 ## 6. What the first real session showed is missing (2026-12-04, #367)
 
 The first phone session (1,035 engine events, 1,192 presses, 47 editor sessions)

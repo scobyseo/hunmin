@@ -268,10 +268,45 @@ def probe_jong(jamo_target, layout, cho_key, jung_key):
     return None
 
 
-def build_table(layout):
+def text_jamo_targets(text):
+    """The slot jamo `type_text` will look up for `text`.
+
+    Used with `build_table(targets=...)` so a caller only pays for probing the
+    jamo its text contains; the decomposition is the same one `type_text` does.
+    """
+    out = set()
+    for syl in text:
+        cp = ord(syl)
+        if 0xAC00 <= cp <= 0xD7A3:
+            x = cp - 0xAC00
+            out.add(CHOSEONG[x // 588])
+            out.add(JUNGSEONG[(x % 588) // 28])
+            jong = JONGSEONG[x % 28]
+            if jong:
+                out.add(jong)
+        elif 0x1100 <= cp <= 0x11FF:
+            out.add(syl)
+    return out
+
+
+def build_table(layout, targets=None):
+    """Build the per-slot table; `targets` limits probes to needed jamo.
+
+    `targets` is an optional iterable of jamo (compat or conjoining). The two
+    probe primaries (ㄱ for cho, ㅏ for jung) are always included, because the
+    slot probes prime with them. `None` keeps the full table for the CLI and
+    existing callers.
+    """
+    want = set(targets) if targets is not None else None
+
+    def needed(j, primes=()):
+        return want is None or j in want or j in primes
+
     table = {"cho": {}, "jung": {}, "jong": {}}
     not_found = {"cho": [], "jung": [], "jong": []}
     for j in CHOSEONG + EXT_CHO:
+        if not needed(j, ("ㄱ",)):
+            continue
         if j in table["cho"]:
             continue
         key = probe_cho(j, layout)
@@ -282,6 +317,8 @@ def build_table(layout):
     # prime with the ㄱ 초성 key for jung/jong probes
     cho_key = table["cho"].get("ㄱ") or (next(iter(table["cho"].values())) if table["cho"] else "k")
     for j in JUNGSEONG + EXT_JUNG:
+        if not needed(j, ("ㅏ",)):
+            continue
         if j in table["jung"]:
             continue
         key = probe_jung(j, layout, cho_key)
@@ -292,6 +329,8 @@ def build_table(layout):
     # prime jong probes with a real cho+jung (ㄱ + ㅏ)
     jung_key = table["jung"].get("ㅏ") or "f"
     for j in JONGSEONG[1:] + EXT_JONG:
+        if not needed(j):
+            continue
         if j in table["jong"]:
             continue
         key = probe_jong(j, layout, cho_key, jung_key)
@@ -300,6 +339,35 @@ def build_table(layout):
         else:
             not_found["jong"].append(j)
     return table, not_found
+
+
+_STANDALONE: dict[str, dict[str, str]] = {}
+
+
+def standalone_table(layout):
+    """Compatibility jamo -> the key that renders it alone on an empty buffer.
+
+    A compatibility jamo in a final text is an unfinished syllable left in the
+    preedit, not a slot inside a composed syllable: sin3-p2's 중성 table key for
+    ㅏ is `f` only after a cho, while the standalone ㅏ is `F`. Probe every
+    printable key once and keep the shortest/plainest key whose preedit is
+    exactly that one compatibility jamo.
+    """
+    if layout not in _STANDALONE:
+        best: dict[str, str] = {}
+        for rec in batch(ALL_KEYS, layout):
+            if rec.get("commit"):
+                continue
+            pre = rec.get("preedit", "")
+            if len(pre) != 1 or not (0x3131 <= ord(pre) <= 0x318E):
+                continue
+            keys = rec["keys"]
+            cand = (sum(c.isupper() for c in keys), len(keys), keys)
+            old = best.get(pre)
+            if old is None or cand < (sum(c.isupper() for c in old), len(old), old):
+                best[pre] = keys
+        _STANDALONE[layout] = best
+    return _STANDALONE[layout]
 
 
 def type_text(text, table):

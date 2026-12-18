@@ -53,6 +53,7 @@ derivation, never a silent zero).
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import subprocess
 import sys
@@ -158,25 +159,83 @@ def _expand(j: str, rules: dict[str, tuple[str, str]]) -> list[str]:
     return [j]
 
 
+def _find_key_table(layout: str):
+    path = DATA / "layouts" / f"{layout}.json"
+    return json.loads(path.read_text(encoding="utf-8"))["keys"]
+
+
 def _layout_jamo_keys(layout: str) -> dict[str, str]:
     """letter -> key id, from the LAYOUT'S OWN data (inverted).
 
     Keyed by [_letter] so a jongseong finds the key its choseong sits on. If two
     keys render the same letter the first (by key id) wins; the replay in
     [_ideal] is what proves the choice reproduces the text.
+
+    Only flat (string-valued) layouts go through this inversion; a case-tree
+    layout is handled by [_case_tree_layout] and [_case_tree_jamo_table].
     """
-    path = DATA / "layouts" / f"{layout}.json"
-    keys = json.loads(path.read_text(encoding="utf-8"))["keys"]
+    keys = _find_key_table(layout)
     table: dict[str, str] = {}
     for kid in sorted(keys):
         layers = keys[kid]
         for value in (layers.get("plain"), layers.get("shift")):
-            if not value:
+            if not value or not isinstance(value, str):
                 continue
             v = value[1:] if value.startswith("=") else value
             for c in v:
                 for j in unicodedata.normalize("NFD", c):
                     table.setdefault(_letter(j), kid)
+    return table
+
+
+_KT = None
+_CASE_TREE_TABLES: dict[str, tuple[dict, set[str]]] = {}
+
+
+def _load_keytable_tool():
+    """Load tools/jamo-keytable.py, the per-slot probe table for 세벌식."""
+    global _KT
+    if _KT is None:
+        spec = importlib.util.spec_from_file_location(
+            "jamo_keytable", ROOT / "tools" / "jamo-keytable.py")
+        if spec is None or spec.loader is None:
+            raise RuntimeError("cannot load tools/jamo-keytable.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.SIM_OVERRIDE = SIM
+        _KT = mod
+    return _KT
+
+
+def _case_tree_layout(layout: str) -> bool:
+    """True when the layout's key values are case trees (dicts, not strings)."""
+    for layers in _find_key_table(layout).values():
+        if not isinstance(layers, dict):
+            continue
+        for value in (layers.get("plain"), layers.get("shift")):
+            if isinstance(value, dict):
+                return True
+    return False
+
+
+def _case_tree_jamo_table(layout: str, text: str) -> dict:
+    """Per-slot jamo -> key table from tools/jamo-keytable.py.
+
+    A case-tree layout's key values depend on slot state (cho/jung/jong sit on
+    separate keys in 세벌식), so [_layout_jamo_keys] cannot invert them. The
+    keys come from tools/jamo-keytable.py's engine probes, chained here (the
+    tool's own `text_jamo_targets` limits the probe to the jamo this text uses);
+    tools/sin3p2-ksgen.py is the deeper automaton search for cases a slot table
+    cannot express, and the replay in [_ideal] is the oracle for the stream.
+    """
+    kt = _load_keytable_tool()
+    need = kt.text_jamo_targets(text)
+    cached = _CASE_TREE_TABLES.get(layout)
+    if cached and need <= cached[1]:
+        return cached[0]
+    targets = need | (cached[1] if cached else set())
+    table, _ = kt.build_table(layout, targets=targets)
+    _CASE_TREE_TABLES[layout] = (table, targets)
     return table
 
 
@@ -207,8 +266,12 @@ def _ideal(text: str, layout: str) -> tuple[list[str], str]:
     costs a stroke but produces no engine event by design, and [measure] steps
     over it when it aligns the engine's answers.
     """
-    rules = _compose_rules(layout)
-    table = _layout_jamo_keys(layout)
+    case_tree = _case_tree_layout(layout)
+    if case_tree and not SIM.exists():
+        return [], "hunmin-sim not built: the ideal is UNVERIFIED"
+    rules = None if case_tree else _compose_rules(layout)
+    table = (_case_tree_jamo_table(layout, text) if case_tree
+             else _layout_jamo_keys(layout))
     keys: list[str] = []
     segments: list[tuple[str, str, str]] = []   # (layout, keys, text) runs to replay
     run_layout = None
@@ -243,14 +306,26 @@ def _ideal(text: str, layout: str) -> tuple[list[str], str]:
         seen_script = kind
         before = len(keys)
         if kind == "hangul":
-            expanded = []
-            for j in unicodedata.normalize("NFD", ch):
-                expanded.extend(_expand(j, rules))
-            for j in expanded:
-                kid = table.get(_letter(j))
-                if kid is None:
-                    return [], f"no key renders {j!r} in layout {layout!r}"
-                keys.append(kid)
+            if case_tree:
+                kt = _load_keytable_tool()
+                if 0x3131 <= ord(ch) <= 0x318E:
+                    key_str = kt.standalone_table(layout).get(ch)
+                    if not key_str:
+                        return [], f"no key renders {ch!r} in layout {layout!r}"
+                else:
+                    key_str = kt.type_text(ch, table)
+                    if "?" in key_str:
+                        return [], f"no key renders {ch!r} in layout {layout!r}"
+                keys.extend(key_str)
+            else:
+                expanded = []
+                for j in unicodedata.normalize("NFD", ch):
+                    expanded.extend(_expand(j, rules))
+                for j in expanded:
+                    kid = table.get(_letter(j))
+                    if kid is None:
+                        return [], f"no key renders {j!r} in layout {layout!r}"
+                    keys.append(kid)
         else:
             keys.append(ch)                  # a literal types itself
         run_keys.extend(keys[before:])     # exactly the keys this character cost
@@ -260,18 +335,38 @@ def _ideal(text: str, layout: str) -> tuple[list[str], str]:
     if not SIM.exists():
         return keys, "hunmin-sim not built: the ideal is UNVERIFIED"
     for seg_layout, seg_keys, seg_text in segments:
+        # hunmin-sim does not model space (the client inserts it, sim.c), so a
+        # segment is verified word by word and the spaces are checked against
+        # the split itself. Every non-space character must still replay to the
+        # text, word for word -- not dropped and not guessed.
+        key_words = seg_keys.split(" ")
+        text_words = seg_text.split(" ")
+        if len(key_words) != len(text_words):
+            return keys, (f"the ideal keys and text disagree on spaces in "
+                          f"layout {seg_layout!r} — refusing to divide by an "
+                          f"unverified ideal")
+        replay_idx = [i for i, w in enumerate(text_words) if w]
+        if not replay_idx:
+            continue
+        inp = "\n".join(key_words[i] for i in replay_idx)
         r = subprocess.run(
             [str(SIM), "--data", str(DATA), "--layout", seg_layout, "--batch"],
-            input=seg_keys, capture_output=True, text=True, encoding="utf-8",
+            input=inp, capture_output=True, text=True, encoding="utf-8",
             timeout=600,
         )
         if r.returncode != 0:
             return keys, f"hunmin-sim failed on {seg_keys!r}: {r.stderr.strip()[:160]}"
-        rec = json.loads(r.stdout.splitlines()[0]) if r.stdout.strip() else {}
-        produced = rec.get("commit", "") + rec.get("preedit", "")
-        if unicodedata.normalize("NFC", produced) != unicodedata.normalize("NFC", seg_text):
-            return keys, (f"the ideal keys produce {produced!r}, not {seg_text!r} — "
-                          f"refusing to divide by an unverified ideal")
+        recs = [json.loads(line) for line in r.stdout.splitlines() if line.strip()]
+        if len(recs) != len(replay_idx):
+            return keys, (f"hunmin-sim returned {len(recs)} records for "
+                          f"{len(replay_idx)} words — refusing to divide by an "
+                          f"unverified ideal")
+        for i, rec in zip(replay_idx, recs):
+            produced = rec.get("commit", "") + rec.get("preedit", "")
+            if unicodedata.normalize("NFC", produced) != unicodedata.normalize("NFC", text_words[i]):
+                return keys, (f"the ideal keys produce {produced!r}, not "
+                              f"{text_words[i]!r} — refusing to divide by an "
+                              f"unverified ideal")
     return keys, f"verified: {len(keys)} strokes replay to the text"
 
 
@@ -419,11 +514,13 @@ def score_natural(trace: list[dict], ui: list[dict], layout: str,
 
     total_s = total_i = 0
     scored = []
+    unverified = []
     for r in rows:
         if not r["text"].strip():
             continue
         keys, note = _ideal(r["text"], layout)
-        if require_verified and "verified" not in note:
+        if require_verified and not note.startswith("verified:"):
+            unverified.append({"session": r["session"], "reason": note})
             continue
         r["ideal"] = len(keys)
         total_s += r["strokes"]
@@ -439,8 +536,12 @@ def score_natural(trace: list[dict], ui: list[dict], layout: str,
         "drops": sum(r["drops"] for r in rows),
         "session_ids": sorted({r["session"] for r in rows if r.get("session")}),
     }
+    if unverified:
+        summary["unverified"] = len(unverified)
     detail = [f"{r['strokes']:5} strokes vs ideal {r['ideal']:4}  {r['text'][:40]!r}"
               for r in sorted(scored, key=lambda r: -(r["strokes"] - r["ideal"]))[:12]]
+    for u in unverified:
+        detail.append(f"UNVERIFIED session {u['session']}: {u['reason']}")
     return summary, "\n".join(detail)
 
 
@@ -709,11 +810,64 @@ def selfcheck() -> int:
     assert (summary["strokes"], summary["ideal"], summary["drops"]) == (9, 6, 1), summary
     assert reconstruct(fe[1:]) == "\uc548\ub155", reconstruct(fe[1:])
 
+    # 세벌식 layouts whose key values are case trees: the per-slot table comes
+    # from tools/jamo-keytable.py's engine probe; the stream is replay-verified
+    # by hunmin-sim. Spaces are verified word by word because the client, not
+    # the engine, inserts a space.
+    for layout in ("sin3-p2", "sin3-p2-yet", "sin3-p2-basic"):
+        ks, note = _ideal("\uc548\ub155", layout)
+        assert note.startswith("verified:") and len(ks) == 6, (layout, note)
+    ks, note = _ideal("\uc65c \uc549\uc544", "sin3-p2")
+    assert note.startswith("verified:") and len(ks) == 10, note
+    for ch in ("\u314f", "\u3134"):
+        ks, note = _ideal(ch, "sin3-p2")
+        assert note.startswith("verified:") and len(ks) == 1, (ch, note)
+    # a case the slot table cannot type is reported unverified, not scored
+    _, note = _ideal("\u3133", "sin3-p2")
+    assert not note.startswith("verified:"), note
+    unver_ui = [
+        {"meta": {"platform": "android-ui", "case": "selfcheck-s3", "started": "U"}},
+        press("x", commit="\u3133", preedit=""),
+    ]
+    s, _ = score_natural([], unver_ui, "sin3-p2")
+    assert s["scored"] == 0 and s.get("unverified") == 1, s
+
+    # KP27 natural-usage trace in the ui:press shape, sin3-p2, --reconstruct,
+    # through the verified ideal (engine commit/preedit come from hunmin-sim).
+    text = "\uc548\ub155"
+    skeys, note = _ideal(text, "sin3-p2")
+    assert note.startswith("verified:"), note
+    prefixes = ["".join(skeys[:i]) for i in range(1, len(skeys) + 1)]
+    r = subprocess.run(
+        [str(SIM), "--data", str(DATA), "--layout", "sin3-p2", "--batch"],
+        input="\n".join(prefixes), capture_output=True, text=True,
+        encoding="utf-8", timeout=120,
+    )
+    assert r.returncode == 0, r.stderr
+    recs = [json.loads(line) for line in r.stdout.splitlines() if line.strip()]
+    assert len(recs) == len(skeys), recs
+    ui_s3 = [{"meta": {"platform": "android-ui", "case": "selfcheck-sin3-p2",
+                       "started": "S3"}}]
+    prev = ""
+    for i, (k, rec) in enumerate(zip(skeys, recs)):
+        c = rec.get("commit", "")
+        assert c.startswith(prev), (prev, c)
+        ui_s3.append(press(k, commit=c[len(prev):], preedit=rec.get("preedit", ""),
+                           t=10 + i * 10))
+        prev = c
+    s, _ = score_natural([], ui_s3, "sin3-p2")
+    assert s["source"] == "ui:press" and s["scored"] == 1, s
+    assert s["session_ids"] == ["S3"], s
+    assert s["strokes"] == len(skeys) == s["ideal"] == 6, s
+    assert s["overhead"] == 0.0 and s["drops"] == 0, s
+
     print("selfcheck: ok (match, correction, one wrong key, dropped input, "
           "shift/mode taps are strokes without an engine answer, the "
           "natural-usage path: ui:press -> reconstructed text -> per-session "
-          "cost, the two sinks' shared session id and clock, and the two-file "
-          "session in tests/input-cost/)")
+          "cost, the two sinks' shared session id and clock, the two-file "
+          "session in tests/input-cost/, and the 세벌식 paths: case-tree jamo "
+          "tables for sin3-p2/sin3-p2-yet/sin3-p2-basic, standalone jamo, "
+          "verified replay, and a KP27 sin3-p2 ui:press reconstruct session)")
     return 0
 
 
@@ -756,6 +910,9 @@ def main() -> int:
             report_pairing(summary["pairing"])
             print(f"source          : {summary['source']} (per session, no prompt)")
             print(f"sessions        : {summary['sessions']} ({summary['scored']} with text)")
+            if summary.get("unverified"):
+                print(f"unverified      : {summary['unverified']} session(s) "
+                      "(ideal did not replay; not scored)")
             print(f"strokes         : {summary['strokes']}")
             print(f"ideal strokes   : {summary['ideal']}")
             print(f"overhead        : {summary['overhead']*100:+.1f} %   "
