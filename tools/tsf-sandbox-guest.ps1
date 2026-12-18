@@ -23,6 +23,9 @@ $dll = Join-Path $work 'hunmin-tsf.dll'
 $probe = Join-Path $work 'ime-probe.exe'
 $env:HUNMIN_DATA_DIR = Join-Path $work 'data'
 $env:HUNMIN_TSF_HANGUL_LAYOUT = $case['layout']
+if ($case.ContainsKey('latin_layout') -and $case['latin_layout']) {
+    $env:HUNMIN_TSF_LATIN_LAYOUT = $case['latin_layout']
+}
 $env:HUNMIN_TSF_DEBUG_LOG = '1'
 $env:HUNMIN_TSF_LOG_DIR = $out
 
@@ -33,8 +36,13 @@ try {
         -ArgumentList @('/s', $dll) -Wait -PassThru
     $regHr = $reg.ExitCode
 
-    $probeArgs = @('--keys', $case['keys'], '--out', (Join-Path $out 'result.txt'))
-    if ($case['expect']) { $probeArgs += @('--expect', $case['expect']) }
+    $isReplay = $case.ContainsKey('replay') -and $case['replay']
+    if ($isReplay) {
+        $probeArgs = @('--replay', (Join-Path $work $case['replay']), '--trace', (Join-Path $out 'replay-trace.txt'), '--out', (Join-Path $out 'result.txt'))
+    } else {
+        $probeArgs = @('--keys', $case['keys'], '--out', (Join-Path $out 'result.txt'))
+        if ($case['expect']) { $probeArgs += @('--expect', $case['expect']) }
+    }
     Push-Location $work
     try {
         & $probe @probeArgs

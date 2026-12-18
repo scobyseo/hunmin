@@ -31,6 +31,11 @@
  * which CMake adds by default on MSVC -- the TIP's own build relies on the
  * same umbrella.)
  *
+ * Replay mode (issue #412): --replay SCRIPT --trace TRACE reads one event per
+ * ASCII line (`idx=N vk=0xNN shift=0|1 delay=MS`), waits delay, sends the key,
+ * and writes one trace row per event with the document code-point count. The
+ * capture text is never part of the script.
+ *
  * Run it FROM the mapped folder: the TIP's debug log follows the host
  * process's working directory, so launching ime-probe.exe from the mapped
  * folder lands hunmin-tsf-debug.log there and it survives the uninstall --
@@ -151,6 +156,7 @@ static void write_escaped(FILE *f, const wchar_t *s); /* defined below */
 
 static wchar_t g_script[2048];
 static wchar_t g_trace_path[MAX_PATH];
+static wchar_t g_replay_path[MAX_PATH];
 static int g_edit_rich;
 
 static void copy_arg(wchar_t *dst, size_t cap, LPCWSTR src) { wcsncpy_s(dst, cap, src, _TRUNCATE); }
@@ -196,6 +202,8 @@ static void parse_auto_args(void) {
             copy_arg(g_auto_out, _countof(g_auto_out), argv[++i]);
         } else if (!wcscmp(argv[i], L"--script")) {
             copy_unescaped_arg(g_script, _countof(g_script), argv[++i]);
+        } else if (!wcscmp(argv[i], L"--replay")) {
+            copy_arg(g_replay_path, _countof(g_replay_path), argv[++i]);
         } else if (!wcscmp(argv[i], L"--trace")) {
             copy_arg(g_trace_path, _countof(g_trace_path), argv[++i]);
         }
@@ -671,6 +679,92 @@ static DWORD WINAPI measure_thread(LPVOID param) {
     return 0;
 }
 
+static DWORD WINAPI replay_thread(LPVOID param) {
+    (void)param;
+    Sleep(800);
+    ShowWindow(g_wnd, SW_SHOWNORMAL);
+    for (int i = 0; i < 50; ++i) {
+        force_foreground(g_wnd);
+        if (GetForegroundWindow() == g_wnd && g_profileDone)
+            break;
+        Sleep(100);
+    }
+    Sleep(200);
+    {
+        FILE *log = _wfopen(L"ime-probe.log", L"a");
+        if (log) {
+            fprintf(log, "replay foreground=%d profile=%ld path=%ls\n", GetForegroundWindow() == g_wnd ? 1 : 0,
+                    (long)InterlockedCompareExchange(&g_profileDone, 0, 0), g_replay_path);
+            fclose(log);
+        }
+    }
+    FILE *fs = _wfopen(g_replay_path, L"r");
+    FILE *tr = _wfopen(g_trace_path[0] ? g_trace_path : L"ime-probe-replay.txt", L"w, ccs=UTF-8");
+    int step = 0;
+    int total = 0;
+    if (fs && tr) {
+        /* One header row: the document before the first replayed key. */
+        {
+            wchar_t text[4096] = {0};
+            long s = -1, e = -1;
+            POINT pt;
+            probe_state(text, (int)_countof(text), &s, &e, &pt);
+            int cp = 0;
+            for (const wchar_t *q = text; *q; ++q) {
+                if (*q < 0xDC00 || *q > 0xDFFF)
+                    cp++;
+            }
+            fwprintf(tr, L"step=-1 idx=-1 vk=0x00 shift=0 len=%d sel=%ld,%ld caret=%ld,%ld text=", cp, s, e, (long)pt.x,
+                     (long)pt.y);
+            write_escaped(tr, text);
+            fwprintf(tr, L"\n");
+            fflush(tr);
+        }
+        char line[512];
+        while (fgets(line, sizeof line, fs)) {
+            if (line[0] == '#' || line[0] == '\n' || line[0] == '\r')
+                continue;
+            int idx = -1, shift = 0, delay = 0;
+            unsigned int vk = 0;
+            if (sscanf(line, "idx=%d vk=0x%x shift=%d delay=%d", &idx, &vk, &shift, &delay) != 4)
+                continue;
+            if (delay > 0)
+                Sleep((DWORD)delay);
+            send_key_mod((WORD)vk, shift ? TRUE : FALSE, FALSE);
+            Sleep(50);
+            wchar_t text[4096] = {0};
+            long s = -1, e = -1;
+            POINT pt;
+            probe_state(text, (int)_countof(text), &s, &e, &pt);
+            int cp = 0;
+            for (const wchar_t *q = text; *q; ++q) {
+                if (*q < 0xDC00 || *q > 0xDFFF)
+                    cp++;
+            }
+            fwprintf(tr, L"step=%d idx=%d vk=0x%02X shift=%d len=%d sel=%ld,%ld caret=%ld,%ld text=", step, idx, vk, shift, cp, s,
+                     e, (long)pt.x, (long)pt.y);
+            write_escaped(tr, text);
+            fwprintf(tr, L"\n");
+            fflush(tr);
+            step++;
+            total++;
+        }
+    }
+    if (fs)
+        fclose(fs);
+    if (tr)
+        fclose(tr);
+    {
+        FILE *rf = _wfopen(g_auto_out, L"w, ccs=UTF-8");
+        if (rf) {
+            fwprintf(rf, L"keys=replay\nreplay_events=%d\npass=1\n", total);
+            fclose(rf);
+        }
+    }
+    PostMessageW(g_wnd, WM_CLOSE, 0, 0);
+    return 0;
+}
+
 static void resize_edit(HWND wnd) {
     RECT rc;
     GetClientRect(wnd, &rc);
@@ -752,7 +846,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
      * host (measured 2026-10-24). The message loop runs it on this thread. */
     PostMessageW(wnd, WM_APP_ACTIVATE, 0, 0);
 
-    if (g_script[0]) {
+    if (g_replay_path[0]) {
+        HANDLE th = CreateThread(NULL, 0, replay_thread, NULL, 0, NULL);
+        if (th)
+            CloseHandle(th);
+    } else if (g_script[0]) {
         HANDLE th = CreateThread(NULL, 0, measure_thread, NULL, 0, NULL);
         if (th)
             CloseHandle(th);
