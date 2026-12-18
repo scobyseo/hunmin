@@ -22,7 +22,11 @@ endif()
 hunmin_add_test(NAME docs-lint COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/docs-lint.py --build-dir ${CMAKE_CURRENT_BINARY_DIR} LABELS tier-G slow guard)
 hunmin_add_test(NAME req-map COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/req-map-check.py --build-dir ${CMAKE_CURRENT_BINARY_DIR} LABELS tier-G)
 hunmin_add_test(NAME modes-corpus-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/build-modes-corpus.py --selfcheck --out ${CMAKE_CURRENT_SOURCE_DIR}/tests/modes-corpus LABELS tier-G SKIP_RETURN_CODE 77)
-hunmin_add_test(NAME modes-metrics-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/modes-metrics.py --selfcheck --lib $<TARGET_FILE:hunmin> --sim $<TARGET_FILE:hunmin-sim> --keytable ${CMAKE_CURRENT_BINARY_DIR}/sin3-p2.keytable.json LABELS tier-G)
+set(HUNMIN_TOOLS_TEST_ARGS "")
+if(HUNMIN_TOOLS_BIN)
+  set(HUNMIN_TOOLS_TEST_ARGS --native-tools ${HUNMIN_TOOLS_BIN})
+endif()
+hunmin_add_test(NAME modes-metrics-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/modes-metrics.py --selfcheck --lib $<TARGET_FILE:hunmin> --sim $<TARGET_FILE:hunmin-sim> --keytable ${CMAKE_CURRENT_BINARY_DIR}/sin3-p2.keytable.json ${HUNMIN_TOOLS_TEST_ARGS} LABELS tier-G SKIP_RETURN_CODE 77)
 # INDICATOR-no-net-loss/INDICATOR-pool-capture are graded from a metrics report by autoswitch-gates.py; the checker's
 # own guards need no corpus and no built engine (issue #291).
 hunmin_add_test(NAME modes-gates-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/autoswitch-gates.py --selfcheck LABELS tier-G)
@@ -44,7 +48,7 @@ hunmin_add_test(NAME personal-log-words-selfcheck COMMAND ${Python3_EXECUTABLE} 
 hunmin_add_test(NAME personal-log-check-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/personal-log-check.py --selfcheck LABELS tier-G)
 # Track 4 prefix-match measurement guard (issue #300): fixture aggregates,
 # greedy-vs-optimal gap, negative control. No corpus, no engine needed.
-hunmin_add_test(NAME hanja-prefix-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/measure-hanja-prefix.py --selfcheck LABELS tier-G)
+hunmin_add_test(NAME hanja-prefix-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/measure-hanja-prefix.py --selfcheck ${HUNMIN_TOOLS_TEST_ARGS} LABELS tier-G SKIP_RETURN_CODE 77)
 # The nightly fuzz feed must stay inside hunmin-sim's --keys grammar. A bare
 # backslash used to abort the replay with an error-path leak (issue #309).
 hunmin_add_test(NAME fuzz-keys-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/fuzz-generate-keys.py --selfcheck --sim $<TARGET_FILE:hunmin-sim> --layout sin3-p2 LABELS tier-G)

@@ -1227,12 +1227,35 @@ static int check_off_files(hunmin_ctx *ctx, const char *const *paths, int npaths
     return fails ? 1 : 0;
 }
 
+/* Serialise one judged replay as the JSON line --judge / --judge-batch print. */
+static void print_judge_result(const judge_case *c) {
+    char dbuf[4200], jbuf[512];
+    json_escape(c->delivered, dbuf, sizeof dbuf);
+    jbuf[0] = 0;
+    if (c->judged[0]) {
+        const char *p = c->judged;
+        int first = 1;
+        while (*p) {
+            const char *comma = strchr(p, ',');
+            const size_t n = comma ? (size_t)(comma - p) : strlen(p);
+            char one[32];
+            snprintf(one, sizeof one, "%s\"%.*s\"", first ? "" : ",", (int)n, p);
+            str_append(jbuf, sizeof jbuf, one);
+            first = 0;
+            p += n;
+            if (*p == ',') p++;
+        }
+    }
+    printf("{\"delivered\":\"%s\",\"judged\":[%s],\"mode_after\":\"%s\"}\n",
+           dbuf, jbuf, lang_name(hunmin_buffered_preedit_language(c->l)));
+}
+
 int main(int argc, char **argv) {
     const char *data = NULL, *layout = NULL, *keys = NULL, *checkp = NULL;
     const char *judgecheck = NULL, *latin = NULL;
     const char *offcheck[256];
     int noff = 0;
-    int trace = 0, caps = 0, batch = 0, judge = 0, start_latin = 0, autoswitch = -1;
+    int trace = 0, caps = 0, batch = 0, judge = 0, judge_batch = 0, start_latin = 0, autoswitch = -1;
     /* -1 = a --judge-check case's own `judge_hold`, else this one. */
     int judge_hold = -1;
     /* --layer switches the --keys replay from the per-syllable engine API
@@ -1256,6 +1279,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--judge-hold") && ++i < argc) judge_hold = atoi(argv[i]);
         else if (!strcmp(argv[i], "--caps")) caps = 1;
         else if (!strcmp(argv[i], "--judge")) judge = 1;
+        else if (!strcmp(argv[i], "--judge-batch")) judge_batch = 1;
         else if (!strcmp(argv[i], "--start-latin")) start_latin = 1;
         else if (!strcmp(argv[i], "--trace")) trace = 1;
         else if (!strcmp(argv[i], "--layer") && ++i < argc) {
@@ -1271,7 +1295,7 @@ int main(int argc, char **argv) {
     if (!data) {
         fprintf(stderr, "usage: hunmin-sim --data DIR (--layout ID --keys STR | --batch | --check FILE"
                         " | --judge-check FILE | --off-check FILE... "
-                        "| --layout ID --latin LATIN --judge [--judge-hold N] --keys STR)\n"
+                        "| --layout ID --latin LATIN --judge [--judge-hold N] --keys STR | --judge-batch)\n"
                         "       [--layer word|syllable]   replay through the shared layer, not the ic\n");
         return 2;
     }
@@ -1365,6 +1389,44 @@ int main(int argc, char **argv) {
         /* line aliases linebuf (a stack array): free()ing it was heap corruption
          * that aborted the process before stdout's buffer ever flushed, so
          * --batch silently exited 127/rc-0xC0000409 under msvcrt. */
+        goto done;
+    }
+
+    if (judge_batch) {
+        /* One keystroke string per stdin line, one judged JSON result per line.
+         * Same replay as --judge, with the context loaded once: the CLI
+         * cross-check in tools/modes-metrics.py used to spawn one process per
+         * sentence (~100 ms each). */
+        if (!layout) {
+            fprintf(stderr, "need --layout for --judge-batch\n");
+            rc = 2;
+            goto done;
+        }
+        char jb[8192];
+        while (fgets(jb, (int)sizeof(jb), stdin)) {
+            size_t n = strlen(jb);
+            while (n > 0 && (jb[n - 1] == '\n' || jb[n - 1] == '\r')) jb[--n] = 0;
+            if (!jb[0]) continue;
+            judge_case c;
+            memset(&c, 0, sizeof c);
+            c.l = judge_layer(ctx, layout, latin, autoswitch, start_latin, judge_hold);
+            if (!c.l) {
+                fprintf(stderr, "cannot build a layer for %s/%s\n", layout, latin ? latin : "(no latin layout)");
+                rc = 2;
+                goto done;
+            }
+            for (const char *s = jb; *s;) {
+                uint32_t key = 0, shift = 0;
+                if (keys_step(&s, &key, &shift, "--judge-batch")) {
+                    hunmin_buffered_preedit_free(c.l);
+                    rc = 2;
+                    goto done;
+                }
+                judge_step(&c, key, shift, NULL);
+            }
+            print_judge_result(&c);
+            hunmin_buffered_preedit_free(c.l);
+        }
         goto done;
     }
 

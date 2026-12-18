@@ -61,10 +61,11 @@ for _stream in (sys.stdout, sys.stderr):
         _reconfigure(encoding="utf-8", errors="replace")
 
 try:
-    from _common import ROOT as _ROOT
+    from _common import ROOT as _ROOT, source_cmake_files as _source_cmake_files
     ROOT = str(_ROOT)
 except ImportError:
     ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    _source_cmake_files = None
 DEFAULT_MAP = "docs/REQ-MAP.md"
 
 COLUMNS = ("REQ", "requirement", "architecture", "design", "implementation",
@@ -197,16 +198,24 @@ def build_ids(build_dir: str) -> set[str] | None:
 
 def source_registration(test_id: str) -> str:
     """The repo-relative CMakeLists/cmake file declaring the test, or ""."""
-    cmake_files = sorted(glob.glob(os.path.join(ROOT, "**", "CMakeLists.txt"),
-                                   recursive=True)
-                         + glob.glob(os.path.join(ROOT, "cmake", "*.cmake")))
-    for cmake in cmake_files:
-        rel = os.path.relpath(cmake, ROOT).replace(os.sep, "/")
+    if _source_cmake_files is not None:
+        sources = _source_cmake_files(ROOT)
+    else:  # standalone copy without _common: one pruned pass, not a recursive glob
+        sources = []
+        for dp, dns, fns in os.walk(ROOT):
+            dns[:] = [d for d in dns if d != ".git" and not d.startswith("build") and d not in ("node_modules", ".venv")]
+            relbase = os.path.relpath(dp, ROOT).replace(os.sep, "/")
+            for f in fns:
+                if f == "CMakeLists.txt" or (relbase == "cmake" and f.endswith(".cmake")):
+                    full = os.path.join(dp, f)
+                    try:
+                        sources.append((os.path.relpath(full, ROOT).replace(os.sep, "/"),
+                                        open(full, encoding="utf-8", errors="replace").read()))
+                    except OSError:
+                        pass
+    for rel, text in sources:
+        rel = rel.replace(os.sep, "/")
         if rel.startswith("build") or "/build" in rel or "/.git" in rel:
-            continue
-        try:
-            text = open(cmake, encoding="utf-8", errors="replace").read()
-        except OSError:
             continue
         if re.search(rf"(?:add_test|hunmin_add_test)\(\s*NAME\s+{re.escape(test_id)}\b", text):
             return rel

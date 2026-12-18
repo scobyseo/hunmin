@@ -122,6 +122,9 @@ jobs:
     if: github.event_name != 'push'
     steps:
       - uses: actions/checkout@v7
+      # Rust helper hunmin-tools (issue #408): the linux job runs the Python
+      # modes-metrics/hanja-prefix selfchecks, which need the native helper.
+      - uses: dtolnay/rust-toolchain@stable
       # fcitx5-modules-dev carries Fcitx5Utils/Fcitx5Module cmake configs, which
       # the addon and tier C's trace emitter both need; without it the fcitx5
       # frontend is silently dropped and 104 conformance tests never register,
