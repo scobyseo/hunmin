@@ -1056,3 +1056,58 @@ AVD's copy was uninstalled and reinstalled (the tier's own runs wipe its prefs,
 so this loses nothing), but the build-cache/signing interaction is a
 build-configuration finding for the maintainer, not something to paper over in
 the harness.
+
+---
+
+## 9. Linux PR-rung test wall time (2026-12-19, issue #410)
+
+Measured against PR #409's successful `linux` run (run 50335493243: ctest
+real **122.17 s**, job wall **227 s**, 192 registered tests) while the maintainer
+asked to reduce the Linux test time with identical coverage.
+
+### What was changed, and why
+
+- **Gradle build cache content key.** The original cache entry (`Linux-gradle-
+  d0bd76...`, created 2026-11-22) was keyed only on `gradle.properties` and the
+  wrapper properties; `build.gradle.kts` and Android sources were not in the
+  key, so its `build-cache-1` entries missed after Android changed. The
+  existing whole-Gradle cache is kept (it restores modules/wrapper), and a
+  second cache step stores `~/.gradle/caches/build-cache-1` under
+  `Linux-gradle-build-<hash of Android sources and build files>`. The snapshot
+  reports `HUNMIN_CI_CACHE_GRADLE` and `HUNMIN_CI_CACHE_GRADLE_BUILD`.
+- **`jamo-keytable._render_all` memoisation.** `probe_cho/jung/jong` asked
+  `hunmin-sim --batch` for the same render batches repeatedly (488 spawns
+  measured on a cold keytable build). A prototype on Windows measured
+  `build_table('sin3-p2')` **16.66 s → 1.31 s** with the same 137 keys and
+  identical not-found list; on the CI runner `modes-metrics-selfcheck` went
+  from **14.67 s** (baseline) to **3.23 / 2.58 / 2.99 s** across three runs.
+- **`IbusUiTest` bus and wait.** All 23 cases shared one private `GTestDBus`
+  instead of per-test up/down; each case keeps its own connection/engine on a
+  unique D-Bus object path. Sharing the bus alone did not move the CI time
+  (21.31 / 22.15 s, versus 19.44 s baseline under different CPU contention):
+  the real cost was `Settle()`'s 2 s no-signal deadline, paid in full by every
+  key/chord that publishes nothing. Capping that deadline at **250 ms** (private
+  bus delivery is ~1 ms) took `engine-d2-ibus-ui` to **7.27 s** in the run after
+  the fix (23/23 cases pass, unchanged).
+- **CTest scheduling.** `COST` properties from measured CI durations make
+  `ctest --test-dir build -j4` start long tests first on a fresh build dir;
+  `builds-android` dropped `RUN_SERIAL TRUE` and instead `DEPENDS` on the
+  Android conformance tests (so it cannot write `app/build` while they read
+  the classpath) and overlaps `frontend-mutations`, `docs-lint` and the IBus
+  tests.
+
+### Measured runs (linux job, PR #411)
+
+| run | cache (deps / build) | ctest real | job wall | notes |
+|---|---|---:|---:|---|
+| PR #409 baseline (50335493243) | hit (old key) | 122.17 s | 227 s | 192 tests |
+| 50343616074 first run (commit 5f57264) | hit / **miss** | 112.14 s | 3 m 27 s | new build-cache key saved (7 226 389 B); first 4 Android conformance tests 50 s each |
+| 50343616074 rerun (same commit) | hit / hit | **77.98 s** | **2 m 43 s** | `modes-metrics` 2.58 s, `engine-d2-ibus-ui` 22.15 s before the Settle cap; `builds-android` 56.97 s overlapped |
+| 50346202573 (commit 1c827fa) | hit / hit | 118.28 s | 3 m 28 s | `engine-d2-ibus-ui` **7.27 s** after the Settle cap; Android classpath 52.5 s and `builds-android` 63.60 s on this slower runner |
+
+The cache-hit runs still vary because the Gradle classpath materialisation
+took 19.0 s in one run and 52.5 s in another (Gradle configuration/daemon
+cost, not compile-cache hit), and `builds-android` varied with CPU
+contention while overlapping other tests. The comparable, repeatable per-test
+changes are `modes-metrics-selfcheck` (~14.7 → ~3 s) and `engine-d2-ibus-ui`
+(~19.4 → ~7 s); the total wall remains sensitive to the runner's Gradle cost.
