@@ -68,6 +68,7 @@ import json
 import re
 import statistics
 import sys
+import unicodedata
 from pathlib import Path
 
 DELETE_KEYS = ("backspace", "delete")
@@ -180,6 +181,18 @@ def classify(rec: dict) -> str:
 
 def _median(values: list[float]):
     return statistics.median(values) if values else None
+
+
+def _is_vowel_jamo(ch: str) -> bool:
+    o = ord(ch)
+    return 0x1161 <= o <= 0x1175 or 0x314F <= o <= 0x3163
+
+
+def _added_a_vowel(before: str, after: str) -> bool:
+    """The press raised the preedit's vowel count (a vowel key was taken)."""
+    def vowels(s: str) -> int:
+        return sum(1 for c in unicodedata.normalize("NFD", s) if _is_vowel_jamo(c))
+    return vowels(after) > vowels(before)
 
 
 # --------------------------------------------------------------- time split
@@ -405,8 +418,9 @@ def analyse(engine_recs, ui_recs, idle_ms: list[int], seam: float, windows: list
     unanswered_non_delete: dict[str, int] = {o: 0 for o in UNANSWERED}
     del_after_non_delete: dict[str, dict[str, int]] = {o: {str(w): 0 for w in windows} for o in UNANSWERED}
     del_after: dict[str, dict[str, int]] = {o: {str(w): 0 for w in windows} for o in UNANSWERED}
-    pattern = {"delete_after_bare_consonant_preedit": 0, "of_which_two_or_more_syllables": 0,
-               "of_which_preceded_by_unanswered": {str(w): 0 for w in windows}}
+    pattern = {"onsets_bare_consonant_after_syllables": 0, "incidents": 0,
+               "of_which_two_or_more_syllables": 0,
+               "of_which_an_unanswered_press_between_onset_and_reaction": 0}
     candidates: list[dict] = []
 
     for sess in paired:
@@ -517,17 +531,31 @@ def analyse(engine_recs, ui_recs, idle_ms: list[int], seam: float, windows: list
                     for w in windows:
                         if any(classify(q["rec"]) == "delete" for q in presses[i + 1:i + 1 + w]):
                             del_after_non_delete[outcome_of(rec)][str(w)] += 1
-            if classify(rec) == "delete" and isinstance(prev_preedit, str):
-                m = BARE_CONSONANT.match(prev_preedit)
-                if m:
-                    pattern["delete_after_bare_consonant_preedit"] += 1
-                    if len(m.group(1)) >= 2:
-                        pattern["of_which_two_or_more_syllables"] += 1
-                    for w in windows:
-                        if any(outcome_of(q["rec"]) in UNANSWERED for q in presses[max(0, i - w):i]):
-                            pattern["of_which_preceded_by_unanswered"][str(w)] += 1
-            if isinstance(rec.get("preedit"), str):
-                prev_preedit = rec["preedit"]
+            post = rec.get("preedit")
+            if (classify(rec) == "text" and outcome_of(rec) == "engine"
+                    and isinstance(post, str) and isinstance(prev_preedit, str)
+                    and BARE_CONSONANT.match(post) and not BARE_CONSONANT.match(prev_preedit)):
+                # the state first appears here (a DELETE can also leave it, by
+                # taking a syllable's vowel away; that is not a missing press)
+                pattern["onsets_bare_consonant_after_syllables"] += 1
+                m = BARE_CONSONANT.match(post)
+                assert m is not None
+                for k in range(i + 1, min(i + 7, len(presses))):
+                    q = presses[k]
+                    cls = classify(q["rec"])
+                    reacted = cls == "delete" or (cls != "text" and q["rec"].get("commit"))
+                    if reacted:
+                        pattern["incidents"] += 1
+                        if len(m.group(1)) >= 2:
+                            pattern["of_which_two_or_more_syllables"] += 1
+                        if any(outcome_of(x["rec"]) in UNANSWERED and classify(x["rec"]) != "delete"
+                               for x in presses[i + 1:k + 1]):
+                            pattern["of_which_an_unanswered_press_between_onset_and_reaction"] += 1
+                        break
+                    if cls == "text" and outcome_of(q["rec"]) == "engine" and _added_a_vowel(post, q["rec"].get("preedit") or ""):
+                        break                  # the vowel arrived: typing, not an incident
+            if isinstance(post, str):
+                prev_preedit = post
 
     must = sum(v for k, v in kinds.items() if k in MUST_REACH)
     non_engine = {o: sum(v.values()) for o, v in outcomes.items() if o != "engine"}
@@ -599,7 +627,7 @@ def analyse(engine_recs, ui_recs, idle_ms: list[int], seam: float, windows: list
         },
         "pattern_bare_consonant": {
             **pattern,
-            "rule": "a delete whose previous record shows a preedit of one or more complete syllables followed by consonant jamo only (a syllable missing its vowel)",
+            "rule": "a text press first leaves a preedit of complete syllables followed by consonant jamo only, and a delete or a boundary follows before any press adds a vowel; a delete press that leaves that state is not an onset",
         },
         "candidate_count": len(candidates),
     }
@@ -694,7 +722,7 @@ def selfcheck() -> int:
         _press("d", preedit="\u1100"), _press("k", preedit=gan),
         _press("backspace", kind="FUNCTION", preedit="\u1100"),
         _press("f", preedit=bare2),
-        _press("backspace", kind="FUNCTION", preedit=gan + gun),
+        _press("backspace", kind="FUNCTION", preedit=gan + "\u1100"),   # a delete leaves the state: not an onset
         _press("backspace", kind="FUNCTION", preedit=""),
     ]
     t_engine = [_event(None, "\u1100")]
@@ -749,8 +777,9 @@ def selfcheck() -> int:
     assert da["excluding_delete_keys"]["unanswered_presses"] == {"forwarded": 0, "none": 1}, da
     assert da["excluding_delete_keys"]["followed_by_delete"]["none"] == {"1": 1, "3": 1, "5": 1}, da
     pat = rep["pattern_bare_consonant"]
-    assert (pat["delete_after_bare_consonant_preedit"], pat["of_which_two_or_more_syllables"]) == (2, 1), pat
-    assert pat["of_which_preceded_by_unanswered"]["1"] == 1, pat
+    assert (pat["onsets_bare_consonant_after_syllables"], pat["incidents"],
+            pat["of_which_two_or_more_syllables"],
+            pat["of_which_an_unanswered_press_between_onset_and_reaction"]) == (2, 2, 1, 1), pat
 
     # a capture with no clock at all: counted, never guessed
     rep2, _ = analyse(numbered([meta("android"), _event(None, "A")]),
