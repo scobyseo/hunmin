@@ -285,19 +285,35 @@ void CTextService::PurgeHintComposition(ITfContext *pic) {
 }
 
 /* The notes about CLIENT text (hostFusedCopy_, hostInsertPending_) describe a
- * document. When the key context changes, that document is behind us: the word
- * the host fused there is committed text, so the layer's copy is dropped
- * instead of being re-adopted (which rewrote text in the new document that
- * merely matched) or re-delivered (which would land it twice). */
+ * document. When the key context changes, the old document is behind us. The
+ * pending insert note never crosses (the paste or passthrough happened there);
+ * the fused copy note crosses only within ONE document manager - a second
+ * view of the same document continues the word, another document drops it,
+ * because the word is committed text the old document already holds and must
+ * not be re-adopted (it rewrote text the new document merely matched) or
+ * re-delivered (it would land twice). FE23 is the requirement; issue #401
+ * measured both shapes. */
 void CTextService::SettleOldDocumentNotes(ITfContext *pic) {
     if (!lastCtx_ || lastCtx_ == pic)
         return;
     hostInsertPending_ = false;
-    if (!hostFusedCopy_.empty()) {
-        hunmin_logger.log(" context switch: dropping the fused copy note (%zu chars)\n", hostFusedCopy_.size());
-        hostFusedCopy_.clear();
-        ComposeReset();
-    }
+    if (hostFusedCopy_.empty())
+        return;
+    ITfDocumentMgr *oldDoc = nullptr;
+    ITfDocumentMgr *newDoc = nullptr;
+    lastCtx_->GetDocumentMgr(&oldDoc);
+    if (pic)
+        pic->GetDocumentMgr(&newDoc);
+    const bool sameDocument = oldDoc && newDoc && oldDoc == newDoc;
+    if (oldDoc)
+        oldDoc->Release();
+    if (newDoc)
+        newDoc->Release();
+    if (sameDocument)
+        return; /* another context of the same document: still ours to re-adopt */
+    hunmin_logger.log(" context switch: dropping the fused copy note (%zu chars)\n", hostFusedCopy_.size());
+    hostFusedCopy_.clear();
+    ComposeReset();
 }
 
 void CTextService::TrackKeyContext(ITfContext *pic) {

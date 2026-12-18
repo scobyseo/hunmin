@@ -57,6 +57,7 @@ struct RefCount {
 };
 
 class MockContext;
+class MockDocumentMgr;
 class MockProperty;
 class MockComposition;
 class MockContextComposition;
@@ -323,6 +324,11 @@ public:
     std::wstring doc; // the client document text
     std::vector<std::wstring> insertions; // one entry per NON-composition SetText, in order
     int sessionCount = 0;
+    /* The document manager this context belongs to (issue #401): two contexts
+     * of ONE document share it, two documents do not. Set by MockDocumentMgr's
+     * constructor; a test models a second view of the same document by
+     * assigning the same manager. */
+    MockDocumentMgr *docMgr = nullptr;
 
     // GUID_PROP_INPUTSCOPE channel (issue #344): empty = the app advertises
     // nothing; otherwise GetValue returns an ITfInputScope over these scopes.
@@ -467,7 +473,7 @@ public:
     TSF_MOCK_STUB(GetAppProperty, REFGUID guidProp, ITfReadOnlyProperty **ppProp)
     TSF_MOCK_STUB(TrackProperties, const GUID **prgProp, ULONG cProp, const GUID **prgAppProp, ULONG cAppProp, ITfReadOnlyProperty **ppProperty)
     TSF_MOCK_STUB(EnumProperties, IEnumTfProperties **ppEnum)
-    TSF_MOCK_STUB(GetDocumentMgr, ITfDocumentMgr **ppDm)
+    STDMETHOD(GetDocumentMgr)(ITfDocumentMgr **ppDm) override;
     TSF_MOCK_STUB(CreateRangeBackup, TfEditCookie ec, ITfRange *pRange, ITfRangeBackup **ppBackup)
 
 private:
@@ -484,7 +490,10 @@ private:
 
 class MockDocumentMgr : public ITfDocumentMgr, public RefCount {
 public:
-    explicit MockDocumentMgr(MockContext *top) : top_(top) {}
+    explicit MockDocumentMgr(MockContext *top) : top_(top) {
+        if (top_)
+            top_->docMgr = this; /* the context's document identity (issue #401) */
+    }
     STDMETHOD(GetTop)(ITfContext **ppic) override {
         if (!ppic)
             return E_INVALIDARG;
@@ -910,6 +919,16 @@ inline HRESULT MockContext::StartComposition(TfEditCookie ecWrite, ITfRange *pCo
      * termination hook above has the real sink to call. */
     compositionSink_ = pSink;
     *ppComposition = c;
+    return S_OK;
+}
+
+inline HRESULT MockContext::GetDocumentMgr(ITfDocumentMgr **ppDm) {
+    if (!ppDm)
+        return E_INVALIDARG;
+    *ppDm = docMgr;
+    if (!docMgr)
+        return E_NOTIMPL; /* a context outside a document manager */
+    docMgr->AddRef();
     return S_OK;
 }
 

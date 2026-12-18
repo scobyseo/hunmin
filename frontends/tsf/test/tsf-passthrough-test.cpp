@@ -168,3 +168,36 @@ TEST_F(PassthroughBoundaryTest, HangulModePasteLeavesThePastedTextBeforeTheCompo
     EXPECT_EQ(ctx->doc, utf8Of("paste\uAC00")) << "the pasted text must survive the next composition";
     Teardown();
 }
+
+TEST_F(PassthroughBoundaryTest, FocusSwitchWithinTheSameDocumentStillReAdopts) {
+    /* Issue #401 / FE23: a second view of ONE document (the same document
+     * manager, another context object) keeps the fused-copy note, so the
+     * composition continues the word instead of appending after it. */
+    _putenv_s("HUNMIN_TSF_TOGGLE_KEYS", "v1:21:0");
+    Begin();
+    Type("dk"); /* dubeolsik: 아 */
+    const std::wstring fused = ctx->compositionText;
+    ASSERT_FALSE(fused.empty()) << "the composition has text to fuse";
+    ctx->HostTerminateComposition();
+    svc->OnCompositionTerminated(tsfmock::MockContext::kCookie, nullptr);
+
+    tsfmock::MockContext *next = new tsfmock::MockContext();
+    next->docMgr = dm; /* the same document seen through another context */
+    {
+        tsfmock::MockRange *ins = new tsfmock::MockRange(next, 0, 0);
+        ASSERT_EQ(ins->SetText(tsfmock::MockContext::kCookie, 0, fused.c_str(), -1), S_OK);
+        ins->Release();
+        tsfmock::MockRange *caret = new tsfmock::MockRange(next, (LONG)fused.size(), (LONG)fused.size());
+        TF_SELECTION sel = {};
+        sel.range = caret;
+        ASSERT_EQ(next->SetSelection(tsfmock::MockContext::kCookie, 1, &sel), S_OK);
+        caret->Release();
+    }
+    BOOL testEat = FALSE, downEat = FALSE;
+    svc->OnTestKeyDown(next, 'R', 0, &testEat);
+    svc->OnKeyDown(next, 'R', 0, &downEat);
+    EXPECT_EQ(next->doc, Snap().display) << "the fused copy is replaced by the continued composition";
+    EXPECT_EQ(next->doc.size(), fused.size()) << "nothing was appended after the copy";
+    next->Release();
+    Teardown();
+}

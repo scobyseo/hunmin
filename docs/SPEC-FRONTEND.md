@@ -227,3 +227,14 @@ A Hanja that reads several ways offers each reading. Where the platform cannot
 read or replace the selection the key does nothing, and the design document
 records which frontend can.
 *Ruling:* issue #389 (Track 4, #286).
+
+### FE23. A focus change settles the word, and no note crosses documents
+
+When the focused document changes, the pending word is settled before the next
+key, and no note recorded for the previous document is used in the new one. A
+new context of the same document may keep it. What settling means is the
+frontend's: fcitx5 and IBus deliver the word to the old context and reset;
+Android closes the editor's session without delivering it (the Android
+convention); TSF treats the word as committed text the old document already
+holds, drops the layer's copy, and re-adopts the host's fused copy only within
+the same document manager. *Ruling:* issue #401, 2026-12-18.
