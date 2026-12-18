@@ -434,13 +434,23 @@ class AndroidPermissionGate(private val context: Context) : PermissionGate {
  * recogniser calls back, the intent returns through [onActivityResult]. Both
  * converge on [deliver], which is the ONLY place spoken text enters the engine.
  */
-class VoiceSession(
+class VoiceSession private constructor(
     private val context: Context?,
-    private val recognizerFactory: () -> Recognizer = {
-        PlatformRecognizer(context ?: error("no Context: use forRecognizerOnly"))
-    },
-    private val permissionGate: PermissionGate? = null,
+    private val recognizerFactory: () -> Recognizer,
+    private val permissionGate: PermissionGate?,
+    /**
+     * Test seam for start()'s path choice. Null means the production lookup
+     * (VoiceLauncher.pickLaunch(context)); tier E1 passes a value so `start()`
+     * itself can be exercised without constructing an Android Context.
+     */
+    private val pathPicker: (() -> VoicePath?)?,
 ) {
+    /** The production entry; `context` is required. */
+    constructor(
+        context: Context,
+        recognizerFactory: () -> Recognizer = { PlatformRecognizer(context) },
+        permissionGate: PermissionGate? = null,
+    ) : this(context, recognizerFactory, permissionGate, null)
 
     private var recognizer: Recognizer? = null
 
@@ -482,12 +492,12 @@ class VoiceSession(
         // Unavailable rather than PermissionDenied, because "no Context" is not
         // "the user said no" and conflating them would misreport a test-only
         // construction as a permission problem on a device.
-        val ctx = context ?: return report(VoiceResult.Unavailable)
-        if (!ensurePermission(ctx)) return
-        val path = VoiceLauncher.pickLaunch(ctx)
-        if (path == null) {
-            report(VoiceResult.Unavailable); return
-        }
+        val ctx = context
+        val gate = permissionGate ?: ctx?.let { AndroidPermissionGate(it) }
+            ?: return report(VoiceResult.Unavailable)
+        if (!ensurePermission(gate)) return
+        val path = pathPicker?.invoke() ?: ctx?.let { VoiceLauncher.pickLaunch(it) }
+            ?: return report(VoiceResult.Unavailable)
         if (path == VoicePath.FALLBACK_ACTIVITY) {
             startFallback()
             return
@@ -506,8 +516,10 @@ class VoiceSession(
      * facts this needs are the ones that differ per device and per user, and a
      * JVM can be handed all three through [PermissionGate].
      */
-    fun ensurePermission(ctx: Context): Boolean {
-        val gate = permissionGate ?: AndroidPermissionGate(ctx)
+    fun ensurePermission(ctx: Context): Boolean =
+        ensurePermission(permissionGate ?: AndroidPermissionGate(ctx))
+
+    private fun ensurePermission(gate: PermissionGate): Boolean {
         return when (
             VoiceLauncher.decidePermission(
                 permissionGranted = gate.granted(),
@@ -690,7 +702,21 @@ class VoiceSession(
          * class. The Context-taking constructor stays the only production entry.
          */
         @JvmStatic
-        fun forRecognizerOnly(recognizer: Recognizer) = VoiceSession(null, { recognizer })
+        fun forRecognizerOnly(recognizer: Recognizer) =
+            VoiceSession(null, { recognizer }, null, null)
+
+        /**
+         * A session whose `start()` can be driven with seams instead of a real
+         * Android Context (tier E1). The path picker is explicit so the test
+         * reaches the same `start()`-to-`startInProcess()` edge the product
+         * uses; the permission gate is the existing seam.
+         */
+        @JvmStatic
+        fun forStartTest(
+            recognizerFactory: () -> Recognizer,
+            permissionGate: PermissionGate,
+            pathPicker: () -> VoicePath?,
+        ) = VoiceSession(null, recognizerFactory, permissionGate, pathPicker)
         /**
          * Mirrors HunminInputMethodService.VOICE_INPUT_REQUEST. Duplicated rather
          * than shared because the service needs the constant before the class is

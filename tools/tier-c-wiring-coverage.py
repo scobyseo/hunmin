@@ -42,7 +42,13 @@ NAMED_SYMS = {0xFF08: "backspace", 0xFF0D: "return", 0xFF09: "tab",
 NAMED_VKS = {0x08: "backspace", 0x0D: "return", 0x09: "tab",
              0x25: "left", 0x26: "up", 0x27: "right", 0x28: "down"}
 NAMED_KEYCODES = {67: "backspace", 66: "return", 61: "tab",
-                  21: "left", 22: "up", 23: "right", 20: "down"}
+                  21: "left", 19: "up", 22: "right", 20: "down"}
+ANDROID_KEYCODE_CHAR = {
+    **{7 + d: str(d) for d in range(10)},
+    **{29 + i: chr(ord("a") + i) for i in range(26)},
+    55: ",", 56: ".", 68: "`", 69: "-", 70: "=", 71: "[", 72: "]",
+    73: "\\", 74: ";", 75: "'", 76: "/", 62: " ",
+}
 
 
 def key_of(event: dict, platform: str) -> str:
@@ -61,11 +67,11 @@ def key_of(event: dict, platform: str) -> str:
     kc = event.get("keycode", 0)
     if kc in NAMED_KEYCODES:
         return NAMED_KEYCODES[kc]
-    # The android dialect writes printable keys as their ASCII value, not as
-    # android.view.KeyEvent.KEYCODE_* (tools/gen-conformance.py ANDROID_KEYCODES),
-    # so the traces drive the JNI shim's own table rather than the platform's.
-    # Whatever the number is, it still counts as one distinct key here.
-    return chr(kc) if 0x20 <= kc <= 0x7E else f"keycode:{kc}"
+    # AOSP KEYCODE_*: letters/digits/punctuation are their platform codes,
+    # not ASCII. Shift is in `mods` (0x01), not in the keycode.
+    if kc in ANDROID_KEYCODE_CHAR:
+        return ANDROID_KEYCODE_CHAR[kc]
+    return f"keycode:{kc}"
 
 
 def layout_keys(layout: str) -> set[str]:
@@ -107,13 +113,14 @@ def main() -> int:
                 else:
                     st["passed"] += 1
                 mods = r["in"].get("mods", 0)
-                # 0x02 is X LockMask / the corpus's caps bit; win32 has no caps
-                # encoding at all (docs/trace-spec.md "in -- the native event").
-                if mods & 0x02:
+                # CapsLock bit is platform-native: x11 LockMask / win32 0x02;
+                # Android KeyEvent.META_CAPS_LOCK_ON = 0x00100000.
+                caps_bit = 0x00100000 if platform == "android" else 0x02
+                if mods & caps_bit:
                     st["caps"] += 1
                 if mods & 0x01:
                     st["shift"] += 1
-                if mods & ~0x03:
+                if mods & ~(0x01 | caps_bit):
                     st["other_mods"] += 1
 
         print(f"== {platform}")

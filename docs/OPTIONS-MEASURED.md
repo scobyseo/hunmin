@@ -509,7 +509,8 @@ by strategy so drift hits both arms equally.
 
 ### AND-1 Where the time goes
 
-Nine planted mutations, each a `apply-mutation.py` call plus one
+Nine planted mutations at this measurement (the list is 11 today; see
+`tools/android-mutations.py`), each a `apply-mutation.py` call plus one
 `tools/android-unit.sh` run. Per-mutation, warm:
 
 | step | in-tree | sandbox |
@@ -711,10 +712,15 @@ anyway, because it costs a `rm -rf`.
 
 ---
 
-### AND-5 A pattern file nothing references
+### AND-5 A pattern file nothing referenced (closed 2026-12-19)
 
-`tools/android-mutations/voice-double-start` is on disk and referenced by no
-tool, test, or document. The tier plants the other nine and not this one.
+At the 2026-10-10 measurement `tools/android-mutations/voice-double-start` was
+on disk and referenced by no tool, test, or document, and the tier planted the
+other nine and not this one. It is now planted in `MUTATIONS` with
+`expect_caught=True`: `VoiceSession.forStartTest` exposes the permission-gate
+and path-picker seams, and `VoiceSessionTest` drives `start()` itself, so the
+double `startInProcess()` call is caught. The measurements below are kept as
+the historical record of the gap.
 
 Measured, in a sandbox, with the mutation applied:
 

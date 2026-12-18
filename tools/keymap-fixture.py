@@ -71,7 +71,7 @@ X11_SPECIAL = {
 #         android.view.KeyEvent | grep KEYCODE_
 ANDROID_NAMED = {
     "space": 62, "backspace": 67, "return": 66, "tab": 61, "escape": 111,
-    "left": 21, "up": 22, "right": 23, "down": 20,
+    "left": 21, "up": 19, "right": 22, "down": 20,
 }
 
 # Character -> AOSP KEYCODE name. Letters and digits key by name; the layout

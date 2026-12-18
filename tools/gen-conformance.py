@@ -64,14 +64,24 @@ NAMED = {
     "down": 0xFF54,
 }
 
-# Android KEYCODE_* for the same set. Only what a Korean layout needs; the point is
-# that the mapping is explicit and testable, not that it is complete.
-ANDROID_KEYCODES = {
+# Android KEYCODE_* for the same set. These are AOSP's values (KEYCODE_0=7,
+# KEYCODE_A=29, punctuation after the letters), not ASCII -- the Android
+# trace dialect carries the platform's keycode plus the META_SHIFT_ON bit, and
+# the adapter (HunminKeyRegistry) resolves the keycode to its US-QWERTY base.
+# Verified against android.jar by tools/keymap-fixture.py on every run.
+ANDROID_NAMED = {
     "backspace": 67, "return": 66, "tab": 61, "space": 62,
-    "left": 21, "up": 22, "right": 23, "down": 20,
+    # KEYCODE_DPAD_UP=19, DOWN=20, LEFT=21, RIGHT=22 (android.jar).
+    "left": 21, "up": 19, "right": 22, "down": 20,
 }
-for _c in range(0x20, 0x7F):
-    ANDROID_KEYCODES[chr(_c)] = _c  # KEYCODE_A..KEYCODE_Z are their ASCII values
+ANDROID_ASCII_KEYCODE = {
+    **{str(d): 7 + d for d in range(10)},
+    **{chr(ord("a") + i): 29 + i for i in range(26)},
+    ",": 55, ".": 56, "`": 68, "-": 69, "=": 70, "[": 71, "]": 72,
+    "\\": 73, ";": 74, "'": 75, "/": 76, " ": 62,
+}
+ANDROID_SHIFT = 0x01          # KeyEvent.META_SHIFT_ON
+ANDROID_CAPS_LOCK = 0x00100000  # KeyEvent.META_CAPS_LOCK_ON
 
 
 def x11_event(ch: str) -> dict:
@@ -144,20 +154,30 @@ def win32_event(ch: str) -> dict:
 
 
 def android_event(ch: str) -> dict:
-    """One Android event: the character's OWN code, not its lowercase.
+    """One Android event: AOSP KEYCODE_* plus META_SHIFT_ON for shifted keys.
 
-    The engine derives Shift from the key id's case (`hunmin_ic_process("K")` is
-    Shift+k), and a tier-A golden writes a shifted key that way, so lowering the
-    character here replayed the unshifted key -- measured on
-    tests/golden/cultural-pangram-*.jsonl, whose second line is the same pangram
-    in capitals and whose android trace asserted `t` where tier A says `T`.
-    `shift_char` above resolves a `"shift": true` record to its character before
-    it reaches this function, so a shifted SYMBOL arrives already spelled.
+    AOSP has one keycode per physical key (KEYCODE_A=29, KEYCODE_1=8,
+    KEYCODE_SEMICOLON=74) and reports Shift in `metaState`; the adapter maps
+    the keycode to its US-QWERTY base and passes the shift bit to the engine.
+    A tier-A golden writes a shifted key as its resolved character (`K`, `!`):
+    uppercase letters and shifted punctuation therefore become their base
+    keycode with META_SHIFT_ON (0x01). `shift_char` above has already resolved a
+    `"shift": true` record to that character before it reaches this function.
     """
     if ch in BACKSPACE_SPELLINGS:
-        return {"keycode": ANDROID_KEYCODES["backspace"], "mods": 0}
-    if ch in ANDROID_KEYCODES:
-        return {"keycode": ANDROID_KEYCODES[ch], "mods": 0}
+        return {"keycode": ANDROID_NAMED["backspace"], "mods": 0}
+    if len(ch) == 1:
+        mods = 0
+        base = ch
+        if "A" <= ch <= "Z":
+            base = ch.lower()
+            mods = ANDROID_SHIFT
+        elif ch in _SHIFTED:
+            base = _SHIFTED[ch]
+            mods = ANDROID_SHIFT
+        keycode = ANDROID_ASCII_KEYCODE.get(base)
+        if keycode is not None:
+            return {"keycode": keycode, "mods": mods}
     raise SystemExit(f"no Android keycode known for {ch!r} (U+{ord(ch):04X})")
 
 
@@ -231,9 +251,9 @@ def win32_named(key: str) -> dict:
 
 
 def android_named(key: str) -> dict:
-    if key not in ANDROID_KEYCODES:
+    if key not in ANDROID_NAMED:
         raise SystemExit(f"no Android keycode known for named key {key!r}")
-    return {"keycode": ANDROID_KEYCODES[key], "mods": 0}
+    return {"keycode": ANDROID_NAMED[key], "mods": 0}
 
 
 NAMED_BUILDERS = {"x11": x11_named, "android": android_named, "win32": win32_named}
@@ -415,11 +435,14 @@ def parse_golden(golden: pathlib.Path, a, build, build_named):
             spec_ch = shift_char(spec["ch"]) if spec.get("shift") else spec["ch"]
             event = build(spec_ch)
             consumed = _layout_maps(a.layout, spec_ch)
-        if current.get("caps") and a.platform in ("x11", "win32"):
-            # x11 LockMask / win32 mods 0x02 (docs/trace-spec.md). A caps
-            # case sets the bit on every event of the case, matching the
-            # shipped TIP, which feeds the engine caps option per event.
-            mask = X_LOCK_MASK if a.platform == "x11" else WIN32_CAPS_LOCK
+        if current.get("caps") and a.platform in ("x11", "win32", "android"):
+            # x11 LockMask / win32 mods 0x02 / Android META_CAPS_LOCK_ON
+            # (docs/trace-spec.md). A caps case sets the bit on every event of
+            # the case, matching the shipped TIP/adapter, which feeds the engine
+            # caps option per event.
+            mask = (X_LOCK_MASK if a.platform == "x11"
+                    else WIN32_CAPS_LOCK if a.platform == "win32"
+                    else ANDROID_CAPS_LOCK)
             event["mods"] = event.get("mods", 0) | mask
         if projection:
             row = proj_rows[proj_i]
@@ -453,7 +476,7 @@ def parse_golden(golden: pathlib.Path, a, build, build_named):
     elif body:
         _opts = {k: v for k, v in current.items() if k in OPTION_KEYS}
         cases.append((name, body, cumulative_commits + last_preedit, mid_stream_commit, _opts))
-    unsupported -= {"caps"}  # encoded in x11/win32 mods
+    unsupported -= {"caps"}  # encoded in x11/win32/android mods
     return cases, unsupported, head, excluded
 
 
@@ -529,6 +552,12 @@ def main() -> int:
         "case": a.case,
         "source": f"{a.golden.name} ({head['meta'].get('source', 'gate')})",
     }
+    # Android tier-C replays through HunminAdapter with the per-event tier-A
+    # expectations in the trace; the adapter must therefore run in syllable mode
+    # (absent commit_mode means the addon's word default, which moves commits to
+    # boundaries). The generator writes the policy on every Android trace.
+    if a.platform == "android":
+        meta["commit_mode"] = COMMIT_MODE_FOR_MID_STREAM
     if excluded:
         # Provenance for what this trace does NOT cover. A corpus without it
         # reads as "every tier-A case of this golden is replayed here", which is

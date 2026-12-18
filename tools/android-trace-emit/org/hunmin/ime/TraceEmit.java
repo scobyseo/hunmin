@@ -7,6 +7,12 @@
  * the JDK compiles it without Gradle, the Kotlin compiler, the Android SDK or
  * the unit-test source set. tools/android-trace-emit.sh compiles these two
  * files and runs this class directly.
+ *
+ * Adapter path (issue #83): the trace is replayed through the shared buffered
+ * layer with the same keycode -> US-QWERTY base, META_SHIFT_ON/CAPS lock and
+ * modifier-chord classification that HunminAdapter.onKey uses, instead of
+ * calling hunmin_ic_process directly. The keycode map mirrors
+ * HunminKeyRegistry (checked against android.jar by tools/keymap-fixture.py).
  */
 package org.hunmin.ime;
 
@@ -94,6 +100,9 @@ public final class TraceEmit {
             System.exit(2);
         }
 
+        Object commitModeObj = metaObj.get("commit_mode");
+        String commitMode = commitModeObj instanceof String ? (String) commitModeObj : "syllable";
+
         long ctx = HunminNativeBridge.nativeCtxNew(dataDir.getAbsolutePath());
         if (ctx == 0L) {
             System.err.println("trace-emit: hunmin_ctx_new found no layout in "
@@ -114,37 +123,17 @@ public final class TraceEmit {
             System.exit(2);
         }
 
-        long ic = HunminNativeBridge.nativeIcNew(ctx, layout);
-        if (ic == 0L) {
-            System.err.println("trace-emit: hunmin_ic_new failed for layout '" + layout + "'");
-            System.exit(2);
-        }
-
+        long layer = newLayer(ctx, layout, commitMode);
         System.out.println(lines.get(0));
 
-        List<String> expectedCommits = new ArrayList<>();
+        int eventIndex = 0;
         for (int i = 1; i < lines.size(); i++) {
             String line = lines.get(i);
             if (line.contains("\"meta\"")) {
-                continue;
-            }
-            Map<String, Object> rec = parseJson(line);
-            Object commit = rec.get("commit");
-            expectedCommits.add(commit instanceof String ? (String) commit : "");
-        }
-
-        int emitted = 0;
-        String previousPreedit = "";
-        for (int i = 1; i < lines.size(); i++) {
-            String line = lines.get(i);
-            if (line.contains("\"meta\"")) {
-                HunminNativeBridge.nativeIcFree(ic);
-                ic = HunminNativeBridge.nativeIcNew(ctx, layout);
-                if (ic == 0L) {
-                    System.err.println("trace-emit: hunmin_ic_new failed at a case separator");
-                    System.exit(2);
-                }
-                previousPreedit = "";
+                // Case separator: a fresh layer, exactly as tier A replays each
+                // case from a clean engine.
+                HunminNativeBridge.nativeLayerFree(layer);
+                layer = newLayer(ctx, layout, commitMode);
                 System.out.println(line);
                 continue;
             }
@@ -159,49 +148,117 @@ public final class TraceEmit {
                     ? ((Number) inObj.get("keycode")).intValue() : 0;
             int mods = inObj.get("mods") instanceof Number
                     ? ((Number) inObj.get("mods")).intValue() : 0;
-            boolean used = HunminNativeBridge.nativeProcess(ic, keyCode);
+            String expectedCommit = rec.get("commit") instanceof String
+                    ? (String) rec.get("commit") : "";
+            String expectedPreedit = rec.get("preedit") instanceof String
+                    ? (String) rec.get("preedit") : "";
+            boolean expectedConsumed = rec.get("consumed") instanceof Boolean
+                    && (Boolean) rec.get("consumed");
+
+            Integer base = engineBase(keyCode);
+            int shift = isShiftOn(mods) ? 1 : 0;
+            int chord = isModifierChord(mods) ? 7 : 0; // HUNMIN_MOD_CTRL|ALT|GUI
+            int action = HunminNativeBridge.nativeLayerClassify(
+                    layer, base == null ? 0 : base, shift, chord, 0, false, false);
+
+            boolean used;
             String actualCommit;
-            if (used) {
-                actualCommit = HunminNativeBridge.nativeCommit(ic);
+            if (action == 1) { // HUNMIN_KEY_BOUNDARY_PASS
+                String word = HunminNativeBridge.nativeLayerCommitWord(layer);
+                actualCommit = word == null ? "" : word;
+                used = false;
             } else {
-                actualCommit = HunminNativeBridge.nativeFlush(ic);
+                boolean caps = (mods & META_CAPS_LOCK_ON) != 0;
+                HunminNativeBridge.nativeLayerSetOption(layer, "caps", caps ? 1 : 0);
+                if (base == null) {
+                    String word = HunminNativeBridge.nativeLayerCommitWord(layer);
+                    actualCommit = word == null ? "" : word;
+                    used = false;
+                } else {
+                    used = HunminNativeBridge.nativeLayerKey(layer, base, shift);
+                    String delivered = HunminNativeBridge.nativeLayerDelivered(layer);
+                    actualCommit = delivered == null ? "" : delivered;
+                }
             }
-            if (actualCommit == null) {
-                actualCommit = "";
-            }
-            String preedit = HunminNativeBridge.nativePreedit(ic);
-            if (preedit == null) {
-                preedit = "";
-            }
-            String expected = emitted < expectedCommits.size()
-                    ? expectedCommits.get(emitted) : "";
-            emitted++;
-            if (!actualCommit.equals(expected)) {
-                System.err.println("trace-emit: commit mismatch at event " + emitted);
-                System.err.println("  expected: " + expected);
-                System.err.println("  got:      " + actualCommit);
+            String preedit = HunminNativeBridge.nativeLayerDisplay(layer);
+            if (preedit == null) preedit = "";
+            eventIndex++;
+
+            if (!actualCommit.equals(expectedCommit)
+                    || !preedit.equals(expectedPreedit)
+                    || used != expectedConsumed) {
+                System.err.println("trace-emit: mismatch at event " + eventIndex);
+                System.err.println("  expected: commit=\"" + expectedCommit
+                        + "\" preedit=\"" + expectedPreedit
+                        + "\" consumed=" + expectedConsumed);
+                System.err.println("  got:      commit=\"" + actualCommit
+                        + "\" preedit=\"" + preedit
+                        + "\" consumed=" + used);
+                HunminNativeBridge.nativeLayerFree(layer);
+                HunminNativeBridge.nativeCtxFree(ctx);
                 System.exit(1);
             }
+
             Map<String, Object> inEcho = new LinkedHashMap<>();
             inEcho.put("keycode", (long) keyCode);
             inEcho.put("mods", (long) mods);
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("in", inEcho);
-            out.put("commit", expected);
+            out.put("commit", actualCommit);
             out.put("preedit", preedit);
             out.put("consumed", used);
             System.out.println(jsonEncode(out));
-            previousPreedit = preedit;
         }
 
-        if (!previousPreedit.isEmpty()) {
-            String tail = HunminNativeBridge.nativeFlush(ic);
-            if (tail == null) {
-                tail = "";
-            }
-        }
-        HunminNativeBridge.nativeIcFree(ic);
+        HunminNativeBridge.nativeLayerFree(layer);
         HunminNativeBridge.nativeCtxFree(ctx);
+    }
+
+    private static long newLayer(long ctx, String layout, String commitMode) {
+        long layer = HunminNativeBridge.nativeLayerNew(ctx, layout, null, commitMode);
+        if (layer == 0L) {
+            System.err.println("trace-emit: layer unusable for layout '" + layout + "'");
+            System.exit(2);
+        }
+        return layer;
+    }
+
+    private static final int META_SHIFT_ON = 0x00000001;
+    private static final int META_ALT_ON = 0x00000002;
+    private static final int META_CTRL_ON = 0x00001000;
+    private static final int META_META_ON = 0x00010000;
+    private static final int META_CAPS_LOCK_ON = 0x00100000;
+
+    private static boolean isShiftOn(int metaState) {
+        return (metaState & META_SHIFT_ON) != 0;
+    }
+
+    private static boolean isModifierChord(int metaState) {
+        return (metaState & (META_CTRL_ON | META_ALT_ON | META_META_ON)) != 0;
+    }
+
+    /** AOSP KEYCODE_* -> the unshifted US-QWERTY base (HunminKeyRegistry). */
+    private static Integer engineBase(int keyCode) {
+        if (keyCode >= 7 && keyCode <= 16) return (int) ('0' + (keyCode - 7));
+        if (keyCode >= 29 && keyCode <= 54) return (int) ('a' + (keyCode - 29));
+        switch (keyCode) {
+            case 55: return (int) ',';
+            case 56: return (int) '.';
+            case 61: return (int) '\t';
+            case 62: return (int) ' ';
+            case 66: return (int) '\n';
+            case 67: return 0x08;
+            case 68: return (int) '`';
+            case 69: return (int) '-';
+            case 70: return (int) '=';
+            case 71: return (int) '[';
+            case 72: return (int) ']';
+            case 73: return (int) '\\';
+            case 74: return (int) ';';
+            case 75: return (int) '\'';
+            case 76: return (int) '/';
+            default: return null;
+        }
     }
 
     /** Minimal JSON parser for the exact trace format. */

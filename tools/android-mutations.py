@@ -37,10 +37,11 @@ WHY THIS FILE, GIVEN THE REPO ALREADY HAS tools/frontend-mutations.py:
   Mutations 1 and 5 are the important ones: both are invisible in every other
   tier, which is precisely why they are here.
 
-  ONE MUTATION IS KNOWN NOT TO BE CAUGHT, and its absence is deliberate: see
-  the comment at its call site below. A harness that claims full coverage
-  while quietly omitting an uncaught mutation is worse than one that names
-  it.
+  Every planted mutation is expected to be caught. The last one,
+  `voice-double-start`, used to survive because tier E1 only reached the voice
+  route through `launchOn()` instead of `start()`; `VoiceSession.forStartTest`
+  and the `one tap starts the recogniser exactly once` test now drive `start()`
+  itself, so surviving is a failure like any other.
 
 Patterns live in FILES under tools/android-mutations/ rather than inline in
 the script. Inline multi-line patterns inside $(...) mangle their own quoting,
@@ -105,23 +106,14 @@ MUTATIONS: list[tuple[str, str, str, bool]] = [
     ("a throwing recogniser is not contained", VOICE, "voice-throw-escapes", True),
     ("two callbacks commit the text twice", VOICE, "voice-double-report", True),
     ("permission decision bypasses the gate", VOICE, "voice-permission-bypass", True),
-    # EXPECTED TO SURVIVE. This is not a hypothetical defect: 7914ee3 shipped
-    # exactly this -- two startInProcess() calls in a row inside start(), so
-    # every tap built two SpeechRecognizers, orphaned the first, and stopped
-    # only the second. The regression test written for it
-    # (VoiceSessionTest."one tap starts the recogniser exactly once") reaches
-    # the route through launchOn(), because start() needs a Context and tier E1
-    # is a plain JVM suite with no mocking library -- Robolectric was
-    # considered and rejected on the record (VoiceSessionTest.kt:15). The test's
-    # own comment says so, and says re-planting the call still gives green.
-    #
-    # Measured again 2026-10-10 on this branch: 44/44 with the mutation
-    # applied, exit 0. Closing it needs either a Context fake in tier E1 or a
-    # production change to start()'s Context coupling -- a dependency and a
-    # design decision, both of which belong to the maintainer. Until one
-    # happens it is named here instead of being silently absent.
+    # 7914ee3 shipped exactly this -- two startInProcess() calls in a row inside
+    # start(), so every tap built two SpeechRecognizers, orphaned the first, and
+    # stopped only the second. Tier E1 used to reach the route only through
+    # launchOn(), because start() needed a Context; the permission-gate and
+    # path-picker seams (`VoiceSession.forStartTest`) now let the same test
+    # drive start() itself, so this mutation is caught.
     ("one tap starts two recognisers (re-planted 7914ee3)", VOICE,
-     "voice-double-start", False),
+     "voice-double-start", True),
 ]
 
 # NOT a mutation: swapping flush for commit on the declined path. It was
