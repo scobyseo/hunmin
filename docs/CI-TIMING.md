@@ -1114,7 +1114,8 @@ asked to reduce the Linux test time with identical coverage.
 | PR #409 baseline (50335493243) | hit (old key) | 122.17 s | 227 s | 192 tests |
 | 50343616074 rerun | hit / hit | **77.98 s** | **2 m 43 s** | before the Java emitter; `modes-metrics` 2.58 s, `engine-d2-ibus-ui` 22.15 s before Settle cap |
 | 50351584003 | hit / hit | 98.83 s | 3 m 22 s | Java emitter; `engine-d2-ibus-ui` 7.26 s; `builds-android` overlapped at 98.4 s (reverted to RUN_SERIAL) |
-| 50353890227 | hit / hit | **94.77 s** | 3 m 3 s | final: `builds-android` 50.69 s alone, `frontend-mutations` 41.21 s, `docs-lint` 24.66 s, `shell-lint` 19.29 s, `engine-d2-ibus-ui` 6.76 s, `modes-metrics-selfcheck` 2.55 s, Android conformance 0.3–1.7 s each |
+| 50353890227 | hit / hit | 94.77 s | 3 m 3 s | `builds-android` 50.69 s alone, `frontend-mutations` 41.21 s, `docs-lint` 24.66 s, `shell-lint` 19.29 s, `engine-d2-ibus-ui` 6.76 s, `modes-metrics-selfcheck` 2.55 s, Android conformance 0.3–1.7 s each |
+| 50354743750 (docs commit) | hit / hit | **65.42 s** | **2 m 24 s** | `builds-android` 36.70 s alone, `engine-d2-ibus-ui` 5.26 s, `modes-metrics-selfcheck` 1.65 s |
 
 Across the green runs the comparable, repeatable gains are
 `modes-metrics-selfcheck` (~14.7 → ~2.5–3 s) and `engine-d2-ibus-ui`
