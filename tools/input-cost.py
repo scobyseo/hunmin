@@ -43,21 +43,32 @@ other key tools follow.
 USAGE
   tools/input-cost.py --trace e3.trace --ui ui.trace --text "안녕하세요"
   tools/input-cost.py --trace e3.trace --ui ui.trace --reconstruct
+  tools/input-cost.py --trace e3.trace --ui ui.trace --reconstruct --per-surface
   tools/input-cost.py --trace e3.trace --text-file final.txt --json
   tools/input-cost.py --selfcheck
 
+A capture that mixes the soft keypad and the hardware keyboard has two
+surfaces with different layouts; `--per-surface` scores keypad presses with
+the soft layout (default dubeolsik) and the remaining engine events with
+--layout, reported apart. The hardware table needs paired keypad presses and
+the shared clock/session id; a clockless capture prints not-computable instead.
+A single --layout run on such a capture is refused with a warning naming how
+many sessions have ideal strokes > presses.
+
 Exit 0 measured, 1 the ratio is over the target or the log disagrees with the
-text, 2 bad input, 3 the ideal stream did not reproduce the text (a bug in the
-derivation, never a silent zero).
+text, 2 bad input, 3 the ideal stream did not reproduce the text, the log has
+no scorable session, or a mixed capture was handed to a single-layout run.
 """
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import subprocess
 import sys
 import unicodedata
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "libhunmin" / "data"
@@ -158,25 +169,111 @@ def _expand(j: str, rules: dict[str, tuple[str, str]]) -> list[str]:
     return [j]
 
 
+def _find_key_table(layout: str):
+    path = DATA / "layouts" / f"{layout}.json"
+    return json.loads(path.read_text(encoding="utf-8"))["keys"]
+
+
 def _layout_jamo_keys(layout: str) -> dict[str, str]:
     """letter -> key id, from the LAYOUT'S OWN data (inverted).
 
     Keyed by [_letter] so a jongseong finds the key its choseong sits on. If two
     keys render the same letter the first (by key id) wins; the replay in
     [_ideal] is what proves the choice reproduces the text.
+
+    Only flat (string-valued) layouts go through this inversion; a case-tree
+    layout is handled by [_case_tree_layout] and [_case_tree_jamo_table].
     """
-    path = DATA / "layouts" / f"{layout}.json"
-    keys = json.loads(path.read_text(encoding="utf-8"))["keys"]
+    keys = _find_key_table(layout)
     table: dict[str, str] = {}
     for kid in sorted(keys):
         layers = keys[kid]
-        for value in (layers.get("plain"), layers.get("shift")):
-            if not value:
+        for layer in ("plain", "shift"):
+            value = layers.get(layer)
+            if not value or not isinstance(value, str):
                 continue
             v = value[1:] if value.startswith("=") else value
+            # A shift-layer letter is the shifted physical key token, not the
+            # plain key id: dubeolsik's ㄸ/ㄲ/ㅃ/ㅆ/ㅉ live on Shift of the base
+            # key, and appending the plain id typed the base jamo instead.
+            if layer == "shift":
+                key_tok = (kid.upper() if len(kid) == 1 and kid.isalpha()
+                           else "\\s" + kid)
+            else:
+                key_tok = kid
             for c in v:
                 for j in unicodedata.normalize("NFD", c):
-                    table.setdefault(_letter(j), kid)
+                    table.setdefault(_letter(j), key_tok)
+    return table
+
+
+def _direct_jamo_keys(j: str, table: dict[str, str],
+                      rules: dict[str, tuple[str, str]]) -> list[str]:
+    """Keys for one jamo: a key that renders it directly wins over compose.
+
+    A direct key is one stroke; only a jamo the layout does not name directly
+    is expanded through the layout's compose rules (ㅘ -> ㅗ+ㅏ, 겹받침 -> two
+    jong keys). Splitting ㄸ through its compose rule was measured as a wrong
+    ideal for dubeolsik even though the layout has Shift+e for ㄸ.
+    """
+    kid = table.get(_letter(j))
+    if kid is not None:
+        return [kid]
+    if j in rules:
+        a, b = rules[j]
+        return (_direct_jamo_keys(a, table, rules)
+                + _direct_jamo_keys(b, table, rules))
+    return []
+
+
+_KT: Any = None
+_CASE_TREE_TABLES: dict[str, tuple[dict, set[str]]] = {}
+
+
+def _load_keytable_tool() -> Any:
+    """Load tools/jamo-keytable.py, the per-slot probe table for 세벌식."""
+    global _KT
+    if _KT is None:
+        spec = importlib.util.spec_from_file_location(
+            "jamo_keytable", ROOT / "tools" / "jamo-keytable.py")
+        if spec is None or spec.loader is None:
+            raise RuntimeError("cannot load tools/jamo-keytable.py")
+        mod: Any = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        mod.set_sim(SIM)
+        _KT = mod
+    return _KT
+
+
+def _case_tree_layout(layout: str) -> bool:
+    """True when the layout's key values are case trees (dicts, not strings)."""
+    for layers in _find_key_table(layout).values():
+        if not isinstance(layers, dict):
+            continue
+        for value in (layers.get("plain"), layers.get("shift")):
+            if isinstance(value, dict):
+                return True
+    return False
+
+
+def _case_tree_jamo_table(layout: str, text: str) -> dict:
+    """Per-slot jamo -> key table from tools/jamo-keytable.py.
+
+    A case-tree layout's key values depend on slot state (cho/jung/jong sit on
+    separate keys in 세벌식), so [_layout_jamo_keys] cannot invert them. The
+    keys come from tools/jamo-keytable.py's engine probes, chained here (the
+    tool's own `text_jamo_targets` limits the probe to the jamo this text uses);
+    tools/sin3p2-ksgen.py is the deeper automaton search for cases a slot table
+    cannot express, and the replay in [_ideal] is the oracle for the stream.
+    """
+    kt = _load_keytable_tool()
+    need = kt.text_jamo_targets(text)
+    cached = _CASE_TREE_TABLES.get(layout)
+    if cached and need <= cached[1]:
+        return cached[0]
+    targets = need | (cached[1] if cached else set())
+    table, _ = kt.build_table(layout, targets=targets)
+    _CASE_TREE_TABLES[layout] = (table, targets)
     return table
 
 
@@ -207,8 +304,13 @@ def _ideal(text: str, layout: str) -> tuple[list[str], str]:
     costs a stroke but produces no engine event by design, and [measure] steps
     over it when it aligns the engine's answers.
     """
-    rules = _compose_rules(layout)
-    table = _layout_jamo_keys(layout)
+    case_tree = _case_tree_layout(layout)
+    if case_tree and not SIM.exists():
+        return [], "hunmin-sim not built: the ideal is UNVERIFIED"
+    rules: dict[str, tuple[str, str]] = ({} if case_tree
+                                         else _compose_rules(layout))
+    table = (_case_tree_jamo_table(layout, text) if case_tree
+             else _layout_jamo_keys(layout))
     keys: list[str] = []
     segments: list[tuple[str, str, str]] = []   # (layout, keys, text) runs to replay
     run_layout = None
@@ -243,14 +345,23 @@ def _ideal(text: str, layout: str) -> tuple[list[str], str]:
         seen_script = kind
         before = len(keys)
         if kind == "hangul":
-            expanded = []
-            for j in unicodedata.normalize("NFD", ch):
-                expanded.extend(_expand(j, rules))
-            for j in expanded:
-                kid = table.get(_letter(j))
-                if kid is None:
-                    return [], f"no key renders {j!r} in layout {layout!r}"
-                keys.append(kid)
+            if case_tree:
+                kt = _load_keytable_tool()
+                if 0x3131 <= ord(ch) <= 0x318E:
+                    key_str = kt.standalone_table(layout).get(ch)
+                    if not key_str:
+                        return [], f"no key renders {ch!r} in layout {layout!r}"
+                else:
+                    key_str = kt.type_text(ch, table)
+                    if "?" in key_str:
+                        return [], f"no key renders {ch!r} in layout {layout!r}"
+                keys.extend(key_str)
+            else:
+                for j in unicodedata.normalize("NFD", ch):
+                    jk = _direct_jamo_keys(j, table, rules)
+                    if not jk:
+                        return [], f"no key renders {j!r} in layout {layout!r}"
+                    keys.extend(jk)
         else:
             keys.append(ch)                  # a literal types itself
         run_keys.extend(keys[before:])     # exactly the keys this character cost
@@ -260,18 +371,38 @@ def _ideal(text: str, layout: str) -> tuple[list[str], str]:
     if not SIM.exists():
         return keys, "hunmin-sim not built: the ideal is UNVERIFIED"
     for seg_layout, seg_keys, seg_text in segments:
+        # hunmin-sim does not model space (the client inserts it, sim.c), so a
+        # segment is verified word by word and the spaces are checked against
+        # the split itself. Every non-space character must still replay to the
+        # text, word for word -- not dropped and not guessed.
+        key_words = seg_keys.split(" ")
+        text_words = seg_text.split(" ")
+        if len(key_words) != len(text_words):
+            return keys, (f"the ideal keys and text disagree on spaces in "
+                          f"layout {seg_layout!r} — refusing to divide by an "
+                          f"unverified ideal")
+        replay_idx = [i for i, w in enumerate(text_words) if w]
+        if not replay_idx:
+            continue
+        inp = "\n".join(key_words[i] for i in replay_idx)
         r = subprocess.run(
             [str(SIM), "--data", str(DATA), "--layout", seg_layout, "--batch"],
-            input=seg_keys, capture_output=True, text=True, encoding="utf-8",
+            input=inp, capture_output=True, text=True, encoding="utf-8",
             timeout=600,
         )
         if r.returncode != 0:
             return keys, f"hunmin-sim failed on {seg_keys!r}: {r.stderr.strip()[:160]}"
-        rec = json.loads(r.stdout.splitlines()[0]) if r.stdout.strip() else {}
-        produced = rec.get("commit", "") + rec.get("preedit", "")
-        if unicodedata.normalize("NFC", produced) != unicodedata.normalize("NFC", seg_text):
-            return keys, (f"the ideal keys produce {produced!r}, not {seg_text!r} — "
-                          f"refusing to divide by an unverified ideal")
+        recs = [json.loads(line) for line in r.stdout.splitlines() if line.strip()]
+        if len(recs) != len(replay_idx):
+            return keys, (f"hunmin-sim returned {len(recs)} records for "
+                          f"{len(replay_idx)} words — refusing to divide by an "
+                          f"unverified ideal")
+        for i, rec in zip(replay_idx, recs):
+            produced = rec.get("commit", "") + rec.get("preedit", "")
+            if unicodedata.normalize("NFC", produced) != unicodedata.normalize("NFC", text_words[i]):
+                return keys, (f"the ideal keys produce {produced!r}, not "
+                              f"{text_words[i]!r} — refusing to divide by an "
+                              f"unverified ideal")
     return keys, f"verified: {len(keys)} strokes replay to the text"
 
 
@@ -419,11 +550,13 @@ def score_natural(trace: list[dict], ui: list[dict], layout: str,
 
     total_s = total_i = 0
     scored = []
+    unverified = []
     for r in rows:
         if not r["text"].strip():
             continue
         keys, note = _ideal(r["text"], layout)
-        if require_verified and "verified" not in note:
+        if require_verified and not note.startswith("verified:"):
+            unverified.append({"session": r["session"], "reason": note})
             continue
         r["ideal"] = len(keys)
         total_s += r["strokes"]
@@ -438,10 +571,366 @@ def score_natural(trace: list[dict], ui: list[dict], layout: str,
         "overhead": (total_s - total_i) / total_i if total_i else 0.0,
         "drops": sum(r["drops"] for r in rows),
         "session_ids": sorted({r["session"] for r in rows if r.get("session")}),
+        "over_ideal": sum(1 for r in scored if r["ideal"] > r["strokes"]),
     }
+    if unverified:
+        summary["unverified"] = len(unverified)
     detail = [f"{r['strokes']:5} strokes vs ideal {r['ideal']:4}  {r['text'][:40]!r}"
               for r in sorted(scored, key=lambda r: -(r["strokes"] - r["ideal"]))[:12]]
+    for u in unverified:
+        detail.append(f"UNVERIFIED session {u['session']}: {u['reason']}")
     return summary, "\n".join(detail)
+
+
+# ------------------------------------------------------- mixed-surface score
+# The soft keypad and the hardware keyboard are two surfaces with different
+# layouts (KeypadModel.SOFT_HANGUL_LAYOUT is dubeolsik; the hardware layout is
+# the session's --layout, sin3-p2 in the #367 capture). Their keystrokes and
+# their UIs must not be pooled (docs/USABILITY-0.4-PLAN.md §6.1 item 6).
+UI_TEXT_LABEL_KINDS = ("MODE", "SHIFT", "SYMBOLS_PAGE")
+
+
+def _keypad_event(r: dict) -> dict:
+    """A ui: press record as the reconstruct rule sees it.
+
+    An outcome=ui press is a UI action, not a text commit, except for a symbol
+    or shifted-alternate commit (kind SYMBOL/CHARACTER). The recorder stores
+    the action label in `commit` for MODE/SHIFT/SYMBOLS_PAGE; treating that as
+    typed text invented a Latin word no key produced.
+    """
+    commit = r.get("commit", "")
+    if r.get("outcome") == "ui" and r.get("kind") in UI_TEXT_LABEL_KINDS:
+        commit = ""
+    return {"commit": commit, "preedit": r.get("preedit", ""),
+            "key": r.get("key", ""), "char": ""}
+
+
+def _keypad_delete(r: dict) -> bool:
+    return str(r.get("key", "")).lower() in ("backspace", "delete")
+
+
+def _engine_delete(r: dict) -> bool:
+    return (r.get("char") == DEL_CHAR
+            or r.get("in", {}).get("base") in DEL_BASES
+            or r.get("key") == DEL_KEY)
+
+
+def _pair_meta_sessions(trace: list[dict], ui: list[dict]):
+    """Pair ui.trace and e3.trace meta segments.
+
+    `started` pairs segments by session id where either sink carries it; bare
+    segments pair by ordinal only when both sides have the same count, the
+    same convention time-attribution uses. A side with no partner is kept
+    alone rather than assigned to another session.
+    """
+    e_segs = _sessions(trace)
+    u_segs = _sessions(ui)
+    has_id = (any(m.get("started") for m, _ in e_segs)
+              or any(m.get("started") for m, _ in u_segs))
+    if has_id:
+        def split(segs):
+            by, bare = {}, []
+            for seg in segs:
+                st = seg[0].get("started")
+                if st:
+                    by.setdefault(st, []).append(seg)
+                else:
+                    bare.append(seg)
+            return by, bare
+        e_by, e_bare = split(e_segs)
+        u_by, u_bare = split(u_segs)
+        out = []
+        for st in list(u_by) + [k for k in e_by if k not in u_by]:
+            us, es = u_by.get(st, []), e_by.get(st, [])
+            for i in range(max(len(us), len(es))):
+                out.append((us[i] if i < len(us) else None,
+                            es[i] if i < len(es) else None))
+        if len(e_bare) == len(u_bare) and (e_bare or u_bare):
+            out.extend(zip(u_bare, e_bare))
+        else:
+            out.extend((u, None) for u in u_bare)
+            out.extend((None, e) for e in e_bare)
+        return out
+    if len(e_segs) == len(u_segs):
+        return list(zip(u_segs, e_segs))
+    return ([(u, None) for u in u_segs]
+            + [(None, e) for e in e_segs])
+
+
+def _numeric_t(r: dict):
+    t = r.get("t")
+    return float(t) if isinstance(t, (int, float)) and not isinstance(t, bool) else None
+
+
+def _norm_pair_key(k) -> str:
+    s = str(k)
+    low = s.lower()
+    if low in ("backspace", "delete"):
+        return "\b"
+    if low == "space":
+        return " "
+    if low == "enter":
+        return "\n"
+    return low if len(s) == 1 and s.isalpha() else s
+
+
+def _engine_char(ev: dict):
+    c = ev.get("char")
+    if isinstance(c, str):
+        return c
+    base = ev.get("in", {}).get("base")
+    if isinstance(base, int) and 0 <= base < 0x110000:
+        try:
+            return chr(base)
+        except ValueError:
+            return None
+    return None
+
+
+def _match_keypad_engine(presses: list[dict], engine_events: list[dict],
+                         tolerance_ms: float = 200.0) -> set[int]:
+    """Indices of engine events that are the engine answer of a keypad press.
+
+    Pairing needs a shared clock: both records carry `t`, the press outcome is
+    engine, the time difference is within tolerance, and the key ids agree
+    where both sides carry one. Without clocks no event is assumed to be
+    keypad: an engine event with no pairable keypad press record is hardware.
+    """
+    if not presses or not engine_events:
+        return set()
+    matched: set[int] = set()
+    used: set[int] = set()
+    for ei, ev in enumerate(engine_events):
+        te = _numeric_t(ev)
+        if te is None:
+            continue
+        ec = _engine_char(ev)
+        best = None
+        for pi, p in enumerate(presses):
+            if pi in used or p.get("outcome") not in (None, "engine"):
+                continue
+            tp = _numeric_t(p)
+            if tp is None or abs(tp - te) > tolerance_ms:
+                continue
+            if ec is not None and _norm_pair_key(p.get("key", "")) != _norm_pair_key(ec):
+                continue
+            d = abs(tp - te)
+            if best is None or d < best[0]:
+                best = (d, pi)
+        if best is not None:
+            used.add(best[1])
+            matched.add(ei)
+    return matched
+
+
+def _session_has_clock(u_seg, e_seg) -> bool:
+    for seg in (u_seg, e_seg):
+        if seg and seg[0].get("started"):
+            return True
+        if seg:
+            if any(_numeric_t(r) is not None for r in seg[1]):
+                return True
+    return False
+
+
+def _classify_capture(trace: list[dict], ui: list[dict]):
+    """Split a capture's sessions into keypad / hardware / unassigned records.
+
+    A ui.trace press record is a soft-keypad press (dubeolsik by default).
+    An engine event with a keypad press record (paired by the shared clock)
+    belongs to that press and is not counted again. The remaining engine
+    events are hardware-key events (the session's hardware layout). A session
+    with no keypad press records and no clock to pair is unassigned, not
+    guessed into either surface.
+    """
+    sessions = []
+    for u_seg, e_seg in _pair_meta_sessions(trace, ui):
+        u_records = u_seg[1] if u_seg else []
+        e_records = e_seg[1] if e_seg else []
+        presses = [r for r in u_records if r.get("ui") == "press"]
+        if not presses:
+            presses = [r for r in u_records if r.get("ui") == "tap"]
+        engine_events = [r for r in e_records if "in" in r]
+        matched = _match_keypad_engine(presses, engine_events)
+        hardware_events = [ev for i, ev in enumerate(engine_events)
+                           if i not in matched]
+        gestures = [r for r in u_records if r.get("ui") == "gesture"
+                    and r.get("action") == "SHIFTED_KEY"]
+        clock = _session_has_clock(u_seg, e_seg)
+        nonempty = bool(u_records or e_records)
+        unassigned = nonempty and not presses and not clock
+        sessions.append({
+            "ui_meta": u_seg[0] if u_seg else {},
+            "engine_meta": e_seg[0] if e_seg else {},
+            "presses": presses,
+            "gestures": gestures,
+            "hardware": hardware_events,
+            "matched_engine": len(matched),
+            "paired_presses": len(matched),
+            "clock": clock,
+            "unassigned": unassigned,
+        })
+    keypad_sessions = [s for s in sessions if s["presses"]]
+    hardware_sessions = [s for s in sessions
+                         if s["hardware"] and not s["unassigned"]]
+    mixed = bool(keypad_sessions and hardware_sessions)
+    return sessions, mixed
+
+
+def _score_surface_rows(rows: list[dict], layout: str,
+                        require_verified: bool = True) -> dict:
+    total_s = total_d = total_i = 0
+    scored = []
+    unverified = 0
+    for r in rows:
+        if not r["text"].strip():
+            continue
+        keys, note = _ideal(r["text"], layout)
+        if require_verified and not note.startswith("verified:"):
+            unverified += 1
+            continue
+        r = dict(r)
+        r["ideal"] = len(keys)
+        total_s += r["strokes"]
+        total_d += r["deletes"]
+        total_i += r["ideal"]
+        scored.append(r)
+    out = {
+        "layout": layout,
+        "sessions": len(rows),
+        "scored": len(scored),
+        "presses": total_s,
+        "deletes": total_d,
+        "ideal_strokes": total_i,
+        "overhead": (total_s - total_i) / total_i if total_i else 0.0,
+    }
+    if unverified:
+        out["unverified"] = unverified
+    return out
+
+
+HARDWARE_NOT_COMPUTABLE = (
+    "hardware surface: not computable in this capture (no paired presses; "
+    "a capture with the shared clock and session id is needed)"
+)
+KEYPAD_SCOPE = (
+    "presses exclude nothing; ideal is from the text reconstructed from the "
+    "press records"
+)
+
+
+def surface_report_lines(summary: dict) -> list[str]:
+    """The per-surface tables as text lines (numbers only, no typed text)."""
+    lines = [
+        f"source          : per-surface (keypad {summary['keypad']['layout']}; "
+        f"hardware {summary.get('hardware_layout', '?')})",
+        f"paired keypad presses: {summary['paired_presses']}",
+    ]
+    k = summary["keypad"]
+    lines += [
+        f"keypad ({k['layout']}):",
+        f"  note          : {KEYPAD_SCOPE}",
+        f"  sessions      : {k['sessions']} ({k['scored']} scored)",
+        f"  presses       : {k['presses']}",
+        f"  deletes       : {k['deletes']}",
+        f"  ideal strokes : {k['ideal_strokes']}",
+        f"  overhead      : {k['overhead']*100:+.1f} %   "
+        f"(target <= {TARGET_OVERHEAD*100:.0f} %)",
+    ]
+    if k.get("unverified"):
+        lines.append(f"  unverified    : {k['unverified']} session(s)")
+    if summary.get("hardware") is None:
+        lines += [
+            HARDWARE_NOT_COMPUTABLE,
+            f"  unpaired engine events: {summary['unpaired_engine_events']}",
+        ]
+    else:
+        h = summary["hardware"]
+        lines += [
+            f"hardware ({h['layout']}):",
+            f"  sessions      : {h['sessions']} ({h['scored']} scored)",
+            f"  presses       : {h['presses']}",
+            f"  deletes       : {h['deletes']}",
+            f"  ideal strokes : {h['ideal_strokes']}",
+            f"  overhead      : {h['overhead']*100:+.1f} %   "
+            f"(target <= {TARGET_OVERHEAD*100:.0f} %)",
+        ]
+        if h.get("unverified"):
+            lines.append(f"  unverified    : {h['unverified']} session(s)")
+    lines.append(
+        f"unassigned      : {summary['unassigned']} session(s) "
+        f"({summary['unassigned_with_engine_events']} with engine events; "
+        f"{summary['unassigned_reason']})")
+    return lines
+
+
+def score_surfaces(trace: list[dict], ui: list[dict], hardware_layout: str,
+                   keypad_layout: str = "dubeolsik",
+                   require_verified: bool = True) -> dict:
+    """Per-surface score for a mixed Android capture; never pools the surfaces.
+
+    keypad: ui.trace press records (plus typing gestures with SHIFTED_KEY that
+            reached the soft engine without a press record) against keypad_layout
+            (default dubeolsik, the fixed soft Hangul layout).
+    hardware: remaining engine events against hardware_layout (--layout) only
+              when the shared clock paired at least one keypad press to an
+              engine event; otherwise the hardware table is omitted and the
+              unpaired engine-event count is reported.
+    unassigned: sessions with no keypad press records and no clock to pair.
+    """
+    sessions, mixed = _classify_capture(trace, ui)
+    paired_presses = sum(s["paired_presses"] for s in sessions)
+    unpaired_engine_events = sum(len(s["hardware"]) for s in sessions)
+    clocked = any(s["clock"] for s in sessions)
+    key_rows, hw_rows = [], []
+    for s in sessions:
+        if s["presses"]:
+            strokes = len(s["presses"]) + len(s["gestures"])
+            deletes = sum(1 for r in s["presses"] if _keypad_delete(r))
+            text = reconstruct([_keypad_event(r) for r in s["presses"]])
+            key_rows.append({"strokes": strokes, "deletes": deletes,
+                             "text": text})
+        if s["hardware"] and not s["unassigned"]:
+            deletes = sum(1 for r in s["hardware"] if _engine_delete(r))
+            text = reconstruct(s["hardware"])
+            hw_rows.append({"strokes": len(s["hardware"]),
+                            "deletes": deletes, "text": text})
+    unassigned = [s for s in sessions if s["unassigned"]]
+    keypad = _score_surface_rows(key_rows, keypad_layout, require_verified)
+    keypad["press_scope"] = KEYPAD_SCOPE
+    hardware_computable = bool(clocked and paired_presses > 0)
+    summary = {
+        "source": "per-surface",
+        "mixed": mixed,
+        "paired_presses": paired_presses,
+        "unpaired_engine_events": unpaired_engine_events,
+        "hardware_layout": hardware_layout,
+        "hardware": (_score_surface_rows(hw_rows, hardware_layout, require_verified)
+                     if hardware_computable else None),
+        "hardware_computable": hardware_computable,
+        "keypad": keypad,
+        "unassigned": len(unassigned),
+        "unassigned_with_engine_events": sum(
+            1 for s in unassigned if s["hardware"]),
+        "unassigned_engine_events": sum(len(s["hardware"]) for s in unassigned),
+        "unassigned_reason": "sessions with no keypad press records and no clock to pair",
+    }
+    if not hardware_computable:
+        summary["hardware_reason"] = HARDWARE_NOT_COMPUTABLE
+    return summary
+
+
+def mixed_capture_warning(over_ideal: int, scored: int, layout: str,
+                          keypad_layout: str = "dubeolsik") -> str:
+    """The warning a single --layout run prints on a mixed capture."""
+    return (
+        f"WARNING: this capture mixes surfaces (soft keypad + hardware). "
+        f"A single --layout {layout} run scored both: {over_ideal} of "
+        f"{scored} scored sessions have ideal strokes > presses (an impossible "
+        f"denominator, wrong layout for one surface). Use --per-surface "
+        f"(keypad {keypad_layout}, hardware {layout}) and do not read the "
+        f"pooled number as the cost."
+    )
 
 
 def sink_pairing(trace: list[dict], ui: list[dict]) -> dict:
@@ -709,11 +1198,130 @@ def selfcheck() -> int:
     assert (summary["strokes"], summary["ideal"], summary["drops"]) == (9, 6, 1), summary
     assert reconstruct(fe[1:]) == "\uc548\ub155", reconstruct(fe[1:])
 
+    # 세벌식 layouts whose key values are case trees: the per-slot table comes
+    # from tools/jamo-keytable.py's engine probe; the stream is replay-verified
+    # by hunmin-sim. Spaces are verified word by word because the client, not
+    # the engine, inserts a space.
+    for layout in ("sin3-p2", "sin3-p2-yet", "sin3-p2-basic"):
+        ks, note = _ideal("\uc548\ub155", layout)
+        assert note.startswith("verified:") and len(ks) == 6, (layout, note)
+    ks, note = _ideal("\uc65c \uc549\uc544", "sin3-p2")
+    assert note.startswith("verified:") and len(ks) == 10, note
+    for ch in ("\u314f", "\u3134"):
+        ks, note = _ideal(ch, "sin3-p2")
+        assert note.startswith("verified:") and len(ks) == 1, (ch, note)
+    # a case the slot table cannot type is reported unverified, not scored
+    _, note = _ideal("\u3133", "sin3-p2")
+    assert not note.startswith("verified:"), note
+    unver_ui = [
+        {"meta": {"platform": "android-ui", "case": "selfcheck-s3", "started": "U"}},
+        press("x", commit="\u3133", preedit=""),
+    ]
+    s, _ = score_natural([], unver_ui, "sin3-p2")
+    assert s["scored"] == 0 and s.get("unverified") == 1, s
+
+    # KP27 natural-usage trace in the ui:press shape, sin3-p2, --reconstruct,
+    # through the verified ideal (engine commit/preedit come from hunmin-sim).
+    text = "\uc548\ub155"
+    skeys, note = _ideal(text, "sin3-p2")
+    assert note.startswith("verified:"), note
+    prefixes = ["".join(skeys[:i]) for i in range(1, len(skeys) + 1)]
+    r = subprocess.run(
+        [str(SIM), "--data", str(DATA), "--layout", "sin3-p2", "--batch"],
+        input="\n".join(prefixes), capture_output=True, text=True,
+        encoding="utf-8", timeout=120,
+    )
+    assert r.returncode == 0, r.stderr
+    recs = [json.loads(line) for line in r.stdout.splitlines() if line.strip()]
+    assert len(recs) == len(skeys), recs
+    ui_s3 = [{"meta": {"platform": "android-ui", "case": "selfcheck-sin3-p2",
+                       "started": "S3"}}]
+    prev = ""
+    for i, (k, rec) in enumerate(zip(skeys, recs)):
+        c = rec.get("commit", "")
+        assert c.startswith(prev), (prev, c)
+        ui_s3.append(press(k, commit=c[len(prev):], preedit=rec.get("preedit", ""),
+                           t=10 + i * 10))
+        prev = c
+    s, _ = score_natural([], ui_s3, "sin3-p2")
+    assert s["source"] == "ui:press" and s["scored"] == 1, s
+    assert s["session_ids"] == ["S3"], s
+    assert s["strokes"] == len(skeys) == s["ideal"] == 6, s
+    assert s["overhead"] == 0.0 and s["drops"] == 0, s
+
+    # clocked mixed capture: one soft keypad press (dubeolsik) paired to its
+    # engine event, plus one unpaired hardware key (sin3-p2), in the SAME
+    # session -> two separate tables.
+    soft_press = press("d", preedit="\u3147", t=100)
+    kp_ev = {"in": {"base": 100, "shift": 0, "mods": 0, "id": 1},
+             "char": "d", "commit": "", "preedit": "\u3147",
+             "consumed": True, "t": 101}
+    hw_ev = {"in": {"base": 106, "shift": 0, "mods": 0, "id": 2},
+             "char": "j", "commit": "", "preedit": "\u3147",
+             "consumed": True, "t": 200}
+    sm = score_surfaces(
+        [{"meta": {"platform": "android", "layout": "sin3-p2", "started": "S4"}},
+         kp_ev, hw_ev],
+        [{"meta": {"platform": "android-ui", "surface": "touch+hardware",
+                   "started": "S4"}}, soft_press],
+        "sin3-p2")
+    assert sm["mixed"] and sm["paired_presses"] == 1, sm
+    assert sm["unpaired_engine_events"] == 1, sm
+    k = sm["keypad"]
+    assert (k["layout"], k["sessions"], k["scored"]) == ("dubeolsik", 1, 1), k
+    assert (k["presses"], k["deletes"], k["ideal_strokes"]) == (1, 0, 1), k
+    assert k["overhead"] == 0.0 and KEYPAD_SCOPE in k["press_scope"], k
+    h = sm["hardware"]
+    assert h is not None, sm
+    assert (h["layout"], h["sessions"], h["scored"]) == ("sin3-p2", 1, 1), h
+    assert (h["presses"], h["deletes"], h["ideal_strokes"]) == (1, 0, 1), h
+    assert h["overhead"] == 0.0, h
+    assert sm["unassigned"] == 0, sm
+    lines = "\n".join(surface_report_lines(sm))
+    assert KEYPAD_SCOPE in lines and "hardware (sin3-p2):" in lines, lines
+
+    # CLOCKLESS mixed capture: no press pairs to an engine event, so the
+    # hardware table is NOT computable and must not be printed at all; the
+    # keypad table stays (its presses are the press records).
+    soft_press = press("d", preedit="\u3147")
+    del soft_press["t"]
+    hw_ev = {"in": {"base": 106, "shift": 0, "mods": 0, "id": 1},
+             "char": "j", "commit": "", "preedit": "\u3147", "consumed": True}
+    smc = score_surfaces(
+        [{"meta": {"platform": "android", "layout": "sin3-p2"}}, hw_ev],
+        [{"meta": {"platform": "android-ui", "surface": "touch+hardware"}},
+         soft_press], "sin3-p2")
+    assert smc["paired_presses"] == 0 and smc["hardware"] is None, smc
+    assert smc["unpaired_engine_events"] == 1, smc
+    ck = smc["keypad"]
+    assert (ck["sessions"], ck["scored"], ck["presses"],
+            ck["ideal_strokes"]) == (1, 1, 1, 1), ck
+    clockless_lines = "\n".join(surface_report_lines(smc))
+    assert HARDWARE_NOT_COMPUTABLE in clockless_lines, clockless_lines
+    assert "hardware (" not in clockless_lines, clockless_lines
+    assert clockless_lines.count("overhead") == 1, clockless_lines
+    assert f"paired keypad presses: 0" in clockless_lines, clockless_lines
+    assert "unpaired engine events: 1" in clockless_lines, clockless_lines
+    assert KEYPAD_SCOPE in clockless_lines, clockless_lines
+    # no press records and no clock to pair -> unassigned, not guessed hardware
+    su = score_surfaces(
+        [{"meta": {"platform": "android"}}, hw_ev], [], "sin3-p2")
+    assert su["unassigned"] == 1 and su["hardware"] is None, su
+    warn = mixed_capture_warning(33, 99, "sin3-p2")
+    assert "33 of 99" in warn and "--per-surface" in warn, warn
+
     print("selfcheck: ok (match, correction, one wrong key, dropped input, "
           "shift/mode taps are strokes without an engine answer, the "
           "natural-usage path: ui:press -> reconstructed text -> per-session "
-          "cost, the two sinks' shared session id and clock, and the two-file "
-          "session in tests/input-cost/)")
+          "cost, the two sinks' shared session id and clock, the two-file "
+          "session in tests/input-cost/, the 세벌식 paths: case-tree jamo "
+          "tables for sin3-p2/sin3-p2-yet/sin3-p2-basic, standalone jamo, "
+          "verified replay, a KP27 sin3-p2 ui:press reconstruct session, the "
+          "mixed-capture per-surface score: one paired keypad press and one "
+          "hardware key in the same session -> two separate tables, the "
+          "clockless capture -> keypad table plus not-computable hardware "
+          "line and no hardware overhead, unassigned without a press record "
+          "and a clock, and the single-layout warning)")
     return 0
 
 
@@ -728,6 +1336,12 @@ def main() -> int:
                     help="score against the text the LOG says was left in the "
                          "editor — no prompt, no clipboard (natural usage)")
     ap.add_argument("--layout", default="dubeolsik")
+    ap.add_argument("--per-surface", action="store_true",
+                    help="mixed Android capture: score keypad presses with the "
+                         "soft Hangul layout and remaining engine events with "
+                         "--layout, reported separately")
+    ap.add_argument("--keypad-layout", default="dubeolsik",
+                    help="soft Hangul layout for --per-surface (default dubeolsik)")
     ap.add_argument("--verify", dest="verify", action="store_true", default=True)
     ap.add_argument("--no-verify", dest="verify", action="store_false")
     ap.add_argument("--json", action="store_true")
@@ -746,16 +1360,58 @@ def main() -> int:
 
     trace = _read_jsonl(Path(args.trace))
     ui = _read_jsonl(Path(args.ui)) if args.ui else []
+    if args.per_surface and text is not None:
+        ap.error("--per-surface is only for --reconstruct")
+    if args.per_surface and not args.ui:
+        ap.error("--per-surface needs --ui (the keypad press records)")
     if text is None:
         # natural usage: the text comes from the record, not from a prompt.
+        if args.per_surface:
+            summary = score_surfaces(trace, ui, args.layout, args.keypad_layout)
+            summary["pairing"] = sink_pairing(trace, ui)
+            if args.json:
+                print(json.dumps(summary, ensure_ascii=False, indent=2))
+            else:
+                report_pairing(summary["pairing"])
+                print("\n".join(surface_report_lines(summary)))
+            any_scored = (summary["keypad"]["scored"] > 0
+                          or (summary["hardware"] is not None
+                              and summary["hardware"]["scored"] > 0))
+            if not any_scored:
+                print("FAIL: no scorable session on either surface", file=sys.stderr)
+                return 3
+            over = bool(
+                (summary["keypad"]["scored"]
+                 and summary["keypad"]["overhead"] > TARGET_OVERHEAD)
+                or (summary["hardware"] is not None
+                    and summary["hardware"]["scored"]
+                    and summary["hardware"]["overhead"] > TARGET_OVERHEAD))
+            return 1 if over else 0
         summary, detail = score_natural(trace, ui, args.layout)
         summary["pairing"] = sink_pairing(trace, ui)
+        _sessions_c, mixed = _classify_capture(trace, ui) if ui else ([], False)
+        if mixed:
+            warn = mixed_capture_warning(summary.get("over_ideal", 0),
+                                         summary["scored"], args.layout,
+                                         args.keypad_layout)
+            print(warn, file=sys.stderr)
+            if args.json:
+                print(json.dumps({"mixed": True, "warning": warn,
+                                  "layout": args.layout,
+                                  "keypad_layout": args.keypad_layout,
+                                  "scored": summary["scored"],
+                                  "over_ideal": summary.get("over_ideal", 0)},
+                                 ensure_ascii=False, indent=2))
+            return 3
         if args.json:
             print(json.dumps(summary, ensure_ascii=False, indent=2))
         else:
             report_pairing(summary["pairing"])
             print(f"source          : {summary['source']} (per session, no prompt)")
             print(f"sessions        : {summary['sessions']} ({summary['scored']} with text)")
+            if summary.get("unverified"):
+                print(f"unverified      : {summary['unverified']} session(s) "
+                      "(ideal did not replay; not scored)")
             print(f"strokes         : {summary['strokes']}")
             print(f"ideal strokes   : {summary['ideal']}")
             print(f"overhead        : {summary['overhead']*100:+.1f} %   "

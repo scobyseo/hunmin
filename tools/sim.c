@@ -1362,6 +1362,7 @@ int main(int argc, char **argv) {
              * disagree with --trace. */
             char acc[1024];
             size_t acclen = 0;
+            acc[0] = 0;
             for (const char *kp = line; *kp;) {
                 uint32_t key = 0, shift = 0;
                 if (keys_step(&kp, &key, &shift, "--batch")) {

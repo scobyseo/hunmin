@@ -109,6 +109,19 @@ README names which lines came from `hunmin-sim` and which were synthesised).
 `input-cost-selfcheck` reads it, so the pairing, the counts, the `t` spans and
 the delete rule cannot regress without a red guard.
 
+A mixed Android capture (soft keypad plus hardware keyboard) has two surfaces:
+`--per-surface` scores ui:press keypad strokes with the soft Hangul layout
+(dubeolsik by default, `--keypad-layout` to override) and reports its presses,
+deletes, ideal strokes, overhead and sessions (the keypad presses exclude
+nothing; the ideal is from the text reconstructed from the press records).
+The hardware table needs at least one keypad press paired to an engine event
+and the shared clock/session id; otherwise it is not computable and the tool
+prints that line plus the unpaired engine-event count instead of a table. The
+unassigned session count (no press records and no clock to pair) is reported;
+the surfaces are never pooled. A single `--layout` run on a mixed capture is
+refused with a warning naming how many sessions have ideal strokes > presses and
+points at `--per-surface`.
+
 Output for a known text (the `--text` path is unchanged):
 
 ```
@@ -154,6 +167,14 @@ follows (`tools/jamo-keytable.py`, `tools/sin3p2-ksgen.py`, `tools/modes-metrics
 and the reason is recorded in `docs/CODE_RULES.md`: six harnesses once returned
 confident zeros from hand-derived mappings. A denominator that is silently wrong
 is worse than no measurement.
+
+For layouts whose key values are case trees (`sin3-p2`, `sin3-p2-yet`,
+`sin3-p2-basic`), the per-slot jamo → key table is probed from the engine by
+`tools/jamo-keytable.py` (the tool `tools/input-cost.py` chains to instead of
+inverting the layout JSON); `tools/sin3p2-ksgen.py` is the deeper automaton
+search where slot state matters. The stream is replayed word by word because a
+space is inserted by the client, not the engine; a stream that does not replay
+is reported as unverified rather than scored.
 
 ## 6. What the first real session showed is missing (2026-12-04, #367)
 
