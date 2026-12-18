@@ -138,6 +138,10 @@ it pass proves nothing on its own. Revert the fix, confirm the test fails,
 restore. Same for guard scripts — `tools/frontend-mutations.py` exists so
 the guard's own claims stay falsifiable.
 
+**Negative claims are measured, not assumed.** 코드·설정이 없다고 주장하거나 호출하지 않는다고 말하기 전에 전 확장자 전수 검색으로 확인하고 검색 범위를 적는다. 컴포넌트가 소유하지 않는다는 말을 "사용자가 바꿀 수 없다"로 쓰지 않는다. 원인 설명도 같은 확인 뒤에만 달고, 확인 전 커밋 메시지·이슈 본문에 부정 문장을 쓰지 않는다.
+
+**Clear the composition buffer before measuring a device or emulator.** 기기·에뮬레이터 계측은 시작 전에 조합 버퍼를 비우고 사전 상태(pref·버퍼)를 결과에 남긴다.
+
 ## Scope and honesty
 
 **Say when you are out of depth.** Hitting a wall inside a third-party
@@ -248,7 +252,7 @@ remaining-work list is `docs/REMAINING-WORK.md`.
 - Commit message explains *why*, names the evidence, and states what is
   still broken. Do not write "fixed X" where X is only scaffolded.
 - If a scratch/probe script was needed to find the bug and is not part of
-  the fix, delete it.
+  the fix, delete it — 단, 지우기 전에 같은 결함을 다음에 무엇이 잡는지 답한다. 그 도구가 리더·파서의 입력으로 다시 쓰이면 일회성이 아니라 provenance와 함께 `tests/` fixture로 남긴다.
 - Re-read the diff for changes made on a premise later disproved.
 - If a guard script or test was added, confirm it fails when the thing it
   guards is broken. A guard that has never rejected anything is a comment.

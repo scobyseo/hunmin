@@ -64,13 +64,14 @@ too little information: the options carried *what the agent would build* and dro
 
 Every request has these six slots, in this order:
 
-1. **What is being decided · why now** — two lines, and what it blocks.
+1. **What is being decided · why now** — two lines, and what it blocks. 한국어로 쓰고, 이 결정을 에이전트가 못 하는 이유·막는 것을 함께 적는다.
 2. **Options, two to four.** For each: a one-line definition; **what the person
    feels** (the screen, the hand — not what will be measured); the cost (what must
    be built / what they must do / whether it is reversible); what it forecloses.
+   구조 변경(공통 계층 이전) 선택지는 공유 가능한 분량을 실측 숫자로 적는다.
 3. **What happens if nothing is decided** — the status quo, and what stays broken.
 4. **A recommendation and the single deciding fact**, plus the evidence that would
-   flip it.
+   flip it. 권고는 관련 이슈·문서를 읽은 근거 위에서 만든다.
 5. **The answer needed** — a number or one word.
 6. **Confidence** — which figures are measured (`engine-measured`) and which are the
    agent's estimates.
@@ -89,7 +90,7 @@ is not a request — it is a fact for the report: `measured`, `not measured` (wi
 the command that would fill it), or a known debt with its owner. The evidence
 source of a verification item is `docs/TESTING.md` § "Where a claim is measured";
 "both the emulator and the device" is not a default, and neither is a reviewer's
-silence.
+silence. 이미 판정된 것·환경 제약은 같은 결정 목록에 넣지 않는다.
 
 ## 2c. The architect's frame — every analysis answer has three slots
 
@@ -136,6 +137,7 @@ has the judgement unable to use it.
    filed.
 3. If a premise changed, say so **before** executing, and say which line of the
    issue it invalidates.
+4. 다음 할 일이나 "병합됐나"를 답하기 전에 fetch하고 `origin/<base>` 기준으로 판단하며, 답에 어느 ref를 봤는지 적는다.
 
 This is the mechanism the maintainer named as missing: an issue written with enough
 context, then overtaken by later commits, silently measures the wrong thing.

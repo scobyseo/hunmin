@@ -85,7 +85,7 @@ is a rule you stop reading.
 
 - **Frontends stay thin**, under roughly 1000 lines: event mapping and
   presentation. Logic that grows in a frontend belongs in the core. The number is
-  a smell, not a budget to shave a test to fit.
+  a smell, not a budget to shave a test to fit. 같은 기능이 여러 프런트엔드에 필요하면 공통 코드 한 곳에서 구현하고, 구조를 옮기는 제안은 승인을 받은 뒤 구현한다.
 
 ## Commands
 
@@ -264,7 +264,9 @@ Two rules follow from this and they are not optional:
 - **Document first, and never skip it.** Undocumented work gets repeated.
 - **Record what you got wrong, so it is not repeated** — including that a past
   mistake may later be the right call; say so, and say what would change it.
-- 같은 실패를 반복하지 않는다. stale 결과를 다시 돌리기 전에 최신 결과를 확인한다.
+- 같은 실패를 반복하지 않는다. stale 결과를 다시 돌리기 전에 최신 결과를 확인한다. 같은 실패나 증상이 다시 나오면 새 우회를 적기 전에 그 수정이 이번 실행에 실제로 적용됐는지(머지 시각 vs 실행 시각, 로그의 실제 플래그)와 이전 수정이 왜 듣지 않았는지 먼저 밝히고, 작은 수정은 미루지 말고 현재 브랜치에서 한다.
+- 자기가 만든 결과(PR 체크·로그·테스트)의 확인은 그 작업의 일부다. "확인해 드릴까요?"처럼 선택지로 묻지 않는다.
+- 요청이 점검이나 계획이면 출하·릴리스 절차를 제안하지 않는다.
 - 같은 도구·같은 오류가 **2회** 연속이면 거기서 멈추고, 무엇이 틀렸는지 한 문장으로 적은 뒤 접근법을 바꾼다. 그대로 재실행하지 않는다.
 - 편집은 이전 읽기 결과를 근거로 하지 않는다. 직전에 다시 읽은 정확한 문자열로 한 번에 적용하고, 실패하면 파일을 다시 읽은 뒤 전략을 바꾼다.
 - 긴 CLI 문자열(이슈 본문, PR 본문, automation prompt 등)은 셸 백틱·명령치환을 쓰지 말고 `--body-file` / `--text-file` / `--prompt-file`로 전달한다. 셸에 인라인 스크립트(`python3 -c '…'` 같은 형태)를 넣지 않는다. 중첩 인용은 한 번에 깨지므로 heredoc이나 파일로 넘긴다.
@@ -357,6 +359,8 @@ Two rules follow from this and they are not optional:
   - **선행 기술 조사:** `docs/MODES-PRIOR-ART.md`, `docs/TOUCH-GEOMETRY.md` 등 기존 문서에 섹션 추가
   - **이슈:** GitHub issue에 `## Premises`, `## Out of scope` 포함. 제목 형식 `[<scope>] <brief>`
   - **REQ id:** 새 요구사항이 필요하면 SPEC 항목과 REQ-MAP 행을 이슈보다 먼저 작성
+
+- **평가 지표:** 평가를 실측 지표에 가두지 않고, 기준을 넘으면 사람에게 어떤 의미인지 논리를 붙인다. 일반 품질 요구사항의 사용성 관점도 함께 확인한다.
 
 - **작업 완료 체크리스트:** 각 기술 조사 작업 완료 시 다음을 확인한다.
   - [ ] 트리 내 기존 문서와 중복 확인됨
@@ -468,6 +472,7 @@ calls a verdict lives in `docs/` and the wiki, and only the maintainer makes it.
 - **Environment-bound items** — device tests, signed-release builds, emulator runs
   with no CI substitute. Listed as environment-bound with the missing measurement
   named; they are not "open" so much as "cannot be measured here".
+- 요구사항이 "모든 프런트엔드"처럼 전체를 말하면, 이슈 본문의 대상 목록이 좁아도 그것으로 범위를 좁히지 않는다. 빠진 대상은 문서 표에 적는 것으로 끝내지 않고, 발견한 턴에 결정 사항(protocol §2b)으로 올린다.
 
 **Issue lifecycle and status.**
 
@@ -571,6 +576,7 @@ One task, one worktree off master, so concurrent sessions cannot collide.
   take — would `ctest` be green if merged right now? Will the worktree be reused?
   Only delete when both hold. A dirty-but-unmergeable worktree is a finding;
   deleting it is a decision.
+- 자기 세션을 끝낼 수 있는 명령(자기 워크트리 삭제)은 대상 밖 워크스페이스에서 실행하고 결과 확인까지 자기 몫으로 닫는다. 소유자에게 "세션 끝난 뒤 확인"으로 넘기지 않는다. 삭제가 실패하면 그 자리에서 무엇이 지워졌고 무엇이 잠겼는지 확인해 즉시 보고한다 — 실패한 삭제는 워크트리를 반쯤 지운 상태로 남긴다.
 
 ## This machine is not in this file
 
