@@ -647,25 +647,26 @@ jobs:
           ./gradlew --no-daemon assembleDebug
 
       - name: Tier E1 (adapter in the JVM, no device)
-        # No emulator needed here: E1 is a JVM test and the mutations sandbox
-        # runs it again. This step catches a broken build before the expensive
-        # boot below. E0 is deliberately NOT here: engine-android-goldens
-        # pushes the engine and goldens over adb and returns 77 when no device
-        # is attached, so running it before the boot below made it a permanent
-        # skip (measured 2026-12-18). It runs after the boot, below.
+        # No emulator needed here: E1 is a JVM test. This step catches a broken
+        # build before the expensive boot below. E0 is deliberately NOT here:
+        # engine-android-goldens pushes the engine and goldens over adb and
+        # returns 77 when no device is attached, so running it before the boot
+        # below made it a permanent skip (measured 2026-12-18). It runs after
+        # the boot, below. android-mutations is also NOT here: it is a slow
+        # sandbox build and a stale mutation anchor must not stop the device
+        # tiers from running -- it runs after E0/E2 at the end of the job.
         #
-        # Measured 2026-10-14 for issue #59: this is the SECOND run of exactly
-        # these tests -- the linux job ran the unit tier at 148.38 s and
-        # android-mutations at 84.31 s because the runner image ships an Android
-        # SDK the workflow never installs, so the CMakeLists.txt:192 guard fires
-        # there too. The linux job's copy is not removed by this change (option
-        # A in docs/CI-TIMING.md was measured and left as a maintainer call,
-        # because excluding tier E1 from linux makes `linux` green while the
-        # android job -- the only other place E1 runs -- is the one that failed
-        # at the SDK step in run 38428978810). What IS fixed here is that the
-        # copy is warm: the Gradle cache restored above makes it ~23 s instead
-        # of ~148 s.
-        run: ctest --test-dir build -j4 -R "engine-android-e1|android-mutations" --output-on-failure
+        # Measured 2026-10-14 for issue #59: this is the SECOND run of the unit
+        # tier -- the linux job ran it at 148.38 s because the runner image
+        # ships an Android SDK the workflow never installs, so the
+        # CMakeLists.txt:192 guard fires there too. The linux job's copy is not
+        # removed by this change (option A in docs/CI-TIMING.md was measured and
+        # left as a maintainer call, because excluding tier E1 from linux makes
+        # `linux` green while the android job -- the only other place E1 runs --
+        # is the one that failed at the SDK step in run 38428978810). What IS
+        # fixed here is that the copy is warm: the Gradle cache restored above
+        # makes it ~23 s instead of ~148 s.
+        run: ctest --test-dir build -j4 -R "^engine-android-e1$" --output-on-failure
 
       - name: Free disk space for emulator
         run: |
@@ -723,6 +724,14 @@ jobs:
         # (a fresh AVD), so the script's snapshot/restore is a no-op here.
         run: ./tools/android-espresso.sh
 
+      - name: Tier E1 mutation self-test (after device tiers)
+        # Kept last so a stale mutation pattern cannot block E0/E2: the sandbox
+        # runs E1 once per planted mutation (~2 min). `if: always()` means it
+        # also runs when an earlier tier failed, so the mutation report is never
+        # missing just because the device round went red.
+        if: always()
+        run: ctest --test-dir build -j4 -R "^android-mutations$" --output-on-failure
+
       - name: Emulator log on failure
         # Quoted, and it matters: unquoted, YAML 1.1 parses `failure()` as the
         # boolean True and GitHub rejects the whole workflow with "Invalid
@@ -731,7 +740,7 @@ jobs:
         # this way, so no CI job has executed even once.
         if: "${{ failure() }}"
         run: |
-          adb logcat -d 2>/dev/null | tail -300 || true
+          timeout 15s adb logcat -d 2>/dev/null | tail -300 || true
 
   # Issue #8: the linux job runs ctest and hunmin-doctor; it does not package,
   # and the android job runs assembleDebug. Neither 0.1 artefact was ever built
