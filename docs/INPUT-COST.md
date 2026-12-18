@@ -109,6 +109,15 @@ README names which lines came from `hunmin-sim` and which were synthesised).
 `input-cost-selfcheck` reads it, so the pairing, the counts, the `t` spans and
 the delete rule cannot regress without a red guard.
 
+A mixed Android capture (soft keypad plus hardware keyboard) has two surfaces:
+`--per-surface` scores ui:press keypad strokes with the soft Hangul layout
+(dubeolsik by default, `--keypad-layout` to override) and the remaining engine
+events with `--layout`, reporting presses, deletes, ideal strokes, overhead and
+sessions per surface with the unassigned session count (no press records and no
+clock to pair) — never pooled. A single `--layout` run on a mixed capture is
+refused with a warning naming how many sessions have ideal strokes > presses and
+points at `--per-surface`.
+
 Output for a known text (the `--text` path is unchanged):
 
 ```
