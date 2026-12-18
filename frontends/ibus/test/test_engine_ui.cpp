@@ -16,12 +16,8 @@
  * daemon spawns the engine, that a client's text view receives the commit, and
  * that a panel draws the table at this page size. No display is touched here.
  *
- * The private session bus (GTestDBus) is brought up once per suite: starting
- * and stopping dbus-daemon for each of the 23 cases was 19.4 s on the CI
- * runner (2026-12-18); every case still creates its own engine and connection
- * and tears them down, so the isolation the assertions need is unchanged.
- * GTestDBus needs dbus-daemon on PATH (present on a normal Ubuntu install and
- * on the CI runner).
+ * The bus is private and torn down per test; GTestDBus needs dbus-daemon on
+ * PATH (present on a normal Ubuntu install and on the CI runner).
  */
 #include <gtest/gtest.h>
 
@@ -151,25 +147,6 @@ void on_signal(GDBusConnection *, const gchar *, const gchar *, const gchar *, c
 
 class IbusUiTest : public ::testing::Test {
 protected:
-    static void SetUpTestSuite() {
-        suite_dbus_ = g_test_dbus_new(G_TEST_DBUS_NONE);
-        g_test_dbus_up(suite_dbus_);
-        ibus_init();
-        GError *error = nullptr;
-        suite_connection_ = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &error);
-        if (!suite_connection_) {
-            g_warning("no private session bus: %s", error ? error->message : "?");
-        }
-    }
-
-    static void TearDownTestSuite() {
-        if (suite_connection_) g_clear_object(&suite_connection_);
-        if (suite_dbus_) {
-            g_test_dbus_down(suite_dbus_);
-            g_clear_object(&suite_dbus_);
-        }
-    }
-
     void SetUp() override {
         setlocale(LC_ALL, "");
         /* The layout these key sequences are about, stated by the tier that
@@ -180,23 +157,24 @@ protected:
          * first written. A case that needs another layout sets it itself
          * (LayoutOverrideKeepsTheLanguageKeyAlive, CapsLockBlocksTheSymbolTier). */
         setenv("HUNMIN_IBUS_LAYOUT", "dubeolsik", 1);
-        connection_ = suite_connection_;
+        dbus_ = g_test_dbus_new(G_TEST_DBUS_NONE);
+        g_test_dbus_up(dbus_);
+        ibus_init();
+        GError *error = nullptr;
+        connection_ = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &error);
         if (!connection_) {
-            GTEST_SKIP() << "no private session bus";
+            g_test_dbus_down(dbus_);
+            g_clear_object(&dbus_);
+            GTEST_SKIP() << "no private session bus: " << (error ? error->message : "?");
         }
-        /* One private bus is shared by the suite, so each engine gets its own
-         * object path: the previous test's object is unregistered by unref, but
-         * a unique path makes the per-test isolation explicit on the shared
-         * connection. */
-        object_path_ = "/org/freedesktop/IBus/Engine/hunmin" + std::to_string(++path_seq_);
         engine_ = ibus_engine_new_with_type(HUNMIN_TYPE_IBUS_ENGINE, "hunmin",
-                                            object_path_.c_str(), connection_);
+                                            "/org/freedesktop/IBus/Engine/hunmin", connection_);
         ASSERT_NE(engine_, nullptr);
         ASSERT_NE(hunmin_ibus_engine_state(HUNMIN_IBUS_ENGINE(engine_)), nullptr)
             << "the engine could not load layout data (HUNMIN_DATA_PATH)";
         subscription_ = g_dbus_connection_signal_subscribe(
             connection_, nullptr, "org.freedesktop.IBus.Engine", nullptr,
-            object_path_.c_str(), nullptr, G_DBUS_SIGNAL_FLAGS_NONE, on_signal,
+            "/org/freedesktop/IBus/Engine/hunmin", nullptr, G_DBUS_SIGNAL_FLAGS_NONE, on_signal,
             &captured_, nullptr);
         Pump();
     }
@@ -204,7 +182,11 @@ protected:
     void TearDown() override {
         if (subscription_) g_dbus_connection_signal_unsubscribe(connection_, subscription_);
         if (engine_) g_object_unref(engine_);
-        connection_ = nullptr;
+        if (connection_) g_object_unref(connection_);
+        if (dbus_) {
+            g_test_dbus_down(dbus_);
+            g_object_unref(dbus_);
+        }
     }
 
     /* A key as IBus delivers it: keyval, keycode, modifier state. Waits for the
@@ -271,20 +253,13 @@ protected:
         }
     }
 
-    static GTestDBus *suite_dbus_;
-    static GDBusConnection *suite_connection_;
-    static int path_seq_;
-    std::string object_path_;
+    GTestDBus *dbus_ = nullptr;
     GDBusConnection *connection_ = nullptr;
     IBusEngine *engine_ = nullptr;
     guint subscription_ = 0;
     Captured captured_;
     gboolean last_used_ = FALSE;
 };
-
-GTestDBus *IbusUiTest::suite_dbus_ = nullptr;
-GDBusConnection *IbusUiTest::suite_connection_ = nullptr;
-int IbusUiTest::path_seq_ = 0;
 
 /* The preedit is the state's display and the cursor is a CHARACTER index; both
  * have to survive the trip through IBus, whose cursor_pos is character-based
