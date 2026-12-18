@@ -321,4 +321,26 @@ TEST_F(HostStateLogTest, CollapsedSelectionAtCompositionStartPreservesPrecedingT
     Teardown();
 }
 
+
+/* Issue #412 second live instance, range-shift shape: the host collapses the
+ * selection it is handed and shifts the composition's own range one character
+ * left (sel [n,n) then comp [n-1,n)). The second key must still leave the
+ * character before the composition intact. */
+TEST_F(HostStateLogTest, HostShiftedCompositionRangeKeepsPrecedingCharacter) {
+    Begin();
+    HostInsert("X");
+    ASSERT_EQ(ctx->doc, std::wstring(L"X")) << "one host-owned character before the composition";
+    const size_t before = ctx->doc.size();
+    ctx->shiftCompositionRangeOnSet = true;
+
+    Key('R'); /* dubeolsik: first composition key writes one character */
+    ASSERT_EQ(ctx->doc.size(), before + 1) << "first write adds the composition text";
+    ASSERT_TRUE(Snap().composition != nullptr) << "composition is open";
+
+    Key('K'); /* second key rewrites the composition */
+    EXPECT_EQ(ctx->doc.size(), before + 1) << "second write replaces only the composition range";
+    EXPECT_EQ(ctx->doc.substr(0, before), std::wstring(L"X")) << "the character before the composition survives the second write";
+    Teardown();
+}
+
 } /* namespace */
