@@ -122,13 +122,93 @@ static void keys_clear(hunmin_buffered_preedit *l) { l->keylen = 0; }
 
 /* Drop the last code point of the buffered word (FE18). UTF-8 aware, so
  * deleting a syllable never leaves half of its bytes behind. */
+/* Decode the code point ending at `end`, returning its start offset. */
+static size_t word_prev_cp(const char *s, size_t end, uint32_t *cp) {
+    if (!end) return 0;
+    size_t i = end - 1;
+    while (i > 0 && ((unsigned char)s[i] & 0xc0) == 0x80) i--;
+    unsigned char c = (unsigned char)s[i];
+    size_t n = end - i;
+    uint32_t v;
+    if (c < 0x80) { v = c; n = 1; }
+    else if (n == 2) v = c & 0x1f;
+    else if (n == 3) v = c & 0x0f;
+    else v = c & 0x07;
+    for (size_t k = 1; k < n && i + k < end; k++) v = (v << 6) | ((unsigned char)s[i + k] & 0x3f);
+    *cp = v;
+    return i;
+}
+
+static bool cp_is_cho(uint32_t c) {
+    return (c >= 0x1100 && c <= 0x115f) || (c >= 0xa960 && c <= 0xa97c);
+}
+static bool cp_is_jung(uint32_t c) {
+    return (c >= 0x1161 && c <= 0x11a7) || (c >= 0xd7b0 && c <= 0xd7c6);
+}
+static bool cp_is_jong(uint32_t c) {
+    return (c >= 0x11a8 && c <= 0x11ff) || (c >= 0xd7cb && c <= 0xd7fb);
+}
+
+/* FE18 one BackSpace is one character the frontend shows: a modern precomposed
+ * syllable or its conjoining jamo group (issue #239). The engine emits the
+ * jamo group, so popping one code point would delete only the final jamo. */
+/* End offset of one frontend-visible character at `i`: a modern precomposed
+ * syllable, a full conjoining jamo group (issue #239), or one non-Hangul /
+ * compatibility character. */
+static size_t word_char_end(const char *s, size_t len, size_t i) {
+    uint32_t c1 = 0, c2 = 0, c3 = 0;
+    unsigned char b = (unsigned char)s[i];
+    size_t n = b < 0x80 ? 1 : (b >> 5) == 6 ? 2 : (b >> 4) == 0xe ? 3 : 4;
+    if (i + n > len) return len;
+    c1 = b < 0x80 ? b : (b & (0x7f >> n));
+    for (size_t k = 1; k < n; k++) c1 = (c1 << 6) | ((unsigned char)s[i + k] & 0x3f);
+    size_t j = i + n;
+    if (!cp_is_cho(c1)) return j;
+    if (j >= len) return j;
+    unsigned char b2 = (unsigned char)s[j];
+    size_t n2 = b2 < 0x80 ? 1 : (b2 >> 5) == 6 ? 2 : (b2 >> 4) == 0xe ? 3 : 4;
+    if (j + n2 > len) return j;
+    c2 = b2 < 0x80 ? b2 : (b2 & (0x7f >> n2));
+    for (size_t k = 1; k < n2; k++) c2 = (c2 << 6) | ((unsigned char)s[j + k] & 0x3f);
+    if (!cp_is_jung(c2)) return j;
+    j += n2;
+    if (j >= len) return j;
+    unsigned char b3 = (unsigned char)s[j];
+    size_t n3 = b3 < 0x80 ? 1 : (b3 >> 5) == 6 ? 2 : (b3 >> 4) == 0xe ? 3 : 4;
+    if (j + n3 > len) return j;
+    c3 = b3 < 0x80 ? b3 : (b3 & (0x7f >> n3));
+    for (size_t k = 1; k < n3; k++) c3 = (c3 << 6) | ((unsigned char)s[j + k] & 0x3f);
+    if (!cp_is_jong(c3)) return j;
+    return j + n3;
+}
+
 static bool word_pop_char(hunmin_buffered_preedit *l) {
     if (!l->word || !l->wordlen) return false;
-    size_t i = l->wordlen;
-    while (i > 0 && ((unsigned char)l->word[i - 1] & 0xc0) == 0x80) i--;
-    if (i > 0) i--; /* the lead byte, or the single byte of an ASCII character */
-    l->wordlen = i;
-    l->word[i] = 0;
+    size_t end = l->wordlen;
+    uint32_t c1 = 0, c2 = 0, c3 = 0;
+    size_t p1 = word_prev_cp(l->word, end, &c1);
+    size_t cut = p1;
+    if (cp_is_jong(c1)) {
+        size_t p2 = word_prev_cp(l->word, p1, &c2);
+        if (cp_is_jung(c2)) {
+            size_t p3 = word_prev_cp(l->word, p2, &c3);
+            if (cp_is_cho(c3)) cut = p3;
+        } else if (c2 == 0x1160) {
+            size_t p3 = word_prev_cp(l->word, p2, &c3);
+            if (c3 == 0x115f) cut = p3;
+        }
+    } else if (cp_is_jung(c1)) {
+        size_t p2 = word_prev_cp(l->word, p1, &c2);
+        if (cp_is_cho(c2) || c2 == 0x115f) cut = p2;
+    } else if (c1 == 0x1160 || c1 == 0x115f) {
+        /* a lone filler from an unfinished commit: remove the pair/one */
+        if (c1 == 0x1160) {
+            size_t p2 = word_prev_cp(l->word, p1, &c2);
+            if (c2 == 0x115f) cut = p2;
+        }
+    }
+    l->wordlen = cut;
+    l->word[cut] = 0;
     return true;
 }
 
@@ -261,8 +341,17 @@ static const char *word_flush_half(hunmin_buffered_preedit *l) {
     const char *inflight_text = hunmin_ic_preedit(l->ic);
     const size_t inflight = inflight_text ? strlen(inflight_text) : 0;
     if (!l->cap || l->wordlen + inflight <= l->cap) return l->commit_out;
-    size_t half = l->wordlen / 2;
-    while (half > 0 && ((unsigned char)l->word[half] & 0xc0) == 0x80) half--;
+    const size_t target = l->wordlen / 2;
+    size_t half = 0;
+    for (size_t i = 0; i < l->wordlen;) {
+        size_t j = word_char_end(l->word, l->wordlen, i);
+        if (j > target && i > 0) {
+            half = i;
+            break;
+        }
+        half = j;
+        i = j;
+    }
     if (!half) return l->commit_out;
     const char *out = set_commit_n(l, l->word, half);
     if (!out) return l->commit_out; /* out of memory: leave the word whole */

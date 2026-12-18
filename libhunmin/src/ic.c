@@ -41,13 +41,12 @@ static int jaso_to_string(ucschar cho, ucschar jung, ucschar jong, ucschar *out,
     } while (0)
     if (cho) {
         if (jung) {
-            ch = hm_jamo_to_syllable(cho, jung, jong);
-            if (ch) P(ch);
-            else {
-                P(cho);
-                P(jung);
-                if (jong) P(jong);
-            }
+            /* Always emit the conjoining jamo sequence (Unicode jamo); a
+             * frontend that wants a precomposed syllable converts it itself
+             * (issue #239, ruled 2026-12-18). */
+            P(cho);
+            P(jung);
+            if (jong) P(jong);
         } else {
             if (jong) {
                 P(cho);
@@ -106,6 +105,40 @@ static ucschar layout_combine(const hm_layout *L, ucschar a, ucschar b) {
     return c ? c->r : 0;
 }
 
+/* 1=choseong, 2=jungseong, 3=jongseong, 0=not a conjoining jamo */
+static int jamo_slot_kind(ucschar c) {
+    if (hm_is_choseong(c)) return 1;
+    if (hm_is_jungseong(c)) return 2;
+    if (hm_is_jongseong(c)) return 3;
+    return 0;
+}
+
+/* The first row for (a,b) whose result is in the slot being filled, else the
+ * first row (the precedence-order answer). Keeping the duplicate rows is what
+ * lets sin3-p2-yet's mix/ohi tables yield ᄡ in the choseong slot and ᆹ in the
+ * jongseong slot instead of the mix row's jong result winning unconditionally
+ * (issue #239). */
+static const hm_combo *layout_combine_find_kind(const hm_layout *L, ucschar a, ucschar b, int kind) {
+    uint32_t key = ((a & 0xFFFF) << 16) | (b & 0xFFFF);
+    size_t lo = 0, hi = L->ncombo;
+    while (lo < hi) {
+        size_t mid = (lo + hi) / 2;
+        if (L->combo[mid].ab < key) lo = mid + 1;
+        else hi = mid;
+    }
+    const hm_combo *first = NULL;
+    for (size_t i = lo; i < L->ncombo && L->combo[i].ab == key; i++) {
+        if (!first) first = &L->combo[i];
+        if (jamo_slot_kind(L->combo[i].r) == kind) return &L->combo[i];
+    }
+    return first;
+}
+
+static ucschar layout_combine_kind(const hm_layout *L, ucschar a, ucschar b, int kind) {
+    const hm_combo *c = layout_combine_find_kind(L, a, b, kind);
+    return c ? c->r : 0;
+}
+
 static ucschar ic_cho_to_jong(hunmin_ic *ic, ucschar cho) {
     ucschar jong = hm_choseong_to_jongseong(cho);
     if (hm_is_jongseong_conjoinable(jong)) return jong;
@@ -116,6 +149,13 @@ static ucschar ic_cho_to_jong(hunmin_ic *ic, ucschar cho) {
 static ucschar ic_combine(hunmin_ic *ic, ucschar first, ucschar second) {
     if (!ic->opt_combi_on_double && ic->L->type == HM_TYPE_JAMO && first == second && hm_is_jamo_conjoinable(first)) return 0;
     ucschar r = layout_combine(ic->L, first, second);
+    if (!ic->opt_non_choseong_combi && hm_is_choseong(first) && hm_is_choseong(second) && hm_is_jongseong(r)) return 0;
+    return r;
+}
+
+static ucschar ic_combine_kind(hunmin_ic *ic, ucschar first, ucschar second, int kind) {
+    if (!ic->opt_combi_on_double && ic->L->type == HM_TYPE_JAMO && first == second && hm_is_jamo_conjoinable(first)) return 0;
+    ucschar r = layout_combine_kind(ic->L, first, second, kind);
     if (!ic->opt_non_choseong_combi && hm_is_choseong(first) && hm_is_choseong(second) && hm_is_jongseong(r)) return 0;
     return r;
 }
@@ -266,9 +306,9 @@ static bool process_jaso(hunmin_ic *ic, ucschar ch, bool vg, bool vj) {
              * replaces the 받침). G-gate mirrors the jong path. No combo falls
              * through to the normal commit+push below. */
             if (b->jong && !b->jung) {
-                ucschar r = ic_combine(ic, b->jong, ch);
+                ucschar r = ic_combine_kind(ic, b->jong, ch, 1);
                 if (ic->L->jongonly_fresh && !vg && r) {
-                    const hm_combo *c = layout_combine_find(ic->L, b->jong, ch);
+                    const hm_combo *c = layout_combine_find_kind(ic->L, b->jong, ch, 1);
                     if (c && c->ssang) r = 0;
                 }
                 if (r) {
@@ -291,7 +331,7 @@ static bool process_jaso(hunmin_ic *ic, ucschar ch, bool vg, bool vj) {
             }
         } else {
             ucschar r = 0;
-            if (hm_is_choseong(buf_peek(b))) r = ic_combine(ic, b->cho, ch);
+            if (hm_is_choseong(buf_peek(b))) r = ic_combine_kind(ic, b->cho, ch, 1);
             if (r) {
                 if (!push_any(ic, r, r)) return false;
             } else {
@@ -324,7 +364,7 @@ static bool process_jaso(hunmin_ic *ic, ucschar ch, bool vg, bool vj) {
             }
         } else {
             ucschar r = 0;
-            if (hm_is_jungseong(buf_peek(b))) r = ic_combine(ic, b->jung, ch);
+            if (hm_is_jungseong(buf_peek(b))) r = ic_combine_kind(ic, b->jung, ch, 2);
             if (r) {
                 if (!push_any(ic, r, r)) return false;
             } else {
@@ -337,13 +377,13 @@ static bool process_jaso(hunmin_ic *ic, ucschar ch, bool vg, bool vj) {
             if (!push_any(ic, ch, ch)) return false;
         } else {
             ucschar r = 0;
-            if (hm_is_jongseong(buf_peek(b))) r = ic_combine(ic, b->jong, ch);
+            if (hm_is_jongseong(buf_peek(b))) r = ic_combine_kind(ic, b->jong, ch, 3);
             /* G-gate, pair-aware (docs §2-3 vs §2-4-2): after a jong-only syllable,
              * modern compound-batchim extension needs the shift mark (cq→ㄱ,ㅅ while
              * cQ→ㄳ); old-gul chains (ㅇ+ㄱ→ᇬ) compose ungated. Non-h3 layouts
              * (dubeolsik/390, libhangul parity) are untouched. */
             if (ic->L->jongonly_fresh && !vg && !b->cho && !b->jung && r) {
-                const hm_combo *c = layout_combine_find(ic->L, b->jong, ch);
+                const hm_combo *c = layout_combine_find_kind(ic->L, b->jong, ch, 3);
                 if (c && c->ssang) r = 0;
             }
             if (r) {

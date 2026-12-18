@@ -64,10 +64,13 @@ goldens compare across X11, Android and Windows. If your layout wants a non-US
 physical key, that is a *frontend* change (and a documented one) — the layout
 data cannot express it.
 
-**`compose` lists tables in precedence order, and "first file wins" is
-documented behaviour.** Two tables may legitimately disagree about the same
-`(a,b)` pair; the first one listed is the one that applies. Do not try to make
-them agree.
+**`compose` lists tables in precedence order, and the slot being filled
+selects among differing results.** Two tables may legitimately define the same
+`(a,b)` pair with results in different jamo slots: sin3-p2-yet's mix/ohi pair
+maps `(ᄇ,ᄉ)` to the jongseong `ᆹ` and the choseong `ᄡ`. The engine keeps both
+rows and chooses the one whose result is in the slot being composed; when both
+or neither match, the earlier table listed wins (issue #239). Do not delete one
+side of a slot-distinct pair to make the tables agree.
 
 ### Value forms
 

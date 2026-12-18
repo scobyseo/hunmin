@@ -12,6 +12,7 @@ typedef enum { HM_TYPE_JAMO, HM_TYPE_JAMO_YET, HM_TYPE_JASO, HM_TYPE_JASO_YET, H
 typedef struct {
     uint32_t ab; /* (a<<16)|b */
     uint32_t r;
+    uint32_t ord; /* declaration order across the layout's tables (first wins) */
     uint8_t ssang;
 } hm_combo;
 

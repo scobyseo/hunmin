@@ -71,14 +71,14 @@ TEST_F(CommitTextTest, ComposesNothingConsumesNoKeystroke) {
     ASSERT_NE(ic, nullptr);
     hunmin_ic_process(ic, 'g'); /* ㄱ as cho */
     hunmin_ic_process(ic, 'k'); /* ㅏ       -> 하 */
-    EXPECT_STREQ(hunmin_ic_preedit(ic), "하") << "typed a syllable first";
+    EXPECT_STREQ(hunmin_ic_preedit(ic), "하") << "typed a syllable first";
     /* The typed syllable comes out first, then the spoken text, in that order. */
-    EXPECT_STREQ(hunmin_ic_commit_text(ic, "음성"), "하음성") << "in-flight composition precedes external text";
+    EXPECT_STREQ(hunmin_ic_commit_text(ic, "음성"), "하음성") << "in-flight composition precedes external text";
     EXPECT_STREQ(hunmin_ic_preedit(ic), "") << "composition cleared, not left hanging";
     /* And the ic still works afterwards: this is a pass-through, not a reset. */
     hunmin_ic_process(ic, 'g');
     hunmin_ic_process(ic, 'k');
-    EXPECT_STREQ(hunmin_ic_preedit(ic), "하") << "engine still usable after pass-through";
+    EXPECT_STREQ(hunmin_ic_preedit(ic), "하") << "engine still usable after pass-through";
     hunmin_ic_free(ic);
 }
 
@@ -124,6 +124,43 @@ TEST_F(CommitTextTest, LongerThanOneCompositionBuffer) {
     hunmin_ic_free(ic);
 }
 
+/* --- issue #239: commits are conjoining jamo; the frontend converts --- */
+TEST_F(CommitTextTest, EngineEmitsConjoiningJamoAndSlotContextFixesPieupSios) {
+    hunmin_ic *ic = fresh("dubeolsik");
+    ASSERT_NE(ic, nullptr);
+    for (char k : std::string("dks")) hunmin_ic_process(ic, (uint32_t)k);
+    EXPECT_STREQ(hunmin_ic_preedit(ic), "안") << "a complete syllable is conjoining jamo";
+    hunmin_ic_free(ic);
+
+    /* sin3-p2-yet (ᄇ,ᄉ) is ᄡ in the choseong slot (ohi) and ᆹ in the jongseong
+     * slot (mix): the slot, not the first table, decides (issue #239). */
+    ic = fresh("sin3-p2-yet");
+    ASSERT_NE(ic, nullptr);
+    for (char k : std::string(";nf")) hunmin_ic_process(ic, (uint32_t)k);
+    EXPECT_STREQ(hunmin_ic_preedit(ic), "ᄡᅡ") << "ᄡ is reachable in the choseong slot";
+    hunmin_ic_free(ic);
+}
+
+TEST_F(CommitTextTest, PrecomposeHelperConvertsModernAndKeepsArchaic) {
+    char out[64];
+    EXPECT_EQ(hunmin_text_precompose("안", out, sizeof out), 3);
+    EXPECT_STREQ(out, "안");
+    /* Mixed modern L+V with an archaic jong: NFC composes 하 and keeps ᇙ. */
+    EXPECT_GT(hunmin_text_precompose("하ᇙ", out, sizeof out), 0);
+    EXPECT_STREQ(out, "하ᇙ");
+    /* U+1121 ᄡ is not U+110A ᄊ: Unicode normalization keeps it distinct. */
+    EXPECT_GT(hunmin_text_precompose("ᄡᅮ", out, sizeof out), 0);
+    EXPECT_STREQ(out, "ᄡᅮ");
+    /* Compatibility jamo and non-Hangul bytes are untouched. */
+    EXPECT_GT(hunmin_text_precompose("가ㄱ!", out, sizeof out), 0);
+    EXPECT_STREQ(out, "가ㄱ!");
+    EXPECT_EQ(hunmin_text_precompose("", out, sizeof out), 0);
+    EXPECT_STREQ(out, "");
+    EXPECT_EQ(hunmin_text_precompose("가", out, 2), -1) << "cap too small -> error";
+    EXPECT_EQ(hunmin_text_precompose(nullptr, out, sizeof out), -1);
+    EXPECT_EQ(hunmin_text_precompose("가", nullptr, sizeof out), -1);
+}
+
 /* --- rejections: never NULL, never mojibake --- */
 TEST_F(CommitTextTest, RejectionsNeverNullNeverMojibake) {
     hunmin_ic *ic = fresh("dubeolsik");
@@ -144,7 +181,7 @@ TEST_F(CommitTextTest, RejectionsNeverNullNeverMojibake) {
     /* Rejected input must leave the engine exactly as it was. */
     hunmin_ic_process(ic, 'g');
     hunmin_ic_process(ic, 'k');
-    EXPECT_STREQ(hunmin_ic_preedit(ic), "하") << "rejected text does not disturb state";
+    EXPECT_STREQ(hunmin_ic_preedit(ic), "하") << "rejected text does not disturb state";
     hunmin_ic_free(ic);
 }
 

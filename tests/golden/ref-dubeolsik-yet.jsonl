@@ -4,8 +4,8 @@
 {"in":{"ch":"2"},"commit":"ㅋ","preedit":""}
 {"in":{"ch":"t"},"commit":"","preedit":"ㅅ"}
 {"in":{"ch":"Q"},"commit":"ㅅ","preedit":"ㅃ"}
-{"in":{"ch":"I"},"commit":"","preedit":"뺘"}
-{"in":{"ch":"<"},"commit":"뺘","preedit":""}
+{"in":{"ch":"I"},"commit":"","preedit":"뺘"}
+{"in":{"ch":"<"},"commit":"뺘","preedit":""}
 {"in":{"ch":"^"},"commit":"","preedit":""}
 {"in":{"ch":"^"},"commit":"","preedit":""}
 {"in":{"ch":"i"},"commit":"","preedit":"ㅑ"}
@@ -54,8 +54,8 @@
 {"in":{"ch":"L"},"commit":"","preedit":"ㆌ"}
 {"in":{"ch":"("},"commit":"ㆌ","preedit":""}
 {"in":{"ch":"d"},"commit":"","preedit":"ㅇ"}
-{"in":{"ch":"y"},"commit":"","preedit":"요"}
-{"in":{"ch":" "},"commit":"요","preedit":""}
+{"in":{"ch":"y"},"commit":"","preedit":"요"}
+{"in":{"ch":" "},"commit":"요","preedit":""}
 {"in":{"ch":"F"},"commit":"","preedit":"ㅀ"}
 {"in":{"ch":"X"},"commit":"ㅀ","preedit":"ᄾᅠ"}
 {"in":{"ch":"_"},"commit":"ᄾᅠ","preedit":""}
@@ -78,8 +78,8 @@
 {"in":{"ch":"J"},"commit":"","preedit":"ᅕᅥ"}
 {"in":{"key":"backspace"},"commit":"","preedit":"ᅕᅠ"}
 {"in":{"ch":"v"},"commit":"ᅕᅠ","preedit":"ㅍ"}
-{"in":{"ch":"y"},"commit":"","preedit":"표"}
-{"in":{"ch":"6"},"commit":"표","preedit":""}
+{"in":{"ch":"y"},"commit":"","preedit":"표"}
+{"in":{"ch":"6"},"commit":"표","preedit":""}
 {"in":{"ch":"0"},"commit":"","preedit":""}
 {"in":{"ch":"%"},"commit":"","preedit":""}
 {"in":{"ch":"'"},"commit":"","preedit":""}
@@ -101,7 +101,7 @@
 {"in":{"ch":"?"},"commit":"","preedit":""}
 {"in":{"ch":"0"},"commit":"","preedit":""}
 {"in":{"ch":"t"},"commit":"","preedit":"ㅅ"}
-{"in":{"ch":"l"},"commit":"","preedit":"시"}
+{"in":{"ch":"l"},"commit":"","preedit":"시"}
 {"in":{"key":"backspace"},"commit":"","preedit":"ㅅ"}
 {"in":{"ch":"w"},"commit":"","preedit":"ㅾ"}
 {"in":{"ch":"%"},"commit":"ㅾ","preedit":""}
@@ -109,17 +109,17 @@
 {"in":{"ch":"Q"},"commit":"","preedit":"ㅃ"}
 {"in":{"ch":"*"},"commit":"ㅃ","preedit":""}
 {"in":{"ch":"f"},"commit":"","preedit":"ㄹ"}
-{"in":{"ch":"J"},"commit":"","preedit":"러"}
-{"in":{"ch":"9"},"commit":"러","preedit":""}
+{"in":{"ch":"J"},"commit":"","preedit":"러"}
+{"in":{"ch":"9"},"commit":"러","preedit":""}
 {"in":{"ch":"E"},"commit":"","preedit":"ㄸ"}
 {"in":{"ch":"#"},"commit":"ㄸ","preedit":""}
 {"in":{"ch":"C"},"commit":"","preedit":"ᅎᅠ"}
 {"in":{"ch":"T"},"commit":"ᅎᅠ","preedit":"ㅆ"}
 {"in":{"key":"backspace"},"commit":"","preedit":""}
 {"in":{"ch":"e"},"commit":"","preedit":"ㄷ"}
-{"in":{"ch":"h"},"commit":"","preedit":"도"}
-{"in":{"ch":"c"},"commit":"","preedit":"돛"}
-{"in":{"ch":">"},"commit":"돛","preedit":""}
+{"in":{"ch":"h"},"commit":"","preedit":"도"}
+{"in":{"ch":"c"},"commit":"","preedit":"돛"}
+{"in":{"ch":">"},"commit":"돛","preedit":""}
 {"in":{"ch":"7"},"commit":"","preedit":""}
 {"in":{"ch":"U"},"commit":"","preedit":"ㅕ"}
 {"in":{"ch":"$"},"commit":"ㅕ","preedit":""}
@@ -133,8 +133,8 @@
 {"in":{"ch":"@"},"commit":"ᄼᅠ","preedit":""}
 {"in":{"ch":"/"},"commit":"","preedit":""}
 {"in":{"ch":"R"},"commit":"","preedit":"ㄲ"}
-{"in":{"ch":"O"},"commit":"","preedit":"꺠"}
-{"in":{"ch":"."},"commit":"꺠","preedit":""}
+{"in":{"ch":"O"},"commit":"","preedit":"꺠"}
+{"in":{"ch":"."},"commit":"꺠","preedit":""}
 {"in":{"ch":"C"},"commit":"","preedit":"ᅎᅠ"}
 {"in":{"ch":"{"},"commit":"ᅎᅠ","preedit":""}
 {"in":{"ch":"8"},"commit":"","preedit":""}
@@ -146,8 +146,8 @@
 {"in":{"ch":"H"},"commit":"ㅕ","preedit":"ᅟᆃ"}
 {"in":{"ch":"z"},"commit":"ᅟᆃ","preedit":"ㅋ"}
 {"in":{"ch":"z"},"commit":"ㅋ","preedit":"ㅋ"}
-{"in":{"ch":"y"},"commit":"","preedit":"쿄"}
-{"in":{"ch":"_"},"commit":"쿄","preedit":""}
+{"in":{"ch":"y"},"commit":"","preedit":"쿄"}
+{"in":{"ch":"_"},"commit":"쿄","preedit":""}
 {"in":{"ch":"1"},"commit":"","preedit":""}
 {"in":{"ch":"t"},"commit":"","preedit":"ㅅ"}
 {"in":{"ch":"="},"commit":"ㅅ","preedit":""}
@@ -218,7 +218,7 @@
 {"in":{"ch":"]"},"commit":"","preedit":""}
 {"in":{"ch":"M"},"commit":"","preedit":"ㅡ"}
 {"in":{"ch":"z"},"commit":"ㅡ","preedit":"ㅋ"}
-{"in":{"ch":"O"},"commit":"","preedit":"컈"}
+{"in":{"ch":"O"},"commit":"","preedit":"컈"}
 {"in":{"key":"backspace"},"commit":"","preedit":"ㅋ"}
 {"in":{"ch":"R"},"commit":"ㅋ","preedit":"ㄲ"}
 {"in":{"ch":"#"},"commit":"ㄲ","preedit":""}
@@ -241,8 +241,8 @@
 {"in":{"ch":"5"},"commit":"","preedit":""}
 {"in":{"ch":"t"},"commit":"","preedit":"ㅅ"}
 {"in":{"ch":"E"},"commit":"ㅅ","preedit":"ㄸ"}
-{"in":{"ch":"m"},"commit":"","preedit":"뜨"}
-{"in":{"ch":"?"},"commit":"뜨","preedit":""}
+{"in":{"ch":"m"},"commit":"","preedit":"뜨"}
+{"in":{"ch":"?"},"commit":"뜨","preedit":""}
 {"in":{"ch":"b"},"commit":"","preedit":"ㅠ"}
 {"in":{"ch":"Q"},"commit":"ㅠ","preedit":"ㅃ"}
 {"in":{"key":"backspace"},"commit":"","preedit":""}

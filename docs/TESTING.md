@@ -506,11 +506,15 @@ AVD-blind variable is the person's usage belongs to the release evaluation
   are outside the shared corpus and gain nothing: their labels are feature
   names, and each is already a single ctest.
 - **Property fuzz** (`-fsanitize=fuzzer,address,undefined`, corpus = jamo key streams):
-  invariants only — every committed string NFC-valid & re-decomposes to current-buffer
-  jamo; `press` never leaks (LSan); state always resettable; preedit length bounded.
+  invariants only — every committed string is valid UTF-8 and re-decomposes to
+  current-buffer jamo, and `hunmin_text_precompose()` produces NFC-valid modern
+  syllables from it (issue #239); `press` never leaks (LSan); state always
+  resettable; preedit length bounded.
 - **Differential fuzz vs libhangul** (system `.so`, dlopen harness): random streams on the
-  *shared* layouts (2/2y/32/39/3f/3s/3y/ro/ahn) must produce byte-identical commit +
-  preedit sequences. This is the compatibility guarantee for "others" adopting hunmin.
+  *shared* layouts (2/2y/32/39/3f/3s/3y/ro/ahn) must produce the same commit +
+  preedit after normalising both to the engine's conjoining-jamo form (issue
+  #239; `ref-*` corpora are stored in that form). This is the compatibility
+  guarantee for "others" adopting hunmin.
   **It is an on-demand check, not part of the default suite** (issue #335): ctest
   `goldens-reproducible` and `parity-sweep` register only under
   `-DHUNMIN_LIBHANGUL_ORACLE=ON`, so a checkout with no libhangul still configures,

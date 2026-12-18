@@ -57,6 +57,10 @@ struct hunmin_state {
     /* FE21 conversion session (issue #303): the core owns the split; the
      * layer still holds the round's Hangul, so a cancel is a state drop. */
     hunmin_conversion *conv;
+
+    /* The preedit as this frontend shows it (modern precomposed syllables);
+     * the layer itself emits conjoining jamo (issue #239). */
+    char *preedit_conv;
 };
 
 /* ------------------------------------------------------------------ helpers */
@@ -68,8 +72,25 @@ static char *dup_or_empty(const char *s) {
     return p;
 }
 
+static char *precompose_dup(const char *text) {
+    if (!text) return NULL;
+    size_t n = strlen(text) + 1;
+    char *buf = malloc(n);
+    if (!buf) return NULL;
+    if (hunmin_text_precompose(text, buf, n) < 0) {
+        free(buf);
+        return NULL;
+    }
+    return buf;
+}
+
 static void emit_commit(hunmin_state *s, const char *text) {
-    if (!text || !*text) return; if (s->sink.commit) s->sink.commit(s->sink.user, text);
+    if (!text || !*text) return;
+    if (s->sink.commit) {
+        char *shown = precompose_dup(text);
+        s->sink.commit(s->sink.user, shown ? shown : text);
+        free(shown);
+    }
 }
 
 static const char *current_display(const hunmin_state *s) {
@@ -78,8 +99,14 @@ static const char *current_display(const hunmin_state *s) {
 }
 
 static void emit_preedit(hunmin_state *s) {
+    const char *raw = current_display(s);
+    if (!raw) raw = "";
+    char *shown = precompose_dup(raw);
+    if (!shown) shown = dup_or_empty(raw);
+    free(s->preedit_conv);
+    s->preedit_conv = shown;
     if (!s->sink.preedit) return;
-    const char *shown = current_display(s); if (!shown) shown = "";
+    if (!shown) shown = "";
     /* IBus counts the cursor in characters, not bytes (ibus_engine_update_
      * preedit_text takes a guint cursor_pos over the text's characters). */
     int chars = 0;
@@ -213,7 +240,7 @@ hunmin_state *hunmin_state_new(const char *const *dirs, int ndirs) {
 void hunmin_state_free(hunmin_state *s) {
     if (!s) return;
     candidates_clear(s); hunmin_conversion_free(s->conv); layer_free(s);
-    free(s->hangul_id); free(s->latin_id); free(s->selection_text);
+    free(s->hangul_id); free(s->latin_id); free(s->selection_text); free(s->preedit_conv);
     if (s->ctx) hunmin_ctx_free(s->ctx);
     free(s);
 }
@@ -431,13 +458,15 @@ int hunmin_state_toggle_candidates(hunmin_state *s) {
         return 1;
     }
     if (!ensure_layer(s)) return 0;
-    const char *shown = hunmin_buffered_preedit_display(s->layer);
-    const int reverse = (!shown || !*shown);
-    const char *lookup = reverse ? s->selection_text : shown;
-    if (!lookup || !*lookup || (reverse && (s->selection_nchars == 0 || !s->sink.delete_surrounding))) return 0;
+    const char *raw = hunmin_buffered_preedit_display(s->layer);
+    const int reverse = (!raw || !*raw);
+    char *shown = reverse ? NULL : precompose_dup(raw);
+    const char *lookup = reverse ? s->selection_text : (shown ? shown : raw);
+    if (!lookup || !*lookup || (reverse && (s->selection_nchars == 0 || !s->sink.delete_surrounding))) { free(shown); return 0; }
     /* FE21: the core session's begin is the forward lookup; FE22: a host
      * selection is looked up in reverse. */
-    const int n = reverse ? hunmin_suggest_reverse(s->ctx, lookup) : hunmin_conversion_begin(s->conv, shown);
+    const int n = reverse ? hunmin_suggest_reverse(s->ctx, lookup) : hunmin_conversion_begin(s->conv, lookup);
+    free(shown);
     if (n <= 0) return 0;
     if (candidates_fill(s, n) == 0) { if (!reverse) hunmin_conversion_cancel(s->conv); return 0; }
     s->cand_reverse = reverse; candidates_notify(s, 1);
@@ -518,5 +547,5 @@ const char *hunmin_state_hangul_layout_id(const hunmin_state *s) {
 }
 
 const char *hunmin_state_preedit(const hunmin_state *s) {
-    return s ? current_display(s) : "";
+    return (s && s->preedit_conv) ? s->preedit_conv : "";
 }

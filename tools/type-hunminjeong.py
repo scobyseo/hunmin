@@ -138,13 +138,14 @@ def probe_slots(layout=None, g=None, a=None):
             if len(d) == 2 and d[-1] == "ᅡ" and 0x1100 <= ord(d[0]) <= 0x115F:
                 if d[0] not in cho:
                     cho_compose.setdefault(d[0], c1 + c2)
-    jung, jung_pair = {}, {}
+    jung_candidates: dict[str, list[str]] = {}
+    jung_pair: dict[str, str] = {}
     for rec in batch([g_key + k for k in ALL], layout):  # ㄱ+key -> ㄱ+중성
         d = list(_strip_filler(canon(rec["preedit"])))
         if not d or d[0] != "ᄀ":
             continue
         if len(d) == 2 and 0x1161 <= ord(d[1]) <= 0x11A7:
-            jung.setdefault(d[1], rec["keys"][1:])
+            jung_candidates.setdefault(d[1], []).append(rec["keys"][1:])
     # A compound 중성 is TWO 중성 keys in sequence (measured: `kb` 규 + `kd` 기
     # gives 귀, so ᅱ is b+d). Without this pass every compound vowel came out
     # as its first constituent -- `귁` typed as `게`.
@@ -163,6 +164,26 @@ def probe_slots(layout=None, g=None, a=None):
             jong[rest[0]] = rec["keys"][2:]
         elif len(rest) == 2 and rest[0] in jong and rest[1] in jong:
             jong_pair.setdefault("".join(rest), rec["keys"][2:])
+    # A 중성 can have a variant twin key and a running key (measured on
+    # sin3-p2-yet: ㅗ is `/` (variant) and `v` (plain), and after `/` a following
+    # jong key is read as another jung -- `i/g` renders 모ㅡ while `ivg` renders
+    # 몯). Prefer the candidate that accepts a following jong; keep the first
+    # seen as the fallback when no candidate does. The sort order alone cannot
+    # pick: `/` sorts before `v` and that is how 몯 was mistyped.
+    probe_jong_key = jong.get("ᆮ") or next(iter(jong.values()), None)
+    jung: dict[str, str] = {j: cands[0] for j, cands in jung_candidates.items()}
+    if probe_jong_key:
+        flat = [(j, k) for j, cands in jung_candidates.items() for k in cands]
+        recs = batch([g_key + k + probe_jong_key for _, k in flat], layout)
+        accepted: set[str] = set()
+        for (jamo, k), rec in zip(flat, recs):
+            if jamo in accepted:
+                continue
+            d = list(_strip_filler(canon(rec["preedit"])))
+            if (len(d) >= 3 and d[0] == "ᄀ" and d[1] == jamo
+                    and 0x11A8 <= ord(d[2]) <= 0x11FF):
+                jung[jamo] = k
+                accepted.add(jamo)
     # A 겹받침 is TWO 종성 keys in the 세벌식 family (measured: 각갃 from `xq` on
     # sebeolsik-3-90 -- the first syllable commits and the second carries the
     # composed final). The single-key pass above cannot see it.
@@ -309,6 +330,7 @@ def build_compose(C, G):
     comp = {
         'ᄊ': c('ᄉ') + c('ᄉ'),   # ㅅ+ㅅ (쌍시옷)
         'ᄍ': c('ᄌ') + c('ᄉ'),   # ㅈ+ㅅ (쌍지읒)
+        'ᄡ': c('ᄇ') + c('ᄉ'),   # ㅂ+ㅅ (입시옷)
         'ᄠ': c('ᄇ') + c('ᄃ'),   # ㅂ+ㄷ
         'ᄫ': c('ᄇ') + c('ᄋ'),   # ㅂ+ㅇ
         'ᄯ': c('ᄉ') + c('ᄃ'),   # ㅅ+ㄷ
@@ -318,9 +340,11 @@ def build_compose(C, G):
     # MEASURED over the layout's own keys (2026-11-04): the constituent-pair
     # guesses above hold for the letters they were written for, but the engine's
     # pairs for these are different, and a wrong pair renders a different letter
-    # (`ᄍ` came out `ᄼ`, `ᄡ` came out `ᄎ`). These are the shortest key pairs that
-    # actually compose each letter in 초성 position, recorded verbatim.
-    measured = {'ᄍ': 'll', 'ᄫ': ';j', 'ᅇ': 'jj', 'ᅙ': 'km', 'ᄡ': 'nn'}
+    # (`ᄍ` came out `ᄼ`). These are the shortest key pairs that actually
+    # compose each letter in 초성 position, recorded verbatim. `ᄡ` now uses its
+    # constituent pair: sin3-p2-yet's slot-aware combine table picks the OHI
+    # (ᄇ,ᄉ)->ᄡ row in the choseong slot instead of mix's jong ᆹ (issue #239).
+    measured = {'ᄍ': 'll', 'ᄫ': ';j', 'ᅇ': 'jj', 'ᅙ': 'km'}
     comp.update({k: v for k, v in measured.items() if all(ch in ALL for ch in v)})
     return {k: v for k, v in comp.items() if v and '?' not in v and v}
 
@@ -336,6 +360,9 @@ _JONG_GEUP = {
     'ᆲ': 'we', 'ᆳ': 'wq', 'ᆴ': 'wr', 'ᆵ': 'wf', 'ᆶ': 'wd', 'ᆹ': 'eq',
     # 옛 final: ᆼ(ㅇ jong = a) + ᇁ(ㄹ jong = f) -> ᇰ (U+11F0), 듀ᇰ = uaaf
     'ᇰ': 'af',
+    # 옛 final ᇙ (U+11D9): ᆯ(w)+ᇂ(d) -> ᆶ, then ᇁ(f) -> ᇙ; measured on
+    # sin3-p2-yet, `mfwdf` renders 하ᇙ (issue #239)
+    'ᇙ': 'wdf',
 }
 
 

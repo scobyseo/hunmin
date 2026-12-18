@@ -73,12 +73,13 @@ side of the pair has no source to choose).
 |---|---|
 | an in-flight syllable | the engine keeps a partial syllable as jamo, so `가ㄴ` is not a finished buffer |
 | latin, digits, space, punctuation | a buffer that completes at a delimiter never holds one; seeing one means the caller passed a sentence, and a digit run is a buffer (ReqMode6) that is not a Hangul word |
-| old Hangul | `hm_jamo_to_syllable` accepts only the modern 19/21/28, so an archaic jongseong cannot be precomposed and renders as jamo — the four 옛글 layouts read as NOT hangul-valid, which is the literal reading of "well-formed MODERN syllable" |
+| old Hangul | the modern rule's sets are the modern 19 cho / 21 jung / 28 jong; an archaic jamo outside them is rejected, so the four 옛글 layouts read as NOT hangul-valid under this rule — the literal reading of "well-formed MODERN syllable" |
 
-It is equivalent to "every character is a precomposed syllable" (U+AC00..U+D7A3
-is exactly the 19×21×28 block); the decomposition is done anyway so the rule is
-checkable against the requirement rather than against Unicode arithmetic, and a
-future widening of the block cannot pass silently.
+A modern syllable is accepted in either Unicode encoding: one precomposed
+syllable (U+AC00..U+D7A3) or its conjoining `(cho)(jung)(jong?)` jamo group
+(issue #239). The decomposition is done anyway so the rule is checkable against
+the requirement rather than against Unicode arithmetic, and a future widening
+of the block cannot pass silently.
 
 ### The English set: two sources, one lookup
 

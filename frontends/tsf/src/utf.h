@@ -16,7 +16,29 @@
 
 #include <windows.h>
 
+#include "hunmin.h"
+
+#include <cstring>
 #include <string>
+
+/* The engine emits conjoining jamo (issue #239); this frontend delivers
+ * modern precomposed syllables. */
+inline std::string HunminPrecompose(const char *utf8) {
+    if (!utf8 || !utf8[0]) return {};
+    size_t n = std::strlen(utf8) + 1;
+    std::string out(n, '\0');
+    int len = hunmin_text_precompose(utf8, &out[0], n);
+    if (len < 0) return std::string(utf8);
+    out.resize(static_cast<size_t>(len));
+    return out;
+}
+
+inline std::wstring HunminUtf8ToWide(const char *utf8);
+
+inline std::wstring HunminUtf8ToWidePrecomposed(const char *utf8) {
+    const std::string s = HunminPrecompose(utf8);
+    return HunminUtf8ToWide(s.c_str());
+}
 
 /* Wide string from a UTF-8 buffer; empty input or an empty decode is {}. */
 inline std::wstring HunminUtf8ToWide(const char *utf8) {
