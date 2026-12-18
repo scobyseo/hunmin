@@ -56,7 +56,7 @@ if(HUNMIN_TRACE)
 endif()
 add_test(NAME engine-d2-ibus-ui COMMAND testhunminibusui)
 set_tests_properties(engine-d2-ibus-ui PROPERTIES LABELS "tier-D2"
-                     ENVIRONMENT "${HUNMIN_IBUS_TEST_ENV}")
+                     ENVIRONMENT "${HUNMIN_IBUS_TEST_ENV}" COST 19.4)
 
 # §FE17: the store and the fifth row's grammar. Links the engine target (the
 # reader is engine-side code, not the host-independent state object) but needs no

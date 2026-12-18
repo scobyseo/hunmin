@@ -179,14 +179,19 @@ protected:
         if (!connection_) {
             GTEST_SKIP() << "no private session bus: " << (error ? error->message : "?");
         }
+        /* One private bus is shared by the suite, so each engine gets its own
+         * object path: the previous test's object is unregistered by unref, but
+         * a unique path makes the per-test isolation explicit on the shared
+         * connection. */
+        object_path_ = "/org/freedesktop/IBus/Engine/hunmin" + std::to_string(++path_seq_);
         engine_ = ibus_engine_new_with_type(HUNMIN_TYPE_IBUS_ENGINE, "hunmin",
-                                            "/org/freedesktop/IBus/Engine/hunmin", connection_);
+                                            object_path_.c_str(), connection_);
         ASSERT_NE(engine_, nullptr);
         ASSERT_NE(hunmin_ibus_engine_state(HUNMIN_IBUS_ENGINE(engine_)), nullptr)
             << "the engine could not load layout data (HUNMIN_DATA_PATH)";
         subscription_ = g_dbus_connection_signal_subscribe(
             connection_, nullptr, "org.freedesktop.IBus.Engine", nullptr,
-            "/org/freedesktop/IBus/Engine/hunmin", nullptr, G_DBUS_SIGNAL_FLAGS_NONE, on_signal,
+            object_path_.c_str(), nullptr, G_DBUS_SIGNAL_FLAGS_NONE, on_signal,
             &captured_, nullptr);
         Pump();
     }
@@ -256,6 +261,8 @@ protected:
     }
 
     static GTestDBus *suite_dbus_;
+    static int path_seq_;
+    std::string object_path_;
     GDBusConnection *connection_ = nullptr;
     IBusEngine *engine_ = nullptr;
     guint subscription_ = 0;
@@ -264,6 +271,7 @@ protected:
 };
 
 GTestDBus *IbusUiTest::suite_dbus_ = nullptr;
+int IbusUiTest::path_seq_ = 0;
 
 /* The preedit is the state's display and the cursor is a CHARACTER index; both
  * have to survive the trip through IBus, whose cursor_pos is character-based

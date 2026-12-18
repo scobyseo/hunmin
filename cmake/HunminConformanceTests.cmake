@@ -52,6 +52,10 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tools/android-trace-emit.sh")
       string(REGEX REPLACE "[^A-Za-z0-9._-]" "_" name "${rel}")
       hunmin_add_test(NAME engine-android-conformance-${name} COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/trace-check.py "${t_real}" --runner ${CMAKE_CURRENT_SOURCE_DIR}/tools/android-trace-emit.sh LABELS tier-C SKIP_RETURN_CODE 77 TIMEOUT 120 ENVIRONMENT "HUNMIN_BUILD_DIR=${CMAKE_BINARY_DIR}")
       list(APPEND HUNMIN_ANDROID_CONFORMANCE_TEST_NAMES engine-android-conformance-${name})
+      # The first classpath materialisation is the largest single test cost
+      # on a cold Gradle build cache; give the group enough priority that
+      # builds-android (which DEPENDS on it) can start as soon as they finish.
+      set_tests_properties(engine-android-conformance-${name} PROPERTIES COST 60.0)
     endforeach()
   else()
     message(STATUS "Tier C Android: no trace files found")
@@ -71,3 +75,4 @@ if(TARGET hunmin-ibus AND NOT HUNMIN_TRACE)
   hunmin_add_test(NAME trace-optout-ibus COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/check-trace-optout.py $<TARGET_FILE:hunmin-ibus> LABELS tier-C)
 endif()
 hunmin_add_test(NAME keymap-fixture COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/keymap-fixture.py LABELS tier-C SKIP_RETURN_CODE 77)
+set_tests_properties(keymap-fixture PROPERTIES COST 2.4)
