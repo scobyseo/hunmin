@@ -21,4 +21,15 @@ public final class HunminNativeBridge {
     public static native String nativeCommit(long ic);
     public static native String nativePreedit(long ic);
     public static native String nativeFlush(long ic);
+
+    // Shared buffered layer (the same surface HunminAdapter uses in Kotlin).
+    public static native long nativeLayerNew(long ctx, String hangul, String latin, String behavior);
+    public static native int nativeLayerClassify(long layer, int base, int shift, int mods, int id,
+                                                 boolean candidatesOpen, boolean languageKey);
+    public static native void nativeLayerFree(long layer);
+    public static native boolean nativeLayerKey(long layer, int base, int shift);
+    public static native String nativeLayerDelivered(long layer);
+    public static native String nativeLayerDisplay(long layer);
+    public static native String nativeLayerCommitWord(long layer);
+    public static native boolean nativeLayerSetOption(long layer, String name, int value);
 }
