@@ -7,7 +7,14 @@ find_program(JAVA_EXECUTABLE java HINTS $ENV{JAVA_HOME}/bin)
 if(JAVA_EXECUTABLE AND DEFINED ENV{ANDROID_HOME})
   hunmin_android_shell_command(HUNMIN_ANDROID_E1_COMMAND engine-android-e1 ${CMAKE_CURRENT_SOURCE_DIR}/tools/android-unit.sh)
   hunmin_add_test(NAME engine-android-e1 COMMAND ${HUNMIN_ANDROID_E1_COMMAND} LABELS tier-E1 slow SKIP_RETURN_CODE 77 TIMEOUT 900 RUN_SERIAL TRUE)
-  hunmin_add_test(NAME builds-android COMMAND ${CMAKE_COMMAND} -E chdir ${CMAKE_CURRENT_SOURCE_DIR}/frontends/android $<IF:$<BOOL:$<PLATFORM_ID:Windows>>,gradlew.bat,./gradlew> --no-daemon assembleDebug LABELS guard SKIP_RETURN_CODE 77 TIMEOUT 900 RUN_SERIAL TRUE)
+  hunmin_add_test(NAME builds-android COMMAND ${CMAKE_COMMAND} -E chdir ${CMAKE_CURRENT_SOURCE_DIR}/frontends/android $<IF:$<BOOL:$<PLATFORM_ID:Windows>>,gradlew.bat,./gradlew> --no-daemon assembleDebug LABELS guard SKIP_RETURN_CODE 77 TIMEOUT 900)
+  # It writes frontends/android/app/build while tier-C Android conformance reads
+  # that tree (java -cp ...), so wait for those tests; once they are done it can
+  # overlap the rest of the suite instead of RUN_SERIAL forcing it alone at the
+  # end (29 s of the 122 s Linux ctest wall, measured 2026-12-19).
+  if(HUNMIN_ANDROID_CONFORMANCE_TEST_NAMES)
+    set_property(TEST builds-android PROPERTY DEPENDS ${HUNMIN_ANDROID_CONFORMANCE_TEST_NAMES})
+  endif()
   if(WIN32 AND HUNMIN_BASH_EXECUTABLE)
     hunmin_add_test(NAME android-mutations COMMAND ${CMAKE_COMMAND} -E env HUNMIN_MUTATION_STRATEGY=sandbox HUNMIN_BUILD_DIR=${CMAKE_BINARY_DIR} HUNMIN_CMAKE=${CMAKE_COMMAND} ${HUNMIN_BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/android-mutations.sh LABELS tier-E1 mutation slow SKIP_RETURN_CODE 77 TIMEOUT 1800)
   elseif(WIN32)

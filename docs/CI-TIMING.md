@@ -701,7 +701,7 @@ stated, because that is what makes an output worth printing.
 | tools, each `path` or `MISSING` | which tier *could* have run |
 | fcitx5 version | whether the addon's 5.1.13 floor is met |
 | **build configuration from the CMake cache** — generator, build type, `BUILD_TESTING`, `HUNMIN_TRACE_BUILD`, both compilers, `CMAKE_PREFIX_PATH`, `Fcitx5Core_DIR` | what the suite was built *to do*, as opposed to what the command line asked for |
-| **cache outcomes** — `HUNMIN_CI_CACHE_FCITX5`, `HUNMIN_CI_CACHE_GRADLE` | the one fact that explains a job 197 s longer than the last |
+| **cache outcomes** — `HUNMIN_CI_CACHE_FCITX5`, `HUNMIN_CI_CACHE_GRADLE_DEPS`, `HUNMIN_CI_CACHE_GRADLE_BUILD` | the one fact that explains a job 197 s longer than the last |
 | registered tests per label | how many of each tier this configuration actually has |
 | data inputs, `present`/`ABSENT` | a missing table reads as a skip, not a pass |
 

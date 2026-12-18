@@ -118,7 +118,7 @@ section "CI facts (empty outside CI)"
     # Cache outcomes are decided by the workflow's earlier steps, so it passes
     # them in: "the fcitx5 build ran again" is the single fact that explains a
     # job that took 197 s longer than the previous one.
-    for v in HUNMIN_CI_CACHE_FCITX5 HUNMIN_CI_CACHE_GRADLE; do
+    for v in HUNMIN_CI_CACHE_FCITX5 HUNMIN_CI_CACHE_GRADLE_DEPS HUNMIN_CI_CACHE_GRADLE_BUILD; do
         echo "$v: ${!v:-(unset)}"
     done
 } 2>&1

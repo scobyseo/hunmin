@@ -16,8 +16,12 @@
  * daemon spawns the engine, that a client's text view receives the commit, and
  * that a panel draws the table at this page size. No display is touched here.
  *
- * The bus is private and torn down per test; GTestDBus needs dbus-daemon on
- * PATH (present on a normal Ubuntu install and on the CI runner).
+ * The private session bus (GTestDBus) is brought up once per suite: starting
+ * and stopping dbus-daemon for each of the 23 cases was 19.4 s on the CI
+ * runner (2026-12-18); every case still creates its own engine and connection
+ * and tears them down, so the isolation the assertions need is unchanged.
+ * GTestDBus needs dbus-daemon on PATH (present on a normal Ubuntu install and
+ * on the CI runner).
  */
 #include <gtest/gtest.h>
 
@@ -147,6 +151,19 @@ void on_signal(GDBusConnection *, const gchar *, const gchar *, const gchar *, c
 
 class IbusUiTest : public ::testing::Test {
 protected:
+    static void SetUpTestSuite() {
+        suite_dbus_ = g_test_dbus_new(G_TEST_DBUS_NONE);
+        g_test_dbus_up(suite_dbus_);
+        ibus_init();
+    }
+
+    static void TearDownTestSuite() {
+        if (suite_dbus_) {
+            g_test_dbus_down(suite_dbus_);
+            g_clear_object(&suite_dbus_);
+        }
+    }
+
     void SetUp() override {
         setlocale(LC_ALL, "");
         /* The layout these key sequences are about, stated by the tier that
@@ -157,14 +174,9 @@ protected:
          * first written. A case that needs another layout sets it itself
          * (LayoutOverrideKeepsTheLanguageKeyAlive, CapsLockBlocksTheSymbolTier). */
         setenv("HUNMIN_IBUS_LAYOUT", "dubeolsik", 1);
-        dbus_ = g_test_dbus_new(G_TEST_DBUS_NONE);
-        g_test_dbus_up(dbus_);
-        ibus_init();
         GError *error = nullptr;
         connection_ = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &error);
         if (!connection_) {
-            g_test_dbus_down(dbus_);
-            g_clear_object(&dbus_);
             GTEST_SKIP() << "no private session bus: " << (error ? error->message : "?");
         }
         engine_ = ibus_engine_new_with_type(HUNMIN_TYPE_IBUS_ENGINE, "hunmin",
@@ -183,10 +195,6 @@ protected:
         if (subscription_) g_dbus_connection_signal_unsubscribe(connection_, subscription_);
         if (engine_) g_object_unref(engine_);
         if (connection_) g_object_unref(connection_);
-        if (dbus_) {
-            g_test_dbus_down(dbus_);
-            g_object_unref(dbus_);
-        }
     }
 
     /* A key as IBus delivers it: keyval, keycode, modifier state. Waits for the
@@ -247,13 +255,15 @@ protected:
         }
     }
 
-    GTestDBus *dbus_ = nullptr;
+    static GTestDBus *suite_dbus_;
     GDBusConnection *connection_ = nullptr;
     IBusEngine *engine_ = nullptr;
     guint subscription_ = 0;
     Captured captured_;
     gboolean last_used_ = FALSE;
 };
+
+GTestDBus *IbusUiTest::suite_dbus_ = nullptr;
 
 /* The preedit is the state's display and the cursor is a CHARACTER index; both
  * have to survive the trip through IBus, whose cursor_pos is character-based
