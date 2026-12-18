@@ -35,19 +35,71 @@ void CTextService::TraceKey(const hunmin_key_event &ev, const char *commit, cons
 }
 #endif
 
+/* Issue #420: a key is composable only when its context is the top context of
+ * the document that currently has keyboard focus and the keystroke sink has
+ * not lost focus. The recorded 2026-12-19 run shows TM-OnSetFocus moving
+ * between two document managers while keys for the other context were still
+ * consumed without a write; checking the focused document's top context against
+ * the key's context is the narrowest signal that covers it. A null GetFocus
+ * result also means no edit context has focus. A thread manager that cannot
+ * answer leaves the pre-existing path (compatibility with hosts/mocks that
+ * predate this rule). */
+bool CTextService::HasEditContextFocus(ITfContext *pic) {
+    if (!keyFocus_ || !pic)
+        return false;
+    if (!threadMgr_)
+        return true;
+    ITfDocumentMgr *focus = nullptr;
+    const HRESULT hr = threadMgr_->GetFocus(&focus);
+    if (FAILED(hr))
+        return true;
+    if (!focus)
+        return false;
+    ITfContext *top = nullptr;
+    bool same = false;
+    if (SUCCEEDED(focus->GetTop(&top)) && top)
+        same = (top == pic);
+    if (top)
+        top->Release();
+    focus->Release();
+    return same;
+}
+
+void CTextService::DiscardInFlightWord() {
+    if (cand_)
+        cand_->Close();
+    ITfContext *ctx = compCtx_ ? compCtx_ : lastCtx_;
+    if (composition_ && ctx)
+        CompositionEnd(ctx, L"");
+    hostFusedCopy_.clear();
+    hostInsertPending_ = false;
+    compText_.clear();
+    ComposeReset();
+}
+
 STDMETHODIMP CTextService::OnTestKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lParam, BOOL *pfEat) {
     (void)lParam;
     /* The previous key's deferred doc write runs before this key is
      * classified - a keystroke storm must not reorder the doc writes
      * behind the engine state. */
     FlushPendingDocWrites();
+    /* A new classification invalidates the previous test-phase feed (the
+     * host may not have called OnKeyDown for it). */
+    testDeclinedKey_ = 0;
+    /* Issue #420: without a focused edit context the key belongs to the app
+     * unchanged - do not feed the layer and do not claim it. The same early
+     * answer runs before every key class (Ctrl/Alt chords and passage keys
+     * included), so every key takes the same path. */
+    if (!HasEditContextFocus(pic)) {
+        if (pfEat)
+            *pfEat = FALSE;
+        hunmin_logger.log(" no edit-context focus -> pass\n");
+        return S_OK;
+    }
     /* A key in another document must not consult notes recorded against the
      * previous one - the down phase repeats this in TrackKeyContext, and the
      * test phase reaches the boundary path (space, Enter) first. */
     SettleOldDocumentNotes(pic);
-    /* A new classification invalidates the previous test-phase feed (the
-     * host may not have called OnKeyDown for it). */
-    testDeclinedKey_ = 0;
     /* Editor hint (#344): a secure field is raw input in BOTH phases. The
      * host never calls down after a test-phase claim here, so the decision
      * and the purge must be identical in the two handlers. */
@@ -175,6 +227,15 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lPar
     /* Same entry flush as the test phase: whichever callback the host
      * reaches first settles the previous key's doc write. */
     FlushPendingDocWrites();
+    /* Issue #420: the same no-focus pass as OnTestKeyDown, before every key
+     * class (modifier/passage/chord and composition alike). */
+    if (!HasEditContextFocus(pic)) {
+        testDeclinedKey_ = 0;
+        if (pfEat)
+            *pfEat = FALSE;
+        hunmin_logger.log(" no edit-context focus -> pass\n");
+        return S_OK;
+    }
     if (HintBypass(pic)) {
         if (pfEat)
             *pfEat = FALSE;

@@ -201,3 +201,97 @@ TEST_F(PassthroughBoundaryTest, FocusSwitchWithinTheSameDocumentStillReAdopts) {
     next->Release();
     Teardown();
 }
+
+/* Issue #420 (tier F1): the recorded run was keys arriving for a document
+ * whose context was not the top of the focused document manager (the live log
+ * shows TM-OnSetFocus alternating between two document managers and every key
+ * consumed without a write). The required behaviour: while no edit context has
+ * keyboard focus the key reaches the host unchanged (not eaten, not fed to the
+ * layer, no composition), and the layer holds nothing for the next focused key
+ * to release. */
+TEST_F(PassthroughBoundaryTest, KeysForAnUnfocusedDocumentPassThroughAndAreNotBuffered) {
+    _putenv_s("HUNMIN_TSF_TOGGLE_KEYS", "v1:21:0");
+    Begin();
+    tsfmock::MockContext *otherCtx = new tsfmock::MockContext();
+    tsfmock::MockDocumentMgr *otherDm = new tsfmock::MockDocumentMgr(otherCtx);
+    otherCtx->AddRef();
+    ASSERT_EQ(tm->SetFocus(otherDm), S_OK) << "focus moves to another document";
+
+    const WPARAM unfocused[] = {'H', 'F', 'W', 'L'};
+    for (WPARAM vk : unfocused) {
+        BOOL testEat = TRUE, downEat = TRUE;
+        svc->OnTestKeyDown(ctx, vk, 0, &testEat);
+        svc->OnKeyDown(ctx, vk, 0, &downEat);
+        EXPECT_EQ(testEat, FALSE) << "key " << (unsigned long)vk << " must pass the test phase unclaimed";
+        EXPECT_EQ(downEat, FALSE) << "key " << (unsigned long)vk << " must pass the down phase unclaimed";
+        if (!testEat && !downEat)
+            ++ctx->keyForwards;
+    }
+    EXPECT_EQ(ctx->keyForwards, 4) << "every key that arrived without focus reached the host unchanged";
+    EXPECT_TRUE(ctx->doc.empty()) << "no composition text was written while unfocused";
+    EXPECT_EQ(ctx->compositionStarts, 0) << "no composition started while unfocused";
+    EXPECT_FALSE(Snap().candActive) << "no candidate window opened while unfocused";
+    EXPECT_TRUE(Snap().display.empty()) << "the layer holds no display after unfocused keys";
+    EXPECT_TRUE(Snap().finished.empty()) << "the layer holds no finished word after unfocused keys";
+    EXPECT_TRUE(Snap().composing.empty()) << "the layer holds no in-flight syllable after unfocused keys";
+
+    /* Focus returns to the key's document: the first focused key starts a
+     * fresh one-character composition, releasing no buffered display. */
+    ASSERT_EQ(tm->SetFocus(dm), S_OK) << "focus returns to the original document";
+    BOOL testEat = TRUE, downEat = TRUE;
+    svc->OnTestKeyDown(ctx, 'R', 0, &testEat);
+    svc->OnKeyDown(ctx, 'R', 0, &downEat);
+    EXPECT_EQ(testEat, TRUE) << "the focused composing key is claimed";
+    EXPECT_EQ(downEat, TRUE) << "the focused composing key is consumed";
+    EXPECT_EQ(ctx->compositionStarts, 1) << "the first focused key starts one fresh composition";
+    EXPECT_EQ(Snap().display, utf8Of("\xE3\x84\xB1"))
+        << "the composition shows one character, not a buffered display released into it";
+    EXPECT_EQ(Snap().finished, std::wstring()) << "nothing was held before the focused key";
+    EXPECT_EQ(ctx->doc, utf8Of("\xE3\x84\xB1")) << "the fresh composition holds one character in the document";
+
+    otherDm->Release();
+    otherCtx->Release();
+    Teardown();
+}
+
+/* Issue #420: when keystroke focus leaves the TIP with a word in flight, the
+ * word's composition state ends without writing it, keys that arrive while it
+ * is gone pass through unchanged, and focus returning starts clean. */
+TEST_F(PassthroughBoundaryTest, KeystrokeFocusLossDiscardsInFlightWordWithoutWriting) {
+    _putenv_s("HUNMIN_TSF_TOGGLE_KEYS", "v1:21:0");
+    Begin();
+    ASSERT_EQ(tm->SetFocus(dm), S_OK);
+    Type("r"); /* dubeolsik: ㄱ composing */
+    ASSERT_FALSE(Snap().display.empty()) << "a word is in flight before focus leaves";
+    ASSERT_EQ(ctx->compositionStarts, 1);
+
+    svc->OnSetFocus(FALSE); /* ITfKeyEventSink::OnSetFocus(FALSE) */
+    EXPECT_TRUE(Snap().display.empty()) << "the in-flight word was discarded, not kept";
+    EXPECT_EQ(ctx->compositionEnds, 1) << "the live composition was ended";
+    EXPECT_TRUE(ctx->compositionText.empty()) << "it ended without writing the word";
+    EXPECT_TRUE(ctx->doc.empty()) << "nothing was delivered to the document";
+
+    for (WPARAM vk : {WPARAM('H'), WPARAM('F')}) {
+        BOOL testEat = TRUE, downEat = TRUE;
+        svc->OnTestKeyDown(ctx, vk, 0, &testEat);
+        svc->OnKeyDown(ctx, vk, 0, &downEat);
+        EXPECT_EQ(testEat, FALSE);
+        EXPECT_EQ(downEat, FALSE);
+        if (!testEat && !downEat)
+            ++ctx->keyForwards;
+    }
+    EXPECT_EQ(ctx->keyForwards, 2) << "keys while the keystroke sink has no focus pass through";
+    EXPECT_TRUE(Snap().display.empty()) << "no unfocused key was composed";
+
+    svc->OnSetFocus(TRUE);
+    BOOL testEat = TRUE, downEat = TRUE;
+    svc->OnTestKeyDown(ctx, 'S', 0, &testEat);
+    svc->OnKeyDown(ctx, 'S', 0, &downEat);
+    EXPECT_EQ(testEat, TRUE);
+    EXPECT_EQ(downEat, TRUE);
+    EXPECT_EQ(ctx->compositionStarts, 2) << "the first focused key starts a fresh composition";
+    EXPECT_EQ(Snap().display, utf8Of("\xE3\x84\xB4"))
+        << "one fresh character, not the discarded word released later";
+    EXPECT_TRUE(Snap().finished.empty()) << "nothing buffered from before focus left";
+    Teardown();
+}

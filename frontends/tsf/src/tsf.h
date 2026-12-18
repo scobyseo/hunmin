@@ -364,6 +364,13 @@ public:
      * doc write. */
     void TrackKeyContext(ITfContext *pic);
     void SettleOldDocumentNotes(ITfContext *pic);
+    /* Issue #420: whether this key's context is the top context of the
+     * thread manager's focused document, with the keystroke sink still
+     * focused. Both key phases ask this before claiming or feeding. */
+    bool HasEditContextFocus(ITfContext *pic);
+    /* Drop the in-flight word and any live composition without delivering
+     * or judging it (keystroke focus loss, issue #420). */
+    void DiscardInFlightWord();
     void FlushPendingDocWrites() { delivery_->FlushPending(); }
     /* Read GUID_PROP_INPUTSCOPE through the shared mapping and apply the
      * shared pure policy. A bypass purges the in-flight composition here,
@@ -473,6 +480,9 @@ private:
     RECT preeditRect_;
     bool hasPreeditRect_;
     ITfContext *lastCtx_;
+    /* Issue #420: ITfKeyEventSink::OnSetFocus(FALSE) clears this; TRUE sets
+     * it. A key arriving while it is clear passes through untouched. */
+    bool keyFocus_ = true;
     hunmin_editor_hint editorHint_ = HUNMIN_EDITOR_HINT_NONE;
 
     /* Native composition preedit (issue #98): the ITfComposition the
