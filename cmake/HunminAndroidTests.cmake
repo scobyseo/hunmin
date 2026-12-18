@@ -8,7 +8,10 @@ if(JAVA_EXECUTABLE AND DEFINED ENV{ANDROID_HOME})
   hunmin_android_shell_command(HUNMIN_ANDROID_E1_COMMAND engine-android-e1 ${CMAKE_CURRENT_SOURCE_DIR}/tools/android-unit.sh)
   hunmin_add_test(NAME engine-android-e1 COMMAND ${HUNMIN_ANDROID_E1_COMMAND} LABELS tier-E1 slow SKIP_RETURN_CODE 77 TIMEOUT 900 RUN_SERIAL TRUE)
   hunmin_add_test(NAME builds-android COMMAND ${CMAKE_COMMAND} -E chdir ${CMAKE_CURRENT_SOURCE_DIR}/frontends/android $<IF:$<BOOL:$<PLATFORM_ID:Windows>>,gradlew.bat,./gradlew> --no-daemon assembleDebug LABELS guard SKIP_RETURN_CODE 77 TIMEOUT 900)
-  set_tests_properties(builds-android PROPERTIES COST 60.0)
+  # Measured 2026-12-19: overlapping this Gradle/native build with the CPU-heavy
+  # long tests doubled both (builds-android 29 -> 98 s, frontend-mutations 25
+  # -> 54 s, docs-lint 19 -> 31 s) and lengthened ctest, so it stays alone.
+  set_tests_properties(builds-android PROPERTIES COST 60.0 RUN_SERIAL TRUE)
   if(WIN32 AND HUNMIN_BASH_EXECUTABLE)
     hunmin_add_test(NAME android-mutations COMMAND ${CMAKE_COMMAND} -E env HUNMIN_MUTATION_STRATEGY=sandbox HUNMIN_BUILD_DIR=${CMAKE_BINARY_DIR} HUNMIN_CMAKE=${CMAKE_COMMAND} ${HUNMIN_BASH_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/android-mutations.sh LABELS tier-E1 mutation slow SKIP_RETURN_CODE 77 TIMEOUT 1800)
   elseif(WIN32)
