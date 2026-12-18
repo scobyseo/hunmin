@@ -302,11 +302,20 @@ public:
                         caret->Release();
                     }
                 } else {
-                    TF_SELECTION ns = {};
-                    ns.range = range;
-                    ns.style.ase = TF_AE_END;
-                    ns.style.fInterimChar = FALSE;
-                    ctx_->SetSelection(ec, 1, &ns);
+                    /* SCRATCH (#412 range experiment): set the selection with a
+                     * clone collapsed at the end instead of the composition's own
+                     * range, so a host adjusting the selection cannot move the
+                     * range the next session reads with GetRange(). */
+                    ITfRange *caret = nullptr;
+                    if (SUCCEEDED(range->Clone(&caret)) && caret) {
+                        caret->Collapse(ec, TF_ANCHOR_END);
+                        TF_SELECTION ns = {};
+                        ns.range = caret;
+                        ns.style.ase = TF_AE_END;
+                        ns.style.fInterimChar = FALSE;
+                        ctx_->SetSelection(ec, 1, &ns);
+                        caret->Release();
+                    }
                 }
                 range->Release();
             }
