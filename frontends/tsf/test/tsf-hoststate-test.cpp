@@ -69,9 +69,19 @@ struct HostStateCapture {
     }
 };
 
+static std::string StripTimestamp(const std::string &line) {
+    if (line.size() > 2 && line[0] == 't' && line[1] == '=') {
+        const size_t sp = line.find(' ');
+        if (sp != std::string::npos)
+            return line.substr(sp + 1);
+    }
+    return line;
+}
+
 struct ParsedState {
     std::string tag;
     std::string phase;
+    long long tms = -1;
     long pid = -1;
     long doclen = -1;
     long selStart = -1;
@@ -88,10 +98,15 @@ bool ParseStateLine(const std::string &line, ParsedState *out) {
     char phase[64] = {0};
     long pid = -1, doclen = -1, ss = -1, se = -1, cs = -1, ce = -1, textlen = -1;
     int end = 0;
-    const int got = std::sscanf(line.c_str(), "%31s pid=%ld doclen=%ld sel=[%ld,%ld) comp=[%ld,%ld) textlen=%ld phase=%63s%n", tag, &pid,
+    const std::string body = StripTimestamp(line);
+    long long tms = -1;
+    if (body.size() != line.size())
+        tms = std::strtoll(line.c_str() + 2, nullptr, 10);
+    const int got = std::sscanf(body.c_str(), "%31s pid=%ld doclen=%ld sel=[%ld,%ld) comp=[%ld,%ld) textlen=%ld phase=%63s%n", tag, &pid,
                                 &doclen, &ss, &se, &cs, &ce, &textlen, phase, &end);
-    if (got != 9 || end < 0 || (size_t)end != line.size())
+    if (got != 9 || end < 0 || (size_t)end != body.size())
         return false;
+    out->tms = tms;
     out->tag = tag;
     out->phase = phase;
     out->pid = pid;
@@ -142,11 +157,17 @@ TEST_F(HostStateLogTest, BackspaceAndCompositionLinesAreParseable) {
     bool haveBefore = false, haveAfter = false, sawDeclined = false;
     long beforeDoclen = -1, afterDoclen = -1;
     std::string sampleBs, sampleComp;
+    int stampedStates = 0;
+    long long lastTms = -1;
 
     for (const std::string &line : lines) {
         ParsedState st;
         if (!ParseStateLine(line, &st))
             continue;
+        if (st.tms >= 0 && st.tms >= lastTms) {
+            ++stampedStates;
+            lastTms = st.tms;
+        }
         if (st.tag == "bs-state") {
             ++bsLines;
             if (sampleBs.empty())
@@ -179,6 +200,7 @@ TEST_F(HostStateLogTest, BackspaceAndCompositionLinesAreParseable) {
     EXPECT_TRUE(haveAfter) << "no bs-state after-write line for the consumed BackSpace";
     EXPECT_LE(afterDoclen, beforeDoclen) << "doclen grew across the consumed BackSpace (before=" << beforeDoclen << " after=" << afterDoclen << ")";
     EXPECT_TRUE(sawDeclined) << "no declined-pass bs-state line for the forwarded BackSpace";
+    EXPECT_GE(stampedStates, bsNonNegative + compNonNegative) << "every state line carries a monotonic t= ms timestamp";
 
     Teardown();
 }
@@ -221,20 +243,23 @@ TEST_F(HostStateLogTest, EnglishWordToggleFirstHangulLogsPassAndFirstKeyState) {
     int adopted = -1, pending = -1;
     long covered = -999, adoptedLen = -1;
     std::string gethr;
+    bool firstKeyStamped = false;
     for (const std::string &line : lines) {
-        if (line.rfind("pass-state ", 0) == 0) {
+        const std::string body = StripTimestamp(line);
+        if (body.rfind("pass-state ", 0) == 0) {
             ++passLines;
             ParsedState st;
             /* pass-state uses the shared host-state format (phase=english).
              * No composition is open in English mode, so comp may be [-1,-1). */
-            if (ParseStateLine(line, &st) && st.pid > 0 && st.doclen >= 0 && st.selStart >= 0 && st.selEnd >= 0)
+            if (ParseStateLine(line, &st) && st.tms >= 0 && st.pid > 0 && st.doclen >= 0 && st.selStart >= 0 && st.selEnd >= 0)
                 passParseable = true;
-        } else if (line.rfind("comp-state ", 0) == 0 && line.find("phase=first-key") != std::string::npos) {
+        } else if (body.rfind("comp-state ", 0) == 0 && body.find("phase=first-key") != std::string::npos) {
             ++firstKeyLines;
+            firstKeyStamped = line.size() > 2 && line[0] == 't' && line[1] == '=';
             char hr[16] = {0};
             long selS = -1, selE = -1, cs = -1, ce = -1, doclen = -1, textlen = -1;
             const int got = std::sscanf(
-                line.c_str(),
+                body.c_str(),
                 "comp-state pid=%*lu doclen=%ld sel=[%ld,%ld) comp=[%ld,%ld) textlen=%ld phase=first-key "
                 "adopted=%d adoptedlen=%ld pending=%d gethr=%15s covered=%ld start=[%ld,%ld)",
                 &doclen, &selS, &selE, &cs, &ce, &textlen, &adopted, &adoptedLen, &pending, hr, &covered,
@@ -264,7 +289,35 @@ TEST_F(HostStateLogTest, EnglishWordToggleFirstHangulLogsPassAndFirstKeyState) {
     EXPECT_EQ(startStart, lenBeforeHangul) << "offset passed to StartComposition";
     EXPECT_EQ(startEnd, lenBeforeHangul) << "offset passed to StartComposition";
     EXPECT_FALSE(gethr.empty()) << "gethr token present";
+    EXPECT_TRUE(firstKeyStamped) << "first-key line carries a t= ms timestamp";
 
+    Teardown();
+}
+
+/* Issue #412 second live instance: after the first composition write, the host
+ * reports a collapsed selection at the composition START instead of the
+ * composition range. The next key must still replace only the composition range
+ * and leave the character before it untouched. */
+TEST_F(HostStateLogTest, CollapsedSelectionAtCompositionStartPreservesPrecedingText) {
+    Begin();
+    HostInsert("X");
+    ASSERT_EQ(ctx->doc, std::wstring(L"X")) << "one host-owned character before the composition";
+    const size_t before = ctx->doc.size();
+
+    Key('R'); /* dubeolsik: first composition key writes one character at the caret */
+    ASSERT_EQ(ctx->doc.size(), before + 1) << "first write adds the composition text";
+    ASSERT_EQ(Snap().composition != nullptr, true) << "composition is open";
+
+    /* The host reports a collapsed caret at the composition START for the next key. */
+    tsfmock::MockRange *caret = new tsfmock::MockRange(ctx, (LONG)before, (LONG)before);
+    TF_SELECTION sel = {};
+    sel.range = caret;
+    ASSERT_EQ(ctx->SetSelection(tsfmock::MockContext::kCookie, 1, &sel), S_OK);
+    caret->Release();
+
+    Key('K'); /* second key rewrites the composition text (same length: one syllable) */
+    EXPECT_EQ(ctx->doc.size(), before + 1) << "second write must replace only the composition range";
+    EXPECT_EQ(ctx->doc.substr(0, before), std::wstring(L"X")) << "the character before the composition stays";
     Teardown();
 }
 
