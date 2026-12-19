@@ -917,6 +917,14 @@ jobs:
         run: |
           start=$SECONDS
           export FETCHCONTENT_SOURCE_DIR_GOOGLETEST="$HOME/googletest-src"
+          # dpkg-buildpackage runs debian/rules under fakeroot (euid 0), where
+          # rustup no longer reads the runner's $HOME/.rustup default set by
+          # dtolnay/rust-toolchain@stable and reports no default toolchain
+          # (measured: workflow_dispatch 50502114133, job 155827569876). Pin
+          # both rustup and cargo homes explicitly so the fakeroot build finds
+          # the installed stable toolchain.
+          export RUSTUP_HOME="$HOME/.rustup"
+          export CARGO_HOME="$HOME/.cargo"
           dpkg-buildpackage -us -uc -b
           echo "=== dpkg-buildpackage (noble) wall time: $((SECONDS-start)) s ==="
       - name: What the package contains
@@ -1070,6 +1078,10 @@ jobs:
         # there, and debian/rules skips building the test binaries under it.
         run: |
           start=$SECONDS
+          # Same fakeroot rustup-home issue as the deb job: pin the runner's
+          # installed toolchain home before dpkg-buildpackage switches to euid 0.
+          export RUSTUP_HOME="$HOME/.rustup"
+          export CARGO_HOME="$HOME/.cargo"
           DEB_BUILD_OPTIONS="parallel=4 nocheck" \
             dpkg-buildpackage -us -uc -b -Pnobilus
           echo "=== dpkg-buildpackage (jammy, nobilus) wall time: $((SECONDS-start)) s ==="
