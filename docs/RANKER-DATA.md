@@ -45,6 +45,13 @@ The builder reads only the four directories passed as arguments. **The
 maintainer's own logs are not part of this base set and are not read by the
 builder** (personal-data rule); there is no log path argument.
 
+The builder also accepts an optional `--context-windows w1,w3,segment` that
+attaches preceding-word context features to each pair from the sentence order
+of the public sources; with the option absent (the default) none of the
+context columns are written and the output is byte-identical to the round-3
+build. The option, its per-word features, its counts and the round-4
+measurement using it are recorded in `docs/INTENT-RANKING.md` R4.1.
+
 ## Sources and licences
 
 Every file under the four input roots is inventoried by the tool. The nine
