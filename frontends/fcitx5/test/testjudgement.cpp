@@ -400,6 +400,29 @@ static void scheduleEvent(Instance *instance) {
             std::printf("  %s %s\n", ok ? "ok  " : "FAIL", c.name.c_str());
             if (!ok) failed++;
         }
+        /* Issue #398: a BackSpace consumed in the in-flight syllable must not
+         * leave its deleted keys in the judgement or delivery replay. Same
+         * input as the engine regression: `go\\b ` leaves ㅎ, `the\\b\\b ` leaves ㅅ. */
+        auto runBackspace = [&](const char *name, const char *keys,
+                                std::vector<std::string> steps) {
+            Case c;
+            c.name = name;
+            c.layout = "dubeolsik";
+            c.mode = "hangul";
+            c.modeAfter = "hangul";
+            c.keys = keys;
+            c.autoswitch = 1;
+            c.stepCommits = steps;
+            c.hasProbe = true;
+            c.probeKeys = "k ";
+            c.probeHangul = "\xE3\x85\x8F"; /* ㅏ */
+            c.probeLatin = "k";
+            const bool ok = runCase(uuid, c, skipped);
+            std::printf("  %s %s\n", ok ? "ok  " : "FAIL", c.name.c_str());
+            if (!ok) failed++;
+        };
+        runBackspace("backspace-go", "go\\b ", {"", "", "", "\xE3\x85\x8E"});
+        runBackspace("backspace-the-twice", "the\\b\\b ", {"", "", "", "", "", "\xE3\x85\x85"});
 
         std::printf("testjudgement: %zu ran, %d skipped, %d failed\n", cases.size() - skipped, skipped, failed);
         g_failed = failed;

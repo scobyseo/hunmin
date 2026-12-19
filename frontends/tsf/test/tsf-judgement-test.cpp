@@ -434,4 +434,37 @@ TEST_F(TsfJudgementTest, CorpusReplayInterim) {
         RunCase(this, c, true);
 }
 
+TEST_F(TsfJudgementTest, BackspaceDeletesKeysFromTheJudgementAndDelivery) {
+    /* Issue #398: a BackSpace consumed in the in-flight syllable edits the
+     * composing word; its deleted keys must not remain in the judgement or
+     * delivery replay. `go` is 해 -> ㅎ after one BackSpace; `the` is 솓 -> ㅅ
+     * after two. */
+    struct Raw {
+        const char *name;
+        const char *keys;
+        const char *remaining;
+    } raws[] = {
+        {"backspace-go", "go\\b ", "\xE3\x85\x8E"},            /* ㅎ */
+        {"backspace-the-twice", "the\\b\\b ", "\xE3\x85\x85"}, /* ㅅ */
+    };
+    for (const Raw &r : raws) {
+        CorpusCase c;
+        c.name = r.name;
+        c.layout = "dubeolsik";
+        c.latin = "us-qwerty";
+        c.mode = "hangul";
+        c.keys = r.keys;
+        c.modeAfter = "hangul";
+        c.commit = r.remaining;
+        c.autoswitch = 1;
+        c.judgedCount = 0;
+        c.hasProbe = true;
+        c.probeKeys = "k ";
+        c.probeHangul = "\xE3\x85\x8F"; /* ㅏ */
+        c.probeLatin = "k";
+        RunCase(this, c, false);
+        RunCase(this, c, true);
+    }
+}
+
 } // namespace
