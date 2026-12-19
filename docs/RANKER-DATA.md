@@ -52,6 +52,15 @@ context columns are written and the output is byte-identical to the round-3
 build. The option, its per-word features, its counts and the round-4
 measurement using it are recorded in `docs/INTENT-RANKING.md` R4.1.
 
+The optional `--two-channel-keys` flag renders every example's physical key
+prefix through both layouts: `char_ids` keeps the NFD Hangul-layout reading and
+`latin_ids` carries the NFD Latin-layout (us-qwerty) reading of the same keys,
+both indexed by the union vocabulary in `vocab.json`. It can be combined with
+`--context-windows` (round 5 uses `w1,w3,segment`). With the flag absent the
+default and context-only outputs remain byte-identical to the round-4 builds.
+The two-channel pairs and their counts are recorded in `docs/INTENT-RANKING.md`
+R5.1.
+
 ## Sources and licences
 
 Every file under the four input roots is inventoried by the tool. The nine
