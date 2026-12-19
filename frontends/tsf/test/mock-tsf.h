@@ -338,6 +338,9 @@ public:
     std::wstring doc; // the client document text
     std::vector<std::wstring> insertions; // one entry per NON-composition SetText, in order
     int sessionCount = 0;
+    /* Issue #420: keys the harness observed passed through unclaimed in both
+     * phases (the mock's key-forward counter). */
+    int keyForwards = 0;
     /* The document manager this context belongs to (issue #401): two contexts
      * of ONE document share it, two documents do not. Set by MockDocumentMgr's
      * constructor; a test models a second view of the same document by
@@ -833,8 +836,33 @@ public:
     TSF_MOCK_STUB(Deactivate, void)
     TSF_MOCK_STUB(CreateDocumentMgr, ITfDocumentMgr **ppdim)
     TSF_MOCK_STUB(EnumDocumentMgrs, IEnumTfDocumentMgrs **ppEnum)
-    TSF_MOCK_STUB(GetFocus, ITfDocumentMgr **ppdimFocus)
-    TSF_MOCK_STUB(SetFocus, ITfDocumentMgr *pdimFocus)
+    /* Issue #420: document focus as the thread manager reports it. Not
+     * modelled until SetFocus is called, so older cases whose adaptation is
+     * not about focus keep the pre-focus-manager behaviour (GetFocus answers
+     * E_NOTIMPL and the adapter treats an unanswerable host as focused). */
+    ITfDocumentMgr *focusDm_ = nullptr;
+    bool focusModelled_ = false;
+    STDMETHOD(GetFocus)(ITfDocumentMgr **ppdimFocus) override {
+        if (!ppdimFocus)
+            return E_INVALIDARG;
+        if (!focusModelled_)
+            return E_NOTIMPL;
+        *ppdimFocus = focusDm_;
+        if (focusDm_)
+            focusDm_->AddRef();
+        return S_OK;
+    }
+    STDMETHOD(SetFocus)(ITfDocumentMgr *pdimFocus) override {
+        if (focusDm_ != pdimFocus) {
+            if (pdimFocus)
+                pdimFocus->AddRef();
+            if (focusDm_)
+                focusDm_->Release();
+            focusDm_ = pdimFocus;
+        }
+        focusModelled_ = true;
+        return S_OK;
+    }
     TSF_MOCK_STUB(AssociateFocus, HWND hwnd, ITfDocumentMgr *pdimNew, ITfDocumentMgr **ppdimPrev)
     TSF_MOCK_STUB(IsThreadFocus, BOOL *pfThreadFocus)
     TSF_MOCK_STUB(GetFunctionProvider, REFCLSID clsid, ITfFunctionProvider **ppFuncProv)
@@ -854,7 +882,10 @@ public:
     TSF_MOCK_STUB(SimulatePreservedKey, ITfContext *pic, REFGUID rguid, BOOL *pfEaten)
 
 private:
-    ~MockThreadMgr() = default;
+    ~MockThreadMgr() {
+        if (focusDm_)
+            focusDm_->Release();
+    }
     IUnknown *eventSink_ = nullptr;
 };
 

@@ -543,6 +543,7 @@ void CTextService::DetectLegacyMode() {
 STDMETHODIMP CTextService::Activate(ITfThreadMgr *ptm, TfClientId tid) {
     threadMgr_ = ptm;
     clientId_ = tid;
+    keyFocus_ = true;
     if (ptm)
         ptm->AddRef();
     hunmin_logger.log("Activate pid=%lu tid=%u\n", (unsigned long)GetCurrentProcessId(), (unsigned)tid);
@@ -673,7 +674,9 @@ STDMETHODIMP CTextService::OnPopContext(ITfContext *pic) {
 
 STDMETHODIMP CTextService::OnSetFocus(BOOL fFocus) {
     hunmin_logger.log("KS-OnSetFocus fFocus=%d modePid=%lu\n", (int)fFocus, (unsigned long)GetCurrentProcessId());
-    (void)fFocus;
+    keyFocus_ = fFocus != FALSE;
+    if (!fFocus)
+        DiscardInFlightWord();
     return S_OK;
 }
 
