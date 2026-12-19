@@ -39,6 +39,11 @@ hunmin_add_test(NAME modes-gates-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE
 # The stem+particle probe (docs/MODES-MEASUREMENT.md §1.5): its tokeniser must
 # keep splitting IBM은 and refusing PC방, and needs no dump or engine to say so.
 hunmin_add_test(NAME modes-mixed-tokens-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/modes-mixed-tokens.py --selfcheck LABELS tier-G)
+# Ranker base training data (issue #430): inventory, licences and counts by
+# class on a synthetic fixture; needs hunmin-sim and layout data, no corpus
+# and never the maintainer's logs.
+hunmin_add_test(NAME ranker-base-data-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/build-ranker-base-data.py --selfcheck --sim $<TARGET_FILE:hunmin-sim> --data ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/data LABELS tier-G SKIP_RETURN_CODE 77)
+set_tests_properties(ranker-base-data-selfcheck PROPERTIES COST 2.5)
 # The rewrite collector (Track 2): must record a judgement-driven rewrite and
 # stay silent on a kept word. Needs the built layer, no corpus.
 hunmin_add_test(NAME modes-rewrites-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/modes-rewrites.py --selfcheck --lib $<TARGET_FILE:hunmin> LABELS tier-G SKIP_RETURN_CODE 77)
