@@ -522,6 +522,20 @@ to the app; ALL clears the composition and sends Ctrl+A then DEL as key events
 least destructive) — provisional, the maintainer may choose another. The
 setting lives in the settings window's 키패드 section.
 
+SYLLABLE ruling (#400, 2026-12-19, candidate B with measurement C, verbatim):
+
+> "B와 C를 함께 하자. B로 해소될 것으로 생각하고 있지만, 그게 사실인지는 네가
+> 파악할 수 있어야지."
+
+So when the last unit of the composing display is a trailing bare consonant
+jamo after a complete Hangul syllable (the measured `한ㄴ` shape), one SYLLABLE
+action removes that jamo and the preceding complete syllable together; a
+complete syllable with no such trailing bare jamo still removes one syllable.
+The `ui: delete` record carries `chars_before`/`chars_after`/`dels_sent` so a
+real SYLLABLE capture (`meta.settings.delete_unit: "syllable"`) can show
+whether an action crossed (`chars_before - chars_after >= 2`) and whether the
+pattern was resolved.
+
 Also recorded (maintainer, 2026-11-22, verbatim): "long-press도 swipe-up도
 동작하지 않아." — measured fact: those gestures are #312's scope and are not
 wired; KP13 draws their hints. This entry does not pull #312 forward; it records

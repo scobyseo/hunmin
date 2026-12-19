@@ -1665,22 +1665,25 @@ class HunminInputMethodService : InputMethodService() {
                 // or the app deletes one character.
                 dispatchTouchKey(KeyEvent.KEYCODE_DEL, 0)
             DeleteUnit.SYLLABLE -> {
-                // Remove the last syllable of the composing display, jamo by
-                // jamo, STOPPING when it is gone: one DEL too many would commit
-                // the buffered word and delete into it (measured on the AVD:
-                // ㅎ곈디 -> ㅎ곈ㄷ -> ㅎ곈, and a third DEL eats 곈). The jamo
-                // count comes from NFD of the syllable, not a guess.
+                // Remove one syllable of the composing display, jamo by jamo,
+                // STOPPING when its target is gone: one DEL too many would
+                // commit the buffered word and delete into it (measured on the
+                // AVD: ㅎ곈디 -> ㅎ곈ㄷ -> ㅎ곈, and a third DEL eats 곈).
+                // #400 ruling (2026-12-19, B): when the last unit is a bare
+                // consonant jamo after a complete syllable (the measured `한ㄴ`
+                // shape), the target also removes that preceding syllable, so
+                // one action clears both. The jamo bound comes from NFD, not a
+                // guess; chars_before - chars_after in the trace tells the
+                // analysis whether one action crossed the syllable boundary.
                 val display = e?.preedit() ?: ""
                 if (display.isEmpty()) {
                     dispatchTouchKey(KeyEvent.KEYCODE_DEL, 0)
                     UiTraceRecorder.delete(unit.pref, path, 0, e?.preedit()?.length ?: 0, 1, 0)
                     return
                 }
-                val target = display.dropLast(1)
-                val last = display.last()
-                val max = if (last in '\uAC00'..'\uD7A3') {
-                    java.text.Normalizer.normalize(last.toString(), java.text.Normalizer.Form.NFD).length
-                } else 1
+                val target = DeleteUnit.syllableDeleteTarget(display)
+                val max = DeleteUnit.syllableDeleteDelBound(display)
+                val lastJamo = DeleteUnit.lastCharJamoCount(display)
                 var cur = display
                 var i = 0
                 while (i < max && cur.isNotEmpty() && cur != target) {
@@ -1688,7 +1691,7 @@ class HunminInputMethodService : InputMethodService() {
                     cur = e?.preedit() ?: ""
                     i++
                 }
-                UiTraceRecorder.delete(unit.pref, path, charsBefore, cur.length, i, max)
+                UiTraceRecorder.delete(unit.pref, path, charsBefore, cur.length, i, lastJamo)
             }
             DeleteUnit.WORD ->
                 if (e != null && e.preedit().isNotEmpty()) {
