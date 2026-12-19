@@ -1378,3 +1378,18 @@ scripts (`train_round4.py`, `train_round4_gpu.py`, `eval_round4.py`,
 `meta.json`. The document check is
 `python3 tools/docs-lint.py --build-dir build` (exit 0 in the configured
 worktree).
+
+### R4.5 What the autoswitch contributed to the test set
+
+The round-2 snapshot's test sessions (4–6; 9,223 events and the same 56
+wrong-mode points) carry no `judged` field on any event, and no `lang` key
+events; the English-passthrough line shape in all three sessions (117, 203 and
+142 single-character Latin lines with `consumed: false`) is the path taken when
+autoswitch is off, so no automatic judgement acted in any test segment. Of the
+56 wrong-mode points, **0** occurred in a mode the autoswitch had just switched
+to within the same segment, **56** occurred with the autoswitch having made no
+judgement in that segment, and **0** are ambiguous (three points sit after a
+space-boundary mode change, but with no `judged` field and autoswitch off that
+is a manual toggle; the preceding two-key word is also below the three-key
+judgement guard). All counts are `engine-measured` from the trace on this PC;
+no text is recorded.
