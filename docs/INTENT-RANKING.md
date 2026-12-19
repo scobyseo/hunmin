@@ -1655,3 +1655,295 @@ their `.meta.json` and training-result JSONs (`transformer_1m_two_channel_segmen
 `measure_latency_round5.py`, `context_features.py`, `log_context.py`).
 The document check is `python3 tools/docs-lint.py --build-dir build` (exit 0 in
 the configured worktree).
+
+## Round 6 (2026-12-20) — public split
+
+Status: **sixth-round measurement for issue #424, not a ruling.** The public
+train/evaluation split requested for the consolidated intent-ranking research
+was originally filed as #451 and #430 and is now part of #424. This section adds
+no behaviour, offer surface, record store, on-device learning, REQ id, SPEC
+entry, ABI change, layout-data change or golden change. The maintainer's own
+log and mail folder were not opened or read: all training, pretraining,
+evaluation and figures below use public data only. The artefacts and a top-level
+`meta.json` live outside the repository in
+`C:/Users/pc/hunmin-measurements/intent-ranking-round6-2026-12-20/`; the split
+dataset lives in
+`C:/Users/pc/hunmin-measurements/ranker-base-split-2026-12-20/`.
+
+**Premise correction.** At the start of this work, `origin/master` did not
+carry the `--context-windows` or `--two-channel-keys` builder options named in
+the task inputs: they were on the open #446 branch (`scobyseo/task/444-round5-keylevel-gpu`,
+which includes the #437 context-window commit). This branch merges that branch
+(commit `91daa89`) as a prerequisite; the final PR diff shrinks once #446 and
+#443 merge.
+
+### R6.1 Split protocol and builder option
+
+`tools/build-ranker-base-data.py` gained `--holdout-seed` (default 451) and
+`--holdout-proportion`, which takes a bare fraction or comma-separated
+`source=fraction`/`default=fraction` entries. Document-bearing sources and their
+units are fixed in the tool and recorded in `meta.json`:
+
+| source | document unit |
+|---|---|
+| `kowiki-sentences` | ns0 page in `kowiki.xml` |
+| `kowiki-intros` | JSONL intro record (one Wikipedia page) |
+| `aihub-sentences` | `TS1.zip` JSON member (one AI Hub sentence document) |
+| `tldr-en`, `tldr-ko` | `.md` page (outside / under `pages.ko`) |
+| `man-pages` | manual page tar member |
+| `python-docs` | module-index table row (documentation section) |
+| `rust-std` | std index item entry (documentation section) |
+| `requests`, `flask` | Python source file (`.py` member) |
+| `dotfiles` | dotfile or configuration file tar member |
+| `stackexchange-unix`, `stackexchange-so` | question item (English prose document) |
+
+The six aggregate frequency-list sources (`aihub-ko`, `kowiki-clean`,
+`kfreq-words`, `kfreq-propernouns`, `kfreq-particles`, `kfreq-endings`) have no
+documents; they feed training only. A document is held out when
+`int(sha256(f"{seed}:{source}:{document_id}")[:16], 16) / 2^64 < proportion[source]`;
+the split is applied to documents before any token or pair is built. The actual
+build used **seed 451 and proportion 0.2 for every document-bearing source**
+(`--holdout-proportion default=0.2`). `--holdout-proportion` empty keeps the
+previous single-set build byte-identical; the existing selfcheck also covers
+the split option's lists, sha256, disjointness, determinism, task labels and
+leak check.
+
+The split lists are `train-documents.tsv` and `holdout-documents.tsv` with
+`source`, `document_id`, `sha256` and `unit`; the held-out list is also embedded
+in `meta.json`. **39,509 training documents** and **9,907 held-out documents**
+were written (the held-out list SHA-256 is `ec23509b…`, the training list
+`8f0c98f7…`). Per-source train / held-out document counts: `kowiki-sentences`
+164 / 36; `aihub-sentences` 35 / 5; `kowiki-intros` 215 / 56; `tldr-en`
+28,857 / 7,240; `tldr-ko` 5,543 / 1,432; `man-pages` 2,536 / 621;
+`python-docs` 297 / 76; `rust-std` 1,582 / 366; `requests` 30 / 7; `flask`
+62 / 21; `dotfiles` 28 / 7; `stackexchange-unix` 78 / 22; `stackexchange-so`
+82 / 18.
+
+The leak check compares every token form occurring in a held-out document with
+every token form used to build a training pair (and with the selected evaluation
+token forms). Training tokens are filtered against the held-out document
+token-form set, including the training-only frequency lists; 29,873 candidate
+token forms were excluded by that filter. **Leak check result: PASS — 12,940
+training pair token forms against 85,123 held-out document token forms, overlap
+0; selected evaluation token forms 15,801, overlap 0.** `leak-check.json` holds
+the same record.
+
+Pairs built from the training documents only: **123,228 pairs**, `56,872`
+Hangul / `19,628` Latin command / `26,418` Latin identifier / `20,310` Latin
+word, 13,015 token forms. Pairs built from the held-out documents only:
+**134,715 pairs**, `60,004` Hangul / `36,808` Latin command / `23,264` Latin
+identifier / `14,639` Latin word, 17,138 token forms. Both parts carry the
+two-channel columns and `w1,w3,segment` context columns; the shared union
+vocabulary has 185 characters. The held-out split is disjoint in documents and
+in token forms from everything trained on, which also makes the held-out score
+a harder vocabulary test than an ordinary random document split.
+
+### R6.2 The three evaluation tasks
+
+All metrics below are `engine-measured` on the held-out split; a design outputs
+class probabilities and is offered at a confidence threshold/order. Precision
+and recall are reported per class and macro-averaged at full coverage (argmax);
+micro accuracy is overall argmax accuracy. The precision-coverage curve offers
+the top-k points by maximum class probability at offer rates 5 %, 10 %, 25 %,
+50 %, 75 % and 100 %; precision is correct/offered and macro recall is the mean
+over classes of correct offered points divided by that class's held-out support.
+Full curves are in `round6-eval-results.json`; the tables show 10/25/50/75 %
+precision and 50/100 % macro recall.
+
+1. **Task 1 — script of the word in flight at each prefix (Hangul or Latin).**
+   Label: `hangul` or `latin` for each of the 134,715 held-out prefixes. Class
+   balance: Hangul **60,004 (44.54 %)**, Latin **74,711 (55.46 %)**.
+2. **Task 2 — kind of a Latin token (command / identifier / prose word).**
+   Latin held-out rows only (74,711 points). Label from the builder's source
+   class: command = `tldr-en` / `man-pages` / `dotfiles`; identifier =
+   `python-docs` / `rust-std` / `requests` / `flask`; prose word =
+   `stackexchange-unix` / `stackexchange-so`. Class balance: command
+   **36,808 (49.27 %)**, identifier **23,264 (31.14 %)**, prose **14,639
+   (19.59 %)**.
+3. **Task 3 — kind of the segment (command line / code / prose), with the
+   segment context.** Label from the held-out document's source group:
+   command-line = `tldr-en` / `tldr-ko` / `man-pages` / `dotfiles`; code =
+   `python-docs` / `rust-std` / `requests` / `flask`; prose =
+   `kowiki-sentences` / `kowiki-intros` / `aihub-sentences` /
+   `stackexchange-unix` / `stackexchange-so`. All 134,715 held-out prefixes
+   have a segment kind; class balance: command-line **51,494 (38.22 %)**,
+   code **23,264 (17.27 %)**, prose **59,957 (44.51 %)**. The 38,784
+   frequency-list training rows carry `none` and are excluded from task-3
+   training (84,444 document-sourced training points are used).
+
+Per-task limits. Task 1's Latin points are synthetic wrong-mode renderings of
+public tokens (not observed wrong-mode typing), and the classes are capped by
+the builder rather than sampled by real typing volume. Task 2's labels are
+source-kind labels, not per-token human annotations: the three source families
+differ in both vocabulary and document length, so a high score can partly
+reflect source form rather than token shape. Task 3's segment kind is a
+document/source-group label; every segment from one document carries the same
+label, so it measures whether the prefix and segment-context features identify
+the public register, not a human segment annotation. No task uses the
+maintainer's own typing distribution, and no task has a live candidate-window or
+offer event.
+
+### R6.3 Designs and training on the training part
+
+The five round-5 designs were trained on the training split only: prefix lookup
+table, fixed-feature linear scorer, two-channel character CNN, and two-channel
+1M transformer without and with pretraining. All use the `segment` context
+vector; the table and linear scorer use the Hangul channel plus segment context,
+and the CNN and transformer read both channels plus segment context. The
+neural designs are class-weighted and use the round-5 schedules (transformer 3
+epochs at lr 1e-3, CNN 8 epochs at lr 2e-3, batch 128, seed 424); the table and
+linear scorer are class-weighted on the same training rows. Pretraining used
+only training-document public sentences: 47,047 rendered sentences (265,637
+next-character sequences; 3,518,979 Hangul-channel and 3,611,201 Latin-channel
+characters; corpus SHA-256 `15eeae73…`), two epochs, 66.7 s training / 69.5 s
+wall on the paired Linux RTX 3070. Neural training and held-out scoring ran on
+that GPU; the table/linear/scorer builds, sentence extraction and corpus
+rendering ran on this PC. No model or corpus contains the maintainer's log or
+mail.
+
+The tables below are the held-out results per task. Full per-offer-rate curves,
+confidence-threshold curves and counts are in `round6-eval-results.json` and
+`tables.md`.
+
+#### Task 1 — Hangul / Latin script (N = 134,715)
+
+Class balance: hangul 60,004 (44.54 %), latin 74,711 (55.46 %).
+
+| design | macro P | macro R | micro acc | P@10% | P@25% | P@50% | P@75% | Rmacro@50% | Rmacro@100% |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| table | 92.51% | 93.03% | 92.45% | 98.14% | 97.99% | 97.40% | 95.74% | 49.06% | 93.02% |
+| linear | 98.03% | 98.27% | 98.15% | 100.00% | 99.99% | 99.99% | 99.99% | 50.20% | 98.26% |
+| cnn | 98.93% | 99.07% | 99.01% | 100.00% | 100.00% | 100.00% | 100.00% | 48.72% | 99.07% |
+| transformer_1m_scratch | 98.68% | 98.82% | 98.76% | 100.00% | 100.00% | 100.00% | 100.00% | 48.52% | 98.82% |
+| transformer_1m_pretrained | 98.73% | 98.89% | 98.82% | 100.00% | 100.00% | 100.00% | 100.00% | 49.29% | 98.89% |
+
+Per-class precision / recall at full coverage:
+
+| design | hangul P / R | latin P / R |
+|---|---:|---:|
+| table | 86.61% / 98.25% | 98.42% / 87.80% |
+| linear | 96.64% / 99.30% | 99.42% / 97.23% |
+| cnn | 98.16% / 99.63% | 99.70% / 98.50% |
+| transformer_1m_scratch | 97.81% / 99.43% | 99.54% / 98.22% |
+| transformer_1m_pretrained | 97.82% / 99.57% | 99.65% / 98.22% |
+
+#### Task 2 — Latin token kind (N = 74,711)
+
+Class balance: command 36,808 (49.27 %), identifier 23,264 (31.14 %), prose 14,639 (19.59 %).
+
+| design | macro P | macro R | micro acc | P@10% | P@25% | P@50% | P@75% | Rmacro@50% | Rmacro@100% |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| table | 50.80% | 52.73% | 50.75% | 76.32% | 66.51% | 54.49% | 53.62% | 28.47% | 52.73% |
+| linear | 57.25% | 58.69% | 56.17% | 86.67% | 78.17% | 67.37% | 60.77% | 36.11% | 58.69% |
+| cnn | 62.40% | 63.88% | 61.14% | 97.22% | 86.86% | 75.27% | 67.26% | 40.79% | 63.88% |
+| transformer_1m_scratch | 61.74% | 62.61% | 58.60% | 97.62% | 82.62% | 70.64% | 63.86% | 39.29% | 62.61% |
+| transformer_1m_pretrained | 60.85% | 62.44% | 59.64% | 97.07% | 81.51% | 71.38% | 65.15% | 38.50% | 62.44% |
+
+Per-class precision / recall at full coverage:
+
+| design | command P / R | identifier P / R | prose P / R |
+|---|---:|---:|---:|
+| table | 66.86% / 39.71% | 54.80% / 69.03% | 30.74% / 49.44% |
+| linear | 71.68% / 46.10% | 67.25% / 69.25% | 32.82% / 60.71% |
+| cnn | 76.24% / 51.33% | 74.62% / 72.35% | 36.35% / 67.97% |
+| transformer_1m_scratch | 77.35% / 45.89% | 73.77% / 70.84% | 34.09% / 71.09% |
+| transformer_1m_pretrained | 75.91% / 48.89% | 71.46% / 73.03% | 35.17% / 65.41% |
+
+#### Task 3 — segment kind with segment context (N = 134,715)
+
+Class balance: command-line 51,494 (38.22 %), code 23,264 (17.27 %), prose 59,957 (44.51 %).
+
+| design | macro P | macro R | micro acc | P@10% | P@25% | P@50% | P@75% | Rmacro@50% | Rmacro@100% |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| table | 59.86% | 63.20% | 61.73% | 84.00% | 74.74% | 69.60% | 66.34% | 39.87% | 63.20% |
+| linear | 67.55% | 68.58% | 68.60% | 97.30% | 93.11% | 85.53% | 75.75% | 43.25% | 68.58% |
+| cnn | 73.49% | 74.74% | 74.51% | 99.78% | 99.14% | 91.14% | 82.99% | 46.19% | 74.74% |
+| transformer_1m_scratch | 73.82% | 73.34% | 74.15% | 98.54% | 96.24% | 89.44% | 82.24% | 45.15% | 73.34% |
+| transformer_1m_pretrained | 71.54% | 72.41% | 72.29% | 96.86% | 92.50% | 86.45% | 79.85% | 44.98% | 72.41% |
+
+Per-class precision / recall at full coverage:
+
+| design | command-line P / R | code P / R | prose P / R |
+|---|---:|---:|---:|
+| table | 60.01% / 47.40% | 50.61% / 72.22% | 68.95% / 69.97% |
+| linear | 68.87% / 54.06% | 63.26% / 71.83% | 70.52% / 79.84% |
+| cnn | 73.04% / 67.09% | 69.81% / 77.33% | 77.61% / 79.79% |
+| transformer_1m_scratch | 74.53% / 64.40% | 72.41% / 72.44% | 74.51% / 83.18% |
+| transformer_1m_pretrained | 72.45% / 61.22% | 68.55% / 75.45% | 73.63% / 80.56% |
+
+### R6.4 What a public-data score says and does not say
+
+A public-data score measures how well a ranker design separates the stated
+labels on held-out public documents from the same six public source families:
+it says that the design generalises to unseen public pages, command pages,
+documentation entries, source files and English prose from this split, and that
+the document-level and token-form-level holdout gives no training pair access to
+a held-out token form. It does **not** measure the person: the maintainer's own
+records are not a training set and not a scoring set in this round, and no
+figure above is evidence about the maintainer's typing, offer acceptance or
+personalization. Personalization is measured separately on later personal data,
+which is never trained on. The public score also does not measure production
+latency, live candidate-window or offer events, colloquial typed-chat register,
+or real-proportion typing frequencies; the counts are selection-capped and the
+labels are source-derived, and one split seed (451) was used.
+
+### R6.5 Reproduce
+
+```sh
+# split build (public data only; seed 451, proportion 0.2 per document source)
+python3 tools/build-ranker-base-data.py \
+    --aihub-records <aihub-records-corpus> --kowiki-dump <kowiki-dump> \
+    --kfreq-dir <nikl-2003-freq> --round2 <round2-dir> \
+    --out C:/Users/pc/hunmin-measurements/ranker-base-split-2026-12-20 \
+    --layout sin3-p2-basic --latin-layout us-qwerty \
+    --sim build/hunmin-sim.exe --data libhunmin/data \
+    --context-windows w1,w3,segment --two-channel-keys \
+    --holdout-seed 451 --holdout-proportion default=0.2
+python3 tools/build-ranker-base-data.py --selfcheck \
+    --sim build/hunmin-sim.exe --data libhunmin/data
+# training-document-only pretraining corpus (public sentences)
+python3 <round6-dir>/extract_pretrain_sentences_split.py --repo <worktree> \
+    --aihub-records <aihub-records-corpus> --kowiki-dump <kowiki-dump> \
+    --round2 <round2-dir> --out <round6-dir>/pretrain-sentences-train.jsonl
+python3 <round6-dir>/build_pretrain_corpus.py \
+    --sentences <round6-dir>/pretrain-sentences-train.jsonl \
+    --out <round6-dir>/pretrain-corpus-train.jsonl \
+    --meta <round6-dir>/pretrain-corpus-train.meta.json \
+    --repo <worktree> --sim build/hunmin-sim.exe --data libhunmin/data \
+    --vocab <ranker-base-split-dir>/vocab.json
+# GPU pretraining and per-task neural training (public training split only)
+python3 pretrain_round5_gpu.py --corpus pretrain-corpus-train.jsonl \
+    --corpus-meta pretrain-corpus-train.meta.json --pairs-vocab vocab.json \
+    --out-dir . --epochs 2 --batch 128 --lr 1e-3 --seed 424 --device cuda
+python3 train_round6_neural.py --base-dir <split-dir> --out-dir <round6-dir> \
+    --vocab extended_vocab.json --task <task1|task2|task3> --design tx \
+    --tag transformer_1m_<task>_scratch --epochs 3 --batch 128 --lr 1e-3 \
+    --seed 424 --device cuda
+python3 train_round6_neural.py --base-dir <split-dir> --out-dir <round6-dir> \
+    --vocab extended_vocab.json --task <task1|task2|task3> --design tx \
+    --tag transformer_1m_<task>_pretrained --pretrained checkpoints/pretrain_two_channel_lm.pt \
+    --epochs 3 --batch 128 --lr 1e-3 --seed 424 --device cuda
+python3 train_round6_neural.py --base-dir <split-dir> --out-dir <round6-dir> \
+    --vocab extended_vocab.json --task <task1|task2|task3> --design cnn \
+    --tag cnn_<task>_scratch --epochs 8 --batch 128 --lr 2e-3 --seed 424 --device cuda
+# classical designs (this PC CPU)
+PYTHONPATH=<round2-dir>/pydeps python3 train_round6_classical.py \
+    --base-dir <split-dir> --out-dir <round6-dir> --tasks task1,task2,task3
+# held-out evaluation and tables (GPU or CPU)
+python3 eval_round6.py --dir <round6-dir> --base-dir <split-dir> \
+    --out <round6-dir>/round6-eval-results.json --device cuda --threads 4
+```
+
+Artefacts in the round-6 directory: `pretrain-sentences-train.jsonl` (+ meta),
+`pretrain-corpus-train.jsonl` (+ meta), `extended_vocab.json`,
+`checkpoints/pretrain_two_channel_lm.pt` (+ `pretrain_training_results.json`),
+the nine per-task neural checkpoints (`transformer_1m_<task>_scratch.pt`,
+`transformer_1m_<task>_pretrained.pt`, `cnn_<task>_scratch.pt`, each with
+`.meta.json` and training results), the six classical checkpoints
+(`table_<task>.json`, `linear_<task>.json`, each with `.meta.json`),
+`round6-eval-results.json`, `tables.md`, `meta.json`, logs, and the scripts
+(`extract_pretrain_sentences_split.py`, `build_pretrain_corpus.py`,
+`model_lib_round5.py`, `context_features.py`, `pretrain_round5_gpu.py`,
+`train_round6_neural.py`, `train_round6_classical.py`, `eval_round6.py`).
+The document check is `python3 tools/docs-lint.py --build-dir build` (exit 0 in
+the configured worktree).
