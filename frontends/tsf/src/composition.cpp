@@ -253,6 +253,15 @@ public:
             }
         }
         if (svc_->composition_) {
+            /* A rewrite that leaves the composing display empty ends the
+             * composition in this same edit session (issue #412 measured
+             * sequence: an empty composition left open absorbs later
+             * host-inserted passthrough text and the next Hangul composition
+             * replaces it). The SetText still clears the range first - the
+             * seosi backspace's stale-preedit ghost (issue #98) - and then the
+             * existing end path fuses nothing and clears the composition. */
+            const bool emptyRewriteEnds = (tlen == 0 && !started);
+            const bool endingNow = endAfter_ || emptyRewriteEnds;
             ITfRange *range = nullptr;
             if (SUCCEEDED(svc_->composition_->GetRange(&range)) && range) {
                 /* An in-composition rewrite may CLEAR the range: an
@@ -260,8 +269,7 @@ public:
                  * composition lives, and skipping the SetText left the
                  * stale preedit visible (measured at the seosi trace's
                  * backspace, issue #98; a real host shows the same
-                 * ghost). Empty fuses nothing if the boundary ends it
-                 * next. */
+                 * ghost). */
                 /* Publish the shown text BEFORE the host-visible writes
                  * (issue #222): the sink can fire re-entrantly from
                  * inside them, and it records what the composition
@@ -277,7 +285,7 @@ public:
                 LogHostStateInSession(ctx_, ec, svc_->composition_, "comp-state", "rewrite-before", tlen);
                 hr = range->SetText(ec, 0, t_, -1);
                 LogHostStateInSession(ctx_, ec, svc_->composition_, "comp-state", "rewrite-after", tlen);
-                svc_->displayAttr_->Apply(ctx_, ec, range, endAfter_);
+                svc_->displayAttr_->Apply(ctx_, ec, range, endingNow);
                 /* Caret: the COLLAPSE must never touch the composition's
                  * own range (escaping a collapsed-at-end range would
                  * make the next rewrite splice AFTER the text instead
@@ -290,7 +298,7 @@ public:
                  * (#144) measures - and selecting the dead range again
                  * hands it the non-collapsed selection instead. */
                 const bool hostEndedMidSession = (svc_->composition_ == nullptr);
-                if (endAfter_ || hostEndedMidSession) {
+                if (endingNow || hostEndedMidSession) {
                     ITfRange *caret = nullptr;
                     if (SUCCEEDED(range->Clone(&caret)) && caret) {
                         caret->Collapse(ec, TF_ANCHOR_END);
@@ -314,7 +322,7 @@ public:
              * ran it already moved the shown text into hostFusedCopy_
              * and cleared compText_, and re-asserting t_ would resurrect
              * a shown text with no composition behind it (issue #222). */
-            if (endAfter_) {
+            if (endingNow) {
                 /* Issue #119: our own end is flagged so the sink cannot
                  * mistake it for a host-driven termination (measured:
                  * the sink has never fired for a service-called
