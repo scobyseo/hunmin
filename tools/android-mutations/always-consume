@@ -1,7 +1,9 @@
-                tracedChar, delivered, preedit(), used)
+                preedit = preedit(),
+                consumed = used)
         }
         return used
 ---REPLACE---
-                tracedChar, delivered, preedit(), used)
+                preedit = preedit(),
+                consumed = used)
         }
         return true
