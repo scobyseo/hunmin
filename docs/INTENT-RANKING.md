@@ -551,3 +551,329 @@ python3 <measurement-dir>/measure_intent.py --log <windows.trace> \
 
 The document check is `python3 tools/docs-lint.py` (this worktree's document
 check; pass `--build-dir build` when a configured build directory exists).
+
+## Round 2 (2026-12-19) — public data, larger model, local adaptation
+
+Status: **second-round measurement for issue #424, not a ruling.** This section
+adds no behaviour, candidate window, REQ id, SPEC entry or ABI change; it changes
+no ticket. Round-1 sections above are unchanged. Raw personal text stays on this
+machine; this document, the PR and the reports carry counts, ratios, timings and
+bibliographic/provenance identifiers only. The round-2 artefacts live outside the
+repository with a `meta.json` beside each artefact.
+
+### R2.0 The maintainer ruling (issue #424, 2026-12-19, verbatim)
+
+> "그럼 CNN보다는 좀 더 큰 모델을 만들면 어때? 그리고 학습의 소스는 단순히 지금 내 trace만이 아니라 AI Hub 같은 곳에서 가져온 정보를 사용하면 좋겠는데? 특히 command line 이나 프로그래밍 언어 종류는 AI Hub 만으로는 부족할 거야."
+
+> "그래. 공개자료로 최대한 해보자. 더 수집할 자료는 없니?"
+
+Linux-compute ruling quoted from the round-2 handoff note (2026-12-19):
+
+> "분석에 cpu나 gpu 활용이 필요하면 리눅스 환경에 연결해서 사용해"
+
+Scope as stated in the issue: (A) a data inventory with verified licences;
+(B) training pairs built without anyone typing, using the repository replay
+tools; (C) a character transformer with KV cache at about 1, 10 and 100 million
+parameters, measured on this PC and evaluated on the round-1 test split; (D) a
+public-data base model with one on-device adaptation step. No accounts were
+created and no terms were accepted on the maintainer's behalf; no data with
+ShareAlike terms or bulk corpora were put in the repository; no upstream code
+was copied (behaviour facts and self-written prototypes only).
+
+### R2.1 A — Data inventory with verified licences
+
+The full machine-readable inventory, including the exact quote and URL where each
+licence was read, is external `inventory.json`; every fetched directory has a
+`meta.json` written by `fetch_public_data.py`. Licence facts below were read from
+the source itself (publisher page, repository `LICENSE`, or API licence record),
+with grade `readable-prior-art` for that source reading; measurements of what was
+downloaded are `engine-measured` on this PC.
+
+| source | category / contains | size / where it lives | licence as stated by the source (where read) | usable here | why / account step |
+|---|---|---|---|---|---|
+| tldr-pages | shell + Korean command descriptions; English and `pages.ko` Markdown pages | `tldr-main.tar.gz` 7,280,439 B + `LICENSE.md`; outside repo | **CC-BY 4.0** content, **MIT** `scripts/` (`tldr` `LICENSE.md`: "This work is licensed under the Creative Commons Attribution 4.0 International License (CC-BY)") | yes | public tarball, no account; attribution kept in meta |
+| man-pages 6.20 | Linux manual pages sections 1–8 (command/option/synopsis tokens) | tarball 1,914,692 B + `README.txt`; outside repo | **mixed free/open-source per page** (`README`: "Several free/open source licenses. See the <LICENSES/> directory, and the comment at the top of each source file") | yes, identifier/synopsis tokens only | kernel.org tarball, no account; not used as prose because per-page licence varies |
+| ko.wikipedia (category intros) | 271 Korean article intros from 9 deterministic categories (83,421 chars) | `kowiki-intros.jsonl` 236,431 B; outside repo | **CC BY-SA 4.0** and GFDL (`foundation.wikimedia.org` Terms of Use: text submitted is licensed CC BY-SA 4.0 and GFDL) | yes, outside repo (ShareAlike) | MediaWiki API, no account; intro-only sample, not a random/representative corpus |
+| Wikipedia edit histories | latest 500 namespace-0 recentchanges records (edit comments, sizes, timestamps, ids; no diffs) | `kowiki-recentchanges-500.json` 130,462 B; outside repo | **CC BY-SA 4.0** / GFDL (same Wikimedia Terms URL) | yes for inspection (ShareAlike) | API sample only; not used as training corpus in this pass |
+| Stack Exchange API sample | 100 newest-activity questions with bodies each from `unix.stackexchange` and `stackoverflow` | two JSON files, 275,044 B + 232,931 B; outside repo | **CC BY-SA 4.0** for post-2018-05-02 contributions (`stackoverflow.com/help/licensing`: "Content contributed on or after 2018-05-02 (UTC) is distributed under the terms of CC BY-SA 4.0") | yes, outside repo (ShareAlike) | public API without key/account; one page, not a data dump; code blocks inside posts may carry their own terms |
+| Python documentation (stdlib module index) | `py-modindex.html` module names + `about.html`/`license.html` provenance | HTML files 89,581 + 16,651 + 95,023 B; outside repo | **PSF License Version 2; examples/recipes additionally 0BSD** (`docs.python.org/3/about.html`: "This page is licensed under the Python Software Foundation License Version 2. Examples, recipes, and other code in the documentation are additionally licensed under the Zero Clause BSD License.") | yes | public docs, no account |
+| Rust standard library documentation | `std/all.html` item index names | HTML 144,634 B; outside repo | **Apache-2.0 OR MIT** (`rust-lang.org/policies/licenses`: "The Rust Programming Language and all other official projects, including this website, are generally dual-licensed: Apache License, Version 2.0 MIT license") | yes | public docs, no account |
+| psf/requests | Python HTTP library source; identifier tokens only | tarball 3,333,709 B + licence file; outside repo | **Apache-2.0** (`api.github.com/repos/psf/requests/license`: "Apache License 2.0"; LICENSE "Apache License Version 2.0, January 2004") | yes | public tarball, no account; no code copied into tools |
+| pallets/flask | Python framework source; identifier tokens only | tarball 740,087 B + licence file; outside repo | **BSD-3-Clause** (GitHub license API: BSD 3-Clause "New" or "Revised" License; LICENSE "Redistribution and use in source and binary forms...") | yes | public tarball, no account; no code copied |
+| mathiasbynens/dotfiles | configuration/dotfile examples; keys and command tokens | tarball 43,265 B + licence file; outside repo | **MIT** (GitHub license API: MIT License; LICENSE "Permission is hereby granted, free of charge...") | yes | public tarball, no account; no code copied |
+| 국립국어원 모두의 말뭉치 (National Institute of Korean Language corpus portal) | Korean corpora requested through the portal | not downloaded | portal terms + per-corpus conditions; terms page (`corpus.korean.go.kr/boards/termsInfo.do`) says major services require membership ("누리집의 주요 서비스를 이용할 수 있는 자격은 회원에게만 주어집니다") | needs account | **manual step:** sign in, accept per-corpus terms, then download outside the repo; no account/terms accepted here |
+| 국립국어원 누리집 public materials | site materials under 공공누리 (KOGL) types 0–4 and AI type | not downloaded | **공공누리 types + AI 유형**; copyright policy page (`korean.go.kr` `page_id=P000189`): use permitted under Copyright Act Art. 24-2 with per-item KOGL type; AI유형 = "인공지능 학습 가능" | possible per item (not fetched here) | public policy permits use; no specific corpus selected; per-item KOGL type must be checked (type 4 prohibits commercial/derivative use) |
+| AI Hub 624 / 119 (and other AI Hub corpora) | Korean records / web data, including the mixed-script web data this repo already cites | not downloaded (bulk, approval-gated) | **AI Hub data usage policy**: redistribution/transfer requires approval ("제공 받은 AI데이터 등을 수행기관 등과 한국지능정보사회진흥원의 승인을 받지 않은 다른 법인, 단체 또는 개인에게 열람하게 하거나 제공, 양도, 대여, 판매하여서는 안됩니다"); commercial sale requires separate consultation (`aihub.or.kr` `usagepolicy.do`) | needs account | **manual step:** 회원가입/login, prior data approval per `tools/fetch-aihub.sh`, then outside repo only; no account/terms accepted |
+| 한국어기초사전 via spellcheck-ko/korean-dict-nikl | Korean dictionary dump / existing krdict table | existing in-tree table; dump outside repo (368 MB XML) | **CC BY-SA 2.0 KR** (`libhunmin/data/krdict/LICENSE.md`) | yes, already in-tree (ShareAlike isolated) | ShareAlike data stays in its isolated directory / outside repo; not re-downloaded |
+| KLDP forum/blog/wiki (kldp-772) | repository-recorded typed Korean posts rating corpus | not on this machine | **no reuse permission found** (`docs/MODES-GATES.md` records no licence/terms/copyright notice on checked pages) | excluded | no reuse permission in the earlier probe; not re-fetched or used |
+| PyPI simple package index | HTML package-name index; observed ~50.2 MB for one GET (probe only) | not kept | **no single dataset licence**; PSF ToS (`policies.python.org/pypi.org/Terms-of-Service/`) says "You retain ownership of and responsibility for Your Content" and per-package licences vary | excluded | no explicit bulk-dataset licence; not used in training |
+| npm registry / package metadata | JSON package metadata; per-package `license` field | sampled endpoint only, no fixed dump | **per-package metadata; no dataset licence in npm Terms** (`docs.npmjs.com/policies/terms/`) | excluded | no explicit bulk-data licence; not used in training |
+| crates.io index | crate metadata index (README: sparse HTTP API + git repository) | not downloaded | **no licence field** returned by GitHub API for `rust-lang/crates.io-index`; per-crate licences vary | excluded | no explicit index licence; not used in training |
+| OpenJDK class library source (`openjdk/jdk`) | OpenJDK source repository; API names live in source tree | not downloaded | **GPL-2.0** (`api.github.com/repos/openjdk/jdk/license`: "GNU General Public License v2.0"; LICENSE "The GNU General Public License (GPL) Version 2, June 1991") | excluded for this pass | copyleft source; code identifiers covered by Python/Rust docs and permissive OSS; no download |
+| 국립국어원 2003 usage-frequency survey | Korean form/count frequency list used in earlier rounds | not on this machine (no local copy found) | **Type 1 attribution (제1유형 출처표시)** as recorded in `docs/MODES-MEASUREMENT.md` §4; source file itself not fetched | not obtained | no direct public file URL located in this pass; manual follow-up; repository record only |
+
+**Fetched artefact list, size and SHA-256** (`engine-measured`; 18 files, all
+outside the repository; every `data/<slug>/` directory also carries `meta.json`
+written by `fetch_public_data.py`):
+
+```
+size_bytes  sha256                                                            file
+1572        826498c9793c53709035760c33bd6681e48380d34031320447febe675420ef4d  data/tldr/LICENSE.md
+7280439     1adcd7b9e9637980004170b785b680e2cba644243c1a78c2508fd1765fc9bdfc  data/tldr/tldr-main.tar.gz
+1914692     180f0d16a2142dd9671760ac0afeadcc25e861f695eb420293e1206a87ca083f  data/man_pages/man-pages-6.20.tar.xz
+3870        f2e1352b9d3cdf7b1b0b6e020fa1709ceb5c7c300146ba8498e00d8623e6fa0f  data/man_pages/README.txt
+236431      cc3f4196e879583674bd2573a33a86eeb70c003188e9eb0aa453bc928dfa0857  data/kowiki/kowiki-intros.jsonl
+130462      5a9e650e1abc33d66a3953a7703fe655bb94ba07e0c5591fbe49e878a6bd2083  data/wikimedia_edits/kowiki-recentchanges-500.json
+275044      3c8190c677a5fe38f3e72178bdb91304d6383f62312df4a30cd48182b7c7082b  data/stackexchange/unix.stackexchange-questions.json
+232931      74bb21fdb47fc8951fdb308b1b37a981d6fa39651915d4e3bb379036ce8590b6  data/stackexchange/stackoverflow-questions.json
+89581       55acef58346b6e5439617371298fda0669bbcbb09ed0594d1116d70d3e789711  data/python_docs/py-modindex.html
+16651       7596a08b2149ebd89e247811856b674026f28ebfea5a91046144f0db5e5dba38  data/python_docs/about.html
+95023       b8017743dce11a757851c450f94c024b2562169e39cbcd21a13cd72c139861db  data/python_docs/license.html
+144634      68995763f6767a983aa9b3cebc7a161f9fdc59fc0e02fba965dbf46d3d7d44ce  data/rust_docs/std-all.html
+10142       09e8a9bcec8067104652c168685ab0931e7868f9c8284b66f5ae6edae5f1130b  data/requests/LICENSE.repo.txt
+3333709     264c330fd982b7c9235ae9e1756c56df7dc8413d2a054d48069cbdeebe10d679  data/requests/requests-main.tar.gz
+1475        489a8e1108509ed98a37bb983e11e0f7e1d31f0bd8f99a79c8448e7ff37d07ea  data/flask/LICENSE.repo.txt
+740087      71ce28b1543be3fbbd58774f1c7dbc693f481600583ef762134f1cf0354fbe42  data/flask/flask-main.tar.gz
+1077        483acb265f182907d1caf6cff9c16c96f31325ed23792832cc5d8b12d5f88c8a  data/dotfiles/LICENSE.repo.txt
+43265       1247a17e3f00c8c6ca0d6bd293f231e37a0f9aa73c2980ba4f685bc2314951dc  data/dotfiles/dotfiles-main.tar.gz
+```
+
+**Licence question about learned weights.** The inventory quotes the source
+licences (CC-BY 4.0 tldr, CC-BY-SA 4.0 kowiki/Stack Exchange/Wikimedia, PSF-2.0,
+Apache-2.0, MIT, BSD-3-Clause). Whether trained weights derived from CC-BY-SA
+data are acceptable for the intended distribution is a maintainer/legal question,
+not answered here: `unverifiable-here` (no legal ruling and no redistribution of
+derived weights in this study). ShareAlike sources were kept outside the
+repository; no bulk corpus was committed.
+
+### R2.2 B — Public training pairs, built with repository replay tools
+
+`build_training_pairs.py` read only the public artefacts above and wrote
+`training/pairs.npz`, `training/vocab.json` and `training/pairs.npz.meta.json`
+outside the repository. **Nobody typed supplied text.** Latin tokens were mapped
+to physical keys through the repository's `libhunmin/data/layouts/us-qwerty.json`
+and fed to `hunmin-sim --batch --layout sin3-p2-basic` to obtain what they look
+like while typed on the Hangul layout; Korean tokens were typed through the
+repository jamo probe (`tools/jamo-keytable.py` via `tools/modes-metrics.py`) and
+verified by `hunmin-sim --batch`. Each example is the NFD Hangul-layout rendering
+of the keystroke prefix, labelled 0 (Hangul) or 1 (Latin) — the same
+representation for both classes, so a wrong-mode Latin token is seen as the
+Hangul-layout characters it produces.
+
+| training-set quantity | value | grade |
+|---|---:|---|
+| decision points (one per keystroke prefix) | **79,926** | `engine-measured` |
+| class split | **40,004** Hangul / **39,922** Latin (balanced by selection) | `engine-measured` |
+| token forms used | **4,889** Korean / **6,219** Latin (selected deterministically by descending frequency, then token) | `engine-measured` |
+| unique token forms before selection | 22,192 Korean / 93,465 Latin | `engine-measured` |
+| vocabulary / max sequence length | 126 characters (+ pad 0, unk 1) / 27 NFD characters | `engine-measured` |
+| excluded | 84 empty prefixes; unselected 17,303 Korean and 87,246 Latin unique forms; 0 key/render mismatches | `engine-measured` |
+
+Unique-token source counts before selection (`engine-measured`): tldr-en 72,975
+Latin, tldr-ko 14,081 Korean, man-pages 18,511 Latin, kowiki 9,429 Korean,
+stackexchange-unix 4,330 Latin, stackexchange-so 4,207 Latin, python-docs 309
+Latin, rust-std 83 Latin, requests 2,008 Latin, flask 2,414 Latin, dotfiles
+3,708 Latin. Selection capped at 40,000 decision points per class.
+
+What the training set does **not** represent (`does_not_represent` in its meta):
+typed-message or the maintainer's own usage distribution; real-proportion Korean
+or code-domain frequencies (classes are balanced by construction); a held-out
+public validation split (the evaluation target is the maintainer's log test
+split, evaluated on this machine only); leading-`/`, path, flag and punctuation
+forms are outside the token regex and therefore absent from the training pairs;
+English/Latin tokens are synthetic wrong-mode renderings, not observed
+wrong-mode events. The Korean sources are encyclopedic intros and terse command
+descriptions, not chat or typed messages.
+
+### R2.3 C — Larger model: character transformer with KV cache
+
+`model_lib.py` writes a self-contained causal character transformer with an
+incremental `decode_step` that keeps per-layer K/V caches and appends the new
+key's computation instead of recomputing the prefix; PyTorch 2.16.0+cpu is used
+only as the tensor/autograd library. Three sizes were instantiated at the study's
+proposed dimensions; `measure_latency_round2.py` measured per-keystroke decode
+latency **on this PC** (AMD Ryzen 7 7840U, 8 threads, float32, batch 1,
+`inference_mode`, pre-filled KV cache, `time.perf_counter_ns` around one
+`decode_step`, 7 trials × 30 steps per context,
+median of trial timings; tokenisation, feature extraction, model loading and UI
+excluded). Method detail is beside the result in its `meta.json`.
+
+| model size | parameters | parameter memory fp32 | KV cache at context 16 / 32 (B=1) | median decode latency, context 8 / 16 | grade |
+|---|---:|---:|---:|---:|---|
+| ~1M (`d=128`, 5 layers, 4 heads, ff=512) | **1,011,714** | 4.05 MB | 81,920 / 163,840 B | **1.087 / 1.064 ms** (context 1: 1.029 ms) | `engine-measured` |
+| ~10M (`d=384`, 6 layers, 6 heads, ff=1536) | **10,709,762** | 42.84 MB | 294,912 / 589,824 B | **5.219 / 4.939 ms** (context 1: 5.100 ms) | `engine-measured` |
+| ~100M (`d=768`, 14 layers, 12 heads, ff=3072) | **99,356,162** | 397.42 MB | 1,376,256 / 2,752,512 B | **26.537 / 26.561 ms** (context 1: 27.671 ms) | `engine-measured` |
+
+Method: one trial = 30 repeated `decode_step` calls on the same cached context
+(mean nanoseconds per step), 7 trials per context length, median of the 7 trials
+reported; warm-up 3 calls per context; 1M weights were the trained public
+checkpoint, 10M/100M were freshly initialised (latency independent of values).
+On this PC only the ~1M model is within the maintainer's 1–2 ms per-decision
+target; ~10M is ~2.5–5× over and ~100M ~13–27× over in this unoptimised
+float32 PyTorch CPU prototype. The round-1 C prototypes remain far smaller/faster
+(table 4.82 ns, linear 7.12 ns, CNN 818.67 ns per decision, `engine-measured`,
+round 1 §4); the comparison is not apples-to-apples on framework overhead, but
+the transformer figures show the size order directly.
+
+**Public base training.** `train_public.py` trained on B only (CPU, 8 threads,
+seed 424, AdamW + cosine, batch 128; transformer 1M 3 epochs, lr 1e-3, 383.7 s;
+CNN 1,458 params 8 epochs, 10.3 s). In-sample public accuracy (same B, not a
+held-out validation; `engine-measured`): transformer 1M 94.08 % (Hangul 96.71 %,
+Latin 91.45 %), CNN 93.81 % (Hangul 95.90 %, Latin 91.71 %). **10M and 100M were
+not trained or accuracy-evaluated**; they were instantiated only for the latency
+and memory rows above (100M would be ~100× the 1M CPU cost; their accuracy is
+`unverifiable-here` in this pass).
+
+### R2.4 D — Public base model and one on-device adaptation step
+
+**Capture and split.** The round-2 local analysis used a snapshot of the
+maintainer's Windows personal-key log at SHA-256 `05ccec2e…` on this PC only
+(`engine-measured`, 24,575 events, 7 sessions). Sessions 0–3 are the unchanged
+training sessions (10,444 decision points: 10,337 Hangul, 107 Latin); sessions
+4–6 are the test split (6,103 decision points: 5,883 Hangul, 220 Latin, 56
+wrong-mode points where final kept script differs from logged mode). **The
+capture grew since the round-1 analysis** (session 6 grew: round 1 had 23,895
+events and 5,680 test points); the split definition is the same sessions 0–3 /
+4–6, and the round-1 table/linear baselines were recomputed on this same snapshot
+for comparability. Test OOV characters against the public vocabulary were 0.277 %
+(`engine-measured`).
+
+**First-run defect and correction.** The first `eval_local.py` run fed **28 of
+the 6,103 test points** (Latin-mode points inside Hangul-labelled slots) as a
+single pad token because round-1 `replay_hangul` only replayed slots whose final
+label was Latin; the model therefore did not see the Hangul-layout prefix for
+those wrong-mode points. An independent review found this; the script now
+replays the canonical Hangul-layout prefix for **every** slot/point exactly as
+the training pairs are built (test empty inputs after the fix: 0; 2 train points
+empty; 2 points over the 27-char cap truncated; `engine-measured`). No training
+data was changed; all figures below are the **corrected** run, superseding the
+earlier first-run figures.
+
+**Local adaptation.** Starting from the public checkpoints, `eval_local.py` ran
+one local fine-tune epoch over the earlier sessions 0–3 on this PC only (10,444
+points, chronological batches of 128, natural label distribution, AdamW,
+transformer lr 1e-4 / 11.7 s, CNN lr 5e-4 / 0.2 s). No personal-log data,
+derived inputs or adapted weights were uploaded or sent to the Linux environment;
+the public base checkpoints contain no personal log data. The adaptation train
+accuracy after the local pass was 97.40 % (transformer) / 95.57 % (CNN)
+(`engine-measured` on this PC). The machine's majority-Hangul test baseline is
+**96.40 %** top-1 accuracy (5,883/6,103).
+
+**Wrong-mode recall and shown-candidate precision at show threshold 0.20**
+(primary comparison; `p_other = P(final kept script != current logged mode)`,
+show when `p_other >= 0.20`, offered candidate = other-script reading; all
+figures `engine-measured` on this PC, corrected canonical inputs):
+
+| model | training / arm | show rate | shown (right) | shown-candidate precision | wrong-mode recall | top-1 accuracy |
+|---|---|---:|---:|---:|---:|---:|
+| table, round-1 hand rule | fixed rule; no training | 38.41 % | 2,344 (14) | 0.60 % | 25.00 % | 83.98 % |
+| linear, round-1 features | trained on log sessions 0–3 (personal/adapted baseline) | 3.47 % | 212 (29) | 13.68 % | 51.79 % | 96.84 % |
+| CNN (1,458 params) | public B base only | 22.40 % | 1,367 (28) | 2.05 % | 50.00 % | 91.79 % |
+| CNN (1,458 params) | + one local adaptation epoch | 11.83 % | 722 (28) | 3.88 % | 50.00 % | 96.21 % |
+| transformer 1M (1,011,714 params) | public B base only | 20.91 % | 1,276 (30) | 2.35 % | 53.57 % | 92.69 % |
+| transformer 1M (1,011,714 params) | + one local adaptation epoch | 3.29 % | 201 (25) | **12.44 %** | **44.64 %** | 97.64 % |
+
+The wrong-mode points are 56/6,103 (0.92 %): 28 Hangul→Latin and 28
+Latin→Hangul. The base public models show many false alarms (below the 96.40 %
+majority accuracy; 2.35 % / 2.05 % shown precision); local adaptation reduces
+the show rate and raises top-1 accuracy above the majority baseline (97.64 %
+transformer; 96.21 % CNN) and raises shown precision to 12.44 % (transformer) /
+3.88 % (CNN), but **no model reaches the maintainer's 90 % accept/shown bar on
+the wrong-mode path**.
+
+**Accept check at threshold 0.90** (`p_other >= 0.90`; all `engine-measured`,
+corrected canonical inputs):
+
+| model / arm | accepted | accept rate | accepted precision | wrong-mode recall |
+|---|---:|---:|---:|---:|
+| transformer 1M base | 150 | 2.46 % | 12.67 % | 33.93 % |
+| transformer 1M adapted | 103 | 1.69 % | **22.33 %** | 41.07 % |
+| CNN base | 153 | 2.51 % | 11.11 % | 30.36 % |
+| CNN adapted | 94 | 1.54 % | 18.09 % | 30.36 % |
+| linear round-1 | 161 | 2.64 % | 14.29 % | 41.07 % |
+| table round-1 | 887 | 14.53 % | 1.13 % | 17.86 % |
+
+The adapted 1M transformer's show sweep (threshold 0.05→0.70) gives shown
+precision 4.67 → 18.60 % and wrong-mode recall 50.00 → 42.86 % (`engine-measured`);
+the highest shown precision observed in the sweep is still far below 90 %. The
+result is consistent with round 1: the 90 % figure is carried by the Hangul
+prior, not by a working wrong-mode detector on this capture; `unverifiable-here`
+whether more personal/history data or a different threshold would reach it —
+this capture has only 56 wrong-mode test points.
+
+### R2.5 What could not be obtained, and why
+
+- **GPU/Linux compute check (`unverifiable-here` for GPU use; finding: no GPU
+  used).** The paired Linux environment `lancolga-remote` (and the saved
+  `Bonkeun-Desktop` entry, which resolved to the same host `Bonkeun-Desktop`)
+  has an NVIDIA GeForce RTX 3070 device node and driver libraries, but
+  `nvidia-smi` fails with `Failed to initialize NVML: Driver/library version
+  mismatch` (NVML library version 620.73); the host reported AMD Ryzen 5 2600
+  (6 cores) and Python 3.14 without torch. No GPU compute was therefore planned
+  or used; public training ran on this PC's CPU. No personal log or log-derived
+  data was sent to any Linux environment (`engine-measured` host check,
+  2026-12-19).
+- **Gated Korean sources.** 국립국어원 모두의 말뭉치 (membership only), AI Hub
+  624/119 (login + prior approval + no redistribution), and the 국립국어원 public
+  materials (per-item KOGL type check) were inventoried but not downloaded; no
+  account was created and no terms accepted. KLDP (no reuse permission found)
+  and the 2003 usage-frequency survey (not present on this machine; no direct file URL
+  located) were not used.
+- **Package indexes.** PyPI simple, npm registry metadata and crates.io index
+  are reachable without an account, but each lacked an explicit bulk-dataset
+  licence permitting training use in this pass; OpenJDK source is GPL-2.0 and
+  was not needed; all were excluded from training.
+- **No redistributable typed-message Korean corpus** was available
+  account-free: the Korean training sources are Wikipedia intros and tldr
+  Korean command descriptions, so the base model's Korean distribution is
+  encyclopedic/command-help, not chat or typed messages.
+- **Larger-model accuracy.** 10M and 100M were only timed/memory-measured, not
+  trained to convergence or accuracy-evaluated; at 4.94 ms / 26.56 ms per
+  decode step (before any optimisation) they already exceed the 1–2 ms target
+  on this PC.
+- **Coverage of command/path forms.** The Latin token regex excludes leading
+  `/`, paths, flags and most punctuation, so `/update`-style and path/flag
+  training forms are absent from B even though the model may generalise to
+  fixed cases; this is a coverage gap for the next pass, not a measured accuracy
+  claim here.
+- **Live acceptance and glance cost** remain unmeasured: no candidate window,
+  no offer events, no new logs, no prompt sheets; and no trainable 100M accuracy
+  result exists in this pass.
+
+### R2.6 Reproduce and round-2 artefacts
+
+Round-2 artefacts and their `meta.json` files are outside the repository in the
+`intent-ranking-round2-2026-12-19/` measurement directory. Fetched public
+artefacts and hashes are listed in R2.1; generated artefacts with sizes and
+SHA-256 (`engine-measured`):
+
+```
+size_bytes  sha256                                                            file
+264679      666db62151ad29de767eab703b5c4eb9ef4b3645b2e0331042d914b10e26b95d  training/pairs.npz
+882         a09e1b3025e4943ab3ad1c0c2415dc7c1538e24676d10cb7546888ecab0b10bc  training/vocab.json
+6672        54730ab2b97dd86d022f9422c986e9a6d71b6128900ec07ad22be7dc5c8e5d66  training/keytable-sin3-p2-basic.json
+4071501     bed2c93485531903441a9d74dc23de4ab1dc316e6eb039fc585cb6e7eea664a0  checkpoints/transformer_1m_public.pt
+10554       a60e0f6ef07e8f2b40b794a4e96c004444bbcb6b17af8ec9accc0f1509953327  checkpoints/cnn_public.pt
+2128        2817eca8f25e8f08e6bf33bdd950f78162c520fa0e594d0d0f25ce363bb810d9  checkpoints/public_training_results.json
+3793        e3bb2cc4ea7f8b0c13927fcc45be5f957fd13266358b416b6a37aeb0eceb05f8  latency-round2-results.json
+21104       4c9eac12635db7f796979bf950b42a754c6b7c9da70e8f286602a9fbeeb5a5ac  local-eval-results.json
+```
+
+Reproduce (all paths are arguments; no personal path is hardcoded, and the local
+evaluation/adapter step stays on this machine):
+
+```sh
+# A+B: fetch public data and build pairs (public data only)
+python3 <round2-dir>/fetch_public_data.py --out <round2-dir>
+PYTHONPATH=<round2-dir>/pydeps python3 <round2-dir>/build_training_pairs.py \
+    --out <round2-dir> --repo <worktree> --target-per-class 40000
+# C: train public models and measure this PC's latency
+PYTHONPATH=<round2-dir>/pydeps python3 <round2-dir>/train_public.py --dir <round2-dir>
+PYTHONPATH=<round2-dir>/pydeps python3 <round2-dir>/measure_latency_round2.py --dir <round2-dir>
+# D: local-only evaluation + one local adaptation epoch (never upload the log)
+PYTHONPATH=<round2-dir>/pydeps python3 <round2-dir>/eval_local.py --dir <round2-dir> \
+    --repo <worktree> --round1-dir <round1-dir> --log <windows.trace.snapshot>
+```
+
+The document check is `python3 tools/docs-lint.py --build-dir build` (run it in
+a configured worktree; without a build dir omit the flag).
