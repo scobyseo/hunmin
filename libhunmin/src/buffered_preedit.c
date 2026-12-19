@@ -727,7 +727,15 @@ int hunmin_buffered_preedit_process_key(hunmin_buffered_preedit *l, uint32_t bas
     }
 
     bool consumed = hunmin_ic_process_key(l->ic, base, shift);
-    if (consumed) {
+    if (consumed && base == 0x08) {
+        /* FE18 (issue #398): a BackSpace the engine consumed edited the
+         * in-flight syllable, which is part of the same composing word as the
+         * layer's buffer. The key log cannot un-press the deleted key, so the
+         * readings abstain for the rest of the word instead of replaying it;
+         * the delete commits nothing and is not recorded as a key. */
+        l->keys_unreliable = true;
+        set_commit(l, "");
+    } else if (consumed) {
         const char *c = drain_engine_commit(l);
         bool ended_by_symbol = false;
         if (l->commit_policy == HUNMIN_COMMIT_PER_SYLLABLE) {
