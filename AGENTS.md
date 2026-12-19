@@ -310,11 +310,18 @@ Two rules follow from this and they are not optional:
   `REL*`, `TSF*`) and are named at first use; a shorthand such as `R11` is expanded
   to `ReqMode11`, not renamed. The retired numeric ids are mapped in
   `docs/GLOSSARY.md` §"renamed identifiers".
-- **Related follow-up work continues in the existing issue.** Do not open a new issue for each
-  experiment round or follow-up measurement of work that already has one; record the round in
-  that issue (and in its document section). One worktree and one pull request per task still
-  apply — they separate the *change*, not the *conversation* (maintainer, 2026-12-19:
-  "새 이슈를 만들지 말고 이전에 진행한 걸 재사용해. 연관된 작업에는.").
+- **Match the unit of tracking to the state of the work.** Too many small issues cannot be
+  tracked, so before opening an issue or starting a session for follow-up work, check what
+  already exists (maintainer, 2026-12-19):
+  - the earlier work is **merged**: a new issue is fine for a new goal; if the remaining scope
+    is very small, add it to the existing issue instead;
+  - the earlier work is **not merged yet**: reuse what it has — the issue, and when the work is
+    related, the agent session and its worktree — rather than opening a parallel issue,
+    worktree and session for the same line of work.
+  One pull request still closes at most one issue.
+  - **A closed issue is not reopened without asking.** Reusing a closed issue needs the
+    maintainer's permission first; open work continues in its issue by default, and the
+    maintainer's instruction to work on something separately is what splits it off.
 - **Push follows the request.** "Create a PR" or "merge this" is itself
   explicit permission to push that task branch to the remote and to update the
   same branch/PR while the request is active; do not ask again for each push.
