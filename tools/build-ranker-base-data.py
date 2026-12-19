@@ -1112,7 +1112,7 @@ def select_tokens(class_name, sources, counters, stats, max_tokens, target_point
     return selected, points, {s: len(v) for s, v in lists.items()}
 
 
-def render_pairs(selected_by_class, layout, sim, data):
+def render_pairs(selected_by_class, layout, sim, data, latin_layout=None):
     all_lines = []
     slices = []
     for cls in CLASSES:
@@ -1124,7 +1124,7 @@ def render_pairs(selected_by_class, layout, sim, data):
                 all_lines.append(seq)
             slices.append((cls, source, tok, count, events, start, len(all_lines)))
     if not all_lines:
-        return [], [], collections.Counter()
+        return [], [], collections.Counter(), ([] if latin_layout else None)
     cmd = [str(sim), "--data", str(data), "--layout", layout, "--batch"]
     r = subprocess_run(cmd, "\n".join(all_lines) + "\n")
     outs = r.stdout.splitlines()
@@ -1135,7 +1135,21 @@ def render_pairs(selected_by_class, layout, sim, data):
         o = json.loads(line)
         rendered.append(unicodedata.normalize(
             "NFC", (o.get("commit") or "") + (o.get("preedit") or "")))
+    rendered_latin = None
+    if latin_layout:
+        cmd_l = [str(sim), "--data", str(data), "--layout", latin_layout, "--batch"]
+        rl = subprocess_run(cmd_l, "\n".join(all_lines) + "\n")
+        outs_l = rl.stdout.splitlines()
+        if len(outs_l) != len(all_lines):
+            raise SystemExit(f"hunmin-sim --batch ({latin_layout}) returned {len(outs_l)} "
+                             f"lines for {len(all_lines)} prefixes")
+        rendered_latin = []
+        for line in outs_l:
+            o = json.loads(line)
+            rendered_latin.append(unicodedata.normalize(
+                "NFC", (o.get("commit") or "") + (o.get("preedit") or "")))
     examples = []
+    example_latin: typing.Optional[list] = [] if latin_layout else None
     accepted_tokens = []
     exclusions = collections.Counter()
     for cls, source, tok, count, events, start, end in slices:
@@ -1144,13 +1158,20 @@ def render_pairs(selected_by_class, layout, sim, data):
             exclusions["hangul_render_mismatch"] += 1
             continue
         accepted_tokens.append((cls, source, tok, count, events))
-        for prefix in rendered[start:end]:
+        for offset, prefix in enumerate(rendered[start:end]):
             nfd = unicodedata.normalize("NFD", prefix)
             if not nfd:
                 exclusions["empty_prefix"] += 1
                 continue
+            if rendered_latin is not None:
+                assert example_latin is not None
+                latin_nfd = unicodedata.normalize("NFD", rendered_latin[start + offset])
+                if not latin_nfd:
+                    exclusions["empty_latin_prefix"] += 1
+                    continue
+                example_latin.append(latin_nfd)
             examples.append((cls, nfd, source, tok))
-    return examples, accepted_tokens, exclusions
+    return examples, accepted_tokens, exclusions, example_latin
 
 
 def subprocess_run(cmd, stdin_text):
@@ -1269,11 +1290,17 @@ def run_build(args, out: pathlib.Path) -> dict:
             "unique_tokens_available_per_source": available,
         }
 
-    examples, accepted_tokens, render_exclusions = render_pairs(
-        selected_by_class, args.layout, sim, data)
+    two_channel = bool(getattr(args, "two_channel_keys", False))
+    if two_channel and not (data / "layouts" / f"{args.latin_layout}.json").is_file():
+        raise SystemExit(f"latin layout not found: {args.latin_layout} under {data}")
+    examples, accepted_tokens, render_exclusions, example_latin = render_pairs(
+        selected_by_class, args.layout, sim, data,
+        latin_layout=args.latin_layout if two_channel else None)
     exclusions.update(render_exclusions)
     if not examples:
         raise SystemExit("no training pairs rendered — refusing to write an empty set")
+    if two_channel and len(example_latin or []) != len(examples):
+        raise SystemExit("two-channel rendering lost alignment with examples")
 
     requested_windows = tuple(
         w for w in (getattr(args, "context_windows", "") or "").split(",") if w)
@@ -1371,13 +1398,58 @@ def run_build(args, out: pathlib.Path) -> dict:
         }
 
     # Vocabulary: 0 = pad, 1 = unk, 2.. = sorted NFD characters.
+    # With --two-channel-keys the vocabulary is the union of both channels so
+    # one embedding table indexes the Hangul and Latin readings.
     chars = collections.Counter()
+    hangul_chars = collections.Counter()
     for cls, seq, _, _ in examples:
         for ch in seq:
             chars[ch] += 1
+            hangul_chars[ch] += 1
+    if two_channel:
+        for lseq in example_latin or []:
+            for ch in lseq:
+                chars[ch] += 1
     vocab_chars = sorted(chars)
     vocab = {ch: i + 2 for i, ch in enumerate(vocab_chars)}
     max_len = max(len(seq) for _, seq, _, _ in examples)
+    max_len_latin = max((len(lseq) for lseq in (example_latin or [])), default=0)
+    key_channels_meta = None
+    if two_channel:
+        per_class_pairs = collections.Counter()
+        per_class_latin_max = {}
+        for (cls, seq, _, _), lseq in zip(examples, example_latin or []):
+            per_class_pairs[cls] += 1
+            per_class_latin_max[cls] = max(per_class_latin_max.get(cls, 0), len(lseq))
+        latin_chars = collections.Counter()
+        for lseq in example_latin or []:
+            for ch in lseq:
+                latin_chars[ch] += 1
+        key_channels_meta = {
+            "enabled": True,
+            "hangul_layout": args.layout,
+            "latin_layout": args.latin_layout,
+            "columns": {
+                "hangul": "char_ids",
+                "latin": "latin_ids",
+            },
+            "what_it_is": "each example's physical key prefix rendered through both layouts: char_ids is the NFD Hangul-layout preedit/commit reading, latin_ids is the NFD Latin-layout reading of the same key prefix; both index the union vocab.json",
+            "counts": {
+                "pairs_total": len(examples),
+                "pairs_with_both_channels": sum(
+                    1 for seq, lseq in zip(examples, example_latin or [])
+                    if seq and lseq),
+                "pairs_by_class": {cls: per_class_pairs.get(cls, 0) for cls in CLASSES},
+                "latin_nonempty": sum(1 for lseq in (example_latin or []) if lseq),
+                "latin_max_chars": max_len_latin,
+                "latin_max_chars_by_class": {
+                    cls: per_class_latin_max.get(cls, 0) for cls in CLASSES},
+                "latin_unique_chars": len(latin_chars),
+                "hangul_unique_chars": len(hangul_chars),
+                "vocab_union_chars": len(vocab_chars),
+            },
+            "no_personal_data": "both channels are rendered from the public source tokens; no personal log is read",
+        }
 
     vocab_path = out / "vocab.json"
     write_lf(vocab_path, json.dumps(
@@ -1386,7 +1458,24 @@ def run_build(args, out: pathlib.Path) -> dict:
 
     pairs_path = out / "pairs.tsv"
     with open(pairs_path, "w", encoding="utf-8", newline="\n") as f:
-        if requested_windows:
+        if two_channel:
+            assert example_latin is not None
+            header = "class_id\tlabel\tchar_ids\tlatin_ids"
+            if requested_windows:
+                header += "\t" + "\t".join(requested_windows)
+            f.write(header + "\n")
+            for idx, (cls, seq, _, _) in enumerate(examples):
+                ids = ",".join(str(vocab[ch]) for ch in seq)
+                lids = ",".join(str(vocab[ch]) for ch in example_latin[idx])
+                row = f"{CLASS_ID[cls]}\t{LABEL[cls]}\t{ids}\t{lids}"
+                if requested_windows:
+                    assert example_contexts is not None
+                    cdict = example_contexts[idx]
+                    extra = [json.dumps(cdict[w], ensure_ascii=False, separators=(",", ":"))
+                             for w in requested_windows]
+                    row += "\t" + "\t".join(extra)
+                f.write(row + "\n")
+        elif requested_windows:
             assert example_contexts is not None
             f.write("class_id\tlabel\tchar_ids\t" + "\t".join(requested_windows) + "\n")
             for (cls, seq, _, _), cdict in zip(examples, example_contexts):
@@ -1556,6 +1645,23 @@ def run_build(args, out: pathlib.Path) -> dict:
     }
     if context_meta is not None:
         meta["context_features"] = context_meta
+    if key_channels_meta is not None:
+        meta["method"]["pairs"] = (
+            "one example per keystroke prefix (decision point) of each selected token; "
+            "with --two-channel-keys each example carries both readings of the same "
+            "physical key prefix (char_ids Hangul layout, latin_ids Latin layout), "
+            "both as NFD characters; label 0 Hangul, 1 Latin; class_id records the "
+            "Latin source kind")
+        meta["method"]["latin_keys"] = (
+            f"physical keys mapped from libhunmin/data/layouts/{args.latin_layout}.json "
+            f"and replayed with hunmin-sim --batch --layout {args.layout} (hangul channel) "
+            f"and --layout {args.latin_layout} (latin channel)")
+        meta["method"]["output_format"]["pairs.tsv"] = (
+            "header class_id,label,char_ids,latin_ids[,context windows]; "
+            "char_ids index vocab.json as the Hangul-layout reading; latin_ids index "
+            "the same union vocab.json as the Latin-layout reading of the same keys")
+        meta["key_channels"] = key_channels_meta
+        meta["counts"]["max_latin_sequence_chars"] = max_len_latin
     meta_path = out / "meta.json"
     write_lf(meta_path, json.dumps(meta, ensure_ascii=False, indent=1) + "\n")
     return meta
@@ -1726,6 +1832,7 @@ def selfcheck(args) -> int:
                 max_korean_pages=2,
                 max_aihub_members=2,
                 context_windows=context_windows,
+                two_channel_keys=False,
             )
 
         meta1 = _run_from_args(ns(out1), out1)
@@ -1877,6 +1984,60 @@ def selfcheck(args) -> int:
         if meta3["counts"] != meta4["counts"]:
             raise SystemExit("selfcheck: context counts are not deterministic")
 
+        # 6c. optional two-channel keys stay aligned and deterministic
+        out5 = root / "out5"
+        out6 = root / "out6"
+        ns5 = ns(out5, context_windows="w1,w3,segment")
+        ns5.two_channel_keys = True
+        ns6 = ns(out6, context_windows="w1,w3,segment")
+        ns6.two_channel_keys = True
+        meta5 = _run_from_args(ns5, out5)
+        meta6 = _run_from_args(ns6, out6)
+        if "key_channels" not in meta5:
+            raise SystemExit("selfcheck: key_channels meta missing with option")
+        kc = meta5["key_channels"]
+        if kc.get("latin_layout") != "us-qwerty" or kc.get("hangul_layout") != "sin3-p2-basic":
+            raise SystemExit("selfcheck: key_channels did not record both layouts")
+        kcc = kc.get("counts", {})
+        if kcc.get("pairs_total") != meta5["counts"]["examples_total"]:
+            raise SystemExit("selfcheck: key_channels pairs_total mismatch")
+        if kcc.get("pairs_with_both_channels") != meta5["counts"]["examples_total"]:
+            raise SystemExit("selfcheck: two-channel pairs not all aligned")
+        if kcc.get("latin_nonempty", 0) != meta5["counts"]["examples_total"]:
+            raise SystemExit("selfcheck: latin channel empty on some pairs")
+        if "max_latin_sequence_chars" not in meta5["counts"]:
+            raise SystemExit("selfcheck: two-channel latin max length missing")
+        lines5 = (out5 / "pairs.tsv").read_text(encoding="utf-8").splitlines()
+        if lines5[0] != "class_id\tlabel\tchar_ids\tlatin_ids\tw1\tw3\tsegment":
+            raise SystemExit("selfcheck: bad two-channel pairs.tsv header")
+        rows5 = lines5[1:]
+        if len(rows5) != len(rows0):
+            raise SystemExit("selfcheck: two-channel changed the pair count")
+        vocab5 = json.loads((out5 / "vocab.json").read_text(encoding="utf-8"))
+        vchars5 = vocab5["chars"]
+        for line in rows5[:200]:
+            parts = line.split("\t")
+            if len(parts) != 7:
+                raise SystemExit("selfcheck: two-channel row does not have 7 columns")
+            h_ids = [int(x) for x in parts[2].split(",")]
+            l_ids = [int(x) for x in parts[3].split(",")]
+            if not h_ids or not l_ids:
+                raise SystemExit("selfcheck: two-channel row has an empty channel")
+            h_text = "".join(vchars5[i - 2] for i in h_ids)
+            l_text = "".join(vchars5[i - 2] for i in l_ids)
+            if not h_text or not l_text:
+                raise SystemExit("selfcheck: two-channel decoded empty text")
+            json.loads(parts[4]); json.loads(parts[5]); json.loads(parts[6])
+        for name in ("pairs.tsv", "vocab.json", "tokens.tsv"):
+            if (out5 / name).read_bytes() != (out6 / name).read_bytes():
+                raise SystemExit(f"selfcheck: two-channel {name} is not deterministic")
+            if b"\r\n" in (out5 / name).read_bytes():
+                raise SystemExit(f"selfcheck: two-channel {name} is not LF-only")
+        if meta5["counts"] != meta6["counts"]:
+            raise SystemExit("selfcheck: two-channel counts are not deterministic")
+        if (out3 / "pairs.tsv").read_bytes() == (out5 / "pairs.tsv").read_bytes():
+            raise SystemExit("selfcheck: two-channel option did not change pairs.tsv")
+
         # 7. a missing data root or source file must fail loudly, writing nothing
         for label, remove in (("source file kowiki.xml", ("kowiki", "kowiki.xml")),
                               ("data root aihub-records-corpus", ("aihub", None))):
@@ -1927,6 +2088,10 @@ def main(argv=None) -> int:
     ap.add_argument("--context-windows", default="",
                     help="optional comma-separated context windows to attach: "
                          "w1,w3,segment (default empty = no context columns)")
+    ap.add_argument("--two-channel-keys", action="store_true",
+                    help="render each example's key prefix through both layouts "
+                         "(Hangul reading in char_ids, Latin reading in latin_ids) "
+                         "and use the union vocabulary; default off keeps round-4 bytes")
     ap.add_argument("--selfcheck", action="store_true")
     args = ap.parse_args(argv)
 

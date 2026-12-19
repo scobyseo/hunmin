@@ -1393,3 +1393,280 @@ space-boundary mode change, but with no `judged` field and autoswitch off that
 is a manual toggle; the preceding two-key word is also below the three-key
 judgement guard). All counts are `engine-measured` from the trace on this PC;
 no text is recorded.
+
+## Round 5 (2026-12-19) — key-level two-channel ranker with segment context and GPU pretraining
+
+Status: **fifth-round measurement for issue #444, not a ruling.** This section
+adds no behaviour, offer surface, record store, on-device learning, REQ id, SPEC
+entry, ABI change, layout-data change or golden change; it changes no ticket.
+Raw personal text stays on this machine; this document, the pull request and the
+reports carry counts, ratios, timings and provenance identifiers only. The
+round-5 artefacts, weights and a top-level `meta.json` (with per-artefact
+`meta.json` files beside each artefact) live outside the repository in
+`C:/Users/pc/hunmin-measurements/intent-ranking-round5-2026-12-19/`. The
+two-channel pairs live in
+`C:/Users/pc/hunmin-measurements/ranker-base-keylevel-2026-12-19/`.
+
+Per the maintainer's correction on #444, the existing log is used for
+evaluation only and nothing in the evaluation set is trained on: the round-5
+arms are trained on public keylevel pairs (and the public sentence corpus for
+pretraining), and the sessions 4–6 figures below are the model results on that
+held-out log split. The two log-trained arms proposed in an intermediate
+premise correction were dropped.
+
+### R5.1 Builder option and the two-channel pairs
+
+`tools/build-ranker-base-data.py` gained an optional `--two-channel-keys`.
+With the flag on, each example's physical key prefix is rendered through both
+layouts: `char_ids` is the NFD Hangul-layout (`sin3-p2-basic`) preedit/commit
+reading and the new `latin_ids` column is the NFD Latin-layout (`us-qwerty`)
+reading of the same key sequence. Both columns index the union vocabulary in
+`vocab.json` (the Hangul characters keep the round-4 ids and the Latin-channel
+characters follow in sorted order). `--two-channel-keys` can be combined with
+`--context-windows w1,w3,segment`; the context columns are unchanged and the
+context metadata is kept. The selfcheck covers the option's presence,
+determinism, row/channel alignment, header and vocabulary, and that the option
+changes `pairs.tsv` while the default path does not.
+
+The byte-identical default check was run on the full public inputs
+(`engine-measured`, 2026-12-19). With `--two-channel-keys` absent and no
+context windows, the rebuilt `pairs.tsv` (`7b537094…`), `tokens.tsv`
+(`f87ff48e…`) and `vocab.json` (`3e0c9b89…`) equal round 3's hashes and
+`meta.json` equals the round-3/4 default metadata ignoring `generated_utc`.
+With `--context-windows w1,w3,segment` and no two-channel flag, the rebuilt
+`pairs.tsv` (`30a566d1…`), `tokens.tsv` and `vocab.json` equal round 4's bytes
+and `meta.json` equals round 4's metadata ignoring `generated_utc`.
+
+The two-channel build keeps the round-4 selection and caps: **200,556 pairs**
+(`60,004` Hangul, `52,786` Latin command, `51,992` Latin identifier, `35,774`
+Latin word; `24,899` token forms). Both channels are non-empty on all
+`200,556` pairs. Hangul channel: maximum `33` characters, `133` distinct
+characters. Latin channel: maximum `35` characters, `67` distinct characters.
+Union vocabulary: `186` characters (plus pad/unk). Context counts are
+unchanged: `148,864` pairs have a preceding word (w1), `101,658` have three w3
+positions and `86,666` have four or more segment words. `pairs.tsv` SHA-256 is
+`d4a8cc9d…`, `tokens.tsv` `f87ff48e…`, `vocab.json` `d4b05b5d…`, `meta.json`
+`b10fdccc…`. The build took about 82 s on this PC with the Windows Python and
+mingw `hunmin-sim`.
+
+### R5.2 Pretraining corpus on the Linux side
+
+Public sentences were extracted on this PC from three source groups and
+rendered through both layouts on the paired Linux GPU host
+(`lancolga-remote`, user `scoby`), using the repository keytable probes and
+`hunmin-sim --batch`; no personal log was read or copied. Rendered corpus
+(`pretrain-corpus.jsonl`): **47,189 sentences**, `3,602,049` Hangul-channel
+characters and `3,696,425` Latin-channel characters (`163` / `95` distinct
+characters; `121,865` distinct word key sequences). Sentences by source:
+`kowiki-sentences` 11,041 (from the first 200 dump pages, deterministic wiki
+strip), `aihub-sentences` 10,908 (40 `TS1.zip` members), `man-pages` 12,000,
+`tldr-en` 12,000, `stackexchange-unix` 686, `stackexchange-so` 554; 2,051
+Korean sentences were skipped because a character had no key on the layout.
+The corpus SHA-256 is
+`f0a17ead490585334b266fcc232255a4c9edb0dc9cbd205914079170d06dfaa4` (16 MB
+file on the Linux side and a copy in the round-5 measurement directory;
+`pretrain-corpus.meta.json` records the counts, inputs, method and layout
+hashes). The extracted source-sentence file (`pretrain-sentences.jsonl`) has
+SHA-256 `161891f7…` and metadata in `pretrain-sentences.jsonl.meta.json`.
+
+### R5.3 Training designs, devices and GPU wall times
+
+The two-channel 1M transformer is a shared causal transformer backbone (5
+layers, `d=128`, 4 heads, FFN 512, max length 35) with a learned two-channel
+embedding; both the Hangul and Latin readings of a prefix are encoded by the
+same backbone and the last hidden state of each channel is concatenated with
+the 48-dimensional segment context vector into the classifier head. The
+classifier has **1,024,866 parameters** (backbone 1,024,256; the pretraining LM
+head brings the pretraining model to 1,052,160 parameters). The union vocabulary
+is `218` symbols (`186` pair characters, `30` corpus-only characters including
+space, plus pad/unk). The two-channel CNN comparison uses a shared character
+embedding, a shared 16-filter kernel-3 convolution and a two-channel fusion head
+(**2,322 parameters**). Class weighting is round 4's arm: per-example weight
+`n / (2 * n_class)` in the cross-entropy loss, applied to the segment-context
+pairs.
+
+All public training ran on the paired Linux GPU host's RTX 3070 (PyTorch
+2.11.0+cu128, batch 128, seed 424, 4 threads), sequentially per run so the wall
+times are per-run:
+
+| run | data | epochs | parameters | training s | wall s | device |
+|---|---|---:|---:|---:|---:|---|
+| next-character pretraining (`pretrain_two_channel_lm.pt`) | 270,990 sequences (134,016 Hangul / 136,974 Latin) from 47,189 sentences | 2 | 1,052,160 LM (1,024,256 backbone) | 67.83 | 70.76 | RTX 3070 GPU |
+| 1M two-channel transformer, from scratch | 200,556 keylevel pairs + segment context | 3 | 1,024,866 | 99.33 | 114.62 | RTX 3070 GPU |
+| 1M two-channel transformer, after pretraining | same pairs, backbone initialised from the pretraining checkpoint | 3 | 1,024,866 | 95.95 | 111.25 | RTX 3070 GPU |
+| two-channel CNN, from scratch | same pairs + segment context | 8 | 2,322 | 43.31 | 49.56 | RTX 3070 GPU |
+
+Pretraining's next-character mean loss fell from 2.2045 to 1.8181
+(accuracy 35.74 % → 45.77 %). The `meta.json` beside each checkpoint records
+the input hashes, counts, hyperparameters and device. All evaluation and
+latency measurements below ran on this PC's CPU (AMD Ryzen 7 7840U), never on
+the GPU; only public pairs, scripts and the public corpus crossed to the GPU
+host.
+
+### R5.4 Results beside round 4, split by preceding-word script
+
+Evaluation uses the same round-4 harness and the same round-2 snapshot
+(`sha256 05ccec2e…`) with the same sessions 4–6 split: **6,103 decision
+points; 56 wrong-mode points** (28 each direction). The existing log is the
+evaluation set only; nothing in it was trained on. The split by preceding-word
+script versus the person's final-word script (label) is **4,803 same-script
+points with 17 wrong-mode points** and **1,300 other-script points with 39
+wrong-mode points**. The two-channel models read the Hangul canonical prefix
+replay and the us-qwerty reading of the same physical key sequence (layout
+data; backspace pops the stack); the round-4 baselines were re-evaluated on the
+same tensors/split and match the round-4 results. `rec@.20` / `rec@.50` are
+wrong-mode recall at show threshold 0.20 / 0.50, `shown P@.20` / `P@.50` are
+shown-candidate precision, `accept P@.90` is accepted precision at accept
+threshold 0.90; the `same` and `other` columns use the same threshold order
+(`rec@.20`, `P@.20`, `P@.50`, `accP@.90`) on the same-script and other-script
+subsets. All figures are `engine-measured` on this PC.
+
+| design / arm | rec@.20 | rec@.50 | shown P@.20 | shown P@.50 | accept P@.90 | same rec@.20 | same P@.20 | same P@.50 | same accP@.90 | other rec@.20 | other P@.20 | other P@.50 | other accP@.90 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| round 4 table (class-weighted, segment) | 62.5% | 57.1% | 5.0% | 10.2% | 15.0% | 88.2% | 4.4% | 13.2% | 25.0% | 51.3% | 5.5% | 8.5% | 12.5% |
+| round 4 linear (class-weighted, segment) | 50.0% | 35.7% | 9.0% | 10.8% | 15.2% | 70.6% | 33.3% | 50.0% | 90.0% | 41.0% | 5.8% | 5.5% | 6.7% |
+| round 4 CNN (class-weighted, segment) | 44.6% | 41.1% | 7.6% | 10.7% | 13.1% | 64.7% | 16.7% | 22.4% | 32.4% | 35.9% | 5.4% | 7.2% | 5.7% |
+| round 4 transformer 1M (class-weighted, segment) | 51.8% | 42.9% | 9.1% | 11.6% | 19.2% | 64.7% | 12.8% | 13.5% | 32.3% | 46.2% | 7.8% | 10.5% | 14.6% |
+| round 5 transformer 1M two-channel (class-weighted, segment, scratch) | 42.9% | 41.1% | 11.6% | 18.9% | 24.3% | 58.8% | 33.3% | 41.7% | 56.2% | 35.9% | 7.9% | 13.3% | 15.5% |
+| round 5 transformer 1M two-channel (class-weighted, segment, pretrained) | 41.1% | 39.3% | 11.8% | 17.6% | 22.2% | 52.9% | 33.3% | 36.0% | 53.3% | 35.9% | 8.3% | 13.0% | 14.0% |
+| round 5 CNN two-channel (class-weighted, segment, scratch) | 41.1% | 33.9% | 11.4% | 14.4% | 16.0% | 64.7% | 42.3% | 52.6% | 71.4% | 30.8% | 6.8% | 8.0% | 3.3% |
+
+**The one-sentence answer.** Moving to key-level two-channel input raised
+shown and accepted precision over the round-4 segment baselines (scratch 1M:
+shown precision at show 0.20 from 9.1 % to 11.6 %, at 0.50 from 11.6 % to
+18.9 %, accepted precision at accept 0.90 from 19.2 % to 24.3 %), at the cost
+of lower wrong-mode recall (51.8 % → 42.9 % at show 0.20) and a smaller offer
+rate (5.2 % → 3.4 % shown at 0.20; 3.4 % → 2.0 % shown at 0.50); the
+pretrained arm is slightly behind the scratch arm on the three precision
+figures that separate them (scratch 18.9 % vs 17.6 % at shown P@.50 and 24.3 %
+vs 22.2 % accepted P@.90; shown P@.20 is 11.6 % vs 11.8 %), and the
+two-channel CNN trails both on accepted precision (16.0 %). The figures
+therefore favour the scratch two-channel 1M transformer over the pretrained
+one on this split, and neither pretraining nor the two-channel input close the
+90 % bar; the other-script subset (39 of the 56 wrong-mode points) remains the
+main gap.
+
+**What pretraining did.** Pretraining gave the classifier a slightly better
+in-sample training accuracy (`99.31 %` vs `99.18 %`) and a lower first-epoch
+loss, but on the held-out sessions 4–6 split it did not improve the figures:
+seen above, the pretrained arm traded a 0.2-point higher shown P@.20 for lower
+shown P@.50, accepted precision and wrong-mode recall than the scratch arm, and
+it also lowered the same-script accepted precision (53.3 % vs 56.2 %). With
+two epochs over 47,189 public sentences this is a measurement of this
+pretraining setup, not a claim that pretraining cannot help.
+
+### R5.5 The 50 % accepted-precision question
+
+At accept threshold 0.90, **no design reaches 50 % accepted precision overall**:
+the scratch two-channel 1M transformer reaches 24.3 % (74 accepted of 6,103
+points, offer rate 1.21 %, 18 wrong-mode covered, recall 32.1 %), the
+pretrained arm 22.2 % (72 accepted, 1.18 % offer, recall 28.6 %), the
+two-channel CNN 16.0 % (75 accepted, 1.23 % offer, recall 21.4 %); round 4's
+best overall was 19.2 % (120 accepted, 1.97 % offer). On the **same-script
+subset only** all three round-5 arms exceed 50 % at accept 0.90 (scratch
+56.2 % on 16 accepted points, pretrained 53.3 % on 15, CNN 71.4 % on 14), but
+those rest on 14–16 of the 17 same-script wrong-mode points and the
+other-script split stays at 15.5 % / 14.0 % / 3.3 % accepted precision, so the
+overall answer is no.
+
+Sweeping the accept threshold / top-k accepted set answers "at what offer
+rate": the scratch 1M transformer reaches 50 % accepted precision only for an
+accepted set of **12 points** (offer rate **0.197 %** of 6,103, cutoff
+`p_other >= 0.999784`, 6 wrong-mode points, recall 10.7 %); the pretrained arm
+reaches it only at **10 points** (offer rate **0.164 %**, recall 8.9 %); the
+CNN only at **4 points** (offer rate **0.066 %**, 2 wrong-mode points, recall
+3.6 %). The re-evaluated round-4 transformer and CNN baselines do not reach
+50 % overall accepted precision at any cutoff. So a 50 % accepted-precision
+operating point exists only at a fraction of a percent offer rate and a tenth
+of the wrong-mode recall; it is not a usable operating point at these figures.
+
+### R5.6 Per-keystroke latency on this PC
+
+Measured with the round-3 method adapted to both channels
+(`measure_latency_round5.py`): AMD Ryzen 7 7840U, 8 threads, float32, batch 1,
+`inference_mode`, incremental KV caches for both channels reused across
+keystrokes, longest-common-prefix cache reuse plus suffix decode for the
+changed Hangul tail and the appended Latin character, then the classifier head;
+the segment context vector is precomputed outside the timed region;
+tokenisation, feature extraction, UI and model loading are excluded. The public
+key sequence is 25 keystrokes (rendered by the repository keytable and
+`hunmin-sim`); 7 trials were repeated per configuration.
+
+| model | parameters | checkpoint | KV cache at context 16 / 35 (B=1, both channels) | per-keystroke median / p90 / p95 / min | grade |
+|---|---:|---:|---:|---:|---|
+| round-5 two-channel 1M transformer (scratch) | **1,024,866** | 4,129,702 B | 163,840 B / 358,400 B | **2.002 / 2.441 / 2.621 / 1.413 ms** (trial medians 1.806–2.070 ms) | `engine-measured` |
+| round-5 prefilled single step, context 1 / 8 / 16 | same | same | same | medians **2.441 / 3.075 / 2.122 ms** (mins 1.433 / 1.930 / 1.729 ms) | `engine-measured` |
+
+The two-channel model roughly doubles the round-3 single-channel decode work
+(round-3 median was 0.89–0.99 ms): its median per-keystroke time is **2.00 ms**,
+sitting at the 2 ms ceiling of the 1–2 ms budget, with p90 2.44 ms above it and
+a 1.41 ms minimum; the prefilled-step medians are noisier (context 8 3.08 ms
+median in this run). It is therefore not below 2 ms across the distribution on
+this PC under this measurement; the `meta.json` beside
+`latency-round5-results.json` records the exact method and exclusions.
+
+### R5.7 Reproduce and round-5 artefacts
+
+All commands take paths as arguments; the personal log is read only by
+`eval_round5.py` on this PC, and only the public keylevel pairs, the public
+pretraining corpus and the training scripts crossed to the GPU host. The full
+artefact inventory and hashes are in
+`C:/Users/pc/hunmin-measurements/intent-ranking-round5-2026-12-19/meta.json`.
+
+```sh
+# two-channel pairs with segment context (builder option)
+python3 tools/build-ranker-base-data.py \
+    --aihub-records <aihub-records-corpus> --kowiki-dump <kowiki-dump> \
+    --kfreq-dir <nikl-2003-freq> --round2 <round2-dir> \
+    --out C:/Users/pc/hunmin-measurements/ranker-base-keylevel-2026-12-19 \
+    --layout sin3-p2-basic --latin-layout us-qwerty \
+    --sim build/hunmin-sim.exe --data libhunmin/data \
+    --context-windows w1,w3,segment --two-channel-keys
+# builder selfcheck (ctest ranker-base-data-selfcheck)
+python3 tools/build-ranker-base-data.py --selfcheck \
+    --sim build/hunmin-sim.exe --data libhunmin/data
+# corpus on the Linux side: extract public sentences on this PC, render there
+python3 <round5-dir>/extract_pretrain_sentences.py --repo <worktree> \
+    --aihub-records <aihub-records-corpus> --kowiki-dump <kowiki-dump> \
+    --round2 <round2-dir> --out <round5-dir>/pretrain-sentences.jsonl
+python3 <round5-dir>/build_pretrain_corpus.py --sentences <copy>/pretrain-sentences.jsonl \
+    --out pretrain-corpus.jsonl --meta pretrain-corpus.meta.json \
+    --repo <linux-checkout> --sim <linux-checkout>/build/hunmin-sim \
+    --data <linux-checkout>/libhunmin/data --vocab <copy>/vocab.json
+# GPU pretraining and training (public data only; lancolga-remote RTX 3070)
+python3 pretrain_round5_gpu.py --corpus pretrain-corpus.jsonl \
+    --corpus-meta pretrain-corpus.meta.json --pairs-vocab vocab.json \
+    --out-dir . --epochs 2 --batch 128 --lr 1e-3 --seed 424 --device cuda
+python3 train_round5_gpu.py --base-dir . --out-dir . --vocab extended_vocab.json \
+    --design tx --tag transformer_1m_two_channel_segment_weighted_scratch \
+    --arm weighted --epochs 3 --batch 128 --lr 1e-3 --seed 424 --device cuda
+python3 train_round5_gpu.py --base-dir . --out-dir . --vocab extended_vocab.json \
+    --design tx --tag transformer_1m_two_channel_segment_weighted_pretrained \
+    --arm weighted --epochs 3 --batch 128 --lr 1e-3 --seed 424 --device cuda \
+    --pretrained checkpoints/pretrain_two_channel_lm.pt
+python3 train_round5_gpu.py --base-dir . --out-dir . --vocab extended_vocab.json \
+    --design cnn --tag cnn_two_channel_segment_weighted_scratch \
+    --arm weighted --epochs 8 --batch 128 --lr 2e-3 --seed 424 --device cuda
+# evaluation and latency on this PC only
+PYTHONPATH=<round2-dir>/pydeps python3 eval_round5.py --dir <round5-dir> \
+    --repo <worktree> --round1-dir <round1-dir> \
+    --log <round2-dir>/windows.trace.snapshot \
+    --base-dir C:/Users/pc/hunmin-measurements/ranker-base-keylevel-2026-12-19 \
+    --round4-dir <round4-dir> --sim build/hunmin-sim.exe
+PYTHONPATH=<round2-dir>/pydeps python3 measure_latency_round5.py --dir <round5-dir> \
+    --repo <worktree> --sim build/hunmin-sim.exe --data libhunmin/data
+```
+
+Artefacts in the round-5 directory: `checkpoints/pretrain_two_channel_lm.pt`
+(and `pretrain_training_results.json`), the three fine-tuned checkpoints with
+their `.meta.json` and training-result JSONs (`transformer_1m_two_channel_segment_weighted_scratch.pt`,
+`transformer_1m_two_channel_segment_weighted_pretrained.pt`,
+`cnn_two_channel_segment_weighted_scratch.pt`), `extended_vocab.json`,
+`pretrain-sentences.jsonl` (+ meta), `pretrain-corpus.jsonl` (+ meta),
+`local-eval-round5-results.json` (+ meta), `latency-round5-results.json`
+(+ meta), `tables.md`, `meta.json`, and the scripts (`extract_pretrain_sentences.py`,
+`build_pretrain_corpus.py`, `model_lib_round5.py`, `pretrain_round5_gpu.py`,
+`train_round5_gpu.py`, `eval_round5.py`, `summarize_round5.py`,
+`measure_latency_round5.py`, `context_features.py`, `log_context.py`).
+The document check is `python3 tools/docs-lint.py --build-dir build` (exit 0 in
+the configured worktree).
