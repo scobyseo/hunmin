@@ -47,10 +47,12 @@ import io
 import json
 import pathlib
 import re
+import shutil
 import sys
 import tarfile
 import tempfile
 import tokenize
+import typing
 import unicodedata
 import zipfile
 
@@ -59,6 +61,12 @@ try:
 except ImportError:  # pragma: no cover - run outside tools/
     REPO = pathlib.Path(__file__).resolve().parents[1]
     DATA = REPO / "libhunmin" / "data"
+
+try:
+    from _hostcompat import write_lf
+except ImportError:  # pragma: no cover - run outside tools/
+    def write_lf(path, text):
+        path.write_bytes(text.replace("\r\n", "\n").encode("utf-8"))
 
 TOOLS = pathlib.Path(__file__).resolve().parent
 
@@ -71,6 +79,19 @@ CLASS_DESC = {
 }
 CLASS_ID = {name: i for i, name in enumerate(CLASSES)}
 LABEL = {"hangul": 0, "latin-command": 1, "latin-identifier": 1, "latin-word": 1}
+
+# Fixed source order within each class; this is also the complete set of
+# sources a build must produce non-zero counts for. A missing or empty source
+# is a loud failure, never a silent zero.
+CLASS_SOURCES = {
+    "hangul": ["aihub-ko", "aihub-sentences", "kowiki-clean", "kowiki-sentences",
+               "kfreq-words", "kfreq-propernouns", "kfreq-particles", "kfreq-endings",
+               "kowiki-intros", "tldr-ko"],
+    "latin-command": ["tldr-en", "man-pages", "dotfiles"],
+    "latin-identifier": ["python-docs", "rust-std", "requests", "flask"],
+    "latin-word": ["stackexchange-unix", "stackexchange-so"],
+}
+EXPECTED_SOURCES = [s for cls in CLASSES for s in CLASS_SOURCES[cls]]
 
 HANGUL_TOKEN = re.compile(r"[가-힣]+")
 LATIN_TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9_'-]{1,23}")
@@ -119,7 +140,7 @@ ROUND2_POLICY = {
 }
 
 
-def _load_tool(name: str):
+def _load_tool(name: str) -> typing.Any:
     path = TOOLS / f"{name}.py"
     spec = importlib.util.spec_from_file_location(name.replace("-", "_"), path)
     if spec is None or spec.loader is None:
@@ -364,6 +385,7 @@ def build_inventory(args) -> tuple[list[dict], dict]:
                 "used_by_builder": used,
                 **policy,
             })
+    entries.sort(key=lambda e: (e["source"], e["relative_path"]))
     scope = {
         "roots": {source: str(root) for source, root in roots if root.is_dir()},
         "missing_roots": skipped,
@@ -377,7 +399,66 @@ def build_inventory(args) -> tuple[list[dict], dict]:
 # ------------------------------------------------------------------ readers
 
 def _mark_missing(stats: dict, source: str, path: pathlib.Path) -> None:
-    stats[source] = {"missing": True, "expected_path": str(path), "tokens_collected": 0}
+    raise SystemExit(f"build-ranker-base-data: missing input for {source}: {path}")
+
+
+def _missing_required_inputs(args) -> list[str]:
+    """Every data root and source file the builder expects, checked up front.
+
+    A missing root or file is an error that names the path; it is never a
+    source that silently contributes 0 tokens.
+    """
+    missing: list[str] = []
+
+    def need_dir(label: str, p: pathlib.Path) -> None:
+        if not p.is_dir():
+            missing.append(f"{label} directory not found: {p}")
+
+    def need_file(label: str, p: pathlib.Path) -> None:
+        if not p.is_file():
+            missing.append(f"{label} not found: {p}")
+
+    def need_glob(label: str, directory: pathlib.Path, pattern: str) -> None:
+        if not directory.is_dir():
+            missing.append(f"{label} directory not found: {directory}")
+        elif not any(p.is_file() for p in directory.glob(pattern)):
+            missing.append(f"{label} not found: {directory}/{pattern}")
+
+    aihub = pathlib.Path(args.aihub_records)
+    kowiki = pathlib.Path(args.kowiki_dump)
+    kfreq = pathlib.Path(args.kfreq_dir)
+    round2 = pathlib.Path(args.round2)
+    need_dir("AI Hub records root", aihub)
+    need_dir("Korean Wikipedia dump root", kowiki)
+    need_dir("2003 survey root", kfreq)
+    need_dir("round-2 root", round2)
+    if aihub.is_dir():
+        need_file("AI Hub 624 Hangul frequency list", aihub / "624-ko.txt")
+        need_file("AI Hub 624 provenance", aihub / "624-ko.provenance.json")
+        if not any(p.is_file() and "030" in p.as_posix()
+                   for p in aihub.rglob("TS1.zip")):
+            missing.append(f"AI Hub 030 raw archive (030.../TS1.zip) not found under: {aihub}")
+    if kowiki.is_dir():
+        need_file("Korean Wikipedia XML dump", kowiki / "kowiki.xml")
+        need_file("Korean Wikipedia derived frequency list", kowiki / "wiki_ko_clean.txt")
+    if kfreq.is_dir():
+        need_file("2003 survey archive", kfreq / "kfreq.zip")
+    if round2.is_dir():
+        need_file("round-2 inventory", round2 / "inventory.json")
+        data = round2 / "data"
+        need_file("tldr pages tarball", data / "tldr" / "tldr-main.tar.gz")
+        need_glob("man-pages tarball", data / "man_pages", "*.tar.xz")
+        need_file("Python docs module index", data / "python_docs" / "py-modindex.html")
+        need_file("Rust std index", data / "rust_docs" / "std-all.html")
+        need_glob("requests source tarball", data / "requests", "*.tar.gz")
+        need_glob("flask source tarball", data / "flask", "*.tar.gz")
+        need_glob("dotfiles tarball", data / "dotfiles", "*.tar.gz")
+        need_file("Stack Exchange unix sample",
+                  data / "stackexchange" / "unix.stackexchange-questions.json")
+        need_file("Stack Exchange Stack Overflow sample",
+                  data / "stackexchange" / "stackoverflow-questions.json")
+        need_file("Korean Wikipedia intros", data / "kowiki" / "kowiki-intros.jsonl")
+    return missing
 
 
 def read_freq_list(path, cls, source, counters, stats, scan_limit, kind="frequency-list"):
@@ -432,7 +513,6 @@ def read_kfreq(root, counters, stats, meta_extra):
     zpath = root / "kfreq.zip"
     if not zpath.is_file():
         _mark_missing(stats, "kfreq-words", zpath)
-        return
     targets = [
         ("단어_빈도색인", "kfreq-words"),
         ("고유명사_빈도색인", "kfreq-propernouns"),
@@ -505,7 +585,17 @@ def read_kfreq(root, counters, stats, meta_extra):
             }
 
 
-def _strip_wiki_fallback(corpus, text: str) -> str:
+def strip_wiki_deterministic(corpus, text: str) -> str:
+    """Self-contained wiki markup strip, identical on every host.
+
+    mwparserfromhell is an optional parser (installed on the Windows host,
+    absent on the paired Linux host). Calling tools/build-modes-corpus.py's
+    strip_wiki() made the token counts depend on which host ran the build
+    (measured 2026-12-19: 200,558 vs 200,556 pairs). This path uses only the
+    stdlib regex strip plus the dump reader/HTML blocker from
+    tools/build-modes-corpus.py, so Python 3.13 and 3.14 produce byte-identical
+    tokens.
+    """
     t = corpus._strip_html(text)
     t = re.sub(r"\{\{[^{}]*\}\}", " ", t)
     t = re.sub(r"\[\[(?:[^|\]]*\|)?([^\]]+)\]\]", r"\1", t)
@@ -517,19 +607,14 @@ def read_kowiki_xml(root, counters, stats, max_pages, meta_extra):
     xml = root / "kowiki.xml"
     if not xml.is_file():
         _mark_missing(stats, "kowiki-sentences", xml)
-        return
     corpus = _load_tool("build-modes-corpus")
     bodies, page_meta = corpus.read_pages(xml, max_pages)
     c = collections.Counter()
     sentences = 0
-    stripper = None
+    stripper = ("tools/build-ranker-base-data.py strip_wiki_deterministic "
+                "(tools/build-modes-corpus.py read_pages/_strip_html; no optional parser)")
     for body in bodies:
-        try:
-            text = corpus.strip_wiki(body)
-            stripper = stripper or "tools/build-modes-corpus.py strip_wiki (mwparserfromhell)"
-        except SystemExit:
-            text = _strip_wiki_fallback(corpus, body)
-            stripper = stripper or "stdlib fallback (mwparserfromhell not installed)"
+        text = strip_wiki_deterministic(corpus, body)
         text = norm_text(text)
         sentences += len([s for s in SENT_SPLIT.split(text) if s.strip()])
         add_hangul(c, text)
@@ -554,7 +639,6 @@ def read_aihub_sentences(root, counters, stats, max_members, meta_extra):
     zips = sorted(root.rglob("TS1.zip"))
     if not zips:
         _mark_missing(stats, "aihub-sentences", root / "030.../TS1.zip")
-        return
     zpath = next((p for p in zips if "030" in p.as_posix()), zips[0])
     c = collections.Counter()
     sentences = bad_json = bad_schema = members_read = 0
@@ -883,13 +967,19 @@ def subprocess_run(cmd, stdin_text):
 # ------------------------------------------------------------------- build
 
 def run_build(args, out: pathlib.Path) -> dict:
-    out.mkdir(parents=True, exist_ok=True)
     sim = pathlib.Path(args.sim)
     data = pathlib.Path(args.data)
     if not sim.is_file():
         raise SystemExit(f"hunmin-sim not found: {sim}")
     if not (data / "layouts" / f"{args.layout}.json").is_file():
         raise SystemExit(f"layout not found: {args.layout} under {data}")
+    missing = _missing_required_inputs(args)
+    if missing:
+        raise SystemExit(
+            "build-ranker-base-data: refusing to build because required input(s) "
+            "are missing (a missing source must not silently produce 0):\n  - "
+            + "\n  - ".join(missing))
+    out.mkdir(parents=True, exist_ok=True)
 
     inventory, inventory_scope = build_inventory(args)
     counters = {cls: {} for cls in CLASSES}
@@ -927,14 +1017,24 @@ def run_build(args, out: pathlib.Path) -> dict:
     read_round2(pathlib.Path(args.round2), counters, stats, meta_extra)
 
     # Which sources feed each class (fixed order for determinism)
-    class_sources = {
-        "hangul": ["aihub-ko", "aihub-sentences", "kowiki-clean", "kowiki-sentences",
-                   "kfreq-words", "kfreq-propernouns", "kfreq-particles", "kfreq-endings",
-                   "kowiki-intros", "tldr-ko"],
-        "latin-command": ["tldr-en", "man-pages", "dotfiles"],
-        "latin-identifier": ["python-docs", "rust-std", "requests", "flask"],
-        "latin-word": ["stackexchange-unix", "stackexchange-so"],
-    }
+    class_sources = CLASS_SOURCES
+
+    # A source that ran but collected nothing is the same silent-zero defect a
+    # missing file was: refuse instead of reporting 0 for that source.
+    empty_sources = []
+    for source in EXPECTED_SOURCES:
+        info = stats.get(source)
+        if info is None:
+            empty_sources.append(f"{source}: no reader produced a count")
+        elif info.get("missing"):
+            empty_sources.append(f"{source}: missing input {info.get('expected_path')}")
+        elif info.get("tokens_collected", 0) <= 0:
+            empty_sources.append(f"{source}: 0 tokens collected from {info.get('file', '?')}")
+    if empty_sources:
+        raise SystemExit(
+            "build-ranker-base-data: refusing to build because source(s) are "
+            "missing or empty (a silent 0 is not a measurement):\n  - "
+            + "\n  - ".join(empty_sources))
 
     mm, replay_blob, char_events = load_replay(args.layout, args.latin_layout, sim, data)
 
@@ -987,9 +1087,9 @@ def run_build(args, out: pathlib.Path) -> dict:
     max_len = max(len(seq) for _, seq in examples)
 
     vocab_path = out / "vocab.json"
-    vocab_path.write_text(json.dumps(
+    write_lf(vocab_path, json.dumps(
         {"chars": vocab_chars, "char_to_id": vocab, "pad": 0, "unk": 1},
-        ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        ensure_ascii=False, indent=1) + "\n")
 
     pairs_path = out / "pairs.tsv"
     with open(pairs_path, "w", encoding="utf-8", newline="\n") as f:
@@ -1153,8 +1253,7 @@ def run_build(args, out: pathlib.Path) -> dict:
         "files_written": ["meta.json", "pairs.tsv", "vocab.json", "tokens.tsv"],
     }
     meta_path = out / "meta.json"
-    meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=1) + "\n",
-                         encoding="utf-8")
+    write_lf(meta_path, json.dumps(meta, ensure_ascii=False, indent=1) + "\n")
     return meta
 
 
@@ -1193,18 +1292,31 @@ def _build_fixture(root: pathlib.Path) -> dict:
     # 2003 survey fixture: EUC-KR/CP949 member inside kfreq.zip, no notice
     (roots["kfreq"] / "ranked.txt").write_text("사람\t10\n나라\t4\n", encoding="utf-8")
     with zipfile.ZipFile(roots["kfreq"] / "kfreq.zip", "w") as z:
-        member = "단어_빈도색인.txt"
-        content = ("차례\t항목\t풀이\t품사\t빈도\t개수\r\n"
-                   "1\t사람01\t\t명\t9\t1\r\n"
-                   "2\t나라\t\t명\t4\t1\r\n")
-        z.writestr(member, content.encode("cp949"))
+        members = {
+            "단어_빈도색인.txt": ("차례\t항목\t풀이\t품사\t빈도\t개수\r\n"
+                                 "1\t사람01\t\t명\t9\t1\r\n"
+                                 "2\t나라\t\t명\t4\t1\r\n"),
+            "고유명사_빈도색인.txt": ("차례\t항목\t빈도\t개수\r\n"
+                                       "1\t서울\t5\t1\r\n"),
+            "조사_빈도색인.txt": ("차례\t항목\t품사\t빈도\t개수\r\n"
+                                  "1\t은\t조\t8\t1\r\n"),
+            "어미_빈도색인.txt": ("차례\t항목\t품사\t빈도\t개수\r\n"
+                                  "1\t하다\t동\t6\t1\r\n"),
+        }
+        for member, content in members.items():
+            z.writestr(member, content.encode("cp949"))
     # round-2 fixture
     r2 = roots["round2"]
     (r2 / "inventory.json").write_text(json.dumps({"artefacts": [], "sources": []}), encoding="utf-8")
     data = r2 / "data"
     for slug, licence, quote in [
         ("tldr", "CC-BY 4.0 (content); MIT (scripts/)", "CC-BY 4.0"),
+        ("man_pages", "mixed free/open-source per page", "free/open-source"),
         ("python_docs", "PSF License Version 2", "PSF-2"),
+        ("rust_docs", "Apache-2.0 OR MIT", "Apache-2.0 OR MIT"),
+        ("requests", "Apache-2.0", "Apache-2.0"),
+        ("flask", "BSD-3-Clause", "BSD-3-Clause"),
+        ("dotfiles", "MIT", "MIT"),
         ("stackexchange", "CC BY-SA 4.0", "ShareAlike"),
         ("kowiki", "CC BY-SA 4.0 (and GFDL for some text)", "ShareAlike"),
     ]:
@@ -1225,15 +1337,44 @@ def _build_fixture(root: pathlib.Path) -> dict:
             info.size = len(b)
             tf.addfile(info, io.BytesIO(b))
     (tdir / "LICENSE.md").write_text("CC-BY 4.0 fixture\n", encoding="utf-8")
+    # man-pages tarball (xz)
+    mp = data / "man_pages"
+    with _tar.open(mp / "man-pages-fixture.tar.xz", "w:xz") as tf:
+        b = ".TH LS 1\nls \\- list directory contents\nSYNOPSIS ls [OPTION]\n".encode("utf-8")
+        info = _tar.TarInfo("man-pages-fixture/man/man1/ls.1")
+        info.size = len(b)
+        tf.addfile(info, io.BytesIO(b))
     # python docs index
     pd = data / "python_docs"
     (pd / "py-modindex.html").write_text(
         '<html><code>os module</code><a href="#module-json">json</a>'
         '<code>pathlib</code></html>\n', encoding="utf-8")
+    # rust std index
+    rd = data / "rust_docs"
+    (rd / "std-all.html").write_text(
+        '<html><a href="#">Vec</a> <a href="#">HashMap</a></html>\n', encoding="utf-8")
+    # permissive source tarballs
+    for slug, member, text in [
+        ("requests", "requests-main/requests/__init__.py",
+         "def get_session(url):\n    return url\n"),
+        ("flask", "flask-main/src/flask/app.py",
+         "class Flask:\n    def run_app(self):\n        pass\n"),
+        ("dotfiles", "dotfiles-main/.bashrc",
+         "alias ll='ls -la'\nexport EDITOR=vim\n"),
+    ]:
+        sd = data / slug
+        with _tar.open(sd / f"{slug}-main.tar.gz", "w:gz") as tf:
+            b = text.encode("utf-8")
+            info = _tar.TarInfo(member)
+            info.size = len(b)
+            tf.addfile(info, io.BytesIO(b))
     # stackexchange questions
     se = data / "stackexchange"
     (se / "unix.stackexchange-questions.json").write_text(json.dumps({
         "items": [{"title": "How to list files", "body": "<p>Use ls and grep to list files.</p>"}]
+    }), encoding="utf-8")
+    (se / "stackoverflow-questions.json").write_text(json.dumps({
+        "items": [{"title": "How to parse JSON", "body": "<p>Use json and parse text.</p>"}]
     }), encoding="utf-8")
     # kowiki intros
     kw = data / "kowiki"
@@ -1262,12 +1403,13 @@ def selfcheck(args) -> int:
         out1 = root / "out1"
         out2 = root / "out2"
 
-        def ns(out):
+        def ns(out, use_roots=None):
+            r = use_roots or roots
             return argparse.Namespace(
-                aihub_records=str(roots["aihub"]),
-                kowiki_dump=str(roots["kowiki"]),
-                kfreq_dir=str(roots["kfreq"]),
-                round2=str(roots["round2"]),
+                aihub_records=str(r["aihub"]),
+                kowiki_dump=str(r["kowiki"]),
+                kfreq_dir=str(r["kfreq"]),
+                round2=str(r["round2"]),
                 out=str(out),
                 layout="sin3-p2-basic",
                 latin_layout="us-qwerty",
@@ -1358,11 +1500,38 @@ def selfcheck(args) -> int:
         # 6. personal-data rule recorded; determinism of pairs/tokens
         if "logs are not" not in meta1["personal_data_rule"]:
             raise SystemExit("selfcheck: personal-data rule missing")
+        if "strip_wiki_deterministic" not in meta1["method"]["readers"]["kowiki_reader"]["stripper"]:
+            raise SystemExit("selfcheck: kowiki reader is not on the deterministic stripper")
         for name in ("pairs.tsv", "tokens.tsv", "vocab.json"):
             if (out1 / name).read_bytes() != (out2 / name).read_bytes():
                 raise SystemExit(f"selfcheck: {name} is not deterministic")
+            if b"\r\n" in (out1 / name).read_bytes():
+                raise SystemExit(f"selfcheck: {name} is not LF-only on this host")
         if meta1["counts"] != meta2["counts"]:
             raise SystemExit("selfcheck: counts are not deterministic")
+
+        # 7. a missing data root or source file must fail loudly, writing nothing
+        for label, remove in (("source file kowiki.xml", ("kowiki", "kowiki.xml")),
+                              ("data root aihub-records-corpus", ("aihub", None))):
+            bad_roots = _build_fixture(root / ("bad-" + remove[0] + "-" + str(remove[1])))
+            if remove[1] is None:
+                shutil.rmtree(bad_roots[remove[0]])
+            else:
+                (bad_roots[remove[0]] / remove[1]).unlink()
+            bad_out = root / ("badout-" + remove[0] + "-" + str(remove[1]))
+            try:
+                _run_from_args(ns(bad_out, bad_roots), bad_out)
+                raise SystemExit(f"selfcheck: builder accepted missing {label}")
+            except SystemExit as exc:
+                msg = str(exc)
+                if "missing" not in msg.lower():
+                    raise SystemExit(f"selfcheck: {label} error did not say missing: {msg}")
+                if remove[1] is not None and remove[1] not in msg:
+                    raise SystemExit(f"selfcheck: {label} error did not name {remove[1]}: {msg}")
+                if remove[1] is None and "aihub-records-corpus" not in msg:
+                    raise SystemExit(f"selfcheck: {label} error did not name the root: {msg}")
+            if bad_out.exists():
+                raise SystemExit(f"selfcheck: builder wrote output despite missing {label}")
 
     print(f"OK  ranker-base-data selfcheck: classes {by_class}, "
           f"vocab {counts['vocabulary_size']}, inventory {len(inv)} files")

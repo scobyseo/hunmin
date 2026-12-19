@@ -75,33 +75,65 @@ inputs; nothing from them is copied into the repository, and no token form list
 or raw sentence text is committed. The output `tokens.tsv` holds token forms
 with counts and stays beside the external output.
 
-## Measured set (2026-12-19, local Windows build, `sin3-p2-basic`)
+## Measured set (2026-12-19, `sin3-p2-basic`; identical on Windows Python 3.13.14 and Linux Python 3.14.4)
 
 Counts written by the tool to the external `meta.json` (`engine-measured`):
 
 | quantity | value |
 |---|---:|
-| decision points (examples) | **200,558** |
-| Hangul | **60,006** (8,233 tokens) |
+| decision points (examples) | **200,556** |
+| Hangul | **60,004** (8,236 tokens) |
 | Latin — command (`tldr-en`, `man-pages`, `dotfiles`) | **52,786** (7,243 tokens) |
 | Latin — identifier (`python-docs`, `rust-std`, `requests`, `flask`) | **51,992** (4,310 tokens) |
 | Latin — dictionary word (`stackexchange-unix`, `stackexchange-so`) | **35,774** (5,110 tokens) |
-| token forms used in pairs | **24,896** |
+| token forms used in pairs | **24,899** |
 | vocabulary (NFD characters, plus pad/unk) | **133** |
 | maximum sequence length | **33** characters |
-| excluded duplicates across sources | 8,555 tokens |
+| excluded duplicates across sources | 8,542 tokens |
 | excluded empty prefixes | 344 |
 
 Per-source contributions (decision points / tokens used; collected unique token
-forms scanned are in `meta.json`): `aihub-ko` 6,748 / 953; `aihub-sentences`
-7,807 / 953 (40 members of `030/TS1.zip`); `kowiki-clean` 6,720 / 953;
-`kowiki-sentences` 7,263 / 953 (200 dump pages, 18,661 sentences); `kfreq-words`
-5,669 / 952; `kfreq-propernouns` 7,073 / 952; `kfreq-particles` 625 / 133;
-`kfreq-endings` 2,563 / 480; `kowiki-intros` 8,086 / 952; `tldr-ko` 7,452 / 952;
+forms scanned are in `meta.json`): `aihub-ko` 6,746 / 953; `aihub-sentences`
+7,799 / 953 (40 members of `030/TS1.zip`); `kowiki-clean` 6,720 / 953;
+`kowiki-sentences` 7,245 / 953 (200 dump pages, 19,133 sentences); `kfreq-words`
+5,676 / 953; `kfreq-propernouns` 7,078 / 953; `kfreq-particles` 625 / 133;
+`kfreq-endings` 2,563 / 480; `kowiki-intros` 8,094 / 953; `tldr-ko` 7,458 / 952;
 `tldr-en` 14,255 / 2,326; `man-pages` 16,956 / 2,483; `dotfiles` 21,703 / 2,434;
 `python-docs` 2,027 / 285; `rust-std` 560 / 79; `requests` 22,501 / 1,805;
 `flask` 26,942 / 2,141; `stackexchange-unix` 17,308 / 2,570;
 `stackexchange-so` 18,644 / 2,540.
+
+### Platform independence and missing inputs
+
+A first paired run on Windows (Python 3.13.14) and Linux (Python 3.14.4)
+differed by 2 examples (200,558 / 60,006 on Windows vs 200,556 / 60,004 on
+Linux; the Latin classes were identical). The cause was not Python version,
+line endings, Unicode normalisation, regex/split or the XML reader: the
+`tools/build-modes-corpus.py` `strip_wiki()` path needs the optional
+`mwparserfromhell` package, which was installed on the Windows host and absent
+on the Linux host, so Linux fell through to the stdlib regex strip and counted
+2,625 `kowiki-sentences` token counts differently (e.g. 1 vs 2, 4 vs 5) while
+all other sources matched. Running the Windows build with `mwparserfromhell`
+blocked reproduced the Linux numbers byte-for-byte (`tokens.tsv` and
+`pairs.tsv` identical), and comparing 3.13 vs 3.14 on that same code path
+produced byte-identical `pairs.tsv`, `tokens.tsv` and `vocab.json`.
+
+The builder now always uses its self-contained deterministic wiki strip
+(`strip_wiki_deterministic`, which still uses `tools/build-modes-corpus.py`'s
+`read_pages` and `_strip_html`) and never takes the optional-parser branch. It
+writes LF on every host. After the change both hosts report **200,556**
+examples (Hangul **60,004**) and produce identical `pairs.tsv`, `tokens.tsv`
+and `vocab.json` (same sha256 on both). The `mwparserfromhell` branch would have
+produced 200,558 / 60,006; that 2-example difference is the recorded residual
+between the two strippers, and the builder deliberately fixes one stripper so
+the count does not depend on installed packages.
+
+A missing data root or an expected source file (for example `kowiki.xml` when
+the first Linux run had no dump) now fails the build loudly: the tool lists
+every missing path and exits non-zero before writing any output, and a source
+that runs but yields 0 tokens is also refused. The `--selfcheck` covers both a
+missing source file and a missing data root and asserts that no output is
+written.
 
 Selection is deterministic: each source's tokens are ordered by descending
 count then token; sources take turns round-robin within a class; a token is
