@@ -93,6 +93,62 @@ class UiTraceRecorderTest {
     }
 
     @Test
+    fun selectionAndDeleteRecordsCarryCountsAndTheDeleteUnitRidesTheMeta() {
+        /* #399 / #400 (issue #367 measurement): the editor selection change
+         * during composition and one delete action in its unit. Both carry
+         * indices and lengths only -- a capture must be readable without
+         * exposing what was typed. */
+        val f = File.createTempFile("ui-trace-399-400", ".jsonl")
+        try {
+            UiTraceRecorder.setSessionMeta(marginPercent = 2, split = false, device = "test device",
+                deleteUnit = "syllable")
+            UiTraceRecorder.enable(f, "issues-399-400")
+            UiTraceRecorder.selection(3, 10, 13, 10, 13, 4, 4)
+            UiTraceRecorder.delete("syllable", "swipe_left", 4, 3, 2, 2)
+            UiTraceRecorder.disable()
+            val lines = f.readLines().filter { it.isNotBlank() }.map { JSONObject(it) }
+            assertEquals(3, lines.size)
+            val settings = lines[0].getJSONObject("meta").getJSONObject("settings")
+            assertEquals("syllable", settings.getString("delete_unit"))
+            assertEquals(2, settings.getInt("edge_margin_percent"))
+            val sel = lines[1]
+            assertEquals("selection", sel.getString("ui"))
+            assertEquals(3, sel.getInt("composing"))
+            assertEquals(10, sel.getInt("cand_start"))
+            assertEquals(4, sel.getInt("new_start"))
+            assertEquals(13, sel.getInt("old_end"))
+            assertFalse("a selection record carries indices, never text", sel.has("text"))
+            val del = lines[2]
+            assertEquals("delete", del.getString("ui"))
+            assertEquals("syllable", del.getString("unit"))
+            assertEquals("swipe_left", del.getString("path"))
+            assertEquals(4, del.getInt("chars_before"))
+            assertEquals(3, del.getInt("chars_after"))
+            assertEquals(2, del.getInt("dels_sent"))
+            assertEquals(2, del.getInt("last_char_jamo"))
+        } finally {
+            UiTraceRecorder.disable()
+            f.delete()
+        }
+    }
+
+    @Test
+    fun aMetaWithoutADeleteUnitOmitsTheField() {
+        val f = File.createTempFile("ui-trace-399-meta", ".jsonl")
+        try {
+            UiTraceRecorder.setSessionMeta(marginPercent = 2, split = false, device = "test device")
+            UiTraceRecorder.enable(f, "no-unit")
+            UiTraceRecorder.disable()
+            val meta = f.readLines().filter { it.isNotBlank() }.map { JSONObject(it) }[0]
+                .getJSONObject("meta")
+            assertFalse(meta.getJSONObject("settings").has("delete_unit"))
+        } finally {
+            UiTraceRecorder.disable()
+            f.delete()
+        }
+    }
+
+    @Test
     fun aPressIsOneRecordWithItsOutcomeAndTheSessionClock() {
         /* KP27: one line per press, written after the outcome is known, with
          * the point and the engine's own answer on it. Before this the press

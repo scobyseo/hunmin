@@ -1203,6 +1203,7 @@ class HunminInputMethodService : InputMethodService() {
             split = split,
             device = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} " +
                 "API ${android.os.Build.VERSION.SDK_INT}",
+            deleteUnit = readSwipeUnit().pref,
         )
         HunminTraceRecorder.caseLabel = case
         HunminTraceRecorder.source = source
@@ -1478,7 +1479,7 @@ class HunminInputMethodService : InputMethodService() {
         pad.onCursorLeft = { dispatchTouchKey(KeyEvent.KEYCODE_DPAD_LEFT, 0) }
         // KP14/KP7: backspace long-press repeats WORD deletion (~0.2 s, the
         // view owns the timer); the unit is the ruling's, not the setting's.
-        pad.onWordDelete = { deleteByUnit(DeleteUnit.WORD) }
+        pad.onWordDelete = { deleteByUnit(DeleteUnit.WORD, "long_press") }
         pad.longPressTimeoutMs = readLongPressTimeout()
         keypad = pad
         refreshKeypad()
@@ -1518,7 +1519,27 @@ class HunminInputMethodService : InputMethodService() {
      * adapter is visible as `none`/`forwarded` instead of being unaccounted for
      * (measured 2026-12-04: 107 of 1,142 presses, 9.4 %, had no answer).
      */
+    /** True while [deleteByUnit] sends its own DELs, so the tap record below
+     *  is not written for them as well. */
+    private var inUnitDelete = false
+
     private fun dispatchTouchKey(keyCode: Int, metaState: Int): TouchOutcome {
+        /* #400: a backspace tap is one delete action in the key unit. Written
+         * once the outcome is known, like the press record; the unit paths send
+         * their DELs through here too, and [inUnitDelete] keeps their record
+         * apart from the tap's. */
+        val tapDelete = keyCode == KeyEvent.KEYCODE_DEL && !inUnitDelete
+        val before = if (tapDelete) touchEngine?.preedit()?.length ?: 0 else 0
+        val out = dispatchTouchKeyRaw(keyCode, metaState)
+        if (tapDelete) {
+            UiTraceRecorder.delete(
+                DeleteUnit.KEY.pref, "tap", before, touchEngine?.preedit()?.length ?: 0, 1, 0,
+            )
+        }
+        return out
+    }
+
+    private fun dispatchTouchKeyRaw(keyCode: Int, metaState: Int): TouchOutcome {
         val target = currentInputConnection
             ?: return TouchOutcome("none", false, "", "")
         val now = SystemClock.uptimeMillis()
@@ -1614,13 +1635,41 @@ class HunminInputMethodService : InputMethodService() {
             KeypadModel.LONG_PRESS_TIMEOUT_MS
         }
 
-    private fun deleteBySwipeUnit() = deleteByUnit(readSwipeUnit())
+    private fun deleteBySwipeUnit() = deleteByUnit(readSwipeUnit(), "swipe_left")
 
     /** One delete in [unit]; the swipe-left setting and the backspace
      *  long-press ruling (WORD, KP14) share this machinery. */
-    private fun deleteByUnit(unit: DeleteUnit) {
+    /**
+     * #399: the editor reports a selection change here, including one made by a
+     * touch on the editor body. While a word composes, the only change the IME
+     * itself causes is the cursor sitting at the end of its own composing
+     * region; anything else (the selection moved inside the region, left it,
+     * or the region is gone) is written to the ui trace, so a capture can show
+     * whether the cursor moved during composition and what the next key did.
+     * Indices only -- no surrounding text is read (I9).
+     */
+    override fun onUpdateSelection(
+        oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int,
+        candidatesStart: Int, candidatesEnd: Int,
+    ) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd,
+            candidatesStart, candidatesEnd)
+        val composing = touchEngine?.preedit()?.length ?: 0
+        if (composing == 0) return
+        val ownCursor = candidatesStart >= 0 && candidatesEnd == candidatesStart + composing &&
+            newSelStart == candidatesEnd && newSelEnd == candidatesEnd
+        if (!ownCursor) {
+            UiTraceRecorder.selection(composing, candidatesStart, candidatesEnd,
+                oldSelStart, oldSelEnd, newSelStart, newSelEnd)
+        }
+    }
+
+    private fun deleteByUnit(unit: DeleteUnit, path: String) {
         val e = touchEngine
         val ic = currentInputConnection ?: return
+        val charsBefore = e?.preedit()?.length ?: 0
+        inUnitDelete = true
+        try {
         when (unit) {
             DeleteUnit.KEY ->
                 // The backspace key's own path: engine edits the composition,
@@ -1635,6 +1684,7 @@ class HunminInputMethodService : InputMethodService() {
                 val display = e?.preedit() ?: ""
                 if (display.isEmpty()) {
                     dispatchTouchKey(KeyEvent.KEYCODE_DEL, 0)
+                    UiTraceRecorder.delete(unit.pref, path, 0, e?.preedit()?.length ?: 0, 1, 0)
                     return
                 }
                 val target = display.dropLast(1)
@@ -1649,18 +1699,22 @@ class HunminInputMethodService : InputMethodService() {
                     cur = e?.preedit() ?: ""
                     i++
                 }
+                UiTraceRecorder.delete(unit.pref, path, charsBefore, cur.length, i, max)
             }
             DeleteUnit.WORD ->
                 if (e != null && e.preedit().isNotEmpty()) {
                     // The word is the layer's: drop it silently and clear the
                     // composing region (reset does both).
                     e.reset(ic)
+                    UiTraceRecorder.delete(unit.pref, path, charsBefore, 0, 0, 0)
                 } else {
                     // Nothing composing: the app's own word-delete, Ctrl+DEL.
                     dispatchTouchKey(KeyEvent.KEYCODE_DEL, metaCtrlOn)
+                    UiTraceRecorder.delete(unit.pref, path, 0, 0, 1, 0)
                 }
             DeleteUnit.ALL -> {
                 e?.reset(ic)
+                UiTraceRecorder.delete(unit.pref, path, charsBefore, e?.preedit()?.length ?: 0, 0, 0)
                 // Select-all + delete as KEY EVENTS through the same queue,
                 // so the selection exists before the delete arrives. MEASURED:
                 // performContextMenuAction(selectAll) did not select (only the
@@ -1670,6 +1724,9 @@ class HunminInputMethodService : InputMethodService() {
                 dispatchTouchKey(KeyEvent.KEYCODE_A, metaCtrlOn)
                 dispatchTouchKey(KeyEvent.KEYCODE_DEL, 0)
             }
+        }
+        } finally {
+            inUnitDelete = false
         }
     }
 

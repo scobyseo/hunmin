@@ -57,10 +57,18 @@ object UiTraceRecorder {
      * conformance checker skips meta records entirely, so this is not a
      * per-event contract change.
      */
-    fun setSessionMeta(marginPercent: Int, split: Boolean, device: String) {
+    fun setSessionMeta(
+        marginPercent: Int, split: Boolean, device: String,
+        deleteUnit: String = "",
+    ) {
+        /* The delete unit in force (#400): without it a capture cannot say
+         * whether a run of deletes was the key, syllable or word unit. Empty
+         * omits the field, the dialect's rule for an absent value. */
+        val unit = if (deleteUnit.isNotEmpty())
+            ", \"delete_unit\": \"${HunminTraceRecorder.escape(deleteUnit)}\"" else ""
         sessionFields =
             "\"surface\": \"touch+hardware\", " +
-            "\"settings\": {\"edge_margin_percent\": $marginPercent, \"split\": $split}, " +
+            "\"settings\": {\"edge_margin_percent\": $marginPercent, \"split\": $split$unit}, " +
             "\"device\": \"${HunminTraceRecorder.escape(device)}\""
     }
 
@@ -199,6 +207,45 @@ object UiTraceRecorder {
     fun shift(armed: Boolean, locked: Boolean) {
         if (!open) return
         write("""{"ui": "shift", "armed": $armed, "locked": $locked}""")
+    }
+
+    /**
+     * #399: the editor's selection moved somewhere other than the end of the
+     * composition while a word was composing. Written only for that case, so
+     * the per-key selection updates the IME itself causes stay out of the log.
+     * The values are the editor's selection and composing-range indices, which
+     * `onUpdateSelection` hands the service; no surrounding text is read (I9).
+     */
+    fun selection(
+        composingChars: Int, candidatesStart: Int, candidatesEnd: Int,
+        oldStart: Int, oldEnd: Int, newStart: Int, newEnd: Int,
+    ) {
+        if (!open) return
+        write(
+            """{"ui": "selection", "composing": $composingChars, """ +
+                """"cand_start": $candidatesStart, "cand_end": $candidatesEnd, """ +
+                """"old_start": $oldStart, "old_end": $oldEnd, """ +
+                """"new_start": $newStart, "new_end": $newEnd}"""
+        )
+    }
+
+    /**
+     * #400: one delete ACTION, in the unit that was in force. The backspace
+     * tap is one key event in the key unit; the swipe-left and the long-press
+     * paths are the configured unit and may send several DELs (syllable) or
+     * none (word: the layer drops the word). [charsBefore] and [charsAfter]
+     * are the composing display's LENGTHS, never its text.
+     */
+    fun delete(
+        unit: String, path: String, charsBefore: Int, charsAfter: Int,
+        delsSent: Int, lastCharJamo: Int,
+    ) {
+        if (!open) return
+        write(
+            """{"ui": "delete", "unit": "$unit", "path": "$path", """ +
+                """"chars_before": $charsBefore, "chars_after": $charsAfter, """ +
+                """"dels_sent": $delsSent, "last_char_jamo": $lastCharJamo}"""
+        )
     }
 
     /** A free-form marker, so a session can be annotated at the moment of interest. */
