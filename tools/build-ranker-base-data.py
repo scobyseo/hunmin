@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """Build the ranker's base training data from public sources already on disk.
 
-Docs: docs/RANKER-DATA.md (sources, licences, gaps, what the set answers).
+Docs: docs/INTENT-RANKING.md §3 (sources, licences, gaps, what the set answers).
 
 WHAT THIS ANSWERS. One learning question only: **is this word typed in Hangul
 or in another mode?** Every example is one keystroke prefix of one token,
@@ -3325,7 +3325,7 @@ def main(argv=None) -> int:
     ap.add_argument("--holdout-proportion", default="",
                     help="optional document-level holdout: a bare fraction or "
                          "comma-separated source=fraction/default=fraction; document "
-                         "sources are listed in docs/RANKER-DATA.md; default empty "
+                         "sources and document units are listed in docs/INTENT-RANKING.md §3; default empty "
                          "keeps the single-set build byte-identical")
     ap.add_argument("--selfcheck", action="store_true")
     args = ap.parse_args(argv)
