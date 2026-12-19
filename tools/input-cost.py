@@ -1326,6 +1326,7 @@ def selfcheck() -> int:
 
 
 def main() -> int:
+    global SIM
     ap = argparse.ArgumentParser()
     ap.add_argument("--trace", help="the e3.trace pulled from the device")
     ap.add_argument("--ui", help="the ui.trace pulled with it (optional, but the "
@@ -1346,7 +1347,10 @@ def main() -> int:
     ap.add_argument("--no-verify", dest="verify", action="store_false")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--selfcheck", action="store_true")
+    ap.add_argument("--sim", help="path to hunmin-sim (default: build/hunmin-sim)")
     args = ap.parse_args()
+    if args.sim:
+        SIM = Path(args.sim)
 
     if args.selfcheck:
         return selfcheck()
