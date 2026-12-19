@@ -1030,6 +1030,30 @@ TEST_F(WordSetTest, WhatTheJudgementCannotDecideItDeclines) {
     hunmin_buffered_preedit_free(per_syllable);
 }
 
+TEST_F(WordSetTest, BackspaceDeletesKeysFromTheJudgementAndCommitReplay) {
+    /* Issue #398: a BackSpace consumed while a syllable is in flight edits the
+     * composing word. Its deleted keys must not remain in the judgement or commit
+     * replay: `go` on dubeolsik is 해, one BackSpace leaves ㅎ; `the` is 솓, two
+     * BackSpaces leave ㅅ. Before the fix the Latin replay kept "go"/"the", judged
+     * Latin, delivered the deleted text and switched the mode. */
+    struct Case {
+        const char *keys;
+        const char *remaining;
+    } cases[] = {
+        {"go\b ", "\xE3\x85\x8E"},    /* ㅎ */
+        {"the\b\b ", "\xE3\x85\x85"}, /* ㅅ */
+    };
+    for (const Case &c : cases) {
+        hunmin_buffered_preedit *l = pair_layer(ctx_, 1);
+        ASSERT_NE(l, nullptr);
+        const WordRun r = type_and_judge(l, c.keys);
+        EXPECT_EQ(c.remaining, r.commit) << c.keys << ": only the keys still composing are delivered";
+        EXPECT_EQ(-1, r.mode) << c.keys << ": deleted keys must not trigger a judgement";
+        EXPECT_EQ(HUNMIN_LANGUAGE_HANGUL, hunmin_buffered_preedit_language(l)) << c.keys;
+        hunmin_buffered_preedit_free(l);
+    }
+}
+
 /* ---------------------------------- a file the schema forbids (#173)
  *
  * The maintainer's ruling: *"중간 수준인 일단 해석은 하되 경고를 출력하는 방식으로

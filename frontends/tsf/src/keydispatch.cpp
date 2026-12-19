@@ -12,6 +12,7 @@
 #include "tsf.h"
 
 #include "delivery.h" /* HUNMIN_TSF_DELIVERY_INTERIM */
+#include "hoststate.h" /* issue #412 host-document state logging */
 #include "inputscope.h" /* GUID_PROP_INPUTSCOPE -> the shared EditorHint */
 #include "utf.h" /* HunminUtf8ToWide: the layer speaks UTF-8 */
 
@@ -77,6 +78,60 @@ void CTextService::DiscardInFlightWord() {
     ComposeReset();
 }
 
+#ifdef HUNMIN_TRACE
+/* The character the TIP hands to the host for an English-passthrough key
+ * (#412, ruling 2026-12-19): shifted or unshifted US-QWERTY of the base value
+ * VkToBase produced. Control/Alt chords and non-printing keys have none. */
+static const char *EnglishPassthroughChar(uint32_t base, unsigned int mods, char *buf, size_t cap) {
+    if (buf && cap)
+        buf[0] = '\0';
+    if (mods & (HUNMIN_TSF_KEYMOD_CTRL | HUNMIN_TSF_KEYMOD_ALT))
+        return "";
+    const bool shift = (mods & HUNMIN_TSF_KEYMOD_SHIFT) != 0;
+    if (base >= 'a' && base <= 'z') {
+        if (!buf || cap < 2)
+            return "";
+        buf[0] = (char)(shift ? base - 'a' + 'A' : base);
+        buf[1] = '\0';
+        return buf;
+    }
+    if (base >= '0' && base <= '9') {
+        static const char *kShiftedDigits[] = {")", "!", "@", "#", "$", "%", "^", "&", "*", "("};
+        if (shift)
+            return kShiftedDigits[base - '0'];
+        if (!buf || cap < 2)
+            return "";
+        buf[0] = (char)base;
+        buf[1] = '\0';
+        return buf;
+    }
+    if (base == ' ')
+        return " ";
+    if (shift) {
+        switch (base) {
+        case ';': return ":";
+        case '\'': return "\"";
+        case ',': return "<";
+        case '.': return ">";
+        case '/': return "?";
+        case '`': return "~";
+        case '[': return "{";
+        case '\\': return "|";
+        case ']': return "}";
+        case '-': return "_";
+        case '=': return "+";
+        default: break;
+        }
+    }
+    if (base >= 0x21 && base <= 0x7E && buf && cap >= 2) {
+        buf[0] = (char)base;
+        buf[1] = '\0';
+        return buf;
+    }
+    return "";
+}
+#endif /* HUNMIN_TRACE */
+
 STDMETHODIMP CTextService::OnTestKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lParam, BOOL *pfEat) {
     (void)lParam;
     /* The previous key's deferred doc write runs before this key is
@@ -100,6 +155,8 @@ STDMETHODIMP CTextService::OnTestKeyDown(ITfContext *pic, WPARAM wParam, LPARAM 
      * previous one - the down phase repeats this in TrackKeyContext, and the
      * test phase reaches the boundary path (space, Enter) first. */
     SettleOldDocumentNotes(pic);
+    if (wParam == VK_BACK)
+        LogHostState(pic, clientId_, composition_, "bs-state", "test", 0);
     /* Editor hint (#344): a secure field is raw input in BOTH phases. The
      * host never calls down after a test-phase claim here, so the decision
      * and the purge must be identical in the two handlers. */
@@ -187,6 +244,8 @@ STDMETHODIMP CTextService::OnTestKeyDown(ITfContext *pic, WPARAM wParam, LPARAM 
          * #98-verified composition-close shape. */
         const char *pre = preedit_ ? hunmin_buffered_preedit_display(preedit_) : "";
         eat = (legacyMode_ && pre[0] == '\0') ? FALSE : TRUE;
+        if (!eat)
+            LogHostState(pic, clientId_, composition_, "bs-state", "test-declined-pass", 0);
     } else if (preedit_ && (hangulMode_ || AutoswitchOn()) && !IsKeyOfPassage(wParam) && VkToBase(wParam) != 0 && !IsModifierVk(wParam)) {
         /* EVERY feedable key is interested in hangul mode, the OEM
          * punctuation class included. Sin3-p2's jamo live on this row
@@ -249,6 +308,8 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lPar
         /* OnTestKeyDown already fed this key and made the pass/claim
          * decision; the host is only now asking the down phase. */
         testDeclinedKey_ = 0;
+        if (wParam == VK_BACK)
+            LogHostState(pic, clientId_, composition_, "bs-state", "test-declined-pass", 0);
         hunmin_logger.log(" test-phase feed already settled -> pass\n");
         return S_OK;
     }
@@ -299,8 +360,25 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lPar
          * the host hands it back as a selection (issue #350). A modifier
          * itself is not text; Ctrl+V is the paste gesture we can see. */
         const uint32_t base = VkToBase(wParam);
-        if ((base >= 0x20 && base <= 0x7E) || ((hunmin_tsf_keymods_from_state() & HUNMIN_TSF_KEYMOD_CTRL) && wParam == 'V'))
+        const unsigned int mods = hunmin_tsf_keymods_from_state();
+        const bool pasteGesture = (mods & HUNMIN_TSF_KEYMOD_CTRL) && wParam == 'V';
+        if ((base >= 0x20 && base <= 0x7E) || pasteGesture) {
             hostInsertPending_ = true;
+            LogHostState(pic, clientId_, composition_, "pass-state", "english", 0);
+        }
+#ifdef HUNMIN_TRACE
+        /* One personal-key-log line per English-passthrough key (issue #412):
+         * modifiers on their own and the Ctrl+V paste gesture get no line. */
+        if (!(IsModifierVk(wParam) && wParam != VK_TAB) && !pasteGesture) {
+            hunmin_key_event ev{};
+            ev.base = base;
+            ev.shift = (mods & HUNMIN_TSF_KEYMOD_SHIFT) ? 1u : 0u;
+            ev.mods = (mods & (HUNMIN_TSF_KEYMOD_CTRL | HUNMIN_TSF_KEYMOD_ALT)) ? HUNMIN_MOD_CHORD : 0u;
+            ev.id = HUNMIN_KEY_TEXT;
+            char chbuf[2] = {0, 0};
+            hunmin_tsf_trace_passthrough(&ev, EnglishPassthroughChar(base, mods, chbuf, sizeof chbuf));
+        }
+#endif
         return S_OK; // passthrough English
     }
     if (cand_->Active() && cand_->ListKey(pic, (unsigned long)wParam, pfEat))
@@ -722,6 +800,8 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
         return;
     }
     hunmin_key_result out{};
+    if (wParam == VK_BACK)
+        LogHostState(pic, clientId_, composition_, "bs-state", "down-before", 0);
     const bool consumed = hunmin_buffered_preedit_process_key(preedit_, ev.base, ev.shift, &out) != 0;
     if (!consumed) {
         /* A key the engine declines is a boundary AND a pass-through: the layer
@@ -732,8 +812,12 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
          * word it no longer holds, and its boundary is what replaces the
          * judgement with -1 (issue #175: that is how the answer used to be
          * discarded before it was read). */
-        if (out.commit && *out.commit)
-            InsertText(pic, HunminUtf8ToWidePrecomposed(out.commit));
+        size_t committedLen = 0;
+        if (out.commit && *out.commit) {
+            const std::wstring committed = HunminUtf8ToWidePrecomposed(out.commit);
+            committedLen = committed.size();
+            InsertText(pic, committed);
+        }
         /* The engine judged the word it just delivered; the mode change is the
          * frontend's half (ruled 2026-11-01, #164). Asked after the delivery so
          * the text inserted above is the one the judgement was made on.
@@ -751,6 +835,8 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
 #ifdef HUNMIN_TRACE
         TraceKey(ev, (commitCopy + switched).c_str(), preeditCopy.c_str(), false);
 #endif
+        if (wParam == VK_BACK)
+            LogHostState(pic, clientId_, composition_, "bs-state", "declined-pass", committedLen);
         return;
     }
     /* A per-syllable commit unit would hand text back on a consumed key; the
@@ -785,6 +871,8 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
      * native path otherwise stays as is. The doc write is POSTED -
      * never inline in a TSF callback (the measured focus-storm defect). */
     delivery_->Consumed(pic);
+    if (wParam == VK_BACK)
+        LogHostState(pic, clientId_, composition_, "bs-state", "after-write", ComposeDisplay().size());
     if (pfEat)
         *pfEat = TRUE;
 }

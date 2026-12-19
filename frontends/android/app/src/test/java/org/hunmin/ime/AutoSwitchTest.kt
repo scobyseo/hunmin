@@ -182,6 +182,38 @@ class AutoSwitchTest {
         adapter.close()
     }
 
+    @Test
+    fun `backspace removes deleted keys from the judgement and delivery`() {
+        /* Issue #398: a BackSpace consumed inside the in-flight syllable edits
+         * the composing word. `go` on dubeolsik is 해 and one BackSpace leaves
+         * ㅎ; `the` is 솓 and two BackSpaces leave ㅅ. Before the fix the Latin
+         * replay kept the deleted keys, judged Latin and delivered "go"/"the". */
+        val cases = listOf(
+            "goB " to "\u314e",   // ㅎ
+            "theBB " to "\u3145", // ㅅ
+        )
+        for ((keys, remaining) in cases) {
+            val adapter = pair("dubeolsik")
+            val ic = RecordingInputConnection()
+            assertEquals(1, adapter.setAutoswitch(true))
+            var judged = nothingJudged
+            for (ch in keys) {
+                if (ch == 'B') {
+                    assertTrue("$keys: backspace edits the pending syllable", adapter.onKey(67, 0, ic))
+                } else {
+                    val (code, shift) = press(ch)
+                    adapter.onKey(code, shift, ic)
+                }
+                val j = adapter.takeJudgement()
+                if (j != nothingJudged) judged = j
+            }
+            assertEquals("$keys: deleted keys must not be judged", nothingJudged, judged)
+            assertEquals("$keys: only the remaining text is delivered", remaining, ic.text())
+            assertTrue("$keys: the mode stays Hangul", adapter.isHangulLanguage())
+            adapter.close()
+        }
+    }
+
     // -------------------------------------------------- ReqMode13's one value
 
     @Test

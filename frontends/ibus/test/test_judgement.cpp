@@ -246,4 +246,43 @@ TEST_F(IbusJudgementCorpus, EveryCaseReplaysThroughTheFrontend) {
     }
 }
 
+TEST_F(IbusJudgementCorpus, BackspaceDoesNotJudgeDeletedKeys) {
+    /* Issue #398: a BackSpace consumed in the in-flight syllable edits the
+     * composing word. `go` on dubeolsik is 해 -> ㅎ after one BackSpace; `the`
+     * is 솓 -> ㅅ after two. Deleted keys must not be judged or delivered. */
+    struct Raw {
+        const char *keys;
+        const char *remaining;
+    } raws[] = {
+        {"go\\b ", "\xE3\x85\x8E"},            /* ㅎ */
+        {"the\\b\\b ", "\xE3\x85\x85"}, /* ㅅ */
+    };
+    for (const Raw &r : raws) {
+        hunmin_state *state = hunmin_state_new(nullptr, 0);
+        ASSERT_NE(state, nullptr);
+        Recording rec;
+        rec.Attach(state);
+        ASSERT_TRUE(hunmin_state_set_layouts(state, "dubeolsik", "us-qwerty"));
+        hunmin_state_set_autoswitch(state, 1);
+        ASSERT_EQ(HUNMIN_LANGUAGE_HANGUL, hunmin_state_set_language(state, HUNMIN_LANGUAGE_HANGUL));
+        const std::string keys = r.keys;
+        std::string delivered;
+        size_t i = 0;
+        int step = 0;
+        while (i < keys.size()) {
+            hunmin_key_event ev;
+            ASSERT_TRUE(key_at(keys, i, ev));
+            ev.candidates_open = hunmin_state_candidates_open(state);
+            rec.Clear();
+            hunmin_state_key(state, &ev);
+            delivered += rec.committed();
+            EXPECT_EQ(HUNMIN_LANGUAGE_HANGUL, hunmin_state_language(state))
+                << r.keys << ": mode must stay Hangul at step " << step;
+            ++step;
+        }
+        EXPECT_EQ(std::string(r.remaining), delivered) << r.keys;
+        hunmin_state_free(state);
+    }
+}
+
 }  // namespace

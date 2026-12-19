@@ -14,6 +14,7 @@
 
 #include "delivery.h" /* HUNMIN_TSF_DELIVERY_INTERIM, CaptureDeadCopy */
 #include "displayattr.h" /* DisplayAttr::Apply */
+#include "hoststate.h" /* issue #412 host-document state logging */
 #include "utf.h" /* HunminUtf8ToWide */
 
 #include <string>
@@ -34,9 +35,10 @@ bool IsClassicEditHost() {
 } /* namespace */
 
 STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie ecWrite, ITfComposition *pComposition) {
-    (void)ecWrite;
     (void)pComposition;
     hunmin_logger.log("OnCompositionTerminated comp=%p display=%zu self=%d\n", (void *)composition_, ComposeDisplay().size(), endingSelf_ ? 1 : 0);
+    if (compCtx_)
+        LogHostStateInSession(compCtx_, ecWrite, composition_, "comp-state", "terminated-before", compText_.size());
     if (endingSelf_) {
         /* Our own EndComposition (issue #98): the composed text is
          * document text by OUR decision, so the buffers drain and the
@@ -46,6 +48,8 @@ STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie ecWrite, ITfComp
             composition_->Release();
             composition_ = nullptr;
         }
+        if (compCtx_)
+            LogHostStateInSession(compCtx_, ecWrite, nullptr, "comp-state", "terminated-after", compText_.size());
         if (compCtx_) {
             compCtx_->Release();
             compCtx_ = nullptr;
@@ -74,6 +78,8 @@ STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie ecWrite, ITfComp
             composition_->Release();
             composition_ = nullptr;
         }
+        if (compCtx_)
+            LogHostStateInSession(compCtx_, ecWrite, nullptr, "comp-state", "terminated-after", compText_.size());
         if (compCtx_) {
             compCtx_->Release();
             compCtx_ = nullptr;
@@ -126,6 +132,8 @@ STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie ecWrite, ITfComp
         composition_->Release();
         composition_ = nullptr;
     }
+    if (compCtx_)
+        LogHostStateInSession(compCtx_, ecWrite, nullptr, "comp-state", "terminated-after", compText_.size());
     if (compCtx_) {
         compCtx_->Release();
         compCtx_ = nullptr;
@@ -174,6 +182,8 @@ public:
     }
     STDMETHOD(DoEditSession)(TfEditCookie ec) override {
         HRESULT hr = S_OK;
+        const size_t tlen = t_ ? wcslen(t_) : 0;
+        bool started = false;
         if (!svc_->composition_) {
             /* First preedit key in this context: the empty selection
              * range becomes the composition. A host that refuses the
@@ -184,32 +194,57 @@ public:
                 TF_SELECTION sel;
                 ULONG fetched = 0;
                 if (SUCCEEDED(ctx_->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) && fetched == 1 && sel.range) {
+                    long selStart = -1, selEnd = -1;
+                    HunminRangeExtent(sel.range, &selStart, &selEnd);
+                    const size_t fusedLen = svc_->hostFusedCopy_.size();
                     /* A host that fused our last composition into its document
                      * (issue #144) keeps that copy: start this composition one
                      * range earlier so its first write REPLACES the copy
                      * instead of appending after it. */
                     const bool adopted = svc_->AdoptHostFusedCopy(ec, sel.range);
+                    const size_t adoptedLen = adopted ? fusedLen : 0;
                     /* Issue #350: a client-owned key (English passthrough,
                      * Ctrl+V) may have inserted text that the host hands
                      * back as a non-empty selection. A fused copy of OUR
                      * composition is ours to replace; anything else at this
                      * boundary belongs to the client, so start AFTER it
                      * instead of overwriting it. */
+                    const bool pendingBefore = svc_->hostInsertPending_;
+                    HRESULT getHr = E_UNEXPECTED;
+                    ULONG covered = 0;
+                    bool gotText = false;
                     if (svc_->hostInsertPending_) {
                         if (!adopted) {
                             WCHAR first = 0;
-                            ULONG covered = 0;
-                            if (SUCCEEDED(sel.range->GetText(ec, 0, &first, 1, &covered)) && covered > 0) {
+                            getHr = sel.range->GetText(ec, 0, &first, 1, &covered);
+                            gotText = true;
+                            if (SUCCEEDED(getHr) && covered > 0) {
                                 sel.range->Collapse(ec, TF_ANCHOR_END);
                                 hunmin_logger.log(" host insert: kept client text before composition\n");
                             }
                         }
                         svc_->hostInsertPending_ = false;
                     }
+                    long passStart = -1, passEnd = -1;
+                    HunminRangeExtent(sel.range, &passStart, &passEnd);
+                    {
+                        char hrText[16];
+                        if (gotText)
+                            snprintf(hrText, sizeof hrText, "0x%08lX", (unsigned long)getHr);
+                        else
+                            snprintf(hrText, sizeof hrText, "none");
+                        hunmin_logger.log(
+                            "comp-state pid=%lu doclen=%ld sel=[%ld,%ld) comp=[-1,-1) textlen=%zu phase=first-key "
+                            "adopted=%d adoptedlen=%zu pending=%d gethr=%s covered=%ld start=[%ld,%ld)\n",
+                            (unsigned long)GetCurrentProcessId(), HunminContextDocLen(ctx_, ec), selStart, selEnd, tlen,
+                            adopted ? 1 : 0, adoptedLen, pendingBefore ? 1 : 0, hrText, gotText ? (long)covered : -1L,
+                            passStart, passEnd);
+                    }
                     HRESULT hs = cc->StartComposition(ec, sel.range, static_cast<ITfCompositionSink *>(svc_), &svc_->composition_);
                     if (SUCCEEDED(hs) && svc_->composition_) {
                         svc_->compCtx_ = ctx_;
                         ctx_->AddRef();
+                        started = true;
                     }
                     hunmin_logger.log("composition start hr=0x%lX comp=%p\n", (unsigned long)hs, (void *)svc_->composition_);
                     sel.range->Release();
@@ -218,6 +253,15 @@ public:
             }
         }
         if (svc_->composition_) {
+            /* A rewrite that leaves the composing display empty ends the
+             * composition in this same edit session (issue #412 measured
+             * sequence: an empty composition left open absorbs later
+             * host-inserted passthrough text and the next Hangul composition
+             * replaces it). The SetText still clears the range first - the
+             * seosi backspace's stale-preedit ghost (issue #98) - and then the
+             * existing end path fuses nothing and clears the composition. */
+            const bool emptyRewriteEnds = (tlen == 0 && !started);
+            const bool endingNow = endAfter_ || emptyRewriteEnds;
             ITfRange *range = nullptr;
             if (SUCCEEDED(svc_->composition_->GetRange(&range)) && range) {
                 /* An in-composition rewrite may CLEAR the range: an
@@ -225,8 +269,7 @@ public:
                  * composition lives, and skipping the SetText left the
                  * stale preedit visible (measured at the seosi trace's
                  * backspace, issue #98; a real host shows the same
-                 * ghost). Empty fuses nothing if the boundary ends it
-                 * next. */
+                 * ghost). */
                 /* Publish the shown text BEFORE the host-visible writes
                  * (issue #222): the sink can fire re-entrantly from
                  * inside them, and it records what the composition
@@ -235,8 +278,14 @@ public:
                  * copy, the verify refused it, and the key APPENDED
                  * (26 chars for a 7-key word). */
                 svc_->compText_ = t_;
+                if (started)
+                    LogHostStateInSession(ctx_, ec, svc_->composition_, "comp-state", "start", tlen);
+                if (endAfter_)
+                    LogHostStateInSession(ctx_, ec, svc_->composition_, "comp-state", "end-before", tlen);
+                LogHostStateInSession(ctx_, ec, svc_->composition_, "comp-state", "rewrite-before", tlen);
                 hr = range->SetText(ec, 0, t_, -1);
-                svc_->displayAttr_->Apply(ctx_, ec, range, endAfter_);
+                LogHostStateInSession(ctx_, ec, svc_->composition_, "comp-state", "rewrite-after", tlen);
+                svc_->displayAttr_->Apply(ctx_, ec, range, endingNow);
                 /* Caret: the COLLAPSE must never touch the composition's
                  * own range (escaping a collapsed-at-end range would
                  * make the next rewrite splice AFTER the text instead
@@ -249,7 +298,7 @@ public:
                  * (#144) measures - and selecting the dead range again
                  * hands it the non-collapsed selection instead. */
                 const bool hostEndedMidSession = (svc_->composition_ == nullptr);
-                if (endAfter_ || hostEndedMidSession) {
+                if (endingNow || hostEndedMidSession) {
                     ITfRange *caret = nullptr;
                     if (SUCCEEDED(range->Clone(&caret)) && caret) {
                         caret->Collapse(ec, TF_ANCHOR_END);
@@ -273,7 +322,7 @@ public:
              * ran it already moved the shown text into hostFusedCopy_
              * and cleared compText_, and re-asserting t_ would resurrect
              * a shown text with no composition behind it (issue #222). */
-            if (endAfter_) {
+            if (endingNow) {
                 /* Issue #119: our own end is flagged so the sink cannot
                  * mistake it for a host-driven termination (measured:
                  * the sink has never fired for a service-called
@@ -294,6 +343,7 @@ public:
                         svc_->compCtx_ = nullptr;
                     }
                 }
+                LogHostStateInSession(ctx_, ec, nullptr, "comp-state", "end-after", tlen);
                 /* The final text is committed, whichever side ended the
                  * composition: a pending fused copy here is stale, and
                  * the next composition must not re-adopt the word the

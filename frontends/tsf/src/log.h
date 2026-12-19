@@ -93,11 +93,15 @@ public:
         return strcmp(v, "1") == 0 || strcmp(v, "on") == 0 || strcmp(v, "yes") == 0 || strcmp(v, "true") == 0;
     }
 
-    /* One gated line, narrow. */
+    /* One gated line, narrow. The TSF debug log carries a monotonic
+     * millisecond timestamp (GetTickCount64) at the start of every line so
+     * key/state gaps are measurable (issue #412, second live instance). */
     void log(const char *fmt, ...) {
         FILE *f = openFor_("a");
         if (!f)
             return;
+        if constexpr (T::kStamp)
+            fprintf(f, "t=%llu ", (unsigned long long)GetTickCount64());
         va_list ap;
         va_start(ap, fmt);
         vfprintf(f, fmt, ap);
@@ -111,6 +115,8 @@ public:
         FILE *f = openFor_("a");
         if (!f)
             return;
+        if constexpr (T::kStamp)
+            fwprintf(f, L"t=%llu ", (unsigned long long)GetTickCount64());
         va_list ap;
         va_start(ap, fmt);
         vfwprintf(f, fmt, ap);
@@ -144,10 +150,12 @@ private:
 struct TsfLogTag {
     static constexpr const char *kFileName = "hunmin-tsf-debug.log";
     static constexpr const char *kEnvName = "HUNMIN_TSF_DEBUG_LOG";
+    static constexpr bool kStamp = true;
 };
 struct RegLogTag {
     static constexpr const char *kFileName = "hunmin-reg-debug.log";
     static constexpr const char *kEnvName = "HUNMIN_TSF_DEBUG_LOG";
+    static constexpr bool kStamp = false;
 };
 
 using TsfLog = BaseLog<TsfLogTag>;

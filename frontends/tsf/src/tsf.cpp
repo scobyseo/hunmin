@@ -430,6 +430,20 @@ void CTextService::ToggleModeCore(ITfContext *pic) {
      * boundary drains the layer (FE21, issue #303). */
     cand_->FinishConversion(pic);
     cand_->Close();
+    /* Issue #412: no composition range may survive a mode switch in either
+     * direction. End any open composition (empty or not) with the text it
+     * currently shows BEFORE the layer switches language; the toggle's own
+     * boundary flush then only resets the layer, so its commit is not inserted
+     * a second time. A toggle with nothing composing has no composition_ and
+     * stays a no-op for the document. */
+    bool endedOpenComposition = false;
+    if (composition_) {
+        ITfContext *compCtx = compCtx_ ? compCtx_ : pic;
+        if (compCtx) {
+            CompositionEnd(compCtx, ComposeDisplay());
+            endedOpenComposition = true;
+        }
+    }
     /* The language action is the LAYER's (FE7): the boundary, the switch and
      * the other layout's ic attach, in one place, so the three frontends cannot
      * disagree about what a mode change is. The layer is the state afterwards --
@@ -439,7 +453,7 @@ void CTextService::ToggleModeCore(ITfContext *pic) {
      * host surfaces below. */
     hunmin_key_result out;
     const int switched = hunmin_buffered_preedit_toggle_language(preedit_, &out);
-    if (out.commit && out.commit[0])
+    if (!endedOpenComposition && out.commit && out.commit[0])
         InsertText(pic, HunminUtf8ToWidePrecomposed(out.commit));
     if (switched)
         hangulMode_ = (hunmin_buffered_preedit_language(preedit_) == HUNMIN_LANGUAGE_HANGUL);
