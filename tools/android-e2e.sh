@@ -1423,6 +1423,29 @@ echo "swipe-left (키 단위) reads: '${SWIPE_KEY}'"
 [ "$SWIPE_KEY" = "안녀" ] \
   || fail "swipe-left KEY unit: expected '안녀' (one jamo, measured), got '${SWIPE_KEY}'"
 
+# SYLLABLE unit (#400 ruling 2026-12-19, B): one action removes the last
+# syllable. When a trailing bare consonant jamo follows a complete syllable
+# (the measured 한ㄴ shape), the jamo and that preceding syllable go together:
+# type gkss = 한ㄴ, one swipe clears both. A complete syllable keeps the
+# one-syllable behaviour: dkssud = 안녕 -> 안.
+set_swipe_unit syllable
+for k in g k s s; do tap_key "key:$k"; done
+SWIPE_BARE_PRE="$(field_text)"
+echo "swipe-left (음절 단위, before) reads: '${SWIPE_BARE_PRE}'"
+[ "$SWIPE_BARE_PRE" = "한ㄴ" ] \
+  || fail "swipe-left SYLLABLE setup: expected '한ㄴ' before the swipe, got '${SWIPE_BARE_PRE}'"
+swipe_left_on 'key:d'
+SWIPE_SYLLABLE="$(field_text)"
+echo "swipe-left (음절 단위, 한ㄴ) reads: '${SWIPE_SYLLABLE}'"
+[ -z "$SWIPE_SYLLABLE" ] \
+  || fail "swipe-left SYLLABLE unit: expected 한ㄴ cleared in one swipe (''), got '${SWIPE_SYLLABLE}'"
+for k in d k s s u d; do tap_key "key:$k"; done
+swipe_left_on 'key:d'
+SWIPE_SYLLABLE_ONE="$(field_text)"
+echo "swipe-left (음절 단위, 안녕) reads: '${SWIPE_SYLLABLE_ONE}'"
+[ "$SWIPE_SYLLABLE_ONE" = "안" ] \
+  || fail "swipe-left SYLLABLE unit: expected '안' (one complete syllable), got '${SWIPE_SYLLABLE_ONE}'"
+
 # WORD unit while composing: the buffered word is dropped whole.
 set_swipe_unit word
 for k in d k s s u d; do tap_key "key:$k"; done
