@@ -145,14 +145,17 @@ parse_bounds() {
   [ -n "$nums" ] && printf '%s' "$nums"
 }
 
-dump_ui() {  # dump_ui <remote-path> [required-package] -> the dump on stdout
+dump_ui() {  # dump_ui <remote-path> [required-package] [required-substring] -> the dump on stdout
   # The optional package makes "the window I need is absent" a FAILED dump.
   # Measured 2026-12-01: the IME window intermittently disappears from a
   # hierarchy that is otherwise complete (the launcher + system UI are all
   # there), so the size test below passed and the caller reported "no keycap
   # with resource-id 'fn:backspace'" — a missing key rather than a missing
   # window. Two different rounds failed that way before the dump was kept.
-  local i dump req="${2:-}"
+  # The optional substring additionally requires a specific window content —
+  # e.g. a Hunmin keycap, not just the package (the settings window shares
+  # org.hunmin.ime and Gboard's dump is non-empty too).
+  local i dump req="${2:-}" needle="${3:-}"
   for i in 1 2 3 4 5; do
     # DELETE FIRST. Measured 2026-11-23 on the unaccelerated AVD: the
     # UiAutomation connection occasionally refuses a second registration
@@ -172,13 +175,16 @@ dump_ui() {  # dump_ui <remote-path> [required-package] -> the dump on stdout
     # sleeping per caller. Every tap_resource_id, every tap_text and every
     # LIST= dump in this script depends on it.
     if [ -n "$dump" ] && [ "${#dump}" -gt 200 ]; then
-      if [ -z "$req" ] || printf '%s' "$dump" | grep -q "package=\"$req\""; then
+      if { [ -z "$req" ] || printf '%s' "$dump" | grep -q "package=\"$req\""; } \
+         && { [ -z "$needle" ] || printf '%s' "$dump" | grep -qF "$needle"; }; then
         printf '%s' "$dump"; return 0
       fi
     fi
     sleep 2
   done
-  if [ -n "$req" ]; then
+  if [ -n "$needle" ]; then
+    echo "dump_ui: no '$needle' in a window of package '${req:-any}' in $1 after 5 attempts" >&2
+  elif [ -n "$req" ]; then
     echo "dump_ui: no window of package '$req' in $1 after 5 attempts" >&2
   else
     echo "dump_ui: failed to get a non-empty dump from $1 after 5 attempts" >&2
@@ -244,6 +250,27 @@ focus_editor || skip "cannot launch and focus the test editor ($EDITOR_ACTIVITY)
 # --- shared helpers (also used by the #312 gesture round; defined here so
 # HUNMIN_E2E_SKIP_TO_GESTURE=1 can skip the earlier rounds and still run it) ---
 EXPECTED="ㅎ곈디"
+select_ime() {  # reselect $SVC with retries; wait until the platform reports it active
+  # `am force-stop "$PKG"` makes the platform fall back to the next IME
+  # (Gboard here), and a single ignored `ime set ... || true` races that
+  # fallback. MEASURED 2026-12-19 nightly Tier E2 KP24: mCurMethodId was
+  # com.google.android.inputmethod.latin while the harness still dumped and
+  # measured a window. Verify BOTH the secure setting and the live method
+  # before focusing or dumping; retry for the platform's bind delay.
+  local i cur default_ime
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    "$ADB" shell ime set "$SVC" >/dev/null 2>&1 || true
+    cur="$("$ADB" shell dumpsys input_method 2>/dev/null \
+      | sed -n 's/^ *mCurMethodId=\([^ ]*\).*/\1/p' | head -1 | tr -d '\r')"
+    default_ime="$("$ADB" shell settings get secure default_input_method 2>/dev/null | tr -d '\r')"
+    if [ "$cur" = "$SVC" ] && [ "$default_ime" = "$SVC" ]; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo "select_ime: active IME is '$cur' (default '$default_ime'), not '$SVC' after 10 attempts" >&2
+  return 1
+}
 restore_surface() {
   "$ADB" shell input keyevent KEYCODE_BACK >/dev/null 2>&1 || true
   sleep 1
@@ -387,7 +414,6 @@ if [ "${HUNMIN_E2E_SKIP_TO_GESTURE:-0}" != 1 ]; then
 # answer. Measured on the device it produced `dksㄴ디` in the field and the test
 # failed -- correctly, because the expectation was wrong and not the IME. The
 # expectation now matches the layout the IME actually starts in.
-"$ADB" shell ime set "$SVC" >/dev/null 2>&1 || true
 
 # `input keyevent KEYCODE_D` -- NOT `input text dkssud`.
 #
@@ -426,11 +452,10 @@ if [ "${HUNMIN_E2E_SKIP_TO_GESTURE:-0}" != 1 ]; then
 # then falls back to the next one on the list — Gboard, when an earlier tier left
 # it as the previous IME. The run's first symptom was not "wrong IME" but
 # "literal ASCII reached the field ('dkssud')", which reads like an adapter
-# defect. Comparing mCurMethodId before typing is what makes it say the truth.
-"$ADB" shell ime set "$SVC" >/dev/null 2>&1 || true
-CURRENT_IME="$("$ADB" shell dumpsys input_method | sed -n 's/^ *mCurMethodId=\([^ ]*\).*/\1/p' | head -1 | tr -d '\r')"
-[ "$CURRENT_IME" = "$SVC" ] \
-  || fail "the selected IME is '$CURRENT_IME', not '$SVC' — the platform fell back; the key round would measure the wrong keyboard"
+# defect. Reselect, wait until the platform agrees, and compare mCurMethodId
+# before typing — that is what makes it say the truth.
+select_ime \
+  || fail "the active IME is not '$SVC' — the platform fell back; the key round would measure the wrong keyboard"
 
 echo "warming up (first keypress establishes focus + IME binding) ..."
 "$ADB" shell input keyevent KEYCODE_K >/dev/null
@@ -936,7 +961,7 @@ echo "the keypad shows with the platform opt-in (KP12, keyboard exposed)"
 # The hide path: opt-in 0 with a keyboard exposed -> grid GONE, strip stays.
 "$ADB" shell settings put secure show_ime_with_hard_keyboard 0
 "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1
-"$ADB" shell ime set "$SVC" >/dev/null 2>&1
+select_ime || fail "the active IME is not '$SVC' after the KP12 hide force-stop"
 focus_editor || fail "cannot refocus for the KP12 hide check"
 if dump_ui /sdcard/kphide.xml | grep -q 'resource-id="org.hunmin.ime:id/key:q"'; then
   fail "KP12: the grid is shown with a physical keyboard exposed and opt-in 0"
@@ -946,7 +971,7 @@ dump_ui /sdcard/kphide.xml | grep -q 'content-desc="설정"' \
 echo "KP12 hide path: grid gone with a keyboard exposed, strip stays (B1)"
 "$ADB" shell settings put secure show_ime_with_hard_keyboard 1
 "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1
-"$ADB" shell ime set "$SVC" >/dev/null 2>&1
+select_ime || fail "the active IME is not '$SVC' after restoring the KP12 opt-in"
 focus_editor || fail "cannot refocus after the KP12 hide check"
 dump_ui /sdcard/kp0.xml | grep -q 'resource-id="org.hunmin.ime:id/key:q"' \
   || fail "KP12: the grid did not return with opt-in 1"
@@ -1373,8 +1398,9 @@ swipe_left_on() {  # swipe_left_on <test-id> — a long leftward swipe from a ke
 set_swipe_unit() {  # set_swipe_unit <pref> — write the setting, restart the IME
   "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1 || true
   # MEASURED: force-stopping the SELECTED IME makes the platform fall back to
-  # the next one (Gboard here) — twice in this tier's development. Re-select.
-  "$ADB" shell ime set "$SVC" >/dev/null 2>&1 || true
+  # the next one (Gboard here) — twice in this tier's development. Re-select
+  # and wait until the platform agrees before refocusing.
+  select_ime || fail "cannot reselect $SVC after restarting the IME for the swipe unit"
   # The file exists by now (the mode recall wrote it); delete any old entry,
   # insert the new one. One device-side shell string, single-quoted sed
   # program, double quotes inside it for the XML attribute.
@@ -1461,10 +1487,16 @@ done
 tap_node '8 %'
 sleep 1
 "$ADB" shell am force-stop "$PKG" >/dev/null 2>&1 || true
-"$ADB" shell ime set "$SVC" >/dev/null 2>&1 || true
+# MEASURED 2026-12-19 nightly Tier E2: after the force-stop the platform fell
+# back to Gboard; the ignored `ime set ... || true` let the harness dump
+# Gboard/app windows as if Hunmin had been selected. Reselect and verify the
+# live IME before focusing or dumping.
+select_ime || fail "the active IME is not '$SVC' after choosing the palm margin (platform fell back)"
 focus_editor || fail "cannot refocus after choosing the palm margin"
-dump_ui /sdcard/kpmargin8.xml >/dev/null || fail "no dump after choosing 8%"
-"$ADB" exec-out cat /sdcard/kpmargin8.xml > "$OVERLAP_TMP"
+# Require a HUNMIN WINDOW WITH KEYCAPS, not just a non-empty dump: the app's
+# settings window is the same package and Gboard's dump is non-empty too.
+dump_ui /sdcard/kpmargin8.xml "$PKG" 'resource-id="org.hunmin.ime:id/key:' > "$OVERLAP_TMP" \
+  || fail "no Hunmin keypad dump after choosing 8% (KP24)"
 EIGHT_WIDTH=$("$ADB" shell dumpsys window displays | sed -n 's/.*cur=\([0-9]*\)x[0-9]*.*/\1/p' | head -1 | tr -d '\r')
 python3 "$ROOT/tools/keypad-split-check.py" "$OVERLAP_TMP" --expect single --min-gap-px 1000 \
     --display-width-px "$EIGHT_WIDTH" --min-edge-inset-px 60 \
@@ -1499,13 +1531,7 @@ fi
 # raced that fallback once and the round tapped a keyboard that was not ours
 # (measured 2026-11-27: "the keypad's 한/영 key did not reach mode 영" while the
 # field was bound to Gboard). Select, then WAIT until the platform agrees.
-"$ADB" shell ime set "$SVC" >/dev/null 2>&1 || true
-for _i in 1 2 3 4 5 6 7 8 9 10; do
-  [ "$("$ADB" shell settings get secure default_input_method 2>/dev/null | tr -d '\r')" = "$SVC" ] && break
-  sleep 1
-  "$ADB" shell ime set "$SVC" >/dev/null 2>&1 || true
-done
-[ "$("$ADB" shell settings get secure default_input_method 2>/dev/null | tr -d '\r')" = "$SVC" ] \
+select_ime \
   || fail "the gesture round could not make hunmin the active IME (platform stayed on another)"
 restore_surface || fail "cannot restore the surface for the gesture round"
 ensure_mode '영'
