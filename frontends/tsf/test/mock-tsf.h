@@ -271,10 +271,7 @@ public:
 
 private:
     MockComposition() = default;
-    ~MockComposition() {
-        if (range_)
-            range_->Release();
-    }
+    ~MockComposition();
     MockContext *ctx_;
     MockRange *range_; // the composition channel's range; owned here
 };
@@ -375,6 +372,10 @@ public:
      * edit session is still running. */
     ITfCompositionSink *compositionSink_ = nullptr;
     bool hostEndsCompositionOnSelection = false;
+    /* The live composition's own range. Text the host inserts while a
+     * composition is open becomes part of this range (issue #412 measured
+     * shape); a host edit before the open range shifts it. */
+    MockRange *compositionRange_ = nullptr;
     std::wstring compositionText; // last full composition-range content
     std::vector<std::wstring> compositionInsertions; // one per composition-range SetText
     int attrWrites = 0; // SetValue(TF composition range)
@@ -446,8 +447,42 @@ public:
      * document text now, and the selection sits collapsed after it. */
     void HostTerminateComposition() {
         compositionActive = false;
+        compositionRange_ = nullptr;
         ++hostTerminations;
         selStart_ = selEnd_ = compositionEnd;
+    }
+
+    /* The host's own document edit outside the composition channel. Text
+     * inserted while a composition is open is absorbed into the open
+     * composition range; an edit before an empty/open range shifts it. */
+    void AdjustCompositionForHostEdit(LONG editStart, LONG editEnd, LONG insertLen) {
+        if (!compositionActive || !compositionRange_)
+            return;
+        MockRange *cr = compositionRange_;
+        if (editStart == editEnd) {
+            if (editStart >= cr->start_ && editStart <= cr->end_) {
+                cr->end_ += insertLen;
+            } else if (editStart < cr->start_) {
+                cr->start_ += insertLen;
+                cr->end_ += insertLen;
+            }
+        } else {
+            const LONG delta = insertLen - (editEnd - editStart);
+            if (editEnd <= cr->start_) {
+                cr->start_ += delta;
+                cr->end_ += delta;
+            } else if (editStart < cr->start_) {
+                cr->start_ = editStart;
+                cr->end_ += delta;
+            } else if (editStart < cr->end_) {
+                cr->end_ += delta;
+            }
+            if (cr->start_ < 0)
+                cr->start_ = 0;
+            if (cr->end_ < cr->start_)
+                cr->end_ = cr->start_;
+        }
+        compositionEnd = cr->end_;
     }
 
     /* ITfContextComposition (issue #98): ITfContextComposition derives
@@ -838,6 +873,8 @@ inline HRESULT MockRange::SetText(TfEditCookie ec, DWORD dwFlags, const WCHAR *p
     // A SetText that replaces a span whose own content equals the new text is
     // a second delivery of the same word; record it anyway, the contract
     // assertion ("exactly one insert per boundary") is what catches it.
+    const LONG editStart = start_;
+    const LONG editEnd = end_;
     ctx_->doc.replace((size_t)start_, (size_t)(end_ - start_), text);
     if (inComposition_) {
         ctx_->compositionInsertions.push_back(text);
@@ -846,6 +883,7 @@ inline HRESULT MockRange::SetText(TfEditCookie ec, DWORD dwFlags, const WCHAR *p
         ctx_->compositionText = text;
     } else {
         ctx_->insertions.push_back(text);
+        ctx_->AdjustCompositionForHostEdit(editStart, editEnd, (LONG)text.size());
     }
     end_ = start_ + static_cast<LONG>(text.size());
     // Where the composition it currently spans ENDS - the caret a host
@@ -910,11 +948,19 @@ inline HRESULT MockRange::Clone(ITfRange **ppClone) {
 
 // ---- Out-of-line definitions (issue #98): the bodies touch MockContext's
 // complete type; declared above, defined here, the file's existing shape ----
+inline MockComposition::~MockComposition() {
+    if (ctx_ && ctx_->compositionRange_ == range_)
+        ctx_->compositionRange_ = nullptr;
+    if (range_)
+        range_->Release();
+}
+
 inline HRESULT MockComposition::EndComposition(TfEditCookie ecWrite) {
     (void)ecWrite;
     // The composed text fuses into the document (it is already spliced
     // there by SetText); the composition stops being active.
     ctx_->compositionActive = false;
+    ctx_->compositionRange_ = nullptr;
     ++ctx_->compositionEnds;
     return S_OK;
 }
@@ -943,6 +989,7 @@ inline HRESULT MockContext::StartComposition(TfEditCookie ecWrite, ITfRange *pCo
     /* The range's initial reference passes to MockComposition (its dtor
      * releases it); no Release here. */
     compositionActive = true;
+    compositionRange_ = r;
     ++compositionStarts;
     /* The sink the adapter passed for this composition: the live
      * composition's own sink (issue #222), kept so the in-session

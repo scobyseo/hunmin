@@ -322,4 +322,54 @@ TEST_F(HostStateLogTest, CollapsedSelectionAtCompositionStartPreservesPrecedingT
 }
 
 
+
+/* Issue #412 measured sequence: a consumed BackSpace empties the composing
+ * text; the composition must end there, so the English passthrough keys that
+ * follow are plain host text and the next Hangul key cannot replace them. */
+TEST_F(HostStateLogTest, EmptyCompositionEndsBeforeEnglishPassthroughAndBackspace) {
+    Begin();
+    HostInsert("ab");
+    ASSERT_EQ(ctx->doc, std::wstring(L"ab")) << "two committed characters before the composition";
+    Key('R'); /* dubeolsik: opens a composition with one character */
+    ASSERT_EQ(ctx->doc.size(), 3u) << "one composing character in the document";
+
+    BOOL eat = FALSE;
+    Key(VK_BACK, &eat);
+    EXPECT_TRUE(eat) << "the BackSpace empties the composing text and is consumed";
+    EXPECT_EQ(Snap().composition, nullptr) << "no composition may stay open after the BackSpace emptied its text";
+
+    for (int i = 0; i < 2; ++i) {
+        BOOL forwarded = TRUE;
+        Key(VK_BACK, &forwarded);
+        EXPECT_FALSE(forwarded) << "a BackSpace with an empty composition is forwarded to the host";
+        /* The host deletes the character before the caret. */
+        const LONG caret = (LONG)ctx->doc.size();
+        ASSERT_GT(caret, 0);
+        tsfmock::MockRange *del = new tsfmock::MockRange(ctx, caret - 1, caret);
+        ASSERT_EQ(del->SetText(tsfmock::MockContext::kCookie, 0, L"", -1), S_OK);
+        del->Release();
+        tsfmock::MockRange *at = new tsfmock::MockRange(ctx, caret - 1, caret - 1);
+        TF_SELECTION sel = {};
+        sel.range = at;
+        ASSERT_EQ(ctx->SetSelection(tsfmock::MockContext::kCookie, 1, &sel), S_OK);
+        at->Release();
+    }
+    ASSERT_EQ(ctx->doc, std::wstring()) << "the host deleted the two committed characters";
+
+    Key(HUNMIN_TSF_VIRTUAL_HANGEUL);
+    ASSERT_FALSE(Snap().hangulMode) << "Han/Eng key enters English";
+    for (const char *p = "test"; *p; ++p) {
+        Key((WPARAM)std::toupper((unsigned char)*p));
+        HostInsert(std::string(1, *p).c_str());
+    }
+    ASSERT_EQ(ctx->doc, std::wstring(L"test")) << "four English passthrough characters in the document";
+
+    Key(HUNMIN_TSF_VIRTUAL_HANGEUL);
+    ASSERT_TRUE(Snap().hangulMode) << "Han/Eng key returns to Hangul";
+    Key('R'); /* one Hangul key */
+    EXPECT_EQ(ctx->doc.size(), 5u) << "one Hangul character follows the four preserved characters";
+    EXPECT_EQ(ctx->doc.substr(0, 4), std::wstring(L"test")) << "the four passthrough characters survive the Hangul key";
+    Teardown();
+}
+
 } /* namespace */
