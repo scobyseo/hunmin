@@ -199,9 +199,6 @@ private:
     LONG start_;
     LONG end_;
     bool inComposition_ = false;
-    /* True only for the live composition's own range object (what
-     * ITfComposition::GetRange hands back); a Clone() is not owned. */
-    bool compositionOwned_ = false;
 };
 
 class MockContextView : public ITfContextView, public RefCount {
@@ -378,11 +375,6 @@ public:
      * edit session is still running. */
     ITfCompositionSink *compositionSink_ = nullptr;
     bool hostEndsCompositionOnSelection = false;
-    /* A recorded host shape (issue #412 second live instance): when the TIP
-     * calls SetSelection with the composition's OWN range object, a host can
-     * collapse the selection and move that range one character left. Enabled
-     * per case; default false so other cases keep the plain mock contract. */
-    bool shiftCompositionRangeOnSet = false;
     std::wstring compositionText; // last full composition-range content
     std::vector<std::wstring> compositionInsertions; // one per composition-range SetText
     int attrWrites = 0; // SetValue(TF composition range)
@@ -428,21 +420,8 @@ public:
         if (ulCount < 1 || !pSelection || !pSelection[0].range)
             return E_INVALIDARG;
         MockRange *r = static_cast<MockRange *>(pSelection[0].range);
-        if (shiftCompositionRangeOnSet && compositionActive && r->compositionOwned_) {
-            const LONG oldStart = r->start_;
-            const LONG oldEnd = r->end_;
-            if (r->start_ > 0)
-                r->start_ -= 1;
-            if (r->end_ > 0)
-                r->end_ -= 1;
-            if (r->end_ < r->start_)
-                r->end_ = r->start_;
-            (void)oldEnd;
-            selStart_ = selEnd_ = oldStart; /* collapsed at the original composition start */
-        } else {
-            selStart_ = r->startForSelection();
-            selEnd_ = r->endForSelection();
-        }
+        selStart_ = r->startForSelection();
+        selEnd_ = r->endForSelection();
         /* The host ends the composition the selection move just touched,
          * while the edit session that moved it is still running (issue
          * #222): the sink fires inline here, between the adapter's
@@ -960,7 +939,6 @@ inline HRESULT MockContext::StartComposition(TfEditCookie ecWrite, ITfRange *pCo
             end = start;
     }
     MockRange *r = new MockRange(this, start, end, true);
-    r->compositionOwned_ = true; /* the range GetRange hands back, not a Clone */
     MockComposition *c = new MockComposition(this, r);
     /* The range's initial reference passes to MockComposition (its dtor
      * releases it); no Release here. */
