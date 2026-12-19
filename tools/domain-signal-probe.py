@@ -41,6 +41,7 @@ import json
 import pathlib
 import re
 import subprocess
+import unicodedata
 import sys
 
 try:
@@ -171,12 +172,87 @@ def read_trace(path):
 
 
 def slots_of(events):
-    """Word runs between declined boundaries, as the personal-log model groups them.
+    """Word slots in the dialect's accepted-word unit.
 
-    The delivered text is reconstructed from commits, forwarded printable
-    characters and BackSpace deletions; the boundary character itself is not
-    part of the word. Keys are the printable base/shift tokens of the run.
+    Traces with the `mode` field (Windows TSF) are segmented the way
+    `measure_intent.py` does: Hangul words come from the in-flight preedit
+    while Hangul mode is active, Latin words accumulate the forwarded/committed
+    Latin characters, and a space/Enter/named key (or declined key) ends the
+    slot. The legacy path remains for pre-mode captures (Android e3 trace).
     """
+    if not any("mode" in e for e in events):
+        return slots_of_legacy(events)
+    slots, cur = [], None
+
+    def new_slot():
+        return {"h": "", "l": "", "keys": "", "has_delete": False,
+                "mode": None, "events": 0}
+
+    def finalize(c):
+        if c is None:
+            return
+        h = c["h"]
+        l = c["l"]
+        delivered = h if h and not l else l if l and not h else (h + l if h or l else "")
+        c["delivered"] = unicodedata.normalize("NFC", delivered)
+        slots.append(c)
+
+    for ev in events:
+        inp = ev.get("in") or {}
+        base = int(inp.get("base", 0))
+        kid = inp.get("id", 0)
+        consumed = bool(ev.get("consumed"))
+        commit = ev.get("commit") or ""
+        preedit = unicodedata.normalize("NFC", ev.get("preedit") or "")
+        mode = ev.get("mode") or ""
+        if cur is None:
+            cur = new_slot()
+            cur["mode"] = mode
+        cur["events"] += 1
+        kind = None
+        if base in (32, 10, 13, 9, 27) or kid != 0:
+            kind = "boundary"
+        elif base in (BACKSPACE, DELETE):
+            kind = "delete" if cur is not None else "noop"
+        elif consumed and commit and not preedit:
+            kind = "punct_boundary"
+        elif mode == "latin" and not consumed and commit:
+            if len(commit) == 1 and commit not in (" ", "\n", "\t"):
+                kind = "latin_char"
+            else:
+                kind = "boundary"
+        elif consumed and kid == 0 and 0x20 <= base < 0x7F:
+            kind = "hangul_key"
+        elif not consumed:
+            kind = "boundary"
+        else:
+            kind = "unknown"
+        if kind == "hangul_key":
+            if 0x20 <= base <= 0x7E:
+                cur["keys"] += keytok(base, int(inp.get("shift", 0)))
+            cur["h"] = preedit
+        elif kind == "latin_char":
+            cur["l"] += commit
+            if 0x20 <= base <= 0x7E:
+                cur["keys"] += keytok(base, int(inp.get("shift", 0)))
+        elif kind == "delete":
+            cur["has_delete"] = True
+            cur["keys"] += "\\b"
+            if mode == "latin":
+                cur["l"] = cur["l"][:-1]
+            else:
+                cur["h"] = preedit
+        elif kind in ("boundary", "punct_boundary"):
+            if cur is not None and (cur["keys"] or cur["h"] or cur["l"]):
+                finalize(cur)
+            cur = None
+    if cur is not None and (cur["keys"] or cur["h"] or cur["l"]):
+        finalize(cur)
+    return slots
+
+
+def slots_of_legacy(events):
+    """Fallback for a capture without `mode` (Android e3 shape)."""
     slots, cur = [], None
     for ev in events:
         inp = ev.get("in") or {}
@@ -435,6 +511,22 @@ def selfcheck(dictionary):
         assert sha == hashlib.sha256(raw).hexdigest()
     finally:
         path.unlink(missing_ok=True)
+    # mode-aware dialect (Windows trace shape): preedit Hangul + space boundary
+    mode_events = [
+        {"meta": {"platform": "win32", "layout": "sin3-p2-basic"}},
+        {"in": {"base": ord("g"), "shift": 0, "id": 0}, "commit": "", "preedit": "ㅎ", "mode": "hangul", "consumed": True},
+        {"in": {"base": ord("k"), "shift": 0, "id": 0}, "commit": "", "preedit": "하", "mode": "hangul", "consumed": True},
+        {"in": {"base": 32, "shift": 0, "id": 0}, "commit": "", "preedit": "", "mode": "hangul", "consumed": False},
+    ]
+    raw2 = "\n".join(json.dumps(x, ensure_ascii=False) for x in mode_events).encode("utf-8")
+    path2 = pathlib.Path(_tmp_name())
+    try:
+        path2.write_bytes(raw2)
+        _, ev2, _, _ = read_trace(path2)
+        slots2 = slots_of(ev2)
+        assert len(slots2) == 1 and slots2[0]["delivered"] == "하"
+    finally:
+        path2.unlink(missing_ok=True)
     print("ok: domain-signal-probe selfcheck")
 
 

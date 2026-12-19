@@ -127,15 +127,20 @@ existing personal traces on this host:
 
 | trace | platform / layout / origin | snapshot sha256 (short) | events | word slots (Hangul / Latin / mixed) | other non-empty slots |
 |---|---|---|---|---|---|
-| `windows.trace` | win32 TSF, `sin3-p2-basic`, personal key trace started 2026-12-18 (live file; snapshot at analysis time) | `b2da9cc0d480…` | 20,058 | 706 (307 / 398 / 1) | 100 |
+| `windows.trace` | win32 TSF, `sin3-p2-basic`, personal key trace started 2026-12-18 (live file; snapshot at analysis time) | `05ccec2ecc76…` | 24,575 | 2,378 (2,289 / 51 / 38) | 53 |
 | `e3.trace` | Android, `sin3-p2`, usage-eval-2026-12-05 | `6b66dbb40c79…` | 6,862 | 101 (98 / 3 / 0) | 2 |
 
-Method: each trace is parsed once; a word slot is a run ending at a declined
-key, with delivered text reconstructed from commits, forwarded printable keys
-and deletions (boundary character excluded); keys are the printable base/shift
-tokens. Each slot's keys are also rendered on the Latin layout
-(`--batch --layout us-qwerty`) and replayed from Latin mode through the current
-judgement (`--judge-batch --start-latin`). That replay is a **proxy** for the
+Method: each trace is parsed once; the Windows trace uses the accepted-word
+model (Hangul from the in-flight preedit while Hangul mode is active, Latin
+from accumulated committed/forwarded Latin characters, boundary on
+space/Enter/named/declined key; 2,521 slots, 2,431 non-empty). This
+supersedes the first draft's natural-trace slot counts, which used a commit-only
+slot and missed preedit-only Hangul words and split declined Latin characters
+into separate slots; the correction is recorded here and in the tool. The
+Android trace has no `mode` field and keeps the commit-only fallback. Each
+slot's keys are rendered on the Latin layout (`--batch --layout us-qwerty`) and
+replayed from Latin mode through the current judgement
+(`--judge-batch --start-latin`). That replay is a **proxy** for the
 false-positive surface of a content signal, not an observed user intention. The
 traces are not a shell/code corpus and are not a representative sample; they
 are the natural text available locally.
@@ -163,18 +168,19 @@ is measured below.
 
 | measure (windows.trace / e3.trace) | value | reading |
 |---|---|---|
-| Hangul tokens whose Latin-layout rendering contains ASCII code punctuation | **307 / 307** and **43 / 98** | On sin3-p2, punctuation keys are jamo keys; a `code_punct` signal on the rendered Latin reading would fire on essentially every natural Hangul token in the Windows trace (and 43.9% in the Android trace). |
-| Hangul tokens whose Latin rendering starts with code punctuation | **111 / 307** and **0 / 98** | A broad leading-punctuation pass-through rule would intercept 36.2% of this trace's Hangul tokens (first chars include `?`, `;`, `/`, quotes/parentheses); a slash-only rule sees **1 / 307** and **0 / 98**. |
-| Hangul tokens where baseline ReqMode8 from Latin would switch to Hangul | **187 / 307** and **6 / 98** | Proxy risk population for a Latin-preference signal: these are Hangul words whose current-key replay would be judged Hangul if typed while Latin mode was active. |
-| ... of those, Latin rendering contains code punctuation | **187 / 187** and **5 / 6** | A blanket "code punctuation means keep Latin" signal would suppress **100%** of the baseline Hangul switches in the Windows sample and 83% in the small Android sample. |
-| ... of those, Latin rendering starts with code punctuation / slash | starts punctuation: **25 / 187** (Windows), **0 / 6** (Android); starts slash: **0 / 187** (Windows), **0 / 6** (Android), with **1 / 307** (Windows) and **0 / 98** (Android) across all Hangul tokens | A slash-only pass-through is much narrower than a broad punctuation rule on these natural words; the sample is small and a Hangul word starting with `/` (ㅋ) exists in the layout. |
-| Hangul tokens whose Latin rendering is an exact dictionary word | **0 / 307** and **0 / 98** | In this sample the exact dictionary lookup has no accidental Hangul loss; this does not establish a general rate. |
-| Hangul tokens whose Latin rendering compound-splits into two dictionary words | **0 / 307** and **0 / 98** | No observed compound-split false positive on these natural Hangul tokens (still a small sample). |
-| Latin word tokens (delivered) | **398** with 398 exact dictionary hits (24 distinct, 374 repeat occurrences) and **3** with 2 dictionary hits, 1 unknown compound-split | The Windows trace contains no unknown/code-shaped Latin tokens to rescue (its 398 Latin tokens are all dictionary words); the Android trace contributes one unknown token rescued by compound splitting. Neither trace exercises shell command vocabulary such as `pwd` or `/quit`. |
-| Recent-window `code_punct` over previous 3 delivered word tokens | Hangul: **264 / 307**; among the 187 baseline-switch risk tokens: **165 / 187 (88.2%)**; Latin: **128 / 398** | Punctuation in ordinary Korean prose is ubiquitous; a recent-window punctuation signal fires on most Hangul tokens and would suppress 165/187 baseline Hangul switches in the Windows sample. It is not discriminative in the trace. |
-| Recent-window `code_punct` over previous 3 **raw key Latin renderings** | Hangul: **265 / 307**; risk: **166 / 187** | Same conclusion, worse: raw jamo keys contain punctuation. |
-| History repetition | word slots **706**, distinct tokens **255**, repeat occurrences **451 (63.9%)**; Latin repeats **374 / 398** | Repetition is common in this trace, but all Latin repeats are already in the shipped dictionary; repetition alone does not say which token is safe to learn. In a shell/TUI trace repetition could help after the first occurrence, but first occurrence remains uncovered. |
-| Natural trace slot length / empty context | 3,862 total slots, 806 non-empty, 100 punctuation/digit-only; e3 187 / 103 / 2 | Most slots are boundaries/empty; a history-based signal has to define what counts as a token and how deleted text is treated. |
+| Hangul word slots | **2,289** / **98** | Accepted-word slots where the final script is Hangul; 2,378 total word slots in Windows (2,289 Hangul / 51 Latin / 38 mixed). |
+| Hangul words whose Latin-layout rendering contains ASCII code punctuation | **522 / 2,289 (22.8%)** and **43 / 98 (43.9%)** | On sin3-p2, punctuation keys are jamo keys; a `code_punct` signal on the rendered Latin reading fires on about a fifth of natural Hangul words in Windows and 43.9% in the small Android trace. |
+| Hangul words whose Latin rendering starts with code punctuation / slash | starts code punctuation: **224 / 2,289 (9.8%)** and **0 / 98**; starts slash: **15 / 2,289 (0.66%)** and **0 / 98** | A broad leading-punctuation pass-through would intercept 9.8% of Windows Hangul words; a slash-only rule sees 0.66% (15 words). Both are much narrower than all punctuation, but not zero. |
+| Hangul words where baseline ReqMode8 from Latin would switch to Hangul | **1,641 / 2,289 (71.7%)** and **6 / 98 (6.1%)** | Proxy risk population: Hangul words whose key replay from Latin mode is judged Hangul by the current rule. |
+| ... of those, Latin rendering contains code punctuation | **237 / 1,641 (14.4%)** and **5 / 6** | A blanket "code punctuation means keep Latin" signal would suppress 14.4% of the baseline Hangul switches in Windows and 5/6 in Android. |
+| ... of those, Latin rendering starts with code punctuation / slash | starts code punctuation: **165 / 1,641 (10.1%)** and **0 / 6**; starts slash: **10 / 1,641 (0.61%)** and **0 / 6** | A slash-only pass-through is narrow on these natural words; broad punctuation is ~10% of baseline switches. |
+| Hangul words whose Latin rendering is an exact dictionary word | **149 / 2,289 (6.5%)** and **0 / 98** | These are *false negatives* for a dictionary-only Latin→Hangul switch: in Latin mode ReqMode8 sees both readings valid and keeps the current mode rather than switching to Hangul. |
+| Hangul words whose Latin rendering compound-splits into two dictionary words | **57 / 2,289 (2.5%)** and **0 / 98** | Compound-split expansion has a 2.5% whole-word false-positive surface on these natural Hangul renderings (and more at prefix level; see the #424 feature note). |
+| Latin word slots | **51** (31 exact dictionary, 20 unknown, 5 unknown compound-split, 6 with code punctuation, 1 leading marker, 1 digit, 12 internal uppercase, 13 repeat occurrences) and **3** (2 dictionary, 1 unknown compound-split) | Windows has more Latin material than the Android trace but it is still small; `opencode`/`pwd` are absent from both captures. |
+| Recent-window `code_punct` over previous 3 delivered word tokens | Hangul: **58 / 2,289 (2.5%)**; among the 1,641 baseline-switch risk tokens: **43 / 1,641 (2.6%)**; Latin: **5 / 51** | On delivered-word tokens, punctuation in the previous three words is rare in this capture; it is not a reliable show trigger and has low coverage. |
+| Recent-window `code_punct` over previous 3 **raw key Latin renderings** | Hangul: **1,222 / 2,289 (53.4%)**; risk: **865 / 1,641 (52.7%)**; Latin: **19 / 51** | Raw jamo keys carry punctuation on more than half the Hangul words; a raw-key window would fire on almost every other natural Hangul word. |
+| History repetition | word slots **2,378**, distinct tokens **1,363**, repeat occurrences **1,015 (42.7%)**; Latin repeats **13 / 51** | Repetition is common overall; for Latin slots only 13/51 occurrences repeat, and 31/51 are already in the shipped dictionary. Repetition alone does not say which token is safe to learn. |
+| Natural trace slot length / empty context | 2,521 total slots, 2,431 non-empty, 53 punctuation/digit-only; e3 187 / 103 / 2 | Most slots are boundaries/empty; a history-based signal has to define what counts as a token and how deleted text is treated. |
 
 The probe's raw cases also show that `opencode` and `pwd` have no distinguishing
 content feature among `code_punct`, `digit`, `leading_marker` or
@@ -207,8 +213,8 @@ re-review without reversing it (a ruling is not closure).
   observations reproduced through the engine (`engine-measured` for the key
   behaviour), but they are not a frequency: no corpus, sample frame or
   denominator was collected here, and the existing personal traces are not a
-  coding corpus (Windows: mostly Hangul, 398 Latin tokens all in the shipped
-  dictionary, 0 code-punctuated tokens; Android: 3 Latin tokens).
+  coding corpus (Windows: 2,378 word slots, only 51 Latin slots and 6 with
+  code punctuation; Android: 3 Latin slots).
 - The coding-corpus question therefore remains open *as a measurement
   question*, not as an unqualified need: if the maintainer wants a
   code/command-line frequency estimate (e.g., how often `opencode`, paths,
@@ -269,8 +275,9 @@ recommendation is not a verdict; §8 lists the open decisions.
   genuinely intended punctuation at the end of a word must still terminate.
 - **Evidence that would support:** `자동변환` keys produce `자동변환` from Latin
   mode; `hello.`/`test.` and existing `judgement-r8` symbol cases stay
-  unchanged; the natural-trace risk surface (307/307 punctuation-bearing
-  Hangul renderings) is handled without false splits. Evidence that would reject:
+  unchanged; the natural-trace risk surface (522/2,289 = 22.8% punctuation-bearing
+  Hangul renderings, 237/1,641 = 14.4% of baseline switches) is handled without
+  false splits. Evidence that would reject:
   no data-driven way to distinguish a jamo-punctuation collision from genuine
   punctuation without changing ReqMode4 semantics beyond an acceptable ruling.
 
@@ -298,9 +305,9 @@ recommendation is not a verdict; §8 lists the open decisions.
   prefix list needs schema/provenance.
 - **Failure modes:** any broad pass-through intercepts real Hangul words whose
   first key is `/` or another jamo punctuation key on sin3-p2. Measured natural
-  exposure: slash-first **1 / 307** Windows Hangul tokens (0/98 Android);
-  broad leading-punctuation **111 / 307** Windows tokens (0/98 Android), so a
-  broad rule is much riskier than slash-only. It also cannot know whether a
+  exposure: slash-first **15 / 2,289 (0.66%)** Windows Hangul tokens (0/98
+  Android); broad leading-punctuation **224 / 2,289 (9.8%)** Windows tokens
+  (0/98 Android), so a broad rule is riskier than slash-only. It also cannot know whether a
   leading `/` is a comment/division operator in an editor or a path in a
   prompt without context; opencode's TUI `/quit` may be affected differently
   from a shell prompt.
@@ -333,8 +340,9 @@ recommendation is not a verdict; §8 lists the open decisions.
   dictionary already uses this path.
 - **Failure modes:** over-splitting could make a non-word `english_valid`
   (false Latin) and suppress a legitimate Hangul switch; this probe found
-  **0 / 307** and **0 / 98** compound-split hits on natural Hangul Latin
-  renderings, so the observed false-positive rate is low in this small sample.
+  **57 / 2,289 (2.5%)** compound-split hits on natural Hangul Latin
+  renderings (0/98 Android), so a small but non-zero false-positive surface
+  exists even at whole-word level.
   It leaves arbitrary identifiers untouched (`pwd`, `kubectl`, new commands).
 - **Evidence that would support:** measured coverage on a representative code
   corpus and existing judgement goldens, with false-split rate on Hangul and
@@ -365,8 +373,10 @@ recommendation is not a verdict; §8 lists the open decisions.
   list would need its own provenance/licence/isolation and doctor checks.
 - **Failure modes:** suppresses legitimate Latin→Hangul auto-switch for Korean
   words absent from the lexicon/not in the list; the natural trace proxy shows
-  **187 / 307** Hangul tokens would be baseline Latin→Hangul switches in the
-  Windows sample, so a blanket abstain is not free. Requiring Korean lexical
+  **1,641 / 2,289 (71.7%)** Hangul tokens would be baseline Latin→Hangul
+  switches in the Windows sample, so a blanket abstain is not free; 149/2,289
+  (6.5%) already fail to switch because their Latin rendering is a dictionary
+  word. Requiring Korean lexical
   evidence needs coverage measurement before it can be a fair symmetric rule.
 - **Evidence that would support:** a data source with measured coverage on
   Korean/English mixed typing and a gate that keeps incorrect switches within
@@ -404,8 +414,8 @@ recommendation is not a verdict; §8 lists the open decisions.
 - **Failure modes:** manual maintenance; stale/incorrect words; preserves a
   wrong entry; does not solve span/key-ownership failures; automatic learning
   can learn a mis-switch as "resolved" if the user keeps it, and a word can
-  hide a real Hangul intent. Probe repetition exposure: 451/706 word
-  occurrences repeat in the Windows trace (63.9%), but its Latin tokens are
+  hide a real Hangul intent. Probe repetition exposure: 1,015/2,378 word
+  occurrences repeat in the Windows trace (42.7%), but 31/51 Latin slots are
   already dictionary hits; the Android trace's only unknown Latin token was
   compound-splittable. The shell-history measurement in
   `wiki/raw/measurements/2026-11-27-personal-rewrites.md` recorded rewrites
@@ -444,13 +454,15 @@ recommendation is not a verdict; §8 lists the open decisions.
 - **Data provenance / licence:** none if features only; any code/command
   wordlist would need provenance (see ALT-FIX-lexicon).
 - **Failure modes:** recent punctuation is not discriminative — our probe
-  measured previous-3 delivered-token code-punctuation on **264/307** Hangul
-  tokens and **165/187 (88.2%)** of the baseline Latin→Hangul risk tokens in
-  the Windows trace; raw-key window is similar (265/307, 166/187). A context
-  change (window/app) can happen with no key event to reset the window; first
-  command `opencode` has no recent code tokens; no shell/TUI trace exists here
-  to estimate positive precision. It can make the same key sequence switch
-  differently depending on previous typing, which is a new expectability cost.
+  measured previous-3 delivered-token code-punctuation on only **58/2,289
+  (2.5%)** Hangul words and **43/1,641 (2.6%)** of the baseline Latin→Hangul
+  risk tokens in the Windows trace (sparse, low coverage), while the raw-key
+  window hits **1,222/2,289 (53.4%)** and **865/1,641 (52.7%)** because jamo
+  keys are punctuation on us-qwerty. A context change (window/app) can happen
+  with no key event to reset the window; first command `opencode` has no recent
+  code tokens; no shell/TUI trace exists here to estimate positive precision.
+  It can make the same key sequence switch differently depending on previous
+  typing, which is a new expectability cost.
 - **Evidence that would support:** a trace of real shell/TUI sessions with
   intent labels showing a high-precision window feature (few false positives
   on Korean prose) and reduced repair keystrokes; evidence that would reject:
@@ -663,20 +675,21 @@ Two shapes were priced; they differ in how much they add to the contract:
   context**:
   - `opencode` is the only one of `opencode`/`pwd`/`/quit` caught by compound
     splitting; `pwd` has no punctuation/digit/compound signal at all.
-  - Any `code_punct` rule on the Latin reading of sin3-p2 keys is dominated by
-    the layout collision: 307/307 natural Hangul Latin renderings contain
-    punctuation, and 187/187 baseline Latin→Hangul switches would be
-    suppressed.
-  - Punctuation-based recent windows are also non-discriminative on the
-    natural prose trace (264/307 Hangul tokens; 165/187 risk switches).
+  - Any `code_punct` rule on the raw Latin reading of sin3-p2 keys is
+    dominated by the layout collision: 522/2,289 (22.8%) natural Hangul Latin
+    renderings contain punctuation, and 237/1,641 (14.4%) baseline
+    Latin→Hangul switches would be suppressed.
+  - Recent delivered-token punctuation is sparse (58/2,289 Hangul words;
+    43/1,641 risk switches) and raw-key punctuation is ubiquitous (1,222/2,289;
+    865/1,641), so neither is a good content-only window on this trace.
   - Slash-only leading pass-through has a much smaller observed Hangul-start
-    exposure (1/307 in the Windows trace, 0/98 Android), while broad
-    leading-punctuation pass-through is 111/307; the trade is explicitly a
-    parameter, not a settled design.
-  - The testable positive evidence for compound splitting is strong on
-    `opencode` and has 0/307 + 0/98 observed false positives in this sample,
-    but it cannot rescue `pwd` or slash ownership and needs a ReqMode8
-    definition ruling / corpus measurement.
+    exposure (15/2,289 = 0.66% in Windows, 0/98 Android), while broad
+    leading-punctuation pass-through is 224/2,289 = 9.8%; the trade is
+    explicitly a parameter, not a settled design.
+  - Compound splitting rescues `opencode` and has 57/2,289 (2.5%) whole-word
+    false positives (0/98 Android; higher at prefix level), but it cannot
+    rescue `pwd` or slash ownership and needs a ReqMode8 definition ruling /
+    corpus measurement.
 - **The non-inference engine fixes are smaller than the inference options**
   for the failures they target: ALT-FIX-span targets the exact span/key-log
   bug; ALT-FIX-prefix targets host key ownership; ALT-FIX-lexicon and
@@ -740,8 +753,9 @@ known `opencode`/`pwd`-class tokens and measure compound lookup under ReqMode8
 before adding any inference or state. Deciding fact: every current failure is
 reproduced by an engine/data/key-ownership mechanism without activity
 inference, while the content-only signals measured on the natural traces
-either miss `pwd`/`opencode` or false-positive on essentially all sin3-p2
-Hangul renderings (307/307 code punctuation; 187/187 baseline switches). This
+either miss `pwd`/`opencode` or false-positive on a substantial share of sin3-p2
+Hangul renderings (522/2,289 = 22.8% code punctuation; 237/1,641 = 14.4% of
+baseline switches; 57/2,289 = 2.5% compound split). This
 recommendation would flip if (a) the maintainer accepts the added mode burden
 and wants an explicit command/code profile to solve command-line/TUI cases, or
 (b) a trace of real shell/TUI typing shows a recent-window/platform/LID signal
