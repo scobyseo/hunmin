@@ -319,6 +319,9 @@ Two rules follow from this and they are not optional:
     related, the agent session and its worktree — rather than opening a parallel issue,
     worktree and session for the same line of work.
   One pull request still closes at most one issue.
+  - **A closed issue is not reopened without asking.** Reusing a closed issue needs the
+    maintainer's permission first; open work continues in its issue by default, and the
+    maintainer's instruction to work on something separately is what splits it off.
 - **Push follows the request.** "Create a PR" or "merge this" is itself
   explicit permission to push that task branch to the remote and to update the
   same branch/PR while the request is active; do not ask again for each push.
