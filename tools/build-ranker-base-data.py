@@ -372,6 +372,422 @@ def collect_contexts(args, wanted) -> ContextCollector:
     return ctx
 
 
+
+
+# ----------------------------------------------------- document-level split
+# Optional (--holdout-proportion) document-level train/evaluation split. Each
+# document-bearing source has a document unit; a document goes to the held-out
+# part when sha256(seed:source:doc_id) is below that source's proportion. The
+# default build (no --holdout-proportion) never enters this section.
+DOCUMENT_SOURCES = {
+    "kowiki-sentences": "ns0 page in kowiki.xml",
+    "kowiki-intros": "JSONL intro record (one Wikipedia page)",
+    "aihub-sentences": "TS1.zip JSON member (one AI Hub sentence document)",
+    "tldr-en": "tldr page (.md member outside pages.ko)",
+    "tldr-ko": "tldr page (.md member under pages.ko)",
+    "man-pages": "manual page (tar member under man/man)",
+    "python-docs": "Python module-index table row (documentation section)",
+    "rust-std": "Rust std item entry (documentation section)",
+    "requests": "Python source file (.py member)",
+    "flask": "Python source file (.py member)",
+    "dotfiles": "dotfile or configuration file (tar member)",
+    "stackexchange-unix": "Stack Exchange question item (English prose document)",
+    "stackexchange-so": "Stack Overflow question item (English prose document)",
+}
+DOCUMENTLESS_SOURCES = [
+    "aihub-ko", "kowiki-clean", "kfreq-words", "kfreq-propernouns",
+    "kfreq-particles", "kfreq-endings",
+]
+SOURCE_CLASS = {
+    "aihub-ko": "hangul", "aihub-sentences": "hangul",
+    "kowiki-clean": "hangul", "kowiki-sentences": "hangul",
+    "kfreq-words": "hangul", "kfreq-propernouns": "hangul",
+    "kfreq-particles": "hangul", "kfreq-endings": "hangul",
+    "kowiki-intros": "hangul", "tldr-ko": "hangul",
+    "tldr-en": "latin-command", "man-pages": "latin-command",
+    "dotfiles": "latin-command",
+    "python-docs": "latin-identifier", "rust-std": "latin-identifier",
+    "requests": "latin-identifier", "flask": "latin-identifier",
+    "stackexchange-unix": "latin-word", "stackexchange-so": "latin-word",
+}
+TASK2_KIND = {
+    "latin-command": "command", "latin-identifier": "identifier",
+    "latin-word": "prose",
+}
+SEGMENT_KIND = {
+    "tldr-en": "command-line", "tldr-ko": "command-line",
+    "man-pages": "command-line", "dotfiles": "command-line",
+    "python-docs": "code", "rust-std": "code",
+    "requests": "code", "flask": "code",
+    "kowiki-sentences": "prose", "kowiki-intros": "prose",
+    "aihub-sentences": "prose",
+    "stackexchange-unix": "prose", "stackexchange-so": "prose",
+}
+
+
+class DocumentSplit:
+    """Deterministic document-level holdout partition and its provenance."""
+
+    def __init__(self, seed: int, proportions: dict):
+        self.seed = int(seed)
+        self.proportions = {s: float(proportions[s]) for s in DOCUMENT_SOURCES}
+        self.documents: list = []
+        self.seen: set = set()
+        self.holdout_token_forms: set = set()
+
+    def side(self, source: str, doc_id: str) -> str:
+        p = self.proportions[source]
+        if p <= 0.0:
+            return "train"
+        if p >= 1.0:
+            return "holdout"
+        digest = hashlib.sha256(
+            f"{self.seed}:{source}:{doc_id}".encode("utf-8")).hexdigest()
+        value = int(digest[:16], 16) / float(1 << 64)
+        return "holdout" if value < p else "train"
+
+    def record(self, source: str, doc_id: str, sha256: str) -> str:
+        side = self.side(source, doc_id)
+        key = (source, doc_id)
+        if key not in self.seen:
+            self.seen.add(key)
+            self.documents.append({
+                "source": source, "document_id": doc_id,
+                "sha256": sha256, "split": side,
+                "unit": DOCUMENT_SOURCES[source],
+            })
+        return side
+
+
+def parse_holdout_proportions(spec: str) -> typing.Optional[dict]:
+    if not spec or not spec.strip():
+        return None
+    default = None
+    given = {}
+    for raw in spec.split(","):
+        item = raw.strip()
+        if not item:
+            continue
+        if "=" in item:
+            key, val = item.split("=", 1)
+            key, val = key.strip(), val.strip()
+        else:
+            key, val = "default", item
+        try:
+            p = float(val)
+        except ValueError:
+            raise SystemExit(f"invalid --holdout-proportion value: {item}")
+        if not (0.0 <= p <= 1.0):
+            raise SystemExit(f"--holdout-proportion out of [0,1]: {item}")
+        if key in ("default", "all"):
+            default = p
+        elif key in DOCUMENT_SOURCES:
+            given[key] = p
+        else:
+            raise SystemExit(
+                f"--holdout-proportion names {key!r}; document-bearing sources are: "
+                + ", ".join(DOCUMENT_SOURCES) +
+                " (aggregate frequency lists have no documents and are training-only)")
+    missing = [s for s in DOCUMENT_SOURCES if s not in given]
+    if missing and default is None:
+        raise SystemExit("--holdout-proportion missing a proportion for: "
+                         + ", ".join(missing))
+    for s in missing:
+        given[s] = default
+    return given
+
+
+def _iter_kowiki_pages_with_ids(xml: pathlib.Path, max_pages: int):
+    """The same body reader as build-modes-corpus.read_pages, with title/id."""
+    bodies = []
+    in_text = False
+    in_ns0 = False
+    cur = []
+    title = ""
+    page_id = ""
+    ns0 = False
+    with open(xml, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            if "<page>" in line:
+                in_ns0 = False
+                in_text = False
+                cur = []
+                title = ""
+                page_id = ""
+                ns0 = False
+                continue
+            if "<title>" in line and not in_text:
+                title = re.sub(r"</?title>", "", line).strip()
+                continue
+            if "<id>" in line and not in_text and not page_id:
+                page_id = re.sub(r"</?id>", "", line).strip()
+                continue
+            if "<ns>" in line and "<text" not in line:
+                in_ns0 = "<ns>0</ns>" in line
+                ns0 = in_ns0
+                continue
+            if "<text" in line and "<ns>" not in line:
+                in_text = True
+                cur = [line.split(">", 1)[1] if ">" in line else ""]
+                continue
+            if in_text:
+                cur.append(line)
+                if "</text>" in line:
+                    in_text = False
+                    body = "".join(cur).rsplit("</text>", 1)[0]
+                    cur = []
+                    if in_ns0 and body.strip():
+                        doc_id = page_id or title or f"page-{len(bodies)}"
+                        bodies.append((doc_id, title, body))
+                        if max_pages and len(bodies) >= max_pages:
+                            break
+    if not bodies:
+        sys.exit(f"read_pages: no ns0 page bodies in {xml}")
+    return bodies
+
+
+def _iter_kowiki_xml_docs(args):
+    xml = pathlib.Path(args.kowiki_dump) / "kowiki.xml"
+    corpus = _load_tool("build-modes-corpus")
+    for doc_id, title, body in _iter_kowiki_pages_with_ids(xml, args.max_korean_pages):
+        text = strip_wiki_deterministic(corpus, body)
+        tokens = collections.Counter()
+        add_hangul(tokens, norm_text(text))
+        yield {
+            "source": "kowiki-sentences", "doc_id": doc_id,
+            "sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
+            "tokens": tokens, "ctx_chunks": [text],
+        }
+
+
+def _iter_aihub_docs(args):
+    root = pathlib.Path(args.aihub_records)
+    zips = sorted(root.rglob("TS1.zip"))
+    zpath = next((p for p in zips if "030" in p.as_posix()), zips[0])
+    with zipfile.ZipFile(zpath) as z:
+        infos = [i for i in z.infolist()
+                 if not i.is_dir() and i.filename.endswith(".json")]
+        for info in infos[:args.max_aihub_members]:
+            raw_bytes = z.read(info)
+            raw = raw_bytes.decode("utf-8", "replace").lstrip("\ufeff")
+            try:
+                obj = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(obj, dict) or "SJML" not in obj:
+                continue
+            tokens = collections.Counter()
+            chunks = []
+            for row in obj["SJML"].get("text") or []:
+                if not isinstance(row, dict):
+                    continue
+                for field in ("title", "subtitle", "content"):
+                    value = row.get(field)
+                    if isinstance(value, str) and value:
+                        chunks.append(value)
+                        add_hangul(tokens, norm_text(value))
+            yield {
+                "source": "aihub-sentences", "doc_id": zip_member_name(info),
+                "sha256": hashlib.sha256(raw_bytes).hexdigest(),
+                "tokens": tokens, "ctx_chunks": chunks,
+            }
+
+
+def _iter_kowiki_intros_docs(args):
+    p = pathlib.Path(args.round2) / "data" / "kowiki" / "kowiki-intros.jsonl"
+    with open(p, encoding="utf-8") as fh:
+        for idx, line in enumerate(fh):
+            if not line.strip():
+                continue
+            r = json.loads(line)
+            extract = r.get("extract") or ""
+            doc_id = str(r.get("pageid") or r.get("title") or f"intro-{idx}")
+            tokens = collections.Counter()
+            add_hangul(tokens, extract)
+            yield {
+                "source": "kowiki-intros", "doc_id": doc_id,
+                "sha256": hashlib.sha256(extract.encode("utf-8")).hexdigest(),
+                "tokens": tokens, "ctx_chunks": [extract],
+            }
+
+
+def _iter_tldr_docs(args):
+    p = pathlib.Path(args.round2) / "data" / "tldr" / "tldr-main.tar.gz"
+    with tarfile.open(p, "r:gz") as tf:
+        for m in tf:
+            if not m.isfile() or not m.name.endswith(".md"):
+                continue
+            f = tf.extractfile(m)
+            if f is None:
+                continue
+            if "/pages.ko/" in m.name:
+                source, limit = "tldr-ko", 8192
+                add = add_hangul
+            elif "/pages" in m.name:
+                source, limit = "tldr-en", 16384
+                add = add_latin
+            else:
+                continue
+            raw = f.read()
+            text = raw[:limit].decode("utf-8", "replace")
+            tokens = collections.Counter()
+            add(tokens, text)
+            yield {
+                "source": source, "doc_id": m.name,
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "tokens": tokens, "ctx_chunks": [text],
+            }
+
+
+def _iter_man_page_docs(args):
+    data = pathlib.Path(args.round2) / "data" / "man_pages"
+    p = next(iter(sorted(data.glob("*.tar.xz"))), data / "man-pages.tar.xz")
+    with tarfile.open(p, "r:xz") as tf:
+        for m in tf:
+            if not m.isfile() or "/man/man" not in m.name:
+                continue
+            f = tf.extractfile(m)
+            if f is None:
+                continue
+            raw = f.read()
+            stem = pathlib.PurePosixPath(m.name).name.rsplit(".", 1)[0]
+            text = raw[:2500].decode("utf-8", "replace")
+            tokens = collections.Counter()
+            add_latin(tokens, stem)
+            add_latin(tokens, text)
+            yield {
+                "source": "man-pages", "doc_id": m.name,
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "tokens": tokens, "ctx_chunks": [stem + "\n" + text],
+            }
+
+
+def _iter_python_docs(args):
+    p = pathlib.Path(args.round2) / "data" / "python_docs" / "py-modindex.html"
+    h = p.read_text(encoding="utf-8", errors="replace")
+    rows = re.findall(r"<tr\b.*?</tr>", h, re.S)
+    for idx, row in enumerate(rows):
+        chunks = re.findall(r"<code[^>]*>(.*?)</code>", row, re.S)
+        text = " ".join(re.sub(r"<[^>]+>", " ", x) for x in chunks)
+        mods = re.findall(r"#module-([A-Za-z0-9_.]+)", row)
+        if mods:
+            doc_id = mods[0]
+        else:
+            doc_id = f"row-{idx}"
+        body = text + " " + " ".join(mods)
+        tokens = collections.Counter()
+        add_latin(tokens, body)
+        yield {
+            "source": "python-docs", "doc_id": doc_id,
+            "sha256": hashlib.sha256(row.encode("utf-8")).hexdigest(),
+            "tokens": tokens, "ctx_chunks": [body],
+        }
+
+
+def _iter_rust_docs(args):
+    p = pathlib.Path(args.round2) / "data" / "rust_docs" / "std-all.html"
+    h = p.read_text(encoding="utf-8", errors="replace")
+    entries = re.findall(r'<li><a href="([^"]+)">([^<]+)</a></li>', h)
+    seen = set()
+    for idx, (href, label) in enumerate(entries):
+        doc_id = href
+        if doc_id in seen:
+            doc_id = f"{href}#{idx}"
+        seen.add(doc_id)
+        entry_html = f'<li><a href="{href}">{label}</a></li>'
+        names = " ".join(re.findall(r">([A-Za-z_][A-Za-z0-9_]*)</a>", entry_html))
+        tokens = collections.Counter()
+        add_latin(tokens, names)
+        yield {
+            "source": "rust-std", "doc_id": doc_id,
+            "sha256": hashlib.sha256(entry_html.encode("utf-8")).hexdigest(),
+            "tokens": tokens, "ctx_chunks": [names],
+        }
+
+
+def _iter_python_source_docs(args, slug):
+    data = pathlib.Path(args.round2) / "data" / slug
+    p = next(iter(sorted(data.glob("*.tar.gz"))), data / f"{slug}.tar.gz")
+    with tarfile.open(p, "r:gz") as tf:
+        for m in tf:
+            if not m.isfile() or not m.name.endswith(".py"):
+                continue
+            f = tf.extractfile(m)
+            if f is None:
+                continue
+            raw = f.read()
+            src = raw.decode("utf-8", "replace")
+            tokens = collections.Counter()
+            try:
+                for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+                    if tok.type == tokenize.NAME:
+                        add_latin(tokens, tok.string)
+            except Exception:
+                add_latin(tokens, " ".join(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", src)))
+            yield {
+                "source": slug, "doc_id": m.name,
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "tokens": tokens, "ctx_chunks": [src],
+            }
+
+
+def _iter_dotfiles_docs(args):
+    data = pathlib.Path(args.round2) / "data" / "dotfiles"
+    p = next(iter(sorted(data.glob("*.tar.gz"))), data / "dotfiles.tar.gz")
+    with tarfile.open(p, "r:gz") as tf:
+        for m in tf:
+            if not m.isfile() or m.size > 200000:
+                continue
+            f = tf.extractfile(m)
+            if f is None:
+                continue
+            raw = f.read()
+            if b"\x00" in raw[:200]:
+                continue
+            text = raw.decode("utf-8", "replace")
+            tokens = collections.Counter()
+            add_latin(tokens, text)
+            yield {
+                "source": "dotfiles", "doc_id": m.name,
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                "tokens": tokens, "ctx_chunks": [text],
+            }
+
+
+def _iter_stackexchange_docs(args, source, filename):
+    p = pathlib.Path(args.round2) / "data" / "stackexchange" / filename
+    obj = json.loads(p.read_text(encoding="utf-8"))
+    for idx, it in enumerate(obj.get("items", [])):
+        raw = (it.get("title") or "") + " " + (it.get("body") or "")
+        text = html.unescape(re.sub(r"<[^>]+>", " ", raw))
+        tokens = collections.Counter()
+        add_latin(tokens, text)
+        doc_id = str(it.get("question_id") or f"{source}-{idx}")
+        yield {
+            "source": source, "doc_id": doc_id,
+            "sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+            "tokens": tokens, "ctx_chunks": [text],
+        }
+
+
+def iter_documents(args):
+    """Yield every document-bearing public source's documents in fixed order."""
+    yield from _iter_kowiki_xml_docs(args)
+    yield from _iter_aihub_docs(args)
+    yield from _iter_kowiki_intros_docs(args)
+    yield from _iter_tldr_docs(args)
+    yield from _iter_man_page_docs(args)
+    yield from _iter_python_docs(args)
+    yield from _iter_rust_docs(args)
+    yield from _iter_python_source_docs(args, "requests")
+    yield from _iter_python_source_docs(args, "flask")
+    yield from _iter_dotfiles_docs(args)
+    yield from _iter_stackexchange_docs(args, "stackexchange-unix",
+                                        "unix.stackexchange-questions.json")
+    yield from _iter_stackexchange_docs(args, "stackexchange-so",
+                                        "stackoverflow-questions.json")
+
+
 # ------------------------------------------------------------------ inventory
 
 def _round2_meta(round2: pathlib.Path) -> dict:
@@ -1066,8 +1482,9 @@ def load_replay(layout: str, latin_layout: str, sim: pathlib.Path, data: pathlib
 
 
 def select_tokens(class_name, sources, counters, stats, max_tokens, target_points,
-                  tokens_per_source, keys_for, exclusions):
+                  tokens_per_source, keys_for, exclusions, forbidden=None):
     """Round-robin across the class's sources, deduping tokens within the class."""
+    forbidden = forbidden or set()
     lists = {}
     for source in sources:
         c = counters[class_name].get(source)
@@ -1094,6 +1511,9 @@ def select_tokens(class_name, sources, counters, stats, max_tokens, target_point
                     break
                 if tok in seen:
                     exclusions["duplicate_token_across_sources"] += 1
+                    continue
+                if tok in forbidden:
+                    exclusions["heldout_token_form_filtered"] += 1
                     continue
                 events = keys_for(tok)
                 if events is None:
@@ -1198,6 +1618,10 @@ def run_build(args, out: pathlib.Path) -> dict:
             "build-ranker-base-data: refusing to build because required input(s) "
             "are missing (a missing source must not silently produce 0):\n  - "
             + "\n  - ".join(missing))
+    split_proportions = parse_holdout_proportions(
+        getattr(args, "holdout_proportion", "") or "")
+    if split_proportions is not None:
+        return run_split_build(args, out, split_proportions)
     out.mkdir(parents=True, exist_ok=True)
 
     inventory, inventory_scope = build_inventory(args)
@@ -1667,10 +2091,598 @@ def run_build(args, out: pathlib.Path) -> dict:
     return meta
 
 
+
+# --------------------------------------------------- split build (issue #451)
+
+def _collect_split_contexts(args, split, wanted_by_side):
+    cols = {side: ContextCollector(wanted) for side, wanted in wanted_by_side.items()}
+    for doc in iter_documents(args):
+        side = split.side(doc["source"], doc["doc_id"])
+        col = cols.get(side)
+        if col is None or not col.wanted:
+            continue
+        for chunk in doc["ctx_chunks"]:
+            col.feed_text(doc["source"], chunk)
+    for col in cols.values():
+        col.finalize()
+    return cols
+
+
+def _split_context_entries(examples, ctx, requested_windows):
+    ctx_cache: dict = {}
+    entries = []
+    counts_ctx = collections.Counter()
+    tokens_with_ctx = set()
+    w1_scripts = collections.Counter()
+    w1_lens = collections.Counter()
+    w1_kinds = collections.Counter()
+    seg_len_buckets = collections.Counter()
+    for cls, seq, source, tok in examples:
+        w1, w3, seg = resolve_context(tok, source, ctx, ctx_cache)
+        entry = {}
+        if "w1" in requested_windows:
+            entry["w1"] = w1
+        if "w3" in requested_windows:
+            entry["w3"] = w3
+        if "segment" in requested_windows:
+            entry["segment"] = seg
+        entries.append(entry)
+        has_w1 = w1 != list(CTX_NONE)
+        has_w3 = any(item[1:] != list(CTX_NONE) for item in w3)
+        w3_n = sum(1 for item in w3 if item[1:] != list(CTX_NONE))
+        counts_ctx["pairs_total"] += 1
+        if has_w1:
+            counts_ctx["pairs_with_w1"] += 1
+            tokens_with_ctx.add(tok)
+            w1_scripts[w1[0]] += 1
+            w1_lens[w1[1]] += 1
+            w1_kinds[w1[2]] += 1
+        if has_w3:
+            counts_ctx["pairs_with_w3_1plus"] += 1
+        if w3_n >= 2:
+            counts_ctx["pairs_with_w3_2plus"] += 1
+        if w3_n >= 3:
+            counts_ctx["pairs_with_w3_3plus"] += 1
+        if seg:
+            counts_ctx["pairs_with_segment_1plus"] += 1
+        if len(seg) >= 4:
+            counts_ctx["pairs_with_segment_4plus"] += 1
+        nseg = len(seg)
+        if nseg == 0:
+            seg_len_buckets["0"] += 1
+        elif nseg == 1:
+            seg_len_buckets["1"] += 1
+        elif nseg <= 3:
+            seg_len_buckets["2-3"] += 1
+        elif nseg <= 7:
+            seg_len_buckets["4-7"] += 1
+        else:
+            seg_len_buckets["8+"] += 1
+    meta = {
+        "windows": list(requested_windows),
+        "per_word": {
+            "script": list(CTX_SCRIPTS),
+            "length_bucket": list(CTX_LEN_BUCKETS),
+            "kind": list(CTX_KINDS),
+        },
+        "columns": {w: f"pairs.tsv column {w} (compact JSON)" for w in requested_windows},
+        "w1_format": "[script, length_bucket, kind] of the immediately previous word in the segment; all none at segment start",
+        "w3_format": "[[1, script, length_bucket, kind], [2, ...], [3, ...]]; distance 1 is immediately previous, missing positions carry none",
+        "segment_format": "list of [script, length_bucket, kind] for every word since the last line break or sentence punctuation, chronological order (last item is the immediately previous word)",
+        "boundaries": "line breaks (LF/CR/CRLF) and sentence-ending punctuation . ! ? 。 ！ ？ reset the segment for all three windows",
+        "tokenisation": "Hangul runs; path/flag command forms; Latin words/identifiers with internal dots; numbers; single punctuation/symbol characters; identical on every order-bearing public source",
+        "attachment": "one context per selected token form within the same split: the most frequent immediate-previous-word feature signature in the same source if that source carries order (ties lexicographic, first occurrence of that signature supplies w3/segment), else the same in fixed source order (" + ", ".join(CONTEXT_SOURCE_ORDER) + "); tokens absent from order-bearing sources in this split get the none feature",
+        "counts": {
+            "pairs_total": counts_ctx.get("pairs_total", 0),
+            "pairs_with_w1": counts_ctx.get("pairs_with_w1", 0),
+            "pairs_with_w3_1plus": counts_ctx.get("pairs_with_w3_1plus", 0),
+            "pairs_with_w3_2plus": counts_ctx.get("pairs_with_w3_2plus", 0),
+            "pairs_with_w3_3plus": counts_ctx.get("pairs_with_w3_3plus", 0),
+            "pairs_with_segment_1plus": counts_ctx.get("pairs_with_segment_1plus", 0),
+            "pairs_with_segment_4plus": counts_ctx.get("pairs_with_segment_4plus", 0),
+            "tokens_total": len({tok for _, _, _, tok in examples}),
+            "tokens_with_any_context": len(tokens_with_ctx),
+            "tokens_without_context": len({tok for _, _, _, tok in examples}) - len(tokens_with_ctx),
+            "w1_script_counts": dict(sorted(w1_scripts.items())),
+            "w1_length_bucket_counts": dict(sorted(w1_lens.items())),
+            "w1_kind_counts": dict(sorted(w1_kinds.items())),
+            "segment_length_bucket_counts": dict(sorted(seg_len_buckets.items())),
+        },
+        "no_personal_data": "context words come only from the public source inputs of the same split; no raw sentence or context text is written (features only)",
+    }
+    return entries, meta
+
+
+def _write_split_pairs(path: pathlib.Path, examples, example_latin, vocab,
+                       two_channel: bool, requested_windows, example_contexts):
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        if two_channel:
+            header = "class_id\tlabel\tchar_ids\tlatin_ids"
+            if requested_windows:
+                header += "\t" + "\t".join(requested_windows)
+            f.write(header + "\n")
+            for idx, (cls, seq, _, _) in enumerate(examples):
+                ids = ",".join(str(vocab[ch]) for ch in seq)
+                lids = ",".join(str(vocab[ch]) for ch in example_latin[idx])
+                row = f"{CLASS_ID[cls]}\t{LABEL[cls]}\t{ids}\t{lids}"
+                if requested_windows:
+                    cdict = example_contexts[idx]
+                    extra = [json.dumps(cdict[w], ensure_ascii=False, separators=(",", ":"))
+                             for w in requested_windows]
+                    row += "\t" + "\t".join(extra)
+                f.write(row + "\n")
+        elif requested_windows:
+            f.write("class_id\tlabel\tchar_ids\t" + "\t".join(requested_windows) + "\n")
+            for (cls, seq, _, _), cdict in zip(examples, example_contexts):
+                ids = ",".join(str(vocab[ch]) for ch in seq)
+                extra = [json.dumps(cdict[w], ensure_ascii=False, separators=(",", ":"))
+                         for w in requested_windows]
+                f.write(f"{CLASS_ID[cls]}\t{LABEL[cls]}\t{ids}\t" + "\t".join(extra) + "\n")
+        else:
+            f.write("class_id\tlabel\tchar_ids\n")
+            for cls, seq, _, _ in examples:
+                ids = ",".join(str(vocab[ch]) for ch in seq)
+                f.write(f"{CLASS_ID[cls]}\t{LABEL[cls]}\t{ids}\n")
+
+
+def _write_split_tokens(path: pathlib.Path, counters, accepted_tokens, class_sources):
+    selected_rows = {(cls, src, tok) for cls, src, tok, _, _ in accepted_tokens}
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("class\tsource\ttoken\tcount\tselected\n")
+        for cls in CLASSES:
+            for source in class_sources[cls]:
+                c = counters[cls].get(source)
+                if not c:
+                    continue
+                for tok, count in sorted(c.items(), key=lambda kv: (-kv[1], kv[0])):
+                    mark = 1 if (cls, source, tok) in selected_rows else 0
+                    f.write(f"{cls}\t{source}\t{tok}\t{count}\t{mark}\n")
+
+
+def _write_split_tasks(path: pathlib.Path, examples, doc_for_token, side):
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("row\tclass_id\tlabel\tsource\tdocument_id\t"
+                "task1_script\ttask2_token_kind\ttask3_segment_kind\n")
+        for idx, (cls, seq, source, tok) in enumerate(examples):
+            doc_id = doc_for_token.get((source, tok), "")
+            script = "hangul" if cls == "hangul" else "latin"
+            kind = "na" if cls == "hangul" else TASK2_KIND.get(cls, "na")
+            seg_kind = SEGMENT_KIND.get(source, "none")
+            f.write(f"{idx}\t{CLASS_ID[cls]}\t{LABEL[cls]}\t{source}\t{doc_id}\t"
+                    f"{script}\t{kind}\t{seg_kind}\n")
+
+
+def _partition_counts(examples, accepted_tokens, class_sources, vocab_size, max_len):
+    by_class_examples = collections.Counter(cls for cls, _, _, _ in examples)
+    by_class_tokens = collections.Counter(cls for cls, _, _, _, _ in accepted_tokens)
+    by_source = {}
+    for cls, source, tok, count, events in accepted_tokens:
+        entry = by_source.setdefault(source, {
+            "class": cls, "tokens_used": 0, "decision_points": len(events)})
+        entry["tokens_used"] += 1
+    for source, entry in by_source.items():
+        entry["decision_points"] = sum(
+            len(ev) for _, src, _, _, ev in accepted_tokens if src == source)
+    return {
+        "examples_total": len(examples),
+        "by_class": {cls: by_class_examples.get(cls, 0) for cls in CLASSES},
+        "tokens_used_by_class": {cls: by_class_tokens.get(cls, 0) for cls in CLASSES},
+        "vocabulary_size": vocab_size,
+        "max_sequence_chars": max_len,
+        "token_forms_used_total": len(accepted_tokens),
+        "by_source": by_source,
+    }
+
+
+def run_split_build(args, out: pathlib.Path, proportions: dict) -> dict:
+    sim = pathlib.Path(args.sim)
+    data = pathlib.Path(args.data)
+    out.mkdir(parents=True, exist_ok=True)
+    split = DocumentSplit(args.holdout_seed, proportions)
+    inventory, inventory_scope = build_inventory(args)
+    meta_extra: dict = {}
+    stats: dict = {}
+
+    # frequency-list (documentless) sources: training only, filtered against
+    # held-out document token forms after the document pass.
+    aihub = pathlib.Path(args.aihub_records)
+    prov = aihub / "624-ko.provenance.json"
+    if prov.is_file():
+        try:
+            pj = json.loads(prov.read_text(encoding="utf-8"))
+            meta_extra["aihub_624_provenance"] = {
+                "what_this_is": pj.get("_provenance", {}).get("what_this_is"),
+                "rows": pj.get("rows"),
+                "hangul_forms": pj.get("hangul_forms"),
+                "hangul_tokens": pj.get("hangul_tokens"),
+            }
+        except (OSError, json.JSONDecodeError):
+            meta_extra["aihub_624_provenance"] = {"error": "unreadable provenance file"}
+    train_counters = {cls: {} for cls in CLASSES}
+    eval_counters = {cls: {} for cls in CLASSES}
+    read_freq_list(aihub / "624-ko.txt", "hangul", "aihub-ko",
+                   train_counters, stats, args.scan_per_source)
+    kowiki = pathlib.Path(args.kowiki_dump)
+    read_freq_list(kowiki / "wiki_ko_clean.txt", "hangul", "kowiki-clean",
+                   train_counters, stats, args.scan_per_source)
+    read_kfreq(pathlib.Path(args.kfreq_dir), train_counters, stats, meta_extra)
+
+    doc_counts: dict = {}
+    doc_for_token = {"train": {}, "holdout": {}}
+    for doc in iter_documents(args):
+        source = doc["source"]
+        side = split.record(source, doc["doc_id"], doc["sha256"])
+        cls = SOURCE_CLASS[source]
+        target = train_counters if side == "train" else eval_counters
+        target[cls].setdefault(source, collections.Counter()).update(doc["tokens"])
+        for tok in doc["tokens"]:
+            doc_for_token[side].setdefault((source, tok), doc["doc_id"])
+            if side == "holdout":
+                split.holdout_token_forms.add(tok)
+        entry = doc_counts.setdefault(source, {"total": 0, "train": 0, "holdout": 0})
+        entry["total"] += 1
+        entry[side] += 1
+
+    # every source must have produced tokens in at least one split part
+    empty_sources = []
+    for source in EXPECTED_SOURCES:
+        cls = SOURCE_CLASS[source]
+        tr = train_counters[cls].get(source)
+        ev = eval_counters[cls].get(source)
+        n_tr = len(tr) if tr else 0
+        n_ev = len(ev) if ev else 0
+        if n_tr + n_ev <= 0:
+            empty_sources.append(f"{source}: 0 tokens collected in both split parts")
+        stats.setdefault(source, {})["tokens_collected"] = n_tr + n_ev
+        stats[source]["tokens_collected_train"] = n_tr
+        stats[source]["tokens_collected_holdout"] = n_ev
+        stats[source]["documents"] = doc_counts.get(
+            source, {"total": 0, "train": 0, "holdout": 0})
+    if empty_sources:
+        raise SystemExit(
+            "build-ranker-base-data: refusing to build because source(s) are "
+            "missing or empty (a silent 0 is not a measurement):\n  - "
+            + "\n  - ".join(empty_sources))
+
+    mm, replay_blob, char_events = load_replay(args.layout, args.latin_layout, sim, data)
+
+    def keys_for_hangul(tok):
+        events, missing = mm.hangul_events(tok, replay_blob["table"], replay_blob["literals"])
+        if missing:
+            return None
+        return events
+
+    def keys_for_latin(tok):
+        ev = []
+        for ch in tok:
+            if ch not in char_events:
+                return None
+            ev.append(char_events[ch])
+        return ev
+
+    class_sources = CLASS_SOURCES
+    exclusions = collections.Counter()
+    selections = {}
+    selected_by_side = {}
+    for side, counters in (("train", train_counters), ("holdout", eval_counters)):
+        selected_by_class = {}
+        selection_info = {}
+        forbidden = split.holdout_token_forms if side == "train" else None
+        for cls in CLASSES:
+            keys_for = keys_for_hangul if cls == "hangul" else keys_for_latin
+            sel, pts, available = select_tokens(
+                cls, class_sources[cls], counters, stats, args.max_tokens_per_class,
+                args.target_per_class, args.tokens_per_source, keys_for, exclusions,
+                forbidden=forbidden)
+            selected_by_class[cls] = sel
+            selection_info[cls] = {
+                "sources": class_sources[cls],
+                "tokens_cap": args.max_tokens_per_class,
+                "decision_points_cap": args.target_per_class,
+                "tokens_per_source_cap": args.tokens_per_source,
+                "tokens_selected_before_validation": len(sel),
+                "decision_points_before_validation": pts,
+                "unique_tokens_available_per_source": available,
+            }
+        selected_by_side[side] = selected_by_class
+        selections[side] = selection_info
+
+    two_channel = bool(getattr(args, "two_channel_keys", False))
+    if two_channel and not (data / "layouts" / f"{args.latin_layout}.json").is_file():
+        raise SystemExit(f"latin layout not found: {args.latin_layout} under {data}")
+    requested_windows = tuple(
+        w for w in (getattr(args, "context_windows", "") or "").split(",") if w)
+    bad_windows = [w for w in requested_windows if w not in CONTEXT_WINDOWS]
+    if bad_windows:
+        raise SystemExit("unknown --context-windows value(s): "
+                         + ", ".join(bad_windows)
+                         + " (known: " + ", ".join(CONTEXT_WINDOWS) + ")")
+    requested_windows = tuple(w for w in CONTEXT_WINDOWS if w in requested_windows)
+
+    rendered = {}
+    for side in ("train", "holdout"):
+        examples, accepted_tokens, render_exclusions, example_latin = render_pairs(
+            selected_by_side[side], args.layout, sim, data,
+            latin_layout=args.latin_layout if two_channel else None)
+        exclusions.update(render_exclusions)
+        if not examples:
+            raise SystemExit(f"no {side} pairs rendered — refusing to write an empty split")
+        if two_channel and len(example_latin or []) != len(examples):
+            raise SystemExit("two-channel rendering lost alignment with examples")
+        rendered[side] = (examples, accepted_tokens, example_latin)
+
+    train_examples, train_accepted, train_latin = rendered["train"]
+    eval_examples, eval_accepted, eval_latin = rendered["holdout"]
+
+    # Shared union vocabulary over both parts so one embedding table indexes all.
+    chars = collections.Counter()
+    hangul_chars = collections.Counter()
+    for side, examples, latin_list in (
+            ("train", train_examples, train_latin),
+            ("holdout", eval_examples, eval_latin)):
+        for cls, seq, _, _ in examples:
+            for ch in seq:
+                chars[ch] += 1
+                hangul_chars[ch] += 1
+        if two_channel:
+            for lseq in latin_list or []:
+                for ch in lseq:
+                    chars[ch] += 1
+    vocab_chars = sorted(chars)
+    vocab = {ch: i + 2 for i, ch in enumerate(vocab_chars)}
+    max_len = max(len(seq) for _, seq, _, _ in train_examples + eval_examples)
+    max_len_latin = max((len(lseq) for lseq in (train_latin or []) + (eval_latin or [])),
+                        default=0)
+    vocab_path = out / "vocab.json"
+    write_lf(vocab_path, json.dumps(
+        {"chars": vocab_chars, "char_to_id": vocab, "pad": 0, "unk": 1},
+        ensure_ascii=False, indent=1) + "\n")
+
+    example_contexts = {}
+    context_meta = {}
+    if requested_windows:
+        wanted_by_side = {
+            "train": {tok for _, _, _, tok in train_examples},
+            "holdout": {tok for _, _, _, tok in eval_examples},
+        }
+        cols = _collect_split_contexts(args, split, wanted_by_side)
+        for side, examples in (("train", train_examples), ("holdout", eval_examples)):
+            entries, cmeta = _split_context_entries(
+                examples, cols[side], requested_windows)
+            example_contexts[side] = entries
+            context_meta[side] = cmeta
+    else:
+        example_contexts = {"train": None, "holdout": None}
+
+    train_dir = out / "train"
+    eval_dir = out / "eval"
+    train_dir.mkdir(exist_ok=True)
+    eval_dir.mkdir(exist_ok=True)
+    _write_split_pairs(train_dir / "pairs.tsv", train_examples, train_latin, vocab,
+                       two_channel, requested_windows, example_contexts["train"])
+    _write_split_pairs(eval_dir / "pairs.tsv", eval_examples, eval_latin, vocab,
+                       two_channel, requested_windows, example_contexts["holdout"])
+    _write_split_tokens(train_dir / "tokens.tsv", train_counters, train_accepted,
+                        class_sources)
+    _write_split_tokens(eval_dir / "tokens.tsv", eval_counters, eval_accepted,
+                        class_sources)
+    _write_split_tasks(train_dir / "tasks.tsv", train_examples,
+                       doc_for_token["train"], "train")
+    _write_split_tasks(eval_dir / "tasks.tsv", eval_examples,
+                       doc_for_token["holdout"], "holdout")
+
+    # Split document lists with sha256 (held-out list is also embedded in meta).
+    def doc_lines(items):
+        lines = ["source\tdocument_id\tsha256\tunit"]
+        for d in items:
+            lines.append(f"{d['source']}\t{d['document_id']}\t{d['sha256']}\t{d['unit']}")
+        return "\n".join(lines) + "\n"
+
+    train_docs = [d for d in split.documents if d["split"] == "train"]
+    holdout_docs = [d for d in split.documents if d["split"] == "holdout"]
+    train_doc_path = out / "train-documents.tsv"
+    holdout_doc_path = out / "holdout-documents.tsv"
+    write_lf(train_doc_path, doc_lines(train_docs))
+    write_lf(holdout_doc_path, doc_lines(holdout_docs))
+
+    train_token_forms = {tok for _, _, tok, _, _ in train_accepted}
+    eval_token_forms = {tok for _, _, tok, _, _ in eval_accepted}
+    overlap_holdout = sorted(train_token_forms & split.holdout_token_forms)
+    overlap_eval = sorted(train_token_forms & eval_token_forms)
+    leak = {
+        "rule": "no token form occurring in any held-out document may appear in a training pair",
+        "check_basis": "source token form of every accepted training-pair token compared with all token forms extracted from every held-out document (and with the selected evaluation token forms)",
+        "holdout_document_token_forms": len(split.holdout_token_forms),
+        "train_pair_token_forms": len(train_token_forms),
+        "eval_pair_token_forms": len(eval_token_forms),
+        "overlap_training_with_holdout_document_forms": len(overlap_holdout),
+        "overlap_training_with_eval_pair_forms": len(overlap_eval),
+        "passed": not overlap_holdout and not overlap_eval,
+    }
+    leak_path = out / "leak-check.json"
+    write_lf(leak_path, json.dumps(leak, ensure_ascii=False, indent=1) + "\n")
+    print("leak check: " + ("PASS" if leak["passed"] else "FAIL")
+          + f" - training pair token forms {leak['train_pair_token_forms']}, "
+          + f"held-out document token forms {leak['holdout_document_token_forms']}, "
+          + f"overlap {leak['overlap_training_with_holdout_document_forms']}")
+
+    # Licence decisions, rolled up per source root and round-2 slug (same as default).
+    licence_decisions = collections.OrderedDict()
+    for src in ("aihub-records-corpus", "kowiki-dump", "kfreq-2003"):
+        sample = next((e for e in inventory if e["source"] == src), None)
+        if sample:
+            licence_decisions[src] = {
+                k: sample[k] for k in ("licence", "licence_source",
+                                       "derivative_commit_policy",
+                                       "token_form_list_is_substantial_part",
+                                       "token_form_list_commit_policy",
+                                       "token_form_reason")
+            }
+    for entry in inventory:
+        if entry["source"] != "round2":
+            continue
+        parts = pathlib.PurePosixPath(entry["relative_path"]).parts
+        if len(parts) >= 2 and parts[0] == "data":
+            slug = parts[1]
+            if slug not in licence_decisions:
+                licence_decisions[slug] = {
+                    k: entry[k] for k in ("licence", "licence_source",
+                                          "derivative_commit_policy",
+                                          "token_form_list_is_substantial_part",
+                                          "token_form_list_commit_policy",
+                                          "token_form_reason")
+                }
+
+    def key_channels_meta():
+        if not two_channel:
+            return None
+        latin_chars = collections.Counter()
+        for lseq in (train_latin or []) + (eval_latin or []):
+            for ch in lseq:
+                latin_chars[ch] += 1
+        return {
+            "enabled": True,
+            "hangul_layout": args.layout,
+            "latin_layout": args.latin_layout,
+            "columns": {"hangul": "char_ids", "latin": "latin_ids"},
+            "what_it_is": "each example's physical key prefix rendered through both layouts: char_ids is the NFD Hangul-layout reading, latin_ids is the NFD Latin-layout reading of the same key prefix; both index the shared union vocab.json",
+            "counts": {
+                "pairs_total": len(train_examples) + len(eval_examples),
+                "pairs_with_both_channels": sum(
+                    1 for seq, lseq in zip(
+                        [e[1] for e in train_examples + eval_examples],
+                        (train_latin or []) + (eval_latin or [])) if seq and lseq),
+                "hangul_max_chars": max_len,
+                "latin_max_chars": max_len_latin,
+                "latin_unique_chars": len(latin_chars),
+                "hangul_unique_chars": len(hangul_chars),
+                "vocab_union_chars": len(vocab_chars),
+            },
+            "no_personal_data": "both channels are rendered from the public source tokens; no personal log is read",
+        }
+
+    task_labels = {
+        "task1_script": {"labels": ["hangul", "latin"], "row_rule": "class_id 0 = hangul, 1..3 = latin"},
+        "task2_token_kind": {"labels": ["command", "identifier", "prose"], "row_rule": "Latin examples only; class 1 command, 2 identifier, 3 prose word; Hangul rows are na"},
+        "task3_segment_kind": {"labels": ["command-line", "code", "prose"], "row_rule": "segment comes from a held-out document whose source group is command lines (tldr/man/dotfiles), code (python-docs/rust-std/requests/flask), or prose (stackexchange); frequency-list sources are training-only and marked none"},
+        "files": ["train/tasks.tsv", "eval/tasks.tsv"],
+    }
+    meta = {
+        "artifact": "ranker-base-split-training-evaluation-pairs",
+        "tool": "tools/build-ranker-base-data.py",
+        "generated_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "question": "is this word typed in Hangul or in another mode? (with a document-level public holdout for evaluation tasks 1-3)",
+        "personal_data_rule": "The maintainer's own logs are not part of this base set and are not read by the builder; the only inputs are the four data directories passed on the command line.",
+        "layout": args.layout,
+        "latin_layout": args.latin_layout,
+        "class_ids": CLASS_ID,
+        "class_descriptions": CLASS_DESC,
+        "labels": {"0": "Hangul", "1": "Latin"},
+        "split": {
+            "enabled": True,
+            "seed": split.seed,
+            "proportions": split.proportions,
+            "assignment": "held-out iff int(sha256(f'{seed}:{source}:{document_id}')[:16], 16) / 2^64 < proportion[source]; applied before any token/pair is built",
+            "document_units": DOCUMENT_SOURCES,
+            "documentless_sources": DOCUMENTLESS_SOURCES,
+            "documentless_rule": "aggregate frequency lists have no documents; they feed training only and any token form that occurs in a held-out document is filtered out of training pairs",
+            "document_counts": doc_counts,
+            "list_sizes": {
+                "train_documents": len(train_docs),
+                "holdout_documents": len(holdout_docs),
+            },
+            "files": {
+                "train_documents": "train-documents.tsv",
+                "holdout_documents": "holdout-documents.tsv",
+                "leak_check": "leak-check.json",
+            },
+            "train_documents_sha256": sha256_file(train_doc_path),
+            "holdout_documents_sha256": sha256_file(holdout_doc_path),
+            "holdout_documents": [
+                {"source": d["source"], "document_id": d["document_id"],
+                 "sha256": d["sha256"]} for d in holdout_docs],
+            "leak_check": leak,
+        },
+        "method": {
+            "pairs": "one example per keystroke prefix (decision point) of each selected token, built separately from training documents and held-out documents",
+            "korean_keys": "tools/jamo-keytable.py build_table() + tools/modes-metrics.py probe_literals(), verified by hunmin-sim --batch; no hand-rolled key map",
+            "latin_keys": (f"physical keys mapped from libhunmin/data/layouts/{args.latin_layout}.json "
+                           f"and replayed with hunmin-sim --batch --layout {args.layout}"
+                           + (f" (Hangul channel) and --layout {args.latin_layout} (Latin channel)" if two_channel else "")),
+            "keytable": {
+                "layout": args.layout,
+                "layout_sha256": replay_blob["layout_sha256"],
+                "not_found": replay_blob["not_found"],
+                "literals_count": len(replay_blob["literals"]),
+            },
+            "tokenisation": {
+                "hangul": "NFC [가-힣]{1,12}",
+                "latin": "[A-Za-z][A-Za-z0-9_'-]{1,23}",
+                "sentences": "sentences are read only into token counts and context features; raw sentence text is never written to the output directory",
+            },
+            "frequency_lists": "first scan_per_source valid rows of frequency-descending files, streaming; documentless training-only with held-out token-form filtering",
+            "selection": {
+                "ordering": "per-source descending count then token; round-robin across sources; deduplicated by token within a class; deterministic",
+                "caps": {
+                    "target_per_class": args.target_per_class,
+                    "max_tokens_per_class": args.max_tokens_per_class,
+                    "tokens_per_source": args.tokens_per_source,
+                    "scan_per_source": args.scan_per_source,
+                },
+            },
+            "readers": {**meta_extra, "source_stats": stats},
+            "output_format": {
+                "train/pairs.tsv": "header class_id,label,char_ids[,latin_ids][,context windows]; char ids index ../vocab.json",
+                "eval/pairs.tsv": "same columns as train/pairs.tsv; rows built only from held-out documents",
+                "train/tasks.tsv, eval/tasks.tsv": "row labels for the three evaluation tasks aligned with pairs.tsv data rows",
+                "train/tokens.tsv, eval/tokens.tsv": "token forms and counts outside the repository",
+                "vocab.json": "shared union NFD character vocabulary for both split parts",
+                "train-documents.tsv, holdout-documents.tsv": "source, document_id, sha256, unit",
+                "leak-check.json": leak,
+            },
+        },
+        "sources": inventory_scope["roots"],
+        "inventory_scope": inventory_scope,
+        "inventory": inventory,
+        "licence_decisions": licence_decisions,
+        "train": {
+            "counts": _partition_counts(train_examples, train_accepted, class_sources,
+                                        len(vocab_chars), max_len),
+            "selection": selections["train"],
+            **({"context_features": context_meta["train"]} if requested_windows else {}),
+        },
+        "eval": {
+            "counts": _partition_counts(eval_examples, eval_accepted, class_sources,
+                                        len(vocab_chars), max_len),
+            "selection": selections["holdout"],
+            "task_labels": task_labels,
+            **({"context_features": context_meta["holdout"]} if requested_windows else {}),
+        },
+        "exclusions": dict(exclusions),
+        "files_written": [
+            "meta.json", "vocab.json", "leak-check.json",
+            "train-documents.tsv", "holdout-documents.tsv",
+            "train/pairs.tsv", "train/tokens.tsv", "train/tasks.tsv",
+            "eval/pairs.tsv", "eval/tokens.tsv", "eval/tasks.tsv",
+        ],
+    }
+    kcm = key_channels_meta()
+    if kcm is not None:
+        meta["key_channels"] = kcm
+    write_lf(out / "meta.json", json.dumps(meta, ensure_ascii=False, indent=1) + "\n")
+    return meta
+
+
+
 # ---------------------------------------------------------------- selfcheck
 
 def _build_fixture(root: pathlib.Path) -> dict:
-    """A small synthetic fixture with all four input roots and their licences."""
+    """A small synthetic fixture with all four input roots and their licences.
+
+    Several distinct documents per document-bearing source are included so the
+    optional document-level holdout selfcheck can exercise both split parts and
+    a non-trivial held-out document list.
+    """
     roots = {
         "aihub": root / "aihub-records-corpus",
         "kowiki": root / "kowiki-dump",
@@ -1679,8 +2691,9 @@ def _build_fixture(root: pathlib.Path) -> dict:
     }
     for r in roots.values():
         r.mkdir(parents=True, exist_ok=True)
-    # AI Hub fixture
-    (roots["aihub"] / "624-ko.txt").write_text("사람\t10\n하나\t5\n나라\t2\n", encoding="utf-8")
+    # AI Hub fixture: frequency list + provenance + several sentence documents
+    (roots["aihub"] / "624-ko.txt").write_text(
+        "사람\t10\n하나\t5\n나라\t2\n가방\t4\n하늘\t3\n", encoding="utf-8")
     (roots["aihub"] / "624-ko.provenance.json").write_text(json.dumps({
         "_provenance": {"what_this_is": "synthetic fixture frequency list",
                         "source": {"licence": "AI Hub terms: use permitted, redistribution not"}}
@@ -1688,30 +2701,57 @@ def _build_fixture(root: pathlib.Path) -> dict:
     (roots["aihub"] / "624-en-mixed.txt").write_text("api\t3\n", encoding="utf-8")
     zdir = roots["aihub"] / "030.fixture" / "1.Training"
     zdir.mkdir(parents=True)
+    aihub_docs = [
+        ("sample.json", "사람 나라 하나."),
+        ("doc1.json", "가방 신발 모자."),
+        ("doc2.json", "학교 친구 음식."),
+        ("doc3.json", "물건 시간 별빛."),
+        ("doc4.json", "바다 산 강."),
+        ("doc5.json", "책 집 나무."),
+    ]
     with zipfile.ZipFile(zdir / "TS1.zip", "w") as z:
-        rec = {"SJML": {"header": {}, "text": [{
-            "title": "제목", "subtitle": "", "content": "사람 나라 하나."}]}}
-        z.writestr("sample.json", json.dumps(rec, ensure_ascii=False))
-    # Korean Wikipedia fixture
-    (roots["kowiki"] / "wiki_ko_clean.txt").write_text("사람\t7\n나라\t4\n문장\t2\n", encoding="utf-8")
+        for name, content in aihub_docs:
+            rec = {"SJML": {"header": {}, "text": [{
+                "title": "제목", "subtitle": "", "content": content}]}}
+            z.writestr(name, json.dumps(rec, ensure_ascii=False))
+    # Korean Wikipedia fixture: frequency list + several ns0 pages
+    (roots["kowiki"] / "wiki_ko_clean.txt").write_text(
+        "사람\t7\n나라\t4\n문장\t2\n학교\t3\n", encoding="utf-8")
+    pages = [
+        ("1", "사람", "사람 나라 하나."),
+        ("2", "가방", "가방 신발 모자."),
+        ("3", "학교", "학교 친구 음식."),
+        ("4", "시간", "물건 시간 별빛."),
+        ("5", "바다", "바다 산 강."),
+        ("6", "책", "책 집 나무."),
+    ]
+    page_xml = []
+    for pid, title, body in pages:
+        page_xml.append(
+            f'<page>\n<title>{title}</title>\n<ns>0</ns>\n<id>{pid}</id>\n'
+            f'<revision>\n<text xml:space="preserve">\n{body}\n</text>\n</revision>\n</page>')
     (roots["kowiki"] / "kowiki.xml").write_text(
-        '<?xml version="1.0"?>\n<mediawiki>\n<page>\n<ns>0</ns>\n'
-        '<text xml:space="preserve">\n사람 나라 하나.\n</text>\n</page>\n</mediawiki>\n',
-        encoding="utf-8")
+        '<?xml version="1.0"?>\n<mediawiki>\n' + "\n".join(page_xml) +
+        '\n</mediawiki>\n', encoding="utf-8")
     (roots["kowiki"] / "stats.txt").write_text("fixture stats\n", encoding="utf-8")
-    # 2003 survey fixture: EUC-KR/CP949 member inside kfreq.zip, no notice
-    (roots["kfreq"] / "ranked.txt").write_text("사람\t10\n나라\t4\n", encoding="utf-8")
+    # 2003 survey fixture: EUC-KR/CP949 members inside kfreq.zip, no notice
+    (roots["kfreq"] / "ranked.txt").write_text(
+        "사람\t10\n나라\t4\n하늘\t3\n", encoding="utf-8")
     with zipfile.ZipFile(roots["kfreq"] / "kfreq.zip", "w") as z:
         members = {
             "단어_빈도색인.txt": ("차례\t항목\t풀이\t품사\t빈도\t개수\r\n"
                                  "1\t사람01\t\t명\t9\t1\r\n"
-                                 "2\t나라\t\t명\t4\t1\r\n"),
+                                 "2\t나라\t\t명\t4\t1\r\n"
+                                 "3\t하늘\t\t명\t3\t1\r\n"),
             "고유명사_빈도색인.txt": ("차례\t항목\t빈도\t개수\r\n"
-                                       "1\t서울\t5\t1\r\n"),
+                                       "1\t서울\t5\t1\r\n"
+                                       "2\t부산\t3\t1\r\n"),
             "조사_빈도색인.txt": ("차례\t항목\t품사\t빈도\t개수\r\n"
-                                  "1\t은\t조\t8\t1\r\n"),
+                                  "1\t은\t조\t8\t1\r\n"
+                                  "2\t는\t조\t7\t1\r\n"),
             "어미_빈도색인.txt": ("차례\t항목\t품사\t빈도\t개수\r\n"
-                                  "1\t하다\t동\t6\t1\r\n"),
+                                  "1\t하다\t동\t6\t1\r\n"
+                                  "2\t된다\t동\t5\t1\r\n"),
         }
         for member, content in members.items():
             z.writestr(member, content.encode("cp949"))
@@ -1734,65 +2774,140 @@ def _build_fixture(root: pathlib.Path) -> dict:
         (data / slug / "meta.json").write_text(json.dumps({
             "licence_name": licence, "licence_url": "fixture://" + slug,
             "licence_quote": quote}, ensure_ascii=False), encoding="utf-8")
-    # tldr tarball
     import tarfile as _tar
+    # tldr tarball: several English and Korean pages
     tdir = data / "tldr"
+    tldr_en = [
+        ("ls", "# ls\n\nList files with ls -la and grep.\n"),
+        ("grep", "# grep\n\nSearch text with pattern matching.\n"),
+        ("find", "# find\n\nLocate paths walking directories.\n"),
+        ("curl", "# curl\n\nFetch network resource url.\n"),
+        ("make", "# make\n\nBuild project target rules.\n"),
+        ("git", "# git\n\nCommit branch history changes.\n"),
+    ]
+    tldr_ko = [
+        ("ls", "# ls\n\n파일 목록을 보여준다.\n"),
+        ("grep", "# grep\n\n문자열 검색을 실행한다.\n"),
+        ("find", "# find\n\n경로 탐색을 수행한다.\n"),
+        ("curl", "# curl\n\n자료 요청을 보낸다.\n"),
+        ("make", "# make\n\n대상 빌드를 만든다.\n"),
+        ("git", "# git\n\n변경 기록을 남긴다.\n"),
+    ]
     with _tar.open(tdir / "tldr-main.tar.gz", "w:gz") as tf:
-        for name, text in [
-            ("tldr-main/pages/common/ls.md", "# ls\n\nList files with ls -la and grep.\n"),
-            ("tldr-main/pages.ko/common/ls.md", "# ls\n\n파일 목록을 보여준다.\n"),
-        ]:
+        for name, text in tldr_en:
+            member = f"tldr-main/pages/common/{name}.md"
             b = text.encode("utf-8")
-            info = _tar.TarInfo(name)
-            info.size = len(b)
+            info = _tar.TarInfo(member); info.size = len(b)
+            tf.addfile(info, io.BytesIO(b))
+        for name, text in tldr_ko:
+            member = f"tldr-main/pages.ko/common/{name}.md"
+            b = text.encode("utf-8")
+            info = _tar.TarInfo(member); info.size = len(b)
             tf.addfile(info, io.BytesIO(b))
     (tdir / "LICENSE.md").write_text("CC-BY 4.0 fixture\n", encoding="utf-8")
-    # man-pages tarball (xz)
+    # man-pages tarball (xz): several manual pages
     mp = data / "man_pages"
+    man_pages = [
+        ("ls", ".TH LS 1\nls \\- list directory contents\nSYNOPSIS ls [OPTION]\n"),
+        ("grep", ".TH GREP 1\ngrep \\- print matching lines\nSYNOPSIS grep PATTERN FILE\n"),
+        ("find", ".TH FIND 1\nfind \\- search directory tree\nSYNOPSIS find PATH EXPR\n"),
+        ("curl", ".TH CURL 1\ncurl \\- transfer network data\nSYNOPSIS curl URL\n"),
+        ("make", ".TH MAKE 1\nmake \\- build project targets\nSYNOPSIS make TARGET\n"),
+        ("git", ".TH GIT 1\ngit \\- record version history\nSYNOPSIS git COMMAND\n"),
+    ]
     with _tar.open(mp / "man-pages-fixture.tar.xz", "w:xz") as tf:
-        b = ".TH LS 1\nls \\- list directory contents\nSYNOPSIS ls [OPTION]\n".encode("utf-8")
-        info = _tar.TarInfo("man-pages-fixture/man/man1/ls.1")
-        info.size = len(b)
-        tf.addfile(info, io.BytesIO(b))
-    # python docs index
-    pd = data / "python_docs"
-    (pd / "py-modindex.html").write_text(
-        '<html><code>os module</code><a href="#module-json">json</a>'
-        '<code>pathlib</code></html>\n', encoding="utf-8")
-    # rust std index
-    rd = data / "rust_docs"
-    (rd / "std-all.html").write_text(
-        '<html><a href="#">Vec</a> <a href="#">HashMap</a></html>\n', encoding="utf-8")
-    # permissive source tarballs
-    for slug, member, text in [
-        ("requests", "requests-main/requests/__init__.py",
-         "def get_session(url):\n    return url\n"),
-        ("flask", "flask-main/src/flask/app.py",
-         "class Flask:\n    def run_app(self):\n        pass\n"),
-        ("dotfiles", "dotfiles-main/.bashrc",
-         "alias ll='ls -la'\nexport EDITOR=vim\n"),
-    ]:
-        sd = data / slug
-        with _tar.open(sd / f"{slug}-main.tar.gz", "w:gz") as tf:
+        for name, text in man_pages:
             b = text.encode("utf-8")
-            info = _tar.TarInfo(member)
+            info = _tar.TarInfo(f"man-pages-fixture/man/man1/{name}.1")
             info.size = len(b)
             tf.addfile(info, io.BytesIO(b))
-    # stackexchange questions
+    # python docs module index: <tr> rows are the documentation sections
+    pd = data / "python_docs"
+    py_mods = ["__future__", "os", "json", "pathlib", "socket", "sqlite3"]
+    rows = "".join(
+        f'<tr><td><a href="library/{m}.html#module-{m}">'
+        f'<code class="xref">{m}</code></a></td>'
+        f'<td><em>module {m} description</em></td></tr>'
+        for m in py_mods)
+    (pd / "py-modindex.html").write_text(
+        f"<html><table>{rows}</table></html>\n", encoding="utf-8")
+    # rust std index: <li> entries are documentation sections
+    rd = data / "rust_docs"
+    rust_items = ["Vec", "HashMap", "String", "Option", "Result", "Box"]
+    lis = "".join(
+        f'<li><a href="std/{name}.html">{name}</a></li>' for name in rust_items)
+    (rd / "std-all.html").write_text(
+        f'<html><ul class="all-items">{lis}</ul></html>\n', encoding="utf-8")
+    # permissive source tarballs: several files each
+    req_files = [
+        ("requests-main/requests/__init__.py", "def get_session(url):\n    return url\n"),
+        ("requests-main/requests/api.py", "def post_data(payload):\n    return payload\n"),
+        ("requests-main/requests/models.py", "def decode_json(body):\n    return body\n"),
+        ("requests-main/requests/utils.py", "def parse_url(raw):\n    return raw\n"),
+        ("requests-main/requests/sessions.py", "def send_request(method):\n    return method\n"),
+        ("requests-main/requests/hooks.py", "def read_header(name):\n    return name\n"),
+    ]
+    flask_files = [
+        ("flask-main/src/flask/app.py", "class Flask:\n    def run_app(self):\n        pass\n"),
+        ("flask-main/src/flask/blueprints.py", "class Blueprint:\n    def register_route(self):\n        pass\n"),
+        ("flask-main/src/flask/wrappers.py", "class Request:\n    def read_body(self):\n        pass\n"),
+        ("flask-main/src/flask/helpers.py", "def render_template(name):\n    return name\n"),
+        ("flask-main/src/flask/views.py", "class View:\n    def dispatch_request(self):\n        pass\n"),
+        ("flask-main/src/flask/ctx.py", "class Context:\n    def push_context(self):\n        pass\n"),
+    ]
+    dot_files = [
+        ("dotfiles-main/.bashrc", "alias ll='ls -la'\nexport EDITOR=vim\n"),
+        ("dotfiles-main/.zshrc", "alias gs='git status'\nexport PAGER=less\n"),
+        ("dotfiles-main/.gitconfig", "[user]\nname = fixture\nemail = fixture@example\n"),
+        ("dotfiles-main/.vimrc", "set number\nset tabstop=4\n"),
+        ("dotfiles-main/.profile", "export LANG=en_US.UTF-8\n"),
+        ("dotfiles-main/.inputrc", "set editing-mode vi\n"),
+    ]
+    for slug, files in (("requests", req_files), ("flask", flask_files),
+                        ("dotfiles", dot_files)):
+        sd = data / slug
+        with _tar.open(sd / f"{slug}-main.tar.gz", "w:gz") as tf:
+            for member, text in files:
+                b = text.encode("utf-8")
+                info = _tar.TarInfo(member)
+                info.size = len(b)
+                tf.addfile(info, io.BytesIO(b))
+    # Stack Exchange questions: several prose documents per source
     se = data / "stackexchange"
-    (se / "unix.stackexchange-questions.json").write_text(json.dumps({
-        "items": [{"title": "How to list files", "body": "<p>Use ls and grep to list files.</p>"}]
-    }), encoding="utf-8")
-    (se / "stackoverflow-questions.json").write_text(json.dumps({
-        "items": [{"title": "How to parse JSON", "body": "<p>Use json and parse text.</p>"}]
-    }), encoding="utf-8")
-    # kowiki intros
+    unix_items = [
+        {"question_id": 1, "title": "How to list files", "body": "<p>Use ls and grep to list files.</p>"},
+        {"question_id": 2, "title": "Change shell prompt", "body": "<p>Edit prompt variable in shell profile.</p>"},
+        {"question_id": 3, "title": "Mount disk image", "body": "<p>Loop mount the image filesystem.</p>"},
+        {"question_id": 4, "title": "Kill stray process", "body": "<p>Identify process and terminate cleanly.</p>"},
+        {"question_id": 5, "title": "Archive old logs", "body": "<p>Compress rotated log directories.</p>"},
+        {"question_id": 6, "title": "Check open ports", "body": "<p>Inspect listening sockets and services.</p>"},
+    ]
+    so_items = [
+        {"question_id": 11, "title": "How to parse JSON", "body": "<p>Use json and parse text.</p>"},
+        {"question_id": 12, "title": "Reverse string", "body": "<p>Slice sequence with negative step.</p>"},
+        {"question_id": 13, "title": "Sort dictionary keys", "body": "<p>Order mapping entries by value.</p>"},
+        {"question_id": 14, "title": "Read file lines", "body": "<p>Open file and iterate lines.</p>"},
+        {"question_id": 15, "title": "Merge sort lists", "body": "<p>Combine ordered lists with heap.</p>"},
+        {"question_id": 16, "title": "Handle timeout", "body": "<p>Wrap request call in timeout guard.</p>"},
+    ]
+    (se / "unix.stackexchange-questions.json").write_text(
+        json.dumps({"items": unix_items}), encoding="utf-8")
+    (se / "stackoverflow-questions.json").write_text(
+        json.dumps({"items": so_items}), encoding="utf-8")
+    # kowiki intros: several intro records
     kw = data / "kowiki"
+    intros = [
+        {"title": "사람", "pageid": 101, "extract": "사람 나라 하나."},
+        {"title": "가방", "pageid": 102, "extract": "가방 신발 모자."},
+        {"title": "학교", "pageid": 103, "extract": "학교 친구 음식."},
+        {"title": "시간", "pageid": 104, "extract": "물건 시간 별빛."},
+        {"title": "바다", "pageid": 105, "extract": "바다 산 강."},
+        {"title": "책", "pageid": 106, "extract": "책 집 나무."},
+    ]
     (kw / "kowiki-intros.jsonl").write_text(
-        json.dumps({"extract": "사람 나라 하나."}, ensure_ascii=False) + "\n",
+        "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in intros),
         encoding="utf-8")
     return roots
-
 
 def _run_from_args(args, out: pathlib.Path) -> dict:
     return run_build(args, out)
@@ -1813,7 +2928,8 @@ def selfcheck(args) -> int:
         out1 = root / "out1"
         out2 = root / "out2"
 
-        def ns(out, use_roots=None, context_windows=""):
+        def ns(out, use_roots=None, context_windows="",
+               holdout_proportion="", holdout_seed=451):
             r = use_roots or roots
             return argparse.Namespace(
                 aihub_records=str(r["aihub"]),
@@ -1829,10 +2945,12 @@ def selfcheck(args) -> int:
                 max_tokens_per_class=40,
                 tokens_per_source=20,
                 scan_per_source=50,
-                max_korean_pages=2,
-                max_aihub_members=2,
+                max_korean_pages=6,
+                max_aihub_members=6,
                 context_windows=context_windows,
                 two_channel_keys=False,
+                holdout_seed=holdout_seed,
+                holdout_proportion=holdout_proportion,
             )
 
         meta1 = _run_from_args(ns(out1), out1)
@@ -2038,6 +3156,116 @@ def selfcheck(args) -> int:
         if (out3 / "pairs.tsv").read_bytes() == (out5 / "pairs.tsv").read_bytes():
             raise SystemExit("selfcheck: two-channel option did not change pairs.tsv")
 
+        # 6d. optional document-level holdout split: lists, sha256, leak check
+        out7 = root / "out7"
+        out8 = root / "out8"
+        ns7 = ns(out7, context_windows="w1,w3,segment",
+                 holdout_proportion="default=0.5")
+        ns7.two_channel_keys = True
+        ns8 = ns(out8, context_windows="w1,w3,segment",
+                 holdout_proportion="default=0.5")
+        ns8.two_channel_keys = True
+        meta7 = _run_from_args(ns7, out7)
+        meta8 = _run_from_args(ns8, out8)
+        sp = meta7.get("split", {})
+        if not sp.get("enabled") or sp.get("seed") != 451:
+            raise SystemExit("selfcheck: split metadata missing or seed wrong")
+        if set(sp.get("proportions", {})) != set(DOCUMENT_SOURCES):
+            raise SystemExit("selfcheck: split proportions do not cover every document source")
+        if sp["list_sizes"]["holdout_documents"] <= 0 or sp["list_sizes"]["train_documents"] <= 0:
+            raise SystemExit("selfcheck: split produced an empty train or holdout list")
+        train_docs = (out7 / "train-documents.tsv").read_text(encoding="utf-8").splitlines()
+        hold_docs = (out7 / "holdout-documents.tsv").read_text(encoding="utf-8").splitlines()
+        if train_docs[0] != "source\tdocument_id\tsha256\tunit" or \
+                hold_docs[0] != "source\tdocument_id\tsha256\tunit":
+            raise SystemExit("selfcheck: bad split document list header")
+        train_doc_ids = {(r.split("\t")[0], r.split("\t")[1]) for r in train_docs[1:]}
+        hold_doc_ids = {(r.split("\t")[0], r.split("\t")[1]) for r in hold_docs[1:]}
+        if train_doc_ids & hold_doc_ids:
+            raise SystemExit("selfcheck: a document appears in both split lists")
+        if len(train_doc_ids) != sp["list_sizes"]["train_documents"] or \
+                len(hold_doc_ids) != sp["list_sizes"]["holdout_documents"]:
+            raise SystemExit("selfcheck: split list sizes disagree with metadata")
+        for line in train_docs[1:] + hold_docs[1:]:
+            cols = line.split("\t")
+            if len(cols) != 4 or len(cols[2]) != 64:
+                raise SystemExit("selfcheck: bad document list row")
+        if sp["train_documents_sha256"] != sha256_file(out7 / "train-documents.tsv"):
+            raise SystemExit("selfcheck: train document list sha256 mismatch")
+        if sp["holdout_documents_sha256"] != sha256_file(out7 / "holdout-documents.tsv"):
+            raise SystemExit("selfcheck: holdout document list sha256 mismatch")
+        if len(sp["holdout_documents"]) != len(hold_doc_ids):
+            raise SystemExit("selfcheck: holdout documents not embedded in provenance")
+        lk = sp.get("leak_check", {})
+        if not lk.get("passed") or lk.get("overlap_training_with_holdout_document_forms") != 0:
+            raise SystemExit(f"selfcheck: split leak check failed: {lk}")
+        if lk.get("overlap_training_with_eval_pair_forms") != 0:
+            raise SystemExit("selfcheck: eval token form found in a training pair")
+        # independent check from the token tables: selected train/eval forms disjoint
+        def selected_forms(path):
+            forms = set()
+            for line in path.read_text(encoding="utf-8").splitlines()[1:]:
+                cls, src, tok, count, sel = line.split("\t")
+                if sel == "1":
+                    forms.add(tok)
+            return forms
+        tr_forms = selected_forms(out7 / "train" / "tokens.tsv")
+        ev_forms = selected_forms(out7 / "eval" / "tokens.tsv")
+        if not tr_forms or not ev_forms:
+            raise SystemExit("selfcheck: split train/eval selected token forms empty")
+        if tr_forms & ev_forms:
+            raise SystemExit("selfcheck: a selected evaluation token form is in training")
+        # independent check from pair rows: no full eval token NFD appears as a
+        # full training prefix row; both parts have all four classes non-empty
+        if sum(meta7["eval"]["counts"]["by_class"].values()) <= 0 or \
+                sum(meta7["train"]["counts"]["by_class"].values()) <= 0:
+            raise SystemExit("selfcheck: split pair counts empty")
+        if any(v <= 0 for v in meta7["eval"]["counts"]["by_class"].values()) or \
+                any(v <= 0 for v in meta7["train"]["counts"]["by_class"].values()):
+            raise SystemExit("selfcheck: split fixture does not cover every class on both sides")
+        for side in ("train", "eval"):
+            pairs_lines = (out7 / side / "pairs.tsv").read_text(encoding="utf-8").splitlines()
+            if pairs_lines[0] != "class_id\tlabel\tchar_ids\tlatin_ids\tw1\tw3\tsegment":
+                raise SystemExit(f"selfcheck: bad split {side} pairs header")
+            tasks_lines = (out7 / side / "tasks.tsv").read_text(encoding="utf-8").splitlines()
+            if tasks_lines[0] != ("row\tclass_id\tlabel\tsource\tdocument_id\t"
+                                  "task1_script\ttask2_token_kind\ttask3_segment_kind"):
+                raise SystemExit(f"selfcheck: bad split {side} tasks header")
+            if len(tasks_lines) - 1 != len(pairs_lines) - 1:
+                raise SystemExit(f"selfcheck: split {side} tasks/pairs row mismatch")
+            if len(tasks_lines) - 1 != meta7[side]["counts"]["examples_total"]:
+                raise SystemExit(f"selfcheck: split {side} count mismatch")
+            for row_line in tasks_lines[1:]:
+                cols = row_line.split("\t")
+                if cols[5] not in ("hangul", "latin"):
+                    raise SystemExit("selfcheck: bad task1 script label")
+                if cols[6] not in ("command", "identifier", "prose", "na"):
+                    raise SystemExit("selfcheck: bad task2 token-kind label")
+                if cols[7] not in ("command-line", "code", "prose", "none"):
+                    raise SystemExit("selfcheck: bad task3 segment-kind label")
+        if (out7 / "pairs.tsv").exists() or (out7 / "train" / "pairs.tsv").exists() is False:
+            raise SystemExit("selfcheck: split output layout is wrong")
+        for rel in ("meta.json", "vocab.json", "leak-check.json",
+                    "train-documents.tsv", "holdout-documents.tsv",
+                    "train/pairs.tsv", "eval/pairs.tsv",
+                    "train/tasks.tsv", "eval/tasks.tsv",
+                    "train/tokens.tsv", "eval/tokens.tsv"):
+            if rel == "meta.json":
+                b7 = json.loads((out7 / rel).read_text(encoding="utf-8"))
+                b8 = json.loads((out8 / rel).read_text(encoding="utf-8"))
+                b7.pop("generated_utc", None)
+                b8.pop("generated_utc", None)
+                if b7 != b8:
+                    raise SystemExit("selfcheck: split meta.json is not deterministic")
+            elif (out7 / rel).read_bytes() != (out8 / rel).read_bytes():
+                raise SystemExit(f"selfcheck: split {rel} is not deterministic")
+            if b"\r\n" in (out7 / rel).read_bytes():
+                raise SystemExit(f"selfcheck: split {rel} is not LF-only")
+        raw_meta7 = (out7 / "meta.json").read_text(encoding="utf-8")
+        for sentence in ("사람 나라 하나", "파일 목록을 보여준다"):
+            if sentence in raw_meta7:
+                raise SystemExit("selfcheck: raw sentence text leaked into split meta.json")
+
         # 7. a missing data root or source file must fail loudly, writing nothing
         for label, remove in (("source file kowiki.xml", ("kowiki", "kowiki.xml")),
                               ("data root aihub-records-corpus", ("aihub", None))):
@@ -2092,6 +3320,13 @@ def main(argv=None) -> int:
                     help="render each example's key prefix through both layouts "
                          "(Hangul reading in char_ids, Latin reading in latin_ids) "
                          "and use the union vocabulary; default off keeps round-4 bytes")
+    ap.add_argument("--holdout-seed", type=int, default=451,
+                    help="seed for the optional document-level train/evaluation split")
+    ap.add_argument("--holdout-proportion", default="",
+                    help="optional document-level holdout: a bare fraction or "
+                         "comma-separated source=fraction/default=fraction; document "
+                         "sources are listed in docs/RANKER-DATA.md; default empty "
+                         "keeps the single-set build byte-identical")
     ap.add_argument("--selfcheck", action="store_true")
     args = ap.parse_args(argv)
 
@@ -2102,10 +3337,21 @@ def main(argv=None) -> int:
             ap.error(f"--{name.replace('_', '-')} is required for a build "
                      "(or pass --selfcheck)")
     meta = run_build(args, pathlib.Path(args.out))
-    c = meta["counts"]
-    print(f"wrote {args.out}: {c['examples_total']} examples, "
-          f"classes {c['by_class']}, vocab {c['vocabulary_size']}, "
-          f"tokens {c['token_forms_used_total']}")
+    if "train" in meta and "eval" in meta:
+        tr = meta["train"]["counts"]
+        ev = meta["eval"]["counts"]
+        lk = meta["split"]["leak_check"]
+        print(f"wrote {args.out}: train {tr['examples_total']} examples "
+              f"{tr['by_class']} tokens {tr['token_forms_used_total']}; "
+              f"eval {ev['examples_total']} examples {ev['by_class']} "
+              f"tokens {ev['token_forms_used_total']}; "
+              f"leak_check {'PASS' if lk['passed'] else 'FAIL'} "
+              f"overlap {lk['overlap_training_with_holdout_document_forms']}")
+    else:
+        c = meta["counts"]
+        print(f"wrote {args.out}: {c['examples_total']} examples, "
+              f"classes {c['by_class']}, vocab {c['vocabulary_size']}, "
+              f"tokens {c['token_forms_used_total']}")
     print(f"meta: {pathlib.Path(args.out) / 'meta.json'}")
     return 0
 

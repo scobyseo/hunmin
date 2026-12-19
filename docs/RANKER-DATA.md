@@ -31,7 +31,29 @@ python3 tools/build-ranker-base-data.py \
 
 python3 tools/build-ranker-base-data.py --selfcheck \
     --sim <build>/hunmin-sim --data libhunmin/data
+
+# Optional document-level public train/evaluation split (issue #424):
+python3 tools/build-ranker-base-data.py \
+    --aihub-records <aihub-records-corpus dir> --kowiki-dump <kowiki-dump dir> \
+    --kfreq-dir <national-institute-2003-freq dir> --round2 <round2 dir> \
+    --out <split output dir> --layout sin3-p2-basic --latin-layout us-qwerty \
+    --sim <build>/hunmin-sim --data libhunmin/data \
+    --context-windows w1,w3,segment --two-channel-keys \
+    --holdout-seed 451 --holdout-proportion default=0.2
 ```
+
+`--holdout-proportion` takes a bare fraction or comma-separated
+`source=fraction` entries; document-bearing sources and their document units
+are recorded in the generated `meta.json` (Wikipedia pages, AI Hub sentence
+documents, tldr pages, manual pages, documentation sections, source files,
+dotfiles and Stack Exchange question items). Aggregate frequency lists have no
+documents and feed training only. The split build writes `train/` and `eval/`
+pair, token and task-label files, a shared `vocab.json`, `train-documents.tsv`
+and `holdout-documents.tsv` with each document's sha256, and `leak-check.json`;
+`meta.json` records the seed, per-source proportions, document-list hashes and
+the leak-check result. `--holdout-proportion` empty keeps the single-set build
+byte-identical to the pre-split builder. The selfcheck covers the split option
+alongside the existing default, context and two-channel checks.
 
 `--selfcheck` is registered in ctest as `ranker-base-data-selfcheck` (tier-G;
 needs `hunmin-sim` and layout data, no corpus, no engine library). The tool
