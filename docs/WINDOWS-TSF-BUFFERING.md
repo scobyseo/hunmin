@@ -52,6 +52,42 @@ that contract an automated check (mock-TSF, tier F1: one insert per boundary).
 assertion channel — the win32 corpus — and the reason the buffer moved is the
 comment above `hunmin_buffered_preedit_new`.
 
+
+## An emptying BackSpace and the Han/Eng toggle end the composition (2026-12-19, issue #412)
+
+The empty-composition rule was measured on a live Orca window with the
+instrumented TIP's timestamped state log (offsets and key names only): a
+Hangul composition was open with one character; three BackSpaces followed and
+the third emptied the composing text (text length 0, composition range empty)
+while the composition stayed open; two further forwarded BackSpaces deleted two
+committed characters and the host kept the empty composition range adjusted; the
+Han/Eng key switched to English with no composition end; four English
+passthrough keys then had their characters absorbed by the host into that open
+composition range (which grew from empty onward); the Han/Eng key switched back
+to Hangul with still no composition end; and the first Hangul key started a new
+composition on the stale range (selection collapsed at 28, document length 30
+where it had been 31), replacing the absorbed host text and losing the last
+English character. The same typed input without an open empty composition keeps
+all four characters.
+
+The rule now:
+
+- a consumed BackSpace whose rewrite leaves the composing display empty ends the
+  composition in that same edit session (write the empty text, TerminateComposition,
+  clear the composition state) instead of keeping an empty composition open — this
+  also preserves issue #98's stale-preedit fix, since the range is still cleared
+  before the end;
+- the Han/Eng toggle ends any open composition (with the text it currently shows)
+  before the layer switches language, so no composition range survives a mode
+  switch in either direction; a toggle with nothing composing remains a no-op for
+  the document.
+
+Pinned by `HostStateLogTest.EmptyCompositionEndsBeforeEnglishPassthroughAndBackspace`
+(the mock host absorbs text inserted while a composition is open); the case fails
+on the parent commit with the composition still open and the four passthrough
+characters replaced (document size 1 instead of 5). `docs/WINDOWS-TSF-API-NOTES.md`
+records the same cancel/backspace-to-empty shape as the intended TSF sequence.
+
 ## The host's own termination already delivered the word (fixed 2026-11-02, issue #175)
 
 A host-driven `OnCompositionTerminated` (`endingSelf_ == 0`) FUSES what the

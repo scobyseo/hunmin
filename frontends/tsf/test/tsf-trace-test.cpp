@@ -121,9 +121,19 @@ TEST(Trace, MetaNamesTheProducerAndTheDataItRead) {
     nasty.id = HUNMIN_KEY_TEXT;
     hunmin_tsf_trace_event(&nasty, "", "a\"b\\c\nd\te\x01" "f", 0);
 
+    /* Key 4 (issue #412, maintainer ruling 2026-12-19): an English-passthrough
+     * line through the same writer: consumed=false, preedit="", mode="latin",
+     * commit = the character the TIP handed to the host. */
+    hunmin_key_event pass{};
+    pass.base = 'a';
+    pass.shift = 1;
+    pass.mods = 0;
+    pass.id = HUNMIN_KEY_TEXT;
+    hunmin_tsf_trace_passthrough(&pass, "A");
+
     const std::vector<std::string> lines = readLines(log);
     remove(log.c_str());
-    ASSERT_EQ(4u, lines.size()) << "meta + three events, one line each";
+    ASSERT_EQ(5u, lines.size()) << "meta + four events, one line each";
 
     /* --- the meta line ---------------------------------------------------- */
     const std::string &metaLine = lines[0];
@@ -218,4 +228,25 @@ TEST(Trace, MetaNamesTheProducerAndTheDataItRead) {
     EXPECT_NE(std::string::npos, lines[3].find("\"a\\\"b\\\\c\\nd\\te\\u0001f\"")) << lines[3];
     EXPECT_STREQ("a\"b\\c\nd\te\x01" "f", field(third, "preedit")->valuestring);
     cJSON_Delete(third);
+
+    /* --- key 4: the English-passthrough line ------------------------------ */
+    cJSON *fourth = cJSON_Parse(lines[4].c_str());
+    ASSERT_NE(nullptr, fourth) << lines[4];
+    cJSON *pin = field(fourth, "in");
+    ASSERT_TRUE(cJSON_IsObject(pin)) << lines[4];
+    EXPECT_EQ((int)'a', field(pin, "base")->valueint) << lines[4];
+    EXPECT_EQ(1, field(pin, "shift")->valueint) << lines[4];
+    EXPECT_EQ(0, field(pin, "mods")->valueint) << lines[4];
+    EXPECT_EQ((int)HUNMIN_KEY_TEXT, field(pin, "id")->valueint) << lines[4];
+    ASSERT_TRUE(cJSON_IsString(field(fourth, "commit"))) << lines[4];
+    EXPECT_STREQ("A", field(fourth, "commit")->valuestring) << "the character the TIP handed to the host";
+    ASSERT_TRUE(cJSON_IsString(field(fourth, "preedit"))) << lines[4];
+    EXPECT_STREQ("", field(fourth, "preedit")->valuestring) << lines[4];
+    ASSERT_TRUE(cJSON_IsString(field(fourth, "mode"))) << lines[4];
+    EXPECT_STREQ("latin", field(fourth, "mode")->valuestring) << lines[4];
+    EXPECT_TRUE(cJSON_IsFalse(field(fourth, "consumed"))) << lines[4];
+    EXPECT_EQ(nullptr, field(fourth, "judged")) << "the engine did not judge this key: " << lines[4];
+    ASSERT_TRUE(cJSON_IsNumber(field(fourth, "t"))) << "the session clock, as on every line: " << lines[4];
+    EXPECT_TRUE(inOrder(lines[4], {"\"in\"", "\"commit\"", "\"preedit\"", "\"mode\"", "\"t\"", "\"consumed\""})) << lines[4];
+    cJSON_Delete(fourth);
 }

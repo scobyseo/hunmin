@@ -53,4 +53,11 @@ void hunmin_tsf_trace_mode(int language);
  * from its press handlers only, and OnKeyUp has no call site. */
 void hunmin_tsf_trace_event(const hunmin_key_event *ev, const char *commit, const char *preedit, int consumed);
 
+/* One English-passthrough line (issue #412, maintainer ruling 2026-12-19):
+ * `consumed` = false, `preedit` = "", `mode` = "latin", `commit` = the
+ * character the TIP handed to the host (shifted or unshifted US-QWERTY of
+ * `ev->base`; empty for non-printing keys). It reports what the TIP handed
+ * over, not what the host did with it. */
+void hunmin_tsf_trace_passthrough(const hunmin_key_event *ev, const char *commit);
+
 #endif /* HUNMIN_TSF_TRACE_H_ */

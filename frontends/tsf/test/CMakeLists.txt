@@ -136,7 +136,7 @@ set_tests_properties(tsf-trace-writer PROPERTIES
 
 add_executable(tsf-test tsf-test.cpp
     tsf-config-test.cpp tsf-judgement-test.cpp tsf-settings-test.cpp tsf-candidate-test.cpp
-    tsf-inputscope-test.cpp tsf-passthrough-test.cpp
+    tsf-inputscope-test.cpp tsf-passthrough-test.cpp tsf-hoststate-test.cpp
     tsf-langbaritem-test.cpp tsf-datadir-test.cpp tsf-legacy-test.cpp
     tsf-registration-test.cpp tsf-session-test.cpp mock-tsf-registration.cpp
     ${HUNMIN_TSF_REPO_ROOT}/third_party/cJSON/cJSON.c

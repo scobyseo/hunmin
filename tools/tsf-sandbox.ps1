@@ -25,6 +25,10 @@ param(
     [string]$Keys = 'dkssud gksrmf\b\bdl \b\n',
     [string]$Expect = ([string][char]0xC548 + [char]0xB155 + ' ' + [char]0xD55C + [char]0x3131 + [char]0xC774 + '\n'),
     [string]$Layout = 'dubeolsik',
+    [string]$LatinLayout = '',
+    [string]$ReplayScript = '',
+    [string]$TipDll = '',
+    [string]$RunDir = '',
     [int]$TimeoutSec = 180,
     [switch]$NoBuild,
     [switch]$KeepOpen
@@ -59,7 +63,13 @@ function Build-Kit {
 
     $staticLib1 = Join-Path $build 'Release\hunmin_static.lib'
     $staticLib2 = Join-Path $build 'libhunmin\Release\hunmin_static.lib'
-    $tipDll = Join-Path $tipBuild 'Release\hunmin-tsf.dll'
+    $providedTip = -not [string]::IsNullOrWhiteSpace($TipDll)
+    if ($providedTip) {
+        if (-not (Test-Path -LiteralPath $TipDll)) { throw "TIP DLL not found: $TipDll" }
+        $tipDll = (Resolve-Path -LiteralPath $TipDll).Path
+    } else {
+        $tipDll = Join-Path $tipBuild 'Release\hunmin-tsf.dll'
+    }
     $deps = Join-Path $build 'deps.txt'
     $gtestSrc = Join-Path $repo 'build-msvc\_deps\googletest-src'
     $bat = Join-Path $build 'build-kit.bat'
@@ -72,23 +82,29 @@ function Build-Kit {
         '@echo off',
         "cd /d `"$repo`"",
         "call `"$vcvars`" x64",
-        'if errorlevel 1 exit /b 1',
-        'set GTEST_ARG=',
-        "if exist `"$gtestSrc`" set GTEST_ARG=-DFETCHCONTENT_SOURCE_DIR_GOOGLETEST=`"$gtestSrc`"",
-        'echo == core: MSVC Release, static CRT ==',
-        "cmake -S . -B `"$build`" -G `"Visual Studio 17 2022`" -A x64 -DHUNMIN_MSVC_STATIC_RUNTIME=ON -DBUILD_TESTING=ON %GTEST_ARG%",
-        'if errorlevel 1 exit /b 1',
-        "cmake --build `"$build`" --config Release --target hunmin_static",
-        'if errorlevel 1 exit /b 1',
-        'set STATIC_LIB=',
-        "if exist `"$staticLib1`" set STATIC_LIB=$staticLib1",
-        "if not defined STATIC_LIB if exist `"$staticLib2`" set STATIC_LIB=$staticLib2",
-        'if not defined STATIC_LIB (echo hunmin_static.lib not found & exit /b 1)',
-        'echo == TIP: standalone MSVC Release, static CRT ==',
-        "cmake -S `"$repo\frontends\tsf`" -B `"$tipBuild`" -G `"Visual Studio 17 2022`" -A x64 -DHUNMIN_MSVC_STATIC_RUNTIME=ON -DBUILD_TESTING=ON %GTEST_ARG% -DHUNMIN_STATIC_LIB=`"%STATIC_LIB%`"",
-        'if errorlevel 1 exit /b 1',
-        "cmake --build `"$tipBuild`" --config Release --target hunmin-tsf",
-        'if errorlevel 1 exit /b 1',
+        'if errorlevel 1 exit /b 1'
+    )
+    if (-not $providedTip) {
+        $lines += @(
+            'set GTEST_ARG=',
+            "if exist `"$gtestSrc`" set GTEST_ARG=-DFETCHCONTENT_SOURCE_DIR_GOOGLETEST=`"$gtestSrc`"",
+            'echo == core: MSVC Release, static CRT ==',
+            "cmake -S . -B `"$build`" -G `"Visual Studio 17 2022`" -A x64 -DHUNMIN_MSVC_STATIC_RUNTIME=ON -DBUILD_TESTING=ON %GTEST_ARG%",
+            'if errorlevel 1 exit /b 1',
+            "cmake --build `"$build`" --config Release --target hunmin_static",
+            'if errorlevel 1 exit /b 1',
+            'set STATIC_LIB=',
+            "if exist `"$staticLib1`" set STATIC_LIB=$staticLib1",
+            "if not defined STATIC_LIB if exist `"$staticLib2`" set STATIC_LIB=$staticLib2",
+            'if not defined STATIC_LIB (echo hunmin_static.lib not found & exit /b 1)',
+            'echo == TIP: standalone MSVC Release, static CRT ==',
+            "cmake -S `"$repo\frontends\tsf`" -B `"$tipBuild`" -G `"Visual Studio 17 2022`" -A x64 -DHUNMIN_MSVC_STATIC_RUNTIME=ON -DBUILD_TESTING=ON %GTEST_ARG% -DHUNMIN_STATIC_LIB=`"%STATIC_LIB%`"",
+            'if errorlevel 1 exit /b 1',
+            "cmake --build `"$tipBuild`" --config Release --target hunmin-tsf",
+            'if errorlevel 1 exit /b 1'
+        )
+    }
+    $lines += @(
         'echo == CRT gate: no dynamic VC runtime in the TIP ==',
         "dumpbin -DEPENDENTS `"$tipDll`" > `"$deps`"",
         "findstr /I `"VCRUNTIME MSVCP MSVCR`" `"$deps`" && (echo dynamic VC runtime imported & exit /b 1)",
@@ -112,7 +128,11 @@ function Build-Kit {
 if (-not $NoBuild) { Build-Kit }
 
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$run = Join-Path $build "sandbox-$stamp"
+if ([string]::IsNullOrWhiteSpace($RunDir)) {
+    $run = Join-Path $build "sandbox-$stamp"
+} else {
+    $run = $RunDir
+}
 $kitHost = Join-Path $run 'kit'
 $outHost = Join-Path $run 'out'
 New-Item -ItemType Directory -Force -Path $kitHost, $outHost | Out-Null
@@ -121,7 +141,14 @@ Copy-Item -Path (Join-Path $kitBuild '*') -Destination $kitHost -Recurse -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'tsf-sandbox-guest.ps1') -Destination (Join-Path $kitHost 'run-live.ps1') -Force
 if ($KeepOpen) { New-Item -ItemType File -Path (Join-Path $kitHost 'keep-open') | Out-Null }
 
-$caseText = "keys=$Keys`r`nlayout=$Layout`r`nexpect=$Expect`r`n"
+$caseLines = @("keys=$Keys", "layout=$Layout", "expect=$Expect")
+if ($LatinLayout) { $caseLines += "latin_layout=$LatinLayout" }
+if ($ReplayScript) {
+    $replaySrc = (Resolve-Path -LiteralPath $ReplayScript).Path
+    Copy-Item -LiteralPath $replaySrc -Destination (Join-Path $kitHost 'replay-script.txt') -Force
+    $caseLines += 'replay=replay-script.txt'
+}
+$caseText = ($caseLines -join "`r`n") + "`r`n"
 $utf8 = New-Object System.Text.UTF8Encoding $false
 [IO.File]::WriteAllText((Join-Path $kitHost 'case.txt'), $caseText, $utf8)
 

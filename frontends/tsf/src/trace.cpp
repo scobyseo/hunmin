@@ -71,3 +71,11 @@ void hunmin_tsf_trace_event(const hunmin_key_event *ev, const char *commit, cons
     hunmin_trace_session_preedit(session(), preedit);
     hunmin_trace_session_event(session(), ev, consumed, 0, 0);
 }
+
+void hunmin_tsf_trace_passthrough(const hunmin_key_event *ev, const char *commit) {
+    hunmin_trace_session_reset(session());
+    hunmin_trace_session_mode(session(), HUNMIN_LANGUAGE_LATIN);
+    hunmin_trace_session_commit(session(), commit);
+    hunmin_trace_session_preedit(session(), "");
+    hunmin_trace_session_event(session(), ev, 0, 0, 0);
+}
