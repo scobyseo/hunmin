@@ -621,6 +621,11 @@ class HunminInputMethodService : InputMethodService() {
      * shared by the three layers below (the soft pair, the hardware pair, the
      * latin one), so the first layer holding a composition decides and the rest
      * drop their buffers with it.
+     *
+     * #367/#399 trace: while a word composes, a selection anywhere other than
+     * the end of the IME's own composing region is written to the ui trace so
+     * a capture can show that a cursor move happened during composition and
+     * what the next key did (indices only; no surrounding text is read, I9).
      */
     override fun onUpdateSelection(
         oldSelStart: Int, oldSelEnd: Int,
@@ -629,6 +634,15 @@ class HunminInputMethodService : InputMethodService() {
     ) {
         super.onUpdateSelection(
             oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        val composing = touchEngine?.preedit()?.length ?: 0
+        if (composing > 0) {
+            val ownCursor = candidatesStart >= 0 && candidatesEnd == candidatesStart + composing &&
+                newSelStart == candidatesEnd && newSelEnd == candidatesEnd
+            if (!ownCursor) {
+                UiTraceRecorder.selection(composing, candidatesStart, candidatesEnd,
+                    oldSelStart, oldSelEnd, newSelStart, newSelEnd)
+            }
+        }
         val target = currentInputConnection ?: return
         val layers = listOfNotNull(engine, latinEngine, touchEngine)
         val owner = layers.firstOrNull { it.isComposing() } ?: return
@@ -1639,31 +1653,6 @@ class HunminInputMethodService : InputMethodService() {
 
     /** One delete in [unit]; the swipe-left setting and the backspace
      *  long-press ruling (WORD, KP14) share this machinery. */
-    /**
-     * #399: the editor reports a selection change here, including one made by a
-     * touch on the editor body. While a word composes, the only change the IME
-     * itself causes is the cursor sitting at the end of its own composing
-     * region; anything else (the selection moved inside the region, left it,
-     * or the region is gone) is written to the ui trace, so a capture can show
-     * whether the cursor moved during composition and what the next key did.
-     * Indices only -- no surrounding text is read (I9).
-     */
-    override fun onUpdateSelection(
-        oldSelStart: Int, oldSelEnd: Int, newSelStart: Int, newSelEnd: Int,
-        candidatesStart: Int, candidatesEnd: Int,
-    ) {
-        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd,
-            candidatesStart, candidatesEnd)
-        val composing = touchEngine?.preedit()?.length ?: 0
-        if (composing == 0) return
-        val ownCursor = candidatesStart >= 0 && candidatesEnd == candidatesStart + composing &&
-            newSelStart == candidatesEnd && newSelEnd == candidatesEnd
-        if (!ownCursor) {
-            UiTraceRecorder.selection(composing, candidatesStart, candidatesEnd,
-                oldSelStart, oldSelEnd, newSelStart, newSelEnd)
-        }
-    }
-
     private fun deleteByUnit(unit: DeleteUnit, path: String) {
         val e = touchEngine
         val ic = currentInputConnection ?: return
