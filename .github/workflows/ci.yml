@@ -739,8 +739,11 @@ jobs:
         # every CI run since the initial public commit (fbb0c43, 38 runs) failed
         # this way, so no CI job has executed even once.
         if: "${{ failure() }}"
+        # -k 5 sends KILL five seconds after TERM. TERM alone left an adb that
+        # did not exit holding the pipeline open to the 45-minute job ceiling
+        # (issue #434, 2026-12-18 run). The log tail is unchanged.
         run: |
-          timeout 15s adb logcat -d 2>/dev/null | tail -300 || true
+          timeout -k 5 15s adb logcat -d 2>/dev/null | tail -300 || true
 
   # Issue #8: the linux job runs ctest and hunmin-doctor; it does not package,
   # and the android job runs assembleDebug. Neither 0.1 artefact was ever built
