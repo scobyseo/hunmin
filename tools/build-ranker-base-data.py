@@ -204,6 +204,174 @@ def add_latin(counter: collections.Counter, text: str) -> None:
             counter[tok] += 1
 
 
+# --------------------------------------------------------- context features
+# Optional (--context-windows) preceding-word features attached to each pair.
+# The default build writes none of this and is byte-identical to round 3.
+CONTEXT_WINDOWS = ("w1", "w3", "segment")
+CTX_SCRIPTS = ("hangul", "latin", "mixed", "symbol", "none")
+CTX_LEN_BUCKETS = ("none", "len1-2", "len3-5", "len6+")
+CTX_KINDS = ("command-like", "identifier-like", "prose", "punctuation", "none")
+CTX_NONE = ["none", "none", "none"]
+CTX_SENTENCE_END = frozenset(". ! ? 。 ！ ？".split())
+# Longest/ordered tokenisation for the context stream: Hangul runs, path-like
+# and flag-like command forms, identifier/word forms (with internal dots),
+# numbers, then single punctuation/symbol characters. Deliberately small and
+# deterministic; it is applied identically to every order-bearing source.
+CTX_TOKEN = re.compile(
+    r"[가-힣]+"
+    r"|(?:\.{0,2}|~)?/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*"
+    r"|--?[A-Za-z0-9][A-Za-z0-9_.-]*"
+    r"|[A-Za-z_][A-Za-z0-9_'-]*(?:\.[A-Za-z0-9_'-]+)*"
+    r"|[0-9]+(?:\.[0-9]+)*"
+    r"|[^\s]"
+)
+# Source order used for context fallback (the order the builder attaches).
+CONTEXT_SOURCE_ORDER = (
+    "aihub-sentences", "kowiki-sentences", "kowiki-intros",
+    "tldr-ko", "tldr-en", "man-pages", "dotfiles",
+    "python-docs", "rust-std", "requests", "flask",
+    "stackexchange-unix", "stackexchange-so",
+)
+
+
+def _is_hangul_char(ch: str) -> bool:
+    o = ord(ch)
+    return (0xAC00 <= o <= 0xD7A3 or 0x1100 <= o <= 0x11FF
+            or 0x3131 <= o <= 0x318E)
+
+
+def ctx_word_features(word: str) -> list:
+    """(script, length bucket, kind) for one word or punctuation token."""
+    if not word:
+        return list(CTX_NONE)
+    has_h = any(_is_hangul_char(c) for c in word)
+    has_l = any(c.isalpha() and not _is_hangul_char(c) for c in word)
+    if has_h and has_l:
+        script = "mixed"
+    elif has_h:
+        script = "hangul"
+    elif has_l:
+        script = "latin"
+    else:
+        script = "symbol"
+    n = len(word)
+    if n <= 2:
+        bucket = "len1-2"
+    elif n <= 5:
+        bucket = "len3-5"
+    else:
+        bucket = "len6+"
+    has_letter = has_h or has_l
+    if not has_letter:
+        kind = "punctuation"
+    elif (word.startswith(("-", "/", "~", "./")) or "/" in word
+          or "-" in word):
+        kind = "command-like"
+    elif ("_" in word or "." in word or "::" in word
+          or (any(c.isupper() for c in word) and any(c.islower() for c in word))
+          or re.search(r"[A-Za-z][0-9]", word)):
+        kind = "identifier-like"
+    else:
+        kind = "prose"
+    return [script, bucket, kind]
+
+
+def ctx_triple(segment: list) -> tuple:
+    """(w1, w3, segment) from the current segment's word feature lists."""
+    w1 = list(segment[-1]) if segment else list(CTX_NONE)
+    w3 = []
+    for dist in (1, 2, 3):
+        idx = len(segment) - dist
+        if idx >= 0:
+            w3.append([dist] + list(segment[idx]))
+        else:
+            w3.append([dist] + list(CTX_NONE))
+    return w1, w3, [list(f) for f in segment]
+
+
+class ContextCollector:
+    """Representative context per (source, wanted token) from source order.
+
+    For each token the most frequent immediate-previous-word feature signature
+    in that source is chosen (ties broken lexicographically), then the first
+    occurrence of that signature provides the w3 and segment words. This is
+    deterministic and avoids pinning a token to an arbitrary first occurrence.
+    """
+
+    def __init__(self, wanted):
+        self.wanted = set(wanted)
+        self.counts: dict = {}
+        self.first: dict = {}
+        self.by_source: dict = {}
+        self.token_occurrences = collections.Counter()
+
+    def feed_text(self, source: str, text: str) -> None:
+        if not text:
+            return
+        for line in re.split(r"\r\n|\r|\n", text):
+            segment: list = []
+            for m in CTX_TOKEN.finditer(line):
+                tok = unicodedata.normalize("NFC", m.group(0))
+                if tok in self.wanted:
+                    self.token_occurrences[source] += 1
+                    w1 = list(segment[-1]) if segment else list(CTX_NONE)
+                    w1k = tuple(w1)
+                    key = (source, tok)
+                    c = self.counts.get(key)
+                    if c is None:
+                        c = collections.Counter()
+                        self.counts[key] = c
+                    c[w1k] += 1
+                    fkey = (source, tok, w1k)
+                    if fkey not in self.first:
+                        self.first[fkey] = ctx_triple(segment)
+                segment.append(ctx_word_features(tok))
+                if tok in CTX_SENTENCE_END:
+                    segment = []
+
+    def finalize(self) -> None:
+        self.by_source = {}
+        for (source, tok), counter in self.counts.items():
+            w1k = min(counter.items(), key=lambda kv: (-kv[1], kv[0]))[0]
+            triple = self.first[(source, tok, w1k)]
+            self.by_source.setdefault(source, {})[tok] = triple
+
+
+def resolve_context(token: str, source: str, ctx: ContextCollector, cache: dict):
+    key = (source, token)
+    hit = cache.get(key)
+    if hit is not None:
+        return hit
+    for src in (source,) + CONTEXT_SOURCE_ORDER:
+        entry = ctx.by_source.get(src, {}).get(token)
+        if entry is not None:
+            cache[key] = entry
+            return entry
+    empty = (list(CTX_NONE), [[d] + list(CTX_NONE) for d in (1, 2, 3)], [])
+    cache[key] = empty
+    return empty
+
+
+def collect_contexts(args, wanted) -> ContextCollector:
+    """Second deterministic pass over the order-bearing public sources.
+
+    The first pass selects tokens exactly as before; this pass records the
+    immediately preceding words only for the requested token forms. No extra
+    source text is written to the output directory.
+    """
+    ctx = ContextCollector(wanted)
+    counters = {cls: {} for cls in CLASSES}
+    stats: dict = {}
+    meta_extra: dict = {}
+    read_aihub_sentences(pathlib.Path(args.aihub_records), counters, stats,
+                         args.max_aihub_members, meta_extra, ctx=ctx)
+    read_kowiki_xml(pathlib.Path(args.kowiki_dump), counters, stats,
+                    args.max_korean_pages, meta_extra, ctx=ctx)
+    read_round2(pathlib.Path(args.round2), counters, stats, meta_extra, ctx=ctx)
+    ctx.finalize()
+    return ctx
+
+
 # ------------------------------------------------------------------ inventory
 
 def _round2_meta(round2: pathlib.Path) -> dict:
@@ -603,7 +771,7 @@ def strip_wiki_deterministic(corpus, text: str) -> str:
     return t
 
 
-def read_kowiki_xml(root, counters, stats, max_pages, meta_extra):
+def read_kowiki_xml(root, counters, stats, max_pages, meta_extra, ctx=None):
     xml = root / "kowiki.xml"
     if not xml.is_file():
         _mark_missing(stats, "kowiki-sentences", xml)
@@ -615,6 +783,8 @@ def read_kowiki_xml(root, counters, stats, max_pages, meta_extra):
                 "(tools/build-modes-corpus.py read_pages/_strip_html; no optional parser)")
     for body in bodies:
         text = strip_wiki_deterministic(corpus, body)
+        if ctx is not None:
+            ctx.feed_text("kowiki-sentences", text)
         text = norm_text(text)
         sentences += len([s for s in SENT_SPLIT.split(text) if s.strip()])
         add_hangul(c, text)
@@ -635,7 +805,7 @@ def read_kowiki_xml(root, counters, stats, max_pages, meta_extra):
     }
 
 
-def read_aihub_sentences(root, counters, stats, max_members, meta_extra):
+def read_aihub_sentences(root, counters, stats, max_members, meta_extra, ctx=None):
     zips = sorted(root.rglob("TS1.zip"))
     if not zips:
         _mark_missing(stats, "aihub-sentences", root / "030.../TS1.zip")
@@ -662,6 +832,8 @@ def read_aihub_sentences(root, counters, stats, max_members, meta_extra):
                 for field in ("title", "subtitle", "content"):
                     value = row.get(field)
                     if isinstance(value, str) and value:
+                        if ctx is not None:
+                            ctx.feed_text("aihub-sentences", value)
                         text = norm_text(value)
                         sentences += len([s for s in SENT_SPLIT.split(text) if s.strip()])
                         add_hangul(c, text)
@@ -679,7 +851,7 @@ def read_aihub_sentences(root, counters, stats, max_members, meta_extra):
     meta_extra["aihub_reader"] = {"members_limit": max_members, "archive": str(zpath)}
 
 
-def read_round2(round2, counters, stats, meta_extra):
+def read_round2(round2, counters, stats, meta_extra, ctx=None):
     data = round2 / "data"
     # 1. tldr: English command pages (latin-command) + pages.ko (hangul)
     p = data / "tldr" / "tldr-main.tar.gz"
@@ -695,10 +867,16 @@ def read_round2(round2, counters, stats, meta_extra):
                     continue
                 if "/pages.ko/" in m.name:
                     pages_ko += 1
-                    add_hangul(ko, f.read(8192).decode("utf-8", "replace"))
+                    text = f.read(8192).decode("utf-8", "replace")
+                    if ctx is not None:
+                        ctx.feed_text("tldr-ko", text)
+                    add_hangul(ko, text)
                 elif "/pages" in m.name:
                     pages_en += 1
-                    add_latin(en, f.read(16384).decode("utf-8", "replace"))
+                    text = f.read(16384).decode("utf-8", "replace")
+                    if ctx is not None:
+                        ctx.feed_text("tldr-en", text)
+                    add_latin(en, text)
         counters["latin-command"]["tldr-en"] = en
         counters["hangul"]["tldr-ko"] = ko
         stats["tldr-en"] = {"kind": "command", "file": str(p), "pages_read": pages_en,
@@ -721,7 +899,10 @@ def read_round2(round2, counters, stats, meta_extra):
                 add_latin(c, stem)
                 f = tf.extractfile(m)
                 if f is not None:
-                    add_latin(c, f.read(2500).decode("utf-8", "replace"))
+                    text = f.read(2500).decode("utf-8", "replace")
+                    if ctx is not None:
+                        ctx.feed_text("man-pages", stem + "\n" + text)
+                    add_latin(c, text)
         counters["latin-command"]["man-pages"] = c
         stats["man-pages"] = {"kind": "command", "file": str(p), "pages_read": pages,
                               "tokens_collected": len(c)}
@@ -733,8 +914,12 @@ def read_round2(round2, counters, stats, meta_extra):
         h = p.read_text(encoding="utf-8", errors="replace")
         c = collections.Counter()
         chunks = re.findall(r"<code[^>]*>(.*?)</code>", h, re.S)
-        add_latin(c, " ".join(re.sub(r"<[^>]+>", " ", x) for x in chunks))
-        for mod in re.findall(r"#module-([A-Za-z0-9_.]+)", h):
+        chunk_text = " ".join(re.sub(r"<[^>]+>", " ", x) for x in chunks)
+        add_latin(c, chunk_text)
+        mods = re.findall(r"#module-([A-Za-z0-9_.]+)", h)
+        if ctx is not None:
+            ctx.feed_text("python-docs", chunk_text + "\n" + " ".join(mods))
+        for mod in mods:
             add_latin(c, mod)
         counters["latin-identifier"]["python-docs"] = c
         stats["python-docs"] = {"kind": "identifier", "file": str(p), "tokens_collected": len(c)}
@@ -745,7 +930,10 @@ def read_round2(round2, counters, stats, meta_extra):
     if p.is_file():
         h = p.read_text(encoding="utf-8", errors="replace")
         c = collections.Counter()
-        add_latin(c, " ".join(re.findall(r">([A-Za-z_][A-Za-z0-9_]*)</a>", h)))
+        rust_text = " ".join(re.findall(r">([A-Za-z_][A-Za-z0-9_]*)</a>", h))
+        if ctx is not None:
+            ctx.feed_text("rust-std", rust_text)
+        add_latin(c, rust_text)
         counters["latin-identifier"]["rust-std"] = c
         stats["rust-std"] = {"kind": "identifier", "file": str(p), "tokens_collected": len(c)}
     else:
@@ -767,6 +955,8 @@ def read_round2(round2, counters, stats, meta_extra):
                 if f is None:
                     continue
                 src = f.read().decode("utf-8", "replace")
+                if ctx is not None:
+                    ctx.feed_text(slug, src)
                 try:
                     for tok in tokenize.generate_tokens(io.StringIO(src).readline):
                         if tok.type == tokenize.NAME:
@@ -792,7 +982,10 @@ def read_round2(round2, counters, stats, meta_extra):
                 if b"\x00" in b[:200]:
                     continue
                 files += 1
-                add_latin(c, b.decode("utf-8", "replace"))
+                text = b.decode("utf-8", "replace")
+                if ctx is not None:
+                    ctx.feed_text("dotfiles", text)
+                add_latin(c, text)
         counters["latin-command"]["dotfiles"] = c
         stats["dotfiles"] = {"kind": "command", "file": str(p), "files_read": files,
                              "tokens_collected": len(c)}
@@ -809,6 +1002,8 @@ def read_round2(round2, counters, stats, meta_extra):
         for it in items:
             raw = (it.get("title") or "") + " " + (it.get("body") or "")
             text = html.unescape(re.sub(r"<[^>]+>", " ", raw))
+            if ctx is not None:
+                ctx.feed_text(source, text)
             add_latin(c, text)
         counters["latin-word"][source] = c
         stats[source] = {"kind": "word", "file": str(p), "items_read": len(items),
@@ -824,7 +1019,10 @@ def read_round2(round2, counters, stats, meta_extra):
                     continue
                 records += 1
                 r = json.loads(line)
-                add_hangul(c, r.get("extract") or "")
+                extract = r.get("extract") or ""
+                if ctx is not None:
+                    ctx.feed_text("kowiki-intros", extract)
+                add_hangul(c, extract)
         counters["hangul"]["kowiki-intros"] = c
         stats["kowiki-intros"] = {"kind": "sentence-source", "file": str(p),
                                   "records_read": records, "sentences_read": records,
@@ -914,7 +1112,7 @@ def select_tokens(class_name, sources, counters, stats, max_tokens, target_point
     return selected, points, {s: len(v) for s, v in lists.items()}
 
 
-def render_pairs(selected_by_class, layout, sim, data):
+def render_pairs(selected_by_class, layout, sim, data, latin_layout=None):
     all_lines = []
     slices = []
     for cls in CLASSES:
@@ -926,7 +1124,7 @@ def render_pairs(selected_by_class, layout, sim, data):
                 all_lines.append(seq)
             slices.append((cls, source, tok, count, events, start, len(all_lines)))
     if not all_lines:
-        return [], [], collections.Counter()
+        return [], [], collections.Counter(), ([] if latin_layout else None)
     cmd = [str(sim), "--data", str(data), "--layout", layout, "--batch"]
     r = subprocess_run(cmd, "\n".join(all_lines) + "\n")
     outs = r.stdout.splitlines()
@@ -937,7 +1135,21 @@ def render_pairs(selected_by_class, layout, sim, data):
         o = json.loads(line)
         rendered.append(unicodedata.normalize(
             "NFC", (o.get("commit") or "") + (o.get("preedit") or "")))
+    rendered_latin = None
+    if latin_layout:
+        cmd_l = [str(sim), "--data", str(data), "--layout", latin_layout, "--batch"]
+        rl = subprocess_run(cmd_l, "\n".join(all_lines) + "\n")
+        outs_l = rl.stdout.splitlines()
+        if len(outs_l) != len(all_lines):
+            raise SystemExit(f"hunmin-sim --batch ({latin_layout}) returned {len(outs_l)} "
+                             f"lines for {len(all_lines)} prefixes")
+        rendered_latin = []
+        for line in outs_l:
+            o = json.loads(line)
+            rendered_latin.append(unicodedata.normalize(
+                "NFC", (o.get("commit") or "") + (o.get("preedit") or "")))
     examples = []
+    example_latin: typing.Optional[list] = [] if latin_layout else None
     accepted_tokens = []
     exclusions = collections.Counter()
     for cls, source, tok, count, events, start, end in slices:
@@ -946,13 +1158,20 @@ def render_pairs(selected_by_class, layout, sim, data):
             exclusions["hangul_render_mismatch"] += 1
             continue
         accepted_tokens.append((cls, source, tok, count, events))
-        for prefix in rendered[start:end]:
+        for offset, prefix in enumerate(rendered[start:end]):
             nfd = unicodedata.normalize("NFD", prefix)
             if not nfd:
                 exclusions["empty_prefix"] += 1
                 continue
-            examples.append((cls, nfd))
-    return examples, accepted_tokens, exclusions
+            if rendered_latin is not None:
+                assert example_latin is not None
+                latin_nfd = unicodedata.normalize("NFD", rendered_latin[start + offset])
+                if not latin_nfd:
+                    exclusions["empty_latin_prefix"] += 1
+                    continue
+                example_latin.append(latin_nfd)
+            examples.append((cls, nfd, source, tok))
+    return examples, accepted_tokens, exclusions, example_latin
 
 
 def subprocess_run(cmd, stdin_text):
@@ -1071,20 +1290,166 @@ def run_build(args, out: pathlib.Path) -> dict:
             "unique_tokens_available_per_source": available,
         }
 
-    examples, accepted_tokens, render_exclusions = render_pairs(
-        selected_by_class, args.layout, sim, data)
+    two_channel = bool(getattr(args, "two_channel_keys", False))
+    if two_channel and not (data / "layouts" / f"{args.latin_layout}.json").is_file():
+        raise SystemExit(f"latin layout not found: {args.latin_layout} under {data}")
+    examples, accepted_tokens, render_exclusions, example_latin = render_pairs(
+        selected_by_class, args.layout, sim, data,
+        latin_layout=args.latin_layout if two_channel else None)
     exclusions.update(render_exclusions)
     if not examples:
         raise SystemExit("no training pairs rendered — refusing to write an empty set")
+    if two_channel and len(example_latin or []) != len(examples):
+        raise SystemExit("two-channel rendering lost alignment with examples")
+
+    requested_windows = tuple(
+        w for w in (getattr(args, "context_windows", "") or "").split(",") if w)
+    bad_windows = [w for w in requested_windows if w not in CONTEXT_WINDOWS]
+    if bad_windows:
+        raise SystemExit("unknown --context-windows value(s): "
+                         + ", ".join(bad_windows)
+                         + " (known: " + ", ".join(CONTEXT_WINDOWS) + ")")
+    requested_windows = tuple(w for w in CONTEXT_WINDOWS if w in requested_windows)
+    context_meta = None
+    example_contexts = None
+    if requested_windows:
+        wanted = {tok for _, _, _, tok in examples}
+        ctx = collect_contexts(args, wanted)
+        ctx_cache: dict = {}
+        example_contexts = []
+        counts_ctx = collections.Counter()
+        tokens_with_ctx = set()
+        w1_scripts = collections.Counter()
+        w1_lens = collections.Counter()
+        w1_kinds = collections.Counter()
+        seg_len_buckets = collections.Counter()
+        for cls, seq, source, tok in examples:
+            w1, w3, seg = resolve_context(tok, source, ctx, ctx_cache)
+            entry = {}
+            if "w1" in requested_windows:
+                entry["w1"] = w1
+            if "w3" in requested_windows:
+                entry["w3"] = w3
+            if "segment" in requested_windows:
+                entry["segment"] = seg
+            example_contexts.append(entry)
+            has_w1 = w1 != list(CTX_NONE)
+            has_w3 = any(item[1:] != list(CTX_NONE) for item in w3)
+            w3_n = sum(1 for item in w3 if item[1:] != list(CTX_NONE))
+            counts_ctx["pairs_total"] += 1
+            if has_w1:
+                counts_ctx["pairs_with_w1"] += 1
+                tokens_with_ctx.add(tok)
+                w1_scripts[w1[0]] += 1
+                w1_lens[w1[1]] += 1
+                w1_kinds[w1[2]] += 1
+            if has_w3:
+                counts_ctx["pairs_with_w3_1plus"] += 1
+            if w3_n >= 2:
+                counts_ctx["pairs_with_w3_2plus"] += 1
+            if w3_n >= 3:
+                counts_ctx["pairs_with_w3_3plus"] += 1
+            if seg:
+                counts_ctx["pairs_with_segment_1plus"] += 1
+            if len(seg) >= 4:
+                counts_ctx["pairs_with_segment_4plus"] += 1
+            nseg = len(seg)
+            if nseg == 0:
+                seg_len_buckets["0"] += 1
+            elif nseg == 1:
+                seg_len_buckets["1"] += 1
+            elif nseg <= 3:
+                seg_len_buckets["2-3"] += 1
+            elif nseg <= 7:
+                seg_len_buckets["4-7"] += 1
+            else:
+                seg_len_buckets["8+"] += 1
+        context_meta = {
+            "windows": list(requested_windows),
+            "per_word": {
+                "script": list(CTX_SCRIPTS),
+                "length_bucket": list(CTX_LEN_BUCKETS),
+                "kind": list(CTX_KINDS),
+            },
+            "columns": {w: f"pairs.tsv column {w} (compact JSON)" for w in requested_windows},
+            "w1_format": "[script, length_bucket, kind] of the immediately previous word in the segment; all none at segment start",
+            "w3_format": "[[1, script, length_bucket, kind], [2, ...], [3, ...]]; distance 1 is immediately previous, missing positions carry none",
+            "segment_format": "list of [script, length_bucket, kind] for every word since the last line break or sentence punctuation, chronological order (last item is the immediately previous word)",
+            "boundaries": "line breaks (LF/CR/CRLF) and sentence-ending punctuation . ! ? 。 ！ ？ reset the segment for all three windows",
+            "tokenisation": "Hangul runs; path/flag command forms; Latin words/identifiers with internal dots; numbers; single punctuation/symbol characters; identical on every order-bearing public source",
+            "attachment": "one context per selected token form: the most frequent immediate-previous-word feature signature in the same source if that source carries order (ties lexicographic, first occurrence of that signature supplies w3/segment), else the same in fixed source order (" + ", ".join(CONTEXT_SOURCE_ORDER) + "); tokens absent from order-bearing sources get the none feature",
+            "counts": {
+                "pairs_total": counts_ctx.get("pairs_total", 0),
+                "pairs_with_w1": counts_ctx.get("pairs_with_w1", 0),
+                "pairs_with_w3_1plus": counts_ctx.get("pairs_with_w3_1plus", 0),
+                "pairs_with_w3_2plus": counts_ctx.get("pairs_with_w3_2plus", 0),
+                "pairs_with_w3_3plus": counts_ctx.get("pairs_with_w3_3plus", 0),
+                "pairs_with_segment_1plus": counts_ctx.get("pairs_with_segment_1plus", 0),
+                "pairs_with_segment_4plus": counts_ctx.get("pairs_with_segment_4plus", 0),
+                "tokens_total": len(wanted),
+                "tokens_with_any_context": len(tokens_with_ctx),
+                "tokens_without_context": len(wanted) - len(tokens_with_ctx),
+                "w1_script_counts": dict(sorted(w1_scripts.items())),
+                "w1_length_bucket_counts": dict(sorted(w1_lens.items())),
+                "w1_kind_counts": dict(sorted(w1_kinds.items())),
+                "segment_length_bucket_counts": dict(sorted(seg_len_buckets.items())),
+            },
+            "no_personal_data": "context words come only from the public source inputs; no raw sentence or context text is written (features only)",
+        }
 
     # Vocabulary: 0 = pad, 1 = unk, 2.. = sorted NFD characters.
+    # With --two-channel-keys the vocabulary is the union of both channels so
+    # one embedding table indexes the Hangul and Latin readings.
     chars = collections.Counter()
-    for cls, seq in examples:
+    hangul_chars = collections.Counter()
+    for cls, seq, _, _ in examples:
         for ch in seq:
             chars[ch] += 1
+            hangul_chars[ch] += 1
+    if two_channel:
+        for lseq in example_latin or []:
+            for ch in lseq:
+                chars[ch] += 1
     vocab_chars = sorted(chars)
     vocab = {ch: i + 2 for i, ch in enumerate(vocab_chars)}
-    max_len = max(len(seq) for _, seq in examples)
+    max_len = max(len(seq) for _, seq, _, _ in examples)
+    max_len_latin = max((len(lseq) for lseq in (example_latin or [])), default=0)
+    key_channels_meta = None
+    if two_channel:
+        per_class_pairs = collections.Counter()
+        per_class_latin_max = {}
+        for (cls, seq, _, _), lseq in zip(examples, example_latin or []):
+            per_class_pairs[cls] += 1
+            per_class_latin_max[cls] = max(per_class_latin_max.get(cls, 0), len(lseq))
+        latin_chars = collections.Counter()
+        for lseq in example_latin or []:
+            for ch in lseq:
+                latin_chars[ch] += 1
+        key_channels_meta = {
+            "enabled": True,
+            "hangul_layout": args.layout,
+            "latin_layout": args.latin_layout,
+            "columns": {
+                "hangul": "char_ids",
+                "latin": "latin_ids",
+            },
+            "what_it_is": "each example's physical key prefix rendered through both layouts: char_ids is the NFD Hangul-layout preedit/commit reading, latin_ids is the NFD Latin-layout reading of the same key prefix; both index the union vocab.json",
+            "counts": {
+                "pairs_total": len(examples),
+                "pairs_with_both_channels": sum(
+                    1 for seq, lseq in zip(examples, example_latin or [])
+                    if seq and lseq),
+                "pairs_by_class": {cls: per_class_pairs.get(cls, 0) for cls in CLASSES},
+                "latin_nonempty": sum(1 for lseq in (example_latin or []) if lseq),
+                "latin_max_chars": max_len_latin,
+                "latin_max_chars_by_class": {
+                    cls: per_class_latin_max.get(cls, 0) for cls in CLASSES},
+                "latin_unique_chars": len(latin_chars),
+                "hangul_unique_chars": len(hangul_chars),
+                "vocab_union_chars": len(vocab_chars),
+            },
+            "no_personal_data": "both channels are rendered from the public source tokens; no personal log is read",
+        }
 
     vocab_path = out / "vocab.json"
     write_lf(vocab_path, json.dumps(
@@ -1093,10 +1458,36 @@ def run_build(args, out: pathlib.Path) -> dict:
 
     pairs_path = out / "pairs.tsv"
     with open(pairs_path, "w", encoding="utf-8", newline="\n") as f:
-        f.write("class_id\tlabel\tchar_ids\n")
-        for cls, seq in examples:
-            ids = ",".join(str(vocab[ch]) for ch in seq)
-            f.write(f"{CLASS_ID[cls]}\t{LABEL[cls]}\t{ids}\n")
+        if two_channel:
+            assert example_latin is not None
+            header = "class_id\tlabel\tchar_ids\tlatin_ids"
+            if requested_windows:
+                header += "\t" + "\t".join(requested_windows)
+            f.write(header + "\n")
+            for idx, (cls, seq, _, _) in enumerate(examples):
+                ids = ",".join(str(vocab[ch]) for ch in seq)
+                lids = ",".join(str(vocab[ch]) for ch in example_latin[idx])
+                row = f"{CLASS_ID[cls]}\t{LABEL[cls]}\t{ids}\t{lids}"
+                if requested_windows:
+                    assert example_contexts is not None
+                    cdict = example_contexts[idx]
+                    extra = [json.dumps(cdict[w], ensure_ascii=False, separators=(",", ":"))
+                             for w in requested_windows]
+                    row += "\t" + "\t".join(extra)
+                f.write(row + "\n")
+        elif requested_windows:
+            assert example_contexts is not None
+            f.write("class_id\tlabel\tchar_ids\t" + "\t".join(requested_windows) + "\n")
+            for (cls, seq, _, _), cdict in zip(examples, example_contexts):
+                ids = ",".join(str(vocab[ch]) for ch in seq)
+                extra = [json.dumps(cdict[w], ensure_ascii=False, separators=(",", ":"))
+                         for w in requested_windows]
+                f.write(f"{CLASS_ID[cls]}\t{LABEL[cls]}\t{ids}\t" + "\t".join(extra) + "\n")
+        else:
+            f.write("class_id\tlabel\tchar_ids\n")
+            for cls, seq, _, _ in examples:
+                ids = ",".join(str(vocab[ch]) for ch in seq)
+                f.write(f"{CLASS_ID[cls]}\t{LABEL[cls]}\t{ids}\n")
 
     # Token frequency derivative: all tokens collected, with selected marker.
     selected_rows = {(cls, src, tok) for cls, src, tok, _, _ in accepted_tokens}
@@ -1112,7 +1503,7 @@ def run_build(args, out: pathlib.Path) -> dict:
                     mark = 1 if (cls, source, tok) in selected_rows else 0
                     f.write(f"{cls}\t{source}\t{tok}\t{count}\t{mark}\n")
 
-    by_class_examples = collections.Counter(cls for cls, _ in examples)
+    by_class_examples = collections.Counter(cls for cls, _, _, _ in examples)
     by_class_tokens = collections.Counter(cls for cls, _, _, _, _ in accepted_tokens)
     by_source = {}
     for cls, source, tok, count, events in accepted_tokens:
@@ -1252,6 +1643,25 @@ def run_build(args, out: pathlib.Path) -> dict:
         ],
         "files_written": ["meta.json", "pairs.tsv", "vocab.json", "tokens.tsv"],
     }
+    if context_meta is not None:
+        meta["context_features"] = context_meta
+    if key_channels_meta is not None:
+        meta["method"]["pairs"] = (
+            "one example per keystroke prefix (decision point) of each selected token; "
+            "with --two-channel-keys each example carries both readings of the same "
+            "physical key prefix (char_ids Hangul layout, latin_ids Latin layout), "
+            "both as NFD characters; label 0 Hangul, 1 Latin; class_id records the "
+            "Latin source kind")
+        meta["method"]["latin_keys"] = (
+            f"physical keys mapped from libhunmin/data/layouts/{args.latin_layout}.json "
+            f"and replayed with hunmin-sim --batch --layout {args.layout} (hangul channel) "
+            f"and --layout {args.latin_layout} (latin channel)")
+        meta["method"]["output_format"]["pairs.tsv"] = (
+            "header class_id,label,char_ids,latin_ids[,context windows]; "
+            "char_ids index vocab.json as the Hangul-layout reading; latin_ids index "
+            "the same union vocab.json as the Latin-layout reading of the same keys")
+        meta["key_channels"] = key_channels_meta
+        meta["counts"]["max_latin_sequence_chars"] = max_len_latin
     meta_path = out / "meta.json"
     write_lf(meta_path, json.dumps(meta, ensure_ascii=False, indent=1) + "\n")
     return meta
@@ -1403,7 +1813,7 @@ def selfcheck(args) -> int:
         out1 = root / "out1"
         out2 = root / "out2"
 
-        def ns(out, use_roots=None):
+        def ns(out, use_roots=None, context_windows=""):
             r = use_roots or roots
             return argparse.Namespace(
                 aihub_records=str(r["aihub"]),
@@ -1421,6 +1831,8 @@ def selfcheck(args) -> int:
                 scan_per_source=50,
                 max_korean_pages=2,
                 max_aihub_members=2,
+                context_windows=context_windows,
+                two_channel_keys=False,
             )
 
         meta1 = _run_from_args(ns(out1), out1)
@@ -1509,6 +1921,122 @@ def selfcheck(args) -> int:
                 raise SystemExit(f"selfcheck: {name} is not LF-only on this host")
         if meta1["counts"] != meta2["counts"]:
             raise SystemExit("selfcheck: counts are not deterministic")
+        if "context_features" in meta1:
+            raise SystemExit("selfcheck: default build must not attach context features")
+
+        # 6b. optional context windows attach features and stay deterministic
+        out3 = root / "out3"
+        out4 = root / "out4"
+        meta3 = _run_from_args(
+            ns(out3, context_windows="w1,w3,segment"), out3)
+        meta4 = _run_from_args(
+            ns(out4, context_windows="w1,w3,segment"), out4)
+        if "context_features" not in meta3:
+            raise SystemExit("selfcheck: context meta missing with option")
+        cf = meta3["context_features"]
+        if cf.get("windows") != ["w1", "w3", "segment"]:
+            raise SystemExit("selfcheck: context meta did not record the windows")
+        ctf = cf.get("counts", {})
+        if ctf.get("pairs_total") != meta3["counts"]["examples_total"]:
+            raise SystemExit("selfcheck: context pairs_total mismatch")
+        if ctf.get("pairs_with_w1", 0) <= 0:
+            raise SystemExit("selfcheck: context option attached no w1 context")
+        if ctf.get("pairs_with_segment_1plus", 0) <= 0:
+            raise SystemExit("selfcheck: context option attached no segment context")
+        lines3 = (out3 / "pairs.tsv").read_text(encoding="utf-8").splitlines()
+        if lines3[0] != "class_id\tlabel\tchar_ids\tw1\tw3\tsegment":
+            raise SystemExit("selfcheck: bad context pairs.tsv header")
+        rows0 = (out1 / "pairs.tsv").read_text(encoding="utf-8").splitlines()[1:]
+        rows3 = lines3[1:]
+        if len(rows3) != len(rows0):
+            raise SystemExit("selfcheck: context changed the pair count")
+        if any(r3.split("\t")[:3] != r0.split("\t")[:3]
+               for r0, r3 in zip(rows0, rows3)):
+            raise SystemExit("selfcheck: context changed the default pair columns")
+        for line in rows3[:200]:
+            parts = line.split("\t")
+            if len(parts) != 6:
+                raise SystemExit("selfcheck: context row does not have 6 columns")
+            w1 = json.loads(parts[3])
+            w3 = json.loads(parts[4])
+            seg = json.loads(parts[5])
+            if not (isinstance(w1, list) and len(w1) == 3):
+                raise SystemExit("selfcheck: w1 is not a 3-item feature list")
+            if len(w3) != 3 or [x[0] for x in w3] != [1, 2, 3]:
+                raise SystemExit("selfcheck: w3 does not carry distances 1,2,3")
+            for feat in [w1] + [x[1:] for x in w3] + seg:
+                if len(feat) != 3:
+                    raise SystemExit("selfcheck: context word feature is not 3 items")
+                if (feat[0] not in CTX_SCRIPTS or feat[1] not in CTX_LEN_BUCKETS
+                        or feat[2] not in CTX_KINDS):
+                    raise SystemExit(f"selfcheck: bad context feature value {feat}")
+            if not isinstance(seg, list):
+                raise SystemExit("selfcheck: segment is not a list")
+        raw_meta3 = (out3 / "meta.json").read_text(encoding="utf-8")
+        for sentence in ("사람 나라 하나", "파일 목록을 보여준다"):
+            if sentence in raw_meta3:
+                raise SystemExit("selfcheck: raw context text leaked into meta.json")
+        for name in ("pairs.tsv", "vocab.json", "tokens.tsv"):
+            if (out3 / name).read_bytes() != (out4 / name).read_bytes():
+                raise SystemExit(f"selfcheck: context {name} is not deterministic")
+            if b"\r\n" in (out3 / name).read_bytes():
+                raise SystemExit(f"selfcheck: context {name} is not LF-only")
+        if meta3["counts"] != meta4["counts"]:
+            raise SystemExit("selfcheck: context counts are not deterministic")
+
+        # 6c. optional two-channel keys stay aligned and deterministic
+        out5 = root / "out5"
+        out6 = root / "out6"
+        ns5 = ns(out5, context_windows="w1,w3,segment")
+        ns5.two_channel_keys = True
+        ns6 = ns(out6, context_windows="w1,w3,segment")
+        ns6.two_channel_keys = True
+        meta5 = _run_from_args(ns5, out5)
+        meta6 = _run_from_args(ns6, out6)
+        if "key_channels" not in meta5:
+            raise SystemExit("selfcheck: key_channels meta missing with option")
+        kc = meta5["key_channels"]
+        if kc.get("latin_layout") != "us-qwerty" or kc.get("hangul_layout") != "sin3-p2-basic":
+            raise SystemExit("selfcheck: key_channels did not record both layouts")
+        kcc = kc.get("counts", {})
+        if kcc.get("pairs_total") != meta5["counts"]["examples_total"]:
+            raise SystemExit("selfcheck: key_channels pairs_total mismatch")
+        if kcc.get("pairs_with_both_channels") != meta5["counts"]["examples_total"]:
+            raise SystemExit("selfcheck: two-channel pairs not all aligned")
+        if kcc.get("latin_nonempty", 0) != meta5["counts"]["examples_total"]:
+            raise SystemExit("selfcheck: latin channel empty on some pairs")
+        if "max_latin_sequence_chars" not in meta5["counts"]:
+            raise SystemExit("selfcheck: two-channel latin max length missing")
+        lines5 = (out5 / "pairs.tsv").read_text(encoding="utf-8").splitlines()
+        if lines5[0] != "class_id\tlabel\tchar_ids\tlatin_ids\tw1\tw3\tsegment":
+            raise SystemExit("selfcheck: bad two-channel pairs.tsv header")
+        rows5 = lines5[1:]
+        if len(rows5) != len(rows0):
+            raise SystemExit("selfcheck: two-channel changed the pair count")
+        vocab5 = json.loads((out5 / "vocab.json").read_text(encoding="utf-8"))
+        vchars5 = vocab5["chars"]
+        for line in rows5[:200]:
+            parts = line.split("\t")
+            if len(parts) != 7:
+                raise SystemExit("selfcheck: two-channel row does not have 7 columns")
+            h_ids = [int(x) for x in parts[2].split(",")]
+            l_ids = [int(x) for x in parts[3].split(",")]
+            if not h_ids or not l_ids:
+                raise SystemExit("selfcheck: two-channel row has an empty channel")
+            h_text = "".join(vchars5[i - 2] for i in h_ids)
+            l_text = "".join(vchars5[i - 2] for i in l_ids)
+            if not h_text or not l_text:
+                raise SystemExit("selfcheck: two-channel decoded empty text")
+            json.loads(parts[4]); json.loads(parts[5]); json.loads(parts[6])
+        for name in ("pairs.tsv", "vocab.json", "tokens.tsv"):
+            if (out5 / name).read_bytes() != (out6 / name).read_bytes():
+                raise SystemExit(f"selfcheck: two-channel {name} is not deterministic")
+            if b"\r\n" in (out5 / name).read_bytes():
+                raise SystemExit(f"selfcheck: two-channel {name} is not LF-only")
+        if meta5["counts"] != meta6["counts"]:
+            raise SystemExit("selfcheck: two-channel counts are not deterministic")
+        if (out3 / "pairs.tsv").read_bytes() == (out5 / "pairs.tsv").read_bytes():
+            raise SystemExit("selfcheck: two-channel option did not change pairs.tsv")
 
         # 7. a missing data root or source file must fail loudly, writing nothing
         for label, remove in (("source file kowiki.xml", ("kowiki", "kowiki.xml")),
@@ -1557,6 +2085,13 @@ def main(argv=None) -> int:
     ap.add_argument("--scan-per-source", type=int, default=8000)
     ap.add_argument("--max-korean-pages", type=int, default=200)
     ap.add_argument("--max-aihub-members", type=int, default=40)
+    ap.add_argument("--context-windows", default="",
+                    help="optional comma-separated context windows to attach: "
+                         "w1,w3,segment (default empty = no context columns)")
+    ap.add_argument("--two-channel-keys", action="store_true",
+                    help="render each example's key prefix through both layouts "
+                         "(Hangul reading in char_ids, Latin reading in latin_ids) "
+                         "and use the union vocabulary; default off keeps round-4 bytes")
     ap.add_argument("--selfcheck", action="store_true")
     args = ap.parse_args(argv)
 
