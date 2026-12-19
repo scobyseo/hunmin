@@ -1958,3 +1958,17 @@ Verified: `python3 tools/docs-lint.py --build-dir build-msvc` (0 errors) and
   (`data-orig/`) is not our implementation). check 7 now fails on the four
   labels, on `file:line`, and on a repository path; `libhunmin/data/` and
   `data-orig/` are allowed explicitly.
+
+## [2026-12-19] update | #307 domain modes analysis: reproductions, probe, alternatives
+
+- Updated `wiki/raw/sessions/2026-11-21-modes-failures-and-the-domain-mode-idea.md`
+  with the fresh reproduction results (four issue failures plus command-line
+  `opencode` and `/quit` in opencode), the corrected root-cause wording and the
+  coding-corpus re-review pointer. The full analysis is
+  `docs/MODES-DOMAIN-ANALYSIS.md`; this page and `docs/MODES-DOMAIN-ANALYSIS.md`
+  §5 record the re-review finding without reversing the 2026-10-05 exclusion.
+- Updated `wiki/decisions/2026-10-05-closed-questions.md` §3 with the re-review
+  record pointer; no ruling changed.
+- Added `tools/domain-signal-probe.py` (analysis-only, `--selfcheck`) and
+  reported aggregate counts only; no personal log text or path entered the
+  repository.

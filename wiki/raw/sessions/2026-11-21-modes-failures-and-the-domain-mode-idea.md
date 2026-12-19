@@ -1,7 +1,7 @@
 ---
 title: Modes failures, the judgement principle, and the domain-mode idea
 created: 2026-11-21
-updated: 2026-11-21
+updated: 2026-12-19
 type: session
 status: active
 tags: [session, modes, qas, judgement, shell, corpus, fcitx5, tsf]
@@ -18,6 +18,7 @@ sources:
   - ../../../tools/sin3p2-eval.py
   - ../../../tests/golden/judgement-r8.jsonl
   - ../../../wiki/decisions/2026-10-05-closed-questions.md
+  - ../../../docs/MODES-DOMAIN-ANALYSIS.md
 confidence: medium
 ---
 
@@ -269,3 +270,37 @@ frontends — the engine's chord test and Enter test are separate and per-fronte
 (`libhunmin/tests/key-rule-test.cpp`), so this class of divergence is not
 currently caught by a cross-frontend assertion. That test gap is the concrete
 finding to carry forward; whether to close it is the maintainer's decision.
+
+## 9. #307 analysis record (2026-12-19): reproductions and corrected root causes
+
+The four failures in §2 were re-reproduced on a freshly built simulator in this
+worktree (`build-mingw`, base `d09b478`) and the two additional observed cases
+were added: `opencode` typed in a command line, and `/quit` inside opencode.
+The full analysis, measurements, alternatives, prior-art table and decision
+request live in `docs/MODES-DOMAIN-ANALYSIS.md`; this page records only what the
+session changed in its earlier account.
+
+- **§2 was written without a built simulator**; the reproduction now exists.
+  `자동변환` on sin3-p2 in Latin mode gives `자동;ㅋㄴ환` (judged `hangul`):
+  the `;` key is punctuation on `us-qwerty` and a jamo key on sin3-p2, the
+  symbol split judges before it and skips pushing it to the key log, and the
+  mode switch then applies to the remaining keys. The earlier wording is
+  confirmed about span truncation/key-log omission, and corrected by naming the
+  mid-eojeol boundary and the mode flip of the tail.
+- `opencode` gives the Hangul reading (judged `hangul`) because the shipped
+  exact lookup lacks the concatenation even though `open` and `code` exist.
+- `pwd` gives `퍟` (judged `hangul`): absent from the English list and a valid
+  modern syllable, with three key inputs (at the ReqMode9 guard floor).
+- `/update` stays Latin (`judged=[]`) but the layer consumes `/` and never
+  passes the raw slash event to the host; `/quit` combines that key swallowing
+  with the absent-token Hangul switch.
+- **Coding-corpus re-review (§6 request):** carried out in
+  `docs/MODES-DOMAIN-ANALYSIS.md` §5. Finding recorded there: the 2026-10-05
+  exclusion was a scope/curiosity ruling; the command-line/TUI cases are
+  concrete reports and engine reproductions, but the existing personal traces
+  are not a coding corpus and no corpus was built. The exclusion remains in
+  force; no reversal is recorded here.
+- No production engine/frontend behaviour, ABI, layout data, golden or test
+  was changed by this analysis; the proposal options remain open for the
+  maintainer's ruling. The earlier option table in §5 is historical context
+  only; the fresh alternatives are in `docs/MODES-DOMAIN-ANALYSIS.md` §6.

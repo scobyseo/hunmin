@@ -1,12 +1,13 @@
 ---
 title: Romaja registration and the coding corpus — both closed, 2026-10-05
 created: 2026-10-05
-updated: 2026-11-21
+updated: 2026-12-19
 type: decision
 status: active
 tags: [decision, modes, scope]
 sources:
   - ../raw/measurements/2026-10-05-drift-audit.md
+  - ../../docs/MODES-DOMAIN-ANALYSIS.md
 confidence: high
 ---
 
@@ -84,3 +85,14 @@ Closing the coding corpus does not close the register it represented: a fourth
 register — how developers switch languages while coding — is simply not among
 the three in [[the-three-corpora-are-three-registers]], and no document records
 that as a gap, because the maintainer closed it as curiosity.
+
+## 3. Re-review record (2026-12-19)
+
+The requested re-review of the coding-corpus exclusion in §2 was carried out
+as part of the #307 analysis (`docs/MODES-DOMAIN-ANALYSIS.md` §5). It recorded
+findings only: the exclusion was a scope/curiosity ruling; two additional
+command-line/TUI cases (`opencode` in a command line, `/quit` inside opencode)
+were observed and reproduced in the engine; the existing personal traces are
+not a coding corpus and no corpus was built or imported. The 2026-10-05
+exclusion remains in force until the maintainer rules otherwise; this note
+does not reverse it.
