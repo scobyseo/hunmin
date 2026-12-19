@@ -1962,3 +1962,150 @@ the nine per-task neural checkpoints (`transformer_1m_<task>_scratch.pt`,
 `train_round6_neural.py`, `train_round6_classical.py`, `eval_round6.py`).
 The document check is `python3 tools/docs-lint.py --build-dir build` (exit 0 in
 the configured worktree).
+
+## Round 7 (2026-12-20) — personalization inside the input method
+
+Status: **seventh-round measurement for issue #424, not a ruling.** This section
+adds no behaviour, offer surface, record store, REQ id, SPEC entry, ABI change,
+layout-data change or golden change, and it does not train or replace the base
+model. The base is the shipped public-data model: the round-5 two-channel 1M
+transformer (segment context, class-weighted, pretrained arm), checkpoint
+`transformer_1m_two_channel_segment_weighted_pretrained.pt` (SHA-256
+`7253d28b6fec2f951301a26a50348c03da0616a862ffeb23dea4f228904b7d48`), trained on
+public key-level pairs only. Its weights stay fixed in every personalized arm;
+there is no retraining, no GPU job and no separate environment. The round-6
+public split was inspected as an input but was not used to construct or score
+personal state, because it has no maintainer-log personalization target and
+round-6 itself says it does not measure the person.
+
+The personal-state simulation runs in time order on the maintainer's log on
+this PC only: every committed word in sessions 0–3 updates the personal state
+(1,465 committed words: 16 in session 0, 740 in session 1, 367 in session 2 and
+342 in session 3), nothing is trained in a separate pass, and sessions 4–6 are
+evaluation only (the same 6,103 decision points and 56 wrong-mode points as
+rounds 2–5). Evaluation freezes the state before scoring sessions 4–6. No raw
+personal text is written to any result or document; the C prototype uses
+synthetic inputs only. All figures below are `engine-measured` on this PC.
+
+### Round 7 designs
+
+Four designs were compared, following the candidates in
+`docs/INTENT-90-PERCENT.md` §6 and §7. All four change only how the base
+probability is adjusted at a keystroke; the base forward pass is unchanged.
+
+| design | state kept and bound | update at a word boundary | can run during typing? |
+|---|---|---|---|
+| **vocabulary + recency features** | exact-word table bounded at 2,048 entries (script, hashed word, count, last-seen commit) plus prefix table bounded at 8,192 entries (script, hashed prefix, count, last-seen commit); observed after sessions 0–3: 903 words and 1,681 prefixes | insert the committed word and its prefixes; add counts and refresh last-seen; fixed-weight feature score `0.5*log1p(count) + 1.0*exp(-age/256)*log1p(count)` per script plus exact-match term `0.5*exp(-age/256)*log1p(count)`; clipped logit shift in [-3, +3] | yes |
+| **cache interpolation** | decayed prefix cache bounded at 4,096 entries (script, hashed prefix, decayed mass, last update; decay 0.99 per commit); observed after sessions 0–3: 1,681 entries | add 1 to each prefix mass of the committed word after lazy decay; at a keystroke interpolate p with the normalised cache script mass, `p' = (1-lambda)*p + lambda*p_cache`, `lambda = min(0.5, total/(total+1))` | yes |
+| **small personal layer** | 304 weights + 1 bias in float32 (1,220 B): two 128-d frozen last hidden states plus 48-d segment context, L2-normalised per point | keep the base frozen; online SGD on the committed label using the final keystroke feature, learning rate 0.05, L2 1e-4, gradient-norm clip 1.0, weight-norm cap 4.0, bias in [-2, +2]; adjustment is `logit(p) + w·x + b` | yes |
+| **script prior** | two decayed script masses (Hangul, Latin; decay 0.99 per commit) plus commit count (20 B); observed after sessions 0–3: mass 97.38 Hangul / 2.62 Latin | update the two masses and commit count in O(1); at a keystroke shift `logit(p)` by `0.5*(logit(r_latin) - logit(0.7008))`, where `r_latin` is the Laplace-smoothed recent Latin share and 0.7008 is the public-pair Latin prior | yes |
+
+None of the four designs needs the one-to-two-minute idle window; each update is
+a small bounded operation at a word boundary and each decision is a bounded
+look-up or dot product during typing.
+
+### Round 7 before/after on sessions 4–6
+
+The control arm is the frozen public base with no personal state. `rec@.20` and
+`rec@.50` are wrong-mode recall at show thresholds 0.20 and 0.50;
+`shown P@.20` and `shown P@.50` are shown-candidate precision at those
+thresholds; `accept P@.90` is accepted precision at accept threshold 0.90;
+`accepted` is the number of accepted points at 0.90; `top-1` is overall script
+accuracy. All figures are `engine-measured` on the same 6,103 points / 56
+wrong-mode points (1,465 personal commits from sessions 0–3).
+
+| design | rec@.20 | shown P@.20 | rec@.50 | shown P@.50 | accept P@.90 | accepted | top-1 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| control (no personalization) | 41.07% | 11.79% | 39.29% | 17.60% | 22.22% | 72 | 97.76% |
+| vocabulary + recency features | 41.07% | 12.37% | 39.29% | 17.05% | 21.62% | 74 | 97.69% |
+| cache interpolation | 42.86% | 10.08% | 37.50% | 18.58% | 22.06% | 68 | 97.92% |
+| small personal layer | 41.07% | 14.11% | 37.50% | 17.65% | 22.97% | 74 | 97.82% |
+| script prior | 41.07% | 16.91% | 35.71% | 20.41% | 28.99% | 69 | 98.13% |
+
+Shown counts are 195 at show 0.20 and 125 at show 0.50 for the control; for the
+script-prior design they are 136 and 98. The table is a small-sample result:
+the 56 wrong-mode points move one step at a time (a single point is 1.79 %
+recall), and no arm approaches the 90 % accepted-precision bar. The four arms
+use fixed design constants chosen before scoring sessions 4–6; they were not
+tuned on the evaluation sessions.
+
+### Round 7 cold-start curve
+
+Each row scores sessions 4–6 after applying that many earlier sessions of
+personal data in order (`0` is the control with no personal data; `1` is
+session 0 only; `2` is sessions 0–1; `3` is sessions 0–2; `4` is sessions 0–3).
+All figures are `engine-measured` on the same evaluation split.
+
+| design | earlier sessions applied | top-1 | rec@.20 | shown P@.20 | rec@.50 | shown P@.50 | accept P@.90 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| vocabulary + recency features | 0 | 97.76% | 41.07% | 11.79% | 39.29% | 17.60% | 22.22% |
+| vocabulary + recency features | 1 | 97.76% | 41.07% | 11.79% | 39.29% | 17.60% | 22.22% |
+| vocabulary + recency features | 2 | 97.92% | 41.07% | 12.78% | 39.29% | 19.13% | 22.22% |
+| vocabulary + recency features | 3 | 97.72% | 42.86% | 13.04% | 37.50% | 16.80% | 21.62% |
+| vocabulary + recency features | 4 | 97.69% | 41.07% | 12.37% | 39.29% | 17.05% | 21.62% |
+| cache interpolation | 0 | 97.76% | 41.07% | 11.79% | 39.29% | 17.60% | 22.22% |
+| cache interpolation | 1 | 97.76% | 41.07% | 11.79% | 39.29% | 17.60% | 22.22% |
+| cache interpolation | 2 | 97.94% | 41.07% | 12.04% | 39.29% | 19.30% | 22.54% |
+| cache interpolation | 3 | 97.61% | 42.86% | 4.87% | 39.29% | 16.42% | 22.73% |
+| cache interpolation | 4 | 97.92% | 42.86% | 10.08% | 37.50% | 18.58% | 22.06% |
+| small personal layer | 0 | 97.76% | 41.07% | 11.79% | 39.29% | 17.60% | 22.22% |
+| small personal layer | 1 | 97.76% | 41.07% | 11.79% | 39.29% | 17.60% | 22.22% |
+| small personal layer | 2 | 97.82% | 41.07% | 12.85% | 39.29% | 18.18% | 22.54% |
+| small personal layer | 3 | 97.84% | 41.07% | 13.77% | 39.29% | 18.33% | 22.54% |
+| small personal layer | 4 | 97.82% | 41.07% | 14.11% | 37.50% | 17.65% | 22.97% |
+| script prior | 0 | 97.76% | 41.07% | 11.79% | 39.29% | 17.60% | 22.22% |
+| script prior | 1 | 98.10% | 41.07% | 16.91% | 35.71% | 20.00% | 27.14% |
+| script prior | 2 | 98.10% | 41.07% | 17.42% | 39.29% | 21.15% | 28.17% |
+| script prior | 3 | 98.16% | 41.07% | 16.91% | 35.71% | 20.83% | 28.57% |
+| script prior | 4 | 98.13% | 41.07% | 16.91% | 35.71% | 20.41% | 28.99% |
+
+### Round 7 cost inside an input method
+
+Measured with a C prototype outside the repository (`personal_cost_prototype.c`,
+compiled with llvm-mingw `gcc -O2`, synthetic inputs, QueryPerformanceCounter,
+7 trials, 300,000 decisions and 50,000 updates per trial, state initialisation
+outside the timed region). State sizes are the fixed bounds allocated; decision
+and update times are median per call. Times exclude the frozen base forward
+pass (2.00 ms median per keystroke for this model on this PC in round 5).
+
+| design | state bound | decision time | update time | timing window |
+|---|---:|---:|---:|---|
+| vocabulary + recency features | 240.00 KiB (245,760 B) | 117.5 ns (0.118 µs) | 24.8 ns (0.025 µs) | during typing |
+| cache interpolation | 96.00 KiB (98,304 B) | 19.2 ns (0.019 µs) | 75.4 ns (0.075 µs) | during typing |
+| small personal layer | 1.19 KiB (1,220 B) | 210.0 ns (0.210 µs) | 636.0 ns (0.636 µs) | during typing |
+| script prior | 20 B | 59.7 ns (0.060 µs) | 3.3 ns (0.003 µs) | during typing |
+
+**Feasibility and favoured design.** Personalization inside the input method is
+feasible at the stated cost: all four designs add sub-microsecond C kernels and
+at most 240 KiB of bounded local state to the frozen public base with no GPU,
+separate environment or retrain, and the figures favour the script-prior design
+(shown precision 11.79 % → 16.91 % at show 0.20 and 17.60 % → 20.41 % at show
+0.50; accepted precision 22.22 % → 28.99 % at accept 0.90, with wrong-mode
+recall 41.07 % → 41.07 % at show 0.20 and 39.29 % → 35.71 % at show 0.50).
+
+### Round 7 reproduce and artefacts
+
+All artefacts, scripts and top-level `meta.json` (with hashes) are outside the
+repository in
+`C:/Users/pc/hunmin-measurements/intent-ranking-round7-2026-12-20/`:
+`simulate_round7.py`, `round7-personalization-results.json` (+ meta),
+`personal_cost_prototype.c`, `personal_cost_prototype.exe`,
+`cost-round7-results.json` (+ meta), logs and `meta.json`. The raw maintainer
+log is not copied there; only the round-2 snapshot hash and aggregate counts,
+ratios and timings are recorded.
+
+```sh
+PYTHONPATH=<round2-dir>/pydeps python3 <round7-dir>/simulate_round7.py \
+    --repo <worktree> --round5-dir <round5-dir> --round1-dir <round1-dir> \
+    --round2-dir <round2-dir> --base-dir <ranker-base-keylevel-dir> \
+    --log <round2-dir>/windows.trace.snapshot \
+    --sim <worktree>/build/hunmin-sim.exe \
+    --out <round7-dir>/round7-personalization-results.json
+<llvm-mingw>/bin/gcc.exe -O2 -o <round7-dir>/personal_cost_prototype.exe \
+    <round7-dir>/personal_cost_prototype.c -lm
+<round7-dir>/personal_cost_prototype.exe > <round7-dir>/cost-round7-results.json
+python3 tools/docs-lint.py --build-dir build
+```
+
+The document check is `python3 tools/docs-lint.py --build-dir build` (exit 0 in
+the configured worktree).
