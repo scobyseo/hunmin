@@ -784,6 +784,16 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+      # Rust helper hunmin-tools (issue #433): HUNMIN_BUILD_RUST_TOOLS defaults ON
+      # in CMakeLists.txt, and the package build's default target includes
+      # hunmin-tools-native. The runner's /home/runner/.cargo/bin/cargo is a rustup
+      # shim with no default toolchain configured, so the build error is "rustup
+      # could not choose a version of cargo to run". Option 1 of the issue installs
+      # stable Rust before configure/build and keeps the in-build suite intact;
+      # option 2 (-DHUNMIN_BUILD_RUST_TOOLS=OFF) would skip the two native
+      # selfchecks (modes-metrics-selfcheck, hanja-prefix-selfcheck) that this
+      # job's suite covers.
+      - uses: dtolnay/rust-toolchain@stable
       - name: Install build deps
         run: |
           sudo apt-get -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=2 update
@@ -1035,6 +1045,13 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
+      # Rust helper hunmin-tools (issue #433): HUNMIN_BUILD_RUST_TOOLS defaults ON
+      # in CMakeLists.txt, and the default target still builds hunmin-tools-native
+      # under nocheck. The runner's /home/runner/.cargo/bin/cargo is a rustup shim
+      # with no default toolchain configured, so cargo cannot choose a version to
+      # run. Install stable Rust before configure/build (option 1 of the issue;
+      # option 2 would disable the helper explicitly instead).
+      - uses: dtolnay/rust-toolchain@stable
       - name: Install build deps
         run: |
           sudo apt-get -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15 -o Acquire::Retries=2 update
