@@ -12,7 +12,10 @@ if(BUILD_TESTING AND Python3_FOUND)
   # KP25's stroke-cost evaluator: the classifier, on synthetic logs whose answers
   # are known by construction. Fast and device-free; the real sessions it scores
   # come from the trace sink (docs/INPUT-COST.md).
-  hunmin_add_test(NAME input-cost-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/input-cost.py --selfcheck LABELS tier-B guard)
+  # --sim: the package build runs out of tree (obj-x86_64-linux-gnu), so the
+  # script's default build/hunmin-sim does not exist there; pass the target path
+  # like the other sim-driven tests.
+  hunmin_add_test(NAME input-cost-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/input-cost.py --selfcheck --sim $<TARGET_FILE:hunmin-sim> LABELS tier-B guard)
   # KP26's touch-geometry summariser: known distributions (centred, off-centre,
   # edge-heavy) plus the filters. Device-free; the points it scores come from the
   # `ui: touch` records (docs/TOUCH-GEOMETRY.md).
