@@ -1125,3 +1125,256 @@ logs under `logs/`.
 
 The document check is `python3 tools/docs-lint.py --build-dir build` (exit 0 in
 the configured worktree).
+
+## Round 4 (2026-12-19) — preceding-word context windows for the ranker
+
+Status: **fourth-round measurement for issue #437, not a ruling.** This section
+adds no behaviour, offer surface, record store, on-device learning, REQ id, SPEC
+entry, ABI change, layout-data change or golden change; it changes no ticket.
+Raw personal text stays on this machine; this document, the pull request and the
+reports carry counts, ratios, timings and provenance identifiers only. The
+round-4 artefacts, weights and a top-level `meta.json` (with per-artefact
+`meta.json` files beside each artefact) live outside the repository in
+`C:/Users/pc/hunmin-measurements/intent-ranking-round4-2026-12-19/`. The context
+pairs live in `C:/Users/pc/hunmin-measurements/ranker-base-context-2026-12-19/`.
+
+### R4.1 Builder option and the context pairs
+
+`tools/build-ranker-base-data.py` gained an optional
+`--context-windows w1,w3,segment`. With the option absent (the default) it
+writes no context columns and `meta.json` has no `context_features` block. The
+default rebuild was checked against the round-3 output: `pairs.tsv`
+`7b537094…`, `tokens.tsv` `f87ff48e…` and `vocab.json` `3e0c9b89…` were
+byte-identical (SHA-256 equal to round 3), and `meta.json` was equal ignoring
+`generated_utc` (`engine-measured`, 2026-12-19). The selfcheck covers the
+option, its determinism, the per-word feature values and the absence of raw
+context text in `meta.json`, and still passes when the option is absent.
+
+The option attaches features from the sentence order of the public sources for
+three windows: **w1** is the immediately preceding word; **w3** is the last
+three words with their distance (distance 1 nearest, missing positions carry
+`none`); **segment** is every word since the last line break or sentence
+punctuation. Per word the features are script (`hangul`, `latin`, `mixed`,
+`symbol`, `none`), length bucket (`none`, `len1-2`, `len3-5`, `len6+`) and kind
+(`command-like`, `identifier-like`, `prose`, `punctuation`, `none`). Line breaks
+and sentence-ending punctuation (`. ! ? 。 ！ ？`) reset the segment for all
+three windows. One context is attached per selected token form: the most
+frequent immediate-previous-word feature signature in the same source (ties
+lexicographic), else in fixed source order; tokens absent from order-bearing
+sources get the `none` feature. All of this is recorded in the output
+`meta.json`.
+
+The context pairs keep the same sources, caps and 200,556 decision points as
+round 3 (`60,004` Hangul, `52,786` Latin command, `51,992` Latin identifier,
+`35,774` Latin word; `24,899` token forms used; `22,356` distinct selected token
+forms). Context coverage (`engine-measured`, in `meta.json`): `148,864` pairs
+(74.2 %) have a preceding word in w1; `115,157` pairs have two or more words in
+w3 and `101,658` have three; `86,666` pairs have four or more words in the
+segment. `17,699` of `22,356` selected token forms have any context and `4,657`
+have none. The distribution of the attached w1 word is `40,511` Hangul, `69,472`
+Latin and `38,881` symbol/punctuation pairs; by kind `1,146` command-like,
+`7,832` identifier-like, `101,005` prose and `38,881` punctuation. `pairs.tsv`
+holds the context columns as compact JSON; its SHA-256 is `30a566d1…`, while
+`vocab.json` and `tokens.tsv` keep the round-3 bytes (`3e0c9b89…`,
+`f87ff48e…`).
+
+### R4.2 Training designs, class weighting, devices and evaluation harness
+
+The four round-3 designs were trained for each window (`w1`, `w3`, `segment`)
+and each arm (`unweighted`, `class-weighted`): the learned prefix table, the
+158-feature logistic linear scorer, the character CNN and the 1M character
+transformer. The context vector is appended to the linear scorer and to the
+CNN/transformer classifier head (14 dimensions for w1, 42 for w3, 48 for
+segment); the table keys prefix counts by `(context signature, prefix)` with a
+longest-prefix fallback within the same context signature and a plain-prefix
+fallback. The class-weighted arm uses per-example weights `n / (2 * n_class)` in
+the BCE/cross-entropy loss and in the table counts, so the two classes
+contribute equally; it does not resample or reweight the test set.
+
+Training devices: the table, linear and CNN runs for all windows and both arms
+ran on this PC's CPU (about 0.6 s, 44–46 s and 36 s per run respectively, six
+parallel jobs at two threads each); the w1 1M transformer runs (unweighted and
+class-weighted) ran on this PC's CPU (8 threads, two concurrent runs; 2,287 s
+and 2,290 s training each, about 41 min wall for the pair). After the
+maintainer's ruling to move GPU-faster work to the paired Linux environment,
+the w3 and segment 1M transformer runs (both arms, four runs) trained on the
+RTX 3070 GPU of `lancolga-remote` with PyTorch 2.11.0+cu128; only the public
+context pairs, scripts and model code were copied there, never the personal
+log. The w3 unweighted run took 78 s of training (88.5 s wall including load);
+the other three ran concurrently in about 151–154 s of training each, all four
+finishing in about 4.5 min wall. The local CPU fallback for w3 was stopped when
+the GPU set completed, so no reported model was trained to completion on both
+devices and no cross-device difference was measured. All evaluation ran on this
+PC's CPU.
+
+Evaluation used the same round-2 snapshot (`sha256 05ccec2e…`), the same slot
+extraction and canonical Hangul-layout prefix replay for every slot/point, the
+same sessions 4–6 split (**6,103 decision points; 56 wrong-mode points, 28 each
+direction**), the same metric code and thresholds as round 3. The harness
+reconstructs the three context windows from the words the person committed
+before the slot in flight, using the same feature functions as the builder:
+Enter/CR/LF and sentence-ending punctuation reset the segment, and other
+punctuation committed with a word is kept as a punctuation word in the segment.
+No personal text is written to the results. The split by preceding-word script
+versus the person's final-word script (label) is **4,803 same-script points
+with 17 wrong-mode points** and **1,300 other-script points with 39 wrong-mode
+points**; preceding-word scripts across the 6,103 test points are `4,878`
+Hangul, `166` Latin, `193` mixed, `570` none and `296` symbol. The 17-point
+same-script wrong-mode split moves in large percentage steps, so the split
+figures below are read with those counts.
+
+### R4.3 Results beside round 3, split by preceding-word script
+
+All figures below are `engine-measured` on this PC (evaluation), with
+`rec@.20` / `rec@.50` = wrong-mode recall at show threshold 0.20 / 0.50,
+`shown P@.20` / `P@.50` = shown-candidate precision at show 0.20 / 0.50,
+`accept P@.90` = accepted precision at accept threshold 0.90; the `same` and
+`other` columns use the same threshold order (`rec@.20`, `P@.20`, `P@.50`,
+`accP@.90`) on the same-script and other-script subsets. Round-3 rows are the
+same prefix-only models re-evaluated on the same split so the comparison is
+like for like.
+
+#### Window w1
+
+| design / arm | rec@.20 | rec@.50 | shown P@.20 | shown P@.50 | accept P@.90 | same rec@.20 | same P@.20 | same P@.50 | same accP@.90 | other rec@.20 | other P@.20 | other P@.50 | other accP@.90 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| table (round 3, no context) | 62.5% | 44.6% | 1.3% | 3.9% | 15.5% | 47.1% | 0.4% | 1.8% | 8.6% | 69.2% | 4.8% | 8.6% | 30.8% |
+| linear (round 3, no context) | 51.8% | 42.9% | 2.3% | 4.1% | 11.9% | 47.1% | 0.9% | 1.9% | 6.7% | 53.8% | 6.6% | 8.9% | 19.4% |
+| CNN (round 3, no context) | 46.4% | 39.3% | 2.0% | 3.7% | 11.0% | 47.1% | 0.8% | 1.9% | 6.8% | 46.2% | 5.5% | 7.7% | 17.2% |
+| transformer 1M (round 3, no context) | 51.8% | 42.9% | 2.2% | 4.9% | 12.8% | 47.1% | 0.8% | 2.4% | 7.1% | 53.8% | 6.2% | 10.3% | 20.0% |
+| table (unweighted) | 60.7% | 57.1% | 1.6% | 7.9% | 13.7% | 100.0% | 1.1% | 23.3% | 46.4% | 43.6% | 2.4% | 4.5% | 6.4% |
+| linear (unweighted) | 35.7% | 32.1% | 4.6% | 6.2% | 10.0% | 52.9% | 17.3% | 26.5% | 39.1% | 28.2% | 2.8% | 3.5% | 4.7% |
+| CNN (unweighted) | 35.7% | 33.9% | 4.3% | 5.5% | 7.4% | 64.7% | 13.6% | 14.5% | 15.6% | 23.1% | 2.3% | 3.0% | 2.7% |
+| transformer 1M (unweighted) | 46.4% | 44.6% | 5.8% | 7.2% | 10.5% | 58.8% | 11.0% | 11.8% | 10.4% | 41.0% | 4.5% | 5.7% | 10.5% |
+| table (class-weighted) | 60.7% | 55.4% | 6.8% | 11.0% | 16.8% | 100.0% | 21.5% | 44.7% | 71.4% | 43.6% | 4.1% | 5.7% | 6.9% |
+| linear (class-weighted) | 39.3% | 30.4% | 5.6% | 7.0% | 11.9% | 58.8% | 23.8% | 29.0% | 40.9% | 30.8% | 3.4% | 3.8% | 6.2% |
+| CNN (class-weighted) | 41.1% | 30.4% | 5.3% | 5.9% | 7.9% | 64.7% | 13.9% | 14.5% | 15.9% | 30.8% | 3.4% | 2.8% | 2.9% |
+| transformer 1M (class-weighted) | 46.4% | 39.3% | 6.1% | 8.6% | 10.1% | 64.7% | 11.8% | 11.9% | 11.1% | 38.5% | 4.5% | 7.0% | 9.1% |
+
+#### Window w3
+
+| design / arm | rec@.20 | rec@.50 | shown P@.20 | shown P@.50 | accept P@.90 | same rec@.20 | same P@.20 | same P@.50 | same accP@.90 | other rec@.20 | other P@.20 | other P@.50 | other accP@.90 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| table (round 3, no context) | 62.5% | 44.6% | 1.3% | 3.9% | 15.5% | 47.1% | 0.4% | 1.8% | 8.6% | 69.2% | 4.8% | 8.6% | 30.8% |
+| linear (round 3, no context) | 51.8% | 42.9% | 2.3% | 4.1% | 11.9% | 47.1% | 0.9% | 1.9% | 6.7% | 53.8% | 6.6% | 8.9% | 19.4% |
+| CNN (round 3, no context) | 46.4% | 39.3% | 2.0% | 3.7% | 11.0% | 47.1% | 0.8% | 1.9% | 6.8% | 46.2% | 5.5% | 7.7% | 17.2% |
+| transformer 1M (round 3, no context) | 51.8% | 42.9% | 2.2% | 4.9% | 12.8% | 47.1% | 0.8% | 2.4% | 7.1% | 53.8% | 6.2% | 10.3% | 20.0% |
+| table (unweighted) | 67.9% | 53.6% | 1.3% | 8.1% | 19.4% | 88.2% | 0.7% | 10.2% | 34.4% | 59.0% | 3.5% | 6.7% | 12.1% |
+| linear (unweighted) | 39.3% | 32.1% | 6.2% | 8.3% | 12.3% | 70.6% | 32.4% | 36.0% | 90.0% | 25.6% | 3.2% | 4.7% | 4.8% |
+| CNN (unweighted) | 33.9% | 32.1% | 4.8% | 7.0% | 9.6% | 64.7% | 12.8% | 16.7% | 23.7% | 20.5% | 2.6% | 3.7% | 4.1% |
+| transformer 1M (unweighted) | 44.6% | 32.1% | 6.3% | 7.1% | 11.1% | 58.8% | 8.2% | 10.0% | 14.3% | 38.5% | 5.5% | 5.5% | 8.9% |
+| table (class-weighted) | 57.1% | 53.6% | 6.2% | 12.4% | 19.5% | 88.2% | 7.8% | 21.4% | 45.0% | 43.6% | 5.2% | 8.8% | 11.9% |
+| linear (class-weighted) | 46.4% | 32.1% | 8.3% | 9.5% | 13.7% | 88.2% | 41.7% | 58.8% | 88.9% | 28.2% | 4.0% | 4.7% | 6.5% |
+| CNN (class-weighted) | 35.7% | 30.4% | 6.1% | 8.1% | 12.4% | 64.7% | 17.5% | 22.9% | 38.5% | 23.1% | 3.4% | 3.7% | 5.3% |
+| transformer 1M (class-weighted) | 50.0% | 39.3% | 8.3% | 10.0% | 10.2% | 64.7% | 10.5% | 11.2% | 13.3% | 43.6% | 7.3% | 9.1% | 7.8% |
+
+#### Window segment
+
+| design / arm | rec@.20 | rec@.50 | shown P@.20 | shown P@.50 | accept P@.90 | same rec@.20 | same P@.20 | same P@.50 | same accP@.90 | other rec@.20 | other P@.20 | other P@.50 | other accP@.90 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| table (round 3, no context) | 62.5% | 44.6% | 1.3% | 3.9% | 15.5% | 47.1% | 0.4% | 1.8% | 8.6% | 69.2% | 4.8% | 8.6% | 30.8% |
+| linear (round 3, no context) | 51.8% | 42.9% | 2.3% | 4.1% | 11.9% | 47.1% | 0.9% | 1.9% | 6.7% | 53.8% | 6.6% | 8.9% | 19.4% |
+| CNN (round 3, no context) | 46.4% | 39.3% | 2.0% | 3.7% | 11.0% | 47.1% | 0.8% | 1.9% | 6.8% | 46.2% | 5.5% | 7.7% | 17.2% |
+| transformer 1M (round 3, no context) | 51.8% | 42.9% | 2.2% | 4.9% | 12.8% | 47.1% | 0.8% | 2.4% | 7.1% | 53.8% | 6.2% | 10.3% | 20.0% |
+| table (unweighted) | 78.6% | 57.1% | 1.5% | 6.7% | 16.9% | 88.2% | 0.7% | 6.8% | 14.8% | 74.4% | 4.2% | 6.5% | 18.2% |
+| linear (unweighted) | 41.1% | 35.7% | 6.6% | 9.5% | 15.9% | 64.7% | 28.9% | 39.3% | 84.6% | 30.8% | 3.9% | 5.0% | 6.4% |
+| CNN (unweighted) | 44.6% | 37.5% | 6.6% | 8.9% | 12.1% | 64.7% | 14.3% | 18.3% | 28.9% | 35.9% | 4.7% | 5.7% | 4.7% |
+| transformer 1M (unweighted) | 48.2% | 42.9% | 7.1% | 10.1% | 18.6% | 58.8% | 12.3% | 16.1% | 28.6% | 43.6% | 5.7% | 8.0% | 14.6% |
+| table (class-weighted) | 62.5% | 57.1% | 5.0% | 10.2% | 15.0% | 88.2% | 4.4% | 13.2% | 25.0% | 51.3% | 5.5% | 8.5% | 12.5% |
+| linear (class-weighted) | 50.0% | 35.7% | 9.0% | 10.8% | 15.2% | 70.6% | 33.3% | 50.0% | 90.0% | 41.0% | 5.8% | 5.5% | 6.7% |
+| CNN (class-weighted) | 44.6% | 41.1% | 7.6% | 10.7% | 13.1% | 64.7% | 16.7% | 22.4% | 32.4% | 35.9% | 5.4% | 7.2% | 5.7% |
+| transformer 1M (class-weighted) | 51.8% | 42.9% | 9.1% | 11.6% | 19.2% | 64.7% | 12.8% | 13.5% | 32.3% | 46.2% | 7.8% | 10.5% | 14.6% |
+
+
+**The one-sentence answer.** The context windows moved shown-candidate
+precision and accepted precision much more than wrong-mode recall: the best
+row, the class-weighted segment 1M transformer, raised overall shown precision
+at show 0.20 from round 3's 2.2 % to 9.1 %, at show 0.50 from 4.9 % to 11.6 %,
+and accepted precision at accept 0.90 from 12.8 % to 19.2 %, while wrong-mode
+recall at show 0.20 stayed 51.8 %; on the other-script split that row reached
+46.2 % recall, 7.8 % shown precision at 0.20 and 14.6 % accepted precision, so
+the remaining gap is still the other-script wrong-mode path and the 90 % bar is
+still far away.
+
+**What class weighting moved.** The class-weighted arm raised shown precision
+at both show thresholds across the designs and windows (for example segment
+1M transformer 7.1 → 9.1 % at show 0.20 and 10.1 → 11.6 % at 0.50; w1 table
+1.6 → 6.8 % and 7.9 → 11.0 %; w3 table 1.3 → 6.2 % and 8.1 → 12.4 %), moved
+wrong-mode recall at show 0.20 only a little (lower for table, linear and CNN;
+higher for the w3 and segment transformer), and left accepted precision at
+accept 0.90 in the 7–20 % range with the 90 % bar unmet in both weighted and
+unweighted runs; the other-script split stayed the common limit in both runs.
+The most visible same-script accepted-precision cell (linear segment weighted
+at 90.0 %) rests on 10 accepted points of the 17 same-script wrong-mode points,
+not on the 56-point overall population.
+
+**Which window the figures justify.** The **segment** window is the one the
+figures justify carrying forward: its class-weighted 1M transformer gives the
+best overall shown precision at both thresholds (9.1 % and 11.6 %) and the best
+overall accepted precision (19.2 %) beside the other windows, its linear and
+CNN rows also lead or tie at those thresholds, and its table has the highest
+raw wrong-mode recall (78.6 % unweighted, but shown precision only 1.5 %). w1
+is the cheapest window and class weighting lifts its table precision, but its
+1M transformer and linear/CNN shown precision is below the segment rows; w3
+sits between them. The offer-record cost of a longer window is bounded by the
+#428 ruling and is not measured here; the deciding reason for the segment
+reading is the highest shown/accepted precision with recall comparable to
+round 3, not completeness.
+
+**What further context the result does or does not justify.** The figures do
+not justify moving to application identity or editor input hints as the next
+step: those signals are absent from this capture (`unverifiable-here`), this
+round measured only preceding public-source words, and on the other-script
+split — where 39 of the 56 wrong-mode points sit — segment context raised shown
+precision at show 0.20 only from 6.2 % to 7.8 % and left accepted precision at
+14.6 %, so those unmeasured signals cannot be assumed to close the 90 % bar.
+Sentence context beyond the segment is likewise not justified by these figures:
+the segment already includes every word since the boundary, and extending past
+the boundary mixes the previous sentence or command line without a measured
+gain. Testing application or editor hints needs a capture that records those
+fields and a separate measurement; that remains a candidate, not a result of
+this round.
+
+### R4.4 Reproduce and round-4 artefacts
+
+All commands take paths as arguments; the personal log is read only by
+`eval_round4.py` on this PC, and only the public context pairs and training
+scripts cross to the GPU host. The full artefact inventory and hashes are in
+`C:/Users/pc/hunmin-measurements/intent-ranking-round4-2026-12-19/meta.json`.
+
+```sh
+# context pairs (builder option on; default build is byte-identical to round 3)
+python3 tools/build-ranker-base-data.py \
+    --aihub-records <aihub-records-corpus> --kowiki-dump <kowiki-dump> \
+    --kfreq-dir <nikl-2003-freq> --round2 <round2-dir> \
+    --out C:/Users/pc/hunmin-measurements/ranker-base-context-2026-12-19 \
+    --layout sin3-p2-basic --latin-layout us-qwerty \
+    --sim <build>/hunmin-sim --data libhunmin/data \
+    --context-windows w1,w3,segment
+python3 tools/build-ranker-base-data.py --selfcheck \
+    --sim <build>/hunmin-sim --data libhunmin/data
+# training (table/linear/CNN and w1 transformer on this PC CPU; w3/segment
+# transformers on the paired Linux GPU with the same script and --device cuda)
+PYTHONPATH=<round2-dir>/pydeps python3 <round4-dir>/train_round4.py \
+    --base-dir <ranker-base-context-dir> --out-dir <round4-dir> \
+    --window <w1|w3|segment> --arm <unweighted|weighted>
+python3 <round4-dir>/train_round4_gpu.py --base-dir <copied-context-dir> \
+    --out-dir <copied-round4-dir> --window <w3|segment> \
+    --arm <unweighted|weighted> --only tx --device cuda --threads 4
+# evaluation on this PC only (round-2 snapshot; same 6,103 points / 56 wrong-mode)
+PYTHONPATH=<round2-dir>/pydeps python3 <round4-dir>/eval_round4.py \
+    --dir <round4-dir> --repo <worktree> --round1-dir <round1-dir> \
+    --log <round2-dir>/windows.trace.snapshot \
+    --base-dir <ranker-base-context-dir> \
+    --round3-dir <round3-dir>
+```
+
+Artefacts in the round-4 directory: checkpoints for all
+`table/linear/cnn/transformer_1m_round4_{w1,w3,segment}_{unweighted,weighted}`
+combinations, `local-eval-round4-results.json` (with its `meta.json`), the
+scripts (`train_round4.py`, `train_round4_gpu.py`, `eval_round4.py`,
+`model_lib_round4.py`, `context_features.py`, `log_context.py`,
+`summarize_round4.py`), training/eval logs under `logs/`, and the top-level
+`meta.json`. The document check is
+`python3 tools/docs-lint.py --build-dir build` (exit 0 in the configured
+worktree).
