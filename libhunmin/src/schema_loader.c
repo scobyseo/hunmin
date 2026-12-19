@@ -205,8 +205,9 @@ static hm_val *load_value_deep(const cJSON *v, bool allow_case, int depth) {
 }
 
 static int cmp_combo(const void *a, const void *b) {
-    uint32_t x = ((const hm_combo *)a)->ab, y = ((const hm_combo *)b)->ab;
-    return x < y ? -1 : x > y ? 1 : 0;
+    const hm_combo *ca = a, *cb = b;
+    if (ca->ab != cb->ab) return ca->ab < cb->ab ? -1 : 1;
+    return ca->ord < cb->ord ? -1 : ca->ord > cb->ord ? 1 : 0;
 }
 
 static char *read_file(const char *path) {
@@ -341,6 +342,7 @@ static bool load_compose_file(const char *path) {
         }
         arr[n].ab = (a << 16) | b;
         arr[n].r = r;
+        arr[n].ord = (uint32_t)n;
         n++;
     }
     cJSON_Delete(root);
@@ -514,19 +516,17 @@ static bool build_compose(const cJSON *root, hm_layout *l) {
     cJSON_ArrayForEach(c, cps) {
         const compose_rec *rec = compose_find(c->valuestring);
         if (!rec) continue;
-        /* Tables are concatenated in the layout's declared precedence order and
-         * deduplicated here, so the earlier table still wins a disagreement. See
-         * load_compose_file() for why this cannot be left to a sort. The nested
-         * scan is O(n*w); n is a few hundred rows per layout, and correctness of the
-         * first-wins rule is worth more here than the scan. */
+        /* Tables are concatenated in the layout's declared precedence order.
+         * Every row is kept: the same (a,b) pair may legitimately give a
+         * choseong result in one table and a jongseong result in another
+         * (sin3-p2-yet's mix/ohi: (ᄇ,ᄉ) is ᆹ in mix and ᄡ in ohi), and the
+         * caller's slot picks the result whose category matches. ord keeps
+         * the declaration order so the first table still wins when two rows
+         * have the same result category or no category is requested. */
         for (size_t i = 0; i < rec->n && off < need; i++) {
-            bool dup = false;
-            for (size_t k = 0; k < off; k++)
-                if (l->combo[k].ab == rec->items[i].ab) {
-                    dup = true;
-                    break;
-                }
-            if (!dup) l->combo[off++] = rec->items[i];
+            l->combo[off] = rec->items[i];
+            l->combo[off].ord = (uint32_t)off;
+            off++;
         }
     }
     qsort(l->combo, off, sizeof *l->combo, cmp_combo);

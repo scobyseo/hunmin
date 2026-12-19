@@ -466,65 +466,6 @@ dependencies {
     androidTestImplementation("androidx.test.espresso:espresso-intents:3.5.1")
 }
 
-// Tier C: trace emitter for Android (host JVM, uses host JNI shim).
-// Runs via tools/android-trace-emit.sh, registered as ctest engine-android-conformance.
-//
-// The classpath is factored out because TWO things need it and they must not
-// drift apart: runTraceEmit, which runs the emitter, and printTraceEmitClasspath,
-// which hands the same list to tools/android-trace-emit.sh so the shell can
-// invoke `java` directly instead of paying a Gradle invocation per trace.
-@Suppress("unused")
-fun traceEmitClasspath() = files(
-    // The emitter (org.hunmin.ime.TraceEmit) lives in the unit-test source
-    // set, but it calls the JNI shim HunminNativeBridge, which is MAIN source.
-    // A unit-test runtime classpath carries the main classes, but they land
-    // in the variant's own kotlin-classes dir (…/debug, not
-    // …/debugUnitTest) and that directory is NOT part of
-    // debugUnitTestRuntimeClasspath. Measured: with only the unit-test dir
-    // on the path the run died with
-    //   NoClassDefFoundError: org/hunmin/ime/HunminNativeBridge
-    // so both directories are listed explicitly.
-    layout.buildDirectory.dir("tmp/kotlin-classes/debugUnitTest"),
-    layout.buildDirectory.dir("tmp/kotlin-classes/debug"),
-    layout.buildDirectory.dir("intermediates/javac/debugUnitTest/classes"),
-    layout.buildDirectory.dir("intermediates/javac/debug/classes"),
-    layout.buildDirectory.dir("intermediates/compile_and_runtime_not_namespaced_r_class_jar/debugUnitTest/processDebugUnitTestResources/R.jar"),
-    configurations.getByName("debugUnitTestRuntimeClasspath")
-)
-
-tasks.register("runTraceEmit", JavaExec::class) {
-    group = "hunmin"
-    description = "Run the Android trace emitter (tier C)"
-    dependsOn("compileDebugUnitTestKotlin", "compileDebugUnitTestJavaWithJavac")
-    mainClass.set("org.hunmin.ime.TraceEmit")
-    doFirst {
-        classpath = traceEmitClasspath()
-        // Arguments: trace file path from project property traceIn
-        val traceIn = project.findProperty("traceIn") as? String ?: ""
-        args(traceIn)
-        // JNI library and repo root from gradle properties or env
-        environment("HUNMIN_JNI_LIB", project.findProperty("HunminJniLib") as? String ?: System.getenv("HUNMIN_JNI_LIB") ?: "")
-        environment("HUNMIN_REPO_ROOT", project.findProperty("HunminRepoRoot") as? String ?: System.getenv("HUNMIN_REPO_ROOT") ?: "")
-        // Fail fast on error
-        isIgnoreExitValue = false
-    }
-}
-
-// Prints the classpath, one absolute path per line, after making sure the
-// classes it names exist and are current. tools/android-trace-emit.sh caches
-// this and then runs `java -cp ...` per trace, which is what lets the fourteen
-// engine-android-conformance tests run concurrently: they only read the build
-// tree, where a per-trace `gradlew --rerun-tasks` wrote to the same
-// intermediates/ paths and made nine of them fail. Measured at 2451fdc.
-tasks.register("printTraceEmitClasspath") {
-    group = "hunmin"
-    description = "Print the tier C trace-emitter classpath (one path per line)"
-    dependsOn("compileDebugUnitTestKotlin", "compileDebugUnitTestJavaWithJavac")
-    doLast {
-        traceEmitClasspath().files.forEach { println(it.absolutePath) }
-    }
-}
-
 // Artifact naming (issue: app-release.apk says nothing about what it is).
 // Every build, from the IDE or from tools/build-release.sh, lands in the
 // variant's output dir as hunmin-<versionName>[-<buildType>].apk — the product

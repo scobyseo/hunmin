@@ -40,6 +40,7 @@ hunmin_add_test(NAME engine-golden-case-sin3-p2-basic COMMAND hunmin-sim --data 
 hunmin_add_test(NAME engine-golden-case-sin3-p2-yet COMMAND hunmin-sim --data ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/data --check ${CMAKE_CURRENT_SOURCE_DIR}/tests/golden/case-sin3-p2-yet.jsonl LABELS tier-A)
 hunmin_add_test(NAME engine-golden-shift-field COMMAND hunmin-sim --data ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/data --check ${CMAKE_CURRENT_SOURCE_DIR}/tests/golden/shift-field.jsonl LABELS tier-A)
 hunmin_add_test(NAME engine-off-identity COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/off-identity-check.py --sim $<TARGET_FILE:hunmin-sim> --data ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/data --golden-dir ${CMAKE_CURRENT_SOURCE_DIR}/tests/golden --trace-dir ${CMAKE_CURRENT_SOURCE_DIR}/tests/conformance/x11 LABELS tier-A slow)
+set_tests_properties(engine-off-identity PROPERTIES COST 4.0)
 set(HUNMIN_P2_SECTIONS p2-2-1-basic p2-2-2-tiers p2-2-3-chosung p2-2-4-1-yetrules p2-2-4-2-eung p2-2-4-3-caps p2-2-6-flags p2-2-6-flags-s p2-3-swapped)
 foreach(s IN LISTS HUNMIN_P2_SECTIONS)
   hunmin_add_test(NAME engine-golden-${s} COMMAND hunmin-sim --data ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/data --check ${CMAKE_CURRENT_SOURCE_DIR}/tests/golden/${s}.jsonl LABELS tier-A)

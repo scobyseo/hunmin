@@ -74,6 +74,22 @@ static jstring str_or_empty(JNIEnv *env, const char *s) {
     return (*env)->NewStringUTF(env, s);
 }
 
+/* The engine emits conjoining jamo (issue #239); this frontend converts to
+ * modern precomposed syllables before handing text to Android. */
+static jstring precomposed_or_empty(JNIEnv *env, const char *s) {
+    if (!s || !*s) return str_or_empty(env, s);
+    size_t n = strlen(s) + 1;
+    char *buf = malloc(n);
+    if (!buf) return str_or_empty(env, s);
+    if (hunmin_text_precompose(s, buf, n) < 0) {
+        free(buf);
+        return str_or_empty(env, s);
+    }
+    jstring out = str_or_empty(env, buf);
+    free(buf);
+    return out;
+}
+
 static char *dup_java_string(JNIEnv *env, jstring s) {
     if (!s) return NULL;
     const char *c = (*env)->GetStringUTFChars(env, s, NULL);
@@ -203,19 +219,19 @@ JNIEXPORT jboolean JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeProcessK
 JNIEXPORT jstring JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCommit(JNIEnv *env, jclass k, jlong ic) {
     (void)k;
     hunmin_ic *i = (hunmin_ic *)(intptr_t)ic;
-    return str_or_empty(env, i ? hunmin_ic_commit(i) : NULL);
+    return precomposed_or_empty(env, i ? hunmin_ic_commit(i) : NULL);
 }
 
 JNIEXPORT jstring JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativePreedit(JNIEnv *env, jclass k, jlong ic) {
     (void)k;
     hunmin_ic *i = (hunmin_ic *)(intptr_t)ic;
-    return str_or_empty(env, i ? hunmin_ic_preedit(i) : NULL);
+    return precomposed_or_empty(env, i ? hunmin_ic_preedit(i) : NULL);
 }
 
 JNIEXPORT jstring JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeFlush(JNIEnv *env, jclass k, jlong ic) {
     (void)k;
     hunmin_ic *i = (hunmin_ic *)(intptr_t)ic;
-    return str_or_empty(env, i ? hunmin_ic_flush(i) : NULL);
+    return precomposed_or_empty(env, i ? hunmin_ic_flush(i) : NULL);
 }
 
 JNIEXPORT void JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeReset(JNIEnv *env, jclass k, jlong ic) {
@@ -251,7 +267,7 @@ JNIEXPORT jstring JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCommitTex
     if (!t) return (*env)->NewStringUTF(env, "");
     const char *r = hunmin_ic_commit_text(i, t);
     free(t);
-    return str_or_empty(env, r);
+    return precomposed_or_empty(env, r);
 }
 
 /* ===================== hunmin_buffered_preedit ==========================
@@ -326,19 +342,19 @@ JNIEXPORT jboolean JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeLayerKey
 JNIEXPORT jstring JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeLayerDelivered(JNIEnv *env, jclass k, jlong layer) {
     (void)k;
     hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
-    return str_or_empty(env, l ? hunmin_buffered_preedit_delivered(l) : NULL);
+    return precomposed_or_empty(env, l ? hunmin_buffered_preedit_delivered(l) : NULL);
 }
 
 JNIEXPORT jstring JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeLayerDisplay(JNIEnv *env, jclass k, jlong layer) {
     (void)k;
     hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
-    return str_or_empty(env, l ? hunmin_buffered_preedit_display(l) : NULL);
+    return precomposed_or_empty(env, l ? hunmin_buffered_preedit_display(l) : NULL);
 }
 
 JNIEXPORT jstring JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeLayerCommitWord(JNIEnv *env, jclass k, jlong layer) {
     (void)k;
     hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
-    return str_or_empty(env, l ? hunmin_buffered_preedit_commit_word(l) : NULL);
+    return precomposed_or_empty(env, l ? hunmin_buffered_preedit_commit_word(l) : NULL);
 }
 
 JNIEXPORT jstring JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeLayerExternalText(JNIEnv *env, jclass k, jlong layer, jstring text) {
@@ -349,7 +365,7 @@ JNIEXPORT jstring JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeLayerExte
     if (!x) return (*env)->NewStringUTF(env, "");
     const char *out = hunmin_buffered_preedit_external_text(l, x);
     free(x);
-    return str_or_empty(env, out);
+    return precomposed_or_empty(env, out);
 }
 
 JNIEXPORT void JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeLayerReset(JNIEnv *env, jclass k, jlong layer) {
@@ -541,7 +557,7 @@ JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeConversionSe
 
 JNIEXPORT jstring JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeConversionFinish(JNIEnv *env, jclass k, jlong conv) {
     (void)k;
-    return str_or_empty(env, hunmin_conversion_finish((hunmin_conversion *)(intptr_t)conv));
+    return precomposed_or_empty(env, hunmin_conversion_finish((hunmin_conversion *)(intptr_t)conv));
 }
 
 JNIEXPORT void JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeConversionCancel(JNIEnv *env, jclass k, jlong conv) {
@@ -558,12 +574,12 @@ JNIEXPORT jboolean JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeConversi
 
 JNIEXPORT jstring JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeConversionDisplay(JNIEnv *env, jclass k, jlong conv) {
     (void)k;
-    return str_or_empty(env, hunmin_conversion_display((const hunmin_conversion *)(intptr_t)conv));
+    return precomposed_or_empty(env, hunmin_conversion_display((const hunmin_conversion *)(intptr_t)conv));
 }
 
 JNIEXPORT jstring JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeConversionRound(JNIEnv *env, jclass k, jlong conv) {
     (void)k;
-    return str_or_empty(env, hunmin_conversion_round((const hunmin_conversion *)(intptr_t)conv));
+    return precomposed_or_empty(env, hunmin_conversion_round((const hunmin_conversion *)(intptr_t)conv));
 }
 
 /* --- special functions -----------------------------------------------------

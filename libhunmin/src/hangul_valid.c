@@ -62,20 +62,36 @@ int hunmin_hangul_valid(const char *text) {
 
     while (*p) {
         uint32_t c = decode_utf8(&p);
-        uint32_t s, cho, jung, jong;
 
-        if (c == 0) return 0;              /* malformed UTF-8 */
-        if (c < 0xac00 || c > 0xd7a3) return 0; /* jamo, latin, digit, symbol */
+        if (c == 0) return 0; /* malformed UTF-8 */
 
-        s = c - 0xac00;
-        cho = 0x1100 + s / (21 * 28);
-        jung = 0x1161 + (s % (21 * 28)) / 28;
-        jong = 0x11a7 + (s % 28); /* 0x11a7 is the no-jongseong filler */
+        if (c >= 0xac00 && c <= 0xd7a3) {
+            uint32_t s = c - 0xac00;
+            uint32_t cho = 0x1100 + s / (21 * 28);
+            uint32_t jung = 0x1161 + (s % (21 * 28)) / 28;
+            uint32_t jong = 0x11a7 + (s % 28);
+            if (!hm_is_choseong_conjoinable((ucschar)cho)) return 0;
+            if (!hm_is_jungseong_conjoinable((ucschar)jung)) return 0;
+            if (jong != 0x11a7 && !hm_is_jongseong_conjoinable((ucschar)jong)) return 0;
+            syllables++;
+            continue;
+        }
 
-        if (!hm_is_choseong_conjoinable((ucschar)cho)) return 0;
-        if (!hm_is_jungseong_conjoinable((ucschar)jung)) return 0;
-        if (jong != 0x11a7 && !hm_is_jongseong_conjoinable((ucschar)jong)) return 0;
-
+        /* The engine emits complete syllables as conjoining jamo (issue #239):
+         * accept one modern (cho)(jung)(jong?) group when it is NFC-composable,
+         * and reject anything outside the modern 19/21/28. */
+        if (!(c >= 0x1100 && c <= 0x1112)) return 0;
+        c = decode_utf8(&p);
+        if (!(c >= 0x1161 && c <= 0x1175)) return 0;
+        if (*p) {
+            const unsigned char *next = p;
+            uint32_t d = decode_utf8(&p);
+            if (d >= 0x11a8 && d <= 0x11c2) {
+                /* consumed the modern jong */
+            } else {
+                p = next;
+            }
+        }
         syllables++;
     }
 

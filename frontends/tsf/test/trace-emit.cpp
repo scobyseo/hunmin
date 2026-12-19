@@ -360,10 +360,11 @@ int main(int argc, char **argv) {
     // and a clean mock document (docs/trace-spec.md "Multi-case batch
     // files"), the same isolation tier A gives every case.
     auto SvcSnap = [&]() { return svc->Snapshot(); };
-    /* Tier A's preedit (the engine's in-flight buffer) and, per issue #185, the
-     * document THIS mode writes: the mock's document under the native path, the
-     * client control under the interim one. One set of expectations reads both. */
-    auto Preedit = [&]() { return std::string(SvcSnap().layer ? hunmin_buffered_preedit_composing(SvcSnap().layer) : ""); };
+    /* The frontend's preedit (the in-flight syllable as this adapter shows it,
+     * precomposed per issue #239) and, per issue #185, the document THIS mode
+     * writes: the mock's document under the native path, the client control
+     * under the interim one. One set of expectations reads both. */
+    auto Preedit = [&]() { return wideToUtf8(SvcSnap().composing); };
     auto DocText = [&]() { return wideToUtf8(interim ? edit.doc() : ctx->doc); };
     auto startRun = [&]() {
         edit.Reset(); // a clean client, like the clean engine below
@@ -467,7 +468,7 @@ int main(int argc, char **argv) {
         svc->FlushPendingDocWrites();
 
         const size_t insertsAfter = ctx->insertions.size();
-        // Tier A's preedit is the engine's in-flight buffer after the key.
+        // The adapter's preedit is its display of the in-flight syllable.
         const std::string preedit = Preedit();
         const std::string docAfter = DocText();
         const size_t writesAfter = edit.writeCount();

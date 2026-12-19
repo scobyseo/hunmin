@@ -247,6 +247,8 @@ static void vis_drop_last(char *dst, size_t *len) {
     dst[i] = 0;
 }
 
+static void precompose_to(char *dst, size_t cap, const char *src);
+
 static int check_file(hunmin_ctx *ctx, const char *path, const char *force_layout) {
     char *txt = read_file(path, NULL);
     if (!txt) return 2;
@@ -363,7 +365,10 @@ static int check_file(hunmin_ctx *ctx, const char *path, const char *force_layou
                 cJSON_Delete(j);
                 continue;
             }
-            if (!vis_add(projection, &plen, ac)) {
+            char acp[1024], app[1024];
+            precompose_to(acp, sizeof acp, ac);
+            precompose_to(app, sizeof app, ap);
+            if (!vis_add(projection, &plen, acp)) {
                 fprintf(stderr, "%s:%d: projection passed %d bytes; raise VISIBLE_CAP\n", path, line, VISIBLE_CAP);
                 cJSON_Delete(j);
                 return fails + 1;
@@ -387,7 +392,7 @@ static int check_file(hunmin_ctx *ctx, const char *path, const char *force_layou
             char got[VISIBLE_CAP];
             size_t glen = plen;
             memcpy(got, projection, plen + 1);
-            if (!vis_add(got, &glen, ap)) {
+            if (!vis_add(got, &glen, app)) {
                 fprintf(stderr, "%s:%d: projection passed %d bytes; raise VISIBLE_CAP\n", path, line, VISIBLE_CAP);
                 cJSON_Delete(j);
                 return fails + 1;
@@ -495,13 +500,25 @@ static void copy(char *dst, size_t cap, const char *s) {
     snprintf(dst, cap, "%s", s);
 }
 
+/* The engine emits conjoining jamo (issue #239); a frontend that wants modern
+ * precomposed syllables converts them with hunmin_text_precompose. hunmin-sim
+ * is the frontend simulator in --judge/--layer modes, so it converts there;
+ * --keys/--batch/--check keep engine output raw (that is what tier A asserts). */
+static void precompose_to(char *dst, size_t cap, const char *src) {
+    if (!src) src = "";
+    if (hunmin_text_precompose(src, dst, cap) < 0) snprintf(dst, cap, "%s", src);
+}
+
 /* One key, and the frontend's answer to it. Returns the consumption decision. */
 static int judge_step(judge_case *c, uint32_t base, uint32_t shift, int *judged_out) {
     hunmin_key_result out = {0, NULL, NULL};
     const int consumed = hunmin_buffered_preedit_process_key(c->l, base, shift, &out);
-    copy(c->key_commit, sizeof c->key_commit, out.commit);
-    copy(c->key_preedit, sizeof c->key_preedit, out.preedit);
-    str_append(c->delivered, sizeof c->delivered, out.commit);
+    char commit_c[1024], preedit_c[1024];
+    precompose_to(commit_c, sizeof commit_c, out.commit);
+    precompose_to(preedit_c, sizeof preedit_c, out.preedit);
+    copy(c->key_commit, sizeof c->key_commit, commit_c);
+    copy(c->key_preedit, sizeof c->key_preedit, preedit_c);
+    str_append(c->delivered, sizeof c->delivered, commit_c);
     const int mode = hunmin_buffered_preedit_take_judgement(c->l);
     if (judged_out) *judged_out = mode;
     if (mode >= 0) {
@@ -510,7 +527,9 @@ static int judge_step(judge_case *c, uint32_t base, uint32_t shift, int *judged_
         str_append(c->judged, sizeof c->judged, name);
         hunmin_key_result sw = {0, NULL, NULL};
         hunmin_buffered_preedit_toggle_language(c->l, &sw);
-        str_append(c->delivered, sizeof c->delivered, sw.commit);
+        char sw_c[1024];
+        precompose_to(sw_c, sizeof sw_c, sw.commit);
+        str_append(c->delivered, sizeof c->delivered, sw_c);
     }
     return consumed;
 }
@@ -767,11 +786,42 @@ static int off_join(char *dst, size_t cap, const char *a, const char *b) {
  * two are the same text to the person, which is the invariant §4 is about.
  * Applied only to the side that declined: a consumed BackSpace is that driver's
  * own edit and already shows in its preedit. */
+static size_t off_prev_cp(const char *s, size_t end, uint32_t *cp) {
+    if (!end) return 0;
+    size_t i = end - 1;
+    while (i > 0 && ((unsigned char)s[i] & 0xc0) == 0x80) i--;
+    unsigned char b = (unsigned char)s[i];
+    size_t n = end - i;
+    uint32_t v = b < 0x80 ? b : n == 2 ? (b & 0x1f) : n == 3 ? (b & 0x0f) : (b & 0x07);
+    for (size_t k = 1; k < n && i + k < end; k++) v = (v << 6) | ((unsigned char)s[i + k] & 0x3f);
+    *cp = v;
+    return i;
+}
+static bool off_is_cho(uint32_t c) { return (c >= 0x1100 && c <= 0x115f) || (c >= 0xa960 && c <= 0xa97c); }
+static bool off_is_jung(uint32_t c) { return (c >= 0x1161 && c <= 0x11a7) || (c >= 0xd7b0 && c <= 0xd7c6); }
+static bool off_is_jong(uint32_t c) { return (c >= 0x11a8 && c <= 0x11ff) || (c >= 0xd7cb && c <= 0xd7fb); }
+
+/* The client sees a frontend's modern precomposed syllable; the engine emits the
+ * conjoining jamo group (issue #239), so a declared BackSpace removes one whole
+ * syllable group, not one jamo codepoint. */
 static void off_client_delete(char *s) {
-    size_t n = strlen(s);
-    while (n > 0 && ((unsigned char)s[n - 1] & 0xc0) == 0x80) n--;
-    if (n > 0) n--; /* the lead byte, or the single byte of an ASCII character */
-    s[n] = 0;
+    size_t end = strlen(s);
+    if (!end) return;
+    uint32_t c1 = 0, c2 = 0;
+    size_t p1 = off_prev_cp(s, end, &c1);
+    size_t cut = p1;
+    if (off_is_jong(c1)) {
+        size_t p2 = off_prev_cp(s, p1, &c2);
+        if (off_is_jung(c2)) {
+            uint32_t c3 = 0;
+            size_t p3 = off_prev_cp(s, p2, &c3);
+            if (off_is_cho(c3)) cut = p3;
+        }
+    } else if (off_is_jung(c1)) {
+        size_t p2 = off_prev_cp(s, p1, &c2);
+        if (off_is_cho(c2)) cut = p2;
+    }
+    s[cut] = 0;
 }
 
 static void off_free(off_case *c) {
@@ -1549,10 +1599,12 @@ int main(int argc, char **argv) {
         if (bl) {
             hunmin_key_result out = {0, NULL, NULL};
             consumed = hunmin_buffered_preedit_process_key(bl, key, shift ? 1 : 0, &out) != 0;
-            /* Borrowed until the next layer call; the printing below makes no
-             * such call, and both strings are used once, in order. */
-            commit_text = out.commit ? out.commit : "";
-            preedit_text = out.preedit ? out.preedit : "";
+            /* Borrowed until the next layer call; convert as the frontend does. */
+            static char cconv[1024], pconv[1024];
+            precompose_to(cconv, sizeof cconv, out.commit);
+            precompose_to(pconv, sizeof pconv, out.preedit);
+            commit_text = cconv;
+            preedit_text = pconv;
         } else {
             if (shift) consumed = hunmin_ic_process_key(ic, key, 1);
             else consumed = hunmin_ic_process(ic, key);

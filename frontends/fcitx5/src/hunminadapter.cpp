@@ -38,6 +38,20 @@ namespace fcitx {
 
 namespace {
 
+/* The engine emits conjoining jamo (issue #239); fcitx5 delivers modern
+ * precomposed syllables, so every layer string goes through this conversion. */
+std::string precomposed(const char *s) {
+    if (!s || !*s) return {};
+    size_t n = std::strlen(s) + 1;
+    std::string out(n, '\0');
+    int len = hunmin_text_precompose(s, &out[0], n);
+    if (len < 0) return std::string(s);
+    out.resize(static_cast<size_t>(len));
+    return out;
+}
+
+std::string precomposed(const std::string &s) { return precomposed(s.c_str()); }
+
 /* The stored special-function modifier overrides (#375): an empty option means
  * "nothing stored", so the engine's ruled default stays in force; otherwise the
  * named modifier bits replace it on the fresh layer through the engine's own
@@ -262,8 +276,8 @@ public:
      * preedit that produced it and must not leak across focus changes. */
     bool openCandidates() {
         candidateReverse_ = false;
-        const char *shown = hunmin_buffered_preedit_display(preedit_);
-        if (shown && *shown) {
+        const std::string shown = precomposed(hunmin_buffered_preedit_display(preedit_));
+        if (!shown.empty()) {
             if (!conversion_) {
                 conversion_ = hunmin_conversion_new(engine_->ctx());
             }
@@ -271,7 +285,7 @@ public:
                 return false;
             }
             /* The core owns the FE21 round and its split. */
-            candidateCount_ = hunmin_conversion_begin(conversion_, shown);
+            candidateCount_ = hunmin_conversion_begin(conversion_, shown.c_str());
             if (candidateCount_ <= 0) {
                 return false;
             }
@@ -364,7 +378,7 @@ public:
             return;
         }
         candidateCount_ = n;
-        candidateSource_ = hunmin_conversion_round(conversion_);
+        candidateSource_ = precomposed(hunmin_conversion_round(conversion_));
         updateCandidateList();
         updateUI();
     }
@@ -407,7 +421,7 @@ public:
     bool conversionActive() const { return conversion_ && hunmin_conversion_active(conversion_); }
 
     std::string conversionDisplay() const {
-        return conversion_ ? std::string(hunmin_conversion_display(conversion_)) : std::string();
+        return conversion_ ? precomposed(hunmin_conversion_display(conversion_)) : std::string();
     }
 
     const std::string &candidateSource() const { return candidateSource_; }
@@ -644,8 +658,8 @@ public:
          * delivers a word and switches language, reading `out.commit` after
          * that yields nothing -- measured with `hello` + a switch, the word
          * vanished from the client. Copy first. */
-        const std::string justDelivered = out.commit ? std::string(out.commit) : std::string();
-        const std::string justComposing = out.preedit ? std::string(out.preedit) : std::string();
+        const std::string justDelivered = precomposed(out.commit);
+        const std::string justComposing = precomposed(out.preedit);
         /* The judgement belongs to the word that just ended: ask before
          * anything else can start the next word. Its text joins the same
          * delivery after the word (ReqMode10: the word is already the judged
@@ -715,7 +729,7 @@ public:
          * copies `justDelivered` before this function runs: `out.commit` is
          * borrowed until the following hunmin_* call, and layout_id() below is
          * one. */
-        const std::string boundary = (out.commit && *out.commit) ? std::string(out.commit) : std::string();
+        const std::string boundary = precomposed(out.commit);
         FCITX_INFO() << "hunmin: autoswitch -> " << hunmin_buffered_preedit_layout_id(preedit_);
         updateUI();
         /* Whatever the boundary the switch performs was holding. Empty in the
@@ -765,11 +779,12 @@ public:
         if (!preedit_) {
             return;
         }
-        if (const char *s = hunmin_buffered_preedit_commit_word(preedit_); s && *s) {
+        const std::string s = precomposed(hunmin_buffered_preedit_commit_word(preedit_));
+        if (!s.empty()) {
 #ifdef HUNMIN_TRACE
-            hunmin_trace_session_flush(traceSession(), s);
+            hunmin_trace_session_flush(traceSession(), s.c_str());
 #endif
-            ic_->commitString(s);
+            ic_->commitString(s.c_str());
         }
     }
 
@@ -851,8 +866,7 @@ private:
              * still holds the round's Hangul, and showing that instead would
              * discard the rounds already chosen. */
             const std::string overridden = conversionDisplay();
-            const char *layerShown = hunmin_buffered_preedit_display(preedit_);
-            const std::string shown = !overridden.empty() ? overridden : (layerShown ? layerShown : "");
+            const std::string shown = !overridden.empty() ? overridden : precomposed(hunmin_buffered_preedit_display(preedit_));
             bool useClient = ic_->capabilityFlags().test(CapabilityFlag::Preedit);
             Text text;
             if (!shown.empty()) {

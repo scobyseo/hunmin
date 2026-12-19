@@ -69,8 +69,11 @@ Frontends map platform events (XKB keysym / Android keycode / Windows VK) to
 ```json
 {"schemaVersion":1,"id":"modern","source":"...","items":[{"a":"ᄅ","b":"ᄀ","r":"ᆰ"}]}
 ```
-Jamo-pair → result rules; `(a,b)` unique. Slot context (which pairs are cho/comp/jong) is
-applied by the engine the same way libhangul applies its tables. Bundled v0:
+Jamo-pair → result rules; `(a,b)` may appear more than once when two tables give
+results in different jamo slots (sin3-p2-yet's mix/ohi `(ᄇ,ᄉ)` -> `ᆹ` and `ᄡ`).
+The engine keeps every row and selects the result whose slot matches the slot
+being filled (choseong/jungseong/jongseong); within one slot, table order is the
+precedence (issue #239). Bundled v0:
 `modern` (libhangul default), `modern-full` (libhangul yetgeul set),
 `ahn`, `romaja` (extracted from libhangul's C arrays — upstream ships no XML for them).
 

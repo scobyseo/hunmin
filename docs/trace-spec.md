@@ -266,14 +266,18 @@ not a frontend that fails. Three facts, each measured rather than assumed:
   `h`, `he`, `hel` as preedit and committing the word at the space). A case for x11 is
   therefore ONE word whose syllables only finalise at the boundary; the per-layout
   traces are `words-<layout>.trace.in` for exactly this reason.
-- **android carries Shift two ways, and a case must say which it means.** A letter
-  carries its own case (`keycode` of `T` is the shifted `t`), and a shifted SYMBOL —
-  which has no case — is named by `"shift": true` (or `mods` bit `0x01`, the bit the
-  arrow-selection corpus already used); the emitter feeds `hunmin_ic_process_key`,
-  the explicit-modifier entry, for the latter. Its output echoes the `in` it was
-  given, field for field. It reads the expectation verbatim from the `.in` and
-  replays through `hunmin_ic`, so mid-word commits are fine, and it resets its input
-  context at a case separator, so a batch file is one ctest here too.
+- **android uses AOSP KEYCODE_* plus META_SHIFT_ON.** Letters and digits carry
+  their platform keycode (`KEYCODE_A`=29, `KEYCODE_1`=8), and uppercase letters
+  or shifted symbols carry the base key's keycode with `mods` bit `0x01`
+  (`KeyEvent.META_SHIFT_ON`). The generator resolves a golden's `"shift": true`
+  into that shifted character before building the event. The plain-Java runner
+  (`tools/android-trace-emit/org/hunmin/ime/TraceEmit.java`, issue #410) builds
+  the shared buffered layer and applies the same AOSP keycode-to-US-QWERTY base,
+  CapsLock option and modifier-chord classification `HunminAdapter.onKey` uses,
+  instead of calling `hunmin_ic_process` directly; it validates the observed
+  commit/preedit/consumed against the `.in` and resets the layer at each case
+  separator, so a batch file is one ctest here too. It does not instantiate the
+  Kotlin adapter — E1 remains that adapter's unit tier.
 - **win32 case separator `options`** — a case separator may carry an `options` object
   (`{"meta": {"case": "...", "options": {"w": 0}}}`) whose keys are engine
   option names (`w`, `W`, `z`, `h`, `H`) and values are 0/1. The runner
@@ -300,7 +304,7 @@ Android conformance suite inside `dpkg-buildpackage`, green in every local run:
 - **stdout is JSONL only.** `trace-check.py` parses the runner's *entire* stdout as
   records; one progress line from a nested build step fails every case. A runner that
   invokes another tool for setup must route that tool's human output to stderr
-  (`build-host-jni.sh`'s ldd proof, `tools/android-trace-emit.sh:84`).
+  (`build-host-jni.sh`'s ldd proof is redirected by `tools/android-trace-emit.sh`).
 - **stdout is UTF-8 by declaration, not by locale.** The JVM does not follow Python's
   PEP 540 coercion: under `LC_ALL=C` — which `debian/rules` exports — Java's default
   stdout charset mangles every non-ASCII preedit into `?` while the JSON still parses.

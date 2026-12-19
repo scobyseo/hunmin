@@ -753,7 +753,7 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
          * discarded before it was read). */
         size_t committedLen = 0;
         if (out.commit && *out.commit) {
-            const std::wstring committed = HunminUtf8ToWide(out.commit);
+            const std::wstring committed = HunminUtf8ToWidePrecomposed(out.commit);
             committedLen = committed.size();
             InsertText(pic, committed);
         }
@@ -767,8 +767,8 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
          * are copied first: ApplyJudgement makes engine calls, and out.commit /
          * out.preedit are borrowed until the next one. */
 #ifdef HUNMIN_TRACE
-        const std::string commitCopy = out.commit ? out.commit : "";
-        const std::string preeditCopy = out.preedit ? out.preedit : "";
+        const std::string commitCopy = HunminPrecompose(out.commit);
+        const std::string preeditCopy = HunminPrecompose(out.preedit);
 #endif
         const std::string switched = ApplyJudgement(pic);
 #ifdef HUNMIN_TRACE
@@ -783,7 +783,7 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
      * boundary. Inserting whatever came back covers both without the adapter
      * knowing which unit is in use. */
     if (out.commit && *out.commit)
-        InsertText(pic, HunminUtf8ToWide(out.commit));
+        InsertText(pic, HunminUtf8ToWidePrecomposed(out.commit));
     hunmin_logger.log(" consumed, display len=%zu preedit=%s\n", ComposeDisplay().size(), out.preedit ? out.preedit : "");
     /* SPEC-MODES ReqMode4: a consumed symbol is a word boundary, so a
      * consumed key CAN deliver the word here -- and the layer judged it in
@@ -793,8 +793,8 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
      * commits, a cap flush) answer -1 and this call does nothing -- the same
      * contract the declined path and BoundaryFlush already rely on. */
 #ifdef HUNMIN_TRACE
-    const std::string commitCopy = out.commit ? out.commit : "";
-    const std::string preeditCopy = out.preedit ? out.preedit : "";
+    const std::string commitCopy = HunminPrecompose(out.commit);
+    const std::string preeditCopy = HunminPrecompose(out.preedit);
 #endif
     std::string switched;
     if (out.commit && *out.commit)

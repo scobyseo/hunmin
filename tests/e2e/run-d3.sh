@@ -998,14 +998,14 @@ expected_stream() { # $1=layout $2=keys
     keys=$(sim_keys "$2")
     "$SIM" --data "$DATA" --layout "$1" --keys "$keys" $(sim_layer_args) --trace |
         python3 -c '
-import json, sys
+import json, sys, unicodedata
 word = ""
 for line in sys.stdin:
     o = json.loads(line)
     if o.get("consumed", True):
         word += o.get("commit", "")
         continue
-    boundary = word + o.get("commit", "")
+    boundary = unicodedata.normalize("NFC", word + o.get("commit", ""))
     word = ""
     if boundary:
         print("COMMIT:" + boundary)
@@ -1056,7 +1056,7 @@ expected_text() { # $1=layout $2=keys
     # tools/d3-expectation-test.sh pins all eight measured values.
     "$SIM" --data "$DATA" --layout "$1" --keys "$keys" $(sim_layer_args) --trace | \
         python3 -c '
-import json, sys
+import json, sys, unicodedata
 buf = []
 word = ""
 preedit = ""
@@ -1080,7 +1080,7 @@ if word:
     buf.append(word)
 if preedit:
     buf.append(preedit)
-print("TEXT:" + "".join(buf))
+print("TEXT:" + unicodedata.normalize("NFC", "".join(buf)))
 '
 }
 
@@ -1109,11 +1109,11 @@ print("TEXT:" + "".join(buf))
 expected_commits() { # $1=layout $2=keys
     "$SIM" --data "$DATA" --layout "$1" --keys "$2" $(sim_layer_args) --trace |
         python3 -c '
-import json, sys
+import json, sys, unicodedata
 for line in sys.stdin:
     o = json.loads(line)
     if o.get("commit"):
-        print("COMMIT:" + o["commit"])
+        print("COMMIT:" + unicodedata.normalize("NFC", o["commit"]))
 '
 }
 

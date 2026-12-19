@@ -159,7 +159,7 @@ TEST_F(CandidateTest, EscClosesAndTypingContinues) {
      * the preedit grows (engine composes; the exact glyph is the
      * engine's business, asserted nonempty). */
     Key('d');
-    std::string now(hunmin_buffered_preedit_composing(Snap().layer));
+    std::string now = utf8(Snap().composing);
     EXPECT_FALSE(now.empty()) << "case 7: preedit empty after resuming typing";
     AssertNoInsert("case 7 (resumed typing)");
     Teardown();
@@ -359,7 +359,7 @@ TEST_F(CandidateTest, FallbackCommitReplacesOnlyTheLastSyllable) {
 TEST_F(CandidateTest, ZeroAndZeroPassesThrough) {
     Begin();
     Type("qnpfrqnpfr");
-    EXPECT_EQ(utf8(Snap().finished) + std::string(hunmin_buffered_preedit_composing(Snap().layer)), std::string("\xEB\xB7\x81\xEB\xB7\x81"))
+    EXPECT_EQ(utf8(Snap().finished) + utf8(Snap().composing), std::string("\xEB\xB7\x81\xEB\xB7\x81"))
         << "case 17: composed buffer is not 뷁뷁";
     AssertPreedit("\xEB\xB7\x81", "case 17");
     BOOL testEat = TRUE, eat = TRUE;

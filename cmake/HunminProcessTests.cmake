@@ -19,7 +19,12 @@ if(HUNMIN_SHELL_SCRIPTS AND SHELLCHECK_EXECUTABLE)
 else()
   hunmin_add_test(NAME shell-lint COMMAND ${CMAKE_COMMAND} -E echo "shell-lint did not run: shellcheck not found, or no shell scripts matched. An absent linter is not a clean tree (the same rule the pyright assertion row follows)." LABELS guard TIMEOUT 300)
 endif()
+set_tests_properties(shell-lint PROPERTIES COST 10.2)
 hunmin_add_test(NAME docs-lint COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/docs-lint.py --build-dir ${CMAKE_CURRENT_BINARY_DIR} LABELS tier-G slow guard)
+# COST is in measured seconds from the 2026-12-18 linux CI run; ctest -j runs
+# tests in descending COST, and a fresh CI build dir has no history to learn
+# from (measured 2026-12-19, issue #410).
+set_tests_properties(docs-lint PROPERTIES COST 19.4)
 hunmin_add_test(NAME req-map COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/req-map-check.py --build-dir ${CMAKE_CURRENT_BINARY_DIR} LABELS tier-G)
 hunmin_add_test(NAME modes-corpus-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/build-modes-corpus.py --selfcheck --out ${CMAKE_CURRENT_SOURCE_DIR}/tests/modes-corpus LABELS tier-G SKIP_RETURN_CODE 77)
 set(HUNMIN_TOOLS_TEST_ARGS "")
@@ -27,6 +32,7 @@ if(HUNMIN_TOOLS_BIN)
   set(HUNMIN_TOOLS_TEST_ARGS --native-tools ${HUNMIN_TOOLS_BIN})
 endif()
 hunmin_add_test(NAME modes-metrics-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/modes-metrics.py --selfcheck --lib $<TARGET_FILE:hunmin> --sim $<TARGET_FILE:hunmin-sim> --keytable ${CMAKE_CURRENT_BINARY_DIR}/sin3-p2.keytable.json ${HUNMIN_TOOLS_TEST_ARGS} LABELS tier-G SKIP_RETURN_CODE 77)
+set_tests_properties(modes-metrics-selfcheck PROPERTIES COST 2.0)
 # INDICATOR-no-net-loss/INDICATOR-pool-capture are graded from a metrics report by autoswitch-gates.py; the checker's
 # own guards need no corpus and no built engine (issue #291).
 hunmin_add_test(NAME modes-gates-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/autoswitch-gates.py --selfcheck LABELS tier-G)

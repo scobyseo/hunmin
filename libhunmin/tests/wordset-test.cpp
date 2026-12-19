@@ -704,7 +704,7 @@ TEST_F(WordSetTest, PerKeyTimingInLatinModeShowsHangulForEnglishThenReturns) {
 
     std::vector<std::string> per_key_shown;
     const std::string per_key = run(1, &per_key_shown);
-    const std::vector<std::string> expected = {"E", "En", "Eng", "뚜히", "Engli", "Englis", "English", ""};
+    const std::vector<std::string> expected = {"E", "En", "Eng", "뚜히", "Engli", "Englis", "English", ""};
     EXPECT_EQ(expected, per_key_shown) << "the per-key display of `english` in Latin mode, key by key";
     EXPECT_EQ("English", per_key) << "the flash is display only: the delivered word is unchanged";
 
@@ -818,7 +818,7 @@ TEST_F(WordSetTest, TheHoldDelaysAGenuineFlipAndKeepsTheFlashOutOfTheE1Direction
     ASSERT_GT(a.size(), 3u);
     ASSERT_GT(b.size(), 4u);
     EXPECT_EQ("hell", a[3]) << "hold 0 shows the Latin reading at the key the judgement first says so";
-    EXPECT_EQ("ㅗ디ㅣ", b[3]) << "hold 1 keeps the mode's rendering at that key";
+    EXPECT_EQ("ㅗ디ㅣ", b[3]) << "hold 1 keeps the mode's rendering at that key";
     EXPECT_EQ("hello", b[4]) << "and adopts it at the next agreeing key";
     EXPECT_EQ(1, display_changes_of(a));
     EXPECT_EQ(1, display_changes_of(b)) << "the genuine flip is not lost, only delayed";
@@ -837,7 +837,7 @@ TEST_F(WordSetTest, TheHoldDelaysAGenuineFlipAndKeepsTheFlashOutOfTheE1Direction
     const std::vector<std::string> d = display_run(latin_held, "english ");
     ASSERT_GT(c.size(), 3u);
     ASSERT_GT(d.size(), 3u);
-    EXPECT_EQ("두히", c[3]) << "the flash issue #221 observed (lower-case keys; the shifted "
+    EXPECT_EQ("두히", c[3]) << "the flash issue #221 observed (lower-case keys; the shifted "
                                 "first key of that test's `English` reads 뚜히)";
     EXPECT_EQ("engl", d[3]) << "held: the screen stays in the mode's language";
     EXPECT_EQ(0, display_changes_of(d));
@@ -1028,6 +1028,30 @@ TEST_F(WordSetTest, WhatTheJudgementCannotDecideItDeclines) {
     ASSERT_NE(per_syllable, nullptr);
     EXPECT_EQ(-1, type_and_judge(per_syllable, "hello ").mode) << "per-syllable delivery has already handed the word over syllable by syllable";
     hunmin_buffered_preedit_free(per_syllable);
+}
+
+TEST_F(WordSetTest, BackspaceDeletesKeysFromTheJudgementAndCommitReplay) {
+    /* Issue #398: a BackSpace consumed while a syllable is in flight edits the
+     * composing word. Its deleted keys must not remain in the judgement or commit
+     * replay: `go` on dubeolsik is 해, one BackSpace leaves ㅎ; `the` is 솓, two
+     * BackSpaces leave ㅅ. Before the fix the Latin replay kept "go"/"the", judged
+     * Latin, delivered the deleted text and switched the mode. */
+    struct Case {
+        const char *keys;
+        const char *remaining;
+    } cases[] = {
+        {"go\b ", "\xE3\x85\x8E"},    /* ㅎ */
+        {"the\b\b ", "\xE3\x85\x85"}, /* ㅅ */
+    };
+    for (const Case &c : cases) {
+        hunmin_buffered_preedit *l = pair_layer(ctx_, 1);
+        ASSERT_NE(l, nullptr);
+        const WordRun r = type_and_judge(l, c.keys);
+        EXPECT_EQ(c.remaining, r.commit) << c.keys << ": only the keys still composing are delivered";
+        EXPECT_EQ(-1, r.mode) << c.keys << ": deleted keys must not trigger a judgement";
+        EXPECT_EQ(HUNMIN_LANGUAGE_HANGUL, hunmin_buffered_preedit_language(l)) << c.keys;
+        hunmin_buffered_preedit_free(l);
+    }
 }
 
 /* ---------------------------------- a file the schema forbids (#173)

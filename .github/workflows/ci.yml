@@ -241,6 +241,15 @@ jobs:
           key: ${{ runner.os }}-gradle-${{ hashFiles('frontends/android/gradle.properties', 'frontends/android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             ${{ runner.os }}-gradle-
+      - name: Restore the Gradle build cache (content-keyed)
+        id: gradle-build-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches/build-cache-1
+          key: ${{ runner.os }}-gradle-build-${{ hashFiles('frontends/android/gradle.properties', 'frontends/android/gradle/wrapper/gradle-wrapper.properties', 'frontends/android/build.gradle.kts', 'frontends/android/settings.gradle.kts', 'frontends/android/app/build.gradle.kts', 'frontends/android/keymaps/build.gradle.kts', 'frontends/android/testeditor/build.gradle.kts', 'frontends/android/app/src/**', 'frontends/android/keymaps/src/**', 'frontends/android/testeditor/src/**', 'frontends/android/app/proguard-rules.pro') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-build-
       - name: Install pyright (docs-lint asserts tools/ is clean)
         # The M5-CLOSED assertion row runs `pyright tools/` inside docs-lint;
         # without the tool it fails with FileNotFoundError (measured on CI
@@ -285,6 +294,7 @@ jobs:
         # passed too; issue #322 removed the fcitx5 source build and its cache.)
         env:
           HUNMIN_CI_CACHE_GRADLE: ${{ steps.gradle-cache.outputs.cache-hit || 'miss' }}
+          HUNMIN_CI_CACHE_GRADLE_BUILD: ${{ steps.gradle-build-cache.outputs.cache-hit || 'miss' }}
         run: ./tools/ci-env-snapshot.sh build | tee ci-env-snapshot.txt
       # -j4, measured 2026-10-14 for issue #59. On this host the same suite is
       # 189.76 s serial and 47.82 s at -j16, and the serial ctest alone is 269 s
@@ -557,6 +567,7 @@ jobs:
       # version, which is what makes a single dependency bump a hit rather than
       # a miss.
       - name: Restore the Gradle cache
+        id: gradle-cache
         uses: actions/cache@v6
         with:
           path: |
@@ -565,6 +576,15 @@ jobs:
           key: ${{ runner.os }}-gradle-${{ hashFiles('frontends/android/gradle.properties', 'frontends/android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             ${{ runner.os }}-gradle-
+      - name: Restore the Gradle build cache (content-keyed)
+        id: gradle-build-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches/build-cache-1
+          key: ${{ runner.os }}-gradle-build-${{ hashFiles('frontends/android/gradle.properties', 'frontends/android/gradle/wrapper/gradle-wrapper.properties', 'frontends/android/build.gradle.kts', 'frontends/android/settings.gradle.kts', 'frontends/android/app/build.gradle.kts', 'frontends/android/keymaps/build.gradle.kts', 'frontends/android/testeditor/build.gradle.kts', 'frontends/android/app/src/**', 'frontends/android/keymaps/src/**', 'frontends/android/testeditor/src/**', 'frontends/android/app/proguard-rules.pro') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-build-
 
       - name: Enable KVM
         run: |
@@ -626,23 +646,27 @@ jobs:
           cd frontends/android
           ./gradlew --no-daemon assembleDebug
 
-      - name: Tier E0 + E1 (engine on device, adapter in the JVM)
-        # No emulator needed for either: E0 pushes the engine and the goldens
-        # over adb, and E1 is a JVM test. This step is what catches a broken
-        # build before the expensive boot below.
+      - name: Tier E1 (adapter in the JVM, no device)
+        # No emulator needed here: E1 is a JVM test. This step catches a broken
+        # build before the expensive boot below. E0 is deliberately NOT here:
+        # engine-android-goldens pushes the engine and goldens over adb and
+        # returns 77 when no device is attached, so running it before the boot
+        # below made it a permanent skip (measured 2026-12-18). It runs after
+        # the boot, below. android-mutations is also NOT here: it is a slow
+        # sandbox build and a stale mutation anchor must not stop the device
+        # tiers from running -- it runs after E0/E2 at the end of the job.
         #
-        # Measured 2026-10-14 for issue #59: this is the SECOND run of exactly
-        # these two tests -- the linux job ran them at 148.38 s and 84.31 s
-        # because the runner image ships an Android SDK the workflow never
-        # installs, so the CMakeLists.txt:192 guard fires there too. The linux
-        # job's copy is not removed by this change (option A in
-        # docs/CI-TIMING.md was measured and left as a maintainer call, because
-        # excluding tier E1 from linux makes `linux` green while the android job
-        # -- the only other place E1 runs -- is the one that failed at the SDK
-        # step in run 38428978810). What IS fixed here is that both copies are
-        # now warm: the Gradle cache restored above makes each ~23 s instead of
-        # ~148 s.
-        run: ctest --test-dir build -j4 -R "engine-android-goldens|engine-android-e1|android-mutations" --output-on-failure
+        # Measured 2026-10-14 for issue #59: this is the SECOND run of the unit
+        # tier -- the linux job ran it at 148.38 s because the runner image
+        # ships an Android SDK the workflow never installs, so the
+        # CMakeLists.txt:192 guard fires there too. The linux job's copy is not
+        # removed by this change (option A in docs/CI-TIMING.md was measured and
+        # left as a maintainer call, because excluding tier E1 from linux makes
+        # `linux` green while the android job -- the only other place E1 runs --
+        # is the one that failed at the SDK step in run 38428978810). What IS
+        # fixed here is that the copy is warm: the Gradle cache restored above
+        # makes it ~23 s instead of ~148 s.
+        run: ctest --test-dir build -j4 -R "^engine-android-e1$" --output-on-failure
 
       - name: Free disk space for emulator
         run: |
@@ -674,6 +698,17 @@ jobs:
           done
           test "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 || { echo "Emulator failed to boot"; kill $EMULATOR_PID 2>/dev/null; exit 1; }
 
+      - name: Tier E0 (engine on device, goldens through libhunmin on bionic)
+        # Runs AFTER the boot: the script pushes the host-built hunmin-sim,
+        # libhunmin.so, the data tree and tests/golden/ over adb and diffs on
+        # the device. Before 2026-12-18 this was part of the pre-boot step and
+        # skipped rc 77 on every run; the tier exists because glibc and bionic
+        # disagreed on compose-row dedup, so a host run cannot replace it.
+        # It has no wall-clock measurement yet (timeout 600 s in CMake); the
+        # scheduled android job's 45-minute ceiling bounds it, and the first
+        # run records the real cost.
+        run: ctest --test-dir build -j4 -R "^engine-android-goldens$" --output-on-failure
+
       - name: Tier E2 (the APK, typed into with real key events)
         # The assertion is the committed text read out of a real EditText with
         # uiautomator, not anything hunmin logged -- see docs/TESTING.md.
@@ -689,6 +724,14 @@ jobs:
         # (a fresh AVD), so the script's snapshot/restore is a no-op here.
         run: ./tools/android-espresso.sh
 
+      - name: Tier E1 mutation self-test (after device tiers)
+        # Kept last so a stale mutation pattern cannot block E0/E2: the sandbox
+        # runs E1 once per planted mutation (~2 min). `if: always()` means it
+        # also runs when an earlier tier failed, so the mutation report is never
+        # missing just because the device round went red.
+        if: always()
+        run: ctest --test-dir build -j4 -R "^android-mutations$" --output-on-failure
+
       - name: Emulator log on failure
         # Quoted, and it matters: unquoted, YAML 1.1 parses `failure()` as the
         # boolean True and GitHub rejects the whole workflow with "Invalid
@@ -697,7 +740,7 @@ jobs:
         # this way, so no CI job has executed even once.
         if: "${{ failure() }}"
         run: |
-          adb logcat -d 2>/dev/null | tail -300 || true
+          timeout 15s adb logcat -d 2>/dev/null | tail -300 || true
 
   # Issue #8: the linux job runs ctest and hunmin-doctor; it does not package,
   # and the android job runs assembleDebug. Neither 0.1 artefact was ever built
@@ -790,6 +833,7 @@ jobs:
       # revisited, at which point this is what makes the difference between
       # 324 s and 25 s.
       - name: Restore the Gradle cache
+        id: gradle-cache
         uses: actions/cache@v6
         with:
           path: |
@@ -798,6 +842,15 @@ jobs:
           key: ${{ runner.os }}-gradle-${{ hashFiles('frontends/android/gradle.properties', 'frontends/android/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             ${{ runner.os }}-gradle-
+      - name: Restore the Gradle build cache (content-keyed)
+        id: gradle-build-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches/build-cache-1
+          key: ${{ runner.os }}-gradle-build-${{ hashFiles('frontends/android/gradle.properties', 'frontends/android/gradle/wrapper/gradle-wrapper.properties', 'frontends/android/build.gradle.kts', 'frontends/android/settings.gradle.kts', 'frontends/android/app/build.gradle.kts', 'frontends/android/keymaps/build.gradle.kts', 'frontends/android/testeditor/build.gradle.kts', 'frontends/android/app/src/**', 'frontends/android/keymaps/src/**', 'frontends/android/testeditor/src/**', 'frontends/android/app/proguard-rules.pro') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-build-
       - name: Install pyright (debian/rules runs docs-lint, which asserts tools/ is clean)
         # python3-pil comes from this job's apt step, for the reason given at the
         # linux job's install step: pyright resolves imports in the interpreter it

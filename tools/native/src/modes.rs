@@ -72,6 +72,8 @@ type Reset = unsafe extern "C" fn(*mut c_void);
 type LoadEnglish = unsafe extern "C" fn(*mut c_void) -> c_int;
 type SetOption =
     unsafe extern "C" fn(*mut c_void, *const c_char, c_int) -> u8;
+type Precompose =
+    unsafe extern "C" fn(*const c_char, *mut c_char, usize) -> c_int;
 
 struct Engine {
     _lib: libloading::Library,
@@ -87,6 +89,7 @@ struct Engine {
     reset: Reset,
     load_english: LoadEnglish,
     set_option: SetOption,
+    precompose: Precompose,
 }
 
 unsafe fn load_sym<T: Copy>(
@@ -127,6 +130,7 @@ impl Engine {
                     b"hunmin_buffered_preedit_load_english_shipped\0",
                 )?,
                 set_option: load_sym(&lib, b"hunmin_buffered_preedit_set_option\0")?,
+                precompose: load_sym(&lib, b"hunmin_text_precompose\0")?,
                 _lib: lib,
                 ctx: std::ptr::null_mut(),
             }
@@ -201,6 +205,30 @@ fn decode(p: *const c_char) -> String {
 }
 
 impl Layer<'_> {
+    /* The engine emits conjoining jamo (issue #239); the frontend-facing
+     * replay converts to modern precomposed syllables, as every adapter does. */
+    fn decode_ui(&self, p: *const c_char) -> String {
+        if p.is_null() {
+            return String::new();
+        }
+        let raw = decode(p);
+        if raw.is_empty() {
+            return raw;
+        }
+        let mut out = vec![0u8; raw.len() + 1];
+        let n = unsafe {
+            (self.engine.precompose)(
+                p,
+                out.as_mut_ptr() as *mut c_char,
+                out.len(),
+            )
+        };
+        if n < 0 {
+            return raw;
+        }
+        String::from_utf8_lossy(&out[..n as usize]).into_owned()
+    }
+
     fn key(&self, base: u32, shift: u32) -> (i32, String, String) {
         let mut out = KeyResult {
             consumed: 0,
@@ -209,7 +237,7 @@ impl Layer<'_> {
         };
         let consumed =
             unsafe { (self.engine.process_key)(self.h, base, shift, &mut out) };
-        (consumed, decode(out.commit), decode(out.preedit))
+        (consumed, self.decode_ui(out.commit), self.decode_ui(out.preedit))
     }
 
     fn judgement(&self) -> i32 {
@@ -223,7 +251,7 @@ impl Layer<'_> {
             preedit: std::ptr::null(),
         };
         unsafe { (self.engine.toggle_language)(self.h, &mut out) };
-        decode(out.commit)
+        self.decode_ui(out.commit)
     }
 
     fn reset(&self) {

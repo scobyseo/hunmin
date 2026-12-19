@@ -58,12 +58,39 @@ std::vector<Key> keys_of(const std::string &s) {
  * instead of over the commit/preedit split. A key a driver DECLINES is the
  * CLIENT's edit, because the engine never sees it: a BackSpace removes the last
  * code point, a printable key is inserted. */
+uint32_t cp_at_prev(const std::string &s, size_t end, size_t *start) {
+    size_t i = end - 1;
+    while (i > 0 && ((unsigned char)s[i] & 0xC0) == 0x80) i--;
+    unsigned char b = (unsigned char)s[i];
+    size_t n = end - i;
+    uint32_t v = b < 0x80 ? b : n == 2 ? (b & 0x1f) : n == 3 ? (b & 0x0f) : (b & 0x07);
+    for (size_t k = 1; k < n && i + k < end; k++) v = (v << 6) | ((unsigned char)s[i + k] & 0x3f);
+    *start = i;
+    return v;
+}
+bool cp_is_cho(uint32_t c) { return (c >= 0x1100 && c <= 0x115f) || (c >= 0xa960 && c <= 0xa97c); }
+bool cp_is_jung(uint32_t c) { return (c >= 0x1161 && c <= 0x11a7) || (c >= 0xd7b0 && c <= 0xd7c6); }
+bool cp_is_jong(uint32_t c) { return (c >= 0x11a8 && c <= 0x11ff) || (c >= 0xd7cb && c <= 0xd7fb); }
+
+/* The client sees precomposed syllables on a frontend (issue #239 converts the
+ * engine's conjoining jamo), so one declared BackSpace removes one syllable
+ * group, not one jamo codepoint. */
 void drop_last_code_point(std::string &s) {
     if (s.empty()) return;
-    size_t i = s.size();
-    while (i > 0 && ((unsigned char)s[i - 1] & 0xC0) == 0x80) i--;
-    if (i > 0) i--;
-    s.erase(i);
+    size_t p1 = 0, p2 = 0, p3 = 0;
+    uint32_t c1 = cp_at_prev(s, s.size(), &p1);
+    size_t cut = p1;
+    if (cp_is_jong(c1)) {
+        uint32_t c2 = cp_at_prev(s, p1, &p2);
+        if (cp_is_jung(c2)) {
+            uint32_t c3 = cp_at_prev(s, p2, &p3);
+            if (cp_is_cho(c3)) cut = p3;
+        }
+    } else if (cp_is_jung(c1)) {
+        uint32_t c2 = cp_at_prev(s, p1, &p2);
+        if (cp_is_cho(c2)) cut = p2;
+    }
+    s.erase(cut);
 }
 
 void client_edit(std::string &document, uint32_t base) {
@@ -237,7 +264,7 @@ TEST_F(LayerTest, SyllableModeCommitsEachFinalisedSyllable) {
  * client receives. Nothing is committed at any point. */
 TEST_F(LayerTest, BackspaceEditsTheComposingWordAndNeverCommitsIt) {
     /* Four keys type 가가, then four BackSpaces walk it back down. */
-    const char *kExpectedPreedit[] = {"ㄱ", "가", "각", "가가", "가ㄱ", "가", "", ""};
+    const char *kExpectedPreedit[] = {"ㄱ", "가", "각", "가가", "가ㄱ", "가", "", ""};
     const int kExpectedEaten[] = {1, 1, 1, 1, 1, 1, 1, 0};
 
     hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(ctx_, "dubeolsik", nullptr, HUNMIN_COMMIT_AT_BOUNDARY);
@@ -347,7 +374,7 @@ TEST_F(LayerTest, TheCapCommitsTheFirstHalfAndLosesNothing) {
     std::string sequence, expected;
     for (int i = 0; i < kSyllables; ++i) {
         sequence += "dks";
-        expected += "안";
+        expected += "안";
     }
 
     hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(ctx_, "dubeolsik", nullptr, HUNMIN_COMMIT_AT_BOUNDARY);
@@ -425,7 +452,7 @@ TEST_F(LayerTest, TheCapIsConfigurableAndZeroMeansNoCap) {
     EXPECT_GT(flushes_small, 0u) << "a 64 B cap never flushed a 600 B word";
     EXPECT_LE(largest_small, 64u) << "the 64 B cap did not bound the preedit";
     EXPECT_EQ(flushes_none, 0u) << "0 must mean no cap, and nothing else";
-    EXPECT_EQ(largest_none, 600u) << "0 must let the word grow as it did before the ruling";
+    EXPECT_EQ(largest_none, 1800u) << "0 must let the word grow as it did before the ruling";
     /* A rejected value changes nothing: the option is bytes, not a sign. */
     hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(ctx_, "dubeolsik", nullptr, HUNMIN_COMMIT_AT_BOUNDARY);
     ASSERT_NE(l, nullptr);
@@ -698,7 +725,7 @@ TEST_F(LayerTest, TheSymbolEndsTheWordSoTheJudgementRunsBeforeIt) {
     }
     hunmin_key_result out{};
     EXPECT_EQ(1, hunmin_buffered_preedit_process_key(l, (uint32_t)'.', 0, &out));
-    EXPECT_EQ(std::string(out.commit ? out.commit : ""), "음.") << "the symbol stays in the text";
+    EXPECT_EQ(std::string(out.commit ? out.commit : ""), "음.") << "the symbol stays in the text";
     EXPECT_EQ(hunmin_buffered_preedit_take_judgement(l), HUNMIN_LANGUAGE_HANGUL)
         << "the judgement runs at the symbol, not after it";
     EXPECT_EQ(std::string(out.preedit ? out.preedit : ""), "") << "the word is finished";
@@ -759,12 +786,12 @@ TEST_F(LayerTest, AHangulToneMarkDoesNotEndTheWord) {
     hunmin_key_result tone{};
     ASSERT_EQ(1, hunmin_buffered_preedit_process_key(l, (uint32_t)'U', 1, &tone));
     EXPECT_STREQ(tone.commit ? tone.commit : "", "") << "a Hangul tone mark is not a word boundary";
-    EXPECT_STREQ(hunmin_buffered_preedit_display(l), "가〮") << "the tone mark stays in the composing word";
+    EXPECT_STREQ(hunmin_buffered_preedit_display(l), "가〮") << "the tone mark stays in the composing word";
     EXPECT_EQ(hunmin_buffered_preedit_take_judgement(l), -1) << "no judgement runs before the real boundary";
 
     hunmin_key_result boundary{};
     EXPECT_EQ(0, hunmin_buffered_preedit_process_key(l, (uint32_t)' ', 0, &boundary));
-    EXPECT_STREQ(boundary.commit ? boundary.commit : "", "가〮") << "the following space delivers the whole word once";
+    EXPECT_STREQ(boundary.commit ? boundary.commit : "", "가〮") << "the following space delivers the whole word once";
     hunmin_buffered_preedit_free(l);
 }
 
@@ -788,7 +815,7 @@ TEST_F(LayerTest, TakeJudgementIsConsumingAfterBoundaryDelivery) {
     hunmin_key_result boundary{};
     ASSERT_EQ(1, hunmin_buffered_preedit_process_key(l, (uint32_t)'.', 0, &boundary));
     // Delivered text for this boundary key is in boundary.commit.
-    EXPECT_STREQ("음.", boundary.commit ? boundary.commit : "");
+    EXPECT_STREQ("음.", boundary.commit ? boundary.commit : "");
     // Judgement is answered after boundary processing and consumed on read.
     EXPECT_EQ(HUNMIN_LANGUAGE_HANGUL, hunmin_buffered_preedit_take_judgement(l));
     EXPECT_EQ(-1, hunmin_buffered_preedit_take_judgement(l)) << "take_judgement is consuming/read-once";

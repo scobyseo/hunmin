@@ -49,22 +49,38 @@ static int utf8(uint32_t cp, char *o) {
     return 4;
 }
 
+/* Write one code point as JSON (escaping only the two JSON specials and \n). */
+static void put_cp_json(FILE *f, uint32_t c) {
+    if (c == '"' || c == '\\') {
+        fputc('\\', f);
+        fputc((int)c, f);
+        return;
+    }
+    if (c == '\n') {
+        fputs("\\n", f);
+        return;
+    }
+    char b[4];
+    int n = utf8(c, b);
+    for (int i = 0; i < n; i++) fputc(b[i], f);
+}
+
+/* The committed corpus is compared with hunmin's output, which is conjoining
+ * jamo (issue #239). Normalise libhangul's modern precomposed syllables to
+ * their (cho)(jung)(jong) decomposition on the way out; everything else
+ * (compatibility jamo, old jamo, ASCII, symbols) is written unchanged. */
 static void put_json_str(FILE *f, const ucschar *s) {
     fputc('"', f);
     for (; s && *s; s++) {
         uint32_t c = *s;
-        char b[4];
-        if (c == '"' || c == '\\') {
-            fputc('\\', f);
-            fputc((int)c, f);
-            continue;
+        if (c >= 0xac00 && c <= 0xd7a3) {
+            uint32_t x = c - 0xac00, t = x % 28;
+            put_cp_json(f, 0x1100 + x / 588);
+            put_cp_json(f, 0x1161 + (x % 588) / 28);
+            if (t) put_cp_json(f, 0x11a8 + t - 1);
+        } else {
+            put_cp_json(f, c);
         }
-        if (c == '\n') {
-            fputs("\\n", f);
-            continue;
-        }
-        int n = utf8(c, b);
-        for (int i = 0; i < n; i++) fputc(b[i], f);
     }
     fputc('"', f);
 }

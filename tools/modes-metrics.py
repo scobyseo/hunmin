@@ -94,6 +94,7 @@ import importlib.util
 import json
 import pathlib
 import subprocess
+import unicodedata
 import sys
 import tempfile
 from typing import Any
@@ -144,7 +145,8 @@ class KeyResult(ctypes.Structure):
 
 
 def _decode(p):
-    return p.decode("utf-8", "replace") if p else ""
+    text = p.decode("utf-8", "replace") if p else ""
+    return unicodedata.normalize("NFC", text) if text else ""
 
 
 class Layer:

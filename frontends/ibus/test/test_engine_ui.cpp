@@ -215,7 +215,13 @@ protected:
      * measured flaky under -j16, where the scheduler, not the bus, is slow. */
     void Settle(size_t before) {
         gint64 now = g_get_monotonic_time();
-        const gint64 deadline = now + 2 * G_TIME_SPAN_SECOND; /* miss, not cost */
+        /* Upper bound for a signal that never arrives (declined keys/chords
+         * publish nothing). It was 2 s, and every no-signal key paid the whole
+         * bound because nothing distinguishes "no signal" from "not arrived":
+         * a declined key waited 2 s, making this lane 19-22 s on CI (measured
+         * 2026-12-19). The private bus delivers in ~1 ms; 250 ms is ~250x that
+         * and still 1.75 s shorter per no-signal key. */
+        const gint64 deadline = now + 250 * G_TIME_SPAN_MILLISECOND;
         gint64 quiet_at = 0;
         while (now < deadline) {
             const gboolean worked = g_main_context_iteration(nullptr, FALSE);

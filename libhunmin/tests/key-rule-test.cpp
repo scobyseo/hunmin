@@ -365,7 +365,7 @@ TEST_F(KeyRuleTest, ComposingIsTheInFlightSyllableOnly) {
     /* d k s s: 안 is finished, ㄴ is in flight (measured with hunmin-sim:
      * commit 안, preedit ㄴ at the fourth key). */
     EXPECT_STREQ(hunmin_buffered_preedit_composing(l_), "ㄴ");
-    EXPECT_STREQ(hunmin_buffered_preedit_display(l_), "안ㄴ");
+    EXPECT_STREQ(hunmin_buffered_preedit_display(l_), "안ㄴ");
     EXPECT_STREQ(hunmin_buffered_preedit_composing(l_), "ㄴ") << "reading the halves must not consume";
 }
 
@@ -572,7 +572,7 @@ TEST_F(KeyRuleTest, TheHookIsDecidedBeforeTheBufferIsFed) {
      * dictionary that failed to load cannot make this case pass vacuously. */
     hunmin_key_result out{};
     for (char c : {'d', 'k'}) hunmin_buffered_preedit_process_key(l_, (uint32_t)c, 0, &out);
-    ASSERT_STREQ(hunmin_buffered_preedit_composing(l_), "아") << "premise: a syllable is in flight";
+    ASSERT_STREQ(hunmin_buffered_preedit_composing(l_), "아") << "premise: a syllable is in flight";
 
     hunmin_key_event chord = ch('d');
     chord.language_key = 1;
@@ -581,7 +581,7 @@ TEST_F(KeyRuleTest, TheHookIsDecidedBeforeTheBufferIsFed) {
     /* The rule reaches the hook although a syllable is composing, and reading it
      * changes nothing: classify() is the classifier, not a feed. */
     EXPECT_EQ(hunmin_buffered_preedit_classify(l_, &chord), HUNMIN_KEY_LANGUAGE_CHORD);
-    EXPECT_STREQ(hunmin_buffered_preedit_composing(l_), "아");
+    EXPECT_STREQ(hunmin_buffered_preedit_composing(l_), "아");
 
     hunmin_special_host host{};
     hunmin_buffered_preedit_special_host(l_, &host);
@@ -589,7 +589,7 @@ TEST_F(KeyRuleTest, TheHookIsDecidedBeforeTheBufferIsFed) {
 
     /* Nothing was fed and no word was finished: the key is not composition
      * input, and the in-flight syllable is exactly where it was. */
-    EXPECT_STREQ(hunmin_buffered_preedit_composing(l_), "아");
+    EXPECT_STREQ(hunmin_buffered_preedit_composing(l_), "아");
     EXPECT_STREQ(hunmin_buffered_preedit_delivered(l_), "") << "the press produced no text";
     EXPECT_STREQ(hunmin_buffered_preedit_latin_text(l_), "");
 

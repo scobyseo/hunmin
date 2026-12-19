@@ -159,6 +159,29 @@ Findings recorded while building them:
   the goldens were first written (`hunmin_ic_reset` not zeroing `T`) needed a
   case ending MID-tier, which none of these did; that property belongs to a
   case that deliberately stops there, not to a family of short probes.
+## Commitment normal form and slot-aware composition (issue #239, ruled 2026-12-19)
+
+The engine always composes in Unicode conjoining jamo: a complete syllable is
+emitted as its `(cho)(jung)(jong?)` jamo sequence, never as a precomposed
+U+AC00 syllable. A frontend that wants modern precomposed syllables converts
+the emitted text itself with `hunmin_text_precompose()` (Hangul NFC: modern
+`(cho)(jung)` and `(cho)(jung)(jong)` compose, a mixed syllable such as
+`하ᇙ` keeps `ᇙ`, and compatibility jamo, fillers, archaic jamo and non-Hangul
+bytes are unchanged). The decision is the frontend's; the engine does not carry
+a per-layout or per-session output-form switch.
+
+`hunmin_hangul_valid` accepts a modern syllable in either encoding (precomposed
+or its modern conjoining group); `hunmin_hangul_valid_old` keeps the widened
+jamo grammar. Callers of `hunmin_suggest_*` pass precomposed text (frontends
+convert before lookup).
+
+Compose tables keep duplicate `(a,b)` rows when their results are in different
+jamo slots. `process_jaso` asks for the result in the slot it is filling, so
+`sin3-p2-yet`'s `(ᄇ,ᄉ)` pair yields `ᄡ` in a choseong slot and `ᆹ` (via
+`(ᆸ,ᆺ)`) in a jongseong slot; `sin3-p2-yet-ohi`'s `ᄡ` is reachable. Inside one
+slot the layout's declared table order remains the precedence rule. Legacy
+`process_jamo` layouts are untouched.
+
 ## IC input entry points (issue #90: the explicit-modifier append)
 
 The engine's composition input is the case-encoding `char` event

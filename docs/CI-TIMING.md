@@ -26,6 +26,13 @@ D3's own costs stay in `docs/D3-PERFORMANCE.md`; the label vocabulary stays in
 
 ## 1. The two jobs, by segment
 
+> **Historical baseline (measured 2026-10-14).** The fcitx5 5.1.13 source build
+> in this section was retired by issue #322 (§5d), and the duplication and
+> option tables below were applied/closed on 2026-10-14. The current PR-job cost
+> is the 2026-11-22 measurement in §5d (apt 26 s + build 23 s + ctest 91 s =
+> 159 s, 176 tests); the corpus and mutation counts in this section are the
+> values at measurement time, not current ones.
+
 Timestamps are the `##[group]Run …` boundaries in each job's log, so they are
 step boundaries rather than estimates.
 
@@ -107,27 +114,26 @@ against the 1–2 minute target.
 | `engine-android-e1` | 148 s | 186 s | the same `-R` in the android job |
 | `android-mutations` | 84 s | 138 s | the same `-R` in the android job |
 | `frontend-mutations` | 19 s | 62 s | — |
-| `engine-android-conformance-*` corpus | 15 glob + 1 duplicate | 16 | its `-R` matches neither name |
+| `engine-android-conformance-*` corpus | 15 files / 16 tests at the time | — | duplicate block removed 2026-10-14; **17 files / 17 tests now** |
 
-The last row is a tree fact, not a timing: `ctest -N` registers **16**
+The last row was a tree fact at that measurement: `ctest -N` registered **16**
 `engine-android-conformance-*` tests against **15** corpus files under
-`tests/conformance/android/`. The glob at `CMakeLists.txt:561-580` derives one
-name per file from the relative path
-(`…_tests_conformance_android_shift-arrow-selection.trace.in`), and the explicit
-block at `CMakeLists.txt:592-603` registers the same file again under the
-hand-written name `engine-android-conformance-shift-arrow-selection`. That block
-was added by the commit that registered the corpus, whose comment describes it
-as "a nested worktree adds its own trace corpus separately"; the nested worktree
-is gone and the corpus is in the main tree, so the second registration is
-now pure duplication. Its measured marginal cost is small — 0.15 s of one extra
-`java` invocation, the Gradle classpath behind it already materialised by its
-fifteen siblings under a shared `flock`. The cost that matters is that
-`ctest -N` no longer agrees with `ls tests/conformance/android/*.trace.in`, and
-the android job's `-R` matches neither name, so it never ran the corpus either.
+`tests/conformance/android/`, because an explicit block re-registered
+`shift-arrow-selection` under a hand-written name. The duplicate block was
+removed 2026-10-14 (issue #59, §3 option E). The current glob in
+`cmake/HunminConformanceTests.cmake` registers one test per file: **17 files /
+17 tests** on 2026-12-18, and the android job runs `engine-android-e1` before the
+boot, E0/E2 after it, and `android-mutations` at the end (`if: always()`; see
+§6b "How it runs").
 
 ---
 
 ## 2. What the host measures, and why it differs from CI
+
+> **Historical (measured 2026-10-14).** The Android mutation list then had nine
+> planted mutations; the current list in `tools/android-mutations.py` has 11,
+> all planted and all expected caught (2026-12-18). The numbers below are kept
+> as the measurement that motivated the cache and `-j4` changes.
 
 Same branch, same tree, `ctest` timed with `/usr/bin/time`:
 
@@ -213,6 +219,10 @@ make this free rather than merely cheap.
 
 ### D. Share the fcitx5 5.1.13 build between linux and deb
 
+> **Superseded by issue #322 (§5d):** the fcitx5 5.1.13 source build is retired
+> and Ubuntu 24.04's distro fcitx5 (5.1.7 floor) is installed via apt. This
+> option is kept as the measurement of the source-build era.
+
 One build, cached or uploaded once, restored into the other job: 523 s of
 clone-configure-build-install across the two jobs becomes one build plus one
 restore.
@@ -228,9 +238,10 @@ checkable in one run.
 
 ### E. Remove the duplicate conformance registration
 
-Deleting the explicit block at `CMakeLists.txt:592-603` makes `ctest -N` agree
-with `ls tests/conformance/android/*.trace.in`: 15 and 15. Measured saving
-0.15 s per suite run.
+Deleting the explicit block at `CMakeLists.txt:592-603` made `ctest -N` agree
+with `ls tests/conformance/android/*.trace.in` at the time: 15 and 15 (it was
+removed 2026-10-14; the corpus is now 17 files). Measured saving 0.15 s per
+suite run.
 
 What it costs: nothing — the glob still registers the same corpus under its
 derived name, and `docs/REMAINING-WORK.md` §7.5's `TC-SHIFTARROW` row already
@@ -544,8 +555,14 @@ source-build segment in its steps — `Install build deps` 37 s, `cmake --build
 (no clone/configure/build step exists), which was the point of the change. But
 **212 s is still over the 180 s target**, and the overage is not fcitx5: ctest
 is dominated by the **Android conformance tier-C tests**
-(`engine-android-conformance-*`, ~51 s each through Gradle, which register on
-the linux job because the runner image ships the Android SDK), and `apt` pulled
+(`engine-android-conformance-*`, which register on the linux job because the
+runner image ships the Android SDK). Issue #410 replaced the Gradle-based
+emitter with a plain Java one compiled by javac (`tools/android-trace-emit.sh`
+and `tools/android-trace-emit/org/hunmin/ime/`), so there is no per-trace
+Gradle acquisition at all; measured on 2026-12-19 in this tree, 17 traces at
+`-j4` took 13.53 s wall (48.05 sec·proc) including the javac compile, so the
+old "~51 s each through Gradle" figure was the per-trace-Gradle shape, not the
+current one. `apt` also pulled
 the frontend-heavy `fcitx5` recommends. So removing the source build does not
 by itself meet "cold path <= 180 s".
 
@@ -586,13 +603,15 @@ jobs were red on this dispatch, but `schedule` runs have been red since
 
 ---
 
-## 6. None of this can currently be re-measured (2026-10-16)
+## 6. None of this could be re-measured (2026-10-16; superseded)
 
-Every figure above came from runs that executed. **No CI job has run since
-2026-10-13**: every run reports zero steps, and the maintainer's answer to why
-is an account one, not a tree one — *"current failures are on payment issue.
-i'll maintain free account policy, and wait for the limitation unlocked."*
-Measured evidence and the resolution: `docs/REMAINING-WORK.md` §3.
+At that date every figure above came from runs that executed and **no CI job
+had run since 2026-10-13**: every run reported zero steps, and the maintainer's
+answer to why was an account one, not a tree one — *"current failures are on
+payment issue. i'll maintain free account policy, and wait for the limitation
+unlocked."* Measured evidence and the resolution: `docs/REMAINING-WORK.md` §3.
+CI resumed after issue #102 closed on 2026-11-08; the later sections (§6b,
+§7, §8) record the runs after that.
 
 Three consequences, stated here because each one invalidates a thing this
 document would otherwise be used for:
@@ -614,7 +633,7 @@ document would otherwise be used for:
    §2 is the standing warning that local and CI do not measure the same suite —
    which is now the whole comparison, since only the local side is available.
 
-## 6. A red run's evidence — audited 2026-11-04
+## 6b. A red run's evidence — audited 2026-11-04
 
 Asked as three questions: where the time goes when CI runs, how it actually
 runs, and whether a failure leaves enough behind to debug without re-running.
@@ -640,11 +659,13 @@ the PR rung.
 
 ### Where the time goes
 
-The `linux` job's own budget (§5): apt 22 s + cache restore ~10 s + cmake/build
-9 s + ctest ~37 s + snapshot 0.14 s ≈ **78 s of 180 s** when the fcitx5 install
-tree is cached. The only segment that can exceed the ceiling is the cold fcitx5
-build (**197 s**) — a cache MISS is over the ceiling before ctest starts, which
-is why the file says a timeout there is the cold path and not a regression.
+The `linux` job's current measured cost is §5d's 2026-11-22 PR run: **159 s**
+(apt 26 s + build 23 s + ctest 91 s, 176/176 green in the linux job's configuration). The 197 s fcitx5 source
+build described earlier (§1/§5) was retired by issue #322 (§5d); there is no
+cold-build segment left. The 3-minute target is the budget, while the workflow's
+`timeout-minutes` is currently 15 (set during the billing-era first-run
+mitigation); the two are different facts and the measured PR run is what the
+budget is checked against.
 
 Inside ctest on the runner's 4 cores, the mutation self-test was the local pole
 after #249/#255 removed the D3 tiers' dead clock. Measured on a 4-core slice
@@ -701,7 +722,7 @@ stated, because that is what makes an output worth printing.
 | tools, each `path` or `MISSING` | which tier *could* have run |
 | fcitx5 version | whether the addon's 5.1.13 floor is met |
 | **build configuration from the CMake cache** — generator, build type, `BUILD_TESTING`, `HUNMIN_TRACE_BUILD`, both compilers, `CMAKE_PREFIX_PATH`, `Fcitx5Core_DIR` | what the suite was built *to do*, as opposed to what the command line asked for |
-| **cache outcomes** — `HUNMIN_CI_CACHE_FCITX5`, `HUNMIN_CI_CACHE_GRADLE` | the one fact that explains a job 197 s longer than the last |
+| **cache outcomes** — `HUNMIN_CI_CACHE_FCITX5`, `HUNMIN_CI_CACHE_GRADLE`, `HUNMIN_CI_CACHE_GRADLE_BUILD` | the one fact that explains a job 197 s longer than the last |
 | registered tests per label | how many of each tier this configuration actually has |
 | data inputs, `present`/`ABSENT` | a missing table reads as a skip, not a pass |
 
@@ -915,7 +936,7 @@ traffic in that window, so the duration is consistent with it, not proof of whic
 fetch hung; and that the other two non-success runs are unrelated to CI
 reliability, only that they are not this step.
 
-## 6. The local budgets were already over on master; the TRACK-android-keypads-3 delta (2026-11-22)
+## 10. The local budgets were already over on master; the TRACK-android-keypads-3 delta (2026-11-22)
 
 Measured for issue #299 before pushing its tests, on this host (16 cores,
 ANDROID_HOME/JAVA_HOME/ANDROID_NDK set, no ANDROID_SERIAL — so the end-to-end tier skips
@@ -972,9 +993,9 @@ job, which excludes the unit tier and skips D3, not about these local numbers.
 
 ---
 
-## 7. The TRACK-android-keypads-4 measurement (2026-11-23, #296), measured WITH a device attached
+## 11. The TRACK-android-keypads-4 measurement (2026-11-23, #296), measured WITH a device attached
 
-§6's numbers were taken with **no device attached**, so the end-to-end tier skipped. This
+§10's numbers were taken with **no device attached**, so the end-to-end tier skipped. This
 host had `emulator-5554` attached and `ANDROID_SERIAL` exported, so the same
 command ran the device tiers for real — and the two measurements are therefore
 not comparable. Both are recorded, because a budget number without its
@@ -996,7 +1017,7 @@ names, both KP21 vibration arms, KP22 rotation) timed **49.4 s** on their own;
 that is this task's entire device cost, and it is inside the tier's 1200 s
 timeout.
 
-The slow tier reads 97.1 s here against §6's 116.8 s at the TRACK-android-keypads-3 final — that
+The slow tier reads 97.1 s here against §9's 116.8 s at the TRACK-android-keypads-3 final — that
 is **not** a delta claim: the runs differ (a different AVD state, warm Gradle
 caches, and `android-mutations` sandbox builds that this run reused). What
 #296 added to that tier is four JVM cases inside the existing `KeypadModelTest`
@@ -1010,7 +1031,7 @@ a test to trim: the 49 s is three assertions whose failure modes (a name that
 is an identity, a vibration the user switched off, a grid eating the editor)
 are user-visible and were the issue's whole subject.
 
-### 7.1 The landscape split (KP23) added after that measurement
+### 11.1 The landscape split (KP23) added after that measurement
 
 The split round was added the same day, after the budget run above:
 `tools/android-e2e.sh` now changes the display to a tablet size (`wm size
@@ -1056,3 +1077,70 @@ AVD's copy was uninstalled and reinstalled (the tier's own runs wipe its prefs,
 so this loses nothing), but the build-cache/signing interaction is a
 build-configuration finding for the maintainer, not something to paper over in
 the harness.
+
+---
+
+## 9. Linux PR-rung test wall time (2026-12-19, issue #410)
+
+Measured against PR #409's successful `linux` run (run 50335493243: ctest
+real **122.17 s**, job wall **227 s**, 192 registered tests) while the maintainer
+asked to reduce the Linux test time with identical coverage.
+
+### What was changed, and why
+
+- **Android tier-C trace emitter is plain Java, compiled by javac.**
+  `frontends/android/app/src/test/.../TraceEmit.kt` (unit-test source set) and
+  the `:app:printTraceEmitClasspath` / `:app:runTraceEmit` Gradle tasks are
+  replaced by `tools/android-trace-emit/org/hunmin/ime/TraceEmit.java` + a
+  minimal `HunminNativeBridge.java` whose static native names are the JNI
+  symbols `hunmin-jni.c` exports. `tools/android-trace-emit.sh` compiles the
+  two files with the JDK's javac into `HUNMIN_BUILD_DIR/android-trace-emit-java`
+  and runs java; it needs **no Gradle, Kotlin, Android SDK or unit-test source
+  set** (a standalone conformance run still works). The first classpath
+  materialisation that cost 19.0–52.5 s per CI run is gone, and all 17 Android
+  tier-C tests now pass in ~0.3–0.6 s each after the one ~2 s javac compile.
+- **Gradle build cache content key.** The original cache entry (`Linux-gradle-
+  d0bd76...`, created 2026-11-22) was keyed only on `gradle.properties` and the
+  wrapper properties, so its `build-cache-1` entries missed after Android
+  changed. The existing whole-Gradle cache is kept; a second cache step stores
+  `~/.gradle/caches/build-cache-1` under
+  `Linux-gradle-build-<hash of Android sources and build files>`. Snapshot
+  reports `HUNMIN_CI_CACHE_GRADLE` and `HUNMIN_CI_CACHE_GRADLE_BUILD`. A first
+  attempt to combine `builds-android` and `printTraceEmitClasspath` in **one**
+  Gradle invocation was measured at 86.9 s for that invocation and was replaced
+  by the Java emitter; `builds-android` is back to its plain `assembleDebug`
+  call and stays `RUN_SERIAL` (overlapping it with the CPU-heavy tests doubled
+  both sides: `builds-android` 29→98 s, `frontend-mutations` 25→54 s).
+- **`jamo-keytable._render_all` memoisation.** `probe_cho/jung/jong` asked
+  `hunmin-sim --batch` for the same render batches repeatedly (488 spawns
+  measured on a cold keytable build). A prototype on Windows measured
+  `build_table('sin3-p2')` **16.66 s → 1.31 s** with the same 137 keys and
+  identical not-found list; on the CI runner `modes-metrics-selfcheck` went
+  from **14.67 s** (baseline) to **2.55–2.99 s** (three runs).
+- **`IbusUiTest` Settle deadline.** The suite-shared `GTestDBus` experiment
+  gave no measured saving and produced missing-signal flakes, so it was
+  reverted to the original per-test private bus. The real cost was `Settle()`'s
+  **2 s no-signal deadline**, paid in full by every declined key/chord; it is
+  now **250 ms** (private bus delivery is ~1 ms). `engine-d2-ibus-ui`:
+  **19.44 s → 6.76 s**, 23/23 cases passing.
+- **CTest scheduling.** `COST` properties from measured CI durations make
+  `ctest --test-dir build -j4` start long tests first on a fresh build dir.
+  `builds-android` stays `RUN_SERIAL TRUE`; Android conformance runs alongside
+  the CPU-heavy tests now that it needs no Gradle.
+
+### Measured runs (linux job, PR #411)
+
+| run | cache (whole / build) | ctest real | job wall | notes |
+|---|---|---:|---:|---|
+| PR #409 baseline (50335493243) | hit (old key) | 122.17 s | 227 s | 192 tests |
+| 50343616074 rerun | hit / hit | **77.98 s** | **2 m 43 s** | before the Java emitter; `modes-metrics` 2.58 s, `engine-d2-ibus-ui` 22.15 s before Settle cap |
+| 50351584003 | hit / hit | 98.83 s | 3 m 22 s | Java emitter; `engine-d2-ibus-ui` 7.26 s; `builds-android` overlapped at 98.4 s (reverted to RUN_SERIAL) |
+| 50353890227 | hit / hit | 94.77 s | 3 m 3 s | `builds-android` 50.69 s alone, `frontend-mutations` 41.21 s, `docs-lint` 24.66 s, `shell-lint` 19.29 s, `engine-d2-ibus-ui` 6.76 s, `modes-metrics-selfcheck` 2.55 s, Android conformance 0.3–1.7 s each |
+| 50354743750 (docs commit) | hit / hit | **65.42 s** | **2 m 24 s** | `builds-android` 36.70 s alone, `engine-d2-ibus-ui` 5.26 s, `modes-metrics-selfcheck` 1.65 s |
+
+Across the green runs the comparable, repeatable gains are
+`modes-metrics-selfcheck` (~14.7 → ~2.5–3 s) and `engine-d2-ibus-ui`
+(~19.4 → ~6.8 s), plus removal of the 19–52 s Android classpath wait; the
+remaining wall is dominated by `builds-android` (Gradle/native, runner
+dependent) and the CPU-heavy parallel block (`frontend-mutations`, `docs-lint`,
+`shell-lint`), which varies with runner speed.
