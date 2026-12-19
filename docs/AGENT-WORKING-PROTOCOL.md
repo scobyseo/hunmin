@@ -232,6 +232,14 @@ name where the information came from** — `collected: <source>` or `asked`. If 
 same gap recurs with the same answer, the next version collects it instead of
 asking again.
 
+- **2026-12-19 / friction:** a scan of the TSF host-state log reported seven instances of a
+  character loss that did not happen: it compared each composition write against a collapsed
+  caret, while a write replaces the composition's own range, and the maintainer was told the
+  count before the reading was checked. **Missing information:** what a write replaces —
+  *collected* (the same log: the composition range is on the line before every write). **Change:**
+  a count read from a log is reported with the rule it was counted by and checked on a known
+  good case first; a reading that is later corrected is named as such in the next report.
+  **Revert:** delete this section.
 - **2026-12-18 / friction:** a reply said "표시를 세운다" for a code flag being set — a
   calque of "set the flag" that no Korean speaker uses, so the maintainer asked what it
   was translated from and which word was meant. **Missing information:** none — *asked*.
