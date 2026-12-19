@@ -877,3 +877,251 @@ PYTHONPATH=<round2-dir>/pydeps python3 <round2-dir>/eval_local.py --dir <round2-
 
 The document check is `python3 tools/docs-lint.py --build-dir build` (run it in
 a configured worktree; without a build dir omit the flag).
+
+## Round 3 (2026-12-19) — learning target and ranker on the 200,556-pair base
+
+Status: **third-round measurement for issue #432, not a ruling.** This section
+adds no behaviour, offer surface, record store, on-device learning, REQ id, SPEC
+entry, ABI change, layout-data change or golden change; it changes no ticket.
+Raw personal text stays on this machine; this document, the pull request and
+the reports carry counts, ratios, timings and provenance identifiers only. The
+round-3 artefacts and a `meta.json` beside each artefact live outside the
+repository in the `intent-ranking-round3-2026-12-19/` measurement directory.
+
+### R3.1 The learning target for the first question
+
+- **Question.** *Is this word typed in Hangul or in another mode?* One decision
+  is made per keystroke prefix while a word is in flight: whether the word the
+  person is typing is intended in Hangul or in the other (Latin) script. This is
+  the first and only learning question defined so far; a show candidate is the
+  other-script reading of the composing prefix, not a rewrite of the word.
+- **Label.** The label is **the script of the word the person finally kept** —
+  binary `0` Hangul / `1` Latin. A word slot is segmented at a boundary key and
+  labelled from the final kept text, not from the intermediate mode; slots with
+  mixed script or no script are excluded. Each example is one keystroke prefix
+  (a decision point) after the prefix has any letter or Hangul, rendered as the
+  canonical Hangul-layout prefix (NFC then NFD). The public base set keeps the
+  source kind in `class_id` (Hangul, Latin command, Latin identifier, Latin
+  word) but trains the single binary label `label`. The time split is by
+  session: sessions 4–6 are the test split (the same 6,103 points as round 2),
+  and the personal log is the test set only and never a base training input
+  (sessions 0–3 were the round-2 local-adaptation train split; round 3 did not
+  adapt on the personal log).
+- **Features.** Round 3 models see only the **canonical NFD Hangul-layout
+  rendering of the prefix typed so far** — the jamo and literal characters the
+  engine would compose on `sin3-p2-basic` if the keys were typed in Hangul mode.
+  The architecture decides how those characters become a feature vector: the
+  table looks up base-set prefix counts (longest observed prefix fallback plus
+  a fixed prior fallback); the linear scorer uses a fixed vector of structural
+  features (character-class counts/ratios, complete syllable blocks, trailing
+  character class, distinct characters), base hidden-prefix log-counts and
+  character-presence indicators; the character CNN and 1M character transformer
+  embed the character sequence directly. The current logged mode is not a model
+  input; it is used only at decision time to turn `p_latin` into
+  `p_other = P(final kept script != current logged mode)`. User-history/prefix
+  lexicon, application or domain identity, editor input hints, key timing and
+  shift state are **not** in this representation or in the capture; they are
+  recorded as future/`unverifiable-here` features, not silently assumed.
+- **How the answer is used.** **Show-only and nothing automatic.** The ranker
+  only decides whether to *show* a non-modal other-script candidate beside the
+  composing word: show when `p_other >= show_threshold`, with a low threshold
+  so it errs toward showing while it is young and the person can notice and
+  correct a wrong suggestion. The candidate is **accepted by the existing
+  space/punctuation/next-word keys** (no Tab or dedicated selection key); it is
+  never applied automatically — no mode switch, no commit, no replacement of
+  the composing word. Continuing to type or pressing space dismisses a wrong
+  show at zero selection keystrokes plus a glance. Acceptance uses a separate,
+  stricter rule: the accepted candidate should be right 90 % or more of the
+  time on the offer population, and that rule is validated separately from the
+  show threshold.
+- **What would falsify the approach.** On the same time-split test, with the
+  same 6,103 decision points and 56 wrong-mode points and the same show/accept
+  definitions, the approach would be falsified as a route to the maintainer's
+  criteria if the larger 200,556-pair base set leaves the two numbers that
+  matter (wrong-mode recall and shown-candidate precision) no better than round
+  2 and no accept threshold approaches 90 % accepted precision on the
+  wrong-mode path while false shows stay high. It would equally be falsified if
+  high shown/accepted precision is obtained only by abstaining on nearly all
+  wrong-mode points (wrong-mode recall near zero), or if the remaining misses
+  are concentrated in the maintainer's own vocabulary/context that no available
+  local feature supplies — because then a small prefix-only ranker cannot meet
+  "show only when needed and an accepted candidate is right 90 % or more" on
+  this capture. A negative result is a finding to report, not a ruling; whether
+  to continue or change direction remains the maintainer's decision.
+
+### R3.2 Training on the 200,556-pair base set
+
+The base set is the one recorded in `docs/RANKER-DATA.md`: 200,556 decision
+points (`60,004` Hangul and `140,552` Latin split across 52,786 command, 51,992
+identifier and 35,774 word examples), 24,899 token forms, 133 NFD characters
+(135 ids with pad/unk) and maximum NFD prefix length 33. The natural base split
+is Latin-heavy (70.1 % Latin), unlike the maintainer's log test split (96.4 %
+Hangul); no class reweighting or resampling was applied because the task is to
+train on the 200,556 pairs as built. No personal log was read by the trainer.
+
+The round-2 `train_public.py` was adapted to the `pairs.tsv` + `vocab.json`
+format (`train_round3.py`): it reads each row's `class_id`, binary `label` and
+`char_ids`, reconstructs the NFD character sequence, and trains on this PC's
+CPU (8 threads, seed 424, batch 128, AdamW + cosine, cross-entropy). The
+character CNN (`CharCNN`, embedding 8 → 16 filters k=3 → max-pool → dense) and
+1M character transformer (`CharTransformer`, d=128, 5 layers, 4 heads, ffn=512,
+KV cache) keep the round-2 `model_lib.py` architectures and epoch/lr schedule
+(CNN 8 epochs at 2e-3; transformer 3 epochs at 1e-3). The table and linear
+designs are trained on the same canonical NFD prefix representation: the table
+learns prefix counts with a smoothed probability
+`p_latin = (latin + prior)/(total + 1)` and a longest observed prefix fallback;
+the linear design is a logistic regression over 158 fixed features (structural
+character-class/composition features, character-presence indicators for the 133
+base characters, and base hidden-prefix log-count/log-odds features). Both
+consume the same single prefix sequence as the neural designs.
+
+| design | parameters / size | training time on this PC | final training loss | same-data training accuracy |
+|---|---:|---:|---:|---:|
+| table (prefix lookup) | 88,686 prefix entries (2 counts each) | **0.16 s** | **0.1912** (in-sample smoothed CE) | 95.81 % |
+| linear (158-feature logistic) | 159 weights (158 features + bias) | **40.89 s** | **0.0886** (last-epoch mean BCE) | 95.76 % |
+| character CNN | 1,514 parameters | **24.30 s** | **0.0912** (last-epoch mean CE) | 95.40 % |
+| 1M transformer | 1,013,378 parameters | **1,292.30 s** (21.5 min; 3 epochs) | **0.0927** (last-epoch mean CE) | 95.49 % |
+
+Training time is wall-clock on this PC (AMD Ryzen 7 7840U, 8 threads); the
+transformer's three epoch times were 453.7 s, 871.7 s elapsed at epoch 2 and
+1,292.3 s at epoch 3. Final training loss is the last epoch's mean cross-entropy
+on the training batches (the table's loss is the in-sample smoothed lookup
+cross-entropy, since it has no gradient epochs). These are in-sample figures on
+the public base set, not validation accuracy; no held-out public split exists.
+Checkpoints, training logs and per-artefact `meta.json` are in the external
+round-3 directory.
+
+### R3.3 Evaluation on the round-2 test split, beside round 2
+
+Evaluation reuses the round-2 corrected harness unchanged: the same snapshot
+(`sha256 05ccec2e…`), the same slot extraction, the same canonical Hangul-layout
+prefix replay for every slot/point, the same sessions 4–6 test split (**6,103
+decision points; 56 wrong-mode points, 28 each direction**), the same
+`p_other = P(final kept script != current logged mode)` definition and the same
+show/accept metric code and thresholds. The live `windows.trace` on this PC has
+grown since the round-2 snapshot (it now yields more test points and 69
+wrong-mode points); it was intentionally not used here so the comparison keeps
+the round-2 6,103 points / 56 wrong-mode split. No raw personal text is in the
+results or this document; results carry counts and ratios only.
+
+| design | arm / training data | wrong-mode recall @ show 0.20 | shown precision @ show 0.20 | shown precision @ show 0.50 | wrong-mode recall @ show 0.50 | accepted precision @ accept 0.90 |
+|---|---|---:|---:|---:|---:|---:|
+| table | round 2 hand rule (fixed, no training) | 25.00 % | 0.60 % | 1.06 % | 17.86 % | 1.13 % |
+| table | **round 3 base-trained (200,556 pairs)** | **62.50 %** | **1.29 %** | **3.91 %** | **44.64 %** | **15.48 %** |
+| linear | round 2 log sessions 0–3 features | 51.79 % | 13.68 % | 13.76 % | 46.43 % | 14.29 % |
+| linear | **round 3 base-trained (200,556 pairs)** | **51.79 %** | **2.33 %** | **4.07 %** | **42.86 %** | **11.92 %** |
+| CNN | round 2 public base (79,926 pairs) | 50.00 % | 2.05 % | 4.50 % | 39.29 % | 11.11 % |
+| CNN | round 2 public base + local adaptation | 50.00 % | 3.88 % | 10.76 % | 42.86 % | 18.09 % |
+| CNN | **round 3 base-trained (200,556 pairs)** | **46.43 %** | **1.98 %** | **3.72 %** | **39.29 %** | **10.96 %** |
+| transformer 1M | round 2 public base (79,926 pairs) | 53.57 % | 2.35 % | 5.88 % | 46.43 % | 12.67 % |
+| transformer 1M | round 2 public base + local adaptation | 44.64 % | 12.44 % | 17.65 % | 42.86 % | 22.33 % |
+| transformer 1M | **round 3 base-trained (200,556 pairs)** | **51.79 %** | **2.23 %** | **4.89 %** | **42.86 %** | **12.75 %** |
+
+Round-2 table/linear were not public-base-trained (the table was a fixed hand
+rule and the linear scorer used log sessions 0–3 features); they are shown as
+the round-2 reference rows, while round 3 trains all four designs on the
+200,556 base pairs. All figures are `engine-measured` on this PC.
+
+**The one-sentence answer.** The larger 200,556-pair base set did not move the
+two numbers that matter: on the same 6,103-point test split the base-trained 1M
+transformer's wrong-mode recall at show 0.20 went from 53.57 % to 51.79 % and
+its shown-candidate precision from 2.35 % to 2.23 % (CNN 50.00 % → 46.43 % and
+2.05 % → 1.98 %), and accepted precision at accept 0.90 stayed 11–13 % (round-2
+base transformer 12.67 %, round-3 12.75 %), far from the 90 % bar.
+
+### R3.4 Remaining failure cases, by kind (no text)
+
+1. **False shows on normal-mode typing (dominant error).** At show 0.20 the
+   round-3 1M transformer shows 1,303 points of which only 29 are wrong-mode
+   hits; 1,236 of the 5,855 normal Hangul-mode points and 38 of the 192 normal
+   Latin-mode points are false shows (table 2,626 / 51; linear 1,174 / 41; CNN
+   1,254 / 32). The public base is Latin-heavy (70.1 %) and the models have no
+   context/history, so `p_latin` rises on ordinary Hangul typing; shown
+   precision at show 0.20 is 1.3–2.3 % across all four designs, and top-1
+   accuracy is 89.4–91.8 %, below the 96.40 % majority-Hangul baseline.
+2. **Both wrong-mode directions are missed.** The round-3 transformer misses
+   16 of 28 Hangul-mode→Latin-intended points and 11 of 28 Latin-mode→Hangul-
+   intended points (table 10 / 11; linear 16 / 11; CNN 16 / 14). The failure is
+   not one-sided: Latin commands typed in Hangul mode and Korean words typed in
+   Latin mode both remain.
+3. **Short prefixes (1–2 NFD characters).** Of the 24 wrong-mode points with
+   length 1–2 NFD characters, every design misses 8 (transformer 3
+   Hangul→Latin and 5 Latin→Hangul; table/linear/CNN the same split): one or
+   two keystrokes do not carry enough evidence before the word shape settles.
+4. **Mid/long prefixes and shape classes.** The round-3 transformer's remaining
+   misses are 14 Hangul→Latin exact base prefixes plus 2 longer prefixes, and
+   11 Latin→Hangul exact base prefixes; by character shape they are mostly
+   modern-jamo-only or jamo+compatibility-jamo sequences (`jamo+compat` 7 and
+   `modern-jamo` 2 on the Latin→Hangul side; `modern-jamo` 11 and
+   `jamo+compat` 5 on the Hangul→Latin side), with a few literal/punctuation
+   forms. The base token regex also omits leading `/`, paths, flags and most
+   punctuation (`docs/RANKER-DATA.md` gaps).
+5. **Not mainly unseen prefixes — vocabulary and distribution mismatch.** 48 of
+   the 56 wrong-mode canonical prefixes are exact prefixes present in the public
+   base (23/28 Hangul→Latin, 25/28 Latin→Hangul), yet the models still miss
+   them; the misses are the maintainer's own vocabulary and typing distribution,
+   not merely out-of-vocabulary strings. The base's Korean sources are
+   encyclopedic Wikipedia and terse command help, not typed chat, and the base
+   is Latin-heavy while the log is Hangul-heavy.
+6. **The 90 % accept bar is still out of reach.** At accept 0.90 the four
+   round-3 designs accept only 84–151 of 6,103 points and their accepted
+   precision is 10.96–15.48 % (wrong-mode recall 23.21–33.93 %); table 15.48 %
+   (84 accepted, 13 right), linear 11.92 % (151, 18), transformer 12.75 % (149,
+   19), CNN 10.96 % (146, 16). No model or threshold approaches 90 % accepted
+   precision on the wrong-mode path.
+7. **Measurement limits that remain.** Only 56 wrong-mode test points exist, no
+   live candidate window or offer events exist, and editor/application hints,
+   personal word history and domain context are absent from the capture
+   (`unverifiable-here`); the base has no held-out public validation split and
+   its Korean register is not colloquial typing.
+
+### R3.5 Trained 1M model size and per-keystroke latency on this PC
+
+Measured with the round-2 latency method (`measure_latency_round3.py`): AMD
+Ryzen 7 7840U, 8 threads, float32, batch 1, `decode_step` with a pre-filled KV
+cache, `inference_mode`, 7 trials × 30 steps per context, median of trial
+timings; tokenisation, feature extraction, model loading and UI are excluded.
+The 1M weights are the round-3 checkpoint trained on the 200,556 base pairs;
+the script also instantiated the round-2 10M/100M size references with fresh
+weights for comparison.
+
+| model | parameters | checkpoint / memory | KV cache at context 16 (B=1) | median decode latency context 1 / 8 / 16 | grade |
+|---|---:|---:|---:|---:|---|
+| round-3 1M transformer | **1,013,378** | **4,080,141 B** checkpoint; 4,053,512 B fp32 parameters | 81,920 B | **0.890 / 0.894 / 0.993 ms** | `engine-measured` |
+| round-2 1M reference | 1,011,714 | 4,071,501 B checkpoint; 4,046,856 B fp32 parameters | 81,920 B | 1.029 / 1.087 / 1.064 ms | `engine-measured` |
+
+The trained 1M model is within the maintainer's 1–2 ms per-decision budget on
+this PC (median ~0.9 ms at context 8 and ~1.0 ms at context 16). The script's
+reference rows also gave 10M ~4.61 ms and 100M ~23.2–23.7 ms fresh-initialised.
+
+### R3.6 Reproduce and round-3 artefacts
+
+Round-3 artefacts and a `meta.json` beside each artefact live outside the
+repository in `C:/Users/pc/hunmin-measurements/intent-ranking-round3-2026-12-19/`
+on this PC only; no raw personal text or personal-log-derived weights are in the
+repository. All commands take paths as arguments:
+
+```sh
+# train the four designs on the 200,556 base pairs (no personal log read)
+PYTHONPATH=<round2-dir>/pydeps python3 <round3-dir>/train_round3.py \
+    --base-dir <ranker-base-dir> --out-dir <round3-dir>
+# evaluate on the round-2 snapshot (same 6,103 points / 56 wrong-mode; local only)
+PYTHONPATH=<round2-dir>/pydeps python3 <round3-dir>/eval_round3.py --dir <round3-dir> \
+    --repo <worktree> --round1-dir <round1-dir> \
+    --log <round2-dir>/windows.trace.snapshot --base-dir <ranker-base-dir>
+# size and latency on this PC
+PYTHONPATH=<round2-dir>/pydeps python3 <round3-dir>/measure_latency_round3.py \
+    --dir <round3-dir> --base-dir <ranker-base-dir>
+```
+
+Artefact files in that directory (sizes and SHA-256 in the final PR report
+beside each `meta.json`): `checkpoints/table_round3.json`,
+`checkpoints/linear_round3.json`, `checkpoints/cnn_round3.pt`,
+`checkpoints/transformer_1m_round3.pt`,
+`checkpoints/round3_training_results.json`, `local-eval-round3-results.json`,
+`latency-round3-results.json`, the scripts (`train_round3.py`,
+`eval_round3.py`, `measure_latency_round3.py`, `model_lib.py`) and training/eval
+logs under `logs/`.
+
+The document check is `python3 tools/docs-lint.py --build-dir build` (exit 0 in
+the configured worktree).
