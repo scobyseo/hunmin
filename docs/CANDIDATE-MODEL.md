@@ -333,3 +333,102 @@ population.
   `llvm-mingw gcc -O2` and run
   `candidate_cost.exe lexicon-dubeolsik.bin ngram-dense.bin latency-queries.tsv cost-c-results.json`.
   The only repository change is this document plus the KP27 map/plan pointers.
+
+# Round 2 — weighted distance, two edits, and alternative rankers (2026-12-20)
+
+Status: **second measurement round for #456, findings only, no verdict and no implementation.** Same held-out evaluation list as Round 1 (split seed 451, proportion 0.2, `heldout-words.jsonl` sha256 `6c1aa95d…`): 9,180 sentences, 97,994 word occurrences, 32,031 unique forms. Public held-out documents and public training sentences only; no maintainer log, mail or personal text was read. All new figures are `engine-measured` on this PC unless a row names the paired Linux GPU; device latency and phone memory stay `unverifiable-here`.
+
+## R2-A. Physical adjacency inside the edit cost
+
+**Exact cost function.** Coordinates are the Round-1 QWERTY model: rows `qwertyuiop / asdfghjkl / zxcvbnm`, column pitch 1, stagger offsets 0.0 / 0.25 / 0.75 key-pitch units (`candidate_common.py`); key-centre distance `d = hypot(Δrow, Δcol)` on the physical key, shift ignored (same key centre, cost 0). Substitution cost is `d / 1.25` (1.25 is the largest of the 55 Round-1 neighbour distances: neighbour substitutions cost 0.80–1.00, non-neighbour >1); insertion and deletion each cost 1.0; acceptance threshold is ≤ 1.0; equal-cost ties go to higher lexicon frequency, then lexicographically smaller key sequence. The weighted candidate set is every lexicon word whose lower-cased physical key sequence has weighted distance ≤ 1.0. `U_F` = Round-1 unweighted ≤1 set ranked by (unweighted distance, frequency); `U_W` = same set ranked by (weighted cost, frequency); `W_W` = weighted set ranked by (weighted cost, frequency).
+
+| typo kind | instances | intended in lex % | U_F top1 / top3 | U_W top1 / top3 | W_W top1 / top3 | avg cand U_F → W_W | set differs % |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| neighbour substitution | 64,062 | 70.5 | 58.54 / 67.28 | 61.95 / 68.58 | 61.57 / 68.31 | 1.93 → 1.35 | 22.0 |
+| omission (all) | 64,062 | 70.5 | 47.90 / 64.04 | 49.36 / 64.66 | 48.80 / 63.99 | 2.59 → 1.94 | 26.1 |
+| — vowel deleted | 27,618 | 70.2 | 46.61 / 64.01 | 49.70 / 65.47 | 49.09 / 64.67 | 2.46 → 1.81 | 29.4 |
+| — consonant deleted | 36,444 | 70.7 | 48.88 / 64.06 | 49.11 / 64.04 | 48.58 / 63.48 | 2.69 → 2.04 | 23.5 |
+
+**Correctly typed words (32,031 forms).** `U_F`: offers 78.67 %, avg 3.29 candidates, top1 70.50 %, false offer 10.39 %; `U_W`: same set, top1 70.23 %, false offer 10.73 %; `W_W`: offers 75.78 %, avg 2.01 candidates, top1 70.22 %, false offer 7.33 %. **Latency (Python, 400/kind, median/p90):** neighbour substitution `U_F` 0.105/0.186 ms vs `W_W` 0.069/0.119 ms; omission 0.095/0.174 vs 0.063/0.113 ms; C kernel weighted ≤1 maps 0.0074/0.0117 ms and 0.0058/0.0099 ms.
+
+**Findings.** Weighting changes both set and ranking: the set differs on 22–29 % of instances (far-key substitution candidates drop; zero-cost shift variants can enter), shrinking average fanout by 24–30 % when it differs. Ranking alone (`U_W`) adds +3.41 pp top-1 on neighbour substitution and +1.46 pp on omission; full weighted `W_W` is 0.38–0.56 pp below `U_W` because added zero-cost shift variants compete with the intended word. Intended-word coverage stays at the 70.5 % in-lexicon ceiling. On correct words the weighted set lowers false offers from 10.39 % to 7.33 %, while top-1 over all forms is 0.28 pp lower. Latency stays inside the budget because weighted ≤1 enumerates only neighbour substitutions and 1-edit insert/delete variants.
+
+## R2-B. Two or more edits (`distance <= 2`)
+
+Generated deterministically with the same sha256(word, shape) seed and cap 2 per word per shape: two neighbour substitutions (`two_sub`, 64,062 sampled of 30,855,104 possible), substitution + omission (`sub_om`, 64,062 of 13,001,683), two omissions (`two_om`, 63,908 of 1,373,933; length-2 words cannot produce a non-empty two-omission string). **Round 1 contained none of these shapes** (it had only single neighbour substitution and single omission; no multi-edit, mixed, or two-omission shape). All share the 70.5 % in-lexicon ceiling.
+
+| typo kind | N | avg cands U≤1 / W≤1 / U≤2 / W≤2 | U≤1 top1/3 | U≤2 D1 top1/3 | W≤2 W-cost top1/3 | U≤2 charLM top1/3 |
+|---|---:|---|---:|---:|---:|---:|
+| neighbour substitution | 64,062 | 1.93 / 1.35 / 23.69 / 8.54 | 58.54 / 67.28 | 58.54 / 67.28 | 61.57 / 68.31 | 19.58 / 37.89 |
+| omission | 64,062 | 2.59 / 1.94 / 40.22 / 15.63 | 47.90 / 64.04 | 47.90 / 64.04 | 48.80 / 63.99 | 9.51 / 21.87 |
+| two neighbour substitutions | 64,062 | 0.76 / 0.43 / 17.00 / 6.05 | 0.00 / 0.00 | 41.56 / 53.78 | 50.15 / 60.08 | 37.03 / 50.21 |
+| substitution + omission | 64,062 | 1.16 / 0.75 / 29.64 / 11.11 | 0.15 / 0.21 | 28.72 / 42.66 | 35.79 / 50.11 | 21.62 / 35.25 |
+| two omissions | 63,908 | 2.63 / 1.61 / 57.83 / 22.89 | 0.00 / 0.00 | 17.90 / 29.95 | 20.31 / 33.03 | 12.33 / 22.03 |
+
+**False offers on correctly typed words, ≤1 vs ≤2 (32,031 forms; distance ranking / weighted ranking / charLM among offers):**
+
+| mode | offered % | avg cands | top1 over all % | false (distance) % | false (weighted) % | false (charLM) % |
+|---|---:|---:|---:|---:|---:|---:|
+| U≤1 | 78.67 | 3.29 | 70.50 | 10.39 | 10.73 | 54.37 |
+| W≤1 | 75.78 | 2.01 | 70.50 | 6.97 | 7.33 | 38.01 |
+| U≤2 | 89.39 | 35.77 | 70.50 | 21.13 | 21.44 | 91.32 |
+| W≤2 | 86.59 | 13.68 | 70.50 | 18.58 | 18.90 | 85.60 |
+
+**Latency and memory (C `r2_kernel.c`, 200/kind).** Each deletion index has 13,292,755 entries; the two indexes (exact symbol + physical base) use 425,368,160 bytes at startup; executable 402,944 bytes. Median/p90 ms: `U≤1` maps 0.0072–0.0088 / 0.0125–0.0143, `W≤1` maps 0.0044–0.0060 / 0.0079–0.0098, `U≤2` 0.0056–0.0128 / 0.0150–0.0445, `W≤2` 0.0056–0.0124 / 0.0150–0.0418; correct-word queries 0.0094–0.0111 / 0.0155–0.0347. Python ≤2 latency was not measured in-process (no Python deletion index); ≤1 Python is 0.069–0.105 ms median in R2-A.
+
+**Findings.** ≤2 makes the new shapes reachable: ≤1 corrects 0 % of two-substitution/two-omission and 0.15–0.17 % of substitution+omission, while ≤2 reaches 17.9–41.6 % top-1 (unweighted baseline) and 20.3–50.2 % (weighted baseline), best on two substitutions (50.15 %). The unweighted baseline loses 6–9 pp to weighted cost on equal-cost ties. CharLM on a ≤2 set degrades badly (9.5–19.6 % one-edit, 12.33–37.03 % two-edit) and produces 91.32 % false offers on correct words at U≤2; fanout rises from 1.9–2.6 to 17–58 (weighted 6–23), correct-word fanout from 3.29 to 35.77 (weighted 13.68). The C budget holds for ≤2 here (median ≤0.013 ms, p90 ≤0.045 ms with the index built at startup); Python was not measured at ≤2. **Show policy (#308):** 17–58 average candidates (6–23 weighted) cannot be displayed as a list; a distance-aware guard and cap/top-1 policy are prerequisites, and the false-offer rise on OOV correctly typed forms is the cost of the wider radius. Device measurement stays pending.
+
+## R2-C. Ranking methods other than the character n-gram
+
+Methods on the same held-out list and prefix / distance-≤1 candidate sets unless noted: **M1 word context** — word trigram (absolute discounting D=0.75, backed off to bigram then public training unigram = lexicon frequency), context = preceding Hangul words of the held-out sentence; completion candidates stay restricted to the exact prefix (empty prefix ranks the whole lexicon: 8.06 % top-1 vs 0.62 % frequency). **M2 noisy channel** — `log P(word) + log P(typed|word)`, max-log alignment with match 0.96, substitution 0.03 distributed by `exp(-key_distance/0.75)`, deletion 0.01, inserted specific key 0.01/26, shift ignored; P(word) = public lexicon frequency; for exact-prefix completion the likelihood is constant, so it equals lexfreq. **M3 feature reranker** — logistic regression over 17 features (unweighted/weighted/syllable edit distance, log frequency, lengths, char n-gram, word trigram/bigram log-prob, changed-key distance, substitution/omission/extra/shift-only/vowel/exact flags, typed-is-lexicon), trained only on 50,812 typos from 86,942 training-split forms (252,800 rows, 50,812 positives; Newton fit, L2 1e-3, train loss 0.050; 1,437 bytes weights+standardisation); held-out forms never trained; completion is not applicable under the typo-only training constraint. **M4 syllable distance** — dubeolsik-composed typed key units vs candidate Hangul syllables; lone consonant/vowel clusters are one syllable token (vowel-less syllable = one substitution unit); measured as ranker on the key-distance set and as generator at syllable distance ≤1 (56.07 avg candidates on correct forms). **M5 neural char** — 1-layer char GRU (embedding 32, hidden 96, 42,213 params) trained on 3,389,713 dubeolsik key tokens from public training sentences on the paired Linux GPU (`lancolga-remote`, RTX 3070, torch 2.11.0+cu128, 10 epochs, 10.42 s wall time, final train loss 1.554; held-out excluded); scoring all 214,493 lexicon words took 4.13 s on this PC CPU, context table 0.006 s; score = `log P(first key | context) + Σ log P(next key or final space | within-word prefix)`.
+
+**Completion accuracy, top-1 / top-3 (%).**
+
+| prefix keys | N | lexfreq = M2 noisy | char n-gram R1 | M1 word ctx | M4 syllable | M5 neural |
+|---|---:|---:|---:|---:|---:|---:|
+| 0 (empty) | 97,994 | 0.62 / 1.70 | 0.37 / 1.59 | 8.06 / 12.25 | 0.36 / 1.38 | 0.03 / 0.42 |
+| 1 | 97,994 | 3.31 / 7.45 | 2.65 / 4.55 | 13.92 / 20.43 | 3.57 / 6.41 | 2.15 / 4.49 |
+| 2 | 97,994 | 9.79 / 17.98 | 5.50 / 10.65 | 20.49 / 29.78 | 4.08 / 13.61 | 6.80 / 11.85 |
+| 3 | 94,169 | 18.54 / 31.77 | 9.75 / 17.72 | 27.07 / 40.32 | 9.17 / 21.18 | 13.25 / 22.72 |
+| 4 | 88,800 | 32.61 / 49.87 | 20.20 / 35.94 | 37.46 / 54.17 | 25.35 / 41.97 | 25.10 / 41.21 |
+| 6 | 67,024 | 44.56 / 62.97 | 37.76 / 54.95 | 46.41 / 64.20 | 40.69 / 58.43 | 41.30 / 58.29 |
+| 8 | 44,219 | 53.13 / 69.54 | 47.58 / 65.54 | 53.81 / 69.76 | 50.06 / 67.60 | 50.27 / 67.82 |
+| 12 | 10,025 | 45.07 / 53.30 | 44.20 / 52.47 | 45.32 / 53.46 | 44.89 / 53.42 | 44.75 / 53.01 |
+| 13+ | 18,737 | 33.06 / 41.05 | 32.65 / 40.41 | 33.43 / 41.29 | 33.18 / 41.25 | 33.32 / 42.54 |
+| whole word | 97,994 | 79.32 / 86.84 | 88.19 / 88.84 | 78.86 / 86.94 | 89.11 / 89.11 | 85.63 / 88.83 |
+| all prefixes | 725,793 | 30.31 / 43.53 | 24.35 / 35.79 | 35.60 / 48.97 | 25.99 / 38.96 | 26.87 / 38.57 |
+
+**False offers on correctly typed prefixes, % among offers.** Rows `0, 1, 2, 3, 4, 6, 8, 12, whole, all`: lexfreq 99.38, 96.69, 90.21, 81.46, 67.32, 54.04, 41.01, 32.02, 11.93, 68.09; char n-gram 99.63, 97.35, 94.50, 90.25, 79.76, 61.05, 47.17, 33.33, 2.07, 74.37; M1 91.94, 86.08, 79.51, 72.93, 62.46, 52.13, 40.26, 31.64, 12.43, 62.53; M4 99.64, 96.43, 95.92, 90.83, 74.60, 58.03, 44.42, 32.29, 1.05, 72.64; M5 99.97, 97.85, 93.20, 86.75, 74.85, 57.40, 44.18, 32.50, 4.92, 71.72.
+
+**Typo correction, share corrected top-1 / top-3 (%) over all instances.**
+
+| typo kind | N | D0 key dist | M1 word ctx | M2 noisy | M3 reranker | M4 syll ranker | M4 syll generator | M5 neural |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| neighbour substitution | 64,062 | 58.54 / 67.28 | 60.29 / 67.80 | 61.62 / 68.21 | 64.63 / 69.32 | 58.93 / 67.41 | 24.84 / 39.31 | 55.92 / 65.78 |
+| omission (all) | 64,062 | 47.90 / 64.04 | 50.34 / 64.80 | 55.31 / 66.46 | 63.06 / 69.08 | 47.51 / 63.45 | 13.61 / 21.33 | 41.46 / 60.60 |
+| — vowel deleted | 27,618 | 46.61 / 64.01 | 48.96 / 64.65 | 55.05 / 66.63 | 63.62 / 69.28 | 45.35 / 63.21 | 11.46 / 17.41 | 39.77 / 60.13 |
+| — consonant deleted | 36,444 | 48.88 / 64.06 | 51.39 / 64.91 | 55.50 / 66.32 | 62.64 / 68.92 | 49.15 / 63.63 | 15.25 / 24.30 | 42.75 / 60.96 |
+
+**False offers on correctly typed words (distance-≤1 set; 32,031 forms).** Offered % / top1 over all % / false offer among offers %: D0 78.67 / 70.50 / 10.39; M1 78.67 / 47.36 / 39.80; M2 78.67 / 63.38 / 19.43; M3 78.67 / 32.77 / 58.34; M4 ranker 78.67 / 70.50 / 10.39; M4 generator 91.92 / 70.50 / 23.31; M5 78.67 / 37.86 / 51.87.
+
+**Findings.** M1 is strongest during partial typing at every prefix 1–12 and at the empty prefix (8.06 % top-1 vs 0.62 % frequency) but over-ranks context on correct words (39.80 % false offers). M2 is the best non-reranker typo ranker (61.62 % sub, 55.31 % omission top-1) with lower false offers (19.43 %) than LM-only rankers; on exact-prefix completion it equals lexfreq because prefix likelihood is constant. M3 has the best held-out typo accuracy (64.63 / 69.32 and 63.06 / 69.08) but collapses on correct words (32.77 % top-1, 58.34 % false offers) because typo-only training taught it to distrust an exact valid typed form. M4 syllable ranking is near the key-distance baseline (58.93 / 47.51 top-1) and its generator has low recall (24.84 / 13.61 top-1; 56 avg candidates on correct words) because syllable distance blurs jamo-level errors. M5 neural slightly beats the Round-1 order-3 char n-gram on typo correction (+0.78 to +1.98 pp top-1; +0.02/+1.14 pp top-3), all-prefix completion (26.87 vs 24.35 top-1) and some prefix false offers, but is below it at whole-word completion (85.63 vs 88.19 top-1; false offers 4.92 vs 2.07 %) and at the empty prefix. No method reaches a 90 % acceptance bar on public text. Per-method falsification: M1 fails if personal committed-word context does not beat unigram on later input or raises false offers; M2 fails if personal confusion counts do not improve top-1 or raise false offers; M3 fails if typo-trained false offers outweigh correction gain on a later personal holdout (needs a guard); M4 fails if syllable distance does not beat key distance or adds fanout without accuracy; M5 fails if the order-3 n-gram or a small frequency cache matches it on later personal input at lower cost. **#428 needs:** M1 committed-word context counts with recency decay and a holdout period; M2 observed key-confusion/accepted-correction counts (layout data as base, never hand-estimated); M3 labelled accepted corrections plus the #428 offer/outcome records to retrain/guard; M4 syllable-level accepted/typed pairs and spelling variants; M5 a bounded on-device adaptation set and update path; all need the shared #428 record fields (model version, surface/layout, offered-candidate hash, shown flag, boundary outcome, relative timestamps).
+
+## R2-D. Cost of each new method (this PC; phone/device unmeasured)
+
+| design | extra state (bytes) | Python typo median/p90 ms | Python completion L=1 / L=4 ms | C typo median/p90 ms | C completion L=1 / L=4 ms | fits during typing? |
+|---|---:|---:|---:|---:|---:|---|
+| R2-A weighted ≤1 | cost table 2,704 + base index derived; lexicon state reused | 0.069 / 0.119 | n/a | 0.0074 / 0.0117 | n/a | yes in C; Python ≤0.12 ms |
+| R2-B ≤2 index (two indexes) | 425,368,160 indices; exe 402,944 | not measured | n/a | 0.0056–0.0128 / 0.015–0.045 | n/a | C yes (<0.05 ms); startup/idle build; Python not measured |
+| M1 word context | 277,974 bigram + 299,341 trigram counts; JSON 15,838,778 (~4.6 MB sparse packed) | 0.096 / 0.164 | 2.48 / 0.027 (L0 33.9) | not built | not built | only from ~L2 on Python; L0–L1 need cache/idle/top-N |
+| M2 noisy channel | 2,704 cost table | 0.146 / 0.245 | 3.35 / 0.014 (L0 33.8) | D1: 14.8 µs / 0.20 µs | D1: 14.8 µs / 0.20 µs | yes in C every prefix; Python L0–L1 over budget |
+| M3 reranker | 1,437 weights+standardisation (17 features) | 0.064 / 0.240 | n/a | not built | not built | yes in Python correction on this PC; needs feature stores |
+| M4 syllable | d1 packed 13,530,263 (709,274 keys); d2 27,724,630 | ranker 0.100/0.174; generator 0.025/0.670 | 24.49 / 0.114 (L0 95.3) | not built | not built | only from ~L4 on Python; L0–L2 need idle/precomputed top-N or C |
+| M5 neural char | checkpoint 171,811 (42,213 params); inference arrays 1,077,785 (S 857,972 + first 5,032) | 0.106 / 0.190 | 3.89 / 0.010 (L0 39.0) | 0.0073 / 0.0151 | 0.0140 / 0.00020 (L0 0.133) | yes in C all prefixes; Python L≥2, L0–L1 over budget |
+
+Detail is in `method-sizes.json`; Python and C kernels use model loaded, no UI/key decoding; M1/M4 C kernels were not built this round; M5 C kernel loads the 1.03 MiB inference arrays. Device latency and phone memory remain `unverifiable-here` and `[device]` pending. C weighted/≤2/M2/M5 answer well under 1–2 ms at every prefix; Python M1/M4/M5 and D1 cross 1–2 ms at the empty prefix and length 1 (M4 also length 2), so those need the idle window (precompute per-prefix/context tables or top-N bounds) on this host; neural training and word scoring are offline/idle work (10.42 s GPU training; 4.13 s CPU scoring).
+
+## R2-E. Evidence grades, limits and artefacts
+
+All new figures are **`engine-measured`** on this PC from the Round-2 artefacts (neural training wall time on the paired Linux GPU host `lancolga-remote` is also `engine-measured`); device latency/memory is **`unverifiable-here`**; prior art remains **`readable-prior-art`** from `docs/INTENT-RANKING.md` §7 (no new literature search). Limits: same public held-out documents and Round-1 typo generation as Round 1, so the 70.5 % in-lexicon ceiling and 10.89 % OOV occurrence rate apply to every method; not live offers, not colloquial typed Korean, not the person. No engine/frontend/ABI/layout-data/golden file changed and no ctest was added (verification remains external). Findings only, no verdict. **Open:** show/select policy and candidate count at ≤2 (#308); distance-aware guard/calibration for M3 and charLM on correct words; compressed or lazy ≤2 index build; personal-data split for #428 and device measurement; bounded/pruned M1 word-context counts; C kernels for M4 syllable and M1/M2 completion latency; whether a larger/more-epoch neural model beats the order-3 n-gram at whole-word completion.
+
+**Artefacts** (outside the repository, public data only, never personal text): `C:/Users/pc/hunmin-measurements/456-candidate-model-round2-2026-12-20/` holds `meta.json` (provenance, hashes, split identity, exclusions), scripts (`r2_common.py`, `measure_A_weighted.py`, `make_queries_B.py`, `r2_kernel.c`, `context_model.py`, `noisy_model.py`, `syllable_model.py`, `neural_lib.py`, `build_neural_corpus.py`, `train_neural_gpu.py`, `neural_score.py`, `export_neural_bin.py`, `r2_neural_cost.c`, `evaluate_completion_methods.py`, `evaluate_typo_methods.py`, `evaluate_reranker.py`, `measure_cost_completion_methods.py`, `measure_method_sizes.py`, `make_meta.py`), results (`weighted-results.json`, `multiedit-results.json`, `latency-c-results.json`, `latency-c-le1-maps.json`, `completion-methods-results.json`, `typo-methods-results.json`, `reranker-results.json`, `method-sizes.json`, `cost-completion-methods-python.json`, `cost-neural-c.json`, `neural-training.json`, `queries-B.meta.json`, logs) and the trained checkpoint/inference arrays (`neural-chargru.pt`, `neural-word-scores.bin`, `neural-inference.bin`). `docs/REQ-MAP.md` row KP27 and `docs/PLAN-0.5.md` row P05-AC-GATE were updated to point at both rounds (P05-AC-GATE's `first measurement round` wording was stale and now reads `measurement rounds 1–2`).
