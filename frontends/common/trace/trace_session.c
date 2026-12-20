@@ -12,6 +12,8 @@
 #include "hunmin-build-id.h"
 #include "trace_dialect.h"
 
+#include "../session/hunmin_session.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,22 +40,10 @@ struct hunmin_trace_session {
     char latin_layout_buf[64];
 };
 
-/* "<UTC ISO-8601>", the dialect's `started`. gmtime_r is POSIX, gmtime_s is
- * MSVC's; both write the same string. */
-static void utc_now(char *out, size_t cap) {
-    const time_t wall = time(NULL);
-    struct tm tm_utc;
-    int ok = 0;
-#if defined(_WIN32)
-    ok = gmtime_s(&tm_utc, &wall) == 0;
-#else
-    ok = gmtime_r(&wall, &tm_utc) != NULL;
-#endif
-    if (ok)
-        strftime(out, cap, "%Y-%m-%dT%H:%M:%SZ", &tm_utc);
-    else
-        out[0] = '\0';
-}
+/* `started` and the monotonic origin are the shared runtime session's
+ * (frontends/common/session/hunmin_session.c, issue #428).  The key log and
+ * the offer record adopt the SAME object: if the log opens after an offer,
+ * the id and timeline still agree. */
 
 static FILE *trace_sink(hunmin_trace_session *s) {
     if (!s->sink) {
@@ -64,9 +54,9 @@ static FILE *trace_sink(hunmin_trace_session *s) {
          * (the IBus sink had no guard, and a failed fopen left a NULL FILE). */
         if (!s->sink)
             s->sink = stderr;
-        s->opened_ms = s->origin.now_ms ? s->origin.now_ms() : -1;
-        char started[32] = "";
-        utc_now(started, sizeof started);
+        hunmin_session *shared = hunmin_session_get();
+        s->opened_ms = (long long)hunmin_session_now_ms(shared);
+        const char *started = hunmin_session_started(shared);
         hunmin_trace_meta meta = {
             .platform = s->origin.platform,
             .layout = s->layout_buf,
@@ -186,7 +176,7 @@ void hunmin_trace_session_event(hunmin_trace_session *s, const hunmin_key_event 
         .preedit = s->preedit_buf,
         .judged = language_word(s->judged_lang),
         .mode = language_word(s->mode_lang),
-        .t_ms = (s->opened_ms >= 0 && s->origin.now_ms) ? s->origin.now_ms() - s->opened_ms : -1,
+        .t_ms = (long long)hunmin_session_now_ms(NULL),
         .has_raw = s->origin.raw_enabled ? s->origin.raw_enabled() : 0,
         .raw = raw,
         .consumed = consumed,

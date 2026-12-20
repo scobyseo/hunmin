@@ -1,0 +1,64 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-2.1-or-later
+"""Run the C writer vector target and validate the one fixture with the
+Python schema contract (FE25 / #428).
+
+    tools/offer-record-vector-check.py <offer-record-vector binary>
+"""
+import pathlib
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import offer_schema as S  # noqa: E402
+
+
+def main(argv):
+    if len(argv) != 2:
+        print("usage: offer-record-vector-check.py <offer-record-vector binary>", file=sys.stderr)
+        return 2
+    binary = pathlib.Path(argv[1])
+    if not binary.exists():
+        print(f"missing target: {binary}", file=sys.stderr)
+        return 2
+    fixture = ROOT / "tests" / "offer" / "vector.json"
+    # 1. The C and Kotlin writers declare the same field order as the contract.
+    for problem in S.writer_problems(ROOT):
+        print("FAIL:", problem, file=sys.stderr)
+        return 1
+    # 2. The C target must reproduce every byte, HMAC vector, ring case and
+    #    negative rejection in the fixture.
+    r = subprocess.run([str(binary), str(fixture)], capture_output=True, text=True)
+    if r.returncode != 0:
+        print(r.stdout, end="")
+        print(r.stderr, end="", file=sys.stderr)
+        return 1
+    # 3. The Python implementation of the same contract must agree as well.
+    import json
+    data = json.loads(fixture.read_text(encoding="utf-8"))
+    key = bytes.fromhex(data["test_key_hex"])
+    if S.key_id_hex(key) != data["key_id_hex"]:
+        print("FAIL: key_id", file=sys.stderr)
+        return 1
+    for c in data["cases"]:
+        line = S.encode_input(c["input"], key)
+        if line != c["expect"]:
+            print(f"FAIL: fixture case {c['name']} differs from Python schema",
+                  file=sys.stderr)
+            return 1
+        S.parse_line(line)
+    for n in data["negative_cases"]:
+        try:
+            S.parse_line(n["line"])
+            print(f"FAIL: Python accepted negative {n['name']}", file=sys.stderr)
+            return 1
+        except S.CanonicalError:
+            pass
+    print(f"offer-record-vector ok: C + Python + Kotlin field table, "
+          f"{len(data['cases'])} cases, {len(data['negative_cases'])} negatives")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

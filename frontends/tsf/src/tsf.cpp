@@ -11,6 +11,9 @@
  * hunmin_tsf_hanja_candidates_new (the Hanja flow, candidates.cpp).
  */
 #include "tsf.h"
+#ifdef HUNMIN_OFFER_RECORD
+#include "../common/offer/offer_hook.h"
+#endif
 
 #ifdef HUNMIN_TRACE
 #include "trace.h" /* hunmin_tsf_trace_set_layout: meta.layout for the sink */
@@ -572,6 +575,9 @@ STDMETHODIMP CTextService::Activate(ITfThreadMgr *ptm, TfClientId tid) {
 }
 
 STDMETHODIMP CTextService::Deactivate() {
+#ifdef HUNMIN_OFFER_RECORD
+    hunmin_offer_frontend_shutdown();
+#endif
     /* The advice comes off first, so no new event reaches a session that is
      * tearing down. The manager REFERENCE outlives it (ReleaseThreadMgr at
      * the end): the language-bar item is removed through that same manager

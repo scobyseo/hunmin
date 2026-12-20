@@ -5,6 +5,9 @@
  */
 #ifndef HUNMIN_IBUS_TRACE_H
 #define HUNMIN_IBUS_TRACE_H
+#ifdef HUNMIN_OFFER_RECORD
+#include "../../../common/offer/offer_hook.h"
+#endif
 
 #include <hunmin.h>
 

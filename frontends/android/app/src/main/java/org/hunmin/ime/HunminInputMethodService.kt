@@ -209,6 +209,20 @@ class HunminInputMethodService : InputMethodService() {
     /** One engine per InputConnection; rebuilt on every onStartInput. */
     private var engine: HunminAdapter? = null
 
+    /** FE25 shared offer-record hook; created lazily only when opt-in is on. */
+    private var offerWriter: OfferRecordWriter? = null
+
+    /** Secure-field transition for the offer record (no candidate logic here:
+     *  the writer owns settling/suppression, and OFF creates nothing). */
+    private fun syncOfferRecordHook() {
+        if (!HunminOfferBuildFlag.ENABLED) return
+        val enabled = getSharedPreferences(PREFS, MODE_PRIVATE)
+            .getBoolean(HunminPrefs.OFFER_RECORD_ENABLED, false)
+        if (!enabled) return
+        val writer = offerWriter ?: OfferRecordWriter(filesDir, true).also { offerWriter = it }
+        writer.setSecureField(isSecureEditor)
+    }
+
     /**
      * The soft keypad (issue #299), or null before onCreateInputView. Its
      * visibility is KP12's: auto-shown only without a physical keyboard.
@@ -522,6 +536,7 @@ class HunminInputMethodService : InputMethodService() {
         if (isSecureEditor != wasSecure) {
             Log.i(TAG, "hunmin: hint=$currentHint secure editor=$isSecureEditor")
         }
+        syncOfferRecordHook()
         engine?.close()
         latinEngine?.close()
         /* The hangul adapter carries TWO slots (FE7): the layer performs the

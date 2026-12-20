@@ -155,7 +155,7 @@ static hunmin_editor_hint hunmin_ibus_editor_hint(guint purpose, guint hints) {
 static void hunmin_set_content_type(IBusEngine *engine, guint purpose, guint hints) {
     HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(engine);
     const hunmin_editor_hint before = self->editor_hint;
-    self->editor_hint = hunmin_ibus_editor_hint(purpose, hints);
+    self->editor_hint = hunmin_ibus_editor_hint(purpose, hints); HUNMIN_OFFER_HOOK_SECURE(hunmin_editor_hint_should_bypass_engine(self->editor_hint));
     /* The live GTK probe (tools/linux-hint-probe.sh) needs to see that the
      * client's purpose reached this object. Opt-in so a shipped engine says
      * nothing about editor fields on an ordinary desktop. */
@@ -431,7 +431,7 @@ static void hunmin_focus_in(IBusEngine *engine) {
 }
 
 static void hunmin_focus_out(IBusEngine *engine) {
-    HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(engine);
+    HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(engine); HUNMIN_OFFER_HOOK_SECURE(0);
     if (self->state == NULL) return;
     /* Composing text is not lost on a focus change: deliver it, then drop the
      * composition (fcitx5's reset() contract). */
@@ -488,7 +488,7 @@ static void hunmin_candidate_clicked(IBusEngine *engine, guint index, guint butt
 /* ------------------------------------------------------------- lifecycle */
 
 static void hunmin_ibus_engine_dispose(GObject *object) {
-    HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(object);
+    HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(object); HUNMIN_OFFER_HOOK_SHUTDOWN();
     if (self->state) {
         hunmin_state_free(self->state);
         self->state = NULL;

@@ -1,0 +1,618 @@
+/*
+ * SPDX-FileCopyrightText: 2026 hunmin contributors
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ *
+ * offer.c - the shared C writer: session lifecycle, key/ring orchestration,
+ * write/settle/select and ingest enumeration (design §3-§4).
+ */
+#include "offer.h"
+
+#include "offer_crypto.h"
+#include "../session/hunmin_session.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct pending_offer {
+    uint64_t seq;
+    uint64_t offer_t;
+    int selected;
+    uint64_t sd;
+} pending_offer;
+
+struct hunmin_offer_session {
+    char dir[2048];
+    int has_dir;
+    int enabled;
+    int secure;
+    int newer_schema;
+    uint8_t key[32];
+    int key_valid;
+    uint8_t key_id[8];
+    char key_id_hex[17];
+    uint32_t skipped_locked;
+    int lock_timeout_ms;
+    pending_offer pend[8];
+    int npend;
+    uint64_t pend_oid;
+};
+
+static int copy_field(char *dst, size_t cap, const char *src) {
+    if (!src) { dst[0] = '\0'; return 0; }
+    int n = snprintf(dst, cap, "%s", src);
+    return (n >= 0 && (size_t)n < cap) ? 0 : -1;
+}
+
+hunmin_offer_session *hunmin_offer_session_new(const char *private_dir,
+                                               int enabled) {
+    hunmin_offer_session *s = (hunmin_offer_session *)calloc(1, sizeof *s);
+    if (!s) return NULL;
+    if (private_dir && *private_dir) {
+        if (copy_field(s->dir, sizeof s->dir, private_dir) == 0)
+            s->has_dir = 1;
+    }
+    s->enabled = enabled ? 1 : 0;
+    s->lock_timeout_ms = 200;
+    return s;
+}
+
+void hunmin_offer_session_free(hunmin_offer_session *s) {
+    if (!s) return;
+    offer_secure_zero(s, sizeof *s);
+    free(s);
+}
+
+void hunmin_offer_session_set_enabled(hunmin_offer_session *s, int enabled) {
+    if (s) s->enabled = enabled ? 1 : 0;
+}
+
+int hunmin_offer_session_enabled(const hunmin_offer_session *s) {
+    return s ? s->enabled : 0;
+}
+
+uint32_t hunmin_offer_session_skipped_locked(const hunmin_offer_session *s) {
+    return s ? s->skipped_locked : 0;
+}
+
+void hunmin_offer_session_set_secure(hunmin_offer_session *s, int secure) {
+    if (s) s->secure = secure ? 1 : 0;
+}
+
+int hunmin_offer_session_is_secure(const hunmin_offer_session *s) {
+    return s ? s->secure : 0;
+}
+
+static int resolve_dir(hunmin_offer_session *s, char *out, size_t cap) {
+    if (!s) return -1;
+    if (!s->has_dir) {
+        if (hunmin_offer_default_dir(s->dir, sizeof s->dir) != 0) return -1;
+        s->has_dir = 1;
+    }
+    if (copy_field(out, cap, s->dir) != 0) return -1;
+    return 0;
+}
+
+static int join_path(char *out, size_t cap, const char *dir, const char *name) {
+    int n = snprintf(out, cap, "%s/%s", dir, name);
+    return (n > 0 && (size_t)n < cap) ? 0 : -1;
+}
+
+static void remove_offer_file(const char *dir, const char *name) {
+    char p[2048];
+    if (join_path(p, sizeof p, dir, name) == 0) remove(p);
+}
+
+static void discard_stale_files(const char *dir) {
+    remove_offer_file(dir, HUNMIN_OFFER_RING_FILE);
+    remove_offer_file(dir, HUNMIN_OFFER_STATE_A);
+    remove_offer_file(dir, HUNMIN_OFFER_STATE_B);
+}
+
+static int session_key_locked(hunmin_offer_session *s, const char *dir) {
+    int existed = offer_key_load(dir, s->key) == 0;
+    if (!existed) {
+        int created = 0;
+        if (offer_key_ensure(dir, s->key, &created) != 0) {
+            offer_secure_zero(s->key, sizeof s->key);
+            s->key_valid = 0;
+            return -1;
+        }
+        if (created) discard_stale_files(dir);
+    }
+    offer_key_id(s->key, s->key_id);
+    offer_hex_lower(s->key_id, 8, s->key_id_hex);
+    s->key_valid = 1;
+    return 0;
+}
+
+static int open_ring_epoch(hunmin_offer_session *s, const char *dir,
+                           offer_ring_file *rf, offer_ring_header *h,
+                           int *primary_pos, int *recovered) {
+    for (int attempt = 0; attempt < 2; attempt++) {
+        if (offer_ring_file_open(dir, 1, rf) != 0) return -1;
+        int rc = offer_ring_load(rf, s->key_id, h, primary_pos, recovered);
+        if (rc == 0) return 0;
+        if (rc == 1) {
+            offer_ring_file_close(rf);
+            s->newer_schema = 1;
+            return 1;
+        }
+        if (rc == 2) {
+            /* key_id mismatch: stale epoch, discard ring/state and start fresh */
+            offer_ring_file_close(rf);
+            discard_stale_files(dir);
+            continue;
+        }
+        offer_ring_file_close(rf);
+        return -1;
+    }
+    return -1;
+}
+
+int hunmin_offer_make_record(const uint8_t key[32],
+                             const hunmin_offer_input *in,
+                             hunmin_offer_record *out) {
+    if (!key || !in || !out) return -1;
+    memset(out, 0, sizeof *out);
+    const uint64_t all_bits = (1ull << HUNMIN_OFFER_FIELD_COUNT) - 1ull;
+    const uint64_t required = all_bits & ~(OFFER_BIT(SD) | OFFER_BIT(LLAY) |
+                                           OFFER_BIT(KH) | OFFER_BIT(PH) |
+                                           OFFER_BIT(FH));
+    out->present = required;
+    out->v = 1;
+    snprintf(out->crc, sizeof out->crc, "00000000");
+    offer_key_id_hex(key, out->ki);
+    out->seq = in->seq;
+    if (copy_field(out->s, sizeof out->s, in->s) != 0) return -1;
+    out->wt = in->wt;
+    out->t = in->t;
+    out->dt = in->has_dt ? in->dt : 0;
+    if (in->has_sd) {
+        out->sd = in->sd;
+        out->has_sd = 1;
+        out->present |= OFFER_BIT(SD);
+    }
+    out->lat = in->lat;
+    if (copy_field(out->mv, sizeof out->mv, in->mv) != 0) return -1;
+    if (copy_field(out->sf, sizeof out->sf, in->sf) != 0) return -1;
+    if (copy_field(out->fe, sizeof out->fe, in->fe) != 0) return -1;
+    if (copy_field(out->lay, sizeof out->lay, in->lay) != 0) return -1;
+    if (in->llay) {
+        if (copy_field(out->llay, sizeof out->llay, in->llay) != 0) return -1;
+        out->has_llay = 1;
+        out->present |= OFFER_BIT(LLAY);
+    }
+    if (copy_field(out->mode, sizeof out->mode, in->mode) != 0) return -1;
+    if (copy_field(out->ok, sizeof out->ok, in->ok) != 0) return -1;
+    if (copy_field(out->cause, sizeof out->cause, in->cause) != 0) return -1;
+    if (copy_field(out->eu, sizeof out->eu, in->eu) != 0) return -1;
+    out->ei = in->ei;
+    if (copy_field(out->ep, sizeof out->ep, in->ep) != 0) return -1;
+    out->ew = in->ew;
+    out->ed = in->ed;
+    out->gm = in->gm;
+    out->fm = in->fm;
+    out->fq = in->fq;
+    out->mr = in->mr;
+    out->cx = in->cx;
+    out->ec = in->ec;
+    out->kf = in->kf;
+    out->kr = in->kr;
+    if (in->fm & 0x0030u) {
+        const char *layout = in->key_layout ? in->key_layout : in->lay;
+        offer_hash_key(key, layout, in->key_code, out->kh);
+        out->has_kh = 1;
+        out->present |= OFFER_BIT(KH);
+    }
+    out->sc = in->sc;
+    out->rk = in->rk;
+    out->on = in->on;
+    out->oid = in->oid;
+    out->shown = in->shown;
+    if (!in->offered_word || !in->typed_word) return -1;
+    offer_hash_word(key, in->offered_word, out->oh);
+    offer_hash_prefix(key, in->typed_word, out->th);
+    if (in->prev_word) {
+        offer_hash_word(key, in->prev_word, out->ph);
+        out->has_ph = 1;
+        out->present |= OFFER_BIT(PH);
+    }
+    if (in->final_word) {
+        offer_hash_word(key, in->final_word, out->fh);
+        out->has_fh = 1;
+        out->present |= OFFER_BIT(FH);
+    }
+    const char *oc = in->oc;
+    if (!oc || !*oc) oc = in->shown ? "pending" : "not-shown";
+    if (copy_field(out->oc, sizeof out->oc, oc) != 0) return -1;
+    if (offer_validate_record(out) != 0) return -1;
+    return 0;
+}
+
+int hunmin_offer_write(hunmin_offer_session *s, const hunmin_offer_input *in,
+                       uint64_t *out_seq) {
+    if (out_seq) *out_seq = 0;
+    if (!s || !in) return -1;
+    if (!s->enabled || s->secure || s->newer_schema) return 0;
+    char dir[2048];
+    if (resolve_dir(s, dir, sizeof dir) != 0) return -1;
+    if (offer_private_dir_ensure(dir) != 0) return -1;
+    hunmin_offer_lock lock;
+    if (offer_lock_acquire(dir, 1, s->lock_timeout_ms, &lock) != 0) {
+        s->skipped_locked++;
+        return -2;
+    }
+    int rc = 0;
+    offer_ring_file rf;
+    memset(&rf, 0, sizeof rf);
+    rf.handle = -1;
+    if (session_key_locked(s, dir) != 0) { rc = -1; goto done; }
+    offer_ring_header h;
+    int primary_pos = -1, recovered = 0;
+    rc = open_ring_epoch(s, dir, &rf, &h, &primary_pos, &recovered);
+    if (rc != 0) goto done;
+    hunmin_offer_input local = *in;
+    char started_buf[21];
+    if (!local.s || !*local.s) {
+        snprintf(started_buf, sizeof started_buf, "%s",
+                 hunmin_session_started(NULL));
+        local.s = started_buf;
+    }
+    if (!local.oc || !*local.oc)
+        local.oc = local.shown ? "pending" : "not-shown";
+    if (strcmp(local.oc, "pending") != 0 &&
+        strcmp(local.oc, "not-shown") != 0) {
+        rc = -1;
+        goto done;
+    }
+    local.seq = h.write_seq + 1;
+    local.has_sd = 0;
+    local.final_word = NULL;
+    local.has_dt = 1;
+    if (strcmp(local.oc, "pending") == 0)
+        local.dt = UINT64_MAX;
+    else
+        local.dt = 0;
+    hunmin_offer_record rec;
+    if (hunmin_offer_make_record(s->key, &local, &rec) != 0) {
+        rc = -1;
+        goto done;
+    }
+    uint64_t seq = 0;
+    rc = offer_ring_append(&rf, s->key, s->key_id, &h, &primary_pos, &rec,
+                           hunmin_session_wall_ms(), &seq);
+    if (rc != 0) goto done;
+    if (out_seq) *out_seq = seq;
+    if (strcmp(local.oc, "pending") == 0) {
+        if (s->npend == 0 || s->pend_oid != local.oid) {
+            s->npend = 0;
+            s->pend_oid = local.oid;
+        }
+        if (s->npend < 8) {
+            s->pend[s->npend].seq = seq;
+            s->pend[s->npend].offer_t = local.t;
+            s->pend[s->npend].selected = 0;
+            s->pend[s->npend].sd = 0;
+            s->npend++;
+        }
+    }
+done:
+    offer_ring_file_close(&rf);
+    offer_lock_release(&lock);
+    return rc;
+}
+
+int hunmin_offer_select(hunmin_offer_session *s, uint64_t seq, uint64_t sd_ms) {
+    if (!s) return -1;
+    if (!s->enabled || s->secure || s->newer_schema) return 0;
+    char dir[2048];
+    if (resolve_dir(s, dir, sizeof dir) != 0) return -1;
+    hunmin_offer_lock lock;
+    if (offer_lock_acquire(dir, 1, s->lock_timeout_ms, &lock) != 0) {
+        s->skipped_locked++;
+        return -2;
+    }
+    int rc = 0;
+    offer_ring_file rf;
+    memset(&rf, 0, sizeof rf);
+    rf.handle = -1;
+    if (offer_key_load(dir, s->key) != 0) { rc = 1; goto done; }
+    offer_key_id(s->key, s->key_id);
+    offer_hex_lower(s->key_id, 8, s->key_id_hex);
+    if (offer_ring_file_open(dir, 0, &rf) != 0) { rc = 1; goto done; }
+    offer_ring_header h;
+    int primary_pos = -1, recovered = 0;
+    rc = offer_ring_load(&rf, s->key_id, &h, &primary_pos, &recovered);
+    if (rc != 0) goto done;
+    int stale = 0;
+    rc = offer_ring_select(&rf, s->key_id, &h, seq, sd_ms, &stale);
+    if (rc == 0) {
+        for (int i = 0; i < s->npend; i++)
+            if (s->pend[i].seq == seq) {
+                s->pend[i].selected = 1;
+                s->pend[i].sd = sd_ms;
+            }
+    }
+done:
+    offer_ring_file_close(&rf);
+    offer_lock_release(&lock);
+    return rc;
+}
+
+int hunmin_offer_settle(hunmin_offer_session *s, uint64_t seq, int outcome,
+                        uint64_t dt_ms, uint64_t sd_ms,
+                        const char *final_word_utf8) {
+    if (!s) return -1;
+    if (!s->enabled || s->secure || s->newer_schema) return 0;
+    char dir[2048];
+    if (resolve_dir(s, dir, sizeof dir) != 0) return -1;
+    hunmin_offer_lock lock;
+    if (offer_lock_acquire(dir, 1, s->lock_timeout_ms, &lock) != 0) {
+        s->skipped_locked++;
+        return -2;
+    }
+    int rc = 0;
+    offer_ring_file rf;
+    memset(&rf, 0, sizeof rf);
+    rf.handle = -1;
+    if (offer_key_load(dir, s->key) != 0) { rc = 1; goto done; }
+    offer_key_id(s->key, s->key_id);
+    offer_hex_lower(s->key_id, 8, s->key_id_hex);
+    if (offer_ring_file_open(dir, 0, &rf) != 0) { rc = 1; goto done; }
+    offer_ring_header h;
+    int primary_pos = -1, recovered = 0;
+    rc = offer_ring_load(&rf, s->key_id, &h, &primary_pos, &recovered);
+    if (rc != 0) goto done;
+    int stale = 0;
+    rc = offer_ring_settle(&rf, s->key_id, seq, &h, outcome, dt_ms, sd_ms,
+                           final_word_utf8, s->key, &stale);
+    if (rc == 0) {
+        for (int i = 0; i < s->npend; i++)
+            if (s->pend[i].seq == seq) {
+                for (int j = i + 1; j < s->npend; j++)
+                    s->pend[j - 1] = s->pend[j];
+                s->npend--;
+                break;
+            }
+    }
+done:
+    offer_ring_file_close(&rf);
+    offer_lock_release(&lock);
+    return rc;
+}
+
+static int safe_u32_add(uint32_t a, uint32_t b, uint32_t *out) {
+    uint64_t v = (uint64_t)a + b;
+    *out = v > UINT32_MAX ? UINT32_MAX : (uint32_t)v;
+    return 0;
+}
+
+static void zero_slot(offer_ring_file *rf, uint64_t seq) {
+    int index = (int)((seq - 1) % OFFER_RING_SLOTS);
+    uint8_t zero[OFFER_RING_SLOT_BYTES];
+    memset(zero, 0, sizeof zero);
+    offer_ring_file_write_at(rf, 256ull + (uint64_t)index * 1024ull, zero,
+                             sizeof zero);
+}
+
+int hunmin_offer_ingest(hunmin_offer_session *s,
+                        const hunmin_offer_engine_sink *sink) {
+    if (!s) return -1;
+    if (!s->enabled || s->secure || s->newer_schema) return 0;
+    char dir[2048];
+    if (resolve_dir(s, dir, sizeof dir) != 0) return -1;
+    /* Ingest never creates key/ring/state when they do not exist. */
+    uint8_t key[32];
+    if (offer_key_load(dir, key) != 0) return 0;
+    hunmin_offer_lock lock;
+    if (offer_lock_acquire(dir, 1, s->lock_timeout_ms, &lock) != 0) {
+        s->skipped_locked++;
+        return -2;
+    }
+    int rc = 0;
+    offer_ring_file rf;
+    memset(&rf, 0, sizeof rf);
+    rf.handle = -1;
+    if (offer_ring_file_open(dir, 0, &rf) != 0) {
+        offer_lock_release(&lock);
+        offer_secure_zero(key, sizeof key);
+        return 0; /* nothing to ingest, no file created */
+    }
+    offer_key_id(key, s->key_id);
+    offer_hex_lower(s->key_id, 8, s->key_id_hex);
+    offer_ring_header h;
+    int primary_pos = -1, recovered = 0;
+    rc = offer_ring_load(&rf, s->key_id, &h, &primary_pos, &recovered);
+    if (rc == 1) { s->newer_schema = 1; goto done; }
+    if (rc != 0) goto done;
+
+    uint64_t now_wall = hunmin_session_wall_ms();
+    uint64_t effective_now = h.last_wall_ms;
+    if (now_wall > effective_now) effective_now = now_wall;
+    int header_changed = 0;
+    if (effective_now != h.last_wall_ms) {
+        h.last_wall_ms = effective_now;
+        header_changed = 1;
+    }
+    uint64_t cursor = h.ingest_seq + 1;
+    uint64_t last_processed = h.ingest_seq;
+    uint32_t add_expired = 0, add_corrupt = 0;
+    while (cursor <= h.write_seq) {
+        int index = (int)((cursor - 1) % OFFER_RING_SLOTS);
+        uint8_t slot[OFFER_RING_SLOT_BYTES];
+        if (offer_ring_file_read_at(&rf, 256ull + (uint64_t)index * 1024ull,
+                                    slot, sizeof slot) != 0) {
+            rc = -1;
+            goto done;
+        }
+        hunmin_offer_record first;
+        int dec = offer_ring_slot_decode(slot, index, s->key_id, &first);
+        if (dec != 1) {
+            /* gap or torn slot: count once and skip */
+            add_corrupt++;
+            last_processed = cursor;
+            cursor++;
+            continue;
+        }
+        if (first.rk != 0) {
+            /* Remaining members of a round whose oldest member was overwritten:
+             * skip/zero all contiguous members of that oid and count one gap. */
+            add_corrupt++;
+            uint64_t end = cursor;
+            for (uint64_t s2 = cursor; s2 <= h.write_seq; s2++) {
+                int i2 = (int)((s2 - 1) % OFFER_RING_SLOTS);
+                uint8_t sl2[OFFER_RING_SLOT_BYTES];
+                if (offer_ring_file_read_at(&rf, 256ull + (uint64_t)i2 * 1024ull,
+                                            sl2, sizeof sl2) != 0)
+                    break;
+                hunmin_offer_record m2;
+                if (offer_ring_slot_decode(sl2, i2, s->key_id, &m2) != 1 ||
+                    m2.oid != first.oid)
+                    break;
+                zero_slot(&rf, s2);
+                end = s2;
+                if ((int)m2.rk + 1 >= m2.on) break;
+            }
+            last_processed = end;
+            cursor = end + 1;
+            continue;
+        }
+        hunmin_offer_record members[8];
+        uint64_t member_seqs[8];
+        int count = 0;
+        int expired_members = 0;
+        uint64_t round_oid = first.oid;
+        int wanted_on = first.on;
+        if (wanted_on < 1 || wanted_on > 8) wanted_on = 1;
+        uint64_t scan = cursor;
+        while (scan <= h.write_seq && count < wanted_on) {
+            int idx2 = (int)((scan - 1) % OFFER_RING_SLOTS);
+            uint8_t sl2[OFFER_RING_SLOT_BYTES];
+            if (offer_ring_file_read_at(&rf, 256ull + (uint64_t)idx2 * 1024ull,
+                                        sl2, sizeof sl2) != 0) {
+                rc = -1;
+                goto done;
+            }
+            hunmin_offer_record m;
+            if (offer_ring_slot_decode(sl2, idx2, s->key_id, &m) != 1 ||
+                m.oid != round_oid)
+                break;
+            if (count > 0 && m.rk != count) break;
+            uint64_t age = (effective_now >= m.wt) ? effective_now - m.wt : 0;
+            if (age > OFFER_RING_MAX_AGE_MS) expired_members++;
+            members[count] = m;
+            member_seqs[count] = scan;
+            count++;
+            scan++;
+        }
+        if (expired_members > 0) {
+            for (int i = 0; i < count; i++) zero_slot(&rf, member_seqs[i]);
+            add_expired += (uint32_t)expired_members;
+            last_processed = member_seqs[count - 1];
+            cursor = last_processed + 1;
+            continue;
+        }
+        if (count != wanted_on) {
+            for (int i = 0; i < count; i++) zero_slot(&rf, member_seqs[i]);
+            add_corrupt++;
+            last_processed = member_seqs[count - 1];
+            cursor = last_processed + 1;
+            continue;
+        }
+        int any_pending = 0;
+        for (int i = 0; i < count; i++)
+            if (strcmp(members[i].oc, "pending") == 0) any_pending = 1;
+        if (any_pending) {
+            /* whole round waits before its first seq */
+            break;
+        }
+        if (sink && sink->ingest_round) {
+            int sr = sink->ingest_round(sink->user, members, count);
+            if (sr != 0) {
+                rc = sr;
+                goto done;
+            }
+        }
+        for (int i = 0; i < count; i++) zero_slot(&rf, member_seqs[i]);
+        last_processed = member_seqs[count - 1];
+        cursor = last_processed + 1;
+    }
+    if (last_processed > h.ingest_seq) {
+        h.ingest_seq = last_processed;
+        header_changed = 1;
+    }
+    if (add_expired) {
+        safe_u32_add(h.dropped_expired, add_expired, &h.dropped_expired);
+        header_changed = 1;
+    }
+    if (add_corrupt) {
+        safe_u32_add(h.dropped_corrupt, add_corrupt, &h.dropped_corrupt);
+        header_changed = 1;
+    }
+    if (header_changed) {
+        int new_pos = (primary_pos < 0) ? 0 : (primary_pos == 0 ? 1 : 0);
+        h.generation++;
+        if (h.generation == 0) h.generation = 1;
+        if (offer_ring_write_header(&rf, &h, new_pos, 1) != 0) rc = -1;
+    }
+done:
+    offer_ring_file_close(&rf);
+    offer_lock_release(&lock);
+    offer_secure_zero(key, sizeof key);
+    return rc;
+}
+
+int hunmin_offer_session_enter_secure(hunmin_offer_session *s,
+                                      const hunmin_offer_engine_sink *sink) {
+    if (!s) return -1;
+    if (!s->enabled) {
+        s->secure = 1;
+        return 0;
+    }
+    uint64_t now_ms = hunmin_session_now_ms(NULL);
+    int count = s->npend;
+    uint64_t seqs[8];
+    int sel[8];
+    for (int i = 0; i < count && i < 8; i++) {
+        seqs[i] = s->pend[i].seq;
+        uint64_t dt = now_ms >= s->pend[i].offer_t
+                          ? now_ms - s->pend[i].offer_t : 0;
+        sel[i] = s->pend[i].selected;
+        uint64_t sd = sel[i] ? s->pend[i].sd : UINT64_MAX;
+        hunmin_offer_settle(s, seqs[i], HUNMIN_OFFER_OUTCOME_UNKNOWN, dt, sd,
+                            NULL);
+    }
+    if (count > 0 && sink)
+        hunmin_offer_ingest(s, sink);
+    s->secure = 1;
+    return 0;
+}
+
+void hunmin_offer_session_leave_secure(hunmin_offer_session *s) {
+    if (s) s->secure = 0;
+}
+
+int hunmin_offer_session_reset(hunmin_offer_session *s) {
+    if (!s) return -1;
+    char dir[2048];
+    if (!s->has_dir) {
+        if (hunmin_offer_default_dir(dir, sizeof dir) != 0) return -1;
+    } else if (copy_field(dir, sizeof dir, s->dir) != 0) {
+        return -1;
+    }
+    int rc = offer_reset_directory(dir);
+    offer_secure_zero(s->key, sizeof s->key);
+    s->key_valid = 0;
+    s->npend = 0;
+    s->newer_schema = 0;
+    return rc;
+}
+
+int hunmin_offer_hash(const uint8_t key[32], const char *domain,
+                      const char *utf8, uint8_t out[16]) {
+    if (!key || !domain || !out) return -1;
+    offer_hmac16(key, domain, utf8 ? utf8 : "",
+                 utf8 ? strlen(utf8) : 0, out);
+    return 0;
+}

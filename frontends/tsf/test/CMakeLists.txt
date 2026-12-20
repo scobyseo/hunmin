@@ -112,6 +112,7 @@ add_executable(tsf-trace-writer tsf-trace-test.cpp
     ../src/trace.cpp ../src/datadir.cpp
     ${HUNMIN_TSF_REPO_ROOT}/frontends/common/trace/trace_session.c
     ${HUNMIN_TSF_REPO_ROOT}/frontends/common/trace/trace_dialect.c
+    ${HUNMIN_TSF_REPO_ROOT}/frontends/common/session/hunmin_session.c
     ${HUNMIN_TSF_REPO_ROOT}/third_party/cJSON/cJSON.c)
 target_compile_definitions(tsf-trace-writer PRIVATE UNICODE _UNICODE)
 target_include_directories(tsf-trace-writer PRIVATE
@@ -119,6 +120,7 @@ target_include_directories(tsf-trace-writer PRIVATE
     ${HUNMIN_TSF_GENERATED_DIR}
     ${HUNMIN_TSF_REPO_ROOT}/libhunmin/include
     ${HUNMIN_TSF_REPO_ROOT}/frontends/common/trace
+    ${HUNMIN_TSF_REPO_ROOT}/frontends/common/session
     ${HUNMIN_TSF_REPO_ROOT}/third_party/cJSON)
 target_link_libraries(tsf-trace-writer PRIVATE
     ${HUNMIN_ENGINE_LIB}

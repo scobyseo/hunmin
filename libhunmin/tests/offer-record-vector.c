@@ -1,0 +1,368 @@
+/*
+ * SPDX-FileCopyrightText: 2026 hunmin contributors
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ *
+ * offer-record-vector.c - assert the shared C writer reproduces the one
+ * schema fixture (tests/offer/vector.json): canonical lines, HMAC vectors,
+ * ring header/slot bytes, recovery and every negative rejection.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#if defined(_WIN32)
+#include <direct.h>
+#else
+#include <sys/stat.h>
+#endif
+
+#include "cJSON.h"
+#include "offer.h"
+
+static int hex_to_bytes(const char *hex, uint8_t *out, size_t cap) {
+    size_t n = strlen(hex);
+    if (n % 2 != 0 || n / 2 > cap) return -1;
+    for (size_t i = 0; i < n / 2; i++) {
+        unsigned v = 0;
+        if (sscanf(hex + i * 2, "%2x", &v) != 1) return -1;
+        out[i] = (uint8_t)v;
+    }
+    return (int)(n / 2);
+}
+
+static char *slurp(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz < 0) { fclose(f); return NULL; }
+    char *buf = (char *)malloc((size_t)sz + 1);
+    if (!buf) { fclose(f); return NULL; }
+    if (fread(buf, 1, (size_t)sz, f) != (size_t)sz) {
+        free(buf);
+        fclose(f);
+        return NULL;
+    }
+    buf[sz] = 0;
+    fclose(f);
+    return buf;
+}
+
+static const char *jstr(const cJSON *o, const char *k) {
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, k);
+    return cJSON_IsString(v) ? v->valuestring : NULL;
+}
+static int jhas(const cJSON *o, const char *k) {
+    return cJSON_GetObjectItemCaseSensitive(o, k) != NULL;
+}
+static uint64_t jnum(const cJSON *o, const char *k, uint64_t def) {
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, k);
+    if (!cJSON_IsNumber(v)) return def;
+    /* cJSON carries numbers as double; the UINT64_MAX sentinel is the only
+     * fixture value above 2^53. */
+    if (v->valuedouble >= 9000000000000000000.0) return UINT64_MAX;
+    return (uint64_t)v->valuedouble;
+}
+static int32_t jint32(const cJSON *o, const char *k, int32_t def) {
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, k);
+    return cJSON_IsNumber(v) ? (int32_t)v->valuedouble : def;
+}
+
+static int build_from_fixture(const cJSON *inp, const uint8_t key[32],
+                              hunmin_offer_record *rec) {
+    hunmin_offer_input in;
+    memset(&in, 0, sizeof in);
+    in.seq = jnum(inp, "seq", 0);
+    in.s = jstr(inp, "s");
+    in.wt = jnum(inp, "wt", 0);
+    in.t = jnum(inp, "t", 0);
+    if (jhas(inp, "dt")) {
+        in.dt = jnum(inp, "dt", 0);
+        in.has_dt = 1;
+    }
+    if (jhas(inp, "sd")) {
+        in.sd = jnum(inp, "sd", 0);
+        in.has_sd = 1;
+    }
+    in.lat = jnum(inp, "lat", 0);
+    in.mv = jstr(inp, "mv");
+    in.sf = jstr(inp, "sf");
+    in.fe = jstr(inp, "fe");
+    in.lay = jstr(inp, "lay");
+    in.llay = jstr(inp, "llay");
+    in.mode = jstr(inp, "mode");
+    in.ok = jstr(inp, "ok");
+    in.cause = jstr(inp, "cause");
+    in.eu = jstr(inp, "eu");
+    in.ei = (uint16_t)jnum(inp, "ei", 0);
+    in.ep = jstr(inp, "ep");
+    in.ew = (uint16_t)jnum(inp, "ew", 0);
+    in.ed = (uint16_t)jnum(inp, "ed", 0);
+    in.gm = (uint16_t)jnum(inp, "gm", 0);
+    in.fm = (uint16_t)jnum(inp, "fm", 0);
+    in.fq = jint32(inp, "fq", 0);
+    in.mr = (uint32_t)jnum(inp, "mr", 0);
+    in.cx = jint32(inp, "cx", 0);
+    in.ec = (uint32_t)jnum(inp, "ec", 0);
+    in.kf = jint32(inp, "kf", 0);
+    in.kr = (uint32_t)jnum(inp, "kr", 0);
+    in.key_layout = jstr(inp, "key_layout");
+    in.key_code = (uint16_t)jnum(inp, "key_code", 0);
+    in.sc = jint32(inp, "sc", 0);
+    in.rk = (uint8_t)jnum(inp, "rk", 0);
+    in.on = (uint8_t)jnum(inp, "on", 1);
+    in.oid = jnum(inp, "oid", 0);
+    in.shown = (uint8_t)jnum(inp, "shown", 0);
+    in.oc = jstr(inp, "oc");
+    in.offered_word = jstr(inp, "offered_word");
+    in.typed_word = jstr(inp, "typed_word");
+    in.prev_word = jstr(inp, "prev_word");
+    in.final_word = jstr(inp, "final_word");
+    return hunmin_offer_make_record(key, &in, rec);
+}
+
+#define FAIL(...) do { fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); fails++; } while (0)
+
+int main(int argc, char **argv) {
+    if (argc != 2) {
+        fprintf(stderr, "usage: offer-record-vector tests/offer/vector.json\n");
+        return 2;
+    }
+    char *text = slurp(argv[1]);
+    if (!text) {
+        fprintf(stderr, "cannot read %s\n", argv[1]);
+        return 2;
+    }
+    cJSON *root = cJSON_Parse(text);
+    free(text);
+    if (!root) {
+        fprintf(stderr, "fixture is not JSON\n");
+        return 2;
+    }
+    int fails = 0;
+    const char *key_hex = jstr(root, "test_key_hex");
+    const char *key_id_hex = jstr(root, "key_id_hex");
+    uint8_t key[32];
+    if (!key_hex || hex_to_bytes(key_hex, key, sizeof key) != 32) {
+        fprintf(stderr, "bad test_key_hex\n");
+        return 2;
+    }
+    char kid[17];
+    offer_key_id_hex(key, kid);
+    if (!key_id_hex || strcmp(kid, key_id_hex) != 0)
+        FAIL("key_id mismatch: %s vs %s", kid, key_id_hex ? key_id_hex : "(null)");
+
+    /* HMAC vectors */
+    const cJSON *hv = cJSON_GetObjectItemCaseSensitive(root, "hmac_vectors");
+    const cJSON *it;
+    cJSON_ArrayForEach(it, hv) {
+        const char *domain = jstr(it, "domain");
+        const char *payload_hex = jstr(it, "payload_hex");
+        const char *payload = jstr(it, "payload");
+        const char *tag = jstr(it, "tag");
+        uint8_t payload_buf[512];
+        size_t plen = 0;
+        if (payload_hex) {
+            int n = hex_to_bytes(payload_hex, payload_buf, sizeof payload_buf);
+            if (n < 0) { FAIL("bad payload_hex"); continue; }
+            plen = (size_t)n;
+        } else if (payload) {
+            plen = strlen(payload);
+            memcpy(payload_buf, payload, plen);
+        }
+        uint8_t d[16];
+        offer_hmac16(key, domain, payload_buf, plen, d);
+        char got[33];
+        offer_hex_lower(d, 16, got);
+        if (!tag || strcmp(got, tag) != 0)
+            FAIL("hmac vector %s/%s: %s vs %s", domain,
+                 payload ? payload : payload_hex, got, tag ? tag : "(null)");
+    }
+    const cJSON *hrv = cJSON_GetObjectItemCaseSensitive(root, "hmac_raw_vectors");
+    cJSON_ArrayForEach(it, hrv) {
+        uint8_t k[64], m[256], d[16];
+        int kn = hex_to_bytes(jstr(it, "key_hex"), k, sizeof k);
+        int mn = hex_to_bytes(jstr(it, "message_hex"), m, sizeof m);
+        const char *tag = jstr(it, "tag");
+        if (kn < 0 || mn < 0) { FAIL("bad raw hmac vector"); continue; }
+        offer_hmac16_raw(k, (size_t)kn, m, (size_t)mn, d);
+        char got[33];
+        offer_hex_lower(d, 16, got);
+        if (strcmp(got, tag) != 0)
+            FAIL("raw hmac %s: %s vs %s", jstr(it, "name"), got, tag);
+    }
+
+    /* Canonical record cases */
+    const cJSON *cases = cJSON_GetObjectItemCaseSensitive(root, "cases");
+    size_t max_len = 0;
+    cJSON_ArrayForEach(it, cases) {
+        const char *name = jstr(it, "name");
+        const char *expect = jstr(it, "expect");
+        const cJSON *inp = cJSON_GetObjectItemCaseSensitive(it, "input");
+        hunmin_offer_record rec;
+        if (build_from_fixture(inp, key, &rec) != 0) {
+            FAIL("case %s: make_record failed", name);
+            continue;
+        }
+        char line[HUNMIN_OFFER_MAX_LINE + 1];
+        if (offer_render_record(&rec, line, sizeof line) != 0) {
+            FAIL("case %s: render failed", name);
+            continue;
+        }
+        if (!expect || strcmp(line, expect) != 0)
+            FAIL("case %s: bytes differ\n  got:  %s\n  want: %s", name, line,
+                 expect ? expect : "(null)");
+        size_t len = strlen(line);
+        if (len > max_len) max_len = len;
+        hunmin_offer_record parsed;
+        if (offer_parse_record(expect, expect ? strlen(expect) : 0, &parsed) != 0)
+            FAIL("case %s: parse rejected canonical line", name);
+    }
+    uint64_t claimed_max = jnum(root, "max_line_bytes", 0);
+    if (claimed_max && max_len != claimed_max)
+        FAIL("max_line_bytes: measured %llu vs fixture %llu",
+             (unsigned long long)max_len, (unsigned long long)claimed_max);
+    if (max_len > HUNMIN_OFFER_MAX_LINE)
+        FAIL("max line exceeds 1023 bytes");
+
+    /* Negative cases */
+    const cJSON *neg = cJSON_GetObjectItemCaseSensitive(root, "negative_cases");
+    cJSON_ArrayForEach(it, neg) {
+        const char *name = jstr(it, "name");
+        const char *line = jstr(it, "line");
+        hunmin_offer_record parsed;
+        if (offer_parse_record(line, line ? strlen(line) : 0, &parsed) == 0)
+            FAIL("negative case %s was accepted", name);
+    }
+
+    /* Ring header/slot vectors and recovery */
+    const cJSON *rc = cJSON_GetObjectItemCaseSensitive(root, "ring_cases");
+    cJSON_ArrayForEach(it, rc) {
+        const char *name = jstr(it, "name");
+        const char *hhex = jstr(it, "header_hex");
+        if (hhex && strstr(name, "header-generation")) {
+            const cJSON *hf = cJSON_GetObjectItemCaseSensitive(it, "header_fields");
+            offer_ring_header h;
+            memset(&h, 0, sizeof h);
+            h.schema = 1;
+            h.generation = (uint32_t)jnum(hf, "generation", 0);
+            h.write_seq = jnum(hf, "write_seq", 0);
+            h.ingest_seq = jnum(hf, "ingest_seq", 0);
+            h.dropped_overflow = (uint32_t)jnum(hf, "dropped_overflow", 0);
+            h.dropped_expired = (uint32_t)jnum(hf, "dropped_expired", 0);
+            h.dropped_encode = (uint32_t)jnum(hf, "dropped_encode", 0);
+            h.dropped_corrupt = (uint32_t)jnum(hf, "dropped_corrupt", 0);
+            h.last_wall_ms = jnum(hf, "last_wall_ms", 0);
+            uint8_t kbytes[8];
+            if (hex_to_bytes(jstr(hf, "key_id"), kbytes, 8) != 8)
+                FAIL("ring header %s: bad key_id", name);
+            else {
+                memcpy(h.key_id, kbytes, 8);
+                uint8_t enc[128];
+                offer_ring_header_encode(&h, enc);
+                char got[257];
+                offer_hex_lower(enc, 128, got);
+                if (strcmp(got, hhex) != 0)
+                    FAIL("ring header %s bytes differ", name);
+            }
+        }
+        const char *lhex = jstr(it, "slot_hex");
+        const char *sline = jstr(it, "slot_line");
+        if (lhex && sline && strstr(name, "slot-padded")) {
+            uint8_t enc[OFFER_RING_SLOT_BYTES];
+            offer_ring_slot_encode(sline, strlen(sline), enc);
+            char got[OFFER_RING_SLOT_BYTES * 2 + 1];
+            offer_hex_lower(enc, sizeof enc, got);
+            if (strcmp(got, lhex) != 0)
+                FAIL("ring slot %s bytes differ", name);
+            uint8_t keyid[8];
+            hex_to_bytes(key_id_hex, keyid, 8);
+            hunmin_offer_record rec;
+            if (offer_ring_slot_decode(enc, (int)jnum(it, "slot_index", 0), keyid,
+                                       &rec) != 1)
+                FAIL("ring slot %s did not decode", name);
+        }
+        const char *thex = jstr(it, "torn_slot_hex");
+        if (thex) {
+            uint8_t torn[OFFER_RING_SLOT_BYTES];
+            uint8_t keyid[8];
+            hex_to_bytes(key_id_hex, keyid, 8);
+            if (hex_to_bytes(thex, torn, sizeof torn) != OFFER_RING_SLOT_BYTES ||
+                offer_ring_slot_decode(torn, (int)jnum(it, "slot_index", 0),
+                                       keyid, &(hunmin_offer_record){0}) != -1)
+                FAIL("torn slot %s was not rejected", name);
+        }
+        if (strstr(name, "both-headers-fail-recovery")) {
+            char dir[1024];
+            const char *tbase = getenv("TEMP");
+            if (!tbase || !*tbase) tbase = getenv("TMPDIR");
+            if (!tbase || !*tbase) tbase = "/tmp";
+            snprintf(dir, sizeof dir, "%s/hunmin-recovery-test-%lu-%lu", tbase,
+                     (unsigned long)rand(), (unsigned long)clock());
+#if defined(_WIN32)
+            _mkdir(dir);
+#else
+            mkdir(dir, 0700);
+#endif
+            char path[1200];
+            snprintf(path, sizeof path, "%s/offer-ring", dir);
+            FILE *f = fopen(path, "wb");
+            uint8_t *zeros = (uint8_t *)calloc(1, OFFER_RING_FILE_BYTES);
+            if (f && zeros) {
+                fwrite(zeros, 1, OFFER_RING_FILE_BYTES, f);
+                fclose(f);
+                uint8_t bad[128];
+                hex_to_bytes(hhex, bad, 128);
+                uint8_t slot[1024];
+                hex_to_bytes(lhex, slot, 1024);
+                int idx = (int)jnum(it, "slot_index", 0);
+                FILE *rf = fopen(path, "r+b");
+                if (rf) {
+                    fseek(rf, 0, SEEK_SET);
+                    fwrite(bad, 1, 128, rf);
+                    fseek(rf, 128, SEEK_SET);
+                    fwrite(bad, 1, 128, rf);
+                    fseek(rf, 256 + idx * 1024, SEEK_SET);
+                    fwrite(slot, 1, 1024, rf);
+                    fclose(rf);
+                }
+                offer_ring_file rf2;
+                if (offer_ring_file_open(dir, 0, &rf2) == 0) {
+                    uint8_t keyid[8];
+                    hex_to_bytes(key_id_hex, keyid, 8);
+                    offer_ring_header h;
+                    int pos = -1, recov = 0;
+                    int r = offer_ring_load(&rf2, keyid, &h, &pos, &recov);
+                    if (r != 0 || !recov ||
+                        h.write_seq != jnum(it, "recovery_write_seq", 0) ||
+                        h.ingest_seq != jnum(it, "recovery_ingest_seq", 0) ||
+                        h.dropped_corrupt !=
+                            jnum(it, "recovery_dropped_corrupt", 0))
+                        FAIL("recovery case %s: rc=%d recov=%d write=%llu ingest=%llu corrupt=%u",
+                             name, r, recov, (unsigned long long)h.write_seq,
+                             (unsigned long long)h.ingest_seq, h.dropped_corrupt);
+                    offer_ring_file_close(&rf2);
+                } else {
+                    FAIL("recovery case: cannot reopen ring");
+                }
+            }
+            free(zeros);
+            remove(path);
+#if defined(_WIN32)
+            _rmdir(dir);
+#else
+            rmdir(dir);
+#endif
+        }
+    }
+
+    cJSON_Delete(root);
+    if (fails) {
+        fprintf(stderr, "offer-record-vector: %d failure(s)\n", fails);
+        return 1;
+    }
+    printf("offer-record-vector: fixture reproduced (C)\n");
+    return 0;
+}
