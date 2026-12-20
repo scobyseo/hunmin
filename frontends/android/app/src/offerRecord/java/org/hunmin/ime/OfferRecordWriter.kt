@@ -193,6 +193,24 @@ internal class OfferRecordWriter(
             return c.value.toUInt()
         }
 
+        fun zeroize(b: ByteArray) {
+            for (i in b.indices) b[i] = 0
+        }
+
+        fun ctEqual(a: ByteArray, b: ByteArray): Boolean {
+            if (a.size != b.size) return false
+            var d = 0
+            for (i in a.indices) d = d or (a[i].toInt() xor b[i].toInt())
+            return d == 0
+        }
+
+        fun ctEqualText(a: String, b: String): Boolean {
+            if (a.length != b.length) return false
+            var d = 0
+            for (i in a.indices) d = d or (a[i].code xor b[i].code)
+            return d == 0
+        }
+
         fun hmacSha256(key: ByteArray, message: ByteArray): ByteArray {
             val mac = Mac.getInstance("HmacSHA256")
             mac.init(SecretKeySpec(key, "HmacSHA256"))
@@ -581,7 +599,23 @@ internal class OfferRecordWriter(
     @Volatile var skippedLocked: Int = 0
     private var key: ByteArray? = null
     private var keyId: ByteArray? = null
-    private val pending = ArrayList<Pair<ULong, Long>>() // seq, offer t ms
+    private data class PendingOffer(
+        val seq: ULong, val offerT: Long, var selected: Boolean = false, var sd: ULong = 0uL,
+    )
+    private val pending = ArrayList<PendingOffer>()
+    private var pendingOid: ULong? = null
+    internal var ingestSink: ((List<OfferRecord>) -> Boolean)? = null
+
+    fun setSink(sink: ((List<OfferRecord>) -> Boolean)?) { ingestSink = sink }
+
+    fun shutdown() {
+        enabled = false
+        key?.let { zeroize(it) }
+        keyId?.let { zeroize(it) }
+        key = null; keyId = null
+        pending.clear(); pendingOid = null
+        ingestSink = null
+    }
 
     fun setSecure(value: Boolean) { setSecureField(value) }
 
@@ -652,11 +686,15 @@ internal class OfferRecordWriter(
                 out.fd.sync()
             }
             temp.setReadable(true, true); temp.setWritable(true, true)
-            if (target.exists() && !target.delete()) { temp.delete(); return null }
-            if (!temp.renameTo(target)) { temp.delete(); return null }
+            if (!temp.renameTo(target)) {
+                if (target.exists() && !target.delete()) { temp.delete(); return null }
+                if (!temp.renameTo(target)) { temp.delete(); return null }
+            }
             removeRingAndState(d)
             // If another process somehow made a valid key, use it instead.
             val existing = loadKey(d) ?: fresh
+            key?.let { zeroize(it) }
+            keyId?.let { zeroize(it) }
             key = existing; keyId = keyIdBytes(existing)
             if (!existing.contentEquals(fresh)) {
                 removeRingAndState(d)
@@ -743,6 +781,8 @@ internal class OfferRecordWriter(
 
     fun encodeHeaderForTest(h: Header): ByteArray = encodeHeader(h)
     fun decodeHeaderForTest(b: ByteArray): Pair<Int, Header?> = decodeHeader(b)
+    fun readSlotForTest(seq: ULong): OfferRecord? = readSlotRecord(seq)
+
     fun loadRingForTest(d: File, kid: ByteArray): LoadedRing? {
         val raf = try { RandomAccessFile(File(d, RING_FILE), "rw") } catch (e: Exception) { return null }
         return try {
@@ -766,7 +806,7 @@ internal class OfferRecordWriter(
         if (b[0] != '{'.code.toByte() || b[SLOT_DATA] != 0x0A.toByte()) return Pair(-1, null)
         return try {
             val rec = parseLine(b.copyOfRange(0, SLOT_DATA))
-            if (rec.ki != hex(kid)) return Pair(-1, null)
+            if (!ctEqualText(rec.ki, hex(kid))) return Pair(-1, null)
             if (rec.seq == 0uL || ((rec.seq - 1u) % SLOT_COUNT.toULong()).toInt() != index)
                 return Pair(-1, null)
             val line = renderRecord(rec)
@@ -833,7 +873,7 @@ internal class OfferRecordWriter(
         else if (valid[0]) win = 0 else if (valid[1]) win = 1
         if (win >= 0) {
             val h = hdrs[win]!!
-            if (!h.keyId.contentEquals(kid)) return Pair(2, LoadedRing(h, win, false))
+            if (!ctEqual(h.keyId, kid)) return Pair(2, LoadedRing(h, win, false))
             return Pair(0, LoadedRing(h, win, false))
         }
         val fresh = raw[0].all { it == 0.toByte() } && raw[1].all { it == 0.toByte() }
@@ -868,6 +908,7 @@ internal class OfferRecordWriter(
 
     fun write(input: OfferInput): WriteResult {
         if (!enabled || secureActive || newerSchema) return WriteResult(0u, false, 0)
+        if (pending.isNotEmpty() && pendingOid != input.oid) roundBoundary(null)
         val d = ensureDir() ?: return WriteResult(0u, false, -1)
         var result = WriteResult(0u, false, -1)
         withLock(true) {
@@ -931,7 +972,13 @@ internal class OfferRecordWriter(
                 writeHeader(raf, h, newPos)
                 lr.primaryPos = newPos
                 result = WriteResult(seq, true, 0)
-                if (oc == "pending") pending.add(Pair(seq, input.t.toLong()))
+                if (oc == "pending") {
+                    if (pendingOid != input.oid) {
+                        pending.clear(); pendingOid = input.oid
+                    }
+                    if (pending.size < 8)
+                        pending.add(PendingOffer(seq, input.t.toLong()))
+                }
             } catch (e: Exception) {
                 result = WriteResult(0u, false, -1)
             } finally {
@@ -948,11 +995,17 @@ internal class OfferRecordWriter(
         return Pair(loaded.second, raf)
     }
 
+    private fun forgetPending(seq: ULong) {
+        val it = pending.iterator()
+        while (it.hasNext()) if (it.next().seq == seq) it.remove()
+    }
+
     fun select(seq: ULong, sdMs: ULong): Int {
         if (!enabled || secureActive || newerSchema) return 0
         val d = dir ?: return -1
         if (!d.isDirectory) return 1
         var rc = 1
+        val others = ArrayList<Pair<ULong, ULong>>()
         withLock(true) {
             try {
                 val k = loadKey(d) ?: return@withLock
@@ -975,14 +1028,23 @@ internal class OfferRecordWriter(
                     val updated = rec.copy(sd = sdMs)
                     writeAt(raf, off, encodeSlot(renderRecord(updated)))
                     raf.fd.sync()
-                    val it = pending.iterator()
-                    while (it.hasNext()) {
-                        val p = it.next()
-                        if (p.first == seq) it.remove()
+                    val now = nowMs()
+                    for (p in pending) {
+                        if (p.seq == seq) { p.selected = true; p.sd = sdMs }
+                        else {
+                            val dt = if (now >= p.offerT) (now - p.offerT).toULong() else 0uL
+                            others.add(Pair(p.seq, dt))
+                        }
                     }
                     rc = 0
                 } finally { raf.close() }
             } catch (e: Exception) { rc = -1 }
+        }
+        if (rc == 0) {
+            /* Design §1.2: every other shown member becomes not-chosen at
+             * selection (dt = offer->selection). */
+            for ((other, dt) in others)
+                settle(other, "not-chosen", dt, null, null)
         }
         return rc
     }
@@ -1041,11 +1103,7 @@ internal class OfferRecordWriter(
                     if (validateRecord(updated) != null) { rc = -1; return@withLock }
                     writeAt(raf, off, encodeSlot(renderRecord(updated)))
                     raf.fd.sync()
-                    val it = pending.iterator()
-                    while (it.hasNext()) {
-                        val p = it.next()
-                        if (p.first == seq) it.remove()
-                    }
+                    forgetPending(seq)
                     rc = 0
                 } finally { raf.close() }
             } catch (e: Exception) { rc = -1 }
@@ -1053,40 +1111,74 @@ internal class OfferRecordWriter(
         return rc
     }
 
+    private fun readSlotRecord(seq: ULong): OfferRecord? {
+        val d = dir ?: return null
+        if (!d.isDirectory) return null
+        val k = loadKey(d) ?: return null
+        val kid = keyIdBytes(k)
+        val raf = openRingFile(d) ?: return null
+        try {
+            val loaded = loadRing(raf, kid)
+            if (loaded.first != 0 || loaded.second == null) return null
+            val index = ((seq - 1u) % SLOT_COUNT.toULong()).toInt()
+            val slot = ByteArray(SLOT_BYTES)
+            readAt(raf, 256L + index.toLong() * SLOT_BYTES, slot)
+            val (st, rec) = decodeSlot(slot, index, kid)
+            return if (st == 1) rec else null
+        } catch (e: Exception) { return null } finally { raf.close() }
+    }
+
+    /** Newer offer round / window close boundary: selected-uncommitted is
+     * kept (sd preserved), unselected is retyped when finalWord differs from
+     * the offered typed word, else dismissed. */
+    fun roundBoundary(finalWord: String?): Int {
+        if (!enabled || secureActive || newerSchema) return 0
+        if (pending.isEmpty()) return 0
+        val d = dir
+        val k = d?.let { loadKey(it) }
+        val copy = pending.toList()
+        val now = nowMs()
+        var rc = 0
+        for (p in copy) {
+            val dt = if (now >= p.offerT) (now - p.offerT).toULong() else 0uL
+            var oc = "dismissed"
+            var sd: ULong? = null
+            var fw: String? = null
+            if (p.selected) {
+                oc = "kept"; sd = p.sd
+            } else if (finalWord != null && k != null) {
+                val rec = readSlotRecord(p.seq)
+                val same = rec != null &&
+                    ctEqualText(hashPrefix(k, finalWord), rec.th)
+                if (!same) { oc = "retyped"; fw = finalWord }
+            }
+            val r = settle(p.seq, oc, dt, sd, fw)
+            if (r < 0) rc = r
+        }
+        pending.clear(); pendingOid = null
+        return rc
+    }
+
     fun setSecureField(value: Boolean) {
-        if (value && enabled && pending.isNotEmpty()) {
+        if (value && enabled) {
             val now = nowMs()
             val copy = pending.toList()
-            for ((seq, offerT) in copy) {
-                val dt = if (now >= offerT) (now - offerT).toULong() else 0uL
-                val d = dir
-                var sd: ULong? = null
-                if (d != null && d.isDirectory) {
-                    val k = loadKey(d)
-                    if (k != null) {
-                        val kid = keyIdBytes(k)
-                        val (lr, raf) = readHeaderAndRing(d, kid)
-                        if (lr != null && raf != null) {
-                            try {
-                                val index = ((seq - 1u) % SLOT_COUNT.toULong()).toInt()
-                                val slot = ByteArray(SLOT_BYTES)
-                                readAt(raf, 256L + index.toLong() * SLOT_BYTES, slot)
-                                val (st, rec) = decodeSlot(slot, index, kid)
-                                if (st == 1 && rec != null) sd = rec.sd
-                            } finally { raf.close() }
-                        }
-                    }
-                }
-                settle(seq, "unknown", dt, sd, null)
+            for (p in copy) {
+                val dt = if (now >= p.offerT) (now - p.offerT).toULong() else 0uL
+                val sd = if (p.selected) p.sd else null
+                settle(p.seq, "unknown", dt, sd, null)
             }
-            pending.clear()
-            ingest(null)
+            pending.clear(); pendingOid = null
+            /* Trigger (6): secure entry ingests earlier settled rounds. */
+            ingestSink?.let { ingest(it) }
         }
         secureActive = value
     }
 
     fun ingest(sink: ((List<OfferRecord>) -> Boolean)?): Int {
         if (!enabled || secureActive || newerSchema) return 0
+        /* No consumer: leave the ring untouched (never consume with NULL). */
+        if (sink == null) return 0
         val d = dir ?: return 0
         if (!d.isDirectory) return 0
         val existingKey = loadKey(d) ?: return 0
@@ -1101,11 +1193,12 @@ internal class OfferRecordWriter(
                     if (loaded.first != 0 || loaded.second == null) { rc = -1; return@withLock }
                     val lr = loaded.second!!
                     val h = lr.header
-                    var effectiveNow = maxOf(h.lastWallMs, wallMs())
+                    val effectiveNow = maxOf(h.lastWallMs, wallMs())
                     var changed = effectiveNow != h.lastWallMs
                     h.lastWallMs = effectiveNow
                     var cursor = h.ingestSeq + 1uL
                     var lastProcessed = h.ingestSeq
+                    val zeroSeqs = ArrayList<ULong>()
                     while (cursor <= h.writeSeq) {
                         val idx = ((cursor - 1u) % SLOT_COUNT.toULong()).toInt()
                         val slot = ByteArray(SLOT_BYTES)
@@ -1113,25 +1206,20 @@ internal class OfferRecordWriter(
                         val (st, first) = decodeSlot(slot, idx, kid)
                         if (st != 1 || first == null) {
                             h.droppedCorrupt++
+                            zeroSeqs.add(cursor)
                             lastProcessed = cursor; cursor += 1uL; changed = true
                             continue
                         }
                         if (first.oc == "not-shown") {
                             val age = if (effectiveNow >= first.wt) effectiveNow - first.wt else 0uL
-                            if (age > MAX_AGE_MS) {
-                                h.droppedExpired++
-                                writeAt(raf, 256L + idx.toLong() * SLOT_BYTES, ByteArray(SLOT_BYTES))
-                            } else {
-                                val ok = sink?.invoke(listOf(first)) ?: true
-                                if (!ok) { rc = 1; return@withLock }
-                                writeAt(raf, 256L + idx.toLong() * SLOT_BYTES, ByteArray(SLOT_BYTES))
-                            }
+                            if (age > MAX_AGE_MS) h.droppedExpired++
+                            zeroSeqs.add(cursor)
                             lastProcessed = cursor; cursor += 1uL; changed = true
                             continue
                         }
                         if (first.rk != 0) {
                             // remaining members of a partially overwritten round:
-                            // zero the contiguous same-oid members, count one gap
+                            // zero contiguous same-oid members, count one gap
                             h.droppedCorrupt++
                             var end = cursor
                             var s2 = cursor
@@ -1141,7 +1229,7 @@ internal class OfferRecordWriter(
                                 readAt(raf, 256L + i2.toLong() * SLOT_BYTES, sl2)
                                 val (st2, m2) = decodeSlot(sl2, i2, kid)
                                 if (st2 != 1 || m2 == null || m2.oid != first.oid) break
-                                writeAt(raf, 256L + i2.toLong() * SLOT_BYTES, ByteArray(SLOT_BYTES))
+                                zeroSeqs.add(s2)
                                 end = s2
                                 if (m2.rk + 1 >= m2.on) break
                                 s2 += 1uL
@@ -1165,33 +1253,32 @@ internal class OfferRecordWriter(
                             members.add(m); seqs.add(scan); scan += 1uL
                         }
                         if (expired > 0) {
-                            for (s in seqs) {
-                                val ix = ((s - 1u) % SLOT_COUNT.toULong()).toInt()
-                                writeAt(raf, 256L + ix.toLong() * SLOT_BYTES, ByteArray(SLOT_BYTES))
-                            }
+                            zeroSeqs.addAll(seqs)
                             h.droppedExpired += expired
                             lastProcessed = seqs.last(); cursor = lastProcessed + 1uL; changed = true
                             continue
                         }
                         if (members.size != first.on) {
-                            for (s in seqs) {
-                                val ix = ((s - 1u) % SLOT_COUNT.toULong()).toInt()
-                                writeAt(raf, 256L + ix.toLong() * SLOT_BYTES, ByteArray(SLOT_BYTES))
-                            }
+                            zeroSeqs.addAll(seqs)
                             h.droppedCorrupt++
                             lastProcessed = seqs.last(); cursor = lastProcessed + 1uL; changed = true
                             continue
                         }
                         if (members.any { it.oc == "pending" }) break
-                        if (sink != null && !sink.invoke(members)) { rc = 1; return@withLock }
-                        for (s in seqs) {
-                            val ix = ((s - 1u) % SLOT_COUNT.toULong()).toInt()
-                            writeAt(raf, 256L + ix.toLong() * SLOT_BYTES, ByteArray(SLOT_BYTES))
+                        val shown = members.filter { it.oc != "not-shown" }
+                        if (shown.isNotEmpty() && !sink.invoke(shown)) {
+                            /* reject: no slot zeroed/header advanced; replay next time */
+                            rc = 1; return@withLock
                         }
+                        zeroSeqs.addAll(seqs)
                         lastProcessed = seqs.last(); cursor = lastProcessed + 1uL; changed = true
                     }
                     if (lastProcessed > h.ingestSeq) { h.ingestSeq = lastProcessed; changed = true }
                     if (changed) {
+                        for (s in zeroSeqs) {
+                            val ix = ((s - 1u) % SLOT_COUNT.toULong()).toInt()
+                            writeAt(raf, 256L + ix.toLong() * SLOT_BYTES, ByteArray(SLOT_BYTES))
+                        }
                         val newPos = if (lr.primaryPos < 0) 0 else 1 - lr.primaryPos
                         h.generation++
                         if (h.generation == 0L) h.generation = 1
@@ -1209,13 +1296,22 @@ internal class OfferRecordWriter(
     fun reset(): Boolean {
         val d = dir ?: return false
         if (!d.exists()) return true
-        withLock(true) {
-            File(d, KEY_FILE).delete()
-            File(d, RING_FILE).delete()
-            File(d, STATE_A).delete()
-            File(d, STATE_B).delete()
+        var ok = false
+        val locked = withLock(true) {
+            d.listFiles()?.forEach { f ->
+                val n = f.name
+                if (n == KEY_FILE || n.startsWith("$KEY_FILE.tmp") || n == RING_FILE ||
+                    n == STATE_A || n == STATE_B) f.delete()
+            }
+            ok = true
         }
-        key = null; keyId = null; pending.clear(); newerSchema = false
-        return true
+        if (ok) {
+            key?.let { zeroize(it) }
+            keyId?.let { zeroize(it) }
+            key = null; keyId = null
+            pending.clear(); pendingOid = null; newerSchema = false
+        }
+        return locked && ok
     }
+
 }

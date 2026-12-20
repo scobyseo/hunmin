@@ -130,6 +130,7 @@ static void make_rec(hunmin_offer_record *r, uint64_t seq, const char *oc,
     r->seq = seq;
     snprintf(r->oc, sizeof r->oc, "%s", oc);
     r->shown = strcmp(oc, "not-shown") == 0 ? 0 : 1;
+    snprintf(r->mv, sizeof r->mv, "m1");
     snprintf(r->sf, sizeof r->sf, "physical");
     snprintf(r->ok, sizeof r->ok, "completion");
     snprintf(r->cause, sizeof r->cause, "none");
@@ -150,9 +151,9 @@ static void test_layout_and_no_raw_text(void) {
     const char *dir = new_dir();
     uint8_t key[32];
     for (int i = 0; i < 32; i++) key[i] = (uint8_t)(i + 1);
-    hunmin_offer_state *st = hunmin_offer_state_new(dir, key, "rules-secret-model");
+    offer_state *st = offer_state_new(dir, key, "rules-secret-model");
     CHECK(st != NULL, "state new");
-    CHECK(hunmin_offer_state_load(st, 1000) == HUNMIN_OFFER_STATE_FRESH,
+    CHECK(offer_state_load(st, 1000) == HUNMIN_OFFER_STATE_FRESH,
           "fresh load");
     /* Synthetic raw word and layout: state must store hashes only. */
     const char *word = "\xEB\xB9\x84\xEB\xB0\x80\xEB\x8B\xA8\xEC\x96\xB4"; /* 비밀단어 */
@@ -161,17 +162,27 @@ static void test_layout_and_no_raw_text(void) {
     offer_hmac16(key, "offer1:prefix", word, strlen(word), pref_h);
     hunmin_offer_record r;
     make_rec(&r, 1, "kept", 0, 0, 0);
+    snprintf(r.mv, sizeof r.mv, "rules-secret-model");
     for (int i = 0; i < 16; i++) {
         snprintf(r.oh + i * 2, 3, "%02x", word_h[i]);
         snprintf(r.th + i * 2, 3, "%02x", pref_h[i]);
     }
-    CHECK(hunmin_offer_state_ingest_round(st, &r, 1) == 0, "ingest kept");
-    CHECK(hunmin_offer_state_commit(st, 1000) == 0, "commit v1");
-    CHECK(hunmin_offer_state_state_version(st) == 1, "version 1");
+    CHECK(offer_state_ingest_round(st, &r, 1) == 0, "ingest kept");
+    CHECK(offer_state_commit(st, 1000) == 0, "commit v1");
+    CHECK(offer_state_state_version(st) == 1, "version 1");
     CHECK(file_size_path(dir, "offer-state-a") == OFFER_STATE_FILE_BYTES,
           "snapshot size %d", file_size_path(dir, "offer-state-a"));
     CHECK(file_size_path(dir, "offer-state-b") < 0,
           "second snapshot not written yet");
+#if !defined(_WIN32)
+    {
+        struct stat st;
+        char sp[2048];
+        snprintf(sp, sizeof sp, "%s/%s", dir, "offer-state-a");
+        CHECK(stat(sp, &st) == 0 && (st.st_mode & 0777) == 0600,
+              "state snapshot mode 0600, got %o", st.st_mode & 0777);
+    }
+#endif
 
     uint8_t *buf = (uint8_t *)malloc(OFFER_STATE_FILE_BYTES);
     CHECK(read_file_path(dir, "offer-state-a", buf, OFFER_STATE_FILE_BYTES) ==
@@ -204,20 +215,20 @@ static void test_layout_and_no_raw_text(void) {
         }
     }
     /* decode path */
-    hunmin_offer_state *st2 = hunmin_offer_state_new(dir, key, "rules-secret-model");
+    offer_state *st2 = offer_state_new(dir, key, "rules-secret-model");
     int sc = 0;
-    CHECK(hunmin_offer_state_decode(buf, st2, &sc) == 0 && sc == 1,
+    CHECK(offer_state_decode(buf, st2, &sc) == 0 && sc == 1,
           "decode snapshot");
     int present = 0;
     uint32_t age = 999;
-    int32_t ww = hunmin_offer_state_word_weight(st2, word_h, 1000, &present, &age);
+    int32_t ww = offer_state_word_weight(st2, word_h, 1000, &present, &age);
     CHECK(present && ww == 65536 && age == 0,
           "decoded word weight/age %d/%u", present, age);
     int ppresent = 0;
-    CHECK(hunmin_offer_state_prefix_weight(st2, pref_h, 1000, &ppresent) == 65536 &&
+    CHECK(offer_state_prefix_weight(st2, pref_h, 1000, &ppresent) == 65536 &&
               ppresent, "decoded prefix weight");
-    hunmin_offer_state_free(st2);
-    hunmin_offer_state_free(st);
+    offer_state_free(st2);
+    offer_state_free(st);
     free(buf);
 }
 
@@ -225,117 +236,117 @@ static void test_ingest_labels_and_window(void) {
     const char *dir = new_dir();
     uint8_t key[32];
     for (int i = 0; i < 32; i++) key[i] = (uint8_t)(i + 11);
-    hunmin_offer_state *st = hunmin_offer_state_new(dir, key, "m1");
-    CHECK(hunmin_offer_state_load(st, 1000) == HUNMIN_OFFER_STATE_FRESH,
+    offer_state *st = offer_state_new(dir, key, "m1");
+    CHECK(offer_state_load(st, 1000) == HUNMIN_OFFER_STATE_FRESH,
           "fresh labels");
     hunmin_offer_record r;
     /* kept A */
     make_rec(&r, 1, "kept", 0x11, 0, 0);
-    CHECK(hunmin_offer_state_ingest_round(st, &r, 1) == 0, "kept ingest");
+    CHECK(offer_state_ingest_round(st, &r, 1) == 0, "kept ingest");
     uint8_t hA[16];
     hash_bytes(hA, 0x11);
     int pr = 0; uint32_t age = 999;
-    int32_t wA = hunmin_offer_state_word_weight(st, hA, 1000, &pr, &age);
+    int32_t wA = offer_state_word_weight(st, hA, 1000, &pr, &age);
     CHECK(pr && wA == 65536 && age == 0, "kept +1.0 and MRU age 0");
     uint32_t d = 0, k = 0, u = 0, dis = 0, re = 0;
-    hunmin_offer_state_window_counts(st, &d, &k, &u, &dis, &re);
+    offer_state_window_counts(st, &d, &k, &u, &dis, &re);
     CHECK(d == 1 && k == 1, "window kept");
     /* dismissed B */
     make_rec(&r, 2, "dismissed", 0x22, 0, 0);
-    CHECK(hunmin_offer_state_ingest_round(st, &r, 1) == 0, "dismissed ingest");
+    CHECK(offer_state_ingest_round(st, &r, 1) == 0, "dismissed ingest");
     uint8_t hB[16]; hash_bytes(hB, 0x22); pr = 0;
-    int32_t wB = hunmin_offer_state_word_weight(st, hB, 1000, &pr, &age);
+    int32_t wB = offer_state_word_weight(st, hB, 1000, &pr, &age);
     CHECK(pr && wB == -16384, "dismissed -0.25, got %d", wB);
-    hunmin_offer_state_window_counts(st, &d, &k, &u, &dis, &re);
+    offer_state_window_counts(st, &d, &k, &u, &dis, &re);
     CHECK(d == 2 && dis == 1, "window dismissed");
     /* retyped C -> D */
     make_rec(&r, 3, "retyped", 0x33, 1, 0x44);
-    CHECK(hunmin_offer_state_ingest_round(st, &r, 1) == 0, "retyped ingest");
+    CHECK(offer_state_ingest_round(st, &r, 1) == 0, "retyped ingest");
     uint8_t hC[16], hD[16];
     hash_bytes(hC, 0x33); hash_bytes(hD, 0x44);
     pr = 0;
-    int32_t wC = hunmin_offer_state_word_weight(st, hC, 1000, &pr, &age);
-    int32_t wD = hunmin_offer_state_word_weight(st, hD, 1000, &pr, &age);
+    int32_t wC = offer_state_word_weight(st, hC, 1000, &pr, &age);
+    int32_t wD = offer_state_word_weight(st, hD, 1000, &pr, &age);
     CHECK(wC == -32768 && wD == 65536, "retyped -0.5 oh / +1.0 fh: %d/%d", wC, wD);
-    hunmin_offer_state_window_counts(st, &d, &k, &u, &dis, &re);
+    offer_state_window_counts(st, &d, &k, &u, &dis, &re);
     CHECK(d == 3 && re == 1, "window retyped");
     /* backspace-undone E -> F */
     make_rec(&r, 4, "backspace-undone", 0x45, 1, 0x46);
-    CHECK(hunmin_offer_state_ingest_round(st, &r, 1) == 0, "undo ingest");
+    CHECK(offer_state_ingest_round(st, &r, 1) == 0, "undo ingest");
     uint8_t hE[16], hF[16];
     hash_bytes(hE, 0x45); hash_bytes(hF, 0x46);
-    CHECK(hunmin_offer_state_word_weight(st, hE, 1000, &pr, &age) == -32768 &&
-              hunmin_offer_state_word_weight(st, hF, 1000, &pr, &age) == 65536,
+    CHECK(offer_state_word_weight(st, hE, 1000, &pr, &age) == -32768 &&
+              offer_state_word_weight(st, hF, 1000, &pr, &age) == 65536,
           "backspace-undone labels");
-    hunmin_offer_state_window_counts(st, &d, &k, &u, &dis, &re);
+    offer_state_window_counts(st, &d, &k, &u, &dis, &re);
     CHECK(d == 4 && u == 1, "window selected-undone");
     /* not-chosen / mode-switched / unknown / not-shown update nothing */
     make_rec(&r, 5, "not-chosen", 0x55, 0, 0);
-    hunmin_offer_state_ingest_round(st, &r, 1);
+    offer_state_ingest_round(st, &r, 1);
     make_rec(&r, 6, "mode-switched", 0x66, 0, 0);
-    hunmin_offer_state_ingest_round(st, &r, 1);
+    offer_state_ingest_round(st, &r, 1);
     make_rec(&r, 7, "unknown", 0x77, 0, 0);
-    hunmin_offer_state_ingest_round(st, &r, 1);
+    offer_state_ingest_round(st, &r, 1);
     make_rec(&r, 8, "not-shown", 0x88, 0, 0);
-    hunmin_offer_state_ingest_round(st, &r, 1);
+    offer_state_ingest_round(st, &r, 1);
     uint8_t hx[16];
     uint8_t skip[] = {0x55, 0x66, 0x77, 0x88};
     for (int i = 0; i < 4; i++) {
         hash_bytes(hx, skip[i]);
         pr = 0;
-        CHECK(hunmin_offer_state_word_weight(st, hx, 1000, &pr, &age) == 0 && !pr,
+        CHECK(offer_state_word_weight(st, hx, 1000, &pr, &age) == 0 && !pr,
               "non-training outcome updated no word");
     }
-    hunmin_offer_state_window_counts(st, &d, &k, &u, &dis, &re);
+    offer_state_window_counts(st, &d, &k, &u, &dis, &re);
     CHECK(d == 4 && k == 1 && u == 1 && dis == 1 && re == 1,
           "non-decided rounds did not enter window");
     /* multi-candidate round: kept + not-chosen => one window entry */
     hunmin_offer_record round[2];
     make_rec(&round[0], 9, "kept", 0x91, 0, 0);
     make_rec(&round[1], 10, "not-chosen", 0x92, 0, 0);
-    CHECK(hunmin_offer_state_ingest_round(st, round, 2) == 0, "multi ingest");
-    hunmin_offer_state_window_counts(st, &d, &k, &u, &dis, &re);
+    CHECK(offer_state_ingest_round(st, round, 2) == 0, "multi ingest");
+    offer_state_window_counts(st, &d, &k, &u, &dis, &re);
     CHECK(d == 5 && k == 2, "multi-candidate round adds one window entry");
-    hunmin_offer_state_free(st);
+    offer_state_free(st);
 
     /* circular window overwrite: 60 dismissed rounds keep 50 */
     const char *d2 = new_dir();
-    st = hunmin_offer_state_new(d2, key, "m1");
-    hunmin_offer_state_load(st, 1000);
+    st = offer_state_new(d2, key, "m1");
+    offer_state_load(st, 1000);
     for (int i = 0; i < 60; i++) {
         make_rec(&r, (uint64_t)(i + 1), "dismissed", (uint8_t)(0x20 + i), 0, 0);
-        hunmin_offer_state_ingest_round(st, &r, 1);
+        offer_state_ingest_round(st, &r, 1);
     }
-    hunmin_offer_state_window_counts(st, &d, &k, &u, &dis, &re);
+    offer_state_window_counts(st, &d, &k, &u, &dis, &re);
     CHECK(d == 50 && dis == 50, "window capped at 50");
     uint8_t *buf = (uint8_t *)malloc(OFFER_STATE_FILE_BYTES);
-    hunmin_offer_state_encode(st, buf);
+    offer_state_encode(st, buf);
     uint32_t head = (uint32_t)buf[72] | ((uint32_t)buf[73] << 8) |
                     ((uint32_t)buf[74] << 16) | ((uint32_t)buf[75] << 24);
     uint32_t count = (uint32_t)buf[76] | ((uint32_t)buf[77] << 8) |
                      ((uint32_t)buf[78] << 16) | ((uint32_t)buf[79] << 24);
     CHECK(head == 10 && count == 50, "win_head=%u win_count=%u", head, count);
     free(buf);
-    hunmin_offer_state_free(st);
+    offer_state_free(st);
 }
 
 static void test_decay_commit_and_rounding(void) {
     const char *dir = new_dir();
     uint8_t key[32];
     for (int i = 0; i < 32; i++) key[i] = (uint8_t)(i + 31);
-    hunmin_offer_state *st = hunmin_offer_state_new(dir, key, "m1");
-    hunmin_offer_state_load(st, 1000);
+    offer_state *st = offer_state_new(dir, key, "m1");
+    offer_state_load(st, 1000);
     hunmin_offer_record r;
     make_rec(&r, 1, "kept", 0x31, 0, 0);
-    hunmin_offer_state_ingest_round(st, &r, 1);
-    CHECK(hunmin_offer_state_commit(st, 1000) == 0, "commit 1");
+    offer_state_ingest_round(st, &r, 1);
+    CHECK(offer_state_commit(st, 1000) == 0, "commit 1");
     uint8_t h[16]; hash_bytes(h, 0x31);
     int pr = 0; uint32_t age = 0;
     const uint64_t week = 7ull * 24ull * 3600ull * 1000ull;
-    CHECK(hunmin_offer_state_word_weight(st, h, 1000 + week, &pr, &age) == 32768,
+    CHECK(offer_state_word_weight(st, h, 1000 + week, &pr, &age) == 32768,
           "query decay at 7d = half");
-    CHECK(hunmin_offer_state_commit(st, 1000 + week) == 0, "commit at 7d");
-    CHECK(hunmin_offer_state_updated_wall_ms(st) == 1000 + week, "anchor advanced");
+    CHECK(offer_state_commit(st, 1000 + week) == 0, "commit at 7d");
+    CHECK(offer_state_updated_wall_ms(st) == 1000 + week, "anchor advanced");
     uint8_t *buf = (uint8_t *)malloc(OFFER_STATE_FILE_BYTES);
     read_file_path(dir, "offer-state-b", buf, OFFER_STATE_FILE_BYTES);
     uint32_t w = (uint32_t)buf[256 + 16] | ((uint32_t)buf[256 + 17] << 8) |
@@ -344,20 +355,20 @@ static void test_decay_commit_and_rounding(void) {
     CHECK((int32_t)w == 32768, "stored decayed weight %d", (int)w);
     /* backward wall jump: delta=0 and anchor resets, no decay */
     uint64_t back = 1000 + week - 5000;
-    CHECK(hunmin_offer_state_commit(st, back) == 0, "commit back jump");
-    CHECK(hunmin_offer_state_updated_wall_ms(st) == back, "anchor reset to now");
-    CHECK(hunmin_offer_state_word_weight(st, h, back, &pr, &age) == 32768,
+    CHECK(offer_state_commit(st, back) == 0, "commit back jump");
+    CHECK(offer_state_updated_wall_ms(st) == back, "anchor reset to now");
+    CHECK(offer_state_word_weight(st, h, back, &pr, &age) == 32768,
           "backward jump decays nothing");
-    hunmin_offer_state_free(st);
+    offer_state_free(st);
     free(buf);
 
     /* rounding half away from zero: weight +1 and -1 after one half-life */
     const char *d2 = new_dir();
-    st = hunmin_offer_state_new(d2, key, "m1");
-    hunmin_offer_state_load(st, 1000);
+    st = offer_state_new(d2, key, "m1");
+    offer_state_load(st, 1000);
     make_rec(&r, 1, "kept", 0x32, 0, 0);
-    hunmin_offer_state_ingest_round(st, &r, 1);
-    hunmin_offer_state_commit(st, 1000);
+    offer_state_ingest_round(st, &r, 1);
+    offer_state_commit(st, 1000);
     buf = (uint8_t *)malloc(OFFER_STATE_FILE_BYTES);
     read_file_path(d2, "offer-state-a", buf, OFFER_STATE_FILE_BYTES);
     /* patch word0 weight = 1, word1 weight = -1, both occupied */
@@ -370,11 +381,11 @@ static void test_decay_commit_and_rounding(void) {
     write_header_crcs(buf);
     write_file_path(d2, "offer-state-a", buf, OFFER_STATE_FILE_BYTES);
     remove_file_in(d2, "offer-state-b");
-    hunmin_offer_state_free(st);
-    st = hunmin_offer_state_new(d2, key, "m1");
-    CHECK(hunmin_offer_state_load(st, 1000) == HUNMIN_OFFER_STATE_OK,
+    offer_state_free(st);
+    st = offer_state_new(d2, key, "m1");
+    CHECK(offer_state_load(st, 1000) == HUNMIN_OFFER_STATE_OK,
           "load patched snapshot");
-    CHECK(hunmin_offer_state_commit(st, 1000 + week) == 0, "commit half-life");
+    CHECK(offer_state_commit(st, 1000 + week) == 0, "commit half-life");
     read_file_path(d2, "offer-state-b", buf, OFFER_STATE_FILE_BYTES);
     int32_t w0 = (int32_t)((uint32_t)buf[256 + 16] | ((uint32_t)buf[256 + 17] << 8) |
                            ((uint32_t)buf[256 + 18] << 16) | ((uint32_t)buf[256 + 19] << 24));
@@ -382,103 +393,150 @@ static void test_decay_commit_and_rounding(void) {
                            ((uint32_t)buf[256 + 32 + 18] << 16) | ((uint32_t)buf[256 + 32 + 19] << 24));
     CHECK(w0 == 1 && w1 == -1, "half away from zero: %d/%d", w0, w1);
     free(buf);
-    hunmin_offer_state_free(st);
+    offer_state_free(st);
 }
 
 static void test_rollback_and_auto_rollback(void) {
     uint8_t key[32];
     for (int i = 0; i < 32; i++) key[i] = (uint8_t)(i + 41);
     const char *dir = new_dir();
-    hunmin_offer_state *st = hunmin_offer_state_new(dir, key, "m1");
-    hunmin_offer_state_config cfg;
-    hunmin_offer_state_get_config(st, &cfg);
+    offer_state *st = offer_state_new(dir, key, "m1");
+    offer_state_config cfg;
+    offer_state_get_config(st, &cfg);
     CHECK(cfg.automatic_rollback == 0, "automatic rollback default OFF");
-    hunmin_offer_state_load(st, 0);
+    offer_state_load(st, 0);
     hunmin_offer_record r;
     make_rec(&r, 1, "kept", 0x51, 0, 0);
-    hunmin_offer_state_ingest_round(st, &r, 1);
-    CHECK(hunmin_offer_state_commit(st, 0) == 0, "v1");
+    offer_state_ingest_round(st, &r, 1);
+    CHECK(offer_state_commit(st, 0) == 0, "v1");
     make_rec(&r, 2, "kept", 0x52, 0, 0);
-    hunmin_offer_state_ingest_round(st, &r, 1);
-    CHECK(hunmin_offer_state_commit(st, 0) == 0, "v2");
-    CHECK(hunmin_offer_state_state_version(st) == 2, "version2");
-    CHECK(hunmin_offer_state_manual_rollback(st, 0) == 0, "manual rollback");
-    CHECK(hunmin_offer_state_state_version(st) == 3 &&
-              hunmin_offer_state_rolled_back_from(st) == 2,
+    offer_state_ingest_round(st, &r, 1);
+    CHECK(offer_state_commit(st, 0) == 0, "v2");
+    CHECK(offer_state_state_version(st) == 2, "version2");
+    CHECK(offer_state_manual_rollback(st, 0) == 0, "manual rollback");
+    CHECK(offer_state_state_version(st) == 3 &&
+              offer_state_rolled_back_from(st) == 2,
           "manual rollback monotonic version 3 from 2");
     uint8_t h1[16], h2[16];
     hash_bytes(h1, 0x51); hash_bytes(h2, 0x52);
     int pr = 0; uint32_t age = 0;
-    CHECK(hunmin_offer_state_word_weight(st, h1, 0, &pr, &age) == 65536,
+    CHECK(offer_state_word_weight(st, h1, 0, &pr, &age) == 65536,
           "rolled back state has v1 word");
-    CHECK(hunmin_offer_state_word_weight(st, h2, 0, &pr, &age) == 0,
+    CHECK(offer_state_word_weight(st, h2, 0, &pr, &age) == 0,
           "v2 word removed by rollback");
-    CHECK(hunmin_offer_state_manual_rollback(st, 0) == 0 &&
-              hunmin_offer_state_state_version(st) == 4 &&
-              hunmin_offer_state_word_weight(st, h2, 0, &pr, &age) == 65536,
+    CHECK(offer_state_manual_rollback(st, 0) == 0 &&
+              offer_state_state_version(st) == 4 &&
+              offer_state_word_weight(st, h2, 0, &pr, &age) == 65536,
           "second rollback returns to v2 contents");
-    hunmin_offer_state_free(st);
+    offer_state_free(st);
 
     /* automatic rollback: full 50-decided window + min selected sample */
     const char *d2 = new_dir();
-    st = hunmin_offer_state_new(d2, key, "m1");
-    hunmin_offer_state_config on = {1, 2, 900, 0};
-    hunmin_offer_state_configure(st, &on);
-    hunmin_offer_state_load(st, 0);
+    st = offer_state_new(d2, key, "m1");
+    offer_state_config on = {1, 2, 900, 0};
+    offer_state_configure(st, &on);
+    offer_state_load(st, 0);
     make_rec(&r, 1, "kept", 0x61, 0, 0);
-    hunmin_offer_state_ingest_round(st, &r, 1);
-    CHECK(hunmin_offer_state_commit(st, 0) == 0, "auto v1");
+    offer_state_ingest_round(st, &r, 1);
+    CHECK(offer_state_commit(st, 0) == 0, "auto v1");
     make_rec(&r, 2, "kept", 0x62, 0, 0);
-    hunmin_offer_state_ingest_round(st, &r, 1);
-    CHECK(hunmin_offer_state_commit(st, 0) == 0, "auto v2");
+    offer_state_ingest_round(st, &r, 1);
+    CHECK(offer_state_commit(st, 0) == 0, "auto v2");
     uint64_t seq = 3;
     make_rec(&r, seq++, "kept", 0x63, 0, 0);
-    hunmin_offer_state_ingest_round(st, &r, 1);
+    offer_state_ingest_round(st, &r, 1);
     make_rec(&r, seq++, "kept", 0x64, 0, 0);
-    hunmin_offer_state_ingest_round(st, &r, 1);
+    offer_state_ingest_round(st, &r, 1);
     make_rec(&r, seq++, "backspace-undone", 0x65, 0, 0);
-    hunmin_offer_state_ingest_round(st, &r, 1);
+    offer_state_ingest_round(st, &r, 1);
     for (int i = 0; i < 47; i++) {
         make_rec(&r, seq++, "dismissed", (uint8_t)(0x70 + i), 0, 0);
-        hunmin_offer_state_ingest_round(st, &r, 1);
+        offer_state_ingest_round(st, &r, 1);
     }
-    CHECK(hunmin_offer_state_commit(st, 0) == 0, "auto trigger commit");
-    CHECK(hunmin_offer_state_state_version(st) == 3 &&
-              hunmin_offer_state_rollback_latch(st) == 1 &&
-              hunmin_offer_state_rolled_back_from(st) == 2,
+    CHECK(offer_state_commit(st, 0) == 0, "auto trigger commit");
+    CHECK(offer_state_state_version(st) == 3 &&
+              offer_state_rollback_latch(st) == 1 &&
+              offer_state_rolled_back_from(st) == 2,
           "automatic rollback restored previous as v3, latch/from %u/%llu",
-          hunmin_offer_state_rollback_latch(st),
-          (unsigned long long)hunmin_offer_state_rolled_back_from(st));
+          offer_state_rollback_latch(st),
+          (unsigned long long)offer_state_rolled_back_from(st));
     uint32_t d = 0, k = 0, u = 0, dis = 0, re = 0;
-    hunmin_offer_state_window_counts(st, &d, &k, &u, &dis, &re);
+    offer_state_window_counts(st, &d, &k, &u, &dis, &re);
     CHECK(d == 0, "automatic rollback cleared the window");
-    CHECK(hunmin_offer_state_consumed_seq(st) == 1,
+    CHECK(offer_state_consumed_seq(st) == 1,
           "rolled-back consumed_seq %llu",
-          (unsigned long long)hunmin_offer_state_consumed_seq(st));
-    hunmin_offer_state_free(st);
+          (unsigned long long)offer_state_consumed_seq(st));
+    /* A fresh full window + minimum sample permits a second automatic cycle;
+     * the latch records that automatic rollback has been used. */
+    seq = 53;
+    make_rec(&r, seq++, "kept", 0x71, 0, 0);
+    offer_state_ingest_round(st, &r, 1);
+    make_rec(&r, seq++, "backspace-undone", 0x72, 0, 0);
+    offer_state_ingest_round(st, &r, 1);
+    for (int i = 0; i < 48; i++) {
+        make_rec(&r, seq++, "dismissed", (uint8_t)(0x80 + (i & 15)), 0, 0);
+        offer_state_ingest_round(st, &r, 1);
+    }
+    CHECK(offer_state_commit(st, 0) == 0, "second auto trigger commit");
+    CHECK(offer_state_state_version(st) == 4 &&
+              offer_state_rollback_latch(st) == 1 &&
+              offer_state_rolled_back_from(st) == 3,
+          "second automatic rollback monotonic/latch/from %llu/%u/%llu",
+          (unsigned long long)offer_state_state_version(st),
+          offer_state_rollback_latch(st),
+          (unsigned long long)offer_state_rolled_back_from(st));
+    offer_state_window_counts(st, &d, &k, &u, &dis, &re);
+    CHECK(d == 0, "second automatic rollback cleared the window");
+    offer_state_free(st);
 
     /* automatic rollback OFF default keeps the full window */
     const char *d3 = new_dir();
-    st = hunmin_offer_state_new(d3, key, "m1");
-    hunmin_offer_state_load(st, 0);
+    st = offer_state_new(d3, key, "m1");
+    offer_state_load(st, 0);
     make_rec(&r, 1, "kept", 0x81, 0, 0);
-    hunmin_offer_state_ingest_round(st, &r, 1);
-    hunmin_offer_state_commit(st, 0);
+    offer_state_ingest_round(st, &r, 1);
+    offer_state_commit(st, 0);
     make_rec(&r, 2, "kept", 0x82, 0, 0);
-    hunmin_offer_state_ingest_round(st, &r, 1);
-    hunmin_offer_state_commit(st, 0);
+    offer_state_ingest_round(st, &r, 1);
+    offer_state_commit(st, 0);
     seq = 3;
     for (int i = 0; i < 50; i++) {
         make_rec(&r, seq++, "dismissed", (uint8_t)(0x90 + (i & 31)), 0, 0);
-        hunmin_offer_state_ingest_round(st, &r, 1);
+        offer_state_ingest_round(st, &r, 1);
     }
-    hunmin_offer_state_commit(st, 0);
-    CHECK(hunmin_offer_state_state_version(st) == 3 &&
-              hunmin_offer_state_rollback_latch(st) == 0,
+    offer_state_commit(st, 0);
+    CHECK(offer_state_state_version(st) == 3 &&
+              offer_state_rollback_latch(st) == 0,
           "auto off leaves state v3 latch 0");
-    hunmin_offer_state_window_counts(st, &d, &k, &u, &dis, &re);
+    offer_state_window_counts(st, &d, &k, &u, &dis, &re);
     CHECK(d == 50 && dis == 50, "auto off keeps full window");
-    hunmin_offer_state_free(st);
+    offer_state_free(st);
+
+    /* Automatic rollback with no valid previous snapshot resets sequences. */
+    const char *d4 = new_dir();
+    st = offer_state_new(d4, key, "m1");
+    offer_state_config on2 = {1, 2, 900, 0};
+    offer_state_configure(st, &on2);
+    offer_state_load(st, 0);
+    make_rec(&r, 1, "kept", 0x41, 0, 0);
+    offer_state_ingest_round(st, &r, 1);
+    CHECK(offer_state_commit(st, 0) == 0, "no-prev v1");
+    seq = 2;
+    make_rec(&r, seq++, "kept", 0x42, 0, 0);
+    offer_state_ingest_round(st, &r, 1);
+    make_rec(&r, seq++, "backspace-undone", 0x43, 0, 0);
+    offer_state_ingest_round(st, &r, 1);
+    for (int i = 0; i < 48; i++) {
+        make_rec(&r, seq++, "dismissed", (uint8_t)(0x50 + (i & 15)), 0, 0);
+        offer_state_ingest_round(st, &r, 1);
+    }
+    CHECK(offer_state_commit(st, 0) == 0, "no-prev auto commit");
+    CHECK(offer_state_rollback_latch(st) == 1 &&
+              offer_state_consumed_seq(st) == 0 &&
+              offer_state_word_event_seq(st) == 0 &&
+              offer_state_key_press_seq(st) == 0,
+          "no-previous auto rollback reset sequences");
+    offer_state_free(st);
 }
 
 static void st_put32(uint8_t *p, uint32_t v) {
@@ -533,8 +591,8 @@ static void test_caps_eviction_and_keys(void) {
     }
     write_header_crcs(buf);
     write_file_path(dir, "offer-state-a", buf, OFFER_STATE_FILE_BYTES);
-    hunmin_offer_state *st = hunmin_offer_state_new(dir, key, "m1");
-    CHECK(hunmin_offer_state_load(st, 0) == HUNMIN_OFFER_STATE_OK,
+    offer_state *st = offer_state_new(dir, key, "m1");
+    CHECK(offer_state_load(st, 0) == HUNMIN_OFFER_STATE_OK,
           "load full-table snapshot");
     hunmin_offer_record r;
     make_rec(&r, 5000, "kept", 0xAA, 0, 0);
@@ -543,8 +601,8 @@ static void test_caps_eviction_and_keys(void) {
         snprintf(r.th + k * 2, 3, "%02x", (unsigned)(0xE0 + (k & 3)));
     }
     r.oh[0] = 'f'; r.oh[1] = 'e'; r.th[0] = 'd'; r.th[1] = 'e';
-    hunmin_offer_state_ingest_round(st, &r, 1);
-    hunmin_offer_state_encode(st, buf);
+    offer_state_ingest_round(st, &r, 1);
+    offer_state_encode(st, buf);
     int words_used = 0, pref_used = 0, mru_used = 0;
     for (int i = 0; i < OFFER_STATE_WORDS; i++)
         if (buf[256 + i * 32 + 30] & 1) words_used++;
@@ -567,32 +625,32 @@ static void test_caps_eviction_and_keys(void) {
     for (int i = 0; i < OFFER_STATE_KEYS + 1; i++) {
         char lay[32];
         snprintf(lay, sizeof lay, "layout-%03d", i);
-        CHECK(hunmin_offer_state_live_key(st, lay, (uint16_t)i) == 0, "live key");
+        CHECK(offer_state_live_key(st, lay, (uint16_t)i) == 0, "live key");
     }
-    CHECK(hunmin_offer_state_key_press_seq(st) == OFFER_STATE_KEYS + 1,
+    CHECK(offer_state_key_press_seq(st) == OFFER_STATE_KEYS + 1,
           "key_press_seq increments per key");
     uint8_t ld[8];
     uint8_t d16[16];
     offer_hmac16(key, "offer1:layout", "layout-256", strlen("layout-256"), d16);
     memcpy(ld, d16, 8);
     int kp = 0; uint32_t recency = 999;
-    int32_t kw = hunmin_offer_state_key_weight(st, ld, 256, 0, &kp, &recency);
+    int32_t kw = offer_state_key_weight(st, ld, 256, 0, &kp, &recency);
     CHECK(kp && kw == 65536 && recency == 0,
           "last key weight/recency %d/%d/%u", kp, kw, recency);
     offer_hmac16(key, "offer1:layout", "layout-255", strlen("layout-255"), d16);
     memcpy(ld, d16, 8);
     int kp0 = 0;
-    hunmin_offer_state_key_weight(st, ld, 255, 0, &kp0, &recency);
+    offer_state_key_weight(st, ld, 255, 0, &kp0, &recency);
     CHECK(kp0 && recency == 1, "older key recency 1, got %u/%d", recency, kp0);
-    CHECK(hunmin_offer_state_commit(st, 100) == 0, "commit keys");
+    CHECK(offer_state_commit(st, 100) == 0, "commit keys");
     buf = (uint8_t *)malloc(OFFER_STATE_FILE_BYTES);
-    hunmin_offer_state_encode(st, buf);
+    offer_state_encode(st, buf);
     int keys_used = 0;
     for (int i = 0; i < OFFER_STATE_KEYS; i++)
         if (buf[258304 + i * 24 + 10] & 1) keys_used++;
     CHECK(keys_used == OFFER_STATE_KEYS, "key table capped 256, got %d", keys_used);
     free(buf);
-    hunmin_offer_state_free(st);
+    offer_state_free(st);
 }
 
 static void test_invalid_newer_key_model_corrupt(void) {
@@ -601,150 +659,160 @@ static void test_invalid_newer_key_model_corrupt(void) {
     /* newer schema leaves file untouched and disables commits/ingest */
     {
         const char *dir = new_dir();
-        hunmin_offer_state *st = hunmin_offer_state_new(dir, key1, "m1");
-        hunmin_offer_state_load(st, 0);
+        offer_state *st = offer_state_new(dir, key1, "m1");
+        offer_state_load(st, 0);
         hunmin_offer_record r;
         make_rec(&r, 1, "kept", 0x01, 0, 0);
-        hunmin_offer_state_ingest_round(st, &r, 1);
-        hunmin_offer_state_commit(st, 0);
-        hunmin_offer_state_free(st);
+        offer_state_ingest_round(st, &r, 1);
+        offer_state_commit(st, 0);
+        offer_state_free(st);
         uint8_t *buf = (uint8_t *)malloc(OFFER_STATE_FILE_BYTES);
         read_file_path(dir, "offer-state-a", buf, OFFER_STATE_FILE_BYTES);
         buf[8] = 2; buf[9] = 0;
         write_header_crcs(buf);
         write_file_path(dir, "offer-state-a", buf, OFFER_STATE_FILE_BYTES);
-        st = hunmin_offer_state_new(dir, key1, "m1");
-        CHECK(hunmin_offer_state_load(st, 0) == HUNMIN_OFFER_STATE_NEWER_SCHEMA,
+        st = offer_state_new(dir, key1, "m1");
+        CHECK(offer_state_load(st, 0) == HUNMIN_OFFER_STATE_NEWER_SCHEMA,
               "newer state schema refused");
         uint8_t *after = (uint8_t *)malloc(OFFER_STATE_FILE_BYTES);
         read_file_path(dir, "offer-state-a", after, OFFER_STATE_FILE_BYTES);
         CHECK(memcmp(buf, after, OFFER_STATE_FILE_BYTES) == 0,
               "newer schema snapshot untouched");
         make_rec(&r, 2, "kept", 0x02, 0, 0);
-        CHECK(hunmin_offer_state_ingest_round(st, &r, 1) != 0 &&
-                  hunmin_offer_state_commit(st, 1) != 0,
+        CHECK(offer_state_ingest_round(st, &r, 1) != 0 &&
+                  offer_state_commit(st, 1) != 0,
               "newer schema disables ingest/commit");
         free(buf); free(after);
-        hunmin_offer_state_free(st);
+        offer_state_free(st);
     }
     /* key mismatch discards snapshots and ring, fresh epoch */
     {
         const char *dir = new_dir();
-        hunmin_offer_state *st = hunmin_offer_state_new(dir, key1, "m1");
-        hunmin_offer_state_load(st, 0);
+        offer_state *st = offer_state_new(dir, key1, "m1");
+        offer_state_load(st, 0);
         hunmin_offer_record r;
         make_rec(&r, 1, "kept", 0x11, 0, 0);
-        hunmin_offer_state_ingest_round(st, &r, 1);
-        hunmin_offer_state_commit(st, 0);
-        hunmin_offer_state_free(st);
+        offer_state_ingest_round(st, &r, 1);
+        offer_state_commit(st, 0);
+        offer_state_free(st);
         uint8_t dummy[16] = {0};
         write_file_path(dir, "offer-ring", dummy, sizeof dummy);
-        st = hunmin_offer_state_new(dir, key2, "m1");
-        CHECK(hunmin_offer_state_load(st, 0) == HUNMIN_OFFER_STATE_FRESH,
+        st = offer_state_new(dir, key2, "m1");
+        CHECK(offer_state_load(st, 0) == HUNMIN_OFFER_STATE_FRESH,
               "key mismatch starts fresh");
         CHECK(file_size_path(dir, "offer-state-a") < 0 &&
                   file_size_path(dir, "offer-state-b") < 0 &&
                   file_size_path(dir, "offer-ring") < 0,
               "key mismatch discarded snapshots and ring");
-        hunmin_offer_state_free(st);
+        offer_state_free(st);
     }
     /* model digest mismatch: replace both with one fresh snapshot */
     {
         const char *dir = new_dir();
-        hunmin_offer_state *st = hunmin_offer_state_new(dir, key1, "m1");
-        hunmin_offer_state_load(st, 0);
+        offer_state *st = offer_state_new(dir, key1, "m1");
+        offer_state_load(st, 0);
         hunmin_offer_record r;
         make_rec(&r, 1, "kept", 0x21, 0, 0);
-        hunmin_offer_state_ingest_round(st, &r, 1);
-        hunmin_offer_state_commit(st, 0);
-        hunmin_offer_state_free(st);
-        st = hunmin_offer_state_new(dir, key1, "m2");
-        CHECK(hunmin_offer_state_load(st, 10) == HUNMIN_OFFER_STATE_FRESH,
+        offer_state_ingest_round(st, &r, 1);
+        offer_state_commit(st, 0);
+        offer_state_free(st);
+        st = offer_state_new(dir, key1, "m2");
+        CHECK(offer_state_load(st, 10) == HUNMIN_OFFER_STATE_FRESH,
               "model mismatch fresh");
         CHECK(file_size_path(dir, "offer-state-a") == OFFER_STATE_FILE_BYTES &&
                   file_size_path(dir, "offer-state-b") < 0,
               "model mismatch leaves one fresh snapshot");
-        CHECK(hunmin_offer_state_state_version(st) == 2,
+        CHECK(offer_state_state_version(st) == 2,
               "model fresh version %llu",
-              (unsigned long long)hunmin_offer_state_state_version(st));
-        CHECK(hunmin_offer_state_manual_rollback(st, 10) != 0,
+              (unsigned long long)offer_state_state_version(st));
+        CHECK(offer_state_manual_rollback(st, 10) != 0,
               "rollback across model change invalid");
-        hunmin_offer_state_free(st);
+        /* Old-model ring records are consumed without changing new state. */
+        hunmin_offer_record old_model;
+        make_rec(&old_model, 50, "kept", 0x77, 0, 0);
+        CHECK(offer_state_ingest_round(st, &old_model, 1) == 0,
+              "old model record consumed");
+        uint8_t old_h[16];
+        hash_bytes(old_h, 0x77);
+        int op = 0; uint32_t oage = 0;
+        CHECK(offer_state_word_weight(st, old_h, 10, &op, &oage) == 0,
+              "old-model record did not update new model state");
+        offer_state_free(st);
     }
     /* corrupt current rolls previous forward; corrupt previous loads current */
     {
         const char *dir = new_dir();
-        hunmin_offer_state *st = hunmin_offer_state_new(dir, key1, "m1");
-        hunmin_offer_state_load(st, 0);
+        offer_state *st = offer_state_new(dir, key1, "m1");
+        offer_state_load(st, 0);
         hunmin_offer_record r;
         make_rec(&r, 1, "kept", 0x31, 0, 0);
-        hunmin_offer_state_ingest_round(st, &r, 1);
-        hunmin_offer_state_commit(st, 0);
+        offer_state_ingest_round(st, &r, 1);
+        offer_state_commit(st, 0);
         make_rec(&r, 2, "kept", 0x32, 0, 0);
-        hunmin_offer_state_ingest_round(st, &r, 1);
-        hunmin_offer_state_commit(st, 0);
-        hunmin_offer_state_free(st);
+        offer_state_ingest_round(st, &r, 1);
+        offer_state_commit(st, 0);
+        offer_state_free(st);
         /* corrupt current snapshot b (body byte); previous a stays valid */
         uint8_t *buf = (uint8_t *)malloc(OFFER_STATE_FILE_BYTES);
         read_file_path(dir, "offer-state-b", buf, OFFER_STATE_FILE_BYTES);
         buf[300] ^= 0x5A;
         write_file_path(dir, "offer-state-b", buf, OFFER_STATE_FILE_BYTES);
-        st = hunmin_offer_state_new(dir, key1, "m1");
-        int rc = hunmin_offer_state_load(st, 0);
+        st = offer_state_new(dir, key1, "m1");
+        int rc = offer_state_load(st, 0);
         CHECK(rc == HUNMIN_OFFER_STATE_OK &&
-                  hunmin_offer_state_state_version(st) == 3,
+                  offer_state_state_version(st) == 3,
               "corrupt current rolled previous forward as v3, rc=%d ver=%llu",
-              rc, (unsigned long long)hunmin_offer_state_state_version(st));
+              rc, (unsigned long long)offer_state_state_version(st));
         uint8_t h1[16], h2[16];
         hash_bytes(h1, 0x31); hash_bytes(h2, 0x32);
         int pr = 0; uint32_t age = 0;
-        CHECK(hunmin_offer_state_word_weight(st, h1, 0, &pr, &age) == 65536 &&
-                  hunmin_offer_state_word_weight(st, h2, 0, &pr, &age) == 0,
+        CHECK(offer_state_word_weight(st, h1, 0, &pr, &age) == 65536 &&
+                  offer_state_word_weight(st, h2, 0, &pr, &age) == 0,
               "rolled-forward state has previous contents");
-        hunmin_offer_state_free(st);
+        offer_state_free(st);
 
         /* corrupt previous (a) while current b valid: load current normally */
         const char *dir2 = new_dir();
-        st = hunmin_offer_state_new(dir2, key1, "m1");
-        hunmin_offer_state_load(st, 0);
+        st = offer_state_new(dir2, key1, "m1");
+        offer_state_load(st, 0);
         make_rec(&r, 1, "kept", 0x41, 0, 0);
-        hunmin_offer_state_ingest_round(st, &r, 1);
-        hunmin_offer_state_commit(st, 0);
+        offer_state_ingest_round(st, &r, 1);
+        offer_state_commit(st, 0);
         make_rec(&r, 2, "kept", 0x42, 0, 0);
-        hunmin_offer_state_ingest_round(st, &r, 1);
-        hunmin_offer_state_commit(st, 0);
-        hunmin_offer_state_free(st);
+        offer_state_ingest_round(st, &r, 1);
+        offer_state_commit(st, 0);
+        offer_state_free(st);
         read_file_path(dir2, "offer-state-a", buf, OFFER_STATE_FILE_BYTES);
         buf[300] ^= 0x5A;
         write_file_path(dir2, "offer-state-a", buf, OFFER_STATE_FILE_BYTES);
-        st = hunmin_offer_state_new(dir2, key1, "m1");
-        rc = hunmin_offer_state_load(st, 0);
+        st = offer_state_new(dir2, key1, "m1");
+        rc = offer_state_load(st, 0);
         CHECK(rc == HUNMIN_OFFER_STATE_OK &&
-                  hunmin_offer_state_state_version(st) == 2,
+                  offer_state_state_version(st) == 2,
               "corrupt previous keeps current v2, rc=%d ver=%llu",
-              rc, (unsigned long long)hunmin_offer_state_state_version(st));
-        hunmin_offer_state_free(st);
+              rc, (unsigned long long)offer_state_state_version(st));
+        offer_state_free(st);
 
         /* both corrupt: fresh, ring retained */
         const char *dir3 = new_dir();
-        st = hunmin_offer_state_new(dir3, key1, "m1");
-        hunmin_offer_state_load(st, 0);
+        st = offer_state_new(dir3, key1, "m1");
+        offer_state_load(st, 0);
         make_rec(&r, 1, "kept", 0x51, 0, 0);
-        hunmin_offer_state_ingest_round(st, &r, 1);
-        hunmin_offer_state_commit(st, 0);
-        hunmin_offer_state_free(st);
+        offer_state_ingest_round(st, &r, 1);
+        offer_state_commit(st, 0);
+        offer_state_free(st);
         read_file_path(dir3, "offer-state-a", buf, OFFER_STATE_FILE_BYTES);
         buf[300] ^= 0x5A;
         write_file_path(dir3, "offer-state-a", buf, OFFER_STATE_FILE_BYTES);
         write_file_path(dir3, "offer-state-b", buf, OFFER_STATE_FILE_BYTES);
         uint8_t dummy[16] = {1};
         write_file_path(dir3, "offer-ring", dummy, sizeof dummy);
-        st = hunmin_offer_state_new(dir3, key1, "m1");
-        CHECK(hunmin_offer_state_load(st, 0) == HUNMIN_OFFER_STATE_FRESH,
+        st = offer_state_new(dir3, key1, "m1");
+        CHECK(offer_state_load(st, 0) == HUNMIN_OFFER_STATE_FRESH,
               "both corrupt starts fresh");
         CHECK(file_size_path(dir3, "offer-ring") == (int)sizeof dummy,
               "ring retained under matching key");
-        hunmin_offer_state_free(st);
+        offer_state_free(st);
         free(buf);
     }
 }

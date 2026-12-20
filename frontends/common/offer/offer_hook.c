@@ -11,6 +11,8 @@
 
 static hunmin_offer_session *g_session;
 static int g_secure;
+static hunmin_offer_engine_sink g_sink;
+static int g_has_sink;
 
 static void ensure_session(void) {
     if (g_session) return;
@@ -31,7 +33,7 @@ void hunmin_offer_frontend_set_secure(int secure) {
     int want = secure ? 1 : 0;
     if (want == g_secure) return;
     if (want) {
-        hunmin_offer_session_enter_secure(g_session, NULL);
+        hunmin_offer_session_enter_secure(g_session, g_has_sink ? &g_sink : NULL);
     } else {
         hunmin_offer_session_leave_secure(g_session);
     }
@@ -40,13 +42,39 @@ void hunmin_offer_frontend_set_secure(int secure) {
 
 void hunmin_offer_frontend_shutdown(void) {
     if (!g_session) return;
-    hunmin_offer_ingest(g_session, NULL);
+    /* No sink means no consumer: leave the ring for the next process. */
     hunmin_offer_session_free(g_session);
     g_session = NULL;
     g_secure = 0;
+    g_has_sink = 0;
+    memset(&g_sink, 0, sizeof g_sink);
 }
 
 hunmin_offer_session *hunmin_offer_frontend_session(void) {
     ensure_session();
     return g_session;
+}
+
+int hunmin_offer_frontend_enabled(void) {
+    ensure_session();
+    return g_session && hunmin_offer_session_enabled(g_session);
+}
+
+void hunmin_offer_frontend_set_sink(const hunmin_offer_engine_sink *sink) {
+    if (sink && sink->ingest_round) {
+        g_sink = *sink;
+        g_has_sink = 1;
+    } else {
+        memset(&g_sink, 0, sizeof g_sink);
+        g_has_sink = 0;
+    }
+}
+
+int hunmin_offer_frontend_timer_tick(void) {
+    if (!g_has_sink) return 0;
+    ensure_session();
+    if (!g_session || !hunmin_offer_session_enabled(g_session) || g_secure)
+        return 0;
+    hunmin_offer_ingest(g_session, &g_sink);
+    return 1;
 }

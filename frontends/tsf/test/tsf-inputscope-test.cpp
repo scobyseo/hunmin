@@ -22,6 +22,18 @@
 #include "mock-tsf.h"
 #include "tsf-keystate-mock.h"
 #include "tsf-testdir.h"
+#ifdef HUNMIN_OFFER_RECORD
+extern "C" {
+#include "../../common/offer/offer_hook.h"
+#include "../../common/offer/offer.h"
+#include "../../common/offer/offer_ring.h"
+#include "../../common/session/hunmin_session.h"
+}
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <direct.h>
+#endif
 
 namespace {
 
@@ -138,4 +150,99 @@ TEST(TsfInputScopeTest, EnteringAPasswordFieldPurgesWithoutDelivering) {
     EXPECT_TRUE(f.ctx->compositionText.empty()) << "it ended empty: no word was fused in";
     EXPECT_TRUE(f.ctx->doc.empty()) << "the pending word was dropped, not delivered or judged";
     EXPECT_TRUE(Snap(f.svc).display.empty()) << "the layer forgot the in-flight syllable";
+#ifdef HUNMIN_OFFER_RECORD
+TEST(TsfOfferSecureTest, SecureFieldSettlesSelectedAndCreatesNoFiles) {
+    char base[MAX_PATH];
+    GetTempPathA(sizeof base, base);
+    char dir[MAX_PATH];
+    snprintf(dir, sizeof dir, "%s\\hunmin-tsf-offer-%lu", base,
+             (unsigned long)GetTickCount());
+    CreateDirectoryA(dir, NULL);
+    char saved_appdata[1024] = "";
+    char saved_enabled[64] = "";
+    if (const char *v = getenv("LOCALAPPDATA")) snprintf(saved_appdata, sizeof saved_appdata, "%s", v);
+    if (const char *v = getenv("HUNMIN_OFFER_ENABLED")) snprintf(saved_enabled, sizeof saved_enabled, "%s", v);
+    _putenv_s("LOCALAPPDATA", dir);
+    _putenv_s("HUNMIN_OFFER_ENABLED", "1");
+    hunmin_offer_frontend_shutdown();
+
+    {
+        Service f;
+        f.ctx->inputScopes = {IS_URL};
+        hunmin_offer_session *os = hunmin_offer_frontend_session();
+        ASSERT_NE(nullptr, os);
+        ASSERT_TRUE(hunmin_offer_session_enabled(os));
+        hunmin_offer_input in;
+        memset(&in, 0, sizeof in);
+        in.wt = hunmin_session_wall_ms();
+        in.t = 100; in.lat = 800; in.mv = "m1"; in.sf = "physical";
+        in.fe = "tsf"; in.lay = "sin3-p2-basic"; in.mode = "hangul";
+        in.ok = "completion"; in.cause = "none"; in.eu = "none"; in.ei = 255;
+        in.ep = "none"; in.mr = 0xFFFFFFFFu; in.kr = 0xFFFFFFFFu;
+        in.rk = 0; in.on = 1; in.oid = 7; in.shown = 1;
+        in.offered_word = "TESTWORD"; in.typed_word = "TESTWORD";
+        uint64_t seq = 0;
+        ASSERT_EQ(0, hunmin_offer_write(os, &in, &seq));
+        ASSERT_EQ(0, hunmin_offer_select(os, seq, 33));
+        f.ctx->inputScopes = {IS_PASSWORD};
+        BOOL eaten = FALSE;
+        f.svc->OnTestKeyDown(f.ctx, 'S', 0, &eaten);
+        EXPECT_EQ(eaten, FALSE);
+        f.svc->OnKeyDown(f.ctx, 'S', 0, &eaten);
+        EXPECT_EQ(eaten, FALSE);
+
+        std::string hdir = std::string(dir) + "\\hunmin";
+        uint8_t key[32], kid[8], slot[OFFER_RING_SLOT_BYTES];
+        ASSERT_EQ(0, offer_key_load(hdir.c_str(), key));
+        offer_key_id(key, kid);
+        offer_ring_file rf;
+        ASSERT_EQ(0, offer_ring_file_open(hdir.c_str(), 0, &rf));
+        ASSERT_EQ(0, offer_ring_file_read_at(&rf, 256, slot, sizeof slot));
+        offer_ring_file_close(&rf);
+        hunmin_offer_record rec;
+        ASSERT_EQ(1, offer_ring_slot_decode(slot, 0, kid, &rec));
+        EXPECT_STREQ("unknown", rec.oc);
+        EXPECT_EQ(33u, rec.sd);
+        uint64_t seq2 = 0;
+        hunmin_offer_input in2 = in;
+        in2.oid = 8;
+        EXPECT_EQ(0, hunmin_offer_write(os, &in2, &seq2));
+        EXPECT_EQ(0u, seq2) << "secure field write suppressed";
+        for (const char *name : {"offer-key", "offer-ring", "offer.lock"}) {
+            std::string p = hdir + "\\" + name;
+            remove(p.c_str());
+        }
+        _rmdir(hdir.c_str());
+    }
+    /* Fresh secure field: typing there creates no key/ring/state. */
+    hunmin_offer_frontend_shutdown();
+    char dir2[MAX_PATH];
+    snprintf(dir2, sizeof dir2, "%s\\hunmin-tsf-offer2-%lu", base,
+             (unsigned long)GetTickCount());
+    CreateDirectoryA(dir2, NULL);
+    _putenv_s("LOCALAPPDATA", dir2);
+    {
+        Service f;
+        f.ctx->inputScopes = {IS_PASSWORD};
+        BOOL eaten = FALSE;
+        f.svc->OnTestKeyDown(f.ctx, 'S', 0, &eaten);
+        f.svc->OnKeyDown(f.ctx, 'S', 0, &eaten);
+        std::string hdir = std::string(dir2) + "\\hunmin";
+        std::string k = hdir + "\\offer-key";
+        std::string r = hdir + "\\offer-ring";
+        FILE *fk = fopen(k.c_str(), "rb");
+        EXPECT_EQ(nullptr, fk) << "secure field created a key";
+        if (fk) fclose(fk);
+        FILE *fr = fopen(r.c_str(), "rb");
+        EXPECT_EQ(nullptr, fr) << "secure field created a ring";
+        if (fr) fclose(fr);
+    }
+    hunmin_offer_frontend_shutdown();
+    _putenv_s("HUNMIN_OFFER_ENABLED", saved_enabled);
+    _putenv_s("LOCALAPPDATA", saved_appdata);
+    _rmdir(dir);
+    _rmdir(dir2);
+}
+#endif
+
 }

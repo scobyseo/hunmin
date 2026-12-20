@@ -150,6 +150,17 @@ static int open_ring_epoch(hunmin_offer_session *s, const char *dir,
     return -1;
 }
 
+static void forget_pending(hunmin_offer_session *s, uint64_t seq) {
+    for (int i = 0; i < s->npend; i++) {
+        if (s->pend[i].seq == seq) {
+            for (int j = i + 1; j < s->npend; j++)
+                s->pend[j - 1] = s->pend[j];
+            s->npend--;
+            return;
+        }
+    }
+}
+
 int hunmin_offer_make_record(const uint8_t key[32],
                              const hunmin_offer_input *in,
                              hunmin_offer_record *out) {
@@ -235,6 +246,10 @@ int hunmin_offer_write(hunmin_offer_session *s, const hunmin_offer_input *in,
     if (out_seq) *out_seq = 0;
     if (!s || !in) return -1;
     if (!s->enabled || s->secure || s->newer_schema) return 0;
+    if (s->npend > 0 && s->pend_oid != in->oid) {
+        int brc = hunmin_offer_session_round_boundary(s, NULL);
+        if (brc < 0) return brc;
+    }
     char dir[2048];
     if (resolve_dir(s, dir, sizeof dir) != 0) return -1;
     if (offer_private_dir_ensure(dir) != 0) return -1;
@@ -333,6 +348,25 @@ int hunmin_offer_select(hunmin_offer_session *s, uint64_t seq, uint64_t sd_ms) {
                 s->pend[i].selected = 1;
                 s->pend[i].sd = sd_ms;
             }
+        /* Design §1.2: every other shown member becomes not-chosen at
+         * selection (dt = offer->selection). */
+        uint64_t now_ms = hunmin_session_now_ms(NULL);
+        uint64_t others[8], dts[8];
+        int no = 0;
+        for (int i = 0; i < s->npend && no < 8; i++) {
+            if (s->pend[i].seq == seq) continue;
+            others[no] = s->pend[i].seq;
+            dts[no] = now_ms >= s->pend[i].offer_t
+                          ? now_ms - s->pend[i].offer_t : 0;
+            no++;
+        }
+        for (int i = 0; i < no; i++) {
+            int st2 = 0;
+            if (offer_ring_settle(&rf, s->key_id, others[i], &h,
+                                  HUNMIN_OFFER_OUTCOME_NOT_CHOSEN, dts[i],
+                                  UINT64_MAX, NULL, s->key, &st2) == 0)
+                forget_pending(s, others[i]);
+        }
     }
 done:
     offer_ring_file_close(&rf);
@@ -367,14 +401,78 @@ int hunmin_offer_settle(hunmin_offer_session *s, uint64_t seq, int outcome,
     int stale = 0;
     rc = offer_ring_settle(&rf, s->key_id, seq, &h, outcome, dt_ms, sd_ms,
                            final_word_utf8, s->key, &stale);
-    if (rc == 0) {
-        for (int i = 0; i < s->npend; i++)
-            if (s->pend[i].seq == seq) {
-                for (int j = i + 1; j < s->npend; j++)
-                    s->pend[j - 1] = s->pend[j];
-                s->npend--;
-                break;
-            }
+    if (rc == 0) forget_pending(s, seq);
+done:
+    offer_ring_file_close(&rf);
+    offer_lock_release(&lock);
+    return rc;
+}
+
+int hunmin_offer_session_round_boundary(hunmin_offer_session *s,
+                                        const char *final_word_utf8) {
+    if (!s) return -1;
+    if (!s->enabled || s->secure || s->newer_schema) return 0;
+    if (s->npend == 0) return 0;
+    char dir[2048];
+    if (resolve_dir(s, dir, sizeof dir) != 0) return -1;
+    hunmin_offer_lock lock;
+    if (offer_lock_acquire(dir, 1, s->lock_timeout_ms, &lock) != 0) {
+        s->skipped_locked++;
+        return -2;
+    }
+    int rc = 0;
+    offer_ring_file rf;
+    memset(&rf, 0, sizeof rf);
+    rf.handle = -1;
+    if (offer_key_load(dir, s->key) != 0) { rc = 1; goto done; }
+    offer_key_id(s->key, s->key_id);
+    offer_hex_lower(s->key_id, 8, s->key_id_hex);
+    if (offer_ring_file_open(dir, 0, &rf) != 0) { rc = 1; goto done; }
+    offer_ring_header h;
+    int primary_pos = -1, recovered = 0;
+    rc = offer_ring_load(&rf, s->key_id, &h, &primary_pos, &recovered);
+    if (rc != 0) goto done;
+    uint64_t now_ms = hunmin_session_now_ms(NULL);
+    int count = s->npend;
+    uint64_t seqs[8], offer_ts[8], sds[8];
+    int selected[8];
+    for (int i = 0; i < count && i < 8; i++) {
+        seqs[i] = s->pend[i].seq;
+        offer_ts[i] = s->pend[i].offer_t;
+        sds[i] = s->pend[i].sd;
+        selected[i] = s->pend[i].selected;
+    }
+    for (int i = 0; i < count && i < 8; i++) {
+        uint64_t dt = now_ms >= offer_ts[i] ? now_ms - offer_ts[i] : 0;
+        int outcome;
+        uint64_t sd = UINT64_MAX;
+        const char *fw = NULL;
+        if (selected[i]) {
+            outcome = HUNMIN_OFFER_OUTCOME_KEPT;
+            sd = sds[i];
+        } else if (final_word_utf8) {
+            char fh_prefix[33];
+            offer_hash_prefix(s->key, final_word_utf8, fh_prefix);
+            int index = (int)((seqs[i] - 1) % OFFER_RING_SLOTS);
+            uint8_t slot[OFFER_RING_SLOT_BYTES];
+            hunmin_offer_record rec;
+            int same = 0;
+            if (offer_ring_file_read_at(&rf, 256ull + (uint64_t)index * 1024ull,
+                                        slot, sizeof slot) == 0 &&
+                offer_ring_slot_decode(slot, index, s->key_id, &rec) == 1 &&
+                strcmp(rec.th, fh_prefix) == 0)
+                same = 1;
+            outcome = same ? HUNMIN_OFFER_OUTCOME_DISMISSED
+                           : HUNMIN_OFFER_OUTCOME_RETYPED;
+            fw = same ? NULL : final_word_utf8;
+        } else {
+            outcome = HUNMIN_OFFER_OUTCOME_DISMISSED;
+        }
+        int st = 0;
+        int rc2 = offer_ring_settle(&rf, s->key_id, seqs[i], &h, outcome, dt,
+                                    sd, fw, s->key, &st);
+        if (rc2 == 0 || rc2 == 1) forget_pending(s, seqs[i]);
+        if (rc2 < 0) rc = rc2;
     }
 done:
     offer_ring_file_close(&rf);
@@ -400,6 +498,9 @@ int hunmin_offer_ingest(hunmin_offer_session *s,
                         const hunmin_offer_engine_sink *sink) {
     if (!s) return -1;
     if (!s->enabled || s->secure || s->newer_schema) return 0;
+    /* A NULL sink has no consumer: leave the ring untouched (shutdown/OFF
+     * must never silently consume rounds). */
+    if (!sink || !sink->ingest_round) return 0;
     char dir[2048];
     if (resolve_dir(s, dir, sizeof dir) != 0) return -1;
     /* Ingest never creates key/ring/state when they do not exist. */
@@ -438,6 +539,8 @@ int hunmin_offer_ingest(hunmin_offer_session *s,
     uint64_t cursor = h.ingest_seq + 1;
     uint64_t last_processed = h.ingest_seq;
     uint32_t add_expired = 0, add_corrupt = 0;
+    uint64_t zero_list[OFFER_RING_SLOTS + 8];
+    int nzero = 0;
     while (cursor <= h.write_seq) {
         int index = (int)((cursor - 1) % OFFER_RING_SLOTS);
         uint8_t slot[OFFER_RING_SLOT_BYTES];
@@ -449,8 +552,10 @@ int hunmin_offer_ingest(hunmin_offer_session *s,
         hunmin_offer_record first;
         int dec = offer_ring_slot_decode(slot, index, s->key_id, &first);
         if (dec != 1) {
-            /* gap or torn slot: count once and skip */
+            /* gap or torn slot: count once and skip; clear it after success */
             add_corrupt++;
+            if (nzero < (int)(sizeof zero_list / sizeof zero_list[0]))
+                zero_list[nzero++] = cursor;
             last_processed = cursor;
             cursor++;
             continue;
@@ -470,7 +575,8 @@ int hunmin_offer_ingest(hunmin_offer_session *s,
                 if (offer_ring_slot_decode(sl2, i2, s->key_id, &m2) != 1 ||
                     m2.oid != first.oid)
                     break;
-                zero_slot(&rf, s2);
+                if (nzero < (int)(sizeof zero_list / sizeof zero_list[0]))
+                    zero_list[nzero++] = s2;
                 end = s2;
                 if ((int)m2.rk + 1 >= m2.on) break;
             }
@@ -507,14 +613,18 @@ int hunmin_offer_ingest(hunmin_offer_session *s,
             scan++;
         }
         if (expired_members > 0) {
-            for (int i = 0; i < count; i++) zero_slot(&rf, member_seqs[i]);
+            for (int i = 0; i < count; i++)
+                if (nzero < (int)(sizeof zero_list / sizeof zero_list[0]))
+                    zero_list[nzero++] = member_seqs[i];
             add_expired += (uint32_t)expired_members;
             last_processed = member_seqs[count - 1];
             cursor = last_processed + 1;
             continue;
         }
         if (count != wanted_on) {
-            for (int i = 0; i < count; i++) zero_slot(&rf, member_seqs[i]);
+            for (int i = 0; i < count; i++)
+                if (nzero < (int)(sizeof zero_list / sizeof zero_list[0]))
+                    zero_list[nzero++] = member_seqs[i];
             add_corrupt++;
             last_processed = member_seqs[count - 1];
             cursor = last_processed + 1;
@@ -527,14 +637,24 @@ int hunmin_offer_ingest(hunmin_offer_session *s,
             /* whole round waits before its first seq */
             break;
         }
-        if (sink && sink->ingest_round) {
-            int sr = sink->ingest_round(sink->user, members, count);
+        /* not-shown is excluded from every sink/count/state group. */
+        hunmin_offer_record shown[8];
+        int nshown = 0;
+        for (int i = 0; i < count; i++)
+            if (strcmp(members[i].oc, "not-shown") != 0)
+                shown[nshown++] = members[i];
+        if (nshown > 0) {
+            int sr = sink->ingest_round(sink->user, shown, nshown);
             if (sr != 0) {
+                /* Rejected: no slot is zeroed and the header is not advanced;
+                 * the rounds replay after the sink commits or recovers. */
                 rc = sr;
                 goto done;
             }
         }
-        for (int i = 0; i < count; i++) zero_slot(&rf, member_seqs[i]);
+        for (int i = 0; i < count; i++)
+            if (nzero < (int)(sizeof zero_list / sizeof zero_list[0]))
+                zero_list[nzero++] = member_seqs[i];
         last_processed = member_seqs[count - 1];
         cursor = last_processed + 1;
     }
@@ -551,6 +671,7 @@ int hunmin_offer_ingest(hunmin_offer_session *s,
         header_changed = 1;
     }
     if (header_changed) {
+        for (int i = 0; i < nzero; i++) zero_slot(&rf, zero_list[i]);
         int new_pos = (primary_pos < 0) ? 0 : (primary_pos == 0 ? 1 : 0);
         h.generation++;
         if (h.generation == 0) h.generation = 1;
@@ -573,17 +694,24 @@ int hunmin_offer_session_enter_secure(hunmin_offer_session *s,
     uint64_t now_ms = hunmin_session_now_ms(NULL);
     int count = s->npend;
     uint64_t seqs[8];
+    uint64_t offer_ts[8];
+    uint64_t sds[8];
     int sel[8];
     for (int i = 0; i < count && i < 8; i++) {
         seqs[i] = s->pend[i].seq;
-        uint64_t dt = now_ms >= s->pend[i].offer_t
-                          ? now_ms - s->pend[i].offer_t : 0;
+        offer_ts[i] = s->pend[i].offer_t;
+        sds[i] = s->pend[i].sd;
         sel[i] = s->pend[i].selected;
-        uint64_t sd = sel[i] ? s->pend[i].sd : UINT64_MAX;
+    }
+    for (int i = 0; i < count && i < 8; i++) {
+        uint64_t dt = now_ms >= offer_ts[i] ? now_ms - offer_ts[i] : 0;
+        uint64_t sd = sel[i] ? sds[i] : UINT64_MAX;
         hunmin_offer_settle(s, seqs[i], HUNMIN_OFFER_OUTCOME_UNKNOWN, dt, sd,
                             NULL);
     }
-    if (count > 0 && sink)
+    /* Trigger (6): secure-field entry settles pending, then ingests earlier
+     * settled rounds whenever a consumer is supplied. */
+    if (sink && sink->ingest_round)
         hunmin_offer_ingest(s, sink);
     s->secure = 1;
     return 0;

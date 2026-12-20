@@ -31,7 +31,9 @@ if(HUNMIN_OFFER_RECORD)
       ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_schema.c
       ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_key.c
       ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_ring.c
-      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_hook.c)
+      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_crypto.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_hook.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/offer_timer.cpp)
   target_include_directories(hunmin_addon PRIVATE
       ${CMAKE_SOURCE_DIR}/frontends/common/offer
       ${CMAKE_SOURCE_DIR}/frontends/common/session)

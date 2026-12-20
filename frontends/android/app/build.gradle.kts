@@ -34,6 +34,16 @@ fun hunminVersionCode(version: String): Int {
     return major * 10_000 + minor * 100 + patch
 }
 
+// FE25 build gate (default OFF, matching CMake's HUNMIN_OFFER_RECORD). When
+// OFF the offer-record source set is not compiled into the app at all, so the
+// writer/key/ring markers are absent from default APKs; unit tests still
+// compile the writer source into their own test classpath.
+val hunminOfferRecordEnabled: Boolean = ((project.findProperty("hunminOfferRecord") as String?
+    ?: System.getenv("HUNMIN_OFFER_RECORD") ?: "0").toString())
+    .equals("1", ignoreCase = true) ||
+    (project.findProperty("hunminOfferRecord") as String? ?: System.getenv("HUNMIN_OFFER_RECORD") ?: "0")
+        .toString().equals("true", ignoreCase = true)
+
 // The trace meta names the source revision the app was built from (issue #374,
 // docs/trace-spec.md `meta.engine`). This is a BUILD-time task, not a
 // configuration-time value: a stale Gradle daemon or a checkout after
@@ -79,26 +89,47 @@ object HunminBuildId {
     }
 }
 // FE25 build gate (default OFF, matching CMake's HUNMIN_OFFER_RECORD): the
-// release build compiles the opt-in offer-record runtime switch out unless
-// the property/env asks for it. The Kotlin writer itself is still unit-tested.
+// generated flag and wiring reference OfferRecordWriter only when enabled, so
+// the default app bytecode contains neither the writer class nor its markers.
 val generateHunminOfferFlag by tasks.registering {
     val outDir = layout.buildDirectory.dir("generated/hunminOfferFlag/kotlin")
-    val enabledRaw = (project.findProperty("hunminOfferRecord") as String?
-        ?: System.getenv("HUNMIN_OFFER_RECORD") ?: "0").toString()
-    val enabled = enabledRaw == "1" || enabledRaw.equals("true", ignoreCase = true)
+    val enabled = hunminOfferRecordEnabled
     inputs.property("enabled", enabled)
     outputs.dir(outDir)
     doLast {
-        val file = outDir.get().file("org/hunmin/ime/HunminOfferBuildFlag.kt").asFile
-        file.parentFile.mkdirs()
-        val content = """// Generated at build time by generateHunminOfferFlag -- do not edit.
+        val flagFile = outDir.get().file("org/hunmin/ime/HunminOfferBuildFlag.kt").asFile
+        flagFile.parentFile.mkdirs()
+        val flagContent = """// Generated at build time by generateHunminOfferFlag -- do not edit.
 package org.hunmin.ime
 
 object HunminOfferBuildFlag {
     const val ENABLED: Boolean = $enabled
 }
 """
-        if (!file.exists() || file.readText() != content) file.writeText(content)
+        if (!flagFile.exists() || flagFile.readText() != flagContent) flagFile.writeText(flagContent)
+        val wireFile = outDir.get().file("org/hunmin/ime/HunminOfferWiring.kt").asFile
+        val wireContent = if (enabled) """// Generated at build time by generateHunminOfferFlag -- do not edit.
+package org.hunmin.ime
+
+import java.io.File
+
+internal fun createOfferRecordIntegration(dir: File, enabled: Boolean): OfferRecordIntegration? {
+    val writer = OfferRecordWriter(dir, enabled)
+    return object : OfferRecordIntegration {
+        override fun setSecureField(secure: Boolean) { writer.setSecureField(secure) }
+        override fun ingest() { writer.ingest(writer.ingestSink) }
+        override fun timerTick() { writer.ingest(writer.ingestSink) }
+        override fun shutdown() { writer.shutdown() }
+    }
+}
+""" else """// Generated at build time by generateHunminOfferFlag -- do not edit.
+package org.hunmin.ime
+
+import java.io.File
+
+internal fun createOfferRecordIntegration(dir: File, enabled: Boolean): OfferRecordIntegration? = null
+"""
+        if (!wireFile.exists() || wireFile.readText() != wireContent) wireFile.writeText(wireContent)
     }
 }
 tasks.named("preBuild") { dependsOn(generateHunminOfferFlag) }
@@ -380,6 +411,7 @@ android {
             // Generated at build time: org.hunmin.ime.HunminBuildId (issue #374).
             java.srcDir(layout.buildDirectory.dir("generated/hunminBuildId/kotlin"))
             java.srcDir(layout.buildDirectory.dir("generated/hunminOfferFlag/kotlin"))
+            if (hunminOfferRecordEnabled) java.srcDir("src/offerRecord/java")
             // The engine's data ships inside the APK as assets. libhunmin's
             // loader is a filesystem layout scanner -- it opens <dir>/compose/
             // and <dir>/layouts/*.json with opendir/fopen -- so the service
@@ -395,6 +427,8 @@ android {
         }
         getByName("test") {
             java.srcDirs("src/test/java")
+            // Unit tests pin the writer even when the app build gate is OFF.
+            if (!hunminOfferRecordEnabled) java.srcDir("src/offerRecord/java")
         }
         getByName("androidTest") {
             java.srcDirs("src/androidTest/java")

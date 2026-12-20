@@ -5,10 +5,9 @@
  */
 #ifndef HUNMIN_IBUS_TRACE_H
 #define HUNMIN_IBUS_TRACE_H
-#ifdef HUNMIN_OFFER_RECORD
 #include "../../../common/offer/offer_hook.h"
-#endif
 
+#include "offer_timer.h"
 #include <hunmin.h>
 
 /* Opt-in TRACK-autoswitch-improvement-1 personal key log (docs/trace-spec.md). Compiled only with

@@ -77,6 +77,7 @@ if(HUNMIN_OFFER_RECORD)
       ../common/offer/offer_schema.c
       ../common/offer/offer_key.c
       ../common/offer/offer_ring.c
+      ../common/offer/offer_crypto.c
       ../common/offer/offer_hook.c)
   target_include_directories(hunmin-tsf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common/offer)
   target_compile_definitions(hunmin-tsf PRIVATE HUNMIN_OFFER_RECORD=1)

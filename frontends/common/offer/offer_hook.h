@@ -23,15 +23,28 @@ extern "C" {
 #ifdef HUNMIN_OFFER_RECORD
 /* Secure-field transition (must be called on every secure-field change). */
 void hunmin_offer_frontend_set_secure(int secure);
-/* Process-level shutdown (session end/unload): attempts ingest, then frees. */
+/* Process-level shutdown (session end/unload): does not consume the ring;
+ * pending rounds remain for the next process's ingest. */
 void hunmin_offer_frontend_shutdown(void);
 /* The process session when the runtime switch is enabled (or NULL). */
 hunmin_offer_session *hunmin_offer_frontend_session(void);
+/* Runtime switch state (false when HUNMIN_OFFER_ENABLED is unset/0). */
+int hunmin_offer_frontend_enabled(void);
+/* Register the engine state sink used by the runtime timer (future #456). */
+void hunmin_offer_frontend_set_sink(const hunmin_offer_engine_sink *sink);
+/* 60 s timer tick: ingest only when enabled, not secure, and a sink exists;
+ * OFF or a secure field suppresses it without creating files. Returns nonzero
+ * when an ingest was attempted. */
+#define HUNMIN_OFFER_FRONTEND_TIMER_MS 60000
+int hunmin_offer_frontend_timer_tick(void);
 #define HUNMIN_OFFER_HOOK_SECURE(v) hunmin_offer_frontend_set_secure(v)
 #define HUNMIN_OFFER_HOOK_SHUTDOWN() hunmin_offer_frontend_shutdown()
+#define HUNMIN_OFFER_HOOK_TIMER_TICK() hunmin_offer_frontend_timer_tick()
 #else
 #define HUNMIN_OFFER_HOOK_SECURE(v) ((void)0)
 #define HUNMIN_OFFER_HOOK_SHUTDOWN() ((void)0)
+#define HUNMIN_OFFER_FRONTEND_TIMER_MS 60000
+#define HUNMIN_OFFER_HOOK_TIMER_TICK() ((void)0)
 #endif
 
 #ifdef __cplusplus

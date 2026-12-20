@@ -123,6 +123,19 @@ endif()
 add_executable(testhunminui testhunminui.cpp)
 target_link_libraries(testhunminui Fcitx5::Core Fcitx5::Module::TestFrontend)
 add_dependencies(testhunminui copy-addon copy-im copy-test-modules)
+if(HUNMIN_OFFER_RECORD)
+  target_sources(testhunminui PRIVATE
+      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_schema.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_key.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_ring.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_crypto.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/session/hunmin_session.c)
+  target_include_directories(testhunminui PRIVATE
+      ${CMAKE_SOURCE_DIR}/frontends/common/offer
+      ${CMAKE_SOURCE_DIR}/frontends/common/session)
+  target_compile_definitions(testhunminui PRIVATE HUNMIN_OFFER_RECORD=1)
+endif()
 add_test(NAME engine-d2-ui COMMAND testhunminui)
 set_tests_properties(engine-d2-ui PROPERTIES LABELS "tier-D2")
 

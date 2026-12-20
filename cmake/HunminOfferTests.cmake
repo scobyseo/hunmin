@@ -65,9 +65,42 @@ hunmin_add_test(NAME offer-record-selfcheck
     LABELS tier-G TIMEOUT 60)
 set_tests_properties(offer-record-selfcheck PROPERTIES COST 1.0)
 
-hunmin_add_test(NAME offer-optout
-    COMMAND ${Python3_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/tools/check-offer-optout.py
-            --build-dir ${CMAKE_CURRENT_BINARY_DIR}
-    LABELS tier-C TIMEOUT 60)
-set_tests_properties(offer-optout PROPERTIES COST 1.0)
+# The marker scan is the DEFAULT-build contract (design §2/§7): a flagged
+# HUNMIN_OFFER_RECORD=ON build deliberately contains the markers, and its
+# opt-out is verified by the runtime switch-off behaviour in offer-hook-test
+# and offer-ring-test. The ABI guard checks the ON build exports no
+# offer_state_* internal symbols as hunmin_*.
+if(NOT HUNMIN_OFFER_RECORD)
+  hunmin_add_test(NAME offer-optout
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tools/check-offer-optout.py
+              --build-dir ${CMAKE_CURRENT_BINARY_DIR}
+      LABELS tier-C TIMEOUT 60)
+  set_tests_properties(offer-optout PROPERTIES COST 1.0)
+  hunmin_add_test(NAME offer-optout-android
+      COMMAND ${Python3_EXECUTABLE}
+              ${CMAKE_CURRENT_SOURCE_DIR}/tools/check-offer-optout.py
+              --android-classes
+              ${CMAKE_CURRENT_SOURCE_DIR}/frontends/android/app/build/tmp/kotlin-classes/debug
+              --android-classes
+              ${CMAKE_CURRENT_SOURCE_DIR}/frontends/android/app/build/tmp/kotlin-classes/release
+              --android-apk-dir
+              ${CMAKE_CURRENT_SOURCE_DIR}/frontends/android/app/build/outputs/apk/release
+      LABELS tier-C TIMEOUT 60 SKIP_RETURN_CODE 77)
+  set_tests_properties(offer-optout-android PROPERTIES COST 1.0)
+endif()
+
+add_executable(offer-hook-test
+    libhunmin/tests/offer-hook-test.c
+    ${HUNMIN_OFFER_COMMON_SOURCES}
+    frontends/common/offer/offer_hook.c)
+target_include_directories(offer-hook-test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/offer
+    ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/session
+    ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/src)
+target_compile_definitions(offer-hook-test PRIVATE HUNMIN_OFFER_RECORD=1)
+hunmin_add_test(NAME offer-hook-test
+    COMMAND $<TARGET_FILE:offer-hook-test>
+    LABELS tier-A TIMEOUT 60)
+set_tests_properties(offer-hook-test PROPERTIES COST 1.0)

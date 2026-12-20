@@ -151,6 +151,20 @@ add_executable(tsf-test tsf-test.cpp
     ../src/settingslaunch.cpp ../src/settingsprovider.cpp
     ../src/candwindow.cpp)
 target_compile_definitions(tsf-test PRIVATE UNICODE _UNICODE)
+if(HUNMIN_OFFER_RECORD)
+  target_sources(tsf-test PRIVATE
+      ${HUNMIN_TSF_REPO_ROOT}/frontends/common/offer/offer.c
+      ${HUNMIN_TSF_REPO_ROOT}/frontends/common/offer/offer_schema.c
+      ${HUNMIN_TSF_REPO_ROOT}/frontends/common/offer/offer_key.c
+      ${HUNMIN_TSF_REPO_ROOT}/frontends/common/offer/offer_ring.c
+      ${HUNMIN_TSF_REPO_ROOT}/frontends/common/offer/offer_crypto.c
+      ${HUNMIN_TSF_REPO_ROOT}/frontends/common/offer/offer_hook.c
+      ${HUNMIN_TSF_REPO_ROOT}/frontends/common/session/hunmin_session.c)
+  target_include_directories(tsf-test PRIVATE
+      ${HUNMIN_TSF_REPO_ROOT}/frontends/common/offer
+      ${HUNMIN_TSF_REPO_ROOT}/frontends/common/session)
+  target_compile_definitions(tsf-test PRIVATE HUNMIN_OFFER_RECORD=1)
+endif()
 target_include_directories(tsf-test PRIVATE
     ${CMAKE_CURRENT_BINARY_DIR}
     ${HUNMIN_TSF_REPO_ROOT}/libhunmin/include

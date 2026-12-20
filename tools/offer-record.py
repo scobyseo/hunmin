@@ -62,6 +62,10 @@ def _decode_headers(data):
     """Return (header dict, primary pos, recovered, saw_newer)."""
     hdrs = []
     for i, off in enumerate(S.RING_HEADER_OFFSETS):
+        if data[off:off + 8] == S.RING_MAGIC:
+            schema = struct.unpack_from("<H", data, off + 8)[0]
+            if schema > S.RING_SCHEMA:
+                raise NewerSchemaError("newer ring schema")
         h = S.unpack_header(data[off:off + 128])
         if h is not None:
             if h["schema"] > S.RING_SCHEMA:
@@ -162,7 +166,8 @@ def analyze_ring_bytes(data: bytes, sessions_out=None):
         outcomes[oc] = outcomes.get(oc, 0) + 1
         if rec["shown"]:
             cand["shown"] += 1
-            if oc in ("kept", "backspace-undone", "pending"):
+            if oc in ("kept", "backspace-undone") or (
+                    oc == "pending" and "sd" in rec):
                 cand["selected"] += 1
             if oc == "not-chosen":
                 cand["not_chosen"] += 1
@@ -182,25 +187,43 @@ def analyze_ring_bytes(data: bytes, sessions_out=None):
         ):
             table[key] = table.get(key, 0) + 1
 
-    # Round-level counts grouped by oid (only final rounds with shown offers;
-    # not-shown / pending rounds are excluded from round counts).
-    by_oid = {}
-    for rec in records.values():
-        by_oid.setdefault(rec["oid"], []).append(rec)
+    # Round-level counts scanned as contiguous runs in seq order, grouped by
+    # (s, oid) and split on rk==0. `oid` is monotonic per session, and two
+    # sessions sharing one ring can reuse the same oid (including a same-second
+    # restart whose `s` repeats), so oid alone is not a round identity.
+    ordered = [records[k] for k in sorted(records)]
     rounds_shown = rounds_selected = rounds_kept = rounds_dismissed = 0
     rounds_retyped = rounds_ambiguous = rounds_mode_switched = rounds_unknown = 0
-    for oid, members in by_oid.items():
+    ri = 0
+    while ri < len(ordered):
+        first = ordered[ri]
+        if first["oc"] == "not-shown" or first["rk"] != 0:
+            ri += 1
+            continue
+        on = first["on"]
+        members = []
+        j = ri
+        while j < len(ordered) and len(members) < on:
+            m = ordered[j]
+            if m["oc"] == "not-shown" and first["oc"] == "not-shown":
+                break
+            if m["s"] != first["s"] or m["oid"] != first["oid"]:
+                break
+            if m["rk"] != len(members):
+                break
+            members.append(m)
+            j += 1
+        if len(members) != on:
+            # Partial run (overwritten/gap): never passed as a round; advance
+            # past what was gathered so another session's round can start.
+            ri = max(ri + 1, j)
+            continue
+        ri = j
         if all(r["oc"] == "not-shown" for r in members):
             continue
         if any(r["oc"] == "pending" for r in members):
             continue
         if not any(r["shown"] for r in members):
-            continue
-        # A partially overwritten round (oldest member gone) is never counted
-        # or passed on: require ranks 0..on-1 for one complete round.
-        on = members[0]["on"]
-        if on < 1 or len(members) != on or \
-                sorted(r["rk"] for r in members) != list(range(on)):
             continue
         rounds_shown += 1
         ocs = {r["oc"] for r in members}
@@ -548,6 +571,42 @@ def selfcheck():
     rr = analyze_ring_bytes(recovered)
     if rr["records"]["valid"] < 1:
         problems.append("both-header recovery lost the valid slot")
+    # Two sessions reusing oid=1 (including a same-second s collision) must
+    # produce two complete rounds, not one merged/incomplete round.
+    def one_round(seq, session_id):
+        inp = _valid_inp(key, seq=seq, s=session_id, oid=1, oc="kept",
+                         dt=250, sd=120)
+        inp.pop("final_word", None); inp.pop("prev_word", None)
+        return S.encode_input(inp, key), kid
+    for label, s1, s2 in (
+        ("different sessions", "2026-12-20T12:00:00Z", "2026-12-20T12:00:01Z"),
+        ("same-second collision", "2026-12-20T12:00:00Z", "2026-12-20T12:00:00Z"),
+    ):
+        ms_img = _synth_ring(key, {1: one_round(1, s1), 2: one_round(2, s2)},
+                             header_over={"write_seq": 2, "ingest_seq": 0})
+        mr = analyze_ring_bytes(ms_img)
+        if mr["rounds"]["shown"] != 2 or mr["rounds"]["selected"] != 2 \
+                or mr["rounds"]["kept"] != 2:
+            problems.append(f"{label}: rounds {mr['rounds']}")
+        if mr["accepted_share"]["value"] != 1.0 or mr["accepted_precision"]["value"] != 1.0:
+            problems.append(f"{label}: share/precision {mr['accepted_share']}/{mr['accepted_precision']}")
+    # Key-log join is counts-only and matched by s == meta.started.
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False, encoding="utf-8") as kf:
+        kf.write(json.dumps({"meta": {"started": session}}) + "\n")
+        kf.write(json.dumps({"in": {"base": 1}, "consumed": True}) + "\n")
+        kpath = kf.name
+    join_report = analyze_ring_bytes(img_bytes)
+    analyze_key_log(kpath, join_report, {session})
+    try:
+        pathlib.Path(kpath).unlink()
+    except OSError:
+        pass
+    if join_report["key_log"]["matched"] != 1 or join_report["key_log"]["events"] != 1:
+        problems.append(f"key-log join {join_report['key_log']}")
+    join_meta = make_meta(img_bytes, join_report)
+    problems += _forbidden_scan(join_report, join_meta, key, kid.hex(), session,
+                                kpath, words)
     if problems:
         for p in problems:
             print("FAIL:", p, file=sys.stderr)

@@ -85,7 +85,7 @@ static void cleanup_dirs(void) {
 static void fill_input(hunmin_offer_input *in) {
     memset(in, 0, sizeof *in);
     in->s = "2026-12-20T12:00:00Z";
-    in->wt = 1797768000000ull;
+    in->wt = hunmin_session_wall_ms();
     in->t = 100;
     in->lat = 800;
     in->mv = "rules-1";
@@ -129,6 +129,15 @@ static int capture_sink(void *user, const hunmin_offer_record *recs, int n) {
     c->records += n;
     for (int i = 0; i < n && i < 8; i++) c->last[i] = recs[i];
     return 0;
+}
+
+static int reject_second_sink(void *user, const hunmin_offer_record *recs,
+                              int n) {
+    capture *c = (capture *)user;
+    c->calls++;
+    c->records += n;
+    for (int i = 0; i < n && i < 8; i++) c->last[i] = recs[i];
+    return c->calls == 2 ? 7 : 0;
 }
 
 static int file_size(const char *dir, const char *name) {
@@ -197,6 +206,20 @@ static void test_lifecycle_and_rounds(void) {
     CHECK(file_size(dir, HUNMIN_OFFER_KEY_FILE) == 32, "key is 32 bytes");
     CHECK(file_size(dir, HUNMIN_OFFER_RING_FILE) == OFFER_RING_FILE_BYTES,
           "ring is fixed size");
+#if !defined(_WIN32)
+    {
+        struct stat st;
+        char p[2048];
+        CHECK(stat(dir, &st) == 0 && (st.st_mode & 0777) == 0700,
+              "private dir mode 0700, got %o", st.st_mode & 0777);
+        snprintf(p, sizeof p, "%s/%s", dir, HUNMIN_OFFER_KEY_FILE);
+        CHECK(stat(p, &st) == 0 && (st.st_mode & 0777) == 0600,
+              "key file mode 0600, got %o", st.st_mode & 0777);
+        snprintf(p, sizeof p, "%s/%s", dir, HUNMIN_OFFER_RING_FILE);
+        CHECK(stat(p, &st) == 0 && (st.st_mode & 0777) == 0600,
+              "ring file mode 0600, got %o", st.st_mode & 0777);
+    }
+#endif
 
     capture cap;
     memset(&cap, 0, sizeof cap);
@@ -234,8 +257,27 @@ static void test_lifecycle_and_rounds(void) {
     CHECK(hunmin_offer_write(s, &b, &sb) == 0, "write candidate b");
     CHECK(hunmin_offer_select(s, sa, 20) == 0, "select a");
     CHECK(hunmin_offer_settle(s, sb, HUNMIN_OFFER_OUTCOME_NOT_CHOSEN, 20,
-                              UINT64_MAX, NULL) == 0,
-          "not-chosen at selection");
+                              UINT64_MAX, NULL) == 1,
+          "select already settled other member not-chosen");
+    /* verify b's slot is not-chosen before the round completes */
+    {
+        uint8_t keyb[32], kidb[10], sl[OFFER_RING_SLOT_BYTES];
+        offer_ring_file rfb;
+        offer_ring_header hb;
+        CHECK(offer_key_load(dir, keyb) == 0, "key b");
+        offer_key_id(keyb, kidb);
+        CHECK(offer_ring_file_open(dir, 0, &rfb) == 0, "open ring b");
+        offer_ring_file_read_at(&rfb,
+            256ull + (uint64_t)((sb - 1) % OFFER_RING_SLOTS) * 1024ull, sl,
+            sizeof sl);
+        offer_ring_file_close(&rfb);
+        hunmin_offer_record rb;
+        CHECK(offer_ring_slot_decode(sl, (int)((sb - 1) % OFFER_RING_SLOTS),
+                                     kidb, &rb) == 1 &&
+                  strcmp(rb.oc, "not-chosen") == 0,
+              "other member became not-chosen at selection");
+        (void)hb;
+    }
     memset(&cap, 0, sizeof cap);
     CHECK(hunmin_offer_ingest(s, &sink) == 0, "ingest multi pending");
     CHECK(cap.calls == 0, "multi round waits for pending member");
@@ -267,6 +309,183 @@ static void test_lifecycle_and_rounds(void) {
           "stale settle changed nothing");
     free(before); free(after);
     hunmin_offer_session_free(s);
+}
+
+static void test_boundary_secure_selected_and_transactions(void) {
+    /* New oid boundary settles selected-uncommitted kept; explicit boundary
+     * classifies unselected dismissed vs retyped from the final word. */
+    {
+        const char *dir = new_dir();
+        hunmin_offer_session *s = hunmin_offer_session_new(dir, 1);
+        hunmin_offer_input in;
+        fill_input(&in);
+        uint64_t a = 0, b = 0;
+        CHECK(hunmin_offer_write(s, &in, &a) == 0, "write round a");
+        CHECK(hunmin_offer_select(s, a, 30) == 0, "select round a");
+        fill_input(&in);
+        in.oid = 2;
+        CHECK(hunmin_offer_write(s, &in, &b) == 0, "write new round boundary");
+        uint8_t key[32], kid[8], slot[OFFER_RING_SLOT_BYTES];
+        offer_ring_file rf;
+        CHECK(offer_key_load(dir, key) == 0, "boundary key");
+        offer_key_id(key, kid);
+        CHECK(offer_ring_file_open(dir, 0, &rf) == 0, "boundary ring");
+        offer_ring_file_read_at(&rf, 256, slot, sizeof slot);
+        offer_ring_file_close(&rf);
+        hunmin_offer_record rec;
+        CHECK(offer_ring_slot_decode(slot, 0, kid, &rec) == 1 &&
+                  strcmp(rec.oc, "kept") == 0 && rec.sd == 30,
+              "previous selected round became kept with sd preserved");
+        /* Explicit boundary on the now-unselected pending round: same final
+         * word => dismissed; a different final word => retyped. */
+        CHECK(hunmin_offer_session_round_boundary(s, NULL) == 0,
+              "boundary without final word");
+        offer_ring_file_open(dir, 0, &rf);
+        offer_ring_file_read_at(&rf, 256 + 1024, slot, sizeof slot);
+        offer_ring_file_close(&rf);
+        CHECK(offer_ring_slot_decode(slot, 1, kid, &rec) == 1 &&
+                  strcmp(rec.oc, "dismissed") == 0,
+              "unobserved unselected boundary dismissed");
+        uint64_t c = 0;
+        fill_input(&in);
+        in.oid = 3;
+        CHECK(hunmin_offer_write(s, &in, &c) == 0, "write round c");
+        /* here in.typed_word is 안녕; same final word -> dismissed */
+        CHECK(hunmin_offer_session_round_boundary(s, in.typed_word) == 0,
+              "boundary same final word");
+        offer_ring_file_open(dir, 0, &rf);
+        offer_ring_file_read_at(&rf, 256 + 2 * 1024, slot, sizeof slot);
+        offer_ring_file_close(&rf);
+        CHECK(offer_ring_slot_decode(slot, 2, kid, &rec) == 1 &&
+                  strcmp(rec.oc, "dismissed") == 0,
+              "same final word is dismissed");
+        uint64_t dseq = 0;
+        fill_input(&in);
+        in.oid = 4;
+        CHECK(hunmin_offer_write(s, &in, &dseq) == 0, "write round d");
+        CHECK(hunmin_offer_session_round_boundary(s, "\xEB\x8B\xA4\xB8\xB8") == 0,
+              "boundary different final word");
+        offer_ring_file_open(dir, 0, &rf);
+        offer_ring_file_read_at(&rf, 256 + 3 * 1024, slot, sizeof slot);
+        offer_ring_file_close(&rf);
+        CHECK(offer_ring_slot_decode(slot, 3, kid, &rec) == 1 &&
+                  strcmp(rec.oc, "retyped") == 0 && rec.has_fh,
+              "different final word is retyped with fh");
+        hunmin_offer_session_free(s);
+    }
+    /* Secure entry settles selected-uncommitted as unknown preserving sd and
+     * ingests earlier settled rounds; NULL sink consumes nothing. */
+    {
+        const char *dir = new_dir();
+        hunmin_offer_session *s = hunmin_offer_session_new(dir, 1);
+        hunmin_offer_input in;
+        fill_input(&in);
+        uint64_t a = 0, b = 0;
+        CHECK(hunmin_offer_write(s, &in, &a) == 0, "secure write a");
+        CHECK(hunmin_offer_select(s, a, 20) == 0, "secure select a");
+        CHECK(hunmin_offer_settle(s, a, HUNMIN_OFFER_OUTCOME_KEPT, 100, 20,
+                                  NULL) == 0, "secure settle a kept");
+        fill_input(&in);
+        in.oid = 2;
+        CHECK(hunmin_offer_write(s, &in, &b) == 0, "secure write b");
+        CHECK(hunmin_offer_select(s, b, 55) == 0, "secure select b");
+        capture cap;
+        memset(&cap, 0, sizeof cap);
+        hunmin_offer_engine_sink sink = {&cap, capture_sink};
+        CHECK(hunmin_offer_session_enter_secure(s, &sink) == 0,
+              "enter secure with sink");
+        CHECK(cap.calls == 2 && cap.records == 2,
+              "secure entry ingested earlier and settled selected round: %d/%d",
+              cap.calls, cap.records);
+        uint8_t key[32], kid[8], slot[OFFER_RING_SLOT_BYTES];
+        offer_ring_file rf;
+        CHECK(offer_key_load(dir, key) == 0, "secure key");
+        offer_key_id(key, kid);
+        /* b was seq2 at slot1; its settled unknown was consumed by ingest, so
+         * verify it through a fresh pending selected round instead. */
+        hunmin_offer_session_leave_secure(s);
+        fill_input(&in);
+        in.oid = 3;
+        uint64_t c = 0;
+        CHECK(hunmin_offer_write(s, &in, &c) == 0, "secure write c");
+        CHECK(hunmin_offer_select(s, c, 66) == 0, "secure select c");
+        CHECK(hunmin_offer_session_enter_secure(s, NULL) == 0,
+              "enter secure null sink");
+        CHECK(offer_ring_file_open(dir, 0, &rf) == 0, "secure ring read");
+        offer_ring_file_read_at(&rf,
+            256ull + (uint64_t)((c - 1) % OFFER_RING_SLOTS) * 1024ull, slot,
+            sizeof slot);
+        offer_ring_file_close(&rf);
+        hunmin_offer_record rec;
+        CHECK(offer_ring_slot_decode(slot, (int)((c - 1) % OFFER_RING_SLOTS),
+                                     kid, &rec) == 1 &&
+                  strcmp(rec.oc, "unknown") == 0 && rec.sd == 66,
+              "selected-uncommitted became unknown with sd preserved");
+        hunmin_offer_session_free(s);
+    }
+    /* Sink rejection is transactional; not-shown reaches no sink; NULL sink
+     * leaves a final round for the next consumer. */
+    {
+        const char *dir = new_dir();
+        hunmin_offer_session *s = hunmin_offer_session_new(dir, 1);
+        hunmin_offer_input in;
+        fill_input(&in);
+        uint64_t a = 0, b = 0;
+        CHECK(hunmin_offer_write(s, &in, &a) == 0, "txn write a");
+        fill_input(&in);
+        in.oid = 2;
+        CHECK(hunmin_offer_write(s, &in, &b) == 0, "txn write b");
+        /* a dismissed at new-oid boundary; settle b dismissed */
+        CHECK(hunmin_offer_settle(s, b, HUNMIN_OFFER_OUTCOME_DISMISSED, 10,
+                                  UINT64_MAX, NULL) == 0, "txn settle b");
+        CHECK(hunmin_offer_ingest(s, NULL) == 0, "NULL sink no-op");
+        capture cap;
+        memset(&cap, 0, sizeof cap);
+        hunmin_offer_engine_sink sink = {&cap, capture_sink};
+        CHECK(hunmin_offer_ingest(s, &sink) == 0 && cap.calls == 2 &&
+                  cap.records == 2, "both final rounds delivered");
+        /* reset for rejection test */
+        hunmin_offer_session_free(s);
+        const char *d2 = new_dir();
+        s = hunmin_offer_session_new(d2, 1);
+        fill_input(&in);
+        in.oid = 10;
+        uint64_t r1 = 0, r2 = 0;
+        CHECK(hunmin_offer_write(s, &in, &r1) == 0, "rej write r1");
+        fill_input(&in);
+        in.oid = 11;
+        CHECK(hunmin_offer_write(s, &in, &r2) == 0, "rej write r2");
+        CHECK(hunmin_offer_settle(s, r2, HUNMIN_OFFER_OUTCOME_DISMISSED, 10,
+                                  UINT64_MAX, NULL) == 0, "rej settle r2");
+        capture rc2;
+        memset(&rc2, 0, sizeof rc2);
+        hunmin_offer_engine_sink rej = {&rc2, reject_second_sink};
+        CHECK(hunmin_offer_ingest(s, &rej) == 7 && rc2.calls == 2,
+              "second sink rejection returned");
+        capture replay;
+        memset(&replay, 0, sizeof replay);
+        hunmin_offer_engine_sink sink2 = {&replay, capture_sink};
+        CHECK(hunmin_offer_ingest(s, &sink2) == 0 && replay.calls == 2 &&
+                  replay.records == 2,
+              "rejected call consumed nothing; replay delivered both rounds");
+        hunmin_offer_session_free(s);
+    }
+    /* not-shown does not reach sink */
+    {
+        const char *dir = new_dir();
+        hunmin_offer_session *s = hunmin_offer_session_new(dir, 1);
+        hunmin_offer_input in;
+        fill_input(&in);
+        in.shown = 0;
+        uint64_t ns = 0;
+        CHECK(hunmin_offer_write(s, &in, &ns) == 0, "write not-shown");
+        capture cap;
+        memset(&cap, 0, sizeof cap);
+        hunmin_offer_engine_sink sink = {&cap, capture_sink};
+        CHECK(hunmin_offer_ingest(s, &sink) == 0 && cap.calls == 0,
+              "not-shown filtered from engine sink");
+        hunmin_offer_session_free(s);
+    }
 }
 
 static void test_overflow_expiry_torn(void) {
@@ -569,6 +788,7 @@ static void test_two_process_shared_key_ring(void) {
 int main(void) {
     test_opt_out_and_secure_no_files();
     test_lifecycle_and_rounds();
+    test_boundary_secure_selected_and_transactions();
     test_overflow_expiry_torn();
     test_key_recovery_newer_schema_secure_enter_reset();
 #if !defined(_WIN32)

@@ -56,6 +56,12 @@ target_link_libraries(testhunminibusui PRIVATE GTest::gtest_main hunmin_ibus_eng
 if(HUNMIN_TRACE)
   target_compile_definitions(testhunminibusui PRIVATE HUNMIN_TRACE=1)
 endif()
+if(HUNMIN_OFFER_RECORD)
+  target_compile_definitions(testhunminibusui PRIVATE HUNMIN_OFFER_RECORD=1)
+  target_include_directories(testhunminibusui PRIVATE
+      ${CMAKE_SOURCE_DIR}/frontends/common/offer
+      ${CMAKE_SOURCE_DIR}/frontends/common/session)
+endif()
 add_test(NAME engine-d2-ibus-ui COMMAND testhunminibusui)
 set_tests_properties(engine-d2-ibus-ui PROPERTIES LABELS "tier-D2"
                      ENVIRONMENT "${HUNMIN_IBUS_TEST_ENV}" COST 19.4)

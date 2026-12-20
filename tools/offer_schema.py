@@ -601,7 +601,7 @@ def writer_problems(root: pathlib.Path = ROOT) -> list[str]:
     """Check the C and Kotlin writers declare the same field order."""
     problems: list[str] = []
     c_path = root / "frontends/common/offer/offer_schema.c"
-    kt_path = (root / "frontends/android/app/src/main/java/org/hunmin/ime/"
+    kt_path = (root / "frontends/android/app/src/offerRecord/java/org/hunmin/ime/"
                "OfferRecordWriter.kt")
     patterns = (
         (c_path, "C writer", r"OFFER_FIELD_ORDER\[\][^=]*=\s*\{(.*?)\}\s*;"),

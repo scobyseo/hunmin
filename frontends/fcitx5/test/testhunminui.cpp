@@ -18,6 +18,14 @@
  * the second is forced here via setCapabilityFlags().
  */
 #include "testdir.h"
+#ifdef HUNMIN_OFFER_RECORD
+extern "C" {
+#include "../../common/offer/offer.h"
+#include "../../common/offer/offer_ring.h"
+#include "../../common/session/hunmin_session.h"
+}
+#include <unistd.h>
+#endif
 #include "harness_compat.h"
 #include "testfrontend_public.h"
 #include <algorithm>
@@ -665,6 +673,18 @@ void scheduleEvent(Instance *instance) {
         hic->setCapabilityFlags(CapabilityFlags(CapabilityFlag::Sensitive));
         FCITX_ASSERT(!tf->call<ITestFrontend::sendKeyEvent>(hintUuid, Key("f"), false))
             << "a sensitive field must receive the key itself";
+#ifdef HUNMIN_OFFER_RECORD
+        {
+            /* FE25: typing in the secure field creates no key/ring/state. */
+            const char *state = getenv("XDG_STATE_HOME");
+            FCITX_ASSERT(state) << "offer test state dir missing";
+            std::string hdir = std::string(state) + "/hunmin";
+            FCITX_ASSERT(access((hdir + "/offer-key").c_str(), F_OK) != 0)
+                << "secure field created an offer key";
+            FCITX_ASSERT(access((hdir + "/offer-ring").c_str(), F_OK) != 0)
+                << "secure field created an offer ring";
+        }
+#endif
         FCITX_ASSERT(panelOf(hic).toString().empty()) << "the composing word reached the sensitive field";
         FCITX_ASSERT(!hic->inputPanel().candidateList()) << "the old candidate window survived the purge";
 
@@ -696,6 +716,13 @@ void scheduleEvent(Instance *instance) {
 }
 
 int main() {
+#ifdef HUNMIN_OFFER_RECORD
+    char offerBase[] = "/tmp/hunmin-fcitx-offer-XXXXXX";
+    if (mkdtemp(offerBase)) {
+        setenv("XDG_STATE_HOME", offerBase, 1);
+        setenv("HUNMIN_OFFER_ENABLED", "1", 1);
+    }
+#endif
     setenv("HUNMIN_DATA_PATH", TESTING_SOURCE_DIR "/libhunmin/data", 1);
     hunmin_test::setupTestingEnvironmentPath(TESTING_BINARY_DIR, {TEST_ADDON_DIR}, {TEST_DATA_DIR});
     char arg0[] = "testhunminui";
@@ -708,5 +735,16 @@ int main() {
     g_instance = &instance;
     scheduleEvent(&instance);
     instance.exec();
+#ifdef HUNMIN_OFFER_RECORD
+    unsetenv("HUNMIN_OFFER_ENABLED");
+    unsetenv("XDG_STATE_HOME");
+    std::string hdir = std::string(offerBase) + "/hunmin";
+    for (const char *name : {"offer-key", "offer-ring", "offer.lock"}) {
+        std::string p = hdir + "/" + name;
+        remove(p.c_str());
+    }
+    rmdir(hdir.c_str());
+    rmdir(offerBase);
+#endif
     return 0;
 }

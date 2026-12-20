@@ -19,6 +19,7 @@
 #include <windows.h>
 #include <io.h>
 #else
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -355,6 +356,34 @@ static void unlink_path(const char *dir, const char *name) {
 #endif
 }
 
+static void remove_key_temp_files(const char *dir) {
+#if defined(_WIN32)
+    char pat[2048];
+    snprintf(pat, sizeof pat, "%s\\offer-key.tmp*", dir);
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            char p[2048];
+            if (make_path(p, sizeof p, dir, fd.cFileName) == 0) DeleteFileA(p);
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+#else
+    DIR *dp = opendir(dir);
+    if (!dp) return;
+    struct dirent *ent;
+    while ((ent = readdir(dp)) != NULL) {
+        if (strncmp(ent->d_name, "offer-key.tmp", 13) == 0 ||
+            strcmp(ent->d_name, "offer-key.deleted") == 0) {
+            char p[2048];
+            if (make_path(p, sizeof p, dir, ent->d_name) == 0) unlink(p);
+        }
+    }
+    closedir(dp);
+#endif
+}
+
 int offer_reset_locked(const char *dir) {
     if (!dir) return -1;
     if (!path_exists(dir)) return 0;
@@ -380,6 +409,7 @@ int offer_reset_locked(const char *dir) {
         fsync_dir_posix(dir);
 #endif
     }
+    remove_key_temp_files(dir);
     unlink_path(dir, HUNMIN_OFFER_RING_FILE);
     unlink_path(dir, HUNMIN_OFFER_STATE_A);
     unlink_path(dir, HUNMIN_OFFER_STATE_B);

@@ -13,6 +13,7 @@ by ctest offer-ring-test and the Android OfferRecordWriterTest.
 import argparse
 import pathlib
 import sys
+import zipfile
 
 MARKERS = (b"HUNMIN_OFFER_RECORD", b"offer-key", b"offer-ring", b"HUNROF01")
 
@@ -30,33 +31,75 @@ def scan(path: pathlib.Path, problems: list[str]) -> None:
         print(f"ok  : {path.name} carries no offer-record code")
 
 
+def scan_bytes(label: str, blob: bytes, problems: list[str]) -> None:
+    hits = [m.decode() for m in MARKERS if m in blob]
+    if hits:
+        problems.append(f"{label}: contains offer-record markers {hits}")
+    else:
+        print(f"ok  : {label} carries no offer-record code")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--build-dir", default="build")
+    ap.add_argument("--android-classes", action="append", default=[])
+    ap.add_argument("--android-apk-dir", default="")
     ap.add_argument("extra", nargs="*")
     args = ap.parse_args(argv)
     build = pathlib.Path(args.build_dir)
-    if not build.is_dir():
+    problems: list[str] = []
+    scanned = 0
+    if build.is_dir():
+        targets = []
+        for pat in ("libhunmin*.dll", "libhunmin*.so*", "libhunmin*.a",
+                    "hunmin-tsf*.dll", "libhunmin_tsf*", "hunmin_addon*.so",
+                    "hunmin-ibus*"):
+            targets.extend(sorted(build.glob(pat)))
+        targets.extend(pathlib.Path(e) for e in args.extra)
+        for t in targets:
+            if t.is_file():
+                scan(t, problems)
+                scanned += 1
+    elif args.android_classes or args.extra:
+        pass
+    else:
         print(f"FAIL: build dir {build} does not exist", file=sys.stderr)
         return 2
-    targets = []
-    for pat in ("libhunmin*.dll", "libhunmin*.so*", "libhunmin*.a",
-                "hunmin-tsf*.dll", "libhunmin_tsf*", "hunmin_addon*.so",
-                "hunmin-ibus*"):
-        targets.extend(sorted(build.glob(pat)))
-    targets.extend(pathlib.Path(e) for e in args.extra)
-    if not targets:
+    android_seen = False
+    for d in args.android_classes:
+        p = pathlib.Path(d)
+        if p.is_dir():
+            files = sorted(p.rglob("*.class"))
+            if files:
+                android_seen = True
+                for c in files:
+                    scan_bytes(f"android:{c.name}", c.read_bytes(), problems)
+                    scanned += 1
+    if args.android_apk_dir:
+        adir = pathlib.Path(args.android_apk_dir)
+        if adir.is_dir():
+            for apk in sorted(adir.glob("*.apk")):
+                android_seen = True
+                try:
+                    with zipfile.ZipFile(apk) as zf:
+                        for name in zf.namelist():
+                            if name.endswith(".dex"):
+                                scan_bytes(f"{apk.name}:{name}", zf.read(name), problems)
+                                scanned += 1
+                except zipfile.BadZipFile:
+                    problems.append(f"{apk.name}: not a zip APK")
+    if args.android_classes or args.android_apk_dir:
+        if not android_seen:
+            print("skip: Android main classes/APK not built yet", file=sys.stderr)
+            return 77
+    if not scanned:
         print("FAIL: no default-build binary found to scan", file=sys.stderr)
         return 2
-    problems: list[str] = []
-    for t in targets:
-        if t.is_file():
-            scan(t, problems)
     if problems:
         for p in problems:
             print("FAIL:", p, file=sys.stderr)
         return 1
-    print(f"offer-optout ok: {len(targets)} default binary/binaries clean")
+    print(f"offer-optout ok: {scanned} default binary/class/APK item(s) clean")
     return 0
 
 

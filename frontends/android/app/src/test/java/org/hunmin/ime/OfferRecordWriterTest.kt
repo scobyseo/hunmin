@@ -14,6 +14,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -214,8 +215,8 @@ class OfferRecordWriterTest {
     }
 
     private fun freshInput(
-        oid: ULong = 1u, rk: Int = 0, on: Int = 1, t: ULong = 100u, wt: ULong = 1_797_768_000_000u,
-        shown: Int = 1,
+        oid: ULong = 1u, rk: Int = 0, on: Int = 1, t: ULong = 100u,
+        wt: ULong = System.currentTimeMillis().toULong(), shown: Int = 1,
     ) = OfferInput(
         s = "2026-12-20T12:00:00Z",
         wt = wt,
@@ -326,7 +327,11 @@ class OfferRecordWriterTest {
             val rounds = ArrayList<List<OfferRecord>>()
             val sink = { recs: List<OfferRecord> -> rounds.add(recs); true }
             assertEquals(0, w.select(a.seq, 30u))
-            assertEquals(0, w.settle(b.seq, "not-chosen", 30u, null, null))
+            // select settles the other shown member as not-chosen automatically
+            assertEquals(1, w.settle(b.seq, "not-chosen", 30u, null, null))
+            val bRec = w.readSlotForTest(b.seq)
+            assertNotNull(bRec)
+            assertEquals("not-chosen", bRec!!.oc)
             assertEquals(0, w.ingest(sink))
             assertEquals(0, rounds.size)
             assertEquals(0, w.settle(a.seq, "kept", 100u, 30u, null))
@@ -408,4 +413,132 @@ class OfferRecordWriterTest {
             TraceSession.end()
         }
     }
+    @Test fun secureEntrySettlesSelectedUncommittedAsUnknownPreservingSd() {
+        TraceSession.begin()
+        val dir = tempDir("offer-secure-sel")
+        try {
+            val w = OfferRecordWriter(dir, true)
+            val r = w.write(freshInput())
+            assertTrue(r.ok)
+            assertEquals(0, w.select(r.seq, 50u))
+            w.setSecure(true)
+            val rec = w.readSlotForTest(r.seq)
+            assertNotNull(rec)
+            assertEquals("unknown", rec!!.oc)
+            assertEquals(50uL, rec.sd)
+            assertFalse(w.write(freshInput(oid = 2u)).ok)
+            assertEquals(r.seq, w.readSlotForTest(r.seq)!!.seq)
+            w.setSecure(false)
+            val r2 = w.write(freshInput(oid = 3u))
+            assertTrue(r2.ok)
+            assertEquals(2uL, r2.seq)
+        } finally {
+            dir.deleteRecursively()
+            TraceSession.end()
+        }
+    }
+
+    @Test fun newRoundBoundarySettlesPreviousPending() {
+        TraceSession.begin()
+        val dir = tempDir("offer-boundary")
+        try {
+            val w = OfferRecordWriter(dir, true)
+            val a = w.write(freshInput(oid = 11u))
+            assertTrue(a.ok)
+            assertEquals(0, w.select(a.seq, 20u))
+            val b = w.write(freshInput(oid = 12u))
+            assertTrue(b.ok)
+            val aRec = w.readSlotForTest(a.seq)
+            assertNotNull(aRec)
+            assertEquals("kept", aRec!!.oc)
+            assertEquals(20uL, aRec.sd)
+            assertEquals("pending", w.readSlotForTest(b.seq)!!.oc)
+            val rounds = ArrayList<List<OfferRecord>>()
+            assertEquals(0, w.ingest { recs -> rounds.add(recs); true })
+            assertEquals(1, rounds.size)
+            assertEquals("kept", rounds[0][0].oc)
+        } finally {
+            dir.deleteRecursively()
+            TraceSession.end()
+        }
+    }
+
+    @Test fun roundBoundaryUsesFinalWordForDismissedVersusRetyped() {
+        TraceSession.begin()
+        val dir = tempDir("offer-boundary-fw")
+        try {
+            val w = OfferRecordWriter(dir, true)
+            val a = w.write(freshInput(oid = 21u))
+            val b = w.write(freshInput(oid = 22u))
+            assertTrue(a.ok && b.ok)
+            assertEquals("dismissed", w.readSlotForTest(a.seq)!!.oc)
+            val c = w.write(freshInput(oid = 23u))
+            assertTrue(c.ok)
+            assertEquals("dismissed", w.readSlotForTest(b.seq)!!.oc)
+            val d = w.write(freshInput(oid = 24u))
+            assertTrue(d.ok)
+            assertEquals("dismissed", w.readSlotForTest(c.seq)!!.oc)
+            assertEquals(0, w.roundBoundary("다른말"))
+            assertEquals("retyped", w.readSlotForTest(d.seq)!!.oc)
+        } finally {
+            dir.deleteRecursively()
+            TraceSession.end()
+        }
+    }
+
+    @Test fun sinkRejectionIsTransactionalAndNotShownIsFiltered() {
+        TraceSession.begin()
+        val dir = tempDir("offer-txn")
+        try {
+            val w = OfferRecordWriter(dir, true)
+            val a = w.write(freshInput(oid = 31u))
+            val b = w.write(freshInput(oid = 32u))
+            assertTrue(a.ok && b.ok)
+            // a was settled dismissed at the new-offer boundary.
+            assertEquals(0, w.settle(b.seq, "dismissed", 10u, null, null))
+            var calls = 0
+            assertEquals(1, w.ingest { _ -> calls++; calls != 2 })
+            assertEquals(2, calls)
+            val seen = ArrayList<String>()
+            assertEquals(0, w.ingest { recs -> recs.forEach { seen.add(it.oc) }; true })
+            assertEquals(2, seen.size)
+            assertTrue(seen.all { it == "dismissed" })
+            val ns = w.write(freshInput(oid = 33u, shown = 0))
+            assertTrue(ns.ok)
+            var nsCalls = 0
+            assertEquals(0, w.ingest { _ -> nsCalls++; true })
+            assertEquals(0, nsCalls)
+        } finally {
+            dir.deleteRecursively()
+            TraceSession.end()
+        }
+    }
+
+    @Test fun secureEditorFlagAndDefaultBuildGate() {
+        assertEquals(
+            true,
+            HunminInputMethodService.isSecureEditorInfo(
+                0, HunminInputMethodService.FLAG_NO_PERSONALIZED_LEARNING
+            )
+        )
+        assertEquals(false, HunminInputMethodService.isSecureEditorInfo(0, 0))
+        assertEquals(60_000L, HunminInputMethodService.OFFER_INGEST_TIMER_MS)
+        assertEquals(true, HunminInputMethodService.shouldOfferTimerRun(true, false))
+        assertEquals(false, HunminInputMethodService.shouldOfferTimerRun(true, true))
+        assertEquals(false, HunminInputMethodService.shouldOfferTimerRun(false, false))
+        val d = File(System.getProperty("java.io.tmpdir"), "offer-gate-${System.nanoTime()}")
+        try {
+            val integration = createOfferRecordIntegration(d, true)
+            if (HunminOfferBuildFlag.ENABLED) {
+                assertNotNull(integration)
+                integration?.shutdown()
+            } else {
+                assertNull(integration)
+            }
+            assertFalse(d.exists())
+        } finally {
+            d.deleteRecursively()
+        }
+    }
+
 }

@@ -56,13 +56,13 @@ typedef struct st_calib {
     int32_t w[3]; /* shown, kept, undo */
 } st_calib;
 
-struct hunmin_offer_state {
+struct offer_state {
     char dir[2048];
     const uint8_t *key; /* borrowed, never copied */
     char model[49];
     uint8_t key_id[8];
     uint8_t model_digest[8];
-    hunmin_offer_state_config cfg;
+    offer_state_config cfg;
     int loaded;
     int newer;
     int current_slot; /* 0=A, 1=B, -1 none */
@@ -197,6 +197,7 @@ static int write_all_file(const char *path, const uint8_t *buf, size_t len) {
         done += (size_t)n;
     }
     if (ok && fsync(fd) != 0) ok = 0;
+    fchmod(fd, 0600);
     close(fd);
     return ok ? 0 : -1;
 #endif
@@ -229,13 +230,16 @@ static int read_snapshot(const char *dir, int slot, uint8_t *out) {
     if (join_path(path, sizeof path, dir, slot_name(slot)) != 0) return -1;
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
+#if !defined(_WIN32)
+    fchmod(fileno(f), 0600);
+#endif
     size_t got = fread(out, 1, OFFER_STATE_FILE_BYTES, f);
     int extra = fgetc(f);
     fclose(f);
     return (got == OFFER_STATE_FILE_BYTES && extra == EOF) ? 0 : -1;
 }
 
-static int write_snapshot_atomic(hunmin_offer_state *st, int slot,
+static int write_snapshot_atomic(offer_state *st, int slot,
                                  const uint8_t *bytes) {
     char temp[2048], target[2048];
     const char *tmpname = slot == 0 ? STATE_TMP_A : STATE_TMP_B;
@@ -256,7 +260,7 @@ static int write_snapshot_atomic(hunmin_offer_state *st, int slot,
 }
 
 /* --- encode / decode exact 265,616-byte layout --------------------------- */
-void hunmin_offer_state_encode(const hunmin_offer_state *st,
+void offer_state_encode(const offer_state *st,
                                uint8_t out[OFFER_STATE_FILE_BYTES]) {
     memset(out, 0, OFFER_STATE_FILE_BYTES);
     memcpy(out, OFFER_STATE_MAGIC, 8);
@@ -314,8 +318,8 @@ void hunmin_offer_state_encode(const hunmin_offer_state *st,
     put32(out + 252, offer_crc32(out, 252));
 }
 
-int hunmin_offer_state_decode(const uint8_t in[OFFER_STATE_FILE_BYTES],
-                              hunmin_offer_state *st, int *out_schema) {
+int offer_state_decode(const uint8_t in[OFFER_STATE_FILE_BYTES],
+                              offer_state *st, int *out_schema) {
     if (!in || !st) return -1;
     if (memcmp(in, OFFER_STATE_MAGIC, 8) != 0) return -1;
     uint16_t schema = get16(in + 8);
@@ -385,7 +389,7 @@ int hunmin_offer_state_decode(const uint8_t in[OFFER_STATE_FILE_BYTES],
 }
 
 /* --- in-memory helpers --------------------------------------------------- */
-static void clear_tables(hunmin_offer_state *st) {
+static void clear_tables(offer_state *st) {
     memset(st->words, 0, sizeof st->words);
     memset(st->prefixes, 0, sizeof st->prefixes);
     memset(st->mru, 0, sizeof st->mru);
@@ -400,7 +404,7 @@ static int bytes_all_zero(const uint8_t *p, size_t n) {
     return acc == 0;
 }
 
-static void refresh_digests(hunmin_offer_state *st) {
+static void refresh_digests(offer_state *st) {
     if (!st->key) return;
     uint8_t d[16];
     offer_hmac16(st->key, "offer1:key-id", "", 0, d);
@@ -409,10 +413,10 @@ static void refresh_digests(hunmin_offer_state *st) {
     memcpy(st->model_digest, d, 8);
 }
 
-hunmin_offer_state *hunmin_offer_state_new(const char *dir,
+offer_state *offer_state_new(const char *dir,
                                            const uint8_t *key32,
                                            const char *model) {
-    hunmin_offer_state *st = (hunmin_offer_state *)calloc(1, sizeof *st);
+    offer_state *st = (offer_state *)calloc(1, sizeof *st);
     if (!st) return NULL;
     if (dir) snprintf(st->dir, sizeof st->dir, "%s", dir);
     st->key = key32;
@@ -426,23 +430,23 @@ hunmin_offer_state *hunmin_offer_state_new(const char *dir,
     return st;
 }
 
-void hunmin_offer_state_free(hunmin_offer_state *st) {
+void offer_state_free(offer_state *st) {
     if (!st) return;
     memset(st, 0, sizeof *st);
     free(st);
 }
 
-void hunmin_offer_state_configure(hunmin_offer_state *st,
-                                  const hunmin_offer_state_config *cfg) {
+void offer_state_configure(offer_state *st,
+                                  const offer_state_config *cfg) {
     if (st && cfg) st->cfg = *cfg;
 }
 
-void hunmin_offer_state_get_config(const hunmin_offer_state *st,
-                                   hunmin_offer_state_config *out) {
+void offer_state_get_config(const offer_state *st,
+                                   offer_state_config *out) {
     if (st && out) *out = st->cfg;
 }
 
-static void init_fresh_state(hunmin_offer_state *st, uint64_t now_wall_ms) {
+static void init_fresh_state(offer_state *st, uint64_t now_wall_ms) {
     clear_tables(st);
     refresh_digests(st);
     st->state_version = 0;
@@ -489,7 +493,7 @@ static int snapshot_probe(const uint8_t *buf, int *out_schema,
     return 0;
 }
 
-int hunmin_offer_state_load(hunmin_offer_state *st, uint64_t now_wall_ms) {
+int offer_state_load(offer_state *st, uint64_t now_wall_ms) {
     if (!st || !st->key) return HUNMIN_OFFER_STATE_ERROR;
     refresh_digests(st);
     uint8_t *raw = (uint8_t *)malloc((size_t)2 * OFFER_STATE_FILE_BYTES);
@@ -544,7 +548,7 @@ int hunmin_offer_state_load(hunmin_offer_state *st, uint64_t now_wall_ms) {
         st->state_version = old_ver + 1;
         uint8_t *enc = (uint8_t *)malloc(OFFER_STATE_FILE_BYTES);
         if (enc) {
-            hunmin_offer_state_encode(st, enc);
+            offer_state_encode(st, enc);
             if (write_snapshot_atomic(st, 0, enc) == 0) st->current_slot = 0;
             free(enc);
         }
@@ -572,7 +576,7 @@ int hunmin_offer_state_load(hunmin_offer_state *st, uint64_t now_wall_ms) {
         if (other_ver == 0 || other_ver > ver[highest]) roll_forward = 1;
     }
     int sc = 0;
-    if (hunmin_offer_state_decode(raw + (size_t)highest * OFFER_STATE_FILE_BYTES,
+    if (offer_state_decode(raw + (size_t)highest * OFFER_STATE_FILE_BYTES,
                                   st, &sc) != 0) {
         free(raw);
         init_fresh_state(st, now_wall_ms);
@@ -587,7 +591,7 @@ int hunmin_offer_state_load(hunmin_offer_state *st, uint64_t now_wall_ms) {
         st->state_version = base_ver + 1;
         uint8_t *enc = (uint8_t *)malloc(OFFER_STATE_FILE_BYTES);
         if (enc) {
-            hunmin_offer_state_encode(st, enc);
+            offer_state_encode(st, enc);
             if (write_snapshot_atomic(st, other, enc) == 0)
                 st->current_slot = other;
             else
@@ -606,7 +610,7 @@ int hunmin_offer_state_load(hunmin_offer_state *st, uint64_t now_wall_ms) {
  * as a new version. Called by tests via load?  Our load above already loads
  * the valid one as current; the next commit will write the other slot and
  * leave the valid one as previous. */
-static void decay_tables(hunmin_offer_state *st, uint64_t factor) {
+static void decay_tables(offer_state *st, uint64_t factor) {
     for (int i = 0; i < OFFER_STATE_WORDS; i++) {
         if (st->words[i].flags & 1u)
             st->words[i].weight = decay_weight(st->words[i].weight, factor);
@@ -626,7 +630,7 @@ static void decay_tables(hunmin_offer_state *st, uint64_t factor) {
 }
 
 /* Find or insert a word entry. */
-static void update_word(hunmin_offer_state *st, const uint8_t hash[16],
+static void update_word(offer_state *st, const uint8_t hash[16],
                         int64_t delta, int positive, uint64_t seq) {
     int found = -1, free_idx = -1;
     for (int i = 0; i < OFFER_STATE_WORDS; i++) {
@@ -665,7 +669,7 @@ static void update_word(hunmin_offer_state *st, const uint8_t hash[16],
     st->words[idx].flags = 1;
 }
 
-static void update_prefix(hunmin_offer_state *st, const uint8_t hash[16],
+static void update_prefix(offer_state *st, const uint8_t hash[16],
                           int64_t delta, uint64_t seq) {
     int found = -1, free_idx = -1;
     for (int i = 0; i < OFFER_STATE_PREFIXES; i++) {
@@ -703,7 +707,7 @@ static void update_prefix(hunmin_offer_state *st, const uint8_t hash[16],
     st->prefixes[idx].last_seq = seq;
 }
 
-static void push_mru(hunmin_offer_state *st, const uint8_t hash[16],
+static void push_mru(offer_state *st, const uint8_t hash[16],
                      uint64_t seq) {
     int free_idx = -1;
     for (int i = 0; i < OFFER_STATE_MRU; i++) {
@@ -725,7 +729,7 @@ static void push_mru(hunmin_offer_state *st, const uint8_t hash[16],
     st->mru[idx].last_seq = seq;
 }
 
-static void update_key_table(hunmin_offer_state *st,
+static void update_key_table(offer_state *st,
                              const uint8_t layout[8], uint16_t code) {
     int found = -1, free_idx = -1;
     for (int i = 0; i < OFFER_STATE_KEYS; i++) {
@@ -776,7 +780,7 @@ static int cause_index(const char *cause) {
     return -1;
 }
 
-static void apply_calibration(hunmin_offer_state *st,
+static void apply_calibration(offer_state *st,
                               const hunmin_offer_record *r) {
     if (!r->shown) return;
     int surface = strcmp(r->sf, "onscreen") == 0 ? 1 : 0;
@@ -792,7 +796,7 @@ static void apply_calibration(hunmin_offer_state *st,
         st->cal[idx].w[2] = sat_add(st->cal[idx].w[2], 65536);
 }
 
-static void append_window(hunmin_offer_state *st, uint8_t code) {
+static void append_window(offer_state *st, uint8_t code) {
     uint32_t idx = st->win_head % OFFER_STATE_WINDOW;
     memset(st->window[idx], 0, OFFER_STATE_WINDOW_BYTES);
     st->window[idx][0] = code;
@@ -800,41 +804,64 @@ static void append_window(hunmin_offer_state *st, uint8_t code) {
     if (st->win_count < OFFER_STATE_WINDOW) st->win_count++;
 }
 
-static void apply_round_labels(hunmin_offer_state *st,
+static int parse_hex16(const char *hex, uint8_t out[16]) {
+    if (!hex || strlen(hex) != 32) return -1;
+    for (int i = 0; i < 16; i++) {
+        int hi = -1, lo = -1;
+        char a = hex[i * 2], b = hex[i * 2 + 1];
+        if (a >= '0' && a <= '9') hi = a - '0';
+        else if (a >= 'a' && a <= 'f') hi = a - 'a' + 10;
+        if (b >= '0' && b <= '9') lo = b - '0';
+        else if (b >= 'a' && b <= 'f') lo = b - 'a' + 10;
+        if (hi < 0 || lo < 0) return -1;
+        out[i] = (uint8_t)((hi << 4) | lo);
+    }
+    return 0;
+}
+
+static int validate_round_records(const hunmin_offer_record *records, int count) {
+    for (int i = 0; i < count; i++) {
+        uint8_t tmp[16];
+        if (parse_hex16(records[i].oh, tmp) != 0 ||
+            parse_hex16(records[i].th, tmp) != 0)
+            return -1;
+        if (records[i].has_fh && parse_hex16(records[i].fh, tmp) != 0)
+            return -1;
+    }
+    return 0;
+}
+
+static void apply_round_labels(offer_state *st,
                                const hunmin_offer_record *records, int count) {
+    int kept = 0, undone = 0, dismissed = 0, retyped = 0;
     for (int i = 0; i < count; i++) {
         const hunmin_offer_record *r = &records[i];
+        /* Old-model ring records are never applied to a new model state. */
+        if (strcmp(r->mv, st->model) != 0) continue;
         apply_calibration(st, r);
         uint8_t oh[16], th[16], fh[16];
-        for (int b = 0; b < 16; b++) {
-            unsigned v;
-            sscanf(r->oh + b * 2, "%2x", &v); oh[b] = (uint8_t)v;
-            sscanf(r->th + b * 2, "%2x", &v); th[b] = (uint8_t)v;
-            if (r->has_fh) { sscanf(r->fh + b * 2, "%2x", &v); fh[b] = (uint8_t)v; }
-        }
+        if (parse_hex16(r->oh, oh) != 0 || parse_hex16(r->th, th) != 0) continue;
+        int has_fh = r->has_fh && parse_hex16(r->fh, fh) == 0;
         if (strcmp(r->oc, "kept") == 0) {
             st->word_event_seq++;
             uint64_t seq = st->word_event_seq;
             update_word(st, oh, 65536, 1, seq);
             update_prefix(st, th, 65536, seq);
             push_mru(st, oh, seq);
+            kept = 1;
         } else if (strcmp(r->oc, "dismissed") == 0) {
             update_word(st, oh, -16384, 0, 0);
+            dismissed = 1;
         } else if (strcmp(r->oc, "retyped") == 0 ||
                    strcmp(r->oc, "backspace-undone") == 0) {
             update_word(st, oh, -32768, 0, 0);
-            if (r->has_fh) {
+            if (has_fh) {
                 st->word_event_seq++;
                 update_word(st, fh, 65536, 1, st->word_event_seq);
             }
+            if (strcmp(r->oc, "backspace-undone") == 0) undone = 1;
+            else retyped = 1;
         }
-    }
-    int kept = 0, undone = 0, dismissed = 0, retyped = 0;
-    for (int i = 0; i < count; i++) {
-        if (strcmp(records[i].oc, "kept") == 0) kept = 1;
-        else if (strcmp(records[i].oc, "backspace-undone") == 0) undone = 1;
-        else if (strcmp(records[i].oc, "dismissed") == 0) dismissed = 1;
-        else if (strcmp(records[i].oc, "retyped") == 0) retyped = 1;
     }
     if (kept) append_window(st, 1);
     else if (undone) append_window(st, 2);
@@ -842,7 +869,7 @@ static void apply_round_labels(hunmin_offer_state *st,
     else if (retyped) append_window(st, 4);
 }
 
-int hunmin_offer_state_ingest_round(hunmin_offer_state *st,
+int offer_state_ingest_round(offer_state *st,
                                     const hunmin_offer_record *records,
                                     int count) {
     if (!st || st->newer) return -1;
@@ -858,12 +885,13 @@ int hunmin_offer_state_ingest_round(hunmin_offer_state *st,
     for (int i = 0; i < count && n < 8; i++)
         if (records[i].seq > st->consumed_seq) fresh[n++] = records[i];
     if (n == 0) return 0;
+    if (validate_round_records(fresh, n) != 0) return -1;
     apply_round_labels(st, fresh, n);
     st->consumed_seq = max_seq;
     return 0;
 }
 
-void hunmin_offer_state_window_counts(const hunmin_offer_state *st,
+void offer_state_window_counts(const offer_state *st,
                                       uint32_t *decided, uint32_t *kept,
                                       uint32_t *selected_undone,
                                       uint32_t *dismissed, uint32_t *retyped) {
@@ -885,15 +913,15 @@ void hunmin_offer_state_window_counts(const hunmin_offer_state *st,
     if (retyped) *retyped = re;
 }
 
-static int read_previous_valid(hunmin_offer_state *st, uint8_t *out_raw) {
+static int read_previous_valid(offer_state *st, uint8_t *out_raw) {
     if (st->current_slot < 0) return -1;
     int prev_slot = 1 - st->current_slot;
     if (read_snapshot(st->dir, prev_slot, out_raw) != 0) return -1;
     int sc = 0;
-    hunmin_offer_state *tmp =
-        (hunmin_offer_state *)calloc(1, sizeof *tmp);
+    offer_state *tmp =
+        (offer_state *)calloc(1, sizeof *tmp);
     if (!tmp) return -1;
-    int rc = hunmin_offer_state_decode(out_raw, tmp, &sc);
+    int rc = offer_state_decode(out_raw, tmp, &sc);
     int ok = rc == 0 &&
              memcmp(tmp->key_id, st->key_id, 8) == 0 &&
              memcmp(tmp->model_digest, st->model_digest, 8) == 0;
@@ -901,16 +929,16 @@ static int read_previous_valid(hunmin_offer_state *st, uint8_t *out_raw) {
     return ok ? prev_slot : -1;
 }
 
-static int restore_from_raw(hunmin_offer_state *st, const uint8_t *raw,
+static int restore_from_raw(offer_state *st, const uint8_t *raw,
                             uint64_t old_version, uint32_t latch,
                             int clear_window, int prev_slot) {
-    hunmin_offer_state *tmp = (hunmin_offer_state *)calloc(1, sizeof *tmp);
+    offer_state *tmp = (offer_state *)calloc(1, sizeof *tmp);
     if (!tmp) return -1;
     snprintf(tmp->dir, sizeof tmp->dir, "%s", st->dir);
     tmp->key = st->key;
     snprintf(tmp->model, sizeof tmp->model, "%s", st->model);
     int sc = 0;
-    if (hunmin_offer_state_decode(raw, tmp, &sc) != 0) {
+    if (offer_state_decode(raw, tmp, &sc) != 0) {
         free(tmp);
         return -1;
     }
@@ -918,7 +946,7 @@ static int restore_from_raw(hunmin_offer_state *st, const uint8_t *raw,
     char saved_dir[2048];
     const uint8_t *saved_key = st->key;
     char saved_model[49];
-    hunmin_offer_state_config saved_cfg = st->cfg;
+    offer_state_config saved_cfg = st->cfg;
     snprintf(saved_dir, sizeof saved_dir, "%s", st->dir);
     snprintf(saved_model, sizeof saved_model, "%s", st->model);
     *st = *tmp;
@@ -940,7 +968,7 @@ static int restore_from_raw(hunmin_offer_state *st, const uint8_t *raw,
     return 0;
 }
 
-int hunmin_offer_state_commit(hunmin_offer_state *st, uint64_t now_wall_ms) {
+int offer_state_commit(offer_state *st, uint64_t now_wall_ms) {
     if (!st || st->newer) return -1;
     if (!st->loaded) {
         init_fresh_state(st, now_wall_ms);
@@ -957,7 +985,7 @@ int hunmin_offer_state_commit(hunmin_offer_state *st, uint64_t now_wall_ms) {
     int auto_rollback = 0;
     if (st->cfg.automatic_rollback && st->win_count == OFFER_STATE_WINDOW) {
         uint32_t decided = 0, kept = 0, undone = 0, dismissed = 0, retyped = 0;
-        hunmin_offer_state_window_counts(st, &decided, &kept, &undone,
+        offer_state_window_counts(st, &decided, &kept, &undone,
                                          &dismissed, &retyped);
         uint32_t selected = kept + undone;
         if (selected >= st->cfg.min_selected_rounds && selected > 0) {
@@ -977,7 +1005,7 @@ int hunmin_offer_state_commit(hunmin_offer_state *st, uint64_t now_wall_ms) {
                 return -1;
             st->updated_wall_ms = now_wall_ms;
             uint8_t out[OFFER_STATE_FILE_BYTES];
-            hunmin_offer_state_encode(st, out);
+            offer_state_encode(st, out);
             int target = prev_slot; /* overwrite source, old current becomes previous */
             if (write_snapshot_atomic(st, target, out) != 0) return -1;
             st->current_slot = target;
@@ -985,6 +1013,10 @@ int hunmin_offer_state_commit(hunmin_offer_state *st, uint64_t now_wall_ms) {
         }
         /* No valid previous: keep a fresh state with latch and cleared window. */
         clear_tables(st);
+        refresh_digests(st);
+        st->consumed_seq = 0;
+        st->word_event_seq = 0;
+        st->key_press_seq = 0;
         st->win_head = st->win_count = 0;
         st->rollback_latch = 1;
         st->rolled_back_from = old_version;
@@ -994,13 +1026,13 @@ int hunmin_offer_state_commit(hunmin_offer_state *st, uint64_t now_wall_ms) {
     if (st->state_version == 0) st->state_version = 1;
     int target = st->current_slot < 0 ? 0 : 1 - st->current_slot;
     uint8_t out[OFFER_STATE_FILE_BYTES];
-    hunmin_offer_state_encode(st, out);
+    offer_state_encode(st, out);
     if (write_snapshot_atomic(st, target, out) != 0) return -1;
     st->current_slot = target;
     return 0;
 }
 
-int hunmin_offer_state_manual_rollback(hunmin_offer_state *st,
+int offer_state_manual_rollback(offer_state *st,
                                        uint64_t now_wall_ms) {
     if (!st || st->newer) return -1;
     uint8_t prev_raw[OFFER_STATE_FILE_BYTES];
@@ -1012,13 +1044,13 @@ int hunmin_offer_state_manual_rollback(hunmin_offer_state *st,
         return -1;
     st->updated_wall_ms = now_wall_ms;
     uint8_t out[OFFER_STATE_FILE_BYTES];
-    hunmin_offer_state_encode(st, out);
+    offer_state_encode(st, out);
     if (write_snapshot_atomic(st, prev_slot, out) != 0) return -1;
     st->current_slot = prev_slot;
     return 0;
 }
 
-int hunmin_offer_state_reset_files(const char *dir) {
+int offer_state_reset_files(const char *dir) {
     if (!dir) return -1;
     char p[2048];
     if (join_path(p, sizeof p, dir, "offer-state-a") == 0) remove(p);
@@ -1026,7 +1058,7 @@ int hunmin_offer_state_reset_files(const char *dir) {
     return 0;
 }
 
-int hunmin_offer_state_live_key(hunmin_offer_state *st, const char *layout,
+int offer_state_live_key(offer_state *st, const char *layout,
                                 uint16_t key_code) {
     if (!st || !st->key || !layout) return -1;
     if (st->newer) return 0;
@@ -1046,7 +1078,7 @@ static int32_t decayed_weight(int32_t w, uint64_t updated, uint64_t now) {
     return decay_weight(w, decay_factor_q30(now - updated));
 }
 
-int32_t hunmin_offer_state_word_weight(const hunmin_offer_state *st,
+int32_t offer_state_word_weight(const offer_state *st,
                                        const uint8_t hash[16],
                                        uint64_t now_wall_ms, int *present,
                                        uint32_t *mru_age) {
@@ -1078,7 +1110,7 @@ int32_t hunmin_offer_state_word_weight(const hunmin_offer_state *st,
     return w;
 }
 
-int32_t hunmin_offer_state_prefix_weight(const hunmin_offer_state *st,
+int32_t offer_state_prefix_weight(const offer_state *st,
                                          const uint8_t hash[16],
                                          uint64_t now_wall_ms, int *present) {
     if (present) *present = 0;
@@ -1095,7 +1127,7 @@ int32_t hunmin_offer_state_prefix_weight(const hunmin_offer_state *st,
     return 0;
 }
 
-int32_t hunmin_offer_state_key_weight(const hunmin_offer_state *st,
+int32_t offer_state_key_weight(const offer_state *st,
                                       const uint8_t layout_digest[8],
                                       uint16_t key_code,
                                       uint64_t now_wall_ms, int *present,
@@ -1119,7 +1151,7 @@ int32_t hunmin_offer_state_key_weight(const hunmin_offer_state *st,
     return 0;
 }
 
-int32_t hunmin_offer_state_calibration(const hunmin_offer_state *st,
+int32_t offer_state_calibration(const offer_state *st,
                                        int surface, int kind, int cause,
                                        int which, uint64_t now_wall_ms) {
     if (!st || which < 0 || which > 2) return 0;
@@ -1129,24 +1161,24 @@ int32_t hunmin_offer_state_calibration(const hunmin_offer_state *st,
                           now_wall_ms);
 }
 
-uint64_t hunmin_offer_state_state_version(const hunmin_offer_state *st) {
+uint64_t offer_state_state_version(const offer_state *st) {
     return st ? st->state_version : 0;
 }
-uint64_t hunmin_offer_state_consumed_seq(const hunmin_offer_state *st) {
+uint64_t offer_state_consumed_seq(const offer_state *st) {
     return st ? st->consumed_seq : 0;
 }
-uint32_t hunmin_offer_state_rollback_latch(const hunmin_offer_state *st) {
+uint32_t offer_state_rollback_latch(const offer_state *st) {
     return st ? st->rollback_latch : 0;
 }
-uint64_t hunmin_offer_state_rolled_back_from(const hunmin_offer_state *st) {
+uint64_t offer_state_rolled_back_from(const offer_state *st) {
     return st ? st->rolled_back_from : 0;
 }
-uint64_t hunmin_offer_state_word_event_seq(const hunmin_offer_state *st) {
+uint64_t offer_state_word_event_seq(const offer_state *st) {
     return st ? st->word_event_seq : 0;
 }
-uint64_t hunmin_offer_state_key_press_seq(const hunmin_offer_state *st) {
+uint64_t offer_state_key_press_seq(const offer_state *st) {
     return st ? st->key_press_seq : 0;
 }
-uint64_t hunmin_offer_state_updated_wall_ms(const hunmin_offer_state *st) {
+uint64_t offer_state_updated_wall_ms(const offer_state *st) {
     return st ? st->updated_wall_ms : 0;
 }

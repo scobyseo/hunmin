@@ -58,8 +58,10 @@ typedef struct hunmin_offer_input {
     const char *final_word;   /* optional raw; hashed into fh */
 } hunmin_offer_input;
 
-/* Engine sink called once per settled round (all members final). Return 0
- * to accept; nonzero stops ingest without advancing or zeroing. */
+/* Engine sink called once per settled round (all members final, not-shown
+ * filtered out). It must durably commit its state before returning 0; return
+ * nonzero to reject, in which case the ring is left untouched and the rounds
+ * replay on the next ingest. */
 typedef struct hunmin_offer_engine_sink {
     void *user;
     int (*ingest_round)(void *user, const hunmin_offer_record *records,
@@ -96,6 +98,13 @@ int hunmin_offer_select(hunmin_offer_session *s, uint64_t seq, uint64_t sd_ms);
 int hunmin_offer_settle(hunmin_offer_session *s, uint64_t seq, int outcome,
                         uint64_t dt_ms, uint64_t sd_ms,
                         const char *final_word_utf8);
+/* A newer offer round (or session end/window close) is a boundary for the
+ * pending round: selected-uncommitted becomes kept (sd preserved);
+ * unselected becomes retyped when `final_word_utf8` differs from the offered
+ * typed word, else dismissed. Passing NULL treats unobserved edits as
+ * dismissed. Writing a new oid calls this automatically with NULL. */
+int hunmin_offer_session_round_boundary(hunmin_offer_session *s,
+                                        const char *final_word_utf8);
 int hunmin_offer_ingest(hunmin_offer_session *s,
                         const hunmin_offer_engine_sink *sink);
 int hunmin_offer_hash(const uint8_t key[32], const char *domain,

@@ -90,6 +90,9 @@ int offer_ring_file_open(const char *dir, int create, offer_ring_file *f) {
     return 0;
 #else
     int flags = O_RDWR | (create ? O_CREAT : 0);
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
     int fd = open(path, flags, 0600);
     if (fd < 0) return -1;
     struct stat st;
@@ -101,6 +104,9 @@ int offer_ring_file_open(const char *dir, int create, offer_ring_file *f) {
         close(fd);
         return -1;
     }
+#if !defined(_WIN32)
+    fchmod(fd, 0600);
+#endif
     f->handle = fd;
     f->valid = 1;
     return 0;
@@ -265,7 +271,7 @@ int offer_ring_slot_decode(const uint8_t in[OFFER_RING_SLOT_BYTES], int index,
         return -1;
     char key_hex[17];
     offer_hex_lower(key_id, 8, key_hex);
-    if (strcmp(tmp.ki, key_hex) != 0) return -1;
+    if (!offer_ct_equal(tmp.ki, key_hex, 16)) return -1;
     if (tmp.seq < 1) return -1;
     if ((int)((tmp.seq - 1) % OFFER_RING_SLOTS) != index) return -1;
     char rebuilt[HUNMIN_OFFER_MAX_LINE + 1];
@@ -316,7 +322,7 @@ int offer_ring_load(offer_ring_file *f, const uint8_t key_id[8],
     else if (valid[0]) win = 0;
     else if (valid[1]) win = 1;
     if (win >= 0) {
-        if (memcmp(hdr[win].key_id, key_id, 8) != 0) {
+        if (!offer_ct_equal(hdr[win].key_id, key_id, 8)) {
             *h = hdr[win];
             if (primary_pos) *primary_pos = win;
             return 2; /* key mismatch: stale epoch */
