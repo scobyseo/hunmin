@@ -246,9 +246,33 @@ The quantity that survives that difference is the **projection**: the text a
 person ends up with — the engine's delivered text that survives, plus what is
 composing — with the client's own edit for a key the driver declines (a
 BackSpace removes the last code point, a printable key is inserted). It is
-identical per key through `hunmin_ic`, the boundary layer and the syllable layer,
-including FE18's walk `rkrk\b\b\b\b` (가가 → 가ㄱ → 가 → "" → ""), where
-per-key `consumed` differs. Measured 2026-11-27 (ctest `engine-buffered-preedit`).
+identical per key through `hunmin_ic` and the syllable layer, including FE18's
+walk `rkrk\b\b\b\b` (가가 → 가ㄱ → 가 → "" → ""), where per-key `consumed`
+differs. Measured 2026-11-27 (ctest `engine-buffered-preedit`).
+
+Word mode joins that equality on pure BackSpace walks: the restore is lazy
+(issue #458; FE5 amended 2026-12-20). The layer records the engine composition
+state behind each committed Hangul syllable (`word_comp_state`: its byte span in
+`word` plus the whole `hm_buf_t`, including the variant flag and jamo stack).
+When a consumed BackSpace empties the engine's preedit while `word` is
+non-empty, it only sets `pending_restore`; the engine stays empty and the word
+still displays the syllable. On the next key: a BackSpace clears the flag and
+lets the engine decline it, after which the layer pops the last syllable from
+`word` as one codepoint (the old finished-syllable granularity, so the walk
+above and the engine/syllable projections stay unchanged); any other key first
+pops the last syllable with such a record from `word`, copies its state into the
+engine, and then processes the key normally. A declined key or consumed symbol
+after a pending restore therefore flushes the restored syllable into `word`
+once and commits the word exactly once. The flag is cleared on every path that
+ends or resets the word (boundary, reset, mode toggle/symbol, word pop,
+`attach_ic`). Restoration costs one O(1) state copy and decode, no key replay;
+memory is one `hm_buf_t` per committed Hangul syllable in the word buffer,
+bounded by the default `WORD_CAP` and linear in the word when `word_cap` is 0.
+A composition key after the BackSpace behaves as if the remaining text had just
+been typed (`gkss\bm` → 하느 in word mode, 앉 for `sin3-p2-basic` `jfsh\bv`),
+while syllable mode has already delivered 한 to the client and stays 한ㅡ; that
+word/syllable divergence is what FE5 now records, and no preedit is committed
+on the delete itself.
 
 That is why the corpus is split by what each tier owns:
 

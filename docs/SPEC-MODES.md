@@ -789,6 +789,16 @@ and the price of turning it off mid-word.)
   and still asserted against `hunmin_ic` (issue #179). A build with the feature
   and a build without it answer that corpus identically — the same bytes, at
   whichever commit policy a frontend is set to, not "the suite is still green".
+- **The engine corpus and the per-syllable policy stay the exact oracle; the
+  word-commit layer has the ruled FE18 exception.** After a BackSpace that
+  empties the engine and a following composing key re-opens the previous
+  syllable, the word-commit layer's text can differ from the engine-only path
+  (`docs/SPEC-FRONTEND.md#§FE18`, `docs/SPEC-FRONTEND.md#§FE5`, amended
+  2026-12-20, issue #458). `engine-off-identity` therefore keeps the engine
+  `--check` corpus and the per-syllable layer byte-for-byte, and checks the
+  boundary layer with `autoswitch` 0 against the same boundary layer with the
+  autoswitch feature absent — and against the engine through the first BackSpace
+  in a case; `docs/TESTING.md` records the comparison.
 - **What it constrains is the TEXT.** How a frontend draws that text is an
   allowed difference (`docs/DESIGN-FRONTEND.md` Part A §3) and is not covered by
   this item.

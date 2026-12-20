@@ -284,6 +284,89 @@ TEST_F(LayerTest, BackspaceEditsTheComposingWordAndNeverCommitsIt) {
     hunmin_buffered_preedit_free(l);
 }
 
+/* Issue #458: when a consumed BackSpace empties the engine's in-flight syllable
+ * while the layer's word still holds earlier syllables, the last of them is
+ * re-opened into the engine so the next key composes from its state. These are
+ * the two reported shapes: dubeolsik 한ㄴ -> \b -> ㅡ must give 하느 (the final
+ * ㄴ moves to the next syllable), and sin3-p2-basic 안ㄴ -> \b -> v must give 앉
+ * (v is a state-dependent final; a fresh jfsv produces it). `shown` is the raw
+ * engine jamo projection the existing layer tests assert on. */
+TEST_F(LayerTest, BackspaceRestoresThePreviousSyllableIntoTheEngineState) {
+    const RunResult dub = drive_layer(ctx_, "gkss\bm", HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_EQ(dub.shown.size(), 6u);
+    EXPECT_EQ(dub.shown.back(), std::string("\u1112\u1161\u1102\u1173")) << "dubeolsik gkss\\bm should be 하느";
+
+    const RunResult dub2 = drive_layer(ctx_, "gkss\bms", HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_EQ(dub2.shown.size(), 7u);
+    EXPECT_EQ(dub2.shown.back(), std::string("\u1112\u1161\u1102\u1173\u11ab")) << "dubeolsik gkss\\bms should evolve to 하는";
+
+    const RunResult sin = drive_layer(ctx_, "jfsh\bv", HUNMIN_COMMIT_AT_BOUNDARY, "sin3-p2-basic");
+    ASSERT_EQ(sin.shown.size(), 6u);
+    EXPECT_EQ(sin.shown.back(), std::string("\u110b\u1161\u11ac")) << "sin3-p2-basic jfsh\\bv should be 앉";
+
+    /* The restore is lazy: after the BackSpace the last syllable is still only
+     * in `word`. A declined key (space) or a consumed symbol takes it back into
+     * the engine and delivers the word exactly once at its boundary. */
+    const std::string kHan = std::string("\u1112\u1161\u11ab");
+    const RunResult dubSpace = drive_layer(ctx_, "gkss\b ", HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_EQ(dubSpace.shown.size(), 6u);
+    EXPECT_EQ(dubSpace.commits[4], "") << "BackSpace commits nothing";
+    EXPECT_EQ(dubSpace.commits[5], kHan) << "a declined space after pending restore delivers the word exactly once";
+    EXPECT_EQ(dubSpace.total, kHan);
+
+    const RunResult dubDot = drive_layer(ctx_, "gkss\b.", HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_EQ(dubDot.shown.size(), 6u);
+    EXPECT_EQ(dubDot.commits[4], "");
+    EXPECT_EQ(dubDot.commits[5], kHan) << "a declined dot after pending restore delivers the word once; the client inserts the dot";
+    EXPECT_EQ(dubDot.total, kHan);
+    EXPECT_EQ(dubDot.shown.back(), kHan + ".");
+
+    const std::string kAn = std::string("\u110b\u1161\u11ab");
+    const RunResult sinDot = drive_layer(ctx_, "jfsh\b.", HUNMIN_COMMIT_AT_BOUNDARY, "sin3-p2-basic");
+    ASSERT_EQ(sinDot.shown.size(), 6u);
+    EXPECT_EQ(sinDot.commits[4], "");
+    EXPECT_EQ(sinDot.commits[5], kAn + ".") << "a consumed symbol after pending restore delivers word + symbol exactly once";
+    EXPECT_EQ(sinDot.total, kAn + ".");
+}
+
+TEST_F(LayerTest, BackspaceRestoresTheLastOfSeveralWordSyllables) {
+    /* Two done syllables are in `word` (한가) and the stray ㅡ empties the
+     * engine; the last syllable (가) comes back, so the next s attaches ㄴ to
+     * 가 as a fresh `gksrks` would (한간), not to the wrong syllable. */
+    const RunResult r = drive_layer(ctx_, "gksrkm\bs", HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_EQ(r.shown.size(), 8u);
+    EXPECT_EQ(r.shown.back(), std::string("\u1112\u1161\u11ab\u1100\u1161\u11ab"));
+    const RunResult fresh = drive_layer(ctx_, "gksrks", HUNMIN_COMMIT_AT_BOUNDARY);
+    EXPECT_EQ(r.shown.back(), fresh.shown.back()) << "restoration must match typing the remaining text fresh";
+}
+
+TEST_F(LayerTest, BackspaceRestoresASplitCommittedSyllable) {
+    /* `gksm` splits 한 into committed 하 and in-flight 느; two BackSpaces empty
+     * the engine, restoring the committed shortened syllable 하 (its state had
+     * the final ㄴ popped), so the next s attaches ㄴ to 하 as fresh `gks` does
+     * (한). Without restoration the stale word 하 and the empty engine would
+     * show 하ㄴ here. */
+    const RunResult r = drive_layer(ctx_, "gksm\b\bs", HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_EQ(r.shown.size(), 7u);
+    EXPECT_EQ(r.shown.back(), std::string("\u1112\u1161\u11ab"));
+    const RunResult fresh = drive_layer(ctx_, "gks", HUNMIN_COMMIT_AT_BOUNDARY);
+    EXPECT_EQ(r.shown.back(), fresh.shown.back());
+}
+
+TEST_F(LayerTest, SyllableModeCannotReopenADeliveredSyllableAfterBackspace) {
+    /* FE5 was amended by the maintainer's ruling (2026-12-20): word-unit commit
+     * exists to edit the composing word across syllables (FE18), while syllable-
+     * unit commit serves environments where word-unit input is impossible; there
+     * an earlier syllable is already in the client and cannot be re-opened. So
+     * the same keys that now give 하느 in word mode stay 한ㅡ in syllable mode. */
+    const RunResult word = drive_layer(ctx_, "gkss\bm", HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_EQ(word.shown.size(), 6u);
+    EXPECT_EQ(word.shown.back(), std::string("\u1112\u1161\u1102\u1173"));
+    const RunResult syllable = drive_layer(ctx_, "gkss\bm", HUNMIN_COMMIT_PER_SYLLABLE);
+    ASSERT_EQ(syllable.shown.size(), 6u);
+    EXPECT_EQ(syllable.shown.back(), std::string("\u1112\u1161\u11ab\u3161")) << "syllable mode keeps 한 in the client and adds ㅡ in the engine";
+}
+
 TEST_F(LayerTest, PeekAgreesWithKeyAndChangesNothing) {
     hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(ctx_, "dubeolsik", nullptr, HUNMIN_COMMIT_AT_BOUNDARY);
     ASSERT_NE(l, nullptr);
