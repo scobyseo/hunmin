@@ -806,8 +806,7 @@ void scheduleEvent(Instance *instance) {
             tap(candUuid, Key("BackSpace"));
             FCITX_ASSERT(panelOf(cic).toString().empty());
             tap(candUuid, Key("k"));
-            tap(candUuid, Key("f"));
-            tap(candUuid, Key("h"));
+            tap(candUuid, Key("k"));
             FCITX_ASSERT(cic->inputPanel().candidateList());
             FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(candUuid, Key(FcitxKey_F9), false))
                 << "failed Hanja open is the close gesture";
