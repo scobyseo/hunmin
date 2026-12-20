@@ -20,7 +20,14 @@ boundary — engine options go through `hunmin_ic_set_option`).
 Env seams (the tier-F1 override, empty means "no override"): 
 `HUNMIN_TSF_HANGUL_LAYOUT`, `HUNMIN_TSF_LATIN_LAYOUT`, `HUNMIN_TSF_TOGGLE_KEYS`,
 `HUNMIN_TSF_HANJA_KEY`, `HUNMIN_TSF_COMMIT_UNIT`. Defaults are the fcitx5
-defaults: `sin3-p2` / `us-qwerty`, and `CommitUnit=word`.
+defaults: `sin3-p2` / `us-qwerty`, and `CommitUnit=word`. FE24 measurement
+overrides (`HUNMIN_TSF_CANDIDATE_DISPLAY_MAX`,
+`HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI`, `HUNMIN_TSF_CANDIDATE_SELECT_KEY`,
+`HUNMIN_TSF_CANDIDATE_SELECT_SHIFT`,
+`HUNMIN_TSF_CANDIDATE_GUARD_SUPPRESS_VALID`,
+`HUNMIN_TSF_CANDIDATE_HIDE_EXACT`) are read per rebuilt layer from the process
+environment only, never stored in the registry; see
+`docs/DESIGN-TSF-CANDIDATE.md` §4.
 
 ## Slot validation
 

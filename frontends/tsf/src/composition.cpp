@@ -43,7 +43,9 @@ STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie ecWrite, ITfComp
         /* Our own EndComposition (issue #98): the composed text is
          * document text by OUR decision, so the buffers drain and the
          * engine state resets - the same word must never be delivered
-         * twice through the next boundary. */
+         * twice through the next boundary. A FE24 candidate end already
+         * cleared the engine word and filled the context ring via
+         * candidate_choose; ComposeReset here would wipe that ring. */
         if (composition_) {
             composition_->Release();
             composition_ = nullptr;
@@ -55,7 +57,10 @@ STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie ecWrite, ITfComp
             compCtx_ = nullptr;
         }
         compText_.clear();
-        ComposeReset();
+        if (!endingForCandidate_ && !endingPreserveContext_)
+            ComposeReset();
+        endingForCandidate_ = false;
+        endingPreserveContext_ = false;
         return S_OK;
     }
     /* Host-driven termination. A modern host terminates only at real
@@ -86,6 +91,14 @@ STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie ecWrite, ITfComp
         }
         compText_.clear();
         return S_OK;
+    }
+    /* FE24: a host-driven mid-word termination changes the composition
+     * surface; close the presented suggestion and settle the pending round
+     * from the captured final word before the recovery below. */
+    if (cand_) {
+        std::string finalWord;
+        const bool have = CaptureTypedWordPrecomposed(&finalWord);
+        cand_->OnBoundaryBeforeDelivery(finalWord, have && !finalWord.empty());
     }
     /* Classify the host before choosing the recovery. The interim path's
      * doc writes are EDIT-family window messages (EM_REPLACESEL), so it can
@@ -162,8 +175,11 @@ STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie ecWrite, ITfComp
  * nested member class apply). */
 class CTextService::CompositionSession : public ITfEditSession {
 public:
-    CompositionSession(ITfContext *ctx, CTextService *svc, TfClientId cid, const wchar_t *t, bool endAfter)
-        : ref_(1), ctx_(ctx), svc_(svc), cid_(cid), t_(t), endAfter_(endAfter) {}
+    CompositionSession(ITfContext *ctx, CTextService *svc, TfClientId cid, const wchar_t *t, bool endAfter,
+                       bool candidateEnd = false, bool preserveContext = false)
+        : ref_(1), ctx_(ctx), svc_(svc), cid_(cid), t_(t), endAfter_(endAfter), candidateEnd_(candidateEnd),
+          preserveContext_(preserveContext) {}
+    bool ok() const { return ok_; }
     STDMETHOD(QueryInterface)(REFIID riid, void **ppv) override {
         if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfEditSession)) {
             *ppv = this;
@@ -252,6 +268,7 @@ public:
                 cc->Release();
             }
         }
+        bool sessionOk = false;
         if (svc_->composition_) {
             /* A rewrite that leaves the composing display empty ends the
              * composition in this same edit session (issue #412 measured
@@ -284,6 +301,7 @@ public:
                     LogHostStateInSession(ctx_, ec, svc_->composition_, "comp-state", "end-before", tlen);
                 LogHostStateInSession(ctx_, ec, svc_->composition_, "comp-state", "rewrite-before", tlen);
                 hr = range->SetText(ec, 0, t_, -1);
+                sessionOk = SUCCEEDED(hr);
                 LogHostStateInSession(ctx_, ec, svc_->composition_, "comp-state", "rewrite-after", tlen);
                 svc_->displayAttr_->Apply(ctx_, ec, range, endingNow);
                 /* Caret: the COLLAPSE must never touch the composition's
@@ -334,7 +352,11 @@ public:
                  * composition. */
                 if (svc_->composition_) {
                     svc_->endingSelf_ = true;
+                    svc_->endingForCandidate_ = candidateEnd_;
+                    svc_->endingPreserveContext_ = preserveContext_;
                     svc_->composition_->EndComposition(ec);
+                    svc_->endingForCandidate_ = false;
+                    svc_->endingPreserveContext_ = false;
                     hunmin_logger.log("composition end text=%ls\n", t_);
                     svc_->composition_->Release();
                     svc_->composition_ = nullptr;
@@ -353,6 +375,7 @@ public:
                 svc_->endingSelf_ = false;
             }
         }
+        ok_ = sessionOk && (endAfter_ ? (svc_->composition_ == nullptr) : true);
         return S_OK;
     }
 
@@ -363,6 +386,9 @@ private:
     TfClientId cid_;
     const wchar_t *t_;
     bool endAfter_;
+    bool candidateEnd_;
+    bool preserveContext_;
+    bool ok_ = false;
 };
 
 /* Take back the text a non-edit host fused into its document when it
@@ -455,6 +481,20 @@ void CTextService::CompositionEnd(ITfContext *pic, const std::wstring &text) {
     cs->Release();
 }
 
+bool CTextService::CompositionEndWithStatus(ITfContext *pic, const std::wstring &text, bool candidateEnd,
+                                            bool preserveContext) {
+    ITfContext *ctx = (composition_ && compCtx_) ? compCtx_ : pic;
+    if (!ctx)
+        return false;
+    CompositionSession *cs = new CompositionSession(ctx, this, clientId_, text.c_str(), true, candidateEnd,
+                                                    preserveContext);
+    HRESULT hrE = S_OK;
+    ctx->RequestEditSession(clientId_, cs, TF_ES_SYNC | TF_ES_READWRITE, &hrE);
+    const bool ok = SUCCEEDED(hrE) && cs->ok();
+    cs->Release();
+    return ok;
+}
+
 /* A context/focus switch ends the live composition in its own context
  * (the word stays there as committed text); the buffers drain so the
  * next context starts clean - the old 0.2 boundary-drain contract,
@@ -466,6 +506,28 @@ void CTextService::DetachComposition() {
     CompositionEnd(compCtx_, text);
 }
 
+/* FE23: a same-document view switch detaches the old composition (its word is
+ * delivered/committed and added to the context ring by commit_word) WITHOUT
+ * ending in ComposeReset, which would wipe the ring. */
+void CTextService::DetachCompositionPreservingContext() {
+    if (!composition_ || !compCtx_)
+        return;
+    const std::wstring text = HunminUtf8ToWidePrecomposed(hunmin_buffered_preedit_commit_word(preedit_));
+    conversionDisplay_.clear();
+    (void)CompositionEndWithStatus(compCtx_, text, false, true);
+}
+
+/* FE23: on a different document manager the old composition's word is already
+ * the old document's text; end the composition WITHOUT commit_word (which
+ * would insert the old word into the context ring) and let the caller clear
+ * the ring AFTER this detach. */
+void CTextService::DetachCompositionForDocumentChange() {
+    if (!composition_ || !compCtx_)
+        return;
+    const std::wstring text = ComposeDisplay();
+    (void)CompositionEndWithStatus(compCtx_, text, true);
+}
+
 /* The NATIVE boundary insert (the native half of the delivery seam):
  * with a live composition the word is ALREADY document text (the
  * composition range holds it) - the session ends the composition,
@@ -475,6 +537,7 @@ void CTextService::DetachComposition() {
 class CTextService::FlushSession : public ITfEditSession {
 public:
     FlushSession(ITfContext *ctx, CTextService *svc, TfClientId cid, const wchar_t *t) : ref_(1), ctx_(ctx), svc_(svc), cid_(cid), t_(t) {}
+    bool ok() const { return ok_; }
     STDMETHOD(QueryInterface)(REFIID riid, void **ppv) override {
         if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfEditSession)) {
             *ppv = this;
@@ -496,12 +559,13 @@ public:
         ULONG fetched = 0;
         HRESULT hr = E_NOINTERFACE;
         if (SUCCEEDED(ctx_->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) && fetched == 1 && sel.range) {
-            sel.range->SetText(ec, 0, t_, -1);
+            const HRESULT st = sel.range->SetText(ec, 0, t_, -1);
             sel.range->Collapse(ec, TF_ANCHOR_END);
             TF_SELECTION ns = sel;
             ctx_->SetSelection(ec, 1, &ns);
             sel.range->Release();
-            hr = S_OK;
+            hr = SUCCEEDED(st) ? S_OK : st;
+            ok_ = SUCCEEDED(st);
         }
         hunmin_logger.log("flush: insert hr=0x%lX\n", (unsigned long)hr);
         return S_OK;
@@ -513,7 +577,34 @@ private:
     CTextService *svc_;
     TfClientId cid_;
     const wchar_t *t_;
+    bool ok_ = false;
 };
+
+bool CTextService::InsertTextWithStatus(ITfContext *pic, const std::wstring &text) {
+    if (!pic)
+        return false;
+    FlushSession *fs = new FlushSession(pic, this, clientId_, text.c_str());
+    HRESULT hrFlush = S_OK;
+    pic->RequestEditSession(clientId_, fs, TF_ES_SYNC | TF_ES_READWRITE, &hrFlush);
+    const bool ok = SUCCEEDED(hrFlush) && fs->ok();
+    fs->Release();
+    return ok;
+}
+
+/* FE24 candidate replacement: the chosen text is not the layer's word (the
+ * layer already cleared it via candidate_choose), so it does not go through
+ * the layer. With a live composition end it WITH text (empty ends empty); with
+ * no composition flush-insert non-empty text; empty with nothing held is
+ * accepted-now cleanup. Never calls the early-returning InsertText path. */
+bool CTextService::ApplyCandidateText(ITfContext *pic, const std::wstring &text) {
+    if (composition_)
+        return CompositionEndWithStatus(pic, text, true);
+    if (text.empty())
+        return true;
+    if (delivery_ && delivery_->OwnsDocumentText())
+        return false; /* interim queued path is Delivery::ApplyChosenCandidate itself */
+    return InsertTextWithStatus(pic, text);
+}
 
 void CTextService::InsertBufferedWord(ITfContext *pic) {
     /* The layer's commit: word + in-flight syllable, delivered once. Reading it
@@ -611,6 +702,14 @@ void CTextService::ComposeReset() {
  * call on the declined path costs one and does nothing. */
 void CTextService::BoundaryFlush(ITfContext *pic) {
     hunmin_logger.log(" boundary, display=%zu\n", ComposeDisplay().size());
+    /* FE24/FE25: capture the whole typed word BEFORE delivery clears the layer
+     * state, hide the suggestion and settle the pending round from that word
+     * (dismissed/retyped) BEFORE delivering the boundary word and BEFORE
+     * ApplyJudgement/auto-switch. No refresh runs on a boundary. */
+    std::string finalWord;
+    const bool haveFinal = CaptureTypedWordPrecomposed(&finalWord);
+    if (cand_)
+        cand_->OnBoundaryBeforeDelivery(finalWord, haveFinal);
     delivery_->Boundary(pic);
     ApplyJudgement(pic);
     hostInsertPending_ = false; /* a boundary settled the client's insert */

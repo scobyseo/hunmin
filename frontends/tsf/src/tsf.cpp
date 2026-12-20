@@ -27,7 +27,9 @@
 #include "settingspath.h"
 #include "utf.h" /* HunminUtf8ToWide for the layer's commit text */ /* the shared settings-exe resolver */
 
+#include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <cwchar>
 #include <msctf.h>
@@ -300,6 +302,54 @@ void CTextService::RebuildLayer() {
              * layouts came from; absent data is a normal state (B3) and the
              * judgement then abstains instead of calling every word not-English. */
             hunmin_buffered_preedit_load_english_shipped(preedit_);
+            /* FE24 provisional display/select policy (docs/DESIGN-TSF-CANDIDATE.md
+             * §4, aligned with the shared display options in DESIGN-CANDIDATE-MODEL
+             * §11.2): engine options with env-first measurement overrides. Invalid
+             * env values are logged and fall back to the provisional constants. */
+            {
+                auto read_env_int = [](const char *name, long lo, long hi, long def, const char *what) -> long {
+                    char buf[64] = {0};
+                    DWORD n = GetEnvironmentVariableA(name, buf, sizeof buf);
+                    if (n == 0 || n >= sizeof buf)
+                        return def;
+                    errno = 0;
+                    char *end = nullptr;
+                    long v = strtol(buf, &end, 10);
+                    if (errno != 0 || !end || *end != '\0' || v < lo || v > hi) {
+                        hunmin_logger.log("  %s: invalid env %s=%s -> default %ld\n", what, name, buf, def);
+                        return def;
+                    }
+                    return v;
+                };
+                const long displayMax = read_env_int("HUNMIN_TSF_CANDIDATE_DISPLAY_MAX", 1, 8, 1, "display_max");
+                const long minMargin = read_env_int("HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI", 0, 2000000000L, 250, "min_margin_milli");
+                const long selectKey = read_env_int("HUNMIN_TSF_CANDIDATE_SELECT_KEY", 0, 0x7f, 0, "select_key");
+                const long selectShift = read_env_int("HUNMIN_TSF_CANDIDATE_SELECT_SHIFT", 0, 1, 0, "select_shift");
+                const long guardSuppress = read_env_int("HUNMIN_TSF_CANDIDATE_GUARD_SUPPRESS_VALID", 0, 1, 0, "guard_suppress_valid");
+                const long hideExact = read_env_int("HUNMIN_TSF_CANDIDATE_HIDE_EXACT", 0, 1, 1, "hide_exact");
+                long maxN = displayMax > 5 ? displayMax : 5;
+                if (maxN > 8)
+                    maxN = 8;
+                struct Opt { const char *name; int value; } opts[] = {
+                    {"candidate_surface", 0},
+                    {"candidate_max", (int)maxN},
+                    {"candidate_edit_radius", 1},
+                    {"candidate_guard_dist0", 1},
+                    {"candidate_guard_suppress_valid", (int)guardSuppress},
+                    {"candidate_min_margin_milli", (int)minMargin},
+                    {"candidate_select_key", (int)selectKey},
+                    {"candidate_select_shift", (int)selectShift},
+                    {"candidate_shown_max", (int)displayMax},
+                    {"candidate_show_exact", hideExact ? 0 : 1},
+                };
+                for (const Opt &o : opts) {
+                    if (!hunmin_buffered_preedit_set_option(preedit_, o.name, o.value))
+                        hunmin_logger.log("  candidate option %s=%d rejected\n", o.name, o.value);
+                }
+                /* Load/prepare candidate data once per layer off the key path;
+                 * missing/unserved data fails closed (returns 0). */
+                (void)hunmin_buffered_preedit_candidate_prepare(preedit_);
+            }
             /* The engine resolves a compound press and calls back into this host
              * for the platform half (SPEC-MODES §MODES-key-assignment, ruled 2026-10-31). It is
              * registered once per layer, beside the layer's construction, so a
@@ -336,6 +386,10 @@ void CTextService::ApplyConfigStore() {
 #endif
     LoadToggleKeys(cfg);
     LoadHanjaKey(cfg);
+    /* FE25 manual mode/config switch before a clear boundary outcome settles
+     * pending suggestions explicitly MODE_SWITCHED (preserve sd if selected). */
+    if (cand_)
+        cand_->SettlePendingModeSwitched();
     /* The candidate window belongs to a composition the ic swap below
      * drops: finish a live conversion keeping what is shown, then close it
      * with Apply, like the mode toggle does (issue #67). */
@@ -429,6 +483,18 @@ std::string CTextService::ApplyJudgement(ITfContext *pic) {
 }
 
 void CTextService::ToggleModeCore(ITfContext *pic) {
+    /* FE24/FE25: a manual mode toggle is a word boundary. Capture the whole
+     * typed word first, hide/settle the suggestion from it (dismissed/retyped)
+     * BEFORE delivering the boundary word or switching; if no word outcome is
+     * observable, settle the pending round mode-switched instead. */
+    {
+        std::string finalWord;
+        const bool have = CaptureTypedWordPrecomposed(&finalWord);
+        if (have && !finalWord.empty())
+            cand_->OnBoundaryBeforeDelivery(finalWord, true);
+        else
+            cand_->SettlePendingModeSwitched();
+    }
     /* A live conversion is finished with what is shown before the mode
      * boundary drains the layer (FE21, issue #303). */
     cand_->FinishConversion(pic);
@@ -576,6 +642,17 @@ STDMETHODIMP CTextService::Activate(ITfThreadMgr *ptm, TfClientId tid) {
 
 STDMETHODIMP CTextService::Deactivate() {
 #ifdef HUNMIN_SUGGESTION_RECORD
+    LatencyAbandonPending();
+#endif
+    /* FE24: cancel a queued interim candidate drain before shutdown so it can
+     * never write into the old control after settlement. */
+    if (delivery_)
+        delivery_->CancelPendingCandidateDrain();
+    /* FE24/FE25: close the suggestion and explicitly settle pending rounds
+     * UNKNOWN (preserving sd) BEFORE the shared session shutdown. */
+    if (cand_)
+        cand_->SettlePendingUnknown();
+#ifdef HUNMIN_SUGGESTION_RECORD
     hunmin_suggestion_frontend_shutdown();
 #endif
     /* The advice comes off first, so no new event reaches a session that is
@@ -655,15 +732,18 @@ STDMETHODIMP CTextService::OnSetFocus(ITfDocumentMgr *pdmFocus, ITfDocumentMgr *
     hunmin_logger.log("TM-OnSetFocus pdmFocus=%p pdmPrev=%p modePid=%lu\n", (void *)pdmFocus, (void *)pdmPrevFocus,
                       (unsigned long)GetCurrentProcessId());
     if (pdmFocus) {
-        /* The view probe the trace reads; run regardless of the gate so
-         * the pic half (its Release) can never leak behind an if. */
+        /* FE23: a focused document manager change settles the suggestion from
+         * the captured final word, detaches the old composition with ring
+         * insertion suppressed, then clears the context ring for a document
+         * change (same-document keeps the ring). */
         ITfContext *pic = nullptr;
         HRESULT hrTop = pdmFocus->GetTop(&pic);
         hunmin_logger.log("  GetTop hr=0x%lX pic=%p\n", (unsigned long)hrTop, (void *)pic);
-        if (pic)
+        if (pic) {
+            ApplyContextChange(pic);
             pic->Release();
+        }
     }
-    (void)pdmFocus;
     (void)pdmPrevFocus;
     return S_OK;
 }
@@ -711,6 +791,25 @@ bool CTextService::UseDelivery(const char *name) {
         }
     }
     return false;
+}
+
+void CTextService::OnDeliverySettled(ITfContext *pic) {
+    if (!cand_)
+        return;
+    ITfContext *ctx = pic ? pic : lastCtx_;
+    cand_->OnKeyDeliverySettled(ctx);
+#ifdef HUNMIN_SUGGESTION_RECORD
+    LatencyNoteDeliverySettled();
+#endif
+}
+
+void CTextService::OnCandidateDrainResult(bool accepted, uint64_t seq) {
+    if (cand_)
+        cand_->OnCandidateDrainResult(accepted, seq);
+#ifdef HUNMIN_SUGGESTION_RECORD
+    /* A key whose choose queued this drain completes its latency line here. */
+    LatencyCompleteAfterDrain();
+#endif
 }
 
 /* The tier-F1 observation channel: one call, one struct. */
