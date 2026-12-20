@@ -784,6 +784,68 @@ int main(void) {
     }
     cleanup_state();
 
+    /* 8b. Secure entry settles a selected-uncommitted round unknown preserving
+     * sd; clear_local does not write a second settlement. */
+    fresh_state("securesd");
+    SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
+    hunmin_suggestion_frontend_set_opt_in(1);
+    {
+        hunmin_buffered_preedit *l = make_layer(ctx, HUNMIN_COMMIT_AT_BOUNDARY);
+        FakeHost fake;
+        hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 1, 0, 1);
+        CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare secure sd");
+        type_keys(cf, l, &fake, "kf");
+        hunmin_suggestion_record rec;
+        uint64_t seq = scan_latest(&rec);
+        CHECK(seq > 0 && strcmp(rec.oc, "pending") == 0, "pending before select");
+        hunmin_suggestion_session *sess = hunmin_suggestion_frontend_session();
+        CHECK(sess && hunmin_suggestion_select(sess, seq, 40) == 0, "select pending");
+        CHECK(read_slot(seq, &rec) && rec.oc[0] == 'p' && rec.has_sd && rec.sd == 40,
+              "selected pending has sd 40");
+        hunmin_suggestion_frontend_set_secure(1);
+        hunmin_candidate_frontend_clear_local(cf);
+        CHECK(read_slot(seq, &rec) && strcmp(rec.oc, "unknown") == 0 &&
+              rec.has_sd && rec.sd == 40 && !rec.has_fh,
+              "secure settled selected unknown preserving sd: %s sd=%llu",
+              rec.oc, (unsigned long long)rec.sd);
+        hunmin_suggestion_frontend_set_secure(0);
+        free_cf_layer(cf, l);
+    }
+    cleanup_state();
+
+    /* 8c. Two live contexts: focus change settles the first open round before
+     * the second context's new round writes (one pending round per process). */
+    fresh_state("twocontext");
+    SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
+    hunmin_suggestion_frontend_set_opt_in(1);
+    {
+        hunmin_buffered_preedit *l1 = make_layer(ctx, HUNMIN_COMMIT_AT_BOUNDARY);
+        hunmin_buffered_preedit *l2 = make_layer(ctx, HUNMIN_COMMIT_AT_BOUNDARY);
+        FakeHost f1, f2;
+        hunmin_candidate_frontend *c1 = make_cf("fcitx5", &f1, l1, 1, 1, 0, 1);
+        hunmin_candidate_frontend *c2 = make_cf("ibus", &f2, l2, 1, 1, 0, 1);
+        CHECK(hunmin_candidate_frontend_prepare(c1) == 1, "prepare ctx1");
+        CHECK(hunmin_candidate_frontend_prepare(c2) == 1, "prepare ctx2");
+        type_keys(c1, l1, &f1, "kf");
+        hunmin_suggestion_record rec;
+        uint64_t seq1 = scan_latest(&rec);
+        CHECK(seq1 > 0 && strcmp(rec.oc, "pending") == 0, "ctx1 round pending");
+        const char *tw1 = hunmin_buffered_preedit_candidate_typed_word(l1);
+        hunmin_candidate_frontend_focus_clear(c1, tw1);
+        CHECK(read_slot(seq1, &rec) && strcmp(rec.oc, "dismissed") == 0 && !rec.has_fh,
+              "ctx1 focus settled dismissed, got %s", rec.oc);
+        type_keys(c2, l2, &f2, "kf");
+        uint64_t seq2 = scan_latest(&rec);
+        CHECK(seq2 > seq1 && strcmp(rec.oc, "pending") == 0, "ctx2 round pending after settle");
+        const char *tw2 = hunmin_buffered_preedit_candidate_typed_word(l2);
+        hunmin_candidate_frontend_focus_clear(c2, tw2);
+        CHECK(read_slot(seq2, &rec) && strcmp(rec.oc, "dismissed") == 0 && !rec.has_fh,
+              "ctx2 focus settled dismissed, got %s", rec.oc);
+        free_cf_layer(c1, l1);
+        free_cf_layer(c2, l2);
+    }
+    cleanup_state();
+
     /* 9. Judged display differs from raw typed word; th hashes raw typed word. */
     fresh_state("judged");
     SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
