@@ -1,8 +1,11 @@
 add_fcitx5_addon(hunmin_addon hunminadapter.cpp)
 target_sources(hunmin_addon PRIVATE
-    ${CMAKE_SOURCE_DIR}/frontends/common/session/hunmin_session.c)
+    ${CMAKE_SOURCE_DIR}/frontends/common/session/hunmin_session.c
+    ${CMAKE_SOURCE_DIR}/frontends/common/candidate/candidate_view.c
+    ${CMAKE_SOURCE_DIR}/frontends/common/candidate/candidate_frontend.c)
 target_include_directories(hunmin_addon PRIVATE
-    ${CMAKE_SOURCE_DIR}/frontends/common/session)
+    ${CMAKE_SOURCE_DIR}/frontends/common/session
+    ${CMAKE_SOURCE_DIR}/frontends/common/candidate)
 
 # The editor-hint decision is the one core-owned pure contract:
 # libhunmin/include/hunmin/editor_hint.h, reached via the hunmin target below.
