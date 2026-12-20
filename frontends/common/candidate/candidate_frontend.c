@@ -546,6 +546,30 @@ void hunmin_candidate_frontend_notify_window(hunmin_candidate_frontend *cf, int 
     if (cf) notify_window(cf, open);
 }
 
+int hunmin_candidate_frontend_fill_suggest_rows(hunmin_candidate_frontend *cf,
+                                                hunmin_ctx *ctx, int n) {
+    if (!cf || !ctx || n <= 0) return 0;
+    hunmin_candidate_view_begin(&cf->view, HUNMIN_CANDIDATE_OWNER_HANJA);
+    int kept = 0;
+    for (int i = 0; i < n; i++) {
+        const char *t = hunmin_suggest_text(ctx, i);
+        if (!t || !*t) continue;
+        const char *d = hunmin_suggest_detail(ctx, i);
+        if (!d || !*d) d = hunmin_suggest_kind(ctx, i);
+        if (!hunmin_candidate_view_add(&cf->view, t, d, i,
+                                       hunmin_suggest_consumed(ctx, i))) {
+            view_clear_notify(cf);
+            return 0;
+        }
+        ++kept;
+    }
+    if (kept == 0) {
+        view_clear_notify(cf);
+        return 0;
+    }
+    return kept;
+}
+
 void hunmin_candidate_frontend_hide_view(hunmin_candidate_frontend *cf) {
     if (!cf) return;
     if (cf->view.count > 0 || cf->view.owner != HUNMIN_CANDIDATE_OWNER_NONE)

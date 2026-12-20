@@ -101,25 +101,7 @@ static void candidates_notify(hunmin_state *s, int open) {
 
 /* Fill shared view rows from the Hanja/idiom suggestion table. */
 static int hanja_fill_rows(hunmin_state *s, int n) {
-    if (n <= 0) return 0;
-    hunmin_candidate_frontend_begin_rows(s->cand, HUNMIN_CANDIDATE_OWNER_HANJA);
-    int kept = 0;
-    for (int i = 0; i < n; ++i) {
-        const char *t = hunmin_suggest_text(s->ctx, i);
-        if (!t || !*t) continue;
-        if (!hunmin_candidate_frontend_add_row(
-                s->cand, t, hunmin_suggest_detail(s->ctx, i), i,
-                hunmin_suggest_consumed(s->ctx, i))) {
-            hunmin_candidate_frontend_clear_view(s->cand);
-            return 0;
-        }
-        ++kept;
-    }
-    if (kept == 0) {
-        hunmin_candidate_frontend_clear_view(s->cand);
-        return 0;
-    }
-    return kept;
+    return hunmin_candidate_frontend_fill_suggest_rows(s->cand, s->ctx, n);
 }
 
 /* Deliver what the conversion ended with, reset the layer, keep window close

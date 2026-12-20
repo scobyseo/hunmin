@@ -134,7 +134,8 @@ if(HUNMIN_SUGGESTION_RECORD)
       ${CMAKE_SOURCE_DIR}/frontends/common/session/hunmin_session.c)
   target_include_directories(testhunminui PRIVATE
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion
-      ${CMAKE_SOURCE_DIR}/frontends/common/session)
+      ${CMAKE_SOURCE_DIR}/frontends/common/session
+      ${CMAKE_SOURCE_DIR}/libhunmin/include)
   target_compile_definitions(testhunminui PRIVATE HUNMIN_SUGGESTION_RECORD=1)
 endif()
 add_test(NAME engine-d2-ui COMMAND testhunminui)

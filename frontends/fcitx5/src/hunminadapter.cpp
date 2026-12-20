@@ -289,22 +289,7 @@ public:
     }
 
     int fillSuggestionRows(int n) {
-        hunmin_candidate_frontend_begin_rows(cand_, HUNMIN_CANDIDATE_OWNER_HANJA);
-        int kept = 0;
-        for (int i = 0; i < n; i++) {
-            const char *t = hunmin_suggest_text(engine_->ctx(), i);
-            if (!t || !*t) continue;
-            std::string detail(hunmin_suggest_detail(engine_->ctx(), i));
-            if (detail.empty()) detail = hunmin_suggest_kind(engine_->ctx(), i);
-            if (!hunmin_candidate_frontend_add_row(cand_, t, detail.c_str(), i,
-                    hunmin_suggest_consumed(engine_->ctx(), i))) break;
-            ++kept;
-        }
-        if (kept == 0) {
-            hunmin_candidate_frontend_clear_view(cand_);
-            return 0;
-        }
-        return kept;
+        return hunmin_candidate_frontend_fill_suggest_rows(cand_, engine_->ctx(), n);
     }
 
     void candidateWindowChanged(int open) {
