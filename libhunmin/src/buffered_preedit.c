@@ -59,6 +59,13 @@ struct hunmin_buffered_preedit {
     size_t wordlen, wordcap;
     word_comp_state *states; /* per committed syllable engine states, sorted by start */
     size_t nstates, statecap;
+    /* FE18 issue #458 (lazy restore): the last consumed BackSpace emptied the
+     * engine while `word` still holds text. Keep the word as is (its finished
+     * syllables keep their old one-per-BackSpace granularity) until the next
+     * key: a BackSpace declines in the engine and pops `word`; any other key
+     * first re-opens the last syllable into the engine. Cleared whenever the
+     * word ends, is reset, or its layout changes. */
+    bool pending_restore;
     size_t cap; /* WORD_CAP by default; 0 = no cap (option "word_cap", ReqMode4) */
     char *commit_out; /* returned strings, owned, valid until the next call */
     size_t commitcap;
@@ -123,6 +130,7 @@ static void word_states_truncate(hunmin_buffered_preedit *l, size_t cut) {
 static void word_clear(hunmin_buffered_preedit *l) {
     l->wordlen = 0;
     l->nstates = 0;
+    l->pending_restore = false;
     if (l->word) l->word[0] = 0;
 }
 
@@ -259,6 +267,7 @@ static bool word_pop_char(hunmin_buffered_preedit *l) {
     l->wordlen = cut;
     l->word[cut] = 0;
     word_states_truncate(l, cut);
+    l->pending_restore = false;
     return true;
 }
 
@@ -545,6 +554,7 @@ static void attach_ic(hunmin_buffered_preedit *l, const char *layout_id) {
      * the very next 한/영 press (toggle_language) silently drops it back to the
      * B3 default of OFF. The composition state does NOT travel -- that is the
      * boundary's job and it has already committed. */
+    l->pending_restore = false;
     const int autoswitch = l->ic ? l->ic->autoswitch : 0;
     if (l->ic) {
         hunmin_ic_free(l->ic);
@@ -883,18 +893,26 @@ static bool commit_state_for(const hm_buf_t *pre_b, const char *pre_before, cons
     return true;
 }
 
-/* Re-open the last syllable of `word` into the engine (FE18, issue #458). Only
- * a syllable with a saved state is moved; a trailing literal is left in the
- * word because the engine had no composition state for it. */
-static bool restore_last_word_syllable(hunmin_buffered_preedit *l) {
+/* The last frontend-visible character of `word`, when it is a Hangul syllable
+ * with a saved engine state. A trailing literal has no record and is not
+ * restorable: the engine had no composition state for it. */
+static bool last_word_syllable_state(const hunmin_buffered_preedit *l, const word_comp_state **out, size_t *cut_out) {
     if (!l->word || !l->wordlen || !l->nstates) return false;
     const size_t cut = word_last_char_cut(l);
-    word_comp_state *st = &l->states[l->nstates - 1];
+    const word_comp_state *st = &l->states[l->nstates - 1];
     if (st->end != l->wordlen || st->start != cut) return false;
+    *out = st;
+    *cut_out = cut;
+    return true;
+}
+
+/* Copy a saved syllable state into an engine and render its jamo as preedit
+ * (the saved text is already the engine's rendered UTF-8 for that syllable). */
+static void apply_syllable_state(hunmin_ic *ic, const char *text, size_t len, const hm_buf_t *b) {
     ucschar pre[STR_CAP];
     size_t pi = 0;
-    const unsigned char *p = (const unsigned char *)(l->word + cut);
-    size_t rem = l->wordlen - cut;
+    const unsigned char *p = (const unsigned char *)text;
+    size_t rem = len;
     while (rem && pi < STR_CAP - 1) {
         uint32_t cp;
         size_t n = cp_next(p, &cp);
@@ -904,12 +922,23 @@ static bool restore_last_word_syllable(hunmin_buffered_preedit *l) {
         rem -= n;
     }
     pre[pi] = 0;
-    l->ic->b = st->b;
-    memcpy(l->ic->preedit, pre, (pi + 1) * sizeof(ucschar));
-    l->ic->commit[0] = 0;
+    ic->b = *b;
+    memcpy(ic->preedit, pre, (pi + 1) * sizeof(ucschar));
+    ic->commit[0] = 0;
+}
+
+/* Re-open the last syllable of `word` into the engine (FE18, issue #458). Only
+ * a syllable with a saved state is moved; a trailing literal is left in the
+ * word because the engine had no composition state for it. */
+static bool restore_last_word_syllable(hunmin_buffered_preedit *l) {
+    const word_comp_state *st = NULL;
+    size_t cut = 0;
+    if (!last_word_syllable_state(l, &st, &cut)) return false;
+    apply_syllable_state(l->ic, l->word + cut, l->wordlen - cut, &st->b);
     l->wordlen = cut;
     l->word[cut] = 0;
     l->nstates--;
+    l->pending_restore = false;
     return true;
 }
 
@@ -920,6 +949,17 @@ int hunmin_buffered_preedit_process_key(hunmin_buffered_preedit *l, uint32_t bas
         out->preedit = "";
     }
     if (!l || !l->ic) return 0;
+
+    /* FE18 (issue #458) lazy restore: a BackSpace that emptied the engine left
+     * the last syllable in `word` pending. Another BackSpace must keep the old
+     * finished-syllable granularity (decline in the engine, then the layer pops
+     * one syllable), so only a non-BackSpace key re-opens it before normal key
+     * processing. The flag is cleared on both branches. */
+    if (l->pending_restore) {
+        const bool reopens = base != 0x08;
+        l->pending_restore = false;
+        if (reopens) (void)restore_last_word_syllable(l);
+    }
 
     /* The ic's composing text, copied BEFORE the key: it is invalidated by the
      * next hunmin_ic_* call, and the symbol test below compares against it. */
@@ -942,11 +982,14 @@ int hunmin_buffered_preedit_process_key(hunmin_buffered_preedit *l, uint32_t bas
         l->keys_unreliable = true;
         set_commit(l, "");
         /* FE18 (issue #458): if that delete emptied the engine's syllable while
-         * `word` still holds text, the previous syllable is the composing word
-         * now -- put its engine state back so the next key composes from it. */
+         * `word` still holds text, mark the last syllable for lazy restoration.
+         * Do NOT put its state back yet: the display already shows it from
+         * `word`, and a following BackSpace must still pop finished syllables
+         * one at a time from `word` as before. The next non-BackSpace key
+         * re-opens it before processing. */
         if (word_mode) {
             const char *pre = hunmin_ic_preedit(l->ic);
-            if ((!pre || !*pre) && l->wordlen) (void)restore_last_word_syllable(l);
+            if ((!pre || !*pre) && l->wordlen) l->pending_restore = true;
         }
     } else if (consumed) {
         const char *c = drain_engine_commit(l);
@@ -1030,6 +1073,12 @@ int hunmin_buffered_preedit_peek_key(const hunmin_buffered_preedit *l, uint32_t 
     hunmin_ic copy = *l->ic;
     copy.ext8 = NULL;
     copy.extcap = 0;
+    if (l->pending_restore && base != 0x08) {
+        const word_comp_state *st = NULL;
+        size_t cut = 0;
+        if (last_word_syllable_state(l, &st, &cut))
+            apply_syllable_state(&copy, l->word + cut, l->wordlen - cut, &st->b);
+    }
     return hunmin_ic_process_key(&copy, base, shift) ? 1 : 0;
 }
 

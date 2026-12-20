@@ -303,6 +303,30 @@ TEST_F(LayerTest, BackspaceRestoresThePreviousSyllableIntoTheEngineState) {
     const RunResult sin = drive_layer(ctx_, "jfsh\bv", HUNMIN_COMMIT_AT_BOUNDARY, "sin3-p2-basic");
     ASSERT_EQ(sin.shown.size(), 6u);
     EXPECT_EQ(sin.shown.back(), std::string("\u110b\u1161\u11ac")) << "sin3-p2-basic jfsh\\bv should be 앉";
+
+    /* The restore is lazy: after the BackSpace the last syllable is still only
+     * in `word`. A declined key (space) or a consumed symbol takes it back into
+     * the engine and delivers the word exactly once at its boundary. */
+    const std::string kHan = std::string("\u1112\u1161\u11ab");
+    const RunResult dubSpace = drive_layer(ctx_, "gkss\b ", HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_EQ(dubSpace.shown.size(), 6u);
+    EXPECT_EQ(dubSpace.commits[4], "") << "BackSpace commits nothing";
+    EXPECT_EQ(dubSpace.commits[5], kHan) << "a declined space after pending restore delivers the word exactly once";
+    EXPECT_EQ(dubSpace.total, kHan);
+
+    const RunResult dubDot = drive_layer(ctx_, "gkss\b.", HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_EQ(dubDot.shown.size(), 6u);
+    EXPECT_EQ(dubDot.commits[4], "");
+    EXPECT_EQ(dubDot.commits[5], kHan) << "a declined dot after pending restore delivers the word once; the client inserts the dot";
+    EXPECT_EQ(dubDot.total, kHan);
+    EXPECT_EQ(dubDot.shown.back(), kHan + ".");
+
+    const std::string kAn = std::string("\u110b\u1161\u11ab");
+    const RunResult sinDot = drive_layer(ctx_, "jfsh\b.", HUNMIN_COMMIT_AT_BOUNDARY, "sin3-p2-basic");
+    ASSERT_EQ(sinDot.shown.size(), 6u);
+    EXPECT_EQ(sinDot.commits[4], "");
+    EXPECT_EQ(sinDot.commits[5], kAn + ".") << "a consumed symbol after pending restore delivers word + symbol exactly once";
+    EXPECT_EQ(sinDot.total, kAn + ".");
 }
 
 TEST_F(LayerTest, BackspaceRestoresTheLastOfSeveralWordSyllables) {

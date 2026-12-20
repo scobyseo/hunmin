@@ -204,11 +204,13 @@ $'rkrk\b\b\b'` deterministically yields `commit '가'`. The same keys on the ic
 path delete fully, which is the divergence this requirement removes.
 
 In word mode, when a BackSpace the engine consumes empties its in-flight
-syllable while the layer's word still holds text, the layer re-opens the last
-syllable of that word into the engine so the next key composes from its state
-(issue #458). In syllable mode those earlier syllables are already in the client
-and cannot be re-opened; the text after such an edit can therefore differ
-between the commit units (`FE5`, amended 2026-12-20).
+syllable while the layer's word still holds text, the layer records a pending
+restore instead of resurrecting the engine immediately: a following BackSpace
+keeps deleting finished syllables from the word as before, and any other key
+first re-opens the last syllable of that word into the engine so it composes
+from that state (issue #458). In syllable mode those earlier syllables are
+already in the client and cannot be re-opened; the text after such an edit can
+therefore differ between the commit units (`FE5`, amended 2026-12-20).
 
 ### FE21. A Hanja selection converts exactly the span it was offered for
 
