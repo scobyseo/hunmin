@@ -193,9 +193,8 @@ protected:
      * signals it produced instead of sleeping a fixed time -- ~1 ms on a
      * private bus, and the D2 lane has to stay inside the 30 s inner loop. */
     gboolean Key(guint keyval, guint state = 0) {
-        const size_t before = Events();
         last_used_ = IBUS_ENGINE_GET_CLASS(engine_)->process_key_event(engine_, keyval, 0, state);
-        Settle(before);
+        Settle();
         return last_used_;
     }
 
@@ -203,33 +202,31 @@ protected:
      * ibus-daemon invokes on GTK's set-content-type call, so no D-Bus fake
      * beyond the engine object already under test is needed. */
     void SetContentType(guint purpose, guint hints = 0) {
-        const size_t before = Events();
         IBUS_ENGINE_GET_CLASS(engine_)->set_content_type(engine_, purpose, hints);
-        Settle(before);
+        Settle();
     }
 
-    /* Wait until the signals a call produced have all arrived: one event in,
-     * then a short quiet window with nothing pending. Shared by Key() and the
-     * vfunc calls below (focus_out, candidate_clicked, page_down), which
-     * publish on the same bus and need the same gate -- a fixed sleep here was
-     * measured flaky under -j16, where the scheduler, not the bus, is slow. */
-    void Settle(size_t before) {
-        gint64 now = g_get_monotonic_time();
-        /* Upper bound for a signal that never arrives (declined keys/chords
-         * publish nothing). It was 2 s, and every no-signal key paid the whole
-         * bound because nothing distinguishes "no signal" from "not arrived":
-         * a declined key waited 2 s, making this lane 19-22 s on CI (measured
-         * 2026-12-19). The private bus delivers in ~1 ms; 250 ms is ~250x that
-         * and still 1.75 s shorter per no-signal key. */
-        const gint64 deadline = now + 250 * G_TIME_SPAN_MILLISECOND;
-        gint64 quiet_at = 0;
-        while (now < deadline) {
-            const gboolean worked = g_main_context_iteration(nullptr, FALSE);
-            now = g_get_monotonic_time();
-            if (Events() != before && quiet_at == 0) quiet_at = now + 2 * G_TIME_SPAN_MILLISECOND;
-            if (quiet_at != 0 && now >= quiet_at && !g_main_context_pending(nullptr)) break;
-            if (!worked) g_usleep(200);
-        }
+    /* Wait until the signals a call produced have all arrived. The engine's
+     * sink calls queue their messages on this same connection before the vfunc
+     * returns, so a synchronous round-trip orders every signal before its
+     * reply: GDBus writes in order and dbus-daemon routes the signal back
+     * before answering the call. Draining the main context after the reply
+     * therefore sees all of them. A 2 ms quiet window (issue #410) could end
+     * between two signals of one key under a loaded runner -- measured in
+     * workflow_dispatch 50504267890 (job 155834157543), where the partial
+     * selection test read the old preedit after UpdateLookupTable arrived.
+     * A call that publishes nothing returns at once instead of paying the old
+     * 250 ms miss deadline. Shared by Key() and the vfunc calls below
+     * (focus_out, candidate_clicked, page_down). */
+    void Settle() {
+        GError *error = nullptr;
+        GVariant *reply = g_dbus_connection_call_sync(
+            connection_, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+            "org.freedesktop.DBus", "GetId", nullptr, G_VARIANT_TYPE("(s)"),
+            G_DBUS_CALL_FLAGS_NONE, 250, nullptr, &error);
+        if (reply) g_variant_unref(reply);
+        if (error) g_clear_error(&error);
+        while (g_main_context_iteration(nullptr, FALSE)) {}
     }
 
     void Type(const char *keys) {
@@ -602,9 +599,8 @@ TEST_F(IbusUiTest, HanjaTriggerSpellingsOpenAndToggleTheList) {
 TEST_F(IbusUiTest, FocusOutDeliversTheWordAndKeepsTheMode) {
     Type("rk");
     captured_.commits.clear();
-    const size_t before = Events();
     IBUS_ENGINE_GET_CLASS(engine_)->focus_out(engine_);
-    Settle(before);
+    Settle();
     ASSERT_FALSE(captured_.commits.empty());
     EXPECT_EQ(captured_.commits.back(), "가") << "focus loss must not swallow the word";
     ASSERT_FALSE(captured_.preedits.empty());
@@ -614,9 +610,8 @@ TEST_F(IbusUiTest, FocusOutDeliversTheWordAndKeepsTheMode) {
     EXPECT_TRUE(Key(IBUS_KEY_Hangul));
     Type("r");
     captured_.commits.clear();
-    const size_t before2 = Events();
     IBUS_ENGINE_GET_CLASS(engine_)->focus_out(engine_);
-    Settle(before2);
+    Settle();
     ASSERT_FALSE(captured_.commits.empty());
     EXPECT_EQ(captured_.commits.back(), "r");
     EXPECT_TRUE(Key('k'));
@@ -632,9 +627,8 @@ TEST_F(IbusUiTest, ResetDeliversTheWordAndKeepsTheMode) {
     EXPECT_TRUE(Key(IBUS_KEY_Hangul));
     Type("r");
     captured_.commits.clear();
-    const size_t before = Events();
     IBUS_ENGINE_GET_CLASS(engine_)->reset(engine_);
-    Settle(before);
+    Settle();
     ASSERT_FALSE(captured_.commits.empty());
     EXPECT_EQ(captured_.commits.back(), "r");
     EXPECT_TRUE(Key('k'));
@@ -652,9 +646,8 @@ TEST_F(IbusUiTest, CandidateClickedCommitsTheChosenText) {
     ASSERT_FALSE(captured_.tables.empty());
     const std::string second = captured_.tables.back().candidates.at(1);
     captured_.commits.clear();
-    const size_t before = Events();
     IBUS_ENGINE_GET_CLASS(engine_)->candidate_clicked(engine_, 1, 1, 0);
-    Settle(before);
+    Settle();
     ASSERT_FALSE(captured_.commits.empty());
     EXPECT_EQ(captured_.commits.back(), second);
     ASSERT_FALSE(captured_.preedits.empty());
@@ -704,15 +697,13 @@ TEST_F(IbusUiTest, PageDownAndPageUpMoveTheCursorByAPage) {
     ASSERT_FALSE(captured_.tables.empty());
     ASSERT_GT(captured_.tables.back().candidates.size(), 9u);
 
-    const size_t before = Events();
     IBUS_ENGINE_GET_CLASS(engine_)->page_down(engine_);
-    Settle(before);
+    Settle();
     ASSERT_FALSE(captured_.tables.empty());
     EXPECT_EQ(captured_.tables.back().cursor, 9u);
 
-    const size_t before2 = Events();
     IBUS_ENGINE_GET_CLASS(engine_)->page_up(engine_);
-    Settle(before2);
+    Settle();
     ASSERT_FALSE(captured_.tables.empty());
     EXPECT_EQ(captured_.tables.back().cursor, 0u);
 }
@@ -768,18 +759,16 @@ TEST_F(IbusUiTest, FocusInRepublishesTheModeAfterAnAppSwitch) {
     /* A composed word in flight must not be swallowed by the focus cycle. */
     Type("r");
     captured_.commits.clear();
-    const size_t before = Events();
     IBUS_ENGINE_GET_CLASS(engine_)->focus_out(engine_);
-    Settle(before);
+    Settle();
     ASSERT_FALSE(captured_.commits.empty());
     EXPECT_EQ(captured_.commits.back(), "r");
 
     /* Simulate a panel that redrew its property while the client was away:
      * the next publish is what the person sees on return. */
     captured_.prop_labels.clear();
-    const size_t before_in = Events();
     IBUS_ENGINE_GET_CLASS(engine_)->focus_in(engine_);
-    Settle(before_in);
+    Settle();
     ASSERT_FALSE(captured_.prop_labels.empty())
         << "focus_in must republish the panel language";
     EXPECT_EQ(captured_.prop_labels.back(), "영")
@@ -800,9 +789,8 @@ TEST_F(IbusUiTest, FocusInRepublishesTheModeAfterAnAppSwitch) {
 TEST_F(IbusUiTest, DiagnosticPropertyReportsTheFirstKeyAfterFocusIn) {
     EXPECT_TRUE(Key(IBUS_KEY_Hangul));        /* Latin */
     captured_.diag_labels.clear();
-    const size_t before = Events();
     IBUS_ENGINE_GET_CLASS(engine_)->focus_in(engine_);
-    Settle(before);
+    Settle();
     ASSERT_FALSE(captured_.diag_labels.empty())
         << "focus_in must publish a diagnostic on the property surface";
     EXPECT_NE(captured_.diag_labels.back().find("mode=latin"), std::string::npos);
@@ -810,8 +798,7 @@ TEST_F(IbusUiTest, DiagnosticPropertyReportsTheFirstKeyAfterFocusIn) {
 
     captured_.diag_labels.clear();
     EXPECT_TRUE(Key('k'));
-    const size_t after = Events();
-    Settle(after);
+    Settle();
     ASSERT_FALSE(captured_.diag_labels.empty())
         << "the first key after entry must publish its own fact";
     EXPECT_NE(captured_.diag_labels.back().find("first_key="), std::string::npos);

@@ -1144,3 +1144,21 @@ Across the green runs the comparable, repeatable gains are
 remaining wall is dominated by `builds-android` (Gradle/native, runner
 dependent) and the CPU-heavy parallel block (`frontend-mutations`, `docs-lint`,
 `shell-lint`), which varies with runner speed.
+
+### Follow-up: the quiet window was a race (2026-12-20, issue #433)
+
+Workflow dispatch 50504267890 (job 155834157543) failed
+`IbusUiTest.PartialSelectionReopensTheLookupTableOnTheRemainder` although the
+same test passed in the earlier dispatch 50502633414: `Settle()`'s 2 ms quiet
+window ended between two signals emitted by one key, so the test read the old
+preedit after `UpdateLookupTable` had arrived. `Settle()` now issues a
+synchronous round-trip on the test connection and drains the main context;
+`IBusEngine`'s sink calls queue their messages on that connection before the
+vfunc returns, so the barrier orders every signal before the reply. The quiet
+window and the 250 ms no-signal deadline are gone, so declined keys no longer
+wait for a miss either.
+
+Measured on `lancolga-remote` (12 cores, `/tmp/hunmin-build-433`) with 24 busy
+loops and `engine-d2-ibus-ui` run 10 times per binary: the old quiet-window
+helper passed 9/10 (the failure took 7.95 s); the round-trip barrier passed
+10/10 (last run 5.34 s). On an unloaded run the barrier took 2.99 s.
