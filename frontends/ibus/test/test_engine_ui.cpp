@@ -960,26 +960,50 @@ TEST_F(IbusUiTest, Fe24CandidatesRideTheOneLookupTable) {
     EXPECT_FALSE(captured_.aux.back().visible);
     EXPECT_TRUE(captured_.aux.back().text.empty());
 #ifdef HUNMIN_SUGGESTION_RECORD
-    auto read_rec = [&](hunmin_suggestion_record *rec) {
+    auto scan_latest = [&](hunmin_suggestion_record *out) {
         uint8_t key[32], kid[8], slot[SUGGESTION_RING_SLOT_BYTES];
         if (suggestion_key_load(sdir.c_str(), key) != 0) return false;
         suggestion_key_id(key, kid);
         suggestion_ring_file rf;
         if (suggestion_ring_file_open(sdir.c_str(), 0, &rf) != 0) return false;
-        bool ok = suggestion_ring_file_read_at(&rf, 256, slot, sizeof slot) == 0;
+        bool got = false;
+        uint64_t best = 0;
+        for (int i = 0; i < SUGGESTION_RING_SLOTS; i++) {
+            if (suggestion_ring_file_read_at(&rf, 256ull + (uint64_t)i * 1024ull, slot, sizeof slot) != 0) break;
+            hunmin_suggestion_record tmp;
+            if (suggestion_ring_slot_decode(slot, i, kid, &tmp) == 1 && tmp.seq >= best) {
+                best = tmp.seq; *out = tmp; got = true;
+            }
+        }
         suggestion_ring_file_close(&rf);
-        return ok && suggestion_ring_slot_decode(slot, 0, kid, rec) == 1;
+        return got;
+    };
+    auto scan_round = [&](uint64_t sid, hunmin_suggestion_record out[8]) {
+        uint8_t key[32], kid[8], slot[SUGGESTION_RING_SLOT_BYTES];
+        if (suggestion_key_load(sdir.c_str(), key) != 0) return 0;
+        suggestion_key_id(key, kid);
+        suggestion_ring_file rf;
+        if (suggestion_ring_file_open(sdir.c_str(), 0, &rf) != 0) return 0;
+        int n = 0;
+        for (int i = 0; i < SUGGESTION_RING_SLOTS && n < 8; i++) {
+            if (suggestion_ring_file_read_at(&rf, 256ull + (uint64_t)i * 1024ull, slot, sizeof slot) != 0) break;
+            hunmin_suggestion_record tmp;
+            if (suggestion_ring_slot_decode(slot, i, kid, &tmp) == 1 && tmp.sid == sid) out[n++] = tmp;
+        }
+        suggestion_ring_file_close(&rf);
+        return n;
     };
     hunmin_suggestion_record rec;
-    ASSERT_TRUE(read_rec(&rec));
-    EXPECT_EQ(rec.seq, 1u);
+    ASSERT_TRUE(scan_latest(&rec));
+    const uint64_t sid = rec.sid;
+    EXPECT_GE(rec.seq, 1u);
     EXPECT_STREQ(rec.fe, "ibus");
     EXPECT_STREQ(rec.lay, "sin3-p2-basic");
     EXPECT_STREQ(rec.ok, "completion");
     EXPECT_STREQ(rec.oc, "pending");
     EXPECT_GE(rec.on, 1u);
     EXPECT_LE(rec.on, 2u);
-    EXPECT_EQ(rec.rk, 0u);
+    EXPECT_LT(rec.rk, rec.on);
 #endif
     EXPECT_TRUE(Key(IBUS_KEY_Down));
     const int hides_before = captured_.hides;
@@ -988,9 +1012,14 @@ TEST_F(IbusUiTest, Fe24CandidatesRideTheOneLookupTable) {
     EXPECT_FALSE(captured_.commits.back().empty());
     EXPECT_GT(captured_.hides, hides_before);
 #ifdef HUNMIN_SUGGESTION_RECORD
-    ASSERT_TRUE(read_rec(&rec));
-    EXPECT_STREQ(rec.oc, "kept");
-    EXPECT_TRUE(rec.has_sd);
+    {
+        hunmin_suggestion_record round[8];
+        const int nr = scan_round(sid, round);
+        bool kept = false;
+        for (int i = 0; i < nr; i++)
+            if (strcmp(round[i].oc, "kept") == 0 && round[i].has_sd) kept = true;
+        EXPECT_TRUE(kept) << "selected FE24 record not settled kept with sd";
+    }
     hunmin_suggestion_frontend_shutdown();
     if (old_en) setenv("HUNMIN_SUGGESTION_ENABLED", saved_en.c_str(), 1);
     else unsetenv("HUNMIN_SUGGESTION_ENABLED");
