@@ -1,30 +1,25 @@
-# DESIGN-TSF-CANDIDATE — TSF physical-keyboard candidate offers (FE24, FE25, #461)
+# DESIGN-TSF-CANDIDATE — TSF physical-keyboard candidate suggestions (FE24, FE25, #461)
 
-Status: **design proposal for issue #461, revision 2 (2026-12-20, after design validation); no code,
-requirement text or ruling is changed here.** Designs the Windows TSF half of FE24 (shared candidate
-model for word completion and typo correction, presented by every frontend) and its FE25 record
-production (`docs/SPEC-FRONTEND.md`). Engine model/API: `docs/DESIGN-CANDIDATE-MODEL.md` (#456);
-record schema/writer/ring/opt-in: `docs/DESIGN-OFFER-RECORD.md` (#428); TSF seams:
-`frontends/tsf/src/tsf.h`.
+Status: **design at revision 3 for issue #461 (maintainer-approved conditional on shared prerequisites, all now merged in master at 372cf4f / #467); implementation alignment consumes the merged accessors, schema, shared display options, timestamped writer API and offer→suggestion rename.** No requirement text or ruling is changed here. Designs the Windows TSF half of FE24 (shared candidate model for word completion and typo correction, presented by every frontend) and its FE25 record production (`docs/SPEC-FRONTEND.md`). Engine model/API: `docs/DESIGN-CANDIDATE-MODEL.md` (#456); record schema/writer/ring/opt-in: `docs/DESIGN-SUGGESTION-RECORD.md` (#428); TSF seams: `frontends/tsf/src/tsf.h`.
 
 Ids at first use: FE2 = one key rule in the engine; FE3 = no frontend word buffer; FE4 = one delivery
 per word at a boundary; FE5 = commit unit (`word` or `syllable`); FE14 = data terms travel with the
 data; FE15 = append-only ABI; FE17 = the five settings rows; FE18 = Backspace edits the composing
 word; FE21 = Hanja selection converts its span; FE23 = focus change settles the word; FE24 = shared
-candidate model; FE25 = shared offer record; TSF9 = candidate window and key; TSF11 = interim Hanja
+candidate model; FE25 = shared suggestion record; TSF9 = candidate window and key; TSF11 = interim Hanja
 candidate is one character; TSF13 = one data directory wins; TSF19 = secure field never composes;
 TSF20 = unfocused keys pass through.
 
 ## 0. Shared prerequisites (separate owning tasks; not worked around here)
 
-These are interface defects outside TSF. #461 implementation may build against the current core for
-FE24 presentation, but **FE25 completeness / verification must not be claimed until they land**:
-**sequencing** — merge/verification must park or fail the `th`/`ew`/`ep`/outcome-dependent FE25 tests
-rather than passing them degraded, and only claim FE25 completeness after
-`PREREQ-core-fe25-accessors` and `PREREQ-fe25-schema` land; `symbols.txt` is updated when the
-accessors land.
+The first two blocking shared prerequisites (`PREREQ-core-fe25-accessors` and
+`PREREQ-fe25-schema`), the shared display options, the timestamped writer API and the
+offer→suggestion rename merged in master at 372cf4f (#467); the #461 implementation consumes them
+and runs the `th`/`ew`/`ep`/outcome-dependent FE25 tests under the flagged build. The remaining
+dependencies below (`PREREQ-ring-cadence`, `PREREQ-ingest-provider`, `PREREQ-sin3-p2-data`,
+`PREREQ-flagged-tier-f1`) stay open and are not worked around here.
 
-- **PREREQ-core-fe25-accessors — Core FE25 accessors (owning task: separate shared core task, blocking FE25):** add append-only
+- **PREREQ-core-fe25-accessors — Core FE25 accessors (merged #467):** add append-only
   `const char *hunmin_buffered_preedit_candidate_typed_word(const hunmin_buffered_preedit *l)` and
   `int hunmin_buffered_preedit_candidate_typed_key_count(const hunmin_buffered_preedit *l)` (current
   word canonical key count). **Normal form is pinned:** the string accessor returns the engine
@@ -40,9 +35,9 @@ accessors land.
   (+INFINITY for one candidate)"; make header and implementation agree while keeping the
   pre-truncation runner-up semantics TSF relies on (see §4). `PREREQ-core-fe25-accessors` and
   `PREREQ-ingest-provider` core changes keep Android/JNI tests pinned.
-- **PREREQ-fe25-schema — FE25 schema/enum/interface changes (owning task: separate shared FE25 task, blocking FE25 fidelity):** add the
-  missing `insertion` cause to the FE25 enum across `offer_schema.c/.h`, `tools/offer_schema.py`,
-  Kotlin `OfferRecordWriter` (and Android tests), `tests/offer/vector.json`, reader and docs; resolve
+- **PREREQ-fe25-schema — FE25 schema/enum/interface changes (merged #467):** add the
+  missing `insertion` cause to the FE25 enum across `suggestion_schema.c/.h`, `tools/suggestion_schema.py`,
+  Kotlin `SuggestionRecordWriter` (and Android tests), `tests/suggestion/vector.json`, reader and docs; resolve
   the state-calibration cause index (`surface*20+kind*10+cause` currently has ten cause slots; an
   eleventh needs an explicit schema/index decision or state schema bump). Allow `ei == ew` for
   `cause=omission` (end-of-word omitted intended key) **together with the derived `ep` rule**: for
@@ -55,21 +50,23 @@ accessors land.
   interface deliberately. Reconcile the list-level suppressed-valid event promised in
   `DESIGN-CANDIDATE-MODEL.md` §6.2 with the merged writer, which has no entry point. This task has
   cross-frontend impact (Kotlin writer/Android tests, fixture vectors, reader and state calibration
-  index), all named above. Until PREREQ-fe25-schema lands, TSF records remain schema-valid but lossy
-  for these cases (explicit diagnostic counters) and are **not** called FE25-complete.
+  index), all named above. The merged schema now carries `insertion`, end-of-word omission/doubling
+  and the derived `ep` rule; TSF records are FE25-complete for the engine's radius-1 classes, with
+  the lossy `cause=unknown, eu=none` fallback and diagnostic counter only for an out-of-range
+  position that the schema still cannot represent.
 - **PREREQ-ring-cadence — Ring/sink cadence (owner #428/#464, shared):** the merged 512-slot ring and TSF's
-  boundary-only/no-timer shape hold only minutes at the measured ~95 % offer rate (§5.5). TSF
+  boundary-only/no-timer shape hold only minutes at the measured ~95 % suggestion rate (§5.5). TSF
   measurement uses a bounded session (§7.3); ring resize, boundary ingest sink or record-sampling
   policy is an open #428/#464 decision, not duplicated in TSF.
 - **PREREQ-ingest-provider — Ingest sink/personal provider (owner #428/#456, shared):** TSF writes the ring but does not
-  wire `hunmin_offer_frontend_set_sink` or `candidate_set_personal_state`; FE25's ingest-into-state
+  wire `hunmin_suggestion_frontend_set_sink` or `candidate_set_personal_state`; FE25's ingest-into-state
   requirement remains open at the shared layer, tracked as this dependency.
 - **PREREQ-sin3-p2-data — Optional data-only layout task:** #461 live measurement uses `sin3-p2-basic` explicitly
   (§7.3). Adding `keys-sin3-p2.bin`, `error-physical-sin3-p2.json` and ranking profiles for `sin3-p2`
   is a data-only follow-up (builder/doctor/licence gate), not required for this implementation.
 - **PREREQ-flagged-tier-f1 — Flagged-ON tier-F1 run:** the nightly `windows-tsf` job currently configures
-  `HUNMIN_OFFER_RECORD=OFF`. Add/run an explicit second configure/build with
-  `-DHUNMIN_OFFER_RECORD=ON` and `ctest -L tier-F1` so the `#ifdef` FE25 cases are actually exercised
+  `HUNMIN_SUGGESTION_RECORD=OFF`. Add/run an explicit second configure/build with
+  `-DHUNMIN_SUGGESTION_RECORD=ON` and `ctest -L tier-F1` so the `#ifdef` FE25 cases are actually exercised
   (§7.1); this is a CI/implementation-task change.
 
 ## 1. Choices at a glance
@@ -79,8 +76,8 @@ accessors land.
 | surface | existing `HunminCandWindow` owned by one flow in `candidates.cpp`, with separate Hanja and suggestion state (`Active()` remains Hanja-only) | sharing `candActive_`/`EatsListKey` makes the suggestion claim Enter/arrows/digits and makes the Hanja key close the suggestion instead of opening Hanja |
 | refresh | once per consumed key **after delivery settles**: native after `process_key`+`Consumed`; interim inside `InterimWrite` after `TakeFinishedWord`; no refresh/computation in `OnTestKeyDown` | refresh before the interim drain uses a stale `client_prefix`; refusing to settle in test-phase boundary paths leaves pending rounds on default-sink hosts |
 | choose | `candidate_choose` first, then `Delivery::ApplyChosenCandidate` returning a three-state `CandidateDeliveryResult` (accepted-now / queued / refused), replacing the held span (including empty) **without** `ComposeReset`/`commit_word` | reset after choose wipes the context ring `candidate_choose` updated; a two-state accepted/refused signature cannot express deferred interim acceptance and would settle `kept` before the posted drain confirms it |
-| policy | engine options plus a TSF display-count parameter (`display_max`, default 1, 1..8); engine `candidate_max` kept at 5; provisional 250 milli margin; tap-only accept (`candidate_select_key=0`); hide exact typed word by default; never auto-apply | hardcoded one-row display needs code changes for a #308 N>1 ruling; showing the exact typed word records an offer for unchanged text; margin does not require `candidate_max>=2` in merged `candidate.c` (pre-truncation margin) |
-| record | shared C writer via `offer_hook` under `HUNMIN_OFFER_RECORD`; TSF supplies fields/times and settles every round with explicit settle calls where `kept` is not intended | relying on `round_boundary(NULL)`/`session_end` marks selected pending `kept`; a TSF-local record duplicates #428 |
+| policy | engine options including the shared display options (`candidate_shown_max` default 1, 1..8; `candidate_show_exact` default 0, i.e. hide exact typed entry); engine `candidate_max` kept at 5 (or `max(5, display_max)` up to 8); provisional 250 milli margin; tap-only accept (`candidate_select_key=0`); never auto-apply | hardcoded one-row display needs code changes for a #308 N>1 ruling; showing the exact typed word records a suggestion for unchanged text; margin does not require `candidate_max>=2` in merged `candidate.c` (pre-truncation margin) |
+| record | shared C writer via `suggestion_hook` under `HUNMIN_SUGGESTION_RECORD`; TSF supplies fields/times and settles every round with explicit settle calls where `kept` is not intended | relying on `round_boundary(NULL)`/`session_end` marks selected pending `kept`; a TSF-local record duplicates #428 |
 | data | candidate files only in an out-of-tree/staged copy of full `libhunmin/data` minus `candidate` plus the candidate dir; missing data fails closed | layouts+compose alone omits Hanja/autoswitch data; bundling blocked by the B11 licence/AI-Hub gate |
 
 ## 2. Presentation and coexistence
@@ -111,7 +108,7 @@ A mouse tap on the suggestion row is the provisional acceptance gesture. `Hunmin
 opt-in row-click path (subclass or `SS_NOTIFY`, stored row rects, click row 0) reporting to the flow;
 the flow retains/AddRefs the live `ITfContext` used for the suggestion. On click,
 `ChooseSuggestion` first flushes pending document writes, refreshes/snapshots, and matches the
-clicked row text to the current offered candidate; a stale row is a no-op. Hanja mouse selection is
+clicked row text to the current suggested candidate; a stale row is a no-op. Hanja mouse selection is
 not added. The same method is the test seam because the tier-F1 mock has no geometry and never
 creates the HWND. Live click delivery on `WS_EX_NOACTIVATE` remains a measured-live item.
 
@@ -195,8 +192,10 @@ that clears layer state:
   refreshes (margin, FE18, no data, Hanja) still settle the pending round.
 
 Seams added: `TsfCore::OnDeliverySettled(ITfContext *pic)`,
-`Delivery::ApplyChosenCandidate(ITfContext *pic, const std::wstring &text, bool *accepted)`, and an
-interim candidate-drain result callback to the shell (accepted/refused plus seq).
+`TsfCore::OnCandidateDrainResult(bool accepted, uint64_t seq)`,
+`TsfCore::ApplyCandidateText(ITfContext *pic, const std::wstring &text)` and
+`Delivery::ApplyChosenCandidate(ITfContext *pic, const std::wstring &text, uint64_t seq,
+CandidateDeliveryResult *result)` (three states `accepted-now` / `queued` / `refused`).
 
 ### 3.2 Choosing, delivery status and context-ring preservation
 
@@ -206,11 +205,11 @@ Exact order and failure handling (stale `choose` must not mutate/settle an unrel
    `hunmin_buffered_preedit_candidate_choose(layer, index, &out)` **first** (it updates the engine
    context ring with the chosen word).
 2. If `choose` returns `0` (stale/out-of-range/ineligible): do **not** call
-   `hunmin_offer_select`, do not write or settle any round, do not deliver; hide the stale
+   `hunmin_suggestion_select`, do not write or settle any round, do not deliver; hide the stale
    suggestion, log a numeric stale counter, and reclassify the key or leave the pending round to
    the normal boundary/next-refresh settlement path. Test that a stale choose leaves the ring/round
    untouched.
-3. If `choose` succeeds: call `hunmin_offer_select(session, chosen_seq, sd_ms)` with the selection
+3. If `choose` succeeds: call `hunmin_suggestion_select(session, chosen_seq, sd_ms)` with the selection
    timing; if `select` reports stale/nonzero (record overwritten/ingested), still deliver the chosen
    text the user asked for, log `record_stale_select`, and do **not** settle an unrelated seq; if
    `select` returns `0`, proceed with the outcome below.
@@ -221,10 +220,10 @@ Exact order and failure handling (stale `choose` must not mutate/settle an unrel
    - **queued** (interim posted candidate drain): keep the selected round pending
      (selected-uncommitted, `sd` preserved); do not call `round_boundary`/kept yet. On
      `TsfCore::OnCandidateDrainResult(true, seq)` call `round_boundary`/kept at that drain boundary;
-     on `false` call `hunmin_offer_settle(session, seq, HUNMIN_OFFER_OUTCOME_UNKNOWN, dt_ms, sd_ms,
-     NULL)`. Focus loss/Deactivate before the drain settles explicit `UNKNOWN` preserving `sd`.
+     on `refused` call `hunmin_suggestion_settle(session, seq, HUNMIN_SUGGESTION_OUTCOME_UNKNOWN, dt_ms,
+     sd_ms, NULL)`. Focus loss/Deactivate before the drain settles explicit `UNKNOWN` preserving `sd`.
    - **refused** (absent hwnd/span or failed native edit session): explicit
-     `hunmin_offer_settle(session, seq, HUNMIN_OFFER_OUTCOME_UNKNOWN, dt_ms, sd_ms, NULL)` preserving
+     `hunmin_suggestion_settle(session, seq, HUNMIN_SUGGESTION_OUTCOME_UNKNOWN, dt_ms, sd_ms, NULL)` preserving
      `sd`; never `round_boundary(NULL)`/`session_end` for a refusal.
 5. Native with a live composition: end the composition with `text` using a status-returning edit
    session (`CompositionEndWithStatus`); empty `text` ends the composition empty, clearing the held
@@ -282,15 +281,15 @@ FE23 exact call sites:
   word (explicit unknown if unobserved), detach/end the old composition first with ring insertion
   suppressed, then clear the context ring for the document change — never before the old-word
   detach/commit. Tests cover same-document and different-document calls through the mock, including
-  that an old-word context score has no effect on the next offer in the new document.
+  that an old-word context score has no effect on the next suggestion in the new document.
 - `CTextService::OnSetFocus(BOOL fFocus)` (`tsf.cpp`): false → `DiscardInFlightWord()` first closes
   the suggestion and explicitly settles pending rounds `UNKNOWN` preserving any `sd`, then ends the
   composition empty, clears notes and resets the layer; no stale choice survives.
-- `HintBypass` (`keydispatch.cpp`): call `hunmin_offer_frontend_set_secure(1)` first (the hook
+- `HintBypass` (`keydispatch.cpp`): call `hunmin_suggestion_frontend_set_secure(1)` first (the hook
   settles pending `UNKNOWN` preserving `sd` and suppresses); then hide/close the suggestion
   presentation **without re-settling or overwriting** the record, then `PurgeHintComposition`.
 - `Deactivate` (`tsf.cpp`): reorder to close the suggestion and explicitly settle pending
-  (`UNKNOWN`) **before** `hunmin_offer_frontend_shutdown()`.
+  (`UNKNOWN`) **before** `hunmin_suggestion_frontend_shutdown()`.
 - `ApplyConfigStore`/`ToggleModeCore`/`OnCompositionTerminated`: close/settle before the boundary
   rebuild. A manual mode switch before a clear boundary outcome uses explicit `MODE_SWITCHED`
   (5.3); if a boundary word outcome is observed, settle `dismissed`/`retyped` first.
@@ -310,13 +309,13 @@ layer build (`RebuildLayer`, also reached by `ApplyConfigStore`):
 | engine `candidate_guard_dist0`/`_suppress_valid` | 1/0 | 1/0 | engine-owned; #308/#464 trade |
 | engine `candidate_min_margin_milli` | 0 | **250 (proposal, unmeasured)** | applied by engine over the pre-truncation list when >=2 live candidates; #464 calibrates |
 | engine `candidate_select_key`/`_shift` | 0/0 | 0/0 | no key stolen; tap only |
-| TSF `display_max` | — | **1** (1..8) | shown = min(display_max, engine count, 8); #308 can change 1..N by parameter, no code change |
-| TSF `hide_exact_typed` | — | **1** | if the top candidate equals the whole typed word (precomposed comparison) and carries `DIST0_FIRST_ENTRY`, show nothing for that round (no offer record); with `display_max>1` this hides the entire round and drops lower completions/corrections — recorded as a consequence for #308 |
+| shared `candidate_shown_max` (TSF env `HUNMIN_TSF_CANDIDATE_DISPLAY_MAX`) | 1 | **1** (1..8) | shown = min(shown_max, engine count, 8); #308 can change 1..N by parameter, no code change |
+| shared `candidate_show_exact` (TSF env `HUNMIN_TSF_CANDIDATE_HIDE_EXACT`=1 maps to 0) | 0 | **0** (exact typed entry hidden) | shared display mapping (§11.2 of DESIGN-CANDIDATE-MODEL): skip entries carrying `DIST0_FIRST_ENTRY`, then take the first `candidate_shown_max` remaining entries; the hidden exact entry writes no suggestion record. With `display_max>1` this shows lower completions/corrections instead of dropping them (the earlier whole-round-hide consequence is superseded by the merged shared display mapping, recorded for #308) |
 
 **Margin contract correction:** merged `candidate.c` computes `margin` from the sorted live list
 before `max_n` truncation and suppresses before truncation, so `candidate_max=1` does **not** force
-`+INFINITY` when another live candidate exists; the `hunmin.h` comment ("current list (+INFINITY for
-one candidate)") disagrees with that and is PREREQ-core-fe25-accessors. TSF relies on the engine's margin suppression
+`+INFINITY` when another live candidate exists; the `hunmin.h` comment now agrees with that
+(PREREQ-core-fe25-accessors merged #467). TSF relies on the engine's margin suppression
 (`candidate_min_margin_milli`), not a second frontend threshold, and treats `suggestMarginValid` /
 `suggestMarginInfinite` per snapshot. The 250 milli-score (0.25 score unit) threshold has no measured
 basis in #456 and is explicitly provisional; the effective options are recorded in the live report
@@ -327,11 +326,11 @@ provisional acceptance gesture is tap/click on the shown row (2.1). A configured
 `candidate_select_key` is future #308 policy using the existing engine option and classifier action;
 TSF adds no key table. Nothing auto-applies on Space, Enter, timeout, refresh or boundary. Declining
 is typing on, a boundary, opening Hanja, or a mode switch; typed text is unchanged. The exact
-typed-word display (hide vs show) is surfaced to #308 with the default above; `hide_exact_typed`
-compares precomposed candidate text to the precomposed whole typed word, and when true with
-`display_max>1` it hides the whole round (dropping lower completions/corrections) rather than
-skipping to the next row; this consequence and the `guard_dist0`/`suppress_valid` one-row effect are
-recorded for #308.
+typed-word display (hide vs show) is surfaced to #308 through the shared `candidate_show_exact`
+(default 0); the hidden exact entry (`DIST0_FIRST_ENTRY`) is skipped before taking
+`candidate_shown_max` rows, so with `display_max>1` lower completions/corrections are shown; this
+shared mapping consequence and the `guard_dist0`/`suppress_valid` one-row effect are recorded for
+#308.
 
 For measurement only, process environment variables (read in `RebuildLayer`; env-first over the
 provisional constants; invalid values logged and fall back; never written to registry/settings) are:
@@ -339,8 +338,8 @@ provisional constants; invalid values logged and fall back; never written to reg
 `HUNMIN_TSF_CANDIDATE_SELECT_KEY` (0 or US base 0..0x7F), `HUNMIN_TSF_CANDIDATE_SELECT_SHIFT` (0/1),
 `HUNMIN_TSF_CANDIDATE_GUARD_SUPPRESS_VALID` (0/1), `HUNMIN_TSF_CANDIDATE_HIDE_EXACT` (0/1). Layout
 scope fails closed: served physical pair is `(physical, sin3-p2-basic)`, while TSF's stored layout
-default is `sin3-p2` (a different layout), so an unserved layout yields no offers. **Product state:**
-on an unmodified TSF install, FE24 offers remain absent until the user selects `sin3-p2-basic` or
+default is `sin3-p2` (a different layout), so an unserved layout yields no suggestions. **Product state:**
+on an unmodified TSF install, FE24 suggestions remain absent until the user selects `sin3-p2-basic` or
 `PREREQ-sin3-p2-data` adds `sin3-p2`; record this for release/issue handoff. Open for #308:
 show trigger, count (1..N), absolute/margin thresholds, accept key, exact-typed-word display,
 separate completion/correction thresholds, dismiss gesture, and whether a settings row exposes them.
@@ -349,27 +348,27 @@ separate completion/correction thresholds, dismiss gesture, and whether a settin
 
 ### 5.1 Shared writer, opt-in/reset procedure and secure/Deactivate order
 
-Under `HUNMIN_OFFER_RECORD` TSF includes `offer_hook.h` and uses the shared C writer
-(`frontends/common/offer/offer.c`) and session (`frontends/common/session`). No TSF writer, schema,
-ring, timer or raw-text store exists. Runtime switch remains `HUNMIN_OFFER_ENABLED` (default off) via
+Under `HUNMIN_SUGGESTION_RECORD` TSF includes `suggestion_hook.h` and uses the shared C writer
+(`frontends/common/suggestion/suggestion.c`) and session (`frontends/common/session`). No TSF writer, schema,
+ring, timer or raw-text store exists. Runtime switch remains `HUNMIN_SUGGESTION_ENABLED` (default off) via
 the hook; OFF creates no `%LOCALAPPDATA%\hunmin` key, ring or state. TSF stays boundary-only with no
 60 s timer; ingest runs at boundaries only when an engine sink is registered via
-`hunmin_offer_frontend_set_sink` (shared PREREQ-ingest-provider, not wired here; with no sink the ring is left for the
-reader). `Deactivate` closes/settles before `hunmin_offer_frontend_shutdown()`; in a secure field
+`hunmin_suggestion_frontend_set_sink` (shared PREREQ-ingest-provider, not wired here; with no sink the ring is left for the
+reader). `Deactivate` closes/settles before `hunmin_suggestion_frontend_shutdown()`; in a secure field
 the hook settles pending `UNKNOWN` preserving `sd`; `HintBypass` hides presentation after the hook
 without re-settling; writer errors never break typing (numeric error counter only).
 
 **Opt-in procedure (TSF, no settings row until a #308/FE17 ruling):** build with
-`-DHUNMIN_OFFER_RECORD=ON`; set `HUNMIN_OFFER_ENABLED=1` in the host process environment (launch the
+`-DHUNMIN_SUGGESTION_RECORD=ON`; set `HUNMIN_SUGGESTION_ENABLED=1` in the host process environment (launch the
 host from a script/diagnostic run with the variable set, or set it for the user environment and
 restart the host); verify the ring appears under `%LOCALAPPDATA%\hunmin`. **Reset procedure:** close
-hosts using the TSF, delete `%LOCALAPPDATA%\hunmin\offer-key` first, then `offer-ring`,
-`offer-state-a`, `offer-state-b` (matching #428 reset ordering), or invoke
-`hunmin_offer_session_reset` from a diagnostic/tool. Merged `offer_reset_locked` deletes the key
-(rotated/deleted), temp key files (`offer-key.tmp*`/`.deleted`), `offer-ring`, `offer-state-a` and
-`offer-state-b`, but **not** `offer.lock` (the reset holds that lock file while running; it carries
+hosts using the TSF, delete `%LOCALAPPDATA%\hunmin\suggestion-key` first, then `suggestion-ring`,
+`suggestion-state-a`, `suggestion-state-b` (matching #428 reset ordering), or invoke
+`hunmin_suggestion_session_reset` from a diagnostic/tool. Merged `suggestion_reset_directory` deletes the key
+(rotated/deleted), temp key files (`suggestion-key.tmp*`/`.deleted`), `suggestion-ring`, `suggestion-state-a` and
+`suggestion-state-b`, but **not** `suggestion.lock` (the reset holds that lock file while running; it carries
 no personal data). The test asserts key, temp key files, ring and both snapshots are absent and the
-engine returns to base; it does **not** assert `offer.lock` removal. Removing `offer.lock` is an
+engine returns to base; it does **not** assert `suggestion.lock` removal. Removing `suggestion.lock` is an
 optional manual cleanup only with all hosts closed (not part of the merged reset contract; if the
 contract should include it, that is a shared #428 change). OFF alone stops writing without deleting.
 No TSF UI/reset row is added in this issue; the operator procedure and test are the documented path.
@@ -378,38 +377,39 @@ No TSF UI/reset row is added in this issue; the operator procedure and test are 
 
 | FE25 field | TSF/engine source |
 |---|---|
-| `s`, `wt`, `t`, `lat` | writer default shared session `started`; `wt = hunmin_session_wall_ms()`; **`t = hunmin_session_now_ms(NULL)` at offer (ms from the shared session origin, never "from offer start")**; `dt`/`sd` from shared `hunmin_session_now_us()` differences (writer uses the same clock); `lat` = QPC µs around `refresh` + snapshot reads only (model latency, not total key time) |
+| `s`, `wt`, `t`, `lat` | writer default shared session `started`; `wt = hunmin_session_wall_ms()`; **`t = hunmin_session_now_ms(NULL)` at suggestion (ms from the shared session origin, never "from offer start")**; `dt`/`sd` from shared `hunmin_session_now_us()` differences (writer uses the same clock); `lat` = QPC µs around `refresh` + snapshot reads only (model latency, not total key time) |
 | `mv`, `sf`, `fe`, `lay`, `llay`, `mode` | `candidate_model_version` (ASCII, ≤48 else skip with diagnostic count; builder should keep it ≤48); `physical`; `tsf`; active Hangul layout id (`sin3-p2-basic` when served); resolved Latin id or omitted; layer language |
 | `ok` | engine `completion`→`completion`; engine `correction`→`typo` (schema word) |
-| `cause`, `eu`, `ei`, `ep`, `ew`, `ed` | completion: `cause=none, eu=none, ei=255, ep=none, ew=0, ed=0`. Correction: `cause` mapping `none`→`none`, `substitution`→`physical-neighbour`, `transposition`→`transposition-rollover`, `rare_key_recall`→`rare-key-recall`, `omission`→`omission`, `doubling`→`doubling`; `eu=key`, `ei=candidate_first_error`, `ew=candidate_typed_key_count` (PREREQ-core-fe25-accessors), `ep` derived per PREREQ-fe25-schema (for omission `ei == ew` derives `late` under the shared `ep` rule), `ed=1` (radius 1). PREREQ-fe25-schema unresolved cases: engine `insertion` and end-of-word omission (`ei >= ew`) cannot be represented by the merged schema; until PREREQ-fe25-schema lands TSF records `cause=unknown, eu=none, ei=255, ew=0, ep=none, ed=1` with a diagnostic counter and marks the report incomplete for those classes — not FE25-complete |
+| `cause`, `eu`, `ei`, `ep`, `ew`, `ed` | completion: `cause=none, eu=none, ei=255, ep=none, ew=0, ed=0`. Correction: `cause` mapping `none`→`none`, `substitution`→`physical-neighbour`, `transposition`→`transposition-rollover`, `rare_key_recall`→`rare-key-recall`, `omission`→`omission`, `insertion`→`insertion`, `doubling`→`doubling`; `eu=key`, `ei=candidate_first_error`, `ew=candidate_typed_key_count`, `ep` derived per the shared rule (`ei == ew` for omission/doubling derives `late`), `ed=1` (radius 1). The merged schema carries all engine radius-1 causes including `insertion` and end-of-word omission; only an out-of-range position that the schema cannot represent falls back to `cause=unknown, eu=none, ei=255, ew=0, ep=none, ed=1` with a diagnostic counter |
 | `gm` | merged writer mapping: engine guard bits 1/2 → `0x0001` distance-0-first; list bit 4 → `0x0002` suppress-when-valid; only bits `0x0003` (PREREQ-fe25-schema reconciles `DESIGN-CANDIDATE-MODEL.md` §6.2 wording) |
 | `fm`, `fq`, `cx`, `ec`, `sc` | bits only for finite engine features: `frequency`→`0x0001` (`fq=round(v*1e6)`), `context`→`0x0004` (`cx`), `edit_cost`→`0x0008` (`ec=round(v*1000)`); `sc=round(score*1e6)` clamped int32. MRU (`0x0002`), key frequency (`0x0010`), key recency (`0x0020`) stay clear with canonical sentinels (`mr=kr=4294967295`, `kf=0`, no `kh`); no personal provider is wired. If a provider is attached later, the engine exposes only binary `recent`, not MRU age or per-candidate key features; a new accessor is required before setting those bits, otherwise they stay clear and reports note the omission |
 | `rk`, `on`, `oid`, `shown`, `oc` | `rk=0..shown-1`, `on=shown` (provisional 1; up to 8 under `display_max`), `shown=1` for shown rows; `oid` monotonic per TSF session; `oc` omitted on write → `pending`; transitions via `select`/`settle`/`round_boundary` (5.3) |
-| `oh`, `th`, `fh` | raw words passed transiently for HMAC only, all in **precomposed NFC UTF-8** after exactly one `hunmin_text_precompose` call: `oh` = precomposed offered candidate; `th` = precomposed whole typed word from PREREQ-core-fe25-accessors accessor at offer (accessor returns engine NFD normal form); `fh` = captured final observed word precomposed the same way. Hide-exact compares the same precomposed forms. Never stored/logged/reported; `ph` omitted (engine exposes no previous word to TSF) |
+| `oh`, `th`, `fh` | raw words passed transiently for HMAC only, all in **precomposed NFC UTF-8** after exactly one `hunmin_text_precompose` call: `oh` = precomposed suggested candidate; `th` = precomposed whole typed word from PREREQ-core-fe25-accessors accessor at suggestion (accessor returns engine NFD normal form); `fh` = captured final observed word precomposed the same way. Hide-exact compares the same precomposed forms. Never stored/logged/reported; `ph` omitted (engine exposes no previous word to TSF) |
 
-`offer_validate_record` enforces the schema; nonzero writer results are skipped records, not typing
-errors. A suppressed-valid empty list has no offered candidate, so TSF writes no fabricated
-`not-shown` row; the list-level suppressed event is PREREQ-fe25-schema. Until PREREQ-core-fe25-accessors/PREREQ-fe25-schema land, TSF records are
-schema-valid but incomplete for `th`/`ew`/`ep`/outcomes on FE5/interim paths (PREREQ-core-fe25-accessors) and the lossy
-cause/position cases (PREREQ-fe25-schema); the report must carry that limitation.
+`suggestion_validate_record` enforces the schema; nonzero writer results are skipped records, not
+typing errors. A suppressed-valid empty list has no suggested candidate, so TSF writes no fabricated
+`not-shown` row; the list-level suppressed event remains a shared open item. The merged accessors
+supply `th`/`ew`/`ep` on FE5 syllable-commit, interim and `word_cap` paths; TSF records are
+schema-valid and FE25-complete for the engine's radius-1 classes, while the report still notes the
+absence of a personal provider/sink and the lossy fallback counter.
 
 ### 5.3 Round lifecycle and selected-pending outcomes
 
 A shown suggestion opens one round with a new `oid`; before writing it TSF settles any pending
-previous round with `hunmin_offer_session_round_boundary(session, current_typed_word)`
+previous round with `hunmin_suggestion_session_round_boundary(session, current_typed_word)`
 (`dismissed` if the final hash equals `th`, `retyped` with `fh` otherwise). TSF settles the pending
-round whenever the composing word changes or the suggestion hides, even if no new offer is written
+round whenever the composing word changes or the suggestion hides, even if no new suggestion is written
 (margin suppression, FE18, no data, Hanja open, boundary). Because merged `round_boundary(NULL)` and
 `session_end` settle a **selected** pending as `kept`, TSF uses explicit settle calls whenever
 `unknown` is intended:
 
 - **chosen (tap or `HUNMIN_KEY_CANDIDATE_SELECT`):** exact order is in §3.2 — call
   `candidate_choose` first; a stale `0` does not call `select` or settle anything. On success call
-  `hunmin_offer_select(session, chosen_seq, sd_ms)` (sets `sd`, marks other shown members
+  `hunmin_suggestion_select(session, chosen_seq, sd_ms)` (sets `sd`, marks other shown members
   `not-chosen`), then deliver with the three-state `CandidateDeliveryResult`: accepted-now →
   `round_boundary`/kept; queued (interim) → keep selected-uncommitted pending and settle kept only on
   `OnCandidateDrainResult(true, seq)`, explicit `UNKNOWN` preserving `sd` on drain refusal or
-  focus-loss/Deactivate before drain; refused → explicit `hunmin_offer_settle(seq, UNKNOWN, dt, sd,
+  focus-loss/Deactivate before drain; refused → explicit `hunmin_suggestion_settle(seq, UNKNOWN, dt, sd,
   NULL)`. If `select` is stale/nonzero after a successful choose, deliver the user's chosen text,
   log `record_stale_select`, and do not settle an unrelated seq.
 - **declined by typing on/boundary:** settle the pending round from the captured final typed word
@@ -419,17 +419,17 @@ round whenever the composing word changes or the suggestion hides, even if no ne
   Backspace refresh abstains; hide popup, capture final typed word and settle the pending round
   (`retyped`/`dismissed`) as above.
 - **mode switch ordering:** a manual language/mode switch that occurs **before** any clear boundary
-  outcome settles pending seqs explicitly with `HUNMIN_OFFER_OUTCOME_MODE_SWITCHED` (`dt` to switch;
+  outcome settles pending seqs explicitly with `HUNMIN_SUGGESTION_OUTCOME_MODE_SWITCHED` (`dt` to switch;
   preserve `sd` if selected), no selection; if the boundary word was delivered/observed first, the
   boundary outcome above applies and the mode switch follows. Tests cover both ordering paths.
 - **Hanja opened:** close suggestion, settle pending as `dismissed` (typed word unchanged, no
   selection), then suspend FE24 (2.2). Hanja miss keeps the suggestion closed/settled and passes the
   key.
 - **focus loss/abandoned word/session end:** explicitly settle each pending seq
-  `HUNMIN_OFFER_OUTCOME_UNKNOWN` (dt now, `sd` preserved if selected, no `fh`) via
-  `hunmin_offer_settle`; do not rely on `round_boundary(NULL)`/`session_end` for selected pending.
+  `HUNMIN_SUGGESTION_OUTCOME_UNKNOWN` (dt now, `sd` preserved if selected, no `fh`) via
+  `hunmin_suggestion_settle`; do not rely on `round_boundary(NULL)`/`session_end` for selected pending.
 - **secure field:** the hook settles pending `UNKNOWN` preserving `sd`, then suppresses; TSF hides
-  presentation without re-settling; no offer is written while secure.
+  presentation without re-settling; no suggestion is written while secure.
 
 **`backspace-undone` reachability:** unreachable in TSF under this design. Native choice reaches its
 word boundary synchronously; interim choice queues a posted drain that `FlushPendingDocWrites()`
@@ -439,26 +439,22 @@ would need explicit reachability and a test. `oid` increments only when a round 
 
 ### 5.4 Core accessors and final-word contract (PREREQ-core-fe25-accessors)
 
-The merged candidate API lacks the whole typed word and typed key count on FE5 syllable-commit,
-interim `take_word` and `word_cap` paths. TSF does **not** add a second word buffer or key counter
-(FE3). Required PREREQ-core-fe25-accessors changes: the two append-only accessors above (string returns the
-engine commitment normal form, NFD conjoining jamo, whole word including delivered `client_prefix`
-plus held text; canonical current word key count), precomposed-once contract and `th`/`fh` fixture
-vectors, ABI symbols acceptance, core tests on FE5 syllable-commit/interim/word_cap, and the margin
-header/implementation clarification keeping pre-truncation runner-up semantics. TSF's
+PREREQ-core-fe25-accessors merged (#467) the whole typed word and typed key count on FE5
+syllable-commit, interim `take_word` and `word_cap` paths. TSF does **not** add a second word buffer
+or key counter (FE3). The accessors return the engine commitment normal form (NFD conjoining jamo,
+whole word including delivered `client_prefix` plus held text; canonical current word key count)
+with precomposed-once contract, `th`/`fh` fixture vectors, ABI acceptance and core tests. TSF's
 **final-word capture point** (3.3) is: read the whole typed word accessor immediately before any
 boundary/clear call (before `BoundaryFlush`/`InsertBufferedWord`/`commit_word`/`take_word`/
 `ComposeReset`/`DiscardInFlightWord`/`ToggleModeCore`/`OnSetFocus`), use that string for `fh` and
 `retyped`/`dismissed` comparison; on a next key it is read after the new key for settling the
-previous round. If PREREQ-core-fe25-accessors has not landed in the build, TSF parks/fails the
-`th`/`fh`/outcome-dependent FE25 tests and does not claim FE25 completeness (implementation can be
-staged behind the prerequisite; no display-derived fallback). The same sequencing applies to
-PREREQ-fe25-schema: no FE25-completeness claim until both shared tasks land.
+previous round. Both prerequisites are merged, so the flagged build runs the
+`th`/`fh`/outcome-dependent FE25 tests; no display-derived fallback exists.
 
 ### 5.5 Ring capacity finding
 
-Merged #428 sized 512 slots for ~5.2 % of keystrokes producing offers (~260 rounds/hour, ~118 min at
-one candidate). #456 measured offers on ~95 % of non-empty prefixes; one record per shown candidate
+Merged #428 sized 512 slots for ~5.2 % of keystrokes producing suggestions (~260 rounds/hour, ~118 min at
+one candidate). #456 measured suggestions on ~95 % of non-empty prefixes; one record per shown candidate
 (one-candidate display still writes one record per round) fills 512 slots in ~6.5 minutes at ~5,000
 keys/hour. This is a policy/ring/sink gap, not a writer bug. TSF is boundary-only with no timer and
 the shared ingest sink/provider is not wired (PREREQ-ring-cadence/PREREQ-ingest-provider). #461 measurement therefore uses a bounded
@@ -484,7 +480,7 @@ that out-of-tree combined directory, sets `HUNMIN_DATA_DIR` for the measured hos
 removes it afterwards. For tier-F1 tests the setup builds a temporary combined directory from the
 repository data minus candidate plus the synthetic fixture at
 `libhunmin/tests/fixtures/candidate/candidate/`. Missing, unreadable, malformed or newer data, an
-unserved layout, or no composing key makes `prepare`/`refresh` return 0: no popup, no offer record,
+unserved layout, or no composing key makes `prepare`/`refresh` return 0: no popup, no suggestion record,
 composition unchanged (fail-closed).
 
 ## 7. Tests, build and live measurement
@@ -494,30 +490,31 @@ composition unchanged (fail-closed).
 Use the workspace MSVC recipe: engine `hunmin_static` from the top-level Visual Studio 2022 x64
 Release configure with `HUNMIN_MSVC_STATIC_RUNTIME=ON`, then standalone TSF configure with
 `-DHUNMIN_STATIC_LIB=<build>/Release/hunmin_static.lib`. Default configure
-(`HUNMIN_OFFER_RECORD=OFF`) must leave the TSF DLL free of offer markers:
-`python3 tools/check-offer-optout.py --build-dir <tsf-build> <tsf-build>/Release/hunmin-tsf.dll
+(`HUNMIN_SUGGESTION_RECORD=OFF`) must leave the TSF DLL free of suggestion markers:
+`python3 tools/check-suggestion-optout.py --build-dir <tsf-build> <tsf-build>/Release/hunmin-tsf.dll
 <engine-build>/Release/hunmin_static.lib` — extra paths are mandatory because the script's glob is
 top-level only and the engine static library lives under `Release/`; alternatively make the script
 recursive. Scan the engine build separately and check the TIP imports no dynamic VC runtime
 (`dumpbin /DEPENDENTS`). The flagged configure adds
-`-DHUNMIN_OFFER_RECORD=ON`, compiles the shared writer, and its runtime-switch OFF still creates no
+`-DHUNMIN_SUGGESTION_RECORD=ON`, compiles the shared writer, and its runtime-switch OFF still creates no
 directory/key/ring/state. **CI gap (PREREQ-flagged-tier-f1):** the nightly `windows-tsf` job configures only OFF; the
 implementation/verification must run an explicit second standalone configure/build with
-`-DHUNMIN_OFFER_RECORD=ON` and `ctest -L tier-F1` (and add that step to the nightly job) so
+`-DHUNMIN_SUGGESTION_RECORD=ON` and `ctest -L tier-F1` (and add that step to the nightly job) so
 `#ifdef` FE25 cases execute; record its wall time. The flagged build is a measurement build, not the
 default install payload.
 
 ### 7.2 Tier-F1 tests
 
 New GTest cases join the existing `tsf-test` executable/registration (no new `add_test`), using the
-staged combined data dir and mock TSF document; FE25 cases compile under `HUNMIN_OFFER_RECORD` like
+staged combined data dir and mock TSF document; FE25 cases compile under `HUNMIN_SUGGESTION_RECORD` like
 the existing secure-field test. Cases:
 
 1. `sin3-p2-basic` physical completion: one shown candidate, kind `completion`, no composition
    change/no insert until chosen; margin-suppressed refresh shows nothing; `display_max` override
    shows N rows (engine count vs shown count); exact-typed-word hidden by precomposed comparison by
-   default (no record), shown when `hide_exact=0`; with `display_max>1`, hide-exact hides the whole
-   round and drops lower rows (documented consequence).
+   default (no record), shown when `hide_exact=0`; with `display_max>1`, the shared
+   `candidate_show_exact=0` mapping skips the exact row and shows lower rows (supersedes the earlier
+   whole-round-hide wording; documented shared consequence).
 2. typo correction: kind/cause/position/guard mapping; choosing delivers corrected word once, clears
    layer/composition, records `kept`; PREREQ-fe25-schema-unrepresentable classes hit the documented
    lossy fallback with diagnostic counters (not claimed complete).
@@ -533,13 +530,13 @@ the existing secure-field test. Cases:
    or claim digits/arrows/Enter; **Hanja digits/arrows/pages/Enter/Esc route to `ListKey` before the
    shared classifier in both phases and are never fed to the engine**; Hanja hit while suggestion
    visible closes/settles suggestion, opens Hanja, suspends FE24; Hanja miss closes/settles
-   suggestion, passes key, no suspend left; closing Hanja resumes offers; selection key never
+   suggestion, passes key, no suspend left; closing Hanja resumes suggestions; selection key never
    chooses FE24 while Hanja is open.
-6. FE18 Backspace after offer: popup hidden, refresh 0, pending round settles `retyped`/`dismissed`
+6. FE18 Backspace after suggestion: popup hidden, refresh 0, pending round settles `retyped`/`dismissed`
    from captured final word; FE23 same-document vs different-document context switch through
    `OnSetFocus`/`SettleOldDocumentNotes`/`TrackKeyContext`: same-document keeps context; different
    document detaches/commits the old word with ring insertion suppressed then clears, and a test
-   asserts **an old-word context score has no effect on the next offer in the new document**;
+   asserts **an old-word context score has no effect on the next suggestion in the new document**;
    focus loss/Deactivate settles explicit unknown; secure field typing creates no key/ring/record and
    secure entry settles pending unknown preserving sd.
 7. FE5 syllable commit, TSF interim and `word_cap`: final-word capture before boundary clear,
@@ -555,10 +552,10 @@ the existing secure-field test. Cases:
    from captured final word (`dismissed`/`retyped`) before the switch, not `mode-switched`; a manual
    language switch before a clear boundary outcome settles `mode-switched`; test both paths; no
    round stays `pending` across new round/boundary; `backspace-undone` never written.
-10. Missing data/unserved layout (`sin3-p2` vs `sin3-p2-basic`) gives no offers/unchanged typing;
-    default build has no marker strings; reset test asserts `offer-key`, temp key files, `offer-ring`,
-    `offer-state-a`, `offer-state-b` absent and engine fresh, without asserting `offer.lock` absent;
-    `HUNMIN_OFFER_ENABLED=0` creates no file; raw-word scan over full ring bytes and latency file
+10. Missing data/unserved layout (`sin3-p2` vs `sin3-p2-basic`) gives no suggestions/unchanged typing;
+    default build has no marker strings; reset test asserts `suggestion-key`, temp key files, `suggestion-ring`,
+    `suggestion-state-a`, `suggestion-state-b` absent and engine fresh, without asserting `suggestion.lock` absent;
+    `HUNMIN_SUGGESTION_ENABLED=0` creates no file; raw-word scan over full ring bytes and latency file
     finds no fixture words.
 11. FE25 record integration under flagged build: ring `fe=tsf`, `sf=physical`, layout
     `sin3-p2-basic`, kind/cause/guard/feature fields, positive `lat`, correct `t`/`wt` clock,
@@ -567,7 +564,7 @@ the existing secure-field test. Cases:
     in both native and interim delivery modes.
 
 Existing engine/record gates remain `engine-candidate-model`, `engine-key-rule`,
-`candidate-fixture-check` and `offer-*`. Run tier F1 in both delivery modes where the fixture selects
+`candidate-fixture-check` and `suggestion-*`. Run tier F1 in both delivery modes where the fixture selects
 the mode (`ctest --test-dir <tsf-build> -C Release -L tier-F1`), and the flagged-ON build too (PREREQ-flagged-tier-f1).
 No new registration is planned; if one is added, measure `tools/ci-time-budget.sh build` first; even
 inside the existing registration measure wall time before pushing. Update `symbols.txt` deliberately
@@ -576,16 +573,16 @@ when PREREQ-core-fe25-accessors lands.
 ### 7.3 Live measurement without supplied prompt text
 
 The usability round is passive: the maintainer runs the flagged TSF build with
-`HUNMIN_OFFER_ENABLED=1`, the staged public candidate data, and **`sin3-p2-basic` explicitly
+`HUNMIN_SUGGESTION_ENABLED=1`, the staged public candidate data, and **`sin3-p2-basic` explicitly
 configured as the active Hangul layout** (`HUNMIN_TSF_HANGUL_LAYOUT=sin3-p2-basic` or the registry
 `HangulLayout` value; `LatinLayout` is the Latin counterpart) because the default `sin3-p2` is
-unserved (§4); a smoke step verifies offers
+unserved (§4); a smoke step verifies suggestions
 appear and the report names the layout actually used. They type their own normal work for a bounded
 session, turn the switch off, and run the count-only reader over
-`%LOCALAPPDATA%\hunmin\offer-ring` (plus `--key-log` when enabled):
+`%LOCALAPPDATA%\hunmin\suggestion-ring` (plus `--key-log` when enabled):
 
 ```sh
-python3 tools/offer-record.py --ring "$LOCALAPPDATA/hunmin/offer-ring" \
+python3 tools/suggestion-record.py --ring "$LOCALAPPDATA/hunmin/suggestion-ring" \
     --key-log <key-log.jsonl> --out <report-dir>
 ```
 
@@ -608,7 +605,7 @@ drain is abandoned by focus loss/close, its line is emitted with `drain_us` so f
 refresh_us=<u64> record_us=<u64> mode=<native|interim> shown=<0|1> reason=<id>` — no words, hashes,
 session ids or key ids; the file stops at 1 MiB with one `cap=1` marker. `total_us = handler_us +
 drain_us` spans handler entry to completion including pending-write flush, key processing,
-delivery/composition writes, take_word/refresh/snapshot, popup update and offer record write;
+delivery/composition writes, take_word/refresh/snapshot, popup update and suggestion record write;
 `refresh_us` is model refresh+snapshot; `record_us` is the shared writer call; native has
 `drain_us=0`. A separate count-only tool `tools/tsf-candidate-latency.py` (added with
 implementation, with `--selfcheck`) parses only that strict line format, rejects/ignores other
@@ -618,7 +615,7 @@ and per `reason`; it never prints raw lines. Tests cover both delivery modes. Re
 records build, public data-set hash, layout actually used, effective candidate options, opt-in
 state, limits and the overflow/coverage count.
 
-**Ring bound/cadence (PREREQ-ring-cadence):** at ~95 % offer rate and ~5,000 keys/hour, 512 slots
+**Ring bound/cadence (PREREQ-ring-cadence):** at ~95 % suggestion rate and ~5,000 keys/hour, 512 slots
 hold ~6.5 minutes at `display_max=1` (`on=1`). The bound scales with shown candidates: expected
 records ≈ handled keys × 0.95 × average `on`; keep expected records ≤ ~400. Default `display_max=1`
 allows ≤5 minutes of continuous typing; with `display_max=k>1` cap the session at about `5/k`
@@ -626,7 +623,7 @@ minutes (≈40 s at `on=8`) or stop earlier. The procedure reads the ring immedi
 and reports `dropped_overflow`, valid/seen coverage and average `on`; any overflow is coverage loss.
 Longer sessions or high `display_max` require the #428/#464 ring/sink/sampling decision
 (PREREQ-ring-cadence). **Backspaces saved** is an observational proxy: key-log backspace counts across
-sessions/segments with and without kept offers are confounded by document/style; prefer a
+sessions/segments with and without kept suggestions are confounded by document/style; prefer a
 within-session paired comparison and report the deterministic `ed=1` bound for kept corrections,
 with the confounding limits recorded in `meta.json`. No latency/acceptance result is claimed before
 the live round.
@@ -636,7 +633,7 @@ the live round.
 - **PREREQ-core-fe25-accessors/PREREQ-fe25-schema prerequisites (blocking FE25):** missing
   whole-word/key-count accessors and margin contract mismatch; `insertion`/end-omission schema gaps
   (including derived `ep` rule); `gm` shared-document mismatch; absent list-level suppressed-valid
-  event. Shared core/FE25 changes also affect Kotlin `OfferRecordWriter`, Android/JNI tests, fixture
+  event. Shared core/FE25 changes also affect Kotlin `SuggestionRecordWriter`, Android/JNI tests, fixture
   vectors, reader and state calibration index. Sequencing: FE24 presentation may build earlier, but
   merge/verification parks or fails the FE25-dependent tests and makes no FE25-completeness claim
   until both shared tasks land.
@@ -644,13 +641,13 @@ the live round.
   until the maintainer rules; live measurement needs a separately staged full-data-plus-candidate
   directory from public sources with recorded licence; no restricted data in reports/tests.
 - **#308 policy:** one-candidate default, 250 milli marginal proposal, tap-only acceptance,
-  `hide_exact_typed` default, thresholds, accept key and any settings row are provisional/unruled;
+  `candidate_show_exact=0` (hide-exact) default, thresholds, accept key and any settings row are provisional/unruled;
   the #339 one-owner priority API remains open.
 - **Layout mismatch:** TSF default `sin3-p2` is unserved; measurement configures `sin3-p2-basic`;
   adding `sin3-p2` data is PREREQ-sin3-p2-data; do not change the cross-frontend default silently.
-  Product state: FE24 offers are absent on an unmodified TSF default `sin3-p2` until the user picks
+  Product state: FE24 suggestions are absent on an unmodified TSF default `sin3-p2` until the user picks
   `sin3-p2-basic` or the data task lands.
-- **Ring capacity/sink:** 512 slots overflow in minutes at ~95 % offer rate; bounded session used
+- **Ring capacity/sink:** 512 slots overflow in minutes at ~95 % suggestion rate; bounded session used
   for #461, shared #428/#464 (PREREQ-ring-cadence) owns ring size/sink/sampling; ingest-into-state (PREREQ-ingest-provider) open.
 - **Interim timing/tap:** interim popup updates after the posted write (timer/next key), none inside
   the key callback for that write; fast tap flushes/refreshes and matches row text before choosing;
@@ -671,7 +668,7 @@ and the `t` wording were factual errors and are corrected. Mapping of every item
 | 1. Core FE25 accessors + final-word capture | §0 PREREQ-core-fe25-accessors, §3.3, §5.2, §5.4: required append-only `candidate_typed_word` and `candidate_typed_key_count` with ABI/core tests, margin header/impl clarification; display fallback rejected; final word captured before every boundary/clear site and used for `th`/`fh`/outcomes |
 | 2. FE25 cause/position/gm/suppressed-list gaps | §0 PREREQ-fe25-schema, §5.2: required shared FE25 schema/state/validator/fixture/Kotlin/reader changes for `insertion`, `ei == ew` omission, calibration index, `gm` 0x0003 reconciliation and list-level event; lossy fallback explicitly marked incomplete; no FE25-completeness claim |
 | 3. TSF flow/key/context integration | §2.1 separate Hanja/suggestion state and Hanja hit/miss; §2.2 precedence; §3.1 no refresh in test phase but settle/hide on every test/down boundary; §3.2 delivery status/refusal, no `ComposeReset`/`commit_word` after choose, interim candidate drain, context-ring preservation; §3.3 exact FE23 call sites (`SettleOldDocumentNotes`, `TrackKeyContext`, both `OnSetFocus`, `DiscardInFlightWord`, `HintBypass`, `Deactivate`) and tests; snapshot sentinel/copy fields; named seams |
-| 4. Selected-uncommitted vs merged writer | §5.3: explicit `hunmin_offer_settle(... UNKNOWN ..., sd preserved)` on refusal/focus loss/abandon/session end; kept only after accepted delivery; interim selected-uncommitted until drain; Deactivate/secure ordering; `backspace-undone` stated unreachable with test |
+| 4. Selected-uncommitted vs merged writer | §5.3: explicit `hunmin_suggestion_settle(... UNKNOWN ..., sd preserved)` on refusal/focus loss/abandon/session end; kept only after accepted delivery; interim selected-uncommitted until drain; Deactivate/secure ordering; `backspace-undone` stated unreachable with test |
 | 5. Show-count parameterisation + margin rationale | §4: TSF `display_max` parameter (1..8, default 1), engine count vs shown count, env override names/read timing, `hide_exact_typed` surfaced to #308; corrected pre-truncation margin facts and PREREQ-core-fe25-accessors header/impl contract; effective options in report `meta.json` |
 | 6. Live measurement/verification procedure | §6 full-data-minus-candidate + candidate staging; §7.1 flagged-ON configure/CI step and opt-out scan args; §7.2 expanded test list (test-phase boundaries, Hanja hit/miss, ring retention, refusal, FE23, clock/sentinel, raw-word/reset scan); §7.3 explicit `sin3-p2-basic` config, latency log format/reader/total-handler vs model definition, ≤5 min ring bound with overflow report, backspaces-saved proxy limits; §5.1 reset/opt-in procedure; PREREQ-ring-cadence/PREREQ-sin3-p2-data/PREREQ-flagged-tier-f1 |
 | Non-blocking items | `t` corrected to shared-origin `hunmin_session_now_ms()`; exact-typed-word policy added; env vars named/validated; snapshot sentinels defined; `mv` cap diagnostic; recent/MRU provider limit; reset/secure order tests; numeric latency tool spec; p95 added; proxy limits; `DESIGN-CANDIDATE-MODEL` corrections listed as PREREQ-fe25-schema shared prerequisites (not edited here) |
@@ -689,7 +686,7 @@ No disagreements with the re-validation findings. All six remaining concrete def
 | Category 3.4 stale choose vs select order | §3.2, §5.3: `candidate_choose` first; stale `0` does not call `select`, write, or settle; on success `select`; stale `select` delivers chosen text, logs `record_stale_select`, touches no unrelated round; tests for both |
 | Category 3.5 mode/auto-switch order | §3.1, §5.3: word boundary settles pending from captured final word (`dismissed`/`retyped`) before delivering/`ApplyJudgement`; only a manual switch before a clear boundary outcome records `mode-switched`; tests for both paths |
 | Category 6.1 interim latency attribution | §7.3: originating key carries start/handler time; line emitted when its posted drain completes (or abandon), with `handler_us`/`drain_us`/`mode`/`total_us`; reader reports separately per mode and shown/non-shown; tests both modes |
-| Category 6.2 reset vs merged reset | §5.1, §7.2: reset deletes key/temp key files/ring/state A/B but not `offer.lock` (held during reset, no personal data); test asserts those absent without asserting `offer.lock` removal; manual lock cleanup only with hosts closed |
+| Category 6.2 reset vs merged reset | §5.1, §7.2: reset deletes key/temp key files/ring/state A/B but not `suggestion.lock` (held during reset, no personal data); test asserts those absent without asserting `suggestion.lock` removal; manual lock cleanup only with hosts closed |
 | Category 6.3 minor measurement/build | §7.3 registry values `HangulLayout`/`LatinLayout`; ring bound scales `5/k` minutes with `display_max=k` (≈40 s at `on=8`) with expected records ≤400; §7.1 opt-out command passes `Release/hunmin-tsf.dll` and `Release/hunmin_static.lib` (or script made recursive) |
 | `PREREQ-fe25-schema` `ei == ew` derived `ep` defect | §0 PREREQ-fe25-schema, §5.2: omission `eu=key`, `ew>0`, `ei <= ew`, `ep` treats `ei >= ew-1 && ei > 0` as `late` (and `ei==0` start) together across C/Python/Kotlin validators, reader, docs, fixtures; end-of-word omission is `late`, not `middle` |
 | Non-blocking items | Descriptive prerequisite ids replace the former letter-number labels everywhere; `PREREQ-core-fe25-accessors` normal form pinned to engine NFD accessor + TSF precompose once + `th`/`fh` fixture vectors; hide-exact precomposed comparison and `display_max>1` whole-round consequence recorded for #308; cross-frontend Kotlin/Android/fixture/state-calibration impact named for `PREREQ-core-fe25-accessors`/`PREREQ-fe25-schema`; unmodified TSF default `sin3-p2` product state recorded; sequencing stated: FE24 presentation may build earlier, but FE25 tests are parked/failed and completeness is not claimed until `PREREQ-core-fe25-accessors` and `PREREQ-fe25-schema` land |

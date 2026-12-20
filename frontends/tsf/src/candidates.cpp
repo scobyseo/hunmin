@@ -1,51 +1,55 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 /*
  * SPDX-FileCopyrightText: 2026 hunmin contributors
  *
  * SPDX-License-Identifier: LGPL-2.1-or-later
  *
- * The candidate flow implementation (issue #67 - the candidates are the
- * engine's suggest API; the flow was the adapter's). Defined against the
- * CandBackend seam: this TU knows nothing of CTextService. Ranked: the
- * lookup text is the buffered word, the keyboard flow mirrors fcitx5
- * (digits pick, Up/Down moves, PageUp/PageDown pages, Return commits the
- * cursor, Esc closes, any other key closes and falls through so typing
- * continues) and the pop-up itself draws the rows.
- *
- * Page cap: kMaxCandidatePageSize, the value fcitx5's label ceiling
- * forces (ruled by the maintainer for issue #45 - hunminadapter.cpp:471-486:
- * 10 candidates survive, 11 abort). The TSF popup owns its own drawing
- * rather than fcitx5's label table, so it could show more rows than
- * that, but the SAME ruled number is kept: a word candidate list the
- * digits can reach is 1..0 per page, and 67-row popups measured ~2000px
- * tall on fcitx5's host. PageUp/PageDown are what the rest of the list
- * is behind.
+ * The candidate flow implementation (issue #67 Hanja + FE24/FE25 suggestion
+ * presentation, docs/DESIGN-TSF-CANDIDATE.md). Defined against the CandBackend
+ * seam: this TU knows nothing of CTextService. One HunminCandWindow instance is
+ * owned here; Hanja state (`candActive_` et al.) and suggestion state
+ * (`suggestActive_` et al.) are separate so neither claims the other's keys or
+ * closes the other's popup. Candidate generation/ranking stays in the engine;
+ * this file maps fields, presents rows and records outcomes through the shared
+ * C suggestion writer under HUNMIN_SUGGESTION_RECORD.
  */
 #include "candidates.h"
 
 #include "utf.h"
 
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
 #include <windows.h>
 
-static const int kMaxCandidatePageSize = 10;
+#ifdef HUNMIN_SUGGESTION_RECORD
+extern "C" {
+#include "../../common/session/hunmin_session.h"
+#include "../../common/suggestion/suggestion.h"
+#include "../../common/suggestion/suggestion_hook.h"
+}
+#else
+/* Outcome codes used only as inert labels in the no-record build. */
+#define HUNMIN_SUGGESTION_OUTCOME_MODE_SWITCHED 6
+#define HUNMIN_SUGGESTION_OUTCOME_UNKNOWN 7
+#endif
 
-/* The vk set the candidate window consumes while it is open: choose keys
- * (digits), motion (arrows, pages), Return/Esc. The OPEN/CLOSE toggle is the
- * configured combo, checked separately before this set; F9 is not here any
- * more by default (issue #67: the Hanja key is the default and F9 unbound).
- * Expressed once so the test and down halves cannot drift - the same
- * shared-predicate rule the toggle binding uses. */
+static const int kMaxCandidatePageSize = 10;
+static const int kMaxShownSuggestions = 8;
+
+/* The vk set the Hanja candidate window consumes while it is open. */
 static bool hunmin_tsf_candkey_eats_test(unsigned long vk) {
     return vk == VK_RETURN || vk == VK_ESCAPE || vk == VK_PRIOR || vk == VK_NEXT || (vk >= VK_LEFT && vk <= VK_DOWN) || (vk >= '0' && vk <= '9');
 }
 
-/* The last UTF-8 character of s, by a forward walk over the code points
- * (issue #100's "last syllable": in a composed word each character is a
- * syllable; for an interrupted composition the last character may be a
- * lone jamo, and that is the syllable the user was typing). Returns the
- * empty string only when s itself is empty. */
+/* The last UTF-8 character of s, by a forward walk over the code points. */
 static std::string LastSyllableOf(const std::string &s) {
     size_t start = 0;
     for (size_t i = 0; i < s.size();) {
@@ -56,48 +60,144 @@ static std::string LastSyllableOf(const std::string &s) {
     return s.substr(start);
 }
 
+static uint64_t NowQpcUs() {
+    LARGE_INTEGER f, c;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c);
+    if (f.QuadPart <= 0)
+        return 0;
+    return (uint64_t)((double)c.QuadPart * 1000000.0 / (double)f.QuadPart);
+}
+
+#ifdef HUNMIN_SUGGESTION_RECORD
+static uint64_t ElapsedMs(uint64_t startUs, uint64_t endUs) {
+    if (endUs <= startUs)
+        return 0;
+    return (endUs - startUs) / 1000ull;
+}
+
+static int ClampInt32(double v) {
+    if (!std::isfinite(v))
+        return 0;
+    double r = std::floor(v + 0.5);
+    if (r > (double)std::numeric_limits<int32_t>::max())
+        return std::numeric_limits<int32_t>::max();
+    if (r < (double)std::numeric_limits<int32_t>::min())
+        return std::numeric_limits<int32_t>::min();
+    return (int)r;
+}
+
+static uint32_t ClampUInt32(double v) {
+    if (!std::isfinite(v) || v <= 0.0)
+        return 0;
+    double r = std::floor(v + 0.5);
+    if (r > (double)std::numeric_limits<uint32_t>::max())
+        return std::numeric_limits<uint32_t>::max();
+    return (uint32_t)r;
+}
+
+static const char *MappedCause(const char *engineCause) {
+    if (!engineCause)
+        return "unknown";
+    if (!strcmp(engineCause, "substitution"))
+        return "physical-neighbour"; /* TSF is the physical surface */
+    if (!strcmp(engineCause, "transposition"))
+        return "transposition-rollover";
+    if (!strcmp(engineCause, "rare_key_recall"))
+        return "rare-key-recall";
+    if (!strcmp(engineCause, "omission"))
+        return "omission";
+    if (!strcmp(engineCause, "insertion"))
+        return "insertion";
+    if (!strcmp(engineCause, "doubling"))
+        return "doubling";
+    return "unknown";
+}
+
+static const char *DerivedEp(uint32_t ei, uint32_t ew) {
+    if (ei == 0)
+        return "start";
+    if (ei > 0 && (ew == 0 || ei >= ew - 1))
+        return "late";
+    return "middle";
+}
+#endif
+
 class HunminCandidates : public Candidates {
 public:
     explicit HunminCandidates(CandBackend &backend) : backend_(&backend) {}
-    ~HunminCandidates() override { hunmin_conversion_free(conv_); }
+    ~HunminCandidates() override {
+        hunmin_conversion_free(conv_);
+        if (suggestPic_) {
+            suggestPic_->Release();
+            suggestPic_ = nullptr;
+        }
+    }
 
-    /* --- the flow state (the tier-F1 Snapshot reads these through the
-     * shell) --- */
+    /* --- Hanja flow state (existing; Hanja only) --- */
     bool candActive_ = false;
     int candCount_ = 0;
-    int candCursor_ = 0; /* global 0-based cursor */
-    int candTop_ = 0; /* first index of the visible 10-row page */
-    std::string candSource_; /* the Hangul the list was looked up for */
-    bool candFallback_ = false; /* the list came from the last-syllable fallback (issue #100) */
-    /* FE21's conversion session (issue #303): the core owns the split. The
-     * handle follows the engine ctx: a service deactivate/activate replaces
-     * ctx_ while this object (and cand_) lives on. */
+    int candCursor_ = 0;
+    int candTop_ = 0;
+    std::string candSource_;
+    bool candFallback_ = false;
     hunmin_conversion *conv_ = nullptr;
     hunmin_ctx *convCtx_ = nullptr;
-    bool candReverse_ = false; /* the list is reverse readings for the client selection (FE22) */
-    std::string pendingReverseSource_; /* selection read by ListCount, consumed in Open */
+    bool candReverse_ = false;
+    std::string pendingReverseSource_;
     HunminCandWindow candWnd_;
 
-    /* --- Candidates --- */
+    /* --- FE24 suggestion state (separate from Hanja) --- */
+    bool suggestActive_ = false;
+    int suggestEngineCount_ = 0;
+    int suggestShownCount_ = 0;
+    std::vector<int> suggestEngineIdx_;
+    std::vector<std::string> suggestRows_;
+    std::string suggestText_;
+    std::string suggestKind_;
+    std::string suggestCause_;
+    bool suggestMarginValid_ = false;
+    bool suggestMarginInfinite_ = false;
+    double suggestMarginMilli_ = 0.0;
+    uint64_t suggestOid_ = 0;
+    uint64_t nextOid_ = 1;
+    bool suggestRecorded_ = false;
+    uint64_t suggestStaleChoose_ = 0;
+    uint64_t suggestStaleSelect_ = 0;
+    uint64_t suggestRefused_ = 0;
+    uint64_t suggestWriteErrors_ = 0;
+    uint64_t lastRefreshUs_ = 0;
+    uint64_t lastRecordUs_ = 0;
+    ITfContext *suggestPic_ = nullptr;
+    int suggestClickRow_ = 0;
+
+    /* FE25 pending round tracking (record sequences of the shown round). */
+    bool pendingRound_ = false;
+    bool pendingSelected_ = false;
+    bool pendingSelectedValid_ = false;
+    uint64_t pendingSelectedSeq_ = 0;
+    bool pendingDrain_ = false;
+    uint64_t pendingDrainSeq_ = 0;
+    std::string pendingDrainText_;
+    uint64_t pendingSid_ = 0;
+    uint64_t pendingSuggestionUs_ = 0;
+    uint64_t pendingSeqs_[kMaxShownSuggestions] = {0};
+
+    /* --- Candidates (Hanja) --- */
     bool Active() const override { return candActive_; }
 
-    /* The whole-word lookup the dictionary tables are keyed by; opening
-     * may not flush anything (fcitx5's openCandidates rule:
-     * hunmin_ic_flush would commit the anchor out from under the list). */
     void Open(ITfContext *pic) override {
         bool fallback = false, reverse = false;
         int n = ListCount(pic, &fallback, &reverse);
         CountToState(n, fallback, reverse);
         if (!candActive_)
             return;
+        if (backend_->Layer())
+            hunmin_buffered_preedit_candidate_suspend(backend_->Layer(), 1);
         Update(pic);
     }
 
     void Close() override {
-        /* The window and any live session go together: a caller that reached
-         * here without FinishConversion (a security purge, a torn-down layer)
-         * ABANDONS the conversion rather than leaving an override over a layer
-         * that no longer has it. Boundary callers call FinishConversion first. */
         if (conv_ && convCtx_ == backend_->EngineContext())
             hunmin_conversion_cancel(conv_);
         backend_->SetConversionDisplay("");
@@ -108,17 +208,21 @@ public:
         candReverse_ = false;
         candSource_.clear();
         pendingReverseSource_.clear();
+        if (backend_->Layer())
+            hunmin_buffered_preedit_candidate_suspend(backend_->Layer(), 0);
         candWnd_.Hide();
     }
 
     void FinishConversion(ITfContext *pic) override { Finish(pic); }
 
-    /* The candidate-window key (issue #67): the configured binding
-     * (default the bare physical Hanja key) toggles the window. */
     void Toggle(ITfContext *pic, unsigned long vk, BOOL *pfEat) override {
+        /* FE24/FE21 coexistence: the Hanja binding is checked before FE24
+         * selection; a visible suggestion is closed/settled dismissed before
+         * the lookup (and stays closed on a miss; suspend is applied only when
+         * Hanja actually opens). */
+        if (suggestActive_ || pendingRound_)
+            DismissForHanja(pic);
         if (Converting()) {
-            /* One gesture during the session: every round chosen is undone
-             * and the Hangul buffer is back as it was (FE21). */
             Cancel(pic);
         } else if (candActive_) {
             Close();
@@ -130,11 +234,6 @@ public:
             *pfEat = candActive_ ? TRUE : FALSE;
     }
 
-    /* The open window's list keys (issue #67): Enter commits the cursor,
-     * Esc closes, arrows/PageUp/PageDown move, digits 1..0 pick. A digit
-     * past the end of the count closes the window and falls through like
-     * any other unhandled key - an invisible window must never swallow a
-     * keystroke. Returns true when the key was ours. */
     bool ListKey(ITfContext *pic, unsigned long vk, BOOL *pfEat) override {
         bool handled = false;
         bool submit = false;
@@ -145,8 +244,6 @@ public:
             handled = true;
             break;
         case VK_ESCAPE:
-            /* Escape ends a conversion and keeps what is shown (FE21);
-             * with no round chosen it only closes. */
             if (Converting())
                 Finish(pic);
             else
@@ -155,8 +252,6 @@ public:
             break;
         case VK_LEFT:
         case VK_RIGHT: {
-            /* Left/Right step the match length, shorter/longer (TRACK-partial-match-hanja-2,
-             * DESIGN-FRONTEND §8.2). */
             const int d = (vk == VK_LEFT) ? -1 : 1;
             const int n = hunmin_suggest_step(backend_->EngineContext(), d);
             if (n > 0) {
@@ -195,8 +290,6 @@ public:
             handled = true;
             break;
         default:
-            /* Digit select: 1..9 pick the page-relative candidates 1..9,
-             * 0 picks the tenth, mirroring fcitx5's label scheme. */
             if (vk >= '0' && vk <= '9') {
                 int pos = (vk == '0') ? 9 : (int)(vk - '1');
                 int idx = candTop_ + pos;
@@ -211,10 +304,6 @@ public:
         if (submit)
             Commit(pic, submitIdx);
         if (!handled) {
-            /* Anything else: end the conversion (keeping what is shown, FE21)
-             * or close, then fall through to the normal path, so typing
-             * continues where the user left off instead of being swallowed by
-             * an invisible window (fcitx5: the default rule). */
             if (Converting())
                 Finish(pic);
             else
@@ -241,15 +330,26 @@ public:
         out->candSource = candSource_;
         out->candConverting = Converting();
         out->candRemaining = conv_ ? HunminPrecompose(hunmin_conversion_round(conv_)) : "";
+        out->suggestActive = suggestActive_;
+        out->suggestEngineCount = suggestEngineCount_;
+        out->suggestShownCount = suggestShownCount_;
+        out->suggestText = suggestText_;
+        out->suggestRows = suggestRows_;
+        out->suggestKind = suggestKind_;
+        out->suggestCause = suggestCause_;
+        out->suggestMarginValid = suggestMarginValid_;
+        out->suggestMarginInfinite = suggestMarginInfinite_;
+        out->suggestMarginMilli = suggestMarginMilli_;
+        out->suggestOid = suggestOid_;
+        out->suggestRecorded = suggestRecorded_;
+        out->suggestRefreshUs = lastRefreshUs_;
+        out->suggestRecordUs = lastRecordUs_;
+        out->suggestStaleChoose = suggestStaleChoose_;
+        out->suggestStaleSelect = suggestStaleSelect_;
+        out->suggestRefusedDeliveries = suggestRefused_;
+        out->suggestWriteErrors = suggestWriteErrors_;
     }
 
-    /* The candidate-count decision BOTH phases share (test and down are
-     * one decision): the whole buffered word is looked up first (the
-     * anchor the dictionary tables are keyed by), and when that yields 0
-     * while the word has more than one syllable, the LAST syllable is
-     * looked up instead (issue #100). The returned pair is (count,
-     * fallback): count 0 means the key belongs to the client in both
-     * phases; a fallback count > 0 opens a syllable-anchored list. */
     int ListCount(ITfContext *pic, bool *fallback, bool *reverse) override {
         if (fallback)
             *fallback = false;
@@ -258,15 +358,11 @@ public:
         std::string word = backend_->ActiveDelivery()->CandidateAnchor();
         hunmin_ctx *ctx = backend_->EngineContext();
         if (ctx && !word.empty()) {
-            /* FE21 (#301): the core session's begin is the whole-word lookup
-             * now; candidate 0 is the buffer as Hangul and the match follows.
-             * A whole-word miss with no prefix match at all still retries the
-             * last syllable (TSF10, unchanged below). */
             int n = hunmin_conversion_begin(Conversion(), word.c_str());
             if (n > 0)
                 return n;
             std::string last = LastSyllableOf(word);
-            if (last != word) { /* more than one character => more than one syllable */
+            if (last != word) {
                 n = hunmin_suggest_count(ctx, last.c_str());
                 if (n > 0) {
                     if (fallback)
@@ -274,8 +370,6 @@ public:
                     return n;
                 }
             }
-            /* A composition owns the Hanja key even on a miss (FE22 is for
-             * selected client text with no composition). */
             return 0;
         }
         if (!ctx || !pic)
@@ -292,8 +386,567 @@ public:
         return n;
     }
 
+    /* --- FE24 suggestion presentation / lifecycle --- */
+    bool SuggestActive() const override { return suggestActive_; }
+    int SuggestShownCount() const override { return suggestShownCount_; }
+    uint64_t LastRefreshUs() const override { return lastRefreshUs_; }
+    uint64_t LastRecordUs() const override { return lastRecordUs_; }
+
+    bool EatsSuggestionKey(const hunmin_key_event &ev) const override {
+        if (!suggestActive_ || !backend_->Layer())
+            return false;
+        hunmin_key_event e = ev;
+        e.candidates_open = 1;
+        e.language_key = 0;
+        return hunmin_buffered_preedit_classify(backend_->Layer(), &e) == HUNMIN_KEY_CANDIDATE_SELECT;
+    }
+
+    bool ChooseSuggestion(ITfContext *pic, int row) override {
+        hunmin_buffered_preedit *layer = backend_->Layer();
+        if (!layer || !suggestActive_ || row < 0 || row >= suggestShownCount_ || row >= (int)suggestEngineIdx_.size())
+            return false;
+        const int engineIdx = suggestEngineIdx_[row];
+        const uint64_t rowSeq = (row < kMaxShownSuggestions) ? pendingSeqs_[row] : 0;
+        hunmin_key_result out{};
+        if (!hunmin_buffered_preedit_candidate_choose(layer, engineIdx, &out)) {
+            /* Stale/out-of-range choose: do NOT call select, write or settle any
+             * round, and do not deliver. Hide the stale presentation; leave the
+             * pending record to the normal boundary/next-refresh settlement. */
+            suggestStaleChoose_++;
+            hunmin_logger.log(" suggest: stale choose engineIdx=%d\n", engineIdx);
+            HideSuggestionPresentation();
+            return false;
+        }
+        std::string chosenNfd = out.commit ? out.commit : "";
+        std::string chosenPre = HunminPrecompose(chosenNfd.c_str());
+        const uint64_t nowUs = QpcToSessionUs();
+        uint64_t selectedSeq = 0;
+        bool selectOk = false;
+#ifdef HUNMIN_SUGGESTION_RECORD
+        hunmin_suggestion_session *session = hunmin_suggestion_frontend_session();
+        if (pendingRound_ && rowSeq && session) {
+            const uint64_t sd = ElapsedMs(pendingSuggestionUs_, nowUs);
+            const int sr = hunmin_suggestion_select_at(session, rowSeq, sd, nowUs);
+            if (sr == 0) {
+                selectOk = true;
+                selectedSeq = rowSeq;
+            } else {
+                /* Stale select (record overwritten/ingested): still deliver the
+                 * chosen text, log the counter, and do not settle an unrelated
+                 * sequence. */
+                suggestStaleSelect_++;
+                hunmin_logger.log(" suggest: record_stale_select seq=%llu rc=%d\n", (unsigned long long)rowSeq, sr);
+            }
+        }
+#else
+        (void)nowUs;
+#endif
+        HideSuggestionPresentation();
+        const CandidateDeliveryResult result =
+            backend_->ActiveDelivery()->ApplyChosenCandidate(pic, HunminUtf8ToWide(chosenPre.c_str()), selectedSeq);
+#ifdef HUNMIN_SUGGESTION_RECORD
+        if (result == CandidateDeliveryAcceptedNow) {
+            if (selectOk && session && pendingRound_) {
+                const uint64_t endUs = QpcToSessionUs();
+                (void)hunmin_suggestion_session_round_boundary_at(session, chosenPre.c_str(), endUs);
+            }
+            ClearPendingRecordState();
+        } else if (result == CandidateDeliveryQueued) {
+            if (selectOk && session && pendingRound_) {
+                pendingSelected_ = true;
+                pendingSelectedValid_ = true;
+                pendingSelectedSeq_ = selectedSeq;
+                pendingDrain_ = true;
+                pendingDrainSeq_ = selectedSeq;
+                pendingDrainText_ = chosenPre;
+            } else {
+                /* Stale select: deliver only; no unrelated settlement later. */
+                ClearPendingRecordState();
+            }
+        } else {
+            suggestRefused_++;
+            if (selectOk && session && pendingRound_) {
+                const uint64_t endUs = QpcToSessionUs();
+                const uint64_t dt = ElapsedMs(pendingSuggestionUs_, endUs);
+                (void)hunmin_suggestion_settle(session, selectedSeq, HUNMIN_SUGGESTION_OUTCOME_UNKNOWN, dt,
+                                               UINT64_MAX, NULL);
+            }
+            ClearPendingRecordState();
+        }
+#else
+        if (result != CandidateDeliveryQueued)
+            ClearPendingRecordState();
+#endif
+        return true;
+    }
+
+    void OnCandidateDrainResult(bool accepted, uint64_t seq) override {
+#ifdef HUNMIN_SUGGESTION_RECORD
+        if (!pendingDrain_ || seq != pendingDrainSeq_ || !pendingSelected_)
+            return; /* stale/already settled (focus loss/abandon) */
+        pendingDrain_ = false;
+        hunmin_suggestion_session *session = hunmin_suggestion_frontend_session();
+        if (session && pendingRound_ && pendingSelectedValid_) {
+            const uint64_t endUs = QpcToSessionUs();
+            if (accepted) {
+                /* Queued interim acceptance settles kept only NOW at its drain
+                 * boundary. */
+                (void)hunmin_suggestion_session_round_boundary_at(session, pendingDrainText_.c_str(), endUs);
+            } else {
+                suggestRefused_++;
+                const uint64_t dt = ElapsedMs(pendingSuggestionUs_, endUs);
+                (void)hunmin_suggestion_settle(session, seq, HUNMIN_SUGGESTION_OUTCOME_UNKNOWN, dt, UINT64_MAX, NULL);
+            }
+        }
+        ClearPendingRecordState();
+#else
+        (void)accepted;
+        (void)seq;
+        if (pendingDrain_ && seq == pendingDrainSeq_) {
+            pendingDrain_ = false;
+            ClearPendingRecordState();
+        }
+#endif
+    }
+
+    void RefreshSuggestion(ITfContext *pic) override {
+        hunmin_buffered_preedit *layer = backend_->Layer();
+        lastRecordUs_ = 0;
+        if (!layer || candActive_) {
+            HideSuggestionPresentation();
+            return;
+        }
+        HideSuggestionPresentation();
+        const uint64_t t0 = NowQpcUs();
+        const int n = hunmin_buffered_preedit_candidate_refresh(layer);
+        int shownMax = 1, showExact = 0;
+        (void)hunmin_buffered_preedit_get_option(layer, "candidate_shown_max", &shownMax);
+        (void)hunmin_buffered_preedit_get_option(layer, "candidate_show_exact", &showExact);
+        if (shownMax < 1)
+            shownMax = 1;
+        if (shownMax > kMaxShownSuggestions)
+            shownMax = kMaxShownSuggestions;
+
+        std::vector<int> idx;
+        std::vector<std::string> rows;
+        for (int i = 0; i < n && (int)rows.size() < shownMax; ++i) {
+            const unsigned guard = hunmin_buffered_preedit_candidate_guard(layer, i);
+            if (!showExact && (guard & HUNMIN_CANDIDATE_GUARD_DIST0_FIRST_ENTRY))
+                continue; /* shared display mapping: hidden exact entry writes no record */
+            const char *nfd = hunmin_buffered_preedit_candidate_text(layer, i);
+            rows.push_back(HunminPrecompose(nfd));
+            idx.push_back(i);
+        }
+        std::string kind, cause;
+        if (!idx.empty()) {
+            kind = hunmin_buffered_preedit_candidate_kind(layer, idx[0]);
+            cause = hunmin_buffered_preedit_candidate_cause(layer, idx[0]);
+        }
+        const double margin = hunmin_buffered_preedit_candidate_margin(layer);
+        const bool mValid = std::isfinite(margin);
+        const bool mInf = std::isinf(margin) && margin > 0.0;
+        const double mMilli = (mValid && !mInf) ? margin * 1000.0 : 0.0;
+        std::string modelVersion = hunmin_buffered_preedit_candidate_model_version(layer);
+        int typedKeyCount = hunmin_buffered_preedit_candidate_typed_key_count(layer);
+        std::string typedNfd;
+        {
+            const int need = hunmin_buffered_preedit_candidate_typed_word_copy(layer, nullptr, 0);
+            if (need > 0) {
+                std::string buf((size_t)need, '\0');
+                const int copied = hunmin_buffered_preedit_candidate_typed_word_copy(layer, &buf[0], (size_t)need);
+                if (copied >= 0) {
+                    buf.resize((size_t)copied);
+                    typedNfd = buf;
+                }
+            }
+        }
+        const std::string typedPre = HunminPrecompose(typedNfd.c_str());
+        lastRefreshUs_ = NowQpcUs() - t0;
+        if (lastRefreshUs_ == 0)
+            lastRefreshUs_ = 1; /* measured floor: positive model latency */
+
+        if (rows.empty()) {
+            HideSuggestionPresentation();
+            return;
+        }
+
+        suggestActive_ = true;
+        suggestEngineCount_ = n;
+        suggestShownCount_ = (int)rows.size();
+        suggestEngineIdx_ = idx;
+        suggestRows_ = rows;
+        suggestText_ = rows[0];
+        suggestKind_ = kind;
+        suggestCause_ = cause;
+        suggestMarginValid_ = mValid;
+        suggestMarginInfinite_ = mInf;
+        suggestMarginMilli_ = mMilli;
+        suggestOid_ = nextOid_++;
+        suggestRecorded_ = false;
+        suggestClickRow_ = 0;
+        for (int i = 0; i < kMaxShownSuggestions; ++i)
+            pendingSeqs_[i] = 0;
+        if (pic) {
+            if (suggestPic_)
+                suggestPic_->Release();
+            suggestPic_ = pic;
+            suggestPic_->AddRef();
+        } else if (!suggestPic_) {
+            if (ITfContext *last = backend_->LastCtx()) {
+                suggestPic_ = last;
+                suggestPic_->AddRef();
+            }
+        }
+
+#ifdef HUNMIN_SUGGESTION_RECORD
+        const uint64_t recStart = NowQpcUs();
+        const uint64_t suggestionUs = QpcToSessionUs();
+        const uint64_t wallMs = hunmin_session_wall_ms();
+        const uint64_t listGuard = hunmin_buffered_preedit_candidate_list_guard(layer);
+        bool wroteAny = false;
+        hunmin_suggestion_session *session = hunmin_suggestion_frontend_session();
+        if (session && hunmin_suggestion_frontend_enabled() && !suggestRows_.empty() && !modelVersion.empty() &&
+            modelVersion.size() <= 48) {
+            pendingRound_ = true;
+            pendingSid_ = suggestOid_;
+            pendingSuggestionUs_ = suggestionUs;
+            pendingSelected_ = false;
+            pendingSelectedValid_ = false;
+            pendingDrain_ = false;
+            pendingDrainSeq_ = 0;
+            pendingDrainText_.clear();
+            for (int row = 0; row < suggestShownCount_; ++row) {
+                const int ei = suggestEngineIdx_[row];
+                hunmin_suggestion_input in{};
+                in.wt = wallMs;
+                in.lat = lastRefreshUs_;
+                in.mv = modelVersion.c_str();
+                in.sf = "physical";
+                in.fe = "tsf";
+                in.lay = backend_->HangulLayoutId();
+                const char *llay = backend_->LatinLayoutId();
+                if (llay && *llay)
+                    in.llay = llay;
+                in.mode = backend_->HangulMode() ? "hangul" : "latin";
+                const char *engineKind = hunmin_buffered_preedit_candidate_kind(layer, ei);
+                const bool completion = !strcmp(engineKind, "completion");
+                in.ok = completion ? "completion" : "typo";
+                if (completion) {
+                    in.cause = "none";
+                    in.eu = "none";
+                    in.ei = 255;
+                    in.ep = "none";
+                    in.ew = 0;
+                    in.ed = 0;
+                } else {
+                    const char *mapped = MappedCause(hunmin_buffered_preedit_candidate_cause(layer, ei));
+                    const int firstError = hunmin_buffered_preedit_candidate_first_error(layer, ei);
+                    const bool endOk = !strcmp(mapped, "omission") || !strcmp(mapped, "doubling");
+                    bool represented = strcmp(mapped, "unknown") != 0;
+                    if (represented && firstError >= 0 && typedKeyCount > 0 && typedKeyCount <= 254 && firstError <= 254) {
+                        const bool posOk = (firstError < typedKeyCount) || (firstError == typedKeyCount && endOk);
+                        if (!posOk)
+                            represented = false;
+                    } else if (represented) {
+                        represented = false;
+                    }
+                    in.ed = 1;
+                    if (represented) {
+                        in.cause = mapped;
+                        in.eu = "key";
+                        in.ei = (uint16_t)firstError;
+                        in.ew = (uint16_t)typedKeyCount;
+                        in.ep = DerivedEp((uint32_t)firstError, (uint32_t)typedKeyCount);
+                    } else {
+                        /* Schema-valid lossy fallback for an unrepresentable
+                         * position/cause (diagnostic counter below). */
+                        in.cause = strcmp(mapped, "unknown") == 0 ? "unknown" : "unknown";
+                        in.eu = "none";
+                        in.ei = 255;
+                        in.ew = 0;
+                        in.ep = "none";
+                        suggestWriteErrors_++;
+                    }
+                }
+                in.gm = (uint16_t)suggestion_map_guard_bits(
+                    hunmin_buffered_preedit_candidate_guard(layer, ei), (unsigned)listGuard);
+                const double fFreq = hunmin_buffered_preedit_candidate_feature(layer, ei, "frequency");
+                const double fCtx = hunmin_buffered_preedit_candidate_feature(layer, ei, "context");
+                const double fEc = hunmin_buffered_preedit_candidate_feature(layer, ei, "edit_cost");
+                const double sc = hunmin_buffered_preedit_candidate_score(layer, ei);
+                in.mr = 0xFFFFFFFFu;
+                in.kr = 0xFFFFFFFFu;
+                in.kf = 0;
+                in.fm = 0;
+                if (std::isfinite(fFreq)) {
+                    in.fm |= 0x0001u;
+                    in.fq = ClampInt32(fFreq * 1000000.0);
+                }
+                if (std::isfinite(fCtx)) {
+                    in.fm |= 0x0004u;
+                    in.cx = ClampInt32(fCtx * 1000000.0);
+                }
+                if (std::isfinite(fEc)) {
+                    in.fm |= 0x0008u;
+                    in.ec = ClampUInt32(fEc * 1000.0);
+                }
+                in.sc = ClampInt32(std::isfinite(sc) ? sc * 1000000.0 : 0.0);
+                in.rk = (uint8_t)row;
+                in.on = (uint8_t)suggestShownCount_;
+                in.sid = suggestOid_;
+                in.shown = 1;
+                in.suggested_word = suggestRows_[row].c_str();
+                in.typed_word = typedPre.c_str();
+                hunmin_suggestion_write_result wr{};
+                const int rc = hunmin_suggestion_write_at(session, &in, suggestionUs, wallMs, &wr);
+                if (rc == 0 && wr.rc == 0 && wr.seq > 0) {
+                    pendingSeqs_[row] = wr.seq;
+                    wroteAny = true;
+                } else if (rc != 0 || wr.rc != 0) {
+                    suggestWriteErrors_++;
+                }
+            }
+            if (!wroteAny)
+                ClearPendingRecordState();
+        } else if (modelVersion.size() > 48) {
+            suggestWriteErrors_++; /* model version cap diagnostic */
+        }
+        suggestRecorded_ = wroteAny;
+        lastRecordUs_ = NowQpcUs() - recStart;
+#else
+        (void)typedKeyCount;
+        (void)modelVersion;
+        (void)typedPre;
+        pendingRound_ = false;
+#endif
+        UpdateSuggestionWindow();
+    }
+
+    void OnKeyDeliverySettled(ITfContext *pic) override {
+        std::string finalWord;
+        const bool have = CaptureTypedWord(&finalWord);
+        /* Post-key capture: an observed empty word (e.g. Backspace delete-all)
+         * is a real final word, never "unobserved". */
+        const bool hasFinal = have;
+        if (pendingRound_) {
+            if (pendingSelected_ && pendingDrain_) {
+                /* Should not survive FlushPendingDocWrites at key entry; if it
+                 * does, an abandoned selected-uncommitted becomes UNKNOWN. */
+                SettleAllExplicit(HUNMIN_SUGGESTION_OUTCOME_UNKNOWN);
+            } else if (hasFinal) {
+                SettleRoundBoundary(finalWord);
+            } else {
+                SettleAllExplicit(HUNMIN_SUGGESTION_OUTCOME_UNKNOWN);
+            }
+        }
+        ClearPendingRecordState();
+        HideSuggestionPresentation();
+        if (candActive_)
+            return; /* Hanja owns the surface; FE24 suspended */
+        RefreshSuggestion(pic);
+    }
+
+    void OnBoundaryBeforeDelivery(const std::string &finalWordPrecomposed, bool hasFinalWord) override {
+        if (pendingRound_) {
+            if (pendingSelected_ && pendingDrain_) {
+                SettleAllExplicit(HUNMIN_SUGGESTION_OUTCOME_UNKNOWN);
+            } else if (hasFinalWord) {
+                SettleRoundBoundary(finalWordPrecomposed);
+            } else {
+                SettleAllExplicit(HUNMIN_SUGGESTION_OUTCOME_UNKNOWN);
+            }
+        }
+        ClearPendingRecordState();
+        HideSuggestionPresentation();
+    }
+
+    void CloseSuggestionBeforeReclassify(const std::string &finalWordPrecomposed, bool hasFinalWord) override {
+        OnBoundaryBeforeDelivery(finalWordPrecomposed, hasFinalWord);
+    }
+
+    void DismissForHanja(ITfContext *pic) override {
+        (void)pic;
+        std::string finalWord;
+        const bool have = CaptureTypedWord(&finalWord);
+        OnBoundaryBeforeDelivery(finalWord, have && !finalWord.empty());
+    }
+
+    void SettlePendingModeSwitched() override {
+        if (pendingRound_)
+            SettleAllExplicit(HUNMIN_SUGGESTION_OUTCOME_MODE_SWITCHED);
+        ClearPendingRecordState();
+        HideSuggestionPresentation();
+    }
+
+    void SettlePendingUnknown() override {
+        if (pendingRound_)
+            SettleAllExplicit(HUNMIN_SUGGESTION_OUTCOME_UNKNOWN);
+        ClearPendingRecordState();
+        HideSuggestionPresentation();
+    }
+
+    void HideSuggestionAfterExternalSettle() override {
+        /* The shared hook already entered secure and settled UNKNOWN. Do not
+         * re-settle or overwrite; just hide the presentation and forget our
+         * tracking of that round. */
+        ClearPendingRecordState();
+        HideSuggestionPresentation();
+    }
+
+    void OnContextChange(const std::string &finalWordPrecomposed, bool hasFinalWord) override {
+        if (pendingRound_) {
+            if (pendingSelected_) {
+                /* Focus/document change before a queued candidate drain settles
+                 * explicit UNKNOWN preserving sd. */
+                SettleAllExplicit(HUNMIN_SUGGESTION_OUTCOME_UNKNOWN);
+            } else if (hasFinalWord) {
+                SettleRoundBoundary(finalWordPrecomposed);
+            } else {
+                SettleAllExplicit(HUNMIN_SUGGESTION_OUTCOME_UNKNOWN);
+            }
+        }
+        ClearPendingRecordState();
+        HideSuggestionPresentation();
+    }
+
+    void OnRowClick(int row) {
+        if (!suggestActive_ || row < 0 || row >= suggestShownCount_)
+            return;
+        const std::string clicked = suggestRows_[row];
+        backend_->FlushPending();
+        if (!suggestActive_)
+            return;
+        /* Match the clicked row text to the current offered candidate; a stale
+         * row is a no-op. */
+        for (size_t i = 0; i < suggestRows_.size(); ++i) {
+            if (suggestRows_[i] == clicked) {
+                ChooseSuggestion(suggestPic_ ? suggestPic_ : backend_->LastCtx(), (int)i);
+                return;
+            }
+        }
+    }
+
 private:
-    /* Recompute the list state from a (count, fallback, reverse) answer. */
+    /* Convert QPC-ish helper names: writer/session times use the shared session
+     * monotonic origin (never QPC marks). */
+    static uint64_t QpcToSessionUs() {
+#ifdef HUNMIN_SUGGESTION_RECORD
+        return hunmin_session_now_us(nullptr);
+#else
+        return 0;
+#endif
+    }
+
+    void ClearPendingRecordState() {
+        pendingRound_ = false;
+        pendingSelected_ = false;
+        pendingSelectedValid_ = false;
+        pendingSelectedSeq_ = 0;
+        pendingDrain_ = false;
+        pendingDrainSeq_ = 0;
+        pendingDrainText_.clear();
+        pendingSid_ = 0;
+        pendingSuggestionUs_ = 0;
+        for (int i = 0; i < kMaxShownSuggestions; ++i)
+            pendingSeqs_[i] = 0;
+    }
+
+    void HideSuggestionPresentation() {
+        suggestActive_ = false;
+        suggestEngineCount_ = 0;
+        suggestShownCount_ = 0;
+        suggestEngineIdx_.clear();
+        suggestRows_.clear();
+        suggestText_.clear();
+        suggestKind_.clear();
+        suggestCause_.clear();
+        suggestMarginValid_ = false;
+        suggestMarginInfinite_ = false;
+        suggestMarginMilli_ = 0.0;
+        suggestRecorded_ = false;
+        if (!candActive_)
+            candWnd_.Hide();
+    }
+
+    bool CaptureTypedWord(std::string *out) {
+        out->clear();
+        hunmin_buffered_preedit *layer = backend_->Layer();
+        if (!layer)
+            return false;
+        const int need = hunmin_buffered_preedit_candidate_typed_word_copy(layer, nullptr, 0);
+        if (need <= 0)
+            return true;
+        std::string buf((size_t)need, '\0');
+        const int copied = hunmin_buffered_preedit_candidate_typed_word_copy(layer, &buf[0], (size_t)need);
+        if (copied < 0)
+            return false;
+        buf.resize((size_t)copied);
+        *out = HunminPrecompose(buf.c_str());
+        return true;
+    }
+
+    void SettleRoundBoundary(const std::string &finalWordPrecomposed) {
+#ifdef HUNMIN_SUGGESTION_RECORD
+        if (pendingRound_) {
+            hunmin_suggestion_session *session = hunmin_suggestion_frontend_session();
+            if (session)
+                (void)hunmin_suggestion_session_round_boundary_at(session, finalWordPrecomposed.c_str(), QpcToSessionUs());
+        }
+#else
+        (void)finalWordPrecomposed;
+#endif
+    }
+
+    void SettleAllExplicit(int outcome) {
+#ifdef HUNMIN_SUGGESTION_RECORD
+        if (pendingRound_) {
+            hunmin_suggestion_session *session = hunmin_suggestion_frontend_session();
+            if (session) {
+                const uint64_t endUs = QpcToSessionUs();
+                const uint64_t dt = ElapsedMs(pendingSuggestionUs_, endUs);
+                for (int i = 0; i < kMaxShownSuggestions; ++i) {
+                    if (!pendingSeqs_[i])
+                        continue;
+                    const int rc = hunmin_suggestion_settle(session, pendingSeqs_[i], outcome, dt, UINT64_MAX, NULL);
+                    (void)rc; /* stale (already not-chosen/settled) is benign */
+                }
+            }
+        }
+#else
+        (void)outcome;
+#endif
+    }
+
+    void UpdateSuggestionWindow() {
+        if (!suggestActive_ || candActive_) {
+            if (!candActive_)
+                candWnd_.Hide();
+            return;
+        }
+        ITfContext *pic = suggestPic_ ? suggestPic_ : backend_->LastCtx();
+        if (!pic || !backend_->Layer()) {
+            candWnd_.Hide();
+            return;
+        }
+        RECT rc;
+        bool haveCaret = false;
+        GUITHREADINFO gti;
+        if (!backend_->CaretRect(pic, &rc, &haveCaret, &gti)) {
+            candWnd_.Hide();
+            return;
+        }
+        HWND fontHost = haveCaret ? (gti.hwndFocus ? gti.hwndFocus : gti.hwndCaret) : nullptr;
+        std::vector<std::wstring> lines;
+        for (int i = 0; i < suggestShownCount_; ++i) {
+            std::wstring line = std::wstring(i == suggestClickRow_ ? L">> " : L"   ") +
+                                std::to_wstring(i + 1) + L". " + HunminUtf8ToWide(suggestRows_[i].c_str());
+            lines.push_back(line);
+        }
+        HunminCandidates *self = this;
+        candWnd_.Show(rc, fontHost, lines, [self](int row) { self->OnRowClick(row); });
+    }
+
+    /* --- Hanja private implementation (unchanged) --- */
     void CountToState(int n, bool fallback, bool reverse) {
         candFallback_ = fallback;
         candReverse_ = reverse;
@@ -320,41 +973,26 @@ private:
         if (top > lastTop)
             top = lastTop;
         candTop_ = top;
-        /* The cursor moves with the page when it would be left off it. */
         if (candCursor_ < candTop_)
             candCursor_ = candTop_;
         else if (candCursor_ >= candTop_ + kMaxCandidatePageSize)
             candCursor_ = candTop_ + kMaxCandidatePageSize - 1 < candCount_ ? candTop_ + kMaxCandidatePageSize - 1 : candCount_ - 1;
     }
 
-    /* fcitx5 semantics (hunminadapter.cpp:160-176): choosing a candidate drops the
-     * composition it was anchored to, then commits the Hanja in its place -
-     * no surrounding-text surgery anywhere. The buffered Hangul has not
-     * been typed into the document yet, so nothing needs removing: the
-     * buffer itself is replaced by the chosen text, which is then inserted
-     * through the normal boundary path. */
     void Commit(ITfContext *pic, int idx) {
         hunmin_ctx *ctx = backend_->EngineContext();
         if (idx < 0 || idx >= candCount_ || !ctx)
             return;
-        /* Copy first: the pointer is valid only until the next
-         * hunmin_suggest_* call on ctx. */
         std::string hanja(hunmin_suggest_text(ctx, idx));
         if (hanja.empty())
             return;
         if (candReverse_) {
-            /* FE22: replace the selected Hanja text with the chosen Hangul
-             * reading. No composition exists (Open required an empty anchor),
-             * so this is a selection edit, not a composition end. A host that
-             * cannot read/replace the selection leaves the document untouched. */
             std::wstring reading = HunminUtf8ToWide(hanja.c_str());
             bool replaced = backend_->ReplaceSelection(pic, reading);
             hunmin_logger.log(" reverse hanja idx=%d reading=%s replaced=%d\n", idx, hanja.c_str(), replaced ? 1 : 0);
             Close();
             return;
         }
-        /* A last-syllable fallback list (issue #100) is not a prefix round:
-         * it replaces the last syllable and the word prefix stays Hangul. */
         if (candFallback_) {
             std::string word = backend_->ActiveDelivery()->CandidateAnchor();
             std::string last = LastSyllableOf(word);
@@ -363,11 +1001,6 @@ private:
             Close();
             return;
         }
-        /* FE21 round: the core session converts exactly the span the
-         * candidate covers, keeps the uncovered Hangul composing, and
-         * re-opens the window on it. Nothing is delivered until the session
-         * ends, which is what makes cancel one gesture and keeps the forward
-         * path free of surrounding text. */
         const int consumed = hunmin_suggest_consumed(ctx, idx);
         const int n = hunmin_conversion_select(Conversion(), hanja.c_str(), consumed);
         if (n < 0)
@@ -381,15 +1014,12 @@ private:
         candCursor_ = 0;
         candTop_ = 0;
         if (!backend_->ActiveDelivery()->OwnsDocumentText()) {
-            /* The interim path keeps its text in the document and never runs a
-             * multi-syllable round (its anchor is the in-flight syllable). */
             backend_->SetConversionDisplay(HunminPrecompose(hunmin_conversion_display(conv_)));
             backend_->ConversionDisplayChanged(pic);
         }
         Update(pic);
     }
 
-    /* Deliver what the session ended with as one commit, then close. */
     void Deliver(ITfContext *pic) {
         const std::string shown(HunminPrecompose(hunmin_conversion_display(conv_)));
         backend_->SetConversionDisplay("");
@@ -397,9 +1027,6 @@ private:
         Close();
     }
 
-    /* The session ends keeping what is shown: one commit, not one per round.
-     * Idempotent enough for a boundary that arrives twice: no session, no
-     * commit. */
     void Finish(ITfContext *pic) {
         if (!conv_ || !hunmin_conversion_active(conv_))
             return;
@@ -407,9 +1034,6 @@ private:
         Deliver(pic);
     }
 
-    /* The Hanja key during a session: undo every round. The layer still holds
-     * the Hangul the session started from -- no key reached it -- so clearing
-     * the override restores the composition without touching the document. */
     void Cancel(ITfContext *pic) {
         if (conv_ && convCtx_ == backend_->EngineContext())
             hunmin_conversion_cancel(conv_);
@@ -435,17 +1059,14 @@ private:
 
     void Update(ITfContext *pic) {
         if (!candActive_ || !pic || !backend_->Layer()) {
-            candWnd_.Hide();
+            if (!suggestActive_)
+                candWnd_.Hide();
             return;
         }
         RECT rc;
         bool haveCaret = false;
         GUITHREADINFO gti;
         if (!backend_->CaretRect(pic, &rc, &haveCaret, &gti)) {
-            /* No metrics, no caret: same hide path the overlay takes. The
-             * candidate state stays open - a host that reports no window
-             * geometry today may report it after the next focus, and the
-             * next Hanja/arrow key redraws. */
             hunmin_logger.log("cand: no metrics -> window hidden (active=%d haveCaret=%d)\n", candActive_ ? 1 : 0, haveCaret ? 1 : 0);
             candWnd_.Hide();
             return;
