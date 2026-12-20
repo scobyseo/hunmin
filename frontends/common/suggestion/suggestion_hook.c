@@ -11,13 +11,19 @@
 
 static hunmin_suggestion_session *g_session;
 static int g_secure;
+static int g_stored_opt_in;
 static hunmin_suggestion_engine_sink g_sink;
 static int g_has_sink;
 
+int hunmin_suggestion_frontend_effective(int stored_opt_in) {
+    const char *flag = getenv("HUNMIN_SUGGESTION_ENABLED");
+    if (flag && *flag) return strcmp(flag, "0") != 0;
+    return stored_opt_in ? 1 : 0;
+}
+
 static void ensure_session(void) {
     if (g_session) return;
-    const char *flag = getenv("HUNMIN_SUGGESTION_ENABLED");
-    int enabled = flag && *flag && strcmp(flag, "0") != 0;
+    int enabled = hunmin_suggestion_frontend_effective(g_stored_opt_in);
     char dir[2048];
     dir[0] = '\0';
     if (enabled) {
@@ -25,6 +31,26 @@ static void ensure_session(void) {
     }
     g_session = hunmin_suggestion_session_new(enabled ? dir : NULL, enabled);
     g_secure = 0;
+}
+
+void hunmin_suggestion_frontend_set_opt_in(int stored_opt_in) {
+    g_stored_opt_in = stored_opt_in ? 1 : 0;
+    ensure_session();
+    if (!g_session) return;
+    int want = hunmin_suggestion_frontend_effective(g_stored_opt_in);
+    if (hunmin_suggestion_session_enabled(g_session) != want)
+        hunmin_suggestion_session_set_enabled(g_session, want);
+}
+
+int hunmin_suggestion_frontend_reset(void) {
+    ensure_session();
+    return g_session ? hunmin_suggestion_session_reset(g_session) : -1;
+}
+
+int hunmin_suggestion_frontend_reset_files_only(void) {
+    char dir[2048];
+    if (hunmin_suggestion_default_dir(dir, sizeof dir) != 0) return -1;
+    return suggestion_reset_directory(dir);
 }
 
 void hunmin_suggestion_frontend_set_secure(int secure) {

@@ -25,6 +25,8 @@ struct hunmin_ibus_settings {
     guint changed_id;
     void (*changed)(void *user); /* the live-apply callback, if any */
     void *changed_user;
+    int offer_record;         /* last applied offer-record row */
+    guint32 offer_reset_nonce; /* last applied offer-reset-nonce row */
 };
 
 /* Recompile the fifth row from `entries`, recording what the grammar refused. */
@@ -41,5 +43,9 @@ char *hunmin_ibus_store_default_string(hunmin_ibus_settings *s, const char *key)
 
 /* Record one rejected value for the window to show. */
 void hunmin_ibus_store_record_rejection(hunmin_ibus_settings *s, const char *entry);
+
+/* Read all schema rows (including the candidate-suggestion rows) and apply
+ * them to the state. Returns the number of stored values rejected. */
+int hunmin_ibus_store_apply(hunmin_ibus_settings *s, struct hunmin_state *state);
 
 #endif /* HUNMIN_IBUS_STORE_PRIVATE_H_ */

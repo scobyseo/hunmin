@@ -10,6 +10,7 @@
 
 #include <string.h>
 
+#include "candidate_frontend.h"
 #include "hunmin_state.h"
 #include "settings.h"
 #include "trace/trace.h"
@@ -302,7 +303,13 @@ static void hunmin_set_surrounding_text(IBusEngine *engine, IBusText *text, guin
     g_free(selected);
 }
 
-static void hunmin_enable(IBusEngine *engine) { ibus_engine_get_surrounding_text(engine, NULL, NULL, NULL); HUNMIN_IBUS_SUGGESTION_TIMER_SYNC(hunmin_suggestion_frontend_enabled()); }
+static void hunmin_enable(IBusEngine *engine) {
+    HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(engine);
+    ibus_engine_get_surrounding_text(engine, NULL, NULL, NULL);
+    HUNMIN_IBUS_SUGGESTION_TIMER_SYNC(
+        hunmin_suggestion_frontend_enabled() &&
+        !hunmin_editor_hint_should_bypass_engine(self->editor_hint));
+}
 
 static gboolean hunmin_process_key_event(IBusEngine *engine, guint keyval, guint keycode,
                                          guint state) {
@@ -385,6 +392,14 @@ static void settings_changed(void *user) {
     HunminIbusEngine *self = user;
     if (!self->state || !self->settings) return;
     hunmin_ibus_settings_apply(self->settings, self->state);
+    (void)hunmin_candidate_process_set_opt_in(
+        hunmin_ibus_settings_offer_record(self->settings) ? 1 : 0);
+    (void)hunmin_candidate_process_handle_reset_nonce(
+        hunmin_ibus_settings_offer_reset_nonce(self->settings), 0);
+    (void)hunmin_state_prepare_candidates(self->state);
+    HUNMIN_IBUS_SUGGESTION_TIMER_SYNC(
+        hunmin_suggestion_frontend_enabled() &&
+        !hunmin_editor_hint_should_bypass_engine(self->editor_hint));
     publish_mode(self);
 }
 
@@ -431,7 +446,14 @@ static void hunmin_focus_in(IBusEngine *engine) {
 }
 
 static void hunmin_focus_out(IBusEngine *engine) {
-    HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(engine); HUNMIN_SUGGESTION_HOOK_SECURE(0); HUNMIN_IBUS_SUGGESTION_TIMER_SYNC(hunmin_suggestion_frontend_enabled());
+    HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(engine);
+    const gboolean secure = hunmin_editor_hint_should_bypass_engine(self->editor_hint) ? TRUE : FALSE;
+    if (!secure) {
+        HUNMIN_SUGGESTION_HOOK_SECURE(0);
+        HUNMIN_IBUS_SUGGESTION_TIMER_SYNC(hunmin_suggestion_frontend_enabled());
+    } else {
+        HUNMIN_IBUS_SUGGESTION_TIMER_SYNC(0);
+    }
     if (self->state == NULL) return;
     /* Composing text is not lost on a focus change: deliver it, then drop the
      * composition (fcitx5's reset() contract). */
@@ -568,6 +590,10 @@ static void hunmin_ibus_engine_init(HunminIbusEngine *self) {
     self->settings = hunmin_ibus_settings_new();
     if (self->settings && self->state) {
         hunmin_ibus_settings_apply(self->settings, self->state);
+        (void)hunmin_candidate_process_set_opt_in(
+            hunmin_ibus_settings_offer_record(self->settings) ? 1 : 0);
+        (void)hunmin_candidate_process_handle_reset_nonce(
+            hunmin_ibus_settings_offer_reset_nonce(self->settings), 1);
         hunmin_ibus_settings_watch(self->settings, settings_changed, self);
     }
 
@@ -589,6 +615,7 @@ static void hunmin_ibus_engine_init(HunminIbusEngine *self) {
      * (OFF by default) stands. */
     if (g_getenv("HUNMIN_IBUS_AUTOSWITCH") && self->state)
         hunmin_state_set_autoswitch(self->state, 1);
+    if (self->state) (void)hunmin_state_prepare_candidates(self->state);
 }
 
 struct hunmin_state *hunmin_ibus_engine_state(HunminIbusEngine *engine) {

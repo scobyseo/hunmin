@@ -1309,6 +1309,7 @@ void hm_cand_on_reset(hunmin_buffered_preedit *l) {
     }
     clear_word_state(l->cand);
     clear_context(l->cand);
+    l->cand->suspended = false;
     hm_cand_invalidate(l);
 }
 

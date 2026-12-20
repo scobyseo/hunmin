@@ -28,8 +28,20 @@ void hunmin_suggestion_frontend_set_secure(int secure);
 void hunmin_suggestion_frontend_shutdown(void);
 /* The process session when the runtime switch is enabled (or NULL). */
 hunmin_suggestion_session *hunmin_suggestion_frontend_session(void);
-/* Runtime switch state (false when HUNMIN_SUGGESTION_ENABLED is unset/0). */
+/* Runtime switch state (false when the effective switch is OFF). */
 int hunmin_suggestion_frontend_enabled(void);
+/* Effective enabled state for a stored per-frontend opt-in under the env
+ * truth table: HUNMIN_SUGGESTION_ENABLED=0 -> OFF; nonempty not "0" -> ON;
+ * unset/empty -> stored. Pure: creates no session or file. */
+int hunmin_suggestion_frontend_effective(int stored_opt_in);
+/* Update the stored per-frontend switch and recompute effective state; OFF
+ * creates no file/directory and lets the session settle any pending round. */
+void hunmin_suggestion_frontend_set_opt_in(int stored_opt_in);
+/* In-process reset: clear pending session state and delete key/ring/state
+ * under the installation lock. Works while OFF and while secure. */
+int hunmin_suggestion_frontend_reset(void);
+/* Delete key/ring/state under the lock from any process (no session needed). */
+int hunmin_suggestion_frontend_reset_files_only(void);
 /* Register the engine state sink used by the runtime timer and ingest triggers. */
 void hunmin_suggestion_frontend_set_sink(const hunmin_suggestion_engine_sink *sink);
 /* Explicit ingest trigger (boundary/space, focus, close, mode switch,
@@ -45,12 +57,18 @@ int hunmin_suggestion_frontend_timer_tick(void);
 #define HUNMIN_SUGGESTION_HOOK_SHUTDOWN() hunmin_suggestion_frontend_shutdown()
 #define HUNMIN_SUGGESTION_HOOK_TIMER_TICK() hunmin_suggestion_frontend_timer_tick()
 #define HUNMIN_SUGGESTION_HOOK_INGEST() hunmin_suggestion_frontend_ingest()
+#define HUNMIN_SUGGESTION_HOOK_SET_OPT_IN(v) hunmin_suggestion_frontend_set_opt_in(v)
+#define HUNMIN_SUGGESTION_HOOK_RESET() hunmin_suggestion_frontend_reset()
+#define HUNMIN_SUGGESTION_HOOK_RESET_FILES_ONLY() hunmin_suggestion_frontend_reset_files_only()
 #else
 #define HUNMIN_SUGGESTION_HOOK_SECURE(v) ((void)0)
 #define HUNMIN_SUGGESTION_HOOK_SHUTDOWN() ((void)0)
 #define HUNMIN_SUGGESTION_FRONTEND_TIMER_MS 15000
 #define HUNMIN_SUGGESTION_HOOK_TIMER_TICK() ((void)0)
 #define HUNMIN_SUGGESTION_HOOK_INGEST() ((void)0)
+#define HUNMIN_SUGGESTION_HOOK_SET_OPT_IN(v) ((void)0)
+#define HUNMIN_SUGGESTION_HOOK_RESET() ((void)0)
+#define HUNMIN_SUGGESTION_HOOK_RESET_FILES_ONLY() ((void)0)
 #endif
 
 #ifdef __cplusplus

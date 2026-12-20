@@ -1,0 +1,139 @@
+/*
+ * SPDX-FileCopyrightText: 2026 hunmin contributors
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ *
+ * candidate_frontend.h - shared frontend glue for FE24 candidate offers and the
+ * fcitx5/IBus candidate surfaces (issue #462, docs/DESIGN-LINUX-CANDIDATE.md).
+ *
+ * The module owns the one candidate view per layer/context (owner, rows,
+ * cursor, suspend bookkeeping), FE24 presentation refresh, key-action routing
+ * and (under HUNMIN_SUGGESTION_RECORD) the FE25 offer-writer hook. It stores
+ * no raw word buffers and no typed-key counter (FE3); those come from the
+ * engine as borrowed pointers (candidate_typed_word / typed_key_count).
+ */
+#ifndef HUNMIN_CANDIDATE_FRONTEND_H
+#define HUNMIN_CANDIDATE_FRONTEND_H
+
+#include <stdint.h>
+
+#include <hunmin.h>
+
+#include "candidate_view.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct hunmin_candidate_frontend hunmin_candidate_frontend;
+
+typedef struct hunmin_candidate_host {
+    void *user;
+    /* Deliver precomposed commit text to the client (non-empty text only). */
+    void (*deliver)(void *user, const char *text);
+    /* The candidate window changed: open=1 publish the current view, open=0
+     * clear it (and refresh preedit/UI). */
+    void (*window_changed)(void *user, int open);
+    /* Hanja session operations (owner HANJA). */
+    int (*hanja_is_conversion_active)(void *user);
+    /* 1 = handled and still open/reopened, 0 = finished/closed, -1 = failed. */
+    int (*hanja_commit_row)(void *user, int row);
+    /* Left/Right match-length step; returns 1 when handled. */
+    int (*hanja_step)(void *user, int direction);
+    void (*hanja_finish)(void *user);
+    void (*hanja_close)(void *user);
+    /* Attempt to open Hanja (forward or reverse); returns 1 opened. On success
+     * the callback populates the shared view via hunmin_candidate_frontend_begin_rows/add_row. */
+    int (*hanja_open)(void *user);
+    int page_size; /* host page ceiling: fcitx5 10, IBus 9 */
+} hunmin_candidate_host;
+
+/* Create/destroy one frontend state (registers in the process registry for
+ * opt-in/reset coordination). host is copied. */
+hunmin_candidate_frontend *hunmin_candidate_frontend_new(const char *frontend_id,
+                                                        const hunmin_candidate_host *host);
+void hunmin_candidate_frontend_free(hunmin_candidate_frontend *cf);
+
+/* Bind the layer this state owns and apply candidate options. */
+void hunmin_candidate_frontend_bind_layer(hunmin_candidate_frontend *cf,
+                                          hunmin_buffered_preedit *layer);
+hunmin_buffered_preedit *hunmin_candidate_frontend_layer(const hunmin_candidate_frontend *cf);
+void hunmin_candidate_frontend_set_latin_layout(hunmin_candidate_frontend *cf,
+                                                const char *latin_layout);
+/* Configure candidate presentation/record options. max is clamped 1..8;
+ * min_margin_milli < 0 becomes 0. Disabling closes a stale FE24 window while
+ * leaving Hanja/FE21 untouched. */
+void hunmin_candidate_frontend_configure(hunmin_candidate_frontend *cf, int enabled,
+                                         int max, int min_margin_milli, int offer_record);
+int hunmin_candidate_frontend_enabled(const hunmin_candidate_frontend *cf);
+
+/* Warm the engine candidate data for a layout pair off the key path. */
+int hunmin_candidate_warm_probe(hunmin_ctx *ctx, const char *layout, const char *latin,
+                                int max, int min_margin_milli);
+
+/* Apply options to the bound layer and prepare the data off the key path.
+ * Returns 1 ready, 0 absent/failed/disabled. */
+int hunmin_candidate_frontend_prepare(hunmin_candidate_frontend *cf);
+/* Refresh/present the FE24 list from the engine and write an FE25 offer round
+ * when enabled. Returns shown row count (0 when closed/absent). */
+int hunmin_candidate_frontend_refresh(hunmin_candidate_frontend *cf);
+
+/* View accessors. */
+const hunmin_candidate_view *hunmin_candidate_frontend_view(const hunmin_candidate_frontend *cf);
+int hunmin_candidate_frontend_candidates_open(const hunmin_candidate_frontend *cf);
+void hunmin_candidate_frontend_begin_rows(hunmin_candidate_frontend *cf,
+                                          hunmin_candidate_owner owner);
+int hunmin_candidate_frontend_add_row(hunmin_candidate_frontend *cf, const char *text,
+                                      const char *detail, int candidate_index, int consumed);
+void hunmin_candidate_frontend_set_cursor(hunmin_candidate_frontend *cf, int cursor);
+void hunmin_candidate_frontend_notify_window(hunmin_candidate_frontend *cf, int open);
+
+/* Key/event routing. */
+/* HUNMIN_KEY_CANDIDATE: 1 consumed, 0 declined to client (FE24 Left/Right). */
+int hunmin_candidate_frontend_handle_candidate_key(hunmin_candidate_frontend *cf,
+                                                   const hunmin_key_event *ev);
+/* HUNMIN_KEY_CANDIDATE_SELECT: 1 handled, 0 stale (caller reclassifies). */
+int hunmin_candidate_frontend_handle_select_key(hunmin_candidate_frontend *cf);
+/* Tap/click on view row index: 1 handled (committed/reopened), 0 stale/failed. */
+int hunmin_candidate_frontend_select_row(hunmin_candidate_frontend *cf, int row);
+/* Hanja trigger (F9 in fcitx5, Hangul_Hanja/Control_R in IBus): 1 consumed,
+ * 0 pass-through. Handles settle/suspend/open-failure-unsuspend per design §3.3. */
+int hunmin_candidate_frontend_toggle_hanja(hunmin_candidate_frontend *cf);
+
+/* Per-key lifecycle helpers. observed_final_word is a borrowed engine string
+ * (commitment normal form) valid for the call; NULL means unobserved. */
+void hunmin_candidate_frontend_hide_view(hunmin_candidate_frontend *cf);
+void hunmin_candidate_frontend_clear_view(hunmin_candidate_frontend *cf);
+void hunmin_candidate_frontend_after_feed(hunmin_candidate_frontend *cf,
+                                          const char *observed_final_word,
+                                          int word_ended, int mode_changed);
+void hunmin_candidate_frontend_dismiss(hunmin_candidate_frontend *cf,
+                                       const char *observed_word);
+void hunmin_candidate_frontend_boundary(hunmin_candidate_frontend *cf,
+                                        const char *observed_word);
+void hunmin_candidate_frontend_language_switched(hunmin_candidate_frontend *cf);
+void hunmin_candidate_frontend_focus_clear(hunmin_candidate_frontend *cf,
+                                           const char *observed_word_or_null);
+void hunmin_candidate_frontend_suspend(hunmin_candidate_frontend *cf, int suspended);
+/* Clear local round/view without writing (secure entry / reset paths). */
+void hunmin_candidate_frontend_clear_local(hunmin_candidate_frontend *cf);
+/* Reset/suspend helper for adapter reset/rebuild paths. */
+void hunmin_candidate_frontend_reset_local(hunmin_candidate_frontend *cf);
+
+/* Process-level coordination (registry of every live frontend state). */
+/* Recompute opt-in under the env/stored truth table; a live ON->OFF transition
+ * settles an open round via round boundary with the observed word before
+ * disabling writes. Returns effective enabled state. */
+int hunmin_candidate_process_set_opt_in(int stored_opt_in);
+/* Clear every live helper's view/round and candidate context ring without
+ * writing, then reset key/ring/state files under the lock. */
+int hunmin_candidate_process_reset(void);
+int hunmin_candidate_process_reset_files_only(void);
+/* IBus reset nonce coordinator: records the startup baseline and runs one
+ * process-wide reset when a newer nonce is observed. Returns 1 on reset. */
+int hunmin_candidate_process_handle_reset_nonce(uint32_t nonce, int startup);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* HUNMIN_CANDIDATE_FRONTEND_H */
