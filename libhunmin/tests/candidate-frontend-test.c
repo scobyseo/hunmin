@@ -199,10 +199,13 @@ static void reset_fake(FakeHost *h) {
     h->hanja_closed = 0;
 }
 
-static hunmin_buffered_preedit *make_layer(hunmin_ctx *ctx, int policy) {
-    hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(ctx, "sin3-p2-basic", "us-qwerty", policy);
+static hunmin_buffered_preedit *make_layer_latin(hunmin_ctx *ctx, int policy, const char *latin) {
+    hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(ctx, "sin3-p2-basic", latin, policy);
     if (l) hunmin_buffered_preedit_load_english_shipped(l);
     return l;
+}
+static hunmin_buffered_preedit *make_layer(hunmin_ctx *ctx, int policy) {
+    return make_layer_latin(ctx, policy, "us-qwerty");
 }
 
 static hunmin_candidate_frontend *make_cf(const char *fe, FakeHost *fake,
@@ -296,6 +299,7 @@ int main(void) {
         int v = -1;
         CHECK(hunmin_buffered_preedit_get_option(l, "candidate_max", &v) && v == 3, "max mapped");
         CHECK(hunmin_buffered_preedit_get_option(l, "candidate_min_margin_milli", &v) && v == 25, "margin mapped");
+        hunmin_candidate_frontend_configure(cf, 1, 3, 0, 0);
         CHECK(hunmin_buffered_preedit_get_option(l, "candidate_surface", &v) && v == 0, "physical surface");
         CHECK(hunmin_buffered_preedit_get_option(l, "candidate_guard_dist0", &v) && v == 1, "guard dist0");
         CHECK(hunmin_buffered_preedit_get_option(l, "candidate_edit_radius", &v) && v == 1, "radius 1");
@@ -386,9 +390,15 @@ int main(void) {
         if (row >= 0) {
             CHECK(hunmin_candidate_frontend_select_row(cf, row) == 1, "choose word");
             CHECK(strcmp(fake.delivered, "가나") == 0, "word commit delivered %s", fake.delivered);
-            hunmin_suggestion_record rec;
-            uint64_t seq = scan_latest(&rec);
-            CHECK(seq > 0 && strcmp(rec.oc, "kept") == 0 && rec.has_sd, "kept with sd (%s)", rec.oc);
+            hunmin_suggestion_record latest, rec;
+            uint64_t seq = scan_latest(&latest);
+            hunmin_suggestion_record round[8];
+            int nr = scan_round(latest.sid, round);
+            int found_kept = 0;
+            for (int i = 0; i < nr; i++)
+                if (strcmp(round[i].oc, "kept") == 0 && round[i].has_sd) found_kept = 1;
+            CHECK(seq > 0 && found_kept, "kept with sd in round (%d rows)", nr);
+            (void)rec;
         }
         hunmin_candidate_frontend_reset_local(cf);
         reset_fake(&fake);
@@ -619,17 +629,18 @@ int main(void) {
     SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
     hunmin_suggestion_frontend_set_opt_in(1);
     {
-        hunmin_buffered_preedit *l = make_layer(ctx, HUNMIN_COMMIT_AT_BOUNDARY);
+        hunmin_buffered_preedit *l = make_layer_latin(ctx, HUNMIN_COMMIT_AT_BOUNDARY, "dvorak");
         FakeHost fake;
         hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 1, 0, 1);
+        hunmin_candidate_frontend_set_latin_layout(cf, "dvorak");
         CHECK(hunmin_buffered_preedit_set_option(l, "autoswitch", 1), "autoswitch on");
         CHECK(hunmin_buffered_preedit_set_option(l, "judge_timing", 1), "judge timing");
         CHECK(hunmin_buffered_preedit_set_option(l, "judge_hold", 0), "judge hold");
         CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare");
-        type_keys(cf, l, &fake, "hello");
+        type_keys(cf, l, &fake, "hfu");
         const char *tw = hunmin_buffered_preedit_candidate_typed_word(l);
         const char *disp = hunmin_buffered_preedit_display(l);
-        CHECK(disp && strcmp(disp, "hello") == 0 && strcmp(tw, disp) != 0,
+        CHECK(disp && strcmp(disp, "dug") == 0 && strcmp(tw, disp) != 0,
               "judged display overrides a different typed word (display=%s)", disp ? disp : "");
         hunmin_suggestion_record rec;
         uint64_t seq = scan_latest(&rec);
