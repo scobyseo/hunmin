@@ -66,7 +66,7 @@ proposals for the implementation task.
 | symbol | contract |
 |---|---|
 | `int hunmin_buffered_preedit_candidate_prepare(hunmin_buffered_preedit *l)` | Load/prepare the candidate data and models for the active layout/surface if present; returns 1 ready, 0 absent/failed; changes no composing state and never runs on the key path unless called there. |
-| `int hunmin_buffered_preedit_candidate_refresh(hunmin_buffered_preedit *l)` | Decode the current composing word from the recorded reliable keys and the active layout/surface. Fills the layer list and returns its size: 0 when no composing key, no data, `keys_unreliable`, invalid key log, active Hanja/FA21 session, or suppressed. Does not change composing text, engine state or delivered text. Cached until the next invalidating call. |
+| `int hunmin_buffered_preedit_candidate_refresh(hunmin_buffered_preedit *l)` | Decode the current composing word from the recorded reliable keys and the active layout/surface. Fills the layer list and returns its size: 0 when no composing key, no data, `keys_unreliable`, invalid key log, active Hanja/FE21 session, or suppressed. Does not change composing text, engine state or delivered text. Cached until the next invalidating call. |
 | `int hunmin_buffered_preedit_candidate_count(const hunmin_buffered_preedit *l)` | Size of the last refreshed list; 0 before refresh or after an invalidating call. |
 | `const char *hunmin_buffered_preedit_candidate_text(const hunmin_buffered_preedit *l, int i)` | Word from the stored lexicon text converted to the engine's commitment normal form (conjoining jamo), never a per-candidate replay; frontends apply `hunmin_text_precompose` as for commit text, so FE1 holds. Layer string lifetime rule. |
 | `const char *hunmin_buffered_preedit_candidate_kind(const hunmin_buffered_preedit *l, int i)` | `"completion"` (typed key sequence is a prefix of the candidate) or `"correction"` (differs) — the FE25 offer kind. One entry per word; a word in both pools keeps the completion reading. |
@@ -416,7 +416,8 @@ and are not assumed here.
   sequence for different words is a build/doctor error (a key sequence replays to one
   rendered word under a layout). One canonical sequence per word is chosen by §3.1's
   deterministic preference. Word ids index the shared word table; context entries
-  reference those ids; adding a layout needs only a key index and error file.
+  reference those ids; adding a layout needs only a key index, error model and its
+  `ranking.json` profiles.
 - Doctor/schema gate: add `candidate` to `DATA_DIRS` and `check_terms` in
   `tools/doctor.py` (meta/licence provenance like other dirs) and validate
   mechanically without scoring: magic/version, sorted/unique key bytes, every token
@@ -727,8 +728,8 @@ records the shipped artifact's measured sizes.
    criteria and cold/warm load measurements must be recorded before FE24 closure.
 6. **Other layouts and English:** only `sin3-p2-basic` (physical) and `dubeolsik`
    (on-screen) are served first; physical dubeolsik (a shipped layout) and other
-   Hangul layouts return no candidates until error-model/key-index data is added as a
-   data task (not code); English completion was not measured or included
+   Hangul layouts return no candidates until key-index, error-model and ranking-profile
+   data is added as a data task (not code); English completion was not measured or included
    (`us-qwerty` has no composition).
 7. **Personal-state ABI and hashing:** the provider handle/callback shape and keyed
    hash handling are proposed and must be finalized with #428's schema/security
@@ -746,7 +747,7 @@ remains.
 | item | resolution in this revision |
 |---|---|
 | B1 syllable-boundary filter | §2.4 defines `client_prefix` + `held_from_key`, complete-syllable eligibility (candidate begins with exact delivered syllable sequence; `가`/`각` rejected, `가`/`가나` remainder replaces held span, empty remainder clears preedit), mid-syllable prefix rejected, and explicit tests. |
-| B2 TSF interim | §2.4 tracks client-delivered text from `take_word()`, `word_cap` flush and syllable commits; refresh decodes held remainder only; `choose` never rewrites document text; no-held-text returns empty list; tests added. |
+| B2 TSF interim | §2.4 tracks client-delivered text from `take_word()`, `word_cap` flush and syllable commits; search uses the whole-word `word_keys` sequence while `client_prefix` filters eligibility and `held_from_key` bounds the replacement span only; `choose` never rewrites document text; no-held-text returns empty list; tests added. |
 | B3 boundary-literal shapes | §3.3, §5 and §2.2 remove `boundary_literal` from live API/cause/tests; the digit/space grid edges stay evaluation-only data marked `live:false`; live recovery requires a maintainer/requirement ruling listed in §8. |
 | B4 M1 context, empty prefix, FE23 | §2.1 defines a bounded in-memory last-two-word ring updated on same-document boundary commits and cleared by reset, `candidate_context_clear`, layout/mode/language change, external text and focus/document change per FE23; §2.2 adds `candidate_context_clear`; §3.3/§7.3 make live empty-prefix offers return 0 and keep empty-prefix evaluation offline only; context tests added. |
 | B5 API/record contradictions | §2.2/§6 freeze one feature vocabulary (`frequency`, `recent`, `context`, `edit_cost`, `distance0`), add `candidate_score`/`candidate_margin`, define one disjoint guard-bit set (`DIST0_FIRST_ACTIVE=1`, `DIST0_FIRST_ENTRY=2`, `SUPPRESS_VALID_ACTIVE=4`), define cause enum with `insertion`, define first-error positions, remove `h`, define model_version/out-of-range behaviour and the full invalidation list. |
