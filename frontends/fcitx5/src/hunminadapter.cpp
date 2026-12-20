@@ -477,6 +477,9 @@ public:
         if (preedit_) {
             hunmin_buffered_preedit_reset(preedit_);
         }
+        if (conversion_) {
+            hunmin_conversion_cancel(conversion_);
+        }
         candidateReverse_ = false;
         candidateSource_.clear();
         if (!shown.empty()) {
