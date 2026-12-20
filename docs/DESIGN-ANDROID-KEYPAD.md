@@ -295,12 +295,16 @@ backspace, configurable 키/음절/단어/전체.
   platform actions, no surrounding-text read — I9):
   - KEY: the backspace key's own path.
   - SYLLABLE: jamo-by-jamo DEL against the composing display, STOPPING when
-    the last syllable is gone (measured: ㅎ곈디 → ㅎ곈ㄷ → ㅎ곈). The jamo cap is
-    NFD of the last syllable; the stop condition is the display losing that
-    whole character. One DEL too many used to commit the buffered word and
-    delete into it; since FE18 (#332, docs/SPEC-FRONTEND.md §FE18) that DEL
-    edits the layer's word instead, so the guard is no longer load-bearing — it
-    stays because SYLLABLE must remove one syllable, not the whole word.
+    the target is gone (measured: ㅎ곈디 → ㅎ곈ㄷ → ㅎ곈). `DeleteUnit.syllableDeleteTarget`
+    is the pure decision: a trailing bare consonant jamo after a complete
+    syllable (`한ㄴ`, the #400 representative shape) takes that jamo and the
+    preceding complete syllable together in one action; otherwise one display
+    character is removed as before (KP14). The jamo bound is the NFD sum of the
+    removed characters; the stop condition is the display reaching that target.
+    One DEL too many used to commit the buffered word and delete into it; since
+    FE18 (#332, docs/SPEC-FRONTEND.md §FE18) that DEL edits the layer's word
+    instead, so the guard is no longer load-bearing — it stays because SYLLABLE
+    must remove one syllable, not the whole word.
   - WORD: `reset()` drops the buffered word when composing; else Ctrl+DEL to
     the app (its own word-delete).
   - ALL: `reset()` + Ctrl+A + DEL as key events through the same queue.
@@ -311,10 +315,15 @@ backspace, configurable 키/음절/단어/전체.
   `hunmin.xml` (`swipe_left_delete`), read by the gesture and shown by the
   window through the same `ImeSettings` bus as the other rows. Default KEY
   (least destructive) — provisional.
-- **Verification**: the unit tier pins the gesture decision table and the unit vocabulary;
-  E2E swipes a real keycap per unit (KEY: ㅎ곈디 → ㅎ곈ㄷ; WORD: the composing
-  word dropped; ALL: a committed field cleared) and asserts the settings row
-  and its four choices.
+- **Verification**: the unit tier pins the gesture decision table, the unit
+  vocabulary and the #400 SYLLABLE target (한ㄴ → empty, 안녕 → 안); E2E swipes a
+  real keycap per unit (KEY: ㅎ곈디 → ㅎ곈ㄷ; SYLLABLE: 한ㄴ → empty and 안녕 → 안;
+  WORD: the composing word dropped; ALL: a committed field cleared) and asserts
+  the settings row and its four choices. The `ui: delete` record carries
+  `unit`, `path`, `chars_before`, `chars_after`, `dels_sent` and
+  `last_char_jamo`; `tools/time-attribution.py` reports `delete_actions` per
+  unit/path (crossed vs stopped after a bare-consonant state) so a real
+  SYLLABLE capture can answer whether B resolved the pattern.
 
 ## 12. KP16 — the hint is a promise about the shift result
 

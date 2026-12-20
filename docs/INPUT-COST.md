@@ -26,7 +26,7 @@ Two files in the app's `files/`:
 | file | what it holds |
 |---|---|
 | `e3.trace` | one line per key the ADAPTER saw: `base`, `char`, `commit`, `preedit`, `consumed`, `t`, `judged`/`mode` |
-| `ui.trace` | one line per keycap PRESS (`ui: press`), per gesture decision, symbol commit, page transition, shift change |
+| `ui.trace` | one line per keycap PRESS (`ui: press`), per gesture decision, delete action (`ui: delete`), symbol commit, page transition, shift change |
 
 `ui: press` is what makes a **press that produced nothing** visible (KP25): the
 line is written AFTER the outcome is known, so it carries `outcome` (`engine` /
@@ -37,6 +37,20 @@ answer countable (`outcome: none`) instead of unattributable. That gap was
 measured on the first real session (107 of 1,142 presses, 9.4 %, 2026-12-04,
 #367) and its log predates the record, so it is a measurement of the gap, not a
 before/after with the record in place.
+
+**Delete action records (`ui: delete`, #400).** One line per delete action in
+the configured unit and path (`unit` key/syllable/word/all, `path` tap/
+swipe_left/long_press): `chars_before` and `chars_after` are the composing
+display's LENGTHS only, `dels_sent` is the number of DEL key events the action
+sent, and `last_char_jamo` is the jamo count of the last display character (`0`
+for the backspace tap path). A swipe-left delete has no `ui: press` record, so
+`ui: delete` is where the SYLLABLE path appears; `tools/time-attribution.py`
+reports these under `delete_actions` by unit/path (including
+`crossed_after_bare_consonant_state` = one action removed 2+ display characters
+after a complete-syllable + bare-consonant preedit, and
+`stopped_after_one_after_bare_consonant_state`). That is the measurement C for
+the #400 SYLLABLE ruling; a real SYLLABLE capture needs
+`meta.settings.delete_unit: "syllable"`.
 
 **One session and one clock.** Both sinks write the same `meta.started` (the
 session id) and every event carries `t`, milliseconds from one monotonic origin

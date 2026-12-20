@@ -522,6 +522,20 @@ to the app; ALL clears the composition and sends Ctrl+A then DEL as key events
 least destructive) — provisional, the maintainer may choose another. The
 setting lives in the settings window's 키패드 section.
 
+SYLLABLE ruling (#400, 2026-12-19, candidate B with measurement C, verbatim):
+
+> "B와 C를 함께 하자. B로 해소될 것으로 생각하고 있지만, 그게 사실인지는 네가
+> 파악할 수 있어야지."
+
+So when the last unit of the composing display is a trailing bare consonant
+jamo after a complete Hangul syllable (the measured `한ㄴ` shape), one SYLLABLE
+action removes that jamo and the preceding complete syllable together; a
+complete syllable with no such trailing bare jamo still removes one syllable.
+The `ui: delete` record carries `chars_before`/`chars_after`/`dels_sent` so a
+real SYLLABLE capture (`meta.settings.delete_unit: "syllable"`) can show
+whether an action crossed (`chars_before - chars_after >= 2`) and whether the
+pattern was resolved.
+
 Also recorded (maintainer, 2026-11-22, verbatim): "long-press도 swipe-up도
 동작하지 않아." — measured fact: those gestures are #312's scope and are not
 wired; KP13 draws their hints. This entry does not pull #312 forward; it records
@@ -971,3 +985,31 @@ centroids, spread and near-edge share are `docs/TOUCH-GEOMETRY.md` §1.
   shifting hit areas from the measured centroids. That is a design proposal with
   its own gate — `docs/PLAN-0.5.md` row `P05-KEY-GEOM`, where the idea, the
   evidence it needs and the per-user/per-device question are recorded.
+
+### KP27. The on-screen keyboard candidate model: word completions, extended with typo-corrected candidates (REQUESTED)
+
+The maintainer's requirement (2026-12-19, verbatim):
+
+> "입력 중에 오타가 있으면, 그것을 자동으로 보정한 단어를 후보로 제안해 주는 모델도
+> 필요해. 이건 온스크린 키보드에 꼭 필요한 기능이야."
+
+> "그 앞에 말한 자동완성 후보 목록을 위한 모델도 그 이슈에 포함해야지. 그 모델을
+> 확장해서 오타 보정 기능도 가졌으면 하는 거거든?"
+
+Stated direction: **one candidate model for the on-screen keyboard**. From the keys
+typed so far it proposes a short list of candidate words — the word the person is
+most likely typing (completion) and, when what is typed contains a typo, the
+corrected word. Typo correction is an extension of the same candidate model, not a
+separate mechanism.
+
+- **Offered, never applied.** The person keeps the keys they typed unless they choose
+  a candidate; an automatic replacement is not this requirement.
+- **What it does not decide:** when to show, how many candidates, how one is chosen,
+  and what selection does to the composing buffer are the open ruling of issue #308
+  (`docs/PLAN-0.5.md` row `P05-AC-GATE`). This requirement is the model that supplies
+  the candidates; the issue #456 measurements are input to that ruling.
+- **Cost is part of the requirement:** the model answers within the per-keystroke
+  latency budget, measured on a device, and its size and memory are measured.
+- **The requirement is recorded first**; the model, its design and its tests follow.
+  The physical-keyboard surface is a separate ruling (`docs/PLAN-0.5.md` row
+  `P05-TYPO`); the model itself is stated once and may serve both.

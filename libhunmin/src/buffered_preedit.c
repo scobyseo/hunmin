@@ -37,6 +37,17 @@
  * judged_display() may not show a judgement the guard would refuse. */
 #define JUDGE_MIN_KEYS 3
 
+/* FE18 word-mode state restoration (issue #458): the engine state that produced
+ * one committed syllable of `word`. Before a key that starts a new syllable, the
+ * engine commits the previous syllable into `word`; the record keeps the
+ * composition state (including its jamo stack and variant flag) so a BackSpace
+ * that empties the engine can re-open the last syllable without replaying keys.
+ * Only Hangul syllables with an engine state get a record; literals do not. */
+typedef struct {
+    size_t start, end; /* byte span in `word` */
+    hm_buf_t b;        /* engine composition state that rendered this syllable */
+} word_comp_state;
+
 struct hunmin_buffered_preedit {
     hunmin_ctx *ctx; /* borrowed: the caller owns the context */
     char *hangul_id; /* owned copies: a frontend's ids may be freed */
@@ -46,6 +57,15 @@ struct hunmin_buffered_preedit {
     hunmin_ic *ic;
     char *word; /* buffered word (UTF-8), only used in BUFFERED mode */
     size_t wordlen, wordcap;
+    word_comp_state *states; /* per committed syllable engine states, sorted by start */
+    size_t nstates, statecap;
+    /* FE18 issue #458 (lazy restore): the last consumed BackSpace emptied the
+     * engine while `word` still holds text. Keep the word as is (its finished
+     * syllables keep their old one-per-BackSpace granularity) until the next
+     * key: a BackSpace declines in the engine and pops `word`; any other key
+     * first re-opens the last syllable into the engine. Cleared whenever the
+     * word ends, is reset, or its layout changes. */
+    bool pending_restore;
     size_t cap; /* WORD_CAP by default; 0 = no cap (option "word_cap", ReqMode4) */
     char *commit_out; /* returned strings, owned, valid until the next call */
     size_t commitcap;
@@ -102,20 +122,50 @@ static bool reserve(char **buf, size_t *cap, size_t need) {
     return true;
 }
 
+static void word_states_truncate(hunmin_buffered_preedit *l, size_t cut) {
+    while (l->nstates && l->states[l->nstates - 1].start >= cut) l->nstates--;
+    if (l->nstates && l->states[l->nstates - 1].end > cut) l->nstates--;
+}
+
 static void word_clear(hunmin_buffered_preedit *l) {
     l->wordlen = 0;
+    l->nstates = 0;
+    l->pending_restore = false;
     if (l->word) l->word[0] = 0;
 }
 
 /* Append to the buffered word. An allocation failure drops the text rather
  * than half-inserting it; the word is a display/commit buffer, and a truncated
  * word would commit a wrong syllable. */
-static void word_append(hunmin_buffered_preedit *l, const char *s) {
-    if (!s || !*s) return;
+static bool word_append(hunmin_buffered_preedit *l, const char *s) {
+    if (!s || !*s) return false;
     size_t n = strlen(s);
-    if (!reserve(&l->word, &l->wordcap, l->wordlen + n + 1)) return;
+    if (!reserve(&l->word, &l->wordcap, l->wordlen + n + 1)) return false;
     memcpy(l->word + l->wordlen, s, n + 1);
     l->wordlen += n;
+    return true;
+}
+
+/* Append a commit string and remember the engine state that rendered its first
+ * Hangul syllable (offset/length within `s`). A literal commit has no state and
+ * passes state = NULL. */
+static void word_append_with_state(hunmin_buffered_preedit *l, const char *s, const hm_buf_t *state, size_t off, size_t len) {
+    if (!s || !*s) return;
+    const size_t old = l->wordlen;
+    if (!word_append(l, s)) return;
+    word_states_truncate(l, old); /* a stale record beyond the new tail cannot survive */
+    if (!state || !len || off + len > strlen(s)) return;
+    if (l->nstates == l->statecap) {
+        size_t cap = l->statecap ? l->statecap * 2 : 16;
+        word_comp_state *p = realloc(l->states, cap * sizeof *p);
+        if (!p) return;
+        l->states = p;
+        l->statecap = cap;
+    }
+    l->states[l->nstates].start = old + off;
+    l->states[l->nstates].end = old + off + len;
+    l->states[l->nstates].b = *state;
+    l->nstates++;
 }
 
 static void keys_clear(hunmin_buffered_preedit *l) { l->keylen = 0; }
@@ -182,8 +232,9 @@ static size_t word_char_end(const char *s, size_t len, size_t i) {
     return j + n3;
 }
 
-static bool word_pop_char(hunmin_buffered_preedit *l) {
-    if (!l->word || !l->wordlen) return false;
+/* Byte offset where the last frontend-visible character of `word` begins. */
+static size_t word_last_char_cut(const hunmin_buffered_preedit *l) {
+    if (!l->word || !l->wordlen) return 0;
     size_t end = l->wordlen;
     uint32_t c1 = 0, c2 = 0, c3 = 0;
     size_t p1 = word_prev_cp(l->word, end, &c1);
@@ -207,8 +258,16 @@ static bool word_pop_char(hunmin_buffered_preedit *l) {
             if (c2 == 0x115f) cut = p2;
         }
     }
+    return cut;
+}
+
+static bool word_pop_char(hunmin_buffered_preedit *l) {
+    if (!l->word || !l->wordlen) return false;
+    size_t cut = word_last_char_cut(l);
     l->wordlen = cut;
     l->word[cut] = 0;
+    word_states_truncate(l, cut);
+    l->pending_restore = false;
     return true;
 }
 
@@ -358,6 +417,17 @@ static const char *word_flush_half(hunmin_buffered_preedit *l) {
     memmove(l->word, l->word + half, l->wordlen - half);
     l->wordlen -= half;
     l->word[l->wordlen] = 0;
+    {
+        size_t keep = 0;
+        for (size_t i = 0; i < l->nstates; i++) {
+            word_comp_state *st = &l->states[i];
+            if (st->end <= half || st->start < half) continue;
+            st->start -= half;
+            st->end -= half;
+            l->states[keep++] = *st;
+        }
+        l->nstates = keep;
+    }
     keys_clear(l);
     return out;
 }
@@ -484,6 +554,7 @@ static void attach_ic(hunmin_buffered_preedit *l, const char *layout_id) {
      * the very next 한/영 press (toggle_language) silently drops it back to the
      * B3 default of OFF. The composition state does NOT travel -- that is the
      * boundary's job and it has already committed. */
+    l->pending_restore = false;
     const int autoswitch = l->ic ? l->ic->autoswitch : 0;
     if (l->ic) {
         hunmin_ic_free(l->ic);
@@ -542,6 +613,7 @@ void hunmin_buffered_preedit_free(hunmin_buffered_preedit *l) {
     free(l->hangul_id);
     free(l->latin_id);
     free(l->word);
+    free(l->states);
     free(l->commit_out);
     free(l->preedit_out);
     free(l->keys);
@@ -710,6 +782,166 @@ static size_t trailing_symbol_bytes(const char *s) {
     return i > run_start ? i - run_start : 0;
 }
 
+/* ------------------------------------------------- FE18 state restoration */
+/* Helpers for issue #458: remember the engine state behind a committed
+ * syllable, and put that exact state back when a consumed BackSpace empties
+ * the engine while `word` still holds text. The state is the whole hm_buf_t
+ * (cho/jung/jong, variant flag and jamo stack), not a re-parse of the text:
+ * P2 variant vowels and multi-jamo history are not recoverable from the
+ * rendered syllable alone. */
+
+/* Byte length of the first Hangul jamo group in `s`, filling cho/jung/jong
+ * (fillers CF/JF map to 0). 0 when `s` does not begin with conjoining jamo. */
+static size_t syllable_prefix(const char *s, ucschar *cho, ucschar *jung, ucschar *jong) {
+    *cho = *jung = *jong = 0;
+    if (!s || !*s) return 0;
+    const unsigned char *p = (const unsigned char *)s;
+    uint32_t cps[3] = {0, 0, 0};
+    size_t n = 0, total = 0;
+    while (n < 3) {
+        uint32_t cp;
+        size_t len = cp_next(p + total, &cp);
+        if (!len) break;
+        if (n == 0 && !hm_is_jamo((ucschar)cp)) return 0;
+        if (n == 1) {
+            if (hm_is_choseong(cps[0])) {
+                if (!hm_is_jungseong(cp)) break;
+            } else {
+                if (!hm_is_jongseong(cp)) break;
+            }
+        } else if (n == 2) {
+            if (!hm_is_jongseong(cp)) break;
+        }
+        cps[n] = cp;
+        total += len;
+        n++;
+        if (hm_is_jongseong(cps[n - 1])) break; /* jong ends the group */
+    }
+    if (!n) return 0;
+    if (hm_is_choseong(cps[0])) {
+        if (cps[0] != 0x115f) *cho = (ucschar)cps[0];
+        if (n > 1 && cps[1] != 0x1160) *jung = (ucschar)cps[1];
+        if (n > 2) *jong = (ucschar)cps[2];
+    } else if (hm_is_jungseong(cps[0])) {
+        if (cps[0] != 0x1160) *jung = (ucschar)cps[0];
+        if (n > 1) *jong = (ucschar)cps[1];
+    } else {
+        *jong = (ucschar)cps[0];
+    }
+    return total;
+}
+
+/* The state the engine's own BackSpace pop would leave (the split-commit path
+ * removes the same top entry before committing the syllable it shortened). */
+static hm_buf_t engine_pop_state(hm_buf_t b) {
+    if (b.index >= 0) {
+        ucschar popped = b.stack[b.index--];
+        if (b.index >= 0) {
+            ucschar pk = b.stack[b.index];
+            if (hm_is_choseong(popped)) b.cho = hm_is_choseong(pk) ? pk : 0;
+            else if (hm_is_jungseong(popped)) b.jung = hm_is_jungseong(pk) ? pk : 0;
+            else if (hm_is_jongseong(popped)) b.jong = hm_is_jongseong(pk) ? pk : 0;
+        } else {
+            b.cho = b.jung = b.jong = 0;
+            b.jvar = 0;
+        }
+    }
+    return b;
+}
+
+/* Recover the state that rendered the committed text `c`, given the engine
+ * state and preedit just before the key. Normal commit: the pre-key preedit is
+ * a prefix of `c` and the state is unchanged. Split commit (a final consonant
+ * moved to the next syllable): one stack entry was popped before save_commit;
+ * match that candidate against the leading jamo group of `c`. */
+static bool commit_state_for(const hm_buf_t *pre_b, const char *pre_before, const char *c, hm_buf_t *out, size_t *syl_len) {
+    if (!c || !*c) return false;
+    if (pre_before && *pre_before) {
+        size_t n = strlen(pre_before);
+        if (!strncmp(c, pre_before, n)) {
+            *out = *pre_b;
+            *syl_len = n;
+            return true;
+        }
+    }
+    ucschar cho = 0, jung = 0, jong = 0;
+    size_t n = syllable_prefix(c, &cho, &jung, &jong);
+    if (!n) return false;
+    if (pre_b->index >= 0) {
+        hm_buf_t cand = engine_pop_state(*pre_b);
+        if (cand.cho == cho && cand.jung == jung && cand.jong == jong) {
+            *out = cand;
+            *syl_len = n;
+            return true;
+        }
+    }
+    /* Last resort (romaja paths that mutate the syllable before committing):
+     * rebuild a minimal state from the rendered jamo. Keep jvar only when the
+     * vowel is unchanged. */
+    hm_buf_t cand;
+    memset(&cand, 0, sizeof cand);
+    cand.cho = cho;
+    cand.jung = jung;
+    cand.jong = jong;
+    cand.jvar = (pre_b->jung && pre_b->jung == jung) ? pre_b->jvar : 0;
+    cand.index = -1;
+    if (cho) cand.stack[++cand.index] = cho;
+    if (jung) cand.stack[++cand.index] = jung;
+    if (jong) cand.stack[++cand.index] = jong;
+    *out = cand;
+    *syl_len = n;
+    return true;
+}
+
+/* The last frontend-visible character of `word`, when it is a Hangul syllable
+ * with a saved engine state. A trailing literal has no record and is not
+ * restorable: the engine had no composition state for it. */
+static bool last_word_syllable_state(const hunmin_buffered_preedit *l, const word_comp_state **out, size_t *cut_out) {
+    if (!l->word || !l->wordlen || !l->nstates) return false;
+    const size_t cut = word_last_char_cut(l);
+    const word_comp_state *st = &l->states[l->nstates - 1];
+    if (st->end != l->wordlen || st->start != cut) return false;
+    *out = st;
+    *cut_out = cut;
+    return true;
+}
+
+/* Copy a saved syllable state into an engine and render its jamo as preedit
+ * (the saved text is already the engine's rendered UTF-8 for that syllable). */
+static void apply_syllable_state(hunmin_ic *ic, const char *text, size_t len, const hm_buf_t *b) {
+    ucschar pre[STR_CAP];
+    size_t pi = 0;
+    const unsigned char *p = (const unsigned char *)text;
+    size_t rem = len;
+    while (rem && pi < STR_CAP - 1) {
+        uint32_t cp;
+        size_t n = cp_next(p, &cp);
+        if (!n || n > rem) break;
+        pre[pi++] = (ucschar)cp;
+        p += n;
+        rem -= n;
+    }
+    pre[pi] = 0;
+    ic->b = *b;
+    memcpy(ic->preedit, pre, (pi + 1) * sizeof(ucschar));
+    ic->commit[0] = 0;
+}
+
+/* Re-open the last syllable of `word` into the engine (FE18, issue #458). Only
+ * a syllable with a saved state is moved; a trailing literal is left in the
+ * word because the engine had no composition state for it. */
+static bool restore_last_word_syllable(hunmin_buffered_preedit *l) {
+    const word_comp_state *st = NULL;
+    size_t cut = 0;
+    if (!last_word_syllable_state(l, &st, &cut)) return false;
+    apply_syllable_state(l->ic, l->word + cut, l->wordlen - cut, &st->b);
+    l->wordlen = cut;
+    l->word[cut] = 0;
+    l->nstates--;
+    l->pending_restore = false;
+    return true;
+}
+
 int hunmin_buffered_preedit_process_key(hunmin_buffered_preedit *l, uint32_t base, uint32_t shift, hunmin_key_result *out) {
     if (out) {
         out->consumed = 0;
@@ -718,12 +950,26 @@ int hunmin_buffered_preedit_process_key(hunmin_buffered_preedit *l, uint32_t bas
     }
     if (!l || !l->ic) return 0;
 
+    /* FE18 (issue #458) lazy restore: a BackSpace that emptied the engine left
+     * the last syllable in `word` pending. Another BackSpace must keep the old
+     * finished-syllable granularity (decline in the engine, then the layer pops
+     * one syllable), so only a non-BackSpace key re-opens it before normal key
+     * processing. The flag is cleared on both branches. */
+    if (l->pending_restore) {
+        const bool reopens = base != 0x08;
+        l->pending_restore = false;
+        if (reopens) (void)restore_last_word_syllable(l);
+    }
+
     /* The ic's composing text, copied BEFORE the key: it is invalidated by the
      * next hunmin_ic_* call, and the symbol test below compares against it. */
     char *pre_before = NULL;
-    if (l->commit_policy != HUNMIN_COMMIT_PER_SYLLABLE) {
+    hm_buf_t pre_b;
+    const bool word_mode = l->commit_policy != HUNMIN_COMMIT_PER_SYLLABLE;
+    if (word_mode) {
         const char *pb = hunmin_ic_preedit(l->ic);
         if (pb && *pb) pre_before = dup_or_null(pb);
+        pre_b = l->ic->b;
     }
 
     bool consumed = hunmin_ic_process_key(l->ic, base, shift);
@@ -735,13 +981,28 @@ int hunmin_buffered_preedit_process_key(hunmin_buffered_preedit *l, uint32_t bas
          * the delete commits nothing and is not recorded as a key. */
         l->keys_unreliable = true;
         set_commit(l, "");
+        /* FE18 (issue #458): if that delete emptied the engine's syllable while
+         * `word` still holds text, mark the last syllable for lazy restoration.
+         * Do NOT put its state back yet: the display already shows it from
+         * `word`, and a following BackSpace must still pop finished syllables
+         * one at a time from `word` as before. The next non-BackSpace key
+         * re-opens it before processing. */
+        if (word_mode) {
+            const char *pre = hunmin_ic_preedit(l->ic);
+            if ((!pre || !*pre) && l->wordlen) l->pending_restore = true;
+        }
     } else if (consumed) {
         const char *c = drain_engine_commit(l);
         bool ended_by_symbol = false;
         if (l->commit_policy == HUNMIN_COMMIT_PER_SYLLABLE) {
             set_commit(l, c); /* deliver the syllable now */
         } else {
-            word_append(l, c); /* hold it until the boundary */
+            hm_buf_t commit_state;
+            size_t syl_len = 0;
+            if (commit_state_for(&pre_b, pre_before, c, &commit_state, &syl_len))
+                word_append_with_state(l, c, &commit_state, 0, syl_len);
+            else
+                word_append(l, c); /* hold it until the boundary */
             /* ReqMode4: "A symbol is also a termination condition." The symbol stays
              * in the delivered text, and the judgement runs on the word BEFORE
              * it -- `음` judged and delivered, then `.` -- because the whole
@@ -758,6 +1019,7 @@ int hunmin_buffered_preedit_process_key(hunmin_buffered_preedit *l, uint32_t bas
                     sym[symlen] = 0;
                     l->wordlen -= symlen;
                     l->word[l->wordlen] = 0;
+                    word_states_truncate(l, l->wordlen);
                     const char *word = boundary(l, true);
                     size_t n = strlen(word);
                     char *both = malloc(n + symlen + 1);
@@ -793,6 +1055,7 @@ int hunmin_buffered_preedit_process_key(hunmin_buffered_preedit *l, uint32_t bas
         (void)boundary(l, true);
     }
 
+    free(pre_before);
     if (out) {
         out->consumed = consumed ? 1 : 0;
         out->commit = l->commit_out ? l->commit_out : "";
@@ -810,6 +1073,12 @@ int hunmin_buffered_preedit_peek_key(const hunmin_buffered_preedit *l, uint32_t 
     hunmin_ic copy = *l->ic;
     copy.ext8 = NULL;
     copy.extcap = 0;
+    if (l->pending_restore && base != 0x08) {
+        const word_comp_state *st = NULL;
+        size_t cut = 0;
+        if (last_word_syllable_state(l, &st, &cut))
+            apply_syllable_state(&copy, l->word + cut, l->wordlen - cut, &st->b);
+    }
     return hunmin_ic_process_key(&copy, base, shift) ? 1 : 0;
 }
 

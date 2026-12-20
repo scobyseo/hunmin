@@ -20,7 +20,14 @@ only thing standing between the layer and a different delivery.
 it. `tests/golden/judgement-r8.jsonl` is driven too, as pairs: for every case
 whose corpus entry says the judgement switches, the same keys with `autoswitch`
 0 must deliver what the engine delivers (ReqMode15), and the switch itself is the
-control -- a case that no longer switches fails rather than being skipped. It exists because a check that runs a GLOBBED corpus has one failure mode a
+control -- a case that no longer switches fails rather than being skipped. The
+engine `--check` corpus and the per-syllable policy remain the exact oracle.
+After a FE18/#458 BackSpace compose the word-commit boundary layer is allowed
+to differ from the engine-only path (2026-12-20 FE5 ruling,
+`docs/SPEC-MODES.md §ReqMode14`); there it is compared against the same
+boundary layer with the autoswitch feature absent (no second language, no
+English data), and through a case's first BackSpace it is compared against the
+engine too. It exists because a check that runs a GLOBBED corpus has one failure mode a
 green run cannot show: a file that silently stops being driven. So every globbed
 file must appear in the tool's own "OK <path>" line, and the exclusions below are
 named with the test that covers them instead — an exclusion without a home is

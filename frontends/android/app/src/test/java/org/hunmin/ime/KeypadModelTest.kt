@@ -669,6 +669,28 @@ class KeypadModelTest {
         assertEquals(DeleteUnit.KEY, DeleteUnit.of("bogus"))
     }
 
+    @Test
+    fun `syllable delete crosses a trailing bare consonant into the preceding syllable`() {
+        // #400 ruling (2026-12-19, B): the measured 한ㄴ shape is a complete
+        // syllable followed by a bare consonant jamo. One SYLLABLE action
+        // removes both; an ordinary syllable still loses only itself.
+        assertEquals("", DeleteUnit.syllableDeleteTarget("한ㄴ"))
+        assertEquals("대", DeleteUnit.syllableDeleteTarget("대한ㄴ"))
+        assertEquals("안", DeleteUnit.syllableDeleteTarget("안녕"))
+        assertEquals("", DeleteUnit.syllableDeleteTarget("한"))
+        assertEquals("", DeleteUnit.syllableDeleteTarget("ㄴ"))
+        assertEquals("a", DeleteUnit.syllableDeleteTarget("aㄴ"))
+        assertEquals("", DeleteUnit.syllableDeleteTarget("한ㄴㄱ"))
+        // conjoining jamo in the same role (the pattern the engine emits when
+        // a preedit is decomposed) crosses too; a trailing non-consonant does not.
+        assertEquals("", DeleteUnit.syllableDeleteTarget("한\u1102"))
+        assertEquals("한", DeleteUnit.syllableDeleteTarget("한ㅏ"))
+        assertEquals(1, DeleteUnit.lastCharJamoCount("한ㄴ"))
+        assertEquals(3, DeleteUnit.lastCharJamoCount("안녕"))
+        assertEquals(4, DeleteUnit.syllableDeleteDelBound("한ㄴ"))
+        assertEquals(3, DeleteUnit.syllableDeleteDelBound("안녕"))
+    }
+
     // ------------------------------------------------------------ KP12 visibility
 
     @Test

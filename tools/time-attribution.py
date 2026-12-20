@@ -55,6 +55,11 @@ THE RULES.
                 with outcome engine, so the record cannot show it.
   unanswered    a press whose outcome is forwarded or none, and whether a
                 delete follows within the next N presses.
+  delete actions one `ui: delete` record per configured delete unit/path
+                (including swipe-left SYLLABLE, which has no ui:press record):
+                chars removed, DELs sent, and whether a bare-consonant state
+                was followed by a crossed (characters removed >= 2) or
+                one-character action.
 
 USAGE
   tools/time-attribution.py --engine e3.trace --ui ui.trace --out DIR
@@ -632,8 +637,11 @@ def analyse(engine_recs, ui_recs, idle_ms: list[int], seam: float, windows: list
     pattern = {"onsets_bare_consonant_after_syllables": 0, "incidents": 0,
                "of_which_two_or_more_syllables": 0,
                "of_which_an_unanswered_press_between_onset_and_reaction": 0}
+    delete_action_records = 0
+    delete_action_rows: dict[str, dict] = {}
     for sess in paired:
         ui_rows = [(n, r) for s in sess["ui"] for n, r in s["rows"] if is_press(r)]
+        all_ui_rows = [(n, r) for s in sess["ui"] for n, r in s["rows"]]
         eng_rows = [(n, r) for s in sess["engine"] for n, r in s["rows"] if is_engine(r)]
         inv["engine_events"] += len(eng_rows)
         inv["engine_events_with_judged"] += sum(1 for _, r in eng_rows if "judged" in r)
@@ -735,6 +743,62 @@ def analyse(engine_recs, ui_recs, idle_ms: list[int], seam: float, windows: list
                     c["ms"] += v["ms"]
                     agg["per_session_median_ms"].setdefault(cls, []).append(v["ms"])
                     agg["per_session_share"].setdefault(cls, []).append(v["share_of_active"])
+
+        # #400 C: `ui:delete` is one delete ACTION in its configured unit. A
+        # swipe-left delete has no ui:press record, so this is the only place
+        # the capture shows what the SYLLABLE path did. The last ui:press
+        # preedit before the action classifies the state it started from; a
+        # delete clears that known state (a repeated swipe has no press record
+        # between, so it is not guessed into another bare-consonant state).
+        last_preedit: str | None = None
+        last_press_t: float | None = None
+        for n, r in all_ui_rows:
+            ui_kind = r.get("ui")
+            if ui_kind in ("press", "tap"):
+                if isinstance(r.get("preedit"), str):
+                    last_preedit = r["preedit"]
+                rt = _t(r)
+                if rt is not None:
+                    last_press_t = rt
+            elif ui_kind == "delete":
+                unit = str(r.get("unit", ""))
+                path = str(r.get("path", ""))
+                key = f"{unit}/{path}"
+                row = delete_action_rows.setdefault(key, {
+                    "actions": 0, "chars_removed": {}, "dels_sent": {},
+                    "last_char_jamo": {},
+                    "after_bare_consonant_state": 0,
+                    "crossed_after_bare_consonant_state": 0,
+                    "stopped_after_one_after_bare_consonant_state": 0,
+                    "crossed_without_bare_consonant_state": 0,
+                    "delay_from_last_press_ms": [],
+                })
+                delete_action_records += 1
+                row["actions"] += 1
+                cb, ca = r.get("chars_before"), r.get("chars_after")
+                removed = (cb - ca) if isinstance(cb, int) and isinstance(ca, int) else None
+                if removed is not None:
+                    b = str(removed) if removed <= 2 else "3+"
+                    row["chars_removed"][b] = row["chars_removed"].get(b, 0) + 1
+                ds = r.get("dels_sent")
+                if isinstance(ds, int):
+                    row["dels_sent"][str(ds)] = row["dels_sent"].get(str(ds), 0) + 1
+                lj = r.get("last_char_jamo")
+                if isinstance(lj, int):
+                    row["last_char_jamo"][str(lj)] = row["last_char_jamo"].get(str(lj), 0) + 1
+                bare = isinstance(last_preedit, str) and BARE_CONSONANT.match(last_preedit) is not None
+                if bare:
+                    row["after_bare_consonant_state"] += 1
+                    if removed is not None and removed >= 2:
+                        row["crossed_after_bare_consonant_state"] += 1
+                    elif removed == 1:
+                        row["stopped_after_one_after_bare_consonant_state"] += 1
+                elif removed is not None and removed >= 2:
+                    row["crossed_without_bare_consonant_state"] += 1
+                rt = _t(r)
+                if rt is not None and last_press_t is not None:
+                    row["delay_from_last_press_ms"].append(rt - last_press_t)
+                last_preedit = None     # the delete changed the display
 
         prev_preedit: str | None = None
         for i, p in enumerate(presses):
@@ -863,6 +927,19 @@ def analyse(engine_recs, ui_recs, idle_ms: list[int], seam: float, windows: list
             **pattern,
             "rule": "a text press first leaves a preedit of complete syllables followed by consonant jamo only, and a delete or a boundary follows before any press adds a vowel; a delete press that leaves that state is not an onset",
         },
+        "delete_actions": {
+            "records": delete_action_records,
+            "by_unit_path": {
+                key: {
+                    **{k: v for k, v in row.items() if k != "delay_from_last_press_ms"},
+                    "delay_from_last_press_median_ms": _median(row["delay_from_last_press_ms"]),
+                    "delay_from_last_press_sum_ms": sum(row["delay_from_last_press_ms"]),
+                }
+                for key, row in sorted(delete_action_rows.items())
+            },
+            "rule": "from ui:delete records (one action per configured unit/path); after_bare_consonant_state = the nearest preceding ui:press left a preedit matching complete syllables + bare consonant jamo; crossed = chars_before - chars_after >= 2 in one action; stopped_after_one = 1",
+            "note": "a swipe-left delete has no ui:press record; these records are what report the SYLLABLE path in a real capture",
+        },
     }
     return report, []
 
@@ -917,6 +994,15 @@ def _press(key, t=None, kind="CHARACTER", outcome="engine", preedit="", commit="
     rec = {"ui": "press", "page": "TEXT", "key": key, "kind": kind, "x": x, "y": y,
            "w": 100, "h": 120, "outcome": outcome, "consumed": outcome == "engine",
            "commit": commit, "preedit": preedit}
+    if t is not None:
+        rec["t"] = t
+    return rec
+
+
+def _delete(unit, path, chars_before, chars_after, dels_sent, last_jamo, t=None):
+    rec = {"ui": "delete", "unit": unit, "path": path,
+           "chars_before": chars_before, "chars_after": chars_after,
+           "dels_sent": dels_sent, "last_char_jamo": last_jamo}
     if t is not None:
         rec["t"] = t
     return rec
@@ -1080,6 +1166,30 @@ def selfcheck() -> int:
             pat["of_which_two_or_more_syllables"],
             pat["of_which_an_unanswered_press_between_onset_and_reaction"]) == (2, 2, 1, 1), pat
 
+    # #400 C: a SYLLABLE swipe has no ui:press record; ui:delete carries the
+    # action, and the last press's preedit classifies what it started from.
+    d_ui = [
+        meta("android-ui", "D"),
+        _press("s", t=1000, preedit="한"), _press("s", t=1200, preedit="한ㄴ"),
+        _delete("syllable", "swipe_left", 2, 0, 2, 1, t=1500),
+        _press("a", t=2000, preedit="가"), _press("b", t=2200, preedit="가ㄴ"),
+        _delete("syllable", "swipe_left", 2, 1, 1, 1, t=2500),
+        _press("g", t=3000, preedit="하"),
+        _delete("syllable", "swipe_left", 1, 0, 1, 2, t=3300),
+    ]
+    rep_d, _ = analyse(numbered([meta("android", "D")]), numbered(d_ui),
+                       [5000], 0.10, [1], 200, 10000)
+    da = rep_d["delete_actions"]
+    assert da["records"] == 3, da
+    sl = da["by_unit_path"]["syllable/swipe_left"]
+    assert (sl["actions"], sl["after_bare_consonant_state"],
+            sl["crossed_after_bare_consonant_state"],
+            sl["stopped_after_one_after_bare_consonant_state"],
+            sl["crossed_without_bare_consonant_state"]) == (3, 2, 1, 1, 0), sl
+    assert sl["chars_removed"] == {"1": 2, "2": 1}, sl
+    assert sl["dels_sent"] == {"1": 2, "2": 1}, sl
+    assert sl["delay_from_last_press_median_ms"] == 300.0, sl
+
     # a capture with no clock at all: counted, never guessed
     rep2, _ = analyse(numbered([meta("android"), _event(None, "A")]),
                       numbered([meta("android-ui"), *t_presses]), [5000], 0.10, [1], 200, 10000)
@@ -1118,7 +1228,7 @@ def selfcheck() -> int:
         assert meta["source_sha256"] and meta["distance"].startswith("Levenshtein") and meta["distance_thresholds"] == [1, 2]
     print("selfcheck: ok (clocked and unclocked sessions, two idle thresholds, "
           "the five deletion classes at two distance thresholds and their locations, judged reversion, geometry, "
-          "delete-after-unanswered, the bare-consonant pattern, provenance, no span list, no text leaked)")
+          "delete-after-unanswered, the bare-consonant pattern, delete actions by unit/path, provenance, no span list, no text leaked)")
     return 0
 
 
@@ -1169,6 +1279,14 @@ def main(argv=None) -> int:
             print(f"    {c:18} {row['runs']:5}  {row['share_of_runs']:6.1%}  composing {row['composing']:4}  "
                   f"committed {row['committed']:4}  after a judged rewrite {row['judged_reverts']:3}")
     print("  unknown reasons: " + ", ".join(f"{k} {v}" for k, v in dl["unknown_reasons"].items() if v))
+    dacts = report["delete_actions"]
+    if dacts["records"]:
+        print(f"delete actions  : {dacts['records']} record(s) (ui:delete)")
+        for key, row in dacts["by_unit_path"].items():
+            print(f"    {key:16} actions {row['actions']:4}  after_bare {row['after_bare_consonant_state']:3}"
+                  f"  crossed {row['crossed_after_bare_consonant_state']:3}"
+                  f"  stopped_after_one {row['stopped_after_one_after_bare_consonant_state']:3}"
+                  f"  removed {row['chars_removed']}  dels {row['dels_sent']}")
     return 0
 
 

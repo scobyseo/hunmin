@@ -547,6 +547,14 @@ AVD-blind variable is the person's usage belongs to the release evaluation
   probe that no longer runs. The stand-in until a clean host runs the suite is a
   configure with `PKG_CONFIG_LIBDIR=/nonexistent` (no `.pc` at all, so no libhangul and
   no oracle entries), which is what the removal was measured against.
+- **OFF identity** (ctest `engine-off-identity`, `tools/off-identity-check.py`):
+  replays every golden and x11 trace through the shared layer with `autoswitch`
+  written 0 and read back. The engine `--check` corpus and the per-syllable
+  policy remain the byte-for-byte oracle; for the word-commit layer after a
+  FE18 BackSpace compose the oracle is the same boundary layer with the
+  autoswitch feature absent (no second language, no English data), and through
+  the case's first BackSpace the boundary layer is also compared with the
+  engine. The comparison and its ruling live in `docs/SPEC-MODES.md#§ReqMode14`.
 - **Golden integrity** (ctest `golden-integrity`, tier A, every configure):
   `tests/golden/SHA256SUMS` holds the sha256 of every `ref-*.jsonl`, and
   `tools/golden-checksums.py --check` fails on an edited transcript, a missing one,

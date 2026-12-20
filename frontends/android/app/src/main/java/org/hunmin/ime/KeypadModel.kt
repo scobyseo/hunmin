@@ -882,6 +882,48 @@ enum class DeleteUnit(val pref: String, val label: String) {
         /** The stored value, defaulting to KEY — the least destructive unit.
          *  Provisional default; the maintainer may choose another (KP14). */
         fun of(pref: String?): DeleteUnit = entries.firstOrNull { it.pref == pref } ?: KEY
+
+        private fun isBareConsonantJamo(c: Char): Boolean =
+            c in '\u3131'..'\u314E' || c in '\u1100'..'\u1112' || c in '\u11A8'..'\u11FF'
+
+        private fun isHangulSyllable(c: Char): Boolean = c in '\uAC00'..'\uD7A3'
+
+        /**
+         * #400 ruling (maintainer 2026-12-19, candidate B): the display after
+         * one SYLLABLE delete action. A trailing bare consonant jamo after a
+         * complete syllable (the measured `한ㄴ` shape) takes that jamo and the
+         * preceding complete syllable together; otherwise one display character
+         * is removed as before (KP14).
+         */
+        fun syllableDeleteTarget(display: String): String {
+            if (display.isEmpty()) return display
+            if (!isBareConsonantJamo(display.last())) return display.dropLast(1)
+            var start = display.length
+            while (start > 0 && isBareConsonantJamo(display[start - 1])) start--
+            if (start > 0 && isHangulSyllable(display[start - 1])) {
+                return display.substring(0, start - 1)
+            }
+            return display.dropLast(1)
+        }
+
+        /** The trace's last_char_jamo: NFD length of a syllable, else 1. */
+        fun jamoCount(c: Char): Int =
+            if (isHangulSyllable(c))
+                Normalizer.normalize(c.toString(), Normalizer.Form.NFD).length
+            else 1
+
+        /** Jamo count of the display's last character; 0 for an empty display. */
+        fun lastCharJamoCount(display: String): Int =
+            if (display.isEmpty()) 0 else jamoCount(display.last())
+
+        /** Upper bound on DELs needed to walk [display] to [syllableDeleteTarget]. */
+        fun syllableDeleteDelBound(display: String): Int {
+            if (display.isEmpty()) return 0
+            val target = syllableDeleteTarget(display)
+            var n = 0
+            for (i in target.length until display.length) n += jamoCount(display[i])
+            return n
+        }
     }
 }
 
