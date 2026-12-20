@@ -564,7 +564,7 @@ class SuggestionRecordWriterTest {
             val integration = createSuggestionRecordIntegration(d, true)
             if (HunminSuggestionBuildFlag.ENABLED) {
                 assertNotNull(integration)
-                integration?.shutdown()
+                integration?.shutdown(0uL)
             } else {
                 assertNull(integration)
             }

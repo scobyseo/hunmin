@@ -209,6 +209,48 @@ class UiTraceRecorderTest {
     }
 
     @Test
+    fun pressCarriesAdditiveGeometryAndCandidateRecordsHaveNoText() {
+        val f = File.createTempFile("ui-trace-463", ".jsonl")
+        try {
+            UiTraceRecorder.setSessionMeta(marginPercent = 2, split = false,
+                device = "test device", deleteUnit = "key", candidateArm = "on")
+            UiTraceRecorder.enable(f, "463-press")
+            UiTraceRecorder.press("TEXT", "q", "CHARACTER", 10f, 20f, 100, 120,
+                "engine", true, "ㅂ", "ㅂ",
+                durMs = 87L, pointers = 2, pid = 0, pressure = 0.75f, size = 44.5f)
+            UiTraceRecorder.press("TEXT", "w", "CHARACTER", -1f, -1f, 0, 0,
+                "ui", false, "", "") // accessibility click: no touch fields
+            UiTraceRecorder.candidate("shown", 0, 2, "completion", 1)
+            UiTraceRecorder.candidate("accepted", 0, 2, "completion", 1)
+            UiTraceRecorder.disable()
+            val lines = f.readLines().filter { it.isNotBlank() }.map { JSONObject(it) }
+            val meta = lines[0].getJSONObject("meta")
+            assertEquals("on", meta.getJSONObject("settings").getString("candidate_arm"))
+            val p = lines.first { it.optString("ui") == "press" && it.getString("key") == "q" }
+            assertEquals(87L, p.getLong("dur_ms"))
+            assertEquals(2, p.getInt("pointers"))
+            assertEquals(0, p.getInt("pid"))
+            assertEquals(0.75, p.getDouble("pressure"), 0.001)
+            assertEquals(44.5, p.getDouble("size"), 0.01)
+            val noTouch = lines.first { it.optString("ui") == "press" && it.getString("key") == "w" }
+            for (k in listOf("x", "y", "w", "h", "dur_ms", "pointers", "pid", "pressure", "size"))
+                assertFalse("accessibility press must omit $k", noTouch.has(k))
+            val cands = lines.filter { it.optString("ui") == "candidate" }
+            assertEquals(2, cands.size)
+            assertEquals("shown", cands[0].getString("action"))
+            assertEquals(2, cands[0].getInt("engine_index"))
+            assertEquals(0, cands[0].getInt("rank"))
+            assertEquals("completion", cands[0].getString("kind"))
+            assertEquals(1, cands[0].getInt("shown_count"))
+            assertFalse("ui: candidate must carry no text", cands[0].has("text"))
+            assertFalse(cands[0].has("commit"))
+        } finally {
+            UiTraceRecorder.disable()
+            f.delete()
+        }
+    }
+
+    @Test
     fun offMeansNoWritesAndNoFile() {
         val f = File.createTempFile("ui-trace-test", ".jsonl")
         f.delete()   // the sink must not create it while off

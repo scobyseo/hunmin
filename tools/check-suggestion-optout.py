@@ -16,7 +16,14 @@ import sys
 import zipfile
 
 MARKERS = (b"HUNMIN_SUGGESTION_RECORD", b"suggestion-key", b"suggestion-ring", b"HUNSUG01",
-           b"hunmin_suggestion_ingest", b"SuggestionIngestJni")
+           b"hunmin_suggestion_ingest", b"SuggestionIngestJni",
+           # #463 flag-gated FE25 UI/session classes (class descriptors, not
+           # the always-generated wiring hook name) and their labels
+           b"Lorg/hunmin/ime/SuggestionRecordSettingsUi;",
+           b"Lorg/hunmin/ime/SuggestionRecordSession;",
+           b"Lorg/hunmin/ime/SuggestionMapping;",
+           b"Lorg/hunmin/ime/SuggestionCommandQueue;",
+           "입력 제안 기록".encode("utf-8"), "입력 제안 기록 지우기".encode("utf-8"))
 
 
 def scan(path: pathlib.Path, problems: list[str]) -> None:

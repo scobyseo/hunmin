@@ -43,6 +43,9 @@ def main():
                     help="a row taller than this fails (the picture's 46 dp in "
                          "portrait, less in landscape)")
     ap.add_argument("--label", default="")
+    ap.add_argument("--expect-candidate", action="store_true",
+                    help="fail when no candidate chip node is in the dump")
+    ap.add_argument("--min-candidate-height-px", type=int, default=None)
     args = ap.parse_args()
 
     root = ET.parse(args.dump).getroot()
@@ -50,10 +53,17 @@ def main():
              if (n.get("resource-id") or "").startswith(PREFIX)
              and n.get("resource-id", "")[len(PREFIX):].startswith(KINDS)]
     boxes = [b for b in boxes if b]
+    cand_boxes = [bounds(n) for n in root.iter("node")
+                  if (n.get("resource-id") or "").startswith(PREFIX + "candidate:")]
+    cand_boxes = [b for b in cand_boxes if b]
     if not boxes:
         print("keypad-geometry: no keycaps in the dump (IME window absent?)",
               file=sys.stderr)
         return 2
+    if args.expect_candidate and not cand_boxes:
+        print("FAIL: expected a candidate chip (resource-id candidate:<engineIndex>)",
+              file=sys.stderr)
+        return 1
 
     top = min(b[1] for b in boxes)
     bottom = max(b[3] for b in boxes)
@@ -61,12 +71,27 @@ def main():
     rows = len({b[1] for b in boxes})
     row_height = max(b[3] - b[1] for b in boxes)
     share = height / args.display_height if args.display_height else 0.0
+    strip = 0
+    if cand_boxes:
+        ctop = min(b[1] for b in cand_boxes)
+        cbottom = max(b[3] for b in cand_boxes)
+        strip = cbottom - ctop
+        if cbottom <= top or ctop < top:
+            # above the grid (unsplit portrait/landscape): keypad span includes strip
+            top = min(top, ctop)
+            height = bottom - top
+            share = height / args.display_height if args.display_height else 0.0
     label = f"{args.label}: " if args.label else ""
     print(f"keypad-geometry: {label}{len(boxes)} keycaps, {rows} rows, "
           f"row height {row_height}px, grid {height}px = {share:.1%} of "
-          f"{args.display_height}px (top {top}, bottom {bottom})")
+          f"{args.display_height}px (top {top}, bottom {bottom})"
+          + (f", candidate chip(s) {len(cand_boxes)} height {strip}px" if cand_boxes else ""))
+    if cand_boxes and args.min_candidate_height_px is not None and strip < args.min_candidate_height_px:
+        print(f"FAIL: candidate strip is {strip}px tall, under the "
+              f"{args.min_candidate_height_px}px bound", file=sys.stderr)
+        return 1
     if share > args.max_fraction:
-        print(f"FAIL: the grid takes {share:.1%} of the display, over the "
+        print(f"FAIL: the keypad takes {share:.1%} of the display, over the "
               f"{args.max_fraction:.0%} bound", file=sys.stderr)
         return 1
     if args.max_row_height is not None and row_height > args.max_row_height:

@@ -50,6 +50,12 @@ object HunminNativeBridge {
     /** ctx = hunmin_ctx_new([dataDir]) — 0 on failure (no layout found). */
     @JvmStatic external fun nativeCtxNew(dataDir: String): Long
 
+    /** Optional second data root (FE24 #463 §7): shipped dir then extra dir. */
+    @JvmStatic external fun nativeCtxNewWithExtra(dataDir: String, extraDataDir: String?): Long
+
+    /** FE24 context-level prepared candidates for one surface/layout pair. */
+    @JvmStatic external fun nativeCtxCandidatePrepare(ctx: Long, surface: String, layout: String): Boolean
+
     @JvmStatic external fun nativeCtxFree(ctx: Long)
 
     @JvmStatic external fun nativeLayoutCount(ctx: Long): Int
@@ -136,6 +142,26 @@ object HunminNativeBridge {
 
     /** The layer's language action (FE7): 1 when it switched, 0 when one-language. */
     @JvmStatic external fun nativeLayerToggleLanguage(layer: Long): Int
+
+    /* FE24 shared candidate model pass-throughs (docs/DESIGN-ANDROID-CANDIDATE §3.1). */
+    @JvmStatic external fun nativeCandidatePrepare(layer: Long): Int
+    @JvmStatic external fun nativeCandidateRefresh(layer: Long): Int
+    @JvmStatic external fun nativeCandidateCount(layer: Long): Int
+    @JvmStatic external fun nativeCandidateText(layer: Long, i: Int): String
+    @JvmStatic external fun nativeCandidateKind(layer: Long, i: Int): String
+    @JvmStatic external fun nativeCandidateCause(layer: Long, i: Int): String
+    @JvmStatic external fun nativeCandidateFirstError(layer: Long, i: Int): Int
+    @JvmStatic external fun nativeCandidateGuard(layer: Long, i: Int): Int
+    @JvmStatic external fun nativeCandidateListGuard(layer: Long): Int
+    @JvmStatic external fun nativeCandidateFeature(layer: Long, i: Int, name: String): Double
+    @JvmStatic external fun nativeCandidateScore(layer: Long, i: Int): Double
+    @JvmStatic external fun nativeCandidateMargin(layer: Long): Double
+    @JvmStatic external fun nativeCandidateModelVersion(layer: Long): String
+    @JvmStatic external fun nativeCandidateTypedKeyCount(layer: Long): Int
+    @JvmStatic external fun nativeCandidateTypedWord(layer: Long): String
+    @JvmStatic external fun nativeCandidateChoose(layer: Long, i: Int): Int
+    @JvmStatic external fun nativeCandidateContextClear(layer: Long)
+    @JvmStatic external fun nativeCandidateSuspend(layer: Long, suspended: Boolean)
 
     /** HUNMIN_LANGUAGE_HANGUL / _LATIN. */
     @JvmStatic external fun nativeLayerLanguage(layer: Long): Int

@@ -27,6 +27,49 @@ press: one press, one line, so the cost reader and this one cannot disagree abou
 which presses happened. A capture from before that still reads (the older
 `ui: touch` line is accepted).
 
+### 1.1 Additive press fields and candidate UI events (#463, #367, #397)
+
+`ui: press` also carries optional numeric touch fields, emitted only when a real
+touch produced the record (an accessibility click omits them with the same
+absence rule as `x`/`y`/`w`/`h`):
+
+```json
+{"t": 10, "ui": "press", "page": "TEXT", "key": "q", "kind": "CHARACTER",
+ "x": 51.0, "y": 60.0, "w": 102, "h": 121,
+ "dur_ms": 87, "pointers": 2, "pid": 0, "pressure": 0.750, "size": 44.50,
+ "outcome": "engine", "consumed": true, "commit": "", "preedit": "ㅂ"}
+```
+
+- `dur_ms` — UP eventTime minus DOWN eventTime.
+- `pointers` — the maximum number of simultaneously active pointers on the input
+  view during the gesture (a second finger landing after DOWN is counted).
+- `pid` — the pointer id that hit the keycap at DOWN.
+- `pressure` / `size` — raw `MotionEvent` pressure and the larger of touch major/
+  minor at DOWN; omitted unless `TOOL_TYPE_FINGER` with `size > 0`.
+- No raw text field is added: the text stays in the existing `commit`/`preedit`
+  fields and in FE25's keyed hashes.
+
+Candidate acceptance is not a keycap press. An additive `ui: candidate` record
+carries numbers/enums only — `action` (`shown`/`accepted`/`dismissed`), `rank`,
+`engine_index`, `kind`, `shown_count` — and no text; `tools/input-cost.py`
+reports acceptances separately and never counts them as keycap strokes. The
+session meta's `settings.candidate_arm` (`on`/`off`) groups natural-session
+comparisons by candidate-data arm.
+
+The reader reports field coverage and keeps rotation/split/arm/pointer-count
+groups apart:
+
+```sh
+tools/touch-geometry.py --ui ui.trace --pointer-count 2
+tools/touch-geometry.py --ui ui.trace --offer-ring suggestion-ring
+```
+
+`--offer-ring` is the count-only #397 join consumer: it reads a schema-2
+suggestion ring, joins records to presses by session `s` and offer time `t`
+(±500 ms), and reports accepted/dismissed/retyped counts per key, cause and
+position — never text, tokens or hashes. FE25 remains authoritative for promise
+outcomes; this page only attributes them to key geometry.
+
 ## 2. What the numbers say
 
 ```sh

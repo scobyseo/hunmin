@@ -1833,6 +1833,93 @@ echo "the password surface typed into a masked field reads: '${PW_TEXT}'"
 # shell matches '•' too — measured — so no byte-range check belongs here.)
 echo "password editor: English page, inert 한/영, keystroke delivered"
 
+# --- #463: on-screen candidate surface (FE24/KP27), debug sideload path ---------
+# The APK ships no candidate data (B11): the redistributable synthetic fixture
+# is pushed into filesDir/hunmin-candidate via run-as, the debug-only second
+# context root. The chip is asserted in the platform hierarchy (view id
+# candidate:<engineIndex>), tapped, and the committed candidate text is read
+# back from the editor.
+restore_surface || fail "cannot restore for the #463 candidate round"
+ensure_mode '한'
+FIX="$ROOT/libhunmin/tests/fixtures/candidate/candidate"
+"$ADB" shell run-as "$PKG" mkdir -p files/hunmin-candidate/candidate >/dev/null 2>&1 \
+  || fail "#463: cannot create the debug candidate sideload root"
+for f in "$FIX"/*; do
+  name="$(basename "$f")"
+  "$ADB" shell "run-as $PKG sh -c 'cat > files/hunmin-candidate/candidate/$name'" < "$f" \
+    || fail "#463: cannot push fixture file $name"
+done
+# The extra root is discovered at onCreate; restart the IME process so the
+# debug root is passed to hunmin_ctx_new, then focus the plain editor again.
+"$ADB" shell am force-stop "$PKG" >/dev/null 2>&1 || true
+sleep 1
+select_ime || fail "#463: cannot reselect the IME after restart"
+restore_surface || fail "#463: cannot restore the editor after restart"
+ensure_mode '한'
+# fixture word keys dubeolsik: r,k -> 가 (exact hidden), next completion shown
+tap_desc 'key:r'
+tap_desc 'key:k'
+sleep 1
+CAND_DUMP="$(dump_ui /sdcard/kpcand.xml "$PKG" 'org.hunmin.ime:id/candidate:')" \
+  || fail "#463: no candidate chip after typing the fixture word"
+CAND_NODE="$(printf '%s' "$CAND_DUMP" | tr '>' '\n' \
+  | grep -F 'org.hunmin.ime:id/candidate:' | head -1)"
+CAND_RID="$(printf '%s' "$CAND_NODE" | sed -n 's/.*resource-id="\([^"]*\)".*/\1/p')"
+CAND_WORD="$(printf '%s' "$CAND_NODE" | sed -n 's/.*content-desc="\([^"]*\)".*/\1/p')"
+[ -n "$CAND_RID" ] && [ -n "$CAND_WORD" ] \
+  || fail "#463: candidate chip lacks resource-id/content-desc: $CAND_NODE"
+echo "#463 candidate chip: $CAND_RID announces '$CAND_WORD'"
+# portrait strip geometry check: chip above key grid, keypad incl strip <= half
+"$ADB" exec-out cat /sdcard/kpcand.xml > "$OVERLAP_TMP"
+CAND_DISPLAY=$("$ADB" shell dumpsys window displays | sed -n 's/.*cur=[0-9]*x\([0-9]*\).*/\1/p' | head -1 | tr -d '\r')
+python3 "$ROOT/tools/keypad-geometry-check.py" "$OVERLAP_TMP" \
+  --display-height "$CAND_DISPLAY" --max-fraction 0.5 \
+  --expect-candidate --label candidate \
+  || fail "#463: candidate strip/keypad geometry failed"
+# symbol page draws no candidate strip; returning to TEXT redraws cached list
+tap_desc 'fn:symbols-page'
+sleep 0.8
+if dump_ui /sdcard/kpcandsym.xml "$PKG" 'org.hunmin.ime:id/candidate:' >/dev/null 2>&1; then
+  fail "#463: the symbol page must not draw the candidate strip"
+fi
+tap_desc 'fn:symbols-tier1'
+tap_desc 'fn:language-toggle'
+sleep 1
+dump_ui /sdcard/kpcandback.xml "$PKG" 'org.hunmin.ime:id/candidate:' >/dev/null \
+  || fail "#463: returning to TEXT did not redraw the cached candidate chip"
+# tap the chip: the accepted candidate text lands in the editor; never auto-applied
+tap_resource_id "$CAND_RID" >/dev/null || fail "#463: cannot tap candidate $CAND_RID"
+sleep 1
+CAND_AFTER="$(field_text)"
+[ "$CAND_AFTER" = "$CAND_WORD" ] \
+  || fail "#463: tapped candidate expected '$CAND_WORD', editor reads '$CAND_AFTER'"
+# second chip for the rotation round: focus resets the editor, type r,k again
+restore_surface || fail "#463: cannot restore for the rotation candidate round"
+ensure_mode '한'
+tap_desc 'key:r'
+tap_desc 'key:k'
+sleep 1
+dump_ui /sdcard/kpcandrot0.xml "$PKG" 'org.hunmin.ime:id/candidate:' >/dev/null \
+  || fail "#463: no candidate chip before rotation"
+ROT_SET=$("$ADB" shell settings get system user_rotation | tr -d '\r')
+ROT_LOCK=$("$ADB" shell settings get system accelerometer_rotation | tr -d '\r')
+"$ADB" shell settings put system accelerometer_rotation 0
+"$ADB" shell settings put system user_rotation 1
+sleep 3
+dump_ui /sdcard/kpcandrot1.xml "$PKG" 'org.hunmin.ime:id/candidate:' >/dev/null \
+  || fail "#463: candidate chip did not redraw after rotation"
+"$ADB" exec-out cat /sdcard/kpcandrot1.xml > "$OVERLAP_TMP"
+ROT_DISPLAY=$("$ADB" shell dumpsys window displays | sed -n 's/.*cur=[0-9]*x\([0-9]*\).*/\1/p' | head -1 | tr -d '\r')
+python3 "$ROOT/tools/keypad-geometry-check.py" "$OVERLAP_TMP" \
+  --display-height "$ROT_DISPLAY" --max-fraction 0.5 \
+  --expect-candidate --label candidate-landscape \
+  || fail "#463: landscape candidate strip/keypad geometry failed"
+"$ADB" shell settings put system user_rotation "$ROT_SET"
+"$ADB" shell settings put system accelerometer_rotation "$ROT_LOCK"
+sleep 2
+restore_surface || true
+echo "#463 on-screen candidate surface: chip shown, tapped/accepted, hidden on symbol page, redrawn across rotation"
+
 if [ "${HUNMIN_E2E_SKIP_TO_GESTURE:-0}" = 1 ]; then
   echo "PASS (gesture round only): the #312 gestures work — swipe-up=shift,"
   echo "      long-press equivalence, KP5 short-drift tap, backspace word-repeat,"

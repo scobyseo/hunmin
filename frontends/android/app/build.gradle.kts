@@ -111,69 +111,34 @@ object HunminSuggestionBuildFlag {
         val wireContent = if (enabled) """// Generated at build time by generateHunminSuggestionFlag -- do not edit.
 package org.hunmin.ime
 
+import android.content.Context
 import java.io.File
-import java.util.concurrent.Executors
 
-internal fun createSuggestionRecordIntegration(dir: File, enabled: Boolean): SuggestionRecordIntegration? {
-    val writer = SuggestionRecordWriter(dir, enabled)
-    val executor = Executors.newSingleThreadExecutor()
-    val ingestHandle = longArrayOf(0L)
-    var ingestModel = ""
-    val sink: (List<SuggestionRecord>) -> Boolean = { records ->
-        val task = java.util.concurrent.Callable<Boolean> {
-            val model = ingestModelVersion(records)
-            if (model.isEmpty()) return@Callable false
-            if (ingestHandle[0] != 0L && ingestModel != model) {
-                SuggestionIngestJni.free(ingestHandle[0])
-                ingestHandle[0] = 0L
-            }
-            if (ingestHandle[0] == 0L) {
-                val key = writer.keyForIngest() ?: return@Callable false
-                try {
-                    ingestHandle[0] = SuggestionIngestJni.open(dir.absolutePath, model, key)
-                } finally {
-                    key.fill(0)
-                }
-                if (ingestHandle[0] == 0L) return@Callable false
-                if (SuggestionIngestJni.load(ingestHandle[0], System.currentTimeMillis().toULong()) < 0)
-                    return@Callable false
-                ingestModel = model
-            }
-            if (SuggestionIngestJni.round(ingestHandle[0], records.toTypedArray()) != 0)
-                return@Callable false
-            SuggestionIngestJni.commit(ingestHandle[0], System.currentTimeMillis().toULong()) == 0
-        }
-        try {
-            executor.submit(task).get()
-        } catch (e: Exception) {
-            false
-        }
-    }
-    writer.setSink(sink)
-    return object : SuggestionRecordIntegration {
-        override fun setSecureField(secure: Boolean) { writer.setSecureField(secure) }
-        override fun ingest() { writer.ingest(writer.ingestSink) }
-        override fun timerTick() { writer.ingest(writer.ingestSink) }
-        override fun shutdown() {
-            writer.shutdown()
-            try {
-                executor.submit {
-                    if (ingestHandle[0] != 0L) {
-                        SuggestionIngestJni.free(ingestHandle[0])
-                        ingestHandle[0] = 0L
-                    }
-                }.get()
-            } catch (_: Exception) {}
-            executor.shutdown()
-        }
-    }
-}
+internal fun createSuggestionRecordIntegration(dir: File, enabled: Boolean): SuggestionRecordIntegration? =
+    SuggestionRecordSession(dir, enabled)
+
+/** Offline reset when no live writer/executor exists (#463 §5.4). */
+internal fun resetSuggestionRecordFiles(dir: File): Boolean = SuggestionRecordFiles.reset(dir)
+
+/** Flag-gated opt-in/reset rows for the settings list (#463 §5.4). */
+internal fun createSuggestionRecordSettingsUi(
+    context: Context,
+    refresh: () -> Unit,
+): List<SuggestionRecordSettingRow>? = SuggestionRecordSettingsUi.rows(context, refresh)
 """ else """// Generated at build time by generateHunminSuggestionFlag -- do not edit.
 package org.hunmin.ime
 
+import android.content.Context
 import java.io.File
 
 internal fun createSuggestionRecordIntegration(dir: File, enabled: Boolean): SuggestionRecordIntegration? = null
+
+internal fun resetSuggestionRecordFiles(dir: File): Boolean = false
+
+internal fun createSuggestionRecordSettingsUi(
+    context: Context,
+    refresh: () -> Unit,
+): List<SuggestionRecordSettingRow>? = null
 """
         if (!wireFile.exists() || wireFile.readText() != wireContent) wireFile.writeText(wireContent)
     }
@@ -468,7 +433,10 @@ android {
             // Generated at build time: org.hunmin.ime.HunminBuildId (issue #374).
             java.srcDir(layout.buildDirectory.dir("generated/hunminBuildId/kotlin"))
             java.srcDir(layout.buildDirectory.dir("generated/hunminSuggestionFlag/kotlin"))
-            if (hunminSuggestionRecordEnabled) java.srcDir("src/suggestionRecord/java")
+            if (hunminSuggestionRecordEnabled) {
+                java.srcDir("src/suggestionRecord/java")
+                java.srcDir("src/suggestionRecordUi/java")
+            }
             // The engine's data ships inside the APK as assets. libhunmin's
             // loader is a filesystem layout scanner -- it opens <dir>/compose/
             // and <dir>/layouts/*.json with opendir/fopen -- so the service

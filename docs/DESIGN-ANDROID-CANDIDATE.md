@@ -710,3 +710,35 @@ implementation or the stated approach is not implementable):**
 | **B7 debug discovery** | §7 specifies `onCreate` passes `extraDataDir = filesDir/hunmin-candidate` only when the app is debuggable and the directory exists; release always passes null/one shipped root; both branches tested. |
 | **B8 non-blocking reset/toggle** | §5.4 specifies `setEnabled(false, eventUs)` settles any pending unselected round `unknown` at the event time before clearing state (never abandons a pending record), and reset/setEnabled/toggle are FIFO-ordered with reset incrementing the epoch; partial FE25 (`ingestSink` null) remains explicit. |
 | **No disagreements** | All revision-2 findings and non-blocking notes are accepted; remaining items are the owning-task interface prerequisites in §8.3 and the three maintainer gates (#308, #285/#429, B11). |
+
+## 11. Implementation note (2026-12-21, issue #463)
+
+This section records what the implementation shipped and where it departed from
+the design text because a named prerequisite merged first; it changes no
+requirement or ruling.
+
+- **Merged #467 interfaces used.** The merged tree supplies `candidate_typed_key_count`,
+  the display options `candidate_shown_max`/`candidate_show_exact`, the
+  timestamped Kotlin writer/epoch/FIFO queue and `RoundHandle`. Two §5.2 interim
+  rules were superseded by the merged schema (#467 §467.1): engine
+  `insertion` maps to the schema `insertion` cause, and omission/doubling at the
+  end map the exact `ei == ew` position instead of clamping to `ew - 1`; invalid
+  fields still fall back to the canonical `cause=unknown, eu=none` record.
+- **Context prepare added append-only.** `hunmin_ctx_candidate_prepare(ctx,
+  surface, layout)` was not in #467; it is added to `libhunmin/include/hunmin.h`,
+  `libhunmin/src/candidate.c` and the ABI symbol list, loads all five per-pair
+  tables, and is asserted in `engine-candidate-model` (five files removed after
+  prepare and a refresh still succeeds).
+- **Android wiring.** `KeypadModel`/`KeypadView` own the in-window strip and the
+  stable geometry; `CandidateSurface.kt` holds the pure presenter and neutral
+  FE25 round types; `HunminInputMethodService` owns the READY gate, candidate
+  lifecycle hooks, Hanja suspend/resume and the FE25 offer/settlement calls;
+  `hunmin-jni.c`/`HunminAdapter` carry the append-only pass-throughs.
+  `SuggestionMapping.kt`, `SuggestionRecordSession.kt`, `SuggestionCommandQueue.kt`
+  and the flag-gated `SuggestionRecordSettingsUi.kt` stay compiled out of
+  default builds (checked by `suggestion-optout-android`).
+- **Still pending/gated.** Candidate data remains unshipped (B11; debug/emulator
+  work uses the synthetic fixture sideload via the optional second context root);
+  #308 show/select defaults are provisional options; #285/#429 placement stays
+  provisional; the FE25 ingest-sink follow-up is #468; device/emulator latency,
+  memory and natural-session readings are `[device]`/`[person]` as §8.2 states.

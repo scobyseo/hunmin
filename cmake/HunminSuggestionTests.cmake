@@ -87,6 +87,8 @@ if(NOT HUNMIN_SUGGESTION_RECORD)
               ${CMAKE_CURRENT_SOURCE_DIR}/frontends/android/app/build/tmp/kotlin-classes/release
               --android-apk-dir
               ${CMAKE_CURRENT_SOURCE_DIR}/frontends/android/app/build/outputs/apk/release
+              --android-apk-dir
+              ${CMAKE_CURRENT_SOURCE_DIR}/frontends/android/app/build/outputs/apk/debug
       LABELS tier-C TIMEOUT 60 SKIP_RETURN_CODE 77)
   set_tests_properties(suggestion-optout-android PROPERTIES COST 1.0)
 endif()

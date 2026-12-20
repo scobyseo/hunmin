@@ -68,6 +68,17 @@ class KeypadView(context: Context) : LinearLayout(context) {
      *  (default [KeypadModel.LONG_PRESS_TIMEOUT_MS], provisional 200 ms). */
     var longPressTimeoutMs: Long = KeypadModel.LONG_PRESS_TIMEOUT_MS
 
+    /** FE24 #463: a candidate chip tap; the service commits that engine index. */
+    var onCandidateSelected: ((ShownCandidate) -> Unit)? = null
+
+    /** #463 §6: the input-view root tracking max simultaneous pointers. */
+    var pointerTracker: PointerTrackingRoot? = null
+
+    private var candidateReady = false
+    private var candidateShown: List<ShownCandidate> = emptyList()
+    private var candidateStripHolder: android.widget.LinearLayout? = null
+    private var candidateStripIsOverlay = false
+
 
     /* Gesture timing lives here (the view owns the pointer); every DECISION
      * is KeypadModel's pure table. One handler for all keycaps; rebuild()
@@ -180,21 +191,113 @@ class KeypadView(context: Context) : LinearLayout(context) {
     /** KP24's setting in force; the service keeps it in step with the store. */
     private var edgeMargin: EdgeMargin = EdgeMargin.DEFAULT
 
-    /* KP27: where the finger landed on the keycap, captured on ACTION_DOWN. The
-     * tap may still become a gesture, in which case `ui: gesture` records it and
-     * `tap()` never runs; a press point left over from the previous press is
-     * therefore never bundled with a new outcome — [takePress] hands it out once
-     * and clears it. */
+    /* KP27 + #463 §6: where the finger landed on the keycap, captured on
+     * ACTION_DOWN, plus the additive touch fields (duration, max pointers,
+     * pointer id, pressure, size). A press left over from the previous press is
+     * never bundled with a new outcome — [takePress] hands it out once and
+     * clears it. */
+    private data class PressData(
+        val x: Float, val y: Float, val w: Int, val h: Int,
+        val downTime: Long, val upTime: Long, val pid: Int,
+        val pressure: Float?, val size: Float?,
+    )
+
     private var pressX = -1f
     private var pressY = -1f
     private var pressW = 0
     private var pressH = 0
+    private var pressDownTime = -1L
+    private var pressUpTime = -1L
+    private var pressPid = -1
+    private var pressPressure: Float? = null
+    private var pressSize: Float? = null
 
-    private fun takePress(): FloatArray {
-        val taken = floatArrayOf(pressX, pressY, pressW.toFloat(), pressH.toFloat())
+    private fun takePress(): PressData {
+        val taken = PressData(
+            pressX, pressY, pressW, pressH, pressDownTime, pressUpTime,
+            pressPid, pressPressure, pressSize,
+        )
         pressX = -1f; pressY = -1f; pressW = 0; pressH = 0
+        pressDownTime = -1L; pressUpTime = -1L; pressPid = -1
+        pressPressure = null; pressSize = null
         return taken
     }
+
+    /** FE24 #463 §3.2/§4: candidate data readiness and the shown chip list.
+     *  Readiness changes the reserved strip height (and landscape row height);
+     *  a chip show/hide NEVER rebuilds the grid or resizes the window. */
+    fun setCandidateReady(ready: Boolean) {
+        if (candidateReady == ready) return
+        candidateReady = ready
+        rebuild()
+    }
+
+    fun setCandidates(shown: List<ShownCandidate>) {
+        candidateShown = shown
+        updateCandidateStrip()
+    }
+
+    /** True while the strip is drawn on the current page/mode/editor. */
+    private fun candidatePageActive(): Boolean =
+        candidateReady && state.page == KeypadState.Page.TEXT && hangulMode && !hintForcedEnglish
+
+    private fun updateCandidateStrip() {
+        val holder = candidateStripHolder ?: return
+        holder.removeAllViews()
+        val shown = candidateShown
+        if (shown.isEmpty()) {
+            if (candidateStripIsOverlay) holder.visibility = View.GONE
+            return
+        }
+        if (candidateStripIsOverlay) holder.visibility = View.VISIBLE
+        for (c in shown) {
+            val chip = TextView(context)
+            chip.text = c.text
+            chip.contentDescription = c.text
+            chip.maxLines = 1
+            chip.ellipsize = android.text.TextUtils.TruncateAt.END
+            chip.gravity = Gravity.CENTER
+            chip.setTextColor(ink)
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            chip.paint.isFakeBoldText = true
+            chip.isClickable = true
+            chip.isFocusable = true
+            /* KP20 pattern: announced name is the full candidate word;
+             * device-tier identity is the engine list index, not the shown
+             * rank and not a keycap. */
+            chip.accessibilityDelegate = object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.viewIdResourceName = "${context.packageName}:id/candidate:${c.engineIndex}"
+                }
+            }
+            chip.background = GradientDrawable().apply {
+                cornerRadius = dp(8).toFloat()
+                setColor(keyBg)
+                setStroke(dp(1), keyBorder)
+            }
+            chip.setPadding(dp(10), 0, dp(10), 0)
+            chip.setOnClickListener { onCandidateSelected?.invoke(c) }
+            val lp = if (shown.size == 1) {
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                )
+            } else {
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+            }
+            chip.layoutParams = lp
+            holder.addView(chip)
+        }
+    }
+
+    private fun candidateHolder(): android.widget.LinearLayout =
+        android.widget.LinearLayout(context).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), 0, dp(2), 0)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        }
 
     /**
      * KP24: the palm margin choice. Re-lays the grid out immediately, so a
@@ -222,6 +325,8 @@ class KeypadView(context: Context) : LinearLayout(context) {
             lastShiftLogged = sh
         }
         removeAllViews()
+        candidateStripHolder = null
+        candidateStripIsOverlay = false
         // KP23/KP24: one geometry and one type scale for the whole page; the
         // kaomoji branch needs them too, so they are read before the switch.
         val geometry = gridGeometry()
@@ -248,10 +353,6 @@ class KeypadView(context: Context) : LinearLayout(context) {
                     val all = KeypadModel.kaomojiRows(scr)
                     val inner = LinearLayout(context)
                     inner.orientation = VERTICAL
-                    // Only the kaomoji rows scroll; the MODE row stays fixed
-                    // below (KP9: the mode keys keep their slots, always
-                    // visible — measured: inside the scroll it took 30 rows
-                    // of scrolling to reach 기호 1).
                     val kmScale = narrowestKeyDp(all, geometry)
                     all.filter { r -> r.any { it.kind == KeypadKey.Kind.SYMBOL } }
                         .forEachIndexed { i, row -> inner.addView(rowView(i, row, geometry, kmScale)) }
@@ -264,16 +365,52 @@ class KeypadView(context: Context) : LinearLayout(context) {
                 emptyList()   // the scroll view + fixed mode row carry the page
             }
         }
-        // KP24's cost, measured before it was paid: the palm margin narrows the
-        // keys, and the picture's type scale (19 sp on a 36.2 dp key) assumed
-        // keys at the display edge. At a 411 dp phone the margin takes the
-        // 10-across row from 36.2 to 31.3 dp and the label and corner hint
-        // started to OVERLAP (measured 2026-11-26 with the overlap guard: key:2
-        // '2' vs '@'). The maintainer's condition governs: "글자가 겹치지만
-        // 않는다면". So the type scale follows the key width — one size for the
-        // page, from its narrowest regular key.
         val narrowestKeyDp = narrowestKeyDp(rows, geometry)
-        for ((index, row) in rows.withIndex()) addView(rowView(index, row, geometry, narrowestKeyDp))
+        val config = context.resources.configuration
+        val stripPage = candidatePageActive()
+        val splitStrip = geometry.split && stripPage &&
+            KeypadGeometry.splitCandidateAvailable(config.screenWidthDp)
+        val unsplitStripPx = if (!geometry.split && geometry.candidateStripHeightPx > 0)
+            dp(geometry.candidateStripHeightPx) else 0
+        when {
+            splitStrip -> {
+                /* KP23/#463 §2.2: strip slot in the centre gap column, no
+                 * vertical charge; rows are wrapped in a container once. */
+                val frame = FrameLayout(context)
+                val inner = LinearLayout(context)
+                inner.orientation = VERTICAL
+                val slotWidth = KeypadGeometry.splitCandidateWidthDp(config.screenWidthDp)
+                for ((index, row) in rows.withIndex()) {
+                    inner.addView(rowView(index, row, geometry, narrowestKeyDp))
+                }
+                frame.addView(inner, FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                ))
+                val holder = candidateHolder()
+                holder.visibility = if (candidateShown.isEmpty()) View.GONE else View.VISIBLE
+                candidateStripHolder = holder
+                candidateStripIsOverlay = true
+                frame.addView(holder, FrameLayout.LayoutParams(
+                    dp(slotWidth), dp(KeypadGeometry.CANDIDATE_STRIP_DP),
+                    Gravity.TOP or Gravity.CENTER_HORIZONTAL,
+                ))
+                addView(frame, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            }
+            unsplitStripPx > 0 -> {
+                val holder = candidateHolder()
+                candidateStripHolder = holder
+                candidateStripIsOverlay = false
+                addView(holder, LayoutParams(LayoutParams.MATCH_PARENT, unsplitStripPx))
+                for ((index, row) in rows.withIndex())
+                    addView(rowView(index, row, geometry, narrowestKeyDp))
+            }
+            else -> {
+                for ((index, row) in rows.withIndex())
+                    addView(rowView(index, row, geometry, narrowestKeyDp))
+            }
+        }
+        updateCandidateStrip()
     }
 
     /**
@@ -320,30 +457,41 @@ class KeypadView(context: Context) : LinearLayout(context) {
         val gapPx: Int,
         /** KP23: the palm margin at each display edge; 0 when unsplit. */
         val edgePx: Int,
+        /** #463 §2.2: reserved candidate strip height in dp (0 when unavailable). */
+        val candidateStripHeightPx: Int,
     )
 
     private fun gridGeometry(): GridGeometry {
         val config = context.resources.configuration
         val landscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val shortSide = minOf(config.screenWidthDp, config.screenHeightDp)
         // KP23: landscape on a tablet-class display (short side >= 600 dp)
         // splits; the short side is what decides, so a phone in landscape never
         // splits. The centre gap is centred and the halves are inset from the
         // display edges.
-        val split = KeypadGeometry.shouldSplit(landscape, config.screenHeightDp)
+        val split = KeypadGeometry.shouldSplit(landscape, shortSide)
+        val stripPage = candidatePageActive()
+        val stripReady = stripPage && (!split ||
+            KeypadGeometry.splitCandidateAvailable(config.screenWidthDp))
+        val stripDp = when {
+            !stripPage -> 0
+            split -> 0
+            else -> KeypadGeometry.stripHeightDp(landscape, config.screenHeightDp, false, true)
+        }
+        val rowDp = KeypadGeometry.rowHeightDp(
+            landscape, config.screenHeightDp, candidateReady = stripReady, split = split,
+        )
         return GridGeometry(
             // The picture: 46px keys, 5px gaps, at a 360px phone — dp for dp. In
             // landscape the row shrinks so the grid does not eat the editor
             // (KP22, KeypadGeometry); the gaps and margins stay the picture's.
-            rowHeightPx = dp(KeypadGeometry.rowHeightDp(landscape, config.screenHeightDp)),
+            rowHeightPx = dp(rowDp),
             split = split,
             gapPx = if (split) dp(KeypadGeometry.splitGapDp(config.screenWidthDp)) else 0,
             // KP24: the display edge is a palm rest in EVERY layout and every
-            // orientation (maintainer: "it does in every layout", "not just a
-            // problem of split keyboard"), and the size is the person's choice
-            // ("설정할 수 있게 만들면 다양하게 실험해 보고 최적을 찾을 수 있을
-            // 거야"). The picture drew keys to the edges; that is amended, not
-            // kept.
+            // orientation. The picture drew keys to the edges; that is amended.
             edgePx = dp(KeypadGeometry.edgeInsetDp(edgeMargin.percent, config.screenWidthDp)),
+            candidateStripHeightPx = stripDp,
         )
     }
 
@@ -594,6 +742,17 @@ class KeypadView(context: Context) : LinearLayout(context) {
                      * engine answered, instead of a `ui: touch` on DOWN that a
                      * reader had to pair and a `ui: tap` that guessed. */
                     pressX = ev.x; pressY = ev.y; pressW = v.width; pressH = v.height
+                    pressDownTime = ev.eventTime
+                    pressUpTime = -1L
+                    pressPid = ev.getPointerId(ev.actionIndex)
+                    pressPressure = null; pressSize = null
+                    if (ev.getToolType(ev.actionIndex) == android.view.MotionEvent.TOOL_TYPE_FINGER) {
+                        val sz = maxOf(ev.getTouchMajor(ev.actionIndex), ev.getTouchMinor(ev.actionIndex))
+                        if (sz > 0f) {
+                            pressPressure = ev.getPressure(ev.actionIndex)
+                            pressSize = sz
+                        }
+                    }
                     downX = ev.x; downY = ev.y
                     pointerDown = true
                     gestureFired = false; armed = null
@@ -631,6 +790,7 @@ class KeypadView(context: Context) : LinearLayout(context) {
                     handler.removeCallbacks(longPress)
                     stopWordRepeat()
                     pointerDown = false
+                    pressUpTime = ev.eventTime
                     val a = armed
                     if (!gestureFired) {
                         // #312 evaluation: the pointer outcome with its trajectory
@@ -716,10 +876,18 @@ class KeypadView(context: Context) : LinearLayout(context) {
          * analyses read one record each. See docs/INPUT-COST.md. */
         fun record(outcome: String, consumed: Boolean = false, commit: String = "", preedit: String = "") {
             val p = takePress()
+            val touch = p.w > 0 && p.h > 0
+            val dur = if (touch && p.downTime >= 0 && p.upTime >= p.downTime)
+                p.upTime - p.downTime else null
+            val pointers = if (touch) pointerTracker?.gestureMaxPointers?.takeIf { it > 0 } else null
+            val pid = if (touch) p.pid.takeIf { it >= 0 } else null
             UiTraceRecorder.press(
                 state.page.name, key.id, key.kind.name,
-                p[0], p[1], p[2].toInt(), p[3].toInt(),
+                p.x, p.y, p.w, p.h,
                 outcome, consumed, commit, preedit,
+                durMs = dur, pointers = pointers, pid = pid,
+                pressure = if (touch) p.pressure else null,
+                size = if (touch) p.size else null,
             )
         }
         fun recordAnswer(answer: TouchOutcome?) {

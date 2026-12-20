@@ -37,6 +37,9 @@ import android.widget.LinearLayout
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import java.io.File
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 
 /** hunmin.h's HUNMIN_LANGUAGE_*: the value the judgement reports and the mode
  *  the service adopts. File-level rather than companion-private so the decision
@@ -168,6 +171,28 @@ class HunminInputMethodService : InputMethodService() {
         internal fun shouldSuggestionTimerRun(enabled: Boolean, secureEditor: Boolean): Boolean =
             enabled && !secureEditor
 
+        /** #463 §7: debug builds discover a sideloaded candidate tree in
+         *  filesDir/hunmin-candidate only when the app is debuggable AND the
+         *  directory exists; release builds always pass null/one shipped root. */
+        internal fun extraCandidateRootFor(
+            filesDir: File, debuggable: Boolean,
+            exists: Boolean = File(filesDir, "hunmin-candidate").exists(),
+        ): File? = if (debuggable && exists) File(filesDir, "hunmin-candidate") else null
+
+        /** hunmin.h HUNMIN_KEY_* for the touch key cap's key id (#463 §3.2):
+         *  characters are TEXT; named navigation/enter keys carry their id. */
+        internal fun touchEngineKeyId(keyCode: Int): Int = when (keyCode) {
+            19 -> 1  // HUNMIN_KEY_UP
+            20 -> 2  // HUNMIN_KEY_DOWN
+            21 -> 3  // HUNMIN_KEY_LEFT
+            22 -> 4  // HUNMIN_KEY_RIGHT
+            92 -> 5  // HUNMIN_KEY_PAGE_UP
+            93 -> 6  // HUNMIN_KEY_PAGE_DOWN
+            66 -> 7  // HUNMIN_KEY_ENTER
+            111 -> 8 // HUNMIN_KEY_ESCAPE
+            else -> 0 // HUNMIN_KEY_TEXT
+        }
+
         internal fun isSecureEditorInfo(inputType: Int, imeOptions: Int): Boolean =
             isSecureEditorInputType(inputType) ||
                 (imeOptions and FLAG_NO_PERSONALIZED_LEARNING) != 0
@@ -223,35 +248,316 @@ class HunminInputMethodService : InputMethodService() {
     /** One engine per InputConnection; rebuilt on every onStartInput. */
     private var engine: HunminAdapter? = null
 
-    /** FE25 shared suggestion-record hook; created lazily only when opt-in is on.
-     *  The generated wiring is null when the build flag is OFF, so default
-     *  builds carry no writer class/markers. */
+    /** FE25 shared suggestion-record hook (#463 §5.4): when the build flag is
+     *  ON the integration is constructed once and kept alive while opt-in is
+     *  OFF (setEnabled controls writes); the generated wiring is null when the
+     *  flag is OFF, so default builds carry no writer class/markers. */
     private var suggestionWriter: SuggestionRecordIntegration? = null
+    private var suggestionEnabledApplied: Boolean = false
+    private var suggestionSecureApplied: Boolean? = null
     private val suggestionHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val suggestionTimer = object : Runnable {
         override fun run() {
-            suggestionWriter?.timerTick()
-            if (shouldSuggestionTimerRun(suggestionWriter != null, isSecureEditor))
+            suggestionWriter?.timerTick(nowUs())
+            if (shouldSuggestionTimerRun(suggestionEnabledApplied, isSecureEditor))
                 suggestionHandler.postDelayed(this, SUGGESTION_INGEST_TIMER_MS)
+        }
+    }
+
+    private fun nowUs(): ULong = TraceSession.nowUs().coerceAtLeast(0L).toULong()
+
+    private fun suggestionOptInPref(): Boolean = try {
+        getSharedPreferences(PREFS, MODE_PRIVATE)
+            .getBoolean(HunminPrefs.SUGGESTION_RECORD_ENABLED, false)
+    } catch (e: Exception) {
+        false
+    }
+
+    /** Build-flag-gated integration, constructed once and kept alive while
+     *  opt-in is OFF (#463 §5.4). Null in default builds. */
+    private fun ensureSuggestionIntegration(): SuggestionRecordIntegration? {
+        if (!HunminSuggestionBuildFlag.ENABLED) return null
+        suggestionWriter?.let { return it }
+        TraceSession.begin()
+        return createSuggestionRecordIntegration(filesDir, false)?.also { suggestionWriter = it }
+    }
+
+    /** Keep the shared session alive while either trace sink OR the FE25
+     *  writer is armed (#463 §5.1, B3): TraceSession.begin() when the build
+     *  flag is armed/opt-in enabled, end() when both are off/destroyed. */
+    private fun syncTraceSessionAlive() {
+        if (HunminTraceRecorder.isEnabled || UiTraceRecorder.isEnabled ||
+            suggestionEnabledApplied || (HunminSuggestionBuildFlag.ENABLED && suggestionWriter != null)) {
+            TraceSession.begin()
+        } else {
+            TraceSession.end()
         }
     }
 
     /** Secure-field transition and 15 s timer for the suggestion record. */
     private fun syncSuggestionRecordHook() {
-        val enabled = HunminSuggestionBuildFlag.ENABLED &&
-            getSharedPreferences(PREFS, MODE_PRIVATE)
-                .getBoolean(HunminPrefs.SUGGESTION_RECORD_ENABLED, false)
         suggestionHandler.removeCallbacks(suggestionTimer)
-        if (!enabled) {
-            suggestionWriter?.shutdown()
-            suggestionWriter = null
+        val integ = ensureSuggestionIntegration() ?: return
+        val optIn = suggestionOptInPref()
+        if (optIn != suggestionEnabledApplied) {
+            if (optIn) TraceSession.begin()
+            integ.setEnabled(optIn, nowUs())
+            suggestionEnabledApplied = optIn
+        }
+        val us = nowUs()
+        if (suggestionSecureApplied != isSecureEditor) {
+            integ.setSecureField(isSecureEditor, us)
+            suggestionSecureApplied = isSecureEditor
+        }
+        if (shouldSuggestionTimerRun(suggestionEnabledApplied, isSecureEditor))
+            suggestionHandler.postDelayed(suggestionTimer, SUGGESTION_INGEST_TIMER_MS)
+        syncTraceSessionAlive()
+    }
+
+    /** Settings bus (#463 §5.4): the opt-in toggle and reset path. */
+    private fun setSuggestionOptIn(on: Boolean) {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+            .putBoolean(HunminPrefs.SUGGESTION_RECORD_ENABLED, on).apply()
+        if (on) TraceSession.begin()
+        syncSuggestionRecordHook()
+        if (!on) syncTraceSessionAlive()
+    }
+
+    private fun resetSuggestionRecord() {
+        val integ = ensureSuggestionIntegration()
+        if (integ != null) {
+            integ.reset(nowUs())
+        } else {
+            resetSuggestionRecordFiles(filesDir)
+        }
+    }
+
+    // ---------------------------------------------------- FE24 candidate surface
+
+    private fun startCandidatePrepare() {
+        val c = ctx
+        if (c == 0L) {
+            candidateState = CandidateState.ABSENT
+            keypad?.setCandidateReady(false)
             return
         }
-        val writer = suggestionWriter ?: createSuggestionRecordIntegration(filesDir, true)
-            ?.also { suggestionWriter = it }
-        writer?.setSecureField(isSecureEditor)
-        if (shouldSuggestionTimerRun(writer != null, isSecureEditor))
-            suggestionHandler.postDelayed(suggestionTimer, SUGGESTION_INGEST_TIMER_MS)
+        candidateState = CandidateState.PREPARING
+        val exec = candidateExecutor ?: Executors.newSingleThreadExecutor().also {
+            candidateExecutor = it
+        }
+        val gen = ++candidatePrepareGen
+        candidatePrepareFuture = exec.submit {
+            val ok = HunminNativeBridge.nativeCtxCandidatePrepare(
+                c, CandidateSurfaceIds.SURFACE_NAME, CandidateSurfaceIds.LAYOUT_ID,
+            )
+            candidateHandler.post {
+                if (gen != candidatePrepareGen || candidateState == CandidateState.CLOSED) return@post
+                candidateState = if (ok) CandidateState.READY else CandidateState.ABSENT
+                if (!ok) Log.i(TAG, "hunmin: candidate data absent; candidate surface disabled")
+                keypad?.setCandidateReady(candidateState == CandidateState.READY && !isSecureEditor)
+                touchEngine?.setFe24ListState(false)
+            }
+        }
+    }
+
+    /** Cancel pending prepare and join the executor before layers/ctx free. */
+    private fun closeCandidateExecutor() {
+        candidatePrepareGen++
+        candidatePrepareFuture?.cancel(false)
+        candidatePrepareFuture = null
+        val exec = candidateExecutor
+        candidateExecutor = null
+        if (exec != null) {
+            exec.shutdown()
+            try {
+                if (!exec.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                    exec.shutdownNow()
+                    exec.awaitTermination(1, java.util.concurrent.TimeUnit.SECONDS)
+                }
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        }
+    }
+
+    private fun candidateActive(): Boolean =
+        candidateState == CandidateState.READY && !isSecureEditor &&
+            touchEngine?.isUsable == true && !candidateHanjaSuspended
+
+    private fun clearChipOnly(emitDismissed: Boolean = true) {
+        val prev = candidateShown
+        if (prev.isNotEmpty() && emitDismissed) {
+            for (c in prev)
+                UiTraceRecorder.candidate("dismissed", c.rank, c.engineIndex, c.kind, prev.size)
+        }
+        candidateShown = emptyList()
+        keypad?.setCandidates(emptyList())
+        touchEngine?.setFe24ListState(false)
+    }
+
+    private fun presentCandidates(shown: List<ShownCandidate>) {
+        candidateShown = shown
+        keypad?.setCandidates(shown)
+        touchEngine?.setFe24ListState(shown.isNotEmpty(), shown.firstOrNull()?.engineIndex ?: -1)
+        for (c in shown)
+            UiTraceRecorder.candidate("shown", c.rank, c.engineIndex, c.kind, shown.size)
+    }
+
+    private fun snapshotCandidates(e: HunminAdapter): CandidateSnapshot {
+        val count = e.candidateCount()
+        val entries = ArrayList<CandidateEntry>(count.coerceAtLeast(0))
+        for (i in 0 until count) {
+            entries.add(
+                CandidateEntry(
+                    engineIndex = i,
+                    text = e.candidateText(i),
+                    kind = e.candidateKind(i),
+                    cause = e.candidateCause(i),
+                    firstError = e.candidateFirstError(i),
+                    guard = e.candidateGuard(i),
+                    score = e.candidateScore(i),
+                    margin = e.candidateMargin(),
+                    frequency = e.candidateFeature(i, "frequency"),
+                    recent = e.candidateFeature(i, "recent"),
+                    context = e.candidateFeature(i, "context"),
+                    editCost = e.candidateFeature(i, "edit_cost"),
+                    distance0 = e.candidateFeature(i, "distance0"),
+                ),
+            )
+        }
+        val shownMax = e.candidateShownMax()
+        val showExact = e.candidateShowExact()
+        val shown = CandidatePresenter.shown(entries, shownMax, showExact)
+        return CandidateSnapshot(
+            entries = entries,
+            listGuard = e.candidateListGuard(),
+            typedWord = e.candidateTypedWord(),
+            typedKeyCount = e.candidateTypedKeyCount(),
+            modelVersion = e.candidateModelVersion(),
+            shownMax = shownMax,
+            showExact = showExact,
+            shown = shown,
+        )
+    }
+
+    /** Refresh after a touch key once READY (#463 §3.2/§5.3). Timing covers
+     *  candidate_refresh through the final accessor read; prepare/UI/writer are
+     *  excluded. */
+    private fun refreshCandidates(observedWord: String? = null) {
+        val e = touchEngine
+        if (e == null || !candidateActive()) {
+            clearChipOnly()
+            return
+        }
+        val startNs = System.nanoTime()
+        val refreshed = e.candidateRefresh()
+        val snap = if (refreshed > 0) snapshotCandidates(e) else null
+        val latUs = ((System.nanoTime() - startNs) / 1000L).coerceAtLeast(0L).toULong()
+        if (refreshed <= 0 || snap == null || snap.shown.isEmpty()) {
+            clearChipOnly()
+            return
+        }
+        clearChipOnly()
+        val boundaryUs = nowUs()
+        val observed = observedWord ?: e.preedit()
+        val old = candidateHandle
+        candidateHandle = null
+        val integ = suggestionWriter
+        if (old != null && integ != null) integ.roundBoundary(old, observed, boundaryUs)
+        val shown = snap.shown
+        val byIndex = snap.entries.associateBy { it.engineIndex }
+        val offerEntries = shown.map { sc ->
+            val ent = byIndex.getValue(sc.engineIndex)
+            CandidateOfferEntry(
+                rank = sc.rank, engineIndex = sc.engineIndex, text = sc.text,
+                kind = ent.kind, cause = ent.cause, firstError = ent.firstError,
+                guard = ent.guard, listGuard = snap.listGuard,
+                typedKeyCount = snap.typedKeyCount, score = ent.score,
+                frequency = ent.frequency, recent = ent.recent,
+                context = ent.context, editCost = ent.editCost,
+                distance0 = ent.distance0,
+            )
+        }
+        val offerUs = nowUs()
+        val wallMs = System.currentTimeMillis().toULong()
+        val round = CandidateOfferRound(
+            sid = ++candidateRoundCounter,
+            modelVersion = snap.modelVersion,
+            typedWord = snap.typedWord,
+            prevWord = null,
+            latUs = latUs,
+            entries = offerEntries,
+            shownCount = shown.size,
+        )
+        if (integ != null && suggestionEnabledApplied)
+            candidateHandle = integ.offerRound(round, offerUs, wallMs)
+        presentCandidates(shown)
+    }
+
+    /** Explicit boundary settlement (#463 §2.4/§5.3): observed word before the
+     *  commit/reset destroyed composition. */
+    private fun settleCandidateBoundary(word: String?, eventUs: ULong, clearUi: Boolean = true) {
+        if (clearUi) clearChipOnly()
+        val h = candidateHandle
+        candidateHandle = null
+        if (h != null) suggestionWriter?.roundBoundary(h, word, eventUs)
+    }
+
+    private fun settleCandidateModeSwitch(eventUs: ULong) {
+        clearChipOnly()
+        val h = candidateHandle
+        candidateHandle = null
+        if (h != null) suggestionWriter?.modeSwitched(h, eventUs)
+        touchEngine?.candidateContextClear()
+    }
+
+    private fun settleCandidateForFinish(eventUs: ULong) {
+        clearChipOnly()
+        candidateHandle = null
+        suggestionWriter?.finishInput(eventUs)
+    }
+
+    private fun commitCandidate(sc: ShownCandidate, shownCount: Int = candidateShown.size) {
+        val ic = currentInputConnection
+        val e = touchEngine
+        if (ic == null || e == null || !candidateActive()) {
+            clearChipOnly()
+            return
+        }
+        val tapUs = nowUs()
+        val ok = e.chooseCandidateDeliver(sc.engineIndex, ic)
+        if (!ok) {
+            clearChipOnly()
+            val h = candidateHandle
+            candidateHandle = null
+            if (h != null) suggestionWriter?.roundBoundary(h, e.preedit(), tapUs)
+            return
+        }
+        UiTraceRecorder.candidate("accepted", sc.rank, sc.engineIndex, sc.kind, shownCount)
+        val h = candidateHandle
+        candidateHandle = null
+        val integ = suggestionWriter
+        if (h != null && integ != null) integ.tap(h, sc.rank, tapUs)
+        clearChipOnly(emitDismissed = false)
+    }
+
+    private fun handleCandidateSelectKey(): Boolean {
+        val target = candidateShown.firstOrNull() ?: return false
+        commitCandidate(target)
+        return true
+    }
+
+    private fun suspendCandidatesForHanja() {
+        if (candidateHanjaSuspended) return
+        candidateHanjaSuspended = true
+        touchEngine?.candidateSuspend(true)
+        clearChipOnly(emitDismissed = false)
+    }
+
+    private fun resumeCandidatesAfterHanja() {
+        if (!candidateHanjaSuspended) return
+        candidateHanjaSuspended = false
+        touchEngine?.candidateSuspend(false)
     }
 
     /**
@@ -269,6 +575,20 @@ class HunminInputMethodService : InputMethodService() {
      * and the user's mode indication.
      */
     private var touchEngine: HunminAdapter? = null
+
+    /* FE24 #463 candidate surface state: context-level prepare runs off the
+     * key path on one dedicated executor behind a READY gate; refresh is never
+     * called before READY. */
+    private var candidateState: CandidateState = CandidateState.IDLE
+    private var candidateExecutor: ExecutorService? = null
+    private var candidatePrepareFuture: Future<*>? = null
+    private var candidatePrepareGen: Int = 0
+    private var candidateShown: List<ShownCandidate> = emptyList()
+    private var candidateHandle: RoundHandle? = null
+    private var candidateRoundCounter: ULong = 0uL
+    private var candidateExtraRoot: File? = null
+    private var candidateHanjaSuspended: Boolean = false
+    private val candidateHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
     /** The app-read symbol screen (KP11, #297), parsed once from the asset. */
     private var symbolScreen: SymbolScreen? = null
@@ -497,11 +817,27 @@ class HunminInputMethodService : InputMethodService() {
             Log.e(TAG, "hunmin: keypad/numeric.json unusable; numeric pad disabled", e)
             null
         }
-        ctx = HunminNativeBridge.nativeCtxNew(dataDir.absolutePath)
+        /* #463 §7: debug builds discover a sideloaded candidate tree only when
+         * the app is debuggable and filesDir/hunmin-candidate exists; release
+         * always passes one shipped root. */
+        val debuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        val extraRoot = extraCandidateRootFor(filesDir, debuggable)
+        candidateExtraRoot = extraRoot
+        ctx = if (extraRoot != null) {
+            HunminNativeBridge.nativeCtxNewWithExtra(
+                dataDir.absolutePath, extraRoot.absolutePath,
+            )
+        } else {
+            HunminNativeBridge.nativeCtxNew(dataDir.absolutePath)
+        }
         if (ctx == 0L) {
             Log.e(TAG, "hunmin: hunmin_ctx_new found no layout in ${dataDir.absolutePath}")
             return
         }
+        /* FE25: the build flag arms the shared session even before opt-in
+         * (TraceSession.begin when armed/enabled; #463 §5.1 B3). */
+        if (HunminSuggestionBuildFlag.ENABLED) TraceSession.begin()
+        startCandidatePrepare()
         // The stored choice wins over the default, but pickLayout() validates
         // it: a preference naming a layout this build cannot run must degrade to
         // the default rather than leave the IME with no engine.
@@ -532,12 +868,22 @@ class HunminInputMethodService : InputMethodService() {
 
     override fun onDestroy() {
         suggestionHandler.removeCallbacks(suggestionTimer)
-        suggestionWriter?.shutdown()
+        settleCandidateForFinish(nowUs())
+        val integ = suggestionWriter
+        if (integ != null) {
+            integ.shutdown(nowUs())
+        }
         suggestionWriter = null
+        suggestionEnabledApplied = false
+        suggestionSecureApplied = null
+        // Cancel/join candidate prepare before layers/ctx free (#463 §3.2).
+        closeCandidateExecutor()
+        candidateHandler.removeCallbacksAndMessages(null)
         // Close both sinks before anything else. A trace the person still wants
         // is not lost: TraceToggleReceiver stored the case label, so the next
         // service creation resumes it (appending) — see resumeTraceIfEnabled().
         closeTrace()
+        resumeCandidatesAfterHanja()
         runCatching { unregisterReceiver(hanjaReceiver) }
         engine?.close()
         engine = null
@@ -547,7 +893,17 @@ class HunminInputMethodService : InputMethodService() {
             HunminNativeBridge.nativeCtxFree(ctx)
             ctx = 0
         }
+        candidateState = CandidateState.CLOSED
+        TraceSession.end()
         super.onDestroy()
+    }
+
+    override fun onWindowHidden() {
+        settleCandidateForFinish(nowUs())
+        suggestionWriter?.setSecureField(isSecureEditor, nowUs())
+        touchEngine?.candidateContextClear()
+        resumeCandidatesAfterHanja()
+        super.onWindowHidden()
     }
 
     /**
@@ -570,6 +926,20 @@ class HunminInputMethodService : InputMethodService() {
         if (isSecureEditor != wasSecure) {
             Log.i(TAG, "hunmin: hint=$currentHint secure editor=$isSecureEditor")
         }
+        /* FE24/23: a new editor drops the old composition without delivery;
+         * settle any pending candidate round as unobserved and clear the chip
+         * before the old soft layer is freed. */
+        if (touchEngine != null) {
+            clearChipOnly(emitDismissed = false)
+            val old = candidateHandle
+            candidateHandle = null
+            val us = nowUs()
+            if (old != null) suggestionWriter?.roundBoundary(old, null, us)
+            touchEngine?.candidateContextClear()
+            touchEngine?.candidateSuspend(false)
+        }
+        candidateHanjaSuspended = false
+        suggestionSecureApplied = null
         syncSuggestionRecordHook()
         engine?.close()
         latinEngine?.close()
@@ -583,7 +953,8 @@ class HunminInputMethodService : InputMethodService() {
         /* KP17: the soft surface's pair, built from the fixed goal layouts —
          * never from layoutId/latinLayoutId. Independent of the hardware pair. */
         touchEngine = if (ctx == 0L) null else HunminAdapter(
-            ctx, KeypadModel.SOFT_HANGUL_LAYOUT, KeypadModel.SOFT_LATIN_LAYOUT, commitBehavior)
+            ctx, KeypadModel.SOFT_HANGUL_LAYOUT, KeypadModel.SOFT_LATIN_LAYOUT, commitBehavior,
+            candidateSurface = true)
         /* The person's function->modifier overrides (#375) are seeded onto every
          * fresh layer before anything can ask it which chord a function holds:
          * the key hook and the settings row must read the same bound value. */
@@ -639,6 +1010,9 @@ class HunminInputMethodService : InputMethodService() {
         if (soft != null && soft.isHangulLanguage() != isHangulMode) {
             soft.toggleLanguage(null)
         }
+        touchEngine?.candidateContextClear()
+        touchEngine?.setFe24ListState(false)
+        if (isSecureEditor) clearChipOnly(emitDismissed = false)
         currentInputConnection?.let { engine?.updatePreedit(it) }
         // The view is created once per IME window but the engine per editor, so
         // the picker's list and selection are refreshed here rather than trusted
@@ -649,11 +1023,15 @@ class HunminInputMethodService : InputMethodService() {
 
     override fun onFinishInput() {
         suggestionHandler.removeCallbacks(suggestionTimer)
-        suggestionWriter?.ingest()
+        val us = nowUs()
+        settleCandidateForFinish(us)
+        resumeCandidatesAfterHanja()
+        touchEngine?.candidateContextClear()
         engine?.close()
         engine = null
         touchEngine?.close()
         touchEngine = null
+        keypad?.setCandidates(emptyList())
         super.onFinishInput()
     }
 
@@ -697,10 +1075,20 @@ class HunminInputMethodService : InputMethodService() {
         val target = currentInputConnection ?: return
         val layers = listOfNotNull(engine, latinEngine, touchEngine)
         val owner = layers.firstOrNull { it.isComposing() } ?: return
+        val observedWord = touchEngine?.preedit()?.takeIf { it.isNotEmpty() }
         if (!owner.onSelectionUpdate(
                 target, newSelStart, newSelEnd, candidatesStart, candidatesEnd)) {
             return
         }
+        /* FE23/#463 §2.4: the composition was abandoned; settle an unselected
+         * candidate round with the observed word (null -> unknown) and clear
+         * the engine context ring. */
+        clearChipOnly()
+        val h = candidateHandle
+        candidateHandle = null
+        val us = nowUs()
+        if (h != null) suggestionWriter?.roundBoundary(h, observedWord, us)
+        touchEngine?.candidateContextClear()
         layers.forEach { if (it !== owner) it.dropComposition() }
         Log.d(TAG, "onUpdateSelection: composition ended at selection $newSelStart..$newSelEnd " +
             "(candidates $candidatesStart..$candidatesEnd)")
@@ -760,6 +1148,8 @@ class HunminInputMethodService : InputMethodService() {
         pad.setEdgeMargin(readEdgeMargin())
         pad.setMode(isHangulMode)
         pad.setHint(currentHint, isHangulMode)
+        pad.setCandidateReady(candidateState == CandidateState.READY && !isSecureEditor)
+        pad.setCandidates(candidateShown)
     }
 
 /**
@@ -828,7 +1218,12 @@ class HunminInputMethodService : InputMethodService() {
         // Editor hygiene at a surface switch (see dispatchTouchKey): deliver
         // the soft pair's word in flight before the hardware surface composes.
         if (touchEngine?.preedit()?.isNotEmpty() == true) {
+            val pre = touchEngine?.preedit()
+            clearChipOnly()
+            settleCandidateBoundary(pre, nowUs(), clearUi = false)
             currentInputConnection?.let { touchEngine?.commitWord(it) }
+        } else if (candidateShown.isNotEmpty() || candidateHandle != null) {
+            clearChipOnly()
         }
 
         if (keyCode == KeyEvent.KEYCODE_SPACE && !isSecureEditor) {
@@ -998,6 +1393,9 @@ class HunminInputMethodService : InputMethodService() {
 
     /** Toggle between Hangul and English (Latin) mode. */
     private fun toggleHangulEnglish(origin: ModeToggleOrigin) {
+        /* #463 §2.4: clear the chip and settle an unselected pending round as
+         * mode-switched (a tap already settled kept at tap). */
+        settleCandidateModeSwitch(nowUs())
         /* The layer's action first (FE7): it commits the pending word at the
          * boundary, switches language and attaches the other slot's layout, in
          * the same place every frontend does it. Only a one-language adapter
@@ -1172,6 +1570,7 @@ class HunminInputMethodService : InputMethodService() {
         }
         // FE21: during a conversion the Hanja key is the one-gesture cancel.
         if (e.conversionActive()) {
+            resumeCandidatesAfterHanja()
             currentInputConnection?.let { e.cancelConversion(it) }
             return
         }
@@ -1197,6 +1596,9 @@ class HunminInputMethodService : InputMethodService() {
             Log.i(TAG, "hunmin: no Hanja candidates for '$source'")
             return
         }
+        /* FE21/24 (#463 §2.3): opening Hanja suspends the FE24 list on the
+         * touch owner and hides the strip; every exit path calls suspend(0). */
+        suspendCandidatesForHanja()
         launchHanjaList(preedit, count, reverse)
     }
 
@@ -1269,6 +1671,7 @@ class HunminInputMethodService : InputMethodService() {
             device = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} " +
                 "API ${android.os.Build.VERSION.SDK_INT}",
             deleteUnit = readSwipeUnit().pref,
+            candidateArm = candidateArmLabel(),
         )
         HunminTraceRecorder.caseLabel = case
         HunminTraceRecorder.source = source
@@ -1282,9 +1685,17 @@ class HunminInputMethodService : InputMethodService() {
     private fun closeTrace() {
         HunminTraceRecorder.close()
         UiTraceRecorder.disable()
-        /* The session ends with the last sink (KP27); the next enable starts a
-         * new one with a new `started`. */
-        TraceSession.end()
+        /* The session ends with the last sink (KP27) unless the FE25 writer is
+         * still armed (#463 §5.1); the next enable starts a new `started`. */
+        syncTraceSessionAlive()
+    }
+
+    /** #463 §6/§8.2: the candidate arm is data presence on the shipped or
+     *  debug-sideloaded root (ON vs OFF natural-session grouping). */
+    private fun candidateArmLabel(): String {
+        val roots = listOfNotNull(dataDir, candidateExtraRoot)
+        val present = roots.any { File(it, "candidate/lexicon.bin").isFile }
+        return if (present) "on" else "off"
     }
 
     /**
@@ -1323,13 +1734,14 @@ class HunminInputMethodService : InputMethodService() {
                 val selected = intent.getStringExtra(OverlayActivity.EXTRA_SELECTED_HANJA)
                 val reverse = intent.getBooleanExtra(OverlayActivity.EXTRA_HANJA_REVERSE, false)
                 val index = intent.getIntExtra(OverlayActivity.EXTRA_SELECTED_INDEX, -1)
-                if (target == null) return
+                if (target == null) { resumeCandidatesAfterHanja(); return }
                 if (reverse) {
                     // FE22: replace the selected Hanja with the chosen Hangul reading.
                     if (!selected.isNullOrEmpty()) {
                         val ok = e?.replaceSelection(target, selected) ?: false
                         Log.i(TAG, "hunmin: Hanja selected '$selected' reverse=true committed=$ok")
                     }
+                    resumeCandidatesAfterHanja()
                     return
                 }
                 if (e != null && index >= 0) {
@@ -1342,12 +1754,16 @@ class HunminInputMethodService : InputMethodService() {
                         launchHanjaList(e.conversionRound(), next)
                     } else {
                         e.updatePreedit(target)
+                        resumeCandidatesAfterHanja()
                     }
                     Log.i(TAG, "hunmin: Hanja index=$index next=$next")
                 } else if (!selected.isNullOrEmpty()) {
                     // Pre-#303 callers send the text only.
                     e?.commitHanja(target, selected)
+                    resumeCandidatesAfterHanja()
                     Log.i(TAG, "hunmin: Hanja selected '$selected' committed")
+                } else {
+                    resumeCandidatesAfterHanja()
                 }
                 return
             }
@@ -1357,6 +1773,7 @@ class HunminInputMethodService : InputMethodService() {
                     // the whole session is undone, nothing was delivered. A no-op
                     // when no round was chosen (and for a reverse list).
                     if (target != null) e?.cancelConversion(target)
+                    resumeCandidatesAfterHanja()
                 }
                 OverlayActivity.ACTION_HANJA_STEP -> {
                     val delta = intent.getIntExtra(OverlayActivity.EXTRA_HANJA_STEP, 0)
@@ -1478,6 +1895,10 @@ class HunminInputMethodService : InputMethodService() {
     fun commitExternalText(text: String): Boolean {
         val e = engine ?: return false
         val target = currentInputConnection ?: return false
+        val preeditBefore = touchEngine?.preedit()
+        clearChipOnly()
+        settleCandidateBoundary(preeditBefore, nowUs(), clearUi = false)
+        touchEngine?.candidateContextClear()
         e.commitExternalText(target, text)
         return true
     }
@@ -1535,6 +1956,7 @@ class HunminInputMethodService : InputMethodService() {
             // #352: this is a UI-initiated correction, so no toast either.
             if (isHangulMode != hangul) toggleHangulEnglish(ModeToggleOrigin.UI)
         }
+        pad.onCandidateSelected = { c -> commitCandidate(c) }
         pad.onSwipeLeftDelete = { deleteBySwipeUnit() }
         // Space's swipe-left moves the cursor instead of deleting (2026-11-26
         // usability evaluation: the drag other IMEs use for the cursor was
@@ -1550,8 +1972,9 @@ class HunminInputMethodService : InputMethodService() {
         refreshKeypad()
         updateKeypadVisibility()
 
-        val root = LinearLayout(this)
+        val root = PointerTrackingRoot(this)
         root.orientation = LinearLayout.VERTICAL
+        pad.pointerTracker = root
         root.addView(view, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         root.addView(pad, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         /* The platform draws a navigation-bar strip OVER the bottom of the IME
@@ -1626,22 +2049,42 @@ class HunminInputMethodService : InputMethodService() {
          * mode toggle uses). This is text order in the shared editor, not a
          * coupling of the two implementations' layouts or state. */
         if (engine?.preedit()?.isNotEmpty() == true) engine?.commitWord(target)
+        val preeditBefore = e.preedit()
+        val shownBefore = candidateShown
+        /* #463 §2.4: clear the chip before the key so a stale index can never
+         * be tapped; the classification below still knows a list was open. */
+        clearChipOnly()
         if (keyCode == KeyEvent.KEYCODE_SPACE) {
             // The soft surface's own boundary: word delivered, then the space.
             val word = e.preedit()
+            settleCandidateBoundary(preeditBefore, nowUs(), clearUi = false)
             e.commitWord(target)
             target.commitText(" ", 1)
             adoptJudgement(e)
             return TouchOutcome("engine", true, word + " ", "")
         }
+        var candidateSelected = false
         val consumed = try {
-            e.onKey(keyCode, metaState, target)
+            e.onKey(
+                keyCode, metaState, target,
+                keyId = touchEngineKeyId(keyCode),
+                candidatesOpen = shownBefore.isNotEmpty(),
+                onCandidateSelect = {
+                    val targetCandidate = shownBefore.firstOrNull()
+                    if (targetCandidate != null) {
+                        commitCandidate(targetCandidate, shownBefore.size)
+                        candidateSelected = true
+                    }
+                    true
+                },
+            )
         } catch (ex: UnsatisfiedLinkError) {
             Log.e(TAG, "hunmin: native library unavailable (touch)", ex)
             touchEngine = null
             false
         }
         adoptJudgement(e)
+        if (!candidateSelected && candidateActive()) refreshCandidates()
         if (!consumed) {
             /* MEASURED (issue #299, bugs 2/3): the platform's default key
              * forwarding does NOT deliver a SYNTHESIZED KeyEvent to the app —
@@ -1790,6 +2233,9 @@ class HunminInputMethodService : InputMethodService() {
         val screen = listOfNotNull(symbolScreen, extendedScreen, mathScreen,
             emojiScreen, kaomojiScreen, numericScreen)
             .firstOrNull { ch in it.symbols } ?: return
+        val preeditBefore = touchEngine?.preedit()
+        clearChipOnly()
+        settleCandidateBoundary(preeditBefore, nowUs(), clearUi = false)
         touchEngine?.commitWord(target)
         adoptJudgement(touchEngine)
         screen.commitSymbol(ch, target)
@@ -1873,6 +2319,7 @@ class HunminInputMethodService : InputMethodService() {
      * that is not being switched is left alone even when it is the live one.
      */
     fun setLayout(mode: LayoutMode, id: String) {
+        settleCandidateModeSwitch(nowUs())
         val current = if (mode == LayoutMode.LATIN) latinEngine else engine
         if (current == null) {
             if (mode == LayoutMode.LATIN) latinLayoutId = id else layoutId = id
@@ -1985,6 +2432,12 @@ class HunminInputMethodService : InputMethodService() {
             (engine ?: latinEngine)?.autoswitchDataPresent() ?: false
         }
         ImeSettings.onAutoSwitchChosen = { on -> applyAutoswitch(on) }
+        /* #463 §5.4: FE25 opt-in toggle and reset rows (flag-gated UI). */
+        ImeSettings.offerRecordEnabled = {
+            HunminSuggestionBuildFlag.ENABLED && suggestionOptInPref()
+        }
+        ImeSettings.onOfferRecordEnabledChosen = { on -> setSuggestionOptIn(on) }
+        ImeSettings.resetOfferRecord = { resetSuggestionRecord() }
     }
 
     /** The strip style in force, defaulting to the compact one row. */

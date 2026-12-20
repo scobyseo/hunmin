@@ -237,6 +237,13 @@ class OverlayActivity : AppCompatActivity() {
                 showKeyBindingSection()
             }
         )
+        /* FE25 #463 §5.4: the rows/labels live in the flag-gated source set;
+         * createSuggestionRecordSettingsUi returns null in default builds. */
+        val generated = createSuggestionRecordSettingsUi(this) {
+            dialog?.dismiss()
+            showSettingsDialog()
+        }?.map { r -> SettingItem(r.title, r.badge, r.enabled) { r.onClick() } }.orEmpty()
+        val allRows = rows + generated
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -265,7 +272,7 @@ class OverlayActivity : AppCompatActivity() {
             setPadding(dp(6), dp(4), dp(6), dp(8))
         })
 
-        rows.forEachIndexed { index, item ->
+        allRows.forEachIndexed { index, item ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -328,7 +335,7 @@ class OverlayActivity : AppCompatActivity() {
             row.addView(tvBadge)
             container.addView(row)
 
-            if (index < rows.lastIndex) {
+            if (index < allRows.lastIndex) {
                 container.addView(View(this).apply {
                     setBackgroundColor(palette.divider)
                     layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
