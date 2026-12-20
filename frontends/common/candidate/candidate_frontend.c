@@ -547,7 +547,7 @@ void hunmin_candidate_frontend_notify_window(hunmin_candidate_frontend *cf, int 
 }
 
 int hunmin_candidate_frontend_fill_suggest_rows(hunmin_candidate_frontend *cf,
-                                                hunmin_ctx *ctx, int n) {
+                                                hunmin_ctx *ctx, int n, int fallback_kind) {
     if (!cf || !ctx || n <= 0) return 0;
     hunmin_candidate_view_begin(&cf->view, HUNMIN_CANDIDATE_OWNER_HANJA);
     int kept = 0;
@@ -555,7 +555,7 @@ int hunmin_candidate_frontend_fill_suggest_rows(hunmin_candidate_frontend *cf,
         const char *t = hunmin_suggest_text(ctx, i);
         if (!t || !*t) continue;
         const char *d = hunmin_suggest_detail(ctx, i);
-        if (!d || !*d) d = hunmin_suggest_kind(ctx, i);
+        if ((!d || !*d) && fallback_kind) d = hunmin_suggest_kind(ctx, i);
         if (!hunmin_candidate_view_add(&cf->view, t, d, i,
                                        hunmin_suggest_consumed(ctx, i))) {
             view_clear_notify(cf);

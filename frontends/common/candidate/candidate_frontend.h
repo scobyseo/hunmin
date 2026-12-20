@@ -89,7 +89,7 @@ void hunmin_candidate_frontend_notify_window(hunmin_candidate_frontend *cf, int 
 /* Populate the shared view with Hanja/idiom suggestion rows from ctx (n entries);
  * returns kept count, 0 on empty/failure. */
 int hunmin_candidate_frontend_fill_suggest_rows(hunmin_candidate_frontend *cf,
-                                                hunmin_ctx *ctx, int n);
+                                                hunmin_ctx *ctx, int n, int fallback_kind);
 
 /* Key/event routing. */
 /* HUNMIN_KEY_CANDIDATE: 1 consumed, 0 declined to client (FE24 Left/Right). */

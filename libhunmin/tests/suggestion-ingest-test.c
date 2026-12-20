@@ -141,13 +141,20 @@ static void test_sink_durable_commit_and_retry(void) {
     fill_rec(&r, 1, "kept", "m1");
     /* Force the first commit to fail by occupying its temp path with a dir. */
     char tmpdir[2048];
+    char obstacle[2048];
     snprintf(tmpdir, sizeof tmpdir, "%s/suggestion-state-a.tmp", dir);
+    snprintf(obstacle, sizeof obstacle, "%s/blocker", tmpdir);
     mkdir_one(tmpdir);
+    /* A NON-EMPTY directory is not removed by POSIX remove(), so the commit
+     * temp path stays blocked on every platform. */
+    FILE *bf = fopen(obstacle, "wb");
+    if (bf) fclose(bf);
     CHECK(sink->ingest_round(sink->user, &r, 1) != 0,
           "failed commit returns nonzero");
     CHECK(!file_exists("suggestion-state-a") && !file_exists("suggestion-state-b"),
           "failed commit wrote no snapshot");
     /* Ring would replay the same round; remove the obstacle and retry. */
+    remove(obstacle);
     remove(tmpdir);
 #if defined(_WIN32)
     _rmdir(tmpdir);

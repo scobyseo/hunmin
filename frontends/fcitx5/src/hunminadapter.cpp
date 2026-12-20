@@ -289,7 +289,7 @@ public:
     }
 
     int fillSuggestionRows(int n) {
-        return hunmin_candidate_frontend_fill_suggest_rows(cand_, engine_->ctx(), n);
+        return hunmin_candidate_frontend_fill_suggest_rows(cand_, engine_->ctx(), n, 1);
     }
 
     void candidateWindowChanged(int open) {
@@ -347,7 +347,7 @@ public:
         return 0;
     }
 
-    void selectFe24(int row) {
+    void selectRow(int row) {
         (void)hunmin_candidate_frontend_select_row(cand_, row);
         updateUI();
     }
@@ -1016,7 +1016,7 @@ void HunminCandidateWord::select(InputContext *inputContext) const {
     auto *state = inputContext ? inputContext->property("hunminState") : nullptr;
     if (auto *hunmin = dynamic_cast<HunminState *>(state)) {
         if (row_ >= 0)
-            hunmin->selectFe24(row_);
+            hunmin->selectRow(row_);
         else
             hunmin->commitCandidate(hanja_, consumed_);
     }
@@ -1054,7 +1054,7 @@ void HunminState::updateCandidateList() {
         list->append(std::make_unique<HunminCandidateWord>(
             text, Text(detail), engine_, ic_,
             fe24 ? std::string() : std::string(hunmin_candidate_view_text(v, i)),
-            fe24 ? 0 : hunmin_candidate_view_consumed(v, i), fe24 ? i : -1));
+            fe24 ? 0 : hunmin_candidate_view_consumed(v, i), i));
     }
     list->setPageSize(count < kMaxCandidatePageSize ? count : kMaxCandidatePageSize);
     list->setGlobalCursorIndex(hunmin_candidate_view_cursor(v));

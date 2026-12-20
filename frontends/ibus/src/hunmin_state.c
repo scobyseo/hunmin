@@ -101,7 +101,7 @@ static void candidates_notify(hunmin_state *s, int open) {
 
 /* Fill shared view rows from the Hanja/idiom suggestion table. */
 static int hanja_fill_rows(hunmin_state *s, int n) {
-    return hunmin_candidate_frontend_fill_suggest_rows(s->cand, s->ctx, n);
+    return hunmin_candidate_frontend_fill_suggest_rows(s->cand, s->ctx, n, 0);
 }
 
 /* Deliver what the conversion ended with, reset the layer, keep window close
