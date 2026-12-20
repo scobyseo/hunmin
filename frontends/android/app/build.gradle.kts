@@ -156,6 +156,9 @@ tasks.matching { it.name.matches(Regex("compile.*Kotlin")) }.configureEach {
 val syncHunminDataInstaller by tasks.registering(Sync::class) {
     from(rootProject.file("../../libhunmin/data")) {
         exclude("krdict/**")
+        // B11 licence/AI-Hub gate: candidate data is not packaged until the
+        // maintainer records the licence/provenance ruling.
+        exclude("candidate/**")
     }
     into(layout.projectDirectory.dir("src/main/assets/data"))
 }

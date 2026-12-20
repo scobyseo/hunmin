@@ -216,5 +216,8 @@ foreach(tsf_test_exe tsf-trace-emit tsf-test)
     COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${HUNMIN_TSF_REPO_ROOT}/libhunmin/data"
             "$<TARGET_FILE_DIR:${tsf_test_exe}>/data"
+    # B11 licence/AI-Hub gate: candidate data is not staged here either.
+    COMMAND ${CMAKE_COMMAND} -E rm -rf
+            "$<TARGET_FILE_DIR:${tsf_test_exe}>/data/candidate"
     COMMENT "Staging libhunmin/data next to ${tsf_test_exe}")
 endforeach()

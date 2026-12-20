@@ -385,7 +385,11 @@ typedef enum hunmin_key_action {
     /* Han/Eng + chord modifier: special function (SPEC-MODES §MODES-key-assignment). Appended for ABI.
      * SHIFT is admitted only here (Shift+Han/Eng special; char Shift selects row;
      * SHIFT not a chord mod). Unbound chord remains plain toggle. */
-    HUNMIN_KEY_LANGUAGE_CHORD = 4
+    HUNMIN_KEY_LANGUAGE_CHORD = 4,
+    /* FE24 (#456): the configured candidate selection key while a candidate
+     * list is open and current (docs/DESIGN-CANDIDATE-MODEL.md §2.5). Appended
+     * for ABI. */
+    HUNMIN_KEY_CANDIDATE_SELECT = 5
 } hunmin_key_action;
 
 /* The modifier vocabulary a frontend maps its own state onto. SHIFT is
@@ -600,6 +604,118 @@ HUNMIN_EXPORT int hunmin_hangul_valid(const char *text);
  * layout cannot produce jamo buffers at all. 0 for NULL, empty, malformed
  * UTF-8, or any latin letter, digit, space or punctuation. */
 HUNMIN_EXPORT int hunmin_hangul_valid_old(const char *text);
+
+
+/* --- Shared candidate model (FE24, issue #456; docs/DESIGN-CANDIDATE-MODEL.md)
+ *
+ * One candidate model for word completion and typo correction, attached to the
+ * composing word the layer holds. Candidate data and models load lazily once
+ * per hunmin_ctx through hm_data_dirs; a missing data directory is normal and
+ * fail-closed. Every function changes no composing text, engine state or
+ * delivered text except candidate_choose, which replaces the eligible span.
+ *
+ * Accessor bounds: for an invalid index, string accessors return "" and
+ * numeric accessors return NAN; candidate_guard returns 0 and
+ * candidate_first_error returns -1. Strings follow the layer lifetime rule. */
+
+/* Frozen guard bits (FE25 record field; bits are disjoint). */
+#define HUNMIN_CANDIDATE_GUARD_DIST0_FIRST_ACTIVE 1u
+#define HUNMIN_CANDIDATE_GUARD_DIST0_FIRST_ENTRY 2u
+#define HUNMIN_CANDIDATE_GUARD_SUPPRESS_VALID_ACTIVE 4u
+
+/* Personal-state provider schema version this engine understands (#428 seam). */
+#define HUNMIN_CANDIDATE_PERSONAL_SCHEMA "fe25-personal/1"
+
+typedef struct hunmin_candidate_personal_state {
+    void *user;
+    const char *schema_version;      /* e.g. "fe25-personal/1" */
+    /* recent flag (0/1) and personal word count for a public lexicon word id */
+    int (*word_metrics)(void *user, uint32_t word_id,
+                        double *recent, double *personal_count);
+    /* emit public lexicon word ids in the bounded recent window for §3.3(3) */
+    int (*recent_word_ids)(void *user,
+                           void (*emit)(void *ctx, uint32_t word_id), void *ctx);
+    /* multiplier for rare-key recall cost (default 1.0) */
+    int (*key_recency)(void *user, const char *layout,
+                       uint8_t key_token, double *multiplier);
+    /* per-surface score scale and margin offset (default 1.0 / 0.0) */
+    int (*calibration)(void *user, const char *surface,
+                       double *score_scale, double *margin_offset);
+} hunmin_candidate_personal_state;
+
+/* Load/prepare the candidate data and models for the active layout/surface if
+ * present; returns 1 ready, 0 absent/failed; changes no composing state and
+ * never runs on the key path unless called there. */
+HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_prepare(hunmin_buffered_preedit *l);
+
+/* Decode the current composing word from the recorded reliable keys and the
+ * active layout/surface. Fills the layer list and returns its size: 0 when no
+ * composing key, no data, keys_unreliable, invalid key log, active Hanja/FE21
+ * session (candidate_suspend), or suppressed. Cached until the next invalidating
+ * call. */
+HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_refresh(hunmin_buffered_preedit *l);
+
+/* Size of the last refreshed list; 0 before refresh or after an invalidating
+ * call. */
+HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_count(const hunmin_buffered_preedit *l);
+
+/* Word from the stored lexicon text converted to the engine's commitment
+ * normal form (conjoining jamo). Frontends apply hunmin_text_precompose as
+ * for commit text. "" for an invalid index. */
+HUNMIN_EXPORT const char *hunmin_buffered_preedit_candidate_text(const hunmin_buffered_preedit *l, int i);
+
+/* "completion" or "correction" (the FE25 offer kind); "" invalid index. One
+ * entry per word; a word in both pools keeps the completion reading. */
+HUNMIN_EXPORT const char *hunmin_buffered_preedit_candidate_kind(const hunmin_buffered_preedit *l, int i);
+
+/* Primary live cause: "none" (completion), "substitution", "omission",
+ * "insertion", "doubling", "transposition", "rare_key_recall"; "" invalid. */
+HUNMIN_EXPORT const char *hunmin_buffered_preedit_candidate_cause(const hunmin_buffered_preedit *l, int i);
+
+/* 0-based first-error position in the typed key sequence; -1 for
+ * completion/not applicable or invalid index. */
+HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_first_error(const hunmin_buffered_preedit *l, int i);
+
+/* Per-offer guard bits (HUNMIN_CANDIDATE_GUARD_*); 0 for invalid index. */
+HUNMIN_EXPORT unsigned hunmin_buffered_preedit_candidate_guard(const hunmin_buffered_preedit *l, int i);
+
+/* List-level guard state from the last refresh (HUNMIN_CANDIDATE_GUARD_*). */
+HUNMIN_EXPORT unsigned hunmin_buffered_preedit_candidate_list_guard(const hunmin_buffered_preedit *l);
+
+/* The five canonical score/record feature names: "edit_cost", "frequency",
+ * "recent", "context", "distance0"; NAN for unknown name or invalid index. */
+HUNMIN_EXPORT double hunmin_buffered_preedit_candidate_feature(const hunmin_buffered_preedit *l, int i, const char *name);
+
+/* Score of candidate i; NAN for invalid index. */
+HUNMIN_EXPORT double hunmin_buffered_preedit_candidate_score(const hunmin_buffered_preedit *l, int i);
+
+/* Score difference top-1 minus runner-up (+INFINITY for one candidate, NAN when
+ * empty). */
+HUNMIN_EXPORT double hunmin_buffered_preedit_candidate_margin(const hunmin_buffered_preedit *l);
+
+/* Public model/rule version from meta.json, plus "/<personal schema version>"
+ * or "/none"; "" when no data is loaded, never NULL. */
+HUNMIN_EXPORT const char *hunmin_buffered_preedit_candidate_model_version(const hunmin_buffered_preedit *l);
+
+/* Replace the eligible layer-held span with candidate i, clear composing/
+ * engine/pending-restore state and the candidate list, fill out (consumed=1,
+ * commit = replacement text, preedit="") and set delivered to out.commit.
+ * Returns 1; 0 for stale/out-of-range index or ineligible candidate, changing
+ * nothing. */
+HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_choose(hunmin_buffered_preedit *l, int i, hunmin_key_result *out);
+
+/* Clear the in-memory previous-word ring (document/focus change, FE23). */
+HUNMIN_EXPORT void hunmin_buffered_preedit_candidate_context_clear(hunmin_buffered_preedit *l);
+
+/* Engine-visible FE21 Hanja-session flag: suspended != 0 immediately
+ * invalidates the cached list (count 0, generation advances), makes refresh
+ * return 0, and makes the classifier ignore the FE24 selection key; 0 re-enables
+ * refresh on the next call. */
+HUNMIN_EXPORT void hunmin_buffered_preedit_candidate_suspend(hunmin_buffered_preedit *l, int suspended);
+
+/* Optional #428 personal-state provider handle; NULL detaches. Copied by
+ * value; caller owns user and must keep it alive until detach/replace. */
+HUNMIN_EXPORT void hunmin_buffered_preedit_candidate_set_personal_state(hunmin_buffered_preedit *l, const hunmin_candidate_personal_state *state);
 
 #ifdef __cplusplus
 }

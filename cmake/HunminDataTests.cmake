@@ -3,6 +3,9 @@ if(BUILD_TESTING AND Python3_FOUND)
   hunmin_add_test(NAME schema-contract COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/doctor.py ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/data LABELS tier-B guard)
   hunmin_add_test(NAME data-split COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/check-data-split.py --build-dir ${CMAKE_CURRENT_BINARY_DIR} --cmake ${CMAKE_COMMAND} --sim $<TARGET_FILE:hunmin-sim> --config "$<CONFIG>" LABELS tier-B)
   hunmin_add_test(NAME krdict-fixture COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/krdict-fixture-check.py LABELS tier-B)
+  # FE24 candidate fixture (#456): synthetic out-of-tree data, canonical token
+  # goldens, doctor and the evaluation tool selfcheck; never restricted data.
+  hunmin_add_test(NAME candidate-fixture-check COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/candidate-fixture-check.py --lib $<TARGET_FILE:hunmin> LABELS tier-B)
   # App-read Android keypad symbol data (issue #297, KP11): a frontend data
   # contract, deliberately NOT part of doctor.py -- the engine never loads
   # this file, so its contract lives beside the other data contracts but
@@ -12,7 +15,10 @@ if(BUILD_TESTING AND Python3_FOUND)
   # KP25's stroke-cost evaluator: the classifier, on synthetic logs whose answers
   # are known by construction. Fast and device-free; the real sessions it scores
   # come from the trace sink (docs/INPUT-COST.md).
-  hunmin_add_test(NAME input-cost-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/input-cost.py --selfcheck LABELS tier-B guard)
+  # --sim: the package build runs out of tree (obj-x86_64-linux-gnu), so the
+  # script's default build/hunmin-sim does not exist there; pass the target path
+  # like the other sim-driven tests.
+  hunmin_add_test(NAME input-cost-selfcheck COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/input-cost.py --selfcheck --sim $<TARGET_FILE:hunmin-sim> LABELS tier-B guard)
   # KP26's touch-geometry summariser: known distributions (centred, off-centre,
   # edge-heavy) plus the filters. Device-free; the points it scores come from the
   # `ui: touch` records (docs/TOUCH-GEOMETRY.md).

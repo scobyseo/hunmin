@@ -190,6 +190,10 @@ add_custom_command(TARGET hunmin-tsf POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${CMAKE_CURRENT_SOURCE_DIR}/../../libhunmin/data"
             "$<TARGET_FILE_DIR:hunmin-tsf>/data"
+    # B11 licence/AI-Hub gate: the candidate data directory stays out of the
+    # staged TSF payload until the maintainer records the licence ruling.
+    COMMAND ${CMAKE_COMMAND} -E rm -rf
+            "$<TARGET_FILE_DIR:hunmin-tsf>/data/candidate"
     COMMENT "Staging libhunmin/data next to hunmin-tsf.dll")
 
 # Tier F1: the mock-TSF harness (issue #80) drives the adapter above over

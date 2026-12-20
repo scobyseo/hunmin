@@ -231,10 +231,14 @@ See `.github/workflows/ci.yml` for the current selection and
 `docs/CI-TIMING.md` for the measured budgets; local timing numbers belong in
 that measurement document, with their own provenance, not here.
 
-The `linux` job installs stable Rust (`dtolnay/rust-toolchain@stable`) so CMake
-builds the `hunmin-tools` helper for the two native selfchecks
-(`modes-metrics-selfcheck`, `hanja-prefix-selfcheck`); without `cargo` those
-builds are skipped and the two tests exit 77 naming the missing helper.
+The `linux`, `deb`, and `ibus-jammy-package` jobs install stable Rust
+(`dtolnay/rust-toolchain@stable`) so CMake builds the `hunmin-tools` helper for
+the two native selfchecks (`modes-metrics-selfcheck`,
+`hanja-prefix-selfcheck`); without `cargo` those builds are skipped and the two
+tests exit 77 naming the missing helper. The two packaging jobs also export
+`RUSTUP_HOME` and `CARGO_HOME` before `dpkg-buildpackage`, because
+`debian/rules` runs under fakeroot (euid 0) where rustup would not read the
+runner user's default toolchain.
 
 ## Windows 0.2 development environment
 

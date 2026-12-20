@@ -1,0 +1,8 @@
+{"word": "가나", "keys_canonical": ["r", "k", "s", "k"], "class": "completion"}
+{"word": "사과", "keys_canonical": ["t", "k", "r", "h", "k"], "class": "completion"}
+{"word": "가나", "typed_canonical": ["r", "k", "s", "s", "k"], "class": "doubling"}
+{"word": "가나", "typed_canonical": ["k", "s", "k"], "class": "omission"}
+{"word": "나가", "typed_canonical": ["k", "s", "r", "k"], "class": "transposition"}
+{"word": "가나", "typed_canonical": ["r", "k", "s", "a", "k"], "class": "insertion"}
+{"word": "가다", "typed_canonical": ["r", "k", "r", "k"], "class": "substitution"}
+{"word": "사자", "typed_canonical": ["t", "k", "k", "k"], "class": "rare_key_recall"}

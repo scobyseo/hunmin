@@ -1,0 +1,84 @@
+{
+  "what": "FE24 canonical token spelling/byte and fixture key-sequence goldens",
+  "canonical_tokens": [
+    {
+      "frontend": {
+        "base": "q",
+        "shift": 0
+      },
+      "spelling": "q",
+      "byte": 113
+    },
+    {
+      "frontend": {
+        "base": "r",
+        "shift": 1
+      },
+      "spelling": "r.shift",
+      "byte": 242
+    },
+    {
+      "frontend": {
+        "base": "R",
+        "shift": 0
+      },
+      "spelling": "r.shift",
+      "byte": 242
+    },
+    {
+      "frontend": {
+        "base": "3",
+        "shift": 1
+      },
+      "spelling": "3.shift",
+      "byte": 179
+    },
+    {
+      "frontend": {
+        "base": "#",
+        "shift": 0
+      },
+      "spelling": "3.shift",
+      "byte": 179
+    },
+    {
+      "frontend": {
+        "base": "k",
+        "shift": 0
+      },
+      "spelling": "k",
+      "byte": 107
+    }
+  ],
+  "word_keys": {
+    "dubeolsik": {
+      "가": [
+        "r",
+        "k"
+      ],
+      "가나": [
+        "r",
+        "k",
+        "s",
+        "k"
+      ]
+    },
+    "sin3-p2-basic": {
+      "가": [
+        "k",
+        "f"
+      ],
+      "가나": [
+        "k",
+        "f",
+        "h",
+        "f"
+      ],
+      "각": [
+        "k",
+        "f",
+        "c"
+      ]
+    }
+  }
+}

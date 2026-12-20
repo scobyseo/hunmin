@@ -1,0 +1,175 @@
+{
+ "schema": "hunmin.candidate-ranking/1",
+ "version": 1,
+ "model_version": "fixture/1",
+ "profiles": [
+  {
+   "surface": "physical",
+   "layout": "sin3-p2-basic",
+   "kind": "completion",
+   "weights": {
+    "context": 1.0,
+    "frequency": 0.0,
+    "recent": 0.0,
+    "edit_cost": 0.0
+   },
+   "provider_weights": {
+    "context": 1.0,
+    "frequency": 0.0,
+    "recent": 1.0,
+    "edit_cost": 0.0
+   },
+   "bounds": {
+    "candidate_max_word_keys": 64,
+    "candidate_max_variants": 4096,
+    "short_prefix_keys": 2,
+    "prefix_top_m": 64,
+    "prefix_heap_extra": 8,
+    "prefix_scan_cap": 4096,
+    "context_top_k": 32,
+    "correction_pool_cap": 1024,
+    "extra_key_cost": 1.0
+   }
+  },
+  {
+   "surface": "physical",
+   "layout": "sin3-p2-basic",
+   "kind": "correction",
+   "weights": {
+    "context": 0.5292,
+    "frequency": -0.3983,
+    "recent": -5.409,
+    "edit_cost": 3.0807
+   },
+   "provider_weights": {
+    "context": 0.5292,
+    "frequency": 0.0,
+    "recent": 0.0,
+    "edit_cost": 3.0807
+   },
+   "bounds": {
+    "candidate_max_word_keys": 64,
+    "candidate_max_variants": 4096,
+    "short_prefix_keys": 2,
+    "prefix_top_m": 64,
+    "prefix_heap_extra": 8,
+    "prefix_scan_cap": 4096,
+    "context_top_k": 32,
+    "correction_pool_cap": 1024,
+    "extra_key_cost": 1.0
+   }
+  },
+  {
+   "surface": "onscreen",
+   "layout": "dubeolsik",
+   "kind": "completion",
+   "weights": {
+    "context": 1.0,
+    "frequency": 0.0,
+    "recent": 0.0,
+    "edit_cost": 0.0
+   },
+   "provider_weights": {
+    "context": 1.0,
+    "frequency": 0.0,
+    "recent": 1.0,
+    "edit_cost": 0.0
+   },
+   "bounds": {
+    "candidate_max_word_keys": 64,
+    "candidate_max_variants": 4096,
+    "short_prefix_keys": 2,
+    "prefix_top_m": 64,
+    "prefix_heap_extra": 8,
+    "prefix_scan_cap": 4096,
+    "context_top_k": 32,
+    "correction_pool_cap": 1024,
+    "extra_key_cost": 1.0
+   }
+  },
+  {
+   "surface": "onscreen",
+   "layout": "dubeolsik",
+   "kind": "correction",
+   "weights": {
+    "context": 0.5295,
+    "frequency": -0.3954,
+    "recent": -5.2474,
+    "edit_cost": 2.6818
+   },
+   "provider_weights": {
+    "context": 0.5295,
+    "frequency": 0.0,
+    "recent": 0.0,
+    "edit_cost": 2.6818
+   },
+   "bounds": {
+    "candidate_max_word_keys": 64,
+    "candidate_max_variants": 4096,
+    "short_prefix_keys": 2,
+    "prefix_top_m": 64,
+    "prefix_heap_extra": 8,
+    "prefix_scan_cap": 4096,
+    "context_top_k": 32,
+    "correction_pool_cap": 1024,
+    "extra_key_cost": 1.0
+   }
+  },
+  {
+   "surface": "physical",
+   "layout": "sebeolsik-final",
+   "kind": "completion",
+   "weights": {
+    "context": 1.0,
+    "frequency": 0.0,
+    "recent": 0.0,
+    "edit_cost": 0.0
+   },
+   "provider_weights": {
+    "context": 1.0,
+    "frequency": 0.0,
+    "recent": 1.0,
+    "edit_cost": 0.0
+   },
+   "bounds": {
+    "candidate_max_word_keys": 64,
+    "candidate_max_variants": 4096,
+    "short_prefix_keys": 2,
+    "prefix_top_m": 64,
+    "prefix_heap_extra": 8,
+    "prefix_scan_cap": 4096,
+    "context_top_k": 32,
+    "correction_pool_cap": 1024,
+    "extra_key_cost": 1.0
+   }
+  },
+  {
+   "surface": "physical",
+   "layout": "sebeolsik-final",
+   "kind": "correction",
+   "weights": {
+    "context": 1.0,
+    "frequency": 0.0,
+    "recent": 0.0,
+    "edit_cost": 1.0
+   },
+   "provider_weights": {
+    "context": 1.0,
+    "frequency": 0.0,
+    "recent": 0.0,
+    "edit_cost": 1.0
+   },
+   "bounds": {
+    "candidate_max_word_keys": 64,
+    "candidate_max_variants": 4096,
+    "short_prefix_keys": 2,
+    "prefix_top_m": 64,
+    "prefix_heap_extra": 8,
+    "prefix_scan_cap": 4096,
+    "context_top_k": 32,
+    "correction_pool_cap": 1024,
+    "extra_key_cost": 1.0
+   }
+  }
+ ]
+}
