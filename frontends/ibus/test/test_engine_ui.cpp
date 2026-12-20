@@ -931,10 +931,21 @@ TEST_F(IbusUiTest, CapsLockBlocksTheSymbolTier) {
 /* FE24 candidates ride the one lookup table surface (page 9 ceiling), with
  * empty auxiliary detail, and Return commits the highlighted row. */
 TEST_F(IbusUiTest, Fe24CandidatesRideTheOneLookupTable) {
+#ifdef HUNMIN_SUGGESTION_RECORD
+    char base[] = "/tmp/hunmin-ibus-fe24-XXXXXX";
+    ASSERT_NE(nullptr, mkdtemp(base));
+    const char *old_en = getenv("HUNMIN_SUGGESTION_ENABLED");
+    const char *old_xdg = getenv("XDG_STATE_HOME");
+    const std::string saved_en = old_en ? old_en : "", saved_xdg = old_xdg ? old_xdg : "";
+    setenv("HUNMIN_SUGGESTION_ENABLED", "1", 1);
+    setenv("XDG_STATE_HOME", base, 1);
+    hunmin_suggestion_frontend_shutdown();
+    const std::string sdir = std::string(base) + "/hunmin";
+#endif
     hunmin_state *state = hunmin_ibus_engine_state(HUNMIN_IBUS_ENGINE(engine_));
     ASSERT_NE(nullptr, state);
     ASSERT_TRUE(hunmin_state_set_layouts(state, "sin3-p2-basic", "us-qwerty"));
-    hunmin_state_set_candidate_options(state, 1, 2, 0, 0);
+    hunmin_state_set_candidate_options(state, 1, 2, 0, 1);
     captured_.tables.clear();
     captured_.aux.clear();
     captured_.commits.clear();
@@ -948,12 +959,48 @@ TEST_F(IbusUiTest, Fe24CandidatesRideTheOneLookupTable) {
     ASSERT_FALSE(captured_.aux.empty());
     EXPECT_FALSE(captured_.aux.back().visible);
     EXPECT_TRUE(captured_.aux.back().text.empty());
+#ifdef HUNMIN_SUGGESTION_RECORD
+    auto read_rec = [&](hunmin_suggestion_record *rec) {
+        uint8_t key[32], kid[8], slot[SUGGESTION_RING_SLOT_BYTES];
+        if (suggestion_key_load(sdir.c_str(), key) != 0) return false;
+        suggestion_key_id(key, kid);
+        suggestion_ring_file rf;
+        if (suggestion_ring_file_open(sdir.c_str(), 0, &rf) != 0) return false;
+        bool ok = suggestion_ring_file_read_at(&rf, 256, slot, sizeof slot) == 0;
+        suggestion_ring_file_close(&rf);
+        return ok && suggestion_ring_slot_decode(slot, 0, kid, rec) == 1;
+    };
+    hunmin_suggestion_record rec;
+    ASSERT_TRUE(read_rec(&rec));
+    EXPECT_EQ(rec.seq, 1u);
+    EXPECT_STREQ(rec.fe, "ibus");
+    EXPECT_STREQ(rec.lay, "sin3-p2-basic");
+    EXPECT_STREQ(rec.ok, "completion");
+    EXPECT_STREQ(rec.oc, "pending");
+    EXPECT_EQ(rec.on, 1u);
+#endif
     EXPECT_TRUE(Key(IBUS_KEY_Down));
     const int hides_before = captured_.hides;
     EXPECT_TRUE(Key(IBUS_KEY_Return));
     ASSERT_FALSE(captured_.commits.empty());
     EXPECT_FALSE(captured_.commits.back().empty());
     EXPECT_GT(captured_.hides, hides_before);
+#ifdef HUNMIN_SUGGESTION_RECORD
+    ASSERT_TRUE(read_rec(&rec));
+    EXPECT_STREQ(rec.oc, "kept");
+    EXPECT_TRUE(rec.has_sd);
+    hunmin_suggestion_frontend_shutdown();
+    if (old_en) setenv("HUNMIN_SUGGESTION_ENABLED", saved_en.c_str(), 1);
+    else unsetenv("HUNMIN_SUGGESTION_ENABLED");
+    if (old_xdg) setenv("XDG_STATE_HOME", saved_xdg.c_str(), 1);
+    else unsetenv("XDG_STATE_HOME");
+    for (const char *f : {"suggestion-key", "suggestion-ring", "suggestion.lock"}) {
+        std::string p = sdir + "/" + f;
+        remove(p.c_str());
+    }
+    rmdir(sdir.c_str());
+    rmdir(base);
+#endif
 }
 
 }  // namespace
