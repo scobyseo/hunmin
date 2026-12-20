@@ -470,3 +470,461 @@ MRU depends on the person's own history (`#428`), the cost of keeping the recent
 measured here (a bounded ring and a lookup map are the obvious shape), MRU for typo correction was
 not measured, and the baseline rows here differ from the Round-1 table because mid-word only and
 every 5th row. Findings only; no verdict.
+
+# Round 4 — sin3-p2-basic primary, dubeolsik comparison (2026-12-20)
+
+Status: **fourth measurement round for #456, findings only, no verdict and no implementation.** The
+maintainer ruled (2026-12-20, verbatim):
+
+> "나는 신세벌식p2를 사용해. 그것에 기반해서 진행하고 두벌식에서는 어떤지도 확인하자."
+
+So sin3-p2-basic is the primary layout from this round, with dubeolsik measured on the same
+held-out public documents for comparison. The round-5 pretrained transformer was trained on
+sin3-p2-basic and is used here as the sin3-p2-basic M5 model; the dubeolsik M5 is the round-2 small
+char GRU. Public held-out documents only; no maintainer log, mail or personal text was read. Unless
+a row says otherwise, every figure is `engine-measured` on this PC from the artefacts named in §R4-7.
+The round-1/2/3 dubeolsik tables remain valid for their own basis; this round changes the primary
+layout basis per the ruling and repeats the measurements for both layouts.
+
+## R4-1. Evaluation lists and key counts (A)
+
+Same split identity as rounds 1-2: round-6 document split, seed 451, proportion 0.2, **9,180 held-out
+sentences, 97,994 word occurrences, 32,031 unique forms**. The sin3-p2-basic list was produced from
+the repository slot table (`tools/jamo-keytable.py build_table('sin3-p2-basic')`, stored as
+`jamo-keytable-sin3-p2-basic.json`; no hand key map) and replayed through `build/hunmin-sim.exe
+--batch`: **0 mismatches over 32,031 held-out forms and 214,493 lexicon words**. The dubeolsik list is
+the unchanged round-1 list. Both lists have identical `(source, sentence_id, word_index, word,
+prefix_text)` sequences and the same counts; the sin3-p2-basic list is
+`heldout-words-sin3-p2-basic.jsonl` (sha256 `311bfa57…`), dubeolsik `heldout-words.jsonl` (sha256
+`6c1aa95d…`).
+
+Key counts per word:
+
+| metric | sin3-p2-basic occurrences | dubeolsik occurrences | sin3-p2-basic unique forms | dubeolsik unique forms |
+|---|---:|---:|---:|---:|
+| mean | 7.44 | 7.41 | 9.40 | 9.36 |
+| median | 7 | 7 | 9 | 9 |
+| min / max | 2 / 38 | 2 / 38 | 2 / 38 | 2 / 38 |
+| p25 / p75 | 5 / 9 | 5 / 9 | 7 / 11 | 7 / 11 |
+| p90 / p95 | 12 / 13 | 12 / 13 | 13 / 15 | 13 / 15 |
+
+Per-occurrence comparison: 94,957 equal, **3,037 sin3-p2-basic longer, 0 shorter**; difference counts
+(sin3 − dubeolsik): 0 = 94,957, +1 = 2,967, +2 = 69, +4 = 1. The two layouts have nearly the same
+key-count distribution on this list; sin3-p2-basic never needs fewer keys here and sometimes needs
+1-2 more.
+
+## R4-2. Completion (B)
+
+Methods per layout: **lexfreq** (public frequency); **alpha** (frequency removed, lexicographic key
+tie, Round-3 ablation); **charlm** (order-3 character n-gram over that layout's key symbols, trained
+on the same 36,694 public training sentences); **hybrid** (λ=0.5 softmax mixture of charlm and
+candidate frequency); **M1** word trigram/bigram backed off to unigram; **M4** syllable edit distance
+of the layout-composed prefix to candidate syllables, then frequency; **M5** = dubeolsik: round-2
+small char GRU (42,213 params, context first-key table + word score); sin3-p2-basic: round-5
+TwoChannelCausalLM transformer (1,052,160 LM params, 4,235,741-byte checkpoint; the round-6 train-only
+copy of `pretrain_two_channel_lm.pt`, pretraining corpus excludes held-out documents) used as a
+**word-only NFD Hangul-channel log-probability** score (no sentence context; prefix≥1 ranking is exact
+given the shared typed prefix). Top-1/top-3 in percent; denominators are occurrences at that position.
+
+**(a) sin3-p2-basic**
+
+| position | lexfreq | alpha | charlm | hybrid | M1 | M4 | M5 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 0 (empty) | 0.62 / 1.70 | 0.00 / 0.00 | 0.39 / 1.13 | 0.39 / 1.72 | 8.06 / 12.25 | 0.36 / 1.38 | 0.39 / 0.40 |
+| 2 keys | 10.07 / 17.88 | 3.92 / 4.10 | 5.85 / 10.59 | 7.44 / 15.52 | 20.80 / 29.83 | 4.87 / 14.15 | 4.21 / 11.25 |
+| 4 keys | 32.36 / 49.91 | 11.60 / 18.97 | 20.00 / 35.99 | 28.99 / 46.42 | 37.30 / 54.20 | 25.57 / 42.34 | 22.00 / 41.61 |
+| 6 keys | 45.55 / 63.48 | 33.59 / 43.57 | 39.72 / 55.99 | 43.92 / 61.99 | 47.34 / 64.68 | 42.39 / 59.55 | 40.82 / 57.87 |
+| 25 % | 4.72 / 11.46 | 0.07 / 0.18 | 1.54 / 3.87 | 2.84 / 7.84 | 16.27 / 24.88 | 3.60 / 6.81 | 0.75 / 3.17 |
+| 50 % | 23.07 / 44.48 | 2.17 / 6.81 | 7.60 / 26.95 | 15.85 / 40.85 | 31.39 / 51.04 | 9.51 / 37.17 | 6.20 / 32.47 |
+| 75 % | 54.12 / 74.62 | 25.13 / 43.03 | 44.31 / 72.67 | 54.49 / 76.59 | 56.41 / 75.77 | 49.17 / 79.08 | 43.86 / 74.92 |
+| whole word | 80.43 / 87.08 | 89.11 / 89.11 | 88.36 / 89.05 | 87.63 / 89.07 | 79.70 / 87.13 | 89.11 / 89.11 | 89.11 / 89.11 |
+| all prefixes | 31.12 / 44.02 | 20.97 / 27.13 | 25.52 / 36.48 | 29.23 / 42.13 | 36.31 / 49.38 | 27.68 / 40.36 | 25.83 / 38.68 |
+
+**(b) dubeolsik**
+
+| position | lexfreq | alpha | charlm | hybrid | M1 | M4 | M5 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 0 (empty) | 0.62 / 1.70 | 0.00 / 0.11 | 0.39 / 1.13 | 0.39 / 1.13 | 8.06 / 12.25 | 0.36 / 1.38 | 0.03 / 0.42 |
+| 2 keys | 9.79 / 17.98 | 3.91 / 3.96 | 5.50 / 10.65 | 8.30 / 15.85 | 20.49 / 29.78 | 4.08 / 13.61 | 6.80 / 11.85 |
+| 4 keys | 32.61 / 49.87 | 12.50 / 18.73 | 20.20 / 35.94 | 28.64 / 45.50 | 37.46 / 54.17 | 25.34 / 41.97 | 25.10 / 41.21 |
+| 6 keys | 44.56 / 62.97 | 32.44 / 41.92 | 37.76 / 54.95 | 42.60 / 61.39 | 46.41 / 64.20 | 40.68 / 58.48 | 41.30 / 58.29 |
+| 25 % | 4.77 / 11.40 | 0.01 / 0.22 | 1.73 / 4.51 | 3.31 / 8.65 | 16.32 / 24.82 | 3.58 / 6.48 | 2.22 / 5.54 |
+| 50 % | 22.09 / 42.96 | 1.66 / 6.58 | 6.53 / 24.08 | 14.32 / 38.69 | 30.62 / 49.83 | 5.59 / 32.33 | 12.98 / 32.41 |
+| 75 % | 52.67 / 74.07 | 24.07 / 40.52 | 40.23 / 71.09 | 52.93 / 75.75 | 55.13 / 75.20 | 44.17 / 75.75 | 48.35 / 73.11 |
+| whole word | 79.32 / 86.84 | 89.11 / 89.11 | 88.19 / 88.84 | 87.48 / 89.04 | 78.86 / 86.94 | 89.11 / 89.11 | 85.63 / 88.83 |
+| all prefixes | 30.31 / 43.53 | 20.54 / 26.40 | 24.22 / 35.75 | 28.37 / 41.53 | 35.60 / 48.97 | 26.00 / 38.96 | 26.87 / 38.57 |
+
+Progress positions use `L = clamp(int(key_len * p + 0.5), 1, key_len)` for p = 25/50/75 % (denominator
+all 97,994 occurrences, including whole word for short words); absolute 2/4/6-key rows are the same
+denominator as the per-length table. OOV against the training lexicon is 10.89 % of occurrences and
+29.5 % of unique forms in both layouts.
+
+**False offers among offers** at selected positions (offer rate is the same for every ranking method
+because they share the candidate set; sin3-p2-basic / dubeolsik): lexfreq 99.38 / 99.38 at 0 keys,
+89.93 / 90.21 at 2, 67.58 / 67.32 at 4, 53.01 / 54.04 at 6, 76.62 / 77.62 at 50 %, 43.00 / 44.61 at
+75 %, 10.56 / 11.93 at whole word, 67.20 / 68.09 over all prefixes; charlm 99.61 / 99.61, 94.15 /
+94.50, 79.96 / 79.76, 59.02 / 61.05, 92.30 / 93.39, 53.34 / 57.69, 1.74 / 2.07, 73.11 / 74.51; M1
+91.94 / 91.94, 79.20 / 79.51, 62.63 / 62.46, 51.15 / 52.13, 68.18 / 68.97, 40.60 / 42.03, 11.38 /
+12.43, 61.74 / 62.53; M5 99.61 / 99.97, 95.79 / 93.20, 77.96 / 74.85, 57.88 / 57.40, 93.72 / 86.85,
+53.80 / 49.15, 0.91 / 4.92, 72.78 / 71.72. Offer rate over all prefixes is 94.90 % / 95.00 %.
+
+**MRU probe** (public held-out stream, reset at source change, every 5th row, mid-word only,
+K = 100/500/2000, history before the word):
+
+| layout | position | N | freq top1/top3 | K100 | K500 | K2000 | hit K100/500/2000 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| sin3-p2-basic | 2 keys | 18,875 | 7.75 / 15.33 | 16.72 / 26.33 | 16.66 / 27.06 | 16.64 / 27.01 | 21.12 / 32.55 / 43.27 |
+| sin3-p2-basic | 4 keys | 16,672 | 28.82 / 47.19 | 34.01 / 52.09 | 33.95 / 53.08 | 33.40 / 52.59 | 19.55 / 29.88 / 39.68 |
+| sin3-p2-basic | 6 keys | 10,858 | 35.22 / 55.43 | 37.79 / 57.18 | 37.87 / 57.47 | 37.35 / 57.06 | 14.41 / 21.48 / 28.84 |
+| sin3-p2-basic | 25 % | 19,599 | 4.66 / 11.52 | 11.85 / 20.96 | 12.38 / 22.11 | 12.52 / 22.39 | 21.97 / 33.95 / 44.87 |
+| sin3-p2-basic | 50 % | 19,599 | 23.02 / 44.91 | 29.18 / 50.07 | 29.23 / 50.29 | 28.96 / 49.52 | 21.97 / 33.95 / 44.87 |
+| sin3-p2-basic | 75 % | 18,875 | 53.28 / 74.04 | 54.04 / 74.74 | 52.87 / 74.19 | 51.45 / 73.27 | 21.12 / 32.55 / 43.27 |
+| dubeolsik | 2 keys | 18,823 | 7.17 / 15.19 | 16.25 / 26.04 | 16.38 / 26.63 | 16.35 / 26.60 | 21.11 / 32.49 / 43.17 |
+| dubeolsik | 4 keys | 16,632 | 28.94 / 47.13 | 34.07 / 52.04 | 33.98 / 53.04 | 33.45 / 52.57 | 19.53 / 29.83 / 39.60 |
+| dubeolsik | 6 keys | 10,782 | 34.50 / 55.05 | 37.15 / 56.84 | 37.19 / 57.14 | 36.68 / 56.72 | 14.42 / 21.52 / 28.89 |
+| dubeolsik | 25 % | 19,599 | 4.68 / 11.35 | 11.79 / 20.76 | 12.25 / 21.87 | 12.33 / 22.11 | 21.97 / 33.95 / 44.87 |
+| dubeolsik | 50 % | 19,599 | 22.10 / 43.30 | 28.29 / 48.66 | 28.33 / 48.78 | 28.07 / 48.16 | 21.97 / 33.95 / 44.87 |
+| dubeolsik | 75 % | 18,823 | 51.49 / 73.51 | 52.59 / 74.14 | 51.56 / 73.50 | 50.27 / 72.60 | 21.11 / 32.49 / 43.17 |
+
+**Completion findings.** M1 word context is the strongest top-1 method during partial typing at every
+reported progress row in both layouts (25/50/75 %: 16.27/31.39/56.41 sin3, 16.32/30.62/55.13
+dubeolsik) and at the 2/4/6-key rows. At the whole word M4 (distance 0) and alpha (exact shorter key
+first) equal the 89.11 % in-lexicon ceiling in both layouts; M5 reaches 89.11 % on sin3-p2-basic
+(word-only transformer) but 85.63 % on dubeolsik (GRU), while M5 is weaker than M1/frequency at
+short prefixes (at 50 % progress 6.20 sin3 vs 12.98 dubeolsik; at 2 keys 4.21 vs 6.80). Across
+layouts the lexfreq/frequency-and-hybrid ranks track within about 1 pp on most rows (lexfreq top-1
+10.07 vs 9.79 at 2 keys, 32.36 vs 32.61 at 4, 45.55 vs 44.56 at 6, 23.07 vs 22.09 at 50 %, 80.43 vs
+79.32 at whole word), while sin3-p2-basic char n-gram is higher at most partial rows (5.85 vs 5.50 at
+2 keys, 11.19 vs 9.75 at 3 keys, 39.72 vs 37.76 at 6 keys; L4 is 20.00 vs 20.20) and M4 syllable
+ranking is higher at 50 % (9.51 vs 5.59) and 75 % (49.17 vs 44.17). The largest layout gaps are in M5
+(two different models) and M4 at 50 % progress. MRU more than doubles top-1 at 2 keys in both layouts
+(7.75→16.72 sin3, 7.17→16.25 dubeolsik); K=100-2000 changes top-1 by ≤1 pp and the hit rate bounds
+it. Frequency ablation (alpha) loses most at 2-4 keys (10.07→3.92, 32.36→11.60 sin3; 9.79→3.91,
+32.61→12.50 dubeolsik) and reaches the exact-word ceiling at whole word because the exact key is the
+shorter lexicographic string.
+
+## R4-3. Typo correction (C)
+
+Typo generation uses the same physical QWERTY adjacency and sha256(word,kind)-seeded cap 2 per word
+per kind as Round 1, on each layout's key alphabet and key-role decomposition. **Observed vowel-less
+syllable shape counted**: a generated omission whose composed tokens contain a lone consonant token.
+Sin3-p2-basic omission 48.71 % of 64,062 instances (31,204; vowel deletions 46.05 % of 30,691, 14,134),
+dubeolsik 54.44 % of 64,062 (34,875; vowel deletions 65.98 % of 27,618, 18,223). Vowel/consonant
+deletion counts differ by layout because roles of the same number of key deletions differ
+(sin3-p2 has more vowel-role key deletions under this model).
+
+| kind | sin3 N | sin3 in lex % | sin3 avg cand U/W | sin3 vowel-less % | db N | db in lex % | db avg cand U/W | db vowel-less % |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| neighbour substitution | 64,062 | 70.50 | 1.89 / 1.28 | 0.00 (0) | 64,062 | 70.50 | 1.93 / 1.35 | 0.00 (0) |
+| omission (all) | 64,062 | 70.50 | 2.48 / 1.72 | 48.71 (31,204) | 64,062 | 70.50 | 2.59 / 1.94 | 54.44 (34,875) |
+| — vowel deleted | 30,691 | 69.53 | 2.27 / 1.60 | 46.05 (14,134) | 27,618 | 70.17 | 2.46 / 1.81 | 65.98 (18,223) |
+| — consonant deleted | 33,371 | 71.39 | 2.66 / 1.83 | 51.15 (17,070) | 36,444 | 70.74 | 2.69 / 2.04 | 45.69 (16,652) |
+
+Methods: **D0** unweighted ≤1 baseline ranked by distance then frequency (distance 0 first); **UW**
+same unweighted set ranked by physical weighted cost; **WW** weighted ≤1 set/cost (substitution cost =
+QWERTY key-centre distance / 1.25, insert/delete 1.0; coordinates extended to the punctuation keys `;`
+`'` `/` on the same QWERTY rows, letters unchanged); **M2** generalized noisy channel (match 0.96,
+substitution 0.03·exp(−dist/0.75) normalised over the layout alphabet, deletion 0.01, insertion
+0.01/|alphabet|; shift ignored); **M3** 17-feature logistic reranker trained on training-split typos
+(cap 1/word/kind; sin3 49,677 instances / 237,939 rows, db 50,697 / 252,964; train loss 0.0514 /
+0.0496) with the two guards: **guard_dist0** puts an exact valid typed lexicon word first, **guard_suppress**
+offers nothing when the typed sequence is a valid lexicon word; **M4** syllable edit-distance ranker;
+**M5** as in R4-2; **D_combined** the 5-feature logistic ranker of R4-4 with the same two guards.
+
+Top-1 / top-3 (%) over all instances of each kind:
+
+**(a) sin3-p2-basic**
+
+| method | sub | omission | vowel deleted | consonant deleted |
+|---|---:|---:|---:|---:|
+| D0 unweighted | 58.62 / 67.33 | 48.18 / 64.52 | 47.17 / 63.98 | 49.11 / 65.02 |
+| UW weighted rank | 61.34 / 68.40 | 48.84 / 64.87 | 47.93 / 64.70 | 49.67 / 65.03 |
+| WW weighted set | 61.34 / 68.40 | 48.84 / 64.87 | 47.93 / 64.70 | 49.67 / 65.03 |
+| M2 noisy channel | 61.37 / 68.14 | 55.75 / 66.88 | 55.24 / 66.47 | 56.21 / 67.25 |
+| M3 unguarded | 64.22 / 69.24 | 63.37 / 69.17 | 63.12 / 68.57 | 63.60 / 69.72 |
+| M3 + guard dist0 | 62.56 / 68.90 | 61.81 / 68.95 | 61.72 / 68.38 | 61.89 / 69.47 |
+| M3 + guard suppress | 62.56 / 66.66 | 61.81 / 66.96 | 61.72 / 66.63 | 61.89 / 67.26 |
+| M4 syllable | 58.56 / 67.34 | 48.84 / 64.88 | 49.56 / 65.55 | 48.18 / 64.26 |
+| M5 transformer | 56.67 / 66.23 | 41.73 / 60.97 | 40.61 / 60.59 | 42.76 / 61.33 |
+| D combined | 64.81 / 69.57 | 53.84 / 67.24 | 53.02 / 66.83 | 54.60 / 67.62 |
+| D + guard dist0 | 62.95 / 69.28 | 53.02 / 66.94 | 52.27 / 66.54 | 53.72 / 67.31 |
+| D + guard suppress | 62.95 / 66.83 | 53.02 / 65.67 | 52.27 / 65.33 | 53.72 / 65.97 |
+
+**(b) dubeolsik**
+
+| method | sub | omission | vowel deleted | consonant deleted |
+|---|---:|---:|---:|---:|
+| D0 unweighted | 58.54 / 67.28 | 47.90 / 64.04 | 46.61 / 64.01 | 48.88 / 64.06 |
+| UW weighted rank | 61.95 / 68.58 | 49.36 / 64.66 | 49.70 / 65.47 | 49.11 / 64.04 |
+| WW weighted set | 61.57 / 68.31 | 48.80 / 63.99 | 49.09 / 64.67 | 48.58 / 63.48 |
+| M2 noisy channel | 61.53 / 68.21 | 55.29 / 66.45 | 55.01 / 66.60 | 55.50 / 66.33 |
+| M3 unguarded | 64.60 / 69.31 | 62.98 / 69.05 | 63.52 / 69.27 | 62.57 / 68.88 |
+| M3 + guard dist0 | 63.23 / 69.02 | 61.28 / 68.81 | 62.02 / 69.12 | 60.73 / 68.57 |
+| M3 + guard suppress | 63.23 / 67.16 | 61.28 / 66.65 | 62.02 / 67.24 | 60.73 / 66.20 |
+| M4 syllable | 58.91 / 67.40 | 48.15 / 63.54 | 45.54 / 63.24 | 50.12 / 63.76 |
+| M5 GRU | 55.92 / 65.78 | 41.46 / 60.60 | 39.77 / 60.13 | 42.75 / 60.96 |
+| D combined | 64.77 / 69.54 | 53.96 / 66.94 | 53.67 / 67.15 | 54.17 / 66.78 |
+| D + guard dist0 | 63.25 / 69.28 | 53.04 / 66.58 | 52.90 / 66.87 | 53.15 / 66.36 |
+| D + guard suppress | 63.25 / 67.27 | 53.04 / 65.22 | 52.90 / 65.75 | 53.15 / 64.81 |
+
+**False offers on correctly typed words (32,031 unique forms; unweighted ≤1 avg fanout 3.04 sin3 /
+3.29 db, weighted 1.94 / 2.01):**
+
+| method | sin3 offered % | sin3 top1 all % | sin3 false % | db offered % | db top1 all % | db false % |
+|---|---:|---:|---:|---:|---:|---:|
+| D0 unweighted | 78.09 | 70.50 | 9.72 | 78.67 | 70.50 | 10.39 |
+| WW weighted set | 75.98 | 70.50 | 7.22 | 75.78 | 70.22 | 7.33 |
+| M2 noisy | 78.09 | 63.68 | 18.45 | 78.67 | 63.41 | 19.39 |
+| M3 unguarded | 78.09 | 33.21 | 57.47 | 78.67 | 34.68 | 55.92 |
+| M3 + guard dist0 | 78.09 | 70.50 | 9.72 | 78.67 | 70.50 | 10.39 |
+| M3 + guard suppress | 7.59 | 0.00 | 100.00 | 8.17 | 0.00 | 100.00 |
+| M4 syllable | 78.09 | 70.50 | 9.72 | 78.67 | 70.50 | 10.39 |
+| M5 neural | 78.09 | 40.60 | 48.00 | 78.67 | 37.86 | 51.87 |
+| D combined | 78.09 | 31.47 | 59.70 | 78.67 | 31.19 | 60.36 |
+| D + guard dist0 | 78.09 | 70.50 | 9.72 | 78.67 | 70.50 | 10.39 |
+| D + guard suppress | 7.59 | 0.00 | 100.00 | 8.17 | 0.00 | 100.00 |
+
+**Distance ≤2 candidate set** (C kernel `r4_kernel.c`, full 224,217 queries per layout; index entries
+13,395,481 unweighted / 13,395,481 weighted sin3-p2-basic and 13,292,755 / 13,292,755 dubeolsik; two
+indexes use 16 bytes/entry, 428.7 MB / 425.4 MB at startup, executable 402,432 bytes). The C ≤1 rows
+reproduce the Python baselines; ≤2 fanout and false offers rise sharply while top-1 on these one-edit
+shapes does not improve (no two-edit shapes were generated this round). Latency is median / p90 in
+ms for retrieval+W-cost ranking; all modes ≤0.04 ms p90 on this PC.
+
+| layout | kind | mode | avg cand | offered % | top1 W-cost % | false W-cost % | median / p90 ms |
+|---|---|---|---:|---:|---:|---:|---:|
+| sin3-p2-basic | correct word | U≤1 / W≤1 / U≤2 / W≤2 | 3.04 / 1.94 / 31.96 / 12.19 | 78.09 / 75.98 / 88.93 / 85.99 | 70.50 / 70.50 / 70.50 / 70.50 | 9.72 / 7.22 / 20.73 / 18.02 | 0.0093 / 0.0092 / 0.0106 / 0.0097 |
+| sin3-p2-basic | neighbour sub | U≤1 / W≤1 / U≤2 / W≤2 | 1.89 / 1.28 / 21.69 / 7.74 | 73.51 / 72.42 / 83.09 / 80.28 | 61.34 / 61.34 / 61.34 / 61.34 | 16.56 / 15.30 / 26.18 / 23.60 | 0.0068 / 0.0070 / 0.0068 / 0.0068 |
+| sin3-p2-basic | omission | U≤1 / W≤1 / U≤2 / W≤2 | 2.48 / 1.72 / 35.58 / 13.06 | 76.40 / 75.06 / 87.39 / 84.92 | 48.84 / 48.84 / 48.84 / 48.84 | 36.07 / 34.93 / 44.11 / 42.49 | 0.0099 / 0.0079 / 0.0080 / 0.0083 |
+| dubeolsik | correct word | U≤1 / W≤1 / U≤2 / W≤2 | 3.29 / 2.01 / 35.77 / 13.68 | 78.67 / 75.78 / 89.39 / 86.59 | 70.23 / 70.22 / 70.22 / 70.22 | 10.73 / 7.33 / 21.44 / 18.90 | 0.0124 / 0.0125 / 0.0120 / 0.0133 |
+| dubeolsik | neighbour sub | U≤1 / W≤1 / U≤2 / W≤2 | 1.93 / 1.35 / 23.69 / 8.54 | 73.50 / 72.49 / 83.56 / 80.30 | 61.95 / 61.57 / 61.58 / 61.57 | 15.71 / 15.06 / 26.30 / 23.32 | 0.0083 / 0.0083 / 0.0084 / 0.0086 |
+| dubeolsik | omission | U≤1 / W≤1 / U≤2 / W≤2 | 2.59 / 1.94 / 40.22 / 15.63 | 76.63 / 75.64 / 87.93 / 85.23 | 49.36 / 48.80 / 48.82 / 48.80 | 35.59 / 35.48 / 44.48 / 42.74 | 0.0100 / 0.0103 / 0.0107 / 0.0107 |
+
+**Typo findings.** Weighted physical cost improves the unweighted baseline on both layouts (sub top-1
+58.62→61.34 sin3, 58.54→61.57 db) and lowers weighted false offers on correct words (9.72→7.22 sin3,
+10.39→7.33 db). M2 noisy channel helps omissions more than substitutions (48.18→55.75 sin3,
+47.90→55.29 db) and has lower false offers than LM-only rankers. M3 unguarded has the best omission
+correction (63.37 / 62.98 top-1) and near-best substitution (64.22 / 64.60), while D combined is the
+highest substitution ranker (64.81 / 64.77) and trails M3 on omissions; the guards cost a small
+corrected share (M3 sub 64.22→62.56 sin3, 64.60→63.23 db; omissions 63.37→61.81, 62.98→61.28) and
+bring unguarded reranker false offers on correct words back to the baseline (57.47→9.72 sin3,
+55.92→10.39 db). Guard suppress drops offers to 7.59 % / 8.17 % (OOV correctly typed forms only), where
+every remaining offer is wrong (false among offers 100 %), so it removes in-lexicon false offers but
+leaves no correct top-1 on OOV forms. Sin3-p2-basic has slightly lower fanout and slightly higher
+correct-word false offers than dubeolsik under D0 (9.72 vs 10.39); its M3/D correction rates are
+within 0.4 pp of dubeolsik on substitutions and within 0.4-0.6 pp on omissions. The vowel-less
+syllable shape is common in both omission streams (46-66 % of vowel-deletion instances) and is not
+harder than consonant deletion under these operations (consonant deletions are 49.11/48.58 top-1
+baseline; vowel deletions 47.17/46.61).
+
+## R4-4. Combined-signal simple ranker (D)
+
+Five features, trained by logistic regression with L2 1e-3 on training-split generated typos only
+(the same 49,677 / 50,697 instances as M3; train loss 0.0621 sin3, 0.0611 db; held-out forms never
+trained): **weighted_edit_cost** (weighted physical edit distance for typo correction; for completion
+`len(candidate keys) − len(typed prefix)`), **distance0_flag** (candidate key equals typed sequence),
+**log_freq** (`log1p` public frequency), **mru_recent_flag** (candidate word in the last K=500 words
+of the public stream before this word), **prev_word_context_logp** (`log P_M1(candidate | previous
+two words)`). Standardisation mean/std and both standardised and raw-scale weights:
+
+| layout | feature | mean | std | standardised w | raw coef |
+|---|---|---:|---:|---:|---:|
+| sin3-p2-basic | weighted_edit_cost | 1.2371 | 0.4674 | −1.4399 | −3.0807 |
+| sin3-p2-basic | distance0_flag | 0.0167 | 0.1281 | −0.7392 | −5.7685 |
+| sin3-p2-basic | log_freq | 3.8847 | 3.8373 | −1.5285 | −0.3983 |
+| sin3-p2-basic | mru_recent_flag | 0.0159 | 0.1253 | −0.6776 | −5.4090 |
+| sin3-p2-basic | prev_word_context_logp | −14.0950 | 7.2482 | 3.8356 | 0.5292 |
+| sin3-p2-basic | bias (standardised) | | | −3.0833 | |
+| dubeolsik | weighted_edit_cost | 1.2538 | 0.4756 | −1.2756 | −2.6818 |
+| dubeolsik | distance0_flag | 0.0154 | 0.1233 | −0.6429 | −5.2147 |
+| dubeolsik | log_freq | 3.8651 | 3.8242 | −1.5121 | −0.3954 |
+| dubeolsik | mru_recent_flag | 0.0157 | 0.1241 | −0.6513 | −5.2474 |
+| dubeolsik | prev_word_context_logp | −14.2375 | 7.1789 | 3.8010 | 0.5295 |
+| dubeolsik | bias (standardised) | | | −3.1399 | |
+
+The negative distance0 raw coefficient is learned from typos (an exact valid typed word is usually a
+wrong-word typo), which is why the guards matter; log_freq and context are collinear and their signs
+split the two correlated terms. Combined typo correction is in the R4-3 tables (D rows). Combined
+completion top-1 / top-3 (%), candidate union = top-30 static-score candidates per prefix plus
+context-affected and recent-window candidates matching the prefix; guards as named:
+
+**(a) sin3-p2-basic**
+
+| position | unguarded | guard dist0 | guard suppress | unguarded offered % | suppress offered % |
+|---|---:|---:|---:|---:|---:|
+| empty | 0.40 / 0.62 | 0.40 / 0.62 | 0.40 / 0.62 | 100.00 | 100.00 |
+| 2 keys | 2.76 / 4.10 | 4.24 / 7.07 | 0.56 / 0.90 | 100.00 | 10.71 |
+| 4 keys | 15.47 / 28.04 | 16.65 / 29.94 | 10.72 / 19.25 | 99.81 | 68.88 |
+| 6 keys | 31.75 / 48.13 | 37.39 / 52.68 | 18.24 / 29.05 | 96.92 | 53.45 |
+| 25 % | 0.84 / 1.31 | 0.84 / 1.31 | 0.84 / 1.30 | 99.97 | 47.02 |
+| 50 % | 7.35 / 16.76 | 3.57 / 16.20 | 3.57 / 9.71 | 98.66 | 53.18 |
+| 75 % | 38.66 / 64.34 | 35.62 / 66.98 | 31.94 / 49.85 | 94.96 | 65.46 |
+| whole | 59.67 / 69.23 | 89.11 / 89.11 | 0.00 / 0.00 | 89.93 | 0.82 |
+
+**(b) dubeolsik**
+
+| position | unguarded | guard dist0 | guard suppress | unguarded offered % | suppress offered % |
+|---|---:|---:|---:|---:|---:|
+| empty | 0.44 / 0.72 | 0.44 / 0.72 | 0.44 / 0.72 | 100.00 | 100.00 |
+| 2 keys | 2.75 / 3.97 | 4.02 / 7.05 | 0.12 / 0.18 | 100.00 | 2.70 |
+| 4 keys | 15.72 / 28.19 | 16.88 / 30.15 | 10.74 / 19.07 | 99.79 | 67.40 |
+| 6 keys | 30.20 / 47.33 | 36.21 / 52.01 | 17.47 / 27.79 | 96.95 | 51.87 |
+| 25 % | 1.03 / 1.57 | 1.01 / 1.56 | 1.01 / 1.53 | 99.97 | 39.99 |
+| 50 % | 7.33 / 15.91 | 3.27 / 14.90 | 3.27 / 8.61 | 98.68 | 45.04 |
+| 75 % | 37.52 / 62.87 | 32.17 / 65.42 | 28.26 / 44.63 | 95.09 | 59.72 |
+| whole | 53.69 / 67.33 | 89.11 / 89.11 | 0.00 / 0.00 | 90.06 | 0.94 |
+
+**Combined ranker findings.** On completion the typo-trained ranker is much weaker than M1/frequency
+at partial typing and at the whole word unguarded (53.7-59.7 %) because it learned to distrust the
+exact valid typed word; guard dist0 restores the 89.11 % whole-word ceiling and raises 2/4/6-key
+top-1 in both layouts, while guard suppress drops offered rate to 0.8-0.9 % at the whole word (valid
+words suppressed) and lowers top-1. On typo correction D combined is the best substitution ranker
+(64.81 sin3 / 64.77 db top-1) but M3 remains better on omissions (63.37 vs 53.84 sin3, 62.98 vs
+53.96 db); both need the guard on correct words (false offers 59.70/60.36 % unguarded → 9.72/10.39 %
+with guard dist0).
+
+## R4-5. Cost (E)
+
+State size, memory and PC latency; device latency and phone memory remain `unverifiable-here` and
+`[device]` pending. Python tracemalloc covers the model object graph (not the context model or M5
+score array); C completion latency is the round-1 `candidate_cost.c` kernel on each layout's packed
+files; C typo/≤2 latency is `r4_kernel.c` (one executable 402,432 bytes).
+
+| item | sin3-p2-basic | dubeolsik |
+|---|---:|---:|
+| lexicon entries / key bytes | 214,493 / 2,146,998 | 214,493 / 2,136,923 |
+| lexicon bin bytes | 6,436,870 | 6,426,795 |
+| n-gram dense V³ bytes (V) | 119,200 (31) | 171,540 (35) |
+| n-gram counts JSON bytes | 135,526 | 148,945 |
+| D1 lexfreq state bytes | 3,862,954 | 3,852,879 |
+| D2 charlm state bytes | 5,698,098 | 5,740,363 |
+| D3 hybrid state bytes | 6,556,070 | 6,598,335 |
+| Python tracemalloc peak / current MiB | 101.0 / 86.3 | 101.1 / 86.4 |
+| Python traced build s | 21.0 | 24.0 |
+| M1 word-context counts JSON bytes | 15,838,778 | 15,838,778 |
+| M2 cost table bytes | 524,288 | 524,288 |
+| M3 weights bytes (17 features) | 1,376 | 1,432 |
+| D combined weights bytes (5 features) | 465 | 465 |
+| M5 checkpoint bytes | 4,235,741 | 171,811 |
+| M5 precomputed word-score bytes | 857,980 | 857,980 |
+| ≤2 C index entries (each of 2) | 13,395,481 | 13,292,755 |
+| ≤2 C index bytes (2 indexes) | 428,655,392 | 425,368,160 |
+| MRU compact bound K=500 bytes | 6,000 | 6,000 |
+
+Python completion latency ms (median / p90; uncached, model loaded, 30 queries per row, M4 at L0/L1
+uses 3 queries; full rows in `cost-round4-*.json`):
+
+| prefix | layout | lexfreq | charlm | hybrid | M1 | M4 | M5 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 0 | sin3-p2-basic | 35.74 / 39.01 | 78.64 / 83.02 | 117.48 / 152.78 | 36.56 / 38.73 | 239.15 / 384.62 | 42.27 / 43.85 |
+| 0 | dubeolsik | 36.44 / 38.32 | 80.25 / 84.14 | 114.41 / 139.54 | 37.47 / 39.77 | 234.66 / 240.05 | 86.91 / 92.64 |
+| 1 | sin3-p2-basic | 4.32 / 6.20 | 6.02 / 8.66 | 10.93 / 15.31 | 4.26 / 6.01 | 18.61 / 36.55 | 4.93 / 6.49 |
+| 1 | dubeolsik | 3.74 / 5.37 | 6.01 / 8.80 | 10.83 / 14.91 | 4.18 / 6.41 | 18.20 / 38.20 | 4.94 / 7.00 |
+| 2 | sin3-p2-basic | 0.41 / 0.95 | 0.47 / 1.16 | 0.97 / 1.92 | 0.44 / 0.91 | 3.96 / 9.01 | 0.49 / 1.10 |
+| 2 | dubeolsik | 0.50 / 1.06 | 0.51 / 1.19 | 1.08 / 2.18 | 0.50 / 1.10 | 3.97 / 8.44 | 0.58 / 1.23 |
+| 4 | sin3-p2-basic | 0.020 / 0.066 | 0.011 / 0.039 | 0.028 / 0.093 | 0.024 / 0.079 | 0.136 / 0.668 | 0.014 / 0.043 |
+| 4 | dubeolsik | 0.020 / 0.055 | 0.013 / 0.036 | 0.027 / 0.081 | 0.029 / 0.179 | 0.140 / 0.573 | 0.019 / 0.054 |
+| whole | sin3-p2-basic | 0.004 / 0.014 | 0.003 / 0.010 | 0.004 / 0.020 | 0.018 / 0.124 | 0.031 / 0.186 | 0.003 / 0.010 |
+| whole | dubeolsik | 0.004 / 0.014 | 0.002 / 0.009 | 0.003 / 0.018 | 0.016 / 0.126 | 0.014 / 0.112 | 0.005 / 0.016 |
+
+C completion latency µs (median / p90; `candidate_cost.exe`):
+
+| prefix | layout | D1 lexfreq | D2 charlm | D3 hybrid |
+|---|---|---:|---:|---:|
+| 0 | sin3-p2-basic | 149.45 / 189.85 | 511.85 / 665.80 | 8,924.90 / 9,542.75 |
+| 0 | dubeolsik | 142.35 / 172.00 | 499.35 / 596.70 | 8,835.30 / 9,415.20 |
+| 1 | sin3-p2-basic | 17.43 / 23.99 | 27.10 / 36.20 | 962.44 / 1,260.42 |
+| 1 | dubeolsik | 16.81 / 23.36 | 25.36 / 35.50 | 922.73 / 1,230.84 |
+| 2 | sin3-p2-basic | 2.29 / 4.28 | 2.50 / 4.60 | 107.84 / 232.24 |
+| 2 | dubeolsik | 2.71 / 4.63 | 2.90 / 5.44 | 149.01 / 256.51 |
+| 4 | sin3-p2-basic | 0.32 / 0.53 | 0.30 / 0.60 | 3.43 / 14.02 |
+| 4 | dubeolsik | 0.28 / 0.55 | 0.31 / 0.61 | 3.15 / 10.64 |
+| whole | sin3-p2-basic | 0.12 / 0.23 | 0.12 / 0.25 | 0.16 / 2.19 |
+| whole | dubeolsik | 0.13 / 0.22 | 0.12 / 0.22 | 0.21 / 2.48 |
+
+Python typo latency ms (median / p90, 400 substitution typos; includes retrieval for each method):
+
+| method | sin3-p2-basic | dubeolsik |
+|---|---:|---:|
+| D0 unweighted | 0.274 / 0.455 | 0.255 / 0.427 |
+| WW weighted ≤1 | 0.234 / 0.407 | 0.250 / 0.438 |
+| M2 noisy channel | 0.418 / 0.746 | 0.304 / 0.480 |
+| M3 reranker | 0.387 / 0.616 | 0.328 / 0.516 |
+| M4 syllable | 0.232 / 0.377 | 0.227 / 0.386 |
+| M5 neural | 0.210 / 0.349 | 0.243 / 0.447 |
+| D combined | 0.310 / 0.496 | 0.306 / 0.483 |
+| all methods together | 0.852 / 1.789 | 0.497 / 0.923 |
+
+**What fits during typing vs idle window (this PC; standing 1-2 ms reference, within-word gap median
+109 ms / p90 203 ms from the Round-1 key-log reference).** In C: D1 lexfreq and D2 charlm are below
+0.52 ms at every prefix including empty, so they fit during typing on this PC; D3 hybrid is below
+0.15 ms at 2+ keys but 0.96 ms median (1.26 ms p90) at 1 key and 8.9 ms at the empty prefix, so the
+empty/short-prefix normalisation needs the idle window or a top-N precompute. C typo retrieval +
+ranking is ≤0.014 ms median (≤0.04 ms p90) for ≤1 and ≤2, so it fits during typing. In Python, every
+completion method except M4 at 2 keys (3.96 / 3.97 ms) is below 1-2 ms from 2 keys onward, but at 0
+and 1 keys lexfreq/charlm/hybrid/M1/M5 are 3.7-117 ms and M4 18-239 ms, so Python short-prefix
+inference needs the idle window or cached top-N (Python is not the target phone runtime). M1 needs
+the 15.8 MB count table or a pruned bound; M5 needs the 858 KB precomputed word-score array (or the
+4.24 MB transformer checkpoint / 0.17 MB GRU checkpoint on-demand); M4 has no extra index this round
+and is rank-only; D combined needs the 465-byte weights + K=500 MRU window bound; the ≤2 deletion
+indexes (425-429 MB) are built offline/at startup. Combined completion latency was not timed
+separately, and none of the C kernels for M1/M4/M5 or the combined ranker were built this round.
+Device latency and memory remain unmeasured.
+
+## R4-6. Findings across layouts, evidence grades and limits
+
+- **Key counts:** the two layouts are close on the held-out list (mean 7.44 vs 7.41 occurrences,
+  median 7 both; unique forms 9.40 vs 9.36), with sin3-p2-basic never shorter and 3,037 occurrences
+  (3.1 %) needing 1-2 extra keys. Key-count normalisation (25/50/75 %) and absolute 2/4/6-key rows
+  are therefore comparable and both are reported above.
+- **Completion accuracy:** M1 word context is the strongest partial-typing signal in both layouts;
+  at 50 % progress sin3-p2-basic leads dubeolsik by ~0.7-1.0 pp for frequency/M1/char n-gram, and at
+  whole word both reach 89.11 % with an exact-word/distance-0 ranker. The sin3-p2-basic M5
+  transformer beats the dubeolsik M5 GRU at whole word (89.11 vs 85.63) and is much weaker at 2-4
+  keys (4.21 vs 6.80 at 2 keys, 22.00 vs 25.10 at 4) partly because it has no context-conditioned
+  first-key table; M5 is not the best method at partial prefixes in either layout.
+- **Candidate fanout/typo:** sin3-p2-basic has slightly smaller unweighted/weighted ≤1 fanout
+  (1.89/1.28 vs 1.93/1.35 on substitutions; 3.04/1.94 vs 3.29/2.01 on correct words) and slightly
+  fewer language-model-independent false offers under the weighted guard (7.22 vs 7.33 %), while its
+  vowel-less omission shape is less frequent (46.05 % of vowel deletions vs 65.98 % dubeolsik);
+  omission correction rates are within ~0.4 pp across layouts. M3 is the best omission reranker;
+  the combined-signal D ranker is the best substitution ranker; both require a distance-0 guard to
+  avoid the 55-60 % correct-word false-offer collapse.
+- **Cost:** sin3-p2-basic has a smaller n-gram table (31³ vs 35³; 119 KB vs 172 KB) and slightly
+  larger key bytes (0.3 %), similar D1/D3 state, 101 MiB Python tracemalloc peak in both, slightly
+  slower Python M5 at the empty prefix (42.27 vs 86.91 ms, both full-lexicon scans; the dubeolsik
+  GRU path applies its context first-key table per word), and a slightly larger ≤2 C index (13.40M
+  vs 13.29M entries, 428.7 vs 425.4 MB).
+  C completion latency is within ~10 % between layouts at every prefix.
+- **Evidence grades:** all measured figures above are `engine-measured` on this PC from the named
+  artefacts; the transformer checkpoint was trained earlier on the paired Linux GPU host (its
+  training time is `engine-measured` there and reused here, not retrained); device/phone latency and
+  memory are `unverifiable-here`; prior art remains `readable-prior-art` with no new literature
+  search. Limits: public held-out documents, encyclopedic/news/command-help prose, not the person,
+  not colloquial typed Korean, not live offers; the transformer M5 is word-only (no sentence
+  context); combined completion uses a stated candidate union; no two-edit typo shapes this round.
+- **Open (no verdict):** show/select policy and confidence threshold (#308); #428 offer/outcome
+  record and personal-data holdout; device latency/memory; a context-conditioned transformer M5
+  and a sin3-p2-basic small GRU for a like-for-like neural comparison; M4/M1/combined C kernels;
+  English completion; pruning/top-N lexicon bounds; whether to keep two layouts' key-level models
+  or share word-level state. No engine/frontend/ABI/layout-data/golden file changed; no ctest added.
+
+## R4-7. Artefacts and reproduction
+
+Artefacts are outside the repository, public data only, never personal text:
+`C:/Users/pc/hunmin-measurements/456-candidate-model-round4-2026-12-20/` holds `meta.json`
+(provenance, layout hashes for both `sin3-p2-basic.json` and `dubeolsik.json`, split identity,
+exclusions, evidence grades), the scripts (`r4_common.py`, `01_build_lists.py`,
+`02_score_transformer.py`, `03_completion.py`, `04_typo.py`, `04b_combined_completion.py`,
+`05_export.py`, `r4_kernel.c`, `06_cost.py`, `07_summary.py`, `08_make_meta.py`), the result JSONs
+(`heldout-words-sin3-p2-basic.meta.json`, `completion-round4-*.json`, `mru-round4-*.json`,
+`typo-round4-*.json`, `combined-weights-*.json`, `combined-completion-round4-*.json`,
+`typo-c-round4-*.json`, `cost-round4-*.json`, `cost-c-completion-*.json`,
+`latency-c-typo-*.json`, `model-sizes-round4-*.json`), `summary-tables.md`, the sin3-p2-basic
+held-out list, and the packed binaries/query files. **Reproduce** by running the scripts in the
+order listed in `meta.json`; the slot table is built by `tools/jamo-keytable.py --layout
+sin3-p2-basic --table-out …`, and `r4_kernel.c` is compiled with `llvm-mingw gcc -O2 r4_kernel.c -o
+r4_kernel.exe -lm`. The only repository change in this round is this section, the KP27 row status
+in `docs/REQ-MAP.md`, and the stale round-1-2 wording in `docs/PLAN-0.5.md` row P05-AC-GATE
+(now measurement rounds 1-4). Verification of this documentation change: `python3
+tools/docs-lint.py` and `python3 tools/req-map-check.py` both exit 0.
