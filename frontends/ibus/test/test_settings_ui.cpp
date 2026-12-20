@@ -27,6 +27,7 @@
 #include <string>
 #include <vector>
 #include <glib/gstdio.h>
+#include <unistd.h>
 
 extern "C" {
 #include "hunmin_state.h"
@@ -219,8 +220,16 @@ TEST_F(SettingsUiTest, CandidateRowsReadAndWriteTheStoreAndResetBumpsNonce) {
     EXPECT_EQ(4, g_settings_get_int(gs_, "candidate-max"));
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(hunmin_ibus_ui_suggestion_record(ui_)), TRUE);
     EXPECT_TRUE(g_settings_get_boolean(gs_, "suggestion-record"));
+    char base[] = "/tmp/hunmin-ibus-settings-ui-XXXXXX";
+    ASSERT_NE(nullptr, mkdtemp(base)) << "cannot create scratch state dir";
+    const char *old_xdg = g_getenv("XDG_STATE_HOME");
+    const std::string saved_xdg = old_xdg ? old_xdg : "";
+    g_setenv("XDG_STATE_HOME", base, TRUE);
     gtk_button_clicked(GTK_BUTTON(hunmin_ibus_ui_suggestion_reset(ui_)));
     EXPECT_EQ(1u, g_settings_get_uint(gs_, "suggestion-reset-nonce"));
+    if (old_xdg) g_setenv("XDG_STATE_HOME", saved_xdg.c_str(), TRUE);
+    else g_unsetenv("XDG_STATE_HOME");
+    g_rmdir(base);
 }
 
 #ifdef HUNMIN_SUGGESTION_RECORD
