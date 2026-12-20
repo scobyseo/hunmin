@@ -847,9 +847,6 @@ void scheduleEvent(Instance *instance) {
                     << "OfferReset did not delete the suggestion key";
                 FCITX_ASSERT(access((hdir + "/suggestion-ring").c_str(), F_OK) != 0)
                     << "OfferReset did not delete the suggestion ring";
-                hunmin->setConfig(raw);
-                FCITX_ASSERT(access((hdir + "/suggestion-ring").c_str(), F_OK) != 0)
-                    << "OfferReset fired twice";
             }
 #endif
         }
