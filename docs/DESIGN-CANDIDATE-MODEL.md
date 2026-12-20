@@ -1,64 +1,99 @@
 # DESIGN-CANDIDATE-MODEL — shared engine candidate model for completion and typo correction
 
-Status: **design proposal for #456, no implementation.** It designs the engine side of
-FE24 (`docs/SPEC-FRONTEND.md`: one candidate model for word completion and typo
-correction, presented by every frontend) and its Android on-screen application KP27
-(`docs/SPEC-ANDROID-KEYPAD.md`). The measurement record is `docs/CANDIDATE-MODEL.md`
-(Rounds 1–5 and prior art); figures quoted here are `engine-measured` on this PC unless
-marked otherwise, and device latency and phone memory stay `unverifiable-here`
-(`[device]` pending). Evidence grades follow `docs/MODES-MEASUREMENT.md` §5 rule 7.
+Status: **design proposal for #456, revised 2026-12-20 after design validation; no
+implementation.** It designs the engine side of FE24 (`docs/SPEC-FRONTEND.md`: one
+candidate model for word completion and typo correction, presented by every frontend)
+and its Android on-screen application KP27 (`docs/SPEC-ANDROID-KEYPAD.md`). The
+measurement record is `docs/CANDIDATE-MODEL.md` (Rounds 1–5 and prior art); figures
+quoted here are `engine-measured` on this PC unless marked otherwise, and device
+latency and phone memory stay `unverifiable-here` (`[device]` pending). Evidence grades
+follow `docs/MODES-MEASUREMENT.md` §5 rule 7.
 
-It serves two surfaces and layouts first: the physical keyboard with primary layout
+It serves two surface/layout pairs first: the physical keyboard with primary layout
 `sin3-p2-basic`, and the on-screen keypad with `dubeolsik` (KP17's on-screen layout).
-Another layout becomes available by adding data, never code. It does **not** decide
-the show/select policy (#308), FE25 record storage/writer (#428), any personalisation
-algorithm, English completion, or automatic correction. FE2 (one key rule in the
-engine), FE3 (no frontend word buffer), FE4 (one delivery per word at a boundary), FE5
-(commit unit), FE18 (Backspace edits the composing word), FE15 (append-only ABI) and
-FE14 (data terms travel with the data) constrain it.
+Another layout becomes available by adding data, never code. It does **not** decide the
+show/select policy (#308), FE25 record storage/writer (#428), any personalisation
+algorithm, or English completion. FE2 (one key rule in the engine), FE3 (no frontend
+word buffer), FE4 (one delivery per word at a boundary), FE5 (commit unit), FE8
+(external text is not composed), FE14 (data terms travel with the data), FE15
+(append-only ABI), FE18 (Backspace edits the composing word), FE21 (Hanja selection
+converts its span) and FE23 (focus settles the word; no note crosses documents)
+constrain it.
 
 ## 1. Decisions at a glance
 
 | area | choice | main alternative and why not |
 |---|---|---|
-| API | layer-scoped candidate list (`hunmin_buffered_preedit_candidate_*`), ctx-cached data loaded through `hm_data_dirs` | extend `hunmin_suggest_*` with `"completion"`: it is a stateless Hanja/idiom buffer lookup with no composing-word key sequence, cannot mutate the layer on selection, and its prefix/step session entangles two meanings |
-| key sequence | one byte per layout key press (`key_id` with shift bit), canonical per layout and replay-verified; runtime search uses a sorted key index and variant lookup, replay is the build/test oracle | runtime replay of edited sequences: measured C replay ≤1 p90 up to 1.98 ms and ≤2 hundreds of ms, while key-string and replay sets differ under 0.7 pp top-1 (Round 5) |
-| lexicon | one shared word/frequency/context store plus one sorted key index per layout from public training documents; binary packed files under `libhunmin/data/candidate/` | per-layout copies duplicate words/context; JSON is larger and needs whole-file parse at load |
-| error model | data files per surface+layout (`error-<surface>-<layout>.json`), generic loader; classes, costs, priors, adjacency and key frequencies in data | adding error fields to generated layout JSON: upstream-generated files, one layout serves two surfaces |
-| ranking | one log-linear score over M1 (word trigram/bigram context), frequency, weighted edit cost and optional recency, with distance-0-first and suppress-valid guards as parameters | typo-only logistic reranker (Round 4 M3) over-corrects valid words and is weak on completion; n-gram/neural rankers are weaker at partial prefixes |
-| edits | key-time radius 1 with transposition as one edit and rare-key recall distance-independent; radius 2 only in the bounded idle window | startup ≤2 deletion index: measured 425–429 MB for two indexes and 18–20 % false-offer rise on correct words; runtime ≤2 replay: seconds |
-| personalisation | optional state slots (`recent use`, `personal frequency`, `personal confusion/key recency`) read when present; absent means public-only | requiring #428 state now blocks implementation and leaves cold-start behaviour undefined |
+| API | layer-scoped candidate list (`hunmin_buffered_preedit_candidate_*`), ctx-cached data loaded through `hm_data_dirs`; optional personal-state provider from #428 | extend `hunmin_suggest_*` with `"completion"`: stateless Hanja/idiom lookup with no composing-word key sequence, cannot mutate the layer on selection, and its prefix/step session entangles two meanings |
+| key sequence | one canonical key byte per press (`key_id` + shift bit) produced by one engine canonicalizer from `(base, shift)`; lexicon key index built and replay-verified offline; runtime search uses the index and 1-edit variant lookup | replay edited sequences at runtime: measured C replay ≤1 p90 up to 1.98 ms, while key-string and replay sets differ under 0.7 pp top-1 (Round 5) |
+| lexicon | one shared word/frequency/context store plus one sorted key index per layout from public training documents; binary packed files under `libhunmin/data/candidate/` (commit/packaging gated, §4.1) | per-layout copies duplicate words/context; JSON is larger and needs whole-file parse at load |
+| error model | data files per surface+layout (`error-<surface>-<layout>.json`), generic loader; classes, costs, priors, adjacency and key frequencies in data | adding fields to generated layout JSON: upstream-generated files, one layout serves two surfaces |
+| ranking | one score form for both kinds with per-kind weights: M1 word context, frequency, edit cost, optional recency; distance-0-first and suppress-valid guards as parameters | typo-only logistic reranker (Round 4 M3) over-corrects valid words and is weak on completion; n-gram/neural rankers are weaker at partial prefixes and add a model to ship |
+| edits | key-time radius 1: adjacency/grid substitution, transposition as one edit, omission/insertion, doubling, rare-key recall independent of physical distance; radius 2 not part of this implementation (§3.4) | startup ≤2 deletion index: 425–429 MB and 18–20 % false-offer rise; runtime ≤2 replay: seconds; no callable idle cancellation protocol exists yet |
+| personalisation | optional provider handle supplying recent/personal frequency/recency/calibration; absent or failing provider means public-only behaviour | requiring #428 state now blocks implementation and leaves cold-start undefined |
+| boundary shapes | ㅠ→space and ㅂ→1 stay **evaluation-only data**; not a live API, cause or test until a ruling changes FE2/FE4 (§3.3, §8) | an engine-held pending boundary token changes "declined key is boundary" (FE2/FE4/FE5/FE18) and needs maintainer/requirement decision |
 
 ## 2. API and ABI
 
 ### 2.1 Where candidates live
 
-Candidates belong to the composing word the layer holds: the layer already owns the
+Candidates belong to the composing word the layer holds. The layer already owns the
 word buffer, engine state, `(base, shift)` key slots and boundary rule (FE2/FE3). The
 list is attached to `hunmin_buffered_preedit`; read-only data loads once per
 `hunmin_ctx` through `hm_data_dirs` and is shared by its layers. Loading is lazy; a
 missing directory is normal and fail-closed (count 0), like the English/modes gates.
-Existing `hunmin_suggest_*` symbols stay for Hanja/idiom/word lookup. Candidate symbols
-are new and append-only (FE15); accepting them updates `libhunmin/tests/abi/symbols.txt`
-deliberately at implementation, per AGENTS.md. Names below are implementation proposals.
+Frontends may call `hunmin_buffered_preedit_candidate_prepare(l)` (or load at context
+creation/background) off the key path so the first key does not pay a multi-MB load.
+
+The layer also owns one bounded, in-memory **context ring**: the last two Hangul words
+committed at a boundary by this layer, used only for M1 ranking (never persisted,
+never written to FE25, never read from client text). It is updated on a same-document
+boundary commit, and cleared by `hunmin_buffered_preedit_reset`,
+`hunmin_buffered_preedit_candidate_context_clear(l)` (frontends call it on a
+focus/document change per FE23 while a same-document context may keep it), layout or
+language/mode change, `hunmin_buffered_preedit_external_text` (FE8), and word-cap
+flush/reset. Word text in the ring is bounded by `word_cap`/a fixed byte cap; no
+candidate is offered at an empty prefix (§2.2).
+
+Existing `hunmin_suggest_*` symbols stay exactly as they are for Hanja/idiom/word
+lookup. Candidate symbols are new and append-only (FE15); accepting them updates
+`libhunmin/tests/abi/symbols.txt` deliberately at implementation. Names below are
+proposals for the implementation task.
 
 ### 2.2 Proposed symbols and contract
 
 | symbol | contract |
 |---|---|
-| `int hunmin_buffered_preedit_candidate_refresh(hunmin_buffered_preedit *l)` | Decode the current composing word for the active layout and configured surface. Fills the layer's list and returns its size (0 when no composing word, no data, unreliable keys or below threshold); does not change composing text, engine state or delivered text. Cached until the next state-changing layer call; `hunmin_buffered_preedit_candidate_count(l)` reads the same size without recomputing. |
+| `int hunmin_buffered_preedit_candidate_prepare(hunmin_buffered_preedit *l)` | Load/prepare the candidate data and models for the active layout/surface if present; returns 1 ready, 0 absent/failed; changes no composing state and never runs on the key path unless called there. |
+| `int hunmin_buffered_preedit_candidate_refresh(hunmin_buffered_preedit *l)` | Decode the current composing word from the recorded reliable keys and the active layout/surface. Fills the layer list and returns its size: 0 when no composing key, no data, `keys_unreliable`, invalid key log, active Hanja/FA21 session, or suppressed. Does not change composing text, engine state or delivered text. Cached until the next invalidating call. |
+| `int hunmin_buffered_preedit_candidate_count(const hunmin_buffered_preedit *l)` | Size of the last refreshed list; 0 before refresh or after an invalidating call. |
 | `const char *hunmin_buffered_preedit_candidate_text(const hunmin_buffered_preedit *l, int i)` | Word in the engine's commitment normal form (conjoining jamo); frontends apply `hunmin_text_precompose` as for commit text, so FE1 holds. Layer string lifetime rule. |
-| `const char *hunmin_buffered_preedit_candidate_kind(const hunmin_buffered_preedit *l, int i)` | `"completion"` (typed key sequence is a prefix of the candidate) or `"correction"` (differs) — the FE25 offer kind. One entry per word; a candidate meeting both keeps the completion reading. |
-| `const char *hunmin_buffered_preedit_candidate_cause(const hunmin_buffered_preedit *l, int i)` | Primary typo cause for FE25: `"none"` (completion), `"substitution"`, `"omission"`, `"doubling"`, `"transposition"`, `"rare_key_recall"`, `"boundary_literal"`; with two edits, the first edit's class. |
-| `int hunmin_buffered_preedit_candidate_first_error(const hunmin_buffered_preedit *l, int i)` | 0-based key position of the first error in the typed sequence, or -1 when not applicable. |
-| `int hunmin_buffered_preedit_candidate_guard(const hunmin_buffered_preedit *l, int i)` | Bits for guards that affected this offer: distance-0-first, suppress-valid, idle/deferred result, or 0. Frontends copy bits to FE25; they never interpret ranking rules. |
-| `double hunmin_buffered_preedit_candidate_feature(const hunmin_buffered_preedit *l, int i, const char *name)` | Numeric feature used in the score by stable name: `"edit_cost"`, `"log_frequency"`, `"context_logp"`, `"recent"`, `"distance0"`. Unknown names return `NAN`. |
-| `const char *hunmin_buffered_preedit_candidate_model_version(const hunmin_buffered_preedit *l)` | Model/rule version from the loaded `meta.json` (stable for the process), for FE25. |
-| `int hunmin_buffered_preedit_candidate_choose(hunmin_buffered_preedit *l, int i, hunmin_key_result *out)` | Replace the layer-held span with candidate `i`, clear composing/engine/pending-restore state, invalidate the list and fill `out` (`consumed=1`, `commit` = replacement text, `preedit=""`). Returns 1 on success; 0 for a stale/out-of-range index, leaving state unchanged. |
+| `const char *hunmin_buffered_preedit_candidate_kind(const hunmin_buffered_preedit *l, int i)` | `"completion"` (typed key sequence is a prefix of the candidate) or `"correction"` (differs) — the FE25 offer kind. One entry per word; a word in both pools keeps the completion reading. |
+| `const char *hunmin_buffered_preedit_candidate_cause(const hunmin_buffered_preedit *l, int i)` | Primary live cause for FE25: `"none"` (completion), `"substitution"`, `"omission"`, `"insertion"`, `"doubling"`, `"transposition"`, `"rare_key_recall"`. With one edit, that class; no multi-edit live cause (radius 2 not implemented). |
+| `int hunmin_buffered_preedit_candidate_first_error(const hunmin_buffered_preedit *l, int i)` | 0-based position in the typed sequence for the first edit: substitution/deletion/insertion-extra/doubling/transposition (lower index)/rare-key = index of the affected typed key; omitted intended key = index where the missing key belongs (0..`len(T)`); -1 for completion/not applicable. |
+| `unsigned hunmin_buffered_preedit_candidate_guard(const hunmin_buffered_preedit *l, int i)` | Per-offer guard bits using the frozen values: bit 1 (2) `DIST0_FIRST_ENTRY` — this offer is the exact typed word kept first by the guard; 0 otherwise. |
+| `unsigned hunmin_buffered_preedit_candidate_list_guard(const hunmin_buffered_preedit *l)` | List-level guard state from the last refresh: bit 0 (1) `DIST0_FIRST_ACTIVE` (typed `T` was a valid lexicon word and guard was applied), bit 2 (4) `SUPPRESS_VALID_ACTIVE` (suppress-valid parameter on and `T` valid; list empty). FE25 records `candidate_guard(i) | candidate_list_guard(l)` (bits 0/1/2 disjoint) for the applied-guard field. |
+| `double hunmin_buffered_preedit_candidate_feature(const hunmin_buffered_preedit *l, int i, const char *name)` | The five canonical score/record feature names: `"edit_cost"`, `"frequency"`, `"recent"`, `"context"`, `"distance0"` (values defined in §6.1); unknown name or invalid index returns `NAN`. |
+| `double hunmin_buffered_preedit_candidate_score(const hunmin_buffered_preedit *l, int i)` | Score of candidate `i`; `NAN` for invalid index. |
+| `double hunmin_buffered_preedit_candidate_margin(const hunmin_buffered_preedit *l)` | Score difference top-1 minus runner-up for the current list (`+INFINITY` for one candidate, `NAN` when empty). |
+| `const char *hunmin_buffered_preedit_candidate_model_version(const hunmin_buffered_preedit *l)` | Public model/rule version from `meta.json`, plus `/<personal schema version>` or `/none`; `""` when no data is loaded, never NULL. |
+| `int hunmin_buffered_preedit_candidate_choose(hunmin_buffered_preedit *l, int i, hunmin_key_result *out)` | Replace the eligible layer-held span with candidate `i`, clear composing/engine/pending-restore state and the candidate list, fill `out` (`consumed=1`, `commit` = replacement text, `preedit=""`) and set the layer's `delivered` string to `out.commit` (so JNI can read `hunmin_buffered_preedit_delivered` without a struct return). Returns 1; 0 for stale/out-of-range index or ineligible candidate, changing nothing. |
+| `void hunmin_buffered_preedit_candidate_context_clear(hunmin_buffered_preedit *l)` | Clear the in-memory previous-word ring (document/focus change, FE23). Also cleared by `reset`, layout/mode/language change, and `external_text`. |
+| `void hunmin_buffered_preedit_candidate_set_personal_state(hunmin_buffered_preedit *l, const hunmin_candidate_personal_state *state)` | Optional #428 provider handle (§5); NULL detaches. State may be changed between refreshes; a failing/mismatched provider falls back to public-only for that refresh. |
 
-Declining or dismissing needs no engine call: the frontend records the outcome through
-FE25 and the next layer call or `refresh` replaces the list. The engine stores no raw
-text for FE25; the writer hashes the offered text with the per-installation key.
+Accessor bounds: for invalid `i`, string accessors return `""`, numeric accessors
+return `NAN`, guard/first-error return 0/-1. `candidate_choose` clears the judged
+display state as a boundary would and updates the layer's delivered string. Declining
+or dismissing needs no engine call: the frontend records the FE25 outcome and the next
+layer call/refresh replaces the list; the engine stores no raw text for FE25.
+
+**Invalidation list** (generation counter; any of these makes indices stale and
+`choose` return 0): `process_key`, `commit_word`, `take_word`, `reset`,
+`external_text`, `toggle_language`, layout or mode change, `candidate_context_clear`,
+personal-state change, and option changes affecting the model (`candidate_surface`,
+`candidate_max`, `candidate_edit_radius`, `candidate_min_margin_milli`,
+`candidate_guard_dist0`, `candidate_guard_suppress_valid`, `candidate_select_key`,
+`candidate_select_shift`). `refresh` replaces the list for the current generation.
 
 ### 2.3 Parameters, kinds and limits
 
@@ -70,47 +105,95 @@ option vocabulary (`hunmin_buffered_preedit_set_option`/`get_option`):
 |---|---|---|
 | `"candidate_surface"` | 0 = physical (default), 1 = on-screen; frontend states its surface | surfaces (#461–#463) |
 | `"candidate_max"` | 1..16, default 5; hard cap 16 | engine limit; show count is #308 |
-| `"candidate_edit_radius"` | 0, 1 (default); 2 only via idle path | engine; #308 may expose |
-| `"candidate_idle_edit_radius"` | 1 (default, idle radius-2 off) or 2 | engine/#308 |
-| `"candidate_min_margin_milli"` | confidence margin in milli-score units; default 0 (no suppression) | #308 / #464 calibration |
+| `"candidate_edit_radius"` | 0 or 1 (default 1); values >1 rejected | engine; radius 2 out of scope |
+| `"candidate_min_margin_milli"` | minimum top1−runner-up margin in milli-score units; default 0 (no policy suppression) | #308 / #464 calibration |
 | `"candidate_guard_dist0"` | 0/1, default 1 (distance-0-first) | engine; measured necessity |
-| `"candidate_guard_suppress_valid"` | 0/1, default 0 (suppress corrections when typed sequence is a valid lexicon word) | #308; measured trade in §6 |
+| `"candidate_guard_suppress_valid"` | 0/1, default 0 (suppress corrections when `T` is a valid lexicon word) | #308; measured trade in §6 |
+| `"candidate_select_key"` | 0 = none/tap-only (default until #308) or a US base key code (0..0x7F) | #308; routed by the shared classifier (§2.5) |
+| `"candidate_select_shift"` | 0/1, default 0; row of `candidate_select_key` | #308 |
 
 Kinds are the two FE25 values, `completion` and `correction`. Lists are deduplicated by
 word and sorted by score; ties break on higher frequency, shorter key sequence,
 lexicographic key bytes, then word bytes. The exact typed word appears only as the
 distance-0-first guard entry when it is a valid lexicon word; frontends may hide it.
-Only a bounded list (default 5, hard cap 16) is materialised; search never returns the
-whole prefix range.
+Only a bounded list (default 5, hard cap 16) is materialised. Radius-2 (`<=2` edits) is
+**not part of this implementation**: no idle option, API, cancellation protocol or
+guard bit; a future design must define an explicit start/result/cancel contract. The
+task's justification: transposition is now a one-edit operation, and measured ≤2 sets
+raise fanout to 17–58 (6–23 weighted), raise correct-word false offers to 19–21 %, and
+cost hundreds of milliseconds.
 
-### 2.4 Selection and replacement (FE24, FE5, FE18)
+### 2.4 Replacement, syllable commit and TSF interim (FE24, FE5, FE18, FE23)
 
-- **Word-unit commit (`HUNMIN_COMMIT_AT_BOUNDARY`):** the layer holds the whole word
-  (finished syllables plus the in-flight syllable). Choosing candidate `i` replaces
-  it; `out.commit` is the candidate text, `out.preedit` is empty, and engine/word/key
-  state is cleared so the next key starts a new word. The frontend delivers
-  `out.commit` once (FE4) and never adds typed text.
-- **Syllable-unit commit (`HUNMIN_COMMIT_PER_SYLLABLE`, FE5):** earlier syllables are
-  already in the client and cannot be reopened. The decoder builds the pool from the
-  current word's key sequence, but only candidates whose rendered prefix equals the
-  delivered text are eligible; one that changes an earlier syllable is omitted rather
-  than applied to the wrong span. Choosing replaces only the layer-held in-flight
-  span and delivers only its replacement suffix. The layer records the key index
-  where the uncommitted span starts when the engine commits a syllable; that index and
-  delivered key prefix implement the filter without a frontend word buffer (FE3).
-- **After Backspace / FE18 state:** when a Backspace deleted into the word the key log
-  no longer describes the displayed text (`keys_unreliable`); `refresh` abstains
-  (returns 0), like the modes readings, rather than offering candidates for text not
-  on screen. A lazy `pending_restore` resolves as the next key's normal path does, and
-  choosing a candidate clears it.
-- **Stale lists and boundaries:** any key changing composing word, layout, mode, reset
-  or boundary invalidates the cached list; `choose` checks the generation and returns
-  0 for an old index. A declined key (space, punctuation, unmapped digit) is a boundary
-  (FE2/FE4), so the composing word is delivered before a candidate can replace it; the
-  on-screen shapes ㅠ→space and ㅂ→1 cross that boundary (data/evaluation exist, live
-  recovery is open, §8).
+The layer tracks one first-class **client-delivered prefix** for the current word:
+`client_prefix` (the exact text already handed to the client/document since the word
+started) and `held_from_key` (number of key slots represented in `client_prefix`).
+Every path that moves text out of the layer records it there: `PER_SYLLABLE` syllable
+commits (`FE5`), `HUNMIN_COMMIT_AT_BOUNDARY` `take_word()` calls (TSF interim
+delivery), and a `word_cap` half-flush. The state is cleared at a word boundary,
+`reset`, focus/document change, layout/mode/language change or `external_text`.
 
-### 2.5 No per-layout code
+- **Word-unit commit (`HUNMIN_COMMIT_AT_BOUNDARY`) with no client-delivered text:**
+  the layer holds the whole word; choosing candidate `i` replaces the whole word,
+  clears state, and returns the candidate as `out.commit` once (FE4).
+- **Syllable-unit commit (`HUNMIN_COMMIT_PER_SYLLABLE`, FE5) and any word with a
+  non-empty `client_prefix` (TSF interim `take_word`, `word_cap` flush):** earlier
+  text is already in the client and cannot be reopened. Eligibility is at **complete
+  Hangul syllable boundaries**, not byte/jamo prefix: normalise the candidate's
+  rendered word to Hangul syllable tokens and require `client_prefix` to be a whole
+  sequence of delivered syllables (never ending mid-syllable/mid-jamo; if a split cap
+  left a partial syllable, return empty list) and require the candidate's syllable
+  sequence to begin with exactly that sequence. A candidate differing in or shorter
+  than a delivered syllable is omitted (so `가` delivered, candidate `각` is rejected,
+  and `가` delivered with held `나`, candidate `가` is eligible with empty suffix).
+  When eligible, the candidate's remainder after `client_prefix` replaces only the
+  layer-held span (from `held_from_key` through the in-flight syllable) and is
+  returned as `out.commit`; an empty remainder is valid: `out.commit=""`, the
+  in-flight preedit is cleared, and the client keeps the delivered prefix. The layer
+  stores the syllable boundary/key index when each syllable is delivered so the
+  filter needs no frontend buffer (FE3).
+- **TSF interim:** `take_word()` is still word-unit policy, but it moves finished
+  syllables into the document; the layer records them in `client_prefix` and advances
+  `held_from_key`, so refresh decodes only the layer-held remainder and `choose`
+  never promises to rewrite document text. If everything is delivered and the engine
+  holds nothing, refresh returns 0.
+- **After Backspace / FE18:** if a Backspace deleted into the word, `keys_unreliable`
+  is set; refresh abstains (0) rather than offering candidates for text not on screen.
+  A lazy `pending_restore` resolves as the next key's normal path does; choosing a
+  candidate clears it.
+- **Boundaries:** a declined key (space, punctuation, unmapped digit) remains a
+  boundary (FE2/FE4); the composing word is delivered before a candidate can replace
+  it.
+
+### 2.5 Shared key rule, selection key and Hanja coexistence (FE2, FE21)
+
+The shared classifier (`hunmin_buffered_preedit_classify`) owns routing; frontends
+only map platform keys to `hunmin_key_event` and obey the answer. Append-only
+additions proposed for ABI acceptance at implementation:
+
+- `hunmin_key_action` value `HUNMIN_KEY_CANDIDATE_SELECT = 5`: the event is the
+  configured FE24 selection key while a FE24 list is open and current.
+- Precedence, in order: (1) language key; (2) FE24 selection binding when the FE24
+  list is current (`candidate_count>0`, `ev.candidates_open` true) and the event
+  matches `candidate_select_key`/`candidate_select_shift` with no chord mod →
+  `HUNMIN_KEY_CANDIDATE_SELECT`; (3) the open candidate list's existing
+  navigation/enter/escape keys → `HUNMIN_KEY_CANDIDATE`; (4) chord; (5) unmapped key;
+  (6) feed. With `candidate_select_key=0` (provisional default) no key is claimed:
+  Space remains the ordinary boundary when a list is open, and selection is by tap or
+  the frontend's presented surface until #308 sets the key in options.
+- On `CANDIDATE_SELECT` the frontend calls `candidate_choose(l, highlighted_index,
+  out)` for the item the user has highlighted (presentation state, default 0),
+  delivers `out.commit`, and resets the list; on a stale `0` it reclassifies the key.
+  Taps call `candidate_choose` directly. This keeps precedence/binding in the engine
+  while the cursor/highlight stays presentation (ReqMode3, FE2).
+- **Coexistence with FE21 Hanja conversion:** only one candidate session owns the
+  layer/window at a time. `refresh` returns 0 while a Hanja suggestion/conversion
+  session is active; opening the Hanja key/F9 closes the FE24 window and invalidates
+  its list; closing Hanja restores FE24 refresh on the next key. Existing
+  `hunmin_suggest_*`/`hunmin_conversion_*` span/step/cancel semantics are unchanged,
+  and no frame carries both lists.
+
+### 2.6 No per-layout code
 
 The core selects data by the active layout's string id and the layer's surface option,
 never branching on a layout name/number (AGENTS.md "The one idea", FE12). A layout
@@ -118,336 +201,509 @@ without a key index or error model for the current surface yields an empty list.
 
 ## 3. Key-sequence representation, replay and search
 
-### 3.1 Canonical key sequence
+### 3.1 Canonical key sequence and canonicalization
 
-The layer records each consumed key as a `(base, shift)` slot for the word in flight.
-The candidate model uses the same information: one byte per key press, the layout
-key-id byte (`docs/SPEC-SCHEMA.md` "Key ids": lowercase letter, digit or punctuation
-id) with bit 7 set for the shifted row. `space`, `enter` and `backspace` are not word
-keys; the error model has an explicit typed-literal class for boundary shapes.
+One engine function canonicalizes every key press from the layout and the layer's
+`(base, shift)` into a **canonical token byte**: low 7 bits = US key-id byte
+(`docs/SPEC-SCHEMA.md` "Key ids": `a-z`, `0-9`, 21 punctuation ids), bit 7 (0x80) set
+when the shifted row was used. The same function and spelling are used by the layer's
+word key log, `keys-<layout>.bin`, `error-*.json`, goldens, builder and doctor:
 
-The lexicon key index is built offline from the layout's own data and the engine, not a
-hand-written jamo map:
+- base is a schema base key id in the layout's `keys`: token = base, shifted =
+  shift!=0;
+- base is `A-Z`: token = lowercase(base) with shift=1 (the engine's already-resolved
+  key path, SPEC-P2 "IC input entry points"; shift is idempotent);
+- base is an already-resolved shifted punctuation/symbol: resolve through the
+  loader's US-QWERTY shift map to its base key id + shift=1; if it has no base mapping
+  or the layout has no such key, the token is invalid and the word's key log is marked
+  unreliable so `refresh` abstains (fail-closed);
+- P2 state-dependent keys (`case` expressions) are still physical tokens; the layout
+  automaton resolves the output during replay/probe, not the token.
 
-- `dubeolsik` maps a syllable's NFD jamo deterministically to plain or shifted keys;
-  the builder derives the sequence from `layouts/dubeolsik.json` and verifies it by
-  engine replay.
-- `sin3-p2-basic` key output depends on filled slots and `case` expressions
-  (state-dependent P2, `docs/SPEC-P2.md`), so no static jamo→key table exists. The
-  slot probe (`tools/jamo-keytable.py` style, as in Round 4) or automaton search
-  (`tools/sin3p2-ksgen.py`) produces the sequence; Rounds 4–5 verified every lexicon
+Textual spelling in JSON/data/goldens is the base id or `base + ".shift"` (e.g.
+`"q.shift"` for dubeolsik ㅃ/Shift+q; the Round-5 uppercase tokens `Q`,`W`,`E`,`R`,`O`
+map to `q.shift` etc. through the same function); binary files store the byte. Tests
+cover every frontend key shape: uppercase letter, lowercase+shift, shifted
+punctuation, digits, and P2 state-dependent keys, asserting one token byte.
+
+The layer keeps its existing raw `(base, shift)` log for the modes readings and
+derives the candidate canonical token sequence from it with the same function; any
+invalid token marks the word's candidate key log unreliable. `space`, `enter` and
+`backspace` are not word keys. The lexicon key index for a layout is built offline
+from the layout's own data and the engine, never a hand-written jamo map:
+
+- `dubeolsik` derives each syllable's sequence from `layouts/dubeolsik.json` and
+  verifies it by engine replay.
+- `sin3-p2-basic` has no static jamo→key table (state-dependent P2, `docs/SPEC-P2.md`);
+  the slot probe (`tools/jamo-keytable.py` style) or automaton search
+  (`tools/sin3p2-ksgen.py`) produces the sequence. Rounds 4–5 verified every lexicon
   word and held-out form replays through the engine to its NFD text with 0 mismatches.
-- The builder rejects words without a verifiable canonical sequence, records the count
-  in `meta.json`, stores only replay-verified sequences, and the engine test lane
-  re-verifies the shipped artifact through `hunmin-sim --batch`.
+- The builder picks one deterministic canonical sequence per word (prefer fewer
+  shifted keys, then fewer keys, then lexicographic token bytes, as the probe does),
+  rejects a word with no verifiable sequence and records the rejected count in
+  `meta.json`. A key sequence that replays to a different word than its entry is
+  rejected at build/doctor time.
 
 ### 3.2 Runtime search instead of per-keystroke replay
 
 Round 5 showed key-string search and full replay of edited sequences produce almost
 the same candidate sets (fanout and top-1 within about 0.7 pp), while C replay ≤1 has
-a p90 tail up to 1.98 ms and ≤2 takes hundreds of milliseconds. At runtime the engine
-searches a sorted key index in key-byte space; replay through the layout automaton is
-the offline build verifier, the test oracle, and the source of rendered text/prefix
-when needed (syllable-mode filter). The index is derived from layout data and verified
-against the state-dependent automaton.
+a p90 tail up to 1.98 ms. At runtime the engine searches the sorted key index; replay
+through the layout automaton is the offline build verifier and test oracle only. The
+syllable-mode/TSF client-prefix filter compares stored lexicon word text (converted to
+Hangul syllable tokens) with the layer's `client_prefix`, never per-candidate replay,
+so no hidden replay cost is on the key path.
 
 ### 3.3 Candidate pool and edit operators
 
-For typed key sequence `T` (length `L`), the pool is the union of: **prefix
-completions** (lexicon keys starting with `T`, including exact `T`; cost is remaining
-key length times extra-key cost); **word-context predictions** (top words from the M1
-word trigram/bigram model for preceding public words, at every prefix including empty,
-at non-empty prefixes restricted to words matching `T` or reached by edits, so empty
-prefix does not scan the lexicon); and **corrections** (lexicon words reachable by the
-bounded edit operators below with weighted cost at or below the error-model threshold,
-provisional 1.0, equal-cost ties by frequency then key bytes). Every match is verified
-by its lexicon key entry; no per-variant re-rendering.
+For typed key sequence `T` (length `L`; maximum word key length
+`candidate_max_word_keys=64`, beyond which refresh returns 0), the pool is the
+deduplicated union of four sources — the first three are **never dropped by bounds**
+(§3.4):
 
-| operator | one-edit definition | cost / prior source and default |
+1. **Exact entry:** the lexicon word whose canonical key sequence equals `T` (if any),
+   always included before ranking and guard.
+2. **M1 context candidates:** top `context_top_k` words (default 32) predicted by the
+   M1 word trigram/bigram model for the previous two context words, filtered to words
+   matching `T` or reachable by edits; selected at every non-empty prefix. (Live
+   empty-prefix offers are not made: `refresh` returns 0 with no composing key; the
+   offline evaluation tool may still report the measured empty-prefix M1 figure. #308
+   may later ask for word-start prediction.)
+3. **Recent/personal candidates:** every word in the optional provider's recent window
+   that matches `T` or is reachable by edits (bounded by #428's ring size; checked
+   unconditionally, not only via static top lists).
+4. **Bounded search results:** prefix-range completions from the precomputed short
+   list or bounded heap (§3.4) plus correction candidates reachable by the edit
+   operators below with weighted cost at or below the error-model threshold
+   (provisional 1.0; equal-cost ties by frequency then key bytes).
+
+| live operator | one-edit definition | cost / prior source and default |
 |---|---|---|
-| adjacency substitution | replace one layout key token by a key the error model marks adjacent for this surface; shift kept as the model says | physical: QWERTY key-centre distance / 1.25 (measured best, Round 2/4); on-screen: keycap-grid adjacency from the error model (horizontal neighbours, vertical overlap ≥25 %, including number row and space) |
-| transposition | swap two adjacent typed keys | one edit at cost ≤ 1.0 (provisional 1.0); must not split into two substitutions, which measured near-zero recovery |
-| omission / insertion | delete one typed key, or insert one layout key into `T` | each one edit at cost 1.0 (measured weighted distance); direction recorded as cause for FE25 |
-| doubling | insert/delete one key where the adjacent key is the same key | one edit with its own cause and data prior; provisional cost 1.0 until measured |
-| rare-key recall | substitute one typed key with a rare key of the layout (lowest ceil(25 % of the layout alphabet) by key frequency, from the error model's training-split key-frequency table), weighted by key-frequency distribution | cost independent of physical distance (provisional 1.0); scoring uses frequency/context, matching Round 5's finding that physical distance wrongly rejects forgotten rare keys |
-| on-screen boundary literal | typed token is a digit or space the on-screen error model marks as a neighbour of a layout key (including `1`↔`q`/ㅂ and `space`↔`b`/ㅠ); replace/delete it back to the layout key | one edit at cost ≤ 1.0, cause `boundary_literal`; data lists allowed external tokens and edges; live boundary caveat in §2.4 |
+| adjacency substitution | replace one layout key token by an error-model-adjacent key; shift kept as the model says | physical: QWERTY key-centre distance / 1.25 (measured best, Round 2/4); on-screen: keycap-grid adjacency from the error model (horizontal neighbours, vertical overlap ≥25 %, including number row and space) |
+| transposition | swap two adjacent typed keys | one edit at cost 1.0 (provisional; excluded from baseline-reproduction claims until a fresh held-out measurement); must not split into two substitutions |
+| omission / insertion | delete one typed key (typed extra key → `"insertion"` cause), or insert one layout key into `T` (omitted intended key → `"omission"` cause) | each one edit at cost 1.0 (measured weighted distance) |
+| doubling | insert/delete one key where the adjacent key is the same key | one edit, cause `"doubling"`, provisional cost 1.0 until measured |
+| rare-key recall | substitute one typed key with a rare key of the layout (lowest ceil(25 % of the layout alphabet) by training-split key frequency, from the error model), weighted by key-frequency distribution | cost 1.0 independent of physical distance; personal key-recency multiplier from the provider may scale it |
 
-The shift bit is part of the key token; the error model decides whether a shift variant
-is a zero-cost same-keycap substitution or a different key. Rare-key recall and
-on-screen grid substitution are data rows, so a future layout's error model can
-enable, disable or re-cost them without core changes.
+The shift bit is part of the key token; the error model decides whether a shift
+variant is a zero-cost same-keycap substitution or a different key. **Evaluation-only
+shapes:** the on-screen `1`↔`q`/ㅂ and `space`↔`b`/ㅠ edges and the
+`boundary_literal` class remain in the error-model data and offline evaluation tool
+(where the Round-5 replay included typed digits/space), but the live API does not
+record boundary keys in the word key log, has no `boundary_literal` cause, and does
+not test live recovery. Designing a live path would change the declined-key boundary
+rule (FE2/FE4/FE5/FE18) and is a maintainer/requirement decision (§8).
 
 ### 3.4 Bounds that keep a key inside the per-keystroke budget
 
-- **Radius:** `candidate_edit_radius=1` during key processing, idle radius-2 off by
-  default. Radius 2 is only deferred/idle, never on the key path: measured ≤2 sets rise
-  to 17–58 average candidates (6–23 weighted), raise correct-word false offers from
-  about 7–10 % to 19–21 %, and C ≤2 replay is hundreds of milliseconds while a full ≤2
-  index costs hundreds of megabytes. Transposition is already one edit, removing the
-  main shape that needed two. An idle search is bounded by a beam and result cap,
-  cancels on word-state change, and marks results with the idle guard bit.
-- **Prefix range:** the index is sorted by key bytes and binary-searched. Short
-  prefixes (zero, one, two keys) have the largest ranges; the artifact stores
-  precomputed top-`M` static lists (`M` default 64), and empty prefix uses the context
-  model's top words plus that list. Longer prefixes traverse the range with a bounded
-  top-`N` heap (`N` = `candidate_max` plus a small buffer) and a configurable scan cap;
-  if a range exceeds the cap the engine falls back to the precomputed shorter-prefix
-  list. Lists and caps are data parameters, not hardcoded search-loop numbers.
-- **Edit enumeration and caching:** 1-edit variants are generated from `T` only
-  (bounded by layout alphabet and error-model adjacency/rare-key lists) and looked up
-  in the key index's exact map. Round-2/4 C kernels measured single-edit retrieval at
-  0.004–0.013 ms median on this PC; the design removes the 425–429 MB deletion index.
-  One refresh per key/word state, list cached and reused by accessors: no per-key
-  replay, no full-lexicon scan, no radius-2 work on the path.
+Bounds are data in `ranking.json` with defaults; they never remove the exact entry,
+eligible context candidates or recent candidates from §3.3:
+
+- **Prefix range:** the index is sorted by token bytes and binary-searched. Short
+  prefixes (zero, one, two keys) use precomputed top-`prefix_top_m` static lists
+  (`prefix_top_m=64`, by frequency then key bytes) and the artifact stores them for
+  key lengths 0..`short_prefix_keys=2`. Longer prefixes traverse the range with a
+  bounded top-`N` heap (`N = candidate_max + prefix_heap_extra`, `prefix_heap_extra=8`)
+  and `prefix_scan_cap=4096` entries; if exceeded, the bounded search falls back to
+  the precomputed shorter-prefix list for that path (sources 1–3 still unioned).
+  `context_top_k=32`; correction candidate matches are capped at
+  `correction_pool_cap=1024` by cost/frequency only after exact/context/recent are
+  kept. The offline baseline profile may set caps to full-range (`prefix_scan_cap=0`
+  meaning unbounded) to reproduce published tables (§7.3).
+- **Edit enumeration and worst-case bound:** 1-edit variants are generated from `T`
+  only (no word scan) and looked up in the index's exact map. Per position at most
+  `layout neighbours + rare keys` substitutions, one deletion, one transposition, one
+  doubling; insertions over the layout alphabet `|A|` (`T` length+1); with
+  `L≤64`, `|A|≤30`, neighbour+rare ≤18, the worst case is on the order of
+  `64*(18) + 64 + 2*64 + 65*30 ≈ 3.3k` exact-map lookups per refresh; a
+  `candidate_max_variants=4096` guard aborts only the correction search if exceeded
+  (prefix/context/exact unaffected). The measured PC kernels measured single-edit
+  retrieval ≤0.04 ms p90 and completion kernels <0.25 ms, but the combined refresh
+  (context lookup + full scoring + guards + artifact load) has not been measured yet:
+  the p50/p95 targets in §7.1 are hypotheses until the real implementation is timed.
+- **Caching and async:** one refresh per key/generation; list cached and reused by
+  accessors; no runtime replay, no full-lexicon scan, no radius-2 work. There is no
+  asynchronous/idle search API in this implementation (radius 2 disabled).
 
 ## 4. Lexicon and data
 
-### 4.1 Source, licence and provenance
+### 4.1 Source, licence, provenance and implementation gate
 
 The training lexicon aggregates Hangul word counts from the public training documents
 of the round-6 document split (seed 451, proportion 0.2; Round 1 §2 and
 `docs/INTENT-RANKING.md` §3.1): 214,493 entries measured, held-out documents excluded
 and verified by the split rule, no personal text, mail or log read. Public sources and
-their stated terms are in `docs/INTENT-RANKING.md` §3.1 (Korean Wikipedia CC BY-SA
-4.0/GFDL; AI Hub sets training-only approval; National Institute of Korean Language
-2003 frequency survey KOGL Type 1; tldr CC-BY 4.0; man pages mixed licences;
-permissive code/doc corpora). Only aggregate word and word-context counts are
-derived; raw sentences, bulk corpora and per-source token lists stay outside the
-repository (AGENTS.md "Bulk corpora live outside this repository").
+stated terms are in `docs/INTENT-RANKING.md` §3.1 (Korean Wikipedia CC BY-SA 4.0/GFDL;
+AI Hub sets training-only approval; National Institute of Korean Language 2003
+frequency survey KOGL Type 1; tldr CC-BY 4.0; man pages mixed licences; permissive
+code/doc corpora). Only aggregate word and word-context counts are derived; raw
+sentences, bulk corpora and per-source token lists stay outside the repository
+(AGENTS.md "Bulk corpora live outside this repository"). The rejected-word count in
+`meta.json` records words with no verified canonical sequence (the in-lexicon ceiling
+and OOV figures remain those measured in `docs/CANDIDATE-MODEL.md`).
 
-**Licence ruling is open.** Derived counts from CC-BY-SA and gated sources may carry
-attribution/ShareAlike or approval conditions; the artifact is isolated in
-`libhunmin/data/candidate/` with its own `LICENSE.md` and `meta.json` (FE14), separate
-from LGPL data, leaving whether it may ship and under which notice to the
-maintainer/licence decision (§8). The builder takes source paths as arguments.
+**Blocking provenance/licence gate (maintainer ruling, not decided here).** Derived
+counts from CC-BY-SA/KOGL sources may carry attribution/ShareAlike conditions, and
+`docs/INTENT-RANKING.md` §3.1 records AI Hub as gated with "login/approval not
+obtained" while the measurement meta points at a local `C:/Workspace/aihub-records-corpus`
+copy; how that copy was obtained and whether aggregate counts derived from it may be
+redistributed is unresolved. Therefore:
+
+- the artifact is isolated in `libhunmin/data/candidate/` with its own `LICENSE.md`
+  and `meta.json` (FE14), separate from LGPL data;
+- **implementation must not commit, install (`CMake`/`debian/copyright`) or package
+  into Android assets any `libhunmin/data/candidate/` artifact until the maintainer
+  records the licence/AI-Hub provenance ruling**; engine code and tests may run
+  against a small synthetic fixture and an out-of-tree data directory passed to
+  `hunmin_ctx_new` / `hm_data_dirs` (the existing context-directory mechanism), with
+  `refresh` returning 0 when absent;
+- a permissive-only fallback (if any Korean source qualifies) or an explicit
+  no-shipped-data state is selected by that ruling; the builder always takes source
+  paths as arguments and never hardcodes a personal/external path.
 
 ### 4.2 Artifact shape
 
 One shared word/frequency/context store plus one key index per layout, so words and
 context counts are not duplicated between `sin3-p2-basic` and `dubeolsik`:
 
-| file (under `libhunmin/data/candidate/`) | content | size driver (measured/planned) |
+| file (under `libhunmin/data/candidate/`, gated by §4.1) | content | size driver (measured/planned) |
 |---|---|---|
-| `lexicon.bin` | header (magic/version/counts); 214,493 word forms as UTF-8 (NFC; engine converts to conjoining-jamo output); uint32 frequency per word; compact sparse M1 word bigram/trigram counts keyed by word id | word text ~2.5 MB, frequencies <1 MB, context a few MB packed (Round-4 JSON 15.8 MB; exact sparse layout/pruning open) |
-| `keys-<layout>.bin` | per supported layout (`sin3-p2-basic`, `dubeolsik` initially): sorted canonical key-sequence bytes, offsets, word ids; precomputed short-prefix top lists | key bytes ~2.1 MB/layout; offsets/ids and top lists a few MB |
-| `error-<surface>-<layout>.json` | error model of §5, one per served surface+layout (`physical-sin3-p2-basic`, `onscreen-dubeolsik` initially) | kilobytes |
-| `ranking.json` | per-surface provisional score weights, guards, candidate bounds and margin defaults (§6 as data) | kilobytes |
-| `meta.json`, `LICENSE.md` | provenance, generator, source hashes/URLs, method, counts, exclusions, split identity, exclusions/non-representation, licence/attribution | required by `tools/doctor.py` |
+| `lexicon.bin` | header (magic/version/counts); 214,493 word forms as UTF-8 (NFC; engine converts to conjoining-jamo output); uint32 frequency per word; compact sparse M1 word bigram/trigram counts keyed by word id | word text ~2.5 MB, frequencies <1 MB, context a few MB packed (Round-4 JSON 15.8 MB; actual sparse size must be measured and recorded before packaging) |
+| `keys-<layout>.bin` | per served layout (`sin3-p2-basic`, `dubeolsik` initially): sorted canonical token bytes, offsets, word ids; precomputed short-prefix top lists | key bytes ~2.1 MB/layout; offsets/ids and top lists a few MB |
+| `error-<surface>-<layout>.json` | error model of §5, initially `physical-sin3-p2-basic` and `onscreen-dubeolsik` | kilobytes |
+| `ranking.json` | per-surface, per-kind weights, guards, candidate bounds, margin and context params (§6 as data) | kilobytes |
+| `meta.json`, `LICENSE.md` | provenance, generator, input hashes/URLs, method, counts (incl. rejected words and artifact sizes), exclusions, split identity, what the artifact does not represent; licence/attribution | required by `tools/doctor.py` |
 
 Binary packing is chosen for load time and device memory; a JSON/JSONL lexicon would
 be larger and slower at every context creation. File names and magic/version are the
-schema; the implementation adds a generator (`tools/build-candidate-lexicon.py` or an
-extension of the existing lexicon builder) that writes deterministically, verifies
-every key sequence through the engine, and writes `meta.json` itself (an artefact
-without retrievable provenance is not evidence).
+schema; a generator (`tools/build-candidate-lexicon.py` or an extension of the
+existing lexicon builder) writes deterministically, verifies every key sequence
+through the engine, and writes `meta.json` itself (an artefact without retrievable
+provenance is not evidence). Planned sizes are estimates until the generated artifact
+is measured; Android asset inclusion and any pruned subset follow the licence ruling
+and are not assumed here.
 
 ### 4.3 Stored organisation and checks
 
-- Keys are sorted in unsigned byte order and unique per layout; the index supports
-  prefix binary search and exact lookup. A sequence not replaying to its word is
-  rejected at build time and fails the data gate. Word ids index the shared word
-  table; context entries reference those ids, so adding a layout needs only a key
-  index and error file.
+- Keys are sorted in unsigned token-byte order and unique per layout; duplicate key
+  sequence for different words is a build/doctor error (a key sequence replays to one
+  rendered word under a layout). One canonical sequence per word is chosen by §3.1's
+  deterministic preference. Word ids index the shared word table; context entries
+  reference those ids; adding a layout needs only a key index and error file.
 - Doctor/schema gate: add `candidate` to `DATA_DIRS` and `check_terms` in
   `tools/doctor.py` (meta/licence provenance like other dirs) and validate
-  mechanically: magic/version, sorted/unique key bytes, key tokens in the layout's key
-  alphabet, NFC Hangul words, positive frequencies/counts, context ids in range,
-  error-model layout id exists and surface is `physical`/`onscreen`, non-negative
-  costs/priors, symmetric adjacency costs, rare-key entries valid, finite weights.
-  `docs/SPEC-SCHEMA.md` is updated by the implementation task.
-- Packaging: CMake install and `debian/copyright` need a stanza/attribution; the
-  Android installer's data list and asset sync must include it for on-screen use
-  (today `krdict` is excluded; artifact size and any pruned Android subset are a
-  packaging decision, §8). The artifact carries the shared lexicon and both layout
-  indexes; no personal data or per-person cache.
+  mechanically without scoring: magic/version, sorted/unique key bytes, every token
+  accepted by the canonicalizer and present in the layout's key map, NFC Hangul words,
+  positive frequencies/counts, context word ids in range, error-model layout id
+  exists and surface is `physical`/`onscreen`, schema fields/required lists present,
+  non-negative costs/priors, symmetric adjacency costs, rare-key entries valid,
+  finite weights and option defaults in range. `docs/SPEC-SCHEMA.md` is updated by the
+  implementation task, not this design. CI/doctor cost is bounded by format/header
+  checks and a fixture, not full-inference or full replay of 214k entries.
+- Packaging (only after §4.1): CMake install and `debian/copyright` need a
+  stanza/attribution; the Android installer's data list and asset sync would include
+  the data for on-screen use (today `krdict` is excluded). The artifact carries the
+  shared lexicon and both layout indexes; no personal data or per-person cache.
 
 ## 5. Error-model data per surface and layout
 
 Each `error-<surface>-<layout>.json` is loaded generically for the active layout and
-surface; no layout id appears in code. Fields:
+surface; no layout id appears in code. Schema fields (pinned by the implementation's
+doctor/schema doc and fixture):
 
-- **identity and adjacency:** `schema`, `surface` (`physical` or `onscreen`), `layout`
-  (must exist in `data/layouts/`). For `physical`, key-id coordinates/stagger derive
-  substitution costs (Round-2 key-centre model extended to the punctuation keys
-  `sin3-p2-basic` uses) and threshold/normaliser; for `onscreen`, the keycap grid from
-  the KP13 keypad picture (`KeypadModel.textRows`/key weights: number row, letter rows,
-  bottom row with space) derives adjacency rows. Explicit key-pair cost rows over key
-  tokens (including shifted variants) are stored, so the engine reads a table, not
-  geometry code; the number row and space keycap make `1`↔`q` (ㅂ) and `space`↔`b` (ㅠ)
-  data edges.
-- **error classes and priors:** one record per class (`substitution`, `transposition`,
-  `omission`, `doubling`, `rare_key_recall`, `boundary_literal`) with one-edit cost,
-  class prior and enabled flag. Provisional costs: physical substitution = key-centre
-  distance / 1.25 (Round-2 normaliser), insertion/deletion = 1.0, transposition and
-  doubling = 1.0 pending measurement, rare-key recall = 1.0 independent of distance,
-  on-screen boundary literal = 1.0. Priors encode Round-5 public generation assumptions
-  as data, tuned by #464, never hardcoded.
-- **rare-key recall:** training-split key-frequency table over layout key tokens, the
-  derived rare-key list (lowest ceil(25 %) by frequency, as Round 5 defined) and
-  replacement weights (frequency-weighted over other layout keys by default; a
-  uniform variant can be selected in data). Recency is an optional personal overlay:
-  the base supplies frequency only; with #428 state, a per-key time-since-use
-  multiplier can reduce cost or raise the prior for a forgotten rare key without
-  changing the operator set.
-- **on-screen specifics and personalisation:** grid rows/weights, external typed
-  tokens (digits, space, punctuation) with literal/boundary edge rows, shift-keeping
-  per edge, and the two named shapes as labelled rows for FE25 cause and separate
-  evaluation reporting. Two-finger/offset touch spread is not modelled (KP26,
-  `docs/TOUCH-GEOMETRY.md`). Every tunable value is a named number in this file or
-  `ranking.json`; optional #428 personal state supplies only overlays (candidate
-  recent-use, personal frequency, observed key-confusion/key-recency counts,
-  accepted-correction calibration). Without personal state every overlay is zero/absent
-  and the public base runs unchanged; the engine never reads personal text.
+- **identity:** `schema` (versioned), `surface` (`physical` or `onscreen`), `layout`
+  (string id existing in `data/layouts/`), `model_version`.
+- **geometry/adjacency:** for `physical`, the US key-id coordinate rows/stagger used
+  to derive substitution costs (Round-2 key-centre model extended to the punctuation
+  keys `sin3-p2-basic` uses; `"threshold":1.0`, `"normaliser":1.25`) and for
+  `onscreen`, the KP13 keypad picture's rows/weights/spacing (`KeypadModel.textRows` /
+  key weights: number row, letter rows, bottom row with space) and derived adjacency
+  rows (horizontal neighbours; vertical overlap ≥25 % of narrower key). The JSON
+  stores explicit symmetric key-pair cost rows keyed by canonical token spelling
+  (`"a"`, `"q.shift"`, `"'"`, etc.), so the engine reads a table, not geometry code;
+  the grid includes the number row and space keycap, giving the measured edges
+  `"1"`↔`"q"` (ㅂ) and `"space"`↔`"b"` (ㅠ) as evaluation-only boundary rows (§3.3).
+- **error classes:** one record per class (`substitution`, `transposition`,
+  `omission`, `doubling`, `rare_key_recall`, plus evaluation-only
+  `boundary_literal`) with `enabled`, `cost`, `prior`, and any per-surface rules
+  (shift-keeping, grid vs physical selection). Initial values: physical substitution
+  = key-centre distance / 1.25; insertion/deletion = 1.0; transposition and doubling =
+  1.0 (provisional, excluded from baseline-reproduction equality until freshly
+  measured); rare-key recall = 1.0 independent of physical distance; boundary literal
+  = 1.0 (evaluation only). `prior` defaults to 1.0 for every class (neutral penalty
+  0); values are data tuned by #464, never hardcoded.
+- **rare-key recall:** the training-split key-frequency counts over layout key tokens,
+  the derived rare-key list (lowest ceil(25 % of the layout's used word-key alphabet)
+  by frequency, as Round 5 defined), replacement weights (frequency-weighted over
+  other layout keys by default; uniform sensitivity selectable), and the canonical
+  token spelling. Personal key-recency is an optional provider overlay
+  (`key_recency(layout, token) -> multiplier`, default 1.0) multiplying the rare-key
+  cost; no personal data is required for the base model.
+- **definition record:** counts/exclusions for the frequency table and priors, source
+  split, and doctor checks (all keys parse via the canonicalizer and exist in the
+  layout, costs finite/non-negative, prior >0, adjacency symmetric and complete for
+  enabled classes, rare quantile consistent with the stored list).
+- **evaluation-only shapes:** `boundary_literal` rows and the digit/space edges are
+  marked `live:false`; the runtime loader never emits them, and only the offline
+  held-out evaluation tool uses them.
+- **personal provider overlays:** every tunable value is a named number in this file
+  or `ranking.json`. The optional provider is an append-only callback table (its
+  storage/schema belongs to #428; the callback ABI may be finalized with #428, but the
+  seam names are fixed here):
+
+```c
+typedef struct hunmin_candidate_personal_state {
+    void *user;
+    const char *schema_version;      /* e.g. "fe25-personal/1" */
+    /* recent flag (0/1) and personal word count for a public lexicon word id */
+    int (*word_metrics)(void *user, uint32_t word_id,
+                        double *recent, double *personal_count);
+    /* emit public lexicon word ids in the bounded recent window for §3.3(3) */
+    int (*recent_word_ids)(void *user,
+                           void (*emit)(void *ctx, uint32_t word_id), void *ctx);
+    /* multiplier for rare-key recall cost (default 1.0) */
+    int (*key_recency)(void *user, const char *layout,
+                       uint8_t key_token, double *multiplier);
+    /* per-surface score scale and margin offset (default 1.0 / 0.0) */
+    int (*calibration)(void *user, const char *surface,
+                       double *score_scale, double *margin_offset);
+} hunmin_candidate_personal_state;
+```
+
+  Callbacks return 0 on success and nonzero when unavailable. `schema_version`
+  mismatch or any callback failure makes that refresh proceed with zero overlays
+  (public baseline); the engine keeps no personal state to reset or roll back —
+  #428's provider owns persistence/reset/rollback and swapping the provider/version
+  takes effect on the next refresh. The engine never reads or persists personal text.
 
 ## 6. Ranking, guards and record features
 
-### 6.1 Score
+### 6.1 Score, feature transforms, defaults and guards
 
-One linear log-score serves completion and correction, so they are not two models:
+One score form serves both kinds; `ranking.json` holds per-surface, per-kind weights.
 
-`score(c) = a * log P_M1(c | previous two words) + b * log1p(frequency(c)) + g * log P_err(T | c, surface, layout) + d * recent(c) + h * distance0(c)`
+`score(c) = a * context(c) + b * frequency(c) + d * recent(c) - g * edit_cost(c)`
 
-- `log P_M1` is the word trigram backed off to bigram then unigram (unigram prior =
-  lexicon frequency), the strongest partial-typing signal in both layouts in Round 4;
-  it also produces empty-prefix context candidates. `log1p(frequency)` keeps the public
-  frequency signal the Round-3 ablation showed matters; `recent` is the MRU/public-
-  recency feature from the bounded personal ring (#428), zero without personal state.
-  `log P_err(T | c)` is the noisy-channel edit likelihood from the error model (class
-  prior plus insertion-deletion/substitution cost); for prefix completion the edit
-  term is extra-key cost. `distance0` is 1 when the candidate key sequence equals `T`.
-- Provisional defaults (data in `ranking.json`, not a ruling): `a=1.0`, `b=0.25`,
-  `g=1.0`, `d=1.0` when personal recency exists; `distance0` is enforced by the
-  distance-0-first guard, not only a soft weight. Round-4 combined logistic weights
-  were fitted on typos only (they distrusted valid typed words), so they seed #464
-  calibration instead of being defaults, with the public held-out reproduction and
-  live FE25 precision/acceptance by surface.
-- **Distance-0-first guard (default on):** if `T` is a valid lexicon key sequence, that
-  exact word ranks before any correction, restoring the correct-word false-offer
-  baseline measured in Rounds 1–5 (unguarded corrections produced 37–62 % false offers
-  on correctly typed words); otherwise corrections can lead.
-- **Suppress-valid-word guard (default off, exposed):** when `T` is a valid lexicon
-  word, offer no correction candidates. It removes in-lexicon false offers but
-  measured offered only 6.9–8.7 % of correct forms (OOV ones), where every remaining
-  offer was wrong; whether that trade is wanted is policy, so it is a parameter.
-- **Confidence / margin:** `candidate_min_margin_milli` compares top score against the
-  runner-up and suppresses a list with a smaller lead; `0` (no policy suppression) is
-  provisional default. An absolute threshold, if #308 wants one, is the same kind of
-  per-surface parameter; the engine exposes scores and margin, not a display decision.
-- **Whole word and named shapes:** exact/prefix completion and distance-0-first restore
-  the in-lexicon exact-word ceiling; rare-key recall has a flat weighted-cost term so
-  frequency/context decide; on-screen boundary shapes bring digit/space substitution
-  into the same pool via their data edge.
+Exact feature transforms: `context(c)` = natural log P_M1(c | previous two context
+words) from the word trigram (absolute discounting D=0.75, backed off to bigram then
+unigram = frequency/total; with no prior words it equals the unigram log probability).
+`frequency(c)` = ln(1 + public_count(c) + personal_count(c)), personal_count 0 without
+a provider. `recent(c)` = 1.0 when the candidate is in the provider's recent window,
+else 0.0. `edit_cost(c)`: for a correction, the sum over edits of the error-model cost
+(`Σ_e cost_model(e) - ln(prior_class(e))`, priors 1.0 by default) including the
+rare-key recency multiplier; for a completion whose key sequence starts with `T`,
+`extra_key_cost * (|K(c)| - |T|)` with `extra_key_cost=1.0` by default; 0 for the exact
+word. `distance0(c)` = 1.0 when `K(c)==T`, used by the guard and record, not the score
+(there is no `h` term).
+
+Provisional defaults (data, not a ruling):
+
+- **completion:** `a=1.0`, `b=0.0`, `g=0.0`, `d=0.0` without a provider — this is
+  the measured M1 ranking (whose backoff already uses frequency), with the guard; with
+  a provider `d=1.0` (binary recent flag; the Round-3 MRU probe used last-seen order
+  and remains a reference, not an exact equality claim).
+- **correction:** seeded from the measured Round-4 D_combined raw coefficients per
+  layout: `sin3-p2-basic`: `a=0.5292`, `b=-0.3983`, `d=-5.4090`, `g=3.0807`;
+  `dubeolsik`: `a=0.5295`, `b=-0.3954`, `d=-5.2474`, `g=2.6818`. The fitted
+  `distance0` term (about −5.77/−5.21) is replaced by the distance-0-first guard.
+  The negative `b`/`d` values are the measured typo-fit signs (collinearity between
+  frequency/context/recent in typo-only training); they are provisional seeds, to be
+  calibrated (sign-constrained) on the public training split by #464. On-screen
+  dubeolsik uses grid costs that differ from the Round-4 physical-weight table, so
+  that correction set is a new measurement, not a reproduction. The rare-key class
+  measured best under M1_guard (frequency/context) in Round 5; with the flat cost
+  term the provisional weights are not claimed to equal that table until freshly
+  measured (the prior-neutral defaults let context/frequency decide as M1 does).
+
+Guards: **distance-0-first** (default on) always ranks a valid exact typed word first
+and sets the DIST0_FIRST guard bit; **suppress-valid-word** (default off, exposed)
+yields an empty correction list when `T` is a valid lexicon word and sets the
+SUPPRESS_VALID_ACTIVE list bit. The measured false-offer figures (Rounds 1–5) are the
+share of offers whose top-1 entry is wrong; lower-ranked list entries can still be
+wrong when suppress-valid is off. **Margin:** `candidate_min_margin_milli` suppresses
+the list when top1−runner-up is below the threshold; default 0 (no policy
+suppression). The engine exposes score/margin; how many are shown and which key/tap
+selects remains #308. Frontend provisional default: show at most the list's top entry
+(the engine already applied the margin), never auto-apply, and never compute ranking
+or guards (FE2, ReqMode3).
 
 ### 6.2 Record features FE25 needs
 
 The engine supplies offer facts; the frontend supplies session identity, monotonic
 time, surface/layout/mode, outcome and latency; #428's writer owns hashing, storage,
-the bounded ring and the reader.
+the bounded ring and the reader. Canonical names are frozen once for API and fixture:
 
 | FE25 field | engine source |
 |---|---|
-| offer kind, cause class, first-error position | `candidate_kind` (`completion`/`correction`), `candidate_cause`, `candidate_first_error` |
-| guard applied | `candidate_guard` bitmask |
-| features used by score | `candidate_feature`: `frequency`, `recent`, `context`, `edit_cost`, `distance0` |
-| model/rule version | `candidate_model_version` |
+| offer kind, cause class, first-error position | `candidate_kind` (`completion`/`correction`), `candidate_cause` (live enum in §2.2), `candidate_first_error` |
+| guard applied | `candidate_guard(i) | candidate_list_guard(l)` (bits: 1 `DIST0_FIRST_ACTIVE`, 2 `DIST0_FIRST_ENTRY`, 4 `SUPPRESS_VALID_ACTIVE`, disjoint; pinned in header/schema fixture) |
+| score features | `candidate_feature`: exactly `frequency`, `recent`, `context`, `edit_cost`, `distance0` (no alternate spellings); plus `candidate_score` and `candidate_margin` available for tuning |
+| model/rule version | `candidate_model_version` (empty `""` when no model loaded) |
 | offered reading | `candidate_text` (FE25 writer hashes it with the per-installation key; raw text is not stored) |
 | outcome and latency | frontend boundary state (choosing calls `candidate_choose`; dismissing/typing on leaves the list unused), timing around `refresh`/`choose`; engine embeds no clock |
 
-No display/selection policy is fixed here: how many are shown, when the window opens
-and which key/tap selects remain #308's ruling; frontend tasks (#461–#463) use at most
-one candidate above the margin parameter as provisional default, never auto-apply,
-and never compute ranking or guards themselves (FE2, ReqMode3 — the engine's one
-judgement/ranking rule).
-
 ## 7. Cost, failure modes, testing and dependencies
 
-### 7.1 Performance and memory budget
+### 7.1 Performance, memory and device acceptance
 
 Standing reference: about 1–2 ms per decision (within-word inter-key gap measured at
-median 109 ms / p90 203 ms on this PC); device latency and phone memory are
-`unverifiable-here` until #463/#464 measure them. The key path is binary-search prefix
-lookup, bounded top-`N` heap, context table lookup and 1-edit variant lookup; measured
-PC baselines are in `docs/CANDIDATE-MODEL.md` (single-edit retrieval ≤0.04 ms p90; C
-completion kernels <0.25 ms at every prefix; context-table C kernel not built in the
-measurement rounds). Targets for implementation, checked on this PC then device:
-p50 ≤ 0.5 ms and p95 ≤ 2 ms per key for refresh, with no radius-2 work on the key path;
-an idle search may take longer and must never block a key. Memory: shared lexicon state is 3.7–3.9 MB per layout for keys+frequencies, context
-a few MB packed, no ≤2 deletion index (425–429 MB measured at startup); the artifact
-loads lazily once per context and is shared by layers (the Python peak ~101 MiB is not
-the target runtime). `meta.json` records the shipped artifact's measured sizes.
+median 109 ms / p90 203 ms on this PC); device latency/memory are `unverifiable-here`
+until #463/#464. The key path is binary-search prefix lookup, bounded top-`N` heap,
+context table lookup and 1-edit exact-map lookup; measured PC baselines are in
+`docs/CANDIDATE-MODEL.md` (single-edit retrieval ≤0.04 ms p90; C completion kernels
+<0.25 ms at every prefix; context-table C kernel and combined refresh not built in
+the measurement rounds). Implementation targets to verify: PC p50 ≤0.5 ms, p95 ≤2 ms
+per key refresh, worst-case bound per §3.4. **Device acceptance (to be measured on a
+named emulator/device by #463/#464): p95 ≤2 ms per key refresh, no single key >5 ms
+in the warm steady state, cold first-key ≤10 ms with `candidate_prepare` called off
+the key path (or data loaded at context creation/background); measure warm and cold
+load separately, and report RSS delta of the loaded artifact and peak during load.**
+The budget remains `[device]` pending until those numbers exist.
+
+Memory: shared lexicon state is 3.7–3.9 MB per layout for keys+frequencies, context a
+few MB packed (actual size to measure), error/ranking files small, no ≤2 deletion
+index (425–429 MB measured at startup); the artifact loads lazily once per context and
+is shared by layers (the Python peak ~101 MiB is not the target runtime). `meta.json`
+records the shipped artifact's measured sizes.
 
 ### 7.2 Failure modes (all fail closed, typing unaffected)
 
 - data missing/unreadable/malformed or newer version: refresh returns 0 (diagnostic
   through the context/data gate), never a crash or composition change; a layout with
-  no key index/error model for the surface or no composing word/Hangul text, word cap
-  reached, or `keys_unreliable` after FE18 Backspace: empty list;
-- syllable commit with delivered prefix no candidate shares: empty list, never a
-  wrong-span replacement; unverified candidate text rejected at build/data gate;
-- allocation failure/OOM on optional cache/idle result: drop it, keep typed text;
-- personal state absent/corrupt/rolled back: fall back to public base; stale list
-  selected after word change: `choose` returns 0 and changes nothing.
+  no key index/error model for the surface, no composing key, non-Hangul text, word cap
+  reached, invalid key token log, or `keys_unreliable` after FE18 Backspace: empty list;
+- active Hanja suggestion/conversion session: refresh 0; syllable/TSF client-prefix
+  mismatch or mid-syllable delivered prefix: empty list, never a wrong-span
+  replacement; unverified candidate text rejected at build/doctor gate;
+- allocation failure/OOM on optional cache: drop the list, keep typed text;
+- personal provider absent/corrupt/failing/version-mismatched: zero overlays/public
+  base, never an error to typing; stale list selected after word change: `choose`
+  returns 0 and changes nothing; option change invalidates the list.
 
 ### 7.3 Testing plan
 
-- **Engine fixture tests (ctest, fast inner loop):** a small deterministic lexicon
-  and error files covering prefix search, exact lookup, every edit operator (adjacency,
-  transposition as one edit, omission/insertion, doubling, rare-key recall, on-screen
-  grid including `1`/ㅂ, `ㅠ`/space and number row/space), score terms and feature
-  accessors, guards, candidate_max/dedupe/order, stale-list refusal, missing/malformed
-  data fail-closed, and no per-layout branches (synthetic layout id with its own files).
+- **Engine fixture tests (ctest, fast inner loop):** small deterministic lexicon and
+  error files covering prefix search, exact lookup, every live edit operator
+  (adjacency/grid, transposition as one edit, omission and insertion directions,
+  doubling, rare-key recall), canonical token normalization across frontend key shapes
+  (uppercase letter, lowercase+shift, shifted punctuation, digit, P2 state key),
+  score features/transforms and accessors, guard bits/list bits, candidate_max/dedupe
+  /ordering, exact/context/recent never dropped by bounds (including a forced scan-cap
+  fallback), stale generation and option invalidation, missing/malformed/newer data
+  fail-closed, and no per-layout branches (synthetic layout id with its own files).
   Add layout-replay goldens for both target layouts through `hunmin-sim --batch`.
-- **Selection tests:** word-mode replacement delivers the candidate once and clears
-  state; syllable-mode replacement filters the delivered prefix and delivers only the
-  held span; FE18 pending-restore/`keys_unreliable` yields no candidate; FE1 text
-  equality after `hunmin_text_precompose` on frontends.
-- **Public held-out reproduction (Round 1–5 baselines):** a tool drives the engine over
-  the public held-out word list and reports completion top-1/top-3 by prefix, each typo
-  class (including transposition, doubling, rare-key and named on-screen shapes) and
-  false offers on correctly typed words, beside the published tables in
-  `docs/CANDIDATE-MODEL.md`. The corpus/list are bulk public data outside the repo, so
-  this is an on-demand/opt-in test with the path passed as an argument (like the
-  libhangul oracle check), not default ctest; a checksummed fixture subset guards the
-  tool. Acceptance is reproduction of published baselines within stated rounding.
-- **FE25, device and CI budget:** engine exposes the fields above; the shared C writer
-  and Kotlin writer are pinned to one schema fixture and opt-out writes nothing (#428
-  owns the fixture; #456 supplies the engine field test). #463 measures p50/p90
-  latency and memory on emulator/device and names the host/device; until then the
-  budget claim stays `[device]` pending. Run `tools/ci-time-budget.sh build` before
-  adding any ctest registration; fixture tests stay in the cheap inner loop and
-  unrelated tests do not load the full artifact.
+- **Selection tests:** word-mode replacement delivers once and clears state;
+  syllable-mode and TSF-interim/word_cap client-prefix replacement at syllable
+  boundaries (`가`/`각`, `가`/`가나`, candidate ending at delivered prefix with empty
+  suffix, in-flight-empty); `pending_restore`/`keys_unreliable`; FE1 text equality
+  after `hunmin_text_precompose`; JNI delivered-string read after `choose`.
+- **Key-rule/coexistence tests:** classifier precedence with FE24 list open/closed,
+  `candidate_select_key` unset (Space still boundary) and set (routes
+  CANDIDATE_SELECT), tap path, stale choose, FE21 Hanja conversion owning the window
+  and suppressing refresh; no two lists open.
+- **Context/FE23 tests:** context ring updates on same-document boundary commits only;
+  cleared on `context_clear`, `reset`, document/focus change, layout/mode/language
+  change and external text; never crosses documents; empty-prefix refresh returns 0;
+  provider absence/failure/corruption/rollback falls back to public base.
+- **Public held-out reproduction:** the tool exposes the measured comparison set
+  (`--ranker {lexfreq, charlm, hybrid, m1, m2, m3, d_combined}` and
+  `--operators {r1_r4, live}`) and profiles. `baseline-r1-r4` disables all bounds
+  (`prefix_scan_cap=0`, short-prefix truncation off, context/recent caps off), uses
+  the measured operator set without the new transposition op and the physical weighted
+  cost for rounds as measured, and reproduces published Round 1–4 tables for matching
+  rankers/guards; `baseline-r5-key`/`baseline-r5-replay` reproduce Round-5
+  key-string/replay candidate sets where the operator profile matches; `live` adds
+  the design operators (explicit transposition as one edit, grid cost, rare-key,
+  context, unified score) beside them. **New operator/shape rows (transposition,
+  doubling, rare-key, on-screen grid/named shapes, on-screen correction, live score
+  defaults) require a fresh held-out measurement and are not asserted equal to
+  published tables.** Acceptance for matching baselines: candidate sets identical on
+  the fixed query set and aggregate percentages within 0.05 percentage points absolute
+  of the published value after identical denominator/rounding; the live profile has
+  no pass/fail equality gate, only recorded numbers. The held-out word
+  list/sentences are bulk public data outside the repo, so this is an on-demand/opt-in
+  test with paths passed as arguments and a checksummed small fixture subset guarding
+  the tool. Command shape:
+  `python3 tools/candidate-eval.py --profile <name> --layout <id> --heldout <path> --out <json>`.
+- **FE25 record, CI and device:** engine field names/guard bits/cause enum pinned by
+  one shared fixture (C writer + Kotlin writer, #428), opt-out writes nothing;
+  provider fallback and corrupt-state tests; run `tools/ci-time-budget.sh build`
+  before adding any ctest registration; fixture tests stay in the cheap inner loop and
+  full artifact loading is not in unrelated tests; #463 measures device latency,
+  cold/warm load and memory (see §7.1).
 
 ### 7.4 Dependencies
 
 | task | dependency on this design / this design on it |
 |---|---|
-| #428 / FE25 | optional personal state (recent-use ring, personal counts/confusion/key recency, reset/rollback) and offer record writer/reader; engine parameters/feature accessors are the handoff; FE24 works without it, public-only |
-| #461 (TSF physical), #462 (fcitx5/IBus) | set `candidate_surface=physical`, present the list on their existing surfaces, call `candidate_choose`, write FE25 with the C writer; no ranking in adapters; Hanja `hunmin_suggest_*` unchanged |
-| #463 (Android on-screen) | sets on-screen surface, uses KP13 keycap-grid error-model data, presents the keypad candidate surface, writes FE25 with Kotlin writer, measures device latency/memory |
-| #464 (live evaluation/tuning) | reads FE25 records, re-runs the public held-out reproduction, proposes data/weight/threshold changes to `ranking.json`/error files and validates before/after |
+| #428 / FE25 | optional personal-state provider (recent/personal frequency/recent word ids/key recency/calibration, bounded state, reset/rollback) and offer record writer/reader; engine provider handle/params/features are the two-way seam; FE24 works without it, public-only |
+| #461 (TSF physical), #462 (fcitx5/IBus) | set `candidate_surface=physical`, present the list on their existing surfaces, call `candidate_choose`, write FE25 with the C writer, handle TSF interim `take_word`/FE23 context clear; no ranking in adapters; Hanja `hunmin_suggest_*` unchanged |
+| #463 (Android on-screen) | sets on-screen surface, uses the KP13 keycap-grid error-model data, presents the keypad candidate surface, writes FE25 with Kotlin writer, measures device latency/memory |
+| #464 (live evaluation/tuning) | reads FE25 records, re-runs the public held-out reproduction, calibrates `ranking.json` weights (training split only) and error-file costs on both layouts, reports live profile results and validates before/after |
 
 ## 8. What remains open (maintainer or requirement decisions)
 
 1. **#308 show/select policy:** when to show, how many, absolute/margin thresholds and
-   the selecting key; this design exposes parameters and provisional defaults only.
-2. **Licence and redistribution:** whether derived aggregate counts from CC-BY-SA/KOGL/
-   AI-Hub sources may ship, under which attribution/ShareAlike or approval terms, and
-   whether the full 214k-entry artifact and context table or a pruned/Android subset
-   ships; the design isolates the directory and writes provenance, the ruling is not
-   the agent's.
-3. **Boundary-inserted shapes (ㅠ→space, ㅂ→1):** the layer treats space/digit as a
-   boundary, so live recovery needs pre-boundary interception or an undo/surrounding-
-   text path across FE2/FE4/FE5/FE18 and the frontend tasks; data/evaluation exist,
-   the live path is open for #308/#461–#463.
-4. **Context table/pruning, weights, device latency and radius-2:** M1 counts are the
-   largest variable data component; sparse layout, pruning/top-N, provisional weights
-   and margin need #464's public reproduction and live calibration (no public model
-   reached the 90 % acceptance bar). Device latency/memory stay `[device]` pending
-   (#463/#464); radius-2 idle search enablement and bounds belong to #308/#464, key
-   path at radius 1.
-5. **Other layouts, English and personal-state ABI:** only `sin3-p2-basic` (physical)
-   and `dubeolsik` (on-screen) have key indexes/error models first; other Hangul
-   layouts return no candidates until data is added; English completion was not
-   measured or included (`us-qwerty` has no composition). Personal-state provider shape
-   and keyed-hash access belong to #428's schema/security ruling; overlay slots stay
-   optional.
+   the selecting key (including `candidate_select_key` value; default remains none/tap
+   only); this design exposes parameters and provisional defaults only.
+2. **Licence, AI Hub provenance and redistribution (implementation gate, §4.1):**
+   whether derived aggregate counts from CC-BY-SA/KOGL/AI-Hub sources may be committed,
+   installed and packaged, under which attribution/ShareAlike or approval terms, how
+   the local AI Hub copy was obtained, and whether the full 214k-entry artifact and
+   context table or a pruned/Android subset ships. Until ruled, no
+   `libhunmin/data/candidate/` artifact is committed, installed or packaged; an
+   out-of-tree directory or permissive-only fallback is used.
+3. **Boundary-inserted shapes (ㅠ→space, ㅂ→1):** live recovery is not designed or
+   promised because the layer treats space/digit as a boundary; a live path needs a
+   ruling on FE2/FE4/FE5/FE18 semantics (pre-boundary interception or an undo/
+   surrounding-text path). Data and offline evaluation keep them; the decision belongs
+   to #308/#461–#463 or the maintainer.
+4. **Context table size/pruning, weights and measurements:** M1 counts are the largest
+   variable data component; sparse layout/pruning, actual artifact sizes, training-split
+   calibration of provisional weights, and fresh held-out measurements for
+   transposition/doubling/rare-key/on-screen grid and live score defaults are needed
+   (no public model reached the 90 % acceptance bar).
+5. **Device latency/memory:** `[device]` pending (#463/#464); §7.1's acceptance
+   criteria and cold/warm load measurements must be recorded before FE24 closure.
+6. **Other layouts and English:** only `sin3-p2-basic` (physical) and `dubeolsik`
+   (on-screen) are served first; physical dubeolsik (a shipped layout) and other
+   Hangul layouts return no candidates until error-model/key-index data is added as a
+   data task (not code); English completion was not measured or included
+   (`us-qwerty` has no composition).
+7. **Personal-state ABI and hashing:** the provider handle/callback shape and keyed
+   hash handling are proposed and must be finalized with #428's schema/security
+   ruling; overlay slots remain optional and the public API stays functional without
+   them.
+8. **Radius-2 idle search:** disabled and out of this implementation; enabling it
+   requires a new design with an explicit start/result/cancel API, bounds and fresh
+   measurements.
+
+## 9. Design review response (2026-12-20)
+
+All 12 blocking items were accepted and resolved in this revision; no disagreement
+remains.
+
+| item | resolution in this revision |
+|---|---|
+| B1 syllable-boundary filter | §2.4 defines `client_prefix` + `held_from_key`, complete-syllable eligibility (candidate begins with exact delivered syllable sequence; `가`/`각` rejected, `가`/`가나` remainder replaces held span, empty remainder clears preedit), mid-syllable prefix rejected, and explicit tests. |
+| B2 TSF interim | §2.4 tracks client-delivered text from `take_word()`, `word_cap` flush and syllable commits; refresh decodes held remainder only; `choose` never rewrites document text; no-held-text returns empty list; tests added. |
+| B3 boundary-literal shapes | §3.3, §5 and §2.2 remove `boundary_literal` from live API/cause/tests; the digit/space grid edges stay evaluation-only data marked `live:false`; live recovery requires a maintainer/requirement ruling listed in §8. |
+| B4 M1 context, empty prefix, FE23 | §2.1 defines a bounded in-memory last-two-word ring updated on same-document boundary commits and cleared by reset, `candidate_context_clear`, layout/mode/language change, external text and focus/document change per FE23; §2.2 adds `candidate_context_clear`; §3.3/§7.3 make live empty-prefix offers return 0 and keep empty-prefix evaluation offline only; context tests added. |
+| B5 API/record contradictions | §2.2/§6 freeze one feature vocabulary (`frequency`, `recent`, `context`, `edit_cost`, `distance0`), add `candidate_score`/`candidate_margin`, define one disjoint guard-bit set (`DIST0_FIRST_ACTIVE=1`, `DIST0_FIRST_ENTRY=2`, `SUPPRESS_VALID_ACTIVE=4`), define cause enum with `insertion`, define first-error positions, remove `h`, define model_version/out-of-range behaviour and the full invalidation list. |
+| B6 canonical key bytes | §3.1 defines one canonicalizer for base ids, uppercase/already-resolved keys and shifted punctuation, one token byte (base + shift bit) and one JSON spelling (`base.shift`), used by layer log, artifact, error files, goldens and doctor; P2 state keys stay physical; frontend key-shape tests added. |
+| B7 bounded-search drops | §3.3–§3.4 always union exact lookup, M1 context top-k, recent-provider candidates and bounded search before ranking/guards; defaults for M/N/scan cap/context k/correction cap are data; full-range evaluation profile and tests that exact/context/recent are never dropped. |
+| B8 idle radius-2 API | §1/§2.3/§3.4/§8 remove radius-2 options, guard bit and promises; radius 2 is disabled/out of scope until a separate design defines start/result/cancel; justification recorded. |
+| B9 #428 state seam | §2.2/§5 define the optional `hunmin_candidate_personal_state` provider handle with `set_personal_state`, schema version, recent/personal frequency/recent word ids/key-recency/calibration callbacks and explicit fallback/version/rollback contract; no engine-persisted personal state. |
+| B10 score/reproduction | §6.1 gives exact transforms, error-cost formula, class priors, per-kind weights (M1 for completion, Round-4 D_combined raw seeds for correction including signed values), recent/rare-key handling; §7.3 defines evaluation profiles, separate new-measurement rows for transposition/doubling/rare-key/on-screen grid and live defaults, and the 0.05 pp / identical-set tolerance; fresh measurements required. |
+| B11 licence/AI Hub gate | §4.1 makes no-commit/no-install/no-packaging an explicit implementation gate until the maintainer licence and AI Hub provenance ruling; out-of-tree data directory or permissive-only fallback; §8 lists the decision and provenance question; sizes/Android subset conditional. |
+| B12 selection key/Hanja coexistence | §2.5 adds `HUNMIN_KEY_CANDIDATE_SELECT`, `candidate_select_key`/`_shift` options, full classifier precedence (default none = current boundary behaviour), tap/highlight contract, and single-session FE21 coexistence rules; tests added. |
+
+Non-blocking items were incorporated where concrete: device acceptance criteria and
+cold/warm load (N1, §7.1), worst-case refresh bound and real-refresh measurement
+caveat (N2, §3.4), false-offer metric and margin/frontend wording (N3, §6.1),
+JNI delivered string, accessor bounds, invalidation, canonical duplicates and
+stored-text (no per-candidate replay) details (N4, §2.2/§2.4/§3.1/§3.2/§4.3), pinned
+error schema/priors/canonical tokens and evaluation-only marking (N5, §5), two-pair
+scope and physical-dubeolsik as a later data task (N6, §8), measured-size gate,
+doctor/CI cost and rejected-word count (N7, §4.1–§4.3), and the expanded test list
+(N8, §7.3).
