@@ -228,6 +228,13 @@ struct Delivery {
     /* FE25 latency attribution: an interim posted write is still outstanding
      * (the key's latency line completes when its drain runs). */
     virtual bool HasPendingWrite() const { return false; }
+    /* FE24 focus loss / context switch / Deactivate / secure bypass: drop a
+     * posted interim candidate drain before it can write a stale choice into
+     * the old control. Returns true when a queued drain was cancelled; an
+     * InterimDelivery implementation reports the refusal through
+     * TsfCore::OnCandidateDrainResult(false, seq) so the selected round settles
+     * explicit UNKNOWN preserving sd. */
+    virtual bool CancelPendingCandidateDrain() { return false; }
 };
 
 struct HunminDeliveryFactory {
@@ -353,6 +360,11 @@ struct Candidates {
      * captured final word (or UNKNOWN if unobserved); selected-uncommitted
      * pending becomes UNKNOWN. */
     virtual void OnContextChange(const std::string &finalWordPrecomposed, bool hasFinalWord) = 0;
+    /* A row click/tap on the suggestion popup (presentation callback): match
+     * the clicked row's current text to the offered list and choose it; a
+     * stale row is a no-op. The tier-F1 click seam because the mock has no
+     * window geometry. */
+    virtual void ClickSuggestionRow(int row) = 0;
     /* Posted interim candidate-drain result callback. */
     virtual void OnCandidateDrainResult(bool accepted, uint64_t seq) = 0;
     /* Latency log observables (model refresh/snapshot and writer time). */
@@ -477,6 +489,9 @@ public:
     /* FE24 choose seam (also the tier-F1 tap/click test seam; the mock has no
      * window geometry). Calls candidate_choose first; false on stale. */
     bool ChooseSuggestionAt(ITfContext *pic, int row) { return cand_ && cand_->ChooseSuggestion(pic, row); }
+    /* FE24 click/tap seam (the mock never creates the popup HWND): the flow's
+     * OnRowClick path, matching the clicked row text before choosing. */
+    void ClickSuggestionRowAt(int row) { if (cand_) cand_->ClickSuggestionRow(row); }
 
     /* Bookkeeping the key path shares: the context of the live key stream
      * (the composition moves with it) and the entry settle of a posted
@@ -559,9 +574,14 @@ private:
     void TraceKey(const hunmin_key_event &ev, const char *commit, const char *preedit, bool consumed);
 #endif
     void CompositionEnd(ITfContext *pic, const std::wstring &text);
-    bool CompositionEndWithStatus(ITfContext *pic, const std::wstring &text, bool candidateEnd);
+    bool CompositionEndWithStatus(ITfContext *pic, const std::wstring &text, bool candidateEnd,
+                                  bool preserveContext = false);
     bool InsertTextWithStatus(ITfContext *pic, const std::wstring &text);
     void DetachComposition();
+    /* FE23 same-document view switch: detach the old composition (commit_word
+     * delivers its word and updates the ring) without ComposeReset wiping the
+     * context ring. */
+    void DetachCompositionPreservingContext();
     /* FE23: end the old composition in its own context without a commit_word
      * (no context-ring insertion), then the caller clears the ring. */
     void DetachCompositionForDocumentChange();
@@ -672,6 +692,9 @@ private:
     /* FE24: our own composition end for a chosen candidate must not call
      * ComposeReset (which would wipe the context ring candidate_choose filled). */
     bool endingForCandidate_ = false;
+    /* FE23: a same-document view switch detaches the composition without
+     * ComposeReset clearing the context ring. */
+    bool endingPreserveContext_ = false;
     /* OnTestKeyDown already fed this key because the engine declined it:
      * the host may still call OnKeyDown, which must not feed it a second
      * time. Cleared at the start of every test-phase classification. */

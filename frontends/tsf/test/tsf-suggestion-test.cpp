@@ -24,6 +24,7 @@
 #include <vector>
 #include <windows.h>
 
+#include "../src/candwindow.h"
 #include "../src/utf.h"
 #include "mock-tsf-edit.h"
 #include "tsf-candidate-fixture.h"
@@ -698,21 +699,27 @@ TEST_F(SuggestionTest, BackspaceDeleteAllRetypedWithObservedEmptyFinalWord) {
     Teardown();
 }
 
-/* 7. FE23 context switch: same document keeps the ring; different document
+/* 7. FE23 context switch: same document keeps the ring even with a live
+ * composition (detach preserving context, no ComposeReset); different document
  * detaches with ring insertion suppressed and clears the ring so old context
  * never influences the new document. */
 TEST_F(SuggestionTest, SameDocumentContextSwitchKeepsRingDifferentClears) {
     BeginSug("sin3-p2-basic");
     /* baseline score for 가다 with an empty ring */
-    TypeSug("kfh");
+    TypeSug("k");
     ASSERT_TRUE(Snap().suggestActive);
-#ifdef HUNMIN_SUGGESTION_RECORD
-    ASSERT_FALSE(ReadRing().records.empty());
-#endif
-    /* Same-document new context: ring retained; pending settled dismissed. */
+    const double baseline = CandidateScoreOf(kGada);
+    ASSERT_NE(baseline, -1.0);
+    /* Choose 가나 so the ring holds it as previous context, then start a new
+     * word with a live native composition in the old view. */
+    ASSERT_TRUE(svc->ChooseSuggestionAt(ctx, 0));
+    TypeSug("k");
+    ASSERT_TRUE(Snap().suggestActive);
+    const double withRing = CandidateScoreOf(kGada);
+    ASSERT_NE(withRing, baseline) << "fixture: chosen word changes the context score";
+    /* Same-document new view with live composition: ring retained; pending settled dismissed. */
     tsfmock::MockContext *ctx2 = new tsfmock::MockContext();
     ctx2->docMgr = ctx->docMgr;
-    // old 2-byte utf16? no extra ref needed for non-owning docMgr; test releases below
     svc->SettleOldDocumentNotes(ctx2);
     EXPECT_FALSE(Snap().suggestActive) << "same-document switch closes suggestion";
 #ifdef HUNMIN_SUGGESTION_RECORD
@@ -720,17 +727,17 @@ TEST_F(SuggestionTest, SameDocumentContextSwitchKeepsRingDifferentClears) {
     ASSERT_TRUE(r.ok);
     EXPECT_STREQ("dismissed", Latest(r).oc);
 #endif
-    /* Still on same layer/ring; type new key in ctx2 (no reset occurred). */
+    /* Still on same layer/ring; type new key in ctx2. */
     BOOL eat = FALSE;
     svc->OnTestKeyDown(ctx2, 'K', 0, &eat);
     svc->OnKeyDown(ctx2, 'K', 0, &eat);
-    EXPECT_TRUE(Snap().suggestActive);
-    EXPECT_NE(CandidateScoreOf(kGada), -1.0);
+    ASSERT_TRUE(Snap().suggestActive);
+    EXPECT_NE(CandidateScoreOf(kGada), baseline) << "same-document context switch kept the context ring";
     ctx2->Release();
     Teardown();
 
     BeginSug("sin3-p2-basic");
-    const double baseline = [&] {
+    const double baseline2 = [&] {
         TypeSug("k");
         const double v = CandidateScoreOf(kGada);
         Teardown();
@@ -749,7 +756,7 @@ TEST_F(SuggestionTest, SameDocumentContextSwitchKeepsRingDifferentClears) {
     svc->OnTestKeyDown(ctx2b, 'K', 0, &eat2);
     svc->OnKeyDown(ctx2b, 'K', 0, &eat2);
     ASSERT_TRUE(Snap().suggestActive);
-    EXPECT_NEAR(CandidateScoreOf(kGada), baseline, 1e-9)
+    EXPECT_NEAR(CandidateScoreOf(kGada), baseline2, 1e-9)
         << "old-document context score has no effect on the next offer in the new document";
     ctx2b->Release();
     dm2->Release();
@@ -817,55 +824,59 @@ TEST_F(SuggestionTest, NativeEmptyReplacementEndsCompositionEmpty) {
 }
 
 TEST_F(SuggestionTest, NativeDeliveryRefusalSettlesUnknownPreservingSd) {
-#ifdef HUNMIN_SUGGESTION_RECORD
     BeginSug("sin3-p2-basic");
     TypeSug("kfh");
     ASSERT_TRUE(Snap().suggestActive);
     ctx->failEditSessions = true; /* composition end / flush refused */
     ASSERT_TRUE(svc->ChooseSuggestionAt(ctx, 0));
     ctx->failEditSessions = false;
+    EXPECT_FALSE(Snap().suggestActive);
+    EXPECT_GT(Snap().suggestRefusedDeliveries, 0u);
+#ifdef HUNMIN_SUGGESTION_RECORD
     RingView r = ReadRing();
     ASSERT_TRUE(r.ok);
     const hunmin_suggestion_record &rec = Latest(r);
     EXPECT_STREQ("unknown", rec.oc);
     EXPECT_TRUE(rec.has_sd) << "sd preserved on refusal";
     EXPECT_NE(rec.dt, UINT64_MAX);
-    EXPECT_GT(Snap().suggestRefusedDeliveries, 0u);
-    Teardown();
-#else
-    GTEST_SKIP() << "HUNMIN_SUGGESTION_RECORD build only";
 #endif
+    Teardown();
 }
 
 TEST_F(SuggestionTest, InterimDrainRefusalSettlesUnknownPreservingSd) {
-#ifdef HUNMIN_SUGGESTION_RECORD
     BeginSug("sin3-p2-basic", true);
     TypeSug("k");
     ASSERT_TRUE(Snap().suggestActive);
     ASSERT_TRUE(svc->ChooseSuggestionAt(ctx, 0));
     ctrl_.Destroy(); /* control/span gone before the posted drain runs */
     Flush();
+    EXPECT_GT(Snap().suggestRefusedDeliveries, 0u);
+#ifdef HUNMIN_SUGGESTION_RECORD
     RingView r = ReadRing();
     ASSERT_TRUE(r.ok);
     const hunmin_suggestion_record &rec = Latest(r);
     EXPECT_STREQ("unknown", rec.oc);
     EXPECT_TRUE(rec.has_sd);
-    Teardown();
-#else
-    GTEST_SKIP() << "HUNMIN_SUGGESTION_RECORD build only";
 #endif
+    Teardown();
 }
 
-/* 9. Mode/autoswitch ordering: boundary word outcome settles before
- * ApplyJudgement; manual config/mode switch before clear boundary outcome is
- * mode-switched. */
-TEST_F(SuggestionTest, BoundaryOutcomeBeforeJudgementManualSwitchModeSwitched) {
+/* 9. Mode/autoswitch ordering: a real autoswitch judgement at a boundary
+ * settles the pending round from the captured final word before ApplyJudgement
+ * flips the mode; a real ToggleModeCore press settles its captured word first;
+ * a manual config switch before any clear boundary outcome is mode-switched. */
+TEST_F(SuggestionTest, AutoswitchBoundaryOutcomeAndToggleModeCoreOrdering) {
+    _putenv_s("HUNMIN_TSF_AUTOSWITCH", "1");
+    _putenv_s("HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI", "0");
     BeginSug("sin3-p2-basic");
-    TypeSug("kfh");
+    TypeSug("nfl"); /* 사ㅈ prefix; Latin "nfl" is an English dictionary word */
     ASSERT_TRUE(Snap().suggestActive);
+    ASSERT_TRUE(Snap().hangulMode);
     BOOL testEat = TRUE;
     TestKey(VK_SPACE, &testEat); /* BoundaryFlush -> settle -> deliver -> ApplyJudgement */
     EXPECT_FALSE(testEat);
+    EXPECT_FALSE(Snap().hangulMode) << "autoswitch flipped to Latin through ApplyJudgement";
+    EXPECT_EQ(utf8(ctx->compositionText), std::string("nfl")) << "judged Latin word delivered";
 #ifdef HUNMIN_SUGGESTION_RECORD
     RingView r = ReadRing();
     ASSERT_TRUE(r.ok);
@@ -876,56 +887,185 @@ TEST_F(SuggestionTest, BoundaryOutcomeBeforeJudgementManualSwitchModeSwitched) {
     BeginSug("sin3-p2-basic");
     TypeSug("kfh");
     ASSERT_TRUE(Snap().suggestActive);
-    svc->ApplyConfigStore(); /* manual mode/config switch before any boundary outcome */
+    ASSERT_TRUE(Snap().hangulMode);
+    BOOL toggleEat = FALSE;
+    Key(HUNMIN_TSF_VIRTUAL_HANGEUL, &toggleEat);
+    EXPECT_FALSE(Snap().hangulMode) << "real ToggleModeCore switched the mode";
+    EXPECT_FALSE(Snap().suggestActive);
 #ifdef HUNMIN_SUGGESTION_RECORD
     RingView r2 = ReadRing();
     ASSERT_TRUE(r2.ok);
-    EXPECT_STREQ("mode-switched", Latest(r2).oc);
+    EXPECT_STREQ("dismissed", Latest(r2).oc) << "captured word boundary outcome settles before the mode switch";
+#endif
+    Teardown();
+
+    BeginSug("sin3-p2-basic");
+    TypeSug("kfh");
+    ASSERT_TRUE(Snap().suggestActive);
+    svc->ApplyConfigStore(); /* manual mode/config switch before any clear boundary outcome */
+#ifdef HUNMIN_SUGGESTION_RECORD
+    RingView r3 = ReadRing();
+    ASSERT_TRUE(r3.ok);
+    EXPECT_STREQ("mode-switched", Latest(r3).oc);
 #endif
     EXPECT_FALSE(Snap().suggestActive);
     Teardown();
 }
 
-/* 10. Focus loss/Deactivate settle explicit UNKNOWN preserving sd (selected). */
+/* 10. Focus loss/Deactivate cancel a queued interim candidate drain and settle
+ * explicit UNKNOWN preserving sd (selected). */
 TEST_F(SuggestionTest, FocusLossSettlesSelectedPendingUnknownPreservingSd) {
-#ifdef HUNMIN_SUGGESTION_RECORD
     BeginSug("sin3-p2-basic", true);
     TypeSug("k");
     ASSERT_TRUE(Snap().suggestActive);
     ASSERT_TRUE(svc->ChooseSuggestionAt(ctx, 0)); /* queued, selected-uncommitted */
+    const std::string before = utf8(ctrl_.doc());
     svc->OnSetFocus(FALSE); /* focus loss before drain */
+    Flush(); /* later drain must not overwrite unknown with kept nor write */
+    EXPECT_EQ(utf8(ctrl_.doc()), before) << "focus loss cancelled the queued candidate drain";
+    EXPECT_GT(Snap().suggestRefusedDeliveries, 0u);
+#ifdef HUNMIN_SUGGESTION_RECORD
     RingView r = ReadRing();
     ASSERT_TRUE(r.ok);
     const hunmin_suggestion_record &rec = Latest(r);
     EXPECT_STREQ("unknown", rec.oc);
     EXPECT_TRUE(rec.has_sd);
-    Flush(); /* later drain must not overwrite unknown with kept */
-    RingView r2 = ReadRing();
-    EXPECT_STREQ("unknown", Latest(r2).oc);
-    Teardown();
-#else
-    GTEST_SKIP() << "HUNMIN_SUGGESTION_RECORD build only";
 #endif
+    Teardown();
+}
+
+TEST_F(SuggestionTest, QueuedInterimCandidateDrainCancelledOnLifecyclePaths) {
+    auto queueDrain = [&]() {
+        BeginSug("sin3-p2-basic", true);
+        TypeSug("k");
+        EXPECT_TRUE(Snap().suggestActive);
+        EXPECT_TRUE(svc->ChooseSuggestionAt(ctx, 0));
+        return utf8(ctrl_.doc());
+    };
+
+    /* Same-document context switch with a live span/queued candidate drain. */
+    std::string before = queueDrain();
+    {
+        tsfmock::MockContext *ctx2 = new tsfmock::MockContext();
+        ctx2->docMgr = ctx->docMgr;
+        svc->SettleOldDocumentNotes(ctx2);
+        ctx2->Release();
+    }
+    Flush();
+    EXPECT_EQ(utf8(ctrl_.doc()), before) << "same-document context switch cancelled the queued candidate drain";
+#ifdef HUNMIN_SUGGESTION_RECORD
+    {
+        RingView r = ReadRing();
+        ASSERT_TRUE(r.ok);
+        EXPECT_STREQ("unknown", Latest(r).oc);
+        EXPECT_TRUE(Latest(r).has_sd);
+    }
+#endif
+    Teardown();
+
+    before = queueDrain();
+    {
+        tsfmock::MockContext *ctx2 = new tsfmock::MockContext();
+        tsfmock::MockDocumentMgr *dm2 = new tsfmock::MockDocumentMgr(ctx2);
+        svc->OnSetFocus(dm2, nullptr);
+        ctx2->Release();
+        dm2->Release();
+    }
+    Flush();
+    EXPECT_EQ(utf8(ctrl_.doc()), before) << "different-document context switch cancelled the queued candidate drain";
+#ifdef HUNMIN_SUGGESTION_RECORD
+    {
+        RingView r = ReadRing();
+        ASSERT_TRUE(r.ok);
+        EXPECT_STREQ("unknown", Latest(r).oc);
+    }
+#endif
+    Teardown();
+
+    before = queueDrain();
+    svc->Deactivate();
+    Flush();
+    EXPECT_EQ(utf8(ctrl_.doc()), before) << "Deactivate cancelled the queued candidate drain";
+#ifdef HUNMIN_SUGGESTION_RECORD
+    {
+        RingView r = ReadRing();
+        ASSERT_TRUE(r.ok);
+        EXPECT_STREQ("unknown", Latest(r).oc);
+        EXPECT_TRUE(Latest(r).has_sd) << "sd preserved before shared session shutdown";
+    }
+#endif
+    Teardown();
+}
+
+TEST_F(SuggestionTest, HostTerminationClosesSuggestionAndSettlesOutcome) {
+    BeginSug("sin3-p2-basic");
+    TypeSug("k");
+    ASSERT_TRUE(Snap().suggestActive);
+    ASSERT_TRUE(ctx->compositionActive);
+    ctx->HostTerminateComposition();
+    svc->OnCompositionTerminated(tsfmock::MockContext::kCookie, nullptr);
+    EXPECT_FALSE(Snap().suggestActive) << "host termination hides the suggestion";
+#ifdef HUNMIN_SUGGESTION_RECORD
+    RingView r = ReadRing();
+    ASSERT_TRUE(r.ok);
+    EXPECT_STREQ("dismissed", Latest(r).oc) << "host termination settled the pending round from the captured word";
+#endif
+    Teardown();
+}
+
+/* 10b. Row-click acceptance: window proc installed, row geometry tracked, and
+ * the flow's click path matches the shown row before choosing. */
+TEST_F(SuggestionTest, CandWindowClickInstallsProcAndReportsClampedRow) {
+    HunminCandWindow w;
+    RECT anchor{-2000, -2000, -1900, -1980};
+    std::vector<std::wstring> lines = {L"  1. row one", L"  2. row two"};
+    std::vector<int> clicks;
+    w.Show(anchor, nullptr, lines, [&](int row) { clicks.push_back(row); });
+    ASSERT_NE(w.WindowForTest(), nullptr) << "candidate window was not created";
+    w.ClickClientYForTest(0);
+    ASSERT_EQ(clicks.size(), (size_t)1);
+    EXPECT_EQ(clicks[0], 0) << "click inside the first row reports row 0";
+    w.ClickClientYForTest(10000);
+    ASSERT_EQ(clicks.size(), (size_t)2);
+    EXPECT_EQ(clicks[1], 1) << "row geometry clamps to the last shown row";
+    w.Hide();
+}
+
+TEST_F(SuggestionTest, RowClickAcceptsCurrentSuggestionAndIgnoresStaleRow) {
+    BeginSug("sin3-p2-basic");
+    TypeSug("kfhf");
+    HunminTsfSnapshot s = Snap();
+    ASSERT_TRUE(s.suggestActive);
+    ASSERT_FALSE(s.suggestRows.empty());
+    const std::string want = s.suggestRows[0];
+    svc->ClickSuggestionRowAt(5); /* stale/out-of-range: no-op */
+    EXPECT_TRUE(Snap().suggestActive);
+    svc->ClickSuggestionRowAt(0);
+    EXPECT_FALSE(Snap().suggestActive);
+    EXPECT_EQ(utf8(ctx->compositionText), want) << "row click accepted the shown suggestion";
+    Teardown();
 }
 
 /* 11. Secure field: entry settles pending UNKNOWN and suppresses; no record
  * while secure. */
 TEST_F(SuggestionTest, DeactivateSettlesPendingUnknownBeforeShutdown) {
-#ifdef HUNMIN_SUGGESTION_RECORD
     BeginSug("sin3-p2-basic", true);
     TypeSug("k");
     ASSERT_TRUE(Snap().suggestActive);
     ASSERT_TRUE(svc->ChooseSuggestionAt(ctx, 0)); /* queued selected-uncommitted */
+    const std::string before = utf8(ctrl_.doc());
     svc->Deactivate();
+    Flush(); /* later drain must not overwrite unknown with kept nor write */
+    EXPECT_EQ(utf8(ctrl_.doc()), before) << "Deactivate cancelled the queued candidate drain";
+    EXPECT_GT(Snap().suggestRefusedDeliveries, 0u);
+#ifdef HUNMIN_SUGGESTION_RECORD
     RingView r = ReadRing();
     ASSERT_TRUE(r.ok);
     const hunmin_suggestion_record &rec = Latest(r);
     EXPECT_STREQ("unknown", rec.oc);
     EXPECT_TRUE(rec.has_sd) << "sd preserved before shared session shutdown";
-    Teardown();
-#else
-    GTEST_SKIP() << "HUNMIN_SUGGESTION_RECORD build only";
 #endif
+    Teardown();
 }
 
 TEST_F(SuggestionTest, MergedSchemaCauseMappingInsertionAndOmissionLate) {
@@ -973,7 +1113,6 @@ TEST_F(SuggestionTest, MergedSchemaCauseMappingInsertionAndOmissionLate) {
 }
 
 TEST_F(SuggestionTest, SecureFieldSettlesUnknownAndSuppresses) {
-#ifdef HUNMIN_SUGGESTION_RECORD
     BeginSug("sin3-p2-basic");
     TypeSug("kfh");
     ASSERT_TRUE(Snap().suggestActive);
@@ -982,6 +1121,7 @@ TEST_F(SuggestionTest, SecureFieldSettlesUnknownAndSuppresses) {
     Press('K', &eat);
     EXPECT_FALSE(eat);
     EXPECT_FALSE(Snap().suggestActive) << "secure entry hides presentation";
+#ifdef HUNMIN_SUGGESTION_RECORD
     size_t countAfterSecure = 0;
     {
         RingView r = ReadRing();
@@ -993,10 +1133,12 @@ TEST_F(SuggestionTest, SecureFieldSettlesUnknownAndSuppresses) {
     Press('H', &eat);
     RingView after = ReadRing();
     EXPECT_EQ(after.records.size(), countAfterSecure) << "no records written in a secure field";
-    Teardown();
 #else
-    GTEST_SKIP() << "HUNMIN_SUGGESTION_RECORD build only";
+    Press('F', &eat);
+    Press('H', &eat);
+    EXPECT_FALSE(Snap().suggestActive) << "secure field keeps the suggestion suppressed";
 #endif
+    Teardown();
 }
 
 /* 12. Context ring retained after choose in native and interim modes. */
@@ -1087,8 +1229,8 @@ TEST_F(SuggestionTest, WordCapHalfFlushCapturesFinalWordAndReplacesOnlyHeldSpan)
     Teardown();
 }
 
-#ifdef HUNMIN_SUGGESTION_RECORD
 TEST_F(SuggestionTest, SuggestRecordResetOffRawScanAndLatency) {
+#ifdef HUNMIN_SUGGESTION_RECORD
     /* OFF creates no directory/key/ring/state. */
     _putenv_s("HUNMIN_SUGGESTION_ENABLED", "0");
     hunmin_suggestion_frontend_shutdown();
@@ -1165,9 +1307,13 @@ TEST_F(SuggestionTest, SuggestRecordResetOffRawScanAndLatency) {
     }
     EXPECT_EQ(lines, 7) << "one latency line per key (k,f,h,k,f,h,f)";
     Teardown();
+#else
+    GTEST_SKIP() << "HUNMIN_SUGGESTION_RECORD build only";
+#endif
 }
 
 TEST_F(SuggestionTest, InterimLatencyAttributedToOriginatingKey) {
+#ifdef HUNMIN_SUGGESTION_RECORD
     _putenv_s("HUNMIN_TSF_CANDIDATE_LAT", "1");
     const std::string logDir = (localApp_ / "logs-interim").string();
     std::error_code ec;
@@ -1193,6 +1339,89 @@ TEST_F(SuggestionTest, InterimLatencyAttributedToOriginatingKey) {
         EXPECT_GT(refresh, 0ULL) << "refresh work attributed to the originating key's drain";
     }
     EXPECT_EQ(lines, 3);
+#else
+    GTEST_SKIP() << "HUNMIN_SUGGESTION_RECORD build only";
+#endif
+}
+
+TEST_F(SuggestionTest, InterimSelectKeyLatencyAttributesCandidateDrain) {
+#ifdef HUNMIN_SUGGESTION_RECORD
+    _putenv_s("HUNMIN_TSF_CANDIDATE_LAT", "1");
+    _putenv_s("HUNMIN_TSF_CANDIDATE_SELECT_KEY", "120"); /* 'x' */
+    const std::string logDir = (localApp_ / "logs-select").string();
+    std::error_code ec;
+    std::filesystem::create_directories(logDir, ec);
+    _putenv_s("HUNMIN_TSF_LOG_DIR", logDir.c_str());
+    BeginSug("sin3-p2-basic", true);
+    TypeSug("k");
+    ASSERT_TRUE(Snap().suggestActive);
+    BOOL testEat = FALSE, downEat = FALSE;
+    TestKey('X', &testEat);
+    EXPECT_TRUE(testEat) << "configured select key claimed in test phase";
+    Key('X', &downEat);
+    EXPECT_TRUE(downEat) << "configured select key claimed in down phase";
+    EXPECT_FALSE(Snap().suggestActive);
+    Flush(); /* posted candidate drain completes and emits the choose key line */
+    Teardown();
+    std::ifstream lf(logDir + "\\tsf-candidate-lat.log", std::ios::binary);
+    ASSERT_TRUE(lf.good());
+    std::string line;
+    int lines = 0;
+    bool sawChosenKey = false;
+    while (std::getline(lf, line)) {
+        if (line.empty())
+            continue;
+        ++lines;
+        EXPECT_NE(std::string::npos, line.find(" mode=interim"));
+        unsigned long long total = 0, handler = 0, drain = 0;
+        if (sscanf_s(line.c_str(),
+                     "t_us=%*llu total_us=%llu handler_us=%llu drain_us=%llu",
+                     &total, &handler, &drain) == 3) {
+            EXPECT_EQ(total, handler + drain);
+        }
+        if (line.find(" shown=0 reason=0") != std::string::npos)
+            sawChosenKey = true;
+    }
+    EXPECT_EQ(lines, 2) << "one line per handled key (k, x)";
+    EXPECT_TRUE(sawChosenKey) << "queued candidate drain completed the originating key's latency line";
+#else
+    GTEST_SKIP() << "HUNMIN_SUGGESTION_RECORD build only";
+#endif
+}
+
+TEST_F(SuggestionTest, InterimLatencyAbandonedOnFocusLoss) {
+#ifdef HUNMIN_SUGGESTION_RECORD
+    _putenv_s("HUNMIN_TSF_CANDIDATE_LAT", "1");
+    const std::string logDir = (localApp_ / "logs-abandon").string();
+    std::error_code ec;
+    std::filesystem::create_directories(logDir, ec);
+    _putenv_s("HUNMIN_TSF_LOG_DIR", logDir.c_str());
+    BeginSug("sin3-p2-basic", true);
+    BOOL eat = FALSE;
+    Key('K', &eat); /* OnKeyDown posts InterimWrite; do not flush it */
+    EXPECT_TRUE(eat);
+    svc->OnSetFocus(FALSE); /* abandon before the drain completes */
+    Teardown();
+    std::ifstream lf(logDir + "\\tsf-candidate-lat.log", std::ios::binary);
+    ASSERT_TRUE(lf.good());
+    std::string line;
+    int lines = 0;
+    while (std::getline(lf, line)) {
+        if (line.empty())
+            continue;
+        ++lines;
+        EXPECT_NE(std::string::npos, line.find(" mode=interim"));
+        EXPECT_NE(std::string::npos, line.find(" reason=1")) << "abandoned pending drain uses reason=1";
+        unsigned long long total = 0, handler = 0, drain = 0;
+        ASSERT_EQ(3, sscanf_s(line.c_str(),
+                              "t_us=%*llu total_us=%llu handler_us=%llu drain_us=%llu",
+                              &total, &handler, &drain)) << line;
+        EXPECT_EQ(total, handler + drain);
+    }
+    EXPECT_EQ(lines, 1);
+#else
+    GTEST_SKIP() << "HUNMIN_SUGGESTION_RECORD build only";
+#endif
 }
 
 TEST_F(SuggestionTest, GuardSuppressValidAndLossyFallback) {
@@ -1200,11 +1429,13 @@ TEST_F(SuggestionTest, GuardSuppressValidAndLossyFallback) {
     BeginSug("sin3-p2-basic");
     TypeSug("kf"); /* typed 가 is a valid lexicon word -> suppressed empty */
     EXPECT_FALSE(Snap().suggestActive);
+#ifdef HUNMIN_SUGGESTION_RECORD
     RingView r = ReadRing();
     ASSERT_TRUE(r.ok);
     const hunmin_suggestion_record &rec = Latest(r);
     EXPECT_STREQ("retyped", rec.oc) << "previous round settled; suppressed empty writes no fabricated record";
     EXPECT_EQ(r.records.size(), (size_t)1) << "no record written for the suppressed round";
+#endif
     Teardown();
 }
 
@@ -1214,6 +1445,7 @@ TEST_F(SuggestionTest, InterimTakeWordFinalWordCaptureAndDismissedBoundary) {
     TypeSug("k"); /* suggestion active after posted InterimWrite */
     ASSERT_TRUE(Snap().suggestActive);
     Press('F'); /* TakeFinishedWord + span rewrite, then refresh: prior round retyped */
+#ifdef HUNMIN_SUGGESTION_RECORD
     RingView r = ReadRing();
     ASSERT_TRUE(r.ok);
     bool sawRetyped = false;
@@ -1221,11 +1453,15 @@ TEST_F(SuggestionTest, InterimTakeWordFinalWordCaptureAndDismissedBoundary) {
         if (std::string(rec.oc) == "retyped" && rec.has_fh)
             sawRetyped = true;
     EXPECT_TRUE(sawRetyped) << "interim take_word final-word capture retypes the prior round";
+#endif
     ASSERT_TRUE(Snap().suggestActive);
     Press(VK_SPACE); /* boundary settles the latest round dismissed */
+    EXPECT_FALSE(Snap().suggestActive);
+#ifdef HUNMIN_SUGGESTION_RECORD
     RingView after = ReadRing();
     ASSERT_TRUE(after.ok);
     EXPECT_STREQ("dismissed", Latest(after).oc);
+#endif
     Teardown();
 }
 
@@ -1236,6 +1472,7 @@ TEST_F(SuggestionTest, SyllableUnitFinalWordCaptureAndOutcomes) {
     TypeSug("kf"); /* 가 composing; typed word 가 exact hidden -> suggestion 가나 */
     ASSERT_TRUE(Snap().suggestActive);
     TypeSug("h"); /* changes the composing word: previous round retyped */
+#ifdef HUNMIN_SUGGESTION_RECORD
     RingView r = ReadRing();
     ASSERT_TRUE(r.ok);
     bool sawRetypedWithFinal = false;
@@ -1243,8 +1480,9 @@ TEST_F(SuggestionTest, SyllableUnitFinalWordCaptureAndOutcomes) {
         if (std::string(rec.oc) == "retyped" && rec.has_fh)
             sawRetypedWithFinal = true;
     EXPECT_TRUE(sawRetypedWithFinal) << "final word captured before the boundary clear; retyped carries fh";
+#endif
     Teardown();
 }
-#endif /* HUNMIN_SUGGESTION_RECORD */
+
 
 } /* namespace */

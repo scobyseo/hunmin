@@ -80,6 +80,10 @@ void CTextService::DiscardInFlightWord() {
 #ifdef HUNMIN_SUGGESTION_RECORD
     LatencyAbandonPending();
 #endif
+    /* FE24: cancel a queued interim candidate drain before it can replace the
+     * old span after focus loss; the refusal callback settles UNKNOWN. */
+    if (delivery_)
+        delivery_->CancelPendingCandidateDrain();
     /* FE24/FE25: settle pending suggestion rounds explicitly UNKNOWN (preserve
      * sd) and hide the suggestion BEFORE ending the composition and resetting
      * the layer, so no stale choice survives. */
@@ -230,7 +234,7 @@ STDMETHODIMP CTextService::OnTestKeyDownImpl(ITfContext *pic, WPARAM wParam, LPA
          * suggestion dismissed (typed word unchanged) before the lookup. On a
          * Hanja miss the suggestion stays closed/settled, no suspend is left,
          * and the key passes uneaten (zero-candidate rule). */
-        if (cand_->SuggestActive() || cand_->Active())
+        if (cand_->SuggestActive())
             cand_->DismissForHanja(pic);
         bool fallback = false, reverse = false;
         eat = cand_->Active() || cand_->ListCount(pic, &fallback, &reverse) > 0 ? TRUE : FALSE;
@@ -495,6 +499,13 @@ bool CTextService::HintBypass(ITfContext *pic) {
         return false;
     }
 #ifdef HUNMIN_SUGGESTION_RECORD
+    LatencyAbandonPending();
+#endif
+    /* FE24/FE25: a queued interim candidate drain must not land in a field
+     * that just became secure; cancel it before the hook settles UNKNOWN. */
+    if (delivery_)
+        delivery_->CancelPendingCandidateDrain();
+#ifdef HUNMIN_SUGGESTION_RECORD
     /* FE25 secure-field suppression (TSF password InputScopes, TSF19): the
      * hook settles pending rounds UNKNOWN (preserving sd) and suppresses
      * before TSF hides presentation. */
@@ -572,6 +583,14 @@ void CTextService::ApplyContextChange(ITfContext *pic) {
     if (newDoc)
         newDoc->Release();
 
+#ifdef HUNMIN_SUGGESTION_RECORD
+    LatencyAbandonPending();
+#endif
+    /* FE24: a context switch invalidates any queued interim candidate drain;
+     * its refusal callback settles the selected round UNKNOWN before the
+     * context settlement below. */
+    if (delivery_)
+        delivery_->CancelPendingCandidateDrain();
     std::string finalWord;
     const bool have = CaptureTypedWordPrecomposed(&finalWord);
     if (cand_)
@@ -589,9 +608,9 @@ void CTextService::ApplyContextChange(ITfContext *pic) {
     } else {
         /* another context of the same document: keep the ring and the
          * fused-copy note; detach the old composition if it belongs to the old
-         * context. */
+         * context without ComposeReset wiping the ring (FE23). */
         if (composition_ && compCtx_ && compCtx_ != pic)
-            DetachComposition();
+            DetachCompositionPreservingContext();
     }
     lastCtx_->Release();
     lastCtx_ = pic;

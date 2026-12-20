@@ -148,7 +148,27 @@ public:
     }
 
     bool OwnsDocumentText() const override { return true; }
-    bool HasPendingWrite() const override { return pendingWriteKind_ == kPendingWrite; }
+    bool HasPendingWrite() const override {
+        return pendingWriteKind_ == kPendingWrite || pendingWriteKind_ == kPendingCandidateDrain;
+    }
+
+    /* FE24 focus loss / context switch / Deactivate / secure bypass: drop the
+     * posted candidate drain before it can replace the old span. The refusal is
+     * reported through the same callback the drain would use, so a selected
+     * round settles explicit UNKNOWN preserving sd instead of later kept. */
+    bool CancelPendingCandidateDrain() override {
+        if (pendingWriteKind_ != kPendingCandidateDrain)
+            return false;
+        const uint64_t seq = pendingCandidateSeq_;
+        pendingWriteKind_ = kPendingNone;
+        pendingCandidateText_.clear();
+        pendingCandidateHas_ = false;
+        pendingCandidateSeq_ = 0;
+        KillTimer(nullptr, kWriteTimerId);
+        hunmin_logger.log("interim candidate drain cancelled: seq=%llu\n", (unsigned long long)seq);
+        core_->OnCandidateDrainResult(false, seq);
+        return true;
+    }
 
     /* A commit arriving from the engine (the syllable unit delivers each
      * finalised syllable here; the buffered unit delivers only at the

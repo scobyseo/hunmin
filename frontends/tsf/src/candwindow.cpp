@@ -51,27 +51,49 @@ void hunmin_tsf_host_logfont(HWND fontHost, LOGFONTW *outLf) {
 }
 
 HunminCandWindow::~HunminCandWindow() {
-    if (wnd_)
+    if (wnd_) {
+        if (prevProc_)
+            SetWindowLongPtrW(wnd_, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(prevProc_));
         DestroyWindow(wnd_);
+        wnd_ = nullptr;
+        prevProc_ = nullptr;
+    }
     if (font_)
         DeleteObject(font_);
 }
 
+int HunminCandWindow::RowAtClientY(int y) const {
+    if (rowCount_ <= 0 || rowHeight_ <= 0)
+        return -1;
+    int row = (y - rowTop_) / rowHeight_;
+    if (y < rowTop_)
+        row = 0;
+    if (row < 0)
+        row = 0;
+    if (row >= rowCount_)
+        row = rowCount_ - 1;
+    return row;
+}
+
 LRESULT CALLBACK HunminCandWindow::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     HunminCandWindow *self = reinterpret_cast<HunminCandWindow *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-    if (self && msg == WM_LBUTTONUP && self->onRowClick_ && self->rowCount_ > 0 && self->rowHeight_ > 0) {
-        int y = (int)(short)HIWORD(lp);
-        int row = (y - 4) / self->rowHeight_;
-        if (y < 4)
-            row = 0;
-        if (row < 0)
-            row = 0;
-        if (row >= self->rowCount_)
-            row = self->rowCount_ - 1;
-        self->onRowClick_(row);
-        return 0;
+    if (self && msg == WM_MOUSEACTIVATE)
+        return MA_NOACTIVATE; /* WS_EX_NOACTIVATE popup: never steal focus on click */
+    if (self && msg == WM_LBUTTONUP && self->onRowClick_) {
+        const int row = self->RowAtClientY((int)(short)HIWORD(lp));
+        if (row >= 0) {
+            self->onRowClick_(row);
+            return 0;
+        }
     }
+    if (self && self->prevProc_)
+        return CallWindowProcW(self->prevProc_, hwnd, msg, wp, lp);
     return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void HunminCandWindow::ClickClientYForTest(int y) const {
+    if (wnd_)
+        SendMessageW(wnd_, WM_LBUTTONUP, 0, MAKELPARAM(1, y));
 }
 
 void HunminCandWindow::Show(const RECT &anchor, HWND fontHost, const std::vector<std::wstring> &lines,
@@ -99,8 +121,17 @@ void HunminCandWindow::Show(const RECT &anchor, HWND fontHost, const std::vector
         DPI_AWARENESS_CONTEXT oldCtx = fontHost ? SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(fontHost)) : nullptr;
         wnd_ = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", nullptr, WS_POPUP | SS_LEFT | SS_NOTIFY, anchor.left,
                                anchor.bottom + 2, 10, 10, nullptr, nullptr, GetModuleHandleW(L"hunmin-tsf.dll"), nullptr);
-        if (wnd_)
+        if (wnd_) {
             SetWindowLongPtrW(wnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+            /* Install the row-click proc: CreateWindowExW's class proc is
+             * STATIC's; WndProc chains to it for every non-click message. A
+             * failed install leaves click reporting disabled (and the test
+             * seam sees it) rather than silently claiming a gesture. */
+            prevProc_ = reinterpret_cast<WNDPROC>(
+                SetWindowLongPtrW(wnd_, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&HunminCandWindow::WndProc)));
+            if (!prevProc_)
+                hunmin_logger.log("cand: window proc install failed (err=%lu)\n", (unsigned long)GetLastError());
+        }
         /* DPI awareness is a per-window creation context, like the overlay's:
          * set around creation so the popup's coordinate space matches the
          * client window the caret rect came from. */
@@ -149,6 +180,7 @@ void HunminCandWindow::Show(const RECT &anchor, HWND fontHost, const std::vector
         maxSz.cy = 14;
 
     int pad = 4;
+    rowTop_ = pad;
     rowHeight_ = maxSz.cy > 0 ? maxSz.cy : 14;
     rowCount_ = (int)lines.size();
     MoveWindow(wnd_, anchor.left, anchor.bottom + 2, maxSz.cx + pad * 2, (int)lines.size() * maxSz.cy + pad * 2, TRUE);

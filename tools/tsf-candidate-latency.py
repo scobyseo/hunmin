@@ -26,7 +26,6 @@ import json
 import pathlib
 import re
 import sys
-import tempfile
 
 TOOL_VERSION = "1"
 LINE_RE = re.compile(
@@ -146,13 +145,16 @@ def selfcheck():
         "t_us=100 total_us=30 handler_us=10 drain_us=20 refresh_us=5 record_us=6 mode=native shown=1 reason=0",
         "t_us=200 total_us=40 handler_us=40 drain_us=0 refresh_us=7 record_us=0 mode=native shown=0 reason=2",
         "t_us=300 total_us=25 handler_us=5 drain_us=20 refresh_us=3 record_us=4 mode=interim shown=1 reason=0",
+        "t_us=310 total_us=35 handler_us=15 drain_us=20 refresh_us=4 record_us=5 mode=interim shown=1 reason=0",
+        "t_us=320 total_us=45 handler_us=25 drain_us=20 refresh_us=5 record_us=6 mode=interim shown=1 reason=1",
+        "t_us=330 total_us=15 handler_us=15 drain_us=0 refresh_us=0 record_us=0 mode=interim shown=0 reason=2",
         "garbage line that must be ignored",
         "t_us=400 total_us=99 handler_us=1 drain_us=1 refresh_us=0 record_us=0 mode=native shown=1 reason=0",
         "cap=1",
     ]
     report = parse_log_text("\n".join(lines) + "\n")
     problems = []
-    if report["handled"] != 3:
+    if report["handled"] != 6:
         problems.append("handled count")
     if report["ignored_lines"] != 2:
         problems.append("ignored count")
@@ -160,16 +162,26 @@ def selfcheck():
         problems.append("cap marker")
     if report["modes"]["native"]["handled"] != 2:
         problems.append("native handled")
-    if report["modes"]["interim"]["handled"] != 1:
+    if report["modes"]["interim"]["handled"] != 4:
         problems.append("interim handled")
+    if report["modes"]["interim"]["shown"] != 3 or report["modes"]["interim"]["not_shown"] != 1:
+        problems.append("interim shown/not_shown counts")
+    if report["modes"]["interim"]["reasons"] != {0: 2, 1: 1, 2: 1}:
+        problems.append("interim reasons")
     nat = report["modes"]["native"]["attributed"]
     if nat["shown"]["handled"] != 1 or nat["not_shown"]["handled"] != 1:
         problems.append("native shown/not_shown denominators")
     imp = report["modes"]["interim"]["attributed"]["shown"]
-    if imp["total_us"]["p50"] != 25 or imp["drain_us"]["p95"] != 20:
-        problems.append("interim quantiles")
-    if report["modes"]["native"]["reasons"] != {0: 1, 2: 1}:
-        problems.append("reasons")
+    if imp["handled"] != 3:
+        problems.append("interim shown denominator")
+    if (imp["total_us"]["p50"], imp["total_us"]["p90"], imp["total_us"]["p95"]) != (35, 45, 45):
+        problems.append("interim total quantiles")
+    if (imp["refresh_us"]["p50"], imp["refresh_us"]["p90"], imp["refresh_us"]["p95"]) != (4, 5, 5):
+        problems.append("interim refresh quantiles")
+    if report["modes"]["interim"]["attributed"]["not_shown"]["drain_us"]["p50"] != 0:
+        problems.append("interim not_shown drain")
+    if parse_log_text("")["handled"] != 0:
+        problems.append("empty log")
     out = json.dumps(report, sort_keys=True)
     for forbidden in ("garbage", "t_us=100", "mode=native"):
         if forbidden in out:
@@ -178,7 +190,7 @@ def selfcheck():
         for p in problems:
             print("FAIL:", p, file=sys.stderr)
         return 1
-    print("tsf-candidate-latency selfcheck ok: strict parse, metrics, modes, shown split, reasons, no raw lines")
+    print("tsf-candidate-latency selfcheck ok: strict parse, quantiles, modes, shown split, reasons, cap, no raw lines")
     return 0
 
 

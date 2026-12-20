@@ -57,9 +57,10 @@ STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie ecWrite, ITfComp
             compCtx_ = nullptr;
         }
         compText_.clear();
-        if (!endingForCandidate_)
+        if (!endingForCandidate_ && !endingPreserveContext_)
             ComposeReset();
         endingForCandidate_ = false;
+        endingPreserveContext_ = false;
         return S_OK;
     }
     /* Host-driven termination. A modern host terminates only at real
@@ -90,6 +91,14 @@ STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie ecWrite, ITfComp
         }
         compText_.clear();
         return S_OK;
+    }
+    /* FE24: a host-driven mid-word termination changes the composition
+     * surface; close the presented suggestion and settle the pending round
+     * from the captured final word before the recovery below. */
+    if (cand_) {
+        std::string finalWord;
+        const bool have = CaptureTypedWordPrecomposed(&finalWord);
+        cand_->OnBoundaryBeforeDelivery(finalWord, have && !finalWord.empty());
     }
     /* Classify the host before choosing the recovery. The interim path's
      * doc writes are EDIT-family window messages (EM_REPLACESEL), so it can
@@ -167,8 +176,9 @@ STDMETHODIMP CTextService::OnCompositionTerminated(TfEditCookie ecWrite, ITfComp
 class CTextService::CompositionSession : public ITfEditSession {
 public:
     CompositionSession(ITfContext *ctx, CTextService *svc, TfClientId cid, const wchar_t *t, bool endAfter,
-                       bool candidateEnd = false)
-        : ref_(1), ctx_(ctx), svc_(svc), cid_(cid), t_(t), endAfter_(endAfter), candidateEnd_(candidateEnd) {}
+                       bool candidateEnd = false, bool preserveContext = false)
+        : ref_(1), ctx_(ctx), svc_(svc), cid_(cid), t_(t), endAfter_(endAfter), candidateEnd_(candidateEnd),
+          preserveContext_(preserveContext) {}
     bool ok() const { return ok_; }
     STDMETHOD(QueryInterface)(REFIID riid, void **ppv) override {
         if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfEditSession)) {
@@ -343,8 +353,10 @@ public:
                 if (svc_->composition_) {
                     svc_->endingSelf_ = true;
                     svc_->endingForCandidate_ = candidateEnd_;
+                    svc_->endingPreserveContext_ = preserveContext_;
                     svc_->composition_->EndComposition(ec);
                     svc_->endingForCandidate_ = false;
+                    svc_->endingPreserveContext_ = false;
                     hunmin_logger.log("composition end text=%ls\n", t_);
                     svc_->composition_->Release();
                     svc_->composition_ = nullptr;
@@ -375,6 +387,7 @@ private:
     const wchar_t *t_;
     bool endAfter_;
     bool candidateEnd_;
+    bool preserveContext_;
     bool ok_ = false;
 };
 
@@ -468,11 +481,13 @@ void CTextService::CompositionEnd(ITfContext *pic, const std::wstring &text) {
     cs->Release();
 }
 
-bool CTextService::CompositionEndWithStatus(ITfContext *pic, const std::wstring &text, bool candidateEnd) {
+bool CTextService::CompositionEndWithStatus(ITfContext *pic, const std::wstring &text, bool candidateEnd,
+                                            bool preserveContext) {
     ITfContext *ctx = (composition_ && compCtx_) ? compCtx_ : pic;
     if (!ctx)
         return false;
-    CompositionSession *cs = new CompositionSession(ctx, this, clientId_, text.c_str(), true, candidateEnd);
+    CompositionSession *cs = new CompositionSession(ctx, this, clientId_, text.c_str(), true, candidateEnd,
+                                                    preserveContext);
     HRESULT hrE = S_OK;
     ctx->RequestEditSession(clientId_, cs, TF_ES_SYNC | TF_ES_READWRITE, &hrE);
     const bool ok = SUCCEEDED(hrE) && cs->ok();
@@ -489,6 +504,17 @@ void CTextService::DetachComposition() {
         return;
     std::wstring text = HunminUtf8ToWidePrecomposed(hunmin_buffered_preedit_commit_word(preedit_));
     CompositionEnd(compCtx_, text);
+}
+
+/* FE23: a same-document view switch detaches the old composition (its word is
+ * delivered/committed and added to the context ring by commit_word) WITHOUT
+ * ending in ComposeReset, which would wipe the ring. */
+void CTextService::DetachCompositionPreservingContext() {
+    if (!composition_ || !compCtx_)
+        return;
+    const std::wstring text = HunminUtf8ToWidePrecomposed(hunmin_buffered_preedit_commit_word(preedit_));
+    conversionDisplay_.clear();
+    (void)CompositionEndWithStatus(compCtx_, text, false, true);
 }
 
 /* FE23: on a different document manager the old composition's word is already

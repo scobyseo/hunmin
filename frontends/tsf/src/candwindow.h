@@ -65,12 +65,20 @@ public:
               std::function<void(int)> onRowClick = {});
     void Hide();
 
+    /* Test seam (tier F1 has no caret geometry): the popup HWND and a
+     * left-button release sent through the installed window proc. */
+    HWND WindowForTest() const { return wnd_; }
+    void ClickClientYForTest(int y) const;
+
 private:
     static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+    int RowAtClientY(int y) const;
 
     HWND wnd_ = nullptr;
+    WNDPROC prevProc_ = nullptr; /* STATIC's proc, chained for non-click messages */
     HFONT font_ = nullptr; /* owned; replaced (then deleted) on every Show */
     LOGFONTW curLf_ = {}; /* the LOGFONTW font_ was created from */
+    int rowTop_ = 4;
     int rowHeight_ = 14;
     int rowCount_ = 0;
     std::function<void(int)> onRowClick_;

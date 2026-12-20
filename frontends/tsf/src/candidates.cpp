@@ -175,11 +175,9 @@ public:
     bool pendingRound_ = false;
     bool pendingSelected_ = false;
     bool pendingSelectedValid_ = false;
-    uint64_t pendingSelectedSeq_ = 0;
     bool pendingDrain_ = false;
     uint64_t pendingDrainSeq_ = 0;
     std::string pendingDrainText_;
-    uint64_t pendingSid_ = 0;
     uint64_t pendingSuggestionUs_ = 0;
     uint64_t pendingSeqs_[kMaxShownSuggestions] = {0};
 
@@ -401,6 +399,8 @@ public:
         return hunmin_buffered_preedit_classify(backend_->Layer(), &e) == HUNMIN_KEY_CANDIDATE_SELECT;
     }
 
+    void ClickSuggestionRow(int row) override { OnRowClick(row); }
+
     bool ChooseSuggestion(ITfContext *pic, int row) override {
         hunmin_buffered_preedit *layer = backend_->Layer();
         if (!layer || !suggestActive_ || row < 0 || row >= suggestShownCount_ || row >= (int)suggestEngineIdx_.size())
@@ -455,7 +455,6 @@ public:
             if (selectOk && session && pendingRound_) {
                 pendingSelected_ = true;
                 pendingSelectedValid_ = true;
-                pendingSelectedSeq_ = selectedSeq;
                 pendingDrain_ = true;
                 pendingDrainSeq_ = selectedSeq;
                 pendingDrainText_ = chosenPre;
@@ -464,7 +463,6 @@ public:
                 ClearPendingRecordState();
             }
         } else {
-            suggestRefused_++;
             if (selectOk && session && pendingRound_) {
                 const uint64_t endUs = QpcToSessionUs();
                 const uint64_t dt = ElapsedMs(pendingSuggestionUs_, endUs);
@@ -474,9 +472,15 @@ public:
             ClearPendingRecordState();
         }
 #else
-        if (result != CandidateDeliveryQueued)
+        if (result == CandidateDeliveryQueued) {
+            pendingDrain_ = true;
+            pendingDrainSeq_ = 0;
+        } else {
             ClearPendingRecordState();
+        }
 #endif
+        if (result == CandidateDeliveryRefused)
+            suggestRefused_++;
         return true;
     }
 
@@ -504,6 +508,8 @@ public:
         (void)seq;
         if (pendingDrain_ && seq == pendingDrainSeq_) {
             pendingDrain_ = false;
+            if (!accepted)
+                suggestRefused_++;
             ClearPendingRecordState();
         }
 #endif
@@ -608,7 +614,6 @@ public:
         if (session && hunmin_suggestion_frontend_enabled() && !suggestRows_.empty() && !modelVersion.empty() &&
             modelVersion.size() <= 48) {
             pendingRound_ = true;
-            pendingSid_ = suggestOid_;
             pendingSuggestionUs_ = suggestionUs;
             pendingSelected_ = false;
             pendingSelectedValid_ = false;
@@ -841,11 +846,9 @@ private:
         pendingRound_ = false;
         pendingSelected_ = false;
         pendingSelectedValid_ = false;
-        pendingSelectedSeq_ = 0;
         pendingDrain_ = false;
         pendingDrainSeq_ = 0;
         pendingDrainText_.clear();
-        pendingSid_ = 0;
         pendingSuggestionUs_ = 0;
         for (int i = 0; i < kMaxShownSuggestions; ++i)
             pendingSeqs_[i] = 0;
@@ -943,7 +946,7 @@ private:
             lines.push_back(line);
         }
         HunminCandidates *self = this;
-        candWnd_.Show(rc, fontHost, lines, [self](int row) { self->OnRowClick(row); });
+        candWnd_.Show(rc, fontHost, lines, [self](int row) { self->ClickSuggestionRow(row); });
     }
 
     /* --- Hanja private implementation (unchanged) --- */

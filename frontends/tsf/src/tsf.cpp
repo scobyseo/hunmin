@@ -644,6 +644,10 @@ STDMETHODIMP CTextService::Deactivate() {
 #ifdef HUNMIN_SUGGESTION_RECORD
     LatencyAbandonPending();
 #endif
+    /* FE24: cancel a queued interim candidate drain before shutdown so it can
+     * never write into the old control after settlement. */
+    if (delivery_)
+        delivery_->CancelPendingCandidateDrain();
     /* FE24/FE25: close the suggestion and explicitly settle pending rounds
      * UNKNOWN (preserving sd) BEFORE the shared session shutdown. */
     if (cand_)
@@ -802,6 +806,10 @@ void CTextService::OnDeliverySettled(ITfContext *pic) {
 void CTextService::OnCandidateDrainResult(bool accepted, uint64_t seq) {
     if (cand_)
         cand_->OnCandidateDrainResult(accepted, seq);
+#ifdef HUNMIN_SUGGESTION_RECORD
+    /* A key whose choose queued this drain completes its latency line here. */
+    LatencyCompleteAfterDrain();
+#endif
 }
 
 /* The tier-F1 observation channel: one call, one struct. */

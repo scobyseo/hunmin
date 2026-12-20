@@ -1,6 +1,6 @@
 # DESIGN-TSF-CANDIDATE — TSF physical-keyboard candidate suggestions (FE24, FE25, #461)
 
-Status: **design at revision 3 for issue #461 (maintainer-approved conditional on shared prerequisites, all now merged in master at 372cf4f / #467); implementation alignment consumes the merged accessors, schema, shared display options, timestamped writer API and offer→suggestion rename.** No requirement text or ruling is changed here. Designs the Windows TSF half of FE24 (shared candidate model for word completion and typo correction, presented by every frontend) and its FE25 record production (`docs/SPEC-FRONTEND.md`). Engine model/API: `docs/DESIGN-CANDIDATE-MODEL.md` (#456); record schema/writer/ring/opt-in: `docs/DESIGN-SUGGESTION-RECORD.md` (#428); TSF seams: `frontends/tsf/src/tsf.h`.
+Status: **design at revision 3 for issue #461, implemented (FE24/FE25 TSF); the shared prerequisites (`PREREQ-core-fe25-accessors`, `PREREQ-fe25-schema`, shared display options, timestamped writer API, offer→suggestion rename) merged in master at 372cf4f / #467. Open gates: #468 ingest sink/personal provider, ring cadence (#428/#464), nightly flagged-ON tier-F1 CI (`PREREQ-flagged-tier-f1`), B11 candidate-data licence/AI-Hub packaging, and live/device measurement.** No requirement text or ruling is changed here. Designs the Windows TSF half of FE24 (shared candidate model for word completion and typo correction, presented by every frontend) and its FE25 record production (`docs/SPEC-FRONTEND.md`). Engine model/API: `docs/DESIGN-CANDIDATE-MODEL.md` (#456); record schema/writer/ring/opt-in: `docs/DESIGN-SUGGESTION-RECORD.md` (#428); TSF seams: `frontends/tsf/src/tsf.h`.
 
 Ids at first use: FE2 = one key rule in the engine; FE3 = no frontend word buffer; FE4 = one delivery
 per word at a boundary; FE5 = commit unit (`word` or `syllable`); FE14 = data terms travel with the
@@ -105,7 +105,8 @@ dependencies below (`PREREQ-ring-cadence`, `PREREQ-ingest-provider`, `PREREQ-sin
   `suggestOid`, `suggestRecorded`.
 
 A mouse tap on the suggestion row is the provisional acceptance gesture. `HunminCandWindow` gains an
-opt-in row-click path (subclass or `SS_NOTIFY`, stored row rects, click row 0) reporting to the flow;
+opt-in row-click path (window-proc subclass with `SS_NOTIFY`, tracked row geometry, click row 0)
+reporting to the flow;
 the flow retains/AddRefs the live `ITfContext` used for the suggestion. On click,
 `ChooseSuggestion` first flushes pending document writes, refreshes/snapshots, and matches the
 clicked row text to the current suggested candidate; a stale row is a no-op. Hanja mouse selection is
@@ -221,7 +222,8 @@ Exact order and failure handling (stale `choose` must not mutate/settle an unrel
      (selected-uncommitted, `sd` preserved); do not call `round_boundary`/kept yet. On
      `TsfCore::OnCandidateDrainResult(true, seq)` call `round_boundary`/kept at that drain boundary;
      on `refused` call `hunmin_suggestion_settle(session, seq, HUNMIN_SUGGESTION_OUTCOME_UNKNOWN, dt_ms,
-     sd_ms, NULL)`. Focus loss/Deactivate before the drain settles explicit `UNKNOWN` preserving `sd`.
+     sd_ms, NULL)`. Focus loss/context switch/Deactivate cancel the posted drain before it can write
+     the old span and settle explicit `UNKNOWN` preserving `sd`.
    - **refused** (absent hwnd/span or failed native edit session): explicit
      `hunmin_suggestion_settle(session, seq, HUNMIN_SUGGESTION_OUTCOME_UNKNOWN, dt_ms, sd_ms, NULL)` preserving
      `sd`; never `round_boundary(NULL)`/`session_end` for a refusal.
@@ -244,8 +246,8 @@ Exact order and failure handling (stale `choose` must not mutate/settle an unrel
    from and must not be entered by `ApplyChosenCandidate`.
 
 FE1 holds because TSF applies `hunmin_text_precompose` to the engine's normal-form candidate text.
-A context-ring retention test covers native and interim: choose `A`, then a new word whose offer
-reflects `A` as previous context.
+A context-ring retention test covers native and interim: choose `A`, then a new word whose
+suggestion reflects `A` as previous context.
 
 ### 3.3 Invalidation, final-word capture and FE23 call sites
 
@@ -290,9 +292,10 @@ FE23 exact call sites:
   presentation **without re-settling or overwriting** the record, then `PurgeHintComposition`.
 - `Deactivate` (`tsf.cpp`): reorder to close the suggestion and explicitly settle pending
   (`UNKNOWN`) **before** `hunmin_suggestion_frontend_shutdown()`.
-- `ApplyConfigStore`/`ToggleModeCore`/`OnCompositionTerminated`: close/settle before the boundary
-  rebuild. A manual mode switch before a clear boundary outcome uses explicit `MODE_SWITCHED`
-  (5.3); if a boundary word outcome is observed, settle `dismissed`/`retyped` first.
+- `ApplyConfigStore`/`ToggleModeCore`/`OnCompositionTerminated` (including a host-driven mid-word
+  termination): close/settle before the boundary or recovery. A manual mode switch before a clear
+  boundary outcome uses explicit `MODE_SWITCHED` (5.3); if a boundary word outcome is observed,
+  settle `dismissed`/`retyped` first.
 - On stale `candidate_choose` (`0`), change nothing, log a numeric stale counter, and reclassify or
   refresh through the normal path.
 
@@ -377,7 +380,7 @@ No TSF UI/reset row is added in this issue; the operator procedure and test are 
 
 | FE25 field | TSF/engine source |
 |---|---|
-| `s`, `wt`, `t`, `lat` | writer default shared session `started`; `wt = hunmin_session_wall_ms()`; **`t = hunmin_session_now_ms(NULL)` at suggestion (ms from the shared session origin, never "from offer start")**; `dt`/`sd` from shared `hunmin_session_now_us()` differences (writer uses the same clock); `lat` = QPC µs around `refresh` + snapshot reads only (model latency, not total key time) |
+| `s`, `wt`, `t`, `lat` | writer default shared session `started`; `wt = hunmin_session_wall_ms()`; **`t = hunmin_session_now_ms(NULL)` at suggestion (ms from the shared session origin, never "from suggestion start")**; `dt`/`sd` from shared `hunmin_session_now_us()` differences (writer uses the same clock); `lat` = QPC µs around `refresh` + snapshot reads only (model latency, not total key time) |
 | `mv`, `sf`, `fe`, `lay`, `llay`, `mode` | `candidate_model_version` (ASCII, ≤48 else skip with diagnostic count; builder should keep it ≤48); `physical`; `tsf`; active Hangul layout id (`sin3-p2-basic` when served); resolved Latin id or omitted; layer language |
 | `ok` | engine `completion`→`completion`; engine `correction`→`typo` (schema word) |
 | `cause`, `eu`, `ei`, `ep`, `ew`, `ed` | completion: `cause=none, eu=none, ei=255, ep=none, ew=0, ed=0`. Correction: `cause` mapping `none`→`none`, `substitution`→`physical-neighbour`, `transposition`→`transposition-rollover`, `rare_key_recall`→`rare-key-recall`, `omission`→`omission`, `insertion`→`insertion`, `doubling`→`doubling`; `eu=key`, `ei=candidate_first_error`, `ew=candidate_typed_key_count`, `ep` derived per the shared rule (`ei == ew` for omission/doubling derives `late`), `ed=1` (radius 1). The merged schema carries all engine radius-1 causes including `insertion` and end-of-word omission; only an out-of-range position that the schema cannot represent falls back to `cause=unknown, eu=none, ei=255, ew=0, ep=none, ed=1` with a diagnostic counter |
@@ -518,7 +521,8 @@ the existing secure-field test. Cases:
 2. typo correction: kind/cause/position/guard mapping; choosing delivers corrected word once, clears
    layer/composition, records `kept`; PREREQ-fe25-schema-unrepresentable classes hit the documented
    lossy fallback with diagnostic counters (not claimed complete).
-3. Selection order: tap (`ChooseSuggestion`), configured `HUNMIN_KEY_CANDIDATE_SELECT` (including a
+3. Selection order: tap (`ChooseSuggestion`), direct window-proc click callback/geometry and the
+   flow's row-text-matched click seam, configured `HUNMIN_KEY_CANDIDATE_SELECT` (including a
    normally-passage key if configured), default `select_key=0` leaves Space/Enter/arrows unclaimed;
    **stale `choose` 0 does not call `select` or write/settle any round**; stale `select` after a
    successful choose still delivers the chosen text, logs `record_stale_select`, and touches no
@@ -545,13 +549,15 @@ the existing secure-field test. Cases:
    replaces only held span (multi-syllable or empty remainder), document prefix never rewritten;
    word_cap uses the same prefix filter; context ring retained after choose in native and interim.
 8. Delivery contract: three-state `accepted-now`/`queued`/`refused`; queued interim does **not**
-   trigger `round_boundary`/kept until `OnCandidateDrainResult(true)`; absent hwnd/span or failed
-   native/interim drain → explicit settle `UNKNOWN` preserving `sd`, not `kept`; native empty
-   remainder ends composition empty without early-return `InsertText`.
-9. Mode/autoswitch ordering: at a word boundary with autoswitch (`ApplyJudgement`), pending settles
-   from captured final word (`dismissed`/`retyped`) before the switch, not `mode-switched`; a manual
-   language switch before a clear boundary outcome settles `mode-switched`; test both paths; no
-   round stays `pending` across new round/boundary; `backspace-undone` never written.
+   trigger `round_boundary`/kept until `OnCandidateDrainResult(true)`; focus loss/context
+   switch/Deactivate cancel a queued interim candidate drain before it can write the old span;
+   absent hwnd/span or failed native/interim drain → explicit settle `UNKNOWN` preserving `sd`, not
+   `kept`; native empty remainder ends composition empty without early-return `InsertText`.
+9. Mode/autoswitch ordering: at a word boundary with real autoswitch (`ApplyJudgement`), pending
+   settles from captured final word (`dismissed`/`retyped`) before the switch, not `mode-switched`;
+   a real `ToggleModeCore` press settles its captured word boundary outcome before switching, while
+   a manual config switch before a clear boundary outcome settles `mode-switched`; test all paths;
+   no round stays `pending` across new round/boundary; `backspace-undone` never written.
 10. Missing data/unserved layout (`sin3-p2` vs `sin3-p2-basic`) gives no suggestions/unchanged typing;
     default build has no marker strings; reset test asserts `suggestion-key`, temp key files, `suggestion-ring`,
     `suggestion-state-a`, `suggestion-state-b` absent and engine fresh, without asserting `suggestion.lock` absent;
@@ -630,13 +636,13 @@ the live round.
 
 ## 8. Risks, limits and open items
 
-- **PREREQ-core-fe25-accessors/PREREQ-fe25-schema prerequisites (blocking FE25):** missing
-  whole-word/key-count accessors and margin contract mismatch; `insertion`/end-omission schema gaps
-  (including derived `ep` rule); `gm` shared-document mismatch; absent list-level suppressed-valid
-  event. Shared core/FE25 changes also affect Kotlin `SuggestionRecordWriter`, Android/JNI tests, fixture
-  vectors, reader and state calibration index. Sequencing: FE24 presentation may build earlier, but
-  merge/verification parks or fails the FE25-dependent tests and makes no FE25-completeness claim
-  until both shared tasks land.
+- **Shared prerequisites (merged #467):** `PREREQ-core-fe25-accessors` and `PREREQ-fe25-schema`
+  landed in master at 372cf4f: the append-only whole typed-word/copy/key-count accessors, the
+  precomposed-once `th`/`fh` contract, pre-truncation margin, `insertion` cause, end-of-word
+  omission/doubling, derived `ep`, `gm` `0x0003` mapping and shared display options are available.
+  TSF records are FE25-complete for the engine's radius-1 classes; only an out-of-range position the
+  schema still cannot represent uses the lossy `cause=unknown, eu=none` fallback with a diagnostic
+  counter. No blocking shared prerequisite remains.
 - **B11 licence/AI-Hub provenance:** no candidate artifact may be committed, installed or packaged
   until the maintainer rules; live measurement needs a separately staged full-data-plus-candidate
   directory from public sources with recorded licence; no restricted data in reports/tests.
@@ -647,16 +653,20 @@ the live round.
   adding `sin3-p2` data is PREREQ-sin3-p2-data; do not change the cross-frontend default silently.
   Product state: FE24 suggestions are absent on an unmodified TSF default `sin3-p2` until the user picks
   `sin3-p2-basic` or the data task lands.
-- **Ring capacity/sink:** 512 slots overflow in minutes at ~95 % suggestion rate; bounded session used
-  for #461, shared #428/#464 (PREREQ-ring-cadence) owns ring size/sink/sampling; ingest-into-state (PREREQ-ingest-provider) open.
+- **Ring capacity/sink and #468 ingest:** 512 slots overflow in minutes at ~95 % suggestion rate;
+  bounded session used for #461, shared #428/#464 (PREREQ-ring-cadence) owns ring size/sink/sampling;
+  the ingest sink/personal-state provider (#468, PREREQ-ingest-provider) is not wired here and
+  remains open.
 - **Interim timing/tap:** interim popup updates after the posted write (timer/next key), none inside
   the key callback for that write; fast tap flushes/refreshes and matches row text before choosing;
-  `HunminCandWindow` click delivery on `WS_EX_NOACTIVATE` is unmeasured live; tier-F1 covers the
-  seam, not Win32 hit-testing.
-- **Personal provider:** no provider/sink wired; MRU/key-frequency/key-recency bits remain clear;
-  attaching a provider later needs engine accessors for values beyond binary `recent`.
-- **Live latency:** tier-F1 measures logic only; installed-build total/model latency and interaction
-  are `[person]`/device measurements pending the live round, plus flagged-ON tier-F1 CI (PREREQ-flagged-tier-f1).
+  `HunminCandWindow` installs its window proc/geometry and tier-F1 exercises the click callback and
+  flow seam, while live click delivery on `WS_EX_NOACTIVATE` remains unmeasured live.
+- **Personal provider:** no provider/sink wired (#468); MRU/key-frequency/key-recency bits remain
+  clear; attaching a provider later needs engine accessors for values beyond binary `recent`.
+- **Live latency/device:** tier-F1 measures logic only; installed-build total/model latency and
+  interaction are `[person]`/device measurements pending the live round. The nightly `windows-tsf`
+  job still configures `HUNMIN_SUGGESTION_RECORD=OFF`; the flagged-ON tier-F1 CI step
+  (PREREQ-flagged-tier-f1) remains open.
 
 ## Design review response (2026-12-20)
 
