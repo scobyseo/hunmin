@@ -277,12 +277,8 @@ public:
     bool candidateViewActive() const { return hunmin_candidate_view_count(hunmin_candidate_frontend_view(cand_)) > 0; }
     int fillSuggestionRows(int n) { return hunmin_candidate_frontend_fill_suggest_rows(cand_, engine_->ctx(), n, 1); }
     void candidateWindowChanged(int open) {
-        if (!open) {
-            candidateReverse_ = false;
-            ic_->inputPanel().setCandidateList(nullptr);
-        } else {
-            updateCandidateList();
-        }
+        if (open) updateCandidateList();
+        else { candidateReverse_ = false; ic_->inputPanel().setCandidateList(nullptr); }
         updateUI();
     }
     void candidateCursorChanged() {
@@ -291,9 +287,7 @@ public:
         if (auto *m = cur ? cur->toCursorMovable() : nullptr) {
             while (cur->cursorIndex() < target) m->nextCandidate();
             while (cur->cursorIndex() > target) m->prevCandidate();
-        } else {
-            updateCandidateList();
-        }
+        } else updateCandidateList();
         updateUI();
     }
     void deliverCandidateCommit(const char *text) { if (text && *text) ic_->commitString(text); }
@@ -303,10 +297,7 @@ public:
         const int margin = std::max(0, static_cast<int>(*engine_->config().CandidateMinMarginMilli));
         hunmin_candidate_frontend_configure(cand_, *engine_->config().CandidateEnabled ? 1 : 0,
                                             maxRows, margin, *engine_->config().OfferRecord ? 1 : 0);
-        if (preedit_) {
-            hunmin_candidate_frontend_set_latin_layout(cand_, engine_->config().latinLayout->c_str());
-            (void)hunmin_candidate_frontend_prepare(cand_);
-        }
+        if (preedit_) { hunmin_candidate_frontend_set_latin_layout(cand_, engine_->config().latinLayout->c_str()); (void)hunmin_candidate_frontend_prepare(cand_); }
     }
     int commitCandidateRow(int row) {
         const auto *v = hunmin_candidate_frontend_view(cand_);
@@ -351,18 +342,15 @@ public:
         /* FE22 reverse selection is capability-gated (I9). */
         if (!ic_->capabilityFlags().test(CapabilityFlag::SurroundingText)) return false;
         const SurroundingText &sur = ic_->surroundingText();
-        if (!sur.isValid()) return false;
-        const std::string selected = sur.selectedText();
+        const std::string selected = sur.isValid() ? sur.selectedText() : std::string();
         if (selected.empty()) return false;
         const int n = hunmin_suggest_reverse(engine_->ctx(), selected.c_str());
         if (n <= 0 || fillSuggestionRows(n) <= 0) return false;
-        candidateReverse_ = true;
-        candidateSource_ = selected;
+        candidateReverse_ = true; candidateSource_ = selected;
         return true;
     }
     void closeCandidates() {
-        candidateReverse_ = false;
-        candidateSource_.clear();
+        candidateReverse_ = false; candidateSource_.clear();
         if (conversion_) hunmin_conversion_cancel(conversion_);
         ic_->inputPanel().setCandidateList(nullptr);
     }
