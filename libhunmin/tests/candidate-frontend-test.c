@@ -612,13 +612,20 @@ int main(void) {
         if (row >= 0) {
             CHECK(strcmp(hunmin_buffered_preedit_candidate_cause(l, row), "insertion") == 0,
                   "engine cause insertion");
-            hunmin_suggestion_record rec;
-            CHECK(scan_latest(&rec) > 0, "insertion record written");
-            CHECK(strcmp(rec.ok, "typo") == 0 && strcmp(rec.cause, "insertion") == 0,
-                  "record cause insertion: %s/%s", rec.ok, rec.cause);
-            CHECK(strcmp(rec.eu, "key") == 0 && rec.ed == 1 && rec.ew == 5 && rec.ei == 3 &&
-                  strcmp(rec.ep, "middle") == 0,
-                  "insertion units ei=%u ew=%u ep=%s", rec.ei, rec.ew, rec.ep);
+            hunmin_suggestion_record latest, round[8];
+            CHECK(scan_latest(&latest) > 0, "insertion round written");
+            int nr = scan_round(latest.sid, round);
+            const hunmin_suggestion_record *rec = NULL;
+            for (int i = 0; i < nr; i++)
+                if ((int)round[i].rk == row) rec = &round[i];
+            CHECK(rec != NULL, "insertion row %d in round (%d rows)", row, nr);
+            if (rec) {
+                CHECK(strcmp(rec->ok, "typo") == 0 && strcmp(rec->cause, "insertion") == 0,
+                      "record cause insertion: %s/%s", rec->ok, rec->cause);
+                CHECK(strcmp(rec->eu, "key") == 0 && rec->ed == 1 && rec->ew == 5 &&
+                      rec->ei == 3 && strcmp(rec->ep, "middle") == 0,
+                      "insertion units ei=%u ew=%u ep=%s", rec->ei, rec->ew, rec->ep);
+            }
         }
         free_cf_layer(cf, l);
     }
