@@ -104,8 +104,7 @@ static const char *map_cause(const char *cause, int surface) {
     if (strcmp(cause, "rare_key_recall") == 0) return "rare-key-recall";
     if (strcmp(cause, "omission") == 0) return "omission";
     if (strcmp(cause, "doubling") == 0) return "doubling";
-    /* insertion has no schema-1 value in the approved mapping: accepted loss
-     * recorded as unknown (DESIGN-LINUX-CANDIDATE §5.4). */
+    if (strcmp(cause, "insertion") == 0) return "insertion";
     return "unknown";
 }
 
