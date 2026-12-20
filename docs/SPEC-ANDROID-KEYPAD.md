@@ -986,7 +986,7 @@ centroids, spread and near-edge share are `docs/TOUCH-GEOMETRY.md` §1.
   its own gate — `docs/PLAN-0.5.md` row `P05-KEY-GEOM`, where the idea, the
   evidence it needs and the per-user/per-device question are recorded.
 
-### KP27. The on-screen keyboard candidate model: word completions, extended with typo-corrected candidates (REQUESTED)
+### KP27. The Android on-screen keyboard presents the shared candidate model of FE24 (REQUESTED)
 
 The maintainer's requirement (2026-12-19, verbatim):
 
@@ -996,20 +996,15 @@ The maintainer's requirement (2026-12-19, verbatim):
 > "그 앞에 말한 자동완성 후보 목록을 위한 모델도 그 이슈에 포함해야지. 그 모델을
 > 확장해서 오타 보정 기능도 가졌으면 하는 거거든?"
 
-Stated direction: **one candidate model for the on-screen keyboard**. From the keys
-typed so far it proposes a short list of candidate words — the word the person is
-most likely typing (completion) and, when what is typed contains a typo, the
-corrected word. Typo correction is an extension of the same candidate model, not a
-separate mechanism.
+> "나는 신세벌식p2를 사용해. 그것에 기반해서 진행하고 두벌식에서는 어떤지도
+> 확인하자."
 
-- **Offered, never applied.** The person keeps the keys they typed unless they choose
-  a candidate; an automatic replacement is not this requirement.
-- **What it does not decide:** when to show, how many candidates, how one is chosen,
-  and what selection does to the composing buffer are the open ruling of issue #308
-  (`docs/PLAN-0.5.md` row `P05-AC-GATE`). This requirement is the model that supplies
-  the candidates; the issue #456 measurements are input to that ruling.
-- **Cost is part of the requirement:** the model answers within the per-keystroke
-  latency budget, measured on a device, and its size and memory are measured.
-- **The requirement is recorded first**; the model, its design and its tests follow.
-  The physical-keyboard surface is a separate ruling (`docs/PLAN-0.5.md` row
-  `P05-TYPO`); the model itself is stated once and may serve both.
+The candidate model is stated once in `FE24` (`docs/SPEC-FRONTEND.md`), which binds the
+physical keyboard (primary layout `sin3-p2-basic`) and the on-screen keyboard
+(`dubeolsik`) and every frontend. This requirement is its Android on-screen application:
+the keypad presents the engine's candidates and returns the chosen one through the
+shared candidate flow (the keypad candidate surface is coordinated with `#285` and
+`#429`); it never applies a candidate automatically. What is shown, how many, the
+threshold and the selecting key remain #308's open ruling. The model answers within the
+per-keystroke latency budget measured on the device, and its size and memory are
+measured.
