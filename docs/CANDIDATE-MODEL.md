@@ -928,3 +928,120 @@ r4_kernel.exe -lm`. The only repository change in this round is this section, th
 in `docs/REQ-MAP.md`, and the stale round-1-2 wording in `docs/PLAN-0.5.md` row P05-AC-GATE
 (now measurement rounds 1-4). Verification of this documentation change: `python3
 tools/docs-lint.py` and `python3 tools/req-map-check.py` both exit 0.
+
+# Prior art — reported typing errors by surface and layout (retrieved 2026-12-20)
+
+Status: metadata/abstract survey, grade **`readable-prior-art`** (no full text read; every
+entry says what was read). Retrieved from OpenAlex, Crossref and arXiv on 2026-12-20 with
+English and Korean queries by the main agent. Touch-geometry models are surveyed in
+`docs/TOUCH-GEOMETRY.md` §5 (dual Gaussian, Bayesian touch, perceived input point, tap
+models, capacitive heatmaps) and are not repeated here. This section exists because the
+Round-1 typo model assumed only adjacent-key substitution and one-key omission; the
+literature reports more error classes, and different ones for the two surfaces.
+
+## Physical keyboard
+
+| report | what it reports (from title/abstract) | identifier | read |
+|---|---|---|---|
+| D. E. Rumelhart, D. A. Norman 1982, *Simulating a skilled typist: a study of skilled cognitive-motor performance*, Cognitive Science 6(1) | schema-based model of hand/finger control; activation-inhibition among schemata sets the temporal order of keystrokes; doubling errors come from a weak binding in the schema that signals doubling; reproduces major typing phenomena | DOI `10.1207/s15516709cog0601_1` | abstract |
+| J. T. Grudin 1983, *Error Patterns in Novice and Skilled Transcription Typing*, in Cognitive Aspects of Skilled Typewriting | error patterns compared between novice and skilled transcription typists | DOI `10.1007/978-1-4612-5470-6_6` | metadata |
+| D. R. Gentner, J. T. Grudin et al. 1982, *Studies of Typing from the LNR Typing Research Group* | Chapter 1 is a glossary and a classification of typing errors intended as a standard nomenclature | DTIC report (no DOI) | abstract |
+| T. A. Salthouse 1986, *Perceptual, cognitive, and motoric aspects of transcription typing*, Psychological Bulletin 99(3) | reviews 29 empirical phenomena; names "the existence of four major categories of errors" and differences with skill | DOI `10.1037/0033-2909.99.3.303` | abstract |
+| J. Clawson, K. Lyons 2008, *Automatic Whiteout++: correcting mini-QWERTY typing errors using keypress timing*, CHI '08 | targets "off-by-one" errors, accidentally pressing a key **adjacent** to the intended one; uses **keypress timing**; corrects up to 32.37 % of errors; dictionary-free; generalises across users, keyboard model, expertise and visibility; corrects mid-word | DOI `10.1145/1357054.1357147` | abstract |
+| J. Li, K. Ouazzane et al. 2011, *Patterns identification for hitting adjacent key errors correction using neural network models* | people with motor disability mis-stroke keys; layout, **key distance and time gap** affect performance; time-gap and distance/angle/time-gap models for adjacent-key errors; about 70 % of tests above a basic correction rate; trend across users unstable | DOI `10.5220/0003413700050012` | abstract |
+| K. M. Snyder, Y. Ash et al. 2013, *What skilled typists don't know about the QWERTY keyboard*, Attention, Perception & Psychophysics | even skilled typists' explicit knowledge of key positions is limited | DOI `10.3758/s13414-013-0548-4` | metadata |
+| J. P. P. Jokinen, S. Sarcar et al. 2017, *Modelling Learning of New Keyboard Layouts*, CHI '17 | model of learning to locate keys: initially visual short-term memory search, then transition to recall-based search; predicts search times and visual search patterns for completely and partially new layouts | DOI `10.1145/3025453.3025580` | abstract |
+| X. Jiang, J. P. P. Jokinen et al. 2021, *Learning to type with mobile keyboards: findings with a randomized keyboard*, Computers in Human Behavior | controlled experiment Qwerty vs randomized keyboard on a smartphone; strategies (speed-accuracy trade-off, gaze deployment) depend on accumulated typing experience; improvement comes from visual attention and eye-hand coordination as well as motor learning | DOI `10.1016/j.chb.2021.106992` | abstract |
+| A. M. Feit, D. Weir, A. Oulasvirta 2016, *How We Type: Movement Strategies and Performance in Everyday Typing*, CHI '16 | most present-day typists are untrained and self-taught with diverse strategies; self-taught typists can match touch typists; unambiguous key-to-finger mapping is one of three performance predictors | DOI `10.1145/2858036.2858233` | abstract |
+| A. M. Anderson et al. 2009, *Analysis of Alternative Keyboards Using Learning Curves*, Human Factors 51(5) | learning curves for alternative keyboards (chord, contoured split, Dvorak, split fixed angle) and their physical, cognitive and perceptual demands | DOI `10.1177/0018720808329844` | abstract |
+
+The four error categories the typing literature names are the edit shapes familiar from
+correct spelling (substitution, omission, insertion, transposition); the touchscreen
+simulator below (Typoist) generates exactly those four from slips, lapses and mistakes.
+
+## Touchscreen (general, not Korean-specific)
+
+| report | what it reports (from title/abstract) | identifier | read |
+|---|---|---|---|
+| D. Shi, Y. Zhu et al. 2025, *Simulating Errors in Touchscreen Typing*, CHI '25 | prior typing models cover only motor slips; extends modelling to cognitive mechanisms behind **slips (inaccurate execution), lapses (forgetting), mistakes (incorrect knowledge)**; simulates eye and finger movement generating **insertion, omission, substitution and transposition** errors | DOI `10.1145/3706598.3713153` | abstract |
+| D. Shi, Y. Zhu et al. 2024, *CRTypist: Simulating Touchscreen Typing Behavior via Computational Rationality*, CHI '24 | supervisory-control model of visual attention and motor system over a working-memory representation; works from pixels; aligns with human data | DOI `10.1145/3613904.3642918` | abstract |
+| K. D. Vertanen, H. Memmi et al. 2015, *VelociTap: Investigating Fast Mobile Text Entry using Sentence-Based Decoding of Touchscreen Keyboard Input*, CHI '15 | sentence-based touchscreen decoder; word delimiter by space, right swipe, or omission; lower error rate than Google's keyboard at same rate; space key most accurate | DOI `10.1145/2702123.2702135` | abstract |
+| T. Y. Ouyang, D. Rybach, F. Beaufays, M. Riley 2017, *Mobile Keyboard Input Decoding with Finite-State Transducers* | one FST decoder under strict memory/latency constraints covers literal decoding, autocorrections, word completions and next-word predictions, and post-corrections | arXiv `1704.03987` | abstract |
+| S. Ghosh, P. O. Kristensson 2017, *Neural Networks for Text Correction and Completion in Keyboard Decoding* | seq2seq attention for automatic correction and completion under device memory/processor constraints | arXiv `1709.06429` | abstract |
+| J. Edelmann, P. Mock et al. 2012, *Towards the Keyboard of Oz: learning individual soft-keyboard models from raw optical sensor data* | touchscreen lacks haptic feedback and is more error-prone; learns **individual** keystroke distributions and a classifier on optical touch-sensor images | DOI `10.1145/2396636.2396662` | abstract |
+| T. Chen, Y. Yeşilada 2009, *What input errors do you experience? Typing and pointing errors of mobile Web users*, IJHCS 67(10) | user-experienced typing and pointing errors of mobile web users | DOI `10.1016/j.ijhcs.2009.10.003` | metadata |
+
+## Korean keyboard and touch studies
+
+| report | what it reports (from title/abstract) | identifier | read |
+|---|---|---|---|
+| 김성민, 김나현, 변웅섭, 최준환 2011, *스마트폰에서 오타율을 줄이기 위한 소프트 키보드 어플리케이션*, 한국정보과학회 학술발표논문집 | 4–5 inch displays and small buttons cause high typo rate; collects the user's input pattern, predicts each button's input probability, dynamically changes button areas; Android Korean soft keyboard; usability evaluation | no DOI (OpenAlex) | abstract |
+| 정의태, 연명흠 2012, *한 손 이용 상황에서의 한글 문자 입력 인터페이스 비교*, Journal of Korea Design Forum | compares five Korean virtual keypads (QWERTY, 가나다순, 천지인, 나랏글, 스카이) in one-handed use; measures input speed and **typo frequency** by age, sex, background | no DOI (OpenAlex) | abstract |
+| 도성화 2008, *지체부자유아의 한글 자판 입력 특성*, 특수교육 저널: 이론과 실천 | Korean keyboard input of children with physical disabilities; analyses **error characteristics by 받침 position** in 2–3 syllable words and input speed | no DOI (OpenAlex) | abstract |
+| Kim Sun Kuk 2009, *한글 세벌식 자판의 세 가지 유형과 남북 통합 설계* | three types of Korean Sebeolsik layouts and a unified design | no DOI (OpenAlex) | metadata |
+| 최철, 박세진 2000, *인간공학적 세벌식 키보드의 설계* | human-factors design of a Sebeolsik keyboard | no DOI (OpenAlex) | metadata |
+| 강승식, 한광수 2005, *Hangul Input Method for Small Electronic Networking Devices*, Journal of Korea Multimedia Society | Hangul input method for small devices | no DOI (OpenAlex) | metadata |
+| S. Kim, J.-J. Kim 2024, *Optimization for 2-set Korean Keyboard Layout Based on Genetic Algorithm Considering Finger Fatigue* | optimises the two-set Korean layout for finger fatigue | DOI `10.5762/kais.2024.25.6.222` | metadata |
+| I. Ilinkin, S.-H. Kim 2010, *Evaluation of text entry methods for Korean mobile phones, a user study*, CHI EA '10 | user study comparing Korean mobile text entry methods | DOI `10.1145/1753326.1753633` | metadata |
+
+## Learning, key-location recall and minority layouts
+
+- **Forgetting a key's location is a recall/familiarity failure, not a motor slip.**
+  Jokinen et al. 2017 model learning a new or partially new layout as a shift from
+  visual search (looking at the keyboard) to recall-based search; Jiang et al. 2021 show
+  mobile keyboard performance with a randomized layout improves with accumulated typing
+  experience through visual attention and eye-hand coordination; Snyder et al. 2013
+  report that even skilled typists' explicit knowledge of key positions is limited; Feit
+  et al. 2016 show most typists are self-taught with diverse strategies and that an
+  unambiguous key-to-finger mapping is a performance predictor. This is the mechanism
+  the maintainer named: a frequently used key is remembered, a rarely used one — a
+  compound final (겹받침) or rare jamo in 세벌식 P2 — is forgotten.
+- **Korean 세벌식 is a non-standard minority layout, like Colemak or Dvorak.** Searches
+  found no study of error rates specific to Sebeolsik P2 (and no typing-error study
+  specific to Colemak in the retrieved set). That absence is expected for a minority
+  layout and is not evidence that the problem is unimportant; the nearest prior art is
+  the general alternative-layout learning literature above (and Dvorak in Anderson et
+  al. 2009). The maintainer's note: "세벌식은 표준이 아니라서 마이너해. Colmak과 비슷."
+- The same applies to simultaneous-key (rollover/order-swap) errors: the general
+  physical-keyboard literature reports keypress timing, double presses and transposition
+  (Rumelhart & Norman 1982; Clawson & Lyons 2008; Li & Ouazzane 2011), not a
+  Sebeolsik-specific rate. This section records the maintainer's reported cause as
+  forgetting the location of a rarely used compound-final key, not a same-consonant
+  initial/final key confusion.
+
+## Findings
+
+- **Physical keyboards report several error classes and their mechanisms**:
+  substitution, omission, insertion, transposition (Salthouse 1986; Typoist 2025);
+  adjacent-key ("off-by-one") errors and **keypress timing** (Clawson & Lyons 2008; Li &
+  Ouazzane 2011); doubling errors from schema binding (Rumelhart & Norman 1982).
+- **Touchscreen keyboards report different causes**: small keys on a dense screen make
+  the **surrounding button** the frequent wrong input (Ong & Kang 2018; 김성민 et al.
+  2011); touch position has spread and the tap distribution is individual and partly
+  visible in raw sensor data (Edelmann et al. 2012; `docs/TOUCH-GEOMETRY.md` §5);
+  errors are classified into motor slips, lapses and mistakes (Typoist 2025). The
+  Korean touch-keyboard study predicts a per-button input probability and **changes the
+  button areas** (김성민 et al. 2011); one-handed Korean keypad comparison measures typo
+  frequency per layout (정의태, 연명흠 2012); 받침 position affects Korean keyboard
+  errors in children with physical disability (도성화 2008).
+- **Decoders combine one error model with one language model**: VelociTap, the FST
+  decoder and the seq2seq corrector all cover correction and completion in one decoder
+  under device memory/latency limits (Vertanen et al. 2015; Ouyang et al. 2017; Ghosh &
+  Kristensson 2017).
+- **No readable prior art was found on rare-key recall errors in Korean layouts**:
+  forgetting the location of a rarely used compound final (겹받침) or rare jamo in
+  세벌식 P2, or a Sebeolsik-specific rollover rate. The general learning/recall and
+  timing literature above supplies the mechanism, not a measured rate for this layout.
+  The rate must be measured from the person's own log (counts only, this PC) or stated
+  as an assumption and tested for sensitivity.
+- **What follows for this candidate model (no verdict)**: the error model
+  `P(typed keys | intended word, surface, layout)` needs a class per cause: physical
+  adjacency with timing, transposition/rollover, **rare-key location recall** (probability
+  falling with the key's usage frequency and rising with time since that key was last
+  used), omission/insertion, doubling; touchscreen: keycap-relative touch spread →
+  neighbour probability, dropped press outside the keycap, gesture misfire, insertion/
+  deletion. Evaluation typo synthesis should generate each reported class, including
+  rare-key substitutions drawn from the layout's own frequency distribution, and the
+  class weights should come from measured logs where available. The decoder architecture
+  (one error model + one language model covering completion and correction) is the one
+  the prior art uses.
