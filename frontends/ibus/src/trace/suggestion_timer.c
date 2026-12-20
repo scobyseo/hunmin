@@ -12,7 +12,7 @@
 
 static guint g_timer_id;
 
-static gboolea suggestion_timer_tick(gpointer user) {
+static gboolean suggestion_timer_tick(gpointer user) {
     (void)user;
     hunmin_suggestion_frontend_timer_tick();
     return G_SOURCE_CONTINUE;

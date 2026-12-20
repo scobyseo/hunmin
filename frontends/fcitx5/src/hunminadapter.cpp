@@ -54,8 +54,6 @@ std::string precomposed(const char *s) {
     return out;
 }
 
-std::string precomposed(const std::string &s) { return precomposed(s.c_str()); }
-
 /* The stored special-function modifier overrides (#375): an empty option means
  * "nothing stored", so the engine's ruled default stays in force; otherwise the
  * named modifier bits replace it on the fresh layer through the engine's own
@@ -570,6 +568,7 @@ public:
          * reaches the client. */
         if (sym == FcitxKey_F9) {
             const bool f9Open = conversionActive() || candidateActive();
+            (void)f9Open;
 #ifdef HUNMIN_TRACE
             hunmin_key_event f9Ev{};
             f9Ev.base = static_cast<uint32_t>(sym);

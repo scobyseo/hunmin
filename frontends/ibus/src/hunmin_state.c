@@ -459,6 +459,7 @@ static void apply_judgement(hunmin_state *s, char **switched_out) {
 int hunmin_state_key(hunmin_state *s, const hunmin_key_event *ev) {
     if (!s || !ev) return 0;
     if (!ensure_layer(s)) return 0;
+    hunmin_key_event reclassified = *ev;
     const hunmin_key_event *use = ev;
     hunmin_key_action action = hunmin_buffered_preedit_classify(s->layer, use);
     if (action == HUNMIN_KEY_CANDIDATE_SELECT) {
@@ -466,7 +467,6 @@ int hunmin_state_key(hunmin_state *s, const hunmin_key_event *ev) {
             emit_preedit(s);
             return 1;
         }
-        hunmin_key_event reclassified = *ev;
         reclassified.candidates_open = hunmin_state_candidates_open(s);
         use = &reclassified;
         action = hunmin_buffered_preedit_classify(s->layer, use);
