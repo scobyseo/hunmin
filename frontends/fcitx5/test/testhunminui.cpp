@@ -821,6 +821,9 @@ void scheduleEvent(Instance *instance) {
             tap(candUuid, Key("k"));
             tap(candUuid, Key("f"));
             FCITX_ASSERT(!cic->inputPanel().candidateList()) << "disabled candidate window appeared";
+            tap(candUuid, Key("BackSpace"));
+            tap(candUuid, Key("BackSpace"));
+            FCITX_ASSERT(panelOf(cic).toString().empty());
         }
 
         instance->deactivate();
