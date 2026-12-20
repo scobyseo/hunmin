@@ -3,6 +3,9 @@ if(BUILD_TESTING AND Python3_FOUND)
   hunmin_add_test(NAME schema-contract COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/doctor.py ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/data LABELS tier-B guard)
   hunmin_add_test(NAME data-split COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/check-data-split.py --build-dir ${CMAKE_CURRENT_BINARY_DIR} --cmake ${CMAKE_COMMAND} --sim $<TARGET_FILE:hunmin-sim> --config "$<CONFIG>" LABELS tier-B)
   hunmin_add_test(NAME krdict-fixture COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/krdict-fixture-check.py LABELS tier-B)
+  # FE24 candidate fixture (#456): synthetic out-of-tree data, canonical token
+  # goldens, doctor and the evaluation tool selfcheck; never restricted data.
+  hunmin_add_test(NAME candidate-fixture-check COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/candidate-fixture-check.py LABELS tier-B)
   # App-read Android keypad symbol data (issue #297, KP11): a frontend data
   # contract, deliberately NOT part of doctor.py -- the engine never loads
   # this file, so its contract lives beside the other data contracts but

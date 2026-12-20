@@ -9,7 +9,7 @@ Status: **shape + contract reference only** — no design verdict, no implementa
 
 | Module | Lives in | Role | Depends on |
 |---|---|---|---|
-| **libhunmin** | `libhunmin/` | Core engine: `hunmin_ctx` (layout/load), `hunmin_ic` (per-key composition, commit/preedit, options). Stable ABI, append-only. | `data/` (JSON: layouts, compose, hanja, krdict, idioms) |
+| **libhunmin** | `libhunmin/` | Core engine: `hunmin_ctx` (layout/load), `hunmin_ic` (per-key composition, commit/preedit, options), and the shared FE24 candidate model (`candidate.c`; layer-scoped list, key-index search, scoring, guards, FE21 suspend, FE23 context ring). Stable ABI, append-only. | `data/` (JSON: layouts, compose, hanja, krdict, idioms; candidate data when present under `candidate/`, licence-gated) |
 | **fcitx5 addon** | `frontends/fcitx5/` | Thin frontend: fcitx5 `InputMethodEngine`/`InputContext`. It carries no judgement of its own since 2026-11-01 (#164) — the engine's answer is `hunmin_buffered_preedit_take_judgement`. | `libhunmin` ABI |
 | **Android IME** | `frontends/android/` | Kotlin IME (`HunminInputMethodService`), JNI shim (`HunminNativeBridge`), layout/keys data, settings/UI. | `libhunmin` ABI (shipped as `.so`) |
 | **tools** | `tools/` | `kbd2data`, `extract_tables`, `gen-conformance`, `trace-check`, `doctor.py`, `docs-lint`, etc. | `libhunmin` dev headers |
@@ -90,6 +90,7 @@ schema for guessing — is unaffected.
 | Android data path | `HunminNativeBridge.kt` ↔ `libhunmin.so` | native shim bridges Kotlin → C ABI |
 | fcitx5 addon lifecycle | `HunminAdapter`, `HunminState` | `hunminadapter.cpp#HunminAdapter` owns the adapter; `HunminState::keyEvent` feeds the layer and `HunminState::applyJudgement` performs the mode change the engine's judgement asks for |
 | Cross-frontend equivalence | `docs/DESIGN-FRONTEND.md` | same key sequence → same commit/preedit/consumed; TSF interim and native agree |
+| Shared candidate model (FE24) | `hunmin_buffered_preedit_candidate_prepare/refresh/choose`, `hunmin_buffered_preedit_classify` | engine owns key sequences, edit search, ranking, guards and replacement span; `candidate.c` reads layout/surface data generically (no layout branch), `docs/DESIGN-CANDIDATE-MODEL.md` holds the design |
 
 ## 6. Version / ABI policy
 

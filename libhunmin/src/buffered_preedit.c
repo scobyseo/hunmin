@@ -37,78 +37,6 @@
  * judged_display() may not show a judgement the guard would refuse. */
 #define JUDGE_MIN_KEYS 3
 
-/* FE18 word-mode state restoration (issue #458): the engine state that produced
- * one committed syllable of `word`. Before a key that starts a new syllable, the
- * engine commits the previous syllable into `word`; the record keeps the
- * composition state (including its jamo stack and variant flag) so a BackSpace
- * that empties the engine can re-open the last syllable without replaying keys.
- * Only Hangul syllables with an engine state get a record; literals do not. */
-typedef struct {
-    size_t start, end; /* byte span in `word` */
-    hm_buf_t b;        /* engine composition state that rendered this syllable */
-} word_comp_state;
-
-struct hunmin_buffered_preedit {
-    hunmin_ctx *ctx; /* borrowed: the caller owns the context */
-    char *hangul_id; /* owned copies: a frontend's ids may be freed */
-    char *latin_id; /* NULL when this frontend has one language only */
-    int commit_policy; /* HUNMIN_COMMIT_* */
-    bool hangul_mode;
-    hunmin_ic *ic;
-    char *word; /* buffered word (UTF-8), only used in BUFFERED mode */
-    size_t wordlen, wordcap;
-    word_comp_state *states; /* per committed syllable engine states, sorted by start */
-    size_t nstates, statecap;
-    /* FE18 issue #458 (lazy restore): the last consumed BackSpace emptied the
-     * engine while `word` still holds text. Keep the word as is (its finished
-     * syllables keep their old one-per-BackSpace granularity) until the next
-     * key: a BackSpace declines in the engine and pops `word`; any other key
-     * first re-opens the last syllable into the engine. Cleared whenever the
-     * word ends, is reset, or its layout changes. */
-    bool pending_restore;
-    size_t cap; /* WORD_CAP by default; 0 = no cap (option "word_cap", ReqMode4) */
-    char *commit_out; /* returned strings, owned, valid until the next call */
-    size_t commitcap;
-    char *preedit_out;
-    size_t preeditcap;
-    /* MODES-key-assignment function->chord mapping + host (docs/SPEC-MODES.md §MODES-key-assignment;
-     * DESIGN-CORE.md#modes-key-assignment-special-function-chords). Zero = not bound. */
-    unsigned special_mods[HUNMIN_SPECIAL_LIMIT];
-    hunmin_special_host special_host;
-    bool special_host_set;
-    hm_wordset *english; /* the modes judgement's data (ReqMode8); NULL until asked for */
-    /* ReqMode8 judgement (DESIGN-CORE.md#r8-judgement--judge_boundary-implementation):
-     * -1 none, else HUNMIN_LANGUAGE_*; read once by take_judgement(). */
-    int judged;
-    /* ReqMode8/3 readings (DESIGN-CORE.md#r8-정정-23-readings-and-validity). */
-    uint32_t *keys; /* (base,shift) slots, word in flight */
-    size_t keylen, keycap;
-    /* FE18: a BackSpace removed a finished syllable from `word`, so the key log
-     * no longer describes the word on screen (a delete cannot un-press the keys
-     * that produced the text). Readings are not taken for the rest of the word. */
-    bool keys_unreliable;
-    /* MODES-display-flicker judge_timing (DESIGN-CORE.md#modes-display-flicker-judged-display-judge_timing):
-     * 1=per key (default), 0=boundary only. */
-    int judge_timing;
-    /* MODES-display-flicker display stability (issue #295): how many EXTRA keys of the same verdict
-     * the per-key display waits for before it adopts a changed judgement. 0 =
-     * adopt at once (the ruled default's rendering), N>0 = wait for N+1 agreeing
-     * keys. Display only: the boundary judgement and the delivered text are the
-     * same at every value, which is why the flip count can move at an equal pool
-     * share. */
-    int judge_hold;
-    int judge_run;     /* consecutive keys whose verdict equalled judge_verdict */
-    int judge_verdict; /* last key's verdict: 1 = the other language, 0 = the mode's, -1 = none */
-    int judge_shown;   /* what the last render showed: 1 = the other language, 0 = the mode's */
-    char *judged_out; /* the per-key display's reading, owned */
-    size_t judgedcap;
-    /* MODES-symmetric-rule/ReqMode8 replayed readings (DESIGN-CORE.md#r8-정정-23-readings-and-validity). */
-    char *hangul_out;
-    size_t hangulcap;
-    char *latin_out; /* finished word's reading; "" while composing */
-    size_t latincap;
-};
-
 /* ---------------------------------------------------------------- buffers */
 
 static bool reserve(char **buf, size_t *cap, size_t need) {
@@ -169,6 +97,13 @@ static void word_append_with_state(hunmin_buffered_preedit *l, const char *s, co
 }
 
 static void keys_clear(hunmin_buffered_preedit *l) { l->keylen = 0; }
+
+/* Internal helpers for candidate.c (choose clears the judged layer state the
+ * same way a boundary does). */
+void hm_layer_word_clear(hunmin_buffered_preedit *l) {
+    word_clear(l);
+    keys_clear(l);
+}
 
 /* Drop the last code point of the buffered word (FE18). UTF-8 aware, so
  * deleting a syllable never leaves half of its bytes behind. */
@@ -376,6 +311,10 @@ static const char *set_commit(hunmin_buffered_preedit *l, const char *s) {
     return l->commit_out;
 }
 
+const char *hm_layer_set_commit(hunmin_buffered_preedit *l, const char *s) {
+    return set_commit(l, s);
+}
+
 /* ------------------------------------------------------- the cap (ReqMode4) */
 
 /* set_commit for a LENGTH rather than a NUL-terminated string: the half being
@@ -429,6 +368,7 @@ static const char *word_flush_half(hunmin_buffered_preedit *l) {
         l->nstates = keep;
     }
     keys_clear(l);
+    hm_cand_on_word_flush_half(l, out);
     return out;
 }
 
@@ -590,6 +530,7 @@ hunmin_buffered_preedit *hunmin_buffered_preedit_new(hunmin_ctx *ctx, const char
     l->commit_policy = commit_policy;
     l->hangul_mode = true;
     l->judged = -1;
+    hm_cand_layer_init(l);
     memcpy(l->special_mods, kSpecialDefaultMods, sizeof l->special_mods);
     if (!l->hangul_id) {
         hunmin_buffered_preedit_free(l);
@@ -608,6 +549,7 @@ hunmin_buffered_preedit *hunmin_buffered_preedit_new(hunmin_ctx *ctx, const char
 
 void hunmin_buffered_preedit_free(hunmin_buffered_preedit *l) {
     if (!l) return;
+    hm_cand_layer_free(l);
     if (l->ic) hunmin_ic_free(l->ic);
     if (l->english) hm_wordset_free(l->english);
     free(l->hangul_id);
@@ -688,13 +630,17 @@ static const char *boundary(hunmin_buffered_preedit *l, bool judge) {
     l->judge_run = 0;
     l->judge_verdict = -1;
     l->judge_shown = 0;
-    if (l->commit_policy == HUNMIN_COMMIT_PER_SYLLABLE) return set_commit(l, flushed);
+    if (l->commit_policy == HUNMIN_COMMIT_PER_SYLLABLE) {
+        hm_cand_on_boundary(l, flushed, true);
+        return set_commit(l, flushed);
+    }
     word_append(l, flushed);
     /* Judged while the word is still whole. PER_SYLLABLE mode cannot reach this
      * line: by the boundary its earlier syllables are already in the client,
      * and ReqMode10 forbids reassembling them, so the judgement has nothing to judge. */
     const char *judged = judge ? judge_boundary(l, keys) : NULL;
     if (judged) {
+        hm_cand_on_boundary(l, "", false);
         word_clear(l);
         return set_commit(l, judged);
     }
@@ -703,6 +649,7 @@ static const char *boundary(hunmin_buffered_preedit *l, bool judge) {
      * word into two commits for no bound gained. The cap exists for the preedit a
      * frontend keeps re-rendering key by key (word_flush_half). */
     const char *out = set_commit(l, l->word ? l->word : "");
+    hm_cand_on_boundary(l, "", true);
     word_clear(l);
     return out;
 }
@@ -949,6 +896,7 @@ int hunmin_buffered_preedit_process_key(hunmin_buffered_preedit *l, uint32_t bas
         out->preedit = "";
     }
     if (!l || !l->ic) return 0;
+    hm_cand_invalidate(l);
 
     /* FE18 (issue #458) lazy restore: a BackSpace that emptied the engine left
      * the last syllable in `word` pending. Another BackSpace must keep the old
@@ -980,6 +928,7 @@ int hunmin_buffered_preedit_process_key(hunmin_buffered_preedit *l, uint32_t bas
          * readings abstain for the rest of the word instead of replaying it;
          * the delete commits nothing and is not recorded as a key. */
         l->keys_unreliable = true;
+        hm_cand_on_backspace(l);
         set_commit(l, "");
         /* FE18 (issue #458): if that delete emptied the engine's syllable while
          * `word` still holds text, mark the last syllable for lazy restoration.
@@ -992,10 +941,12 @@ int hunmin_buffered_preedit_process_key(hunmin_buffered_preedit *l, uint32_t bas
             if ((!pre || !*pre) && l->wordlen) l->pending_restore = true;
         }
     } else if (consumed) {
+        hm_cand_on_key(l, base, shift);
         const char *c = drain_engine_commit(l);
         bool ended_by_symbol = false;
         if (l->commit_policy == HUNMIN_COMMIT_PER_SYLLABLE) {
             set_commit(l, c); /* deliver the syllable now */
+            hm_cand_on_delivered(l, c);
         } else {
             hm_buf_t commit_state;
             size_t syl_len = 0;
@@ -1046,6 +997,7 @@ int hunmin_buffered_preedit_process_key(hunmin_buffered_preedit *l, uint32_t bas
     } else if (backspace_deletes_word(l, base)) {
         /* FE18: the key is OURS -- it edited the composing word, so nothing is
          * committed and nothing reaches the client. */
+        hm_cand_on_backspace(l);
         set_commit(l, "");
         consumed = true;
     } else {
@@ -1112,6 +1064,7 @@ void hunmin_buffered_preedit_reset(hunmin_buffered_preedit *l) {
     if (l->preedit_out) l->preedit_out[0] = 0;
     if (l->judged_out) l->judged_out[0] = 0;
     if (l->hangul_out) l->hangul_out[0] = 0;
+    hm_cand_on_reset(l);
 }
 
 bool hunmin_buffered_preedit_set_option(hunmin_buffered_preedit *l, const char *name, int value) {
@@ -1150,6 +1103,7 @@ bool hunmin_buffered_preedit_set_option(hunmin_buffered_preedit *l, const char *
         l->judge_shown = 0;
         return true;
     }
+    if (!strncmp(name, "candidate_", 10)) return hm_cand_set_option(l, name, value);
     return hunmin_ic_set_option(l->ic, name, value);
 }
 
@@ -1174,6 +1128,7 @@ bool hunmin_buffered_preedit_get_option(const hunmin_buffered_preedit *l, const 
         *out = 0;
         return true;
     }
+    if (!strncmp(name, "candidate_", 10)) return hm_cand_get_option(l, name, out);
     return hunmin_ic_get_option(l->ic, name, out);
 }
 
@@ -1202,6 +1157,7 @@ const char *hunmin_buffered_preedit_external_text(hunmin_buffered_preedit *l, co
      * aside before anything else allocates -- reading it afterwards would be a
      * use-after-realloc. */
     const char *word = boundary(l, true);
+    hm_cand_on_external_text(l);
     const size_t wn = word ? strlen(word) : 0;
     char *held = NULL;
     if (wn) {
@@ -1280,6 +1236,9 @@ hunmin_key_action hunmin_buffered_preedit_classify(const hunmin_buffered_preedit
         if (special_want(ev) && special_bound(l, special_want(ev))) return HUNMIN_KEY_LANGUAGE_CHORD;
         return HUNMIN_KEY_LANGUAGE_TOGGLE;
     }
+    /* FE24 (#456): the configured FE24 selection key while an FE24 list is
+     * current and open and no Hanja session is suspended. */
+    if (hm_cand_select_binding(l, ev)) return HUNMIN_KEY_CANDIDATE_SELECT;
     /* Then the frontend's open list: while it is open, these keys are the
      * list's. A different key closes nothing here -- the frontend closes the
      * window and re-classifies, which is its presentation decision. */
@@ -1375,6 +1334,7 @@ const char *hunmin_buffered_preedit_take_word(hunmin_buffered_preedit *l) {
     if (!l || !l->ic) return "";
     const char *out = set_commit(l, l->word ? l->word : "");
     word_clear(l);
+    hm_cand_on_take_word(l, out);
     return out;
 }
 
@@ -1409,6 +1369,7 @@ int hunmin_buffered_preedit_toggle_language(hunmin_buffered_preedit *l, hunmin_k
     l->hangul_mode = !l->hangul_mode;
     attach_ic(l, next);
     word_clear(l);
+    hm_cand_on_layout_change(l);
     if (out) {
         out->consumed = 1;
         out->commit = commit;

@@ -1,0 +1,189 @@
+{
+ "schema": "hunmin.candidate-error/1",
+ "version": 1,
+ "identity": {
+  "surface": "onscreen",
+  "layout": "dubeolsik",
+  "model_version": "fixture/1",
+  "threshold": 1.0,
+  "normaliser": 1.0
+ },
+ "geometry": {
+  "source": "KP13 on-screen keypad keycap grid rows/weights: horizontal neighbours; vertical overlap >= 25% of narrower key",
+  "threshold": 1.0,
+  "normaliser": 1.0
+ },
+ "alphabet": [
+  "a",
+  "e",
+  "h",
+  "k",
+  "n",
+  "r",
+  "s",
+  "t",
+  "w",
+  "r.shift"
+ ],
+ "error_classes": {
+  "substitution": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0
+  },
+  "transposition": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0
+  },
+  "omission": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0
+  },
+  "doubling": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0
+  },
+  "rare_key_recall": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0
+  },
+  "boundary_literal": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0,
+   "live": false
+  }
+ },
+ "rare_key_recall": {
+  "definition": "lowest ceil(0.25 * 10) = 3 keys by training-split key frequency (ties by token spelling)",
+  "total_key_occurrences": 377,
+  "counts": {
+   "a": 15,
+   "e": 14,
+   "h": 19,
+   "k": 161,
+   "n": 15,
+   "r": 73,
+   "s": 45,
+   "t": 25,
+   "w": 8,
+   "r.shift": 2
+  },
+  "rare_quantile_n": 3,
+  "rare_keys": [
+   "r.shift",
+   "w",
+   "e"
+  ],
+  "replacement_weights": {
+   "a": 0.042492917847025496,
+   "h": 0.053824362606232294,
+   "k": 0.45609065155807366,
+   "n": 0.042492917847025496,
+   "r": 0.20679886685552407,
+   "s": 0.1274787535410765,
+   "t": 0.0708215297450425
+  },
+  "weighting": "frequency",
+  "canonical_token_spelling": "base id or base.shift"
+ },
+ "adjacency": [
+  {
+   "a": "a",
+   "b": "s",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "e",
+   "b": "r",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "e",
+   "b": "w",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "r",
+   "b": "e",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "r",
+   "b": "t",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "r",
+   "b": "r.shift",
+   "cost": 0.0,
+   "live": true
+  },
+  {
+   "a": "s",
+   "b": "a",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "s",
+   "b": "w",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "t",
+   "b": "r",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "w",
+   "b": "e",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "w",
+   "b": "s",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "r.shift",
+   "b": "r",
+   "cost": 0.0,
+   "live": true
+  }
+ ],
+ "evaluation_only": [
+  {
+   "a": "q",
+   "b": "1",
+   "surface": "onscreen",
+   "live": false,
+   "note": "evaluation-only boundary shape ㅂ→1; not a live word-key transition (FE2/FE4/FE5/FE18)"
+  },
+  {
+   "a": "b",
+   "b": "space",
+   "surface": "onscreen",
+   "live": false,
+   "note": "evaluation-only boundary shape ㅠ→space; not a live word-key transition (FE2/FE4/FE5/FE18)"
+  }
+ ],
+ "definition": {
+  "source": "synthetic fixture sentences",
+  "exclusions": "held-out documents excluded; no personal text",
+  "basis": "explicit symmetric data rows; the engine reads the table, not geometry"
+ }
+}

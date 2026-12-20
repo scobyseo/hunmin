@@ -1,0 +1,237 @@
+{
+ "schema": "hunmin.candidate-error/1",
+ "version": 1,
+ "identity": {
+  "surface": "physical",
+  "layout": "sin3-p2-basic",
+  "model_version": "fixture/1",
+  "threshold": 1.0,
+  "normaliser": 1.25
+ },
+ "geometry": {
+  "source": "US-QWERTY key-centre distance extended to punctuation rows, / 1.25",
+  "threshold": 1.0,
+  "normaliser": 1.25
+ },
+ "alphabet": [
+  "/",
+  "b",
+  "c",
+  "f",
+  "h",
+  "i",
+  "k",
+  "l",
+  "n",
+  "u",
+  "v"
+ ],
+ "error_classes": {
+  "substitution": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0
+  },
+  "transposition": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0
+  },
+  "omission": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0
+  },
+  "doubling": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0
+  },
+  "rare_key_recall": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0
+  },
+  "boundary_literal": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0,
+   "live": false
+  }
+ },
+ "rare_key_recall": {
+  "definition": "lowest ceil(0.25 * 11) = 3 keys by training-split key frequency (ties by token spelling)",
+  "total_key_occurrences": 379,
+  "counts": {
+   "/": 19,
+   "b": 15,
+   "c": 3,
+   "f": 161,
+   "h": 45,
+   "i": 15,
+   "k": 74,
+   "l": 5,
+   "n": 25,
+   "u": 14,
+   "v": 3
+  },
+  "rare_quantile_n": 3,
+  "rare_keys": [
+   "c",
+   "v",
+   "l"
+  ],
+  "replacement_weights": {
+   "/": 0.051630434782608696,
+   "b": 0.04076086956521739,
+   "f": 0.4375,
+   "h": 0.12228260869565218,
+   "i": 0.04076086956521739,
+   "k": 0.20108695652173914,
+   "n": 0.06793478260869565,
+   "u": 0.03804347826086957
+  },
+  "weighting": "frequency",
+  "canonical_token_spelling": "base id or base.shift"
+ },
+ "adjacency": [
+  {
+   "a": "b",
+   "b": "h",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "b",
+   "b": "n",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "b",
+   "b": "v",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "c",
+   "b": "f",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "c",
+   "b": "v",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "f",
+   "b": "c",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "f",
+   "b": "v",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "h",
+   "b": "b",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "h",
+   "b": "n",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "h",
+   "b": "u",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "i",
+   "b": "k",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "i",
+   "b": "u",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "k",
+   "b": "i",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "k",
+   "b": "l",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "l",
+   "b": "k",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "n",
+   "b": "b",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "n",
+   "b": "h",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "u",
+   "b": "h",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "u",
+   "b": "i",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "v",
+   "b": "b",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "v",
+   "b": "c",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "v",
+   "b": "f",
+   "cost": 0.894427191,
+   "live": true
+  }
+ ],
+ "evaluation_only": [],
+ "definition": {
+  "source": "synthetic fixture sentences",
+  "exclusions": "held-out documents excluded; no personal text",
+  "basis": "explicit symmetric data rows; the engine reads the table, not geometry"
+ }
+}

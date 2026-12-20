@@ -4,8 +4,11 @@
 Exit != 0 on any error. Warnings are advisory. Contract: docs/SPEC-SCHEMA.md.
 """
 import json
+import math
 import re
+import struct
 import sys
+import unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -454,7 +457,7 @@ def check_modes(directory: Path, vfile: V):
 # directory must carry a LICENSE.md beside the data, and a provenance record
 # -- either meta.json (the structured form) or a "## Source" section in the
 # licence file (the form the pre-FE14 dictionaries used).
-DATA_DIRS = ("compose", "hanja", "idioms", "krdict", "layouts", "modes")
+DATA_DIRS = ("candidate", "compose", "hanja", "idioms", "krdict", "layouts", "modes")
 META_KEYS = {"what", "generator", "source", "method", "counts", "licence",
              "does_not_represent"}
 
@@ -487,10 +490,485 @@ def check_terms(data: Path, vfile: V):
                       "'## Source' section in LICENSE.md")
 
 
+
+# ------------------------------------------------------------------ candidate/
+# FE24 shared candidate data (docs/DESIGN-CANDIDATE-MODEL.md §4.3). Mechanical,
+# no scoring and no engine inference; validates the file formats, canonical key
+# tokens against the layout data, symmetry, profiles and provenance fields.
+
+CANDIDATE_CLASSES = {"substitution", "transposition", "omission", "doubling",
+                     "rare_key_recall", "boundary_literal"}
+CANDIDATE_BOUNDS = ("candidate_max_word_keys", "candidate_max_variants",
+                    "short_prefix_keys", "prefix_top_m", "prefix_heap_extra",
+                    "prefix_scan_cap", "context_top_k", "correction_pool_cap",
+                    "extra_key_cost")
+CANDIDATE_US_BASE = "`1234567890-=[]\\;',./"
+CANDIDATE_US_SHIFT = "~!@#$%^&*()_+{}|:\"<>?"
+
+
+def _cand_layouts(data: Path):
+    """layout id -> set of base schema key ids from data/layouts/*.json."""
+    out = {}
+    layout_dir = data / "layouts"
+    if not layout_dir.is_dir():
+        # A fixture data root may hold only candidate/; the authoritative layout
+        # data still lives in the tree, so read it from there rather than
+        # duplicating layout JSON beside the fixture.
+        layout_dir = Path(__file__).resolve().parent.parent / "libhunmin" / "data" / "layouts"
+    for p in sorted(layout_dir.glob("*.json")):
+        if p.name == "meta.json":
+            continue
+        try:
+            d = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if isinstance(d, dict) and isinstance(d.get("keys"), dict):
+            out[d.get("id", p.stem)] = set(k for k in d["keys"] if len(k) == 1)
+    return out
+
+
+def _cand_token(text, layout_keys, allow_space_eval=False):
+    if not isinstance(text, str) or not text:
+        return None
+    if allow_space_eval and text == "space":
+        return 0
+    shift = False
+    body = text
+    if body.endswith(".shift"):
+        shift = True
+        body = body[:-6]
+    if len(body) != 1:
+        return None
+    ch = body
+    if "A" <= ch <= "Z":
+        shift = True
+        ch = ch.lower()
+    if ch not in layout_keys:
+        return None
+    if not (ch.isalpha() and ch.islower() or ch.isdigit() or ch in CANDIDATE_US_BASE):
+        return None
+    tok = ord(ch) | (0x80 if shift else 0)
+    return tok
+
+
+def _read_bin(path: Path):
+    return path.read_bytes()
+
+
+def _u32(b, o):
+    return struct.unpack_from("<I", b, o)[0]
+
+
+def _u64(b, o):
+    return struct.unpack_from("<Q", b, o)[0]
+
+
+def check_candidate(directory: Path, vfile: V, data_root: Path):
+    if not directory.is_dir():
+        return
+    layouts = _cand_layouts(data_root)
+    vfile.data = "candidate/meta.json"
+    try:
+        meta = json.loads((directory / "meta.json").read_text(encoding="utf-8"))
+    except Exception as e:
+        vfile.err(f"meta.json: missing or invalid: {e}")
+        return
+    if not isinstance(meta, dict):
+        vfile.err("meta.json: must be an object")
+        return
+    for key in ("model_version", "method", "counts", "verification"):
+        if key not in meta:
+            vfile.err(f"meta.json: missing {key!r}")
+    if not isinstance(meta.get("model_version"), str) or not meta.get("model_version"):
+        vfile.err("meta.json: model_version must be a non-empty string")
+    ver = meta.get("verification")
+    if not isinstance(ver, dict) or ver.get("replay_verified") is not True:
+        vfile.err("meta.json: verification.replay_verified must be true (builder replay gate)")
+
+    # ---- lexicon.bin ----
+    vfile.data = "candidate/lexicon.bin"
+    lex_path = directory / "lexicon.bin"
+    if not lex_path.is_file():
+        vfile.err("missing lexicon.bin")
+        return
+    try:
+        b = _read_bin(lex_path)
+        if len(b) < 8 or b[:8] != b"HMLEX001":
+            raise ValueError("bad magic")
+        off = 8
+        ver_v = _u32(b, off); off += 4
+        if ver_v != 1:
+            raise ValueError(f"unsupported version {ver_v}")
+        nw = _u32(b, off); off += 4
+        total = _u64(b, off); off += 8
+        if nw == 0 or nw > 5000000:
+            raise ValueError("bad word count")
+        words = []
+        freqs = []
+        for i in range(nw):
+            ln = _u32(b, off); off += 4
+            if ln == 0 or off + ln + 4 > len(b):
+                raise ValueError(f"word[{i}] truncated")
+            try:
+                w = b[off:off + ln].decode("utf-8")
+            except UnicodeDecodeError as e:
+                raise ValueError(f"word[{i}] bad utf-8: {e}")
+            off += ln
+            f = _u32(b, off); off += 4
+            if f == 0:
+                raise ValueError(f"word[{i}] frequency must be positive")
+            if not re.fullmatch(r"[\uac00-\ud7a3]+", w):
+                raise ValueError(f"word[{i}] {w!r} is not Hangul syllables")
+            if unicodedata.normalize("NFC", w) != w:
+                raise ValueError(f"word[{i}] {w!r} is not NFC")
+            if words and w <= words[-1]:
+                raise ValueError(f"word[{i}] {w!r} not sorted/unique after {words[-1]!r}")
+            words.append(w); freqs.append(f)
+        if total != sum(freqs):
+            raise ValueError("total_freq does not equal sum of frequencies")
+        ntop = _u32(b, off); off += 4
+        if ntop > nw or off + 4 * ntop > len(b):
+            raise ValueError("bad unigram_top")
+        top = [_u32(b, off + 4 * i) for i in range(ntop)]
+        off += 4 * ntop
+        if any(x >= nw for x in top):
+            raise ValueError("unigram_top id out of range")
+        nbi = _u32(b, off); off += 4
+        if nbi > 5000000:
+            raise ValueError("too many bigram contexts")
+        prev_prev = -1
+        for i in range(nbi):
+            prev = _u32(b, off); tot = _u32(b, off + 4); dist = _u32(b, off + 8); off += 12
+            if prev >= nw or tot == 0 or dist == 0 or dist > nw or prev <= prev_prev:
+                raise ValueError(f"bigram context[{i}] invalid/unsorted")
+            prev_prev = prev
+            last_w = -1
+            s = 0
+            for j in range(dist):
+                if off + 8 > len(b):
+                    raise ValueError("bigram pair truncated")
+                wid = _u32(b, off); cnt = _u32(b, off + 4); off += 8
+                if wid >= nw or cnt == 0 or wid <= last_w:
+                    raise ValueError(f"bigram pair[{i},{j}] invalid/unsorted")
+                last_w = wid; s += cnt
+            if s != tot:
+                raise ValueError(f"bigram context[{i}] total mismatch")
+        ntri = _u32(b, off); off += 4
+        if ntri > 5000000:
+            raise ValueError("too many trigram contexts")
+        prev_key = None
+        for i in range(ntri):
+            if off + 16 > len(b):
+                raise ValueError("trigram header truncated")
+            a = _u32(b, off); bb = _u32(b, off + 4); tot = _u32(b, off + 8); dist = _u32(b, off + 12)
+            off += 16
+            if a >= nw or bb >= nw or tot == 0 or dist == 0 or dist > nw:
+                raise ValueError(f"trigram context[{i}] invalid")
+            key = (a, bb)
+            if prev_key is not None and key <= prev_key:
+                raise ValueError(f"trigram context[{i}] unsorted")
+            prev_key = key
+            last_w = -1
+            s = 0
+            for j in range(dist):
+                if off + 8 > len(b):
+                    raise ValueError("trigram pair truncated")
+                wid = _u32(b, off); cnt = _u32(b, off + 4); off += 8
+                if wid >= nw or cnt == 0 or wid <= last_w:
+                    raise ValueError(f"trigram pair[{i},{j}] invalid/unsorted")
+                last_w = wid; s += cnt
+            if s != tot:
+                raise ValueError(f"trigram context[{i}] total mismatch")
+        if off != len(b):
+            raise ValueError("trailing bytes")
+        counts_obj = meta.get("counts")
+        counts: dict = counts_obj if isinstance(counts_obj, dict) else {}
+        if isinstance(counts.get("words"), int) and counts["words"] != nw:
+            vfile.err(f"meta counts.words {counts['words']} != lexicon words {nw}")
+    except Exception as e:
+        vfile.err(f"lexicon.bin: {e}")
+        return
+
+    # ---- ranking.json ----
+    vfile.data = "candidate/ranking.json"
+    profiles = {}
+    try:
+        rk = json.loads((directory / "ranking.json").read_text(encoding="utf-8"))
+        if not isinstance(rk, dict) or rk.get("schema") != "hunmin.candidate-ranking/1":
+            raise ValueError("bad schema")
+        profs = rk.get("profiles")
+        if not isinstance(profs, list) or not profs:
+            raise ValueError("profiles must be a non-empty list")
+        for i, p in enumerate(profs):
+            if not isinstance(p, dict):
+                raise ValueError(f"profile[{i}] must be object")
+            surf = p.get("surface"); lay = p.get("layout"); kind = p.get("kind")
+            if surf not in ("physical", "onscreen"):
+                raise ValueError(f"profile[{i}] bad surface {surf!r}")
+            if kind not in ("completion", "correction"):
+                raise ValueError(f"profile[{i}] bad kind {kind!r}")
+            if lay not in layouts:
+                vfile.err(f"profile[{i}] layout {lay!r} does not exist in data/layouts")
+            key = (surf, lay, kind)
+            if key in profiles:
+                raise ValueError(f"duplicate profile {key}")
+            w = p.get("weights")
+            if not isinstance(w, dict) or set(w) != {"context", "frequency", "recent", "edit_cost"}:
+                raise ValueError(f"profile[{i}] weights keys invalid")
+            for fk, fv in w.items():
+                if not isinstance(fv, (int, float)) or not math.isfinite(fv):
+                    raise ValueError(f"profile[{i}] weight {fk} not finite")
+            pw = p.get("provider_weights")
+            if not isinstance(pw, dict) or set(pw) != {"context", "frequency", "recent", "edit_cost"}:
+                raise ValueError(f"profile[{i}] provider_weights keys invalid")
+            for fk, fv in pw.items():
+                if not isinstance(fv, (int, float)) or not math.isfinite(fv):
+                    raise ValueError(f"profile[{i}] provider weight {fk} not finite")
+            bd = p.get("bounds")
+            if not isinstance(bd, dict):
+                raise ValueError(f"profile[{i}] missing bounds")
+            for bk in CANDIDATE_BOUNDS:
+                if bk not in bd or not isinstance(bd[bk], (int, float)) or not math.isfinite(bd[bk]):
+                    raise ValueError(f"profile[{i}] bound {bk} missing/non-finite")
+                if bd[bk] < 0:
+                    raise ValueError(f"profile[{i}] bound {bk} negative")
+            if bd["candidate_max_word_keys"] < 1 or bd["candidate_max_variants"] < 1:
+                raise ValueError(f"profile[{i}] positive bounds invalid")
+            if bd["short_prefix_keys"] > 3 or bd["prefix_top_m"] < 1:
+                raise ValueError(f"profile[{i}] prefix bounds invalid")
+            profiles[key] = p
+    except Exception as e:
+        vfile.err(f"ranking.json: {e}")
+        return
+
+    # ---- keys-<layout>.bin ----
+    vfile.data = "candidate/"
+    key_files = sorted(directory.glob("keys-*.bin"))
+    key_layouts = set()
+    for kp in key_files:
+        layout_id = kp.name[len("keys-"):-len(".bin")]
+        vfile.data = f"candidate/{kp.name}"
+        key_layouts.add(layout_id)
+        if layout_id not in layouts:
+            vfile.err(f"layout {layout_id!r} does not exist in data/layouts")
+            continue
+        lkeys = layouts[layout_id]
+        try:
+            kb = _read_bin(kp)
+            if len(kb) < 8 or kb[:8] != b"HMKEY001":
+                raise ValueError("bad magic")
+            off = 8
+            ver_k = _u32(kb, off); off += 4
+            if ver_k != 1:
+                raise ValueError(f"unsupported version {ver_k}")
+            lid_len = _u32(kb, off); off += 4
+            if off + lid_len > len(kb):
+                raise ValueError("layout id truncated")
+            lid = kb[off:off + lid_len].decode("utf-8"); off += lid_len
+            if lid != layout_id:
+                raise ValueError(f"header layout {lid!r} != filename")
+            n, spk, ptm = struct.unpack_from("<III", kb, off); off += 12
+            if n == 0 or n > nw:
+                raise ValueError(f"bad entry count {n}")
+            entries = []
+            seen_words = set()
+            prev_key = None
+            for i in range(n):
+                if off + 1 > len(kb):
+                    raise ValueError(f"entry[{i}] truncated")
+                kl = kb[off]; off += 1
+                if kl == 0 or kl > 64 or off + kl + 4 > len(kb):
+                    raise ValueError(f"entry[{i}] bad key length {kl}")
+                key = bytes(kb[off:off + kl]); off += kl
+                wid = _u32(kb, off); off += 4
+                if wid >= nw:
+                    raise ValueError(f"entry[{i}] word_id {wid} out of range")
+                if wid in seen_words:
+                    raise ValueError(f"entry[{i}] duplicate word_id {wid}")
+                seen_words.add(wid)
+                if prev_key is not None and key <= prev_key:
+                    raise ValueError(f"entry[{i}] key bytes not sorted/unique")
+                prev_key = key
+                for tok in key:
+                    base = chr(tok & 0x7F)
+                    if not ((base.islower() and base.isalpha()) or base.isdigit() or base in CANDIDATE_US_BASE):
+                        raise ValueError(f"entry[{i}] token byte 0x{tok:02x} not a schema key id")
+                    if base not in lkeys:
+                        raise ValueError(f"entry[{i}] token base {base!r} not in layout keys")
+                entries.append((key, wid))
+            nshort = _u32(kb, off); off += 4
+            if nshort > 5000:
+                raise ValueError("too many short prefix lists")
+            prev_list = None
+            for i in range(nshort):
+                if off + 1 > len(kb):
+                    raise ValueError("short list truncated")
+                plen = kb[off]; off += 1
+                if plen > spk or off + plen + 4 > len(kb):
+                    raise ValueError(f"short list[{i}] bad prefix length")
+                pref = bytes(kb[off:off + plen]); off += plen
+                cnt = _u32(kb, off); off += 4
+                if cnt > n or off + 4 * cnt > len(kb):
+                    raise ValueError(f"short list[{i}] bad count")
+                idxs = [_u32(kb, off + 4 * j) for j in range(cnt)]
+                off += 4 * cnt
+                if prev_list is not None and (plen, pref) <= prev_list:
+                    raise ValueError(f"short list[{i}] unsorted/duplicate")
+                prev_list = (plen, pref)
+                for idx in idxs:
+                    if idx >= n:
+                        raise ValueError(f"short list[{i}] index out of range")
+                    if entries[idx][0][:plen] != pref:
+                        raise ValueError(f"short list[{i}] index prefix mismatch")
+            if off != len(kb):
+                raise ValueError("trailing bytes")
+        except Exception as e:
+            vfile.err(f"{kp.name}: {e}")
+
+    # ---- error-<surface>-<layout>.json ----
+    error_pairs = set()
+    for ep in sorted(directory.glob("error-*.json")):
+        stem = ep.name[len("error-"):-len(".json")]
+        surface, _, layout_id = stem.partition("-")
+        vfile.data = f"candidate/{ep.name}"
+        if surface not in ("physical", "onscreen"):
+            vfile.err(f"bad surface in filename {ep.name}")
+            continue
+        if layout_id not in layouts:
+            vfile.err(f"layout {layout_id!r} does not exist in data/layouts")
+            continue
+        lkeys = layouts[layout_id]
+        try:
+            ed = json.loads(ep.read_text(encoding="utf-8"))
+            if not isinstance(ed, dict) or ed.get("schema") != "hunmin.candidate-error/1":
+                raise ValueError("bad schema")
+            ident = ed.get("identity")
+            if not isinstance(ident, dict) or ident.get("surface") != surface or ident.get("layout") != layout_id:
+                raise ValueError("identity surface/layout mismatch")
+            thr = ident.get("threshold")
+            if not isinstance(thr, (int, float)) or not math.isfinite(thr) or thr <= 0:
+                raise ValueError("identity.threshold must be positive finite")
+            if not isinstance(ident.get("model_version"), str) or not ident.get("model_version"):
+                raise ValueError("identity.model_version must be non-empty string")
+            alpha = ed.get("alphabet")
+            if not isinstance(alpha, list) or not alpha:
+                raise ValueError("alphabet must be a non-empty list")
+            alpha_toks = set()
+            for a in alpha:
+                tok = _cand_token(a, lkeys)
+                if tok is None:
+                    raise ValueError(f"alphabet token {a!r} is not canonical/present in layout")
+                if tok in alpha_toks:
+                    raise ValueError(f"duplicate alphabet token {a!r}")
+                alpha_toks.add(tok)
+            classes = ed.get("error_classes")
+            if not isinstance(classes, dict):
+                raise ValueError("error_classes missing")
+            for cname in CANDIDATE_CLASSES:
+                c = classes.get(cname)
+                if not isinstance(c, dict):
+                    raise ValueError(f"error class {cname!r} missing")
+                if not isinstance(c.get("enabled"), bool):
+                    raise ValueError(f"class {cname} enabled must be bool")
+                cost = c.get("cost"); prior = c.get("prior")
+                if not isinstance(cost, (int, float)) or not math.isfinite(cost) or cost < 0:
+                    raise ValueError(f"class {cname} cost invalid")
+                if not isinstance(prior, (int, float)) or not math.isfinite(prior) or prior <= 0:
+                    raise ValueError(f"class {cname} prior invalid")
+            rare = ed.get("rare_key_recall")
+            if not isinstance(rare, dict):
+                raise ValueError("rare_key_recall missing")
+            rkeys = rare.get("rare_keys")
+            if not isinstance(rkeys, list):
+                raise ValueError("rare_keys must be a list")
+            rset = set()
+            for r in rkeys:
+                tok = _cand_token(r, lkeys)
+                if tok is None or tok not in alpha_toks:
+                    raise ValueError(f"rare key {r!r} invalid or not in alphabet")
+                if tok in rset:
+                    raise ValueError(f"duplicate rare key {r!r}")
+                rset.add(tok)
+            qn = math.ceil(0.25 * len(alpha_toks))
+            if len(rset) != qn:
+                vfile.err(f"rare_keys count {len(rset)} != ceil(25% of {len(alpha_toks)}) = {qn}")
+            rare_counts_obj = rare.get("counts")
+            rcounts: dict = rare_counts_obj if isinstance(rare_counts_obj, dict) else {}
+            if rcounts:
+                ranked = sorted(alpha_toks, key=lambda t: (
+                    rcounts.get(("" if t < 0x80 else "") + chr(t & 0x7F) + (".shift" if t & 0x80 else ""), 0),
+                    chr(t & 0x7F) + (".shift" if t & 0x80 else "")))
+                # only check membership when every alphabet token has a count
+                if all((chr(t & 0x7F) + (".shift" if t & 0x80 else "")) in rcounts for t in alpha_toks):
+                    want = set(ranked[:qn])
+                    if want != rset:
+                        vfile.err("rare_keys do not match the lowest quantile by counts")
+            adj = ed.get("adjacency")
+            if not isinstance(adj, list):
+                raise ValueError("adjacency must be a list")
+            edges = {}
+            for row in adj:
+                if not isinstance(row, dict):
+                    raise ValueError("adjacency row must be object")
+                a, b = row.get("a"), row.get("b")
+                cost = row.get("cost")
+                live = row.get("live", True)
+                if not isinstance(live, bool):
+                    raise ValueError("adjacency live must be bool")
+                if not isinstance(cost, (int, float)) or not math.isfinite(cost) or cost < 0:
+                    raise ValueError(f"adjacency cost invalid for {a!r}/{b!r}")
+                if not live:
+                    continue
+                ta = _cand_token(a, lkeys); tb = _cand_token(b, lkeys)
+                if ta is None or tb is None:
+                    raise ValueError(f"adjacency token live pair {a!r}/{b!r} invalid")
+                if ta not in alpha_toks or tb not in alpha_toks:
+                    raise ValueError(f"adjacency token {a!r}/{b!r} not in alphabet")
+                if ta == tb:
+                    raise ValueError("adjacency self-pair")
+                key = (ta, tb)
+                if key in edges and abs(edges[key] - cost) > 1e-6:
+                    raise ValueError(f"conflicting adjacency cost for {a!r}/{b!r}")
+                edges[key] = float(cost)
+            for (ta, tb), c in edges.items():
+                rev = edges.get((tb, ta))
+                if rev is None:
+                    raise ValueError(f"adjacency not symmetric for 0x{ta:02x}/0x{tb:02x}")
+                if abs(rev - c) > 1e-6:
+                    raise ValueError(f"adjacency asymmetric cost for 0x{ta:02x}/0x{tb:02x}")
+            ev = ed.get("evaluation_only")
+            if ev is not None:
+                if not isinstance(ev, list):
+                    raise ValueError("evaluation_only must be a list")
+                for row in ev:
+                    if not isinstance(row, dict) or row.get("live") is not False:
+                        raise ValueError("evaluation_only rows must set live:false")
+                    _cand_token(row.get("a"), lkeys, allow_space_eval=True)
+                    _cand_token(row.get("b"), lkeys, allow_space_eval=True)
+            error_pairs.add((surface, layout_id))
+        except Exception as e:
+            vfile.err(f"{ep.name}: {e}")
+
+    # every served (surface, layout) has both kind profiles, and every layout
+    # index has a matching error model for at least one surface
+    for (surface, layout_id) in sorted(error_pairs):
+        for kind in ("completion", "correction"):
+            if (surface, layout_id, kind) not in profiles:
+                vfile.err(f"ranking.json missing profile ({surface}, {layout_id}, {kind})")
+    for key in sorted(profiles):
+        surf, lay, kind = key
+        if (surf, lay) not in error_pairs:
+            vfile.err(f"ranking profile {key} has no matching error-{surf}-{lay}.json")
+    for layout_id in sorted(key_layouts):
+        if not any(l == layout_id for (_, l) in error_pairs):
+            vfile.err(f"keys-{layout_id}.bin has no error model (layout is not served)")
+
+
 def main():
     data = Path(sys.argv[1] if len(sys.argv) > 1 else "libhunmin/data")
     vfile = V(data)
     check_terms(data, vfile)
+    check_candidate(data / "candidate", vfile, data)
     compose_ids = set()
     for p in sorted((data / "compose").glob("*.json")):
         if p.name == "meta.json":
