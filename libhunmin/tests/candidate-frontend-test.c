@@ -412,6 +412,34 @@ int main(void) {
     }
     cleanup_state();
 
+    /* 4b. Configured selection key: HUNMIN_KEY_CANDIDATE_SELECT handle/stale reclassify. */
+    fresh_state("selectkey");
+    {
+        hunmin_buffered_preedit *l = make_layer(ctx, HUNMIN_COMMIT_AT_BOUNDARY);
+        FakeHost fake;
+        hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 1, 0, 0);
+        CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare");
+        CHECK(hunmin_buffered_preedit_set_option(l, "candidate_select_key", ';'), "select key option");
+        type_keys(cf, l, &fake, "kf");
+        CHECK(hunmin_candidate_frontend_candidates_open(cf) == 1, "open before select key");
+        hunmin_key_event ev;
+        memset(&ev, 0, sizeof ev);
+        ev.id = HUNMIN_KEY_TEXT;
+        ev.base = ';';
+        ev.candidates_open = 1;
+        CHECK(hunmin_buffered_preedit_classify(l, &ev) == HUNMIN_KEY_CANDIDATE_SELECT,
+              "configured select key classified");
+        reset_fake(&fake);
+        CHECK(hunmin_candidate_frontend_handle_select_key(cf) == 1, "select key chooses");
+        CHECK(strcmp(fake.delivered, "가") == 0, "select key commits row 0: %s", fake.delivered);
+        CHECK(hunmin_candidate_frontend_handle_select_key(cf) == 0, "second select is stale");
+        ev.candidates_open = hunmin_candidate_frontend_candidates_open(cf);
+        CHECK(hunmin_buffered_preedit_classify(l, &ev) != HUNMIN_KEY_CANDIDATE_SELECT,
+              "stale reclassify does not bypass classifier");
+        free_cf_layer(cf, l);
+    }
+    cleanup_state();
+
     /* 5. Syllable-unit choose span and empty suffix. */
     fresh_state("choose_syllable");
     SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
@@ -715,6 +743,34 @@ int main(void) {
         CHECK(hunmin_candidate_process_reset_files_only() == 0, "reset files only");
         CHECK(!file_exists("suggestion-key") && !file_exists("suggestion-ring"),
               "reset while OFF deletes files");
+    }
+    cleanup_state();
+
+    /* 11b. Process reset nonce coordinator clears every live state at once. */
+    fresh_state("nonce");
+    {
+        SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
+        hunmin_suggestion_frontend_set_opt_in(0);
+        CHECK(hunmin_candidate_process_handle_reset_nonce(10, 1) == 0, "startup baseline");
+        hunmin_buffered_preedit *l1 = make_layer(ctx, HUNMIN_COMMIT_AT_BOUNDARY);
+        hunmin_buffered_preedit *l2 = make_layer(ctx, HUNMIN_COMMIT_AT_BOUNDARY);
+        FakeHost f1, f2;
+        hunmin_candidate_frontend *c1 = make_cf("fcitx5", &f1, l1, 1, 1, 0, 1);
+        hunmin_candidate_frontend *c2 = make_cf("ibus", &f2, l2, 1, 1, 0, 1);
+        CHECK(hunmin_candidate_frontend_prepare(c1) == 1, "prepare 1");
+        CHECK(hunmin_candidate_frontend_prepare(c2) == 1, "prepare 2");
+        type_keys(c1, l1, &f1, "kf");
+        type_keys(c2, l2, &f2, "kf");
+        CHECK(hunmin_candidate_frontend_candidates_open(c1), "state1 open before nonce");
+        CHECK(hunmin_candidate_frontend_candidates_open(c2), "state2 open before nonce");
+        CHECK(file_exists("suggestion-ring"), "ring exists before nonce reset");
+        CHECK(hunmin_candidate_process_handle_reset_nonce(11, 0) == 1, "newer nonce resets");
+        CHECK(hunmin_candidate_view_count(hunmin_candidate_frontend_view(c1)) == 0, "state1 cleared");
+        CHECK(hunmin_candidate_view_count(hunmin_candidate_frontend_view(c2)) == 0, "state2 cleared");
+        CHECK(!file_exists("suggestion-key") && !file_exists("suggestion-ring"), "nonce reset deleted files");
+        CHECK(hunmin_candidate_process_handle_reset_nonce(11, 0) == 0, "same nonce does not repeat");
+        free_cf_layer(c1, l1);
+        free_cf_layer(c2, l2);
     }
     cleanup_state();
 

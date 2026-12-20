@@ -13,7 +13,7 @@
 # developer's own ~/.config/dconf/user (measured, docs/OPTIONS-MEASURED.md
 # §IBC-5) — so the round-trip lives in one process and the persistence case
 # belongs to CI.
-set(HUNMIN_IBUS_TEST_ENV "HUNMIN_DATA_PATH=${CMAKE_SOURCE_DIR}/libhunmin/data")
+set(HUNMIN_IBUS_TEST_ENV "HUNMIN_DATA_PATH=${CMAKE_SOURCE_DIR}/libhunmin/data:${CMAKE_SOURCE_DIR}/libhunmin/tests/fixtures/candidate")
 if(GLIB_COMPILE_SCHEMAS)
   list(APPEND HUNMIN_IBUS_TEST_ENV
        "GSETTINGS_BACKEND=memory"

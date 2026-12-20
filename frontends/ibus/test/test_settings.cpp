@@ -72,6 +72,11 @@ class SettingsTest : public ::testing::Test {
         g_settings_reset(gs_, "commit-unit");
         g_settings_reset(gs_, "autoswitch");
         g_settings_reset(gs_, "switch-keys");
+        g_settings_reset(gs_, "candidate-enabled");
+        g_settings_reset(gs_, "candidate-max");
+        g_settings_reset(gs_, "candidate-min-margin-milli");
+        g_settings_reset(gs_, "offer-record");
+        g_settings_reset(gs_, "offer-reset-nonce");
         ASSERT_EQ(hunmin_ibus_settings_apply(settings_, state_), 0);
     }
 
@@ -356,6 +361,25 @@ TEST_F(SettingsTest, AChangeReachesTheRunningEngine) {
     EXPECT_EQ(fired, 1);
     EXPECT_EQ(hunmin_ibus_settings_apply(settings_, state_), 0);
     EXPECT_STREQ(hunmin_state_hangul_layout_id(state_), "dubeolsik");
+}
+
+
+/* FE24/FE25 config rows: schema defaults, storage round trip, and the stored
+ * opt-in/nonce observed by the engine process. */
+TEST_F(SettingsTest, CandidateAndOfferRowsRoundTrip) {
+    EXPECT_TRUE(g_settings_get_boolean(gs_, "candidate-enabled"));
+    EXPECT_EQ(1, g_settings_get_int(gs_, "candidate-max"));
+    EXPECT_EQ(0, g_settings_get_int(gs_, "candidate-min-margin-milli"));
+    EXPECT_FALSE(g_settings_get_boolean(gs_, "offer-record"));
+    EXPECT_EQ(0u, g_settings_get_uint(gs_, "offer-reset-nonce"));
+    ASSERT_TRUE(g_settings_set_boolean(gs_, "candidate-enabled", FALSE));
+    ASSERT_TRUE(g_settings_set_int(gs_, "candidate-max", 3));
+    ASSERT_TRUE(g_settings_set_int(gs_, "candidate-min-margin-milli", 500));
+    ASSERT_TRUE(g_settings_set_boolean(gs_, "offer-record", TRUE));
+    ASSERT_TRUE(g_settings_set_uint(gs_, "offer-reset-nonce", 7));
+    ASSERT_EQ(0, hunmin_ibus_settings_apply(settings_, state_));
+    EXPECT_TRUE(hunmin_ibus_settings_offer_record(settings_));
+    EXPECT_EQ(7u, hunmin_ibus_settings_offer_reset_nonce(settings_));
 }
 
 } // namespace

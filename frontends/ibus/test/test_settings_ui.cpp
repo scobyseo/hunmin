@@ -62,6 +62,11 @@ class SettingsUiTest : public ::testing::Test {
         g_settings_reset(gs_, "commit-unit");
         g_settings_reset(gs_, "autoswitch");
         g_settings_reset(gs_, "switch-keys");
+        g_settings_reset(gs_, "candidate-enabled");
+        g_settings_reset(gs_, "candidate-max");
+        g_settings_reset(gs_, "candidate-min-margin-milli");
+        g_settings_reset(gs_, "offer-record");
+        g_settings_reset(gs_, "offer-reset-nonce");
     }
 
     /* The core's answer, which the picker must be a view of. */
@@ -196,6 +201,23 @@ TEST_F(SettingsUiTest, RemovingAKeyWritesTheShortenedList) {
     hunmin_ibus_ui_remove_key_at(ui_, 0);
     EXPECT_EQ(StoredKeys().size(), before - 1);
     EXPECT_EQ(KeyRows(), before - 1);
+}
+
+
+TEST_F(SettingsUiTest, CandidateRowsReadAndWriteTheStoreAndResetBumpsNonce) {
+    ASSERT_NE(nullptr, hunmin_ibus_ui_candidate_enabled(ui_));
+    ASSERT_NE(nullptr, hunmin_ibus_ui_candidate_max(ui_));
+    ASSERT_NE(nullptr, hunmin_ibus_ui_candidate_min_margin(ui_));
+    ASSERT_NE(nullptr, hunmin_ibus_ui_offer_record(ui_));
+    ASSERT_NE(nullptr, hunmin_ibus_ui_offer_reset(ui_));
+    EXPECT_TRUE(gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(hunmin_ibus_ui_candidate_enabled(ui_))));
+    EXPECT_EQ(1, gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(hunmin_ibus_ui_candidate_max(ui_))));
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(hunmin_ibus_ui_candidate_max(ui_)), 4);
+    EXPECT_EQ(4, g_settings_get_int(gs_, "candidate-max"));
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(hunmin_ibus_ui_offer_record(ui_)), TRUE);
+    EXPECT_TRUE(g_settings_get_boolean(gs_, "offer-record"));
+    gtk_button_clicked(GTK_BUTTON(hunmin_ibus_ui_offer_reset(ui_)));
+    EXPECT_EQ(1u, g_settings_get_uint(gs_, "offer-reset-nonce"));
 }
 
 } // namespace

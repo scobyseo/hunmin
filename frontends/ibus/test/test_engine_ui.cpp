@@ -926,4 +926,33 @@ TEST_F(IbusUiTest, CapsLockBlocksTheSymbolTier) {
     EXPECT_EQ(captured_.commits.back(), "ㅇµ");
 }
 
+
+/* FE24 candidates ride the one lookup table surface (page 9 ceiling), with
+ * empty auxiliary detail, and Return commits the highlighted row. */
+TEST_F(IbusUiTest, Fe24CandidatesRideTheOneLookupTable) {
+    hunmin_state *state = hunmin_ibus_engine_state(HUNMIN_IBUS_ENGINE(engine_));
+    ASSERT_NE(nullptr, state);
+    ASSERT_TRUE(hunmin_state_set_layouts(state, "sin3-p2-basic", "us-qwerty"));
+    hunmin_state_set_candidate_options(state, 1, 2, 0, 0);
+    captured_.tables.clear();
+    captured_.aux.clear();
+    captured_.commits.clear();
+    Type("kf");
+    ASSERT_FALSE(captured_.tables.empty());
+    const auto &table = captured_.tables.back();
+    EXPECT_TRUE(table.visible);
+    EXPECT_EQ(table.page_size, 9u);
+    ASSERT_GE(table.candidates.size(), 1u);
+    EXPECT_EQ(table.candidates[0], "가");
+    ASSERT_FALSE(captured_.aux.empty());
+    EXPECT_FALSE(captured_.aux.back().visible);
+    EXPECT_TRUE(captured_.aux.back().text.empty());
+    EXPECT_TRUE(Key(IBUS_KEY_Down));
+    const int hides_before = captured_.hides;
+    EXPECT_TRUE(Key(IBUS_KEY_Return));
+    ASSERT_FALSE(captured_.commits.empty());
+    EXPECT_FALSE(captured_.commits.back().empty());
+    EXPECT_GT(captured_.hides, hides_before);
+}
+
 }  // namespace

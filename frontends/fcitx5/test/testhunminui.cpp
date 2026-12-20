@@ -709,6 +709,121 @@ void scheduleEvent(Instance *instance) {
             << "a password field must receive the key itself";
         FCITX_ASSERT(otherPanelOf(pic).empty()) << "a password field composed text";
 
+        // --- FE24 candidate model on the one existing candidate surface (#462).
+        {
+            auto *hunmin = instance->addonManager().addon("hunmin");
+            FCITX_ASSERT(hunmin);
+            auto cgroup = instance->inputMethodManager().currentGroup();
+            cgroup.inputMethodList().clear();
+            cgroup.inputMethodList().push_back(InputMethodGroupItem("keyboard-us"));
+            cgroup.inputMethodList().push_back(InputMethodGroupItem("hunmin").setLayout("sin3-p2-basic"));
+            cgroup.setDefaultInputMethod("");
+            instance->inputMethodManager().setGroup(cgroup);
+            auto setCfg = [&](bool enabled, int maxRows) {
+                RawConfig raw;
+                raw.setValueByPath("HangulLayout", "sin3-p2-basic");
+                raw.setValueByPath("LatinLayout", "us-qwerty");
+                raw.setValueByPath("CommitBehavior", "word");
+                raw.setValueByPath("CandidateEnabled", enabled ? "True" : "False");
+                raw.setValueByPath("CandidateMax", std::to_string(maxRows).c_str());
+                raw.setValueByPath("CandidateMinMarginMilli", "0");
+                raw.setValueByPath("OfferRecord", "True");
+                raw.setValueByPath("OfferReset", "False");
+                hunmin->setConfig(raw);
+            };
+            setCfg(true, 2);
+            auto candUuid = tf->call<ITestFrontend::createInputContext>("candapp");
+            FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(candUuid, Key("Control+space"), false));
+            auto *cic = instance->inputContextManager().findByUUID(candUuid);
+            FCITX_ASSERT(cic);
+            FCITX_ASSERT(instance->inputMethod(cic) == "hunmin");
+            tap(candUuid, Key("k"));
+            tap(candUuid, Key("f"));
+            auto clist = cic->inputPanel().candidateList();
+            FCITX_ASSERT(clist) << "FE24 candidate list did not open";
+            FCITX_ASSERT(clist->size() == 2) << "CandidateMax=2 list size " << clist->size();
+            FCITX_ASSERT(clist->candidate(0).text().toString() == "\uac00") << clist->candidate(0).text().toString();
+#ifdef HUNMIN_FCITX_CANDIDATE_COMMENT
+            FCITX_ASSERT(clist->candidate(0).comment().toString().empty());
+#endif
+            FCITX_ASSERT(clist->layoutHint() == CandidateLayoutHint::Vertical);
+#ifndef HUNMIN_FCITX_CANDIDATE_COMMENT
+            FCITX_ASSERT(cic->inputPanel().auxDown().empty()) << "FE24 left a Hanja gloss in auxDown";
+#endif
+            FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(candUuid, Key(FcitxKey_Down), false));
+            FCITX_ASSERT(clist->cursorIndex() == 1) << "Down cursor " << clist->cursorIndex();
+            FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(candUuid, Key(FcitxKey_Up), false));
+            FCITX_ASSERT(clist->cursorIndex() == 0);
+            FCITX_ASSERT(!tf->call<ITestFrontend::sendKeyEvent>(candUuid, Key(FcitxKey_Left), false))
+                << "FE24 Left must decline to the client";
+            FCITX_ASSERT(!cic->inputPanel().candidateList());
+            FCITX_ASSERT(panelOf(cic).toString() == "\uac00");
+            tap(candUuid, Key("BackSpace"));
+            tap(candUuid, Key("BackSpace"));
+            FCITX_ASSERT(panelOf(cic).toString().empty());
+            tap(candUuid, Key("k"));
+            tap(candUuid, Key("f"));
+            FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(candUuid, Key(FcitxKey_Escape), false));
+            FCITX_ASSERT(!cic->inputPanel().candidateList());
+            FCITX_ASSERT(panelOf(cic).toString() == "\uac00");
+            tap(candUuid, Key("BackSpace"));
+            tap(candUuid, Key("BackSpace"));
+            FCITX_ASSERT(panelOf(cic).toString().empty());
+            tap(candUuid, Key("k"));
+            tap(candUuid, Key("f"));
+            FCITX_ASSERT(cic->inputPanel().candidateList());
+#ifdef HUNMIN_SUGGESTION_RECORD
+            {
+                const char *stateDir = getenv("XDG_STATE_HOME");
+                FCITX_ASSERT(stateDir);
+                std::string hdir = std::string(stateDir) + "/hunmin";
+                FCITX_ASSERT(access((hdir + "/suggestion-key").c_str(), F_OK) == 0)
+                    << "FE24 offer did not create the suggestion key";
+                FCITX_ASSERT(access((hdir + "/suggestion-ring").c_str(), F_OK) == 0)
+                    << "FE24 offer did not create the suggestion ring";
+            }
+#endif
+            tf->call<ITestFrontend::pushCommitExpectation>("\uac00");
+            FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(candUuid, Key(FcitxKey_Return), false));
+            FCITX_ASSERT(!cic->inputPanel().candidateList());
+            FCITX_ASSERT(panelOf(cic).toString().empty());
+
+            /* Hanja/FE24 coexist: F9 replaces the one list; F9 again closes it
+             * and FE24 resumes; an open failure is consumed and unsuspends. */
+            tap(candUuid, Key("k"));
+            tap(candUuid, Key("f"));
+            FCITX_ASSERT(cic->inputPanel().candidateList());
+            FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(candUuid, Key(FcitxKey_F9), false));
+            auto hlist = cic->inputPanel().candidateList();
+            FCITX_ASSERT(hlist && hlist->size() >= 2);
+            FCITX_ASSERT(hlist->candidate(0).text().toString() == "\uac00");
+            FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(candUuid, Key(FcitxKey_F9), false));
+            FCITX_ASSERT(!cic->inputPanel().candidateList());
+            tap(candUuid, Key("f"));
+            FCITX_ASSERT(cic->inputPanel().candidateList());
+            tap(candUuid, Key("BackSpace"));
+            tap(candUuid, Key("BackSpace"));
+            tap(candUuid, Key("BackSpace"));
+            FCITX_ASSERT(panelOf(cic).toString().empty());
+            tap(candUuid, Key("k"));
+            tap(candUuid, Key("f"));
+            tap(candUuid, Key("h"));
+            FCITX_ASSERT(cic->inputPanel().candidateList());
+            FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(candUuid, Key(FcitxKey_F9), false))
+                << "failed Hanja open is the close gesture";
+            FCITX_ASSERT(!cic->inputPanel().candidateList());
+            tap(candUuid, Key("f"));
+            FCITX_ASSERT(cic->inputPanel().candidateList()) << "FE24 stayed suspended";
+
+            /* FE18 Backspace closes; CandidateEnabled=false opens no window. */
+            tap(candUuid, Key("BackSpace"));
+            FCITX_ASSERT(!cic->inputPanel().candidateList());
+            setCfg(false, 2);
+            tap(candUuid, Key("k"));
+            tap(candUuid, Key("f"));
+            FCITX_ASSERT(!cic->inputPanel().candidateList()) << "disabled candidate window appeared";
+        }
+
         instance->deactivate();
     });
 
@@ -723,7 +838,7 @@ int main() {
         setenv("HUNMIN_SUGGESTION_ENABLED", "1", 1);
     }
 #endif
-    setenv("HUNMIN_DATA_PATH", TESTING_SOURCE_DIR "/libhunmin/data", 1);
+    setenv("HUNMIN_DATA_PATH", TESTING_SOURCE_DIR "/libhunmin/data:" TESTING_SOURCE_DIR "/libhunmin/tests/fixtures/candidate", 1);
     hunmin_test::setupTestingEnvironmentPath(TESTING_BINARY_DIR, {TEST_ADDON_DIR}, {TEST_DATA_DIR});
     char arg0[] = "testhunminui";
     char arg1[] = "--disable=all";

@@ -486,4 +486,88 @@ TEST_F(IbusStateTest, PunctuationEndsTheWord) {
     EXPECT_EQ(rec_.preedit, "");
 }
 
+
+/* FE24 candidate model presented through the one candidate surface (the
+ * shared view the lookup table reads), with the fixture physical layout. */
+TEST_F(IbusStateTest, Fe24CandidatesPresentedAndSelectedThroughState) {
+    ASSERT_TRUE(hunmin_state_set_layouts(state_, "sin3-p2-basic", "us-qwerty"));
+    hunmin_state_set_candidate_options(state_, 1, 2, 0, 0);
+    Type("kf");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    EXPECT_TRUE(rec_.list_open);
+    ASSERT_GE(hunmin_state_candidate_count(state_), 1);
+    EXPECT_LE(hunmin_state_candidate_count(state_), 2);
+    EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 0)), "가");
+    EXPECT_EQ(std::string(hunmin_state_candidate_detail(state_, 0)), "");
+    const int n = hunmin_state_candidate_count(state_);
+    if (n > 1) EXPECT_EQ(Named(HUNMIN_KEY_DOWN), 1);
+    const int chosen = hunmin_state_candidate_cursor(state_);
+    const std::string want = hunmin_state_candidate_text(state_, chosen);
+    rec_.Clear();
+    EXPECT_EQ(Named(HUNMIN_KEY_ENTER), 1);
+    EXPECT_EQ(rec_.committed, want);
+    EXPECT_EQ(rec_.preedit, "");
+    EXPECT_FALSE(rec_.list_open);
+    EXPECT_FALSE(hunmin_state_candidates_open(state_));
+}
+
+TEST_F(IbusStateTest, Fe24EscapeKeepsTextAndLeftRightDeclines) {
+    ASSERT_TRUE(hunmin_state_set_layouts(state_, "sin3-p2-basic", "us-qwerty"));
+    hunmin_state_set_candidate_options(state_, 1, 2, 0, 0);
+    Type("kf");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    EXPECT_EQ(Named(HUNMIN_KEY_LEFT), 0) << "FE24 Left declines to client";
+    EXPECT_FALSE(hunmin_state_candidates_open(state_));
+    EXPECT_TRUE(rec_.committed.empty());
+    EXPECT_EQ(rec_.preedit, "가");
+    hunmin_state_reset(state_);
+    Type("kf");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    EXPECT_EQ(Named(HUNMIN_KEY_RIGHT), 0);
+    EXPECT_FALSE(hunmin_state_candidates_open(state_));
+    hunmin_state_reset(state_);
+    Type("kf");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    rec_.Clear();
+    EXPECT_EQ(Named(HUNMIN_KEY_ESCAPE), 1);
+    EXPECT_FALSE(hunmin_state_candidates_open(state_));
+    EXPECT_TRUE(rec_.committed.empty());
+    EXPECT_EQ(rec_.preedit, "가");
+}
+
+TEST_F(IbusStateTest, Fe24HanjaCoexistAndOpenFailureUnsuspends) {
+    ASSERT_TRUE(hunmin_state_set_layouts(state_, "sin3-p2-basic", "us-qwerty"));
+    hunmin_state_set_candidate_options(state_, 1, 2, 0, 0);
+    Type("kf");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    EXPECT_EQ(hunmin_state_toggle_candidates(state_), 1);
+    EXPECT_TRUE(rec_.list_open);
+    EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 0)), "가");
+    EXPECT_EQ(Named(HUNMIN_KEY_ESCAPE), 1);
+    EXPECT_FALSE(rec_.list_open);
+    /* No Hanja entry for 가ㄴ, but FE24 has a prefix candidate: the Hanja key
+     * is the close gesture and unsuspends FE24 for the next key. */
+    hunmin_state_reset(state_);
+    Type("kfh");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    EXPECT_EQ(hunmin_state_toggle_candidates(state_), 1);
+    EXPECT_FALSE(hunmin_state_candidates_open(state_));
+    rec_.Clear();
+    Key('f');
+    EXPECT_TRUE(hunmin_state_candidates_open(state_));
+}
+
+TEST_F(IbusStateTest, Fe24FlushSettlesAndClosesWindow) {
+    ASSERT_TRUE(hunmin_state_set_layouts(state_, "sin3-p2-basic", "us-qwerty"));
+    hunmin_state_set_candidate_options(state_, 1, 2, 0, 0);
+    Type("kf");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    rec_.Clear();
+    hunmin_state_flush(state_);
+    EXPECT_EQ(rec_.committed, "가");
+    EXPECT_EQ(rec_.preedit, "");
+    EXPECT_FALSE(rec_.list_open);
+    EXPECT_FALSE(hunmin_state_candidates_open(state_));
+}
+
 }  // namespace
