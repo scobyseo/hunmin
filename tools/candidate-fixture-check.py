@@ -7,6 +7,9 @@ libhunmin/data/candidate/ (B11 licence/AI-Hub gate), checks the canonical
 token byte/spelling goldens against the fixture key indexes, runs doctor.py on
 the fixture and the evaluation tool's --selfcheck.
 """
+import argparse
+import ctypes
+import importlib.util
 import json
 import pathlib
 import struct
@@ -57,10 +60,74 @@ def read_keys(path):
     return lid, entries
 
 
+def check_core_tool_parity(lib_path, data_root, layout_data):
+    """Compare the core's live candidate top-3 with the eval tool on fixture
+    typo queries (deterministic, no prior-word context)."""
+    spec = importlib.util.spec_from_file_location("candidate_eval", ROOT / "tools" / "candidate-eval.py")
+    assert spec is not None and spec.loader is not None
+    ev = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ev)
+    L = ctypes.CDLL(str(lib_path))
+    c_void, c_char_p = ctypes.c_void_p, ctypes.c_char_p
+    L.hunmin_ctx_new.argtypes = [ctypes.POINTER(c_char_p), ctypes.c_int]
+    L.hunmin_ctx_new.restype = c_void
+    L.hunmin_ctx_free.argtypes = [c_void]
+    L.hunmin_buffered_preedit_new.argtypes = [c_void, c_char_p, c_char_p, ctypes.c_int]
+    L.hunmin_buffered_preedit_new.restype = c_void
+    L.hunmin_buffered_preedit_free.argtypes = [c_void]
+    L.hunmin_buffered_preedit_set_option.argtypes = [c_void, c_char_p, ctypes.c_int]
+    L.hunmin_buffered_preedit_set_option.restype = ctypes.c_bool
+    L.hunmin_buffered_preedit_process_key.argtypes = [c_void, ctypes.c_uint32, ctypes.c_uint32, c_void]
+    L.hunmin_buffered_preedit_process_key.restype = ctypes.c_int
+    L.hunmin_buffered_preedit_candidate_refresh.argtypes = [c_void]
+    L.hunmin_buffered_preedit_candidate_refresh.restype = ctypes.c_int
+    L.hunmin_buffered_preedit_candidate_text.argtypes = [c_void, ctypes.c_int]
+    L.hunmin_buffered_preedit_candidate_text.restype = c_char_p
+    L.hunmin_text_precompose.argtypes = [c_char_p, c_char_p, ctypes.c_size_t]
+    L.hunmin_text_precompose.restype = ctypes.c_int
+
+    def pre(b):
+        out = ctypes.create_string_buffer(len(b) * 4 + 16)
+        L.hunmin_text_precompose(b, out, len(out))
+        return out.value.decode("utf-8")
+
+    dirs = (c_char_p * 2)(str(ROOT / "libhunmin" / "data").encode(), str(data_root.parent).encode())
+    ctx = L.hunmin_ctx_new(dirs, 2)
+    assert ctx, "core context failed to load"
+    model = ev.Model(pathlib.Path(data_root), "dubeolsik", pathlib.Path(layout_data))
+    records = [json.loads(l) for l in (FIX / "heldout.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    checked = 0
+    try:
+        for rec in records:
+            if "typed_canonical" not in rec:
+                continue
+            layer = L.hunmin_buffered_preedit_new(ctx, b"dubeolsik", None, 0)
+            assert layer
+            L.hunmin_buffered_preedit_set_option(layer, b"candidate_surface", 1)
+            for tok in rec["typed_canonical"]:
+                base = tok[:-6] if tok.endswith(".shift") else tok
+                shift = 1 if tok.endswith(".shift") else 0
+                L.hunmin_buffered_preedit_process_key(layer, ord(base), shift, None)
+            n = L.hunmin_buffered_preedit_candidate_refresh(layer)
+            core = [pre(L.hunmin_buffered_preedit_candidate_text(layer, i)) for i in range(min(3, n))]
+            tool = ev.evaluate(model, [rec], "live", "live", "live", pathlib.Path(layout_data),
+                               None, True, False, 0, None)
+            tool_top = [q["top3"] for q in tool["queries"]][0]
+            assert core == tool_top, (rec["word"], rec["class"], core, tool_top)
+            checked += 1
+            L.hunmin_buffered_preedit_free(layer)
+    finally:
+        L.hunmin_ctx_free(ctx)
+    return checked
+
+
 def main():
     _rc = getattr(sys.stdout, "reconfigure", None)
     if _rc:
         _rc(encoding="utf-8", errors="replace")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--lib", help="hunmin shared library for core/tool parity check")
+    args = ap.parse_args()
     gold = json.loads((FIX / "goldens.json").read_text(encoding="utf-8"))
     # B11: no candidate artefact may be committed under libhunmin/data yet.
     assert not (ROOT / "libhunmin" / "data" / "candidate").exists(), \
@@ -113,6 +180,24 @@ def main():
     r = subprocess.run([sys.executable, str(ROOT / "tools" / "candidate-eval.py"), "--selfcheck"],
                        capture_output=True, text=True, encoding="utf-8", errors="replace")
     assert r.returncode == 0, r.stdout + r.stderr
+    eval_out = r.stdout.strip()
+    # doctor rejects out-of-range profile bounds (candidate_max_word_keys > 64)
+    import shutil, tempfile
+    with tempfile.TemporaryDirectory(prefix="hunmin-cand-bounds-") as td:
+        root = pathlib.Path(td)
+        shutil.copytree(FIX / "candidate", root / "candidate")
+        rk = root / "candidate" / "ranking.json"
+        txt = rk.read_text(encoding="utf-8").replace('"candidate_max_word_keys": 64',
+                                                     '"candidate_max_word_keys": 256')
+        rk.write_text(txt, encoding="utf-8")
+        r = subprocess.run([sys.executable, str(ROOT / "tools" / "doctor.py"), str(root)],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+        assert r.returncode != 0, "doctor accepted candidate_max_word_keys=256"
+    parity = 0
+    if args.lib:
+        parity = check_core_tool_parity(pathlib.Path(args.lib), FIX / "candidate",
+                                        ROOT / "libhunmin" / "data")
+        assert parity == 6, parity
     # provenance recorded by the builder
     meta = json.loads((FIX / "candidate" / "meta.json").read_text(encoding="utf-8"))
     assert meta["licence"]["redistributable"] is True
@@ -120,7 +205,7 @@ def main():
     assert meta["source"]["personal_text_read"] is False
     assert meta["verification"]["replay_verified"] is True
     print(json.dumps({"fixture_check": "ok", "bits": len(gold["canonical_tokens"]),
-                      "eval": r.stdout.strip()}, ensure_ascii=False))
+                      "eval": eval_out, "core_tool_parity": parity}, ensure_ascii=False))
 
 
 if __name__ == "__main__":

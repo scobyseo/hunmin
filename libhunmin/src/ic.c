@@ -765,11 +765,16 @@ const char *hunmin_ic_preedit(hunmin_ic *ic) {
     return to_utf8(ic->preedit, ic->preedit8, sizeof ic->preedit8);
 }
 
-void hunmin_ic_reset(hunmin_ic *ic) {
+void hm_ic_clear_composition(hunmin_ic *ic) {
     if (!ic) return;
     ic->preedit[0] = ic->commit[0] = 0;
     buf_clear(&ic->b);
     ic->T = 0; /* pending symbol tier is input state; must not survive reset */
+}
+
+void hunmin_ic_reset(hunmin_ic *ic) {
+    if (!ic) return;
+    hm_ic_clear_composition(ic);
     memset(ic->flag_ovr, -1, sizeof ic->flag_ovr);
     flags_rebuild(ic);
 }

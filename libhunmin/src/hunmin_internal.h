@@ -156,6 +156,10 @@ void hm_data_free(hunmin_ctx *ctx);
  * there is none); used by hunmin_ic_process_key so the case endpoint has one
  * home. Not exported in the ABI. */
 uint32_t hm_shifted_of(uint32_t base);
+/* Clear composition/preedit state while preserving option values (caps,
+ * autoswitch, preprocessing overrides); used by candidate_choose and by
+ * hunmin_ic_reset, which additionally restores layout flag defaults. */
+void hm_ic_clear_composition(hunmin_ic *ic);
 
 /* Split a colon-joined data-dir list without strtok, and Windows-drive-aware:
  * the ':' in "C:/x" is a drive marker, not a separator, so "C:/a" must never

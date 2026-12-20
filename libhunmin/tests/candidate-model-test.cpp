@@ -138,6 +138,8 @@ struct ProviderData {
     double multiplier = 2.0;
     double scale = 2.0;
     double offset = 0.5;
+    char layout_seen[64] = {0};
+    char surface_seen[32] = {0};
 };
 
 int prov_metrics(void *user, uint32_t, double *recent, double *personal) {
@@ -154,14 +156,23 @@ int prov_recent_ids(void *user, void (*emit)(void *, uint32_t), void *ctx) {
     emit(ctx, d->recent_id);
     return 0;
 }
-int prov_recency(void *user, const char *, uint8_t, double *mult) {
+int prov_recency(void *user, const char *layout, uint8_t token, double *mult) {
     ProviderData *d = (ProviderData *)user;
+    (void)token;
+    if (layout) {
+        strncpy(d->layout_seen, layout, sizeof d->layout_seen - 1);
+        d->layout_seen[sizeof d->layout_seen - 1] = 0;
+    }
     if (d->fail_recency) return 1;
     *mult = d->multiplier;
     return 0;
 }
-int prov_calib(void *user, const char *, double *scale, double *offset) {
+int prov_calib(void *user, const char *surface, double *scale, double *offset) {
     ProviderData *d = (ProviderData *)user;
+    if (surface) {
+        strncpy(d->surface_seen, surface, sizeof d->surface_seen - 1);
+        d->surface_seen[sizeof d->surface_seen - 1] = 0;
+    }
     if (d->fail_calib) return 1;
     *scale = d->scale;
     *offset = d->offset;
@@ -194,14 +205,29 @@ class StagedCandidateTest : public CandidateTest {
         std::error_code ec;
         std::filesystem::remove_all(root_, ec);
     }
-    void replace_in_file(const std::filesystem::path &p, const std::string &from, const std::string &to) {
+    void replace_in_file(const std::filesystem::path &p, const std::string &from,
+                         const std::string &to, bool all = false) {
         std::ifstream in(p, std::ios::binary);
         std::string s((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         size_t pos = s.find(from);
         ASSERT_NE(pos, std::string::npos) << from;
-        s.replace(pos, from.size(), to);
+        if (all) {
+            while (pos != std::string::npos) {
+                s.replace(pos, from.size(), to);
+                pos = s.find(from, pos + to.size());
+            }
+        } else {
+            s.replace(pos, from.size(), to);
+        }
         std::ofstream out(p, std::ios::binary | std::ios::trunc);
         out << s;
+    }
+    void reopen_ctx() {
+        if (ctx_) hunmin_ctx_free(ctx_);
+        std::string rootstr = root_.string();
+        const char *dirs[2] = {kRepoData, rootstr.c_str()};
+        ctx_ = hunmin_ctx_new(dirs, 2);
+        ASSERT_NE(ctx_, nullptr);
     }
     std::filesystem::path root_;
 };
@@ -470,6 +496,7 @@ TEST_F(CandidateTest, OptionsDefaultsAndValidation) {
 
 TEST_F(CandidateTest, WordModeChooseDeliversWholeWordOnceAndClearsState) {
     hunmin_buffered_preedit *l = make_layer("dubeolsik", 1, HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "W", 1));
     type(l, keys_of("rk")); /* 가 composing, held in preedit */
     ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
     int gi = find_text(l, "가나");
@@ -483,6 +510,9 @@ TEST_F(CandidateTest, WordModeChooseDeliversWholeWordOnceAndClearsState) {
     EXPECT_EQ(std::string(hunmin_buffered_preedit_display(l)), "");
     EXPECT_EQ(hunmin_buffered_preedit_candidate_count(l), 0);
     EXPECT_EQ(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    int ovr = 99;
+    ASSERT_TRUE(hunmin_buffered_preedit_get_option(l, "W", &ovr));
+    EXPECT_EQ(ovr, 1) << "candidate_choose clears composition without wiping option overrides";
     hunmin_buffered_preedit_free(l);
 }
 
@@ -696,6 +726,31 @@ TEST_F(CandidateTest, ContextRingUpdatesAndClears) {
     hunmin_buffered_preedit_free(l);
 }
 
+TEST_F(CandidateTest, LanguageChangeClearsContextRing) {
+    const char *dirs[2] = {kRepoData, kFixture};
+    hunmin_ctx *ctx = hunmin_ctx_new(dirs, 2);
+    ASSERT_NE(ctx, nullptr);
+    hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(ctx, "dubeolsik", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l, nullptr);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_surface", 1));
+    type(l, keys_of("rk"));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    int gi = find_text(l, "가나");
+    ASSERT_NE(gi, -1);
+    double base_score = hunmin_buffered_preedit_candidate_score(l, gi);
+    (void)hunmin_buffered_preedit_commit_word(l); /* ring holds 가 */
+    hunmin_key_result out{};
+    ASSERT_EQ(hunmin_buffered_preedit_toggle_language(l, &out), 1);
+    ASSERT_EQ(hunmin_buffered_preedit_toggle_language(l, &out), 1);
+    type(l, keys_of("rk"));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    gi = find_text(l, "가나");
+    ASSERT_NE(gi, -1);
+    EXPECT_NEAR(hunmin_buffered_preedit_candidate_score(l, gi), base_score, 1e-9);
+    hunmin_buffered_preedit_free(l);
+    hunmin_ctx_free(ctx);
+}
+
 TEST_F(CandidateTest, PersonalProviderOverlayAndFallback) {
     /* public baseline */
     hunmin_buffered_preedit *l = make_layer("dubeolsik", 1);
@@ -749,8 +804,7 @@ TEST_F(CandidateTest, PersonalProviderOverlayAndFallback) {
     ASSERT_NE(bi, -1);
     EXPECT_EQ(hunmin_buffered_preedit_candidate_feature(l, bi, "recent"), 0.0);
     EXPECT_NEAR(hunmin_buffered_preedit_candidate_feature(l, bi, "frequency"), public_freq, 1e-12);
-    EXPECT_NEAR(hunmin_buffered_preedit_candidate_score(l, bi),
-                hunmin_buffered_preedit_candidate_score(l, bi), 1e-12);
+    EXPECT_NEAR(hunmin_buffered_preedit_candidate_score(l, bi), public_score, 1e-12);
     hunmin_buffered_preedit_free(l);
 
     /* schema mismatch ignores the provider */
@@ -766,6 +820,7 @@ TEST_F(CandidateTest, PersonalProviderOverlayAndFallback) {
     ASSERT_NE(bi, -1);
     EXPECT_EQ(hunmin_buffered_preedit_candidate_feature(l, bi, "recent"), 0.0);
     EXPECT_NEAR(hunmin_buffered_preedit_candidate_feature(l, bi, "frequency"), public_freq, 1e-12);
+    EXPECT_NEAR(hunmin_buffered_preedit_candidate_score(l, bi), public_score, 1e-12);
     hunmin_buffered_preedit_free(l);
 
     /* rare-key recency multiplier scales the rare correction edit_cost */
@@ -784,6 +839,9 @@ TEST_F(CandidateTest, PersonalProviderOverlayAndFallback) {
     si = find_text(l, "사자");
     ASSERT_NE(si, -1);
     EXPECT_DOUBLE_EQ(hunmin_buffered_preedit_candidate_feature(l, si, "edit_cost"), 2.0);
+    EXPECT_EQ(std::string(pd.layout_seen), "dubeolsik")
+        << "key_recency receives the layout id, not the surface string";
+    EXPECT_EQ(std::string(pd.surface_seen), "onscreen");
     hunmin_buffered_preedit_free(l);
 
     /* recent_word_ids / calibration / key_recency failures all fall back to
@@ -845,6 +903,102 @@ TEST_F(CandidateTest, MarginSuppression) {
     l = make_layer("dubeolsik", 1);
     type(l, keys_of("rk"));
     ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    hunmin_buffered_preedit_free(l);
+}
+
+TEST_F(StagedCandidateTest, OverlargeBoundsRejectedByLoader) {
+    replace_in_file(root_ / "candidate" / "ranking.json",
+                    "\"candidate_max_word_keys\": 64", "\"candidate_max_word_keys\": 256", true);
+    reopen_ctx();
+    hunmin_buffered_preedit *l = make_layer("dubeolsik", 1);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_prepare(l), 0);
+    type(l, keys_of("rk"));
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    hunmin_buffered_preedit_free(l);
+
+    replace_in_file(root_ / "candidate" / "ranking.json",
+                    "\"candidate_max_word_keys\": 256", "\"candidate_max_word_keys\": 64", true);
+    reopen_ctx();
+    l = make_layer("dubeolsik", 1);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_prepare(l), 1);
+    hunmin_buffered_preedit_free(l);
+}
+
+TEST_F(StagedCandidateTest, MaxVariantsAbortsOnlyCorrectionSearch) {
+    replace_in_file(root_ / "candidate" / "ranking.json",
+                    "\"candidate_max_variants\": 4096", "\"candidate_max_variants\": 1", true);
+    replace_in_file(root_ / "candidate" / "ranking.json",
+                    "\"context_top_k\": 32", "\"context_top_k\": 0", true);
+    reopen_ctx();
+    hunmin_buffered_preedit *l = make_layer("dubeolsik", 1);
+    ASSERT_EQ(hunmin_buffered_preedit_candidate_prepare(l), 1);
+    type(l, keys_of("ksrk"));
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    hunmin_buffered_preedit_reset(l);
+    type(l, keys_of("rk"));
+    EXPECT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    hunmin_buffered_preedit_reset(l);
+    type(l, keys_of("rksk"));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    EXPECT_EQ(pre(hunmin_buffered_preedit_candidate_text(l, 0)), "가나");
+    hunmin_buffered_preedit_free(l);
+}
+
+TEST_F(StagedCandidateTest, OtherMalformedDataFailClosed) {
+    const auto rk = root_ / "candidate" / "ranking.json";
+    std::ifstream in(rk, std::ios::binary);
+    std::string rk_orig((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    replace_in_file(rk, "hunmin.candidate-ranking/1", "hunmin.candidate-ranking/999");
+    reopen_ctx();
+    hunmin_buffered_preedit *l = make_layer("dubeolsik", 1);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_prepare(l), 0);
+    hunmin_buffered_preedit_free(l);
+    { std::ofstream out(rk, std::ios::binary | std::ios::trunc); out << rk_orig; }
+
+    const auto ep = root_ / "candidate" / "error-onscreen-dubeolsik.json";
+    std::ifstream ei(ep, std::ios::binary);
+    std::string ep_orig((std::istreambuf_iterator<char>(ei)), std::istreambuf_iterator<char>());
+    replace_in_file(ep, "\"layout\": \"dubeolsik\"", "\"layout\": \"wrong-layout\"");
+    reopen_ctx();
+    l = make_layer("dubeolsik", 1);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_prepare(l), 0);
+    hunmin_buffered_preedit_free(l);
+    { std::ofstream out(ep, std::ios::binary | std::ios::trunc); out << ep_orig; }
+
+    const auto kp = root_ / "candidate" / "keys-dubeolsik.bin";
+    replace_in_file(kp, "HMKEY001", "HMKEY999");
+    reopen_ctx();
+    l = make_layer("dubeolsik", 1);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_prepare(l), 0);
+    hunmin_buffered_preedit_free(l);
+}
+
+TEST_F(StagedCandidateTest, SyntheticLayoutIdNeedsOnlyDataFiles) {
+    std::filesystem::create_directories(root_ / "layouts");
+    const auto src_layout = std::filesystem::path(kRepoData) / "layouts" / "dubeolsik.json";
+    std::ifstream li(src_layout, std::ios::binary);
+    std::string layout((std::istreambuf_iterator<char>(li)), std::istreambuf_iterator<char>());
+    size_t p = layout.find("\"id\": \"dubeolsik\"");
+    ASSERT_NE(p, std::string::npos);
+    layout.replace(p, std::string("\"id\": \"dubeolsik\"").size(), "\"id\": \"zz-synth1\"");
+    { std::ofstream out(root_ / "layouts" / "zz-synth1.json", std::ios::binary | std::ios::trunc); out << layout; }
+
+    const auto cand = root_ / "candidate";
+    std::filesystem::rename(cand / "keys-dubeolsik.bin", cand / "keys-zz-synth1.bin");
+    std::filesystem::rename(cand / "error-onscreen-dubeolsik.json", cand / "error-onscreen-zz-synth1.json");
+    replace_in_file(cand / "keys-zz-synth1.bin", "dubeolsik", "zz-synth1");
+    replace_in_file(cand / "error-onscreen-zz-synth1.json",
+                    "\"layout\": \"dubeolsik\"", "\"layout\": \"zz-synth1\"");
+    replace_in_file(cand / "ranking.json",
+                    "\"layout\": \"dubeolsik\"", "\"layout\": \"zz-synth1\"", true);
+    reopen_ctx();
+    hunmin_buffered_preedit *l = make_layer("zz-synth1", 1);
+    ASSERT_NE(l, nullptr);
+    ASSERT_EQ(hunmin_buffered_preedit_candidate_prepare(l), 1);
+    type(l, keys_of("rk"));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    EXPECT_EQ(pre(hunmin_buffered_preedit_candidate_text(l, 0)), "가");
     hunmin_buffered_preedit_free(l);
 }
 

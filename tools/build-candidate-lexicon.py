@@ -672,6 +672,7 @@ def build_error_model(surface, layout_id, info, args, model_version, outdir):
             "rare_quantile_n": qn,
             "rare_keys": [token_spelling(t) for t in rare],
             "replacement_weights": weights,
+            "replacement_weights_role": "evaluation/profile data; the live score uses the class cost per DESIGN-CANDIDATE-MODEL.md §6.1",
             "weighting": "frequency",
             "canonical_token_spelling": "base id or base.shift",
         },

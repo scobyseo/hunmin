@@ -731,38 +731,41 @@ static err_model *load_err_model(hm_cand_data *d, const hunmin_ctx *ctx, const c
     }
     const cJSON *adj = cJSON_GetObjectItemCaseSensitive(root, "adjacency");
     if (!cJSON_IsArray(adj)) goto done;
-    /* collect normalized min-cost edges from live rows */
-    double costs[256][256];
-    bool have[256][256];
-    memset(have, 0, sizeof have);
+    /* collect normalized min-cost edges from live rows (heap, not a 576 KB
+     * stack frame) */
+    double *costs = calloc(65536, sizeof *costs);
+    unsigned char *have = calloc(65536, 1);
+    if (!costs || !have) { free(costs); free(have); goto done; }
     cJSON_ArrayForEach(it, adj) {
-        if (!cJSON_IsObject(it)) goto done;
+        if (!cJSON_IsObject(it)) { free(costs); free(have); goto done; }
         const char *sa = json_str(it, "a"), *sb = json_str(it, "b");
         double cost = 0;
         bool live = true;
-        if (!sa || !sb || !json_num(it, "cost", &cost) || cost < 0.0) goto done;
+        if (!sa || !sb || !json_num(it, "cost", &cost) || cost < 0.0) { free(costs); free(have); goto done; }
         if (cJSON_GetObjectItemCaseSensitive(it, "live")) {
-            if (!json_bool(it, "live", &live)) goto done;
+            if (!json_bool(it, "live", &live)) { free(costs); free(have); goto done; }
         }
         if (!live) continue;
         uint8_t a, b;
-        if (!token_from_spelling(L, sa, &a, false) || !token_from_spelling(L, sb, &b, false)) goto done;
+        if (!token_from_spelling(L, sa, &a, false) || !token_from_spelling(L, sb, &b, false)) { free(costs); free(have); goto done; }
         if (a == b) continue;
-        if (!have[a][b] || cost < costs[a][b]) { have[a][b] = true; costs[a][b] = cost; }
-        if (!have[b][a] || cost < costs[b][a]) { have[b][a] = true; costs[b][a] = cost; }
+        size_t ab = (size_t)a * 256u + b, ba = (size_t)b * 256u + a;
+        if (!have[ab] || cost < costs[ab]) { have[ab] = 1; costs[ab] = cost; }
+        if (!have[ba] || cost < costs[ba]) { have[ba] = 1; costs[ba] = cost; }
     }
     for (int a = 0; a < 256; a++) {
         size_t cnt = 0;
-        for (int b = 0; b < 256; b++) if (have[a][b]) cnt++;
+        for (int b = 0; b < 256; b++) if (have[(size_t)a * 256u + b]) cnt++;
         if (!cnt) continue;
         e->adj[a] = malloc(cnt * sizeof *e->adj[a]);
-        if (!e->adj[a]) goto done;
-        for (int b = 0; b < 256; b++) if (have[a][b]) {
+        if (!e->adj[a]) { free(costs); free(have); goto done; }
+        for (int b = 0; b < 256; b++) if (have[(size_t)a * 256u + b]) {
             e->adj[a][e->nadj[a]].tok = (uint8_t)b;
-            e->adj[a][e->nadj[a]].cost = costs[a][b];
+            e->adj[a][e->nadj[a]].cost = costs[(size_t)a * 256u + b];
             e->nadj[a]++;
         }
     }
+    free(costs); free(have);
     ok = true;
 done:
     cJSON_Delete(root);
@@ -815,10 +818,15 @@ static bool parse_profile(const cJSON *pj, const char *surface, const char *layo
         !json_num(bj, "context_top_k", &p->context_top_k) ||
         !json_num(bj, "correction_pool_cap", &p->correction_pool_cap) ||
         !json_num(bj, "extra_key_cost", &p->extra_key_cost)) return false;
-    if (p->max_word_keys < 1 || p->max_word_keys > 256 || p->max_variants < 1 ||
-        p->short_prefix_keys < 0 || p->short_prefix_keys > 3 || p->prefix_top_m < 1 ||
-        p->prefix_heap_extra < 0 || p->prefix_scan_cap < 0 || p->context_top_k < 0 ||
-        p->correction_pool_cap < 0 || p->extra_key_cost < 0) return false;
+    if (p->max_word_keys < 1 || p->max_word_keys > CAND_MAX_WORD_KEYS_DEFAULT ||
+        p->max_variants < 1 || p->max_variants > 1048576 ||
+        p->short_prefix_keys < 0 || p->short_prefix_keys > 3 ||
+        p->prefix_top_m < 1 || p->prefix_top_m > 4096 ||
+        p->prefix_heap_extra < 0 || p->prefix_heap_extra > 1024 ||
+        p->prefix_scan_cap < 0 || p->prefix_scan_cap > 100000000 ||
+        p->context_top_k < 0 || p->context_top_k > 4096 ||
+        p->correction_pool_cap < 0 || p->correction_pool_cap > 65536 ||
+        p->extra_key_cost < 0 || p->extra_key_cost > 1000) return false;
     (void)surface; (void)layout;
     re->has[ki] = 1;
     return true;
@@ -1185,7 +1193,10 @@ void hm_cand_layer_free(hunmin_buffered_preedit *l) {
 static bool layer_prefix_append(hm_cand_layer *c, const char *s) {
     if (!s || !*s) return true;
     size_t n = strlen(s);
-    if (!layer_buf_reserve(&c->prefix, &c->prefix_cap, c->prefix_len + n + 1)) return false;
+    if (!layer_buf_reserve(&c->prefix, &c->prefix_cap, c->prefix_len + n + 1)) {
+        c->keys_bad = true; /* fail closed: a lost client prefix cannot bound a replacement */
+        return false;
+    }
     memcpy(c->prefix + c->prefix_len, s, n);
     c->prefix_len += n;
     c->prefix[c->prefix_len] = 0;
@@ -1349,6 +1360,7 @@ static bool key_starts(const key_entry *e, const uint8_t *prefix, size_t plen) {
 }
 static void key_index_prefix_range(const key_index *k, const uint8_t *prefix, size_t plen,
                                    uint32_t *lo_out, uint32_t *hi_out) {
+    if (plen > CAND_MAX_WORD_KEYS_DEFAULT) { *lo_out = 0; *hi_out = 0; return; }
     uint32_t lo = key_index_lower(k, prefix, plen);
     uint32_t hi;
     if (plen == 0) {
@@ -1538,10 +1550,11 @@ static void vmap_add(vmap *v, const uint8_t *key, size_t klen, const edit_info *
  * unaffected by this abort. */
 static bool generate_variants(const err_model *err, const uint8_t *T, size_t L,
                               size_t max_variants, vmap *vm) {
+    if (!err || L > CAND_MAX_WORD_KEYS_DEFAULT) return false;
     double thr = err->threshold + 1e-9;
     size_t attempts = 0;
     bool aborted = false;
-    uint8_t K[65];
+    uint8_t K[66];
 #define ATTEMPT_OK() do { if (++attempts > max_variants) { aborted = true; break; } } while (0)
     double subst_base = err->classes[CLS_SUBSTITUTION].enabled ? err->classes[CLS_SUBSTITUTION].cost : 0.0;
     double subst_prior = err->classes[CLS_SUBSTITUTION].prior;
@@ -1925,7 +1938,8 @@ int hunmin_buffered_preedit_candidate_refresh(hunmin_buffered_preedit *l) {
     const rank_profile *pc = &re->prof[KIND_COMPLETION];
     const rank_profile *pk = &re->prof[KIND_CORRECTION];
     size_t L = c->nwkeys;
-    if ((double)L > pc->max_word_keys || (double)L > pk->max_word_keys) { clear_entries(c); return 0; }
+    if (L > CAND_MAX_WORD_KEYS_DEFAULT ||
+        (double)L > pc->max_word_keys || (double)L > pk->max_word_keys) { clear_entries(c); return 0; }
     /* layer must still hold something (held word or in-flight preedit) */
     const char *pre = l->ic ? hunmin_ic_preedit(l->ic) : "";
     size_t held_word = (l->commit_policy == HUNMIN_COMMIT_AT_BOUNDARY && l->word) ? l->wordlen : 0;
@@ -1974,7 +1988,8 @@ int hunmin_buffered_preedit_candidate_refresh(hunmin_buffered_preedit *l) {
         pr.p = &c->prov;
         if (c->prov.calibration) {
             double sc = 1.0, mo = 0.0;
-            if (c->prov.calibration(c->prov.user, surface_name(c->surface), &sc, &mo) != 0) {
+            if (c->prov.calibration(c->prov.user, surface_name(c->surface), &sc, &mo) != 0 ||
+                !isfinite(sc) || sc <= 0.0 || !isfinite(mo)) {
                 pr.active = false;
             } else {
                 score_scale = sc; margin_offset = mo;
@@ -2146,7 +2161,8 @@ int hunmin_buffered_preedit_candidate_refresh(hunmin_buffered_preedit *l) {
             it->rare_mult = 1.0;
             if (pr.p->word_metrics) {
                 double rec = 0.0, pcnt = 0.0;
-                if (pr.p->word_metrics(pr.p->user, it->wid, &rec, &pcnt) != 0) {
+                if (pr.p->word_metrics(pr.p->user, it->wid, &rec, &pcnt) != 0 ||
+                    !isfinite(rec) || !isfinite(pcnt) || pcnt < 0.0) {
                     pr.failed = true;
                     break;
                 }
@@ -2155,7 +2171,8 @@ int hunmin_buffered_preedit_candidate_refresh(hunmin_buffered_preedit *l) {
             }
             if (!it->completion && it->rare_valid && pr.p->key_recency) {
                 double mult = 1.0;
-                if (pr.p->key_recency(pr.p->user, surface_name(c->surface), it->rare_tok, &mult) != 0) {
+                if (pr.p->key_recency(pr.p->user, l->hangul_id, it->rare_tok, &mult) != 0 ||
+                    !isfinite(mult) || mult <= 0.0) {
                     pr.failed = true;
                     break;
                 }
@@ -2392,7 +2409,7 @@ int hunmin_buffered_preedit_candidate_choose(hunmin_buffered_preedit *l, int i, 
     if (!l || !l->ic || !l->cand) return 0;
     char *rem = NULL, *full = NULL;
     if (!hm_cand_choose_text(l, i, &rem, &full)) return 0;
-    hunmin_ic_reset(l->ic);
+    hm_ic_clear_composition(l->ic);
     hm_layer_word_clear(l);
     l->keys_unreliable = false;
     l->pending_restore = false;

@@ -76,7 +76,7 @@ install(FILES libhunmin/include/hunmin.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
 # no ABI symbol; libhunmin itself stays a small runtime dependency.
 install(FILES libhunmin/include/hunmin/editor_hint.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/hunmin)
 # data, in two parts (see docs/DESIGN-BUILD.md#data-installs-as-two-components).
-install(DIRECTORY libhunmin/data/ DESTINATION ${CMAKE_INSTALL_DATADIR}/hunmin COMPONENT data PATTERN "modes" EXCLUDE)
+install(DIRECTORY libhunmin/data/ DESTINATION ${CMAKE_INSTALL_DATADIR}/hunmin COMPONENT data PATTERN "modes" EXCLUDE PATTERN "candidate" EXCLUDE)
 install(DIRECTORY libhunmin/data/modes/ DESTINATION ${CMAKE_INSTALL_DATADIR}/hunmin/modes COMPONENT modes-data)
 # The libhangul reference oracle is ON DEMAND, not part of the default build
 # (issue #335): a fresh checkout must configure, build and run its suite with no

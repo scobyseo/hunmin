@@ -96,6 +96,22 @@ def token_spelling(tok):
     return chr(tok & 0x7F) + (".shift" if tok & 0x80 else "")
 
 
+def token_to_layout_symbol(tok):
+    """Round-5 key-string representation: shifted letters are uppercase."""
+    base = chr(tok & 0x7F)
+    if not (tok & 0x80):
+        return base
+    if "a" <= base <= "z":
+        return base.upper()
+    if base in US_BASE:
+        return US_SHIFT[US_BASE.index(base)]
+    return base
+
+
+def key_layout_string(key_bytes):
+    return "".join(token_to_layout_symbol(t) for t in key_bytes)
+
+
 def symbols_to_tokens(s, layout):
     out = []
     for ch in s:
@@ -554,7 +570,7 @@ def train_char_ngram(model, train_sentences, layout_data, sim):
 
 # -------------------------------------------------------------- ranking
 def rank_pool(model, pool, T, ranker, profile, prev2=None, prev1=None, guard_dist0=True,
-              suppress_valid=False, min_margin_milli=0, charlm=None):
+              suppress_valid=False, min_margin_milli=0, charlm=None, round5_order=False):
     if not pool:
         return []
     exact_wid = model.keys["key_to_wid"].get(T)
@@ -592,9 +608,19 @@ def rank_pool(model, pool, T, ranker, profile, prev2=None, prev1=None, guard_dis
         else:
             score = c["context"]
         c["score"] = score
+        c["key_str"] = key_layout_string(c["key"])
     items = list(pool.values())
-    items.sort(key=lambda c: (-c["score"], -model.lex["freqs"][c["wid"]],
-                              len(c["key"]), c["key"], model.lex["words"][c["wid"]]))
+    if ranker == "lexfreq" and round5_order:
+        items.sort(key=lambda c: (-model.lex["freqs"][c["wid"]], c["key_str"]))
+    elif ranker == "lexfreq":
+        items.sort(key=lambda c: (-c["score"], -model.lex["freqs"][c["wid"]],
+                                  len(c["key"]), c["key"], model.lex["words"][c["wid"]]))
+    elif round5_order:
+        items.sort(key=lambda c: (-c["score"], -model.lex["freqs"][c["wid"]],
+                                  c["key_str"], model.lex["words"][c["wid"]]))
+    else:
+        items.sort(key=lambda c: (-c["score"], -model.lex["freqs"][c["wid"]],
+                                  len(c["key"]), c["key"], model.lex["words"][c["wid"]]))
     if guard_dist0 and exact_wid is not None:
         for i, c in enumerate(items):
             if c["wid"] == exact_wid:
@@ -647,6 +673,7 @@ def evaluate(model, records, profile_name, ranker, operators, layout_data, sim,
     by_class = collections.defaultdict(collections.Counter)
     by_prefix = collections.defaultdict(collections.Counter)
     query_rows = []
+    set_hash = hashlib.sha256()
     for rec in records:
         word = rec.get("word")
         if not word:
@@ -686,8 +713,14 @@ def evaluate(model, records, profile_name, ranker, operators, layout_data, sim,
             if "prev1" in rec:
                 prev1 = model.lex["word_id"].get(rec["prev1"])
             ranked = rank_pool(model, pool, T, ranker, prof, prev2, prev1,
-                               guard_dist0, suppress_valid, min_margin_milli, charlm)
+                               guard_dist0, suppress_valid, min_margin_milli, charlm,
+                               round5_order=(profile_name in ("baseline-r5-key", "baseline-r5-replay")))
             top = [c["wid"] for c in ranked]
+            cand_words = sorted(model.lex["words"][c["wid"]] for c in pool.values())
+            set_hash.update(json.dumps([tag, " ".join(token_spelling(t) for t in T),
+                                        rec.get("word"), cand_words],
+                                       ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+            set_hash.update(b"\n")
             key = "top1" if top and wid is not None and top[0] == wid else ""
             dec = {(tag): 1, "offered": 1 if top else 0,
                    "top1": 1 if key else 0,
@@ -723,24 +756,40 @@ def evaluate(model, records, profile_name, ranker, operators, layout_data, sim,
         "by_class": {k: pct(v) for k, v in sorted(by_class.items())},
         "by_prefix": {k: pct(v) for k, v in sorted(by_prefix.items())},
         "queries": query_rows,
-        "candidate_set_sha256": hashlib.sha256(
-            json.dumps(query_rows, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest(),
+        "candidate_set_sha256": set_hash.hexdigest(),
     }
 
 
 def compare_expected(result, expected_path, tol_pp):
     exp = read_json(expected_path)
     failures = []
+    tol = tol_pp / 100.0
     def walk(prefix, got, want):
         if isinstance(want, dict):
+            if not isinstance(got, dict):
+                failures.append({"key": prefix, "got": got, "want": want})
+                return
             for k, v in want.items():
-                if k in got:
-                    walk(prefix + "." + k if prefix else k, got[k], v)
+                if k not in got:
+                    failures.append({"key": prefix + "." + k if prefix else k,
+                                     "got": None, "want": v})
+                    continue
+                walk(prefix + "." + k if prefix else k, got[k], v)
+        elif isinstance(want, bool):
+            if got != want:
+                failures.append({"key": prefix, "got": got, "want": want})
         elif isinstance(want, (int, float)) and isinstance(got, (int, float)):
-            if abs(got - want) > tol_pp / 100.0 + 1e-12:
+            if abs(got - want) > tol + 1e-12:
                 failures.append({"key": prefix, "got": got, "want": want,
                                  "tol_pp": tol_pp})
-    walk("metrics", result.get("metrics", {}), exp.get("metrics", exp))
+    if "candidate_set_sha256" in exp:
+        if result.get("candidate_set_sha256") != exp["candidate_set_sha256"]:
+            failures.append({"key": "candidate_set_sha256",
+                             "got": result.get("candidate_set_sha256"),
+                             "want": exp["candidate_set_sha256"]})
+    for top in ("metrics", "by_class"):
+        if top in exp:
+            walk(top, result.get(top, {}), exp[top])
     return failures
 
 
@@ -759,9 +808,13 @@ def selfcheck():
                     ROOT / "libhunmin" / "data", None, True, False, 0, None)
     assert res2["metrics"]["total"] == res["metrics"]["total"]
     assert res2["candidate_set_sha256"]
+    res3 = evaluate(model, records, "baseline-r5-key", "lexfreq", "r5_key",
+                    ROOT / "libhunmin" / "data", None, True, False, 0, None)
+    failures = compare_expected(res3, DEFAULT_FIXTURE / "expected-baseline-r5-key.json", 0.05)
+    assert not failures, failures
     print(json.dumps({"selfcheck": "ok", "queries": res["metrics"]["total"],
                       "live_top1": res["metrics"]["top1_acc"],
-                      "baseline_top1": res2["metrics"]["top1_acc"]}, ensure_ascii=False))
+                      "baseline_top1": res3["metrics"]["top1_acc"]}, ensure_ascii=False))
 
 
 def main():

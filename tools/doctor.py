@@ -732,10 +732,24 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):
                     raise ValueError(f"profile[{i}] bound {bk} missing/non-finite")
                 if bd[bk] < 0:
                     raise ValueError(f"profile[{i}] bound {bk} negative")
-            if bd["candidate_max_word_keys"] < 1 or bd["candidate_max_variants"] < 1:
-                raise ValueError(f"profile[{i}] positive bounds invalid")
-            if bd["short_prefix_keys"] > 3 or bd["prefix_top_m"] < 1:
-                raise ValueError(f"profile[{i}] prefix bounds invalid")
+            if not (1 <= bd["candidate_max_word_keys"] <= 64):
+                raise ValueError(f"profile[{i}] candidate_max_word_keys must be in 1..64")
+            if not (1 <= bd["candidate_max_variants"] <= 1048576):
+                raise ValueError(f"profile[{i}] candidate_max_variants must be in 1..1048576")
+            if not (0 <= bd["short_prefix_keys"] <= 3):
+                raise ValueError(f"profile[{i}] short_prefix_keys must be in 0..3")
+            if not (1 <= bd["prefix_top_m"] <= 4096):
+                raise ValueError(f"profile[{i}] prefix_top_m must be in 1..4096")
+            if not (0 <= bd["prefix_heap_extra"] <= 1024):
+                raise ValueError(f"profile[{i}] prefix_heap_extra must be in 0..1024")
+            if not (0 <= bd["prefix_scan_cap"] <= 100000000):
+                raise ValueError(f"profile[{i}] prefix_scan_cap must be in 0..100000000")
+            if not (0 <= bd["context_top_k"] <= 4096):
+                raise ValueError(f"profile[{i}] context_top_k must be in 0..4096")
+            if not (0 <= bd["correction_pool_cap"] <= 65536):
+                raise ValueError(f"profile[{i}] correction_pool_cap must be in 0..65536")
+            if not (0 <= bd["extra_key_cost"] <= 1000):
+                raise ValueError(f"profile[{i}] extra_key_cost must be in 0..1000")
             profiles[key] = p
     except Exception as e:
         vfile.err(f"ranking.json: {e}")
@@ -892,6 +906,16 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):
             qn = math.ceil(0.25 * len(alpha_toks))
             if len(rset) != qn:
                 vfile.err(f"rare_keys count {len(rset)} != ceil(25% of {len(alpha_toks)}) = {qn}")
+            rw = rare.get("replacement_weights")
+            if rw is not None:
+                if not isinstance(rw, dict) or not rw:
+                    raise ValueError("rare_key_recall.replacement_weights must be a non-empty object")
+                for rk, rv in rw.items():
+                    tok = _cand_token(rk, lkeys)
+                    if tok is None or tok not in alpha_toks:
+                        raise ValueError(f"replacement_weights token {rk!r} invalid or not in alphabet")
+                    if not isinstance(rv, (int, float)) or not math.isfinite(rv) or rv < 0:
+                        raise ValueError(f"replacement_weights[{rk!r}] must be finite non-negative")
             rare_counts_obj = rare.get("counts")
             rcounts: dict = rare_counts_obj if isinstance(rare_counts_obj, dict) else {}
             if rcounts:

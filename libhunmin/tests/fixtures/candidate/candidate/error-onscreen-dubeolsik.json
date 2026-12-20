@@ -88,6 +88,7 @@
    "s": 0.1274787535410765,
    "t": 0.0708215297450425
   },
+  "replacement_weights_role": "evaluation/profile data; the live score uses the class cost per DESIGN-CANDIDATE-MODEL.md §6.1",
   "weighting": "frequency",
   "canonical_token_spelling": "base id or base.shift"
  },

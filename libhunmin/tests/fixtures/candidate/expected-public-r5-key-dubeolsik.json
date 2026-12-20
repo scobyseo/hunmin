@@ -1,0 +1,17 @@
+{
+  "note": "published Round-5 dubeolsik class table (docs/CANDIDATE-MODEL.md R5-4) for baseline-r5-key + lexfreq; requires the external public held-out typo query set (bulk data outside the repo) and an out-of-tree full candidate artifact",
+  "metrics": {
+    "top1_acc": 0.5441,
+    "top3_acc": 0.5976
+  },
+  "by_class": {
+    "doubling": {"top1_acc": 0.6847, "top3_acc": 0.6993},
+    "named_b_to_space": {"top1_acc": 0.5707, "top3_acc": 0.6263},
+    "named_q_to_1": {"top1_acc": 0.5969, "top3_acc": 0.6394},
+    "omission": {"top1_acc": 0.4613, "top3_acc": 0.6313},
+    "onscreen_grid_sub": {"top1_acc": 0.5773, "top3_acc": 0.6680},
+    "rare_key_primary": {"top1_acc": 0.5162, "top3_acc": 0.5863},
+    "rare_key_uniform": {"top1_acc": 0.5250, "top3_acc": 0.5950},
+    "transposition": {"top1_acc": 0.0147, "top3_acc": 0.0147}
+  }
+}
