@@ -824,6 +824,34 @@ void scheduleEvent(Instance *instance) {
             tap(candUuid, Key("BackSpace"));
             tap(candUuid, Key("BackSpace"));
             FCITX_ASSERT(panelOf(cic).toString().empty());
+#ifdef HUNMIN_SUGGESTION_RECORD
+            /* One-shot OfferReset runs in-process: clears live helper state and
+             * deletes key/ring, then saves the row back to false. */
+            {
+                const char *stateDir = getenv("XDG_STATE_HOME");
+                FCITX_ASSERT(stateDir);
+                std::string hdir = std::string(stateDir) + "/hunmin";
+                FCITX_ASSERT(access((hdir + "/suggestion-key").c_str(), F_OK) == 0);
+                FCITX_ASSERT(access((hdir + "/suggestion-ring").c_str(), F_OK) == 0);
+                RawConfig raw;
+                raw.setValueByPath("HangulLayout", "sin3-p2-basic");
+                raw.setValueByPath("LatinLayout", "us-qwerty");
+                raw.setValueByPath("CommitBehavior", "word");
+                raw.setValueByPath("CandidateEnabled", "True");
+                raw.setValueByPath("CandidateMax", "2");
+                raw.setValueByPath("CandidateMinMarginMilli", "0");
+                raw.setValueByPath("OfferRecord", "True");
+                raw.setValueByPath("OfferReset", "True");
+                hunmin->setConfig(raw);
+                FCITX_ASSERT(access((hdir + "/suggestion-key").c_str(), F_OK) != 0)
+                    << "OfferReset did not delete the suggestion key";
+                FCITX_ASSERT(access((hdir + "/suggestion-ring").c_str(), F_OK) != 0)
+                    << "OfferReset did not delete the suggestion ring";
+                hunmin->setConfig(raw);
+                FCITX_ASSERT(access((hdir + "/suggestion-ring").c_str(), F_OK) != 0)
+                    << "OfferReset fired twice";
+            }
+#endif
         }
 
         instance->deactivate();

@@ -328,8 +328,14 @@ int main(void) {
         CHECK(hunmin_candidate_view_owner(hunmin_candidate_frontend_view(cf)) == HUNMIN_CANDIDATE_OWNER_NONE,
               "view closed");
         CHECK(hunmin_candidate_frontend_refresh(cf) > 0, "FE24 resumes after Hanja close");
+        /* Focus/reset while Hanja is open clears the suspend flag without close. */
+        CHECK(hunmin_candidate_frontend_toggle_hanja(cf) == 1, "Hanja open before reset");
+        hunmin_candidate_frontend_reset_local(cf);
+        hunmin_buffered_preedit_reset(l);
+        type_keys(cf, l, &fake, "kf");
+        CHECK(hunmin_candidate_frontend_candidates_open(cf) == 1, "reset cleared suspend");
 
-        /* Hanja open failure while FE24 open is the close gesture; unsuspended. */
+        /* Hanja open failure while FE24 is open is the close gesture; unsuspended. */
         fake.allow_open = 0;
         CHECK(hunmin_candidate_frontend_refresh(cf) > 0, "reopen FE24");
         CHECK(hunmin_candidate_frontend_toggle_hanja(cf) == 1, "failed Hanja key is close gesture");
