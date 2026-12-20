@@ -1,7 +1,11 @@
 # DESIGN-LINUX-CANDIDATE — candidate offers on fcitx5 and IBus (issue #462)
 
-Status: **design proposal revision 3 (2026-12-20) after design validation re-review; no code and no
-requirement or shared design change.** It designs the Linux frontend side of FE24 (`docs/SPEC-FRONTEND.md`,
+Status: **design proposal revision 3 (2026-12-20) after design validation re-review; implementation
+landed on task branch task/462-linux-candidate-offer (shared C glue under frontends/common/candidate,
+fcitx5 and IBus adapters, tests; no requirement or shared design change).** FE11 measured after the
+move: fcitx5 995 code LOC, IBus 996 code LOC (within the 1000 budget, 5/4-line headroom — below the
+>=100 target in §2.1; a further shared move or maintainer ruling is still needed for that target).
+It designs the Linux frontend side of FE24 (`docs/SPEC-FRONTEND.md`,
 one candidate model presented by every frontend) and FE25 (the shared offer record) on fcitx5 and IBus.
 Requirement text stays in `docs/SPEC-FRONTEND.md`; the engine model is `docs/DESIGN-CANDIDATE-MODEL.md`
 (#456, merged) and the record/writer is `docs/DESIGN-OFFER-RECORD.md` (#428, merged). Show/select policy
