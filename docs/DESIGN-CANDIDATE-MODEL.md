@@ -868,8 +868,10 @@ text; `typed_key_count` returns 0 because the candidate key log is not valid the
   declined boundary key, symbol boundary), `hm_cand_on_reset`,
   `hm_cand_on_external_text`, `hm_cand_on_layout_change` (layout/mode/language
   change) and `hm_cand_on_choose_done` (after `candidate_choose`). After any of
-  those, both text accessors return `""`/0 and the count returns 0. `take_word`
-  and `word_flush_half` do not clear the whole word.
+  those: `typed_word` returns `""`; `typed_word_copy(l, out, cap)` returns 0 when
+  `out != NULL` and `cap >= 1`, and returns the required size 1 (including NUL)
+  when `out == NULL`; `typed_key_count` returns 0. `take_word` and
+  `word_flush_half` do not clear the whole word.
 
 **Ownership and lifetime.** `typed_word` returns a layer-owned borrowed buffer,
 valid until the next mutating layer call (`process_key`, `commit_word`,
@@ -899,8 +901,10 @@ single C implementation home is `offer_nf` in `frontends/common/offer/offer_nf.{
 (linked/compiled into every offer writer target; it implements exactly these rules
 and is pinned equal to `hunmin_text_precompose` on the fixture vectors) and the
 Kotlin writer carries the byte-identical function in its own source; the shared
-writers apply `NF` exactly once to every word hash payload (`oh`, `th`, `ph`, `fh`)
-before HMAC. A frontend passes `candidate_typed_word` (NFD) or its owned snapshot
+writers apply `NF` exactly once **inside** record-building/outcome-settling
+functions to every word hash payload (`oh`, `th`, `ph`, `fh`) before HMAC, while
+raw low-level HMAC helpers never normalize (application point pinned in offer
+§467.1). A frontend passes `candidate_typed_word` (NFD) or its owned snapshot
 without normalising privately; no double NF. Full implementation/linkage rules,
 fixture vectors and compatibility are in `docs/DESIGN-OFFER-RECORD.md` §467.1.
 
@@ -952,8 +956,9 @@ is added.
   exact copy + NUL, copy remains unchanged after `process_key`/`commit_word`/
   `reset`/`choose`, NULL layer case;
 - after boundary/`commit_word`/`choose`/`reset`/`external_text`/`toggle_language`
-  /layout change: text `""`, count 0; NULL layer safe; borrowed string must not be
-  used after a mutating call;
+  /layout change: `typed_word` returns `""`, `typed_word_copy` returns 0 for a
+  valid buffer (1 for `out == NULL` size query), `typed_key_count` returns 0,
+  NULL layer safe; borrowed string must not be used after a mutating call;
 - Latin mode/one-language layer: `typed_word` returns active-mode composing text,
   `typed_key_count` 0, refresh 0; no offer/fe record;
 - after Backspace: partial delete keeps key count 0/refresh 0 and leaves
@@ -1108,3 +1113,23 @@ No blocking item is disputed.
 Blocking items 5–7 (RETYPED same-word domain check, timestamped shared-writer API,
 ingest/provider ABI/Android mapping) and the record-side non-blocking corrections are
 mapped in `docs/DESIGN-OFFER-RECORD.md` §"Design validation response".
+
+
+## 13. Design revalidation response (2026-12-20, issue #467; revision 3)
+
+Re-validation of `6b31f40` confirmed blocking items 1–5 and 7 resolved; item 6
+(FIFO/epoch contract) and the record-side non-blocking notes are addressed in
+`docs/DESIGN-OFFER-RECORD.md` §467.2–§467.3 and its revision-3 response. Core-side
+notes touched here:
+
+| note | resolution |
+|---|---|
+| `typed_word_copy`/clear wording | §11.1 now states after clear: `typed_word` → `""`; `typed_word_copy` → 0 for a valid buffer (1 for `out == NULL` size query); `typed_key_count` → 0, and the test bullet matches. |
+| NF application point | §11.1 points to §467.1's single inside-build/settle application point; raw HMAC helpers never normalize; callers pass raw strings. |
+| Test/budget list | Kept explicit `tools/ci-time-budget.sh build` measurement after expanding existing targets as well as before any new registration (§11.3/offer §467.4). |
+
+All other re-validation items (FIFO/epoch synchronous advancement and `WriteRound`
+filtering, 2×-burst arithmetic, MRU iterator/precomputed hash map, attachment
+lifetime, ingest-only legacy ring path, owner bookkeeping) are mapped in
+`docs/DESIGN-OFFER-RECORD.md` §"Design revalidation response". No item is
+disputed.

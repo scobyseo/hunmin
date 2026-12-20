@@ -338,7 +338,7 @@ Padding is outside CRC coverage and stripped before canonical round-trip.
 **Size/timer constants (schema 2, §467.3).** Sizing counts **candidate records**,
 not rounds, at the measured ~95 % offer rate (5,000 keys/hour × 95 % = 4,750
 rounds/hour ≈ 79.2/min): schema 2's 1024 slots hold ~12.9 min at `on=1` and
-~97 s at `on=8` (~51.8 min and ~6.5 min at 2× burst), while schema 1's legacy 512
+~97 s at `on=8` (~6.5 min and ~48.5 s at 2× burst), while schema 1's legacy 512
 slots held ~6.5 min / ~48.5 s. `RING_MAX_AGE_MS = 3,600,000` (1 h) and
 `INGEST_TIMER_MS = 15,000` (15 s) are the current constants; the full evaluation
 is in §467.3.
@@ -937,14 +937,21 @@ is NFD conjoining jamo. Pin one normal form for all four word hash payloads
   the offerRecord source set implementing the same rules; `OfferRecordWriterTest`
   reproduces the same `nf_vectors`. Frontends never normalize: they pass the
   accessor's NFD string or their owned snapshot unchanged.
-- Compute `payload = NF(raw_utf8)` before HMAC `label || 0x00 || payload` for the
-  domains `offer1:word` (`oh`, `ph`, `fh`) and `offer1:prefix` (`th`). The C
-  writer applies `NF` inside `hunmin_offer_make_record` and in the `final_word`
-  hashing of `hunmin_offer_session_round_boundary`/`settle`/their `_at`
-  variants; the Kotlin writer applies it in `buildRecord`/`settle`/
-  `roundBoundary` (and timestamped variants). In the `settle`/`retyped` same-word
-  check, both `th` and the comparison of `final_word` use the prefix domain with
-  `NF` (§467.2). `offer_hash_key/layout/model` are unchanged.
+- **Single NF application point:** `offer_nf` is called **inside** the record
+  builder (`hunmin_offer_make_record` for `offered_word`/`typed_word`/`prev_word`/
+  `final_word`; Kotlin `buildRecord`) and **inside** the outcome settling
+  functions (`offer_ring_settle` and `hunmin_offer_session_round_boundary` before
+  both the prefix-domain comparison and the word-domain `fh`; Kotlin
+  `settle`/`roundBoundary` and all `_at`/timestamped variants). Callers always
+  pass raw UTF-8 strings; `offer_hash_word`/`offer_hash_prefix`/`hunmin_offer_hash`
+  and the Kotlin `hashWord`/`hashPrefix` primitives remain raw and **never**
+  normalize. Direct tests of `offer_ring_settle` and Kotlin `settle` therefore
+  get exactly one `NF`, and a frontend must not pre-normalize. Compute
+  `payload = NF(raw_utf8)` before HMAC `label || 0x00 || payload` for the domains
+  `offer1:word` (`oh`, `ph`, `fh`) and `offer1:prefix` (`th`); in the
+  `settle`/`retyped` same-word check, both `th` and the comparison of `final_word`
+  use the prefix domain with `NF` (§467.2). `offer_hash_key/layout/model` are
+  unchanged.
 - **Raw HMAC vectors unchanged:** `hmac_vectors`/`hmac_raw_vectors` in the
   fixture continue to exercise the raw HMAC primitive on exactly their payload
   bytes with no `NF`; only record-building and outcome word hashing apply `NF`.
@@ -953,8 +960,9 @@ is NFD conjoining jamo. Pin one normal form for all four word hash payloads
   existing positive canonical lines, CRCs and HMAC vectors stay byte-identical.
   Add fixture `nf_vectors` plus an NFD/NFC record case asserting equal
   `oh`/`th`/`fh` tokens and canonical line as the NFC case, an incomplete
-  trailing jamo (kept unchanged) and a mixed non-Hangul/incomplete case; C,
-  Kotlin and Python tests reproduce them. This also makes `th` comparison in
+  trailing jamo (kept unchanged), a mixed non-Hangul/incomplete case and a
+  malformed-byte case (copied byte-for-byte); C, Kotlin and Python tests
+  reproduce them. This also makes `th` comparison in
   `round_boundary`/`settle` correct when typed and final words are presented in
   different forms.
 
@@ -1162,7 +1170,13 @@ unchanged. C `write_at` sets `t = floor(offer_us/1000)`, `wt = wall_ms`, ignores
 `in->t`/`in->wt`, stores `offer_us` in the in-memory pending entry for each written
 record, and returns the assigned `seq` plus current `epoch`; the legacy
 `hunmin_offer_write` keeps `in->t`/`in->wt` and records `offer_us = t*1000`
-(millisecond fallback). `select_at`: if `sd_ms == UINT64_MAX`, derive
+(millisecond fallback). **Implicit new-round boundary time:** when `write_at`
+(Kotlin `write(input, offerUs, wallMs)`) sees a new `oid` while a previous round
+is still pending, its automatic boundary fallback (selected/unselected -> `unknown`
+with `sd` preserved, §467.2) computes the previous round's `dt` from the **new
+offer's explicit `offer_us`** minus the previous pending entry's stored `offer_us`
+(or its `t*1000` fallback), never from a clock; the previous round's own ignored
+fields are not used for timing. `select_at`: if `sd_ms == UINT64_MAX`, derive
 `sd = floor((event_us - offer_us)/1000)` from the pending record's stored
 `offer_us`; otherwise use the supplied `sd_ms`; settle other `not-chosen` members
 with `dt = floor((event_us - offer_us)/1000)` each. `round_boundary_at` derives
@@ -1203,28 +1217,96 @@ epoch. Legacy `write(input)`, `select(seq, sdMs)`, `roundBoundary(finalWord)`,
 wall at call; the FIFO command's `eventUs` is for ordering only (deterministic
 tests inject the wall/header as before).
 
-**FIFO/round-handle contract (Android integration, shared writer side).** The
-shared writer does not own a thread; it guarantees each call is atomic under
-`offer.lock` and the executor's FIFO ordering gives the event order. Android's
-service owns one single-thread executor and a synchronous
-`RoundHandle(oid, offerUs, epoch)` returned before any I/O: `offerRound` enqueues
-one `WriteRound(handle, shown entries)` command that calls `writer.write(input,
-offerUs, wallMs)` once per shown candidate in `rk` order and stores the returned
-seqs on the handle (if any write fails/returns no seq, later commands for that
-handle are no-ops with a diagnostic). All subsequent commands (`select`/tap,
-`roundBoundary`, `modeSwitched` via explicit `settle(summary dt)`,
-`secureField`, `finishInput`, `setEnabled`, `ingest`, `timerTick`, `reset`,
-`shutdown`) are immutable FIFO commands carrying the handle/`eventUs`; they
-resolve to the handle's seqs when they run, so a tap queued immediately behind or
-before its `WriteRound` completes in FIFO order and settles `kept` with
-`dt=sd=offer→tap` even if the executor is delayed. `RoundHandle` stores the epoch
-from `WriteResult`; after a successful reset or `setEnabled(false)` increments
-`epoch`, any queued/subsequent command with an older epoch is ignored (no
-old-epoch write/settle after reset). Tests: queued tap behind an offer write
+**FIFO/round-handle/epoch contract (Android integration; shared writer side).**
+The shared writer does not own a thread; each call is atomic under `offer.lock`,
+and the executor's FIFO ordering gives the event order. Android's service owns one
+single-thread executor and a synchronous `RoundHandle(oid, offerUs, epoch)`
+returned before any I/O: `offerRound` enqueues one `WriteRound(handle, shown
+entries)` command that calls `writer.write(input, offerUs, wallMs)` once per
+shown candidate in `rk` order and stores the returned seqs on the handle (if any
+write fails/returns no seq, later commands for that handle are no-ops with a
+diagnostic). All subsequent commands (`select`/tap, `roundBoundary`,
+`modeSwitched` via explicit `settle(summary dt)`, `secureField`, `finishInput`,
+`setEnabled`, `ingest`, `timerTick`, `reset`, `shutdown`) are immutable FIFO
+commands carrying the handle/`eventUs`; they resolve to the handle's seqs when
+they run, so a tap queued immediately behind or before its `WriteRound` completes
+in FIFO order and settles `kept` with `dt=sd=offer→tap` even if the executor is
+delayed.
+
+**Epoch source and synchronous advancement.** The authoritative order epoch is
+the frontend integration's **service-local** `service_epoch` (uint64; initialized
+to **1** when the integration/executor is created; 0 never used). It is read and
+updated on the service thread in the same lock/order as enqueue: reset/setEnabled
+requests update it synchronously before returning, so every subsequently created
+`RoundHandle` and every FIFO command is stamped with the current service epoch.
+`RoundHandle` is created with that synchronous `service_epoch` (it does **not**
+wait for or copy `WriteResult.epoch`, which is produced only when the executor
+runs the write). The shared writer keeps its own monotonic `writer_epoch`
+(initialized 1, returned by `hunmin_offer_session_epoch`/Kotlin `val epoch` and
+`WriteResult.epoch`/`write_result.epoch`), advancing on its own reset or
+enabled→disabled call; the executor compares `WriteResult.epoch` with the command
+epoch and treats a mismatch as a stale/diagnostic failure (normal FIFO operation
+keeps them equal).
+
+Advance/acceptance rules:
+
+- **Reset request** (regardless of opt-in state): synchronously increment
+  `service_epoch` by exactly 1 on the service thread and enqueue `Reset` stamped
+  with `new_epoch = old + 1`; the reset command deletes key/ring/state, clears
+  pending/key, zeroizes, and increments `writer_epoch`. Every reset request
+  advances even if files are missing or disabled so stale handles can never alias
+  a later epoch.
+- **`setEnabled(false, eventUs)` request:** on an enabled→disabled transition,
+  synchronously increment `service_epoch` by 1, mark local enabled=false
+  immediately (new `offerRound` returns no handle while disabled), and enqueue
+  `SetEnabled(false)` stamped `new_epoch = old + 1`; when executed it first
+  settles all pending records `unknown` at `eventUs` preserving `sd`, then clears
+  pending/key cache, stops writes/timer, keeps files and advances `writer_epoch`.
+  A duplicate disable while already disabled does not advance the epoch.
+  **`setEnabled(true, eventUs)` never advances the epoch**; it is a normal command
+  stamped with the current service epoch (after a disable, the same new epoch),
+  marks local enabled=true at request time, and re-arms lazy key loading so later
+  offers queue behind it with that same epoch.
+- **Executor dispatch:** the executor owns `executor_epoch`, initialized 1.
+  Normal commands — including `WriteRound` — execute only when
+  `cmd.epoch == executor_epoch`; otherwise they are ignored as stale with a
+  diagnostic counter. Boundary commands `Reset(new_epoch)` and
+  `SetEnabled(false, new_epoch)` are processed in FIFO order whenever
+  `new_epoch == executor_epoch + 1` (older/duplicate boundary commands are
+  ignored), and set `executor_epoch = new_epoch` as part of execution (set even
+  if file deletion/IO reports an error, so old-epoch commands cannot resume after
+  a reset attempt).
+- **Consequences (deterministic ordering):** pre-reset commands queued before
+  `Reset(e+1)` still carry epoch e, run while `executor_epoch == e` (so a queued
+  write before reset executes first, then reset deletes its files), and any
+  stale-epoch command queued after the reset carries e != `executor_epoch == e+1`
+  and is ignored — `WriteRound` participates, so no old-epoch write/settle can
+  occur after reset. A new offer created immediately after a queued reset request
+  is stamped e+1 and queued behind `Reset(e+1)`, so it executes after reset with
+  the new epoch. After `SetEnabled(false)` request, commands carry e+1 and are
+  accepted only after the boundary command sets executor epoch e+1; commands
+  created while disabled also carry e+1; `setEnabled(true)` leaves e+1 and new
+  offers queue behind it with e+1. A second reset/disable request advances again
+  (e+2), so pre-reset writes with e+1 queued after it are ignored.
+- **Shared writer vs service epoch:** direct synchronous C frontends (no
+  executor) call `_at` in event order and can read `writer_epoch`/result epoch;
+  FIFO frontends use `service_epoch` for handle/command filtering and check
+  `WriteResult.epoch` consistency. The writer never advances the service-local
+  epoch, and the service never uses a late `WriteResult.epoch` to retroactively
+  re-stamp handles.
+
+Tests: initial epoch 1 and reset request synchronously advances service epoch
+before returning; pre-reset queued write executes then reset deletes files; a
+stale old-epoch command queued after reset (including `WriteRound` and settle)
+is ignored; a new offer immediately after a queued reset gets epoch+1 and
+executes after reset; `setEnabled(false)` request advances epoch and settles
+pending `unknown`, commands while disabled carry the new epoch, `setEnabled(true)`
+does not advance and new offers after it carry the same epoch; stale boundary
+commands with old `new_epoch` are ignored; queued tap behind an offer write
 settles kept with expected `dt`/`sd`; forced executor delay does not change
-`dt`/`sd`/`not-chosen` times; reset racing a queued write deletes after the write
-and stale-epoch commands are ignored; setEnabled(false) settles pending records
-`unknown` and re-enable starts a new epoch; legacy wrapper tests still pass.
+`dt`/`sd`/`not-chosen` times; `write_at`/`write` implicit new-round boundary uses
+the new offer's `offer_us` for previous-round `dt`; writer/service epoch
+consistency check; legacy wrapper tests still pass.
 
 ### 467.3 Ring capacity, schema 2 and FE25 ingest sink/provider
 
@@ -1248,7 +1330,8 @@ current pending round plus rounds since the last ingest.
 **Decision (concrete fix).** Implement all three parts together; each is owned:
 
 1. **Resize the ring to `RING_SLOTS = 1024` with ring schema 2** (owner: #467
-   implementation; `FE25-INGEST` follow-up if tracked separately; #428 is
+   implementation; #456 owns engine state/provider seam; open `FE25-INGEST`
+   before implementation if the sink work is tracked separately; #428 is
    closed). File size = 256 + 1024 × 1024 =
    **1,048,832 bytes (1.0 MiB)**; with the two 265,616-byte state snapshots total
    **1,580,064 bytes (~1.51 MiB)**, +0.5 MiB over the merged 1.01 MiB. Header
@@ -1260,12 +1343,14 @@ current pending round plus rounds since the last ingest.
    Cost: the per-offer work is still one fixed-size 1024-byte slot write (O(1));
    file footprint +0.5 MiB only when opt-in is on; reader scan grows from 512
    to 1024 slots.
-2. **FE25 ingest sink/provider contract** (owner: engine state/public seam and
-   provider adapter owned by #456; shared C sink and record/ring side owned by
-   #467 implementation; frontend registration/timer owned by #461–#463;
-   measurement owned by #464. Issue #428 is closed — this is new work: open a
-   named follow-up owner issue `FE25-INGEST` if tracked separately; do not reopen
-   closed #428 without maintainer permission).
+2. **FE25 ingest sink/provider contract** (owner bookkeeping: **#467
+   implementation** owns the shared record/sink/ring changes in this document;
+   **#456** (open) owns the engine state/provider seam and MRU/word-id adapter;
+   **#461–#463** own frontend registration/timer/JNI wiring; **#464** owns
+   measurement. #428 is closed and not reopened. A named follow-up issue
+   `FE25-INGEST` must be opened by the maintainer/coordinator before
+   implementation if the sink/provider work is tracked separately from #467;
+   until then #467 is the implementation owner in the design record.)
    This is required for FE25's "ingested into the model state at the next
    boundary or on a timer and then dropped"; today no shipped frontend registers
    a sink, `offer_state.h` is internal, and the hook timer is a no-op without a
@@ -1338,22 +1423,27 @@ void hunmin_offer_ingest_detach_layer(hunmin_offer_ingest *st,
    `hunmin_offer_ingest_attach_layer(st, l)` binds the engine-owned read-only
    provider (`hunmin_candidate_personal_state`, version `fe25-personal/1`) to the
    layer using the layer's active loaded lexicon and the state handle's borrowed
-   key; detach/free/layer-free/reset removes it and reverts to public-only. Exact
-   mappings:
-   - `word_metrics(user, word_id, recent, personal_count)`: resolve `word_id` to
-     the active lexicon's stored NFC word text, compute the 16-byte word hash
-     with the state key in the **word domain** (`offer1:word`, `NF` is a no-op on
-     NFC), query `offer_state_word_weight`/MRU by that hash; `recent = 1.0` when
-     present with MRU age < 500 (the §5 window) else 0.0; `personal_count =
-     max(0.0, decayed_weight_q16 / 65536.0)` (provisional positive-weight
-     mapping; #464 may calibrate, not a requirement ruling). Missing/absent entry
-     or unknown word id returns 0,0; a failed query makes that refresh fall back
-     to public-only.
-   - `recent_word_ids`: build a reverse map `16-byte word hash -> lexicon word_id`
-     over the active lexicon off the key path at prepare/attach (active layout's
-     index; bounded by 214k entries, invalidated on data reload), emit ids of
-     present MRU entries that resolve; ignored ids not in the lexicon; no raw
-     text retained.
+   key; detach/free/layer-free/reset removes it and reverts to public-only.
+   Precompute at attach/prepare (off key path) both maps over the active layout's
+   loaded lexicon: `word_id -> 16-byte word-domain HMAC hash` and its reverse
+   `16-byte hash -> word_id`; invalidate both on data reload, key change, reset or
+   attach replacement. `word_metrics` is then an O(1) indexed lookup with no
+   per-candidate HMAC on the key path. Exact mappings:
+   - `word_metrics(user, word_id, recent, personal_count)`: index the precomputed
+     hash for `word_id`, query `offer_state_word_weight`/MRU by that hash;
+     `recent = 1.0` when present with MRU age < 500 (the §5 window) else 0.0;
+     `personal_count = max(0.0, decayed_weight_q16 / 65536.0)` (provisional
+     positive-weight mapping; #464 may calibrate, not a requirement ruling).
+     Missing/absent entry or unknown word id returns 0,0; a failed query makes
+     that refresh fall back to public-only.
+   - `recent_word_ids`: the merged `offer_state.h` exposes per-hash
+     `offer_state_word_weight(..., mru_age)` but no MRU iterator; add a read-only
+     internal enumeration API (`offer_state_mru_count(const offer_state *)` and
+     `offer_state_mru_at(const offer_state *, uint32_t i, uint8_t hash[16],
+     uint64_t *last_seq)`, or equivalent, owner #456). The adapter iterates at
+     most 512 MRU entries off the keyboard path, resolves each hash via the
+     precomputed reverse map and emits ids present in the active lexicon; ignored
+     ids are not in the lexicon; no lexicon scan and no raw text retained.
    - `key_recency`: **explicitly deferred** — return default multiplier 1.0 (or
      pass NULL) in #467. Merged `offer_state_live_key` has no shipped caller, so
      the state keys table is empty unless a frontend wires per-key updates;
@@ -1370,6 +1460,17 @@ void hunmin_offer_ingest_detach_layer(hunmin_offer_ingest *st,
    - The view is refreshed off the key path after a state commit
      (`state_version` change) and before the next refresh; no callback writes
      state or exposes raw text.
+   - **Attachment lifetime/order:** attach requires both layer and ingest handle
+     alive. The handle tracks every attached layer pointer; `detach_layer`
+     removes the binding and calls `candidate_set_personal_state(l, NULL)` before
+     freeing the provider context. Required teardown order is detach layer(s) →
+     free ingest handle/provider (or layer reset/free), and
+     `hunmin_offer_ingest_free` defensively clears the provider on every still-
+     attached layer and frees the context before freeing the handle; layer
+     `free`/reset also calls the detach hook when bound. Frontends must detach on
+     focus/reset/OFF/shutdown before freeing layer/context. Tests: attach → layer
+     reset/free/OFF/handle free leaves no callback with a dangling
+     `user` pointer.
 
    **Build/ABI/Android linkage (concrete).** Default build (`HUNMIN_OFFER_RECORD=OFF`)
    compiles no `offer_ingest.c`/state/offer code; `libhunmin/tests/abi/symbols.txt`
@@ -1439,6 +1540,13 @@ fix above keeps every offer record and reports overflow instead.
   size/schema before reading slots (fail-closed, even if its message is
   size/schema rather than "newer schema"), leaves it untouched and disables
   writing/ingest/personalization until reset.
+- **Ingest-only path and legacy ring:** `hunmin_offer_ingest` is ring-agnostic —
+  it only reads/writes state snapshots (state schema 1) and never opens,
+  replaces or deletes `offer-ring`. A legacy schema-1 ring stays until the writer
+  open path performs the drop/replacement above; a direct ingest call before the
+  writer (normally no records passed) returns 0 and leaves the ring untouched;
+  legacy ring records are never ingested because the writer drops the schema-1
+  ring before any sink callback is invoked.
 - `tools/offer_schema.py` exposes current `RING_SCHEMA=2`, `RING_SLOTS=1024`,
   `RING_FILE_BYTES=1,048,832` plus explicit legacy schema-1 constants/helpers;
   `pack_header`/`unpack_header` take schema/slot_count (default current) and
@@ -1549,8 +1657,10 @@ Record/core changes required (design task does not implement them):
    and live key recency are stored/queryable, but mapping them to
    score-scale/margin-offset or a rare-key multiplier is deferred to #464/#308
    (implementation defaults 1.0/0.0 and multiplier 1.0 until ruled).
-   `FE25-INGEST` follow-up ownership (engine state/provider vs per-key live
-   update wiring) is to be assigned; closed #428 is not reopened.
+   Owner bookkeeping before implementation: #467 owns shared sink/ring/record
+   changes and #456 (open) owns engine state/provider seam; open `FE25-INGEST` as
+   the named follow-up issue if the maintainer wants separate tracking (closed
+   #428 is not reopened).
 
 ## Design validation response (2026-12-20, issue #467; revision after fbbc520 validation)
 
@@ -1568,3 +1678,22 @@ disputed. Core-side changes are in `docs/DESIGN-CANDIDATE-MODEL.md` §11 (and it
 | **BLOCKING 6 — missing #463 timestamped shared-writer API** | §467.2 adds exact C `_at` signatures (`write_at`, `select_at`, `round_boundary_at`, `session_end_at`, `session_enter_secure_at`, `set_enabled_at`, `reset_at`, epoch getter, `write_result`) and Kotlin signatures (`write(input,offerUs,wallMs)`, `select(seq,sdMs,eventUs)`, `roundBoundary(finalWord,eventUs)`, `setSecureField/setEnabled/shutdown/reset(eventUs)`, `WriteResult.epoch`), explicit µs/wall/floor rules, pending `offer_us` storage/fallback, legacy wrappers, FIFO `RoundHandle` resolution/epoch rules, and queued-tap/delay/reset-race tests. |
 | **BLOCKING 7 — ingest/provider record/ABI/Android gaps** | §467.3 now reuses the existing `hunmin_offer_record` (incl. `seq`) extracted to `libhunmin/include/hunmin_offer_types.h`, makes `hunmin_offer_ingest_round` take that array matching merged sink/state, defines durable commit+failure retry/idempotency, concrete ABI plan (`symbols.txt` unchanged OFF, `symbols-offer.txt` + `abi-offer` ON), Android build flag/separate output/JNI/sink wiring, and provider mapping/deferrals (`word_id→lexicon NFC word→HMAC`; MRU reverse map; calibration and key recency explicitly deferred with owner/formula ruling #464/#308 and live-key follow-up); owner issue `FE25-INGEST` named since #428 is closed. |
 | **Non-blocking corrections** | Corrected `gm` cross-ref and removed duplicate fixture instructions (existing gm rows stay; producer mapping tests added); cleaned stale ring prose and §5 total (1,580,064/schema 2); added explicit old-schema drop path and reader/meta schema/dropped fields; updated Kotlin/C lifecycle test expectations and newer-schema fixture 2→3; ABI symbols inserted in sorted position; named owner issues and REQ-MAP/docs-lint/wiki-lint/opt-out/budget/doctor steps; added schema/ring constant parity checks; stated Latin-mode accessor behavior, slots 40/42 unreachable; fixed stale timestamp/backspace cross-refs. |
+
+
+## Design revalidation response (2026-12-20, issue #467; revision 3)
+
+Re-validation of `6b31f40` resolved six of seven blocking items; this revision
+resolves the remaining FIFO/epoch contract and all non-blocking notes. No item is
+disputed.
+
+| re-validation item | resolution |
+|---|---|
+| **BLOCKING 6 — FIFO/epoch source/timing inconsistency** | §467.2 "FIFO/round-handle/epoch contract" now defines the authoritative service-local `service_epoch` (initialized 1, advanced synchronously on the service thread at reset and enabled→disabled request time in the same step as enqueue, reset each request, duplicate disable no advance, `setEnabled(true)` never advances), stamps `RoundHandle` and every FIFO command with that synchronous epoch before I/O (never copies late `WriteResult.epoch`; writer epoch/result checked for consistency), defines executor `executor_epoch` (normal commands including `WriteRound` require `cmd.epoch == executor_epoch`, boundary Reset/SetEnabled(false) with `new_epoch == executor_epoch+1` execute in FIFO order then set executor epoch even on file error), and gives the ordering consequences/tests (pre-reset queued write runs then reset deletes; post-reset old-epoch `WriteRound`/settle ignored; new offer after queued reset gets epoch+1 and runs after reset; commands while disabled, enable true same epoch, stale boundary commands ignored). Also states `write_at`/Kotlin `write` implicit new-round boundary uses the new offer's explicit `offer_us` for previous-round `dt`. |
+| **Arithmetic error in §3 prose** | Corrected to schema-2 1024 slots ~12.9 min at `on=1`, ~97 s at `on=8`, and **~6.5 min / ~48.5 s at 2× burst** (matches §467.3 table). |
+| **Provider `recent_word_ids` MRU enumeration / per-candidate HMAC** | §467.3 adds a read-only internal `offer_state_mru_count`/`offer_state_mru_at` enumeration API (owner #456), precomputes both `word_id→16-byte hash` and reverse `hash→word_id` maps off the key path at prepare/attach, invalidated on data/key/reset reload; `word_metrics` becomes O(1) with no per-candidate HMAC. |
+| **Provider attachment lifetime** | §467.3 defines handle-tracked attached layers, required detach-before-free order, `hunmin_offer_ingest_free` defensively clearing provider on attached layers before freeing, layer reset/free detach hook, and tests for no dangling `user`. |
+| **NF application point** | §467.1 pins that `offer_nf` is called inside `hunmin_offer_make_record`, `offer_ring_settle`/`round_boundary` (and Kotlin `buildRecord`/`settle`/`roundBoundary` + timestamped variants); callers pass raw strings and raw hash primitives never normalize; direct `offer_ring_settle` tests are covered; malformed-byte vector added to `nf_vectors`. |
+| **`typed_word_copy` clear wording** | `DESIGN-CANDIDATE-MODEL.md` §11.1 now specifies `typed_word`→`""`, `typed_word_copy`→0 (or 1 with `out==NULL`), `typed_key_count`→0 after clear. |
+| **Owner bookkeeping** | §467.3/§467.4 now state #467 owns shared sink/ring/record changes, #456 (open) owns engine state/provider seam, #461–#463 wiring, #464 measurement; `FE25-INGEST` is the named follow-up issue to open before implementation (closed #428 not reopened). |
+| **Ingest-only legacy ring path** | §467.3 migration specifies `hunmin_offer_ingest` is ring-agnostic (reads/writes state snapshots only, never opens/replaces ring); a direct ingest with no records returns 0 and leaves a legacy schema-1 ring untouched; the writer open path drops/replaces it before any sink callback, so legacy records are never ingested. |
+| **Test/budget list** | §467.4 retains explicit `tools/ci-time-budget.sh build` measurement after expanding existing test targets as well as before new registrations; FIFO/epoch and write_at boundary timing tests retained in §467.2. |
