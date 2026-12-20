@@ -432,3 +432,41 @@ Detail is in `method-sizes.json`; Python and C kernels use model loaded, no UI/k
 All new figures are **`engine-measured`** on this PC from the Round-2 artefacts (neural training wall time on the paired Linux GPU host `lancolga-remote` is also `engine-measured`); device latency/memory is **`unverifiable-here`**; prior art remains **`readable-prior-art`** from `docs/INTENT-RANKING.md` §7 (no new literature search). Limits: same public held-out documents and Round-1 typo generation as Round 1, so the 70.5 % in-lexicon ceiling and 10.89 % OOV occurrence rate apply to every method; not live offers, not colloquial typed Korean, not the person. No engine/frontend/ABI/layout-data/golden file changed and no ctest was added (verification remains external). Findings only, no verdict. **Open:** show/select policy and candidate count at ≤2 (#308); distance-aware guard/calibration for M3 and charLM on correct words; compressed or lazy ≤2 index build; personal-data split for #428 and device measurement; bounded/pruned M1 word-context counts; C kernels for M4 syllable and M1/M2 completion latency; whether a larger/more-epoch neural model beats the order-3 n-gram at whole-word completion.
 
 **Artefacts** (outside the repository, public data only, never personal text): `C:/Users/pc/hunmin-measurements/456-candidate-model-round2-2026-12-20/` holds `meta.json` (provenance, hashes, split identity, exclusions), scripts (`r2_common.py`, `measure_A_weighted.py`, `make_queries_B.py`, `r2_kernel.c`, `context_model.py`, `noisy_model.py`, `syllable_model.py`, `neural_lib.py`, `build_neural_corpus.py`, `train_neural_gpu.py`, `neural_score.py`, `export_neural_bin.py`, `r2_neural_cost.c`, `evaluate_completion_methods.py`, `evaluate_typo_methods.py`, `evaluate_reranker.py`, `measure_cost_completion_methods.py`, `measure_method_sizes.py`, `make_meta.py`), results (`weighted-results.json`, `multiedit-results.json`, `latency-c-results.json`, `latency-c-le1-maps.json`, `completion-methods-results.json`, `typo-methods-results.json`, `reranker-results.json`, `method-sizes.json`, `cost-completion-methods-python.json`, `cost-neural-c.json`, `neural-training.json`, `queries-B.meta.json`, logs) and the trained checkpoint/inference arrays (`neural-chargru.pt`, `neural-word-scores.bin`, `neural-inference.bin`). `docs/REQ-MAP.md` row KP27 and `docs/PLAN-0.5.md` row P05-AC-GATE were updated to point at both rounds (P05-AC-GATE's `first measurement round` wording was stale and now reads `measurement rounds 1–2`).
+
+# Round 3 probe — word count (frequency) and MRU (2026-12-20)
+
+Status: **a quick probe by the main agent, not a full round**; public held-out list only
+(the Round-1 `heldout-words.jsonl`, same sha256), every figure `engine-measured` on this PC.
+Script, log and `meta.json` are under
+`C:/Users/pc/hunmin-measurements/456-candidate-model-round3-2026-12-20/`. The maintainer asked
+(2026-12-19): "단어의 등장 횟수를 추천 순위에 반영하면 어때?" and "아니면 MRU를 적용할 수도 있겠고."
+
+**Frequency is already the ranking signal of `lexicon+frequency` and the prior of M1, M2 and
+M3.** Removing it (alphabetical tie on the same candidate set) costs, on the full held-out list:
+completion top-1 at 2 keys 9.80 → 3.91 %, at 4 keys 32.60 → 12.50 %, at 8 keys 53.47 → 43.83 %.
+On the typo sample (one quarter of unique forms, intended-OOV excluded; figures conditional and
+not comparable to the Round-1 occurrence-weighted table): neighbour substitution 82.06 → 68.51 %
+top-1, omission 74.95 → 67.26 %. Frequency without distance ranks correctly typed words only
+66.73 % top-1 (versus 100 % with distance 0 first), so distance must stay the first key.
+Monotone transformations of count (log, rank) do not reorder one signal; the weight relative to
+another score does (Round 1 hybrid λ = 0.5 fixed).
+
+**MRU on a simulated history.** Walking the public held-out stream in order, resetting the
+history at source change, mid-word rows only (every 5th row): a candidate seen in the last K words
+is ranked before unseen ones by last-seen time, then frequency (MRU), against frequency alone.
+
+| prefix keys | N | freq top1 / top3 | MRU K=100 top1 / top3 | K=500 | K=2000 | target seen in last K (hit %) |
+|---|---:|---:|---:|---:|---:|---:|
+| 2 | 18,823 | 7.17 / 15.20 | **16.25 / 26.04** | 16.38 / 26.63 | 16.35 / 26.60 | 21.11 / 32.49 / 43.17 |
+| 4 | 16,632 | 28.92 / 47.08 | **34.05 / 52.02** | 33.97 / 53.02 | 33.45 / 52.57 | 19.53 / 29.83 / 39.60 |
+
+MRU more than doubles top-1 at 2 keys on this simulated stream. The hit rate bounds what MRU can
+do: a target never recently used falls back to frequency. K = 100–2000 changes top-1 by ≤0.6 pp;
+larger windows only raise the hit rate, not the precision.
+
+**Limits.** Not a personal-log measurement: the recent history is the held-out public text itself,
+which simulates a person's recent input and is the only public-legitimate way to probe it. Real
+MRU depends on the person's own history (`#428`), the cost of keeping the recent state was not
+measured here (a bounded ring and a lookup map are the obvious shape), MRU for typo correction was
+not measured, and the baseline rows here differ from the Round-1 table because mid-word only and
+every 5th row. Findings only; no verdict.
