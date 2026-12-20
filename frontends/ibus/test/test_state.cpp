@@ -548,7 +548,7 @@ TEST_F(IbusStateTest, Fe24HanjaCoexistAndOpenFailureUnsuspends) {
     /* No Hanja entry for 가ㄴ, but FE24 has a prefix candidate: the Hanja key
      * is the close gesture and unsuspends FE24 for the next key. */
     hunmin_state_reset(state_);
-    Type("kfh");
+    Type("kk");
     ASSERT_TRUE(hunmin_state_candidates_open(state_));
     EXPECT_EQ(hunmin_state_toggle_candidates(state_), 1);
     EXPECT_FALSE(hunmin_state_candidates_open(state_));

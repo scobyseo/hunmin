@@ -218,6 +218,7 @@ const SymKeyId kSymKeyIds[] = {
 class HunminState;
 static void candDeliver(void *user, const char *text);
 static void candWindowChanged(void *user, int open);
+static void candCursorChanged(void *user);
 static int candHanjaActive(void *user);
 static int candHanjaCommit(void *user, int row);
 static int candHanjaStep(void *user, int direction);
@@ -262,7 +263,8 @@ class HunminState : public InputContextProperty {
 public:
     HunminState(HunminAdapter *engine, InputContext *ic) : engine_(engine), ic_(ic) {
         hunmin_candidate_host host = {this, candDeliver, candWindowChanged, candHanjaActive,
-            candHanjaCommit, candHanjaStep, candHanjaFinish, candHanjaClose, candHanjaOpen, 10};
+            candHanjaCommit, candHanjaStep, candHanjaFinish, candHanjaClose, candHanjaOpen, 10, 0};
+        host.cursor_changed = candCursorChanged;
         cand_ = hunmin_candidate_frontend_new("fcitx5", &host);
     }
 
@@ -278,19 +280,21 @@ public:
         if (!open) {
             candidateReverse_ = false;
             ic_->inputPanel().setCandidateList(nullptr);
-            updateUI();
-            return;
+        } else {
+            updateCandidateList();
         }
-        const auto *v = hunmin_candidate_frontend_view(cand_);
-        const int target = hunmin_candidate_view_cursor(v);
-        if (auto cur = ic_->inputPanel().candidateList(); cur && cur->size() == hunmin_candidate_view_count(v)) {
-            if (auto *m = cur->toCursorMovable()) {
-                while (cur->cursorIndex() < target) m->nextCandidate();
-                while (cur->cursorIndex() > target) m->prevCandidate();
-                updateUI(); return;
-            }
+        updateUI();
+    }
+    void candidateCursorChanged() {
+        const int target = hunmin_candidate_view_cursor(hunmin_candidate_frontend_view(cand_));
+        auto cur = ic_->inputPanel().candidateList();
+        if (auto *m = cur ? cur->toCursorMovable() : nullptr) {
+            while (cur->cursorIndex() < target) m->nextCandidate();
+            while (cur->cursorIndex() > target) m->prevCandidate();
+        } else {
+            updateCandidateList();
         }
-        updateCandidateList(); updateUI();
+        updateUI();
     }
     void deliverCandidateCommit(const char *text) { if (text && *text) ic_->commitString(text); }
     void applyCandidateConfig() {
@@ -843,6 +847,7 @@ private:
 
 static void candDeliver(void *u, const char *t) { static_cast<HunminState *>(u)->deliverCandidateCommit(t); }
 static void candWindowChanged(void *u, int o) { static_cast<HunminState *>(u)->candidateWindowChanged(o); }
+static void candCursorChanged(void *u) { static_cast<HunminState *>(u)->candidateCursorChanged(); }
 static int candHanjaActive(void *u) { return static_cast<HunminState *>(u)->conversionActive() ? 1 : 0; }
 static int candHanjaCommit(void *u, int r) { return static_cast<HunminState *>(u)->commitCandidateRow(r); }
 static int candHanjaStep(void *u, int d) { return static_cast<HunminState *>(u)->stepHanja(d); }

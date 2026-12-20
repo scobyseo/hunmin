@@ -75,10 +75,11 @@ static void candidates_notify(hunmin_state *s, int open) {
 }
 
 static void deliver_conversion(hunmin_state *s) {
-    const char *shown = hunmin_conversion_display(s->conv);
+    char *shown = dup_or_empty(hunmin_conversion_display(s->conv));
     if (s->layer) hunmin_buffered_preedit_reset(s->layer);
     if (s->conv) hunmin_conversion_cancel(s->conv);
     if (shown && *shown) emit_commit(s, shown);
+    free(shown);
     s->cand_reverse = 0;
 }
 

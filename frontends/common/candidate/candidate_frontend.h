@@ -45,6 +45,9 @@ typedef struct hunmin_candidate_host {
      * the callback populates the shared view via hunmin_candidate_frontend_begin_rows/add_row. */
     int (*hanja_open)(void *user);
     int page_size; /* host page ceiling: fcitx5 10, IBus 9 */
+    /* Optional: only the cursor moved (keep the existing list object); NULL
+     * falls back to window_changed(1). */
+    void (*cursor_changed)(void *user);
 } hunmin_candidate_host;
 
 /* Create/destroy one frontend state (registers in the process registry for

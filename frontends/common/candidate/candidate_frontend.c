@@ -345,6 +345,11 @@ static void notify_window(hunmin_candidate_frontend *cf, int open) {
         cf->host.window_changed(cf->host.user, open ? 1 : 0);
 }
 
+static void notify_cursor(hunmin_candidate_frontend *cf) {
+    if (cf->host.cursor_changed) cf->host.cursor_changed(cf->host.user);
+    else notify_window(cf, 1);
+}
+
 static void apply_options(hunmin_candidate_frontend *cf) {
     hunmin_buffered_preedit *l = cf->layer;
     if (!l) return;
@@ -761,23 +766,23 @@ int hunmin_candidate_frontend_handle_candidate_key(hunmin_candidate_frontend *cf
             return 1;
         case HUNMIN_KEY_UP:
             cf->view.cursor = (cf->view.cursor + cf->view.count - 1) % cf->view.count;
-            notify_window(cf, 1);
+            notify_cursor(cf);
             return 1;
         case HUNMIN_KEY_DOWN:
             cf->view.cursor = (cf->view.cursor + 1) % cf->view.count;
-            notify_window(cf, 1);
+            notify_cursor(cf);
             return 1;
         case HUNMIN_KEY_PAGE_UP: {
             int target = cf->view.cursor - page;
             cf->view.cursor = target > 0 ? target : 0;
-            notify_window(cf, 1);
+            notify_cursor(cf);
             return 1;
         }
         case HUNMIN_KEY_PAGE_DOWN: {
             int target = cf->view.cursor + page;
             int last = cf->view.count > 0 ? cf->view.count - 1 : 0;
             cf->view.cursor = target < last ? target : last;
-            notify_window(cf, 1);
+            notify_cursor(cf);
             return 1;
         }
         case HUNMIN_KEY_LEFT:
@@ -807,23 +812,23 @@ int hunmin_candidate_frontend_handle_candidate_key(hunmin_candidate_frontend *cf
         }
         case HUNMIN_KEY_UP:
             cf->view.cursor = (cf->view.cursor + cf->view.count - 1) % cf->view.count;
-            notify_window(cf, 1);
+            notify_cursor(cf);
             return 1;
         case HUNMIN_KEY_DOWN:
             cf->view.cursor = (cf->view.cursor + 1) % cf->view.count;
-            notify_window(cf, 1);
+            notify_cursor(cf);
             return 1;
         case HUNMIN_KEY_PAGE_UP: {
             int target = cf->view.cursor - page;
             cf->view.cursor = target > 0 ? target : 0;
-            notify_window(cf, 1);
+            notify_cursor(cf);
             return 1;
         }
         case HUNMIN_KEY_PAGE_DOWN: {
             int target = cf->view.cursor + page;
             int last = cf->view.count > 0 ? cf->view.count - 1 : 0;
             cf->view.cursor = target < last ? target : last;
-            notify_window(cf, 1);
+            notify_cursor(cf);
             return 1;
         }
         case HUNMIN_KEY_LEFT:
