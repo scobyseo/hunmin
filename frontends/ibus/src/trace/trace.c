@@ -88,4 +88,3 @@ void hunmin_ibus_trace_event(const hunmin_key_event *ev, int consumed, unsigned 
      * place a line is written (issue #359, docs/trace-spec.md). */
     hunmin_trace_session_event(session(), ev, consumed, raw, is_release);
 }
-

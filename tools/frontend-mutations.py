@@ -48,8 +48,8 @@ MUTATIONS: list[tuple[str, str, str, bool, bool, bool]] = [
         # Re-anchored again the same day (issue #176): the engine's strings are
         # copied before the judgement runs (they are borrowed until the next
         # engine call), so the expression names the copies.
-        "        if (!justDelivered.empty() || !switched.empty()) {",
-        "        if ((!justDelivered.empty() || !switched.empty()) && used) {",
+        "        if (!delivered.empty()) {",
+        "        if (!delivered.empty() && used) {",
         False,
         True,  # #128: the adapter delivers the layer's answer, so this is no
         True,  # longer visible structurally -- but D1's boundary commit
