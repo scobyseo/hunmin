@@ -58,21 +58,21 @@ typedef struct hunmin_offer_input {
     const char *final_word;   /* optional raw; hashed into fh */
 } hunmin_offer_input;
 
-/* Engine sink called once per settled round (all members final, not-shown
- * filtered out). It must durably commit its state before returning 0; return
- * nonzero to reject, in which case the ring is left untouched and the rounds
- * replay on the next ingest. */
-typedef struct hunmin_offer_engine_sink {
-    void *user;
-    int (*ingest_round)(void *user, const hunmin_offer_record *records,
-                        int count);
-} hunmin_offer_engine_sink;
+/* Result of a timestamped write: rc 0 ok, 1 stale/newer schema, -1 error,
+ * -2 lock skipped; seq is the assigned ring sequence when rc==0, else 0;
+ * epoch is the session's writer epoch at the call. */
+typedef struct hunmin_offer_write_result {
+    int rc;
+    uint64_t seq;
+    uint64_t epoch;
+} hunmin_offer_write_result;
 
 /* Create a session. No file, directory, key or timer is created until an
  * enabled write/ingest needs it (design §2 opt-in). */
 hunmin_offer_session *hunmin_offer_session_new(const char *private_dir,
                                                int enabled);
 void hunmin_offer_session_free(hunmin_offer_session *s);
+/* Legacy wrapper: captures one now and delegates to set_enabled_at. */
 void hunmin_offer_session_set_enabled(hunmin_offer_session *s, int enabled);
 int hunmin_offer_session_enabled(const hunmin_offer_session *s);
 uint32_t hunmin_offer_session_skipped_locked(const hunmin_offer_session *s);
@@ -101,21 +101,44 @@ int hunmin_offer_settle(hunmin_offer_session *s, uint64_t seq, int outcome,
 /* A newer offer round (or session end/window close) is a boundary for the
  * pending round: selected-uncommitted becomes kept (sd preserved);
  * unselected becomes retyped when `final_word_utf8` differs from the offered
- * typed word, else dismissed. Passing NULL treats unobserved edits as
- * dismissed. Writing a new oid calls this automatically with NULL. */
+ * typed word, else dismissed. Passing NULL treats an unobserved final word as
+ * unknown (never dismissed). Writing a new oid implicitly settles the
+ * previous round as unknown (selected preserving sd). */
 int hunmin_offer_session_round_boundary(hunmin_offer_session *s,
                                         const char *final_word_utf8);
-/* Session end/unload (trigger 7): settle any pending current round (selected-
- * uncommitted -> kept at the session-end boundary; unselected -> unknown),
- * then ingest earlier/final rounds when a sink is supplied. With a NULL sink
- * the settled records stay in the ring for the next reader; nothing remains
- * pending to stall it. */
+/* Session end/unload (trigger 7): settle any pending current round as unknown
+ * (selected-uncommitted keeps sd, never kept), then ingest earlier/final rounds
+ * when a sink is supplied. With a NULL sink the settled records stay in the
+ * ring for the next reader; nothing remains pending to stall it. */
 int hunmin_offer_session_end(hunmin_offer_session *s,
                              const hunmin_offer_engine_sink *sink);
 int hunmin_offer_ingest(hunmin_offer_session *s,
                         const hunmin_offer_engine_sink *sink);
 int hunmin_offer_hash(const uint8_t key[32], const char *domain,
                       const char *utf8, uint8_t out[16]);
+
+/* Timestamped shared-writer API (#467.2): every derived time comes from the
+ * service-captured session monotonic microseconds and explicit wall ms; no
+ * clock is read inside these calls. Existing functions are wrappers capturing
+ * one now/wall at entry. */
+int hunmin_offer_write_at(hunmin_offer_session *s, const hunmin_offer_input *in,
+                          uint64_t offer_us, uint64_t wall_ms,
+                          hunmin_offer_write_result *out);
+int hunmin_offer_select_at(hunmin_offer_session *s, uint64_t seq,
+                           uint64_t sd_ms, uint64_t event_us);
+int hunmin_offer_session_round_boundary_at(hunmin_offer_session *s,
+                                           const char *final_word_utf8,
+                                           uint64_t event_us);
+int hunmin_offer_session_end_at(hunmin_offer_session *s,
+                                const hunmin_offer_engine_sink *sink,
+                                uint64_t event_us);
+int hunmin_offer_session_enter_secure_at(hunmin_offer_session *s,
+                                         const hunmin_offer_engine_sink *sink,
+                                         uint64_t event_us);
+int hunmin_offer_session_set_enabled_at(hunmin_offer_session *s, int enabled,
+                                        uint64_t event_us);
+int hunmin_offer_session_reset_at(hunmin_offer_session *s, uint64_t event_us);
+uint64_t hunmin_offer_session_epoch(const hunmin_offer_session *s);
 
 #ifdef __cplusplus
 }

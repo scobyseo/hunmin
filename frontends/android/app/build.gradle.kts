@@ -112,14 +112,48 @@ object HunminOfferBuildFlag {
 package org.hunmin.ime
 
 import java.io.File
+import java.util.concurrent.Executors
 
 internal fun createOfferRecordIntegration(dir: File, enabled: Boolean): OfferRecordIntegration? {
     val writer = OfferRecordWriter(dir, enabled)
+    val executor = Executors.newSingleThreadExecutor()
+    val ingestHandle = longArrayOf(0L)
+    val sink: (List<OfferRecord>) -> Boolean = { records ->
+        val task = java.util.concurrent.Callable<Boolean> {
+            if (ingestHandle[0] == 0L) {
+                val key = writer.keyForIngest() ?: return@Callable false
+                ingestHandle[0] = OfferIngestJni.open(dir.absolutePath, "fe25-personal/1", key)
+                if (ingestHandle[0] == 0L) return@Callable false
+                if (OfferIngestJni.load(ingestHandle[0], System.currentTimeMillis().toULong()) < 0)
+                    return@Callable false
+            }
+            if (OfferIngestJni.round(ingestHandle[0], records.toTypedArray()) != 0)
+                return@Callable false
+            OfferIngestJni.commit(ingestHandle[0], System.currentTimeMillis().toULong()) == 0
+        }
+        try {
+            executor.submit(task).get()
+        } catch (e: Exception) {
+            false
+        }
+    }
+    writer.setSink(sink)
     return object : OfferRecordIntegration {
         override fun setSecureField(secure: Boolean) { writer.setSecureField(secure) }
         override fun ingest() { writer.ingest(writer.ingestSink) }
         override fun timerTick() { writer.ingest(writer.ingestSink) }
-        override fun shutdown() { writer.shutdown() }
+        override fun shutdown() {
+            writer.shutdown()
+            try {
+                executor.submit {
+                    if (ingestHandle[0] != 0L) {
+                        OfferIngestJni.free(ingestHandle[0])
+                        ingestHandle[0] = 0L
+                    }
+                }.get()
+            } catch (_: Exception) {}
+            executor.shutdown()
+        }
     }
 }
 """ else """// Generated at build time by generateHunminOfferFlag -- do not edit.
@@ -205,11 +239,14 @@ hunminAbis.forEach { abi ->
         group = "hunmin"
         description = "Build libhunmin.so for $abi (tools/build-android.sh)"
         workingDir = hunminRepoRoot
-        commandLine("bash", "tools/build-android.sh", abi, "24")
+        val buildArgs = mutableListOf("bash", "tools/build-android.sh", abi, "24")
+        if (hunminOfferRecordEnabled) buildArgs.add("--offer-record")
+        commandLine(buildArgs)
         // Env-dependent build (SDK/NDK/toolchain live in the caller's env):
         // never rank as UP-TO-DATE against a stale environment.
         environment(System.getenv())
         environment("ANDROID_HOME", System.getenv("ANDROID_HOME") ?: "")
+        environment("HUNMIN_OFFER_RECORD", if (hunminOfferRecordEnabled) "1" else "0")
     }
 }
 
@@ -275,6 +312,11 @@ android {
                 // and libc, so the build-type flags that matter are the NDK
                 // defaults; nothing here needs -O3 tuning or LTO.
                 arguments += listOf("-DANDROID_STL=none")
+                arguments += if (hunminOfferRecordEnabled) {
+                    listOf("-DHUNMIN_OFFER_RECORD=ON")
+                } else {
+                    listOf("-DHUNMIN_OFFER_RECORD=OFF")
+                }
             }
         }
 
@@ -424,8 +466,9 @@ android {
             // One source dir per ABI build dir, because
             // tools/build-android.sh writes to build-android/<abi>/jniLibs/<abi>/libhunmin.so
             // and AGP wants <a jniLibs root>/<abi>/libhunmin.so.
+            val offerDir = if (hunminOfferRecordEnabled) "build-android-offer" else "build-android"
             hunminAbis.forEach { abi ->
-                jniLibs.srcDir(rootProject.file("../../build-android/$abi/jniLibs"))
+                jniLibs.srcDir(rootProject.file("../../$offerDir/$abi/jniLibs"))
             }
         }
         getByName("test") {

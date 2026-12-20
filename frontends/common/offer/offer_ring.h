@@ -19,14 +19,17 @@ extern "C" {
 #endif
 
 #define OFFER_RING_MAGIC "HUNROF01"
-#define OFFER_RING_SCHEMA 1
+#define OFFER_RING_SCHEMA 2
 #define OFFER_RING_HEADER_BYTES 128
-#define OFFER_RING_SLOTS 512
+#define OFFER_RING_SLOTS 1024
 #define OFFER_RING_SLOT_BYTES 1024
 #define OFFER_RING_SLOT_DATA 1023
 #define OFFER_RING_FILE_BYTES (256 + OFFER_RING_SLOTS * OFFER_RING_SLOT_BYTES)
+#define OFFER_RING_LEGACY_SCHEMA 1
+#define OFFER_RING_LEGACY_SLOTS 512
+#define OFFER_RING_LEGACY_FILE_BYTES 524544
 #define OFFER_RING_MAX_AGE_MS 3600000ull
-#define OFFER_INGEST_TIMER_MS 60000
+#define OFFER_INGEST_TIMER_MS 15000
 
 typedef struct offer_ring_header {
     uint16_t schema;
@@ -39,12 +42,14 @@ typedef struct offer_ring_header {
     uint32_t dropped_corrupt;
     uint8_t key_id[8];
     uint64_t last_wall_ms;
+    uint32_t dropped_old_schema;
 } offer_ring_header;
 
 /* An opened ring file handle (intptr_t holds HANDLE or fd). */
 typedef struct offer_ring_file {
     intptr_t handle;
     int valid;
+    uint64_t size;
 } offer_ring_file;
 
 int offer_ring_file_open(const char *dir, int create, offer_ring_file *f);
@@ -59,11 +64,13 @@ int offer_ring_file_flush(offer_ring_file *f);
 void offer_ring_header_init(offer_ring_header *h, const uint8_t key_id[8]);
 void offer_ring_header_encode(const offer_ring_header *h,
                               uint8_t out[OFFER_RING_HEADER_BYTES]);
-/* 0 valid schema-1 header, 1 newer schema, -2 older schema, -1 invalid. */
+/* 0 valid schema-2 header, 1 newer schema, -2 older schema, -1 invalid. */
 int offer_ring_header_decode(const uint8_t in[OFFER_RING_HEADER_BYTES],
                              offer_ring_header *out);
 /* Read/scan headers; returns 0 ok, 1 newer schema (leave file untouched),
- * -1 error. On both-headers-fail, scans slots and writes a recovered header. */
+ * 2 key mismatch (stale epoch), -3 legacy schema-1 ring image (distinct, left
+ * for the writer open path to drop/replace), -1 error. On both-headers-fail,
+ * scans slots and writes a recovered schema-2 header. */
 int offer_ring_load(offer_ring_file *f, const uint8_t key_id[8],
                     offer_ring_header *h, int *primary_pos, int *recovered);
 /* Write header at `pos` (0 or 128), fsync optional. */

@@ -15,7 +15,8 @@ import pathlib
 import sys
 import zipfile
 
-MARKERS = (b"HUNMIN_OFFER_RECORD", b"offer-key", b"offer-ring", b"HUNROF01")
+MARKERS = (b"HUNMIN_OFFER_RECORD", b"offer-key", b"offer-ring", b"HUNROF01",
+           b"hunmin_offer_ingest", b"OfferIngestJni")
 
 
 def scan(path: pathlib.Path, problems: list[str]) -> None:

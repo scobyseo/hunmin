@@ -143,7 +143,7 @@ int main(void) {
     }
     CHECK(!file_exists("offer-key") && !file_exists("offer-ring"),
           "OFF still created no key/ring");
-    CHECK(HUNMIN_OFFER_FRONTEND_TIMER_MS == 60000, "60 s timer constant");
+    CHECK(HUNMIN_OFFER_FRONTEND_TIMER_MS == 15000, "15 s timer constant");
 
     /* Enabled: selected-uncommitted settle on secure entry preserves sd and
      * triggers ingest; secure suppresses writes/timer; leave resumes. */
@@ -195,9 +195,10 @@ int main(void) {
     CHECK(c.calls == 2 && c.records == 2 && strcmp(c.ocs[1], "kept") == 0,
           "timer tick delivered kept round");
 
-    /* Shutdown without a sink settles pending offers at the session-end
-     * boundary and leaves the final records for the next session to ingest:
-     * selected-uncommitted -> kept (sd preserved), unselected -> unknown. */
+    /* Explicit ingest trigger attempts once a sink exists. */
+    CHECK(hunmin_offer_frontend_ingest() == 1, "explicit ingest attempted");
+    /* Shutdown without a sink settles pending offers unknown (selected keeps
+     * sd; never kept) and leaves the final records for the next session. */
     hunmin_offer_frontend_set_sink(NULL);
     fill_input(&in, 3);
     uint64_t seq3 = 0;
@@ -207,7 +208,7 @@ int main(void) {
     fill_input(&in, 4);
     uint64_t seq4 = 0;
     CHECK(hunmin_offer_write(s, &in, &seq4) == 0 && seq4 == 4,
-          "write unselected pending round (settles seq3 kept)");
+          "write unselected pending round (settles seq3 unknown)");
     CHECK(hunmin_offer_frontend_timer_tick() == 0, "no sink means timer no-op");
     hunmin_offer_frontend_shutdown();
     hunmin_offer_session *s2 = hunmin_offer_session_new(g_dir, 1);
@@ -223,8 +224,8 @@ int main(void) {
         if (strcmp(c2.ocs[i], "kept") == 0) saw_kept = 1;
         if (strcmp(c2.ocs[i], "unknown") == 0) saw_unknown = 1;
     }
-    CHECK(saw_kept && saw_unknown,
-          "shutdown settled selected kept and unselected unknown");
+    CHECK(!saw_kept && saw_unknown,
+          "shutdown settled selected and unselected unknown (never kept)");
     hunmin_offer_session_free(s2);
     hunmin_offer_frontend_shutdown();
     cleanup();

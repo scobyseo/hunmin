@@ -26,7 +26,7 @@ static const char *const OK_VALUES[] = {"completion", "typo", NULL};
 static const char *const CAUSE_VALUES[] = {
     "none", "physical-neighbour", "transposition-rollover",
     "rare-key-recall", "omission", "doubling", "onscreen-neighbour",
-    "digit-in-word", "space-in-word", "unknown", NULL
+    "digit-in-word", "space-in-word", "unknown", "insertion", NULL
 };
 static const char *const EU_VALUES[] = {"none", "key", "syllable", NULL};
 static const char *const EP_VALUES[] = {"none", "start", "middle", "late", NULL};
@@ -34,6 +34,13 @@ static const char *const OC_VALUES[] = {
     "pending", "kept", "dismissed", "retyped", "backspace-undone",
     "not-chosen", "mode-switched", "unknown", "not-shown", NULL
 };
+
+unsigned offer_map_guard_bits(unsigned entry_guard, unsigned list_guard) {
+    unsigned gm = 0;
+    if ((entry_guard & 2u) || (list_guard & 1u)) gm |= 0x0001u;
+    if (list_guard & 4u) gm |= 0x0002u;
+    return gm;
+}
 
 static int str_in(const char *s, const char *const *list) {
     if (!s || !*s) return 0;
@@ -82,7 +89,7 @@ static int is_session(const char *s) {
 
 static const char *derived_ep(uint32_t ei, uint32_t ew) {
     if (ei == 0) return "start";
-    if (ew > 0 && ei == ew - 1) return "late";
+    if (ei > 0 && (ew == 0 || ei >= ew - 1)) return "late";
     return "middle";
 }
 
@@ -112,7 +119,7 @@ int offer_validate_record(const hunmin_offer_record *r0) {
         !str_in(r.ep, EP_VALUES) || !str_in(r.oc, OC_VALUES))
         return -1;
     if (r.ei > 255 || r.ew > 255 || r.ed > 255) return -1;
-    if (r.gm & ~0x0003u) return -1;
+    if (r.gm & ~HUNMIN_OFFER_GM_BITS) return -1;
     if (r.fm & ~0x003Fu) return -1;
     if (!(r.fm & 0x0001u) && r.fq != 0) return -1;
     if (!(r.fm & 0x0004u) && r.cx != 0) return -1;
@@ -138,10 +145,15 @@ int offer_validate_record(const hunmin_offer_record *r0) {
     } else {
         if (strcmp(r.cause, "none") == 0) return -1;
         if (!(r.ed == 1 || r.ed == 2 || r.ed == 255)) return -1;
+        int end_ok = (strcmp(r.cause, "omission") == 0 ||
+                      strcmp(r.cause, "doubling") == 0);
         if (strcmp(r.eu, "none") == 0) {
             if (r.ei != 255 || r.ew != 0 || strcmp(r.ep, "none") != 0) return -1;
         } else {
-            if (r.ew == 0 || r.ei >= r.ew) return -1;
+            /* §467.1: ei==255 iff eu==none; end position ei==ew allowed only
+             * for omission/doubling with ew<=254. */
+            if (r.ew == 0 || r.ei > 254 || r.ei > r.ew) return -1;
+            if (r.ei == r.ew && (!end_ok || r.ew > 254)) return -1;
             if (strcmp(r.ep, derived_ep(r.ei, r.ew)) != 0) return -1;
         }
         int known = strcmp(r.cause, "unknown") != 0;
@@ -152,7 +164,8 @@ int offer_validate_record(const hunmin_offer_record *r0) {
         if (strcmp(r.cause, "digit-in-word") == 0 || strcmp(r.cause, "physical-neighbour") == 0 ||
             strcmp(r.cause, "transposition-rollover") == 0 || strcmp(r.cause, "rare-key-recall") == 0 ||
             strcmp(r.cause, "omission") == 0 || strcmp(r.cause, "doubling") == 0 ||
-            strcmp(r.cause, "onscreen-neighbour") == 0) {
+            strcmp(r.cause, "onscreen-neighbour") == 0 ||
+            strcmp(r.cause, "insertion") == 0) {
             if (strcmp(r.eu, "key") != 0) return -1;
         }
         if (strcmp(r.cause, "space-in-word") == 0 && strcmp(r.eu, "syllable") != 0)

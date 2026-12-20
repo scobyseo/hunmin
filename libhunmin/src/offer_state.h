@@ -14,7 +14,7 @@
 
 #include <stdint.h>
 
-#include "offer_schema.h"
+#include "hunmin_offer_types.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -109,6 +109,12 @@ void offer_state_window_counts(const offer_state *st,
                                       uint32_t *decided, uint32_t *kept,
                                       uint32_t *selected_undone,
                                       uint32_t *dismissed, uint32_t *retyped);
+
+/* Read-only MRU enumeration for the candidate-model provider adapter
+ * (DESIGN-OFFER-RECORD §467.3): occupied MRU entries, most recent first. */
+uint32_t offer_state_mru_count(const offer_state *st);
+int offer_state_mru_at(const offer_state *st, uint32_t i,
+                       uint8_t hash[16], uint64_t *last_seq);
 
 /* On-disk layout helpers exposed for tests/fixtures. */
 void offer_state_encode(const offer_state *st,

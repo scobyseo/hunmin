@@ -51,7 +51,7 @@ option(HUNMIN_OFFER_RECORD "Build the opt-in candidate offer record and personal
 # One source list, shared for POSIX and static for the Windows TSF TIP (DESIGN-BUILD.md).
 set(HUNMIN_CORE_SOURCES libhunmin/src/version.c libhunmin/src/tables.c libhunmin/src/schema_loader.c libhunmin/src/expr.c libhunmin/src/normalize.c libhunmin/src/ic.c libhunmin/src/buffered_preedit.c libhunmin/src/candidate.c libhunmin/src/candidate_tables.c libhunmin/src/wordset.c libhunmin/src/hangul_valid.c third_party/cJSON/cJSON.c)
 if(HUNMIN_OFFER_RECORD)
-  list(APPEND HUNMIN_CORE_SOURCES libhunmin/src/offer_state.c frontends/common/offer/offer_crypto.c)
+  list(APPEND HUNMIN_CORE_SOURCES libhunmin/src/offer_state.c libhunmin/src/offer_ingest.c frontends/common/offer/offer_crypto.c)
 endif()
 add_library(hunmin SHARED ${HUNMIN_CORE_SOURCES})
 target_include_directories(hunmin PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/include ${HUNMIN_GENERATED_DIR})
@@ -85,7 +85,10 @@ endif()
 # target, so the engine targets must wait for it (frontends link one of them).
 add_dependencies(hunmin hunmin-build-id)
 add_dependencies(hunmin_static hunmin-build-id)
-install(FILES libhunmin/include/hunmin.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+install(FILES libhunmin/include/hunmin.h libhunmin/include/hunmin_offer_types.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+if(HUNMIN_OFFER_RECORD)
+  install(FILES libhunmin/include/hunmin_offer_ingest.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+endif()
 # Header-only, platform-free contracts belong in the dev package. They add
 # no ABI symbol; libhunmin itself stays a small runtime dependency.
 install(FILES libhunmin/include/hunmin/editor_hint.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/hunmin)

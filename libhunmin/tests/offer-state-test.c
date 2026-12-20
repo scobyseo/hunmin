@@ -818,6 +818,87 @@ static void test_invalid_newer_key_model_corrupt(void) {
     }
 }
 
+static void test_insertion_calibration_and_mru_enumeration(void) {
+    const char *dir = new_dir();
+    uint8_t key[32];
+    for (int i = 0; i < 32; i++) key[i] = (uint8_t)(i + 71);
+    offer_state *st = offer_state_new(dir, key, "m1");
+    CHECK(offer_state_load(st, 1000) == HUNMIN_OFFER_STATE_FRESH,
+          "fresh insertion calibration");
+    hunmin_offer_record r;
+    make_rec(&r, 1, "kept", 0x11, 0, 0);
+    snprintf(r.ok, sizeof r.ok, "typo");
+    snprintf(r.cause, sizeof r.cause, "insertion");
+    CHECK(offer_state_ingest_round(st, &r, 1) == 0, "ingest physical insertion");
+    /* insertion maps to slot 40 + surface*2 + kind: physical typo = 41. */
+    CHECK(offer_state_calibration(st, 0, 1, 10, 0, 1000) == 65536 &&
+              offer_state_calibration(st, 0, 1, 10, 1, 1000) == 65536,
+          "physical typo insertion slot 41 shown/kept");
+    for (int srf = 0; srf < 2; srf++)
+        for (int knd = 0; knd < 2; knd++)
+            for (int ci = 0; ci < 11; ci++) {
+                if (srf == 0 && knd == 1 && ci == 10) continue;
+                int32_t v = offer_state_calibration(st, srf, knd, ci, 0, 1000);
+                if (v != 0) {
+                    CHECK(0, "unexpected calibration slot s=%d k=%d c=%d: %d",
+                          srf, knd, ci, v);
+                }
+            }
+    make_rec(&r, 2, "backspace-undone", 0x22, 0, 0);
+    snprintf(r.ok, sizeof r.ok, "typo");
+    snprintf(r.sf, sizeof r.sf, "onscreen");
+    snprintf(r.cause, sizeof r.cause, "insertion");
+    r.has_sd = 1; r.sd = 10; /* not validated by state ingest */
+    CHECK(offer_state_ingest_round(st, &r, 1) == 0, "ingest onscreen insertion");
+    /* onscreen typo insertion = 40 + 1*2 + 1 = 43; shown + undo. */
+    CHECK(offer_state_calibration(st, 1, 1, 10, 0, 1000) == 65536 &&
+              offer_state_calibration(st, 1, 1, 10, 2, 1000) == 65536,
+          "onscreen typo insertion slot 43 shown/undo");
+    /* Old indices 0..39 were not written by insertion. */
+    CHECK(offer_state_calibration(st, 0, 0, 0, 0, 1000) == 0,
+          "insertion never writes old slot 0");
+    uint8_t *buf = (uint8_t *)malloc(OFFER_STATE_FILE_BYTES);
+    offer_state_encode(st, buf);
+    /* slot 41 starts at 264448 + 41*12; slots 40/42/44..63 stay zero. */
+    for (int slot = 0; slot < 64; slot++) {
+        int any = 0;
+        for (int b = 0; b < 12; b++) any |= buf[264448 + slot * 12 + b];
+        int expect_any = (slot == 41 || slot == 43);
+        if ((any != 0) != expect_any)
+            CHECK(0, "snapshot calibration slot %d any=%d", slot, any);
+    }
+    /* Old snapshot bytes decode and query unchanged: slot 41 decoded. */
+    offer_state *st2 = offer_state_new(dir, key, "m1");
+    int sc = 0;
+    CHECK(offer_state_decode(buf, st2, &sc) == 0 && sc == 1,
+          "decode insertion snapshot");
+    CHECK(offer_state_calibration(st2, 0, 1, 10, 1, 1000) == 65536,
+          "decoded insertion slot query");
+    offer_state_free(st2);
+    offer_state_free(st);
+    free(buf);
+
+    /* MRU enumeration: most recent first, occupied entries only. */
+    const char *d2 = new_dir();
+    st = offer_state_new(d2, key, "m1");
+    offer_state_load(st, 1000);
+    make_rec(&r, 1, "kept", 0x31, 0, 0);
+    CHECK(offer_state_ingest_round(st, &r, 1) == 0, "mru ingest A");
+    make_rec(&r, 2, "kept", 0x32, 0, 0);
+    CHECK(offer_state_ingest_round(st, &r, 1) == 0, "mru ingest B");
+    CHECK(offer_state_mru_count(st) == 2, "mru count 2");
+    uint8_t h[16], hA[16], hB[16];
+    uint64_t last = 0;
+    hash_bytes(hA, 0x31);
+    hash_bytes(hB, 0x32);
+    CHECK(offer_state_mru_at(st, 0, h, &last) == 1 && last == 2 &&
+              memcmp(h, hB, 16) == 0, "mru at 0 most recent B");
+    CHECK(offer_state_mru_at(st, 1, h, &last) == 1 && last == 1 &&
+              memcmp(h, hA, 16) == 0, "mru at 1 A");
+    CHECK(offer_state_mru_at(st, 2, h, &last) == 0, "mru at out of range");
+    offer_state_free(st);
+}
+
 int main(void) {
     test_layout_and_no_raw_text();
     test_ingest_labels_and_window();
@@ -825,6 +906,7 @@ int main(void) {
     test_rollback_and_auto_rollback();
     test_caps_eviction_and_keys();
     test_invalid_newer_key_model_corrupt();
+    test_insertion_calibration_and_mru_enumeration();
     cleanup_dirs();
     if (fails) {
         fprintf(stderr, "offer-state-test: %d failure(s)\n", fails);

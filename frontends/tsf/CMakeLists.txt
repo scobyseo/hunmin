@@ -75,6 +75,8 @@ if(HUNMIN_OFFER_RECORD)
   target_sources(hunmin-tsf PRIVATE
       ../common/offer/offer.c
       ../common/offer/offer_schema.c
+      ../common/offer/offer_engine_sink.c
+      ../common/offer/offer_nf.c
       ../common/offer/offer_key.c
       ../common/offer/offer_ring.c
       ../common/offer/offer_crypto.c

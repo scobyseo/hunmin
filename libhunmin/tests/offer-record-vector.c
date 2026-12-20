@@ -20,6 +20,7 @@
 
 #include "cJSON.h"
 #include "offer.h"
+#include "offer_nf.h"
 
 static int hex_to_bytes(const char *hex, uint8_t *out, size_t cap) {
     size_t n = strlen(hex);
@@ -155,6 +156,21 @@ int main(int argc, char **argv) {
     if (!key_id_hex || strcmp(kid, key_id_hex) != 0)
         FAIL("key_id mismatch: %s vs %s", kid, key_id_hex ? key_id_hex : "(null)");
 
+    /* Producer guard mapping: engine bits 1/2/4 -> record 0/1/2/3, never raw 4. */
+    {
+        struct { unsigned eg, lg, want; } gm_cases[] = {
+            {0, 0, 0}, {0, 1, 1}, {2, 0, 1}, {2, 1, 1},
+            {0, 4, 2}, {0, 5, 3}, {2, 4, 3}, {0xFF, 0xFF, 3},
+        };
+        for (size_t i = 0; i < sizeof gm_cases / sizeof gm_cases[0]; i++) {
+            unsigned got = offer_map_guard_bits(gm_cases[i].eg, gm_cases[i].lg);
+            if (got != gm_cases[i].want)
+                FAIL("guard mapping %u/%u -> %u != %u", gm_cases[i].eg,
+                     gm_cases[i].lg, got, gm_cases[i].want);
+            if (got & ~0x0003u)
+                FAIL("guard mapping produced a rejected record bit");
+        }
+    }
     /* HMAC vectors */
     const cJSON *hv = cJSON_GetObjectItemCaseSensitive(root, "hmac_vectors");
     const cJSON *it;
@@ -195,6 +211,28 @@ int main(int argc, char **argv) {
             FAIL("raw hmac %s: %s vs %s", jstr(it, "name"), got, tag);
     }
 
+    /* NF vectors: offer_nf output and idempotence on every fixture vector. */
+    const cJSON *nfv = cJSON_GetObjectItemCaseSensitive(root, "nf_vectors");
+    cJSON_ArrayForEach(it, nfv) {
+        const char *ih = jstr(it, "input_hex");
+        const char *eh = jstr(it, "expected_hex");
+        uint8_t inb[512], expb[512];
+        int in_n = ih ? hex_to_bytes(ih, inb, sizeof inb - 1) : -1;
+        int exp_n = eh ? hex_to_bytes(eh, expb, sizeof expb - 1) : -1;
+        if (in_n < 0 || exp_n < 0) { FAIL("nf %s: bad hex", jstr(it, "name")); continue; }
+        inb[in_n] = 0;
+        char nf[600];
+        int got = offer_nf((const char *)inb, nf, sizeof nf);
+        if (got != exp_n || memcmp(nf, expb, (size_t)exp_n) != 0 ||
+            nf[exp_n] != 0)
+            FAIL("nf %s: bytes differ", jstr(it, "name"));
+        /* idempotence: NF(NF(x)) == NF(x) */
+        char nf2[600];
+        int got2 = offer_nf(nf, nf2, sizeof nf2);
+        if (got2 != got || memcmp(nf, nf2, (size_t)got) != 0)
+            FAIL("nf %s: not idempotent", jstr(it, "name"));
+    }
+
     /* Canonical record cases */
     const cJSON *cases = cJSON_GetObjectItemCaseSensitive(root, "cases");
     size_t max_len = 0;
@@ -221,6 +259,21 @@ int main(int argc, char **argv) {
         if (offer_parse_record(expect, expect ? strlen(expect) : 0, &parsed) != 0)
             FAIL("case %s: parse rejected canonical line", name);
     }
+    const cJSON *pair = cJSON_GetObjectItemCaseSensitive(root, "nf_record_pair");
+    if (pair) {
+        const char *nfc_name = jstr(pair, "nfc_case");
+        const char *nfd_name = jstr(pair, "nfd_case");
+        const char *nfc_exp = NULL, *nfd_exp = NULL;
+        cJSON_ArrayForEach(it, cases) {
+            const char *nm = jstr(it, "name");
+            if (nfc_name && nm && strcmp(nm, nfc_name) == 0)
+                nfc_exp = jstr(it, "expect");
+            if (nfd_name && nm && strcmp(nm, nfd_name) == 0)
+                nfd_exp = jstr(it, "expect");
+        }
+        if (!nfc_exp || !nfd_exp || strcmp(nfc_exp, nfd_exp) != 0)
+            FAIL("nf_record_pair: NFD/NFC canonical lines differ");
+    }
     uint64_t claimed_max = jnum(root, "max_line_bytes", 0);
     if (claimed_max && max_len != claimed_max)
         FAIL("max_line_bytes: measured %llu vs fixture %llu",
@@ -243,11 +296,12 @@ int main(int argc, char **argv) {
     cJSON_ArrayForEach(it, rc) {
         const char *name = jstr(it, "name");
         const char *hhex = jstr(it, "header_hex");
-        if (hhex && strstr(name, "header-generation")) {
-            const cJSON *hf = cJSON_GetObjectItemCaseSensitive(it, "header_fields");
+        const cJSON *hf0 = cJSON_GetObjectItemCaseSensitive(it, "header_fields");
+        if (hhex && hf0) {
+            const cJSON *hf = hf0;
             offer_ring_header h;
             memset(&h, 0, sizeof h);
-            h.schema = 1;
+            h.schema = (uint16_t)jnum(hf, "schema", 2);
             h.generation = (uint32_t)jnum(hf, "generation", 0);
             h.write_seq = jnum(hf, "write_seq", 0);
             h.ingest_seq = jnum(hf, "ingest_seq", 0);
@@ -256,6 +310,7 @@ int main(int argc, char **argv) {
             h.dropped_encode = (uint32_t)jnum(hf, "dropped_encode", 0);
             h.dropped_corrupt = (uint32_t)jnum(hf, "dropped_corrupt", 0);
             h.last_wall_ms = jnum(hf, "last_wall_ms", 0);
+            h.dropped_old_schema = (uint32_t)jnum(hf, "dropped_old_schema", 0);
             uint8_t kbytes[8];
             if (hex_to_bytes(jstr(hf, "key_id"), kbytes, 8) != 8)
                 FAIL("ring header %s: bad key_id", name);
@@ -268,6 +323,58 @@ int main(int argc, char **argv) {
                 if (strcmp(got, hhex) != 0)
                     FAIL("ring header %s bytes differ", name);
             }
+        }
+        if (strstr(name, "legacy-schema1-ring")) {
+            /* A legacy 524544-byte schema-1 image is a distinct -3 result, not
+             * a header failure; it never enters the schema-2 recovery scan. */
+            char dir[1024];
+            const char *tbase = getenv("TEMP");
+            if (!tbase || !*tbase) tbase = getenv("TMPDIR");
+            if (!tbase || !*tbase) tbase = "/tmp";
+            snprintf(dir, sizeof dir, "%s/hunmin-legacy-test-%lu-%lu", tbase,
+                     (unsigned long)rand(), (unsigned long)clock());
+#if defined(_WIN32)
+            _mkdir(dir);
+#else
+            mkdir(dir, 0700);
+#endif
+            char path[1200];
+            snprintf(path, sizeof path, "%s/offer-ring", dir);
+            FILE *f = fopen(path, "wb");
+            uint8_t *zeros = (uint8_t *)calloc(1, OFFER_RING_LEGACY_FILE_BYTES);
+            if (f && zeros) {
+                fwrite(zeros, 1, OFFER_RING_LEGACY_FILE_BYTES, f);
+                fclose(f);
+                uint8_t hdr[128];
+                if (hex_to_bytes(hhex, hdr, 128) == 128) {
+                    FILE *rf = fopen(path, "r+b");
+                    if (rf) {
+                        fseek(rf, 0, SEEK_SET); fwrite(hdr, 1, 128, rf);
+                        fseek(rf, 128, SEEK_SET); fwrite(hdr, 1, 128, rf);
+                        fclose(rf);
+                    }
+                }
+                offer_ring_file ringf;
+                if (offer_ring_file_open(dir, 0, &ringf) == 0) {
+                    uint8_t keyid[8];
+                    hex_to_bytes(key_id_hex, keyid, 8);
+                    offer_ring_header h;
+                    int pos = -1, recov = 0;
+                    int r = offer_ring_load(&ringf, keyid, &h, &pos, &recov);
+                    if (r != -3)
+                        FAIL("legacy ring %s: expected -3, got %d", name, r);
+                    offer_ring_file_close(&ringf);
+                } else {
+                    FAIL("legacy ring %s: cannot open", name);
+                }
+            }
+            free(zeros);
+            remove(path);
+#if defined(_WIN32)
+            _rmdir(dir);
+#else
+            rmdir(dir);
+#endif
         }
         const char *lhex = jstr(it, "slot_hex");
         const char *sline = jstr(it, "slot_line");

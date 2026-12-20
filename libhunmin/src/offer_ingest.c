@@ -1,0 +1,289 @@
+/*
+ * SPDX-FileCopyrightText: 2026 hunmin contributors
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ *
+ * offer_ingest.c - opt-in FE25 ingest handle wrapping the engine-owned state
+ * and the read-only candidate-model provider bridge (§467.3). No raw text is
+ * retained: only keyed 16-byte word hashes and an in-memory reverse map from
+ * those hashes back to lexicon word ids.
+ */
+#include "hunmin_offer_ingest.h"
+
+#include "hunmin_internal.h"
+#include "offer_crypto.h"
+#include "offer_state.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct provider_rev {
+    uint8_t hash[16];
+    uint32_t wid;
+    int valid;
+} provider_rev;
+
+typedef struct provider_map {
+    uint32_t nwords;
+    uint32_t nvalid;
+    uint8_t *fwd;
+    provider_rev *rev;
+} provider_map;
+
+typedef struct provider_ctx {
+    struct hunmin_offer_ingest *st;
+    provider_map map;
+} provider_ctx;
+
+typedef struct attach_entry {
+    hunmin_buffered_preedit *layer;
+    provider_ctx *pctx;
+} attach_entry;
+
+struct hunmin_offer_ingest {
+    const uint8_t *key; /* borrowed from the platform writer */
+    offer_state *state;
+    attach_entry *att;
+    int natt, capatt;
+};
+
+static void provider_map_free(provider_map *m) {
+    free(m->fwd);
+    free(m->rev);
+    memset(m, 0, sizeof *m);
+}
+
+static int rev_cmp(const void *A, const void *B) {
+    const provider_rev *a = (const provider_rev *)A;
+    const provider_rev *b = (const provider_rev *)B;
+    if (a->valid != b->valid) return b->valid - a->valid;
+    return memcmp(a->hash, b->hash, 16);
+}
+
+static int rev_lookup(const provider_map *m, const uint8_t hash[16],
+                      uint32_t *wid_out) {
+    if (!m || !m->rev || !m->nvalid) return 0;
+    uint32_t lo = 0, hi = m->nvalid;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        int c = memcmp(m->rev[mid].hash, hash, 16);
+        if (c < 0) lo = mid + 1;
+        else if (c > 0) hi = mid;
+        else {
+            *wid_out = m->rev[mid].wid;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int provider_map_build(provider_map *m, hunmin_buffered_preedit *l,
+                              const uint8_t key[32]) {
+    provider_map_free(m);
+    uint32_t n = hm_cand_lexicon_count(l);
+    if (n == 0) return 0;
+    m->fwd = (uint8_t *)calloc((size_t)n, 16);
+    m->rev = (provider_rev *)calloc((size_t)n, sizeof *m->rev);
+    if (!m->fwd || !m->rev) {
+        provider_map_free(m);
+        return -1;
+    }
+    m->nwords = n;
+    for (uint32_t wid = 0; wid < n; wid++) {
+        const char *w = hm_cand_lexicon_word(l, wid);
+        if (!w) continue;
+        size_t cap = strlen(w) + 1;
+        char *nf = (char *)malloc(cap);
+        if (!nf) {
+            provider_map_free(m);
+            return -1;
+        }
+        int nn = hunmin_text_precompose(w, nf, cap);
+        if (nn < 0) {
+            free(nf);
+            continue;
+        }
+        uint8_t d[16];
+        offer_hmac16(key, "offer1:word", nf, (size_t)nn, d);
+        free(nf);
+        memcpy(m->fwd + (size_t)wid * 16, d, 16);
+        memcpy(m->rev[wid].hash, d, 16);
+        m->rev[wid].wid = wid;
+        m->rev[wid].valid = 1;
+    }
+    if (n > 1) qsort(m->rev, n, sizeof *m->rev, rev_cmp);
+    uint32_t nv = 0;
+    while (nv < n && m->rev[nv].valid) nv++;
+    m->nvalid = nv;
+    return 0;
+}
+
+static int cb_word_metrics(void *user, uint32_t word_id, double *recent,
+                           double *personal_count) {
+    provider_ctx *p = (provider_ctx *)user;
+    if (!p || !recent || !personal_count) return -1;
+    *recent = 0.0;
+    *personal_count = 0.0;
+    if (!p->st || !p->st->state) return 0;
+    if (word_id >= p->map.nwords || !p->map.fwd) return 0;
+    const uint8_t *hash = p->map.fwd + (size_t)word_id * 16;
+    int present = 0;
+    uint32_t age = UINT32_MAX;
+    uint64_t now = offer_state_updated_wall_ms(p->st->state);
+    int32_t w = offer_state_word_weight(p->st->state, hash, now, &present,
+                                        &age);
+    if (present && age < 500) *recent = 1.0;
+    if (w > 0) *personal_count = (double)w / 65536.0;
+    return 0;
+}
+
+static int cb_recent_ids(void *user,
+                         void (*emit)(void *ctx, uint32_t word_id), void *ctx) {
+    provider_ctx *p = (provider_ctx *)user;
+    if (!p || !emit) return -1;
+    if (!p->st || !p->st->state) return 0;
+    uint32_t n = offer_state_mru_count(p->st->state);
+    if (n > 512) n = 512;
+    uint64_t wordseq = offer_state_word_event_seq(p->st->state);
+    for (uint32_t i = 0; i < n; i++) {
+        uint8_t hash[16];
+        uint64_t last_seq = 0;
+        if (!offer_state_mru_at(p->st->state, i, hash, &last_seq)) break;
+        if (wordseq < last_seq || wordseq - last_seq >= 500) continue;
+        uint32_t wid = 0;
+        if (rev_lookup(&p->map, hash, &wid)) emit(ctx, wid);
+    }
+    return 0;
+}
+
+static void detach_index(hunmin_offer_ingest *st, int idx) {
+    if (!st || idx < 0 || idx >= st->natt) return;
+    attach_entry e = st->att[idx];
+    if (e.layer) {
+        hm_cand_set_provider_detach(e.layer, NULL, NULL);
+        hunmin_buffered_preedit_candidate_set_personal_state(e.layer, NULL);
+    }
+    if (e.pctx) {
+        provider_map_free(&e.pctx->map);
+        memset(e.pctx, 0, sizeof *e.pctx);
+        free(e.pctx);
+    }
+    for (int j = idx + 1; j < st->natt; j++) st->att[j - 1] = st->att[j];
+    st->natt--;
+}
+
+static void on_layer_detach(void *user, hunmin_buffered_preedit *l) {
+    hunmin_offer_ingest *st = (hunmin_offer_ingest *)user;
+    if (!st || !l) return;
+    for (int i = 0; i < st->natt; i++) {
+        if (st->att[i].layer == l) {
+            detach_index(st, i);
+            return;
+        }
+    }
+}
+
+hunmin_offer_ingest *hunmin_offer_ingest_new(const char *private_dir,
+                                             const char *model_version,
+                                             const uint8_t key[32]) {
+    if (!model_version) model_version = "";
+    if (!key) return NULL;
+    hunmin_offer_ingest *st = (hunmin_offer_ingest *)calloc(1, sizeof *st);
+    if (!st) return NULL;
+    st->key = key;
+    st->state = offer_state_new(private_dir, key, model_version);
+    if (!st->state) {
+        free(st);
+        return NULL;
+    }
+    return st;
+}
+
+int hunmin_offer_ingest_load(hunmin_offer_ingest *st, uint64_t now_wall_ms) {
+    if (!st || !st->state) return -1;
+    int r = offer_state_load(st->state, now_wall_ms);
+    for (int i = 0; i < st->natt; i++) {
+        provider_ctx *p = st->att[i].pctx;
+        if (!p) continue;
+        if (provider_map_build(&p->map, st->att[i].layer, st->key) != 0)
+            provider_map_free(&p->map);
+    }
+    if (r == HUNMIN_OFFER_STATE_NEWER_SCHEMA) return 1;
+    if (r < 0) return -1;
+    return 0;
+}
+
+int hunmin_offer_ingest_round(hunmin_offer_ingest *st,
+                              const hunmin_offer_record *records, int count) {
+    if (!st || !st->state || !records || count < 0) return -1;
+    for (int i = 0; i < count; i++)
+        if (records[i].seq < 1) return -1;
+    if (count == 0) return 0;
+    return offer_state_ingest_round(st->state, records, count);
+}
+
+int hunmin_offer_ingest_commit(hunmin_offer_ingest *st, uint64_t now_wall_ms) {
+    if (!st || !st->state) return -1;
+    return offer_state_commit(st->state, now_wall_ms);
+}
+
+uint64_t hunmin_offer_ingest_consumed_seq(const hunmin_offer_ingest *st) {
+    return st && st->state ? offer_state_consumed_seq(st->state) : 0;
+}
+
+void hunmin_offer_ingest_free(hunmin_offer_ingest *st) {
+    if (!st) return;
+    while (st->natt > 0) detach_index(st, 0);
+    free(st->att);
+    if (st->state) offer_state_free(st->state);
+    memset(st, 0, sizeof *st);
+    free(st);
+}
+
+int hunmin_offer_ingest_attach_layer(hunmin_offer_ingest *st,
+                                     hunmin_buffered_preedit *l) {
+    if (!st || !l || !st->key) return -1;
+    for (int i = 0; i < st->natt; i++)
+        if (st->att[i].layer == l) detach_index(st, i--);
+    if (st->natt == st->capatt) {
+        int nc = st->capatt ? st->capatt * 2 : 2;
+        attach_entry *p = (attach_entry *)realloc(st->att,
+                                                  (size_t)nc * sizeof *p);
+        if (!p) return -1;
+        st->att = p;
+        st->capatt = nc;
+    }
+    provider_ctx *pctx = (provider_ctx *)calloc(1, sizeof *pctx);
+    if (!pctx) return -1;
+    pctx->st = st;
+    if (provider_map_build(&pctx->map, l, st->key) != 0) {
+        free(pctx);
+        return -1;
+    }
+    hunmin_candidate_personal_state prov;
+    memset(&prov, 0, sizeof prov);
+    prov.user = pctx;
+    prov.schema_version = HUNMIN_CANDIDATE_PERSONAL_SCHEMA;
+    prov.word_metrics = cb_word_metrics;
+    prov.recent_word_ids = cb_recent_ids;
+    /* key_recency and calibration explicitly deferred (#464/#308): NULL keeps
+     * the engine defaults (multiplier 1.0, score scale 1.0, margin offset 0). */
+    prov.key_recency = NULL;
+    prov.calibration = NULL;
+    st->att[st->natt].layer = l;
+    st->att[st->natt].pctx = pctx;
+    st->natt++;
+    hunmin_buffered_preedit_candidate_set_personal_state(l, &prov);
+    hm_cand_set_provider_detach(l, on_layer_detach, st);
+    return 0;
+}
+
+void hunmin_offer_ingest_detach_layer(hunmin_offer_ingest *st,
+                                      hunmin_buffered_preedit *l) {
+    if (!st || !l) return;
+    for (int i = 0; i < st->natt; i++) {
+        if (st->att[i].layer == l) {
+            detach_index(st, i);
+            return;
+        }
+    }
+}

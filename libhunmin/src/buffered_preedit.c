@@ -98,6 +98,30 @@ static void word_append_with_state(hunmin_buffered_preedit *l, const char *s, co
 
 static void keys_clear(hunmin_buffered_preedit *l) { l->keylen = 0; }
 
+/* DESIGN-CANDIDATE-MODEL §11.1: when a Backspace leaves the whole composing
+ * word empty, clear every bit of word state for a fresh start in the same key
+ * event (judged/display run and candidate prefix/key log included). */
+static bool word_layer_is_empty(const hunmin_buffered_preedit *l) {
+    if (!hm_cand_prefix_empty(l)) return false;
+    if (l->commit_policy == HUNMIN_COMMIT_AT_BOUNDARY && l->wordlen) return false;
+    const char *pre = l->ic ? hunmin_ic_preedit(l->ic) : "";
+    return !pre || !*pre;
+}
+
+static void clear_empty_word_state(hunmin_buffered_preedit *l) {
+    word_clear(l);
+    keys_clear(l);
+    l->keys_unreliable = false;
+    l->judged = -1;
+    l->judge_run = 0;
+    l->judge_verdict = -1;
+    l->judge_shown = 0;
+    if (l->latin_out) l->latin_out[0] = 0;
+    if (l->hangul_out) l->hangul_out[0] = 0;
+    if (l->judged_out) l->judged_out[0] = 0;
+    hm_cand_on_delete_all(l);
+}
+
 /* Internal helpers for candidate.c (choose clears the judged layer state the
  * same way a boundary does). */
 void hm_layer_word_clear(hunmin_buffered_preedit *l) {
@@ -940,6 +964,7 @@ int hunmin_buffered_preedit_process_key(hunmin_buffered_preedit *l, uint32_t bas
             const char *pre = hunmin_ic_preedit(l->ic);
             if ((!pre || !*pre) && l->wordlen) l->pending_restore = true;
         }
+        if (word_layer_is_empty(l)) clear_empty_word_state(l);
     } else if (consumed) {
         hm_cand_on_key(l, base, shift);
         const char *c = drain_engine_commit(l);
@@ -1000,6 +1025,7 @@ int hunmin_buffered_preedit_process_key(hunmin_buffered_preedit *l, uint32_t bas
         hm_cand_on_backspace(l);
         set_commit(l, "");
         consumed = true;
+        if (word_layer_is_empty(l)) clear_empty_word_state(l);
     } else {
         /* A declined key IS the boundary: the engine finalises the syllable it
          * was holding, and the frontend passes the key to its client. Every

@@ -1,0 +1,75 @@
+/*
+ * SPDX-FileCopyrightText: 2026 hunmin contributors
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ *
+ * offer_engine_sink.c - durable-commit/retry adapter over hunmin_offer_ingest
+ * (docs/DESIGN-OFFER-RECORD.md §467.3).
+ */
+#include "offer_engine_sink.h"
+
+#include "hunmin_offer_ingest.h"
+#include "../session/hunmin_session.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+struct hunmin_offer_engine_sink_ctx {
+    hunmin_offer_ingest *ingest;
+    int loaded;
+    int needs_commit;
+    hunmin_offer_engine_sink iface;
+};
+
+static int sink_ingest_round(void *user, const hunmin_offer_record *records,
+                             int count) {
+    hunmin_offer_engine_sink_ctx *c = (hunmin_offer_engine_sink_ctx *)user;
+    if (!c || !c->ingest || !records || count < 0) return -1;
+    uint64_t now = hunmin_session_wall_ms();
+    if (!c->loaded) {
+        int lr = hunmin_offer_ingest_load(c->ingest, now);
+        if (lr != 0) return lr < 0 ? -1 : 1;
+        c->loaded = 1;
+    }
+    if (c->needs_commit) {
+        /* Retry the previous round's commit before applying more; the round
+         * re-passed by the ring is an idempotent skip in consumed_seq. */
+        if (hunmin_offer_ingest_commit(c->ingest, now) != 0) return -1;
+        c->needs_commit = 0;
+    }
+    if (count > 0) {
+        int rr = hunmin_offer_ingest_round(c->ingest, records, count);
+        if (rr != 0) return rr;
+    }
+    if (hunmin_offer_ingest_commit(c->ingest, now) != 0) {
+        c->needs_commit = 1;
+        return -1;
+    }
+    return 0;
+}
+
+hunmin_offer_engine_sink_ctx *hunmin_offer_engine_sink_new(
+    const char *private_dir, const char *model_version, const uint8_t key[32]) {
+    hunmin_offer_engine_sink_ctx *c =
+        (hunmin_offer_engine_sink_ctx *)calloc(1, sizeof *c);
+    if (!c) return NULL;
+    c->ingest = hunmin_offer_ingest_new(private_dir, model_version, key);
+    if (!c->ingest) {
+        free(c);
+        return NULL;
+    }
+    c->iface.user = c;
+    c->iface.ingest_round = sink_ingest_round;
+    return c;
+}
+
+void hunmin_offer_engine_sink_free(hunmin_offer_engine_sink_ctx *ctx) {
+    if (!ctx) return;
+    hunmin_offer_ingest_free(ctx->ingest);
+    memset(ctx, 0, sizeof *ctx);
+    free(ctx);
+}
+
+const hunmin_offer_engine_sink *hunmin_offer_engine_sink_interface(
+    hunmin_offer_engine_sink_ctx *ctx) {
+    return ctx ? &ctx->iface : NULL;
+}

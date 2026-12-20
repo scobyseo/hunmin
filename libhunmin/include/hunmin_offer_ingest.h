@@ -1,0 +1,58 @@
+/*
+ * SPDX-FileCopyrightText: 2026 hunmin contributors
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ *
+ * hunmin_offer_ingest.h - opt-in engine-owned FE25 ingest handle and provider
+ * bridge (docs/DESIGN-OFFER-RECORD.md §467.3). Compiled into hunmin and
+ * hunmin_static only when HUNMIN_OFFER_RECORD=ON; the default build exposes
+ * none of these symbols and hunmin.h is unchanged.
+ */
+#ifndef HUNMIN_OFFER_INGEST_H
+#define HUNMIN_OFFER_INGEST_H
+
+#include "hunmin.h"
+#include "hunmin_offer_types.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct hunmin_offer_ingest hunmin_offer_ingest;
+
+/* Create a state handle over private_dir. `key` is borrowed from the platform
+ * writer and must outlive the handle; the engine never copies or persists a
+ * second key. No I/O until load/round/commit. */
+HUNMIN_EXPORT hunmin_offer_ingest *hunmin_offer_ingest_new(const char *private_dir,
+                                                           const char *model_version,
+                                                           const uint8_t key[32]);
+/* Load the newest snapshot (off key path). Returns 0 ok/fresh, 1 newer schema
+ * (left untouched, personalization disabled), -1 error. */
+HUNMIN_EXPORT int hunmin_offer_ingest_load(hunmin_offer_ingest *st,
+                                           uint64_t now_wall_ms);
+/* Apply one settled round. records[i].seq is required; records with
+ * seq <= consumed_seq are idempotent skips. Returns 0 ok, nonzero on an
+ * invalid record. Advances in-memory consumed_seq. */
+HUNMIN_EXPORT int hunmin_offer_ingest_round(hunmin_offer_ingest *st,
+                                            const hunmin_offer_record *records,
+                                            int count);
+/* Decay to now_wall_ms and write the alternating snapshot atomically. */
+HUNMIN_EXPORT int hunmin_offer_ingest_commit(hunmin_offer_ingest *st,
+                                             uint64_t now_wall_ms);
+HUNMIN_EXPORT uint64_t hunmin_offer_ingest_consumed_seq(const hunmin_offer_ingest *st);
+/* Detach every still-attached layer, zeroize the state, free the handle. */
+HUNMIN_EXPORT void hunmin_offer_ingest_free(hunmin_offer_ingest *st);
+
+/* Bind the engine-owned read-only provider (fe25-personal/1) to a layer using
+ * the layer's active loaded lexicon and the borrowed key. Precomputes both
+ * word_id->hash and hash->word_id maps off the key path. detach/free/reset or
+ * layer free removes the binding and reverts to public-only. */
+HUNMIN_EXPORT int hunmin_offer_ingest_attach_layer(hunmin_offer_ingest *st,
+                                                   hunmin_buffered_preedit *l);
+HUNMIN_EXPORT void hunmin_offer_ingest_detach_layer(hunmin_offer_ingest *st,
+                                                    hunmin_buffered_preedit *l);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* HUNMIN_OFFER_INGEST_H */

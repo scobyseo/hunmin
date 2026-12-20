@@ -163,7 +163,7 @@ class HunminInputMethodService : InputMethodService() {
         const val FLAG_NO_PERSONALIZED_LEARNING = 0x01000000
 
         /** FE25 60 s ingest timer while the runtime is alive (service handler). */
-        const val OFFER_INGEST_TIMER_MS = 60_000L
+        const val OFFER_INGEST_TIMER_MS = 15_000L
 
         internal fun shouldOfferTimerRun(enabled: Boolean, secureEditor: Boolean): Boolean =
             enabled && !secureEditor
@@ -236,7 +236,7 @@ class HunminInputMethodService : InputMethodService() {
         }
     }
 
-    /** Secure-field transition and 60 s timer for the offer record. */
+    /** Secure-field transition and 15 s timer for the offer record. */
     private fun syncOfferRecordHook() {
         val enabled = HunminOfferBuildFlag.ENABLED &&
             getSharedPreferences(PREFS, MODE_PRIVATE)

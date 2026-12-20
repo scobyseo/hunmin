@@ -346,7 +346,11 @@ HUNMIN_EXPORT void hunmin_buffered_preedit_reset(hunmin_buffered_preedit *l);
  * default; N>0 = it waits until the judgement has agreed for N+1 consecutive
  * keys, which removes one-key flashes at the cost of one key of display
  * latency). judge_timing and judge_hold change the display and never the
- * delivered text or the mode: a value of either moves no pool share. A lowered
+ * delivered text or the mode: a value of either moves no pool share. The
+ * candidate model also reads the shared display options "candidate_shown_max"
+ * (1..8, default 1: maximum shown candidates per round) and "candidate_show_exact"
+ * (0/1, default 0: 0 hides an entry carrying DIST0_FIRST_ENTRY, 1 shows it);
+ * they are presentation-only and do not invalidate the engine list. A lowered
  * word_cap applies from the next key. Returns false for an unknown name or an
  * out-of-range value. */
 HUNMIN_EXPORT bool hunmin_buffered_preedit_set_option(hunmin_buffered_preedit *l, const char *name, int value);
@@ -664,6 +668,30 @@ HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_count(const hunmin_buffered_
  * for commit text. "" for an invalid index. */
 HUNMIN_EXPORT const char *hunmin_buffered_preedit_candidate_text(const hunmin_buffered_preedit *l, int i);
 
+/* Whole composing typed word from word start to now, in the engine's
+ * commitment normal form (NFD conjoining jamo): delivered client prefix +
+ * layer-held word (word-unit mode) or the in-flight engine preedit (both
+ * modes). It is the typed text, not the judged/autoswitch display. Never NULL;
+ * "" when l == NULL or there is no current word text (before the first key and
+ * after word-state clear). Borrowed layer buffer: valid until the next mutating
+ * layer call; use typed_word_copy for a caller-owned snapshot. */
+HUNMIN_EXPORT const char *hunmin_buffered_preedit_candidate_typed_word(const hunmin_buffered_preedit *l);
+
+/* Copy the same NFD typed-word bytes into caller-owned out with a NUL
+ * terminator. Returns copied bytes excluding NUL; out == NULL writes nothing
+ * and returns the required size including NUL (len + 1); cap smaller than that
+ * returns -1 and writes nothing. l == NULL is the empty word (0 for a valid
+ * out/cap >= 1, 1 for an out == NULL size query). Allocates nothing; the copy
+ * is independent of the layer and remains valid after any layer call. */
+HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_typed_word_copy(const hunmin_buffered_preedit *l, char *out, size_t cap);
+
+/* Length of the layer's whole-word canonical key log from word start
+ * (including delivered prefix keys) -- the same L used by refresh and the
+ * exact FE25 ew. Returns 0 for l == NULL, no word key, or an unreliable key
+ * log (candidate keys_bad or layer keys_unreliable). Latin/one-language layers
+ * have no Hangul candidate key log and also return 0. */
+HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_typed_key_count(const hunmin_buffered_preedit *l);
+
 /* "completion" or "correction" (the FE25 offer kind); "" invalid index. One
  * entry per word; a word in both pools keeps the completion reading. */
 HUNMIN_EXPORT const char *hunmin_buffered_preedit_candidate_kind(const hunmin_buffered_preedit *l, int i);
@@ -689,8 +717,10 @@ HUNMIN_EXPORT double hunmin_buffered_preedit_candidate_feature(const hunmin_buff
 /* Score of candidate i; NAN for invalid index. */
 HUNMIN_EXPORT double hunmin_buffered_preedit_candidate_score(const hunmin_buffered_preedit *l, int i);
 
-/* Score difference top-1 minus runner-up (+INFINITY for one candidate, NAN when
- * empty). */
+/* Score difference top-1 minus runner-up over the full live list before
+ * candidate_max truncation: +INFINITY only when exactly one live candidate
+ * exists before truncation, finite when two or more exist even if candidate_max
+ * returns one entry, NAN when empty or margin-suppressed. */
 HUNMIN_EXPORT double hunmin_buffered_preedit_candidate_margin(const hunmin_buffered_preedit *l);
 
 /* Public model/rule version from meta.json, plus "/<personal schema version>"

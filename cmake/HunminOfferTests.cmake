@@ -8,6 +8,7 @@ endif()
 set(HUNMIN_OFFER_COMMON_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/offer/offer_crypto.c
     ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/offer/offer_schema.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/offer/offer_nf.c
     ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/offer/offer_key.c
     ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/offer/offer_ring.c
     ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/offer/offer.c
@@ -104,3 +105,22 @@ hunmin_add_test(NAME offer-hook-test
     COMMAND $<TARGET_FILE:offer-hook-test>
     LABELS tier-A TIMEOUT 60)
 set_tests_properties(offer-hook-test PROPERTIES COST 1.0)
+if(HUNMIN_OFFER_RECORD)
+  add_executable(offer-ingest-test
+      libhunmin/tests/offer-ingest-test.c
+      frontends/common/offer/offer_engine_sink.c
+      frontends/common/offer/offer_crypto.c
+      frontends/common/session/hunmin_session.c)
+  target_include_directories(offer-ingest-test PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/offer
+      ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/session
+      ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/include
+      ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/src)
+  target_compile_definitions(offer-ingest-test PRIVATE HUNMIN_OFFER_RECORD=1)
+  target_link_libraries(offer-ingest-test PRIVATE hunmin)
+  hunmin_add_test(NAME offer-ingest-test
+      COMMAND $<TARGET_FILE:offer-ingest-test>
+      LABELS tier-A TIMEOUT 60
+      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+  set_tests_properties(offer-ingest-test PROPERTIES COST 1.0)
+endif()

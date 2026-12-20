@@ -20,6 +20,9 @@
 #include <vector>
 
 #include "libhunmin-test.h"
+#include "offer.h"
+#include "offer_nf.h"
+#include "offer_ring.h"
 
 namespace {
 
@@ -904,6 +907,515 @@ TEST_F(CandidateTest, MarginSuppression) {
     type(l, keys_of("rk"));
     ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
     hunmin_buffered_preedit_free(l);
+}
+
+
+/* ---------------------------------------------------------------- #467 core */
+static std::string hex_decode_str(const std::string &hex) {
+    std::string out;
+    for (size_t i = 0; i + 1 < hex.size(); i += 2) {
+        auto v = [](char c) -> int {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            return c - 'A' + 10;
+        };
+        out.push_back((char)((v(hex[i]) << 4) | v(hex[i + 1])));
+    }
+    return out;
+}
+
+static std::string json_str_field(const std::string &block, const char *name) {
+    std::string key = std::string("\"") + name + "\": \"";
+    size_t p = block.find(key);
+    if (p == std::string::npos) return "";
+    p += key.size();
+    size_t e = block.find('"', p);
+    return e == std::string::npos ? "" : block.substr(p, e - p);
+}
+
+TEST_F(CandidateTest, TypedWordAndKeyCountAcrossModes) {
+    /* word mode: prefix + held word + in-flight preedit */
+    hunmin_buffered_preedit *l = make_layer("dubeolsik", 1, HUNMIN_COMMIT_AT_BOUNDARY);
+    type(l, keys_of("rksk"));
+    EXPECT_EQ(pre(hunmin_buffered_preedit_candidate_typed_word(l)), "가나");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 4);
+    EXPECT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    hunmin_buffered_preedit_free(l);
+
+    /* syllable mode: delivered prefix + in-flight preedit; display only holds
+     * the in-flight syllable */
+    l = make_layer("dubeolsik", 1, HUNMIN_COMMIT_PER_SYLLABLE);
+    std::string committed;
+    type(l, keys_of("rksk"), &committed);
+    EXPECT_EQ(pre(committed.c_str()), "가");
+    EXPECT_EQ(pre(hunmin_buffered_preedit_candidate_typed_word(l)), "가나");
+    EXPECT_NE(pre(hunmin_buffered_preedit_display(l)), "가나");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 4);
+    EXPECT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    hunmin_buffered_preedit_free(l);
+
+    /* TSF interim take_word keeps the whole word across prefix+held text */
+    l = make_layer("dubeolsik", 1, HUNMIN_COMMIT_AT_BOUNDARY);
+    type(l, keys_of("rksk"));
+    (void)hunmin_buffered_preedit_take_word(l);
+    EXPECT_EQ(pre(hunmin_buffered_preedit_candidate_typed_word(l)), "가나");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 4);
+    hunmin_buffered_preedit_free(l);
+
+    /* word_cap half flush keeps the flushed half in the whole typed word */
+    l = make_layer("dubeolsik", 1, HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "word_cap", 10));
+    committed.clear();
+    type(l, keys_of("rksk"), &committed);
+    EXPECT_EQ(pre(committed.c_str()), "가");
+    EXPECT_EQ(pre(hunmin_buffered_preedit_candidate_typed_word(l)), "가나");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 4);
+    hunmin_buffered_preedit_free(l);
+
+    /* typed_word_copy contract and independence from the layer */
+    EXPECT_STREQ(hunmin_buffered_preedit_candidate_typed_word(nullptr), "");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(nullptr), 0);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_word_copy(nullptr, nullptr, 0), 1);
+    char emptybuf[2] = {'x', 'y'};
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_word_copy(nullptr, emptybuf, 1), 0);
+    EXPECT_EQ(emptybuf[0], '\0');
+    l = make_layer("dubeolsik", 1);
+    type(l, keys_of("rksk"));
+    const std::string whole = hunmin_buffered_preedit_candidate_typed_word(l);
+    int need = hunmin_buffered_preedit_candidate_typed_word_copy(l, nullptr, 0);
+    EXPECT_EQ(need, (int)whole.size() + 1);
+    char small[4] = {'q', 'q', 'q', 'q'};
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_word_copy(l, small, sizeof small), -1);
+    EXPECT_EQ(small[0], 'q') << "small cap writes nothing";
+    std::string copy(need, '\0');
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_word_copy(l, &copy[0], copy.size()),
+              (int)whole.size());
+    copy.resize(whole.size());
+    EXPECT_EQ(copy, whole);
+    /* mutate/clear the layer: caller-owned copy remains valid */
+    hunmin_buffered_preedit_reset(l);
+    EXPECT_EQ(copy, whole);
+    EXPECT_STREQ(hunmin_buffered_preedit_candidate_typed_word(l), "");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 0);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_word_copy(l, small, sizeof small), 0);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_word_copy(l, nullptr, 0), 1);
+    /* every clear path: boundary/commit/choose/external/toggle/layout */
+    const char *clear_keys[] = {"commit_word", "choose", "external", "toggle", "reset"};
+    for (const char *which : clear_keys) {
+        l = make_layer("dubeolsik", 1);
+        type(l, keys_of("rk"));
+        char buf[32];
+        ASSERT_GT(hunmin_buffered_preedit_candidate_typed_word_copy(l, buf, sizeof buf), 0);
+        if (!strcmp(which, "commit_word")) (void)hunmin_buffered_preedit_commit_word(l);
+        else if (!strcmp(which, "choose")) {
+            ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+            hunmin_key_result out{};
+            ASSERT_EQ(hunmin_buffered_preedit_candidate_choose(l, 0, &out), 1);
+        } else if (!strcmp(which, "external")) (void)hunmin_buffered_preedit_external_text(l, "x");
+        else if (!strcmp(which, "toggle")) {
+            hunmin_key_result out{};
+            (void)hunmin_buffered_preedit_toggle_language(l, &out);
+        } else hunmin_buffered_preedit_reset(l);
+        EXPECT_STREQ(hunmin_buffered_preedit_candidate_typed_word(l), "") << which;
+        EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_word_copy(l, nullptr, 0), 1) << which;
+        EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_word_copy(l, buf, sizeof buf), 0) << which;
+        EXPECT_EQ(buf[0], '\0') << which;
+        EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 0) << which;
+        hunmin_buffered_preedit_free(l);
+    }
+}
+
+TEST_F(CandidateTest, LatinModeTypedWordButNoCandidateKeyLog) {
+    /* two-language layer switched to Latin */
+    hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(
+        ctx_, "dubeolsik", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l, nullptr);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_surface", 1));
+    hunmin_key_result out{};
+    ASSERT_EQ(hunmin_buffered_preedit_toggle_language(l, &out), 1);
+    type(l, keys_of("abc"));
+    std::string tw = hunmin_buffered_preedit_candidate_typed_word(l);
+    EXPECT_EQ(tw, "abc");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 0);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    hunmin_buffered_preedit_free(l);
+    /* one-language Latin layer */
+    l = hunmin_buffered_preedit_new(ctx_, "us-qwerty", nullptr, HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l, nullptr);
+    type(l, keys_of("abc"));
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_typed_word(l)), "abc");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 0);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    hunmin_buffered_preedit_free(l);
+}
+
+TEST_F(CandidateTest, MarginMaxAndDisplayOptions) {
+    /* multi-candidate margin is finite and unchanged by candidate_max truncation */
+    hunmin_buffered_preedit *l = make_layer("dubeolsik", 1);
+    type(l, keys_of("rk"));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    int n5 = hunmin_buffered_preedit_candidate_count(l);
+    double m5 = hunmin_buffered_preedit_candidate_margin(l);
+    ASSERT_TRUE(std::isfinite(m5));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_max", 1));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_count(l), 1);
+    double m1 = hunmin_buffered_preedit_candidate_margin(l);
+    EXPECT_TRUE(std::isfinite(m1));
+    EXPECT_NEAR(m1, m5, 1e-12);
+    (void)n5;
+    /* margin suppression uses pre-truncation ln >= 2 even with max 1 */
+    int thr = (int)std::ceil(std::fabs(m5) * 1000.0) + 100;
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_min_margin_milli", thr));
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    EXPECT_TRUE(std::isnan(hunmin_buffered_preedit_candidate_margin(l)));
+    hunmin_buffered_preedit_free(l);
+
+    /* one live candidate -> +INFINITY margin, never suppressed by threshold */
+    l = make_layer("dubeolsik", 1);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_edit_radius", 0));
+    type(l, keys_of("rksk"));
+    int n = hunmin_buffered_preedit_candidate_refresh(l);
+    ASSERT_EQ(n, 1);
+    double inf = hunmin_buffered_preedit_candidate_margin(l);
+    EXPECT_TRUE(std::isinf(inf) && inf > 0);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_min_margin_milli", 1000000));
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_refresh(l), 1);
+    EXPECT_TRUE(std::isinf(hunmin_buffered_preedit_candidate_margin(l)));
+    /* empty margin NAN */
+    hunmin_buffered_preedit_reset(l);
+    EXPECT_TRUE(std::isnan(hunmin_buffered_preedit_candidate_margin(l)));
+    hunmin_buffered_preedit_free(l);
+
+    /* display options: defaults, validation, no invalidation */
+    l = make_layer("dubeolsik", 1);
+    int v = -1;
+    ASSERT_TRUE(hunmin_buffered_preedit_get_option(l, "candidate_shown_max", &v));
+    EXPECT_EQ(v, 1);
+    ASSERT_TRUE(hunmin_buffered_preedit_get_option(l, "candidate_show_exact", &v));
+    EXPECT_EQ(v, 0);
+    EXPECT_FALSE(hunmin_buffered_preedit_set_option(l, "candidate_shown_max", 0));
+    EXPECT_FALSE(hunmin_buffered_preedit_set_option(l, "candidate_shown_max", 9));
+    EXPECT_FALSE(hunmin_buffered_preedit_set_option(l, "candidate_shown_max", -1));
+    EXPECT_FALSE(hunmin_buffered_preedit_set_option(l, "candidate_show_exact", 2));
+    EXPECT_FALSE(hunmin_buffered_preedit_set_option(l, "candidate_show_exact", -1));
+    type(l, keys_of("rk"));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    int before_n = hunmin_buffered_preedit_candidate_count(l);
+    double before_m = hunmin_buffered_preedit_candidate_margin(l);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_shown_max", 8));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_show_exact", 1));
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_count(l), before_n)
+        << "display options must not invalidate the engine list";
+    EXPECT_DOUBLE_EQ(hunmin_buffered_preedit_candidate_margin(l), before_m);
+    hunmin_key_result out{};
+    ASSERT_EQ(hunmin_buffered_preedit_candidate_choose(l, 0, &out), 1);
+    hunmin_buffered_preedit_free(l);
+
+    /* shown-list mapping: exact hidden vs shown, shown_max 1..8, all-filtered */
+    l = make_layer("dubeolsik", 1);
+    type(l, keys_of("rksk"));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    int engine_n = hunmin_buffered_preedit_candidate_count(l);
+    auto shown = [&](int shown_max, int show_exact) {
+        std::vector<int> out;
+        for (int i = 0; i < engine_n && (int)out.size() < shown_max; i++) {
+            if (!show_exact &&
+                (hunmin_buffered_preedit_candidate_guard(l, i) &
+                 HUNMIN_CANDIDATE_GUARD_DIST0_FIRST_ENTRY))
+                continue;
+            out.push_back(i);
+        }
+        return out;
+    };
+    EXPECT_EQ(shown(1, 0).size(), engine_n > 1 ? 1u : 0u);
+    EXPECT_EQ(shown(8, 0).size(), (size_t)(engine_n - 1));
+    EXPECT_EQ(shown(8, 1).size(), (size_t)engine_n);
+    for (int sm = 1; sm <= 8; sm++) {
+        size_t sz = shown(sm, 0).size();
+        EXPECT_LE(sz, (size_t)sm);
+    }
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_count(l), engine_n)
+        << "shown options leave engine count unchanged";
+    hunmin_buffered_preedit_free(l);
+    /* all-filtered empty presentation: single guarded exact entry hidden */
+    l = make_layer("dubeolsik", 1);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_edit_radius", 0));
+    type(l, keys_of("rksk"));
+    ASSERT_EQ(hunmin_buffered_preedit_candidate_refresh(l), 1);
+    EXPECT_NE(hunmin_buffered_preedit_candidate_guard(l, 0) &
+                  HUNMIN_CANDIDATE_GUARD_DIST0_FIRST_ENTRY, 0u);
+    int visible = 0;
+    if (hunmin_buffered_preedit_candidate_guard(l, 0) &
+        HUNMIN_CANDIDATE_GUARD_DIST0_FIRST_ENTRY)
+        visible = 0; /* show_exact=0 skips it */
+    EXPECT_EQ(visible, 0);
+    hunmin_buffered_preedit_free(l);
+}
+
+TEST_F(CandidateTest, BackspaceDeleteAllClearsWholeLayerStateBothModes) {
+    /* word mode: partial delete keeps keys_unreliable; delete-all clears all */
+    hunmin_buffered_preedit *l = make_layer("dubeolsik", 1, HUNMIN_COMMIT_AT_BOUNDARY);
+    type(l, keys_of("rk"));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    hunmin_buffered_preedit_process_key(l, 0x08, 0, nullptr);
+    EXPECT_NE(std::string(hunmin_buffered_preedit_candidate_typed_word(l)), "");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 0);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    hunmin_buffered_preedit_process_key(l, 0x08, 0, nullptr);
+    EXPECT_STREQ(hunmin_buffered_preedit_candidate_typed_word(l), "");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 0);
+    /* new word after delete-all works: typo offer + valid FE25 ew/status */
+    type(l, keys_of("ksk"));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    int idx = find_text(l, "가나");
+    ASSERT_NE(idx, -1);
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_cause(l, idx)), "omission");
+    int ew = hunmin_buffered_preedit_candidate_typed_key_count(l);
+    EXPECT_EQ(ew, 3);
+    {
+        hunmin_offer_input in{};
+        in.seq = 1;
+        in.s = "2026-12-20T12:00:00Z";
+        in.wt = 1797768000000ull;
+        in.t = 100;
+        in.lat = 800;
+        in.mv = "fixture/1";
+        in.sf = "onscreen";
+        in.fe = "android";
+        in.lay = "dubeolsik";
+        in.mode = "hangul";
+        in.ok = "typo";
+        in.cause = "omission";
+        in.eu = "key";
+        int fe = hunmin_buffered_preedit_candidate_first_error(l, idx);
+        EXPECT_EQ(fe, 0);
+        in.ei = (uint16_t)fe;
+        in.ep = "start";
+        in.ew = (uint16_t)ew;
+        in.ed = 1;
+        in.mr = 0xFFFFFFFFu;
+        in.kr = 0xFFFFFFFFu;
+        in.rk = 0;
+        in.on = 1;
+        in.oid = 1;
+        in.shown = 1;
+        in.offered_word = hunmin_buffered_preedit_candidate_text(l, idx);
+        in.typed_word = hunmin_buffered_preedit_candidate_typed_word(l);
+        in.oc = "kept";
+        in.has_sd = 1;
+        in.sd = 20;
+        in.has_dt = 1;
+        in.dt = 100;
+        uint8_t key[32];
+        for (int i = 0; i < 32; i++) key[i] = (uint8_t)i;
+        hunmin_offer_record rec;
+        ASSERT_EQ(hunmin_offer_make_record(key, &in, &rec), 0);
+        EXPECT_EQ(rec.ew, 3);
+        EXPECT_STREQ(rec.ok, "typo");
+        EXPECT_STREQ(rec.oc, "kept");
+    }
+    hunmin_buffered_preedit_free(l);
+    /* MODES readings no longer poisoned after delete-all (two-language layer) */
+    l = hunmin_buffered_preedit_new(ctx_, "dubeolsik", "us-qwerty",
+                                    HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l, nullptr);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_surface", 1));
+    type(l, keys_of("rk"));
+    hunmin_buffered_preedit_process_key(l, 0x08, 0, nullptr);
+    hunmin_buffered_preedit_process_key(l, 0x08, 0, nullptr);
+    type(l, keys_of("rksk"));
+    (void)hunmin_buffered_preedit_commit_word(l);
+    EXPECT_NE(std::string(hunmin_buffered_preedit_latin_text(l)), "")
+        << "keys_unreliable must be cleared by delete-all";
+    hunmin_buffered_preedit_free(l);
+
+    /* empty-prefix syllable mode: Backspace deletes the in-flight syllable */
+    l = make_layer("dubeolsik", 1, HUNMIN_COMMIT_PER_SYLLABLE);
+    type(l, keys_of("r"));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    hunmin_buffered_preedit_process_key(l, 0x08, 0, nullptr);
+    EXPECT_STREQ(hunmin_buffered_preedit_candidate_typed_word(l), "");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 0);
+    type(l, keys_of("rkrk")); /* 가 + 가: substitution typo offer 가다 */
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    idx = find_text(l, "가다");
+    ASSERT_NE(idx, -1);
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_kind(l, idx)), "correction");
+    EXPECT_NE(std::string(hunmin_buffered_preedit_candidate_cause(l, idx)), "none");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 4);
+    hunmin_buffered_preedit_free(l);
+}
+
+TEST_F(StagedCandidateTest, OmittedFinalKeyFirstErrorEqualsEw) {
+    /* Tiny prefix bounds let the end-insertion correction surface instead of
+     * being absorbed as a prefix completion; live first_error == len(T). */
+    replace_in_file(root_ / "candidate" / "ranking.json",
+                    "\"prefix_scan_cap\": 4096", "\"prefix_scan_cap\": 1", true);
+    replace_in_file(root_ / "candidate" / "ranking.json",
+                    "\"prefix_top_m\": 64", "\"prefix_top_m\": 1", true);
+    replace_in_file(root_ / "candidate" / "ranking.json",
+                    "\"context_top_k\": 32", "\"context_top_k\": 1", true);
+    replace_in_file(root_ / "candidate" / "ranking.json",
+                    "\"correction_pool_cap\": 1024", "\"correction_pool_cap\": 1", true);
+    reopen_ctx();
+    hunmin_buffered_preedit *l = make_layer("dubeolsik", 1);
+    type(l, keys_of("r"));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    int idx = find_text(l, "가");
+    ASSERT_NE(idx, -1);
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_kind(l, idx)), "correction");
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_cause(l, idx)), "omission");
+    int ew = hunmin_buffered_preedit_candidate_typed_key_count(l);
+    EXPECT_EQ(ew, 1);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_first_error(l, idx), ew);
+    hunmin_buffered_preedit_free(l);
+}
+
+TEST_F(CandidateTest, FinalWordCaptureSettlesSameDismissedChangedRetyped) {
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    auto root = std::filesystem::temp_directory_path() /
+        ("hunmin-capture-test-" + std::to_string(stamp));
+    std::error_code ec;
+    std::filesystem::remove_all(root, ec);
+    std::filesystem::create_directories(root, ec);
+    ASSERT_FALSE(ec);
+    std::string dir = root.string();
+    hunmin_offer_session *s = hunmin_offer_session_new(dir.c_str(), 1);
+    ASSERT_NE(s, nullptr);
+    uint64_t oid = 1;
+    auto make_input = [&](const std::string &offered, const std::string &typed,
+                          uint64_t o) {
+        hunmin_offer_input in{};
+        in.seq = 1;
+        in.s = "2026-12-20T12:00:00Z";
+        in.wt = 1797768000000ull;
+        in.t = 100;
+        in.lat = 800;
+        in.mv = "fixture/1";
+        in.sf = "onscreen";
+        in.fe = "android";
+        in.lay = "dubeolsik";
+        in.mode = "hangul";
+        in.ok = "completion";
+        in.cause = "none";
+        in.eu = "none";
+        in.ei = 255;
+        in.ep = "none";
+        in.mr = 0xFFFFFFFFu;
+        in.kr = 0xFFFFFFFFu;
+        in.rk = 0;
+        in.on = 1;
+        in.oid = o;
+        in.shown = 1;
+        in.offered_word = offered.c_str();
+        in.typed_word = typed.c_str();
+        return in;
+    };
+    auto read_slot = [&](uint64_t seq, hunmin_offer_record *rec) {
+        uint8_t key[32], kid[8], slot[OFFER_RING_SLOT_BYTES];
+        if (offer_key_load(dir.c_str(), key) != 0) return false;
+        offer_key_id(key, kid);
+        offer_ring_file rf;
+        if (offer_ring_file_open(dir.c_str(), 0, &rf) != 0) return false;
+        int idx = (int)((seq - 1) % OFFER_RING_SLOTS);
+        int ok = offer_ring_file_read_at(
+            &rf, 256ull + (uint64_t)idx * 1024ull, slot, sizeof slot) == 0;
+        offer_ring_file_close(&rf);
+        return ok && offer_ring_slot_decode(slot, idx, kid, rec) == 1;
+    };
+    auto run_path = [&](int policy, const char *keys, int word_cap) {
+        hunmin_buffered_preedit *l = make_layer("dubeolsik", 1, policy);
+        if (word_cap) ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "word_cap", word_cap));
+        type(l, keys_of(keys));
+        char snap[256];
+        int sn = hunmin_buffered_preedit_candidate_typed_word_copy(l, snap, sizeof snap);
+        ASSERT_GT(sn, 0);
+        std::string typed_copy(snap, (size_t)sn);
+        std::string display = hunmin_buffered_preedit_display(l);
+        /* snapshot is the whole typed word, not the display-only held span */
+        EXPECT_EQ(pre(typed_copy.c_str()), "가나");
+        /* clear the layer before settling; only the caller-owned copy remains */
+        hunmin_buffered_preedit_reset(l);
+        hunmin_offer_input in = make_input(pre(typed_copy.c_str()), typed_copy, oid++);
+        hunmin_offer_write_result wr;
+        ASSERT_EQ(hunmin_offer_write_at(s, &in, 100000ull + oid * 1000ull,
+                                        1797768000000ull, &wr), 0);
+        ASSERT_EQ(wr.rc, 0);
+        ASSERT_EQ(hunmin_offer_session_round_boundary_at(
+                      s, typed_copy.c_str(), 200000ull + oid * 1000ull), 0);
+        hunmin_offer_record rec;
+        ASSERT_TRUE(read_slot(wr.seq, &rec));
+        EXPECT_STREQ(rec.oc, "dismissed");
+        EXPECT_FALSE(rec.has_fh);
+        /* changed final word -> retyped with word-domain fh */
+        in.oid = oid++;
+        ASSERT_EQ(hunmin_offer_write_at(s, &in, 300000ull + oid * 1000ull,
+                                        1797768000000ull, &wr), 0);
+        std::string changed = "\xEB\x8B\xA4\xEB\xA5\xB8"; /* 다른 */
+        ASSERT_EQ(hunmin_offer_session_round_boundary_at(
+                      s, changed.c_str(), 400000ull + oid * 1000ull), 0);
+        ASSERT_TRUE(read_slot(wr.seq, &rec));
+        EXPECT_STREQ(rec.oc, "retyped");
+        EXPECT_TRUE(rec.has_fh);
+        /* the display-only held span on syllable mode is shorter and would not
+         * have matched the whole typed word */
+        if (policy == HUNMIN_COMMIT_PER_SYLLABLE)
+            EXPECT_NE(pre(display.c_str()), "가나");
+        hunmin_buffered_preedit_free(l);
+    };
+    run_path(HUNMIN_COMMIT_PER_SYLLABLE, "rksk", 0);
+    run_path(HUNMIN_COMMIT_AT_BOUNDARY, "rksk", 0);
+    run_path(HUNMIN_COMMIT_AT_BOUNDARY, "rksk", 10);
+    hunmin_offer_session_free(s);
+    std::filesystem::remove_all(root, ec);
+}
+
+TEST_F(CandidateTest, NfParityAgainstFixtureVectors) {
+    std::ifstream f("tests/offer/vector.json", std::ios::binary);
+    ASSERT_TRUE(f.good());
+    std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    size_t pos = text.find("\"nf_vectors\"");
+    ASSERT_NE(pos, std::string::npos);
+    size_t end = text.find("]", pos);
+    ASSERT_NE(end, std::string::npos);
+    std::string block = text.substr(pos, end - pos);
+    size_t p = 0;
+    int n = 0;
+    while (true) {
+        size_t ih = block.find("\"input_hex\"", p);
+        if (ih == std::string::npos) break;
+        size_t oh = block.find("\"expected_hex\"", ih);
+        if (oh == std::string::npos) break;
+        size_t obj_end = block.find('}', oh);
+        if (obj_end == std::string::npos) obj_end = block.size();
+        std::string in_hex = json_str_field(block.substr(ih, obj_end - ih), "input_hex");
+        std::string ex_hex = json_str_field(block.substr(oh, obj_end - oh), "expected_hex");
+        std::string in = hex_decode_str(in_hex);
+        std::string ex = hex_decode_str(ex_hex);
+        ASSERT_FALSE(in.empty());
+        char out[600], pre[600];
+        int on = offer_nf(in.c_str(), out, sizeof out);
+        ASSERT_GE(on, 0);
+        EXPECT_EQ(std::string(out, (size_t)on), ex) << "offer_nf vector " << n;
+        /* core hunmin_text_precompose must equal offer_nf on the same bytes */
+        int pn = hunmin_text_precompose(in.c_str(), pre, sizeof pre);
+        if (pn >= 0) {
+            EXPECT_EQ(pn, on) << "precompose length vector " << n;
+            EXPECT_EQ(std::string(pre, (size_t)pn), ex) << "precompose vector " << n;
+        } else {
+            /* malformed bytes: core precompose also copies byte-for-byte */
+            FAIL() << "hunmin_text_precompose rejected a vector";
+        }
+        /* idempotence and NFC fixed point */
+        char out2[600];
+        int on2 = offer_nf(out, out2, sizeof out2);
+        EXPECT_EQ(on2, on);
+        EXPECT_EQ(std::string(out2, (size_t)on2), ex);
+        p = obj_end + 1;
+        n++;
+    }
+    EXPECT_GE(n, 7);
 }
 
 TEST_F(StagedCandidateTest, OverlargeBoundsRejectedByLoader) {

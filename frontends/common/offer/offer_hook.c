@@ -72,11 +72,15 @@ void hunmin_offer_frontend_set_sink(const hunmin_offer_engine_sink *sink) {
     }
 }
 
-int hunmin_offer_frontend_timer_tick(void) {
+int hunmin_offer_frontend_ingest(void) {
     if (!g_has_sink) return 0;
     ensure_session();
     if (!g_session || !hunmin_offer_session_enabled(g_session) || g_secure)
         return 0;
     hunmin_offer_ingest(g_session, &g_sink);
     return 1;
+}
+
+int hunmin_offer_frontend_timer_tick(void) {
+    return hunmin_offer_frontend_ingest();
 }

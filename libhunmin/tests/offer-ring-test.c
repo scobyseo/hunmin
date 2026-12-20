@@ -334,8 +334,8 @@ static void test_boundary_secure_selected_and_transactions(void) {
         offer_ring_file_close(&rf);
         hunmin_offer_record rec;
         CHECK(offer_ring_slot_decode(slot, 0, kid, &rec) == 1 &&
-                  strcmp(rec.oc, "kept") == 0 && rec.sd == 30,
-              "previous selected round became kept with sd preserved");
+                  strcmp(rec.oc, "unknown") == 0 && rec.sd == 30,
+              "previous selected round became unknown with sd preserved");
         /* Explicit boundary on the now-unselected pending round: same final
          * word => dismissed; a different final word => retyped. */
         CHECK(hunmin_offer_session_round_boundary(s, NULL) == 0,
@@ -506,7 +506,7 @@ static void test_overflow_expiry_torn(void) {
         uint8_t kid[8];
         offer_key_id(key, kid);
         CHECK(offer_ring_load(&rf, kid, &h, &pos, &recov) == 0, "load hdr");
-        h.write_seq = 512;
+        h.write_seq = OFFER_RING_SLOTS;
         h.generation++;
         int npos = pos == 0 ? 1 : 0;
         CHECK(offer_ring_write_header(&rf, &h, npos, 1) == 0, "fake hdr");
@@ -515,10 +515,10 @@ static void test_overflow_expiry_torn(void) {
         s = hunmin_offer_session_new(dir, 1);
         fill_input(&in);
         in.oid = 2;
-        CHECK(hunmin_offer_write(s, &in, &seq) == 0 && seq == 513,
-              "write wraps to seq513");
+        CHECK(hunmin_offer_write(s, &in, &seq) == 0 && seq == OFFER_RING_SLOTS + 1,
+              "write wraps to seq slots+1");
         CHECK(read_header(dir, key, &h, NULL) == 0, "read hdr after overflow");
-        CHECK(h.write_seq == 513 && h.dropped_overflow == 1 &&
+        CHECK(h.write_seq == OFFER_RING_SLOTS + 1 && h.dropped_overflow == 1 &&
                   h.ingest_seq == 1,
               "overflow counted %u ingest %llu", h.dropped_overflow,
               (unsigned long long)h.ingest_seq);
@@ -682,7 +682,7 @@ static void test_key_recovery_newer_schema_secure_enter_reset(void) {
         uint8_t *img = (uint8_t *)calloc(1, OFFER_RING_FILE_BYTES);
         offer_ring_header h;
         offer_ring_header_init(&h, kid);
-        h.schema = 2;
+        h.schema = 3; /* newer than current schema 2 */
         h.generation = 1;
         uint8_t hdr[128];
         offer_ring_header_encode(&h, hdr);
@@ -728,6 +728,195 @@ static void test_key_recovery_newer_schema_secure_enter_reset(void) {
               "write after reset is fresh");
         hunmin_offer_session_free(s);
     }
+}
+
+static void test_selected_pending_lifecycle_and_retyped_domain(void) {
+    /* Same-word RETYPED settle is rejected (prefix-domain th comparison) and
+     * leaves the pending slot unchanged; round_boundary(same) writes dismissed
+     * with no fh. */
+    const char *dir = new_dir();
+    hunmin_offer_session *s = hunmin_offer_session_new(dir, 1);
+    hunmin_offer_input in;
+    fill_input(&in);
+    uint64_t a = 0;
+    CHECK(hunmin_offer_write(s, &in, &a) == 0, "domain write a");
+    char ringpath[2048];
+    snprintf(ringpath, sizeof ringpath, "%s/%s", dir, HUNMIN_OFFER_RING_FILE);
+    FILE *f = fopen(ringpath, "rb");
+    uint8_t before[OFFER_RING_SLOT_BYTES];
+    if (f) { size_t n = fread(before, 1, sizeof before, f); (void)n; fclose(f); }
+    CHECK(hunmin_offer_settle(s, a, HUNMIN_OFFER_OUTCOME_RETYPED, 10, UINT64_MAX,
+                              in.typed_word) == -1,
+          "retyped same word rejected in prefix domain");
+    uint8_t after[OFFER_RING_SLOT_BYTES];
+    f = fopen(ringpath, "rb");
+    if (f) { size_t n = fread(after, 1, sizeof after, f); (void)n; fclose(f); }
+    CHECK(memcmp(before, after, sizeof before) == 0,
+          "rejected retyped changed nothing");
+    CHECK(hunmin_offer_session_round_boundary(s, in.typed_word) == 0,
+          "boundary same word");
+    uint8_t key[32], kid[8], slot[OFFER_RING_SLOT_BYTES];
+    offer_ring_file rf;
+    CHECK(offer_key_load(dir, key) == 0, "domain key");
+    offer_key_id(key, kid);
+    CHECK(offer_ring_file_open(dir, 0, &rf) == 0, "domain ring");
+    offer_ring_file_read_at(&rf, 256, slot, sizeof slot);
+    offer_ring_file_close(&rf);
+    hunmin_offer_record rec;
+    CHECK(offer_ring_slot_decode(slot, 0, kid, &rec) == 1 &&
+              strcmp(rec.oc, "dismissed") == 0 && !rec.has_fh,
+          "same word boundary writes dismissed with no fh");
+    /* Session end settles selected-uncommitted unknown preserving sd. */
+    fill_input(&in);
+    in.oid = 2;
+    uint64_t b = 0;
+    CHECK(hunmin_offer_write(s, &in, &b) == 0, "end write b");
+    CHECK(hunmin_offer_select(s, b, 33) == 0, "end select b");
+    CHECK(hunmin_offer_session_end(s, NULL) == 0, "session end");
+    CHECK(offer_key_load(dir, key) == 0, "end key");
+    CHECK(offer_ring_file_open(dir, 0, &rf) == 0, "end ring");
+    offer_ring_file_read_at(&rf,
+        256ull + (uint64_t)((b - 1) % OFFER_RING_SLOTS) * 1024ull, slot,
+        sizeof slot);
+    offer_ring_file_close(&rf);
+    CHECK(offer_ring_slot_decode(slot, (int)((b - 1) % OFFER_RING_SLOTS),
+                                 kid, &rec) == 1 &&
+              strcmp(rec.oc, "unknown") == 0 && rec.has_sd && rec.sd == 33,
+          "session end selected unknown sd preserved");
+    hunmin_offer_session_free(s);
+}
+
+static void test_timestamped_writer_and_epoch(void) {
+    const char *dir = new_dir();
+    hunmin_offer_session *s = hunmin_offer_session_new(dir, 1);
+    CHECK(hunmin_offer_session_epoch(s) == 1, "initial epoch 1");
+    hunmin_offer_input in;
+    fill_input(&in);
+    in.oid = 1;
+    hunmin_offer_write_result r1;
+    CHECK(hunmin_offer_write_at(s, &in, 5000000ull, 1797768000000ull,
+                                &r1) == 0 && r1.rc == 0 && r1.seq == 1 &&
+              r1.epoch == 1, "write_at result");
+    CHECK(hunmin_offer_select_at(s, r1.seq, UINT64_MAX, 5050000ull) == 0,
+          "select_at derives sd");
+    /* Implicit new-round boundary uses new offer_us for previous dt and
+     * selected-uncommitted becomes unknown with sd preserved. */
+    fill_input(&in);
+    in.oid = 2;
+    hunmin_offer_write_result r2;
+    CHECK(hunmin_offer_write_at(s, &in, 5250000ull, 1797768001000ull,
+                                &r2) == 0 && r2.seq == 2,
+          "second write_at");
+    uint8_t key[32], kid[8], slot[OFFER_RING_SLOT_BYTES];
+    offer_ring_file rf;
+    CHECK(offer_key_load(dir, key) == 0, "ts key");
+    offer_key_id(key, kid);
+    CHECK(offer_ring_file_open(dir, 0, &rf) == 0, "ts ring");
+    offer_ring_file_read_at(&rf, 256, slot, sizeof slot);
+    offer_ring_file_close(&rf);
+    hunmin_offer_record rec;
+    CHECK(offer_ring_slot_decode(slot, 0, kid, &rec) == 1 &&
+              strcmp(rec.oc, "unknown") == 0 && rec.has_sd &&
+              rec.sd == 50 && rec.dt == 250,
+          "implicit boundary dt/sd from explicit offer_us: oc=%s dt=%llu sd=%llu",
+          rec.oc, (unsigned long long)rec.dt, (unsigned long long)rec.sd);
+    /* round_boundary_at uses event_us, no clock; typed word same -> dismissed. */
+    CHECK(hunmin_offer_session_round_boundary_at(s, in.typed_word,
+                                                 5300000ull) == 0,
+          "round_boundary_at");
+    CHECK(offer_ring_file_open(dir, 0, &rf) == 0, "ts ring2");
+    offer_ring_file_read_at(&rf, 256 + 1024, slot, sizeof slot);
+    offer_ring_file_close(&rf);
+    CHECK(offer_ring_slot_decode(slot, 1, kid, &rec) == 1 &&
+              strcmp(rec.oc, "dismissed") == 0 && rec.dt == 50,
+          "round_boundary_at dt 50 got %llu", (unsigned long long)rec.dt);
+    /* set_enabled(false) settles pending unknown, keeps files, advances epoch;
+     * enable true does not advance. */
+    fill_input(&in);
+    in.oid = 3;
+    CHECK(hunmin_offer_write_at(s, &in, 5400000ull, 1797768002000ull,
+                                &r1) == 0 && r1.seq == 3,
+          "write c");
+    CHECK(hunmin_offer_select_at(s, r1.seq, UINT64_MAX, 5410000ull) == 0,
+          "select c");
+    CHECK(hunmin_offer_session_set_enabled_at(s, 0, 5500000ull) == 0,
+          "disable");
+    CHECK(hunmin_offer_session_epoch(s) == 2, "disable advances epoch to 2");
+    CHECK(file_size(dir, HUNMIN_OFFER_KEY_FILE) == 32, "disable keeps files");
+    uint64_t seq_after = 99;
+    CHECK(hunmin_offer_write(s, &in, &seq_after) == 0 && seq_after == 0,
+          "disabled write no-op");
+    CHECK(hunmin_offer_session_set_enabled_at(s, 1, 5600000ull) == 0 &&
+              hunmin_offer_session_epoch(s) == 2, "enable does not advance");
+    CHECK(hunmin_offer_session_set_enabled_at(s, 0, 5700000ull) == 0,
+          "second disable");
+    CHECK(hunmin_offer_session_epoch(s) == 3, "second disable advances epoch");
+    CHECK(hunmin_offer_session_set_enabled_at(s, 0, 5800000ull) == 0 &&
+              hunmin_offer_session_epoch(s) == 3,
+          "duplicate disable does not advance");
+    /* reset advances epoch even when called again / files absent */
+    CHECK(hunmin_offer_session_reset_at(s, 5900000ull) == 0, "reset_at");
+    CHECK(hunmin_offer_session_epoch(s) == 4, "reset advances epoch to 4");
+    CHECK(hunmin_offer_session_reset_at(s, 5950000ull) == 0,
+          "reset repeat");
+    CHECK(hunmin_offer_session_epoch(s) == 5, "every reset advances epoch");
+    hunmin_offer_session_free(s);
+}
+
+static void test_legacy_schema1_ring_drop(void) {
+    const char *dir = new_dir();
+    hunmin_offer_input in;
+    fill_input(&in);
+    uint64_t seq = 0;
+    hunmin_offer_session *s = hunmin_offer_session_new(dir, 1);
+    CHECK(hunmin_offer_write(s, &in, &seq) == 0, "legacy seed");
+    uint8_t key[32], kid[8];
+    CHECK(offer_key_load(dir, key) == 0, "legacy key");
+    offer_key_id(key, kid);
+    hunmin_offer_session_free(s);
+    /* Keep a state snapshot to prove the legacy drop preserves it. */
+    char statep[2048];
+    snprintf(statep, sizeof statep, "%s/%s", dir, HUNMIN_OFFER_STATE_A);
+    FILE *sf = fopen(statep, "wb");
+    if (sf) { fputc(0x5A, sf); fclose(sf); }
+    /* Replace the ring with a schema-1 (512-slot) image. */
+    char ringp[2048];
+    snprintf(ringp, sizeof ringp, "%s/%s", dir, HUNMIN_OFFER_RING_FILE);
+    remove(ringp);
+    uint8_t *legacy = (uint8_t *)calloc(1, OFFER_RING_LEGACY_FILE_BYTES);
+    offer_ring_header h;
+    offer_ring_header_init(&h, kid);
+    h.schema = OFFER_RING_LEGACY_SCHEMA;
+    uint8_t hdr[OFFER_RING_HEADER_BYTES];
+    offer_ring_header_encode(&h, hdr);
+    memcpy(legacy, hdr, OFFER_RING_HEADER_BYTES);
+    memcpy(legacy + 128, hdr, OFFER_RING_HEADER_BYTES);
+    FILE *lf = fopen(ringp, "wb");
+    if (lf) { fwrite(legacy, 1, OFFER_RING_LEGACY_FILE_BYTES, lf); fclose(lf); }
+    free(legacy);
+    /* Ingest-only path leaves the legacy ring untouched. */
+    s = hunmin_offer_session_new(dir, 1);
+    capture cap;
+    memset(&cap, 0, sizeof cap);
+    hunmin_offer_engine_sink sink = {&cap, capture_sink};
+    CHECK(hunmin_offer_ingest(s, &sink) == 0 && cap.calls == 0,
+          "ingest leaves legacy ring untouched");
+    CHECK(file_size(dir, HUNMIN_OFFER_RING_FILE) == OFFER_RING_LEGACY_FILE_BYTES,
+          "legacy size unchanged by ingest");
+    /* Writer open drops/replaces legacy ring, counts it, keeps state. */
+    fill_input(&in);
+    in.oid = 2;
+    CHECK(hunmin_offer_write(s, &in, &seq) == 0 && seq == 1,
+          "writer drops legacy ring and starts fresh");
+    CHECK(file_size(dir, HUNMIN_OFFER_RING_FILE) == OFFER_RING_FILE_BYTES,
+          "fresh schema-2 ring size");
+    CHECK(read_header(dir, key, &h, NULL) == 0 && h.schema == 2 &&
+              h.dropped_old_schema == 1 && h.write_seq == 1,
+          "dropped_old_schema=1 schema=%u write=%llu",
+          h.schema, (unsigned long long)h.write_seq);
+    CHECK(file_size(dir, HUNMIN_OFFER_STATE_A) == 1,
+          "state snapshot kept across legacy drop");
+    hunmin_offer_session_free(s);
 }
 
 #if !defined(_WIN32)
@@ -791,6 +980,9 @@ int main(void) {
     test_boundary_secure_selected_and_transactions();
     test_overflow_expiry_torn();
     test_key_recovery_newer_schema_secure_enter_reset();
+    test_selected_pending_lifecycle_and_retyped_domain();
+    test_timestamped_writer_and_epoch();
+    test_legacy_schema1_ring_drop();
 #if !defined(_WIN32)
     test_two_process_shared_key_ring();
 #endif

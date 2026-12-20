@@ -80,7 +80,18 @@ add_executable(hangul-valid-test libhunmin/tests/hangul-valid-test.cpp)
 target_link_libraries(hangul-valid-test PRIVATE hunmin GTest::gtest_main)
 target_link_options(hangul-valid-test PRIVATE ${HUNMIN_TEST_LINK_OPTS})
 hunmin_add_test(NAME engine-hangul-valid COMMAND hangul-valid-test LABELS tier-A WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} ENVIRONMENT "HUNMIN_DATA_PATH=${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/data")
-add_executable(candidate-model-test libhunmin/tests/candidate-model-test.cpp)
+add_executable(candidate-model-test
+    libhunmin/tests/candidate-model-test.cpp
+    frontends/common/offer/offer.c
+    frontends/common/offer/offer_schema.c
+    frontends/common/offer/offer_nf.c
+    frontends/common/offer/offer_key.c
+    frontends/common/offer/offer_ring.c
+    frontends/common/offer/offer_crypto.c
+    frontends/common/session/hunmin_session.c)
+target_include_directories(candidate-model-test PRIVATE
+    frontends/common/offer
+    frontends/common/session)
 target_link_libraries(candidate-model-test PRIVATE hunmin GTest::gtest_main)
 target_link_options(candidate-model-test PRIVATE ${HUNMIN_TEST_LINK_OPTS})
 hunmin_add_test(NAME engine-candidate-model COMMAND candidate-model-test LABELS tier-A WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} ENVIRONMENT "HUNMIN_DATA_PATH=${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/data")

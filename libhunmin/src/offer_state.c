@@ -773,10 +773,26 @@ static int cause_index(const char *cause) {
     static const char *names[] = {
         "none", "physical-neighbour", "transposition-rollover",
         "rare-key-recall", "omission", "doubling", "onscreen-neighbour",
-        "digit-in-word", "space-in-word", "unknown"
+        "digit-in-word", "space-in-word", "unknown", "insertion"
     };
-    for (int i = 0; i < 10; i++)
+    for (int i = 0; i < 11; i++)
         if (strcmp(cause, names[i]) == 0) return i;
+    return -1;
+}
+
+/* §467.1 calibration index: causes 0..9 keep surface*20 + kind*10 + cause;
+ * insertion (10) uses the formerly unused tail 40 + surface*2 + kind. Slots
+ * 44..63 stay zero. */
+static int calibration_index(int surface, int kind, int cause) {
+    if (surface < 0 || surface > 1 || kind < 0 || kind > 1) return -1;
+    if (cause >= 0 && cause <= 9) {
+        int idx = surface * 20 + kind * 10 + cause;
+        return idx < OFFER_STATE_CALIBRATION ? idx : -1;
+    }
+    if (cause == 10) {
+        int idx = 40 + surface * 2 + kind;
+        return idx < OFFER_STATE_CALIBRATION ? idx : -1;
+    }
     return -1;
 }
 
@@ -787,7 +803,7 @@ static void apply_calibration(offer_state *st,
     int kind = strcmp(r->ok, "typo") == 0 ? 1 : 0;
     int ci = cause_index(r->cause);
     if (ci < 0) return;
-    int idx = surface * 20 + kind * 10 + ci;
+    int idx = calibration_index(surface, kind, ci);
     if (idx < 0 || idx >= 64) return;
     st->cal[idx].w[0] = sat_add(st->cal[idx].w[0], 65536);
     if (strcmp(r->oc, "kept") == 0)
@@ -1155,10 +1171,49 @@ int32_t offer_state_calibration(const offer_state *st,
                                        int surface, int kind, int cause,
                                        int which, uint64_t now_wall_ms) {
     if (!st || which < 0 || which > 2) return 0;
-    int idx = surface * 20 + kind * 10 + cause;
+    int idx = calibration_index(surface, kind, cause);
     if (idx < 0 || idx >= OFFER_STATE_CALIBRATION) return 0;
     return decayed_weight(st->cal[idx].w[which], st->updated_wall_ms,
                           now_wall_ms);
+}
+
+uint32_t offer_state_mru_count(const offer_state *st) {
+    if (!st) return 0;
+    uint32_t n = 0;
+    for (int i = 0; i < OFFER_STATE_MRU; i++) {
+        if (st->mru[i].last_seq != 0 && !bytes_all_zero(st->mru[i].hash, 16))
+            n++;
+    }
+    return n;
+}
+
+int offer_state_mru_at(const offer_state *st, uint32_t i,
+                       uint8_t hash[16], uint64_t *last_seq) {
+    if (!st || !hash) return 0;
+    int idx_list[OFFER_STATE_MRU];
+    uint32_t n = 0;
+    for (int k = 0; k < OFFER_STATE_MRU; k++) {
+        if (st->mru[k].last_seq != 0 &&
+            !bytes_all_zero(st->mru[k].hash, 16))
+            idx_list[n++] = k;
+    }
+    if (i >= n) return 0;
+    /* Most recent first; ties keep table order (stable insertion sort). */
+    for (uint32_t a = 1; a < n; a++) {
+        int key = idx_list[a];
+        uint32_t b = a;
+        while (b > 0 &&
+               (st->mru[idx_list[b - 1]].last_seq < st->mru[key].last_seq ||
+                (st->mru[idx_list[b - 1]].last_seq == st->mru[key].last_seq &&
+                 idx_list[b - 1] > key))) {
+            idx_list[b] = idx_list[b - 1];
+            b--;
+        }
+        idx_list[b] = key;
+    }
+    memcpy(hash, st->mru[idx_list[i]].hash, 16);
+    if (last_seq) *last_seq = st->mru[idx_list[i]].last_seq;
+    return 1;
 }
 
 uint64_t offer_state_state_version(const offer_state *st) {

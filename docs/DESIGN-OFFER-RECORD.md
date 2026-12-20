@@ -187,9 +187,12 @@ unknown if a platform cannot measure.
 message is `label || 0x00 || payload`, where `label` is one of the literal ASCII
 byte strings `offer1:word`, `offer1:prefix`, `offer1:key`, `offer1:layout`,
 `offer1:key-id`, `offer1:model` (no trailing NUL in the label) and the payload
-may be empty. Payloads: word/prefix = exact UTF-8 of the
-engine's string (precomposed Hangul in the data files) with no normalisation or
-case folding; `th` hashes the layer's composing word at offer (finished prefix
+may be empty. Payloads: word/prefix = the hash normal form `NF` of the engine's
+UTF-8 string, defined once in §467.1 (complete modern L+V(+T) jamo composed to
+precomposed syllables; incomplete/archaic/compatibility jamo, fillers,
+non-Hangul and malformed bytes unchanged; no case folding). Writers apply `NF`
+exactly once inside record-building and outcome-settling; raw HMAC helpers never
+normalise. `th` hashes the layer's composing word at offer (finished prefix
 plus in-flight preedit as the engine renders it) under `offer1:prefix`;
 `offer1:key` = layout id UTF-8 || 0x00 || key code uint16 little-endian;
 `offer1:layout` = layout id UTF-8 (first 8 bytes used as digest);

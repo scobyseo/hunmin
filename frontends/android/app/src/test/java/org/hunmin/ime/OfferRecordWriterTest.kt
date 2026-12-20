@@ -155,10 +155,11 @@ class OfferRecordWriterTest {
         for (i in 0 until rc.length()) {
             val c = rc.getJSONObject(i)
             val name = c.getString("name")
-            if (name.contains("header-generation")) {
+            if (c.has("header_fields") && c.has("header_hex")) {
                 val hf = c.getJSONObject("header_fields")
+                val schema = if (hf.has("schema")) hf.getInt("schema") else 2
                 val h = OfferRecordWriter.Header(
-                    schema = 1,
+                    schema = schema,
                     generation = hf.getLong("generation"),
                     writeSeq = hf.get("write_seq").toString().toULong(),
                     ingestSeq = hf.get("ingest_seq").toString().toULong(),
@@ -168,6 +169,7 @@ class OfferRecordWriterTest {
                     droppedCorrupt = hf.getLong("dropped_corrupt"),
                     keyId = OfferRecordWriter.unhex(hf.getString("key_id"))!!,
                     lastWallMs = hf.get("last_wall_ms").toString().toULong(),
+                    droppedOldSchema = if (hf.has("dropped_old_schema")) hf.getLong("dropped_old_schema") else 0L,
                 )
                 assertEquals(name, c.getString("header_hex"), OfferRecordWriter.hex(writer.encodeHeaderForTest(h)))
             }
@@ -354,11 +356,12 @@ class OfferRecordWriterTest {
             val key = File(dir, OfferRecordWriter.KEY_FILE)
             val r = w.write(freshInput(wt = (System.currentTimeMillis() - 2 * 3600_000L).toULong()))
             assertTrue(r.ok)
-            // Fake a ring that already has write_seq=512 so the next seq wraps
-            // onto slot 0 (seq 1) and counts one overflow.
+            // Fake a ring that already has write_seq=SLOT_COUNT so the next seq
+            // wraps onto slot 0 (seq 1) and counts one overflow.
             val kid = OfferRecordWriter.keyIdBytes(File(dir, OfferRecordWriter.KEY_FILE).readBytes())
             val h = OfferRecordWriter.Header(
-                generation = 3, writeSeq = 512u, ingestSeq = 0u, keyId = kid,
+                generation = 3, writeSeq = OfferRecordWriter.SLOT_COUNT.toULong(),
+                ingestSeq = 0u, keyId = kid,
                 lastWallMs = System.currentTimeMillis().toULong(),
             )
             RandomAccessFile(File(dir, OfferRecordWriter.RING_FILE), "rw").use { raf ->
@@ -366,9 +369,9 @@ class OfferRecordWriterTest {
             }
             val r2 = w.write(freshInput(oid = 2u))
             assertTrue(r2.ok)
-            assertEquals(513uL, r2.seq)
+            assertEquals((OfferRecordWriter.SLOT_COUNT + 1).toULong(), r2.seq)
             val hdr = topHeader(w, dir)
-            assertEquals(513uL, hdr.writeSeq)
+            assertEquals((OfferRecordWriter.SLOT_COUNT + 1).toULong(), hdr.writeSeq)
             assertEquals(1L, hdr.droppedOverflow)
             assertEquals(1uL, hdr.ingestSeq)
 
@@ -387,7 +390,8 @@ class OfferRecordWriterTest {
         val d2 = tempDir("offer-exp")
         try {
             val w = OfferRecordWriter(d2, true)
-            val old = w.write(freshInput(wt = (System.currentTimeMillis() - 2 * 3600_000L).toULong()))
+            val oldWall = (System.currentTimeMillis() - 2 * 3600_000L).toULong()
+            val old = w.write(freshInput(), offerUs = 0uL, wallMs = oldWall)
             assertTrue(old.ok)
             val rounds = ArrayList<List<OfferRecord>>()
             assertEquals(0, w.ingest { recs -> rounds.add(recs); true })
@@ -398,7 +402,7 @@ class OfferRecordWriterTest {
             assertTrue(torn.ok)
             val ringFile = File(d2, OfferRecordWriter.RING_FILE)
             RandomAccessFile(ringFile, "rw").use { raf ->
-                val idx = ((torn.seq - 1u) % 512u).toInt()
+                val idx = ((torn.seq - 1u) % OfferRecordWriter.SLOT_COUNT.toULong()).toInt()
                 raf.seek(256L + idx * 1024L + 5L)
                 val b = raf.read()
                 raf.seek(256L + idx * 1024L + 5L)
@@ -450,13 +454,13 @@ class OfferRecordWriterTest {
             assertTrue(b.ok)
             val aRec = w.readSlotForTest(a.seq)
             assertNotNull(aRec)
-            assertEquals("kept", aRec!!.oc)
+            assertEquals("unknown", aRec!!.oc)
             assertEquals(20uL, aRec.sd)
             assertEquals("pending", w.readSlotForTest(b.seq)!!.oc)
             val rounds = ArrayList<List<OfferRecord>>()
             assertEquals(0, w.ingest { recs -> rounds.add(recs); true })
             assertEquals(1, rounds.size)
-            assertEquals("kept", rounds[0][0].oc)
+            assertEquals("unknown", rounds[0][0].oc)
         } finally {
             dir.deleteRecursively()
             TraceSession.end()
@@ -526,15 +530,15 @@ class OfferRecordWriterTest {
             assertEquals(0, w.select(a.seq, 25u))
             val b = w.write(freshInput(oid = 42u))
             assertTrue(b.ok)
-            // a became kept at the new-offer boundary; b is pending unselected.
-            assertEquals("kept", w.readSlotForTest(a.seq)!!.oc)
+            // a became unknown at the new-offer boundary; b is pending unselected.
+            assertEquals("unknown", w.readSlotForTest(a.seq)!!.oc)
             w.shutdown()
             val w2 = OfferRecordWriter(dir, true)
             val rounds = ArrayList<List<OfferRecord>>()
             assertEquals(0, w2.ingest { recs -> rounds.add(recs); true })
             assertEquals(2, rounds.size)
             val ocs = rounds.flatten().map { it.oc }.toSet()
-            assertTrue(ocs.contains("kept"))
+            assertTrue(!ocs.contains("kept"))
             assertTrue(ocs.contains("unknown"))
             w2.shutdown()
         } finally {
@@ -551,7 +555,7 @@ class OfferRecordWriterTest {
             )
         )
         assertEquals(false, HunminInputMethodService.isSecureEditorInfo(0, 0))
-        assertEquals(60_000L, HunminInputMethodService.OFFER_INGEST_TIMER_MS)
+        assertEquals(15_000L, HunminInputMethodService.OFFER_INGEST_TIMER_MS)
         assertEquals(true, HunminInputMethodService.shouldOfferTimerRun(true, false))
         assertEquals(false, HunminInputMethodService.shouldOfferTimerRun(true, true))
         assertEquals(false, HunminInputMethodService.shouldOfferTimerRun(false, false))
@@ -567,6 +571,326 @@ class OfferRecordWriterTest {
             assertFalse(d.exists())
         } finally {
             d.deleteRecursively()
+        }
+    }
+
+    @Test fun fixturePinsNfVectorsAndNfdRecordPair() {
+        val f = fixture()
+        val key = OfferRecordWriter.unhex(f.getString("test_key_hex"))!!
+        val nf = f.getJSONArray("nf_vectors")
+        for (i in 0 until nf.length()) {
+            val v = nf.getJSONObject(i)
+            val input = OfferRecordWriter.unhex(v.getString("input_hex"))!!
+            val expected = OfferRecordWriter.unhex(v.getString("expected_hex"))!!
+            val got = OfferRecordWriter.nfBytes(input)
+            assertArrayEquals("nf vector ${v.getString("name")}", expected, got)
+            assertArrayEquals("nf idempotent ${v.getString("name")}", expected,
+                OfferRecordWriter.nfBytes(expected))
+        }
+        val pair = f.getJSONObject("nf_record_pair")
+        val cases = f.getJSONArray("cases")
+        var nfc: String? = null
+        var nfd: String? = null
+        for (i in 0 until cases.length()) {
+            val c = cases.getJSONObject(i)
+            if (c.getString("name") == pair.getString("nfc_case")) nfc = c.getString("expect")
+            if (c.getString("name") == pair.getString("nfd_case")) nfd = c.getString("expect")
+        }
+        assertNotNull(nfc)
+        assertEquals(nfc, nfd)
+    }
+
+    @Test fun sameWordRetypedRejectedAndRoundBoundarySameDismissed() {
+        TraceSession.begin()
+        val dir = tempDir("offer-retyped-domain")
+        try {
+            val w = OfferRecordWriter(dir, true)
+            val a = w.write(freshInput(oid = 51u))
+            assertTrue(a.ok)
+            // same word in RETYPED is rejected and leaves the slot pending
+            val before = File(dir, OfferRecordWriter.RING_FILE).readBytes()
+            assertEquals(-1, w.settle(a.seq, "retyped", 10u, null, "안녕"))
+            assertArrayEquals(before, File(dir, OfferRecordWriter.RING_FILE).readBytes())
+            assertEquals("pending", w.readSlotForTest(a.seq)!!.oc)
+            assertEquals(0, w.roundBoundary("안녕"))
+            val rec = w.readSlotForTest(a.seq)!!
+            assertEquals("dismissed", rec.oc)
+            assertNull(rec.fh)
+        } finally {
+            dir.deleteRecursively()
+            TraceSession.end()
+        }
+    }
+
+    @Test fun timestampedWriteSelectBoundaryAndEpoch() {
+        val dir = tempDir("offer-ts")
+        try {
+            val w = OfferRecordWriter(dir, true)
+            assertEquals(1uL, w.epoch)
+            val r1 = w.write(freshInput(oid = 61u, t = 0u), offerUs = 5_000_000uL,
+                wallMs = 1_797_768_000_000uL)
+            assertTrue(r1.ok)
+            assertEquals(1uL, r1.epoch)
+            assertEquals(5_000uL, w.readSlotForTest(r1.seq)!!.t)
+            assertEquals(0, w.select(r1.seq, null, 5_050_000uL))
+            assertEquals(50uL, w.readSlotForTest(r1.seq)!!.sd)
+            // implicit new-round boundary uses new offer_us for previous dt
+            val r2 = w.write(freshInput(oid = 62u, t = 0u), offerUs = 5_250_000uL,
+                wallMs = 1_797_768_001_000uL)
+            assertTrue(r2.ok)
+            val prev = w.readSlotForTest(r1.seq)!!
+            assertEquals("unknown", prev.oc)
+            assertEquals(50uL, prev.sd)
+            assertEquals(250uL, prev.dt)
+            // explicit round_boundary_at: same typed word -> dismissed, dt from eventUs
+            assertEquals(0, w.roundBoundary("안녕", 5_300_000uL))
+            val cur = w.readSlotForTest(r2.seq)!!
+            assertEquals("dismissed", cur.oc)
+            assertEquals(50uL, cur.dt)
+            // setEnabled(false) settles pending unknown preserving sd, keeps files,
+            // advances epoch; enable true/duplicate disable do not advance.
+            val r3 = w.write(freshInput(oid = 63u, t = 0u), offerUs = 5_400_000uL,
+                wallMs = 1_797_768_002_000uL)
+            assertTrue(r3.ok)
+            assertEquals(0, w.select(r3.seq, null, 5_410_000uL))
+            w.setEnabled(false, 5_500_000uL)
+            assertEquals(2uL, w.epoch)
+            assertTrue(File(dir, OfferRecordWriter.KEY_FILE).exists())
+            val sel = w.readSlotForTest(r3.seq)!!
+            assertEquals("unknown", sel.oc)
+            assertEquals(10uL, sel.sd)
+            assertFalse(w.write(freshInput(oid = 64u)).ok)
+            w.setEnabled(true, 5_600_000uL)
+            assertEquals(2uL, w.epoch)
+            w.setEnabled(false, 5_700_000uL)
+            assertEquals(3uL, w.epoch)
+            w.setEnabled(false, 5_800_000uL)
+            assertEquals(3uL, w.epoch)
+            assertTrue(w.reset(5_900_000uL))
+            assertEquals(4uL, w.epoch)
+            assertTrue(w.reset(5_950_000uL))
+            assertEquals(5uL, w.epoch)
+        } finally {
+            dir.deleteRecursively()
+            TraceSession.end()
+        }
+    }
+
+    @Test fun legacySchema1RingIsDroppedByWriterButKeptByIngest() {
+        val f = fixture()
+        val dir = tempDir("offer-legacy")
+        try {
+            val w = OfferRecordWriter(dir, true)
+            val seed = w.write(freshInput(oid = 71u))
+            assertTrue(seed.ok)
+            val key = File(dir, OfferRecordWriter.KEY_FILE).readBytes()
+            val kid = OfferRecordWriter.keyIdBytes(key)
+            // keep a state snapshot to prove the legacy drop preserves it
+            File(dir, OfferRecordWriter.STATE_A).writeBytes(byteArrayOf(0x5A))
+            File(dir, OfferRecordWriter.RING_FILE).delete()
+            var legacyHex: String? = null
+            val rc = f.getJSONArray("ring_cases")
+            for (i in 0 until rc.length()) {
+                val c = rc.getJSONObject(i)
+                if (c.getString("name") == "legacy-schema1-ring") legacyHex = c.getString("header_hex")
+            }
+            assertNotNull(legacyHex)
+            val hdr = OfferRecordWriter.unhex(legacyHex!!)!!
+            val img = ByteArray(OfferRecordWriter.LEGACY_FILE_BYTES)
+            System.arraycopy(hdr, 0, img, 0, 128)
+            System.arraycopy(hdr, 0, img, 128, 128)
+            File(dir, OfferRecordWriter.RING_FILE).writeBytes(img)
+            var calls = 0
+            assertEquals(0, w.ingest { _ -> calls++; true })
+            assertEquals(0, calls)
+            assertEquals(OfferRecordWriter.LEGACY_FILE_BYTES.toLong(),
+                File(dir, OfferRecordWriter.RING_FILE).length())
+            val r = w.write(freshInput(oid = 72u))
+            assertTrue(r.ok)
+            assertEquals(OfferRecordWriter.FILE_BYTES.toLong(),
+                File(dir, OfferRecordWriter.RING_FILE).length())
+            val h = topHeader(w, dir)
+            assertEquals(OfferRecordWriter.RING_SCHEMA, h.schema)
+            assertEquals(1L, h.droppedOldSchema)
+            assertEquals(1uL, h.writeSeq)
+            assertTrue(File(dir, OfferRecordWriter.STATE_A).exists())
+            assertEquals(1L, File(dir, OfferRecordWriter.STATE_A).length())
+            assertFalse(File(dir, OfferRecordWriter.STATE_A).readBytes().contentEquals(ByteArray(0)))
+        } finally {
+            dir.deleteRecursively()
+            TraceSession.end()
+        }
+    }
+
+    @Test fun producerGuardMappingUsesRecordBitsOnly() {
+        val cases = listOf(
+            Triple(0, 0, 0), Triple(0, 1, 1), Triple(2, 0, 1),
+            Triple(2, 1, 1), Triple(0, 4, 2), Triple(0, 5, 3),
+            Triple(2, 4, 3), Triple(0xFF, 0xFF, 3),
+        )
+        for ((eg, lg, want) in cases) {
+            val got = OfferRecordWriter.mapGuardBits(eg, lg)
+            assertEquals("guard $eg/$lg", want, got)
+            assertEquals(0, got and 0x0003.inv())
+        }
+    }
+
+    private class ManualExecutor : java.util.concurrent.Executor {
+        private val queue = ArrayDeque<Runnable>()
+        override fun execute(command: Runnable) { queue.addLast(command) }
+        fun runNext() { queue.removeFirst().run() }
+        fun drain() { while (queue.isNotEmpty()) queue.removeFirst().run() }
+        fun size(): Int = queue.size
+    }
+
+    private fun completionInput(oid: ULong = 1uL) = OfferInput(
+        s = "2026-12-20T12:00:00Z", wt = 1_797_768_000_000uL, t = 0uL,
+        lat = 800uL, mv = "rules-1", sf = "physical", fe = "android",
+        lay = "dubeolsik", mode = "hangul", ok = "completion",
+        cause = "none", eu = "none", ei = 255, ep = "none", ew = 0, ed = 0,
+        mr = 4294967295u, kr = 4294967295u, rk = 0, on = 1, oid = oid,
+        shown = 1, offeredWord = "안녕", typedWord = "안녕",
+    )
+
+    @Test fun queuedTapBehindWriteRoundSettlesKeptWithDelayedExecutor() {
+        val dir = tempDir("offer-queue-tap")
+        try {
+            val manual = ManualExecutor()
+            val w = OfferRecordWriter(dir, true)
+            val q = OfferCommandQueue(w, manual)
+            assertEquals(1uL, q.serviceEpoch)
+            val h = q.offerRound(1uL, 1_000_000uL, 1_797_768_000_000uL,
+                listOf(completionInput()))
+            assertNotNull(h)
+            assertTrue(q.select(h!!, 0, null, 1_050_000uL))
+            assertTrue(q.roundBoundary(h, "안녕", 1_200_000uL))
+            // Forced executor delay: nothing has run yet.
+            assertFalse(File(dir, OfferRecordWriter.KEY_FILE).exists())
+            assertEquals(3, manual.size())
+            manual.drain()
+            assertEquals(0, q.staleIgnored)
+            assertEquals(0, q.failedCommands)
+            val rec = w.readSlotForTest(h.seqs[0].toULong())
+            assertNotNull(rec)
+            assertEquals("kept", rec!!.oc)
+            assertEquals(200uL, rec.dt)
+            assertEquals(50uL, rec.sd)
+            assertEquals(1uL, w.epoch)
+            assertEquals(1uL, q.executorEpoch)
+        } finally {
+            dir.deleteRecursively()
+            TraceSession.end()
+        }
+    }
+
+    @Test fun resetRequestAdvancesServiceEpochAndFiltersStaleCommands() {
+        val dir = tempDir("offer-queue-reset")
+        try {
+            val manual = ManualExecutor()
+            val w = OfferRecordWriter(dir, true)
+            val q = OfferCommandQueue(w, manual)
+            val hA = q.offerRound(1uL, 1_000_000uL, 1_797_768_000_000uL,
+                listOf(completionInput(1uL)))
+            assertNotNull(hA)
+            q.reset(5_000_000uL)
+            assertEquals(2uL, q.serviceEpoch) // synchronous advance before return
+            val hB = q.offerRound(2uL, 2_000_000uL, 1_797_768_001_000uL,
+                listOf(completionInput(2uL)))
+            assertNotNull(hB)
+            assertEquals(2uL, hB!!.epoch)
+            // Stale old-epoch WriteRound and normal command queued after reset
+            val staleHandle = RoundHandle(99uL, 1_500_000uL, 1uL, 1)
+            q.enqueueWriteRoundForTest(staleHandle, listOf(completionInput(99uL)),
+                1_500_000uL, 1_797_768_000_000uL, 1uL)
+            var staleActionRan = false
+            q.enqueueNormalForTest(1uL) { staleActionRan = true }
+            manual.drain()
+            assertFalse(staleActionRan)
+            assertEquals(0L, staleHandle.seqs[0])
+            assertTrue(q.staleIgnored >= 2)
+            assertEquals(2uL, q.executorEpoch)
+            assertEquals(2uL, w.epoch)
+            // Reset deleted hA's files; hB wrote the fresh ring afterwards.
+            val slot = w.readSlotForTest(hB.seqs[0].toULong())
+            assertNotNull(slot)
+            assertEquals(2uL, slot!!.oid)
+            assertEquals(1uL, slot.seq)
+        } finally {
+            dir.deleteRecursively()
+            TraceSession.end()
+        }
+    }
+
+    @Test fun setEnabledFalseAdvancesEpochAndQueuedCommandsCarryNewEpoch() {
+        val dir = tempDir("offer-queue-enable")
+        try {
+            val manual = ManualExecutor()
+            val w = OfferRecordWriter(dir, true)
+            val q = OfferCommandQueue(w, manual)
+            val hA = q.offerRound(1uL, 1_000_000uL, 1_797_768_000_000uL,
+                listOf(completionInput(1uL)))
+            assertNotNull(hA)
+            assertTrue(q.select(hA!!, 0, null, 1_050_000uL))
+            q.setEnabled(false, 2_000_000uL)
+            assertEquals(2uL, q.serviceEpoch)
+            assertFalse(q.localEnabled)
+            assertNull(q.offerRound(3uL, 2_100_000uL, 1_797_768_002_000uL,
+                listOf(completionInput(3uL))))
+            // Duplicate disable does not advance the epoch.
+            q.setEnabled(false, 2_200_000uL)
+            assertEquals(2uL, q.serviceEpoch)
+            q.setEnabled(true, 2_300_000uL)
+            assertEquals(2uL, q.serviceEpoch)
+            assertTrue(q.localEnabled)
+            val hB = q.offerRound(2uL, 2_400_000uL, 1_797_768_003_000uL,
+                listOf(completionInput(2uL)))
+            assertNotNull(hB)
+            assertEquals(2uL, hB!!.epoch)
+            manual.drain()
+            assertEquals(2uL, q.executorEpoch)
+            assertEquals(2uL, w.epoch)
+            val old = w.readSlotForTest(hA.seqs[0].toULong())
+            assertNotNull(old)
+            assertEquals("unknown", old!!.oc)
+            assertEquals(50uL, old.sd)
+            assertEquals(1_000uL, old.dt)
+            assertTrue(File(dir, OfferRecordWriter.KEY_FILE).exists())
+            val fresh = w.readSlotForTest(hB.seqs[0].toULong())
+            assertNotNull(fresh)
+            assertEquals(2uL, fresh!!.seq)
+            assertEquals("pending", fresh.oc)
+        } finally {
+            dir.deleteRecursively()
+            TraceSession.end()
+        }
+    }
+
+    @Test fun staleBoundaryCommandsAreIgnoredAndNextEpochAccepted() {
+        val dir = tempDir("offer-queue-boundary")
+        try {
+            val manual = ManualExecutor()
+            val w = OfferRecordWriter(dir, true)
+            val q = OfferCommandQueue(w, manual)
+            q.reset(1_000uL) // service/executor 1 -> 2
+            manual.drain()
+            assertEquals(2uL, q.executorEpoch)
+            var ranOld = false
+            q.enqueueBoundaryForTest(2uL) { ranOld = true } // duplicate/old
+            var ranGap = false
+            q.enqueueBoundaryForTest(4uL) { ranGap = true } // gap (not e+1)
+            manual.drain()
+            assertFalse(ranOld)
+            assertFalse(ranGap)
+            assertEquals(2uL, q.executorEpoch)
+            assertEquals(2, q.staleIgnored)
+            var ranNext = false
+            q.enqueueBoundaryForTest(3uL) { ranNext = true }
+            manual.drain()
+            assertTrue(ranNext)
+            assertEquals(3uL, q.executorEpoch)
+        } finally {
+            dir.deleteRecursively()
+            TraceSession.end()
         }
     }
 

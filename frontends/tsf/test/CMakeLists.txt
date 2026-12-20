@@ -155,6 +155,7 @@ if(HUNMIN_OFFER_RECORD)
   target_sources(tsf-test PRIVATE
       ${HUNMIN_TSF_REPO_ROOT}/frontends/common/offer/offer.c
       ${HUNMIN_TSF_REPO_ROOT}/frontends/common/offer/offer_schema.c
+      ${HUNMIN_TSF_REPO_ROOT}/frontends/common/offer/offer_nf.c
       ${HUNMIN_TSF_REPO_ROOT}/frontends/common/offer/offer_key.c
       ${HUNMIN_TSF_REPO_ROOT}/frontends/common/offer/offer_ring.c
       ${HUNMIN_TSF_REPO_ROOT}/frontends/common/offer/offer_crypto.c

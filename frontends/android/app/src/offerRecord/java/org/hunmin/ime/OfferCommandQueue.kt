@@ -1,0 +1,194 @@
+/*
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ *
+ * OfferCommandQueue - the shared writer-side FIFO/round-handle/epoch contract
+ * of docs/DESIGN-OFFER-RECORD.md §467.2. The service owns one single-thread
+ * executor; round handles and every FIFO command are stamped with the
+ * synchronous service_epoch before any I/O, so a tap queued before or behind
+ * its WriteRound resolves in FIFO order without reading a clock. Boundary
+ * commands (Reset/SetEnabled(false)) advance executor_epoch and normal
+ * commands -- including WriteRound -- run only on the matching epoch.
+ */
+package org.hunmin.ime
+
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+
+internal class RoundHandle(
+    val oid: ULong,
+    val offerUs: ULong,
+    val epoch: ULong,
+    val on: Int,
+) {
+    internal val seqs = LongArray(on) // 0 = not written yet / failed
+    @Volatile internal var failed: Boolean = false
+}
+
+internal class OfferCommandQueue(
+    private val writer: OfferRecordWriter,
+    private val executor: Executor = Executors.newSingleThreadExecutor(),
+) {
+    @Volatile var serviceEpoch: ULong = 1uL
+        private set
+    @Volatile var executorEpoch: ULong = 1uL
+        private set
+    @Volatile var staleIgnored: Int = 0
+        private set
+    @Volatile var failedCommands: Int = 0
+        private set
+    @Volatile var localEnabled: Boolean = writer.enabled
+        private set
+
+    private data class Cmd(
+        val epoch: ULong,
+        val boundaryNewEpoch: ULong?,
+        val action: () -> Unit,
+    )
+
+    private fun submit(cmd: Cmd) {
+        executor.execute {
+            if (cmd.boundaryNewEpoch != null) {
+                if (cmd.boundaryNewEpoch == executorEpoch + 1uL) {
+                    executorEpoch = cmd.boundaryNewEpoch
+                    cmd.action()
+                } else {
+                    staleIgnored++
+                }
+            } else if (cmd.epoch == executorEpoch) {
+                cmd.action()
+            } else {
+                staleIgnored++
+            }
+        }
+    }
+
+    private fun runWriteRound(handle: RoundHandle, inputs: List<OfferInput>, wallMs: ULong) {
+        if (handle.failed) { failedCommands++; return }
+        for ((i, inp) in inputs.withIndex()) {
+            val r = writer.write(inp.copy(oid = handle.oid, rk = i, on = inputs.size),
+                handle.offerUs, wallMs)
+            if (!r.ok || r.seq == 0uL) {
+                handle.failed = true
+                failedCommands++
+                return
+            }
+            handle.seqs[i] = r.seq.toLong()
+        }
+    }
+
+    fun offerRound(
+        oid: ULong, offerUs: ULong, wallMs: ULong, inputs: List<OfferInput>,
+    ): RoundHandle? {
+        if (!localEnabled) return null
+        val h = RoundHandle(oid, offerUs, serviceEpoch, inputs.size)
+        val epoch = serviceEpoch
+        submit(Cmd(epoch, null, { runWriteRound(h, inputs, wallMs) }))
+        return h
+    }
+
+    private fun handleUsable(h: RoundHandle, epoch: ULong): Boolean {
+        if (h.failed || h.epoch != epoch) {
+            failedCommands++
+            return false
+        }
+        return true
+    }
+
+    fun select(handle: RoundHandle, rk: Int, sdMs: ULong?, eventUs: ULong): Boolean {
+        if (!localEnabled) return false
+        val epoch = serviceEpoch
+        submit(Cmd(epoch, null, {
+            if (handleUsable(handle, epoch) && rk in 0 until handle.on) {
+                val seq = handle.seqs[rk]
+                if (seq <= 0L) failedCommands++
+                else writer.select(seq.toULong(), sdMs, eventUs)
+            } else failedCommands++
+        }))
+        return true
+    }
+
+    fun settle(
+        handle: RoundHandle, rk: Int, outcome: String, dtMs: ULong,
+        sdMs: ULong?, finalWord: String?,
+    ): Boolean {
+        if (!localEnabled) return false
+        val epoch = serviceEpoch
+        submit(Cmd(epoch, null, {
+            if (handleUsable(handle, epoch) && rk in 0 until handle.on) {
+                val seq = handle.seqs[rk]
+                if (seq <= 0L) failedCommands++
+                else writer.settle(seq.toULong(), outcome, dtMs, sdMs, finalWord)
+            } else failedCommands++
+        }))
+        return true
+    }
+
+    fun roundBoundary(handle: RoundHandle, finalWord: String?, eventUs: ULong): Boolean {
+        if (!localEnabled) return false
+        val epoch = serviceEpoch
+        submit(Cmd(epoch, null, {
+            if (handleUsable(handle, epoch)) writer.roundBoundary(finalWord, eventUs)
+            else failedCommands++
+        }))
+        return true
+    }
+
+    fun setSecureField(value: Boolean, eventUs: ULong) {
+        val epoch = serviceEpoch
+        submit(Cmd(epoch, null, { writer.setSecureField(value, eventUs) }))
+    }
+
+    fun setEnabled(value: Boolean, eventUs: ULong) {
+        if (value) {
+            localEnabled = true
+            val epoch = serviceEpoch
+            submit(Cmd(epoch, null, { writer.setEnabled(true, eventUs) }))
+            return
+        }
+        if (!localEnabled) return
+        localEnabled = false
+        serviceEpoch++
+        if (serviceEpoch == 0uL) serviceEpoch = 1uL
+        val ne = serviceEpoch
+        submit(Cmd(ne, ne, { writer.setEnabled(false, eventUs) }))
+    }
+
+    fun reset(eventUs: ULong) {
+        serviceEpoch++
+        if (serviceEpoch == 0uL) serviceEpoch = 1uL
+        val ne = serviceEpoch
+        submit(Cmd(ne, ne, { writer.reset(eventUs) }))
+    }
+
+    fun ingest(eventUs: ULong) {
+        val epoch = serviceEpoch
+        submit(Cmd(epoch, null, { writer.ingest(writer.ingestSink) }))
+    }
+
+    fun timerTick(eventUs: ULong) {
+        val epoch = serviceEpoch
+        submit(Cmd(epoch, null, { writer.ingest(writer.ingestSink) }))
+    }
+
+    fun shutdown(eventUs: ULong) {
+        val epoch = serviceEpoch
+        submit(Cmd(epoch, null, { writer.shutdown(eventUs) }))
+    }
+
+    /* Test hooks for stale-epoch commands and FIFO order; never used by the
+     * service path (the service always stamps the synchronous epoch above). */
+    internal fun enqueueWriteRoundForTest(
+        handle: RoundHandle, inputs: List<OfferInput>, offerUs: ULong,
+        wallMs: ULong, epoch: ULong,
+    ) {
+        submit(Cmd(epoch, null, { runWriteRound(handle, inputs, wallMs) }))
+    }
+
+    internal fun enqueueNormalForTest(epoch: ULong, action: () -> Unit) {
+        submit(Cmd(epoch, null, action))
+    }
+
+    internal fun enqueueBoundaryForTest(newEpoch: ULong, action: () -> Unit) {
+        submit(Cmd(newEpoch, newEpoch, action))
+    }
+}

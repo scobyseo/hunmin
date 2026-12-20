@@ -8,6 +8,7 @@
 #include "offer_ring.h"
 
 #include "offer_crypto.h"
+#include "offer_nf.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -81,12 +82,11 @@ int offer_ring_file_open(const char *dir, int create, offer_ring_file *f) {
             CloseHandle(h);
             return -1;
         }
-    } else if (sz.QuadPart != OFFER_RING_FILE_BYTES) {
-        CloseHandle(h);
-        return -1;
+        sz.QuadPart = OFFER_RING_FILE_BYTES;
     }
     f->handle = (intptr_t)h;
     f->valid = 1;
+    f->size = (uint64_t)sz.QuadPart;
     return 0;
 #else
     int flags = O_RDWR | (create ? O_CREAT : 0);
@@ -100,15 +100,14 @@ int offer_ring_file_open(const char *dir, int create, offer_ring_file *f) {
     if (st.st_size == 0) {
         if (!create) { close(fd); return -1; }
         if (ftruncate(fd, OFFER_RING_FILE_BYTES) != 0) { close(fd); return -1; }
-    } else if (st.st_size != OFFER_RING_FILE_BYTES) {
-        close(fd);
-        return -1;
+        st.st_size = OFFER_RING_FILE_BYTES;
     }
 #if !defined(_WIN32)
     fchmod(fd, 0600);
 #endif
     f->handle = fd;
     f->valid = 1;
+    f->size = (uint64_t)st.st_size;
     return 0;
 #endif
 }
@@ -208,9 +207,12 @@ void offer_ring_header_encode(const offer_ring_header *h,
                               uint8_t out[OFFER_RING_HEADER_BYTES]) {
     memset(out, 0, OFFER_RING_HEADER_BYTES);
     memcpy(out, OFFER_RING_MAGIC, 8);
-    put16(out + 8, h->schema ? h->schema : OFFER_RING_SCHEMA);
+    uint16_t schema = h->schema ? h->schema : OFFER_RING_SCHEMA;
+    uint16_t slots = schema == OFFER_RING_LEGACY_SCHEMA
+                         ? OFFER_RING_LEGACY_SLOTS : OFFER_RING_SLOTS;
+    put16(out + 8, schema);
     put16(out + 10, OFFER_RING_HEADER_BYTES);
-    put16(out + 12, OFFER_RING_SLOTS);
+    put16(out + 12, slots);
     put16(out + 14, OFFER_RING_SLOT_BYTES);
     put32(out + 16, h->generation);
     put64(out + 20, h->write_seq);
@@ -221,7 +223,8 @@ void offer_ring_header_encode(const offer_ring_header *h,
     put32(out + 48, h->dropped_corrupt);
     memcpy(out + 52, h->key_id, 8);
     put64(out + 60, h->last_wall_ms);
-    /* bytes 68..123 reserved zero */
+    put32(out + 68, h->dropped_old_schema);
+    /* bytes 72..123 reserved zero */
     put32(out + 124, offer_crc32(out, 124));
 }
 
@@ -249,6 +252,7 @@ int offer_ring_header_decode(const uint8_t in[OFFER_RING_HEADER_BYTES],
     out->dropped_corrupt = get32(in + 48);
     memcpy(out->key_id, in + 52, 8);
     out->last_wall_ms = get64(in + 60);
+    out->dropped_old_schema = get32(in + 68);
     return 0;
 }
 
@@ -295,6 +299,14 @@ int offer_ring_write_header(offer_ring_file *f, const offer_ring_header *h,
     return 0;
 }
 
+static int legacy_schema1_header(const uint8_t raw[OFFER_RING_HEADER_BYTES]) {
+    if (memcmp(raw, OFFER_RING_MAGIC, 8) != 0) return 0;
+    return get16(raw + 8) == OFFER_RING_LEGACY_SCHEMA &&
+           get16(raw + 10) == OFFER_RING_HEADER_BYTES &&
+           get16(raw + 12) == OFFER_RING_LEGACY_SLOTS &&
+           get16(raw + 14) == OFFER_RING_SLOT_BYTES;
+}
+
 int offer_ring_load(offer_ring_file *f, const uint8_t key_id[8],
                     offer_ring_header *h, int *primary_pos, int *recovered) {
     if (!f || !f->valid || !key_id || !h) return -1;
@@ -309,6 +321,11 @@ int offer_ring_load(offer_ring_file *f, const uint8_t key_id[8],
     for (int i = 0; i < 2; i++) {
         if (offer_ring_file_read_at(f, (uint64_t)i * 128u, raw[i], 128) != 0)
             return -1;
+    }
+    if (f->size == OFFER_RING_LEGACY_FILE_BYTES &&
+        (legacy_schema1_header(raw[0]) || legacy_schema1_header(raw[1])))
+        return -3;
+    for (int i = 0; i < 2; i++) {
         int rc = offer_ring_header_decode(raw[i], &hdr[i]);
         if (rc == 1) saw_newer = 1;
         else if (rc == -2) saw_old = 1;
@@ -339,14 +356,20 @@ int offer_ring_load(offer_ring_file *f, const uint8_t key_id[8],
     uint64_t max_seq = 0;
     int any_slot = 0;
     uint8_t slot[OFFER_RING_SLOT_BYTES];
-    for (int i = 0; i < OFFER_RING_SLOTS; i++) {
-        if (offer_ring_file_read_at(f, 256ull + (uint64_t)i * 1024ull, slot,
+    uint64_t max_slots = f->size > 256 ? (f->size - 256) / OFFER_RING_SLOT_BYTES : 0;
+    if (max_slots > OFFER_RING_SLOTS) max_slots = OFFER_RING_SLOTS;
+    if (f->size != OFFER_RING_FILE_BYTES) {
+        if (offer_ring_file_set_size(f, OFFER_RING_FILE_BYTES) != 0) return -1;
+        f->size = OFFER_RING_FILE_BYTES;
+    }
+    for (uint64_t i = 0; i < max_slots; i++) {
+        if (offer_ring_file_read_at(f, 256ull + i * 1024ull, slot,
                                     1024) != 0)
             return -1;
         if (is_all_zero(slot, sizeof slot)) continue;
         any_slot = 1;
         hunmin_offer_record rec;
-        if (offer_ring_slot_decode(slot, i, key_id, &rec) == 1) {
+        if (offer_ring_slot_decode(slot, (int)i, key_id, &rec) == 1) {
             if (rec.seq > max_seq) max_seq = rec.seq;
         }
     }
@@ -518,18 +541,31 @@ int offer_ring_settle(offer_ring_file *f, const uint8_t key_id[8], uint64_t seq,
         rec.has_sd = 1;
         rec.present |= OFFER_BIT(SD);
         if (final_word_utf8) {
-            offer_hash_word(key, final_word_utf8, rec.fh);
+            size_t n = strlen(final_word_utf8) + 1;
+            char *nf = malloc(n);
+            if (!nf) return -1;
+            if (offer_nf(final_word_utf8, nf, n) < 0) { free(nf); return -1; }
+            offer_hash_word(key, nf, rec.fh);
+            free(nf);
             rec.has_fh = 1;
             rec.present |= OFFER_BIT(FH);
         }
         break;
-    case HUNMIN_OFFER_OUTCOME_RETYPED:
+    case HUNMIN_OFFER_OUTCOME_RETYPED: {
         if (!final_word_utf8) return -1;
-        offer_hash_word(key, final_word_utf8, rec.fh);
-        if (strcmp(rec.fh, rec.th) == 0) return -1;
+        size_t n = strlen(final_word_utf8) + 1;
+        char *nf = malloc(n);
+        if (!nf) return -1;
+        if (offer_nf(final_word_utf8, nf, n) < 0) { free(nf); return -1; }
+        char prefix_hash[33];
+        offer_hash_prefix(key, nf, prefix_hash);
+        if (strcmp(prefix_hash, rec.th) == 0) { free(nf); return -1; }
+        offer_hash_word(key, nf, rec.fh);
+        free(nf);
         rec.has_fh = 1;
         rec.present |= OFFER_BIT(FH);
         break;
+    }
     case HUNMIN_OFFER_OUTCOME_MODE_SWITCHED:
     case HUNMIN_OFFER_OUTCOME_UNKNOWN:
         if (selected) {

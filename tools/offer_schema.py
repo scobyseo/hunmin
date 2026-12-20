@@ -62,7 +62,7 @@ ENUMS = {
     "cause": (
         "none", "physical-neighbour", "transposition-rollover",
         "rare-key-recall", "omission", "doubling", "onscreen-neighbour",
-        "digit-in-word", "space-in-word", "unknown",
+        "digit-in-word", "space-in-word", "unknown", "insertion",
     ),
     "eu": ("none", "key", "syllable"),
     "ep": ("none", "start", "middle", "late"),
@@ -75,23 +75,31 @@ ENUMS = {
 TYPO_CAUSES = tuple(c for c in ENUMS["cause"] if c != "none")
 KNOWN_TYPO_CAUSES = tuple(c for c in TYPO_CAUSES if c != "unknown")
 
-# Calibration cause order is the §1.3 enum order 0..9.
+# Calibration cause order is the §1.3 enum order 0..10 (insertion appended last).
 CAUSE_INDEX = {name: i for i, name in enumerate(ENUMS["cause"])}
 
 GM_BITS = 0x0003
 FM_BITS = 0x003F
 
-# Ring constants (§3).
+# Ring constants (§3 / §467.3). Schema 2 is current; schema 1 is read-only legacy.
 RING_MAGIC = b"HUNROF01"
-RING_SCHEMA = 1
+RING_SCHEMA = 2
 RING_HEADER_BYTES = 128
-RING_SLOTS = 512
+RING_SLOTS = 1024
 RING_SLOT_BYTES = 1024
 RING_SLOT_DATA = 1023
 RING_HEADER_OFFSETS = (0, 128)
-RING_FILE_BYTES = 256 + RING_SLOTS * RING_SLOT_BYTES  # 524544
+RING_FILE_BYTES = 256 + RING_SLOTS * RING_SLOT_BYTES  # 1048832
+RING_LEGACY_SCHEMA = 1
+RING_LEGACY_SLOTS = 512
+RING_LEGACY_SLOT_BYTES = 1024
+RING_LEGACY_FILE_BYTES = 256 + RING_LEGACY_SLOTS * RING_LEGACY_SLOT_BYTES  # 524544
 RING_MAX_AGE_MS = 3_600_000
-INGEST_TIMER_MS = 60_000
+INGEST_TIMER_MS = 15_000
+RING_LAYOUTS = {
+    RING_LEGACY_SCHEMA: (RING_LEGACY_SLOTS, RING_LEGACY_SLOT_BYTES),
+    RING_SCHEMA: (RING_SLOTS, RING_SLOT_BYTES),
+}
 
 # State constants (§5).
 STATE_MAGIC = b"HUNST001"
@@ -112,10 +120,78 @@ WINDOW_CODES = {0: "empty", 1: "kept", 2: "selected-undone", 3: "dismissed", 4: 
 REPORT_KEYS = frozenset((
     "schema", "tool_version", "records", "rounds", "outcomes", "candidates",
     "overflow", "expired", "torn", "dropped_encode", "dropped_corrupt",
+    "dropped_old_schema",
     "accepted_share", "accepted_precision", "latency_ms", "dt_ms", "sd_ms",
     "by_version", "by_surface", "by_layout", "by_kind", "by_cause",
     "ambiguous", "mode_switched", "unknown", "not_shown", "pending",
 ))
+
+
+def _nf_decode(data: bytes, i: int):
+    """Decode one UTF-8 code point like the C offer_nf helper; None if malformed."""
+    b = data[i]
+    if b < 0x80:
+        return b, 1
+    if (b & 0xE0) == 0xC0:
+        n, v = 2, b & 0x1F
+    elif (b & 0xF0) == 0xE0:
+        n, v = 3, b & 0x0F
+    elif (b & 0xF8) == 0xF0:
+        n, v = 4, b & 0x07
+    else:
+        return None
+    if i + n > len(data):
+        return None
+    for k in range(1, n):
+        c = data[i + k]
+        if (c & 0xC0) != 0x80:
+            return None
+        v = (v << 6) | (c & 0x3F)
+    if n == 2 and v < 0x80:
+        return None
+    if n == 3 and v < 0x800:
+        return None
+    if n == 4 and v < 0x10000:
+        return None
+    if v > 0x10FFFF or 0xD800 <= v <= 0xDFFF:
+        return None
+    return v, n
+
+
+def nf_bytes(data: bytes) -> bytes:
+    """Hash normal form NF (§467.1): compose complete modern L+V(+T) jamo to
+    precomposed Hangul syllables; copy every other/malformed byte unchanged."""
+    out = bytearray()
+    p = 0
+    while p < len(data):
+        dec = _nf_decode(data, p)
+        if dec is None:
+            out.append(data[p])
+            p += 1
+            continue
+        c, n = dec
+        if 0x1100 <= c <= 0x1112 and p + n < len(data):
+            dv = _nf_decode(data, p + n)
+            if dv is not None and 0x1161 <= dv[0] <= 0x1175:
+                v, vn = dv
+                composed = 0xAC00 + ((c - 0x1100) * 21 + (v - 0x1161)) * 28
+                skip = n + vn
+                if p + skip < len(data):
+                    dt = _nf_decode(data, p + skip)
+                    if dt is not None and 0x11A8 <= dt[0] <= 0x11C2:
+                        composed += dt[0] - 0x11A7
+                        skip += dt[1]
+                out.extend(chr(composed).encode("utf-8"))
+                p += skip
+                continue
+        out.extend(data[p:p + n])
+        p += n
+    return bytes(out)
+
+
+def nf_text(s: str) -> str:
+    data = nf_bytes(s.encode("utf-8"))
+    return data.decode("utf-8", errors="surrogateescape")
 
 
 def hmac16(key: bytes, domain: str, payload: bytes) -> bytes:
@@ -184,10 +260,20 @@ def _str_field(rec: dict, name: str, cap: int, hex_only: bool = False,
     return None
 
 
+def map_guard_bits(entry_guard: int, list_guard: int) -> int:
+    """Map engine guard bits (1/2/4) to the record gm mask (0x1/0x2)."""
+    gm = 0
+    if (entry_guard & 2) or (list_guard & 1):
+        gm |= 0x0001
+    if list_guard & 4:
+        gm |= 0x0002
+    return gm
+
+
 def _derived_ep(ei: int, ew: int) -> str:
     if ei == 0:
         return "start"
-    if ei == ew - 1:
+    if ei > 0 and (ew == 0 or ei >= ew - 1):
         return "late"
     return "middle"
 
@@ -295,11 +381,16 @@ def validate_record(rec: dict, *, canonical_order: list[str] | None = None) -> s
             return "typo cannot have cause=none"
         if ed not in (1, 2, 255):
             return "typo `ed` must be 1, 2 or 255"
+        end_ok = cause in ("omission", "doubling")
         if eu == "none":
             if (ei, ew, ep) != (255, 0, "none"):
                 return "eu=none requires ei=255, ew=0, ep=none"
         else:
-            if ew == 0 or ei >= ew or ep != _derived_ep(ei, ew):
+            if ew == 0 or ei > 254 or ei > ew:
+                return "error index/length/place are inconsistent"
+            if ei == ew and (not end_ok or ew > 254):
+                return "error index/length/place are inconsistent"
+            if ep != _derived_ep(ei, ew):
                 return "error index/length/place are inconsistent"
         if cause in KNOWN_TYPO_CAUSES:
             if eu == "none" or ed not in (1, 2):
@@ -310,7 +401,8 @@ def validate_record(rec: dict, *, canonical_order: list[str] | None = None) -> s
             return "space-in-word uses eu=syllable"
         if cause in ("physical-neighbour", "transposition-rollover",
                      "rare-key-recall", "omission", "doubling",
-                     "onscreen-neighbour", "digit-in-word") and eu != "key":
+                     "onscreen-neighbour", "digit-in-word",
+                     "insertion") and eu != "key":
             return f"{cause} uses eu=key"
 
     # Outcome state machine (§1.2).
@@ -423,17 +515,19 @@ def record_from_input(inp: dict, key: bytes) -> dict:
     rec["oid"] = inp["oid"]
     rec["shown"] = inp["shown"]
     rec["oh"] = inp.get("oh", hmac16_hex(
-        key, "offer1:word", inp["offered_word"].encode("utf-8")))
+        key, "offer1:word", nf_bytes(inp["offered_word"].encode("utf-8"))))
     rec["th"] = inp.get("th", hmac16_hex(
-        key, "offer1:prefix", inp["typed_word"].encode("utf-8")))
+        key, "offer1:prefix", nf_bytes(inp["typed_word"].encode("utf-8"))))
     if "ph" in inp:
         rec["ph"] = inp["ph"]
     elif "prev_word" in inp:
-        rec["ph"] = hmac16_hex(key, "offer1:word", inp["prev_word"].encode("utf-8"))
+        rec["ph"] = hmac16_hex(key, "offer1:word",
+                               nf_bytes(inp["prev_word"].encode("utf-8")))
     if "fh" in inp:
         rec["fh"] = inp["fh"]
     elif "final_word" in inp:
-        rec["fh"] = hmac16_hex(key, "offer1:word", inp["final_word"].encode("utf-8"))
+        rec["fh"] = hmac16_hex(key, "offer1:word",
+                               nf_bytes(inp["final_word"].encode("utf-8")))
     rec["oc"] = inp["oc"]
     # Reflect any outcome-implied fields the input omitted by keeping them
     # explicit: the fixture input names every present field.
@@ -514,23 +608,38 @@ def parse_line(raw: bytes | str) -> dict:
 # ---------------------------------------------------------------------------
 # Ring header / slot byte layout (§3)
 # ---------------------------------------------------------------------------
+def ring_layout(schema: int) -> tuple[int, int]:
+    """(slot_count, slot_bytes) for a supported ring schema."""
+    if schema not in RING_LAYOUTS:
+        raise ValueError("unsupported ring schema")
+    return RING_LAYOUTS[schema]
+
+
 def pack_header(*, generation: int, write_seq: int, ingest_seq: int,
                 dropped_overflow: int = 0, dropped_expired: int = 0,
                 dropped_encode: int = 0, dropped_corrupt: int = 0,
                 key_id: bytes = b"\x00" * 8, last_wall_ms: int = 0,
-                schema: int = RING_SCHEMA) -> bytes:
+                schema: int = RING_SCHEMA,
+                slot_count: int | None = None,
+                dropped_old_schema: int = 0) -> bytes:
     if len(key_id) != 8:
         raise ValueError("key_id must be 8 bytes")
+    if slot_count is None:
+        slot_count = ring_layout(schema)[0]
+    if ring_layout(schema) != (slot_count, RING_SLOT_BYTES):
+        raise ValueError("unsupported ring layout")
     buf = bytearray(RING_HEADER_BYTES)
     buf[0:8] = RING_MAGIC
-    struct.pack_into("<HHHH", buf, 8, schema, RING_HEADER_BYTES, RING_SLOTS,
+    struct.pack_into("<HHHH", buf, 8, schema, RING_HEADER_BYTES, slot_count,
                      RING_SLOT_BYTES)
     struct.pack_into("<IQQIIII", buf, 16, generation, write_seq, ingest_seq,
                      dropped_overflow, dropped_expired, dropped_encode,
                      dropped_corrupt)
     buf[52:60] = key_id
     struct.pack_into("<Q", buf, 60, last_wall_ms)
-    # bytes 68..123 are reserved zero
+    if schema >= RING_SCHEMA:
+        struct.pack_into("<I", buf, 68, dropped_old_schema)
+    # remaining bytes up to 123 are reserved zero
     struct.pack_into("<I", buf, 124, crc32(bytes(buf[0:124])))
     return bytes(buf)
 
@@ -542,23 +651,28 @@ def unpack_header(buf: bytes) -> dict | None:
         return None
     fields = struct.unpack_from("<HHHH", buf, 8)
     schema, header_bytes, slot_count, slot_bytes = fields
+    if schema not in RING_LAYOUTS:
+        return None
     if (header_bytes, slot_count, slot_bytes) != (
-            RING_HEADER_BYTES, RING_SLOTS, RING_SLOT_BYTES):
+            RING_HEADER_BYTES, *ring_layout(schema)):
         return None
     if struct.unpack_from("<I", buf, 124)[0] != crc32(buf[0:124]):
         return None
     gen, write_seq, ingest_seq, d_over, d_exp, d_enc, d_cor = \
         struct.unpack_from("<IQQIIII", buf, 16)
+    dropped_old = struct.unpack_from("<I", buf, 68)[0] if schema >= 2 else 0
     return {
         "schema": schema, "generation": gen, "write_seq": write_seq,
         "ingest_seq": ingest_seq, "dropped_overflow": d_over,
         "dropped_expired": d_exp, "dropped_encode": d_enc,
         "dropped_corrupt": d_cor, "key_id": bytes(buf[52:60]),
         "last_wall_ms": struct.unpack_from("<Q", buf, 60)[0],
+        "dropped_old_schema": dropped_old,
     }
 
 
-def pack_slot(line: str | bytes, key_id: bytes, seq: int | None = None) -> bytes:
+def pack_slot(line: str | bytes, key_id: bytes, seq: int | None = None,
+              slot_count: int = RING_SLOTS) -> bytes:
     """Canonical slot: line right-padded with ASCII spaces, newline at 1023."""
     if isinstance(line, str):
         raw = line.encode("ascii")
@@ -576,7 +690,8 @@ def pack_slot(line: str | bytes, key_id: bytes, seq: int | None = None) -> bytes
     return raw + b" " * (RING_SLOT_DATA - len(raw)) + b"\n"
 
 
-def unpack_slot(buf: bytes, index: int, key_id: bytes) -> dict | None:
+def unpack_slot(buf: bytes, index: int, key_id: bytes,
+                slot_count: int = RING_SLOTS) -> dict | None:
     if len(buf) != RING_SLOT_BYTES:
         return None
     if buf == b"\x00" * RING_SLOT_BYTES:
@@ -589,7 +704,7 @@ def unpack_slot(buf: bytes, index: int, key_id: bytes) -> dict | None:
         return None
     if rec["ki"] != key_id.hex():
         return None
-    if rec["seq"] < 1 or ((rec["seq"] - 1) % RING_SLOTS) != index:
+    if rec["seq"] < 1 or ((rec["seq"] - 1) % slot_count) != index:
         return None
     return rec
 
@@ -598,9 +713,12 @@ def unpack_slot(buf: bytes, index: int, key_id: bytes) -> dict | None:
 # Field-contract agreement with the C and Kotlin writers
 # ---------------------------------------------------------------------------
 def writer_problems(root: pathlib.Path = ROOT) -> list[str]:
-    """Check the C and Kotlin writers declare the same field order."""
+    """Check the C and Kotlin writers declare the same field order, cause
+    order, guard bits and ring schema/slot constants as this contract."""
     problems: list[str] = []
     c_path = root / "frontends/common/offer/offer_schema.c"
+    types_path = root / "libhunmin/include/hunmin_offer_types.h"
+    ring_h_path = root / "frontends/common/offer/offer_ring.h"
     kt_path = (root / "frontends/android/app/src/offerRecord/java/org/hunmin/ime/"
                "OfferRecordWriter.kt")
     patterns = (
@@ -622,8 +740,108 @@ def writer_problems(root: pathlib.Path = ROOT) -> list[str]:
             problems.append(
                 f"{label}: field order differs from tools/offer_schema.py: "
                 f"{list(found)}")
-    return problems
 
+    def check_causes(path: pathlib.Path, label: str, pattern: str):
+        if not path.is_file():
+            problems.append(f"{label}: missing {path.relative_to(root)}")
+            return
+        text = path.read_text(encoding="utf-8")
+        m = re.search(pattern, text, re.S)
+        if not m:
+            problems.append(f"{label}: no cause table found")
+            return
+        found = tuple(re.findall(r'"([A-Za-z0-9_-]+)"', m.group(1)))
+        if found != ENUMS["cause"]:
+            problems.append(
+                f"{label}: cause order differs from tools/offer_schema.py: "
+                f"{list(found)}")
+
+    check_causes(c_path, "C writer",
+                 r"CAUSE_VALUES\[\]\s*=\s*\{(.*?)\}\s*;")
+    check_causes(kt_path, "Kotlin writer",
+                 r'"cause"\s+to\s+setOf\s*\((.*?)\)')
+
+    # GM_BITS parity.
+    if types_path.is_file():
+        text = types_path.read_text(encoding="utf-8")
+        m = re.search(r"#define\s+HUNMIN_OFFER_GM_BITS\s+(0x[0-9A-Fa-f]+)", text)
+        if not m:
+            problems.append("C types: no HUNMIN_OFFER_GM_BITS constant")
+        elif int(m.group(1), 16) != GM_BITS:
+            problems.append("C types: GM_BITS differs from tools/offer_schema.py")
+    if kt_path.is_file():
+        text = kt_path.read_text(encoding="utf-8")
+        m = re.search(r"const\s+val\s+GM_BITS\s*=\s*(0x[0-9A-Fa-f]+)", text)
+        if not m:
+            problems.append("Kotlin writer: no GM_BITS constant")
+        elif int(m.group(1), 16) != GM_BITS:
+            problems.append("Kotlin writer: GM_BITS differs from tools/offer_schema.py")
+
+    # Ring schema/slot constants parity.
+    if ring_h_path.is_file():
+        text = ring_h_path.read_text(encoding="utf-8")
+        vals = {}
+        for name in ("OFFER_RING_SCHEMA", "OFFER_RING_HEADER_BYTES",
+                     "OFFER_RING_SLOTS", "OFFER_RING_SLOT_BYTES",
+                     "OFFER_RING_LEGACY_SCHEMA", "OFFER_RING_LEGACY_SLOTS",
+                     "OFFER_RING_LEGACY_FILE_BYTES"):
+            m = re.search(rf"#define\s+{name}\s+(0x[0-9A-Fa-f]+|\d+)", text)
+            if not m:
+                problems.append(f"C ring header: missing {name}")
+            else:
+                vals[name] = int(m.group(1), 0)
+        if vals.get("OFFER_RING_SCHEMA") != RING_SCHEMA:
+            problems.append("C ring header: schema differs from tools/offer_schema.py")
+        if vals.get("OFFER_RING_SLOTS") != RING_SLOTS:
+            problems.append("C ring header: slots differs from tools/offer_schema.py")
+        if vals.get("OFFER_RING_SLOT_BYTES") != RING_SLOT_BYTES:
+            problems.append("C ring header: slot bytes differs from tools/offer_schema.py")
+        if vals.get("OFFER_RING_HEADER_BYTES") != RING_HEADER_BYTES:
+            problems.append("C ring header: header bytes differs from tools/offer_schema.py")
+        if vals.get("OFFER_RING_LEGACY_SLOTS") != RING_LEGACY_SLOTS:
+            problems.append("C ring header: legacy slots differs from tools/offer_schema.py")
+        if vals.get("OFFER_RING_LEGACY_FILE_BYTES") != RING_LEGACY_FILE_BYTES:
+            problems.append("C ring header: legacy file bytes differs from tools/offer_schema.py")
+        if vals.get("OFFER_RING_SCHEMA") == RING_SCHEMA and \
+                vals.get("OFFER_RING_SLOTS") == RING_SLOTS and \
+                vals.get("OFFER_RING_SLOT_BYTES") == RING_SLOT_BYTES and \
+                256 + vals["OFFER_RING_SLOTS"] * vals["OFFER_RING_SLOT_BYTES"] != RING_FILE_BYTES:
+            problems.append("C ring header: file bytes differs from tools/offer_schema.py")
+    if kt_path.is_file():
+        text = kt_path.read_text(encoding="utf-8")
+        want = {
+            "RING_SCHEMA": RING_SCHEMA,
+            "HEADER_BYTES": RING_HEADER_BYTES,
+            "SLOT_COUNT": RING_SLOTS,
+            "SLOT_BYTES": RING_SLOT_BYTES,
+            "LEGACY_SCHEMA": RING_LEGACY_SCHEMA,
+            "LEGACY_SLOT_COUNT": RING_LEGACY_SLOTS,
+            "LEGACY_FILE_BYTES": RING_LEGACY_FILE_BYTES,
+        }
+        got = {}
+        for name, val in want.items():
+            m = re.search(rf"const\s+val\s+{name}\s*=\s*(0x[0-9A-Fa-f]+|\d+)", text)
+            if not m:
+                problems.append(f"Kotlin writer: missing {name}")
+            else:
+                got[name] = int(m.group(1), 0)
+                if got[name] != val:
+                    problems.append(f"Kotlin writer: {name} differs from tools/offer_schema.py")
+        if got.get("SLOT_COUNT") == RING_SLOTS and \
+                got.get("SLOT_BYTES") == RING_SLOT_BYTES and \
+                got.get("LEGACY_SLOT_COUNT") == RING_LEGACY_SLOTS and \
+                "FILE_BYTES" not in got:
+            pass
+        if got.get("SLOT_COUNT") == RING_SLOTS and got.get("SLOT_BYTES") == RING_SLOT_BYTES:
+            want_file = 256 + RING_SLOTS * RING_SLOT_BYTES
+            m = re.search(r"const\s+val\s+FILE_BYTES\s*=\s*([^\n]+)", text)
+            if not m:
+                problems.append("Kotlin writer: missing FILE_BYTES")
+            else:
+                expr = m.group(1).strip()
+                if not re.fullmatch(rf"256\s*\+\s*{RING_SLOTS}\s*\*\s*{RING_SLOT_BYTES}", expr):
+                    problems.append(f"Kotlin writer: FILE_BYTES expression {expr!r} differs from {want_file}")
+    return problems
 
 if __name__ == "__main__":
     import sys

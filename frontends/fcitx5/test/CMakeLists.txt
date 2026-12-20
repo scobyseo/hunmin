@@ -127,6 +127,7 @@ if(HUNMIN_OFFER_RECORD)
   target_sources(testhunminui PRIVATE
       ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer.c
       ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_schema.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_nf.c
       ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_key.c
       ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_ring.c
       ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_crypto.c

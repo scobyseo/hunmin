@@ -51,15 +51,23 @@ def _quantiles(values):
     }
 
 
+def _ring_geometry(size: int) -> tuple[int, int]:
+    if size == S.RING_FILE_BYTES:
+        return S.RING_SCHEMA, S.RING_SLOTS
+    if size == S.RING_LEGACY_FILE_BYTES:
+        return S.RING_LEGACY_SCHEMA, S.RING_LEGACY_SLOTS
+    raise ValueError("bad ring size")
+
+
 def _read_ring_bytes(path):
     data = pathlib.Path(path).read_bytes()
-    if len(data) != S.RING_FILE_BYTES:
-        raise ValueError(f"ring size {len(data)} != {S.RING_FILE_BYTES}")
+    _ring_geometry(len(data))
     return data
 
 
 def _decode_headers(data):
     """Return (header dict, primary pos, recovered, saw_newer)."""
+    file_schema, slot_count = _ring_geometry(len(data))
     hdrs = []
     for i, off in enumerate(S.RING_HEADER_OFFSETS):
         if data[off:off + 8] == S.RING_MAGIC:
@@ -70,17 +78,17 @@ def _decode_headers(data):
         if h is not None:
             if h["schema"] > S.RING_SCHEMA:
                 raise NewerSchemaError("newer ring schema")
-            if h["schema"] == S.RING_SCHEMA:
+            if h["schema"] == file_schema:
                 h["pos"] = i
                 hdrs.append(h)
-            # older schema dropped/ignored
+            # an older/different-schema header is not this image's header
     if hdrs:
         hdrs.sort(key=lambda h: h["generation"])
         return hdrs[-1], hdrs[-1]["pos"], False, False
     # Both headers failed: scan valid slots with key_id unknown; use slot ki.
     key_id = None
     best = None
-    for idx in range(S.RING_SLOTS):
+    for idx in range(slot_count):
         off = 256 + idx * S.RING_SLOT_BYTES
         slot = data[off:off + S.RING_SLOT_BYTES]
         if slot == b"\x00" * S.RING_SLOT_BYTES:
@@ -91,7 +99,7 @@ def _decode_headers(data):
             rec = S.parse_line(slot[0:S.RING_SLOT_DATA])
         except S.CanonicalError:
             continue
-        if rec["seq"] < 1 or ((rec["seq"] - 1) % S.RING_SLOTS) != idx:
+        if rec["seq"] < 1 or ((rec["seq"] - 1) % slot_count) != idx:
             continue
         if key_id is None:
             key_id = bytes.fromhex(rec["ki"])
@@ -102,26 +110,27 @@ def _decode_headers(data):
     if best is None:
         return None, 0, False, False
     hdr = {
-        "schema": S.RING_SCHEMA, "generation": 1, "write_seq": best,
-        "ingest_seq": max(0, best - S.RING_SLOTS), "dropped_overflow": 0,
+        "schema": file_schema, "generation": 1, "write_seq": best,
+        "ingest_seq": max(0, best - slot_count), "dropped_overflow": 0,
         "dropped_expired": 0, "dropped_encode": 0, "dropped_corrupt": 1,
-        "key_id": key_id, "last_wall_ms": 0,
+        "key_id": key_id, "last_wall_ms": 0, "dropped_old_schema": 0,
+        "slot_count": slot_count,
     }
     return hdr, 0, True, False
 
 
 def analyze_ring_bytes(data: bytes, sessions_out=None):
     """Parse one ring image into counts only (no raw strings leaked)."""
-    if len(data) != S.RING_FILE_BYTES:
-        raise ValueError("bad ring size")
+    file_schema, slot_count = _ring_geometry(len(data))
     header, primary_pos, recovered, _ = _decode_headers(data)
     if header is None:
         return {
-            "schema": 1, "tool_version": TOOL_VERSION,
+            "schema": file_schema, "tool_version": TOOL_VERSION,
             "records": {"seen": 0, "valid": 0, "torn": 0},
             "outcomes": {}, "candidates": {}, "rounds": {},
             "overflow": 0, "expired": 0, "torn": 0,
             "dropped_encode": 0, "dropped_corrupt": 0,
+            "dropped_old_schema": 0,
             "accepted_share": {"numerator": 0, "denominator": 0, "value": None},
             "accepted_precision": {"numerator": 0, "denominator": 0, "value": None},
             "latency_us": {"count": 0}, "dt_ms": {"count": 0},
@@ -132,17 +141,18 @@ def analyze_ring_bytes(data: bytes, sessions_out=None):
             "key_log": {"provided": False},
         }
     key_id = header["key_id"]
+    slot_count = header.get("slot_count", slot_count)
     # slot validation
     records = {}
     torn = 0
     nonempty = 0
-    for idx in range(S.RING_SLOTS):
+    for idx in range(slot_count):
         off = 256 + idx * S.RING_SLOT_BYTES
         slot = data[off:off + S.RING_SLOT_BYTES]
         if slot == b"\x00" * S.RING_SLOT_BYTES:
             continue
         nonempty += 1
-        rec = S.unpack_slot(slot, idx, key_id)
+        rec = S.unpack_slot(slot, idx, key_id, slot_count)
         if rec is None:
             torn += 1
             continue
@@ -264,7 +274,7 @@ def analyze_ring_bytes(data: bytes, sessions_out=None):
             else:
                 later += 1
     report = {
-        "schema": 1,
+        "schema": header["schema"],
         "tool_version": TOOL_VERSION,
         "records": {
             "seen": nonempty, "valid": len(records),
@@ -286,6 +296,7 @@ def analyze_ring_bytes(data: bytes, sessions_out=None):
         "torn": torn,
         "dropped_encode": header["dropped_encode"],
         "dropped_corrupt": header["dropped_corrupt"],
+        "dropped_old_schema": header.get("dropped_old_schema", 0),
         "accepted_share": share,
         "accepted_precision": precision,
         "latency_us": _quantiles(lat),
@@ -336,7 +347,7 @@ def analyze_key_log(path, report, ring_sessions):
 
 def make_meta(data: bytes, report: dict) -> dict:
     meta = {
-        "schema": 1,
+        "schema": report["schema"],
         "tool_version": TOOL_VERSION,
         "sources": {
             "source": SOURCE,
@@ -352,7 +363,7 @@ def make_meta(data: bytes, report: dict) -> dict:
         },
         "input_sha256": hashlib.sha256(data).hexdigest(),
         "input_bytes": len(data),
-        "schema_in": S.RING_SCHEMA,
+        "schema_in": report["schema"],
         "records": report["records"],
         "rounds": report["rounds"],
         "outcomes": report["outcomes"],
@@ -362,6 +373,7 @@ def make_meta(data: bytes, report: dict) -> dict:
         "torn": report["torn"],
         "dropped_encode": report["dropped_encode"],
         "dropped_corrupt": report["dropped_corrupt"],
+        "dropped_old_schema": report["dropped_old_schema"],
         "accepted_share": report["accepted_share"],
         "accepted_precision": report["accepted_precision"],
         "latency_us": report["latency_us"],
@@ -399,20 +411,28 @@ def _valid_inp(key, **over):
 
 
 def _synth_ring(key, records_by_seq, header_over=None, both_headers_bad=False,
-                newer_schema=False):
+                newer_schema=False, schema=None, slot_count=None):
     kid = S.key_id_bytes(key)
+    if schema is None:
+        schema = S.RING_SCHEMA
+    if slot_count is None:
+        slot_count = S.ring_layout(schema)[0]
+    file_bytes = 256 + slot_count * S.RING_SLOT_BYTES
     header_fields = {
         "generation": 2, "write_seq": max(records_by_seq.keys()) if records_by_seq else 0,
         "ingest_seq": 0, "dropped_overflow": 2, "dropped_expired": 3,
         "dropped_encode": 0, "dropped_corrupt": 1, "key_id": kid,
-        "last_wall_ms": 1_797_768_000_000,
+        "last_wall_ms": 1_797_768_000_000, "schema": schema,
+        "slot_count": slot_count,
     }
     if header_over:
         header_fields.update(header_over)
-    img = bytearray(S.RING_FILE_BYTES)
+    if schema != S.RING_SCHEMA:
+        header_fields["schema"] = schema
+    img = bytearray(file_bytes)
     if newer_schema:
-        hdr = bytearray(S.pack_header(**header_fields))
-        struct.pack_into("<H", hdr, 8, 2)
+        hdr = bytearray(S.pack_header(**{**header_fields, "schema": S.RING_SCHEMA}))
+        struct.pack_into("<H", hdr, 8, S.RING_SCHEMA + 1)
         struct.pack_into("<I", hdr, 124, S.crc32(bytes(hdr[0:124])))
         img[0:128] = hdr
         img[128:256] = hdr
@@ -425,8 +445,8 @@ def _synth_ring(key, records_by_seq, header_over=None, both_headers_bad=False,
         img[0:128] = S.pack_header(**{**header_fields, "generation": 1})
         img[128:256] = S.pack_header(**header_fields)
     for seq, (line, kid_bytes) in records_by_seq.items():
-        idx = (seq - 1) % S.RING_SLOTS
-        slot = S.pack_slot(line, kid_bytes, seq=seq)
+        idx = (seq - 1) % slot_count
+        slot = S.pack_slot(line, kid_bytes, seq=seq, slot_count=slot_count)
         off = 256 + idx * S.RING_SLOT_BYTES
         img[off:off + S.RING_SLOT_BYTES] = slot
     return bytes(img)
@@ -453,7 +473,7 @@ def _forbidden_scan(report, meta, key, key_id, session, path, words):
         "exclusions", "limits", "input_sha256", "input_bytes", "schema_in",
         "time_split", "key_log", "records", "rounds", "outcomes",
         "candidates", "overflow", "expired", "torn", "dropped_encode",
-        "dropped_corrupt", "accepted_share", "accepted_precision",
+        "dropped_corrupt", "dropped_old_schema", "accepted_share", "accepted_precision",
         "latency_us", "dt_ms", "sd_ms", "by_version", "by_surface",
         "by_layout", "by_kind", "by_cause", "provided", "seen", "valid",
         "live", "pending", "selected", "kept", "dismissed", "retyped",
@@ -481,6 +501,15 @@ def _forbidden_scan(report, meta, key, key_id, session, path, words):
 
 
 def selfcheck():
+    # Producer guard mapping: engine bits 1/2/4 -> record 0/1/2/3, never raw 4.
+    for eg, lg, want in (
+        (0, 0, 0), (0, 1, 1), (2, 0, 1), (2, 1, 1),
+        (0, 4, 2), (0, 5, 3), (2, 4, 3), (0xFF, 0xFF, 3),
+    ):
+        if S.map_guard_bits(eg, lg) != want:
+            print(f"FAIL: guard mapping {eg}/{lg} -> {S.map_guard_bits(eg, lg)} != {want}",
+                  file=sys.stderr)
+            return 1
     key = bytes((i * 7 + 3) % 256 for i in range(32))
     kid = S.key_id_bytes(key)
     session = "2026-12-20T12:00:00Z"
@@ -567,6 +596,43 @@ def selfcheck():
         pass
     if bytes(newer) != bytes(_synth_ring(key, live, newer_schema=True)):
         problems.append("newer schema bytes changed")
+    # Legacy schema-1 ring (512 slots, 524544 bytes) is still read for counts.
+    legacy_live = {2: records[2], 4: records[4]}
+    # rebuild a valid legacy image from scratch for schema 1
+    leg_records = {}
+    for spec_seq in (2, 4):
+        inp = {
+            "v": 1, "seq": spec_seq, "s": session,
+            "wt": 1_797_768_000_000, "t": 100, "lat": 800,
+            "mv": "synth-model-1", "sf": "physical", "fe": "tsf",
+            "lay": "sin3-p2-basic", "mode": "hangul", "ok": "completion",
+            "cause": "none", "eu": "none", "ei": 255, "ep": "none",
+            "ew": 0, "ed": 0, "gm": 0, "fm": 0, "fq": 0,
+            "mr": 4294967295, "cx": 0, "ec": 0, "kf": 0, "kr": 4294967295,
+            "sc": 0, "on": 1, "rk": 0, "shown": 1,
+            "offered_word": "SYNTHWORD", "typed_word": "SYNTHWORD",
+            "oid": spec_seq, "oc": "dismissed", "dt": 200,
+        }
+        leg_records[spec_seq] = (S.encode_input(inp, key), kid)
+    legacy_img = bytearray(_synth_ring(key, leg_records, schema=S.RING_LEGACY_SCHEMA,
+                                       slot_count=S.RING_LEGACY_SLOTS,
+                                       header_over={"write_seq": 4, "ingest_seq": 0,
+                                                    "dropped_old_schema": 0}))
+    lr2 = analyze_ring_bytes(bytes(legacy_img))
+    if lr2["schema"] != 1 or lr2["dropped_old_schema"] != 0 or \
+            lr2["records"]["valid"] != 2:
+        problems.append(f"legacy schema-1 reader {lr2['schema']}/{lr2['records']['valid']}")
+    if lr2["by_cause"].get("none") != 2:
+        problems.append("legacy reader cause counts")
+    # schema-2 reader reports dropped_old_schema from header offset 68
+    over68 = {"ingest_seq": 1, "write_seq": 11, "dropped_old_schema": 1}
+    img2 = _synth_ring(key, live, header_over=over68)
+    rep2 = analyze_ring_bytes(img2)
+    if rep2["schema"] != 2 or rep2["dropped_old_schema"] != 1:
+        problems.append("schema-2 report schema/dropped_old_schema")
+    meta2 = make_meta(img2, rep2)
+    if meta2.get("dropped_old_schema") != 1 or meta2.get("schema") != 2:
+        problems.append("schema-2 meta schema/dropped_old_schema")
     recovered = _synth_ring(key, {3: records[3]}, both_headers_bad=True)
     rr = analyze_ring_bytes(recovered)
     if rr["records"]["valid"] < 1:

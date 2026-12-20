@@ -2,7 +2,7 @@
  * SPDX-FileCopyrightText: 2026 hunmin contributors
  * SPDX-License-Identifier: LGPL-2.1-or-later
  *
- * offer_timer.c - IBus GLib event-loop 60 s timer calling the hook tick.
+ * offer_timer.c - IBus GLib event-loop 15 s timer calling the hook tick.
  */
 #include "offer_timer.h"
 
