@@ -94,7 +94,7 @@ if(HUNMIN_TRACE)
   # trace_session.c is the session half of the same move: the state machine and
   # the meta line are common code for every C/C++ frontend (issue #374 step 1),
   # so this frontend supplies only its platform, data, clock and raw policy.
-  target_sources(hunmin_ibus_engine PRIVATE src/trace/trace.c
+  target_sources(hunmin_ibus_engine PRIVATE src/trace/trace.c src/trace/diag.c
                  ${CMAKE_SOURCE_DIR}/frontends/common/trace/trace_session.c
                  ${CMAKE_SOURCE_DIR}/frontends/common/trace/trace_dialect.c)
   target_include_directories(hunmin_ibus_engine PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/trace

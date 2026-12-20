@@ -855,6 +855,8 @@ void scheduleEvent(Instance *instance) {
         /* M1: secure transition reset cancels an active Hanja conversion and
          * publishes no stale conversion display. */
         {
+            auto *hunmin = instance->addonManager().addon("hunmin");
+            FCITX_ASSERT(hunmin);
             RawConfig raw;
             raw.setValueByPath("HangulLayout", "sin3-p2-basic");
             raw.setValueByPath("LatinLayout", "us-qwerty");
@@ -890,6 +892,8 @@ void scheduleEvent(Instance *instance) {
         /* M2: a failed layer rebuild leaves no dangling shared-view layer
          * pointer; reset/config apply after it are safe. */
         {
+            auto *hunmin = instance->addonManager().addon("hunmin");
+            FCITX_ASSERT(hunmin);
             auto m2Uuid = tf->call<ITestFrontend::createInputContext>("m2rebuildapp");
             FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(m2Uuid, Key("Control+space"), false));
             auto *m2Ic = instance->inputContextManager().findByUUID(m2Uuid);
