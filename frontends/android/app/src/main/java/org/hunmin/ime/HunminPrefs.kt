@@ -28,7 +28,7 @@ internal object HunminPrefs {
      *  edge-to-edge grid. */
     const val KEYPAD_EDGE_MARGIN = "keypad_edge_margin"
 
-    /** FE25 opt-in runtime switch for the candidate offer record (default OFF;
-     *  also gated by the build-time HunminOfferBuildFlag). */
-    const val OFFER_RECORD_ENABLED = "offer_record_enabled"
+    /** FE25 opt-in runtime switch for the candidate suggestion record (default OFF;
+     *  also gated by the build-time HunminSuggestionBuildFlag). */
+    const val SUGGESTION_RECORD_ENABLED = "suggestion_record_enabled"
 }

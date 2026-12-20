@@ -415,7 +415,7 @@ void hunmin_ibus_ui_refresh(hunmin_ibus_ui *ui) {
     if (ui) refresh_keys(ui);
 }
 
-int hunmin_ibus_ui_offer_key(hunmin_ibus_ui *ui, guint keyval, guint gdk_state) {
+int hunmin_ibus_ui_suggestion_key(hunmin_ibus_ui *ui, guint keyval, guint gdk_state) {
     if (!ui) return 0;
     char *entry = hunmin_ibus_key_entry_from_event(
         keyval, (gdk_state & GDK_SHIFT_MASK) != 0, (gdk_state & GDK_CONTROL_MASK) != 0,

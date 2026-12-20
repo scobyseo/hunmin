@@ -1064,26 +1064,26 @@ class HunminAdapterTest {
     // ------------------------------------------------------------ picker
 
     @Test
-    fun `every offered layout can actually be instantiated`() {
+    fun `every suggested layout can actually be instantiated`() {
         // The list the picker shows comes from hunmin_ctx_layout_supported, and
         // the invariant worth holding is that filtering on it is not
         // decorative: every id offered must produce a usable engine. A row that
         // failed at keystroke time would be worse than not offering it.
         val n = HunminNativeBridge.nativeLayoutCount(ctx)
-        var offered = 0
+        var suggested = 0
         for (i in 0 until n) {
             if (!HunminNativeBridge.nativeLayoutSupported(ctx, i)) continue
             val id = HunminNativeBridge.nativeLayoutId(ctx, i)
             val engine = HunminAdapter(ctx, id)
             assertTrue("the picker offers '$id' but it is not usable", engine.isUsable)
             engine.close()
-            offered++
+            suggested++
         }
-        assertTrue("no layouts offered at all -- the picker would be empty", offered > 0)
+        assertTrue("no layouts offered at all -- the picker would be empty", suggested > 0)
     }
 
     @Test
-    fun `every offered layout has a Korean label`() {
+    fun `every suggested layout has a Korean label`() {
         // The picker labels rows with hunmin_ctx_layout_name(.., "ko"). An empty
         // label renders as a blank row, so this is a UI defect the engine
         // cannot report on its own -- it returns "" happily.

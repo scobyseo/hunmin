@@ -11,8 +11,8 @@
  * hunmin_tsf_hanja_candidates_new (the Hanja flow, candidates.cpp).
  */
 #include "tsf.h"
-#ifdef HUNMIN_OFFER_RECORD
-#include "../../common/offer/offer_hook.h"
+#ifdef HUNMIN_SUGGESTION_RECORD
+#include "../../common/suggestion/suggestion_hook.h"
 #endif
 
 #ifdef HUNMIN_TRACE
@@ -575,8 +575,8 @@ STDMETHODIMP CTextService::Activate(ITfThreadMgr *ptm, TfClientId tid) {
 }
 
 STDMETHODIMP CTextService::Deactivate() {
-#ifdef HUNMIN_OFFER_RECORD
-    hunmin_offer_frontend_shutdown();
+#ifdef HUNMIN_SUGGESTION_RECORD
+    hunmin_suggestion_frontend_shutdown();
 #endif
     /* The advice comes off first, so no new event reaches a session that is
      * tearing down. The manager REFERENCE outlives it (ReleaseThreadMgr at

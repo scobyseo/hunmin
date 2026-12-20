@@ -43,6 +43,12 @@
 # ──────────────────────────────────────────────────────────────────────
 -keep class org.hunmin.ime.HunminSpecialHost { *; }
 
+# FE25 ingest JNI: hunmin-jni.c FindClass("org/hunmin/ime/SuggestionRecord") and
+# GetMethodID("toIngestFields") by name. R8 must keep both for release builds.
+-keep class org.hunmin.ime.SuggestionRecord {
+    *;
+}
+
 # ──────────────────────────────────────────────────────────────────────
 # Components the platform instantiates by name. AGP already generates keeps
 # for manifest-declared components; these restate the ones also launched by

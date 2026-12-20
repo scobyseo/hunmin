@@ -34,14 +34,14 @@ fun hunminVersionCode(version: String): Int {
     return major * 10_000 + minor * 100 + patch
 }
 
-// FE25 build gate (default OFF, matching CMake's HUNMIN_OFFER_RECORD). When
-// OFF the offer-record source set is not compiled into the app at all, so the
+// FE25 build gate (default OFF, matching CMake's HUNMIN_SUGGESTION_RECORD). When
+// OFF the suggestion-record source set is not compiled into the app at all, so the
 // writer/key/ring markers are absent from default APKs; unit tests still
 // compile the writer source into their own test classpath.
-val hunminOfferRecordEnabled: Boolean = ((project.findProperty("hunminOfferRecord") as String?
-    ?: System.getenv("HUNMIN_OFFER_RECORD") ?: "0").toString())
+val hunminSuggestionRecordEnabled: Boolean = ((project.findProperty("hunminSuggestionRecord") as String?
+    ?: System.getenv("HUNMIN_SUGGESTION_RECORD") ?: "0").toString())
     .equals("1", ignoreCase = true) ||
-    (project.findProperty("hunminOfferRecord") as String? ?: System.getenv("HUNMIN_OFFER_RECORD") ?: "0")
+    (project.findProperty("hunminSuggestionRecord") as String? ?: System.getenv("HUNMIN_SUGGESTION_RECORD") ?: "0")
         .toString().equals("true", ignoreCase = true)
 
 // The trace meta names the source revision the app was built from (issue #374,
@@ -88,53 +88,99 @@ object HunminBuildId {
         if (!file.exists() || file.readText() != content) file.writeText(content)
     }
 }
-// FE25 build gate (default OFF, matching CMake's HUNMIN_OFFER_RECORD): the
-// generated flag and wiring reference OfferRecordWriter only when enabled, so
+// FE25 build gate (default OFF, matching CMake's HUNMIN_SUGGESTION_RECORD): the
+// generated flag and wiring reference SuggestionRecordWriter only when enabled, so
 // the default app bytecode contains neither the writer class nor its markers.
-val generateHunminOfferFlag by tasks.registering {
-    val outDir = layout.buildDirectory.dir("generated/hunminOfferFlag/kotlin")
-    val enabled = hunminOfferRecordEnabled
+val generateHunminSuggestionFlag by tasks.registering {
+    val outDir = layout.buildDirectory.dir("generated/hunminSuggestionFlag/kotlin")
+    val enabled = hunminSuggestionRecordEnabled
     inputs.property("enabled", enabled)
     outputs.dir(outDir)
     doLast {
-        val flagFile = outDir.get().file("org/hunmin/ime/HunminOfferBuildFlag.kt").asFile
+        val flagFile = outDir.get().file("org/hunmin/ime/HunminSuggestionBuildFlag.kt").asFile
         flagFile.parentFile.mkdirs()
-        val flagContent = """// Generated at build time by generateHunminOfferFlag -- do not edit.
+        val flagContent = """// Generated at build time by generateHunminSuggestionFlag -- do not edit.
 package org.hunmin.ime
 
-object HunminOfferBuildFlag {
+object HunminSuggestionBuildFlag {
     const val ENABLED: Boolean = $enabled
 }
 """
         if (!flagFile.exists() || flagFile.readText() != flagContent) flagFile.writeText(flagContent)
-        val wireFile = outDir.get().file("org/hunmin/ime/HunminOfferWiring.kt").asFile
-        val wireContent = if (enabled) """// Generated at build time by generateHunminOfferFlag -- do not edit.
+        val wireFile = outDir.get().file("org/hunmin/ime/HunminSuggestionWiring.kt").asFile
+        val wireContent = if (enabled) """// Generated at build time by generateHunminSuggestionFlag -- do not edit.
 package org.hunmin.ime
 
 import java.io.File
+import java.util.concurrent.Executors
 
-internal fun createOfferRecordIntegration(dir: File, enabled: Boolean): OfferRecordIntegration? {
-    val writer = OfferRecordWriter(dir, enabled)
-    return object : OfferRecordIntegration {
+internal fun createSuggestionRecordIntegration(dir: File, enabled: Boolean): SuggestionRecordIntegration? {
+    val writer = SuggestionRecordWriter(dir, enabled)
+    val executor = Executors.newSingleThreadExecutor()
+    val ingestHandle = longArrayOf(0L)
+    var ingestModel = ""
+    val sink: (List<SuggestionRecord>) -> Boolean = { records ->
+        val task = java.util.concurrent.Callable<Boolean> {
+            val model = ingestModelVersion(records)
+            if (model.isEmpty()) return@Callable false
+            if (ingestHandle[0] != 0L && ingestModel != model) {
+                SuggestionIngestJni.free(ingestHandle[0])
+                ingestHandle[0] = 0L
+            }
+            if (ingestHandle[0] == 0L) {
+                val key = writer.keyForIngest() ?: return@Callable false
+                try {
+                    ingestHandle[0] = SuggestionIngestJni.open(dir.absolutePath, model, key)
+                } finally {
+                    key.fill(0)
+                }
+                if (ingestHandle[0] == 0L) return@Callable false
+                if (SuggestionIngestJni.load(ingestHandle[0], System.currentTimeMillis().toULong()) < 0)
+                    return@Callable false
+                ingestModel = model
+            }
+            if (SuggestionIngestJni.round(ingestHandle[0], records.toTypedArray()) != 0)
+                return@Callable false
+            SuggestionIngestJni.commit(ingestHandle[0], System.currentTimeMillis().toULong()) == 0
+        }
+        try {
+            executor.submit(task).get()
+        } catch (e: Exception) {
+            false
+        }
+    }
+    writer.setSink(sink)
+    return object : SuggestionRecordIntegration {
         override fun setSecureField(secure: Boolean) { writer.setSecureField(secure) }
         override fun ingest() { writer.ingest(writer.ingestSink) }
         override fun timerTick() { writer.ingest(writer.ingestSink) }
-        override fun shutdown() { writer.shutdown() }
+        override fun shutdown() {
+            writer.shutdown()
+            try {
+                executor.submit {
+                    if (ingestHandle[0] != 0L) {
+                        SuggestionIngestJni.free(ingestHandle[0])
+                        ingestHandle[0] = 0L
+                    }
+                }.get()
+            } catch (_: Exception) {}
+            executor.shutdown()
+        }
     }
 }
-""" else """// Generated at build time by generateHunminOfferFlag -- do not edit.
+""" else """// Generated at build time by generateHunminSuggestionFlag -- do not edit.
 package org.hunmin.ime
 
 import java.io.File
 
-internal fun createOfferRecordIntegration(dir: File, enabled: Boolean): OfferRecordIntegration? = null
+internal fun createSuggestionRecordIntegration(dir: File, enabled: Boolean): SuggestionRecordIntegration? = null
 """
         if (!wireFile.exists() || wireFile.readText() != wireContent) wireFile.writeText(wireContent)
     }
 }
-tasks.named("preBuild") { dependsOn(generateHunminOfferFlag) }
+tasks.named("preBuild") { dependsOn(generateHunminSuggestionFlag) }
 tasks.matching { it.name.matches(Regex("compile.*Kotlin")) }.configureEach {
-    dependsOn(generateHunminOfferFlag)
+    dependsOn(generateHunminSuggestionFlag)
 }
 
 // The build id is generated by the task above; keep the preBuild edge too.
@@ -205,11 +251,14 @@ hunminAbis.forEach { abi ->
         group = "hunmin"
         description = "Build libhunmin.so for $abi (tools/build-android.sh)"
         workingDir = hunminRepoRoot
-        commandLine("bash", "tools/build-android.sh", abi, "24")
+        val buildArgs = mutableListOf("bash", "tools/build-android.sh", abi, "24")
+        if (hunminSuggestionRecordEnabled) buildArgs.add("--suggestion-record")
+        commandLine(buildArgs)
         // Env-dependent build (SDK/NDK/toolchain live in the caller's env):
         // never rank as UP-TO-DATE against a stale environment.
         environment(System.getenv())
         environment("ANDROID_HOME", System.getenv("ANDROID_HOME") ?: "")
+        environment("HUNMIN_SUGGESTION_RECORD", if (hunminSuggestionRecordEnabled) "1" else "0")
     }
 }
 
@@ -275,6 +324,11 @@ android {
                 // and libc, so the build-type flags that matter are the NDK
                 // defaults; nothing here needs -O3 tuning or LTO.
                 arguments += listOf("-DANDROID_STL=none")
+                arguments += if (hunminSuggestionRecordEnabled) {
+                    listOf("-DHUNMIN_SUGGESTION_RECORD=ON")
+                } else {
+                    listOf("-DHUNMIN_SUGGESTION_RECORD=OFF")
+                }
             }
         }
 
@@ -413,8 +467,8 @@ android {
         getByName("main") {
             // Generated at build time: org.hunmin.ime.HunminBuildId (issue #374).
             java.srcDir(layout.buildDirectory.dir("generated/hunminBuildId/kotlin"))
-            java.srcDir(layout.buildDirectory.dir("generated/hunminOfferFlag/kotlin"))
-            if (hunminOfferRecordEnabled) java.srcDir("src/offerRecord/java")
+            java.srcDir(layout.buildDirectory.dir("generated/hunminSuggestionFlag/kotlin"))
+            if (hunminSuggestionRecordEnabled) java.srcDir("src/suggestionRecord/java")
             // The engine's data ships inside the APK as assets. libhunmin's
             // loader is a filesystem layout scanner -- it opens <dir>/compose/
             // and <dir>/layouts/*.json with opendir/fopen -- so the service
@@ -424,14 +478,15 @@ android {
             // One source dir per ABI build dir, because
             // tools/build-android.sh writes to build-android/<abi>/jniLibs/<abi>/libhunmin.so
             // and AGP wants <a jniLibs root>/<abi>/libhunmin.so.
+            val suggestionDir = if (hunminSuggestionRecordEnabled) "build-android-suggestion" else "build-android"
             hunminAbis.forEach { abi ->
-                jniLibs.srcDir(rootProject.file("../../build-android/$abi/jniLibs"))
+                jniLibs.srcDir(rootProject.file("../../$suggestionDir/$abi/jniLibs"))
             }
         }
         getByName("test") {
             java.srcDirs("src/test/java")
             // Unit tests pin the writer even when the app build gate is OFF.
-            if (!hunminOfferRecordEnabled) java.srcDir("src/offerRecord/java")
+            if (!hunminSuggestionRecordEnabled) java.srcDir("src/suggestionRecord/java")
         }
         getByName("androidTest") {
             java.srcDirs("src/androidTest/java")

@@ -65,10 +65,10 @@ object LayoutRegistry {
         stored: String?,
         defaultId: String,
     ): String {
-        val offered = byMode(entries, mode)
-        return offered.firstOrNull { it.id == stored }?.id
-            ?: offered.firstOrNull { it.id == defaultId }?.id
-            ?: offered.firstOrNull()?.id
+        val suggested = byMode(entries, mode)
+        return suggested.firstOrNull { it.id == stored }?.id
+            ?: suggested.firstOrNull { it.id == defaultId }?.id
+            ?: suggested.firstOrNull()?.id
             // Nothing in this mode is openable. Keep the stored id when there was
             // one so the log names what was asked for; the engine path reports
             // the real failure when it cannot instantiate it.

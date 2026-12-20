@@ -56,10 +56,10 @@ target_link_libraries(testhunminibusui PRIVATE GTest::gtest_main hunmin_ibus_eng
 if(HUNMIN_TRACE)
   target_compile_definitions(testhunminibusui PRIVATE HUNMIN_TRACE=1)
 endif()
-if(HUNMIN_OFFER_RECORD)
-  target_compile_definitions(testhunminibusui PRIVATE HUNMIN_OFFER_RECORD=1)
+if(HUNMIN_SUGGESTION_RECORD)
+  target_compile_definitions(testhunminibusui PRIVATE HUNMIN_SUGGESTION_RECORD=1)
   target_include_directories(testhunminibusui PRIVATE
-      ${CMAKE_SOURCE_DIR}/frontends/common/offer
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion
       ${CMAKE_SOURCE_DIR}/frontends/common/session)
 endif()
 add_test(NAME engine-d2-ibus-ui COMMAND testhunminibusui)
@@ -97,7 +97,7 @@ if(GLIB_COMPILE_SCHEMAS AND TARGET hunmin-ibus-settings)
 endif()
 
 # The window's widgets (tier D2). Presentation is not asserted for its pixels but
-# for what it OFFERS and WRITES: which layouts, which commit units, whether a
+# for what it SUGGESTIONS and WRITES: which layouts, which commit units, whether a
 # capture appends once and refuses what cannot fire, and that a removal reaches
 # the store. Registered only where a display can be had — xvfb-run if present,
 # otherwise the configure-time DISPLAY — because GTK has no headless mode and a
