@@ -1045,3 +1045,263 @@ simulator below (Typoist) generates exactly those four from slips, lapses and mi
   class weights should come from measured logs where available. The decoder architecture
   (one error model + one language model covering completion and correction) is the one
   the prior art uses.
+
+# Round 5 — error causes by surface and layout: key replay, word-start cascade, rare-key recall (2026-12-20)
+
+Status: **fifth measurement round for #456, findings only, no verdict and no implementation.**
+Premise from the maintainer: the typo model must differ by surface and layout, and word-start
+errors are much harder. Public held-out documents and public training sentences only; no maintainer
+log, mail or personal text was read. All figures are `engine-measured` on this PC from the artefacts
+in §R5-7 unless a row names prior art (`readable-prior-art`, already recorded in the prior-art
+section above); device latency/memory stay `unverifiable-here`. The split is the same round-6
+holdout (seed 451, proportion 0.2: 9,180 sentences, 97,994 occurrences, 32,031 unique forms).
+
+## R5-1. Error classes, generation assumptions and sample sizes (A)
+
+Deterministic sampling: forms ordered by `sha256('5:<layout>:<word>')` hex ascending. Base
+classes use the first 1,500 forms (one instance per form); rare-key uses a dedicated first 800
+forms containing a rare key; the position set uses the first 400 forms with ≥3 syllables (six
+positions each); correctly typed words use the first 1,000 forms; named dubeolsik shapes use
+**all** held-out forms containing plain `q` (ㅂ, 7,613 forms) or plain `b` (ㅠ, 1,132 forms).
+One-edit search is evaluated on all instances; the ≤2 edit search is evaluated on a deterministic
+subset (first 10 per class, 30 for transposition) with the C kernel.
+
+| class | generation assumption | sin3-p2-basic N | dubeolsik N |
+|---|---|---:|---:|
+| neighbour substitution | sin3: physical QWERTY key-centre neighbours (round-1/2 coordinates extended to `;`, `'`, `/`). dubeolsik: on-screen keycap grid from the KP13 mockup and `KeypadModel.textRows/keyWeight` — row0 digits `1..0` 10 equal keys, row1 `q..p` 10, row2 `a..l` 9, row3 shift(1.4)`z..m`backspace(1.4), row4 lang/sym/`,`/space(4)/`.`/enter; horizontal = immediate key, vertical = adjacent row overlapping ≥25 % of the narrower keycap; digits and space are included. Shift kept only between letter keys, dropped for digit/space/punctuation targets. Two-finger/offset touch is simplified to grid adjacency; gesture misfire is out of scope. | 1,500 | 1,500 |
+| transposition | swap two adjacent key presses at a deterministic position (words with ≥2 keys) | 1,500 | 1,500 |
+| rare-key recall — primary | rare keys = lowest ceil(0.25·|alphabet|) keys by training-split key frequency (sin3-p2-basic: `' ; h o p q x z`, 8 keys; dubeolsik: 9 keys including rare shifted tense keys plus `b i z`). Pick a rare occurrence in the word; replace by a key drawn frequency-weighted over the other layout keys (training-split counts). Time since last use is not modelled separately. | 800 | 800 |
+| rare-key recall — uniform sensitivity | same rare occurrence; replacement uniform over the other layout keys | 800 | 800 |
+| omission | delete one key at a deterministic position (vowel/consonant by layout role; vowel-less shape counted as round 4) | 1,500 | 1,500 |
+| doubling | repeat one key at a deterministic position | 1,500 | 1,500 |
+| named ㅂ→1 | dubeolsik plain `q` (ㅂ) → `1`, digit left inside the syllable/word, on every held-out form containing `q` | n/a | 7,613 |
+| named ㅠ→space | dubeolsik plain `b` (ㅠ) → space, a word boundary inside the word, on every held-out form containing `b` | n/a | 1,132 |
+| position set | surface neighbour substitution at first/middle/last key and first key of first/middle/last syllable | 2,400 | 2,400 |
+| correctly typed | canonical key sequence unchanged | 1,000 | 1,000 |
+
+The named shapes are dubeolsik on-screen shapes; sin3-p2-basic has no KP13 on-screen
+keypad geometry (its punctuation keys fall outside the picture's cells).
+
+## R5-2. Key-sequence replay vs output-jamo edit baseline (B)
+
+**Replay freedom verified** before use: the in-process libhunmin replay (`ReplayEngine` via
+ctypes) replays every lexicon key sequence (214,493) and every held-out form (32,031) back to
+its NFD form on both layouts — 0 mismatches — and 500 deterministic edited Hangul-only sequences
+per layout match `hunmin-sim --batch` (0 mismatches). Unmapped keys follow the frontend
+boundary-and-pass rule (space: flush composing word then insert space; dubeolsik digit: flush then
+insert literal digit). C kernel vs Python mirror: 30/30 query candidate-set matches on both
+layouts. The **output-edit baseline** replays the typed sequence, takes the rendered NFD jamo
+string, finds lexicon words within jamo Levenshtein ≤1, and ranks by distance then frequency. The
+existing **D0/WW** baselines compare the typed key string to lexicon canonical key sequences
+(rounds 1-2). **Replay search** applies key edits to the typed sequence, replays each edited
+sequence through libhunmin, keeps rendered output that is a lexicon word, and ranks with the
+known signals (frequency, MRU K=500 from the public held-out stream, physical weighted cost with
+distance-0 guard, M1 word context, D_combined from round 4).
+
+**(a) sin3-p2-basic** — avg candidates per query D0 / WW / OutputEdit / Replay; sequences
+replayed per query; top-1 / top-3 %.
+
+| class | cand D0/WW/Out/RP | seq | D0 | WW | OutputEdit | Replay weighted_guard | Replay M1_guard | Replay D_guard | Replay D |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| neighbour sub | 2.02/1.35/1.98/2.04 | 573 | 57.47 / 67.80 | 61.80 / 68.27 | 48.87 / 58.53 | 61.73 / 68.27 | 58.33 / 68.07 | 63.20 / 69.33 | 64.73 / 69.80 |
+| transposition | 0.14/0.09/0.10/0.17 | 573 | 0.47 / 0.47 | 0.47 / 0.47 | 0.47 / 0.47 | 0.87 / 0.87 | 0.87 / 0.87 | 0.87 / 0.87 | 0.53 / 0.87 |
+| rare-key primary | 1.52/0.42/1.03/1.54 | 606 | 59.25 / 66.50 | 6.62 / 7.50 | 27.88 / 31.87 | 53.12 / 62.50 | 59.62 / 66.62 | 54.25 / 63.00 | 54.62 / 63.00 |
+| rare-key uniform | 1.46/0.40/0.96/1.47 | 606 | 60.75 / 66.62 | 9.75 / 10.62 | 31.25 / 34.75 | 54.00 / 63.75 | 61.38 / 66.75 | 54.62 / 64.00 | 54.87 / 64.00 |
+| omission | 2.57/1.76/1.58/2.63 | 515 | 48.07 / 64.13 | 48.47 / 65.00 | 11.47 / 15.27 | 47.87 / 64.87 | 49.73 / 64.40 | 53.07 / 66.73 | 54.07 / 67.00 |
+| doubling | 0.84/0.76/0.71/0.84 | 631 | 68.87 / 70.20 | 69.20 / 70.20 | 48.53 / 50.40 | 69.07 / 70.20 | 69.07 / 70.20 | 69.80 / 70.40 | 69.87 / 70.40 |
+
+**(b) dubeolsik**
+
+| class | cand D0/WW/Out/RP | seq | D0 | WW | OutputEdit | Replay weighted_guard | Replay M1_guard | Replay D_guard | Replay D |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| on-screen grid sub | 1.92/1.24/1.66/1.92 | 653 | 57.73 / 66.80 | 53.93 / 60.40 | 45.67 / 53.53 | 61.47 / 68.20 | 58.60 / 67.00 | 62.73 / 68.60 | 64.40 / 68.93 |
+| transposition | 0.32/0.26/0.18/0.32 | 653 | 1.47 / 1.47 | 1.47 / 1.47 | 1.47 / 1.47 | 1.47 / 1.47 | 1.47 / 1.47 | 1.47 / 1.47 | 0.60 / 1.13 |
+| rare-key primary | 1.67/0.57/1.01/1.67 | 670 | 51.62 / 58.63 | 9.12 / 10.25 | 23.38 / 27.38 | 45.38 / 55.50 | 52.50 / 59.00 | 47.38 / 56.62 | 47.88 / 57.00 |
+| rare-key uniform | 1.54/0.50/0.92/1.54 | 670 | 52.50 / 59.50 | 7.00 / 7.50 | 24.38 / 28.62 | 47.38 / 57.12 | 53.12 / 60.00 | 48.88 / 58.75 | 49.12 / 58.88 |
+| omission | 2.84/2.10/1.59/2.84 | 587 | 46.13 / 63.13 | 47.33 / 63.20 | 11.73 / 15.33 | 47.80 / 63.73 | 47.60 / 63.60 | 51.40 / 65.60 | 52.67 / 66.27 |
+| doubling | 0.86/0.79/0.63/0.86 | 719 | 68.47 / 69.93 | 68.73 / 70.00 | 53.80 / 54.73 | 69.07 / 70.00 | 68.53 / 69.93 | 69.27 / 70.00 | 69.33 / 70.00 |
+
+**≤2 key-edit subset** (N=30 transposition; N=10 other classes; avg candidates / top-1 / top-3):
+sin3 transposition D0≤2 3.7 / 46.67 / 70.00 vs Replay≤2 weighted_guard 3.8 / 50.00 / 73.33
+vs Replay≤2 D_guard 53.33 / 76.67; dubeolsik transposition D0≤2 18.2 / 43.33 / 56.67 vs
+Replay≤2 weighted_guard 18.2 / 50.00 / 53.33 vs Replay≤2 D_guard 53.33 / 60.00. Other classes'
+≤2 rows are in `eval-*.json`; transposition is the class that needs two edits (one edit moves
+<1.5 % top-1).
+
+**Findings (B).** One-edit key replay and the existing D0 key-string baseline produce almost the
+same candidate sets (avg candidates 2.04 vs 2.02 sin3 physical, 1.92 vs 1.92 dubeolsik grid;
+top-1 differs by <0.7 pp) because the canonical lexicon key sequence is itself a valid replay
+sequence. The rendered-output-jamo edit baseline is much weaker on cascading/structural errors
+(physical sub 48.87 vs 57.47/61.73; omission 11.47 vs 48.07; transposition 0.47), and it misses
+rare-key recalls because replacing a rare key can change the rendered jamo sequence in more than
+one edit. The **D combined ranker is best on adjacency, omission and doubling** (64.73/54.07/69.87
+sin3; 64.40/52.67/69.33 dubeolsik), but the round-4 weighted-cost signal **hurts rare-key recall**
+(WW only 6.62 sin3 / 9.12 dubeolsik because it substitutes only physical neighbours; Replay
+weighted_guard 53.12/45.38 vs D0 59.25/51.62) because a forgotten rare key need not be physically
+adjacent; frequency/M1 are better for that class. M1 helps omission and rare-key modestly; MRU
+gives almost no typo-correction gain over frequency (and slightly lowers guarded top-1 because
+recent words are not more likely to be the intended correction here).
+
+## R5-3. Cascade and position (C)
+
+**Surface-neighbour position set** (same 400 words, first/middle/last key and first/middle/last
+syllable; layout-key replacement only, excluding dubeolsik digit/space boundary positions).
+Cascade is the replay-rendered text vs intended rendering: NFD jamo Levenshtein distance, jamo
+length difference, syllable token count difference.
+
+| layout | position | N | mean jamo dist | median | p90 | % dist>1 | mean jamo len diff | % syll token count changed |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| sin3-p2-basic | key first | 400 | 1.095 | 1 | 1 | 6.50 | 0.02 | 6.50 |
+| sin3-p2-basic | key middle | 400 | 1.180 | 1 | 2 | 11.00 | 0.07 | 9.00 |
+| sin3-p2-basic | key last | 400 | 1.137 | 1 | 2 | 13.75 | 0.12 | 1.50 |
+| sin3-p2-basic | syllable first | 400 | 1.075 | 1 | 1 | 5.75 | 0.02 | 5.75 |
+| sin3-p2-basic | syllable middle | 400 | 1.093 | 1 | 1 | 6.75 | 0.02 | 4.75 |
+| sin3-p2-basic | syllable last | 400 | 1.130 | 1 | 1 | 9.00 | 0.00 | 5.00 |
+| dubeolsik | key first | 334 | 1.111 | 1 | 1 | 6.89 | −0.00 | 6.89 |
+| dubeolsik | key middle | 358 | 1.128 | 1 | 1 | 8.10 | 0.03 | 6.98 |
+| dubeolsik | key last | 382 | 1.113 | 1 | 2 | 11.26 | 0.08 | 9.95 |
+| dubeolsik | syllable first | 337 | 1.083 | 1 | 1 | 5.34 | 0.00 | 5.34 |
+| dubeolsik | syllable middle | 353 | 1.193 | 1 | 1 | 9.07 | −0.03 | 7.37 |
+| dubeolsik | syllable last | 372 | 1.046 | 1 | 1 | 2.42 | −0.00 | 2.42 |
+
+**Cross-slot state-change probe** (replace with a key of a different slot role at the same
+positions, both layouts, 400 words): sin3-p2-basic key first/second/third mean jamo distance
+2.34 / 2.28 / 1.64, % dist>1 = 84.5 / 81.5 / 63.8; dubeolsik 2.54 / 2.38 / 1.59,
+% dist>1 = 100 / 80.2 / 58.5. Early/middle positions therefore damage more rendered jamo than the
+last key in **both** layouts when the replacement changes the slot role; this probe does not show
+sin3-p2-basic alone cascading (dubeolsik syllable composition also changes segmentation on
+cross-slot input).
+
+**Correction by first-error position (surface neighbour set)** — top-1 / top-3 % (false offer
+among typo offers %); candidate fanout D0/Replay.
+
+| layout | position | cand D0/RP | D0 | Replay weighted_guard | Replay MRU_guard | Replay M1_guard | Replay D_guard | Replay D |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| sin3 | key first | 1.10 / 1.10 | 64.25 / 70.50 (13.47) | 66.25 / 70.75 (10.77) | 64.00 / 70.25 (13.80) | 65.00 / 70.50 (12.46) | 67.25 / 71.00 (9.43) | 68.00 / 71.00 (8.42) |
+| sin3 | key middle | 0.98 / 0.98 | 65.50 / 70.75 (9.97) | 68.00 / 71.00 (6.53) | 65.50 / 70.75 (9.97) | 66.25 / 70.75 (8.93) | 68.50 / 71.25 (5.84) | 69.25 / 71.25 (4.81) |
+| sin3 | key last | 1.12 / 1.19 | 58.00 / 70.50 (20.55) | 61.00 / 71.25 (17.01) | 56.25 / 70.25 (23.47) | 57.25 / 70.25 (22.11) | 61.75 / 71.25 (15.99) | 66.25 / 71.25 (9.86) |
+| sin3 | syllable first | 1.09 / 1.09 | 64.50 / 70.75 (12.84) | 67.25 / 70.75 (9.12) | 64.50 / 70.75 (12.84) | 65.00 / 70.75 (12.16) | 68.00 / 71.00 (8.11) | 68.75 / 71.00 (7.09) |
+| sin3 | syllable middle | 0.98 / 0.98 | 64.50 / 70.75 (11.03) | 67.75 / 71.25 (6.55) | 64.50 / 70.75 (11.03) | 65.00 / 70.75 (10.34) | 69.00 / 71.00 (4.83) | 69.75 / 71.00 (3.79) |
+| sin3 | syllable last | 0.99 / 0.99 | 63.75 / 71.25 (12.67) | 64.75 / 71.25 (11.30) | 63.75 / 71.25 (12.67) | 64.25 / 71.25 (11.99) | 65.75 / 71.25 (9.93) | 67.00 / 71.25 (8.22) |
+| db | key first | 0.94 / 0.94 | 60.25 / 64.75 (9.40) | 62.00 / 65.00 (6.77) | 60.25 / 64.75 (9.40) | 60.25 / 64.75 (9.40) | 62.00 / 65.00 (6.77) | 62.75 / 65.00 (5.64) |
+| db | key middle | 0.85 / 0.86 | 60.75 / 65.00 (8.65) | 62.50 / 65.00 (6.02) | 60.75 / 65.00 (8.65) | 61.00 / 65.00 (8.27) | 62.75 / 65.00 (5.64) | 62.75 / 65.00 (5.64) |
+| db | key last | 1.09 / 1.09 | 52.75 / 64.75 (25.18) | 59.50 / 65.00 (15.60) | 52.00 / 64.75 (26.24) | 52.75 / 64.75 (25.18) | 58.50 / 65.00 (17.02) | 60.50 / 65.00 (14.18) |
+| db | syllable first | 0.95 / 0.95 | 59.50 / 64.75 (10.53) | 61.75 / 65.00 (7.49) | 59.50 / 64.75 (10.86) | 59.75 / 64.75 (10.49) | 61.75 / 65.00 (7.49) | 63.25 / 65.00 (5.24) |
+| db | syllable middle | 0.88 / 0.88 | 59.75 / 64.75 (12.13) | 63.00 / 65.00 (7.35) | 59.75 / 64.75 (12.13) | 60.50 / 64.75 (11.03) | 63.00 / 65.00 (7.35) | 64.00 / 65.00 (5.88) |
+| db | syllable last | 0.92 / 0.92 | 60.00 / 65.00 (13.04) | 62.25 / 65.00 (9.78) | 60.00 / 65.00 (13.04) | 60.25 / 64.75 (12.68) | 62.75 / 65.00 (9.06) | 63.00 / 65.00 (8.70) |
+
+**Findings (C).** On the surface-neighbour position set the **late-key position is the hardest**
+(lowest top-1 for every method on both layouts, e.g. sin3 D0 58.00 vs 64.25 first / 65.50 middle;
+dubeolsik 52.75 vs 60.25 / 60.75), while the **first key is not harder** than middle/late; the
+maintainer's premise that word-start errors are much harder was **not reproduced by this synthetic
+position set**. The cross-slot probe does show more rendered-jamo damage at first/middle than last
+a key in both layouts, but it does not separate the layouts. Candidate fanout is slightly larger at
+last key (1.19 vs 1.10 sin3; 1.09 vs 0.94 dubeolsik), and the D combined ranker gives its largest
+gain over D0 at the last key (sin3 +8.25 pp, dubeolsik +7.75 pp) while weighted/M1 give smaller
+gains. M1 gives ≤0.8 pp over frequency at these positions and MRU is equal or slightly lower;
+D_combined is the strongest method at every position, with the distance-0 guard slightly reducing
+top-1 but lowering false offers on correct words (see R5-4).
+
+## R5-4. Ranking with guards, false offers and the named shapes (D)
+
+**Correctly typed words (N=1,000; offered % / top-1 all % / false offer among offers %):**
+
+| method | sin3-p2-basic | dubeolsik |
+|---|---:|---:|
+| D0 baseline | 78.70 / 71.90 / 8.64 | 78.80 / 70.10 / 11.04 |
+| WW baseline | 76.80 / 71.90 / 6.38 | 75.90 / 69.60 / 8.30 |
+| OutputEdit baseline | 79.30 / 71.90 / 9.33 | 79.00 / 70.10 / 11.27 |
+| Replay freq (unguarded) | 78.80 / 47.30 / 39.97 | 78.80 / 42.90 / 45.56 |
+| Replay freq + distance0 guard | 78.80 / 71.90 / 8.76 | 78.80 / 70.10 / 11.04 |
+| Replay MRU (unguarded) | 78.80 / 46.90 / 40.48 | 78.80 / 42.60 / 45.94 |
+| Replay M1 (unguarded) | 78.80 / 49.40 / 37.31 | 78.80 / 45.50 / 42.26 |
+| Replay M1 + guard | 78.80 / 71.90 / 8.76 | 78.80 / 70.10 / 11.04 |
+| Replay D (unguarded) | 78.80 / 29.90 / 62.06 | 78.80 / 30.70 / 61.04 |
+| Replay D + distance0 guard | 78.80 / 71.90 / 8.76 | 78.80 / 70.10 / 11.04 |
+| Replay D + suppress when valid word | 6.90 / 0.00 / 100.00 | 8.70 / 0.00 / 100.00 |
+
+Every unguarded LM/ranker over-offers on correctly typed words (37-62 % false among offers); the
+distance-0 first guard restores the baseline false-offer level, and the suppress guard removes
+in-lexicon offers (offered 6.90/8.70 % on OOV forms only, where every remaining offer is wrong).
+
+**Named shapes (dubeolsik; all forms containing the key):**
+
+| shape | N | candidates D0/Replay | D0 top1/top3 | WW top1/top3 | OutputEdit top1/top3 | Replay weighted_guard | Replay M1_guard | Replay D_guard | Replay D suppress |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| ㅂ→1 (`q`→`1`) | 7,613 | 1.03 / 1.03 | 59.69 / 63.94 | 0.00 / 0.00 | 17.12 / 18.28 | 59.69 / 63.94 | 60.25 / 64.04 | 60.29 / 64.07 | 60.29 / 64.07 |
+| ㅠ→space (`b`→space) | 1,132 | 1.06 / 1.06 | 57.07 / 62.63 | 0.00 / 0.00 | 0.00 / 0.00 | 57.07 / 62.63 | 57.33 / 62.72 | 57.69 / 62.90 | 57.69 / 62.90 |
+
+**Findings (D).** ㅂ→1 puts a digit inside the syllable; D0 and key replay recover the intended
+word whenever the intended word is in the lexicon and the edit can remove/replace the digit
+(59.69/63.94), while the **weighted ≤1 baseline recovers 0 %** because its candidate enumeration
+has no substitution edge from a typed non-layout symbol (digit/space) to a layout key (same for
+ㅠ→space). The output-edit baseline recovers 17.12 % of ㅂ→1 and 0 % of ㅠ→space because the
+boundary/digit and cascade changes are more than one jamo edit away. The suppress-when-valid guard
+changes nothing for these shapes (typed digit/space sequence is not a valid lexicon word), and
+D_guard is best by 0.6 pp over D0. Among signals for word-start errors, frequency/D0 and
+weighted_guard are close, M1/MRU give <1 pp, and D_combined gives +1.8 to +3.0 pp over D0 at
+key-first with the distance-0 guard (sin3 67.25 vs 64.25; db 62.00 vs 60.25; unguarded 68.00 and
+62.75) with the lowest false-offer share; the rare-key class is the counterexample where weighted
+cost hurts (R5-2).
+
+## R5-5. Cost (E)
+
+Python and C measurements on this PC; model/replay already loaded, no UI/key decoding. Memory:
+the shared NFD jamo exact+deletion index used by the output-edit baseline builds in 9.0 s and
+peaks at 419.5 MiB tracemalloc (394.2 MiB current); the replay search adds **0 bytes** of index
+(lexicon + engine context only; native libhunmin context memory not separately measured), words
+NFD binary 7,069,856 bytes, lexicon bin ~6.4 MB, C kernel executable 381,440 bytes.
+
+| operation | Python median / p90 ms | C median / p90 ms (per-query class) |
+|---|---:|---:|
+| key-string D0 baseline (1-edit) | 0.140 / 0.207 (sin3), 0.201 / 0.294 (db) | 0.039-0.051 / 0.063-0.083 (all classes) |
+| output-edit baseline (replay + jamo ≤1) | 0.042 / 0.096 (sin3), 0.047 / 0.080 (db) | not built in C |
+| key replay ≤1 | 6.187 / 10.19 (sin3), 6.199 / 11.94 (db); n=60 | sin3 0.638-0.896 / 1.36-1.71, db 0.748-1.059 / 1.53-1.98 (main classes); named q 1.12 / 2.19, named b 1.11 / 2.49 |
+| key replay ≤2 | 1,336 / 4,384 (sin3), 4,324 / 4,415 (db); n=2 | 360-592 / 740-1,113 (sin3 main); 461-794 / 714-1,137 (db main); 760-1,675 / 1,476-2,757 (db named) |
+| key-string D0 ≤2 (C) | not measured | 9.2-14.8 / 14.8-24.3 (sin3 main); 11.5-15.2 / 15.3-47.5 (db main) |
+
+**Fits during typing vs idle window (1-2 ms reference on this PC; device pending).** The C key-string
+D0 baseline and the output-edit baseline are far under the budget (median ≤0.05 ms) but the
+output-edit baseline has lower accuracy on cascading/boundary errors. C key replay ≤1 is at
+median 0.64-1.06 ms for main classes (inside 1-2 ms) but p90 is 1.36-1.98 ms and named-shape/db
+classes reach p90 2.19-2.49 ms, so its tail needs a top-N/beam bound or the idle window. Python
+key replay ≤1 (6.2 ms median) is over budget and is not the target runtime; Python ≤2 (seconds)
+and C ≤2 (hundreds of ms to seconds, plus 9-31 ms D0≤2) need the idle window/off-line action.
+Device latency and phone memory remain `unverifiable-here` and `[device]` pending.
+
+## R5-6. Evidence grades, limits and artefacts
+
+- **Grades:** all figures above are `engine-measured` on this PC from the artefacts named in
+  §R5-7 (public held-out documents only); prior-art facts are `readable-prior-art` from the
+  prior-art section above (no new literature search this round); device/phone latency and memory
+  are `unverifiable-here`. No engine/frontend/ABI/layout-data/golden code changed and no ctest was
+  added; findings only, no verdict.
+- **Limits:** error-class frequencies are synthetic generation assumptions, not measured
+  personal rates; the on-screen model is keycap-grid adjacency, not per-key/finger touch spread
+  or two-finger distributions; rare-key recall uses key-frequency quantile as a proxy and does
+  not model time since last use separately; the position set uses one deterministic neighbour
+  substitution per position on 400 words and the cross-slot probe is a synthetic state-change
+  probe; ≤2 search was measured on a small subset; M3/M5 were not re-run; native engine memory
+  was not separately measured. Public encyclopedic/news/command-help prose is not the person and
+  not colloquial typed Korean.
+- **Open:** class weights from personal logs (counts only, this PC) under the #428 record; on-
+  screen per-key/finger offsets and touch spread (KP26/KP25 data); a rare-key signal that does not
+  penalise far substitution; a position-aware or top-N-bounded replay search that meets the 1-2 ms
+  tail on a phone; device latency/memory; a new ctest is not added (measurements external).
+
+## R5-7. Artefacts and reproduction
+
+Artefacts are outside the repository, public data only, never personal text:
+`C:/Users/pc/hunmin-measurements/456-candidate-model-round5-2026-12-20/` holds `meta.json`
+(provenance, split identity, both layout hashes, key-frequency/rare-key definitions, sampling,
+generation assumptions and exclusions), scripts (`r5_common.py`, `00_verify_replay.py`,
+`01_prepare.py`, `r5_replay_kernel.c`, `02_evaluate.py`, `02c_cascade_probe.py`, `03_summary.py`,
+`04_make_meta.py`), results (`replay-freedom.json`, `key-frequencies-*.json`, `typos-*.json` /
+`typos-*.meta.json`, `queries-*.tsv`, `candidates-*.tsv`, `timing-c-*.json`, `eval-*.json`,
+`replay-verify-*.json`, `cascade-probe.json`, `summary-tables.md`, `summary-round5.json`) and the
+packed NFD/alphabet/subcost inputs. **Reproduce** by the order in `meta.json`; the C kernel is
+compiled with `llvm-mingw gcc -O2 r5_replay_kernel.c -I<repo>/libhunmin/include -L<repo>/build
+-lhunmin -lm -o r5_replay_kernel.exe`. The only repository changes in this round are this section,
+the KP27 status cell in `docs/REQ-MAP.md`, and the stale rounds-1–4 wording in `docs/PLAN-0.5.md`
+row P05-AC-GATE (now rounds 1–5). Verification of this documentation change: `python3
+tools/docs-lint.py` and `python3 tools/req-map-check.py` both exit 0.
