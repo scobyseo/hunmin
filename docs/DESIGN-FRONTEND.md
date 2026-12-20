@@ -246,9 +246,26 @@ The quantity that survives that difference is the **projection**: the text a
 person ends up with — the engine's delivered text that survives, plus what is
 composing — with the client's own edit for a key the driver declines (a
 BackSpace removes the last code point, a printable key is inserted). It is
-identical per key through `hunmin_ic`, the boundary layer and the syllable layer,
-including FE18's walk `rkrk\b\b\b\b` (가가 → 가ㄱ → 가 → "" → ""), where
-per-key `consumed` differs. Measured 2026-11-27 (ctest `engine-buffered-preedit`).
+identical per key through `hunmin_ic` and the syllable layer, including FE18's
+walk `rkrk\b\b\b\b` (가가 → 가ㄱ → 가 → "" → ""), where per-key `consumed`
+differs. Measured 2026-11-27 (ctest `engine-buffered-preedit`).
+
+Word mode joins that equality until an edit re-opens a committed syllable
+(issue #458; FE5 amended 2026-12-20). The layer records the engine composition
+state behind each committed Hangul syllable (`word_comp_state`: its byte span in
+`word` plus the whole `hm_buf_t`, including the variant flag and jamo stack).
+When a consumed BackSpace empties the engine's preedit while `word` is non-empty,
+the last syllable with such a record is popped from `word` and its state copied
+back into the engine: one O(1) state copy and decode per restoration, no key
+replay. Memory is one `hm_buf_t` per committed Hangul syllable in the word
+buffer, bounded by the default `WORD_CAP` and linear in the word when
+`word_cap` is 0. A following composition key therefore behaves as if the
+remaining text had just been typed (`gkss\bm` → 하느 in word mode, 앉 for
+`sin3-p2-basic` `jfsh\bv`), while syllable mode has already delivered 한 to the
+client and stays 한ㅡ. A restored syllable is in-flight again, so a further
+BackSpace deletes its last jamo (in the walk above the third BackSpace shows ㄱ,
+not ""); this is the word/syllable divergence FE5 now records, and no
+preedit had been committed at any point.
 
 That is why the corpus is split by what each tier owns:
 

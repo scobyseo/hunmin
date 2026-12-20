@@ -39,11 +39,18 @@ The finished word reaches the client exactly once, at a boundary (a declined key
 Enter, an edit key, a mode toggle, a chord). A key the engine consumes inserts
 nothing. *Ruling:* issue #72 rule 4, generalised by #128.
 
-### FE5. The commit unit is a preference, and the text is the same
+### FE5. The commit unit is a preference, and an edit decides how alike the text is
 
-A frontend exposes `word` (default) or `syllable` as a user setting; which one is
-chosen changes *when* the text lands, never *what* it says. *Ruling:* issue #128
-§8.3 item 3.
+A frontend exposes `word` (default) or `syllable` as a user setting. The units
+serve different environments: word-unit commit lets a correction reopen the
+composing word across syllables (`FE18`), while syllable-unit commit supports
+environments where word-unit input is not possible, and there earlier syllables
+are already in the client and cannot be re-opened. Which unit is chosen changes
+*when* the text lands, and after an edit that crosses a syllable boundary it may
+also change *what* the text says. *Ruling:* issue #128 §8.3 item 3; amended by
+the maintainer, 2026-12-20 (verbatim):
+
+> "그 요구사항 변경은 감수해야지. 워드단위 커밋을 사용하는 건 그런 이익을 얻으려는 거고 음절단위는 워드단위로 입력할 수 없는 환경을 지원하는 의도니까."
 
 ### FE6. Caps is per key event, and Caps Lock never toggles the language
 
@@ -195,6 +202,13 @@ the whole word instead: 9 of 34 backspaces in one session left text behind
 (`ㅅ`, `ㅈㅇ`, `ㅓ`, `ㄱ`, `ㅅㅍㅣ`), and `hunmin-sim --layer word --keys
 $'rkrk\b\b\b'` deterministically yields `commit '가'`. The same keys on the ic
 path delete fully, which is the divergence this requirement removes.
+
+In word mode, when a BackSpace the engine consumes empties its in-flight
+syllable while the layer's word still holds text, the layer re-opens the last
+syllable of that word into the engine so the next key composes from its state
+(issue #458). In syllable mode those earlier syllables are already in the client
+and cannot be re-opened; the text after such an edit can therefore differ
+between the commit units (`FE5`, amended 2026-12-20).
 
 ### FE21. A Hanja selection converts exactly the span it was offered for
 
