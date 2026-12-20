@@ -1,0 +1,21 @@
+{
+  "note": "fixture regression profile: baseline-r5-key + lexfreq on heldout.jsonl",
+  "candidate_set_sha256": "a580bc90d600bfc742d1dc51c9de9c876900f732aecb90681d5eb24c6f0073bb",
+  "metrics": {
+    "total": 12,
+    "offered": 11,
+    "top1": 9,
+    "top3": 11,
+    "top1_acc": 0.75,
+    "top3_acc": 0.9166666666666666
+  },
+  "by_class": {
+    "completion": {"top1_acc": 0.8333333333333334, "top3_acc": 1.0},
+    "doubling": {"top1_acc": 1.0, "top3_acc": 1.0},
+    "insertion": {"top1_acc": 1.0, "top3_acc": 1.0},
+    "omission": {"top1_acc": 1.0, "top3_acc": 1.0},
+    "rare_key_recall": {"top1_acc": 1.0, "top3_acc": 1.0},
+    "substitution": {"top1_acc": 0.0, "top3_acc": 1.0},
+    "transposition": {"top1_acc": 0.0, "top3_acc": 0.0}
+  }
+}

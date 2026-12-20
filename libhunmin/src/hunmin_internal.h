@@ -55,6 +55,8 @@ typedef struct {
     bool composes_hangul;
     bool old_hangul;
     int flags[128]; /* user flags from preprocessing defaults */
+    bool key_is_base[128]; /* schema base key ids from the layout's "keys" map
+                            * (resolved shifted chars live in keys[] too) */
     hm_val keys[128]; /* char -> resolved value (kind NONE = absent) */
     hm_combo *combo;
     size_t ncombo;
@@ -81,6 +83,9 @@ struct hunmin_ctx {
      * a frontend drawing a settings row and the option writer must not disagree,
      * and a per-call search would hammer the filesystem on every key. */
     int modes_data;
+    /* Shared lazy candidate data (candidate.c); owned by the context, NULL
+     * until prepare/refresh loads libhunmin/data/candidate. */
+    struct hm_cand_data *cand;
 };
 
 #define STR_CAP 64 /* ucschar buffer capacity (libhangul parity) */
@@ -151,6 +156,10 @@ void hm_data_free(hunmin_ctx *ctx);
  * there is none); used by hunmin_ic_process_key so the case endpoint has one
  * home. Not exported in the ABI. */
 uint32_t hm_shifted_of(uint32_t base);
+/* Clear composition/preedit state while preserving option values (caps,
+ * autoswitch, preprocessing overrides); used by candidate_choose and by
+ * hunmin_ic_reset, which additionally restores layout flag defaults. */
+void hm_ic_clear_composition(hunmin_ic *ic);
 
 /* Split a colon-joined data-dir list without strtok, and Windows-drive-aware:
  * the ':' in "C:/x" is a drive marker, not a separator, so "C:/a" must never
@@ -199,5 +208,110 @@ int hm_wordset_load_words(hm_wordset *w, const char *path);
 int hm_wordset_add(hm_wordset *w, const char *word);
 int hm_wordset_has(const hm_wordset *w, const char *word);
 int hm_wordset_ready(const hm_wordset *w);
+
+/* candidate.c -- shared candidate model (FE24, docs/DESIGN-CANDIDATE-MODEL.md).
+ * The context-shared read-only data is opaque; its free is wired into
+ * hm_data_free(). */
+#include <stdbool.h>
+struct hm_cand_data;
+void hm_cand_data_free(struct hm_cand_data *d);
+
+/* FE18 word-mode state restoration (issue #458): the engine state that produced
+ * one committed syllable of `word`. Before a key that starts a new syllable, the
+ * engine commits the previous syllable into `word`; the record keeps the
+ * composition state (including its jamo stack and variant flag) so a BackSpace
+ * that empties the engine can re-open the last syllable without replaying keys.
+ * Only Hangul syllables with an engine state get a record; literals do not. */
+typedef struct {
+    size_t start, end; /* byte span in `word` */
+    hm_buf_t b;        /* engine composition state that rendered this syllable */
+} word_comp_state;
+
+struct hunmin_buffered_preedit {
+    hunmin_ctx *ctx; /* borrowed: the caller owns the context */
+    char *hangul_id; /* owned copies: a frontend's ids may be freed */
+    char *latin_id; /* NULL when this frontend has one language only */
+    int commit_policy; /* HUNMIN_COMMIT_* */
+    bool hangul_mode;
+    hunmin_ic *ic;
+    char *word; /* buffered word (UTF-8), only used in BUFFERED mode */
+    size_t wordlen, wordcap;
+    word_comp_state *states; /* per committed syllable engine states, sorted by start */
+    size_t nstates, statecap;
+    /* FE18 issue #458 (lazy restore): the last consumed BackSpace emptied the
+     * engine while `word` still holds text. Keep the word as is (its finished
+     * syllables keep their old one-per-BackSpace granularity) until the next
+     * key: a BackSpace declines in the engine and pops `word`; any other key
+     * first re-opens the last syllable into the engine. Cleared whenever the
+     * word ends, is reset, or its layout changes. */
+    bool pending_restore;
+    size_t cap; /* WORD_CAP by default; 0 = no cap (option "word_cap", ReqMode4) */
+    char *commit_out; /* returned strings, owned, valid until the next call */
+    size_t commitcap;
+    char *preedit_out;
+    size_t preeditcap;
+    /* MODES-key-assignment function->chord mapping + host (docs/SPEC-MODES.md §MODES-key-assignment;
+     * DESIGN-CORE.md#modes-key-assignment-special-function-chords). Zero = not bound. */
+    unsigned special_mods[HUNMIN_SPECIAL_LIMIT];
+    hunmin_special_host special_host;
+    bool special_host_set;
+    hm_wordset *english; /* the modes judgement's data (ReqMode8); NULL until asked for */
+    /* ReqMode8 judgement (DESIGN-CORE.md#r8-judgement--judge_boundary-implementation):
+     * -1 none, else HUNMIN_LANGUAGE_*; read once by take_judgement(). */
+    int judged;
+    /* ReqMode8/3 readings (DESIGN-CORE.md#r8-정정-23-readings-and-validity). */
+    uint32_t *keys; /* (base,shift) slots, word in flight */
+    size_t keylen, keycap;
+    /* FE18: a BackSpace removed a finished syllable from `word`, so the key log
+     * no longer describes the word on screen (a delete cannot un-press the keys
+     * that produced the text). Readings are not taken for the rest of the word. */
+    bool keys_unreliable;
+    /* MODES-display-flicker judge_timing (DESIGN-CORE.md#modes-display-flicker-judged-display-judge_timing):
+     * 1=per key (default), 0=boundary only. */
+    int judge_timing;
+    /* MODES-display-flicker display stability (issue #295): how many EXTRA keys of the same verdict
+     * the per-key display waits for before it adopts a changed judgement. 0 =
+     * adopt at once (the ruled default's rendering), N>0 = wait for N+1 agreeing
+     * keys. Display only: the boundary judgement and the delivered text are the
+     * same at every value, which is why the flip count can move at an equal pool
+     * share. */
+    int judge_hold;
+    int judge_run;     /* consecutive keys whose verdict equalled judge_verdict */
+    int judge_verdict; /* last key's verdict: 1 = the other language, 0 = the mode's, -1 = none */
+    int judge_shown;   /* what the last render showed: 1 = the other language, 0 = the mode's */
+    char *judged_out; /* the per-key display's reading, owned */
+    size_t judgedcap;
+    /* MODES-symmetric-rule/ReqMode8 replayed readings (DESIGN-CORE.md#r8-정정-23-readings-and-validity). */
+    char *hangul_out;
+    size_t hangulcap;
+    char *latin_out; /* finished word's reading; "" while composing */
+    size_t latincap;
+    /* FE24 candidate state (candidate.c); NULL only if allocation failed. */
+    struct hm_cand_layer *cand;
+};
+
+struct hm_cand_layer;
+void hm_cand_layer_init(hunmin_buffered_preedit *l);
+void hm_cand_layer_free(hunmin_buffered_preedit *l);
+void hm_cand_invalidate(hunmin_buffered_preedit *l);
+void hm_cand_on_key(hunmin_buffered_preedit *l, uint32_t base, uint32_t shift);
+void hm_cand_on_delivered(hunmin_buffered_preedit *l, const char *text);
+void hm_cand_on_take_word(hunmin_buffered_preedit *l, const char *text);
+void hm_cand_on_boundary(hunmin_buffered_preedit *l, const char *flushed, bool delivered_hangul);
+void hm_cand_on_backspace(hunmin_buffered_preedit *l);
+void hm_cand_on_reset(hunmin_buffered_preedit *l);
+void hm_cand_on_external_text(hunmin_buffered_preedit *l);
+void hm_cand_on_layout_change(hunmin_buffered_preedit *l);
+void hm_cand_on_word_flush_half(hunmin_buffered_preedit *l, const char *delivered);
+bool hm_cand_select_binding(const hunmin_buffered_preedit *l, const hunmin_key_event *ev);
+int hm_cand_choose_text(hunmin_buffered_preedit *l, int i, char **remainder_out, char **full_word_out);
+void hm_cand_on_choose_done(hunmin_buffered_preedit *l, const char *full_word);
+void hm_cand_clear_list(hunmin_buffered_preedit *l);
+bool hm_cand_set_option(hunmin_buffered_preedit *l, const char *name, int value);
+bool hm_cand_get_option(const hunmin_buffered_preedit *l, const char *name, int *out);
+
+/* Internal hooks used by candidate.c from buffered_preedit.c. */
+const char *hm_layer_set_commit(hunmin_buffered_preedit *l, const char *s);
+void hm_layer_word_clear(hunmin_buffered_preedit *l);
 
 #endif

@@ -556,6 +556,8 @@ static bool build_keys(const cJSON *root, hm_layout *l) {
         else if (!strcmp(base, "enter")) plain_cp = '\r';
         else if (!strcmp(base, "backspace")) plain_cp = '\b';
         else continue;
+        if (base[0] && base[1] == 0 && plain_cp >= 0x20 && plain_cp < 0x7F)
+            l->key_is_base[plain_cp & (KEYSPACE - 1)] = true;
         const cJSON *m;
         cJSON_ArrayForEach(m, k) {
             uint32_t code = plain_cp;
@@ -785,6 +787,8 @@ hunmin_ctx *hm_data_load(const char *const *dirs, int ndirs) {
 
 void hm_data_free(hunmin_ctx *ctx) {
     if (!ctx) return;
+    hm_cand_data_free(ctx->cand);
+    ctx->cand = NULL;
     for (int i = 0; i < ncomps; i++) free(comps[i].items);
     ncomps = 0;
     for (int i = 0; ctx->layouts && i < ctx->n; i++) {

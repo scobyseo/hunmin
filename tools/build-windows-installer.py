@@ -240,7 +240,9 @@ def main():
     print("== 5/7 stage ==")
     STAGE.mkdir(parents=True, exist_ok=True)
     shutil.copy2(str(tip_dll), str(STAGE / "hunmin-tsf.dll"))
-    shutil.copytree(str(ROOT / "libhunmin" / "data"), str(STAGE / "data"), dirs_exist_ok=True)
+    # B11 gate: candidate data is not packaged until the licence ruling.
+    shutil.copytree(str(ROOT / "libhunmin" / "data"), str(STAGE / "data"), dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns("candidate"))
 
     # --- Step 6: Inno Setup compile ------------------------------------
     print("== 6/7 Inno Setup compile ==")

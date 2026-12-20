@@ -251,6 +251,39 @@ BOM tolerated — passed at runtime to
 list at lookup time and never writes back, so a frontend's own store remains the
 persistence for words added through `hunmin_buffered_preedit_add_user_word`.
 
+## Candidate model data (`data/candidate/`, FE24)
+
+The shared candidate model consumes an isolated data directory,
+`libhunmin/data/candidate/` (docs/DESIGN-CANDIDATE-MODEL.md §4; FE24). **Its
+artifact is licence/AI-Hub-gated (B11):** no `data/candidate/` artifact is
+committed, installed or packaged until the maintainer records the ruling;
+engine code and tests run against an out-of-tree directory passed through
+`hunmin_ctx_new` (the synthetic test fixture is held outside `data/`). The doctor/check contract below is active whenever the directory
+exists, so a future shipped artifact is gated by `schema-contract`.
+
+Files:
+
+| file | format and checks |
+|---|---|
+| `lexicon.bin` | magic `HMLEX001`, version, counts, total frequency; UTF-8 NFC Hangul words sorted/unique with positive frequencies; unigram top list; sparse bigram/trigram M1 word-context counts with in-range ids, positive counts, sorted contexts and pairs |
+| `keys-<layout>.bin` | magic `HMKEY001`, version, layout id equal to filename; canonical key token bytes, word ids, sorted/unique; short-prefix lists (lengths 0..`short_prefix_keys`) referencing entries with matching prefixes |
+| `error-<surface>-<layout>.json` | `schema: hunmin.candidate-error/1`; identity surface (`physical`/`onscreen`), layout id existing in `data/layouts/`, model version, threshold, normaliser; canonical token alphabet; the six error-class records (`substitution`, `transposition`, `omission`, `doubling`, `rare_key_recall`, `boundary_literal`); rare-key list and counts (`replacement_weights` is evaluation/profile data; the live score uses the class cost per the design §6.1); explicit symmetric live adjacency rows with finite non-negative costs; evaluation-only boundary rows marked `live:false` |
+| `ranking.json` | `schema: hunmin.candidate-ranking/1`; profiles keyed by `(surface, layout, kind)` where kind is `completion`/`correction`; finite `weights` and `provider_weights`, bounds for `candidate_max_word_keys` (1..64, design maximum), `candidate_max_variants`, `short_prefix_keys`, `prefix_top_m`, `prefix_heap_extra`, `prefix_scan_cap`, `context_top_k`, `correction_pool_cap`, `extra_key_cost` with finite ranges enforced by the loader and doctor; every served `(surface, layout)` has both kinds |
+| `meta.json`, `LICENSE.md` | FE14 provenance and terms, written by the candidate lexicon builder; `meta.model_version`, source input hashes, method, counts, licence/redistributability and `verification.replay_verified` are required |
+
+**Canonical key token:** one byte per key press: low 7 bits are the US base key
+id (`docs/SPEC-SCHEMA.md` "Key ids": `a-z`, `0-9`, 21 punctuation ids), bit 7 is
+the shifted row. The textual spelling is `base` or `base.shift` (e.g.
+`q.shift`); frontend `(base, shift)`, uppercase-already-resolved and
+shifted-punctuation inputs map to the same byte through the one canonicalizer
+(§3.1 of the design). Key sequences are derived from layout data and the engine
+by the candidate lexicon builder and replay-verified before writing; no
+hand-written jamo→key map exists.
+
+The data doctor validates the candidate directory mechanically without scoring
+or full replay (`check_candidate`); `docs/REQ-MAP.md` FE24 records the
+implementation and verification pointers.
+
 ## Reference trace format (goldens / tier C)
 JSONL: line 1 `{"meta":{...}}`; then one line per event
 `{"in":{"ch":"q"}|{"key":"backspace"},"commit":"…","preedit":"…"}`

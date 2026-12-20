@@ -133,6 +133,9 @@ echo "== 5/7 stage =="
 mkdir -p "$STAGE"
 cp "$TIP_DLL" "$STAGE/"
 cp -r libhunmin/data "$STAGE/data"
+# B11 licence/AI-Hub gate: candidate data is not packaged until the maintainer
+# records the licence/provenance ruling (mirrors CMake/Android/Python installer).
+rm -rf "$STAGE/data/candidate"
 
 echo "== 6/7 Inno Setup compile =="
 "$ISCC" /DAppVersion=$APP_VERSION \

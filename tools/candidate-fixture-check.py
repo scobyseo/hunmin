@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: LGPL-2.1-or-later
+"""Selfcheck for the synthetic FE24 candidate fixture (#456).
+
+Verifies the committed fixture is self-consistent and stays out of
+libhunmin/data/candidate/ (B11 licence/AI-Hub gate), checks the canonical
+token byte/spelling goldens against the fixture key indexes, runs doctor.py on
+the fixture and the evaluation tool's --selfcheck.
+"""
+import argparse
+import ctypes
+import importlib.util
+import json
+import pathlib
+import struct
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+FIX = ROOT / "libhunmin" / "tests" / "fixtures" / "candidate"
+US_BASE = "`1234567890-=[]\\;',./"
+US_SHIFT = "~!@#$%^&*()_+{}|:\"<>?"
+SHIFT_TO_BASE = {s: b for b, s in zip(US_BASE, US_SHIFT)}
+
+
+def layout_keys(layout_id):
+    d = json.loads((ROOT / "libhunmin" / "data" / "layouts" / f"{layout_id}.json").read_text(encoding="utf-8"))
+    return set(k for k in d["keys"] if len(k) == 1)
+
+
+def canon_token(s, keys):
+    shift = s.endswith(".shift")
+    b = s[:-6] if shift else s
+    if len(b) != 1:
+        raise ValueError(s)
+    ch = b
+    if "A" <= ch <= "Z":
+        shift = True; ch = ch.lower()
+    elif ch in SHIFT_TO_BASE:
+        shift = True; ch = SHIFT_TO_BASE[ch]
+    if ch not in keys:
+        raise ValueError(f"base {ch!r} not in layout")
+    return ord(ch) | (0x80 if shift else 0)
+
+
+def read_keys(path):
+    b = path.read_bytes()
+    assert b[:8] == b"HMKEY001"
+    off = 8
+    off += 4
+    lidlen = struct.unpack_from("<I", b, off)[0]; off += 4
+    lid = b[off:off + lidlen].decode(); off += lidlen
+    n, spk, ptm = struct.unpack_from("<III", b, off); off += 12
+    entries = []
+    for _ in range(n):
+        kl = b[off]; off += 1
+        key = b[off:off + kl]; off += kl
+        wid = struct.unpack_from("<I", b, off)[0]; off += 4
+        entries.append((key, wid))
+    return lid, entries
+
+
+def check_core_tool_parity(lib_path, data_root, layout_data):
+    """Compare the core's live candidate top-3 with the eval tool on fixture
+    typo queries (deterministic, no prior-word context)."""
+    spec = importlib.util.spec_from_file_location("candidate_eval", ROOT / "tools" / "candidate-eval.py")
+    assert spec is not None and spec.loader is not None
+    ev = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ev)
+    L = ctypes.CDLL(str(lib_path))
+    c_void, c_char_p = ctypes.c_void_p, ctypes.c_char_p
+    L.hunmin_ctx_new.argtypes = [ctypes.POINTER(c_char_p), ctypes.c_int]
+    L.hunmin_ctx_new.restype = c_void
+    L.hunmin_ctx_free.argtypes = [c_void]
+    L.hunmin_buffered_preedit_new.argtypes = [c_void, c_char_p, c_char_p, ctypes.c_int]
+    L.hunmin_buffered_preedit_new.restype = c_void
+    L.hunmin_buffered_preedit_free.argtypes = [c_void]
+    L.hunmin_buffered_preedit_set_option.argtypes = [c_void, c_char_p, ctypes.c_int]
+    L.hunmin_buffered_preedit_set_option.restype = ctypes.c_bool
+    L.hunmin_buffered_preedit_process_key.argtypes = [c_void, ctypes.c_uint32, ctypes.c_uint32, c_void]
+    L.hunmin_buffered_preedit_process_key.restype = ctypes.c_int
+    L.hunmin_buffered_preedit_candidate_refresh.argtypes = [c_void]
+    L.hunmin_buffered_preedit_candidate_refresh.restype = ctypes.c_int
+    L.hunmin_buffered_preedit_candidate_text.argtypes = [c_void, ctypes.c_int]
+    L.hunmin_buffered_preedit_candidate_text.restype = c_char_p
+    L.hunmin_text_precompose.argtypes = [c_char_p, c_char_p, ctypes.c_size_t]
+    L.hunmin_text_precompose.restype = ctypes.c_int
+
+    def pre(b):
+        out = ctypes.create_string_buffer(len(b) * 4 + 16)
+        L.hunmin_text_precompose(b, out, len(out))
+        return out.value.decode("utf-8")
+
+    dirs = (c_char_p * 2)(str(ROOT / "libhunmin" / "data").encode(), str(data_root.parent).encode())
+    ctx = L.hunmin_ctx_new(dirs, 2)
+    assert ctx, "core context failed to load"
+    model = ev.Model(pathlib.Path(data_root), "dubeolsik", pathlib.Path(layout_data))
+    records = [json.loads(l) for l in (FIX / "heldout.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+    checked = 0
+    try:
+        for rec in records:
+            if "typed_canonical" not in rec:
+                continue
+            layer = L.hunmin_buffered_preedit_new(ctx, b"dubeolsik", None, 0)
+            assert layer
+            L.hunmin_buffered_preedit_set_option(layer, b"candidate_surface", 1)
+            for tok in rec["typed_canonical"]:
+                base = tok[:-6] if tok.endswith(".shift") else tok
+                shift = 1 if tok.endswith(".shift") else 0
+                L.hunmin_buffered_preedit_process_key(layer, ord(base), shift, None)
+            n = L.hunmin_buffered_preedit_candidate_refresh(layer)
+            core = [pre(L.hunmin_buffered_preedit_candidate_text(layer, i)) for i in range(min(3, n))]
+            tool = ev.evaluate(model, [rec], "live", "live", "live", pathlib.Path(layout_data),
+                               None, True, False, 0, None)
+            tool_top = [q["top3"] for q in tool["queries"]][0]
+            assert core == tool_top, (rec["word"], rec["class"], core, tool_top)
+            checked += 1
+            L.hunmin_buffered_preedit_free(layer)
+    finally:
+        L.hunmin_ctx_free(ctx)
+    return checked
+
+
+def main():
+    _rc = getattr(sys.stdout, "reconfigure", None)
+    if _rc:
+        _rc(encoding="utf-8", errors="replace")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--lib", help="hunmin shared library for core/tool parity check")
+    args = ap.parse_args()
+    gold = json.loads((FIX / "goldens.json").read_text(encoding="utf-8"))
+    # B11: no candidate artefact may be committed under libhunmin/data yet.
+    assert not (ROOT / "libhunmin" / "data" / "candidate").exists(), \
+        "B11 gate: libhunmin/data/candidate must not exist before the licence ruling"
+    # canonical token goldens across layouts (layout base key set)
+    dkeys = layout_keys("dubeolsik")
+    skey = layout_keys("sebeolsik-final")
+    for item in gold["canonical_tokens"]:
+        f = item["frontend"]
+        ch = f["base"]
+        shift = f["shift"]
+        if "A" <= ch <= "Z":
+            shift = 1
+            ch = ch.lower()
+        # resolved shifted punctuation test uses sebeolsik-final's '1' base
+        use = skey if f["base"] in ("#", "3") else dkeys
+        tok = None
+        if ch in use:
+            tok = ord(ch) | (0x80 if shift else 0)
+        elif ch in SHIFT_TO_BASE and SHIFT_TO_BASE[ch] in use:
+            tok = ord(SHIFT_TO_BASE[ch]) | 0x80
+        assert tok is not None and tok == item["byte"], (item, tok)
+        assert chr(tok & 0x7F) + (".shift" if tok & 0x80 else "") == item["spelling"], item
+    # word key goldens match the fixture key indexes
+    for layout_id, words in gold["word_keys"].items():
+        lid, entries = read_keys(FIX / "candidate" / f"keys-{layout_id}.bin")
+        assert lid == layout_id
+        # fixture lexicon word order
+        b = (FIX / "candidate" / "lexicon.bin").read_bytes()
+        off = 24
+        nw = struct.unpack_from("<I", b, 12)[0]
+        lexicon = []
+        for _ in range(nw):
+            ln = struct.unpack_from("<I", b, off)[0]; off += 4
+            lexicon.append(b[off:off + ln].decode("utf-8")); off += ln + 4
+        by_key = {}
+        for key, wid in entries:
+            by_key[lexicon[wid]] = key
+        keyset = layout_keys(layout_id)
+        for word, spellings in words.items():
+            if spellings is None:
+                continue
+            want = bytes(canon_token(s, keyset) for s in spellings)
+            assert by_key.get(word) == want, (layout_id, word, by_key.get(word), want)
+    # doctor on the fixture
+    r = subprocess.run([sys.executable, str(ROOT / "tools" / "doctor.py"), str(FIX)],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    assert r.returncode == 0, r.stdout + r.stderr
+    # evaluation tool selfcheck
+    r = subprocess.run([sys.executable, str(ROOT / "tools" / "candidate-eval.py"), "--selfcheck"],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace")
+    assert r.returncode == 0, r.stdout + r.stderr
+    eval_out = r.stdout.strip()
+    # doctor rejects out-of-range profile bounds (candidate_max_word_keys > 64)
+    import shutil, tempfile
+    with tempfile.TemporaryDirectory(prefix="hunmin-cand-bounds-") as td:
+        root = pathlib.Path(td)
+        shutil.copytree(FIX / "candidate", root / "candidate")
+        rk = root / "candidate" / "ranking.json"
+        txt = rk.read_text(encoding="utf-8").replace('"candidate_max_word_keys": 64',
+                                                     '"candidate_max_word_keys": 256')
+        rk.write_text(txt, encoding="utf-8")
+        r = subprocess.run([sys.executable, str(ROOT / "tools" / "doctor.py"), str(root)],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+        assert r.returncode != 0, "doctor accepted candidate_max_word_keys=256"
+    parity = 0
+    if args.lib:
+        parity = check_core_tool_parity(pathlib.Path(args.lib), FIX / "candidate",
+                                        ROOT / "libhunmin" / "data")
+        assert parity == 6, parity
+    # both committed expected profiles record a candidate-set hash; the public
+    # profile hash must exercise compare_expected's set check when present
+    for name in ("expected-baseline-r5-key.json", "expected-public-r5-key-dubeolsik.json"):
+        ef = json.loads((FIX / name).read_text(encoding="utf-8"))
+        h = ef.get("candidate_set_sha256")
+        assert isinstance(h, str) and len(h) == 64 and all(c in "0123456789abcdef" for c in h), (name, h)
+    # provenance recorded by the builder
+    meta = json.loads((FIX / "candidate" / "meta.json").read_text(encoding="utf-8"))
+    assert meta["licence"]["redistributable"] is True
+    assert meta["source"]["public_data_only"] is True
+    assert meta["source"]["personal_text_read"] is False
+    assert meta["verification"]["replay_verified"] is True
+    print(json.dumps({"fixture_check": "ok", "bits": len(gold["canonical_tokens"]),
+                      "eval": eval_out, "core_tool_parity": parity}, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
