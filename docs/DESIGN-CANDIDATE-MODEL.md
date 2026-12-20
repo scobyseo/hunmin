@@ -73,10 +73,10 @@ proposals for the implementation task.
 | `const char *hunmin_buffered_preedit_candidate_cause(const hunmin_buffered_preedit *l, int i)` | Primary live cause for FE25: `"none"` (completion), `"substitution"`, `"omission"`, `"insertion"`, `"doubling"`, `"transposition"`, `"rare_key_recall"`. With one edit, that class; no multi-edit live cause (radius 2 not implemented). |
 | `int hunmin_buffered_preedit_candidate_first_error(const hunmin_buffered_preedit *l, int i)` | 0-based position in the typed sequence for the first edit: substitution/deletion/insertion-extra/doubling/transposition (lower index)/rare-key = index of the affected typed key; omitted intended key = index where the missing key belongs (0..`len(T)`); -1 for completion/not applicable. |
 | `unsigned hunmin_buffered_preedit_candidate_guard(const hunmin_buffered_preedit *l, int i)` | Per-offer guard bits using the frozen values: bit 1 (2) `DIST0_FIRST_ENTRY` — this offer is the exact typed word kept first by the guard; 0 otherwise. |
-| `unsigned hunmin_buffered_preedit_candidate_list_guard(const hunmin_buffered_preedit *l)` | List-level guard state from the last refresh: bit 0 (1) `DIST0_FIRST_ACTIVE` (typed `T` was a valid lexicon word and guard was applied), bit 2 (4) `SUPPRESS_VALID_ACTIVE` (suppress-valid parameter on and `T` valid; list empty). FE25 records `candidate_guard(i) | candidate_list_guard(l)` (bits 0/1/2 disjoint) for the applied-guard field. |
+| `unsigned hunmin_buffered_preedit_candidate_list_guard(const hunmin_buffered_preedit *l)` | List-level guard state from the last refresh: bit 0 (1) `DIST0_FIRST_ACTIVE` (typed `T` was a valid lexicon word and guard was applied), bit 2 (4) `SUPPRESS_VALID_ACTIVE` (suppress-valid parameter on and `T` valid; list empty). These are engine bits; the FE25 `gm` field uses the mapped record bits 0x0001/0x0002 defined in `docs/DESIGN-OFFER-RECORD.md` §467.1, never these raw values (§6.2, §11.2). |
 | `double hunmin_buffered_preedit_candidate_feature(const hunmin_buffered_preedit *l, int i, const char *name)` | The five canonical score/record feature names: `"edit_cost"`, `"frequency"`, `"recent"`, `"context"`, `"distance0"` (values defined in §6.1); unknown name or invalid index returns `NAN`. |
 | `double hunmin_buffered_preedit_candidate_score(const hunmin_buffered_preedit *l, int i)` | Score of candidate `i`; `NAN` for invalid index. |
-| `double hunmin_buffered_preedit_candidate_margin(const hunmin_buffered_preedit *l)` | Score difference top-1 minus runner-up for the current list (`+INFINITY` for one candidate, `NAN` when empty). |
+| `double hunmin_buffered_preedit_candidate_margin(const hunmin_buffered_preedit *l)` | Score difference top-1 minus runner-up over the full non-empty post-guard, pre-truncation live list: `+INFINITY` only when exactly one live candidate exists before `candidate_max` truncation, finite when two or more exist even if `candidate_max=1` returns one entry, `NAN` when empty/suppressed (corrected in §11.2). |
 | `const char *hunmin_buffered_preedit_candidate_model_version(const hunmin_buffered_preedit *l)` | Public model/rule version from `meta.json`, plus `/<personal schema version>` or `/none`; `""` when no data is loaded, never NULL. |
 | `int hunmin_buffered_preedit_candidate_choose(hunmin_buffered_preedit *l, int i, hunmin_key_result *out)` | Replace the eligible layer-held span with candidate `i`, clear composing/engine/pending-restore state and the candidate list, fill `out` (`consumed=1`, `commit` = replacement text, `preedit=""`) and set the layer's `delivered` string to `out.commit` (so JNI can read `hunmin_buffered_preedit_delivered` without a struct return). Returns 1; 0 for stale/out-of-range index or ineligible candidate, changing nothing. |
 | `void hunmin_buffered_preedit_candidate_context_clear(hunmin_buffered_preedit *l)` | Clear the in-memory previous-word ring (document/focus change, FE23). Also cleared by `reset`, layout/mode/language change, and `external_text`. |
@@ -106,13 +106,15 @@ option vocabulary (`hunmin_buffered_preedit_set_option`/`get_option`):
 | option | values / provisional default | owner |
 |---|---|---|
 | `"candidate_surface"` | 0 = physical (default), 1 = on-screen; frontend states its surface | surfaces (#461–#463) |
-| `"candidate_max"` | 1..16, default 5; hard cap 16 | engine limit; show count is #308 |
+| `"candidate_max"` | 1..16, default 5; hard cap 16; engine list cap, not shown count | engine limit; shown count/options are §11.2/#308 |
 | `"candidate_edit_radius"` | 0 or 1 (default 1); values >1 rejected | engine; radius 2 out of scope |
 | `"candidate_min_margin_milli"` | minimum top1−runner-up margin in milli-score units; default 0 (no policy suppression) | #308 / #464 calibration |
 | `"candidate_guard_dist0"` | 0/1, default 1 (distance-0-first) | engine; measured necessity |
 | `"candidate_guard_suppress_valid"` | 0/1, default 0 (suppress corrections when `T` is a valid lexicon word) | #308; measured trade in §6 |
 | `"candidate_select_key"` | 0 = none/tap-only (default until #308) or a US base key code (0..0x7F) | #308; routed by the shared classifier (§2.5) |
 | `"candidate_select_shift"` | 0/1, default 0; row of `candidate_select_key` | #308 |
+
+Shown count and exact-entry visibility are separate display options (`candidate_shown_max`, default 1, range 1..8; `candidate_show_exact`, default 0) defined in §11.2; they do not change the engine list or its `candidate_max` cap.
 
 Kinds are the two FE25 values, `completion` and `correction`. Lists are deduplicated by
 word and sorted by score; ties break on higher frequency, shorter key sequence,
@@ -567,11 +569,13 @@ yields an empty correction list when `T` is a valid lexicon word and sets the
 SUPPRESS_VALID_ACTIVE list bit. The measured false-offer figures (Rounds 1–5) are the
 share of offers whose top-1 entry is wrong; lower-ranked list entries can still be
 wrong when suppress-valid is off. **Margin:** `candidate_min_margin_milli` suppresses
-the list when top1−runner-up is below the threshold; default 0 (no policy
-suppression). The engine exposes score/margin; how many are shown and which key/tap
-selects remains #308. Frontend provisional default: show at most the list's top entry
-(the engine already applied the margin), never auto-apply, and never compute ranking
-or guards (FE2, ReqMode3).
+the list when the pre-truncation top1−runner-up margin (over the full live list of
+two or more candidates, before `candidate_max` truncation) is below the threshold;
+default 0 (no policy suppression). The engine exposes score/margin; how many are
+shown and which key/tap selects remains #308, with the shared display options in
+§11.2. Frontend provisional default: show at most `candidate_shown_max=1` entry from
+the returned list and hide the guarded exact typed entry (`candidate_show_exact=0`),
+never auto-apply, and never compute ranking or guards (FE2, ReqMode3).
 
 ### 6.2 Record features FE25 needs
 
@@ -582,19 +586,22 @@ the bounded ring and the reader. Canonical names are frozen once for API and fix
 | FE25 field | engine source |
 |---|---|
 | offer kind, cause class, first-error position | `candidate_kind` (`completion`/`correction`), `candidate_cause` (live enum in §2.2), `candidate_first_error` |
-| guard applied | `candidate_guard(i) | candidate_list_guard(l)` (bits: 1 `DIST0_FIRST_ACTIVE`, 2 `DIST0_FIRST_ENTRY`, 4 `SUPPRESS_VALID_ACTIVE`, disjoint; pinned in header/schema fixture) |
+| guard applied | mapped FE25 `gm` bits 0x0001/0x0002 from the engine guard/list bits (mapping in §11.2 and `docs/DESIGN-OFFER-RECORD.md` §467.1); the engine bits 1/2/4 are not copied raw and bit 4 is rejected by the record |
 | score features | `candidate_feature`: exactly `frequency`, `recent`, `context`, `edit_cost`, `distance0` (no alternate spellings); plus `candidate_score` and `candidate_margin` available for tuning |
 | model/rule version | `candidate_model_version` (empty `""` when no model loaded) |
 | offered reading | `candidate_text` (FE25 writer hashes it with the per-installation key; raw text is not stored) |
 | outcome and latency | frontend boundary state (choosing calls `candidate_choose`; dismissing/typing on leaves the list unused), timing around `refresh`/`choose`; engine embeds no clock |
 
-**Suppressed-valid empty list in FE25:** an empty list has no per-candidate offer row.
-When `refresh` returns 0 with `SUPPRESS_VALID_ACTIVE` set in `candidate_list_guard`,
-the frontend passes the list-level state to the FE25 writer, which records one
-list-level suppressed event with session/time/surface/layout/mode, model version,
-guard bit 4, and no offered hash or per-candidate outcome; the #428 schema fixture
-pins this row. Other empty results (no composing key, no data, stale/suspended) write
-no offer record.
+**Suppressed-valid empty list in FE25 (reconciled in §467.1 of the offer design):**
+an empty list has no per-candidate offer row. When `refresh` returns 0 with
+`SUPPRESS_VALID_ACTIVE` set in `candidate_list_guard`, schema-1 records no row and
+the frontend writes nothing (no offered candidate, no `oh`/`ok`/`rk`/`on` to fill);
+the state is observable only in memory as a diagnostic count. The earlier promise of
+a list-level suppressed event with guard bit 4 is withdrawn: `gm` accepts only
+0x0003, where suppress-when-valid is bit 0x0002 on an offered row, and no such row
+is produced by the current engine's empty suppress-valid list. Other empty results
+(no composing key, no data, stale/suspended) write no offer record either. A future
+list-level event would be a schema revision, not silent frontend invention.
 
 ## 7. Cost, failure modes, testing and dependencies
 
@@ -788,8 +795,218 @@ provider-absent baseline reproduction only, and with a personal provider live
 correction uses sign-constrained calibration or `b=0,d=0` so personal frequency/recent
 cannot hurt the score (§6.1); (4) `charlm`/`hybrid`/M2/M3 rankers are strictly offline
 evaluation-tool models with no core branches (§7.3); (5) a suppressed-valid empty list
-is recorded as one list-level FE25 event with guard bit 4 and no offered hash/outcome
-(§6.2); (6) `candidate_text` comes from stored lexicon text converted to output normal
-form, not replay (§2.2, §3.2); (7) the licence/AI-Hub ruling gate still precedes
+was recorded as one list-level FE25 event with guard bit 4 and no offered hash/outcome
+(§6.2) — **withdrawn by §11/§467.1: schema 1 writes no row for an empty suppressed
+list, and FE25 `gm` accepts only mapped bits 0x0001/0x0002**; (6) `candidate_text` comes
+from stored lexicon text converted to output normal form, not replay (§2.2, §3.2);
+(7) the licence/AI-Hub ruling gate still precedes
 `DATA_DIRS`/doctor CI confirmation with a small fixture (§4.3). Provider calibration
 semantics and struct copy/lifetime are stated in §5/§6.1.
+
+## 11. Frontend interface extensions (issue #467)
+
+Status: **design for #467 (shared FE24/FE25 interface gaps), 2026-12-20; no code,
+no requirement text and no ruling is changed here.** It is written against the
+merged core (#456) and record (#428) code at merge base `a024b80`. Record/schema,
+selected-pending, ring and ingest extensions live in
+`docs/DESIGN-OFFER-RECORD.md` §"Issue #467 interface extensions"; this section is
+the single home for the core candidate-model extensions and corrects the earlier
+§2.2/§2.3/§6.1/§6.2 claims where they disagreed with the merged implementation.
+Where an earlier normative sentence conflicts with this section, this section
+governs; the historical review-response tables (§9, §10) remain as history.
+
+### 11.1 Whole typed word and typed key count (append-only core accessors)
+
+Two append-only symbols are added to `libhunmin/include/hunmin.h` and implemented
+in `libhunmin/src/candidate.c`. The names and signatures below are final for
+#467:
+
+| symbol | contract |
+|---|---|
+| `const char *hunmin_buffered_preedit_candidate_typed_word(const hunmin_buffered_preedit *l)` | Whole composing typed word from word start to now, in the engine's commitment normal form (NFD conjoining jamo): delivered `client_prefix` + layer-held word (word-unit mode) or in-flight engine preedit (both modes), exactly the typed text rather than the judged/autoswitch display. Returns `""`, never NULL, when `l == NULL` or there is no current word text (before the first key and after word-state clear). |
+| `int hunmin_buffered_preedit_candidate_typed_key_count(const hunmin_buffered_preedit *l)` | Length of the layer's whole-word canonical key log from word start (including keys whose syllables are already in `client_prefix`), the same `L` used by `candidate_refresh` and the exact FE25 `ew`. Returns 0 for `l == NULL`, no word key, or an unreliable key log (`keys_bad`: FE18 Backspace visited the word, an ambiguous/uncanonicalizable key, or allocation failure). |
+
+**Construction and lifecycle.** The word text is the concatenation of the layer's
+`prefix` (text moved to the client by syllable commits, TSF `take_word()`, or a
+`word_cap` half-flush), the layer-held `word` buffer in `HUNMIN_COMMIT_AT_BOUNDARY`
+mode, and `hunmin_ic_preedit(l->ic)` for the in-flight syllable. In
+`HUNMIN_COMMIT_PER_SYLLABLE` the held `word` is empty and delivered syllables are
+already in `prefix`; in word mode completed syllables are in `word`. It never uses
+`build_preedit()`/judged display, because a judgement changes the rendered reading
+but not what the person typed. It must not rely on `display()`, which in syllable
+mode contains only the in-flight syllable and in word mode omits `client_prefix`.
+
+- `take_word()` moves the finished word from `word` into `prefix`; the accessor
+  therefore still returns the whole word after it (`prefix` + remaining held text
+  + preedit), and returns `prefix` when no held text remains.
+- A `word_cap` half-flush moves half of `word` into `prefix`; the accessor returns
+  the whole word (flushed half included), never just the flushed chunk.
+- FE18 Backspace: the accessor reflects the edited text currently held (prefix +
+  remaining word + preedit); `typed_key_count` returns 0 because the key log is
+  unreliable and `refresh` abstains.
+- Word state is cleared by `hm_cand_on_boundary` (called at word boundary/commit,
+  declined boundary key, symbol boundary), `hm_cand_on_reset`,
+  `hm_cand_on_external_text`, `hm_cand_on_layout_change` (layout/mode/language
+  change) and `hm_cand_on_choose_done` (after `candidate_choose`). After any of
+  those, both accessors return `""`/0. `take_word` and `word_flush_half` do not
+  clear the whole word.
+
+**Ownership and lifetime.** Both return values are owned by the layer (the string
+is an internal layer buffer, `const` borrowed). The string is valid until the next
+mutating layer call (`process_key`, `commit_word`, `take_word`, `choose`, `reset`,
+`external_text`, `toggle_language`, layout/mode change); it is never NULL. A
+frontend passes the borrowed pointer transiently to the FE25 writer for hashing
+and must not store it or free it; option changes that do not mutate word text do
+not alter the string's content but follow the same layer-lifetime rule. No new
+allocation is exposed to the caller, no raw text is retained by the engine or the
+writer after the hash.
+
+**Canonical form for FE25 hashing.** The accessor returns the engine's commitment
+normal form (NFD conjoining jamo), like `candidate_text` and layer display. The
+FE25 canonical hash input is `NF(s) = hunmin_text_precompose(s)` applied to that
+form: complete modern L+V(+T) sequences become precomposed NFC Hangul syllables;
+incomplete trailing L/V jamo, archaic/compatibility jamo, fillers, non-Hangul and
+malformed bytes are copied unchanged; `NF(NFC) = NFC` and `NF` is idempotent. The
+shared C and Kotlin writers apply `NF` exactly once to every word hash payload
+(`oh`, `th`, `ph`, `fh`) before HMAC, so a frontend passes `candidate_typed_word`
+(NFD) or its observed final word without normalising privately and both writers
+produce the same token. Full rules, fixture vectors and compatibility are in
+`docs/DESIGN-OFFER-RECORD.md` §467.1.
+
+**Final-word capture point before clear.** Because the accessors return `""` after
+word-state clear, the frontend captures the observed final word **before** any
+call that can clear or move the word state, and must never read it after a clear
+and treat `""` as an observed empty final word:
+
+| frontend call | capture rule |
+|---|---|
+| `hunmin_buffered_preedit_commit_word(l)` | call `candidate_typed_word(l)` before it; its returned commit is the delivered word in word mode but not a reliable whole-word source in syllable mode |
+| `process_key` on a declined key / space / enter / symbol boundary | snapshot `candidate_typed_word(l)` before `process_key`; use that snapshot as the observed final word for FE25 settlement |
+| `process_key` on FE18 Backspace | snapshot after the key (text reflects the edit); if the edit emptied the composing word, `""` is the observed final word and is passed explicitly |
+| TSF interim `take_word()` | no pre-capture needed for the whole word (prefix grows, accessor still returns whole word); capture before a following focus `reset` |
+| `word_cap` half-flush inside `process_key` | accessor after the key returns the whole word including the flushed half; capture at the boundary/claim that ends the word |
+| `candidate_choose` | selection outcome's final word is the chosen candidate (`candidate_text(i)` in commitment form); snapshot the typed word beforehand only if the same round can still be abandoned; `choose` clears word state |
+| `reset`, `external_text`, `toggle_language`, layout/mode change | capture before; after the call both accessors are `""`/0 |
+
+The FE25 `ph` (preceding committed word) field remains optional and omitted: #467
+adds no `candidate_prev_word` accessor (a later design can add one append-only if a
+measurement needs it). The layer's existing two-word context ring is unchanged.
+
+**ABI acceptance.** Both symbols are appended to
+`libhunmin/tests/abi/symbols.txt` deliberately with #467 (FE15), using the
+`nm --defined-only -g ... | awk ... | grep '^hunmin_'` extraction; no existing
+signature changes, no layout id appears anywhere, and no `_`/layout branch is added.
+
+**Tests (ctest, tier A, `candidate-model-test` plus a fixture/vector test):**
+- word mode, syllable mode after delivered syllables, TSF interim `take_word`, and
+  `word_cap` half-flush: `typed_word` equals the whole typed word, not `display()`;
+  `typed_key_count` equals the full `word_keys` length across delivered prefix and
+  held remainder (including an omitted-final-key case where `first_error == ew`);
+- after boundary/`commit_word`/`choose`/`reset`/`external_text`/`toggle_language`
+  /layout change: both return `""`/0; NULL layer safe; borrowed string does not
+  survive a mutating call;
+- after Backspace: key count 0 and refresh 0; after Backspace delete-all clears the
+  composing word, a new word offers candidates again (the `keys_bad` clear fix in
+  §11.3);
+- final-word capture on syllable/interim/word_cap paths: an offer whose round ends
+  unchanged settles `dismissed`, a changed final word settles `retyped` with `fh`,
+  and the display-only fallback (which would hash/pass only the held span) fails;
+- NF parity: NFD `typed_word` and NFC fixture word hash equal; incomplete trailing
+  jamo unchanged; existing precomposed fixture lines unchanged.
+
+### 11.2 Margin, maximum and display count
+
+**Corrected `candidate_margin` contract.** In the merged implementation the
+margin is computed after guard reordering and prefix filtering from the full live
+list `ln` **before** `candidate_max` truncation:
+
+- `ln == 1` → `+INFINITY`;
+- `ln >= 2` → `(score[0] - score[1]) + calibration margin_offset` when a provider
+  is active, otherwise `score[0] - score[1]`;
+- `ln == 0`, or a margin-suppressed refresh → `NAN`.
+
+Therefore `candidate_max = 1` does **not** make the engine margin `+INFINITY` when
+two or more live candidates exist: it truncates the returned list to one entry
+while the margin still measures the pre-truncation runner-up. The margin threshold
+`candidate_min_margin_milli` is also evaluated on the pre-truncation list with
+`ln >= 2`; with one live candidate the `+INFINITY` margin is never suppressed by
+the threshold. The `hunmin.h` comment ("+INFINITY for one candidate") and the
+design table in §2.2 must say "one live candidate before `candidate_max`
+truncation"; the rationale "candidate_max=1 makes margin +INFINITY" must not be
+used to justify keeping `candidate_max=5`.
+
+**Engine count vs shown count.** `candidate_count(l)` remains the engine list size
+after truncation (0..`candidate_max`; default 5, hard cap 16), and
+`candidate_text(i)`/`candidate_kind(i)`/... index that list. Shown count is a
+separate presentation parameter, exposed on the same per-layer integer option
+vocabulary so all frontends and #308 agree without code changes:
+
+| option | values / provisional default | effect |
+|---|---|---|
+| `"candidate_shown_max"` | 1..8, default 1; reject 0 and >8 | maximum shown candidates per round; 8 matches FE25 `on` 1..8 |
+| `"candidate_show_exact"` | 0/1, default 0 | 0 hides an entry carrying engine `DIST0_FIRST_ENTRY` (the exact typed word kept by the guard); 1 shows it |
+
+Both options are display-only: `set_option`/`get_option` accept them, they do not
+invalidate the engine list or its generation, and they do not change
+`candidate_count` or `candidate_score`. A frontend may expose a per-surface config
+row that writes these layer options; the effective shown list is computed once:
+
+1. start from engine entries `0..candidate_count-1` (already sorted/guarded);
+2. if `candidate_show_exact == 0`, skip entries whose `candidate_guard(i)` has
+   `HUNMIN_CANDIDATE_GUARD_DIST0_FIRST_ENTRY`;
+3. take the first `candidate_shown_max` remaining entries;
+4. `on` = number taken (1..8; if 0, hide the surface and write no offer record),
+   `rk` = position in this shown list (0..`on`-1), while the frontend keeps the
+   shown-rank→engine-index map for `candidate_choose` and presentation ids.
+   Setting `candidate_shown_max` larger than `candidate_max` simply yields the
+   available entries. The hidden exact entry is not offered and writes no record
+   (optional `not-shown` recording remains schema-allowed but is not required).
+
+The provisional defaults (shown 1, exact hidden 0) are not a #308 ruling; #308 may
+change them through configuration/data/UI. `candidate_shown_max` and
+`candidate_show_exact` are shared option names, not per-frontend reimplementations;
+all three frontend designs read the same options.
+
+**Tests:** margin with two or more live candidates is finite and identical for
+`candidate_max=1` and `candidate_max=5` (truncation does not change the pre-list
+top-2); one-live-candidate margin is `+INFINITY`; empty/suppressed margin is `NAN`;
+margin suppression uses pre-truncation `ln`; option validation (0/9/negative
+rejected), get/set, and no list invalidation for display options; shown-list
+mapping with exact hidden/shown and `candidate_shown_max` values 1..8, including
+the all-filtered empty presentation; engine count unchanged by display options.
+
+### 11.3 Merged core changes, tests and remaining rulings
+
+Code/test changes required by this design (not implemented by the design task):
+
+- `libhunmin/include/hunmin.h`: declare `candidate_typed_word` and
+  `candidate_typed_key_count`; correct the `candidate_margin` comment to the
+  pre-truncation contract; document the two display option names at the option
+  section. No existing declaration changes.
+- `libhunmin/src/candidate.c`: build/own the typed-word buffer from `prefix`,
+  `word` and `ic` preedit; return `word_keys` count/bad-log 0; compute/keep margin
+  semantics as already implemented (no change to margin math); add
+  `candidate_shown_max`/`candidate_show_exact` option parsing/getters (no list
+  invalidation); keep `candidate_max` 1..16 and existing guards; clear
+  candidate word state (`keys_bad` too) when FE18 Backspace empties the composing
+  word (reported by #462 validation; add the delete-all-then-new-word test).
+- `libhunmin/src/buffered_preedit.c`: no new word storage; the accessor reads the
+  existing `prefix`/`word`/preedit; ensure the capture points above are reachable
+  without changing composition behaviour.
+- `libhunmin/tests/abi/symbols.txt`: append both accessor symbols deliberately.
+- `libhunmin/tests/candidate-model-test.cpp`: the §11.1/§11.2 tests above
+  (word/syllable/interim/word_cap accessor, final-word capture, margin/max, display
+  options, Backspace delete-all).
+- `tools/ci-time-budget.sh build` measured before registering any new test
+  (prefer adding cases to the existing candidate-model test target, no new
+  `add_test` unless required).
+- Record-side changes (schema/NF/fixture/ring/ingest) are in
+  `docs/DESIGN-OFFER-RECORD.md` §467.4; frontend wiring changes remain in
+  #461/#462/#463.
+
+Remaining maintainer rulings (not decided here): **#308** show/select policy
+(values of shown count, exact-entry visibility, margin threshold, selecting key
+and UI); **B11 licence/AI-Hub provenance** (no candidate artifact committed,
+installed or packaged until ruled, §4.1); requirement text (unchanged; #467 is
+mechanism); optional `candidate_prev_word`/`ph` is not added; radius-2 remains out
+of scope (§8).

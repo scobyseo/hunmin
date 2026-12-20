@@ -39,7 +39,7 @@ fixture pins canonical bytes, field caps and the measured maximum line length.
 | `llay` | string(1–31) | optional | Latin layout id; omitted when none |
 | `mode` | string | `hangul` \| `latin` | logged mode at offer |
 | `ok` | string | `completion` \| `typo` | offer kind |
-| `cause` | string | see §1.3 | typo cause class; `none` for completion |
+| `cause` | string | see §1.3 | typo cause class (`insertion` added by §467.1); `none` for completion |
 | `eu` | string | `none` \| `key` \| `syllable` | first-error position unit |
 | `ei` | number | uint8 0..254; `255` iff `eu=none` | 0-based first-error index |
 | `ep` | string | `none` \| `start` \| `middle` \| `late` | derived first-error place (§1.3) |
@@ -96,10 +96,13 @@ set and caps above; no other escaping is permitted.
 `kept`: the chosen record stays `pending` with `sd` set to offer→selection
 (selected-uncommitted), and the round's other records become `not-chosen` with
 `dt` = offer→selection. The whole round remains unconsumed by ingest while any
-member is `pending`. At the word boundary (word commit/space/focus change/session
-end) a selected-uncommitted record becomes `kept` with `dt` = offer→word boundary
-and `sd` preserved; an unselected pending round is settled `dismissed` or
-`retyped` from the observed final word hash. If BackSpace removes/reverts a
+member is `pending`. At a reached word boundary (word commit/space, or a focus
+change that flushes/delivers the word) a selected-uncommitted record becomes
+`kept` with `dt` = offer→word boundary and `sd` preserved; an unselected pending
+round is settled `dismissed` or `retyped` from the observed final word hash
+(`unknown` when the final word was not observed). **Session end/process loss is
+not a word boundary:** a still-pending record (selected or unselected) settles
+`unknown` with `sd` preserved if selected (§467.2). If BackSpace removes/reverts a
 selected-uncommitted candidate before the word boundary, the pending record
 becomes `backspace-undone` with `dt` = offer→undo press and `sd` preserved;
 `not-chosen` records stay `not-chosen`. A mode switch before settlement settles
@@ -107,8 +110,9 @@ selected-uncommitted as `mode-switched` with `sd` preserved and unselected
 `pending` as `mode-switched`; a secure-field transition settles the pending record
 from the previous field (selected or not) as `unknown` with `sd` preserved if a
 selection had occurred and no `fh`, then suppresses recording. A newer offer round
-is a boundary for the previous round: it settles it first (selected-uncommitted
-becomes `kept` at that boundary) using the current word state. Selection followed
+is a boundary for the previous round: it settles it first using the current word
+state, and frontends pass an observed final word explicitly before writing so the
+outcome is `dismissed`/`retyped` rather than `unknown` (§467.2). Selection followed
 by BackSpace *after* the word boundary committed the word is a new round/event,
 not an undo of the settled `kept` record. `dt` is final-outcome latency (to word
 boundary for `kept`); `sd` is selection latency; ingest must not train `kept`
@@ -133,28 +137,34 @@ never enters dismissed/negative state.
 
 **Cause/position `cause`**: `none`, `physical-neighbour`,
 `transposition-rollover`, `rare-key-recall`, `omission`, `doubling`,
-`onscreen-neighbour`, `digit-in-word`, `space-in-word`, `unknown`. Precedence:
-`digit-in-word` and `space-in-word` win over neighbour classes when a digit or a
-space splits the word on dubeolsik; otherwise the surface's neighbour class
-applies; any unclassifiable typo is `unknown`. `ed` counts edit operations in the
-winning candidate (replacement, insertion, omission, duplication or adjacent swap
-each cost one; `transposition-rollover` is `ed=1`).
+`onscreen-neighbour`, `digit-in-word`, `space-in-word`, `unknown`, `insertion`
+(extended by #467, §467.1; appended last so existing calibration indices 0..9 do
+not move). Precedence: `digit-in-word` and `space-in-word` win over neighbour
+classes when a digit or a space splits the word on dubeolsik; otherwise the
+surface's neighbour class applies; any unclassifiable typo is `unknown`. `ed`
+counts edit operations in the winning candidate (replacement, insertion, omission,
+duplication or adjacent swap each cost one; `transposition-rollover` is `ed=1`).
 
 **Unit rules**: `physical-neighbour`, `transposition-rollover`, `rare-key-recall`,
-`omission`, `doubling`, `onscreen-neighbour`, `digit-in-word` use `eu=key` with
-`ei` the 0-based index in the typed key/cap sequence of the word and `ew` the
-typed key count (for `space-in-word` the space counts as a boundary, not a key
-index). `space-in-word` uses `eu=syllable`, `ei` the 0-based syllable index at
-which the boundary split the word and `ew` the intended word's syllable count.
+`omission`, `doubling`, `onscreen-neighbour`, `digit-in-word`, `insertion` use
+`eu=key` with `ei` the 0-based index in the typed key/cap sequence of the word and
+`ew` the typed key count (for `space-in-word` the space counts as a boundary, not
+a key index). `space-in-word` uses `eu=syllable`, `ei` the 0-based syllable index
+at which the boundary split the word and `ew` the intended word's syllable count.
 `cause=unknown` may use either unit or `eu=none`; a known typo cause never has
-`eu=none`. `ep` derived: `ei==0` ⇒ `start`; `ei==ew-1` and `ei>0` ⇒ `late`;
-otherwise `middle`; one unit is `start`. Consistency rules, all reader-rejected:
-`ok=completion` ⇒ `cause=none, eu=none, ei=255, ep=none, ew=0, ed=0`;
-`ok=typo` ⇒ `cause` in the typo set (not `none`), `ed` 1–2 or 255, `ew>0` when
-`eu!=none`, `ei<ew`, `ep` equal to the derived value; `eu=none` ⇒ `ei=255,
-ew=0, ep=none`; `typo` with known cause ⇒ `eu!=none` and `ed` 1–2. `gm` is
-allowed on completion and typo alike (the guard applied is recorded whatever
-the offer kind; 0 means no guard); `gm`/`fm` unknown bits rejected.
+`eu=none`. `ep` derived: `ei==0` ⇒ `start`; `ei>=ew-1` and `ei>0` ⇒ `late`;
+otherwise `middle`; one unit is `start`. End-of-word omission/doubling positions
+defined by #467 (§467.1): for `cause=omission` or `cause=doubling`, `ei` may
+equal `ew` (the omitted/duplicated key belongs after the last typed key), with
+`ep=late`; every other cause keeps `ei<ew`. Consistency rules, all
+reader-rejected: `ok=completion` ⇒ `cause=none, eu=none, ei=255, ep=none, ew=0,
+ed=0`; `ok=typo` ⇒ `cause` in the typo set (not `none`), `ed` 1–2 or 255, `ew>0`
+when `eu!=none`, `ei<=ew` only for `omission`/`doubling` and `ei<ew` otherwise,
+`ep` equal to the derived value; `eu=none` ⇒ `ei=255, ew=0, ep=none`; `typo`
+with known cause ⇒ `eu!=none` and `ed` 1–2. `gm` is allowed on completion and
+typo alike (the guard applied is recorded whatever the offer kind; 0 means no
+guard), uses the mapped record bits defined in §467.1, and `gm`/`fm` unknown bits
+are rejected.
 
 **Feature scales and sentinels.** `fq/cx/kf/sc` are signed int32 in micro-units
 (1,000,000 = 1.0; range ±2147.483648) copied verbatim from the engine; `ec` is
@@ -278,18 +288,29 @@ Android `allowBackup="false"` regression.
 
 ## 3. Bounded ring: layout, sizing, ingest and crash safety
 
+**Size/timer revision (issue #467, §467.3).** The merged code uses `RING_SLOTS =
+512` and `INGEST_TIMER_MS = 60000`; §467.3 changes the ring to schema 2 with
+`RING_SLOTS = 1024` (1,048,832 bytes = 1.0 MiB ring, ~1.51 MiB with state) and
+the timer to 15,000 ms after measuring the ~95 % offer rate. Every formula below
+reads `RING_SLOTS`/`INGEST_TIMER_MS`; the concrete 512/60 s numbers in this
+section describe schema 1 and are superseded by §467.3. Header offsets 0..127 are
+unchanged except offset 68 is used in schema 2 for `dropped_old_schema` (see
+§467.3).
+
 **Byte layout (little-endian throughout).** File = two 128-byte headers at
-offsets 0 and 128, then `RING_SLOTS = 512` slots of `SLOT_BYTES = 1024` starting
-at offset 256; total 256 + 524,288 = 524,544 bytes (512.25 KiB). Header A is the
-primary slot; headers alternate positions with increasing `generation`. Exact
-header bytes (identical layout at offset 0 and 128):
+offsets 0 and 128, then `RING_SLOTS` slots of `SLOT_BYTES = 1024` starting at
+offset 256. In schema 1 (merged) `RING_SLOTS = 512`, total 256 + 524,288 =
+524,544 bytes (512.25 KiB); in schema 2 (#467) `RING_SLOTS = 1024`, total
+1,048,832 bytes (1.0 MiB). Header A is the primary slot; headers alternate
+positions with increasing `generation`. Exact header bytes (identical layout at
+offset 0 and 128):
 
 | offset | size | type | field |
 |---:|---:|---|---|
 | 0 | 8 | ASCII | magic `HUNROF01` |
-| 8 | 2 | u16 | schema = 1 |
+| 8 | 2 | u16 | schema = 2 (schema 1 legacy) |
 | 10 | 2 | u16 | header_bytes = 128 |
-| 12 | 2 | u16 | slot_count = 512 |
+| 12 | 2 | u16 | slot_count = 1024 (schema 1: 512) |
 | 14 | 2 | u16 | slot_bytes = 1024 |
 | 16 | 4 | u32 | generation (incremented on every header write) |
 | 20 | 8 | u64 | write_seq (highest allocated seq; 0 = empty) |
@@ -300,18 +321,20 @@ header bytes (identical layout at offset 0 and 128):
 | 48 | 4 | u32 | dropped_corrupt |
 | 52 | 8 | bytes | key_id = first 8 bytes of HMAC `offer1:key-id` (same bytes as record `ki` hex and state `key_id`) |
 | 60 | 8 | u64 | last_wall_ms (max wall time seen; clamp for expiry/decay) |
-| 68 | 56 | bytes | reserved zero |
+| 68 | 4 | u32 | dropped_old_schema (schema 2; reserved zero in schema 1; §467.3) |
+| 72 | 52 | bytes | reserved zero |
 | 124 | 4 | u32 | header_crc32 over bytes 0..123 |
 
-**Slot framing.** Slot index is `(seq-1) % 512`. Bytes 0..1022 hold the canonical
-line (ASCII, max 1023 bytes) right-padded with ASCII space (`0x20`); byte 1023 is
-`\n` (`0x0A`). An unused slot is 1024 zero bytes. A valid slot requires: first
-byte `{`; valid canonical JSON/CRC per §1.1; `seq` in range; slot index matches
-`(seq-1) % 512`; `ki` equals the 16 lowercase hex chars of header `key_id`. Otherwise it is torn/stale/foreign
+**Slot framing.** Slot index is `(seq-1) % RING_SLOTS` (1024 in schema 2; 512 in
+legacy schema 1). Bytes 0..1022 hold the canonical line (ASCII, max 1023 bytes)
+right-padded with ASCII space (`0x20`); byte 1023 is `\n` (`0x0A`). An unused slot
+is 1024 zero bytes. A valid slot requires: first byte `{`; valid canonical
+JSON/CRC per §1.1; `seq` in range; slot index matches `(seq-1) % RING_SLOTS`;
+`ki` equals the 16 lowercase hex chars of header `key_id`. Otherwise it is torn/stale/foreign
 and ignored, incrementing `dropped_corrupt` when a header update is next possible.
 Padding is outside CRC coverage and stripped before canonical round-trip.
 
-**Size justification (multi-candidate corrected).** Sizing counts **candidate
+**Size justification (schema 1, superseded by §467.3).** Sizing counts **candidate
 records**, not rounds. At the measured public proxy (0.16 %–5.2 % of keystrokes,
 `engine-measured` in `docs/INTENT-RANKING.md` §5) 5,000 keys/hour × 5.2 % ≈ 260
 rounds/hour (~4.3/min); with worst-case `on=8` that is 2,080 records/hour
@@ -356,7 +379,7 @@ past an unsettled round without accounting for it.
 switch; (5) selection (it ingests earlier settled rounds; the
 selected-uncommitted round itself waits for its word boundary); (6) secure-field
 entry (settle pending to `unknown`, then ingest); (7) session end/unload; (8) the
-60 s timer while the runtime is alive (fcitx5/IBus timer, Android service handler;
+timer while the runtime is alive (§467.3: 15 s) (fcitx5/IBus timer, Android service handler;
 TSF is boundary-only and has no timer). OFF or a secure field suppresses timer
 ingest; TSF relies on triggers 1–7.
 
@@ -403,10 +426,12 @@ loss and is reported as a process diagnostic, not silently called zero.
 State version conflicts cannot occur under the lock; a cached engine query view
 is refreshed when the on-disk `state_version` changes (off key path).
 
-**Migration.** Schema 1 is the only accepted ring schema. Encountering a newer
-schema leaves the file untouched, disables writer, ingest and personalization
-until an explicit reset removes it; an older schema is dropped at open and
-counted. `key_id` mismatch discards stale ring/state and starts a fresh epoch
+**Migration.** Schema 1 was the only accepted ring schema before #467; §467.3
+introduces schema 2 (1024 slots) and defines the exact schema-1 handling: a newer
+schema leaves the file untouched and disables writer, ingest and personalization
+until an explicit reset removes it; an older schema is dropped at open and counted
+(`dropped_old_schema`); the reader tool still accepts a schema-1 ring image for
+reporting. `key_id` mismatch discards stale ring/state and starts a fresh epoch
 under the current key. No migration converts hashes across key epochs.
 
 ## 4. Shared session, writers, fixture and reader
@@ -560,7 +585,7 @@ Tables start at 256, in this order:
 | prefixes | 131,328 | 4096 × 28 | 16-byte hash, int32 weight Q16.16, u64 last_seq |
 | MRU | 246,016 | 512 × 24 | 16-byte hash, u64 last_seq (ordered by last_seq; older = smaller) |
 | keys | 258,304 | 256 × 24 | 8-byte layout digest, u16 key code, u16 flags (bit0 occupied), int32 weight Q16.16, u64 last_seq (key_press_seq) |
-| calibration | 264,448 | 64 × 12 | three int32 Q16.16 weights (shown, kept, undo); index `surface*20 + kind*10 + cause` (surface 0 physical,1 onscreen; kind 0 completion,1 typo; cause in §1.3 order 0..9); slots 40..63 zero |
+| calibration | 264,448 | 64 × 12 | three int32 Q16.16 weights (shown, kept, undo); causes 0..9 keep index `surface*20 + kind*10 + cause` (surface 0 physical,1 onscreen; kind 0 completion,1 typo; cause in §1.3 order); `insertion` (index 10, §467.1) uses slots `40 + surface*2 + kind` (40..43); slots 44..63 zero |
 | window | 265,216 | 50 × 8 | byte 0 outcome code (0 empty, 1 kept, 2 selected-undone, 3 dismissed, 4 retyped), bytes 1..7 zero; circular history of the last 50 decided rounds |
 
 One snapshot is 265,616 bytes; two snapshots plus the 524,544-byte ring total
@@ -702,10 +727,12 @@ REQ-MAP implementation/verified-by cells (currently `none`).
 
 ## 8. Open questions
 
-1. **Live offer-rate sizing (N8).** With #461–#464 producers, record offer
-   rounds/hour, candidates per round (`on`), boundary gaps (especially TSF) and
-   timer firing rates; use those to fix ring size (currently 512 slots proposal),
-   1 h age bound and 60 s timer. Until then 1-candidate default is conservative.
+1. **Live offer-rate sizing (N8; resolved by #467 §467.3, measurement remains).**
+   The measured ~95 % offer rate makes 512 slots fill in ~6.5 min at 5,000 keys/h
+   and `on=1`; §467.3 chooses ring schema 2 with 1024 slots (1.0 MiB), a 15 s
+   timer, and the FE25 ingest sink/provider contract. Live producer runs still
+   record offer rounds/hour, `on`, boundary gaps and timer firing rates for #464
+   to challenge the sizing, 1 h age bound and timer if measurements differ.
 2. **Show/select policy (#308).** Whether a round shows 1..8 candidates and
    whether multi-candidate settlement is per-round or per-candidate; the schema
    uses the conservative round protocol of §1.2 pending that ruling.
@@ -751,3 +778,454 @@ no blocking disagreement remains.
 | **B6** key_id contradiction and clarifications | §3 ring header offset 52 now defines `key_id` as the first 8 bytes of HMAC `offer1:key-id`, identical to record `ki` hex and state header offset 48; fixture requires all three to agree. `gm` is allowed on completion records too (no forced zero); `mr` outside the 500-word window is canonically bit-clear + `4294967295` (no larger-age representation); key-code namespace defined per `lay` (physical: low 16 bits of `hunmin_key_event.base` for text keys; onscreen: 0-based keycap index in keypad model order). |
 | **FE25 data protocol / time split** | §5 restores the data-protocol and Correction 2 statement: ring/state are personalization data, not training/evaluation data; existing key log is reference/evaluation only, never training and never read by ingest; training on public/new data; evaluation on a `wt`-separated later slice never trained on; adaptive improvement measured per version against OFF/previous/majority with the named metrics and rollback; §7 adds an adaptive/time-split verification row. |
 | **Non-blocking notes** | Windows `MoveFileEx` replace only after lock confirms no valid key; canonical ISO/µs→ms floor conversion stated and key-log `t` stays ms; append slot-before-header crash loss bounded to the last uncommitted offer; all records older than 1 h (pending or final) expire and are never ingested; backward-clock expression uses `effective_now = max(last_wall_ms, current_wall_ms)`; IBus password marker noted for exact-constant verification; ingest/semantics/state test rows updated for selected-uncommitted, round wait, window and time split. |
+
+## Issue #467 interface extensions (schema, lifecycle, ring and ingest)
+
+Status: **design for #467 (shared FE24/FE25 interface gaps), 2026-12-20; no code,
+no requirement text and no ruling is changed here.** It is written against the
+merged record code (#428) and core (#456) at merge base `a024b80`; the core
+candidate-model contract (typed-word/key-count accessors, margin/max, shared
+display options) lives in `docs/DESIGN-CANDIDATE-MODEL.md` §11. Where §1.2, §1.3,
+§3, §4 or §5 conflicts with this section, this section governs; the earlier
+review-response tables remain as history.
+
+### 467.1 FE25 schema extension: `insertion`, end position, `gm`, suppressed-valid, NF
+
+**Cause enum (`cause`) and calibration index.** Add one live typo cause,
+`insertion` (an extra typed key was deleted to reach the candidate), appended
+**last** in the enum order so the existing ten cause indices do not move:
+
+| index | cause word |
+|---:|---|
+| 0 | `none` |
+| 1 | `physical-neighbour` |
+| 2 | `transposition-rollover` |
+| 3 | `rare-key-recall` |
+| 4 | `omission` |
+| 5 | `doubling` |
+| 6 | `onscreen-neighbour` |
+| 7 | `digit-in-word` |
+| 8 | `space-in-word` |
+| 9 | `unknown` |
+| 10 | `insertion` |
+
+`insertion` is a known typo cause: `ok=typo`, `eu=key` (like the other key-unit
+causes), `ei` = 0-based index of the removed/extra typed key in `T` (`0 <= ei <
+ew`; an extra typed key always exists), `ew` = typed key count, `ed` 1–2 (live
+radius 1 emits `ed=1`), `ep` derived by the normal rule. It never uses
+`eu=syllable` or `eu=none`. Cause precedence and `ed` wording stay as §1.3.
+
+**State calibration index implication.** The fixed 64-entry calibration table
+(offset 264,448, 265,616-byte state schema 1) must not reinterpret existing
+snapshots. Keep the old index for causes 0..9 unchanged
+(`surface*20 + kind*10 + cause`, covering slots 0..39) and map the new cause 10
+to the formerly unused tail: `index = 40 + surface*2 + kind` (40 physical
+completion, 41 physical typo, 42 onscreen completion, 43 onscreen typo). Slots
+44..63 remain zero. Thus state schema stays 1, no snapshot migration is needed,
+old snapshots decode with the same meaning, `offer_state_calibration(st, surface,
+kind, cause, ...)` keeps 0..9 and accepts 10 for insertion (with the mapping
+above), and `cause_index` maps `insertion` to 10. Tests pin: old snapshot bytes
+decode and query unchanged; an ingested `insertion` record increments only slot
+41 (physical typo) or 43 (onscreen typo); slots 40/42 and 44..63 stay zero;
+old indices 0..39 are not written by insertion.
+
+**End-of-word omission/doubling position (`ei == ew`).** The engine's live
+`candidate_first_error` for an omitted intended key is the insertion point
+0..`len(T)`, and the doubling variant (an omitted intended key identical to a
+neighbouring key) has the same insertion-point range. With `ew = typed key count`
+(`candidate_typed_key_count`, DESIGN-CANDIDATE-MODEL §11.1), an omitted final key
+has `ei == ew`, which the merged `ei < ew` rule rejected. New precise rule:
+
+- `cause=omission` and `cause=doubling` with `eu=key` may have `ei == ew`, meaning
+  the missing/duplicated key belongs after the last typed key (no key index
+  exists; `ew` stays the typed key count, not the intended length).
+- `ep` derivation becomes: `ei == 0` ⇒ `start`; else `ei >= ew - 1` and `ei > 0`
+  ⇒ `late`; otherwise `middle`. So `ei == ew` (and `ei == ew-1`) is `late`; `ew=1`
+  and `ei=1` is `late`; one unit with `ei=0` is `start`.
+- All other causes (including `unknown` with `eu=key`, `substitution`,
+  `transposition-rollover`, `rare-key-recall`, `onscreen-neighbour`,
+  `digit-in-word`, `insertion`) keep `0 <= ei < ew`. `ei > ew` is rejected for
+  every cause.
+- C (`offer_schema.c`), Python (`tools/offer_schema.py`), Kotlin
+  (`OfferRecordWriter.kt`), reader validation, and fixtures implement the same
+  branch. No engine `first_error` contract change is needed; `candidate_first_error`
+  keeps 0..len(T).
+
+**Guard field `gm` (resolves docs-vs-writer mismatch).** The FE25 record field is
+the mapped record mask, not the engine guard value:
+
+- FE25 `gm` accepts only `0x0001` (distance-0-first applied) and `0x0002`
+  (suppress-when-valid applied); other bits rejected (`GM_BITS = 0x0003` in C and
+  Python, same in Kotlin/fixture).
+- Engine values are a different namespace: `HUNMIN_CANDIDATE_GUARD_DIST0_FIRST_ACTIVE
+  = 1`, `DIST0_FIRST_ENTRY = 2`, `SUPPRESS_VALID_ACTIVE = 4`.
+- Mapping for an offered row: `gm = 0; if ((candidate_guard(i) & 2) ||
+  (candidate_list_guard(l) & 1)) gm |= 0x0001; if (candidate_list_guard(l) & 4)
+  gm |= 0x0002;`. Never OR/copy raw engine bits (bit 4 would fail validation).
+  With the current engine, list bit 1 marks all offered rows of a guarded round
+  with `0x0001`; `0x0002` can appear on a row only if a producer marks
+  suppress-valid on an offered candidate (the current suppress-valid refresh is
+  empty and writes no row, below). Completion and typo rows both allow `gm`.
+- `docs/DESIGN-CANDIDATE-MODEL.md` §2.2/§6.2 is corrected to this mapping;
+  fixture/vector and C/Python/Kotlin tests pin `gm=0`, `0x0001`, `0x0002`,
+  `0x0003`, and rejection of bit `0x0004`.
+
+**Suppressed-valid list-level event (resolves core promise vs writer).** Schema 1
+has one row shape per shown candidate and requires `ok`, `cause`/`eu`/`ei`/`ep`/
+`ew`/`ed`, `oh`, `rk`, `on`, `shown=1`; a list-level suppressed event with no
+offered candidate cannot be encoded, and the merged writer has no entry point for
+one. Resolution: **schema 1 records nothing for a suppressed-valid empty list.**
+When `refresh` returns 0 with `SUPPRESS_VALID_ACTIVE` set, the frontend hides its
+surface and writes no row; it may keep a process-local diagnostic count
+(`refresh==0 && (list_guard & 4)`) reported beside, not inside, the ring report,
+for coverage. The earlier promise in DESIGN-CANDIDATE-MODEL §6.2 of a list-level
+row carrying guard bit 4 is withdrawn (bit 4 is not a valid `gm` value). `gm`
+bit `0x0002` remains accepted for a future row-level/future-schema use; logging
+suppressed-valid events in the record would need a schema revision (new shape or
+`oc`/row kind) with fixture/C/Kotlin/reader updates and is not part of #467.
+
+**Canonical hash normal form `NF`.** The merged design said "exact UTF-8 of the
+engine's string with no normalisation" while the fixture words are precomposed
+and engine `candidate_text`/`typed_word`/layer text is NFD conjoining jamo. Pin
+one normal form for all four word hash payloads (`oh`, `th`, `ph`, `fh`):
+
+- `NF(s) = hunmin_text_precompose(s)` (C) and the same modern-jamo composition in
+  Kotlin: complete modern L+V(+T) conjoining jamo become precomposed Hangul
+  syllables (NFC for Hangul); incomplete trailing L/V jamo, archaic jamo,
+  compatibility jamo, fillers, non-Hangul and malformed bytes are copied
+  unchanged; no case folding; `NF(NFC) = NFC`; `NF` is idempotent. `NF` never
+  decomposes; it only composes modern jamo.
+- Compute `payload = NF(raw_utf8)` before HMAC `label || 0x00 || payload` for the
+  domains `offer1:word` (`oh`, `ph`, `fh`) and `offer1:prefix` (`th`). The C
+  writer applies `NF` inside `hunmin_offer_make_record` and in the `final_word`
+  hashing of `hunmin_offer_session_round_boundary`/`settle`; the Kotlin writer
+  applies the identical function in `buildRecord`/`settle`/`roundBoundary`.
+  Frontends pass the accessor's NFD string (or observed final word) unchanged;
+  no frontend-private normalisation and no double NF. `offer_hash_key/layout/
+  model` are unchanged.
+- Existing fixture words are already NFC and are fixed points of `NF`, so all
+  existing positive canonical lines, CRCs and HMAC vectors stay byte-identical.
+  Add fixture vectors with an NFD/NFC pair asserting equal `oh`/`th`/`fh`
+  tokens and canonical line as the NFC case, plus an incomplete trailing jamo
+  (kept unchanged) and a mixed non-Hangul/incomplete case; C, Kotlin and Python
+  tests reproduce them. This also makes `th` comparison in `round_boundary`
+  correct when a typed word and final word are presented in different forms.
+
+**Compatibility and migration.**
+
+- **Record version stays `v = 1`.** The field set, order, types and canonical
+  bytes are unchanged; the extension adds one enum value and relaxes one
+  position bound. New readers accept all old records unchanged (old cases are a
+  strict subset). Old readers fail closed on a new record (unknown `cause` or
+  `ep` mismatch rejected by their validator; no silent misread), and the ring
+  schema bump (§467.3) prevents an old reader from opening a new ring at all
+  (newer-schema refusal leaves it untouched). No field is renamed or reindexed;
+  no dual-version reader is needed. A maintainer may prefer an explicit record
+  version bump later; that would require accepting v1/v2 in readers and a fixture
+  migration, and is not needed for this additive extension.
+- **Calibration state:** schema 1 unchanged, old snapshots valid unchanged (see
+  above); no state file migration or state schema bump.
+- **Ring:** schema 2 in §467.3; old schema-1 ring is dropped/counted by the
+  writer (one-time bounded loss) and still readable by the reader tool; old
+  reader refuses schema 2 as newer.
+- **Fixture (`tests/offer/vector.json`):** existing 38 positive cases stay
+  byte-identical. The existing negative `ei-not-less-ew` (cause `omission`, `ei=2`,
+  `ew=2`) becomes valid under the new rule, so replace it with `ei-beyond-ew`
+  (`omission`, `ei=3`, `ew=2`) and add `substitution-at-ew` (`ei=2`, `ew=2`
+  rejected). Add positive cases: `typo-insertion-key-middle` (`cause=insertion`,
+  `eu=key`, `ei=1`, `ew=3`, `ep=middle`, `ed=1`), `typo-omission-key-end`
+  (`ei=2`, `ew=2`, `ep=late`), `typo-doubling-key-end` (`ei=2`, `ew=2`,
+  `ep=late`), a `gm=0x0002` row and a `gm=0x0003` row (guard-both analogue);
+  add negatives: insertion with `eu=syllable`, insertion with `eu=none`,
+  omission `ei=3, ew=2` ep mismatch, `ei=ew` for `physical-neighbour`, and
+  `gm=0x0004`. Add NF vectors (NFD=NFC, incomplete jamo, non-Hangul). Regenerate
+  `ring_cases` for schema 2 (and add a legacy schema-1 ring image case).
+- **Implementation change list:** `frontends/common/offer/offer_schema.c/.h`
+  (`CAUSE_VALUES`, known-cause/unit/position validation, `derived_ep`, `gm` docs),
+  `tools/offer_schema.py` (`ENUMS`, `KNOWN_TYPO_CAUSES`, `CAUSE_INDEX`,
+  `_derived_ep`, validator, `GM_BITS` unchanged), `tools/offer-record.py` (uses
+  schema constants; `by_cause` and selfcheck accept `insertion`, end omission;
+  no schema reimplementation), Kotlin `OfferRecordWriter.kt` (`ENUMS`,
+  `KNOWN_TYPO_CAUSES`, `derivedEp`, validation, NF hashing) and
+  `OfferRecordWriterTest.kt`, `libhunmin/tests/offer-record-vector.c`,
+  `tests/offer/vector.json`, `libhunmin/src/offer_state.c` (cause_index,
+  calibration mapping), `libhunmin/tests/offer-state-test.c`, docs/tables in
+  §1.3/§5/§467.1.
+
+### 467.2 Selected-pending lifecycle and outcome contract
+
+The merged writer's automatic settlement and the frontend designs disagreed on
+what focus loss, session end and delivery refusal do to a selected-uncommitted
+record. The contract is event-based and identical for the C session
+(`frontends/common/offer/offer.c`) and Kotlin `OfferRecordWriter`:
+
+| event | selected-uncommitted pending | unselected pending |
+|---|---|---|
+| word boundary reached with delivery/commit (word commit/space, focus flush that delivers the word, immediate candidate commit where the frontend defines that commit as the boundary) — `round_boundary(observed_final_word)` | `kept`, `dt=offer→boundary`, `sd` preserved | `dismissed` if observed final word hashes equal to `th`, else `retyped` with `fh` (requires observed final word; hash uses NF) |
+| newer offer round written without explicit settle (writer fallback `round_boundary(NULL)`) | **`unknown`** with `sd` preserved — automatic fallback is not an asserted boundary; `kept` requires an explicit boundary call | `unknown` (not `dismissed`) |
+| explicit `round_boundary(NULL)` with an unselected round | `kept` | `unknown` |
+| focus loss / document change with word delivered or observed final word | `kept` only via explicit `round_boundary(observed)` after accepted delivery/boundary; otherwise `unknown` with `sd` preserved | `dismissed`/`retyped` from observed final word; `unknown` if unobserved |
+| session end / process shutdown (`session_end`/`shutdown`) | **`unknown`**, `sd` preserved — session end is not a word boundary | `unknown` |
+| entering a secure field (hook) | `unknown`, `sd` preserved, then suppress | `unknown`, then suppress |
+| delivery refusal / absent document span / host rejected candidate text | **`unknown`** via explicit `hunmin_offer_settle(seq, UNKNOWN, dt, sd, NULL)` with `sd` preserved; never `round_boundary`, never `kept` | `unknown` via explicit settle or round boundary |
+| language/mode switch | `mode-switched`, `sd` preserved | `mode-switched` |
+| Backspace removing/reverting a selected-uncommitted candidate before boundary | `backspace-undone`, `sd` preserved, optional `fh` | not applicable |
+| stale/already-final/ingested seq | no write; return stale (1); never overwrite | same |
+
+**API semantics and merged-code corrections.**
+
+- `hunmin_offer_select(s, seq, sd_ms)` records the selection (`sd` in the slot),
+  keeps the selected member `pending`, and settles the round's other shown members
+  `not-chosen` at selection time. A stale/out-of-range/not-shown seq returns
+  stale without writing.
+- `hunmin_offer_settle(s, seq, outcome, dt_ms, sd_ms, final_word)` is the explicit
+  per-record settlement API. It settles only a `pending` slot (`seq > ingest_seq`
+  and matching slot/key); returns 0 on success, 1 stale (nothing written), -1
+  invalid transition/encode error, -2 lock skipped (diagnostic counted). Allowed
+  transitions: selected-uncommitted (`has_sd`) → `kept`, `backspace-undone`,
+  `mode-switched`, `unknown`; unselected → `dismissed`, `retyped`, `not-chosen`,
+  `mode-switched`, `unknown`. `sd_ms == UINT64_MAX` preserves the stored `sd` for
+  `kept`/`backspace-undone`/`mode-switched`/`unknown` on a selected record; a
+  non-sentinel replaces it. `retyped` requires a non-NULL `final_word` whose NF
+  hash differs from `th` (same hash → rejected; use `dismissed` only after
+  comparing observed word to `th`, normally via `round_boundary`).
+  `backspace-undone` hashes optional final word with NF into `fh`. A final record
+  is never rewritten.
+- `hunmin_offer_session_round_boundary(s, final_word_utf8)` is the word-boundary
+  helper: selected-uncommitted → `kept` (sd preserved, dt now); unselected with
+  non-NULL `final_word_utf8` → `dismissed` if `NF(final_word)` hash equals `th`,
+  else `retyped` with `fh`; with NULL → **`unknown`**. Fix the `offer.h` comment
+  that says NULL treats unobserved edits as dismissed; NULL yields `unknown`, and
+  frontends pass the observed final word (including `""` for a word emptied by
+  Backspace) explicitly before writing a new round so outcomes are classified.
+  **Automatic fallback in `hunmin_offer_write`/Kotlin `write`:** when a new
+  `oid` arrives while an old round is still pending, the implicit
+  `round_boundary(NULL)` must settle selected-uncommitted as **`unknown`** with
+  `sd` preserved (not `kept`) and unselected as `unknown`; only an explicit
+  frontend `round_boundary`/`settle` asserts a reached boundary and can write
+  `kept`. Both C and Kotlin writers implement the same fallback table.
+- **`session_end` / shutdown must change to `unknown` for selected-uncommitted**
+  in both C (`hunmin_offer_session_end`, used by `hunmin_offer_frontend_shutdown`)
+  and Kotlin (`OfferRecordWriter.shutdown()`): both currently settle selected as
+  `kept`, contradicting the lifecycle table and mislabelling undelivered/aborted
+  selections as accepted. Preserve `sd`; unselected remains `unknown`. With a
+  sink, session end then ingests; without a sink, final records stay in the ring
+  for the next process/reader.
+- **Focus loss (FE23):** the frontend captures the observed final word before the
+  layer/reset clears it (`candidate_typed_word`, DESIGN-CANDIDATE-MODEL §11.1),
+  settles through `round_boundary(observed)` if a word boundary was reached
+  (delivery accepted), or calls explicit `settle(..., unknown, ...)` per pending
+  seq if the word was abandoned/unobserved, then resets. It must not call
+  `round_boundary` after a secure-field hook already settled pending to `unknown`.
+- **Delivery refusal:** the frontend reports refusal from its delivery path
+  (including empty-remainder delivery that still clears preedit, and interim
+  posted drains); it settles the selected record `unknown` with `sd` preserved
+  via `hunmin_offer_settle` before clearing the round. `kept` is written only
+  after the delivery/host acceptance is observed. A `candidate_choose` returning 0
+  (stale) is not a selection; close/dismiss the presentation and settle the
+  previous pending round by the normal observed-word rule.
+- **Backspace-undone reachability:** `backspace-undone` is reachable only on a
+  frontend that leaves a selected candidate **uncommitted/composing** across
+  further keys and observes Backspace revert/remove it before the word boundary;
+  the writer keeps and tests that transition (selected pending -> backspace-undone,
+  never from a final `kept`). The three planned frontends commit the chosen
+  candidate at selection time (Linux/Android immediate commit; TSF replaces the
+  span at selection), so they never leave a selected-uncommitted record and do
+  not emit `backspace-undone`; a Backspace after that commit is an ordinary edit
+  of committed text (new event/round if an offer follows). Frontend designs must
+  state this reachability explicitly and test the chosen outcome path.
+- **Backspace edits and empty word:** an FE18 Backspace makes the candidate key
+  log unreliable (`refresh` abstains) and an unselected pending round settles with
+  the observed post-edit word (including `""` when the word was emptied). When
+  Backspace empties the composing word, the merged candidate layer must clear its
+  word/bad-key state so the next fresh word can offer again (core fix in
+  DESIGN-CANDIDATE-MODEL §11.3; test in candidate-model and frontend tests).
+
+### 467.3 Ring capacity, schema 2 and FE25 ingest sink/provider
+
+**Measured arithmetic.** The merged ring is 512 slots (`schema 1`, 512.25 KiB).
+At the measured ~95 % offer rate (non-empty prefixes; #456 measurement) and 5,000
+keys/hour, offers arrive at ~4,750 rounds/hour = ~79.2 rounds/min. Since each
+round writes one record per shown candidate (`on`):
+
+| `on` | records/hour | 512 slots fill in | 1024 slots fill in (schema 2) |
+|---:|---:|---:|---:|
+| 1 | 4,750 | ~6.5 min | ~12.9 min |
+| 8 | 38,000 | ~48.5 s | ~97 s |
+| 8 at 2× burst | 76,000 | ~24.2 s | ~48.5 s |
+
+The ~5.2 % proxy used in §3 gave ~118 min at `on=1`; it is superseded by the
+~95 % live measurement. Without a sink the ring is only read (never consumed), so
+overflow is not an implementation bug but a retention/ingest gap; with a sink,
+word-boundary ingest consumes finalized rounds and the ring only holds the
+current pending round plus rounds since the last ingest.
+
+**Decision (concrete fix).** Implement all three parts together; each is owned:
+
+1. **Resize the ring to `RING_SLOTS = 1024` with ring schema 2** (owner: #428
+   record code, shared changes in #467). File size = 256 + 1024 × 1024 =
+   **1,048,832 bytes (1.0 MiB)**; with the two 265,616-byte state snapshots total
+   **1,580,064 bytes (~1.51 MiB)**, +0.5 MiB over the merged 1.01 MiB. Header
+   fields stay at offsets 0..127; schema = 2, slot_count = 1024. Reuse header
+   offset 68 (formerly reserved) as u32 `dropped_old_schema` in schema 2; bytes
+   72..123 remain reserved zero. Capacity at the measured rate is ~12.9 min at
+   `on=1` and ~97 s at `on=8` without ingest; a maximum 64-key word at `on=8`
+   writes at most 512 records between TSF boundaries, fitting twice in 1024.
+   Cost: one extra 1024-byte slot write per offer is unchanged (O(1)), file
+   footprint +0.5 MiB only when opt-in is on, reader scan up to 1024 slots.
+2. **FE25 ingest sink/provider contract** (owner: #456 engine state/public seam,
+   #428 shared C sink, #461–#463 frontend registration/timer, #464 measurement).
+   This is required for FE25's "ingested into the model state at the next
+   boundary or on a timer and then dropped"; today no shipped frontend registers
+   a sink, `offer_state.h` is internal, and the hook timer is a no-op without a
+   sink. Add a feature-gated (`HUNMIN_OFFER_RECORD`, marker-free in default
+   builds) append-only engine ingest seam, declared in a new opt-in header
+   `libhunmin/include/hunmin_offer_ingest.h` (not in default `hunmin.h` ABI;
+   default `symbols.txt` unchanged; flag-build symbol acceptance checked in the
+   offer build):
+
+```c
+typedef struct hunmin_offer_ingest hunmin_offer_ingest;
+typedef struct hunmin_offer_ingest_record {
+    const char *mv, *sf, *ok, *cause, *oc; /* validated ASCII/domain fields */
+    uint8_t shown;
+    const char *oh, *th, *fh; /* 32 lowercase hex hashes, or NULL */
+} hunmin_offer_ingest_record;
+
+hunmin_offer_ingest *hunmin_offer_ingest_new(const char *private_dir,
+    const char *model_version, const uint8_t key[32]); /* key borrowed */
+int hunmin_offer_ingest_load(hunmin_offer_ingest *st, uint64_t now_wall_ms);
+int hunmin_offer_ingest_round(hunmin_offer_ingest *st,
+    const hunmin_offer_ingest_record *records, int count);
+int hunmin_offer_ingest_commit(hunmin_offer_ingest *st, uint64_t now_wall_ms);
+uint64_t hunmin_offer_ingest_consumed_seq(const hunmin_offer_ingest *st);
+void hunmin_offer_ingest_free(hunmin_offer_ingest *st);
+```
+
+   Ownership/lifetime: the 32-byte key is borrowed from the platform writer and
+   must outlive the handle; the engine never copies or persists a second key
+   (§5). The handle owns only state tables; calls run under the writer's
+   `offer.lock` (already held by `hunmin_offer_ingest` when it invokes the sink),
+   load/commit off the key path, records contain hashes/metadata only (no raw
+   text), `ingest_round` applies §5 labels/decay/eviction/calibration/window and
+   returns nonzero to reject so the ring prefix is not advanced; `commit` writes
+   the alternating snapshot atomically and the sink reports consumed seq to the
+   writer, which then advances `ingest_seq` and zeroes consumed slots.
+   `hunmin_offer_ingest_free` zeroizes handle state on reset/OFF. A shared C sink
+   adapter `frontends/common/offer/offer_engine_sink.{h,c}` implements
+   `hunmin_offer_engine_sink.ingest_round` over these calls; frontends register
+   it via `hunmin_offer_frontend_set_sink` at enabled startup and detach/free on
+   reset/OFF/shutdown. Add `hunmin_offer_frontend_ingest(void)` (and
+   `HUNMIN_OFFER_HOOK_INGEST()`) so frontends call ingest at triggers 1–7
+   (boundary/space, focus, close, mode switch, selection of earlier settled
+   rounds, secure entry, session end); TSF is boundary-only and calls it at those
+   boundaries. Android implements the same ingest by JNI to the same functions
+   from its Kotlin writer's `ingestSink` callback on the background executor; no
+   Kotlin model logic.
+   **Provider side:** the same loaded state backs the engine query/provider seam
+   for ranking (`hunmin_candidate_personal_state`, version
+   `HUNMIN_CANDIDATE_PERSONAL_SCHEMA` = `fe25-personal/1`), owned by #456: a
+   shared adapter maps `word_metrics` (recent flag when MRU age is inside the
+   window, personal count from the decayed word weight), `recent_word_ids` (MRU
+   window entries), `key_recency` (key weight/recency) and `calibration`
+   (calibration weights/score scale and margin offset) to read-only queries over
+   the committed state view; no callback writes state or exposes raw text. The
+   view is refreshed off the key path after a state commit (`state_version`
+   change), attached to each layer with `candidate_set_personal_state` before the
+   next refresh, and a failing/mismatched callback falls back to public-only for
+   that refresh; reset/OFF/shutdown frees the state handle and detaches the
+   provider.
+3. **Timer cadence 15 s** (owner: #461/#462/#463 timers, #428 constant). Change
+   `HUNMIN_OFFER_FRONTEND_TIMER_MS`/`INGEST_TIMER_MS` from 60,000 to **15,000**
+   ms (proposal constant, no format change; update `offer-hook-test` which pins
+   60000). At 5,000 keys/hour and `on=8`, 15 s is ~20.8 keys × 8 ≈ 166 records
+   per tick (~333 at 2× burst), 3–6× below the 1024-slot ring even if one tick
+   is missed; at `on=1` it is ~21 records. TSF has no timer and relies on
+   boundary ingest; with a 64-key maximum word, one boundary interval writes
+   at most 512 records at `on=8`. OFF or a secure field suppresses timer/ingest.
+   Cost: one timer callback per 15 s per opted-in live frontend process; no
+   files created when OFF/secure or when no live finalized rounds exist.
+
+**Sampling rejected.** Recording only a fraction of offers would bias accepted
+share/precision and adaptive labels and would require a policy/schema ruling; the
+fix above keeps every offer record and reports overflow instead.
+
+**Migration and compatibility (ring schema 2).**
+
+- New writers/readers use schema 2 / 1024 slots. A schema-1 ring file (524,544
+  bytes, header schema 1, slot_count 512) encountered by the schema-2 writer is
+  dropped at open and replaced with a fresh schema-2 ring; the one-time drop is
+  counted in `dropped_old_schema` (header offset 68) and reported, not silently
+  hidden. No record conversion is needed (record schema stays v1).
+- `tools/offer-record.py` accepts both schema-1 (512-slot, 524,544-byte) and
+  schema-2 (1024-slot, 1,048,832-byte) ring images for count-only reporting; a
+  newer (schema >2) ring is refused without modification, as today.
+- An old schema-1 reader/writer meeting a schema-2 ring sees a newer schema and
+  leaves it untouched, disabling writing/ingest/personalization until reset.
+- Fixture `ring_cases` regenerate header/slot/ring bytes for schema 2 and add a
+  legacy schema-1 ring image case read by the reader and dropped/counted by the
+  writer; C `offer-ring-test`, Kotlin `OfferRecordWriterTest`, and Python
+  selfcheck cover both sizes/refusals. `RING_SLOTS` is a compile-time constant in
+  C/Kotlin/Python; header validation rejects mismatched slot counts.
+- Capacity/overflow reporting: reader `report.json`/`meta.json` already expose
+  `dropped_overflow`/records seen; measurement runs must report overflow and
+  skipped-locked coverage alongside offer counts, and shorten sessions or reduce
+  display count if overflow occurs before ingest is wired.
+
+### 467.4 Merged code/test changes and remaining rulings
+
+Record/core changes required (design task does not implement them):
+
+- Schema/fixture/tests from §467.1: `frontends/common/offer/offer_schema.c/.h`,
+  `tools/offer_schema.py`, `tools/offer-record.py` (constants/selfcheck),
+  Kotlin `OfferRecordWriter.kt` + `OfferRecordWriterTest.kt`,
+  `tests/offer/vector.json`, `libhunmin/tests/offer-record-vector.c`,
+  `libhunmin/tests/offer-state-test.c`, `libhunmin/src/offer_state.c`
+  (cause_index/calibration map), and the doc edits in §1.3/§5/§467.1.
+- Lifecycle from §467.2: `frontends/common/offer/offer.c` (`session_end` selected
+  -> unknown; implicit new-round `write` boundary selected -> unknown; keep
+  explicit settle/round_boundary semantics), `offer.h` comment (NULL -> unknown),
+  `offer_hook.c/.h` (ingest function, timer constant 15 s,
+  shutdown semantics, sink register/unregister), Kotlin `OfferRecordWriter.kt`
+  (`shutdown` selected -> unknown; settle/roundBoundary same table),
+  `libhunmin/tests/offer-ring-test.c` (session-end/unknown, selected-preserving-sd,
+  delivery-refusal/stale/round-boundary NULL cases), `offer-hook-test.c`
+  (selected unknown at secure/shutdown, timer 15 s, ingest registration).
+- Ring/ingest from §467.3: `offer_ring.h/.c` (schema 2, 1024 slots, offset 68
+  `dropped_old_schema`, schema-1 drop), `tools/offer_schema.py` (ring constants/
+  header pack/unpack, legacy size), Kotlin writer ring constants/header/migration,
+  reader legacy ring support, `offer.c`/`offer_hook` ingest calls, new
+  `hunmin_offer_ingest.h`/implementation and
+  `frontends/common/offer/offer_engine_sink.{h,c}` plus CMake sources under
+  `HUNMIN_OFFER_RECORD`, `offer-optout` marker scan unchanged, ring/vector/hook
+  tests and fixture regeneration, `tools/ci-time-budget.sh build` before adding
+  any new ctest registration.
+- Core candidate changes from DESIGN-CANDIDATE-MODEL §11.3 (typed-word/key-count
+  accessors, ABI symbols acceptance, display options, margin comment, Backspace
+  delete-all `keys_bad` clear, tests) are required before frontends fill `th`/
+  `ew`/`ep`/display count/outcomes; frontend implementations (#461/#462/#463)
+  then consume them and update their own designs/tests (they are out of this
+  design task).
+- Existing merged tests that must change: `offer-hook-test` timer constant
+  (60000 -> 15000); `offer-record-vector` negative `ei-not-less-ew` and ring
+  cases; `offer-ring-test` session-end selected expectation (kept -> unknown) if
+  it asserts the old behaviour; Kotlin fixture/ring/timer tests; candidate-model
+  tests for margin/display/accessors.
+
+**What remains a maintainer ruling (not decided here):**
+
+1. **#308 show/select policy** — shown count (`candidate_shown_max` value),
+   exact-entry visibility (`candidate_show_exact` value), margin threshold,
+   selecting key and UI; this design supplies shared options and provisional
+   defaults (1, 0, 0, none/tap) only.
+2. **B11 licence/AI-Hub provenance** — no candidate artifact committed,
+   installed or packaged until the maintainer records the licence/AI-Hub ruling;
+   this design changes no data packaging and keeps out-of-tree/fixture routes.
+3. **Requirement text** — unchanged. FE24/FE25 text in `docs/SPEC-FRONTEND.md`
+   is not edited; whether a future schema revision should record a list-level
+   suppressed-valid event (not required by FE25's "each candidate it offers") is
+   a separate schema/task decision if measurement wants it.
+4. **Optional `ph` / `candidate_prev_word`** — omitted here as optional; a later
+   append-only design can expose it if evaluation needs preceding-word hashes.
+5. **Radius-2 idle search and boundary-inserted shapes** — unchanged open items
+   from DESIGN-CANDIDATE-MODEL §8; #467 adds no live path.
