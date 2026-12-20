@@ -722,7 +722,7 @@ def evaluate(model, records, profile_name, ranker, operators, layout_data, sim,
                                        ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
             set_hash.update(b"\n")
             key = "top1" if top and wid is not None and top[0] == wid else ""
-            dec = {(tag): 1, "offered": 1 if top else 0,
+            dec = {(tag): 1, "suggested": 1 if top else 0,
                    "top1": 1 if key else 0,
                    "top3": 1 if (wid is not None and wid in top[:3]) else 0}
             totals["total"] += 1
@@ -738,14 +738,14 @@ def evaluate(model, records, profile_name, ranker, operators, layout_data, sim,
             query_rows.append({"tag": tag, "typed": " ".join(token_spelling(t) for t in T),
                                "word": word, "top3": [model.lex["words"][w] for w in top[:3]]})
     def pct(ct):
-        t = ct.get("total", 0); o = ct.get("offered", 0)
+        t = ct.get("total", 0); o = ct.get("suggested", 0)
         return {
-            "total": t, "offered": o,
-            "offered_rate": (o / t) if t else None,
+            "total": t, "suggested": o,
+            "suggested_rate": (o / t) if t else None,
             "top1": ct.get("top1", 0), "top3": ct.get("top3", 0),
             "top1_acc": (ct.get("top1", 0) / t) if t else None,
             "top3_acc": (ct.get("top3", 0) / t) if t else None,
-            "false_offer_rate_among_offers": ((o - ct.get("top1", 0)) / o) if o else None,
+            "false_suggestion_rate_among_suggestions": ((o - ct.get("top1", 0)) / o) if o else None,
         }
     return {
         "profile": profile_name, "layout": model.layout_id, "surface": model.surface,

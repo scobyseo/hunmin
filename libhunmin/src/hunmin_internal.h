@@ -306,6 +306,13 @@ void hm_cand_on_word_flush_half(hunmin_buffered_preedit *l, const char *delivere
 bool hm_cand_select_binding(const hunmin_buffered_preedit *l, const hunmin_key_event *ev);
 int hm_cand_choose_text(hunmin_buffered_preedit *l, int i, char **remainder_out, char **full_word_out);
 void hm_cand_on_choose_done(hunmin_buffered_preedit *l, const char *full_word);
+void hm_cand_on_delete_all(hunmin_buffered_preedit *l);
+int hm_cand_prefix_empty(const hunmin_buffered_preedit *l);
+uint32_t hm_cand_lexicon_count(const hunmin_buffered_preedit *l);
+const char *hm_cand_lexicon_word(const hunmin_buffered_preedit *l, uint32_t word_id);
+void hm_cand_set_provider_detach(hunmin_buffered_preedit *l,
+                                 void (*cb)(void *, hunmin_buffered_preedit *),
+                                 void *user);
 void hm_cand_clear_list(hunmin_buffered_preedit *l);
 bool hm_cand_set_option(hunmin_buffered_preedit *l, const char *name, int value);
 bool hm_cand_get_option(const hunmin_buffered_preedit *l, const char *name, int *out);

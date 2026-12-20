@@ -162,10 +162,10 @@ class HunminInputMethodService : InputMethodService() {
          *  an int so the pure decision is JVM-testable (FE25 secure fields). */
         const val FLAG_NO_PERSONALIZED_LEARNING = 0x01000000
 
-        /** FE25 60 s ingest timer while the runtime is alive (service handler). */
-        const val OFFER_INGEST_TIMER_MS = 60_000L
+        /** FE25 15 s ingest timer while the runtime is alive (service handler). */
+        const val SUGGESTION_INGEST_TIMER_MS = 15_000L
 
-        internal fun shouldOfferTimerRun(enabled: Boolean, secureEditor: Boolean): Boolean =
+        internal fun shouldSuggestionTimerRun(enabled: Boolean, secureEditor: Boolean): Boolean =
             enabled && !secureEditor
 
         internal fun isSecureEditorInfo(inputType: Int, imeOptions: Int): Boolean =
@@ -223,35 +223,35 @@ class HunminInputMethodService : InputMethodService() {
     /** One engine per InputConnection; rebuilt on every onStartInput. */
     private var engine: HunminAdapter? = null
 
-    /** FE25 shared offer-record hook; created lazily only when opt-in is on.
+    /** FE25 shared suggestion-record hook; created lazily only when opt-in is on.
      *  The generated wiring is null when the build flag is OFF, so default
      *  builds carry no writer class/markers. */
-    private var offerWriter: OfferRecordIntegration? = null
-    private val offerHandler = android.os.Handler(android.os.Looper.getMainLooper())
-    private val offerTimer = object : Runnable {
+    private var suggestionWriter: SuggestionRecordIntegration? = null
+    private val suggestionHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val suggestionTimer = object : Runnable {
         override fun run() {
-            offerWriter?.timerTick()
-            if (shouldOfferTimerRun(offerWriter != null, isSecureEditor))
-                offerHandler.postDelayed(this, OFFER_INGEST_TIMER_MS)
+            suggestionWriter?.timerTick()
+            if (shouldSuggestionTimerRun(suggestionWriter != null, isSecureEditor))
+                suggestionHandler.postDelayed(this, SUGGESTION_INGEST_TIMER_MS)
         }
     }
 
-    /** Secure-field transition and 60 s timer for the offer record. */
-    private fun syncOfferRecordHook() {
-        val enabled = HunminOfferBuildFlag.ENABLED &&
+    /** Secure-field transition and 15 s timer for the suggestion record. */
+    private fun syncSuggestionRecordHook() {
+        val enabled = HunminSuggestionBuildFlag.ENABLED &&
             getSharedPreferences(PREFS, MODE_PRIVATE)
-                .getBoolean(HunminPrefs.OFFER_RECORD_ENABLED, false)
-        offerHandler.removeCallbacks(offerTimer)
+                .getBoolean(HunminPrefs.SUGGESTION_RECORD_ENABLED, false)
+        suggestionHandler.removeCallbacks(suggestionTimer)
         if (!enabled) {
-            offerWriter?.shutdown()
-            offerWriter = null
+            suggestionWriter?.shutdown()
+            suggestionWriter = null
             return
         }
-        val writer = offerWriter ?: createOfferRecordIntegration(filesDir, true)
-            ?.also { offerWriter = it }
+        val writer = suggestionWriter ?: createSuggestionRecordIntegration(filesDir, true)
+            ?.also { suggestionWriter = it }
         writer?.setSecureField(isSecureEditor)
-        if (shouldOfferTimerRun(writer != null, isSecureEditor))
-            offerHandler.postDelayed(offerTimer, OFFER_INGEST_TIMER_MS)
+        if (shouldSuggestionTimerRun(writer != null, isSecureEditor))
+            suggestionHandler.postDelayed(suggestionTimer, SUGGESTION_INGEST_TIMER_MS)
     }
 
     /**
@@ -531,9 +531,9 @@ class HunminInputMethodService : InputMethodService() {
     }
 
     override fun onDestroy() {
-        offerHandler.removeCallbacks(offerTimer)
-        offerWriter?.shutdown()
-        offerWriter = null
+        suggestionHandler.removeCallbacks(suggestionTimer)
+        suggestionWriter?.shutdown()
+        suggestionWriter = null
         // Close both sinks before anything else. A trace the person still wants
         // is not lost: TraceToggleReceiver stored the case label, so the next
         // service creation resumes it (appending) — see resumeTraceIfEnabled().
@@ -570,7 +570,7 @@ class HunminInputMethodService : InputMethodService() {
         if (isSecureEditor != wasSecure) {
             Log.i(TAG, "hunmin: hint=$currentHint secure editor=$isSecureEditor")
         }
-        syncOfferRecordHook()
+        syncSuggestionRecordHook()
         engine?.close()
         latinEngine?.close()
         /* The hangul adapter carries TWO slots (FE7): the layer performs the
@@ -648,8 +648,8 @@ class HunminInputMethodService : InputMethodService() {
     }
 
     override fun onFinishInput() {
-        offerHandler.removeCallbacks(offerTimer)
-        offerWriter?.ingest()
+        suggestionHandler.removeCallbacks(suggestionTimer)
+        suggestionWriter?.ingest()
         engine?.close()
         engine = null
         touchEngine?.close()
@@ -1834,7 +1834,7 @@ class HunminInputMethodService : InputMethodService() {
      *
      * Mirrors fcitx5's `refreshLayoutList()` exactly, and the two filters matter
      * for the same reason in both: an unsupported engine kind would be a row in
-     * the list that fails at keystroke time, which is worse than not offering
+     * the list that fails at keystroke time, which is worse than not suggesting
      * it. `hunmin_ctx_layout_supported` is the authority for that, not our own
      * knowledge of which engines exist.
      *
