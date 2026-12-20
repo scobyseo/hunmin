@@ -692,7 +692,7 @@ HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_typed_word_copy(const hunmin
  * have no Hangul candidate key log and also return 0. */
 HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_typed_key_count(const hunmin_buffered_preedit *l);
 
-/* "completion" or "correction" (the FE25 offer kind); "" invalid index. One
+/* "completion" or "correction" (the FE25 suggestion kind); "" invalid index. One
  * entry per word; a word in both pools keeps the completion reading. */
 HUNMIN_EXPORT const char *hunmin_buffered_preedit_candidate_kind(const hunmin_buffered_preedit *l, int i);
 
@@ -704,7 +704,7 @@ HUNMIN_EXPORT const char *hunmin_buffered_preedit_candidate_cause(const hunmin_b
  * completion/not applicable or invalid index. */
 HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_first_error(const hunmin_buffered_preedit *l, int i);
 
-/* Per-offer guard bits (HUNMIN_CANDIDATE_GUARD_*); 0 for invalid index. */
+/* Per-suggestion guard bits (HUNMIN_CANDIDATE_GUARD_*); 0 for invalid index. */
 HUNMIN_EXPORT unsigned hunmin_buffered_preedit_candidate_guard(const hunmin_buffered_preedit *l, int i);
 
 /* List-level guard state from the last refresh (HUNMIN_CANDIDATE_GUARD_*). */

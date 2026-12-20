@@ -15,20 +15,20 @@
 # register hunmin-sim, which is a host binary with no business in an APK.
 set -euo pipefail
 
-ABI="${1:?usage: build-android.sh <abi> [api] [--offer-record]}"
+ABI="${1:?usage: build-android.sh <abi> [api] [--suggestion-record]}"
 shift || true
 API="24"
-OFFER_FLAG="${HUNMIN_OFFER_RECORD:-0}"
+SUGGESTION_FLAG="${HUNMIN_SUGGESTION_RECORD:-0}"
 for arg in "$@"; do
   case "$arg" in
-    --offer-record) OFFER_FLAG=1 ;;
+    --suggestion-record) SUGGESTION_FLAG=1 ;;
     [0-9]*) API="$arg" ;;
     *) echo "unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
-case "$OFFER_FLAG" in
-  1|on|ON|true|TRUE) OFFER_ON=1 ;;
-  *) OFFER_ON=0 ;;
+case "$SUGGESTION_FLAG" in
+  1|on|ON|true|TRUE) SUGGESTION_ON=1 ;;
+  *) SUGGESTION_ON=0 ;;
 esac
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # cmake/ninja are native Windows programs on an MSYS host and cannot read
@@ -43,12 +43,12 @@ export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
 # those flags on the host package build; this child configures for Android.
 unset CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
 
-if [ "$OFFER_ON" = "1" ]; then
-  OUT="$ROOT/build-android-offer/$ABI"
-  OFFER_CMAKE="-DHUNMIN_OFFER_RECORD=ON"
+if [ "$SUGGESTION_ON" = "1" ]; then
+  OUT="$ROOT/build-android-suggestion/$ABI"
+  SUGGESTION_CMAKE="-DHUNMIN_SUGGESTION_RECORD=ON"
 else
   OUT="$ROOT/build-android/$ABI"
-  OFFER_CMAKE="-DHUNMIN_OFFER_RECORD=OFF"
+  SUGGESTION_CMAKE="-DHUNMIN_SUGGESTION_RECORD=OFF"
 fi
 cmake -S "$ROOT" -B "$OUT" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/android.toolchain.cmake" \
@@ -58,7 +58,7 @@ cmake -S "$ROOT" -B "$OUT" -G Ninja \
   -DCMAKE_BUILD_TYPE=RelWithDebInfo \
   -DBUILD_TESTING=OFF \
   -DHUNMIN_FCITX5=OFF \
-  "$OFFER_CMAKE" >/dev/null
+  "$SUGGESTION_CMAKE" >/dev/null
 cmake --build "$OUT" --target hunmin hunmin-sim
 
 # Proof it is the right machine, not just a file with a plausible name. readelf

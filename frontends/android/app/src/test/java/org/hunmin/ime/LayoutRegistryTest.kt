@@ -118,7 +118,7 @@ class LayoutRegistryTest {
     }
 
     @Test
-    fun `choose falls back when the stored layout is not offered`() {
+    fun `choose falls back when the stored layout is not suggested`() {
         // A layout removed from the data, or one from the other half of the IME:
         // sin3-p2 must not answer a question about the Latin list.
         assertEquals(
@@ -137,7 +137,7 @@ class LayoutRegistryTest {
     // --- the fallback chain the service used to carry as an untested loop ----
 
     @Test
-    fun `resolve keeps a stored layout that this build offers`() {
+    fun `resolve keeps a stored layout that this build suggests`() {
         assertEquals(
             "sebeolsik-final",
             LayoutRegistry.resolve(scanned, LayoutMode.HANGUL, "sebeolsik-final", "sin3-p2"),

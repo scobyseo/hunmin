@@ -29,7 +29,7 @@ if(HUNMIN_MSVC_STATIC_RUNTIME AND MSVC)
 endif()
 
 option(HUNMIN_TRACE "Build the opt-in personal key-log sink (default OFF)" OFF)
-option(HUNMIN_OFFER_RECORD "Build the FE25 candidate offer record (default OFF)" OFF)
+option(HUNMIN_SUGGESTION_RECORD "Build the FE25 candidate suggestion record (default OFF)" OFF)
 
 # The build id header, generated at BUILD time (docs/trace-spec.md
 # `meta.engine`, issue #374). Configured standalone too, so this directory
@@ -71,18 +71,18 @@ add_library(hunmin-tsf MODULE
     ../common/session/hunmin_session.c
 )
 target_include_directories(hunmin-tsf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common/session)
-if(HUNMIN_OFFER_RECORD)
+if(HUNMIN_SUGGESTION_RECORD)
   target_sources(hunmin-tsf PRIVATE
-      ../common/offer/offer.c
-      ../common/offer/offer_schema.c
-      ../common/offer/offer_engine_sink.c
-      ../common/offer/offer_nf.c
-      ../common/offer/offer_key.c
-      ../common/offer/offer_ring.c
-      ../common/offer/offer_crypto.c
-      ../common/offer/offer_hook.c)
-  target_include_directories(hunmin-tsf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common/offer)
-  target_compile_definitions(hunmin-tsf PRIVATE HUNMIN_OFFER_RECORD=1)
+      ../common/suggestion/suggestion.c
+      ../common/suggestion/suggestion_schema.c
+      ../common/suggestion/suggestion_engine_sink.c
+      ../common/suggestion/suggestion_nf.c
+      ../common/suggestion/suggestion_key.c
+      ../common/suggestion/suggestion_ring.c
+      ../common/suggestion/suggestion_crypto.c
+      ../common/suggestion/suggestion_hook.c)
+  target_include_directories(hunmin-tsf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common/suggestion)
+  target_compile_definitions(hunmin-tsf PRIVATE HUNMIN_SUGGESTION_RECORD=1)
 endif()
 
 if(HUNMIN_TRACE)

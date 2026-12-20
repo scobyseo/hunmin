@@ -28,8 +28,8 @@
 #include <string.h>
 
 #include "hunmin.h"
-#ifdef HUNMIN_OFFER_RECORD
-#include "hunmin_offer_ingest.h"
+#ifdef HUNMIN_SUGGESTION_RECORD
+#include "hunmin_suggestion_ingest.h"
 #endif
 
 /*
@@ -755,10 +755,10 @@ JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeLayerSpecial
     return (jint)hunmin_buffered_preedit_special_chord(l, (hunmin_special_function)fn);
 }
 
-/* ===================== FE25 offer ingest (opt-in only) =================== */
-#ifdef HUNMIN_OFFER_RECORD
+/* ===================== FE25 suggestion ingest (opt-in only) =================== */
+#ifdef HUNMIN_SUGGESTION_RECORD
 typedef struct jni_ingest_handle {
-    hunmin_offer_ingest_state *ing;
+    hunmin_suggestion_ingest_state *ing;
     uint8_t *key; /* JNI-owned copy held for the handle's lifetime; engine borrows */
 } jni_ingest_handle;
 
@@ -805,7 +805,7 @@ static jstring jfields_at(JNIEnv *env, jobjectArray fields, jsize i) {
     return (jstring)(*env)->GetObjectArrayElement(env, fields, i);
 }
 
-JNIEXPORT jlong JNICALL Java_org_hunmin_ime_OfferIngestJni_nativeOfferIngestOpen(
+JNIEXPORT jlong JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionIngestOpen(
         JNIEnv *env, jclass k, jstring dir, jstring model, jbyteArray key) {
     (void)k;
     if (!dir || !key || (*env)->GetArrayLength(env, key) != 32) return 0;
@@ -819,7 +819,7 @@ JNIEXPORT jlong JNICALL Java_org_hunmin_ime_OfferIngestJni_nativeOfferIngestOpen
         h->key = (uint8_t *)malloc(32);
         if (h->key) memcpy(h->key, kbuf, 32);
         memset(kbuf, 0, sizeof kbuf);
-        h->ing = h->key ? hunmin_offer_ingest_new(d ? d : "", m ? m : "", h->key) : NULL;
+        h->ing = h->key ? hunmin_suggestion_ingest_new(d ? d : "", m ? m : "", h->key) : NULL;
         if (!h->ing) {
             if (h->key) {
                 memset(h->key, 0, 32);
@@ -834,15 +834,15 @@ JNIEXPORT jlong JNICALL Java_org_hunmin_ime_OfferIngestJni_nativeOfferIngestOpen
     return (jlong)(intptr_t)h;
 }
 
-JNIEXPORT jint JNICALL Java_org_hunmin_ime_OfferIngestJni_nativeOfferIngestLoad(
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionIngestLoad(
         JNIEnv *env, jclass k, jlong handle, jlong now_wall_ms) {
     (void)env; (void)k;
     jni_ingest_handle *h = (jni_ingest_handle *)(intptr_t)handle;
     if (!h || !h->ing) return -1;
-    return (jint)hunmin_offer_ingest_load(h->ing, (uint64_t)now_wall_ms);
+    return (jint)hunmin_suggestion_ingest_load(h->ing, (uint64_t)now_wall_ms);
 }
 
-JNIEXPORT jint JNICALL Java_org_hunmin_ime_OfferIngestJni_nativeOfferIngestRound(
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionIngestRound(
         JNIEnv *env, jclass k, jlong handle, jobjectArray records) {
     (void)k;
     jni_ingest_handle *h = (jni_ingest_handle *)(intptr_t)handle;
@@ -851,12 +851,12 @@ JNIEXPORT jint JNICALL Java_org_hunmin_ime_OfferIngestJni_nativeOfferIngestRound
     jsize n = (*env)->GetArrayLength(env, records);
     if (n <= 0) return 0;
     if (n > 64) return -1;
-    jclass cls = (*env)->FindClass(env, "org/hunmin/ime/OfferRecord");
+    jclass cls = (*env)->FindClass(env, "org/hunmin/ime/SuggestionRecord");
     if (!cls) return -1;
     jmethodID mid = (*env)->GetMethodID(env, cls, "toIngestFields", "()[Ljava/lang/String;");
     if (!mid) { (*env)->ExceptionClear(env); return -1; }
-    hunmin_offer_record recs[64];
-    memset(recs, 0, sizeof(hunmin_offer_record) * (size_t)n);
+    hunmin_suggestion_record recs[64];
+    memset(recs, 0, sizeof(hunmin_suggestion_record) * (size_t)n);
     int rc = 0;
     for (jsize i = 0; i < n && rc == 0; i++) {
         jobject rec = (*env)->GetObjectArrayElement(env, records, i);
@@ -904,7 +904,7 @@ JNIEXPORT jint JNICALL Java_org_hunmin_ime_OfferIngestJni_nativeOfferIngestRound
         jstring j37 = jfields_at(env, f, 37);
         jstring j38 = jfields_at(env, f, 38);
         jstring j39 = jfields_at(env, f, 39);
-        hunmin_offer_record *r = &recs[i];
+        hunmin_suggestion_record *r = &recs[i];
         uint64_t u = 0;
         int32_t si = 0;
         if (jstr_to_u64(env, j0, &u) != 0) rc = -1; else r->seq = u;
@@ -942,9 +942,9 @@ JNIEXPORT jint JNICALL Java_org_hunmin_ime_OfferIngestJni_nativeOfferIngestRound
         if (jstr_to_i32(env, j30, &si) == 0) r->sc = si;
         if (jstr_to_u64(env, j31, &u) == 0) r->rk = (uint8_t)u;
         if (jstr_to_u64(env, j32, &u) == 0) r->on = (uint8_t)u;
-        if (jstr_to_u64(env, j33, &u) == 0) r->oid = u;
+        if (jstr_to_u64(env, j33, &u) == 0) r->sid = u;
         if (jstr_to_u64(env, j34, &u) == 0) r->shown = (uint8_t)u;
-        jstr_copy(env, j35, r->oh, sizeof r->oh);
+        jstr_copy(env, j35, r->sh, sizeof r->sh);
         jstr_copy(env, j36, r->th, sizeof r->th);
         jstr_copy(env, j37, r->ph, sizeof r->ph);
         if (r->ph[0]) r->has_ph = 1;
@@ -955,32 +955,32 @@ JNIEXPORT jint JNICALL Java_org_hunmin_ime_OfferIngestJni_nativeOfferIngestRound
         (*env)->DeleteLocalRef(env, rec);
     }
     if (rc == 0)
-        rc = hunmin_offer_ingest_round(h->ing, recs, (int)n);
+        rc = hunmin_suggestion_ingest_round(h->ing, recs, (int)n);
     return (jint)rc;
 }
 
-JNIEXPORT jint JNICALL Java_org_hunmin_ime_OfferIngestJni_nativeOfferIngestCommit(
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionIngestCommit(
         JNIEnv *env, jclass k, jlong handle, jlong now_wall_ms) {
     (void)env; (void)k;
     jni_ingest_handle *h = (jni_ingest_handle *)(intptr_t)handle;
     if (!h || !h->ing) return -1;
-    return (jint)hunmin_offer_ingest_commit(h->ing, (uint64_t)now_wall_ms);
+    return (jint)hunmin_suggestion_ingest_commit(h->ing, (uint64_t)now_wall_ms);
 }
 
-JNIEXPORT jlong JNICALL Java_org_hunmin_ime_OfferIngestJni_nativeOfferIngestConsumedSeq(
+JNIEXPORT jlong JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionIngestConsumedSeq(
         JNIEnv *env, jclass k, jlong handle) {
     (void)env; (void)k;
     jni_ingest_handle *h = (jni_ingest_handle *)(intptr_t)handle;
     if (!h || !h->ing) return 0;
-    return (jlong)hunmin_offer_ingest_consumed_seq(h->ing);
+    return (jlong)hunmin_suggestion_ingest_consumed_seq(h->ing);
 }
 
-JNIEXPORT void JNICALL Java_org_hunmin_ime_OfferIngestJni_nativeOfferIngestFree(
+JNIEXPORT void JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionIngestFree(
         JNIEnv *env, jclass k, jlong handle) {
     (void)env; (void)k;
     jni_ingest_handle *h = (jni_ingest_handle *)(intptr_t)handle;
     if (!h) return;
-    if (h->ing) hunmin_offer_ingest_free(h->ing);
+    if (h->ing) hunmin_suggestion_ingest_free(h->ing);
     if (h->key) {
         memset(h->key, 0, 32);
         free(h->key);
@@ -988,21 +988,21 @@ JNIEXPORT void JNICALL Java_org_hunmin_ime_OfferIngestJni_nativeOfferIngestFree(
     free(h);
 }
 
-JNIEXPORT jint JNICALL Java_org_hunmin_ime_OfferIngestJni_nativeOfferIngestAttachLayer(
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionIngestAttachLayer(
         JNIEnv *env, jclass k, jlong handle, jlong layer) {
     (void)env; (void)k;
     jni_ingest_handle *h = (jni_ingest_handle *)(intptr_t)handle;
     if (!h || !h->ing) return -1;
-    return (jint)hunmin_offer_ingest_attach_layer(
+    return (jint)hunmin_suggestion_ingest_attach_layer(
         h->ing, (hunmin_buffered_preedit *)(intptr_t)layer);
 }
 
-JNIEXPORT void JNICALL Java_org_hunmin_ime_OfferIngestJni_nativeOfferIngestDetachLayer(
+JNIEXPORT void JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionIngestDetachLayer(
         JNIEnv *env, jclass k, jlong handle, jlong layer) {
     (void)env; (void)k;
     jni_ingest_handle *h = (jni_ingest_handle *)(intptr_t)handle;
     if (!h || !h->ing) return;
-    hunmin_offer_ingest_detach_layer(
+    hunmin_suggestion_ingest_detach_layer(
         h->ing, (hunmin_buffered_preedit *)(intptr_t)layer);
 }
-#endif /* HUNMIN_OFFER_RECORD */
+#endif /* HUNMIN_SUGGESTION_RECORD */

@@ -29,7 +29,7 @@ constrain it.
 | lexicon | one shared word/frequency/context store plus one sorted key index per layout from public training documents; binary packed files under `libhunmin/data/candidate/` (commit/packaging gated, §4.1) | per-layout copies duplicate words/context; JSON is larger and needs whole-file parse at load |
 | error model | data files per surface+layout (`error-<surface>-<layout>.json`), generic loader; classes, costs, priors, adjacency and key frequencies in data | adding fields to generated layout JSON: upstream-generated files, one layout serves two surfaces |
 | ranking | one score form for both kinds with per-kind weights: M1 word context, frequency, edit cost, optional recency; distance-0-first and suppress-valid guards as parameters | typo-only logistic reranker (Round 4 M3) over-corrects valid words and is weak on completion; n-gram/neural rankers are weaker at partial prefixes and add a model to ship |
-| edits | key-time radius 1: adjacency/grid substitution, transposition as one edit, omission/insertion, doubling, rare-key recall independent of physical distance; radius 2 not part of this implementation (§3.4) | startup ≤2 deletion index: 425–429 MB and 18–20 % false-offer rise; runtime ≤2 replay: seconds; no callable idle cancellation protocol exists yet |
+| edits | key-time radius 1: adjacency/grid substitution, transposition as one edit, omission/insertion, doubling, rare-key recall independent of physical distance; radius 2 not part of this implementation (§3.4) | startup ≤2 deletion index: 425–429 MB and 18–20 % false-suggestion rise; runtime ≤2 replay: seconds; no callable idle cancellation protocol exists yet |
 | personalisation | optional provider handle supplying recent/personal frequency/recency/calibration; absent or failing provider means public-only behaviour | requiring #428 state now blocks implementation and leaves cold-start undefined |
 | boundary shapes | ㅠ→space and ㅂ→1 stay **evaluation-only data**; not a live API, cause or test until a ruling changes FE2/FE4 (§3.3, §8) | an engine-held pending boundary token changes "declined key is boundary" (FE2/FE4/FE5/FE18) and needs maintainer/requirement decision |
 
@@ -54,7 +54,7 @@ word (so the next word sees it); it is cleared by `hunmin_buffered_preedit_reset
 focus/document change per FE23 while a same-document context may keep it), layout or
 language/mode change, `hunmin_buffered_preedit_external_text` (FE8), and word-cap
 flush/reset. Word text in the ring is bounded by `word_cap`/a fixed byte cap; no
-candidate is offered at an empty prefix (§2.2).
+candidate is suggested at an empty prefix (§2.2).
 
 Existing `hunmin_suggest_*` symbols stay exactly as they are for Hanja/idiom/word
 lookup. Candidate symbols are new and append-only (FE15); accepting them updates
@@ -69,11 +69,11 @@ proposals for the implementation task.
 | `int hunmin_buffered_preedit_candidate_refresh(hunmin_buffered_preedit *l)` | Decode the current composing word from the recorded reliable keys and the active layout/surface. Fills the layer list and returns its size: 0 when no composing key, no data, `keys_unreliable`, invalid key log, active Hanja/FE21 session, or suppressed. Does not change composing text, engine state or delivered text. Cached until the next invalidating call. |
 | `int hunmin_buffered_preedit_candidate_count(const hunmin_buffered_preedit *l)` | Size of the last refreshed list; 0 before refresh or after an invalidating call. |
 | `const char *hunmin_buffered_preedit_candidate_text(const hunmin_buffered_preedit *l, int i)` | Word from the stored lexicon text converted to the engine's commitment normal form (conjoining jamo), never a per-candidate replay; frontends apply `hunmin_text_precompose` as for commit text, so FE1 holds. Layer string lifetime rule. |
-| `const char *hunmin_buffered_preedit_candidate_kind(const hunmin_buffered_preedit *l, int i)` | `"completion"` (typed key sequence is a prefix of the candidate) or `"correction"` (differs) — the FE25 offer kind. One entry per word; a word in both pools keeps the completion reading. |
+| `const char *hunmin_buffered_preedit_candidate_kind(const hunmin_buffered_preedit *l, int i)` | `"completion"` (typed key sequence is a prefix of the candidate) or `"correction"` (differs) — the FE25 suggestion kind. One entry per word; a word in both pools keeps the completion reading. |
 | `const char *hunmin_buffered_preedit_candidate_cause(const hunmin_buffered_preedit *l, int i)` | Primary live cause for FE25: `"none"` (completion), `"substitution"`, `"omission"`, `"insertion"`, `"doubling"`, `"transposition"`, `"rare_key_recall"`. With one edit, that class; no multi-edit live cause (radius 2 not implemented). |
 | `int hunmin_buffered_preedit_candidate_first_error(const hunmin_buffered_preedit *l, int i)` | 0-based position in the typed sequence for the first edit: substitution/deletion/insertion-extra/doubling/transposition (lower index)/rare-key = index of the affected typed key; omitted intended key = index where the missing key belongs (0..`len(T)`); -1 for completion/not applicable. |
-| `unsigned hunmin_buffered_preedit_candidate_guard(const hunmin_buffered_preedit *l, int i)` | Per-offer guard bits using the frozen values: bit 1 (2) `DIST0_FIRST_ENTRY` — this offer is the exact typed word kept first by the guard; 0 otherwise. |
-| `unsigned hunmin_buffered_preedit_candidate_list_guard(const hunmin_buffered_preedit *l)` | List-level guard state from the last refresh: bit 0 (1) `DIST0_FIRST_ACTIVE` (typed `T` was a valid lexicon word and guard was applied), bit 2 (4) `SUPPRESS_VALID_ACTIVE` (suppress-valid parameter on and `T` valid; list empty). These are engine bits; the FE25 `gm` field uses the mapped record bits 0x0001/0x0002 defined in `docs/DESIGN-OFFER-RECORD.md` §467.1 and summarized in §6.2, never these raw values. |
+| `unsigned hunmin_buffered_preedit_candidate_guard(const hunmin_buffered_preedit *l, int i)` | Per-suggestion guard bits using the frozen values: bit 1 (2) `DIST0_FIRST_ENTRY` — this suggestion is the exact typed word kept first by the guard; 0 otherwise. |
+| `unsigned hunmin_buffered_preedit_candidate_list_guard(const hunmin_buffered_preedit *l)` | List-level guard state from the last refresh: bit 0 (1) `DIST0_FIRST_ACTIVE` (typed `T` was a valid lexicon word and guard was applied), bit 2 (4) `SUPPRESS_VALID_ACTIVE` (suppress-valid parameter on and `T` valid; list empty). These are engine bits; the FE25 `gm` field uses the mapped record bits 0x0001/0x0002 defined in `docs/DESIGN-SUGGESTION-RECORD.md` §467.1 and summarized in §6.2, never these raw values. |
 | `double hunmin_buffered_preedit_candidate_feature(const hunmin_buffered_preedit *l, int i, const char *name)` | The five canonical score/record feature names: `"edit_cost"`, `"frequency"`, `"recent"`, `"context"`, `"distance0"` (values defined in §6.1); unknown name or invalid index returns `NAN`. |
 | `double hunmin_buffered_preedit_candidate_score(const hunmin_buffered_preedit *l, int i)` | Score of candidate `i`; `NAN` for invalid index. |
 | `double hunmin_buffered_preedit_candidate_margin(const hunmin_buffered_preedit *l)` | Score difference top-1 minus runner-up over the full non-empty post-guard, pre-truncation live list: `+INFINITY` only when exactly one live candidate exists before `candidate_max` truncation, finite when two or more exist even if `candidate_max=1` returns one entry, `NAN` when empty/suppressed (corrected in §11.2). |
@@ -124,7 +124,7 @@ Only a bounded list (default 5, hard cap 16) is materialised. Radius-2 (`<=2` ed
 **not part of this implementation**: no idle option, API, cancellation protocol or
 guard bit; a future design must define an explicit start/result/cancel contract. The
 task's justification: transposition is now a one-edit operation, and measured ≤2 sets
-raise fanout to 17–58 (6–23 weighted), raise correct-word false offers to 19–21 %, and
+raise fanout to 17–58 (6–23 weighted), raise correct-word false suggestions to 19–21 %, and
 cost hundreds of milliseconds.
 
 ### 2.4 Replacement, syllable commit and TSF interim (FE24, FE5, FE18, FE23)
@@ -175,7 +175,7 @@ focus/document change, layout/mode/language change or `external_text`.
   `choose` replaces only the layer-held remainder and never rewrites document text.
   If everything is delivered and the engine holds nothing, refresh returns 0.
 - **After Backspace / FE18:** if a Backspace deleted into the word, `keys_unreliable`
-  is set; refresh abstains (0) rather than offering candidates for text not on screen.
+  is set; refresh abstains (0) rather than suggesting candidates for text not on screen.
   A lazy `pending_restore` resolves as the next key's normal path does; choosing a
   candidate clears it.
 - **Boundaries:** a declined key (space, punctuation, unmapped digit) remains a
@@ -291,7 +291,7 @@ deduplicated union of four sources — the first three are **never dropped by bo
 2. **M1 context candidates:** top `context_top_k` words (default 32) predicted by the
    M1 word trigram/bigram model for the previous two context words, filtered to words
    matching `T` or reachable by edits; selected at every non-empty prefix. (Live
-   empty-prefix offers are not made: `refresh` returns 0 with no composing key; the
+   empty-prefix suggests are not made: `refresh` returns 0 with no composing key; the
    offline evaluation tool may still report the measured empty-prefix M1 figure. #308
    may later ask for word-start prediction.)
 3. **Recent/personal candidates:** every word in the optional provider's recent window
@@ -566,8 +566,8 @@ Provisional defaults (data, not a ruling):
 Guards: **distance-0-first** (default on) always ranks a valid exact typed word first
 and sets the DIST0_FIRST guard bit; **suppress-valid-word** (default off, exposed)
 yields an empty correction list when `T` is a valid lexicon word and sets the
-SUPPRESS_VALID_ACTIVE list bit. The measured false-offer figures (Rounds 1–5) are the
-share of offers whose top-1 entry is wrong; lower-ranked list entries can still be
+SUPPRESS_VALID_ACTIVE list bit. The measured false-suggestion figures (Rounds 1–5) are the
+share of suggestions whose top-1 entry is wrong; lower-ranked list entries can still be
 wrong when suppress-valid is off. **Margin:** `candidate_min_margin_milli` suppresses
 the list when the pre-truncation top1−runner-up margin (over the full live list of
 two or more candidates, before `candidate_max` truncation) is below the threshold;
@@ -579,28 +579,28 @@ never auto-apply, and never compute ranking or guards (FE2, ReqMode3).
 
 ### 6.2 Record features FE25 needs
 
-The engine supplies offer facts; the frontend supplies session identity, monotonic
+The engine supplies suggestion facts; the frontend supplies session identity, monotonic
 time, surface/layout/mode, outcome and latency; #428's writer owns hashing, storage,
 the bounded ring and the reader. Canonical names are frozen once for API and fixture:
 
 | FE25 field | engine source |
 |---|---|
-| offer kind, cause class, first-error position | `candidate_kind` (`completion`/`correction`), `candidate_cause` (live enum in §2.2), `candidate_first_error` |
-| guard applied | mapped FE25 `gm` bits 0x0001/0x0002 from the engine guard/list bits (mapping summarized here and defined in `docs/DESIGN-OFFER-RECORD.md` §467.1); the engine bits 1/2/4 are not copied raw and bit 4 is rejected by the record |
+| suggestion kind, cause class, first-error position | `candidate_kind` (`completion`/`correction`), `candidate_cause` (live enum in §2.2), `candidate_first_error` |
+| guard applied | mapped FE25 `gm` bits 0x0001/0x0002 from the engine guard/list bits (mapping summarized here and defined in `docs/DESIGN-SUGGESTION-RECORD.md` §467.1); the engine bits 1/2/4 are not copied raw and bit 4 is rejected by the record |
 | score features | `candidate_feature`: exactly `frequency`, `recent`, `context`, `edit_cost`, `distance0` (no alternate spellings); plus `candidate_score` and `candidate_margin` available for tuning |
 | model/rule version | `candidate_model_version` (empty `""` when no model loaded) |
-| offered reading | `candidate_text` (FE25 writer hashes it with the per-installation key; raw text is not stored) |
+| suggested reading | `candidate_text` (FE25 writer hashes it with the per-installation key; raw text is not stored) |
 | outcome and latency | frontend boundary state (choosing calls `candidate_choose`; dismissing/typing on leaves the list unused), timing around `refresh`/`choose`; engine embeds no clock |
 
-**Suppressed-valid empty list in FE25 (reconciled in §467.1 of the offer design):**
-an empty list has no per-candidate offer row. When `refresh` returns 0 with
+**Suppressed-valid empty list in FE25 (reconciled in §467.1 of the suggestion design):**
+an empty list has no per-candidate suggestion row. When `refresh` returns 0 with
 `SUPPRESS_VALID_ACTIVE` set in `candidate_list_guard`, schema-1 records no row and
-the frontend writes nothing (no offered candidate, no `oh`/`ok`/`rk`/`on` to fill);
+the frontend writes nothing (no suggested candidate, no `sh`/`ok`/`rk`/`on` to fill);
 the state is observable only in memory as a diagnostic count. The earlier promise of
 a list-level suppressed event with guard bit 4 is withdrawn: `gm` accepts only
-0x0003, where suppress-when-valid is bit 0x0002 on an offered row, and no such row
+0x0003, where suppress-when-valid is bit 0x0002 on an suggested row, and no such row
 is produced by the current engine's empty suppress-valid list. Other empty results
-(no composing key, no data, stale/suspended) write no offer record either. A future
+(no composing key, no data, stale/suspended) write no suggestion record either. A future
 list-level event would be a schema revision, not silent frontend invention.
 
 ## 7. Cost, failure modes, testing and dependencies
@@ -704,7 +704,7 @@ records the shipped artifact's measured sizes.
 
 | task | dependency on this design / this design on it |
 |---|---|
-| #428 / FE25 | optional personal-state provider (recent/personal frequency/recent word ids/key recency/calibration, bounded state, reset/rollback) and offer record writer/reader; engine provider handle/params/features are the two-way seam; FE24 works without it, public-only |
+| #428 / FE25 | optional personal-state provider (recent/personal frequency/recent word ids/key recency/calibration, bounded state, reset/rollback) and suggestion record writer/reader; engine provider handle/params/features are the two-way seam; FE24 works without it, public-only |
 | #461 (TSF physical), #462 (fcitx5/IBus) | set `candidate_surface=physical`, present the list on their existing surfaces, call `candidate_choose`, write FE25 with the C writer, handle TSF interim `take_word`/FE23 context clear, and call `candidate_suspend(1/0)` around the Hanja session; no ranking in adapters; Hanja `hunmin_suggest_*` unchanged |
 | #463 (Android on-screen) | sets on-screen surface, uses the KP13 keycap-grid error-model data, presents the keypad candidate surface, writes FE25 with Kotlin writer, measures device latency/memory |
 | #464 (live evaluation/tuning) | reads FE25 records, re-runs the public held-out reproduction, calibrates `ranking.json` weights (training split only) and error-file costs on both layouts, reports live profile results and validates before/after |
@@ -756,7 +756,7 @@ remains.
 | B1 syllable-boundary filter | §2.4 defines `client_prefix` + `held_from_key`, complete-syllable eligibility (candidate begins with exact delivered syllable sequence; `가`/`각` rejected, `가`/`가나` remainder replaces held span, empty remainder clears preedit), mid-syllable prefix rejected, and explicit tests. |
 | B2 TSF interim | §2.4 tracks client-delivered text from `take_word()`, `word_cap` flush and syllable commits; search uses the whole-word `word_keys` sequence while `client_prefix` filters eligibility and `held_from_key` bounds the replacement span only; `choose` never rewrites document text; no-held-text returns empty list; tests added. |
 | B3 boundary-literal shapes | §3.3, §5 and §2.2 remove `boundary_literal` from live API/cause/tests; the digit/space grid edges stay evaluation-only data marked `live:false`; live recovery requires a maintainer/requirement ruling listed in §8. |
-| B4 M1 context, empty prefix, FE23 | §2.1 defines a bounded in-memory last-two-word ring updated on same-document boundary commits and cleared by reset, `candidate_context_clear`, layout/mode/language change, external text and focus/document change per FE23; §2.2 adds `candidate_context_clear`; §3.3/§7.3 make live empty-prefix offers return 0 and keep empty-prefix evaluation offline only; context tests added. |
+| B4 M1 context, empty prefix, FE23 | §2.1 defines a bounded in-memory last-two-word ring updated on same-document boundary commits and cleared by reset, `candidate_context_clear`, layout/mode/language change, external text and focus/document change per FE23; §2.2 adds `candidate_context_clear`; §3.3/§7.3 make live empty-prefix suggests return 0 and keep empty-prefix evaluation offline only; context tests added. |
 | B5 API/record contradictions | §2.2/§6 freeze one feature vocabulary (`frequency`, `recent`, `context`, `edit_cost`, `distance0`), add `candidate_score`/`candidate_margin`, define one disjoint guard-bit set (`DIST0_FIRST_ACTIVE=1`, `DIST0_FIRST_ENTRY=2`, `SUPPRESS_VALID_ACTIVE=4`), define cause enum with `insertion`, define first-error positions, remove `h`, define model_version/out-of-range behaviour and the full invalidation list. |
 | B6 canonical key bytes | §3.1 defines one canonicalizer for base ids, uppercase/already-resolved keys and shifted punctuation, one token byte (base + shift bit) and one JSON spelling (`base.shift`), used by layer log, artifact, error files, goldens and doctor; P2 state keys stay physical; frontend key-shape tests added. |
 | B7 bounded-search drops | §3.3–§3.4 always union exact lookup, M1 context top-k, recent-provider candidates and bounded search before ranking/guards; defaults for M/N/scan cap/context k/correction cap are data; full-range evaluation profile and tests that exact/context/recent are never dropped. |
@@ -768,7 +768,7 @@ remains.
 
 Non-blocking items were incorporated where concrete: device acceptance criteria and
 cold/warm load (N1, §7.1), worst-case refresh bound and real-refresh measurement
-caveat (N2, §3.4), false-offer metric and margin/frontend wording (N3, §6.1),
+caveat (N2, §3.4), false-suggestion metric and margin/frontend wording (N3, §6.1),
 JNI delivered string, accessor bounds, invalidation, canonical duplicates and
 stored-text (no per-candidate replay) details (N4, §2.2/§2.4/§3.1/§3.2/§4.3), pinned
 error schema/priors/canonical tokens and evaluation-only marking (N5, §5), two-pair
@@ -795,7 +795,7 @@ provider-absent baseline reproduction only, and with a personal provider live
 correction uses sign-constrained calibration or `b=0,d=0` so personal frequency/recent
 cannot hurt the score (§6.1); (4) `charlm`/`hybrid`/M2/M3 rankers are strictly offline
 evaluation-tool models with no core branches (§7.3); (5) a suppressed-valid empty list
-was recorded as one list-level FE25 event with guard bit 4 and no offered hash/outcome
+was recorded as one list-level FE25 event with guard bit 4 and no suggested hash/outcome
 (§6.2) — **withdrawn by §11/§467.1: schema 1 writes no row for an empty suppressed
 list, and FE25 `gm` accepts only mapped bits 0x0001/0x0002**; (6) `candidate_text` comes
 from stored lexicon text converted to output normal form, not replay (§2.2, §3.2);
@@ -809,7 +809,7 @@ Status: **design for #467 (shared FE24/FE25 interface gaps), 2026-12-20; no code
 no requirement text and no ruling is changed here.** It is written against the
 merged core (#456) and record (#428) code at merge base `a024b80`. Record/schema,
 selected-pending, ring and ingest extensions live in
-`docs/DESIGN-OFFER-RECORD.md` §"Issue #467 interface extensions"; this section is
+`docs/DESIGN-SUGGESTION-RECORD.md` §"Issue #467 interface extensions"; this section is
 the single home for the core candidate-model extensions and corrects the earlier
 §2.2/§2.3/§6.1/§6.2 claims where they disagreed with the merged implementation.
 Where an earlier normative sentence conflicts with this section, this section
@@ -825,7 +825,7 @@ final for #467:
 |---|---|
 | `const char *hunmin_buffered_preedit_candidate_typed_word(const hunmin_buffered_preedit *l)` | Whole composing typed word from word start to now, in the engine's commitment normal form (NFD conjoining jamo): delivered `client_prefix` + layer-held word (word-unit mode) or in-flight engine preedit (both modes), exactly the typed text rather than the judged/autoswitch display. Returns `""`, never NULL, when `l == NULL` or there is no current word text (before the first key and after word-state clear). The string is a borrowed layer buffer; use `..._typed_word_copy` for a value that must outlive the next mutating call. |
 | `int hunmin_buffered_preedit_candidate_typed_word_copy(const hunmin_buffered_preedit *l, char *out, size_t cap)` | Copy the same NFD typed-word bytes into caller-owned `out` with a NUL terminator. Returns the copied byte length excluding NUL on success; if `out == NULL`, writes nothing and returns the required buffer size **including** NUL (`len + 1`); if `cap` is smaller than that required size, returns `-1` and writes nothing. `l == NULL` is an empty word (returns 0 when `out` is non-NULL with `cap >= 1`, or 1 when `out == NULL`). The copy is independent of the layer and remains valid after any layer call; caller owns/frees/reuses it. |
-| `int hunmin_buffered_preedit_candidate_typed_key_count(const hunmin_buffered_preedit *l)` | Length of the layer's whole-word canonical key log from word start (including keys whose syllables are already in `client_prefix`), the same `L` used by `candidate_refresh` and the exact FE25 `ew`. Returns 0 for `l == NULL`, no word key, or an unreliable key log: candidate `keys_bad` (FE18 Backspace visited the word, an ambiguous/uncanonicalizable key, or allocation failure) **or** layer `keys_unreliable` (the MODES reading key log cannot describe the text on screen). In Latin mode/one-language layers with no Hangul candidate key log it also returns 0 (`refresh` abstains); `typed_word` still returns the active-mode composing text (Latin text in Latin mode), and frontends must not offer candidates or write FE25 records for a non-Hangul mode. |
+| `int hunmin_buffered_preedit_candidate_typed_key_count(const hunmin_buffered_preedit *l)` | Length of the layer's whole-word canonical key log from word start (including keys whose syllables are already in `client_prefix`), the same `L` used by `candidate_refresh` and the exact FE25 `ew`. Returns 0 for `l == NULL`, no word key, or an unreliable key log: candidate `keys_bad` (FE18 Backspace visited the word, an ambiguous/uncanonicalizable key, or allocation failure) **or** layer `keys_unreliable` (the MODES reading key log cannot describe the text on screen). In Latin mode/one-language layers with no Hangul candidate key log it also returns 0 (`refresh` abstains); `typed_word` still returns the active-mode composing text (Latin text in Latin mode), and frontends must not suggest candidates or write FE25 records for a non-Hangul mode. |
 
 **Construction and lifecycle.** The word text is the concatenation of the layer's
 `prefix` (text moved to the client by syllable commits, TSF `take_word()`, or a
@@ -862,7 +862,7 @@ text; `typed_key_count` returns 0 because the candidate key log is not valid the
   text, does **not** clear; `keys_bad`/`keys_unreliable` stay until the boundary
   clears them. The candidate layer must not keep `prefix` or `nwkeys` from the
   deleted old word when the whole word is empty. After this clear, a new key starts
-  a new word with normal readings and candidate offers (word and empty-prefix
+  a new word with normal readings and candidate suggestions (word and empty-prefix
   syllable modes).
 - Word state is cleared by `hm_cand_on_boundary` (called at word boundary/commit,
   declined boundary key, symbol boundary), `hm_cand_on_reset`,
@@ -897,16 +897,16 @@ FE25 canonical hash input is `NF(s) = hunmin_text_precompose(s)` applied to that
 form: complete modern L+V(+T) sequences become precomposed NFC Hangul syllables;
 incomplete trailing L/V jamo, archaic/compatibility jamo, fillers, non-Hangul and
 malformed bytes are copied unchanged; `NF(NFC) = NFC` and `NF` is idempotent. The
-single C implementation home is `offer_nf` in `frontends/common/offer/offer_nf.{h,c}`
-(linked/compiled into every offer writer target; it implements exactly these rules
+single C implementation home is `suggestion_nf` in `frontends/common/suggestion/suggestion_nf.{h,c}`
+(linked/compiled into every suggestion writer target; it implements exactly these rules
 and is pinned equal to `hunmin_text_precompose` on the fixture vectors) and the
 Kotlin writer carries the byte-identical function in its own source; the shared
 writers apply `NF` exactly once **inside** record-building/outcome-settling
-functions to every word hash payload (`oh`, `th`, `ph`, `fh`) before HMAC, while
-raw low-level HMAC helpers never normalize (application point pinned in offer
+functions to every word hash payload (`sh`, `th`, `ph`, `fh`) before HMAC, while
+raw low-level HMAC helpers never normalize (application point pinned in suggestion
 §467.1). A frontend passes `candidate_typed_word` (NFD) or its owned snapshot
 without normalising privately; no double NF. Full implementation/linkage rules,
-fixture vectors and compatibility are in `docs/DESIGN-OFFER-RECORD.md` §467.1.
+fixture vectors and compatibility are in `docs/DESIGN-SUGGESTION-RECORD.md` §467.1.
 
 **Final-word capture point before clear.** Because the accessors return `""` after
 word-state clear, the frontend captures the observed final word **before** any
@@ -935,7 +935,7 @@ measurement needs it). The layer's existing two-word context ring is unchanged.
 Engine cause-word mapping to FE25 is a frontend responsibility: `substitution` →
 `physical-neighbour`/`onscreen-neighbour` by surface, `transposition` →
 `transposition-rollover`, `rare_key_recall` → `rare-key-recall`, `omission`,
-`doubling`, `insertion`, and unknown/empty → `unknown` (mapping table in offer
+`doubling`, `insertion`, and unknown/empty → `unknown` (mapping table in suggestion
 §467.1); the accessor itself keeps the engine names in §2.2.
 
 **ABI acceptance.** The three new symbols are inserted in sorted position in
@@ -960,19 +960,19 @@ is added.
   valid buffer (1 for `out == NULL` size query), `typed_key_count` returns 0,
   NULL layer safe; borrowed string must not be used after a mutating call;
 - Latin mode/one-language layer: `typed_word` returns active-mode composing text,
-  `typed_key_count` 0, refresh 0; no offer/fe record;
+  `typed_key_count` 0, refresh 0; no suggestion/fe record;
 - after Backspace: partial delete keeps key count 0/refresh 0 and leaves
   `keys_unreliable` for the rest of the word; delete-all clears the **whole**
   layer state (word mode `word`/`nstates`/raw `keys`/`keys_unreliable`/
   `pending_restore`/candidate prefix+nwkeys+keys_bad; empty-prefix syllable mode
   prefix+preedit/candidate state), a following new word produces both a typo
-  correction offer and a valid FE25 record with `ew`/status, and MODES readings
+  correction suggestion and a valid FE25 record with `ew`/status, and MODES readings
   are no longer poisoned;
 - final-word capture on syllable/interim/word_cap paths using a caller-owned copy:
-  an offer whose round ends unchanged settles `dismissed`, a changed final word
+  a suggestion whose round ends unchanged settles `dismissed`, a changed final word
   settles `retyped` with `fh`, and the display-only fallback (which would
   hash/pass only the held span) fails;
-- NF parity: `offer_nf` and `hunmin_text_precompose` both equal the fixture
+- NF parity: `suggestion_nf` and `hunmin_text_precompose` both equal the fixture
   `nf_vectors` outputs and NFD/NFC word hashes match; incomplete trailing jamo
   unchanged; existing precomposed fixture lines unchanged.
 
@@ -1017,11 +1017,11 @@ row that writes these layer options; the effective shown list is computed once:
 2. if `candidate_show_exact == 0`, skip entries whose `candidate_guard(i)` has
    `HUNMIN_CANDIDATE_GUARD_DIST0_FIRST_ENTRY`;
 3. take the first `candidate_shown_max` remaining entries;
-4. `on` = number taken (1..8; if 0, hide the surface and write no offer record),
+4. `on` = number taken (1..8; if 0, hide the surface and write no suggestion record),
    `rk` = position in this shown list (0..`on`-1), while the frontend keeps the
    shown-rank→engine-index map for `candidate_choose` and presentation ids.
    Setting `candidate_shown_max` larger than `candidate_max` simply yields the
-   available entries. The hidden exact entry is not offered and writes no record
+   available entries. The hidden exact entry is not suggested and writes no record
    (optional `not-shown` recording remains schema-allowed but is not required).
 
 The provisional defaults (shown 1, exact hidden 0) are not a #308 ruling; #308 may
@@ -1066,9 +1066,9 @@ Code/test changes required by this design (not implemented by the design task):
   empty-prefix syllable modes; keep partial-delete `keys_unreliable` until
   boundary; ensure the copy/capture points are reachable without changing other
   composition behaviour.
-- `frontends/common/offer/offer_nf.{h,c}` (NF implementation home from offer
-  §467.1), added to every target that compiles `offer_schema.c`/`offer.c`
-  (shipped frontends and offer/vector/ring/hook/frontend tests) so no target needs
+- `frontends/common/suggestion/suggestion_nf.{h,c}` (NF implementation home from suggestion
+  §467.1), added to every target that compiles `suggestion_schema.c`/`suggestion.c`
+  (shipped frontends and suggestion/vector/ring/hook/frontend tests) so no target needs
   to link `libhunmin`/`normalize.c`; Kotlin carries the mirrored function.
 - `libhunmin/tests/abi/symbols.txt`: insert the three accessor symbols in sorted
   position after `candidate_text` (`candidate_typed_key_count`,
@@ -1076,13 +1076,13 @@ Code/test changes required by this design (not implemented by the design task):
 - `libhunmin/tests/candidate-model-test.cpp`: the §11.1/§11.2 tests above
   (word/syllable/interim/word_cap accessor, `typed_word_copy` ownership/cap,
   Latin mode, final-word capture, margin/max, display options no-invalidation,
-  Backspace delete-all in both modes with a new-word offer/valid FE25 record,
+  Backspace delete-all in both modes with a new-word suggestion/valid FE25 record,
   NF parity against `hunmin_text_precompose`).
 - `tools/ci-time-budget.sh build` measured after expanding this existing target
   as well as before registering any new test (prefer adding cases to the existing
   candidate-model test target, no new `add_test` unless required).
 - Record-side changes (schema/NF/fixture/ring/ingest/timestamped API) are in
-  `docs/DESIGN-OFFER-RECORD.md` §467.4; frontend wiring changes remain in
+  `docs/DESIGN-SUGGESTION-RECORD.md` §467.4; frontend wiring changes remain in
   #461/#462/#463. Frontend-specific cross-report items (TSF test-phase boundary
   settlement/Hanja-state split/InterimDrain context, Linux FE11 budget/routing,
   Android prepare race/geometry/UI/asset route) are owned by those frontend
@@ -1099,37 +1099,37 @@ of scope (§8).
 
 Core-side blocking items and non-blocking corrections are resolved in §11.1–§11.3;
 schema/lifecycle/timestamped-writer/ring/ingest items are in
-`docs/DESIGN-OFFER-RECORD.md` §467.1–§467.4 and its design-validation response.
+`docs/DESIGN-SUGGESTION-RECORD.md` §467.1–§467.4 and its design-validation response.
 No blocking item is disputed.
 
 | validation item | resolution |
 |---|---|
-| **BLOCKING 1 — Backspace delete-all / accessor reliability** | §11.1 adds the whole-layer clear when the whole composing word is empty (word mode `word_clear`, raw `keys_clear`, `keys_unreliable=false`, `pending_restore=false`, judged reset, candidate prefix/nwkeys/keys_bad; empty-prefix syllable mode prefix/preedit/candidate state), defines `typed_key_count` 0 on `keys_bad` **or** `keys_unreliable`, and §11.1/§11.3 add word-mode and empty-prefix syllable delete-all → new-word typo-offer/valid FE25 record tests. |
+| **BLOCKING 1 — Backspace delete-all / accessor reliability** | §11.1 adds the whole-layer clear when the whole composing word is empty (word mode `word_clear`, raw `keys_clear`, `keys_unreliable=false`, `pending_restore=false`, judged reset, candidate prefix/nwkeys/keys_bad; empty-prefix syllable mode prefix/preedit/candidate state), defines `typed_key_count` 0 on `keys_bad` **or** `keys_unreliable`, and §11.1/§11.3 add word-mode and empty-prefix syllable delete-all → new-word typo-suggestion/valid FE25 record tests. |
 | **BLOCKING 2 — snapshot lifetime contradiction** | §11.1 adds `hunmin_buffered_preedit_candidate_typed_word_copy(l, out, cap)` (size query/cap/return/ownership) and states every pre-call snapshot is a caller-owned copy valid after mutating calls, with no fixed bound (`word_cap=0`); borrowed `typed_word` is transient only. |
-| **BLOCKING 3 — NF home/linkage** | §11.1 points to the single C implementation `frontends/common/offer/offer_nf.{h,c}` in offer §467.1, compiled into every offer target (no libhunmin link), Kotlin mirror, and shared `nf_vectors` pinning both `offer_nf` and `hunmin_text_precompose`; raw HMAC vectors unchanged. |
-| **BLOCKING 4 — `ei=255` collision / schema** | In offer §467.1: `ei=255` iff `eu=none`, `eu!=none => ei<=min(ew,254)`, `ei==ew` only omission/doubling with `ew<=254`, `omission-ei-255` negative vector and fallback; `ei` consistency also updated in offer §1.3. |
-| **Non-blocking core corrections** | Fixed `gm` cross-reference (§2.2 points to offer §467.1/§6.2 only); ABI symbols inserted in sorted position after `candidate_text` (three symbols); documented Latin/one-language `typed_word`/`typed_key_count` behavior; cause-string mapping note; `hm_cand_set_option` display-option no-invalidation requirement; TSF shared display option names; expanded `tools/ci-time-budget.sh` measurement after test expansion and doc/REQ-MAP/doctor notes in offer §467.4. |
+| **BLOCKING 3 — NF home/linkage** | §11.1 points to the single C implementation `frontends/common/suggestion/suggestion_nf.{h,c}` in suggestion §467.1, compiled into every suggestion target (no libhunmin link), Kotlin mirror, and shared `nf_vectors` pinning both `suggestion_nf` and `hunmin_text_precompose`; raw HMAC vectors unchanged. |
+| **BLOCKING 4 — `ei=255` collision / schema** | In suggestion §467.1: `ei=255` iff `eu=none`, `eu!=none => ei<=min(ew,254)`, `ei==ew` only omission/doubling with `ew<=254`, `omission-ei-255` negative vector and fallback; `ei` consistency also updated in suggestion §1.3. |
+| **Non-blocking core corrections** | Fixed `gm` cross-reference (§2.2 points to suggest §467.1/§6.2 only); ABI symbols inserted in sorted position after `candidate_text` (three symbols); documented Latin/one-language `typed_word`/`typed_key_count` behavior; cause-string mapping note; `hm_cand_set_option` display-option no-invalidation requirement; TSF shared display option names; expanded `tools/ci-time-budget.sh` measurement after test expansion and doc/REQ-MAP/doctor notes in suggestion §467.4. |
 
 Blocking items 5–7 (RETYPED same-word domain check, timestamped shared-writer API,
 ingest/provider ABI/Android mapping) and the record-side non-blocking corrections are
-mapped in `docs/DESIGN-OFFER-RECORD.md` §"Design validation response".
+mapped in `docs/DESIGN-SUGGESTION-RECORD.md` §"Design validation response".
 
 
 ## 13. Design revalidation response (2026-12-20, issue #467; revision 3)
 
 Re-validation of `6b31f40` confirmed blocking items 1–5 and 7 resolved; item 6
 (FIFO/epoch contract) and the record-side non-blocking notes are addressed in
-`docs/DESIGN-OFFER-RECORD.md` §467.2–§467.3 and its revision-3 response. Core-side
+`docs/DESIGN-SUGGESTION-RECORD.md` §467.2–§467.3 and its revision-3 response. Core-side
 notes touched here:
 
 | note | resolution |
 |---|---|
 | `typed_word_copy`/clear wording | §11.1 now states after clear: `typed_word` → `""`; `typed_word_copy` → 0 for a valid buffer (1 for `out == NULL` size query); `typed_key_count` → 0, and the test bullet matches. |
 | NF application point | §11.1 points to §467.1's single inside-build/settle application point; raw HMAC helpers never normalize; callers pass raw strings. |
-| Test/budget list | Kept explicit `tools/ci-time-budget.sh build` measurement after expanding existing targets as well as before any new registration (§11.3/offer §467.4). |
+| Test/budget list | Kept explicit `tools/ci-time-budget.sh build` measurement after expanding existing targets as well as before any new registration (§11.3/suggestion §467.4). |
 
 All other re-validation items (FIFO/epoch synchronous advancement and `WriteRound`
 filtering, 2×-burst arithmetic, MRU iterator/precomputed hash map, attachment
 lifetime, ingest-only legacy ring path, owner bookkeeping) are mapped in
-`docs/DESIGN-OFFER-RECORD.md` §"Design revalidation response". No item is
+`docs/DESIGN-SUGGESTION-RECORD.md` §"Design revalidation response". No item is
 disputed.

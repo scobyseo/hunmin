@@ -10,7 +10,7 @@ replayed on the Hangul layout and labelled 0 (Hangul) or 1 (Latin). The Latin
 tokens are further recorded by source kind (command, identifier, dictionary
 word) so the counts are auditable.
 
-WHAT THIS DOES NOT DO. No ranker, no offer surface, no learning, no log input.
+WHAT THIS DOES NOT DO. No ranker, no suggestion surface, no learning, no log input.
 The maintainer's own logs are not read: the only inputs are the four data
 directories passed on the command line. Raw sentence text is not written to the
 output directory; sentences are read only into token counts, and the pair file

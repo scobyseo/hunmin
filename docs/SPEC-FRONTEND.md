@@ -278,7 +278,7 @@ serves the physical keyboard with its primary layout `sin3-p2-basic` and the on-
 keyboard with `dubeolsik`; each surface's and layout's typing-error behaviour belongs to
 its design (the measured causes are in `docs/CANDIDATE-MODEL.md`).
 
-- **Offered, never applied.** The person keeps the keys they typed unless they choose a
+- **Suggested, never applied.** The person keeps the keys they typed unless they choose a
   candidate with a key or tap already in use. A chosen candidate replaces the composing
   word the layer holds and is delivered as that text; in syllable-unit commit, where
   earlier syllables are already in the client, only the part the layer still holds is
@@ -292,7 +292,7 @@ its design (the measured causes are in `docs/CANDIDATE-MODEL.md`).
 - **Cost is part of the requirement:** the model answers within the per-keystroke latency
   budget measured on a device, and its size and memory are measured.
 
-### FE25. Every frontend records each candidate offer and its outcome in one shared schema (REQUESTED)
+### FE25. Every frontend records each candidate suggestion and its outcome in one shared suggestion record schema (REQUESTED)
 
 The maintainer's ruling (2026-12-19, verbatim):
 
@@ -303,9 +303,9 @@ The maintainer's ruling (2026-12-19, verbatim):
 > "그리고 학습 관점에서 고려할 점으로, 관심사가 변하면서 입력 스타일이 바뀔 수 있거든?
 > 그에 따라 adaptive하게 변할 수 있어야 해."
 
-Every frontend records each candidate it offers and what the person did next in one shared
-schema: session identity, monotonic time, model/rule version, surface and layout ids,
-mode, offer kind (completion or typo correction), typo cause class and first-error position
+Every frontend records each candidate it suggests and what the person did next in one shared
+suggestion record schema: session identity, monotonic time, model/rule version, surface and layout ids,
+mode, suggestion kind (completion or typo correction), typo cause class and first-error position
 where applicable, guard applied, the features the score used (frequency, recent use,
 context, edit cost), outcome (kept, dismissed, retyped or undone), and latency (`#456`
 rounds 3-5 and the `#397`/`#367` investigations added the cause, position and feature
@@ -314,7 +314,7 @@ fields).
 - **Security first.** The record lives in the application's private directory, is opt-in
   with a clear reset path, is never uploaded or exported, and stores no raw text: tokens
   are per-installation keyed hashes.
-- **Bounded storage.** It is a fixed-size ring of recent offers, ingested into the model
+- **Bounded storage.** It is a fixed-size ring of recent suggestions, ingested into the model
   state at the next boundary or on a timer and then dropped; it is not a growing log.
 - **Adaptive to changing style.** Updates are weighted by recency, older evidence decays,
   the state can be reset, and a regression rolls it back to the previous version;

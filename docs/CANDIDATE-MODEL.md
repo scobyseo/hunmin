@@ -5,7 +5,7 @@ It compares three completion designs and one typo-correction extension on public
 held-out documents. No engine, frontend, ABI, layout-data or golden file changed.
 The requirement is KP27 in `docs/SPEC-ANDROID-KEYPAD.md` (the on-screen keyboard
 candidate model: word completions extended with typo-corrected candidates); the
-show/select policy is the open ruling in #308, and the offer/outcome record that
+show/select policy is the open ruling in #308, and the suggestion/outcome record that
 personalisation needs is #428. The on-screen layout pair is KP17 (`dubeolsik` +
 `us-qwerty`), not `sin3-p2-basic`.
 
@@ -16,12 +16,12 @@ personalisation needs is #428. The on-screen layout pair is KP17 (`dubeolsik` +
   jamo, 2, …), at the empty prefix (word-initial), and at the whole word.
 - **Typo correction as an extension of the same model**: generate neighbour-key
   substitutions and one-key omissions over held-out words; report the share
-  corrected at the top-1 and top-3 by typo kind, and the false-offer rate on
+  corrected at the top-1 and top-3 by typo kind, and the false-suggestion rate on
   correctly typed words.
 - **Cost**: model size, memory bound and per-keystroke latency on this PC in
   Python and in a small C kernel, with a per-keystroke budget statement for a
   phone. Device latency is not measured in this round (`unverifiable-here`).
-- **Not done**: no integration, no offer surface, no personalisation, no
+- **Not done**: no integration, no suggestion surface, no personalisation, no
   verdict, no new ctest, no English completion, no time-saved measurement.
 
 ## 2. Data, split and evaluation list
@@ -69,7 +69,7 @@ All three designs share the candidate set: lexicon words whose dubeolsik key
 sequence starts with the typed key prefix. Ranking differs:
 
 - **lexicon+frequency**: rank by summed public training count. At the empty
-  prefix it offers the three most frequent public words.
+  prefix it suggests the three most frequent public words.
 - **char n-gram**: an order-3 character n-gram over dubeolsik key symbols
   (33 key symbols + word-boundary space + sentence-start marker; absolute
   discounting D=0.75, unigram smoothing α=0.1), trained on the 36,694 training
@@ -125,12 +125,12 @@ prefix has reached the word's full key length. Full per-length table is
 | whole word | 97,994 | 79.32 / 86.84 | 88.19 / 88.84 | 87.48 / 89.04 |
 | all prefixes | 725,793 | 30.31 / 43.53 | 24.35 / 35.79 | 28.35 / 41.51 |
 
-**Offers and false offers on a correct prefix.** Offer rate is the share of
-positions whose candidate set is non-empty. False offer is the share of offered
+**Suggestions and false suggestions on a correct prefix.** Suggestion rate is the share of
+positions whose candidate set is non-empty. False suggestion is the share of suggested
 positions whose **top-1** candidate is not the intended word (1 − top-1
-precision among offers).
+precision among suggestions).
 
-| prefix keys | offer rate % | lexfreq false % | char n-gram false % | hybrid false % |
+| prefix keys | suggestion rate % | lexfreq false % | char n-gram false % | hybrid false % |
 |---|---:|---:|---:|---:|
 | 0 (empty) | 100.00 | 99.38 | 99.63 | 98.74 |
 | 1 | 100.00 | 96.69 | 97.35 | 97.00 |
@@ -157,10 +157,10 @@ words are in the findings below.
 | — vowel deleted | 27,618 | 70.2 | 2.6 | 2.46 | 46.61 / 64.01 | 38.11 / 59.00 | 42.97 / 61.94 |
 | — consonant deleted | 36,444 | 70.7 | 3.6 | 2.69 | 48.88 / 64.06 | 40.52 / 59.82 | 45.88 / 62.30 |
 
-**False offers on correctly typed words** (32,031 unique forms, exact key
+**False suggestions on correctly typed words** (32,031 unique forms, exact key
 sequence, same distance-≤1 candidate set):
 
-| design | offered % | top-1 correct over all % | top-3 correct over all % | false offer among offers % |
+| design | suggested % | top-1 correct over all % | top-3 correct over all % | false suggestion among suggestions % |
 |---|---:|---:|---:|---:|
 | lexfreq (distance, frequency) | 78.67 | 70.50 | 70.50 | 10.39 |
 | char n-gram | 78.67 | 35.90 | 58.86 | 54.37 |
@@ -175,17 +175,17 @@ sequence, same distance-≤1 candidate set):
 - **At the whole word the char n-gram is strongest**: 88.19 % top-1 vs 79.32 %
   for lexicon+frequency and 87.48 % for the hybrid, with top-3 within 2.2 points.
   Its boundary probability stops it preferring a longer more frequent word that
-  merely shares the typed prefix; its false-offer share among offers on a
+  merely shares the typed prefix; its false-suggestion share among suggestions on a
   correctly typed word is 2.07 % vs 11.93 % for frequency.
-- **Empty-prefix/word-initial offers are rare hits for all three**: hybrid best
+- **Empty-prefix/word-initial suggestions are rare hits for all three**: hybrid best
   (1.26 % top-1, 2.17 % top-3), frequency 0.62 / 1.70, char n-gram 0.37 / 1.59.
   The third-order character context only sees the preceding jamo tail, not
   meaning; no design approaches the 90 % acceptance bar here on public text.
-- **False offers are the dominant cost at short prefixes**: on correctly typed
-  prefixes whose top-1 is wrong, false offers are 97 % at length 1, 54–61 % at
+- **False suggestions are the dominant cost at short prefixes**: on correctly typed
+  prefixes whose top-1 is wrong, false suggestions are 97 % at length 1, 54–61 % at
   length 6 and 41–47 % at length 8 (hybrid), falling to 2–12 % at the whole
   word. Candidate fanout is thousands of words at length 1–2; a show/select
-  policy (#308) would decide whether to offer at all.
+  policy (#308) would decide whether to suggest at all.
 - **Typo correction favours the edit-distance baseline on this candidate set**:
   over all instances it corrects neighbour substitutions at 58.54 % top-1 /
   67.28 % top-3 and omissions at 47.90 / 64.04 (lexfreq), above char n-gram
@@ -200,9 +200,9 @@ sequence, same distance-≤1 candidate set):
   two operations.
 - **Ranking corrections by a language model alone over-corrects correctly typed
   words**: on correct words the char n-gram's top-1 is wrong on 54.37 % of
-  offers and the hybrid's on 45.16 %, because neither has an edit-cost or
+  suggestions and the hybrid's on 45.16 %, because neither has an edit-cost or
   valid-word guard. The baseline is 10.39 % only because it ranks distance 0
-  first (its false offers are correctly typed OOV words). About 3 % of generated
+  first (its false suggestions are correctly typed OOV words). About 3 % of generated
   typos land on another valid lexicon word; the baseline then keeps the typed
   word instead of the intended one.
 - **Public held-out text says nothing about the person**: the lexicon is 10.89 %
@@ -285,31 +285,31 @@ are **`readable-prior-art`** (kept whole in `docs/INTENT-RANKING.md` §7; no new
 literature search this round). Device latency and phone memory are
 **`unverifiable-here`**. No code was copied from upstream; all scripts here are
 self-written stdlib code. The figures measure public-document generalisation,
-not the person, not colloquial typed Korean, not live offers, and not a
+not the person, not colloquial typed Korean, not live suggestions, and not a
 population.
 
 ## 9. What each design needs from the person's own data (#428)
 
 - **lexicon+frequency**: local word and prefix counts with recency decay and a
-  bounded cache; offer/outcome records to learn which words the person accepts;
+  bounded cache; suggestion/outcome records to learn which words the person accepts;
   a time-separated holdout so improvement is measured on later input.
 - **char n-gram**: personal n-gram or prefix-cache adaptation, or an on-device
-  fine-tune over accepted words; the same offer/outcome record.
+  fine-tune over accepted words; the same suggestion/outcome record.
 - **hybrid**: the same two inputs plus calibration of λ and of any show/accept
   threshold on the person's outcomes; no raw text, bounded state, reset/rollback.
 - **typo extension**: the layout's observed confusion errors and accepted
   corrections to derive a personal adjacency/deletion matrix (never
-  hand-estimated, layout data as the base), plus a valid-word/offer guard that
-  this round's correct-word false offers make necessary; time saved per
-  corrected word needs live offer and boundary timestamps.
+  hand-estimated, layout data as the base), plus a valid-word/suggestion guard that
+  this round's correct-word false suggestions make necessary; time saved per
+  corrected word needs live suggestion and boundary timestamps.
 - Every design needs the #428 record fields: model version, surface/layout id,
-  offered candidate hash, showed flag, boundary outcome (kept/dismissed/deleted/
+  suggested candidate hash, showed flag, boundary outcome (kept/dismissed/deleted/
   retyped/ambiguous), and relative timestamps; none of this exists yet.
 
 ## 10. What remains open and reproduction
 
 - **Open**: show/select policy and confidence threshold (#308, no verdict here);
-  the #428 offer record; device latency and memory (`[device]` pending); a
+  the #428 suggestion record; device latency and memory (`[device]` pending); a
   dubeolsik re-render and retrain of the round-5 transformer; English
   completion; order-4 n-gram and pruning/top-N lexicon bounds; a correction
   ranking that keeps a valid-word/distance guard; time saved per corrected word;
@@ -349,9 +349,9 @@ Status: **second measurement round for #456, findings only, no verdict and no im
 | — vowel deleted | 27,618 | 70.2 | 46.61 / 64.01 | 49.70 / 65.47 | 49.09 / 64.67 | 2.46 → 1.81 | 29.4 |
 | — consonant deleted | 36,444 | 70.7 | 48.88 / 64.06 | 49.11 / 64.04 | 48.58 / 63.48 | 2.69 → 2.04 | 23.5 |
 
-**Correctly typed words (32,031 forms).** `U_F`: offers 78.67 %, avg 3.29 candidates, top1 70.50 %, false offer 10.39 %; `U_W`: same set, top1 70.23 %, false offer 10.73 %; `W_W`: offers 75.78 %, avg 2.01 candidates, top1 70.22 %, false offer 7.33 %. **Latency (Python, 400/kind, median/p90):** neighbour substitution `U_F` 0.105/0.186 ms vs `W_W` 0.069/0.119 ms; omission 0.095/0.174 vs 0.063/0.113 ms; C kernel weighted ≤1 maps 0.0074/0.0117 ms and 0.0058/0.0099 ms.
+**Correctly typed words (32,031 forms).** `U_F`: suggests 78.67 %, avg 3.29 candidates, top1 70.50 %, false suggestion 10.39 %; `U_W`: same set, top1 70.23 %, false suggestion 10.73 %; `W_W`: suggests 75.78 %, avg 2.01 candidates, top1 70.22 %, false suggestion 7.33 %. **Latency (Python, 400/kind, median/p90):** neighbour substitution `U_F` 0.105/0.186 ms vs `W_W` 0.069/0.119 ms; omission 0.095/0.174 vs 0.063/0.113 ms; C kernel weighted ≤1 maps 0.0074/0.0117 ms and 0.0058/0.0099 ms.
 
-**Findings.** Weighting changes both set and ranking: the set differs on 22–29 % of instances (far-key substitution candidates drop; zero-cost shift variants can enter), shrinking average fanout by 24–30 % when it differs. Ranking alone (`U_W`) adds +3.41 pp top-1 on neighbour substitution and +1.46 pp on omission; full weighted `W_W` is 0.38–0.56 pp below `U_W` because added zero-cost shift variants compete with the intended word. Intended-word coverage stays at the 70.5 % in-lexicon ceiling. On correct words the weighted set lowers false offers from 10.39 % to 7.33 %, while top-1 over all forms is 0.28 pp lower. Latency stays inside the budget because weighted ≤1 enumerates only neighbour substitutions and 1-edit insert/delete variants.
+**Findings.** Weighting changes both set and ranking: the set differs on 22–29 % of instances (far-key substitution candidates drop; zero-cost shift variants can enter), shrinking average fanout by 24–30 % when it differs. Ranking alone (`U_W`) adds +3.41 pp top-1 on neighbour substitution and +1.46 pp on omission; full weighted `W_W` is 0.38–0.56 pp below `U_W` because added zero-cost shift variants compete with the intended word. Intended-word coverage stays at the 70.5 % in-lexicon ceiling. On correct words the weighted set lowers false suggestions from 10.39 % to 7.33 %, while top-1 over all forms is 0.28 pp lower. Latency stays inside the budget because weighted ≤1 enumerates only neighbour substitutions and 1-edit insert/delete variants.
 
 ## R2-B. Two or more edits (`distance <= 2`)
 
@@ -365,9 +365,9 @@ Generated deterministically with the same sha256(word, shape) seed and cap 2 per
 | substitution + omission | 64,062 | 1.16 / 0.75 / 29.64 / 11.11 | 0.15 / 0.21 | 28.72 / 42.66 | 35.79 / 50.11 | 21.62 / 35.25 |
 | two omissions | 63,908 | 2.63 / 1.61 / 57.83 / 22.89 | 0.00 / 0.00 | 17.90 / 29.95 | 20.31 / 33.03 | 12.33 / 22.03 |
 
-**False offers on correctly typed words, ≤1 vs ≤2 (32,031 forms; distance ranking / weighted ranking / charLM among offers):**
+**False suggestions on correctly typed words, ≤1 vs ≤2 (32,031 forms; distance ranking / weighted ranking / charLM among suggestions):**
 
-| mode | offered % | avg cands | top1 over all % | false (distance) % | false (weighted) % | false (charLM) % |
+| mode | suggested % | avg cands | top1 over all % | false (distance) % | false (weighted) % | false (charLM) % |
 |---|---:|---:|---:|---:|---:|---:|
 | U≤1 | 78.67 | 3.29 | 70.50 | 10.39 | 10.73 | 54.37 |
 | W≤1 | 75.78 | 2.01 | 70.50 | 6.97 | 7.33 | 38.01 |
@@ -376,7 +376,7 @@ Generated deterministically with the same sha256(word, shape) seed and cap 2 per
 
 **Latency and memory (C `r2_kernel.c`, 200/kind).** Each deletion index has 13,292,755 entries; the two indexes (exact symbol + physical base) use 425,368,160 bytes at startup; executable 402,944 bytes. Median/p90 ms: `U≤1` maps 0.0072–0.0088 / 0.0125–0.0143, `W≤1` maps 0.0044–0.0060 / 0.0079–0.0098, `U≤2` 0.0056–0.0128 / 0.0150–0.0445, `W≤2` 0.0056–0.0124 / 0.0150–0.0418; correct-word queries 0.0094–0.0111 / 0.0155–0.0347. Python ≤2 latency was not measured in-process (no Python deletion index); ≤1 Python is 0.069–0.105 ms median in R2-A.
 
-**Findings.** ≤2 makes the new shapes reachable: ≤1 corrects 0 % of two-substitution/two-omission and 0.15–0.17 % of substitution+omission, while ≤2 reaches 17.9–41.6 % top-1 (unweighted baseline) and 20.3–50.2 % (weighted baseline), best on two substitutions (50.15 %). The unweighted baseline loses 6–9 pp to weighted cost on equal-cost ties. CharLM on a ≤2 set degrades badly (9.5–19.6 % one-edit, 12.33–37.03 % two-edit) and produces 91.32 % false offers on correct words at U≤2; fanout rises from 1.9–2.6 to 17–58 (weighted 6–23), correct-word fanout from 3.29 to 35.77 (weighted 13.68). The C budget holds for ≤2 here (median ≤0.013 ms, p90 ≤0.045 ms with the index built at startup); Python was not measured at ≤2. **Show policy (#308):** 17–58 average candidates (6–23 weighted) cannot be displayed as a list; a distance-aware guard and cap/top-1 policy are prerequisites, and the false-offer rise on OOV correctly typed forms is the cost of the wider radius. Device measurement stays pending.
+**Findings.** ≤2 makes the new shapes reachable: ≤1 corrects 0 % of two-substitution/two-omission and 0.15–0.17 % of substitution+omission, while ≤2 reaches 17.9–41.6 % top-1 (unweighted baseline) and 20.3–50.2 % (weighted baseline), best on two substitutions (50.15 %). The unweighted baseline loses 6–9 pp to weighted cost on equal-cost ties. CharLM on a ≤2 set degrades badly (9.5–19.6 % one-edit, 12.33–37.03 % two-edit) and produces 91.32 % false suggestions on correct words at U≤2; fanout rises from 1.9–2.6 to 17–58 (weighted 6–23), correct-word fanout from 3.29 to 35.77 (weighted 13.68). The C budget holds for ≤2 here (median ≤0.013 ms, p90 ≤0.045 ms with the index built at startup); Python was not measured at ≤2. **Show policy (#308):** 17–58 average candidates (6–23 weighted) cannot be displayed as a list; a distance-aware guard and cap/top-1 policy are prerequisites, and the false-suggestion rise on OOV correctly typed forms is the cost of the wider radius. Device measurement stays pending.
 
 ## R2-C. Ranking methods other than the character n-gram
 
@@ -398,7 +398,7 @@ Methods on the same held-out list and prefix / distance-≤1 candidate sets unle
 | whole word | 97,994 | 79.32 / 86.84 | 88.19 / 88.84 | 78.86 / 86.94 | 89.11 / 89.11 | 85.63 / 88.83 |
 | all prefixes | 725,793 | 30.31 / 43.53 | 24.35 / 35.79 | 35.60 / 48.97 | 25.99 / 38.96 | 26.87 / 38.57 |
 
-**False offers on correctly typed prefixes, % among offers.** Rows `0, 1, 2, 3, 4, 6, 8, 12, whole, all`: lexfreq 99.38, 96.69, 90.21, 81.46, 67.32, 54.04, 41.01, 32.02, 11.93, 68.09; char n-gram 99.63, 97.35, 94.50, 90.25, 79.76, 61.05, 47.17, 33.33, 2.07, 74.37; M1 91.94, 86.08, 79.51, 72.93, 62.46, 52.13, 40.26, 31.64, 12.43, 62.53; M4 99.64, 96.43, 95.92, 90.83, 74.60, 58.03, 44.42, 32.29, 1.05, 72.64; M5 99.97, 97.85, 93.20, 86.75, 74.85, 57.40, 44.18, 32.50, 4.92, 71.72.
+**False suggestions on correctly typed prefixes, % among suggestions.** Rows `0, 1, 2, 3, 4, 6, 8, 12, whole, all`: lexfreq 99.38, 96.69, 90.21, 81.46, 67.32, 54.04, 41.01, 32.02, 11.93, 68.09; char n-gram 99.63, 97.35, 94.50, 90.25, 79.76, 61.05, 47.17, 33.33, 2.07, 74.37; M1 91.94, 86.08, 79.51, 72.93, 62.46, 52.13, 40.26, 31.64, 12.43, 62.53; M4 99.64, 96.43, 95.92, 90.83, 74.60, 58.03, 44.42, 32.29, 1.05, 72.64; M5 99.97, 97.85, 93.20, 86.75, 74.85, 57.40, 44.18, 32.50, 4.92, 71.72.
 
 **Typo correction, share corrected top-1 / top-3 (%) over all instances.**
 
@@ -409,9 +409,9 @@ Methods on the same held-out list and prefix / distance-≤1 candidate sets unle
 | — vowel deleted | 27,618 | 46.61 / 64.01 | 48.96 / 64.65 | 55.05 / 66.63 | 63.62 / 69.28 | 45.35 / 63.21 | 11.46 / 17.41 | 39.77 / 60.13 |
 | — consonant deleted | 36,444 | 48.88 / 64.06 | 51.39 / 64.91 | 55.50 / 66.32 | 62.64 / 68.92 | 49.15 / 63.63 | 15.25 / 24.30 | 42.75 / 60.96 |
 
-**False offers on correctly typed words (distance-≤1 set; 32,031 forms).** Offered % / top1 over all % / false offer among offers %: D0 78.67 / 70.50 / 10.39; M1 78.67 / 47.36 / 39.80; M2 78.67 / 63.38 / 19.43; M3 78.67 / 32.77 / 58.34; M4 ranker 78.67 / 70.50 / 10.39; M4 generator 91.92 / 70.50 / 23.31; M5 78.67 / 37.86 / 51.87.
+**False suggestions on correctly typed words (distance-≤1 set; 32,031 forms).** Suggested % / top1 over all % / false suggestion among suggestions %: D0 78.67 / 70.50 / 10.39; M1 78.67 / 47.36 / 39.80; M2 78.67 / 63.38 / 19.43; M3 78.67 / 32.77 / 58.34; M4 ranker 78.67 / 70.50 / 10.39; M4 generator 91.92 / 70.50 / 23.31; M5 78.67 / 37.86 / 51.87.
 
-**Findings.** M1 is strongest during partial typing at every prefix 1–12 and at the empty prefix (8.06 % top-1 vs 0.62 % frequency) but over-ranks context on correct words (39.80 % false offers). M2 is the best non-reranker typo ranker (61.62 % sub, 55.31 % omission top-1) with lower false offers (19.43 %) than LM-only rankers; on exact-prefix completion it equals lexfreq because prefix likelihood is constant. M3 has the best held-out typo accuracy (64.63 / 69.32 and 63.06 / 69.08) but collapses on correct words (32.77 % top-1, 58.34 % false offers) because typo-only training taught it to distrust an exact valid typed form. M4 syllable ranking is near the key-distance baseline (58.93 / 47.51 top-1) and its generator has low recall (24.84 / 13.61 top-1; 56 avg candidates on correct words) because syllable distance blurs jamo-level errors. M5 neural slightly beats the Round-1 order-3 char n-gram on typo correction (+0.78 to +1.98 pp top-1; +0.02/+1.14 pp top-3), all-prefix completion (26.87 vs 24.35 top-1) and some prefix false offers, but is below it at whole-word completion (85.63 vs 88.19 top-1; false offers 4.92 vs 2.07 %) and at the empty prefix. No method reaches a 90 % acceptance bar on public text. Per-method falsification: M1 fails if personal committed-word context does not beat unigram on later input or raises false offers; M2 fails if personal confusion counts do not improve top-1 or raise false offers; M3 fails if typo-trained false offers outweigh correction gain on a later personal holdout (needs a guard); M4 fails if syllable distance does not beat key distance or adds fanout without accuracy; M5 fails if the order-3 n-gram or a small frequency cache matches it on later personal input at lower cost. **#428 needs:** M1 committed-word context counts with recency decay and a holdout period; M2 observed key-confusion/accepted-correction counts (layout data as base, never hand-estimated); M3 labelled accepted corrections plus the #428 offer/outcome records to retrain/guard; M4 syllable-level accepted/typed pairs and spelling variants; M5 a bounded on-device adaptation set and update path; all need the shared #428 record fields (model version, surface/layout, offered-candidate hash, shown flag, boundary outcome, relative timestamps).
+**Findings.** M1 is strongest during partial typing at every prefix 1–12 and at the empty prefix (8.06 % top-1 vs 0.62 % frequency) but over-ranks context on correct words (39.80 % false suggestions). M2 is the best non-reranker typo ranker (61.62 % sub, 55.31 % omission top-1) with lower false suggestions (19.43 %) than LM-only rankers; on exact-prefix completion it equals lexfreq because prefix likelihood is constant. M3 has the best held-out typo accuracy (64.63 / 69.32 and 63.06 / 69.08) but collapses on correct words (32.77 % top-1, 58.34 % false suggestions) because typo-only training taught it to distrust an exact valid typed form. M4 syllable ranking is near the key-distance baseline (58.93 / 47.51 top-1) and its generator has low recall (24.84 / 13.61 top-1; 56 avg candidates on correct words) because syllable distance blurs jamo-level errors. M5 neural slightly beats the Round-1 order-3 char n-gram on typo correction (+0.78 to +1.98 pp top-1; +0.02/+1.14 pp top-3), all-prefix completion (26.87 vs 24.35 top-1) and some prefix false suggestions, but is below it at whole-word completion (85.63 vs 88.19 top-1; false suggestions 4.92 vs 2.07 %) and at the empty prefix. No method reaches a 90 % acceptance bar on public text. Per-method falsification: M1 fails if personal committed-word context does not beat unigram on later input or raises false suggestions; M2 fails if personal confusion counts do not improve top-1 or raise false suggestions; M3 fails if typo-trained false suggestions outweigh correction gain on a later personal holdout (needs a guard); M4 fails if syllable distance does not beat key distance or adds fanout without accuracy; M5 fails if the order-3 n-gram or a small frequency cache matches it on later personal input at lower cost. **#428 needs:** M1 committed-word context counts with recency decay and a holdout period; M2 observed key-confusion/accepted-correction counts (layout data as base, never hand-estimated); M3 labelled accepted corrections plus the #428 suggestion/outcome records to retrain/guard; M4 syllable-level accepted/typed pairs and spelling variants; M5 a bounded on-device adaptation set and update path; all need the shared #428 record fields (model version, surface/layout, suggested-candidate hash, shown flag, boundary outcome, relative timestamps).
 
 ## R2-D. Cost of each new method (this PC; phone/device unmeasured)
 
@@ -429,7 +429,7 @@ Detail is in `method-sizes.json`; Python and C kernels use model loaded, no UI/k
 
 ## R2-E. Evidence grades, limits and artefacts
 
-All new figures are **`engine-measured`** on this PC from the Round-2 artefacts (neural training wall time on the paired Linux GPU host `lancolga-remote` is also `engine-measured`); device latency/memory is **`unverifiable-here`**; prior art remains **`readable-prior-art`** from `docs/INTENT-RANKING.md` §7 (no new literature search). Limits: same public held-out documents and Round-1 typo generation as Round 1, so the 70.5 % in-lexicon ceiling and 10.89 % OOV occurrence rate apply to every method; not live offers, not colloquial typed Korean, not the person. No engine/frontend/ABI/layout-data/golden file changed and no ctest was added (verification remains external). Findings only, no verdict. **Open:** show/select policy and candidate count at ≤2 (#308); distance-aware guard/calibration for M3 and charLM on correct words; compressed or lazy ≤2 index build; personal-data split for #428 and device measurement; bounded/pruned M1 word-context counts; C kernels for M4 syllable and M1/M2 completion latency; whether a larger/more-epoch neural model beats the order-3 n-gram at whole-word completion.
+All new figures are **`engine-measured`** on this PC from the Round-2 artefacts (neural training wall time on the paired Linux GPU host `lancolga-remote` is also `engine-measured`); device latency/memory is **`unverifiable-here`**; prior art remains **`readable-prior-art`** from `docs/INTENT-RANKING.md` §7 (no new literature search). Limits: same public held-out documents and Round-1 typo generation as Round 1, so the 70.5 % in-lexicon ceiling and 10.89 % OOV occurrence rate apply to every method; not live suggestions, not colloquial typed Korean, not the person. No engine/frontend/ABI/layout-data/golden file changed and no ctest was added (verification remains external). Findings only, no verdict. **Open:** show/select policy and candidate count at ≤2 (#308); distance-aware guard/calibration for M3 and charLM on correct words; compressed or lazy ≤2 index build; personal-data split for #428 and device measurement; bounded/pruned M1 word-context counts; C kernels for M4 syllable and M1/M2 completion latency; whether a larger/more-epoch neural model beats the order-3 n-gram at whole-word completion.
 
 **Artefacts** (outside the repository, public data only, never personal text): `C:/Users/pc/hunmin-measurements/456-candidate-model-round2-2026-12-20/` holds `meta.json` (provenance, hashes, split identity, exclusions), scripts (`r2_common.py`, `measure_A_weighted.py`, `make_queries_B.py`, `r2_kernel.c`, `context_model.py`, `noisy_model.py`, `syllable_model.py`, `neural_lib.py`, `build_neural_corpus.py`, `train_neural_gpu.py`, `neural_score.py`, `export_neural_bin.py`, `r2_neural_cost.c`, `evaluate_completion_methods.py`, `evaluate_typo_methods.py`, `evaluate_reranker.py`, `measure_cost_completion_methods.py`, `measure_method_sizes.py`, `make_meta.py`), results (`weighted-results.json`, `multiedit-results.json`, `latency-c-results.json`, `latency-c-le1-maps.json`, `completion-methods-results.json`, `typo-methods-results.json`, `reranker-results.json`, `method-sizes.json`, `cost-completion-methods-python.json`, `cost-neural-c.json`, `neural-training.json`, `queries-B.meta.json`, logs) and the trained checkpoint/inference arrays (`neural-chargru.pt`, `neural-word-scores.bin`, `neural-inference.bin`). `docs/REQ-MAP.md` row KP27 and `docs/PLAN-0.5.md` row P05-AC-GATE were updated to point at both rounds (P05-AC-GATE's `first measurement round` wording was stale and now reads `measurement rounds 1–2`).
 
@@ -559,14 +559,14 @@ all 97,994 occurrences, including whole word for short words); absolute 2/4/6-ke
 denominator as the per-length table. OOV against the training lexicon is 10.89 % of occurrences and
 29.5 % of unique forms in both layouts.
 
-**False offers among offers** at selected positions (offer rate is the same for every ranking method
+**False suggestions among suggestions** at selected positions (suggestion rate is the same for every ranking method
 because they share the candidate set; sin3-p2-basic / dubeolsik): lexfreq 99.38 / 99.38 at 0 keys,
 89.93 / 90.21 at 2, 67.58 / 67.32 at 4, 53.01 / 54.04 at 6, 76.62 / 77.62 at 50 %, 43.00 / 44.61 at
 75 %, 10.56 / 11.93 at whole word, 67.20 / 68.09 over all prefixes; charlm 99.61 / 99.61, 94.15 /
 94.50, 79.96 / 79.76, 59.02 / 61.05, 92.30 / 93.39, 53.34 / 57.69, 1.74 / 2.07, 73.11 / 74.51; M1
 91.94 / 91.94, 79.20 / 79.51, 62.63 / 62.46, 51.15 / 52.13, 68.18 / 68.97, 40.60 / 42.03, 11.38 /
 12.43, 61.74 / 62.53; M5 99.61 / 99.97, 95.79 / 93.20, 77.96 / 74.85, 57.88 / 57.40, 93.72 / 86.85,
-53.80 / 49.15, 0.91 / 4.92, 72.78 / 71.72. Offer rate over all prefixes is 94.90 % / 95.00 %.
+53.80 / 49.15, 0.91 / 4.92, 72.78 / 71.72. Suggestion rate over all prefixes is 94.90 % / 95.00 %.
 
 **MRU probe** (public held-out stream, reset at source change, every 5th row, mid-word only,
 K = 100/500/2000, history before the word):
@@ -628,7 +628,7 @@ substitution 0.03·exp(−dist/0.75) normalised over the layout alphabet, deleti
 0.01/|alphabet|; shift ignored); **M3** 17-feature logistic reranker trained on training-split typos
 (cap 1/word/kind; sin3 49,677 instances / 237,939 rows, db 50,697 / 252,964; train loss 0.0514 /
 0.0496) with the two guards: **guard_dist0** puts an exact valid typed lexicon word first, **guard_suppress**
-offers nothing when the typed sequence is a valid lexicon word; **M4** syllable edit-distance ranker;
+suggests nothing when the typed sequence is a valid lexicon word; **M4** syllable edit-distance ranker;
 **M5** as in R4-2; **D_combined** the 5-feature logistic ranker of R4-4 with the same two guards.
 
 Top-1 / top-3 (%) over all instances of each kind:
@@ -667,10 +667,10 @@ Top-1 / top-3 (%) over all instances of each kind:
 | D + guard dist0 | 63.25 / 69.28 | 53.04 / 66.58 | 52.90 / 66.87 | 53.15 / 66.36 |
 | D + guard suppress | 63.25 / 67.27 | 53.04 / 65.22 | 52.90 / 65.75 | 53.15 / 64.81 |
 
-**False offers on correctly typed words (32,031 unique forms; unweighted ≤1 avg fanout 3.04 sin3 /
+**False suggestions on correctly typed words (32,031 unique forms; unweighted ≤1 avg fanout 3.04 sin3 /
 3.29 db, weighted 1.94 / 2.01):**
 
-| method | sin3 offered % | sin3 top1 all % | sin3 false % | db offered % | db top1 all % | db false % |
+| method | sin3 suggested % | sin3 top1 all % | sin3 false % | db suggested % | db top1 all % | db false % |
 |---|---:|---:|---:|---:|---:|---:|
 | D0 unweighted | 78.09 | 70.50 | 9.72 | 78.67 | 70.50 | 10.39 |
 | WW weighted set | 75.98 | 70.50 | 7.22 | 75.78 | 70.22 | 7.33 |
@@ -687,11 +687,11 @@ Top-1 / top-3 (%) over all instances of each kind:
 **Distance ≤2 candidate set** (C kernel `r4_kernel.c`, full 224,217 queries per layout; index entries
 13,395,481 unweighted / 13,395,481 weighted sin3-p2-basic and 13,292,755 / 13,292,755 dubeolsik; two
 indexes use 16 bytes/entry, 428.7 MB / 425.4 MB at startup, executable 402,432 bytes). The C ≤1 rows
-reproduce the Python baselines; ≤2 fanout and false offers rise sharply while top-1 on these one-edit
+reproduce the Python baselines; ≤2 fanout and false suggestions rise sharply while top-1 on these one-edit
 shapes does not improve (no two-edit shapes were generated this round). Latency is median / p90 in
 ms for retrieval+W-cost ranking; all modes ≤0.04 ms p90 on this PC.
 
-| layout | kind | mode | avg cand | offered % | top1 W-cost % | false W-cost % | median / p90 ms |
+| layout | kind | mode | avg cand | suggested % | top1 W-cost % | false W-cost % | median / p90 ms |
 |---|---|---|---:|---:|---:|---:|---:|
 | sin3-p2-basic | correct word | U≤1 / W≤1 / U≤2 / W≤2 | 3.04 / 1.94 / 31.96 / 12.19 | 78.09 / 75.98 / 88.93 / 85.99 | 70.50 / 70.50 / 70.50 / 70.50 | 9.72 / 7.22 / 20.73 / 18.02 | 0.0093 / 0.0092 / 0.0106 / 0.0097 |
 | sin3-p2-basic | neighbour sub | U≤1 / W≤1 / U≤2 / W≤2 | 1.89 / 1.28 / 21.69 / 7.74 | 73.51 / 72.42 / 83.09 / 80.28 | 61.34 / 61.34 / 61.34 / 61.34 | 16.56 / 15.30 / 26.18 / 23.60 | 0.0068 / 0.0070 / 0.0068 / 0.0068 |
@@ -701,17 +701,17 @@ ms for retrieval+W-cost ranking; all modes ≤0.04 ms p90 on this PC.
 | dubeolsik | omission | U≤1 / W≤1 / U≤2 / W≤2 | 2.59 / 1.94 / 40.22 / 15.63 | 76.63 / 75.64 / 87.93 / 85.23 | 49.36 / 48.80 / 48.82 / 48.80 | 35.59 / 35.48 / 44.48 / 42.74 | 0.0100 / 0.0103 / 0.0107 / 0.0107 |
 
 **Typo findings.** Weighted physical cost improves the unweighted baseline on both layouts (sub top-1
-58.62→61.34 sin3, 58.54→61.57 db) and lowers weighted false offers on correct words (9.72→7.22 sin3,
+58.62→61.34 sin3, 58.54→61.57 db) and lowers weighted false suggestions on correct words (9.72→7.22 sin3,
 10.39→7.33 db). M2 noisy channel helps omissions more than substitutions (48.18→55.75 sin3,
-47.90→55.29 db) and has lower false offers than LM-only rankers. M3 unguarded has the best omission
+47.90→55.29 db) and has lower false suggestions than LM-only rankers. M3 unguarded has the best omission
 correction (63.37 / 62.98 top-1) and near-best substitution (64.22 / 64.60), while D combined is the
 highest substitution ranker (64.81 / 64.77) and trails M3 on omissions; the guards cost a small
 corrected share (M3 sub 64.22→62.56 sin3, 64.60→63.23 db; omissions 63.37→61.81, 62.98→61.28) and
-bring unguarded reranker false offers on correct words back to the baseline (57.47→9.72 sin3,
-55.92→10.39 db). Guard suppress drops offers to 7.59 % / 8.17 % (OOV correctly typed forms only), where
-every remaining offer is wrong (false among offers 100 %), so it removes in-lexicon false offers but
+bring unguarded reranker false suggestions on correct words back to the baseline (57.47→9.72 sin3,
+55.92→10.39 db). Guard suppress drops suggestions to 7.59 % / 8.17 % (OOV correctly typed forms only), where
+every remaining suggestion is wrong (false among suggestions 100 %), so it removes in-lexicon false suggestions but
 leaves no correct top-1 on OOV forms. Sin3-p2-basic has slightly lower fanout and slightly higher
-correct-word false offers than dubeolsik under D0 (9.72 vs 10.39); its M3/D correction rates are
+correct-word false suggestions than dubeolsik under D0 (9.72 vs 10.39); its M3/D correction rates are
 within 0.4 pp of dubeolsik on substitutions and within 0.4-0.6 pp on omissions. The vowel-less
 syllable shape is common in both omission streams (46-66 % of vowel-deletion instances) and is not
 harder than consonant deletion under these operations (consonant deletions are 49.11/48.58 top-1
@@ -750,7 +750,7 @@ context-affected and recent-window candidates matching the prefix; guards as nam
 
 **(a) sin3-p2-basic**
 
-| position | unguarded | guard dist0 | guard suppress | unguarded offered % | suppress offered % |
+| position | unguarded | guard dist0 | guard suppress | unguarded suggested % | suppress suggested % |
 |---|---:|---:|---:|---:|---:|
 | empty | 0.40 / 0.62 | 0.40 / 0.62 | 0.40 / 0.62 | 100.00 | 100.00 |
 | 2 keys | 2.76 / 4.10 | 4.24 / 7.07 | 0.56 / 0.90 | 100.00 | 10.71 |
@@ -763,7 +763,7 @@ context-affected and recent-window candidates matching the prefix; guards as nam
 
 **(b) dubeolsik**
 
-| position | unguarded | guard dist0 | guard suppress | unguarded offered % | suppress offered % |
+| position | unguarded | guard dist0 | guard suppress | unguarded suggested % | suppress suggested % |
 |---|---:|---:|---:|---:|---:|
 | empty | 0.44 / 0.72 | 0.44 / 0.72 | 0.44 / 0.72 | 100.00 | 100.00 |
 | 2 keys | 2.75 / 3.97 | 4.02 / 7.05 | 0.12 / 0.18 | 100.00 | 2.70 |
@@ -777,10 +777,10 @@ context-affected and recent-window candidates matching the prefix; guards as nam
 **Combined ranker findings.** On completion the typo-trained ranker is much weaker than M1/frequency
 at partial typing and at the whole word unguarded (53.7-59.7 %) because it learned to distrust the
 exact valid typed word; guard dist0 restores the 89.11 % whole-word ceiling and raises 2/4/6-key
-top-1 in both layouts, while guard suppress drops offered rate to 0.8-0.9 % at the whole word (valid
+top-1 in both layouts, while guard suppress drops suggested rate to 0.8-0.9 % at the whole word (valid
 words suppressed) and lowers top-1. On typo correction D combined is the best substitution ranker
 (64.81 sin3 / 64.77 db top-1) but M3 remains better on omissions (63.37 vs 53.84 sin3, 62.98 vs
-53.96 db); both need the guard on correct words (false offers 59.70/60.36 % unguarded → 9.72/10.39 %
+53.96 db); both need the guard on correct words (false suggestions 59.70/60.36 % unguarded → 9.72/10.39 %
 with guard dist0).
 
 ## R4-5. Cost (E)
@@ -885,11 +885,11 @@ Device latency and memory remain unmeasured.
   first-key table; M5 is not the best method at partial prefixes in either layout.
 - **Candidate fanout/typo:** sin3-p2-basic has slightly smaller unweighted/weighted ≤1 fanout
   (1.89/1.28 vs 1.93/1.35 on substitutions; 3.04/1.94 vs 3.29/2.01 on correct words) and slightly
-  fewer language-model-independent false offers under the weighted guard (7.22 vs 7.33 %), while its
+  fewer language-model-independent false suggestions under the weighted guard (7.22 vs 7.33 %), while its
   vowel-less omission shape is less frequent (46.05 % of vowel deletions vs 65.98 % dubeolsik);
   omission correction rates are within ~0.4 pp across layouts. M3 is the best omission reranker;
   the combined-signal D ranker is the best substitution ranker; both require a distance-0 guard to
-  avoid the 55-60 % correct-word false-offer collapse.
+  avoid the 55-60 % correct-word false-suggestion collapse.
 - **Cost:** sin3-p2-basic has a smaller n-gram table (31³ vs 35³; 119 KB vs 172 KB) and slightly
   larger key bytes (0.3 %), similar D1/D3 state, 101 MiB Python tracemalloc peak in both, slightly
   slower Python M5 at the empty prefix (42.27 vs 86.91 ms, both full-lexicon scans; the dubeolsik
@@ -901,9 +901,9 @@ Device latency and memory remain unmeasured.
   training time is `engine-measured` there and reused here, not retrained); device/phone latency and
   memory are `unverifiable-here`; prior art remains `readable-prior-art` with no new literature
   search. Limits: public held-out documents, encyclopedic/news/command-help prose, not the person,
-  not colloquial typed Korean, not live offers; the transformer M5 is word-only (no sentence
+  not colloquial typed Korean, not live suggestions; the transformer M5 is word-only (no sentence
   context); combined completion uses a stated candidate union; no two-edit typo shapes this round.
-- **Open (no verdict):** show/select policy and confidence threshold (#308); #428 offer/outcome
+- **Open (no verdict):** show/select policy and confidence threshold (#308); #428 suggestion/outcome
   record and personal-data holdout; device latency/memory; a context-conditioned transformer M5
   and a sin3-p2-basic small GRU for a like-for-like neural comparison; M4/M1/combined C kernels;
   English completion; pruning/top-N lexicon bounds; whether to keep two layouts' key-level models
@@ -1172,8 +1172,8 @@ last key in **both** layouts when the replacement changes the slot role; this pr
 sin3-p2-basic alone cascading (dubeolsik syllable composition also changes segmentation on
 cross-slot input).
 
-**Correction by first-error position (surface neighbour set)** — top-1 / top-3 % (false offer
-among typo offers %); candidate fanout D0/Replay.
+**Correction by first-error position (surface neighbour set)** — top-1 / top-3 % (false suggestion
+among typo suggestions %); candidate fanout D0/Replay.
 
 | layout | position | cand D0/RP | D0 | Replay weighted_guard | Replay MRU_guard | Replay M1_guard | Replay D_guard | Replay D |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
@@ -1200,11 +1200,11 @@ last key (1.19 vs 1.10 sin3; 1.09 vs 0.94 dubeolsik), and the D combined ranker 
 gain over D0 at the last key (sin3 +8.25 pp, dubeolsik +7.75 pp) while weighted/M1 give smaller
 gains. M1 gives ≤0.8 pp over frequency at these positions and MRU is equal or slightly lower;
 D_combined is the strongest method at every position, with the distance-0 guard slightly reducing
-top-1 but lowering false offers on correct words (see R5-4).
+top-1 but lowering false suggestions on correct words (see R5-4).
 
-## R5-4. Ranking with guards, false offers and the named shapes (D)
+## R5-4. Ranking with guards, false suggestions and the named shapes (D)
 
-**Correctly typed words (N=1,000; offered % / top-1 all % / false offer among offers %):**
+**Correctly typed words (N=1,000; suggested % / top-1 all % / false suggestion among suggestions %):**
 
 | method | sin3-p2-basic | dubeolsik |
 |---|---:|---:|
@@ -1220,9 +1220,9 @@ top-1 but lowering false offers on correct words (see R5-4).
 | Replay D + distance0 guard | 78.80 / 71.90 / 8.76 | 78.80 / 70.10 / 11.04 |
 | Replay D + suppress when valid word | 6.90 / 0.00 / 100.00 | 8.70 / 0.00 / 100.00 |
 
-Every unguarded LM/ranker over-offers on correctly typed words (37-62 % false among offers); the
-distance-0 first guard restores the baseline false-offer level, and the suppress guard removes
-in-lexicon offers (offered 6.90/8.70 % on OOV forms only, where every remaining offer is wrong).
+Every unguarded LM/ranker over-suggestions on correctly typed words (37-62 % false among suggestions); the
+distance-0 first guard restores the baseline false-suggestion level, and the suppress guard removes
+in-lexicon suggestions (suggested 6.90/8.70 % on OOV forms only, where every remaining suggestion is wrong).
 
 **Named shapes (dubeolsik; all forms containing the key):**
 
@@ -1241,7 +1241,7 @@ changes nothing for these shapes (typed digit/space sequence is not a valid lexi
 D_guard is best by 0.6 pp over D0. Among signals for word-start errors, frequency/D0 and
 weighted_guard are close, M1/MRU give <1 pp, and D_combined gives +1.8 to +3.0 pp over D0 at
 key-first with the distance-0 guard (sin3 67.25 vs 64.25; db 62.00 vs 60.25; unguarded 68.00 and
-62.75) with the lowest false-offer share; the rare-key class is the counterexample where weighted
+62.75) with the lowest false-suggestion share; the rare-key class is the counterexample where weighted
 cost hurts (R5-2).
 
 ## R5-5. Cost (E)

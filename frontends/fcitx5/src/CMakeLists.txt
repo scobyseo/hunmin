@@ -24,22 +24,22 @@ target_compile_definitions(hunmin_addon PRIVATE
 # SHIPPED library emit traces -- which matters because D1/D2/Tier C already
 # dlopen this exact .so, so the traced binary is the shipped one.
 option(HUNMIN_TRACE "Build the addon with the tier-C trace sink" OFF)
-option(HUNMIN_OFFER_RECORD "Build the FE25 candidate offer record" OFF)
-if(HUNMIN_OFFER_RECORD)
+option(HUNMIN_SUGGESTION_RECORD "Build the FE25 candidate suggestion record" OFF)
+if(HUNMIN_SUGGESTION_RECORD)
   target_sources(hunmin_addon PRIVATE
-      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer.c
-      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_schema.c
-      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_engine_sink.c
-      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_nf.c
-      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_key.c
-      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_ring.c
-      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_crypto.c
-      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_hook.c
-      ${CMAKE_CURRENT_SOURCE_DIR}/offer_timer.cpp)
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_schema.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_engine_sink.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_nf.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_key.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_ring.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_crypto.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_hook.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/suggestion_timer.cpp)
   target_include_directories(hunmin_addon PRIVATE
-      ${CMAKE_SOURCE_DIR}/frontends/common/offer
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion
       ${CMAKE_SOURCE_DIR}/frontends/common/session)
-  target_compile_definitions(hunmin_addon PRIVATE HUNMIN_OFFER_RECORD=1)
+  target_compile_definitions(hunmin_addon PRIVATE HUNMIN_SUGGESTION_RECORD=1)
 endif()
 if(HUNMIN_TRACE)
   # The one C/C++ writer and the one session (issue #374): the bytes and the

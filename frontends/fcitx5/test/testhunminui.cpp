@@ -18,10 +18,10 @@
  * the second is forced here via setCapabilityFlags().
  */
 #include "testdir.h"
-#ifdef HUNMIN_OFFER_RECORD
+#ifdef HUNMIN_SUGGESTION_RECORD
 extern "C" {
-#include "../../common/offer/offer.h"
-#include "../../common/offer/offer_ring.h"
+#include "../../common/suggestion/suggestion.h"
+#include "../../common/suggestion/suggestion_ring.h"
 #include "../../common/session/hunmin_session.h"
 }
 #include <unistd.h>
@@ -286,7 +286,7 @@ void scheduleEvent(Instance *instance) {
         accepted = tf->call<ITestFrontend::sendKeyEvent>(uuid, Key(FcitxKey_F9), false);
         FCITX_ASSERT(accepted);
         list = ic->inputPanel().candidateList();
-        FCITX_ASSERT(list && list->size() > 1) << "가 must offer more than one candidate for the cursor test";
+        FCITX_ASSERT(list && list->size() > 1) << "가 must suggestion more than one candidate for the cursor test";
         const std::string gloss0 = ic->inputPanel().auxDown().toString();
         FCITX_ASSERT(!gloss0.empty()) << "auxDown is empty with the cursor on candidate 0";
         tap(uuid, Key("Down"));
@@ -315,7 +315,7 @@ void scheduleEvent(Instance *instance) {
         tap(uuid, Key("BackSpace"));
         FCITX_ASSERT(panelOf(ic).toString().empty());
 
-        // --- the layout picker offers every layout, as a combobox.
+        // --- the layout picker suggestions every layout, as a combobox.
         //
         // This asserts on the description dump configtool actually receives
         // (Option::dumpDescription -> Enum/n rows), not on the fact that the
@@ -351,9 +351,9 @@ void scheduleEvent(Instance *instance) {
                                                       << ", so configtool renders a text field and the user has to "
                                                          "type the id";
 
-            // Every layout the addon offers must be one the data ships, and
+            // Every layout the addon suggestions must be one the data ships, and
             // every layout the data ships that this build can open must be
-            // offered. Both counts are taken from the data directory on disk
+            // suggested. Both counts are taken from the data directory on disk
             // rather than a hardcoded 12, so adding a layout file cannot leave
             // this passing on a stale number.
             //
@@ -389,11 +389,11 @@ void scheduleEvent(Instance *instance) {
                     rows++;
                 }
             }
-            // Equality, not ">=": the picker must offer exactly the layouts the
+            // Equality, not ">=": the picker must suggestion exactly the layouts the
             // data ships. A row the core cannot open is a row that fails at
             // keystroke time, and a missing one is a layout the user cannot
             // pick.
-            FCITX_ASSERT(rows == shipped) << "picker offers " << rows << " layouts, data ships " << shipped;
+            FCITX_ASSERT(rows == shipped) << "picker suggestions " << rows << " layouts, data ships " << shipped;
 
             // Known gap, recorded rather than papered over: dropping
             // refreshLayoutList() from reloadConfig() survives this test.
@@ -405,7 +405,7 @@ void scheduleEvent(Instance *instance) {
             // layout is ever added while fcitx5 is running, that is the gap
             // that would let the picker go stale.
             //
-            // And every id offered has a file behind it -- a stale row would
+            // And every id suggested has a file behind it -- a stale row would
             // otherwise survive the count.
             for (const std::string *b : {hangulBase.empty() ? nullptr : &hangulBase, latinBase.empty() ? nullptr : &latinBase}) {
                 if (!b)
@@ -416,7 +416,7 @@ void scheduleEvent(Instance *instance) {
                         break;
                     const std::string file = std::string(TESTING_SOURCE_DIR) + "/libhunmin/data/layouts/" + *id + ".json";
                     std::error_code ec;
-                    FCITX_ASSERT(std::filesystem::exists(file, ec)) << "picker offers '" << *id << "', which has no data file";
+                    FCITX_ASSERT(std::filesystem::exists(file, ec)) << "picker suggestions '" << *id << "', which has no data file";
                 }
             }
         }
@@ -613,7 +613,7 @@ void scheduleEvent(Instance *instance) {
         FCITX_ASSERT(!cic->inputPanel().candidateList())
             << "the window stayed open with no candidates for the remainder";
         FCITX_ASSERT(panelOf(cic).toString().empty()) << "the finished conversion left a preedit";
-        // --- FE22 reverse Hanja selection: with no composition, F9 offers the
+        // --- FE22 reverse Hanja selection: with no composition, F9 suggestions the
         // Hangul readings of the surrounding selection only where the client
         // advertises SurroundingText, and choosing one replaces the selection.
         // 水 -> 수; without the capability the same F9 stays the client's key.
@@ -673,16 +673,16 @@ void scheduleEvent(Instance *instance) {
         hic->setCapabilityFlags(CapabilityFlags(CapabilityFlag::Sensitive));
         FCITX_ASSERT(!tf->call<ITestFrontend::sendKeyEvent>(hintUuid, Key("f"), false))
             << "a sensitive field must receive the key itself";
-#ifdef HUNMIN_OFFER_RECORD
+#ifdef HUNMIN_SUGGESTION_RECORD
         {
             /* FE25: typing in the secure field creates no key/ring/state. */
             const char *state = getenv("XDG_STATE_HOME");
-            FCITX_ASSERT(state) << "offer test state dir missing";
+            FCITX_ASSERT(state) << "suggestion test state dir missing";
             std::string hdir = std::string(state) + "/hunmin";
-            FCITX_ASSERT(access((hdir + "/offer-key").c_str(), F_OK) != 0)
-                << "secure field created an offer key";
-            FCITX_ASSERT(access((hdir + "/offer-ring").c_str(), F_OK) != 0)
-                << "secure field created an offer ring";
+            FCITX_ASSERT(access((hdir + "/suggestion-key").c_str(), F_OK) != 0)
+                << "secure field created a suggestion key";
+            FCITX_ASSERT(access((hdir + "/suggestion-ring").c_str(), F_OK) != 0)
+                << "secure field created a suggestion ring";
         }
 #endif
         FCITX_ASSERT(panelOf(hic).toString().empty()) << "the composing word reached the sensitive field";
@@ -716,11 +716,11 @@ void scheduleEvent(Instance *instance) {
 }
 
 int main() {
-#ifdef HUNMIN_OFFER_RECORD
-    char offerBase[] = "/tmp/hunmin-fcitx-offer-XXXXXX";
-    if (mkdtemp(offerBase)) {
-        setenv("XDG_STATE_HOME", offerBase, 1);
-        setenv("HUNMIN_OFFER_ENABLED", "1", 1);
+#ifdef HUNMIN_SUGGESTION_RECORD
+    char suggestionBase[] = "/tmp/hunmin-fcitx-suggestion-XXXXXX";
+    if (mkdtemp(suggestionBase)) {
+        setenv("XDG_STATE_HOME", suggestionBase, 1);
+        setenv("HUNMIN_SUGGESTION_ENABLED", "1", 1);
     }
 #endif
     setenv("HUNMIN_DATA_PATH", TESTING_SOURCE_DIR "/libhunmin/data", 1);
@@ -735,16 +735,16 @@ int main() {
     g_instance = &instance;
     scheduleEvent(&instance);
     instance.exec();
-#ifdef HUNMIN_OFFER_RECORD
-    unsetenv("HUNMIN_OFFER_ENABLED");
+#ifdef HUNMIN_SUGGESTION_RECORD
+    unsetenv("HUNMIN_SUGGESTION_ENABLED");
     unsetenv("XDG_STATE_HOME");
-    std::string hdir = std::string(offerBase) + "/hunmin";
-    for (const char *name : {"offer-key", "offer-ring", "offer.lock"}) {
+    std::string hdir = std::string(suggestionBase) + "/hunmin";
+    for (const char *name : {"suggestion-key", "suggestion-ring", "suggestion.lock"}) {
         std::string p = hdir + "/" + name;
         remove(p.c_str());
     }
     rmdir(hdir.c_str());
-    rmdir(offerBase);
+    rmdir(suggestionBase);
 #endif
     return 0;
 }

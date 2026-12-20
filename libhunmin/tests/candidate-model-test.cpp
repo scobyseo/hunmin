@@ -20,10 +20,10 @@
 #include <vector>
 
 #include "libhunmin-test.h"
-#include "offer.h"
-#include "offer_nf.h"
-#include "offer_ring.h"
-#include "hunmin_offer_ingest.h"
+#include "suggestion.h"
+#include "suggestion_nf.h"
+#include "suggestion_ring.h"
+#include "hunmin_suggestion_ingest.h"
 
 namespace {
 
@@ -1166,7 +1166,7 @@ TEST_F(CandidateTest, BackspaceDeleteAllClearsWholeLayerStateBothModes) {
     hunmin_buffered_preedit_process_key(l, 0x08, 0, nullptr);
     EXPECT_STREQ(hunmin_buffered_preedit_candidate_typed_word(l), "");
     EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 0);
-    /* new word after delete-all works: typo offer + valid FE25 ew/status */
+    /* new word after delete-all works: typo suggestion + valid FE25 ew/status */
     type(l, keys_of("ksk"));
     ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
     int idx = find_text(l, "가나");
@@ -1175,7 +1175,7 @@ TEST_F(CandidateTest, BackspaceDeleteAllClearsWholeLayerStateBothModes) {
     int ew = hunmin_buffered_preedit_candidate_typed_key_count(l);
     EXPECT_EQ(ew, 3);
     {
-        hunmin_offer_input in{};
+        hunmin_suggestion_input in{};
         in.seq = 1;
         in.s = "2026-12-20T12:00:00Z";
         in.wt = 1797768000000ull;
@@ -1199,9 +1199,9 @@ TEST_F(CandidateTest, BackspaceDeleteAllClearsWholeLayerStateBothModes) {
         in.kr = 0xFFFFFFFFu;
         in.rk = 0;
         in.on = 1;
-        in.oid = 1;
+        in.sid = 1;
         in.shown = 1;
-        in.offered_word = hunmin_buffered_preedit_candidate_text(l, idx);
+        in.suggested_word = hunmin_buffered_preedit_candidate_text(l, idx);
         in.typed_word = hunmin_buffered_preedit_candidate_typed_word(l);
         in.oc = "kept";
         in.has_sd = 1;
@@ -1210,8 +1210,8 @@ TEST_F(CandidateTest, BackspaceDeleteAllClearsWholeLayerStateBothModes) {
         in.dt = 100;
         uint8_t key[32];
         for (int i = 0; i < 32; i++) key[i] = (uint8_t)i;
-        hunmin_offer_record rec;
-        ASSERT_EQ(hunmin_offer_make_record(key, &in, &rec), 0);
+        hunmin_suggestion_record rec;
+        ASSERT_EQ(hunmin_suggestion_make_record(key, &in, &rec), 0);
         EXPECT_EQ(rec.ew, 3);
         EXPECT_STREQ(rec.ok, "typo");
         EXPECT_STREQ(rec.oc, "kept");
@@ -1238,7 +1238,7 @@ TEST_F(CandidateTest, BackspaceDeleteAllClearsWholeLayerStateBothModes) {
     hunmin_buffered_preedit_process_key(l, 0x08, 0, nullptr);
     EXPECT_STREQ(hunmin_buffered_preedit_candidate_typed_word(l), "");
     EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 0);
-    type(l, keys_of("rkrk")); /* 가 + 가: substitution typo offer 가다 */
+    type(l, keys_of("rkrk")); /* 가 + 가: substitution typo suggestion 가다 */
     ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
     idx = find_text(l, "가다");
     ASSERT_NE(idx, -1);
@@ -1282,12 +1282,12 @@ TEST_F(CandidateTest, FinalWordCaptureSettlesSameDismissedChangedRetyped) {
     std::filesystem::create_directories(root, ec);
     ASSERT_FALSE(ec);
     std::string dir = root.string();
-    hunmin_offer_session *s = hunmin_offer_session_new(dir.c_str(), 1);
+    hunmin_suggestion_session *s = hunmin_suggestion_session_new(dir.c_str(), 1);
     ASSERT_NE(s, nullptr);
-    uint64_t oid = 1;
-    auto make_input = [&](const std::string &offered, const std::string &typed,
+    uint64_t sid = 1;
+    auto make_input = [&](const std::string &suggested, const std::string &typed,
                           uint64_t o) {
-        hunmin_offer_input in{};
+        hunmin_suggestion_input in{};
         in.seq = 1;
         in.s = "2026-12-20T12:00:00Z";
         in.wt = 1797768000000ull;
@@ -1307,23 +1307,23 @@ TEST_F(CandidateTest, FinalWordCaptureSettlesSameDismissedChangedRetyped) {
         in.kr = 0xFFFFFFFFu;
         in.rk = 0;
         in.on = 1;
-        in.oid = o;
+        in.sid = o;
         in.shown = 1;
-        in.offered_word = offered.c_str();
+        in.suggested_word = suggested.c_str();
         in.typed_word = typed.c_str();
         return in;
     };
-    auto read_slot = [&](uint64_t seq, hunmin_offer_record *rec) {
-        uint8_t key[32], kid[8], slot[OFFER_RING_SLOT_BYTES];
-        if (offer_key_load(dir.c_str(), key) != 0) return false;
-        offer_key_id(key, kid);
-        offer_ring_file rf;
-        if (offer_ring_file_open(dir.c_str(), 0, &rf) != 0) return false;
-        int idx = (int)((seq - 1) % OFFER_RING_SLOTS);
-        int ok = offer_ring_file_read_at(
+    auto read_slot = [&](uint64_t seq, hunmin_suggestion_record *rec) {
+        uint8_t key[32], kid[8], slot[SUGGESTION_RING_SLOT_BYTES];
+        if (suggestion_key_load(dir.c_str(), key) != 0) return false;
+        suggestion_key_id(key, kid);
+        suggestion_ring_file rf;
+        if (suggestion_ring_file_open(dir.c_str(), 0, &rf) != 0) return false;
+        int idx = (int)((seq - 1) % SUGGESTION_RING_SLOTS);
+        int ok = suggestion_ring_file_read_at(
             &rf, 256ull + (uint64_t)idx * 1024ull, slot, sizeof slot) == 0;
-        offer_ring_file_close(&rf);
-        return ok && offer_ring_slot_decode(slot, idx, kid, rec) == 1;
+        suggestion_ring_file_close(&rf);
+        return ok && suggestion_ring_slot_decode(slot, idx, kid, rec) == 1;
     };
     auto run_path = [&](int policy, const char *keys, int word_cap) {
         hunmin_buffered_preedit *l = make_layer("dubeolsik", 1, policy);
@@ -1338,24 +1338,24 @@ TEST_F(CandidateTest, FinalWordCaptureSettlesSameDismissedChangedRetyped) {
         EXPECT_EQ(pre(typed_copy.c_str()), "가나");
         /* clear the layer before settling; only the caller-owned copy remains */
         hunmin_buffered_preedit_reset(l);
-        hunmin_offer_input in = make_input(pre(typed_copy.c_str()), typed_copy, oid++);
-        hunmin_offer_write_result wr;
-        ASSERT_EQ(hunmin_offer_write_at(s, &in, 100000ull + oid * 1000ull,
+        hunmin_suggestion_input in = make_input(pre(typed_copy.c_str()), typed_copy, sid++);
+        hunmin_suggestion_write_result wr;
+        ASSERT_EQ(hunmin_suggestion_write_at(s, &in, 100000ull + sid * 1000ull,
                                         1797768000000ull, &wr), 0);
         ASSERT_EQ(wr.rc, 0);
-        ASSERT_EQ(hunmin_offer_session_round_boundary_at(
-                      s, typed_copy.c_str(), 200000ull + oid * 1000ull), 0);
-        hunmin_offer_record rec;
+        ASSERT_EQ(hunmin_suggestion_session_round_boundary_at(
+                      s, typed_copy.c_str(), 200000ull + sid * 1000ull), 0);
+        hunmin_suggestion_record rec;
         ASSERT_TRUE(read_slot(wr.seq, &rec));
         EXPECT_STREQ(rec.oc, "dismissed");
         EXPECT_FALSE(rec.has_fh);
         /* changed final word -> retyped with word-domain fh */
-        in.oid = oid++;
-        ASSERT_EQ(hunmin_offer_write_at(s, &in, 300000ull + oid * 1000ull,
+        in.sid = sid++;
+        ASSERT_EQ(hunmin_suggestion_write_at(s, &in, 300000ull + sid * 1000ull,
                                         1797768000000ull, &wr), 0);
         std::string changed = "\xEB\x8B\xA4\xEB\xA5\xB8"; /* 다른 */
-        ASSERT_EQ(hunmin_offer_session_round_boundary_at(
-                      s, changed.c_str(), 400000ull + oid * 1000ull), 0);
+        ASSERT_EQ(hunmin_suggestion_session_round_boundary_at(
+                      s, changed.c_str(), 400000ull + sid * 1000ull), 0);
         ASSERT_TRUE(read_slot(wr.seq, &rec));
         EXPECT_STREQ(rec.oc, "retyped");
         EXPECT_TRUE(rec.has_fh);
@@ -1368,12 +1368,12 @@ TEST_F(CandidateTest, FinalWordCaptureSettlesSameDismissedChangedRetyped) {
     run_path(HUNMIN_COMMIT_PER_SYLLABLE, "rksk", 0);
     run_path(HUNMIN_COMMIT_AT_BOUNDARY, "rksk", 0);
     run_path(HUNMIN_COMMIT_AT_BOUNDARY, "rksk", 10);
-    hunmin_offer_session_free(s);
+    hunmin_suggestion_session_free(s);
     std::filesystem::remove_all(root, ec);
 }
 
 TEST_F(CandidateTest, NfParityAgainstFixtureVectors) {
-    std::ifstream f("tests/offer/vector.json", std::ios::binary);
+    std::ifstream f("tests/suggestion/vector.json", std::ios::binary);
     ASSERT_TRUE(f.good());
     std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     size_t pos = text.find("\"nf_vectors\"");
@@ -1386,20 +1386,20 @@ TEST_F(CandidateTest, NfParityAgainstFixtureVectors) {
     while (true) {
         size_t ih = block.find("\"input_hex\"", p);
         if (ih == std::string::npos) break;
-        size_t oh = block.find("\"expected_hex\"", ih);
-        if (oh == std::string::npos) break;
-        size_t obj_end = block.find('}', oh);
+        size_t sh = block.find("\"expected_hex\"", ih);
+        if (sh == std::string::npos) break;
+        size_t obj_end = block.find('}', sh);
         if (obj_end == std::string::npos) obj_end = block.size();
         std::string in_hex = json_str_field(block.substr(ih, obj_end - ih), "input_hex");
-        std::string ex_hex = json_str_field(block.substr(oh, obj_end - oh), "expected_hex");
+        std::string ex_hex = json_str_field(block.substr(sh, obj_end - sh), "expected_hex");
         std::string in = hex_decode_str(in_hex);
         std::string ex = hex_decode_str(ex_hex);
         ASSERT_FALSE(in.empty());
         char out[600], pre[600];
-        int on = offer_nf(in.c_str(), out, sizeof out);
+        int on = suggestion_nf(in.c_str(), out, sizeof out);
         ASSERT_GE(on, 0);
-        EXPECT_EQ(std::string(out, (size_t)on), ex) << "offer_nf vector " << n;
-        /* core hunmin_text_precompose must equal offer_nf on the same bytes */
+        EXPECT_EQ(std::string(out, (size_t)on), ex) << "suggestion_nf vector " << n;
+        /* core hunmin_text_precompose must equal suggestion_nf on the same bytes */
         int pn = hunmin_text_precompose(in.c_str(), pre, sizeof pre);
         if (pn >= 0) {
             EXPECT_EQ(pn, on) << "precompose length vector " << n;
@@ -1410,7 +1410,7 @@ TEST_F(CandidateTest, NfParityAgainstFixtureVectors) {
         }
         /* idempotence and NFC fixed point */
         char out2[600];
-        int on2 = offer_nf(out, out2, sizeof out2);
+        int on2 = suggestion_nf(out, out2, sizeof out2);
         EXPECT_EQ(on2, on);
         EXPECT_EQ(std::string(out2, (size_t)on2), ex);
         p = obj_end + 1;

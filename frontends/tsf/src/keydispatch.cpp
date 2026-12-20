@@ -17,8 +17,8 @@
 #include "utf.h" /* HunminUtf8ToWide: the layer speaks UTF-8 */
 
 #include <string>
-#ifdef HUNMIN_OFFER_RECORD
-#include "../../common/offer/offer_hook.h"
+#ifdef HUNMIN_SUGGESTION_RECORD
+#include "../../common/suggestion/suggestion_hook.h"
 #endif
 
 #ifdef HUNMIN_TRACE
@@ -406,14 +406,14 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lPar
 bool CTextService::HintBypass(ITfContext *pic) {
     editorHint_ = hunmin_tsf_editor_hint_from_context(pic);
     if (!hunmin_editor_hint_should_bypass_engine(editorHint_)) {
-#ifdef HUNMIN_OFFER_RECORD
-        hunmin_offer_frontend_set_secure(0);
+#ifdef HUNMIN_SUGGESTION_RECORD
+        hunmin_suggestion_frontend_set_secure(0);
 #endif
         return false;
     }
-#ifdef HUNMIN_OFFER_RECORD
+#ifdef HUNMIN_SUGGESTION_RECORD
     /* FE25 secure-field suppression (TSF password InputScopes, TSF19). */
-    hunmin_offer_frontend_set_secure(1);
+    hunmin_suggestion_frontend_set_secure(1);
 #endif
     PurgeHintComposition(pic);
     hunmin_logger.log(" editor hint=%d -> pass through, no composition/judgement\n", (int)editorHint_);

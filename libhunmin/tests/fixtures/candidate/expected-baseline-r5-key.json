@@ -3,7 +3,7 @@
   "candidate_set_sha256": "a580bc90d600bfc742d1dc51c9de9c876900f732aecb90681d5eb24c6f0073bb",
   "metrics": {
     "total": 12,
-    "offered": 11,
+    "suggested": 11,
     "top1": 9,
     "top3": 11,
     "top1_acc": 0.75,

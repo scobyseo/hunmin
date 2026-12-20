@@ -43,9 +43,9 @@
 # ──────────────────────────────────────────────────────────────────────
 -keep class org.hunmin.ime.HunminSpecialHost { *; }
 
-# FE25 ingest JNI: hunmin-jni.c FindClass("org/hunmin/ime/OfferRecord") and
+# FE25 ingest JNI: hunmin-jni.c FindClass("org/hunmin/ime/SuggestionRecord") and
 # GetMethodID("toIngestFields") by name. R8 must keep both for release builds.
--keep class org.hunmin.ime.OfferRecord {
+-keep class org.hunmin.ime.SuggestionRecord {
     *;
 }
 
