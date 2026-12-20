@@ -1,0 +1,734 @@
+/*
+ * SPDX-FileCopyrightText: 2026 hunmin contributors
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ *
+ * candidate-frontend-test.c - shared Linux frontend glue test (FE24/FE25,
+ * issue #462, docs/DESIGN-LINUX-CANDIDATE.md §7.1). No frontend host: the
+ * engine layer, shared candidate frontend and the shared suggestion writer run
+ * against the synthetic candidate fixture.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#if defined(_WIN32)
+#include <direct.h>
+#define MKDIR(p) _mkdir(p)
+#define RMDIR(p) _rmdir(p)
+#define SETENV(n, v) _putenv_s((n), (v) ? (v) : "")
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#define MKDIR(p) mkdir((p), 0700)
+#define RMDIR(p) rmdir(p)
+#define SETENV(n, v) do { if (v) setenv((n), (v), 1); else unsetenv(n); } while (0)
+#endif
+
+#include "hunmin.h"
+#include "candidate_frontend.h"
+#include "suggestion_hook.h"
+#include "suggestion.h"
+#include "suggestion_key.h"
+#include "suggestion_nf.h"
+#include "suggestion_ring.h"
+#include "suggestion_schema.h"
+#include "../common/session/hunmin_session.h"
+
+static int fails = 0;
+#define CHECK(cond, ...) do { if (!(cond)) { \
+    fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__); \
+    fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); fails++; } } while (0)
+
+static const char *kRepoData = "libhunmin/data";
+static const char *kFixture = "libhunmin/tests/fixtures/candidate";
+static char g_base[1024];
+static char g_dir[1200];
+static unsigned g_stamp;
+
+static const char *tmp_base(void) {
+    const char *t = getenv("TEMP");
+    if (!t || !*t) t = getenv("TMPDIR");
+    if (!t || !*t) t = "/tmp";
+    return t;
+}
+
+static void fresh_state(const char *tag) {
+    hunmin_suggestion_frontend_shutdown();
+    SETENV("HUNMIN_SUGGESTION_ENABLED", NULL);
+    snprintf(g_base, sizeof g_base, "%s/hunmin-cand-%s-%lu-%u", tmp_base(), tag,
+             (unsigned long)clock(), ++g_stamp);
+    MKDIR(g_base);
+#if defined(_WIN32)
+    SETENV("LOCALAPPDATA", g_base);
+#else
+    SETENV("XDG_STATE_HOME", g_base);
+#endif
+    snprintf(g_dir, sizeof g_dir, "%s/hunmin", g_base);
+    hunmin_suggestion_frontend_set_opt_in(0);
+}
+
+static void remove_files(void) {
+    static const char *names[] = {
+        "suggestion-key", "suggestion-ring", "suggestion.lock",
+        "suggestion-state-a", "suggestion-state-b",
+        "suggestion-state-a.tmp", "suggestion-state-b.tmp"
+    };
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        char p[1600];
+        snprintf(p, sizeof p, "%s/%s", g_dir, names[i]);
+        remove(p);
+    }
+}
+
+static void cleanup_state(void) {
+    hunmin_suggestion_frontend_shutdown();
+    remove_files();
+    RMDIR(g_dir);
+    RMDIR(g_base);
+}
+
+static int file_exists(const char *name) {
+    char p[1600];
+    snprintf(p, sizeof p, "%s/%s", g_dir, name);
+    FILE *f = fopen(p, "rb");
+    if (!f) return 0;
+    fclose(f);
+    return 1;
+}
+
+static int read_slot(uint64_t seq, hunmin_suggestion_record *rec) {
+    uint8_t key[32], kid[8], slot[SUGGESTION_RING_SLOT_BYTES];
+    if (suggestion_key_load(g_dir, key) != 0) return 0;
+    suggestion_key_id(key, kid);
+    suggestion_ring_file rf;
+    if (suggestion_ring_file_open(g_dir, 0, &rf) != 0) return 0;
+    int idx = (int)((seq - 1) % SUGGESTION_RING_SLOTS);
+    int ok = suggestion_ring_file_read_at(&rf, 256ull + (uint64_t)idx * 1024ull,
+                                          slot, sizeof slot) == 0;
+    suggestion_ring_file_close(&rf);
+    return ok && suggestion_ring_slot_decode(slot, idx, kid, rec) == 1;
+}
+
+/* Scan every ring slot, return the highest sequence and its record. */
+static uint64_t scan_latest(hunmin_suggestion_record *out) {
+    uint8_t key[32], kid[8], slot[SUGGESTION_RING_SLOT_BYTES];
+    if (suggestion_key_load(g_dir, key) != 0) return 0;
+    suggestion_key_id(key, kid);
+    suggestion_ring_file rf;
+    if (suggestion_ring_file_open(g_dir, 0, &rf) != 0) return 0;
+    uint64_t best = 0;
+    for (int i = 0; i < SUGGESTION_RING_SLOTS; i++) {
+        if (suggestion_ring_file_read_at(&rf, 256ull + (uint64_t)i * 1024ull,
+                                         slot, sizeof slot) != 0) break;
+        hunmin_suggestion_record rec;
+        if (suggestion_ring_slot_decode(slot, i, kid, &rec) != 1) continue;
+        if (rec.seq >= best) {
+            best = rec.seq;
+            if (out) *out = rec;
+        }
+    }
+    suggestion_ring_file_close(&rf);
+    return best;
+}
+
+/* Collect all slots with the given round sid (at most 8). */
+static int scan_round(uint64_t sid, hunmin_suggestion_record out[8]) {
+    uint8_t key[32], kid[8], slot[SUGGESTION_RING_SLOT_BYTES];
+    if (suggestion_key_load(g_dir, key) != 0) return 0;
+    suggestion_key_id(key, kid);
+    suggestion_ring_file rf;
+    if (suggestion_ring_file_open(g_dir, 0, &rf) != 0) return 0;
+    int n = 0;
+    for (int i = 0; i < SUGGESTION_RING_SLOTS && n < 8; i++) {
+        if (suggestion_ring_file_read_at(&rf, 256ull + (uint64_t)i * 1024ull,
+                                         slot, sizeof slot) != 0) break;
+        hunmin_suggestion_record rec;
+        if (suggestion_ring_slot_decode(slot, i, kid, &rec) != 1) continue;
+        if (rec.sid == sid) out[n++] = rec;
+    }
+    suggestion_ring_file_close(&rf);
+    return n;
+}
+
+typedef struct FakeHost {
+    hunmin_candidate_frontend *cf;
+    char delivered[512];
+    int window_events;
+    int window_open;
+    int allow_open;
+    int hanja_active;
+    int hanja_closed;
+    int page_size;
+} FakeHost;
+
+static void fake_deliver(void *u, const char *text) {
+    FakeHost *h = (FakeHost *)u;
+    size_t used = strlen(h->delivered);
+    snprintf(h->delivered + used, sizeof h->delivered - used, "%s", text ? text : "");
+}
+static void fake_window(void *u, int open) {
+    FakeHost *h = (FakeHost *)u;
+    h->window_events++;
+    h->window_open = open;
+}
+static int fake_active(void *u) { return ((FakeHost *)u)->hanja_active; }
+static int fake_commit_row(void *u, int row) { (void)u; (void)row; return 0; }
+static int fake_step(void *u, int dir) { (void)u; (void)dir; return 1; }
+static void fake_finish(void *u) { FakeHost *h = (FakeHost *)u; h->hanja_active = 0; }
+static void fake_close(void *u) { FakeHost *h = (FakeHost *)u; h->hanja_closed++; h->hanja_active = 0; }
+static int fake_open(void *u) {
+    FakeHost *h = (FakeHost *)u;
+    if (!h->allow_open) return 0;
+    hunmin_candidate_frontend_begin_rows(h->cf, HUNMIN_CANDIDATE_OWNER_HANJA);
+    hunmin_candidate_frontend_add_row(h->cf, "가", "hanja", 0, 0);
+    h->hanja_active = 1;
+    return 1;
+}
+
+static char *pre(const char *raw, char *buf, size_t cap) {
+    int n = hunmin_text_precompose(raw, buf, cap);
+    if (n < 0) { snprintf(buf, cap, "%s", raw ? raw : ""); return buf; }
+    return buf;
+}
+
+static void reset_fake(FakeHost *h) {
+    h->delivered[0] = 0;
+    h->window_events = 0;
+    h->window_open = 0;
+    h->hanja_closed = 0;
+}
+
+static hunmin_buffered_preedit *make_layer(hunmin_ctx *ctx, int policy) {
+    hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(ctx, "sin3-p2-basic", "us-qwerty", policy);
+    if (l) hunmin_buffered_preedit_load_english_shipped(l);
+    return l;
+}
+
+static hunmin_candidate_frontend *make_cf(const char *fe, FakeHost *fake,
+                                          hunmin_buffered_preedit *layer,
+                                          int enabled, int max, int margin, int offer) {
+    memset(fake, 0, sizeof *fake);
+    fake->page_size = 10;
+    hunmin_candidate_host host = {fake, fake_deliver, fake_window, fake_active,
+        fake_commit_row, fake_step, fake_finish, fake_close, fake_open, 10};
+    hunmin_candidate_frontend *cf = hunmin_candidate_frontend_new(fe, &host);
+    fake->cf = cf;
+    hunmin_candidate_frontend_bind_layer(cf, layer);
+    hunmin_candidate_frontend_set_latin_layout(cf, "us-qwerty");
+    hunmin_candidate_frontend_configure(cf, enabled, max, margin, offer);
+    return cf;
+}
+
+static int feed_key(hunmin_candidate_frontend *cf, hunmin_buffered_preedit *layer,
+                    FakeHost *fake, uint32_t base, uint32_t shift) {
+    hunmin_candidate_frontend_hide_view(cf);
+    hunmin_key_result out;
+    memset(&out, 0, sizeof out);
+    int used = hunmin_buffered_preedit_process_key(layer, base, shift, &out) != 0;
+    if (out.commit && *out.commit) {
+        char shown[256];
+        fake_deliver(fake, pre(out.commit, shown, sizeof shown));
+        fake->delivered[0] = 0; /* helper captures delivered separately below */
+    }
+    const char *tw = hunmin_buffered_preedit_candidate_typed_word(layer);
+    int ended = (!tw || !*tw);
+    char raw[512];
+    snprintf(raw, sizeof raw, "%s", out.commit ? out.commit : "");
+    const char *observed = ended ? (raw[0] ? raw : "") : tw;
+    hunmin_candidate_frontend_after_feed(cf, observed, ended, 0);
+    return used;
+}
+
+static void type_keys(hunmin_candidate_frontend *cf, hunmin_buffered_preedit *layer,
+                      FakeHost *fake, const char *keys) {
+    for (const char *p = keys; *p; p++) {
+        if (*p == '\b') feed_key(cf, layer, fake, 0x08, 0);
+        else feed_key(cf, layer, fake, (uint32_t)(unsigned char)*p, 0);
+    }
+}
+
+static int find_row(hunmin_candidate_frontend *cf, const char *precomposed_text) {
+    const hunmin_candidate_view *v = hunmin_candidate_frontend_view(cf);
+    int n = hunmin_candidate_view_count(v);
+    for (int i = 0; i < n; i++)
+        if (strcmp(hunmin_candidate_view_text(v, i), precomposed_text) == 0) return i;
+    return -1;
+}
+
+static void free_cf_layer(hunmin_candidate_frontend *cf, hunmin_buffered_preedit *layer) {
+    hunmin_candidate_frontend_free(cf);
+    if (layer) hunmin_buffered_preedit_free(layer);
+}
+
+int main(void) {
+    const char *dirs[2] = {kRepoData, kFixture};
+    hunmin_ctx *ctx = hunmin_ctx_new(dirs, 2);
+    if (!ctx) { fprintf(stderr, "candidate fixture/context missing\n"); return 2; }
+
+    /* 1. Opt-in truth table and no files while OFF. */
+    fresh_state("optin");
+    CHECK(!hunmin_suggestion_frontend_enabled(), "default stored OFF");
+    CHECK(hunmin_suggestion_frontend_effective(1) == 1, "unset env + stored 1 -> ON");
+    CHECK(hunmin_suggestion_frontend_effective(0) == 0, "unset env + stored 0 -> OFF");
+    CHECK(!file_exists("suggestion-key") && !file_exists("suggestion-ring"), "OFF creates no files");
+    SETENV("HUNMIN_SUGGESTION_ENABLED", "0");
+    CHECK(hunmin_suggestion_frontend_effective(1) == 0, "env 0 forces OFF");
+    hunmin_suggestion_frontend_set_opt_in(1);
+    CHECK(!hunmin_suggestion_frontend_enabled(), "env 0 overrides stored ON");
+    CHECK(!file_exists("suggestion-key") && !file_exists("suggestion-ring"), "env 0 writes nothing");
+    SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
+    hunmin_suggestion_frontend_set_opt_in(0);
+    CHECK(hunmin_suggestion_frontend_enabled(), "env 1 overrides stored OFF");
+    CHECK(hunmin_suggestion_frontend_effective(0) == 1, "effective env 1");
+    SETENV("HUNMIN_SUGGESTION_ENABLED", "");
+    CHECK(hunmin_suggestion_frontend_effective(1) == 1 && hunmin_suggestion_frontend_effective(0) == 0,
+          "empty env falls back to stored");
+    cleanup_state();
+
+    /* 2. Presentation/options/prepare/refresh, suspend and Hanja coexistence. */
+    fresh_state("present");
+    {
+        hunmin_buffered_preedit *l = make_layer(ctx, HUNMIN_COMMIT_AT_BOUNDARY);
+        FakeHost fake;
+        hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 3, 25, 0);
+        CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare fixture");
+        int v = -1;
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_max", &v) && v == 3, "max mapped");
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_min_margin_milli", &v) && v == 25, "margin mapped");
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_surface", &v) && v == 0, "physical surface");
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_guard_dist0", &v) && v == 1, "guard dist0");
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_edit_radius", &v) && v == 1, "radius 1");
+        type_keys(cf, l, &fake, "kf");
+        const hunmin_candidate_view *view = hunmin_candidate_frontend_view(cf);
+        int n = hunmin_candidate_view_count(view);
+        CHECK(hunmin_candidate_view_owner(view) == HUNMIN_CANDIDATE_OWNER_FE24, "FE24 owner");
+        CHECK(n > 0 && n <= 3, "rendered count %d <= max 3", n);
+        CHECK(strcmp(hunmin_candidate_view_text(view, 0), "가") == 0, "exact row first");
+        CHECK(strcmp(hunmin_candidate_view_detail(view, 0), "") == 0, "FE24 empty detail");
+        CHECK(hunmin_candidate_frontend_candidates_open(cf) == 1, "FE24 open");
+
+        hunmin_candidate_frontend_suspend(cf, 1);
+        CHECK(hunmin_candidate_frontend_candidates_open(cf) == 0, "suspend clears open");
+        CHECK(hunmin_candidate_view_count(hunmin_candidate_frontend_view(cf)) == 0, "suspend clears view");
+        hunmin_candidate_frontend_suspend(cf, 0);
+        CHECK(hunmin_candidate_frontend_refresh(cf) > 0, "refresh resumes after suspend");
+
+        /* Hanja open while FE24 open: consume, suspend; close unsuspends. */
+        fake.allow_open = 1;
+        CHECK(hunmin_candidate_frontend_toggle_hanja(cf) == 1, "Hanja open consumed");
+        CHECK(hunmin_candidate_view_owner(hunmin_candidate_frontend_view(cf)) == HUNMIN_CANDIDATE_OWNER_HANJA,
+              "Hanja owner");
+        CHECK(hunmin_candidate_frontend_candidates_open(cf) == 1, "Hanja list open");
+        CHECK(hunmin_candidate_frontend_toggle_hanja(cf) == 1, "Hanja close consumed");
+        CHECK(hunmin_candidate_view_owner(hunmin_candidate_frontend_view(cf)) == HUNMIN_CANDIDATE_OWNER_NONE,
+              "view closed");
+        CHECK(hunmin_candidate_frontend_refresh(cf) > 0, "FE24 resumes after Hanja close");
+
+        /* Hanja open failure while FE24 open is the close gesture; unsuspended. */
+        fake.allow_open = 0;
+        CHECK(hunmin_candidate_frontend_refresh(cf) > 0, "reopen FE24");
+        CHECK(hunmin_candidate_frontend_toggle_hanja(cf) == 1, "failed Hanja key is close gesture");
+        CHECK(hunmin_candidate_view_owner(hunmin_candidate_frontend_view(cf)) == HUNMIN_CANDIDATE_OWNER_NONE,
+              "FE24 closed after failed Hanja open");
+        feed_key(cf, l, &fake, 'k', 0);
+        CHECK(hunmin_candidate_frontend_candidates_open(cf) == 1, "FE24 not left suspended");
+
+        /* CandidateEnabled=false closes stale FE24 but leaves Hanja untouched. */
+        fake.allow_open = 1;
+        CHECK(hunmin_candidate_frontend_toggle_hanja(cf) == 1, "Hanja open");
+        hunmin_candidate_frontend_configure(cf, 0, 3, 25, 0);
+        CHECK(hunmin_candidate_view_owner(hunmin_candidate_frontend_view(cf)) == HUNMIN_CANDIDATE_OWNER_HANJA,
+              "disable leaves Hanja view");
+        hunmin_candidate_frontend_toggle_hanja(cf);
+        hunmin_candidate_frontend_configure(cf, 0, 3, 25, 0);
+        CHECK(hunmin_candidate_frontend_refresh(cf) == 0, "disabled refresh returns 0");
+        free_cf_layer(cf, l);
+    }
+    cleanup_state();
+
+    /* 3. Hanja open settles the open FE24 round; Hanja open failure unsuspends. */
+    fresh_state("coexist");
+    SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
+    hunmin_suggestion_frontend_set_opt_in(1);
+    {
+        hunmin_buffered_preedit *l = make_layer(ctx, HUNMIN_COMMIT_AT_BOUNDARY);
+        FakeHost fake;
+        hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 1, 0, 1);
+        CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare");
+        type_keys(cf, l, &fake, "kf");
+        hunmin_suggestion_record rec;
+        uint64_t seq = scan_latest(&rec);
+        CHECK(seq > 0 && strcmp(rec.oc, "pending") == 0, "round pending before Hanja");
+        fake.allow_open = 1;
+        CHECK(hunmin_candidate_frontend_toggle_hanja(cf) == 1, "Hanja open");
+        CHECK(read_slot(seq, &rec) && strcmp(rec.oc, "dismissed") == 0 && !rec.has_fh,
+              "Hanja open dismissed unchanged FE24 round, got %s", rec.oc);
+        CHECK(hunmin_candidate_frontend_toggle_hanja(cf) == 1, "Hanja close");
+        feed_key(cf, l, &fake, 'f', 0);
+        CHECK(hunmin_candidate_frontend_candidates_open(cf) == 1, "FE24 visible next key");
+        free_cf_layer(cf, l);
+    }
+    cleanup_state();
+
+    /* 4. Word-unit choose commits whole word; stale choose commits nothing. */
+    fresh_state("choose_word");
+    SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
+    hunmin_suggestion_frontend_set_opt_in(1);
+    {
+        hunmin_buffered_preedit *l = make_layer(ctx, HUNMIN_COMMIT_AT_BOUNDARY);
+        FakeHost fake;
+        hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 5, 0, 1);
+        CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare");
+        type_keys(cf, l, &fake, "kfh");
+        int row = find_row(cf, "가나");
+        CHECK(row >= 0, "candidate 가나 in word mode");
+        if (row >= 0) {
+            CHECK(hunmin_candidate_frontend_select_row(cf, row) == 1, "choose word");
+            CHECK(strcmp(fake.delivered, "가나") == 0, "word commit delivered %s", fake.delivered);
+            hunmin_suggestion_record rec;
+            uint64_t seq = scan_latest(&rec);
+            CHECK(seq > 0 && strcmp(rec.oc, "kept") == 0 && rec.has_sd, "kept with sd (%s)", rec.oc);
+        }
+        hunmin_candidate_frontend_reset_local(cf);
+        reset_fake(&fake);
+        type_keys(cf, l, &fake, "kf");
+        int staleRow = find_row(cf, "가");
+        CHECK(staleRow >= 0, "row before stale");
+        (void)hunmin_buffered_preedit_process_key(l, 'k', 0, NULL);
+        CHECK(hunmin_candidate_frontend_select_row(cf, staleRow) == 0, "stale choose returns 0");
+        CHECK(fake.delivered[0] == 0, "stale choose commits nothing");
+        free_cf_layer(cf, l);
+    }
+    cleanup_state();
+
+    /* 5. Syllable-unit choose span and empty suffix. */
+    fresh_state("choose_syllable");
+    SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
+    hunmin_suggestion_frontend_set_opt_in(1);
+    {
+        hunmin_buffered_preedit *l = make_layer(ctx, HUNMIN_COMMIT_PER_SYLLABLE);
+        FakeHost fake;
+        hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 5, 0, 1);
+        CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare");
+        char committed[256];
+        committed[0] = 0;
+        for (const char *p = "kfh"; *p; p++) {
+            hunmin_key_result out;
+            memset(&out, 0, sizeof out);
+            hunmin_buffered_preedit_process_key(l, (uint32_t)(unsigned char)*p, 0, &out);
+            if (out.commit && *out.commit) {
+                char shown[128];
+                strncat(committed, pre(out.commit, shown, sizeof shown), sizeof committed - strlen(committed) - 1);
+            }
+            const char *tw = hunmin_buffered_preedit_candidate_typed_word(l);
+            hunmin_candidate_frontend_after_feed(cf, tw, 0, 0);
+        }
+        CHECK(strcmp(committed, "가") == 0, "syllable mode delivered 가, got %s", committed);
+        int row = find_row(cf, "가나");
+        CHECK(row >= 0, "가나 candidate after prefix");
+        if (row >= 0) {
+            reset_fake(&fake);
+            CHECK(hunmin_candidate_frontend_select_row(cf, row) == 1, "choose suffix");
+            CHECK(strcmp(fake.delivered, "나") == 0, "only held suffix delivered: %s", fake.delivered);
+            CHECK(strcmp(hunmin_buffered_preedit_display(l), "") == 0, "preedit cleared");
+        }
+        /* empty suffix: candidate 가 equals delivered prefix */
+        hunmin_candidate_frontend_reset_local(cf);
+        hunmin_buffered_preedit_reset(l);
+        reset_fake(&fake);
+        for (const char *p = "kfh"; *p; p++) {
+            hunmin_key_result out;
+            memset(&out, 0, sizeof out);
+            hunmin_buffered_preedit_process_key(l, (uint32_t)(unsigned char)*p, 0, &out);
+            const char *tw = hunmin_buffered_preedit_candidate_typed_word(l);
+            hunmin_candidate_frontend_after_feed(cf, tw, 0, 0);
+        }
+        row = find_row(cf, "가");
+        CHECK(row >= 0, "candidate 가 eligible with empty suffix");
+        if (row >= 0) {
+            reset_fake(&fake);
+            CHECK(hunmin_candidate_frontend_select_row(cf, row) == 1, "choose empty suffix");
+            CHECK(fake.delivered[0] == 0, "empty suffix commits nothing");
+            CHECK(strcmp(hunmin_buffered_preedit_display(l), "") == 0, "empty suffix clears preedit");
+        }
+        free_cf_layer(cf, l);
+    }
+    cleanup_state();
+
+    /* 6. FE25 field mapping, multi-candidate on/rk and frontend id. */
+    fresh_state("fields");
+    SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
+    hunmin_suggestion_frontend_set_opt_in(1);
+    {
+        hunmin_buffered_preedit *l = make_layer(ctx, HUNMIN_COMMIT_AT_BOUNDARY);
+        FakeHost fake;
+        hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 2, 0, 1);
+        CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare");
+        type_keys(cf, l, &fake, "kf");
+        hunmin_suggestion_record latest;
+        uint64_t seq = scan_latest(&latest);
+        CHECK(seq > 0, "offer written");
+        hunmin_suggestion_record round[8];
+        int nr = scan_round(latest.sid, round);
+        CHECK(nr == 2, "multi-candidate round has on=2 rows, got %d", nr);
+        int seen[2] = {0, 0};
+        for (int i = 0; i < nr; i++) {
+            hunmin_suggestion_record *r = &round[i];
+            CHECK(r->on == 2 && r->rk < 2, "on/rk %u/%u", r->on, r->rk);
+            seen[r->rk] = 1;
+            CHECK(strcmp(r->fe, "fcitx5") == 0, "fe fcitx5");
+            CHECK(strcmp(r->sf, "physical") == 0, "sf physical");
+            CHECK(strcmp(r->lay, "sin3-p2-basic") == 0, "lay");
+            CHECK(r->has_llay && strcmp(r->llay, "us-qwerty") == 0, "llay");
+            CHECK(strcmp(r->mode, "hangul") == 0, "mode");
+            CHECK(strcmp(r->mv, "fixture/1/none") == 0, "mv %s", r->mv);
+            CHECK(strcmp(r->ok, "completion") == 0 && strcmp(r->cause, "none") == 0, "ok/cause");
+            CHECK(strcmp(r->eu, "none") == 0 && r->ei == 255 && strcmp(r->ep, "none") == 0 &&
+                  r->ew == 0 && r->ed == 0, "completion typo fields");
+            CHECK(r->fm == (0x0001u | 0x0004u | 0x0008u), "fm bits %u", r->fm);
+            CHECK(r->mr == 0xFFFFFFFFu && r->kf == 0 && r->kr == 0xFFFFFFFFu && !r->has_kh,
+                  "unavailable features canonical");
+            CHECK(strlen(r->sh) == 32 && strlen(r->th) == 32 && !r->has_ph, "hash fields");
+            CHECK(r->shown == 1 && strcmp(r->oc, "pending") == 0, "pending shown row");
+            CHECK(r->lat < 100000000ull, "lat small");
+        }
+        CHECK(seen[0] && seen[1], "rks 0 and 1 present");
+        free_cf_layer(cf, l);
+    }
+    cleanup_state();
+
+    /* 7. Typo mapping and delete-all -> new-word typo record. */
+    fresh_state("typo");
+    SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
+    hunmin_suggestion_frontend_set_opt_in(1);
+    {
+        hunmin_buffered_preedit *l = make_layer(ctx, HUNMIN_COMMIT_AT_BOUNDARY);
+        FakeHost fake;
+        hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 5, 0, 1);
+        CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare");
+        type_keys(cf, l, &fake, "kffh");
+        int row = find_row(cf, "가나");
+        CHECK(row >= 0, "typo candidate 가나");
+        if (row >= 0) {
+            int er = hunmin_buffered_preedit_candidate_first_error(l, row);
+            const char *cause = hunmin_buffered_preedit_candidate_cause(l, row);
+            CHECK(hunmin_buffered_preedit_candidate_kind(l, row) &&
+                  strcmp(hunmin_buffered_preedit_candidate_kind(l, row), "correction") == 0, "correction kind");
+            CHECK(strcmp(cause, "substitution") == 0 || strcmp(cause, "transposition") == 0,
+                  "typo cause engine %s", cause);
+            hunmin_suggestion_record latest;
+            if (scan_latest(&latest) > 0) {
+                CHECK(strcmp(latest.ok, "typo") == 0, "ok typo");
+                CHECK(strcmp(latest.eu, "key") == 0 && latest.ew == 4 && latest.ed == 1,
+                      "eu/ew/ed %s/%u/%u", latest.eu, latest.ew, latest.ed);
+                CHECK(latest.ei == (uint16_t)er && latest.ei <= latest.ew, "ei equals engine %d", er);
+                const char *want_ep = latest.ei == 0 ? "start" : (latest.ei >= latest.ew - 1 ? "late" : "middle");
+                CHECK(strcmp(latest.ep, want_ep) == 0, "ep %s", latest.ep);
+            }
+        }
+        /* Delete all, then type the typo again: reliable key log and ew>0. */
+        hunmin_candidate_frontend_reset_local(cf);
+        hunmin_buffered_preedit_reset(l);
+        reset_fake(&fake);
+        type_keys(cf, l, &fake, "kffh");
+        for (int i = 0; i < 4; i++) feed_key(cf, l, &fake, 0x08, 0);
+        CHECK(strcmp(hunmin_buffered_preedit_candidate_typed_word(l), "") == 0, "delete-all empties word");
+        CHECK(hunmin_buffered_preedit_candidate_typed_key_count(l) == 0, "delete-all clears key count");
+        reset_fake(&fake);
+        type_keys(cf, l, &fake, "kffh");
+        CHECK(hunmin_buffered_preedit_candidate_typed_key_count(l) == 4, "new word key count");
+        hunmin_suggestion_record latest;
+        CHECK(scan_latest(&latest) > 0 && strcmp(latest.ok, "typo") == 0 && latest.ew == 4,
+              "new word typo record valid ew=%u", latest.ew);
+        free_cf_layer(cf, l);
+    }
+    cleanup_state();
+
+    /* 8. Outcomes: retyped/dismissed/mode-switched/focus/secure/backspace. */
+    fresh_state("outcomes");
+    SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
+    hunmin_suggestion_frontend_set_opt_in(1);
+    {
+        hunmin_buffered_preedit *l = make_layer(ctx, HUNMIN_COMMIT_AT_BOUNDARY);
+        FakeHost fake;
+        hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 1, 0, 1);
+        CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare");
+        type_keys(cf, l, &fake, "kf");
+        hunmin_suggestion_record rec;
+        uint64_t seq1 = scan_latest(&rec);
+        CHECK(seq1 > 0 && strcmp(rec.oc, "pending") == 0, "round1 pending");
+        feed_key(cf, l, &fake, 'h', 0);
+        CHECK(read_slot(seq1, &rec) && strcmp(rec.oc, "retyped") == 0 && rec.has_fh,
+              "feed changed word retyped with fh, got %s", rec.oc);
+        uint64_t seq2 = scan_latest(&rec);
+        CHECK(seq2 > seq1 && strcmp(rec.oc, "pending") == 0, "new round pending after settle");
+
+        /* Boundary/dismiss unchanged -> dismissed. */
+        char tw[256];
+        snprintf(tw, sizeof tw, "%s", hunmin_buffered_preedit_candidate_typed_word(l));
+        hunmin_candidate_frontend_dismiss(cf, tw);
+        CHECK(read_slot(seq2, &rec) && strcmp(rec.oc, "dismissed") == 0 && !rec.has_fh,
+              "dismiss unchanged dismissed, got %s", rec.oc);
+
+        /* Language switch -> mode-switched. */
+        type_keys(cf, l, &fake, "f");
+        uint64_t seq3 = scan_latest(&rec);
+        CHECK(seq3 > 0 && strcmp(rec.oc, "pending") == 0, "round pending before mode switch");
+        hunmin_candidate_frontend_language_switched(cf);
+        CHECK(read_slot(seq3, &rec) && strcmp(rec.oc, "mode-switched") == 0 && !rec.has_fh,
+              "mode-switched, got %s", rec.oc);
+
+        /* Focus clear: round_boundary observed + context clear; secure -> unknown. */
+        hunmin_buffered_preedit_reset(l);
+        hunmin_candidate_frontend_reset_local(cf);
+        type_keys(cf, l, &fake, "kf");
+        uint64_t seq4 = scan_latest(&rec);
+        snprintf(tw, sizeof tw, "%s", hunmin_buffered_preedit_candidate_typed_word(l));
+        hunmin_candidate_frontend_focus_clear(cf, tw);
+        CHECK(read_slot(seq4, &rec) && strcmp(rec.oc, "dismissed") == 0 && !rec.has_fh,
+              "focus unchanged dismissed, got %s", rec.oc);
+        CHECK(hunmin_buffered_preedit_candidate_count(l) == 0, "focus context clear invalidates list");
+
+        hunmin_buffered_preedit_reset(l);
+        hunmin_candidate_frontend_reset_local(cf);
+        type_keys(cf, l, &fake, "kf");
+        uint64_t seq5 = scan_latest(&rec);
+        CHECK(seq5 > 0 && strcmp(rec.oc, "pending") == 0, "round pending before secure");
+        hunmin_suggestion_frontend_set_secure(1);
+        hunmin_candidate_frontend_clear_local(cf);
+        CHECK(read_slot(seq5, &rec) && strcmp(rec.oc, "unknown") == 0 && !rec.has_fh,
+              "secure entry unknown, got %s", rec.oc);
+        hunmin_suggestion_frontend_set_secure(0);
+
+        /* Backspace partial edits settle retyped; delete-all empty word fh. */
+        hunmin_buffered_preedit_reset(l);
+        hunmin_candidate_frontend_reset_local(cf);
+        type_keys(cf, l, &fake, "kfh");
+        uint64_t seq6 = scan_latest(&rec);
+        feed_key(cf, l, &fake, 0x08, 0);
+        int settled = read_slot(seq6, &rec) && (strcmp(rec.oc, "retyped") == 0 || strcmp(rec.oc, "dismissed") == 0);
+        CHECK(settled, "backspace partial settled %s", rec.oc);
+        if (strcmp(rec.oc, "retyped") == 0) CHECK(rec.has_fh, "backspace retyped has fh");
+        free_cf_layer(cf, l);
+    }
+    cleanup_state();
+
+    /* 9. Judged display differs from raw typed word; th hashes raw typed word. */
+    fresh_state("judged");
+    SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
+    hunmin_suggestion_frontend_set_opt_in(1);
+    {
+        hunmin_buffered_preedit *l = make_layer(ctx, HUNMIN_COMMIT_AT_BOUNDARY);
+        FakeHost fake;
+        hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 1, 0, 1);
+        CHECK(hunmin_buffered_preedit_set_option(l, "autoswitch", 1), "autoswitch on");
+        CHECK(hunmin_buffered_preedit_set_option(l, "judge_timing", 1), "judge timing");
+        CHECK(hunmin_buffered_preedit_set_option(l, "judge_hold", 0), "judge hold");
+        CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare");
+        type_keys(cf, l, &fake, "hello");
+        const char *tw = hunmin_buffered_preedit_candidate_typed_word(l);
+        const char *disp = hunmin_buffered_preedit_display(l);
+        CHECK(disp && strcmp(disp, "hello") == 0 && strcmp(tw, disp) != 0,
+              "judged display overrides a different typed word (display=%s)", disp ? disp : "");
+        hunmin_suggestion_record rec;
+        uint64_t seq = scan_latest(&rec);
+        CHECK(seq > 0, "judged offer written");
+        uint8_t key[32];
+        char nf[512], expect[33];
+        if (suggestion_key_load(g_dir, key) == 0 &&
+            suggestion_nf(tw, nf, sizeof nf) >= 0) {
+            suggestion_hash_prefix(key, nf, expect);
+            CHECK(strcmp(rec.th, expect) == 0, "th hashes raw typed word not judged display");
+        }
+        free_cf_layer(cf, l);
+    }
+    cleanup_state();
+
+    /* 10. Live ON->OFF settles the open round before disabling and writes nothing after. */
+    fresh_state("liveoff");
+    {
+        hunmin_buffered_preedit *l = make_layer(ctx, HUNMIN_COMMIT_AT_BOUNDARY);
+        FakeHost fake;
+        hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 1, 0, 1);
+        hunmin_suggestion_frontend_set_opt_in(1);
+        CHECK(hunmin_suggestion_frontend_enabled(), "enabled before live off");
+        CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare");
+        type_keys(cf, l, &fake, "kf");
+        hunmin_suggestion_record rec;
+        uint64_t seq = scan_latest(&rec);
+        CHECK(seq > 0 && strcmp(rec.oc, "pending") == 0, "open round before OFF");
+        int rc = hunmin_candidate_process_set_opt_in(0);
+        CHECK(rc == 0 && !hunmin_suggestion_frontend_enabled(), "live OFF effective 0");
+        CHECK(read_slot(seq, &rec) && strcmp(rec.oc, "dismissed") == 0,
+              "live OFF settled open round before disabling, got %s", rec.oc);
+        uint64_t before = seq;
+        type_keys(cf, l, &fake, "f");
+        CHECK(scan_latest(NULL) == before, "OFF wrote no new record");
+        free_cf_layer(cf, l);
+    }
+    cleanup_state();
+
+    /* 11. Reset deletes files under lock, works while OFF, writes no stale settlement. */
+    fresh_state("reset");
+    {
+        hunmin_buffered_preedit *l = make_layer(ctx, HUNMIN_COMMIT_AT_BOUNDARY);
+        FakeHost fake;
+        hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 1, 0, 1);
+        hunmin_suggestion_frontend_set_opt_in(1);
+        CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare");
+        type_keys(cf, l, &fake, "kf");
+        CHECK(file_exists("suggestion-key") && file_exists("suggestion-ring"), "files before reset");
+        CHECK(hunmin_candidate_process_reset() == 0, "process reset");
+        CHECK(!file_exists("suggestion-key") && !file_exists("suggestion-ring"),
+              "reset deletes key/ring with open round, no stale write");
+        free_cf_layer(cf, l);
+    }
+    cleanup_state();
+    fresh_state("resetoff");
+    {
+        SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
+        hunmin_suggestion_frontend_set_opt_in(0);
+        hunmin_buffered_preedit *l = make_layer(ctx, HUNMIN_COMMIT_AT_BOUNDARY);
+        FakeHost fake;
+        hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 1, 0, 1);
+        CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare");
+        type_keys(cf, l, &fake, "kf");
+        CHECK(file_exists("suggestion-key") && file_exists("suggestion-ring"), "files written");
+        free_cf_layer(cf, l);
+        hunmin_suggestion_frontend_shutdown();
+        SETENV("HUNMIN_SUGGESTION_ENABLED", "0");
+        hunmin_suggestion_frontend_set_opt_in(1);
+        CHECK(!hunmin_suggestion_frontend_enabled(), "forced OFF");
+        CHECK(file_exists("suggestion-key") && file_exists("suggestion-ring"), "files remain while OFF");
+        CHECK(hunmin_candidate_process_reset_files_only() == 0, "reset files only");
+        CHECK(!file_exists("suggestion-key") && !file_exists("suggestion-ring"),
+              "reset while OFF deletes files");
+    }
+    cleanup_state();
+
+    /* 12. Opt-out creates no files even when typing candidates. */
+    fresh_state("optout");
+    {
+        SETENV("HUNMIN_SUGGESTION_ENABLED", "0");
+        hunmin_suggestion_frontend_set_opt_in(1);
+        hunmin_buffered_preedit *l = make_layer(ctx, HUNMIN_COMMIT_AT_BOUNDARY);
+        FakeHost fake;
+        hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 1, 0, 1);
+        CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare");
+        type_keys(cf, l, &fake, "kf");
+        CHECK(hunmin_candidate_frontend_candidates_open(cf) == 1, "presentation works opt-out");
+        CHECK(!file_exists("suggestion-key") && !file_exists("suggestion-ring"),
+              "opt-out writes no files");
+        free_cf_layer(cf, l);
+    }
+    cleanup_state();
+
+    hunmin_ctx_free(ctx);
+    if (fails) {
+        fprintf(stderr, "candidate-frontend-test: %d failure(s)\n", fails);
+        return 1;
+    }
+    printf("candidate-frontend-test: ok\n");
+    return 0;
+}
