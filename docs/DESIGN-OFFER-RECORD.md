@@ -1,6 +1,6 @@
 # DESIGN-OFFER-RECORD — shared candidate offer record and personal state
 
-Status: **design proposal for FE25 / issue #428, revision 2, 2026-12-20. No code,
+Status: **design proposal for FE25 / issue #428, revision 3, 2026-12-20. No code,
 no requirement text and no ruling is changed here.** Requirement text lives once in
 `docs/SPEC-FRONTEND.md` §FE25 (`docs/REQ-MAP.md` row FE25); this document is the
 mechanism: one record/ring/key/session format, its C and Kotlin writers, its
@@ -29,8 +29,8 @@ fixture pins canonical bytes, field caps and the measured maximum line length.
 | `s` | string(20) | `YYYY-MM-DDTHH:MM:SSZ` | session id, exactly the key log's `meta.started` |
 | `wt` | number | uint64 ms | wall clock UTC at offer (expiry/time-split basis) |
 | `t` | number | uint64 ms | monotonic ms since the shared session origin at offer |
-| `dt` | number | uint64 ms | offer→final outcome event; `18446744073709551615` while pending/unknown |
-| `sd` | number | optional uint64 ms | offer→selection; present iff a candidate was selected |
+| `dt` | number | uint64 ms | offer→final outcome event (word boundary for `kept`/`dismissed`/`retyped`, undo press, switch, or close); `18446744073709551615` while pending or unknown-time |
+| `sd` | number | optional uint64 ms | offer→selection (ms); present iff a selection occurred, including a selected-uncommitted `pending` record |
 | `lat` | number | uint64 µs | candidate computation latency (see §1.3) |
 | `mv` | string(1–48) | ASCII | model/rules version identifier |
 | `sf` | string | `physical` \| `onscreen` | surface |
@@ -48,7 +48,7 @@ fixture pins canonical bytes, field caps and the measured maximum line length.
 | `gm` | number | uint16 mask | guards: 0x0001 distance-0-first, 0x0002 suppress-when-valid; other bits rejected |
 | `fm` | number | uint16 mask | features: 0x0001 freq, 0x0002 MRU, 0x0004 context, 0x0008 edit cost, 0x0010 key freq, 0x0020 key recency; other bits rejected |
 | `fq` | number | int32 | frequency micro-score (bit 0x0001) |
-| `mr` | number | uint32 | MRU age in word updates; `4294967295` = unseen; bit 0x0002 means in-window (`mr < 500`) |
+| `mr` | number | uint32 | MRU age in word updates when bit 0x0002 is set (`0..499`); bit clear always `4294967295` (outside window or unseen) |
 | `cx` | number | int32 | preceding-word context micro-score (bit 0x0004) |
 | `ec` | number | uint32 | weighted edit cost milli-units, 0 exact (bit 0x0008) |
 | `kf` | number | int32 | key-frequency micro-score (bit 0x0010) |
@@ -81,32 +81,38 @@ set and caps above; no other escaping is permitted.
 
 | `oc` | meaning and when settled | `dt` | `sd` | `fh` | counts / state |
 |---|---|---|---|---|---|
-| `pending` | written at offer, `shown=1`; unsettled | sentinel | absent | absent | excluded until settled; expired if older than 1 h |
-| `kept` | candidate selected and reaches the word boundary without being undone | offer→selection | = `dt` | absent (= `oh`) | intended label `oh`; positive update |
+| `pending` | written at offer, `shown=1`, unsettled. `sd` absent = open unselected; `sd` present = selected-uncommitted (a candidate was chosen, word still composing) | sentinel | absent (unselected) or offer→selection (selected) | absent | excluded from state and round counts; its whole round is not ingested until settled; expired after 1 h |
+| `kept` | selected and the word boundary was reached without undo | offer→word boundary | offer→selection | absent (= `oh`) | intended label `oh`; positive update |
 | `dismissed` | round closed without selection and typed word did not change (`final hash == th` when observed, or explicit window close without edit) | offer→close | absent | absent | `oh` negative; no final-word claim |
 | `retyped` | no selection and final observed word hash != `th` (including typed-to-`oh`) | offer→boundary | absent | final word hash | `fh` intended, `oh` not intended; negative `oh`, positive `fh` |
-| `backspace-undone` | candidate selected then removed/reverted by BackSpace before the word boundary | offer→undo press | offer→selection | reverted typed word if observed, else omitted | `oh` not intended; `fh` intended if present; negative `oh`, positive `fh` if present |
-| `not-chosen` | non-selected candidate in a round where another candidate was selected | offer→selection | absent | absent | no training; counted as a shown non-selection, not a dismissal |
-| `mode-switched` | language mode changed before a clear outcome | offer→switch | absent | absent | no labels, no training |
-| `unknown` | no boundary observed (session end, process loss, entering a secure field, unobservable final word) | offer→last known time or sentinel | absent | absent | no labels, no training |
+| `backspace-undone` | selected-uncommitted candidate was removed/reverted by BackSpace before the word boundary | offer→undo press | offer→selection | reverted typed word if observed, else omitted | `oh` not intended; `fh` intended if present; negative `oh`, positive `fh` if present |
+| `not-chosen` | non-selected candidate in a round where another candidate was selected (settled at selection) | offer→selection | absent | absent | no training; counted as a shown non-selection, not a dismissal |
+| `mode-switched` | language mode changed before a clear outcome | offer→switch | offer→selection if selected before switch, else absent | absent | no labels, no training |
+| `unknown` | no boundary observed (session end, process loss, entering a secure field, unobservable final word) | offer→last known time or sentinel | offer→selection if selected before transition, else absent | absent | no labels, no training |
 | `not-shown` | `shown=0` suppressed candidate; written immediately final | `0` | absent | absent | excluded from all outcome/round/state counts |
 
 **Lifecycle.** At offer each shown candidate is a `pending` record with
-`shown=1`. Selection is not itself a final word boundary: it rewrites the chosen
-record to `kept` with `dt=sd=selection time` and the non-chosen records to
-`not-chosen` with `dt=selection time`; the candidate is still in the composing
-word. If BackSpace removes/reverts the chosen candidate before the word boundary,
-the chosen record is rewritten `backspace-undone` (keeping `sd`, setting `dt` to
-the undo event and `fh` if observed); `not-chosen` records stay `not-chosen`. At
-the word boundary (word commit/space/focus change/session end), a selected record
-stays `kept`, and an unselected round is settled `dismissed` or `retyped` from the
-observed final word hash. A mode switch before settlement settles all pending
-round records `mode-switched`. A newer offer round settles the previous round
-first using the current word state. A secure-field transition settles any pending
-record from the previous field as `unknown` with no `fh` before suppression
-begins. A selection followed by BackSpace *after* the word was committed is a new
-round/event, not an undo of the settled `kept` record. `dt` is final-outcome
-latency; `sd` is selection latency.
+`shown=1` and no `sd`. Selection is **not** a final settlement and does not write
+`kept`: the chosen record stays `pending` with `sd` set to offer→selection
+(selected-uncommitted), and the round's other records become `not-chosen` with
+`dt` = offer→selection. The whole round remains unconsumed by ingest while any
+member is `pending`. At the word boundary (word commit/space/focus change/session
+end) a selected-uncommitted record becomes `kept` with `dt` = offer→word boundary
+and `sd` preserved; an unselected pending round is settled `dismissed` or
+`retyped` from the observed final word hash. If BackSpace removes/reverts a
+selected-uncommitted candidate before the word boundary, the pending record
+becomes `backspace-undone` with `dt` = offer→undo press and `sd` preserved;
+`not-chosen` records stay `not-chosen`. A mode switch before settlement settles
+selected-uncommitted as `mode-switched` with `sd` preserved and unselected
+`pending` as `mode-switched`; a secure-field transition settles the pending record
+from the previous field (selected or not) as `unknown` with `sd` preserved if a
+selection had occurred and no `fh`, then suppresses recording. A newer offer round
+is a boundary for the previous round: it settles it first (selected-uncommitted
+becomes `kept` at that boundary) using the current word state. Selection followed
+by BackSpace *after* the word boundary committed the word is a new round/event,
+not an undo of the settled `kept` record. `dt` is final-outcome latency (to word
+boundary for `kept`); `sd` is selection latency; ingest must not train `kept`
+until the word boundary has made the record final.
 
 **Suppression.** Producers write records only for shown candidates; if a producer
 records a computed-but-not-shown candidate it writes `shown=0, oc=not-shown` and
@@ -143,22 +149,25 @@ which the boundary split the word and `ew` the intended word's syllable count.
 `cause=unknown` may use either unit or `eu=none`; a known typo cause never has
 `eu=none`. `ep` derived: `ei==0` ⇒ `start`; `ei==ew-1` and `ei>0` ⇒ `late`;
 otherwise `middle`; one unit is `start`. Consistency rules, all reader-rejected:
-`ok=completion` ⇒ `cause=none, eu=none, ei=255, ep=none, ew=0, ed=0, gm=0`;
+`ok=completion` ⇒ `cause=none, eu=none, ei=255, ep=none, ew=0, ed=0`;
 `ok=typo` ⇒ `cause` in the typo set (not `none`), `ed` 1–2 or 255, `ew>0` when
 `eu!=none`, `ei<ew`, `ep` equal to the derived value; `eu=none` ⇒ `ei=255,
-ew=0, ep=none`; `typo` with known cause ⇒ `eu!=none` and `ed` 1–2. `gm`/`fm`
-unknown bits rejected.
+ew=0, ep=none`; `typo` with known cause ⇒ `eu!=none` and `ed` 1–2. `gm` is
+allowed on completion and typo alike (the guard applied is recorded whatever
+the offer kind; 0 means no guard); `gm`/`fm` unknown bits rejected.
 
 **Feature scales and sentinels.** `fq/cx/kf/sc` are signed int32 in micro-units
 (1,000,000 = 1.0; range ±2147.483648) copied verbatim from the engine; `ec` is
 uint32 in 1/1000 cost units; exact normalisation belongs to the model version
 `mv`. `sc` is always present; when a feature bit in `fm` is unset its value
 field (`fq`, `cx`, `ec`, `kf`) must be canonical zero (`mr` and `kr` must be
-`4294967295`). `mr` is the age in state word updates since last
-use, saturated at 4294967294; bit 0x0002 means the entry was in the 500-word MRU
-window and requires `mr<500`. `kr` is intervening key presses since the key was
-last pressed, saturated at 4294967294; bit 0x0020 means present in the key table.
-`kh` is present iff bit 0x0010 or 0x0020 is set. `lat` starts immediately before
+`4294967295`). The MRU feature is reported only for hits inside the 500-word
+window: when bit 0x0002 is set, `mr` is the age in state word updates since last
+use (`0..499`); when the entry is outside the window or unseen the bit is clear
+and `mr` is canonically `4294967295` (no larger-age representation). `kr` is
+intervening key presses since the key was last pressed, saturated at 4294967294;
+bit 0x0020 means present in the key table. `kh` is present iff bit 0x0010 or
+0x0020 is set. `lat` starts immediately before
 the engine's candidate computation for a key/boundary and ends when the list is
 ready, on the same monotonic µs clock; saturation is `UINT64_MAX`, reserved for
 unknown if a platform cannot measure.
@@ -177,6 +186,18 @@ plus in-flight preedit as the engine renders it) under `offer1:prefix`;
 `offer1:model` = `mv` ASCII (first 8 bytes = model digest). The reader and both
 writers implement the same tags; fixture vectors include standard HMAC-SHA-256
 vectors and test-key token vectors.
+
+**Key identity and key-code namespace.** `key_id` everywhere (ring header raw
+bytes at offset 52, record `ki` as its 16 lowercase hex chars, state header
+offset 48, fixtures) is the first 8 bytes of `HMAC-SHA-256(key,
+"offer1:key-id\0")` — never a raw key prefix. The uint16 key code used in
+`offer1:key`, `kh` and the state `keys` table lives in one namespace per `lay`:
+for physical surfaces it is the low 16 bits of the shared `hunmin_key_event.base`
+for text key events only (`id == HUNMIN_KEY_TEXT`, `base <= 0xFFFF`; non-text keys
+are excluded); for `onscreen` it is the 0-based keycap index in that keypad
+definition's row-major cell order (`KeypadModel` order; keys with no character or
+jamo output excluded). The state `keys` layout digest is the first 8 bytes of
+`offer1:layout` over `lay` UTF-8.
 
 ## 2. Keyed hashing, security and threat model
 
@@ -203,10 +224,13 @@ enable the other; ingest never reads the key log.
 
 **Key lifecycle and races.** 32 random bytes from the OS CSPRNG, generated lazily
 on the first record write after opt-in under the installation lock (§4). Creation
-is atomic: write temp file in the private dir with mode 0600, write exactly 32
-bytes, `fsync`, rename to `offer-key` (POSIX; `O_CREAT|O_EXCL` temp plus rename,
-no overwrite of an existing valid key) or temp + `MoveFileEx(..., MOVEFILE_REPLACE_EXISTING|WRITE_THROUGH)`
-on Windows, fsync parent dir on POSIX. A key file must be exactly 32 bytes; a
+is atomic: under the lock, if a valid 32-byte key already exists it is used as
+is; otherwise write a temp file in the private dir with mode 0600, write exactly
+32 bytes, `fsync`, rename to `offer-key` (POSIX; `O_CREAT|O_EXCL` temp plus
+rename) or, on Windows, replace a confirmed-missing-invalid target with temp +
+`MoveFileEx(..., MOVEFILE_REPLACE_EXISTING|WRITE_THROUGH)`; fsync parent dir on
+POSIX. `MOVEFILE_REPLACE_EXISTING` is reached only after the lock has confirmed
+no valid key exists, never to overwrite a good key. A key file must be exactly 32 bytes; a
 zero/partial/short/long key is invalid and is treated as missing, discarding
 stale ring/state. Permissions are checked and repaired to 0700 dir/0600 file on
 every open; symlinks are refused (`O_NOFOLLOW`). Ordering: key durable before the
@@ -231,10 +255,12 @@ own switch/reset and is not cleared.
 **Secure fields (must be suppressed on every frontend).** Reuse the shared
 `EditorHintPolicy` and platform secure markers: Android `PASSWORD`/`RAW`/
 `IME_FLAG_NO_PERSONALIZED_LEARNING` and secure editors, TSF password InputScopes
-(TSF19), fcitx5 password-capability flag, IBus `purpose=hint` password. In a
-secure field: no ring record, no outcome, no state update (including live key
-recency), no key creation, no timer ingest that would create files. Entering a
-secure field first settles any pending non-secure offer as `unknown` with no
+(TSF19), fcitx5 password-capability flag, and the IBus content-type purpose hint
+for a password/sensitive field (exact IBus purpose constant verified in the
+implementation). In a secure field: no ring record, no outcome, no state update
+(including live key recency), no key creation, no timer ingest that would create
+files. Entering a secure field first settles any pending non-secure offer
+(selected-uncommitted, preserving `sd`, or unselected) as `unknown` with no
 `fh`, then suppresses. Leaving it does not retroactively log the field. Each
 frontend has a unit test that types in a secure field and asserts zero new
 records/state/key.
@@ -272,7 +298,7 @@ header bytes (identical layout at offset 0 and 128):
 | 40 | 4 | u32 | dropped_expired |
 | 44 | 4 | u32 | dropped_encode |
 | 48 | 4 | u32 | dropped_corrupt |
-| 52 | 8 | bytes | key_id (`offer-key` first 8 bytes) |
+| 52 | 8 | bytes | key_id = first 8 bytes of HMAC `offer1:key-id` (same bytes as record `ki` hex and state `key_id`) |
 | 60 | 8 | u64 | last_wall_ms (max wall time seen; clamp for expiry/decay) |
 | 68 | 56 | bytes | reserved zero |
 | 124 | 4 | u32 | header_crc32 over bytes 0..123 |
@@ -281,7 +307,7 @@ header bytes (identical layout at offset 0 and 128):
 line (ASCII, max 1023 bytes) right-padded with ASCII space (`0x20`); byte 1023 is
 `\n` (`0x0A`). An unused slot is 1024 zero bytes. A valid slot requires: first
 byte `{`; valid canonical JSON/CRC per §1.1; `seq` in range; slot index matches
-`(seq-1) % 512`; `ki` equals header `key_id`. Otherwise it is torn/stale/foreign
+`(seq-1) % 512`; `ki` equals the 16 lowercase hex chars of header `key_id`. Otherwise it is torn/stale/foreign
 and ignored, incrementing `dropped_corrupt` when a header update is next possible.
 Padding is outside CRC coverage and stripped before canonical round-trip.
 
@@ -297,40 +323,62 @@ still needs a boundary gap under ~14 min at `on=8` not to lose records. These ar
 `RING_MAX_AGE_MS = 3,600,000` (1 h) and `INGEST_TIMER_MS = 60,000` (60 s) remain
 proposal constants.
 
-**Expiry basis.** Expiry uses `wt` (wall UTC ms at offer) against current wall
-clock under lock, clamped by header `last_wall_ms`: age = max(0, max(now,
-last_wall_ms) - wt) if now ≥ wt, else 0 (backward clock jump treated as age 0 and
-`last_wall_ms` updated to now only forward); forward jumps beyond 1 h drop the
-record (counted expired). Expiry is therefore reproducible across process death,
-new sessions and other frontends sharing the ring. `s`+`t` is used only for
-same-session ordering/join; `wt` is the expiry/time-split basis.
+**Expiry basis.** Expiry uses `wt` (wall UTC ms at offer) and the header's
+monotonicised wall clock. Under lock let `last_wall_ms = max(previous
+last_wall_ms, current_wall_ms)` and `effective_now = last_wall_ms`; a record's
+age is `age = effective_now - wt` when `effective_now >= wt`, else `0` (a
+backward wall-clock jump never yields negative age; `last_wall_ms` only moves
+forward). All records older than `RING_MAX_AGE_MS` (1 h) — `pending` or final —
+are dropped and counted in `dropped_expired`, never ingested; final records that
+survived a long downtime are therefore deliberately lost after 1 h, while forward
+wall jumps beyond 1 h drop them as expired. Expiry is reproducible across process
+death, new sessions and other frontends sharing the ring. `s`+`t` is used only
+for same-session ordering/join; `wt` is the expiry/time-split basis.
 
 **Full/overwrite/gap/ingest.** Live records are valid slots with
 `ingest_seq < seq ≤ write_seq`. On append `seq = write_seq+1`, slot
 `(seq-1) % 512`: if the slot holds a valid live record `seq_old = seq - 512` (the
 oldest live record), it is overwritten, `dropped_overflow++`, and `ingest_seq`
 is raised to `seq_old` so the gap is visible and never re-read; a pending record
-overwritten there is dropped. Outcome rewrites keep the same `seq`/slot. Ingest
-under lock walks `seq` from `ingest_seq+1` to `write_seq`: gaps are counted and
-skipped; a valid `pending` younger than the age bound stops the walk (its round is
-still open) and later records wait for the next ingest; an expired pending record
-is dropped (`dropped_expired++`) and the walk continues; final records are passed
-to the engine state sink; on success `ingest_seq` advances through the contiguous
-processed prefix and processed slots are zeroed. A gap does not advance past a
-valid pending record without accounting for it. A record of a round whose earlier
-`oid` is still pending is let through only if the earlier was settled; otherwise
-the earlier is settled by the boundary protocol first (§1.2).
+overwritten there is dropped. Outcome rewrites keep the same `seq`/slot. Rounds
+are written consecutively (`oid` contiguous, `rk` 0..on-1). Ingest under lock
+walks `seq` from `ingest_seq+1` to `write_seq`: gaps are counted and skipped; a
+round is consumed **only when every member is final** — a round with any `pending`
+member (unselected open or selected-uncommitted) stops the walk before the round's
+first `seq` and waits; an expired round member drops the whole pending round
+(`dropped_expired++`) and lets the walk continue; final rounds are passed to the
+engine state sink as one round group; on success `ingest_seq` advances through the
+contiguous processed prefix and processed slots are zeroed. A gap does not advance
+past an unsettled round without accounting for it.
+
+**Ingest triggers (explicit).** Ingest is attempted at: (1) word commit or space;
+(2) focus change / document change; (3) explicit candidate-window close; (4) mode
+switch; (5) selection (it ingests earlier settled rounds; the
+selected-uncommitted round itself waits for its word boundary); (6) secure-field
+entry (settle pending to `unknown`, then ingest); (7) session end/unload; (8) the
+60 s timer while the runtime is alive (fcitx5/IBus timer, Android service handler;
+TSF is boundary-only and has no timer). OFF or a secure field suppresses timer
+ingest; TSF relies on triggers 1–7.
 
 **Stale settle.** `settle(seq, ...)` reads the slot at `(seq-1) % 512` under lock
-and verifies: valid slot, stored `seq == seq`, `ki == key_id`, stored `oc` is
-`pending` (or `kept` for the one allowed transition to `backspace-undone`), and
-`seq > ingest_seq`. If the slot now holds a newer seq, another key/session, an
+and verifies: valid slot, stored `seq == seq`, `ki` equals header `key_id` hex,
+stored `oc` is `pending`, and `seq > ingest_seq`. Allowed settle transitions are
+from `pending`: selected-uncommitted → `kept` (word boundary), → `backspace-undone`,
+→ `mode-switched`, → `unknown`; unselected pending → `dismissed`, `retyped`,
+`not-chosen` (selection), `mode-switched`, `unknown`. A final record is never
+rewritten (so `kept` never becomes `backspace-undone`; selection stayed pending
+until the boundary). If the slot now holds a newer seq, another key/session, an
 already-final record, or an ingested seq, settle returns `stale` and writes
 nothing. It never overwrites another record.
 
-**Header recovery, crash safety, concurrency.** Headers are written alternately:
-choose the old-other position, increment `generation`, write, `fsync` on boundary/
-ingest (not per offer), so a torn header leaves the previous valid generation. On
+**Header recovery, crash safety, concurrency.** Append order is slot first, then
+header: write the new slot with `seq = write_seq+1`, then write the alternating
+header with `write_seq` advanced (and `fsync` on boundary/ingest, not per offer).
+A crash between leaves a slot with `seq > header.write_seq` that is uncommitted:
+on open it is ignored (and overwritten when that slot is next used), so at most
+the last offer is lost and no committed record is referenced by a missing header.
+Headers are written alternately: choose the old-other position, increment
+`generation`, write, so a torn header leaves the previous valid generation. On
 open the valid header with the highest generation wins; if both fail CRC, scan
 valid slots (CRC/seq/index/key checks), set `write_seq` to the highest valid seq,
 cursor from it, `ingest_seq` to `max(0, write_seq - 512)` and count a corrupt
@@ -372,10 +420,14 @@ and origin, and if the key log is off the offer path still has the same id/clock
 shape. Android `TraceSession` already provides this and the Kotlin writer uses
 it. If a process restarts within the same wall-clock second, `started` repeats;
 readers disambiguate sessions by `(s, wt, t)` and do not claim `s` alone is
-globally unique (trace-spec keeps the 20-char format). `t`, `dt`, `sd`, `lat`
-use the shared monotonic origin; `wt` is UTC wall at offer. Timers are runtime
-owned: fcitx5/IBus event-loop timers, Android handler while the service is alive,
-TSF boundary-only (no timer); OFF or secure suppresses the timer.
+globally unique (trace-spec keeps the 20-char format). The origin is 64-bit
+monotonic **µs**; record ms fields are floor-divided from µs differences:
+`t = (now_us - origin_us)/1000`, `dt = (event_us - offer_us)/1000`,
+`sd = (selection_us - offer_us)/1000`; `lat = end_us - start_us` stays µs; the
+personal key log's `t` stays ms from the same origin (divide by 1000, floor). `wt`
+is UTC wall ms at offer. Timers are runtime owned: fcitx5/IBus event-loop timers,
+Android handler while the service is alive, TSF boundary-only (no timer); OFF or
+secure suppresses the timer. The ingest triggers are listed in §3.
 
 **Shared C writer (`frontends/common/offer/`).** Compiled under
 `HUNMIN_OFFER_RECORD`. One implementation owns record/ring/key/session encoding
@@ -474,7 +526,7 @@ tables named in `docs/CANDIDATE-MODEL.md` round 2 before freezing engine state
 consumption; a state schema bump covers those additions. This section specifies
 the exact state file layout so C and any reader cannot drift.
 
-**State file bytes (little-endian, fixed 265,216 bytes = 259 KiB).** Two
+**State file bytes (little-endian, fixed 265,616 bytes = 259.4 KiB).** Two
 alternating snapshots `offer-state-a` and `offer-state-b`; the valid snapshot with
 the higher `state_version` is current, the other is previous. Header (256 bytes):
 
@@ -491,11 +543,9 @@ the higher `state_version` is current, the other is previous. Header (256 bytes)
 | 48 | 8 | bytes | key_id |
 | 56 | 8 | bytes | model_digest (`offer1:model`, first 8 bytes) |
 | 64 | 8 | u64 | updated_wall_ms (decay anchor) |
-| 72 | 4 | u32 | win_selected (rolling window) |
-| 76 | 4 | u32 | win_kept |
-| 80 | 4 | u32 | win_undo |
-| 84 | 4 | u32 | win_dismissed |
-| 88 | 4 | u32 | win_retyped |
+| 72 | 4 | u32 | win_head (next window slot 0..49) |
+| 76 | 4 | u32 | win_count (valid entries 0..50) |
+| 80 | 12 | bytes | reserved zero |
 | 92 | 4 | u32 | rollback_latch (0 none, 1 automatic rollback used) |
 | 96 | 8 | u64 | rolled_back_from (0 or prior version) |
 | 104 | 4 | u32 | body_crc32 over bytes 256..end |
@@ -511,9 +561,18 @@ Tables start at 256, in this order:
 | MRU | 246,016 | 512 × 24 | 16-byte hash, u64 last_seq (ordered by last_seq; older = smaller) |
 | keys | 258,304 | 256 × 24 | 8-byte layout digest, u16 key code, u16 flags (bit0 occupied), int32 weight Q16.16, u64 last_seq (key_press_seq) |
 | calibration | 264,448 | 64 × 12 | three int32 Q16.16 weights (shown, kept, undo); index `surface*20 + kind*10 + cause` (surface 0 physical,1 onscreen; kind 0 completion,1 typo; cause in §1.3 order 0..9); slots 40..63 zero |
+| window | 265,216 | 50 × 8 | byte 0 outcome code (0 empty, 1 kept, 2 selected-undone, 3 dismissed, 4 retyped), bytes 1..7 zero; circular history of the last 50 decided rounds |
 
-One snapshot is 265,216 bytes; two snapshots plus the 524,544-byte ring total
-1,054,976 bytes (~1.01 MiB). Weights are **signed** int32 Q16.16 (1.0 = 65536),
+One snapshot is 265,616 bytes; two snapshots plus the 524,544-byte ring total
+1,055,776 bytes (~1.01 MiB). `win_head` is the next write index modulo 50;
+`win_count` is min(50, decided rounds recorded since reset/rollback). Each newly
+ingested decided **round** writes one entry (one per `oid`, not per candidate):
+selected-and-kept ⇒ 1, selected-undone ⇒ 2, dismissed ⇒ 3, retyped ⇒ 4;
+`not-chosen`, `not-shown`, ambiguous/mode-switched/unknown rounds do not enter.
+Writing overwrites the oldest entry when `win_count==50` and increments
+`win_head = (win_head+1)%50`. The window is the source for the accepted-precision
+trigger; its counts are scanned from the 50 entries on demand, not stored as
+aggregates. Weights are **signed** int32 Q16.16 (1.0 = 65536),
 saturating at `INT32_MIN`/`INT32_MAX`; proposed update magnitudes (engine model
 parameters, not format): `kept` +1.0, `dismissed` -0.25, `retyped`/`backspace-undone`
 -0.5 on `oh`, +1.0 on the final word when labelled. Rounding on decay is half
@@ -535,12 +594,12 @@ state was a prototype bound, `engine-measured`); they are configuration/decision
 inputs, and 4096 words may be small for Korean vocabulary — provisional, not a
 ruling.
 
-**Ingest and live key recency.** Word/prefix/MRU updates use §1.2 labels: `kept`
-increments `words[oh]`, `prefixes[th]`, pushes `oh` into MRU (`word_event_seq++`);
-`dismissed` applies negative `words[oh]`; `retyped`/`backspace-undone` negative
-`oh` and positive `fh` when present; `not-chosen`, `not-shown`, ambiguous outcomes
-update nothing. `win_selected/kept/undo` are sliding-window counters in the state
-header over the last 50 decided rounds; they reset on rollback. Key frequency/
+**Ingest and live key recency.** Ingest passes settled rounds (all members
+final); word/prefix/MRU updates use §1.2 labels: `kept` increments `words[oh]`,
+`prefixes[th]`, pushes `oh` into MRU (`word_event_seq++`); `dismissed` applies
+negative `words[oh]`; `retyped`/`backspace-undone` negative `oh` and positive `fh`
+when present; `not-chosen`, `not-shown`, ambiguous outcomes update nothing. Each
+decided round also appends one window entry (§ table). Key frequency/
 recency is updated **live on the non-secure
 key path** by the engine: each key increments `key_press_seq`, and the matching
 `keys` entry weight/last_seq updates; it is persisted only in the next snapshot
@@ -564,14 +623,36 @@ as a new monotonic `state_version` (previous becomes the rolled-back-from
 current). **Accepted precision and automatic rollback (B2):** accepted share is
 not precision. The measurable proxy from records is `accepted_precision =
 rounds_kept / rounds_selected`, where selected = round with `kept` or
-`backspace-undone`; its limit is a maintainer decision. Automatic rollback is
-**OFF by default** until the maintainer rules the proxy and limit; when enabled,
-it requires a window of ≥50 selected rounds and triggers below the configured
-precision limit or above the undo limit, prefers a valid previous snapshot, sets
-`rollback_latch=1`, and requires a fresh 50-round window before another automatic
-rollback (no rollback loop); one-step depth only. Reset deletes snapshots, ring
-and key and returns to base; OFF returns to base without deleting unless reset is
-requested.
+`backspace-undone`; its limit is a maintainer decision. The 50-entry window stores
+the last 50 **decided** rounds (selected + dismissed + retyped); `win_count==50`
+means the window is full, and the trigger additionally needs a configured minimum
+number of selected rounds in that window (proposal: 20 selected rounds) so
+dismissals alone cannot trigger or starve precision. Automatic rollback is **OFF
+by default** until the maintainer rules the proxy, minimum sample and limit; when
+enabled, on a full window it computes precision = window kept / window selected
+and undo = window selected-undone count, triggers below the configured precision
+limit or above the undo limit, prefers a valid previous snapshot, sets
+`rollback_latch=1`, clears the window (`win_head=0`, `win_count=0`), and requires
+a fresh full 50-round window plus minimum selected sample before another
+automatic rollback (no rollback loop); one-step depth only. Reset deletes
+snapshots, ring and key and returns to base; OFF returns to base without deleting
+unless reset is requested.
+
+**Data protocol and adaptive measurement (FE25).** Under the #428 data-protocol
+ruling and its Correction 2: the ring and personal state are personalization
+data, not ranker training or evaluation data. The existing personal key log
+(Windows trace and Android captures) remains reference material for reading
+failure kinds and, for now, the evaluation set whose figures are reported to the
+maintainer; it is never training data and is never fed to ingest. Training uses
+public data and data collected from now on. Evaluation uses the maintainer's
+existing sessions where applicable and, as new data accumulates, a
+time-separated later slice of the new personal data separated before
+training/adaptation and never trained on (re-drawn as data accumulates); the
+split is by `wt` (the field's time-split purpose). Adaptive improvement is
+measured per model/state version on that later slice against OFF, the previous
+version and the majority baseline: accepted precision, show rate, share shown
+that would have been right, dismissal/undo cost, wrong-mode recall, correction
+cost and net time to final accepted text; a regression rolls back per §5.
 
 **Engine query interface (proposed for #456, non-blocking).** Read-only immutable
 view: word weight + MRU age by 16-byte hash, prefix weight, key weight + recency
@@ -614,8 +695,9 @@ REQ-MAP implementation/verified-by cells (currently `none`).
 | ring/key crash and concurrency | torn slot ignored, alternating-header recovery, stale settle never overwrites, full/overflow/gap/`ingest_seq` advancement, expired pending, two Linux processes share lock/key/ring; key missing/partial/corrupt recovery; permissions 0700/0600 | ctest `offer-ring-test` (tier-A) + Linux process test; Windows/Android path tests where runnable |
 | reader selfcheck | `tools/offer-record.py --selfcheck`: every outcome including pending/mode-switched/unknown/not-chosen/not-shown, round vs candidate share/precision, overflow/expired/torn, newer-schema refusal, report/meta allowlist scan (no words, any 32-hex token, session id, path, key id) | ctest `offer-record-selfcheck` (tier-G) |
 | opt-out/security | default build marker scan (`HUNMIN_OFFER_RECORD`, `offer-key`, `offer-ring`, `HUNROF01`) for fcitx5, IBus, TSF/Windows, Android release; flagged build with switch off creates no dir/key/ring/state/timer; secure-field suppression on all four frontends; Android `allowBackup=false` regression; reset deletes key+ring+state and returns engine to base | ctest `offer-optout` (tier-C) + Android unit |
-| state format and owner | state byte layout/decay/eviction/calibration vector test in `libhunmin` (no Kotlin state writer); C-written state consumed by engine; Android/JNI engine consumption test; bounds/eviction/reset/rollback/latch/newer-schema/key-mismatch/corrupt-previous cases; state file confirms no raw words/layout strings | ctest `offer-state-selfcheck` (tier-G) + Android/JNI unit |
-| semantics | multi-candidate selected/not-chosen/dismissed, `shown=0/not-shown`, selection then BackSpace undo timing (`dt`/`sd`/`fh`), expiry across process restart/new session, intent-label combinations, accepted precision proxy trigger off by default/latch | covered in reader/ring/state tests |
+| state format and owner | state byte layout/decay/eviction/calibration/window vector test in `libhunmin` (no Kotlin state writer); C-written state consumed by engine; Android/JNI engine consumption test; window ring slide/evict/full/min-selected/rollback-latch cases; bounds/eviction/reset/rollback/newer-schema/key-mismatch/corrupt-previous cases; state file confirms no raw words/layout strings | ctest `offer-state-selfcheck` (tier-G) + Android/JNI unit |
+| semantics | multi-candidate selected/not-chosen/dismissed, selected-uncommitted stays `pending` and is not ingested/trained before the word boundary, `kept` `dt`=boundary and `sd`=selection, selection then BackSpace undo timing (`dt`/`sd`/`fh`), round waits in ingest, `shown=0/not-shown`, expiry across process restart/new session, intent-label combinations, accepted precision proxy trigger off by default/latch | covered in reader/ring/state tests |
+| adaptive/time-split data protocol | reader/state selfcheck asserts split by `wt`, later slice never fed to adaptation/training, existing key log never read by ingest; real adaptive improvement measurement on later time-separated input is `[person]`/pending once data accumulates, per §5 metrics | part of `offer-record-selfcheck`/`offer-state-selfcheck`; measurement outside repo |
 | budget | measure `tools/ci-time-budget.sh build` before registering; if a registration pushes the inner loop, trim cases rather than dropping coverage | manual + CI timing |
 
 ## 8. Open questions
@@ -633,17 +715,17 @@ REQ-MAP implementation/verified-by cells (currently `none`).
    and whether key recency stays live-on-key-path or becomes a ring record kind.
 4. **Rollback metric.** The accepted-precision proxy definition, precision
    threshold (90 % is the maintainer's target, not yet a ruled trigger), undo
-   limit, and whether automatic rollback is enabled at all; 50-round window is a
-   proposal.
+   limit, minimum selected sample and whether automatic rollback is enabled at
+   all; the 50-entry decided-round window and 20-selected minimum are proposals.
 5. **Key hardening.** Whether Windows/Android wrap `offer-key` with DPAPI/
    Keystore instead of relying on user-private directory ACL/app sandbox, and the
    exact config/UI wording for opt-in/reset on all four frontends.
 6. **Press-level intent.** True neighbour confusion and pointer count/duration/
    contact need a press-record schema change (#367/KP26), separate from FE25.
 
-## Design review response (2026-12-20)
+## Design review response (2026-12-20, revision 2; superseded by revision 3 below)
 
-All blocking items B1–B7 were accepted; no blocking disagreement remains.
+All blocking items B1–B7 were accepted; no blocking disagreement remains at revision 2.
 
 | item | change in this revision |
 |---|---|
@@ -655,3 +737,17 @@ All blocking items B1–B7 were accepted; no blocking disagreement remains.
 | **B6** schema/format completeness | §1.1/§1.3 pin canonical charset/round-trip validation, CRC-32/IEEE exact coverage, all enum/consistency rules, cause precedence, `ed` semantics, error-unit rules, feature scales/sentinels, HMAC message/domains/truncation/key-id/layout/model/key hashes; §3 gives the byte-level ring header/slot table, slot framing/padding, header recovery and stale-settle validation; §5 gives state byte layout; the fixture includes positive/negative/HMAC/ring/header-recovery vectors. |
 | **B7** ring capacity | §3 resizes to 512 slots × 1024 bytes (512.25 KiB ring) and recomputes capacity by candidate record at `on=8` (~14.8 min continuous, ~7 min at 2× burst, ~118 min at `on=1`), states the 1-candidate conservative default, and fully specifies full/overwrite/gap/`ingest_seq`/pending-walk/stale-settle behaviour. |
 | **N1–N8** | `lat` start/end and µs/uint64 saturation (§1.3), u64 `t`/`dt`/`sd`/`oid` sums, state size updated for u64 seq (~1.01 MiB total), `kh` rare-key identity and per-record `ki` key-id added, exact 20-char `started` with collision note, reader allowlist and provenance source/method/exclusions/limits plus count-only/press-tool split, Windows/Android/TSF opt-out and permission tests, ingest error/exception isolation and off-key-path state loading, and concrete offer-rate measurement items in §8. |
+
+
+## Design review response (2026-12-20, revision 3)
+
+All three remaining blocking items and the FE25 data-protocol gap were accepted;
+no blocking disagreement remains.
+
+| item | change in revision 3 |
+|---|---|
+| **B1** selected-uncommitted / ingest triggers | §1.2 now leaves a selected candidate `pending` with `sd` set (selected-uncommitted) until the word boundary; `kept` is written only at the boundary with `dt = offer→word boundary` and `sd = offer→selection`; BackSpace/mode-switch/secure/unknown transitions act on the `pending` record. `not-chosen` is settled at selection, but §3 ingest consumes a round only when every member is final, so the selected-uncommitted round cannot be ingested or trained early and undo cannot go stale. §3 restores the explicit eight-trigger ingest list (word commit/space, focus change, window close, mode switch, selection of earlier settled rounds, secure-field entry, session end, 60 s timer; TSF boundary-only, OFF/secure suppress timer). `not-chosen`/`backspace-undone` stale-settle transitions updated. |
+| **B5** sliding window | §5 replaces the aggregate `win_*` counters with a fixed 50-entry window table at offset 265,216 (50 × 8 bytes, outcome code per decided round) plus `win_head`/`win_count`; one entry per decided `oid` round, update/overwrite/eviction rules defined, state size updated to 265,616 bytes (~1.01 MiB total with ring). Rollback trigger now reconciles the window wording: 50 decided rounds, minimum 20 selected rounds (proposal), precision = kept/selected and undo count scanned from the window; rollback clears the window/latch. |
+| **B6** key_id contradiction and clarifications | §3 ring header offset 52 now defines `key_id` as the first 8 bytes of HMAC `offer1:key-id`, identical to record `ki` hex and state header offset 48; fixture requires all three to agree. `gm` is allowed on completion records too (no forced zero); `mr` outside the 500-word window is canonically bit-clear + `4294967295` (no larger-age representation); key-code namespace defined per `lay` (physical: low 16 bits of `hunmin_key_event.base` for text keys; onscreen: 0-based keycap index in keypad model order). |
+| **FE25 data protocol / time split** | §5 restores the data-protocol and Correction 2 statement: ring/state are personalization data, not training/evaluation data; existing key log is reference/evaluation only, never training and never read by ingest; training on public/new data; evaluation on a `wt`-separated later slice never trained on; adaptive improvement measured per version against OFF/previous/majority with the named metrics and rollback; §7 adds an adaptive/time-split verification row. |
+| **Non-blocking notes** | Windows `MoveFileEx` replace only after lock confirms no valid key; canonical ISO/µs→ms floor conversion stated and key-log `t` stays ms; append slot-before-header crash loss bounded to the last uncommitted offer; all records older than 1 h (pending or final) expire and are never ingested; backward-clock expression uses `effective_now = max(last_wall_ms, current_wall_ms)`; IBus password marker noted for exact-constant verification; ingest/semantics/state test rows updated for selected-uncommitted, round wait, window and time split. |
