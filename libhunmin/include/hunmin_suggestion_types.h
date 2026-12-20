@@ -95,14 +95,20 @@ enum {
 
 #define SUGGESTION_BIT(name) (1ull << SUGGESTION_F_##name)
 
-/* Engine sink called once per settled round (all members final, not-shown
- * filtered out). It must durably commit its state before returning 0; return
- * nonzero to reject, in which case the ring is left untouched and the rounds
- * replay on the next ingest. */
+/* Engine sink for the FE25 ingest transaction (FE25-INGEST-SINK). All
+ * callbacks use the shared result enum in hunmin_suggestion_ingest.h:
+ * 0 accept/commit, 1 drop this round permanently (only ingest_round), -1
+ * transient abort (ring untouched, retry), 2 newer schema (abort, disable).
+ * Optional callbacks appended to the aggregate: existing initializers zero
+ * them, and custom/test sinks with NULL begin/finish/flush keep per-round
+ * durable callback behaviour. */
 typedef struct hunmin_suggestion_engine_sink {
     void *user;
     int (*ingest_round)(void *user, const hunmin_suggestion_record *records,
                         int count);
+    int (*begin_ingest)(void *user);   /* start one ring transaction */
+    int (*finish_ingest)(void *user);  /* commit accepted rounds + live keys once */
+    int (*flush_state)(void *user);    /* flush live keys/dirty state when no rounds */
 } hunmin_suggestion_engine_sink;
 
 #ifdef __cplusplus

@@ -14,6 +14,7 @@
 
 #if defined(_WIN32)
 #include <direct.h>
+#include <process.h>
 #else
 #include <sys/stat.h>
 #include <unistd.h>
@@ -48,8 +49,13 @@ static const char *tmp_base(void) {
 }
 
 static void reset_env(void) {
-    snprintf(g_base, sizeof g_base, "%s/hunmin-hook-test-%lu", tmp_base(),
-             (unsigned long)clock());
+#if defined(_WIN32)
+    int pid = _getpid();
+#else
+    int pid = (int)getpid();
+#endif
+    snprintf(g_base, sizeof g_base, "%s/hunmin-hook-test-%lu-%ld-%d",
+             tmp_base(), (unsigned long)clock(), (long)time(NULL), pid);
 #if defined(_WIN32)
     _mkdir(g_base);
     set_env("LOCALAPPDATA", g_base);
@@ -69,10 +75,17 @@ static int file_exists(const char *name) {
     return 1;
 }
 
+#ifdef HUNMIN_SUGGESTION_ENGINE_TEST
+static int state_exists(void) {
+    return file_exists("suggestion-state-a") || file_exists("suggestion-state-b");
+}
+#endif
+
 static void cleanup(void) {
     static const char *names[] = {
-        "suggestion-key", "suggestion-ring", "suggestion.lock", "suggestion-state-a",
-        "suggestion-state-b"
+        "suggestion-key", "suggestion-key.deleted", "suggestion-ring",
+        "suggestion.lock", "suggestion-state-a", "suggestion-state-b",
+        "suggestion-state-a.tmp", "suggestion-state-b.tmp"
     };
     for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
         char p[2048];
@@ -123,6 +136,102 @@ static int sink_cb(void *u, const hunmin_suggestion_record *rs, int n) {
     }
     return 0;
 }
+
+#ifdef HUNMIN_SUGGESTION_ENGINE_TEST
+/* Flagged engine-sink lifecycle: keyless startup/pending attach detach hook,
+ * first-write sync, ingest flush, reset/disable/fresh-seq-1, shutdown. */
+static void test_engine_sink_lifecycle(void) {
+    reset_env();
+    set_env("HUNMIN_SUGGESTION_ENABLED", "1");
+    hunmin_suggestion_frontend_shutdown();
+    CHECK(hunmin_suggestion_frontend_bind_engine_sink("fixture/1/none") == 0,
+          "bind base model without key");
+    CHECK(!file_exists("suggestion-key") && !file_exists("suggestion-ring") &&
+              !state_exists(), "keyless bind created no files");
+    CHECK(hunmin_suggestion_frontend_sync_engine_sink() == 0,
+          "sync waits while no key exists");
+    hunmin_suggestion_ingest_state *h = hunmin_suggestion_frontend_ingest_handle();
+    CHECK(h != NULL, "keyless bind still exposes handle for pending attach");
+    hunmin_ctx *c = hunmin_ctx_new((const char *[]){"libhunmin/data",
+        "libhunmin/tests/fixtures/candidate"}, 2);
+    hunmin_buffered_preedit *l =
+        hunmin_buffered_preedit_new(c, "dubeolsik", NULL, HUNMIN_COMMIT_AT_BOUNDARY);
+    CHECK(c != NULL && l != NULL, "layer for pending attach");
+    if (h && l) {
+        CHECK(hunmin_suggestion_ingest_attach_layer(h, l) == 0,
+              "pending attach keyless");
+        CHECK(hunmin_buffered_preedit_candidate_prepare(l) >= 0,
+              "pending layer prepares public-only");
+        CHECK(strcmp(hunmin_buffered_preedit_candidate_model_version(l),
+                     "fixture/1/none") == 0,
+              "pending layer model version /none");
+        hunmin_buffered_preedit_reset(l);
+        hunmin_buffered_preedit_free(l);
+        l = NULL;
+    }
+    if (c) hunmin_ctx_free(c);
+
+    hunmin_suggestion_session *s = hunmin_suggestion_frontend_session();
+    CHECK(s != NULL, "enabled hook session");
+    hunmin_suggestion_input in;
+    fill_input(&in, 1);
+    in.wt = hunmin_session_wall_ms();
+    uint64_t seq = 0;
+    CHECK(hunmin_suggestion_write(s, &in, &seq) == 0 && seq == 1,
+          "first write creates key");
+    CHECK(file_exists("suggestion-key") && file_exists("suggestion-ring"),
+          "key and ring exist");
+    CHECK(hunmin_suggestion_frontend_sync_engine_sink() == 1,
+          "sync binds after first write key");
+    CHECK(hunmin_suggestion_select(s, seq, 50) == 0, "select pending");
+    CHECK(hunmin_suggestion_settle(s, seq, HUNMIN_SUGGESTION_OUTCOME_KEPT,
+                                   10, 50, NULL) == 0, "settle kept");
+    CHECK(HUNMIN_SUGGESTION_HOOK_INGEST() == 1, "hook trigger ingests");
+    CHECK(state_exists(), "ingest wrote engine state snapshot");
+
+    uint64_t epoch0 = hunmin_suggestion_session_epoch(s);
+    HUNMIN_SUGGESTION_HOOK_RESET();
+    CHECK(!file_exists("suggestion-key") && !file_exists("suggestion-ring") &&
+              !state_exists(), "reset deleted key/ring/state");
+    CHECK(hunmin_suggestion_session_epoch(s) == epoch0 + 1,
+          "reset advanced session epoch");
+    CHECK(hunmin_suggestion_frontend_ingest_handle() == NULL,
+          "reset detached engine handle");
+    CHECK(hunmin_suggestion_frontend_sync_engine_sink() == 0,
+          "sync after reset waits for new key");
+
+    fill_input(&in, 2);
+    in.wt = hunmin_session_wall_ms();
+    CHECK(hunmin_suggestion_write(s, &in, &seq) == 0 && seq == 1,
+          "fresh seq-1 after reset");
+    CHECK(hunmin_suggestion_frontend_sync_engine_sink() == 1,
+          "sync binds fresh handle after reset");
+    CHECK(hunmin_suggestion_select(s, seq, 20) == 0, "select fresh pending");
+    CHECK(hunmin_suggestion_settle(s, seq, HUNMIN_SUGGESTION_OUTCOME_KEPT,
+                                   10, 20, NULL) == 0, "settle fresh kept");
+    CHECK(HUNMIN_SUGGESTION_HOOK_INGEST() == 1, "ingest fresh seq-1");
+    CHECK(state_exists(), "fresh seq-1 round not skipped as consumed");
+
+    CHECK(hunmin_suggestion_frontend_set_enabled(0) == 0, "disable settles");
+    CHECK(!file_exists("suggestion-key") ? 0 : 1, "disable keeps key file");
+    CHECK(file_exists("suggestion-ring"), "disable keeps ring file");
+    CHECK(hunmin_suggestion_frontend_ingest_handle() == NULL,
+          "disable detached engine handle");
+    CHECK(hunmin_suggestion_frontend_sync_engine_sink() == 0,
+          "sync disabled returns 0");
+    CHECK(hunmin_suggestion_frontend_set_enabled(1) == 0, "re-enable");
+    CHECK(hunmin_suggestion_frontend_sync_engine_sink() == 1,
+          "re-enable sync reloads existing key");
+
+    HUNMIN_SUGGESTION_HOOK_SHUTDOWN();
+    CHECK(file_exists("suggestion-key") && file_exists("suggestion-ring"),
+          "shutdown keeps key/ring files");
+    CHECK(hunmin_suggestion_frontend_ingest_handle() == NULL,
+          "shutdown freed engine handle");
+    set_env("HUNMIN_SUGGESTION_ENABLED", "0");
+    cleanup();
+}
+#endif
 
 int main(void) {
     reset_env();
@@ -228,6 +337,9 @@ int main(void) {
           "shutdown settled selected and unselected unknown (never kept)");
     hunmin_suggestion_session_free(s2);
     hunmin_suggestion_frontend_shutdown();
+#ifdef HUNMIN_SUGGESTION_ENGINE_TEST
+    test_engine_sink_lifecycle();
+#endif
     cleanup();
     if (fails) {
         fprintf(stderr, "suggestion-hook-test: %d failure(s)\n", fails);

@@ -76,13 +76,15 @@ if(HUNMIN_SUGGESTION_RECORD)
       ../common/suggestion/suggestion.c
       ../common/suggestion/suggestion_schema.c
       ../common/suggestion/suggestion_engine_sink.c
+      ../common/suggestion/suggestion_model.c
       ../common/suggestion/suggestion_nf.c
       ../common/suggestion/suggestion_key.c
       ../common/suggestion/suggestion_ring.c
       ../common/suggestion/suggestion_crypto.c
       ../common/suggestion/suggestion_hook.c)
-  target_include_directories(hunmin-tsf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common/suggestion)
-  target_compile_definitions(hunmin-tsf PRIVATE HUNMIN_SUGGESTION_RECORD=1)
+  target_include_directories(hunmin-tsf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common/suggestion
+      ${CMAKE_CURRENT_SOURCE_DIR}/../../libhunmin/src)
+  target_compile_definitions(hunmin-tsf PRIVATE HUNMIN_SUGGESTION_RECORD=1 HUNMIN_SUGGESTION_ENGINE_SINK=1)
 endif()
 
 if(HUNMIN_TRACE)

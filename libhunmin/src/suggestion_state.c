@@ -58,7 +58,6 @@ typedef struct st_calib {
 
 struct suggestion_state {
     char dir[2048];
-    const uint8_t *key; /* borrowed, never copied */
     char model[49];
     uint8_t key_id[8];
     uint8_t model_digest[8];
@@ -244,6 +243,113 @@ static int read_snapshot(const char *dir, int slot, uint8_t *out) {
     return (got == SUGGESTION_STATE_FILE_BYTES && extra == EOF) ? 0 : -1;
 }
 
+/* Read up to 256 header bytes; returns 0 when handled (present or absent),
+ * -1 on a read error. A truncated header is reported present=1, header_ok=0. */
+static int read_header_only(const char *dir, int slot, uint8_t out[256],
+                            int *present, int *header_ok) {
+    *present = 0;
+    *header_ok = 0;
+    char path[2048];
+    if (join_path(path, sizeof path, dir, slot_name(slot)) != 0) return -1;
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    *present = 1;
+    size_t got = fread(out, 1, 256, f);
+    int err = ferror(f);
+    fclose(f);
+    if (err) return -1;
+    if (got == 256) *header_ok = 1;
+    return 0;
+}
+
+static int header_probe_only(const uint8_t *buf, int *out_newer,
+                             uint64_t *out_version, uint8_t key_id[8],
+                             uint8_t model_dig[8], int *out_ok) {
+    if (out_newer) *out_newer = 0;
+    if (out_ok) *out_ok = 0;
+    if (memcmp(buf, SUGGESTION_STATE_MAGIC, 8) != 0) return -1;
+    uint16_t schema = get16(buf + 8);
+    if (schema > SUGGESTION_STATE_SCHEMA) {
+        if (out_newer) *out_newer = 1;
+        return 1;
+    }
+    if (schema < SUGGESTION_STATE_SCHEMA) return -1;
+    if (get16(buf + 10) != SUGGESTION_STATE_HEADER_BYTES) return -1;
+    if (get32(buf + 12) != 0) return -1;
+    if (get32(buf + 252) != suggestion_crc32(buf, 252)) return -1;
+    for (int i = 80; i < 92; i++)
+        if (buf[i]) return -1;
+    for (int i = 108; i < 252; i++)
+        if (buf[i]) return -1;
+    uint32_t head = get32(buf + 72), count = get32(buf + 76);
+    if (head >= SUGGESTION_STATE_WINDOW || count > SUGGESTION_STATE_WINDOW)
+        return -1;
+    if (out_version) *out_version = get64(buf + 16);
+    if (key_id) memcpy(key_id, buf + 48, 8);
+    if (model_dig) memcpy(model_dig, buf + 56, 8);
+    if (out_ok) *out_ok = 1;
+    return 0;
+}
+
+int suggestion_state_probe_dir(const char *dir,
+                               suggestion_state_probe_info *out) {
+    if (!dir || !out) return -1;
+    memset(out, 0, sizeof *out);
+    out->current_slot = -1;
+    uint8_t buf[256];
+    for (int i = 0; i < 2; i++) {
+        int present = 0, header_ok = 0;
+        if (read_header_only(dir, i, buf, &present, &header_ok) != 0)
+            return -1;
+        out->file_present[i] = present;
+        if (!present || !header_ok) continue;
+        int newer = 0, ok = 0;
+        uint64_t ver = 0;
+        uint8_t kid[8], mod[8];
+        memset(kid, 0, sizeof kid);
+        memset(mod, 0, sizeof mod);
+        int rc = header_probe_only(buf, &newer, &ver, kid, mod, &ok);
+        if (newer) out->newer_schema = 1;
+        if (rc == 0 && ok) {
+            out->header_ok[i] = 1;
+            out->version[i] = ver;
+            memcpy(out->key_id[i], kid, 8);
+            memcpy(out->model_digest[i], mod, 8);
+        }
+    }
+    if (out->header_ok[0] && out->header_ok[1])
+        out->current_slot = out->version[0] >= out->version[1] ? 0 : 1;
+    else if (out->header_ok[0]) out->current_slot = 0;
+    else if (out->header_ok[1]) out->current_slot = 1;
+    return 0;
+}
+
+int suggestion_state_body_valid(const char *dir, int slot) {
+    if (!dir || slot < 0 || slot > 1) return 0;
+    char path[2048];
+    if (join_path(path, sizeof path, dir, slot_name(slot)) != 0) return 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    uint8_t *raw = (uint8_t *)malloc(SUGGESTION_STATE_FILE_BYTES);
+    if (!raw) { fclose(f); return -1; }
+    size_t got = fread(raw, 1, SUGGESTION_STATE_FILE_BYTES, f);
+    int extra = fgetc(f);
+    int err = ferror(f);
+    fclose(f);
+    if (err) { free(raw); return -1; }
+    if (got != SUGGESTION_STATE_FILE_BYTES || extra != EOF) {
+        free(raw);
+        return 0;
+    }
+    suggestion_state *tmp = (suggestion_state *)calloc(1, sizeof *tmp);
+    if (!tmp) { free(raw); return -1; }
+    int sc = 0;
+    int rc = suggestion_state_decode(raw, tmp, &sc);
+    free(tmp);
+    free(raw);
+    return rc == 0 ? 1 : 0;
+}
+
 static int write_snapshot_atomic(suggestion_state *st, int slot,
                                  const uint8_t *bytes) {
     char temp[2048], target[2048];
@@ -413,30 +519,46 @@ static int bytes_all_zero(const uint8_t *p, size_t n) {
     return acc == 0;
 }
 
-static void refresh_digests(suggestion_state *st) {
-    if (!st->key) return;
-    uint8_t d[16];
-    suggestion_hmac16(st->key, "suggestion1:key-id", "", 0, d);
-    memcpy(st->key_id, d, 8);
-    suggestion_hmac16(st->key, "suggestion1:model", st->model, strlen(st->model), d);
-    memcpy(st->model_digest, d, 8);
+int suggestion_state_validate_config(const suggestion_state_config *cfg) {
+    if (!cfg) return -1;
+    if (!(cfg->automatic_rollback == 0 || cfg->automatic_rollback == 1))
+        return -1;
+    if (cfg->min_selected_rounds < 1 || cfg->min_selected_rounds > 50) return -1;
+    if (cfg->precision_limit_permille < 1 ||
+        cfg->precision_limit_permille > 1000)
+        return -1;
+    if (cfg->undo_limit > 50) return -1;
+    return 0;
 }
 
-suggestion_state *suggestion_state_new(const char *dir,
-                                           const uint8_t *key32,
-                                           const char *model) {
+suggestion_state *suggestion_state_new_digests(const char *dir,
+                                               const uint8_t key_id[8],
+                                               const uint8_t model_digest[8],
+                                               const char *model) {
     suggestion_state *st = (suggestion_state *)calloc(1, sizeof *st);
     if (!st) return NULL;
     if (dir) snprintf(st->dir, sizeof st->dir, "%s", dir);
-    st->key = key32;
     snprintf(st->model, sizeof st->model, "%s", model ? model : "");
+    if (key_id) memcpy(st->key_id, key_id, 8);
+    if (model_digest) memcpy(st->model_digest, model_digest, 8);
     st->cfg.automatic_rollback = 0;
     st->cfg.min_selected_rounds = 20;
     st->cfg.precision_limit_permille = 900;
     st->cfg.undo_limit = 0;
     st->current_slot = -1;
-    refresh_digests(st);
     return st;
+}
+
+suggestion_state *suggestion_state_new(const char *dir,
+                                       const uint8_t key32[32],
+                                       const char *model) {
+    if (!key32) return NULL;
+    const char *m = model ? model : "";
+    uint8_t kid16[16];
+    suggestion_hmac16(key32, "suggestion1:key-id", "", 0, kid16);
+    uint8_t mod16[16];
+    suggestion_hmac16(key32, "suggestion1:model", m, strlen(m), mod16);
+    return suggestion_state_new_digests(dir, kid16, mod16, m);
 }
 
 void suggestion_state_free(suggestion_state *st) {
@@ -445,19 +567,20 @@ void suggestion_state_free(suggestion_state *st) {
     free(st);
 }
 
-void suggestion_state_configure(suggestion_state *st,
-                                  const suggestion_state_config *cfg) {
-    if (st && cfg) st->cfg = *cfg;
+int suggestion_state_configure(suggestion_state *st,
+                               const suggestion_state_config *cfg) {
+    if (!st || suggestion_state_validate_config(cfg) != 0) return -1;
+    st->cfg = *cfg;
+    return 0;
 }
 
 void suggestion_state_get_config(const suggestion_state *st,
-                                   suggestion_state_config *out) {
+                                 suggestion_state_config *out) {
     if (st && out) *out = st->cfg;
 }
 
 static void init_fresh_state(suggestion_state *st, uint64_t now_wall_ms) {
     clear_tables(st);
-    refresh_digests(st);
     st->state_version = 0;
     st->consumed_seq = 0;
     st->word_event_seq = 0;
@@ -503,8 +626,7 @@ static int snapshot_probe(const uint8_t *buf, int *out_schema,
 }
 
 int suggestion_state_load(suggestion_state *st, uint64_t now_wall_ms) {
-    if (!st || !st->key) return HUNMIN_SUGGESTION_STATE_ERROR;
-    refresh_digests(st);
+    if (!st) return HUNMIN_SUGGESTION_STATE_ERROR;
     uint8_t *raw = (uint8_t *)malloc((size_t)2 * SUGGESTION_STATE_FILE_BYTES);
     if (!raw) return HUNMIN_SUGGESTION_STATE_ERROR;
     int have[2] = {0, 0};
@@ -515,6 +637,15 @@ int suggestion_state_load(suggestion_state *st, uint64_t now_wall_ms) {
     memset(mod, 0, sizeof mod);
     int newer = 0;
     for (int i = 0; i < 2; i++) {
+        /* Header-only newer-schema probe first: a short/unreadable body must
+         * not hide a newer snapshot schema from the caller. */
+        uint8_t hdr[256];
+        int hpresent = 0, hok = 0, hnew = 0;
+        if (read_header_only(st->dir, i, hdr, &hpresent, &hok) == 0 &&
+            hpresent && hok) {
+            (void)header_probe_only(hdr, &hnew, NULL, NULL, NULL, NULL);
+            if (hnew) newer = 1;
+        }
         uint8_t *buf = raw + (size_t)i * SUGGESTION_STATE_FILE_BYTES;
         if (read_snapshot(st->dir, i, buf) != 0) continue;
         have[i] = 1;
@@ -535,8 +666,11 @@ int suggestion_state_load(suggestion_state *st, uint64_t now_wall_ms) {
             char p[2048];
             if (join_path(p, sizeof p, st->dir, "suggestion-state-a") == 0) remove(p);
             if (join_path(p, sizeof p, st->dir, "suggestion-state-b") == 0) remove(p);
-            if (join_path(p, sizeof p, st->dir, "suggestion-ring") == 0) remove(p);
+            /* Key mismatch deletes ONLY both state snapshots; the ring epoch
+             * belongs to the writer open path/reset. */
             free(raw);
+            st->rollback_latch = 0;
+            st->rolled_back_from = 0;
             init_fresh_state(st, now_wall_ms);
             return HUNMIN_SUGGESTION_STATE_FRESH;
         }
@@ -740,7 +874,8 @@ static void push_mru(suggestion_state *st, const uint8_t hash[16],
 }
 
 static void update_key_table(suggestion_state *st,
-                             const uint8_t layout[8], uint16_t code) {
+                             const uint8_t layout[8], uint16_t code,
+                             uint64_t seq) {
     int found = -1, free_idx = -1;
     for (int i = 0; i < SUGGESTION_STATE_KEYS; i++) {
         if (!(st->keys[i].flags & 1u)) {
@@ -753,10 +888,10 @@ static void update_key_table(suggestion_state *st,
             break;
         }
     }
-    uint64_t seq = ++st->key_press_seq;
     if (found >= 0) {
         st->keys[found].weight = sat_add(st->keys[found].weight, 65536);
-        st->keys[found].last_seq = seq;
+        if (seq > st->keys[found].last_seq)
+            st->keys[found].last_seq = seq;
         return;
     }
     int idx = free_idx;
@@ -906,14 +1041,17 @@ int suggestion_state_ingest_round(suggestion_state *st,
         if (records[i].seq > max_seq) max_seq = records[i].seq;
     if (max_seq == 0 || max_seq <= st->consumed_seq) return 0;
     /* Apply only members not already baked into consumed_seq. */
-    hunmin_suggestion_record fresh[8];
+    hunmin_suggestion_record *fresh = (hunmin_suggestion_record *)malloc(
+        (size_t)count * sizeof *fresh);
+    if (!fresh) return -1;
     int n = 0;
-    for (int i = 0; i < count && n < 8; i++)
+    for (int i = 0; i < count; i++)
         if (records[i].seq > st->consumed_seq) fresh[n++] = records[i];
-    if (n == 0) return 0;
-    if (validate_round_records(fresh, n) != 0) return -1;
+    if (n == 0) { free(fresh); return 0; }
+    if (validate_round_records(fresh, n) != 0) { free(fresh); return -1; }
     apply_round_labels(st, fresh, n);
     st->consumed_seq = max_seq;
+    free(fresh);
     return 0;
 }
 
@@ -961,25 +1099,36 @@ static int restore_from_raw(suggestion_state *st, const uint8_t *raw,
     suggestion_state *tmp = (suggestion_state *)calloc(1, sizeof *tmp);
     if (!tmp) return -1;
     snprintf(tmp->dir, sizeof tmp->dir, "%s", st->dir);
-    tmp->key = st->key;
     snprintf(tmp->model, sizeof tmp->model, "%s", st->model);
     int sc = 0;
     if (suggestion_state_decode(raw, tmp, &sc) != 0) {
         free(tmp);
         return -1;
     }
-    /* Replace the state contents, preserving the writer handle. */
+    /* Replace the state contents, preserving the writer handle. consumed_seq
+     * is never rolled back: consumed rounds must not replay/double-apply. */
     char saved_dir[2048];
-    const uint8_t *saved_key = st->key;
+    uint8_t saved_key_id[8];
+    uint8_t saved_model_digest[8];
     char saved_model[49];
     suggestion_state_config saved_cfg = st->cfg;
+    uint64_t saved_consumed = st->consumed_seq;
+    uint32_t saved_latch = st->rollback_latch;
     snprintf(saved_dir, sizeof saved_dir, "%s", st->dir);
     snprintf(saved_model, sizeof saved_model, "%s", st->model);
+    memcpy(saved_key_id, st->key_id, 8);
+    memcpy(saved_model_digest, st->model_digest, 8);
     *st = *tmp;
     snprintf(st->dir, sizeof st->dir, "%s", saved_dir);
-    st->key = saved_key;
+    memcpy(st->key_id, saved_key_id, 8);
+    memcpy(st->model_digest, saved_model_digest, 8);
     snprintf(st->model, sizeof st->model, "%s", saved_model);
     st->cfg = saved_cfg;
+    if (tmp->consumed_seq > saved_consumed)
+        st->consumed_seq = tmp->consumed_seq;
+    else
+        st->consumed_seq = saved_consumed;
+    (void)saved_latch;
     st->state_version = old_version + 1;
     st->rolled_back_from = old_version;
     st->rollback_latch = latch;
@@ -1023,24 +1172,28 @@ int suggestion_state_commit(suggestion_state *st, uint64_t now_wall_ms) {
         }
     }
     if (auto_rollback) {
-        uint8_t prev_raw[SUGGESTION_STATE_FILE_BYTES];
+        uint8_t *prev_raw = (uint8_t *)malloc(SUGGESTION_STATE_FILE_BYTES);
+        uint8_t *aout = (uint8_t *)malloc(SUGGESTION_STATE_FILE_BYTES);
+        if (!prev_raw || !aout) { free(prev_raw); free(aout); return -1; }
         int prev_slot = read_previous_valid(st, prev_raw);
         uint64_t old_version = st->state_version;
         if (prev_slot >= 0) {
-            if (restore_from_raw(st, prev_raw, old_version, 1, 1, prev_slot) != 0)
-                return -1;
+            if (restore_from_raw(st, prev_raw, old_version, 1, 1, prev_slot) != 0) {
+                free(prev_raw); free(aout); return -1;
+            }
             st->updated_wall_ms = now_wall_ms;
-            uint8_t out[SUGGESTION_STATE_FILE_BYTES];
-            suggestion_state_encode(st, out);
+            suggestion_state_encode(st, aout);
             int target = prev_slot; /* overwrite source, old current becomes previous */
-            if (write_snapshot_atomic(st, target, out) != 0) return -1;
+            int wr = write_snapshot_atomic(st, target, aout);
+            free(prev_raw); free(aout);
+            if (wr != 0) return -1;
             st->current_slot = target;
             return 0;
         }
-        /* No valid previous: keep a fresh state with latch and cleared window. */
+        free(prev_raw); free(aout);
+        /* No valid previous: keep a fresh state with latch and cleared window;
+         * consumed_seq is preserved so consumed rounds never replay. */
         clear_tables(st);
-        refresh_digests(st);
-        st->consumed_seq = 0;
         st->word_event_seq = 0;
         st->key_press_seq = 0;
         st->win_head = st->win_count = 0;
@@ -1048,12 +1201,25 @@ int suggestion_state_commit(suggestion_state *st, uint64_t now_wall_ms) {
         st->rolled_back_from = old_version;
         st->state_version = old_version;
     }
+    uint64_t version_before = st->state_version;
+    int slot_before = st->current_slot;
     st->state_version++;
     if (st->state_version == 0) st->state_version = 1;
     int target = st->current_slot < 0 ? 0 : 1 - st->current_slot;
-    uint8_t out[SUGGESTION_STATE_FILE_BYTES];
+    uint8_t *out = (uint8_t *)malloc(SUGGESTION_STATE_FILE_BYTES);
+    if (!out) {
+        st->state_version = version_before;
+        st->current_slot = slot_before;
+        return -1;
+    }
     suggestion_state_encode(st, out);
-    if (write_snapshot_atomic(st, target, out) != 0) return -1;
+    int wr = write_snapshot_atomic(st, target, out);
+    free(out);
+    if (wr != 0) {
+        st->state_version = version_before;
+        st->current_slot = slot_before;
+        return -1;
+    }
     st->current_slot = target;
     return 0;
 }
@@ -1061,17 +1227,21 @@ int suggestion_state_commit(suggestion_state *st, uint64_t now_wall_ms) {
 int suggestion_state_manual_rollback(suggestion_state *st,
                                        uint64_t now_wall_ms) {
     if (!st || st->newer) return -1;
-    uint8_t prev_raw[SUGGESTION_STATE_FILE_BYTES];
+    uint8_t *prev_raw = (uint8_t *)malloc(SUGGESTION_STATE_FILE_BYTES);
+    uint8_t *out = (uint8_t *)malloc(SUGGESTION_STATE_FILE_BYTES);
+    if (!prev_raw || !out) { free(prev_raw); free(out); return -1; }
     int prev_slot = read_previous_valid(st, prev_raw);
-    if (prev_slot < 0) return -1;
+    if (prev_slot < 0) { free(prev_raw); free(out); return -1; }
     uint64_t old_version = st->state_version;
     if (restore_from_raw(st, prev_raw, old_version, st->rollback_latch, 0,
-                         prev_slot) != 0)
-        return -1;
+                         prev_slot) != 0) {
+        free(prev_raw); free(out); return -1;
+    }
     st->updated_wall_ms = now_wall_ms;
-    uint8_t out[SUGGESTION_STATE_FILE_BYTES];
     suggestion_state_encode(st, out);
-    if (write_snapshot_atomic(st, prev_slot, out) != 0) return -1;
+    int wr = write_snapshot_atomic(st, prev_slot, out);
+    free(prev_raw); free(out);
+    if (wr != 0) return -1;
     st->current_slot = prev_slot;
     return 0;
 }
@@ -1084,18 +1254,33 @@ int suggestion_state_reset_files(const char *dir) {
     return 0;
 }
 
-int suggestion_state_live_key(suggestion_state *st, const char *layout,
-                                uint16_t key_code) {
-    if (!st || !st->key || !layout) return -1;
+int suggestion_state_apply_live_key(suggestion_state *st,
+                                    const uint8_t layout_digest[8],
+                                    uint16_t key_code, uint64_t event_seq) {
+    if (!st || !layout_digest) return -1;
     if (st->newer) return 0;
     if (!st->loaded) {
         st->loaded = 1;
         st->current_slot = -1;
     }
-    uint8_t d[16];
-    suggestion_hmac16(st->key, "suggestion1:layout", layout, strlen(layout), d);
-    update_key_table(st, d, key_code);
+    if (event_seq > st->key_press_seq) st->key_press_seq = event_seq;
+    update_key_table(st, layout_digest, key_code, event_seq);
     return 0;
+}
+
+int suggestion_state_live_key(suggestion_state *st,
+                              const uint8_t layout_digest[8],
+                              uint16_t key_code) {
+    if (!st || !layout_digest) return -1;
+    if (st->newer) return 0;
+    return suggestion_state_apply_live_key(st, layout_digest, key_code,
+                                           st->key_press_seq + 1);
+}
+
+void suggestion_state_advance_key_press_seq(suggestion_state *st,
+                                            uint64_t event_seq) {
+    if (!st || st->newer) return;
+    if (event_seq > st->key_press_seq) st->key_press_seq = event_seq;
 }
 
 /* --- query view (read-only, decayed to query time) ----------------------- */
@@ -1257,4 +1442,39 @@ uint64_t suggestion_state_key_press_seq(const suggestion_state *st) {
 }
 uint64_t suggestion_state_updated_wall_ms(const suggestion_state *st) {
     return st ? st->updated_wall_ms : 0;
+}
+const char *suggestion_state_model(const suggestion_state *st) {
+    return st ? st->model : "";
+}
+
+uint32_t suggestion_state_word_snapshot(const suggestion_state *st,
+                                        suggestion_state_word_entry *out,
+                                        uint32_t cap) {
+    if (!st || !out || cap == 0) return 0;
+    uint32_t n = 0;
+    for (int i = 0; i < SUGGESTION_STATE_WORDS && n < cap; i++) {
+        if (!(st->words[i].flags & 1u)) continue;
+        memcpy(out[n].hash, st->words[i].hash, 16);
+        out[n].weight = st->words[i].weight;
+        out[n].last_seq = st->words[i].last_seq;
+        n++;
+    }
+    return n;
+}
+
+uint32_t suggestion_state_key_snapshot(const suggestion_state *st,
+                                       suggestion_state_key_entry *out,
+                                       uint32_t cap) {
+    if (!st || !out || cap == 0) return 0;
+    uint32_t n = 0;
+    for (int i = 0; i < SUGGESTION_STATE_KEYS && n < cap; i++) {
+        if (!(st->keys[i].flags & 1u)) continue;
+        memcpy(out[n].layout, st->keys[i].layout, 8);
+        out[n].code = st->keys[i].code;
+        out[n].flags = st->keys[i].flags;
+        out[n].weight = st->keys[i].weight;
+        out[n].last_seq = st->keys[i].last_seq;
+        n++;
+    }
+    return n;
 }

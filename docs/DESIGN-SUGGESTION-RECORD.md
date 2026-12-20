@@ -1710,10 +1710,22 @@ disputed.
 ## Issue #468 FE25 ingest sink and personal-state provider
 
 Status: **design for #468, revision 3 (2026-12-20, after re-validation of
-`03755ca`); no code, no requirement text and no ruling is changed here.** It
+`03755ca`); no requirement text and no ruling is changed here.** It
 is written against `master` `372cf4f` (which includes #467's renamed shared
 writer, ring schema 2, engine state, opt-in ingest API, sink adapter, provider
-bridge and Android/Kotlin linkage). Where §1–§5 or §467 conflicts with this
+bridge and Android/Kotlin linkage). **Implementation note (2026-12-21, branch
+`task/468-offer-ingest`):** the shared contracts in `FE25-INGEST-*` below are
+implemented and covered by the existing test ids — key-source lease and session
+key source, shared result enum, transactional sink begin/finish/flush, lazy
+begin and expiry-before-pending ring walk, whole-round validation matrix,
+derive-on-first-round/fixed model behavior, header-probe dirty retry/reload,
+one refcounted provider view published off the key path with anchor-only decay
+and pending attach detach hook, lock-free live-key queue, runtime config,
+rollback/latch/consumed-seq, shared hook bind/sync/detach/reset/flush/disable,
+Android `SuggestionKeyVault`/`SuggestionModel`/session/JNI `v=1`, 16-symbol
+`symbols-suggestion.txt` and default/flagged opt-out scan. Frontend designs
+#461–#463 rebase on this code in their own PRs; #308/#464 formulas and device
+rounds remain as listed in `FE25-INGEST-RULINGS`. Where §1–§5 or §467 conflicts with this
 section, this section governs; earlier review responses remain history.
 Descriptive subsection names below are handles used in review, not requirement
 ids. FE24/FE25 text stays in `docs/SPEC-FRONTEND.md`, and

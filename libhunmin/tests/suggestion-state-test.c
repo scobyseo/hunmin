@@ -464,8 +464,8 @@ static void test_rollback_and_auto_rollback(void) {
     uint32_t d = 0, k = 0, u = 0, dis = 0, re = 0;
     suggestion_state_window_counts(st, &d, &k, &u, &dis, &re);
     CHECK(d == 0, "automatic rollback cleared the window");
-    CHECK(suggestion_state_consumed_seq(st) == 1,
-          "rolled-back consumed_seq %llu",
+    CHECK(suggestion_state_consumed_seq(st) == 52,
+          "rolled-back consumed_seq preserved %llu",
           (unsigned long long)suggestion_state_consumed_seq(st));
     /* A fresh full window + minimum sample permits a second automatic cycle;
      * the latch records that automatic rollback has been used. */
@@ -533,10 +533,11 @@ static void test_rollback_and_auto_rollback(void) {
     }
     CHECK(suggestion_state_commit(st, 0) == 0, "no-prev auto commit");
     CHECK(suggestion_state_rollback_latch(st) == 1 &&
-              suggestion_state_consumed_seq(st) == 0 &&
+              suggestion_state_consumed_seq(st) == 51 &&
               suggestion_state_word_event_seq(st) == 0 &&
               suggestion_state_key_press_seq(st) == 0,
-          "no-previous auto rollback reset sequences");
+          "no-previous auto rollback preserved consumed_seq, reset sequences (%llu)",
+          (unsigned long long)suggestion_state_consumed_seq(st));
     suggestion_state_free(st);
 }
 
@@ -625,8 +626,10 @@ static void test_caps_eviction_and_keys(void) {
     /* keys table cap 256 + live recency persisted on commit */
     for (int i = 0; i < SUGGESTION_STATE_KEYS + 1; i++) {
         char lay[32];
+        uint8_t d16[16];
         snprintf(lay, sizeof lay, "layout-%03d", i);
-        CHECK(suggestion_state_live_key(st, lay, (uint16_t)i) == 0, "live key");
+        suggestion_hmac16(key, "suggestion1:layout", lay, strlen(lay), d16);
+        CHECK(suggestion_state_live_key(st, d16, (uint16_t)i) == 0, "live key");
     }
     CHECK(suggestion_state_key_press_seq(st) == SUGGESTION_STATE_KEYS + 1,
           "key_press_seq increments per key");
@@ -703,8 +706,8 @@ static void test_invalid_newer_key_model_corrupt(void) {
               "key mismatch starts fresh");
         CHECK(file_size_path(dir, "suggestion-state-a") < 0 &&
                   file_size_path(dir, "suggestion-state-b") < 0 &&
-                  file_size_path(dir, "suggestion-ring") < 0,
-              "key mismatch discarded snapshots and ring");
+                  file_size_path(dir, "suggestion-ring") > 0,
+              "key mismatch discarded state snapshots only, ring retained");
         suggestion_state_free(st);
     }
     /* model digest mismatch: replace both with one fresh snapshot */

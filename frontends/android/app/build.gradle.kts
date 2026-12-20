@@ -112,62 +112,9 @@ object HunminSuggestionBuildFlag {
 package org.hunmin.ime
 
 import java.io.File
-import java.util.concurrent.Executors
 
-internal fun createSuggestionRecordIntegration(dir: File, enabled: Boolean): SuggestionRecordIntegration? {
-    val writer = SuggestionRecordWriter(dir, enabled)
-    val executor = Executors.newSingleThreadExecutor()
-    val ingestHandle = longArrayOf(0L)
-    var ingestModel = ""
-    val sink: (List<SuggestionRecord>) -> Boolean = { records ->
-        val task = java.util.concurrent.Callable<Boolean> {
-            val model = ingestModelVersion(records)
-            if (model.isEmpty()) return@Callable false
-            if (ingestHandle[0] != 0L && ingestModel != model) {
-                SuggestionIngestJni.free(ingestHandle[0])
-                ingestHandle[0] = 0L
-            }
-            if (ingestHandle[0] == 0L) {
-                val key = writer.keyForIngest() ?: return@Callable false
-                try {
-                    ingestHandle[0] = SuggestionIngestJni.open(dir.absolutePath, model, key)
-                } finally {
-                    key.fill(0)
-                }
-                if (ingestHandle[0] == 0L) return@Callable false
-                if (SuggestionIngestJni.load(ingestHandle[0], System.currentTimeMillis().toULong()) < 0)
-                    return@Callable false
-                ingestModel = model
-            }
-            if (SuggestionIngestJni.round(ingestHandle[0], records.toTypedArray()) != 0)
-                return@Callable false
-            SuggestionIngestJni.commit(ingestHandle[0], System.currentTimeMillis().toULong()) == 0
-        }
-        try {
-            executor.submit(task).get()
-        } catch (e: Exception) {
-            false
-        }
-    }
-    writer.setSink(sink)
-    return object : SuggestionRecordIntegration {
-        override fun setSecureField(secure: Boolean) { writer.setSecureField(secure) }
-        override fun ingest() { writer.ingest(writer.ingestSink) }
-        override fun timerTick() { writer.ingest(writer.ingestSink) }
-        override fun shutdown() {
-            writer.shutdown()
-            try {
-                executor.submit {
-                    if (ingestHandle[0] != 0L) {
-                        SuggestionIngestJni.free(ingestHandle[0])
-                        ingestHandle[0] = 0L
-                    }
-                }.get()
-            } catch (_: Exception) {}
-            executor.shutdown()
-        }
-    }
-}
+internal fun createSuggestionRecordIntegration(dir: File, enabled: Boolean): SuggestionRecordIntegration? =
+    SuggestionRecordSession(dir, enabled)
 """ else """// Generated at build time by generateHunminSuggestionFlag -- do not edit.
 package org.hunmin.ime
 

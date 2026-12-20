@@ -7,6 +7,7 @@
  */
 #include "suggestion.h"
 
+#include "suggestion_atomic.h"
 #include "suggestion_crypto.h"
 #include "suggestion_nf.h"
 #include "../session/hunmin_session.h"
@@ -22,6 +23,39 @@ typedef struct pending_suggestion {
     uint64_t sd;
 } pending_suggestion;
 
+typedef struct suggestion_rwlock {
+    h_atomic32 writer;
+    h_atomic32 readers;
+} suggestion_rwlock;
+
+static void rw_init(suggestion_rwlock *l) {
+    h_atomic32_init(&l->writer, 0);
+    h_atomic32_init(&l->readers, 0);
+}
+static void rw_read_lock(suggestion_rwlock *l) {
+    for (;;) {
+        while (h_atomic32_load(&l->writer, H_MO_ACQUIRE) != 0) h_cpu_relax();
+        h_atomic32_fetch_add(&l->readers, 1, H_MO_ACQUIRE);
+        if (h_atomic32_load(&l->writer, H_MO_ACQUIRE) == 0) return;
+        h_atomic32_fetch_add(&l->readers, -1, H_MO_RELEASE);
+        h_cpu_relax();
+    }
+}
+static void rw_read_unlock(suggestion_rwlock *l) {
+    h_atomic32_fetch_add(&l->readers, -1, H_MO_RELEASE);
+}
+static void rw_write_lock(suggestion_rwlock *l) {
+    int32_t exp = 0;
+    while (!h_atomic32_cas(&l->writer, &exp, 1, H_MO_ACQUIRE)) {
+        exp = 0;
+        h_cpu_relax();
+    }
+    while (h_atomic32_load(&l->readers, H_MO_ACQUIRE) != 0) h_cpu_relax();
+}
+static void rw_write_unlock(suggestion_rwlock *l) {
+    h_atomic32_store(&l->writer, 0, H_MO_RELEASE);
+}
+
 struct hunmin_suggestion_session {
     char dir[2048];
     int has_dir;
@@ -30,6 +64,9 @@ struct hunmin_suggestion_session {
     int newer_schema;
     uint8_t key[32];
     int key_valid;
+    h_atomic64 key_generation;
+    suggestion_rwlock key_lock;
+    hunmin_suggestion_key_source key_source;
     uint8_t key_id[8];
     char key_id_hex[17];
     uint32_t skipped_locked;
@@ -39,6 +76,93 @@ struct hunmin_suggestion_session {
     uint64_t pend_sid;
     uint64_t epoch;
 };
+
+static void key_source_install(hunmin_suggestion_session *s);
+static void session_clear_key_locked(hunmin_suggestion_session *s);
+static int session_install_key_locked(hunmin_suggestion_session *s,
+                                      const uint8_t key[32]);
+static int session_key_load_existing_locked(hunmin_suggestion_session *s,
+                                            const char *dir);
+
+static int source_acquire(void *user, hunmin_suggestion_key_lease *out) {
+    hunmin_suggestion_session *s = (hunmin_suggestion_session *)user;
+    if (!s || !out) return -1;
+    rw_read_lock(&s->key_lock);
+    if (!s->key_valid) {
+        rw_read_unlock(&s->key_lock);
+        return -1;
+    }
+    out->key = s->key;
+    out->generation =
+        (uint64_t)h_atomic64_load(&s->key_generation, H_MO_ACQUIRE);
+    return 0;
+}
+static void source_release(void *user,
+                           const hunmin_suggestion_key_lease *lease) {
+    hunmin_suggestion_session *s = (hunmin_suggestion_session *)user;
+    (void)lease;
+    if (s) rw_read_unlock(&s->key_lock);
+}
+
+static void key_source_install(hunmin_suggestion_session *s) {
+    s->key_source.user = s;
+    s->key_source.acquire = source_acquire;
+    s->key_source.release = source_release;
+}
+
+static void bump_generation(hunmin_suggestion_session *s) {
+    uint64_t g = (uint64_t)h_atomic64_fetch_add(&s->key_generation, 1,
+                                                H_MO_ACQ_REL) + 1;
+    if (g == 0) {
+        h_atomic64_store(&s->key_generation, 1, H_MO_RELEASE);
+    }
+}
+
+static int session_install_key_locked(hunmin_suggestion_session *s,
+                                      const uint8_t key[32]) {
+    int changed = 0;
+    rw_write_lock(&s->key_lock);
+    if (!s->key_valid || memcmp(s->key, key, 32) != 0) {
+        memcpy(s->key, key, 32);
+        s->key_valid = 1;
+        bump_generation(s);
+        changed = 1;
+    }
+    suggestion_key_id(s->key, s->key_id);
+    suggestion_hex_lower(s->key_id, 8, s->key_id_hex);
+    rw_write_unlock(&s->key_lock);
+    return changed;
+}
+
+static void session_clear_key_locked(hunmin_suggestion_session *s) {
+    rw_write_lock(&s->key_lock);
+    suggestion_secure_zero(s->key, sizeof s->key);
+    s->key_valid = 0;
+    memset(s->key_id, 0, sizeof s->key_id);
+    memset(s->key_id_hex, 0, sizeof s->key_id_hex);
+    bump_generation(s);
+    rw_write_unlock(&s->key_lock);
+}
+
+static int session_key_load_existing_locked(hunmin_suggestion_session *s,
+                                            const char *dir) {
+    if (!s || !dir) return -1;
+    uint8_t k[32];
+    if (suggestion_key_load(dir, k) == 0) {
+        session_install_key_locked(s, k);
+        suggestion_secure_zero(k, sizeof k);
+        return 1;
+    }
+    suggestion_secure_zero(k, sizeof k);
+    char path[2048];
+    int n = snprintf(path, sizeof path, "%s/%s", dir,
+                     HUNMIN_SUGGESTION_KEY_FILE);
+    if (n <= 0 || (size_t)n >= sizeof path) return 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0; /* absent key file */
+    fclose(f);
+    return -1; /* present but invalid */
+}
 
 static int copy_field(char *dst, size_t cap, const char *src) {
     if (!src) { dst[0] = '\0'; return 0; }
@@ -57,6 +181,9 @@ hunmin_suggestion_session *hunmin_suggestion_session_new(const char *private_dir
     s->enabled = enabled ? 1 : 0;
     s->lock_timeout_ms = 200;
     s->epoch = 1;
+    rw_init(&s->key_lock);
+    h_atomic64_init(&s->key_generation, 1);
+    key_source_install(s);
     return s;
 }
 
@@ -113,19 +240,19 @@ static void discard_stale_files(const char *dir) {
 }
 
 static int session_key_locked(hunmin_suggestion_session *s, const char *dir) {
-    int existed = suggestion_key_load(dir, s->key) == 0;
+    uint8_t k[32];
+    int existed = suggestion_key_load(dir, k) == 0;
     if (!existed) {
         int created = 0;
-        if (suggestion_key_ensure(dir, s->key, &created) != 0) {
-            suggestion_secure_zero(s->key, sizeof s->key);
-            s->key_valid = 0;
+        if (suggestion_key_ensure(dir, k, &created) != 0) {
+            suggestion_secure_zero(k, sizeof k);
+            session_clear_key_locked(s);
             return -1;
         }
         if (created) discard_stale_files(dir);
     }
-    suggestion_key_id(s->key, s->key_id);
-    suggestion_hex_lower(s->key_id, 8, s->key_id_hex);
-    s->key_valid = 1;
+    session_install_key_locked(s, k);
+    suggestion_secure_zero(k, sizeof k);
     return 0;
 }
 
@@ -326,10 +453,13 @@ static int write_internal(hunmin_suggestion_session *s, const hunmin_suggestion_
         return -2;
     }
     int rc = 0;
+    int key_locked = 0;
     suggestion_ring_file rf;
     memset(&rf, 0, sizeof rf);
     rf.handle = -1;
     if (session_key_locked(s, dir) != 0) { rc = -1; goto done; }
+    rw_read_lock(&s->key_lock);
+    key_locked = 1;
     suggestion_ring_header h;
     int primary_pos = -1, recovered = 0;
     rc = open_ring_epoch(s, dir, &rf, &h, &primary_pos, &recovered);
@@ -389,6 +519,7 @@ static int write_internal(hunmin_suggestion_session *s, const hunmin_suggestion_
         }
     }
 done:
+    if (key_locked) rw_read_unlock(&s->key_lock);
     suggestion_ring_file_close(&rf);
     suggestion_lock_release(&lock);
     if (result && rc != 0) {
@@ -428,12 +559,13 @@ int hunmin_suggestion_select_at(hunmin_suggestion_session *s, uint64_t seq,
         return -2;
     }
     int rc = 0;
+    int key_locked = 0;
     suggestion_ring_file rf;
     memset(&rf, 0, sizeof rf);
     rf.handle = -1;
-    if (suggestion_key_load(dir, s->key) != 0) { rc = 1; goto done; }
-    suggestion_key_id(s->key, s->key_id);
-    suggestion_hex_lower(s->key_id, 8, s->key_id_hex);
+    if (session_key_load_existing_locked(s, dir) != 1) { rc = 1; goto done; }
+    rw_read_lock(&s->key_lock);
+    key_locked = 1;
     if (suggestion_ring_file_open(dir, 0, &rf) != 0) { rc = 1; goto done; }
     suggestion_ring_header h;
     int primary_pos = -1, recovered = 0;
@@ -487,6 +619,7 @@ int hunmin_suggestion_select_at(hunmin_suggestion_session *s, uint64_t seq,
         }
     }
 done:
+    if (key_locked) rw_read_unlock(&s->key_lock);
     suggestion_ring_file_close(&rf);
     suggestion_lock_release(&lock);
     return rc;
@@ -509,12 +642,13 @@ int hunmin_suggestion_settle(hunmin_suggestion_session *s, uint64_t seq, int out
         return -2;
     }
     int rc = 0;
+    int key_locked = 0;
     suggestion_ring_file rf;
     memset(&rf, 0, sizeof rf);
     rf.handle = -1;
-    if (suggestion_key_load(dir, s->key) != 0) { rc = 1; goto done; }
-    suggestion_key_id(s->key, s->key_id);
-    suggestion_hex_lower(s->key_id, 8, s->key_id_hex);
+    if (session_key_load_existing_locked(s, dir) != 1) { rc = 1; goto done; }
+    rw_read_lock(&s->key_lock);
+    key_locked = 1;
     if (suggestion_ring_file_open(dir, 0, &rf) != 0) { rc = 1; goto done; }
     suggestion_ring_header h;
     int primary_pos = -1, recovered = 0;
@@ -525,6 +659,7 @@ int hunmin_suggestion_settle(hunmin_suggestion_session *s, uint64_t seq, int out
                            final_word_utf8, s->key, &stale);
     if (rc == 0) forget_pending(s, seq);
 done:
+    if (key_locked) rw_read_unlock(&s->key_lock);
     suggestion_ring_file_close(&rf);
     suggestion_lock_release(&lock);
     return rc;
@@ -544,12 +679,13 @@ static int settle_pending_at(hunmin_suggestion_session *s, int selected_outcome,
         return -2;
     }
     int rc = 0;
+    int key_locked = 0;
     suggestion_ring_file rf;
     memset(&rf, 0, sizeof rf);
     rf.handle = -1;
-    if (suggestion_key_load(dir, s->key) != 0) { rc = 1; goto done; }
-    suggestion_key_id(s->key, s->key_id);
-    suggestion_hex_lower(s->key_id, 8, s->key_id_hex);
+    if (session_key_load_existing_locked(s, dir) != 1) { rc = 1; goto done; }
+    rw_read_lock(&s->key_lock);
+    key_locked = 1;
     if (suggestion_ring_file_open(dir, 0, &rf) != 0) { rc = 1; goto done; }
     suggestion_ring_header h;
     int primary_pos = -1, recovered = 0;
@@ -603,6 +739,7 @@ static int settle_pending_at(hunmin_suggestion_session *s, int selected_outcome,
     }
     free(nf);
 done:
+    if (key_locked) rw_read_unlock(&s->key_lock);
     suggestion_ring_file_close(&rf);
     suggestion_lock_release(&lock);
     return rc;
@@ -660,39 +797,76 @@ static void zero_slot(suggestion_ring_file *rf, uint64_t seq) {
                              sizeof zero);
 }
 
+typedef struct ingest_zero_list {
+    uint64_t *seqs;
+    int n;
+    int cap;
+} ingest_zero_list;
+
+static void zero_list_push(ingest_zero_list *zl, uint64_t seq) {
+    if (zl->n == zl->cap) {
+        int nc = zl->cap ? zl->cap * 2 : 2048;
+        uint64_t *p = (uint64_t *)realloc(zl->seqs, (size_t)nc * sizeof *p);
+        if (!p) return;
+        zl->seqs = p;
+        zl->cap = nc;
+    }
+    if (zl->seqs) zl->seqs[zl->n++] = seq;
+}
+
+static int ingest_begin_once(const hunmin_suggestion_engine_sink *sink,
+                             int *begun) {
+    if (*begun) return 0;
+    if (!sink->begin_ingest) {
+        *begun = 1;
+        return 0;
+    }
+    int rc = sink->begin_ingest(sink->user);
+    if (rc == 0) *begun = 1;
+    return rc;
+}
+
 int hunmin_suggestion_ingest(hunmin_suggestion_session *s,
                         const hunmin_suggestion_engine_sink *sink) {
     if (!s) return -1;
     if (!s->enabled || s->secure || s->newer_schema) return 0;
-    /* A NULL sink has no consumer: leave the ring untouched (shutdown/OFF
-     * must never silently consume rounds). */
     if (!sink || !sink->ingest_round) return 0;
     char dir[2048];
     if (resolve_dir(s, dir, sizeof dir) != 0) return -1;
     /* Ingest never creates key/ring/state when they do not exist. */
-    uint8_t key[32];
-    if (suggestion_key_load(dir, key) != 0) return 0;
+    char keypath[2048];
+    int kn = snprintf(keypath, sizeof keypath, "%s/%s", dir,
+                      HUNMIN_SUGGESTION_KEY_FILE);
+    if (kn <= 0 || (size_t)kn >= sizeof keypath) return 0;
+    FILE *kf = fopen(keypath, "rb");
+    if (!kf) return 0;
+    fclose(kf);
     hunmin_suggestion_lock lock;
     if (suggestion_lock_acquire(dir, 1, s->lock_timeout_ms, &lock) != 0) {
         s->skipped_locked++;
         return -2;
     }
     int rc = 0;
+    int accepted = 0;
+    int begun = 0;
+    int disable_newer = 0;
     suggestion_ring_file rf;
     memset(&rf, 0, sizeof rf);
     rf.handle = -1;
-    if (suggestion_ring_file_open(dir, 0, &rf) != 0) {
-        suggestion_lock_release(&lock);
-        suggestion_secure_zero(key, sizeof key);
-        return 0; /* nothing to ingest, no file created */
+    ingest_zero_list zero = {NULL, 0, 0};
+    if (session_key_load_existing_locked(s, dir) != 1) {
+        rc = 0;
+        goto done;
     }
-    suggestion_key_id(key, s->key_id);
-    suggestion_hex_lower(s->key_id, 8, s->key_id_hex);
+    if (suggestion_ring_file_open(dir, 0, &rf) != 0) {
+        rc = 0; /* nothing to ingest, no file created */
+        goto done;
+    }
     suggestion_ring_header h;
     int primary_pos = -1, recovered = 0;
     rc = suggestion_ring_load(&rf, s->key_id, &h, &primary_pos, &recovered);
     if (rc == 1) { s->newer_schema = 1; goto done; }
-    if (rc == -3) { rc = 0; goto done; } /* ingest-only path leaves legacy ring */
+    if (rc == -3) { rc = 0; goto done; } /* ingest-only leaves legacy ring */
     if (rc != 0) goto done;
 
     uint64_t now_wall = hunmin_session_wall_ms();
@@ -706,46 +880,68 @@ int hunmin_suggestion_ingest(hunmin_suggestion_session *s,
     uint64_t cursor = h.ingest_seq + 1;
     uint64_t last_processed = h.ingest_seq;
     uint32_t add_expired = 0, add_corrupt = 0;
-    uint64_t zero_list[SUGGESTION_RING_SLOTS + 8];
-    int nzero = 0;
+
     while (cursor <= h.write_seq) {
         int index = (int)((cursor - 1) % SUGGESTION_RING_SLOTS);
         uint8_t slot[SUGGESTION_RING_SLOT_BYTES];
         if (suggestion_ring_file_read_at(&rf, 256ull + (uint64_t)index * 1024ull,
-                                    slot, sizeof slot) != 0) {
+                                         slot, sizeof slot) != 0) {
             rc = -1;
             goto done;
         }
         hunmin_suggestion_record first;
         int dec = suggestion_ring_slot_decode(slot, index, s->key_id, &first);
         if (dec != 1) {
-            /* gap or torn slot: count once and skip; clear it after success */
+            /* Missing/torn/wrong-key/wrong-index/unused slot at cursor. */
             add_corrupt++;
-            if (nzero < (int)(sizeof zero_list / sizeof zero_list[0]))
-                zero_list[nzero++] = cursor;
+            zero_list_push(&zero, cursor);
+            last_processed = cursor;
+            cursor++;
+            continue;
+        }
+        /* Standalone not-shown row (own sid, rk=0, on=1): drop without sink;
+         * expired counts expired, otherwise no counter. Any other not-shown
+         * row sharing a shown round is malformed. */
+        if (first.oc[0] == 'n' && strcmp(first.oc, "not-shown") == 0) {
+            if (first.shown == 0 && first.rk == 0 && first.on == 1) {
+                uint64_t age = effective_now >= first.wt
+                                   ? effective_now - first.wt : 0;
+                if (age > SUGGESTION_RING_MAX_AGE_MS) add_expired++;
+                zero_list_push(&zero, cursor);
+                last_processed = cursor;
+                cursor++;
+                continue;
+            }
+            add_corrupt++;
+            zero_list_push(&zero, cursor);
             last_processed = cursor;
             cursor++;
             continue;
         }
         if (first.rk != 0) {
-            /* Remaining members of a round whose oldest member was overwritten:
-             * skip/zero all contiguous members of that sid and count one gap. */
-            add_corrupt++;
+            /* Remaining members of a round whose oldest member was
+             * overwritten: zero contiguous same-sid members, count corrupt
+             * once per remaining record. Head overflow already counted. */
             uint64_t end = cursor;
-            for (uint64_t s2 = cursor; s2 <= h.write_seq; s2++) {
-                int i2 = (int)((s2 - 1) % SUGGESTION_RING_SLOTS);
+            add_corrupt++;
+            zero_list_push(&zero, cursor);
+            uint64_t scan = cursor + 1;
+            while (scan <= h.write_seq) {
+                int i2 = (int)((scan - 1) % SUGGESTION_RING_SLOTS);
                 uint8_t sl2[SUGGESTION_RING_SLOT_BYTES];
-                if (suggestion_ring_file_read_at(&rf, 256ull + (uint64_t)i2 * 1024ull,
-                                            sl2, sizeof sl2) != 0)
+                if (suggestion_ring_file_read_at(&rf,
+                                                 256ull + (uint64_t)i2 * 1024ull,
+                                                 sl2, sizeof sl2) != 0)
                     break;
                 hunmin_suggestion_record m2;
-                if (suggestion_ring_slot_decode(sl2, i2, s->key_id, &m2) != 1 ||
-                    m2.sid != first.sid)
+                if (suggestion_ring_slot_decode(sl2, i2, s->key_id, &m2) != 1)
                     break;
-                if (nzero < (int)(sizeof zero_list / sizeof zero_list[0]))
-                    zero_list[nzero++] = s2;
-                end = s2;
+                if (m2.sid != first.sid) break;
+                add_corrupt++;
+                zero_list_push(&zero, scan);
+                end = scan;
                 if ((int)m2.rk + 1 >= m2.on) break;
+                scan++;
             }
             last_processed = end;
             cursor = end + 1;
@@ -754,45 +950,57 @@ int hunmin_suggestion_ingest(hunmin_suggestion_session *s,
         hunmin_suggestion_record members[8];
         uint64_t member_seqs[8];
         int count = 0;
-        int expired_members = 0;
         uint64_t round_sid = first.sid;
         int wanted_on = first.on;
         if (wanted_on < 1 || wanted_on > 8) wanted_on = 1;
-        uint64_t scan = cursor;
-        while (scan <= h.write_seq && count < wanted_on) {
-            int idx2 = (int)((scan - 1) % SUGGESTION_RING_SLOTS);
+        int scan = 0;
+        uint64_t sc = cursor;
+        while (sc <= h.write_seq && count < wanted_on) {
+            int idx2 = (int)((sc - 1) % SUGGESTION_RING_SLOTS);
             uint8_t sl2[SUGGESTION_RING_SLOT_BYTES];
             if (suggestion_ring_file_read_at(&rf, 256ull + (uint64_t)idx2 * 1024ull,
-                                        sl2, sizeof sl2) != 0) {
+                                             sl2, sizeof sl2) != 0) {
                 rc = -1;
                 goto done;
             }
             hunmin_suggestion_record m;
-            if (suggestion_ring_slot_decode(sl2, idx2, s->key_id, &m) != 1 ||
-                m.sid != round_sid)
+            if (suggestion_ring_slot_decode(sl2, idx2, s->key_id, &m) != 1)
                 break;
+            if (m.sid != round_sid) break;
             if (count > 0 && m.rk != count) break;
-            uint64_t age = (effective_now >= m.wt) ? effective_now - m.wt : 0;
-            if (age > SUGGESTION_RING_MAX_AGE_MS) expired_members++;
+            if (m.on != wanted_on) break;
+            if (m.shown == 0 || strcmp(m.oc, "not-shown") == 0) break;
             members[count] = m;
-            member_seqs[count] = scan;
+            member_seqs[count] = sc;
             count++;
-            scan++;
+            sc++;
+            (void)scan;
         }
-        if (expired_members > 0) {
-            for (int i = 0; i < count; i++)
-                if (nzero < (int)(sizeof zero_list / sizeof zero_list[0]))
-                    zero_list[nzero++] = member_seqs[i];
-            add_expired += (uint32_t)expired_members;
+        int any_expired = 0;
+        for (int i = 0; i < count; i++) {
+            uint64_t age = effective_now >= members[i].wt
+                               ? effective_now - members[i].wt : 0;
+            if (age > SUGGESTION_RING_MAX_AGE_MS) any_expired = 1;
+        }
+        if (count < wanted_on) {
+            /* Partial round: never waits for pending. Present expired members
+             * count expired, remaining present count corrupt; advance past
+             * present (missing seq slots count corrupt when reached). */
+            for (int i = 0; i < count; i++) {
+                uint64_t age = effective_now >= members[i].wt
+                                   ? effective_now - members[i].wt : 0;
+                if (age > SUGGESTION_RING_MAX_AGE_MS) add_expired++;
+                else add_corrupt++;
+                zero_list_push(&zero, member_seqs[i]);
+            }
             last_processed = member_seqs[count - 1];
             cursor = last_processed + 1;
             continue;
         }
-        if (count != wanted_on) {
-            for (int i = 0; i < count; i++)
-                if (nzero < (int)(sizeof zero_list / sizeof zero_list[0]))
-                    zero_list[nzero++] = member_seqs[i];
-            add_corrupt++;
+        if (any_expired) {
+            /* Expiry is checked before pending: drop the entire round. */
+            for (int i = 0; i < count; i++) zero_list_push(&zero, member_seqs[i]);
+            add_expired += (uint32_t)wanted_on;
             last_processed = member_seqs[count - 1];
             cursor = last_processed + 1;
             continue;
@@ -801,30 +1009,46 @@ int hunmin_suggestion_ingest(hunmin_suggestion_session *s,
         for (int i = 0; i < count; i++)
             if (strcmp(members[i].oc, "pending") == 0) any_pending = 1;
         if (any_pending) {
-            /* whole round waits before its first seq */
+            /* Fresh pending stops the walk before the round's first seq. */
             break;
         }
-        /* not-shown is excluded from every sink/count/state group. */
-        hunmin_suggestion_record shown[8];
-        int nshown = 0;
-        for (int i = 0; i < count; i++)
-            if (strcmp(members[i].oc, "not-shown") != 0)
-                shown[nshown++] = members[i];
-        if (nshown > 0) {
-            int sr = sink->ingest_round(sink->user, shown, nshown);
-            if (sr != 0) {
-                /* Rejected: no slot is zeroed and the header is not advanced;
-                 * the rounds replay after the sink commits or recovers. */
-                rc = sr;
-                goto done;
-            }
+        int brc = ingest_begin_once(sink, &begun);
+        if (brc == 2) { disable_newer = 1; rc = 2; goto done; }
+        if (brc != 0) { rc = brc < 0 ? brc : -1; goto done; }
+        int sr = sink->ingest_round(sink->user, members, count);
+        if (sr == 0) {
+            accepted++;
+            for (int i = 0; i < count; i++)
+                zero_list_push(&zero, member_seqs[i]);
+            last_processed = member_seqs[count - 1];
+            cursor = last_processed + 1;
+            continue;
         }
-        for (int i = 0; i < count; i++)
-            if (nzero < (int)(sizeof zero_list / sizeof zero_list[0]))
-                zero_list[nzero++] = member_seqs[i];
-        last_processed = member_seqs[count - 1];
-        cursor = last_processed + 1;
+        if (sr == 1) {
+            /* Permanent invalid round: drop it, zero all members, continue. */
+            add_corrupt += (uint32_t)wanted_on;
+            for (int i = 0; i < count; i++)
+                zero_list_push(&zero, member_seqs[i]);
+            last_processed = member_seqs[count - 1];
+            cursor = last_processed + 1;
+            continue;
+        }
+        if (sr == 2) { disable_newer = 1; rc = 2; goto done; }
+        rc = sr;
+        goto done;
     }
+
+    if (accepted > 0 && sink->finish_ingest) {
+        int fr = sink->finish_ingest(sink->user);
+        if (fr == 2) { disable_newer = 1; rc = 2; goto done; }
+        if (fr != 0) { rc = fr < 0 ? fr : -1; goto done; }
+    }
+    if (accepted == 0 && sink->flush_state) {
+        int fr = sink->flush_state(sink->user);
+        if (fr == 2) { disable_newer = 1; rc = 2; goto done; }
+        if (fr != 0) { rc = fr < 0 ? fr : -1; goto done; }
+    }
+
     if (last_processed > h.ingest_seq) {
         h.ingest_seq = last_processed;
         header_changed = 1;
@@ -838,16 +1062,92 @@ int hunmin_suggestion_ingest(hunmin_suggestion_session *s,
         header_changed = 1;
     }
     if (header_changed) {
-        for (int i = 0; i < nzero; i++) zero_slot(&rf, zero_list[i]);
+        /* Header advance is the ring commit point; zero processed slots after
+         * the durable header write (best effort). */
         int new_pos = (primary_pos < 0) ? 0 : (primary_pos == 0 ? 1 : 0);
         h.generation++;
         if (h.generation == 0) h.generation = 1;
-        if (suggestion_ring_write_header(&rf, &h, new_pos, 1) != 0) rc = -1;
+        if (suggestion_ring_write_header(&rf, &h, new_pos, 1) != 0) {
+            rc = -1;
+            goto done;
+        }
+        for (int i = 0; i < zero.n; i++) zero_slot(&rf, zero.seqs[i]);
+        if (zero.n > 0) suggestion_ring_file_flush(&rf);
+    }
+    rc = 0;
+    if (disable_newer) {
+        s->newer_schema = 1;
+        rc = 2;
     }
 done:
+    if (disable_newer) s->newer_schema = 1;
+    free(zero.seqs);
     suggestion_ring_file_close(&rf);
     suggestion_lock_release(&lock);
-    suggestion_secure_zero(key, sizeof key);
+    return rc;
+}
+
+int hunmin_suggestion_session_key_load_existing(hunmin_suggestion_session *s) {
+    if (!s) return -1;
+    char dir[2048];
+    if (resolve_dir(s, dir, sizeof dir) != 0) return -1;
+    char path[2048];
+    int n = snprintf(path, sizeof path, "%s/%s", dir,
+                     HUNMIN_SUGGESTION_KEY_FILE);
+    if (n <= 0 || (size_t)n >= sizeof path) return 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    fclose(f);
+    hunmin_suggestion_lock lock;
+    if (suggestion_lock_acquire(dir, 1, s->lock_timeout_ms, &lock) != 0)
+        return -1;
+    int rc = session_key_load_existing_locked(s, dir);
+    suggestion_lock_release(&lock);
+    return rc;
+}
+
+int hunmin_suggestion_session_key_source(hunmin_suggestion_session *s,
+                                         hunmin_suggestion_key_source *out) {
+    if (!s || !out) return -1;
+    *out = s->key_source;
+    return 0;
+}
+
+int hunmin_suggestion_session_key_retire(hunmin_suggestion_session *s) {
+    if (!s) return -1;
+    session_clear_key_locked(s);
+    return 0;
+}
+
+int hunmin_suggestion_flush_state(hunmin_suggestion_session *s,
+                                  const hunmin_suggestion_engine_sink *sink) {
+    if (!s || !sink || !sink->flush_state) return 0;
+    if (!s->enabled || s->secure || s->newer_schema) return 0;
+    char dir[2048];
+    if (resolve_dir(s, dir, sizeof dir) != 0) return -1;
+    char path[2048];
+    int n = snprintf(path, sizeof path, "%s/%s", dir,
+                     HUNMIN_SUGGESTION_KEY_FILE);
+    if (n <= 0 || (size_t)n >= sizeof path) return 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0; /* no key: no-op, never creates files */
+    fclose(f);
+    n = snprintf(path, sizeof path, "%s/%s", dir,
+                 HUNMIN_SUGGESTION_RING_FILE);
+    if (n <= 0 || (size_t)n >= sizeof path) return 0;
+    f = fopen(path, "rb");
+    if (!f) return 0; /* no ring: no-op, never creates state */
+    fclose(f);
+    hunmin_suggestion_lock lock;
+    if (suggestion_lock_acquire(dir, 1, s->lock_timeout_ms, &lock) != 0)
+        return -1;
+    int rc = 0;
+    if (session_key_load_existing_locked(s, dir) != 1) {
+        rc = 0;
+    } else {
+        rc = sink->flush_state(sink->user);
+    }
+    suggestion_lock_release(&lock);
     return rc;
 }
 
@@ -863,10 +1163,13 @@ int hunmin_suggestion_session_enter_secure_at(hunmin_suggestion_session *s,
     s->secure = 0;
     int sr = settle_pending_at(s, HUNMIN_SUGGESTION_OUTCOME_UNKNOWN, NULL, 0,
                                event_us);
-    /* Trigger (6): secure-field entry settles pending, then ingests earlier
-     * settled rounds whenever a consumer is supplied. */
-    if (sink && sink->ingest_round)
+    /* Trigger (6): secure-field entry settles pending, then ingests/flushes
+     * earlier settled rounds and live keys once whenever a consumer is
+     * supplied, then suppresses. */
+    if (sink && sink->ingest_round) {
         hunmin_suggestion_ingest(s, sink);
+        hunmin_suggestion_flush_state(s, sink);
+    }
     s->secure = 1;
     (void)was_secure;
     return sr < 0 ? sr : 0;
@@ -900,10 +1203,7 @@ int hunmin_suggestion_session_set_enabled_at(hunmin_suggestion_session *s, int e
     }
     s->npend = 0;
     s->pend_sid = 0;
-    suggestion_secure_zero(s->key, sizeof s->key);
-    s->key_valid = 0;
-    memset(s->key_id, 0, sizeof s->key_id);
-    memset(s->key_id_hex, 0, sizeof s->key_id_hex);
+    session_clear_key_locked(s);
     s->enabled = 0;
     s->secure = was_secure;
     s->epoch++;
@@ -926,11 +1226,10 @@ int hunmin_suggestion_session_reset_at(hunmin_suggestion_session *s, uint64_t ev
     } else if (copy_field(dir, sizeof dir, s->dir) != 0) {
         return -1;
     }
+    /* Retire the in-memory key first (exclusive guard, generation++, zeroize),
+     * then delete key file first followed by ring/snapshots under the lock. */
+    session_clear_key_locked(s);
     int rc = suggestion_reset_directory(dir);
-    suggestion_secure_zero(s->key, sizeof s->key);
-    s->key_valid = 0;
-    memset(s->key_id, 0, sizeof s->key_id);
-    memset(s->key_id_hex, 0, sizeof s->key_id_hex);
     s->npend = 0;
     s->pend_sid = 0;
     s->newer_schema = 0;

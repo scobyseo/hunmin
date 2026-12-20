@@ -4,16 +4,18 @@
  *
  * suggestion_hook.h - the thin frontend seam for the shared suggestion record (FE25).
  *
- * Frontends call only the secure-field transition and shutdown here; the
- * writer/session owns encoding, key, ring and ingest. The runtime switch is
- * the frontend preference/env gate (default OFF): HUNMIN_SUGGESTION_ENABLED unset
- * or "0" creates no directory, key, ring or state.
+ * Frontends call only the trigger/secure/lifecycle helpers here; the
+ * writer/session owns encoding, key, ring, ingest and provider attachment.
+ * The runtime switch is OFF by default: HUNMIN_SUGGESTION_ENABLED=0 forces OFF,
+ * a non-empty value other than "0" forces ON, unset/empty uses the stored
+ * opt-in (set_opt_in). OFF creates no directory/key/ring/state/timer.
  */
 #ifndef HUNMIN_SUGGESTION_HOOK_H
 #define HUNMIN_SUGGESTION_HOOK_H
 
 #ifdef HUNMIN_SUGGESTION_RECORD
 #include "suggestion.h"
+#include "suggestion_engine_sink.h"
 #endif
 
 #ifdef __cplusplus
@@ -21,36 +23,54 @@ extern "C" {
 #endif
 
 #ifdef HUNMIN_SUGGESTION_RECORD
-/* Secure-field transition (must be called on every secure-field change). */
+/* Secure-field transition (call before the first key in a secure field). */
 void hunmin_suggestion_frontend_set_secure(int secure);
-/* Process-level shutdown (session end/unload): does not consume the ring;
- * pending rounds remain for the next process's ingest. */
+/* Process-level shutdown (session end/unload): settle pending unknown,
+ * ingest/flush once, detach the engine sink and free the session. */
 void hunmin_suggestion_frontend_shutdown(void);
 /* The process session when the runtime switch is enabled (or NULL). */
 hunmin_suggestion_session *hunmin_suggestion_frontend_session(void);
-/* Runtime switch state (false when HUNMIN_SUGGESTION_ENABLED is unset/0). */
+/* Runtime switch state after the env/stored truth table. */
 int hunmin_suggestion_frontend_enabled(void);
-/* Register the engine state sink used by the runtime timer and ingest triggers. */
+/* Stored opt-in preference (env overrides per the truth table). */
+int hunmin_suggestion_frontend_set_opt_in(int stored);
+/* Enable/disable lifecycle: disable settles pending unknown, runs one
+ * ingest/flush while bound and non-secure, detaches/unbinds/frees the engine
+ * handle and retires the key keeping files. */
+int hunmin_suggestion_frontend_set_enabled(int enabled);
+/* Reset: clear helper state without writes, detach/unbind engine sink, delete
+ * key first then ring/state under the lock, increment epoch. Works while OFF
+ * and secure. reset_files_only is for another process without a session. */
+void hunmin_suggestion_frontend_reset(void);
+int hunmin_suggestion_frontend_reset_files_only(void);
+/* Register the engine state sink used by triggers/timer (engine binding). */
+int hunmin_suggestion_frontend_bind_engine_sink(const char *base_model_version);
+int hunmin_suggestion_frontend_sync_engine_sink(void);
+hunmin_suggestion_ingest_state *hunmin_suggestion_frontend_ingest_handle(void);
+void hunmin_suggestion_frontend_detach_engine_sink(void);
+int hunmin_suggestion_frontend_flush_state(void);
+/* Low-level custom/test adapter sink (kept for tests/custom adapters). */
 void hunmin_suggestion_frontend_set_sink(const hunmin_suggestion_engine_sink *sink);
 /* Explicit ingest trigger (boundary/space, focus, close, mode switch,
- * selection of earlier settled rounds): attempts ingest only when enabled, not
- * secure, and a sink exists. Returns 1 when attempted, 0 suppressed/no sink. */
+ * selection): runs ring ingest then flush when enabled, not secure, sink
+ * bound and key/ring exist. Returns 1 attempted, 0 suppressed/no sink. */
 int hunmin_suggestion_frontend_ingest(void);
-/* 15 s timer tick: ingest only when enabled, not secure, and a sink exists;
- * OFF or a secure field suppresses it without creating files. Returns nonzero
- * when an ingest was attempted. */
 #define HUNMIN_SUGGESTION_FRONTEND_TIMER_MS 15000
 int hunmin_suggestion_frontend_timer_tick(void);
 #define HUNMIN_SUGGESTION_HOOK_SECURE(v) hunmin_suggestion_frontend_set_secure(v)
 #define HUNMIN_SUGGESTION_HOOK_SHUTDOWN() hunmin_suggestion_frontend_shutdown()
 #define HUNMIN_SUGGESTION_HOOK_TIMER_TICK() hunmin_suggestion_frontend_timer_tick()
 #define HUNMIN_SUGGESTION_HOOK_INGEST() hunmin_suggestion_frontend_ingest()
+#define HUNMIN_SUGGESTION_HOOK_SET_OPT_IN(v) hunmin_suggestion_frontend_set_opt_in(v)
+#define HUNMIN_SUGGESTION_HOOK_RESET() hunmin_suggestion_frontend_reset()
 #else
 #define HUNMIN_SUGGESTION_HOOK_SECURE(v) ((void)0)
 #define HUNMIN_SUGGESTION_HOOK_SHUTDOWN() ((void)0)
 #define HUNMIN_SUGGESTION_FRONTEND_TIMER_MS 15000
 #define HUNMIN_SUGGESTION_HOOK_TIMER_TICK() ((void)0)
 #define HUNMIN_SUGGESTION_HOOK_INGEST() ((void)0)
+#define HUNMIN_SUGGESTION_HOOK_SET_OPT_IN(v) ((void)0)
+#define HUNMIN_SUGGESTION_HOOK_RESET() ((void)0)
 #endif
 
 #ifdef __cplusplus

@@ -217,7 +217,15 @@ shim_is_fresh() {
 
 build_shim() {
     shim_is_fresh && return 0
-    "$CC_BIN" "${LINK_FLAGS[@]}" \
+    local extra_defs=()
+    # The JNI shim mirrors the engine's opt-in suggestion-record gate: when
+    # this build dir was configured with HUNMIN_SUGGESTION_RECORD=ON the
+    # flagged nativeSuggestionIngest* wrappers are compiled in, otherwise the
+    # default build carries none of them (tools/check-suggestion-optout.py).
+    if grep -q '^HUNMIN_SUGGESTION_RECORD:BOOL=ON' "$BUILD_DIR/CMakeCache.txt" 2>/dev/null; then
+        extra_defs+=(-DHUNMIN_SUGGESTION_RECORD=1)
+    fi
+    "$CC_BIN" "${LINK_FLAGS[@]}" "${extra_defs[@]}" \
       -I"$JNI_INC" -I"$JNI_MD" \
       -I"$ROOT/libhunmin/include" \
       -o "$OUT_TMP" "$SRC" \

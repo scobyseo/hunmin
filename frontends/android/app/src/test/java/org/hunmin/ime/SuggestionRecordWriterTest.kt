@@ -502,7 +502,7 @@ class SuggestionRecordWriterTest {
             assertEquals("unknown", w.readSlotForTest(a.seq)!!.oc)
             assertEquals(0, w.settle(b.seq, "dismissed", 10u, null, null))
             var calls = 0
-            assertEquals(1, w.ingest { _ -> calls++; calls != 2 })
+            assertEquals(-1, w.ingest { _ -> calls++; calls != 2 })
             assertEquals(2, calls)
             val seen = ArrayList<String>()
             assertEquals(0, w.ingest { recs -> recs.forEach { seen.add(it.oc) }; true })
@@ -894,7 +894,7 @@ class SuggestionRecordWriterTest {
         }
     }
 
-    @Test fun keyIsAvailableToSinkBeforeAnyWriteInThisProcess() {
+    @Test fun keyVaultIsAvailableToSinkBeforeAnyWriteInThisProcess() {
         TraceSession.begin()
         val dir = tempDir("suggestion-key-before-write")
         try {
@@ -904,17 +904,20 @@ class SuggestionRecordWriterTest {
             assertEquals(0, w1.select(r.seq, 20u))
             assertEquals(0, w1.settle(r.seq, "kept", 100u, 20u, null))
             // A fresh writer instance has never called write() but has a key
-            // and a final ring left by the previous process.
+            // and a final ring left by the previous process; the sink reads it
+            // through the vault, not a transient key copy.
             val w2 = SuggestionRecordWriter(dir, true)
             var delivered = 0
             var keyPresent = false
             assertEquals(0, w2.ingest { recs ->
                 delivered += recs.size
-                keyPresent = w2.keyForIngest()?.isNotEmpty() == true
+                keyPresent = w2.vault.hasKey()
                 true
             })
             assertTrue(keyPresent)
             assertTrue(delivered > 0)
+            w2.vault.retire()
+            assertFalse(w2.vault.hasKey())
         } finally {
             dir.deleteRecursively()
             TraceSession.end()
@@ -949,6 +952,146 @@ class SuggestionRecordWriterTest {
                 dt = ULong.MAX_VALUE))
         assertEquals("rules-9", ingestModelVersion(listOf(rec)))
         assertEquals("", ingestModelVersion(emptyList()))
+    }
+
+    @Test fun baseModelVersionStripsOnlyPresentationSuffix() {
+        assertEquals("fixture/1", SuggestionModel.baseModelVersion("fixture/1"))
+        assertEquals("fixture/1", SuggestionModel.baseModelVersion("fixture/1/none"))
+        assertEquals("fixture/1", SuggestionModel.baseModelVersion("fixture/1/fe25-personal/1"))
+        assertEquals("a/b", SuggestionModel.baseModelVersion("a/b/fe25-personal/2"))
+        assertNull(SuggestionModel.baseModelVersion("a/fe25-personal/"))
+        assertNull(SuggestionModel.baseModelVersion(""))
+        assertNull(SuggestionModel.baseModelVersion("/none"))
+    }
+
+    @Test fun keyVaultGenerationZeroizeAndBalancedLease() {
+        val vault = SuggestionKeyVault()
+        assertNull(vault.acquire())
+        val first = ByteArray(32) { (it + 1).toByte() }
+        vault.install(first)
+        val g1 = vault.currentGeneration()
+        assertTrue(vault.hasKey())
+        val lease = vault.acquire()
+        assertNotNull(lease)
+        assertArrayEquals(first, lease!!.key)
+        vault.release(lease)
+        assertTrue(lease.key.all { it == 0.toByte() })
+        vault.install(first)
+        assertEquals(g1, vault.currentGeneration())
+        val rotated = ByteArray(32) { (it + 9).toByte() }
+        vault.install(rotated)
+        assertTrue(vault.currentGeneration() != g1)
+        vault.retire()
+        assertFalse(vault.hasKey())
+        assertNull(vault.acquire())
+        val removed = "keyFor" + "Ingest"
+        assertFalse(SuggestionRecordWriter::class.java.methods.any { it.name == removed })
+    }
+
+    @Test fun recordConstructorDefaultsAndValidatesV() {
+        val key = ByteArray(32) { (it * 3 + 1).toByte() }
+        val rec = SuggestionRecordWriter.buildRecord(key, freshInput().copy(seq = 1uL,
+            mv = "rules-1", sid = 99uL, dt = ULong.MAX_VALUE))
+        assertEquals(1, rec.v)
+        assertEquals(40, rec.toIngestFields().size)
+        var rejected = false
+        try {
+            rec.copy(v = 2)
+        } catch (e: IllegalArgumentException) {
+            rejected = true
+        }
+        assertTrue(rejected)
+    }
+
+    @Test fun writerTransactionalSinkIsLazyAndFlushesZeroAcceptedRounds() {
+        TraceSession.begin()
+        val dir = tempDir("suggestion-sink-tx")
+        try {
+            val w = SuggestionRecordWriter(dir, true)
+            val pending = w.write(freshInput(sid = 66u))
+            assertTrue(pending.ok)
+            class Counts : SuggestionIngestSink {
+                var begin = 0; var round = 0; var finish = 0; var flush = 0
+                override fun begin(): Int { begin++; return SuggestionIngestResult.OK }
+                override fun round(records: List<SuggestionRecord>): Int { round++; return SuggestionIngestResult.OK }
+                override fun finish(): Int { finish++; return SuggestionIngestResult.OK }
+                override fun flush(): Int { flush++; return SuggestionIngestResult.OK }
+            }
+            val c = Counts()
+            assertEquals(0, w.ingest(c as SuggestionIngestSink?))
+            assertEquals(0, c.begin)
+            assertEquals(0, c.round)
+            assertEquals(0, c.finish)
+            assertEquals(1, c.flush)
+            w.shutdown()
+        } finally {
+            dir.deleteRecursively()
+            TraceSession.end()
+        }
+    }
+
+    @Test fun sessionRoundResetAndShutdownFreeHandleWithoutDeadlock() {
+        if (HunminSuggestionBuildFlag.ENABLED == false) return
+        val shim = System.getenv("HUNMIN_JNI_LIB")
+        if (shim.isNullOrEmpty()) return
+        TraceSession.begin()
+        val dir = tempDir("suggestion-session-life")
+        try {
+            HunminNativeBridge.nativeCtxFree(0L)
+            val sess = SuggestionRecordSession(dir, true)
+            val h = sess.suggestionRound(1uL, 1_000_000uL,
+                1_797_768_000_000uL, listOf(completionInput()))
+            assertNotNull(h)
+            assertTrue(sess.select(h!!, 0, null, 1_050_000uL))
+            assertTrue(sess.roundBoundary(h, "안녕", 1_100_000uL))
+            // Wait for the FIFO to write the round, then reset frees the native
+            // handle and deletes key/ring/state on the executor.
+            val deadline = System.currentTimeMillis() + 5_000
+            while (!File(dir, SuggestionRecordWriter.KEY_FILE).exists() &&
+                   System.currentTimeMillis() < deadline) Thread.sleep(10)
+            assertTrue(File(dir, SuggestionRecordWriter.KEY_FILE).exists())
+            sess.reset(2_000_000uL)
+            val goneBy = System.currentTimeMillis() + 5_000
+            while ((File(dir, SuggestionRecordWriter.RING_FILE).exists() ||
+                    File(dir, SuggestionRecordWriter.KEY_FILE).exists()) &&
+                   System.currentTimeMillis() < goneBy) Thread.sleep(10)
+            assertFalse(File(dir, SuggestionRecordWriter.RING_FILE).exists())
+            assertFalse(File(dir, SuggestionRecordWriter.KEY_FILE).exists())
+            sess.shutdown(3_000_000uL)
+        } finally {
+            dir.deleteRecursively()
+            TraceSession.end()
+        }
+    }
+
+    @Test fun nativeIngestRoundSetsV1AndAcceptsAndroidRecord() {
+        // Host shim is built with HUNMIN_SUGGESTION_RECORD only for flagged
+        // runs; the default-build gate is asserted by secureEditorFlag test.
+        if (HunminSuggestionBuildFlag.ENABLED == false) return
+        val shim = System.getenv("HUNMIN_JNI_LIB")
+        if (shim.isNullOrEmpty()) return
+        val dir = tempDir("suggestion-jni-round")
+        try {
+            HunminNativeBridge.nativeCtxFree(0L)
+            val vault = SuggestionKeyVault()
+            val key = ByteArray(32) { (it * 5 + 2).toByte() }
+            vault.install(key)
+            val rec = SuggestionRecordWriter.buildRecord(key,
+                freshInput(sid = 71u).copy(seq = 1uL, mv = "rules-1",
+                    dt = ULong.MAX_VALUE, oc = "pending"))
+            val settled = rec.copy(oc = "kept", sd = 10uL, dt = 0uL)
+            val h = SuggestionIngestJni.open(dir.absolutePath, "rules-1", vault)
+            assertTrue(h != 0L)
+            assertEquals(SuggestionIngestResult.OK, SuggestionIngestJni.load(h, 1000uL))
+            assertEquals(SuggestionIngestResult.OK,
+                SuggestionIngestJni.round(h, arrayOf(settled)))
+            assertEquals(SuggestionIngestResult.OK, SuggestionIngestJni.commit(h, 1000uL))
+            assertEquals(1uL, SuggestionIngestJni.consumedSeq(h))
+            SuggestionIngestJni.free(h)
+            vault.retire()
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test fun jniFieldExportNameAndProguardKeepAreStable() {

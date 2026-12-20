@@ -14,6 +14,7 @@
 #include "suggestion_key.h"
 #include "suggestion_ring.h"
 #include "suggestion_schema.h"
+#include "hunmin_suggestion_ingest.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -139,6 +140,19 @@ int hunmin_suggestion_session_set_enabled_at(hunmin_suggestion_session *s, int e
                                         uint64_t event_us);
 int hunmin_suggestion_session_reset_at(hunmin_suggestion_session *s, uint64_t event_us);
 uint64_t hunmin_suggestion_session_epoch(const hunmin_suggestion_session *s);
+
+/* Key-source lifecycle (FE25-INGEST-KEY-LIFECYCLE): the session owns the
+ * key+generation and exposes a borrowed key source to the engine handle.
+ * load_existing never creates (1 loaded, 0 absent, -1 error) and runs under
+ * the installation lock; retire takes the exclusive key lock, bumps the
+ * generation and zeroizes; flush_state drives sink flush_state under the lock
+ * when no ring was opened. */
+int hunmin_suggestion_session_key_load_existing(hunmin_suggestion_session *s);
+int hunmin_suggestion_session_key_source(hunmin_suggestion_session *s,
+                                         hunmin_suggestion_key_source *out);
+int hunmin_suggestion_session_key_retire(hunmin_suggestion_session *s);
+int hunmin_suggestion_flush_state(hunmin_suggestion_session *s,
+                                  const hunmin_suggestion_engine_sink *sink);
 
 #ifdef __cplusplus
 }

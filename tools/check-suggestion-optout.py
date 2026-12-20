@@ -1,22 +1,45 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Assert the default build carries no suggestion-record code/markers.
+"""Assert suggestion-record markers/data are absent from default outputs and personal
+data is absent from flagged build/APK outputs (FE25-INGEST-VERIFY / #468).
 
-The build flag HUNMIN_SUGGESTION_RECORD is OFF by default; the writer/key/ring/state
-sources and their marker strings must be compiled out, like HUNMIN_TRACE
-(tools/check-trace-optout.py is the sibling check). The flagged behaviour --
-switch OFF and secure fields create no directory/key/ring/state -- is asserted
-by ctest suggestion-ring-test and the Android SuggestionRecordWriterTest.
+Default build (`HUNMIN_SUGGESTION_RECORD=OFF`): markers must not appear in any
+default binary, Android main class or APK, and no candidate data assets may be
+embedded. The flagged build (`HUNMIN_SUGGESTION_RECORD=ON`) is allowed to carry
+those markers, but its build/APK outputs must contain no personal data files
+(keys/rings/state snapshots/locks) and no candidate data assets.
 
-    tools/check-suggestion-optout.py --build-dir build [extra binaries...]
+    tools/check-suggestion-optout.py --build-dir build \
+        --android-classes app/build/tmp/kotlin-classes/debug \
+        --android-apk-dir app/build/outputs/apk/release
+    tools/check-suggestion-optout.py --build-dir build \
+        --flagged-build-dir build-on \
+        --android-classes app/build/tmp/kotlin-classes/debug \
+        --flagged-apk-dir app/build-suggestion/outputs/apk/release
 """
 import argparse
 import pathlib
 import sys
 import zipfile
 
-MARKERS = (b"HUNMIN_SUGGESTION_RECORD", b"suggestion-key", b"suggestion-ring", b"HUNSUG01",
-           b"hunmin_suggestion_ingest", b"SuggestionIngestJni")
+MARKERS = (
+    b"HUNMIN_SUGGESTION_RECORD",
+    b"suggestion-key",
+    b"suggestion-ring",
+    b"HUNSUG01",
+    b"hunmin_suggestion_ingest",
+    b"SuggestionIngestJni",
+    b"SuggestionKeyVault",
+    b"SuggestionModel",
+)
+FORBIDDEN_FILES = (
+    "suggestion-key",
+    "suggestion-key.deleted",
+    "suggestion-ring",
+    "suggestion-state-a",
+    "suggestion-state-b",
+    "suggestion.lock",
+)
 
 
 def scan(path: pathlib.Path, problems: list[str]) -> None:
@@ -40,11 +63,56 @@ def scan_bytes(label: str, blob: bytes, problems: list[str]) -> None:
         print(f"ok  : {label} carries no suggestion-record code")
 
 
+def personal_name(name: str) -> bool:
+    base = pathlib.PurePosixPath(name.replace("\\", "/")).name
+    return (base in FORBIDDEN_FILES or base.startswith("suggestion-key.tmp")
+            or base.startswith("suggestion-state-") and base.endswith((".tmp", ".old")))
+
+
+def scan_flagged_build(path: pathlib.Path, problems: list[str]) -> int:
+    count = 0
+    if not path.is_dir():
+        problems.append(f"flagged build dir {path} does not exist")
+        return 0
+    for p in path.rglob("*"):
+        if not p.is_file():
+            continue
+        if personal_name(p.name):
+            problems.append(f"{p}: personal suggestion data staged in flagged build output")
+        count += 1
+    print(f"ok  : flagged build {path} scanned for staged personal data ({count} file(s))")
+    return count
+
+
+def scan_flagged_apk_dir(adir: pathlib.Path, problems: list[str]) -> int:
+    count = 0
+    if not adir.is_dir():
+        return 0
+    for apk in sorted(adir.glob("*.apk")):
+        count += 1
+        try:
+            with zipfile.ZipFile(apk) as zf:
+                for name in zf.namelist():
+                    if (name.startswith("assets/data/candidate/") or
+                            "/candidate/" in name):
+                        problems.append(f"{apk.name}: contains candidate data asset {name}")
+                    if personal_name(name):
+                        problems.append(f"{apk.name}: embeds personal suggestion data {name}")
+        except zipfile.BadZipFile:
+            problems.append(f"{apk.name}: not a zip APK")
+    if count:
+        print(f"ok  : flagged APK dir {adir} scanned ({count} apk)")
+    return count
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--build-dir", default="build")
     ap.add_argument("--android-classes", action="append", default=[])
     ap.add_argument("--android-apk-dir", default="")
+    ap.add_argument("--flagged-build-dir", action="append", default=[])
+    ap.add_argument("--flagged-android-classes", action="append", default=[])
+    ap.add_argument("--flagged-apk-dir", action="append", default=[])
     ap.add_argument("extra", nargs="*")
     args = ap.parse_args(argv)
     build = pathlib.Path(args.build_dir)
@@ -62,7 +130,7 @@ def main(argv=None):
             if t.is_file():
                 scan(t, problems)
                 scanned += 1
-    elif args.android_classes or args.extra:
+    elif args.android_classes or args.extra or args.flagged_build_dir:
         pass
     else:
         print(f"FAIL: build dir {build} does not exist", file=sys.stderr)
@@ -97,14 +165,24 @@ def main(argv=None):
         if not android_seen:
             print("skip: Android main classes/APK not built yet", file=sys.stderr)
             return 77
-    if not scanned:
+    flagged_scanned = 0
+    for d in args.flagged_build_dir:
+        flagged_scanned += scan_flagged_build(pathlib.Path(d), problems)
+    for d in args.flagged_apk_dir:
+        flagged_scanned += scan_flagged_apk_dir(pathlib.Path(d), problems)
+    for d in args.flagged_android_classes:
+        p = pathlib.Path(d)
+        if p.is_dir():
+            flagged_scanned += len(list(p.rglob("*.class")))
+    if not scanned and not flagged_scanned and not args.flagged_build_dir and not args.flagged_apk_dir:
         print("FAIL: no default-build binary found to scan", file=sys.stderr)
         return 2
     if problems:
         for p in problems:
             print("FAIL:", p, file=sys.stderr)
         return 1
-    print(f"suggestion-optout ok: {scanned} default binary/class/APK item(s) clean")
+    print(f"suggestion-optout ok: {scanned} default item(s) clean, "
+          f"{flagged_scanned} flagged item(s) free of personal data")
     return 0
 
 

@@ -24,11 +24,14 @@ internal class RoundHandle(
     @Volatile internal var failed: Boolean = false
 }
 
-@Suppress("UNUSED_PARAMETER")
 internal class SuggestionCommandQueue(
     private val writer: SuggestionRecordWriter,
     private val executor: Executor = Executors.newSingleThreadExecutor(),
+    private val afterReset: () -> Unit = {},
+    private val afterDisable: () -> Unit = {},
+    private val afterShutdown: () -> Unit = {},
 ) {
+    private val ownedExecutor: Executor = executor
     @Volatile var serviceEpoch: ULong = 1uL
         private set
     @Volatile var executorEpoch: ULong = 1uL
@@ -153,14 +156,14 @@ internal class SuggestionCommandQueue(
         serviceEpoch++
         if (serviceEpoch == 0uL) serviceEpoch = 1uL
         val ne = serviceEpoch
-        submit(Cmd(ne, ne, { writer.setEnabled(false, eventUs) }))
+        submit(Cmd(ne, ne, { writer.setEnabled(false, eventUs); afterDisable() }))
     }
 
     fun reset(eventUs: ULong) {
         serviceEpoch++
         if (serviceEpoch == 0uL) serviceEpoch = 1uL
         val ne = serviceEpoch
-        submit(Cmd(ne, ne, { writer.reset(eventUs) }))
+        submit(Cmd(ne, ne, { writer.reset(eventUs); afterReset() }))
     }
 
     fun ingest(eventUs: ULong) {
@@ -175,7 +178,61 @@ internal class SuggestionCommandQueue(
 
     fun shutdown(eventUs: ULong) {
         val epoch = serviceEpoch
-        submit(Cmd(epoch, null, { writer.shutdown(eventUs) }))
+        submit(Cmd(epoch, null, { writer.shutdown(eventUs); afterShutdown() }))
+    }
+
+    /** Wait for every queued FIFO command to finish (used by tests/session shutdown). */
+    fun shutdownAndJoin(eventUs: ULong) {
+        val epoch = serviceEpoch
+        submit(Cmd(epoch, null, { writer.shutdown(eventUs); afterShutdown() }))
+        drainForTest()
+    }
+
+    fun drainForTest() {
+        val done = java.util.concurrent.CountDownLatch(1)
+        val error = java.util.concurrent.atomic.AtomicReference<Throwable?>()
+        executor.execute { done.countDown() }
+        // The executor may run callbacks on itself; a direct executor is done.
+        try { done.await(5, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Exception) {}
+        if (error.get() != null) throw RuntimeException(error.get())
+    }
+
+    fun modeSwitched(handle: RoundHandle, eventUs: ULong) {
+        val epoch = serviceEpoch
+        submit(Cmd(epoch, null, {
+            if (handleUsable(handle, epoch)) {
+                for (seq in handle.seqs) {
+                    if (seq > 0L) writer.settle(seq.toULong(), "mode-switched", 0uL, null, null)
+                }
+            } else failedCommands++
+        }))
+    }
+
+    fun finishInput(eventUs: ULong) {
+        val epoch = serviceEpoch
+        submit(Cmd(epoch, null, {
+            writer.roundBoundary(null, eventUs)
+            writer.ingest(writer.ingestSink)
+        }))
+    }
+
+    fun flush(eventUs: ULong) {
+        val epoch = serviceEpoch
+        submit(Cmd(epoch, null, { writer.ingest(writer.ingestSink) }))
+    }
+
+    fun tap(handle: RoundHandle, rk: Int, tapUs: ULong) {
+        val epoch = serviceEpoch
+        submit(Cmd(epoch, null, {
+            if (handleUsable(handle, epoch) && rk in 0 until handle.on) {
+                val seq = handle.seqs[rk]
+                if (seq <= 0L) failedCommands++
+                else {
+                    writer.select(seq.toULong(), null, tapUs)
+                    writer.settle(seq.toULong(), "kept", 0uL, null, null)
+                }
+            } else failedCommands++
+        }))
     }
 
     /* Test hooks for stale-epoch commands and FIFO order; never used by the
