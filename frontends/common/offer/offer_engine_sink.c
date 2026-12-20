@@ -10,11 +10,15 @@
 #include "hunmin_offer_ingest.h"
 #include "../session/hunmin_session.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 struct hunmin_offer_engine_sink_ctx {
-    hunmin_offer_ingest *ingest;
+    hunmin_offer_ingest_state *ingest;
+    char dir[2048];
+    char model[49];
+    const uint8_t *key; /* borrowed from the platform writer */
     int loaded;
     int needs_commit;
     hunmin_offer_engine_sink iface;
@@ -52,6 +56,9 @@ hunmin_offer_engine_sink_ctx *hunmin_offer_engine_sink_new(
     hunmin_offer_engine_sink_ctx *c =
         (hunmin_offer_engine_sink_ctx *)calloc(1, sizeof *c);
     if (!c) return NULL;
+    if (private_dir) snprintf(c->dir, sizeof c->dir, "%s", private_dir);
+    if (model_version) snprintf(c->model, sizeof c->model, "%s", model_version);
+    c->key = key;
     c->ingest = hunmin_offer_ingest_new(private_dir, model_version, key);
     if (!c->ingest) {
         free(c);
@@ -72,4 +79,18 @@ void hunmin_offer_engine_sink_free(hunmin_offer_engine_sink_ctx *ctx) {
 const hunmin_offer_engine_sink *hunmin_offer_engine_sink_interface(
     hunmin_offer_engine_sink_ctx *ctx) {
     return ctx ? &ctx->iface : NULL;
+}
+
+int hunmin_offer_engine_sink_reset(hunmin_offer_engine_sink_ctx *ctx) {
+    if (!ctx) return -1;
+    if (ctx->ingest) hunmin_offer_ingest_free(ctx->ingest);
+    ctx->ingest = hunmin_offer_ingest_new(ctx->dir[0] ? ctx->dir : NULL,
+                                          ctx->model[0] ? ctx->model : NULL,
+                                          ctx->key);
+    ctx->loaded = 0;
+    ctx->needs_commit = 0;
+    if (!ctx->ingest) return -1;
+    ctx->iface.user = ctx;
+    ctx->iface.ingest_round = sink_ingest_round;
+    return 0;
 }

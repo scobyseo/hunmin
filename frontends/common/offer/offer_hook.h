@@ -30,7 +30,7 @@ void hunmin_offer_frontend_shutdown(void);
 hunmin_offer_session *hunmin_offer_frontend_session(void);
 /* Runtime switch state (false when HUNMIN_OFFER_ENABLED is unset/0). */
 int hunmin_offer_frontend_enabled(void);
-/* Register the engine state sink used by the runtime timer (future #456). */
+/* Register the engine state sink used by the runtime timer and ingest triggers. */
 void hunmin_offer_frontend_set_sink(const hunmin_offer_engine_sink *sink);
 /* Explicit ingest trigger (boundary/space, focus, close, mode switch,
  * selection of earlier settled rounds): attempts ingest only when enabled, not

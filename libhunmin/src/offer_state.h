@@ -111,10 +111,19 @@ void offer_state_window_counts(const offer_state *st,
                                       uint32_t *dismissed, uint32_t *retyped);
 
 /* Read-only MRU enumeration for the candidate-model provider adapter
- * (DESIGN-OFFER-RECORD §467.3): occupied MRU entries, most recent first. */
+ * (DESIGN-OFFER-RECORD §467.3): occupied MRU entries, most recent first.
+ * The sorted view is cached per state and invalidated on mutation, so repeated
+ * queries are O(1); mru_snapshot copies up to cap entries in one pass and
+ * returns the number written. */
+typedef struct offer_state_mru_entry {
+    uint8_t hash[16];
+    uint64_t last_seq;
+} offer_state_mru_entry;
 uint32_t offer_state_mru_count(const offer_state *st);
 int offer_state_mru_at(const offer_state *st, uint32_t i,
                        uint8_t hash[16], uint64_t *last_seq);
+uint32_t offer_state_mru_snapshot(const offer_state *st,
+                                  offer_state_mru_entry *out, uint32_t cap);
 
 /* On-disk layout helpers exposed for tests/fixtures. */
 void offer_state_encode(const offer_state *st,

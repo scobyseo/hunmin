@@ -66,8 +66,11 @@ internal data class OfferRecord(
     val fh: String?,
     val oc: String,
 ) {
-    /* Mechanical field export for the JNI ingest wrapper (no model logic). */
-    internal fun toIngestFields(): Array<String> = arrayOf(
+    /* Mechanical field export for the JNI ingest wrapper (no model logic).
+     * Public (not Kotlin internal) so the JVM method name is exactly
+     * `toIngestFields`, which hunmin-jni.c looks up by name; the R8 keep rule
+     * anchors it for release builds. */
+    fun toIngestFields(): Array<String> = arrayOf(
         seq.toString(), s, ki, wt.toString(), t.toString(), dt.toString(),
         sd?.toString() ?: "", lat.toString(), mv, sf, fe, lay, llay ?: "",
         mode, ok, cause, eu, ei.toString(), ep, ew.toString(), ed.toString(),
@@ -1333,6 +1336,7 @@ internal class OfferRecordWriter(
         val d = dir
         val k = d?.let { loadKey(it) }
         val copy = pending.toList()
+        val failed = ArrayList<PendingOffer>()
         var rc = 0
         for (p in copy) {
             val dt = if (eventUs >= p.offerUs)
@@ -1350,9 +1354,11 @@ internal class OfferRecordWriter(
                 if (!same) fw = finalWord
             }
             val r = settle(p.seq, oc, dt, sd, fw)
-            if (r < 0) rc = r
+            if (r < 0) { rc = r; failed.add(p) }
         }
-        pending.clear(); pendingOid = null
+        pending.clear()
+        if (failed.isEmpty()) pendingOid = null
+        else pending.addAll(failed)
         return rc
     }
 
@@ -1400,6 +1406,13 @@ internal class OfferRecordWriter(
         val d = dir ?: return 0
         if (!d.isDirectory) return 0
         val existingKey = loadKey(d) ?: return 0
+        /* Populate the cached key from the existing ring/key even when no
+         * write() has run in this process yet, so the ingest sink can open its
+         * handle on timer/secure/shutdown ingest. */
+        key?.let { zeroize(it) }
+        keyId?.let { zeroize(it) }
+        key = existingKey
+        keyId = keyIdBytes(existingKey)
         var rc = 0
         withLock(true) {
             try {

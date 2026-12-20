@@ -792,6 +792,14 @@ static void test_timestamped_writer_and_epoch(void) {
     CHECK(hunmin_offer_session_epoch(s) == 1, "initial epoch 1");
     hunmin_offer_input in;
     fill_input(&in);
+    {
+        hunmin_offer_write_result bad = {7, 7, 7};
+        CHECK(hunmin_offer_write_at(s, NULL, 0, 0, &bad) == -1 &&
+                  bad.rc == -1, "write_at NULL input reports -1 in result");
+        bad.rc = 7;
+        CHECK(hunmin_offer_write_at(NULL, &in, 0, 0, &bad) == -1 &&
+                  bad.rc == -1, "write_at NULL session reports -1 in result");
+    }
     in.oid = 1;
     hunmin_offer_write_result r1;
     CHECK(hunmin_offer_write_at(s, &in, 5000000ull, 1797768000000ull,

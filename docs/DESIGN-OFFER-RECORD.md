@@ -1333,9 +1333,8 @@ current pending round plus rounds since the last ingest.
 **Decision (concrete fix).** Implement all three parts together; each is owned:
 
 1. **Resize the ring to `RING_SLOTS = 1024` with ring schema 2** (owner: #467
-   implementation; #456 owns engine state/provider seam; open `FE25-INGEST`
-   before implementation if the sink work is tracked separately; #428 is
-   closed). File size = 256 + 1024 × 1024 =
+   implementation; #456 owns engine state/provider seam; #468 (`FE25-INGEST`)
+   is open for separate tracking; #428 is closed). File size = 256 + 1024 × 1024 =
    **1,048,832 bytes (1.0 MiB)**; with the two 265,616-byte state snapshots total
    **1,580,064 bytes (~1.51 MiB)**, +0.5 MiB over the merged 1.01 MiB. Header
    fields stay at offsets 0..127; schema = 2, slot_count = 1024. Reuse header
@@ -1350,10 +1349,8 @@ current pending round plus rounds since the last ingest.
    implementation** owns the shared record/sink/ring changes in this document;
    **#456** (open) owns the engine state/provider seam and MRU/word-id adapter;
    **#461–#463** own frontend registration/timer/JNI wiring; **#464** owns
-   measurement. #428 is closed and not reopened. A named follow-up issue
-   `FE25-INGEST` must be opened by the maintainer/coordinator before
-   implementation if the sink/provider work is tracked separately from #467;
-   until then #467 is the implementation owner in the design record.)
+   measurement; **#468** (`FE25-INGEST`) is the open follow-up issue for
+   separate sink/provider tracking. #428 is closed and not reopened.)
    This is required for FE25's "ingested into the model state at the next
    boundary or on a timer and then dropped"; today no shipped frontend registers
    a sink, `offer_state.h` is internal, and the hook timer is a no-op without a
@@ -1365,6 +1362,9 @@ current pending round plus rounds since the last ingest.
    constants from `frontends/common/offer/offer_schema.h` into a shared opt-in
    header `libhunmin/include/hunmin_offer_types.h` (no parser/lock/OS code);
    `offer_schema.h`, `offer_state.h` and the new ingest header all include it.
+   The shared `hunmin_offer_engine_sink` callback struct also lives in that
+   header so `offer_engine_sink.h` does not include `offer.h` (its public
+   headers compile together).
    The record already carries `seq` and every field `offer_state_ingest_round`
    consumes; merged `hunmin_offer_engine_sink.ingest_round` already delivers
    `const hunmin_offer_record *records, int count` under `offer.lock`.
@@ -1375,19 +1375,19 @@ current pending round plus rounds since the last ingest.
    `HUNMIN_OFFER_RECORD=ON`; `HUNMIN_EXPORT` on its eight symbols only in that
    build; no change to default `hunmin.h`):
 ```c
-typedef struct hunmin_offer_ingest hunmin_offer_ingest;
-hunmin_offer_ingest *hunmin_offer_ingest_new(const char *private_dir,
+typedef struct hunmin_offer_ingest_state hunmin_offer_ingest_state;
+hunmin_offer_ingest_state *hunmin_offer_ingest_new(const char *private_dir,
     const char *model_version, const uint8_t key[32]); /* key borrowed */
-int hunmin_offer_ingest_load(hunmin_offer_ingest *st, uint64_t now_wall_ms);
-int hunmin_offer_ingest_round(hunmin_offer_ingest *st,
+int hunmin_offer_ingest_load(hunmin_offer_ingest_state *st, uint64_t now_wall_ms);
+int hunmin_offer_ingest_round(hunmin_offer_ingest_state *st,
     const hunmin_offer_record *records, int count); /* records[i].seq required */
-int hunmin_offer_ingest_commit(hunmin_offer_ingest *st, uint64_t now_wall_ms);
-uint64_t hunmin_offer_ingest_consumed_seq(const hunmin_offer_ingest *st);
-void hunmin_offer_ingest_free(hunmin_offer_ingest *st);
+int hunmin_offer_ingest_commit(hunmin_offer_ingest_state *st, uint64_t now_wall_ms);
+uint64_t hunmin_offer_ingest_consumed_seq(const hunmin_offer_ingest_state *st);
+void hunmin_offer_ingest_free(hunmin_offer_ingest_state *st);
 /* Engine-owned provider bridge for ranking (DESIGN-CANDIDATE-MODEL §11.1/§5). */
-int hunmin_offer_ingest_attach_layer(hunmin_offer_ingest *st,
+int hunmin_offer_ingest_attach_layer(hunmin_offer_ingest_state *st,
     hunmin_buffered_preedit *l); /* header includes/forwards hunmin_buffered_preedit */
-void hunmin_offer_ingest_detach_layer(hunmin_offer_ingest *st,
+void hunmin_offer_ingest_detach_layer(hunmin_offer_ingest_state *st,
     hunmin_buffered_preedit *l);
 ```
    Ownership/lifetime: the 32-byte key is borrowed from the platform writer and
@@ -1395,7 +1395,10 @@ void hunmin_offer_ingest_detach_layer(hunmin_offer_ingest *st,
    (§5). The handle owns only state tables; calls run under the writer's
    `offer.lock` (already held by `hunmin_offer_ingest`/Kotlin `ingest` when it
    invokes the sink callback); state load/commit are off the key path; records
-   contain hashed/metadata fields only (no raw text). `ingest_round` requires each
+   contain hashed/metadata fields only (no raw text). The handle type is
+   `hunmin_offer_ingest_state` (renamed from an earlier typedef that collided
+   with the writer function `hunmin_offer_ingest`), so `offer.h` and
+   `hunmin_offer_ingest.h` compile together in C and C++. `ingest_round` requires each
    record's `seq > consumed_seq` for fresh application, applies §5 labels/decay/
    eviction/calibration/window, advances in-memory `consumed_seq`, and returns
    nonzero on invalid record; `commit` writes the alternating snapshot atomically
@@ -1415,6 +1418,9 @@ void hunmin_offer_ingest_detach_layer(hunmin_offer_ingest *st,
    idempotent skip). If the process dies after an uncommitted apply, the ring
    still holds the records and the next process reloads the last committed
    snapshot and replays them deterministically; no double apply or lost update.
+   The sink context exposes `hunmin_offer_engine_sink_reset(ctx)`: a session
+   reset drops the cached handle so the next callback reloads from disk and a
+   fresh seq-1 ring is not skipped as already consumed.
    Frontends register the sink via `hunmin_offer_frontend_set_sink` at enabled
    startup and detach/free on reset/OFF/shutdown. Add
    `hunmin_offer_frontend_ingest(void)` and `HUNMIN_OFFER_HOOK_INGEST()` so
@@ -1660,10 +1666,9 @@ Record/core changes required (design task does not implement them):
    and live key recency are stored/queryable, but mapping them to
    score-scale/margin-offset or a rare-key multiplier is deferred to #464/#308
    (implementation defaults 1.0/0.0 and multiplier 1.0 until ruled).
-   Owner bookkeeping before implementation: #467 owns shared sink/ring/record
-   changes and #456 (open) owns engine state/provider seam; open `FE25-INGEST` as
-   the named follow-up issue if the maintainer wants separate tracking (closed
-   #428 is not reopened).
+   Owner bookkeeping: #467 owns shared sink/ring/record changes and #456
+   (open) owns engine state/provider seam; #468 (`FE25-INGEST`) is the open
+   follow-up issue for separate tracking (closed #428 is not reopened).
 
 ## Design validation response (2026-12-20, issue #467; revision after fbbc520 validation)
 

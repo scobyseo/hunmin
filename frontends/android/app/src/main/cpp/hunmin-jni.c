@@ -758,7 +758,7 @@ JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeLayerSpecial
 /* ===================== FE25 offer ingest (opt-in only) =================== */
 #ifdef HUNMIN_OFFER_RECORD
 typedef struct jni_ingest_handle {
-    hunmin_offer_ingest *ing;
+    hunmin_offer_ingest_state *ing;
     uint8_t *key; /* JNI-owned copy held for the handle's lifetime; engine borrows */
 } jni_ingest_handle;
 
@@ -814,9 +814,11 @@ JNIEXPORT jlong JNICALL Java_org_hunmin_ime_OfferIngestJni_nativeOfferIngestOpen
     jbyte kbuf[32];
     (*env)->GetByteArrayRegion(env, key, 0, 32, kbuf);
     jni_ingest_handle *h = (jni_ingest_handle *)calloc(1, sizeof *h);
+    if (!h) memset(kbuf, 0, sizeof kbuf);
     if (h) {
         h->key = (uint8_t *)malloc(32);
         if (h->key) memcpy(h->key, kbuf, 32);
+        memset(kbuf, 0, sizeof kbuf);
         h->ing = h->key ? hunmin_offer_ingest_new(d ? d : "", m ? m : "", h->key) : NULL;
         if (!h->ing) {
             if (h->key) {

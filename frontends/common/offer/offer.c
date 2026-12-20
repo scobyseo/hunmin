@@ -292,7 +292,7 @@ static int write_internal(hunmin_offer_session *s, const hunmin_offer_input *in,
                           uint64_t offer_us, uint64_t wall_ms,
                           int legacy_fields, uint64_t *out_seq,
                           hunmin_offer_write_result *result) {
-    hunmin_offer_write_result z = {0, 0, s ? s->epoch : 0};
+    hunmin_offer_write_result z = {-1, 0, s ? s->epoch : 0};
     if (result) *result = z;
     if (out_seq) *out_seq = 0;
     if (!s || !in) return -1;

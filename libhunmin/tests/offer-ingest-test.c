@@ -20,7 +20,9 @@
 #endif
 
 #include "hunmin_offer_ingest.h"
+#include "offer.h"
 #include "offer_engine_sink.h"
+#include "offer_state.h"
 #include "offer_crypto.h"
 
 static int fails = 0;
@@ -85,6 +87,19 @@ static int file_exists(const char *name) {
     if (!f) return 0;
     fclose(f);
     return 1;
+}
+
+static int file_contains_hash(const char *name, const uint8_t hash[16]) {
+    char p[2048];
+    snprintf(p, sizeof p, "%s/%s", g_dir, name);
+    FILE *f = fopen(p, "rb");
+    if (!f) return 0;
+    uint8_t buf[OFFER_STATE_FILE_BYTES];
+    size_t n = fread(buf, 1, sizeof buf, f);
+    fclose(f);
+    for (size_t i = 0; i + 16 <= n; i++)
+        if (memcmp(buf + i, hash, 16) == 0) return 1;
+    return 0;
 }
 
 static void set_hex(char out[33], const uint8_t in[16]) {
@@ -180,7 +195,7 @@ static void test_provider_attach_mapping_and_detach(void) {
     CHECK(c != NULL, "ctx new");
     uint8_t key[32];
     for (int i = 0; i < 32; i++) key[i] = (uint8_t)(i * 3 + 7);
-    hunmin_offer_ingest *ing = hunmin_offer_ingest_new(dir, "fixture/1", key);
+    hunmin_offer_ingest_state *ing = hunmin_offer_ingest_new(dir, "rules-9", key);
     CHECK(ing != NULL, "ingest new");
     CHECK(hunmin_offer_ingest_load(ing, 1000) == 0, "ingest load fresh");
     hunmin_buffered_preedit *l =
@@ -197,7 +212,7 @@ static void test_provider_attach_mapping_and_detach(void) {
     CHECK(base_recent == 0.0, "public recent 0");
     /* ingest a kept word event for 가나 (word-domain HMAC of NF word) */
     hunmin_offer_record r;
-    fill_rec(&r, 1, "kept", "fixture/1");
+    fill_rec(&r, 1, "kept", "rules-9");
     snprintf(r.sf, sizeof r.sf, "onscreen");
     uint8_t oh[16], th[16];
     offer_hmac16(key, "offer1:word", "가나", strlen("가나"), oh);
@@ -217,6 +232,24 @@ static void test_provider_attach_mapping_and_detach(void) {
           "provider candidate");
     CHECK(recent == 1.0, "provider recent 1.0, got %g", recent);
     CHECK(freq > base_freq, "provider personal count raises frequency");
+    /* Attach before candidate_prepare works: the map is built when attached
+     * (loads the active lexicon off the key path). */
+    {
+        hunmin_buffered_preedit *l2 =
+            hunmin_buffered_preedit_new(c, "dubeolsik", NULL,
+                                        HUNMIN_COMMIT_AT_BOUNDARY);
+        CHECK(l2 != NULL, "layer2 new");
+        CHECK(hunmin_buffered_preedit_set_option(l2, "candidate_surface", 1),
+              "surface 1b");
+        CHECK(hunmin_offer_ingest_attach_layer(ing, l2) == 0,
+              "attach before prepare");
+        type_keys(l2, "rk");
+        double r2 = 0, f2 = 0;
+        CHECK(prov_recent_probe(l2, "가나", &r2, &f2) >= 0 &&
+                  r2 == 1.0, "provider works attached before prepare");
+        hunmin_offer_ingest_detach_layer(ing, l2);
+        hunmin_buffered_preedit_free(l2);
+    }
     /* detach reverts to public-only */
     hunmin_offer_ingest_detach_layer(ing, l);
     CHECK(strcmp(hunmin_buffered_preedit_candidate_model_version(l),
@@ -245,9 +278,78 @@ static void test_provider_attach_mapping_and_detach(void) {
     hunmin_ctx_free(c);
 }
 
+
+static void test_sink_reset_reloads_fresh_state(void) {
+    const char *dir = g_dir;
+    uint8_t key[32];
+    for (int i = 0; i < 32; i++) key[i] = (uint8_t)(i * 7 + 3);
+    hunmin_offer_engine_sink_ctx *ctx =
+        hunmin_offer_engine_sink_new(dir, "rules-9", key);
+    CHECK(ctx != NULL, "reset sink ctx");
+    const hunmin_offer_engine_sink *sink =
+        hunmin_offer_engine_sink_interface(ctx);
+    uint8_t oh_a[16], th_a[16], oh_b[16], th_b[16];
+    offer_hmac16(key, "offer1:word", "OLDWORD", 7, oh_a);
+    offer_hmac16(key, "offer1:prefix", "OLDWORD", 7, th_a);
+    offer_hmac16(key, "offer1:word", "NEWWORD", 7, oh_b);
+    offer_hmac16(key, "offer1:prefix", "NEWWORD", 7, th_b);
+    hunmin_offer_record r;
+    fill_rec(&r, 1, "kept", "rules-9");
+    set_hex(r.oh, oh_a);
+    set_hex(r.th, th_a);
+    CHECK(sink->ingest_round(sink->user, &r, 1) == 0, "sink first round");
+    CHECK(file_exists("offer-state-a") || file_exists("offer-state-b"),
+          "first snapshot written");
+    /* Simulate session reset deleting persisted state, then reset the sink
+     * handle before a fresh seq-1 round is ingested. */
+    char p[2048];
+    snprintf(p, sizeof p, "%s/offer-state-a", dir); remove(p);
+    snprintf(p, sizeof p, "%s/offer-state-b", dir); remove(p);
+    CHECK(hunmin_offer_engine_sink_reset(ctx) == 0, "sink reset hook");
+    fill_rec(&r, 1, "kept", "rules-9");
+    set_hex(r.oh, oh_b);
+    set_hex(r.th, th_b);
+    CHECK(sink->ingest_round(sink->user, &r, 1) == 0,
+          "fresh seq-1 round after reset");
+    int has_b = file_contains_hash("offer-state-a", oh_b) ||
+                file_contains_hash("offer-state-b", oh_b);
+    int has_a = file_contains_hash("offer-state-a", oh_a) ||
+                file_contains_hash("offer-state-b", oh_a);
+    CHECK(has_b && !has_a,
+          "reset reload applied new word and dropped old state (b=%d a=%d)",
+          has_b, has_a);
+    /* Invalid rounds are rejected before advancing consumed_seq. */
+    fill_rec(&r, 0, "kept", "rules-9");
+    CHECK(hunmin_offer_ingest_round(NULL, &r, 1) != 0, "NULL handle");
+    hunmin_offer_ingest_state *ing =
+        hunmin_offer_ingest_new(dir, "rules-9", key);
+    CHECK(ing != NULL, "neg ingest new");
+    set_hex(r.oh, oh_b);
+    set_hex(r.th, th_b);
+    r.seq = 0;
+    CHECK(hunmin_offer_ingest_round(ing, &r, 1) != 0, "seq 0 rejected");
+    r.seq = 2;
+    snprintf(r.oc, sizeof r.oc, "bogus");
+    CHECK(hunmin_offer_ingest_round(ing, &r, 1) != 0, "unknown oc rejected");
+    snprintf(r.oc, sizeof r.oc, "not-shown");
+    r.shown = 1;
+    CHECK(hunmin_offer_ingest_round(ing, &r, 1) != 0,
+          "not-shown with shown=1 rejected");
+    snprintf(r.oc, sizeof r.oc, "kept");
+    r.shown = 1;
+    memcpy(r.oh, "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", 33);
+    CHECK(hunmin_offer_ingest_round(ing, &r, 1) != 0,
+          "malformed oh hash rejected");
+    hunmin_offer_ingest_free(ing);
+    hunmin_offer_engine_sink_free(ctx);
+}
+
 int main(void) {
     setup_dir("sink");
     test_sink_durable_commit_and_retry();
+    cleanup_dir();
+    setup_dir("sinkreset");
+    test_sink_reset_reloads_fresh_state();
     cleanup_dir();
     setup_dir("provider");
     test_provider_attach_mapping_and_detach();

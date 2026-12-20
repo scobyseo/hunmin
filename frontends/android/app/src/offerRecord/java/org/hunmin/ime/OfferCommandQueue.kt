@@ -24,6 +24,7 @@ internal class RoundHandle(
     @Volatile internal var failed: Boolean = false
 }
 
+@Suppress("UNUSED_PARAMETER")
 internal class OfferCommandQueue(
     private val writer: OfferRecordWriter,
     private val executor: Executor = Executors.newSingleThreadExecutor(),
@@ -62,12 +63,14 @@ internal class OfferCommandQueue(
         }
     }
 
-    private fun runWriteRound(handle: RoundHandle, inputs: List<OfferInput>, wallMs: ULong) {
+    private fun runWriteRound(
+        handle: RoundHandle, inputs: List<OfferInput>, wallMs: ULong, epoch: ULong,
+    ) {
         if (handle.failed) { failedCommands++; return }
         for ((i, inp) in inputs.withIndex()) {
             val r = writer.write(inp.copy(oid = handle.oid, rk = i, on = inputs.size),
                 handle.offerUs, wallMs)
-            if (!r.ok || r.seq == 0uL) {
+            if (!r.ok || r.seq == 0uL || r.epoch != handle.epoch || r.epoch != epoch) {
                 handle.failed = true
                 failedCommands++
                 return
@@ -82,7 +85,7 @@ internal class OfferCommandQueue(
         if (!localEnabled) return null
         val h = RoundHandle(oid, offerUs, serviceEpoch, inputs.size)
         val epoch = serviceEpoch
-        submit(Cmd(epoch, null, { runWriteRound(h, inputs, wallMs) }))
+        submit(Cmd(epoch, null, { runWriteRound(h, inputs, wallMs, epoch) }))
         return h
     }
 
@@ -181,7 +184,7 @@ internal class OfferCommandQueue(
         handle: RoundHandle, inputs: List<OfferInput>, offerUs: ULong,
         wallMs: ULong, epoch: ULong,
     ) {
-        submit(Cmd(epoch, null, { runWriteRound(handle, inputs, wallMs) }))
+        submit(Cmd(epoch, null, { runWriteRound(handle, inputs, wallMs, epoch) }))
     }
 
     internal fun enqueueNormalForTest(epoch: ULong, action: () -> Unit) {

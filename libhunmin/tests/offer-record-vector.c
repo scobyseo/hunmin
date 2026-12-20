@@ -21,6 +21,7 @@
 #include "cJSON.h"
 #include "offer.h"
 #include "offer_nf.h"
+#include "hunmin_offer_ingest.h"
 
 static int hex_to_bytes(const char *hex, uint8_t *out, size_t cap) {
     size_t n = strlen(hex);

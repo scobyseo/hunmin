@@ -23,6 +23,7 @@
 #include "offer.h"
 #include "offer_nf.h"
 #include "offer_ring.h"
+#include "hunmin_offer_ingest.h"
 
 namespace {
 

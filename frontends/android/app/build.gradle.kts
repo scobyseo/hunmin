@@ -118,14 +118,26 @@ internal fun createOfferRecordIntegration(dir: File, enabled: Boolean): OfferRec
     val writer = OfferRecordWriter(dir, enabled)
     val executor = Executors.newSingleThreadExecutor()
     val ingestHandle = longArrayOf(0L)
+    var ingestModel = ""
     val sink: (List<OfferRecord>) -> Boolean = { records ->
         val task = java.util.concurrent.Callable<Boolean> {
+            val model = ingestModelVersion(records)
+            if (model.isEmpty()) return@Callable false
+            if (ingestHandle[0] != 0L && ingestModel != model) {
+                OfferIngestJni.free(ingestHandle[0])
+                ingestHandle[0] = 0L
+            }
             if (ingestHandle[0] == 0L) {
                 val key = writer.keyForIngest() ?: return@Callable false
-                ingestHandle[0] = OfferIngestJni.open(dir.absolutePath, "fe25-personal/1", key)
+                try {
+                    ingestHandle[0] = OfferIngestJni.open(dir.absolutePath, model, key)
+                } finally {
+                    key.fill(0)
+                }
                 if (ingestHandle[0] == 0L) return@Callable false
                 if (OfferIngestJni.load(ingestHandle[0], System.currentTimeMillis().toULong()) < 0)
                     return@Callable false
+                ingestModel = model
             }
             if (OfferIngestJni.round(ingestHandle[0], records.toTypedArray()) != 0)
                 return@Callable false

@@ -98,12 +98,12 @@ int hunmin_offer_select(hunmin_offer_session *s, uint64_t seq, uint64_t sd_ms);
 int hunmin_offer_settle(hunmin_offer_session *s, uint64_t seq, int outcome,
                         uint64_t dt_ms, uint64_t sd_ms,
                         const char *final_word_utf8);
-/* A newer offer round (or session end/window close) is a boundary for the
- * pending round: selected-uncommitted becomes kept (sd preserved);
- * unselected becomes retyped when `final_word_utf8` differs from the offered
- * typed word, else dismissed. Passing NULL treats an unobserved final word as
- * unknown (never dismissed). Writing a new oid implicitly settles the
- * previous round as unknown (selected preserving sd). */
+/* Explicit word boundary for the pending round: selected-uncommitted becomes
+ * kept (sd preserved); unselected becomes retyped when `final_word_utf8`
+ * differs from the offered typed word, else dismissed. Passing NULL treats an
+ * unobserved final word as unknown (never dismissed). Automatic new-round /
+ * session-end settlement uses unknown for both selected and unselected (see
+ * DESIGN-OFFER-RECORD §467.2), never kept. */
 int hunmin_offer_session_round_boundary(hunmin_offer_session *s,
                                         const char *final_word_utf8);
 /* Session end/unload (trigger 7): settle any pending current round as unknown

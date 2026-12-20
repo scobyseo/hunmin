@@ -26,6 +26,10 @@ hunmin_offer_engine_sink_ctx *hunmin_offer_engine_sink_new(
 void hunmin_offer_engine_sink_free(hunmin_offer_engine_sink_ctx *ctx);
 const hunmin_offer_engine_sink *hunmin_offer_engine_sink_interface(
     hunmin_offer_engine_sink_ctx *ctx);
+/* Drop the cached state handle after a session reset (the ring/key/state
+ * files were deleted); the next ingest reloads from disk so a fresh seq-1
+ * round is not skipped as already consumed. Returns 0 or -1. */
+int hunmin_offer_engine_sink_reset(hunmin_offer_engine_sink_ctx *ctx);
 
 #ifdef __cplusplus
 }

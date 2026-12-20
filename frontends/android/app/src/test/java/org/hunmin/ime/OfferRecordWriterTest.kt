@@ -894,4 +894,75 @@ class OfferRecordWriterTest {
         }
     }
 
+    @Test fun keyIsAvailableToSinkBeforeAnyWriteInThisProcess() {
+        TraceSession.begin()
+        val dir = tempDir("offer-key-before-write")
+        try {
+            val w1 = OfferRecordWriter(dir, true)
+            val r = w1.write(freshInput(oid = 81u))
+            assertTrue(r.ok)
+            assertEquals(0, w1.select(r.seq, 20u))
+            assertEquals(0, w1.settle(r.seq, "kept", 100u, 20u, null))
+            // A fresh writer instance has never called write() but has a key
+            // and a final ring left by the previous process.
+            val w2 = OfferRecordWriter(dir, true)
+            var delivered = 0
+            var keyPresent = false
+            assertEquals(0, w2.ingest { recs ->
+                delivered += recs.size
+                keyPresent = w2.keyForIngest()?.isNotEmpty() == true
+                true
+            })
+            assertTrue(keyPresent)
+            assertTrue(delivered > 0)
+        } finally {
+            dir.deleteRecursively()
+            TraceSession.end()
+        }
+    }
+
+    @Test fun queueChecksWriterResultEpochConsistency() {
+        val dir = tempDir("offer-epoch-mismatch")
+        try {
+            val manual = ManualExecutor()
+            val w = OfferRecordWriter(dir, true)
+            val q = OfferCommandQueue(w, manual)
+            val h = q.offerRound(91uL, 1_000_000uL, 1_797_768_000_000uL,
+                listOf(completionInput(91uL)))
+            assertNotNull(h)
+            // A direct reset advances the writer epoch behind the queue's back.
+            assertTrue(w.reset(0uL))
+            manual.drain()
+            assertTrue(h!!.failed)
+            assertEquals(0L, h.seqs[0])
+            assertTrue(q.failedCommands >= 1)
+        } finally {
+            dir.deleteRecursively()
+            TraceSession.end()
+        }
+    }
+
+    @Test fun ingestModelVersionComesFromSettledRecordMv() {
+        val key = ByteArray(32) { (it * 3 + 1).toByte() }
+        val rec = OfferRecordWriter.buildRecord(key,
+            freshInput().copy(seq = 1uL, mv = "rules-9", oid = 99uL,
+                dt = ULong.MAX_VALUE))
+        assertEquals("rules-9", ingestModelVersion(listOf(rec)))
+        assertEquals("", ingestModelVersion(emptyList()))
+    }
+
+    @Test fun jniFieldExportNameAndProguardKeepAreStable() {
+        val method = OfferRecord::class.java.methods.firstOrNull {
+            it.name == "toIngestFields"
+        }
+        assertNotNull(method)
+        assertTrue(method!!.returnType == Array<String>::class.java)
+        assertTrue(OfferRecord::class.java.methods.none {
+            it.name.startsWith("toIngestFields\$")
+        })
+        val root = System.getenv("HUNMIN_REPO_ROOT") ?: "../../../.."
+        val rules = File(root, "frontends/android/app/proguard-rules.pro").readText()
+        assertTrue(rules.contains("-keep class org.hunmin.ime.OfferRecord"))
+    }
+
 }

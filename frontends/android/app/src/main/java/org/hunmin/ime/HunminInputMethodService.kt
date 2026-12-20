@@ -162,7 +162,7 @@ class HunminInputMethodService : InputMethodService() {
          *  an int so the pure decision is JVM-testable (FE25 secure fields). */
         const val FLAG_NO_PERSONALIZED_LEARNING = 0x01000000
 
-        /** FE25 60 s ingest timer while the runtime is alive (service handler). */
+        /** FE25 15 s ingest timer while the runtime is alive (service handler). */
         const val OFFER_INGEST_TIMER_MS = 15_000L
 
         internal fun shouldOfferTimerRun(enabled: Boolean, secureEditor: Boolean): Boolean =

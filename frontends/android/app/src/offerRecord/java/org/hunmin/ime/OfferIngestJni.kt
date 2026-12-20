@@ -7,6 +7,9 @@
  */
 package org.hunmin.ime
 
+internal fun ingestModelVersion(records: List<OfferRecord>): String =
+    records.firstOrNull()?.mv ?: ""
+
 internal object OfferIngestJni {
     @JvmStatic external fun nativeOfferIngestOpen(
         dir: String, model: String?, key: ByteArray,

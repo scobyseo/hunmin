@@ -41,6 +41,12 @@ def main(argv):
     if S.key_id_hex(key) != data["key_id_hex"]:
         print("FAIL: key_id", file=sys.stderr)
         return 1
+    for v in data.get("nf_vectors", []):
+        inp = bytes.fromhex(v["input_hex"])
+        exp = bytes.fromhex(v["expected_hex"])
+        if S.nf_bytes(inp) != exp or S.nf_bytes(exp) != exp:
+            print(f"FAIL: Python nf vector {v['name']} differs", file=sys.stderr)
+            return 1
     for c in data["cases"]:
         line = S.encode_input(c["input"], key)
         if line != c["expect"]:

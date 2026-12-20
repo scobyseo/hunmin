@@ -78,6 +78,11 @@ struct offer_state {
     st_word words[OFFER_STATE_WORDS];
     st_prefix prefixes[OFFER_STATE_PREFIXES];
     st_mru mru[OFFER_STATE_MRU];
+    /* Cached sorted view of the MRU table (not persisted; invalidated on
+     * mutation). Keeps provider enumeration O(1) after the first query. */
+    int mru_cache_valid;
+    uint32_t mru_cache_n;
+    st_mru mru_sorted[OFFER_STATE_MRU];
     st_key keys[OFFER_STATE_KEYS];
     st_calib cal[OFFER_STATE_CALIBRATION];
     uint8_t window[OFFER_STATE_WINDOW][OFFER_STATE_WINDOW_BYTES];
@@ -385,6 +390,8 @@ int offer_state_decode(const uint8_t in[OFFER_STATE_FILE_BYTES],
     }
     for (int i = 0; i < OFFER_STATE_WINDOW; i++)
         memcpy(st->window[i], in + 265216 + (size_t)i * 8, 8);
+    st->mru_cache_valid = 0;
+    st->mru_cache_n = 0;
     return 0;
 }
 
@@ -393,6 +400,8 @@ static void clear_tables(offer_state *st) {
     memset(st->words, 0, sizeof st->words);
     memset(st->prefixes, 0, sizeof st->prefixes);
     memset(st->mru, 0, sizeof st->mru);
+    st->mru_cache_valid = 0;
+    st->mru_cache_n = 0;
     memset(st->keys, 0, sizeof st->keys);
     memset(st->cal, 0, sizeof st->cal);
     memset(st->window, 0, sizeof st->window);
@@ -709,6 +718,7 @@ static void update_prefix(offer_state *st, const uint8_t hash[16],
 
 static void push_mru(offer_state *st, const uint8_t hash[16],
                      uint64_t seq) {
+    st->mru_cache_valid = 0;
     int free_idx = -1;
     for (int i = 0; i < OFFER_STATE_MRU; i++) {
         if (memcmp(st->mru[i].hash, hash, 16) == 0 && st->mru[i].last_seq != 0) {
@@ -1177,43 +1187,54 @@ int32_t offer_state_calibration(const offer_state *st,
                           now_wall_ms);
 }
 
-uint32_t offer_state_mru_count(const offer_state *st) {
-    if (!st) return 0;
+static void ensure_mru_cache(offer_state *st) {
+    if (!st || st->mru_cache_valid) return;
     uint32_t n = 0;
     for (int i = 0; i < OFFER_STATE_MRU; i++) {
         if (st->mru[i].last_seq != 0 && !bytes_all_zero(st->mru[i].hash, 16))
-            n++;
+            st->mru_sorted[n++] = st->mru[i];
     }
-    return n;
+    /* Most recent first; ties retain table order (stable). */
+    for (uint32_t a = 1; a < n; a++) {
+        st_mru key = st->mru_sorted[a];
+        uint32_t b = a;
+        while (b > 0 && st->mru_sorted[b - 1].last_seq < key.last_seq) {
+            st->mru_sorted[b] = st->mru_sorted[b - 1];
+            b--;
+        }
+        st->mru_sorted[b] = key;
+    }
+    st->mru_cache_n = n;
+    st->mru_cache_valid = 1;
+}
+
+uint32_t offer_state_mru_count(const offer_state *st) {
+    if (!st) return 0;
+    ensure_mru_cache((offer_state *)st);
+    return st->mru_cache_n;
 }
 
 int offer_state_mru_at(const offer_state *st, uint32_t i,
                        uint8_t hash[16], uint64_t *last_seq) {
     if (!st || !hash) return 0;
-    int idx_list[OFFER_STATE_MRU];
-    uint32_t n = 0;
-    for (int k = 0; k < OFFER_STATE_MRU; k++) {
-        if (st->mru[k].last_seq != 0 &&
-            !bytes_all_zero(st->mru[k].hash, 16))
-            idx_list[n++] = k;
-    }
-    if (i >= n) return 0;
-    /* Most recent first; ties keep table order (stable insertion sort). */
-    for (uint32_t a = 1; a < n; a++) {
-        int key = idx_list[a];
-        uint32_t b = a;
-        while (b > 0 &&
-               (st->mru[idx_list[b - 1]].last_seq < st->mru[key].last_seq ||
-                (st->mru[idx_list[b - 1]].last_seq == st->mru[key].last_seq &&
-                 idx_list[b - 1] > key))) {
-            idx_list[b] = idx_list[b - 1];
-            b--;
-        }
-        idx_list[b] = key;
-    }
-    memcpy(hash, st->mru[idx_list[i]].hash, 16);
-    if (last_seq) *last_seq = st->mru[idx_list[i]].last_seq;
+    ensure_mru_cache((offer_state *)st);
+    if (i >= st->mru_cache_n) return 0;
+    memcpy(hash, st->mru_sorted[i].hash, 16);
+    if (last_seq) *last_seq = st->mru_sorted[i].last_seq;
     return 1;
+}
+
+uint32_t offer_state_mru_snapshot(const offer_state *st,
+                                  offer_state_mru_entry *out, uint32_t cap) {
+    if (!st) return 0;
+    ensure_mru_cache((offer_state *)st);
+    if (!out || cap == 0) return 0;
+    uint32_t n = st->mru_cache_n < cap ? st->mru_cache_n : cap;
+    for (uint32_t i = 0; i < n; i++) {
+        memcpy(out[i].hash, st->mru_sorted[i].hash, 16);
+        out[i].last_seq = st->mru_sorted[i].last_seq;
+    }
+    return n;
 }
 
 uint64_t offer_state_state_version(const offer_state *st) {

@@ -53,6 +53,7 @@ def main(argv=None):
     if build.is_dir():
         targets = []
         for pat in ("libhunmin*.dll", "libhunmin*.so*", "libhunmin*.a",
+                    "libhunjni*.dll", "libhunjni*.so*", "libhunjni*.a",
                     "hunmin-tsf*.dll", "libhunmin_tsf*", "hunmin_addon*.so",
                     "hunmin-ibus*"):
             targets.extend(sorted(build.glob(pat)))
@@ -84,9 +85,12 @@ def main(argv=None):
                 try:
                     with zipfile.ZipFile(apk) as zf:
                         for name in zf.namelist():
-                            if name.endswith(".dex"):
+                            if name.endswith(".dex") or name.endswith(".so"):
                                 scan_bytes(f"{apk.name}:{name}", zf.read(name), problems)
                                 scanned += 1
+                            if (name.startswith("assets/data/candidate/") or
+                                    "/candidate/" in name):
+                                problems.append(f"{apk.name}: contains candidate data asset {name}")
                 except zipfile.BadZipFile:
                     problems.append(f"{apk.name}: not a zip APK")
     if args.android_classes or args.android_apk_dir:

@@ -899,6 +899,48 @@ static void test_insertion_calibration_and_mru_enumeration(void) {
     offer_state_free(st);
 }
 
+
+static void test_mru_enumeration_latency_and_snapshot(void) {
+    const char *dir = new_dir();
+    uint8_t key[32];
+    for (int i = 0; i < 32; i++) key[i] = (uint8_t)(i + 91);
+    offer_state *st = offer_state_new(dir, key, "m1");
+    CHECK(offer_state_load(st, 1000) == HUNMIN_OFFER_STATE_FRESH,
+          "fresh mru latency state");
+    hunmin_offer_record r;
+    for (int i = 0; i < 512; i++) {
+        make_rec(&r, (uint64_t)(i + 1), "kept", 0, 0, 0);
+        /* distinct 16-byte hash per word */
+        uint8_t h[16];
+        memset(h, 0, sizeof h);
+        h[0] = (uint8_t)i;
+        h[1] = (uint8_t)(i >> 8);
+        h[2] = 0xA5;
+        hex_fill(r.oh, 0);
+        for (int b = 0; b < 16; b++)
+            snprintf(r.oh + b * 2, 3, "%02x", h[b]);
+        hex_fill(r.th, (uint8_t)(i ^ 0x55));
+        CHECK(offer_state_ingest_round(st, &r, 1) == 0, "mru ingest %d", i);
+    }
+    CHECK(offer_state_mru_count(st) == 512, "mru count 512");
+    clock_t t0 = clock();
+    uint8_t h[16];
+    uint64_t last_seq = 0;
+    for (int i = 0; i < 512; i++)
+        CHECK(offer_state_mru_at(st, (uint32_t)i, h, &last_seq) == 1,
+              "mru at %d", i);
+    double ms = (double)(clock() - t0) * 1000.0 / (double)CLOCKS_PER_SEC;
+    CHECK(ms < 5.0, "mru_at 512-loop took %.2f ms (cached O(1) expected)", ms);
+    offer_state_mru_entry entries[4];
+    CHECK(offer_state_mru_snapshot(st, entries, 4) == 4, "mru snapshot cap");
+    CHECK(entries[0].last_seq == 512 && entries[3].last_seq == 509,
+          "mru snapshot recent-first %llu/%llu",
+          (unsigned long long)entries[0].last_seq,
+          (unsigned long long)entries[3].last_seq);
+    CHECK(offer_state_mru_at(st, 512, h, &last_seq) == 0, "mru out of range");
+    offer_state_free(st);
+}
+
 int main(void) {
     test_layout_and_no_raw_text();
     test_ingest_labels_and_window();
@@ -907,6 +949,7 @@ int main(void) {
     test_caps_eviction_and_keys();
     test_invalid_newer_key_model_corrupt();
     test_insertion_calibration_and_mru_enumeration();
+    test_mru_enumeration_latency_and_snapshot();
     cleanup_dirs();
     if (fails) {
         fprintf(stderr, "offer-state-test: %d failure(s)\n", fails);
