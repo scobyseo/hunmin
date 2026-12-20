@@ -7,7 +7,7 @@
 #define FCITX5_HUNMIN_ADAPTER_H_
 
 #include "config.h"
-#include "offer_timer.h"
+#include "suggestion_timer.h"
 #include <fcitx/addonfactory.h>
 #include <fcitx/addonmanager.h>
 #include <fcitx/inputmethodengine.h>

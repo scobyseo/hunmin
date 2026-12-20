@@ -7,7 +7,7 @@
  *
  * The gap this closes: docs/TESTING.md's "layout picker rows" row said no test
  * asserted what the picker offers. The widgets are presentation, so what is worth
- * asserting is not their pixels but what they OFFER and what they WRITE — the
+ * asserting is not their pixels but what they SUGGEST and what they WRITE — the
  * layout list (which comes from the core, not from a copy), the commit-unit pair,
  * the key row's add/remove/refuse behaviour, and that a change lands in the store.
  *
@@ -116,7 +116,7 @@ class SettingsUiTest : public ::testing::Test {
 /* The picker is a VIEW of the core's list, both halves of it. A hardcoded list
  * would pass a "not empty" assertion and still be wrong the day a layout lands
  * (invariant I11 guards the code shape; this asserts the rows). */
-TEST_F(SettingsUiTest, ThePickersOfferExactlyTheCoresLayouts) {
+TEST_F(SettingsUiTest, ThePickersSuggestExactlyTheCoresLayouts) {
     for (const char *mode : {"hangul", "latin"}) {
         const auto expected = CoreLayouts(mode);
         ASSERT_FALSE(expected.empty()) << "no " << mode << " layout loaded from HUNMIN_DATA_PATH";
@@ -145,7 +145,7 @@ TEST_F(SettingsUiTest, TheActiveRowsComeFromTheStore) {
 
 /* The commit-unit picker offers the schema's two values and nothing else — the
  * pair is what makes it a preference rather than a free-form field. */
-TEST_F(SettingsUiTest, TheCommitPickerOffersTheSchemasTwoValues) {
+TEST_F(SettingsUiTest, TheCommitPickerSuggestsTheSchemasTwoValues) {
     const auto rows = ComboRows(hunmin_ibus_ui_commit_combo(ui_));
     EXPECT_EQ(rows, (std::vector<std::string>{"word", "syllable"}));
 }
@@ -159,28 +159,28 @@ TEST_F(SettingsUiTest, TheAutoswitchRowFollowsTheDataGate) {
 
 /* Capture: one entry per chord, a duplicate is a no-op, and the two grammar
  * corners are refused — the same validator the engine applies to a stored value. */
-TEST_F(SettingsUiTest, OfferingAKeyAppendsOnceAndRefusesWhatCannotFire) {
+TEST_F(SettingsUiTest, SuggestingAKeyAppendsOnceAndRefusesWhatCannotFire) {
     /* Start from an empty row: the default already holds Hangul, and a duplicate
      * is the case asserted further down. */
     const gchar *empty[] = {nullptr};
     ASSERT_TRUE(g_settings_set_strv(gs_, "switch-keys", empty));
     hunmin_ibus_ui_refresh(ui_);
     const size_t before = StoredKeys().size();
-    EXPECT_EQ(hunmin_ibus_ui_offer_key(ui_, IBUS_KEY_Hangul, 0), 1);
+    EXPECT_EQ(hunmin_ibus_ui_suggestion_key(ui_, IBUS_KEY_Hangul, 0), 1);
     EXPECT_EQ(KeyRows(), before + 1);
 
     /* Same chord again: no second row, because two rows matching one event are
      * indistinguishable in the list. */
-    EXPECT_EQ(hunmin_ibus_ui_offer_key(ui_, IBUS_KEY_Hangul, 0), 0);
+    EXPECT_EQ(hunmin_ibus_ui_suggestion_key(ui_, IBUS_KEY_Hangul, 0), 0);
     EXPECT_EQ(KeyRows(), before + 1);
 
     /* A chord that carries Shift is a different entry. */
-    EXPECT_EQ(hunmin_ibus_ui_offer_key(ui_, IBUS_KEY_Hangul, GDK_SHIFT_MASK), 1);
+    EXPECT_EQ(hunmin_ibus_ui_suggestion_key(ui_, IBUS_KEY_Hangul, GDK_SHIFT_MASK), 1);
     EXPECT_EQ(KeyRows(), before + 2);
 
     /* Release can never fire in this engine, and Meta trips IBus's parser: both
      * are refused, and neither grows the list. */
-    EXPECT_EQ(hunmin_ibus_ui_offer_key(ui_, 0, 0), 0);
+    EXPECT_EQ(hunmin_ibus_ui_suggestion_key(ui_, 0, 0), 0);
     const auto keys = StoredKeys();
     EXPECT_NE(std::find(keys.begin(), keys.end(), "Hangul"), keys.end());
     EXPECT_NE(std::find(keys.begin(), keys.end(), "Shift+Hangul"), keys.end());
@@ -189,7 +189,7 @@ TEST_F(SettingsUiTest, OfferingAKeyAppendsOnceAndRefusesWhatCannotFire) {
 /* Removing a row writes the shortened list, so the window and the engine agree
  * about what is stored. */
 TEST_F(SettingsUiTest, RemovingAKeyWritesTheShortenedList) {
-    ASSERT_EQ(hunmin_ibus_ui_offer_key(ui_, IBUS_KEY_Hangul_Hanja, 0), 1);
+    ASSERT_EQ(hunmin_ibus_ui_suggestion_key(ui_, IBUS_KEY_Hangul_Hanja, 0), 1);
     const auto keys = StoredKeys();
     ASSERT_GE(keys.size(), 2u);
     const size_t before = keys.size();

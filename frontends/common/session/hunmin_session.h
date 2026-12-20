@@ -6,8 +6,8 @@
  *
  * Owns a 20-char UTC `started` id (YYYY-MM-DDTHH:MM:SSZ) and one 64-bit
  * monotonic microsecond origin per process, independent of HUNMIN_TRACE.
- * trace_session and offer_session both adopt this object, so a key log that
- * opens after an offer round still carries the same id and timeline.
+ * trace_session and suggestion_session both adopt this object, so a key log that
+ * opens after a suggestion round still carries the same id and timeline.
  */
 #ifndef HUNMIN_SESSION_H
 #define HUNMIN_SESSION_H

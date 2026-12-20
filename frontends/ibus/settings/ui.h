@@ -29,7 +29,7 @@
 
 /*
  * The window's widgets, separated from main() so a tier-D2 case can build them
- * and assert what they OFFER — which layouts, which commit units, which keys,
+ * and assert what they SUGGEST — which layouts, which commit units, which keys,
  * and what the store says after a change. GTK needs a display, so the case runs
  * under xvfb-run and skips (77) where none can be opened.
  *
@@ -58,7 +58,7 @@ GtkWidget *hunmin_ibus_ui_keys_list(hunmin_ibus_ui *ui);
 /* The capture path without a dialog: returns the number of entries added (0 for a
  * duplicate, a refused key, or a key with no keyval). `gdk_state` is the GTK
  * modifier state, which is what a real key event carries. */
-int hunmin_ibus_ui_offer_key(hunmin_ibus_ui *ui, guint keyval, guint gdk_state);
+int hunmin_ibus_ui_suggestion_key(hunmin_ibus_ui *ui, guint keyval, guint gdk_state);
 
 /* Drop the entry at `index` from the store, as its row's button does. */
 void hunmin_ibus_ui_remove_key_at(hunmin_ibus_ui *ui, guint index);
