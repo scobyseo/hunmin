@@ -81,4 +81,11 @@ object TraceSession {
         val origin = originNanos
         return if (origin < 0L) -1L else (System.nanoTime() - origin) / 1_000_000
     }
+
+    /** Microseconds since the session opened (the offer record's 64-bit
+     *  monotonic origin; floor-divided to ms where a record needs ms). */
+    fun nowUs(): Long {
+        val origin = originNanos
+        return if (origin < 0L) -1L else (System.nanoTime() - origin) / 1_000
+    }
 }

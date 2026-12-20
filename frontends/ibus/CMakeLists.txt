@@ -23,7 +23,10 @@ target_include_directories(hunmin_ibus_store PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/
 pkg_check_modules(GIO QUIET IMPORTED_TARGET GLOBAL gio-2.0)
 target_link_libraries(hunmin_ibus_store PUBLIC PkgConfig::IBUS PkgConfig::GIO)
 
-add_library(hunmin_ibus_engine STATIC src/hunmin_engine.c src/settings.c)
+add_library(hunmin_ibus_engine STATIC src/hunmin_engine.c src/settings.c
+    ${CMAKE_SOURCE_DIR}/frontends/common/session/hunmin_session.c)
+target_include_directories(hunmin_ibus_engine PRIVATE
+    ${CMAKE_SOURCE_DIR}/frontends/common/session)
 # The pure editor-hint contract comes from libhunmin via hunmin_ibus_state's
 # PUBLIC link; no frontend-local include directory is needed.
 target_link_libraries(hunmin_ibus_engine PUBLIC hunmin_ibus_state hunmin_ibus_store PkgConfig::IBUS)
@@ -57,6 +60,22 @@ endif()
 # engine by default: no sink and no getenv on the key path unless opted in.
 # The same option name the fcitx5 and TSF frontends use.
 option(HUNMIN_TRACE "Build the opt-in personal key-log sink" OFF)
+option(HUNMIN_OFFER_RECORD "Build the FE25 candidate offer record" OFF)
+if(HUNMIN_OFFER_RECORD)
+  target_sources(hunmin_ibus_engine PRIVATE
+      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_schema.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_key.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_ring.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_crypto.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_hook.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/trace/offer_timer.c)
+  target_include_directories(hunmin_ibus_engine PRIVATE
+      ${CMAKE_SOURCE_DIR}/frontends/common/offer
+      ${CMAKE_SOURCE_DIR}/frontends/common/session
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/trace)
+  target_compile_definitions(hunmin_ibus_engine PRIVATE HUNMIN_OFFER_RECORD=1)
+endif()
 if(HUNMIN_TRACE)
   # trace/ is opt-in measurement infrastructure: it carries the TRACK-autoswitch-improvement-1 sink and
   # is not part of the shipped adapter's 1000-line budget (the invariant check

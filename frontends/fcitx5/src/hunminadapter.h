@@ -7,6 +7,7 @@
 #define FCITX5_HUNMIN_ADAPTER_H_
 
 #include "config.h"
+#include "offer_timer.h"
 #include <fcitx/addonfactory.h>
 #include <fcitx/addonmanager.h>
 #include <fcitx/inputmethodengine.h>
@@ -21,6 +22,7 @@ class HunminState;
 class HunminAdapter : public InputMethodEngine {
 public:
     explicit HunminAdapter(Instance *instance);
+    ~HunminAdapter() override;
 
     void activate(const fcitx::InputMethodEntry &, fcitx::InputContextEvent &) override;
     void deactivate(const fcitx::InputMethodEntry &entry, fcitx::InputContextEvent &event) override;

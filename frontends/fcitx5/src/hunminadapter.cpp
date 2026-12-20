@@ -10,6 +10,9 @@
 #include "hunminadapter.h"
 #include "languagekey.h"
 #include <hunmin/editor_hint.h>
+#ifdef HUNMIN_OFFER_RECORD
+#include "../../common/offer/offer_hook.h"
+#endif
 #include <cstdlib>
 #include <cstring>
 #include <fcitx-config/iniparser.h>
@@ -1021,6 +1024,7 @@ void HunminAdapter::specialPerform(void * /*user*/, hunmin_special_function fn) 
      * the chord at all; the actual switch is inside libhunmin. */
 }
 
+HunminAdapter::~HunminAdapter() { HUNMIN_FCITX_OFFER_TIMER_SYNC(instance_, false); }
 HunminAdapter::HunminAdapter(Instance *instance) : instance_(instance), factory_([this](InputContext &ic) { return new HunminState(this, &ic); }) {
     // Data path: HUNMIN_DATA_PATH first (tests, source trees), then the
     // installed share/hunmin default.
@@ -1137,6 +1141,7 @@ void HunminAdapter::activate(const InputMethodEntry &, InputContextEvent &event)
     if (auto *state = event.inputContext()->propertyFor(&factory_)) {
         state->reset();
     }
+    HUNMIN_FCITX_OFFER_TIMER_SYNC(instance_, hunmin_offer_frontend_enabled());
 }
 
 void HunminAdapter::deactivate(const InputMethodEntry &entry, InputContextEvent &event) { reset(entry, event); }
@@ -1148,6 +1153,11 @@ void HunminAdapter::keyEvent(const InputMethodEntry &entry, KeyEvent &keyEvent) 
     auto *state = keyEvent.inputContext()->propertyFor(&factory_);
     if (hunmin_editor_hint_should_bypass_engine(
             editorHintForCapabilities(keyEvent.inputContext()->capabilityFlags()))) {
+#ifdef HUNMIN_OFFER_RECORD
+        /* FE25: entering a secure field settles any pending non-secure offer
+         * as unknown before suppressing; no candidate logic lives here. */
+        hunmin_offer_frontend_set_secure(1); HUNMIN_FCITX_OFFER_TIMER_SYNC(instance_, false);
+#endif
         /* HINT-engine-role's platform-local half: drop the word in flight SILENTLY (flush
          * would commit Hangul into a password the person must type in Latin),
          * clear any candidate window that belonged to it, and decline the key
@@ -1158,6 +1168,9 @@ void HunminAdapter::keyEvent(const InputMethodEntry &entry, KeyEvent &keyEvent) 
         }
         return;
     }
+#ifdef HUNMIN_OFFER_RECORD
+    hunmin_offer_frontend_set_secure(0); HUNMIN_FCITX_OFFER_TIMER_SYNC(instance_, hunmin_offer_frontend_enabled());
+#endif
     state->keyEvent(layoutFor(entry), keyEvent);
 }
 
@@ -1172,6 +1185,9 @@ std::string HunminAdapter::layoutFor(const InputMethodEntry &entry) const {
 }
 
 void HunminAdapter::reset(const InputMethodEntry &, InputContextEvent &event) {
+#ifdef HUNMIN_OFFER_RECORD
+    hunmin_offer_frontend_set_secure(0); HUNMIN_FCITX_OFFER_TIMER_SYNC(instance_, hunmin_offer_frontend_enabled());
+#endif
     if (auto *state = event.inputContext()->propertyFor(&factory_)) {
         state->flush(); // composing text is not lost on focus change
         state->reset();

@@ -158,6 +158,20 @@ class HunminInputMethodService : InputMethodService() {
         internal fun isSecureEditorInputType(inputType: Int): Boolean =
             bypassComposition(hintForInputType(inputType))
 
+        /** EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING (API 24+); spelled as
+         *  an int so the pure decision is JVM-testable (FE25 secure fields). */
+        const val FLAG_NO_PERSONALIZED_LEARNING = 0x01000000
+
+        /** FE25 60 s ingest timer while the runtime is alive (service handler). */
+        const val OFFER_INGEST_TIMER_MS = 60_000L
+
+        internal fun shouldOfferTimerRun(enabled: Boolean, secureEditor: Boolean): Boolean =
+            enabled && !secureEditor
+
+        internal fun isSecureEditorInfo(inputType: Int, imeOptions: Int): Boolean =
+            isSecureEditorInputType(inputType) ||
+                (imeOptions and FLAG_NO_PERSONALIZED_LEARNING) != 0
+
         /**
          * The layout to start in. Matches the fcitx5 addon's default so the two
          * frontends agree on what an unconfigured install types.
@@ -208,6 +222,37 @@ class HunminInputMethodService : InputMethodService() {
 
     /** One engine per InputConnection; rebuilt on every onStartInput. */
     private var engine: HunminAdapter? = null
+
+    /** FE25 shared offer-record hook; created lazily only when opt-in is on.
+     *  The generated wiring is null when the build flag is OFF, so default
+     *  builds carry no writer class/markers. */
+    private var offerWriter: OfferRecordIntegration? = null
+    private val offerHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val offerTimer = object : Runnable {
+        override fun run() {
+            offerWriter?.timerTick()
+            if (shouldOfferTimerRun(offerWriter != null, isSecureEditor))
+                offerHandler.postDelayed(this, OFFER_INGEST_TIMER_MS)
+        }
+    }
+
+    /** Secure-field transition and 60 s timer for the offer record. */
+    private fun syncOfferRecordHook() {
+        val enabled = HunminOfferBuildFlag.ENABLED &&
+            getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getBoolean(HunminPrefs.OFFER_RECORD_ENABLED, false)
+        offerHandler.removeCallbacks(offerTimer)
+        if (!enabled) {
+            offerWriter?.shutdown()
+            offerWriter = null
+            return
+        }
+        val writer = offerWriter ?: createOfferRecordIntegration(filesDir, true)
+            ?.also { offerWriter = it }
+        writer?.setSecureField(isSecureEditor)
+        if (shouldOfferTimerRun(writer != null, isSecureEditor))
+            offerHandler.postDelayed(offerTimer, OFFER_INGEST_TIMER_MS)
+    }
 
     /**
      * The soft keypad (issue #299), or null before onCreateInputView. Its
@@ -486,6 +531,9 @@ class HunminInputMethodService : InputMethodService() {
     }
 
     override fun onDestroy() {
+        offerHandler.removeCallbacks(offerTimer)
+        offerWriter?.shutdown()
+        offerWriter = null
         // Close both sinks before anything else. A trace the person still wants
         // is not lost: TraceToggleReceiver stored the case label, so the next
         // service creation resumes it (appending) — see resumeTraceIfEnabled().
@@ -518,10 +566,11 @@ class HunminInputMethodService : InputMethodService() {
         // same shared hint rather than re-deriving the answer.
         val wasSecure = isSecureEditor
         currentHint = hintForInputType(info?.inputType ?: 0)
-        isSecureEditor = bypassComposition(currentHint)
+        isSecureEditor = isSecureEditorInfo(info?.inputType ?: 0, info?.imeOptions ?: 0)
         if (isSecureEditor != wasSecure) {
             Log.i(TAG, "hunmin: hint=$currentHint secure editor=$isSecureEditor")
         }
+        syncOfferRecordHook()
         engine?.close()
         latinEngine?.close()
         /* The hangul adapter carries TWO slots (FE7): the layer performs the
@@ -599,6 +648,8 @@ class HunminInputMethodService : InputMethodService() {
     }
 
     override fun onFinishInput() {
+        offerHandler.removeCallbacks(offerTimer)
+        offerWriter?.ingest()
         engine?.close()
         engine = null
         touchEngine?.close()

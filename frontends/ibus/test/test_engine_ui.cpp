@@ -23,6 +23,9 @@
 
 #include <ibus.h>
 
+#include <unistd.h>
+#include <cstdlib>
+#include <cstring>
 #include <algorithm>
 #include <clocale>
 #include <initializer_list>
@@ -33,6 +36,12 @@ extern "C" {
 #include "hunmin_engine.h"
 #include "hunmin_state.h"
 #include "settings.h"
+#ifdef HUNMIN_OFFER_RECORD
+#include "../../common/offer/offer_hook.h"
+#include "../../common/offer/offer.h"
+#include "../../common/offer/offer_ring.h"
+#include "../../common/session/hunmin_session.h"
+#endif
 }
 
 namespace {
@@ -323,6 +332,83 @@ TEST_F(IbusUiTest, PasswordPurposePurgesSilentlyAndPassesKeysThrough) {
     ASSERT_FALSE(captured_.preedits.empty());
     EXPECT_EQ(captured_.preedits.back().text, "ㄱ");
 }
+
+#ifdef HUNMIN_OFFER_RECORD
+/* FE25 secure-field path through the real IBus set-content-type vfunc: a
+ * selected-uncommitted offer settles as unknown preserving sd, typing in the
+ * secure field adds no record/key, and leaving resumes. */
+TEST_F(IbusUiTest, SecurePurposeSuppressesOfferRecordAndSettlesSelected) {
+    char base[] = "/tmp/hunmin-ibus-offer-XXXXXX";
+    ASSERT_NE(nullptr, mkdtemp(base)) << "cannot create secure test dir";
+    const char *old_enabled = getenv("HUNMIN_OFFER_ENABLED");
+    const char *old_xdg = getenv("XDG_STATE_HOME");
+    const std::string saved_enabled = old_enabled ? old_enabled : "";
+    const std::string saved_xdg = old_xdg ? old_xdg : "";
+    setenv("HUNMIN_OFFER_ENABLED", "1", 1);
+    setenv("XDG_STATE_HOME", base, 1);
+    hunmin_offer_frontend_shutdown();
+    std::string dir = std::string(base) + "/hunmin";
+    hunmin_offer_session *os = hunmin_offer_frontend_session();
+    ASSERT_NE(nullptr, os);
+    ASSERT_TRUE(hunmin_offer_session_enabled(os));
+    hunmin_offer_input in;
+    memset(&in, 0, sizeof in);
+    in.wt = hunmin_session_wall_ms();
+    in.t = 100; in.lat = 800; in.mv = "m1"; in.sf = "physical";
+    in.fe = "ibus"; in.lay = "sin3-p2-basic"; in.mode = "hangul";
+    in.ok = "completion"; in.cause = "none"; in.eu = "none"; in.ei = 255;
+    in.ep = "none"; in.mr = 0xFFFFFFFFu; in.kr = 0xFFFFFFFFu;
+    in.rk = 0; in.on = 1; in.oid = 7; in.shown = 1;
+    in.offered_word = "TESTWORD"; in.typed_word = "TESTWORD";
+    uint64_t seq = 0;
+    ASSERT_EQ(0, hunmin_offer_write(os, &in, &seq));
+    ASSERT_EQ(0, hunmin_offer_select(os, seq, 40));
+    SetContentType(IBUS_INPUT_PURPOSE_PASSWORD, 0);
+    uint8_t key[32], kid[8], slot[OFFER_RING_SLOT_BYTES];
+    ASSERT_EQ(0, offer_key_load(dir.c_str(), key));
+    offer_key_id(key, kid);
+    offer_ring_file rf;
+    ASSERT_EQ(0, offer_ring_file_open(dir.c_str(), 0, &rf));
+    ASSERT_EQ(0, offer_ring_file_read_at(&rf, 256, slot, sizeof slot));
+    offer_ring_file_close(&rf);
+    hunmin_offer_record rec;
+    ASSERT_EQ(1, offer_ring_slot_decode(slot, 0, kid, &rec));
+    EXPECT_STREQ("unknown", rec.oc);
+    EXPECT_EQ(40u, rec.sd);
+    offer_ring_header h;
+    int pos = -1;
+    int recov = 0;
+    offer_ring_file_open(dir.c_str(), 0, &rf);
+    ASSERT_EQ(0, offer_ring_load(&rf, kid, &h, &pos, &recov));
+    offer_ring_file_close(&rf);
+    const uint64_t before = h.write_seq;
+    captured_.preedits.clear();
+    EXPECT_FALSE(Key('s'));
+    EXPECT_TRUE(captured_.preedits.empty());
+    recov = 0;
+    offer_ring_file_open(dir.c_str(), 0, &rf);
+    ASSERT_EQ(0, offer_ring_load(&rf, kid, &h, &pos, &recov));
+    offer_ring_file_close(&rf);
+    EXPECT_EQ(before, h.write_seq) << "secure field must add no offer record";
+    SetContentType(IBUS_INPUT_PURPOSE_FREE_FORM, 0);
+    hunmin_offer_input in2 = in;
+    in2.oid = 8;
+    uint64_t seq2 = 0;
+    EXPECT_EQ(0, hunmin_offer_write(os, &in2, &seq2));
+    EXPECT_EQ(seq + 1, seq2) << "leaving the secure field resumes recording";
+    hunmin_offer_frontend_shutdown();
+    if (old_enabled) setenv("HUNMIN_OFFER_ENABLED", saved_enabled.c_str(), 1);
+    else unsetenv("HUNMIN_OFFER_ENABLED");
+    if (old_xdg) setenv("XDG_STATE_HOME", saved_xdg.c_str(), 1);
+    else unsetenv("XDG_STATE_HOME");
+    for (const char *f : {"offer-key", "offer-ring", "offer.lock"}) {
+        std::string p = dir + "/" + f;
+        remove(p.c_str());
+    }
+    rmdir(dir.c_str());
+    rmdir(base);
+}
+#endif
 
 /* FE13 on this platform: IBus delivers the Han/Eng keyval, so the engine owns
  * the trigger and answers it. The word in flight is delivered on the way. */

@@ -36,10 +36,12 @@ add_executable(testhunminibustracejudged test_trace_judged.cpp
     ../src/hunmin_state.c ../src/trace/trace.c
     ${CMAKE_SOURCE_DIR}/frontends/common/trace/trace_session.c
     ${CMAKE_SOURCE_DIR}/frontends/common/trace/trace_dialect.c
+    ${CMAKE_SOURCE_DIR}/frontends/common/session/hunmin_session.c
     ${CMAKE_SOURCE_DIR}/third_party/cJSON/cJSON.c)
 target_include_directories(testhunminibustracejudged PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src ${CMAKE_CURRENT_SOURCE_DIR}/../src/trace
     ${CMAKE_SOURCE_DIR}/frontends/common/trace
+    ${CMAKE_SOURCE_DIR}/frontends/common/session
     ${CMAKE_SOURCE_DIR}/third_party/cJSON)
 target_compile_definitions(testhunminibustracejudged PRIVATE HUNMIN_TRACE=1)
 target_link_libraries(testhunminibustracejudged PRIVATE GTest::gtest_main hunmin)
@@ -53,6 +55,12 @@ target_link_libraries(testhunminibusui PRIVATE GTest::gtest_main hunmin_ibus_eng
 # The test source has to see the same definition to register that case.
 if(HUNMIN_TRACE)
   target_compile_definitions(testhunminibusui PRIVATE HUNMIN_TRACE=1)
+endif()
+if(HUNMIN_OFFER_RECORD)
+  target_compile_definitions(testhunminibusui PRIVATE HUNMIN_OFFER_RECORD=1)
+  target_include_directories(testhunminibusui PRIVATE
+      ${CMAKE_SOURCE_DIR}/frontends/common/offer
+      ${CMAKE_SOURCE_DIR}/frontends/common/session)
 endif()
 add_test(NAME engine-d2-ibus-ui COMMAND testhunminibusui)
 set_tests_properties(engine-d2-ibus-ui PROPERTIES LABELS "tier-D2"

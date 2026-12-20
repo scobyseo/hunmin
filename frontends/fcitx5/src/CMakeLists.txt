@@ -1,4 +1,8 @@
 add_fcitx5_addon(hunmin_addon hunminadapter.cpp)
+target_sources(hunmin_addon PRIVATE
+    ${CMAKE_SOURCE_DIR}/frontends/common/session/hunmin_session.c)
+target_include_directories(hunmin_addon PRIVATE
+    ${CMAKE_SOURCE_DIR}/frontends/common/session)
 
 # The editor-hint decision is the one core-owned pure contract:
 # libhunmin/include/hunmin/editor_hint.h, reached via the hunmin target below.
@@ -20,6 +24,21 @@ target_compile_definitions(hunmin_addon PRIVATE
 # SHIPPED library emit traces -- which matters because D1/D2/Tier C already
 # dlopen this exact .so, so the traced binary is the shipped one.
 option(HUNMIN_TRACE "Build the addon with the tier-C trace sink" OFF)
+option(HUNMIN_OFFER_RECORD "Build the FE25 candidate offer record" OFF)
+if(HUNMIN_OFFER_RECORD)
+  target_sources(hunmin_addon PRIVATE
+      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_schema.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_key.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_ring.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_crypto.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_hook.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/offer_timer.cpp)
+  target_include_directories(hunmin_addon PRIVATE
+      ${CMAKE_SOURCE_DIR}/frontends/common/offer
+      ${CMAKE_SOURCE_DIR}/frontends/common/session)
+  target_compile_definitions(hunmin_addon PRIVATE HUNMIN_OFFER_RECORD=1)
+endif()
 if(HUNMIN_TRACE)
   # The one C/C++ writer and the one session (issue #374): the bytes and the
   # values, shared with IBus and the TSF TIP. The writer carries a complete

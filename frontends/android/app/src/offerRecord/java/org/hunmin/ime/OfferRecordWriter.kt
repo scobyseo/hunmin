@@ -1,0 +1,1336 @@
+/*
+ * SPDX-License-Identifier: LGPL-2.1-or-later
+ *
+ * OfferRecordWriter — the Android half of the shared candidate offer record
+ * (FE25 / #428, docs/DESIGN-OFFER-RECORD.md).
+ *
+ * One implementation in Kotlin, pinned to the same tests/offer/vector.json as
+ * the shared C writer: canonical record bytes, CRC-32, HMAC-SHA-256 domains,
+ * ring header/slot layout, key lifecycle and stale-safe settlement. It owns no
+ * model logic: ingest only enumerates/validates settled rounds and hands them
+ * to the engine through the callback (JNI in the shipped app).
+ */
+package org.hunmin.ime
+
+import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.nio.channels.FileLock
+import java.security.SecureRandom
+import java.util.zip.CRC32
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+
+internal class OfferFormatException(message: String) : Exception(message)
+
+internal data class OfferRecord(
+    val v: Int = 1,
+    val ki: String,
+    val seq: ULong,
+    val s: String,
+    val wt: ULong,
+    val t: ULong,
+    val dt: ULong,
+    val sd: ULong?,
+    val lat: ULong,
+    val mv: String,
+    val sf: String,
+    val fe: String,
+    val lay: String,
+    val llay: String?,
+    val mode: String,
+    val ok: String,
+    val cause: String,
+    val eu: String,
+    val ei: Int,
+    val ep: String,
+    val ew: Int,
+    val ed: Int,
+    val gm: Int,
+    val fm: Int,
+    val fq: Int,
+    val mr: UInt,
+    val cx: Int,
+    val ec: UInt,
+    val kf: Int,
+    val kr: UInt,
+    val kh: String?,
+    val sc: Int,
+    val rk: Int,
+    val on: Int,
+    val oid: ULong,
+    val shown: Int,
+    val oh: String,
+    val th: String,
+    val ph: String?,
+    val fh: String?,
+    val oc: String,
+)
+
+internal data class OfferInput(
+    val seq: ULong = 0u,
+    val s: String? = null,
+    val wt: ULong = 0u,
+    val t: ULong = 0u,
+    val dt: ULong? = null,
+    val sd: ULong? = null,
+    val lat: ULong = 0u,
+    val mv: String = "",
+    val sf: String = "physical",
+    val fe: String = "android",
+    val lay: String = "dubeolsik",
+    val llay: String? = null,
+    val mode: String = "hangul",
+    val ok: String = "completion",
+    val cause: String = "none",
+    val eu: String = "none",
+    val ei: Int = 255,
+    val ep: String = "none",
+    val ew: Int = 0,
+    val ed: Int = 0,
+    val gm: Int = 0,
+    val fm: Int = 0,
+    val fq: Int = 0,
+    val mr: UInt = 4294967295u,
+    val cx: Int = 0,
+    val ec: UInt = 0u,
+    val kf: Int = 0,
+    val kr: UInt = 4294967295u,
+    val keyLayout: String? = null,
+    val keyCode: Int = 0,
+    val sc: Int = 0,
+    val rk: Int = 0,
+    val on: Int = 1,
+    val oid: ULong = 0u,
+    val shown: Int = 1,
+    val oc: String? = null,
+    val offeredWord: String? = null,
+    val typedWord: String? = null,
+    val prevWord: String? = null,
+    val finalWord: String? = null,
+)
+
+internal class OfferRecordWriter(
+    private val dir: File?,
+    var enabled: Boolean = false,
+) {
+    companion object {
+        const val SCHEMA_VERSION = 1
+        const val MAX_LINE = 1023
+        const val RING_SCHEMA = 1
+        const val HEADER_BYTES = 128
+        const val SLOT_COUNT = 512
+        const val SLOT_BYTES = 1024
+        const val SLOT_DATA = 1023
+        const val FILE_BYTES = 256 + SLOT_COUNT * SLOT_BYTES
+        const val MAX_AGE_MS = 3_600_000UL
+        const val KEY_BYTES = 32
+        const val KEY_FILE = "offer-key"
+        const val RING_FILE = "offer-ring"
+        const val LOCK_FILE = "offer.lock"
+        const val STATE_A = "offer-state-a"
+        const val STATE_B = "offer-state-b"
+
+        // Parsed by tools/offer_schema.py; keep in canonical JSON order.
+        private val OFFER_FIELD_ORDER = listOf(
+            "crc", "v", "ki", "seq", "s", "wt", "t", "dt", "sd", "lat", "mv",
+            "sf", "fe", "lay", "llay", "mode", "ok", "cause", "eu", "ei", "ep",
+            "ew", "ed", "gm", "fm", "fq", "mr", "cx", "ec", "kf", "kr", "kh",
+            "sc", "rk", "on", "oid", "shown", "oh", "th", "ph", "fh", "oc"
+        );
+
+        private val OPTIONAL = setOf("sd", "llay", "kh", "ph", "fh")
+        private val STRING_RE = Regex("^[A-Za-z0-9._:/%+-]+$")
+        private val HEX_RE = Regex("^[0-9a-f]+$")
+        private val SESSION_RE = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+        private const val UINT32_MAX = 4294967295UL
+        private const val UINT64_MAX = ULong.MAX_VALUE
+
+        private val ENUMS = mapOf(
+            "sf" to setOf("physical", "onscreen"),
+            "fe" to setOf("tsf", "fcitx5", "ibus", "android"),
+            "mode" to setOf("hangul", "latin"),
+            "ok" to setOf("completion", "typo"),
+            "cause" to setOf(
+                "none", "physical-neighbour", "transposition-rollover",
+                "rare-key-recall", "omission", "doubling", "onscreen-neighbour",
+                "digit-in-word", "space-in-word", "unknown"
+            ),
+            "eu" to setOf("none", "key", "syllable"),
+            "ep" to setOf("none", "start", "middle", "late"),
+            "oc" to setOf(
+                "pending", "kept", "dismissed", "retyped", "backspace-undone",
+                "not-chosen", "mode-switched", "unknown", "not-shown"
+            ),
+        )
+        private val KNOWN_TYPO_CAUSES = setOf(
+            "physical-neighbour", "transposition-rollover", "rare-key-recall",
+            "omission", "doubling", "onscreen-neighbour", "digit-in-word",
+            "space-in-word"
+        )
+
+        fun hex(bytes: ByteArray): String {
+            val sb = StringBuilder(bytes.size * 2)
+            for (b in bytes) sb.append(String.format("%02x", b.toInt() and 0xFF))
+            return sb.toString()
+        }
+
+        fun unhex(s: String): ByteArray? {
+            if (s.length % 2 != 0) return null
+            val out = ByteArray(s.length / 2)
+            for (i in out.indices) {
+                val hi = Character.digit(s[i * 2], 16)
+                val lo = Character.digit(s[i * 2 + 1], 16)
+                if (hi < 0 || lo < 0) return null
+                out[i] = ((hi shl 4) or lo).toByte()
+            }
+            return out
+        }
+
+        fun crc32(data: ByteArray): UInt {
+            val c = CRC32()
+            c.update(data)
+            return c.value.toUInt()
+        }
+
+        fun zeroize(b: ByteArray) {
+            for (i in b.indices) b[i] = 0
+        }
+
+        fun ctEqual(a: ByteArray, b: ByteArray): Boolean {
+            if (a.size != b.size) return false
+            var d = 0
+            for (i in a.indices) d = d or (a[i].toInt() xor b[i].toInt())
+            return d == 0
+        }
+
+        fun ctEqualText(a: String, b: String): Boolean {
+            if (a.length != b.length) return false
+            var d = 0
+            for (i in a.indices) d = d or (a[i].code xor b[i].code)
+            return d == 0
+        }
+
+        fun hmacSha256(key: ByteArray, message: ByteArray): ByteArray {
+            val mac = Mac.getInstance("HmacSHA256")
+            mac.init(SecretKeySpec(key, "HmacSHA256"))
+            return mac.doFinal(message)
+        }
+
+        fun hmac16Raw(key: ByteArray, message: ByteArray): ByteArray =
+            hmacSha256(key, message).copyOfRange(0, 16)
+
+        fun hmac16(key: ByteArray, domain: String, payload: ByteArray): ByteArray {
+            val label = domain.toByteArray(Charsets.US_ASCII)
+            val msg = ByteArray(label.size + 1 + payload.size)
+            System.arraycopy(label, 0, msg, 0, label.size)
+            msg[label.size] = 0
+            System.arraycopy(payload, 0, msg, label.size + 1, payload.size)
+            return hmac16Raw(key, msg)
+        }
+
+        fun hmac16Hex(key: ByteArray, domain: String, payload: ByteArray): String =
+            hex(hmac16(key, domain, payload))
+
+        fun keyIdBytes(key: ByteArray): ByteArray = hmac16(key, "offer1:key-id", ByteArray(0)).copyOfRange(0, 8)
+        fun keyIdHex(key: ByteArray): String = hex(keyIdBytes(key))
+        fun hashWord(key: ByteArray, word: String): String =
+            hmac16Hex(key, "offer1:word", word.toByteArray(Charsets.UTF_8))
+        fun hashPrefix(key: ByteArray, word: String): String =
+            hmac16Hex(key, "offer1:prefix", word.toByteArray(Charsets.UTF_8))
+        fun hashKey(key: ByteArray, layout: String, code: Int): String {
+            val l = layout.toByteArray(Charsets.UTF_8)
+            val payload = ByteArray(l.size + 3)
+            System.arraycopy(l, 0, payload, 0, l.size)
+            payload[l.size] = 0
+            payload[l.size + 1] = (code and 0xFF).toByte()
+            payload[l.size + 2] = ((code shr 8) and 0xFF).toByte()
+            return hmac16Hex(key, "offer1:key", payload)
+        }
+        fun hashLayout(key: ByteArray, layout: String): ByteArray =
+            hmac16(key, "offer1:layout", layout.toByteArray(Charsets.UTF_8)).copyOfRange(0, 8)
+        fun hashModel(key: ByteArray, model: String): ByteArray =
+            hmac16(key, "offer1:model", model.toByteArray(Charsets.UTF_8)).copyOfRange(0, 8)
+
+        private fun derivedEp(ei: Int, ew: Int): String = when {
+            ei == 0 -> "start"
+            ei == ew - 1 -> "late"
+            else -> "middle"
+        }
+
+        private fun allowedString(s: String, max: Int): Boolean =
+            s.isNotEmpty() && s.length <= max && STRING_RE.matches(s)
+        private fun hexLower(s: String, len: Int): Boolean =
+            s.length == len && HEX_RE.matches(s)
+
+        fun validateRecord(r: OfferRecord): String? {
+            if (r.v != 1) return "v"
+            if (!hexLower(r.ki, 16)) return "ki"
+            if (r.seq == 0UL) return "seq"
+            if (!SESSION_RE.matches(r.s)) return "s"
+            if (!allowedString(r.mv, 48)) return "mv"
+            if (!allowedString(r.lay, 31)) return "lay"
+            if (r.llay != null && !allowedString(r.llay, 31)) return "llay"
+            for ((name, values) in ENUMS) {
+                val v = when (name) {
+                    "sf" -> r.sf; "fe" -> r.fe; "mode" -> r.mode; "ok" -> r.ok
+                    "cause" -> r.cause; "eu" -> r.eu; "ep" -> r.ep; else -> r.oc
+                }
+                if (v !in values) return name
+            }
+            if (r.ei !in 0..255 || r.ew !in 0..255 || r.ed !in 0..255) return "error-int"
+            if ((r.gm and (0x0003).inv()) != 0) return "gm"
+            if ((r.fm and (0x003F).inv()) != 0) return "fm"
+            if ((r.fm and 0x0001) == 0 && r.fq != 0) return "fq"
+            if ((r.fm and 0x0004) == 0 && r.cx != 0) return "cx"
+            if ((r.fm and 0x0008) == 0 && r.ec != 0u) return "ec"
+            if ((r.fm and 0x0010) == 0 && r.kf != 0) return "kf"
+            if ((r.fm and 0x0002) == 0) {
+                if (r.mr.toULong() != UINT32_MAX) return "mr"
+            } else if (r.mr > 499u) return "mr"
+            if ((r.fm and 0x0020) == 0) {
+                if (r.kr.toULong() != UINT32_MAX) return "kr"
+            } else if (r.kr.toULong() > 4294967294UL) return "kr"
+            if (((r.fm and 0x0030) != 0) != (r.kh != null)) return "kh"
+            if (r.kh != null && !hexLower(r.kh, 32)) return "kh"
+            if (r.ph != null && !hexLower(r.ph, 32)) return "ph"
+            if (r.fh != null && !hexLower(r.fh, 32)) return "fh"
+            if (!hexLower(r.oh, 32) || !hexLower(r.th, 32)) return "word-hash"
+            if (r.rk !in 0..7 || r.on !in 1..8 || r.rk >= r.on) return "rank"
+            if (r.shown !in 0..1) return "shown"
+            if (r.ok == "completion") {
+                if (r.cause != "none" || r.eu != "none" || r.ei != 255 ||
+                    r.ep != "none" || r.ew != 0 || r.ed != 0) return "completion"
+            } else {
+                if (r.cause == "none") return "cause"
+                if (r.ed !in setOf(1, 2, 255)) return "ed"
+                if (r.eu == "none") {
+                    if (r.ei != 255 || r.ew != 0 || r.ep != "none") return "unit"
+                } else {
+                    if (r.ew == 0 || r.ei >= r.ew || r.ep != derivedEp(r.ei, r.ew)) return "unit"
+                }
+                if (r.cause in KNOWN_TYPO_CAUSES) {
+                    if (r.eu == "none" || r.ed !in setOf(1, 2)) return "known-typo"
+                }
+                if (r.cause == "space-in-word" && r.eu != "syllable") return "space-unit"
+                if (r.cause in setOf(
+                        "physical-neighbour", "transposition-rollover",
+                        "rare-key-recall", "omission", "doubling",
+                        "onscreen-neighbour", "digit-in-word"
+                    ) && r.eu != "key") return "key-unit"
+            }
+            when (r.oc) {
+                "not-shown" -> if (r.shown != 0 || r.dt != 0UL || r.sd != null || r.fh != null)
+                    return "not-shown"
+                else -> {
+                    if (r.shown == 0) return "shown-zero"
+                    when (r.oc) {
+                        "pending" -> if (r.dt != UINT64_MAX || r.fh != null) return "pending"
+                        "kept" -> if (r.dt == UINT64_MAX || r.sd == null || r.fh != null) return "kept"
+                        "dismissed" -> if (r.dt == UINT64_MAX || r.sd != null || r.fh != null)
+                            return "dismissed"
+                        "retyped" -> if (r.dt == UINT64_MAX || r.sd != null || r.fh == null ||
+                            r.fh == r.th) return "retyped"
+                        "backspace-undone" -> if (r.dt == UINT64_MAX || r.sd == null)
+                            return "backspace-undone"
+                        "not-chosen" -> if (r.dt == UINT64_MAX || r.sd != null || r.fh != null)
+                            return "not-chosen"
+                        "mode-switched" -> if (r.dt == UINT64_MAX || r.fh != null) return "mode-switched"
+                        "unknown" -> if (r.fh != null) return "unknown"
+                        else -> return "oc"
+                    }
+                }
+            }
+            return null
+        }
+
+        fun renderRecord(r: OfferRecord): String {
+            val err = validateRecord(r)
+            if (err != null) throw OfferFormatException(err)
+            val parts = ArrayList<String>()
+            fun s(n: String, v: String) { parts.add("\"$n\":\"$v\"") }
+            fun n(n: String, v: String) { parts.add("\"$n\":$v") }
+            n("v", r.v.toString())
+            s("ki", r.ki)
+            n("seq", r.seq.toString())
+            s("s", r.s)
+            n("wt", r.wt.toString())
+            n("t", r.t.toString())
+            n("dt", r.dt.toString())
+            if (r.sd != null) n("sd", r.sd.toString())
+            n("lat", r.lat.toString())
+            s("mv", r.mv)
+            s("sf", r.sf)
+            s("fe", r.fe)
+            s("lay", r.lay)
+            if (r.llay != null) s("llay", r.llay)
+            s("mode", r.mode)
+            s("ok", r.ok)
+            s("cause", r.cause)
+            s("eu", r.eu)
+            n("ei", r.ei.toString())
+            s("ep", r.ep)
+            n("ew", r.ew.toString())
+            n("ed", r.ed.toString())
+            n("gm", r.gm.toString())
+            n("fm", r.fm.toString())
+            n("fq", r.fq.toString())
+            n("mr", r.mr.toString())
+            n("cx", r.cx.toString())
+            n("ec", r.ec.toString())
+            n("kf", r.kf.toString())
+            n("kr", r.kr.toString())
+            if (r.kh != null) s("kh", r.kh)
+            n("sc", r.sc.toString())
+            n("rk", r.rk.toString())
+            n("on", r.on.toString())
+            n("oid", r.oid.toString())
+            n("shown", r.shown.toString())
+            s("oh", r.oh)
+            s("th", r.th)
+            if (r.ph != null) s("ph", r.ph)
+            if (r.fh != null) s("fh", r.fh)
+            s("oc", r.oc)
+            val body = parts.joinToString(",")
+            val crc = crc32(",$body}".toByteArray(Charsets.US_ASCII))
+            val line = "{\"crc\":\"%08x\",%s}".format(crc.toLong(), body)
+            if (line.length > MAX_LINE) throw OfferFormatException("line too long")
+            return line
+        }
+
+        fun buildRecord(key: ByteArray, input: OfferInput, started: String? = null): OfferRecord {
+            val oc = input.oc ?: if (input.shown != 0) "pending" else "not-shown"
+            val ki = keyIdHex(key)
+            val offered = input.offeredWord ?: throw OfferFormatException("offered_word")
+            val typed = input.typedWord ?: throw OfferFormatException("typed_word")
+            val rec = OfferRecord(
+                v = 1, ki = ki, seq = input.seq,
+                s = input.s ?: started ?: throw OfferFormatException("session"),
+                wt = input.wt, t = input.t,
+                dt = input.dt ?: 0u, sd = input.sd, lat = input.lat,
+                mv = input.mv, sf = input.sf, fe = input.fe, lay = input.lay,
+                llay = input.llay, mode = input.mode, ok = input.ok,
+                cause = input.cause, eu = input.eu, ei = input.ei, ep = input.ep,
+                ew = input.ew, ed = input.ed, gm = input.gm, fm = input.fm,
+                fq = input.fq, mr = input.mr, cx = input.cx, ec = input.ec,
+                kf = input.kf, kr = input.kr,
+                kh = if ((input.fm and 0x0030) != 0)
+                    hashKey(key, input.keyLayout ?: input.lay, input.keyCode) else null,
+                sc = input.sc, rk = input.rk, on = input.on, oid = input.oid,
+                shown = input.shown,
+                oh = hashWord(key, offered), th = hashPrefix(key, typed),
+                ph = input.prevWord?.let { hashWord(key, it) },
+                fh = input.finalWord?.let { hashWord(key, it) },
+                oc = oc,
+            )
+            val err = validateRecord(rec)
+            if (err != null) throw OfferFormatException(err)
+            return rec
+        }
+
+        private fun parseUnsigned(tok: String, max: ULong, name: String): ULong {
+            if (tok.isEmpty() || tok[0] == '+' || tok[0] == '-') throw OfferFormatException("$name number")
+            if (tok.length > 1 && tok[0] == '0') throw OfferFormatException("$name leading zero")
+            if (!tok.all { it in '0'..'9' }) throw OfferFormatException("$name number")
+            val v = tok.toULongOrNull() ?: throw OfferFormatException("$name range")
+            if (v > max) throw OfferFormatException("$name range")
+            return v
+        }
+
+        private fun parseSigned(tok: String, name: String): Int {
+            if (tok.isEmpty() || tok[0] == '+') throw OfferFormatException("$name number")
+            if (tok == "-0") throw OfferFormatException("$name negative zero")
+            val neg = tok[0] == '-'
+            val digits = if (neg) tok.substring(1) else tok
+            if (digits.isEmpty() || !digits.all { it in '0'..'9' }) throw OfferFormatException("$name number")
+            if (digits.length > 1 && digits[0] == '0') throw OfferFormatException("$name leading zero")
+            val mag = digits.toLongOrNull() ?: throw OfferFormatException("$name range")
+            if (neg) {
+                if (mag > 2147483648L) throw OfferFormatException("$name range")
+                return (-mag).toInt()
+            }
+            if (mag > 2147483647L) throw OfferFormatException("$name range")
+            return mag.toInt()
+        }
+
+        private fun setString(map: MutableMap<String, String>, name: String, value: String) {
+            if (!STRING_RE.matches(value) && value.isNotEmpty()) throw OfferFormatException("charset")
+            map[name] = value
+        }
+
+        fun parseLine(raw: ByteArray): OfferRecord {
+            for (b in raw) if ((b.toInt() and 0xFF) > 127) throw OfferFormatException("non-ascii")
+            var end = raw.size
+            while (end > 0 && raw[end - 1] == ' '.code.toByte()) end--
+            if (end < 2 || end > MAX_LINE) throw OfferFormatException("length")
+            val text = String(raw, 0, end, Charsets.US_ASCII)
+            if (text[0] != '{' || text[end - 1] != '}') throw OfferFormatException("object")
+            val vals = HashMap<String, Any>()
+            var pos = 1
+            var lastIdx = -1
+            var crcTail = -1
+            val stringFields = setOf(
+                "crc", "ki", "s", "mv", "sf", "fe", "lay", "llay", "mode",
+                "ok", "cause", "eu", "ep", "kh", "oh", "th", "ph", "fh", "oc"
+            )
+            while (pos < end - 1) {
+                if (text[pos] != '"') throw OfferFormatException("name")
+                pos++
+                val ns = pos
+                while (pos < end - 1 && text[pos] != '"') pos++
+                if (pos >= end - 1) throw OfferFormatException("name end")
+                val name = text.substring(ns, pos)
+                val idx = OFFER_FIELD_ORDER.indexOf(name)
+                if (idx < 0) throw OfferFormatException("unknown field")
+                // Enforce strict order against field index.
+                if (idx <= lastIdx) throw OfferFormatException("order")
+                if (vals.containsKey(name)) throw OfferFormatException("duplicate")
+                lastIdx = idx
+                pos++
+                if (pos >= end - 1 || text[pos] != ':') throw OfferFormatException("colon")
+                pos++
+                if (pos >= end - 1) throw OfferFormatException("value")
+                if (name in stringFields) {
+                    if (text[pos] != '"') throw OfferFormatException("string")
+                    pos++
+                    val vs = pos
+                    while (pos < end - 1 && text[pos] != '"') {
+                        val c = text[pos]
+                        if (c == '\\' || c == '"') throw OfferFormatException("escape")
+                        pos++
+                    }
+                    if (pos >= end - 1) throw OfferFormatException("string end")
+                    val value = text.substring(vs, pos)
+                    if (value.isEmpty() || !STRING_RE.matches(value))
+                        throw OfferFormatException("charset")
+                    vals[name] = value
+                    pos++
+                } else {
+                    val vs = pos
+                    while (pos < end - 1 && text[pos] != ',' && text[pos] != '}') pos++
+                    vals[name] = text.substring(vs, pos)
+                }
+                if (pos < end - 1) {
+                    if (text[pos] != ',') throw OfferFormatException("comma")
+                    if (name == "crc") crcTail = pos
+                    pos++
+                }
+            }
+            if (!vals.containsKey("crc") || crcTail < 0) throw OfferFormatException("crc")
+            for (f in OFFER_FIELD_ORDER) {
+                if (f !in OPTIONAL && !vals.containsKey(f)) throw OfferFormatException("missing $f")
+            }
+            fun str(k: String): String = vals[k] as? String ?: throw OfferFormatException(k)
+            fun us(k: String, max: ULong): ULong = parseUnsigned(vals[k] as? String
+                ?: throw OfferFormatException(k), max, k)
+            fun ui(k: String, max: UInt): UInt {
+                val v = us(k, max.toULong())
+                return v.toUInt()
+            }
+            fun si(k: String): Int = parseSigned(vals[k] as? String
+                ?: throw OfferFormatException(k), k)
+            val crc = str("crc")
+            if (!hexLower(crc, 8)) throw OfferFormatException("crc hex")
+            val rec = OfferRecord(
+                v = us("v", 65535UL).toInt(),
+                ki = str("ki"),
+                seq = us("seq", UINT64_MAX),
+                s = str("s"),
+                wt = us("wt", UINT64_MAX),
+                t = us("t", UINT64_MAX),
+                dt = us("dt", UINT64_MAX),
+                sd = if (vals.containsKey("sd")) us("sd", UINT64_MAX) else null,
+                lat = us("lat", UINT64_MAX),
+                mv = str("mv"), sf = str("sf"), fe = str("fe"), lay = str("lay"),
+                llay = if (vals.containsKey("llay")) str("llay") else null,
+                mode = str("mode"), ok = str("ok"), cause = str("cause"),
+                eu = str("eu"), ei = us("ei", 65535UL).toInt(),
+                ep = str("ep"), ew = us("ew", 65535UL).toInt(),
+                ed = us("ed", 65535UL).toInt(),
+                gm = us("gm", 65535UL).toInt(), fm = us("fm", 65535UL).toInt(),
+                fq = si("fq"), mr = ui("mr", UInt.MAX_VALUE),
+                cx = si("cx"), ec = ui("ec", UInt.MAX_VALUE),
+                kf = si("kf"), kr = ui("kr", UInt.MAX_VALUE),
+                kh = if (vals.containsKey("kh")) str("kh") else null,
+                sc = si("sc"), rk = us("rk", 255UL).toInt(),
+                on = us("on", 255UL).toInt(),
+                oid = us("oid", UINT64_MAX), shown = us("shown", 1UL).toInt(),
+                oh = str("oh"), th = str("th"),
+                ph = if (vals.containsKey("ph")) str("ph") else null,
+                fh = if (vals.containsKey("fh")) str("fh") else null,
+                oc = str("oc"),
+            )
+            val err = validateRecord(rec)
+            if (err != null) throw OfferFormatException(err)
+            val tail = text.substring(crcTail).toByteArray(Charsets.US_ASCII)
+            if ("%08x".format(crc32(tail).toLong()) != crc) throw OfferFormatException("crc mismatch")
+            if (renderRecord(rec) != text) throw OfferFormatException("non-canonical")
+            return rec
+        }
+
+    }
+
+    // --- ring/key state ----------------------------------------------------
+    data class Header(
+        var schema: Int = RING_SCHEMA,
+        var generation: Long = 0,
+        var writeSeq: ULong = 0u,
+        var ingestSeq: ULong = 0u,
+        var droppedOverflow: Long = 0,
+        var droppedExpired: Long = 0,
+        var droppedEncode: Long = 0,
+        var droppedCorrupt: Long = 0,
+        var keyId: ByteArray = ByteArray(8),
+        var lastWallMs: ULong = 0u,
+    ) {
+        override fun equals(other: Any?): Boolean = other is Header &&
+            schema == other.schema && generation == other.generation &&
+            writeSeq == other.writeSeq && ingestSeq == other.ingestSeq &&
+            droppedOverflow == other.droppedOverflow &&
+            droppedExpired == other.droppedExpired &&
+            droppedEncode == other.droppedEncode &&
+            droppedCorrupt == other.droppedCorrupt &&
+            keyId.contentEquals(other.keyId) && lastWallMs == other.lastWallMs
+        override fun hashCode(): Int = writeSeq.hashCode()
+    }
+
+    @Volatile var secureActive: Boolean = false
+    @Volatile var newerSchema: Boolean = false
+    @Volatile var skippedLocked: Int = 0
+    private var key: ByteArray? = null
+    private var keyId: ByteArray? = null
+    private data class PendingOffer(
+        val seq: ULong, val offerT: Long, var selected: Boolean = false, var sd: ULong = 0uL,
+    )
+    private val pending = ArrayList<PendingOffer>()
+    private var pendingOid: ULong? = null
+    internal var ingestSink: ((List<OfferRecord>) -> Boolean)? = null
+
+    fun setSink(sink: ((List<OfferRecord>) -> Boolean)?) { ingestSink = sink }
+
+    fun shutdown() {
+        if (enabled && !newerSchema) {
+            val now = nowMs()
+            val copy = pending.toList()
+            val wasSecure = secureActive
+            secureActive = false
+            for (p in copy) {
+                val dt = if (now >= p.offerT) (now - p.offerT).toULong() else 0uL
+                if (p.selected) settle(p.seq, "kept", dt, p.sd, null)
+                else settle(p.seq, "unknown", dt, null, null)
+            }
+            pending.clear(); pendingOid = null
+            secureActive = wasSecure
+            ingestSink?.let { ingest(it) }
+        }
+        enabled = false
+        key?.let { zeroize(it) }
+        keyId?.let { zeroize(it) }
+        key = null; keyId = null
+        pending.clear(); pendingOid = null
+        ingestSink = null
+    }
+
+    fun setSecure(value: Boolean) { setSecureField(value) }
+
+    private fun ensureDir(): File? {
+        val d = dir ?: return null
+        if (!d.exists()) {
+            if (!d.mkdirs() && !d.isDirectory) return null
+        }
+        return if (d.isDirectory) d else null
+    }
+
+    private fun withLock(exclusive: Boolean, timeoutMs: Int = 500, body: () -> Unit): Boolean {
+        val d = ensureDir() ?: return false
+        val lockFile = File(d, LOCK_FILE)
+        var raf: RandomAccessFile? = null
+        var lock: FileLock? = null
+        try {
+            raf = RandomAccessFile(lockFile, "rw")
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (lock == null) {
+                try {
+                    lock = raf.channel.tryLock(0L, Long.MAX_VALUE, !exclusive)
+                } catch (e: Exception) {
+                    lock = null
+                }
+                if (lock == null) {
+                    if (System.currentTimeMillis() >= deadline) {
+                        skippedLocked++
+                        return false
+                    }
+                    Thread.sleep(5)
+                }
+            }
+            body()
+            return true
+        } catch (e: Exception) {
+            return false
+        } finally {
+            try { lock?.release() } catch (_: Exception) {}
+            try { raf?.close() } catch (_: Exception) {}
+        }
+    }
+
+    private fun loadKey(d: File): ByteArray? {
+        val f = File(d, KEY_FILE)
+        if (!f.isFile) return null
+        try {
+            val b = f.readBytes()
+            if (b.size != KEY_BYTES || b.all { it == 0.toByte() }) return null
+            f.setReadable(true, true); f.setWritable(true, true)
+            return b
+        } catch (e: Exception) {
+            return null
+        }
+    }
+
+    private fun ensureKeyLocked(d: File): ByteArray? {
+        loadKey(d)?.let { key = it; keyId = keyIdBytes(it); return it }
+        val fresh = ByteArray(KEY_BYTES)
+        val rnd = SecureRandom()
+        do { rnd.nextBytes(fresh) } while (fresh.all { it == 0.toByte() })
+        val target = File(d, KEY_FILE)
+        val temp = File(d, "$KEY_FILE.tmp.${System.nanoTime()}")
+        try {
+            FileOutputStream(temp).use { out ->
+                out.write(fresh)
+                out.flush()
+                out.fd.sync()
+            }
+            temp.setReadable(true, true); temp.setWritable(true, true)
+            if (!temp.renameTo(target)) {
+                if (target.exists() && !target.delete()) { temp.delete(); return null }
+                if (!temp.renameTo(target)) { temp.delete(); return null }
+            }
+            removeRingAndState(d)
+            // If another process somehow made a valid key, use it instead.
+            val existing = loadKey(d) ?: fresh
+            key?.let { zeroize(it) }
+            keyId?.let { zeroize(it) }
+            if (existing !== fresh) zeroize(fresh)
+            key = existing; keyId = keyIdBytes(existing)
+            if (!existing.contentEquals(fresh)) {
+                removeRingAndState(d)
+            }
+            return existing
+        } catch (e: Exception) {
+            try { temp.delete() } catch (_: Exception) {}
+            return null
+        }
+    }
+
+    private fun removeRingAndState(d: File) {
+        File(d, RING_FILE).delete()
+        File(d, STATE_A).delete()
+        File(d, STATE_B).delete()
+    }
+
+    private fun encodeHeader(h: Header): ByteArray {
+        val b = ByteArray(HEADER_BYTES)
+        System.arraycopy("HUNROF01".toByteArray(Charsets.US_ASCII), 0, b, 0, 8)
+        put16(b, 8, h.schema)
+        put16(b, 10, HEADER_BYTES)
+        put16(b, 12, SLOT_COUNT)
+        put16(b, 14, SLOT_BYTES)
+        put32(b, 16, h.generation)
+        put64(b, 20, h.writeSeq)
+        put64(b, 28, h.ingestSeq)
+        put32(b, 36, h.droppedOverflow)
+        put32(b, 40, h.droppedExpired)
+        put32(b, 44, h.droppedEncode)
+        put32(b, 48, h.droppedCorrupt)
+        System.arraycopy(h.keyId, 0, b, 52, 8)
+        put64(b, 60, h.lastWallMs)
+        put32(b, 124, crc32(b.copyOfRange(0, 124)).toLong())
+        return b
+    }
+
+    private fun decodeHeader(b: ByteArray): Pair<Int, Header?> {
+        if (b.size != HEADER_BYTES) return Pair(-1, null)
+        if (String(b, 0, 8, Charsets.US_ASCII) != "HUNROF01") return Pair(-1, null)
+        if (get32(b, 124) != crc32(b.copyOfRange(0, 124)).toLong()) return Pair(-1, null)
+        val schema = get16(b, 8)
+        if (schema > RING_SCHEMA) return Pair(1, null)
+        if (schema < RING_SCHEMA) return Pair(-2, null)
+        if (get16(b, 10) != HEADER_BYTES || get16(b, 12) != SLOT_COUNT ||
+            get16(b, 14) != SLOT_BYTES) return Pair(-1, null)
+        val h = Header(
+            schema = schema,
+            generation = get32(b, 16),
+            writeSeq = get64u(b, 20),
+            ingestSeq = get64u(b, 28),
+            droppedOverflow = get32(b, 36),
+            droppedExpired = get32(b, 40),
+            droppedEncode = get32(b, 44),
+            droppedCorrupt = get32(b, 48),
+            keyId = b.copyOfRange(52, 60),
+            lastWallMs = get64u(b, 60),
+        )
+        return Pair(0, h)
+    }
+
+    private fun put16(b: ByteArray, o: Int, v: Int) {
+        b[o] = (v and 0xFF).toByte(); b[o + 1] = ((v shr 8) and 0xFF).toByte()
+    }
+    private fun put32(b: ByteArray, o: Int, v: Long) {
+        for (i in 0 until 4) b[o + i] = ((v shr (8 * i)) and 0xFF).toByte()
+    }
+    private fun put32(b: ByteArray, o: Int, v: Int) = put32(b, o, v.toLong())
+    private fun put64(b: ByteArray, o: Int, v: ULong) {
+        for (i in 0 until 8) b[o + i] = ((v shr (8 * i)) and 0xFFu).toByte()
+    }
+    private fun get16(b: ByteArray, o: Int): Int =
+        (b[o].toInt() and 0xFF) or ((b[o + 1].toInt() and 0xFF) shl 8)
+    private fun get32(b: ByteArray, o: Int): Long {
+        var v = 0L
+        for (i in 0 until 4) v = v or ((b[o + i].toLong() and 0xFF) shl (8 * i))
+        return v
+    }
+    private fun get64u(b: ByteArray, o: Int): ULong {
+        var v = 0uL
+        for (i in 0 until 8) v = v or ((b[o + i].toULong() and 0xFFuL) shl (8 * i))
+        return v
+    }
+
+    fun encodeHeaderForTest(h: Header): ByteArray = encodeHeader(h)
+    fun decodeHeaderForTest(b: ByteArray): Pair<Int, Header?> = decodeHeader(b)
+    fun readSlotForTest(seq: ULong): OfferRecord? = readSlotRecord(seq)
+
+    fun loadRingForTest(d: File, kid: ByteArray): LoadedRing? {
+        val raf = try { RandomAccessFile(File(d, RING_FILE), "rw") } catch (e: Exception) { return null }
+        return try {
+            val r = loadRing(raf, kid)
+            if (r.first == 0) r.second else null
+        } finally { raf.close() }
+    }
+
+    fun encodeSlot(line: String): ByteArray {
+        val raw = line.toByteArray(Charsets.US_ASCII)
+        require(raw.size <= SLOT_DATA)
+        val b = ByteArray(SLOT_BYTES) { 0x20 }
+        System.arraycopy(raw, 0, b, 0, raw.size)
+        b[SLOT_DATA] = 0x0A
+        return b
+    }
+
+    fun decodeSlot(b: ByteArray, index: Int, kid: ByteArray): Pair<Int, OfferRecord?> {
+        if (b.size != SLOT_BYTES) return Pair(-1, null)
+        if (b.all { it == 0.toByte() }) return Pair(0, null)
+        if (b[0] != '{'.code.toByte() || b[SLOT_DATA] != 0x0A.toByte()) return Pair(-1, null)
+        return try {
+            val rec = parseLine(b.copyOfRange(0, SLOT_DATA))
+            if (!ctEqualText(rec.ki, hex(kid))) return Pair(-1, null)
+            if (rec.seq == 0uL || ((rec.seq - 1u) % SLOT_COUNT.toULong()).toInt() != index)
+                return Pair(-1, null)
+            val line = renderRecord(rec)
+            val raw = line.toByteArray(Charsets.US_ASCII)
+            if (raw.size > SLOT_DATA) return Pair(-1, null)
+            if (!b.copyOfRange(0, raw.size).contentEquals(raw)) return Pair(-1, null)
+            for (i in raw.size until SLOT_DATA) if (b[i] != 0x20.toByte()) return Pair(-1, null)
+            Pair(1, rec)
+        } catch (e: Exception) {
+            Pair(-1, null)
+        }
+    }
+
+    private fun openRingFile(d: File): RandomAccessFile? {
+        return try {
+            val f = File(d, RING_FILE)
+            if (!f.exists()) return null
+            val raf = RandomAccessFile(f, "rw")
+            if (raf.length() == 0L) raf.setLength(FILE_BYTES.toLong())
+            if (raf.length() != FILE_BYTES.toLong()) { raf.close(); return null }
+            raf
+        } catch (e: Exception) { null }
+    }
+
+    private fun createRingFile(d: File): RandomAccessFile? {
+        return try {
+            val f = File(d, RING_FILE)
+            val raf = RandomAccessFile(f, "rw")
+            if (raf.length() == 0L) raf.setLength(FILE_BYTES.toLong())
+            if (raf.length() != FILE_BYTES.toLong()) { raf.close(); return null }
+            raf
+        } catch (e: Exception) { null }
+    }
+
+    private fun readAt(raf: RandomAccessFile, off: Long, buf: ByteArray) {
+        raf.seek(off); raf.readFully(buf)
+    }
+    private fun writeAt(raf: RandomAccessFile, off: Long, buf: ByteArray) {
+        raf.seek(off); raf.write(buf)
+    }
+
+    private fun writeHeader(raf: RandomAccessFile, h: Header, pos: Int) {
+        writeAt(raf, pos.toLong() * HEADER_BYTES, encodeHeader(h))
+    }
+
+    data class LoadedRing(val header: Header, var primaryPos: Int, val recovered: Boolean)
+
+    private fun loadRing(raf: RandomAccessFile, kid: ByteArray): Pair<Int, LoadedRing?> {
+        val raw = Array(2) { ByteArray(HEADER_BYTES) }
+        var newer = false
+        var sawOld = false
+        val valid = BooleanArray(2)
+        val hdrs = arrayOfNulls<Header>(2)
+        for (i in 0..1) {
+            readAt(raf, i.toLong() * HEADER_BYTES, raw[i])
+            val (rc, h) = decodeHeader(raw[i])
+            if (rc == 1) newer = true
+            else if (rc == -2) sawOld = true
+            else if (rc == 0 && h != null) { valid[i] = true; hdrs[i] = h }
+        }
+        if (newer) return Pair(1, null)
+        var win = -1
+        if (valid[0] && valid[1]) win = if (hdrs[1]!!.generation > hdrs[0]!!.generation) 1 else 0
+        else if (valid[0]) win = 0 else if (valid[1]) win = 1
+        if (win >= 0) {
+            val h = hdrs[win]!!
+            if (!ctEqual(h.keyId, kid)) return Pair(2, LoadedRing(h, win, false))
+            return Pair(0, LoadedRing(h, win, false))
+        }
+        val fresh = raw[0].all { it == 0.toByte() } && raw[1].all { it == 0.toByte() }
+        var anySlot = false
+        var maxSeq = 0uL
+        val slot = ByteArray(SLOT_BYTES)
+        for (i in 0 until SLOT_COUNT) {
+            readAt(raf, 256L + i.toLong() * SLOT_BYTES, slot)
+            if (slot.all { it == 0.toByte() }) continue
+            anySlot = true
+            val (st, rec) = decodeSlot(slot, i, kid)
+            if (st == 1 && rec != null && rec.seq > maxSeq) maxSeq = rec.seq
+        }
+        val h = Header(keyId = kid.copyOf(), generation = 1)
+        if (fresh && !anySlot) {
+            h.droppedCorrupt = 0
+        } else {
+            h.writeSeq = maxSeq
+            h.ingestSeq = if (maxSeq > SLOT_COUNT.toULong()) maxSeq - SLOT_COUNT.toULong() else 0uL
+            h.droppedCorrupt = if (sawOld) 2 else 1
+        }
+        writeHeader(raf, h, 0)
+        raf.fd.sync()
+        return Pair(0, LoadedRing(h, 0, !(fresh && !anySlot)))
+    }
+
+    private fun sessionStarted(): String = try { TraceSession.begin() } catch (e: Exception) { "" }
+    private fun nowMs(): Long = try { TraceSession.nowUs() / 1000L } catch (e: Exception) { 0L }
+    private fun wallMs(): ULong = System.currentTimeMillis().toULong()
+
+    class WriteResult(val seq: ULong, val ok: Boolean, val status: Int = 0)
+
+    fun write(input: OfferInput): WriteResult {
+        if (!enabled || secureActive || newerSchema) return WriteResult(0u, false, 0)
+        if (pending.isNotEmpty() && pendingOid != input.oid) {
+            val brc = roundBoundary(null)
+            if (brc < 0) return WriteResult(0u, false, brc)
+        }
+        val d = ensureDir() ?: return WriteResult(0u, false, -1)
+        var result = WriteResult(0u, false, -1)
+        withLock(true) {
+            val k = ensureKeyLocked(d) ?: return@withLock
+            val kid = keyId ?: return@withLock
+            var raf: RandomAccessFile? = null
+            try {
+                raf = createRingFile(d) ?: return@withLock
+                var loaded = loadRing(raf, kid)
+                if (loaded.first == 1) { newerSchema = true; result = WriteResult(0u, false, 1); return@withLock }
+                if (loaded.first == 2) {
+                    raf.close(); removeRingAndState(d); raf = createRingFile(d) ?: return@withLock
+                    loaded = loadRing(raf, kid)
+                }
+                if (loaded.first != 0 || loaded.second == null) return@withLock
+                val lr = loaded.second!!
+                val h = lr.header
+                val oc = input.oc ?: if (input.shown != 0) "pending" else "not-shown"
+                if (oc != "pending" && oc != "not-shown") return@withLock
+                val local = input.copy(
+                    seq = h.writeSeq + 1uL, s = input.s ?: sessionStarted(),
+                    dt = if (oc == "pending") ULong.MAX_VALUE else 0uL,
+                    sd = null, finalWord = null, oc = oc,
+                )
+                val rec = buildRecord(k, local)
+                val seq = h.writeSeq + 1uL
+                val withSeq = rec.copy(seq = seq, ki = hex(kid))
+                val line = renderRecord(withSeq)
+                val raw = line.toByteArray(Charsets.US_ASCII)
+                if (raw.size > SLOT_DATA) {
+                    h.droppedEncode++
+                    val np = if (lr.primaryPos == 0) 1 else 0
+                    h.generation++
+                    if (h.generation == 0L) h.generation = 1
+                    writeHeader(raf, h, np)
+                    lr.primaryPos = np
+                    return@withLock
+                }
+                val index = ((seq - 1u) % SLOT_COUNT.toULong()).toInt()
+                val off = 256L + index.toLong() * SLOT_BYTES
+                val existing = ByteArray(SLOT_BYTES)
+                readAt(raf, off, existing)
+                if (!existing.all { it == 0.toByte() }) {
+                    val (st, old) = decodeSlot(existing, index, kid)
+                    if (st == 1 && old != null) {
+                        val expected = if (seq > SLOT_COUNT.toULong()) seq - SLOT_COUNT.toULong() else 0uL
+                        if (old.seq == expected && old.seq > h.ingestSeq) {
+                            h.droppedOverflow++
+                            h.ingestSeq = old.seq
+                        }
+                    } else {
+                        h.droppedCorrupt++
+                    }
+                }
+                writeAt(raf, off, encodeSlot(line))
+                h.writeSeq = seq
+                if (wallMs() > h.lastWallMs) h.lastWallMs = wallMs()
+                val newPos = if (lr.primaryPos < 0) 0 else 1 - lr.primaryPos
+                h.generation++
+                if (h.generation == 0L) h.generation = 1
+                writeHeader(raf, h, newPos)
+                lr.primaryPos = newPos
+                result = WriteResult(seq, true, 0)
+                if (oc == "pending") {
+                    if (pendingOid != input.oid) {
+                        pending.clear(); pendingOid = input.oid
+                    }
+                    if (pending.size < 8)
+                        pending.add(PendingOffer(seq, input.t.toLong()))
+                }
+            } catch (e: Exception) {
+                result = WriteResult(0u, false, -1)
+            } finally {
+                try { raf?.close() } catch (_: Exception) {}
+            }
+        }
+        return result
+    }
+
+    private fun readHeaderAndRing(d: File, kid: ByteArray): Pair<LoadedRing?, RandomAccessFile?> {
+        val raf = openRingFile(d) ?: return Pair(null, null)
+        val loaded = loadRing(raf, kid)
+        if (loaded.first != 0 || loaded.second == null) { raf.close(); return Pair(null, null) }
+        return Pair(loaded.second, raf)
+    }
+
+    private fun forgetPending(seq: ULong) {
+        val it = pending.iterator()
+        while (it.hasNext()) if (it.next().seq == seq) it.remove()
+    }
+
+    fun select(seq: ULong, sdMs: ULong): Int {
+        if (!enabled || secureActive || newerSchema) return 0
+        val d = dir ?: return -1
+        if (!d.isDirectory) return 1
+        var rc = 1
+        val others = ArrayList<Pair<ULong, ULong>>()
+        withLock(true) {
+            try {
+                val k = loadKey(d) ?: return@withLock
+                val kid = keyIdBytes(k)
+                val (lr, raf) = readHeaderAndRing(d, kid)
+                if (lr == null || raf == null) return@withLock
+                try {
+                    val h = lr.header
+                    if (seq < 1uL || seq <= h.ingestSeq || seq > h.writeSeq) {
+                        rc = 1; return@withLock
+                    }
+                    val index = ((seq - 1u) % SLOT_COUNT.toULong()).toInt()
+                    val off = 256L + index.toLong() * SLOT_BYTES
+                    val slot = ByteArray(SLOT_BYTES)
+                    readAt(raf, off, slot)
+                    val (st, rec) = decodeSlot(slot, index, kid)
+                    if (st != 1 || rec == null || rec.seq != seq || rec.oc != "pending" || rec.shown != 1) {
+                        rc = 1; return@withLock
+                    }
+                    val updated = rec.copy(sd = sdMs)
+                    writeAt(raf, off, encodeSlot(renderRecord(updated)))
+                    raf.fd.sync()
+                    val now = nowMs()
+                    for (p in pending) {
+                        if (p.seq == seq) { p.selected = true; p.sd = sdMs }
+                        else {
+                            val dt = if (now >= p.offerT) (now - p.offerT).toULong() else 0uL
+                            others.add(Pair(p.seq, dt))
+                        }
+                    }
+                    rc = 0
+                } finally { raf.close() }
+            } catch (e: Exception) { rc = -1 }
+        }
+        if (rc == 0) {
+            /* Design §1.2: every other shown member becomes not-chosen at
+             * selection (dt = offer->selection). */
+            for ((other, dt) in others)
+                settle(other, "not-chosen", dt, null, null)
+        }
+        return rc
+    }
+
+    fun settle(
+        seq: ULong, outcome: String, dtMs: ULong, sdMs: ULong?, finalWord: String?,
+    ): Int {
+        if (!enabled || secureActive || newerSchema) return 0
+        val d = dir ?: return -1
+        if (!d.isDirectory) return 1
+        var rc = 1
+        withLock(true) {
+            try {
+                val k = loadKey(d) ?: return@withLock
+                val kid = keyIdBytes(k)
+                val (lr, raf) = readHeaderAndRing(d, kid)
+                if (lr == null || raf == null) return@withLock
+                try {
+                    val h = lr.header
+                    if (seq < 1uL || seq <= h.ingestSeq || seq > h.writeSeq) {
+                        rc = 1; return@withLock
+                    }
+                    val index = ((seq - 1u) % SLOT_COUNT.toULong()).toInt()
+                    val off = 256L + index.toLong() * SLOT_BYTES
+                    val slot = ByteArray(SLOT_BYTES)
+                    readAt(raf, off, slot)
+                    val (st, rec) = decodeSlot(slot, index, kid)
+                    if (st != 1 || rec == null || rec.seq != seq || rec.oc != "pending") {
+                        rc = 1; return@withLock
+                    }
+                    val selected = rec.sd != null
+                    val allowed = if (selected) setOf(
+                        "kept", "backspace-undone", "mode-switched", "unknown"
+                    ) else setOf(
+                        "dismissed", "retyped", "not-chosen", "mode-switched", "unknown"
+                    )
+                    if (outcome !in allowed) { rc = -1; return@withLock }
+                    var updated = rec.copy(
+                        oc = outcome, dt = dtMs, sd = null, fh = null,
+                    )
+                    when (outcome) {
+                        "kept" -> updated = updated.copy(sd = sdMs ?: rec.sd)
+                        "backspace-undone" -> updated = updated.copy(
+                            sd = sdMs ?: rec.sd,
+                            fh = finalWord?.let { hashWord(k, it) },
+                        )
+                        "retyped" -> {
+                            if (finalWord == null) { rc = -1; return@withLock }
+                            val fh = hashWord(k, finalWord)
+                            if (fh == rec.th) { rc = -1; return@withLock }
+                            updated = updated.copy(fh = fh)
+                        }
+                        "mode-switched", "unknown" -> if (selected)
+                            updated = updated.copy(sd = sdMs ?: rec.sd)
+                    }
+                    if (validateRecord(updated) != null) { rc = -1; return@withLock }
+                    writeAt(raf, off, encodeSlot(renderRecord(updated)))
+                    raf.fd.sync()
+                    forgetPending(seq)
+                    rc = 0
+                } finally { raf.close() }
+            } catch (e: Exception) { rc = -1 }
+        }
+        return rc
+    }
+
+    private fun readSlotRecord(seq: ULong): OfferRecord? {
+        val d = dir ?: return null
+        if (!d.isDirectory) return null
+        val k = loadKey(d) ?: return null
+        val kid = keyIdBytes(k)
+        val raf = openRingFile(d) ?: return null
+        try {
+            val loaded = loadRing(raf, kid)
+            if (loaded.first != 0 || loaded.second == null) return null
+            val index = ((seq - 1u) % SLOT_COUNT.toULong()).toInt()
+            val slot = ByteArray(SLOT_BYTES)
+            readAt(raf, 256L + index.toLong() * SLOT_BYTES, slot)
+            val (st, rec) = decodeSlot(slot, index, kid)
+            return if (st == 1) rec else null
+        } catch (e: Exception) { return null } finally { raf.close() }
+    }
+
+    /** Newer offer round / window close boundary: selected-uncommitted is
+     * kept (sd preserved), unselected is retyped when finalWord differs from
+     * the offered typed word, else dismissed. */
+    fun roundBoundary(finalWord: String?): Int {
+        if (!enabled || secureActive || newerSchema) return 0
+        if (pending.isEmpty()) return 0
+        val d = dir
+        val k = d?.let { loadKey(it) }
+        val copy = pending.toList()
+        val now = nowMs()
+        var rc = 0
+        for (p in copy) {
+            val dt = if (now >= p.offerT) (now - p.offerT).toULong() else 0uL
+            var oc = "unknown"
+            var sd: ULong? = null
+            var fw: String? = null
+            if (p.selected) {
+                oc = "kept"; sd = p.sd
+            } else if (finalWord != null && k != null) {
+                val rec = readSlotRecord(p.seq)
+                val same = rec != null &&
+                    ctEqualText(hashPrefix(k, finalWord), rec.th)
+                oc = if (same) "dismissed" else "retyped"
+                if (!same) fw = finalWord
+            }
+            val r = settle(p.seq, oc, dt, sd, fw)
+            if (r < 0) rc = r
+        }
+        pending.clear(); pendingOid = null
+        return rc
+    }
+
+    fun setSecureField(value: Boolean) {
+        if (value && enabled) {
+            val now = nowMs()
+            val copy = pending.toList()
+            for (p in copy) {
+                val dt = if (now >= p.offerT) (now - p.offerT).toULong() else 0uL
+                val sd = if (p.selected) p.sd else null
+                settle(p.seq, "unknown", dt, sd, null)
+            }
+            pending.clear(); pendingOid = null
+            /* Trigger (6): secure entry ingests earlier settled rounds. */
+            ingestSink?.let { ingest(it) }
+        }
+        secureActive = value
+    }
+
+    fun ingest(sink: ((List<OfferRecord>) -> Boolean)?): Int {
+        if (!enabled || secureActive || newerSchema) return 0
+        /* No consumer: leave the ring untouched (never consume with NULL). */
+        if (sink == null) return 0
+        val d = dir ?: return 0
+        if (!d.isDirectory) return 0
+        val existingKey = loadKey(d) ?: return 0
+        var rc = 0
+        withLock(true) {
+            try {
+                val kid = keyIdBytes(existingKey)
+                val raf = openRingFile(d) ?: return@withLock
+                try {
+                    val loaded = loadRing(raf, kid)
+                    if (loaded.first == 1) { newerSchema = true; rc = 1; return@withLock }
+                    if (loaded.first != 0 || loaded.second == null) { rc = -1; return@withLock }
+                    val lr = loaded.second!!
+                    val h = lr.header
+                    val effectiveNow = maxOf(h.lastWallMs, wallMs())
+                    var changed = effectiveNow != h.lastWallMs
+                    h.lastWallMs = effectiveNow
+                    var cursor = h.ingestSeq + 1uL
+                    var lastProcessed = h.ingestSeq
+                    val zeroSeqs = ArrayList<ULong>()
+                    while (cursor <= h.writeSeq) {
+                        val idx = ((cursor - 1u) % SLOT_COUNT.toULong()).toInt()
+                        val slot = ByteArray(SLOT_BYTES)
+                        readAt(raf, 256L + idx.toLong() * SLOT_BYTES, slot)
+                        val (st, first) = decodeSlot(slot, idx, kid)
+                        if (st != 1 || first == null) {
+                            h.droppedCorrupt++
+                            zeroSeqs.add(cursor)
+                            lastProcessed = cursor; cursor += 1uL; changed = true
+                            continue
+                        }
+                        if (first.oc == "not-shown") {
+                            val age = if (effectiveNow >= first.wt) effectiveNow - first.wt else 0uL
+                            if (age > MAX_AGE_MS) h.droppedExpired++
+                            zeroSeqs.add(cursor)
+                            lastProcessed = cursor; cursor += 1uL; changed = true
+                            continue
+                        }
+                        if (first.rk != 0) {
+                            // remaining members of a partially overwritten round:
+                            // zero contiguous same-oid members, count one gap
+                            h.droppedCorrupt++
+                            var end = cursor
+                            var s2 = cursor
+                            while (s2 <= h.writeSeq) {
+                                val i2 = ((s2 - 1u) % SLOT_COUNT.toULong()).toInt()
+                                val sl2 = ByteArray(SLOT_BYTES)
+                                readAt(raf, 256L + i2.toLong() * SLOT_BYTES, sl2)
+                                val (st2, m2) = decodeSlot(sl2, i2, kid)
+                                if (st2 != 1 || m2 == null || m2.oid != first.oid) break
+                                zeroSeqs.add(s2)
+                                end = s2
+                                if (m2.rk + 1 >= m2.on) break
+                                s2 += 1uL
+                            }
+                            lastProcessed = end; cursor = end + 1uL; changed = true
+                            continue
+                        }
+                        val members = ArrayList<OfferRecord>()
+                        val seqs = ArrayList<ULong>()
+                        var expired = 0
+                        var scan = cursor
+                        while (scan <= h.writeSeq && members.size < first.on) {
+                            val i2 = ((scan - 1u) % SLOT_COUNT.toULong()).toInt()
+                            val sl2 = ByteArray(SLOT_BYTES)
+                            readAt(raf, 256L + i2.toLong() * SLOT_BYTES, sl2)
+                            val (st2, m) = decodeSlot(sl2, i2, kid)
+                            if (st2 != 1 || m == null || m.oid != first.oid) break
+                            if (members.isNotEmpty() && m.rk != members.size) break
+                            val age = if (effectiveNow >= m.wt) effectiveNow - m.wt else 0uL
+                            if (age > MAX_AGE_MS) expired++
+                            members.add(m); seqs.add(scan); scan += 1uL
+                        }
+                        if (expired > 0) {
+                            zeroSeqs.addAll(seqs)
+                            h.droppedExpired += expired
+                            lastProcessed = seqs.last(); cursor = lastProcessed + 1uL; changed = true
+                            continue
+                        }
+                        if (members.size != first.on) {
+                            zeroSeqs.addAll(seqs)
+                            h.droppedCorrupt++
+                            lastProcessed = seqs.last(); cursor = lastProcessed + 1uL; changed = true
+                            continue
+                        }
+                        if (members.any { it.oc == "pending" }) break
+                        val shown = members.filter { it.oc != "not-shown" }
+                        if (shown.isNotEmpty() && !sink.invoke(shown)) {
+                            /* reject: no slot zeroed/header advanced; replay next time */
+                            rc = 1; return@withLock
+                        }
+                        zeroSeqs.addAll(seqs)
+                        lastProcessed = seqs.last(); cursor = lastProcessed + 1uL; changed = true
+                    }
+                    if (lastProcessed > h.ingestSeq) { h.ingestSeq = lastProcessed; changed = true }
+                    if (changed) {
+                        for (s in zeroSeqs) {
+                            val ix = ((s - 1u) % SLOT_COUNT.toULong()).toInt()
+                            writeAt(raf, 256L + ix.toLong() * SLOT_BYTES, ByteArray(SLOT_BYTES))
+                        }
+                        val newPos = if (lr.primaryPos < 0) 0 else 1 - lr.primaryPos
+                        h.generation++
+                        if (h.generation == 0L) h.generation = 1
+                        writeHeader(raf, h, newPos)
+                        lr.primaryPos = newPos
+                        raf.fd.sync()
+                    }
+                    rc = 0
+                } finally { raf.close() }
+            } catch (e: Exception) { rc = -1 }
+        }
+        return rc
+    }
+
+    fun reset(): Boolean {
+        val d = dir ?: return false
+        if (!d.exists()) return true
+        var ok = false
+        val locked = withLock(true) {
+            d.listFiles()?.forEach { f ->
+                val n = f.name
+                if (n == KEY_FILE || n.startsWith("$KEY_FILE.tmp") || n == RING_FILE ||
+                    n == STATE_A || n == STATE_B) f.delete()
+            }
+            ok = true
+        }
+        if (ok) {
+            key?.let { zeroize(it) }
+            keyId?.let { zeroize(it) }
+            key = null; keyId = null
+            pending.clear(); pendingOid = null; newerSchema = false
+        }
+        return locked && ok
+    }
+
+}
