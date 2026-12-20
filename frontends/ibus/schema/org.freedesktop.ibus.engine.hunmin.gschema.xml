@@ -104,12 +104,12 @@
       <summary>Minimum candidate margin (milli-score)</summary>
       <description>Engine margin suppression threshold in milli-score units; 0 disables margin suppression (provisional #308).</description>
     </key>
-    <key name="offer-record" type="b">
+    <key name="suggestion-record" type="b">
       <default>false</default>
       <summary>Record candidate suggestions</summary>
       <description>Opt-in switch for the FE25 suggestion record. OFF writes no files and starts no timer.</description>
     </key>
-    <key name="offer-reset-nonce" type="u">
+    <key name="suggestion-reset-nonce" type="u">
       <default>0</default>
       <summary>Suggestion record reset nonce</summary>
       <description>Incremented by the reset button; live engine processes observe the change and reset all live candidate state and the record files.</description>

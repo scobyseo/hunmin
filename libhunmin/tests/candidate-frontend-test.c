@@ -199,10 +199,14 @@ static void reset_fake(FakeHost *h) {
     h->hanja_closed = 0;
 }
 
-static hunmin_buffered_preedit *make_layer_latin(hunmin_ctx *ctx, int policy, const char *latin) {
-    hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(ctx, "sin3-p2-basic", latin, policy);
+static hunmin_buffered_preedit *make_layer_named(hunmin_ctx *ctx, const char *layout,
+                                                 const char *latin, int policy) {
+    hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(ctx, layout, latin, policy);
     if (l) hunmin_buffered_preedit_load_english_shipped(l);
     return l;
+}
+static hunmin_buffered_preedit *make_layer_latin(hunmin_ctx *ctx, int policy, const char *latin) {
+    return make_layer_named(ctx, "sin3-p2-basic", latin, policy);
 }
 static hunmin_buffered_preedit *make_layer(hunmin_ctx *ctx, int policy) {
     return make_layer_latin(ctx, policy, "us-qwerty");
@@ -210,7 +214,7 @@ static hunmin_buffered_preedit *make_layer(hunmin_ctx *ctx, int policy) {
 
 static hunmin_candidate_frontend *make_cf(const char *fe, FakeHost *fake,
                                           hunmin_buffered_preedit *layer,
-                                          int enabled, int max, int margin, int offer) {
+                                          int enabled, int max, int margin, int suggestion) {
     memset(fake, 0, sizeof *fake);
     fake->page_size = 10;
     hunmin_candidate_host host = {fake, fake_deliver, fake_window, fake_active,
@@ -219,7 +223,7 @@ static hunmin_candidate_frontend *make_cf(const char *fe, FakeHost *fake,
     fake->cf = cf;
     hunmin_candidate_frontend_bind_layer(cf, layer);
     hunmin_candidate_frontend_set_latin_layout(cf, "us-qwerty");
-    hunmin_candidate_frontend_configure(cf, enabled, max, margin, offer);
+    hunmin_candidate_frontend_configure(cf, enabled, max, margin, suggestion);
     return cf;
 }
 
@@ -531,6 +535,10 @@ int main(void) {
             CHECK(strcmp(r->eu, "none") == 0 && r->ei == 255 && strcmp(r->ep, "none") == 0 &&
                   r->ew == 0 && r->ed == 0, "completion typo fields");
             CHECK(r->fm == (0x0001u | 0x0004u | 0x0008u), "fm bits %u", r->fm);
+            if (r->rk == 0)
+                CHECK(r->gm == 0x0001u, "distance-0 first gm bit translated: %u", r->gm);
+            else
+                CHECK(r->gm == 0, "non-first row carries no dist0 guard: %u", r->gm);
             CHECK(r->mr == 0xFFFFFFFFu && r->kf == 0 && r->kr == 0xFFFFFFFFu && !r->has_kh,
                   "unavailable features canonical");
             CHECK(strlen(r->sh) == 32 && strlen(r->th) == 32 && !r->has_ph, "hash fields");
@@ -586,6 +594,81 @@ int main(void) {
         CHECK(scan_latest(&latest) > 0 && strcmp(latest.ok, "typo") == 0 && latest.ew == 4,
               "new word typo record valid ew=%u", latest.ew);
         free_cf_layer(cf, l);
+    }
+    cleanup_state();
+
+    /* 7b. Insertion cause maps directly now schema-1 allows it (#467.1). */
+    fresh_state("insertion");
+    SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
+    hunmin_suggestion_frontend_set_opt_in(1);
+    {
+        hunmin_buffered_preedit *l = make_layer_named(ctx, "dubeolsik", "us-qwerty",
+                                                      HUNMIN_COMMIT_AT_BOUNDARY);
+        FakeHost fake;
+        hunmin_candidate_frontend *cf = make_cf("ibus", &fake, l, 1, 5, 0, 1);
+        CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare insertion");
+        type_keys(cf, l, &fake, "rksak");
+        int row = find_row(cf, "가나");
+        CHECK(row >= 0, "insertion candidate 가나");
+        if (row >= 0) {
+            CHECK(strcmp(hunmin_buffered_preedit_candidate_cause(l, row), "insertion") == 0,
+                  "engine cause insertion");
+            hunmin_suggestion_record rec;
+            CHECK(scan_latest(&rec) > 0, "insertion record written");
+            CHECK(strcmp(rec.ok, "typo") == 0 && strcmp(rec.cause, "insertion") == 0,
+                  "record cause insertion: %s/%s", rec.ok, rec.cause);
+            CHECK(strcmp(rec.eu, "key") == 0 && rec.ed == 1 && rec.ew == 5 && rec.ei == 3 &&
+                  strcmp(rec.ep, "middle") == 0,
+                  "insertion units ei=%u ew=%u ep=%s", rec.ei, rec.ew, rec.ep);
+        }
+        free_cf_layer(cf, l);
+    }
+    cleanup_state();
+
+    /* 7c. Lock-skipped offer writes fail closed: no pending partial round. */
+    fresh_state("locked");
+    SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
+    hunmin_suggestion_frontend_set_opt_in(1);
+    {
+        hunmin_buffered_preedit *l = make_layer(ctx, HUNMIN_COMMIT_AT_BOUNDARY);
+        FakeHost fake;
+        hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 2, 0, 1);
+        CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare lock test");
+        CHECK(suggestion_private_dir_ensure(g_dir) == 0, "ensure state dir");
+        hunmin_suggestion_lock lock;
+        memset(&lock, 0, sizeof lock);
+        CHECK(suggestion_lock_acquire(g_dir, 1, 100, &lock) == 0, "hold writer lock");
+        type_keys(cf, l, &fake, "kf");
+        CHECK(scan_latest(NULL) == 0, "lock-skipped round writes nothing");
+        CHECK(hunmin_suggestion_session_skipped_locked(
+                  hunmin_suggestion_frontend_session()) >= 1,
+              "skipped_locked counted");
+        suggestion_lock_release(&lock);
+        hunmin_buffered_preedit_reset(l);
+        hunmin_candidate_frontend_reset_local(cf);
+        reset_fake(&fake);
+        type_keys(cf, l, &fake, "kf");
+        CHECK(scan_latest(NULL) > 0, "writer resumes after lock release");
+        free_cf_layer(cf, l);
+    }
+    cleanup_state();
+
+    /* 7d. Teardown settles a pending round unknown instead of leaving it. */
+    fresh_state("teardown");
+    SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
+    hunmin_suggestion_frontend_set_opt_in(1);
+    {
+        hunmin_buffered_preedit *l = make_layer(ctx, HUNMIN_COMMIT_AT_BOUNDARY);
+        FakeHost fake;
+        hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 1, 0, 1);
+        CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare teardown");
+        type_keys(cf, l, &fake, "kf");
+        hunmin_suggestion_record rec;
+        uint64_t seq = scan_latest(&rec);
+        CHECK(seq > 0 && strcmp(rec.oc, "pending") == 0, "pending before teardown");
+        free_cf_layer(cf, l);
+        CHECK(read_slot(seq, &rec) && strcmp(rec.oc, "unknown") == 0 && !rec.has_fh,
+              "teardown settled unknown, got %s", rec.oc);
     }
     cleanup_state();
 
@@ -654,6 +737,20 @@ int main(void) {
         int settled = read_slot(seq6, &rec) && (strcmp(rec.oc, "retyped") == 0 || strcmp(rec.oc, "dismissed") == 0);
         CHECK(settled, "backspace partial settled %s", rec.oc);
         if (strcmp(rec.oc, "retyped") == 0) CHECK(rec.has_fh, "backspace retyped has fh");
+
+        /* Delete-all empties the word; the open round settles retyped with a
+         * non-empty digest of the empty observed final word. */
+        hunmin_buffered_preedit_reset(l);
+        hunmin_candidate_frontend_reset_local(cf);
+        type_keys(cf, l, &fake, "kf");
+        uint64_t seq7 = scan_latest(&rec);
+        CHECK(seq7 > 0 && strcmp(rec.oc, "pending") == 0, "pending before delete-all");
+        feed_key(cf, l, &fake, 0x08, 0);
+        feed_key(cf, l, &fake, 0x08, 0);
+        CHECK(hunmin_buffered_preedit_candidate_typed_word(l)[0] == '\0',
+              "delete-all word empty");
+        CHECK(read_slot(seq7, &rec) && strcmp(rec.oc, "retyped") == 0 && rec.has_fh,
+              "delete-all settled retyped with empty-word fh, got %s", rec.oc);
         free_cf_layer(cf, l);
     }
     cleanup_state();

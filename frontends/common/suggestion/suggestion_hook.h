@@ -30,6 +30,8 @@ void hunmin_suggestion_frontend_shutdown(void);
 hunmin_suggestion_session *hunmin_suggestion_frontend_session(void);
 /* Runtime switch state (false when the effective switch is OFF). */
 int hunmin_suggestion_frontend_enabled(void);
+/* Secure-field state last reported to the hook (false when not secure). */
+int hunmin_suggestion_frontend_is_secure(void);
 /* Effective enabled state for a stored per-frontend opt-in under the env
  * truth table: HUNMIN_SUGGESTION_ENABLED=0 -> OFF; nonempty not "0" -> ON;
  * unset/empty -> stored. Pure: creates no session or file. */
@@ -61,6 +63,7 @@ int hunmin_suggestion_frontend_timer_tick(void);
 #define HUNMIN_SUGGESTION_HOOK_RESET() hunmin_suggestion_frontend_reset()
 #define HUNMIN_SUGGESTION_HOOK_RESET_FILES_ONLY() hunmin_suggestion_frontend_reset_files_only()
 #else
+#define hunmin_suggestion_frontend_is_secure() 0
 #define HUNMIN_SUGGESTION_HOOK_SECURE(v) ((void)0)
 #define HUNMIN_SUGGESTION_HOOK_SHUTDOWN() ((void)0)
 #define HUNMIN_SUGGESTION_FRONTEND_TIMER_MS 15000

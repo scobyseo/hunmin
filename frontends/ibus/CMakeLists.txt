@@ -43,7 +43,7 @@ target_include_directories(hunmin_ibus_store PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/
 pkg_check_modules(GIO QUIET IMPORTED_TARGET GLOBAL gio-2.0)
 target_link_libraries(hunmin_ibus_store PUBLIC PkgConfig::IBUS PkgConfig::GIO hunmin_ibus_state)
 
-add_library(hunmin_ibus_engine STATIC src/hunmin_engine.c src/settings.c)
+add_library(hunmin_ibus_engine STATIC src/hunmin_engine.c)
 # The pure editor-hint contract comes from libhunmin via hunmin_ibus_state's
 # PUBLIC link; no frontend-local include directory is needed.
 target_link_libraries(hunmin_ibus_engine PUBLIC hunmin_ibus_state hunmin_ibus_store PkgConfig::IBUS)

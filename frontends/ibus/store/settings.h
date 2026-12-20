@@ -71,8 +71,11 @@ const char *hunmin_ibus_settings_rejected(const hunmin_ibus_settings *s);
 int hunmin_ibus_settings_rejected_count(const hunmin_ibus_settings *s);
 
 /* FE25 stored opt-in and one-shot reset nonce (docs/DESIGN-LINUX-CANDIDATE §5.3). */
-bool hunmin_ibus_settings_offer_record(const hunmin_ibus_settings *s);
-guint32 hunmin_ibus_settings_offer_reset_nonce(const hunmin_ibus_settings *s);
+bool hunmin_ibus_settings_suggestion_record(const hunmin_ibus_settings *s);
+guint32 hunmin_ibus_settings_suggestion_reset_nonce(const hunmin_ibus_settings *s);
+/* Current GSettings nonce, read before apply() for reset ordering. */
+guint32 hunmin_ibus_settings_current_suggestion_reset_nonce(
+    const hunmin_ibus_settings *s);
 
 /* A change reaches the running engine: the callback runs after GSettings has
  * the new value, so it may call apply() and republish. */

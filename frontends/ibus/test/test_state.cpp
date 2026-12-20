@@ -571,4 +571,40 @@ TEST_F(IbusStateTest, Fe24FlushSettlesAndClosesWindow) {
     EXPECT_FALSE(hunmin_state_candidates_open(state_));
 }
 
+/* M1: reset cancels an active Hanja conversion without publishing or
+ * committing its stale display, and a later word is unaffected. */
+TEST_F(IbusStateTest, ResetCancelsActiveHanjaConversion) {
+    Type("eogksalsrnrdml"); /* 대한민국의 */
+    ASSERT_EQ(hunmin_state_toggle_candidates(state_), 1);
+    ASSERT_EQ(Named(HUNMIN_KEY_DOWN), 1);
+    ASSERT_EQ(Named(HUNMIN_KEY_ENTER), 1);
+    ASSERT_TRUE(rec_.list_open);
+    ASSERT_EQ(rec_.preedit, "大韓民國의");
+    rec_.Clear();
+    hunmin_state_reset(state_);
+    EXPECT_EQ(rec_.preedit, "") << "reset left the conversion display published";
+    EXPECT_TRUE(rec_.committed.empty());
+    EXPECT_FALSE(rec_.list_open);
+    EXPECT_EQ(hunmin_state_candidate_count(state_), 0);
+    Type("rk");
+    rec_.Clear();
+    EXPECT_EQ(Key(' '), 0);
+    EXPECT_EQ(rec_.committed, "가") << "stale conversion surfaced after reset";
+}
+
+/* M2: a failed layer rebuild must unbind the shared view before freeing the
+ * old layer; reset/config/focus then cannot dereference freed memory. */
+TEST_F(IbusStateTest, FailedLayerRebuildUnbindsCandidateLayer) {
+    Type("kf");
+    ASSERT_FALSE(hunmin_state_set_layouts(state_, "no-such-layout", "us-qwerty"));
+    hunmin_state_reset(state_);
+    hunmin_state_set_candidate_options(state_, 1, 2, 0, 0);
+    EXPECT_EQ(hunmin_state_candidates_open(state_), 0);
+    ASSERT_TRUE(hunmin_state_set_layouts(state_, "dubeolsik", "us-qwerty"));
+    Type("rk");
+    rec_.Clear();
+    EXPECT_EQ(Key(' '), 0);
+    EXPECT_EQ(rec_.committed, "가");
+}
+
 }  // namespace

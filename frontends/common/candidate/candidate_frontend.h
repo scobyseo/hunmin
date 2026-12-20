@@ -2,12 +2,12 @@
  * SPDX-FileCopyrightText: 2026 hunmin contributors
  * SPDX-License-Identifier: LGPL-2.1-or-later
  *
- * candidate_frontend.h - shared frontend glue for FE24 candidate offers and the
+ * candidate_frontend.h - shared frontend glue for FE24 candidate suggestions and the
  * fcitx5/IBus candidate surfaces (issue #462, docs/DESIGN-LINUX-CANDIDATE.md).
  *
  * The module owns the one candidate view per layer/context (owner, rows,
  * cursor, suspend bookkeeping), FE24 presentation refresh, key-action routing
- * and (under HUNMIN_SUGGESTION_RECORD) the FE25 offer-writer hook. It stores
+ * and (under HUNMIN_SUGGESTION_RECORD) the FE25 suggestion-record writer hook. It stores
  * no raw word buffers and no typed-key counter (FE3); those come from the
  * engine as borrowed pointers (candidate_typed_word / typed_key_count).
  */
@@ -66,8 +66,33 @@ void hunmin_candidate_frontend_set_latin_layout(hunmin_candidate_frontend *cf,
  * min_margin_milli < 0 becomes 0. Disabling closes a stale FE24 window while
  * leaving Hanja/FE21 untouched. */
 void hunmin_candidate_frontend_configure(hunmin_candidate_frontend *cf, int enabled,
-                                         int max, int min_margin_milli, int offer_record);
+                                         int max, int min_margin_milli, int suggestion_record);
 int hunmin_candidate_frontend_enabled(const hunmin_candidate_frontend *cf);
+/* Configure, set the Latin layout, and prepare a bound layer in one call. */
+void hunmin_candidate_frontend_apply_config(hunmin_candidate_frontend *cf,
+                                            int enabled, int max,
+                                            int min_margin_milli,
+                                            int suggestion_record,
+                                            const char *latin_layout);
+/* Precompose a borrowed engine string into a newly allocated UTF-8 string. */
+char *hunmin_candidate_frontend_precompose_dup(const char *raw);
+/* Hanja match-length step and suggestion-row fill (FE21). */
+int hunmin_candidate_frontend_hanja_step(hunmin_candidate_frontend *cf,
+                                         hunmin_ctx *ctx, int direction);
+/* Forward Hanja/conversion open: begin the conversion on `lookup` and fill the
+ * shared view; returns the row count (>0) or 0 on failure (conversion cancelled). */
+int hunmin_candidate_frontend_hanja_begin_conversion(hunmin_candidate_frontend *cf,
+                                                     hunmin_ctx *ctx,
+                                                     hunmin_conversion *conv,
+                                                     const char *lookup,
+                                                     int fallback_kind);
+/* Forward conversion row choice: select `chosen`, refill rows on a remainder.
+ * Returns >0 reopened rows, 0 finished (caller commits/cancels), -1 failure. */
+int hunmin_candidate_frontend_hanja_select_rows(hunmin_candidate_frontend *cf,
+                                                hunmin_ctx *ctx,
+                                                hunmin_conversion *conv,
+                                                const char *chosen, int consumed,
+                                                int fallback_kind);
 
 /* Warm the engine candidate data for a layout pair off the key path. */
 int hunmin_candidate_warm_probe(hunmin_ctx *ctx, const char *layout, const char *latin,
@@ -76,8 +101,8 @@ int hunmin_candidate_warm_probe(hunmin_ctx *ctx, const char *layout, const char 
 /* Apply options to the bound layer and prepare the data off the key path.
  * Returns 1 ready, 0 absent/failed/disabled. */
 int hunmin_candidate_frontend_prepare(hunmin_candidate_frontend *cf);
-/* Refresh/present the FE24 list from the engine and write an FE25 offer round
- * when enabled. Returns shown row count (0 when closed/absent). */
+/* Refresh/present the FE24 list from the engine and write an FE25 suggestion
+ * round when enabled. Returns shown row count (0 when closed/absent). */
 int hunmin_candidate_frontend_refresh(hunmin_candidate_frontend *cf);
 
 /* View accessors. */

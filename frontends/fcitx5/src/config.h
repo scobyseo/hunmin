@@ -162,7 +162,7 @@ FCITX_CONFIGURATION(HunminConfig,
                     OptionWithAnnotation<std::string, SpecialModAnnotation> voiceMod{this, "VoiceMod", _("음성 입력 수정자"), ""};
                     Option<bool> CandidateEnabled{this, "CandidateEnabled", _("후보 제안"), true};
                     Option<int> CandidateMax{this, "CandidateMax", _("후보 최대 개수"), 1}; Option<int> CandidateMinMarginMilli{this, "CandidateMinMarginMilli", _("후보 최소 마진"), 0};
-                    Option<bool> OfferRecord{this, "OfferRecord", _("제안 기록"), false}; Option<bool> OfferReset{this, "OfferReset", _("제안 기록 초기화"), false};);
+                    Option<bool> SuggestionRecord{this, "SuggestionRecord", _("제안 기록"), false}; Option<bool> SuggestionReset{this, "SuggestionReset", _("제안 기록 초기화"), false};);
 
 } // namespace fcitx
 

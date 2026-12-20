@@ -10,6 +10,7 @@
 #include "hunminadapter.h"
 #include "languagekey.h"
 #include "../../common/candidate/candidate_frontend.h"
+#include "trace/fcitx_trace.h"
 #include <hunmin/editor_hint.h>
 #ifdef HUNMIN_SUGGESTION_RECORD
 #include "../../common/suggestion/suggestion_hook.h"
@@ -45,12 +46,9 @@ namespace {
 /* The engine emits conjoining jamo (issue #239); fcitx5 delivers modern
  * precomposed syllables, so every layer string goes through this conversion. */
 std::string precomposed(const char *s) {
-    if (!s || !*s) return {};
-    size_t n = std::strlen(s) + 1;
-    std::string out(n, '\0');
-    int len = hunmin_text_precompose(s, &out[0], n);
-    if (len < 0) return std::string(s);
-    out.resize(static_cast<size_t>(len));
+    char *dup = s ? hunmin_candidate_frontend_precompose_dup(s) : nullptr;
+    std::string out = dup ? dup : (s ? s : "");
+    free(dup);
     return out;
 }
 
@@ -130,62 +128,7 @@ hunmin_editor_hint editorHintForCapabilities(const CapabilityFlags &flags) {
 
 } // namespace
 
-#ifdef HUNMIN_TRACE
-#include <ctime>
 
-#include "trace_session.h"
-
-/* Tier C trace mode (docs/trace-spec.md step 2), enabled at build time with
- * -DHUNMIN_TRACE=ON and compiled out entirely otherwise, so a packaged addon
- * carries no trace sink and no getenv on the key path.
- *
- * This lives in the SHIPPED addon rather than only in the test harness because
- * D1/D2/Tier C already dlopen the installed libhunmin.so: the binary under test
- * is the binary that ships. A trace mode that existed only in a test build
- * would be testing a different adapter than the one released. */
-namespace {
-
-/* Milliseconds from a monotonic source: `t` is the delta from the log's first
- * line, not a wall clock ("the person noticed and stopped" is only visible
- * with time -- docs/trace-spec.md). */
-long long steadyNowMs() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::steady_clock::now().time_since_epoch())
-        .count();
-}
-
-/* The data directory the engine READ: HUNMIN_DATA_PATH when it is set (the
- * engine's own first choice), else the installed default this addon compiles
- * in. Naming the resolved one is the point -- a log must not say "unknown"
- * about something the addon knows (issue #374; the TIP had the same defect and
- * it made tools/personal-log-check.py refuse a real capture). */
-const char *resolvedDataDir() {
-    const char *env = std::getenv("HUNMIN_DATA_PATH");
-    if (env && *env) {
-        return env;
-    }
-    return HUNMIN_DEFAULT_DATA_DIR;
-}
-
-/* The session is common code (frontends/common/trace/trace_session.c, issue
- * #374): the meta line, `judged`/`mode`/`t` and the release rule live there
- * once for every C/C++ frontend. This block keeps only what fcitx5 knows. */
-hunmin_trace_session *traceSession() {
-    static hunmin_trace_session *session = nullptr;
-    if (!session) {
-        hunmin_trace_origin origin{};
-        origin.platform = "x11";
-        origin.data = resolvedDataDir();
-        origin.case_label = "personal";
-        origin.dialect = "personal-key";
-        origin.now_ms = steadyNowMs;
-        session = hunmin_trace_session_new(&origin);
-    }
-    return session;
-}
-
-} // namespace
-#endif /* HUNMIN_TRACE */
 
 /* Platform symbol -> the shared key identity (issue #128). A table rather than
  * a switch because the mapping is data: the same keys on every platform, and the
@@ -238,12 +181,9 @@ static int candHanjaOpen(void *user);
  * HunminState and a dynamic_cast needs the complete type. */
 class HunminCandidateWord : public CandidateWord {
 public:
-    HunminCandidateWord(Text text, Text comment, HunminAdapter *engine, InputContext *ic, std::string hanja, int consumed, int row = -1);
+    HunminCandidateWord(Text text, Text comment, int row);
 
     void select(InputContext *inputContext) const override;
-
-    const std::string &hanja() const { return hanja_; }
-    int consumed() const { return consumed_; }
 
     /* The gloss, kept here on EVERY version: below 5.1.9 CandidateWord has
      * no comment slot at all, and updateUI() reads this to publish the
@@ -251,10 +191,6 @@ public:
     const Text &gloss() const { return comment_; }
 
 private:
-    HunminAdapter *engine_;
-    InputContext *ic_;
-    std::string hanja_;
-    int consumed_ = 0;
     int row_ = -1;
     Text comment_;
 };
@@ -293,11 +229,8 @@ public:
     void deliverCandidateCommit(const char *text) { if (text && *text) ic_->commitString(text); }
     void applyCandidateConfig() {
         if (!cand_) return;
-        const int maxRows = std::max(1, std::min(8, static_cast<int>(*engine_->config().CandidateMax)));
-        const int margin = std::max(0, static_cast<int>(*engine_->config().CandidateMinMarginMilli));
-        hunmin_candidate_frontend_configure(cand_, *engine_->config().CandidateEnabled ? 1 : 0,
-                                            maxRows, margin, *engine_->config().OfferRecord ? 1 : 0);
-        if (preedit_) { hunmin_candidate_frontend_set_latin_layout(cand_, engine_->config().latinLayout->c_str()); (void)hunmin_candidate_frontend_prepare(cand_); }
+        const auto &cfg = engine_->config();
+        hunmin_candidate_frontend_apply_config(cand_, *cfg.CandidateEnabled ? 1 : 0, static_cast<int>(*cfg.CandidateMax), static_cast<int>(*cfg.CandidateMinMarginMilli), *cfg.SuggestionRecord ? 1 : 0, preedit_ ? cfg.latinLayout->c_str() : nullptr);
     }
     int commitCandidateRow(int row) {
         const auto *v = hunmin_candidate_frontend_view(cand_);
@@ -307,8 +240,7 @@ public:
         return candidateStillActive_;
     }
     int stepHanja(int direction) {
-        const int n = hunmin_suggest_step(engine_->ctx(), direction);
-        return (n > 0 && fillSuggestionRows(n) > 0) ? 1 : 0;
+        return hunmin_candidate_frontend_hanja_step(cand_, engine_->ctx(), direction);
     }
     void selectRow(int row) { (void)hunmin_candidate_frontend_select_row(cand_, row); updateUI(); }
 
@@ -334,8 +266,9 @@ public:
         if (!shown.empty()) {
             if (!conversion_) conversion_ = hunmin_conversion_new(engine_->ctx());
             if (!conversion_) return false;
-            const int n = hunmin_conversion_begin(conversion_, shown.c_str());
-            if (n <= 0 || fillSuggestionRows(n) <= 0) return false;
+            if (hunmin_candidate_frontend_hanja_begin_conversion(
+                    cand_, engine_->ctx(), conversion_, shown.c_str(), 1) <= 0)
+                return false;
             candidateSource_ = shown;
             return true;
         }
@@ -348,11 +281,6 @@ public:
         if (n <= 0 || fillSuggestionRows(n) <= 0) return false;
         candidateReverse_ = true; candidateSource_ = selected;
         return true;
-    }
-    void closeCandidates() {
-        candidateReverse_ = false; candidateSource_.clear();
-        if (conversion_) hunmin_conversion_cancel(conversion_);
-        ic_->inputPanel().setCandidateList(nullptr);
     }
     void updateCandidateList();
     bool candidateActive() const { return hunmin_candidate_frontend_candidates_open(cand_) != 0; }
@@ -376,10 +304,10 @@ public:
             return;
         }
         if (!preedit_ || !conversion_) return;
-        const int n = hunmin_conversion_select(conversion_, text.c_str(), consumed);
+        const int n = hunmin_candidate_frontend_hanja_select_rows(
+            cand_, engine_->ctx(), conversion_, text.c_str(), consumed, 1);
         if (n < 0) return;
         if (n == 0) { deliverFinishedConversion(); return; }
-        if (fillSuggestionRows(n) <= 0) return;
         candidateSource_ = precomposed(hunmin_conversion_round(conversion_));
         candidateStillActive_ = 1;
     }
@@ -405,33 +333,19 @@ public:
     std::string conversionDisplay() const {
         return conversion_ ? precomposed(hunmin_conversion_display(conversion_)) : std::string();
     }
-    const std::string &candidateSource() const { return candidateSource_; }
 
     void keyEvent(const std::string &layout, KeyEvent &keyEvent) {
         ensureIc(layout);
         if (!preedit_) {
             return; // bad layout id: key passes through to the client
         }
-#ifdef HUNMIN_TRACE
-        /* One key = one line: clear the previous key's commit, preedit and
-         * judgement so no value can leak across the boundary (issue #374). */
-        hunmin_trace_session_reset(traceSession());
-#endif
+        HUNMIN_FCITX_TRACE_RESET();
 
         auto sym = keyEvent.key().sym();
-#ifdef HUNMIN_TRACE
         if (sym == FcitxKey_Shift_L || sym == FcitxKey_Shift_R) {
-            hunmin_key_event shiftEv{};
-            shiftEv.base = static_cast<uint32_t>(sym);
-            shiftEv.id = HUNMIN_KEY_TEXT;
-            traceKey(shiftEv, "", "", false);
+            HUNMIN_FCITX_TRACE_RAW(static_cast<uint32_t>(sym), 0, preedit_);
             return;
         }
-#else
-        if (sym == FcitxKey_Shift_L || sym == FcitxKey_Shift_R) {
-            return;
-        }
-#endif
 
         // CapsLock. Note key() cannot be used here: Key::normalize() rebuilds
         // states_ down to Ctrl/Alt/Super/Mod3 and drops CapsLock entirely, so
@@ -450,11 +364,7 @@ public:
          * reaches the client. */
         if (sym == FcitxKey_F9) {
             const bool f9Open = conversionActive() || candidateActive();
-            (void)f9Open;
-#ifdef HUNMIN_TRACE
-            hunmin_key_event f9Ev{}; f9Ev.base = static_cast<uint32_t>(sym); f9Ev.id = HUNMIN_KEY_TEXT;
-            traceKey(f9Ev, "", "", f9Open);
-#endif
+            HUNMIN_FCITX_TRACE_RAW(static_cast<uint32_t>(sym), f9Open ? 1 : 0, preedit_);
             if (hunmin_candidate_frontend_toggle_hanja(cand_)) keyEvent.filterAndAccept();
             return;
         }
@@ -503,9 +413,7 @@ public:
         }
         if (action == HUNMIN_KEY_CANDIDATE) {
             const int handled = hunmin_candidate_frontend_handle_candidate_key(cand_, &ev);
-#ifdef HUNMIN_TRACE
-            traceKey(ev, "", "", handled != 0);
-#endif
+            HUNMIN_FCITX_TRACE_KEY(&ev, preedit_, "", "", handled != 0);
             updateUI();
             if (handled) keyEvent.filterAndAccept();
             return;
@@ -516,9 +424,7 @@ public:
              * boundary is where the word is finished, and the key belongs to
              * the client. The same flush + pass this adapter used to spell out
              * in two separate branches. */
-#ifdef HUNMIN_TRACE
-            traceKey(ev, "", "", false);
-#endif
+            HUNMIN_FCITX_TRACE_KEY(&ev, preedit_, "", "", 0);
             if (conversionActive()) finishConversion();
             hunmin_candidate_frontend_suspend(cand_, 0);
             hunmin_candidate_frontend_boundary(cand_, hunmin_buffered_preedit_candidate_typed_word(preedit_));
@@ -559,8 +465,8 @@ public:
          * language, nothing is rewritten). */
         const std::string switched = applyJudgement();
 
-        if (!justDelivered.empty() || !switched.empty()) {
-            const std::string delivered = justDelivered + switched;
+        const std::string delivered = justDelivered + switched;
+        if (!delivered.empty()) {
             ic_->commitString(delivered.c_str());
         }
         const int langAfter = hunmin_buffered_preedit_language(preedit_);
@@ -568,10 +474,7 @@ public:
         const bool wordEnded = (!tw || !*tw);
         const char *observed = wordEnded ? (rawDelivered.empty() ? "" : rawDelivered.c_str()) : tw;
         hunmin_candidate_frontend_after_feed(cand_, observed, wordEnded, langAfter != langBefore);
-#ifdef HUNMIN_TRACE
-        const std::string delivered = justDelivered + switched;
-        traceKey(ev, delivered, justComposing, used);
-#endif
+        HUNMIN_FCITX_TRACE_KEY(&ev, preedit_, delivered.c_str(), justComposing.c_str(), used);
         updateUI();
         // Only consume what the layer actually took: a declined key belongs to
         // the client (docs/DESIGN-FRONTEND.md Part B 짠5 rule 3).
@@ -580,17 +483,6 @@ public:
         }
     }
 
-#ifdef HUNMIN_TRACE
-    /* One trace line. `mode` is the layer's language AFTER the key (a
-     * judgement's switch included), and this is the ONE place fcitx5 reads it;
-     * the rest of the line comes from the shared session (issue #374). */
-    void traceKey(const hunmin_key_event &ev, const std::string &commit, const std::string &preedit, bool consumed) {
-        hunmin_trace_session_mode(traceSession(), preedit_ ? hunmin_buffered_preedit_language(preedit_) : -1);
-        hunmin_trace_session_commit(traceSession(), commit.c_str());
-        hunmin_trace_session_preedit(traceSession(), preedit.c_str());
-        hunmin_trace_session_event(traceSession(), &ev, consumed ? 1 : 0, 0, 0);
-    }
-#endif
 
     /* ReqMode8's judgement, the MODE half (docs/SPEC-MODES.md; ruled 2026-11-01,
      * issue #164): the engine judged the finished word and delivered it in the
@@ -610,12 +502,7 @@ public:
         if (judged < 0) {
             return {};
         }
-#ifdef HUNMIN_TRACE
-        /* Recorded even when it agrees with the current language: the log's
-         * question is "did the engine judge this word?", and a no-switch
-         * judgement is still the engine's answer (IBus writes it here too). */
-        hunmin_trace_session_judged(traceSession(), judged);
-#endif
+        HUNMIN_FCITX_TRACE_JUDGED(judged);
         if (judged == hunmin_buffered_preedit_language(preedit_)) {
             return {};
         }
@@ -666,6 +553,8 @@ public:
     }
 
     void reset() {
+        cancelConversion();
+        candidateStillActive_ = 0;
         if (preedit_) hunmin_buffered_preedit_reset(preedit_);
         hunmin_candidate_frontend_reset_local(cand_);
         updateUI();
@@ -680,9 +569,7 @@ public:
         const std::string observed = flushed ? flushed : "", shown = precomposed(observed.c_str());
         hunmin_candidate_frontend_focus_clear(cand_, observed.c_str());
         if (!shown.empty()) {
-#ifdef HUNMIN_TRACE
-            hunmin_trace_session_flush(traceSession(), shown.c_str());
-#endif
+            HUNMIN_FCITX_TRACE_FLUSH(shown.c_str());
             ic_->commitString(shown.c_str());
         }
         hunmin_buffered_preedit_reset(preedit_);
@@ -695,9 +582,7 @@ public:
         }
         const std::string s = precomposed(hunmin_buffered_preedit_commit_word(preedit_));
         if (!s.empty()) {
-#ifdef HUNMIN_TRACE
-            hunmin_trace_session_flush(traceSession(), s.c_str());
-#endif
+            HUNMIN_FCITX_TRACE_FLUSH(s.c_str());
             ic_->commitString(s.c_str());
         }
     }
@@ -723,6 +608,7 @@ private:
             if (conversionActive()) finishConversion();
             hunmin_candidate_frontend_layer_rebuild(cand_);
             flush();
+            hunmin_candidate_frontend_bind_layer(cand_, nullptr);
             hunmin_buffered_preedit_free(preedit_);
             preedit_ = nullptr;
         }
@@ -757,18 +643,8 @@ private:
              * (issue #176's fourth checklist item). */
             engine_->recordAutoswitch(applyAutoswitch(*engine_->config().autoswitch ? 1 : 0));
             hunmin_candidate_frontend_bind_layer(cand_, preedit_);
-            hunmin_candidate_frontend_set_latin_layout(cand_, latin.c_str());
             applyCandidateConfig();
-#ifdef HUNMIN_TRACE
-            /* `meta.layout` is the id the LAYER resolved, not the stored string
-             * a stale config may name -- the same rule the TIP follows
-             * (issue #374). The meta line is written on the first event, after
-             * this, so it never has to guess. */
-            hunmin_trace_session_set_layout(traceSession(), hunmin_buffered_preedit_layout_id(preedit_));
-            /* Both slots: `mode` says which one produced each key, so a capture
-             * that switched languages is replayable (issue #374). */
-            hunmin_trace_session_set_latin_layout(traceSession(), latin.c_str());
-#endif
+            HUNMIN_FCITX_TRACE_SET_LAYOUT(preedit_, latin.c_str());
         }
     }
 
@@ -843,8 +719,8 @@ static void candHanjaFinish(void *u) { static_cast<HunminState *>(u)->finishConv
 static void candHanjaClose(void *u) { static_cast<HunminState *>(u)->cancelConversion(); }
 static int candHanjaOpen(void *u) { return static_cast<HunminState *>(u)->openCandidates() ? 1 : 0; }
 
-HunminCandidateWord::HunminCandidateWord(Text text, Text comment, HunminAdapter *engine, InputContext *ic, std::string hanja, int consumed, int row)
-    : CandidateWord(std::move(text)), engine_(engine), ic_(ic), hanja_(std::move(hanja)), consumed_(consumed), row_(row), comment_(std::move(comment)) {
+HunminCandidateWord::HunminCandidateWord(Text text, Text comment, int row)
+    : CandidateWord(std::move(text)), row_(row), comment_(std::move(comment)) {
 #ifdef HUNMIN_FCITX_CANDIDATE_COMMENT
     /* 5.1.9+: classicui draws the comment beside each candidate on the page
      * (5.1.7's inputwindow.cpp has no such read -- verified against the tag,
@@ -856,10 +732,7 @@ HunminCandidateWord::HunminCandidateWord(Text text, Text comment, HunminAdapter 
 void HunminCandidateWord::select(InputContext *inputContext) const {
     auto *state = inputContext ? inputContext->property("hunminState") : nullptr;
     if (auto *hunmin = dynamic_cast<HunminState *>(state)) {
-        if (row_ >= 0)
-            hunmin->selectRow(row_);
-        else
-            hunmin->commitCandidate(hanja_, consumed_);
+        if (row_ >= 0) hunmin->selectRow(row_);
     }
 }
 
@@ -885,11 +758,10 @@ void HunminState::updateCandidateList() {
     const int count = hunmin_candidate_view_count(v);
     if (count <= 0) { ic_->inputPanel().setCandidateList(nullptr); return; }
     auto list = std::make_unique<CommonCandidateList>();
-    const bool fe24 = hunmin_candidate_view_owner(v) == HUNMIN_CANDIDATE_OWNER_FE24;
     for (int i = 0; i < count; i++) {
         const char *t = hunmin_candidate_view_text(v, i);
-        list->append(std::make_unique<HunminCandidateWord>(Text(t), Text(hunmin_candidate_view_detail(v, i)),
-            engine_, ic_, fe24 ? std::string() : std::string(t), fe24 ? 0 : hunmin_candidate_view_consumed(v, i), i));
+        list->append(std::make_unique<HunminCandidateWord>(
+            Text(t), Text(hunmin_candidate_view_detail(v, i)), i));
     }
     list->setPageSize(count < kMaxCandidatePageSize ? count : kMaxCandidatePageSize);
     list->setGlobalCursorIndex(hunmin_candidate_view_cursor(v));
@@ -1041,10 +913,10 @@ bool HunminAdapter::warmCandidates(const std::string &layout) {
     return hunmin_candidate_warm_probe(ctx_, target.c_str(), config_.latinLayout->c_str(), maxRows, margin) != 0;
 }
 void HunminAdapter::applyCandidateSettings() {
-    if (*config_.OfferReset) { (void)hunmin_candidate_process_reset(); config_.OfferReset.setValue(false); safeSaveAsIni(config_, "conf/hunmin.conf"); }
-    (void)hunmin_candidate_process_set_opt_in(*config_.OfferRecord ? 1 : 0);
+    if (*config_.SuggestionReset) { (void)hunmin_candidate_process_reset(); config_.SuggestionReset.setValue(false); safeSaveAsIni(config_, "conf/hunmin.conf"); }
+    (void)hunmin_candidate_process_set_opt_in(*config_.SuggestionRecord ? 1 : 0);
     instance_->inputContextManager().foreach ([this](InputContext *ic) { if (auto *s = state(ic)) s->applyCandidateConfig(); return true; });
-    HUNMIN_FCITX_SUGGESTION_TIMER_SYNC(instance_, hunmin_suggestion_frontend_enabled());
+    HUNMIN_FCITX_SUGGESTION_TIMER_SYNC(instance_, hunmin_suggestion_frontend_enabled() && !hunmin_suggestion_frontend_is_secure());
     (void)warmCandidates("");
 }
 

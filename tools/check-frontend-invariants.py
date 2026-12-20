@@ -165,7 +165,7 @@ def main() -> int:
     # ...and the forward candidates must come from the engine's own preedit, so
     # no path by which client text could reach the forward lookup. The reverse
     # branch starts only after the capability test.
-    cand = between(code, "bool openCandidates()", "void closeCandidates()")
+    cand = between(code, "bool openCandidates()", "void updateCandidateList")
     cap_at = cand.find("CapabilityFlag::SurroundingText")
     cand_forward = cand[:cap_at] if cap_at >= 0 else cand
     # FE21 (#301/#303): the core conversion session's begin is the round's
@@ -173,7 +173,7 @@ def main() -> int:
     # lookup cannot.
     check("I9 forward candidates are looked up from the composing text only",
           bool(cand_forward and "hunmin_buffered_preedit_display" in cand_forward
-               and "hunmin_conversion_begin" in cand_forward
+               and "hunmin_candidate_frontend_hanja_begin_conversion" in cand_forward
                and not re.search(r"surrounding|deleteSurrounding", cand_forward, re.I)),
           "openCandidates() must read the layer's display string before the FE22 gate")
     check("I9 reverse selection lookup is capability-gated",
@@ -184,7 +184,7 @@ def main() -> int:
     # Choosing a forward candidate replaces the composition; it must not
     # re-insert text behind it. The reverse branch (FE22) is explicitly
     # capability-gated, re-reads the selection and only deletes that selection.
-    commit = between(code, "void commitCandidate(", "const std::string &candidateSource()")
+    commit = between(code, "void commitCandidate(", "bool conversionActive()")
     forward_commit_at = commit.find("hunmin_buffered_preedit_reset(preedit_)")
     forward_commit = commit[forward_commit_at:] if forward_commit_at >= 0 else ""
     check("I9 choosing a forward candidate does not re-insert text",

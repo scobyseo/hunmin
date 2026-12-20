@@ -17,7 +17,7 @@ struct hunmin_state {
     int judged_pending, judged_language;
     hunmin_state_sink sink;
     hunmin_candidate_frontend *cand;
-    int cand_enabled, cand_max, cand_min_margin, cand_offer_record;
+    int cand_enabled, cand_max, cand_min_margin, cand_suggestion_record;
     int cand_reverse; /* FE22 selection metadata, adapter-owned */
     char *selection_text;
     int selection_offset;
@@ -34,18 +34,9 @@ static char *dup_or_empty(const char *s) {
     return p;
 }
 
-static char *precompose_dup(const char *text) {
-    if (!text) return NULL;
-    size_t n = strlen(text) + 1;
-    char *buf = malloc(n);
-    if (!buf) return NULL;
-    if (hunmin_text_precompose(text, buf, n) < 0) { free(buf); return NULL; }
-    return buf;
-}
-
 static void emit_commit(hunmin_state *s, const char *text) {
     if (!text || !*text || !s->sink.commit) return;
-    char *shown = precompose_dup(text);
+    char *shown = hunmin_candidate_frontend_precompose_dup(text);
     s->sink.commit(s->sink.user, shown ? shown : text);
     free(shown);
 }
@@ -58,7 +49,7 @@ static const char *current_display(const hunmin_state *s) {
 static void emit_preedit(hunmin_state *s) {
     const char *raw = current_display(s);
     if (!raw) raw = "";
-    char *shown = precompose_dup(raw);
+    char *shown = hunmin_candidate_frontend_precompose_dup(raw);
     if (!shown) shown = dup_or_empty(raw);
     free(s->preedit_conv);
     s->preedit_conv = shown;
@@ -90,6 +81,9 @@ static void finish_conversion(hunmin_state *s) {
 }
 
 static void layer_free(hunmin_state *s) {
+    /* Unbind before freeing: the shared view's layer pointer must never
+     * dangle after a rebuild/failure (design §4.3). */
+    if (s->cand) hunmin_candidate_frontend_bind_layer(s->cand, NULL);
     if (s->layer) hunmin_buffered_preedit_free(s->layer);
     s->layer = NULL;
 }
@@ -113,8 +107,7 @@ static void host_hanja_close(void *u) {
 static void host_hanja_finish(void *u) { finish_conversion((hunmin_state *)u); }
 static int host_hanja_step(void *u, int dir) {
     hunmin_state *s = (hunmin_state *)u;
-    int n = hunmin_suggest_step(s->ctx, dir);
-    return n > 0 && hunmin_candidate_frontend_fill_suggest_rows(s->cand, s->ctx, n, 0) > 0;
+    return hunmin_candidate_frontend_hanja_step(s->cand, s->ctx, dir);
 }
 static int host_hanja_commit_row(void *u, int row) {
     hunmin_state *s = (hunmin_state *)u;
@@ -132,29 +125,31 @@ static int host_hanja_commit_row(void *u, int row) {
         return 0;
     }
     int consumed = hunmin_candidate_view_consumed(v, row);
-    int n = hunmin_conversion_select(s->conv, chosen, consumed);
+    int n = hunmin_candidate_frontend_hanja_select_rows(
+        s->cand, s->ctx, s->conv, chosen, consumed, 0);
     free(chosen);
     if (n < 0) return -1;
     if (n == 0) { deliver_conversion(s); return 0; }
-    return hunmin_candidate_frontend_fill_suggest_rows(s->cand, s->ctx, n, 0) > 0 ? 1 : 0;
+    return 1;
 }
 static int host_hanja_open(void *u) {
     hunmin_state *s = (hunmin_state *)u;
     if (!ensure_layer(s)) return 0;
     const char *raw = hunmin_buffered_preedit_display(s->layer);
     int reverse = (!raw || !*raw);
-    char *shown = reverse ? NULL : precompose_dup(raw);
+    char *shown = reverse ? NULL : hunmin_candidate_frontend_precompose_dup(raw);
     const char *lookup = reverse ? s->selection_text : (shown ? shown : raw);
     if (!lookup || !*lookup || (reverse && (s->selection_nchars == 0 || !s->sink.delete_surrounding))) {
         free(shown); return 0;
     }
-    int n = reverse ? hunmin_suggest_reverse(s->ctx, lookup) : hunmin_conversion_begin(s->conv, lookup);
+    int n = reverse ? hunmin_suggest_reverse(s->ctx, lookup)
+                    : hunmin_candidate_frontend_hanja_begin_conversion(
+                          s->cand, s->ctx, s->conv, lookup, 0);
     free(shown);
     if (n <= 0) return 0;
-    if (hunmin_candidate_frontend_fill_suggest_rows(s->cand, s->ctx, n, 0) == 0) {
-        if (!reverse) hunmin_conversion_cancel(s->conv);
+    if (reverse &&
+        hunmin_candidate_frontend_fill_suggest_rows(s->cand, s->ctx, n, 0) == 0)
         return 0;
-    }
     s->cand_reverse = reverse;
     return 1;
 }
@@ -177,9 +172,9 @@ static bool ensure_layer(hunmin_state *s) {
     hunmin_buffered_preedit_set_option(s->layer, "autoswitch", s->autoswitch_want);
     if (!hunmin_buffered_preedit_get_option(s->layer, "autoswitch", &s->autoswitch_held)) s->autoswitch_held = 0;
     hunmin_candidate_frontend_bind_layer(s->cand, s->layer);
-    hunmin_candidate_frontend_set_latin_layout(s->cand, s->latin_id ? s->latin_id : "");
-    hunmin_candidate_frontend_configure(s->cand, s->cand_enabled, s->cand_max, s->cand_min_margin, s->cand_offer_record);
-    (void)hunmin_candidate_frontend_prepare(s->cand);
+    hunmin_candidate_frontend_apply_config(s->cand, s->cand_enabled, s->cand_max,
+        s->cand_min_margin, s->cand_suggestion_record,
+        s->latin_id ? s->latin_id : "");
     return true;
 }
 
@@ -196,8 +191,8 @@ hunmin_state *hunmin_state_new(const char *const *dirs, int ndirs) {
         host_hanja_commit_row, host_hanja_step, host_hanja_finish, host_hanja_close, host_hanja_open, 9};
     s->cand = hunmin_candidate_frontend_new("ibus", &host);
     if (!s->cand) { hunmin_state_free(s); return NULL; }
-    s->cand_enabled = 1; s->cand_max = 1; s->cand_min_margin = 0; s->cand_offer_record = 0;
-    hunmin_candidate_frontend_configure(s->cand, s->cand_enabled, s->cand_max, s->cand_min_margin, s->cand_offer_record);
+    s->cand_enabled = 1; s->cand_max = 1; s->cand_min_margin = 0; s->cand_suggestion_record = 0;
+    hunmin_candidate_frontend_configure(s->cand, s->cand_enabled, s->cand_max, s->cand_min_margin, s->cand_suggestion_record);
     return s;
 }
 
@@ -228,14 +223,15 @@ void hunmin_state_set_sink(hunmin_state *s, const hunmin_state_sink *sink) {
     if (sink) s->sink = *sink; else memset(&s->sink, 0, sizeof s->sink);
 }
 
-void hunmin_state_set_candidate_options(hunmin_state *s, int enabled, int max, int margin, int offer_record) {
+void hunmin_state_set_candidate_options(hunmin_state *s, int enabled, int max, int margin, int suggestion_record) {
     if (!s) return;
     if (max < 1) max = 1;
     if (max > 8) max = 8;
     if (margin < 0) margin = 0;
     s->cand_enabled = enabled ? 1 : 0; s->cand_max = max;
-    s->cand_min_margin = margin; s->cand_offer_record = offer_record ? 1 : 0;
-    hunmin_candidate_frontend_configure(s->cand, s->cand_enabled, s->cand_max, s->cand_min_margin, s->cand_offer_record);
+    s->cand_min_margin = margin; s->cand_suggestion_record = suggestion_record ? 1 : 0;
+    hunmin_candidate_frontend_configure(s->cand, s->cand_enabled, s->cand_max,
+                                        s->cand_min_margin, s->cand_suggestion_record);
 }
 
 bool hunmin_state_prepare_candidates(hunmin_state *s) {
@@ -249,7 +245,15 @@ bool hunmin_state_set_layouts(hunmin_state *s, const char *hangul_id, const char
     if (!s || !hangul_id || !*hangul_id) return false;
     char *h = dup_or_empty(hangul_id);
     char *l = dup_or_empty(latin_id ? latin_id : (s->latin_id ? s->latin_id : ""));
-    if (!h) { free(l); return false; }
+    if (!h || !l) { free(h); free(l); return false; }
+    /* Same layout pair: no rebuild, so a live word is not flushed by an
+     * unrelated settings apply (design §3.4/§5.3). */
+    if (s->hangul_id && s->latin_id && strcmp(s->hangul_id, h) == 0 &&
+        strcmp(s->latin_id, l) == 0) {
+        free(h); free(l);
+        if (!s->layer) { bool ok = ensure_layer(s); emit_preedit(s); return ok; }
+        return true;
+    }
     if (s->layer) {
         finish_conversion(s);
         hunmin_candidate_frontend_layer_rebuild(s->cand);
@@ -410,6 +414,10 @@ void hunmin_state_flush(hunmin_state *s) {
 
 void hunmin_state_reset(hunmin_state *s) {
     if (!s) return;
+    /* Explicit reset cancels an active Hanja conversion and its FE22 reverse
+     * state without writing or committing it (design §5.3/§4.2). */
+    if (s->conv) hunmin_conversion_cancel(s->conv);
+    s->cand_reverse = 0;
     hunmin_candidate_frontend_reset_local(s->cand);
     if (s->layer) hunmin_buffered_preedit_reset(s->layer);
     emit_preedit(s);

@@ -26,15 +26,6 @@ struct _HunminIbusEngine {
      * IBus property is where "which mode am I in" belongs, and the API exists
      * at the 1.5.26 floor (unlike ibus_engine_send_message). */
     IBusProperty *mode_prop;
-#ifdef HUNMIN_TRACE
-    /* Issue #342 diagnostic: a separate panel property, so a machine that
-     * cannot export the key log can read the four candidate facts from the
-     * panel/IBus property surface without a file. Compiled only into the
-     * opt-in trace engine, like the rest of src/trace/ -- the shipped engine
-     * carries no diagnostic surface. */
-    IBusProperty *diag_prop;
-    gboolean diag_first_key_pending;
-#endif
     /* The five stored rows. NULL when the schema is not installed, in which
      * case every row keeps the layer's default — the behaviour this frontend
      * had before the store existed. */
@@ -271,16 +262,7 @@ static void publish_mode(HunminIbusEngine *self) {
  * like any other key but it is not a key press, and the sink drops it
  * (docs/trace-spec.md §"Personal key log", issue #359). */
 static int declined(guint keyval, guint state) {
-#ifdef HUNMIN_TRACE
-    const hunmin_key_event ev = { .base = keyval, .id = HUNMIN_KEY_TEXT };
-    HUNMIN_TRACE_MODE(-1); /* no state change follows a declined key */
-    HUNMIN_TRACE_EVENT(&ev, 0, keyval, (state & IBUS_RELEASE_MASK) != 0);
-#else
-    /* A shipped engine has no sink: the two arguments exist only to describe
-     * the key to one. */
-    (void)keyval;
-    (void)state;
-#endif
+    HUNMIN_TRACE_DECLINED(keyval, state);
     return FALSE;
 }
 
@@ -306,7 +288,15 @@ static void hunmin_set_surrounding_text(IBusEngine *engine, IBusText *text, guin
 static void hunmin_enable(IBusEngine *engine) {
     HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(engine);
     ibus_engine_get_surrounding_text(engine, NULL, NULL, NULL);
-    HUNMIN_IBUS_SUGGESTION_TIMER_SYNC(hunmin_suggestion_frontend_enabled() && !hunmin_editor_hint_should_bypass_engine(self->editor_hint));
+    if (self->settings) {
+        (void)hunmin_candidate_process_set_opt_in(
+            hunmin_ibus_settings_suggestion_record(self->settings) ? 1 : 0);
+        (void)hunmin_candidate_process_handle_reset_nonce(
+            hunmin_ibus_settings_current_suggestion_reset_nonce(self->settings), 0);
+    }
+    HUNMIN_IBUS_SUGGESTION_TIMER_SYNC(
+        hunmin_suggestion_frontend_enabled() &&
+        !hunmin_editor_hint_should_bypass_engine(self->editor_hint));
 }
 
 static gboolean hunmin_process_key_event(IBusEngine *engine, guint keyval, guint keycode,
@@ -350,26 +340,7 @@ static gboolean hunmin_process_key_event(IBusEngine *engine, guint keyval, guint
         keyval, state, hunmin_state_candidates_open(self->state),
         hunmin_ibus_settings_keys(self->settings));
     const int used = hunmin_state_key(self->state, &ev) ? TRUE : FALSE;
-#ifdef HUNMIN_TRACE
-    /* Issue #342: one fact for the key after an app switch, published on the
-     * diagnostic property so a host with no exportable key log can still read
-     * what the engine saw. Nothing here decides what the cause is. */
-    if (self->diag_first_key_pending && used && !ev.language_key) {
-        self->diag_first_key_pending = FALSE;
-        const int after = hunmin_state_language(self->state);
-        gchar *diag = g_strdup_printf(
-            "first_key=base%d-id%d-used%d-after%s-preedit=%s",
-            ev.base, ev.id, used,
-            after == HUNMIN_LANGUAGE_LATIN ? "latin" : "hangul",
-            hunmin_state_preedit(self->state));
-        if (self->diag_prop) {
-            ibus_property_set_label(self->diag_prop,
-                                    ibus_text_new_from_string(diag));
-            ibus_engine_update_property(IBUS_ENGINE(self), self->diag_prop);
-        }
-        g_free(diag);
-    }
-#endif
+    HUNMIN_TRACE_FIRST_KEY(engine, self->state, &ev, used);
     /* The mode AFTER the key: with the preedit this is what makes a flip
      * readable, and with `judged` it separates "the person was in Latin" from
      * "the engine switched". */
@@ -381,7 +352,7 @@ static gboolean hunmin_process_key_event(IBusEngine *engine, guint keyval, guint
 
 /* §FE17's live apply: a settings window writes the schema, GSettings tells this
  * process, and the engine re-reads every row. No restart, and no second copy of
- * "which row changed" to keep in step with settings.c.
+ * "which row changed" to keep in step with the store.
  *
  * A layout or commit-unit change delivers the word in flight first — the layer
  * treats it as a boundary, exactly as it does for a focus change — so a person
@@ -389,11 +360,19 @@ static gboolean hunmin_process_key_event(IBusEngine *engine, guint keyval, guint
 static void settings_changed(void *user) {
     HunminIbusEngine *self = user;
     if (!self->state || !self->settings) return;
+    /* Reset ordering (design §5.3): observe a changed nonce before applying any
+     * row, so reset clears helper state/files under the lock without writing a
+     * settlement or flushing the composing word first. */
+    const guint32 nonce =
+        hunmin_ibus_settings_current_suggestion_reset_nonce(self->settings);
+    (void)hunmin_candidate_process_handle_reset_nonce(nonce, 0);
     hunmin_ibus_settings_apply(self->settings, self->state);
-    (void)hunmin_candidate_process_set_opt_in(hunmin_ibus_settings_offer_record(self->settings) ? 1 : 0);
-    (void)hunmin_candidate_process_handle_reset_nonce(hunmin_ibus_settings_offer_reset_nonce(self->settings), 0);
+    (void)hunmin_candidate_process_set_opt_in(
+        hunmin_ibus_settings_suggestion_record(self->settings) ? 1 : 0);
     (void)hunmin_state_prepare_candidates(self->state);
-    HUNMIN_IBUS_SUGGESTION_TIMER_SYNC(hunmin_suggestion_frontend_enabled() && !hunmin_editor_hint_should_bypass_engine(self->editor_hint));
+    HUNMIN_IBUS_SUGGESTION_TIMER_SYNC(
+        hunmin_suggestion_frontend_enabled() &&
+        !hunmin_editor_hint_should_bypass_engine(self->editor_hint));
     publish_mode(self);
 }
 
@@ -409,33 +388,7 @@ static void hunmin_focus_in(IBusEngine *engine) {
     HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(engine);
     if (!self || !self->state) return;
 
-    /* Issue #342 diagnostic. Some 22.04 hosts cannot export the personal key
-     * log. This prints ONE fact line per app entry to the journal, with no
-     * log file, no /usr write and no behavioural change. The maintainer can
-     * classify the observed first key from these facts without watching the
-     * panel or guessing. Consume the pending judgement here so a focus cycle
-     * attributes at most one boundary to the entry.
-     *
-     * Read with:  journalctl --user -t hunmin-ibus -n 50
-     */
-#ifdef HUNMIN_TRACE
-    {
-        int judged_language = -1;
-        const bool judged = hunmin_state_take_judged_boundary(self->state,
-                                                              &judged_language);
-        const int mode = hunmin_state_language(self->state);
-        self->diag_first_key_pending = TRUE;
-        gchar *diag = g_strdup_printf(
-            "mode=%s judged=%d judged_language=%s first_key=-",
-            mode == HUNMIN_LANGUAGE_LATIN ? "latin" : "hangul",
-            judged ? 1 : 0,
-            judged_language < 0 ? "none" :
-                (judged_language == HUNMIN_LANGUAGE_LATIN ? "latin" : "hangul"));
-        ibus_property_set_label(self->diag_prop, ibus_text_new_from_string(diag));
-        ibus_engine_update_property(IBUS_ENGINE(self), self->diag_prop);
-        g_free(diag);
-    }
-#endif
+    HUNMIN_TRACE_FOCUS_IN(engine, self->state);
     publish_mode(self);
 }
 
@@ -508,9 +461,7 @@ static void hunmin_ibus_engine_dispose(GObject *object) {
     hunmin_ibus_settings_free(self->settings);
     self->settings = NULL;
     g_clear_object(&self->mode_prop);
-#ifdef HUNMIN_TRACE
-    g_clear_object(&self->diag_prop);
-#endif
+    HUNMIN_TRACE_ENGINE_DISPOSE();
     G_OBJECT_CLASS(hunmin_ibus_engine_parent_class)->dispose(object);
 }
 
@@ -558,17 +509,7 @@ static void hunmin_ibus_engine_init(HunminIbusEngine *self) {
     g_object_ref_sink(self->mode_prop);  /* we keep our own ref across updates */
     IBusPropList *props = ibus_prop_list_new();
     ibus_prop_list_append(props, self->mode_prop);
-#ifdef HUNMIN_TRACE
-    /* Issue #342: read-only diagnostic property. Its label is a compact fact
-     * line, not a ruling: mode, whether the last boundary judged and in which
-     * language, and the first key after entry. No key log, no /usr write. */
-    self->diag_prop = ibus_property_new("hunmin-diag", PROP_TYPE_NORMAL,
-        ibus_text_new_from_string("mode=hangul judged=0"), NULL,
-        ibus_text_new_from_string("issue-342-diagnostic"), TRUE, TRUE,
-        PROP_STATE_UNCHECKED, NULL);
-    g_object_ref_sink(self->diag_prop);
-    ibus_prop_list_append(props, self->diag_prop);
-#endif
+    HUNMIN_TRACE_ENGINE_INIT(IBUS_ENGINE(self), props);
     ibus_engine_register_properties(IBUS_ENGINE(self), props);
     g_object_unref(props);
 
@@ -580,8 +521,10 @@ static void hunmin_ibus_engine_init(HunminIbusEngine *self) {
     self->settings = hunmin_ibus_settings_new();
     if (self->settings && self->state) {
         hunmin_ibus_settings_apply(self->settings, self->state);
-        (void)hunmin_candidate_process_set_opt_in(hunmin_ibus_settings_offer_record(self->settings) ? 1 : 0);
-        (void)hunmin_candidate_process_handle_reset_nonce(hunmin_ibus_settings_offer_reset_nonce(self->settings), 1);
+        (void)hunmin_candidate_process_set_opt_in(
+            hunmin_ibus_settings_suggestion_record(self->settings) ? 1 : 0);
+        (void)hunmin_candidate_process_handle_reset_nonce(
+            hunmin_ibus_settings_suggestion_reset_nonce(self->settings), 1);
         hunmin_ibus_settings_watch(self->settings, settings_changed, self);
     }
 

@@ -52,8 +52,10 @@ if(HUNMIN_TRACE)
   # recorded.
   target_sources(hunmin_addon PRIVATE
       ${CMAKE_SOURCE_DIR}/frontends/common/trace/trace_session.c
-      ${CMAKE_SOURCE_DIR}/frontends/common/trace/trace_dialect.c)
-  target_include_directories(hunmin_addon PRIVATE ${CMAKE_SOURCE_DIR}/frontends/common/trace)
+      ${CMAKE_SOURCE_DIR}/frontends/common/trace/trace_dialect.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/trace/fcitx_trace.cpp)
+  target_include_directories(hunmin_addon PRIVATE
+      ${CMAKE_SOURCE_DIR}/frontends/common/trace)
   target_compile_definitions(hunmin_addon PRIVATE HUNMIN_TRACE)
 endif()
 

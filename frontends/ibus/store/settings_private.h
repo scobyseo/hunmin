@@ -6,8 +6,8 @@
  * The settings store's private seam: the schema handle, the compiled key list,
  * and the two files' shared state. Not installed, not exported, and not part of
  * the frontend's counted adapter files — the store is plumbing two processes
- * share (the engine reads it, the window writes it), while `src/settings.c` is
- * the part that turns a stored row into an engine call.
+ * share (the engine reads it, the window writes it) and turns stored rows
+ * into engine calls.
  */
 #ifndef HUNMIN_IBUS_STORE_PRIVATE_H_
 #define HUNMIN_IBUS_STORE_PRIVATE_H_
@@ -25,8 +25,8 @@ struct hunmin_ibus_settings {
     guint changed_id;
     void (*changed)(void *user); /* the live-apply callback, if any */
     void *changed_user;
-    int offer_record;         /* last applied offer-record row */
-    guint32 offer_reset_nonce; /* last applied offer-reset-nonce row */
+    int suggestion_record;         /* last applied suggestion-record row */
+    guint32 suggestion_reset_nonce; /* last applied suggestion-reset-nonce row */
 };
 
 /* Recompile the fifth row from `entries`, recording what the grammar refused. */

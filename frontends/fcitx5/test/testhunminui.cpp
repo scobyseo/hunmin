@@ -18,6 +18,7 @@
  * the second is forced here via setCapabilityFlags().
  */
 #include "testdir.h"
+#include "../src/config.h"
 #ifdef HUNMIN_SUGGESTION_RECORD
 extern "C" {
 #include "../../common/suggestion/suggestion.h"
@@ -727,8 +728,8 @@ void scheduleEvent(Instance *instance) {
                 raw.setValueByPath("CandidateEnabled", enabled ? "True" : "False");
                 raw.setValueByPath("CandidateMax", std::to_string(maxRows).c_str());
                 raw.setValueByPath("CandidateMinMarginMilli", "0");
-                raw.setValueByPath("OfferRecord", "True");
-                raw.setValueByPath("OfferReset", "False");
+                raw.setValueByPath("SuggestionRecord", "True");
+                raw.setValueByPath("SuggestionReset", "False");
                 hunmin->setConfig(raw);
             };
             setCfg(true, 2);
@@ -778,9 +779,9 @@ void scheduleEvent(Instance *instance) {
                 FCITX_ASSERT(stateDir);
                 std::string hdir = std::string(stateDir) + "/hunmin";
                 FCITX_ASSERT(access((hdir + "/suggestion-key").c_str(), F_OK) == 0)
-                    << "FE24 offer did not create the suggestion key";
+                    << "FE24 suggestion did not create the suggestion key";
                 FCITX_ASSERT(access((hdir + "/suggestion-ring").c_str(), F_OK) == 0)
-                    << "FE24 offer did not create the suggestion ring";
+                    << "FE24 suggestion did not create the suggestion ring";
             }
 #endif
             tf->call<ITestFrontend::pushCommitExpectation>("\uac00");
@@ -825,7 +826,7 @@ void scheduleEvent(Instance *instance) {
             tap(candUuid, Key("BackSpace"));
             FCITX_ASSERT(panelOf(cic).toString().empty());
 #ifdef HUNMIN_SUGGESTION_RECORD
-            /* One-shot OfferReset runs in-process: clears live helper state and
+            /* One-shot SuggestionReset runs in-process: clears live helper state and
              * deletes key/ring, then saves the row back to false. */
             {
                 const char *stateDir = getenv("XDG_STATE_HOME");
@@ -840,15 +841,89 @@ void scheduleEvent(Instance *instance) {
                 raw.setValueByPath("CandidateEnabled", "True");
                 raw.setValueByPath("CandidateMax", "2");
                 raw.setValueByPath("CandidateMinMarginMilli", "0");
-                raw.setValueByPath("OfferRecord", "True");
-                raw.setValueByPath("OfferReset", "True");
+                raw.setValueByPath("SuggestionRecord", "True");
+                raw.setValueByPath("SuggestionReset", "True");
                 hunmin->setConfig(raw);
                 FCITX_ASSERT(access((hdir + "/suggestion-key").c_str(), F_OK) != 0)
-                    << "OfferReset did not delete the suggestion key";
+                    << "SuggestionReset did not delete the suggestion key";
                 FCITX_ASSERT(access((hdir + "/suggestion-ring").c_str(), F_OK) != 0)
-                    << "OfferReset did not delete the suggestion ring";
+                    << "SuggestionReset did not delete the suggestion ring";
             }
 #endif
+        }
+
+        /* M1: secure transition reset cancels an active Hanja conversion and
+         * publishes no stale conversion display. */
+        {
+            RawConfig raw;
+            raw.setValueByPath("HangulLayout", "sin3-p2-basic");
+            raw.setValueByPath("LatinLayout", "us-qwerty");
+            raw.setValueByPath("CommitBehavior", "word");
+            raw.setValueByPath("CandidateEnabled", "True");
+            raw.setValueByPath("CandidateMax", "2");
+            raw.setValueByPath("CandidateMinMarginMilli", "0");
+            raw.setValueByPath("SuggestionRecord", "False");
+            raw.setValueByPath("SuggestionReset", "False");
+            hunmin->setConfig(raw);
+            auto hrUuid = tf->call<ITestFrontend::createInputContext>("hanjaresetapp");
+            FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(hrUuid, Key("Control+space"), false));
+            auto *hrIc = instance->inputContextManager().findByUUID(hrUuid);
+            FCITX_ASSERT(hrIc);
+            FCITX_ASSERT(instance->inputMethod(hrIc) == "hunmin");
+            tap(hrUuid, Key("k"));
+            tap(hrUuid, Key("f"));
+            FCITX_ASSERT(panelOf(hrIc).toString() == "\uac00");
+            FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(hrUuid, Key(FcitxKey_F9), false));
+            FCITX_ASSERT(hrIc->inputPanel().candidateList()) << "Hanja window did not open";
+            hrIc->setCapabilityFlags(CapabilityFlags(CapabilityFlag::Sensitive));
+            FCITX_ASSERT(!tf->call<ITestFrontend::sendKeyEvent>(hrUuid, Key("x"), false));
+            FCITX_ASSERT(!hrIc->inputPanel().candidateList());
+            FCITX_ASSERT(panelOf(hrIc).toString().empty())
+                << "reset left the active conversion display published";
+            hrIc->setCapabilityFlags(CapabilityFlags());
+            tap(hrUuid, Key("k"));
+            tap(hrUuid, Key("f"));
+            FCITX_ASSERT(panelOf(hrIc).toString() == "\uac00")
+                << "stale conversion surfaced after reset";
+        }
+
+        /* M2: a failed layer rebuild leaves no dangling shared-view layer
+         * pointer; reset/config apply after it are safe. */
+        {
+            auto m2Uuid = tf->call<ITestFrontend::createInputContext>("m2rebuildapp");
+            FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(m2Uuid, Key("Control+space"), false));
+            auto *m2Ic = instance->inputContextManager().findByUUID(m2Uuid);
+            FCITX_ASSERT(m2Ic);
+            FCITX_ASSERT(instance->inputMethod(m2Ic) == "hunmin");
+            tap(m2Uuid, Key("k"));
+            FCITX_ASSERT(panelOf(m2Ic).toString() == "\u3131");
+            RawConfig bad;
+            bad.setValueByPath("HangulLayout", "no-such-layout");
+            bad.setValueByPath("LatinLayout", "us-qwerty");
+            bad.setValueByPath("CommitBehavior", "word");
+            bad.setValueByPath("CandidateEnabled", "True");
+            bad.setValueByPath("CandidateMax", "2");
+            bad.setValueByPath("CandidateMinMarginMilli", "0");
+            bad.setValueByPath("SuggestionRecord", "False");
+            bad.setValueByPath("SuggestionReset", "False");
+            hunmin->setConfig(bad);
+            tap(m2Uuid, Key("k")); /* ensureIc frees the old layer; rebuild fails */
+            RawConfig good;
+            good.setValueByPath("HangulLayout", "sin3-p2-basic");
+            good.setValueByPath("LatinLayout", "us-qwerty");
+            good.setValueByPath("CommitBehavior", "word");
+            good.setValueByPath("CandidateEnabled", "True");
+            good.setValueByPath("CandidateMax", "2");
+            good.setValueByPath("CandidateMinMarginMilli", "0");
+            good.setValueByPath("SuggestionRecord", "False");
+            good.setValueByPath("SuggestionReset", "True");
+            hunmin->setConfig(good);
+            const auto *cfg = static_cast<const HunminConfig *>(hunmin->getConfig());
+            FCITX_ASSERT(!cfg->SuggestionReset.value())
+                << "one-shot SuggestionReset was not saved back to false";
+            tap(m2Uuid, Key("BackSpace"));
+            tap(m2Uuid, Key("k"));
+            FCITX_ASSERT(panelOf(m2Ic).toString() == "\u3131");
         }
 
         instance->deactivate();

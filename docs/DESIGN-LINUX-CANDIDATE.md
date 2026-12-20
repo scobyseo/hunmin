@@ -1,60 +1,69 @@
-# DESIGN-LINUX-CANDIDATE — candidate offers on fcitx5 and IBus (issue #462)
+# DESIGN-LINUX-CANDIDATE — candidate suggestions on fcitx5 and IBus (issue #462)
 
-Status: **design proposal revision 3 (2026-12-20) after design validation re-review; implementation
-landed on task branch task/462-linux-candidate-offer (shared C glue under frontends/common/candidate,
-fcitx5 and IBus adapters, tests; no requirement or shared design change).** FE11 measured after the
-move: fcitx5 988 code LOC, IBus 997 code LOC (within the 1000 budget, 12/3-line headroom — below the
->=100 target in §2.1; a further shared move or maintainer ruling is still needed for that target).
-It designs the Linux frontend side of FE24 (`docs/SPEC-FRONTEND.md`,
-one candidate model presented by every frontend) and FE25 (the shared offer record) on fcitx5 and IBus.
-Requirement text stays in `docs/SPEC-FRONTEND.md`; the engine model is `docs/DESIGN-CANDIDATE-MODEL.md`
-(#456, merged) and the record/writer is `docs/DESIGN-OFFER-RECORD.md` (#428, merged). Show/select policy
-#308 and the licence/AI-Hub gate B11 stay open. **Implementation is blocked on the prerequisite items named
-in §2.1, §2.2, §5.1, §5.2 and §5.6:** an approved FE11 structural move, append-only core accessors and
-core fixes, and #428 hash/omission schema decisions. Those are owning-task blockers, not glue workarounds.
-Review responses for revision 2 and revision 3 are in §9.
+Status: **design revision 3 (2026-12-20) implemented on task branch `task/462-linux-candidate-offer`
+(shared C glue under `frontends/common/candidate`, fcitx5 and IBus adapters/config/GSettings/UI,
+tests; no requirement or shared design change).** The #467 prerequisite (#456 core accessors,
+reset/delete-all fixes and the schema-2 suggestion record contract) is merged; `candidate_prev_word`
+was not added, so optional `ph` is omitted (schema-valid). FE11 measured after implementation:
+fcitx5 **899/1000** code LOC (101-line headroom), IBus **896/1000** (104-line headroom), meeting the
+§2.1 >=100 target. The moves share candidate helpers in `frontends/common/candidate`, keep IBus
+settings reading/apply and declarations in `frontends/ibus/store/`, and keep opt-in trace-only
+measurement blocks in the `trace/` dirs (as already established for IBus). It designs the Linux
+frontend side of FE24 (`docs/SPEC-FRONTEND.md`, one candidate model presented by every frontend) and
+FE25 (the shared suggestion record) on fcitx5 and IBus. Requirement text stays in
+`docs/SPEC-FRONTEND.md`; the engine model is `docs/DESIGN-CANDIDATE-MODEL.md` (#456, merged) and the
+record/writer is `docs/DESIGN-SUGGESTION-RECORD.md` (#428, merged). **Current gates:** #308
+show/select policy (provisional defaults only), B11 licence/AI-Hub candidate data, #468 FE25-INGEST
+(producer-only here; no sink registered), live `[person]` latency/acceptance measurements after B11,
+and real-stack D3/live smoke, which is **unavailable on the paired host** (`fcitx5` CLI is absent and
+IBus D3 fails at `ibus engine hunmin` when the connection is closed before keys) — recorded as an
+open gate, not a passed measurement. TSF #461 and Android #463 remain open.
 
 ## 1. What exists, and the budget fact
 
-The engine core (#456) exposes layer-scoped `hunmin_buffered_preedit_candidate_*` (`prepare`, `refresh`,
-`count`, `text`, `kind`, `cause`, `first_error`, `guard`, `list_guard`, `feature`, `score`, `margin`,
-`model_version`, `choose`, `context_clear`, `suspend`, `set_personal_state`) and classifier action
-`HUNMIN_KEY_CANDIDATE_SELECT` (value 5). `candidate_text`, layer display and `choose` commit output are
-NFD conjoining jamo; frontends render/commit through `hunmin_text_precompose`. The core exposes neither
-the whole typed composing word (only `display()`: in syllable mode just the in-flight syllable), nor the
-typed key count, nor the previous context-ring word. The offer system (#428) owns one writer/ring/key/
-session/timer/secure hook in `frontends/common/offer/`; fcitx5 and IBus call the hook for secure fields,
-shutdown and the 60 s timer, but write no records yet, and the hook has no opt-in setter or reset entry.
+The engine core (#456, merged with the #467 accessor fixes) exposes layer-scoped
+`hunmin_buffered_preedit_candidate_*` (`prepare`, `refresh`, `count`, `text`, `kind`, `cause`,
+`first_error`, `guard`, `list_guard`, `feature`, `score`, `margin`, `model_version`, `choose`,
+`context_clear`, `suspend`, `set_personal_state`, plus `candidate_typed_word` and
+`candidate_typed_key_count`) and classifier action `HUNMIN_KEY_CANDIDATE_SELECT` (value 5).
+`candidate_text`, layer display and `choose` commit output are NFD conjoining jamo; frontends
+render/commit through `hunmin_text_precompose`. The merged core does not expose the previous
+context-ring word (`candidate_prev_word` was not added), so optional FE25 `ph` is omitted. The
+suggestion record system (#428/#467) owns one writer/ring/key/session/timer/secure hook in
+`frontends/common/suggestion/` with opt-in, reset, secure and sink seams; #462 Linux glue calls it
+producer-only and writes schema-valid records with a sink registered by no shipped frontend.
 
-Both frontends present only Hanja today (fcitx5 `CommonCandidateList` + `HunminCandidateWord`; IBus
-`IBusLookupTable` via `hunmin_state`'s sink and `candidate_clicked`/cursor vfuncs). **FE11 budget is
-saturated (measured 2026-12-20 by `tools/check-frontend-invariants.py`): fcitx5 is 992/1000 code LOC,
-IBus 1000/1000.** No adapter can absorb FE24 wiring as the tree stands.
+Both frontends present Hanja and FE24 through their existing surfaces (fcitx5 `CommonCandidateList` +
+`HunminCandidateWord`; IBus `IBusLookupTable` via `hunmin_state`'s sink and
+`candidate_clicked`/cursor vfuncs). **Before #462 the FE11 budget was saturated (measured 2026-12-20
+by `tools/check-frontend-invariants.py`): fcitx5 992/1000 code LOC, IBus 1000/1000.** The structural
+move in §2.1 plus opt-in trace/store relocation brought the measured implementation to fcitx5
+**899/1000** (101-line headroom) and IBus **896/1000** (104-line headroom) — the >=100 target is met.
 
 ## 2. Shared seam, FE11 budget plan and core accessor blockers
 
-### 2.1 Shared module and FE11 structural plan (BLOCK-1; needs maintainer approval)
+### 2.1 Shared module and FE11 structural plan (BLOCK-1; approved and implemented)
 
 Add one shared C module, proposed at `frontends/common/candidate/` (`candidate_view.h/.c`,
 `candidate_frontend.h/.c`), compiled into both frontends, outside the adapter-owned files counted by
-FE11 (like `frontends/common/offer` and `frontends/common/session`). It owns only frontend glue; ranking,
+FE11 (like `frontends/common/suggestion` and `frontends/common/session`). It owns only frontend glue; ranking,
 guards, edit search, key rules and replacement span stay in `libhunmin`.
 
-- **Always compiled (no offer markers):** one authoritative candidate view per layer/context: owner enum
+- **Always compiled (no suggestion-record markers):** one authoritative candidate view per layer/context: owner enum
   (`none`/`hanja`/`fe24`), row list (text + candidate index) and cursor, open/closed state, suspend
   bookkeeping, Hanja/FE24 key-action routing helpers, and host callbacks (deliver commit, publish/clear
   candidate window, report frontend id/surface/layout/latin-layout/mode). **It stores no raw word copies,
   no typed-word buffer and no typed-key counter**; those come from the engine (§2.2).
-- **Under `#ifdef HUNMIN_OFFER_RECORD`:** round bookkeeping and calls to the existing writer through the
-  hook session: `oid`, per-candidate `seq[]`, offer time, `select`/settle/round-boundary, latency,
-  opt-in/reset. The default build carries no offer markers; FE24 presentation still works with the FE25
+- **Under `#ifdef HUNMIN_SUGGESTION_RECORD`:** round bookkeeping and calls to the existing writer through the
+  hook session: `oid`, per-candidate `seq[]`, suggestion time, `select`/settle/round-boundary, latency,
+  opt-in/reset. The default build carries no suggestion-record markers; FE24 presentation still works with the FE25
   build flag off.
 - **Adapter call surface (C functions, internal, not ABI):** configure options; `prepare` off the key
   path; `after_event`/`refresh`/`present`; `select(index)`; `dismiss`; `suspend(1/0)`; `context_clear`;
   `secure`; `reset`; view accessors. Adapters keep only event mapping, native candidate-widget
   construction and key-action dispatch.
 
-**The structural move is a precondition, and AGENTS.md requires approval before implementation.** Plan:
+**The structural move was approved and implemented on this branch.** Plan:
 1. Move shared candidate ownership/rows/cursor/key routing out of both adapters into
    `frontends/common/candidate`: IBus `hunmin_state.c`'s `cand_row`/`candidates_clear|fill|notify|close`/
    `candidates_close_if_open`/`handle_candidate_key`/`hunmin_state_candidate_*`/open-flag logic and
@@ -65,34 +74,39 @@ guards, edit search, key rules and replacement span stay in `libhunmin`.
    adapter-owned; the shared view stores owner/rows/cursor and reaches them through host callbacks, so the
    headroom estimate stands. One view store removes IBus's duplicate `cand` rows and frees well over 100
    IBus code LOC and an estimated 40-60 fcitx5 code LOC.
-2. Move IBus settings schema reading/application for the new rows (and existing row application helpers)
-   into `frontends/ibus/store/`, which is already deliberately outside counted `src/`; `settings.c`
-   delegates. This needs the same structural approval.
-3. Keep the five fcitx5 candidate/offer config rows (`CandidateEnabled`, `CandidateMax`,
-   `CandidateMinMarginMilli`, `OfferRecord`, `OfferReset`) in `config.h` as compact one-line `Option` rows.
+2. Move IBus settings schema reading/application for the new rows (and existing row application
+   helpers/declarations) into `frontends/ibus/store/`, which is already deliberately outside counted
+   `src/`; the counted adapter holds no settings implementation. This was approved and implemented.
+3. Keep the five fcitx5 candidate/suggestion config rows (`CandidateEnabled`, `CandidateMax`,
+   `CandidateMinMarginMilli`, `SuggestionRecord`, `SuggestionReset`) in `config.h` as compact one-line `Option` rows.
 4. Acceptance before FE24 functional code merges: `PYTHONUTF8=1 python3
-   tools/check-frontend-invariants.py` reports both adapters <=1000 with measured headroom for the planned
-   call sites (target >=100 code LOC headroom each after the move; if a target is not met, propose a
-   further shared move or obtain a maintainer FE11 ruling instead of shaving tests or splitting hidden
-   files). Update structural anchors only if the approved move relocates them; keep I2/I3 (one
-   `commitString` in the feed block, one feed, boundary from classifier), I8 (LOC) and I9 (no forward
-   surrounding-text access) meaning the same rules. The FE24 select path commits through a `HunminState`
-   method defined outside the `hunmin_key_event ev{}`..`void reset()` anchor block (like current
-   `commitCandidate`), so no second `commitString` enters the anchored region.
+   tools/check-frontend-invariants.py` reports both adapters <=1000 with measured headroom for the
+   planned call sites (target >=100 code LOC headroom each). **Measured after implementation: fcitx5
+   899/1000 (headroom 101), IBus 896/1000 (headroom 104) — target met.** The final headroom came from
+   moving shared candidate helpers (`precompose_dup`, config apply, Hanja begin/select/step) into
+   `frontends/common/candidate`, moving the IBus settings surface/implementation into
+   `frontends/ibus/store/`, and moving opt-in trace-only measurement blocks from the adapters into
+   `trace/` translation units (the same exclusion already documented for IBus). Structural anchors
+   were updated only for the removed dead method (`closeCandidates`); I2/I3 (one `commitString` in the
+   feed block, one feed, boundary from classifier), I8 (LOC) and I9 (no forward surrounding-text
+   access) keep their meaning. The FE24 select path commits through a `HunminState` method defined
+   outside the `hunmin_key_event ev{}`..`void reset()` anchor block (like `commitCandidate`), so no
+   second `commitString` enters the anchored region.
 
-### 2.2 Core seam blockers CORE-1 (BLOCK-2 and BLOCK-5 core half; owner #456/core)
+### 2.2 Core seam items CORE-1 (BLOCK-2 and BLOCK-5 core half; owner #456/core; merged #467)
 
-Named append-only `libhunmin` additions, with deliberate `libhunmin/tests/abi/symbols.txt` acceptance, are
-required before #462 can fill FE25 word facts without violating FE3 ("no frontend holds a word buffer"):
+The #467 prerequisite merged the append-only `libhunmin` accessors (with `symbols.txt` acceptance)
+that #462 uses to fill FE25 word facts without violating FE3 ("no frontend holds a word buffer");
+`candidate_prev_word` was not added, so optional `ph` stays omitted:
 
 | proposed symbol | contract |
 |---|---|
 | `const char *hunmin_buffered_preedit_candidate_typed_word(const hunmin_buffered_preedit *l)` | **raw composing typed word** in commitment normal form (NFD): `client_prefix` delivered syllables plus the layer-held word/in-flight preedit — not `display()`, which may apply `judged_display`/autoswitch substitution; `""` when no word/composing key. Layer lifetime; frontend passes borrowed pointer transiently for FE25 hashing only. Covers `th` in word and syllable modes. |
 | `int hunmin_buffered_preedit_candidate_typed_key_count(const hunmin_buffered_preedit *l)` | length of the engine's reliable whole-word canonical `word_keys` sequence (including keys whose syllables are in `client_prefix`); **0 when there is no word or the key log is unreliable** (candidate `keys_bad`, layer `keys_unreliable`, or an invalid key token). After the delete-all fix below, a new word starts with a reliable nonzero count. Covers FE25 `ew` without a frontend counter. |
-| `const char *hunmin_buffered_preedit_candidate_prev_word(const hunmin_buffered_preedit *l)` | most recent word in the engine's context ring converted to the same commitment normal form as `candidate_typed_word` (the ring stores NFC internally; the accessor supplies the NFD form), or `""`; lifetime layer. Covers optional FE25 `ph`; clearing follows the ring's existing rules (reset, `context_clear`, layout/mode/language, external text, word-cap flush, boundary updates, choose updates). Using the ring for hashed `ph` conflicts with `DESIGN-CANDIDATE-MODEL.md` §2.1's sentence "never written to FE25"; #456/#428 must amend that shared sentence to permit an optional HMAC hash of the last context word while the ring itself is never persisted or written raw. |
+| `candidate_prev_word` (optional, **not added by #467; `ph` omitted**) | most recent word in the engine's context ring converted to the same commitment normal form as `candidate_typed_word` (the ring stores NFC internally; the accessor supplies the NFD form), or `""`; lifetime layer. Covers optional FE25 `ph`; clearing follows the ring's existing rules (reset, `context_clear`, layout/mode/language, external text, word-cap flush, boundary updates, choose updates). Using the ring for hashed `ph` conflicts with `DESIGN-CANDIDATE-MODEL.md` §2.1's sentence "never written to FE25"; #456/#428 must amend that shared sentence to permit an optional HMAC hash of the last context word while the ring itself is never persisted or written raw. |
 | `int hunmin_buffered_preedit_candidate_edit_ops(const hunmin_buffered_preedit *l, int i)` (future-proofing; optional under radius 1) | edit count for candidate `i`; `ed=1` for live radius-1 typo candidates, 0 completion. Needed only when radius >1 ever ships. |
 
-Required core fixes in the same owner scope: (a) `hm_cand_on_reset` must clear `suspended` (see §3.3);
+Core fixes merged with #467 (the design requirements that produced them): (a) `hm_cand_on_reset` clears `suspended` (see §3.3);
 (b) **FE18 Backspace emptying the whole composing word must clear the whole layer word state** — in word
 mode when `word_pop_char()` leaves the buffered word and engine preedit empty, and in syllable mode when
 the in-flight preedit becomes empty while candidate `client_prefix`/prefix length is also zero. The fix
@@ -101,7 +115,7 @@ clears `word_clear` (`wordlen`/`nstates`/`pending_restore`), raw reading log via
 `keys_bad = false`, `prefix_len = 0`, held-span/prefix state), then invalidates the candidate list. Partial
 Backspace (composing word still non-empty) keeps `keys_unreliable`/candidate `keys_bad` and abstains until
 a boundary. Without the raw-log clear, `candidate_typed_key_count` returns 0 for the new word while typo
-offers exist (`ew=0` invalid for `eu=key`) and MODES readings abstain on deleted-word keys; add the
+suggestions exist (`ew=0` invalid for `eu=key`) and MODES readings abstain on deleted-word keys; add the
 delete-all -> new-word typo-correction + FE25 record test. If the maintainer declines the accessors, the
 design cannot claim FE3 compliance: the only fallbacks are omitting optional `ph`, or an explicit FE3
 exception for a bounded zeroized raw buffer with proved equivalence for `th`/`ew`; both require a ruling,
@@ -114,11 +128,11 @@ so they are not silently designed around.
 Reuse the one existing surface: `ic_->inputPanel().setCandidateList(std::make_unique<CommonCandidateList>())`
 and `HunminCandidateWord`. `HunminState` uses the shared view's owner enum (`none`/`hanja`/`fe24`), rows
 and cursor; `updateCandidateList()` builds the list from the shared view for FE24 (text precomposed,
-empty comment/detail) while Hanja keeps its conversion rows. `HunminCandidateWord` carries the shared row's
-candidate index and origin; `select()` routes Hanja to `commitCandidate`/FE21/FE22 and FE24 to a
-`HunminState` select method (outside the invariant anchor block) that calls shared `select(index)` ->
-`candidate_choose` -> delivers `out.commit` once -> clears list/preedit. `openCandidates()`/
-`closeCandidates()` keep FE21/FE22 behaviour and gain only the suspend calls in §3.3. FE24 list: vertical,
+empty comment/detail) while Hanja keeps its conversion rows. `HunminCandidateWord` carries the shared row index; `select()` routes Hanja to
+`commitCandidate`/FE21/FE22 and FE24 to a `HunminState` select method (outside the invariant anchor
+block) that calls shared `select(index)` -> `candidate_choose` -> delivers `out.commit` once -> clears
+list/preedit. `openCandidates()` keeps FE21/FE22 behaviour and `cancelConversion`/`reset` cancel active
+conversions; the suspend calls in §3.3 stay explicit. FE24 list: vertical,
 page <=10, cursor 0, clear `auxDown` so no Hanja gloss remains; <5.1.9 gloss branch stays Hanja-only.
 
 ### 3.2 IBus
@@ -147,10 +161,10 @@ only the Hanja list is shown and the key is consumed. **If Hanja open fails** (`
 toggle false), call `candidate_suspend(l, 0)` immediately, leave FE24 closed, and consume the key as the
 close gesture (today's close-on-F9 behaviour when no Hanja candidates exist); FE24 refresh resumes on the
 next key. If no FE24 list was open and Hanja open fails, existing pass-through behaviour is unchanged.
-On every Hanja close/finish/cancel/reset path call `candidate_suspend(l, 0)` explicitly; **do not rely on
-reset**, because merged `hm_cand_on_reset` does not clear `suspended` (core fix in §2.2, and adapters also
-call `suspend(0)` on reset/focus/rebuild). A new layer starts unsuspended. Test: open Hanja, focus reset
-without normal close, type a new word and see FE24 offers again; Hanja open failure does not leave FE24
+On every Hanja close/finish/cancel/reset path call `candidate_suspend(l, 0)` explicitly; merged #467's
+`hm_cand_on_reset` also clears `suspended`, and the adapters still call `suspend(0)` on reset/focus/rebuild
+so no path relies on one mechanism. A new layer starts unsuspended. Test: open Hanja, focus reset without
+normal close, type a new word and see FE24 suggestions again; Hanja open failure does not leave FE24
 suspended.
 
 ### 3.4 Key precedence, acceptance and provisional show policy
@@ -178,11 +192,11 @@ the open list's keys; (4) chord; (5) unmapped; (6) feed. Adapters obey the answe
   1..8 so FE25 `on` matches) and renders up to the returned list without re-ranking or hiding the
   distance-0 exact entry (hiding/pulling next rank needs max>=2 and is #308).
 - **Config surface:** fcitx5 `HunminConfig` rows `CandidateEnabled` (default true), `CandidateMax`
-  (default 1, 1..8), `CandidateMinMarginMilli` (default 0), `OfferRecord` (default false), `OfferReset`
+  (default 1, 1..8), `CandidateMinMarginMilli` (default 0), `SuggestionRecord` (default false), `SuggestionReset`
   (one-shot false, §5.3); IBus GSettings keys `candidate-enabled`, `candidate-max`,
-  `candidate-min-margin-milli`, `offer-record`, `offer-reset-nonce` (§5.3), exposed in the settings
+  `candidate-min-margin-milli`, `suggestion-record`, `suggestion-reset-nonce` (§5.3), exposed in the settings
   window. Defaults live only in config.h/.gschema.xml. `CandidateEnabled=false` skips prepare/refresh/
-  display/FE25 offers entirely and closes a stale FE24 window while leaving Hanja/FE21 unaffected. Live
+  display/FE25 suggestions entirely and closes a stale FE24 window while leaving Hanja/FE21 unaffected. Live
   changes apply to live layers, close stale windows, and resync opt-in/timer (§5.3). Exact labels and
   whether the enable toggle defaults on/off stay open; no selection-key row until #308; FE17's five-row
   vocabulary is unchanged.
@@ -204,14 +218,14 @@ the open list's keys; (4) chord; (5) unmapped; (6) feed. Adapters obey the answe
 
 ### 4.2 Exact per-key ordering and settlement (BLOCK-5)
 
-One pending offer round per process session (writer stores one `oid`); at most one input context offers
-at a time. Focus/context change settles the old round before another context can offer. The helper never
+One pending suggestion round per process session (writer stores one `oid`); at most one input context records
+at a time. Focus/context change settles the old round before another context can record. The helper never
 settles a round before the key/event that determines its outcome:
 
 | event | exact order |
 |---|---|
-| **Feed key (normal text and space)** | Space classifies as `HUNMIN_KEY_FEED` (`id=TEXT`, `base=0x20`), not `BOUNDARY_PASS`; handle it on this row: `process_key` may decline/deliver the word and the frontend passes the key if `used=false`. (1) keep/hide old window but do **not** settle yet; (2) feed key via existing engine path (`process_key`, judgement, commit delivery, `updateUI`); (3) observe new state: if language mode changed by judgement/toggle -> settle old round `mode-switched` (explicit settle per seq, no `fh`); else take the observed final word: delivered commit if the word ended (including space boundary), else engine `candidate_typed_word` (empty string if word is now empty); settle old round through `hunmin_offer_session_round_boundary(observed_final_word)` (writer compares stored `th`: same -> `dismissed`, changed -> `retyped` with `fh`); (4) if word ended/no composing word -> clear view, no refresh; else refresh/present new round (new `oid` written only after old round settled). |
-| **Backspace** | (1) feed through `process_key` (engine sets `keys_bad` / `keys_unreliable` and deletes); (2) observe resulting word: if FE18 emptied the whole composing word (word mode word+preedit empty; syllable mode preedit empty and `client_prefix` empty), observed final word is `""` and core fix §2.2 clears the whole layer word state (candidate `word_keys`/`keys_bad`/prefix, layer raw `l->keys`/`keylen`, `keys_unreliable`); (3) settle old round via round boundary with that observed word (`retyped` with empty-word `fh` if changed; `dismissed` if unchanged/declined Backspace); (4) refresh returns 0 because the word is empty or a partial edit is unreliable, so close view; a new word after delete-all has a reliable key log, offers typo corrections, and yields a valid FE25 `ew` (core test). Partial Backspace keeps abstain-until-boundary. |
+| **Feed key (normal text and space)** | Space classifies as `HUNMIN_KEY_FEED` (`id=TEXT`, `base=0x20`), not `BOUNDARY_PASS`; handle it on this row: `process_key` may decline/deliver the word and the frontend passes the key if `used=false`. (1) keep/hide old window but do **not** settle yet; (2) feed key via existing engine path (`process_key`, judgement, commit delivery, `updateUI`); (3) observe new state: if language mode changed by judgement/toggle -> settle old round `mode-switched` (explicit settle per seq, no `fh`); else take the observed final word: delivered commit if the word ended (including space boundary), else engine `candidate_typed_word` (empty string if word is now empty); settle old round through `hunmin_suggestion_session_round_boundary(observed_final_word)` (writer compares stored `th`: same -> `dismissed`, changed -> `retyped` with `fh`); (4) if word ended/no composing word -> clear view, no refresh; else refresh/present new round (new `oid` written only after old round settled). |
+| **Backspace** | (1) feed through `process_key` (engine sets `keys_bad` / `keys_unreliable` and deletes); (2) observe resulting word: if FE18 emptied the whole composing word (word mode word+preedit empty; syllable mode preedit empty and `client_prefix` empty), observed final word is `""` and core fix §2.2 clears the whole layer word state (candidate `word_keys`/`keys_bad`/prefix, layer raw `l->keys`/`keylen`, `keys_unreliable`); (3) settle old round via round boundary with that observed word (`retyped` with empty-word `fh` if changed; `dismissed` if unchanged/declined Backspace); (4) refresh returns 0 because the word is empty or a partial edit is unreliable, so close view; a new word after delete-all has a reliable key log, suggests typo corrections, and yields a valid FE25 `ew` (core test). Partial Backspace keeps abstain-until-boundary. |
 | **Selection (tap/click/Enter/select key)** | call `candidate_choose` first; if 0 (stale) close/dismiss without committing (and reclassify for a key); if 1, `select(seq, sd)` + settle `kept` with `sd` and `dt` at this delivery/word boundary, deliver `out.commit` once (empty syllable remainder commits nothing but still clears preedit/list), update engine ring via choose, clear view. Never call boundary flush again. |
 | **Escape / close / Hanja key** | settle open round with observed current word via round boundary (`dismissed` when unchanged, `retyped` if somehow changed), then close view; Hanja key continues §3.3. |
 | **Boundary/flush (`HUNMIN_KEY_BOUNDARY_PASS`: chord, unmapped)** | Space is FEED above, not this action. Capture observed current typed word (unchanged by boundary key), settle old round via round boundary (same `th` -> `dismissed`), close view, then existing flush commits the word once and the key passes to the client. |
@@ -250,78 +264,69 @@ differences differ.
 
 ### 5.1 One writer, hash normal form and no frontend word buffers (BLOCK-2/BLOCK-4)
 
-Only the shared helper calls the existing writer (`hunmin_offer_write`, `hunmin_offer_select`,
-`hunmin_offer_settle`, `hunmin_offer_session_round_boundary`, `hunmin_offer_session_reset`) through
-`hunmin_offer_frontend_session()`. Adapters never encode records, touch ring/key/lock or duplicate the
-writer. Raw words are obtained only as borrowed engine pointers from §2.2 and passed transiently for HMAC
-in `hunmin_offer_input`; the helper stores no raw word buffers, prev-word copies or typed-word counter.
-No FE3 exception is used.
+Only the shared helper calls the existing writer (`hunmin_suggestion_write`,
+`hunmin_suggestion_select`, `hunmin_suggestion_settle`,
+`hunmin_suggestion_session_round_boundary`, `hunmin_suggestion_session_reset`) through
+`hunmin_suggestion_frontend_session()`. Adapters never encode records, touch ring/key/lock or duplicate
+the writer. Raw words are obtained only as borrowed engine pointers from §2.2 and passed transiently
+for HMAC in `hunmin_suggestion_input`; the helper stores no raw word buffers, prev-word copies or
+typed-word counter. No FE3 exception is used.
 
-**BLOCK-4 (OFFER-1, owner #428):** the merged `DESIGN-OFFER-RECORD.md` §1.3 says hash payloads are the
-exact engine string with no normalisation, while fixture vectors are precomposed and engine output is
-NFD. Precomposing only in Linux glue would contradict the shared document and diverge from TSF/Android;
-worse, `hunmin_text_precompose` leaves a trailing incomplete syllable as conjoining jamo (it composes
-complete cho+jung(+jong) only), so "precomposed UTF-8" is not a complete normal form. Proposed canonical
-FE25 hash input for all writers: **`NF(s) = hunmin_text_precompose(s)` applied to the engine commitment
-normal form, where complete syllables become NFC and any trailing incomplete conjoining jamo stays as-is;
-malformed bytes are copied unchanged.** `NF` is idempotent and lives **inside the C and Kotlin writers as
-the single home**, not at every caller: callers pass the engine commitment normal form (NFD) unchanged and
-the writer applies `NF` before HMAC for `oh/th/ph/fh`. The C writer links/calls `hunmin_text_precompose`
-from `libhunmin` (the C writer test target links `hunmin` or uses the same shared implementation, never a
-private copy); the Kotlin writer implements the same transform, and `tests/offer/vector.json` pins the
-transform with positive and incomplete-prefix vectors that both C and Kotlin fixture paths must reproduce.
-Pin this in a #428 DESIGN-OFFER-RECORD §1.3 amendment, update reader and TSF/Android writers, and add the
-shared fixture test. #462 uses `NF()` only after OFF-1 lands; implementation is blocked on it and must not
-ship a one-sided Linux-only normalisation.
+**BLOCK-4 (NF-1, owner #428/#467, resolved):** the merged `DESIGN-SUGGESTION-RECORD.md` pins the
+canonical hash input inside the C and Kotlin writers: `NF(s)` (NFC over complete syllables with
+trailing incomplete conjoining jamo unchanged, malformed bytes copied unchanged) is applied by
+`suggestion_nf` inside `hunmin_suggestion_make_record` for `sh/th/ph/fh`, and `tests/suggestion/vector.json`
+pins positive and incomplete-prefix vectors for both writers. #462 passes engine commitment normal
+form (NFD) strings unchanged; no one-sided Linux normalisation exists.
 
 ### 5.2 Clock, session and one pending round
 
-Use the shared session (`hunmin_session_started/now_ms/now_us/wall_ms`): offer `t`/`wt` at offer, `sd`/
+Use the shared session (`hunmin_session_started/now_ms/now_us/wall_ms`): suggestion `t`/`wt` at suggestion, `sd`/
 `dt` ms, `lat` µs around only engine refresh. `oid` monotonic per process session. Writer stores one
 pending round (one `oid`, up to 8 seqs), so focus/context change settles the old round before another
-context offers; never interleave rounds across contexts. Helper tracks `seq[]` and uses selected sd only
+context writes; never interleave rounds across contexts. Helper tracks `seq[]` and uses selected sd only
 on choose; no selection pending across events on Linux (§5.5).
 
 ### 5.3 Opt-in, timer sync and reset in the live engine process (BLOCK-6)
 
-Runtime switch truth table (build flag `HUNMIN_OFFER_RECORD` off => compiled out, no files/timer,
-stored rows inert): with flag on, effective enabled = `HUNMIN_OFFER_ENABLED=0` -> OFF (force off);
-`HUNMIN_OFFER_ENABLED=<nonempty not "0">` -> ON (test/harness override, preserves existing tests);
-unset/empty -> stored per-frontend switch (`OfferRecord`/`offer-record`, default false). Hook additions
-(common C, not libhunmin ABI): `hunmin_offer_frontend_set_opt_in(int stored)` recomputes effective and
-session enabled without creating files while off; `hunmin_offer_frontend_reset(void)` runs in-process
-reset (clears helper state via caller/registry, then calls `hunmin_offer_session_reset`, deleting key/
-ring/state under lock); `hunmin_offer_reset_files_only(void)` callable from another process under the
+Runtime switch truth table (build flag `HUNMIN_SUGGESTION_RECORD` off => compiled out, no files/timer,
+stored rows inert): with flag on, effective enabled = `HUNMIN_SUGGESTION_ENABLED=0` -> OFF (force off);
+`HUNMIN_SUGGESTION_ENABLED=<nonempty not "0">` -> ON (test/harness override, preserves existing tests);
+unset/empty -> stored per-frontend switch (`SuggestionRecord`/`suggestion-record`, default false). Hook additions
+(common C, not libhunmin ABI): `hunmin_suggestion_frontend_set_opt_in(int stored)` recomputes effective and
+session enabled without creating files while off; `hunmin_suggestion_frontend_reset(void)` runs in-process
+reset (clears helper state via caller/registry, then calls `hunmin_suggestion_session_reset`, deleting key/
+ring/state under lock); `hunmin_suggestion_frontend_reset_files_only(void)` callable from another process under the
 same lock. Exact ordering in each engine/addon process: on startup and every config/GSettings change:
 (1) handle live OFF transition if effective is becoming OFF — while the writer is still enabled, close
 the FE24 view and settle any open round via round boundary with the current observed word so it becomes
 `dismissed`/`retyped` (or if no open round do nothing); clear helper round/view/prev state; then call
 `set_opt_in(stored)` which disables writes and creates no files; if OFF was forced at startup there is no
 round to settle; (2) close stale candidate window per policy; (3) resync timer with
-`hunmin_offer_frontend_enabled() && !secure`; secure transitions call `secure(v)` before timer sync.
+`hunmin_suggestion_frontend_enabled() && !secure`; secure transitions call `secure(v)` before timer sync.
 Leaving secure must use effective enabled (not unconditional true). OFF/secure creates no dir/key/ring/
-timer; default-build marker scan (`offer-optout`) and new helper's default binary stay marker-free.
-Existing `offer-hook-test` env behaviour stays green; add truth-table and live-OFF tests.
+timer; default-build marker scan (`suggestion-optout`) and new helper's default binary stay marker-free.
+Existing `suggestion-hook-test` env behaviour stays green; add truth-table and live-OFF tests.
 
 **Reset paths and ordering:** reset is an explicit action and must not write a stale settlement. In the
 live engine/addon process, reset order is: (1) clear every live helper view/round/prev word and close any
 open FE24 window without writing or settling; for every live layer call
 `hunmin_buffered_preedit_candidate_context_clear(l)` so `ph` has no stale context; (2) call
-`hunmin_offer_frontend_reset()` -> `hunmin_offer_session_reset` deletes key/ring/state under lock (this
-works while effective enabled is OFF and while secure; build flag off hides the control because no offer
+`hunmin_suggestion_frontend_reset()` -> `hunmin_suggestion_session_reset` deletes key/ring/state under lock (this
+works while effective enabled is OFF and while secure; build flag off hides the control because no suggestion
 files are created by that build); (3) update the one-shot/nonce state; (4) resync timer using effective
-enabled (reset does not change opt-in). fcitx5 adds one-shot `OfferReset` boolean in `HunminConfig` handled
+enabled (reset does not change opt-in). fcitx5 adds one-shot `SuggestionReset` boolean in `HunminConfig` handled
 in addon process `setConfig`/`reloadConfig`: when true, reset once over **all** live contexts via the
 input-context manager (each `HunminState` helper cleared) plus hook reset, save option back to false.
-IBus uses GSettings `offer-reset-nonce` (uint incremented by settings window button): a process-level
+IBus uses GSettings `suggestion-reset-nonce` (uint incremented by settings window button): a process-level
 reset coordinator in the shared module keeps a registry of **every live `hunmin_state`/helper instance in
 the engine process** (register on create, unregister on free) and the last handled nonce; at first engine
 init it records the current nonce as baseline (so a reset performed while no engine ran does not trigger a
 second action), and on any `settings_changed`/enable observing a newer nonce it executes one process-wide
 reset over **all registered live states** (view/round/prev state + context clear), calls hook reset/files
 reset, then updates the process-level last-handled nonce so multiple engine objects do not repeat it. The
-settings process also calls `hunmin_offer_reset_files_only()` under lock so reset works with no engine
-running; lock serialises both. Exact UI wording remains open. Future engine personal state (`offer_state`)
+settings process also calls `hunmin_suggestion_frontend_reset_files_only()` under lock so reset works with no engine
+running; lock serialises both. Exact UI wording remains open. Future engine personal state (`suggestion_state`)
 must detach/reset in the same in-process path when a sink/provider exists.
 
 ### 5.4 Field mapping, blockers and accepted losses
@@ -332,32 +337,31 @@ must detach/reset in the same in-process path when a sink/provider exists.
 | `llay` | frontend's configured Latin layout id, omitted if none |
 | `s`,`wt`,`t`,`oid`,`rk`,`on`,`shown` | shared session/helper; `on=N` shown candidates (`N` = returned count, provisional 1, clamp 1..8), `rk=0..N-1`, `shown=1`; display max equals engine `candidate_max` so no `not-shown` row |
 | `ok` | engine `completion` -> `completion`; `correction` -> `typo` |
-| `cause` | `none`->`none`; `substitution`->`physical-neighbour` (or `onscreen-neighbour` on screen); `transposition`->`transposition-rollover`; `rare_key_recall`->`rare-key-recall`; `omission`->`omission`; `doubling`->`doubling`; `insertion` has no schema-1 value -> accepted loss `unknown`; other -> `unknown` |
-| `eu`,`ei`,`ep`,`ew`,`ed` | completion `none`,255,`none`,0,0. Typo known cause: `eu=key`, `ei=candidate_first_error`, `ew=candidate_typed_key_count(l)` (engine key log, not helper counter; must be >0), `ep` exactly validator rule (`ei==0` start; `ew>0 && ei==ew-1` late; else middle; plus omission-end rule below), `ed=1` radius-1; **`ed=255` only for `cause=unknown` when position/ops are unavailable** (known cause requires 1 or 2). If `ew==0` or `ei>ew` outside the OFFER-2 omission rule, fail closed: write no FE25 record for that round rather than an invalid one |
-| `gm` | translate engine bits, never OR raw: distance-0-first (`guard(i)&2` or `list_guard&1`) -> `0x0001`; suppress-valid (`(guard(i)\|list_guard)&4`) -> `0x0002`; engine bits 1/2/4, FE25 rejects bit 4. Under current engine suppress-valid is an empty list, so no offer row carries bit 2; only a future #428 event could |
+| `cause` | `none`->`none`; `substitution`->`physical-neighbour` (or `onscreen-neighbour` on screen); `transposition`->`transposition-rollover`; `rare_key_recall`->`rare-key-recall`; `omission`->`omission`; `doubling`->`doubling`; `insertion`->`insertion`; other -> `unknown` |
+| `eu`,`ei`,`ep`,`ew`,`ed` | completion `none`,255,`none`,0,0. Typo known cause: `eu=key`, `ei=candidate_first_error`, `ew=candidate_typed_key_count(l)` (engine key log, not helper counter; must be >0), `ep` exactly validator rule (`ei==0` start; `ew>0 && ei==ew-1` late; else middle; plus omission-end rule below), `ed=1` radius-1; **`ed=255` only for `cause=unknown` when position/ops are unavailable** (known cause requires 1 or 2). If `ew==0` or `ei>ew` outside the #467 omission/doubling end rule, fail closed: write no FE25 record for that round rather than an invalid one |
+| `gm` | translate engine bits, never OR raw: distance-0-first (`guard(i)&2` or `list_guard&1`) -> `0x0001`; suppress-valid (`(guard(i)\|list_guard)&4`) -> `0x0002`; engine bits 1/2/4, FE25 rejects bit 4. Under current engine suppress-valid is an empty list, so no suggestion row carries bit 2; only a future #428 event could |
 | `fm`,`fq`,`cx`,`ec`,`mr`,`kf`,`kr`,`kh`,`sc` | record the engine features the score form evaluated: `frequency`->`0x0001`, `fq=round(x*1e6)`; `context`->`0x0004`, `cx`; `edit_cost`->`0x0008`, `ec=round(x*1000)`; `sc=round(score*1e6)`, round half away from zero, saturate int32/uint32; non-finite -> fail closed (no record). Weight-zero profile features still set their bit because value is part of the model record (if FE25 means nonzero-weight only, that needs an engine weight accessor; open). `recent` is a 0/1 flag not MRU age -> MRU bit clear, `mr=UINT32_MAX`; key freq/recency unavailable -> bits clear, `kf=0`, `kr=UINT32_MAX`, no `kh`; canonical zeros when bits clear |
-| `mv` | `candidate_model_version`; validate allowed ASCII/48 cap at prepare/offer; empty or invalid -> fail closed for the FE25 record only (no record for that round; the candidate window itself is unchanged). `lay` must pass layout-id schema allowlist/31 cap (invalid -> no record); `llay` is omitted when empty or outside the allowlist |
+| `mv` | `candidate_model_version`; validate allowed ASCII/48 cap at prepare/suggestion; empty or invalid -> fail closed for the FE25 record only (no record for that round; the candidate window itself is unchanged). `lay` must pass layout-id schema allowlist/31 cap (invalid -> no record); `llay` is omitted when empty or outside the allowlist |
 | `oh`,`th`,`ph`,`fh` | `oh` candidate text, `th` `candidate_typed_word` (raw typed word, excludes judged-display override), `ph` `candidate_prev_word` (optional, engine-cleared), `fh` observed final word; callers pass commitment NFD and the writer applies `NF()` internally (OFF-1) before transient HMAC; no helper retention |
 
-**Blockers and cross-design gaps:** (a) **BLOCK-3 (OFFER-2, owner #428/#456):** engine
-`candidate_first_error` for `omission` can equal `ew` (`pos <= L` in `generate_variants`;
-DESIGN-CANDIDATE-MODEL §2.2 says 0..len(T)), while FE25 validator requires `ei < ew`; a live
-omission-at-end cannot be recorded and glue must not lie. Recommended resolution: #428 schema revision
-allows `ei == ew` for `cause=omission` (insertion point after last typed key), with `ep=late` when
-`ei==ew` (validator derivation updated), fixture/C/Kotlin/reader and both shared design docs updated;
-alternative #456 first_error contract change requires maintainer ruling. #462 mapping uses the revised
-rule and emits no invalid record; implementation blocked until resolved. (b) `insertion` cause loss
-(`unknown`) is accepted under schema-1; an optional #428 schema/state/calibration revision can restore it.
-(c) `DESIGN-CANDIDATE-MODEL.md` §6.2's list-level suppressed-valid event/guard bit 4 conflicts with
-schema-1 (no row, validator rejects bit 4, FE25 bits are 0x0001/0x0002): #462 writes nothing for an empty
-list; #428/#456 must reconcile the shared docs before freezing, using FE25 bit 0x0002 if such an event is
-added. (d) `candidate_guard` engine values differ from FE25 `gm`; mapping table above pinned by test.
+**Blockers and cross-design gaps:** (a) **OMISSION-END (owner #428/#467): resolved.** The merged
+schema/validator permits `ei == ew` for `omission` and `doubling` with `ep=late`, and the C/Kotlin
+writers/reader/fixtures implement it; glue maps the engine's `first_error` through that rule and
+still fails closed for any other `ei > ew` or `ew == 0`. (b) **`insertion` cause (owner #428/#467):
+resolved.** Schema-1 now includes `insertion`; glue maps it to `cause=insertion`, `eu=key`, the
+engine `first_error`/`typed_key_count` and `ed=1`, pinned by `candidate-frontend`. (c)
+`DESIGN-CANDIDATE-MODEL.md` §6.2's list-level suppressed-valid event/guard bit 4 still conflicts with
+the schema (no row, validator rejects bit 4, FE25 bits are 0x0001/0x0002): #462 writes nothing for an
+empty list; #428/#456 must reconcile the shared docs before freezing, using FE25 bit 0x0002 if such an
+event is added. (d) `candidate_guard` engine values differ from FE25 `gm`; the mapping table above is
+pinned by test. (e) Optional `ph` is omitted as recorded; tracking an engine `candidate_prev_word`
+accessor is not part of #462.
 
 ### 5.5 Outcomes and latency
 
-- **Offer:** shown candidates written `pending` under one new `oid`; previous open round settled first as
+- **Suggestion:** shown candidates written `pending` under one new `oid`; previous open round settled first as
   in §4.2 so outcomes are correct before the new round.
-- **Selection:** choose succeeds -> `hunmin_offer_select(seq, sd)` then settle `kept` with `dt` at the
+- **Selection:** choose succeeds -> `hunmin_suggestion_select(seq, sd)` then settle `kept` with `dt` at the
   same event; `sd` preserved; other shown members become `not-chosen` via writer select. On Linux the
   chosen replacement commits and clears composition immediately (FE24), so there is no selected-
   uncommitted window; `backspace-undone` is not observable after commit (later BackSpace is a new event;
@@ -367,23 +371,21 @@ added. (d) `candidate_guard` engine values differ from FE25 `gm`; mapping table 
   `unknown` preserving `sd` via hook; shutdown/session end settles selected `kept`/unselected `unknown`;
   helper never writes a second settlement after hook; stale/skipped returns ignored.
 - **Latency:** `lat` is `candidate_refresh` duration in µs on shared monotonic clock; writer lock/ring IO
-  outside `lat`; report `hunmin_offer_session_skipped_locked` separately.
+  outside `lat`; report `hunmin_suggestion_session_skipped_locked` separately.
 
-### 5.6 FE25 ingest scope and follow-up (BLOCK-7)
+### 5.6 FE25 ingest scope and follow-up (BLOCK-7; tracked as #468)
 
-No shipped frontend registers a sink and `offer_state.h` is internal, not public ABI; without a sink the
-hook timer is a no-op and final records stay in the ring (reader reports, does not ingest). **#462 is
-explicitly producer-only**: it writes schema-valid records, honours opt-in/secure/reset, and leaves
-ingest/adaptive state out of scope. Named follow-up **FE25-INGEST (owner #456/#428)**: expose an
-append-only public engine ingest seam and a shared C frontend sink under `frontends/common/offer/`,
-register via `hunmin_offer_frontend_set_sink`, ingest at boundary/focus/close/mode/selection/secure/
-session-end/60 s timer, and reset/detach engine state in the same in-process reset path. Before
-implementation the coordinator/maintainer must open the tracked FE25-INGEST issue (proposed title
-`[engine] wire shared frontend offer sink to libhunmin state ingest (FE25)`) and record it in the
-board/REQ-MAP; this design task does not edit those or open issues. Include MRU-age and key-frequency/
-recency accessors in that follow-up before attaching any personal provider, otherwise `fm` would omit
-features that affected the score. #462 tests will assert ring records via the reader, not claim
-bounded-ring ingest complete.
+No shipped frontend registers a sink and `suggestion_state.h` is internal, not public ABI; without a
+sink the hook timer is a no-op and final records stay in the ring (the reader reports, it does not
+ingest). **#462 is explicitly producer-only**: it writes schema-valid records, honours
+opt-in/secure/reset, and leaves ingest/adaptive state out of scope. The named follow-up is opened as
+**#468 (FE25-INGEST; owner #456/#428)**: expose an append-only public engine ingest seam and a shared
+C frontend sink under `frontends/common/suggestion/`, register via
+`hunmin_suggestion_frontend_set_sink`, ingest at boundary/focus/close/mode/selection/secure/
+session-end/60 s timer, and reset/detach engine state in the same in-process reset path. Include
+MRU-age and key-frequency/recency accessors in that follow-up before attaching any personal provider,
+otherwise `fm` would omit features that affected the score. #462 tests assert ring records via the
+reader and do not claim bounded-ring ingest complete.
 
 ## 6. Data, licence and failure fallback
 
@@ -402,13 +404,13 @@ stated in tests/measurements.
 ### 7.1 Test plan
 
 - **Existing baseline:** `engine-candidate-model`, `candidate-fixture-check`, `engine-key-rule`,
-  `offer-record-vector`, `offer-ring-test`, `offer-state-selfcheck`, `offer-hook-test`,
-  `offer-record-selfcheck`, `offer-optout` stay green.
+  `suggestion-record-vector`, `suggestion-ring-test`, `suggestion-state-selfcheck`, `suggestion-hook-test`,
+  `suggestion-record-selfcheck`, `suggestion-optout` stay green.
 - **Prerequisite tests (before FE24 code):** core accessor tests (`typed_word` in word/syllable/
   client_prefix and excluding judged-display override, `typed_key_count` reliable/unreliable contract,
   `prev_word` clearing on word-cap/external/layout/mode/choose/reset/context_clear, no FE3 buffer); core
   fixes (`hm_cand_on_reset` clears suspend; delete-all Backspace clears candidate word state AND layer
-  `keys_unreliable`/raw `l->keys`, then a new typo word offers corrections and yields a valid FE25 record
+  `keys_unreliable`/raw `l->keys`, then a new typo word suggests corrections and yields a valid FE25 record
   with `ew>0`, tested in word mode and in syllable mode when prefix+in-flight are both empty); #428 OFF-1
   NF hash vectors including incomplete trailing jamo checked by both C and Kotlin fixture paths (C writer
   test links `hunmin_text_precompose`); #428 OFF-2 omission-at-end (`ei==ew`, `ep=late`)
@@ -422,7 +424,7 @@ stated in tests/measurements.
   shutdown), judged-display `th` test (autoswitch/judged display differs, `th` hashes raw typed word),
   delete-all -> new-word typo correction + valid FE25 record, writer stale/skipped_locked/opt-out
   handled, opt-in truth table, live OFF with an open round settles it before disabling and creates no new
-  files, reset while `HUNMIN_OFFER_ENABLED=0` deletes files and reset order writes no stale settlement,
+  files, reset while `HUNMIN_SUGGESTION_ENABLED=0` deletes files and reset order writes no stale settlement,
   no raw words in ring/report, default build no markers. Register tier-A after
   `tools/ci-time-budget.sh build`; sub-second expected.
 - **fcitx5 D2 (`engine-d2-ui`):** fixture via `HUNMIN_DATA_PATH` + layout `sin3-p2-basic`; FE24 one
@@ -430,20 +432,20 @@ stated in tests/measurements.
   commit; F9 with FE24 open settles/suspends/opens Hanja and unsuspends on open failure; F9 close/reset
   does not leave suspended; Left/Right closes and declines (not accepted), Up/Down/Page stay open;
   Escape/decline keeps text; word vs syllable span and empty suffix; FE18 Backspace closes and delete-all
-  then new word offers; focus/reset clears context/prev word; secure open round -> unknown/no record;
+  then new word suggests; focus/reset clears context/prev word; secure open round -> unknown/no record;
   `CandidateEnabled=false` no window; no-data layout no window; two contexts settle the first open round on
-  focus change before the second offers (one process pending round); default-build presentation still
-  works; flag-on offer assertions. The shared glue/layer test (and IBus D1 state test) drives a non-default
+  focus change before the second records (one process pending round); default-build presentation still
+  works; flag-on suggestion assertions. The shared glue/layer test (and IBus D1 state test) drives a non-default
   `candidate_select_key`, checks stale choose, and re-runs the normal classifier path.
 - **IBus D1/D2 (`engine-d1-ibus`, `engine-d2-ibus-ui`):** same at sink/bus level: one lookup table page
   9, click/Return/Down/Escape, Left/Right returns 0, Hanja/FE24 owner close isolation, Hanja open
   failure unsuspends, focus/reset/context, PASSWORD suppression with open round, new GSettings rows/UI
   reset nonce with startup baseline (no duplicate reset after an offline reset), reset clearing **all**
   live state instances/contexts in the process (two-context test: both helpers/rounds cleared, no stale
-  settle/write), reset while `HUNMIN_OFFER_ENABLED=0`, live opt-in/timer resync, flag-on schema-valid
+  settle/write), reset while `HUNMIN_SUGGESTION_ENABLED=0`, live opt-in/timer resync, flag-on schema-valid
   ring via shared writer; bounded bus cost; no new slow D3 unless measured.
 - **Structural/doc gates:** `check-frontend-invariants.py` (<=1000 with the §2.1 move; anchors updated only
-  for approved real moves), `check-offer-optout.py` on default build (new common helper marker-free),
+  for approved real moves), `check-suggestion-optout.py` on default build (new common helper marker-free),
   `docs-lint.py`, `req-map`; run `tools/ci-time-budget.sh build` before registering any new test.
 
 ### 7.2 Paired Linux verification and live measurement
@@ -455,25 +457,30 @@ if absent, run IBus half in repo's `ibus-jammy` CI (Ubuntu 22.04, IBus 1.5.26) o
 naming that host with the figure. State layout `sin3-p2-basic` explicitly.
 
 ```sh
-cmake -S . -B build-462 -G "Unix Makefiles" -DHUNMIN_OFFER_RECORD=ON
+cmake -S . -B build-462 -G "Unix Makefiles" -DHUNMIN_SUGGESTION_RECORD=ON
 cmake --build build-462 -j12
 ctest --test-dir build-462 -j12 -LE slow --output-on-failure
 ctest --test-dir build-462 -j12 \
-  -R 'engine-candidate-model|candidate-fixture-check|offer-|engine-d2-ui|engine-d2-ibus-ui' \
+  -R 'engine-candidate-model|candidate-fixture-check|suggestion-|engine-d2-ui|engine-d2-ibus-ui' \
   --output-on-failure
 ```
 
+- **Paired-host status:** `lancolga-remote` / `Bonkeun-Desktop` run the default and
+  `HUNMIN_SUGGESTION_RECORD=ON` builds and ctests; **D3/live smoke is unavailable on the paired host**:
+  the `fcitx5` CLI is not installed there and IBus D3 (`engine-d3-ibus` / `engine-d3-ibus-candidate`)
+  fails at `ibus engine hunmin` before keys (`Set global engine failed: The connection is closed`),
+  identically on the basic lane. This is an environment-blocked open gate, not a passed measurement.
 - **Xvfb/dbus smoke:** reuse D3 harness shape (`tests/e2e/run-d3.sh` with `HUNMIN_D3_CLIENT=candidate` /
   `HUNMIN_D3_HOST=ibus`) or a probe script following `repro-f9-candidates.sh`/`ibus-gloss-probe.sh`
   (private Xvfb + `dbus-run-session` + fixture `HUNMIN_DATA_PATH`), driving real fcitx5 addon and IBus
   engine: existing window/list opens, selection commits expected text, Escape/decline keeps text, Hanja
   still opens after suspend/open-failure unsuspend; tool procedure, not a new slow ctest registration
   unless budget measures and allows.
-- **Live counts (host named, no text):** flag-on build, `HUNMIN_OFFER_ENABLED=1`, scratch
+- **Live counts (host named, no text):** flag-on build, `HUNMIN_SUGGESTION_ENABLED=1`, scratch
   `XDG_STATE_HOME`; fixture first (wiring only) and an out-of-tree licence-cleared artifact when supplied;
-  then `PYTHONUTF8=1 python3 tools/offer-record.py --ring <state>/hunmin/offer-ring --out <outdir>`.
+  then `PYTHONUTF8=1 python3 tools/suggestion-record.py --ring <state>/hunmin/suggestion-ring --out <outdir>`.
   Report host, artifact kind, model version, layout `sin3-p2-basic`, `lat` quantiles, rounds
-  shown/selected/kept/dismissed/retyped, offer rate, `skipped_locked`; reader never prints text. Synthetic
+  shown/selected/kept/dismissed/retyped, suggestion rate, `skipped_locked`; reader never prints text. Synthetic
   fixture latency/acceptance are not real-model figures; real-desktop/real-artifact latency and acceptance
   remain `[person]` after B11. #462 does not claim ingest/adaptive metrics (FE25-INGEST follow-up).
 - **CI budget:** run `tools/ci-time-budget.sh build` before adding any ctest registration (inner `-LE slow`
@@ -481,25 +488,25 @@ ctest --test-dir build-462 -j12 \
 
 ## 8. Risks, limits and what remains open
 
-1. **FE11 approval/refactor:** implementation blocked until the §2.1 structural move (or a maintainer
-   ruling) is approved and `check-frontend-invariants.py` shows measured headroom; structural moves must
-   keep I2/I3/I8/I9 meaningful.
+1. **FE11 approval/refactor:** the §2.1 structural move is approved and implemented; measured
+   `check-frontend-invariants.py` headroom is fcitx5 101 / IBus 104 (target >=100 each, met). Any later
+   shared move must keep I2/I3/I8/I9 meaningful; no FE11 ruling is outstanding for the measured tree.
 2. **#308 show/select policy:** one-candidate default, margin 0, Enter/tap provisional acceptance, no
    auto-apply, no selection-key row; final counts, thresholds, distance-0 hiding and selecting key remain
    maintainer's ruling.
 3. **B11 licence/AI-Hub gate:** no candidate artifact ships; real-data latency/acceptance and installed
    defaults wait; fixture/out-of-tree probes prove wiring only.
-4. **Named cross-task blockers:** CORE-1 append-only accessors + reset/Backspace-empty fixes (including
-   clearing layer `keys_unreliable`/raw key log); OFFER-1 NF hash contract + fixture/vector alignment;
-   OFFER-2 omission-at-end schema/contract resolution; FE25-INGEST public seam/sink follow-up; shared-doc
-   amendments tracked on #428/#456 for `ph`/context-ring `never written to FE25` wording and suppressed-
-   valid event/guard bit 4; accepted loss `insertion`->`unknown`. None is silently worked around.
+4. **Named cross-task items:** merged #467 resolved CORE-1 accessors/reset/delete-all fixes, NF-1 hash
+   contract, OMISSION-END schema and the `insertion` cause. Still open: #468 FE25-INGEST public seam/sink
+   follow-up (producer-only here), #461/#463 TSF/Android, optional `ph` omission (no `candidate_prev_word`
+   accessor), shared-doc reconciliation for the suppressed-valid event/guard bit 4, and live
+   `[person]`/real-stack smoke unavailable on the paired host. None is silently worked around.
 5. **Linux outcome difference:** selected candidates commit immediately, so `backspace-undone` is not
    observable; `kept` settles at choose with `dt`/`sd`; consistent with FE25 word-boundary rule.
 6. **Performance/IO:** prepare must be warmed off the key path at the named init/config sites; refresh
    latency on key path; writer lock/ring IO outside `lat` measured separately; one process pending round,
    multi-context settlement on focus change.
-7. **Other layouts/English:** only data-served pairs offer; no frontend layout branch; English completion
+7. **Other layouts/English:** only data-served pairs serve; no frontend layout branch; English completion
    not included until measured and ruled.
 
 ## 9. Design review response (2026-12-20)
@@ -511,10 +518,10 @@ blockers are recorded as owning-task items, not worked around.
 |---|---|
 | **BLOCK-1 FE11 budget** | §2.1 adds a concrete structural plan with named moves: shared owner/rows/cursor/key-routing into `frontends/common/candidate` (removes IBus duplicate `cand` rows and fcitx5 candidate routing), IBus settings application into `frontends/ibus/store/`, compact fcitx5 config rows, measured headroom acceptance gate, approval requirement, and I2/I3/I9 anchor handling (FE24 commit via out-of-block method). |
 | **BLOCK-2 FE25/FE3 typed word, ew, ph** | §2.2 names append-only `libhunmin` accessors (`candidate_typed_word`, `candidate_typed_key_count`, `candidate_prev_word`; optional edit ops) and core fixes as prerequisite blocker; removes helper raw-word/prev-word/typed-counter storage; §5.1 states no FE3 exception and no FE25 word fields without the accessors. |
-| **BLOCK-3 omission-at-end** | §5.4 names OFFER-2 blocker for #428/#456; recommends allowing `ei==ew` for omission with `ep=late` and updating validator/fixture/C/Kotlin/reader/docs; mapping table and tests use revised rule; glue emits no invalid record. |
-| **BLOCK-4 NFD/NFC hash contract** | §5.1 names OFFER-1 blocker for #428; proposes canonical `NF(s)=hunmin_text_precompose` over commitment normal form with trailing incomplete jamo unchanged, fixture vector incl. incomplete prefix, and cross-writer (C/Kotlin/TSF/Android) alignment; #462 adoption blocked on it. |
+| **BLOCK-3 omission-at-end** | §5.4 names OMISSION-END blocker for #428/#456; recommends allowing `ei==ew` for omission with `ep=late` and updating validator/fixture/C/Kotlin/reader/docs; mapping table and tests use revised rule; glue emits no invalid record. |
+| **BLOCK-4 NFD/NFC hash contract** | §5.1 names NF-1 blocker for #428; proposes canonical `NF(s)=hunmin_text_precompose` over commitment normal form with trailing incomplete jamo unchanged, fixture vector incl. incomplete prefix, and cross-writer (C/Kotlin/TSF/Android) alignment; #462 adoption blocked on it. |
 | **BLOCK-5 settlement/Backspace keys_bad** | §4.2 gives exact ordering table (feed/Backspace first then observe word and settle via `round_boundary`; boundary/close; mode-switch; focus capture before reset; secure hook first), `ew` from engine, and names #456 fix + test for Backspace delete-all clearing candidate word state; §5.5 aligns kept/dismissed/retyped. |
-| **BLOCK-6 cross-process opt-in/reset** | §5.3 adds env-vs-stored truth table, hook `set_opt_in`/`reset`/`reset_files_only`, timer resync ordering, concrete fcitx5 one-shot `OfferReset` row handled in addon process, IBus `offer-reset-nonce` handled by live engine plus settings-process file reset under lock, and secure/timer ordering. |
+| **BLOCK-6 cross-process opt-in/reset** | §5.3 adds env-vs-stored truth table, hook `set_opt_in`/`reset`/`reset_files_only`, timer resync ordering, concrete fcitx5 one-shot `SuggestionReset` row handled in addon process, IBus `suggestion-reset-nonce` handled by live engine plus settings-process file reset under lock, and secure/timer ordering. |
 | **BLOCK-7 FE25 ingest** | §5.6 explicitly scopes #462 to producer-only and names FE25-INGEST follow-up (owner #456/#428): public append-only ingest seam + shared C sink, timer/boundary triggers, engine state reset; no claim of ingest/adaptive completion. |
 | **BLOCK-8 suspend/F9 reset** | §3.3 defines FE24-open Hanja key behavior (settle/suspend/try Hanja; open failure unsuspends), explicit suspend(0) on all Hanja close/cancel/reset paths, names core reset fix, and adds test for reset without close; §3.4/§7 reinforce. |
 | **Non-blocking** | §5.4 fixes `on=N/rk=0..N-1` multi-candidate, `fm` zero-weight semantics + rounding/saturation + `mv` fail-closed; §4.1 names off-key-path warm probe sites; §3.2 makes shared view single row/cursor store and IBus close isolation/Left-Right decline; §5.1 removes `ph` helper copy; §5.4 records suppressed-valid/insertion reconciliations; §7 adds select-key, CandidateEnabled=false, multi-context, default-build marker, engine↔writer vectors, settlement, reset/truth-table, sink-scope and layout `sin3-p2-basic` measurement tests. |
@@ -527,7 +534,7 @@ Prerequisites remain named on their owning tasks and no shared doc/SPEC was edit
 | item | change in this revision |
 |---|---|
 | **BLOCK-5 narrowed: CORE-1 Backspace delete-all** | §2.2 fix (b) now requires clearing the **whole layer word state** on a truly empty whole word (word mode word+preedit empty; syllable mode preedit empty and `client_prefix` empty): `word_clear`, raw reading log `keys_clear`/`keylen=0`, `keys_unreliable=false`, candidate `clear_word_state` (`nwkeys`/`keys_bad`/`prefix_len`/held-span), invalidation; partial edits still abstain. Accessor reliability now defines `typed_key_count=0` on `keys_bad`/`keys_unreliable`/invalid tokens; §4.2 Backspace row and §5.4 placement reference it; tests add delete-all -> new-word typo correction + valid FE25 record and MODES/raw-log check in word and empty syllable modes. |
-| **BLOCK-6 narrowed: IBus reset all live states** | §5.3 adds a process-level reset coordinator/registry of **every live `hunmin_state`/helper in the engine process**, resetting all of them (view/round/prev state/context clear) plus hook file reset, not only the observing state; records current `offer-reset-nonce` as startup baseline so an offline reset causes no duplicate action; defines exact reset order, works while `HUNMIN_OFFER_ENABLED=0` and secure; adds two-context reset test. |
+| **BLOCK-6 narrowed: IBus reset all live states** | §5.3 adds a process-level reset coordinator/registry of **every live `hunmin_state`/helper in the engine process**, resetting all of them (view/round/prev state/context clear) plus hook file reset, not only the observing state; records current `suggestion-reset-nonce` as startup baseline so an offline reset causes no duplicate action; defines exact reset order, works while `HUNMIN_SUGGESTION_ENABLED=0` and secure; adds two-context reset test. |
 | **Non-blocking: FE11 config/Hanja metadata** | §2.1 corrects the count to five fcitx5 config rows and states `hunmin_conversion *` session/FE22 selection metadata stay adapter-owned behind host callbacks; shared view owns owner/rows/cursor/key routing. |
 | **Non-blocking: CORE-1 contracts / shared-doc amendments** | §2.2 pins `candidate_typed_word` as raw typed word excluding `judged_display`/autoswitch substitute, defines `typed_key_count` reliability, and notes the required `DESIGN-CANDIDATE-MODEL.md` §2.1 amendment for hashed `ph`; §5.4/§8 track that and §6.2 suppressed-valid/bit-4 amendments on #456/#428. |
 | **Non-blocking: OFF-1 normalization boundary** | §5.1 pins `NF` inside the C and Kotlin writers as the single home; callers pass commitment NFD; C writer links/calls `hunmin_text_precompose` (test target links `hunmin`), Kotlin implements the same transform; incomplete-prefix vector covers both fixture paths. |

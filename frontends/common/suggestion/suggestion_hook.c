@@ -88,6 +88,10 @@ int hunmin_suggestion_frontend_enabled(void) {
     return g_session && hunmin_suggestion_session_enabled(g_session);
 }
 
+int hunmin_suggestion_frontend_is_secure(void) {
+    return g_secure ? 1 : 0;
+}
+
 void hunmin_suggestion_frontend_set_sink(const hunmin_suggestion_engine_sink *sink) {
     if (sink && sink->ingest_round) {
         g_sink = *sink;

@@ -21,6 +21,7 @@
 
 #ifndef HUNMIN_SUGGESTION_RECORD
 #define HUNMIN_SUGGESTION_OUTCOME_MODE_SWITCHED 6
+#define HUNMIN_SUGGESTION_OUTCOME_UNKNOWN 7
 #endif
 
 typedef struct candidate_round {
@@ -28,7 +29,7 @@ typedef struct candidate_round {
     uint64_t sid;
     uint64_t seq[CANDIDATE_FE24_MAX];
     int nseq;
-    uint64_t offer_us;
+    uint64_t suggestion_us;
     uint64_t wall_ms;
 } candidate_round;
 
@@ -41,7 +42,7 @@ struct hunmin_candidate_frontend {
     int enabled;
     int max_rows;
     int min_margin_milli;
-    int offer_record;
+    int suggestion_record;
     int suspended;
     candidate_round round;
     struct hunmin_candidate_frontend *next;
@@ -82,15 +83,15 @@ static int finite_double(double x) {
 
 /* Locale-independent round half away from zero, saturated. */
 static int32_t round_i32_sat(double x) {
-    if (x >= 2147483647.0) return 2147483647;
-    if (x <= -2147483648.0) return (-2147483647 - 1);
+    if (x >= 2147483646.5) return 2147483647;
+    if (x <= -2147483647.5) return (-2147483647 - 1);
     double r = x >= 0 ? x + 0.5 : x - 0.5;
     return (int32_t)r;
 }
 
 static uint32_t round_u32_sat(double x) {
     if (x <= 0.0) return 0;
-    if (x >= 4294967295.0) return 4294967295u;
+    if (x >= 4294967294.5) return 4294967295u;
     return (uint32_t)(x + 0.5);
 }
 
@@ -108,7 +109,7 @@ static const char *map_cause(const char *cause, int surface) {
     return "unknown";
 }
 
-static int build_offer_inputs(hunmin_candidate_frontend *cf, int n,
+static int build_suggestion_inputs(hunmin_candidate_frontend *cf, int n,
                               hunmin_suggestion_input in[CANDIDATE_FE24_MAX],
                               uint64_t sid, uint64_t wall_ms, uint64_t suggestion_us,
                               uint64_t lat_us) {
@@ -217,46 +218,71 @@ static void round_clear(hunmin_candidate_frontend *cf) {
     cf->round.open = 0;
     cf->round.nseq = 0;
     cf->round.sid = 0;
-    cf->round.offer_us = 0;
+    cf->round.suggestion_us = 0;
     cf->round.wall_ms = 0;
     memset(cf->round.seq, 0, sizeof cf->round.seq);
 }
 
-static void record_offer(hunmin_candidate_frontend *cf, int n, uint64_t lat_us) {
+static void record_suggestion(hunmin_candidate_frontend *cf, int n, uint64_t lat_us) {
     if (!cf->enabled || !cf->layer) return;
     if (!hunmin_suggestion_frontend_enabled()) return;
     hunmin_suggestion_session *sess = hunmin_suggestion_frontend_session();
     if (!sess) return;
-    uint64_t offer_us = now_us();
+    uint64_t suggestion_us = now_us();
     uint64_t wall_ms = hunmin_session_wall_ms();
     uint64_t sid = next_sid();
+    /* Validate every row before any write: a malformed round is fail-closed
+     * (settle the old round, write nothing for the new one). */
     hunmin_suggestion_input in[CANDIDATE_FE24_MAX];
-    if (!build_offer_inputs(cf, n, in, sid, wall_ms, offer_us, lat_us)) return;
+    if (!build_suggestion_inputs(cf, n, in, sid, wall_ms, suggestion_us, lat_us)) {
+        if (cf->round.open) {
+            const char *observed = hunmin_buffered_preedit_candidate_typed_word(cf->layer);
+            (void)hunmin_suggestion_session_round_boundary_at(sess, observed, suggestion_us);
+            round_clear(cf);
+        }
+        return;
+    }
     /* Defensive: an open old round must be settled before a new sid is
      * written; after_feed already did this through the event's observed word. */
     if (cf->round.open) {
         const char *observed = hunmin_buffered_preedit_candidate_typed_word(cf->layer);
-        (void)hunmin_suggestion_session_round_boundary_at(sess, observed, offer_us);
+        (void)hunmin_suggestion_session_round_boundary_at(sess, observed, suggestion_us);
         round_clear(cf);
     }
     cf->round.seq[0] = 0;
     cf->round.nseq = 0;
+    int failed = 0;
     for (int i = 0; i < n; i++) {
         hunmin_suggestion_write_result res;
-        int rc = hunmin_suggestion_write_at(sess, &in[i], offer_us, wall_ms, &res);
-        if (rc == 0 && res.seq != 0) {
-            cf->round.seq[i] = res.seq;
-            cf->round.nseq++;
+        int rc = hunmin_suggestion_write_at(sess, &in[i], suggestion_us, wall_ms, &res);
+        if (rc != 0 || res.seq == 0) {
+            failed = 1;
+            break;
         }
+        cf->round.seq[i] = res.seq;
+        cf->round.nseq++;
     }
-    if (cf->round.nseq > 0) {
+    if (!failed && cf->round.nseq == n) {
         cf->round.open = 1;
         cf->round.sid = sid;
-        cf->round.offer_us = offer_us;
+        cf->round.suggestion_us = suggestion_us;
         cf->round.wall_ms = wall_ms;
-    } else {
-        round_clear(cf);
+        return;
     }
+    /* Partial/locked writes are fail-closed: settle every written member
+     * unknown (preserving nothing) so no partial round stays pending. If the
+     * lock itself is unavailable the writer's implicit boundary handles it on
+     * the next write. */
+    if (cf->round.nseq > 0) {
+        uint64_t now = now_us();
+        uint64_t dt = now >= suggestion_us ? (now - suggestion_us) / 1000ull : 0;
+        for (int i = 0; i < n; i++)
+            if (cf->round.seq[i])
+                (void)hunmin_suggestion_settle(sess, cf->round.seq[i],
+                                               HUNMIN_SUGGESTION_OUTCOME_UNKNOWN, dt,
+                                               UINT64_MAX, NULL);
+    }
+    round_clear(cf);
 }
 
 static void record_round_boundary(hunmin_candidate_frontend *cf, const char *observed) {
@@ -272,8 +298,8 @@ static void record_settle_all(hunmin_candidate_frontend *cf, int outcome) {
     hunmin_suggestion_session *sess = hunmin_suggestion_frontend_session();
     if (sess) {
         uint64_t now = now_us();
-        uint64_t dt = now >= cf->round.offer_us
-                          ? (now - cf->round.offer_us) / 1000ull : 0;
+        uint64_t dt = now >= cf->round.suggestion_us
+                          ? (now - cf->round.suggestion_us) / 1000ull : 0;
         for (int i = 0; i < CANDIDATE_FE24_MAX; i++) {
             if (cf->round.seq[i] == 0) continue;
             (void)hunmin_suggestion_settle(sess, cf->round.seq[i], outcome, dt,
@@ -291,8 +317,8 @@ static void record_select(hunmin_candidate_frontend *cf, int rank, uint64_t even
     }
     hunmin_suggestion_session *sess = hunmin_suggestion_frontend_session();
     if (sess) {
-        uint64_t dt = event_us >= cf->round.offer_us
-                          ? (event_us - cf->round.offer_us) / 1000ull : 0;
+        uint64_t dt = event_us >= cf->round.suggestion_us
+                          ? (event_us - cf->round.suggestion_us) / 1000ull : 0;
         uint64_t seq = cf->round.seq[rank];
         int rc = hunmin_suggestion_select_at(sess, seq, dt, event_us);
         if (rc == 0)
@@ -306,11 +332,11 @@ static void round_clear(hunmin_candidate_frontend *cf) {
     cf->round.open = 0;
     cf->round.nseq = 0;
     cf->round.sid = 0;
-    cf->round.offer_us = 0;
+    cf->round.suggestion_us = 0;
     cf->round.wall_ms = 0;
     memset(cf->round.seq, 0, sizeof cf->round.seq);
 }
-static void record_offer(hunmin_candidate_frontend *, int, uint64_t) {}
+static void record_suggestion(hunmin_candidate_frontend *, int, uint64_t) {}
 static void record_round_boundary(hunmin_candidate_frontend *cf, const char *) {
     round_clear(cf);
 }
@@ -392,7 +418,7 @@ void hunmin_candidate_frontend_free(hunmin_candidate_frontend *cf) {
         pp = &(*pp)->next;
     }
     hunmin_candidate_view_clear(&cf->view);
-    round_clear(cf);
+    record_settle_all(cf, HUNMIN_SUGGESTION_OUTCOME_UNKNOWN);
     free(cf->latin_layout);
     free(cf);
 }
@@ -422,7 +448,7 @@ void hunmin_candidate_frontend_set_latin_layout(hunmin_candidate_frontend *cf,
 }
 
 void hunmin_candidate_frontend_configure(hunmin_candidate_frontend *cf, int enabled,
-                                         int max, int min_margin_milli, int offer_record) {
+                                         int max, int min_margin_milli, int suggestion_record) {
     if (!cf) return;
     if (max < 1) max = 1;
     if (max > CANDIDATE_FE24_MAX) max = CANDIDATE_FE24_MAX;
@@ -433,7 +459,7 @@ void hunmin_candidate_frontend_configure(hunmin_candidate_frontend *cf, int enab
     cf->enabled = enabled ? 1 : 0;
     cf->max_rows = max;
     cf->min_margin_milli = min_margin_milli;
-    cf->offer_record = offer_record ? 1 : 0;
+    cf->suggestion_record = suggestion_record ? 1 : 0;
     int options_changed = old_max != max || old_margin != min_margin_milli;
     if (!cf->enabled || (old_enabled && options_changed)) {
         if (cf->view.owner == HUNMIN_CANDIDATE_OWNER_FE24) {
@@ -452,6 +478,59 @@ void hunmin_candidate_frontend_configure(hunmin_candidate_frontend *cf, int enab
 
 int hunmin_candidate_frontend_enabled(const hunmin_candidate_frontend *cf) {
     return cf ? cf->enabled : 0;
+}
+
+void hunmin_candidate_frontend_apply_config(hunmin_candidate_frontend *cf,
+                                            int enabled, int max,
+                                            int min_margin_milli,
+                                            int suggestion_record,
+                                            const char *latin_layout) {
+    if (!cf) return;
+    hunmin_candidate_frontend_configure(cf, enabled, max, min_margin_milli,
+                                        suggestion_record);
+    if (latin_layout)
+        hunmin_candidate_frontend_set_latin_layout(cf, latin_layout);
+    if (cf->layer) (void)hunmin_candidate_frontend_prepare(cf);
+}
+
+char *hunmin_candidate_frontend_precompose_dup(const char *raw) {
+    return precompose_dup(raw);
+}
+
+int hunmin_candidate_frontend_hanja_step(hunmin_candidate_frontend *cf,
+                                         hunmin_ctx *ctx, int direction) {
+    if (!cf || !ctx) return 0;
+    const int n = hunmin_suggest_step(ctx, direction);
+    return (n > 0 && hunmin_candidate_frontend_fill_suggest_rows(cf, ctx, n, 1) > 0)
+               ? 1 : 0;
+}
+
+int hunmin_candidate_frontend_hanja_begin_conversion(hunmin_candidate_frontend *cf,
+                                                     hunmin_ctx *ctx,
+                                                     hunmin_conversion *conv,
+                                                     const char *lookup,
+                                                     int fallback_kind) {
+    if (!cf || !ctx || !conv || !lookup || !*lookup) return 0;
+    const int n = hunmin_conversion_begin(conv, lookup);
+    if (n <= 0) return 0;
+    if (hunmin_candidate_frontend_fill_suggest_rows(cf, ctx, n, fallback_kind) <= 0) {
+        if (hunmin_conversion_active(conv)) hunmin_conversion_cancel(conv);
+        return 0;
+    }
+    return n;
+}
+
+int hunmin_candidate_frontend_hanja_select_rows(hunmin_candidate_frontend *cf,
+                                                hunmin_ctx *ctx,
+                                                hunmin_conversion *conv,
+                                                const char *chosen, int consumed,
+                                                int fallback_kind) {
+    if (!cf || !ctx || !conv || !chosen) return -1;
+    const int n = hunmin_conversion_select(conv, chosen, consumed);
+    if (n < 0) return -1;
+    if (n == 0) return 0;
+    return hunmin_candidate_frontend_fill_suggest_rows(cf, ctx, n, fallback_kind) > 0
+               ? n : -1;
 }
 
 int hunmin_candidate_warm_probe(hunmin_ctx *ctx, const char *layout, const char *latin,
@@ -511,7 +590,7 @@ int hunmin_candidate_frontend_refresh(hunmin_candidate_frontend *cf) {
         }
     }
     cf->view.cursor = 0;
-    record_offer(cf, n, lat_us);
+    record_suggestion(cf, n, lat_us);
     notify_window(cf, 1);
     return n;
 }
@@ -603,8 +682,17 @@ void hunmin_candidate_frontend_suspend(hunmin_candidate_frontend *cf, int suspen
         view_clear_notify(cf);
 }
 
+static void cancel_active_hanja(hunmin_candidate_frontend *cf) {
+    if (!cf) return;
+    if (cf->host.hanja_is_conversion_active &&
+        cf->host.hanja_is_conversion_active(cf->host.user) &&
+        cf->host.hanja_close)
+        cf->host.hanja_close(cf->host.user);
+}
+
 void hunmin_candidate_frontend_reset_local(hunmin_candidate_frontend *cf) {
     if (!cf) return;
+    cancel_active_hanja(cf);
     clear_local_state(cf);
     cf->suspended = 0;
     if (cf->layer) hunmin_buffered_preedit_candidate_suspend(cf->layer, 0);
@@ -910,8 +998,8 @@ int hunmin_candidate_process_set_opt_in(int stored_opt_in) {
 
 int hunmin_candidate_process_reset(void) {
     for (hunmin_candidate_frontend *cf = g_frontends; cf; cf = cf->next) {
-        round_clear(cf);
-        view_clear_notify(cf);
+        cancel_active_hanja(cf);
+        hunmin_candidate_frontend_reset_local(cf);
         if (cf->layer)
             hunmin_buffered_preedit_candidate_context_clear(cf->layer);
     }

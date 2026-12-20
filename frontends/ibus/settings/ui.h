@@ -57,8 +57,8 @@ GtkWidget *hunmin_ibus_ui_keys_list(hunmin_ibus_ui *ui);
 GtkWidget *hunmin_ibus_ui_candidate_enabled(hunmin_ibus_ui *ui);
 GtkWidget *hunmin_ibus_ui_candidate_max(hunmin_ibus_ui *ui);
 GtkWidget *hunmin_ibus_ui_candidate_min_margin(hunmin_ibus_ui *ui);
-GtkWidget *hunmin_ibus_ui_offer_record(hunmin_ibus_ui *ui);
-GtkWidget *hunmin_ibus_ui_offer_reset(hunmin_ibus_ui *ui);
+GtkWidget *hunmin_ibus_ui_suggestion_record(hunmin_ibus_ui *ui);
+GtkWidget *hunmin_ibus_ui_suggestion_reset(hunmin_ibus_ui *ui);
 
 /* The capture path without a dialog: returns the number of entries added (0 for a
  * duplicate, a refused key, or a key with no keyval). `gdk_state` is the GTK
