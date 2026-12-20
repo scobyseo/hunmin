@@ -198,6 +198,12 @@ def main():
         parity = check_core_tool_parity(pathlib.Path(args.lib), FIX / "candidate",
                                         ROOT / "libhunmin" / "data")
         assert parity == 6, parity
+    # both committed expected profiles record a candidate-set hash; the public
+    # profile hash must exercise compare_expected's set check when present
+    for name in ("expected-baseline-r5-key.json", "expected-public-r5-key-dubeolsik.json"):
+        ef = json.loads((FIX / name).read_text(encoding="utf-8"))
+        h = ef.get("candidate_set_sha256")
+        assert isinstance(h, str) and len(h) == 64 and all(c in "0123456789abcdef" for c in h), (name, h)
     # provenance recorded by the builder
     meta = json.loads((FIX / "candidate" / "meta.json").read_text(encoding="utf-8"))
     assert meta["licence"]["redistributable"] is True
