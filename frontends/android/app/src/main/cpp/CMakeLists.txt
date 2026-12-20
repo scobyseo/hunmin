@@ -68,12 +68,19 @@ target_include_directories(hunjni PRIVATE ${HUNMIN_REPO_ROOT}/libhunmin/include)
 # also what the repo's own cmake/android.toolchain.cmake comment recommends
 # ("find_library cannot find it by name"), and passing the full path to the
 # linker is what GNU ld / lld accept.
-set(_hunmin_root ${HUNMIN_REPO_ROOT}/build-android/${ANDROID_ABI}/jniLibs/${ANDROID_ABI})
+if(HUNMIN_SUGGESTION_RECORD)
+  set(_hunmin_dir build-android-suggestion)
+  target_compile_definitions(hunjni PRIVATE HUNMIN_SUGGESTION_RECORD=1)
+else()
+  set(_hunmin_dir build-android)
+endif()
+set(_hunmin_root ${HUNMIN_REPO_ROOT}/${_hunmin_dir}/${ANDROID_ABI}/jniLibs/${ANDROID_ABI})
 set(HUNMIN_ENGINE_LIB "${_hunmin_root}/libhunmin.so")
 if(NOT EXISTS "${HUNMIN_ENGINE_LIB}")
   message(FATAL_ERROR
     "libhunmin.so for ABI '${ANDROID_ABI}' not found at ${HUNMIN_ENGINE_LIB}.\n"
-    "Build it first:  ./tools/build-android.sh ${ANDROID_ABI} 24")
+    "Build it first:  ./tools/build-android.sh ${ANDROID_ABI} 24"
+    " (add --suggestion-record when HUNMIN_SUGGESTION_RECORD=ON)")
 endif()
 
 # Link the engine by its exact path. By-name would find a host libhunmin.so or

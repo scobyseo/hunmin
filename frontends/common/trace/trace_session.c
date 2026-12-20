@@ -42,7 +42,7 @@ struct hunmin_trace_session {
 
 /* `started` and the monotonic origin are the shared runtime session's
  * (frontends/common/session/hunmin_session.c, issue #428).  The key log and
- * the offer record adopt the SAME object: if the log opens after an offer,
+ * the suggestion record adopt the SAME object: if the log opens after a suggestion,
  * the id and timeline still agree. */
 
 static FILE *trace_sink(hunmin_trace_session *s) {

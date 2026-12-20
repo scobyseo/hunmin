@@ -1,12 +1,12 @@
 # INTENT-RANKING — one small per-keystroke ranker for issue #424
 
 Status: **consolidated feasibility study and measurement record for issue #424, not a ruling.** It replaces the round-by-round working notes and their three companion documents (consolidated
-2026-12-19 under the maintainer's ruling below). It adds no behaviour, candidate window, offer surface, record store, REQ id, SPEC entry, ABI, layout-data or golden change. Raw personal text, mail
+2026-12-19 under the maintainer's ruling below). It adds no behaviour, candidate window, suggestion surface, record store, REQ id, SPEC entry, ABI, layout-data or golden change. Raw personal text, mail
 text and token forms are not in this repository or document; only counts, ratios, timings, thresholds and bibliographic identifiers appear here.
 
 ## 1. The question and the maintainer's conditions
 
-**Question.** Can a small per-keystroke ranker offer at most one script candidate, only when the input looks typed in the wrong mode, at the maintainer's size and latency limits, and learn locally
+**Question.** Can a small per-keystroke ranker suggestion at most one script candidate, only when the input looks typed in the wrong mode, at the maintainer's size and latency limits, and learn locally
 from its misses?
 
 **The maintainer's words (verbatim, with dates).** Issue #424, 2026-12-19:
@@ -51,7 +51,7 @@ Consolidation ruling, 2026-12-19:
 
 **Conditions that follow.** Show only when needed; accept the top candidate at 90 % or more; selection costs almost nothing (acceptance rides space, punctuation or the next word, not a separate key);
 answer at typing speed on this PC (about 1–2 ms per decision; keys 100–200 ms apart); small engine (table or a small neural network; no service or large model); no prompt sheets. **Show** and
-**accept** are separate bars: show errs toward showing when the input looks typed in the wrong mode; accept demands that an offered candidate kept as typed is right at least 90 % of the time. A local
+**accept** are separate bars: show errs toward showing when the input looks typed in the wrong mode; accept demands that an suggested candidate kept as typed is right at least 90 % of the time. A local
 learning loop records misses. The existing maintainer log is the evaluation set, never training data.
 
 **Evidence grades** (`docs/MODES-MEASUREMENT.md` §5 rule 7): `engine-measured` = measured on this machine from the named artefact (never a population claim); `readable-prior-art` = literature/source
@@ -67,10 +67,10 @@ record with read depth stated; `reported` = maintainer experience or product sel
   2's local adaptation on sessions 0–3 and the earlier three-arm comparison were dropped when the log was ruled evaluation-only; rounds 3–6 read no personal log. Round 7 updates personal state in time
   order on sessions 0–3 and freezes it for evaluation on sessions 4–6; the base is never retrained.
 - **Today's evaluation set:** the maintainer's Windows personal-key log at round-2 snapshot SHA-256
-  `05ccec2e…` (24,575 events, 7 sessions), sessions 4–6: **6,103 decision points and 56 wrong-mode points** (28 each direction). The log has no `judged`/`lang` fields and no offer events; the offline
+  `05ccec2e…` (24,575 events, 7 sessions), sessions 4–6: **6,103 decision points and 56 wrong-mode points** (28 each direction). The log has no `judged`/`lang` fields and no suggestion events; the offline
   label is the script of the word the person finally kept (`engine-measured` on the round-2 snapshot).
 - **Held-out rule for new data:** separate a later time slice before training, train only on earlier time, never train on the evaluation
-  slice, re-draw the held-out slice as data accumulates (an old slice becomes training only after a newer, later slice is set aside), and carry the model version with every offer record and evaluation
+  slice, re-draw the held-out slice as data accumulates (an old slice becomes training only after a newer, later slice is set aside), and carry the model version with every suggestion record and evaluation
   run. Reset, rollback and OFF restore the previous snapshot; ambiguous outcomes update nothing.
 
 ## 3. How the model is built
@@ -167,13 +167,13 @@ Held-out split (seed 451, proportion 0.2, document holdout; N = 134,715 prefixes
 | Task 3: transformer 1M pretrained | 71.54 % | 72.41 % | 72.29 % | 86.45 % | 72.41 % |
 
 Task 1 per-class full-coverage P/R (hangul / latin): CNN 98.16/99.63 and 99.70/98.50; transformer pretrained 97.82/99.57 and 99.65/98.22 (all `engine-measured`). Task 1 Latin rows are synthetic wrong-mode renderings of public tokens; Task 2 labels are source-kind labels, not human annotations; Task 3 labels are document/source group labels (every segment in one document shares a label). A public
-score says how a design generalises to unseen public documents; it does not measure the person, offer acceptance, personalization, live latency, colloquial chat register or real typing frequencies.
+score says how a design generalises to unseen public documents; it does not measure the person, suggestion acceptance, personalization, live latency, colloquial chat register or real typing frequencies.
 
 ### 4.2 Maintainer-log reference figures (rounds 2–5 and the mail pilot, `engine-measured`)
 
 Round 1 used the earlier 23,895-event snapshot (5,680 test points, 24 wrong-mode points, 0.42 %; 6 Hangul→Latin, 18 Latin→Hangul). On that split always-Hangul majority gets 97.38 % top-1 at 100 %
-offer (5,531/5,680); linear mismatch accept precision was 10.27–11.63 %; show threshold 0.20 gave show rate 2.82 % and shown precision 10.62 % (17/160, 17 of 24 covered); 2,587 BackSpace/Delete events
-in 23,895 events (10.8 %) and 1,408 deletions inside 335 slots (median 3) are the existing correction baseline, not offer-attributable (`engine-measured`).
+suggestion (5,531/5,680); linear mismatch accept precision was 10.27–11.63 %; show threshold 0.20 gave show rate 2.82 % and shown precision 10.62 % (17/160, 17 of 24 covered); 2,587 BackSpace/Delete events
+in 23,895 events (10.8 %) and 1,408 deletions inside 335 slots (median 3) are the existing correction baseline, not suggest-attributable (`engine-measured`).
 
 Rows below use the 6,103-point / 56-wrong-mode split; `rec@.20`/`rec@.50` = wrong-mode recall at show 0.20/0.50; `shown P@.20`/`P@.50` = shown-candidate precision; `accept P@.90` = accepted precision
 at accept 0.90. The majority-Hangul baseline is 96.40 % top-1 (5,883/6,103).
@@ -192,7 +192,7 @@ at accept 0.90. The majority-Hangul baseline is 96.40 % top-1 (5,883/6,103).
 
 Round-3 other designs (`rec@.20` / `shown P@.20` / `P@.50` / `accept P@.90`): table 62.50 / 1.29 / 3.91 / 15.48 %; linear 51.79 / 2.33 / 4.07 / 11.92 %; CNN 46.43 / 1.98 / 3.72 / 10.96 % (all `engine-measured`). Round 4 class weighting raised shown precision across designs (accept P@.90 stayed 7–20 %) and split the test by preceding-word script: 4,803 same-script points with 17 wrong-mode points,
 1,300 other-script points with 39; on the other-script split the round-4 best row reached 46.2 % recall, 7.8 % shown P@.20 and 14.6 % accept P@.90. Round 5's same-script accepted precision (53.3–56.2
-% on 14–16 points) rests on those 17 points; other-script accept P@.90 stayed 3.3–15.5 %. Round-5 accept P@.90 offered 1.18–1.38 % of points (72–84 accepted of 6,103). No row reaches the 90 % accept
+% on 14–16 points) rests on those 17 points; other-script accept P@.90 stayed 3.3–15.5 %. Round-5 accept P@.90 suggested 1.18–1.38 % of points (72–84 accepted of 6,103). No row reaches the 90 % accept
 bar.
 
 ### 4.3 Personalization before/after (round 7, `engine-measured`)
@@ -246,20 +246,20 @@ decision is a tiny fraction of that gap. Round-1 corrections were 2,587 BackSpac
   2.23 %; accept P@.90 stayed 11.9–15.5 % across four designs (`engine-measured`). Pretraining on 47,189 public sentences (2 epochs, loss 2.2045 → 1.8181) gave slightly higher in-sample accuracy
   (99.31 % vs 99.18 %) but lower held-out log shown P@.50 (17.6 vs 18.9 %), accept P@.90 (22.2 vs 24.3 %) and recall than the scratch two-channel model; that measures this setup, not pretraining in
   general (`engine-measured`). Round-6 public Task 1 accuracy (98.0–99.0 %) is therefore not evidence of transfer to the maintainer's wrong-mode path.
-- **Precision–coverage: 90 % only at a tiny offer
+- **Precision–coverage: 90 % only at a tiny suggestion
   rate.** Recomputed per-point probabilities from round-4 weights on the 6,103/56 split (public data only) show the class-weighted segment 1M transformer **never reaches 90 % accepted precision**:
-  maximum 30.0 % at 3 wrong-mode points of 10 offered (threshold 0.99998986, offer rate 0.164 %, recall 5.4 %, 3/56) and never reaches 50 % either; at accept 0.90 accepted precision is 19.2 % (120
-  accepted, 1.97 % offer, 23/56, recall 41.1 %), at show 0.20 shown precision 9.1 % (318 shown, 5.21 % offer, 29/56, recall 51.8 %) (`engine-measured`). Across all 24 round-4 models only two touch 90
-  %: `w1, unweighted, table` at 3 offered points (3/3, 0.05 % offer, 3/56) and the class-weighted segment table reaches 50 % at 9 offered points (5/56, 0.15 %). Round 5 reaches 50 % only for 12
-  accepted points (scratch; 0.197 % offer, 6/56, recall 10.7 %), 10 (pretrained; 0.164 %, 8.9 %) or 4 (CNN; 0.066 %, 2/56, 3.6 %). With 56 wrong-mode points in 6,103 (0.92 % base rate), abstaining
+  maximum 30.0 % at 3 wrong-mode points of 10 suggested (threshold 0.99998986, suggestion rate 0.164 %, recall 5.4 %, 3/56) and never reaches 50 % either; at accept 0.90 accepted precision is 19.2 % (120
+  accepted, 1.97 % suggestion, 23/56, recall 41.1 %), at show 0.20 shown precision 9.1 % (318 shown, 5.21 % suggestion, 29/56, recall 51.8 %) (`engine-measured`). Across all 24 round-4 models only two touch 90
+  %: `w1, unweighted, table` at 3 suggested points (3/3, 0.05 % suggestion, 3/56) and the class-weighted segment table reaches 50 % at 9 suggested points (5/56, 0.15 %). Round 5 reaches 50 % only for 12
+  accepted points (scratch; 0.197 % suggestion, 6/56, recall 10.7 %), 10 (pretrained; 0.164 %, 8.9 %) or 4 (CNN; 0.066 %, 2/56, 3.6 %). With 56 wrong-mode points in 6,103 (0.92 % base rate), abstaining
   further can only shrink coverage to a handful of points; the offline label is the final kept script, not live acceptance.
 - **The mail pilot did not lift accepted precision.** Snapshot: 308 `.eml`
   files, 184,161,864 bytes, dates 2009-06-08 to 2012-01-27; body 248,601 chars, 80,875 Hangul, 3,540 quoted lines; own 105 messages (literal rule selects 1; same-display-name sender adds 104), all
   308. After extraction own = 24,321 chars (8,477 Hangul), all = 138,557 (49,085 Hangul); own 4,035 tokens / 1,701 forms (1,413 Hangul / 288 Latin), all 20,510 / 5,672; own forms in key-log eval 5.58
   % (95), in public 27.69 % (471) (`engine-measured`). Pilot pairs: own 24,800 from 1,654 forms, all 142,704 from 5,561; round-5 two-channel 1M fine-tune, CPU 8 threads, 1 epoch: own 109.4 s (136.2
   wall), all 718.1 s (877.8 wall). Accepted P@.90: own 22.22 %, all 20.24 % (at/below the 22.22 % public pretrained baseline); shown P@.20 fell (8.54 / 11.11 % vs 11.79 %) and recall fell (37.50 % vs
-  41.07 %); all mail raised the largest offered set reaching 50 % precision from 10 to 30 points (26.79 % recall) while same-script accepted precision at 0.90 fell 53.33 % → 29.63 % (`engine-measured`). Training accuracy 97–99 % far exceeded evaluation top-1 (97.5–97.7 %), consistent with fitting the mail register. Mail is formal 2009–2012 prose: not chat or command-line typing, no
-  keystroke/wrong-mode labels, no current vocabulary or editor hints/live offers; text, addresses, pairs and weights cannot be shared.
+  41.07 %); all mail raised the largest suggested set reaching 50 % precision from 10 to 30 points (26.79 % recall) while same-script accepted precision at 0.90 fell 53.33 % → 29.63 % (`engine-measured`). Training accuracy 97–99 % far exceeded evaluation top-1 (97.5–97.7 %), consistent with fitting the mail register. Mail is formal 2009–2012 prose: not chat or command-line typing, no
+  keystroke/wrong-mode labels, no current vocabulary or editor hints/live suggestions; text, addresses, pairs and weights cannot be shared.
 - **In-IME personalization is cheap and bounded, not enough
   alone.** Round-7's four designs add sub-microsecond kernels (19–210 ns decision, 3–636 ns update) and at most 240 KiB bounded local state, no GPU, no separate environment, no base retrain; the
   frozen base forward pass (2.00 ms) dominates (`engine-measured`). Script prior changes shown P@.20 11.79 → 16.91 %, shown P@.50 17.60 → 20.41 %, accept P@.90 22.22 → 28.99 % (recall@.20 unchanged
@@ -269,35 +269,35 @@ decision is a tiny fraction of that gap. Round-1 corrections were 2,587 BackSpac
 
 | rank | method | expected effect on accepted precision | cost | falsifier / next measurement |
 |---:|---|---|---|---|
-| 1 | Train on new offer/key data from the person, time-separated holdout, starting from public base | moves training distribution to the person's outcomes; mismatch shows the distributions separate | data-collection wait (#428 offer record + key log); local training/storage; privacy; rollback/OFF | later held-out curve stays below 90 % (or reaches it only at negligible offer/recall) even with enough offers; split earlier train / later held-out, report per version with intervals |
-| 2 | Post-hoc calibration + conformal selective prediction | explicit error/coverage guarantee; cheap; current data can only abstain (max 30 % at 10 offers) | low: temperature/isotonic calibration + split-conformal set on time-separated data; needs accepted offers per risk level | guarantee holds but offered set empty/negligible recall, or accepted precision stays below guarantee; measure coverage, accepted precision at 90 % risk, offered count, recall, ECE |
-| 3 | Show both readings and let the person choose (non-modal physical preview; two chips on screen) | removes the 90 % auto-accept requirement; correctness is the person's selection | frontend work on both surfaces; offer event + timing instrumentation; UX; key/chord (Tab has a host job) or explicit accept key | selection/glance + recovery exceeds current correction cost, or alternative ignored; measure time-to-accepted-word, selection/glance time, accepted share, dismissal/repair vs OFF |
+| 1 | Train on new suggestion/key data from the person, time-separated holdout, starting from public base | moves training distribution to the person's outcomes; mismatch shows the distributions separate | data-collection wait (#428 suggestion record + key log); local training/storage; privacy; rollback/OFF | later held-out curve stays below 90 % (or reaches it only at negligible suggestion/recall) even with enough suggestions; split earlier train / later held-out, report per version with intervals |
+| 2 | Post-hoc calibration + conformal selective prediction | explicit error/coverage guarantee; cheap; current data can only abstain (max 30 % at 10 suggestions) | low: temperature/isotonic calibration + split-conformal set on time-separated data; needs accepted suggestions per risk level | guarantee holds but suggested set empty/negligible recall, or accepted precision stays below guarantee; measure coverage, accepted precision at 90 % risk, suggested count, recall, ECE |
+| 3 | Show both readings and let the person choose (non-modal physical preview; two chips on screen) | removes the 90 % auto-accept requirement; correctness is the person's selection | frontend work on both surfaces; suggestion event + timing instrumentation; UX; key/chord (Tab has a host job) or explicit accept key | selection/glance + recovery exceeds current correction cost, or alternative ignored; measure time-to-accepted-word, selection/glance time, accepted share, dismissal/repair vs OFF |
 | 4 | Richer local features (vocabulary/prefix cache, recency, exact history) with a small model | targets remaining misses in the maintainer's own vocabulary, short prefixes and unseen context | low inference; moderate feature extraction and local hash/lexicon management; privacy (keyed hash only) | accepted precision stays below 90 % or wrong-mode recall near zero, or overfits later sessions; compare with/without features on new time-separated data, ablate |
 | 5 | Application identity / editor hints / domain context | could separate prose, terminals and URLs where script prior differs; value unmeasured (`unverifiable-here`) | frontend/engine plumbing, privacy review per field, cross-surface coverage; fields absent now | curve does not improve over no-hint model, or gain disappears within apps/keyboards; add fields to a later capture, re-run curve by app class/hint state |
-| 6 | Explicit selection key / candidate list (defer to the person) | like rank 3 with key/chord selection; high accuracy at one key per selection | medium: key/chord on every frontend + candidate window; Tab conflicts and Linux list-open unmeasured | key cost/conflict causes ignoring or larger slowdown than repair, or accepted-offer share too small; measure key cost/task time vs no-offer and show-both |
+| 6 | Explicit selection key / candidate list (defer to the person) | like rank 3 with key/chord selection; high accuracy at one key per selection | medium: key/chord on every frontend + candidate window; Tab conflicts and Linux list-open unmeasured | key cost/conflict causes ignoring or larger slowdown than repair, or accepted-suggestion share too small; measure key cost/task time vs no-suggestion and show-both |
 | 7 | Larger model / more public data alone | 200,556 pairs did not move log recall/precision over 79,926; 10M/100M exceed 1–2 ms; public register differs | high training/compute and latency; still needs in-domain and new evaluation data | adding in-domain public data does not reduce classifier gap or improve time-separated accepted precision; re-measure mismatch and curve on the same new evaluation |
-| 8 | Rule/dictionary/majority-script baseline | 97.38 % top-1 on the round-1 split only because Hangul is 97.38 % of points; not a wrong-mode detector (recall/precision near zero) | very low; already in engine/autoswitch | if goal is overall top-1 the majority prior exceeds 90 %; if goal is wrong-mode offers it fails by construction; keep as OFF/majority baseline reporting wrong-mode recall beside overall top-1 |
+| 8 | Rule/dictionary/majority-script baseline | 97.38 % top-1 on the round-1 split only because Hangul is 97.38 % of points; not a wrong-mode detector (recall/precision near zero) | very low; already in engine/autoswitch | if goal is overall top-1 the majority prior exceeds 90 %; if goal is wrong-mode suggests it fails by construction; keep as OFF/majority baseline reporting wrong-mode recall beside overall top-1 |
 
 ## 6. What is open
 
-- **The offer record (#428)** is the first gap: without live offer events there is no acceptance, dismissal or glance measurement, and the offline final-kept script is only a proxy. The #428 ruling
-  sets: no raw text; a per-installation keyed hash for token identity; outcome of each offer; fixed numeric features; bounded ring storage (not a growing log); ingestion at the next boundary or a
+- **The suggestion record (#428)** is the first gap: without live suggestion events there is no acceptance, dismissal or glance measurement, and the offline final-kept script is only a proxy. The #428 ruling
+  sets: no raw text; a per-installation keyed hash for token identity; outcome of each suggestion; fixed numeric features; bounded ring storage (not a growing log); ingestion at the next boundary or a
   timer; recency weighting/decay; reset and rollback; no upload/export. Each record must carry at least: session id and monotonic time; model/rule version; surface and layout ids; logged mode; the
-  fixed numeric features scored; offered candidate identity as a keyed hash; showed flag; outcome at the next boundary (kept as typed, dismissed, deleted/retyped, mode-switched, unknown/ambiguous);
-  and relative timestamps of offer and next boundary key so selection/glance can be priced later. The local learning loop (design only; nothing implemented, retrained or collected) appends a bounded
+  fixed numeric features scored; suggested candidate identity as a keyed hash; showed flag; outcome at the next boundary (kept as typed, dismissed, deleted/retyped, mode-switched, unknown/ambiguous);
+  and relative timestamps of suggestion and next boundary key so selection/glance can be priced later. The local learning loop (design only; nothing implemented, retrained or collected) appends a bounded
   ring buffer, updates at a clear boundary outcome (regularised logistic/SGD for linear; bounded count increment/decrement with decay for the table; periodic on-device fine-tune for a CNN; ambiguous
   outcomes update nothing), keeps the previous snapshot and a monotonic version, exposes reset-to-seed and OFF, and rolls back if rolling accepted precision falls below 90 % or wrong accepts/undo
   exceed a configured limit. Improvement is measured on later input, per version, vs OFF, previous version and majority baseline: rolling accepted precision, show rate, share shown that would have
   been right, dismissal/undo cost, wrong-mode recall, correction cost and net time to final accepted text. A new held-out set with about 100 wrong-mode points would need on the order of 10⁴ decision
-  points at the 0.92 % base rate; accepted offers needed to certify 90 % precision are more still, and the existing 56 cannot certify it with useful confidence.
-- **Data the next step needs:** the #428 offer record plus the personal key log that follows it, both device-local, never uploaded; a later time slice separated before training; the gated Korean corpora or a redistributable typed-message corpus if public data is extended; editor/application hints and key timing only after a capture records those fields. Open ticket wording changes if the approach is adopted (recorded, not
+  points at the 0.92 % base rate; accepted suggestions needed to certify 90 % precision are more still, and the existing 56 cannot certify it with useful confidence.
+- **Data the next step needs:** the #428 suggestion record plus the personal key log that follows it, both device-local, never uploaded; a later time slice separated before training; the gated Korean corpora or a redistributable typed-message corpus if public data is extended; editor/application hints and key timing only after a capture records those fields. Open ticket wording changes if the approach is adopted (recorded, not
   edited): #339 re-framed around show/accept policy; #307 domain modes become optional ranker context/history features or recommendations; #308 autocomplete shares the ranker's show/accept policy and
-  offer record; #295's display-flip wording becomes a candidate-show/dismissal expectability measurement or closes as "no display flip to measure", conditional on #339.
+  suggestion record; #295's display-flip wording becomes a candidate-show/dismissal expectability measurement or closes as "no display flip to measure", conditional on #339.
 - **Limits of every measurement
   so far:** (1) small wrong-mode sample — 56 of 6,103 in rounds 2–7 (one point = 1.79 % recall), 24 of 5,680 in round 1; the curve moves sharply on a few points; (2) offline proxy, not live acceptance
-  — no candidate window, offer events, glance/reading/selection or offer-attributable recovery time (`unverifiable-here`); (3) one person, one machine, one capture — no population claim and no
+  — no candidate window, suggestion events, glance/reading/selection or suggestion-attributable recovery time (`unverifiable-here`); (3) one person, one machine, one capture — no population claim and no
   absolute pass line; logs 4–6 are evaluation-only; (4) public scores measure public-document generalisation, not the person — source-derived labels, selection-capped classes, one seed 451, synthetic
-  wrong-mode Latin renderings, no colloquial chat register, no live latency/offers; (5) mail is formal 2009–2012 prose, lacks keystroke/wrong-mode labels and current vocabulary, and cannot be shared;
+  wrong-mode Latin renderings, no colloquial chat register, no live latency/suggestions; (5) mail is formal 2009–2012 prose, lacks keystroke/wrong-mode labels and current vocabulary, and cannot be shared;
   (6) editor/application hints, domain identity, personal history, key timing and shift state are absent from the captures (`unverifiable-here`); (7) Android captures have no per-record `t`, no `mode`
   and no `meta.started` (0 of 150 sessions time-attributable per the #367 record), so they were not used for time split or timing; (8) 35 mixed-script and 87 no-script slots were excluded from round 1
   because the binary label is undefined for them; (9) CNN accuracy/precision and online-learning improvement were not trained/run; 10M/100M were timed only; round-2 GPU use was blocked by an NVML

@@ -1083,6 +1083,7 @@ struct hm_cand_layer {
     unsigned gen;
     bool suspended;
     int surface, max_n, edit_radius, min_margin_milli;
+    int shown_max, show_exact;
     int guard_dist0, guard_suppress_valid;
     int select_key, select_shift;
     uint8_t *wkeys;
@@ -1102,6 +1103,10 @@ struct hm_cand_layer {
     double margin_offset;
     struct cand_entry entries[16];
     char version_out[192];
+    char *typed_buf;
+    size_t typed_cap;
+    void (*prov_detach)(void *, hunmin_buffered_preedit *);
+    void *prov_detach_user;
 };
 
 static bool layer_buf_reserve(char **p, size_t *cap, size_t need) {
@@ -1152,6 +1157,7 @@ static void clear_word_state(hm_cand_layer *c) {
     c->prefix_len = 0;
     if (c->prefix) c->prefix[0] = 0;
     c->prefix_valid = -1;
+    if (c->typed_buf) c->typed_buf[0] = 0;
 }
 
 static void clear_context(hm_cand_layer *c) {
@@ -1169,6 +1175,8 @@ void hm_cand_layer_init(hunmin_buffered_preedit *l) {
     c->max_n = 5;
     c->edit_radius = 1;
     c->min_margin_milli = 0;
+    c->shown_max = 1;
+    c->show_exact = 0;
     c->guard_dist0 = 1;
     c->guard_suppress_valid = 0;
     c->select_key = 0;
@@ -1181,10 +1189,18 @@ void hm_cand_layer_init(hunmin_buffered_preedit *l) {
 void hm_cand_layer_free(hunmin_buffered_preedit *l) {
     if (!l || !l->cand) return;
     hm_cand_layer *c = l->cand;
+    if (c->prov_detach) {
+        void (*cb)(void *, hunmin_buffered_preedit *) = c->prov_detach;
+        void *u = c->prov_detach_user;
+        c->prov_detach = NULL;
+        c->prov_detach_user = NULL;
+        cb(u, l);
+    }
     clear_entries(c);
     for (int i = 0; i < 16; i++) { free(c->entries[i].text_nfd); c->entries[i].text_nfd = NULL; }
     free(c->wkeys);
     free(c->prefix);
+    free(c->typed_buf);
     clear_context(c);
     free(c);
     l->cand = NULL;
@@ -1210,7 +1226,7 @@ void hm_cand_on_key(hunmin_buffered_preedit *l, uint32_t base, uint32_t shift) {
     if (base == 0x08) { c->keys_bad = true; return; }
     const hm_layout *L = l->hangul_mode && l->ctx ? find_layout(l->ctx, l->hangul_id) : NULL;
     uint8_t tok = 0;
-    if (!L || !canonical_token(L, base, shift, &tok)) {
+    if (!L || !L->composes_hangul || !canonical_token(L, base, shift, &tok)) {
         c->keys_bad = true;
         return;
     }
@@ -1284,6 +1300,13 @@ void hm_cand_on_boundary(hunmin_buffered_preedit *l, const char *flushed, bool d
 
 void hm_cand_on_reset(hunmin_buffered_preedit *l) {
     if (!l || !l->cand) return;
+    if (l->cand->prov_detach) {
+        void (*cb)(void *, hunmin_buffered_preedit *) = l->cand->prov_detach;
+        void *u = l->cand->prov_detach_user;
+        l->cand->prov_detach = NULL;
+        l->cand->prov_detach_user = NULL;
+        cb(u, l);
+    }
     clear_word_state(l->cand);
     clear_context(l->cand);
     hm_cand_invalidate(l);
@@ -1308,6 +1331,38 @@ void hm_cand_on_choose_done(hunmin_buffered_preedit *l, const char *full_word) {
     if (full_word && *full_word) add_context_word(l->cand, full_word);
     clear_word_state(l->cand);
     hm_cand_invalidate(l);
+}
+
+void hm_cand_on_delete_all(hunmin_buffered_preedit *l) {
+    if (!l || !l->cand) return;
+    clear_word_state(l->cand);
+    hm_cand_invalidate(l);
+}
+
+int hm_cand_prefix_empty(const hunmin_buffered_preedit *l) {
+    if (!l || !l->cand) return 1;
+    return l->cand->prefix_len == 0;
+}
+
+uint32_t hm_cand_lexicon_count(const hunmin_buffered_preedit *l) {
+    if (!l || !l->ctx) return 0;
+    hm_cand_data *d = cand_data_ensure(l->ctx);
+    return d ? d->nwords : 0;
+}
+
+const char *hm_cand_lexicon_word(const hunmin_buffered_preedit *l, uint32_t word_id) {
+    if (!l || !l->ctx) return NULL;
+    hm_cand_data *d = cand_data_ensure(l->ctx);
+    if (!d || word_id >= d->nwords) return NULL;
+    return d->words[word_id].text;
+}
+
+void hm_cand_set_provider_detach(hunmin_buffered_preedit *l,
+                                 void (*cb)(void *, hunmin_buffered_preedit *),
+                                 void *user) {
+    if (!l || !l->cand) return;
+    l->cand->prov_detach = cb;
+    l->cand->prov_detach_user = user;
 }
 
 /* -------------------------------------------------------------- accessors */
@@ -1956,7 +2011,7 @@ int hunmin_buffered_preedit_candidate_refresh(hunmin_buffered_preedit *l) {
     const uint8_t *T = c->wkeys;
     /* validate canonical tokens still in layout key map (fail closed) */
     const hm_layout *Lay = find_layout(l->ctx, l->hangul_id);
-    if (!Lay) { free(pref_cps); clear_entries(c); return 0; }
+    if (!Lay || !Lay->composes_hangul) { free(pref_cps); clear_entries(c); return 0; }
     for (size_t i = 0; i < L; i++) {
         char base = (char)(T[i] & 0x7f);
         if (!layout_has_key_id(Lay, base)) { free(pref_cps); clear_entries(c); return 0; }
@@ -2369,6 +2424,80 @@ const char *hunmin_buffered_preedit_candidate_model_version(const hunmin_buffere
     return l->cand->version_out;
 }
 
+/* ------------------------------------------------------- typed-word accessors */
+static size_t typed_word_parts(const hunmin_buffered_preedit *l,
+                               const char **pre_out, size_t *pre_len_out) {
+    if (!l || !l->cand) {
+        if (pre_out) *pre_out = "";
+        if (pre_len_out) *pre_len_out = 0;
+        return 0;
+    }
+    size_t n = l->cand->prefix_len;
+    if (l->commit_policy == HUNMIN_COMMIT_AT_BOUNDARY && l->word && l->wordlen)
+        n += l->wordlen;
+    const char *pre = l->ic ? hunmin_ic_preedit(l->ic) : "";
+    size_t pn = pre ? strlen(pre) : 0;
+    if (pre_out) *pre_out = pre ? pre : "";
+    if (pre_len_out) *pre_len_out = pn;
+    return n + pn;
+}
+
+static void typed_word_append_parts(const hunmin_buffered_preedit *l,
+                                    char *out, const char *pre, size_t pn) {
+    size_t o = 0;
+    if (l && l->cand) {
+        if (l->cand->prefix && l->cand->prefix_len) {
+            memcpy(out + o, l->cand->prefix, l->cand->prefix_len);
+            o += l->cand->prefix_len;
+        }
+        if (l->commit_policy == HUNMIN_COMMIT_AT_BOUNDARY && l->word && l->wordlen) {
+            memcpy(out + o, l->word, l->wordlen);
+            o += l->wordlen;
+        }
+    }
+    if (pn) memcpy(out + o, pre, pn);
+    o += pn;
+    out[o] = 0;
+}
+
+const char *hunmin_buffered_preedit_candidate_typed_word(const hunmin_buffered_preedit *l) {
+    if (!l || !l->cand) return "";
+    const char *pre = "";
+    size_t pn = 0;
+    size_t n = typed_word_parts(l, &pre, &pn);
+    hm_cand_layer *c = l->cand;
+    if (n + 1 > c->typed_cap) {
+        size_t cap = c->typed_cap ? c->typed_cap : 32;
+        while (cap < n + 1) cap *= 2;
+        char *p = realloc(c->typed_buf, cap);
+        if (!p) return "";
+        c->typed_buf = p;
+        c->typed_cap = cap;
+    }
+    if (!c->typed_buf) return "";
+    typed_word_append_parts(l, c->typed_buf, pre, pn);
+    return c->typed_buf;
+}
+
+int hunmin_buffered_preedit_candidate_typed_word_copy(const hunmin_buffered_preedit *l, char *out, size_t cap) {
+    const char *pre = "";
+    size_t pn = 0;
+    size_t n = typed_word_parts(l, &pre, &pn);
+    if (!out) return (int)(n + 1);
+    if (cap < n + 1) return -1;
+    typed_word_append_parts(l, out, pre, pn);
+    return (int)n;
+}
+
+int hunmin_buffered_preedit_candidate_typed_key_count(const hunmin_buffered_preedit *l) {
+    if (!l || !l->cand) return 0;
+    if (!l->hangul_mode || l->keys_unreliable || l->cand->keys_bad) return 0;
+    const hm_layout *L = l->ctx ? find_layout(l->ctx, l->hangul_id) : NULL;
+    if (!L || !L->composes_hangul) return 0; /* no Hangul candidate key log */
+    if (l->cand->nwkeys > (size_t)2147483647) return 2147483647;
+    return (int)l->cand->nwkeys;
+}
+
 /* ---------------------------------------------------------------- choose */
 int hm_cand_choose_text(hunmin_buffered_preedit *l, int i, char **remainder_out, char **full_word_out) {
     if (remainder_out) *remainder_out = NULL;
@@ -2460,6 +2589,14 @@ bool hm_cand_set_option(hunmin_buffered_preedit *l, const char *name, int value)
     } else if (!strcmp(name, "candidate_select_shift")) {
         if (value != 0 && value != 1) return false;
         c->select_shift = value;
+    } else if (!strcmp(name, "candidate_shown_max")) {
+        if (value < 1 || value > 8) return false;
+        c->shown_max = value;
+        return true; /* display-only: no list invalidation */
+    } else if (!strcmp(name, "candidate_show_exact")) {
+        if (value != 0 && value != 1) return false;
+        c->show_exact = value;
+        return true; /* display-only: no list invalidation */
     } else {
         return false;
     }
@@ -2477,6 +2614,8 @@ bool hm_cand_get_option(const hunmin_buffered_preedit *l, const char *name, int 
     if (!strcmp(name, "candidate_guard_suppress_valid")) { *out = c->guard_suppress_valid; return true; }
     if (!strcmp(name, "candidate_select_key")) { *out = c->select_key; return true; }
     if (!strcmp(name, "candidate_select_shift")) { *out = c->select_shift; return true; }
+    if (!strcmp(name, "candidate_shown_max")) { *out = c->shown_max; return true; }
+    if (!strcmp(name, "candidate_show_exact")) { *out = c->show_exact; return true; }
     return false;
 }
 

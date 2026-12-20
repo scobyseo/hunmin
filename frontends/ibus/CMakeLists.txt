@@ -60,21 +60,23 @@ endif()
 # engine by default: no sink and no getenv on the key path unless opted in.
 # The same option name the fcitx5 and TSF frontends use.
 option(HUNMIN_TRACE "Build the opt-in personal key-log sink" OFF)
-option(HUNMIN_OFFER_RECORD "Build the FE25 candidate offer record" OFF)
-if(HUNMIN_OFFER_RECORD)
+option(HUNMIN_SUGGESTION_RECORD "Build the FE25 candidate suggestion record" OFF)
+if(HUNMIN_SUGGESTION_RECORD)
   target_sources(hunmin_ibus_engine PRIVATE
-      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer.c
-      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_schema.c
-      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_key.c
-      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_ring.c
-      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_crypto.c
-      ${CMAKE_SOURCE_DIR}/frontends/common/offer/offer_hook.c
-      ${CMAKE_CURRENT_SOURCE_DIR}/src/trace/offer_timer.c)
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_schema.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_engine_sink.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_nf.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_key.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_ring.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_crypto.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_hook.c
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/trace/suggestion_timer.c)
   target_include_directories(hunmin_ibus_engine PRIVATE
-      ${CMAKE_SOURCE_DIR}/frontends/common/offer
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion
       ${CMAKE_SOURCE_DIR}/frontends/common/session
       ${CMAKE_CURRENT_SOURCE_DIR}/src/trace)
-  target_compile_definitions(hunmin_ibus_engine PRIVATE HUNMIN_OFFER_RECORD=1)
+  target_compile_definitions(hunmin_ibus_engine PRIVATE HUNMIN_SUGGESTION_RECORD=1)
 endif()
 if(HUNMIN_TRACE)
   # trace/ is opt-in measurement infrastructure: it carries the TRACK-autoswitch-improvement-1 sink and
