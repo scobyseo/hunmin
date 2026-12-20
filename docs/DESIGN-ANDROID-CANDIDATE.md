@@ -1,7 +1,7 @@
 # DESIGN-ANDROID-CANDIDATE — the Android on-screen candidate surface (FE24/FE25, KP27)
 
-Status: **design proposal for issue #463, revision 2 (2026-12-20), revised after design
-validation of rev 1 (commit 1bcdba2). No code, no requirement text and no ruling is
+Status: **design proposal for issue #463, revision 3 (2026-12-20), revised after
+re-validation of rev 2 (commit 0f2bb57). No code, no requirement text and no ruling is
 changed here.** Requirement text lives in `docs/SPEC-FRONTEND.md` (`FE24`, `FE25`) and
 `docs/SPEC-ANDROID-KEYPAD.md` (`KP27`); the engine model is
 `docs/DESIGN-CANDIDATE-MODEL.md` (#456), the offer record schema and Kotlin writer are
@@ -23,8 +23,8 @@ not worked around in Kotlin.
 | engine wiring | `touchEngine` (`dubeolsik` + `us-qwerty`, KP17) gets `candidate_surface=1`; a single-thread executor runs candidate-data prepare off the key path behind a READY gate; JNI marshals existing/new append-only accessors | a Kotlin ranker/filter is candidate logic (FE2, `ReqMode3`); an unguarded background prepare races refresh/close and lets the first key load data synchronously |
 | provisional display | parameterized: `candidate_shown_max` default `1`, `candidate_show_exact` default `0`; margin obeyed from engine (default `0`); tap selects; `candidate_select_key=0`; never auto-apply | hardcoded Kotlin count/hide branch would force a code change on a #308 ruling; count and exact-entry visibility are parameters |
 | Hanja coexistence | FE21 `OverlayActivity` dialog unchanged; opening suspends the engine FE24 list and hides the strip; `suspend(0)` on every exit path | two candidate sessions for one layer; source-layer mismatch stays a named issue (§2.4, §8.3) |
-| FE25 writer | extend `OfferRecordIntegration` with offer/select/settle hooks over generated `OfferRecordWriter` wiring, executed on a dedicated executor off the key path; machine field mapping in §5.2; opt-in/reset UI in a flag-only generated/source set | calling the writer from the view/service duplicates the seam, adds I/O to the key path and breaks the default-build gate |
-| tap boundary | a candidate tap's `commitText` **is** the word boundary: `select(seq, sdMs)` then immediate `roundBoundary(null)` (`kept`); a later Backspace is an ordinary edit, not `backspace-undone` | deferring settlement until an unrelated later boundary records `kept` late and mislabels Backspace on committed text as undo |
+| FE25 writer | extend `OfferRecordIntegration` with a FIFO executor contract: `offerRound` returns a `RoundHandle` synchronously, all settlement/reset/toggle commands carry service-captured µs event times and target the handle; shared writer timestamped API is a named #467/#428 prerequisite; machine mapping §5.2; opt-in/reset UI flag-only | returning a writer `seq` synchronously would put file I/O on the key path; letting the writer call `nowMs()` on a worker mis-times `dt` and races reset/toggle |
+| tap boundary | a candidate tap's `commitText` **is** the word boundary: enqueue `select(handle, tapUs)` then `roundBoundary(handle, null, tapUs)` (`kept`); a later Backspace is an ordinary edit, not `backspace-undone` | deferring settlement until an unrelated later boundary records `kept` late and mislabels Backspace on committed text as undo |
 | press record | additive optional numeric `dur_ms`, `pointers` (max over gesture), `pid`, `pressure`, `size` on `ui: press`; additive `ui: candidate` action record with no text; intended labels stay in FE25 | an intended-key field or copying FE25 fields into `ui.trace` creates a second home; no raw text is added |
 | candidate data | no restricted `candidate/**` in any APK (debug or release) before the #456 licence/AI-Hub ruling; synthetic fixture for tests and `run-as` sideload into an app-private out-of-tree dir for device work | snapshotting a supplied directory into APK assets is still packaging the restricted artifact under B11; see §7 |
 
@@ -74,21 +74,35 @@ and page while candidate data is READY.** Concretely:
   `gridHeightDp = 5×rowHeightDp + 25`. On the measured 914×411 dp phone landscape
   (`half=205`): `stripDp=30`, `rowHeight=30`, grid 175 dp, total 205 dp = exactly the
   half bound with no KP22 exception (rows are 30 dp rather than today's 36 dp only while
-  candidate data is READY). On the 975×610 dp tablet landscape (`half=305`): `stripDp=44`,
-  `rowHeight=46`, grid 255 dp, total 299 dp < 305 dp. If `stripDp < CANDIDATE_STRIP_MIN_DP
-  = 30` (provisional) the candidate surface is unavailable on that orientation instead of
-  exceeding KP22; an overlay or explicit KP22 exception needs a ruling. Rows do not change
-  when a chip appears or disappears; only rotation or candidate-data readiness changes
-  them.
+  candidate data is READY). This unsplit formula applies to phone landscape (`shortSide
+  < 600 dp`; the 975×610 dp tablet is split, §next bullet). If `stripDp <
+  CANDIDATE_STRIP_MIN_DP = 30` (provisional) the candidate surface is unavailable and
+  `stripVertical` is 0 instead of the sub-minimum value. Rows do not change when a chip
+  appears or disappears; only rotation or candidate-data readiness changes them.
 - **Split tablet landscape (KP23):** the slot is in the centre gap column (`splitGapDp`,
   15 % clamped 48–180 dp), padded 8 dp, width ≤ gap − 16 dp, at the top of the gap column;
-  a long word ellipsizes (§2.1). Split rows are wrapped in a container owning the gap
+  a long word ellipsizes (§2.1). Because the gap slot consumes **no vertical space**, a
+  split layout does not charge `stripDp` against the row budget: `stripVertical = 0` for
+  split, so rows are `clamp((half − 25)/5, 30, 46)` (the 610 dp tablet still caps at
+  46 dp; a smaller split tablet loses no rows). Availability additionally needs the gap
+  width to hold a usable chip (`gap − 16 >= 48 dp` provisional); otherwise the surface is
+  hidden rather than squeezing it. Split rows are wrapped in a container owning the gap
   column once instead of a per-row spacer; key layout per half is unchanged.
-- **Geometry verification:** add pure helpers for `stripHeightDp(...)` and
-  `totalImeHeightDp = gridHeightDp + stripHeightDp`, and tests for portrait, phone
-  landscape (914×411 dp: 175+30=205 ≤205) and tablet landscape split (255+44=299 ≤305).
-  `tools/keypad-geometry-check.py` keeps its keycap-only check and gains a total-IME-height
-  assertion including the strip bounds; `keypad-split-check.py` gains strip placement.
+- **Unavailable strip:** if the computed `stripDp < CANDIDATE_STRIP_MIN_DP = 30`
+  (provisional) on an unsplit orientation, set `stripVertical = 0` (not the sub-minimum
+  value) and hide the candidate surface there; `rowHeightDp` then uses the existing KP22
+  budget (phone landscape without a strip: row 36 dp, grid 205 dp, keypad 205 dp ≤ 205).
+  An overlay or explicit KP22 exception needs a ruling.
+- **Height name and measurement:** the helpers are `stripHeightDp(...)` and
+  `keypadHeightDp = gridHeightDp + stripVertical` (**not** total IME/root height: the
+  `LayoutPicker` toolbar above `KeypadView` is outside this bound and is measured
+  separately if needed). Tests: portrait 255+44=299 reserved; phone landscape 914×411 dp
+  ready 175+30=205 ≤205 (unavailable 205+0=205 ≤205); tablet split 610 dp 255+0=255
+  vertical ≤305 with the strip in the gap. `tools/keypad-geometry-check.py` keeps its
+  keycap-only check and gains a keypad-height assertion including the strip bounds;
+  `keypad-split-check.py` gains strip placement. Readiness can change phone landscape
+  rows from today's 36 dp to 30 dp when data becomes READY; that 30 dp trade-off is
+  recorded and measured in §8.2 (the alternative would exceed KP22).
   Rotation (`onConfigurationChanged` → `KeypadView.rebuild()`) recomputes the fixed
   geometry and redraws the chip from the cached engine list without calling refresh.
 
@@ -135,7 +149,11 @@ where stated, and the context ring cleared where stated. `layerDisplay` is captu
 | `onFinishInput` / `onWindowHidden` / `onDestroy` | hide strip | §5.2 finish-input/secure/shutdown calls | `candidate_context_clear` |
 | Hanja open/dialog close (`openHanjaWindow`, receiver/dialog exit) | hide and suspend / resume | no FE25 round from Hanja | untouched |
 | keypad visibility/page/secure change | hide on non-TEXT/non-Hangul/secure/hidden; no refresh in secure | secure entry `setSecureField(true)` | secure/selection clear |
-| offer round replacement by a new refresh | clear old chip before render | **explicit** `roundBoundary(observedLayerWord)` before writing the new round (never rely on writer's automatic `roundBoundary(null)`, which yields `unknown`) | unchanged |
+| offer round replacement by a new refresh | clear old chip before render | **explicit** `roundBoundary(oldHandle, observedLayerWord, boundaryUs)` before writing the new round (never rely on writer's automatic `roundBoundary(null)`, which yields `unknown`) | unchanged |
+
+The classifier's `HUNMIN_KEY_CANDIDATE_SELECT` path (when #308 later binds a key) runs
+the same `commitCandidate`/`select`+`roundBoundary` settlement as a chip tap (§4, §5.3);
+it is not a second outcome path.
 
 ## 3. Engine and layer wiring (FE2, FE24, KP13/KP17)
 
@@ -165,7 +183,10 @@ thresholds, classifies a cause or computes neighbours.
 - **Serialized, gated prepare (B1):** candidate.c has no locks, and both `prepare` and
   `refresh` can call `cand_data_ensure(ctx)`. The design requires a context-level
   prepare owned by #456 (`hunmin_ctx_candidate_prepare(ctx, "onscreen", "dubeolsik")` —
-  no layer pointer; loads and validates the immutable ctx tables). The service calls it on
+  no layer pointer; must load and validate **all** per-pair tables `pair_ready` uses:
+  `lexicon.bin`, `ranking.json`, `meta.json`, `keys-dubeolsik.bin` and
+  `error-onscreen-dubeolsik.json`, so the first refresh performs no lazy key-index or
+  error-model file I/O; return 1 only when all five are loaded/valid). The service calls it on
   one dedicated single-thread executor before/at layer creation and tracks
   `candidateState = IDLE | PREPARING | READY | ABSENT | CLOSED`. **While not READY,
   `candidate_refresh` is never called on the key path** (no synchronous multi-MB load):
@@ -229,8 +250,13 @@ convention).
   entries (with index, guard bit `DIST0_FIRST_ENTRY`, text/kind/cause/features), it skips
   exact-typed entries only when `candidate_show_exact == 0` (by engine guard bit, never by
   text comparison) and shows up to `candidate_shown_max` entries, passing each entry's
-  **engine index** to `candidate_choose`. A #308 ruling of count or exact visibility
-  changes options/data, not Kotlin candidate logic. `candidate_min_margin_milli` stays at
+  **engine index** to `candidate_choose`. If `candidate_shown_max` exceeds the engine
+  list cap `candidate_max`, the effective shown count is bounded by the returned list
+  size (the presenter shows `min(shown_max, list.size)`); raising the cap is a separate
+  `candidate_max` option change, not a presenter decision. Options live on the engine
+  option surface so the default build carries no duplicate policy constants. A #308
+  ruling of count or exact visibility changes options/data, not Kotlin candidate logic.
+  `candidate_min_margin_milli` stays at
   the engine default 0 (no policy suppression) and is exposed for #308/#464; selection key
   options stay 0. No timeout or key auto-applies. Declining (typing on, boundary,
   backspace, focus loss) keeps typed text. When no entry remains shown the strip hides
@@ -245,13 +271,15 @@ convention).
   delivered prefix stays (test `가` delivered + `나` held, candidate `가`). Word-unit mode
   replaces the whole composing word once (FE4); syllable-unit mode replaces only the
   held span (FE5; `DESIGN-CANDIDATE-MODEL.md` §2.4). (3) **The tap's commit is Android's
-  word boundary**: call the FE25 hook `select(seq, sdMs)` then immediately
-  `roundBoundary(null)` (§5.2), so the record settles `kept` with
-  `dt = offer→tap = sd`. The layer/word is no longer composing; a later Backspace edits
-  committed text normally and is **not** `backspace-undone`. This surface does not
-  produce `backspace-undone` (only a future frontend that intentionally keeps the chosen
-  text composing could); no schema wording is changed here. (4) clear the chip; `choose`
-  updates the context ring with the chosen word.
+  word boundary**: with one service-captured `tapUs`, enqueue FE25 `select(handle,
+  tapUs)` then `roundBoundary(handle, null, tapUs)` (§5.1/§5.3), so the record settles
+  `kept` with `dt = sd = offer→tap` (floor-divided ms from the same `tapUs`). The
+  layer/word is no longer composing; a later Backspace edits committed text normally and
+  is **not** `backspace-undone`. This surface does not produce `backspace-undone` (only
+  a future frontend that intentionally keeps the chosen text composing could); no schema
+  wording is changed here. The classifier `HUNMIN_KEY_CANDIDATE_SELECT` path calls this
+  same `commitCandidate`/`select`+`roundBoundary` sequence, not a second settlement path.
+  (4) clear the chip; `choose` updates the context ring with the chosen word.
 - **Backspace (FE18):** a Backspace that edits the word makes the engine key log
   unreliable; `candidate_refresh` returns 0, the chip hides and no candidate is offered
   until a new word. Backspace after selection is an ordinary edit (§5.2).
@@ -264,27 +292,60 @@ convention).
 
 `OfferRecordIntegration` is always compiled; generated wiring returns a writer-backed
 implementation only when `HUNMIN_OFFER_RECORD` is on in the Gradle build, otherwise null.
-#463 extends the interface and generated wiring (default build contains no writer class or
-marker strings): `offerRound(round): OfferHandle?` (writes one `pending` record per shown
-candidate with `oid`, `rk`, `on`, `shown=1`, transient words), `select(seq, sdMs)`,
-`roundBoundary(finalWord)`, `setSecureField(secure)`, `finishInput()`, `setEnabled(on)`,
-`ingest()`, `timerTick()`, `shutdown()`, `reset()`. All record encode/HMAC/file I/O runs on
-a dedicated single-thread executor owned by the service (events carry timestamps captured
-on the service path); the key path performs no writer I/O, key creation or HMAC. `lat`,
-`sd`, `dt`, `t` are therefore measured on the UI/service path independent of writer time;
-writer work is measured separately in measurement (§8.2). Shutdown/finish-input joins or
-drains the executor before ingest/close.
+All writer commands go through one **FIFO single-thread executor** owned by the service.
+The service thread captures event times (`eventUs = TraceSession.nowUs()`, wall ms at
+offer) and enqueues immutable commands; it never performs writer I/O, key creation or
+HMAC, and never waits for a writer `seq`.
+
+**Synchronous handle contract:** `offerRound(round, offerUs, offerWallMs): RoundHandle?`
+returns **immediately** with a `RoundHandle(oid, offerUs, epoch)` (null when build/opt-in
+off); no writer `seq` is returned or needed on the service thread. It enqueues a
+`WriteRound(handle, entries)` command containing the shown candidates (`rk`, `on`,
+`shown=1`, offered/typed/previous words transiently for hashing). On the executor,
+`OfferRecordWriter.write` completes, assigns `seq`s and the executor stores them on the
+handle's internal resolution record. Later commands address the **handle**, not a raw
+`seq`: `tap(handle, tapUs)` enqueues `Select(handle, tapUs)` then
+`RoundBoundary(handle, null, tapUs)`; a new round enqueues
+`RoundBoundary(oldHandle, observedWord, boundaryUs)` before `WriteRound(newHandle)`;
+`modeSwitched(handle, eventUs)`, `secureField(value, eventUs)`,
+`finishInput(eventUs)`, `setEnabled(on, eventUs)`, `ingest(eventUs)`,
+`timerTick(eventUs)`, `reset(eventUs)`, `shutdown(eventUs)` are commands on the same
+FIFO. Because `WriteRound(handle)` is earlier in FIFO order, a tap queued before the
+write completes still resolves the assigned `seq` when its command runs; if the write
+failed/returned no seq, later commands for that handle are no-ops with a diagnostic.
+A reset increments the writer epoch; commands carrying an older handle/epoch are ignored
+(no old-epoch write after reset).
+
+**Timestamped shared-writer API prerequisite (owner #467/#428 FE25 writer; interface
+change must be accepted before implementation):** the merged `OfferRecordWriter` derives
+`dt` and `not-chosen`/unknown times internally with `nowMs()` (`select`,
+`roundBoundary`, `setSecureField`, `shutdown`), which is wrong when the command runs
+later on the executor. The shared writer API therefore needs timestamped variants that
+take service-captured event time and the offer time in monotonic µs, e.g.
+`write(input, offerUs, wallMs)` (returns `WriteResult` with assigned seqs; stores
+`offerUs` and wall ms for pending/expiry), `select(seq, sdMs, eventUs)`,
+`roundBoundary(finalWord, eventUs)`, `setSecureField(value, eventUs)`,
+`shutdown(eventUs)`, plus `setEnabled(value, eventUs)` and `reset(eventUs)`; existing
+`settle(seq, outcome, dtMs, sdMs, finalWord)` already takes explicit `dtMs` and is
+unchanged. For every derived time the writer computes `dt = floor((eventUs − offerUs)/1000)`
+ms and `sd = floor((selectionUs − offerUs)/1000)` ms from the passed µs/offer-time,
+never `nowMs()`/`nowUs()` internally; `offerUs` is kept only in memory for pending
+records (the on-disk schema still stores `t`/`wt`/`dt`/`sd` in ms). If the owner supplies
+different method names, the contract is the same: event µs in, floor-divided ms out,
+no internal clock on the worker. `lat` is the service-side refresh µs interval (§3.2).
 
 **Clock and units (B3):** `TraceSession.begin()` is called when the offer build flag is
 armed/opt-in is enabled (not only when a trace sink opens) and `TraceSession.end()` when
 both trace sinks and the offer writer are off/destroyed; the writer's own `sessionStarted()`
-fallback is not relied on. `s` = that 20-char `started`; `t = floor((nowUs − originUs)/1000)`
-ms; `wt` = UTC wall ms at offer; `sd = floor((selectionUs − offerUs)/1000)` ms;
-`dt = floor((boundaryUs − offerUs)/1000)` ms; `lat` is the µs refresh interval defined in
-§3.2. A unit test with opt-in on and tracing off asserts valid `s`, `t`, `lat`, `sd`,
-`dt` (no -1/underflow). Selection tap calls `select` and immediately `roundBoundary(null)`
-in the same boundary event, giving `kept` with `dt = sd = offer→tap`; no pending selected
-round survives a tap.
+fallback is not relied on. `s` = that 20-char `started`; `t = floor((offerUs − originUs)/1000)`
+ms; `wt` = UTC wall ms captured at offer; `sd = floor((selectionUs − offerUs)/1000)` ms;
+`dt = floor((eventUs − offerUs)/1000)` ms; `lat` is the refresh µs interval (§3.2). A tap
+captures one `tapUs` used for both `select` and `roundBoundary`, so `sd` and `dt` are
+both `floor((tapUs − offerUs)/1000)` and `kept` has `dt = sd = offer→tap` even when the
+executor is delayed. A unit test with opt-in on and tracing off asserts valid `s`, `t`,
+`lat`, `sd`, `dt` (no -1/underflow), and writer-delay tests assert queued timing
+independence. Shutdown/finish-input commands drain the FIFO (and shutdown joins the
+executor) before ingest/close.
 
 ### 5.2 Field mapping (Android on-screen)
 
@@ -294,37 +355,45 @@ round survives a tap.
 | `s`, `t`, `wt`, `lat` | clock above; `lat` = refresh µs interval (§3.2), not prepare/load/render/writer |
 | `mv` | `candidate_model_version(layer)`; must be 1–48 chars from the schema ASCII allowlist or **skip the record** with a diagnostic (never throw/drop silently); empty ⇒ skip |
 | `sf`/`fe`/`lay`/`llay`/`mode` | `onscreen`/`android`/`dubeolsik` (keypad definition id, FE20)/`us-qwerty`/`hangul` (never hardware layout id; `latin` has no composition) |
-| `ok` | engine kind `completion`→`completion`, `correction`→`typo`; `""`/unknown kind ⇒ skip record with diagnostic |
-| `cause` | schema-boundary map: `none`→`none`; `substitution`→`onscreen-neighbour`; `transposition`→`transposition-rollover`; `rare_key_recall`→`rare-key-recall`; `omission`→`omission`; `doubling`→`doubling`; engine `insertion` has no FE25 value ⇒ valid fallback `cause=unknown`, `eu=key`, `ei=clamp(first_error)`, `ew=typed key count`, `ed=1`, `ep` derived (§8.3); any other/empty correction cause ⇒ `unknown` fallback; never write an invalid record |
+| `ok` | engine kind `completion`→`completion`, `correction`→`typo`; `""`/unknown kind ⇒ skip record with diagnostic. For `ok=typo` with engine cause `none`/empty (schema rejects `typo`+`none`), map the cause to `unknown` and fill the typo fields from `first_error`/`ew` when valid, else `cause=unknown, eu=none, ei=255, ew=0, ep=none, ed=255` |
+| `cause` | schema-boundary map: `none` (completion only)→`none`; `substitution`→`onscreen-neighbour`; `transposition`→`transposition-rollover`; `rare_key_recall`→`rare-key-recall`; `omission`→`omission`; `doubling`→`doubling`; engine `insertion` has no FE25 value ⇒ valid fallback `cause=unknown`, `eu=key`, `ei=clamp(first_error)`, `ew=typed key count`, `ed=1`, `ep` derived (§8.3); any other/empty correction cause ⇒ `unknown` fallback; the mapped record is validated against the schema rules before writing (writer validation remains the backstop) and never silently dropped by an exception |
 | `eu`/`ei`/`ep`/`ew`/`ed` | completion: `none`/255/`none`/0/0. Typo: `eu=key`, `ew=candidate_typed_key_count(layer)` (required append-only engine accessor, §8.3), `ei=min(first_error, ew-1)` when the engine reports `first_error == ew` (missing final key; FE25 rejects `ei >= ew`), otherwise `first_error`; if still invalid/negative use `cause=unknown`, `eu=none`, `ei=255`, `ew=0`, `ep=none`, `ed=255`; `ep`: `ei==0 ⇒ start`, `ei==ew-1 && ei>0 ⇒ late`, else `middle`; `ed=1` (live radius 1). Missing-final-key clamping is an interim valid mapping; exact `ei==ew` needs an #428 schema ruling (§8.3) |
 | `gm` | engine `list_guard`: bit 1 (`DIST0_FIRST_ACTIVE`)→`0x0001`; bit 4 (`SUPPRESS_VALID_ACTIVE`)→`0x0002`; per-entry bit 2 (`DIST0_FIRST_ENTRY`) is the hidden exact entry and has no FE25 bit (schema allows `0x0003` only); test both bits and the empty suppress-valid case (no row) |
-| `fm` and values | engine features copied: `frequency`→`fq=round(frequency×1e6)` (`0x0001`), `context`→`cx=round(context×1e6)` (`0x0004`), `edit_cost`→`ec=round(edit_cost×1000)` (`0x0008`), `sc=round(score×1e6)`. Any non-finite/NaN feature clears its bit and writes canonical zero; `fq/cx/sc` round then saturate at int32 bounds; `ec` rounds, clamps uint32. `recent` is binary while FE25 `mr` requires MRU age 0..499, and Android has no personal provider: bit `0x0002`/`mr` and key-frequency/recency bits are omitted with canonical sentinels (`mr=kr=UINT32_MAX`); `sc` must be finite or the record is skipped; this is a named partial FE25 coverage until §8.3's personal-state seam exists |
+| `fm` and values | engine features copied: `frequency`→`fq=round(frequency×1e6)` (`0x0001`), `context`→`cx=round(context×1e6)` (`0x0004`), `edit_cost`→`ec=round(edit_cost×1000)` (`0x0008`), `sc=round(score×1e6)`. Any non-finite/NaN feature clears its bit and writes canonical zero; `fq/cx/sc` round then saturate at int32 bounds; `ec` rounds, clamps uint32. `recent` is binary while FE25 `mr` requires MRU age 0..499, and Android has no personal provider: bit `0x0002`/`mr` and key-frequency/recency bits are omitted with canonical sentinels (`mr=kr=UINT32_MAX`, `kf=0`, and `kh` absent whenever those bits are clear); `sc` must be finite or the record is skipped; this is a named partial FE25 coverage until §8.3's personal-state seam exists |
 | `rk`/`on`/`oid`/`shown` | shown rank 0.., shown count (`on`), per-session round id, `shown=1`; no `not-shown` rows under the provisional surface |
 | `oh`/`th`/`ph`/`fh`/`oc` | writer hashes `offeredWord`/`typedWord` transiently (`ph` omitted until the engine exposes preceding word; `fh` only when observed); `oc=pending` at write |
 
 ### 5.3 Outcomes and settlement
 
-- **Offer/new round:** each refresh yielding a shown chip writes a new round. If an older
-  unselected round is still pending, the service **explicitly** calls
-  `roundBoundary(observedLayerWord)` first (observed layer display after the key that
-  triggered the new round; for boundary paths display before commit). `dismissed` if its
-  hash equals old `th`, else `retyped` with `fh`; if the word is empty/unobservable pass
-  `null` → `unknown`. Never leave settlement to the writer's automatic
-  `roundBoundary(null)`.
-- **Selected:** tap boundary (§4) calls `select(seq, sdMs)` then `roundBoundary(null)` in
-  one event ⇒ `kept`, `dt = offer→tap`, `sd = offer→tap`; later Backspace is an ordinary
-  edit. A mode switch after the tap is a new event, not a round transition.
-- **Mode switch:** settle any unselected pending round `mode-switched` (selected already
-  settled at tap) then ingest earlier settled rounds.
-- **Secure field:** existing writer `setSecureField(true)` settles pending (unselected)
-  `unknown` and suppresses writes, key creation, state and timer ingest; leaving secure
-  calls `setSecureField(false)`.
-- **Finish input / window hide / destroy:** `finishInput()` settles any unselected pending
-  round `unknown`, drains the executor and ingests (no selected pending exists because tap
-  settles immediately); `onDestroy` calls `shutdown()` (existing writer behavior settles
-  selected `kept`/unselected `unknown` as a fallback and zeroizes the cached key). This
-  reconciles `finishInput` with `shutdown()` explicitly rather than conflating them.
-  Automatic rollback stays engine-owned and off by default (#428).
+All commands below are enqueued on the service's FIFO executor with captured event µs
+and target the round handle; the executor has already resolved the handle's `seq`s when
+the command runs (FIFO behind `WriteRound`).
+
+- **Offer/new round:** each refresh yielding a shown chip calls `offerRound(round,
+  offerUs, offerWallMs)` and gets a handle immediately. If an older unselected round is
+  still pending, the service **explicitly** enqueues
+  `roundBoundary(oldHandle, observedLayerWord, boundaryUs)` first (observed layer display
+  after the key that triggered the new round; for boundary paths display before commit),
+  then `offerRound(new...)`. `dismissed` if its hash equals old `th`, else `retyped` with
+  `fh`; if the word is empty/unobservable pass `null` → `unknown`. Never leave settlement
+  to the writer's automatic `roundBoundary(null)` or internal `nowMs()`.
+- **Selected:** tap boundary (§4) captures one `tapUs` and enqueues `select(handle,
+  tapUs)` then `roundBoundary(handle, null, tapUs)` in one boundary event ⇒ `kept`,
+  `dt = sd = floor((tapUs − offerUs)/1000)`; later Backspace is an ordinary edit. A mode
+  switch after the tap is a new event, not a round transition. The classifier's
+  `HUNMIN_KEY_CANDIDATE_SELECT` uses the same command pair.
+- **Mode switch:** enqueue `modeSwitched(handle, eventUs)` for an unselected pending
+  round (selected already settled at tap) then `ingest(eventUs)` for earlier settled
+  rounds.
+- **Secure field:** enqueue `secureField(true, eventUs)` which settles pending
+  (unselected) `unknown` at `eventUs` and suppresses writes, key creation, state and
+  timer ingest; leaving secure enqueues `secureField(false, eventUs)`.
+- **Finish input / window hide / destroy:** `finishInput(eventUs)` enqueues settlement of
+  any unselected pending round `unknown` at `eventUs`, then ingest, then drains; no
+  selected pending exists because tap settles immediately. `onDestroy` enqueues
+  `shutdown(eventUs)` (existing writer fallback settles selected `kept`/unselected
+  `unknown` and zeroizes the cached key) and joins the executor. Automatic rollback stays
+  engine-owned and off by default (#428).
 
 ### 5.4 Opt-in, reset, build gate and partial FE25 state (B8)
 
@@ -333,15 +402,19 @@ round survives a tap.
   callbacks: `offerRecordEnabled`, `onOfferRecordEnabledChosen(on)`,
   `resetOfferRecord()`; `installSettingsBus` wires them to the service. When the build
   flag is ON, the service constructs the integration **once** and keeps it alive while
-  opt-in is OFF (not null), calling `setEnabled(false)` (stops writes/timer and zeroizes
-  cached key/pending, keeps files); this needs a small `OfferRecordWriter.setEnabled`
-  method distinct from `shutdown()` (which settles pending and nulls `ingestSink`). Reset
-  calls `OfferRecordIntegration.reset()` → `writer.reset()` which deletes `offer-key`,
-  `offer-ring`, both state snapshots and clears pending/key even when `enabled=false`
-  (new epoch on next opt-in). If the service
-  is not connected, the generated flag-only helper `resetOfferRecordFiles(filesDir)`
-  performs the same file reset with no live writer. Turning opt-in off stops
-  writing/ingesting without deleting until reset.
+  opt-in is OFF (not null). Toggle/reset are **commands on the same FIFO executor** with
+  captured `eventUs`, never direct main-thread state mutation: `setEnabled(on, eventUs)`
+  (on off: first settles any pending unselected round `unknown` at `eventUs`, then stops
+  writes/timer and zeroizes cached key/pending, keeps files) and `reset(eventUs)` (runs
+  after all prior queued commands, deletes `offer-key`/`offer-ring`/both state snapshots,
+  clears pending/key and increments the handle epoch so queued/subsequent old-epoch
+  commands are ignored; works even while `enabled=false`; new epoch starts on next
+  opt-in). These require the timestamped writer variants and a `setEnabled` method
+  (`OfferRecordWriter.setEnabled`) distinct from `shutdown()` (which settles pending and
+  nulls `ingestSink`). If the service is not connected, the generated flag-only helper
+  `resetOfferRecordFiles(filesDir)` performs the same file reset with no live writer (no
+  executor exists). Turning opt-in off settles pending unselected per above, stops
+  writing/ingesting without deleting until reset; reset always deletes.
 - **Build gate / no UI in default builds:** the offer-record settings section, its labels
   and row construction live in an added source set (`src/offerRecordUi/java`, or generated
   code) compiled only when `HUNMIN_OFFER_RECORD` is ON; generated wiring exposes
@@ -424,9 +497,13 @@ ranking.json, meta.json, LICENSE.md}`. Today `libhunmin/data/candidate/` does no
   optional second data root (`nativeCtxNew(dataDir, extraDataDir?)`, passing both to
   `hunmin_ctx_new` in order); `HunminDataInstaller` extracts shipped data into
   `filesDir/hunmin-data`, never touches `filesDir/hunmin-candidate`, and uses only the
-  shipped root by default. For E2E, `tools/android-e2e.sh` pushes the synthetic fixture
-  into that sideload root via `run-as` after installing the ordinary debug APK. No
-  hardcoded path or Gradle property in the repository.
+  shipped root by default. Discovery is explicit: in `onCreate` the service passes
+  `extraDataDir = File(filesDir, "hunmin-candidate")` only when the app is debuggable
+  (`ApplicationInfo.FLAG_DEBUGGABLE`) and that directory exists; **release builds always
+  pass null/one root**, so release data discovery is unchanged. Test both branches. For
+  E2E, `tools/android-e2e.sh` pushes the synthetic fixture into that sideload root via
+  `run-as` after installing the ordinary debug APK. No hardcoded path or Gradle property
+  in the repository.
 - **Missing/malformed data and installer details:** missing data is normal:
   `prepare` returns ABSENT/0, refresh is never called, strip height is 0, no offer record
   is written, typing is unchanged (`prepare` logs once). When the ruling allows
@@ -448,9 +525,14 @@ build` for the added E1/E2 work, not only new registrations (inner loop ≤30 s,
 local ≠ CI because tier E1 registers only with `ANDROID_HOME`). Cases:
 
 - **Prepare/close race (B1):** cold first key before prepare completes does not load data,
-  shows no strip and stays within a bounded time; prepare ABSENT/0 hides strip; adapter
+  shows no strip and stays within a bounded time; prepare ABSENT/0 hides strip; context
+  prepare test proves all five per-pair tables (`lexicon.bin`, `ranking.json`,
+  `meta.json`, `keys-dubeolsik.bin`, `error-onscreen-dubeolsik.json`) are loaded before
+  READY and that the first refresh performs no lazy file I/O; adapter
   close/`onFinishInput`/`onDestroy` while prepare is in flight frees safely (no
-  use-after-free); refresh is never called before READY.
+  use-after-free); refresh is never called before READY; release context creation passes
+  only the shipped root while debug reaches `filesDir/hunmin-candidate` only when the
+  dir exists.
 - **Engine wiring (host shim + synthetic fixture):** touch layer `candidate_surface=1`;
   dubeolsik keys produce fixture candidates; parameterized `candidate_shown_max` (e.g. 2)
   and `candidate_show_exact` (1) change the displayed list without Kotlin changes; hidden
@@ -463,19 +545,28 @@ local ≠ CI because tier E1 registers only with `ANDROID_HOME`). Cases:
   selection-abandon with two editor sessions; no candidate/refresh/record in a secure
   editor; fixture/doctor test that `evaluation_only` rows exist and are not in live
   adjacency.
-- **Geometry (B2/B9):** candidate strip reserved stable height per orientation; phone
-  landscape 914×411 dp total IME 205 ≤205; tablet landscape split 255+44=299 ≤305;
-  low-headroom orientation hides strip instead of exceeding KP22; rotation rebuild; no
-  row-height change on chip show/hide; no-overlap; accessibility name/id and traversal;
-  long-word ellipsis in narrow gap; Hanja hides strip; numeric pad/split unchanged.
-- **Kotlin writer seam (B3/B4/B5/B6/B8):** offer/select/settle reaches `kept` at tap
-  (`dt=sd=offer→tap`) and `dismissed`/`retyped` with explicit observed final word;
-  mode-switched/unknown/secure/finish-input/shutdown transitions; `sd`/`dt`/`t` ms
-  floor-divided and `lat` µs interval; opt-in-without-tracing has valid `s/t/lat/sd/dt`;
-  fixture mapping tests for completion, 1-key typo, insertion fallback, omission at end
-  (`first_error == ew` clamp), known causes, unknown/empty kind/cause, NaN/inf features,
-  `sc` saturation, invalid/too-long `mv` skips record, guard bits and suppress-valid empty
-  list; writer runs off the key path (key handler returns without file I/O); secure
+- **Geometry (B2/B9):** candidate strip reserved stable height per orientation; keyboard
+  height `keypadHeightDp` (excluding `LayoutPicker`, named explicitly): portrait 255+44=299;
+  phone landscape 914×411 dp ready 175+30=205 ≤205 and unavailable 205+0=205 ≤205; tablet
+  split 610 dp 255+0=255 vertical ≤305 with strip in gap and no row loss; low-headroom
+  orientation hides strip (stripVertical=0) instead of exceeding KP22; rotation rebuild;
+  readiness transition 36→30 measured/recorded; no row-height change on chip show/hide;
+  no-overlap; accessibility name/id and traversal; long-word ellipsis in narrow gap;
+  Hanja hides strip; numeric pad/split unchanged.
+- **Kotlin writer seam (B3/B4/B5/B6/B8 + async contract):** `offerRound` returns a
+  handle before any I/O; a tap queued immediately behind/ before the offer write
+  completes resolves the assigned `seq` in FIFO order and settles `kept` with
+  `dt=sd=offer→tap`; forced executor delay does not change `dt`/`sd`/not-chosen times
+  (writer timestamp API test); `dismissed`/`retyped` use explicit observed final word and
+  event time; mode-switched/unknown/secure/finish-input/shutdown transitions; reset and
+  setEnabled run on the same FIFO (reset racing a queued write deletes only after the
+  write, stale-epoch commands ignored; setEnabled(false) settles pending unselected
+  `unknown`); `sd`/`dt`/`t` ms floor-divided and `lat` µs interval; opt-in-without-tracing
+  has valid `s/t/lat/sd/dt`; fixture mapping tests for completion, 1-key typo, insertion
+  fallback, omission at end (`first_error == ew` clamp), `typo`+`cause=none` fallback,
+  known causes, unknown/empty kind/cause, NaN/inf features, `sc` saturation, omitted bits
+  emit `kf=0`/no `kh`, invalid/too-long `mv` skips record, guard bits and suppress-valid
+  empty list; writer runs off the key path (key handler returns without file I/O); secure
   suppression; opt-in off creates no files/key/timer; opt-in off reset still deletes
   key+ring+state; ring bytes contain no synthetic words; `offer-optout-android` scans
   actual default APK classes/dex for markers/UI labels and asserts no
@@ -502,7 +593,7 @@ quantiles, never typed text.
   synthetic fixture into `filesDir/hunmin-candidate/candidate`; type a fixture word,
   assert the chip in the platform hierarchy and `org.hunmin.ime:id/candidate:<engineIndex>`,
   tap it and assert the candidate text in the testeditor (hierarchy, not logs); rotate
-  portrait→landscape→portrait and assert strip geometry/IME total height; open Hanja and
+  portrait→landscape→portrait and assert strip geometry/keypad height; open Hanja and
   assert strip hides and resumes after cancel/back/destroy; numeric/symbol pages draw no
   strip; KP22/KP23 checks stay green.
 - **Latency:** record `lat` per refresh (one definition, §3.2) in FE25 plus a debug
@@ -530,18 +621,31 @@ quantiles, never typed text.
 
 ### 8.3 Blockers, required rulings and open questions
 
-**Engine/FE25 interface blockers (owners #456/#428; must be resolved before implementation
-or the stated approach is not implementable):**
+**Engine/FE25 interface blockers (owners #456/#467/#428; must be resolved before
+implementation or the stated approach is not implementable):**
 
 1. **Engine append-only additions for #456 owner + ABI approval:** (a) typed-key count
    accessor `hunmin_buffered_preedit_candidate_typed_key_count(const
    hunmin_buffered_preedit*)` returning the current list's typed key count (`c->nwkeys`)
    for FE25 `ew`; without it valid typo records cannot be produced. (b) context-level
    prepare `hunmin_ctx_candidate_prepare(ctx, surface, layout)` (or engine locking) for
-   B1's race/key-path-load fix. (c) display-policy options `candidate_shown_max` (1..8,
-   default 1) and `candidate_show_exact` (0/1, default 0) in the layer option surface (or
-   equivalent per-surface data parameters), distinct from `candidate_max`.
-2. **FE25 schema gaps (#428 is closed; changing schema/fixture needs a maintainer
+   B1's race/key-path-load fix, loading all five per-pair tables (`lexicon.bin`,
+   `ranking.json`, `meta.json`, `keys-dubeolsik.bin`, `error-onscreen-dubeolsik.json`)
+   before returning ready so the first refresh does no file I/O. (c) display-policy options
+   `candidate_shown_max` (1..8, default 1) and `candidate_show_exact` (0/1, default 0) in
+   the layer option surface (or equivalent per-surface data parameters), distinct from
+   `candidate_max`.
+2. **FE25 shared-writer timestamped-event API prerequisite (owner #467/#428):** the merged
+   `OfferRecordWriter` must accept service-captured event times and monotonic µs offer
+   time instead of computing `dt`/`not-chosen`/`unknown` with its internal `nowMs()`:
+   timestamped `write(input, offerUs, wallMs)`, `select(seq, sdMs, eventUs)`,
+   `roundBoundary(finalWord, eventUs)`, `setSecureField(value, eventUs)`,
+   `shutdown(eventUs)`, plus `setEnabled(value, eventUs)` and `reset(eventUs)` (equivalent
+   names/contract acceptable if the owner specifies them); derived times are
+   `floor((eventUs − offerUs)/1000)` ms, with pending `offerUs` kept in memory. Without
+   this API the FIFO executor cannot preserve tap/not-chosen timing and the implementer
+   would be forced back to writer I/O on the key path.
+3. **FE25 schema gaps (#428 is closed; changing schema/fixture needs a maintainer
    ruling):** (a) `first_error == ew` for omitted-final-key corrections is rejected by
    `tools/offer_schema.py`; the design's interim clamp `ei=min(first_error, ew-1)` is
    valid but loses the exact after-last position — exactness needs schema extension or a
@@ -553,32 +657,32 @@ or the stated approach is not implementable):**
    suppressed-valid FE25 event with no row shape in #428's schema/fixture/writer — #463
    writes nothing for an empty list and raises the missing row shape; (f) `ph` preceding
    word is not exposed by the engine context ring (omitted until an accessor exists).
-3. **#308 show/select policy:** count, margin threshold, selecting key, exact-entry
+4. **#308 show/select policy:** count, margin threshold, selecting key, exact-entry
    visibility. Exposed as options with provisional defaults (one candidate, exact hidden,
    margin 0, tap only, never auto-apply).
-4. **#285/#429 open (analysis-only #429):** candidate-window shape and placement are
+5. **#285/#429 open (analysis-only #429):** candidate-window shape and placement are
    provisional proposals awaiting rulings; #429's numeric-pad/split analysis is unruled;
    behaviour-changing implementation of placement needs a checkpoint/ruling (B9).
-5. **Boundary shapes `1`↔`ㅂ` and `space`↔`ㅠ`:** `evaluation_only` rows with
+6. **Boundary shapes `1`↔`ㅂ` and `space`↔`ㅠ`:** `evaluation_only` rows with
    `live:false`; runtime adjacency does not load them; live recovery would change the
    FE2/FE4/FE5/FE18 boundary rule and needs a requirement ruling. Offline evaluation keeps
    measuring them; #463 claims only grid-neighbour corrections among layout keys.
-6. **Personal-state seam on Android:** JNI personal-state ingest/provider is not wired;
+7. **Personal-state seam on Android:** JNI personal-state ingest/provider is not wired;
    `ingestSink` null means the ring is not consumed/dropped, overflow overwrites, and
    adaptive/rollback cannot be demonstrated; no Kotlin state logic is added. This belongs
    to the #428/#456 seam and must precede adaptive figures.
-7. **Hanja source layer on-screen:** `openHanjaWindow()` addresses the hardware `engine`
+8. **Hanja source layer on-screen:** `openHanjaWindow()` addresses the hardware `engine`
    while touch composition is in `touchEngine`; #463 guarantees suspend/hide and
    `suspend(0)` on every exit path but does not reconcile the source layer. Existing gap,
    splittable to its own issue.
-8. **Data licence/provenance ruling:** no `libhunmin/data/candidate/` artifact is
+9. **Data licence/provenance ruling:** no `libhunmin/data/candidate/` artifact is
    committed, installed or packaged in any APK until the maintainer rules on
    CC-BY-SA/KOGL/AI-Hub provenance (#456 §4.1); sideload and synthetic-fixture paths are
    development-only and no candidate assets are packaged.
-9. **Device latency/memory and live report:** `[device]`/`[person]` pending (§8.2); no
-   budget is claimed until the `hunmin-e2e` and Samsung SM-F971N measurements exist.
+10. **Device latency/memory and live report:** `[device]`/`[person]` pending (§8.2); no
+    budget is claimed until the `hunmin-e2e` and Samsung SM-F971N measurements exist.
 
-## 9. Design review response (2026-12-20)
+## 9. Design review response (revision 2, 2026-12-20)
 
 | item | change in this revision |
 |---|---|
@@ -592,3 +696,17 @@ or the stated approach is not implementable):**
 | **B8 reset/build gate** | §5.4 keeps the integration alive with `setEnabled(false)` while opt-in is OFF, defines service-backed `ImeSettings` toggle/reset callbacks plus offline generated `resetOfferRecordFiles`, moves UI/section into a flag-only source set/generated hook (default builds compile no UI classes/labels), extends marker/APK scan checks, and adds opt-in-off reset tests. |
 | **B9 #429 premise** | §2.2 drops "no change to #429 findings/ruled" and states #429 is open/analysis-only with no comments/findings and numeric `0` still far right; placement is a provisional proposal awaiting #285/#429, no numeric/split geometry changed, and behaviour-changing placement needs a checkpoint/ruling (or recorded provisional proceed + measurement gate). |
 | **Non-blocking** | §2.4 enumerates all service bypass paths (space special case, symbol, mode, delete/swipe/long-press, voice, layout, selection, finish/window, Hanja, visibility/page/secure, round replacement) with chip/FE25/context hooks and pre-word capture; §2.1 adds long-word ellipsis/accessibility/inset; §3.1/3.2 fixes `candidate_text` precompose, distinct FE24 flag names, engine-index mapping, single-dir vs optional-second-dir context; §5.1 moves writer I/O off the key path and measures it; §5.4 records null `ingestSink` partial FE25; §6 defines max-over-gesture `pointers`, pressure/size semantics, adds `ui: candidate` and `candidate_arm` meta, names `touch-geometry.py --offer-ring` as the #397 join consumer; §7 adds installer digest/cleanup details; §8.1/8.2 add cold-race, schema-mapping, APK-asset, geometry, accessibility, writer-latency, `VmHWM`, direct-script and E2E sideload checks and `rounds_shown`/drop counts; §3.2 clarifies `evaluation_only` rows are not loaded live. |
+
+## 10. Design review response (revision 3, 2026-12-20)
+
+| item | change in this revision |
+|---|---|
+| **Async FE25 writer contract (blocking)** | §5.1 replaces `offerRound: OfferHandle?`/raw-`seq` returns with a synchronous `RoundHandle(oid, offerUs, epoch)` returned before any I/O; all commands (`tap`, `select`, `roundBoundary`, `modeSwitched`, `secureField`, `finishInput`, `setEnabled`, `reset`, `shutdown`, `ingest`) are immutable FIFO commands on one executor addressing the handle; the handle's writer `seq`s are resolved by the executor after `WriteRound` and a queued tap before completion works in order. §5.1/§5.3 pass service-captured `eventUs`/`tapUs`/`offerUs` and require the timestamped shared-writer API (`write(input, offerUs, wallMs)`, `select(seq, sdMs, eventUs)`, `roundBoundary(finalWord, eventUs)`, `setSecureField(value, eventUs)`, `shutdown(eventUs)`, plus `setEnabled`/`reset(eventUs)`) as a named #467/#428 interface prerequisite (§8.3 item 2), with `dt`/`sd` floor-divided from µs and no `nowMs()` on the worker. §5.4 puts reset/toggle/setEnabled on the same FIFO with a writer epoch; stale-epoch commands are ignored. §8.1 adds queued-tap-before-write, forced-delay timestamp, and reset-racing-write tests. |
+| **B1 non-blocking tables** | §3.2 and §8.3.1(b) require context prepare to load all five per-pair tables (`lexicon.bin`, `ranking.json`, `meta.json`, `keys-dubeolsik.bin`, `error-onscreen-dubeolsik.json`) so the first refresh does no lazy file I/O; §8.1 tests it. |
+| **B2 non-blocking geometry** | §2.2 renames the helper to `keypadHeightDp` explicitly excluding the `LayoutPicker` toolbar; split tablet landscape charges no vertical space (`stripVertical=0`, strip in the centre gap with a minimum usable gap width); an unavailable unsplit strip sets `stripVertical=0` rather than subtracting a sub-minimum value; the READY 36→30 dp phone-landscape trade-off is recorded and measured (§8.1/§8.2). |
+| **B4 classifier path** | §2.4 and §4 state `HUNMIN_KEY_CANDIDATE_SELECT` runs the same `commitCandidate`/`select`+`roundBoundary` tap settlement; Android's lack of `backspace-undone` is a documented coverage choice. |
+| **B5 non-blocking mapping** | §5.2 adds the deterministic `ok=typo` with engine `cause=none`/empty fallback (never `typo`+`none`), states omitted feature bits also emit canonical `kf=0` and absent `kh` alongside `mr=kr=UINT32_MAX`, and validates the mapped record against schema rules before writing. |
+| **B6 non-blocking interaction** | §4 states effective shown count is `min(candidate_shown_max, returned list size)`; `candidate_shown_max > candidate_max` does not widen the engine list and raising `candidate_max` is a separate option; options stay on the engine option surface. |
+| **B7 debug discovery** | §7 specifies `onCreate` passes `extraDataDir = filesDir/hunmin-candidate` only when the app is debuggable and the directory exists; release always passes null/one shipped root; both branches tested. |
+| **B8 non-blocking reset/toggle** | §5.4 specifies `setEnabled(false, eventUs)` settles any pending unselected round `unknown` at the event time before clearing state (never abandons a pending record), and reset/setEnabled/toggle are FIFO-ordered with reset incrementing the epoch; partial FE25 (`ingestSink` null) remains explicit. |
+| **No disagreements** | All revision-2 findings and non-blocking notes are accepted; remaining items are the owning-task interface prerequisites in §8.3 and the three maintainer gates (#308, #285/#429, B11). |
