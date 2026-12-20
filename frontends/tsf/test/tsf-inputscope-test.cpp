@@ -150,6 +150,8 @@ TEST(TsfInputScopeTest, EnteringAPasswordFieldPurgesWithoutDelivering) {
     EXPECT_TRUE(f.ctx->compositionText.empty()) << "it ended empty: no word was fused in";
     EXPECT_TRUE(f.ctx->doc.empty()) << "the pending word was dropped, not delivered or judged";
     EXPECT_TRUE(Snap(f.svc).display.empty()) << "the layer forgot the in-flight syllable";
+}
+
 #ifdef HUNMIN_OFFER_RECORD
 TEST(TsfOfferSecureTest, SecureFieldSettlesSelectedAndCreatesNoFiles) {
     char base[MAX_PATH];
@@ -244,5 +246,3 @@ TEST(TsfOfferSecureTest, SecureFieldSettlesSelectedAndCreatesNoFiles) {
     _rmdir(dir2);
 }
 #endif
-
-}

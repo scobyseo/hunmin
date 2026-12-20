@@ -105,6 +105,13 @@ int hunmin_offer_settle(hunmin_offer_session *s, uint64_t seq, int outcome,
  * dismissed. Writing a new oid calls this automatically with NULL. */
 int hunmin_offer_session_round_boundary(hunmin_offer_session *s,
                                         const char *final_word_utf8);
+/* Session end/unload (trigger 7): settle any pending current round (selected-
+ * uncommitted -> kept at the session-end boundary; unselected -> unknown),
+ * then ingest earlier/final rounds when a sink is supplied. With a NULL sink
+ * the settled records stay in the ring for the next reader; nothing remains
+ * pending to stall it. */
+int hunmin_offer_session_end(hunmin_offer_session *s,
+                             const hunmin_offer_engine_sink *sink);
 int hunmin_offer_ingest(hunmin_offer_session *s,
                         const hunmin_offer_engine_sink *sink);
 int hunmin_offer_hash(const uint8_t key[32], const char *domain,

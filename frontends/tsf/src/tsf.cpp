@@ -12,7 +12,7 @@
  */
 #include "tsf.h"
 #ifdef HUNMIN_OFFER_RECORD
-#include "../common/offer/offer_hook.h"
+#include "../../common/offer/offer_hook.h"
 #endif
 
 #ifdef HUNMIN_TRACE

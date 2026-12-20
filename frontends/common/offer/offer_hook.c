@@ -42,7 +42,9 @@ void hunmin_offer_frontend_set_secure(int secure) {
 
 void hunmin_offer_frontend_shutdown(void) {
     if (!g_session) return;
-    /* No sink means no consumer: leave the ring for the next process. */
+    /* Settle pending offers at the session-end boundary; with no sink the
+     * now-final records stay in the ring for the next process to ingest. */
+    hunmin_offer_session_end(g_session, g_has_sink ? &g_sink : NULL);
     hunmin_offer_session_free(g_session);
     g_session = NULL;
     g_secure = 0;

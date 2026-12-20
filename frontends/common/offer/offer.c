@@ -59,6 +59,8 @@ hunmin_offer_session *hunmin_offer_session_new(const char *private_dir,
 
 void hunmin_offer_session_free(hunmin_offer_session *s) {
     if (!s) return;
+    /* Session end/unload settles pending offers in the ring before freeing. */
+    hunmin_offer_session_end(s, NULL);
     offer_secure_zero(s, sizeof *s);
     free(s);
 }
@@ -466,7 +468,8 @@ int hunmin_offer_session_round_boundary(hunmin_offer_session *s,
                            : HUNMIN_OFFER_OUTCOME_RETYPED;
             fw = same ? NULL : final_word_utf8;
         } else {
-            outcome = HUNMIN_OFFER_OUTCOME_DISMISSED;
+            /* Unobserved final word at a new-offer boundary: no label. */
+            outcome = HUNMIN_OFFER_OUTCOME_UNKNOWN;
         }
         int st = 0;
         int rc2 = offer_ring_settle(&rf, s->key_id, seqs[i], &h, outcome, dt,
@@ -477,6 +480,48 @@ int hunmin_offer_session_round_boundary(hunmin_offer_session *s,
 done:
     offer_ring_file_close(&rf);
     offer_lock_release(&lock);
+    return rc;
+}
+
+int hunmin_offer_session_end(hunmin_offer_session *s,
+                             const hunmin_offer_engine_sink *sink) {
+    if (!s) return -1;
+    int rc = 0;
+    if (s->enabled && !s->newer_schema) {
+        int was_secure = s->secure;
+        s->secure = 0; /* pending offers still belong to the non-secure field */
+        if (s->npend > 0) {
+            uint64_t now = hunmin_session_now_ms(NULL);
+            int count = s->npend;
+            uint64_t seqs[8], offer_ts[8], sds[8];
+            int selected[8];
+            for (int i = 0; i < count && i < 8; i++) {
+                seqs[i] = s->pend[i].seq;
+                offer_ts[i] = s->pend[i].offer_t;
+                sds[i] = s->pend[i].sd;
+                selected[i] = s->pend[i].selected;
+            }
+            for (int i = 0; i < count && i < 8; i++) {
+                uint64_t dt = now >= offer_ts[i] ? now - offer_ts[i] : 0;
+                int r;
+                if (selected[i])
+                    r = hunmin_offer_settle(s, seqs[i],
+                                            HUNMIN_OFFER_OUTCOME_KEPT, dt,
+                                            sds[i], NULL);
+                else
+                    r = hunmin_offer_settle(s, seqs[i],
+                                            HUNMIN_OFFER_OUTCOME_UNKNOWN, dt,
+                                            UINT64_MAX, NULL);
+                if (r < 0) rc = r;
+            }
+            s->npend = 0;
+        }
+        if (sink && sink->ingest_round) {
+            int ir = hunmin_offer_ingest(s, sink);
+            if (rc == 0 && ir < 0) rc = ir;
+        }
+        s->secure = was_secure;
+    }
     return rc;
 }
 

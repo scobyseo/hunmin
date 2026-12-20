@@ -609,6 +609,20 @@ internal class OfferRecordWriter(
     fun setSink(sink: ((List<OfferRecord>) -> Boolean)?) { ingestSink = sink }
 
     fun shutdown() {
+        if (enabled && !newerSchema) {
+            val now = nowMs()
+            val copy = pending.toList()
+            val wasSecure = secureActive
+            secureActive = false
+            for (p in copy) {
+                val dt = if (now >= p.offerT) (now - p.offerT).toULong() else 0uL
+                if (p.selected) settle(p.seq, "kept", dt, p.sd, null)
+                else settle(p.seq, "unknown", dt, null, null)
+            }
+            pending.clear(); pendingOid = null
+            secureActive = wasSecure
+            ingestSink?.let { ingest(it) }
+        }
         enabled = false
         key?.let { zeroize(it) }
         keyId?.let { zeroize(it) }
@@ -695,6 +709,7 @@ internal class OfferRecordWriter(
             val existing = loadKey(d) ?: fresh
             key?.let { zeroize(it) }
             keyId?.let { zeroize(it) }
+            if (existing !== fresh) zeroize(fresh)
             key = existing; keyId = keyIdBytes(existing)
             if (!existing.contentEquals(fresh)) {
                 removeRingAndState(d)
@@ -908,7 +923,10 @@ internal class OfferRecordWriter(
 
     fun write(input: OfferInput): WriteResult {
         if (!enabled || secureActive || newerSchema) return WriteResult(0u, false, 0)
-        if (pending.isNotEmpty() && pendingOid != input.oid) roundBoundary(null)
+        if (pending.isNotEmpty() && pendingOid != input.oid) {
+            val brc = roundBoundary(null)
+            if (brc < 0) return WriteResult(0u, false, brc)
+        }
         val d = ensureDir() ?: return WriteResult(0u, false, -1)
         var result = WriteResult(0u, false, -1)
         withLock(true) {
@@ -1141,7 +1159,7 @@ internal class OfferRecordWriter(
         var rc = 0
         for (p in copy) {
             val dt = if (now >= p.offerT) (now - p.offerT).toULong() else 0uL
-            var oc = "dismissed"
+            var oc = "unknown"
             var sd: ULong? = null
             var fw: String? = null
             if (p.selected) {
@@ -1150,7 +1168,8 @@ internal class OfferRecordWriter(
                 val rec = readSlotRecord(p.seq)
                 val same = rec != null &&
                     ctEqualText(hashPrefix(k, finalWord), rec.th)
-                if (!same) { oc = "retyped"; fw = finalWord }
+                oc = if (same) "dismissed" else "retyped"
+                if (!same) fw = finalWord
             }
             val r = settle(p.seq, oc, dt, sd, fw)
             if (r < 0) rc = r

@@ -16,6 +16,7 @@
 #include <direct.h>
 #else
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 #include "offer_hook.h"
@@ -194,25 +195,36 @@ int main(void) {
     CHECK(c.calls == 2 && c.records == 2 && strcmp(c.ocs[1], "kept") == 0,
           "timer tick delivered kept round");
 
-    /* Shutdown without a sink must not consume a final round: the next
-     * session/process sees it on ingest. */
+    /* Shutdown without a sink settles pending offers at the session-end
+     * boundary and leaves the final records for the next session to ingest:
+     * selected-uncommitted -> kept (sd preserved), unselected -> unknown. */
     hunmin_offer_frontend_set_sink(NULL);
     fill_input(&in, 3);
     uint64_t seq3 = 0;
     CHECK(hunmin_offer_write(s, &in, &seq3) == 0 && seq3 == 3,
-          "write second round");
-    CHECK(hunmin_offer_select(s, seq3, 20) == 0, "select second round");
-    CHECK(hunmin_offer_settle(s, seq3, HUNMIN_OFFER_OUTCOME_KEPT, 100, 20,
-                              NULL) == 0, "settle second round");
+          "write selected pending round");
+    CHECK(hunmin_offer_select(s, seq3, 20) == 0, "select pending round");
+    fill_input(&in, 4);
+    uint64_t seq4 = 0;
+    CHECK(hunmin_offer_write(s, &in, &seq4) == 0 && seq4 == 4,
+          "write unselected pending round (settles seq3 kept)");
     CHECK(hunmin_offer_frontend_timer_tick() == 0, "no sink means timer no-op");
     hunmin_offer_frontend_shutdown();
     hunmin_offer_session *s2 = hunmin_offer_session_new(g_dir, 1);
     cap c2;
     memset(&c2, 0, sizeof c2);
     hunmin_offer_engine_sink sink2 = {&c2, sink_cb};
-    CHECK(hunmin_offer_ingest(s2, &sink2) == 0 && c2.calls == 1 &&
-              c2.records == 1 && strcmp(c2.ocs[0], "kept") == 0,
-          "shutdown did not consume the ring");
+    CHECK(hunmin_offer_ingest(s2, &sink2) == 0 && c2.calls == 2 &&
+              c2.records == 2,
+          "shutdown-settled pending rounds ingested by next session: %d/%d",
+          c2.calls, c2.records);
+    int saw_kept = 0, saw_unknown = 0;
+    for (int i = 0; i < c2.records && i < 4; i++) {
+        if (strcmp(c2.ocs[i], "kept") == 0) saw_kept = 1;
+        if (strcmp(c2.ocs[i], "unknown") == 0) saw_unknown = 1;
+    }
+    CHECK(saw_kept && saw_unknown,
+          "shutdown settled selected kept and unselected unknown");
     hunmin_offer_session_free(s2);
     hunmin_offer_frontend_shutdown();
     cleanup();

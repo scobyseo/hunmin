@@ -344,8 +344,8 @@ static void test_boundary_secure_selected_and_transactions(void) {
         offer_ring_file_read_at(&rf, 256 + 1024, slot, sizeof slot);
         offer_ring_file_close(&rf);
         CHECK(offer_ring_slot_decode(slot, 1, kid, &rec) == 1 &&
-                  strcmp(rec.oc, "dismissed") == 0,
-              "unobserved unselected boundary dismissed");
+                  strcmp(rec.oc, "unknown") == 0,
+              "unobserved unselected boundary unknown");
         uint64_t c = 0;
         fill_input(&in);
         in.oid = 3;

@@ -471,13 +471,13 @@ class OfferRecordWriterTest {
             val a = w.write(freshInput(oid = 21u))
             val b = w.write(freshInput(oid = 22u))
             assertTrue(a.ok && b.ok)
-            assertEquals("dismissed", w.readSlotForTest(a.seq)!!.oc)
+            assertEquals("unknown", w.readSlotForTest(a.seq)!!.oc)
             val c = w.write(freshInput(oid = 23u))
             assertTrue(c.ok)
-            assertEquals("dismissed", w.readSlotForTest(b.seq)!!.oc)
+            assertEquals("unknown", w.readSlotForTest(b.seq)!!.oc)
             val d = w.write(freshInput(oid = 24u))
             assertTrue(d.ok)
-            assertEquals("dismissed", w.readSlotForTest(c.seq)!!.oc)
+            assertEquals("unknown", w.readSlotForTest(c.seq)!!.oc)
             assertEquals(0, w.roundBoundary("다른말"))
             assertEquals("retyped", w.readSlotForTest(d.seq)!!.oc)
         } finally {
@@ -494,7 +494,8 @@ class OfferRecordWriterTest {
             val a = w.write(freshInput(oid = 31u))
             val b = w.write(freshInput(oid = 32u))
             assertTrue(a.ok && b.ok)
-            // a was settled dismissed at the new-offer boundary.
+            // a was settled unknown at the new-offer boundary (no final word).
+            assertEquals("unknown", w.readSlotForTest(a.seq)!!.oc)
             assertEquals(0, w.settle(b.seq, "dismissed", 10u, null, null))
             var calls = 0
             assertEquals(1, w.ingest { _ -> calls++; calls != 2 })
@@ -502,12 +503,40 @@ class OfferRecordWriterTest {
             val seen = ArrayList<String>()
             assertEquals(0, w.ingest { recs -> recs.forEach { seen.add(it.oc) }; true })
             assertEquals(2, seen.size)
-            assertTrue(seen.all { it == "dismissed" })
+            assertTrue(seen.contains("unknown"))
+            assertTrue(seen.contains("dismissed"))
             val ns = w.write(freshInput(oid = 33u, shown = 0))
             assertTrue(ns.ok)
             var nsCalls = 0
             assertEquals(0, w.ingest { _ -> nsCalls++; true })
             assertEquals(0, nsCalls)
+        } finally {
+            dir.deleteRecursively()
+            TraceSession.end()
+        }
+    }
+
+    @Test fun shutdownSettlesPendingOffersForNextSession() {
+        TraceSession.begin()
+        val dir = tempDir("offer-shutdown")
+        try {
+            val w = OfferRecordWriter(dir, true)
+            val a = w.write(freshInput(oid = 41u))
+            assertTrue(a.ok)
+            assertEquals(0, w.select(a.seq, 25u))
+            val b = w.write(freshInput(oid = 42u))
+            assertTrue(b.ok)
+            // a became kept at the new-offer boundary; b is pending unselected.
+            assertEquals("kept", w.readSlotForTest(a.seq)!!.oc)
+            w.shutdown()
+            val w2 = OfferRecordWriter(dir, true)
+            val rounds = ArrayList<List<OfferRecord>>()
+            assertEquals(0, w2.ingest { recs -> rounds.add(recs); true })
+            assertEquals(2, rounds.size)
+            val ocs = rounds.flatten().map { it.oc }.toSet()
+            assertTrue(ocs.contains("kept"))
+            assertTrue(ocs.contains("unknown"))
+            w2.shutdown()
         } finally {
             dir.deleteRecursively()
             TraceSession.end()
