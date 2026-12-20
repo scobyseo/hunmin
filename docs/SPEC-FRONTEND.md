@@ -254,3 +254,76 @@ Android closes the editor's session without delivering it (the Android
 convention); TSF treats the word as committed text the old document already
 holds, drops the layer's copy, and re-adopts the host's fused copy only within
 the same document manager. *Ruling:* issue #401, 2026-12-18.
+
+
+### FE24. One candidate model for word completion and typo correction, presented by every frontend (REQUESTED)
+
+The maintainer's requirement (2026-12-19, verbatim):
+
+> "입력 중에 오타가 있으면, 그것을 자동으로 보정한 단어를 후보로 제안해 주는 모델도
+> 필요해. 이건 온스크린 키보드에 꼭 필요한 기능이야."
+
+> "그 앞에 말한 자동완성 후보 목록을 위한 모델도 그 이슈에 포함해야지. 그 모델을
+> 확장해서 오타 보정 기능도 가졌으면 하는 거거든?"
+
+The maintainer's direction (2026-12-20, verbatim):
+
+> "나는 신세벌식p2를 사용해. 그것에 기반해서 진행하고 두벌식에서는 어떤지도
+> 확인하자."
+
+The engine owns one candidate model. From the keys typed so far it proposes a short list
+of candidate words: the word the person is most likely typing (completion) and, when what
+is typed contains a typo, the corrected word as an extension of the same model. The model
+serves the physical keyboard with its primary layout `sin3-p2-basic` and the on-screen
+keyboard with `dubeolsik`; each surface's and layout's typing-error behaviour belongs to
+its design (the measured causes are in `docs/CANDIDATE-MODEL.md`).
+
+- **Offered, never applied.** The person keeps the keys they typed unless they choose a
+  candidate with a key or tap already in use. A chosen candidate replaces the composing
+  word the layer holds and is delivered as that text; in syllable-unit commit, where
+  earlier syllables are already in the client, only the part the layer still holds is
+  replaced (`FE5`, `FE18`). Declining keeps the typed text.
+- **Every frontend presents it.** TSF, fcitx5, IBus and Android present candidates
+  through their own candidate surfaces; ranking, guards and candidate generation live in
+  the engine, never in a frontend (`ReqMode3`, `FE2`).
+- **What it does not decide:** when to show, how many candidates, confidence thresholds
+  and the exact selecting key remain the ruling of issue #308. The implementation exposes
+  them as per-surface parameters with provisional defaults.
+- **Cost is part of the requirement:** the model answers within the per-keystroke latency
+  budget measured on a device, and its size and memory are measured.
+
+### FE25. Every frontend records each candidate offer and its outcome in one shared schema (REQUESTED)
+
+The maintainer's ruling (2026-12-19, verbatim):
+
+> "이건 두 가지를 고려해야 해. 가장 중요한 건 보안. 개인 정보 유출이 되어서는 안돼.
+> 다른 하나는 용량. 기록을 계속 쌓는 게 아냐. 짧은 기간의 기록은 남길 수 있지만, 어떤
+> 선택을 했는지에 대한 기록으로 남기는 게 좋고, 최대한 빨리 학습으로 밀어 넣어야 해."
+
+> "그리고 학습 관점에서 고려할 점으로, 관심사가 변하면서 입력 스타일이 바뀔 수 있거든?
+> 그에 따라 adaptive하게 변할 수 있어야 해."
+
+Every frontend records each candidate it offers and what the person did next in one shared
+schema: session identity, monotonic time, model/rule version, surface and layout ids,
+mode, offer kind (completion or typo correction), typo cause class and first-error position
+where applicable, guard applied, the features the score used (frequency, recent use,
+context, edit cost), outcome (kept, dismissed, retyped or undone), and latency (`#456`
+rounds 3-5 and the `#397`/`#367` investigations added the cause, position and feature
+fields).
+
+- **Security first.** The record lives in the application's private directory, is opt-in
+  with a clear reset path, is never uploaded or exported, and stores no raw text: tokens
+  are per-installation keyed hashes.
+- **Bounded storage.** It is a fixed-size ring of recent offers, ingested into the model
+  state at the next boundary or on a timer and then dropped; it is not a growing log.
+- **Adaptive to changing style.** Updates are weighted by recency, older evidence decays,
+  the state can be reset, and a regression rolls it back to the previous version;
+  improvement is measured on later input with a time split.
+- **One schema, one reader.** One shared C writer serves TSF, fcitx5 and IBus, the
+  Android writer is Kotlin, both pinned to one schema fixture; one reader tool reads the
+  record and reports counts without text.
+- A chosen correction's candidate and outcome supply the intended-word label the existing
+  press records lack (`#397`, `#367`).
+
+*Ruling:* issue #428; the security, capacity and adaptivity ruling of 2026-12-19 is quoted
+above.
