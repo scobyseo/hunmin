@@ -67,7 +67,8 @@ void on_delete_surrounding(void *user, int offset, unsigned int nchars) {
 class IbusStateTest : public ::testing::Test {
 protected:
     void SetUp() override {
-        state_ = hunmin_state_new(nullptr, 0);
+        const char *dirs[2] = {HUNMIN_REPO_DATA, HUNMIN_CANDIDATE_FIXTURE};
+        state_ = hunmin_state_new(dirs, 2);
         ASSERT_NE(state_, nullptr);
         sink_.user = &rec_;
         sink_.commit = on_commit;

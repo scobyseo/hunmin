@@ -166,6 +166,7 @@ protected:
          * first written. A case that needs another layout sets it itself
          * (LayoutOverrideKeepsTheLanguageKeyAlive, CapsLockBlocksTheSymbolTier). */
         setenv("HUNMIN_IBUS_LAYOUT", "dubeolsik", 1);
+        setenv("HUNMIN_DATA_PATH", HUNMIN_REPO_DATA ":" HUNMIN_CANDIDATE_FIXTURE, 1);
         dbus_ = g_test_dbus_new(G_TEST_DBUS_NONE);
         g_test_dbus_up(dbus_);
         ibus_init();

@@ -13,7 +13,7 @@
 # developer's own ~/.config/dconf/user (measured, docs/OPTIONS-MEASURED.md
 # §IBC-5) — so the round-trip lives in one process and the persistence case
 # belongs to CI.
-set(HUNMIN_IBUS_TEST_ENV "HUNMIN_DATA_PATH=${CMAKE_SOURCE_DIR}/libhunmin/data:${CMAKE_SOURCE_DIR}/libhunmin/tests/fixtures/candidate")
+set(HUNMIN_IBUS_TEST_ENV "HUNMIN_DATA_PATH=${CMAKE_SOURCE_DIR}/libhunmin/data")
 if(GLIB_COMPILE_SCHEMAS)
   list(APPEND HUNMIN_IBUS_TEST_ENV
        "GSETTINGS_BACKEND=memory"
@@ -22,6 +22,9 @@ endif()
 
 add_executable(testhunminibusstate test_state.cpp)
 target_link_libraries(testhunminibusstate PRIVATE GTest::gtest_main hunmin_ibus_state)
+target_compile_definitions(testhunminibusstate PRIVATE
+    HUNMIN_REPO_DATA="${CMAKE_SOURCE_DIR}/libhunmin/data"
+    HUNMIN_CANDIDATE_FIXTURE="${CMAKE_SOURCE_DIR}/libhunmin/tests/fixtures/candidate")
 add_test(NAME engine-d1-ibus COMMAND testhunminibusstate)
 set_tests_properties(engine-d1-ibus PROPERTIES LABELS "tier-D1"
                      ENVIRONMENT "${HUNMIN_IBUS_TEST_ENV}")
@@ -54,6 +57,9 @@ set_tests_properties(engine-d1-ibus-trace-judged PROPERTIES LABELS "tier-D1"
 
 add_executable(testhunminibusui test_engine_ui.cpp)
 target_link_libraries(testhunminibusui PRIVATE GTest::gtest_main hunmin_ibus_engine)
+target_compile_definitions(testhunminibusui PRIVATE
+    HUNMIN_REPO_DATA="${CMAKE_SOURCE_DIR}/libhunmin/data"
+    HUNMIN_CANDIDATE_FIXTURE="${CMAKE_SOURCE_DIR}/libhunmin/tests/fixtures/candidate")
 # Issue #342's diagnostic case is compiled only into the opt-in trace engine.
 # The test source has to see the same definition to register that case.
 if(HUNMIN_TRACE)
