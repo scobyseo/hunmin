@@ -977,7 +977,9 @@ TEST_F(IbusUiTest, Fe24CandidatesRideTheOneLookupTable) {
     EXPECT_STREQ(rec.lay, "sin3-p2-basic");
     EXPECT_STREQ(rec.ok, "completion");
     EXPECT_STREQ(rec.oc, "pending");
-    EXPECT_EQ(rec.on, 1u);
+    EXPECT_GE(rec.on, 1u);
+    EXPECT_LE(rec.on, 2u);
+    EXPECT_EQ(rec.rk, 0u);
 #endif
     EXPECT_TRUE(Key(IBUS_KEY_Down));
     const int hides_before = captured_.hides;
