@@ -160,7 +160,8 @@ equal `ew` (the omitted/duplicated key belongs after the last typed key), with
 reader-rejected: `ok=completion` ⇒ `cause=none, eu=none, ei=255, ep=none, ew=0,
 ed=0`; `ok=typo` ⇒ `cause` in the typo set (not `none`), `ed` 1–2 or 255, `ew>0`
 when `eu!=none`, `ei<=ew` only for `omission`/`doubling` and `ei<ew` otherwise,
-`ep` equal to the derived value; `eu=none` ⇒ `ei=255, ew=0, ep=none`; `typo`
+`ei=255` iff `eu=none` (so with `eu!=none`, `ei<=254`; see §467.1), `ep` equal
+to the derived value; `eu=none` ⇒ `ei=255, ew=0, ep=none`; `typo`
 with known cause ⇒ `eu!=none` and `ed` 1–2. `gm` is allowed on completion and
 typo alike (the guard applied is recorded whatever the offer kind; 0 means no
 guard), uses the mapped record bits defined in §467.1, and `gm`/`fm` unknown bits
@@ -334,17 +335,13 @@ JSON/CRC per §1.1; `seq` in range; slot index matches `(seq-1) % RING_SLOTS`;
 and ignored, incrementing `dropped_corrupt` when a header update is next possible.
 Padding is outside CRC coverage and stripped before canonical round-trip.
 
-**Size justification (schema 1, superseded by §467.3).** Sizing counts **candidate
-records**, not rounds. At the measured public proxy (0.16 %–5.2 % of keystrokes,
-`engine-measured` in `docs/INTENT-RANKING.md` §5) 5,000 keys/hour × 5.2 % ≈ 260
-rounds/hour (~4.3/min); with worst-case `on=8` that is 2,080 records/hour
-(~34.7/min), so 512 slots hold ~14.8 min continuously at `on=8`, or ~118 min at
-`on=1`, and absorb a 2× burst for ~7 min. With a 1-candidate conservative default
-until #308 rules, capacity is ~118 min of heavy input; TSF boundary-only ingest
-still needs a boundary gap under ~14 min at `on=8` not to lose records. These are
-*proposals*; the measurement question (§8) fixes them after real offers exist.
-`RING_MAX_AGE_MS = 3,600,000` (1 h) and `INGEST_TIMER_MS = 60,000` (60 s) remain
-proposal constants.
+**Size/timer constants (schema 2, §467.3).** Sizing counts **candidate records**,
+not rounds, at the measured ~95 % offer rate (5,000 keys/hour × 95 % = 4,750
+rounds/hour ≈ 79.2/min): schema 2's 1024 slots hold ~12.9 min at `on=1` and
+~97 s at `on=8` (~51.8 min and ~6.5 min at 2× burst), while schema 1's legacy 512
+slots held ~6.5 min / ~48.5 s. `RING_MAX_AGE_MS = 3,600,000` (1 h) and
+`INGEST_TIMER_MS = 15,000` (15 s) are the current constants; the full evaluation
+is in §467.3.
 
 **Expiry basis.** Expiry uses `wt` (wall UTC ms at offer) and the header's
 monotonicised wall clock. Under lock let `last_wall_ms = max(previous
@@ -360,8 +357,9 @@ for same-session ordering/join; `wt` is the expiry/time-split basis.
 
 **Full/overwrite/gap/ingest.** Live records are valid slots with
 `ingest_seq < seq ≤ write_seq`. On append `seq = write_seq+1`, slot
-`(seq-1) % 512`: if the slot holds a valid live record `seq_old = seq - 512` (the
-oldest live record), it is overwritten, `dropped_overflow++`, and `ingest_seq`
+`(seq-1) % RING_SLOTS` (1024 in schema 2; 512 in legacy schema 1): if the slot
+holds a valid live record `seq_old = seq - RING_SLOTS` (the oldest live record),
+it is overwritten, `dropped_overflow++`, and `ingest_seq`
 is raised to `seq_old` so the gap is visible and never re-read; a pending record
 overwritten there is dropped. Outcome rewrites keep the same `seq`/slot. Rounds
 are written consecutively (`oid` contiguous, `rk` 0..on-1). Ingest under lock
@@ -383,7 +381,7 @@ timer while the runtime is alive (§467.3: 15 s) (fcitx5/IBus timer, Android ser
 TSF is boundary-only and has no timer). OFF or a secure field suppresses timer
 ingest; TSF relies on triggers 1–7.
 
-**Stale settle.** `settle(seq, ...)` reads the slot at `(seq-1) % 512` under lock
+**Stale settle.** `settle(seq, ...)` reads the slot at `(seq-1) % RING_SLOTS` under lock
 and verifies: valid slot, stored `seq == seq`, `ki` equals header `key_id` hex,
 stored `oc` is `pending`, and `seq > ingest_seq`. Allowed settle transitions are
 from `pending`: selected-uncommitted → `kept` (word boundary), → `backspace-undone`,
@@ -404,8 +402,10 @@ Headers are written alternately: choose the old-other position, increment
 `generation`, write, so a torn header leaves the previous valid generation. On
 open the valid header with the highest generation wins; if both fail CRC, scan
 valid slots (CRC/seq/index/key checks), set `write_seq` to the highest valid seq,
-cursor from it, `ingest_seq` to `max(0, write_seq - 512)` and count a corrupt
-header, preserving all recoverable records and counters as far as possible. A
+cursor from it, `ingest_seq` to `max(0, write_seq - RING_SLOTS)` and count a
+corrupt header, preserving all recoverable records and counters as far as
+possible (the schema-1 drop path never reaches this scan on a 512-slot file;
+§467.3). A
 slot write is one fixed-size write; torn slot fails JSON/CRC and is ignored, never
 misread. Ingest ordering: engine state commit (temp file write + fsync + rename +
 dir fsync / `MoveFileEx` write-through) first, then ring header `ingest_seq` and
@@ -588,8 +588,10 @@ Tables start at 256, in this order:
 | calibration | 264,448 | 64 × 12 | three int32 Q16.16 weights (shown, kept, undo); causes 0..9 keep index `surface*20 + kind*10 + cause` (surface 0 physical,1 onscreen; kind 0 completion,1 typo; cause in §1.3 order); `insertion` (index 10, §467.1) uses slots `40 + surface*2 + kind` (40..43); slots 44..63 zero |
 | window | 265,216 | 50 × 8 | byte 0 outcome code (0 empty, 1 kept, 2 selected-undone, 3 dismissed, 4 retyped), bytes 1..7 zero; circular history of the last 50 decided rounds |
 
-One snapshot is 265,616 bytes; two snapshots plus the 524,544-byte ring total
-1,055,776 bytes (~1.01 MiB). `win_head` is the next write index modulo 50;
+One snapshot is 265,616 bytes; with the schema-2 1,048,832-byte ring (1024
+slots) two snapshots plus ring total **1,580,064 bytes (~1.51 MiB)**; the legacy
+schema-1 524,544-byte ring totaled 1,055,776 bytes (~1.01 MiB). `win_head` is
+the next write index modulo 50;
 `win_count` is min(50, decided rounds recorded since reset/rollback). Each newly
 ingested decided **round** writes one entry (one per `oid`, not per candidate):
 selected-and-kept ⇒ 1, selected-undone ⇒ 2, dismissed ⇒ 3, retyped ⇒ 4;
@@ -826,8 +828,10 @@ old snapshots decode with the same meaning, `offer_state_calibration(st, surface
 kind, cause, ...)` keeps 0..9 and accepts 10 for insertion (with the mapping
 above), and `cause_index` maps `insertion` to 10. Tests pin: old snapshot bytes
 decode and query unchanged; an ingested `insertion` record increments only slot
-41 (physical typo) or 43 (onscreen typo); slots 40/42 and 44..63 stay zero;
-old indices 0..39 are not written by insertion.
+41 (physical typo) or 43 (onscreen typo); slots 40/42 and 44..63 stay zero; a
+valid `insertion` record always has `ok=typo`, so slots 40/42 (completion+insertion)
+are structurally unreachable for valid records but the formula keeps the mapping
+uniform; old indices 0..39 are not written by insertion.
 
 **End-of-word omission/doubling position (`ei == ew`).** The engine's live
 `candidate_first_error` for an omitted intended key is the insertion point
@@ -846,10 +850,24 @@ has `ei == ew`, which the merged `ei < ew` rule rejected. New precise rule:
   `transposition-rollover`, `rare-key-recall`, `onscreen-neighbour`,
   `digit-in-word`, `insertion`) keep `0 <= ei < ew`. `ei > ew` is rejected for
   every cause.
+- **Sentinel bound (`ei` collision with `255`):** `ei` is a uint8 with sentinel
+  `255` **iff** `eu=none`; it is never a key position. Therefore for `eu!=none`:
+  `0 <= ei <= min(ew, 254)`, and `ei == ew` is allowed only for
+  `omission`/`doubling` and only when `ew <= 254`; `ei=255` with `eu!=none` is
+  explicitly rejected by C/Python/Kotlin validators even when `ew=255`. `ew`
+  remains uint8 0..255 but live offers have `ew<=64` (`candidate_max_word_keys`);
+  a generic producer with `ew=255` and an end-position omission that would need
+  `ei=255` has no representable key position and must use the canonical
+  `cause=unknown, eu=none` fallback (or omit the record), never emit `ei=255` with
+  `eu=key`. Add negative vector `omission-ei-255` (`eu=key, ei=255, ew=255,
+  cause=omission`) and test rejection in C/Python/Kotlin.
 - C (`offer_schema.c`), Python (`tools/offer_schema.py`), Kotlin
   (`OfferRecordWriter.kt`), reader validation, and fixtures implement the same
   branch. No engine `first_error` contract change is needed; `candidate_first_error`
-  keeps 0..len(T).
+  keeps 0..len(T). Engine→record cause spelling is mapped by the frontend/glue:
+  `substitution`→`physical-neighbour`/`onscreen-neighbour`, `transposition`→
+  `transposition-rollover`, `rare_key_recall`→`rare-key-recall`, `omission`,
+  `doubling`, `insertion` own spellings, unknown/empty→`unknown`.
 
 **Guard field `gm` (resolves docs-vs-writer mismatch).** The FE25 record field is
 the mapped record mask, not the engine guard value:
@@ -866,9 +884,11 @@ the mapped record mask, not the engine guard value:
   with `0x0001`; `0x0002` can appear on a row only if a producer marks
   suppress-valid on an offered candidate (the current suppress-valid refresh is
   empty and writes no row, below). Completion and typo rows both allow `gm`.
-- `docs/DESIGN-CANDIDATE-MODEL.md` §2.2/§6.2 is corrected to this mapping;
-  fixture/vector and C/Python/Kotlin tests pin `gm=0`, `0x0001`, `0x0002`,
-  `0x0003`, and rejection of bit `0x0004`.
+- `docs/DESIGN-CANDIDATE-MODEL.md` §2.2/§6.2 is corrected to this mapping. The
+  existing fixture already has positive `gm=0/1/2/3` rows and the
+  `unknown-gm-bit` (`gm=4`) negative; keep those rows and add producer-mapping
+  tests in C/Python/Kotlin (engine bits 1/2/4 → record 0/1/2/3, never raw bit 4)
+  rather than duplicating fixture cases.
 
 **Suppressed-valid list-level event (resolves core promise vs writer).** Schema 1
 has one row shape per shown candidate and requires `ok`, `cause`/`eu`/`ei`/`ep`/
@@ -884,32 +904,59 @@ bit `0x0002` remains accepted for a future row-level/future-schema use; logging
 suppressed-valid events in the record would need a schema revision (new shape or
 `oc`/row kind) with fixture/C/Kotlin/reader updates and is not part of #467.
 
-**Canonical hash normal form `NF`.** The merged design said "exact UTF-8 of the
-engine's string with no normalisation" while the fixture words are precomposed
-and engine `candidate_text`/`typed_word`/layer text is NFD conjoining jamo. Pin
-one normal form for all four word hash payloads (`oh`, `th`, `ph`, `fh`):
+**Canonical hash normal form `NF` and its implementation home.** The merged
+design said "exact UTF-8 of the engine's string with no normalisation" while the
+fixture words are precomposed and engine `candidate_text`/`typed_word`/layer text
+is NFD conjoining jamo. Pin one normal form for all four word hash payloads
+(`oh`, `th`, `ph`, `fh`) and one implementation home:
 
-- `NF(s) = hunmin_text_precompose(s)` (C) and the same modern-jamo composition in
-  Kotlin: complete modern L+V(+T) conjoining jamo become precomposed Hangul
-  syllables (NFC for Hangul); incomplete trailing L/V jamo, archaic jamo,
-  compatibility jamo, fillers, non-Hangul and malformed bytes are copied
-  unchanged; no case folding; `NF(NFC) = NFC`; `NF` is idempotent. `NF` never
-  decomposes; it only composes modern jamo.
+- `NF(s)` applies modern-jamo composition: complete modern L+V(+T) conjoining
+  jamo become precomposed Hangul syllables (NFC for Hangul); incomplete trailing
+  L/V jamo, archaic jamo, compatibility jamo, fillers, non-Hangul and malformed
+  bytes are copied unchanged; no case folding; `NF(NFC) = NFC`; `NF` is
+  idempotent; output is never longer than input with modern jamo, so
+  `cap = strlen(in)+1` always fits. `NF` never decomposes; it only composes modern
+  jamo.
+- **Single C home:** `frontends/common/offer/offer_nf.h` / `offer_nf.c` provides
+  `int offer_nf(const char *in, char *out, size_t cap);` (same return contract as
+  `hunmin_text_precompose`: output bytes or -1 if cap too small/NULL) with the
+  exact rules above. It lives in the shared offer module, is not a public ABI
+  symbol, and is added to **every** target that compiles `offer_schema.c` or
+  `offer.c`: shipped fcitx5/IBus/TSF offer builds, `offer-record-vector-test`,
+  `offer-ring-test`, `offer-hook-test`, fcitx5/IBus/TSF test targets. Offer test
+  targets therefore need no link to `libhunmin`/`normalize.c`; the C writer calls
+  `offer_nf` exactly once per payload and never calls `hunmin_text_precompose`
+  directly (no double normalization).
+- **Pin against core:** `hunmin_text_precompose` (in `libhunmin/src/normalize.c`)
+  stays unchanged as the core composition helper. The fixture's `nf_vectors`
+  list (input NFD, input NFC, expected NF bytes, plus incomplete/non-Hangul)
+  is asserted by `offer-record-vector` against `offer_nf` and by
+  `candidate-model-test` against `hunmin_text_precompose`, so the two
+  implementations cannot drift.
+- **Kotlin mirror:** `OfferRecordWriter` carries one private `nf(s)` function in
+  the offerRecord source set implementing the same rules; `OfferRecordWriterTest`
+  reproduces the same `nf_vectors`. Frontends never normalize: they pass the
+  accessor's NFD string or their owned snapshot unchanged.
 - Compute `payload = NF(raw_utf8)` before HMAC `label || 0x00 || payload` for the
   domains `offer1:word` (`oh`, `ph`, `fh`) and `offer1:prefix` (`th`). The C
   writer applies `NF` inside `hunmin_offer_make_record` and in the `final_word`
-  hashing of `hunmin_offer_session_round_boundary`/`settle`; the Kotlin writer
-  applies the identical function in `buildRecord`/`settle`/`roundBoundary`.
-  Frontends pass the accessor's NFD string (or observed final word) unchanged;
-  no frontend-private normalisation and no double NF. `offer_hash_key/layout/
-  model` are unchanged.
+  hashing of `hunmin_offer_session_round_boundary`/`settle`/their `_at`
+  variants; the Kotlin writer applies it in `buildRecord`/`settle`/
+  `roundBoundary` (and timestamped variants). In the `settle`/`retyped` same-word
+  check, both `th` and the comparison of `final_word` use the prefix domain with
+  `NF` (§467.2). `offer_hash_key/layout/model` are unchanged.
+- **Raw HMAC vectors unchanged:** `hmac_vectors`/`hmac_raw_vectors` in the
+  fixture continue to exercise the raw HMAC primitive on exactly their payload
+  bytes with no `NF`; only record-building and outcome word hashing apply `NF`.
+  Keep their expected tags byte-identical.
 - Existing fixture words are already NFC and are fixed points of `NF`, so all
   existing positive canonical lines, CRCs and HMAC vectors stay byte-identical.
-  Add fixture vectors with an NFD/NFC pair asserting equal `oh`/`th`/`fh`
-  tokens and canonical line as the NFC case, plus an incomplete trailing jamo
-  (kept unchanged) and a mixed non-Hangul/incomplete case; C, Kotlin and Python
-  tests reproduce them. This also makes `th` comparison in `round_boundary`
-  correct when a typed word and final word are presented in different forms.
+  Add fixture `nf_vectors` plus an NFD/NFC record case asserting equal
+  `oh`/`th`/`fh` tokens and canonical line as the NFC case, an incomplete
+  trailing jamo (kept unchanged) and a mixed non-Hangul/incomplete case; C,
+  Kotlin and Python tests reproduce them. This also makes `th` comparison in
+  `round_boundary`/`settle` correct when typed and final words are presented in
+  different forms.
 
 **Compatibility and migration.**
 
@@ -929,28 +976,38 @@ one normal form for all four word hash payloads (`oh`, `th`, `ph`, `fh`):
   writer (one-time bounded loss) and still readable by the reader tool; old
   reader refuses schema 2 as newer.
 - **Fixture (`tests/offer/vector.json`):** existing 38 positive cases stay
-  byte-identical. The existing negative `ei-not-less-ew` (cause `omission`, `ei=2`,
-  `ew=2`) becomes valid under the new rule, so replace it with `ei-beyond-ew`
-  (`omission`, `ei=3`, `ew=2`) and add `substitution-at-ew` (`ei=2`, `ew=2`
-  rejected). Add positive cases: `typo-insertion-key-middle` (`cause=insertion`,
-  `eu=key`, `ei=1`, `ew=3`, `ep=middle`, `ed=1`), `typo-omission-key-end`
-  (`ei=2`, `ew=2`, `ep=late`), `typo-doubling-key-end` (`ei=2`, `ew=2`,
-  `ep=late`), a `gm=0x0002` row and a `gm=0x0003` row (guard-both analogue);
-  add negatives: insertion with `eu=syllable`, insertion with `eu=none`,
-  omission `ei=3, ew=2` ep mismatch, `ei=ew` for `physical-neighbour`, and
-  `gm=0x0004`. Add NF vectors (NFD=NFC, incomplete jamo, non-Hangul). Regenerate
-  `ring_cases` for schema 2 (and add a legacy schema-1 ring image case).
+  byte-identical. The existing negative `ei-not-less-ew` (cause `omission`,
+  `eu=key, ei=2, ew=2, ep=late`) becomes a valid end-of-word omission under the
+  new rule; replace that negative with `ei-beyond-ew` (`omission`, `ei=3`, `ew=2`,
+  `ep=late` — beyond `ew`, not merely equal) and `substitution-at-ew`
+  (`physical-neighbour`, `ei=2`, `ew=2`, rejected); remove the duplicate
+  "omission ei=3, ew=2 ep mismatch" wording (covered by `ei-beyond-ew`). Add
+  positives: `typo-insertion-key-middle` (`cause=insertion`, `eu=key`, `ei=1`,
+  `ew=3`, `ep=middle`, `ed=1`), `typo-omission-key-end` (`ei=2`, `ew=2`,
+  `ep=late`), `typo-doubling-key-end` (`ei=2`, `ew=2`, `ep=late`). Add negatives:
+  insertion with `eu=syllable`, insertion with `eu=none`, `ei=ew` for
+  `physical-neighbour`, and `omission-ei-255` (`eu=key, ei=255, ew=255`).
+  Existing `gm=0/1/2/3` positives and `unknown-gm-bit` (`gm=4`) stay as they are
+  (no duplicate gm rows). Add `nf_vectors` (NFD/NFC pair, incomplete jamo,
+  non-Hangul) and a normalized NFD record case. Regenerate `ring_cases` for
+  schema 2 and add a legacy schema-1 ring image case; update the newer-schema
+  fixture from schema 2 to schema 3 in C/Kotlin/Python tests.
 - **Implementation change list:** `frontends/common/offer/offer_schema.c/.h`
-  (`CAUSE_VALUES`, known-cause/unit/position validation, `derived_ep`, `gm` docs),
-  `tools/offer_schema.py` (`ENUMS`, `KNOWN_TYPO_CAUSES`, `CAUSE_INDEX`,
-  `_derived_ep`, validator, `GM_BITS` unchanged), `tools/offer-record.py` (uses
-  schema constants; `by_cause` and selfcheck accept `insertion`, end omission;
-  no schema reimplementation), Kotlin `OfferRecordWriter.kt` (`ENUMS`,
-  `KNOWN_TYPO_CAUSES`, `derivedEp`, validation, NF hashing) and
+  (`CAUSE_VALUES`, known-cause/unit/position validation, `derived_ep`, sentinel
+  `eu!=none => ei<=254`, `gm` docs), new `frontends/common/offer/offer_nf.{h,c}`
+  added to the CMake source lists of all offer targets, `tools/offer_schema.py`
+  (`ENUMS`, `KNOWN_TYPO_CAUSES`, `CAUSE_INDEX`, `_derived_ep`, validator,
+  `GM_BITS` unchanged, NF reference), `tools/offer-record.py` (uses schema
+  constants; `by_cause` and selfcheck accept `insertion`, end omission; no
+  schema reimplementation), Kotlin `OfferRecordWriter.kt` (`ENUMS`,
+  `KNOWN_TYPO_CAUSES`, `derivedEp`, validation, sentinel check, NF function) and
   `OfferRecordWriterTest.kt`, `libhunmin/tests/offer-record-vector.c`,
   `tests/offer/vector.json`, `libhunmin/src/offer_state.c` (cause_index,
   calibration mapping), `libhunmin/tests/offer-state-test.c`, docs/tables in
-  §1.3/§5/§467.1.
+  §1.3/§5/§467.1. Add a schema-constant parity check (Python parses/compares
+  cause order, `GM_BITS`, and ring schema/slot constants from `offer_schema.c`
+  and Kotlin `OfferRecordWriter.kt` against `tools/offer_schema.py`, beyond the
+  existing field-order parser).
 
 ### 467.2 Selected-pending lifecycle and outcome contract
 
@@ -986,18 +1043,36 @@ record. The contract is event-based and identical for the C session
   `mode-switched`, `unknown`; unselected → `dismissed`, `retyped`, `not-chosen`,
   `mode-switched`, `unknown`. `sd_ms == UINT64_MAX` preserves the stored `sd` for
   `kept`/`backspace-undone`/`mode-switched`/`unknown` on a selected record; a
-  non-sentinel replaces it. `retyped` requires a non-NULL `final_word` whose NF
-  hash differs from `th` (same hash → rejected; use `dismissed` only after
-  comparing observed word to `th`, normally via `round_boundary`).
+  non-sentinel replaces it. `retyped` requires a non-NULL `final_word` whose
+  **prefix-domain** hash differs from `th` (same word → rejected; use `dismissed`
+  only after comparing observed word to `th`, normally via `round_boundary`).
   `backspace-undone` hashes optional final word with NF into `fh`. A final record
   is never rewritten.
+- **Domain-correct `retyped` same-word check (C and Kotlin).** `th` is
+  `HMAC(key, "offer1:prefix\0" || NF(typed_word))`; `fh` is
+  `HMAC(key, "offer1:word\0" || NF(final_word))`. Comparing a word-domain `fh`
+  to a prefix-domain `th` is always unequal and is the merged bug in
+  `offer_ring_settle` (C stores word-domain `fh`, then `strcmp(rec.fh, rec.th)`)
+  and Kotlin `settle` (`hashWord(finalWord) == rec.th`); `offer_validate_record`'s
+  `fh == th` string test is likewise not a semantic same-word check (the existing
+  `retyped-fh-equals-th` negative may stay as a canonical sanity rejection, but it
+  must not be relied on). Define one check used by both `round_boundary` and
+  explicit `settle(RETYPED)` in C and Kotlin: compute
+  `prefix_hash = offer_hash_prefix(key, NF(final_word))` and reject `RETYPED`
+  (return -1, write nothing) when `prefix_hash == rec.th`; otherwise store
+  `fh = offer_hash_word(key, NF(final_word))` (word domain). `round_boundary`
+  does the same comparison and maps equal → `dismissed`, unequal → `retyped`.
+  Add direct negative tests in both writers: `settle(seq, RETYPED, ..., final_word
+  == offered typed word)` is rejected and the slot remains pending/unchanged;
+  `round_boundary(same_word)` writes `dismissed` with no `fh`.
 - `hunmin_offer_session_round_boundary(s, final_word_utf8)` is the word-boundary
   helper: selected-uncommitted → `kept` (sd preserved, dt now); unselected with
-  non-NULL `final_word_utf8` → `dismissed` if `NF(final_word)` hash equals `th`,
-  else `retyped` with `fh`; with NULL → **`unknown`**. Fix the `offer.h` comment
-  that says NULL treats unobserved edits as dismissed; NULL yields `unknown`, and
-  frontends pass the observed final word (including `""` for a word emptied by
-  Backspace) explicitly before writing a new round so outcomes are classified.
+  non-NULL `final_word_utf8` → `dismissed` if `offer_hash_prefix(key,
+  NF(final_word))` equals `th`, else `retyped` with word-domain `fh`; with NULL →
+  **`unknown`**. Fix the `offer.h` comment that says NULL treats unobserved edits
+  as dismissed; NULL yields `unknown`, and frontends pass the observed final word
+  (including `""` for a word emptied by Backspace) explicitly before writing a new
+  round so outcomes are classified.
   **Automatic fallback in `hunmin_offer_write`/Kotlin `write`:** when a new
   `oid` arrives while an old round is still pending, the implicit
   `round_boundary(NULL)` must settle selected-uncommitted as **`unknown`** with
@@ -1011,12 +1086,14 @@ record. The contract is event-based and identical for the C session
   selections as accepted. Preserve `sd`; unselected remains `unknown`. With a
   sink, session end then ingests; without a sink, final records stay in the ring
   for the next process/reader.
-- **Focus loss (FE23):** the frontend captures the observed final word before the
-  layer/reset clears it (`candidate_typed_word`, DESIGN-CANDIDATE-MODEL §11.1),
-  settles through `round_boundary(observed)` if a word boundary was reached
-  (delivery accepted), or calls explicit `settle(..., unknown, ...)` per pending
-  seq if the word was abandoned/unobserved, then resets. It must not call
-  `round_boundary` after a secure-field hook already settled pending to `unknown`.
+- **Focus loss (FE23):** the frontend copies the observed final word via
+  `candidate_typed_word_copy` into a caller-owned buffer before the layer/reset
+  clears it (DESIGN-CANDIDATE-MODEL §11.1), settles through
+  `round_boundary(observed_copy)` if a word boundary was reached (delivery
+  accepted), or calls explicit `settle(..., unknown, ...)` per pending seq if the
+  word was abandoned/unobserved, then resets. It must not retain the borrowed
+  `typed_word` pointer across reset or call `round_boundary` after a secure-field
+  hook already settled pending to `unknown`.
 - **Delivery refusal:** the frontend reports refusal from its delivery path
   (including empty-remainder delivery that still clears preedit, and interim
   posted drains); it settles the selected record `unknown` with `sd` preserved
@@ -1037,9 +1114,117 @@ record. The contract is event-based and identical for the C session
 - **Backspace edits and empty word:** an FE18 Backspace makes the candidate key
   log unreliable (`refresh` abstains) and an unselected pending round settles with
   the observed post-edit word (including `""` when the word was emptied). When
-  Backspace empties the composing word, the merged candidate layer must clear its
-  word/bad-key state so the next fresh word can offer again (core fix in
-  DESIGN-CANDIDATE-MODEL §11.3; test in candidate-model and frontend tests).
+  Backspace empties the **whole** composing word, the layer clears the whole layer
+  word state (DESIGN-CANDIDATE-MODEL §11.1/§11.3: `word_clear`, raw `keys_clear`,
+  `keys_unreliable=false`, `pending_restore=false`, judged reset, candidate
+  prefix/nwkeys/keys_bad) so the next fresh word has normal readings and candidate
+  offers in word and empty-prefix syllable modes; `typed_key_count` is 0 on either
+  `keys_bad` or `keys_unreliable`. Test delete-all → new-word typo correction and
+  a valid FE25 record in both modes.
+
+**Timestamped shared-writer API and FIFO/round-handle contract (#463 prerequisite).**
+The merged C and Kotlin writers derive event times internally with
+`hunmin_session_now_ms()`/`nowMs()`, which is wrong when a frontend queues a
+writer command behind file I/O on an executor (the command runs later than the
+event). Every derived time must come from a service-captured **shared-session
+monotonic microsecond** timestamp (`event_us`/`offer_us` in the coordinate returned
+by `hunmin_session_now_us()` or Android `TraceSession.nowUs()`, i.e. already
+relative to the session origin) and the offer's UTC wall ms; the writer never calls
+a clock inside a timestamped method. Add these methods/fields (existing signatures
+stay as wrappers that capture one now/wall at entry and delegate):
+
+C (`frontends/common/offer/offer.h`; internal writer surface, no engine ABI change):
+```c
+typedef struct hunmin_offer_write_result {
+    int rc;                 /* 0 ok, 1 stale/newer, -1 error, -2 lock skipped */
+    uint64_t seq;           /* assigned seq when rc==0, else 0 */
+    uint64_t epoch;         /* session epoch at write */
+} hunmin_offer_write_result;
+
+int hunmin_offer_write_at(hunmin_offer_session *s, const hunmin_offer_input *in,
+                          uint64_t offer_us, uint64_t wall_ms,
+                          hunmin_offer_write_result *out);
+int hunmin_offer_select_at(hunmin_offer_session *s, uint64_t seq,
+                           uint64_t sd_ms, uint64_t event_us);
+int hunmin_offer_session_round_boundary_at(hunmin_offer_session *s,
+                           const char *final_word_utf8, uint64_t event_us);
+int hunmin_offer_session_end_at(hunmin_offer_session *s,
+                           const hunmin_offer_engine_sink *sink, uint64_t event_us);
+int hunmin_offer_session_enter_secure_at(hunmin_offer_session *s,
+                           const hunmin_offer_engine_sink *sink, uint64_t event_us);
+int hunmin_offer_session_set_enabled_at(hunmin_offer_session *s, int enabled,
+                           uint64_t event_us);
+int hunmin_offer_session_reset_at(hunmin_offer_session *s, uint64_t event_us);
+uint64_t hunmin_offer_session_epoch(const hunmin_offer_session *s);
+```
+`hunmin_offer_settle` is already explicit (`dt_ms`, `sd_ms`, `final_word`) and is
+unchanged. C `write_at` sets `t = floor(offer_us/1000)`, `wt = wall_ms`, ignores
+`in->t`/`in->wt`, stores `offer_us` in the in-memory pending entry for each written
+record, and returns the assigned `seq` plus current `epoch`; the legacy
+`hunmin_offer_write` keeps `in->t`/`in->wt` and records `offer_us = t*1000`
+(millisecond fallback). `select_at`: if `sd_ms == UINT64_MAX`, derive
+`sd = floor((event_us - offer_us)/1000)` from the pending record's stored
+`offer_us`; otherwise use the supplied `sd_ms`; settle other `not-chosen` members
+with `dt = floor((event_us - offer_us)/1000)` each. `round_boundary_at` derives
+`dt` for every pending member at `event_us`; `end_at`/`enter_secure_at`/
+`set_enabled_at` derive `unknown` settlement `dt` at `event_us`
+(`set_enabled_at(0)` first settles all still-pending records `unknown` preserving
+`sd`, then stops writes/zeroizes in-memory key/pending, keeps files, increments
+epoch). `reset_at` executes under the lock after prior calls, deletes
+key/ring/state files, clears pending/key, zeroizes, increments epoch (returns 0/-1).
+If a pending record has no in-memory `offer_us` (legacy-path write or recovery),
+fallback is `offer_us = stored_t*1000` (1 ms precision, deterministic, no clock
+call); a timestamp earlier than `offer_us` clamps `dt`/`sd` to 0.
+
+Kotlin (`frontends/android/app/src/offerRecord/java/org/hunmin/ime/OfferRecordWriter.kt`):
+```kotlin
+data class WriteResult(val seq: ULong, val ok: Boolean, val status: Int = 0,
+                       val epoch: ULong = 0uL)
+fun write(input: OfferInput, offerUs: ULong, wallMs: ULong): WriteResult
+fun select(seq: ULong, sdMs: ULong?, eventUs: ULong): Int
+fun roundBoundary(finalWord: String?, eventUs: ULong): Int
+fun setSecureField(value: Boolean, eventUs: ULong)
+fun setEnabled(value: Boolean, eventUs: ULong)
+fun shutdown(eventUs: ULong)
+fun reset(eventUs: ULong): Boolean
+val epoch: ULong
+```
+Kotlin `write` computes `t = floor(offerUs/1000)`, sets `wt = wallMs`, stores
+`offerUs` with pending offers, returns seq/status/epoch; `select` with `sdMs ==
+null` derives `sd` from `eventUs` and stored `offerUs` (non-null uses that value),
+others `dt` from `eventUs`; `roundBoundary`/`setSecureField`/`setEnabled`/
+`shutdown` derive `dt` at `eventUs`; `setEnabled(false, eventUs)` settles pending
+unknown preserving `sd`, clears pending/key cache, keeps files and increments
+epoch; `reset(eventUs)` deletes key/ring/state, clears pending/key, increments
+epoch. Legacy `write(input)`, `select(seq, sdMs)`, `roundBoundary(finalWord)`,
+`setSecureField(value)`, `shutdown()`, `reset()` remain wrappers capturing one
+`TraceSession.nowUs()`/wall value at entry and delegating. `settle` is unchanged
+(explicit `dtMs`). `ingest` is unchanged: wall-clock expiry uses the current UTC
+wall at call; the FIFO command's `eventUs` is for ordering only (deterministic
+tests inject the wall/header as before).
+
+**FIFO/round-handle contract (Android integration, shared writer side).** The
+shared writer does not own a thread; it guarantees each call is atomic under
+`offer.lock` and the executor's FIFO ordering gives the event order. Android's
+service owns one single-thread executor and a synchronous
+`RoundHandle(oid, offerUs, epoch)` returned before any I/O: `offerRound` enqueues
+one `WriteRound(handle, shown entries)` command that calls `writer.write(input,
+offerUs, wallMs)` once per shown candidate in `rk` order and stores the returned
+seqs on the handle (if any write fails/returns no seq, later commands for that
+handle are no-ops with a diagnostic). All subsequent commands (`select`/tap,
+`roundBoundary`, `modeSwitched` via explicit `settle(summary dt)`,
+`secureField`, `finishInput`, `setEnabled`, `ingest`, `timerTick`, `reset`,
+`shutdown`) are immutable FIFO commands carrying the handle/`eventUs`; they
+resolve to the handle's seqs when they run, so a tap queued immediately behind or
+before its `WriteRound` completes in FIFO order and settles `kept` with
+`dt=sd=offer→tap` even if the executor is delayed. `RoundHandle` stores the epoch
+from `WriteResult`; after a successful reset or `setEnabled(false)` increments
+`epoch`, any queued/subsequent command with an older epoch is ignored (no
+old-epoch write/settle after reset). Tests: queued tap behind an offer write
+settles kept with expected `dt`/`sd`; forced executor delay does not change
+`dt`/`sd`/`not-chosen` times; reset racing a queued write deletes after the write
+and stale-epoch commands are ignored; setEnabled(false) settles pending records
+`unknown` and re-enable starts a new epoch; legacy wrapper tests still pass.
 
 ### 467.3 Ring capacity, schema 2 and FE25 ingest sink/provider
 
@@ -1062,8 +1247,9 @@ current pending round plus rounds since the last ingest.
 
 **Decision (concrete fix).** Implement all three parts together; each is owned:
 
-1. **Resize the ring to `RING_SLOTS = 1024` with ring schema 2** (owner: #428
-   record code, shared changes in #467). File size = 256 + 1024 × 1024 =
+1. **Resize the ring to `RING_SLOTS = 1024` with ring schema 2** (owner: #467
+   implementation; `FE25-INGEST` follow-up if tracked separately; #428 is
+   closed). File size = 256 + 1024 × 1024 =
    **1,048,832 bytes (1.0 MiB)**; with the two 265,616-byte state snapshots total
    **1,580,064 bytes (~1.51 MiB)**, +0.5 MiB over the merged 1.01 MiB. Header
    fields stay at offsets 0..127; schema = 2, slot_count = 1024. Reuse header
@@ -1071,71 +1257,147 @@ current pending round plus rounds since the last ingest.
    72..123 remain reserved zero. Capacity at the measured rate is ~12.9 min at
    `on=1` and ~97 s at `on=8` without ingest; a maximum 64-key word at `on=8`
    writes at most 512 records between TSF boundaries, fitting twice in 1024.
-   Cost: one extra 1024-byte slot write per offer is unchanged (O(1)), file
-   footprint +0.5 MiB only when opt-in is on, reader scan up to 1024 slots.
-2. **FE25 ingest sink/provider contract** (owner: #456 engine state/public seam,
-   #428 shared C sink, #461–#463 frontend registration/timer, #464 measurement).
+   Cost: the per-offer work is still one fixed-size 1024-byte slot write (O(1));
+   file footprint +0.5 MiB only when opt-in is on; reader scan grows from 512
+   to 1024 slots.
+2. **FE25 ingest sink/provider contract** (owner: engine state/public seam and
+   provider adapter owned by #456; shared C sink and record/ring side owned by
+   #467 implementation; frontend registration/timer owned by #461–#463;
+   measurement owned by #464. Issue #428 is closed — this is new work: open a
+   named follow-up owner issue `FE25-INGEST` if tracked separately; do not reopen
+   closed #428 without maintainer permission).
    This is required for FE25's "ingested into the model state at the next
    boundary or on a timer and then dropped"; today no shipped frontend registers
    a sink, `offer_state.h` is internal, and the hook timer is a no-op without a
-   sink. Add a feature-gated (`HUNMIN_OFFER_RECORD`, marker-free in default
-   builds) append-only engine ingest seam, declared in a new opt-in header
-   `libhunmin/include/hunmin_offer_ingest.h` (not in default `hunmin.h` ABI;
-   default `symbols.txt` unchanged; flag-build symbol acceptance checked in the
-   offer build):
+   sink.
 
+   **One record type.** Do not introduce a parallel ingest record struct. Extract
+   the existing plain `hunmin_offer_record` struct, outcome enum (`HUNMIN_OFFER_OUTCOME_*`),
+   field-order enum/OFFER_BIT macro and `HUNMIN_OFFER_FIELD_COUNT`/`HUNMIN_OFFER_MAX_LINE`
+   constants from `frontends/common/offer/offer_schema.h` into a shared opt-in
+   header `libhunmin/include/hunmin_offer_types.h` (no parser/lock/OS code);
+   `offer_schema.h`, `offer_state.h` and the new ingest header all include it.
+   The record already carries `seq` and every field `offer_state_ingest_round`
+   consumes; merged `hunmin_offer_engine_sink.ingest_round` already delivers
+   `const hunmin_offer_record *records, int count` under `offer.lock`.
+
+   **Public opt-in engine ingest API** (`libhunmin/include/hunmin_offer_ingest.h`,
+   implemented in `libhunmin/src/offer_ingest.c` wrapping the internal
+   `offer_state`, compiled into `hunmin` and `hunmin_static` only when
+   `HUNMIN_OFFER_RECORD=ON`; `HUNMIN_EXPORT` on its eight symbols only in that
+   build; no change to default `hunmin.h`):
 ```c
 typedef struct hunmin_offer_ingest hunmin_offer_ingest;
-typedef struct hunmin_offer_ingest_record {
-    const char *mv, *sf, *ok, *cause, *oc; /* validated ASCII/domain fields */
-    uint8_t shown;
-    const char *oh, *th, *fh; /* 32 lowercase hex hashes, or NULL */
-} hunmin_offer_ingest_record;
-
 hunmin_offer_ingest *hunmin_offer_ingest_new(const char *private_dir,
     const char *model_version, const uint8_t key[32]); /* key borrowed */
 int hunmin_offer_ingest_load(hunmin_offer_ingest *st, uint64_t now_wall_ms);
 int hunmin_offer_ingest_round(hunmin_offer_ingest *st,
-    const hunmin_offer_ingest_record *records, int count);
+    const hunmin_offer_record *records, int count); /* records[i].seq required */
 int hunmin_offer_ingest_commit(hunmin_offer_ingest *st, uint64_t now_wall_ms);
 uint64_t hunmin_offer_ingest_consumed_seq(const hunmin_offer_ingest *st);
 void hunmin_offer_ingest_free(hunmin_offer_ingest *st);
+/* Engine-owned provider bridge for ranking (DESIGN-CANDIDATE-MODEL §11.1/§5). */
+int hunmin_offer_ingest_attach_layer(hunmin_offer_ingest *st,
+    hunmin_buffered_preedit *l); /* header includes/forwards hunmin_buffered_preedit */
+void hunmin_offer_ingest_detach_layer(hunmin_offer_ingest *st,
+    hunmin_buffered_preedit *l);
 ```
-
    Ownership/lifetime: the 32-byte key is borrowed from the platform writer and
    must outlive the handle; the engine never copies or persists a second key
    (§5). The handle owns only state tables; calls run under the writer's
-   `offer.lock` (already held by `hunmin_offer_ingest` when it invokes the sink),
-   load/commit off the key path, records contain hashes/metadata only (no raw
-   text), `ingest_round` applies §5 labels/decay/eviction/calibration/window and
-   returns nonzero to reject so the ring prefix is not advanced; `commit` writes
-   the alternating snapshot atomically and the sink reports consumed seq to the
-   writer, which then advances `ingest_seq` and zeroes consumed slots.
-   `hunmin_offer_ingest_free` zeroizes handle state on reset/OFF. A shared C sink
-   adapter `frontends/common/offer/offer_engine_sink.{h,c}` implements
-   `hunmin_offer_engine_sink.ingest_round` over these calls; frontends register
-   it via `hunmin_offer_frontend_set_sink` at enabled startup and detach/free on
-   reset/OFF/shutdown. Add `hunmin_offer_frontend_ingest(void)` (and
-   `HUNMIN_OFFER_HOOK_INGEST()`) so frontends call ingest at triggers 1–7
-   (boundary/space, focus, close, mode switch, selection of earlier settled
-   rounds, secure entry, session end); TSF is boundary-only and calls it at those
-   boundaries. Android implements the same ingest by JNI to the same functions
-   from its Kotlin writer's `ingestSink` callback on the background executor; no
-   Kotlin model logic.
-   **Provider side:** the same loaded state backs the engine query/provider seam
-   for ranking (`hunmin_candidate_personal_state`, version
-   `HUNMIN_CANDIDATE_PERSONAL_SCHEMA` = `fe25-personal/1`), owned by #456: a
-   shared adapter maps `word_metrics` (recent flag when MRU age is inside the
-   window, personal count from the decayed word weight), `recent_word_ids` (MRU
-   window entries), `key_recency` (key weight/recency) and `calibration`
-   (calibration weights/score scale and margin offset) to read-only queries over
-   the committed state view; no callback writes state or exposes raw text. The
-   view is refreshed off the key path after a state commit (`state_version`
-   change), attached to each layer with `candidate_set_personal_state` before the
-   next refresh, and a failing/mismatched callback falls back to public-only for
-   that refresh; reset/OFF/shutdown frees the state handle and detaches the
-   provider.
-3. **Timer cadence 15 s** (owner: #461/#462/#463 timers, #428 constant). Change
+   `offer.lock` (already held by `hunmin_offer_ingest`/Kotlin `ingest` when it
+   invokes the sink callback); state load/commit are off the key path; records
+   contain hashed/metadata fields only (no raw text). `ingest_round` requires each
+   record's `seq > consumed_seq` for fresh application, applies §5 labels/decay/
+   eviction/calibration/window, advances in-memory `consumed_seq`, and returns
+   nonzero on invalid record; `commit` writes the alternating snapshot atomically
+   and updates `state_version`. `hunmin_offer_ingest_free` zeroizes state on
+   reset/OFF.
+
+   **Sink adapter durable-commit/retry contract.** The shared C sink
+   `frontends/common/offer/offer_engine_sink.{h,c}` implements
+   `hunmin_offer_engine_sink.ingest_round` directly over
+   `(const hunmin_offer_record *, count)` (no conversion duplication). Per round
+   group it: (1) `ingest_load` once on first use or after reset (with wall time),
+   (2) `ingest_round(records, count)`, (3) `ingest_commit(now_wall_ms)`; return 0
+   only if load, round and **snapshot commit all succeed**. On commit failure
+   return nonzero so the ring leaves `ingest_seq`/slots untouched; keep the
+   in-memory dirty state and retry `commit` at the start of the next callback
+   before ingesting more (re-ingesting a round already in `consumed_seq` is an
+   idempotent skip). If the process dies after an uncommitted apply, the ring
+   still holds the records and the next process reloads the last committed
+   snapshot and replays them deterministically; no double apply or lost update.
+   Frontends register the sink via `hunmin_offer_frontend_set_sink` at enabled
+   startup and detach/free on reset/OFF/shutdown. Add
+   `hunmin_offer_frontend_ingest(void)` and `HUNMIN_OFFER_HOOK_INGEST()` so
+   frontends attempt ingest at triggers 1–7 (boundary/space, focus, close, mode
+   switch, selection of earlier settled rounds, secure entry, session end); TSF
+   is boundary-only and calls it at those boundaries.
+
+   **Provider mapping and explicit deferrals (owner #456 engine adapter).**
+   `hunmin_offer_ingest_attach_layer(st, l)` binds the engine-owned read-only
+   provider (`hunmin_candidate_personal_state`, version `fe25-personal/1`) to the
+   layer using the layer's active loaded lexicon and the state handle's borrowed
+   key; detach/free/layer-free/reset removes it and reverts to public-only. Exact
+   mappings:
+   - `word_metrics(user, word_id, recent, personal_count)`: resolve `word_id` to
+     the active lexicon's stored NFC word text, compute the 16-byte word hash
+     with the state key in the **word domain** (`offer1:word`, `NF` is a no-op on
+     NFC), query `offer_state_word_weight`/MRU by that hash; `recent = 1.0` when
+     present with MRU age < 500 (the §5 window) else 0.0; `personal_count =
+     max(0.0, decayed_weight_q16 / 65536.0)` (provisional positive-weight
+     mapping; #464 may calibrate, not a requirement ruling). Missing/absent entry
+     or unknown word id returns 0,0; a failed query makes that refresh fall back
+     to public-only.
+   - `recent_word_ids`: build a reverse map `16-byte word hash -> lexicon word_id`
+     over the active lexicon off the key path at prepare/attach (active layout's
+     index; bounded by 214k entries, invalidated on data reload), emit ids of
+     present MRU entries that resolve; ignored ids not in the lexicon; no raw
+     text retained.
+   - `key_recency`: **explicitly deferred** — return default multiplier 1.0 (or
+     pass NULL) in #467. Merged `offer_state_live_key` has no shipped caller, so
+     the state keys table is empty unless a frontend wires per-key updates;
+     mapping canonical token byte → key code (physical token low7 = base key id,
+     onscreen token → keycap index) and any recency→multiplier formula need a
+     named follow-up with #464/#462/#463, not invented here.
+   - `calibration`: **explicitly deferred** — pass NULL so the engine uses score
+     scale 1.0 / margin offset 0.0. `hunmin_candidate_personal_state.calibration`
+     takes only `(surface, score_scale, margin_offset)` while state stores
+     per-surface×kind×cause weights (shown/kept/undo); converting those weights
+     into score scale/margin offset is a #464/#308 calibration ruling. State
+     calibration entries are still ingested/stored/queryable by
+     `offer_state_calibration`; no formula is assumed here.
+   - The view is refreshed off the key path after a state commit
+     (`state_version` change) and before the next refresh; no callback writes
+     state or exposes raw text.
+
+   **Build/ABI/Android linkage (concrete).** Default build (`HUNMIN_OFFER_RECORD=OFF`)
+   compiles no `offer_ingest.c`/state/offer code; `libhunmin/tests/abi/symbols.txt`
+   is unchanged and the default `abi` test passes with no extra symbols. Flagged
+   build (`-DHUNMIN_OFFER_RECORD=ON`) adds exactly the eight
+   `hunmin_offer_ingest_*` symbols (plus existing default symbols); add
+   `libhunmin/tests/abi/symbols-offer.txt` = sorted default list + those eight and
+   register an `abi-offer` check (same `tools/abi-check.sh` exact diff) only when
+   `HUNMIN_OFFER_RECORD=ON` in CMake; run it in the flagged verification build.
+   `tools/check-offer-optout.py` still scans the default `hunmin` and frontends
+   for markers; flagged builds are additionally marker-scanned for the new sink
+   only in the opt-in build. Android: `tools/build-android.sh` learns
+   `HUNMIN_OFFER_RECORD=1` (env or flag) to pass `-DHUNMIN_OFFER_RECORD=ON` to
+   the top-level cmake and write the ON engine to a separate directory
+   (`build-android-offer/<abi>`) so default OFF artifacts are never mixed;
+   Gradle's `hunminOfferRecordEnabled` sets that flag and the JNI shim compiles
+   `hunmin-jni.c` with the matching `HUNMIN_OFFER_RECORD` define, includes
+   `hunmin_offer_ingest.h`, and exposes JNI wrappers
+   (`open/load/round/commit/consumedSeq/free/attachLayer/detachLayer`) taking
+   Kotlin `OfferRecord` fields (including `seq`) and building a
+   `hunmin_offer_record` per call. Kotlin `OfferRecordIntegration` registers its
+   executor-backed `ingestSink` that calls those JNI wrappers on the background
+   thread; no Kotlin state/model logic. Default OFF APK links the OFF
+   `libhunmin.so`, contains no ingest JNI symbols/markers; `check-offer-optout.py`
+   scans both `libhunmin.so` and `libhunjni.so`/APK classes and asserts no
+   candidate data assets.
+3. **Timer cadence 15 s** (owner: #467 implementation constant and #461–#463
+   frontend timers; #428 is closed). Change
    `HUNMIN_OFFER_FRONTEND_TIMER_MS`/`INGEST_TIMER_MS` from 60,000 to **15,000**
    ms (proposal constant, no format change; update `offer-hook-test` which pins
    60000). At 5,000 keys/hour and `on=8`, 15 s is ~20.8 keys × 8 ≈ 166 records
@@ -1152,65 +1414,118 @@ fix above keeps every offer record and reports overflow instead.
 
 **Migration and compatibility (ring schema 2).**
 
-- New writers/readers use schema 2 / 1024 slots. A schema-1 ring file (524,544
-  bytes, header schema 1, slot_count 512) encountered by the schema-2 writer is
-  dropped at open and replaced with a fresh schema-2 ring; the one-time drop is
-  counted in `dropped_old_schema` (header offset 68) and reported, not silently
-  hidden. No record conversion is needed (record schema stays v1).
+- New writers/readers use schema 2 / 1024 slots. **Explicit old-schema drop
+  path:** before any slot scan, the writer/open path checks the existing ring
+  file size and header magic: a `524,544`-byte file with `HUNROF01` magic and
+  header schema 1 / header_bytes 128 / slot_count 512 / slot_bytes 1024 (at
+  either header position; CRC valid or not, since a torn schema-1 header still
+  names a legacy file) is returned by `offer_ring_load`/open as a distinct
+  legacy-schema result (e.g. `-3`), **not** as "both headers failed" — it never
+  enters the schema-2 recovery scan over a 512-slot file and never reads past
+  524,544 bytes. Under `offer.lock` the writer closes/removes that legacy file
+  and creates a fresh schema-2 ring (1,048,832 bytes, initialised header with the
+  current key_id, `generation=1`, `write_seq=ingest_seq=0`,
+  `dropped_old_schema=1`, other drop counters 0); state snapshots (schema 1) are
+  kept untouched. A size that is neither the legacy size nor the schema-2 size is
+  treated as corrupt/new file per existing recovery, bounded to the file's
+  actual size. No record conversion is needed (record schema stays v1).
 - `tools/offer-record.py` accepts both schema-1 (512-slot, 524,544-byte) and
-  schema-2 (1024-slot, 1,048,832-byte) ring images for count-only reporting; a
-  newer (schema >2) ring is refused without modification, as today.
-- An old schema-1 reader/writer meeting a schema-2 ring sees a newer schema and
-  leaves it untouched, disabling writing/ingest/personalization until reset.
+  schema-2 (1024-slot, 1,048,832-byte) ring images for count-only reporting; the
+  report/meta `schema` field reports the image's actual schema (1 or 2, not the
+  hardcoded 1), slot modulo uses that image's slot count (512/1024), and the
+  report/meta include `dropped_old_schema` (0 for schema 1). A newer
+  (schema >2) ring is refused without modification, as today.
+- An old schema-1 reader/writer meeting a schema-2 ring refuses by file
+  size/schema before reading slots (fail-closed, even if its message is
+  size/schema rather than "newer schema"), leaves it untouched and disables
+  writing/ingest/personalization until reset.
+- `tools/offer_schema.py` exposes current `RING_SCHEMA=2`, `RING_SLOTS=1024`,
+  `RING_FILE_BYTES=1,048,832` plus explicit legacy schema-1 constants/helpers;
+  `pack_header`/`unpack_header` take schema/slot_count (default current) and
+  validate both (schema1/512 and schema2/1024) instead of hardcoding 512.
+  Kotlin `OfferRecordWriter` uses schema 2 / 1024 / 1,048,832, offset 68
+  `droppedOldSchema` in header encode/decode/equality, and the same legacy
+  size/header check; its `OfferRecordWriterTest` updates pinned header schema
+  1→2 and newer-schema fixtures 2→3; C `offer-ring-test` updates newer-schema
+  fixture schema 2→3. Add C/Python/Kotlin ring-constant parity checks
+  (schema, slots, slot bytes, file bytes, header bytes) to the schema parity
+  test.
 - Fixture `ring_cases` regenerate header/slot/ring bytes for schema 2 and add a
   legacy schema-1 ring image case read by the reader and dropped/counted by the
   writer; C `offer-ring-test`, Kotlin `OfferRecordWriterTest`, and Python
-  selfcheck cover both sizes/refusals. `RING_SLOTS` is a compile-time constant in
-  C/Kotlin/Python; header validation rejects mismatched slot counts.
+  selfcheck cover both sizes/refusals, the legacy drop path (header
+  `dropped_old_schema=1`, state kept) and schema-3 mutation from schema 2.
 - Capacity/overflow reporting: reader `report.json`/`meta.json` already expose
-  `dropped_overflow`/records seen; measurement runs must report overflow and
-  skipped-locked coverage alongside offer counts, and shorten sessions or reduce
-  display count if overflow occurs before ingest is wired.
+  `dropped_overflow`/records seen; add `dropped_old_schema` and actual `schema`
+  to report/meta, and measurement runs must report overflow and skipped-locked
+  coverage alongside offer counts, and shorten sessions or reduce display count
+  if overflow occurs before ingest is wired.
 
 ### 467.4 Merged code/test changes and remaining rulings
 
 Record/core changes required (design task does not implement them):
 
-- Schema/fixture/tests from §467.1: `frontends/common/offer/offer_schema.c/.h`,
-  `tools/offer_schema.py`, `tools/offer-record.py` (constants/selfcheck),
-  Kotlin `OfferRecordWriter.kt` + `OfferRecordWriterTest.kt`,
-  `tests/offer/vector.json`, `libhunmin/tests/offer-record-vector.c`,
-  `libhunmin/tests/offer-state-test.c`, `libhunmin/src/offer_state.c`
-  (cause_index/calibration map), and the doc edits in §1.3/§5/§467.1.
-- Lifecycle from §467.2: `frontends/common/offer/offer.c` (`session_end` selected
-  -> unknown; implicit new-round `write` boundary selected -> unknown; keep
-  explicit settle/round_boundary semantics), `offer.h` comment (NULL -> unknown),
-  `offer_hook.c/.h` (ingest function, timer constant 15 s,
-  shutdown semantics, sink register/unregister), Kotlin `OfferRecordWriter.kt`
-  (`shutdown` selected -> unknown; settle/roundBoundary same table),
-  `libhunmin/tests/offer-ring-test.c` (session-end/unknown, selected-preserving-sd,
-  delivery-refusal/stale/round-boundary NULL cases), `offer-hook-test.c`
-  (selected unknown at secure/shutdown, timer 15 s, ingest registration).
+- Schema/fixture/NF/tests from §467.1: `frontends/common/offer/offer_schema.c/.h`,
+  new `frontends/common/offer/offer_nf.{h,c}` added to all offer target CMake
+  source lists, `tools/offer_schema.py`, `tools/offer-record.py`
+  (constants/selfcheck), Kotlin `OfferRecordWriter.kt` +
+  `OfferRecordWriterTest.kt`, `tests/offer/vector.json`,
+  `libhunmin/tests/offer-record-vector.c`, `libhunmin/tests/offer-state-test.c`,
+  `libhunmin/src/offer_state.c` (cause_index/calibration map), schema/ring
+  constant parity check, and doc edits in §1.3/§5/§467.1.
+- Lifecycle/timestamped API from §467.2:
+  `frontends/common/offer/offer.c` (`session_end` selected -> unknown; implicit
+  new-round `write` boundary selected -> unknown via distinct fallback path;
+  timestamped `_at` methods, stored pending `offer_us`, session epoch),
+  `offer.h` signatures/comments (NULL -> unknown), `offer_hook.c/.h` (ingest
+  function, timer constant 15 s, shutdown semantics, sink register/unregister),
+  Kotlin `OfferRecordWriter.kt` (shutdown selected -> unknown; same fallback;
+  timestamped methods/epoch; RETYPED prefix-domain check; NF), and fix the
+  same-word RETYPED bug in both C `offer_ring_settle` and Kotlin `settle`.
 - Ring/ingest from §467.3: `offer_ring.h/.c` (schema 2, 1024 slots, offset 68
-  `dropped_old_schema`, schema-1 drop), `tools/offer_schema.py` (ring constants/
-  header pack/unpack, legacy size), Kotlin writer ring constants/header/migration,
-  reader legacy ring support, `offer.c`/`offer_hook` ingest calls, new
-  `hunmin_offer_ingest.h`/implementation and
-  `frontends/common/offer/offer_engine_sink.{h,c}` plus CMake sources under
-  `HUNMIN_OFFER_RECORD`, `offer-optout` marker scan unchanged, ring/vector/hook
-  tests and fixture regeneration, `tools/ci-time-budget.sh build` before adding
-  any new ctest registration.
-- Core candidate changes from DESIGN-CANDIDATE-MODEL §11.3 (typed-word/key-count
-  accessors, ABI symbols acceptance, display options, margin comment, Backspace
-  delete-all `keys_bad` clear, tests) are required before frontends fill `th`/
-  `ew`/`ep`/display count/outcomes; frontend implementations (#461/#462/#463)
-  then consume them and update their own designs/tests (they are out of this
-  design task).
+  `dropped_old_schema`, distinct legacy-schema return/drop path before
+  recovery), `tools/offer_schema.py` (ring constants/pack/unpack + legacy +
+  dropped_old_schema), `tools/offer-record.py` (actual schema/legacy size/512 or
+  1024 modulo/dropped_old_schema in report/meta), Kotlin writer ring
+  constants/header/legacy drop/migration, C `offer.c`/`offer_hook` ingest calls,
+  new `libhunmin/include/hunmin_offer_types.h` (extracted record types),
+  `libhunmin/include/hunmin_offer_ingest.h` + `libhunmin/src/offer_ingest.c`,
+  `frontends/common/offer/offer_engine_sink.{h,c}`, `tools/build-android.sh`
+  flag/separate build output, JNI shim/JNI wrappers and Kotlin sink wiring,
+  CMake sources/definitions under `HUNMIN_OFFER_RECORD`, `symbols-offer.txt` +
+  `abi-offer` check under flag, `check-offer-optout.py` scans on new flag
+  binaries/APK classes, ring/vector/hook tests and fixture regeneration.
+- Core candidate changes from DESIGN-CANDIDATE-MODEL §11.3 (typed-word/copy/key-
+  count accessors, ABI symbols sorted acceptance, display options, margin
+  comment, whole-layer Backspace delete-all clear, Latin-mode behavior, tests)
+  are required before frontends fill `th`/`ew`/`ep`/display count/outcomes;
+  frontend implementations (#461/#462/#463) then consume them and update their
+  own designs/tests (out of this design task). Frontend-specific cross-report
+  items (TSF test-phase boundary settlement/Hanja-state separation/InterimDrain
+  context/delivery refusal/secure ordering; Linux FE11 budget/refactor/adapter
+  routing; Android prepare race/keypad geometry/UI/asset route/reset UI/device
+  measurement) are owned by the respective frontend issues or named follow-ups,
+  not by #467; #467 owns only the shared seams in these two design documents.
 - Existing merged tests that must change: `offer-hook-test` timer constant
-  (60000 -> 15000); `offer-record-vector` negative `ei-not-less-ew` and ring
-  cases; `offer-ring-test` session-end selected expectation (kept -> unknown) if
-  it asserts the old behaviour; Kotlin fixture/ring/timer tests; candidate-model
-  tests for margin/display/accessors.
+  (60000 -> 15000), selected-kept-at-shutdown expectation -> unknown and ingest
+  registration; `offer-record-vector` negative `ei-not-less-ew`/new vectors/NF
+  vectors/ring cases + `nf_vectors`; `offer-ring-test` session-end and new-oid
+  boundary selected expectation (kept -> unknown), newer-schema fixture
+  `h.schema = 2` -> 3, legacy schema-1 drop test, same-word RETYPED settle
+  negative; Kotlin `OfferRecordWriterTest`
+  (`newRoundBoundarySettlesPreviousPending` and
+  `shutdownSettlesPendingOffersForNextSession` expect unknown; ring header schema
+  2 and newer-schema fixture 3; timestamped API/FIFO/reset-race/retry tests;
+  same-word RETYPED negative; NF vectors); Python `offer_schema.py`/`offer-record.py`
+  selfcheck; `candidate-model-test` for margin/display/accessors/copy/Backspace.
+- Verification procedure: update `docs/REQ-MAP.md` FE24/FE25 implementation and
+  `verified by` rows when implementation lands, and run
+  `tools/docs-lint.py --build-dir build`, `tools/req-map-check.py`,
+  `tools/wiki-lint.py`, and `tools/check-offer-optout.py` on default and
+  flag-built binaries; `tools/doctor.py`/candidate-data checks are unaffected
+  (no candidate data is added); measure `tools/ci-time-budget.sh build` after
+  expanding existing test targets as well as before any new `add_test`
+  registration.
 
 **What remains a maintainer ruling (not decided here):**
 
@@ -1224,8 +1539,32 @@ Record/core changes required (design task does not implement them):
 3. **Requirement text** — unchanged. FE24/FE25 text in `docs/SPEC-FRONTEND.md`
    is not edited; whether a future schema revision should record a list-level
    suppressed-valid event (not required by FE25's "each candidate it offers") is
-   a separate schema/task decision if measurement wants it.
+   a separate schema/task decision conditional on a maintainer ruling if
+   measurement wants it.
 4. **Optional `ph` / `candidate_prev_word`** — omitted here as optional; a later
    append-only design can expose it if evaluation needs preceding-word hashes.
 5. **Radius-2 idle search and boundary-inserted shapes** — unchanged open items
    from DESIGN-CANDIDATE-MODEL §8; #467 adds no live path.
+6. **Calibration / key-recency provider formulas** — state calibration weights
+   and live key recency are stored/queryable, but mapping them to
+   score-scale/margin-offset or a rare-key multiplier is deferred to #464/#308
+   (implementation defaults 1.0/0.0 and multiplier 1.0 until ruled).
+   `FE25-INGEST` follow-up ownership (engine state/provider vs per-key live
+   update wiring) is to be assigned; closed #428 is not reopened.
+
+## Design validation response (2026-12-20, issue #467; revision after fbbc520 validation)
+
+All seven blocking items are resolved in the two design documents; no item is
+disputed. Core-side changes are in `docs/DESIGN-CANDIDATE-MODEL.md` §11 (and its
+§12 response); record-side changes are above.
+
+| validation item | resolution |
+|---|---|
+| **BLOCKING 1 — Backspace delete-all / accessor reliability** | `DESIGN-CANDIDATE-MODEL.md` §11.1/§11.3 now define the whole-layer clear when the whole composing word is empty (word mode `word_clear`+raw `keys_clear`+`keys_unreliable=false`+`pending_restore=false`+candidate prefix/nwkeys/keys_bad+judged reset; empty-prefix syllable mode prefix/preedit/candidate state), make `typed_key_count` 0 on either `keys_bad` or `keys_unreliable`, and add delete-all → new-word typo correction + valid FE25 record tests in both modes; `offer` §467.2/§467.4 point to it. |
+| **BLOCKING 2 — snapshot lifetime contradiction** | Added append-only `hunmin_buffered_preedit_candidate_typed_word_copy` (exact size query/cap/return contract) in §11.1; final-word "snapshot" is explicitly a caller-owned copy valid after mutation, with no fixed max (`word_cap=0` allowed), and all capture-table rows use it; ownership/lifetime text rewritten. |
+| **BLOCKING 3 — NF implementation home/linkage** | §467.1 pins the single C source `frontends/common/offer/offer_nf.{h,c}` compiled into every target that compiles offer code (shipped frontends + vector/ring/hook/frontend tests; no libhunmin link), Kotlin mirror in `OfferRecordWriter`, core `hunmin_text_precompose` pinned equal via shared `nf_vectors` asserted by both `offer-record-vector` and `candidate-model-test`, and raw `hmac_vectors`/`hmac_raw_vectors` semantics unchanged. |
+| **BLOCKING 4 — `ei=255` sentinel collision** | §467.1 explicitly enforces `ei=255` iff `eu=none` (with `eu!=none`: `0<=ei<=min(ew,254)`, `ei==ew` only omission/doubling with `ew<=254`), rejects `ei=255, ew=255, eu=key`, defines the `cause=unknown, eu=none` fallback for unrepresentable end positions, and adds negative vector `omission-ei-255` in C/Python/Kotlin. |
+| **BLOCKING 5 — RETYPED same-word cross-domain bug** | §467.2 defines the fix: compare `offer_hash_prefix(key, NF(final_word)) == th` before storing word-domain `fh`; applies to C `offer_ring_settle`/`round_boundary` and Kotlin `settle`/`roundBoundary`; `offer_validate_record`'s `fh==th` string test is documented as structural only; direct same-word `settle(RETYPED)` negative and `round_boundary(same)->dismissed` tests in both writers. |
+| **BLOCKING 6 — missing #463 timestamped shared-writer API** | §467.2 adds exact C `_at` signatures (`write_at`, `select_at`, `round_boundary_at`, `session_end_at`, `session_enter_secure_at`, `set_enabled_at`, `reset_at`, epoch getter, `write_result`) and Kotlin signatures (`write(input,offerUs,wallMs)`, `select(seq,sdMs,eventUs)`, `roundBoundary(finalWord,eventUs)`, `setSecureField/setEnabled/shutdown/reset(eventUs)`, `WriteResult.epoch`), explicit µs/wall/floor rules, pending `offer_us` storage/fallback, legacy wrappers, FIFO `RoundHandle` resolution/epoch rules, and queued-tap/delay/reset-race tests. |
+| **BLOCKING 7 — ingest/provider record/ABI/Android gaps** | §467.3 now reuses the existing `hunmin_offer_record` (incl. `seq`) extracted to `libhunmin/include/hunmin_offer_types.h`, makes `hunmin_offer_ingest_round` take that array matching merged sink/state, defines durable commit+failure retry/idempotency, concrete ABI plan (`symbols.txt` unchanged OFF, `symbols-offer.txt` + `abi-offer` ON), Android build flag/separate output/JNI/sink wiring, and provider mapping/deferrals (`word_id→lexicon NFC word→HMAC`; MRU reverse map; calibration and key recency explicitly deferred with owner/formula ruling #464/#308 and live-key follow-up); owner issue `FE25-INGEST` named since #428 is closed. |
+| **Non-blocking corrections** | Corrected `gm` cross-ref and removed duplicate fixture instructions (existing gm rows stay; producer mapping tests added); cleaned stale ring prose and §5 total (1,580,064/schema 2); added explicit old-schema drop path and reader/meta schema/dropped fields; updated Kotlin/C lifecycle test expectations and newer-schema fixture 2→3; ABI symbols inserted in sorted position; named owner issues and REQ-MAP/docs-lint/wiki-lint/opt-out/budget/doctor steps; added schema/ring constant parity checks; stated Latin-mode accessor behavior, slots 40/42 unreachable; fixed stale timestamp/backspace cross-refs. |
