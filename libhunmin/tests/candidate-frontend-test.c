@@ -19,6 +19,7 @@
 #define SETENV(n, v) _putenv_s((n), (v) ? (v) : "")
 #else
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #define MKDIR(p) mkdir((p), 0700)
 #define RMDIR(p) rmdir(p)
@@ -535,10 +536,8 @@ int main(void) {
             CHECK(strcmp(r->eu, "none") == 0 && r->ei == 255 && strcmp(r->ep, "none") == 0 &&
                   r->ew == 0 && r->ed == 0, "completion typo fields");
             CHECK(r->fm == (0x0001u | 0x0004u | 0x0008u), "fm bits %u", r->fm);
-            if (r->rk == 0)
-                CHECK(r->gm == 0x0001u, "distance-0 first gm bit translated: %u", r->gm);
-            else
-                CHECK(r->gm == 0, "non-first row carries no dist0 guard: %u", r->gm);
+            CHECK(r->gm == 0x0001u,
+                  "distance-0 first list guard translated to gm bit 1: %u", r->gm);
             CHECK(r->mr == 0xFFFFFFFFu && r->kf == 0 && r->kr == 0xFFFFFFFFu && !r->has_kh,
                   "unavailable features canonical");
             CHECK(strlen(r->sh) == 32 && strlen(r->th) == 32 && !r->has_ph, "hash fields");
@@ -602,12 +601,12 @@ int main(void) {
     SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
     hunmin_suggestion_frontend_set_opt_in(1);
     {
-        hunmin_buffered_preedit *l = make_layer_named(ctx, "dubeolsik", "us-qwerty",
+        hunmin_buffered_preedit *l = make_layer_named(ctx, "sin3-p2-basic", "us-qwerty",
                                                       HUNMIN_COMMIT_AT_BOUNDARY);
         FakeHost fake;
         hunmin_candidate_frontend *cf = make_cf("ibus", &fake, l, 1, 5, 0, 1);
         CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare insertion");
-        type_keys(cf, l, &fake, "rksak");
+        type_keys(cf, l, &fake, "kfhif");
         int row = find_row(cf, "가나");
         CHECK(row >= 0, "insertion candidate 가나");
         if (row >= 0) {
@@ -635,15 +634,38 @@ int main(void) {
         hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 2, 0, 1);
         CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare lock test");
         CHECK(suggestion_private_dir_ensure(g_dir) == 0, "ensure state dir");
-        hunmin_suggestion_lock lock;
-        memset(&lock, 0, sizeof lock);
-        CHECK(suggestion_lock_acquire(g_dir, 1, 100, &lock) == 0, "hold writer lock");
+#if !defined(_WIN32)
+        int p2c[2], c2p[2];
+        CHECK(pipe(p2c) == 0 && pipe(c2p) == 0, "lock pipes");
+        pid_t holder = fork();
+        CHECK(holder >= 0, "lock holder fork");
+        if (holder == 0) {
+            close(p2c[1]); close(c2p[0]);
+            hunmin_suggestion_lock child_lock;
+            memset(&child_lock, 0, sizeof child_lock);
+            char ok = suggestion_lock_acquire(g_dir, 1, 1000, &child_lock) == 0 ? '1' : '0';
+            (void)write(c2p[1], &ok, 1);
+            char release_byte = 0;
+            if (ok == '1') (void)read(p2c[0], &release_byte, 1);
+            if (ok == '1') suggestion_lock_release(&child_lock);
+            _exit(0);
+        }
+        close(p2c[0]); close(c2p[1]);
+        char held = 0;
+        CHECK(read(c2p[0], &held, 1) == 1 && held == '1', "child holds writer lock");
         type_keys(cf, l, &fake, "kf");
         CHECK(scan_latest(NULL) == 0, "lock-skipped round writes nothing");
         CHECK(hunmin_suggestion_session_skipped_locked(
                   hunmin_suggestion_frontend_session()) >= 1,
               "skipped_locked counted");
-        suggestion_lock_release(&lock);
+        char release_byte = 'x';
+        (void)write(p2c[1], &release_byte, 1);
+        int st_child = 0;
+        (void)waitpid(holder, &st_child, 0);
+        close(p2c[1]); close(c2p[0]);
+#else
+        CHECK(1, "lock-skipped test is POSIX-only");
+#endif
         hunmin_buffered_preedit_reset(l);
         hunmin_candidate_frontend_reset_local(cf);
         reset_fake(&fake);

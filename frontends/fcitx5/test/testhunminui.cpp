@@ -887,6 +887,9 @@ void scheduleEvent(Instance *instance) {
             tap(hrUuid, Key("f"));
             FCITX_ASSERT(panelOf(hrIc).toString() == "\uac00")
                 << "stale conversion surfaced after reset";
+            tap(hrUuid, Key("BackSpace"));
+            tap(hrUuid, Key("BackSpace"));
+            FCITX_ASSERT(panelOf(hrIc).toString().empty());
         }
 
         /* M2: a failed layer rebuild leaves no dangling shared-view layer
@@ -928,6 +931,8 @@ void scheduleEvent(Instance *instance) {
             tap(m2Uuid, Key("BackSpace"));
             tap(m2Uuid, Key("k"));
             FCITX_ASSERT(panelOf(m2Ic).toString() == "\u3131");
+            tap(m2Uuid, Key("BackSpace"));
+            FCITX_ASSERT(panelOf(m2Ic).toString().empty());
         }
 
         instance->deactivate();
