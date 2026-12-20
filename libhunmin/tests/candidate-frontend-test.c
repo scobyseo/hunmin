@@ -33,7 +33,7 @@
 #include "suggestion_nf.h"
 #include "suggestion_ring.h"
 #include "suggestion_schema.h"
-#include "../common/session/hunmin_session.h"
+#include "hunmin_session.h"
 
 static int fails = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { \
