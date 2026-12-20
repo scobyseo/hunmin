@@ -13,21 +13,11 @@
 #include "settings_private.h"
 
 int hunmin_ibus_settings_apply(hunmin_ibus_settings *s, struct hunmin_state *state) {
-    if (!s || !s->gs || !state) return 0;
-    return hunmin_ibus_store_apply(s, state);
+    return (s && s->gs && state) ? hunmin_ibus_store_apply(s, state) : 0;
 }
-
-bool hunmin_ibus_settings_offer_record(const hunmin_ibus_settings *s) {
-    return s && s->offer_record;
-}
-
-guint32 hunmin_ibus_settings_offer_reset_nonce(const hunmin_ibus_settings *s) {
-    return s ? s->offer_reset_nonce : 0;
-}
-
-IBusHotkeyProfile *hunmin_ibus_settings_keys(const hunmin_ibus_settings *s) {
-    return s ? s->keys : NULL;
-}
+bool hunmin_ibus_settings_offer_record(const hunmin_ibus_settings *s) { return s && s->offer_record; }
+guint32 hunmin_ibus_settings_offer_reset_nonce(const hunmin_ibus_settings *s) { return s ? s->offer_reset_nonce : 0; }
+IBusHotkeyProfile *hunmin_ibus_settings_keys(const hunmin_ibus_settings *s) { return s ? s->keys : NULL; }
 
 bool hunmin_ibus_settings_is_language_key(const hunmin_ibus_settings *s, guint keyval,
                                           guint state) {
@@ -40,7 +30,6 @@ bool hunmin_ibus_settings_is_language_key(const hunmin_ibus_settings *s, guint k
 const char *hunmin_ibus_settings_rejected(const hunmin_ibus_settings *s) {
     return (s && s->rejected) ? s->rejected : "";
 }
-
 int hunmin_ibus_settings_rejected_count(const hunmin_ibus_settings *s) {
     return s ? s->rejected_count : 0;
 }

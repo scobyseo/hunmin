@@ -122,6 +122,9 @@ void hunmin_candidate_frontend_suspend(hunmin_candidate_frontend *cf, int suspen
 void hunmin_candidate_frontend_clear_local(hunmin_candidate_frontend *cf);
 /* Reset/suspend helper for adapter reset/rebuild paths. */
 void hunmin_candidate_frontend_reset_local(hunmin_candidate_frontend *cf);
+/* Settle/close candidate state before a layer rebuild (layout/policy/config).
+ * Call after finishing an active Hanja conversion; clears suspend and view. */
+void hunmin_candidate_frontend_layer_rebuild(hunmin_candidate_frontend *cf);
 
 /* Process-level coordination (registry of every live frontend state). */
 /* Recompute opt-in under the env/stored truth table; a live ON->OFF transition

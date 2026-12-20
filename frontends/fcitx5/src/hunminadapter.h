@@ -64,7 +64,6 @@ public:
 
     HunminState *state(InputContext *ic);
     /* Off-key-path warm probe for the resolved layout pair (#462 §4.1). */
-    bool warmCandidates(const std::string &layout);
 
     hunmin_ctx *ctx() const { return ctx_; }
     auto &config() { return config_; }
@@ -95,7 +94,7 @@ private:
      * reload; see refreshAutoswitchRow(). */
     unsigned autoswitchChord_ = HUNMIN_MOD_CTRL;
     bool autoswitchDataPresent_ = false;
-    void applyCandidateSettings();
+    bool warmCandidates(const std::string &layout); void applyCandidateSettings();
 };
 
 class HunminAdapterFactory : public AddonFactory {

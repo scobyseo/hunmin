@@ -605,6 +605,20 @@ void hunmin_candidate_frontend_reset_local(hunmin_candidate_frontend *cf) {
     if (cf->layer) hunmin_buffered_preedit_candidate_suspend(cf->layer, 0);
 }
 
+void hunmin_candidate_frontend_layer_rebuild(hunmin_candidate_frontend *cf) {
+    if (!cf || !cf->layer) return;
+    if (cf->view.owner == HUNMIN_CANDIDATE_OWNER_HANJA) {
+        hunmin_candidate_frontend_suspend(cf, 0);
+        view_clear_notify(cf);
+        return;
+    }
+    if (cf->round.open) {
+        const char *observed = hunmin_buffered_preedit_candidate_typed_word(cf->layer);
+        record_round_boundary(cf, observed);
+    }
+    view_clear_notify(cf);
+}
+
 void hunmin_candidate_frontend_after_feed(hunmin_candidate_frontend *cf,
                                           const char *observed_final_word,
                                           int word_ended, int mode_changed) {

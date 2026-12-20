@@ -261,37 +261,19 @@ private:
 class HunminState : public InputContextProperty {
 public:
     HunminState(HunminAdapter *engine, InputContext *ic) : engine_(engine), ic_(ic) {
-        hunmin_candidate_host host{};
-        host.user = this;
-        host.deliver = candDeliver;
-        host.window_changed = candWindowChanged;
-        host.hanja_is_conversion_active = candHanjaActive;
-        host.hanja_commit_row = candHanjaCommit;
-        host.hanja_step = candHanjaStep;
-        host.hanja_finish = candHanjaFinish;
-        host.hanja_close = candHanjaClose;
-        host.hanja_open = candHanjaOpen;
-        host.page_size = 10;
+        hunmin_candidate_host host = {this, candDeliver, candWindowChanged, candHanjaActive,
+            candHanjaCommit, candHanjaStep, candHanjaFinish, candHanjaClose, candHanjaOpen, 10};
         cand_ = hunmin_candidate_frontend_new("fcitx5", &host);
     }
 
     ~HunminState() override {
-        hunmin_candidate_frontend_free(cand_);
-        cand_ = nullptr;
-        if (preedit_) {
-            hunmin_buffered_preedit_free(preedit_);
-        }
+        hunmin_candidate_frontend_free(cand_); cand_ = nullptr;
+        if (preedit_) hunmin_buffered_preedit_free(preedit_);
         hunmin_conversion_free(conversion_);
     }
 
-    bool candidateViewActive() const {
-        return hunmin_candidate_view_count(hunmin_candidate_frontend_view(cand_)) > 0;
-    }
-
-    int fillSuggestionRows(int n) {
-        return hunmin_candidate_frontend_fill_suggest_rows(cand_, engine_->ctx(), n, 1);
-    }
-
+    bool candidateViewActive() const { return hunmin_candidate_view_count(hunmin_candidate_frontend_view(cand_)) > 0; }
+    int fillSuggestionRows(int n) { return hunmin_candidate_frontend_fill_suggest_rows(cand_, engine_->ctx(), n, 1); }
     void candidateWindowChanged(int open) {
         if (!open) {
             candidateReverse_ = false;
@@ -301,56 +283,39 @@ public:
         }
         const auto *v = hunmin_candidate_frontend_view(cand_);
         const int target = hunmin_candidate_view_cursor(v);
-        auto cur = ic_->inputPanel().candidateList();
-        if (cur && cur->size() == hunmin_candidate_view_count(v)) {
+        if (auto cur = ic_->inputPanel().candidateList(); cur && cur->size() == hunmin_candidate_view_count(v)) {
             if (auto *m = cur->toCursorMovable()) {
                 while (cur->cursorIndex() < target) m->nextCandidate();
                 while (cur->cursorIndex() > target) m->prevCandidate();
-                updateUI();
-                return;
+                updateUI(); return;
             }
         }
-        updateCandidateList();
-        updateUI();
+        updateCandidateList(); updateUI();
     }
-
-    void deliverCandidateCommit(const char *text) {
-        if (text && *text) ic_->commitString(text);
-    }
-
+    void deliverCandidateCommit(const char *text) { if (text && *text) ic_->commitString(text); }
     void applyCandidateConfig() {
         if (!cand_) return;
         const int maxRows = std::max(1, std::min(8, static_cast<int>(*engine_->config().CandidateMax)));
         const int margin = std::max(0, static_cast<int>(*engine_->config().CandidateMinMarginMilli));
         hunmin_candidate_frontend_configure(cand_, *engine_->config().CandidateEnabled ? 1 : 0,
-                                            maxRows, margin,
-                                            *engine_->config().OfferRecord ? 1 : 0);
+                                            maxRows, margin, *engine_->config().OfferRecord ? 1 : 0);
         if (preedit_) {
             hunmin_candidate_frontend_set_latin_layout(cand_, engine_->config().latinLayout->c_str());
             (void)hunmin_candidate_frontend_prepare(cand_);
         }
     }
-
     int commitCandidateRow(int row) {
         const auto *v = hunmin_candidate_frontend_view(cand_);
         if (!v || row < 0 || row >= hunmin_candidate_view_count(v)) return -1;
-        const std::string text(hunmin_candidate_view_text(v, row));
-        const int consumed = hunmin_candidate_view_consumed(v, row);
         candidateStillActive_ = 0;
-        commitCandidate(text, consumed);
+        commitCandidate(std::string(hunmin_candidate_view_text(v, row)), hunmin_candidate_view_consumed(v, row));
         return candidateStillActive_;
     }
-
     int stepHanja(int direction) {
         const int n = hunmin_suggest_step(engine_->ctx(), direction);
-        if (n > 0 && fillSuggestionRows(n) > 0) return 1;
-        return 0;
+        return (n > 0 && fillSuggestionRows(n) > 0) ? 1 : 0;
     }
-
-    void selectRow(int row) {
-        (void)hunmin_candidate_frontend_select_row(cand_, row);
-        updateUI();
-    }
+    void selectRow(int row) { (void)hunmin_candidate_frontend_select_row(cand_, row); updateUI(); }
 
     /* --- Hanja candidates (P3) ---
      *
@@ -372,76 +337,42 @@ public:
         candidateReverse_ = false;
         const std::string shown = precomposed(hunmin_buffered_preedit_display(preedit_));
         if (!shown.empty()) {
-            if (!conversion_) {
-                conversion_ = hunmin_conversion_new(engine_->ctx());
-            }
-            if (!conversion_) {
-                return false;
-            }
-            /* The core owns the FE21 round and its split. */
+            if (!conversion_) conversion_ = hunmin_conversion_new(engine_->ctx());
+            if (!conversion_) return false;
             const int n = hunmin_conversion_begin(conversion_, shown.c_str());
-            if (n <= 0 || fillSuggestionRows(n) <= 0) {
-                return false;
-            }
-            /* Keep the Hangul we looked up: a boundary flush would commit it,
-             * and the window has to stay anchored to the preedit, not to a
-             * committed string. */
+            if (n <= 0 || fillSuggestionRows(n) <= 0) return false;
             candidateSource_ = shown;
             return true;
         }
-        /* FE22: with no composition, a client selection of Hanja converts
-         * back to Hangul. This is the one capability-scoped selection read; a
-         * client that does not advertise SurroundingText (or has no selection)
-         * gets no window and F9 stays the client's key (I9). */
-        if (!ic_->capabilityFlags().test(CapabilityFlag::SurroundingText)) {
-            return false;
-        }
+        /* FE22 reverse selection is capability-gated (I9). */
+        if (!ic_->capabilityFlags().test(CapabilityFlag::SurroundingText)) return false;
         const SurroundingText &sur = ic_->surroundingText();
-        if (!sur.isValid()) {
-            return false;
-        }
+        if (!sur.isValid()) return false;
         const std::string selected = sur.selectedText();
-        if (selected.empty()) {
-            return false;
-        }
+        if (selected.empty()) return false;
         const int n = hunmin_suggest_reverse(engine_->ctx(), selected.c_str());
-        if (n <= 0 || fillSuggestionRows(n) <= 0) {
-            return false;
-        }
+        if (n <= 0 || fillSuggestionRows(n) <= 0) return false;
         candidateReverse_ = true;
         candidateSource_ = selected;
         return true;
     }
-
     void closeCandidates() {
         candidateReverse_ = false;
         candidateSource_.clear();
-        if (conversion_) {
-            hunmin_conversion_cancel(conversion_);
-        }
+        if (conversion_) hunmin_conversion_cancel(conversion_);
         ic_->inputPanel().setCandidateList(nullptr);
     }
-
     void updateCandidateList();
-
     bool candidateActive() const { return hunmin_candidate_frontend_candidates_open(cand_) != 0; }
 
-    /* Commit a chosen Hanja: FE22 reverses a client selection to Hangul;
-     * FE21 converts the span the core reports and re-opens on the remainder. */
     void commitCandidate(const std::string &text, int consumed) {
         candidateStillActive_ = 0;
         if (candidateReverse_) {
-            /* FE22: replace the selected Hanja text with the chosen Hangul
-             * reading. The selection is re-read; a client whose selection moved
-             * or vanished gets no edit rather than an insert at the caret. */
             const SurroundingText &sur = ic_->surroundingText();
             const bool readable = ic_->capabilityFlags().test(CapabilityFlag::SurroundingText) && sur.isValid();
             const std::string selected = readable ? sur.selectedText() : std::string();
-            if (!readable || selected.empty() || selected != candidateSource_) {
-                return;
-            }
-            const unsigned int cursor = sur.cursor();
-            const unsigned int anchor = sur.anchor();
+            if (!readable || selected.empty() || selected != candidateSource_) return;
+            const unsigned int cursor = sur.cursor(), anchor = sur.anchor();
             const unsigned int start = std::min(cursor, anchor);
             const unsigned int count = (cursor > anchor ? cursor - anchor : anchor - cursor);
             const int offset = -static_cast<int>(cursor - start);
@@ -452,65 +383,36 @@ public:
             ic_->commitString(text);
             return;
         }
-        if (!preedit_ || !conversion_) {
-            return;
-        }
+        if (!preedit_ || !conversion_) return;
         const int n = hunmin_conversion_select(conversion_, text.c_str(), consumed);
-        if (n < 0) {
-            return;
-        }
-        if (n == 0) {
-            deliverFinishedConversion();
-            return;
-        }
-        if (fillSuggestionRows(n) <= 0) {
-            return;
-        }
+        if (n < 0) return;
+        if (n == 0) { deliverFinishedConversion(); return; }
+        if (fillSuggestionRows(n) <= 0) return;
         candidateSource_ = precomposed(hunmin_conversion_round(conversion_));
         candidateStillActive_ = 1;
     }
-
-    /* Deliver what the session ended with as one commit, then clear the
-     * layer and the window. */
     void deliverFinishedConversion() {
         const std::string shown = conversionDisplay();
-        if (preedit_) {
-            hunmin_buffered_preedit_reset(preedit_);
-        }
-        if (conversion_) {
-            hunmin_conversion_cancel(conversion_);
-        }
+        if (preedit_) hunmin_buffered_preedit_reset(preedit_);
+        if (conversion_) hunmin_conversion_cancel(conversion_);
         candidateReverse_ = false;
         candidateSource_.clear();
-        if (!shown.empty()) {
-            ic_->commitString(shown.c_str());
-        }
+        if (!shown.empty()) ic_->commitString(shown.c_str());
     }
-
-    /* Escape or a boundary: end the conversion keeping what is shown (FE21). */
     void finishConversion() {
-        if (!preedit_ || !conversionActive()) {
-            return;
-        }
+        if (!preedit_ || !conversionActive()) return;
         hunmin_conversion_finish(conversion_);
         deliverFinishedConversion();
     }
-
-    /* The Hanja key during a conversion: the core undoes every round (FE21). */
     void cancelConversion() {
-        if (conversion_) {
-            hunmin_conversion_cancel(conversion_);
-        }
+        if (conversion_) hunmin_conversion_cancel(conversion_);
         candidateReverse_ = false;
         candidateSource_.clear();
     }
-
     bool conversionActive() const { return conversion_ && hunmin_conversion_active(conversion_); }
-
     std::string conversionDisplay() const {
         return conversion_ ? precomposed(hunmin_conversion_display(conversion_)) : std::string();
     }
-
     const std::string &candidateSource() const { return candidateSource_; }
 
     void keyEvent(const std::string &layout, KeyEvent &keyEvent) {
@@ -558,14 +460,10 @@ public:
             const bool f9Open = conversionActive() || candidateActive();
             (void)f9Open;
 #ifdef HUNMIN_TRACE
-            hunmin_key_event f9Ev{};
-            f9Ev.base = static_cast<uint32_t>(sym);
-            f9Ev.id = HUNMIN_KEY_TEXT;
+            hunmin_key_event f9Ev{}; f9Ev.base = static_cast<uint32_t>(sym); f9Ev.id = HUNMIN_KEY_TEXT;
             traceKey(f9Ev, "", "", f9Open);
 #endif
-            if (hunmin_candidate_frontend_toggle_hanja(cand_)) {
-                keyEvent.filterAndAccept();
-            }
+            if (hunmin_candidate_frontend_toggle_hanja(cand_)) keyEvent.filterAndAccept();
             return;
         }
 
@@ -606,23 +504,18 @@ public:
         hunmin_key_action action = hunmin_buffered_preedit_classify(preedit_, &ev);
         if (action == HUNMIN_KEY_CANDIDATE_SELECT) {
             if (hunmin_candidate_frontend_handle_select_key(cand_)) {
-                updateUI();
-                keyEvent.filterAndAccept();
-                return;
+                updateUI(); keyEvent.filterAndAccept(); return;
             }
             ev.candidates_open = hunmin_candidate_frontend_candidates_open(cand_) ? 1 : 0;
             action = hunmin_buffered_preedit_classify(preedit_, &ev);
         }
-
         if (action == HUNMIN_KEY_CANDIDATE) {
             const int handled = hunmin_candidate_frontend_handle_candidate_key(cand_, &ev);
 #ifdef HUNMIN_TRACE
             traceKey(ev, "", "", handled != 0);
 #endif
             updateUI();
-            if (handled) {
-                keyEvent.filterAndAccept();
-            }
+            if (handled) keyEvent.filterAndAccept();
             return;
         }
 
@@ -634,15 +527,10 @@ public:
 #ifdef HUNMIN_TRACE
             traceKey(ev, "", "", false);
 #endif
-            if (conversionActive()) {
-                finishConversion();
-            }
+            if (conversionActive()) finishConversion();
             hunmin_candidate_frontend_suspend(cand_, 0);
-            const char *observed = hunmin_buffered_preedit_candidate_typed_word(preedit_);
-            hunmin_candidate_frontend_boundary(cand_, observed);
-            flush();
-            updateUI();
-            return;
+            hunmin_candidate_frontend_boundary(cand_, hunmin_buffered_preedit_candidate_typed_word(preedit_));
+            flush(); updateUI(); return;
         }
         /* HUNMIN_KEY_LANGUAGE_TOGGLE is unreachable here: fcitx5 owns its own
          * trigger, so this adapter always reports language_key = 0. 짠4's shared
@@ -652,17 +540,11 @@ public:
         // continues where the user left off instead of being swallowed by an
         // invisible window. A conversion is ended first, keeping what is
         // shown (FE21), so the key acts on text that is actually there.
-        const hunmin_candidate_owner ownerBefore =
-            hunmin_candidate_view_owner(hunmin_candidate_frontend_view(cand_));
-        if (conversionActive()) {
-            finishConversion();
-        }
+        const hunmin_candidate_owner ownerBefore = hunmin_candidate_view_owner(hunmin_candidate_frontend_view(cand_));
+        if (conversionActive()) finishConversion();
         if (ownerBefore == HUNMIN_CANDIDATE_OWNER_HANJA) {
-            hunmin_candidate_frontend_suspend(cand_, 0);
-            hunmin_candidate_frontend_clear_view(cand_);
-        } else {
-            hunmin_candidate_frontend_hide_view(cand_);
-        }
+            hunmin_candidate_frontend_suspend(cand_, 0); hunmin_candidate_frontend_clear_view(cand_);
+        } else hunmin_candidate_frontend_hide_view(cand_);
 
         /* The shared layer owns consumption, commit and preedit for every
          * frontend (docs/DESIGN-FRONTEND.md 짠5); this adapter keeps no buffer
@@ -678,8 +560,7 @@ public:
          * that yields nothing -- measured with `hello` + a switch, the word
          * vanished from the client. Copy first. */
         const std::string rawDelivered = out.commit ? out.commit : "";
-        const std::string justDelivered = precomposed(out.commit);
-        const std::string justComposing = precomposed(out.preedit);
+        const std::string justDelivered = precomposed(out.commit), justComposing = precomposed(out.preedit);
         /* The judgement belongs to the word that just ended: ask before
          * anything else can start the next word. Its text joins the same
          * delivery after the word (ReqMode10: the word is already the judged
@@ -694,8 +575,7 @@ public:
         const char *tw = hunmin_buffered_preedit_candidate_typed_word(preedit_);
         const bool wordEnded = (!tw || !*tw);
         const char *observed = wordEnded ? (rawDelivered.empty() ? "" : rawDelivered.c_str()) : tw;
-        hunmin_candidate_frontend_after_feed(cand_, observed, wordEnded ? 1 : 0,
-                                             langAfter != langBefore);
+        hunmin_candidate_frontend_after_feed(cand_, observed, wordEnded, langAfter != langBefore);
 #ifdef HUNMIN_TRACE
         const std::string delivered = justDelivered + switched;
         traceKey(ev, delivered, justComposing, used);
@@ -794,9 +674,7 @@ public:
     }
 
     void reset() {
-        if (preedit_) {
-            hunmin_buffered_preedit_reset(preedit_);
-        }
+        if (preedit_) hunmin_buffered_preedit_reset(preedit_);
         hunmin_candidate_frontend_reset_local(cand_);
         updateUI();
     }
@@ -804,17 +682,10 @@ public:
     /* FE23 focus change: settle the open round with the observed delivered word,
      * close the view, clear the context ring, then reset the layer. */
     void focusChange() {
-        if (!preedit_) {
-            hunmin_candidate_frontend_reset_local(cand_);
-            updateUI();
-            return;
-        }
-        if (conversionActive()) {
-            finishConversion();
-        }
+        if (!preedit_) { hunmin_candidate_frontend_reset_local(cand_); updateUI(); return; }
+        if (conversionActive()) finishConversion();
         const char *flushed = hunmin_buffered_preedit_commit_word(preedit_);
-        const std::string observed = flushed ? flushed : "";
-        const std::string shown = precomposed(observed.c_str());
+        const std::string observed = flushed ? flushed : "", shown = precomposed(observed.c_str());
         hunmin_candidate_frontend_focus_clear(cand_, observed.c_str());
         if (!shown.empty()) {
 #ifdef HUNMIN_TRACE
@@ -857,18 +728,8 @@ private:
             /* A layer is judged by its layout and policy; when either changes
              * mid-session the shown conversion is delivered before the layer it
              * was over is gone. */
-            const hunmin_candidate_owner ownerBefore =
-                hunmin_candidate_view_owner(hunmin_candidate_frontend_view(cand_));
-            if (conversionActive()) {
-                finishConversion();
-            }
-            if (ownerBefore == HUNMIN_CANDIDATE_OWNER_HANJA) {
-                hunmin_candidate_frontend_suspend(cand_, 0);
-                hunmin_candidate_frontend_clear_view(cand_);
-            } else {
-                const char *observed = hunmin_buffered_preedit_candidate_typed_word(preedit_);
-                hunmin_candidate_frontend_boundary(cand_, observed);
-            }
+            if (conversionActive()) finishConversion();
+            hunmin_candidate_frontend_layer_rebuild(cand_);
             flush();
             hunmin_buffered_preedit_free(preedit_);
             preedit_ = nullptr;
@@ -980,30 +841,14 @@ private:
     hunmin_conversion *conversion_ = nullptr;
 };
 
-static void candDeliver(void *user, const char *text) {
-    static_cast<HunminState *>(user)->deliverCandidateCommit(text);
-}
-static void candWindowChanged(void *user, int open) {
-    static_cast<HunminState *>(user)->candidateWindowChanged(open);
-}
-static int candHanjaActive(void *user) {
-    return static_cast<HunminState *>(user)->conversionActive() ? 1 : 0;
-}
-static int candHanjaCommit(void *user, int row) {
-    return static_cast<HunminState *>(user)->commitCandidateRow(row);
-}
-static int candHanjaStep(void *user, int direction) {
-    return static_cast<HunminState *>(user)->stepHanja(direction);
-}
-static void candHanjaFinish(void *user) {
-    static_cast<HunminState *>(user)->finishConversion();
-}
-static void candHanjaClose(void *user) {
-    static_cast<HunminState *>(user)->cancelConversion();
-}
-static int candHanjaOpen(void *user) {
-    return static_cast<HunminState *>(user)->openCandidates() ? 1 : 0;
-}
+static void candDeliver(void *u, const char *t) { static_cast<HunminState *>(u)->deliverCandidateCommit(t); }
+static void candWindowChanged(void *u, int o) { static_cast<HunminState *>(u)->candidateWindowChanged(o); }
+static int candHanjaActive(void *u) { return static_cast<HunminState *>(u)->conversionActive() ? 1 : 0; }
+static int candHanjaCommit(void *u, int r) { return static_cast<HunminState *>(u)->commitCandidateRow(r); }
+static int candHanjaStep(void *u, int d) { return static_cast<HunminState *>(u)->stepHanja(d); }
+static void candHanjaFinish(void *u) { static_cast<HunminState *>(u)->finishConversion(); }
+static void candHanjaClose(void *u) { static_cast<HunminState *>(u)->cancelConversion(); }
+static int candHanjaOpen(void *u) { return static_cast<HunminState *>(u)->openCandidates() ? 1 : 0; }
 
 HunminCandidateWord::HunminCandidateWord(Text text, Text comment, HunminAdapter *engine, InputContext *ic, std::string hanja, int consumed, int row)
     : CandidateWord(std::move(text)), engine_(engine), ic_(ic), hanja_(std::move(hanja)), consumed_(consumed), row_(row), comment_(std::move(comment)) {
@@ -1045,19 +890,13 @@ constexpr int kMaxCandidatePageSize = 10;
 void HunminState::updateCandidateList() {
     const hunmin_candidate_view *v = hunmin_candidate_frontend_view(cand_);
     const int count = hunmin_candidate_view_count(v);
-    if (count <= 0) {
-        ic_->inputPanel().setCandidateList(nullptr);
-        return;
-    }
+    if (count <= 0) { ic_->inputPanel().setCandidateList(nullptr); return; }
     auto list = std::make_unique<CommonCandidateList>();
     const bool fe24 = hunmin_candidate_view_owner(v) == HUNMIN_CANDIDATE_OWNER_FE24;
     for (int i = 0; i < count; i++) {
-        Text text(hunmin_candidate_view_text(v, i));
-        std::string detail(hunmin_candidate_view_detail(v, i));
-        list->append(std::make_unique<HunminCandidateWord>(
-            text, Text(detail), engine_, ic_,
-            fe24 ? std::string() : std::string(hunmin_candidate_view_text(v, i)),
-            fe24 ? 0 : hunmin_candidate_view_consumed(v, i), i));
+        const char *t = hunmin_candidate_view_text(v, i);
+        list->append(std::make_unique<HunminCandidateWord>(Text(t), Text(hunmin_candidate_view_detail(v, i)),
+            engine_, ic_, fe24 ? std::string() : std::string(t), fe24 ? 0 : hunmin_candidate_view_consumed(v, i), i));
     }
     list->setPageSize(count < kMaxCandidatePageSize ? count : kMaxCandidatePageSize);
     list->setGlobalCursorIndex(hunmin_candidate_view_cursor(v));
@@ -1206,21 +1045,12 @@ bool HunminAdapter::warmCandidates(const std::string &layout) {
     const std::string &target = layout.empty() ? *config_.hangulLayout : layout;
     const int maxRows = std::max(1, std::min(8, static_cast<int>(*config_.CandidateMax)));
     const int margin = std::max(0, static_cast<int>(*config_.CandidateMinMarginMilli));
-    return hunmin_candidate_warm_probe(ctx_, target.c_str(), config_.latinLayout->c_str(),
-                                       maxRows, margin) != 0;
+    return hunmin_candidate_warm_probe(ctx_, target.c_str(), config_.latinLayout->c_str(), maxRows, margin) != 0;
 }
-
 void HunminAdapter::applyCandidateSettings() {
-    if (*config_.OfferReset) {
-        (void)hunmin_candidate_process_reset();
-        config_.OfferReset.setValue(false);
-        safeSaveAsIni(config_, "conf/hunmin.conf");
-    }
+    if (*config_.OfferReset) { (void)hunmin_candidate_process_reset(); config_.OfferReset.setValue(false); safeSaveAsIni(config_, "conf/hunmin.conf"); }
     (void)hunmin_candidate_process_set_opt_in(*config_.OfferRecord ? 1 : 0);
-    instance_->inputContextManager().foreach ([this](InputContext *ic) {
-        if (auto *s = state(ic)) s->applyCandidateConfig();
-        return true;
-    });
+    instance_->inputContextManager().foreach ([this](InputContext *ic) { if (auto *s = state(ic)) s->applyCandidateConfig(); return true; });
     HUNMIN_FCITX_SUGGESTION_TIMER_SYNC(instance_, hunmin_suggestion_frontend_enabled());
     (void)warmCandidates("");
 }
