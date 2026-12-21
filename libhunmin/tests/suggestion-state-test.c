@@ -13,6 +13,7 @@
 
 #if defined(_WIN32)
 #include <direct.h>
+#include <process.h>
 #else
 #include <sys/stat.h>
 #include <unistd.h>
@@ -58,8 +59,13 @@ static void remove_file_in(const char *dir, const char *name) {
 }
 static const char *new_dir(void) {
     static char buf[1024];
-    snprintf(buf, sizeof buf, "%s/hunmin-state-test-%lu-%lu", tmp_base(),
-             (unsigned long)g_counter++, (unsigned long)time(NULL));
+#if defined(_WIN32)
+    int pid = _getpid();
+#else
+    int pid = (int)getpid();
+#endif
+    snprintf(buf, sizeof buf, "%s/hunmin-state-test-%lu-%lu-%d", tmp_base(),
+             (unsigned long)g_counter++, (unsigned long)time(NULL), pid);
     mkdir_one(buf);
     if (g_ndirs < 16) snprintf(g_dirs[g_ndirs++], 1024, "%s", buf);
     return buf;
@@ -464,8 +470,8 @@ static void test_rollback_and_auto_rollback(void) {
     uint32_t d = 0, k = 0, u = 0, dis = 0, re = 0;
     suggestion_state_window_counts(st, &d, &k, &u, &dis, &re);
     CHECK(d == 0, "automatic rollback cleared the window");
-    CHECK(suggestion_state_consumed_seq(st) == 1,
-          "rolled-back consumed_seq %llu",
+    CHECK(suggestion_state_consumed_seq(st) == 52,
+          "rolled-back consumed_seq preserved %llu",
           (unsigned long long)suggestion_state_consumed_seq(st));
     /* A fresh full window + minimum sample permits a second automatic cycle;
      * the latch records that automatic rollback has been used. */
@@ -533,10 +539,11 @@ static void test_rollback_and_auto_rollback(void) {
     }
     CHECK(suggestion_state_commit(st, 0) == 0, "no-prev auto commit");
     CHECK(suggestion_state_rollback_latch(st) == 1 &&
-              suggestion_state_consumed_seq(st) == 0 &&
+              suggestion_state_consumed_seq(st) == 51 &&
               suggestion_state_word_event_seq(st) == 0 &&
               suggestion_state_key_press_seq(st) == 0,
-          "no-previous auto rollback reset sequences");
+          "no-previous auto rollback preserved consumed_seq, reset sequences (%llu)",
+          (unsigned long long)suggestion_state_consumed_seq(st));
     suggestion_state_free(st);
 }
 
@@ -625,8 +632,10 @@ static void test_caps_eviction_and_keys(void) {
     /* keys table cap 256 + live recency persisted on commit */
     for (int i = 0; i < SUGGESTION_STATE_KEYS + 1; i++) {
         char lay[32];
+        uint8_t d16[16];
         snprintf(lay, sizeof lay, "layout-%03d", i);
-        CHECK(suggestion_state_live_key(st, lay, (uint16_t)i) == 0, "live key");
+        suggestion_hmac16(key, "suggestion1:layout", lay, strlen(lay), d16);
+        CHECK(suggestion_state_live_key(st, d16, (uint16_t)i) == 0, "live key");
     }
     CHECK(suggestion_state_key_press_seq(st) == SUGGESTION_STATE_KEYS + 1,
           "key_press_seq increments per key");
@@ -703,8 +712,8 @@ static void test_invalid_newer_key_model_corrupt(void) {
               "key mismatch starts fresh");
         CHECK(file_size_path(dir, "suggestion-state-a") < 0 &&
                   file_size_path(dir, "suggestion-state-b") < 0 &&
-                  file_size_path(dir, "suggestion-ring") < 0,
-              "key mismatch discarded snapshots and ring");
+                  file_size_path(dir, "suggestion-ring") > 0,
+              "key mismatch discarded state snapshots only, ring retained");
         suggestion_state_free(st);
     }
     /* model digest mismatch: replace both with one fresh snapshot */
@@ -941,6 +950,51 @@ static void test_mru_enumeration_latency_and_snapshot(void) {
     suggestion_state_free(st);
 }
 
+
+static void test_rollback_preserves_anchor_at_advanced_wall(void) {
+    const char *dir = new_dir();
+    uint8_t key[32];
+    for (int i = 0; i < 32; i++) key[i] = (uint8_t)(i + 21);
+    suggestion_state *st = suggestion_state_new(dir, key, "m1");
+    CHECK(st != NULL, "rollback anchor state new");
+    CHECK(suggestion_state_load(st, 1000) == HUNMIN_SUGGESTION_STATE_FRESH,
+          "rollback anchor fresh");
+    uint8_t hA[16];
+    hash_bytes(hA, 0xA1);
+    hunmin_suggestion_record r;
+    char hex[33];
+    hex_fill(hex, 0xA1);
+    make_rec(&r, 1, "kept", 0, 0, 0);
+    memcpy(r.sh, hex, 33);
+    memcpy(r.th, hex, 33);
+    CHECK(suggestion_state_ingest_round(st, &r, 1) == 0, "anchor kept A");
+    CHECK(suggestion_state_commit(st, 1000) == 0, "anchor v1 at 1000");
+    /* v2 at 2000 has a different table (and a later anchor). */
+    make_rec(&r, 2, "dismissed", 0xA2, 0, 0);
+    CHECK(suggestion_state_ingest_round(st, &r, 1) == 0, "anchor dismissed B");
+    CHECK(suggestion_state_commit(st, 2000) == 0, "anchor v2 at 2000");
+    uint64_t week = 7ull * 24ull * 3600ull * 1000ull;
+    CHECK(suggestion_state_manual_rollback(st, 1000 + week) == 0,
+          "anchor manual rollback at +7d");
+    CHECK(suggestion_state_updated_wall_ms(st) == 1000,
+          "rollback restores previous anchor, got %llu",
+          (unsigned long long)suggestion_state_updated_wall_ms(st));
+    int pr = 0; uint32_t age = 0;
+    int32_t at_now = suggestion_state_word_weight(st, hA, 1000 + week, &pr, &age);
+    CHECK(pr && at_now >= 32766 && at_now <= 32770,
+          "restored weight decays from restored anchor to query wall: %d", at_now);
+    CHECK(suggestion_state_word_weight(st, hA, 1000, &pr, &age) == 65536,
+          "restored weight at its anchor is undecayed");
+    /* A commit at the advanced wall preserves decay continuity. */
+    CHECK(suggestion_state_commit(st, 1000 + week) == 0, "anchor commit at +7d");
+    CHECK(suggestion_state_updated_wall_ms(st) == 1000 + week,
+          "next commit advances anchor");
+    int32_t after = suggestion_state_word_weight(st, hA, 1000 + week, &pr, &age);
+    CHECK(after == at_now, "commit did not double-decay restored word: %d/%d",
+          after, at_now);
+    suggestion_state_free(st);
+}
+
 int main(void) {
     test_layout_and_no_raw_text();
     test_ingest_labels_and_window();
@@ -950,6 +1004,7 @@ int main(void) {
     test_invalid_newer_key_model_corrupt();
     test_insertion_calibration_and_mru_enumeration();
     test_mru_enumeration_latency_and_snapshot();
+    test_rollback_preserves_anchor_at_advanced_wall();
     cleanup_dirs();
     if (fails) {
         fprintf(stderr, "suggestion-state-test: %d failure(s)\n", fails);

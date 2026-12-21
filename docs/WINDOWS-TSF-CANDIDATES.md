@@ -125,15 +125,25 @@ obtains from the shared caret-rect fetch (the same `GetTextExt` edit session
 + `GUITHREADINFO` caret fallback the overlay uses — extracted into
 `AcquireCaretRect` for both windows to share). Font follows the host window
 (richedit selection face → `WM_GETFONT` → default GUI font), DPI-aware
-creation like the overlay. Mouse selection, rotate-on-overflow, in-window
-scrolling are NOT in this cut — polish for a later pass, named here so the
-absence reads as deliberate rather than forgotten.
+creation like the overlay. The window proc is installed by subclassing the
+STATIC window and tracks the row geometry; FE24 (#461) opts in a row-click
+callback for suggestion acceptance only (Hanja keeps keyboard-only selection —
+`docs/DESIGN-TSF-CANDIDATE.md` §2.1). Rotate-on-overflow and in-window
+scrolling remain absent — polish for a later pass, named here so the absence
+reads as deliberate rather than forgotten.
+
+For FE24 (#461) the same surface also presents suggestion rows from the shared
+candidate model with separate Hanja/suggestion state; the design and record
+contract are `docs/DESIGN-TSF-CANDIDATE.md`.
 
 Out of the mock harness's scope deliberately: `mock-tsf.h` offers the
 harness no screen geometry (`GetTextExt` fails; a console process has no
-caret), so the popup takes the hide path and window code is never exercised
-in tier F1 — the same seam that keeps the overlay window out of the trace
-runs. Everything state-machine-shaped IS exercised: see `tsf-candidate-test`.
+caret), so `UpdateCandidateWindow` takes the hide path and the flow's popup updates
+are never exercised in tier F1 — the same seam that keeps the overlay window out
+of the trace runs. The direct `HunminCandWindow` Show/click test exercises the
+installed window proc and row geometry without the mock caret; everything
+state-machine-shaped IS exercised: see `tsf-candidate-test` and
+`tsf-suggestion-test`.
 
 ## The edit-mode half
 
@@ -150,17 +160,23 @@ happy path is the app's.
 ## Verification
 
 ```sh
-cmake --build <tsf-build-dir> --target tsf-candidate-test tsf-trace-emit
+cmake --build <tsf-build-dir> --target tsf-test tsf-trace-emit
 ctest --test-dir frontends/tsf/build-msvc -L tier-F1 --output-on-failure
 # device-bound (needs a live TIP; see tests/manual-checklists/tsf-hanja-candidates.md):
 # select Hunmin, type 안녕 (dkssud), press the Hanja key, pick a candidate.
 ```
 
-`tsf-candidate-test` asserts (engine-measured anchors): open state and
-count, test-phase consumption, Return/digit commit inserting the exact
-candidate text once, cursor motion + clamps, paging, zero-candidate
+The `tsf-test` `CandidateTest` group asserts (engine-measured anchors): open
+state and count, test-phase consumption, Return/digit commit inserting the
+exact candidate text once, cursor motion + clamps, paging, zero-candidate
 pass-through in both phases, dead-digit fall-through with the one boundary
-insert, Esc close, toggle close, and the backspace edit walk.
+insert, Esc close, toggle close, and the backspace edit walk. The
+`SuggestionTest` group (FE24/FE25, #461) asserts completion/correction
+presentation, row-click acceptance and window geometry, Hanja coexistence and
+key precedence, FE18/FE23/FE5 boundaries and context-ring retention, delivery
+and cancellation outcomes, real autoswitch/`ToggleModeCore` ordering, and the
+opt-in record/latency log (default and `HUNMIN_SUGGESTION_RECORD=ON builds;
+see `docs/DESIGN-TSF-CANDIDATE.md` §7.2).
 
 ## Provenance and scope
 

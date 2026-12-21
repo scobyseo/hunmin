@@ -1,16 +1,17 @@
 /*
  * SPDX-License-Identifier: LGPL-2.1-or-later
  *
- * SuggestionRecordSession — the flag-gated implementation of the service-facing
- * SuggestionRecordIntegration (#463 §5.1/§5.4): one writer, one FIFO queue and
- * one single-thread executor owned by the session. The generated wiring
- * constructs this only when HUNMIN_SUGGESTION_RECORD is ON; default builds
- * carry neither this class nor its markers.
+ * SuggestionRecordSession - flag-gated writer/executor/native-handle wiring for
+ * FE25 ingest (docs/DESIGN-SUGGESTION-RECORD.md FE25-INGEST-SINK /
+ * FE25-INGEST-FRONTEND-CONTRACT / #468). One writer, one FIFO executor and one
+ * native ingest handle; sink callbacks run synchronously on the executor
+ * (never a nested submission), the main thread detaches layers before the
+ * executor frees the handle and the vault retires the key.
  */
 package org.hunmin.ime
 
 import java.io.File
-import java.util.concurrent.Callable
+import java.util.Collections
 import java.util.concurrent.Executors
 
 internal class SuggestionRecordSession(
@@ -18,121 +19,200 @@ internal class SuggestionRecordSession(
     enabled: Boolean,
     private val installIngestSink: Boolean = true,
 ) : SuggestionRecordIntegration {
-    private val writer = SuggestionRecordWriter(dir, false)
-    private val queue = SuggestionCommandQueue(writer)
-    private var closed = false
-    private val ingestExecutor = Executors.newSingleThreadExecutor()
-    private val ingestHandle = LongArray(1)
-    private var ingestModel = ""
 
-    private val ingestSink: (List<SuggestionRecord>) -> Boolean = { records ->
-        val task = Callable<Boolean> {
-            val model = ingestModelVersion(records)
-            if (model.isEmpty()) return@Callable false
-            if (ingestHandle[0] != 0L && ingestModel != model) {
-                SuggestionIngestJni.free(ingestHandle[0])
-                ingestHandle[0] = 0L
-            }
-            if (ingestHandle[0] == 0L) {
-                val key = writer.keyForIngest() ?: return@Callable false
-                try {
-                    ingestHandle[0] = SuggestionIngestJni.open(dir.absolutePath, model, key)
-                } finally {
-                    key.fill(0)
-                }
-                if (ingestHandle[0] == 0L) return@Callable false
-                if (SuggestionIngestJni.load(ingestHandle[0], System.currentTimeMillis().toULong()) < 0)
-                    return@Callable false
-                ingestModel = model
-            }
-            if (SuggestionIngestJni.round(ingestHandle[0], records.toTypedArray()) != 0)
-                return@Callable false
-            SuggestionIngestJni.commit(ingestHandle[0], System.currentTimeMillis().toULong()) == 0
+    private val writer = SuggestionRecordWriter(dir, false)
+    @Volatile private var closed = false
+    private val executor = Executors.newSingleThreadExecutor()
+    private val handleLock = Any()
+    private var nativeHandle: Long = 0L
+    private var handleModel: String? = null
+    private val layers: MutableSet<Long> = Collections.synchronizedSet(HashSet())
+
+    private fun nowMs(): ULong = System.currentTimeMillis().toULong()
+    private fun nowUs(): ULong = try {
+        TraceSession.nowUs().coerceAtLeast(0L).toULong()
+    } catch (_: Exception) { 0UL }
+
+    private fun ensureHandle(model: String? = null): Long = synchronized(handleLock) {
+        if (nativeHandle == 0L) {
+            val base = model ?: writer.lastBaseModel
+            nativeHandle = SuggestionIngestJni.open(
+                dir.absolutePath, base, writer.vault,
+            )
+            handleModel = base
         }
-        try {
-            ingestExecutor.submit(task).get()
-        } catch (e: Exception) {
-            false
+        nativeHandle
+    }
+
+    private fun freeHandle() = synchronized(handleLock) {
+        if (nativeHandle != 0L) {
+            SuggestionIngestJni.free(nativeHandle)
+            nativeHandle = 0L
+            handleModel = null
         }
     }
+
+    private val nativeSink = object : SuggestionIngestSink {
+        override fun begin(): Int {
+            val h = ensureHandle(writer.lastBaseModel)
+            if (h == 0L) return SuggestionIngestResult.RETRY
+            return SuggestionIngestJni.begin(h)
+        }
+        override fun round(records: List<SuggestionRecord>): Int {
+            val h = ensureHandle(writer.lastBaseModel)
+            if (h == 0L) return SuggestionIngestResult.RETRY
+            return SuggestionIngestJni.round(h, records.toTypedArray())
+        }
+        override fun finish(): Int {
+            val h = ensureHandle(writer.lastBaseModel)
+            if (h == 0L) return SuggestionIngestResult.RETRY
+            return SuggestionIngestJni.finish(h, nowMs())
+        }
+        override fun flush(): Int {
+            val h = ensureHandle(writer.lastBaseModel)
+            if (h == 0L) return SuggestionIngestResult.RETRY
+            return SuggestionIngestJni.flushState(h, nowMs())
+        }
+    }
+
+    private val queue = SuggestionCommandQueue(
+        writer, executor,
+        afterReset = { freeHandle() },
+        afterDisable = { freeHandle() },
+        afterShutdown = { freeHandle() },
+    )
 
     init {
-        if (installIngestSink) writer.setSink(ingestSink)
-        if (enabled) {
-            TraceSession.begin()
-            queue.setEnabled(true, TraceSession.nowUs().coerceAtLeast(0L).toULong())
-        }
+        if (installIngestSink) writer.setSink(nativeSink)
+        if (enabled) queue.setEnabled(true, nowUs())
     }
 
-    override fun offerRound(round: CandidateOfferRound, offerUs: ULong, wallMs: ULong): RoundHandle? {
+    /** Synchronous #463 offer contract: map the engine round and enqueue the
+     *  writer commands immediately, returning its handle before any I/O. */
+    override fun offerRound(
+        round: CandidateOfferRound, offerUs: ULong, wallMs: ULong,
+    ): RoundHandle? {
         if (closed) return null
         val mapped = SuggestionMapping.mapRound(round)
         if (mapped.diagnostics.isNotEmpty()) {
-            android.util.Log.w("HunminSuggestion", "FE25 mapping: ${mapped.diagnostics.joinToString("; ")}")
+            android.util.Log.w(
+                "HunminSuggestion",
+                "FE25 mapping: ${mapped.diagnostics.joinToString("; ")}",
+            )
         }
         if (mapped.inputs.isEmpty()) return null
         return queue.suggestionRound(round.sid, offerUs, wallMs, mapped.inputs)
     }
 
-    override fun tap(handle: RoundHandle, rk: Int, tapUs: ULong) {
-        queue.tap(handle, rk, tapUs)
+    /** Detach every attached layer on the calling (main) thread first. */
+    private fun detachAllLayers() {
+        val copy = synchronized(layers) { layers.toList() }
+        for (l in copy) {
+            val h = synchronized(handleLock) { nativeHandle }
+            if (h != 0L) SuggestionIngestJni.detachLayer(h, l)
+        }
+        layers.clear()
     }
 
-    override fun select(handle: RoundHandle, rk: Int, sdMs: ULong?, eventUs: ULong): Boolean =
-        queue.select(handle, rk, sdMs, eventUs)
-
-    override fun roundBoundary(handle: RoundHandle, finalWord: String?, eventUs: ULong): Boolean =
-        queue.roundBoundary(handle, finalWord, eventUs)
-
+    override fun setSecureField(secure: Boolean) { writer.setSecureField(secure, nowUs()) }
+    override fun setSecureField(secure: Boolean, eventUs: ULong) { queue.setSecureField(secure, eventUs) }
+    override fun ingest() { queue.ingest(nowUs()) }
+    override fun ingest(eventUs: ULong) = queue.ingest(eventUs)
+    override fun timerTick() { queue.timerTick(nowUs()) }
+    override fun timerTick(eventUs: ULong) = queue.timerTick(eventUs)
+    override fun flush() { queue.flush(nowUs()) }
+    override fun flush(eventUs: ULong) = queue.flush(eventUs)
+    override fun finishInput(eventUs: ULong) = queue.finishInput(eventUs)
+    override fun modeSwitched(eventUs: ULong) = queue.ingest(eventUs)
     override fun modeSwitched(handle: RoundHandle, eventUs: ULong) =
         queue.modeSwitched(handle, eventUs)
 
-    override fun setSecureField(secure: Boolean, eventUs: ULong) =
-        queue.setSecureField(secure, eventUs)
-
-    override fun finishInput(eventUs: ULong) = queue.finishInput(eventUs)
-
-    override fun setEnabled(on: Boolean, eventUs: ULong) {
-        if (on) {
-            TraceSession.begin()
-            queue.setEnabled(true, eventUs)
-        } else {
-            queue.setEnabled(false, eventUs)
-        }
+    override fun setEnabled(enabled: Boolean) {
+        if (!enabled) detachAllLayers()
+        queue.setEnabled(enabled, nowUs())
+    }
+    override fun setEnabled(enabled: Boolean, eventUs: ULong) {
+        if (!enabled) detachAllLayers()
+        queue.setEnabled(enabled, eventUs)
     }
 
-    override fun ingest(eventUs: ULong) = queue.ingest(eventUs)
+    override fun reset() {
+        detachAllLayers()
+        queue.reset(nowUs())
+    }
+    override fun reset(eventUs: ULong) {
+        detachAllLayers()
+        queue.reset(eventUs)
+    }
 
-    override fun timerTick(eventUs: ULong) = queue.timerTick(eventUs)
-
-    override fun reset(eventUs: ULong) = queue.reset(eventUs)
-
-    override fun shutdown(eventUs: ULong) {
-        if (closed) return
-        closed = true
-        queue.shutdownAndJoin(eventUs)
-        if (installIngestSink) {
-            try {
-                ingestExecutor.submit {
-                    if (ingestHandle[0] != 0L) {
-                        SuggestionIngestJni.free(ingestHandle[0])
-                        ingestHandle[0] = 0L
-                    }
-                }.get()
-            } catch (_: Exception) {}
-        }
-        ingestExecutor.shutdown()
+    private fun joinExecutor() {
+        executor.shutdown()
         var interrupted = false
         while (true) {
             try {
-                if (ingestExecutor.isTerminated ||
-                    ingestExecutor.awaitTermination(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+                if (executor.isTerminated ||
+                    executor.awaitTermination(100, java.util.concurrent.TimeUnit.MILLISECONDS)
                 ) break
             } catch (_: InterruptedException) {
                 interrupted = true
             }
         }
         if (interrupted) Thread.currentThread().interrupt()
+    }
+
+    override fun shutdown() {
+        if (closed) return
+        closed = true
+        detachAllLayers()
+        queue.shutdownAndJoin(nowUs())
+        joinExecutor()
+    }
+    override fun shutdown(eventUs: ULong) {
+        if (closed) return
+        closed = true
+        detachAllLayers()
+        queue.shutdownAndJoin(eventUs)
+        joinExecutor()
+    }
+
+    /* --- #468 shared-wiring surfaces consumed by #461-#463 adapters --- */
+    override fun ingestHandle(): Long = ensureHandle(writer.lastBaseModel)
+    override fun prepareLayout(layout: String): Int {
+        val h = ensureHandle(writer.lastBaseModel)
+        return if (h == 0L) SuggestionIngestResult.RETRY
+        else SuggestionIngestJni.prepareLayout(h, layout)
+    }
+    override fun liveKey(layout: String, keyCode: Int): Int {
+        val h = synchronized(handleLock) { nativeHandle }
+        if (h == 0L) return SuggestionIngestResult.OK
+        return SuggestionIngestJni.liveKey(h, layout, keyCode)
+    }
+    override fun attachLayer(layer: Long): Int {
+        val h = ensureHandle(writer.lastBaseModel)
+        if (h == 0L) return SuggestionIngestResult.RETRY
+        val rc = SuggestionIngestJni.attachLayer(h, layer)
+        if (rc == 0) layers.add(layer)
+        return rc
+    }
+    override fun detachLayer(layer: Long) {
+        layers.remove(layer)
+        val h = synchronized(handleLock) { nativeHandle }
+        if (h != 0L) SuggestionIngestJni.detachLayer(h, layer)
+    }
+
+    override fun suggestionRound(
+        sid: ULong, suggestionUs: ULong, wallMs: ULong, inputs: List<SuggestionInput>,
+    ): RoundHandle? = queue.suggestionRound(sid, suggestionUs, wallMs, inputs)
+    override fun select(handle: RoundHandle, rk: Int, sdMs: ULong?, eventUs: ULong): Boolean =
+        queue.select(handle, rk, sdMs, eventUs)
+    override fun settle(
+        handle: RoundHandle, rk: Int, outcome: String, dtMs: ULong,
+        sdMs: ULong?, finalWord: String?,
+    ): Boolean = queue.settle(handle, rk, outcome, dtMs, sdMs, finalWord)
+    override fun roundBoundary(handle: RoundHandle, finalWord: String?, eventUs: ULong): Boolean =
+        queue.roundBoundary(handle, finalWord, eventUs)
+    override fun tap(handle: RoundHandle, rk: Int, tapUs: ULong) {
+        queue.tap(handle, rk, tapUs)
     }
 }
 
@@ -143,9 +223,12 @@ internal object SuggestionRecordFiles {
         if (!dir.exists()) return true
         dir.listFiles()?.forEach { f ->
             val n = f.name
-            if (n == SuggestionRecordWriter.KEY_FILE || n.startsWith("${SuggestionRecordWriter.KEY_FILE}.tmp") ||
+            if (n == SuggestionRecordWriter.KEY_FILE ||
+                n.startsWith("${SuggestionRecordWriter.KEY_FILE}.tmp") ||
                 n == SuggestionRecordWriter.RING_FILE ||
-                n == SuggestionRecordWriter.STATE_A || n == SuggestionRecordWriter.STATE_B) {
+                n == SuggestionRecordWriter.STATE_A ||
+                n == SuggestionRecordWriter.STATE_B
+            ) {
                 f.delete()
             }
         }

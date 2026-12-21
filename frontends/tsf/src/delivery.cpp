@@ -29,7 +29,13 @@
 class NativeDelivery : public Delivery {
 public:
     explicit NativeDelivery(TsfCore &core) : core_(&core) {}
-    void Consumed(ITfContext *pic) override { core_->CompositionWrite(pic); }
+    void Consumed(ITfContext *pic) override {
+        core_->CompositionWrite(pic);
+        /* FE24 refresh runs once per consumed key AFTER delivery settles
+         * (docs/DESIGN-TSF-CANDIDATE.md §3.1); the layer state is updated by
+         * then and the composition reflects the delivered text. */
+        core_->OnDeliverySettled(pic);
+    }
     void Boundary(ITfContext *pic) override { core_->InsertBufferedWord(pic); }
     std::string CandidateAnchor() override {
         /* The whole buffered word: accumulated finalised syllables plus
@@ -46,6 +52,15 @@ public:
          * composed text in place instead of appending after it. */
         core_->InsertText(pic, replacement);
         return true;
+    }
+    CandidateDeliveryResult ApplyChosenCandidate(ITfContext *pic, const std::wstring &text,
+                                                 uint64_t seq) override {
+        (void)seq;
+        /* The shell owns the status-returning composition end / flush-insert;
+         * candidate_choose already cleared the engine word and updated the
+         * context ring, so no ComposeReset/commit_word runs here. */
+        return core_->ApplyCandidateText(pic, text) ? CandidateDeliveryAcceptedNow
+                                                    : CandidateDeliveryRefused;
     }
     void FlushPending() override {}
     void CaptureDeadCopy(const std::wstring &) override {}
@@ -74,7 +89,12 @@ public:
     size_t preLen_ = 0; /* the span's current char count */
     std::wstring pendingDeadCopy_; /* a fused copy awaiting deletion */
     std::wstring pendingReplacement_; /* a chosen Hanja replacing the span */
-    enum PendingWrite { kPendingNone, kPendingWrite, kPendingDrain };
+    /* FE24 candidate replacement drain: distinct from the boundary drain; empty
+     * text is a valid replacement (has flag distinguishes it from none). */
+    std::wstring pendingCandidateText_;
+    bool pendingCandidateHas_ = false;
+    uint64_t pendingCandidateSeq_ = 0;
+    enum PendingWrite { kPendingNone, kPendingWrite, kPendingDrain, kPendingCandidateDrain };
     PendingWrite pendingWriteKind_ = kPendingNone;
     static InterimDelivery *s_writer; /* one TIP instance per thread */
     static const UINT_PTR kWriteTimerId = 1;
@@ -114,7 +134,41 @@ public:
         return true;
     }
 
+    CandidateDeliveryResult ApplyChosenCandidate(ITfContext *pic, const std::wstring &text,
+                                                 uint64_t seq) override {
+        /* Absent control or no held in-flight span: refused (never queued).
+         * ResolveControl is the same resolution the drain uses. */
+        if (!ResolveControl(pic) || preLen_ == 0)
+            return CandidateDeliveryRefused;
+        pendingCandidateText_ = text;
+        pendingCandidateHas_ = true;
+        pendingCandidateSeq_ = seq;
+        Post(kPendingCandidateDrain);
+        return CandidateDeliveryQueued;
+    }
+
     bool OwnsDocumentText() const override { return true; }
+    bool HasPendingWrite() const override {
+        return pendingWriteKind_ == kPendingWrite || pendingWriteKind_ == kPendingCandidateDrain;
+    }
+
+    /* FE24 focus loss / context switch / Deactivate / secure bypass: drop the
+     * posted candidate drain before it can replace the old span. The refusal is
+     * reported through the same callback the drain would use, so a selected
+     * round settles explicit UNKNOWN preserving sd instead of later kept. */
+    bool CancelPendingCandidateDrain() override {
+        if (pendingWriteKind_ != kPendingCandidateDrain)
+            return false;
+        const uint64_t seq = pendingCandidateSeq_;
+        pendingWriteKind_ = kPendingNone;
+        pendingCandidateText_.clear();
+        pendingCandidateHas_ = false;
+        pendingCandidateSeq_ = 0;
+        KillTimer(nullptr, kWriteTimerId);
+        hunmin_logger.log("interim candidate drain cancelled: seq=%llu\n", (unsigned long long)seq);
+        core_->OnCandidateDrainResult(false, seq);
+        return true;
+    }
 
     /* A commit arriving from the engine (the syllable unit delivers each
      * finalised syllable here; the buffered unit delivers only at the
@@ -155,6 +209,8 @@ public:
             InterimWrite();
         else if (kind == kPendingDrain)
             InterimDrain();
+        else if (kind == kPendingCandidateDrain)
+            CandidateDrain();
     }
     static void CALLBACK WriteTimerProc(HWND, UINT, UINT_PTR, DWORD) {
         if (s_writer)
@@ -232,6 +288,37 @@ public:
         std::wstring pre = core_->ComposeInFlight();
         if (!pre.empty() || preLen_ > 0)
             ReplaceSpan(hwnd, pre);
+        /* FE24: refresh/popup/record run after take_word and the span rewrite
+         * (a stale client_prefix would otherwise be used). */
+        core_->OnDeliverySettled(nullptr);
+    }
+
+    /* FE24 candidate replacement drain: replaces the in-flight span with the
+     * chosen candidate text (empty removes the span) and reports accepted only
+     * when the control and the held span were both present and the write ran.
+     * Does NOT ComposeReset/commit_word: candidate_choose already cleared word
+     * state and added the chosen word to the context ring. */
+    void CandidateDrain() {
+        std::wstring text = pendingCandidateText_;
+        bool has = pendingCandidateHas_;
+        uint64_t seq = pendingCandidateSeq_;
+        pendingCandidateText_.clear();
+        pendingCandidateHas_ = false;
+        pendingCandidateSeq_ = 0;
+        HWND hwnd = ResolveControl(nullptr);
+        bool ok = false;
+        if (hwnd && IsWindow(hwnd) && has && preLen_ > 0) {
+            ReplaceSpan(hwnd, text);
+            /* The chosen text is committed document text now, not a live
+             * preedit span: advance past it so the next key's InterimWrite does
+             * not rewrite it. Empty removes the span. */
+            preStart_ += (LONG)text.size();
+            preLen_ = 0;
+            ok = true;
+            hunmin_logger.log("interim candidate drain: seq=%llu text=%zu chars preStart=%ld\n",
+                              (unsigned long long)seq, text.size(), preStart_);
+        }
+        core_->OnCandidateDrainResult(ok, seq);
     }
 
     /* The interim boundary drain: the in-flight span becomes the word

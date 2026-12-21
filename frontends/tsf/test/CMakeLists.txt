@@ -138,6 +138,7 @@ set_tests_properties(tsf-trace-writer PROPERTIES
 
 add_executable(tsf-test tsf-test.cpp
     tsf-config-test.cpp tsf-judgement-test.cpp tsf-settings-test.cpp tsf-candidate-test.cpp
+    tsf-suggestion-test.cpp
     tsf-inputscope-test.cpp tsf-passthrough-test.cpp tsf-hoststate-test.cpp
     tsf-langbaritem-test.cpp tsf-datadir-test.cpp tsf-legacy-test.cpp
     tsf-registration-test.cpp tsf-session-test.cpp mock-tsf-registration.cpp
@@ -156,6 +157,8 @@ if(HUNMIN_SUGGESTION_RECORD)
       ${HUNMIN_TSF_REPO_ROOT}/frontends/common/suggestion/suggestion.c
       ${HUNMIN_TSF_REPO_ROOT}/frontends/common/suggestion/suggestion_schema.c
       ${HUNMIN_TSF_REPO_ROOT}/frontends/common/suggestion/suggestion_nf.c
+      ${HUNMIN_TSF_REPO_ROOT}/frontends/common/suggestion/suggestion_model.c
+      ${HUNMIN_TSF_REPO_ROOT}/frontends/common/suggestion/suggestion_engine_sink.c
       ${HUNMIN_TSF_REPO_ROOT}/frontends/common/suggestion/suggestion_key.c
       ${HUNMIN_TSF_REPO_ROOT}/frontends/common/suggestion/suggestion_ring.c
       ${HUNMIN_TSF_REPO_ROOT}/frontends/common/suggestion/suggestion_crypto.c
@@ -163,8 +166,9 @@ if(HUNMIN_SUGGESTION_RECORD)
       ${HUNMIN_TSF_REPO_ROOT}/frontends/common/session/hunmin_session.c)
   target_include_directories(tsf-test PRIVATE
       ${HUNMIN_TSF_REPO_ROOT}/frontends/common/suggestion
+      ${HUNMIN_TSF_REPO_ROOT}/libhunmin/src
       ${HUNMIN_TSF_REPO_ROOT}/frontends/common/session)
-  target_compile_definitions(tsf-test PRIVATE HUNMIN_SUGGESTION_RECORD=1)
+  target_compile_definitions(tsf-test PRIVATE HUNMIN_SUGGESTION_RECORD=1 HUNMIN_SUGGESTION_ENGINE_SINK=1)
 endif()
 target_include_directories(tsf-test PRIVATE
     ${CMAKE_CURRENT_BINARY_DIR}

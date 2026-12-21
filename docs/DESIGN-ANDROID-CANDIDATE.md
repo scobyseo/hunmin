@@ -742,6 +742,14 @@ requirement or ruling.
   append-only pass-throughs. `SuggestionMapping.kt`, `SuggestionRecordSession.kt`,
   `SuggestionCommandQueue.kt` and the flag-gated `SuggestionRecordSettingsUi.kt`
   stay compiled out of default builds (checked by `suggestion-optout-android`).
+- **Merged #468 ingest session.** `SuggestionRecordSession` keeps the #468
+  key-vault/native-sink/layer-detach lifecycle while implementing #463's
+  `offerRound` handle mapping and FIFO commands; `SuggestionRecordIntegration`
+  carries both the #468 shared wiring/ingest surfaces and the #463
+  offer/tap/boundary contract; `tools/check-suggestion-optout.py` combines the
+  #468 flagged/personal-data scans with the #463 markers. Both append-only ABI
+  lists (`symbols.txt` and `symbols-suggestion.txt`) include
+  `hunmin_ctx_candidate_prepare`.
 - **Validation fixes (re-validation of `56c1ef0`).** WORD/ALL delete now clears
   the stale chip and settles the pre-reset word (empty -> null/`unknown`); every
   `ACTION_HANJA_STEP` exit path resumes the FE24 suspension; the prepare executor

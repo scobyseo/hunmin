@@ -13,6 +13,7 @@
 #if defined(_WIN32)
 #include <direct.h>
 #include <io.h>
+#include <process.h>
 #else
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -63,8 +64,13 @@ static void remove_file_in(const char *dir, const char *name) {
 
 static const char *new_dir(void) {
     static char buf[1024];
-    snprintf(buf, sizeof buf, "%s/hunmin-suggestion-test-%lu-%lu", tmp_base(),
-             (unsigned long)g_counter++, (unsigned long)time(NULL));
+#if defined(_WIN32)
+    int pid = _getpid();
+#else
+    int pid = (int)getpid();
+#endif
+    snprintf(buf, sizeof buf, "%s/hunmin-suggestion-test-%lu-%lu-%d", tmp_base(),
+             (unsigned long)g_counter++, (unsigned long)time(NULL), pid);
     mkdir_one(buf);
     if (g_ndirs < 32) snprintf(g_dirs[g_ndirs++], 1024, "%s", buf);
     return buf;

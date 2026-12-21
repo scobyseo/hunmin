@@ -12,6 +12,7 @@ set(HUNMIN_SUGGESTION_COMMON_SOURCES
     ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/suggestion/suggestion_key.c
     ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/suggestion/suggestion_ring.c
     ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/suggestion/suggestion.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/suggestion/suggestion_model.c
     ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/session/hunmin_session.c)
 
 add_executable(suggestion-record-vector-test
@@ -103,15 +104,29 @@ target_include_directories(suggestion-hook-test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/include
     ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/src)
 target_compile_definitions(suggestion-hook-test PRIVATE HUNMIN_SUGGESTION_RECORD=1)
+if(HUNMIN_SUGGESTION_RECORD)
+  target_sources(suggestion-hook-test PRIVATE
+      frontends/common/suggestion/suggestion_engine_sink.c
+      frontends/common/suggestion/suggestion_crypto.c)
+  target_link_libraries(suggestion-hook-test PRIVATE hunmin)
+  target_compile_definitions(suggestion-hook-test PRIVATE HUNMIN_SUGGESTION_ENGINE_TEST=1 HUNMIN_SUGGESTION_ENGINE_SINK=1)
+endif()
 hunmin_add_test(NAME suggestion-hook-test
     COMMAND $<TARGET_FILE:suggestion-hook-test>
-    LABELS tier-A TIMEOUT 60)
+    LABELS tier-A TIMEOUT 60
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(suggestion-hook-test PROPERTIES COST 1.0)
 if(HUNMIN_SUGGESTION_RECORD)
   add_executable(suggestion-ingest-test
       libhunmin/tests/suggestion-ingest-test.c
       frontends/common/suggestion/suggestion_engine_sink.c
+      frontends/common/suggestion/suggestion_model.c
       frontends/common/suggestion/suggestion_crypto.c
+      frontends/common/suggestion/suggestion_key.c
+      frontends/common/suggestion/suggestion_ring.c
+      frontends/common/suggestion/suggestion_schema.c
+      frontends/common/suggestion/suggestion_nf.c
+      frontends/common/suggestion/suggestion.c
       frontends/common/session/hunmin_session.c)
   target_include_directories(suggestion-ingest-test PRIVATE
       ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/suggestion

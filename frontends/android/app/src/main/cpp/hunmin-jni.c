@@ -31,6 +31,7 @@
 #include "hunmin.h"
 #ifdef HUNMIN_SUGGESTION_RECORD
 #include "hunmin_suggestion_ingest.h"
+#include "suggestion_ingest_internal.h"
 #endif
 
 /*
@@ -927,10 +928,129 @@ JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeLayerSpecial
 
 /* ===================== FE25 suggestion ingest (opt-in only) =================== */
 #ifdef HUNMIN_SUGGESTION_RECORD
+typedef struct jni_key_adapter {
+    JavaVM *vm;
+    jobject vault; /* global ref to SuggestionKeyVault */
+    uint8_t lease_buf[32];
+    jobject lease_obj; /* local ref valid for the enclosing native wrapper */
+    uint64_t generation;
+} jni_key_adapter;
+
 typedef struct jni_ingest_handle {
     hunmin_suggestion_ingest_state *ing;
-    uint8_t *key; /* JNI-owned copy held for the handle's lifetime; engine borrows */
+    jni_key_adapter adapter;
 } jni_ingest_handle;
+
+static __thread JNIEnv *g_ingest_env = NULL;
+
+static JNIEnv *ingest_env_enter(JNIEnv *env) {
+    JNIEnv *prev = g_ingest_env;
+    g_ingest_env = env;
+    return prev;
+}
+static void ingest_env_leave(JNIEnv *prev) { g_ingest_env = prev; }
+
+static JNIEnv *adapter_env(jni_key_adapter *a) {
+    if (g_ingest_env) return g_ingest_env;
+    if (a && a->vm) {
+        JNIEnv *env = NULL;
+        if ((*a->vm)->GetEnv(a->vm, (void **)&env, JNI_VERSION_1_6) == JNI_OK)
+            return env;
+    }
+    return NULL;
+}
+
+/* Release a Kotlin vault lease and its local ref on every path after
+ * SuggestionKeyVault.acquire() succeeded (the Kotlin guard is held). */
+static void adapter_release_lease_obj(JNIEnv *env, jobject vault, jobject lease) {
+    if (!env || !lease) return;
+    if (vault) {
+        jclass vcls = (*env)->GetObjectClass(env, vault);
+        if (vcls) {
+            jmethodID rel = (*env)->GetMethodID(env, vcls, "release",
+                "(Lorg/hunmin/ime/SuggestionKeyVault$Lease;)V");
+            if (rel) {
+                (*env)->CallVoidMethod(env, vault, rel, lease);
+                if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+            } else {
+                (*env)->ExceptionClear(env);
+            }
+            (*env)->DeleteLocalRef(env, vcls);
+        } else {
+            (*env)->ExceptionClear(env);
+        }
+    }
+    (*env)->DeleteLocalRef(env, lease);
+}
+
+static int adapter_acquire(void *user, hunmin_suggestion_key_lease *out) {
+    jni_key_adapter *a = (jni_key_adapter *)user;
+    if (!a || !out || !a->vault) return -1;
+    JNIEnv *env = adapter_env(a);
+    if (!env) return -1;
+    if (a->lease_obj) return -1; /* acquire/release must be balanced */
+    jclass cls = (*env)->GetObjectClass(env, a->vault);
+    if (!cls) return -1;
+    jmethodID mid = (*env)->GetMethodID(env, cls, "acquire",
+        "()Lorg/hunmin/ime/SuggestionKeyVault$Lease;");
+    if (!mid) { (*env)->ExceptionClear(env); (*env)->DeleteLocalRef(env, cls); return -1; }
+    jobject lease = (*env)->CallObjectMethod(env, a->vault, mid);
+    (*env)->DeleteLocalRef(env, cls);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        if (lease) adapter_release_lease_obj(env, a->vault, lease);
+        return -1;
+    }
+    if (!lease) return -1;
+    jclass lcls = (*env)->GetObjectClass(env, lease);
+    if (!lcls) {
+        (*env)->ExceptionClear(env);
+        adapter_release_lease_obj(env, a->vault, lease);
+        return -1;
+    }
+    jfieldID fk = (*env)->GetFieldID(env, lcls, "key", "[B");
+    jfieldID fg = (*env)->GetFieldID(env, lcls, "generation", "J");
+    if (!fk || !fg) {
+        (*env)->ExceptionClear(env);
+        (*env)->DeleteLocalRef(env, lcls);
+        adapter_release_lease_obj(env, a->vault, lease);
+        return -1;
+    }
+    jbyteArray jb = (jbyteArray)(*env)->GetObjectField(env, lease, fk);
+    jlong gen = (*env)->GetLongField(env, lease, fg);
+    (*env)->DeleteLocalRef(env, lcls);
+    if (!jb || (*env)->GetArrayLength(env, jb) != 32) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        if (jb) (*env)->DeleteLocalRef(env, jb);
+        adapter_release_lease_obj(env, a->vault, lease);
+        return -1;
+    }
+    (*env)->GetByteArrayRegion(env, jb, 0, 32, (jbyte *)a->lease_buf);
+    (*env)->DeleteLocalRef(env, jb);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        memset(a->lease_buf, 0, sizeof a->lease_buf);
+        adapter_release_lease_obj(env, a->vault, lease);
+        return -1;
+    }
+    a->lease_obj = lease;
+    a->generation = (uint64_t)gen;
+    out->key = a->lease_buf;
+    out->generation = a->generation;
+    return 0;
+}
+
+static void adapter_release(void *user, const hunmin_suggestion_key_lease *lease) {
+    jni_key_adapter *a = (jni_key_adapter *)user;
+    (void)lease;
+    if (!a) return;
+    memset(a->lease_buf, 0, sizeof a->lease_buf);
+    if (!a->lease_obj) return;
+    JNIEnv *env = adapter_env(a);
+    if (env) adapter_release_lease_obj(env, a->vault, a->lease_obj);
+    a->lease_obj = NULL;
+    a->generation = 0;
+}
 
 static int jstr_to_u64(JNIEnv *env, jstring s, uint64_t *out) {
     if (!s) return -1;
@@ -976,40 +1096,67 @@ static jstring jfields_at(JNIEnv *env, jobjectArray fields, jsize i) {
 }
 
 JNIEXPORT jlong JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionIngestOpen(
-        JNIEnv *env, jclass k, jstring dir, jstring model, jbyteArray key) {
+        JNIEnv *env, jclass k, jstring dir, jstring model, jobject vault) {
     (void)k;
-    if (!dir || !key || (*env)->GetArrayLength(env, key) != 32) return 0;
+    if (!dir || !vault) return 0;
+    JNIEnv *prev = ingest_env_enter(env);
     char *d = dup_java_string(env, dir);
-    char *m = dup_java_string(env, model);
-    jbyte kbuf[32];
-    (*env)->GetByteArrayRegion(env, key, 0, 32, kbuf);
+    char *m = model ? dup_java_string(env, model) : NULL;
+    jobject gref = (*env)->NewGlobalRef(env, vault);
     jni_ingest_handle *h = (jni_ingest_handle *)calloc(1, sizeof *h);
-    if (!h) memset(kbuf, 0, sizeof kbuf);
-    if (h) {
-        h->key = (uint8_t *)malloc(32);
-        if (h->key) memcpy(h->key, kbuf, 32);
-        memset(kbuf, 0, sizeof kbuf);
-        h->ing = h->key ? hunmin_suggestion_ingest_new(d ? d : "", m ? m : "", h->key) : NULL;
-        if (!h->ing) {
-            if (h->key) {
-                memset(h->key, 0, 32);
-                free(h->key);
-            }
-            free(h);
-            h = NULL;
-        }
+    if (h && gref && g_vm) {
+        h->adapter.vm = g_vm;
+        h->adapter.vault = gref;
+        hunmin_suggestion_key_source src;
+        src.user = &h->adapter;
+        src.acquire = adapter_acquire;
+        src.release = adapter_release;
+        h->ing = hunmin_suggestion_ingest_new_with_key_source(
+            d ? d : "", (m && *m) ? m : NULL, &src);
     }
     if (d) { memset(d, 0, strlen(d)); free(d); }
     if (m) free(m);
+    if (!h || !h->ing) {
+        if (gref) (*env)->DeleteGlobalRef(env, gref);
+        if (h) { memset(h, 0, sizeof *h); free(h); }
+        ingest_env_leave(prev);
+        return 0;
+    }
+    ingest_env_leave(prev);
     return (jlong)(intptr_t)h;
+}
+
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionIngestBegin(
+        JNIEnv *env, jclass k, jlong handle) {
+    (void)k;
+    jni_ingest_handle *h = (jni_ingest_handle *)(intptr_t)handle;
+    if (!h || !h->ing) return -1;
+    JNIEnv *prev = ingest_env_enter(env);
+    int rc = suggestion_ingest_tx_begin(h->ing);
+    ingest_env_leave(prev);
+    return (jint)rc;
+}
+
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionIngestFinish(
+        JNIEnv *env, jclass k, jlong handle, jlong now_wall_ms) {
+    (void)k;
+    jni_ingest_handle *h = (jni_ingest_handle *)(intptr_t)handle;
+    if (!h || !h->ing) return -1;
+    JNIEnv *prev = ingest_env_enter(env);
+    int rc = suggestion_ingest_tx_finish(h->ing, (uint64_t)now_wall_ms);
+    ingest_env_leave(prev);
+    return (jint)rc;
 }
 
 JNIEXPORT jint JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionIngestLoad(
         JNIEnv *env, jclass k, jlong handle, jlong now_wall_ms) {
-    (void)env; (void)k;
+    (void)k;
     jni_ingest_handle *h = (jni_ingest_handle *)(intptr_t)handle;
     if (!h || !h->ing) return -1;
-    return (jint)hunmin_suggestion_ingest_load(h->ing, (uint64_t)now_wall_ms);
+    JNIEnv *prev = ingest_env_enter(env);
+    int rc = hunmin_suggestion_ingest_load(h->ing, (uint64_t)now_wall_ms);
+    ingest_env_leave(prev);
+    return (jint)rc;
 }
 
 JNIEXPORT jint JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionIngestRound(
@@ -1075,6 +1222,7 @@ JNIEXPORT jint JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionI
         jstring j38 = jfields_at(env, f, 38);
         jstring j39 = jfields_at(env, f, 39);
         hunmin_suggestion_record *r = &recs[i];
+        r->v = 1; /* Kotlin SuggestionRecord field list omits v; v==1 explicit */
         uint64_t u = 0;
         int32_t si = 0;
         if (jstr_to_u64(env, j0, &u) != 0) rc = -1; else r->seq = u;
@@ -1124,17 +1272,23 @@ JNIEXPORT jint JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionI
         (*env)->DeleteLocalRef(env, f);
         (*env)->DeleteLocalRef(env, rec);
     }
-    if (rc == 0)
+    if (rc == 0) {
+        JNIEnv *prev = ingest_env_enter(env);
         rc = hunmin_suggestion_ingest_round(h->ing, recs, (int)n);
+        ingest_env_leave(prev);
+    }
     return (jint)rc;
 }
 
 JNIEXPORT jint JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionIngestCommit(
         JNIEnv *env, jclass k, jlong handle, jlong now_wall_ms) {
-    (void)env; (void)k;
+    (void)k;
     jni_ingest_handle *h = (jni_ingest_handle *)(intptr_t)handle;
     if (!h || !h->ing) return -1;
-    return (jint)hunmin_suggestion_ingest_commit(h->ing, (uint64_t)now_wall_ms);
+    JNIEnv *prev = ingest_env_enter(env);
+    int rc = hunmin_suggestion_ingest_commit(h->ing, (uint64_t)now_wall_ms);
+    ingest_env_leave(prev);
+    return (jint)rc;
 }
 
 JNIEXPORT jlong JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionIngestConsumedSeq(
@@ -1147,32 +1301,83 @@ JNIEXPORT jlong JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestion
 
 JNIEXPORT void JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionIngestFree(
         JNIEnv *env, jclass k, jlong handle) {
-    (void)env; (void)k;
+    (void)k;
     jni_ingest_handle *h = (jni_ingest_handle *)(intptr_t)handle;
     if (!h) return;
+    JNIEnv *prev = ingest_env_enter(env);
     if (h->ing) hunmin_suggestion_ingest_free(h->ing);
-    if (h->key) {
-        memset(h->key, 0, 32);
-        free(h->key);
+    JNIEnv *cur = adapter_env(&h->adapter);
+    if (cur && h->adapter.lease_obj) {
+        adapter_release_lease_obj(cur, h->adapter.vault, h->adapter.lease_obj);
+        h->adapter.lease_obj = NULL;
     }
+    memset(h->adapter.lease_buf, 0, sizeof h->adapter.lease_buf);
+    if (h->adapter.vault) (*env)->DeleteGlobalRef(env, h->adapter.vault);
+    memset(h, 0, sizeof *h);
     free(h);
+    ingest_env_leave(prev);
 }
 
 JNIEXPORT jint JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionIngestAttachLayer(
         JNIEnv *env, jclass k, jlong handle, jlong layer) {
-    (void)env; (void)k;
+    (void)k;
     jni_ingest_handle *h = (jni_ingest_handle *)(intptr_t)handle;
     if (!h || !h->ing) return -1;
-    return (jint)hunmin_suggestion_ingest_attach_layer(
+    JNIEnv *prev = ingest_env_enter(env);
+    int rc = hunmin_suggestion_ingest_attach_layer(
         h->ing, (hunmin_buffered_preedit *)(intptr_t)layer);
+    ingest_env_leave(prev);
+    return (jint)rc;
 }
 
 JNIEXPORT void JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionIngestDetachLayer(
         JNIEnv *env, jclass k, jlong handle, jlong layer) {
-    (void)env; (void)k;
+    (void)k;
     jni_ingest_handle *h = (jni_ingest_handle *)(intptr_t)handle;
     if (!h || !h->ing) return;
+    JNIEnv *prev = ingest_env_enter(env);
     hunmin_suggestion_ingest_detach_layer(
         h->ing, (hunmin_buffered_preedit *)(intptr_t)layer);
+    ingest_env_leave(prev);
+}
+
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionIngestPrepareLayout(
+        JNIEnv *env, jclass k, jlong handle, jstring layout) {
+    (void)k;
+    jni_ingest_handle *h = (jni_ingest_handle *)(intptr_t)handle;
+    if (!h || !h->ing || !layout) return -1;
+    char *lay = dup_java_string(env, layout);
+    if (!lay) return -1;
+    JNIEnv *prev = ingest_env_enter(env);
+    int rc = hunmin_suggestion_ingest_prepare_layout(h->ing, lay);
+    ingest_env_leave(prev);
+    free(lay);
+    return (jint)rc;
+}
+
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionIngestLiveKey(
+        JNIEnv *env, jclass k, jlong handle, jstring layout, jint key_code) {
+    (void)k;
+    jni_ingest_handle *h = (jni_ingest_handle *)(intptr_t)handle;
+    if (!h || !h->ing || !layout) return -1;
+    char *lay = dup_java_string(env, layout);
+    if (!lay) return -1;
+    JNIEnv *prev = ingest_env_enter(env);
+    int rc = hunmin_suggestion_ingest_live_key(h->ing, lay,
+                                               (uint16_t)(key_code & 0xFFFF));
+    ingest_env_leave(prev);
+    free(lay);
+    return (jint)rc;
+}
+
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionIngestFlushState(
+        JNIEnv *env, jclass k, jlong handle, jlong now_wall_ms) {
+    (void)k;
+    jni_ingest_handle *h = (jni_ingest_handle *)(intptr_t)handle;
+    if (!h || !h->ing) return -1;
+    JNIEnv *prev = ingest_env_enter(env);
+    int rc = hunmin_suggestion_ingest_flush(h->ing, (uint64_t)now_wall_ms);
+    ingest_env_leave(prev);
+    return (jint)rc;
 }
 #endif /* HUNMIN_SUGGESTION_RECORD */

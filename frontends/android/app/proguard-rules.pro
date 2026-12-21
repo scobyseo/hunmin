@@ -49,6 +49,11 @@
     *;
 }
 
+# FE25 JNI key-source adapter: hunmin-jni.c upcalls SuggestionKeyVault.acquire/
+# release and reads Lease fields by name.
+-keep class org.hunmin.ime.SuggestionKeyVault { *; }
+-keep class org.hunmin.ime.SuggestionKeyVault$Lease { *; }
+
 # ──────────────────────────────────────────────────────────────────────
 # Components the platform instantiates by name. AGP already generates keeps
 # for manifest-declared components; these restate the ones also launched by

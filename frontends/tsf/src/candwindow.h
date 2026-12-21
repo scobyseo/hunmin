@@ -42,6 +42,7 @@ extern "C" {
 void hunmin_tsf_host_logfont(HWND fontHost, LOGFONTW *outLf);
 
 #ifdef __cplusplus
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -57,14 +58,30 @@ public:
      * fetch in tsf.cpp produces); the list is drawn under it.
      * fontHost: the client window the text metrics should follow
      * (nullptr legal — falls back to DEFAULT_GUI_FONT).
-     * lines: one entry per visible row, in draw order. */
-    void Show(const RECT &anchor, HWND fontHost, const std::vector<std::wstring> &lines);
+     * lines: one entry per visible row, in draw order.
+     * onRowClick (FE24 opt-in): click row index (0-based) reporting; empty
+     * disables mouse row selection (Hanja keeps keyboard-only selection). */
+    void Show(const RECT &anchor, HWND fontHost, const std::vector<std::wstring> &lines,
+              std::function<void(int)> onRowClick = {});
     void Hide();
 
+    /* Test seam (tier F1 has no caret geometry): the popup HWND and a
+     * left-button release sent through the installed window proc. */
+    HWND WindowForTest() const { return wnd_; }
+    void ClickClientYForTest(int y) const;
+
 private:
+    static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+    int RowAtClientY(int y) const;
+
     HWND wnd_ = nullptr;
+    WNDPROC prevProc_ = nullptr; /* STATIC's proc, chained for non-click messages */
     HFONT font_ = nullptr; /* owned; replaced (then deleted) on every Show */
     LOGFONTW curLf_ = {}; /* the LOGFONTW font_ was created from */
+    int rowTop_ = 4;
+    int rowHeight_ = 14;
+    int rowCount_ = 0;
+    std::function<void(int)> onRowClick_;
 };
 
 #endif /* __cplusplus */

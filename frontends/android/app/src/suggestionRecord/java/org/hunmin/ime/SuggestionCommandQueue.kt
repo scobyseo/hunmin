@@ -14,11 +14,14 @@ package org.hunmin.ime
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
-@Suppress("UNUSED_PARAMETER")
 internal class SuggestionCommandQueue(
     private val writer: SuggestionRecordWriter,
     private val executor: Executor = Executors.newSingleThreadExecutor(),
+    private val afterReset: () -> Unit = {},
+    private val afterDisable: () -> Unit = {},
+    private val afterShutdown: () -> Unit = {},
 ) {
+    private val ownedExecutor: Executor = executor
     @Volatile var serviceEpoch: ULong = 1uL
         private set
     @Volatile var executorEpoch: ULong = 1uL
@@ -116,24 +119,6 @@ internal class SuggestionCommandQueue(
         return true
     }
 
-    /** One tap event (#463 §4/§5.3): select then roundBoundary in one FIFO
-     *  command, with the same service-captured tapUs so dt == sd. */
-    fun tap(handle: RoundHandle, rk: Int, tapUs: ULong): Boolean {
-        if (!localEnabled) return false
-        val epoch = serviceEpoch
-        submit(Cmd(epoch, null, {
-            if (handleUsable(handle, epoch) && rk in 0 until handle.on) {
-                val seq = handle.seqs[rk]
-                if (seq <= 0L) failedCommands++
-                else {
-                    writer.select(seq.toULong(), null, tapUs)
-                    writer.roundBoundary(null, tapUs)
-                }
-            } else failedCommands++
-        }))
-        return true
-    }
-
     fun roundBoundary(handle: RoundHandle, finalWord: String?, eventUs: ULong): Boolean {
         if (!localEnabled) return false
         val epoch = serviceEpoch
@@ -149,35 +134,6 @@ internal class SuggestionCommandQueue(
         submit(Cmd(epoch, null, { writer.setSecureField(value, eventUs) }))
     }
 
-    fun secureField(value: Boolean, eventUs: ULong) = setSecureField(value, eventUs)
-
-    /** Mode switch (#463 §5.3): settle this handle's rows mode-switched at
-     *  eventUs (dt derived from the handle's offer time). */
-    fun modeSwitched(handle: RoundHandle, eventUs: ULong) {
-        if (!localEnabled) return
-        val epoch = serviceEpoch
-        submit(Cmd(epoch, null, {
-            if (handleUsable(handle, epoch)) {
-                for (seq in handle.seqs) {
-                    if (seq <= 0L) continue
-                    val dt = if (eventUs >= handle.suggestionUs)
-                        (eventUs - handle.suggestionUs) / 1000uL else 0uL
-                    writer.settle(seq.toULong(), "mode-switched", dt, null, null)
-                }
-            }
-        }))
-    }
-
-    /** Finish-input (#463 §5.3): settle pending unselected unknown at eventUs,
-     *  then ingest, in FIFO order behind every earlier command. */
-    fun finishInput(eventUs: ULong) {
-        val epoch = serviceEpoch
-        submit(Cmd(epoch, null, {
-            writer.roundBoundary(null, eventUs)
-            writer.ingest(writer.ingestSink)
-        }))
-    }
-
     fun setEnabled(value: Boolean, eventUs: ULong) {
         if (value) {
             localEnabled = true
@@ -190,14 +146,14 @@ internal class SuggestionCommandQueue(
         serviceEpoch++
         if (serviceEpoch == 0uL) serviceEpoch = 1uL
         val ne = serviceEpoch
-        submit(Cmd(ne, ne, { writer.setEnabled(false, eventUs) }))
+        submit(Cmd(ne, ne, { writer.setEnabled(false, eventUs); afterDisable() }))
     }
 
     fun reset(eventUs: ULong) {
         serviceEpoch++
         if (serviceEpoch == 0uL) serviceEpoch = 1uL
         val ne = serviceEpoch
-        submit(Cmd(ne, ne, { writer.reset(eventUs) }))
+        submit(Cmd(ne, ne, { writer.reset(eventUs); afterReset() }))
     }
 
     fun ingest(eventUs: ULong) {
@@ -212,28 +168,78 @@ internal class SuggestionCommandQueue(
 
     fun shutdown(eventUs: ULong) {
         val epoch = serviceEpoch
-        submit(Cmd(epoch, null, { writer.shutdown(eventUs) }))
+        submit(Cmd(epoch, null, { writer.shutdown(eventUs); afterShutdown() }))
     }
 
-    /** Shutdown and join the owned single-thread executor (#463 §5.3/§3.2). */
-    fun shutdownAndJoin(eventUs: ULong) {
+    /** Run the shutdown boundary and wait for it; false on timeout/error/stale. */
+    fun shutdownAndJoin(eventUs: ULong): Boolean {
         val epoch = serviceEpoch
-        val svc = executor as? java.util.concurrent.ExecutorService
-        submit(Cmd(epoch, null, { writer.shutdown(eventUs) }))
-        if (svc != null) {
-            svc.shutdown()
-            var interrupted = false
-            while (true) {
-                try {
-                    if (svc.isTerminated ||
-                        svc.awaitTermination(100, java.util.concurrent.TimeUnit.MILLISECONDS)
-                    ) break
-                } catch (_: InterruptedException) {
-                    interrupted = true
-                }
+        val done = java.util.concurrent.CountDownLatch(1)
+        val error = java.util.concurrent.atomic.AtomicReference<Throwable?>()
+        submit(Cmd(epoch, null, {
+            try {
+                writer.shutdown(eventUs)
+                afterShutdown()
+            } catch (t: Throwable) {
+                error.set(t)
+            } finally {
+                done.countDown()
             }
-            if (interrupted) Thread.currentThread().interrupt()
+        }))
+        val finished = try {
+            done.await(5, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
         }
+        if (error.get() != null) throw RuntimeException(error.get())
+        return finished
+    }
+
+    fun modeSwitched(handle: RoundHandle, eventUs: ULong) {
+        val epoch = serviceEpoch
+        submit(Cmd(epoch, null, {
+            if (handleUsable(handle, epoch)) {
+                val dt = if (eventUs >= handle.suggestionUs)
+                    (eventUs - handle.suggestionUs) / 1000uL else 0uL
+                for (seq in handle.seqs) {
+                    if (seq > 0L) writer.settle(seq.toULong(), "mode-switched", dt, null, null)
+                }
+                writer.ingest(writer.ingestSink)
+            } else failedCommands++
+        }))
+    }
+
+    fun finishInput(eventUs: ULong) {
+        val epoch = serviceEpoch
+        submit(Cmd(epoch, null, {
+            writer.roundBoundary(null, eventUs)
+            writer.ingest(writer.ingestSink)
+        }))
+    }
+
+    fun flush(eventUs: ULong) {
+        val epoch = serviceEpoch
+        submit(Cmd(epoch, null, { writer.flushState() }))
+    }
+
+    /** One tap event (#463 §4/§5.3): select then roundBoundary in one FIFO
+     *  command with the same service-captured tapUs, so dt == sd and the
+     *  outcome is kept (never dt=0 via a separate settle). */
+    fun tap(handle: RoundHandle, rk: Int, tapUs: ULong): Boolean {
+        if (!localEnabled) return false
+        val epoch = serviceEpoch
+        submit(Cmd(epoch, null, {
+            if (handleUsable(handle, epoch) && rk in 0 until handle.on) {
+                val seq = handle.seqs[rk]
+                if (seq <= 0L) failedCommands++
+                else {
+                    writer.select(seq.toULong(), null, tapUs)
+                    writer.roundBoundary(null, tapUs)
+                }
+            } else failedCommands++
+        }))
+        return true
     }
 
     /* Test hooks for stale-epoch commands and FIFO order; never used by the
