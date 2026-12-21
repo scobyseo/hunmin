@@ -61,7 +61,7 @@
    "seed_provenance": {
     "status": "provisional-inherited",
     "inherited_from": "sin3-p2-basic",
-    "basis": "sin3-p2 and sin3-p2-basic canonical key sequences are identical for all 86942 lexicon entries (builder comparison); no key-map difference was observed",
+    "basis": "sin3-p2 and sin3-p2-basic canonical key sequences are identical for all 214493 lexicon entries (builder comparison); no key-map difference was observed",
     "note": "Round-4 D_combined raw coefficients measured on sin3-p2-basic physical; inherited provisionally for sin3-p2 live trial, not freshly measured on sin3-p2"
    }
   },

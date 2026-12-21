@@ -264,9 +264,11 @@ originals must not be redistributed, committed or packaged.** Every source's
 attribution and terms (CC-BY-SA/KOGL/CC-BY attribution, ShareAlike isolation)
 must be recorded in the artifact's own `LICENSE.md`/`meta.json`; no raw
 corpora, sentences or personal text belong in it. The derived artifact is
-committed under `libhunmin/data/candidate/`; its provenance, counts, sizes and
-served layouts (`physical:sin3-p2`, `physical:sin3-p2-basic`,
-`onscreen:dubeolsik`) are recorded in `docs/IMPLEMENTATION-456.md`. Engine code
+committed under `libhunmin/data/candidate/`; its two source inputs (training
+sentences for M1 contexts and the training token count table for authoritative
+frequencies), provenance, counts (214,493 lexical entries), sizes and served
+layouts (`physical:sin3-p2`, `physical:sin3-p2-basic`, `onscreen:dubeolsik`)
+are recorded in `docs/IMPLEMENTATION-456.md` and `meta.json`. Engine code
 and tests may also run against an out-of-tree directory passed through
 `hunmin_ctx_new` (the synthetic test fixture is held outside `data/`). The
 doctor/check contract below is active whenever the directory exists, so a

@@ -13,8 +13,11 @@ personal text stay out of the repository and packages.
 
 Inputs:
   --sentences JSONL with a "text" field (public training sentences; Hangul runs
-              become word counts and M1 word bigram/trigram counts)
-  or --counts TSV "word<TAB>count" (no context counts)
+              supply M1 word bigram/trigram context counts and, when --counts
+              is absent, the word-frequency counts too)
+  --counts    TSV "word<TAB>count" or header TSV with token/count (and optional
+              class/source columns; class=hangul rows are summed by token) as
+              the authoritative word-frequency table"
   --pair surface:layout (repeatable; e.g. physical:sin3-p2-basic,
               onscreen:dubeolsik)
   --data     layout/compose data directory (libhunmin/data)
@@ -205,30 +208,40 @@ def read_sources(args):
                     sentence_words.update(toks)
     if args.counts:
         p = pathlib.Path(args.counts)
-        inputs.append({"path": str(p).replace("\\", "/"), "sha256": sha256_file(p), "format": "tsv word<TAB>count"})
         with open(p, encoding="utf-8") as f:
-            lines = [ln.rstrip("\n") for ln in f if ln.strip() and not ln.startswith("#")]
+            lines = [ln.rstrip("\r\n") for ln in f if ln.strip() and not ln.startswith("#")]
         header = lines[0].split("\t") if lines else []
         if "token" in header and "count" in header:
             ti, ci = header.index("token"), header.index("count")
             kli = header.index("class") if "class" in header else None
+            fmt = "tsv header (" + ",".join(header) + ")"
+            if kli is not None:
+                fmt += "; class=hangul rows summed by token"
+            inputs.append({"path": str(p).replace("\\", "/"), "sha256": sha256_file(p), "format": fmt})
             for line in lines[1:]:
                 parts = line.split("\t")
-                if len(parts) <= max(ti, ci):
+                if len(parts) <= max(ti, ci, kli or 0):
                     continue
                 if kli is not None and parts[kli] != "hangul":
                     continue
                 w = unicodedata.normalize("NFC", parts[ti])
-                c = int(parts[ci])
+                try:
+                    c = int(parts[ci])
+                except ValueError:
+                    continue
                 if HANGUL_RUN.fullmatch(w) and c > 0:
                     count_words[w] += c
         else:
+            inputs.append({"path": str(p).replace("\\", "/"), "sha256": sha256_file(p), "format": "tsv word<TAB>count"})
             for line in lines:
                 parts = line.split("\t")
                 if len(parts) < 2:
                     continue
                 w = unicodedata.normalize("NFC", parts[0])
-                c = int(parts[1])
+                try:
+                    c = int(parts[1])
+                except ValueError:
+                    continue
                 if HANGUL_RUN.fullmatch(w) and c > 0:
                     count_words[w] += c
     # --counts (when given) is the authoritative word-frequency table; --sentences

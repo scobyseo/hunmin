@@ -372,7 +372,13 @@ code/doc corpora). Only aggregate word and word-context counts are derived; raw
 sentences, bulk corpora and per-source token lists stay outside the repository
 (AGENTS.md "Bulk corpora live outside this repository"). The rejected-word count in
 `meta.json` records words with no verified canonical sequence (the in-lexicon ceiling
-and OOV figures remain those measured in `docs/CANDIDATE-MODEL.md`).
+and OOV figures remain those measured in `docs/CANDIDATE-MODEL.md`). The committed
+artifact uses the training token count table
+(`ranker-base-split-2026-12-20/train/tokens.tsv`, class `hangul`, 214,493 unique
+forms, duplicate source rows summed) as its authoritative frequency input and
+`sentences-train.jsonl` for M1 context counts; both inputs and hashes are recorded
+in `meta.json` `source.inputs`, and counts/sizes are in
+`docs/IMPLEMENTATION-456.md`.
 
 **AI Hub licence/provenance ruling (maintainer, 2026-12-21).** The maintainer
 ruled, exact words:
@@ -420,7 +426,9 @@ context counts are not duplicated between layouts:
 | `meta.json`, `LICENSE.md` | provenance, generator, input hashes/URLs, method, counts (incl. rejected words and artifact sizes), exclusions, split identity, what the artifact does not represent; licence/attribution | required by `tools/doctor.py` |
 
 Binary packing is chosen for load time and device memory; a JSON/JSONL lexicon would
-be larger and slower at every context creation. File names and magic/version are the
+be larger and slower at every context creation. The committed artifact has 214,493
+lexical entries (0 rejected; exact file sizes/hashes in
+`docs/IMPLEMENTATION-456.md`). File names and magic/version are the
 schema; a generator (`tools/build-candidate-lexicon.py`) writes deterministically,
 verifies every key sequence through the engine, and writes `meta.json` itself (an
 artefact without retrievable provenance is not evidence). Measured file sizes and
