@@ -126,7 +126,6 @@ add_dependencies(testhunminui copy-addon copy-im copy-test-modules)
 if(HUNMIN_SUGGESTION_RECORD)
   target_sources(testhunminui PRIVATE
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion.c
-      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_hook.c
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_schema.c
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_nf.c
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_key.c
