@@ -114,7 +114,7 @@ option vocabulary (`hunmin_buffered_preedit_set_option`/`get_option`):
 | `"candidate_select_key"` | 0 = none/tap-only (default until #308) or a US base key code (0..0x7F) | #308; routed by the shared classifier (§2.5) |
 | `"candidate_select_shift"` | 0/1, default 0; row of `candidate_select_key` | #308 |
 
-Shown count and exact-entry visibility are separate display options (`candidate_shown_max`, default 1, range 1..8; `candidate_show_exact`, default 0) defined in §11.2; they do not change the engine list or its `candidate_max` cap.
+Shown count and exact-entry visibility are separate display options (`candidate_shown_max`, default 2 as the #308 trial provisional default, range 1..8; `candidate_show_exact`, default 0) defined in §11.2; they do not change the engine list or its `candidate_max` cap. A provisional relative-confidence percentage may be shown beside each candidate when two or more are shown (formula and display rules in §11.2); it is a presentation-only trial for #308, not a calibrated probability or a ruling.
 
 Kinds are the two FE25 values, `completion` and `correction`. Lists are deduplicated by
 word and sorted by score; ties break on higher frequency, shorter key sequence,
@@ -585,9 +585,12 @@ the list when the pre-truncation top1−runner-up margin (over the full live lis
 two or more candidates, before `candidate_max` truncation) is below the threshold;
 default 0 (no policy suppression). The engine exposes score/margin; how many are
 shown and which key/tap selects remains #308, with the shared display options in
-§11.2. Frontend provisional default: show at most `candidate_shown_max=1` entry from
-the returned list and hide the guarded exact typed entry (`candidate_show_exact=0`),
-never auto-apply, and never compute ranking or guards (FE2, ReqMode3).
+§11.2. Frontend provisional default (the #308 trial, not a ruling): show at most
+`candidate_shown_max=2` entries from the returned list and hide the guarded exact typed
+entry (`candidate_show_exact=0`), never auto-apply, and never compute ranking or guards
+(FE2, ReqMode3). When two or more entries are shown, each frontend also shows the
+provisional relative-confidence percentage defined in §11.2; fewer than two shown shows
+no percentage.
 
 ### 6.2 Record features FE25 needs
 
@@ -1028,7 +1031,7 @@ vocabulary so all frontends and #308 agree without code changes:
 
 | option | values / provisional default | effect |
 |---|---|---|
-| `"candidate_shown_max"` | 1..8, default 1; reject 0 and >8 | maximum shown candidates per round; 8 matches FE25 `on` 1..8 |
+| `"candidate_shown_max"` | 1..8, default 2; reject 0 and >8 | maximum shown candidates per round; 8 matches FE25 `on` 1..8; default 2 is the #308 trial provisional default, not a ruling |
 | `"candidate_show_exact"` | 0/1, default 0 | 0 hides an entry carrying engine `DIST0_FIRST_ENTRY` (the exact typed word kept by the guard); 1 shows it |
 
 Both options are display-only: `set_option`/`get_option` accept them, they do not
@@ -1047,8 +1050,8 @@ row that writes these layer options; the effective shown list is computed once:
    available entries. The hidden exact entry is not suggested and writes no record
    (optional `not-shown` recording remains schema-allowed but is not required).
 
-The provisional defaults (shown 1, exact hidden 0) are not a #308 ruling; #308 may
-change them through configuration/data/UI. `candidate_shown_max` and
+The provisional defaults (shown 2, exact hidden 0) are the #308 trial and not a
+ruling; #308 may change them through configuration/data/UI. `candidate_shown_max` and
 `candidate_show_exact` are shared option names, not per-frontend reimplementations;
 all three frontend designs read the same options (the TSF design's earlier
 `display_max`/`hide_exact_typed` names are revised to these shared names with
@@ -1057,13 +1060,46 @@ all three frontend designs read the same options (the TSF design's earlier
 every option; implementation must special-case these two display options so they
 change presentation only, not the cached list/generation.
 
+**Provisional relative-confidence display (#308 trial, not a ruling).** When at least
+two candidates are shown in a round, every candidate surface presents a percentage
+derived only from the shown candidates' engine scores; it is explicitly **relative among
+the shown candidates, uncalibrated and provisional**, never a calibrated probability and
+never used for ranking, guards or outcomes (FE2/ReqMode3 unchanged). Exact definition
+(one formula, mirrored by C/Kotlin/Python, with test vectors in
+`tests/suggestion/confidence-vectors.json`):
+
+1. Quantise each shown candidate's engine score to the same FE25 micro-unit scalar:
+   `sc_i = round_half_away_from_zero(score_i * 1000000)`, saturated int32
+   (`[-2147483648, 2147483647]`); non-finite scores fail closed (no percentage).
+2. Stable softmax over the shown set using those integers:
+   `e_i = exp((sc_i - max(sc)) / 1000000)`, `p_i = e_i / sum_j e_j`.
+3. Display `pct_i = clamp(round_half_away_from_zero(p_i * 100), 0, 100)` followed by `%`.
+   Independent rounding means displayed percentages need not sum to exactly 100.
+4. With fewer than two shown candidates (including a single-row list or suppressed empty
+   list) no percentage is shown. The shared C helper is
+   `frontends/common/candidate/candidate_confidence.h`; Android mirrors it in
+   `CandidateConfidence` (Kotlin), and `tools/suggestion-record.py` derives the same
+   values from the recorded FE25 `sc` values.
+
+Where it is shown: TSF appends ` NN%` to each suggestion row (the candidate window
+measures the full line); fcitx5/IBus fill the shared candidate view's `detail` field
+(`NN%`, or empty when fewer than two rows); Android exposes `confidencePct` on
+`ShownCandidate` and shows `word NN%` on the chip and in its content description. The
+FE25 record schema is unchanged: the record already stores per-candidate `sc`; the reader
+exposes derived count-only aggregates under `confidence_stats` in `report.json`/`meta.json`
+(`docs/DESIGN-SUGGESTION-RECORD.md` §EVAL-READER-REPORT) with no raw text. Calibration
+from live records remains future work.
+
 **Tests:** margin with two or more live candidates is finite and identical for
 `candidate_max=1` and `candidate_max=5` (truncation does not change the pre-list
 top-2); one-live-candidate margin is `+INFINITY`; empty/suppressed margin is `NAN`;
 margin suppression uses pre-truncation `ln`; option validation (0/9/negative
 rejected), get/set, and no list invalidation for display options; shown-list
 mapping with exact hidden/shown and `candidate_shown_max` values 1..8, including
-the all-filtered empty presentation; engine count unchanged by display options.
+the all-filtered empty presentation; engine count unchanged by display options; the
+default is 2 (trial, not a ruling); shared confidence vectors across C/Kotlin/Python
+including rounding half away from zero, saturation, single/empty no-percent and
+percentages that do not sum to 100.
 
 ### 11.3 Merged core changes, tests and remaining rulings
 

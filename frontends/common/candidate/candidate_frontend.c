@@ -6,6 +6,7 @@
  * (docs/DESIGN-LINUX-CANDIDATE.md revision 3, issue #462).
  */
 #include "candidate_frontend.h"
+#include "candidate_confidence.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -398,7 +399,8 @@ hunmin_candidate_frontend *hunmin_candidate_frontend_new(const char *frontend_id
     if (cf->host.page_size <= 0) cf->host.page_size = 10;
     hunmin_candidate_view_init(&cf->view);
     cf->enabled = 1;
-    cf->max_rows = 1;
+    /* #308 trial provisional default (not a ruling): show two candidates. */
+    cf->max_rows = 2;
     cf->min_margin_milli = 0;
     cf->next = g_frontends;
     g_frontends = cf;
@@ -576,11 +578,19 @@ int hunmin_candidate_frontend_refresh(hunmin_candidate_frontend *cf) {
         return 0;
     }
     if (n > CANDIDATE_FE24_MAX) n = CANDIDATE_FE24_MAX;
+    double scores[CANDIDATE_FE24_MAX];
+    for (int i = 0; i < n; i++)
+        scores[i] = hunmin_buffered_preedit_candidate_score(cf->layer, i);
+    int pct[CANDIDATE_FE24_MAX];
+    const int have_pct = hunmin_candidate_relative_confidence(scores, n, pct);
     hunmin_candidate_view_begin(&cf->view, HUNMIN_CANDIDATE_OWNER_FE24);
     for (int i = 0; i < n; i++) {
         const char *raw = hunmin_buffered_preedit_candidate_text(cf->layer, i);
         char *shown = precompose_dup(raw);
-        int ok = shown && hunmin_candidate_view_add(&cf->view, shown, "", i, 0);
+        char detail[8] = "";
+        if (have_pct)
+            snprintf(detail, sizeof detail, "%d%%", pct[i]);
+        int ok = shown && hunmin_candidate_view_add(&cf->view, shown, detail, i, 0);
         free(shown);
         if (!ok) {
             hunmin_candidate_view_clear(&cf->view);

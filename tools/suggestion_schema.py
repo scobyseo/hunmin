@@ -127,7 +127,7 @@ REPORT_KEYS = frozenset((
     "by_layout", "by_kind", "by_cause", "time_split", "key_log",
     "by_frontend", "by_guard", "by_latin_layout", "by_base_version",
     "by_provider_schema", "round_stats", "candidate_stats",
-    "feature_stats", "ew_stats", "ed_stats", "false_offers",
+    "feature_stats", "ew_stats", "ed_stats", "confidence_stats", "false_offers",
     "backspaces_saved_lower_bound", "sessions", "tsf_latency", "coverage",
     "run_config", "ingest_binding", "ingest_controlled",
     "identity_ambiguous",
@@ -142,6 +142,7 @@ META_KEYS = frozenset((
     "by_layout", "by_kind", "by_cause", "time_split", "inputs", "flags",
     "split_method", "coverage", "run_config", "ingest_binding",
     "ingest_controlled", "identity_ambiguous", "tsf_latency", "key_log",
+    "confidence_stats",
 ))
 
 PROPOSAL_KEYS = frozenset((
@@ -228,6 +229,18 @@ FEATURE_VALUE_KEYS = frozenset((
     "count", "min", "p50", "p90", "p99", "max", "canonical_zero",
     "sentinel",
 ))
+CONFIDENCE_STATS_KEYS = frozenset((
+    "formula", "rounds_shown", "rounds_with_confidence",
+    "rounds_without_confidence", "candidates_scored",
+    "candidate_pct", "top1_pct", "selected_pct", "by_outcome",
+))
+CONFIDENCE_BUCKET_KEYS = frozenset((
+    "count", "min", "p50", "p90", "p99", "max", "mean",
+))
+CONFIDENCE_OUTCOMES = (
+    "kept", "backspace-undone", "dismissed", "retyped",
+    "mode-switched", "unknown", "ambiguous",
+)
 SESSIONS_KEYS = frozenset(("distinct",))
 SOURCE_KEYS = frozenset(("source", "method", "exclusions", "limits"))
 FLAGS_KEYS = frozenset((
@@ -663,6 +676,53 @@ def _check_quantiles(obj, where, problems, keys: frozenset[str] = QUANTILE_KEYS)
             problems.append(f"{where}.{k} is not an integer")
 
 
+def _check_confidence_bucket(obj, where, problems):
+    if not isinstance(obj, dict):
+        problems.append(f"{where} is not an object")
+        return
+    extra = sorted(set(obj) - CONFIDENCE_BUCKET_KEYS)
+    if extra:
+        problems.append(f"{where} has unknown key `{extra[0]}`")
+    if not _is_int(obj.get("count")) or obj["count"] < 0:
+        problems.append(f"{where}.count is missing or not a non-negative integer")
+    if obj.get("count") == 0:
+        return
+    for k in ("min", "p50", "p90", "p99", "max"):
+        if not _is_int(obj.get(k)) or not (0 <= obj[k] <= 100):
+            problems.append(f"{where}.{k} is not an integer percentage 0..100")
+    mean = obj.get("mean")
+    if isinstance(mean, bool) or not isinstance(mean, (int, float)) or \
+            not math.isfinite(mean) or not (0.0 <= mean <= 100.0):
+        problems.append(f"{where}.mean is not a finite percentage 0..100")
+
+
+def _check_confidence_stats(obj, where, problems):
+    if not _check_keys(obj, CONFIDENCE_STATS_KEYS, where, problems):
+        return
+    if obj.get("formula") != "relative-shown-softmax-v1":
+        problems.append(f"{where}.formula is not relative-shown-softmax-v1")
+    for k in ("rounds_shown", "rounds_with_confidence",
+              "rounds_without_confidence", "candidates_scored"):
+        if not _is_int(obj.get(k)) or obj[k] < 0:
+            problems.append(f"{where}.{k} is not a non-negative integer")
+    if _is_int(obj.get("rounds_shown")) and \
+            _is_int(obj.get("rounds_with_confidence")) and \
+            _is_int(obj.get("rounds_without_confidence")) and \
+            obj["rounds_with_confidence"] + obj["rounds_without_confidence"] != \
+            obj["rounds_shown"]:
+        problems.append(f"{where} round confidence partition is invalid")
+    for k in ("candidate_pct", "top1_pct", "selected_pct"):
+        _check_confidence_bucket(obj.get(k), f"{where}.{k}", problems)
+    by_out = obj.get("by_outcome")
+    if not isinstance(by_out, dict):
+        problems.append(f"{where}.by_outcome is not an object")
+    else:
+        for key, bucket in by_out.items():
+            if key not in CONFIDENCE_OUTCOMES:
+                problems.append(f"{where}.by_outcome has unknown key `{key}`")
+            _check_confidence_bucket(bucket, f"{where}.by_outcome.{key}", problems)
+
+
 def _check_ratio(obj, where, problems, keys: frozenset[str] = RATIO_KEYS):
     if not _check_keys(obj, keys, where, problems):
         return
@@ -1069,6 +1129,8 @@ def check_report(report):
         for k in ED_STATS_KEYS:
             if not _is_int(ed.get(k)):
                 problems.append(f"report.ed_stats.{k} is not an integer")
+    _check_confidence_stats(report.get("confidence_stats"),
+                            "report.confidence_stats", problems)
     if _check_keys(report.get("sessions"), SESSIONS_KEYS, "report.sessions", problems):
         if not _is_int(report["sessions"].get("distinct")):
             problems.append("report.sessions.distinct is not an integer")
@@ -1184,6 +1246,8 @@ def check_meta(meta):
     _check_time_split(dummy.get("time_split"), "meta.time_split", problems)
     _check_key_log(dummy.get("key_log"), "meta.key_log", problems)
     _check_tsf_latency(dummy.get("tsf_latency"), "meta.tsf_latency", problems)
+    _check_confidence_stats(meta.get("confidence_stats"),
+                            "meta.confidence_stats", problems)
     cov = dummy.get("coverage")
     if isinstance(cov, dict) and _check_keys(cov, COVERAGE_KEYS, "meta.coverage", problems):
         oc = cov.get("on_counts")

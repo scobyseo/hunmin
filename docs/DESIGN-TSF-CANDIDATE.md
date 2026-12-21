@@ -76,7 +76,7 @@ dependencies below (`PREREQ-ring-cadence`, `PREREQ-ingest-provider`, `PREREQ-sin
 | surface | existing `HunminCandWindow` owned by one flow in `candidates.cpp`, with separate Hanja and suggestion state (`Active()` remains Hanja-only) | sharing `candActive_`/`EatsListKey` makes the suggestion claim Enter/arrows/digits and makes the Hanja key close the suggestion instead of opening Hanja |
 | refresh | once per consumed key **after delivery settles**: native after `process_key`+`Consumed`; interim inside `InterimWrite` after `TakeFinishedWord`; no refresh/computation in `OnTestKeyDown` | refresh before the interim drain uses a stale `client_prefix`; refusing to settle in test-phase boundary paths leaves pending rounds on default-sink hosts |
 | choose | `candidate_choose` first, then `Delivery::ApplyChosenCandidate` returning a three-state `CandidateDeliveryResult` (accepted-now / queued / refused), replacing the held span (including empty) **without** `ComposeReset`/`commit_word` | reset after choose wipes the context ring `candidate_choose` updated; a two-state accepted/refused signature cannot express deferred interim acceptance and would settle `kept` before the posted drain confirms it |
-| policy | engine options including the shared display options (`candidate_shown_max` default 1, 1..8; `candidate_show_exact` default 0, i.e. hide exact typed entry); engine `candidate_max` kept at 5 (or `max(5, display_max)` up to 8); provisional 250 milli margin; tap-only accept (`candidate_select_key=0`); never auto-apply | hardcoded one-row display needs code changes for a #308 N>1 ruling; showing the exact typed word records a suggestion for unchanged text; margin does not require `candidate_max>=2` in merged `candidate.c` (pre-truncation margin) |
+| policy | engine options including the shared display options (`candidate_shown_max` default 2 as the #308 trial provisional default, not a ruling, 1..8; `candidate_show_exact` default 0, i.e. hide exact typed entry); engine `candidate_max` kept at 5 (or `max(5, display_max)` up to 8); provisional 250 milli margin; tap-only accept (`candidate_select_key=0`); never auto-apply | hardcoded one-row display needs code changes for a #308 N>1 ruling; showing the exact typed word records a suggestion for unchanged text; margin does not require `candidate_max>=2` in merged `candidate.c` (pre-truncation margin) |
 | record | shared C writer via `suggestion_hook` under `HUNMIN_SUGGESTION_RECORD`; TSF supplies fields/times and settles every round with explicit settle calls where `kept` is not intended | relying on `round_boundary(NULL)`/`session_end` marks selected pending `kept`; a TSF-local record duplicates #428 |
 | data | candidate files in a staged copy of full `libhunmin/data`; when the committed `candidate/` artifact is present it is staged with its `LICENSE.md`/`meta.json` attribution, tests still run against the synthetic fixture; missing data fails closed | layouts+compose alone omits Hanja/autoswitch data; raw AI Hub originals stay out, derived candidate data with source attribution is distributable (maintainer ruling 2026-12-21, `docs/DESIGN-CANDIDATE-MODEL.md` §4.1) |
 
@@ -312,7 +312,7 @@ layer build (`RebuildLayer`, also reached by `ApplyConfigStore`):
 | engine `candidate_guard_dist0`/`_suppress_valid` | 1/0 | 1/0 | engine-owned; #308/#464 trade |
 | engine `candidate_min_margin_milli` | 0 | **250 (proposal, unmeasured)** | applied by engine over the pre-truncation list when >=2 live candidates; #464 calibrates |
 | engine `candidate_select_key`/`_shift` | 0/0 | 0/0 | no key stolen; tap only |
-| shared `candidate_shown_max` (TSF env `HUNMIN_TSF_CANDIDATE_DISPLAY_MAX`) | 1 | **1** (1..8) | shown = min(shown_max, engine count, 8); #308 can change 1..N by parameter, no code change |
+| shared `candidate_shown_max` (TSF env `HUNMIN_TSF_CANDIDATE_DISPLAY_MAX`) | 2 (trial) | **2** (1..8) | #308 trial provisional default, not a ruling: shown = min(shown_max, engine count, 8); #308 can change 1..N by parameter, no code change |
 | shared `candidate_show_exact` (TSF env `HUNMIN_TSF_CANDIDATE_HIDE_EXACT`=1 maps to 0) | 0 | **0** (exact typed entry hidden) | shared display mapping (§11.2 of DESIGN-CANDIDATE-MODEL): skip entries carrying `DIST0_FIRST_ENTRY`, then take the first `candidate_shown_max` remaining entries; the hidden exact entry writes no suggestion record. With `display_max>1` this shows lower completions/corrections instead of dropping them (the earlier whole-round-hide consequence is superseded by the merged shared display mapping, recorded for #308) |
 
 **Margin contract correction:** merged `candidate.c` computes `margin` from the sorted live list
@@ -331,15 +331,30 @@ TSF adds no key table. Nothing auto-applies on Space, Enter, timeout, refresh or
 is typing on, a boundary, opening Hanja, or a mode switch; typed text is unchanged. The exact
 typed-word display (hide vs show) is surfaced to #308 through the shared `candidate_show_exact`
 (default 0); the hidden exact entry (`DIST0_FIRST_ENTRY`) is skipped before taking
-`candidate_shown_max` rows, so with `display_max>1` lower completions/corrections are shown; this
-shared mapping consequence and the `guard_dist0`/`suppress_valid` one-row effect are recorded for
+`candidate_shown_max` rows; the trial default `display_max=2` therefore shows two rows; this
+shared mapping consequence and the `guard_dist0`/`suppress_valid` effect are recorded for
 #308.
+
+**Provisional relative-confidence display (#308 trial, not a ruling):** when at least two
+rows are shown, each TSF suggestion row appends ` NN%` after the candidate text, computed
+from the shown rows' engine scores with the shared formula in
+`docs/DESIGN-CANDIDATE-MODEL.md` §11.2 (`frontends/common/candidate/candidate_confidence.h`:
+FE25 `sc = round_half_away_from_zero(score*1e6)`, stable softmax over shown `sc`, percentage
+rounded half away from zero and clamped 0..100). It is relative among the shown rows,
+uncalibrated and presentation-only: no ranking/guard/outcome or row-click matching changes
+(click matching still compares the bare candidate word), and fewer than two shown rows
+show no percentage (`suggestConfidencePct` is -1). `HunminCandWindow` measures the full
+line including the suffix, so popup width follows it. The FE25 record schema is unchanged
+and still stores per-candidate `sc`; `tools/suggestion-record.py` derives `confidence_stats`
+from the recorded `sc` (count-only report/meta, no raw text).
 
 For measurement only, process environment variables (read in `RebuildLayer`; env-first over the
 provisional constants; invalid values logged and fall back; never written to registry/settings) are:
 `HUNMIN_TSF_CANDIDATE_DISPLAY_MAX` (1..8), `HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI` (>=0),
 `HUNMIN_TSF_CANDIDATE_SELECT_KEY` (0 or US base 0..0x7F), `HUNMIN_TSF_CANDIDATE_SELECT_SHIFT` (0/1),
-`HUNMIN_TSF_CANDIDATE_GUARD_SUPPRESS_VALID` (0/1), `HUNMIN_TSF_CANDIDATE_HIDE_EXACT` (0/1). Layout
+`HUNMIN_TSF_CANDIDATE_GUARD_SUPPRESS_VALID` (0/1), `HUNMIN_TSF_CANDIDATE_HIDE_EXACT` (0/1). The env
+default for `HUNMIN_TSF_CANDIDATE_DISPLAY_MAX` is 2 (the #308 trial provisional default, not a
+ruling). Layout
 scope fails closed: served physical pair is `(physical, sin3-p2-basic)`, while TSF's stored layout
 default is `sin3-p2` (a different layout), so an unserved layout yields no suggestions. **Product state:**
 on an unmodified TSF install, FE24 suggestions remain absent until the user selects `sin3-p2-basic` or
@@ -388,7 +403,7 @@ No TSF UI/reset row is added in this issue; the operator procedure and test are 
 | `cause`, `eu`, `ei`, `ep`, `ew`, `ed` | completion: `cause=none, eu=none, ei=255, ep=none, ew=0, ed=0`. Correction: `cause` mapping `none`→`none`, `substitution`→`physical-neighbour`, `transposition`→`transposition-rollover`, `rare_key_recall`→`rare-key-recall`, `omission`→`omission`, `insertion`→`insertion`, `doubling`→`doubling`; `eu=key`, `ei=candidate_first_error`, `ew=candidate_typed_key_count`, `ep` derived per the shared rule (`ei == ew` for omission/doubling derives `late`), `ed=1` (radius 1). The merged schema carries all engine radius-1 causes including `insertion` and end-of-word omission; only an out-of-range position that the schema cannot represent falls back to `cause=unknown, eu=none, ei=255, ew=0, ep=none, ed=1` with a diagnostic counter |
 | `gm` | merged writer mapping: engine guard bits 1/2 → `0x0001` distance-0-first; list bit 4 → `0x0002` suppress-when-valid; only bits `0x0003` (PREREQ-fe25-schema reconciles `DESIGN-CANDIDATE-MODEL.md` §6.2 wording) |
 | `fm`, `fq`, `cx`, `ec`, `sc` | bits only for finite engine features: `frequency`→`0x0001` (`fq=round(v*1e6)`), `context`→`0x0004` (`cx`), `edit_cost`→`0x0008` (`ec=round(v*1000)`); `sc=round(score*1e6)` clamped int32. MRU (`0x0002`), key frequency (`0x0010`), key recency (`0x0020`) stay clear with canonical sentinels (`mr=kr=4294967295`, `kf=0`, no `kh`); no personal provider is wired. If a provider is attached later, the engine exposes only binary `recent`, not MRU age or per-candidate key features; a new accessor is required before setting those bits, otherwise they stay clear and reports note the omission |
-| `rk`, `on`, `oid`, `shown`, `oc` | `rk=0..shown-1`, `on=shown` (provisional 1; up to 8 under `display_max`), `shown=1` for shown rows; `oid` monotonic per TSF session; `oc` omitted on write → `pending`; transitions via `select`/`settle`/`round_boundary` (5.3) |
+| `rk`, `on`, `oid`, `shown`, `oc` | `rk=0..shown-1`, `on=shown` (trial provisional default 2; up to 8 under `display_max`), `shown=1` for shown rows; `oid` monotonic per TSF session; `oc` omitted on write → `pending`; transitions via `select`/`settle`/`round_boundary` (5.3) |
 | `oh`, `th`, `fh` | raw words passed transiently for HMAC only, all in **precomposed NFC UTF-8** after exactly one `hunmin_text_precompose` call: `oh` = precomposed suggested candidate; `th` = precomposed whole typed word from PREREQ-core-fe25-accessors accessor at suggestion (accessor returns engine NFD normal form); `fh` = captured final observed word precomposed the same way. Hide-exact compares the same precomposed forms. Never stored/logged/reported; `ph` omitted (engine exposes no previous word to TSF) |
 
 `suggestion_validate_record` enforces the schema; nonzero writer results are skipped records, not
@@ -459,13 +474,13 @@ previous round. Both prerequisites are merged, so the flagged build runs the
 ### 5.5 Ring capacity finding
 
 Merged #428 sized 512 slots for ~5.2 % of keystrokes producing suggestions (~260 rounds/hour, ~118 min at
-one candidate). #456 measured suggestions on ~95 % of non-empty prefixes; one record per shown candidate
-(one-candidate display still writes one record per round) fills 512 slots in ~6.5 minutes at ~5,000
-keys/hour. This is a policy/ring/sink gap, not a writer bug. TSF is boundary-only with no timer and
+two candidates). #456 measured suggestions on ~95 % of non-empty prefixes; one record per shown candidate
+fills schema-2's 1024 slots in ~6.5 minutes at the trial default `on=2` and ~5,000 keys/hour
+(~12.9 minutes at `on=1`). This is a policy/ring/sink gap, not a writer bug. TSF is boundary-only with no timer and
 the shared ingest sink/provider is not wired (PREREQ-ring-cadence/PREREQ-ingest-provider). #461 measurement therefore uses a bounded
 session and immediate read (§7.3) and reports `dropped_overflow`/coverage; ring resize (e.g. 4096
 slots ≈4 MiB), boundary sink cadence or record-sampling policy belongs to #428/#464 and is tracked
-as PREREQ-ring-cadence, not changed in TSF. `on=1` does not reduce records per multi-candidate round.
+as PREREQ-ring-cadence, not changed in TSF.
 
 ## 6. Candidate data and lexicon loading
 
@@ -627,11 +642,12 @@ and per `reason`; it never prints raw lines. Tests cover both delivery modes. Re
 records build, public data-set hash, layout actually used, effective candidate options, opt-in
 state, limits and the overflow/coverage count.
 
-**Ring bound/cadence (PREREQ-ring-cadence):** at ~95 % suggestion rate and ~5,000 keys/hour, 512 slots
-hold ~6.5 minutes at `display_max=1` (`on=1`). The bound scales with shown candidates: expected
-records ≈ handled keys × 0.95 × average `on`; keep expected records ≤ ~400. Default `display_max=1`
-allows ≤5 minutes of continuous typing; with `display_max=k>1` cap the session at about `5/k`
-minutes (≈40 s at `on=8`) or stop earlier. The procedure reads the ring immediately after stopping
+**Ring bound/cadence (PREREQ-ring-cadence):** at ~95 % suggestion rate and ~5,000 keys/hour,
+schema-2's 1024 slots hold ~12.9 minutes at `on=1` and ~6.5 minutes at the trial default
+`display_max=2` (`on=2`). The bound scales with shown candidates: expected records ≈ handled keys
+× 0.95 × average `on`; keep expected records ≤ ~400. The trial default `display_max=2` allows
+≤~2.5 minutes of continuous typing; with `display_max=k` cap the session at about `5/k` minutes
+(≈38 s at `on=8`) or stop earlier. The procedure reads the ring immediately after stopping
 and reports `dropped_overflow`, valid/seen coverage and average `on`; any overflow is coverage loss.
 Longer sessions or high `display_max` require the #428/#464 ring/sink/sampling decision
 (PREREQ-ring-cadence). **Backspaces saved** is an observational proxy: key-log backspace counts across
@@ -655,14 +671,15 @@ the live round.
   redistributed, and no restricted/personal data enters reports/tests. The artifact itself is not
   yet built or committed; live measurement uses a separately staged full-data-plus-candidate
   directory from public sources with recorded attribution/terms in its `LICENSE.md`/`meta.json`.
-- **#308 policy:** one-candidate default, 250 milli marginal proposal, tap-only acceptance,
-  `candidate_show_exact=0` (hide-exact) default, thresholds, accept key and any settings row are provisional/unruled;
-  the #339 one-owner priority API remains open.
+- **#308 policy:** the trial default is two shown candidates with a provisional relative
+  confidence percentage; 250 milli marginal proposal, tap-only acceptance,
+  `candidate_show_exact=0` (hide-exact) default, thresholds, accept key and any settings row are
+  provisional/unruled (the trial is not a #308 ruling); the #339 one-owner priority API remains open.
 - **Layout mismatch:** TSF default `sin3-p2` is unserved; measurement configures `sin3-p2-basic`;
   adding `sin3-p2` data is PREREQ-sin3-p2-data; do not change the cross-frontend default silently.
   Product state: FE24 suggestions are absent on an unmodified TSF default `sin3-p2` until the user picks
   `sin3-p2-basic` or the data task lands.
-- **Ring capacity/sink and #468 ingest:** 512 slots overflow in minutes at ~95 % suggestion rate;
+- **Ring capacity/sink and #468 ingest:** schema-2 1024 slots overflow in minutes at ~95 % suggestion rate (about 2.5 min at the trial default `on=2`);
   bounded session used for #461, shared #428/#464 (PREREQ-ring-cadence) owns ring size/sink/sampling;
   the shared #468 ingest sink/personal-state provider contracts are merged in master #474
   (PREREQ-ingest-provider), but frontend engine-sink/live-key wiring is not wired here and remains open.
@@ -688,7 +705,7 @@ and the `t` wording were factual errors and are corrected. Mapping of every item
 | 2. FE25 cause/position/gm/suppressed-list gaps | §0 PREREQ-fe25-schema, §5.2: required shared FE25 schema/state/validator/fixture/Kotlin/reader changes for `insertion`, `ei == ew` omission, calibration index, `gm` 0x0003 reconciliation and list-level event; lossy fallback explicitly marked incomplete; no FE25-completeness claim |
 | 3. TSF flow/key/context integration | §2.1 separate Hanja/suggestion state and Hanja hit/miss; §2.2 precedence; §3.1 no refresh in test phase but settle/hide on every test/down boundary; §3.2 delivery status/refusal, no `ComposeReset`/`commit_word` after choose, interim candidate drain, context-ring preservation; §3.3 exact FE23 call sites (`SettleOldDocumentNotes`, `TrackKeyContext`, both `OnSetFocus`, `DiscardInFlightWord`, `HintBypass`, `Deactivate`) and tests; snapshot sentinel/copy fields; named seams |
 | 4. Selected-uncommitted vs merged writer | §5.3: explicit `hunmin_suggestion_settle(... UNKNOWN ..., sd preserved)` on refusal/focus loss/abandon/session end; kept only after accepted delivery; interim selected-uncommitted until drain; Deactivate/secure ordering; `backspace-undone` stated unreachable with test |
-| 5. Show-count parameterisation + margin rationale | §4: TSF `display_max` parameter (1..8, default 1), engine count vs shown count, env override names/read timing, `hide_exact_typed` surfaced to #308; corrected pre-truncation margin facts and PREREQ-core-fe25-accessors header/impl contract; effective options in report `meta.json` |
+| 5. Show-count parameterisation + margin rationale | §4: TSF `display_max` parameter (1..8; trial default 2, not a ruling), engine count vs shown count, env override names/read timing, `hide_exact_typed` surfaced to #308; corrected pre-truncation margin facts and PREREQ-core-fe25-accessors header/impl contract; effective options in report `meta.json` |
 | 6. Live measurement/verification procedure | §6 full-data-minus-candidate + candidate staging; §7.1 flagged-ON configure/CI step and opt-out scan args; §7.2 expanded test list (test-phase boundaries, Hanja hit/miss, ring retention, refusal, FE23, clock/sentinel, raw-word/reset scan); §7.3 explicit `sin3-p2-basic` config, latency log format/reader/total-handler vs model definition, ≤5 min ring bound with overflow report, backspaces-saved proxy limits; §5.1 reset/opt-in procedure; PREREQ-ring-cadence/PREREQ-sin3-p2-data/PREREQ-flagged-tier-f1 |
 | Non-blocking items | `t` corrected to shared-origin `hunmin_session_now_ms()`; exact-typed-word policy added; env vars named/validated; snapshot sentinels defined; `mv` cap diagnostic; recent/MRU provider limit; reset/secure order tests; numeric latency tool spec; p95 added; proxy limits; `DESIGN-CANDIDATE-MODEL` corrections listed as PREREQ-fe25-schema shared prerequisites (not edited here) |
 

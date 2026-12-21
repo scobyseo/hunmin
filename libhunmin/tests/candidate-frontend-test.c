@@ -28,6 +28,8 @@
 
 #include "hunmin.h"
 #include "candidate_frontend.h"
+#include "candidate_confidence.h"
+#include "cJSON.h"
 #include "suggestion_hook.h"
 #include "suggestion.h"
 #include "suggestion_key.h"
@@ -96,6 +98,74 @@ static int file_exists(const char *name) {
     if (!f) return 0;
     fclose(f);
     return 1;
+}
+
+/* Shared provisional #308 confidence vectors: the same fixture is asserted by
+ * the Kotlin presenter test and tools/suggestion-record.py --selfcheck. */
+static void check_confidence_vectors(void) {
+    FILE *f = fopen("tests/suggestion/confidence-vectors.json", "rb");
+    CHECK(f != NULL, "confidence fixture missing");
+    if (!f) return;
+    CHECK(fseek(f, 0, SEEK_END) == 0, "confidence fixture seek");
+    long sz = ftell(f);
+    CHECK(sz > 0, "confidence fixture empty");
+    if (sz <= 0) { fclose(f); return; }
+    rewind(f);
+    char *text = (char *)malloc((size_t)sz + 1);
+    CHECK(text != NULL, "confidence fixture alloc");
+    if (!text) { fclose(f); return; }
+    size_t got = fread(text, 1, (size_t)sz, f);
+    fclose(f);
+    text[got] = 0;
+    cJSON *root = cJSON_Parse(text);
+    free(text);
+    CHECK(root != NULL, "confidence fixture JSON");
+    if (!root) return;
+    const cJSON *formula = cJSON_GetObjectItemCaseSensitive(root, "formula");
+    CHECK(cJSON_IsString(formula) &&
+          strcmp(formula->valuestring, HUNMIN_CANDIDATE_CONFIDENCE_FORMULA) == 0,
+          "confidence fixture formula mismatch");
+    const cJSON *cases = cJSON_GetObjectItemCaseSensitive(root, "cases");
+    CHECK(cJSON_IsArray(cases), "confidence fixture cases");
+    const cJSON *c = NULL;
+    cJSON_ArrayForEach(c, cases) {
+        const cJSON *name = cJSON_GetObjectItemCaseSensitive(c, "name");
+        const cJSON *scores = cJSON_GetObjectItemCaseSensitive(c, "scores");
+        const cJSON *scs = cJSON_GetObjectItemCaseSensitive(c, "sc");
+        const cJSON *pcts = cJSON_GetObjectItemCaseSensitive(c, "pct");
+        const char *nm = cJSON_IsString(name) ? name->valuestring : "?";
+        int n = cJSON_IsArray(scores) ? cJSON_GetArraySize(scores) : -1;
+        int nsc = cJSON_IsArray(scs) ? cJSON_GetArraySize(scs) : -1;
+        CHECK(n >= 0 && n == nsc && n <= 8, "%s: score/sc lengths", nm);
+        if (n < 0 || n != nsc || n > 8) continue;
+        double ds[8];
+        int32_t sc[8];
+        for (int i = 0; i < n; i++) {
+            ds[i] = cJSON_GetArrayItem(scores, i)->valuedouble;
+            sc[i] = (int32_t)cJSON_GetArrayItem(scs, i)->valuedouble;
+            CHECK(hunmin_candidate_score_to_sc(ds[i]) == sc[i],
+                  "%s: score_to_sc[%d] %d != %d", nm, i,
+                  (int)hunmin_candidate_score_to_sc(ds[i]), (int)sc[i]);
+        }
+        int out_sc[8] = {0}, out_direct[8] = {0};
+        int rc_sc = hunmin_candidate_relative_confidence_sc(sc, n, out_sc);
+        int rc_direct = hunmin_candidate_relative_confidence(ds, n, out_direct);
+        if (cJSON_IsNull(pcts) || pcts == NULL) {
+            CHECK(rc_sc == 0 && rc_direct == 0, "%s: expected no percentage", nm);
+        } else {
+            CHECK(cJSON_IsArray(pcts) && cJSON_GetArraySize(pcts) == n,
+                  "%s: pct length", nm);
+            CHECK(rc_sc == 1 && rc_direct == 1, "%s: percentage not produced", nm);
+            for (int i = 0; i < n && cJSON_IsArray(pcts); i++) {
+                int want = (int)cJSON_GetArrayItem(pcts, i)->valuedouble;
+                CHECK(out_sc[i] == want, "%s: sc pct[%d] %d != %d",
+                      nm, i, out_sc[i], want);
+                CHECK(out_direct[i] == want, "%s: score pct[%d] %d != %d",
+                      nm, i, out_direct[i], want);
+            }
+        }
+    }
+    cJSON_Delete(root);
 }
 
 static int read_slot(uint64_t seq, hunmin_suggestion_record *rec) {
@@ -270,6 +340,7 @@ static void free_cf_layer(hunmin_candidate_frontend *cf, hunmin_buffered_preedit
 }
 
 int main(void) {
+    check_confidence_vectors();
     const char *dirs[2] = {kRepoData, kFixture};
     hunmin_ctx *ctx = hunmin_ctx_new(dirs, 2);
     if (!ctx) { fprintf(stderr, "candidate fixture/context missing\n"); return 2; }
@@ -314,7 +385,14 @@ int main(void) {
         CHECK(hunmin_candidate_view_owner(view) == HUNMIN_CANDIDATE_OWNER_FE24, "FE24 owner");
         CHECK(n > 0 && n <= 3, "rendered count %d <= max 3", n);
         CHECK(strcmp(hunmin_candidate_view_text(view, 0), "가") == 0, "exact row first");
-        CHECK(strcmp(hunmin_candidate_view_detail(view, 0), "") == 0, "FE24 empty detail");
+        {
+            const char *det0 = hunmin_candidate_view_detail(view, 0);
+            if (n >= 2)
+                CHECK(det0[0] && det0[strlen(det0) - 1] == '%',
+                      "FE24 two shown rows carry confidence, got '%s'", det0);
+            else
+                CHECK(strcmp(det0, "") == 0, "FE24 single shown row has no confidence");
+        }
         CHECK(hunmin_candidate_frontend_candidates_open(cf) == 1, "FE24 open");
 
         hunmin_candidate_frontend_suspend(cf, 1);

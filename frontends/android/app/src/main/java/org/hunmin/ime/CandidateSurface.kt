@@ -29,13 +29,67 @@ data class CandidateEntry(
 )
 
 /** One chip the strip draws: [rank] is the shown rank, [engineIndex] the
- *  engine list index (`candidate:<engineIndex>` view id). */
+ *  engine list index (`candidate:<engineIndex>` view id). [confidencePct] is
+ *  the provisional #308 relative-confidence percentage (0..100), or null when
+ *  fewer than two candidates are shown (no percentage displayed). */
 data class ShownCandidate(
     val rank: Int,
     val engineIndex: Int,
     val text: String,
     val kind: String,
+    val confidencePct: Int? = null,
 )
+
+/**
+ * Provisional #308 trial relative confidence (not a calibrated probability,
+ * not a ruling). Mirrors frontends/common/candidate/candidate_confidence.h and
+ * tools/suggestion-record.py:
+ *   sc_i  = round_half_away_from_zero(score_i * 1e6) saturated int32
+ *   p_i   = exp((sc_i - max sc)/1e6) / sum_j exp((sc_j - max sc)/1e6)
+ *   pct_i = round_half_away_from_zero(p_i * 100) clamped 0..100
+ * Percentages are relative among the shown candidates only and may not sum
+ * to exactly 100. Fewer than two shown candidates shows no percentage.
+ */
+object CandidateConfidence {
+    const val FORMULA = "relative-shown-softmax-v1"
+    private const val INT32_MIN = Int.MIN_VALUE
+    private const val INT32_MAX = Int.MAX_VALUE
+
+    /** Same scalar as FE25 `sc`; non-finite input maps to 0. */
+    fun scoreToSc(score: Double): Int {
+        if (!score.isFinite()) return 0
+        val x = score * 1_000_000.0
+        if (x >= 2_147_483_646.5) return INT32_MAX
+        if (x <= -2_147_483_647.5) return INT32_MIN
+        val r = if (x >= 0.0) Math.floor(x + 0.5) else Math.ceil(x - 0.5)
+        return r.toInt()
+    }
+
+    /** Stable softmax percentages over already-quantised `sc` values; null
+     *  when fewer than two (or more than eight) are shown. */
+    fun relativePctFromSc(scoresSc: List<Int>): List<Int>? {
+        if (scoresSc.size !in 2..8) return null
+        val mx = scoresSc.max()
+        val exps = scoresSc.map { sc ->
+            val d = (sc.toLong() - mx.toLong()).toDouble()
+            Math.exp(d / 1_000_000.0)
+        }
+        val sum = exps.sum()
+        if (!sum.isFinite() || sum <= 0.0) return null
+        return exps.map { e ->
+            val p = e / sum
+            Math.floor(p * 100.0 + 0.5).toInt().coerceIn(0, 100)
+        }
+    }
+
+    /** Relative percentages directly from engine score doubles; null when
+     *  fewer than two are shown or any score is non-finite. */
+    fun relativePct(scores: List<Double>): List<Int>? {
+        if (scores.size !in 2..8) return null
+        if (scores.any { !it.isFinite() }) return null
+        return relativePctFromSc(scores.map { scoreToSc(it) })
+    }
+}
 
 /** A refreshed shown list plus the engine values FE25 needs for the round. */
 data class CandidateSnapshot(
@@ -59,13 +113,16 @@ object CandidatePresenter {
      *  engine's returned list (raising candidate_max is a separate option). */
     fun shown(entries: List<CandidateEntry>, shownMax: Int, showExact: Int): List<ShownCandidate> {
         val max = shownMax.coerceIn(1, 8)
-        val out = ArrayList<ShownCandidate>(minOf(max, entries.size))
+        val chosen = ArrayList<CandidateEntry>(minOf(max, entries.size))
         for (e in entries) {
             if (showExact == 0 && (e.guard and GUARD_DIST0_FIRST_ENTRY) != 0) continue
-            out.add(ShownCandidate(out.size, e.engineIndex, e.text, e.kind))
-            if (out.size >= max) break
+            chosen.add(e)
+            if (chosen.size >= max) break
         }
-        return out
+        val pcts = CandidateConfidence.relativePct(chosen.map { it.score })
+        return chosen.mapIndexed { rank, e ->
+            ShownCandidate(rank, e.engineIndex, e.text, e.kind, pcts?.get(rank))
+        }
     }
 
     /** Effective shown count: min(option, returned engine list size). */
@@ -188,5 +245,10 @@ object CandidateStripModel {
     fun accessibilityViewId(packageName: String, engineIndex: Int): String =
         "$packageName:id/candidate:$engineIndex"
 
-    fun contentDescription(word: String): String = word
+    /** Visible chip label: the word plus the confidence percentage when shown. */
+    fun chipText(word: String, confidencePct: Int? = null): String =
+        if (confidencePct != null) "$word ${confidencePct}%" else word
+
+    fun contentDescription(word: String, confidencePct: Int? = null): String =
+        if (confidencePct != null) "$word ${confidencePct}%" else word
 }

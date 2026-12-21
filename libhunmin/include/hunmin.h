@@ -348,7 +348,8 @@ HUNMIN_EXPORT void hunmin_buffered_preedit_reset(hunmin_buffered_preedit *l);
  * latency). judge_timing and judge_hold change the display and never the
  * delivered text or the mode: a value of either moves no pool share. The
  * candidate model also reads the shared display options "candidate_shown_max"
- * (1..8, default 1: maximum shown candidates per round) and "candidate_show_exact"
+ * (1..8, default 2: maximum shown candidates per round; the default 2 is a
+ * #308 trial provisional default, not a ruling) and "candidate_show_exact"
  * (0/1, default 0: 0 hides an entry carrying DIST0_FIRST_ENTRY, 1 shows it);
  * they are presentation-only and do not invalidate the engine list. A lowered
  * word_cap applies from the next key. Returns false for an unknown name or an

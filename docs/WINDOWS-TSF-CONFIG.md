@@ -27,7 +27,12 @@ overrides (`HUNMIN_TSF_CANDIDATE_DISPLAY_MAX`,
 `HUNMIN_TSF_CANDIDATE_GUARD_SUPPRESS_VALID`,
 `HUNMIN_TSF_CANDIDATE_HIDE_EXACT`) are read per rebuilt layer from the process
 environment only, never stored in the registry; see
-`docs/DESIGN-TSF-CANDIDATE.md` §4.
+`docs/DESIGN-TSF-CANDIDATE.md` §4. `HUNMIN_TSF_CANDIDATE_DISPLAY_MAX` (1..8)
+defaults to **2** as the provisional #308 trial default (not a ruling); when
+two or more suggestion rows are shown, each TSF row appends the provisional
+relative-confidence percentage (`NN%`) derived from the shown engine scores
+(§11.2 of `docs/DESIGN-CANDIDATE-MODEL.md`), and fewer than two shown rows
+show no percentage.
 
 ## Slot validation
 

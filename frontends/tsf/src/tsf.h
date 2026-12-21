@@ -106,6 +106,11 @@ struct HunminTsfSnapshot {
     int suggestShownCount = 0;
     std::string suggestText;
     std::vector<std::string> suggestRows;
+    /* Provisional #308 relative confidence per shown row (-1 = none, when
+     * fewer than two candidates are shown), and the display row lines
+     * actually rendered (word plus percentage when present). */
+    std::vector<int> suggestConfidencePct;
+    std::vector<std::wstring> suggestDisplayRows;
     std::string suggestKind;
     std::string suggestCause;
     bool suggestMarginValid = false;

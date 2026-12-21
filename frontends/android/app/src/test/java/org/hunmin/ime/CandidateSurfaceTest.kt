@@ -14,6 +14,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
+import org.json.JSONObject
 import java.io.File
 
 class CandidateSurfaceTest {
@@ -23,6 +24,9 @@ class CandidateSurfaceTest {
     private val dataDir: File by lazy { File(repoRoot, "libhunmin/data").canonicalFile }
     private val fixtureRoot: File by lazy {
         File(repoRoot, "libhunmin/tests/fixtures/candidate").canonicalFile
+    }
+    private val confidenceFixture: File by lazy {
+        File(repoRoot, "tests/suggestion/confidence-vectors.json").canonicalFile
     }
 
     private var ctx: Long = 0
@@ -49,6 +53,35 @@ class CandidateSurfaceTest {
         freq, recent, ctxFeature, editCost, dist0)
 
     @Test
+    fun confidenceFormulaMatchesSharedVectors() {
+        assertTrue("confidence fixture missing $confidenceFixture", confidenceFixture.isFile)
+        val root = JSONObject(confidenceFixture.readText())
+        assertEquals(CandidateConfidence.FORMULA, root.getString("formula"))
+        val cases = root.getJSONArray("cases")
+        assertTrue(cases.length() >= 8)
+        for (i in 0 until cases.length()) {
+            val c = cases.getJSONObject(i)
+            val name = c.getString("name")
+            val scores = c.getJSONArray("scores").let { a ->
+                (0 until a.length()).map { a.getDouble(it) }
+            }
+            val wantSc = c.getJSONArray("sc").let { a ->
+                (0 until a.length()).map { a.getInt(it) }
+            }
+            assertEquals("$name sc", wantSc, scores.map { CandidateConfidence.scoreToSc(it) })
+            val wantPct: List<Int>? =
+                if (c.isNull("pct")) null
+                else c.getJSONArray("pct").let { a ->
+                    (0 until a.length()).map { a.getInt(it) }
+                }
+            assertEquals("$name pct from sc", wantPct,
+                CandidateConfidence.relativePctFromSc(wantSc))
+            assertEquals("$name pct from scores", wantPct,
+                CandidateConfidence.relativePct(scores))
+        }
+    }
+
+    @Test
     fun presenterSkipsExactByGuardBitAndMapsEngineIndex() {
         val entries = listOf(
             entry(0, "가나", guard = CandidatePresenter.GUARD_DIST0_FIRST_ENTRY),
@@ -68,6 +101,10 @@ class CandidateSurfaceTest {
         val onlyExact = listOf(entry(0, "가", guard = CandidatePresenter.GUARD_DIST0_FIRST_ENTRY))
         assertTrue(CandidatePresenter.shown(onlyExact, 1, 0).isEmpty())
         assertEquals(listOf(0), CandidatePresenter.shown(onlyExact, 1, 1).map { it.engineIndex })
+        // confidence is relative among the shown candidates; one shown -> none
+        val scored = listOf(entry(0, "가나", score = 0.0), entry(1, "가다", score = -1.0))
+        assertEquals(listOf(73, 27), CandidatePresenter.shown(scored, 2, 0).map { it.confidencePct })
+        assertEquals(listOf(null), CandidatePresenter.shown(scored.take(1), 2, 0).map { it.confidencePct })
     }
 
     @Test
@@ -150,6 +187,9 @@ class CandidateSurfaceTest {
         assertEquals("org.hunmin.ime:id/candidate:3",
             CandidateStripModel.accessibilityViewId("org.hunmin.ime", 3))
         assertEquals("가나다라마", CandidateStripModel.contentDescription("가나다라마"))
+        assertEquals("가나 73%", CandidateStripModel.chipText("가나", 73))
+        assertEquals("가나 73%", CandidateStripModel.contentDescription("가나", 73))
+        assertEquals("가나", CandidateStripModel.chipText("가나", null))
         // Chip show/hide does not alter row height; readiness does.
         assertEquals(46, KeypadGeometry.rowHeightDp(false, 914, candidateReady = true))
         assertEquals(30, KeypadGeometry.rowHeightDp(true, 411, candidateReady = true))
@@ -211,7 +251,7 @@ class CandidateSurfaceTest {
         )
         assertTrue(adapter.isUsable)
         assertEquals(1, adapter.getOption("candidate_surface"))
-        assertEquals(1, adapter.candidateShownMax())
+        assertEquals(2, adapter.candidateShownMax())
         assertEquals(0, adapter.candidateShowExact())
         assertTrue(adapter.prepareContextCandidates(CandidateSurfaceIds.SURFACE_NAME, CandidateSurfaceIds.LAYOUT_ID))
         assertFalse(adapter.prepareContextCandidates("bogus", CandidateSurfaceIds.LAYOUT_ID))

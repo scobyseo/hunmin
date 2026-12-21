@@ -1197,7 +1197,8 @@ void hm_cand_layer_init(hunmin_buffered_preedit *l) {
     c->max_n = 5;
     c->edit_radius = 1;
     c->min_margin_milli = 0;
-    c->shown_max = 1;
+    /* #308 trial provisional default (not a ruling): show up to two entries. */
+    c->shown_max = 2;
     c->show_exact = 0;
     c->guard_dist0 = 1;
     c->guard_suppress_valid = 0;
@@ -2660,6 +2661,7 @@ bool hm_cand_set_option(hunmin_buffered_preedit *l, const char *name, int value)
         if (value != 0 && value != 1) return false;
         c->select_shift = value;
     } else if (!strcmp(name, "candidate_shown_max")) {
+        /* 1..8; default 2 is the #308 trial provisional default, not a ruling. */
         if (value < 1 || value > 8) return false;
         c->shown_max = value;
         return true; /* display-only: no list invalidation */
