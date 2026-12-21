@@ -323,6 +323,11 @@ Two rules follow from this and they are not optional:
   - **A closed issue is not reopened without asking.** Reusing a closed issue needs the
     maintainer's permission first; open work continues in its issue by default, and the
     maintainer's instruction to work on something separately is what splits it off.
+- **Ask before creating an issue when a similar one already exists.** Even when the
+  maintainer says to create an issue, search open and closed issues for a similar topic or
+  REQ id first. If one exists, do not silently open a new issue: name the existing issue
+  and ask whether to use it instead (e.g. "이슈 #N이 비슷한데 그걸 쓸까요?"). Create a new
+  issue only after the answer (maintainer, 2026-12-21).
 - **Push follows the request.** "Create a PR" or "merge this" is itself
   explicit permission to push that task branch to the remote and to update the
   same branch/PR while the request is active; do not ask again for each push.
