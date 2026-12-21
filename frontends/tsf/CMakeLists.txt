@@ -75,13 +75,16 @@ if(HUNMIN_SUGGESTION_RECORD)
   target_sources(hunmin-tsf PRIVATE
       ../common/suggestion/suggestion.c
       ../common/suggestion/suggestion_schema.c
+      ../common/suggestion/suggestion_engine_sink.c
+      ../common/suggestion/suggestion_model.c
       ../common/suggestion/suggestion_nf.c
       ../common/suggestion/suggestion_key.c
       ../common/suggestion/suggestion_ring.c
       ../common/suggestion/suggestion_crypto.c
       ../common/suggestion/suggestion_hook.c)
-  target_include_directories(hunmin-tsf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common/suggestion)
-  target_compile_definitions(hunmin-tsf PRIVATE HUNMIN_SUGGESTION_RECORD=1)
+  target_include_directories(hunmin-tsf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common/suggestion
+      ${CMAKE_CURRENT_SOURCE_DIR}/../../libhunmin/src)
+  target_compile_definitions(hunmin-tsf PRIVATE HUNMIN_SUGGESTION_RECORD=1 HUNMIN_SUGGESTION_ENGINE_SINK=1)
 endif()
 
 if(HUNMIN_TRACE)
@@ -165,6 +168,22 @@ else()
     # the core build; reconfigure once hunmin_static exists.
     message(STATUS "libhunmin (.lib) not found: hunmin-tsf and its tier-F1 harness disabled; build the core first")
     return()
+endif()
+if(HUNMIN_SUGGESTION_RECORD)
+  # Standalone/root TSF flagged builds must link an engine archive built with
+  # -DHUNMIN_SUGGESTION_RECORD=ON; fail closed when the symbol is absent.
+  find_program(HUNMIN_NM_TOOL NAMES llvm-nm nm)
+  if(HUNMIN_NM_TOOL)
+    execute_process(COMMAND ${HUNMIN_NM_TOOL} --defined-only ${HUNMIN_ENGINE_LIB}
+      OUTPUT_VARIABLE _hunmin_engine_syms ERROR_QUIET RESULT_VARIABLE _nm_rc)
+    if(_nm_rc EQUAL 0 AND NOT _hunmin_engine_syms MATCHES "hunmin_suggestion_ingest_new_with_key_source")
+      message(FATAL_ERROR
+        "HUNMIN_SUGGESTION_RECORD=ON requires an engine archive built with "
+        "-DHUNMIN_SUGGESTION_RECORD=ON (selected ${HUNMIN_ENGINE_LIB} lacks "
+        "hunmin_suggestion_ingest_new_with_key_source). Rebuild the core with "
+        "-DHUNMIN_SUGGESTION_RECORD=ON or pass the matching HUNMIN_STATIC_LIB.")
+    endif()
+  endif()
 endif()
 target_link_libraries(hunmin-tsf PRIVATE
     ${HUNMIN_ENGINE_LIB}

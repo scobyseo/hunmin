@@ -66,6 +66,10 @@ internal data class SuggestionRecord(
     val fh: String?,
     val oc: String,
 ) {
+    init {
+        require(v == 1) { "v" }
+    }
+
     /* Mechanical field export for the JNI ingest wrapper (no model logic).
      * Public (not Kotlin internal) so the JVM method name is exactly
      * `toIngestFields`, which hunmin-jni.c looks up by name; the R8 keep rule
@@ -80,49 +84,6 @@ internal data class SuggestionRecord(
         shown.toString(), sh, th, ph ?: "", fh ?: "", oc,
     )
 }
-
-internal data class SuggestionInput(
-    val seq: ULong = 0u,
-    val s: String? = null,
-    val wt: ULong = 0u,
-    val t: ULong = 0u,
-    val dt: ULong? = null,
-    val sd: ULong? = null,
-    val lat: ULong = 0u,
-    val mv: String = "",
-    val sf: String = "physical",
-    val fe: String = "android",
-    val lay: String = "dubeolsik",
-    val llay: String? = null,
-    val mode: String = "hangul",
-    val ok: String = "completion",
-    val cause: String = "none",
-    val eu: String = "none",
-    val ei: Int = 255,
-    val ep: String = "none",
-    val ew: Int = 0,
-    val ed: Int = 0,
-    val gm: Int = 0,
-    val fm: Int = 0,
-    val fq: Int = 0,
-    val mr: UInt = 4294967295u,
-    val cx: Int = 0,
-    val ec: UInt = 0u,
-    val kf: Int = 0,
-    val kr: UInt = 4294967295u,
-    val keyLayout: String? = null,
-    val keyCode: Int = 0,
-    val sc: Int = 0,
-    val rk: Int = 0,
-    val on: Int = 1,
-    val sid: ULong = 0u,
-    val shown: Int = 1,
-    val oc: String? = null,
-    val suggestedWord: String? = null,
-    val typedWord: String? = null,
-    val prevWord: String? = null,
-    val finalWord: String? = null,
-)
 
 internal class SuggestionRecordWriter(
     private val dir: File?,
@@ -699,20 +660,27 @@ internal class SuggestionRecordWriter(
     @Volatile var skippedLocked: Int = 0
     @Volatile private var writerEpoch: ULong = 1uL
     val epoch: ULong get() = writerEpoch
-    private var key: ByteArray? = null
+    /* One flag-gated owner of the 32-byte key (no free raw key field). */
+    internal val vault = SuggestionKeyVault()
+    @Volatile internal var lastBaseModel: String? = null
     private var keyId: ByteArray? = null
     private data class PendingSuggestion(
         val seq: ULong, val suggestionUs: ULong, var selected: Boolean = false, var sd: ULong = 0uL,
     )
     private val pending = ArrayList<PendingSuggestion>()
     private var pendingSid: ULong? = null
-    internal var ingestSink: ((List<SuggestionRecord>) -> Boolean)? = null
+    internal var ingestSink: SuggestionIngestSink? = null
 
-    fun setSink(sink: ((List<SuggestionRecord>) -> Boolean)?) { ingestSink = sink }
-
-    /* Borrowed-key handoff for the JNI ingest wrapper; the copy is the
-     * JNI boundary's buffer, not a second persisted key. */
-    internal fun keyForIngest(): ByteArray? = key?.copyOf()
+    fun setSink(sink: SuggestionIngestSink?) { ingestSink = sink }
+    fun setSink(legacy: ((List<SuggestionRecord>) -> Boolean)?) {
+        ingestSink = if (legacy == null) null else object : SuggestionIngestSink {
+            override fun begin(): Int = SuggestionIngestResult.OK
+            override fun round(records: List<SuggestionRecord>): Int =
+                if (legacy(records)) SuggestionIngestResult.OK else SuggestionIngestResult.RETRY
+            override fun finish(): Int = SuggestionIngestResult.OK
+            override fun flush(): Int = SuggestionIngestResult.OK
+        }
+    }
 
     private fun curUs(): ULong = try {
         TraceSession.nowUs().coerceAtLeast(0L).toULong()
@@ -737,9 +705,9 @@ internal class SuggestionRecordWriter(
             ingestSink?.let { ingest(it) }
         }
         enabled = false
-        key?.let { zeroize(it) }
+        vault.retire()
         keyId?.let { zeroize(it) }
-        key = null; keyId = null
+        keyId = null
         pending.clear(); pendingSid = null
         ingestSink = null
     }
@@ -799,8 +767,19 @@ internal class SuggestionRecordWriter(
         }
     }
 
-    private fun ensureKeyLocked(d: File): ByteArray? {
-        loadKey(d)?.let { key = it; keyId = keyIdBytes(it); return it }
+    /** Load an existing key file and install it into the vault (never creates). */
+    private fun installExistingKeyFromDisk(d: File): Boolean {
+        val k = loadKey(d) ?: return false
+        vault.install(k)
+        keyId?.let { zeroize(it) }
+        keyId = keyIdBytes(k)
+        zeroize(k)
+        return true
+    }
+
+    /** Create/load the key and return a balanced vault lease for the operation. */
+    private fun ensureKeyLeaseLocked(d: File): SuggestionKeyVault.Lease? {
+        if (installExistingKeyFromDisk(d)) return vault.acquire()
         val fresh = ByteArray(KEY_BYTES)
         val rnd = SecureRandom()
         do { rnd.nextBytes(fresh) } while (fresh.all { it == 0.toByte() })
@@ -814,22 +793,23 @@ internal class SuggestionRecordWriter(
             }
             temp.setReadable(true, true); temp.setWritable(true, true)
             if (!temp.renameTo(target)) {
-                if (target.exists() && !target.delete()) { temp.delete(); return null }
-                if (!temp.renameTo(target)) { temp.delete(); return null }
+                if (target.exists() && !target.delete()) { temp.delete(); zeroize(fresh); return null }
+                if (!temp.renameTo(target)) { temp.delete(); zeroize(fresh); return null }
             }
             removeRingAndState(d)
             // If another process somehow made a valid key, use it instead.
             val existing = loadKey(d) ?: fresh
-            key?.let { zeroize(it) }
+            val sameAsFresh = existing.contentEquals(fresh)
+            vault.install(existing)
             keyId?.let { zeroize(it) }
-            if (existing !== fresh) zeroize(fresh)
-            key = existing; keyId = keyIdBytes(existing)
-            if (!existing.contentEquals(fresh)) {
-                removeRingAndState(d)
-            }
-            return existing
+            keyId = keyIdBytes(existing)
+            zeroize(fresh)
+            if (existing !== fresh) zeroize(existing)
+            if (!sameAsFresh) removeRingAndState(d)
+            return vault.acquire()
         } catch (e: Exception) {
             try { temp.delete() } catch (_: Exception) {}
+            zeroize(fresh)
             return null
         }
     }
@@ -1067,8 +1047,10 @@ internal class SuggestionRecordWriter(
         val d = ensureDir() ?: return WriteResult(0u, false, -1, writerEpoch)
         var result = WriteResult(0u, false, -1, writerEpoch)
         withLock(true) {
-            val k = ensureKeyLocked(d) ?: return@withLock
-            val kid = keyId ?: return@withLock
+            val lease = ensureKeyLeaseLocked(d) ?: return@withLock
+            val k = lease.key
+            val kid = keyId ?: keyIdBytes(k).also { keyId = it }
+            try {
             var raf: RandomAccessFile? = null
             try {
                 raf = createRingFile(d) ?: return@withLock
@@ -1104,6 +1086,7 @@ internal class SuggestionRecordWriter(
                     sd = null, finalWord = null, oc = oc,
                 )
                 val rec = buildRecord(k, local)
+                SuggestionModel.baseModelVersion(local.mv)?.let { lastBaseModel = it }
                 val seq = h.writeSeq + 1uL
                 val withSeq = rec.copy(seq = seq, ki = hex(kid))
                 val line = renderRecord(withSeq)
@@ -1154,6 +1137,7 @@ internal class SuggestionRecordWriter(
             } finally {
                 try { raf?.close() } catch (_: Exception) {}
             }
+            } finally { vault.release(lease) }
         }
         return result
     }
@@ -1197,8 +1181,8 @@ internal class SuggestionRecordWriter(
         val others = ArrayList<Pair<ULong, ULong>>()
         withLock(true) {
             try {
-                val k = loadKey(d) ?: return@withLock
-                val kid = keyIdBytes(k)
+                if (!installExistingKeyFromDisk(d)) return@withLock
+                val kid = keyId ?: return@withLock
                 val (lr, raf) = readHeaderAndRing(d, kid)
                 if (lr == null || raf == null) return@withLock
                 try {
@@ -1251,8 +1235,11 @@ internal class SuggestionRecordWriter(
         var rc = 1
         withLock(true) {
             try {
-                val k = loadKey(d) ?: return@withLock
-                val kid = keyIdBytes(k)
+                if (!installExistingKeyFromDisk(d)) return@withLock
+                val kid = keyId ?: return@withLock
+                val lease = vault.acquire() ?: return@withLock
+                val k = lease.key
+                try {
                 val (lr, raf) = readHeaderAndRing(d, kid)
                 if (lr == null || raf == null) return@withLock
                 try {
@@ -1302,6 +1289,7 @@ internal class SuggestionRecordWriter(
                     forgetPending(seq)
                     rc = 0
                 } finally { raf.close() }
+                } finally { vault.release(lease) }
             } catch (e: Exception) { rc = -1 }
         }
         return rc
@@ -1310,8 +1298,8 @@ internal class SuggestionRecordWriter(
     private fun readSlotRecord(seq: ULong): SuggestionRecord? {
         val d = dir ?: return null
         if (!d.isDirectory) return null
-        val k = loadKey(d) ?: return null
-        val kid = keyIdBytes(k)
+        if (!installExistingKeyFromDisk(d)) return null
+        val kid = keyId ?: return null
         val raf = openRingFile(d) ?: return null
         try {
             val loaded = loadRing(raf, kid)
@@ -1334,10 +1322,13 @@ internal class SuggestionRecordWriter(
         if (!enabled || secureActive || newerSchema) return 0
         if (pending.isEmpty()) return 0
         val d = dir
-        val k = d?.let { loadKey(it) }
+        val haveKey = d != null && installExistingKeyFromDisk(d)
+        val lease = if (haveKey) vault.acquire() else null
+        val k = lease?.key
         val copy = pending.toList()
         val failed = ArrayList<PendingSuggestion>()
         var rc = 0
+        try {
         for (p in copy) {
             val dt = if (eventUs >= p.suggestionUs)
                 (eventUs - p.suggestionUs) / 1000uL else 0uL
@@ -1360,6 +1351,7 @@ internal class SuggestionRecordWriter(
         if (failed.isEmpty()) pendingSid = null
         else pending.addAll(failed)
         return rc
+        } finally { vault.release(lease) }
     }
 
     fun setSecureField(value: Boolean) = setSecureField(value, curUs())
@@ -1391,38 +1383,68 @@ internal class SuggestionRecordWriter(
             settle(p.seq, "unknown", dt, sd, null)
         }
         pending.clear(); pendingSid = null
+        /* Disable: one ingest/flush while still bound and non-secure, then
+         * retire the key (keep files); the wiring frees the native handle. */
+        val wasSecure = secureActive
+        if (!wasSecure) ingestSink?.let { ingest(it) }
         enabled = false
-        key?.let { zeroize(it) }
+        vault.retire()
         keyId?.let { zeroize(it) }
-        key = null; keyId = null
+        keyId = null
         writerEpoch++
         if (writerEpoch == 0uL) writerEpoch = 1uL
     }
 
-    fun ingest(sink: ((List<SuggestionRecord>) -> Boolean)?): Int {
+    /** Live-key/dirty-state flush without a ring walk (FE25-INGEST-SINK). */
+    fun flushState(): Int {
         if (!enabled || secureActive || newerSchema) return 0
-        /* No consumer: leave the ring untouched (never consume with NULL). */
+        val d = dir ?: return 0
+        if (!d.isDirectory) return 0
+        if (!installExistingKeyFromDisk(d)) return 0
+        val sink = ingestSink ?: return 0
+        return sink.flush()
+    }
+
+    fun ingest(): Int = ingestTransactional(ingestSink)
+
+    fun ingest(legacy: ((List<SuggestionRecord>) -> Boolean)?): Int =
+        ingestTransactional(legacy?.let { cb ->
+            object : SuggestionIngestSink {
+                override fun begin(): Int = SuggestionIngestResult.OK
+                override fun round(records: List<SuggestionRecord>): Int =
+                    if (cb(records)) SuggestionIngestResult.OK
+                    else SuggestionIngestResult.RETRY
+                override fun finish(): Int = SuggestionIngestResult.OK
+                override fun flush(): Int = SuggestionIngestResult.OK
+            }
+        })
+
+    fun ingest(sink: SuggestionIngestSink?): Int = ingestTransactional(sink)
+
+    private fun ingestTransactional(sink: SuggestionIngestSink?): Int {
+        if (!enabled || secureActive || newerSchema) return 0
         if (sink == null) return 0
         val d = dir ?: return 0
         if (!d.isDirectory) return 0
-        val existingKey = loadKey(d) ?: return 0
-        /* Populate the cached key from the existing ring/key even when no
-         * write() has run in this process yet, so the ingest sink can open its
-         * handle on timer/secure/shutdown ingest. */
-        key?.let { zeroize(it) }
-        keyId?.let { zeroize(it) }
-        key = existingKey
-        keyId = keyIdBytes(existingKey)
+        if (!installExistingKeyFromDisk(d)) return 0
+        val kid0 = keyId ?: return 0
         var rc = 0
+        var disableNewer = false
         withLock(true) {
             try {
-                val kid = keyIdBytes(existingKey)
                 val raf = openRingFile(d) ?: return@withLock
                 try {
-                    val loaded = loadRing(raf, kid)
-                    if (loaded.first == 1) { newerSchema = true; rc = 1; return@withLock }
-                    if (loaded.first == -3) { rc = 0; return@withLock /* legacy untouched */ }
-                    if (loaded.first != 0 || loaded.second == null) { rc = -1; return@withLock }
+                    val loaded = loadRing(raf, kid0)
+                    if (loaded.first == 1) {
+                        newerSchema = true
+                        rc = SuggestionIngestResult.DISABLED_NEWER
+                        return@withLock
+                    }
+                    if (loaded.first == -3) { rc = 0; return@withLock }
+                    if (loaded.first != 0 || loaded.second == null) {
+                        rc = SuggestionIngestResult.RETRY
+                        return@withLock
+                    }
                     val lr = loaded.second!!
                     val h = lr.header
                     val effectiveNow = maxOf(h.lastWallMs, wallMs())
@@ -1431,11 +1453,19 @@ internal class SuggestionRecordWriter(
                     var cursor = h.ingestSeq + 1uL
                     var lastProcessed = h.ingestSeq
                     val zeroSeqs = ArrayList<ULong>()
+                    var accepted = 0
+                    var begun = false
+                    fun beginOnce(): Int {
+                        if (begun) return 0
+                        val br = sink.begin()
+                        if (br == 0) begun = true
+                        return br
+                    }
                     while (cursor <= h.writeSeq) {
                         val idx = ((cursor - 1u) % SLOT_COUNT.toULong()).toInt()
                         val slot = ByteArray(SLOT_BYTES)
                         readAt(raf, 256L + idx.toLong() * SLOT_BYTES, slot)
-                        val (st, first) = decodeSlot(slot, idx, kid)
+                        val (st, first) = decodeSlot(slot, idx, kid0)
                         if (st != 1 || first == null) {
                             h.droppedCorrupt++
                             zeroSeqs.add(cursor)
@@ -1443,24 +1473,33 @@ internal class SuggestionRecordWriter(
                             continue
                         }
                         if (first.oc == "not-shown") {
-                            val age = if (effectiveNow >= first.wt) effectiveNow - first.wt else 0uL
-                            if (age > MAX_AGE_MS) h.droppedExpired++
+                            if (first.shown == 0 && first.rk == 0 && first.on == 1) {
+                                val age = if (effectiveNow >= first.wt)
+                                    effectiveNow - first.wt else 0uL
+                                if (age > MAX_AGE_MS) h.droppedExpired++
+                                zeroSeqs.add(cursor)
+                                lastProcessed = cursor; cursor += 1uL; changed = true
+                                continue
+                            }
+                            h.droppedCorrupt++
                             zeroSeqs.add(cursor)
                             lastProcessed = cursor; cursor += 1uL; changed = true
                             continue
                         }
                         if (first.rk != 0) {
-                            // remaining members of a partially overwritten round:
-                            // zero contiguous same-sid members, count one gap
+                            /* Remaining members of a round whose head was
+                             * overwritten: count corrupt per remaining record. */
                             h.droppedCorrupt++
+                            zeroSeqs.add(cursor)
                             var end = cursor
-                            var s2 = cursor
+                            var s2 = cursor + 1uL
                             while (s2 <= h.writeSeq) {
                                 val i2 = ((s2 - 1u) % SLOT_COUNT.toULong()).toInt()
                                 val sl2 = ByteArray(SLOT_BYTES)
                                 readAt(raf, 256L + i2.toLong() * SLOT_BYTES, sl2)
-                                val (st2, m2) = decodeSlot(sl2, i2, kid)
+                                val (st2, m2) = decodeSlot(sl2, i2, kid0)
                                 if (st2 != 1 || m2 == null || m2.sid != first.sid) break
+                                h.droppedCorrupt++
                                 zeroSeqs.add(s2)
                                 end = s2
                                 if (m2.rk + 1 >= m2.on) break
@@ -1471,57 +1510,115 @@ internal class SuggestionRecordWriter(
                         }
                         val members = ArrayList<SuggestionRecord>()
                         val seqs = ArrayList<ULong>()
-                        var expired = 0
+                        val wanted = first.on
                         var scan = cursor
-                        while (scan <= h.writeSeq && members.size < first.on) {
+                        while (scan <= h.writeSeq && members.size < wanted) {
                             val i2 = ((scan - 1u) % SLOT_COUNT.toULong()).toInt()
                             val sl2 = ByteArray(SLOT_BYTES)
                             readAt(raf, 256L + i2.toLong() * SLOT_BYTES, sl2)
-                            val (st2, m) = decodeSlot(sl2, i2, kid)
+                            val (st2, m) = decodeSlot(sl2, i2, kid0)
                             if (st2 != 1 || m == null || m.sid != first.sid) break
+                            if (m.on != wanted) break
                             if (members.isNotEmpty() && m.rk != members.size) break
-                            val age = if (effectiveNow >= m.wt) effectiveNow - m.wt else 0uL
-                            if (age > MAX_AGE_MS) expired++
+                            if (m.shown == 0 || m.oc == "not-shown") break
                             members.add(m); seqs.add(scan); scan += 1uL
                         }
-                        if (expired > 0) {
-                            zeroSeqs.addAll(seqs)
-                            h.droppedExpired += expired
-                            lastProcessed = seqs.last(); cursor = lastProcessed + 1uL; changed = true
+                        val anyExpired = members.any {
+                            val age = if (effectiveNow >= it.wt) effectiveNow - it.wt else 0uL
+                            age > MAX_AGE_MS
+                        }
+                        if (members.size != wanted) {
+                            /* Partial round: never waits for pending. */
+                            for (i in members.indices) {
+                                val age = if (effectiveNow >= members[i].wt)
+                                    effectiveNow - members[i].wt else 0uL
+                                if (age > MAX_AGE_MS) h.droppedExpired++
+                                else h.droppedCorrupt++
+                                zeroSeqs.add(seqs[i])
+                            }
+                            if (seqs.isNotEmpty()) {
+                                lastProcessed = seqs.last()
+                                cursor = lastProcessed + 1uL
+                                changed = true
+                            } else {
+                                lastProcessed = cursor; cursor += 1uL; changed = true
+                            }
                             continue
                         }
-                        if (members.size != first.on) {
+                        if (anyExpired) {
+                            /* Expiry before pending: drop the whole round. */
                             zeroSeqs.addAll(seqs)
-                            h.droppedCorrupt++
-                            lastProcessed = seqs.last(); cursor = lastProcessed + 1uL; changed = true
+                            h.droppedExpired += wanted
+                            lastProcessed = seqs.last()
+                            cursor = lastProcessed + 1uL
+                            changed = true
                             continue
                         }
                         if (members.any { it.oc == "pending" }) break
-                        val shown = members.filter { it.oc != "not-shown" }
-                        if (shown.isNotEmpty() && !sink.invoke(shown)) {
-                            /* reject: no slot zeroed/header advanced; replay next time */
-                            rc = 1; return@withLock
+                        SuggestionModel.baseModelVersion(members.first().mv)?.let {
+                            lastBaseModel = it
                         }
-                        zeroSeqs.addAll(seqs)
-                        lastProcessed = seqs.last(); cursor = lastProcessed + 1uL; changed = true
+                        val br = beginOnce()
+                        if (br == SuggestionIngestResult.DISABLED_NEWER) {
+                            disableNewer = true; rc = br; return@withLock
+                        }
+                        if (br != 0) { rc = br; return@withLock }
+                        val rr = sink.round(members)
+                        if (rr == SuggestionIngestResult.OK) {
+                            accepted++
+                            zeroSeqs.addAll(seqs)
+                            lastProcessed = seqs.last()
+                            cursor = lastProcessed + 1uL
+                            changed = true
+                            continue
+                        }
+                        if (rr == SuggestionIngestResult.DROP) {
+                            h.droppedCorrupt += wanted
+                            zeroSeqs.addAll(seqs)
+                            lastProcessed = seqs.last()
+                            cursor = lastProcessed + 1uL
+                            changed = true
+                            continue
+                        }
+                        if (rr == SuggestionIngestResult.DISABLED_NEWER) {
+                            disableNewer = true; rc = rr; return@withLock
+                        }
+                        rc = rr; return@withLock
+                    }
+                    if (accepted > 0) {
+                        val fr = sink.finish()
+                        if (fr == SuggestionIngestResult.DISABLED_NEWER) {
+                            disableNewer = true; rc = fr; return@withLock
+                        }
+                        if (fr != 0) { rc = fr; return@withLock }
+                    } else {
+                        val fr = sink.flush()
+                        if (fr == SuggestionIngestResult.DISABLED_NEWER) {
+                            disableNewer = true; rc = fr; return@withLock
+                        }
+                        if (fr != 0) { rc = fr; return@withLock }
                     }
                     if (lastProcessed > h.ingestSeq) { h.ingestSeq = lastProcessed; changed = true }
                     if (changed) {
+                        val newPos = if (lr.primaryPos < 0) 0 else 1 - lr.primaryPos
+                        h.generation++
+                        if (h.generation == 0L) h.generation = 1
+                        /* Header advance + fsync is the ring commit point;
+                         * clear slots only after it is durable. */
+                        writeHeader(raf, h, newPos)
+                        raf.fd.sync()
+                        lr.primaryPos = newPos
                         for (s in zeroSeqs) {
                             val ix = ((s - 1u) % SLOT_COUNT.toULong()).toInt()
                             writeAt(raf, 256L + ix.toLong() * SLOT_BYTES, ByteArray(SLOT_BYTES))
                         }
-                        val newPos = if (lr.primaryPos < 0) 0 else 1 - lr.primaryPos
-                        h.generation++
-                        if (h.generation == 0L) h.generation = 1
-                        writeHeader(raf, h, newPos)
-                        lr.primaryPos = newPos
-                        raf.fd.sync()
+                        try { raf.fd.sync() } catch (_: Exception) {}
                     }
                     rc = 0
                 } finally { raf.close() }
-            } catch (e: Exception) { rc = -1 }
+            } catch (e: Exception) { rc = SuggestionIngestResult.RETRY }
         }
+        if (disableNewer) newerSchema = true
         return rc
     }
 
@@ -1534,27 +1631,29 @@ internal class SuggestionRecordWriter(
         val d = dir
         if (d == null) return false
         if (!d.exists()) {
-            key?.let { zeroize(it) }
+            vault.retire()
             keyId?.let { zeroize(it) }
-            key = null; keyId = null
+            keyId = null
             pending.clear(); pendingSid = null; newerSchema = false
             return true
         }
         var ok = false
         val locked = withLock(true) {
+            /* Delete the key file first, then ring and both snapshots. */
             d.listFiles()?.forEach { f ->
                 val n = f.name
-                if (n == KEY_FILE || n.startsWith("$KEY_FILE.tmp") || n == RING_FILE ||
-                    n == STATE_A || n == STATE_B) f.delete()
+                if (n == KEY_FILE || n.startsWith("$KEY_FILE.tmp")) f.delete()
+            }
+            d.listFiles()?.forEach { f ->
+                val n = f.name
+                if (n == RING_FILE || n == STATE_A || n == STATE_B) f.delete()
             }
             ok = true
         }
-        if (ok) {
-            key?.let { zeroize(it) }
-            keyId?.let { zeroize(it) }
-            key = null; keyId = null
-            pending.clear(); pendingSid = null; newerSchema = false
-        }
+        vault.retire()
+        keyId?.let { zeroize(it) }
+        keyId = null
+        pending.clear(); pendingSid = null; newerSchema = false
         return locked && ok
     }
 

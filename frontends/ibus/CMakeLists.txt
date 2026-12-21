@@ -66,6 +66,7 @@ if(HUNMIN_SUGGESTION_RECORD)
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion.c
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_schema.c
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_engine_sink.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_model.c
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_nf.c
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_key.c
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_ring.c
@@ -74,9 +75,10 @@ if(HUNMIN_SUGGESTION_RECORD)
       ${CMAKE_CURRENT_SOURCE_DIR}/src/trace/suggestion_timer.c)
   target_include_directories(hunmin_ibus_engine PRIVATE
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion
+      ${CMAKE_SOURCE_DIR}/libhunmin/src
       ${CMAKE_SOURCE_DIR}/frontends/common/session
       ${CMAKE_CURRENT_SOURCE_DIR}/src/trace)
-  target_compile_definitions(hunmin_ibus_engine PRIVATE HUNMIN_SUGGESTION_RECORD=1)
+  target_compile_definitions(hunmin_ibus_engine PRIVATE HUNMIN_SUGGESTION_RECORD=1 HUNMIN_SUGGESTION_ENGINE_SINK=1)
 endif()
 if(HUNMIN_TRACE)
   # trace/ is opt-in measurement infrastructure: it carries the TRACK-autoswitch-improvement-1 sink and
