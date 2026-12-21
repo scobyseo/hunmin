@@ -610,6 +610,12 @@ void CTextService::DetectLegacyMode() {
 }
 
 STDMETHODIMP CTextService::Activate(ITfThreadMgr *ptm, TfClientId tid) {
+#ifdef HUNMIN_SUGGESTION_RECORD
+    /* Deactivate shuts the process-wide hook down; a later Activate (same or
+     * restarted host service) must start a fresh session or TSF records
+     * nothing for the rest of the process. */
+    HUNMIN_SUGGESTION_HOOK_START();
+#endif
     threadMgr_ = ptm;
     clientId_ = tid;
     keyFocus_ = true;

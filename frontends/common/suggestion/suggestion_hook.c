@@ -21,6 +21,9 @@
 static hunmin_suggestion_session *g_session;
 static int g_secure;
 static int g_stored_opt_in;
+/* set by shutdown; no accessor may resurrect a session until an explicit
+ * process/addon start or config apply. */
+static int g_terminated;
 static hunmin_suggestion_engine_sink g_custom_sink;
 static int g_has_custom_sink;
 #ifdef HUNMIN_SUGGESTION_ENGINE_SINK
@@ -30,15 +33,30 @@ static int g_want_engine;
 static int g_engine_loaded;
 #endif
 
-static int env_effective_enabled(int stored) {
+static int do_disable(uint64_t event_us);
+static void ensure_session(void);
+
+int hunmin_suggestion_frontend_effective(int stored_opt_in) {
     const char *flag = getenv("HUNMIN_SUGGESTION_ENABLED");
     if (flag && *flag) return strcmp(flag, "0") != 0;
-    return stored ? 1 : 0;
+    return stored_opt_in ? 1 : 0;
+}
+
+void hunmin_suggestion_frontend_start(void) {
+    g_terminated = 0;
+    ensure_session();
+    if (!g_session) return;
+    int want = hunmin_suggestion_frontend_effective(g_stored_opt_in);
+    if (hunmin_suggestion_session_enabled(g_session) == want) return;
+    if (want)
+        (void)hunmin_suggestion_frontend_set_enabled(1);
+    else
+        (void)do_disable(hunmin_session_now_us(NULL));
 }
 
 static void ensure_session(void) {
-    if (g_session) return;
-    int enabled = env_effective_enabled(g_stored_opt_in);
+    if (g_session || g_terminated) return;
+    int enabled = hunmin_suggestion_frontend_effective(g_stored_opt_in);
     char dir[2048];
     dir[0] = '\0';
     if (enabled) {
@@ -117,6 +135,7 @@ static int do_disable(uint64_t event_us) {
 
 int hunmin_suggestion_frontend_set_enabled(int enabled) {
     if (enabled) {
+        g_terminated = 0;
         ensure_session();
         if (!g_session) return -1;
         return hunmin_suggestion_session_set_enabled_at(
@@ -127,7 +146,10 @@ int hunmin_suggestion_frontend_set_enabled(int enabled) {
 
 int hunmin_suggestion_frontend_set_opt_in(int stored) {
     g_stored_opt_in = stored ? 1 : 0;
-    int eff = env_effective_enabled(g_stored_opt_in);
+    /* Startup/config apply is an explicit lifecycle start, so an engine object
+     * created after a previous last-engine shutdown can create a fresh session. */
+    g_terminated = 0;
+    int eff = hunmin_suggestion_frontend_effective(g_stored_opt_in);
     if (!g_session) {
         if (!eff) return 0;
         ensure_session();
@@ -149,6 +171,8 @@ int hunmin_suggestion_frontend_bind_engine_sink(const char *base_model_version) 
         fixed = 1;
     }
 #ifdef HUNMIN_SUGGESTION_ENGINE_SINK
+    /* Engine binding is explicit startup/config apply. */
+    g_terminated = 0;
     ensure_session();
     if (!g_session) return -1;
     if (g_engine_ctx) {
@@ -256,6 +280,7 @@ int hunmin_suggestion_frontend_flush_state(void) {
 }
 
 void hunmin_suggestion_frontend_set_secure(int secure) {
+    if (g_terminated) return;
     ensure_session();
     if (!g_session) return;
     int want = secure ? 1 : 0;
@@ -277,6 +302,8 @@ void hunmin_suggestion_frontend_shutdown(void) {
         if (!g_secure && !g_has_custom_sink)
             (void)hunmin_suggestion_frontend_sync_engine_sink();
         const hunmin_suggestion_engine_sink *sink = active_sink();
+        /* Settle pending suggestions unknown preserving sd per #467.2, then
+         * ingest/flush once while the sink is still bound. */
         hunmin_suggestion_session_end(g_session, sink);
         hunmin_suggestion_flush_state(g_session, sink);
 #ifdef HUNMIN_SUGGESTION_ENGINE_SINK
@@ -290,16 +317,23 @@ void hunmin_suggestion_frontend_shutdown(void) {
     g_secure = 0;
     g_has_custom_sink = 0;
     memset(&g_custom_sink, 0, sizeof g_custom_sink);
+    g_terminated = 1;
 }
 
 hunmin_suggestion_session *hunmin_suggestion_frontend_session(void) {
+    if (g_terminated) return NULL;
     ensure_session();
     return g_session;
 }
 
 int hunmin_suggestion_frontend_enabled(void) {
+    if (g_terminated) return 0;
     ensure_session();
     return g_session && hunmin_suggestion_session_enabled(g_session);
+}
+
+int hunmin_suggestion_frontend_is_secure(void) {
+    return g_secure ? 1 : 0;
 }
 
 void hunmin_suggestion_frontend_set_sink(const hunmin_suggestion_engine_sink *sink) {
@@ -312,7 +346,8 @@ void hunmin_suggestion_frontend_set_sink(const hunmin_suggestion_engine_sink *si
     }
 }
 
-void hunmin_suggestion_frontend_reset(void) {
+int hunmin_suggestion_frontend_reset(void) {
+    if (g_terminated) return -1;
     /* Clear caller/registry helper state without writes first. */
     g_has_custom_sink = 0;
     memset(&g_custom_sink, 0, sizeof g_custom_sink);
@@ -320,8 +355,8 @@ void hunmin_suggestion_frontend_reset(void) {
     engine_ctx_drop(); /* keep desired binding so next sync rebuilds fresh */
 #endif
     ensure_session();
-    if (!g_session) return;
-    hunmin_suggestion_session_reset_at(g_session, hunmin_session_now_us(NULL));
+    if (!g_session) return -1;
+    return hunmin_suggestion_session_reset_at(g_session, hunmin_session_now_us(NULL));
 }
 
 int hunmin_suggestion_frontend_reset_files_only(void) {

@@ -659,6 +659,16 @@ TEST_F(CandidateTest, SuspendClearsAndClassifierPrecedence) {
     hunmin_buffered_preedit_candidate_suspend(l, 0);
     EXPECT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
     EXPECT_EQ(hunmin_buffered_preedit_classify(l, &ev), HUNMIN_KEY_CANDIDATE_SELECT);
+    /* reset clears the FE21 suspend flag too: a new layer context is unsuspended */
+    hunmin_buffered_preedit_candidate_suspend(l, 1);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    hunmin_buffered_preedit_reset(l);
+    type(l, keys_of("rk"));
+    EXPECT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0)
+        << "reset must clear suspended";
+    hunmin_buffered_preedit_reset(l);
+    type(l, keys_of("rk"));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
     /* select_shift row */
     ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_select_shift", 1));
     ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);

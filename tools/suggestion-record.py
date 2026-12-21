@@ -505,6 +505,7 @@ def selfcheck():
     for eg, lg, want in (
         (0, 0, 0), (0, 1, 1), (2, 0, 1), (2, 1, 1),
         (0, 4, 2), (0, 5, 3), (2, 4, 3), (0xFF, 0xFF, 3),
+        (4, 0, 0), (4, 4, 2), (6, 0, 1), (6, 4, 3),
     ):
         if S.map_guard_bits(eg, lg) != want:
             print(f"FAIL: guard mapping {eg}/{lg} -> {S.map_guard_bits(eg, lg)} != {want}",

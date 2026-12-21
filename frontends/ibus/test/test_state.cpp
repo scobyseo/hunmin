@@ -20,12 +20,16 @@
 
 #include <hunmin.h>
 
+#include <cstdio>
+#include <cstdlib>
 #include <string>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
 extern "C" {
 #include "hunmin_state.h"
+#include "candidate_frontend.h"
 }
 
 namespace {
@@ -67,7 +71,8 @@ void on_delete_surrounding(void *user, int offset, unsigned int nchars) {
 class IbusStateTest : public ::testing::Test {
 protected:
     void SetUp() override {
-        state_ = hunmin_state_new(nullptr, 0);
+        const char *dirs[2] = {HUNMIN_REPO_DATA, HUNMIN_CANDIDATE_FIXTURE};
+        state_ = hunmin_state_new(dirs, 2);
         ASSERT_NE(state_, nullptr);
         sink_.user = &rec_;
         sink_.commit = on_commit;
@@ -484,6 +489,171 @@ TEST_F(IbusStateTest, PunctuationEndsTheWord) {
     EXPECT_EQ(Key('.'), 0);
     EXPECT_EQ(rec_.committed, "안녕");
     EXPECT_EQ(rec_.preedit, "");
+}
+
+
+/* FE24 candidate model presented through the one candidate surface (the
+ * shared view the lookup table reads), with the fixture physical layout. */
+TEST_F(IbusStateTest, Fe24CandidatesPresentedAndSelectedThroughState) {
+    ASSERT_TRUE(hunmin_state_set_layouts(state_, "sin3-p2-basic", "us-qwerty"));
+    hunmin_state_set_candidate_options(state_, 1, 2, 0, 0);
+    Type("kf");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    EXPECT_TRUE(rec_.list_open);
+    ASSERT_GE(hunmin_state_candidate_count(state_), 1);
+    EXPECT_LE(hunmin_state_candidate_count(state_), 2);
+    EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 0)), "가");
+    EXPECT_EQ(std::string(hunmin_state_candidate_detail(state_, 0)), "");
+    const int n = hunmin_state_candidate_count(state_);
+    if (n > 1) EXPECT_EQ(Named(HUNMIN_KEY_DOWN), 1);
+    const int chosen = hunmin_state_candidate_cursor(state_);
+    const std::string want = hunmin_state_candidate_text(state_, chosen);
+    rec_.Clear();
+    EXPECT_EQ(Named(HUNMIN_KEY_ENTER), 1);
+    EXPECT_EQ(rec_.committed, want);
+    EXPECT_EQ(rec_.preedit, "");
+    EXPECT_FALSE(rec_.list_open);
+    EXPECT_FALSE(hunmin_state_candidates_open(state_));
+}
+
+TEST_F(IbusStateTest, Fe24EscapeKeepsTextAndLeftRightDeclines) {
+    ASSERT_TRUE(hunmin_state_set_layouts(state_, "sin3-p2-basic", "us-qwerty"));
+    hunmin_state_set_candidate_options(state_, 1, 2, 0, 0);
+    Type("kf");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    EXPECT_EQ(Named(HUNMIN_KEY_LEFT), 0) << "FE24 Left declines to client";
+    EXPECT_FALSE(hunmin_state_candidates_open(state_));
+    EXPECT_TRUE(rec_.committed.empty());
+    EXPECT_EQ(rec_.preedit, "가");
+    hunmin_state_reset(state_);
+    Type("kf");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    EXPECT_EQ(Named(HUNMIN_KEY_RIGHT), 0);
+    EXPECT_FALSE(hunmin_state_candidates_open(state_));
+    hunmin_state_reset(state_);
+    Type("kf");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    rec_.Clear();
+    EXPECT_EQ(Named(HUNMIN_KEY_ESCAPE), 1);
+    EXPECT_FALSE(hunmin_state_candidates_open(state_));
+    EXPECT_TRUE(rec_.committed.empty());
+    EXPECT_EQ(rec_.preedit, "가");
+}
+
+TEST_F(IbusStateTest, Fe24HanjaCoexistAndOpenFailureUnsuspends) {
+    ASSERT_TRUE(hunmin_state_set_layouts(state_, "sin3-p2-basic", "us-qwerty"));
+    hunmin_state_set_candidate_options(state_, 1, 2, 0, 0);
+    Type("kf");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    EXPECT_EQ(hunmin_state_toggle_candidates(state_), 1);
+    EXPECT_TRUE(rec_.list_open);
+    EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 0)), "가");
+    EXPECT_EQ(Named(HUNMIN_KEY_ESCAPE), 1);
+    EXPECT_FALSE(rec_.list_open);
+    /* No Hanja entry for 가ㄴ, but FE24 has a prefix candidate: the Hanja key
+     * is the close gesture and unsuspends FE24 for the next key. */
+    hunmin_state_reset(state_);
+    Type("kk");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    EXPECT_EQ(hunmin_state_toggle_candidates(state_), 1);
+    EXPECT_FALSE(hunmin_state_candidates_open(state_));
+    rec_.Clear();
+    Key('f');
+    EXPECT_TRUE(hunmin_state_candidates_open(state_));
+}
+
+TEST_F(IbusStateTest, Fe24FlushSettlesAndClosesWindow) {
+    ASSERT_TRUE(hunmin_state_set_layouts(state_, "sin3-p2-basic", "us-qwerty"));
+    hunmin_state_set_candidate_options(state_, 1, 2, 0, 0);
+    Type("kf");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    rec_.Clear();
+    hunmin_state_flush(state_);
+    EXPECT_EQ(rec_.committed, "가");
+    EXPECT_EQ(rec_.preedit, "");
+    EXPECT_FALSE(rec_.list_open);
+    EXPECT_FALSE(hunmin_state_candidates_open(state_));
+}
+
+/* M1: reset cancels an active Hanja conversion without publishing or
+ * committing its stale display, and a later word is unaffected. */
+TEST_F(IbusStateTest, ResetCancelsActiveHanjaConversion) {
+    Type("eogksalsrnrdml"); /* 대한민국의 */
+    ASSERT_EQ(hunmin_state_toggle_candidates(state_), 1);
+    ASSERT_EQ(Named(HUNMIN_KEY_DOWN), 1);
+    ASSERT_EQ(Named(HUNMIN_KEY_ENTER), 1);
+    ASSERT_TRUE(rec_.list_open);
+    ASSERT_EQ(rec_.preedit, "大韓民國의");
+    rec_.Clear();
+    hunmin_state_reset(state_);
+    EXPECT_EQ(rec_.preedit, "") << "reset left the conversion display published";
+    EXPECT_TRUE(rec_.committed.empty());
+    EXPECT_FALSE(rec_.list_open);
+    EXPECT_EQ(hunmin_state_candidate_count(state_), 0);
+    Type("rk");
+    rec_.Clear();
+    EXPECT_EQ(Key(' '), 0);
+    EXPECT_EQ(rec_.committed, "가") << "stale conversion surfaced after reset";
+}
+
+/* M2: a failed layer rebuild must unbind the shared view before freeing the
+ * old layer; reset/config/focus then cannot dereference freed memory. */
+TEST_F(IbusStateTest, FailedLayerRebuildUnbindsCandidateLayer) {
+    Type("kf");
+    ASSERT_FALSE(hunmin_state_set_layouts(state_, "no-such-layout", "us-qwerty"));
+    hunmin_state_reset(state_);
+    hunmin_state_set_candidate_options(state_, 1, 2, 0, 0);
+    EXPECT_EQ(hunmin_state_candidates_open(state_), 0);
+    ASSERT_TRUE(hunmin_state_set_layouts(state_, "dubeolsik", "us-qwerty"));
+    Type("rk");
+    rec_.Clear();
+    EXPECT_EQ(Key(' '), 0);
+    EXPECT_EQ(rec_.committed, "가");
+}
+
+/* Recommendation: process reset clears adapter-owned FE22 reverse metadata
+ * even though no conversion session is active for a reverse Hanja list. */
+TEST_F(IbusStateTest, ProcessResetClearsReverseHanjaMetadata) {
+    /* Record-ON builds reach suggestion_reset_directory: isolate the state dir
+     * and enabled switch so the reset can never touch the user's real files. */
+    char base[] = "/tmp/hunmin-ibus-state-reset-XXXXXX";
+    ASSERT_NE(nullptr, mkdtemp(base)) << "cannot create scratch state dir";
+    const char *old_xdg = getenv("XDG_STATE_HOME");
+    const char *old_enabled = getenv("HUNMIN_SUGGESTION_ENABLED");
+    const std::string saved_xdg = old_xdg ? old_xdg : "";
+    const std::string saved_enabled = old_enabled ? old_enabled : "";
+    setenv("XDG_STATE_HOME", base, 1);
+    setenv("HUNMIN_SUGGESTION_ENABLED", "0", 1);
+
+    hunmin_state_set_selection(state_, "\xE6\xB0\xB4", -1, 1);
+    ASSERT_EQ(hunmin_state_toggle_candidates(state_), 1);
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    ASSERT_EQ(hunmin_state_candidate_count(state_), 1);
+    (void)hunmin_candidate_process_reset();
+    EXPECT_FALSE(hunmin_state_candidates_open(state_));
+    EXPECT_EQ(hunmin_state_toggle_candidates(state_), 0)
+        << "process reset left the reverse selection readable";
+
+    if (old_xdg) setenv("XDG_STATE_HOME", saved_xdg.c_str(), 1);
+    else unsetenv("XDG_STATE_HOME");
+    if (old_enabled) setenv("HUNMIN_SUGGESTION_ENABLED", saved_enabled.c_str(), 1);
+    else unsetenv("HUNMIN_SUGGESTION_ENABLED");
+    const std::string dir = std::string(base) + "/hunmin";
+    for (const char *f : {"suggestion.lock", "suggestion-key", "suggestion-ring",
+                          "suggestion-state-a", "suggestion-state-b"})
+        remove((dir + "/" + f).c_str());
+    rmdir(dir.c_str());
+    rmdir(base);
+}
+
+/* Recommendation: CandidateEnabled=false skips the off-key-path warm probe
+ * and prepare entirely; enabling warms the configured layout pair. */
+TEST_F(IbusStateTest, CandidateDisabledSkipsWarmProbe) {
+    hunmin_state_set_candidate_options(state_, 0, 2, 0, 0);
+    ASSERT_TRUE(hunmin_state_set_layouts(state_, "sin3-p2-basic", "us-qwerty"));
+    EXPECT_FALSE(hunmin_state_prepare_candidates(state_));
+    hunmin_state_set_candidate_options(state_, 1, 2, 0, 0);
+    EXPECT_TRUE(hunmin_state_prepare_candidates(state_));
 }
 
 }  // namespace

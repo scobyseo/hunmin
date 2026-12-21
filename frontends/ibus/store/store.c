@@ -5,6 +5,8 @@
  */
 #include "settings_private.h"
 
+#include "hunmin_state.h"
+
 #include <gio/gio.h>
 #include <glib.h>
 #include <string.h>
@@ -263,3 +265,122 @@ char *hunmin_ibus_store_default_string(hunmin_ibus_settings *s, const char *key)
     return out;
 }
 
+
+/* ------------------------------------------------------------ row apply */
+
+/* The schema constrains this row to the two values; an unknown one reaches
+ * here from a hand-edited dconf db, which is why the fallback exists. */
+static const char *commit_unit_to_policy(const char *unit) {
+    if (g_strcmp0(unit, "syllable") == 0) return "syllable";
+    if (g_strcmp0(unit, "word") == 0) return "word";
+    return NULL;
+}
+
+int hunmin_ibus_store_apply(hunmin_ibus_settings *s, struct hunmin_state *state) {
+    if (!s || !s->gs || !state) return 0;
+    g_free(s->rejected);
+    s->rejected = NULL;
+    s->rejected_count = 0;
+
+    /* Layouts. A stored id that does not load is a rejection AND a fallback. */
+    char *hangul = g_settings_get_string(s->gs, "hangul-layout");
+    char *latin = g_settings_get_string(s->gs, "latin-layout");
+    if (!hangul || !*hangul || !hunmin_state_set_layouts(state, hangul, latin)) {
+        char *bad = g_strdup_printf("%s/%s", hangul ? hangul : "", latin ? latin : "");
+        hunmin_ibus_store_record_rejection(s, bad);
+        g_free(bad);
+        char *h = hunmin_ibus_store_default_string(s, "hangul-layout");
+        char *l = hunmin_ibus_store_default_string(s, "latin-layout");
+        if (h && *h) hunmin_state_set_layouts(state, h, l);
+        g_free(h);
+        g_free(l);
+    }
+    g_free(hangul);
+    g_free(latin);
+
+    char *unit = g_settings_get_string(s->gs, "commit-unit");
+    const char *policy = commit_unit_to_policy(unit);
+    if (!policy) {
+        hunmin_ibus_store_record_rejection(s, unit);
+        char *fallback = hunmin_ibus_store_default_string(s, "commit-unit");
+        policy = commit_unit_to_policy(fallback);
+        g_free(fallback);
+    }
+    hunmin_state_set_commit_policy(state, g_strcmp0(policy, "syllable") == 0
+                                              ? HUNMIN_COMMIT_PER_SYLLABLE
+                                              : HUNMIN_COMMIT_AT_BOUNDARY);
+    g_free(unit);
+
+    hunmin_state_set_autoswitch(state, g_settings_get_boolean(s->gs, "autoswitch") ? 1 : 0);
+
+    /* FE24/FE25 candidate rows. */
+    const int cand_enabled = g_settings_get_boolean(s->gs, "candidate-enabled") ? 1 : 0;
+    int cand_max = g_settings_get_int(s->gs, "candidate-max");
+    if (cand_max < 1) cand_max = 1;
+    if (cand_max > 8) cand_max = 8;
+    int cand_margin = g_settings_get_int(s->gs, "candidate-min-margin-milli");
+    if (cand_margin < 0) cand_margin = 0;
+    s->suggestion_record =
+        g_settings_get_boolean(s->gs, "suggestion-record") ? 1 : 0;
+    s->suggestion_reset_nonce =
+        g_settings_get_uint(s->gs, "suggestion-reset-nonce");
+    hunmin_state_set_candidate_options(state, cand_enabled, cand_max, cand_margin,
+                                       s->suggestion_record);
+
+    char **keys = g_settings_get_strv(s->gs, "switch-keys");
+    const gsize nkeys = keys ? g_strv_length(keys) : 0;
+    hunmin_ibus_store_rebuild_keys(s, keys, nkeys);
+    hunmin_ibus_store_reconcile_triggers(s, keys, nkeys);
+    g_strfreev(keys);
+
+    return s->rejected_count;
+}
+
+/* ------------------------------------------------- settings public surface
+ * The reader and engine-side application live here in the store rather than
+ * in the counted adapter (design §2.1 step 2). */
+
+int hunmin_ibus_settings_apply(hunmin_ibus_settings *s, struct hunmin_state *state) {
+    return (s && s->gs && state) ? hunmin_ibus_store_apply(s, state) : 0;
+}
+bool hunmin_ibus_settings_suggestion_record(const hunmin_ibus_settings *s) {
+    return s && s->suggestion_record;
+}
+guint32 hunmin_ibus_settings_suggestion_reset_nonce(const hunmin_ibus_settings *s) {
+    return s ? s->suggestion_reset_nonce : 0;
+}
+guint32 hunmin_ibus_settings_current_suggestion_reset_nonce(
+    const hunmin_ibus_settings *s) {
+    if (!s || !s->gs) return 0;
+    return g_settings_get_uint(s->gs, "suggestion-reset-nonce");
+}
+IBusHotkeyProfile *hunmin_ibus_settings_keys(const hunmin_ibus_settings *s) {
+    return s ? s->keys : NULL;
+}
+bool hunmin_ibus_settings_is_language_key(const hunmin_ibus_settings *s, guint keyval,
+                                          guint state) {
+    if (!s || !s->keys || keyval == 0) return false;
+    /* IBus's matcher ignores LOCK and MOD5 (measured 2026-11-22): Caps Lock
+     * therefore cannot break a binding, and AltGr cannot distinguish one. */
+    return ibus_hotkey_profile_lookup_hotkey(s->keys, keyval, state) != 0;
+}
+const char *hunmin_ibus_settings_rejected(const hunmin_ibus_settings *s) {
+    return (s && s->rejected) ? s->rejected : "";
+}
+int hunmin_ibus_settings_rejected_count(const hunmin_ibus_settings *s) {
+    return s ? s->rejected_count : 0;
+}
+static void on_changed(GSettings *gs, const gchar *key, gpointer data) {
+    (void)gs;
+    (void)key; /* every row is re-read by apply(); no per-key dispatch to keep in step */
+    hunmin_ibus_settings *s = data;
+    if (s->changed) s->changed(s->changed_user);
+}
+void hunmin_ibus_settings_watch(hunmin_ibus_settings *s, void (*changed)(void *user),
+                                void *user) {
+    if (!s || !s->gs || !changed) return;
+    s->changed = changed;
+    s->changed_user = user;
+    if (s->changed_id) return; /* one connection, however many times it is watched */
+    s->changed_id = g_signal_connect(s->gs, "changed", G_CALLBACK(on_changed), s);
+}

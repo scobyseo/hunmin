@@ -22,6 +22,9 @@ endif()
 
 add_executable(testhunminibusstate test_state.cpp)
 target_link_libraries(testhunminibusstate PRIVATE GTest::gtest_main hunmin_ibus_state)
+target_compile_definitions(testhunminibusstate PRIVATE
+    HUNMIN_REPO_DATA="${CMAKE_SOURCE_DIR}/libhunmin/data"
+    HUNMIN_CANDIDATE_FIXTURE="${CMAKE_SOURCE_DIR}/libhunmin/tests/fixtures/candidate")
 add_test(NAME engine-d1-ibus COMMAND testhunminibusstate)
 set_tests_properties(engine-d1-ibus PROPERTIES LABELS "tier-D1"
                      ENVIRONMENT "${HUNMIN_IBUS_TEST_ENV}")
@@ -34,12 +37,15 @@ set_tests_properties(engine-d1-ibus PROPERTIES LABELS "tier-D1"
 # hunmin-sim -- asserting "the log parses" against a real parser, not a grep.
 add_executable(testhunminibustracejudged test_trace_judged.cpp
     ../src/hunmin_state.c ../src/trace/trace.c
+    ${CMAKE_SOURCE_DIR}/frontends/common/candidate/candidate_view.c
+    ${CMAKE_SOURCE_DIR}/frontends/common/candidate/candidate_frontend.c
     ${CMAKE_SOURCE_DIR}/frontends/common/trace/trace_session.c
     ${CMAKE_SOURCE_DIR}/frontends/common/trace/trace_dialect.c
     ${CMAKE_SOURCE_DIR}/frontends/common/session/hunmin_session.c
     ${CMAKE_SOURCE_DIR}/third_party/cJSON/cJSON.c)
 target_include_directories(testhunminibustracejudged PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src ${CMAKE_CURRENT_SOURCE_DIR}/../src/trace
+    ${CMAKE_SOURCE_DIR}/frontends/common/candidate
     ${CMAKE_SOURCE_DIR}/frontends/common/trace
     ${CMAKE_SOURCE_DIR}/frontends/common/session
     ${CMAKE_SOURCE_DIR}/third_party/cJSON)
@@ -51,6 +57,9 @@ set_tests_properties(engine-d1-ibus-trace-judged PROPERTIES LABELS "tier-D1"
 
 add_executable(testhunminibusui test_engine_ui.cpp)
 target_link_libraries(testhunminibusui PRIVATE GTest::gtest_main hunmin_ibus_engine)
+target_compile_definitions(testhunminibusui PRIVATE
+    HUNMIN_REPO_DATA="${CMAKE_SOURCE_DIR}/libhunmin/data"
+    HUNMIN_CANDIDATE_FIXTURE="${CMAKE_SOURCE_DIR}/libhunmin/tests/fixtures/candidate")
 # Issue #342's diagnostic case is compiled only into the opt-in trace engine.
 # The test source has to see the same definition to register that case.
 if(HUNMIN_TRACE)

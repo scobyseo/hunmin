@@ -162,6 +162,7 @@ int main(int argc, char **argv) {
         struct { unsigned eg, lg, want; } gm_cases[] = {
             {0, 0, 0}, {0, 1, 1}, {2, 0, 1}, {2, 1, 1},
             {0, 4, 2}, {0, 5, 3}, {2, 4, 3}, {0xFF, 0xFF, 3},
+            {4, 0, 0}, {4, 4, 2}, {6, 0, 1}, {6, 4, 3},
         };
         for (size_t i = 0; i < sizeof gm_cases / sizeof gm_cases[0]; i++) {
             unsigned got = suggestion_map_guard_bits(gm_cases[i].eg, gm_cases[i].lg);

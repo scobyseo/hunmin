@@ -122,6 +122,7 @@ endif()
 # clearing, cursor, and both capability branches). See docs/TESTING.md D2.
 add_executable(testhunminui testhunminui.cpp)
 target_link_libraries(testhunminui Fcitx5::Core Fcitx5::Module::TestFrontend)
+target_include_directories(testhunminui PRIVATE ${CMAKE_SOURCE_DIR}/libhunmin/include)
 add_dependencies(testhunminui copy-addon copy-im copy-test-modules)
 if(HUNMIN_SUGGESTION_RECORD)
   target_sources(testhunminui PRIVATE
@@ -135,7 +136,8 @@ if(HUNMIN_SUGGESTION_RECORD)
       ${CMAKE_SOURCE_DIR}/frontends/common/session/hunmin_session.c)
   target_include_directories(testhunminui PRIVATE
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion
-      ${CMAKE_SOURCE_DIR}/frontends/common/session)
+      ${CMAKE_SOURCE_DIR}/frontends/common/session
+      ${CMAKE_SOURCE_DIR}/libhunmin/include)
   target_compile_definitions(testhunminui PRIVATE HUNMIN_SUGGESTION_RECORD=1)
 endif()
 add_test(NAME engine-d2-ui COMMAND testhunminui)

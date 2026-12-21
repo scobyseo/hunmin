@@ -86,6 +86,35 @@
       </description>
     </key>
 
+    <!-- FE24 candidate presentation and FE25 suggestion record rows (#462). -->
+    <key name="candidate-enabled" type="b">
+      <default>true</default>
+      <summary>Present candidate suggestions</summary>
+      <description>Present FE24 completion and typo-correction candidates through the lookup table. OFF leaves Hanja/FE21 unchanged.</description>
+    </key>
+    <key name="candidate-max" type="i">
+      <range min="1" max="8"/>
+      <default>1</default>
+      <summary>Maximum candidate rows shown</summary>
+      <description>Maximum candidates requested from the engine and presented (1..8; provisional show policy #308).</description>
+    </key>
+    <key name="candidate-min-margin-milli" type="i">
+      <range min="0" max="1000000000"/>
+      <default>0</default>
+      <summary>Minimum candidate margin (milli-score)</summary>
+      <description>Engine margin suppression threshold in milli-score units; 0 disables margin suppression (provisional #308).</description>
+    </key>
+    <key name="suggestion-record" type="b">
+      <default>false</default>
+      <summary>Record candidate suggestions</summary>
+      <description>Opt-in switch for the FE25 suggestion record. OFF writes no files and starts no timer.</description>
+    </key>
+    <key name="suggestion-reset-nonce" type="u">
+      <default>0</default>
+      <summary>Suggestion record reset nonce</summary>
+      <description>Incremented by the reset button; live engine processes observe the change and reset all live candidate state and the record files.</description>
+    </key>
+
     <!-- Bookkeeping for the row above, not a user setting.
 
          When switch-keys removes an entry from

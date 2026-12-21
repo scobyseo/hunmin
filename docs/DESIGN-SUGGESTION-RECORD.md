@@ -1811,8 +1811,13 @@ names where already added):
   earlier settled rounds and pending live keys once, then suppresses), and
   `SECURE(0)` on leave;
 - `HUNMIN_SUGGESTION_HOOK_SHUTDOWN()` at process/session end (settles pending
-  `unknown`, runs ingest/flush once, detaches the engine sink, frees the
-  session);
+  `unknown` preserving `sd`, runs ingest/flush once, detaches the engine sink,
+  frees the session, and sets a terminal shutdown guard: accessors do not
+  resurrect it, `reset()` returns -1, and timer/secure/ingest are no-ops); a
+  later process/service begins with `HUNMIN_SUGGESTION_HOOK_START()` /
+  `hunmin_suggestion_frontend_start()` or an explicit config apply
+  (`set_opt_in` / `bind_engine_sink`), as TSF `Activate`, fcitx5 addon/timer
+  init and multi-engine IBus last-engine teardown use;
 - `HUNMIN_SUGGESTION_HOOK_SET_OPT_IN(v)` /
   `hunmin_suggestion_frontend_set_opt_in(int stored)` (existing #462 hook
   addition; truth table `HUNMIN_SUGGESTION_ENABLED=0` forces OFF, non-empty
@@ -1823,15 +1828,17 @@ names where already added):
   sink, then session reset deletes key/ring/state under the lock and
   increments epoch; works while OFF and secure);
   `hunmin_suggestion_frontend_reset_files_only()` for another process without
-  a session (#462);
-- planned shared sink helpers:
+  a session (#462); `reset()` returns -1 while terminally shut down and works
+  while OFF/secure once a live process/session exists;
+- shared sink helpers (implemented in #468):
   `int hunmin_suggestion_frontend_bind_engine_sink(const char *base_model_version)`,
   `int hunmin_suggestion_frontend_sync_engine_sink(void)`,
   `hunmin_suggestion_ingest_state *hunmin_suggestion_frontend_ingest_handle(void)`,
   `void hunmin_suggestion_frontend_detach_engine_sink(void)`,
   `int hunmin_suggestion_frontend_flush_state(void)`, and
   `int hunmin_suggestion_frontend_set_enabled(int enabled)`. `bind_engine_sink`
-  records the desired base model; it creates no file and returns 0 while
+  is an explicit config/startup apply (clears the terminal shutdown guard),
+  records the desired base model, creates no file and returns 0 while
   waiting for a key. `sync_engine_sink` binds only if a key already exists/is
   loaded (never creates), loads state off the key path under the installation
   lock, and returns 1 bound / 0 waiting / -1 error. The hook calls

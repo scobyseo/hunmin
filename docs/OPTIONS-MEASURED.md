@@ -2809,7 +2809,7 @@ issue-#316 table carries the two rows this leaves empty ("no config backend yet"
 | 1 | "the IBus engine has no config backend" (`docs/TESTING.md`, #316) | **holds**: zero stored rows; `hunmin_ibus_engine_init` reads two env vars and nothing else |
 | 2 | "a GSettings schema is the convention for an IBus engine" (`docs/OPTIONS-MEASURED.md` §PLT-3) | **holds on the target**: `ibus-hangul` 1.5.5's installed schema is `org.freedesktop.ibus.engine.hangul`, and its `src/engine.c` opens it with `g_settings_new` and reloads on `changed` — read for semantics, GPL-3, nothing copied |
 | 3 | "IBus has its own config service, so no schema is needed" | **half, and the half that fails**: shipped on jammy (`ibus-dconf` and `ibus-memconf` in `ibus` 1.5.26-4; `ibusconfig.h` in `libibus-1.0-dev`), but on this host's 1.5.34 no owner for `org.freedesktop.IBus.Config` appears — measured twice, §IBC-2 |
-| 4 | "the settings code fits inside the frontend" | **holds, with room**: the IBus frontend is at 698 of FE11's **1000** code LOC — the limit was raised from 700 on 2026-11-22 (issue #322), so ~300 lines are free for a settings reader. What does *not* fit is the settings *surface*: a capture widget and a layout picker are not adapter code (§IBC-4) |
+| 4 | "the settings code fits inside the frontend" | **holds within the 1000 limit, not the >=100 target**: the IBus frontend measured 698/1000 at the 2026-11-22 IBC record and 917/1000 after #467/#462 moved the store outside counted `src/`; FE11 headroom is an open maintainer ruling. What does *not* fit is the settings *surface*: a capture widget and a layout picker are not adapter code (§IBC-4) |
 | 5 | "the engine can be set to all five rows" | **4 of 5**: layouts, commit unit, autoswitch and language have setters; **a key list has none** |
 
 Premise 4's measurement, `python3 tools/check-frontend-invariants.py` (after rebasing onto the
@@ -2956,7 +2956,8 @@ recommended, so:
   home.
 
 **Implemented 2026-11-22 (store only).** `frontends/ibus/schema/org.freedesktop.ibus.engine.hunmin.gschema.xml`
-holds the five rows and their defaults; `frontends/ibus/src/settings.c` is the only reader, and
+holds the rows and their defaults (the five FE17 rows plus the #462 candidate/suggestion rows);
+`frontends/ibus/store/store.c` (declared by `frontends/ibus/store/settings.h`) is the only reader, and
 `hunmin_engine.c` applies it at init and re-applies on GSettings' `changed`. Two facts came out of
 building it that the analysis did not contain:
 
@@ -2979,9 +2980,12 @@ building it that the analysis did not contain:
   and `Meta` (IBus logs `IBUS-CRITICAL` and returns FALSE). Both are refused in
   `hunmin_ibus_key_entry_reason` before IBus is asked, and `engine-d1-ibus-settings` pins them.
 
-The IBus frontend now measures 923 of FE11's 1000 code LOC
-(`settings.c=176`), which is what the 2026-11-22 budget raise bought: the same work against the
-old 700 would have needed a budget ruling first.
+At the 2026-11-22 store-only implementation the IBus frontend measured 923 of FE11's 1000 code
+LOC (`settings.c=176`), which is what the 2026-11-22 budget raise bought: the same work against the
+old 700 would have needed a budget ruling first. After #467/#462 the reader/application and its
+declarations moved to `frontends/ibus/store/` (the counted `src/` files now hold no settings
+implementation): `tools/check-frontend-invariants.py` reports 917/1000 (engine 386, state 437,
+main 22, headers 72); the >=100-line FE11 target is not settled and needs a maintainer ruling.
 
 **The window (2026-11-22).** `frontends/ibus/settings/main.c`, launched from the panel's
 Preferences through the component XML's `<setup>` (the hook `ibus-hangul` uses: measured on this
@@ -2989,7 +2993,7 @@ host's `/usr/share/ibus/component/hangul.xml`, and IBus's GTK3 panel carries
 `panel_append_preferences_menu` / `panel_show_setup_dialog`). Five rows, no OK/Apply: every change
 goes straight to the schema, which is what the live-apply ruling means from the window's side.
 The key row is CAPTURE, not a text field — TSF15's rule, and the spelling of a captured key is
-`hunmin_ibus_key_entry_from_event` in `settings.c`, not the window, so the UI cannot hold a second
+`hunmin_ibus_key_entry_from_event` in `frontends/ibus/store/store.c`, not the window, so the UI cannot hold a second
 opinion about `Alt_R` or about the two corners the engine refuses.
 
 Two costs the IBus UI lane paid, now stated as requirements rather than host
@@ -3020,21 +3024,21 @@ implementation forced:
   daemon's schema is a write to the person's settings.
 
 **A structural consequence, stated rather than smuggled.** The store's plumbing — the schema
-handle, the grammar, the trigger list — now lives in `frontends/ibus/store/`, compiled into a
-small library that the engine and the window both link; `frontends/ibus/src/settings.c` keeps only
-the store→engine mapping. That is not a way to make a number smaller: the plumbing is shared by
+handle, the grammar, the trigger list and the store→engine reader/application — lives in
+`frontends/ibus/store/`, compiled into a small library that the engine and the window both link;
+the counted `frontends/ibus/src/` adapter files hold no settings implementation or declarations
+(only `store/settings.h`). That is not a way to make a number smaller: the plumbing is shared by
 two processes and is not event mapping, which is what FE11's budget measures. The measurement, for
 whoever wants to read the budget instead of this paragraph:
-`tools/check-frontend-invariants.py` reports the IBus adapter at **827 of 1000** with `settings.c`
-down to 78; folding `store/` back into `src/` would put it near 1010 and need a budget ruling, so
-the split is the answer that does not spend one.
+`tools/check-frontend-invariants.py` reports the IBus adapter at **917 of 1000** (engine 386,
+state 437, main 22, headers 72); the >=100-line headroom target is not met (83 numeric headroom
+and it excludes opt-in trace units only on the trace subdirectory), so FE11 remains an open
+maintainer ruling rather than a settled budget fact.
 
 **What the ruled shape costs, now that the budget is measured correctly.** The engine-side
-reader is inside `frontends/ibus/src/`, which `tools/check-frontend-invariants.py` counts in
-full (only the `src/trace/` subdirectory escapes, and that exclusion is documented as the
-opt-in trace sink). At 698 of 1000, a schema lookup, four reads and a `changed` handler fit
-with room to spare; the ruling therefore does **not** need FE11's reading settled, and does not
-touch the append-only symbol list either — the fifth row is frontend data (which keysyms count
+reader lives in `frontends/ibus/store/`, outside the counted `src/` event-mapping files; only
+the `src/trace/` opt-in trace sink escapes inside `src/` (documented exclusion). The ruling does
+not touch the append-only symbol list — the language-key row is frontend data (which keysyms count
 as the language key), not engine behaviour, so no new `hunmin_*` symbol is implied.
 
 What the budget does not buy is room for the *widgets*, which is the second half of why the

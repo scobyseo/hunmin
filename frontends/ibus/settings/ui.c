@@ -31,6 +31,7 @@
 #include <string.h>
 
 #include "hunmin_state.h"
+#include "candidate_frontend.h"
 
 #define SCHEMA_ID "org.freedesktop.ibus.engine.hunmin"
 
@@ -42,6 +43,11 @@ struct hunmin_ibus_ui {
     GtkWidget *latin_combo;
     GtkWidget *commit_combo;
     GtkWidget *autoswitch_check;
+    GtkWidget *candidate_enabled_check;
+    GtkWidget *candidate_max_spin;
+    GtkWidget *candidate_min_margin_spin;
+    GtkWidget *suggestion_record_check;
+    GtkWidget *suggestion_reset_button;
     GtkWidget *keys_list;
     GtkWidget *status;
 };
@@ -54,6 +60,11 @@ typedef struct {
     GtkWidget *latin_combo;
     GtkWidget *commit_combo;
     GtkWidget *autoswitch_check;
+    GtkWidget *candidate_enabled_check;
+    GtkWidget *candidate_max_spin;
+    GtkWidget *candidate_min_margin_spin;
+    GtkWidget *suggestion_record_check;
+    GtkWidget *suggestion_reset_button;
     GtkWidget *keys_list;
     GtkWidget *status;
 } App;
@@ -115,6 +126,40 @@ static void on_autoswitch_toggled(GtkToggleButton *button, gpointer user) {
     hunmin_ibus_ui *a = user;
     g_settings_set_boolean(a->gs, "autoswitch", gtk_toggle_button_get_active(button));
 }
+
+static void on_candidate_enabled_toggled(GtkToggleButton *button, gpointer user) {
+    hunmin_ibus_ui *a = user;
+    g_settings_set_boolean(a->gs, "candidate-enabled", gtk_toggle_button_get_active(button));
+}
+
+static void on_candidate_max_changed(GtkSpinButton *spin, gpointer user) {
+    hunmin_ibus_ui *a = user;
+    g_settings_set_int(a->gs, "candidate-max", gtk_spin_button_get_value_as_int(spin));
+}
+
+static void on_candidate_min_margin_changed(GtkSpinButton *spin, gpointer user) {
+    hunmin_ibus_ui *a = user;
+    g_settings_set_int(a->gs, "candidate-min-margin-milli",
+                       gtk_spin_button_get_value_as_int(spin));
+}
+
+#ifdef HUNMIN_SUGGESTION_RECORD
+static void on_suggestion_record_toggled(GtkToggleButton *button, gpointer user) {
+    hunmin_ibus_ui *a = user;
+    g_settings_set_boolean(a->gs, "suggestion-record",
+                           gtk_toggle_button_get_active(button));
+}
+
+static void on_suggestion_reset_clicked(GtkButton *button, gpointer user) {
+    (void)button;
+    hunmin_ibus_ui *a = user;
+    const guint32 nonce = g_settings_get_uint(a->gs, "suggestion-reset-nonce");
+    g_settings_set_uint(a->gs, "suggestion-reset-nonce", nonce + 1);
+    /* The settings process deletes key/ring/state under the writer lock too,
+     * so reset works while no engine is running (design §5.3). */
+    (void)hunmin_candidate_process_reset_files_only();
+}
+#endif
 
 /* ------------------------------------------------------------- the fifth row */
 
@@ -325,6 +370,22 @@ static void build_window(hunmin_ibus_ui *a) {
     labelled_row(GTK_GRID(grid), 4, "자동 전환", a->autoswitch_check,
                  data ? NULL : "사용할 수 없음: 사전(modes/en-US.json)이 설치되어 있지 않습니다.");
 
+    /* FE24 candidate presentation and FE25 suggestion record rows (#462).
+     * The record rows are hidden in builds without HUNMIN_SUGGESTION_RECORD:
+     * that build creates no record files, so a reset control would be inert. */
+    a->candidate_enabled_check = gtk_check_button_new_with_label("후보 제안");
+    labelled_row(GTK_GRID(grid), 7, "후보 제안", a->candidate_enabled_check, NULL);
+    a->candidate_max_spin = gtk_spin_button_new_with_range(1, 8, 1);
+    labelled_row(GTK_GRID(grid), 8, "후보 최대 개수", a->candidate_max_spin, NULL);
+    a->candidate_min_margin_spin = gtk_spin_button_new_with_range(0, 1000000000, 1000);
+    labelled_row(GTK_GRID(grid), 9, "후보 최소 마진", a->candidate_min_margin_spin, NULL);
+#ifdef HUNMIN_SUGGESTION_RECORD
+    a->suggestion_record_check = gtk_check_button_new_with_label("제안 기록");
+    labelled_row(GTK_GRID(grid), 10, "제안 기록", a->suggestion_record_check, NULL);
+    a->suggestion_reset_button = gtk_button_new_with_label("제안 기록 초기화");
+    labelled_row(GTK_GRID(grid), 11, "제안 기록 초기화", a->suggestion_reset_button, NULL);
+#endif
+
     /* Row 5: the language keys. */
     a->keys_list = gtk_list_box_new();
     gtk_list_box_set_selection_mode(GTK_LIST_BOX(a->keys_list), GTK_SELECTION_NONE);
@@ -370,12 +431,35 @@ static void build_window(hunmin_ibus_ui *a) {
     g_free(unit);
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(a->autoswitch_check),
                                  g_settings_get_boolean(a->gs, "autoswitch"));
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(a->candidate_enabled_check),
+                                 g_settings_get_boolean(a->gs, "candidate-enabled"));
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(a->candidate_max_spin),
+                              g_settings_get_int(a->gs, "candidate-max"));
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(a->candidate_min_margin_spin),
+                              g_settings_get_int(a->gs, "candidate-min-margin-milli"));
+    if (a->suggestion_record_check)
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(a->suggestion_record_check),
+                                     g_settings_get_boolean(a->gs, "suggestion-record"));
     refresh_keys(a);
 
     g_signal_connect(a->hangul_combo, "changed", G_CALLBACK(on_hangul_changed), a);
     g_signal_connect(a->latin_combo, "changed", G_CALLBACK(on_latin_changed), a);
     g_signal_connect(a->commit_combo, "changed", G_CALLBACK(on_commit_changed), a);
     g_signal_connect(a->autoswitch_check, "toggled", G_CALLBACK(on_autoswitch_toggled), a);
+    g_signal_connect(a->candidate_enabled_check, "toggled",
+                     G_CALLBACK(on_candidate_enabled_toggled), a);
+    g_signal_connect(a->candidate_max_spin, "value-changed",
+                     G_CALLBACK(on_candidate_max_changed), a);
+    g_signal_connect(a->candidate_min_margin_spin, "value-changed",
+                     G_CALLBACK(on_candidate_min_margin_changed), a);
+#ifdef HUNMIN_SUGGESTION_RECORD
+    if (a->suggestion_record_check)
+        g_signal_connect(a->suggestion_record_check, "toggled",
+                         G_CALLBACK(on_suggestion_record_toggled), a);
+    if (a->suggestion_reset_button)
+        g_signal_connect(a->suggestion_reset_button, "clicked",
+                         G_CALLBACK(on_suggestion_reset_clicked), a);
+#endif
 
     gtk_widget_show_all(a->window);
 }
@@ -411,8 +495,36 @@ GtkWidget *hunmin_ibus_ui_autoswitch(hunmin_ibus_ui *ui) {
     return ui ? ui->autoswitch_check : NULL;
 }
 GtkWidget *hunmin_ibus_ui_keys_list(hunmin_ibus_ui *ui) { return ui ? ui->keys_list : NULL; }
+GtkWidget *hunmin_ibus_ui_candidate_enabled(hunmin_ibus_ui *ui) {
+    return ui ? ui->candidate_enabled_check : NULL;
+}
+GtkWidget *hunmin_ibus_ui_candidate_max(hunmin_ibus_ui *ui) {
+    return ui ? ui->candidate_max_spin : NULL;
+}
+GtkWidget *hunmin_ibus_ui_candidate_min_margin(hunmin_ibus_ui *ui) {
+    return ui ? ui->candidate_min_margin_spin : NULL;
+}
+GtkWidget *hunmin_ibus_ui_suggestion_record(hunmin_ibus_ui *ui) {
+    return ui ? ui->suggestion_record_check : NULL;
+}
+GtkWidget *hunmin_ibus_ui_suggestion_reset(hunmin_ibus_ui *ui) {
+    return ui ? ui->suggestion_reset_button : NULL;
+}
 void hunmin_ibus_ui_refresh(hunmin_ibus_ui *ui) {
-    if (ui) refresh_keys(ui);
+    if (!ui) return;
+    if (ui->candidate_enabled_check)
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(ui->candidate_enabled_check),
+                                     g_settings_get_boolean(ui->gs, "candidate-enabled"));
+    if (ui->candidate_max_spin)
+        gtk_spin_button_set_value(GTK_SPIN_BUTTON(ui->candidate_max_spin),
+                                  g_settings_get_int(ui->gs, "candidate-max"));
+    if (ui->candidate_min_margin_spin)
+        gtk_spin_button_set_value(GTK_SPIN_BUTTON(ui->candidate_min_margin_spin),
+                                  g_settings_get_int(ui->gs, "candidate-min-margin-milli"));
+    if (ui->suggestion_record_check)
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(ui->suggestion_record_check),
+                                     g_settings_get_boolean(ui->gs, "suggestion-record"));
+    refresh_keys(ui);
 }
 
 int hunmin_ibus_ui_suggestion_key(hunmin_ibus_ui *ui, guint keyval, guint gdk_state) {

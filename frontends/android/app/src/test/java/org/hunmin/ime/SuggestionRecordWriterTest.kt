@@ -727,6 +727,7 @@ class SuggestionRecordWriterTest {
             Triple(0, 0, 0), Triple(0, 1, 1), Triple(2, 0, 1),
             Triple(2, 1, 1), Triple(0, 4, 2), Triple(0, 5, 3),
             Triple(2, 4, 3), Triple(0xFF, 0xFF, 3),
+            Triple(4, 0, 0), Triple(4, 4, 2), Triple(6, 0, 1), Triple(6, 4, 3),
         )
         for ((eg, lg, want) in cases) {
             val got = SuggestionRecordWriter.mapGuardBits(eg, lg)
