@@ -687,7 +687,7 @@ the live round.
   still name `sin3-p2-basic` explicitly for comparability; do not change the cross-frontend default
   silently. Product state: an unmodified TSF install has FE24 candidate data for its default
   `sin3-p2` layout (trial display defaults; #308 open).
-- **Ring capacity/sink and #468 ingest:** schema-2 1024 slots overflow in minutes (about 2.5 min at the trial default `on=2`;
+- **Ring capacity/sink and #468 ingest:** schema-2 1024 slots overflow in minutes (~12.9 min at `on=1`, ~6.5 min at the trial default `on=2`; the bounded #461 session cap is ~2.5 min at `on=2`, §5.5
   bounded session used for #461, shared #428/#464 (PREREQ-ring-cadence) owns ring size/sink/sampling;
   the shared #468 ingest sink/personal-state provider contracts are merged in master #474
   (PREREQ-ingest-provider), but frontend engine-sink/live-key wiring is not wired here and remains open.

@@ -26,8 +26,9 @@ and real-stack D3/live smoke, which is **unavailable on the paired host** (`fcit
 IBus D3 fails at `ibus engine hunmin` when the connection is closed before keys) — recorded as an open
 gate, not a passed measurement. TSF #461 is merged (#473); Android #463 remains open. The AI Hub part
 of B11 is resolved by the maintainer ruling of 2026-12-21 (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1:
-derived candidate data distributable with source attribution, raw originals not; the artifact is not
-yet built or committed).
+derived candidate data distributable with source attribution, raw originals not; the derived
+artifact is committed under `libhunmin/data/candidate/` with `LICENSE.md`/`meta.json` attribution
+(`docs/IMPLEMENTATION-456.md`)).
 
 ## 1. What exists, and the budget fact
 
@@ -522,12 +523,13 @@ ctest --test-dir build-462 -j12 \
   still opens after suspend/open-failure unsuspend; tool procedure, not a new slow ctest registration
   unless budget measures and allows.
 - **Live counts (host named, no text):** flag-on build, `HUNMIN_SUGGESTION_ENABLED=1`, scratch
-  `XDG_STATE_HOME`; fixture first (wiring only) and an out-of-tree derived artifact built from public sources with attribution when supplied;
+  `XDG_STATE_HOME`; fixture first for wiring tests, or the committed `libhunmin/data/candidate/`
+  artifact (or a staged copy with the same attribution);
   then `PYTHONUTF8=1 python3 tools/suggestion-record.py --ring <state>/hunmin/suggestion-ring --out <outdir>`.
   Report host, artifact kind, model version, layout `sin3-p2-basic`, `lat` quantiles, rounds
   shown/selected/kept/dismissed/retyped, suggestion rate, `skipped_locked`; reader never prints text. Synthetic
   fixture latency/acceptance are not real-model figures; real-desktop/real-artifact latency and acceptance
-  remain `[person]` until the candidate artifact is built and a real-data run happens. #462 does not
+  remain `[person]` until a real-data run with the committed candidate artifact happens. #462 does not
   claim ingest/adaptive metrics (#468 contracts merged in #474, but frontend engine-sink binding is not
   wired here).
 - **CI budget:** run `tools/ci-time-budget.sh build` before adding any ctest registration (inner `-LE slow`
