@@ -10,6 +10,15 @@ r8 judgement golden** (the map's verified column names the check).
 test**. The earlier corpus list, its cap and the measurements behind them were
 removed on 2026-11-08; they described a definition the ruling replaced.
 
+**2026-12-21 (issue #482):** ReqMode8's validity source is amended below. The
+Korean reading is recognized through the shared word-recognition model (Korean
+lexicon plus Korean ending/particle composition), not by a structural syllable
+test, and the same model supplies the Latin reading's sources. The one-sided
+switch formula is unchanged; when both or neither reading is recognized the
+current mode is kept and the candidate window presents plausible alternatives
+(no silent change), and choosing an opposite-language candidate commits that
+text and switches input mode to that language.
+
 This document contains **requirements only**. How to measure the judgement, and
 the corpus terms a measurement must respect, are in
 `docs/MODES-MEASUREMENT.md`; engine rules and the state machine in
@@ -647,6 +656,66 @@ set, `hunmin_hangul_valid` otherwise; the boundary's own guard reads the same
 load-time `composes_hangul` flag behind `hunmin_ctx_layout_autoswitch_capable`, so
 a layout that composes no Hangul has no syllables to judge and the feature stays
 disabled there rather than guessing. The requirement text above is unchanged.
+
+### Shared word recognition and the candidate link (2026-12-21, issue #482) [D]
+
+The maintainer direction recorded in issue #482 (2026-12-21):
+
+> "link Korean/Latin automatic switching with the candidate window. Show a
+> plausible expression by default; the candidate window shows typo corrections
+> and opposite-language candidates with confidence. English dictionary,
+> compound/derived words such as `opencode`, Korean ending/particle composition,
+> and Linux command-line words are needed. When the candidate window is open,
+> number keys `1` and `2` select candidates while the person tries it."
+
+The formula is unchanged — switch only when exactly one reading is recognized;
+otherwise keep the current mode:
+
+```
+english_valid = the Latin reading is recognized by the shared word-recognition model
+hangul_valid  = the Korean reading is recognized by the shared word-recognition model
+
+latin_reading valid AND NOT korean_reading valid   -> commit Latin and switch to Latin mode
+korean_reading valid AND NOT latin_reading valid   -> commit Korean and stay/switch to Hangul mode
+both valid / both invalid                          -> commit in the current mode, no mode change
+```
+
+- **One shared recognition supplies both readings.** The recognition sources
+  are the same ones that generate candidate expressions for the candidate model
+  (`docs/SPEC-FRONTEND.md` §FE24). A Latin reading is recognized through the
+  English dictionary (`en_US` plus the user dictionary), Linux command-line
+  vocabulary, symbol-prefixed command forms such as `/quit`, compound/composed
+  forms such as `opencode` derived from recognized parts or added/learned words,
+  and added/learned words. A Korean reading is recognized through the Korean
+  lexicon and Korean ending/particle (josa/eomi) composition; a well-formed
+  syllable string alone is no longer valid Korean recognition.
+- **Data, not code lists.** Recognition sources and composition rules are data
+  with recorded provenance and licence terms; the data contract validates them
+  (`docs/SPEC-SCHEMA.md` §Shared recognition data). Specific words such as
+  `opencode` or `/quit` are not hardcoded in engine code. Added/learned words
+  come from the person-owned user dictionary and bounded personal state
+  (FE25/§FE24); missing or unreadable data fails closed, and autoswitch is not
+  enabled where required recognition data is absent (ReqMode13's data gate).
+- **Both valid or both invalid is not silent replacement.** The current mode is
+  kept as typed; the candidate window presents the plausible expressions
+  (including opposite-language and typo-corrected candidates) with confidence
+  for the person to choose. Autoswitch's clear one-sided switch remains the only
+  automatic replacement of typed text.
+- **Choosing a candidate commits it and sets the mode by its language.**
+  Selecting a candidate of the other language commits that text and switches
+  input mode to the candidate's language; selecting a candidate of the current
+  language leaves the mode unchanged. The new mode applies from the next key
+  onward (ReqMode10) and is the engine's judgement performed by the frontend
+  (ReqMode3).
+- **Unchanged guards and conditions.** ReqMode7's symmetric rule, ReqMode9's
+  three-key guard, ReqMode10's non-retroactivity, ReqMode13's engine-owned
+  on/off state and data gate, and ReqMode14's off identity remain in force. The
+  옛한글 widened shape rule for layouts that emit archaic jamo remains a
+  layout-derived option; its interaction with lexical recognition is designed
+  in `docs/DESIGN-AUTOSWITCH-CANDIDATES.md`.
+- **What remains issue #308's ruling:** the final candidate display/selection
+  policy (final shown count, thresholds, margin, selection keys beyond the
+  recorded trial). The trial defaults in FE24 are not a #308 ruling.
 
 ## ReqMode9. Short words are not switched [D]
 > "짧은 단어에서 이런 변환이 일어나는 건 위험성이 크고, 단순 오타에 대한

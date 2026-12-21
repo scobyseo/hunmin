@@ -1008,3 +1008,15 @@ shared candidate flow (the keypad candidate surface is coordinated with `#285` a
 threshold and the selecting key remain #308's open ruling. The model answers within the
 per-keystroke latency budget measured on the device, and its size and memory are
 measured.
+
+**2026-12-21 amendment (issue #482):** The FE24/FE25 amendment in
+`docs/SPEC-FRONTEND.md` §FE24/§FE25 applies to this keypad presentation:
+cross-script/command candidates from the shared recognition model, default
+display of plausible candidates with per-candidate relative/provisional
+confidence, trial default at most two shown candidates, and the selection trial
+— tap/click remains; hardware digit keys `1` and `2` select the displayed
+candidates while the window is open, and when the window is closed digits keep
+their normal typing/boundary behaviour. Selecting an opposite-language
+candidate commits it and follows ReqMode8's mode rule. The final shown count,
+threshold and selecting-key policy remain issue #308's ruling, and the trial
+defaults are not a #308 ruling.

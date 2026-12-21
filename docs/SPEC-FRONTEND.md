@@ -286,11 +286,59 @@ its design (the measured causes are in `docs/CANDIDATE-MODEL.md`).
 - **Every frontend presents it.** TSF, fcitx5, IBus and Android present candidates
   through their own candidate surfaces; ranking, guards and candidate generation live in
   the engine, never in a frontend (`ReqMode3`, `FE2`).
-- **What it does not decide:** when to show, how many candidates, confidence thresholds
-  and the exact selecting key remain the ruling of issue #308. The implementation exposes
-  them as per-surface parameters with provisional defaults.
+- **What remains issue #308's ruling:** the final shown count, confidence thresholds,
+  margin and selection-key policy remain the ruling of issue #308. The implementation
+  exposes them as per-surface parameters; the 2026-12-21 trial defaults below are not a
+  #308 ruling.
 - **Cost is part of the requirement:** the model answers within the per-keystroke latency
   budget measured on a device, and its size and memory are measured.
+
+**2026-12-21 amendment (issue #482) — shared recognition, cross-script candidates, default display, confidence and the selection trial:**
+
+The maintainer direction recorded in issue #482 (2026-12-21):
+
+> "link Korean/Latin automatic switching with the candidate window. Show a
+> plausible expression by default; the candidate window shows typo corrections
+> and opposite-language candidates with confidence. English dictionary,
+> compound/derived words such as `opencode`, Korean ending/particle composition,
+> and Linux command-line words are needed. When the candidate window is open,
+> number keys `1` and `2` select candidates while the person tries it."
+
+- **One shared recognition model supplies the candidate model and ReqMode8.**
+  The candidate model uses the same word-recognition sources as ReqMode8's
+  reading validity (`docs/SPEC-MODES.md` §ReqMode8): Korean lexicon plus Korean
+  ending/particle (josa/eomi) composition; English dictionary (`en_US` plus the
+  user dictionary); Linux command-line vocabulary; symbol-prefixed command
+  forms such as `/quit`; compound/composed words such as `opencode`; and
+  user-dictionary/learned words. Candidate expressions include same-language
+  completions and typo corrections, opposite-language candidates from the
+  other reading, and command candidates. Sources and composition rules are data
+  with recorded provenance and licence terms and are validated by the data
+  contract; no specific word list is hardcoded in engine code
+  (`docs/SPEC-SCHEMA.md` §Shared recognition data).
+- **Default display.** Whenever the candidate model finds a plausible
+  expression, the candidate window presents it by default; no additional
+  opt-in beyond existing candidate availability and data presence is required.
+  A candidate is offered, never auto-applied. Each offered candidate carries a
+  confidence value, shown beside it; confidence is relative/provisional until
+  calibrated from FE25 outcomes and is not presented as a calibrated
+  probability.
+- **Trial display default (recorded, not a #308 ruling).** At most two
+  candidates are shown by default. Final shown count, thresholds and margin
+  remain issue #308's ruling.
+- **Selection trial (recorded, not a #308 ruling).** While the candidate window
+  is open, the digit keys `1` and `2` select the displayed 1st and 2nd
+  candidate respectively; when the window is closed, digits keep their normal
+  typing/boundary behaviour. Tap/click selection remains. Selecting a
+  candidate commits that candidate and applies ReqMode8's mode rule for the
+  candidate's language. The final selection-key policy remains issue #308's
+  ruling.
+- **All frontends present the shared model.** TSF, fcitx5, IBus and Android
+  present these candidates through their existing candidate surfaces, under
+  the FE11 thin-frontend budget; ranking, script judgment, candidate generation
+  and key precedence live in the engine, never in a frontend (ReqMode3, FE2).
+  No raw corpora or personal data are committed; the user dictionary stays
+  person-owned.
 
 ### FE25. Every frontend records each candidate suggestion and its outcome in one shared suggestion record schema (REQUESTED)
 
@@ -327,3 +375,29 @@ fields).
 
 *Ruling:* issue #428; the security, capacity and adaptivity ruling of 2026-12-19 is quoted
 above.
+
+**2026-12-21 amendment (issue #482) — cross-script/command candidate facts and mode-switch result:**
+
+The shared suggestion record schema extends to record, for each suggested candidate:
+
+- the candidate's language/script (Hangul or Latin);
+- whether the candidate is an opposite-language candidate and whether it is a
+  command candidate, distinguishable from same-language completion and typo
+  correction (the relation kind and cause remain recorded as before);
+- the confidence and score of the offered candidate (the score and provisional
+  relative confidence; calibration status is recorded through model/rules
+  versioning until calibrated from FE25 outcomes);
+- the outcome and the mode-switch result: whether the suggestion/selection
+  changed the input language and to which language, or that it was unchanged or
+  not observed.
+
+The extension is versioned and pinned in the one shared schema fixture; old
+records remain readable and an old reader fails closed on a new record. C and
+Kotlin writers, the Python schema/reader and the fixture are updated together.
+
+The security, capacity, adaptivity and ownership rules above are unchanged: the
+record lives in the application's private directory, is opt-in with a reset
+path, is never uploaded or exported, stores no raw text (per-installation keyed
+hashes only), stays a fixed-size bounded ring ingested into model state and then
+dropped, and suppresses recording in secure fields. Calibration and adaptive
+updates may use the new dimensions, but reports remain counts-only.

@@ -9,14 +9,14 @@ Status: **shape + contract reference only** — no design verdict, no implementa
 
 | Module | Lives in | Role | Depends on |
 |---|---|---|---|
-| **libhunmin** | `libhunmin/` | Core engine: `hunmin_ctx` (layout/load), `hunmin_ic` (per-key composition, commit/preedit, options), and the shared FE24 candidate model (`candidate.c`; layer-scoped list, key-index search, scoring, guards, FE21 suspend, FE23 context ring). Stable ABI, append-only. | `data/` (JSON: layouts, compose, hanja, krdict, idioms; candidate data when present under `candidate/` with its own `LICENSE.md`/`meta.json` attribution/terms) |
+| **libhunmin** | `libhunmin/` | Core engine: `hunmin_ctx` (layout/load), `hunmin_ic` (per-key composition, commit/preedit, options), the shared word-recognition model behind ReqMode8 and FE24, and the shared FE24 candidate model (`candidate.c`; layer-scoped list, key-index search, scoring, guards, FE21 suspend, FE23 context ring). Stable ABI, append-only. | `data/` (JSON: layouts, compose, hanja, krdict, idioms; candidate and recognition data when present under `candidate/` with its own `LICENSE.md`/`meta.json` attribution/terms; English dictionary under `modes/`) |
 | **fcitx5 addon** | `frontends/fcitx5/` | Thin frontend: fcitx5 `InputMethodEngine`/`InputContext`. It carries no judgement of its own since 2026-11-01 (#164) — the engine's answer is `hunmin_buffered_preedit_take_judgement`. | `libhunmin` ABI |
 | **Android IME** | `frontends/android/` | Kotlin IME (`HunminInputMethodService`), JNI shim (`HunminNativeBridge`), layout/keys data, settings/UI. | `libhunmin` ABI (shipped as `.so`) |
 | **tools** | `tools/` | `kbd2data`, `extract_tables`, `gen-conformance`, `trace-check`, `doctor.py`, `docs-lint`, etc. | `libhunmin` dev headers |
 
 ## 2. Ownership rule
 
-- **Engine owned**: layout discovery, composition, commit/preedit, buffer lifecycle, options, `hunmin_ctx_layout_mode()` (the per-layout `hangul`/`latin` split).
+- **Engine owned**: layout discovery, composition, commit/preedit, buffer lifecycle, options, `hunmin_ctx_layout_mode()` (the per-layout `hangul`/`latin` split), shared word recognition for ReqMode8/FE24, candidate generation/ranking/guards and selection-key precedence.
 - **Frontend owned**: key mapping, preedit/candidate display, per-IM settings, on/off *surface* (ReqMode13) — the engine owns the state, the frontend exposes it.
 - **None owned in the core**: anything that differs between frontends (adaptation of the same rule to different event spaces) belongs in the frontend, not `libhunmin`.
 
@@ -68,8 +68,19 @@ moving into the core first.
 
 The maintainer's earlier recorded position (`SPEC-MODES.md` ReqMode3, now
 requirement-only) is superseded for design; the rule — one state,
-`hunmin_ic_set_option(autoswitch)`, no per-frontend settings store, no new data
-schema for guessing — is unaffected.
+`hunmin_ic_set_option(autoswitch)`, no per-frontend settings store — is unaffected.
+
+*Amended 2026-12-21 (#482):* ReqMode8's validity source is the shared
+word-recognition model (Korean lexicon plus ending/particle composition; English
+dictionary, Linux command vocabulary, symbol-prefixed/compound/user words on the
+Latin side), and the same model feeds FE24's candidate generation, including
+opposite-language and command candidates. The engine owns recognition, candidate
+generation/ranking and selection-key precedence; each frontend presents the
+candidate surface, performs the mode change the engine's judgement or candidate
+choice asks for, and writes FE25 records. Requirement text is
+`docs/SPEC-MODES.md` §ReqMode8, `docs/SPEC-FRONTEND.md` §FE24/§FE25,
+`docs/SPEC-SCHEMA.md` §Shared recognition data; mechanism is
+`docs/DESIGN-AUTOSWITCH-CANDIDATES.md`.
 
 ## 4. Data vs code
 
@@ -90,7 +101,8 @@ schema for guessing — is unaffected.
 | Android data path | `HunminNativeBridge.kt` ↔ `libhunmin.so` | native shim bridges Kotlin → C ABI |
 | fcitx5 addon lifecycle | `HunminAdapter`, `HunminState` | `hunminadapter.cpp#HunminAdapter` owns the adapter; `HunminState::keyEvent` feeds the layer and `HunminState::applyJudgement` performs the mode change the engine's judgement asks for |
 | Cross-frontend equivalence | `docs/DESIGN-FRONTEND.md` | same key sequence → same commit/preedit/consumed; TSF interim and native agree |
-| Shared candidate model (FE24) | `hunmin_buffered_preedit_candidate_prepare/refresh/choose`, `hunmin_buffered_preedit_classify` | engine owns key sequences, edit search, ranking, guards and replacement span; `candidate.c` reads layout/surface data generically (no layout branch), `docs/DESIGN-CANDIDATE-MODEL.md` holds the design |
+| Shared candidate model (FE24) | `hunmin_buffered_preedit_candidate_prepare/refresh/choose`, `hunmin_buffered_preedit_classify` | engine owns key sequences, edit search, ranking, guards and replacement span; `candidate.c` reads layout/surface data generically (no layout branch), `docs/DESIGN-CANDIDATE-MODEL.md` holds the design; 2026-12-21 (#482) extends it with cross-script/command candidates and the 1/2 selection trial (`docs/DESIGN-AUTOSWITCH-CANDIDATES.md`) |
+| Shared word recognition (ReqMode8, FE24) | declared per `docs/DESIGN-AUTOSWITCH-CANDIDATES.md` | ctx-cached recognition data loaded through `hm_data_dirs`, per-source fail-closed; supplies both reading validities and candidate pools; data contract in `docs/SPEC-SCHEMA.md` §Shared recognition data; no per-layout code |
 
 ## 6. Version / ABI policy
 
