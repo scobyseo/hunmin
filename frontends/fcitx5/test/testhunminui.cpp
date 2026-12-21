@@ -55,6 +55,9 @@ extern "C" {
 using namespace fcitx;
 
 static Instance *g_instance;
+#ifdef HUNMIN_SUGGESTION_RECORD
+static int (*g_hook_alive)(void) = nullptr;
+#endif
 
 // Press a key without asserting acceptance — preedit tests care about the
 // panel, and pass-through keys (space) legitimately return false.
@@ -110,6 +113,10 @@ static void walkDump(const fcitx::RawConfig &c, const std::string &path, std::st
 void scheduleEvent(Instance *instance) {
     hunmin_test::dispatcher(instance).schedule([instance]() {
         FCITX_ASSERT(instance->addonManager().addon("hunmin", true));
+#ifdef HUNMIN_SUGGESTION_RECORD
+        FCITX_ASSERT(g_hook_alive && g_hook_alive())
+            << "suggestion hook session must be live while the addon is loaded";
+#endif
 
         auto group = instance->inputMethodManager().currentGroup();
         group.inputMethodList().clear();
@@ -966,18 +973,10 @@ int main() {
         fprintf(stderr, "FAIL: cannot dlopen addon: %s\n", dlerror());
         return 1;
     }
-    auto hook_session = reinterpret_cast<hunmin_suggestion_session *(*)(void)>(
-        reinterpret_cast<void *>(dlsym(hook_load, "hunmin_suggestion_frontend_session")));
-    auto hook_start = reinterpret_cast<void (*)(void)>(
-        reinterpret_cast<void *>(dlsym(hook_load, "hunmin_suggestion_frontend_start")));
-    if (!hook_session || !hook_start) {
-        fprintf(stderr, "FAIL: addon hook symbols missing\n");
-        dlclose(hook_load);
-        return 1;
-    }
-    hook_start();
-    if (!hook_session()) {
-        fprintf(stderr, "FAIL: addon hook start made no session\n");
+    g_hook_alive = reinterpret_cast<int (*)(void)>(
+        reinterpret_cast<void *>(dlsym(hook_load, "hunmin_fcitx_suggestion_hook_alive")));
+    if (!g_hook_alive) {
+        fprintf(stderr, "FAIL: addon hook diagnostic symbol missing\n");
         dlclose(hook_load);
         return 1;
     }
@@ -988,7 +987,7 @@ int main() {
     scheduleEvent(&instance);
     instance.exec();
 #ifdef HUNMIN_SUGGESTION_RECORD
-    if (hook_session() != nullptr) {
+    if (g_hook_alive()) {
         fprintf(stderr, "FAIL: HunminAdapter destructor did not shut down the suggestion hook\n");
         dlclose(hook_load);
         return 1;

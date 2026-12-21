@@ -1104,6 +1104,16 @@ HunminState *HunminAdapter::state(InputContext *ic) { return ic->propertyFor(&fa
 
 } // namespace fcitx
 
+#ifdef HUNMIN_SUGGESTION_RECORD
+/* The addon DSO keeps its own copy of the process hook; this internal
+ * diagnostic lets the D2 test observe that unload/destruction called the
+ * process shutdown (no public libhunmin ABI is involved). */
+extern "C" __attribute__((visibility("default")))
+int hunmin_fcitx_suggestion_hook_alive(void) {
+    return hunmin_suggestion_frontend_session() != nullptr;
+}
+#endif
+
 /* Factory export: V1 on every version (issue #322). V1 is the only symbol
  * fcitx5 5.1.7's loader resolves (addonloader_p.h), and 5.1.19's loader tries
  * the V2 name first and falls back to V1 (SharedLibraryFactory, verified
