@@ -452,12 +452,14 @@ static void build_window(hunmin_ibus_ui *a) {
                      G_CALLBACK(on_candidate_max_changed), a);
     g_signal_connect(a->candidate_min_margin_spin, "value-changed",
                      G_CALLBACK(on_candidate_min_margin_changed), a);
+#ifdef HUNMIN_SUGGESTION_RECORD
     if (a->suggestion_record_check)
         g_signal_connect(a->suggestion_record_check, "toggled",
                          G_CALLBACK(on_suggestion_record_toggled), a);
     if (a->suggestion_reset_button)
         g_signal_connect(a->suggestion_reset_button, "clicked",
                          G_CALLBACK(on_suggestion_reset_clicked), a);
+#endif
 
     gtk_widget_show_all(a->window);
 }
