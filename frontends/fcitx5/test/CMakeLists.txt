@@ -122,6 +122,7 @@ endif()
 # clearing, cursor, and both capability branches). See docs/TESTING.md D2.
 add_executable(testhunminui testhunminui.cpp)
 target_link_libraries(testhunminui Fcitx5::Core Fcitx5::Module::TestFrontend)
+target_include_directories(testhunminui PRIVATE ${CMAKE_SOURCE_DIR}/libhunmin/include)
 add_dependencies(testhunminui copy-addon copy-im copy-test-modules)
 if(HUNMIN_SUGGESTION_RECORD)
   target_sources(testhunminui PRIVATE
