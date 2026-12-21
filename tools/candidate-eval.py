@@ -760,10 +760,54 @@ def evaluate(model, records, profile_name, ranker, operators, layout_data, sim,
     }
 
 
+def summary_of(result):
+    """Aggregate-only candidate-eval result for --summary-out / --eval-result."""
+    allowed = ("profile", "layout", "surface", "ranker", "operators",
+               "guards", "metrics", "by_class", "by_prefix", "comparison",
+               "candidate_set_sha256")
+    return {k: result[k] for k in allowed if k in result}
+
+
+def is_equality_eligible(exp):
+    """True only when provenance, denominators and a documented set hash pin it."""
+    if not isinstance(exp, dict):
+        return False
+    src = exp.get("source_table")
+    if not isinstance(src, str) or not src.strip():
+        return False
+    if not isinstance(exp.get("candidate_set_sha256"), str):
+        return False
+    if len(exp["candidate_set_sha256"]) != 64 or any(
+            c not in "0123456789abcdef" for c in exp["candidate_set_sha256"]):
+        return False
+    metrics = exp.get("metrics")
+    if not isinstance(metrics, dict):
+        return False
+    for k in ("total", "suggested"):
+        if type(metrics.get(k)) is not int:
+            return False
+    for group in ("by_class", "by_prefix"):
+        rows = exp.get(group)
+        if rows is None:
+            continue
+        if not isinstance(rows, dict) or not rows:
+            return False
+        for row in rows.values():
+            if not isinstance(row, dict):
+                return False
+            for k in ("total", "suggested"):
+                if type(row.get(k)) is not int:
+                    return False
+    if not isinstance(exp.get("by_class"), dict) or not exp.get("by_class"):
+        return False
+    return True
+
+
 def compare_expected(result, expected_path, tol_pp):
     exp = read_json(expected_path)
     failures = []
     tol = tol_pp / 100.0
+
     def walk(prefix, got, want):
         if isinstance(want, dict):
             if not isinstance(got, dict):
@@ -779,18 +823,39 @@ def compare_expected(result, expected_path, tol_pp):
             if got != want:
                 failures.append({"key": prefix, "got": got, "want": want})
         elif isinstance(want, (int, float)) and isinstance(got, (int, float)):
-            if abs(got - want) > tol + 1e-12:
+            leaf = prefix.split(".")[-1]
+            if leaf in ("total", "suggested"):
+                if got != want:
+                    failures.append({"key": prefix, "got": got, "want": want,
+                                     "exact": True})
+            elif abs(got - want) > tol + 1e-12:
                 failures.append({"key": prefix, "got": got, "want": want,
                                  "tol_pp": tol_pp})
+        elif want is None and got is not None:
+            failures.append({"key": prefix, "got": got, "want": want})
     if "candidate_set_sha256" in exp:
         if result.get("candidate_set_sha256") != exp["candidate_set_sha256"]:
             failures.append({"key": "candidate_set_sha256",
                              "got": result.get("candidate_set_sha256"),
                              "want": exp["candidate_set_sha256"]})
-    for top in ("metrics", "by_class"):
+    for top in ("metrics", "by_class", "by_prefix"):
         if top in exp:
             walk(top, result.get(top, {}), exp[top])
     return failures
+
+
+def compare_status(result, expected_path, tol_pp):
+    exp = read_json(expected_path)
+    failures = compare_expected(result, expected_path, tol_pp)
+    eligible = is_equality_eligible(exp)
+    if not eligible:
+        status = "unverified"
+    elif failures:
+        status = "not_reproduced"
+    else:
+        status = "reproduced"
+    return {"failures": failures, "equality_eligible": eligible,
+            "status": status}
 
 
 def selfcheck():
@@ -812,6 +877,29 @@ def selfcheck():
                     ROOT / "libhunmin" / "data", None, True, False, 0, None)
     failures = compare_expected(res3, DEFAULT_FIXTURE / "expected-baseline-r5-key.json", 0.05)
     assert not failures, failures
+    summary = summary_of(res3)
+    assert "queries" not in summary and summary["candidate_set_sha256"]
+    exp_path = DEFAULT_FIXTURE / "expected-baseline-r5-key.json"
+    assert not is_equality_eligible(read_json(exp_path)), "fixture expected lacks denominators/source"
+    st = compare_status(res3, exp_path, 0.05)
+    assert st["status"] == "unverified" and not st["failures"], st
+    # denominator identity is exact even when accuracy passes tolerance
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                     encoding="utf-8") as tf:
+        json.dump({"source_table": "synthetic",
+                   "candidate_set_sha256": res3["candidate_set_sha256"],
+                   "metrics": {"total": res3["metrics"]["total"] + 1,
+                               "suggested": res3["metrics"]["suggested"],
+                               "top1_acc": res3["metrics"]["top1_acc"]},
+                   "by_class": {k: {"total": 1, "suggested": 1,
+                                    "top1_acc": v["top1_acc"]}
+                                for k, v in res3["by_class"].items()}},
+                  tf)
+        bad_exp = tf.name
+    bad = compare_expected(res3, bad_exp, 0.05)
+    assert any(f.get("key") == "metrics.total" and f.get("exact") for f in bad), bad
+    pathlib.Path(bad_exp).unlink()
     print(json.dumps({"selfcheck": "ok", "queries": res["metrics"]["total"],
                       "live_top1": res["metrics"]["top1_acc"],
                       "baseline_top1": res3["metrics"]["top1_acc"]}, ensure_ascii=False))
@@ -835,6 +923,7 @@ def main():
     ap.add_argument("--sim", default=str(ROOT / "build" / "hunmin-sim.exe"))
     ap.add_argument("--train-sentences")
     ap.add_argument("--out")
+    ap.add_argument("--summary-out")
     ap.add_argument("--expected")
     ap.add_argument("--tolerance-pp", type=float, default=0.05)
     ap.add_argument("--guard-dist0", type=int, default=1)
@@ -878,10 +967,17 @@ def main():
                       args.sim, bool(args.guard_dist0), bool(args.suppress_valid),
                       args.min_margin_milli, args.train_sentences)
     if args.expected:
-        failures = compare_expected(result, args.expected, args.tolerance_pp)
+        st = compare_status(result, args.expected, args.tolerance_pp)
         result["comparison"] = {"expected": args.expected,
                                 "tolerance_pp": args.tolerance_pp,
-                                "failures": failures, "ok": not failures}
+                                "failures": st["failures"],
+                                "ok": not st["failures"],
+                                "equality_eligible": st["equality_eligible"],
+                                "status": st["status"]}
+    if args.summary_out:
+        pathlib.Path(args.summary_out).write_text(
+            json.dumps(summary_of(result), ensure_ascii=False, indent=1) + "\n",
+            encoding="utf-8")
     text = json.dumps(result, ensure_ascii=False, indent=1) + "\n"
     if args.out:
         pathlib.Path(args.out).write_text(text, encoding="utf-8")

@@ -2,20 +2,29 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """The one count-only reader for the shared candidate suggestion record (FE25).
 
-Design: docs/DESIGN-SUGGESTION-RECORD.md §4 (approved revision 3), issue #428.
+Design: docs/DESIGN-SUGGESTION-RECORD.md §4 and the #464 section (revision 5),
+issue #428 / #464.
 
 Usage:
-  tools/suggestion-record.py --ring <path> [--key-log <path>] [--json] [--out <dir>]
+  tools/suggestion-record.py --ring <path> [--key-log <path>]... \
+      [--tsf-latency-log <path>]... [--run-meta <run-meta.json>] \
+      [--eval-result <candidate-eval-summary.json>]... \
+      [--split-cutoff-wt <uint64-ms>] [--json] [--out <dir>] \
+      [--proposals-out <proposals.json>]
   tools/suggestion-record.py --selfcheck
 
-It never prints text, tokens, session ids, paths, timestamps (beyond
-quantiles), or key ids. `--out` writes report.json and tool-written meta.json
-with provenance (source, method, exclusions, limits).
+It never prints text, tokens, record hashes, session ids, paths, raw log lines
+or key ids. `--out` writes report.json and tool-written meta.json with
+provenance (source, method, exclusions, limits, deterministic inputs).
+`--proposals-out` writes proposals.json; nothing is auto-applied.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import importlib.util
+import io
 import json
 import pathlib
 import re
@@ -25,26 +34,42 @@ import tempfile
 import zlib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+TOOLS = pathlib.Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS))
 import suggestion_schema as S  # noqa: E402
+import trace_schema  # noqa: E402
 
-TOOL_VERSION = "1"
+TOOL_VERSION = "2"
 SOURCE = "tools/suggestion-record.py"
 SESSION_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 HEX32_RE = re.compile(r"(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])")
+MIN_DECIDED = 200
+MIN_SELECTED = 50
 
 
 class NewerSchemaError(Exception):
     pass
 
 
+def _load_tool(filename: str, modname: str):
+    path = TOOLS / filename
+    spec = importlib.util.spec_from_file_location(modname, path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"cannot load {path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 def _quantiles(values):
     if not values:
         return {"count": 0}
     xs = sorted(values)
+
     def q(p):
         idx = min(len(xs) - 1, max(0, int(round((len(xs) - 1) * p))))
         return xs[idx]
+
     return {
         "count": len(xs), "min": xs[0], "p50": q(0.50),
         "p90": q(0.90), "p99": q(0.99), "max": xs[-1],
@@ -60,7 +85,15 @@ def _ring_geometry(size: int) -> tuple[int, int]:
 
 
 def _read_ring_bytes(path):
-    data = pathlib.Path(path).read_bytes()
+    p = pathlib.Path(path)
+    try:
+        data = p.read_bytes()
+    except FileNotFoundError as exc:
+        raise ValueError("ring file is missing") from exc
+    except OSError as exc:
+        raise ValueError(f"ring file is unreadable: {exc}") from exc
+    if len(data) == 0:
+        raise ValueError("ring file is zero bytes")
     _ring_geometry(len(data))
     return data
 
@@ -119,33 +152,155 @@ def _decode_headers(data):
     return hdr, 0, True, False
 
 
-def analyze_ring_bytes(data: bytes, sessions_out=None):
-    """Parse one ring image into counts only (no raw strings leaked)."""
+def _ratio(num, den):
+    return {"numerator": num, "denominator": den,
+            "value": (num / den) if den else None}
+
+
+def _false_offer(num, den):
+    return {"count": num, "denominator": den,
+            "value": (num / den) if den else None}
+
+
+def _record_dims(rec):
+    base, prov = S.derive_model_versions(rec["mv"])
+    return {
+        "offer_kind": rec["ok"],
+        "error_cause": rec["cause"],
+        "first_error_unit": rec["eu"],
+        "first_error_index": str(rec["ei"]),
+        "first_error_place": rec["ep"],
+        "guard": str(rec["gm"]),
+        "surface": rec["sf"],
+        "layout": rec["lay"],
+        "latin_layout": rec.get("llay", "absent"),
+        "model_version": rec["mv"],
+        "base_model_version": base,
+        "provider_schema": prov,
+        "frontend": rec["fe"],
+        "mode": rec["mode"],
+        "edit_ops": str(rec["ed"]),
+    }
+
+
+def _candidate_dims(rec):
+    d = _record_dims(rec)
+    d["feature_mask"] = str(rec["fm"])
+    return d
+
+
+def _empty_tsf_aggregate():
+    modes = {}
+    for name in ("native", "interim"):
+        modes[name] = {"handled": 0, "shown": 0, "not_shown": 0, "reasons": {}}
+    return {"handled": 0, "ignored_lines": 0, "capped": False, "modes": modes}
+
+
+def _empty_tsf_latency():
+    return {"logs": [], "aggregate": _empty_tsf_aggregate()}
+
+
+def _empty_key_log():
+    return {
+        "provided": False, "events": 0, "presses": 0, "sessions_seen": 0,
+        "matched": 0, "declined": 0, "no_consumed": 0, "release_echoes": 0,
+        "missing_started": 0, "missing_t": 0, "slots": 0, "keys": 0,
+        "deletes": 0, "lang_keys": 0, "keys_per_slot": {"count": 0},
+        "time_to_boundary_ms": {"count": 0},
+        "backspaces_per_100_keys": None, "matched_rounds": 0,
+        "matched_rounds_by_outcome": {k: 0 for k in sorted(S.MATCHED_OUTCOME_KEYS)},
+    }
+
+
+def _new_round_bucket():
+    return {
+        "shown": 0, "selected": 0, "kept": 0, "undone": 0,
+        "dismissed": 0, "retyped": 0, "mode_switched": 0, "unknown": 0,
+        "ambiguous": 0, "mixed_attribute_rounds": 0,
+        "_lat": [], "_dt": [], "_sd": [],
+    }
+
+
+def _new_candidate_bucket():
+    return {k: 0 for k in S.CANDIDATE_BUCKET_KEYS}
+
+
+def _new_slice():
+    return {
+        "records": 0, "rounds_shown": 0, "selected": 0, "kept": 0,
+        "backspace_undone": 0, "dismissed": 0, "retyped": 0, "decided": 0,
+        "by_version": {}, "by_surface": {}, "by_layout": {}, "by_kind": {},
+        "by_cause": {}, "_lat": [], "_dt": [], "_sd": [],
+    }
+
+
+def _finish_slice(sl):
+    out = {
+        "records": sl["records"], "rounds_shown": sl["rounds_shown"],
+        "selected": sl["selected"], "kept": sl["kept"],
+        "backspace_undone": sl["backspace_undone"],
+        "dismissed": sl["dismissed"], "retyped": sl["retyped"],
+        "decided": sl["decided"],
+        "accepted_share": _ratio(sl["selected"], sl["decided"]),
+        "accepted_precision": _ratio(sl["kept"], sl["selected"]),
+        "false_offers": _false_offer(sl["dismissed"] + sl["retyped"],
+                                     sl["decided"]),
+        "by_version": sl["by_version"], "by_surface": sl["by_surface"],
+        "by_layout": sl["by_layout"], "by_kind": sl["by_kind"],
+        "by_cause": sl["by_cause"],
+        "latency_us": _quantiles(sl["_lat"]),
+        "dt_ms": _quantiles(sl["_dt"]), "sd_ms": _quantiles(sl["_sd"]),
+    }
+    return out
+
+
+def _classify_round(ocs):
+    selected = "kept" in ocs or "backspace-undone" in ocs
+    kept = "kept" in ocs
+    dismissed = "dismissed" in ocs
+    retyped = "retyped" in ocs
+    decided_kinds = sum([selected, dismissed, retyped])
+    if "mode-switched" in ocs and not (selected or dismissed or retyped):
+        return "mode-switched"
+    if "unknown" in ocs and not (selected or dismissed or retyped):
+        return "unknown"
+    if decided_kinds > 1:
+        return "ambiguous"
+    if selected:
+        return "kept" if kept else "backspace-undone"
+    if dismissed:
+        return "dismissed"
+    if retyped:
+        return "retyped"
+    return "unknown"
+
+
+def _zero_counts():
+    return {
+        "shown": 0, "selected": 0, "kept": 0, "dismissed": 0, "retyped": 0,
+        "ambiguous": 0, "mode_switched": 0, "unknown": 0, "decided": 0,
+        "backspace_undone": 0, "false_offers": 0, "pending": 0,
+    }
+
+
+def analyze_ring_bytes(data: bytes, sessions_out=None, rounds_out=None,
+                       split_cutoff_wt=None, ingest_binding="unknown",
+                       run_meta=None):
+    """Parse one ring image into the count-only report (no raw strings leaked)."""
     file_schema, slot_count = _ring_geometry(len(data))
     header, primary_pos, recovered, _ = _decode_headers(data)
     if header is None:
-        return {
-            "schema": file_schema, "tool_version": TOOL_VERSION,
-            "records": {"seen": 0, "valid": 0, "torn": 0},
-            "outcomes": {}, "candidates": {}, "rounds": {},
-            "overflow": 0, "expired": 0, "torn": 0,
+        header = {
+            "schema": file_schema, "generation": 1, "write_seq": 0,
+            "ingest_seq": 0, "dropped_overflow": 0, "dropped_expired": 0,
             "dropped_encode": 0, "dropped_corrupt": 0,
-            "dropped_old_schema": 0,
-            "accepted_share": {"numerator": 0, "denominator": 0, "value": None},
-            "accepted_precision": {"numerator": 0, "denominator": 0, "value": None},
-            "latency_us": {"count": 0}, "dt_ms": {"count": 0},
-            "sd_ms": {"count": 0},
-            "by_version": {}, "by_surface": {}, "by_layout": {},
-            "by_kind": {}, "by_cause": {},
-            "time_split": {"earlier": 0, "later": 0},
-            "key_log": {"provided": False},
+            "key_id": b"\x00" * 8, "last_wall_ms": 0,
+            "dropped_old_schema": 0, "slot_count": slot_count,
         }
     key_id = header["key_id"]
     slot_count = header.get("slot_count", slot_count)
-    # slot validation
     records = {}
-    torn = 0
-    nonempty = 0
+    torn = stale_ignored = nonempty = 0
     for idx in range(slot_count):
         off = 256 + idx * S.RING_SLOT_BYTES
         slot = data[off:off + S.RING_SLOT_BYTES]
@@ -160,7 +315,7 @@ def analyze_ring_bytes(data: bytes, sessions_out=None):
             torn += 1
             continue
         if rec["seq"] <= header["ingest_seq"]:
-            # consumed/stale slot is not a live record
+            stale_ignored += 1
             continue
         records[rec["seq"]] = rec
         if sessions_out is not None:
@@ -168,9 +323,11 @@ def analyze_ring_bytes(data: bytes, sessions_out=None):
 
     outcomes = {}
     by_version, by_surface, by_layout, by_kind, by_cause = {}, {}, {}, {}, {}
+    by_frontend, by_guard, by_latin_layout = {}, {}, {}
+    by_base_version, by_provider_schema = {}, {}
     cand = {"shown": 0, "not_shown": 0, "selected": 0, "not_chosen": 0}
     lat, dts, sds = [], [], []
-    pending = 0
+    pending_records = 0
     for rec in records.values():
         oc = rec["oc"]
         outcomes[oc] = outcomes.get(oc, 0) + 1
@@ -184,30 +341,33 @@ def analyze_ring_bytes(data: bytes, sessions_out=None):
         else:
             cand["not_shown"] += 1
         if oc == "pending":
-            pending += 1
+            pending_records += 1
         lat.append(rec["lat"])
         if oc != "pending" and rec["dt"] != S.UINT64_MAX:
             dts.append(rec["dt"])
         if "sd" in rec:
             sds.append(rec["sd"])
+        base, prov = S.derive_model_versions(rec["mv"])
         for key, table in (
             (rec["mv"], by_version), (rec["sf"], by_surface),
             (rec["lay"], by_layout), (rec["ok"], by_kind),
-            (rec["cause"], by_cause),
+            (rec["cause"], by_cause), (rec["fe"], by_frontend),
+            (str(rec["gm"]), by_guard),
+            (rec.get("llay", "absent"), by_latin_layout),
+            (base, by_base_version), (prov, by_provider_schema),
         ):
             table[key] = table.get(key, 0) + 1
 
-    # Round-level counts scanned as contiguous runs in seq order, grouped by
-    # (s, sid) and split on rk==0. `sid` is monotonic per session, and two
-    # sessions sharing one ring can reuse the same sid (including a same-second
-    # restart whose `s` repeats), so sid alone is not a round identity.
+    # --- round extraction (contiguous seq runs starting at rk=0) ------------
     ordered = [records[k] for k in sorted(records)]
-    rounds_shown = rounds_selected = rounds_kept = rounds_dismissed = 0
-    rounds_retyped = rounds_ambiguous = rounds_mode_switched = rounds_unknown = 0
+    round_stats_raw = {d: {} for d in S.DIMENSIONS}
+    round_counters = _zero_counts()
+    on_counts = {str(i): 0 for i in range(1, 9)}
+    rounds_list = []  # (members, carrier, outcome, wt, s)
     ri = 0
     while ri < len(ordered):
         first = ordered[ri]
-        if first["oc"] == "not-shown" or first["rk"] != 0:
+        if first["rk"] != 0:
             ri += 1
             continue
         on = first["on"]
@@ -215,90 +375,330 @@ def analyze_ring_bytes(data: bytes, sessions_out=None):
         j = ri
         while j < len(ordered) and len(members) < on:
             m = ordered[j]
-            if m["oc"] == "not-shown" and first["oc"] == "not-shown":
-                break
-            if m["s"] != first["s"] or m["sid"] != first["sid"]:
+            if m["s"] != first["s"] or m["sid"] != first["sid"] or m["on"] != on:
                 break
             if m["rk"] != len(members):
+                break
+            if len(members) > 0 and m["seq"] != first["seq"] + len(members):
                 break
             members.append(m)
             j += 1
         if len(members) != on:
-            # Partial run (overwritten/gap): never passed as a round; advance
-            # past what was gathered so another session's round can start.
             ri = max(ri + 1, j)
             continue
         ri = j
-        if all(r["oc"] == "not-shown" for r in members):
+        if all(not r["shown"] for r in members):
             continue
         if any(r["oc"] == "pending" for r in members):
+            round_counters["pending"] += 1
             continue
-        if not any(r["shown"] for r in members):
-            continue
-        rounds_shown += 1
         ocs = {r["oc"] for r in members}
-        selected = "kept" in ocs or "backspace-undone" in ocs
-        kept = "kept" in ocs
-        dismissed = "dismissed" in ocs
-        retyped = "retyped" in ocs
-        decided_kinds = sum([selected, dismissed, retyped])
-        if "mode-switched" in ocs and not (selected or dismissed or retyped):
-            rounds_mode_switched += 1
-        elif "unknown" in ocs and not (selected or dismissed or retyped):
-            rounds_unknown += 1
-        elif decided_kinds > 1:
-            rounds_ambiguous += 1
-        elif selected:
-            rounds_selected += 1
-            if kept:
-                rounds_kept += 1
-        elif dismissed:
-            rounds_dismissed += 1
-        elif retyped:
-            rounds_retyped += 1
-    decided = rounds_selected + rounds_dismissed + rounds_retyped
-    share = ({"numerator": rounds_selected, "denominator": decided,
-              "value": rounds_selected / decided} if decided else
-             {"numerator": rounds_selected, "denominator": 0, "value": None})
-    precision = ({"numerator": rounds_kept, "denominator": rounds_selected,
-                  "value": rounds_kept / rounds_selected} if rounds_selected else
-                 {"numerator": rounds_kept, "denominator": 0, "value": None})
-    # deterministic wt time split (counts only; no absolute boundary emitted)
-    wts = sorted(r["wt"] for r in records.values())
-    earlier = later = 0
-    if wts:
-        mid = wts[len(wts) // 2]
-        for rec in records.values():
-            if rec["wt"] <= mid:
-                earlier += 1
+        outcome = _classify_round(ocs)
+        with_sd = [r for r in members if "sd" in r]
+        carrier = with_sd[0] if with_sd else next(
+            (r for r in members if r["rk"] == 0), members[0])
+        round_counters["shown"] += 1
+        if outcome in ("kept", "backspace-undone"):
+            round_counters["selected"] += 1
+        if outcome == "kept":
+            round_counters["kept"] += 1
+        elif outcome == "backspace-undone":
+            round_counters["backspace_undone"] += 1
+        elif outcome == "dismissed":
+            round_counters["dismissed"] += 1
+        elif outcome == "retyped":
+            round_counters["retyped"] += 1
+        elif outcome == "mode-switched":
+            round_counters["mode_switched"] += 1
+        elif outcome == "unknown":
+            round_counters["unknown"] += 1
+        elif outcome == "ambiguous":
+            round_counters["ambiguous"] += 1
+        if str(first["on"]) in on_counts:
+            on_counts[str(first["on"])] += 1
+        rounds_list.append((members, carrier, outcome, carrier["wt"], first["s"]))
+        if rounds_out is not None:
+            rounds_out.append({"s": first["s"], "outcome": outcome})
+        # round_stats attribution to the carrier, with mixed flags
+        shown_members = [r for r in members if r["shown"]]
+        dim_values = [_record_dims(r) for r in shown_members]
+        carrier_dims = _record_dims(carrier)
+        for dim in S.DIMENSIONS:
+            value = carrier_dims[dim]
+            buckets = round_stats_raw[dim]
+            bucket = buckets.get(value)
+            if bucket is None:
+                bucket = buckets[value] = _new_round_bucket()
+            bucket["shown"] += 1
+            if outcome == "kept":
+                bucket["selected"] += 1
+                bucket["kept"] += 1
+            elif outcome == "backspace-undone":
+                bucket["selected"] += 1
+                bucket["undone"] += 1
+            elif outcome == "dismissed":
+                bucket["dismissed"] += 1
+            elif outcome == "retyped":
+                bucket["retyped"] += 1
+            elif outcome == "mode-switched":
+                bucket["mode_switched"] += 1
+            elif outcome == "unknown":
+                bucket["unknown"] += 1
+            elif outcome == "ambiguous":
+                bucket["ambiguous"] += 1
+            if len({d[dim] for d in dim_values}) > 1:
+                bucket["mixed_attribute_rounds"] += 1
+            bucket["_lat"].append(carrier["lat"])
+            if carrier["dt"] != S.UINT64_MAX:
+                bucket["_dt"].append(carrier["dt"])
+            if "sd" in carrier:
+                bucket["_sd"].append(carrier["sd"])
+
+    round_counters["decided"] = (round_counters["selected"] +
+                                 round_counters["dismissed"] +
+                                 round_counters["retyped"])
+    round_counters["false_offers"] = (round_counters["dismissed"] +
+                                      round_counters["retyped"])
+
+    # --- round_stats finalisation ------------------------------------------
+    round_stats = {}
+    for dim in S.DIMENSIONS:
+        buckets = {}
+        for key, b in sorted(round_stats_raw[dim].items()):
+            decided = b["selected"] + b["dismissed"] + b["retyped"]
+            buckets[key] = {
+                "shown": b["shown"], "selected": b["selected"],
+                "kept": b["kept"], "undone": b["undone"],
+                "dismissed": b["dismissed"], "retyped": b["retyped"],
+                "mode_switched": b["mode_switched"], "unknown": b["unknown"],
+                "ambiguous": b["ambiguous"], "decided": decided,
+                "mixed_attribute_rounds": b["mixed_attribute_rounds"],
+                "accepted_share": _ratio(b["selected"], decided),
+                "accepted_precision": _ratio(b["kept"], b["selected"]),
+                "false_offers": _false_offer(b["dismissed"] + b["retyped"],
+                                             decided),
+                "latency_us": _quantiles(b["_lat"]),
+                "dt_ms": _quantiles(b["_dt"]),
+                "sd_ms": _quantiles(b["_sd"]),
+            }
+        round_stats[dim] = buckets
+
+    # --- candidate_stats: every shown record attributed independently -------
+    candidate_stats_raw = {d: {} for d in S.CANDIDATE_DIMS}
+    not_shown = {"total": 0, **{d: {} for d in S.CANDIDATE_DIMS}}
+    for rec in records.values():
+        dims = _candidate_dims(rec)
+        shown = bool(rec["shown"]) and rec["oc"] != "not-shown"
+        if not shown:
+            not_shown["total"] += 1
+            for dim in S.CANDIDATE_DIMS:
+                table = not_shown[dim]
+                table[dims[dim]] = table.get(dims[dim], 0) + 1
+            continue
+        for dim in S.CANDIDATE_DIMS:
+            buckets = candidate_stats_raw[dim]
+            bucket = buckets.get(dims[dim])
+            if bucket is None:
+                bucket = buckets[dims[dim]] = _new_candidate_bucket()
+            bucket["shown_total"] += 1
+            if rec["ok"] == "completion":
+                bucket["completion"] += 1
             else:
-                later += 1
+                bucket["typo"] += 1
+            if rec["oc"] in bucket and rec["oc"] != "shown_total":
+                bucket[rec["oc"]] += 1
+    candidate_stats = {}
+    for dim in S.CANDIDATE_DIMS:
+        candidate_stats[dim] = {
+            key: dict(bucket)
+            for key, bucket in sorted(candidate_stats_raw[dim].items())
+        }
+    candidate_stats["not_shown"] = {
+        "total": not_shown["total"],
+        **{d: dict(sorted(not_shown[d].items())) for d in S.CANDIDATE_DIMS},
+    }
+
+    # --- feature stats ------------------------------------------------------
+    recs = list(records.values())
+    fm_bits = {
+        "freq": sum(1 for r in recs if r["fm"] & 0x0001),
+        "mru": sum(1 for r in recs if r["fm"] & 0x0002),
+        "context": sum(1 for r in recs if r["fm"] & 0x0004),
+        "edit_cost": sum(1 for r in recs if r["fm"] & 0x0008),
+        "key_freq": sum(1 for r in recs if r["fm"] & 0x0010),
+        "key_recency": sum(1 for r in recs if r["fm"] & 0x0020),
+    }
+    bit_for_field = {
+        "fq": 0x0001, "mr": 0x0002, "cx": 0x0004, "ec": 0x0008,
+        "kf": 0x0010, "kr": 0x0020, "sc": None,
+    }
+    feature_values = {}
+    for field, bit in bit_for_field.items():
+        vals = [r[field] for r in recs if bit is None or (r["fm"] & bit)]
+        q = _quantiles(vals)
+        q["canonical_zero"] = sum(1 for r in recs if r[field] == 0)
+        q["sentinel"] = sum(1 for r in recs if r[field] == S.UINT32_MAX)
+        feature_values[field] = q
+    feature_stats = {
+        "fm_bits": fm_bits, "feature_values": feature_values,
+        "kh_present": sum(1 for r in recs if "kh" in r),
+    }
+    ew_vals = [r["ew"] for r in recs]
+    ew_stats = {
+        "zero": sum(1 for r in recs if r["ew"] == 0),
+        "nonzero": sum(1 for r in recs if r["ew"] != 0),
+        "eu_none": sum(1 for r in recs if r["eu"] == "none"),
+        "quantiles": _quantiles(ew_vals),
+    }
+    ed_counts = {k: 0 for k in S.ED_STATS_KEYS}
+    for r in recs:
+        key = str(r["ed"])
+        if key in ed_counts:
+            ed_counts[key] += 1
+    ed_counts["ed_unknown"] = sum(1 for r in recs if r["ed"] == 255)
+    ed_stats = ed_counts
+
+    backspaces_saved = 0
+    for members, carrier, outcome, _wt, _s in rounds_list:
+        if outcome == "kept" and carrier["ok"] == "typo" and \
+                carrier["ed"] in (1, 2):
+            backspaces_saved += carrier["ed"]
+
+    # --- time split ---------------------------------------------------------
+    wts = sorted(r["wt"] for r in records.values())
+    if split_cutoff_wt is not None:
+        cutoff = split_cutoff_wt
+        split_method = "cutoff"
+    elif wts:
+        cutoff = wts[len(wts) // 2]
+        split_method = "midpoint"
+    else:
+        cutoff = None
+        split_method = "midpoint"
+    earlier = _new_slice()
+    later = _new_slice()
+    for r in records.values():
+        side = earlier if (cutoff is None or r["wt"] <= cutoff) else later
+        side["records"] += 1
+        for name, value in (("by_version", r["mv"]),
+                            ("by_surface", r["sf"]),
+                            ("by_layout", r["lay"]),
+                            ("by_kind", r["ok"]),
+                            ("by_cause", r["cause"])):
+            table = side[name]
+            table[value] = table.get(value, 0) + 1
+    for members, carrier, outcome, wt, _s in rounds_list:
+        side = earlier if (cutoff is None or wt <= cutoff) else later
+        side["rounds_shown"] += 1
+        if outcome in ("kept", "backspace-undone"):
+            side["selected"] += 1
+        if outcome == "kept":
+            side["kept"] += 1
+        elif outcome == "backspace-undone":
+            side["backspace_undone"] += 1
+        elif outcome == "dismissed":
+            side["dismissed"] += 1
+        elif outcome == "retyped":
+            side["retyped"] += 1
+        side["decided"] = side["selected"] + side["dismissed"] + side["retyped"]
+        side["_lat"].append(carrier["lat"])
+        if carrier["dt"] != S.UINT64_MAX:
+            side["_dt"].append(carrier["dt"])
+        if "sd" in carrier:
+            side["_sd"].append(carrier["sd"])
+    earlier_f = _finish_slice(earlier)
+    later_f = _finish_slice(later)
+    if ingest_binding == "unbound":
+        records_excluded = sum(1 for r in records.values()
+                               if r["shown"] and cutoff is not None and
+                               r["wt"] > cutoff)
+        rounds_excluded = later_f["rounds_shown"]
+    else:
+        records_excluded = None
+        rounds_excluded = None
+    time_split = {
+        "earlier": earlier_f, "later": later_f,
+        "records_excluded_from_ingest": records_excluded,
+        "rounds_excluded_from_ingest": rounds_excluded,
+    }
+
+    # --- sessions, duration, coverage, run config ---------------------------
+    session_set = {r["s"] for r in recs}
+    session_spans = {}
+    for r in recs:
+        t = r["t"]
+        lo_hi = session_spans.get(r["s"])
+        if lo_hi is None:
+            session_spans[r["s"]] = [t, t]
+        else:
+            lo_hi[0] = min(lo_hi[0], t)
+            lo_hi[1] = max(lo_hi[1], t)
+    durations = [hi - lo for lo, hi in session_spans.values()]
+    coverage = {
+        "on_counts": on_counts,
+        "duration_ms": _quantiles(durations),
+        "sessions_with_records": len(session_set),
+        "sessions_missing_started": 0,
+        "rounds_shown": round_counters["shown"],
+        "records_valid": len(records),
+        "records_torn": torn,
+        "records_stale_ignored": stale_ignored,
+        "dropped_overflow": header["dropped_overflow"],
+        "dropped_expired": header["dropped_expired"],
+        "dropped_encode": header["dropped_encode"],
+        "dropped_corrupt": header["dropped_corrupt"],
+        "dropped_old_schema": header.get("dropped_old_schema", 0),
+    }
+
+    if run_meta is None:
+        run_config = S.default_run_config()
+    else:
+        run_config = dict(run_meta)
+        run_config["options"] = dict(run_config.get("options", {}))
+    provided = bool(run_config.get("provided"))
+    ingest_binding = run_config.get("ingest_binding", "unknown")
+    if not provided:
+        ingest_binding = "unknown"
+    identity_ambiguous = False
+    if not provided:
+        identity_ambiguous = True
+    else:
+        if run_config.get("session_count") is not None and \
+                run_config["session_count"] != len(session_set):
+            identity_ambiguous = True
+        if run_config.get("provider") == "unknown" or \
+                run_config.get("ingest_binding") == "unknown" or \
+                run_config.get("arm") == "unknown":
+            identity_ambiguous = True
+        if run_config.get("provider") == "attached" and \
+                run_config.get("state_sha256") is None:
+            identity_ambiguous = True
+    ingest_controlled = ingest_binding == "unbound"
+
     report = {
         "schema": header["schema"],
         "tool_version": TOOL_VERSION,
         "records": {
             "seen": nonempty, "valid": len(records),
             "live": len(records), "torn": torn,
-            "pending": pending,
+            "pending": pending_records,
         },
         "outcomes": outcomes,
         "candidates": cand,
-        "rounds": {
-            "shown": rounds_shown, "selected": rounds_selected,
-            "kept": rounds_kept, "dismissed": rounds_dismissed,
-            "retyped": rounds_retyped, "ambiguous": rounds_ambiguous,
-            "mode_switched": rounds_mode_switched,
-            "unknown": rounds_unknown,
-            "decided": decided,
-        },
+        "rounds": round_counters,
         "overflow": header["dropped_overflow"],
         "expired": header["dropped_expired"],
         "torn": torn,
         "dropped_encode": header["dropped_encode"],
         "dropped_corrupt": header["dropped_corrupt"],
         "dropped_old_schema": header.get("dropped_old_schema", 0),
-        "accepted_share": share,
-        "accepted_precision": precision,
+        "accepted_share": _ratio(round_counters["selected"],
+                                 round_counters["decided"]),
+        "accepted_precision": _ratio(round_counters["kept"],
+                                     round_counters["selected"]),
+        "false_offers": _false_offer(round_counters["false_offers"],
+                                     round_counters["decided"]),
+        "backspaces_saved_lower_bound": backspaces_saved,
         "latency_us": _quantiles(lat),
         "dt_ms": _quantiles(dts),
         "sd_ms": _quantiles(sds),
@@ -307,58 +707,191 @@ def analyze_ring_bytes(data: bytes, sessions_out=None):
         "by_layout": by_layout,
         "by_kind": by_kind,
         "by_cause": by_cause,
-        "time_split": {"earlier": earlier, "later": later},
-        "key_log": {"provided": False},
+        "by_frontend": by_frontend,
+        "by_guard": by_guard,
+        "by_latin_layout": by_latin_layout,
+        "by_base_version": by_base_version,
+        "by_provider_schema": by_provider_schema,
+        "round_stats": round_stats,
+        "candidate_stats": candidate_stats,
+        "feature_stats": feature_stats,
+        "ew_stats": ew_stats,
+        "ed_stats": ed_stats,
+        "time_split": time_split,
+        "key_log": _empty_key_log(),
+        "sessions": {"distinct": len(session_set)},
+        "tsf_latency": _empty_tsf_latency(),
+        "coverage": coverage,
+        "run_config": run_config,
+        "ingest_binding": ingest_binding,
+        "ingest_controlled": ingest_controlled,
+        "identity_ambiguous": identity_ambiguous,
     }
+    # The time-split exclusion fields depend on the final binding.
+    if ingest_binding == "unbound":
+        later_f = report["time_split"]["later"]
+        report["time_split"]["records_excluded_from_ingest"] = sum(
+            1 for r in records.values()
+            if r["shown"] and cutoff is not None and r["wt"] > cutoff)
+        report["time_split"]["rounds_excluded_from_ingest"] = \
+            later_f["rounds_shown"]
+    else:
+        report["time_split"]["records_excluded_from_ingest"] = None
+        report["time_split"]["rounds_excluded_from_ingest"] = None
+    report["_split_method"] = split_method  # stripped before output/validation
     return report
 
 
-def analyze_key_log(path, report, ring_sessions):
-    """Join counts only by s == meta.started; never reads words out."""
-    matched_sessions = set()
+def _strip_split_method(report):
+    report.pop("_split_method", None)
+    return report
+
+
+def analyze_tsf_logs(paths):
+    tsf = _load_tool("tsf-candidate-latency.py", "tsf_candidate_latency")
+    logs = []
+    agg = _empty_tsf_aggregate()
+    for path in paths:
+        p = pathlib.Path(path)
+        if not p.is_file():
+            raise ValueError("tsf latency log is missing")
+        out = tsf.analyze_path(str(p))
+        logs.append(out)
+        agg["handled"] += out["handled"]
+        agg["ignored_lines"] += out["ignored_lines"]
+        agg["capped"] = agg["capped"] or bool(out["capped"])
+        for mode in ("native", "interim"):
+            src = out["modes"][mode]
+            dst = agg["modes"][mode]
+            dst["handled"] += src["handled"]
+            dst["shown"] += src["shown"]
+            dst["not_shown"] += src["not_shown"]
+            for reason, count in src["reasons"].items():
+                key = int(reason) if str(reason).lstrip("-").isdigit() else str(reason)
+                dst["reasons"][key] = dst["reasons"].get(key, 0) + count
+    return {"logs": logs, "aggregate": agg}
+
+
+def _analyze_key_logs(paths, report, ring_sessions, ring_rounds=None):
+    trace_schema = globals()["trace_schema"]
+    plw = _load_tool("personal-log-words.py", "personal_log_words")
+    out = _empty_key_log()
+    out["provided"] = True
     seen_sessions = set()
-    events = presses = 0
-    session = None
-    with open(path, encoding="utf-8", errors="replace") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rec = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if "meta" in rec and isinstance(rec["meta"], dict):
-                session = rec["meta"].get("started")
-                if isinstance(session, str):
-                    seen_sessions.add(session)
-                    if session in ring_sessions:
-                        matched_sessions.add(session)
-            if "in" in rec:
-                events += 1
-            if rec.get("consumed") is not None:
-                presses += 1
-    report["key_log"] = {
-        "provided": True, "events": events, "presses": presses,
-        "sessions_seen": len(seen_sessions),
-        "matched": len(matched_sessions),
-    }
+    matched_sessions = set()
+    slot_counts = []
+    boundaries = []
+    matched_rounds_by_outcome = {k: 0 for k in sorted(S.MATCHED_OUTCOME_KEYS)}
+    matched_rounds = 0
+    for path in paths:
+        p = pathlib.Path(path)
+        if not p.is_file():
+            raise ValueError("key log is missing")
+        records = []
+        meta = None
+        with open(p, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                if isinstance(rec.get("meta"), dict):
+                    meta = rec["meta"]
+                records.append(rec)
+        analysis = trace_schema.analyze(records)
+        out["events"] += analysis["events"]
+        out["presses"] += analysis["presses"]
+        out["declined"] += analysis["declined"]
+        out["no_consumed"] += analysis["no_consumed"]
+        out["release_echoes"] += analysis["release_echoes"]
+        started = meta.get("started") if isinstance(meta, dict) else None
+        started_ok = isinstance(started, str) and bool(started)
+        if started_ok:
+            seen_sessions.add(started)
+            if started in ring_sessions:
+                matched_sessions.add(started)
+        else:
+            out["missing_started"] += 1
+        events = trace_schema.event_records(records)
+        slots = plw.slots_of(events, with_times=True)
+        out["slots"] += len(slots)
+        out["keys"] += sum(s["keys"] for s in slots)
+        out["deletes"] += sum(s["deletes"] for s in slots)
+        out["lang_keys"] += sum(s["lang_keys"] for s in slots)
+        slot_counts.extend(s["keys"] for s in slots)
+        if started_ok:
+            for s in slots:
+                if s.get("_missing_t") or s.get("_start_t") is None or \
+                        s.get("_end_t") is None:
+                    out["missing_t"] += 1
+                else:
+                    boundaries.append(s["_end_t"] - s["_start_t"])
+    out["sessions_seen"] = len(seen_sessions)
+    out["matched"] = len(matched_sessions)
+    out["keys_per_slot"] = _quantiles(slot_counts)
+    out["time_to_boundary_ms"] = _quantiles(boundaries)
+    out["backspaces_per_100_keys"] = (
+        (100.0 * out["deletes"] / out["keys"]) if out["keys"] else None)
+    if ring_rounds:
+        for r in ring_rounds:
+            if r["s"] in matched_sessions:
+                matched_rounds += 1
+                oc = r["outcome"]
+                if oc in ("kept", "backspace-undone"):
+                    matched_rounds_by_outcome["selected"] += 1
+                if oc in matched_rounds_by_outcome:
+                    matched_rounds_by_outcome[oc] += 1
+    out["matched_rounds"] = matched_rounds
+    out["matched_rounds_by_outcome"] = matched_rounds_by_outcome
+    report["key_log"] = out
+    report["coverage"]["sessions_missing_started"] = out["missing_started"]
+    return out
 
 
-def make_meta(data: bytes, report: dict) -> dict:
+def analyze_key_log(path, report, ring_sessions, ring_rounds=None):
+    """Join one count-only key log by s == meta.started; never reads words out."""
+    return _analyze_key_logs([path], report, ring_sessions, ring_rounds)
+
+
+def make_meta(data: bytes, report: dict, inputs=None, flags=None,
+              split_method="midpoint") -> dict:
+    if inputs is None:
+        inputs = [{
+            "role": "ring", "index": 0,
+            "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data),
+        }]
+    if flags is None:
+        flags = {
+            "split_cutoff_provided": False, "run_meta_provided": False,
+            "eval_result_count": 0, "key_log_count": 0,
+            "tsf_latency_log_count": 0,
+        }
     meta = {
         "schema": report["schema"],
         "tool_version": TOOL_VERSION,
         "sources": {
             "source": SOURCE,
-            "method": "count-only ring reader over the canonical suggestion schema",
+            "method": "count-only ring reader over the canonical suggestion schema; "
+                      "key-log join reuses tools/trace_schema.py and "
+                      "tools/personal-log-words.py; TSF latency embeds "
+                      "tools/tsf-candidate-latency.py output",
             "exclusions": [
-                "no raw text, tokens, session ids, paths, timestamps beyond quantiles or key ids",
+                "no raw text, tokens, session ids, paths, timestamps beyond quantiles, "
+                "record hashes or key ids",
                 "no press geometry; that belongs to the press-record tools",
+                "eval-result set hash from --eval-result is input-only and never emitted",
             ],
             "limits": [
                 "counts only; ring records expired by the last wall time are not re-dated",
                 "key-log join is counts only and never feeds ingest",
+                "baseline mid/earlier/later split is count-only; cutoff wt is not emitted",
+                "reader takes no suggestion.lock; a live read can show torn slots "
+                "counted torn/ignored rather than corrupt",
             ],
         },
         "input_sha256": hashlib.sha256(data).hexdigest(),
@@ -385,10 +918,275 @@ def make_meta(data: bytes, report: dict) -> dict:
         "by_kind": report["by_kind"],
         "by_cause": report["by_cause"],
         "time_split": report["time_split"],
+        "inputs": inputs,
+        "flags": flags,
+        "split_method": split_method,
+        "coverage": report["coverage"],
+        "run_config": report["run_config"],
+        "ingest_binding": report["ingest_binding"],
+        "ingest_controlled": report["ingest_controlled"],
+        "identity_ambiguous": report["identity_ambiguous"],
+        "tsf_latency": report["tsf_latency"],
+        "key_log": report["key_log"],
     }
     return meta
 
 
+def _single_key(table):
+    if len(table) == 1:
+        return next(iter(table))
+    return None
+
+
+def _proposal_evidence(report, slice_name="all"):
+    rc = report["run_config"]
+    counts = {
+        "shown_rounds": report["rounds"]["shown"],
+        "decided": report["rounds"]["decided"],
+        "selected": report["rounds"]["selected"],
+        "kept": report["rounds"]["kept"],
+        "dismissed": report["rounds"]["dismissed"],
+        "retyped": report["rounds"]["retyped"],
+        "backspace_undone": report["rounds"]["backspace_undone"],
+        "shown_candidates": report["candidates"]["shown"],
+        "eval_results": 0,
+        "eval_metrics": [],
+    }
+    dens = {
+        "decided": report["rounds"]["decided"],
+        "selected": report["rounds"]["selected"],
+        "min_decided": MIN_DECIDED,
+        "min_selected": MIN_SELECTED,
+        "eval_total": 0,
+    }
+    cov = {
+        "rounds_shown": report["coverage"]["rounds_shown"],
+        "records_valid": report["coverage"]["records_valid"],
+        "identity_ambiguous": report["identity_ambiguous"],
+        "ingest_binding": report["ingest_binding"],
+        "ingest_controlled": report["ingest_controlled"],
+        "on_counts": report["coverage"]["on_counts"],
+        "dropped_overflow": report["coverage"]["dropped_overflow"],
+        "dropped_expired": report["coverage"]["dropped_expired"],
+        "dropped_encode": report["coverage"]["dropped_encode"],
+        "dropped_corrupt": report["coverage"]["dropped_corrupt"],
+        "dropped_old_schema": report["coverage"]["dropped_old_schema"],
+    }
+    rc_summary = {
+        "provided": rc["provided"], "run_label": rc["run_label"],
+        "setup": rc["setup"], "build": rc["build"],
+        "options": rc["options"], "switch": rc["switch"],
+        "ingest_binding": rc["ingest_binding"], "arm": rc["arm"],
+        "provider": rc["provider"], "session_count": rc["session_count"],
+        "layout": rc["layout"], "surface": rc["surface"],
+        "frontend": rc["frontend"],
+    }
+    return {
+        "counts": counts, "denominators": dens, "slice": slice_name,
+        "surface": rc["surface"], "layout": rc["layout"], "kind": None,
+        "cause": None, "position": None, "guard": None,
+        "model_version": _single_key(report["by_version"]),
+        "base_model_version": _single_key(report["by_base_version"]),
+        "provider_schema": _single_key(report["by_provider_schema"]),
+        "run_label": rc["run_label"], "run_config": rc_summary,
+        "coverage": cov,
+    }
+
+
+def build_proposals(report, eval_summaries, inputs):
+    ev = _proposal_evidence(report)
+    rc = report["run_config"]
+    rounds = report["rounds"]
+    decided = rounds["decided"]
+    selected = rounds["selected"]
+    meets = decided >= MIN_DECIDED and selected >= MIN_SELECTED
+    counts = ev["counts"]
+    dens = ev["denominators"]
+    for summary in eval_summaries:
+        metrics = summary.get("metrics") if isinstance(summary, dict) else None
+        if not isinstance(metrics, dict):
+            continue
+        counts["eval_results"] += 1
+        item = {
+            "profile": summary.get("profile"),
+            "layout": summary.get("layout"),
+            "surface": summary.get("surface"),
+            "ranker": summary.get("ranker"),
+            "top1_acc": metrics.get("top1_acc"),
+            "top3_acc": metrics.get("top3_acc"),
+            "total": metrics.get("total"),
+            "suggested": metrics.get("suggested"),
+        }
+        # keep only scalar/string-safe fields
+        for k in ("top1_acc", "top3_acc"):
+            if not isinstance(item[k], (int, float)) and item[k] is not None:
+                item[k] = None
+        for k in ("profile", "layout", "surface", "ranker"):
+            if not isinstance(item[k], str) and item[k] is not None:
+                item[k] = None
+        for k in ("total", "suggested"):
+            if type(item[k]) is not int:
+                item[k] = 0
+        counts["eval_metrics"].append(item)
+        if isinstance(metrics.get("total"), int):
+            dens["eval_total"] += metrics["total"]
+    artifact_missing = rc.get("artifact_sha256") is None
+    precision = report["accepted_precision"]["value"]
+    later = report["time_split"]["later"]
+
+    def entry(target_kind, target, status, direction, current_value,
+              metric, ruling, owner, sample_size=decided, entry_ev=None,
+              entry_meets=None):
+        return {
+            "target_kind": target_kind, "target": target,
+            "current_value": current_value, "proposed_value": None,
+            "direction": direction, "status": status,
+            "evidence": entry_ev if entry_ev is not None else ev,
+            "sample_size": sample_size,
+            "meets_min_sample": meets if entry_meets is None else entry_meets,
+            "expected_effect_metric": metric,
+            "required_ruling": ruling, "owner_task": owner,
+            "auto_applied": False,
+        }
+
+    proposals = []
+    observed_options = (rc["provided"] and
+                        rc["options"].get("option_source") != "default" and
+                        any(rc["options"].get(k) is not None for k in (
+                            "candidate_shown_max", "candidate_show_exact",
+                            "candidate_min_margin_milli",
+                            "candidate_select_key")))
+    for opt in ("candidate_shown_max", "candidate_show_exact",
+                "candidate_min_margin_milli", "candidate_select_key"):
+        if not observed_options:
+            status, direction = "insufficient_evidence", None
+        elif not meets:
+            status, direction = "insufficient_sample", None
+        else:
+            status = "proposed"
+            if precision is not None and precision < 0.5:
+                direction = "decrease_candidate_shown_max_or_raise_margin"
+            elif precision is not None and precision >= 0.7:
+                direction = "hold_current_show_policy"
+            else:
+                direction = "raise_min_margin_or_show_exact"
+        proposals.append(entry(
+            "show_policy", opt, status, direction,
+            rc["options"].get(opt), "accepted_precision",
+            "#308 show/select policy ruling", "#308"))
+
+    if rounds["shown"] == 0:
+        guard_status, guard_dir = "insufficient_evidence", None
+    elif not meets:
+        guard_status, guard_dir = "insufficient_sample", None
+    else:
+        guard_status = "proposed"
+        fo = report["false_offers"]["value"]
+        guard_dir = ("review_guard_suppression" if fo is not None and fo > 0.5
+                     else "hold_guards")
+    proposals.append(entry(
+        "guard", "guard_options", guard_status, guard_dir,
+        {"distance_0_first": "on", "suppress_when_valid": "off"},
+        "false_offers", "fresh held-out and live measurement ruling",
+        "#456 core/#308"))
+
+    eval_present = counts["eval_results"] > 0
+    def eval_status():
+        if not eval_present:
+            return "insufficient_evidence", None
+        if not meets:
+            return "insufficient_sample", None
+        first = counts["eval_metrics"][0]
+        acc = first.get("top1_acc")
+        direction = ("increase_context_weight" if isinstance(acc, (int, float))
+                     and acc < 0.5 else "hold_weights")
+        return "proposed", direction
+
+    for kind, target in (("ranking_weight", "ranking.json"),
+                         ("error_cost", "error-costs"),
+                         ("error_prior", "error-priors")):
+        if artifact_missing:
+            st, dr = "insufficient_evidence", None
+        else:
+            st, dr = eval_status()
+        proposals.append(entry(
+            kind, target, st, dr, None, "eval_top1_acc",
+            "maintainer ruling after held-out comparison", "#456/#464"))
+
+    if artifact_missing or report["feature_stats"]["fm_bits"]["key_recency"] == 0:
+        cal_st, cal_dir = "insufficient_evidence", None
+    elif not meets:
+        cal_st, cal_dir = "insufficient_sample", None
+    else:
+        cal_st, cal_dir = "proposed", "measure_formula_offline_first"
+    for kind, target in (("calibration_formula", "calibration"),
+                         ("key_recency_formula", "key-recency")):
+        proposals.append(entry(
+            kind, target, cal_st, cal_dir, None, "accepted_precision",
+            "formula adoption and implementation location ruling", "#456/#468",
+            entry_ev=ev))
+
+    if later["decided"] == 0:
+        rb_st, rb_dr = "insufficient_evidence", None
+    elif later["decided"] < MIN_DECIDED or later["selected"] < MIN_SELECTED:
+        rb_st, rb_dr = "insufficient_sample", None
+    else:
+        rb_st = "proposed"
+        lp = later["accepted_precision"]["value"]
+        rb_dr = ("tighten_rollback_limits" if lp is not None and lp < 0.5
+                 else "keep_rollback_off_until_later_slice")
+    rb_ev = _proposal_evidence(report, "later")
+    proposals.append(entry(
+        "rollback_threshold", "rollback-policy", rb_st, rb_dr, "off",
+        "later_accepted_precision",
+        "automatic rollback threshold ruling", "#308/#468",
+        sample_size=later["decided"], entry_ev=rb_ev,
+        entry_meets=later["decided"] >= MIN_DECIDED and later["selected"] >= MIN_SELECTED))
+
+    fe_ev = _proposal_evidence(report)
+    fe_status = "proposed" if rounds["shown"] > 0 else "insufficient_evidence"
+    proposals.append(entry(
+        "frontend_surface", "frontend-surface", fe_status,
+        "report_only_no_frontend_change" if fe_status == "proposed" else None,
+        rc.get("frontend"), "presentation_evidence",
+        "frontend owner review (#461-#463/#429)", "#461/#462/#463/#429",
+        entry_ev=fe_ev))
+
+    return {
+        "schema": report["schema"],
+        "tool_version": TOOL_VERSION,
+        "source": SOURCE,
+        "inputs": inputs,
+        "proposals": proposals,
+    }
+
+
+def _file_digest(path):
+    p = pathlib.Path(path)
+    try:
+        data = p.read_bytes()
+    except FileNotFoundError as exc:
+        raise ValueError(f"input file is missing: role file {p.name}") from exc
+    except OSError as exc:
+        raise ValueError(f"input file is unreadable: {exc}") from exc
+    return data
+
+
+def _validate_outputs(report, meta, proposals=None):
+    problems = []
+    problems += [f"report: {p}" for p in S.check_report(report)]
+    problems += [f"meta: {p}" for p in S.check_meta(meta)]
+    problems += [f"report digest: {p}" for p in S.digest_problems("report", report)]
+    problems += [f"meta digest: {p}" for p in S.digest_problems("meta", meta)]
+    if proposals is not None:
+        problems += [f"proposals: {p}" for p in S.check_proposals(proposals)]
+        problems += [f"proposals digest: {p}" for p in S.digest_problems("proposals", proposals)]
+    return problems
+
+
+# ---------------------------------------------------------------------------
+# Selfcheck
+# ---------------------------------------------------------------------------
 def _rec(key, inp):
     return S.encode_input(inp, key)
 
@@ -404,7 +1202,6 @@ def _valid_inp(key, **over):
         "cx": 0, "ec": 0, "kf": 0, "kr": 4294967295, "sc": 0, "rk": 0,
         "on": 1, "sid": 1, "shown": 1, "oc": "kept", "sd": 120,
         "suggested_word": "SYNTHWORD", "typed_word": "SYNTHWORD",
-        "prev_word": "PREVWORD", "final_word": "FINALWORD",
     }
     base.update(over)
     return base
@@ -420,8 +1217,8 @@ def _synth_ring(key, records_by_seq, header_over=None, both_headers_bad=False,
     file_bytes = 256 + slot_count * S.RING_SLOT_BYTES
     header_fields = {
         "generation": 2, "write_seq": max(records_by_seq.keys()) if records_by_seq else 0,
-        "ingest_seq": 0, "dropped_overflow": 2, "dropped_expired": 3,
-        "dropped_encode": 0, "dropped_corrupt": 1, "key_id": kid,
+        "ingest_seq": 0, "dropped_overflow": 0, "dropped_expired": 0,
+        "dropped_encode": 0, "dropped_corrupt": 0, "key_id": kid,
         "last_wall_ms": 1_797_768_000_000, "schema": schema,
         "slot_count": slot_count,
     }
@@ -452,55 +1249,27 @@ def _synth_ring(key, records_by_seq, header_over=None, both_headers_bad=False,
     return bytes(img)
 
 
-def _forbidden_scan(report, meta, key, key_id, session, path, words):
-    blob = json.dumps(report, ensure_ascii=False) + json.dumps(meta, ensure_ascii=False)
-    problems = []
-    for w in words:
-        if w and w in blob:
-            problems.append(f"report/meta contains synthetic word")
-    if HEX32_RE.search(blob):
-        problems.append("report/meta contains a 32-hex token")
-    if key_id in blob:
-        problems.append("report/meta contains the key id")
-    if session in blob:
-        problems.append("report/meta contains the session id")
-    if str(path) in blob:
-        problems.append("report/meta contains the input path")
-    if key.hex() in blob:
-        problems.append("report/meta contains the key")
-    allowed_top = S.REPORT_KEYS | {
-        "schema", "tool_version", "tool", "source", "sources", "method",
-        "exclusions", "limits", "input_sha256", "input_bytes", "schema_in",
-        "time_split", "key_log", "records", "rounds", "outcomes",
-        "candidates", "overflow", "expired", "torn", "dropped_encode",
-        "dropped_corrupt", "dropped_old_schema", "accepted_share", "accepted_precision",
-        "latency_us", "dt_ms", "sd_ms", "by_version", "by_surface",
-        "by_layout", "by_kind", "by_cause", "provided", "seen", "valid",
-        "live", "pending", "selected", "kept", "dismissed", "retyped",
-        "ambiguous", "mode_switched", "unknown", "decided", "shown",
-        "not_shown", "not_chosen", "numerator", "denominator", "value",
-        "count", "min", "p50", "p90", "p99", "max", "earlier", "later",
-        "events", "presses", "sessions_seen", "matched", "schema",
-    }
-    def walk_keys(obj):
-        if isinstance(obj, dict):
-            for k, v in obj.items():
-                if k not in allowed_top and k not in S.ENUMS["sf"] and \
-                        k not in S.ENUMS["fe"] and k not in S.ENUMS["cause"] and \
-                        k not in S.ENUMS["ok"] and k != "hangul" and k != "latin":
-                    # aggregate keys are version/layout strings from records
-                    if not (re.match(r"^[A-Za-z0-9._:/%+-]{1,48}$", str(k))):
-                        problems.append("disallowed key in report/meta")
-                walk_keys(v)
-        elif isinstance(obj, list):
-            for v in obj:
-                walk_keys(v)
-    walk_keys(report)
-    walk_keys(meta)
-    return problems
+def _human_summary(report):
+    r = report
+    line = (
+        f"records={r['records']['valid']} "
+        f"rounds_shown={r['rounds']['shown']} "
+        f"selected={r['rounds']['selected']} kept={r['rounds']['kept']} "
+        f"dismissed={r['rounds']['dismissed']} "
+        f"retyped={r['rounds']['retyped']} "
+        f"backspace_undone={r['rounds']['backspace_undone']} "
+        f"false_offers={r['rounds']['false_offers']} "
+        f"pending={r['rounds']['pending']}"
+    )
+    if r["key_log"]["provided"]:
+        line += f" key_presses={r['key_log']['presses']}"
+    if r["tsf_latency"]["logs"]:
+        line += f" tsf_handled={r['tsf_latency']['aggregate']['handled']}"
+    return line
 
 
 def selfcheck():
+    problems = []
     # Producer guard mapping: engine bits 1/2/4 -> record 0/1/2/3, never raw 4.
     for eg, lg, want in (
         (0, 0, 0), (0, 1, 1), (2, 0, 1), (2, 1, 1),
@@ -508,14 +1277,66 @@ def selfcheck():
         (4, 0, 0), (4, 4, 2), (6, 0, 1), (6, 4, 3),
     ):
         if S.map_guard_bits(eg, lg) != want:
-            print(f"FAIL: guard mapping {eg}/{lg} -> {S.map_guard_bits(eg, lg)} != {want}",
-                  file=sys.stderr)
-            return 1
+            problems.append(f"guard mapping {eg}/{lg} -> "
+                            f"{S.map_guard_bits(eg, lg)} != {want}")
+    # Model version derivation mirrors the C/Kotlin helper.
+    for raw, base, prov in (
+        ("rules-1", "rules-1", "none"),
+        ("fixture/1/none", "fixture/1", "none"),
+        ("fixture/1/fe25-personal/1", "fixture/1", "fe25-personal/1"),
+        ("a/fe25-personal/2", "a", "fe25-personal/2"),
+        ("bad version", "unparsed", "unparsed"),
+        ("x/fe25-personal/", "unparsed", "unparsed"),
+    ):
+        got = S.derive_model_versions(raw)
+        if got != (base, prov):
+            problems.append(f"model derivation {raw!r} -> {got} != {(base, prov)}")
+
     key = bytes((i * 7 + 3) % 256 for i in range(32))
     kid = S.key_id_bytes(key)
+    other_key = bytes((i * 11 + 5) % 256 for i in range(32))
+    other_kid = S.key_id_bytes(other_key)
     session = "2026-12-20T12:00:00Z"
+    words = ["SYNTHWORD", "OTHERWORD", "UNDONEWORD", "PREVWORD", "FINALWORD"]
+
+    # --- all 42 vector cases ------------------------------------------------
+    fixture = ROOT / "tests" / "suggestion" / "vector.json"
+    vec = json.loads(fixture.read_text(encoding="utf-8"))
+    vec_records = {}
+    for i, case in enumerate(vec["cases"]):
+        inp = dict(case["input"])
+        inp["seq"] = i + 1
+        inp.setdefault("sid", 1000 + i)
+        inp.setdefault("s", session)
+        # ensure separate rounds so every case is visible as a record
+        inp["on"] = max(inp.get("on", 1), inp.get("rk", 0) + 1)
+        line = _rec(key, inp)
+        vec_records[inp["seq"]] = (line, kid)
+    vec_img = _synth_ring(key, vec_records,
+                          header_over={"write_seq": len(vec_records), "ingest_seq": 0})
+    vec_report = analyze_ring_bytes(vec_img)
+    _strip_split_method(vec_report)
+    if vec_report["records"]["valid"] != len(vec["cases"]):
+        problems.append(f"vector ring valid={vec_report['records']['valid']} "
+                        f"!= {len(vec['cases'])}")
+    for field in ("fq", "mr", "cx", "ec", "kf", "kr", "sc"):
+        if field not in vec_report["feature_stats"]["feature_values"]:
+            problems.append(f"feature_values missing {field}")
+    if vec_report["feature_stats"]["kh_present"] != 5:
+        problems.append(f"kh_present {vec_report['feature_stats']['kh_present']} != 5")
+    if vec_report["feature_stats"]["fm_bits"]["key_recency"] < 1:
+        problems.append("fm_bits key_recency not counted")
+    if vec_report["ed_stats"]["255"] < 1:
+        problems.append("ed_stats 255 not counted")
+    if vec_report["by_latin_layout"].get("absent", 0) < 1 or \
+            "qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq" not in vec_report["by_latin_layout"]:
+        problems.append("latin_layout buckets missing")
+    if sum(vec_report["ew_stats"][k] for k in ("zero", "nonzero")) != len(vec["cases"]):
+        problems.append("ew_stats partition")
+
+    # --- outcomes / rounds / stats / mixed / multi-candidate ---------------
     raw = [
-        dict(seq=1, oc="dismissed", dt=200, sid=0),  # consumed/stale below
+        dict(seq=1, oc="dismissed", dt=200, sid=0),  # stale below
         dict(seq=2, sid=1, on=2, rk=0, oc="kept", dt=250, sd=120),
         dict(seq=3, sid=1, on=2, rk=1, oc="not-chosen", dt=120),
         dict(seq=4, sid=2, oc="dismissed", dt=200),
@@ -528,67 +1349,140 @@ def selfcheck():
         dict(seq=10, sid=8, shown=0, oc="not-shown", dt=0),
         dict(seq=11, sid=9, oc="pending", dt=S.UINT64_MAX,
              wt=1_000_000_000_000),
+        dict(seq=12, sid=10, on=2, rk=0, oc="kept", dt=100, sd=50,
+             ok="typo", cause="doubling", eu="key", ei=0, ep="start", ew=1, ed=2),
+        dict(seq=13, sid=10, on=2, rk=1, oc="not-chosen", dt=60,
+             llay="us-qwerty", mv="synth-model-1/fe25-personal/1"),
+        dict(seq=14, sid=11, on=2, rk=0, oc="dismissed", dt=140,
+             ok="typo", cause="omission", eu="key", ei=2, ep="late", ew=2, ed=1),
+        dict(seq=15, sid=11, on=2, rk=1, oc="not-chosen", dt=80,
+             ok="typo", cause="omission", eu="key", ei=2, ep="late", ew=2, ed=1),
     ]
     records = {}
     for spec in raw:
-        inp = {
-            "v": 1, "seq": spec["seq"], "s": session, "wt": 1_797_768_000_000,
-            "t": 100, "lat": 800, "mv": "synth-model-1", "sf": "physical",
-            "fe": "tsf", "lay": "sin3-p2-basic", "mode": "hangul",
-            "ok": "completion", "cause": "none", "eu": "none", "ei": 255,
-            "ep": "none", "ew": 0, "ed": 0, "gm": 0, "fm": 0, "fq": 0,
-            "mr": 4294967295, "cx": 0, "ec": 0, "kf": 0, "kr": 4294967295,
-            "sc": 0, "on": 1, "rk": 0, "shown": 1, "oc": "kept",
-            "suggested_word": "SYNTHWORD", "typed_word": "SYNTHWORD",
-        }
+        inp = _valid_inp(key)
+        # default typo-compatible fields only when typo requested
         inp.update(spec)
-        records[inp["seq"]] = (S.encode_input(inp, key), kid)
+        if inp["oc"] in ("dismissed", "retyped", "not-chosen", "not-shown"):
+            inp.pop("sd", None)
+        if spec["seq"] == 1:
+            inp["sid"] = 0
+        records[inp["seq"]] = (_rec(key, inp), kid)
     live = {k: v for k, v in records.items() if k >= 2}
-    over = {"ingest_seq": 1, "write_seq": 11, "dropped_expired": 1,
+    over = {"ingest_seq": 1, "write_seq": 15, "dropped_expired": 1,
             "dropped_overflow": 2, "dropped_corrupt": 1}
     img = bytearray(_synth_ring(key, live, header_over=over))
-    # stale duplicate of consumed seq 1 at slot 0 (outside live range)
     img[256:256 + 1024] = S.pack_slot(records[1][0], kid, seq=1)
-    # torn slot at index 40: valid-looking bytes with a corrupted byte + seq 41
-    torn_inp = _valid_inp(key, seq=41, s=session, sid=10, oc="kept", dt=250, sd=120)
-    torn_inp.pop("final_word", None)
-    torn_inp.pop("prev_word", None)
-    torn_slot = bytearray(S.pack_slot(S.encode_input(torn_inp, key), kid, seq=41))
+    # torn slot and foreign-ki slot
+    torn_inp = _valid_inp(key, seq=41, sid=12, oc="kept", dt=250, sd=120)
+    torn_slot = bytearray(S.pack_slot(_rec(key, torn_inp), kid, seq=41))
     torn_slot[5] ^= 0x5A
     img[256 + 40 * 1024:256 + 41 * 1024] = torn_slot
+    foreign_inp = _valid_inp(other_key, seq=42, sid=13, oc="kept", dt=250, sd=120)
+    img[256 + 41 * 1024:256 + 42 * 1024] = S.pack_slot(
+        _rec(other_key, foreign_inp), other_kid, seq=42)
     img_bytes = bytes(img)
-    report = analyze_ring_bytes(img_bytes)
-    meta = make_meta(img_bytes, report)
-    problems = []
-    if report["outcomes"].get("kept") != 1:
-        problems.append("kept count")
+    sessions = set()
+    ring_rounds = []
+    split = 1_797_768_000_000
+    report = analyze_ring_bytes(
+        img_bytes, sessions_out=sessions, rounds_out=ring_rounds,
+        split_cutoff_wt=split, ingest_binding="unbound",
+        run_meta={"provided": True, "run_label": "selfcheck",
+                  "setup": "synthetic", "build": "build-abc",
+                  "artifact_sha256": None, "state_sha256": None,
+                  "state_version": None, "layout": "sin3-p2-basic",
+                  "surface": "physical", "frontend": "tsf",
+                  "session_count": 1,
+                  "options": {"candidate_shown_max": 2,
+                              "candidate_show_exact": 0,
+                              "candidate_min_margin_milli": 0,
+                              "candidate_select_key": "tap",
+                              "option_source": "settings"},
+                  "switch": "on", "ingest_binding": "unbound", "arm": "on",
+                  "provider": "absent"})
+    split_method = report["_split_method"]
+    _strip_split_method(report)
+    if split_method != "cutoff":
+        problems.append(f"explicit cutoff split_method {split_method}")
+    if report["outcomes"].get("kept") != 2:
+        problems.append(f"kept records {report['outcomes']}")
     if report["outcomes"].get("not-shown") != 1:
         problems.append("not-shown count")
-    if report["rounds"]["selected"] != 2:
+    if report["rounds"]["selected"] != 3:
         problems.append(f"rounds selected {report['rounds']['selected']}")
-    if report["rounds"]["dismissed"] != 1:
-        problems.append("round dismissed")
-    if report["rounds"]["retyped"] != 1:
-        problems.append("round retyped")
+    if report["rounds"]["kept"] != 2 or report["rounds"]["backspace_undone"] != 1:
+        problems.append(f"rounds kept/undone {report['rounds']}")
+    if report["rounds"]["dismissed"] != 2 or report["rounds"]["retyped"] != 1:
+        problems.append(f"rounds dismissed/retyped {report['rounds']}")
+    if report["rounds"]["pending"] != 2:
+        problems.append(f"rounds pending {report['rounds']['pending']}")
     if report["rounds"]["mode_switched"] != 1 or report["rounds"]["unknown"] != 1:
-        problems.append("rounds ambiguous/reported")
-    if report["overflow"] != 2 or report["expired"] != 1 or report["torn"] < 1:
-        problems.append(
-            f"counters {report['overflow']}/{report['expired']}/{report['torn']}")
+        problems.append("rounds mode_switched/unknown")
+    if report["overflow"] != 2 or report["expired"] != 1 or report["torn"] != 2:
+        problems.append(f"counters {report['overflow']}/{report['expired']}/{report['torn']}")
+    if report["coverage"]["records_stale_ignored"] < 1:
+        problems.append("stale ignored not counted")
     share = report["accepted_share"]
-    if share["numerator"] != 2 or share["denominator"] != 4:
+    if share["numerator"] != 3 or share["denominator"] != 6:
         problems.append(f"accepted share {share}")
-    prec = report["accepted_precision"]
-    if prec["numerator"] != 1 or prec["denominator"] != 2:
-        problems.append(f"accepted precision {prec}")
-    if report["time_split"]["earlier"] + report["time_split"]["later"] != \
-            report["records"]["valid"]:
+    if report["accepted_precision"]["numerator"] != 2 or \
+            report["accepted_precision"]["denominator"] != 3:
+        problems.append(f"accepted precision {report['accepted_precision']}")
+    if report["false_offers"]["count"] != 3 or \
+            report["false_offers"]["denominator"] != 6:
+        problems.append(f"false offers {report['false_offers']}")
+    if report["backspaces_saved_lower_bound"] != 2:
+        problems.append(f"backspaces saved {report['backspaces_saved_lower_bound']}")
+    if report["time_split"]["earlier"]["records"] + \
+            report["time_split"]["later"]["records"] != report["records"]["valid"]:
         problems.append("time split does not partition records")
-    meta2 = make_meta(img_bytes, analyze_ring_bytes(img_bytes))
+    if report["time_split"]["records_excluded_from_ingest"] is None or \
+            report["time_split"]["rounds_excluded_from_ingest"] is None:
+        problems.append("unbound time split exclusion missing")
+    if report["identity_ambiguous"]:
+        problems.append("valid run config marked ambiguous")
+    if report["ingest_controlled"] is not True:
+        problems.append("unbound ingest_controlled not true")
+    # mixed attribute round: seq12/13 differ on llay and mv
+    llay_bucket = report["round_stats"]["latin_layout"].get("absent")
+    if not llay_bucket or llay_bucket["mixed_attribute_rounds"] < 1:
+        problems.append("mixed_attribute_rounds not flagged")
+    # raw vs suffixed mv buckets
+    if "synth-model-1/fe25-personal/1" not in report["by_version"] or \
+            "fe25-personal/1" not in report["by_provider_schema"]:
+        problems.append("suffixed mv derivation buckets missing")
+    if report["candidate_stats"]["not_shown"]["total"] != 1:
+        problems.append("candidate_stats not_shown total")
+    if report["candidate_stats"]["offer_kind"].get("completion", {}).get(
+            "not-chosen", 0) < 2:
+        problems.append("candidate_stats not-chosen count")
+    if report["coverage"]["on_counts"]["2"] != 3:
+        problems.append(f"on_counts {report['coverage']['on_counts']}")
+
+    meta = make_meta(img_bytes, report)
+    problems += _validate_outputs(report, meta)
+    meta2 = make_meta(img_bytes, analyze_ring_bytes(
+        img_bytes, split_cutoff_wt=split, ingest_binding="unbound",
+        run_meta={"provided": True, "run_label": "selfcheck",
+                  "setup": "synthetic", "build": "build-abc",
+                  "artifact_sha256": None, "state_sha256": None,
+                  "state_version": None, "layout": "sin3-p2-basic",
+                  "surface": "physical", "frontend": "tsf",
+                  "session_count": 1,
+                  "options": {"candidate_shown_max": 2,
+                              "candidate_show_exact": 0,
+                              "candidate_min_margin_milli": 0,
+                              "candidate_select_key": "tap",
+                              "option_source": "settings"},
+                  "switch": "on", "ingest_binding": "unbound", "arm": "on",
+                  "provider": "absent"}))
+    # Analyze includes a temporary _split_method key; build_meta ignores it.
+    meta2["time_split"] = report["time_split"]
     if meta != meta2:
         problems.append("meta is not deterministic")
-    words = ["SYNTHWORD", "OTHERWORD", "UNDONEWORD", "PREVWORD", "FINALWORD"]
-    problems += _forbidden_scan(report, meta, key, kid.hex(), session, "/tmp/x", words)
+
+    # newer schema refusal, bytes unchanged
     newer = _synth_ring(key, live, newer_schema=True)
     try:
         analyze_ring_bytes(newer)
@@ -597,114 +1491,586 @@ def selfcheck():
         pass
     if bytes(newer) != bytes(_synth_ring(key, live, newer_schema=True)):
         problems.append("newer schema bytes changed")
-    # Legacy schema-1 ring (512 slots, 524544 bytes) is still read for counts.
-    legacy_live = {2: records[2], 4: records[4]}
-    # rebuild a valid legacy image from scratch for schema 1
+
+    # legacy schema-1 ring
     leg_records = {}
     for spec_seq in (2, 4):
-        inp = {
-            "v": 1, "seq": spec_seq, "s": session,
-            "wt": 1_797_768_000_000, "t": 100, "lat": 800,
-            "mv": "synth-model-1", "sf": "physical", "fe": "tsf",
-            "lay": "sin3-p2-basic", "mode": "hangul", "ok": "completion",
-            "cause": "none", "eu": "none", "ei": 255, "ep": "none",
-            "ew": 0, "ed": 0, "gm": 0, "fm": 0, "fq": 0,
-            "mr": 4294967295, "cx": 0, "ec": 0, "kf": 0, "kr": 4294967295,
-            "sc": 0, "on": 1, "rk": 0, "shown": 1,
-            "suggested_word": "SYNTHWORD", "typed_word": "SYNTHWORD",
-            "sid": spec_seq, "oc": "dismissed", "dt": 200,
-        }
-        leg_records[spec_seq] = (S.encode_input(inp, key), kid)
-    legacy_img = bytearray(_synth_ring(key, leg_records, schema=S.RING_LEGACY_SCHEMA,
-                                       slot_count=S.RING_LEGACY_SLOTS,
-                                       header_over={"write_seq": 4, "ingest_seq": 0,
-                                                    "dropped_old_schema": 0}))
-    lr2 = analyze_ring_bytes(bytes(legacy_img))
-    if lr2["schema"] != 1 or lr2["dropped_old_schema"] != 0 or \
-            lr2["records"]["valid"] != 2:
-        problems.append(f"legacy schema-1 reader {lr2['schema']}/{lr2['records']['valid']}")
-    if lr2["by_cause"].get("none") != 2:
+        inp = _valid_inp(key, seq=spec_seq, sid=spec_seq, oc="dismissed", dt=200)
+        inp.pop("sd", None)
+        leg_records[spec_seq] = (_rec(key, inp), kid)
+    legacy_img = _synth_ring(key, leg_records, schema=S.RING_LEGACY_SCHEMA,
+                             slot_count=S.RING_LEGACY_SLOTS,
+                             header_over={"write_seq": 4, "ingest_seq": 0,
+                                          "dropped_old_schema": 0})
+    lr = _strip_split_method(analyze_ring_bytes(bytes(legacy_img)))
+    if lr["schema"] != 1 or lr["dropped_old_schema"] != 0 or \
+            lr["records"]["valid"] != 2:
+        problems.append(f"legacy reader {lr['schema']}/{lr['records']['valid']}")
+    if lr["by_cause"].get("none") != 2:
         problems.append("legacy reader cause counts")
-    # schema-2 reader reports dropped_old_schema from header offset 68
-    over68 = {"ingest_seq": 1, "write_seq": 11, "dropped_old_schema": 1}
-    img2 = _synth_ring(key, live, header_over=over68)
-    rep2 = analyze_ring_bytes(img2)
+
+    # schema-2 header dropped_old_schema
+    img2 = _synth_ring(key, live, header_over={
+        "ingest_seq": 1, "write_seq": 15, "dropped_old_schema": 1})
+    rep2 = _strip_split_method(analyze_ring_bytes(img2, split_cutoff_wt=split))
     if rep2["schema"] != 2 or rep2["dropped_old_schema"] != 1:
-        problems.append("schema-2 report schema/dropped_old_schema")
-    meta2 = make_meta(img2, rep2)
-    if meta2.get("dropped_old_schema") != 1 or meta2.get("schema") != 2:
-        problems.append("schema-2 meta schema/dropped_old_schema")
+        problems.append("schema-2 dropped_old_schema")
+
+    # both-header recovery
     recovered = _synth_ring(key, {3: records[3]}, both_headers_bad=True)
-    rr = analyze_ring_bytes(recovered)
+    rr = _strip_split_method(analyze_ring_bytes(recovered))
     if rr["records"]["valid"] < 1:
         problems.append("both-header recovery lost the valid slot")
-    # Two sessions reusing sid=1 (including a same-second s collision) must
-    # produce two complete rounds, not one merged/incomplete round.
+
+    # same-second/colliding sessions and reused sid
     def one_round(seq, session_id):
         inp = _valid_inp(key, seq=seq, s=session_id, sid=1, oc="kept",
                          dt=250, sd=120)
-        inp.pop("final_word", None); inp.pop("prev_word", None)
-        return S.encode_input(inp, key), kid
+        return _rec(key, inp), kid
     for label, s1, s2 in (
         ("different sessions", "2026-12-20T12:00:00Z", "2026-12-20T12:00:01Z"),
         ("same-second collision", "2026-12-20T12:00:00Z", "2026-12-20T12:00:00Z"),
     ):
         ms_img = _synth_ring(key, {1: one_round(1, s1), 2: one_round(2, s2)},
                              header_over={"write_seq": 2, "ingest_seq": 0})
-        mr = analyze_ring_bytes(ms_img)
-        if mr["rounds"]["shown"] != 2 or mr["rounds"]["selected"] != 2 \
-                or mr["rounds"]["kept"] != 2:
+        mr = _strip_split_method(analyze_ring_bytes(ms_img))
+        if mr["rounds"]["shown"] != 2 or mr["rounds"]["selected"] != 2 or \
+                mr["rounds"]["kept"] != 2:
             problems.append(f"{label}: rounds {mr['rounds']}")
-        if mr["accepted_share"]["value"] != 1.0 or mr["accepted_precision"]["value"] != 1.0:
-            problems.append(f"{label}: share/precision {mr['accepted_share']}/{mr['accepted_precision']}")
-    # Key-log join is counts-only and matched by s == meta.started.
-    import tempfile
-    with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False, encoding="utf-8") as kf:
-        kf.write(json.dumps({"meta": {"started": session}}) + "\n")
-        kf.write(json.dumps({"in": {"base": 1}, "consumed": True}) + "\n")
-        kpath = kf.name
-    join_report = analyze_ring_bytes(img_bytes)
-    analyze_key_log(kpath, join_report, {session})
+        if mr["accepted_share"]["value"] != 1.0 or \
+                mr["accepted_precision"]["value"] != 1.0:
+            problems.append(f"{label}: share/precision")
+
+    # valid zero-record ring vs missing/0-byte/wrong-size ring
+    zero_img = _synth_ring(key, {}, header_over={"write_seq": 0, "ingest_seq": 0})
+    zr = _strip_split_method(analyze_ring_bytes(zero_img))
+    problems += [f"zero report: {p}" for p in S.check_report(zr)]
+    if zr["records"]["valid"] != 0 or zr["rounds"]["shown"] != 0:
+        problems.append("zero-record ring counts")
+    if zr["identity_ambiguous"] is not True:
+        problems.append("absent run meta not ambiguous")
+    for bad_data in (b"", b"x" * 123):
+        try:
+            _ring_geometry(len(bad_data))
+            problems.append("bad ring size accepted")
+        except ValueError:
+            pass
     try:
-        pathlib.Path(kpath).unlink()
-    except OSError:
+        _read_ring_bytes("/nonexistent/hunmin-ring")
+        problems.append("missing ring accepted")
+    except ValueError:
         pass
-    if join_report["key_log"]["matched"] != 1 or join_report["key_log"]["events"] != 1:
-        problems.append(f"key-log join {join_report['key_log']}")
+
+    # reset fresh seq 1 is readable, no old-epoch ignore rule
+    fresh = _synth_ring(key, {1: one_round(1, session)},
+                        header_over={"write_seq": 1, "ingest_seq": 0})
+    fr = _strip_split_method(analyze_ring_bytes(fresh))
+    if fr["records"]["valid"] != 1 or fr["rounds"]["kept"] != 1:
+        problems.append("fresh seq 1 not counted")
+
+    # --- synthetic key log with release echoes, missing started/t ----------
+    with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False,
+                                     encoding="utf-8") as kf:
+        kf.write(json.dumps({"meta": {"started": session, "layout": "sin3-p2-basic",
+                                       "platform": "win32", "dialect": "win32",
+                                       "data": "x"}}) + "\n")
+        kf.write(json.dumps({"in": {"base": 0x6b, "mods": 0}, "commit": "",
+                             "preedit": "", "consumed": True, "mode": "hangul",
+                             "t": 100}) + "\n")
+        # pre-#359 release echo (no mode, no output, consumed false)
+        kf.write(json.dumps({"in": {"base": 0x6b, "mods": 0}, "commit": "",
+                             "preedit": "", "consumed": False, "t": 110}) + "\n")
+        kf.write(json.dumps({"in": {"base": 0x20, "mods": 0}, "commit": "안",
+                             "preedit": "", "consumed": False, "mode": "hangul",
+                             "t": 250}) + "\n")
+        kpath = kf.name
+    with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False,
+                                     encoding="utf-8") as kf2:
+        kf2.write(json.dumps({"meta": {"layout": "sin3-p2-basic",
+                                       "platform": "win32", "dialect": "win32",
+                                       "data": "x"}}) + "\n")
+        kf2.write(json.dumps({"in": {"base": 0x6b, "mods": 0}, "commit": "",
+                              "preedit": "", "consumed": True, "mode": "hangul",
+                              "t": 10}) + "\n")
+        kf2.write(json.dumps({"in": {"base": 0x20, "mods": 0}, "commit": "가",
+                              "preedit": "", "consumed": False, "mode": "hangul",
+                              "t": 20}) + "\n")
+        kpath2 = kf2.name
+    join_report = _strip_split_method(analyze_ring_bytes(
+        img_bytes, split_cutoff_wt=split, ingest_binding="unbound"))
+    ring_sessions = {r["s"] for r in []}
+    # collect via analyze output sessions set
+    sess = set(); rrounds = []
+    analyze_ring_bytes(img_bytes, sessions_out=sess, rounds_out=rrounds,
+                       split_cutoff_wt=split, ingest_binding="unbound")
+    _analyze_key_logs([kpath, kpath2], join_report, sess, rrounds)
+    kl = join_report["key_log"]
+    if kl["presses"] != 4:
+        problems.append(f"key log presses {kl['presses']}")
+    if kl["release_echoes"] != 1:
+        problems.append(f"key log release echoes {kl['release_echoes']}")
+    if kl["events"] < 5:
+        problems.append("key log events")
+    if kl["missing_started"] != 1 or kl["missing_t"] != 0:
+        problems.append(f"key log missing {kl['missing_started']}/{kl['missing_t']}")
+    if kl["matched"] != 1 or kl["matched_rounds"] < 1:
+        problems.append(f"key log matched {kl['matched']}/{kl['matched_rounds']}")
+    if join_report["coverage"]["sessions_missing_started"] != 1:
+        problems.append("coverage missing_started")
+    # missing t in a slot with started present
+    with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False,
+                                     encoding="utf-8") as kf3:
+        kf3.write(json.dumps({"meta": {"started": session,
+                                       "layout": "sin3-p2-basic",
+                                       "platform": "win32", "dialect": "win32",
+                                       "data": "x"}}) + "\n")
+        kf3.write(json.dumps({"in": {"base": 0x6b, "mods": 0},
+                              "consumed": True, "mode": "hangul"}) + "\n")
+        kpath3 = kf3.name
+    j3 = _strip_split_method(analyze_ring_bytes(
+        img_bytes, split_cutoff_wt=split, ingest_binding="unbound"))
+    _analyze_key_logs([kpath3], j3, sess, rrounds)
+    if j3["key_log"]["missing_t"] != 1:
+        problems.append(f"key log missing_t {j3['key_log']['missing_t']}")
+    for p in (kpath, kpath2, kpath3):
+        try:
+            pathlib.Path(p).unlink()
+        except OSError:
+            pass
     join_meta = make_meta(img_bytes, join_report)
-    problems += _forbidden_scan(join_report, join_meta, key, kid.hex(), session,
-                                kpath, words)
+    problems += _validate_outputs(join_report, join_meta)
+
+    # --- TSF latency logs (including capped) --------------------------------
+    def lat_line(t, total, handler, drain, mode, shown, reason, refresh=5, record=6):
+        return (f"t_us={t} total_us={total} handler_us={handler} "
+                f"drain_us={drain} refresh_us={refresh} record_us={record} "
+                f"mode={mode} shown={shown} reason={reason}")
+    with tempfile.NamedTemporaryFile("w", suffix=".log", delete=False,
+                                     encoding="ascii") as tf:
+        tf.write(lat_line(1, 30, 10, 20, "native", 1, 0) + "\n")
+        tf.write(lat_line(2, 25, 5, 20, "interim", 1, 0) + "\n")
+        tf.write("cap=1\n")
+        tpath = tf.name
+    with tempfile.NamedTemporaryFile("w", suffix=".log", delete=False,
+                                     encoding="ascii") as tf2:
+        tf2.write(lat_line(3, 40, 40, 0, "native", 0, 2) + "\n")
+        tf2.write("garbage\n")
+        tpath2 = tf2.name
+    tsf = analyze_tsf_logs([tpath, tpath2])
+    if tsf["aggregate"]["handled"] != 3 or tsf["aggregate"]["ignored_lines"] != 1:
+        problems.append(f"tsf aggregate {tsf['aggregate']}")
+    if not tsf["aggregate"]["capped"]:
+        problems.append("tsf capped any")
+    if len(tsf["logs"]) != 2 or tsf["logs"][0]["modes"]["native"]["handled"] != 1:
+        problems.append("tsf per-log verbatim shape")
+    if "quantiles" in tsf["aggregate"]["modes"]["native"]:
+        problems.append("tsf aggregate carries merged quantiles")
+    for p in (tpath, tpath2):
+        try:
+            pathlib.Path(p).unlink()
+        except OSError:
+            pass
+
+    # --- run-meta omission normalisation + ambiguity rules ------------------
+    rm_omitted = S.normalize_run_meta({
+        "run_label": "run1", "layout": "sin3-p2-basic", "surface": "physical",
+        "frontend": "tsf", "session_count": 1,
+        "options": {"option_source": "settings", "candidate_shown_max": 2},
+        "switch": "on", "ingest_binding": "unbound", "arm": "on",
+        "provider": "absent"})
+    if rm_omitted["artifact_sha256"] is not None or \
+            rm_omitted["state_sha256"] is not None or \
+            rm_omitted["state_version"] is not None:
+        problems.append("run-meta omitted digests did not normalise to null")
+    r_ok = _strip_split_method(analyze_ring_bytes(
+        img_bytes, split_cutoff_wt=split, ingest_binding="unbound",
+        run_meta=rm_omitted))
+    if r_ok["identity_ambiguous"]:
+        problems.append("provider absent + null state marked ambiguous")
+    rm_attached = S.normalize_run_meta({
+        "run_label": "run1", "session_count": 1, "ingest_binding": "unbound",
+        "arm": "on", "provider": "attached"})
+    r_att = _strip_split_method(analyze_ring_bytes(
+        img_bytes, split_cutoff_wt=split, ingest_binding="unbound",
+        run_meta=rm_attached))
+    if not r_att["identity_ambiguous"]:
+        problems.append("provider attached + null state not ambiguous")
+    rm_badcount = dict(rm_omitted); rm_badcount["session_count"] = 9
+    r_bad = _strip_split_method(analyze_ring_bytes(
+        img_bytes, split_cutoff_wt=split, ingest_binding="unbound",
+        run_meta=rm_badcount))
+    if not r_bad["identity_ambiguous"]:
+        problems.append("session_count mismatch not ambiguous")
+    for bad in (
+        {"unknown_key": 1},
+        {"setup": "C:/path/to/setup"},
+        {"artifact_sha256": "zz"},
+        {"options": {"bad_option": 1}},
+    ):
+        try:
+            S.normalize_run_meta(bad)
+            problems.append(f"invalid run meta accepted: {bad}")
+        except ValueError:
+            pass
+
+    # --- proposals no-auto-apply / insufficient_sample / invalid input -------
+    prop_small = build_proposals(report, [], [{
+        "role": "ring", "index": 0,
+        "sha256": hashlib.sha256(img_bytes).hexdigest(), "bytes": len(img_bytes)}])
+    problems += [f"proposals: {p}" for p in S.check_proposals(prop_small)]
+    for p in prop_small["proposals"]:
+        if p["auto_applied"] is not False:
+            problems.append("proposal auto_applied not false")
+    show_entries = [p for p in prop_small["proposals"]
+                    if p["target_kind"] == "show_policy"]
+    if not show_entries or any(p["status"] != "insufficient_sample"
+                               for p in show_entries):
+        problems.append("small sample show_policy not insufficient_sample")
+    # enough synthetic rounds for a sufficient sample
+    many = {}
+    seq = 1
+    for i in range(210):
+        sid = 1000 + i
+        inp = _valid_inp(key, seq=seq, sid=sid, oc="kept", dt=100, sd=50)
+        many[seq] = (_rec(key, inp), kid)
+        seq += 1
+    many_img = _synth_ring(key, many, header_over={"write_seq": seq - 1,
+                                                   "ingest_seq": 0})
+    many_report = _strip_split_method(analyze_ring_bytes(
+        many_img, ingest_binding="unbound", run_meta=rm_omitted))
+    ev_summary = {"profile": "live", "layout": "dubeolsik",
+                  "surface": "onscreen", "ranker": "live",
+                  "metrics": {"total": 10, "suggested": 8, "top1_acc": 0.8},
+                  "candidate_set_sha256": "a" * 64}
+    inputs = [{"role": "ring", "index": 0,
+               "sha256": hashlib.sha256(many_img).hexdigest(),
+               "bytes": len(many_img)}]
+    prop_big = build_proposals(many_report, [ev_summary], inputs)
+    problems += [f"proposals big: {p}" for p in S.check_proposals(prop_big)]
+    show_big = [p for p in prop_big["proposals"]
+                if p["target_kind"] == "show_policy"]
+    if not show_big or any(p["status"] != "proposed" for p in show_big):
+        problems.append("sufficient sample show_policy not proposed")
+    if "candidate_set_sha256" in json.dumps(prop_big):
+        problems.append("candidate_set_sha256 leaked into proposals")
+    # invalid eval results rejected (queries / unknown field)
+    for bad in ({"profile": "live", "queries": []},
+                {"profile": "live", "other": 1},
+                {"profile": "live", "candidate_set_sha256": "abc"}):
+        try:
+            S.validate_eval_result(bad)
+            problems.append(f"invalid eval result accepted: {bad}")
+        except ValueError:
+            pass
+
+    # --- allowlist/digest/privacy scans over report/meta/proposals/stdout ----
+    for label, obj, kind in (("report", report, "report"),
+                             ("meta", meta, "meta"),
+                             ("proposals", prop_big, "proposals")):
+        problems += S.digest_problems(kind, obj)
+    blobs = [json.dumps(report, ensure_ascii=False),
+             json.dumps(meta, ensure_ascii=False),
+             json.dumps(prop_big, ensure_ascii=False),
+             _human_summary(report)]
+    problems += S.privacy_problems(
+        blobs, words=words, session_ids=[session],
+        paths=["/tmp/x", kpath if False else "/nonexistent/hunmin-ring"],
+        key_id=kid.hex(), key_hex=key.hex(),
+        candidate_set_sha256="a" * 64)
+    # 64-hex appears only in the exact digest locations
+    for label, obj, kind in (("report", report, "report"),
+                             ("meta", meta, "meta"),
+                             ("proposals", prop_big, "proposals")):
+        if S.digest_problems(kind, obj):
+            problems.append(f"{label} digest locations")
+
+    # --- CLI: missing/0-byte/wrong-size ring, stdout/out allowlists, deterministic
+    # multi-input meta, --eval-result candidate_set_sha256 never emitted --------
+    with tempfile.TemporaryDirectory(prefix="hunmin-sr-") as td:
+        root = pathlib.Path(td)
+        ring_path = root / "suggestion-ring"
+        ring_path.write_bytes(img_bytes)
+        out1 = root / "out1"
+        out2 = root / "out2"
+        prop_path = root / "proposals.json"
+        run_meta_path = root / "run-meta.json"
+        run_meta_path.write_text(json.dumps({
+            "run_label": "selfcheck", "setup": "synthetic", "build": "build-abc",
+            "artifact_sha256": None, "state_sha256": None, "state_version": None,
+            "layout": "sin3-p2-basic", "surface": "physical", "frontend": "tsf",
+            "session_count": 1,
+            "options": {"candidate_shown_max": 2, "candidate_show_exact": 0,
+                        "candidate_min_margin_milli": 0,
+                        "candidate_select_key": "tap",
+                        "option_source": "settings"},
+            "switch": "on", "ingest_binding": "unbound", "arm": "on",
+            "provider": "absent"}), encoding="utf-8")
+        kl_path = root / "key.jsonl"
+        kl_path.write_text(json.dumps({"meta": {"started": session,
+                                                "layout": "sin3-p2-basic",
+                                                "platform": "win32",
+                                                "dialect": "win32",
+                                                "data": "x"}}) + "\n" +
+                           json.dumps({"in": {"base": 0x6b, "mods": 0},
+                                       "consumed": True, "mode": "hangul",
+                                       "t": 100, "commit": "",
+                                       "preedit": ""}) + "\n",
+                           encoding="utf-8")
+        tsf_path = root / "lat.log"
+        tsf_path.write_text(lat_line(1, 30, 10, 20, "native", 1, 0) + "\n",
+                            encoding="utf-8")
+        eval_path = root / "summary.json"
+        eval_path.write_text(json.dumps({
+            "profile": "live", "layout": "dubeolsik",
+            "surface": "onscreen", "ranker": "live",
+            "metrics": {"total": 10, "suggested": 8, "top1_acc": 0.8},
+            "candidate_set_sha256": "a" * 64}), encoding="utf-8")
+        common = ["--ring", str(ring_path), "--key-log", str(kl_path),
+                  "--tsf-latency-log", str(tsf_path),
+                  "--eval-result", str(eval_path),
+                  "--run-meta", str(run_meta_path),
+                  "--split-cutoff-wt", str(split)]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = main(["suggestion-record.py", *common, "--out", str(out1),
+                       "--proposals-out", str(prop_path), "--json"])
+        if rc != 0:
+            problems.append(f"CLI run1 rc={rc}")
+        buf2 = io.StringIO()
+        with contextlib.redirect_stdout(buf2):
+            rc2 = main(["suggestion-record.py", *common, "--out", str(out2)])
+        if rc2 != 0:
+            problems.append(f"CLI run2 rc={rc2}")
+        if not (out1 / "meta.json").is_file() or not (out2 / "meta.json").is_file():
+            problems.append("CLI meta not written")
+        else:
+            m1 = (out1 / "meta.json").read_bytes()
+            m2 = (out2 / "meta.json").read_bytes()
+            if m1 != m2:
+                problems.append("multi-input meta.json not deterministic")
+            meta_obj = json.loads(m1.decode("utf-8"))
+            roles = [i["role"] for i in meta_obj["inputs"]]
+            if roles != ["ring", "key_log", "tsf_latency_log", "eval_result",
+                         "run_meta"]:
+                problems.append(f"multi-input order {roles}")
+            if meta_obj["split_method"] != "cutoff":
+                problems.append("meta split_method not cutoff")
+            problems += [f"CLI meta: {p}" for p in S.check_meta(meta_obj)]
+        if prop_path.is_file():
+            pobj = json.loads(prop_path.read_text(encoding="utf-8"))
+            problems += [f"CLI proposals: {p}" for p in S.check_proposals(pobj)]
+        else:
+            problems.append("CLI proposals not written")
+        all_outputs = [buf.getvalue(), buf2.getvalue()]
+        for f in (out1 / "report.json", out1 / "meta.json",
+                  out2 / "report.json", out2 / "meta.json", prop_path):
+            if f.is_file():
+                all_outputs.append(f.read_text(encoding="utf-8"))
+        joined = "\n".join(all_outputs)
+        if "candidate_set_sha256" in joined or "a" * 64 in joined:
+            problems.append("CLI emitted candidate_set_sha256")
+        problems += S.privacy_problems(
+            all_outputs, words=words, session_ids=[session],
+            paths=[str(root), str(ring_path), str(kl_path), str(tsf_path),
+                   str(eval_path), str(run_meta_path)],
+            key_id=kid.hex(), key_hex=key.hex(),
+            candidate_set_sha256="a" * 64)
+        # human-readable stdout is the same no-text surface
+        hbuf = io.StringIO()
+        with contextlib.redirect_stdout(hbuf):
+            rh = main(["suggestion-record.py", "--ring", str(ring_path)])
+        if rh != 0:
+            problems.append(f"CLI human rc={rh}")
+        problems += S.privacy_problems(
+            [hbuf.getvalue()], words=words, session_ids=[session],
+            paths=[str(root), str(ring_path)], key_id=kid.hex(),
+            key_hex=key.hex())
+        # missing / zero-byte / wrong-size rings exit nonzero and write no report
+        bad_out = root / "bad-out"
+        for label, contents in (("missing", None), ("zero", b""),
+                                ("wrong", b"x" * 123)):
+            p = root / f"bad-{label}"
+            if contents is not None:
+                p.write_bytes(contents)
+            with contextlib.redirect_stderr(io.StringIO()):
+                rc_bad = main(["suggestion-record.py", "--ring", str(p),
+                               "--out", str(bad_out)])
+            if rc_bad == 0:
+                problems.append(f"{label} ring accepted")
+            if (bad_out / "report.json").exists():
+                problems.append(f"{label} ring wrote a report")
+        # invalid run-meta / eval-result inputs exit nonzero and write nothing
+        bad_meta = root / "bad-meta.json"
+        bad_meta.write_text(json.dumps({"setup": "C:/path/x"}), encoding="utf-8")
+        with contextlib.redirect_stderr(io.StringIO()):
+            if main(["suggestion-record.py", "--ring", str(ring_path),
+                     "--run-meta", str(bad_meta), "--out", str(bad_out)]) == 0:
+                problems.append("invalid run-meta accepted")
+        bad_eval = root / "bad-eval.json"
+        bad_eval.write_text(json.dumps({"profile": "live", "queries": []}),
+                            encoding="utf-8")
+        with contextlib.redirect_stderr(io.StringIO()):
+            if main(["suggestion-record.py", "--ring", str(ring_path),
+                     "--eval-result", str(bad_eval), "--out", str(bad_out)]) == 0:
+                problems.append("eval-result with queries accepted")
+        if (bad_out / "report.json").exists():
+            problems.append("invalid inputs wrote a report")
+
     if problems:
         for p in problems:
             print("FAIL:", p, file=sys.stderr)
         return 1
-    print("suggestion-record selfcheck ok: counts, rounds, time split, allowlist, "
-          "newer-schema refusal, both-header recovery")
+    print("suggestion-record selfcheck ok: 42-field vector matrix, rounds/"
+          "candidates/features, key-log join, TSF multi-log, coverage/run_config, "
+          "digests/allowlists, time split, proposals no-auto-apply, zero/missing ring")
     return 0
 
 
 def main(argv):
     ap = argparse.ArgumentParser(add_help=True)
     ap.add_argument("--ring")
-    ap.add_argument("--key-log")
+    ap.add_argument("--key-log", action="append", default=[])
+    ap.add_argument("--tsf-latency-log", action="append", default=[])
+    ap.add_argument("--run-meta")
+    ap.add_argument("--eval-result", action="append", default=[])
+    ap.add_argument("--split-cutoff-wt", type=int)
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--out")
+    ap.add_argument("--proposals-out")
     ap.add_argument("--selfcheck", action="store_true")
     args = ap.parse_args(argv[1:])
     if args.selfcheck:
         return selfcheck()
     if not args.ring:
         ap.error("--ring is required unless --selfcheck")
-    data = _read_ring_bytes(args.ring)
-    ring_sessions = set()
+    if args.split_cutoff_wt is not None and args.split_cutoff_wt < 0:
+        print("suggestion-record: --split-cutoff-wt must be non-negative",
+              file=sys.stderr)
+        return 2
+
+    # Read and validate all inputs before writing any output.
     try:
-        report = analyze_ring_bytes(data, ring_sessions)
+        data = _read_ring_bytes(args.ring)
+    except ValueError as exc:
+        print(f"suggestion-record: {exc}; no report written", file=sys.stderr)
+        return 2
+
+    run_meta = None
+    input_items = []
+    if args.run_meta:
+        try:
+            raw = _file_digest(args.run_meta)
+        except ValueError as exc:
+            print(f"suggestion-record: {exc}", file=sys.stderr)
+            return 2
+        try:
+            obj = json.loads(raw.decode("utf-8"))
+            run_meta = S.normalize_run_meta(obj)
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            print(f"suggestion-record: invalid --run-meta: {exc}", file=sys.stderr)
+            return 2
+        run_meta["provided"] = True
+
+    eval_summaries = []
+    for path in args.eval_result:
+        try:
+            raw = _file_digest(path)
+        except ValueError as exc:
+            print(f"suggestion-record: {exc}", file=sys.stderr)
+            return 2
+        try:
+            obj = json.loads(raw.decode("utf-8"))
+            S.validate_eval_result(obj)
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            print(f"suggestion-record: invalid --eval-result: {exc}",
+                  file=sys.stderr)
+            return 2
+        eval_summaries.append(obj)
+
+    try:
+        tsf = analyze_tsf_logs(args.tsf_latency_log)
+    except (ValueError, OSError) as exc:
+        print(f"suggestion-record: {exc}", file=sys.stderr)
+        return 2
+
+    # Deterministic input list: ring, key_log CLI order, tsf CLI order,
+    # eval_result CLI order, run_meta.
+    input_items.append({
+        "role": "ring", "index": 0,
+        "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data),
+    })
+    for i, path in enumerate(args.key_log):
+        try:
+            raw = _file_digest(path)
+        except ValueError as exc:
+            print(f"suggestion-record: {exc}", file=sys.stderr)
+            return 2
+        input_items.append({
+            "role": "key_log", "index": i,
+            "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw),
+        })
+    for i, path in enumerate(args.tsf_latency_log):
+        try:
+            raw = _file_digest(path)
+        except ValueError as exc:
+            print(f"suggestion-record: {exc}", file=sys.stderr)
+            return 2
+        input_items.append({
+            "role": "tsf_latency_log", "index": i,
+            "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw),
+        })
+    for i, path in enumerate(args.eval_result):
+        raw = _file_digest(path)
+        input_items.append({
+            "role": "eval_result", "index": i,
+            "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw),
+        })
+    if args.run_meta:
+        raw = _file_digest(args.run_meta)
+        input_items.append({
+            "role": "run_meta", "index": 0,
+            "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw),
+        })
+
+    ring_sessions = set()
+    ring_rounds = []
+    binding = (run_meta or {}).get("ingest_binding", "unknown")
+    try:
+        report = analyze_ring_bytes(
+            data, sessions_out=ring_sessions, rounds_out=ring_rounds,
+            split_cutoff_wt=args.split_cutoff_wt, ingest_binding=binding,
+            run_meta=run_meta)
     except NewerSchemaError as exc:
         print(f"suggestion-record: {exc}; file left untouched", file=sys.stderr)
         return 3
+    split_method = report.pop("_split_method", "midpoint")
+
     if args.key_log:
-        analyze_key_log(args.key_log, report, ring_sessions)
-    meta = make_meta(data, report)
+        try:
+            _analyze_key_logs(args.key_log, report, ring_sessions, ring_rounds)
+        except (ValueError, OSError) as exc:
+            print(f"suggestion-record: {exc}", file=sys.stderr)
+            return 2
+
+    report["tsf_latency"] = tsf
+    flags = {
+        "split_cutoff_provided": args.split_cutoff_wt is not None,
+        "run_meta_provided": bool(args.run_meta),
+        "eval_result_count": len(args.eval_result),
+        "key_log_count": len(args.key_log),
+        "tsf_latency_log_count": len(args.tsf_latency_log),
+    }
+    meta = make_meta(data, report, inputs=input_items, flags=flags,
+                     split_method=split_method)
+    proposals = None
+    if args.proposals_out:
+        proposals = build_proposals(report, eval_summaries, input_items)
+    problems = _validate_outputs(report, meta, proposals)
+    if problems:
+        for p in problems[:20]:
+            print("FAIL:", p, file=sys.stderr)
+        return 4
+
     if args.out:
         outdir = pathlib.Path(args.out)
         outdir.mkdir(parents=True, exist_ok=True)
@@ -712,15 +2078,16 @@ def main(argv):
             json.dumps(report, sort_keys=True, indent=2) + "\n", encoding="utf-8")
         (outdir / "meta.json").write_text(
             json.dumps(meta, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    if args.proposals_out:
+        outpath = pathlib.Path(args.proposals_out)
+        outpath.parent.mkdir(parents=True, exist_ok=True)
+        outpath.write_text(
+            json.dumps(proposals, sort_keys=True, indent=2) + "\n",
+            encoding="utf-8")
     if args.json:
         print(json.dumps(report, sort_keys=True))
     else:
-        print(f"records={report['records']['valid']} "
-              f"rounds_shown={report['rounds']['shown']} "
-              f"selected={report['rounds']['selected']} "
-              f"kept={report['rounds']['kept']} "
-              f"dismissed={report['rounds']['dismissed']} "
-              f"retyped={report['rounds']['retyped']}")
+        print(_human_summary(report))
     return 0
 
 

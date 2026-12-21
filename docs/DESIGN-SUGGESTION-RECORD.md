@@ -2884,9 +2884,10 @@ this commit.
 ## Issue #464 candidate-offer live evaluation and tuning loop
 
 Status: **design proposal for #464, revision 5 (2026-12-21, after
-re-validation of 07daca5; revision 2/3/4 responses below remain history); refs
-#456, #461, #462, #463, #468; no code, requirement text or ruling is changed
-here.** FE24 is the shared candidate
+re-validation of 07daca5; revision 2/3/4 responses below remain history);
+implemented 2026-12-21 — see `docs/IMPLEMENTATION-464.md` and the
+implementation-status subsection at the end of this section; refs #456, #461,
+#462, #463, #468; no requirement text or ruling is changed here.** FE24 is the shared candidate
 model (`docs/DESIGN-CANDIDATE-MODEL.md`); FE25 is the shared suggestion record
 and reader (`docs/SPEC-FRONTEND.md#§FE25`, this document §1–§5, §467,
 FE25-INGEST); FE11 is the thin-frontend budget. Figures marked *measured* are
@@ -3287,16 +3288,16 @@ method/profile is absent or different-shaped. Per-profile status is pinned in
 fixture data `libhunmin/tests/fixtures/candidate/profile-status.json` (no bulk
 data: status `unverified|partial|different-shaped|absent|reproduced`, source
 table, expected file, tolerance, partial flag, optional hash/denominator
-expectations); this file and its `candidate-fixture-check` assertions are
-**pending implementation, not committed yet**.
+expectations); the file and its `candidate-fixture-check` assertions were
+added with the #464 implementation (`docs/IMPLEMENTATION-464.md`).
 
 **Existing expected-public file and documented sources.** There is no
 published Round-5 R5-4 typo class/overall table; R5-4 holds correctly-typed
 word rows and named-shape rows only. The committed
 `expected-public-r5-key-dubeolsik.json` (overall 0.5441/0.5976 plus class
 rows and a hash, no denominators) is therefore an **undocumented, unverified
-legacy snapshot**, not a published baseline; it is to be marked `unverified`
-in the pending `profile-status.json` and is not equality-eligible. The documented per-class
+legacy snapshot**, not a published baseline; it is marked `unverified`
+in `profile-status.json` and is not equality-eligible. The documented per-class
 references are the R5-2 table (a)/(b) `D0` columns: dubeolsik (b) on-screen
 grid substitution 57.73/66.80, transposition 1.47/1.47, rare-key primary
 51.62/58.63, rare-key uniform 52.50/59.50, omission 46.13/63.13, doubling
@@ -3323,20 +3324,17 @@ file then).
 
 **Evidence boundary and opt-in gate.** `candidate-fixture-check` (existing
 ctest) checks the synthetic fixture, doctor, tool selfcheck and comparison
-machinery; it is to check the pending profile-status data, provenance and
-denominator rules once implementation adds them — that is the `[ctest]`
-evidence and it cannot prove a public corpus reproduction under B11. Add an
-opt-in ctest
-`candidate-public-reproduction` gated on external path env vars
-(`HUNMIN_CANDIDATE_HELDOUT`, `HUNMIN_CANDIDATE_DATA`,
-`HUNMIN_CANDIDATE_TRAIN_SENTENCES` when needed, and a documented expected JSON
-carrying source table, denominators, query totals and hash from provenance)
-that returns 77 (SKIP) when unset and runs `--expected` on the set layouts
-when set; measure `tools/ci-time-budget.sh build` before registering it
-(default run is an instant skip). If budget disallows the registration, keep
-only the on-demand command and relabel the issue verification item as fixture
-`[ctest]` + external `engine-measured`. A failed comparison exits nonzero and
-writes the failure list. Command shape:
+machinery; it now also checks `profile-status.json`, provenance and
+denominator rules — that is the `[ctest]` evidence and it cannot prove a
+public corpus reproduction under B11. The opt-in ctest
+`candidate-public-reproduction` (`tools/candidate-public-reproduction.py`) is
+gated on external path env vars (`HUNMIN_CANDIDATE_HELDOUT`,
+`HUNMIN_CANDIDATE_DATA`, `HUNMIN_CANDIDATE_EXPECTED_DUBEOLSIK`,
+`HUNMIN_CANDIDATE_EXPECTED_SIN3_P2_BASIC`, `HUNMIN_CANDIDATE_OUT` optional,
+`HUNMIN_CANDIDATE_LAYOUT_DATA` optional) that returns 77 (SKIP) when unset
+and runs `--expected` on both layouts when set; it is registered and measured
+as an instant skip (`docs/IMPLEMENTATION-464.md`). A failed comparison exits
+nonzero and writes the failure list. Command shape:
 
 ```sh
 python3 tools/candidate-eval.py --profile baseline-r5-key --ranker lexfreq \
@@ -3348,10 +3346,10 @@ python3 tools/candidate-eval.py --profile baseline-r5-key --ranker lexfreq \
 Run both layouts with recorded layout-data and artifact provenance; no public
 profile is equality-eligible from committed data today, and the committed
 `expected-public-r5-key-dubeolsik.json` is an unverified legacy snapshot not
-used as a pass gate until replaced with provenance. The pending
-`profile-status.json`, `candidate-fixture-check` provenance rules and
-`candidate-public-reproduction` registration are implementation work, not
-committed files.
+used as a pass gate until replaced with provenance. `profile-status.json`,
+the `candidate-fixture-check` provenance rules and
+`candidate-public-reproduction` were added with the #464 implementation
+(`docs/IMPLEMENTATION-464.md`).
 
 ### EVAL-LIVE-COLLECTION
 
@@ -3553,15 +3551,17 @@ issue or design document.
 
 ### EVAL-COST
 
-**Measured on this PC (2026-12-21; not device figures).** Reader/meta rows are
-pre-extension baseline functions; the extended report/meta/proposal tool must
-be re-measured after implementation and its results recorded here.
+**Measured on this PC (2026-12-21; not device figures).** The first rows are
+pre-extension baseline functions; the post-extension rows below them were
+re-measured after the #464 implementation (`docs/IMPLEMENTATION-464.md`).
 
 | measurement | result | method/provenance |
 |---|---|---|
 | schema-2 ring, 1024 mixed records (1,048,832 bytes) | analyze 61.3 ms, meta 0.5 ms | current `suggestion-record.py` functions on a synthetic ring |
 | key-log join, 10,000 lines | 20.6 ms | current raw line counter; ring+keylog+meta ~99.9 ms |
-| selfchecks (medians of 3) | suggestion-record 102.6 ms, candidate-eval 94.2 ms, tsf-candidate-latency 74.8 ms, touch-geometry 117.0 ms | subprocess timing |
+| selfchecks (medians of 3, pre-extension) | suggestion-record 102.6 ms, candidate-eval 94.2 ms, tsf-candidate-latency 74.8 ms, touch-geometry 117.0 ms | subprocess timing |
+| extended reader/meta/proposals (post-extension, 2026-12-21) | schema-2 ring 1024 mixed records: analyze 88.3 ms, meta 1.0 ms, proposals 0.5 ms; key-log join 10,000 lines 132.9 ms | Python 3.13.14, `tools/suggestion-record.py` functions over a synthetic ring / synthetic key log |
+| extended selfchecks (medians of 3, post-extension, 2026-12-21) | suggestion-record 306.2 ms, candidate-eval 113.2 ms, tsf-candidate-latency 80.1 ms, touch-geometry 128.8 ms, candidate-fixture-check 432.8 ms | subprocess timing on this PC |
 | engine refresh, warm (default unoptimized build, llvm-mingw) | sin3-p2-basic p50 74 / p90 135 / p95 159 / p99 271 µs, max 1.06 ms (n=2,561); dubeolsik p50 80 / p90 148 / p95 174 / p99 281 µs, max 1.09 ms (n=2,556) | `candidate_refresh` via ctypes, 400 held-out public words/layout, 86,942-word out-of-tree public artifact (14,062,198 bytes; built from public train sentences; not committed) |
 | first key/load | first key per fresh layer p50 35–40 µs, p95 43–48 µs; first artifact load max 32.4 ms (sin3; dubeolsik 5.1 ms after the shared lexicon was warm) | fresh layer per word, n=400; load motivates prepare off key path |
 | state snapshot write+fsync (265,616 bytes) | p50 0.82 ms, p90 0.99 ms, max 1.95 ms (n=15) | local write+fsync only; apply/ring walk/provider publish excluded |
@@ -3593,13 +3593,12 @@ report adds no key-path work.
   `--eval-result`. Keep `tsf-candidate-latency.py --selfcheck`,
   `touch-geometry.py --selfcheck` and `suggestion-record-vector` green.
 - **Public baseline `[ctest]` + external measurement:** `candidate-fixture-check`
-  keeps the synthetic fixture selfcheck/comparison machinery green and is to
-  add the pending profile-status data, provenance and denominator checks at
-  implementation (none of those files/checks are committed yet); the actual
-  public run is on-demand or opt-in ctest `candidate-public-reproduction`
-  gated on external paths and a
-  documented expected JSON (returning 77 when unset; measure
-  `tools/ci-time-budget.sh build` before registering). Under B11 the
+  keeps the synthetic fixture selfcheck/comparison machinery green and checks
+  `profile-status.json`, provenance and denominator rules (added with the #464
+  implementation); the actual public run is on-demand or opt-in ctest
+  `candidate-public-reproduction` gated on external paths and a documented
+  expected JSON (registered; returns 77 when unset and measured as an instant
+  skip). Under B11 the
   public-baseline `[ctest]` verification item cannot be met; it is relabelled
   fixture `[ctest]` + external `engine-measured`/opt-in skip. No public profile
   is equality-eligible from committed data: the existing dubeolsik
@@ -3701,3 +3700,34 @@ text or ruling is changed. Revisions 2-4 responses remain as history.
 | **Recommendation — omitted run-meta digests normalize to null** | `EVAL-READER-REPORT` run-meta input section now states that omitting `artifact_sha256`, `state_sha256` or `state_version` from run meta normalises to explicit `null` in `run_config`/meta (never omitted and never fabricated), and that explicit `null` is equivalent to omission; the provider-absent/attached ambiguity rule applies to the resulting `null`. Selfcheck covers the normalization. |
 | **Recommendation — `candidate_set_sha256` input-only collision** | `--eval-result` paragraph now states that `candidate_set_sha256` is accepted only as an input validation field for expected-profile comparison and is never emitted into `report.json`, `meta.json`, `proposals.json` or stdout; only the eval-result input file digest appears in `meta.inputs[].sha256`, so the output 64-hex allowlist/scan cannot collide with it. Selfcheck asserts its absence from all output. |
 | **Status header** | Section status updated to revision 5 after re-validation of 07daca5; revision 2/3/4 responses remain history. |
+
+
+### Implementation status (issue #464; 2026-12-21)
+
+Implemented on branch `task/464-live-eval` (refs #464; no requirement text,
+layout data, candidate packaging or ruling changed). Details, deviations and
+test results are in `docs/IMPLEMENTATION-464.md`.
+
+- `tools/suggestion-record.py` (`TOOL_VERSION` 2) emits the exact report keys
+  and fixes the stale `REPORT_KEYS` allowlist (`latency_ms` removed,
+  `latency_us`/`time_split`/`key_log` and the new stats/coverage/run-config
+  keys included); adds `round_stats`, `candidate_stats`, `feature_stats`,
+  `ew_stats`, `ed_stats`, false offers, backspaces-saved lower bound, key-log
+  join through `tools/trace_schema.py`/`tools/personal-log-words.py`, verbatim
+  multi-log TSF latency embedding with counts-only aggregate, `--run-meta`,
+  `--eval-result`, `--split-cutoff-wt`, `--proposals-out`, strict digest/key
+  scans and the synthetic selfcheck matrix.
+- `tools/suggestion_schema.py` holds the exact `REPORT_KEYS`/`META_KEYS`/
+  `PROPOSAL_KEYS`/`RUN_META_KEYS`/`EVAL_RESULT_KEYS` sets, nested shapes,
+  model-version derivation and digest/privacy scans; the permissive fallback
+  regex is gone.
+- `tools/candidate-eval.py` adds `--summary-out`, denominator-exact
+  `compare_expected`, equality-eligibility classification and `by_prefix`
+  comparison; `tools/candidate-fixture-check.py` checks
+  `libhunmin/tests/fixtures/candidate/profile-status.json` and provenance
+  rules; `tools/candidate-public-reproduction.py` is registered as the opt-in
+  skip-77 ctest (default 0.22 s skip on this PC; no public profile is
+  equality-eligible from committed data under B11).
+- Pending: the actual public reproduction run with external documented data;
+  real TSF/Android/Linux live reports (`[person]`/`[device]`); provider
+  wiring, formula adoption and rollback thresholds remain open items.
