@@ -220,7 +220,9 @@ FM_BITS_KEYS = frozenset((
     "freq", "mru", "context", "edit_cost", "key_freq", "key_recency",
 ))
 FEATURE_FIELDS = ("fq", "mr", "cx", "ec", "kf", "kr", "sc")
-FEATURE_STATS_KEYS = frozenset(("fm_bits", "feature_values", "kh_present"))
+FEATURE_STATS_KEYS = frozenset((
+    "fm_bits", "feature_values", "kh_present", "formula_status",
+))
 FEATURE_VALUE_KEYS = frozenset((
     "count", "min", "p50", "p90", "p99", "max", "canonical_zero",
     "sentinel",
@@ -285,7 +287,8 @@ PROPOSAL_EVIDENCE_KEYS = frozenset((
 ))
 EVIDENCE_COUNTS_KEYS = frozenset((
     "shown_rounds", "decided", "selected", "kept", "dismissed", "retyped",
-    "backspace_undone", "shown_candidates", "eval_results", "eval_metrics",
+    "backspace_undone", "shown_candidates", "false_offers",
+    "latency_p50_us", "latency_p90_us", "eval_results", "eval_metrics",
 ))
 EVIDENCE_EVAL_METRIC_KEYS = frozenset((
     "profile", "layout", "surface", "ranker", "top1_acc", "top3_acc",
@@ -309,11 +312,28 @@ ALLOWED_SCHEMA_CHARS = frozenset(
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:/%+-"
 )
 MODEL_VERSION_RE = re.compile(r"^[A-Za-z0-9._:/%+-]{1,48}$")
-LAYOUT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,30}$")
+LAYOUT_RE = re.compile(r"^[A-Za-z0-9._:/%+\-]{1,31}$")
 RUN_LABEL_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+HEX64_RE = re.compile(r"[0-9a-f]{64}")
 HEX32_RE = re.compile(r"(?<![0-9A-Za-z.])[0-9a-f]{32}(?![0-9A-Za-z.])")
 HEX16_RE = re.compile(r"(?<![0-9A-Za-z.])[0-9a-f]{16}(?![0-9A-Za-z.])")
+EVAL_PROFILES = ("baseline-r1-r4", "baseline-r5-key", "baseline-r5-replay", "live")
+EVAL_RANKERS = ("lexfreq", "charlm", "hybrid", "m1", "m2", "m3", "d_combined", "live")
+EVAL_OPERATORS = ("r1_r4", "live", "r5_key", "r5_replay")
+EVAL_METRIC_KEYS = frozenset((
+    "total", "suggested", "suggested_rate", "top1", "top3", "top1_acc",
+    "top3_acc", "false_suggestion_rate_among_suggestions",
+))
+EVAL_COMPARISON_KEYS = frozenset((
+    "expected", "tolerance_pp", "failures", "ok", "equality_eligible", "status",
+))
+
+
+def safe_layout_id(value) -> bool:
+    """Schema-valid layout id that is not a path/drive (run-meta / eval-result)."""
+    return (isinstance(value, str) and bool(LAYOUT_RE.fullmatch(value)) and
+            not any(c in value for c in "/\\:"))
 
 
 def _valid_base_model(s: str) -> bool:
@@ -421,7 +441,7 @@ def normalize_run_meta(obj):
         rc["state_version"] = v
     if "layout" in obj and obj["layout"] is not None:
         v = obj["layout"]
-        if not (isinstance(v, str) and LAYOUT_RE.fullmatch(v)):
+        if not safe_layout_id(v):
             raise ValueError("run meta `layout` is invalid")
         rc["layout"] = v
     if "surface" in obj and obj["surface"] is not None:
@@ -487,6 +507,24 @@ def normalize_run_meta(obj):
     return rc
 
 
+def _metric_number(value) -> bool:
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)) or value is None
+
+
+def _validate_metric_row(row, where):
+    if not isinstance(row, dict):
+        raise ValueError(f"eval result {where} is not an object")
+    extra = sorted(set(row) - EVAL_METRIC_KEYS)
+    if extra:
+        raise ValueError(f"eval result {where} has unknown metric `{extra[0]}`")
+    for k, v in row.items():
+        if k in ("total", "suggested", "top1", "top3"):
+            if type(v) is not int or v < 0:
+                raise ValueError(f"eval result {where}.{k} is not a non-negative integer")
+        elif not _metric_number(v):
+            raise ValueError(f"eval result {where}.{k} is not numeric or null")
+
+
 def validate_eval_result(obj):
     """Validate one --eval-result aggregate object; raises ValueError."""
     if not isinstance(obj, dict):
@@ -506,14 +544,55 @@ def validate_eval_result(obj):
         v = obj["candidate_set_sha256"]
         if not (isinstance(v, str) and SHA256_RE.fullmatch(v)):
             raise ValueError("eval result candidate_set_sha256 is not 64 lowercase hex")
-    for name in ("profile", "layout", "surface", "ranker"):
-        if name in obj and obj[name] is not None and not isinstance(obj[name], str):
-            raise ValueError(f"eval result `{name}` is not a string")
-    for name in ("metrics", "by_class", "by_prefix", "guards", "comparison"):
-        if name in obj and obj[name] is not None and not isinstance(obj[name], dict):
-            raise ValueError(f"eval result `{name}` is not an object")
+    if "profile" in obj and obj["profile"] is not None and obj["profile"] not in EVAL_PROFILES:
+        raise ValueError("eval result `profile` is not a candidate-eval profile")
+    if "ranker" in obj and obj["ranker"] is not None and obj["ranker"] not in EVAL_RANKERS:
+        raise ValueError("eval result `ranker` is not a candidate-eval ranker")
+    if "operators" in obj and obj["operators"] is not None and obj["operators"] not in EVAL_OPERATORS:
+        raise ValueError("eval result `operators` is not a candidate-eval operator profile")
+    if "surface" in obj and obj["surface"] is not None and obj["surface"] not in ENUMS["sf"]:
+        raise ValueError("eval result `surface` is invalid")
+    if "layout" in obj and obj["layout"] is not None and not safe_layout_id(obj["layout"]):
+        raise ValueError("eval result `layout` is invalid or carries a path")
+    if "metrics" in obj and obj["metrics"] is not None:
+        _validate_metric_row(obj["metrics"], "metrics")
+    for group in ("by_class", "by_prefix"):
+        rows = obj.get(group)
+        if rows is None:
+            continue
+        if not isinstance(rows, dict):
+            raise ValueError(f"eval result `{group}` is not an object")
+        for key, row in rows.items():
+            if not (isinstance(key, str) and
+                    re.fullmatch(r"[A-Za-z0-9._:+/-]{1,64}", key)):
+                raise ValueError(f"eval result `{group}` has an invalid key")
+            _validate_metric_row(row, f"{group}.{key}")
+    if "guards" in obj and obj["guards"] is not None:
+        guards = obj["guards"]
+        if not isinstance(guards, dict):
+            raise ValueError("eval result `guards` is not an object")
+        for k, v in guards.items():
+            if not isinstance(k, str) or not re.fullmatch(r"[A-Za-z0-9_]{1,32}", k):
+                raise ValueError("eval result `guards` has an invalid key")
+            if not (isinstance(v, bool) or type(v) is int or
+                    isinstance(v, (int, float))):
+                raise ValueError(f"eval result `guards.{k}` is not scalar")
+    if "comparison" in obj and obj["comparison"] is not None:
+        comp = obj["comparison"]
+        if not isinstance(comp, dict):
+            raise ValueError("eval result `comparison` is not an object")
+        extra = sorted(set(comp) - EVAL_COMPARISON_KEYS)
+        if extra:
+            raise ValueError(f"eval result `comparison` has unknown field `{extra[0]}`")
+        if "failures" in comp and not isinstance(comp["failures"], list):
+            raise ValueError("eval result `comparison.failures` is not a list")
+        if "expected" in comp and comp["expected"] is not None and not isinstance(comp["expected"], str):
+            raise ValueError("eval result `comparison.expected` is not a string")
+        if "ok" in comp and not isinstance(comp["ok"], bool):
+            raise ValueError("eval result `comparison.ok` is not a bool")
+        if "equality_eligible" in comp and not isinstance(comp["equality_eligible"], bool):
+            raise ValueError("eval result `comparison.equality_eligible` is not a bool")
     return True
-
 
 def _check_keys(obj, want, where, problems):
     if not isinstance(obj, dict):
@@ -796,7 +875,7 @@ def _check_run_config(obj, where, problems):
     sv = obj.get("state_version")
     if sv is not None and not (_is_int(sv) and sv >= 0):
         problems.append(f"{where}.state_version is not null or a non-negative integer")
-    if obj.get("layout") is not None and not (isinstance(obj.get("layout"), str) and LAYOUT_RE.fullmatch(obj["layout"])):
+    if obj.get("layout") is not None and not safe_layout_id(obj.get("layout")):
         problems.append(f"{where}.layout is invalid")
     if obj.get("surface") is not None and obj["surface"] not in ENUMS["sf"]:
         problems.append(f"{where}.surface is invalid")
@@ -832,6 +911,9 @@ def _check_run_config(obj, where, problems):
 def _check_inputs(obj, where, problems):
     if not isinstance(obj, list):
         problems.append(f"{where} is not a list")
+        return
+    if not obj:
+        problems.append(f"{where} is empty")
         return
     last = {r: -1 for r in INPUT_ROLES}
     order = {r: i for i, r in enumerate(INPUT_ROLES)}
@@ -937,6 +1019,8 @@ def check_report(report):
                     problems.append(vw + ".count is not an integer")
         if not _is_int(fs.get("kh_present")):
             problems.append("report.feature_stats.kh_present is not an integer")
+        if fs.get("formula_status") != "open":
+            problems.append("report.feature_stats.formula_status is not open")
     ew = report.get("ew_stats")
     if _check_keys(ew, EW_STATS_KEYS, "report.ew_stats", problems):
         for k in ("zero", "nonzero", "eu_none"):
@@ -1125,30 +1209,135 @@ def check_proposals(proposals):
         ev = e.get("evidence")
         if not _check_keys(ev, PROPOSAL_EVIDENCE_KEYS, ew + ".evidence", problems):
             continue
-        counts = ev.get("counts")
-        if _check_keys(counts, EVIDENCE_COUNTS_KEYS, ew + ".evidence.counts", problems):
-            for k in EVIDENCE_COUNTS_KEYS - {"eval_metrics"}:
-                if not _is_int(counts.get(k)):
-                    problems.append(f"{ew}.evidence.counts.{k} is not an integer")
-            em = counts.get("eval_metrics")
-            if not isinstance(em, list):
-                problems.append(f"{ew}.evidence.counts.eval_metrics is not a list")
-            else:
-                for j, item in enumerate(em):
-                    if _check_keys(item, EVIDENCE_EVAL_METRIC_KEYS,
-                                   f"{ew}.evidence.counts.eval_metrics[{j}]", problems):
-                        pass
-        dens = ev.get("denominators")
-        if _check_keys(dens, EVIDENCE_DENOM_KEYS, ew + ".evidence.denominators", problems):
-            for k in EVIDENCE_DENOM_KEYS:
-                if not _is_int(dens.get(k)):
-                    problems.append(f"{ew}.evidence.denominators.{k} is not an integer")
-        rc = ev.get("run_config")
-        if rc is not None:
-            _check_keys(rc, EVIDENCE_RUN_CONFIG_KEYS, ew + ".evidence.run_config", problems)
-        cov = ev.get("coverage")
-        if cov is not None:
-            _check_keys(cov, EVIDENCE_COVERAGE_KEYS, ew + ".evidence.coverage", problems)
+        ewhere = ew + ".evidence"
+        _check_proposal_evidence(ev, ewhere, problems)
+    return problems
+
+
+def _check_proposal_evidence(ev, where, problems):
+    counts = ev.get("counts")
+    if _check_keys(counts, EVIDENCE_COUNTS_KEYS, where + ".counts", problems):
+        for k in EVIDENCE_COUNTS_KEYS - {"eval_metrics"}:
+            if not _is_int(counts.get(k)) or counts[k] < 0:
+                problems.append(f"{where}.counts.{k} is not a non-negative integer")
+        em = counts.get("eval_metrics")
+        if not isinstance(em, list):
+            problems.append(f"{where}.counts.eval_metrics is not a list")
+        else:
+            for j, item in enumerate(em):
+                iw = f"{where}.counts.eval_metrics[{j}]"
+                if not _check_keys(item, EVIDENCE_EVAL_METRIC_KEYS, iw, problems):
+                    continue
+                if item.get("profile") is not None and item["profile"] not in EVAL_PROFILES:
+                    problems.append(f"{iw}.profile is invalid")
+                if item.get("ranker") is not None and item["ranker"] not in EVAL_RANKERS:
+                    problems.append(f"{iw}.ranker is invalid")
+                if item.get("surface") is not None and item["surface"] not in ENUMS["sf"]:
+                    problems.append(f"{iw}.surface is invalid")
+                if item.get("layout") is not None and not safe_layout_id(item["layout"]):
+                    problems.append(f"{iw}.layout is invalid or carries a path")
+                for k in ("top1_acc", "top3_acc"):
+                    v = item.get(k)
+                    if v is not None and not (isinstance(v, (int, float)) and not isinstance(v, bool)):
+                        problems.append(f"{iw}.{k} is not numeric or null")
+                for k in ("total", "suggested"):
+                    v = item.get(k)
+                    if not _is_int(v) or v < 0:
+                        problems.append(f"{iw}.{k} is not a non-negative integer")
+    dens = ev.get("denominators")
+    if _check_keys(dens, EVIDENCE_DENOM_KEYS, where + ".denominators", problems):
+        for k in EVIDENCE_DENOM_KEYS:
+            if not _is_int(dens.get(k)) or dens[k] < 0:
+                problems.append(f"{where}.denominators.{k} is not a non-negative integer")
+    if ev.get("slice") not in ("all", "earlier", "later"):
+        problems.append(f"{where}.slice is invalid")
+    if ev.get("surface") is not None and ev["surface"] not in ENUMS["sf"]:
+        problems.append(f"{where}.surface is invalid")
+    if ev.get("layout") is not None and not safe_layout_id(ev["layout"]):
+        problems.append(f"{where}.layout is invalid or carries a path")
+    if ev.get("kind") is not None and ev["kind"] not in ENUMS["ok"]:
+        problems.append(f"{where}.kind is invalid")
+    if ev.get("cause") is not None and ev["cause"] not in ENUMS["cause"]:
+        problems.append(f"{where}.cause is invalid")
+    if ev.get("position") is not None and ev["position"] not in ENUMS["ep"]:
+        problems.append(f"{where}.position is invalid")
+    if ev.get("guard") is not None and ev["guard"] not in ("0", "1", "2", "3"):
+        problems.append(f"{where}.guard is invalid")
+    for name in ("model_version", "base_model_version"):
+        v = ev.get(name)
+        if v is not None and not (isinstance(v, str) and
+                                  (MODEL_VERSION_RE.fullmatch(v) or v == "unparsed")):
+            problems.append(f"{where}.{name} is invalid")
+    v = ev.get("provider_schema")
+    if v is not None and not (v in ("none", "unparsed") or
+                              (isinstance(v, str) and v.startswith("fe25-personal/") and
+                               _valid_base_model(v[len("fe25-personal/"):]))):
+        problems.append(f"{where}.provider_schema is invalid")
+    rl = ev.get("run_label")
+    if rl is not None and not (isinstance(rl, str) and RUN_LABEL_RE.fullmatch(rl)):
+        problems.append(f"{where}.run_label is invalid")
+    rc = ev.get("run_config")
+    if rc is not None and _check_keys(rc, EVIDENCE_RUN_CONFIG_KEYS, where + ".run_config", problems):
+        rw = where + ".run_config"
+        if not isinstance(rc.get("provided"), bool):
+            problems.append(f"{rw}.provided is not a bool")
+        for name, cap in (("run_label", 128), ("setup", 128), ("build", 64)):
+            val = rc.get(name)
+            if val is not None:
+                if name == "run_label":
+                    if not (isinstance(val, str) and RUN_LABEL_RE.fullmatch(val)):
+                        problems.append(f"{rw}.{name} is invalid")
+                elif not _no_path_string(val, cap):
+                    problems.append(f"{rw}.{name} is invalid or carries a path")
+        opts = rc.get("options")
+        if _check_keys(opts, OPTION_KEYS, rw + ".options", problems):
+            if opts.get("option_source") not in OPTION_SOURCES:
+                problems.append(f"{rw}.options.option_source is invalid")
+            csmax = opts.get("candidate_shown_max")
+            if csmax is not None and not (_is_int(csmax) and 1 <= csmax <= 8):
+                problems.append(f"{rw}.options.candidate_shown_max is invalid")
+            exact = opts.get("candidate_show_exact")
+            if exact is not None and not (_is_int(exact) and exact in (0, 1)):
+                problems.append(f"{rw}.options.candidate_show_exact is invalid")
+            mm = opts.get("candidate_min_margin_milli")
+            if mm is not None and not (_is_int(mm) and mm >= 0):
+                problems.append(f"{rw}.options.candidate_min_margin_milli is invalid")
+            ck = opts.get("candidate_select_key")
+            if ck is not None and not _no_path_string(ck, 32):
+                problems.append(f"{rw}.options.candidate_select_key is invalid")
+        if rc.get("layout") is not None and not safe_layout_id(rc["layout"]):
+            problems.append(f"{rw}.layout is invalid")
+        if rc.get("surface") is not None and rc["surface"] not in ENUMS["sf"]:
+            problems.append(f"{rw}.surface is invalid")
+        if rc.get("frontend") is not None and rc["frontend"] not in ENUMS["fe"]:
+            problems.append(f"{rw}.frontend is invalid")
+        for name, allowed in (("switch", ("on", "off", "unknown")),
+                              ("ingest_binding", ("unbound", "bound", "unknown")),
+                              ("arm", ("on", "off", "unknown")),
+                              ("provider", ("attached", "absent", "unknown"))):
+            if rc.get(name) not in allowed:
+                problems.append(f"{rw}.{name} is invalid")
+        sc = rc.get("session_count")
+        if sc is not None and not (_is_int(sc) and sc >= 0):
+            problems.append(f"{rw}.session_count is invalid")
+    cov = ev.get("coverage")
+    if cov is not None and _check_keys(cov, EVIDENCE_COVERAGE_KEYS, where + ".coverage", problems):
+        cw = where + ".coverage"
+        for k in ("rounds_shown", "records_valid", "dropped_overflow",
+                  "dropped_expired", "dropped_encode", "dropped_corrupt",
+                  "dropped_old_schema"):
+            if not _is_int(cov.get(k)) or cov[k] < 0:
+                problems.append(f"{cw}.{k} is not a non-negative integer")
+        for k in ("identity_ambiguous", "ingest_controlled"):
+            if not isinstance(cov.get(k), bool):
+                problems.append(f"{cw}.{k} is not a bool")
+        if cov.get("ingest_binding") not in ("unbound", "bound", "unknown"):
+            problems.append(f"{cw}.ingest_binding is invalid")
+        oc = cov.get("on_counts")
+        if isinstance(oc, dict) and _check_keys(oc, {str(i) for i in range(1, 9)}, cw + ".on_counts", problems):
+            for k in oc:
+                if not _is_int(oc[k]):
+                    problems.append(f"{cw}.on_counts.{k} is not an integer")
     return problems
 
 
@@ -1164,23 +1353,25 @@ def digest_problems(kind: str, obj) -> list[str]:
             for i, v in enumerate(x):
                 walk(v, path + (str(i),))
         elif isinstance(x, str):
-            if SHA256_RE.fullmatch(x):
-                ok = False
-                if kind == "meta" and path in (
-                        ("input_sha256",),
-                        ("run_config", "artifact_sha256"),
-                        ("run_config", "state_sha256")):
-                    ok = True
-                if kind in ("report", "meta") and path in (
-                        ("run_config", "artifact_sha256"),
-                        ("run_config", "state_sha256")):
-                    ok = True
-                if kind in ("meta", "proposals") and len(path) == 3 and \
-                        path[0] == "inputs" and path[1].isdigit() and \
-                        path[2] == "sha256":
-                    ok = True
-                if not ok:
-                    problems.append(f"{kind} carries a 64-hex digest at unexpected path {'/'.join(path)}")
+            allowed_digest = False
+            if kind == "meta" and path in (
+                    ("input_sha256",),
+                    ("run_config", "artifact_sha256"),
+                    ("run_config", "state_sha256")):
+                allowed_digest = True
+            if kind in ("report", "meta") and path in (
+                    ("run_config", "artifact_sha256"),
+                    ("run_config", "state_sha256")):
+                allowed_digest = True
+            if kind in ("meta", "proposals") and len(path) == 3 and \
+                    path[0] == "inputs" and path[1].isdigit() and \
+                    path[2] == "sha256":
+                allowed_digest = True
+            if allowed_digest:
+                if not SHA256_RE.fullmatch(x):
+                    problems.append(f"{kind} digest at {'/'.join(path)} is not 64 lowercase hex")
+            elif HEX64_RE.search(x):
+                problems.append(f"{kind} carries a 64-hex digest at unexpected path {'/'.join(path)}")
             if HEX32_RE.search(x):
                 problems.append(f"{kind} carries a 32-hex record hash at {'/'.join(path)}")
             if HEX16_RE.search(x):

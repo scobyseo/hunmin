@@ -768,8 +768,12 @@ def summary_of(result):
     return {k: result[k] for k in allowed if k in result}
 
 
+def _is_num(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def is_equality_eligible(exp):
-    """True only when provenance, denominators and a documented set hash pin it."""
+    """True only when provenance, denominators, accuracy rows and a documented set hash pin it."""
     if not isinstance(exp, dict):
         return False
     src = exp.get("source_table")
@@ -786,10 +790,11 @@ def is_equality_eligible(exp):
     for k in ("total", "suggested"):
         if type(metrics.get(k)) is not int:
             return False
+    for k in ("top1_acc", "top3_acc"):
+        if not _is_num(metrics.get(k)):
+            return False
     for group in ("by_class", "by_prefix"):
         rows = exp.get(group)
-        if rows is None:
-            continue
         if not isinstance(rows, dict) or not rows:
             return False
         for row in rows.values():
@@ -798,8 +803,9 @@ def is_equality_eligible(exp):
             for k in ("total", "suggested"):
                 if type(row.get(k)) is not int:
                     return False
-    if not isinstance(exp.get("by_class"), dict) or not exp.get("by_class"):
-        return False
+            for k in ("top1_acc", "top3_acc"):
+                if not _is_num(row.get(k)):
+                    return False
     return True
 
 
@@ -811,18 +817,23 @@ def compare_expected(result, expected_path, tol_pp):
     def walk(prefix, got, want):
         if isinstance(want, dict):
             if not isinstance(got, dict):
-                failures.append({"key": prefix, "got": got, "want": want})
+                failures.append({"key": prefix, "got": got, "want": want,
+                                 "error": "expected object"})
                 return
             for k, v in want.items():
+                child = prefix + "." + k if prefix else k
                 if k not in got:
-                    failures.append({"key": prefix + "." + k if prefix else k,
-                                     "got": None, "want": v})
+                    failures.append({"key": child, "got": None, "want": v})
                     continue
-                walk(prefix + "." + k if prefix else k, got[k], v)
+                walk(child, got[k], v)
         elif isinstance(want, bool):
-            if got != want:
+            if not isinstance(got, bool) or got != want:
                 failures.append({"key": prefix, "got": got, "want": want})
-        elif isinstance(want, (int, float)) and isinstance(got, (int, float)):
+        elif isinstance(want, (int, float)) and not isinstance(want, bool):
+            if not _is_num(got):
+                failures.append({"key": prefix, "got": got, "want": want,
+                                 "error": "expected numeric"})
+                return
             leaf = prefix.split(".")[-1]
             if leaf in ("total", "suggested"):
                 if got != want:
@@ -831,8 +842,12 @@ def compare_expected(result, expected_path, tol_pp):
             elif abs(got - want) > tol + 1e-12:
                 failures.append({"key": prefix, "got": got, "want": want,
                                  "tol_pp": tol_pp})
-        elif want is None and got is not None:
-            failures.append({"key": prefix, "got": got, "want": want})
+        elif want is None:
+            if got is not None:
+                failures.append({"key": prefix, "got": got, "want": want})
+        else:
+            failures.append({"key": prefix, "got": got, "want": want,
+                             "error": "unsupported expected value type"})
     if "candidate_set_sha256" in exp:
         if result.get("candidate_set_sha256") != exp["candidate_set_sha256"]:
             failures.append({"key": "candidate_set_sha256",
@@ -842,7 +857,6 @@ def compare_expected(result, expected_path, tol_pp):
         if top in exp:
             walk(top, result.get(top, {}), exp[top])
     return failures
-
 
 def compare_status(result, expected_path, tol_pp):
     exp = read_json(expected_path)
@@ -885,21 +899,73 @@ def selfcheck():
     assert st["status"] == "unverified" and not st["failures"], st
     # denominator identity is exact even when accuracy passes tolerance
     import tempfile
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
-                                     encoding="utf-8") as tf:
-        json.dump({"source_table": "synthetic",
-                   "candidate_set_sha256": res3["candidate_set_sha256"],
-                   "metrics": {"total": res3["metrics"]["total"] + 1,
-                               "suggested": res3["metrics"]["suggested"],
-                               "top1_acc": res3["metrics"]["top1_acc"]},
-                   "by_class": {k: {"total": 1, "suggested": 1,
-                                    "top1_acc": v["top1_acc"]}
-                                for k, v in res3["by_class"].items()}},
-                  tf)
-        bad_exp = tf.name
-    bad = compare_expected(res3, bad_exp, 0.05)
-    assert any(f.get("key") == "metrics.total" and f.get("exact") for f in bad), bad
-    pathlib.Path(bad_exp).unlink()
+    def expected_from(res, **over):
+        doc = {
+            "source_table": "synthetic selfcheck",
+            "candidate_set_sha256": res["candidate_set_sha256"],
+            "metrics": {k: res["metrics"][k] for k in
+                        ("total", "suggested", "top1_acc", "top3_acc")},
+            "by_class": {k: {kk: row[kk] for kk in
+                             ("total", "suggested", "top1_acc", "top3_acc")}
+                         for k, row in res["by_class"].items()},
+            "by_prefix": {k: {kk: row[kk] for kk in
+                              ("total", "suggested", "top1_acc", "top3_acc")}
+                          for k, row in res["by_prefix"].items()},
+        }
+        doc.update(over)
+        return doc
+    with tempfile.TemporaryDirectory(prefix="hunmin-cand-selfcheck-") as td:
+        td = pathlib.Path(td)
+        good_doc = expected_from(res3)
+        assert is_equality_eligible(good_doc), "complete expected not eligible"
+        good = td / "good.json"
+        good.write_text(json.dumps(good_doc), encoding="utf-8")
+        st_good = compare_status(res3, good, 0.05)
+        assert st_good["status"] == "reproduced" and not st_good["failures"], st_good
+
+        def check_case(name, doc, want_status, key_check=None):
+            path = td / f"{name}.json"
+            path.write_text(json.dumps(doc), encoding="utf-8")
+            st = compare_status(res3, path, 0.05)
+            assert st["status"] == want_status, (name, st)
+            if key_check is not None:
+                assert any(key_check(f) for f in st["failures"]), (name, st["failures"])
+
+        bad_metrics = expected_from(res3)
+        bad_metrics["metrics"]["total"] = res3["metrics"]["total"] + 1
+        check_case("bad_total", bad_metrics, "not_reproduced",
+                   lambda f: f.get("key") == "metrics.total" and f.get("exact"))
+        bad_class = expected_from(res3)
+        first_cls = next(iter(bad_class["by_class"]))
+        bad_class["by_class"][first_cls]["total"] += 1
+        check_case("bad_class_total", bad_class, "not_reproduced",
+                   lambda f: f.get("key", "").endswith(".total") and f.get("exact"))
+        bad_prefix = expected_from(res3)
+        first_pfx = next(iter(bad_prefix["by_prefix"]))
+        bad_prefix["by_prefix"][first_pfx]["suggested"] += 1
+        check_case("bad_prefix_suggested", bad_prefix, "not_reproduced",
+                   lambda f: f.get("key", "").endswith(".suggested") and f.get("exact"))
+        bad_hash = expected_from(res3)
+        bad_hash["candidate_set_sha256"] = "0" * 64
+        check_case("bad_hash", bad_hash, "not_reproduced",
+                   lambda f: f.get("key") == "candidate_set_sha256")
+        bad_acc = expected_from(res3)
+        bad_acc["metrics"]["top1_acc"] = 1.0 - (bad_acc["metrics"]["top1_acc"] or 0)
+        check_case("bad_acc", bad_acc, "not_reproduced",
+                   lambda f: f.get("key") == "metrics.top1_acc")
+        malformed = expected_from(res3)
+        malformed["by_class"][first_cls]["top1_acc"] = "not-a-number"
+        check_case("malformed_leaf", malformed, "unverified",
+                   lambda f: f.get("error") == "unsupported expected value type")
+        no_prefix = expected_from(res3)
+        no_prefix.pop("by_prefix")
+        assert not is_equality_eligible(no_prefix)
+        no_acc = expected_from(res3)
+        no_acc["metrics"].pop("top1_acc")
+        assert not is_equality_eligible(no_acc)
+        no_class_denoms = expected_from(res3)
+        no_class_denoms["by_class"][first_cls].pop("total")
+        assert not is_equality_eligible(no_class_denoms)
     print(json.dumps({"selfcheck": "ok", "queries": res["metrics"]["total"],
                       "live_top1": res["metrics"]["top1_acc"],
                       "baseline_top1": res3["metrics"]["top1_acc"]}, ensure_ascii=False))

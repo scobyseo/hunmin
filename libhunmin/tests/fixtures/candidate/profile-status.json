@@ -1,7 +1,13 @@
 {
   "schema": 1,
   "note": "Per-profile status for the FE24 held-out comparison contract (#464). No bulk data: only status, documented source table, expected file, tolerance, partial flag and optional hash/denominator expectations. Under B11 no public profile is equality-eligible from committed data.",
-  "statuses": ["reproduced", "partial", "unverified", "different-shaped", "absent"],
+  "statuses": [
+    "reproduced",
+    "partial",
+    "unverified",
+    "different-shaped",
+    "absent"
+  ],
   "profiles": [
     {
       "profile": "baseline-r5-key",
@@ -269,6 +275,58 @@
       "layout": "sin3-p2-basic",
       "status": "unverified",
       "source_table": "live new-shape measurement (no equality gate; record top-1/top-3, false suggestions, candidate-set hash and costs afresh)",
+      "expected_file": null,
+      "tolerance_pp": 0.05,
+      "partial": true,
+      "equality_eligible": false,
+      "candidate_set_sha256": null,
+      "denominators": null
+    },
+    {
+      "profile": "baseline-r1-r4",
+      "ranker": "m1",
+      "layout": "dubeolsik",
+      "status": "partial",
+      "source_table": "matched rows only; 25/50/75% and 2/4/6-key queries differ from Round 1-4 shapes",
+      "expected_file": null,
+      "tolerance_pp": 0.05,
+      "partial": true,
+      "equality_eligible": false,
+      "candidate_set_sha256": null,
+      "denominators": null
+    },
+    {
+      "profile": "baseline-r1-r4",
+      "ranker": "m1",
+      "layout": "sin3-p2-basic",
+      "status": "partial",
+      "source_table": "matched rows only; 25/50/75% and 2/4/6-key queries differ from Round 1-4 shapes",
+      "expected_file": null,
+      "tolerance_pp": 0.05,
+      "partial": true,
+      "equality_eligible": false,
+      "candidate_set_sha256": null,
+      "denominators": null
+    },
+    {
+      "profile": "baseline-r1-r4",
+      "ranker": "d_combined",
+      "layout": "dubeolsik",
+      "status": "partial",
+      "source_table": "matched rows only; 25/50/75% and 2/4/6-key queries differ from Round 1-4 shapes",
+      "expected_file": null,
+      "tolerance_pp": 0.05,
+      "partial": true,
+      "equality_eligible": false,
+      "candidate_set_sha256": null,
+      "denominators": null
+    },
+    {
+      "profile": "baseline-r1-r4",
+      "ranker": "d_combined",
+      "layout": "sin3-p2-basic",
+      "status": "partial",
+      "source_table": "matched rows only; 25/50/75% and 2/4/6-key queries differ from Round 1-4 shapes",
       "expected_file": null,
       "tolerance_pp": 0.05,
       "partial": true,

@@ -91,7 +91,7 @@ def _read_ring_bytes(path):
     except FileNotFoundError as exc:
         raise ValueError("ring file is missing") from exc
     except OSError as exc:
-        raise ValueError(f"ring file is unreadable: {exc}") from exc
+        raise ValueError(f"ring file `{p.name}` is unreadable") from exc
     if len(data) == 0:
         raise ValueError("ring file is zero bytes")
     _ring_geometry(len(data))
@@ -542,6 +542,7 @@ def analyze_ring_bytes(data: bytes, sessions_out=None, rounds_out=None,
     feature_stats = {
         "fm_bits": fm_bits, "feature_values": feature_values,
         "kh_present": sum(1 for r in recs if "kh" in r),
+        "formula_status": "open",
     }
     ew_vals = [r["ew"] for r in recs]
     ew_stats = {
@@ -838,14 +839,21 @@ def _analyze_key_logs(paths, report, ring_sessions, ring_rounds=None):
     out["backspaces_per_100_keys"] = (
         (100.0 * out["deletes"] / out["keys"]) if out["keys"] else None)
     if ring_rounds:
+        outcome_key = {
+            "kept": "kept", "backspace-undone": "backspace_undone",
+            "dismissed": "dismissed", "retyped": "retyped",
+            "mode-switched": "mode_switched", "unknown": "unknown",
+            "ambiguous": "ambiguous",
+        }
         for r in ring_rounds:
             if r["s"] in matched_sessions:
                 matched_rounds += 1
                 oc = r["outcome"]
                 if oc in ("kept", "backspace-undone"):
                     matched_rounds_by_outcome["selected"] += 1
-                if oc in matched_rounds_by_outcome:
-                    matched_rounds_by_outcome[oc] += 1
+                key = outcome_key.get(oc)
+                if key is not None:
+                    matched_rounds_by_outcome[key] += 1
     out["matched_rounds"] = matched_rounds
     out["matched_rounds_by_outcome"] = matched_rounds_by_outcome
     report["key_log"] = out
@@ -949,6 +957,9 @@ def _proposal_evidence(report, slice_name="all"):
         "retyped": report["rounds"]["retyped"],
         "backspace_undone": report["rounds"]["backspace_undone"],
         "shown_candidates": report["candidates"]["shown"],
+        "false_offers": report["false_offers"]["count"],
+        "latency_p50_us": report["latency_us"].get("p50", 0),
+        "latency_p90_us": report["latency_us"].get("p90", 0),
         "eval_results": 0,
         "eval_metrics": [],
     }
@@ -993,45 +1004,117 @@ def _proposal_evidence(report, slice_name="all"):
     }
 
 
+def _attach_eval_evidence(ev, eval_summaries):
+    counts = ev["counts"]
+    dens = ev["denominators"]
+    for summary in eval_summaries:
+        if not isinstance(summary, dict):
+            continue
+        metrics = summary.get("metrics")
+        if not isinstance(metrics, dict):
+            continue
+        profile = summary.get("profile") if summary.get("profile") in S.EVAL_PROFILES else None
+        layout = summary.get("layout") if S.safe_layout_id(summary.get("layout")) else None
+        surface = summary.get("surface") if summary.get("surface") in S.ENUMS["sf"] else None
+        ranker = summary.get("ranker") if summary.get("ranker") in S.EVAL_RANKERS else None
+        acc1 = metrics.get("top1_acc")
+        acc3 = metrics.get("top3_acc")
+        if not (isinstance(acc1, (int, float)) and not isinstance(acc1, bool)):
+            acc1 = None
+        if not (isinstance(acc3, (int, float)) and not isinstance(acc3, bool)):
+            acc3 = None
+        total = metrics.get("total") if type(metrics.get("total")) is int and metrics["total"] >= 0 else 0
+        suggested = metrics.get("suggested") if type(metrics.get("suggested")) is int and metrics["suggested"] >= 0 else 0
+        counts["eval_results"] += 1
+        counts["eval_metrics"].append({
+            "profile": profile, "layout": layout, "surface": surface,
+            "ranker": ranker, "top1_acc": acc1, "top3_acc": acc3,
+            "total": total, "suggested": suggested,
+        })
+        dens["eval_total"] += total
+
+
+def _cell_evidence(report, slice_name, dim, value, bucket, eval_summaries):
+    ev = _proposal_evidence(report, slice_name)
+    rc = report["run_config"]
+    ev["counts"] = {
+        "shown_rounds": bucket["shown"],
+        "decided": bucket["decided"],
+        "selected": bucket["selected"],
+        "kept": bucket["kept"],
+        "dismissed": bucket["dismissed"],
+        "retyped": bucket["retyped"],
+        "backspace_undone": bucket["undone"],
+        "shown_candidates": report["candidates"]["shown"],
+        "false_offers": bucket["false_offers"]["count"],
+        "latency_p50_us": bucket["latency_us"].get("p50", 0),
+        "latency_p90_us": bucket["latency_us"].get("p90", 0),
+        "eval_results": 0,
+        "eval_metrics": [],
+    }
+    ev["denominators"] = {
+        "decided": bucket["decided"],
+        "selected": bucket["selected"],
+        "min_decided": MIN_DECIDED,
+        "min_selected": MIN_SELECTED,
+        "eval_total": 0,
+    }
+    ev["surface"] = value if dim == "surface" else rc["surface"]
+    ev["layout"] = value if dim == "layout" else rc["layout"]
+    ev["kind"] = value if dim == "offer_kind" else None
+    ev["cause"] = value if dim == "error_cause" else None
+    ev["position"] = value if dim == "first_error_place" else None
+    ev["guard"] = value if dim == "guard" else None
+    if dim == "model_version":
+        ev["model_version"] = value
+    elif dim == "base_model_version":
+        ev["base_model_version"] = value
+    elif dim == "provider_schema":
+        ev["provider_schema"] = value
+    _attach_eval_evidence(ev, eval_summaries)
+    return ev
+
+
+def _cell_meets(bucket):
+    return bucket["decided"] >= MIN_DECIDED and bucket["selected"] >= MIN_SELECTED
+
+
+def _cell_rate(bucket, num, den):
+    n = bucket[num]
+    d = bucket[den]
+    return (n / d) if d else None
+
+
+def _show_direction_from_cell(bucket):
+    precision = _cell_rate(bucket, "kept", "selected")
+    fo = bucket["dismissed"] + bucket["retyped"]
+    false_rate = (fo / bucket["decided"]) if bucket["decided"] else None
+    undo_share = _cell_rate(bucket, "undone", "selected")
+    lat90 = bucket["latency_us"].get("p90", 0) if isinstance(bucket.get("latency_us"), dict) else 0
+    if precision is not None and precision < 0.5:
+        return "decrease_candidate_shown_max_or_raise_margin"
+    if false_rate is not None and false_rate > 0.5:
+        return "raise_min_margin_or_show_exact"
+    if undo_share is not None and undo_share > 0.25:
+        return "review_undo_rate_and_margin"
+    if lat90 > 2000:
+        return "review_latency_before_expanding_shown"
+    if precision is not None and precision >= 0.7:
+        return "hold_current_show_policy"
+    return "measure_more_before_changing_show_policy"
+
+
 def build_proposals(report, eval_summaries, inputs):
     ev = _proposal_evidence(report)
+    _attach_eval_evidence(ev, eval_summaries)
     rc = report["run_config"]
     rounds = report["rounds"]
     decided = rounds["decided"]
     selected = rounds["selected"]
     meets = decided >= MIN_DECIDED and selected >= MIN_SELECTED
     counts = ev["counts"]
-    dens = ev["denominators"]
-    for summary in eval_summaries:
-        metrics = summary.get("metrics") if isinstance(summary, dict) else None
-        if not isinstance(metrics, dict):
-            continue
-        counts["eval_results"] += 1
-        item = {
-            "profile": summary.get("profile"),
-            "layout": summary.get("layout"),
-            "surface": summary.get("surface"),
-            "ranker": summary.get("ranker"),
-            "top1_acc": metrics.get("top1_acc"),
-            "top3_acc": metrics.get("top3_acc"),
-            "total": metrics.get("total"),
-            "suggested": metrics.get("suggested"),
-        }
-        # keep only scalar/string-safe fields
-        for k in ("top1_acc", "top3_acc"):
-            if not isinstance(item[k], (int, float)) and item[k] is not None:
-                item[k] = None
-        for k in ("profile", "layout", "surface", "ranker"):
-            if not isinstance(item[k], str) and item[k] is not None:
-                item[k] = None
-        for k in ("total", "suggested"):
-            if type(item[k]) is not int:
-                item[k] = 0
-        counts["eval_metrics"].append(item)
-        if isinstance(metrics.get("total"), int):
-            dens["eval_total"] += metrics["total"]
+    eval_present = counts["eval_results"] > 0
     artifact_missing = rc.get("artifact_sha256") is None
-    precision = report["accepted_precision"]["value"]
     later = report["time_split"]["later"]
 
     def entry(target_kind, target, status, direction, current_value,
@@ -1049,6 +1132,10 @@ def build_proposals(report, eval_summaries, inputs):
             "auto_applied": False,
         }
 
+    def dim_cells(dim):
+        buckets = report["round_stats"].get(dim, {})
+        return [(value, buckets[value]) for value in sorted(buckets)]
+
     proposals = []
     observed_options = (rc["provided"] and
                         rc["options"].get("option_source") != "default" and
@@ -1056,75 +1143,155 @@ def build_proposals(report, eval_summaries, inputs):
                             "candidate_shown_max", "candidate_show_exact",
                             "candidate_min_margin_milli",
                             "candidate_select_key")))
+    show_dims = ("offer_kind", "error_cause", "first_error_place", "guard")
+    show_cells = [(dim, value, bucket) for dim in show_dims
+                  for value, bucket in dim_cells(dim)]
     for opt in ("candidate_shown_max", "candidate_show_exact",
                 "candidate_min_margin_milli", "candidate_select_key"):
+        current = rc["options"].get(opt)
         if not observed_options:
-            status, direction = "insufficient_evidence", None
-        elif not meets:
-            status, direction = "insufficient_sample", None
+            proposals.append(entry(
+                "show_policy", opt, "insufficient_evidence", None,
+                current, "accepted_precision",
+                "#308 show/select policy ruling", "#308"))
+        elif not show_cells:
+            proposals.append(entry(
+                "show_policy", opt, "insufficient_evidence", None,
+                current, "accepted_precision",
+                "#308 show/select policy ruling", "#308"))
         else:
-            status = "proposed"
-            if precision is not None and precision < 0.5:
-                direction = "decrease_candidate_shown_max_or_raise_margin"
-            elif precision is not None and precision >= 0.7:
-                direction = "hold_current_show_policy"
-            else:
-                direction = "raise_min_margin_or_show_exact"
-        proposals.append(entry(
-            "show_policy", opt, status, direction,
-            rc["options"].get(opt), "accepted_precision",
-            "#308 show/select policy ruling", "#308"))
+            for dim, value, bucket in show_cells:
+                cell_meets = _cell_meets(bucket)
+                status = "proposed" if cell_meets else "insufficient_sample"
+                direction = (_show_direction_from_cell(bucket)
+                             if cell_meets else None)
+                cell_ev = _cell_evidence(report, "all", dim, value, bucket,
+                                         eval_summaries)
+                proposals.append(entry(
+                    "show_policy", opt, status, direction, current,
+                    "accepted_precision", "#308 show/select policy ruling",
+                    "#308", sample_size=bucket["decided"],
+                    entry_ev=cell_ev, entry_meets=cell_meets))
 
-    if rounds["shown"] == 0:
-        guard_status, guard_dir = "insufficient_evidence", None
-    elif not meets:
-        guard_status, guard_dir = "insufficient_sample", None
-    else:
-        guard_status = "proposed"
-        fo = report["false_offers"]["value"]
-        guard_dir = ("review_guard_suppression" if fo is not None and fo > 0.5
-                     else "hold_guards")
-    proposals.append(entry(
-        "guard", "guard_options", guard_status, guard_dir,
-        {"distance_0_first": "on", "suppress_when_valid": "off"},
-        "false_offers", "fresh held-out and live measurement ruling",
-        "#456 core/#308"))
-
-    eval_present = counts["eval_results"] > 0
-    def eval_status():
+    guard_cells = [(dim, value, bucket)
+                   for dim in ("offer_kind", "guard")
+                   for value, bucket in dim_cells(dim)]
+    if not guard_cells:
         if not eval_present:
-            return "insufficient_evidence", None
-        if not meets:
-            return "insufficient_sample", None
-        first = counts["eval_metrics"][0]
-        acc = first.get("top1_acc")
-        direction = ("increase_context_weight" if isinstance(acc, (int, float))
-                     and acc < 0.5 else "hold_weights")
-        return "proposed", direction
+            st, dr = "insufficient_evidence", None
+        elif not meets:
+            st, dr = "insufficient_sample", None
+        else:
+            st, dr = "proposed", "hold_guards"
+        proposals.append(entry(
+            "guard", "guard_options", st, dr,
+            {"distance_0_first": "on", "suppress_when_valid": "off"},
+            "false_offers", "fresh held-out and live measurement ruling",
+            "#456 core/#308"))
+    else:
+        for dim, value, bucket in guard_cells:
+            cell_meets = _cell_meets(bucket)
+            if not eval_present:
+                st, dr = "insufficient_evidence", None
+            elif not cell_meets:
+                st, dr = "insufficient_sample", None
+            else:
+                st = "proposed"
+                fo = bucket["false_offers"]["count"]
+                false_rate = (fo / bucket["decided"]) if bucket["decided"] else None
+                undo_share = _cell_rate(bucket, "undone", "selected")
+                if ((false_rate is not None and false_rate > 0.5) or
+                        (undo_share is not None and undo_share > 0.25)):
+                    dr = "review_guard_suppression"
+                else:
+                    dr = "hold_guards"
+            cell_ev = _cell_evidence(report, "all", dim, value, bucket,
+                                     eval_summaries)
+            proposals.append(entry(
+                "guard", "guard_options", st, dr,
+                {"distance_0_first": "on", "suppress_when_valid": "off"},
+                "false_offers", "fresh held-out and live measurement ruling",
+                "#456 core/#308", sample_size=bucket["decided"],
+                entry_ev=cell_ev, entry_meets=cell_meets))
 
+    def eval_direction(kind):
+        if not eval_present:
+            return None
+        first = counts["eval_metrics"][0] if counts["eval_metrics"] else {}
+        acc = first.get("top1_acc")
+        low = isinstance(acc, (int, float)) and not isinstance(acc, bool) and acc < 0.5
+        if kind == "ranking_weight":
+            return "increase_context_weight" if low else "hold_weights"
+        if kind == "error_cost":
+            return "recalibrate_error_costs" if low else "hold_error_costs"
+        return "review_error_priors" if low else "hold_error_priors"
+
+    weight_cells = [(dim, value, bucket)
+                    for dim in ("surface", "layout", "offer_kind")
+                    for value, bucket in dim_cells(dim)]
     for kind, target in (("ranking_weight", "ranking.json"),
                          ("error_cost", "error-costs"),
                          ("error_prior", "error-priors")):
-        if artifact_missing:
-            st, dr = "insufficient_evidence", None
-        else:
-            st, dr = eval_status()
-        proposals.append(entry(
-            kind, target, st, dr, None, "eval_top1_acc",
-            "maintainer ruling after held-out comparison", "#456/#464"))
+        if not weight_cells:
+            if artifact_missing or not eval_present:
+                st, dr = "insufficient_evidence", None
+            elif not meets:
+                st, dr = "insufficient_sample", None
+            else:
+                st, dr = "proposed", eval_direction(kind)
+            proposals.append(entry(
+                kind, target, st, dr, None, "eval_top1_acc",
+                "maintainer ruling after held-out comparison", "#456/#464"))
+            continue
+        for dim, value, bucket in weight_cells:
+            cell_meets = _cell_meets(bucket)
+            if artifact_missing or not eval_present:
+                st, dr = "insufficient_evidence", None
+            elif not cell_meets:
+                st, dr = "insufficient_sample", None
+            else:
+                st, dr = "proposed", eval_direction(kind)
+            cell_ev = _cell_evidence(report, "all", dim, value, bucket,
+                                     eval_summaries)
+            proposals.append(entry(
+                kind, target, st, dr, None, "eval_top1_acc",
+                "maintainer ruling after held-out comparison", "#456/#464",
+                sample_size=bucket["decided"], entry_ev=cell_ev,
+                entry_meets=cell_meets))
 
-    if artifact_missing or report["feature_stats"]["fm_bits"]["key_recency"] == 0:
-        cal_st, cal_dir = "insufficient_evidence", None
-    elif not meets:
-        cal_st, cal_dir = "insufficient_sample", None
-    else:
-        cal_st, cal_dir = "proposed", "measure_formula_offline_first"
+    feature_recency = report["feature_stats"]["fm_bits"]["key_recency"] > 0
+    formula_cells = [(dim, value, bucket)
+                     for dim in ("surface", "offer_kind", "error_cause")
+                     for value, bucket in dim_cells(dim)]
     for kind, target in (("calibration_formula", "calibration"),
                          ("key_recency_formula", "key-recency")):
-        proposals.append(entry(
-            kind, target, cal_st, cal_dir, None, "accepted_precision",
-            "formula adoption and implementation location ruling", "#456/#468",
-            entry_ev=ev))
+        if not formula_cells:
+            if artifact_missing or not feature_recency:
+                st, dr = "insufficient_evidence", None
+            elif not meets:
+                st, dr = "insufficient_sample", None
+            else:
+                st, dr = "proposed", "measure_formula_offline_first"
+            proposals.append(entry(
+                kind, target, st, dr, None, "accepted_precision",
+                "formula adoption and implementation location ruling",
+                "#456/#468"))
+            continue
+        for dim, value, bucket in formula_cells:
+            cell_meets = _cell_meets(bucket)
+            if artifact_missing or not feature_recency:
+                st, dr = "insufficient_evidence", None
+            elif not cell_meets:
+                st, dr = "insufficient_sample", None
+            else:
+                st, dr = "proposed", "measure_formula_offline_first"
+            cell_ev = _cell_evidence(report, "all", dim, value, bucket,
+                                     eval_summaries)
+            proposals.append(entry(
+                kind, target, st, dr, None, "accepted_precision",
+                "formula adoption and implementation location ruling",
+                "#456/#468", sample_size=bucket["decided"], entry_ev=cell_ev,
+                entry_meets=cell_meets))
 
     if later["decided"] == 0:
         rb_st, rb_dr = "insufficient_evidence", None
@@ -1136,6 +1303,7 @@ def build_proposals(report, eval_summaries, inputs):
         rb_dr = ("tighten_rollback_limits" if lp is not None and lp < 0.5
                  else "keep_rollback_off_until_later_slice")
     rb_ev = _proposal_evidence(report, "later")
+    _attach_eval_evidence(rb_ev, eval_summaries)
     proposals.append(entry(
         "rollback_threshold", "rollback-policy", rb_st, rb_dr, "off",
         "later_accepted_precision",
@@ -1144,6 +1312,7 @@ def build_proposals(report, eval_summaries, inputs):
         entry_meets=later["decided"] >= MIN_DECIDED and later["selected"] >= MIN_SELECTED))
 
     fe_ev = _proposal_evidence(report)
+    _attach_eval_evidence(fe_ev, eval_summaries)
     fe_status = "proposed" if rounds["shown"] > 0 else "insufficient_evidence"
     proposals.append(entry(
         "frontend_surface", "frontend-surface", fe_status,
@@ -1160,7 +1329,6 @@ def build_proposals(report, eval_summaries, inputs):
         "proposals": proposals,
     }
 
-
 def _file_digest(path):
     p = pathlib.Path(path)
     try:
@@ -1168,7 +1336,7 @@ def _file_digest(path):
     except FileNotFoundError as exc:
         raise ValueError(f"input file is missing: role file {p.name}") from exc
     except OSError as exc:
-        raise ValueError(f"input file is unreadable: {exc}") from exc
+        raise ValueError(f"input file `{p.name}` is unreadable") from exc
     return data
 
 
@@ -1319,9 +1487,28 @@ def selfcheck():
     if vec_report["records"]["valid"] != len(vec["cases"]):
         problems.append(f"vector ring valid={vec_report['records']['valid']} "
                         f"!= {len(vec['cases'])}")
-    for field in ("fq", "mr", "cx", "ec", "kf", "kr", "sc"):
-        if field not in vec_report["feature_stats"]["feature_values"]:
+    feature_bits = {
+        "fq": 0x0001, "mr": 0x0002, "cx": 0x0004, "ec": 0x0008,
+        "kf": 0x0010, "kr": 0x0020, "sc": None,
+    }
+    vec_inputs = [c["input"] for c in vec["cases"]]
+    for field, bit in feature_bits.items():
+        q = vec_report["feature_stats"]["feature_values"].get(field)
+        if q is None:
             problems.append(f"feature_values missing {field}")
+            continue
+        vals = [i[field] for i in vec_inputs
+                if bit is None or (i["fm"] & bit)]
+        if q["count"] != len(vals):
+            problems.append(f"feature_values {field} count {q['count']} != {len(vals)}")
+        if vals and (q.get("min") != min(vals) or q.get("max") != max(vals)):
+            problems.append(f"feature_values {field} min/max {q}")
+        if q.get("canonical_zero") != sum(1 for i in vec_inputs if i[field] == 0):
+            problems.append(f"feature_values {field} canonical_zero {q.get('canonical_zero')}")
+        if q.get("sentinel") != sum(1 for i in vec_inputs if i[field] == S.UINT32_MAX):
+            problems.append(f"feature_values {field} sentinel {q.get('sentinel')}")
+    if vec_report["feature_stats"].get("formula_status") != "open":
+        problems.append("feature_stats formula_status not open")
     if vec_report["feature_stats"]["kh_present"] != 5:
         problems.append(f"kh_present {vec_report['feature_stats']['kh_present']} != 5")
     if vec_report["feature_stats"]["fm_bits"]["key_recency"] < 1:
@@ -1348,7 +1535,7 @@ def selfcheck():
         dict(seq=9, sid=7, oc="pending", dt=S.UINT64_MAX),
         dict(seq=10, sid=8, shown=0, oc="not-shown", dt=0),
         dict(seq=11, sid=9, oc="pending", dt=S.UINT64_MAX,
-             wt=1_000_000_000_000),
+             wt=1_997_768_000_000),
         dict(seq=12, sid=10, on=2, rk=0, oc="kept", dt=100, sd=50,
              ok="typo", cause="doubling", eu="key", ei=0, ep="start", ew=1, ed=2),
         dict(seq=13, sid=10, on=2, rk=1, oc="not-chosen", dt=60,
@@ -1437,9 +1624,18 @@ def selfcheck():
     if report["time_split"]["earlier"]["records"] + \
             report["time_split"]["later"]["records"] != report["records"]["valid"]:
         problems.append("time split does not partition records")
-    if report["time_split"]["records_excluded_from_ingest"] is None or \
-            report["time_split"]["rounds_excluded_from_ingest"] is None:
-        problems.append("unbound time split exclusion missing")
+    if report["time_split"]["earlier"]["records"] != 13 or \
+            report["time_split"]["later"]["records"] != 1:
+        problems.append(f"time split record counts {report['time_split']['earlier']['records']}/"
+                        f"{report['time_split']['later']['records']}")
+    if report["time_split"]["earlier"]["rounds_shown"] != 8 or \
+            report["time_split"]["later"]["rounds_shown"] != 0:
+        problems.append("time split round counts")
+    if report["time_split"]["records_excluded_from_ingest"] != 1 or \
+            report["time_split"]["rounds_excluded_from_ingest"] != 0:
+        problems.append(f"unbound time split exclusion "
+                        f"{report['time_split']['records_excluded_from_ingest']}/"
+                        f"{report['time_split']['rounds_excluded_from_ingest']}")
     if report["identity_ambiguous"]:
         problems.append("valid run config marked ambiguous")
     if report["ingest_controlled"] is not True:
@@ -1462,6 +1658,13 @@ def selfcheck():
 
     meta = make_meta(img_bytes, report)
     problems += _validate_outputs(report, meta)
+    if meta["input_sha256"] != hashlib.sha256(img_bytes).hexdigest() or \
+            meta["input_bytes"] != len(img_bytes):
+        problems.append("meta legacy ring digest mismatch")
+    if meta["inputs"] != [{"role": "ring", "index": 0,
+                           "sha256": hashlib.sha256(img_bytes).hexdigest(),
+                           "bytes": len(img_bytes)}]:
+        problems.append("meta ring input digest mismatch")
     meta2 = make_meta(img_bytes, analyze_ring_bytes(
         img_bytes, split_cutoff_wt=split, ingest_binding="unbound",
         run_meta={"provided": True, "run_label": "selfcheck",
@@ -1574,9 +1777,10 @@ def selfcheck():
         kf.write(json.dumps({"meta": {"started": session, "layout": "sin3-p2-basic",
                                        "platform": "win32", "dialect": "win32",
                                        "data": "x"}}) + "\n")
-        kf.write(json.dumps({"in": {"base": 0x6b, "mods": 0}, "commit": "",
-                             "preedit": "", "consumed": True, "mode": "hangul",
-                             "t": 100}) + "\n")
+        raw_key_line = json.dumps({"in": {"base": 0x6b, "mods": 0},
+                                   "commit": "", "preedit": "",
+                                   "consumed": True, "mode": "hangul", "t": 100})
+        kf.write(raw_key_line + "\n")
         # pre-#359 release echo (no mode, no output, consumed false)
         kf.write(json.dumps({"in": {"base": 0x6b, "mods": 0}, "commit": "",
                              "preedit": "", "consumed": False, "t": 110}) + "\n")
@@ -1613,8 +1817,15 @@ def selfcheck():
         problems.append("key log events")
     if kl["missing_started"] != 1 or kl["missing_t"] != 0:
         problems.append(f"key log missing {kl['missing_started']}/{kl['missing_t']}")
-    if kl["matched"] != 1 or kl["matched_rounds"] < 1:
+    if kl["matched"] != 1 or kl["matched_rounds"] != 8:
         problems.append(f"key log matched {kl['matched']}/{kl['matched_rounds']}")
+    expect_by_outcome = {
+        "selected": 3, "kept": 2, "backspace_undone": 1,
+        "dismissed": 2, "retyped": 1, "mode_switched": 1,
+        "unknown": 1, "ambiguous": 0,
+    }
+    if kl["matched_rounds_by_outcome"] != expect_by_outcome:
+        problems.append(f"matched_rounds_by_outcome {kl['matched_rounds_by_outcome']}")
     if join_report["coverage"]["sessions_missing_started"] != 1:
         problems.append("coverage missing_started")
     # missing t in a slot with started present
@@ -1645,9 +1856,10 @@ def selfcheck():
         return (f"t_us={t} total_us={total} handler_us={handler} "
                 f"drain_us={drain} refresh_us={refresh} record_us={record} "
                 f"mode={mode} shown={shown} reason={reason}")
+    raw_tsf_line = lat_line(1, 30, 10, 20, "native", 1, 0)
     with tempfile.NamedTemporaryFile("w", suffix=".log", delete=False,
                                      encoding="ascii") as tf:
-        tf.write(lat_line(1, 30, 10, 20, "native", 1, 0) + "\n")
+        tf.write(raw_tsf_line + "\n")
         tf.write(lat_line(2, 25, 5, 20, "interim", 1, 0) + "\n")
         tf.write("cap=1\n")
         tpath = tf.name
@@ -1665,6 +1877,9 @@ def selfcheck():
         problems.append("tsf per-log verbatim shape")
     if "quantiles" in tsf["aggregate"]["modes"]["native"]:
         problems.append("tsf aggregate carries merged quantiles")
+    if tsf["aggregate"]["modes"]["native"]["reasons"] != {0: 1, 2: 1} or \
+            tsf["aggregate"]["modes"]["interim"]["reasons"] != {0: 1}:
+        problems.append(f"tsf aggregate reasons {tsf['aggregate']['modes']}")
     for p in (tpath, tpath2):
         try:
             pathlib.Path(p).unlink()
@@ -1701,6 +1916,14 @@ def selfcheck():
         run_meta=rm_badcount))
     if not r_bad["identity_ambiguous"]:
         problems.append("session_count mismatch not ambiguous")
+    for field, value in (("provider", "unknown"), ("arm", "unknown")):
+        rm_unknown = dict(rm_omitted)
+        rm_unknown[field] = value
+        r_unknown = _strip_split_method(analyze_ring_bytes(
+            img_bytes, split_cutoff_wt=split, ingest_binding="unbound",
+            run_meta=rm_unknown))
+        if not r_unknown["identity_ambiguous"]:
+            problems.append(f"{field}={value} not ambiguous")
     for bad in (
         {"unknown_key": 1},
         {"setup": "C:/path/to/setup"},
@@ -1751,17 +1974,57 @@ def selfcheck():
                 if p["target_kind"] == "show_policy"]
     if not show_big or any(p["status"] != "proposed" for p in show_big):
         problems.append("sufficient sample show_policy not proposed")
+    if show_big and not any(p["evidence"]["kind"] == "completion"
+                            for p in show_big):
+        problems.append("show_policy lacks per-kind cell evidence")
+    guard_big = [p for p in prop_big["proposals"]
+                 if p["target_kind"] == "guard"]
+    if not guard_big or any(p["status"] != "proposed" for p in guard_big):
+        problems.append("guard proposals with held-out+live sample not proposed")
+    weight_big = [p for p in prop_big["proposals"]
+                  if p["target_kind"] in ("ranking_weight", "error_cost",
+                                          "error_prior")]
+    if not weight_big or not any(p["evidence"]["surface"] == "physical"
+                                 for p in weight_big):
+        problems.append("weight/error proposals lack per-surface evidence")
+    if any(p["status"] != "insufficient_evidence" for p in weight_big):
+        problems.append("weight/error proposals without artifact not insufficient_evidence")
     if "candidate_set_sha256" in json.dumps(prop_big):
         problems.append("candidate_set_sha256 leaked into proposals")
-    # invalid eval results rejected (queries / unknown field)
-    for bad in ({"profile": "live", "queries": []},
-                {"profile": "live", "other": 1},
-                {"profile": "live", "candidate_set_sha256": "abc"}):
+    # invalid eval results rejected (queries / unknown field / leaks / types)
+    for bad in (
+        {"profile": "live", "queries": []},
+        {"profile": "live", "other": 1},
+        {"profile": "live", "candidate_set_sha256": "abc"},
+        {"profile": "RAW_LEAK_WORD", "layout": "dubeolsik",
+         "surface": "onscreen", "ranker": "live",
+         "metrics": {"total": 1, "suggested": 1, "top1_acc": 1.0}},
+        {"profile": "live", "layout": "C:/private/path",
+         "surface": "onscreen", "ranker": "live",
+         "metrics": {"total": 1, "suggested": 1, "top1_acc": 1.0}},
+        {"profile": "live", "layout": "dubeolsik",
+         "surface": "onscreen", "ranker": "live",
+         "metrics": {"total": 1, "suggested": 1, "top1_acc": "text"}},
+    ):
         try:
             S.validate_eval_result(bad)
             problems.append(f"invalid eval result accepted: {bad}")
         except ValueError:
             pass
+    # proposal evidence value types and nested options are validated
+    import copy
+    bad_prop = copy.deepcopy(prop_big)
+    for entry in bad_prop["proposals"]:
+        em = entry["evidence"]["counts"]["eval_metrics"]
+        if em:
+            em[0]["profile"] = "RAW_LEAK_WORD"
+            break
+    if not S.check_proposals(bad_prop):
+        problems.append("invalid proposal eval profile accepted")
+    bad_prop2 = copy.deepcopy(prop_big)
+    bad_prop2["proposals"][0]["evidence"]["run_config"]["options"]["option_source"] = "bogus"
+    if not S.check_proposals(bad_prop2):
+        problems.append("invalid nested proposal option accepted")
 
     # --- allowlist/digest/privacy scans over report/meta/proposals/stdout ----
     for label, obj, kind in (("report", report, "report"),
@@ -1776,7 +2039,20 @@ def selfcheck():
         blobs, words=words, session_ids=[session],
         paths=["/tmp/x", kpath if False else "/nonexistent/hunmin-ring"],
         key_id=kid.hex(), key_hex=key.hex(),
+        raw_lines=[raw_tsf_line, raw_key_line],
         candidate_set_sha256="a" * 64)
+    # negative digest scans: embedded 64-hex and disallowed paths are caught
+    if not S.digest_problems("report", {"x": "prefix" + "a" * 64}):
+        problems.append("embedded 64-hex digest not caught")
+    if not S.digest_problems("meta", {"run_config": {
+            "artifact_sha256": "x" + "a" * 64}}):
+        problems.append("malformed digest at allowed path not caught")
+    if S.digest_problems("meta", {"run_config": {
+            "artifact_sha256": "a" * 64, "state_sha256": None}}):
+        problems.append("allowed meta digest location rejected")
+    if not S.privacy_problems(["prefix" + "a" * 64],
+                              candidate_set_sha256="a" * 64):
+        problems.append("embedded candidate_set_sha256 not caught")
     # 64-hex appears only in the exact digest locations
     for label, obj, kind in (("report", report, "report"),
                              ("meta", meta, "meta"),
@@ -1806,15 +2082,16 @@ def selfcheck():
             "switch": "on", "ingest_binding": "unbound", "arm": "on",
             "provider": "absent"}), encoding="utf-8")
         kl_path = root / "key.jsonl"
+        raw_cli_key_line = json.dumps({"in": {"base": 0x6b, "mods": 0},
+                                       "consumed": True, "mode": "hangul",
+                                       "t": 100, "commit": "",
+                                       "preedit": ""})
         kl_path.write_text(json.dumps({"meta": {"started": session,
                                                 "layout": "sin3-p2-basic",
                                                 "platform": "win32",
                                                 "dialect": "win32",
                                                 "data": "x"}}) + "\n" +
-                           json.dumps({"in": {"base": 0x6b, "mods": 0},
-                                       "consumed": True, "mode": "hangul",
-                                       "t": 100, "commit": "",
-                                       "preedit": ""}) + "\n",
+                           raw_cli_key_line + "\n",
                            encoding="utf-8")
         tsf_path = root / "lat.log"
         tsf_path.write_text(lat_line(1, 30, 10, 20, "native", 1, 0) + "\n",
@@ -1874,6 +2151,7 @@ def selfcheck():
             paths=[str(root), str(ring_path), str(kl_path), str(tsf_path),
                    str(eval_path), str(run_meta_path)],
             key_id=kid.hex(), key_hex=key.hex(),
+            raw_lines=[raw_tsf_line, raw_key_line, raw_cli_key_line],
             candidate_set_sha256="a" * 64)
         # human-readable stdout is the same no-text surface
         hbuf = io.StringIO()
@@ -1884,7 +2162,8 @@ def selfcheck():
         problems += S.privacy_problems(
             [hbuf.getvalue()], words=words, session_ids=[session],
             paths=[str(root), str(ring_path)], key_id=kid.hex(),
-            key_hex=key.hex())
+            key_hex=key.hex(),
+            raw_lines=[raw_tsf_line, raw_key_line, raw_cli_key_line])
         # missing / zero-byte / wrong-size rings exit nonzero and write no report
         bad_out = root / "bad-out"
         for label, contents in (("missing", None), ("zero", b""),
@@ -1915,6 +2194,23 @@ def selfcheck():
                 problems.append("eval-result with queries accepted")
         if (bad_out / "report.json").exists():
             problems.append("invalid inputs wrote a report")
+        # valid zero-record ring exits 0 and writes a zero-count report
+        zero_path = root / "zero-ring"
+        zero_path.write_bytes(zero_img)
+        zero_out = root / "zero-out"
+        with contextlib.redirect_stdout(io.StringIO()):
+            rz = main(["suggestion-record.py", "--ring", str(zero_path),
+                       "--out", str(zero_out), "--json"])
+        if rz != 0 or not (zero_out / "report.json").is_file() or \
+                not (zero_out / "meta.json").is_file():
+            problems.append("zero-record CLI exit/report")
+        else:
+            zrep = json.loads((zero_out / "report.json").read_text(encoding="utf-8"))
+            zmeta = json.loads((zero_out / "meta.json").read_text(encoding="utf-8"))
+            if zrep["records"]["valid"] != 0 or zrep["rounds"]["shown"] != 0:
+                problems.append("zero-record CLI counts")
+            problems += [f"zero CLI report: {p}" for p in S.check_report(zrep)]
+            problems += [f"zero CLI meta: {p}" for p in S.check_meta(zmeta)]
 
     if problems:
         for p in problems:
