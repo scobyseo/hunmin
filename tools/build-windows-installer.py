@@ -240,9 +240,11 @@ def main():
     print("== 5/7 stage ==")
     STAGE.mkdir(parents=True, exist_ok=True)
     shutil.copy2(str(tip_dll), str(STAGE / "hunmin-tsf.dll"))
-    # B11 gate: candidate data is not packaged until the licence ruling.
-    shutil.copytree(str(ROOT / "libhunmin" / "data"), str(STAGE / "data"), dirs_exist_ok=True,
-                    ignore=shutil.ignore_patterns("candidate"))
+    # Candidate data is packaged when committed under libhunmin/data/candidate
+    # with its LICENSE.md/meta.json attribution and terms (AI Hub part of B11
+    # resolved by the 2026-12-21 ruling, DESIGN-CANDIDATE-MODEL.md §4.1; raw
+    # originals must not be redistributed). Absent artifact -> nothing packaged.
+    shutil.copytree(str(ROOT / "libhunmin" / "data"), str(STAGE / "data"), dirs_exist_ok=True)
 
     # --- Step 6: Inno Setup compile ------------------------------------
     print("== 6/7 Inno Setup compile ==")

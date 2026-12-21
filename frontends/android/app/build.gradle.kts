@@ -167,9 +167,12 @@ tasks.matching { it.name.matches(Regex("compile.*Kotlin")) }.configureEach {
 val syncHunminDataInstaller by tasks.registering(Sync::class) {
     from(rootProject.file("../../libhunmin/data")) {
         exclude("krdict/**")
-        // B11 licence/AI-Hub gate: candidate data is not packaged until the
-        // maintainer records the licence/provenance ruling.
-        exclude("candidate/**")
+        // Candidate data (when committed under libhunmin/data/candidate with
+        // its LICENSE.md/meta.json attribution and terms) is packaged like the
+        // rest of the data: the AI Hub part of B11 is resolved by the
+        // maintainer ruling of 2026-12-21 (docs/DESIGN-CANDIDATE-MODEL.md
+        // §4.1: derived data distributable with source attribution, raw
+        // originals not). With the artifact absent this sync stages none.
     }
     into(layout.projectDirectory.dir("src/main/assets/data"))
 }

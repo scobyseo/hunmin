@@ -1,6 +1,6 @@
 # DESIGN-TSF-CANDIDATE — TSF physical-keyboard candidate suggestions (FE24, FE25, #461)
 
-Status: **design at revision 3 for issue #461, implemented (FE24/FE25 TSF); the shared prerequisites (`PREREQ-core-fe25-accessors`, `PREREQ-fe25-schema`, shared display options, timestamped writer API, offer→suggestion rename) merged in master at 372cf4f / #467. Open gates: frontend live-key/engine-sink wiring for the shared #468 ingest sink/personal-provider contracts merged in master #474, ring cadence (#428/#464), nightly flagged-ON tier-F1 CI (`PREREQ-flagged-tier-f1`), B11 candidate-data licence/AI-Hub packaging, and live/device measurement.** No requirement text or ruling is changed here. Designs the Windows TSF half of FE24 (shared candidate model for word completion and typo correction, presented by every frontend) and its FE25 record production (`docs/SPEC-FRONTEND.md`). Engine model/API: `docs/DESIGN-CANDIDATE-MODEL.md` (#456); record schema/writer/ring/opt-in: `docs/DESIGN-SUGGESTION-RECORD.md` (#428); TSF seams: `frontends/tsf/src/tsf.h`.
+Status: **design at revision 3 for issue #461, implemented (FE24/FE25 TSF); the shared prerequisites (`PREREQ-core-fe25-accessors`, `PREREQ-fe25-schema`, shared display options, timestamped writer API, offer→suggestion rename) merged in master at 372cf4f / #467. Open gates: frontend live-key/engine-sink wiring for the shared #468 ingest sink/personal-provider contracts merged in master #474, ring cadence (#428/#464), nightly flagged-ON tier-F1 CI (`PREREQ-flagged-tier-f1`), and live/device measurement; the AI Hub part of B11 was resolved by the maintainer ruling of 2026-12-21 (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1: derived candidate data distributable with source attribution, raw originals not; the artifact is not yet built or committed).** No requirement text or ruling is changed here. Designs the Windows TSF half of FE24 (shared candidate model for word completion and typo correction, presented by every frontend) and its FE25 record production (`docs/SPEC-FRONTEND.md`). Engine model/API: `docs/DESIGN-CANDIDATE-MODEL.md` (#456); record schema/writer/ring/opt-in: `docs/DESIGN-SUGGESTION-RECORD.md` (#428); TSF seams: `frontends/tsf/src/tsf.h`.
 
 Ids at first use: FE2 = one key rule in the engine; FE3 = no frontend word buffer; FE4 = one delivery
 per word at a boundary; FE5 = commit unit (`word` or `syllable`); FE14 = data terms travel with the
@@ -78,7 +78,7 @@ dependencies below (`PREREQ-ring-cadence`, `PREREQ-ingest-provider`, `PREREQ-sin
 | choose | `candidate_choose` first, then `Delivery::ApplyChosenCandidate` returning a three-state `CandidateDeliveryResult` (accepted-now / queued / refused), replacing the held span (including empty) **without** `ComposeReset`/`commit_word` | reset after choose wipes the context ring `candidate_choose` updated; a two-state accepted/refused signature cannot express deferred interim acceptance and would settle `kept` before the posted drain confirms it |
 | policy | engine options including the shared display options (`candidate_shown_max` default 1, 1..8; `candidate_show_exact` default 0, i.e. hide exact typed entry); engine `candidate_max` kept at 5 (or `max(5, display_max)` up to 8); provisional 250 milli margin; tap-only accept (`candidate_select_key=0`); never auto-apply | hardcoded one-row display needs code changes for a #308 N>1 ruling; showing the exact typed word records a suggestion for unchanged text; margin does not require `candidate_max>=2` in merged `candidate.c` (pre-truncation margin) |
 | record | shared C writer via `suggestion_hook` under `HUNMIN_SUGGESTION_RECORD`; TSF supplies fields/times and settles every round with explicit settle calls where `kept` is not intended | relying on `round_boundary(NULL)`/`session_end` marks selected pending `kept`; a TSF-local record duplicates #428 |
-| data | candidate files only in an out-of-tree/staged copy of full `libhunmin/data` minus `candidate` plus the candidate dir; missing data fails closed | layouts+compose alone omits Hanja/autoswitch data; bundling blocked by the B11 licence/AI-Hub gate |
+| data | candidate files in a staged copy of full `libhunmin/data`; when the committed `candidate/` artifact is present it is staged with its `LICENSE.md`/`meta.json` attribution, tests still run against the synthetic fixture; missing data fails closed | layouts+compose alone omits Hanja/autoswitch data; raw AI Hub originals stay out, derived candidate data with source attribution is distributable (maintainer ruling 2026-12-21, `docs/DESIGN-CANDIDATE-MODEL.md` §4.1) |
 
 ## 2. Presentation and coexistence
 
@@ -469,24 +469,27 @@ as PREREQ-ring-cadence, not changed in TSF. `on=1` does not reduce records per m
 
 ## 6. Candidate data and lexicon loading
 
-The artifact is licence-gated (B11, `docs/DESIGN-CANDIDATE-MODEL.md` §4.1): no file is committed
-under `libhunmin/data/candidate/`, installed by CMake, packaged by the Windows installer or staged
-beside the DLL (existing TSF post-build/installer steps remove `data/candidate`; FE14 terms travel
+The AI Hub part of B11 is resolved by the maintainer ruling of 2026-12-21
+(`docs/DESIGN-CANDIDATE-MODEL.md` §4.1): with source attribution, derivative candidate data may be
+committed, installed, packaged and staged, while raw originals must not be redistributed; the
+artifact is not yet built or committed. CMake install, the Windows installer and the TSF post-build
+staging include `data/candidate` only when that committed artifact is present (FE14 terms travel
 with the data). The engine searches `<data dir>/candidate/lexicon.bin` via `hm_data_dirs`. TSF13
 means one data directory wins (`HUNMIN_DATA_DIR`, else `<module>\data`, else checkout climb); no
 additive chain.
 
-**Staging rule:** always stage a copy of the full `libhunmin/data` tree with `candidate/` removed,
-then add the candidate directory under that same data dir (single directory, TSF13). Staging only
-`layouts/`+`compose/` is insufficient: tier-F1 Hanja coexistence needs `hanja/`/`krdict/` and live
-typing/autoswitch needs `modes/`/English data. For live measurement with public data built by
-`tools/build-candidate-lexicon.py` (public sources and recorded licence only), the operator stages
-that out-of-tree combined directory, sets `HUNMIN_DATA_DIR` for the measured host process, and
-removes it afterwards. For tier-F1 tests the setup builds a temporary combined directory from the
-repository data minus candidate plus the synthetic fixture at
-`libhunmin/tests/fixtures/candidate/candidate/`. Missing, unreadable, malformed or newer data, an
-unserved layout, or no composing key makes `prepare`/`refresh` return 0: no popup, no suggestion record,
-composition unchanged (fail-closed).
+**Staging rule:** stage a copy of the full `libhunmin/data` tree, then ensure the candidate
+directory under that same data dir is the one under test (single directory, TSF13): the committed
+`candidate/` when present for installed/packaged use, or the synthetic fixture at
+`libhunmin/tests/fixtures/candidate/candidate/` for tests; an out-of-tree artifact built by
+`tools/build-candidate-lexicon.py` (public sources and recorded attribution only) for live
+measurement. Staging only `layouts/`+`compose/` is insufficient: tier-F1 Hanja coexistence needs
+`hanja/`/`krdict/` and live typing/autoswitch needs `modes/`/English data. For live measurement the
+operator stages the combined directory from the public artifact, sets `HUNMIN_DATA_DIR` for the
+measured host process, and removes it afterwards; raw corpora/sentences/personal text never enter
+the repository or package. Missing, unreadable, malformed or newer data, an unserved layout, or no
+composing key makes `prepare`/`refresh` return 0: no popup, no suggestion record, composition
+unchanged (fail-closed).
 
 ## 7. Tests, build and live measurement
 
@@ -646,9 +649,12 @@ the live round.
   TSF records are FE25-complete for the engine's radius-1 classes; only an out-of-range position the
   schema still cannot represent uses the lossy `cause=unknown, eu=none` fallback with a diagnostic
   counter. No blocking shared prerequisite remains.
-- **B11 licence/AI-Hub provenance:** no candidate artifact may be committed, installed or packaged
-  until the maintainer rules; live measurement needs a separately staged full-data-plus-candidate
-  directory from public sources with recorded licence; no restricted data in reports/tests.
+- **B11 licence/AI-Hub provenance (AI Hub part resolved 2026-12-21):** the maintainer ruling
+  (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1) permits derived candidate data to be committed,
+  installed and packaged with source attribution; raw original AI Hub data/corpora must not be
+  redistributed, and no restricted/personal data enters reports/tests. The artifact itself is not
+  yet built or committed; live measurement uses a separately staged full-data-plus-candidate
+  directory from public sources with recorded attribution/terms in its `LICENSE.md`/`meta.json`.
 - **#308 policy:** one-candidate default, 250 milli marginal proposal, tap-only acceptance,
   `candidate_show_exact=0` (hide-exact) default, thresholds, accept key and any settings row are provisional/unruled;
   the #339 one-owner priority API remains open.

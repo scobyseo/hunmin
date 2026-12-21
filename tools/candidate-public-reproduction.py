@@ -2,8 +2,12 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """Opt-in public held-out reproduction gate for candidate-eval (#464).
 
-The committed fixture stays synthetic (B11). A real public run is on demand:
-set external paths in the environment and this gate runs baseline-r5-key +
+The committed fixture stays synthetic; public held-out lists and corpora stay
+outside the repository. Derived candidate data may be committed/packaged with
+source attribution (maintainer ruling 2026-12-21, docs/DESIGN-CANDIDATE-MODEL.md
+§4.1), while raw originals must not be redistributed; this gate still takes
+external paths. A real public run is on demand: set external paths in the
+environment and this gate runs baseline-r5-key +
 lexfreq on both layouts with a documented expected JSON carrying source table,
 query totals, per-class/per-prefix denominators and candidate_set_sha256.
 

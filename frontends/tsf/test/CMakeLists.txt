@@ -221,8 +221,9 @@ foreach(tsf_test_exe tsf-trace-emit tsf-test)
     COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${HUNMIN_TSF_REPO_ROOT}/libhunmin/data"
             "$<TARGET_FILE_DIR:${tsf_test_exe}>/data"
-    # B11 licence/AI-Hub gate: candidate data is not staged here either.
-    COMMAND ${CMAKE_COMMAND} -E rm -rf
-            "$<TARGET_FILE_DIR:${tsf_test_exe}>/data/candidate"
+    # Candidate data, when committed with attribution under
+    # libhunmin/data/candidate, is staged like the rest of the data (AI Hub
+    # part of B11 resolved 2026-12-21; raw originals stay out). The synthetic
+    # fixture tests copy their own candidate directory into a temp data root.
     COMMENT "Staging libhunmin/data next to ${tsf_test_exe}")
 endforeach()

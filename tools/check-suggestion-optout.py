@@ -4,10 +4,12 @@
 data is absent from flagged build/APK outputs (FE25-INGEST-VERIFY / #468).
 
 Default build (`HUNMIN_SUGGESTION_RECORD=OFF`): markers must not appear in any
-default binary, Android main class or APK, and no candidate data assets may be
-embedded. The flagged build (`HUNMIN_SUGGESTION_RECORD=ON`) is allowed to carry
-those markers, but its build/APK outputs must contain no personal data files
-(keys/rings/state snapshots/locks) and no candidate data assets.
+default binary, Android main class or APK. The flagged build
+(`HUNMIN_SUGGESTION_RECORD=ON`) is allowed to carry those markers, but its
+build/APK outputs must contain no personal data files
+(keys/rings/state snapshots/locks). Candidate data assets (public lexicon and
+models) are not personal data: when a committed artifact with LICENSE.md/meta
+attribution exists they may be packaged (AI Hub part of B11 resolved 2026-12-21).
 
     tools/check-suggestion-optout.py --build-dir build \
         --android-classes app/build/tmp/kotlin-classes/debug \
@@ -86,10 +88,6 @@ def scan_flagged_build(path: pathlib.Path, problems: list[str]) -> int:
             continue
         if personal_name(p.name):
             problems.append(f"{p}: personal suggestion data staged in flagged build output")
-        norm = p.as_posix()
-        if norm.endswith(("candidate/lexicon.bin", "candidate/meta.json",
-                          "candidate/ranking.json")):
-            problems.append(f"{p}: candidate data asset staged in flagged build output")
         count += 1
     print(f"ok  : flagged build {path} scanned for staged personal data ({count} file(s))")
     return count
@@ -104,9 +102,6 @@ def scan_flagged_apk_dir(adir: pathlib.Path, problems: list[str]) -> int:
         try:
             with zipfile.ZipFile(apk) as zf:
                 for name in zf.namelist():
-                    if (name.startswith("assets/data/candidate/") or
-                            "/candidate/" in name):
-                        problems.append(f"{apk.name}: contains candidate data asset {name}")
                     if personal_name(name):
                         problems.append(f"{apk.name}: embeds personal suggestion data {name}")
         except zipfile.BadZipFile:
@@ -167,9 +162,6 @@ def main(argv=None):
                             if name.endswith(".dex") or name.endswith(".so"):
                                 scan_bytes(f"{apk.name}:{name}", zf.read(name), problems)
                                 scanned += 1
-                            if (name.startswith("assets/data/candidate/") or
-                                    "/candidate/" in name):
-                                problems.append(f"{apk.name}: contains candidate data asset {name}")
                 except zipfile.BadZipFile:
                     problems.append(f"{apk.name}: not a zip APK")
     if args.android_classes or args.android_apk_dir:

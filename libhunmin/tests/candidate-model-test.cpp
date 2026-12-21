@@ -5,9 +5,11 @@
  *
  * candidate-model-test.cpp - tier A for FE24 shared candidate model (#456).
  *
- * The fixture is synthetic and lives outside libhunmin/data/candidate/ (B11:
- * no restricted artifact is committed). It is passed as a second search dir to
- * hunmin_ctx_new, the same out-of-tree mechanism the design specifies.
+ * The fixture is synthetic and lives outside libhunmin/data/candidate/
+ * (derived candidate data may be committed there with LICENSE.md/meta.json
+ * attribution under the 2026-12-21 AI Hub ruling; this test pins the synthetic
+ * fixture). It is passed as a second search dir to hunmin_ctx_new, the same
+ * out-of-tree mechanism the design specifies.
  */
 #include <gtest/gtest.h>
 

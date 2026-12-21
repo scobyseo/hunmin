@@ -210,10 +210,10 @@ add_custom_command(TARGET hunmin-tsf POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${CMAKE_CURRENT_SOURCE_DIR}/../../libhunmin/data"
             "$<TARGET_FILE_DIR:hunmin-tsf>/data"
-    # B11 licence/AI-Hub gate: the candidate data directory stays out of the
-    # staged TSF payload until the maintainer records the licence ruling.
-    COMMAND ${CMAKE_COMMAND} -E rm -rf
-            "$<TARGET_FILE_DIR:hunmin-tsf>/data/candidate"
+    # Candidate data is staged when committed under libhunmin/data/candidate
+    # with its LICENSE.md/meta.json attribution and terms (AI Hub part of B11
+    # resolved by the 2026-12-21 ruling, DESIGN-CANDIDATE-MODEL.md §4.1; raw
+    # originals must not be redistributed). Absent artifact -> nothing staged.
     COMMENT "Staging libhunmin/data next to hunmin-tsf.dll")
 
 # Tier F1: the mock-TSF harness (issue #80) drives the adapter above over

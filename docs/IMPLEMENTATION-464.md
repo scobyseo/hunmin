@@ -92,8 +92,9 @@ changed. No public or personal corpus is committed.
 - `tools/candidate-fixture-check.py` checks
   `libhunmin/tests/fixtures/candidate/profile-status.json`: allowed statuses,
   provenance/source table, expected files, hash format when present, and the
-  rule that no committed profile is equality-eligible under B11; it no longer
-  requires a 64-hex hash on every expected file.
+  rule that no committed profile is equality-eligible without a documented
+  external reproduction run; it no longer requires a 64-hex hash on every
+  expected file.
 - `libhunmin/tests/fixtures/candidate/profile-status.json` pins profile/
   ranker/layout statuses (`unverified` legacy dubeolsik snapshot, `partial`
   sin3 R5-2 references, `partial` R1–R4/replay/fixture including the
@@ -118,8 +119,8 @@ changed. No public or personal corpus is committed.
   `docs/REQ-MAP.md` FE24/FE25 pointers/status; FE24 no longer claims a public
   baseline reproduction from committed data (legacy dubeolsik snapshot is
   `unverified`, sin3 only partial R5-2 references, no public profile
-  equality-eligible under B11). `tools/candidate-public-reproduction.py` has
-  the executable bit set in git.
+  equality-eligible without an external documented run).
+  `tools/candidate-public-reproduction.py` has the executable bit set in git.
 
 ## Deviations and decisions recorded
 
@@ -313,8 +314,10 @@ changed. No public or personal corpus is committed.
 ## Pending (not claimed)
 
 - The actual public held-out reproduction run with external documented data
-  and expected files (B11 licence/AI-Hub provenance ruling still open; no
-  public profile is equality-eligible from committed data).
+  and expected files (no public profile is equality-eligible from committed
+  data without it; the AI Hub part of the B11 licence/provenance ruling was
+  resolved 2026-12-21, `docs/DESIGN-CANDIDATE-MODEL.md` §4.1, and the derived
+  candidate artifact is not yet built or committed).
 - Real live TSF installed-build, Android emulator/phone and fcitx5/IBus
   reports (`[person]`/`[device]`); only the synthetic TSF-shaped/Android-shaped
   ring path is asserted by ctest.

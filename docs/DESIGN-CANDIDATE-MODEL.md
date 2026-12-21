@@ -363,7 +363,7 @@ of the round-6 document split (seed 451, proportion 0.2; Round 1 §2 and
 `docs/INTENT-RANKING.md` §3.1): 214,493 entries measured, held-out documents excluded
 and verified by the split rule, no personal text, mail or log read. Public sources and
 stated terms are in `docs/INTENT-RANKING.md` §3.1 (Korean Wikipedia CC BY-SA 4.0/GFDL;
-AI Hub sets training-only approval; National Institute of Korean Language 2003
+AI Hub under the maintainer ruling below; National Institute of Korean Language 2003
 frequency survey KOGL Type 1; tldr CC-BY 4.0; man pages mixed licences; permissive
 code/doc corpora). Only aggregate word and word-context counts are derived; raw
 sentences, bulk corpora and per-source token lists stay outside the repository
@@ -371,31 +371,40 @@ sentences, bulk corpora and per-source token lists stay outside the repository
 `meta.json` records words with no verified canonical sequence (the in-lexicon ceiling
 and OOV figures remain those measured in `docs/CANDIDATE-MODEL.md`).
 
-**Blocking provenance/licence gate (maintainer ruling, not decided here).** Derived
-counts from CC-BY-SA/KOGL sources may carry attribution/ShareAlike conditions, and
-`docs/INTENT-RANKING.md` §3.1 records AI Hub as gated with "login/approval not
-obtained" while the measurement meta points at a local `C:/Workspace/aihub-records-corpus`
-copy; how that copy was obtained and whether aggregate counts derived from it may be
-redistributed is unresolved. Therefore:
+**AI Hub licence/provenance ruling (maintainer, 2026-12-21).** The maintainer
+ruled, exact words:
+
+> "내가 누누히 말하지만, https://aihub.or.kr/intrcn/guid/usagepolicy.do?currMenu=151&topMenu=105 에 따르면, 출처를 밝히면 AI Hub 데이터로 비영리적 연구, 개발에 쓸 수 있고, 이렇게 만들어진 2차 저작물은 배포할 수 있어. 원본을 그대로 배포하면 안될 뿐이야."
+
+Implication recorded for this design: with source attribution, AI Hub data may be
+used for non-profit research and development, and derivative works made from it —
+here the aggregate word/frequency/context counts and the candidate data artifact
+built from them — may be distributed. Only raw original AI Hub data/corpora must
+not be redistributed, committed or packaged. **This resolves the AI Hub part of the
+B11 licence/AI-Hub provenance gate that previously blocked committing, installing or
+packaging `libhunmin/data/candidate/`.** Other conditions remain:
 
 - the artifact is isolated in `libhunmin/data/candidate/` with its own `LICENSE.md`
-  and `meta.json` (FE14), separate from LGPL data;
-- **implementation must not commit, install (`CMake`/`debian/copyright`) or package
-  into Android assets any `libhunmin/data/candidate/` artifact until the maintainer
-  records the licence/AI-Hub provenance ruling**; engine code and tests may run
-  against a small synthetic fixture and an out-of-tree data directory passed to
-  `hunmin_ctx_new` / `hm_data_dirs` (the existing context-directory mechanism), with
-  `refresh` returning 0 when absent;
-- a permissive-only fallback (if any Korean source qualifies) or an explicit
-  no-shipped-data state is selected by that ruling; the builder always takes source
-  paths as arguments and never hardcodes a personal/external path.
+  and `meta.json` (FE14), separate from LGPL data, recording attribution and terms
+  for every source (including CC-BY-SA/KOGL/CC-BY attribution and ShareAlike
+  isolation where applicable);
+- no raw corpora, sentences, per-source token lists or personal text in the
+  repository or packages, and no restricted/personal data; the builder always takes
+  source paths as arguments and never hardcodes a personal/external path;
+- public evaluation equality rules are unchanged (no committed profile becomes
+  equality-eligible without a documented external run carrying source table, query
+  totals/denominators and provenance hash; see §7.3);
+- engine code and tests may still run against a small synthetic fixture and an
+  out-of-tree data directory passed to `hunmin_ctx_new` / `hm_data_dirs` (the
+  existing context-directory mechanism), with `refresh` returning 0 when absent;
+  absence remains a normal fail-closed state.
 
 ### 4.2 Artifact shape
 
 One shared word/frequency/context store plus one key index per layout, so words and
 context counts are not duplicated between `sin3-p2-basic` and `dubeolsik`:
 
-| file (under `libhunmin/data/candidate/`, gated by §4.1) | content | size driver (measured/planned) |
+| file (under `libhunmin/data/candidate/`, terms/provenance per §4.1) | content | size driver (measured/planned) |
 |---|---|---|
 | `lexicon.bin` | header (magic/version/counts); 214,493 word forms as UTF-8 (NFC; engine converts to conjoining-jamo output); uint32 frequency per word; compact sparse M1 word bigram/trigram counts keyed by word id | word text ~2.5 MB, frequencies <1 MB, context a few MB packed (Round-4 JSON 15.8 MB; actual sparse size must be measured and recorded before packaging) |
 | `keys-<layout>.bin` | per served layout (`sin3-p2-basic`, `dubeolsik` initially): sorted canonical token bytes, offsets, word ids; precomputed short-prefix top lists | key bytes ~2.1 MB/layout; offsets/ids and top lists a few MB |
@@ -409,8 +418,8 @@ schema; a generator (`tools/build-candidate-lexicon.py` or an extension of the
 existing lexicon builder) writes deterministically, verifies every key sequence
 through the engine, and writes `meta.json` itself (an artefact without retrievable
 provenance is not evidence). Planned sizes are estimates until the generated artifact
-is measured; Android asset inclusion and any pruned subset follow the licence ruling
-and are not assumed here.
+is measured; Android asset inclusion and any pruned subset follow the attribution and
+terms requirements of §4.1 and are measured when the artifact is built.
 
 ### 4.3 Stored organisation and checks
 
@@ -432,12 +441,15 @@ and are not assumed here.
   with finite weights and bounds in range. `docs/SPEC-SCHEMA.md` is updated by the
   implementation task, not this design. CI/doctor cost is bounded by format/header
   checks and a fixture, not full-inference or full replay of 214k entries.
-- Packaging (only after §4.1): CMake install and `debian/copyright` need a
-  stanza/attribution; the Android installer's data list and asset sync would include
-  the data for on-screen use (today `krdict` is excluded). The artifact carries the
-  shared lexicon and both layout indexes; no personal data or per-person cache. Once
-  the licence/AI-Hub ruling arrives, confirm the `tools/doctor.py` `DATA_DIRS` gate
-  and CI cost with a small fixture before any artifact is added.
+- Packaging: once an artifact exists under `libhunmin/data/candidate/`, CMake
+  install and `debian/copyright` carry the data and a stanza/attribution, and the
+  Android installer's data list and asset sync include the data for on-screen use
+  when present (today `krdict` is excluded). The artifact carries the shared lexicon
+  and both layout indexes; no personal data or per-person cache. The AI Hub
+  licence/provenance question is resolved by the 2026-12-21 ruling in §4.1; before
+  any artifact is added or packaged, confirm the `tools/doctor.py` `DATA_DIRS` gate
+  and CI cost with a small fixture, and record every source's attribution/terms in
+  `LICENSE.md`/`meta.json`.
 
 ## 5. Error-model data per surface and layout
 
@@ -714,13 +726,21 @@ records the shipped artifact's measured sizes.
 1. **#308 show/select policy:** when to show, how many, absolute/margin thresholds and
    the selecting key (including `candidate_select_key` value; default remains none/tap
    only); this design exposes parameters and provisional defaults only.
-2. **Licence, AI Hub provenance and redistribution (implementation gate, §4.1):**
-   whether derived aggregate counts from CC-BY-SA/KOGL/AI-Hub sources may be committed,
-   installed and packaged, under which attribution/ShareAlike or approval terms, how
-   the local AI Hub copy was obtained, and whether the full 214k-entry artifact and
-   context table or a pruned/Android subset ships. Until ruled, no
-   `libhunmin/data/candidate/` artifact is committed, installed or packaged; an
-   out-of-tree directory or permissive-only fallback is used.
+2. **Source attribution/terms and artifact composition (§4.1):** the maintainer's
+   2026-12-21 ruling resolves the AI Hub part of B11: with source attribution, AI Hub
+   data may be used for non-profit research/development and derivative works (the
+   aggregate counts and candidate data artifact) may be distributed; only raw
+   originals must not. Committing, installing and packaging a derived
+   `libhunmin/data/candidate/` artifact with attribution is therefore allowed, but
+   the artifact is not yet built or committed. Still required when it is built:
+   record attribution and terms for every source in `LICENSE.md`/`meta.json`
+   (CC-BY-SA/KOGL/CC-BY attribution and ShareAlike isolation; the recorded caveats —
+   no notice in `kfreq.zip`, and the licence ruling on weights derived from
+   CC-BY-SA sources — stay open as `unverifiable-here`), keep raw
+   corpora/sentences/per-source token lists/personal text out of the repository and
+   packages, and decide the full 214k-entry artifact and context table versus a
+   pruned/Android subset from measured sizes. Public evaluation equality rules are
+   unchanged.
 3. **Boundary-inserted shapes (ㅠ→space, ㅂ→1):** live recovery is not designed or
    promised because the layer treats space/digit as a boundary; a live path needs a
    ruling on FE2/FE4/FE5/FE18 semantics (pre-boundary interception or an undo/
@@ -763,7 +783,7 @@ remains.
 | B8 idle radius-2 API | §1/§2.3/§3.4/§8 remove radius-2 options, guard bit and promises; radius 2 is disabled/out of scope until a separate design defines start/result/cancel; justification recorded. |
 | B9 #428 state seam | §2.2/§5 define the optional `hunmin_candidate_personal_state` provider handle with `set_personal_state`, schema version, recent/personal frequency/recent word ids/key-recency/calibration callbacks and explicit fallback/version/rollback contract; no engine-persisted personal state. |
 | B10 score/reproduction | §6.1 gives exact transforms, error-cost formula, class priors, per-kind weights (M1 for completion, Round-4 D_combined raw seeds for correction including signed values), recent/rare-key handling; §7.3 defines evaluation profiles, separate new-measurement rows for transposition/doubling/rare-key/on-screen grid and live defaults, and the 0.05 pp / identical-set tolerance; fresh measurements required. |
-| B11 licence/AI Hub gate | §4.1 makes no-commit/no-install/no-packaging an explicit implementation gate until the maintainer licence and AI Hub provenance ruling; out-of-tree data directory or permissive-only fallback; §8 lists the decision and provenance question; sizes/Android subset conditional. |
+| B11 licence/AI Hub gate | §4.1 originally made no-commit/no-install/no-packaging an explicit implementation gate until the maintainer licence and AI Hub provenance ruling; the 2026-12-21 maintainer ruling (§4.1) resolves the AI Hub part — derived candidate data may be committed/installed/packaged with source attribution, raw originals must not be redistributed. Out-of-tree/fixture routes remain for tests; other source attribution/ShareAlike terms and sizes/Android subset stay conditional. |
 | B12 selection key/Hanja coexistence | §2.5 adds `HUNMIN_KEY_CANDIDATE_SELECT`, `candidate_select_key`/`_shift` options, full classifier precedence (default none = current boundary behaviour), tap/highlight contract, and single-session FE21 coexistence rules; tests added. |
 
 Non-blocking items were incorporated where concrete: device acceptance criteria and
@@ -799,9 +819,12 @@ was recorded as one list-level FE25 event with guard bit 4 and no suggested hash
 (§6.2) — **withdrawn by §11/§467.1: schema 1 writes no row for an empty suppressed
 list, and FE25 `gm` accepts only mapped bits 0x0001/0x0002**; (6) `candidate_text` comes
 from stored lexicon text converted to output normal form, not replay (§2.2, §3.2);
-(7) the licence/AI-Hub ruling gate still precedes
-`DATA_DIRS`/doctor CI confirmation with a small fixture (§4.3). Provider calibration
-semantics and struct copy/lifetime are stated in §5/§6.1.
+(7) the AI Hub part of the licence/provenance decision was resolved by the
+maintainer ruling of 2026-12-21 (§4.1): derived candidate data may be
+committed/installed/packaged with source attribution, raw originals stay out; the
+`DATA_DIRS`/doctor gate remains for when an artifact is present and is confirmed
+with a small fixture (§4.3). Provider calibration semantics and struct copy/lifetime
+are stated in §5/§6.1.
 
 ## 11. Frontend interface extensions (issue #467)
 
@@ -1090,10 +1113,12 @@ Code/test changes required by this design (not implemented by the design task):
 
 Remaining maintainer rulings (not decided here): **#308** show/select policy
 (values of shown count, exact-entry visibility, margin threshold, selecting key
-and UI); **B11 licence/AI-Hub provenance** (no candidate artifact committed,
-installed or packaged until ruled, §4.1); requirement text (unchanged; #467 is
-mechanism); optional `candidate_prev_word`/`ph` is not added; radius-2 remains out
-of scope (§8).
+and UI); the AI Hub part of **B11** is resolved by the maintainer ruling of
+2026-12-21 (§4.1: derived candidate data distributable with source attribution,
+raw originals not; no artifact is built or committed yet, and source
+attribution/terms are recorded in its `LICENSE.md`/`meta.json` when built);
+requirement text (unchanged; #467 is mechanism); optional
+`candidate_prev_word`/`ph` is not added; radius-2 remains out of scope (§8).
 
 ## 12. Design validation response (2026-12-20, issue #467; revision after fbbc520 validation)
 

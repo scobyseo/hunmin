@@ -6,8 +6,10 @@
  * Tier F1 (issue #461): FE24/FE25 TSF candidate suggestion presentation,
  * Hanja/type coexistence, key precedence, FE23 context ring ordering and the
  * FE25 shared record integration (docs/DESIGN-TSF-CANDIDATE.md). The synthetic
- * candidate fixture is staged out-of-tree into a temporary full-data tree
- * (B11: nothing under libhunmin/data/candidate/ is committed).
+ * candidate fixture is staged out-of-tree into a temporary full-data tree;
+ * libhunmin/data/candidate/ is absent until a derived public artifact is built
+ * and committed with its LICENSE.md/meta.json attribution (AI Hub part of B11
+ * resolved 2026-12-21; raw originals stay out).
  *
  * Hangul expectations are UTF-8 byte escapes or wide \uXXXX literals (MSVC
  * ANSI-codepage pitfall, docs/ENVIRONMENT.md).

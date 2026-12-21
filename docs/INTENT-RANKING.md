@@ -82,7 +82,7 @@ provenance stay **outside the repository**; no token list, raw sentence or deriv
 
 | source | what is used | licence as stated by the source | use here |
 |---|---|---|---|
-| AI Hub 624 / 119 / 030 | Korean frequency list, mixed-English list, sentences | usage policy: training permitted, redistribution/transfer requires approval | aggregate counts only; gated login/approval (not obtained) |
+| AI Hub 624 / 119 / 030 | Korean frequency list, mixed-English list, sentences | usage policy (https://aihub.or.kr/intrcn/guid/usagepolicy.do?currMenu=151&topMenu=105; maintainer ruling 2026-12-21, `docs/DESIGN-CANDIDATE-MODEL.md` §4.1): with source attribution data may be used for non-profit research/development and derivative works may be distributed; raw originals must not be redistributed | aggregate counts and derived candidate data only; source attribution recorded, raw corpora stay outside and are never committed/packaged |
 | Korean Wikipedia dump | sentences, frequency list | CC BY-SA 4.0 and GFDL | aggregate counts only; ShareAlike stays outside |
 | National Institute of Korean Language 2003 usage-frequency survey (`kfreq.zip`) | form/count indexes | KOGL Type 1 attribution (제1유형 출처표시) per `docs/MODES-MEASUREMENT.md` §4; no notice in the archive | aggregate counts only |
 | tldr pages | command pages, English and `pages.ko` | CC-BY 4.0 content; MIT `scripts/` | aggregate counts only |
@@ -97,7 +97,7 @@ provenance stay **outside the repository**; no token list, raw sentence or deriv
 | `krdict` (already in tree) | dictionary table | CC BY-SA 2.0 KR | isolated ShareAlike directory; not re-downloaded |
 
 Excluded: KLDP (no reuse permission found), PyPI/npm/crates metadata (no bulk-dataset licence), OpenJDK (GPL-2.0), Wikimedia edit histories (inventoried, not used). A notice inside `kfreq.zip` and a
-licence ruling on weights derived from CC-BY-SA sources remain `unverifiable-here`. Gated Korean corpora (National Institute of Korean Language portal, AI Hub typed-style) and a redistributable typed-message corpus were not obtained; Korean sources are encyclopedic text, web-news sentences and terse command help, not colloquial chat.
+licence ruling on weights derived from CC-BY-SA sources remain `unverifiable-here`. AI Hub data is used under the 2026-12-21 ruling above: derivative aggregate counts/candidate data are distributable with source attribution, while raw originals are not redistributed or committed. The National Institute of Korean Language portal corpora (gated membership/login) and a redistributable typed-message corpus were not obtained; Korean sources are encyclopedic text, web-news sentences and terse command help, not colloquial chat.
 
 The single-set base has **200,556 decision points** (`60,004` Hangul; `52,786` Latin command; `51,992` Latin identifier; `35,774` Latin word), **24,899 token forms**, **133 NFD characters** (135 ids
 with pad/unk), maximum prefix **33** (`engine-measured`). Selection is deterministic (descending count then token, round-robin across sources, caps 60,000 points and 12,000 tokens per class, 3,000
