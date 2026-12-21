@@ -133,9 +133,10 @@ echo "== 5/7 stage =="
 mkdir -p "$STAGE"
 cp "$TIP_DLL" "$STAGE/"
 cp -r libhunmin/data "$STAGE/data"
-# B11 licence/AI-Hub gate: candidate data is not packaged until the maintainer
-# records the licence/provenance ruling (mirrors CMake/Android/Python installer).
-rm -rf "$STAGE/data/candidate"
+# Candidate data is packaged when committed under libhunmin/data/candidate with
+# its LICENSE.md/meta.json attribution and terms (AI Hub part of B11 resolved by
+# the 2026-12-21 ruling, DESIGN-CANDIDATE-MODEL.md §4.1; raw originals must not
+# be redistributed). Absent artifact -> nothing packaged.
 
 echo "== 6/7 Inno Setup compile =="
 "$ISCC" /DAppVersion=$APP_VERSION \

@@ -26,7 +26,7 @@ not worked around in Kotlin.
 | FE25 writer | extend `OfferRecordIntegration` with a FIFO executor contract: `offerRound` returns a `RoundHandle` synchronously, all settlement/reset/toggle commands carry service-captured µs event times and target the handle; shared writer timestamped API is a named #467/#428 prerequisite; machine mapping §5.2; opt-in/reset UI flag-only | returning a writer `seq` synchronously would put file I/O on the key path; letting the writer call `nowMs()` on a worker mis-times `dt` and races reset/toggle |
 | tap boundary | a candidate tap's `commitText` **is** the word boundary: enqueue `select(handle, tapUs)` then `roundBoundary(handle, null, tapUs)` (`kept`); a later Backspace is an ordinary edit, not `backspace-undone` | deferring settlement until an unrelated later boundary records `kept` late and mislabels Backspace on committed text as undo |
 | press record | additive optional numeric `dur_ms`, `pointers` (max over gesture), `pid`, `pressure`, `size` on `ui: press`; additive `ui: candidate` action record with no text; intended labels stay in FE25 | an intended-key field or copying FE25 fields into `ui.trace` creates a second home; no raw text is added |
-| candidate data | no restricted `candidate/**` in any APK (debug or release) before the #456 licence/AI-Hub ruling; synthetic fixture for tests and `run-as` sideload into an app-private out-of-tree dir for device work | snapshotting a supplied directory into APK assets is still packaging the restricted artifact under B11; see §7 |
+| candidate data | derived `candidate/**` may be packaged in an APK (debug or release) when a committed artifact carries its `LICENSE.md`/`meta.json` attribution and terms (maintainer ruling 2026-12-21, `docs/DESIGN-CANDIDATE-MODEL.md` §4.1); until that artifact is built and committed no APK carries candidate data; synthetic fixture for tests and `run-as` sideload into an app-private out-of-tree dir for device work | raw original AI Hub data/corpora may not be redistributed; derived counts and the candidate artifact may, with source attribution; see §7 |
 
 ## 2. Candidate surface, placement and window behaviour (#285, #429)
 
@@ -421,8 +421,9 @@ the command runs (FIFO behind `WriteRound`).
   `createOfferRecordSettings()` returning null when OFF, and the main settings list adds
   the row only when non-null. Default APKs therefore contain no offer-record UI classes or
   labels. Extend `tools/check-offer-optout.py`/`offer-optout-android` to scan default
-  classes/dex for the new UI markers and assert no `assets/data/candidate` entry exists;
-  test reset with opt-in OFF and an opt-in-without-tracing clock test.
+  classes/dex for the new UI markers and personal-data files; candidate data assets
+  are public/attribution-bearing when present and are not a forbidden asset; test
+  reset with opt-in OFF and an opt-in-without-tracing clock test.
 - **Partial FE25 state:** with `ingestSink` null the writer refuses to consume
   (`OfferRecordWriter.ingest()` no-ops and leaves `ingest_seq`); the bounded 512-slot ring
   is overwritten on overflow and `offer-record.py` can read counts, but records are not
@@ -472,20 +473,26 @@ measured that intended-key labels are absent. Decision for #463:
   never printing text/tokens). FE25 adds no per-press fields and `ui.trace` does not copy
   FE25 fields.
 
-## 7. Candidate data on Android (FE14, #456 B11 gate)
+## 7. Candidate data on Android (FE14, #456; AI Hub ruling 2026-12-21)
 
 The engine loads candidate data lazily through `hm_data_dirs` from
 `<dataDir>/candidate/{lexicon.bin, keys-dubeolsik.bin, error-onscreen-dubeolsik.json,
-ranking.json, meta.json, LICENSE.md}`. Today `libhunmin/data/candidate/` does not exist
-(the B11 licence/AI-Hub gate), `frontends/android/app/build.gradle.kts` excludes
-`candidate/**` from the asset sync, and `CMakeLists.txt` excludes it from install.
+ranking.json, meta.json, LICENSE.md}`. `libhunmin/data/candidate/` is absent until the
+derived artifact is built and committed; the AI Hub part of B11 is resolved by the
+maintainer ruling of 2026-12-21 (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1: with source
+attribution AI Hub data may be used for non-profit research/development and derivative
+works may be distributed, while raw originals must not). `frontends/android/app/build.gradle.kts`
+no longer excludes `candidate/**` from the asset sync, and CMake install includes it when
+present; with the artifact absent the asset sync stages no candidate files and the
+candidate surface stays disabled.
 
-- **No candidate data in any APK before the ruling (B7):** remove the rev-1
-  `-PhunminCandidateAssetsDir` APK asset-sync proposal entirely. No restricted candidate
-  data enters debug or release APKs; release/default builds keep the exclusion and a
-  check asserts no APK (release or debug) contains `assets/data/candidate`. The synthetic
-  fixture is redistributable, but is also kept out of APK assets to keep the rule and check
-  simple.
+- **Candidate assets when present (B7, refined 2026-12-21):** remove the rev-1
+  `-PhunminCandidateAssetsDir` Gradle property; asset sync comes only from
+  `libhunmin/data/`. When a committed `candidate/` directory is present it is packaged
+  like the other data (with its `LICENSE.md`/`meta.json` attribution); no raw corpora or
+  personal data enter any APK. The synthetic fixture stays out of APK assets because the
+  artifact path is the committed data directory; checks treat candidate data as public,
+  not as forbidden personal/restricted data.
 - **Out-of-APK development/device path:** Android unit tests build a temp directory
   combining `libhunmin/data` plus the redistributable synthetic fixture
   `libhunmin/tests/fixtures/candidate/candidate` and pass it to `nativeCtxNew` (one
@@ -506,15 +513,16 @@ ranking.json, meta.json, LICENSE.md}`. Today `libhunmin/data/candidate/` does no
   in the repository.
 - **Missing/malformed data and installer details:** missing data is normal:
   `prepare` returns ABSENT/0, refresh is never called, strip height is 0, no offer record
-  is written, typing is unchanged (`prepare` logs once). When the ruling allows
-  packaging, `HunminDataInstaller` treats `candidate/` as optional: extract only if
+  is written, typing is unchanged (`prepare` logs once). With the AI Hub ruling resolved
+  (2026-12-21), `HunminDataInstaller` treats `candidate/` as optional: extract only if
   `assets/data/candidate` exists, copy all files (`.bin`, `.json`, `LICENSE.md`,
   `meta.json`), not only `*.json`; include the optional candidate names in `digest()`;
   remove stale extracted candidate files when the asset is absent; keep `complete()` keyed
-  to the required existing subdirs. After the ruling: commit the sanctioned artifact under
-  `libhunmin/data/candidate/` with `LICENSE.md`/`meta.json`, remove the exclusion, apply
-  the installer rule, confirm `tools/doctor.py` `check_candidate`/`candidate-fixture-check`,
-  and record APK size/memory cost (FE14 terms travel with the data).
+  to the required existing subdirs. The artifact itself is not yet built or committed
+  (next task); when it is, commit it under `libhunmin/data/candidate/` with
+  `LICENSE.md`/`meta.json` attribution, apply the installer rule, confirm
+  `tools/doctor.py` `check_candidate`/`candidate-fixture-check`, and record APK
+  size/memory cost (FE14 terms travel with the data).
 
 ## 8. Verification, measurement and what remains open
 
@@ -568,9 +576,10 @@ local ≠ CI because tier E1 registers only with `ANDROID_HOME`). Cases:
   emit `kf=0`/no `kh`, invalid/too-long `mv` skips record, guard bits and suppress-valid
   empty list; writer runs off the key path (key handler returns without file I/O); secure
   suppression; opt-in off creates no files/key/timer; opt-in off reset still deletes
-  key+ring+state; ring bytes contain no synthetic words; `offer-optout-android` scans
-  actual default APK classes/dex for markers/UI labels and asserts no
-  `assets/data/candidate`.
+  key+ring+state; ring bytes contain no synthetic words; `suggestion-optout-android`
+  scans actual default APK classes/dex for markers/UI labels and personal data;
+  candidate data assets are allowed when the committed artifact is present (with its
+  attribution) and are not a forbidden marker.
 - **Press/candidate UI records:** old/new fixture and reader tolerance; emission/omission
   of `dur_ms`/`pointers` (max-over-gesture including a later second finger)/`pid`/
   `pressure`/`size`; accessibility click omits; `ui: candidate` action record has no
@@ -589,7 +598,7 @@ host where ctest shell registrations die at spawn; keep `builds-android` green. 
 supplied prompt text: natural usage only; reports print counts, keys and latency
 quantiles, never typed text.
 
-- **Emulator E2E:** ordinary debug APK (no candidate assets); `adb shell run-as` pushes the
+- **Emulator E2E:** ordinary debug APK (candidate artifact not committed yet); `adb shell run-as` pushes the
   synthetic fixture into `filesDir/hunmin-candidate/candidate`; type a fixture word,
   assert the chip in the platform hierarchy and `org.hunmin.ime:id/candidate:<engineIndex>`,
   tap it and assert the candidate text in the testeditor (hierarchy, not logs); rotate
@@ -675,10 +684,14 @@ implementation or the stated approach is not implementable):**
    while touch composition is in `touchEngine`; #463 guarantees suspend/hide and
    `suspend(0)` on every exit path but does not reconcile the source layer. Existing gap,
    splittable to its own issue.
-9. **Data licence/provenance ruling:** no `libhunmin/data/candidate/` artifact is
-   committed, installed or packaged in any APK until the maintainer rules on
-   CC-BY-SA/KOGL/AI-Hub provenance (#456 §4.1); sideload and synthetic-fixture paths are
-   development-only and no candidate assets are packaged.
+9. **Data licence/provenance ruling:** the AI Hub part of B11 is resolved by the
+   maintainer ruling of 2026-12-21 (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1): with source
+   attribution, AI Hub data may be used for non-profit research/development and
+   derivative candidate data may be distributed; raw originals must not. The artifact
+   itself is not yet built or committed, and source attribution/terms (including
+   CC-BY-SA/KOGL/CC-BY conditions) must be recorded in its `LICENSE.md`/`meta.json`
+   when built; sideload and synthetic-fixture paths remain development/test routes
+   until then.
 10. **Device latency/memory and live report:** `[device]`/`[person]` pending (§8.2); no
     budget is claimed until the `hunmin-e2e` and Samsung SM-F971N measurements exist.
 
@@ -692,7 +705,7 @@ implementation or the stated approach is not implementable):**
 | **B4 tap boundary / undo** | §4 and §5.3 make the tap `commitText` the word boundary: `select(seq, sdMs)` then immediate `roundBoundary(null)` ⇒ `kept` with `dt=sd=offer→tap`; later Backspace is ordinary edit, `backspace-undone` is not produced on this surface; explicit final-word argument before a new round is specified, and finish-input (`finishInput()` unselected→unknown + ingest) is separated from `setSecureField` and `shutdown`. |
 | **B5 mapping/validation** | §5.2 adds the required `candidate_typed_key_count` accessor (blocker §8.3), precise `ep` derivation, `ei=min(first_error, ew-1)` rule for omitted-final-key, `insertion`→valid `unknown` fallback, empty/unknown kind/cause, NaN/inf feature clearing with canonical zero and int32/uint32 saturation, `mv` 1–48 ASCII validation that skips invalid records, and fixture tests for every case (§8.1). |
 | **B6 show policy parameterization** | §4 adds `candidate_shown_max` (1..8 default 1) and `candidate_show_exact` (0/1 default 0) as per-surface parameters (owner #456 blocker §8.3), distinct from `candidate_max`; presenter is a pure function reading them and skips exact entries by engine guard bit; exact-entry test + option-change test added. |
-| **B7 debug asset packaging** | §7 removes the Gradle APK asset-sync property; no candidate data enters any APK before the ruling (check asserts no `assets/data/candidate` in debug/release); device/emulator testing uses `adb shell run-as` sideload into an app-private root passed as an optional second `hunmin_ctx_new` dir; tests combine fixture + data in one temp dir. |
+| **B7 debug asset packaging** | §7 removes the `-PhunminCandidateAssetsDir` Gradle property; before the 2026-12-21 ruling no candidate data entered any APK, and after it derived candidate data with attribution may be packaged when committed under `libhunmin/data/candidate/` (checks treat candidate data as public, not forbidden); device/emulator testing uses `adb shell run-as` sideload into an app-private root passed as an optional second `hunmin_ctx_new` dir; tests combine fixture + data in one temp dir. |
 | **B8 reset/build gate** | §5.4 keeps the integration alive with `setEnabled(false)` while opt-in is OFF, defines service-backed `ImeSettings` toggle/reset callbacks plus offline generated `resetOfferRecordFiles`, moves UI/section into a flag-only source set/generated hook (default builds compile no UI classes/labels), extends marker/APK scan checks, and adds opt-in-off reset tests. |
 | **B9 #429 premise** | §2.2 drops "no change to #429 findings/ruled" and states #429 is open/analysis-only with no comments/findings and numeric `0` still far right; placement is a provisional proposal awaiting #285/#429, no numeric/split geometry changed, and behaviour-changing placement needs a checkpoint/ruling (or recorded provisional proceed + measurement gate). |
 | **Non-blocking** | §2.4 enumerates all service bypass paths (space special case, symbol, mode, delete/swipe/long-press, voice, layout, selection, finish/window, Hanja, visibility/page/secure, round replacement) with chip/FE25/context hooks and pre-word capture; §2.1 adds long-word ellipsis/accessibility/inset; §3.1/3.2 fixes `candidate_text` precompose, distinct FE24 flag names, engine-index mapping, single-dir vs optional-second-dir context; §5.1 moves writer I/O off the key path and measures it; §5.4 records null `ingestSink` partial FE25; §6 defines max-over-gesture `pointers`, pressure/size semantics, adds `ui: candidate` and `candidate_arm` meta, names `touch-geometry.py --offer-ring` as the #397 join consumer; §7 adds installer digest/cleanup details; §8.1/8.2 add cold-race, schema-mapping, APK-asset, geometry, accessibility, writer-latency, `VmHWM`, direct-script and E2E sideload checks and `rounds_shown`/drop counts; §3.2 clarifies `evaluation_only` rows are not loaded live. |
@@ -709,7 +722,7 @@ implementation or the stated approach is not implementable):**
 | **B6 non-blocking interaction** | §4 states effective shown count is `min(candidate_shown_max, returned list size)`; `candidate_shown_max > candidate_max` does not widen the engine list and raising `candidate_max` is a separate option; options stay on the engine option surface. |
 | **B7 debug discovery** | §7 specifies `onCreate` passes `extraDataDir = filesDir/hunmin-candidate` only when the app is debuggable and the directory exists; release always passes null/one shipped root; both branches tested. |
 | **B8 non-blocking reset/toggle** | §5.4 specifies `setEnabled(false, eventUs)` settles any pending unselected round `unknown` at the event time before clearing state (never abandons a pending record), and reset/setEnabled/toggle are FIFO-ordered with reset incrementing the epoch; partial FE25 (`ingestSink` null) remains explicit. |
-| **No disagreements** | All revision-2 findings and non-blocking notes are accepted; remaining items are the owning-task interface prerequisites in §8.3 and the three maintainer gates (#308, #285/#429, B11). |
+| **No disagreements** | All revision-2 findings and non-blocking notes are accepted; remaining items are the owning-task interface prerequisites in §8.3 and the maintainer gates (#308, #285/#429; the AI Hub part of B11 was resolved by the 2026-12-21 ruling, §7, while the artifact and other source attribution terms remain pending). |
 
 ## 11. Implementation note (2026-12-21, issue #463)
 
@@ -767,8 +780,10 @@ requirement or ruling.
   composition per FE23), so the rotation check types the fixture word again and
   asserts the landscape strip/keypad geometry; the chip is not assumed to
   survive a session restart.
-- **Still pending/gated.** Candidate data remains unshipped (B11; debug/emulator
-  work uses the synthetic fixture sideload via the optional second context root);
+- **Still pending/gated.** Candidate data remains unshipped because the derived
+  artifact is not yet built or committed (AI Hub part of B11 resolved 2026-12-21;
+  debug/emulator work uses the synthetic fixture sideload via the optional second
+  context root);
   #308 show/select defaults are provisional options; #285/#429 placement stays
   provisional; the FE25 ingest-sink follow-up is #468; E2 Hanja hide/resume
   remains pending because on-screen composition lives in `touchEngine` while

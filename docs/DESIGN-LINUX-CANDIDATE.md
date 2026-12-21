@@ -19,12 +19,15 @@ suggestion record) on fcitx5 and IBus. Requirement text stays in `docs/SPEC-FRON
 model is `docs/DESIGN-CANDIDATE-MODEL.md` (#456, merged), the TSF side is
 `docs/DESIGN-TSF-CANDIDATE.md` (#461, merged #473) and the record/writer is
 `docs/DESIGN-SUGGESTION-RECORD.md` (#428, merged). **Current gates:** #308 show/select policy
-(provisional defaults only), B11 licence/AI-Hub candidate data, #468 FE25-INGEST contracts merged in
+(provisional defaults only), #468 FE25-INGEST contracts merged in
 master #474 while this branch stays producer-only (no production engine sink bound), live `[person]`
-latency/acceptance measurements after B11, the FE11 ruling above,
+latency/acceptance measurements with a built candidate artifact, the FE11 ruling above,
 and real-stack D3/live smoke, which is **unavailable on the paired host** (`fcitx5` CLI is absent and
 IBus D3 fails at `ibus engine hunmin` when the connection is closed before keys) — recorded as an open
-gate, not a passed measurement. TSF #461 is merged (#473); Android #463 remains open.
+gate, not a passed measurement. TSF #461 is merged (#473); Android #463 remains open. The AI Hub part
+of B11 is resolved by the maintainer ruling of 2026-12-21 (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1:
+derived candidate data distributable with source attribution, raw originals not; the artifact is not
+yet built or committed).
 
 ## 1. What exists, and the budget fact
 
@@ -420,10 +423,14 @@ ingest complete.
 
 ## 6. Data, licence and failure fallback
 
-No `libhunmin/data/candidate/` artifact is committed, installed or packaged (B11 licence/AI-Hub ruling
-open; FE14 terms/provenance travel with any future data). Frontends embed no data/parser/path/per-layout
-branch (FE12); engine searches `hm_data_dirs` (`HUNMIN_DATA_PATH` colon-separated plus installed data dir)
-for `candidate/` and layout/surface files. Tests/live probes use synthetic fixture
+The AI Hub part of B11 is resolved by the maintainer ruling of 2026-12-21
+(`docs/DESIGN-CANDIDATE-MODEL.md` §4.1): with source attribution, derived candidate data may be
+committed, installed and packaged, while raw originals must not be redistributed; the artifact
+itself is not yet built or committed. When present, `libhunmin/data/candidate/` carries its own
+`LICENSE.md`/`meta.json` attribution and terms (FE14 travel with the data); no raw corpora,
+sentences or personal text enter the repository or packages. Frontends embed no
+data/parser/path/per-layout branch (FE12); engine searches `hm_data_dirs` (`HUNMIN_DATA_PATH`
+colon-separated plus installed data dir) for `candidate/` and layout/surface files. Tests/live probes use synthetic fixture
 `libhunmin/tests/fixtures/candidate` as a second data dir or an out-of-tree dir via `HUNMIN_DATA_PATH`.
 Missing/malformed/newer data => `prepare=0`, `refresh=0`, no window/record; typing/Hanja/FE21/FE23
 unchanged; absent state cached (no per-key retry/log spam). Shipped default `sin3-p2` and physical
@@ -509,13 +516,14 @@ ctest --test-dir build-462 -j12 \
   still opens after suspend/open-failure unsuspend; tool procedure, not a new slow ctest registration
   unless budget measures and allows.
 - **Live counts (host named, no text):** flag-on build, `HUNMIN_SUGGESTION_ENABLED=1`, scratch
-  `XDG_STATE_HOME`; fixture first (wiring only) and an out-of-tree licence-cleared artifact when supplied;
+  `XDG_STATE_HOME`; fixture first (wiring only) and an out-of-tree derived artifact built from public sources with attribution when supplied;
   then `PYTHONUTF8=1 python3 tools/suggestion-record.py --ring <state>/hunmin/suggestion-ring --out <outdir>`.
   Report host, artifact kind, model version, layout `sin3-p2-basic`, `lat` quantiles, rounds
   shown/selected/kept/dismissed/retyped, suggestion rate, `skipped_locked`; reader never prints text. Synthetic
   fixture latency/acceptance are not real-model figures; real-desktop/real-artifact latency and acceptance
-  remain `[person]` after B11. #462 does not claim ingest/adaptive metrics (#468 contracts merged in
-  #474, but frontend engine-sink binding is not wired here).
+  remain `[person]` until the candidate artifact is built and a real-data run happens. #462 does not
+  claim ingest/adaptive metrics (#468 contracts merged in #474, but frontend engine-sink binding is not
+  wired here).
 - **CI budget:** run `tools/ci-time-budget.sh build` before adding any ctest registration (inner `-LE slow`
   30 s, slow `-L slow` 60 s); trim cases if needed, not coverage; no slow D3 without fresh measurement.
 
@@ -529,8 +537,12 @@ ctest --test-dir build-462 -j12 \
 2. **#308 show/select policy:** one-candidate default, margin 0, Enter/tap provisional acceptance, no
    auto-apply, no selection-key row; final counts, thresholds, distance-0 hiding and selecting key remain
    maintainer's ruling.
-3. **B11 licence/AI-Hub gate:** no candidate artifact ships; real-data latency/acceptance and installed
-   defaults wait; fixture/out-of-tree probes prove wiring only.
+3. **B11 licence/AI-Hub (AI Hub part resolved 2026-12-21):** the maintainer ruling
+   (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1) permits derived candidate data to ship with source
+   attribution and forbids redistributing raw originals; the artifact itself is not yet built or
+   committed, so real-data latency/acceptance and installed defaults wait and fixture/out-of-tree
+   probes prove wiring only. Other source attribution/terms travel in the artifact's
+   `LICENSE.md`/`meta.json`.
 4. **Named cross-task items:** merged #467/#473 provides CORE-1 accessors, delete-all fix, NF-1 hash
    contract, OMISSION-END/insertion schema and TSF #461; the branch carries the one-line
    `hm_cand_on_reset` suspended-clear fix on top of master (needs core-owner merge/confirmation).

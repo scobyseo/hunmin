@@ -2,10 +2,14 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """Selfcheck for the synthetic FE24 candidate fixture (#456).
 
-Verifies the committed fixture is self-consistent and stays out of
-libhunmin/data/candidate/ (B11 licence/AI-Hub gate), checks the canonical
-token byte/spelling goldens against the fixture key indexes, runs doctor.py on
-the fixture and the evaluation tool's --selfcheck.
+Verifies the committed fixture is self-consistent, and if a derived candidate
+artifact exists under libhunmin/data/candidate/ validates its attribution,
+provenance, meta.json and licence-redistributable rules (the AI Hub part of
+B11 is resolved by the maintainer ruling of 2026-12-21,
+docs/DESIGN-CANDIDATE-MODEL.md §4.1: derived data distributable with source
+attribution, raw originals not). Also checks the canonical token
+byte/spelling goldens against the fixture key indexes, runs doctor.py on the
+fixture and the evaluation tool's --selfcheck.
 """
 import argparse
 import ctypes
@@ -18,9 +22,85 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FIX = ROOT / "libhunmin" / "tests" / "fixtures" / "candidate"
+DATA_CANDIDATE = ROOT / "libhunmin" / "data" / "candidate"
 US_BASE = "`1234567890-=[]\\;',./"
 US_SHIFT = "~!@#$%^&*()_+{}|:\"<>?"
 SHIFT_TO_BASE = {s: b for b, s in zip(US_BASE, US_SHIFT)}
+
+
+def check_committed_candidate():
+    """Validate a committed libhunmin/data/candidate artifact when present.
+
+    Absent data is a normal fail-closed state (no artifact has been built and
+    committed yet). Present data must carry FE14 attribution/terms, valid
+    provenance, redistributability true, and only derived artifact files (no
+    raw corpora/sentences/personal text).
+    """
+    if not DATA_CANDIDATE.exists():
+        return "absent"
+    assert DATA_CANDIDATE.is_dir(), \
+        "libhunmin/data/candidate exists but is not a directory"
+    lic = DATA_CANDIDATE / "LICENSE.md"
+    meta_p = DATA_CANDIDATE / "meta.json"
+    assert lic.is_file(), \
+        "committed candidate data requires LICENSE.md (FE14 attribution/terms)"
+    assert meta_p.is_file(), \
+        "committed candidate data requires meta.json (FE14 provenance)"
+    lic_text = lic.read_text(encoding="utf-8")
+    assert lic_text.strip(), "candidate LICENSE.md is empty"
+    assert "## Source" in lic_text, \
+        "candidate LICENSE.md must record source attribution (## Source)"
+    assert "## Terms" in lic_text, \
+        "candidate LICENSE.md must record licence/attribution terms (## Terms)"
+    assert "attribution" in lic_text.lower(), \
+        "candidate LICENSE.md must record attribution terms"
+    meta = json.loads(meta_p.read_text(encoding="utf-8"))
+    assert isinstance(meta, dict), "candidate meta.json must be an object"
+    for key in ("what", "generator", "source", "method", "counts", "licence",
+                "does_not_represent"):
+        assert key in meta, f"candidate meta.json missing {key!r}"
+    src = meta.get("source")
+    assert isinstance(src, dict), "candidate source must be an object"
+    assert src.get("public_data_only") is True, \
+        "candidate source.public_data_only must be true"
+    assert src.get("personal_text_read") is False, \
+        "candidate source.personal_text_read must be false"
+    inputs = src.get("inputs")
+    assert isinstance(inputs, list) and inputs, \
+        "candidate source.inputs must record attribution/provenance for every source"
+    for i, inp in enumerate(inputs):
+        assert isinstance(inp, dict), f"candidate source.inputs[{i}] must be an object"
+        loc = inp.get("path") or inp.get("url") or inp.get("source")
+        assert isinstance(loc, str) and loc.strip(), \
+            f"candidate source.inputs[{i}] needs a path/url/source attribution"
+        sha = inp.get("sha256")
+        assert isinstance(sha, str) and len(sha) == 64 and all(
+            c in "0123456789abcdef" for c in sha), \
+            f"candidate source.inputs[{i}] needs a 64-hex sha256"
+    lic_obj = meta.get("licence")
+    assert isinstance(lic_obj, dict), "candidate licence must be an object"
+    assert lic_obj.get("redistributable") is True, \
+        "candidate licence.redistributable must be true (only derived data may be redistributed)"
+    terms = lic_obj.get("terms")
+    assert isinstance(terms, str) and terms.strip(), \
+        "candidate licence.terms must record attribution and terms"
+    gate = lic_obj.get("gate")
+    assert isinstance(gate, str) and gate.strip(), \
+        "candidate licence.gate must record the ruling/terms"
+    assert "must not be committed" not in gate.lower(), \
+        "candidate licence.gate still describes the obsolete no-commit block"
+    allowed_exact = {"LICENSE.md", "meta.json", "lexicon.bin", "ranking.json"}
+    for p in sorted(DATA_CANDIDATE.rglob("*")):
+        if not p.is_file():
+            continue
+        rel = p.relative_to(DATA_CANDIDATE).as_posix()
+        ok = rel in allowed_exact or (
+            p.parent == DATA_CANDIDATE and (
+                (p.name.startswith("keys-") and p.suffix == ".bin") or
+                (p.name.startswith("error-") and p.suffix == ".json")))
+        assert ok, \
+            f"committed candidate directory contains non-derived/unexpected file {rel}"
+    return "present"
 
 
 def layout_keys(layout_id):
@@ -129,9 +209,7 @@ def main():
     ap.add_argument("--lib", help="hunmin shared library for core/tool parity check")
     args = ap.parse_args()
     gold = json.loads((FIX / "goldens.json").read_text(encoding="utf-8"))
-    # B11: no candidate artefact may be committed under libhunmin/data yet.
-    assert not (ROOT / "libhunmin" / "data" / "candidate").exists(), \
-        "B11 gate: libhunmin/data/candidate must not exist before the licence ruling"
+    committed_candidate = check_committed_candidate()
     # canonical token goldens across layouts (layout base key set)
     dkeys = layout_keys("dubeolsik")
     skey = layout_keys("sebeolsik-final")
@@ -266,7 +344,7 @@ def main():
             row = by_key.get((prof, prof, layout))
             assert row is not None and row["status"] == st, (prof, layout, row)
     assert any(r["status"] == "reproduced" for r in rows) is False, \
-        "no public profile is equality-eligible from committed data under B11"
+        "no committed profile is equality-eligible without a documented external reproduction run"
     # provenance recorded by the builder
     meta = json.loads((FIX / "candidate" / "meta.json").read_text(encoding="utf-8"))
     assert meta["licence"]["redistributable"] is True
@@ -274,7 +352,9 @@ def main():
     assert meta["source"]["personal_text_read"] is False
     assert meta["verification"]["replay_verified"] is True
     print(json.dumps({"fixture_check": "ok", "bits": len(gold["canonical_tokens"]),
-                      "eval": eval_out, "core_tool_parity": parity}, ensure_ascii=False))
+                      "eval": eval_out, "core_tool_parity": parity,
+                      "committed_candidate": committed_candidate},
+                     ensure_ascii=False))
 
 
 if __name__ == "__main__":

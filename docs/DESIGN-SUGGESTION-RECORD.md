@@ -1650,9 +1650,12 @@ Record/core changes required (design task does not implement them):
    exact-entry visibility (`candidate_show_exact` value), margin threshold,
    selecting key and UI; this design supplies shared options and provisional
    defaults (1, 0, 0, none/tap) only.
-2. **B11 licence/AI-Hub provenance** — no candidate artifact committed,
-   installed or packaged until the maintainer records the licence/AI-Hub ruling;
-   this design changes no data packaging and keeps out-of-tree/fixture routes.
+2. **Candidate artifact packaging/attribution (AI Hub part of B11 resolved
+   2026-12-21)** — the maintainer ruling in `docs/DESIGN-CANDIDATE-MODEL.md`
+   §4.1 permits derived candidate data to be committed, installed and packaged
+   with source attribution, while raw originals must not be redistributed; the
+   artifact is not yet built or committed. This design changes no data packaging
+   and keeps out-of-tree/fixture routes for tests.
 3. **Requirement text** — unchanged. FE24/FE25 text in `docs/SPEC-FRONTEND.md`
    is not edited; whether a future schema revision should record a list-level
    suppressed-valid event (not required by FE25's "each candidate it suggests") is
@@ -2812,10 +2815,12 @@ before pushing. `suggestion-ingest-test` builds only under
   classes/APK must contain none of the marker strings (`HUNMIN_SUGGESTION_
   RECORD`, `suggestion-key`, `suggestion-ring`, `HUNSUG01`,
   `hunmin_suggestion_ingest`, `SuggestionIngestJni`, `SuggestionKeyVault`,
-  `SuggestionModel`) and no candidate data assets. For a flagged build
+  `SuggestionModel`); candidate data assets are public/attribution-bearing
+  when a committed artifact exists and are not a forbidden personal-data asset.
+  For a flagged build
   (`HUNMIN_SUGGESTION_RECORD=ON`) markers are expected: scan asserts no
   personal data files/keys/rings/state snapshots are staged in build/install
-  outputs or embedded in APK, no candidate data assets in APK, only ABI-listed
+  outputs or embedded in APK, only ABI-listed
   suggestion symbols exported (`abi-suggestion` exact diff), and default
   (non-flagged) classes/APK remain marker-free; runtime OFF/secure no-file
   behavior is asserted by hook/ring/ingest tests. Document script flags
@@ -2839,14 +2844,19 @@ to provider view/fallback contract/tests where applicable. Update design
 status/implementation note, `docs/architecture.md` only if old per-round sink
 named, run docs-lint --build-dir, req-map-check, wiki-lint, doctor,
 check-suggestion-optout, ci-time-budget. No requirement text/layout data/
-candidate artifact/B11 packaging change.
+candidate artifact/B11 packaging change (the AI Hub part of B11 was resolved
+later, 2026-12-21, `docs/DESIGN-CANDIDATE-MODEL.md` §4.1).
 
 ### FE25-INGEST-RULINGS
 
 **What remains a maintainer ruling or another issue.** (1) #308 show/select
 policy: shown count, exact-entry visibility, margin threshold, selecting key,
-UI; FE24/FE25 defaults provisional. (2) B11 licence/AI-Hub provenance and
-artifact packaging: no candidate data committed/installed until ruled. (3)
+UI; FE24/FE25 defaults provisional. (2) Candidate artifact packaging:
+the AI Hub part of B11 is resolved by the maintainer ruling of 2026-12-21
+(`docs/DESIGN-CANDIDATE-MODEL.md` §4.1: derived candidate data distributable
+with source attribution, raw originals not; the artifact is not yet built or
+committed, and every source's attribution/terms travel in its
+`LICENSE.md`/`meta.json`). (3)
 Calibration formulas and key-recency multiplier parameters, plus automatic-
 rollback precision proxy/limit/minimum-selected/undo thresholds enabled by
 config: default OFF/identity until ruled; #464 owns measurement/fitting,
@@ -2878,8 +2888,8 @@ this commit.
 | **Recommendation — key-mismatch ring deletion inside open transaction** | `FE25-INGEST-STATE` pins state load on key mismatch deletes only both state snapshots, never `suggestion-ring`; writer open path/reset owns stale ring deletion/replacement before any transaction, so an open ring file is never unlinked under its handle; tests key-mismatch state discard + writer open fresh ring. |
 | **Recommendation — exact Android JNI names** | `FE25-INGEST-FRONTEND-CONTRACT` lists exact wrappers: `nativeSuggestionIngestOpen(dir, model, vault)`, `nativeSuggestionIngestLoad/Round/Commit/ConsumedSeq/Free`, `nativeSuggestionIngestAttachLayer/DetachLayer`, `nativeSuggestionIngestPrepareLayout(handle, layout)`, `nativeSuggestionIngestLiveKey(handle, layout, keyCode)`, `nativeSuggestionIngestFlushState(handle, nowWallMs)`; `SuggestionRecordIntegration` exposes `ingestHandle(): Long`, `prepareLayout`, `liveKey`, `attachLayer`, `detachLayer`, plus `flush(eventUs)`; `SuggestionIngestResult` shared values. |
 | **Recommendation — automatic_rollback 0/1 validation** | `FE25-INGEST-STATE` config contract validates `automatic_rollback` is exactly `0` or `1` (reject 2/-1 and any other int with -1/no change) plus existing range checks; tests cover invalid values unchanged. |
-| **Recommendation — flagged-build opt-out scan definition** | `FE25-INGEST-VERIFY` defines default-build marker scan and flagged-build scan separately: default binaries/classes/APK contain none of the updated marker list (`HUNMIN_SUGGESTION_RECORD`, `suggestion-key`, `suggestion-ring`, `HUNSUG01`, `hunmin_suggestion_ingest`, `SuggestionIngestJni`, `SuggestionKeyVault`, `SuggestionModel`) and no candidate assets; flagged build allows markers but asserts no personal data files/keys/rings/state snapshots staged/embedded, no candidate assets in APK, only ABI-listed suggestion symbols (`abi-suggestion`), default classes still clean; runtime OFF/secure no-file tests remain. |
-| **Unresolved maintainer rulings** | Unchanged in `FE25-INGEST-RULINGS`: #308 show/select policy, B11 licence/AI-Hub packaging, calibration/key-recency formulas and automatic-rollback thresholds (defaults OFF/identity), device `[device]`, frontend wiring #461–#463. |
+| **Recommendation — flagged-build opt-out scan definition** | `FE25-INGEST-VERIFY` defines default-build marker scan and flagged-build scan separately: default binaries/classes/APK contain none of the updated marker list (`HUNMIN_SUGGESTION_RECORD`, `suggestion-key`, `suggestion-ring`, `HUNSUG01`, `hunmin_suggestion_ingest`, `SuggestionIngestJni`, `SuggestionKeyVault`, `SuggestionModel`); candidate data assets are public/attribution-bearing when a committed artifact exists and are not forbidden; flagged build allows markers but asserts no personal data files/keys/rings/state snapshots staged/embedded, only ABI-listed suggestion symbols (`abi-suggestion`), default classes still clean; runtime OFF/secure no-file tests remain. |
+| **Unresolved maintainer rulings** | Unchanged in `FE25-INGEST-RULINGS`: #308 show/select policy, calibration/key-recency formulas and automatic-rollback thresholds (defaults OFF/identity), device `[device]`, frontend wiring #461–#463; the AI Hub part of B11 was resolved by the 2026-12-21 ruling (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1). |
 
 ## Issue #464 candidate-offer live evaluation and tuning loop
 
@@ -2893,10 +2903,13 @@ and reader (`docs/SPEC-FRONTEND.md#§FE25`, this document §1–§5, §467,
 FE25-INGEST); FE11 is the thin-frontend budget. Figures marked *measured* are
 this-PC results from the commands named beside them (Python 3.13.14,
 2026-12-21), not device figures; reader/meta/proposal figures are for the
-pre-extension tool baseline and must be re-measured after implementation. The
-licence/AI-Hub provenance gate called B11 in `docs/DESIGN-CANDIDATE-MODEL.md`
-§4.1/§8 stays a maintainer ruling: no bulk corpus, public held-out text or
-candidate artifact is committed or packaged here. `tools/suggestion-record.py`
+pre-extension tool baseline and must be re-measured after implementation. The AI Hub part of the licence/AI-Hub provenance gate called B11 in
+`docs/DESIGN-CANDIDATE-MODEL.md` §4.1 is resolved by the maintainer ruling of
+2026-12-21: derived candidate data may be distributed with source attribution,
+while raw originals must not be redistributed. No bulk corpus, public held-out
+text or candidate artifact is committed or packaged in this task; the artifact
+is not yet built/committed, and source attribution/terms travel in its
+`LICENSE.md`/`meta.json` when built. `tools/suggestion-record.py`
 remains the one reader/report home.
 
 ### EVAL-PREMISE
@@ -3256,10 +3269,13 @@ covers it.
 
 ### EVAL-HELDOUT-REPRODUCTION
 
-**Data rule (B11).** The committed fixture stays synthetic and redistributable;
-public held-out lists, training sentences and the full candidate artifact stay
-out of tree and are passed by path to `tools/candidate-eval.py`. No restricted
-or personal data is committed, copied into the fixture or packaged. Public
+**Data and evaluation rule.** The committed fixture stays synthetic and
+redistributable. Raw source corpora, public held-out lists and training sentences
+stay out of tree and are passed by path to `tools/candidate-eval.py`; a derived
+candidate artifact may be committed/installed/packaged with source attribution
+(maintainer ruling 2026-12-21, `docs/DESIGN-CANDIDATE-MODEL.md` §4.1: raw
+originals must not be redistributed). No restricted or personal data is
+committed, copied into the fixture or packaged. Public
 runs use public inputs only; full `candidate-eval` output (including `queries`
 with public words/typed keys) stays local/out-of-tree, is never committed,
 pasted into issues or fed to the report tool; only an aggregate summary
@@ -3307,13 +3323,13 @@ transposition 0.47/0.47, rare-key primary 59.25/66.50, rare-key uniform
 documented overall aggregate or query-set hash, and R5-2 class denominators
 differ per class, so both are **partial per-class references** only while
 denominators match; no public profile is equality-eligible from committed data
-under B11 until an external documented run supplies source table, query totals,
+until an external documented run supplies source table, query totals,
 denominators and hash from provenance (regenerate/replace the legacy expected
 file then).
 
 | profile / ranker | layouts | status and gap |
 |---|---|---|
-| `baseline-r5-key` + `lexfreq` | dubeolsik, sin3-p2-basic (both partial/unverified) | committed dubeolsik expected-public is `unverified` (undocumented R5-4 attribution, missing denominators); sin3 has no expected overall/hash; both may compare only R5-2 table (a)/(b) D0 per-class rows after denominator identity is recorded. No equality claim from committed data under B11; no published class/overall R5-4 table exists |
+| `baseline-r5-key` + `lexfreq` | dubeolsik, sin3-p2-basic (both partial/unverified) | committed dubeolsik expected-public is `unverified` (undocumented R5-4 attribution, missing denominators); sin3 has no expected overall/hash; both may compare only R5-2 table (a)/(b) D0 per-class rows after denominator identity is recorded. No equality claim from committed data; no published class/overall R5-4 table exists |
 | `baseline-r5-replay` | both | candidate set via `hunmin-sim --batch`; replay query/operator profile and expected rows must be pinned before equality; mapped/approximate pending fresh measurement |
 | `baseline-r1-r4` + `lexfreq`/`m1`/`d_combined` | both | gap: tool emits 25/50/75 % and 2/4/6-key queries, not empty prefix, whole word, per-length 0–13+ rows, unweighted Round-1 `U_F` vs weighted `U_W`/`W_W`, or M4/M5; only explicitly matched rows are comparable, otherwise partial/fresh measurement |
 | `charlm` | both | different-shaped: `word_score(candidate, [])` is called with no sentence context, not the published char n-gram conditioned on sentence prefix; not reproduced until fixed/renamed |
@@ -3326,7 +3342,7 @@ file then).
 ctest) checks the synthetic fixture, doctor, tool selfcheck and comparison
 machinery; it now also checks `profile-status.json`, provenance and
 denominator rules — that is the `[ctest]` evidence and it cannot prove a
-public corpus reproduction under B11. The opt-in ctest
+public corpus reproduction (which needs an external documented run). The opt-in ctest
 `candidate-public-reproduction` (`tools/candidate-public-reproduction.py`) is
 gated on external path env vars (`HUNMIN_CANDIDATE_HELDOUT`,
 `HUNMIN_CANDIDATE_DATA`, `HUNMIN_CANDIDATE_EXPECTED_DUBEOLSIK`,
@@ -3390,8 +3406,10 @@ attribution waits on the owner wiring listed in open items.
   engine under `build-android-suggestion/<abi>` and compiles the
   suggestion-record source set); fixture for wiring only, out-of-tree public
   artifact for real data pushed under `filesDir/hunmin-candidate/candidate/`
-  (debug only; release never reads that root; no candidate assets in any APK
-  before B11). Force-stop the service (`adb shell am force-stop org.hunmin.ime`)
+  (debug only; release never reads that root; committed candidate data may be
+  packaged in a release/debug APK when the artifact with attribution exists, but
+  this measurement path sideloads its out-of-tree artifact). Force-stop the
+  service (`adb shell am force-stop org.hunmin.ime`)
   before pulling `filesDir/suggestion-ring` via `run-as`/adb; keep
   `e3.trace`/`ui.trace` for `touch-geometry.py --offer-ring` and
   `input-cost.py`; `candidate_arm` exists only in `ui.trace`
@@ -3538,8 +3556,10 @@ invented proposal. No confidence or significance claim is invented.
 - **Frontend surfaces:** presentation/placement evidence is reported for
   #461–#463/#429 owners; the report changes no frontend/config.
 
-**Who rules.** #308 remains show/select policy; B11 licence/AI-Hub provenance
-and packaging is the maintainer's; calibration/key-recency formula adoption
+**Who rules.** #308 remains show/select policy; source attribution/terms for
+any candidate artifact follow the maintainer ruling of 2026-12-21
+(`docs/DESIGN-CANDIDATE-MODEL.md` §4.1), and packaging/subset choices remain
+maintainer/owner decisions; calibration/key-recency formula adoption
 and automatic rollback thresholds are maintainer rulings
 (FE25-INGEST-RULINGS). Implementation owners: #456 core/weights/provider
 adapter where applicable, #461 TSF, #462 Linux, #463 Android, #468 shared
@@ -3598,7 +3618,7 @@ report adds no key-path work.
   implementation); the actual public run is on-demand or opt-in ctest
   `candidate-public-reproduction` gated on external paths and a documented
   expected JSON (registered; returns 77 when unset and measured as an instant
-  skip). Under B11 the
+  skip). Without an external documented run the
   public-baseline `[ctest]` verification item cannot be met; it is relabelled
   fixture `[ctest]` + external `engine-measured`/opt-in skip. No public profile
   is equality-eligible from committed data: the existing dubeolsik
@@ -3624,7 +3644,9 @@ report adds no key-path work.
   candidate packaging or verdict changes.
 - **Open items:** device/person latency, memory and acceptance figures (TSF
   installed build, Android emulator/phone, real fcitx5/IBus stack); real-stack
-  D3 unavailable on paired Linux hosts; #308; B11 licence/AI-Hub packaging;
+  D3 unavailable on paired Linux hosts; #308; the derived candidate artifact is
+  not yet built or committed (AI Hub part of B11 resolved 2026-12-21, with
+  source attribution/terms recorded in its `LICENSE.md`/`meta.json` when built);
   calibration/key-recency formula adoption and rollback thresholds default
   OFF/identity; TSF/Linux engine-sink binding and unbound-capture measurement
   mode; no merged frontend provider-attach/live-key/prepare wiring and no
@@ -3653,7 +3675,7 @@ code, requirement text or ruling is changed.
 | **6. TSF embedding shape** | `tsf_latency.logs[]` embeds `tools/tsf-candidate-latency.py` parser output verbatim per log (including `modes.*.attributed.{shown,not_shown}.{handled,<metric quantiles>}`); multi-log order is CLI order and `tsf_latency.aggregate` sums counts/reasons and `capped=any` without merged quantiles (quantiles stay per log). |
 | **7. State identity and calibration formula prerequisite** | `EVAL-ARMS`/`EVAL-TIME-SPLIT` require run-meta state/arm identity and reject per-round inference; `EVAL-TUNING-PROPOSALS` removes any assumption that calibration/key-recency formulas live in `suggestion_ingest.c`; formula adoption/location and rollback thresholds stay open proposals/rulings, with defaults OFF/identity and report evidence only. |
 | **8. Live collection env/staging/empty-ring specifics** | TSF requires engine and TSF both built `HUNMIN_SUGGESTION_RECORD=ON` (fail-closed link), staged combined data dir, separate `tsf-candidate-lat.log`, key log `HUNMIN_TRACE=ON` + `HUNMIN_TRACE_OUT`, quiesce before copy. Android uses `-PhunminSuggestionRecord=1`/`HUNMIN_SUGGESTION_RECORD=1`, debug-only `filesDir/hunmin-candidate/candidate/` staging, `am force-stop org.hunmin.ime` before pull; `candidate_arm` only in `ui.trace`, run-meta option source. Cadence marked as #428/#467 planning assumptions (report actual rate); reader takes no `suggestion.lock`, so live reads can show torn slots and stable reads follow quiesce. Empty/missing ring defined: missing/0-byte/wrong-size nonzero no output; valid zero-record ring exits 0 with zero-count report. |
-| **Recommendations** | Profile statuses pinned in fixture data file; opt-in SKIP 77 ctest gate added; record-hash vs file-digest wording clarified; only dubeolsik R5-key equality claimed under B11; selfcheck adds proposals no-auto-apply/insufficient/forbidden scan, time-split cutoff/excluded-ingest, feature/candidate/mixed stats, multi-log TSF, zero-record/missing ring, missing arm/t, human-readable no-text; real-first-live is `[person]`/`[device]` while synthetic TSF ring is the `[ctest]` path check; measured reader/meta rows labelled pre-extension and re-measurement required after implementation. |
+| **Recommendations** | Profile statuses pinned in fixture data file; opt-in SKIP 77 ctest gate added; record-hash vs file-digest wording clarified; only dubeolsik R5-key equality claimed from committed data; selfcheck adds proposals no-auto-apply/insufficient/forbidden scan, time-split cutoff/excluded-ingest, feature/candidate/mixed stats, multi-log TSF, zero-record/missing ring, missing arm/t, human-readable no-text; real-first-live is `[person]`/`[device]` while synthetic TSF ring is the `[ctest]` path check; measured reader/meta rows labelled pre-extension and re-measurement required after implementation. |
 
 ### Design review response (issue #464; revision 3 after c2472b9 re-validation)
 
@@ -3667,12 +3689,12 @@ or ruling is changed.
 | re-validation item | resolution in this revision |
 |---|---|
 | **Item 1 — mixed-arm / run-meta contradiction** | `EVAL-ARMS` now pins **one optional `--run-meta` per ring/report**, no run-meta segments and no per-record run schema; multiple arms/runs/state snapshots require separate ring copies and separate reports, each with its own one run meta or none. `session_count` in run meta is compared with `sessions.distinct`; absent meta, mismatched count or unknown provider/state sets `identity_ambiguous: true` and claims no arm/state attribution or ON/OFF comparison. `EVAL-TIME-SPLIT` uses separate runs/reports (run A bound builds state; run B separate `unbound-capture` loads frozen state only if provider wiring exists) and never combines a bound and an unbound ring; if provider wiring is absent run B is labelled `provider: absent` with no personalization claim. |
-| **Item 2 — dubeolsik provenance overclaim** | Removed the claim that an R5-4 class/overall table or published dubeolsik baseline exists. R5-4 has correctly-typed and named-shape rows only; the committed `expected-public-r5-key-dubeolsik.json` (overall 0.5441/0.5976, class rows, hash, no denominators) is marked `unverified` legacy snapshot and is not equality-eligible. Only R5-2 table (a)/(b) `D0` per-class rows are documented partial references, and both layouts are `partial` only while denominators match; no public profile is equality-eligible from committed data under B11 until an external documented run supplies source table, query totals/denominators and provenance hash. `profile-status.json`, `compare_expected` denominator checks, fixture-check provenance rules, opt-in `candidate-public-reproduction` gate and evidence wording all reflect this; the command example uses a documented expected file, not the legacy snapshot as a pass gate. |
+| **Item 2 — dubeolsik provenance overclaim** | Removed the claim that an R5-4 class/overall table or published dubeolsik baseline exists. R5-4 has correctly-typed and named-shape rows only; the committed `expected-public-r5-key-dubeolsik.json` (overall 0.5441/0.5976, class rows, hash, no denominators) is marked `unverified` legacy snapshot and is not equality-eligible. Only R5-2 table (a)/(b) `D0` per-class rows are documented partial references, and both layouts are `partial` only while denominators match; no public profile is equality-eligible from committed data until an external documented run supplies source table, query totals/denominators and provenance hash. `profile-status.json`, `compare_expected` denominator checks, fixture-check provenance rules, opt-in `candidate-public-reproduction` gate and evidence wording all reflect this; the command example uses a documented expected file, not the legacy snapshot as a pass gate. |
 | **Item 3 — allowlist homes for coverage/on/duration/digests** | Added exact `coverage` keys (`on_counts` `"1"`..`"8"`, `duration_ms` `_quantiles`, sessions/record/torn/stale/drop counters), `run_config` exact keys in both report and meta (`provided`, `run_label`, `setup`, `build`, `artifact_sha256`, `state_sha256`, `state_version`, `layout`, `surface`, `frontend`, `session_count`, `options` incl. `option_source`, `switch`, `ingest_binding`, `arm`, `provider`), and allowed those keys in `REPORT_KEYS`/`META_KEYS`. Digest allowances are now exact (`inputs[].sha256`, `run_config.artifact_sha256`, `run_config.state_sha256`) while record hashes/tokens/key ids remain banned; `base_model_version`/`provider_schema` buckets were added to report/stats/proposal evidence; live/verify prose names the exact fields; selfcheck covers them. |
 | **Merged producers write raw/suffixed `mv`** | `EVAL-PREMISE` and `EVAL-ARMS` now state that merged producers write the raw `hunmin_buffered_preedit_candidate_model_version` string into `mv` (TSF `candidates.cpp`, Linux `candidate_frontend.c` `build_suggestion_inputs`, Android `SuggestionMapping.kt`), and only ingest/writer normalisation paths call `hunmin_suggestion_base_model_version`/Kotlin `SuggestionModel.baseModelVersion`. The report keeps raw `model_version` and adds derived `base_model_version`/`provider_schema` buckets (plus `by_base_version`/`by_provider_schema`); the suffix is presentation schema only, never state identity; the raw-vs-base producer discrepancy is recorded for frontend owners. |
 | **No frontend provider attach/live-key wiring and no public state version** | Checked merged code: Android service calls none of `attachLayer`/`prepareLayout`/`liveKey` (only interface/session/JNI wrappers exist), TSF/Linux have no sink binding or provider calls; `hunmin_suggestion_ingest.h` exports no state-version getter (only internal `suggestion_state_state_version`). `EVAL-PREMISE`, live collection, tuning and open items now state no provider overlays/key-recency bits/calibration are active (`provider: absent`, `fm` key bits clear for current runs), personalization attribution waits on owner wiring, and state identity uses the snapshot file digest `state_sha256` (optional `state_version` informational only, never required or inferred). |
 | **`matched_rounds` contradiction** | Key-log join now defines `matched` (existing distinct matched key-log session count), `matched_rounds` (shown suggestion rounds whose `s` is in the matched-session set) and `matched_rounds_by_outcome` (those rounds counted by reader outcome: selected/kept/backspace_undone/dismissed/retyped/mode_switched/unknown/ambiguous); `matched_rounds` no longer claims to count sessions. |
-| **Recommendations** | Profile statuses pinned in `profile-status.json` including `unverified` for the legacy dubeolsik snapshot; opt-in SKIP 77 ctest gate requires a documented expected file; record-hash vs file-digest wording and exact digest keys clarified; no equality claim from committed data under B11; selfcheck adds coverage/run_config/digest allowlists, raw/suffixed `mv` derivation, `matched_rounds`, identity ambiguity and the prior proposal/time-split/feature/candidate/TSF/ring/key-log/human-readable no-text cases; real-first-live stays `[person]`/`[device]` with synthetic TSF ring as the `[ctest]` path check; measured rows are labelled pre-extension and reader/meta/proposal re-measurement is required after implementation. |
+| **Recommendations** | Profile statuses pinned in `profile-status.json` including `unverified` for the legacy dubeolsik snapshot; opt-in SKIP 77 ctest gate requires a documented expected file; record-hash vs file-digest wording and exact digest keys clarified; no equality claim from committed data; selfcheck adds coverage/run_config/digest allowlists, raw/suffixed `mv` derivation, `matched_rounds`, identity ambiguity and the prior proposal/time-split/feature/candidate/TSF/ring/key-log/human-readable no-text cases; real-first-live stays `[person]`/`[device]` with synthetic TSF ring as the `[ctest]` path check; measured rows are labelled pre-extension and reader/meta/proposal re-measurement is required after implementation. |
 
 ### Design review response (issue #464; revision 4 after a666a32 re-validation)
 
@@ -3727,7 +3749,7 @@ test results are in `docs/IMPLEMENTATION-464.md`.
   `libhunmin/tests/fixtures/candidate/profile-status.json` and provenance
   rules; `tools/candidate-public-reproduction.py` is registered as the opt-in
   skip-77 ctest (default 0.13 s skip on this PC; no public profile is
-  equality-eligible from committed data under B11).
+  equality-eligible from committed data).
 - Pending: the actual public reproduction run with external documented data;
   real TSF/Android/Linux live reports (`[person]`/`[device]`); provider
   wiring, formula adoption and rollback thresholds remain open items.

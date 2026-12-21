@@ -2,10 +2,14 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """Build the FE24 shared candidate-model data directory (#456).
 
-The generated artifact is out-of-tree by default and is NOT committed: B11 /
-DESIGN-CANDIDATE-MODEL.md §4.1 keeps libhunmin/data/candidate/ gated on the
-maintainer's licence and AI-Hub provenance ruling. This tool takes every source
-path as an argument and never hardcodes a personal or external path.
+The generated artifact may be committed, installed or packaged with its source
+attribution and terms: the AI Hub part of B11 is resolved by the maintainer
+ruling of 2026-12-21 (docs/DESIGN-CANDIDATE-MODEL.md §4.1: with source
+attribution AI Hub data may be used for non-profit research/development and
+derivative works may be distributed; raw originals must not be redistributed,
+committed or packaged). This tool takes every source path as an argument and
+never hardcodes a personal or external path; raw corpora, sentences and
+personal text stay out of the repository and packages.
 
 Inputs:
   --sentences JSONL with a "text" field (public training sentences; Hangul runs
@@ -685,7 +689,8 @@ def build_error_model(surface, layout_id, info, args, model_version, outdir):
         },
     }
     (outdir / f"error-{surface}-{layout_id}.json").write_text(
-        json.dumps(error_obj, ensure_ascii=False, indent=1, sort_keys=False) + "\n", encoding="utf-8")
+        json.dumps(error_obj, ensure_ascii=False, indent=1, sort_keys=False) + "\n", encoding="utf-8",
+        newline="\n")
     return {
         "alphabet": alphabet_spell,
         "rare_keys": [token_spelling(t) for t in rare],
@@ -720,7 +725,8 @@ def build_ranking(pairs, model_version, outdir):
         "profiles": profiles,
     }
     (outdir / "ranking.json").write_text(
-        json.dumps(obj, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        json.dumps(obj, ensure_ascii=False, indent=1) + "\n", encoding="utf-8",
+        newline="\n")
 
 
 def main():
@@ -800,15 +806,19 @@ def main():
         "",
         licence_terms.strip(),
         "",
-        "## Licence gate",
+        "## Licence and attribution",
         "",
-        "This artifact is isolated in its own directory for FE14. Under B11 /",
-        "DESIGN-CANDIDATE-MODEL.md §4.1 it must not be committed, installed or",
-        "packaged into `libhunmin/data/candidate/` or Android assets until the",
-        "maintainer records the licence/AI-Hub provenance ruling.",
+        "This artifact is isolated in its own directory for FE14, separate from LGPL data.",
+        "Maintainer ruling 2026-12-21 (docs/DESIGN-CANDIDATE-MODEL.md §4.1): with source",
+        "attribution, AI Hub data may be used for non-profit research and development and",
+        "derivative works made from it may be distributed; raw original AI Hub data/corpora",
+        "must not be redistributed, committed or packaged. Source attribution for every",
+        "input is recorded in meta.json (`source.inputs`) and above; this artifact contains",
+        "only derived aggregate/candidate data, not raw corpora, sentences or personal text.",
         "",
     ]
-    (outdir / "LICENSE.md").write_text("\n".join(lic_lines), encoding="utf-8")
+    (outdir / "LICENSE.md").write_text("\n".join(lic_lines), encoding="utf-8",
+                                       newline="\n")
     file_info = []
     for name in sorted(p.name for p in outdir.iterdir() if p.is_file() and p.name != "meta.json"):
         p = outdir / name
@@ -848,7 +858,7 @@ def main():
         "licence": {
             "terms": licence_terms.strip(),
             "redistributable": bool(args.redistributable),
-            "gate": "DESIGN-CANDIDATE-MODEL.md §4.1/B11: no libhunmin/data/candidate artifact is committed, installed or packaged until the maintainer records the licence/AI-Hub provenance ruling",
+            "gate": "DESIGN-CANDIDATE-MODEL.md §4.1 (maintainer ruling 2026-12-21): derived candidate data may be committed, installed and packaged with source attribution; raw original AI Hub data/corpora must not be redistributed",
         },
         "verification": {
             "replay_verified": True,
@@ -857,7 +867,7 @@ def main():
         },
         "artifacts": file_info,
         "does_not_represent": [
-            "a licence or redistribution ruling (the licence gate remains the maintainer's)",
+            "a redistribution right for raw source corpora (raw originals stay out of the repository and packages)",
             "the maintainer's personal vocabulary or typing-error rates",
             "device latency or memory ([device] pending, #463/#464)",
             "a complete shipped lexicon when built from a fixture or subset",
@@ -865,7 +875,8 @@ def main():
         ],
     }
     (outdir / "meta.json").write_text(
-        json.dumps(meta, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        json.dumps(meta, ensure_ascii=False, indent=1) + "\n", encoding="utf-8",
+        newline="\n")
     print(json.dumps({"out": str(outdir).replace("\\", "/"), "words": counts["words"],
                       "layouts": {k: v for k, v in counts["by_layout"].items()},
                       "errors": list(errors.keys())}, ensure_ascii=False))

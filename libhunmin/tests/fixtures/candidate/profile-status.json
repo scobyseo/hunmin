@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "note": "Per-profile status for the FE24 held-out comparison contract (#464). No bulk data: only status, documented source table, expected file, tolerance, partial flag and optional hash/denominator expectations. Under B11 no public profile is equality-eligible from committed data.",
+  "note": "Per-profile status for the FE24 held-out comparison contract (#464). No bulk data: only status, documented source table, expected file, tolerance, partial flag and optional hash/denominator expectations. No public profile is equality-eligible from committed data without a documented external reproduction run.",
   "statuses": [
     "reproduced",
     "partial",

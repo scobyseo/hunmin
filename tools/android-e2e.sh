@@ -1834,9 +1834,11 @@ echo "the password surface typed into a masked field reads: '${PW_TEXT}'"
 echo "password editor: English page, inert 한/영, keystroke delivered"
 
 # --- #463: on-screen candidate surface (FE24/KP27), debug sideload path ---------
-# The APK ships no candidate data (B11): the redistributable synthetic fixture
-# is pushed into filesDir/hunmin-candidate via run-as, the debug-only second
-# context root. The chip is asserted in the platform hierarchy (view id
+# The synthetic fixture is pushed into filesDir/hunmin-candidate via run-as (the
+# debug-only second context root), independent of whether a committed public
+# candidate artifact is packaged in the APK: derived candidate data is
+# distributable with source attribution (maintainer ruling 2026-12-21, AI Hub
+# part of B11 resolved; raw originals must not be redistributed). The chip is asserted in the platform hierarchy (view id
 # candidate:<engineIndex>), tapped, and the committed candidate text is read
 # back from the editor.
 restore_surface || fail "cannot restore for the #463 candidate round"

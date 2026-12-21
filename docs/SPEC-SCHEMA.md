@@ -255,11 +255,20 @@ persistence for words added through `hunmin_buffered_preedit_add_user_word`.
 
 The shared candidate model consumes an isolated data directory,
 `libhunmin/data/candidate/` (docs/DESIGN-CANDIDATE-MODEL.md §4; FE24). **Its
-artifact is licence/AI-Hub-gated (B11):** no `data/candidate/` artifact is
-committed, installed or packaged until the maintainer records the ruling;
-engine code and tests run against an out-of-tree directory passed through
-`hunmin_ctx_new` (the synthetic test fixture is held outside `data/`). The doctor/check contract below is active whenever the directory
-exists, so a future shipped artifact is gated by `schema-contract`.
+artifact may be committed, installed and packaged with source attribution:
+the AI Hub part of B11 is resolved by the maintainer ruling of 2026-12-21
+(`docs/DESIGN-CANDIDATE-MODEL.md` §4.1): with source attribution AI Hub data
+may be used for non-profit research/development and derivative works — the
+aggregate counts and candidate data artifact — may be distributed; raw
+originals must not be redistributed, committed or packaged.** Every source's
+attribution and terms (CC-BY-SA/KOGL/CC-BY attribution, ShareAlike isolation)
+must be recorded in the artifact's own `LICENSE.md`/`meta.json`; no raw
+corpora, sentences or personal text belong in it. The artifact itself is not
+yet built or committed. Engine code and tests may also run against an
+out-of-tree directory passed through `hunmin_ctx_new` (the synthetic test
+fixture is held outside `data/`). The doctor/check contract below is active
+whenever the directory exists, so a shipped artifact is gated by
+`schema-contract` and `candidate-fixture-check`.
 
 Files:
 
