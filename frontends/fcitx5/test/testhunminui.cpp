@@ -981,11 +981,13 @@ int main() {
         return 1;
     }
 #endif
-    Instance instance(FCITX_ARRAY_SIZE(argv), argv);
-    instance.addonManager().registerDefaultLoader(nullptr);
-    g_instance = &instance;
-    scheduleEvent(&instance);
-    instance.exec();
+    {
+        Instance instance(FCITX_ARRAY_SIZE(argv), argv);
+        instance.addonManager().registerDefaultLoader(nullptr);
+        g_instance = &instance;
+        scheduleEvent(&instance);
+        instance.exec();
+    }
 #ifdef HUNMIN_SUGGESTION_RECORD
     if (g_hook_alive()) {
         fprintf(stderr, "FAIL: HunminAdapter destructor did not shut down the suggestion hook\n");
