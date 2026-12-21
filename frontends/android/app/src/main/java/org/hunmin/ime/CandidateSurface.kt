@@ -122,3 +122,71 @@ object CandidateSurfaceIds {
     const val LATIN_LAYOUT_ID = KeypadModel.SOFT_LATIN_LAYOUT
     const val MODE = "hangul"
 }
+
+/** Where the #463 strip goes for the current orientation/page. Pure so tier E1
+ *  can assert portrait/landscape/rotation/split without a View. */
+data class CandidateStripPlacement(
+    val mode: Mode,
+    val verticalHeightDp: Int,
+    val slotWidthDp: Int,
+    val maxLines: Int,
+    val ellipsizeEnd: Boolean,
+    val stripBeforeKeys: Boolean,
+) {
+    enum class Mode { NONE, ABOVE_GRID, SPLIT_GAP }
+}
+
+/**
+ * Pure presentation decisions for the candidate strip (#463 §2.1/§2.2):
+ * placement, one accessible node per chip with the engine index in the view
+ * id, and single-line end ellipsis in the narrow split gap. KeypadView renders
+ * these values; it holds no separate geometry/policy of its own.
+ */
+object CandidateStripModel {
+    const val MAX_LINES = 1
+    const val ELLIPSIZE_END = true
+    const val STRIP_BEFORE_KEYS = true
+
+    fun placement(
+        landscape: Boolean,
+        screenWidthDp: Int,
+        screenHeightDp: Int,
+        candidateReady: Boolean,
+        pageActive: Boolean,
+    ): CandidateStripPlacement {
+        if (!candidateReady || !pageActive)
+            return CandidateStripPlacement(
+                CandidateStripPlacement.Mode.NONE, 0, 0, MAX_LINES, ELLIPSIZE_END,
+                STRIP_BEFORE_KEYS,
+            )
+        val shortSide = minOf(screenWidthDp, screenHeightDp)
+        val split = KeypadGeometry.shouldSplit(landscape, shortSide)
+        if (split) {
+            if (!KeypadGeometry.splitCandidateAvailable(screenWidthDp))
+                return CandidateStripPlacement(
+                    CandidateStripPlacement.Mode.NONE, 0, 0, MAX_LINES, ELLIPSIZE_END,
+                    STRIP_BEFORE_KEYS,
+                )
+            return CandidateStripPlacement(
+                CandidateStripPlacement.Mode.SPLIT_GAP, 0,
+                KeypadGeometry.splitCandidateWidthDp(screenWidthDp),
+                MAX_LINES, ELLIPSIZE_END, STRIP_BEFORE_KEYS,
+            )
+        }
+        val vertical = KeypadGeometry.stripHeightDp(landscape, screenHeightDp, split = false, ready = true)
+        if (vertical <= 0)
+            return CandidateStripPlacement(
+                CandidateStripPlacement.Mode.NONE, 0, 0, MAX_LINES, ELLIPSIZE_END,
+                STRIP_BEFORE_KEYS,
+            )
+        return CandidateStripPlacement(
+            CandidateStripPlacement.Mode.ABOVE_GRID, vertical, 0,
+            MAX_LINES, ELLIPSIZE_END, STRIP_BEFORE_KEYS,
+        )
+    }
+
+    fun accessibilityViewId(packageName: String, engineIndex: Int): String =
+        "$packageName:id/candidate:$engineIndex"
+
+    fun contentDescription(word: String): String = word
+}

@@ -76,11 +76,22 @@ def main():
         ctop = min(b[1] for b in cand_boxes)
         cbottom = max(b[3] for b in cand_boxes)
         strip = cbottom - ctop
-        if cbottom <= top or ctop < top:
-            # above the grid (unsplit portrait/landscape): keypad span includes strip
-            top = min(top, ctop)
-            height = bottom - top
-            share = height / args.display_height if args.display_height else 0.0
+        # #463 §2.2: in the unsplit geometry the chip must sit ABOVE the key
+        # grid. Reject a chip below the grid or overlapping it explicitly —
+        # the old condition only adjusted the span when the chip happened to be
+        # above, so a chip below the grid silently passed.
+        if ctop >= bottom:
+            print(f"FAIL: candidate chip is below the key grid (chip top {ctop}px "
+                  f">= grid bottom {bottom}px)", file=sys.stderr)
+            return 1
+        if cbottom > top + 2:
+            print(f"FAIL: candidate chip overlaps the key grid or is not above it "
+                  f"(chip bottom {cbottom}px > grid top {top}px)", file=sys.stderr)
+            return 1
+        # above the grid (unsplit portrait/landscape): keypad span includes strip
+        top = min(top, ctop)
+        height = bottom - top
+        share = height / args.display_height if args.display_height else 0.0
     label = f"{args.label}: " if args.label else ""
     print(f"keypad-geometry: {label}{len(boxes)} keycaps, {rows} rows, "
           f"row height {row_height}px, grid {height}px = {share:.1%} of "

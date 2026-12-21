@@ -358,7 +358,7 @@ executor) before ingest/close.
 | `ok` | engine kind `completion`→`completion`, `correction`→`typo`; `""`/unknown kind ⇒ skip record with diagnostic. For `ok=typo` with engine cause `none`/empty (schema rejects `typo`+`none`), map the cause to `unknown` and fill the typo fields from `first_error`/`ew` when valid, else `cause=unknown, eu=none, ei=255, ew=0, ep=none, ed=255` |
 | `cause` | schema-boundary map: `none` (completion only)→`none`; `substitution`→`onscreen-neighbour`; `transposition`→`transposition-rollover`; `rare_key_recall`→`rare-key-recall`; `omission`→`omission`; `doubling`→`doubling`; engine `insertion` has no FE25 value ⇒ valid fallback `cause=unknown`, `eu=key`, `ei=clamp(first_error)`, `ew=typed key count`, `ed=1`, `ep` derived (§8.3); any other/empty correction cause ⇒ `unknown` fallback; the mapped record is validated against the schema rules before writing (writer validation remains the backstop) and never silently dropped by an exception |
 | `eu`/`ei`/`ep`/`ew`/`ed` | completion: `none`/255/`none`/0/0. Typo: `eu=key`, `ew=candidate_typed_key_count(layer)` (required append-only engine accessor, §8.3), `ei=min(first_error, ew-1)` when the engine reports `first_error == ew` (missing final key; FE25 rejects `ei >= ew`), otherwise `first_error`; if still invalid/negative use `cause=unknown`, `eu=none`, `ei=255`, `ew=0`, `ep=none`, `ed=255`; `ep`: `ei==0 ⇒ start`, `ei==ew-1 && ei>0 ⇒ late`, else `middle`; `ed=1` (live radius 1). Missing-final-key clamping is an interim valid mapping; exact `ei==ew` needs an #428 schema ruling (§8.3) |
-| `gm` | engine `list_guard`: bit 1 (`DIST0_FIRST_ACTIVE`)→`0x0001`; bit 4 (`SUPPRESS_VALID_ACTIVE`)→`0x0002`; per-entry bit 2 (`DIST0_FIRST_ENTRY`) is the hidden exact entry and has no FE25 bit (schema allows `0x0003` only); test both bits and the empty suppress-valid case (no row) |
+| `gm` | **Superseded by merged #467 §467.1:** engine per-entry bit 2 (`DIST0_FIRST_ENTRY`) and list bit 1 (`DIST0_FIRST_ACTIVE`) both map to `gm 0x0001`; list bit 4 (`SUPPRESS_VALID_ACTIVE`) maps to `0x0002`; raw engine bits are never copied (schema allows `0x0003` only). Test both mapped bits and the empty suppress-valid case (no row) |
 | `fm` and values | engine features copied: `frequency`→`fq=round(frequency×1e6)` (`0x0001`), `context`→`cx=round(context×1e6)` (`0x0004`), `edit_cost`→`ec=round(edit_cost×1000)` (`0x0008`), `sc=round(score×1e6)`. Any non-finite/NaN feature clears its bit and writes canonical zero; `fq/cx/sc` round then saturate at int32 bounds; `ec` rounds, clamps uint32. `recent` is binary while FE25 `mr` requires MRU age 0..499, and Android has no personal provider: bit `0x0002`/`mr` and key-frequency/recency bits are omitted with canonical sentinels (`mr=kr=UINT32_MAX`, `kf=0`, and `kh` absent whenever those bits are clear); `sc` must be finite or the record is skipped; this is a named partial FE25 coverage until §8.3's personal-state seam exists |
 | `rk`/`on`/`oid`/`shown` | shown rank 0.., shown count (`on`), per-session round id, `shown=1`; no `not-shown` rows under the provisional surface |
 | `oh`/`th`/`ph`/`fh`/`oc` | writer hashes `offeredWord`/`typedWord` transiently (`ph` omitted until the engine exposes preceding word; `fh` only when observed); `oc=pending` at write |
@@ -719,26 +719,52 @@ requirement or ruling.
 
 - **Merged #467 interfaces used.** The merged tree supplies `candidate_typed_key_count`,
   the display options `candidate_shown_max`/`candidate_show_exact`, the
-  timestamped Kotlin writer/epoch/FIFO queue and `RoundHandle`. Two §5.2 interim
-  rules were superseded by the merged schema (#467 §467.1): engine
-  `insertion` maps to the schema `insertion` cause, and omission/doubling at the
-  end map the exact `ei == ew` position instead of clamping to `ew - 1`; invalid
-  fields still fall back to the canonical `cause=unknown, eu=none` record.
+  timestamped Kotlin writer/epoch/FIFO queue and `RoundHandle`. The §5.2 guard
+  mapping and two interim rules were superseded by the merged schema (#467
+  §467.1): engine per-entry guard bit 2 (`DIST0_FIRST_ENTRY`) maps to
+  `gm 0x0001` together with list bit 1, engine `insertion` maps to the schema
+  `insertion` cause, and omission/doubling at the end map the exact `ei == ew`
+  position instead of clamping to `ew - 1`; invalid fields still fall back to
+  the canonical `cause=unknown, eu=none` record.
 - **Context prepare added append-only.** `hunmin_ctx_candidate_prepare(ctx,
   surface, layout)` was not in #467; it is added to `libhunmin/include/hunmin.h`,
   `libhunmin/src/candidate.c` and the ABI symbol list, loads all five per-pair
   tables, and is asserted in `engine-candidate-model` (five files removed after
   prepare and a refresh still succeeds).
 - **Android wiring.** `KeypadModel`/`KeypadView` own the in-window strip and the
-  stable geometry; `CandidateSurface.kt` holds the pure presenter and neutral
-  FE25 round types; `HunminInputMethodService` owns the READY gate, candidate
-  lifecycle hooks, Hanja suspend/resume and the FE25 offer/settlement calls;
-  `hunmin-jni.c`/`HunminAdapter` carry the append-only pass-throughs.
-  `SuggestionMapping.kt`, `SuggestionRecordSession.kt`, `SuggestionCommandQueue.kt`
-  and the flag-gated `SuggestionRecordSettingsUi.kt` stay compiled out of
-  default builds (checked by `suggestion-optout-android`).
+  stable geometry, with `CandidateStripModel` providing the pure placement,
+  accessibility view-id and ellipsis values the view renders;
+  `CandidateLifecycle`/`CandidatePrepareExecutor` hold the service READY gate,
+  secure/Hanja suppression, boundary normalisation and joined close;
+  `CandidateSurface.kt` holds the pure presenter and neutral FE25 round types;
+  `HunminInputMethodService` delegates candidate lifecycle hooks and FE25
+  offer/settlement calls to them; `hunmin-jni.c`/`HunminAdapter` carry the
+  append-only pass-throughs. `SuggestionMapping.kt`, `SuggestionRecordSession.kt`,
+  `SuggestionCommandQueue.kt` and the flag-gated `SuggestionRecordSettingsUi.kt`
+  stay compiled out of default builds (checked by `suggestion-optout-android`).
+- **Validation fixes (re-validation of `56c1ef0`).** WORD/ALL delete now clears
+  the stale chip and settles the pre-reset word (empty -> null/`unknown`); every
+  `ACTION_HANJA_STEP` exit path resumes the FE24 suspension; the prepare executor
+  close joins the worker before layers/`ctx` are freed (bounded uninterruptible
+  wait, cancellation token before the native call); strip geometry availability
+  gates service refresh/offer; `SuggestionMapping` skips the whole round on any
+  invalid entry; `tools/touch-geometry.py --offer-ring` selfcheck builds real
+  schema-2/schema-1 rings and uses file geometry for legacy 512-slot slot count;
+  `tools/keypad-geometry-check.py` rejects a chip below/overlapping the grid and
+  `tools/keypad-split-check.py` checks symmetric gap placement/width. E2E #463
+  allocates its own temp file (runnable under `HUNMIN_E2E_SKIP_TO_GESTURE=1`),
+  cleans the sideloaded `files/hunmin-candidate` tree, retries the cold-prepare
+  race and checks secure-editor suppression. On this emulator the test editor
+  activity relaunches on rotation (the IME session restarts and drops the old
+  composition per FE23), so the rotation check types the fixture word again and
+  asserts the landscape strip/keypad geometry; the chip is not assumed to
+  survive a session restart.
 - **Still pending/gated.** Candidate data remains unshipped (B11; debug/emulator
   work uses the synthetic fixture sideload via the optional second context root);
   #308 show/select defaults are provisional options; #285/#429 placement stays
-  provisional; the FE25 ingest-sink follow-up is #468; device/emulator latency,
-  memory and natural-session readings are `[device]`/`[person]` as §8.2 states.
+  provisional; the FE25 ingest-sink follow-up is #468; E2 Hanja hide/resume
+  remains pending because on-screen composition lives in `touchEngine` while
+  `openHanjaWindow()` reads the hardware `engine` layer (§8.3 item 8), and
+  split/tablet placement has no E2 device (the only emulator AVD is a phone, so
+  split placement stays tier-E1 model-tested); device/emulator latency, memory
+  and natural-session readings are `[device]`/`[person]` as §8.2 states.

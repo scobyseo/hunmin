@@ -170,6 +170,13 @@ class SuggestionMappingTest {
         // non-finite score skips the record
         val badScore = SuggestionMapping.mapRound(round(listOf(entry(score = Double.NaN))))
         assertTrue(badScore.inputs.isEmpty()); assertTrue(badScore.diagnostics.isNotEmpty())
+        // one invalid middle entry skips the WHOLE round (ranks/handle stay
+        // consistent; no partial write whose renumbering disagrees with the chip)
+        val partial = SuggestionMapping.mapRound(round(listOf(
+            entry(rank = 0), entry(rank = 1, kind = "other"), entry(rank = 2),
+        )))
+        assertTrue("partial invalid round is skipped whole", partial.inputs.isEmpty())
+        assertTrue(partial.diagnostics.isNotEmpty())
         // saturation at int32 / uint32 bounds
         val sat = SuggestionMapping.mapRound(round(listOf(
             entry(score = 1e20, freq = -1e20, context = 1e20, editCost = 1e20),
@@ -276,17 +283,38 @@ class SuggestionMappingTest {
         val dir = File(System.getProperty("java.io.tmpdir"), "mapping-reset-${System.nanoTime()}")
         try {
             val session = SuggestionRecordSession(dir, enabled = true, installIngestSink = false)
-            val r = round(listOf(entry()))
+            val r = round(listOf(entry(text = "합성단어")))
             val handle = session.offerRound(r, 1_000uL, 1_797_768_000_000uL)
             assertNotNull(handle)
-            // FIFO executor runs asynchronously; shutdown joins it
+            // Wait for the FIFO writer to create and populate the ring BEFORE
+            // reset, so the no-synthetic-word byte assertion is not vacuous.
+            val ring = File(dir, SuggestionRecordWriter.RING_FILE)
+            val deadline = System.nanoTime() + 5_000_000_000L
+            var bytes = ByteArray(0)
+            while (System.nanoTime() < deadline) {
+                if (ring.isFile) {
+                    bytes = ring.readBytes()
+                    val text = String(bytes, Charsets.ISO_8859_1)
+                    if (bytes.size == SuggestionRecordWriter.FILE_BYTES && text.contains("\"fe\":\"android\"")) break
+                }
+                Thread.sleep(10)
+            }
+            assertTrue("ring was written before reset: ${bytes.size}",
+                bytes.size == SuggestionRecordWriter.FILE_BYTES)
+            assertTrue("record was actually written",
+                String(bytes, Charsets.ISO_8859_1).contains("\"fe\":\"android\""))
+            assertFalse("raw candidate text must not appear in ring bytes",
+                String(bytes, Charsets.UTF_8).contains("합성단어"))
+            assertFalse("typed text must not appear in ring bytes",
+                String(bytes, Charsets.UTF_8).contains("가나"))
+            // FIFO executor: disable settles pending, reset deletes key+ring+state.
             session.setEnabled(false, 2_000uL)
             session.reset(3_000uL)
             session.shutdown(4_000uL)
             assertFalse(File(dir, SuggestionRecordWriter.KEY_FILE).exists())
             assertFalse(File(dir, SuggestionRecordWriter.RING_FILE).exists())
-            // no ring bytes contain a synthetic word
-            assertNull(File(dir, SuggestionRecordWriter.RING_FILE).takeIf { it.exists() })
+            assertFalse(File(dir, SuggestionRecordWriter.STATE_A).exists())
+            assertFalse(File(dir, SuggestionRecordWriter.STATE_B).exists())
         } finally {
             dir.deleteRecursively()
         }

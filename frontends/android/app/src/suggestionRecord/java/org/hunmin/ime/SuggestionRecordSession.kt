@@ -122,6 +122,17 @@ internal class SuggestionRecordSession(
             } catch (_: Exception) {}
         }
         ingestExecutor.shutdown()
+        var interrupted = false
+        while (true) {
+            try {
+                if (ingestExecutor.isTerminated ||
+                    ingestExecutor.awaitTermination(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+                ) break
+            } catch (_: InterruptedException) {
+                interrupted = true
+            }
+        }
+        if (interrupted) Thread.currentThread().interrupt()
     }
 }
 

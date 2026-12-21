@@ -222,11 +222,17 @@ internal class SuggestionCommandQueue(
         submit(Cmd(epoch, null, { writer.shutdown(eventUs) }))
         if (svc != null) {
             svc.shutdown()
-            try {
-                svc.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
+            var interrupted = false
+            while (true) {
+                try {
+                    if (svc.isTerminated ||
+                        svc.awaitTermination(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+                    ) break
+                } catch (_: InterruptedException) {
+                    interrupted = true
+                }
             }
+            if (interrupted) Thread.currentThread().interrupt()
         }
     }
 

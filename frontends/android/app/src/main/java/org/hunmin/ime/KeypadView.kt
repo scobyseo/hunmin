@@ -212,14 +212,18 @@ class KeypadView(context: Context) : LinearLayout(context) {
     private var pressPressure: Float? = null
     private var pressSize: Float? = null
 
+    private fun clearPress() {
+        pressX = -1f; pressY = -1f; pressW = 0; pressH = 0
+        pressDownTime = -1L; pressUpTime = -1L; pressPid = -1
+        pressPressure = null; pressSize = null
+    }
+
     private fun takePress(): PressData {
         val taken = PressData(
             pressX, pressY, pressW, pressH, pressDownTime, pressUpTime,
             pressPid, pressPressure, pressSize,
         )
-        pressX = -1f; pressY = -1f; pressW = 0; pressH = 0
-        pressDownTime = -1L; pressUpTime = -1L; pressPid = -1
-        pressPressure = null; pressSize = null
+        clearPress()
         return taken
     }
 
@@ -252,10 +256,11 @@ class KeypadView(context: Context) : LinearLayout(context) {
         if (candidateStripIsOverlay) holder.visibility = View.VISIBLE
         for (c in shown) {
             val chip = TextView(context)
-            chip.text = c.text
-            chip.contentDescription = c.text
-            chip.maxLines = 1
-            chip.ellipsize = android.text.TextUtils.TruncateAt.END
+            chip.text = CandidateStripModel.contentDescription(c.text)
+            chip.contentDescription = CandidateStripModel.contentDescription(c.text)
+            chip.maxLines = CandidateStripModel.MAX_LINES
+            chip.ellipsize = if (CandidateStripModel.ELLIPSIZE_END)
+                android.text.TextUtils.TruncateAt.END else null
             chip.gravity = Gravity.CENTER
             chip.setTextColor(ink)
             chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
@@ -268,7 +273,9 @@ class KeypadView(context: Context) : LinearLayout(context) {
             chip.accessibilityDelegate = object : View.AccessibilityDelegate() {
                 override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
                     super.onInitializeAccessibilityNodeInfo(host, info)
-                    info.viewIdResourceName = "${context.packageName}:id/candidate:${c.engineIndex}"
+                    info.viewIdResourceName = CandidateStripModel.accessibilityViewId(
+                        context.packageName, c.engineIndex,
+                    )
                 }
             }
             chip.background = GradientDrawable().apply {
@@ -368,18 +375,20 @@ class KeypadView(context: Context) : LinearLayout(context) {
         val narrowestKeyDp = narrowestKeyDp(rows, geometry)
         val config = context.resources.configuration
         val stripPage = candidatePageActive()
-        val splitStrip = geometry.split && stripPage &&
-            KeypadGeometry.splitCandidateAvailable(config.screenWidthDp)
-        val unsplitStripPx = if (!geometry.split && geometry.candidateStripHeightPx > 0)
-            dp(geometry.candidateStripHeightPx) else 0
-        when {
-            splitStrip -> {
+        val stripPlacement = CandidateStripModel.placement(
+            landscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE,
+            screenWidthDp = config.screenWidthDp,
+            screenHeightDp = config.screenHeightDp,
+            candidateReady = candidateReady,
+            pageActive = stripPage,
+        )
+        when (stripPlacement.mode) {
+            CandidateStripPlacement.Mode.SPLIT_GAP -> {
                 /* KP23/#463 §2.2: strip slot in the centre gap column, no
                  * vertical charge; rows are wrapped in a container once. */
                 val frame = FrameLayout(context)
                 val inner = LinearLayout(context)
                 inner.orientation = VERTICAL
-                val slotWidth = KeypadGeometry.splitCandidateWidthDp(config.screenWidthDp)
                 for ((index, row) in rows.withIndex()) {
                     inner.addView(rowView(index, row, geometry, narrowestKeyDp))
                 }
@@ -392,20 +401,21 @@ class KeypadView(context: Context) : LinearLayout(context) {
                 candidateStripHolder = holder
                 candidateStripIsOverlay = true
                 frame.addView(holder, FrameLayout.LayoutParams(
-                    dp(slotWidth), dp(KeypadGeometry.CANDIDATE_STRIP_DP),
+                    dp(stripPlacement.slotWidthDp), dp(KeypadGeometry.CANDIDATE_STRIP_DP),
                     Gravity.TOP or Gravity.CENTER_HORIZONTAL,
                 ))
                 addView(frame, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             }
-            unsplitStripPx > 0 -> {
+            CandidateStripPlacement.Mode.ABOVE_GRID -> {
                 val holder = candidateHolder()
                 candidateStripHolder = holder
                 candidateStripIsOverlay = false
-                addView(holder, LayoutParams(LayoutParams.MATCH_PARENT, unsplitStripPx))
+                addView(holder, LayoutParams(
+                    LayoutParams.MATCH_PARENT, dp(stripPlacement.verticalHeightDp)))
                 for ((index, row) in rows.withIndex())
                     addView(rowView(index, row, geometry, narrowestKeyDp))
             }
-            else -> {
+            CandidateStripPlacement.Mode.NONE -> {
                 for ((index, row) in rows.withIndex())
                     addView(rowView(index, row, geometry, narrowestKeyDp))
             }
@@ -801,7 +811,17 @@ class KeypadView(context: Context) : LinearLayout(context) {
                             a?.name?.lowercase() ?: "tap",
                             if (a != null) KeypadModel.gestureAction(key.kind, key.id, a).name else "TAP",
                             threshold, jitter, returnRadius)
-                        if (a != null) fireGesture(key, a, frame) else v.performClick()
+                        if (a != null) {
+                            fireGesture(key, a, frame)
+                            clearPress()
+                        } else {
+                            v.performClick()
+                        }
+                    } else {
+                        // A swipe/long-press consumed the gesture: no tap record,
+                        // and clear the press point so a later accessibility
+                        // click cannot inherit it (#463 validation hygiene).
+                        clearPress()
                     }
                     true
                 }
@@ -814,6 +834,7 @@ class KeypadView(context: Context) : LinearLayout(context) {
                             "cancel", "NONE", threshold, jitter, returnRadius)
                     }
                     pointerDown = false
+                    clearPress()
                     true
                 }
             }

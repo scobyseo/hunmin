@@ -765,6 +765,22 @@ object KeypadGeometry {
     fun splitCandidateAvailable(screenWidthDp: Int): Boolean =
         splitCandidateWidthDp(screenWidthDp) >= SPLIT_CANDIDATE_MIN_WIDTH_DP
 
+    /** #463 §2.2/§8.1: whether the candidate strip has usable geometry now.
+     *  Unsplit low-headroom displays return false (stripVertical=0) and narrow
+     *  split gaps return false, so the service does not refresh/offer chips no
+     *  KeypadView can draw. */
+    fun candidateSurfaceAvailable(
+        landscape: Boolean,
+        screenWidthDp: Int,
+        screenHeightDp: Int,
+        ready: Boolean,
+    ): Boolean {
+        if (!ready) return false
+        val split = shouldSplit(landscape, minOf(screenWidthDp, screenHeightDp))
+        return if (split) splitCandidateAvailable(screenWidthDp)
+        else stripHeightDp(landscape, screenHeightDp, split = false, ready = true) > 0
+    }
+
     /**
      * KP23: does the grid split into a left and a right half? Landscape only
      * (the maintainer's words name landscape), and only on a display whose

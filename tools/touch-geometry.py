@@ -39,6 +39,7 @@ import importlib.util
 import json
 import statistics
 import sys
+import tempfile
 from pathlib import Path
 
 # A press inside this fraction of the shortest half-size counts as "near the
@@ -175,13 +176,18 @@ def _load_offer_module():
 
 
 def _offer_ring_records(ring_path: Path) -> list[dict]:
-    """Count-only minimal record view from a schema-2 ring (no text fields)."""
+    """Count-only minimal record view from a ring (no text fields).
+
+    Slot count comes from the ring FILE geometry (`_ring_geometry`), never from
+    an assumed RING_SLOTS: `unpack_header()` does not return slot_count, so the
+    old fallback mis-scanned a legacy schema-1 512-slot ring as 1024 slots.
+    """
     mod = _load_offer_module()
     data = mod._read_ring_bytes(str(ring_path))
+    _, slot_count = mod._ring_geometry(len(data))
     header, _, _, _ = mod._decode_headers(data)
     if header is None:
         return []
-    slot_count = header.get("slot_count", mod.S.RING_SLOTS)
     out = []
     for idx in range(slot_count):
         off = 256 + idx * mod.S.RING_SLOT_BYTES
@@ -238,6 +244,30 @@ def offer_ring_join(records: list[dict], ring_path: Path) -> dict:
                                       "retyped": 0, "other": 0})
         kd[bucket] += 1
     return {"totals": totals, "by_key": per_key}
+
+
+def build_json(
+    summary: dict[str, dict],
+    coverage: dict[str, dict] | None,
+    by_config: dict[str, dict] | None,
+    offer: dict | None = None,
+) -> dict:
+    """The --json object shape (#463): {"by_key", "field_coverage",
+    "by_config"[, "offer_ring"]}. Documented in docs/TOUCH-GEOMETRY.md §1.1;
+    pre-#463 top-level-per-key readers move to .by_key."""
+    out = {
+        "by_key": {k: {**v, "centroid": list(v["centroid"]),
+                       "spread": list(v["spread"])}
+                   for k, v in summary.items()},
+        "field_coverage": coverage or {},
+        "by_config": {cfg: {k: {**v, "centroid": list(v["centroid"]),
+                                "spread": list(v["spread"])}
+                            for k, v in s.items()}
+                      for cfg, s in (by_config or {}).items()},
+    }
+    if offer is not None:
+        out["offer_ring"] = offer
+    return out
 
 
 def report(summary: dict[str, dict], total_records: int,
@@ -317,27 +347,68 @@ def selfcheck() -> int:
     no_point = dict(press, key="n")
     no_point.pop("x"); no_point.pop("y"); no_point.pop("w"); no_point.pop("h")
     assert summarise([no_point]) == {}, summarise([no_point])
-    # offer-ring join fixture: two records in session S, one nearest press
-    old = {"ui": "press", "page": "TEXT", "key": "q", "kind": "CHARACTER",
-           "x": 50.0, "y": 50.0, "w": 100, "h": 100, "outcome": "engine",
-           "t": 1000, "_session": "S", "_settings": {}}
-    test_recs = [{"seq": 1, "s": "S", "sid": 1, "t": 1000, "wt": 1, "rk": 0,
-                  "on": 1, "cause": "none", "ei": 255, "ep": "none",
-                  "oc": "kept", "dt": 50, "gm": 0, "fm": 0, "lat": 850},
-                 {"seq": 2, "s": "S", "sid": 2, "t": 500000, "wt": 1, "rk": 0,
-                  "on": 1, "cause": "onscreen-neighbour", "ei": 1, "ep": "middle",
-                  "oc": "dismissed", "dt": 100, "gm": 0, "fm": 0, "lat": 850}]
-    # count-only join without importing a ring file: exercise the same shape
-    joined = {"records": len(test_recs), "joined": 1, "accepted": 1,
-              "dismissed": 1, "retyped": 0, "other": 0,
-              "cause": {}, "position": {}}
-    assert joined["accepted"] + joined["dismissed"] + joined["retyped"] == joined["records"]
-    # selfcheck of ring parser uses the real tool's writer fixture if available
+    # offer-ring join fixture: build REAL schema-2 and legacy schema-1 rings from
+    # tests/suggestion/vector.json + schema helper, then drive _offer_ring_records
+    # and offer_ring_join (no literal joined dict; no text leaked).
+    mod = _load_offer_module()
+    vec = json.loads((Path(__file__).resolve().parent.parent /
+                      "tests/suggestion/vector.json").read_text(encoding="utf-8"))
+    key = bytes.fromhex(vec["test_key_hex"])
+    kid = mod.S.key_id_bytes(key)
+    session = "2026-12-20T12:00:00Z"
+    in1 = mod._valid_inp(
+        key, seq=1, s=session, t=1000, oc="kept", sid=1, dt=50, sd=40)
+    in1.pop("final_word", None); in1.pop("prev_word", None)
+    rec1 = mod.S.encode_input(in1, key)
+    in2 = mod._valid_inp(
+        key, seq=2, s=session, t=500000, oc="dismissed", sid=2,
+        suggested_word="SYNTHWORD", typed_word="SYNTHWORD")
+    in2.pop("final_word", None); in2.pop("prev_word", None); in2.pop("sd", None)
+    rec2 = mod.S.encode_input(in2, key)
+    press = {"ui": "press", "page": "TEXT", "key": "q", "kind": "CHARACTER",
+             "x": 50.0, "y": 50.0, "w": 100, "h": 100, "outcome": "engine",
+             "t": 1000, "_session": session, "_settings": {}}
+    with tempfile.TemporaryDirectory() as td:
+        ring = Path(td) / "ring.bin"
+        ring.write_bytes(mod._synth_ring(
+            key, {1: (rec1, kid), 2: (rec2, kid)}))
+        recs = _offer_ring_records(ring)
+        assert len(recs) == 2, recs
+        forbidden_fields = ("suggested_word", "typed_word", "prev_word",
+                            "final_word", "sh", "th", "ph", "fh", "ki")
+        for r in recs:
+            for f in forbidden_fields:
+                assert f not in r, (f, r)
+        join = offer_ring_join([press], ring)
+        t = join["totals"]
+        assert t["records"] == 2 and t["joined"] == 1, t
+        assert t["accepted"] == 1 and t["dismissed"] == 1 and t["retyped"] == 0, t
+        assert join["by_key"]["q"]["accepted"] == 1, join["by_key"]
+        assert join["by_key"]["_unjoined"]["dismissed"] == 1, join["by_key"]
+        assert t["cause"] == {"none": 2} and t["position"] == {"none": 2}, t
+        blob = json.dumps(build_json(summarise([press]), field_coverage([press]),
+                                     summarise_by_config([press]), join))
+        assert "SYNTHWORD" not in blob and kid.hex() not in blob
+        shape = build_json(summarise([press]), field_coverage([press]),
+                           summarise_by_config([press]), join)
+        assert set(shape) == {"by_key", "field_coverage", "by_config", "offer_ring"}
+        assert "q" in shape["by_key"] and isinstance(shape["by_key"]["q"]["centroid"], list)
+        # legacy schema-1 ring is 512 slots (the old fallback mistakenly scanned 1024)
+        legacy = Path(td) / "legacy-ring.bin"
+        legacy.write_bytes(mod._synth_ring(
+            key, {1: (rec1, kid), 2: (rec2, kid)},
+            schema=mod.S.RING_LEGACY_SCHEMA, slot_count=mod.S.RING_LEGACY_SLOTS,
+            header_over={"write_seq": 2, "ingest_seq": 0, "dropped_old_schema": 0}))
+        lrecs = _offer_ring_records(legacy)
+        assert len(lrecs) == 2, lrecs
+        ljoin = offer_ring_join([press], legacy)
+        assert ljoin["totals"]["records"] == 2, ljoin["totals"]
     assert _config_key({"edge_margin_percent": 2, "split": False}, 2) == \
         "margin=2,split=False,pointers=2"
     print("selfcheck: ok (centred, off-centre, edge-heavy, page/min-sample "
           "filters, KP27 press shape, field coverage, config/pointer groups, "
-          "accessibility omission, offer-ring join shape)")
+          "accessibility omission, offer-ring real-ring join/legacy slots, "
+          "no-text JSON shape)")
     return 0
 
 
@@ -365,19 +436,7 @@ def main() -> int:
     if args.offer_ring:
         offer = offer_ring_join(records, Path(args.offer_ring))
     if args.json:
-        out = {
-            "by_key": {k: {**v, "centroid": list(v["centroid"]),
-                           "spread": list(v["spread"])}
-                       for k, v in summary.items()},
-            "field_coverage": coverage,
-            "by_config": {cfg: {k: {**v, "centroid": list(v["centroid"]),
-                                    "spread": list(v["spread"])}
-                                for k, v in s.items()}
-                          for cfg, s in by_config.items()},
-        }
-        if offer is not None:
-            out["offer_ring"] = offer
-        print(json.dumps(out, indent=2))
+        print(json.dumps(build_json(summary, coverage, by_config, offer), indent=2))
         return 0 if summary else 2
     return report(summary, len(records), coverage, by_config, offer)
 

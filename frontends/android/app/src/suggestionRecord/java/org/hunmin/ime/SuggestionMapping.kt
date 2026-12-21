@@ -105,13 +105,16 @@ internal object SuggestionMapping {
         val on = round.shownCount.coerceIn(1, 8)
         val inputs = ArrayList<SuggestionInput>()
         for (e in round.entries) {
+            // #463 validation: one bad entry skips the WHOLE round rather than
+            // leaving a partial written list whose ranks the queue renumbers
+            // inconsistently with the shown chip/handle (partial-skip finding).
             if (e.rank !in 0..7 || e.rank >= on) {
-                diagnostics.add("skip entry: rank out of range")
-                continue
+                diagnostics.add("skip round: entry rank out of range")
+                return Outcome(emptyList(), diagnostics)
             }
             if (!e.score.isFinite()) {
-                diagnostics.add("skip entry: non-finite score")
-                continue
+                diagnostics.add("skip round: non-finite score")
+                return Outcome(emptyList(), diagnostics)
             }
             val kind = e.kind
             val ok: String
@@ -135,8 +138,8 @@ internal object SuggestionMapping {
                     ed = tf.ed
                 }
                 else -> {
-                    diagnostics.add("skip entry: unknown kind '$kind'")
-                    continue
+                    diagnostics.add("skip round: unknown kind '$kind'")
+                    return Outcome(emptyList(), diagnostics)
                 }
             }
             var fm = 0

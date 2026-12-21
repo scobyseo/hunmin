@@ -106,6 +106,90 @@ class CandidateSurfaceTest {
     }
 
     @Test
+    fun keypadStripPlacementRotationSplitAccessibilityAndEllipsis() {
+        val portrait = CandidateStripModel.placement(
+            landscape = false, screenWidthDp = 411, screenHeightDp = 914,
+            candidateReady = true, pageActive = true)
+        assertEquals(CandidateStripPlacement.Mode.ABOVE_GRID, portrait.mode)
+        assertEquals(44, portrait.verticalHeightDp)
+        assertTrue("strip precedes the key grid in traversal", portrait.stripBeforeKeys)
+        assertEquals("single line", 1, portrait.maxLines)
+        assertTrue("long word ellipsizes in narrow width", portrait.ellipsizeEnd)
+        // Phone landscape reserves 30 dp above the grid; rotation recomputes it.
+        val landscape = CandidateStripModel.placement(
+            landscape = true, screenWidthDp = 914, screenHeightDp = 411,
+            candidateReady = true, pageActive = true)
+        assertEquals(CandidateStripPlacement.Mode.ABOVE_GRID, landscape.mode)
+        assertEquals(30, landscape.verticalHeightDp)
+        assertTrue("strip placement only changes on rotation/readiness, not chip show/hide",
+            landscape != portrait)
+        // Low-headroom unsplit orientation: unavailable (no strip, no refresh).
+        assertEquals(CandidateStripPlacement.Mode.NONE, CandidateStripModel.placement(
+            landscape = true, screenWidthDp = 914, screenHeightDp = 320,
+            candidateReady = true, pageActive = true).mode)
+        assertFalse(KeypadGeometry.candidateSurfaceAvailable(
+            landscape = true, screenWidthDp = 914, screenHeightDp = 320, ready = true))
+        assertTrue(KeypadGeometry.candidateSurfaceAvailable(
+            landscape = false, screenWidthDp = 411, screenHeightDp = 914, ready = true))
+        assertFalse(KeypadGeometry.candidateSurfaceAvailable(
+            landscape = false, screenWidthDp = 411, screenHeightDp = 914, ready = false))
+        // Tablet split: chip in the centre gap, no vertical charge, bounded width.
+        val split = CandidateStripModel.placement(
+            landscape = true, screenWidthDp = 975, screenHeightDp = 610,
+            candidateReady = true, pageActive = true)
+        assertEquals(CandidateStripPlacement.Mode.SPLIT_GAP, split.mode)
+        assertEquals(0, split.verticalHeightDp)
+        assertEquals(130, split.slotWidthDp)
+        assertTrue(KeypadGeometry.candidateSurfaceAvailable(
+            landscape = true, screenWidthDp = 975, screenHeightDp = 610, ready = true))
+        // Non-active page/mode hides the strip without changing row geometry.
+        assertEquals(CandidateStripPlacement.Mode.NONE, CandidateStripModel.placement(
+            landscape = false, screenWidthDp = 411, screenHeightDp = 914,
+            candidateReady = true, pageActive = false).mode)
+        // Accessibility: full word announced, engine index in view id (not rank).
+        assertEquals("org.hunmin.ime:id/candidate:3",
+            CandidateStripModel.accessibilityViewId("org.hunmin.ime", 3))
+        assertEquals("가나다라마", CandidateStripModel.contentDescription("가나다라마"))
+        // Chip show/hide does not alter row height; readiness does.
+        assertEquals(46, KeypadGeometry.rowHeightDp(false, 914, candidateReady = true))
+        assertEquals(30, KeypadGeometry.rowHeightDp(true, 411, candidateReady = true))
+        assertEquals(36, KeypadGeometry.rowHeightDp(true, 411, candidateReady = false))
+    }
+
+    @Test
+    fun contextRingClearsAcrossEditorLayers() {
+        fun textScore(a: HunminAdapter, text: String): Double {
+            for (i in 0 until a.candidateCount())
+                if (a.candidateText(i) == text) return a.candidateScore(i)
+            error("candidate $text missing from fixture list")
+        }
+        val a = HunminAdapter(ctx, "dubeolsik", "us-qwerty", "word", candidateSurface = true)
+        assertTrue(a.prepareContextCandidates("onscreen", "dubeolsik"))
+        val ic = RecordingInputConnection()
+        a.onKey(key('r'), 0, ic); a.onKey(key('k'), 0, ic)
+        assertTrue(a.candidateRefresh() > 0)
+        val baseline = textScore(a, "가나")
+        // Boundary commit adds 가 to the context ring; next word scores differ.
+        assertEquals("가", a.commitWord(ic))
+        a.onKey(key('r'), 0, ic); a.onKey(key('k'), 0, ic)
+        assertTrue(a.candidateRefresh() > 0)
+        assertTrue("context ring changed the score", textScore(a, "가나") != baseline)
+        // FE23 clear on selection abandon/finish: invalidates list and baseline returns.
+        a.candidateContextClear()
+        assertEquals(0, a.candidateCount())
+        assertTrue(a.candidateRefresh() > 0)
+        assertEquals(baseline, textScore(a, "가나"), 1e-9)
+        // A fresh editor layer starts without the previous editor's context.
+        val b = HunminAdapter(ctx, "dubeolsik", "us-qwerty", "word", candidateSurface = true)
+        assertTrue(b.prepareContextCandidates("onscreen", "dubeolsik"))
+        val ic2 = RecordingInputConnection()
+        b.onKey(key('r'), 0, ic2); b.onKey(key('k'), 0, ic2)
+        assertTrue(b.candidateRefresh() > 0)
+        assertEquals(baseline, textScore(b, "가나"), 1e-9)
+        a.close(); b.close()
+    }
+
+    @Test
     fun extraCandidateRootOnlyForDebuggableExistingDir() {
         val d = File(System.getProperty("java.io.tmpdir"), "hunmin-extra-${System.nanoTime()}")
         try {

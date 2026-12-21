@@ -64,11 +64,18 @@ tools/touch-geometry.py --ui ui.trace --pointer-count 2
 tools/touch-geometry.py --ui ui.trace --offer-ring suggestion-ring
 ```
 
-`--offer-ring` is the count-only #397 join consumer: it reads a schema-2
-suggestion ring, joins records to presses by session `s` and offer time `t`
-(±500 ms), and reports accepted/dismissed/retyped counts per key, cause and
-position — never text, tokens or hashes. FE25 remains authoritative for promise
-outcomes; this page only attributes them to key geometry.
+`--offer-ring` is the count-only #397 join consumer: it reads a suggestion ring
+(schema-2, or legacy schema-1 at its own 512-slot file geometry), joins records
+to presses by session `s` and offer time `t` (±500 ms), and reports
+accepted/dismissed/retyped counts per key, cause and position — never text,
+tokens or hashes. FE25 remains authoritative for promise outcomes; this page
+only attributes them to key geometry.
+
+The `--json` shape is an object with `by_key` (each key's centroid/spread are
+JSON arrays), `field_coverage`, `by_config`, and `offer_ring` when `--offer-ring`
+was given. Before #463 the per-key map sat at the top level; readers that
+expected that shape move to `.by_key`. `tools/touch-geometry.py --selfcheck`
+asserts this shape from a real schema-2 ring and a legacy 512-slot ring.
 
 ## 2. What the numbers say
 
