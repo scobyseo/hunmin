@@ -690,9 +690,15 @@ private:
          * the cursor; an empty Text clears the slot when the window closes. */
         Text aux;
         if (auto list = ic_->inputPanel().candidateList()) {
-            const int idx = list->cursorIndex();
-            const auto *word = (idx >= 0 && idx < list->size()) ? dynamic_cast<const HunminCandidateWord *>(&list->candidate(idx)) : nullptr;
-            if (word) { aux = word->gloss(); }
+            /* Only the Hanja conversion list carries a gloss (FE21). The
+             * FE24 completion/correction list has no gloss, so it must never
+             * publish the Hanja gloss slot. */
+            const hunmin_candidate_view *v = hunmin_candidate_frontend_view(cand_);
+            if (v && hunmin_candidate_view_owner(v) == HUNMIN_CANDIDATE_OWNER_HANJA) {
+                const int idx = list->cursorIndex();
+                const auto *word = (idx >= 0 && idx < list->size()) ? dynamic_cast<const HunminCandidateWord *>(&list->candidate(idx)) : nullptr;
+                if (word) { aux = word->gloss(); }
+            }
         }
         ic_->inputPanel().setAuxDown(aux);
 #endif
