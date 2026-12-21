@@ -7,6 +7,9 @@
 # `rm: libhunmin/tests/abi/symbols.txt.tmp: No such file or directory`), and an
 # interrupted run left the file in a tracked directory.
 set -e
+# Symbol lists are sorted in the C locale; the host locale may collate `_` differently.
+LC_ALL=C
+export LC_ALL
 TMP=$(mktemp "${TMPDIR:-/tmp}/hunmin-abi.XXXXXX")
 trap 'rm -f "$TMP"' EXIT
 nm --defined-only -g "$1" | awk '{print $NF}' | grep '^hunmin_' | sort -u > "$TMP"

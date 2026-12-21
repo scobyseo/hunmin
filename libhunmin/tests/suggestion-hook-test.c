@@ -186,6 +186,7 @@ static void test_opt_in_reset_truth_table(void) {
     /* Reset works while OFF and while secure. */
     reset_env();
     set_env("HUNMIN_SUGGESTION_ENABLED", "1");
+    hunmin_suggestion_frontend_start();
     s = hunmin_suggestion_frontend_session();
     fill_input(&in, 72);
     in.wt = hunmin_session_wall_ms();
@@ -193,11 +194,13 @@ static void test_opt_in_reset_truth_table(void) {
           "OFF reset seed write");
     hunmin_suggestion_frontend_shutdown();
     set_env("HUNMIN_SUGGESTION_ENABLED", "0");
+    hunmin_suggestion_frontend_start();
     HUNMIN_SUGGESTION_HOOK_RESET();
     CHECK(!file_exists("suggestion-key") && !file_exists("suggestion-ring"),
           "reset while OFF deletes files");
     hunmin_suggestion_frontend_shutdown();
     set_env("HUNMIN_SUGGESTION_ENABLED", "1");
+    hunmin_suggestion_frontend_start();
     s = hunmin_suggestion_frontend_session();
     fill_input(&in, 73);
     in.wt = hunmin_session_wall_ms();
@@ -364,6 +367,7 @@ int main(void) {
     /* Runtime switch OFF: no key/ring/state/timer, timer tick no-op. */
     set_env("HUNMIN_SUGGESTION_ENABLED", "0");
     hunmin_suggestion_frontend_shutdown();
+    hunmin_suggestion_frontend_start();
     hunmin_suggestion_frontend_set_secure(0);
     CHECK(!hunmin_suggestion_frontend_enabled(), "runtime OFF reports disabled");
     CHECK(!file_exists("suggestion-key") && !file_exists("suggestion-ring"),
@@ -385,6 +389,7 @@ int main(void) {
     reset_env();
     set_env("HUNMIN_SUGGESTION_ENABLED", "1");
     hunmin_suggestion_frontend_shutdown();
+    hunmin_suggestion_frontend_start();
     hunmin_suggestion_frontend_set_secure(0);
     hunmin_suggestion_session *s = hunmin_suggestion_frontend_session();
     CHECK(s && hunmin_suggestion_frontend_enabled(), "enabled session");
@@ -462,6 +467,17 @@ int main(void) {
     CHECK(!saw_kept && saw_unknown,
           "shutdown settled selected and unselected unknown (never kept)");
     hunmin_suggestion_session_free(s2);
+    hunmin_suggestion_frontend_shutdown();
+    /* Shutdown is terminal: no accessor resurrects a session until an explicit
+     * start/config apply; a new start creates a fresh session. */
+    hunmin_suggestion_frontend_set_secure(0);
+    CHECK(hunmin_suggestion_frontend_session() == NULL,
+          "shutdown guard: session accessor must not resurrect");
+    CHECK(!hunmin_suggestion_frontend_enabled(), "shutdown reports disabled");
+    CHECK(hunmin_suggestion_frontend_timer_tick() == 0, "shutdown timer is a no-op");
+    CHECK(hunmin_suggestion_frontend_reset() == -1, "shutdown reset needs a live process");
+    hunmin_suggestion_frontend_start();
+    CHECK(hunmin_suggestion_frontend_enabled(), "explicit start resumes a fresh process session");
     hunmin_suggestion_frontend_shutdown();
     test_opt_in_reset_truth_table();
 #ifdef HUNMIN_SUGGESTION_ENGINE_TEST

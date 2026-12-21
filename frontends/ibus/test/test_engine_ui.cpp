@@ -166,6 +166,7 @@ protected:
          * first written. A case that needs another layout sets it itself
          * (LayoutOverrideKeepsTheLanguageKeyAlive, CapsLockBlocksTheSymbolTier). */
         setenv("HUNMIN_IBUS_LAYOUT", "dubeolsik", 1);
+        setenv("HUNMIN_DATA_PATH", HUNMIN_REPO_DATA ":" HUNMIN_CANDIDATE_FIXTURE, 1);
         dbus_ = g_test_dbus_new(G_TEST_DBUS_NONE);
         g_test_dbus_up(dbus_);
         ibus_init();
@@ -347,6 +348,7 @@ TEST_F(IbusUiTest, SecurePurposeSuppressesSuggestionRecordAndSettlesSelected) {
     setenv("HUNMIN_SUGGESTION_ENABLED", "1", 1);
     setenv("XDG_STATE_HOME", base, 1);
     hunmin_suggestion_frontend_shutdown();
+    hunmin_suggestion_frontend_start();
     std::string dir = std::string(base) + "/hunmin";
     hunmin_suggestion_session *os = hunmin_suggestion_frontend_session();
     ASSERT_NE(nullptr, os);
@@ -409,6 +411,34 @@ TEST_F(IbusUiTest, SecurePurposeSuppressesSuggestionRecordAndSettlesSelected) {
     rmdir(base);
 }
 #endif
+
+/* M1: secure entry resets (does not flush) and cancels an active Hanja
+ * conversion; the stale conversion display is not published in the password
+ * field and cannot commit after leaving it. */
+TEST_F(IbusUiTest, SecureResetCancelsActiveHanjaConversion) {
+    Type("eogksalsrnrdml"); /* 대한민국의 */
+    ASSERT_TRUE(Key(IBUS_KEY_Hangul_Hanja));
+    ASSERT_TRUE(Key(IBUS_KEY_Down));
+    ASSERT_TRUE(Key(IBUS_KEY_Return));
+    ASSERT_FALSE(captured_.preedits.empty());
+    EXPECT_EQ(captured_.preedits.back().text, "大韓民國의");
+    captured_.commits.clear();
+    captured_.preedits.clear();
+
+    SetContentType(IBUS_INPUT_PURPOSE_PASSWORD, 0);
+    ASSERT_FALSE(captured_.preedits.empty())
+        << "the reset must publish the cleared preedit slot";
+    EXPECT_EQ(captured_.preedits.back().text, "")
+        << "the active conversion display leaked into the password field";
+    EXPECT_TRUE(captured_.commits.empty()) << "secure reset must not commit";
+
+    SetContentType(IBUS_INPUT_PURPOSE_FREE_FORM, 0);
+    captured_.commits.clear();
+    Type("rk");
+    EXPECT_FALSE(Key(IBUS_KEY_space));
+    ASSERT_FALSE(captured_.commits.empty());
+    EXPECT_EQ(captured_.commits.back(), "가") << "stale conversion committed after secure";
+}
 
 /* FE13 on this platform: IBus delivers the Han/Eng keyval, so the engine owns
  * the trigger and answers it. The word in flight is delivered on the way. */
@@ -925,5 +955,313 @@ TEST_F(IbusUiTest, CapsLockBlocksTheSymbolTier) {
     ASSERT_FALSE(captured_.commits.empty());
     EXPECT_EQ(captured_.commits.back(), "ㅇµ");
 }
+
+
+/* FE24 candidates ride the one lookup table surface (page 9 ceiling), with
+ * empty auxiliary detail, and Return commits the highlighted row. */
+TEST_F(IbusUiTest, Fe24CandidatesRideTheOneLookupTable) {
+#ifdef HUNMIN_SUGGESTION_RECORD
+    char base[] = "/tmp/hunmin-ibus-fe24-XXXXXX";
+    ASSERT_NE(nullptr, mkdtemp(base));
+    const char *old_en = getenv("HUNMIN_SUGGESTION_ENABLED");
+    const char *old_xdg = getenv("XDG_STATE_HOME");
+    const std::string saved_en = old_en ? old_en : "", saved_xdg = old_xdg ? old_xdg : "";
+    setenv("HUNMIN_SUGGESTION_ENABLED", "1", 1);
+    setenv("XDG_STATE_HOME", base, 1);
+    hunmin_suggestion_frontend_shutdown();
+    hunmin_suggestion_frontend_start();
+    const std::string sdir = std::string(base) + "/hunmin";
+#endif
+    hunmin_state *state = hunmin_ibus_engine_state(HUNMIN_IBUS_ENGINE(engine_));
+    ASSERT_NE(nullptr, state);
+    ASSERT_TRUE(hunmin_state_set_layouts(state, "sin3-p2-basic", "us-qwerty"));
+    hunmin_state_set_candidate_options(state, 1, 2, 0, 1);
+    captured_.tables.clear();
+    captured_.aux.clear();
+    captured_.commits.clear();
+    Type("kf");
+    ASSERT_FALSE(captured_.tables.empty());
+    const auto &table = captured_.tables.back();
+    EXPECT_TRUE(table.visible);
+    EXPECT_EQ(table.page_size, 9u);
+    ASSERT_GE(table.candidates.size(), 1u);
+    EXPECT_EQ(table.candidates[0], "가");
+    ASSERT_FALSE(captured_.aux.empty());
+    EXPECT_FALSE(captured_.aux.back().visible);
+    EXPECT_TRUE(captured_.aux.back().text.empty());
+#ifdef HUNMIN_SUGGESTION_RECORD
+    auto scan_latest = [&](hunmin_suggestion_record *out) {
+        uint8_t key[32], kid[8], slot[SUGGESTION_RING_SLOT_BYTES];
+        if (suggestion_key_load(sdir.c_str(), key) != 0) return false;
+        suggestion_key_id(key, kid);
+        suggestion_ring_file rf;
+        if (suggestion_ring_file_open(sdir.c_str(), 0, &rf) != 0) return false;
+        bool got = false;
+        uint64_t best = 0;
+        for (int i = 0; i < SUGGESTION_RING_SLOTS; i++) {
+            if (suggestion_ring_file_read_at(&rf, 256ull + (uint64_t)i * 1024ull, slot, sizeof slot) != 0) break;
+            hunmin_suggestion_record tmp;
+            if (suggestion_ring_slot_decode(slot, i, kid, &tmp) == 1 && tmp.seq >= best) {
+                best = tmp.seq; *out = tmp; got = true;
+            }
+        }
+        suggestion_ring_file_close(&rf);
+        return got;
+    };
+    auto scan_round = [&](uint64_t sid, hunmin_suggestion_record out[8]) {
+        uint8_t key[32], kid[8], slot[SUGGESTION_RING_SLOT_BYTES];
+        if (suggestion_key_load(sdir.c_str(), key) != 0) return 0;
+        suggestion_key_id(key, kid);
+        suggestion_ring_file rf;
+        if (suggestion_ring_file_open(sdir.c_str(), 0, &rf) != 0) return 0;
+        int n = 0;
+        for (int i = 0; i < SUGGESTION_RING_SLOTS && n < 8; i++) {
+            if (suggestion_ring_file_read_at(&rf, 256ull + (uint64_t)i * 1024ull, slot, sizeof slot) != 0) break;
+            hunmin_suggestion_record tmp;
+            if (suggestion_ring_slot_decode(slot, i, kid, &tmp) == 1 && tmp.sid == sid) out[n++] = tmp;
+        }
+        suggestion_ring_file_close(&rf);
+        return n;
+    };
+    hunmin_suggestion_record rec;
+    ASSERT_TRUE(scan_latest(&rec));
+    const uint64_t sid = rec.sid;
+    EXPECT_GE(rec.seq, 1u);
+    EXPECT_STREQ(rec.fe, "ibus");
+    EXPECT_STREQ(rec.lay, "sin3-p2-basic");
+    EXPECT_STREQ(rec.ok, "completion");
+    EXPECT_STREQ(rec.oc, "pending");
+    EXPECT_GE(rec.on, 1u);
+    EXPECT_LE(rec.on, 2u);
+    EXPECT_LT(rec.rk, rec.on);
+#endif
+    EXPECT_TRUE(Key(IBUS_KEY_Down));
+    const int hides_before = captured_.hides;
+    EXPECT_TRUE(Key(IBUS_KEY_Return));
+    ASSERT_FALSE(captured_.commits.empty());
+    EXPECT_FALSE(captured_.commits.back().empty());
+    EXPECT_GT(captured_.hides, hides_before);
+#ifdef HUNMIN_SUGGESTION_RECORD
+    {
+        hunmin_suggestion_record round[8];
+        const int nr = scan_round(sid, round);
+        bool kept = false;
+        for (int i = 0; i < nr; i++)
+            if (strcmp(round[i].oc, "kept") == 0 && round[i].has_sd) kept = true;
+        EXPECT_TRUE(kept) << "selected FE24 record not settled kept with sd";
+    }
+    hunmin_suggestion_frontend_shutdown();
+    if (old_en) setenv("HUNMIN_SUGGESTION_ENABLED", saved_en.c_str(), 1);
+    else unsetenv("HUNMIN_SUGGESTION_ENABLED");
+    if (old_xdg) setenv("XDG_STATE_HOME", saved_xdg.c_str(), 1);
+    else unsetenv("XDG_STATE_HOME");
+    for (const char *f : {"suggestion-key", "suggestion-ring", "suggestion.lock"}) {
+        std::string p = sdir + "/" + f;
+        remove(p.c_str());
+    }
+    rmdir(sdir.c_str());
+    rmdir(base);
+#endif
+}
+
+#ifdef HUNMIN_SUGGESTION_RECORD
+/* M4: reset nonce / opt-in / candidate row changes with an open FE24 round
+ * must not commit the composing word; reset clears state/files before apply,
+ * and a live ON->OFF settles the open round while the writer is still enabled. */
+TEST_F(IbusUiTest, SuggestionSettingsChangesDoNotCommitOpenRound) {
+    char base[] = "/tmp/hunmin-ibus-m4-XXXXXX";
+    ASSERT_NE(nullptr, mkdtemp(base));
+    const char *old_en = getenv("HUNMIN_SUGGESTION_ENABLED");
+    const char *old_xdg = getenv("XDG_STATE_HOME");
+    const std::string saved_en = old_en ? old_en : "", saved_xdg = old_xdg ? old_xdg : "";
+    unsetenv("HUNMIN_SUGGESTION_ENABLED");
+    setenv("XDG_STATE_HOME", base, 1);
+    hunmin_suggestion_frontend_shutdown();
+    const std::string sdir = std::string(base) + "/hunmin";
+    GSettings *gs = g_settings_new("org.freedesktop.ibus.engine.hunmin");
+    ASSERT_NE(nullptr, gs);
+    g_settings_set_string(gs, "hangul-layout", "sin3-p2-basic");
+    g_settings_set_string(gs, "latin-layout", "us-qwerty");
+    g_settings_set_string(gs, "commit-unit", "word");
+    g_settings_set_boolean(gs, "candidate-enabled", TRUE);
+    g_settings_set_int(gs, "candidate-max", 2);
+    g_settings_set_int(gs, "candidate-min-margin-milli", 0);
+    g_settings_set_boolean(gs, "suggestion-record", TRUE);
+    g_settings_set_uint(gs, "suggestion-reset-nonce", 0);
+
+    auto scan_latest = [&](hunmin_suggestion_record *out) {
+        uint8_t key[32], kid[8], slot[SUGGESTION_RING_SLOT_BYTES];
+        if (suggestion_key_load(sdir.c_str(), key) != 0) return false;
+        suggestion_key_id(key, kid);
+        suggestion_ring_file rf;
+        if (suggestion_ring_file_open(sdir.c_str(), 0, &rf) != 0) return false;
+        bool got = false;
+        uint64_t best = 0;
+        for (int i = 0; i < SUGGESTION_RING_SLOTS; i++) {
+            if (suggestion_ring_file_read_at(&rf, 256ull + (uint64_t)i * 1024ull,
+                                             slot, sizeof slot) != 0) break;
+            hunmin_suggestion_record tmp;
+            if (suggestion_ring_slot_decode(slot, i, kid, &tmp) == 1 && tmp.seq >= best) {
+                best = tmp.seq; *out = tmp; got = true;
+            }
+        }
+        suggestion_ring_file_close(&rf);
+        return got;
+    };
+    hunmin_state *state = hunmin_ibus_engine_state(HUNMIN_IBUS_ENGINE(engine_));
+    ASSERT_NE(nullptr, state);
+    ASSERT_TRUE(hunmin_state_set_layouts(state, "sin3-p2-basic", "us-qwerty"));
+    hunmin_state_set_candidate_options(state, 1, 2, 0, 1);
+
+    /* Open an FE24 round and write a pending record. */
+    Type("kf");
+    ASSERT_FALSE(captured_.tables.empty());
+    hunmin_suggestion_record rec;
+    ASSERT_TRUE(scan_latest(&rec));
+    ASSERT_STREQ(rec.oc, "pending");
+    captured_.commits.clear();
+    captured_.preedits.clear();
+
+    /* Reset nonce: reset/files delete must run before row application and must
+     * not commit the composing word or write a stale settlement. */
+    g_settings_set_uint(gs, "suggestion-reset-nonce", 1);
+    EXPECT_TRUE(captured_.commits.empty()) << "reset nonce committed the composing word";
+    EXPECT_FALSE(scan_latest(&rec)) << "reset nonce left suggestion files";
+    EXPECT_FALSE(g_file_test((sdir + "/suggestion-ring").c_str(), G_FILE_TEST_EXISTS));
+
+    /* Live ON -> OFF with an open round: settle before disabling, no commit. */
+    hunmin_state_reset(state);
+    hunmin_state_set_candidate_options(state, 1, 2, 0, 1);
+    captured_.commits.clear();
+    Type("kf");
+    ASSERT_TRUE(scan_latest(&rec));
+    ASSERT_STREQ(rec.oc, "pending");
+    captured_.commits.clear();
+    g_settings_set_boolean(gs, "suggestion-record", FALSE);
+    EXPECT_TRUE(captured_.commits.empty()) << "opt-in change committed the composing word";
+    ASSERT_TRUE(scan_latest(&rec)) << "OFF settlement lost the record";
+    EXPECT_STREQ(rec.oc, "dismissed") << "live OFF should settle the unchanged open round";
+
+    /* Candidate option change with an open round: no client commit. */
+    g_settings_set_boolean(gs, "suggestion-record", TRUE);
+    hunmin_state_reset(state);
+    hunmin_state_set_candidate_options(state, 1, 2, 0, 1);
+    captured_.commits.clear();
+    Type("kf");
+    ASSERT_TRUE(scan_latest(&rec));
+    ASSERT_STREQ(rec.oc, "pending");
+    captured_.commits.clear();
+    g_settings_set_int(gs, "candidate-max", 3);
+    EXPECT_TRUE(captured_.commits.empty()) << "candidate row change committed the word";
+
+    hunmin_suggestion_frontend_shutdown();
+    g_settings_reset(gs, "hangul-layout");
+    g_settings_reset(gs, "latin-layout");
+    g_settings_reset(gs, "commit-unit");
+    g_settings_reset(gs, "candidate-enabled");
+    g_settings_reset(gs, "candidate-max");
+    g_settings_reset(gs, "candidate-min-margin-milli");
+    g_settings_reset(gs, "suggestion-record");
+    g_settings_reset(gs, "suggestion-reset-nonce");
+    g_clear_object(&gs);
+    if (old_en) setenv("HUNMIN_SUGGESTION_ENABLED", saved_en.c_str(), 1);
+    else unsetenv("HUNMIN_SUGGESTION_ENABLED");
+    if (old_xdg) setenv("XDG_STATE_HOME", saved_xdg.c_str(), 1);
+    else unsetenv("XDG_STATE_HOME");
+    for (const char *f : {"suggestion-key", "suggestion-ring", "suggestion.lock"}) {
+        std::string p = sdir + "/" + f;
+        remove(p.c_str());
+    }
+    rmdir(sdir.c_str());
+    rmdir(base);
+}
+#endif
+
+#ifdef HUNMIN_SUGGESTION_RECORD
+/* M3: disposing one IBus engine settles its own state while the process session
+ * and secure state survive for other live engines; the last engine shuts the
+ * process hook down. */
+TEST_F(IbusUiTest, SuggestionHookLifecycleMultiEngineDispose) {
+    char base[] = "/tmp/hunmin-ibus-lifecycle-XXXXXX";
+    ASSERT_NE(nullptr, mkdtemp(base));
+    const char *old_en = getenv("HUNMIN_SUGGESTION_ENABLED");
+    const char *old_xdg = getenv("XDG_STATE_HOME");
+    const std::string saved_en = old_en ? old_en : "", saved_xdg = old_xdg ? old_xdg : "";
+    setenv("HUNMIN_SUGGESTION_ENABLED", "1", 1);
+    setenv("XDG_STATE_HOME", base, 1);
+    hunmin_suggestion_frontend_shutdown();
+    hunmin_suggestion_frontend_start();
+    const std::string sdir = std::string(base) + "/hunmin";
+    hunmin_suggestion_session *s0 = hunmin_suggestion_frontend_session();
+    ASSERT_NE(nullptr, s0);
+    ASSERT_TRUE(hunmin_suggestion_session_enabled(s0));
+
+    IBusEngine *second = ibus_engine_new_with_type(
+        HUNMIN_TYPE_IBUS_ENGINE, "hunmin-extra",
+        "/org/freedesktop/IBus/Engine/hunmin_extra_462", connection_);
+    ASSERT_NE(nullptr, second);
+    hunmin_state *s2 = hunmin_ibus_engine_state(HUNMIN_IBUS_ENGINE(second));
+    ASSERT_NE(nullptr, s2);
+    ASSERT_TRUE(hunmin_state_set_layouts(s2, "sin3-p2-basic", "us-qwerty"));
+    hunmin_state_set_candidate_options(s2, 1, 2, 0, 1);
+    hunmin_key_event ev{};
+    ev.id = HUNMIN_KEY_TEXT;
+    ev.base = 'k';
+    ev.candidates_open = hunmin_state_candidates_open(s2);
+    (void)hunmin_state_key(s2, &ev);
+    ev.base = 'f';
+    ev.candidates_open = hunmin_state_candidates_open(s2);
+    (void)hunmin_state_key(s2, &ev);
+
+    auto scan_latest = [&](hunmin_suggestion_record *out) {
+        uint8_t key[32], kid[8], slot[SUGGESTION_RING_SLOT_BYTES];
+        if (suggestion_key_load(sdir.c_str(), key) != 0) return false;
+        suggestion_key_id(key, kid);
+        suggestion_ring_file rf;
+        if (suggestion_ring_file_open(sdir.c_str(), 0, &rf) != 0) return false;
+        bool got = false;
+        uint64_t best = 0;
+        for (int i = 0; i < SUGGESTION_RING_SLOTS; i++) {
+            if (suggestion_ring_file_read_at(&rf, 256ull + (uint64_t)i * 1024ull,
+                                             slot, sizeof slot) != 0) break;
+            hunmin_suggestion_record tmp;
+            if (suggestion_ring_slot_decode(slot, i, kid, &tmp) == 1 && tmp.seq >= best) {
+                best = tmp.seq; *out = tmp; got = true;
+            }
+        }
+        suggestion_ring_file_close(&rf);
+        return got;
+    };
+    hunmin_suggestion_record rec;
+    ASSERT_TRUE(scan_latest(&rec));
+    const uint64_t seq = rec.seq;
+    ASSERT_STREQ(rec.oc, "pending");
+
+    g_object_run_dispose(G_OBJECT(second));
+    g_object_unref(second);
+    EXPECT_EQ(s0, hunmin_suggestion_frontend_session())
+        << "disposing one engine shut down the process session used by another";
+    EXPECT_TRUE(scan_latest(&rec) && strcmp(rec.oc, "unknown") == 0)
+        << "disposed engine's pending round did not settle unknown: " << rec.oc;
+
+    hunmin_suggestion_frontend_set_secure(1);
+    ASSERT_TRUE(hunmin_suggestion_frontend_is_secure());
+    g_object_run_dispose(G_OBJECT(engine_));
+    EXPECT_EQ(nullptr, hunmin_suggestion_frontend_session())
+        << "last engine dispose must shut down the process hook";
+    EXPECT_FALSE(hunmin_suggestion_frontend_is_secure());
+
+    if (old_en) setenv("HUNMIN_SUGGESTION_ENABLED", saved_en.c_str(), 1);
+    else unsetenv("HUNMIN_SUGGESTION_ENABLED");
+    if (old_xdg) setenv("XDG_STATE_HOME", saved_xdg.c_str(), 1);
+    else unsetenv("XDG_STATE_HOME");
+    for (const char *f : {"suggestion-key", "suggestion-ring", "suggestion.lock"}) {
+        std::string p = sdir + "/" + f;
+        remove(p.c_str());
+    }
+    rmdir(sdir.c_str());
+    rmdir(base);
+}
+#endif
 
 }  // namespace

@@ -35,6 +35,13 @@ void hunmin_ibus_trace_judged(int language);
 void hunmin_ibus_trace_mode(int language);
 void hunmin_ibus_trace_event(const hunmin_key_event *ev, int consumed, unsigned int raw,
                              int is_release);
+/* Engine diagnostic helpers (diag.c, opt-in HUNMIN_TRACE builds only). */
+void hunmin_ibus_trace_engine_init(void *engine, void *prop_list);
+void hunmin_ibus_trace_engine_dispose(void);
+void hunmin_ibus_trace_focus_in(void *engine, void *state);
+void hunmin_ibus_trace_first_key(void *engine, void *state, const hunmin_key_event *ev,
+                                 int used);
+void hunmin_ibus_trace_declined(unsigned int keyval, unsigned int state);
 #define HUNMIN_TRACE_SET_LAYOUT(id) hunmin_ibus_trace_set_layout(id)
 #define HUNMIN_TRACE_SET_LATIN_LAYOUT(id) hunmin_ibus_trace_set_latin_layout(id)
 #define HUNMIN_TRACE_RESET() hunmin_ibus_trace_reset()
@@ -43,6 +50,11 @@ void hunmin_ibus_trace_event(const hunmin_key_event *ev, int consumed, unsigned 
 #define HUNMIN_TRACE_JUDGED(l) hunmin_ibus_trace_judged(l)
 #define HUNMIN_TRACE_MODE(l) hunmin_ibus_trace_mode(l)
 #define HUNMIN_TRACE_EVENT(e, used, raw, rel) hunmin_ibus_trace_event((e), (used), (raw), (rel))
+#define HUNMIN_TRACE_ENGINE_INIT(e, p) hunmin_ibus_trace_engine_init((e), (p))
+#define HUNMIN_TRACE_ENGINE_DISPOSE() hunmin_ibus_trace_engine_dispose()
+#define HUNMIN_TRACE_FOCUS_IN(e, s) hunmin_ibus_trace_focus_in((e), (s))
+#define HUNMIN_TRACE_FIRST_KEY(e, s, ev, u) hunmin_ibus_trace_first_key((e), (s), (ev), (u))
+#define HUNMIN_TRACE_DECLINED(kv, st) hunmin_ibus_trace_declined((kv), (st))
 #else
 #define HUNMIN_TRACE_SET_LAYOUT(id) ((void)0)
 #define HUNMIN_TRACE_SET_LATIN_LAYOUT(id) ((void)0)
@@ -52,6 +64,11 @@ void hunmin_ibus_trace_event(const hunmin_key_event *ev, int consumed, unsigned 
 #define HUNMIN_TRACE_JUDGED(l) ((void)0)
 #define HUNMIN_TRACE_MODE(l) ((void)0)
 #define HUNMIN_TRACE_EVENT(e, used, raw, rel) ((void)0)
+#define HUNMIN_TRACE_ENGINE_INIT(e, p) ((void)(e), (void)(p))
+#define HUNMIN_TRACE_ENGINE_DISPOSE() ((void)0)
+#define HUNMIN_TRACE_FOCUS_IN(e, s) ((void)(e), (void)(s))
+#define HUNMIN_TRACE_FIRST_KEY(e, s, ev, u) ((void)(e), (void)(s), (void)(ev), (void)(u))
+#define HUNMIN_TRACE_DECLINED(kv, st) ((void)(kv), (void)(st))
 #endif
 
 #endif

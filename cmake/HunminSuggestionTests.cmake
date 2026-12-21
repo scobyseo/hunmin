@@ -114,6 +114,28 @@ hunmin_add_test(NAME suggestion-hook-test
     LABELS tier-A TIMEOUT 60
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 set_tests_properties(suggestion-hook-test PROPERTIES COST 1.0)
+# Shared Linux candidate frontend glue test (FE24/FE25 #462): no frontend
+# host; the writer is compiled unconditionally into the test binary.
+add_executable(candidate-frontend-test
+    libhunmin/tests/candidate-frontend-test.c
+    ${HUNMIN_SUGGESTION_COMMON_SOURCES}
+    frontends/common/suggestion/suggestion_hook.c
+    frontends/common/candidate/candidate_view.c
+    frontends/common/candidate/candidate_frontend.c)
+target_include_directories(candidate-frontend-test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/candidate
+    ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/suggestion
+    ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/session
+    ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/src)
+target_compile_definitions(candidate-frontend-test PRIVATE HUNMIN_SUGGESTION_RECORD=1)
+target_link_libraries(candidate-frontend-test PRIVATE hunmin)
+hunmin_add_test(NAME candidate-frontend
+    COMMAND $<TARGET_FILE:candidate-frontend-test>
+    LABELS tier-A TIMEOUT 60
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+set_tests_properties(candidate-frontend PROPERTIES COST 1.0)
+
 if(HUNMIN_SUGGESTION_RECORD)
   add_executable(suggestion-ingest-test
       libhunmin/tests/suggestion-ingest-test.c

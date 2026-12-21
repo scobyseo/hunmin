@@ -67,6 +67,12 @@ void hunmin_state_set_sink(hunmin_state *s, const hunmin_state_sink *sink);
  * built. Returns false when the layer did not load. */
 bool hunmin_state_set_layouts(hunmin_state *s, const char *hangul_id, const char *latin_id);
 bool hunmin_state_set_commit_policy(hunmin_state *s, int policy);
+/* FE24/FE25 candidate configuration: enabled, max (clamped 1..8), minimum
+ * margin in milli-score units, and the stored per-frontend suggestion record opt-in. */
+void hunmin_state_set_candidate_options(hunmin_state *s, int enabled, int max,
+                                        int min_margin_milli, int suggestion_record);
+/* Off-key-path warm probe for the configured layout pair and options. */
+bool hunmin_state_prepare_candidates(hunmin_state *s);
 /* The policy the live layer was built with (HUNMIN_COMMIT_*). A getter exists so
  * a settings round trip can be asserted on the engine's answer instead of on the
  * value the store claims. */

@@ -756,13 +756,22 @@ static void test_transaction_and_dirty_retry(void) {
 
     /* Commit failure keeps dirty state; retry commits once (no double weight). */
     char tmpdir[2048];
+    char obstacle[2048];
     snprintf(tmpdir, sizeof tmpdir, "%s/suggestion-state-a.tmp", g_dir);
+    snprintf(obstacle, sizeof obstacle, "%s/blocker", tmpdir);
     mkdir_one(tmpdir);
+    /* A NON-EMPTY directory is not removed by POSIX remove(), so the commit
+     * temp path stays blocked on every platform. */
+    {
+        FILE *bf = fopen(obstacle, "wb");
+        if (bf) fclose(bf);
+    }
     CHECK(sink->begin_ingest(sink->user) == 0, "begin dirty");
     make_round(r, 1, "kept", "m1");
     CHECK(sink->ingest_round(sink->user, r, 1) == 0, "accept kept");
     CHECK(sink->finish_ingest(sink->user) == -1, "failed commit returns -1");
     CHECK(state_file_count() == 0, "failed commit wrote no snapshot");
+    remove(obstacle);
     remove(tmpdir);
 #if defined(_WIN32)
     _rmdir(tmpdir);
@@ -796,7 +805,12 @@ static void test_transaction_and_dirty_retry(void) {
           "seed v1");
     /* create dirty state with queued key on a failed commit */
     snprintf(tmpdir, sizeof tmpdir, "%s/suggestion-state-b.tmp", g_dir);
+    snprintf(obstacle, sizeof obstacle, "%s/blocker", tmpdir);
     mkdir_one(tmpdir);
+    {
+        FILE *bf = fopen(obstacle, "wb");
+        if (bf) fclose(bf);
+    }
     CHECK(hunmin_suggestion_ingest_prepare_layout(st, "dubeolsik") == 0,
           "prep layout corrupt test");
     CHECK(hunmin_suggestion_ingest_live_key(st, "dubeolsik", 'z') == 0,
@@ -809,6 +823,7 @@ static void test_transaction_and_dirty_retry(void) {
               sink->ingest_round(sink->user, r, 1) == 0 &&
               sink->finish_ingest(sink->user) == -1,
           "dirty round commit fails");
+    remove(obstacle);
     remove(tmpdir);
 #if defined(_WIN32)
     _rmdir(tmpdir);

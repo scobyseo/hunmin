@@ -8,10 +8,34 @@
 # The key path is src/hunmin_state.c, which includes no IBus header: that split
 # is what lets tier D1 drive the frontend with a fake sink (issue #288).
 
-add_library(hunmin_ibus_state STATIC src/hunmin_state.c)
-target_include_directories(hunmin_ibus_state PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+add_library(hunmin_ibus_state STATIC src/hunmin_state.c
+    ${CMAKE_SOURCE_DIR}/frontends/common/candidate/candidate_view.c
+    ${CMAKE_SOURCE_DIR}/frontends/common/candidate/candidate_frontend.c
+    ${CMAKE_SOURCE_DIR}/frontends/common/session/hunmin_session.c)
+target_include_directories(hunmin_ibus_state PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/frontends/common/candidate)
 target_link_libraries(hunmin_ibus_state PUBLIC hunmin)
 set_target_properties(hunmin_ibus_state PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+if(HUNMIN_SUGGESTION_RECORD)
+  target_sources(hunmin_ibus_state PRIVATE
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_schema.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_engine_sink.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_model.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_nf.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_key.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_ring.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_crypto.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_hook.c)
+  target_include_directories(hunmin_ibus_state PUBLIC
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion
+      ${CMAKE_SOURCE_DIR}/frontends/common/session)
+  target_include_directories(hunmin_ibus_state PRIVATE
+      ${CMAKE_SOURCE_DIR}/libhunmin/src)
+  target_compile_definitions(hunmin_ibus_state PUBLIC HUNMIN_SUGGESTION_RECORD=1)
+  target_compile_definitions(hunmin_ibus_state PRIVATE HUNMIN_SUGGESTION_ENGINE_SINK=1)
+endif()
 
 # The store's plumbing (schema, grammar, the daemon's trigger list) is its own
 # small library: the engine reads it and the settings window writes it, and
@@ -21,12 +45,9 @@ add_library(hunmin_ibus_store STATIC store/store.c)
 target_include_directories(hunmin_ibus_store PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/store
                                                   ${CMAKE_CURRENT_SOURCE_DIR}/src)
 pkg_check_modules(GIO QUIET IMPORTED_TARGET GLOBAL gio-2.0)
-target_link_libraries(hunmin_ibus_store PUBLIC PkgConfig::IBUS PkgConfig::GIO)
+target_link_libraries(hunmin_ibus_store PUBLIC PkgConfig::IBUS PkgConfig::GIO hunmin_ibus_state)
 
-add_library(hunmin_ibus_engine STATIC src/hunmin_engine.c src/settings.c
-    ${CMAKE_SOURCE_DIR}/frontends/common/session/hunmin_session.c)
-target_include_directories(hunmin_ibus_engine PRIVATE
-    ${CMAKE_SOURCE_DIR}/frontends/common/session)
+add_library(hunmin_ibus_engine STATIC src/hunmin_engine.c)
 # The pure editor-hint contract comes from libhunmin via hunmin_ibus_state's
 # PUBLIC link; no frontend-local include directory is needed.
 target_link_libraries(hunmin_ibus_engine PUBLIC hunmin_ibus_state hunmin_ibus_store PkgConfig::IBUS)
@@ -63,22 +84,9 @@ option(HUNMIN_TRACE "Build the opt-in personal key-log sink" OFF)
 option(HUNMIN_SUGGESTION_RECORD "Build the FE25 candidate suggestion record" OFF)
 if(HUNMIN_SUGGESTION_RECORD)
   target_sources(hunmin_ibus_engine PRIVATE
-      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion.c
-      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_schema.c
-      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_engine_sink.c
-      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_model.c
-      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_nf.c
-      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_key.c
-      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_ring.c
-      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_crypto.c
-      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_hook.c
       ${CMAKE_CURRENT_SOURCE_DIR}/src/trace/suggestion_timer.c)
   target_include_directories(hunmin_ibus_engine PRIVATE
-      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion
-      ${CMAKE_SOURCE_DIR}/libhunmin/src
-      ${CMAKE_SOURCE_DIR}/frontends/common/session
       ${CMAKE_CURRENT_SOURCE_DIR}/src/trace)
-  target_compile_definitions(hunmin_ibus_engine PRIVATE HUNMIN_SUGGESTION_RECORD=1 HUNMIN_SUGGESTION_ENGINE_SINK=1)
 endif()
 if(HUNMIN_TRACE)
   # trace/ is opt-in measurement infrastructure: it carries the TRACK-autoswitch-improvement-1 sink and
@@ -90,7 +98,7 @@ if(HUNMIN_TRACE)
   # trace_session.c is the session half of the same move: the state machine and
   # the meta line are common code for every C/C++ frontend (issue #374 step 1),
   # so this frontend supplies only its platform, data, clock and raw policy.
-  target_sources(hunmin_ibus_engine PRIVATE src/trace/trace.c
+  target_sources(hunmin_ibus_engine PRIVATE src/trace/trace.c src/trace/diag.c
                  ${CMAKE_SOURCE_DIR}/frontends/common/trace/trace_session.c
                  ${CMAKE_SOURCE_DIR}/frontends/common/trace/trace_dialect.c)
   target_include_directories(hunmin_ibus_engine PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/trace

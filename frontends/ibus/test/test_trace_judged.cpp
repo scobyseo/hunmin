@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <unistd.h>
 
 extern "C" {
 #include "cJSON.h"
@@ -64,13 +65,30 @@ int judged_lines(const std::string &log, const char *want) {
     return n;
 }
 
+/* Per-process unique path: concurrent ctest shards used to share the fixed
+ * /tmp/hunmin-trace-judged-test.jsonl and corrupt each other's event counts. */
+const std::string &trace_path() {
+    static const std::string path = [] {
+        char tmpl[] = "/tmp/hunmin-trace-judged-test-XXXXXX";
+        const int fd = mkstemp(tmpl);
+        if (fd >= 0) {
+            close(fd);
+            remove(tmpl);
+            return std::string(tmpl);
+        }
+        return std::string("/tmp/hunmin-trace-judged-test-") +
+               std::to_string(static_cast<long long>(getpid())) + ".jsonl";
+    }();
+    return path;
+}
+
 /* The sink opens its file ONCE per process and appends, so every test in this
  * binary shares one path and reads only what IT appended. The file is removed by
  * the environment below, not per test: removing it in TearDown would leave the
  * sink writing to an unlinked inode and the next test reading an empty file. */
 class TraceFileAtExit : public ::testing::Environment {
   public:
-    void TearDown() override { remove("/tmp/hunmin-trace-judged-test.jsonl"); }
+    void TearDown() override { remove(trace_path().c_str()); }
 };
 
 class TraceJudged : public ::testing::Test {
@@ -134,7 +152,7 @@ class TraceJudged : public ::testing::Test {
         }
         return n;
     }
-    std::string path_ = "/tmp/hunmin-trace-judged-test.jsonl";
+    std::string path_ = trace_path();
     size_t offset_ = 0;
     hunmin_state *s_ = nullptr;
 };
