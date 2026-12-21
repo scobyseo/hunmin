@@ -213,7 +213,7 @@ TEST_F(SettingsUiTest, CandidateRowsReadAndWriteTheStoreAndResetBumpsNonce) {
     ASSERT_NE(nullptr, hunmin_ibus_ui_candidate_max(ui_));
     ASSERT_NE(nullptr, hunmin_ibus_ui_candidate_min_margin(ui_));
     EXPECT_TRUE(gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(hunmin_ibus_ui_candidate_enabled(ui_))));
-    EXPECT_EQ(1, gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(hunmin_ibus_ui_candidate_max(ui_))));
+    EXPECT_EQ(2, gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(hunmin_ibus_ui_candidate_max(ui_))));
     gtk_spin_button_set_value(GTK_SPIN_BUTTON(hunmin_ibus_ui_candidate_max(ui_)), 4);
     EXPECT_EQ(4, g_settings_get_int(gs_, "candidate-max"));
 #ifdef HUNMIN_SUGGESTION_RECORD

@@ -186,6 +186,15 @@ class SuggestionMappingTest {
         assertEquals(Int.MAX_VALUE, sat.inputs[0].cx)
         assertEquals(UInt.MAX_VALUE, sat.inputs[0].ec)
         renderable(sat.inputs[0])
+        // FE25 scalar rounds half away from zero on both signs (shared with
+        // CandidateConfidence and the C helper), not banker's rint.
+        val half = SuggestionMapping.mapRound(round(listOf(
+            entry(score = 2.5e-6),
+            entry(rank = 1, score = -2.5e-6),
+        )))
+        assertEquals(2, half.inputs.size)
+        assertEquals(3, half.inputs[0].sc)
+        assertEquals(-3, half.inputs[1].sc)
     }
 
     private class ManualExecutor : java.util.concurrent.Executor {

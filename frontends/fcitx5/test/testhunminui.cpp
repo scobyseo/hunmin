@@ -754,7 +754,13 @@ void scheduleEvent(Instance *instance) {
             FCITX_ASSERT(clist->size() == 2) << "CandidateMax=2 list size " << clist->size();
             FCITX_ASSERT(clist->candidate(0).text().toString() == "\uac00") << clist->candidate(0).text().toString();
 #ifdef HUNMIN_FCITX_CANDIDATE_COMMENT
-            FCITX_ASSERT(clist->candidate(0).comment().toString().empty());
+            {
+                const std::string comment =
+                    clist->candidate(0).comment().toString();
+                FCITX_ASSERT(!comment.empty())
+                    << "two shown rows should carry relative confidence";
+                FCITX_ASSERT(comment.back() == '%') << "comment " << comment;
+            }
 #endif
             FCITX_ASSERT(clist->layoutHint() == CandidateLayoutHint::Vertical);
 #ifndef HUNMIN_FCITX_CANDIDATE_COMMENT

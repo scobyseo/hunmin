@@ -211,8 +211,8 @@ the open list's keys; (4) chord; (5) unmapped; (6) feed. Adapters obey the answe
   1..8 so FE25 `on` matches) and renders up to the returned list without re-ranking or hiding the
   distance-0 exact entry (hiding/pulling next rank needs max>=2 and is #308).
 - **Config surface:** fcitx5 `HunminConfig` rows `CandidateEnabled` (default true), `CandidateMax`
-  (default 1, 1..8), `CandidateMinMarginMilli` (default 0), `SuggestionRecord` (default false), `SuggestionReset`
-  (one-shot false, §5.3); IBus GSettings keys `candidate-enabled`, `candidate-max`,
+  (default 2 — the #308 trial provisional default, not a ruling; 1..8), `CandidateMinMarginMilli` (default 0), `SuggestionRecord` (default false), `SuggestionReset`
+  (one-shot false, §5.3); IBus GSettings keys `candidate-enabled`, `candidate-max` (default 2, trial),
   `candidate-min-margin-milli`, `suggestion-record`, `suggestion-reset-nonce` (§5.3), exposed in the settings
   window. Defaults live only in config.h/.gschema.xml. `CandidateEnabled=false` skips prepare/refresh/
   display/FE25 suggestions entirely and closes a stale FE24 window while leaving Hanja/FE21 unaffected. Live
@@ -274,10 +274,16 @@ event. FE23/secure ordering as table. Focus/rebuild explicitly calls `suspend(l,
 | preedit channel | client preedit or panel preedit branch | one `UpdatePreeditText` channel |
 | click/select | `HunminCandidateWord::select` -> state method | `candidate_clicked` vfunc |
 | focus/reset hook | per-context `HunminAdapter::reset` | engine `focus_out`/`reset` |
-| detail/aux | FE24 empty comment/auxDown | FE24 empty aux text, empty detail |
+| detail/aux | FE24 comment carries the provisional relative-confidence percentage (`NN%`) when >=2 rows are shown, else empty; auxDown stays Hanja-gloss only | FE24 detail/aux text carries `NN%` when >=2 rows are shown (fewer than two -> empty); Hanja gloss unchanged |
 
 Semantics, classifier precedence, options, FE25 fields and outcomes are shared; only `fe` and host
-differences differ.
+differences differ. **Provisional relative-confidence display (#308 trial, not a ruling):** the shared view
+fills each FE24 row's `detail` with the percentage from the shared formula
+(`docs/DESIGN-CANDIDATE-MODEL.md` §11.2; `frontends/common/candidate/candidate_confidence.h`) over
+the shown rows' engine scores; fewer than two shown rows leave detail empty. This is presentation
+only (no ranking/guard/outcome change), relative among shown rows and uncalibrated; the FE25
+record schema is unchanged (`sc` per candidate) and `tools/suggestion-record.py` derives
+`confidence_stats` from recorded `sc`.
 
 ## 5. FE25 record integration
 
@@ -368,7 +374,7 @@ re-creating a session after process shutdown.
 |---|---|
 | `fe`,`sf`,`lay`,`mode` | `"fcitx5"`/`"ibus"`, `"physical"`, active layout id from layer, `"hangul"` |
 | `llay` | frontend's configured Latin layout id, omitted if none |
-| `s`,`wt`,`t`,`oid`,`rk`,`on`,`shown` | shared session/helper; `on=N` shown candidates (`N` = returned count, provisional 1, clamp 1..8), `rk=0..N-1`, `shown=1`; display max equals engine `candidate_max` so no `not-shown` row |
+| `s`,`wt`,`t`,`oid`,`rk`,`on`,`shown` | shared session/helper; `on=N` shown candidates (`N` = returned count; trial default 2, not a ruling; clamp 1..8), `rk=0..N-1`, `shown=1`; display max equals engine `candidate_max` so no `not-shown` row |
 | `ok` | engine `completion` -> `completion`; `correction` -> `typo` |
 | `cause` | `none`->`none`; `substitution`->`physical-neighbour` (or `onscreen-neighbour` on screen); `transposition`->`transposition-rollover`; `rare_key_recall`->`rare-key-recall`; `omission`->`omission`; `doubling`->`doubling`; `insertion`->`insertion`; other -> `unknown` |
 | `eu`,`ei`,`ep`,`ew`,`ed` | completion `none`,255,`none`,0,0. Typo known cause: `eu=key`, `ei=candidate_first_error`, `ew=candidate_typed_key_count(l)` (engine key log, not helper counter; must be >0), `ep` exactly validator rule (`ei==0` start; `ew>0 && ei==ew-1` late; else middle; plus omission-end rule below), `ed=1` radius-1; **`ed=255` only for `cause=unknown` when position/ops are unavailable** (known cause requires 1 or 2). If `ew==0` or `ei>ew` outside the #467 omission/doubling end rule, fail closed: write no FE25 record for that round rather than an invalid one |
@@ -534,7 +540,7 @@ ctest --test-dir build-462 -j12 \
    includes 59 excluded opt-in trace LOC on each side plus compaction; without trace relocation
    headroom is lower still. This requires a maintainer FE11 ruling on the trace-unit exclusion/compaction
    or a further genuinely shared move before merge; any later move must keep I2/I3/I8/I9 meaningful.
-2. **#308 show/select policy:** one-candidate default, margin 0, Enter/tap provisional acceptance, no
+2. **#308 show/select policy:** trial default two candidates (not a ruling) with provisional relative-confidence display, margin 0, Enter/tap provisional acceptance, no
    auto-apply, no selection-key row; final counts, thresholds, distance-0 hiding and selecting key remain
    maintainer's ruling.
 3. **B11 licence/AI-Hub (AI Hub part resolved 2026-12-21):** the maintainer ruling

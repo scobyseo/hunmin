@@ -760,9 +760,10 @@ class HunminAdapter(
         if (layer != 0L) native.candidateTypedWord(layer) else ""
 
     /** Display-policy options read from the engine option surface; fail-safe
-     *  defaults only if the engine lacks them (#463 §4). */
+     *  defaults only if the engine lacks them (#463 §4). The fallback 2 is the
+     *  #308 trial provisional default (not a ruling). */
     fun candidateShownMax(): Int =
-        if (layer != 0L) native.layerGetOption(layer, "candidate_shown_max")?.firstOrNull() ?: 1 else 1
+        if (layer != 0L) native.layerGetOption(layer, "candidate_shown_max")?.firstOrNull() ?: 2 else 2
     fun candidateShowExact(): Int =
         if (layer != 0L) native.layerGetOption(layer, "candidate_show_exact")?.firstOrNull() ?: 0 else 0
 

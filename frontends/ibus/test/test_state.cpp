@@ -503,7 +503,11 @@ TEST_F(IbusStateTest, Fe24CandidatesPresentedAndSelectedThroughState) {
     ASSERT_GE(hunmin_state_candidate_count(state_), 1);
     EXPECT_LE(hunmin_state_candidate_count(state_), 2);
     EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 0)), "가");
-    EXPECT_EQ(std::string(hunmin_state_candidate_detail(state_, 0)), "");
+    // Provisional #308 trial: two shown rows carry relative confidence; one
+    // shown row would carry no percentage.
+    const std::string detail0 = hunmin_state_candidate_detail(state_, 0);
+    ASSERT_FALSE(detail0.empty()) << "two shown rows should show confidence";
+    EXPECT_EQ('%', detail0.back());
     const int n = hunmin_state_candidate_count(state_);
     if (n > 1) EXPECT_EQ(Named(HUNMIN_KEY_DOWN), 1);
     const int chosen = hunmin_state_candidate_cursor(state_);

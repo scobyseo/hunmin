@@ -21,7 +21,7 @@ not worked around in Kotlin.
 | placement | provisional proposal awaiting #285/#429: portrait/unsplit strip above row 0; split tablet landscape inside the KP23 centre gap; all geometry in `KeypadGeometry` | #429 is analysis-only with no ruling/findings and #285 leaves the shape open; placement must not be described as decided |
 | height stability | strip height is stable per orientation while on TEXT Hangul and candidate data is prepared; key row heights never depend on candidate visibility | dynamic "while shown" row height reflows keycaps under the finger and breaks KP22; see §2.2 |
 | engine wiring | `touchEngine` (`dubeolsik` + `us-qwerty`, KP17) gets `candidate_surface=1`; a single-thread executor runs candidate-data prepare off the key path behind a READY gate; JNI marshals existing/new append-only accessors | a Kotlin ranker/filter is candidate logic (FE2, `ReqMode3`); an unguarded background prepare races refresh/close and lets the first key load data synchronously |
-| provisional display | parameterized: `candidate_shown_max` default `1`, `candidate_show_exact` default `0`; margin obeyed from engine (default `0`); tap selects; `candidate_select_key=0`; never auto-apply | hardcoded Kotlin count/hide branch would force a code change on a #308 ruling; count and exact-entry visibility are parameters |
+| provisional display | parameterized: `candidate_shown_max` default `2` (the #308 trial provisional default, not a ruling), `candidate_show_exact` default `0`; margin obeyed from engine (default `0`); tap selects; `candidate_select_key=0`; never auto-apply; with >=2 shown, each chip also shows provisional relative confidence | hardcoded Kotlin count/hide branch would force a code change on a #308 ruling; count and exact-entry visibility are parameters |
 | Hanja coexistence | FE21 `OverlayActivity` dialog unchanged; opening suspends the engine FE24 list and hides the strip; `suspend(0)` on every exit path | two candidate sessions for one layer; source-layer mismatch stays a named issue (§2.4, §8.3) |
 | FE25 writer | extend `OfferRecordIntegration` with a FIFO executor contract: `offerRound` returns a `RoundHandle` synchronously, all settlement/reset/toggle commands carry service-captured µs event times and target the handle; shared writer timestamped API is a named #467/#428 prerequisite; machine mapping §5.2; opt-in/reset UI flag-only | returning a writer `seq` synchronously would put file I/O on the key path; letting the writer call `nowMs()` on a worker mis-times `dt` and races reset/toggle |
 | tap boundary | a candidate tap's `commitText` **is** the word boundary: enqueue `select(handle, tapUs)` then `roundBoundary(handle, null, tapUs)` (`kept`); a later Backspace is an ordinary edit, not `backspace-undone` | deferring settlement until an unrelated later boundary records `kept` late and mislabels Backspace on committed text as undo |
@@ -242,8 +242,8 @@ convention).
 
 ## 4. Display policy, selection and replacement (FE24, FE5, FE18)
 
-- **Parameterized display policy (B6):** `candidate_shown_max` (1..8, provisional default
-  `1`) and `candidate_show_exact` (0/1, provisional default `0`) are per-surface
+- **Parameterized display policy (B6):** `candidate_shown_max` (1..8, provisional
+  default `2` — the #308 trial, not a ruling) and `candidate_show_exact` (0/1, provisional default `0`) are per-surface
   parameters exposed through the layer option surface (owner #456; distinct from engine
   `candidate_max`, the list cap default 5). The Kotlin presenter reads them (fail-safe
   defaults only if the engine lacks the option) and is a pure function: given engine list
@@ -261,6 +261,18 @@ convention).
   options stay 0. No timeout or key auto-applies. Declining (typing on, boundary,
   backspace, focus loss) keeps typed text. When no entry remains shown the strip hides
   (height still reserved per §2.2) and no offer record is written.
+- **Provisional relative confidence (#308 trial, not a ruling):** `ShownCandidate`
+  carries `confidencePct: Int?`; `CandidateConfidence` mirrors the shared formula in
+  `docs/DESIGN-CANDIDATE-MODEL.md` §11.2 / `candidate_confidence.h` (FE25 `sc =
+  round_half_away_from_zero(score*1e6)`, stable softmax over the shown entries' `sc`,
+  round half away from zero clamped 0..100) and `CandidatePresenter` computes it over
+  exactly the shown list. `KeypadView` renders `word NN%` on the chip and in its
+  content description (ellipsizing in the narrow split gap as before); with fewer than
+  two shown candidates `confidencePct` is null and no percentage is shown. Presentation
+  only: ranking, guards, engine index, tap choice and FE25 mapping are unchanged; the
+  FE25 record keeps per-candidate `sc`, and `tools/suggestion-record.py` derives
+  count-only `confidence_stats` from recorded `sc`. It is uncalibrated and relative
+  among the shown entries, not a calibrated probability.
 - **Tap selection and boundary (B4):** tapping the chip calls
   `commitCandidate(shownEntry.engineIndex)`: (1) `candidate_choose(layer, index)`; on 0
   (stale) change nothing, clear the chip and refresh on the next key; (2) on 1 read
@@ -359,7 +371,7 @@ executor) before ingest/close.
 | `cause` | schema-boundary map: `none` (completion only)→`none`; `substitution`→`onscreen-neighbour`; `transposition`→`transposition-rollover`; `rare_key_recall`→`rare-key-recall`; `omission`→`omission`; `doubling`→`doubling`; engine `insertion` has no FE25 value ⇒ valid fallback `cause=unknown`, `eu=key`, `ei=clamp(first_error)`, `ew=typed key count`, `ed=1`, `ep` derived (§8.3); any other/empty correction cause ⇒ `unknown` fallback; the mapped record is validated against the schema rules before writing (writer validation remains the backstop) and never silently dropped by an exception |
 | `eu`/`ei`/`ep`/`ew`/`ed` | completion: `none`/255/`none`/0/0. Typo: `eu=key`, `ew=candidate_typed_key_count(layer)` (required append-only engine accessor, §8.3), `ei=min(first_error, ew-1)` when the engine reports `first_error == ew` (missing final key; FE25 rejects `ei >= ew`), otherwise `first_error`; if still invalid/negative use `cause=unknown`, `eu=none`, `ei=255`, `ew=0`, `ep=none`, `ed=255`; `ep`: `ei==0 ⇒ start`, `ei==ew-1 && ei>0 ⇒ late`, else `middle`; `ed=1` (live radius 1). Missing-final-key clamping is an interim valid mapping; exact `ei==ew` needs an #428 schema ruling (§8.3) |
 | `gm` | **Superseded by merged #467 §467.1:** engine per-entry bit 2 (`DIST0_FIRST_ENTRY`) and list bit 1 (`DIST0_FIRST_ACTIVE`) both map to `gm 0x0001`; list bit 4 (`SUPPRESS_VALID_ACTIVE`) maps to `0x0002`; raw engine bits are never copied (schema allows `0x0003` only). Test both mapped bits and the empty suppress-valid case (no row) |
-| `fm` and values | engine features copied: `frequency`→`fq=round(frequency×1e6)` (`0x0001`), `context`→`cx=round(context×1e6)` (`0x0004`), `edit_cost`→`ec=round(edit_cost×1000)` (`0x0008`), `sc=round(score×1e6)`. Any non-finite/NaN feature clears its bit and writes canonical zero; `fq/cx/sc` round then saturate at int32 bounds; `ec` rounds, clamps uint32. `recent` is binary while FE25 `mr` requires MRU age 0..499, and Android has no personal provider: bit `0x0002`/`mr` and key-frequency/recency bits are omitted with canonical sentinels (`mr=kr=UINT32_MAX`, `kf=0`, and `kh` absent whenever those bits are clear); `sc` must be finite or the record is skipped; this is a named partial FE25 coverage until §8.3's personal-state seam exists |
+| `fm` and values | engine features copied: `frequency`→`fq=round_half_away_from_zero(frequency×1e6)` (`0x0001`), `context`→`cx=round_half_away_from_zero(context×1e6)` (`0x0004`), `edit_cost`→`ec=round_half_away_from_zero(edit_cost×1000)` (`0x0008`), `sc=round_half_away_from_zero(score×1e6)`. Any non-finite/NaN feature clears its bit and writes canonical zero; `fq/cx/sc` round then saturate at int32 bounds; `ec` rounds, clamps uint32. `recent` is binary while FE25 `mr` requires MRU age 0..499, and Android has no personal provider: bit `0x0002`/`mr` and key-frequency/recency bits are omitted with canonical sentinels (`mr=kr=UINT32_MAX`, `kf=0`, and `kh` absent whenever those bits are clear); `sc` must be finite or the record is skipped; this is a named partial FE25 coverage until §8.3's personal-state seam exists |
 | `rk`/`on`/`oid`/`shown` | shown rank 0.., shown count (`on`), per-session round id, `shown=1`; no `not-shown` rows under the provisional surface |
 | `oh`/`th`/`ph`/`fh`/`oc` | writer hashes `offeredWord`/`typedWord` transiently (`ph` omitted until the engine exposes preceding word; `fh` only when observed); `oc=pending` at write |
 
@@ -542,7 +554,9 @@ local ≠ CI because tier E1 registers only with `ANDROID_HOME`). Cases:
   only the shipped root while debug reaches `filesDir/hunmin-candidate` only when the
   dir exists.
 - **Engine wiring (host shim + synthetic fixture):** touch layer `candidate_surface=1`;
-  dubeolsik keys produce fixture candidates; parameterized `candidate_shown_max` (e.g. 2)
+  dubeolsik keys produce fixture candidates; default trial shown count is 2; shared
+  confidence vectors agree in Kotlin/C/Python and chips carry `confidencePct`/`NN%`
+  (null/empty when fewer than two shown); parameterized `candidate_shown_max` (e.g. 2)
   and `candidate_show_exact` (1) change the displayed list without Kotlin changes; hidden
   exact entry maps the chip to the **engine index** (not shown rank); word-mode choose
   replaces once; syllable-mode choose replaces only the held remainder (`가`/`가나`, empty
@@ -641,9 +655,9 @@ implementation or the stated approach is not implementable):**
    B1's race/key-path-load fix, loading all five per-pair tables (`lexicon.bin`,
    `ranking.json`, `meta.json`, `keys-dubeolsik.bin`, `error-onscreen-dubeolsik.json`)
    before returning ready so the first refresh does no file I/O. (c) display-policy options
-   `candidate_shown_max` (1..8, default 1) and `candidate_show_exact` (0/1, default 0) in
-   the layer option surface (or equivalent per-surface data parameters), distinct from
-   `candidate_max`.
+   `candidate_shown_max` (1..8, trial default 2, not a ruling) and `candidate_show_exact`
+   (0/1, default 0) in the layer option surface (or equivalent per-surface data
+   parameters), distinct from `candidate_max`.
 2. **FE25 shared-writer timestamped-event API prerequisite (owner #467/#428):** the merged
    `OfferRecordWriter` must accept service-captured event times and monotonic µs offer
    time instead of computing `dt`/`not-chosen`/`unknown` with its internal `nowMs()`:
@@ -703,7 +717,7 @@ implementation or the stated approach is not implementable):**
 | **B3 clock/units** | §5.1 fixes `sd`/`dt`/`t` as floor-divided **ms**, `lat` as the µs refresh interval, `TraceSession.begin()` is called when the offer writer is armed (not only when tracing opens), `end()` when both off, and an opt-in-without-tracing test is added (§8.1). |
 | **B4 tap boundary / undo** | §4 and §5.3 make the tap `commitText` the word boundary: `select(seq, sdMs)` then immediate `roundBoundary(null)` ⇒ `kept` with `dt=sd=offer→tap`; later Backspace is ordinary edit, `backspace-undone` is not produced on this surface; explicit final-word argument before a new round is specified, and finish-input (`finishInput()` unselected→unknown + ingest) is separated from `setSecureField` and `shutdown`. |
 | **B5 mapping/validation** | §5.2 adds the required `candidate_typed_key_count` accessor (blocker §8.3), precise `ep` derivation, `ei=min(first_error, ew-1)` rule for omitted-final-key, `insertion`→valid `unknown` fallback, empty/unknown kind/cause, NaN/inf feature clearing with canonical zero and int32/uint32 saturation, `mv` 1–48 ASCII validation that skips invalid records, and fixture tests for every case (§8.1). |
-| **B6 show policy parameterization** | §4 adds `candidate_shown_max` (1..8 default 1) and `candidate_show_exact` (0/1 default 0) as per-surface parameters (owner #456 blocker §8.3), distinct from `candidate_max`; presenter is a pure function reading them and skips exact entries by engine guard bit; exact-entry test + option-change test added. |
+| **B6 show policy parameterization** | §4 adds `candidate_shown_max` (1..8; trial default 2, not a ruling) and `candidate_show_exact` (0/1 default 0) as per-surface parameters (owner #456 blocker §8.3), distinct from `candidate_max`; presenter is a pure function reading them and skips exact entries by engine guard bit; exact-entry test + option-change test added. |
 | **B7 debug asset packaging** | §7 removes the `-PhunminCandidateAssetsDir` Gradle property; before the 2026-12-21 ruling no candidate data entered any APK, and after it derived candidate data with attribution may be packaged when committed under `libhunmin/data/candidate/` (checks treat candidate data as public, not forbidden); device/emulator testing uses `adb shell run-as` sideload into an app-private root passed as an optional second `hunmin_ctx_new` dir; tests combine fixture + data in one temp dir. |
 | **B8 reset/build gate** | §5.4 keeps the integration alive with `setEnabled(false)` while opt-in is OFF, defines service-backed `ImeSettings` toggle/reset callbacks plus offline generated `resetOfferRecordFiles`, moves UI/section into a flag-only source set/generated hook (default builds compile no UI classes/labels), extends marker/APK scan checks, and adds opt-in-off reset tests. |
 | **B9 #429 premise** | §2.2 drops "no change to #429 findings/ruled" and states #429 is open/analysis-only with no comments/findings and numeric `0` still far right; placement is a provisional proposal awaiting #285/#429, no numeric/split geometry changed, and behaviour-changing placement needs a checkpoint/ruling (or recorded provisional proceed + measurement gate). |
@@ -718,7 +732,7 @@ implementation or the stated approach is not implementable):**
 | **B2 non-blocking geometry** | §2.2 renames the helper to `keypadHeightDp` explicitly excluding the `LayoutPicker` toolbar; split tablet landscape charges no vertical space (`stripVertical=0`, strip in the centre gap with a minimum usable gap width); an unavailable unsplit strip sets `stripVertical=0` rather than subtracting a sub-minimum value; the READY 36→30 dp phone-landscape trade-off is recorded and measured (§8.1/§8.2). |
 | **B4 classifier path** | §2.4 and §4 state `HUNMIN_KEY_CANDIDATE_SELECT` runs the same `commitCandidate`/`select`+`roundBoundary` tap settlement; Android's lack of `backspace-undone` is a documented coverage choice. |
 | **B5 non-blocking mapping** | §5.2 adds the deterministic `ok=typo` with engine `cause=none`/empty fallback (never `typo`+`none`), states omitted feature bits also emit canonical `kf=0` and absent `kh` alongside `mr=kr=UINT32_MAX`, and validates the mapped record against schema rules before writing. |
-| **B6 non-blocking interaction** | §4 states effective shown count is `min(candidate_shown_max, returned list size)`; `candidate_shown_max > candidate_max` does not widen the engine list and raising `candidate_max` is a separate option; options stay on the engine option surface. |
+| **B6 non-blocking interaction** | §4 states effective shown count is `min(candidate_shown_max, returned list size)`; `candidate_shown_max > candidate_max` does not widen the engine list and raising `candidate_max` is a separate option; options stay on the engine option surface; the trial default is 2 with relative-confidence display, not a ruling. |
 | **B7 debug discovery** | §7 specifies `onCreate` passes `extraDataDir = filesDir/hunmin-candidate` only when the app is debuggable and the directory exists; release always passes null/one shipped root; both branches tested. |
 | **B8 non-blocking reset/toggle** | §5.4 specifies `setEnabled(false, eventUs)` settles any pending unselected round `unknown` at the event time before clearing state (never abandons a pending record), and reset/setEnabled/toggle are FIFO-ordered with reset incrementing the epoch; partial FE25 (`ingestSink` null) remains explicit. |
 | **No disagreements** | All revision-2 findings and non-blocking notes are accepted; remaining items are the owning-task interface prerequisites in §8.3 and the maintainer gates (#308, #285/#429; the AI Hub part of B11 was resolved by the 2026-12-21 ruling, §7, while the artifact and other source attribution terms remain pending). |

@@ -1134,7 +1134,7 @@ TEST_F(CandidateTest, MarginMaxAndDisplayOptions) {
     l = make_layer("dubeolsik", 1);
     int v = -1;
     ASSERT_TRUE(hunmin_buffered_preedit_get_option(l, "candidate_shown_max", &v));
-    EXPECT_EQ(v, 1);
+    EXPECT_EQ(v, 2) << "#308 trial provisional default, not a ruling";
     ASSERT_TRUE(hunmin_buffered_preedit_get_option(l, "candidate_show_exact", &v));
     EXPECT_EQ(v, 0);
     EXPECT_FALSE(hunmin_buffered_preedit_set_option(l, "candidate_shown_max", 0));

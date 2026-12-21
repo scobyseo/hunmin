@@ -368,7 +368,7 @@ TEST_F(SettingsTest, AChangeReachesTheRunningEngine) {
  * opt-in/nonce observed by the engine process. */
 TEST_F(SettingsTest, CandidateAndSuggestionRowsRoundTrip) {
     EXPECT_TRUE(g_settings_get_boolean(gs_, "candidate-enabled"));
-    EXPECT_EQ(1, g_settings_get_int(gs_, "candidate-max"));
+    EXPECT_EQ(2, g_settings_get_int(gs_, "candidate-max"));
     EXPECT_EQ(0, g_settings_get_int(gs_, "candidate-min-margin-milli"));
     EXPECT_FALSE(g_settings_get_boolean(gs_, "suggestion-record"));
     EXPECT_EQ(0u, g_settings_get_uint(gs_, "suggestion-reset-nonce"));

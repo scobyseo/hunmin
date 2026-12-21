@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "formula": "relative-shown-softmax-v1",
+  "note": "Provisional #308 trial display vectors, not a calibrated probability or a ruling. Inputs are engine score doubles; sc is round_half_away_from_zero(score*1e6) saturated int32 (the FE25 scalar); pct is the relative softmax percentage over shown candidates, null when fewer than two shown.",
+  "cases": [
+    {
+      "name": "empty_no_pct",
+      "scores": [],
+      "sc": [],
+      "pct": null
+    },
+    {
+      "name": "single_no_pct",
+      "scores": [0.0],
+      "sc": [0],
+      "pct": null
+    },
+    {
+      "name": "equal_two",
+      "scores": [-1.25, -1.25],
+      "sc": [-1250000, -1250000],
+      "pct": [50, 50]
+    },
+    {
+      "name": "softmax_two_one_unit",
+      "scores": [0.0, -1.0],
+      "sc": [0, -1000000],
+      "pct": [73, 27]
+    },
+    {
+      "name": "softmax_three_symmetric",
+      "scores": [0.5, 0.0, -0.5],
+      "sc": [500000, 0, -500000],
+      "pct": [51, 31, 19]
+    },
+    {
+      "name": "softmax_three_small_spread",
+      "scores": [-1.0, -1.1, -1.2],
+      "sc": [-1000000, -1100000, -1200000],
+      "pct": [37, 33, 30]
+    },
+    {
+      "name": "large_gap_extremes",
+      "scores": [2.0, -5.0],
+      "sc": [2000000, -5000000],
+      "pct": [100, 0]
+    },
+    {
+      "name": "eight_equal_rounding",
+      "scores": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+      "sc": [0, 0, 0, 0, 0, 0, 0, 0],
+      "pct": [13, 13, 13, 13, 13, 13, 13, 13]
+    },
+    {
+      "name": "half_away_from_zero_rounding",
+      "scores": [2.5e-06, -2.5e-06],
+      "sc": [3, -3],
+      "pct": [50, 50]
+    },
+    {
+      "name": "negative_half_scores",
+      "scores": [-2.5e-06, -3.5e-06],
+      "sc": [-3, -4],
+      "pct": [50, 50]
+    },
+    {
+      "name": "saturated_scores",
+      "scores": [1e20, -1e20],
+      "sc": [2147483647, -2147483648],
+      "pct": [100, 0]
+    },
+    {
+      "name": "tiny_gap_same_percent",
+      "scores": [1.0001, 1.0],
+      "sc": [1000100, 1000000],
+      "pct": [50, 50]
+    }
+  ]
+}
