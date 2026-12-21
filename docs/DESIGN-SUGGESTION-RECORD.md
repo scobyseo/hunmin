@@ -2883,23 +2883,29 @@ this commit.
 
 ## Issue #464 candidate-offer live evaluation and tuning loop
 
-Status: **design proposal for #464 (refs #456, #461, #462, #463, #468),
-2026-12-21; no code, requirement text or ruling is changed here.** FE24 is the
-shared candidate model (`docs/DESIGN-CANDIDATE-MODEL.md`); FE25 is the shared
-suggestion record and reader (`docs/SPEC-FRONTEND.md#§FE25`, this document
-§1–§5, §467, FE25-INGEST); FE11 is the thin-frontend budget. Figures marked
-*measured* are this-PC results from the commands named beside them (Python
-3.13.14, 2026-12-21), not device figures. The licence/AI-Hub provenance gate
-called B11 in `docs/DESIGN-CANDIDATE-MODEL.md` §4.1/§8 stays a maintainer
-ruling: no bulk corpus, public held-out text or candidate artifact is
-committed or packaged here. `tools/suggestion-record.py` remains the one
-reader/report home.
+Status: **design proposal for #464, revision 2 (2026-12-21, after design
+validation of 233a07c); refs #456, #461, #462, #463, #468; no code,
+requirement text or ruling is changed here.** FE24 is the shared candidate
+model (`docs/DESIGN-CANDIDATE-MODEL.md`); FE25 is the shared suggestion record
+and reader (`docs/SPEC-FRONTEND.md#§FE25`, this document §1–§5, §467,
+FE25-INGEST); FE11 is the thin-frontend budget. Figures marked *measured* are
+this-PC results from the commands named beside them (Python 3.13.14,
+2026-12-21), not device figures; reader/meta/proposal figures are for the
+pre-extension tool baseline and must be re-measured after implementation. The
+licence/AI-Hub provenance gate called B11 in `docs/DESIGN-CANDIDATE-MODEL.md`
+§4.1/§8 stays a maintainer ruling: no bulk corpus, public held-out text or
+candidate artifact is committed or packaged here. `tools/suggestion-record.py`
+remains the one reader/report home.
 
 ### EVAL-PREMISE
 
 **What exists.** Schema v1, schema-2 ring (1024 slots, 1 MiB, legacy schema-1
 read), C/Kotlin writers, engine state/ingest sink/provider and the TSF (#461),
-fcitx5/IBus (#462) and Android (#463) producers are merged.
+fcitx5/IBus (#462) and Android (#463) producers are merged. Android binds the
+shared ingest sink (15 s timer/boundary ingest); TSF and Linux are producer-only
+until their binding lands. In a bound frontend, ingest advances `ingest_seq`,
+zeroes processed slots, and the reader ignores `seq <= ingest_seq`, so a ring
+read after stop contains only the unconsumed interval, not the whole session.
 `tools/suggestion-record.py` reads a ring and optional key log count-only;
 `tools/tsf-candidate-latency.py` parses the strict TSF latency log;
 `tools/touch-geometry.py --offer-ring` joins Android press geometry;
@@ -2907,28 +2913,80 @@ fcitx5/IBus (#462) and Android (#463) producers are merged.
 `tools/candidate-eval.py` and `libhunmin/tests/fixtures/candidate/` hold the
 held-out comparison profiles.
 
-**Gaps closed here.** The reader lacks round breakdowns by
+**Gaps closed here.** The reader lacks feature/candidate/round breakdowns by
 kind/cause/position/guard/surface/layout/model version, false offers,
 backspaces-saved evidence, net key-log strokes/time, per-dimension latency and
-an embedded TSF latency section; public held-out coverage has one eligible
-profile plus the mapped/approximate gaps listed below. The loop is passive:
-no supplied prompt text, no upload, no auto-tuning and no verdict in an issue
-or document.
+an embedded TSF latency section; public held-out coverage has one
+equality-eligible profile plus the mapped/different-shaped gaps below. The loop
+is passive: no supplied prompt text, no upload, no auto-tuning and no verdict
+in an issue or document.
+
+### EVAL-ARMS
+
+**Measurement arms (frontend contract, no schema change).** Ring consumption is
+the central measurement boundary:
+
+- **`unbound-capture` (evaluation arm):** frontend writer opt-in stays ON while
+  the engine ingest sink is left unbound (no ingest/state/provider update); the
+  ring retains all finalized rounds to its bounded capacity and the reader can
+  see the whole captured slice. TSF/Linux are already producer-only; Android
+  currently binds the sink, so #463/#468 (and TSF/Linux when they bind) need an
+  explicit bounded measurement mode that keeps the writer enabled and leaves
+  the engine sink unbound (or detaches it before the measured session). This
+  arm is required for full-session reports and for any slice that must never
+  be fed to ingest. Record `ingest_binding: unbound` and `arm` in the run meta.
+- **`bound-ingest` (product arm):** normal ingest applies boundary/15 s
+  consumption; a reader snapshot sees only the last unconsumed interval
+  (`ingest_binding: bound`, `coverage: interval-after-last-ingest`). A
+  full-session bound report requires a concrete frontend measurement export
+  (copy the ring under the writer lock at each trigger before ingest); until
+  that export exists, bound-arm reports are interval-only and never presented
+  as a whole session. No second ring schema is added.
+
+**Records excluded from ingest.** In `unbound-capture`, later-slice rounds are
+excluded from ingest by construction: `time_split.records_excluded_from_ingest`
+counts shown records (and `rounds_excluded_from_ingest` rounds) in the later
+slice when `ingest_binding == unbound`. In `bound-ingest` the field is `null`
+with `ingest_controlled: false`; the report cannot verify exclusion from a
+bound ring (ingest already consumed earlier work) and must not claim it. An
+implementation that consumes a ring after the fact cannot satisfy the
+no-training-on-evaluation rule.
+
+**State and arm identity.** A record's `mv` is the base candidate model version
+(`FE25-INGEST` base helper); the provider suffix is presentation only. The ring
+carries no state snapshot version, arm or ingest binding. Run-level identity is
+supplied out of band in `--run-meta` (`run_label`, `setup`, `ingest_binding`,
+`arm`, `state_version`, `state_sha256` as a file digest allowed only in meta).
+If a ring mixes runs/states/arms or has no run meta, the report marks
+`identity_ambiguous: true` and does not attribute state/arm per round; paired
+ON/OFF arms are separate bounded runs/rings (or explicitly separated session
+segments recorded in run meta), never inferred from a key log. Android's
+`meta.settings.candidate_arm` exists only in `ui.trace` and is not a
+`trace_schema.META_FIELDS` entry; `input-cost.py` does not group arms today, so
+arm labels come from run meta or an explicit future `ui.trace` join (listed as
+implementation work), otherwise `arm: unknown`.
 
 ### EVAL-READER-REPORT
 
 **One tool.** Extend `tools/suggestion-record.py` (bump `TOOL_VERSION`; keep
-existing keys and helpers imported by `tools/touch-geometry.py`):
+every existing report key shape, including existing `_quantiles` fields
+`count,min,p50,p90,p99,max`; keep helpers imported by `tools/touch-geometry.py`):
 
 ```sh
 python3 tools/suggestion-record.py --ring <path> \
-    [--key-log <personal-key.jsonl>]... [--tsf-latency-log <tsf-candidate-lat.log>]... \
+    [--key-log <personal-key.jsonl>]... \
+    [--tsf-latency-log <tsf-candidate-lat.log>]... \
+    [--run-meta <run-meta.json>] [--eval-result <candidate-eval-summary.json>]... \
+    [--split-cutoff-wt <uint64-ms>] \
     [--json] [--out <report-dir>] [--proposals-out <proposals.json>] [--selfcheck]
 ```
 
 `--out` writes `report.json` and tool-written `meta.json`; inputs are never
 modified. The issue's "offer" is a shown suggestion round/candidate
-(`rounds_shown`, `candidates.shown`).
+(`rounds_shown`, `candidates.shown`). `--run-meta` is one optional file for
+this invocation (mixed runs use separate rings/reports); the other optional
+inputs may repeat. Human-readable stdout and `--json` output obey the same
+no-text allowlist.
 
 **Definitions (counts only).** A decided round is `selected + dismissed +
 retyped`, `selected = kept + backspace-undone` (§1.2, current reader);
@@ -2942,75 +3000,160 @@ retyped`, `selected = kept + backspace-undone` (§1.2, current reader);
   `backspaces_saved_lower_bound` (sum of `ed` over `kept` typo rounds, `ed`
   1–2; `ed=255` counted `ed_unknown`), keeping every existing field meaning.
 
-**Round statistics by dimension.** Add `round_stats` keyed by `offer_kind`
+**Round and candidate statistics.** Add `round_stats` keyed by `offer_kind`
 (`ok`), `error_cause` (`cause`), `first_error_unit` (`eu`),
 `first_error_index` (`ei`), `first_error_place` (`ep`), `guard` (`gm` as
-`"0"`..`"3"`), `surface` (`sf`), `layout` (`lay`), `latin_layout` (`llay`),
-`model_version` (`mv`), `frontend` (`fe`), `mode`, `edit_ops` (`ed`). Each
-value has the counts `shown`, `selected`, `kept`, `undone`, `dismissed`,
-`retyped`, `mode_switched`, `unknown`, `ambiguous`, `decided`,
-`mixed_attribute_rounds`, the ratio objects `accepted_share`,
-`accepted_precision`, `false_offers`, and `latency_us`/`dt_ms`/`sd_ms`
-`{count,p50,p90[,p95]}` quantiles. A round is attributed to its **carrier**:
-the unique record with `sd`, else `rk=0`; `mixed_attribute_rounds` counts
-rounds whose shown members differ on that dimension, so mixed rounds are
-never pooled silently. Keep existing candidate `by_*`; add `by_frontend` and
-`by_guard`. Per-dimension latency comes from the carrier's `lat` (refresh
-only) and the round's `dt`/`sd`.
+`"0"`..`"3"`), `surface` (`sf`), `layout` (`lay`), `latin_layout` (`llay`, with
+an explicit `"absent"` bucket when omitted), `model_version` (`mv`),
+`frontend` (`fe`), `mode`, `edit_ops` (`ed`). A round is attributed to its
+**carrier** (unique record with `sd`, else `rk=0`); each value has the carrier
+outcome counts `shown`, `selected`, `kept`, `undone`, `dismissed`, `retyped`,
+`mode_switched`, `unknown`, `ambiguous`, `decided`, `mixed_attribute_rounds`,
+the ratio objects `accepted_share`, `accepted_precision`, `false_offers`, and
+the existing `_quantiles` shape for `latency_us`/`dt_ms`/`sd_ms`. Carrier
+counts never represent a dismissed/retyped multi-candidate round as every
+candidate's outcome; `mixed_attribute_rounds` flags rounds whose shown members
+differ on that dimension.
 
-**Key-log join (net strokes/time, backspaces-saved proxy).** Reuse the
-personal-key dialect (`docs/trace-spec.md`, `tools/trace_schema.py`) and the
-`slots_of` model of `tools/personal-log-words.py`, not a second parser. The
-report keeps only counts per matched session (`s == meta.started`, never
-emitted; unmatched counted separately): `slots`, `keys`, `deletes`,
-`lang_keys`, `keys_per_slot` and `time_to_boundary_ms` (boundary `t` minus
-slot start `t`) quantiles, `backspaces_per_100_keys`, `matched_rounds` by
-outcome. That is observed net strokes/time, not an ideal-key counterfactual.
-The backspace proxy is the `kept`-typo `ed` lower bound plus matched-session
-`backspaces_per_100_keys`, grouped by arm (`on`/`off`/`unknown`) only when an
-input trace carries `meta.settings.candidate_arm`; confounds go into
-`meta.json` limits. No word, commit, preedit or text from the key log enters
-report or meta. Press geometry/pass joins stay in
-`tools/touch-geometry.py --offer-ring` and `tools/input-cost.py`.
+Add a separate **`candidate_stats`** keyed by the same dimensions plus
+`feature_mask` (`fm`) and `guard`; every shown record is attributed
+independently: `shown_total`, `completion`/`typo` counts, outcome counts
+`kept`, `dismissed`, `retyped`, `backspace-undone`, `not-chosen`,
+`mode-switched`, `unknown`, `pending`, plus `not-shown` records in a separate
+`not_shown` block (excluded from outcome/decision shares). Keep existing
+candidate `by_kind`/`by_cause`/`by_surface`/`by_layout`/`by_version` objects
+and add `by_frontend`, `by_guard`, `by_latin_layout`; existing keys are not
+removed or renamed.
 
-**TSF latency and Android.** `--tsf-latency-log` imports the strict parser of
-`tools/tsf-candidate-latency.py` (one parser home) and embeds counts/quantiles
-under `tsf_latency` (`handled`, `ignored_lines`, `capped`, `modes` with
-`shown`/`not_shown`, `total_us`/`handler_us`/`drain_us`/`refresh_us`/
-`record_us` p50/p90/p95 and reasons); it is separate from ring `lat`. Android
-FE25 records are the same schema written by the Kotlin writer and read by the
-same command; Android press/arm joins stay in the existing Android tools. No
-raw TSF or key-log lines are carried.
+**Feature and field shapes.** Add `feature_stats` covering every FE25 feature
+field: `fm_bits` counts for the six bits (freq, MRU, context, edit cost, key
+freq, key recency), `feature_values` for `fq`, `mr`, `cx`, `ec`, `kf`, `kr`
+and `sc` as `{count,min,p50,p90,p99,max}` (for `mr`/`kr`/`ec`/`fq`/`cx`/`kf`
+counts only records with the bit set, with canonical zeros and `UINT32_MAX`
+sentinels tallied under `canonical_zero`/`sentinel`), `kh_present` count,
+`ew_stats` (`zero`, nonzero, `_quantiles` and `eu=none` counts), and `ed_stats`
+(0/1/2/255 counts). Values are aggregates/quantiles, never per-record dumps.
+`lat` quantiles stay model refresh only; per-dimension latency uses the
+carrier's `lat` and the round's `dt`/`sd`.
 
-**Schema, session, opt-in, privacy.** Keep schema-2/legacy reads, newer-schema
-refusal without modification, both-header recovery, stale `seq <= ingest_seq`
-ignore, `ki` matching and all drop counters (`dropped_overflow`, `expired`,
-`encode`, `corrupt`, `old_schema`). Keep same-second sessions and reused `sid`
-apart by `(s, wt, t)` and contiguous runs; add `sessions.distinct` and
-`sessions.key_ids_seen` counts (no ids) and a reset/epoch selfcheck case
-(fresh seq 1 after reset read, old-epoch stale slots ignored). Opt-in OFF
-leaves no ring/key/state/timer: a missing/empty ring exits nonzero, creates
-no file and writes no report; default-build marker scans are unchanged.
-Report/meta allowlist (`tools/suggestion_schema.py` `REPORT_KEYS` and the
-forbidden scan) permits only counts, enum strings, layout/model ids and
-quantiles — no words, hashes/tokens, session ids, paths, timestamps beyond
-quantiles, key ids or raw lines. `meta.json` records source, method,
-exclusions, limits, input roles with sha256/bytes (no paths), input schema,
-tool/version, flags, counters and `split_method`; deterministic for identical
-inputs/flags.
+**Key-log join (net strokes/time, backspaces-saved proxy).** Reuse
+`tools/trace_schema.py`: call `analyze(records)` for press/release/declined
+counts and `event_records(records)` plus the `slots_of` model of
+`tools/personal-log-words.py` for slots, not a second parser. Keep the existing
+`key_log` keys `provided`, `events`, `presses`, `sessions_seen`, `matched`
+(press = real press per `trace_schema.analyze`, with `release_echoes` counted
+separately and excluded from presses — the current raw line counter must stop
+counting echoes as presses). Add `declined`, `no_consumed`, `release_echoes`,
+`missing_started`, `missing_t`, `slots`, `keys`, `deletes`, `lang_keys`,
+`keys_per_slot` and `time_to_boundary_ms` quantiles, `backspaces_per_100_keys`,
+and `matched_rounds` by outcome. A slot's time starts at the slot's first
+key event `t` (`start=t`, never invented) and ends at the boundary event `t`;
+if `meta.started` is missing or a slot's events lack `t`, timing is omitted and
+counted in `missing_started`/`missing_t`. Join only by `s == meta.started`
+(session counts; `matched_rounds` counts sessions matched, never emits ids).
+No word, commit, preedit, text or per-event value enters report/meta. Arm is
+not read from personal-key logs (`candidate_arm` is Android `ui.trace`-only and
+`input-cost.py` does not group arms today); arm comes only from `--run-meta`
+or a future explicit `ui.trace` join, else `unknown`. Press geometry/pass joins
+stay in `tools/touch-geometry.py --offer-ring` and `tools/input-cost.py`.
+
+**TSF latency log.** `--tsf-latency-log` imports `tools/tsf-candidate-latency.py`
+and embeds each log's parser output **verbatim** under `tsf_latency.logs[]`
+(including `tool_version`, `source`, `handled`, `ignored_lines`, `capped`,
+`modes.{native,interim}.{handled,shown,not_shown,reasons,attributed.{shown,not_shown}.{handled,<metric quantiles>}}`).
+Do not respecify its shape. Multi-log order is CLI order; `tsf_latency.aggregate`
+merges counts only (`handled`, `ignored_lines`, `capped` = any log capped,
+per-mode handled/shown/not_shown/reasons) and carries no merged quantiles
+(quantiles stay per log, because the parser exposes only per-log quantiles).
+It is separate from ring `lat`. Android FE25 records are the same schema
+written by the Kotlin writer and read by the same command; Android press/arm
+joins stay in the existing Android tools. No raw TSF or key-log lines are
+carried.
+
+**Schema, session, reset and opt-in.** Keep schema-2/legacy reads, newer-schema
+refusal without modification, both-header recovery, `ki` matching and all drop
+counters. Stale `seq <= ingest_seq` records are ignored (consumed in a bound
+ring); a foreign-`ki` slot cannot be distinguished from corruption and counts
+`torn`. Round identity is pinned to contiguous `seq` runs that start at `rk=0`
+and match `(s, sid, on)` with consecutive members; `(s, wt, t)` is used only
+for session ordering/joining, never as an exact unique key. Same-second
+sessions and reused `sid` are separated by contiguous runs/rk reset (existing
+selfcheck); overlapping `(s, sid)` runs stay separate. Add
+`sessions.distinct` (no ids); do not add `key_ids_seen` (the reader validates
+one header key_id per ring, so the count is at most 1). Reset deletes key/ring/
+snapshots and returns fresh seq 1; no old-epoch record survives in a fresh ring
+and there is no old-epoch ignore rule. A missing path, zero-byte or wrong-size
+ring exits nonzero with a clear message and writes no report (this is the
+opt-in-OFF state: no ring file exists). A valid schema-2/1 ring whose header
+has `write_seq=0` and zero valid records exits 0 and emits a zero-count report.
+Default-build marker scans are unchanged.
+
+**Privacy and exact allowlists.** Distinguish record-derived hashes from file
+digests: forbid every record hash/token/key id (`sh`, `th`, `ph`, `fh`, `kh`
+32-hex, `ki`/key id 16-hex), words/text, raw session ids, paths, key bytes and
+raw log lines; permit only explicitly named tool input file digests
+(`inputs[].sha256`, 64-hex) with role/index/bytes in meta. Replace the
+permissive `_forbidden_scan` fallback regex with exact top-level and nested key
+sets in `tools/suggestion_schema.py`: `REPORT_KEYS` is the existing report key
+set (`schema, tool_version, records, rounds, outcomes, candidates, overflow,
+expired, torn, dropped_encode, dropped_corrupt, dropped_old_schema,
+accepted_share, accepted_precision, latency_us, dt_ms, sd_ms, by_version,
+by_surface, by_layout, by_kind, by_cause, time_split, key_log`) plus
+(`by_frontend, by_guard, by_latin_layout, round_stats, candidate_stats,
+feature_stats, ew_stats, ed_stats, false_offers,
+backspaces_saved_lower_bound, sessions, tsf_latency, run_config,
+ingest_binding, ingest_controlled, identity_ambiguous`); `META_KEYS` is the
+existing `make_meta` set (`schema, tool_version, sources, input_sha256,
+input_bytes, schema_in, records, rounds, outcomes, candidates, overflow,
+expired, torn, dropped_encode, dropped_corrupt, dropped_old_schema,
+accepted_share, accepted_precision, latency_us, dt_ms, sd_ms, by_version,
+by_surface, by_layout, by_kind, by_cause, time_split`) plus (`inputs, flags,
+split_method, run_config, ingest_binding, ingest_controlled,
+identity_ambiguous, tsf_latency, key_log`); `PROPOSAL_KEYS`/`RUN_META_KEYS`/
+`EVAL_RESULT_KEYS` are the exact key sets listed below. Only documented bucket
+maps (`by_*`, `round_stats`/`candidate_stats` value maps) accept constrained
+keys: schema enums, numeric strings for `gm`/`ei`/`ed`, `"absent"` for
+`latin_layout`, and schema-validated layout/model/run-label schemas, never an
+arbitrary `[A-Za-z0-9._:/%+-]` fallback. Scan `report.json`, `meta.json`,
+`proposals.json` and stdout/summary output in the selfcheck. `meta.json`
+records source, method, exclusions, limits, deterministic `inputs` ordered by
+fixed role (`ring`, then `key_log` CLI order, `tsf_latency_log` CLI order,
+`eval_result` CLI order, `run_meta`) with role/index/sha256/bytes (no paths),
+schema_in, tool/version, flags, counters, `split_method`, `run_config` summary
+and `ingest_binding`/`arm` (or `identity_ambiguous`); identical
+inputs/flags produce identical bytes.
+
+**Run-meta and evaluation-result inputs.** `--run-meta` accepts only a fixed
+schema (`run_label`, `setup`, `build`, `artifact_sha256`, `layout`,
+`surface`, `frontend`, `options` `{candidate_shown_max, candidate_show_exact,
+candidate_min_margin_milli, candidate_select_key, option_source}`, `switch`,
+`ingest_binding`, `arm`, `state_version`, `state_sha256`), with paths/text
+rejected; it supplies the observed option/arm/state source that the ring does
+not carry. `--eval-result` accepts only candidate-eval aggregate fields
+(`profile`, `layout`, `surface`, `ranker`, `operators`, `guards`, `metrics`,
+`by_class`, `by_prefix`, `comparison`, optional `candidate_set_sha256`); a file
+containing `queries` or any other field is rejected (candidate-eval adds a
+`--summary-out` aggregate-only file for this input; full `--out` with query
+rows stays local/out-of-tree and is never passed here or committed).
 
 **Selfcheck and synthetic fixtures.** Extend existing `--selfcheck` (no new
-file): synthesize rings from the 42 cases in `tests/suggestion/vector.json`
-plus multi-candidate rounds covering every outcome (`pending` open/selected,
-`kept`, `dismissed`, `retyped`, `backspace-undone`, `not-chosen`,
-`mode-switched`, `unknown`, `not-shown`), every cause (incl. `insertion`,
-digit/space, unknown), every unit/position (incl. end-of-word omission and
-doubling), guard masks 0/1/2/3, feature masks/sentinels, both surfaces/layouts,
-all frontends, two model versions, schema 2 and legacy 1, drop counters, torn
-slot, both-header recovery, same-second session collision, newer-schema
-refusal, missing/empty ring, and synthetic key-log + TSF latency log. Assert
-exact counts/ratios/quantiles, deterministic meta and zero forbidden strings;
-the existing `suggestion-record-selfcheck` ctest covers it.
+file): synthesize rings from all 42 cases in `tests/suggestion/vector.json`
+covering every `FIELD_ORDER` field present/absent, every feature bit and
+canonical zero/sentinel, `ew` 0/nonzero/`eu=none`, `llay` present/absent,
+`kh` present/absent, every outcome/cause/unit/position/guard mask 0..3 and
+`mixed_attribute_rounds`, plus multi-candidate rounds for `candidate_stats`
+and `not-chosen`/`not-shown`. Add cases for schema 2/legacy 1, drop counters,
+torn slot, both-header recovery, same-second/colliding sessions, foreign-`ki`
+slot, valid zero-record ring vs missing/0-byte/wrong-size ring, reset fresh
+seq 1, synthetic key log with release echoes and missing `started`/`t`, and
+multiple synthetic TSF latency logs including a capped log. Add report/meta/
+proposal allowlist scans (forbidden words/tokens/session ids/paths/key ids/
+record hashes, files digests allowed only in `inputs`), deterministic
+multi-input meta order, proposal no-auto-apply/`insufficient_sample`/invalid
+input rejection, time-split explicit cutoff/`records_excluded_from_ingest`,
+human-readable stdout no-text scan, and zero-record valid ring report. Assert
+exact counts/ratios/quantiles; the existing `suggestion-record-selfcheck` ctest
+covers it.
 
 ### EVAL-HELDOUT-REPRODUCTION
 
@@ -3018,71 +3161,110 @@ the existing `suggestion-record-selfcheck` ctest covers it.
 public held-out lists, training sentences and the full candidate artifact stay
 out of tree and are passed by path to `tools/candidate-eval.py`. No restricted
 or personal data is committed, copied into the fixture or packaged. Public
-runs write provenance beside the result: input hashes, seed-451/0.2 split
-identity, layout hashes, artifact generator/counts, source licences and
-exclusions; the maintainer key log/mail is never an input.
+runs use public inputs only; full `candidate-eval` output (including `queries`
+with public words/typed keys) stays local/out-of-tree, is never committed,
+pasted into issues or fed to the report tool; only an aggregate summary
+(`--summary-out`) may be passed to `--eval-result`. Public runs write
+provenance beside the result: input hashes, seed-451/0.2 split identity, layout
+hashes, artifact generator/counts, source licences and exclusions; the
+maintainer key log/mail is never an input.
 
 **Comparison and tolerance.** `tools/candidate-eval.py --expected <json>`:
-candidate-set identity (`candidate_set_sha256`) must match exactly where
-present; accuracy rows (`top1_acc`/`top3_acc`, overall and `by_class`) must
-match within **0.05 percentage points absolute** after identical denominator
-and rounding. **Reproduced** means the query set, operator/ranker profile and
-candidate set match and all compared metrics are within tolerance;
-**partially reproduced** means only a subset/alias is comparable (report the
-delta, no equality claim); **not reproduced** means the published
-method/profile is absent or mapped to a different model.
+candidate-set identity (`candidate_set_sha256`) must match exactly when the
+expected file supplies it; accuracy rows (`top1_acc`/`top3_acc`, overall and
+`by_class`) must match within **0.05 percentage points absolute** after
+identical denominator and rounding. `compare_expected` also validates
+denominator/query total identity (`total`, `suggested`, per-class `total`,
+per-prefix `total`) whenever the expected file supplies them, so a different
+query subset cannot silently pass. **Reproduced** means the query set,
+operator/ranker profile, denominator and candidate set match and all compared
+metrics are within tolerance; **partially reproduced** means only a subset
+(per-class rows, no overall/hash) is comparable (report deltas, no equality
+claim); **not reproduced** means the published method/profile is absent or
+different-shaped. Per-profile status is pinned in committed fixture data
+`libhunmin/tests/fixtures/candidate/profile-status.json` (no bulk data: status,
+source table, expected file, tolerance, partial flag, optional hash/denominator
+expectations), and `candidate-fixture-check` checks status/hash rules instead
+of requiring a 64-hex hash on every file.
 
 | profile / ranker | layouts | status and gap |
 |---|---|---|
-| `baseline-r5-key` + `lexfreq` | dubeolsik, sin3-p2-basic | equality-eligible Round-5 key-string class table; `expected-public-r5-key-dubeolsik.json` exists, add the sin3-p2-basic expected aggregates from published R5-4 rows (aggregates only) and compare query set/hash + 0.05 pp; fixture `expected-baseline-r5-key.json` stays the ctest regression |
+| `baseline-r5-key` + `lexfreq` | dubeolsik (equality-eligible), sin3-p2-basic (partial) | dubeolsik matches the published Round-5 R5-4 class/overall table and committed `expected-public-r5-key-dubeolsik.json` (hash + denominators + 0.05 pp). No published sin3-p2-basic overall aggregate or query-set hash exists; the published sin3 D0 per-class rows are the R5-2 table (a) `D0` column (neighbour substitution 57.47/67.80, transposition 0.47/0.47, rare-key 59.25/66.50, omission 48.07/64.13, doubling 68.87/70.20), so sin3 is per-class partial until an external run records its query-set hash; the sin3 expected file omits hash/overall and marks partial. Under B11 only dubeolsik R5-key equality is claimed until that external sin3 run exists |
 | `baseline-r5-replay` | both | candidate set via `hunmin-sim --batch`; replay query/operator profile and expected rows must be pinned before equality; mapped/approximate pending fresh measurement |
 | `baseline-r1-r4` + `lexfreq`/`m1`/`d_combined` | both | gap: tool emits 25/50/75 % and 2/4/6-key queries, not empty prefix, whole word, per-length 0–13+ rows, unweighted Round-1 `U_F` vs weighted `U_W`/`W_W`, or M4/M5; only explicitly matched rows are comparable, otherwise partial/fresh measurement |
-| `charlm`, `hybrid` | both | offline order-3 key n-gram and 0.5/0.5 mixture trained in-tool on `--train-sentences`; per-layout training-split parity and exact query rows must be verified; mapped/approximate pending fresh run, no equality claim |
+| `charlm` | both | different-shaped: `word_score(candidate, [])` is called with no sentence context, not the published char n-gram conditioned on sentence prefix; not reproduced until fixed/renamed |
+| `hybrid` | both | different-shaped: current formula is `0.5*raw_charlm_logprob + 0.5*log(1+freq)`, not the published 0.5/0.5 softmax mixture; not reproduced until fixed/renamed |
 | `m2`, `m3` | both | compatibility aliases map `m2` to the M1 context model and `m3` to the combined logistic score, not the published M2 noisy-channel / M3 17-feature reranker; not reproduced under those names |
-| `m4`, `m5` | both | syllable/neural methods are not implemented in the evaluation tool; not reproduced; a future fresh measurement is required if claimed |
+| `m4`, `m5` | both | syllable/neural methods are not implemented in the evaluation tool; not reproduced; future fresh measurement required if claimed |
 | `live` profile | both | no equality gate; record top-1/top-3, false suggestions, candidate-set hash and costs afresh; transposition, doubling, rare-key, on-screen grid and unified live score are new-shape measurements only |
 
-**Evidence boundary.** `candidate-fixture-check` (existing ctest) checks the
-synthetic fixture, doctor, tool selfcheck and comparison machinery — that is
-the `[ctest]` evidence. The public held-out run is an on-demand
-`engine-measured` command with external paths, not a default CI test, because
-bulk inputs cannot be committed under B11; state that limitation rather than
-calling the fixture run a public reproduction. Command shape:
+**Evidence boundary and opt-in gate.** `candidate-fixture-check` (existing
+ctest) checks the synthetic fixture, doctor, tool selfcheck, profile-status
+data and comparison machinery — that is the `[ctest]` evidence and it cannot
+prove a public corpus reproduction under B11. Add an opt-in ctest
+`candidate-public-reproduction` gated on external path env vars
+(`HUNMIN_CANDIDATE_HELDOUT`, `HUNMIN_CANDIDATE_DATA`,
+`HUNMIN_CANDIDATE_TRAIN_SENTENCES` when needed) that returns 77 (SKIP) when
+unset and runs `--expected` on both layouts when set; measure
+`tools/ci-time-budget.sh build` before registering it (default run is an
+instant skip). If budget disallows the registration, keep only the on-demand
+command and relabel the issue verification item as fixture `[ctest]` +
+external `engine-measured`. A failed comparison exits nonzero and writes the
+failure list. Command shape:
 
 ```sh
 python3 tools/candidate-eval.py --profile baseline-r5-key --ranker lexfreq \
     --layout dubeolsik --heldout <heldout.jsonl> --data <out-of-tree-candidate> \
     --expected libhunmin/tests/fixtures/candidate/expected-public-r5-key-dubeolsik.json \
-    --out <result-dir>/eval.json
+    --out <local-result-dir>/eval.json --summary-out <result-dir>/summary.json
 ```
 
-Run both layouts with recorded layout-data and artifact provenance; a failed
-comparison exits nonzero and writes the failure list.
+Run both layouts with recorded layout-data and artifact provenance; only the
+dubeolsik R5-key profile is equality-eligible today.
 
 ### EVAL-LIVE-COLLECTION
 
 **Collection matrix (named host, no supplied prompt text).** Passive natural
 use only; no prompt sheet or supplied text. Synthetic-fixture mechanism smoke
-is separate and labelled wiring-only.
+is separate and labelled wiring-only. Record the measurement arm
+(`unbound-capture` vs `bound-ingest`), effective option values and their source
+in run meta for every run.
 
-- **TSF installed flagged build:** build `HUNMIN_SUGGESTION_RECORD=ON` TSF
-  (measurement build, not default install payload); stage a combined data dir
-  (`libhunmin/data` minus `candidate` plus the out-of-tree public artifact),
-  set `HUNMIN_DATA_DIR`, `HUNMIN_TSF_HANGUL_LAYOUT=sin3-p2-basic` (default
-  `sin3-p2` is unserved), runtime `HUNMIN_SUGGESTION_ENABLED=1`; optional
-  `HUNMIN_TSF_CANDIDATE_LAT=1` + `HUNMIN_TSF_LOG_DIR`; optional key log uses
-  its own `HUNMIN_TRACE` switch. Read `%LOCALAPPDATA%\hunmin\suggestion-ring`
-  immediately after stopping; report build/data hashes, layout, options,
-  switch and counters. TSF #461 is producer-only until the shared sink is
-  bound, so bound the session.
+- **TSF Windows installed flagged build:** build the engine static library with
+  `HUNMIN_SUGGESTION_RECORD=ON` and the standalone TSF with
+  `-DHUNMIN_SUGGESTION_RECORD=ON` (it fails closed when the linked engine
+  archive lacks the suggestion symbols) as a measurement build, never the
+  default install payload; stage one combined data directory (`libhunmin/data`
+  minus `candidate` plus the out-of-tree public artifact) and set
+  `HUNMIN_DATA_DIR`, `HUNMIN_TSF_HANGUL_LAYOUT=sin3-p2-basic` (default
+  `sin3-p2` is unserved), runtime `HUNMIN_SUGGESTION_ENABLED=1`; latency log
+  is the separate bounded ASCII file `<HUNMIN_TSF_LOG_DIR>/tsf-candidate-lat.log`
+  (or module dir if unset), enabled only when `HUNMIN_TSF_CANDIDATE_LAT=1`,
+  never the existing debug log. Optional key log needs a `HUNMIN_TRACE=ON`
+  build and its own `HUNMIN_TRACE_OUT` path; it is a separate switch from the
+  suggestion record. Deactivate/close the host so the writer is quiesced
+  before copying `%LOCALAPPDATA%\hunmin\suggestion-ring`; report build/data
+  hashes, layout, options and source, switch and counters. TSF #461 is
+  producer-only until the shared sink binds; when bound, use the unbound-
+  capture arm or label interval-only coverage.
 - **Android emulator/device:** `hunmin-e2e` AVD (API 35, x86_64) for wiring and
-  Samsung SM-F971N (API 37) when available; flagged build; fixture for wiring
-  only, out-of-tree public artifact for real data (no candidate assets in APK
-  before B11). Read `filesDir/suggestion-ring` via `run-as`/adb; keep
-  `e3.trace`/`ui.trace` for `touch-geometry.py --offer-ring` and `input-cost.py`
-  (`meta.settings.candidate_arm` groups ON/OFF); report `lat` and separate
-  device memory/cold-warm/secure/opt-in/reset measurements `[device]`.
-  Emulator and phone numbers are named separately.
+  Samsung SM-F971N (API 37) when available; build with
+  `-PhunminSuggestionRecord=1` or `HUNMIN_SUGGESTION_RECORD=1` (writes the ON
+  engine under `build-android-suggestion/<abi>` and compiles the
+  suggestion-record source set); fixture for wiring only, out-of-tree public
+  artifact for real data pushed under `filesDir/hunmin-candidate/candidate/`
+  (debug only; release never reads that root; no candidate assets in any APK
+  before B11). Force-stop the service (`adb shell am force-stop org.hunmin.ime`)
+  before pulling `filesDir/suggestion-ring` via `run-as`/adb; keep
+  `e3.trace`/`ui.trace` for `touch-geometry.py --offer-ring` and
+  `input-cost.py`; `candidate_arm` exists only in `ui.trace`
+  `meta.settings.candidate_arm` (not a personal-key meta field and not grouped
+  by `input-cost.py` today), so ON/OFF arms are labelled in run meta or via a
+  listed future `ui.trace` join. Report `lat` and separate device
+  memory/cold-warm/secure/opt-in/reset measurements `[device]`; emulator and
+  phone numbers are named separately. Android binds the sink, so its normal
+  ring is interval-only after ingest; use the unbound-capture measurement mode
+  (frontend requirement) for a whole-session evaluation.
 - **fcitx5/IBus real stack:** paired Linux hosts run default/flag builds and
   synthetic-fixture reader checks; real-stack D3 is unavailable there (no
   fcitx5 CLI; IBus D3 fails before keys). A real desktop round needs a host
@@ -3091,19 +3273,23 @@ is separate and labelled wiring-only.
   `HUNMIN_TRACE_OUT`; real-artifact acceptance/latency remain `[person]`.
 
 **Session/ring cadence and overflow policy.** Schema 2 holds 1024 records
-(1 MiB); at ~95 % suggestion rate and ~5,000 keys/hour (4,750 rounds/hour) it
-holds about 12.9 min at `on=1` and about 97 s at `on=8` (about 6.5 min /
-48.5 s at 2x burst) with no consumer. Bound a producer-only session to
-expected records <= ~800 (about 10 min at `on=1`, about 77 s at `on=8`), or
-stop sooner for high `display_max`. With the shared sink bound (Android, and
-TSF/Linux once wired), boundary/15-second timer ingest consumes finalized
-rounds and the ring holds the pending round plus the current interval; TSF is
-boundary-only (no timer). Read immediately after stopping and report
-`dropped_overflow`/`expired`/`encode`/`corrupt`/`old_schema`, coverage, `on`
-and duration. Overflow is coverage loss, not a clean sample; shorten future
-sessions or reduce shown count rather than sampling (sampling biases
-share/precision and adaptation). Records older than 1 h expire; OFF/secure
-creates no ring/key/timer.
+(1 MiB). Under the #428/#467 planning assumptions (~95 % suggestion rate,
+~5,000 keys/hour — measured on public/design data, not live measured; each run
+must report actual rounds/hour and `on`) it holds about 12.9 min at `on=1` and
+about 97 s at `on=8` (about 6.5 min / 48.5 s at 2x burst) with no consumer.
+Bound a producer-only/unbound session to expected records <= ~800 (about
+10 min at `on=1`, about 77 s at `on=8`) or stop sooner for high
+`display_max`; recheck the bound from the measured rate. With the shared sink
+bound, boundary/15-second timer ingest consumes finalized rounds and only the
+unconsumed interval is readable (TSF is boundary-only, no timer). Read after
+the writer is quiesced, not from a live ring: the reader takes no
+`suggestion.lock`, so a concurrent write can produce torn/partial slots counted
+`torn`/ignored; a live read is a snapshot with that race, not a corruption
+finding. Report `dropped_overflow`/`expired`/`encode`/`corrupt`/`old_schema`,
+coverage, `on` and duration. Overflow is coverage loss, not a clean sample;
+shorten future sessions or reduce shown count rather than sampling (sampling
+biases share/precision and adaptation). Records older than 1 h expire;
+OFF/secure creates no ring/key/timer.
 
 **Privacy, opt-in, reset.** Default OFF at build and runtime; OFF stops
 writing/reading without deleting unless reset is requested. Reset deletes key
@@ -3111,9 +3297,9 @@ first, then ring and both snapshots, increments the session epoch and returns
 the engine to the public base; the key log has its own switch/reset and is
 never cleared by suggestion reset. Secure fields write nothing and settle
 pending rounds per FE25-INGEST. Reports stay local (no upload/export); the
-reader prints no text, tokens, session ids, paths, key ids or raw events.
-Record switch, build and data digest in the run meta; no account/document
-identity.
+reader prints no text, tokens, record hashes, session ids, paths, key ids or
+raw events. Record switch, build, artifact digest and effective option source
+in the run meta; no account/document identity.
 
 ### EVAL-TIME-SPLIT
 
@@ -3125,44 +3311,53 @@ now on. New FE25 records are personalization data; evaluation uses a later
 accumulates, and never fed to state ingest, fitting or calibration.
 
 Replace the count-only `time_split` with a `wt`-sorted split at an explicit
-cutoff or deterministic midpoint (`split_method` in meta; no absolute
-timestamps emitted): report earlier/later `rounds_shown`, selected/kept/undone/
-dismissed/retyped, share/precision, false offers, per version/surface/layout/
-kind/cause counts and latency quantiles, plus `records_excluded_from_ingest`.
-For a controlled later-input comparison, copy/freeze state snapshots after the
-earlier slice (host-local scratch) and evaluate the later slice without
-ingesting it, or run paired ON/OFF arms with a recorded arm label; otherwise
-label the result observational and name confounds. Compare per model/state
-version against OFF, the previous version and the majority baseline on
-accepted precision, show rate, share shown that would have been right,
-dismissal/undo cost, wrong-mode recall, correction cost and net time to final
-text. A regression is reported with slice and denominators; rollback stays
-configurable (automatic OFF until ruled). No improvement claim before the
-later slice exists.
+`--split-cutoff-wt` or deterministic midpoint (`split_method` in meta; no
+absolute timestamps emitted): report earlier/later `rounds_shown`,
+selected/kept/undone/dismissed/retyped, share/precision, false offers, per
+version/surface/layout/kind/cause counts and latency quantiles, plus
+`records_excluded_from_ingest`/`rounds_excluded_from_ingest` as defined in
+EVAL-ARMS. For a controlled later-input comparison, run the earlier slice in
+`bound-ingest` (or hydrate a frozen state copy), then switch the frontend to
+`unbound-capture` (writer only, sink unbound) with that frozen provider state
+for the later slice; the later slice is never ingested by construction. If a
+frontend export/dump-before-ingest path exists instead, its copy must be marked
+`ingest_controlled`. Otherwise label the result observational, set
+`ingest_controlled: false`, and name confounds; a bound ring cannot claim
+later-slice exclusion. Compare per run/model/state version (state identity only
+from run meta, never inferred from `mv`) against OFF, the previous version and
+the majority baseline on accepted precision, show rate, share shown that would
+have been right, dismissal/undo cost, wrong-mode recall, correction cost and
+net time to final text. Report a regression with slice and denominators;
+rollback stays configurable (automatic OFF until ruled). No improvement claim
+before the later slice exists.
 
 ### EVAL-TUNING-PROPOSALS
 
 **Proposal output, never auto-apply.** With `--proposals-out <path>` the same
-tool writes `proposals.json` from report counts (and public `candidate-eval.py`
-results for weight/prior work); it never edits `ranking.json`, `error-*.json`,
-engine options or frontend settings. Each entry carries `target_kind`
+tool writes `proposals.json` from report counts, any `--run-meta` config and
+any `--eval-result` aggregate summaries; it never edits `ranking.json`,
+`error-*.json`, engine options or frontend settings. `proposals.json` uses the
+exact `PROPOSAL_KEYS` allowlist (`schema`, `tool_version`, `source`, `inputs`,
+`proposals`) and is scanned like report/meta; each entry carries `target_kind`
 (`show_policy`, `guard`, `ranking_weight`, `error_cost`, `error_prior`,
 `calibration_formula`, `key_recency_formula`, `rollback_threshold`,
 `frontend_surface`), `target` (named file/option, no path), `current_value`,
 `proposed_value` or `direction`, `evidence` (counts, denominators, slice,
-surface/layout/kind/cause/position/guard, model version), `sample_size`,
-`meets_min_sample`, `expected_effect_metric`, `required_ruling`, `owner_task`
-and `auto_applied: false`. A minimum cell sample (proposal: >= 200 decided
-rounds and >= 50 selected; a named threshold, not a ruling) gates proposals;
-below it the entry is `insufficient_sample`. No confidence/significance claim
-is invented from counts.
+surface/layout/kind/cause/position/guard, model version, run label/config),
+`sample_size`, `meets_min_sample`, `expected_effect_metric`, `required_ruling`,
+`owner_task` and `auto_applied: false`. A minimum cell sample (proposal:
+>= 200 decided rounds and >= 50 selected; a named threshold, not a ruling)
+gates proposals; below it the entry is `insufficient_sample`. Missing
+observation inputs yield `insufficient_evidence` for that target, never an
+invented proposal. No confidence or significance claim is invented.
 
 **What maps to what.**
 
 - **Show policy (#308):** `candidate_shown_max`, `candidate_show_exact`,
   `candidate_min_margin_milli` and selecting key/UI use per-kind/cause/
   position/guard precision, false offers, undo share and latency; shown-count
-  proposals need observed arms/settings, else insufficient evidence. Defaults
+  or option proposals require observed settings/arms from `--run-meta` (or an
+  explicit `ui.trace` arm join), otherwise `insufficient_evidence`. Defaults
   stay provisional (one shown, exact hidden, margin 0, tap only) until ruled.
 - **Guards:** distance-0-first (on) and suppress-when-valid (off) use
   completion/typo kept/dismissed/retyped and `gm` counts; a change needs fresh
@@ -3170,16 +3365,18 @@ is invented from counts.
 - **Weights and error costs/priors:** `ranking.json` per
   `(surface, layout, kind)` and `error-<surface>-<layout>.json` costs/priors
   are proposed from public training-split calibration and held-out comparison
-  first; live aggregate cause/feature counts (`fm`, `ec`, `sc`) may support a
-  bounded direction proposal, but an evaluation slice is never training input.
-  Priors default 1.0; `live:false` rows stay evaluation-only; new shapes need
-  fresh measurement.
-- **Calibration/key-recency:** OFF/identity until measured and ruled:
-  `calibration` NULL = `score_scale 1.0`/`margin_offset 0.0`; `key_recency`
-  NULL = multiplier 1.0 (physical token mapping defined in
-  FE25-INGEST-PROVIDER; on-screen keycap mapping deferred). Proposals need
-  sufficient per-surface/kind/cause outcomes and key-recent evidence (`fm`)
-  plus a formula definition in `suggestion_ingest.c`.
+  (`--eval-result` aggregate) first; live aggregate cause/feature counts (`fm`,
+  `ec`, `sc`) may support a bounded direction proposal, but an evaluation
+  slice is never training input. Priors default 1.0; `live:false` rows stay
+  evaluation-only; new shapes need fresh measurement.
+- **Calibration/key-recency:** default OFF/identity until measured and ruled
+  (`calibration` NULL = score scale 1.0/margin offset 0.0; `key_recency` NULL =
+  multiplier 1.0; physical token mapping is defined in FE25-INGEST-PROVIDER,
+  on-screen keycap mapping deferred). Their formula adoption and implementation
+  location remain open (owner/maintainer ruling), not a prerequisite assumed
+  in `suggestion_ingest.c`; the report only carries aggregate outcome/feature
+  evidence and a `formula_status: "open"` note. Proposals need sufficient
+  per-surface/kind/cause outcomes and live key-recent evidence (`fm`).
 - **Automatic rollback:** default OFF (50-round window, minimum-selected,
   precision/undo limits); propose thresholds only after later-slice
   measurements; enabling/changing them is a maintainer ruling.
@@ -3187,20 +3384,23 @@ is invented from counts.
   #461–#463/#429 owners; the report changes no frontend/config.
 
 **Who rules.** #308 remains show/select policy; B11 licence/AI-Hub provenance
-and packaging is the maintainer's; calibration/key-recency formulas and
-automatic rollback thresholds are maintainer rulings (FE25-INGEST-RULINGS).
-Implementation owners: #456 core/weights/provider adapter where applicable,
-#461 TSF, #462 Linux, #463 Android, #468 shared sink/provider contracts; #464
-measures and proposes. No verdict is written in an issue or design document.
+and packaging is the maintainer's; calibration/key-recency formula adoption
+and automatic rollback thresholds are maintainer rulings
+(FE25-INGEST-RULINGS). Implementation owners: #456 core/weights/provider
+adapter where applicable, #461 TSF, #462 Linux, #463 Android, #468 shared
+sink/provider contracts; #464 measures and proposes. No verdict is written in
+an issue or design document.
 
 ### EVAL-COST
 
-**Measured on this PC (2026-12-21; not device figures).**
+**Measured on this PC (2026-12-21; not device figures).** Reader/meta rows are
+pre-extension baseline functions; the extended report/meta/proposal tool must
+be re-measured after implementation and its results recorded here.
 
 | measurement | result | method/provenance |
 |---|---|---|
-| schema-2 ring, 1024 mixed records (1,048,832 bytes) | analyze 61.3 ms, meta 0.5 ms | `suggestion-record.py` functions on a synthetic ring |
-| key-log join, 10,000 lines | 20.6 ms | same reader; ring+keylog+meta ~99.9 ms |
+| schema-2 ring, 1024 mixed records (1,048,832 bytes) | analyze 61.3 ms, meta 0.5 ms | current `suggestion-record.py` functions on a synthetic ring |
+| key-log join, 10,000 lines | 20.6 ms | current raw line counter; ring+keylog+meta ~99.9 ms |
 | selfchecks (medians of 3) | suggestion-record 102.6 ms, candidate-eval 94.2 ms, tsf-candidate-latency 74.8 ms, touch-geometry 117.0 ms | subprocess timing |
 | engine refresh, warm (default unoptimized build, llvm-mingw) | sin3-p2-basic p50 74 / p90 135 / p95 159 / p99 271 µs, max 1.06 ms (n=2,561); dubeolsik p50 80 / p90 148 / p95 174 / p99 281 µs, max 1.09 ms (n=2,556) | `candidate_refresh` via ctypes, 400 held-out public words/layout, 86,942-word out-of-tree public artifact (14,062,198 bytes; built from public train sentences; not committed) |
 | first key/load | first key per fresh layer p50 35–40 µs, p95 43–48 µs; first artifact load max 32.4 ms (sin3; dubeolsik 5.1 ms after the shared lexicon was warm) | fresh layer per word, n=400; load motivates prepare off key path |
@@ -3221,25 +3421,33 @@ report adds no key-path work.
 ### EVAL-VERIFY
 
 - **Reader/report selfcheck `[ctest]`:** extend `suggestion-record.py --selfcheck`
-  (existing `suggestion-record-selfcheck`) with the outcome/cause/position/
-  guard/feature/ring/session/key-log/TSF matrix, deterministic meta and no-text
-  scan; no new registration. Keep `tsf-candidate-latency.py --selfcheck`,
+  (existing `suggestion-record-selfcheck`) with the full outcome/cause/
+  position/guard/feature/candidate/round matrix, multi-candidate mixed rounds,
+  time-split cutoff/`records_excluded_from_ingest`, multi-log TSF, zero-record
+  vs missing/0-byte/wrong-size ring, key-log release echoes/missing started/t,
+  proposal no-auto-apply/`insufficient_sample`/invalid input, exact allowlist
+  scans of report/meta/proposals/stdout and deterministic multi-input meta; no
+  new registration. `candidate-eval` output with `queries` is rejected from
+  `--eval-result`. Keep `tsf-candidate-latency.py --selfcheck`,
   `touch-geometry.py --selfcheck` and `suggestion-record-vector` green.
 - **Public baseline `[ctest]` + external measurement:** `candidate-fixture-check`
-  keeps the synthetic fixture selfcheck/comparison machinery green; add the
-  sin3-p2-basic expected-public aggregate file and profile-status assertions
-  (aggregates/hashes only). The real public run is on-demand with out-of-tree
-  paths/provenance meta (`engine-measured`, not default ctest under B11);
-  record that in results and `docs/REQ-MAP.md` rather than calling fixture
-  output a public reproduction.
-- **First live report:** the reader path over a TSF-shaped (and Android-shaped)
-  synthetic ring is asserted in `suggestion-record-selfcheck`; the first real
+  keeps the synthetic fixture selfcheck/comparison machinery, profile-status
+  data and hash rules green; the actual public run is on-demand or opt-in ctest
+  `candidate-public-reproduction` gated on external paths and returning 77
+  when unset (measure `tools/ci-time-budget.sh build` before registering).
+  Under B11 the public-baseline `[ctest]` verification item cannot be met; it
+  is relabelled fixture `[ctest]` + external `engine-measured`/opt-in skip.
+  Only dubeolsik R5-key equality is claimed; sin3 is per-class partial until
+  an external run records its query-set hash.
+- **First live report:** the reader path over TSF-shaped and Android-shaped
+  synthetic rings is asserted in `suggestion-record-selfcheck`; the first real
   TSF report is passive `[person]` installed-build measurement and Android is
-  `[device]`. Live figures are not claimed from ctest; no supplied text.
+  `[device]`. Live figures are not claimed from ctest; no supplied text. The
+  synthetic TSF-shaped case is the `[ctest]` path check, not a live report.
 - **Budget:** run `tools/ci-time-budget.sh build` before adding any new ctest
-  registration; prefer extending existing `suggestion-record-selfcheck` /
-  `candidate-fixture-check` and measure after expansion; trim generated cases,
-  not asserted legs.
+  registration (including opt-in skip gate); prefer extending existing
+  `suggestion-record-selfcheck` / `candidate-fixture-check` and measure after
+  expansion; trim generated cases, not asserted legs.
 - **Docs/REQ-MAP on implementation:** update `docs/REQ-MAP.md` FE24/FE25
   implementation and `verified by` cells with added tool functions, report
   keys, profile statuses and existing test ids once implemented; update this
@@ -3250,9 +3458,28 @@ report adds no key-path work.
 - **Open items:** device/person latency, memory and acceptance figures (TSF
   installed build, Android emulator/phone, real fcitx5/IBus stack); real-stack
   D3 unavailable on paired Linux hosts; #308; B11 licence/AI-Hub packaging;
-  calibration/key-recency formulas and rollback thresholds default
-  OFF/identity; TSF/Linux engine-sink binding; ingest microbench and device
-  secure/opt-in rounds; mapped/approximate public rows (`charlm`/`hybrid`,
-  `m2`/`m3` aliases, `m4`/`m5` absent, Round 1–4 completion rows, sin3
-  expected file) until separately measured; no training on the evaluation
-  slice.
+  calibration/key-recency formula adoption and rollback thresholds default
+  OFF/identity; TSF/Linux engine-sink binding and unbound-capture measurement
+  mode; `input-cost.py`/arm grouping and record effective options; ingest
+  microbench and device secure/opt-in rounds; mapped/different-shaped public
+  rows (`charlm`/`hybrid`, `m2`/`m3` aliases, `m4`/`m5` absent, Round 1–4
+  completion rows, sin3 expected partial/hash) until separately measured; no
+  training on the evaluation slice.
+
+### Design review response (issue #464; revision 2 after 233a07c validation)
+
+Revision 2 resolves all eight must-fix items and the recommendations; no item
+is disputed. Changes are confined to this #464 section and this response; no
+code, requirement text or ruling is changed.
+
+| validation item | resolution in this revision |
+|---|---|
+| **1. Ingest/reader/time-split contradiction and evaluation arm** | Added `EVAL-ARMS`: `unbound-capture` (writer ON, engine sink unbound; frontend requirement for Android and TSF/Linux once bound) vs `bound-ingest` (ring read sees only unconsumed interval; full-session bound report requires an export/dump-before-ingest hook, else interval-only). `records_excluded_from_ingest` defined only for unbound arm (count of later-slice shown records/rounds); bound arm is `null`/`ingest_controlled: false`. Personalization state identity is run-meta only (`run_label`, `ingest_binding`, `arm`, `state_version`/file digest; `mv` is base model only); mixed/unknown sets marked `identity_ambiguous`; paired ON/OFF arms are separate runs or run-meta segments, not inferred from key logs. |
+| **2. Feature and candidate-level report coverage** | Added `candidate_stats` (independent per-record attribution incl. `not-chosen`/`not-shown`, mixed counts), `feature_stats` (`fm` bits, `fq/mr/cx/ec/kf/kr/sc` quantiles/canonical zeros/sentinels, `kh_present`), `ew_stats`, `ed_stats`, `llay` `"absent"` bucket, `by_frontend`/`by_guard`/`by_latin_layout`; carrier misattribution limited to `round_stats` with `mixed_attribute_rounds`; existing report keys and `_quantiles` shapes preserved; selfcheck extends all 42 vector fields plus generated optional/feature/llay cases. |
+| **3. Held-out reproduction** | Corrected sin3 source to R5-2 table (a) D0 per-class rows, no sin3 overall/hash until external run; sin3 expected file is partial with optional hash; `profile-status.json` pins per-profile status; `compare_expected` validates denominator/query totals; `candidate-eval` full output stays local, aggregate `--summary-out`/`--eval-result` only in report, no personal inputs. `charlm` (no sentence context) and `hybrid` (raw logprob+freq, not softmax mixture) marked different-shaped/not reproduced; m2/m3 aliases and m4/m5 absent retained. Public-baseline `[ctest]` relabelled fixture `[ctest]` + external `engine-measured`, with optional `candidate-public-reproduction` ctest returning 77 when external paths are unset; only dubeolsik R5-key equality claimed. |
+| **4. Key-log arm grouping and press semantics** | Removed arm grouping from personal-key logs; `candidate_arm` is Android `ui.trace` only (not `trace_schema.META_FIELDS`) and `input-cost.py` does not group arms, so arm comes only from run meta or a listed future `ui.trace` join. Key-log reader uses `trace_schema.analyze`/`event_records` (release echoes excluded from presses) and `personal-log-words.py` slots; existing `key_log` keys preserved; missing `started`/`t` counted and slot timing omitted; `time_to_boundary` starts at slot first event `t`; no invented time. |
+| **5. Report/meta/proposal allowlists and identity rules** | Added exact top-level/nested allowlist sets (`REPORT_KEYS`, `META_KEYS`, `PROPOSAL_KEYS`, `RUN_META_KEYS`, `EVAL_RESULT_KEYS`), removed permissive regex fallback, scan report/meta/proposals/stdout, and define dynamic bucket keys explicitly. Clarified record hashes/tokens/key ids are forbidden while `inputs[].sha256` file digests are permitted in meta; multi-input roles ordered deterministically. Dropped `sessions.key_ids_seen` (valid ring has one header key_id; foreign-`ki` slots count torn). Pinned round identity to contiguous `seq` runs starting at `rk=0` with `(s,sid,on)`, not `(s,wt,t)`; reset produces fresh ring and no old-epoch ignore rule. Added `--run-meta` and `--eval-result` contracts (with candidate-eval `--summary-out`) so observed options/arms and public aggregates have a defined input; eval files containing `queries` are rejected. |
+| **6. TSF embedding shape** | `tsf_latency.logs[]` embeds `tools/tsf-candidate-latency.py` parser output verbatim per log (including `modes.*.attributed.{shown,not_shown}.{handled,<metric quantiles>}`); multi-log order is CLI order and `tsf_latency.aggregate` sums counts/reasons and `capped=any` without merged quantiles (quantiles stay per log). |
+| **7. State identity and calibration formula prerequisite** | `EVAL-ARMS`/`EVAL-TIME-SPLIT` require run-meta state/arm identity and reject per-round inference; `EVAL-TUNING-PROPOSALS` removes any assumption that calibration/key-recency formulas live in `suggestion_ingest.c`; formula adoption/location and rollback thresholds stay open proposals/rulings, with defaults OFF/identity and report evidence only. |
+| **8. Live collection env/staging/empty-ring specifics** | TSF requires engine and TSF both built `HUNMIN_SUGGESTION_RECORD=ON` (fail-closed link), staged combined data dir, separate `tsf-candidate-lat.log`, key log `HUNMIN_TRACE=ON` + `HUNMIN_TRACE_OUT`, quiesce before copy. Android uses `-PhunminSuggestionRecord=1`/`HUNMIN_SUGGESTION_RECORD=1`, debug-only `filesDir/hunmin-candidate/candidate/` staging, `am force-stop org.hunmin.ime` before pull; `candidate_arm` only in `ui.trace`, run-meta option source. Cadence marked as #428/#467 planning assumptions (report actual rate); reader takes no `suggestion.lock`, so live reads can show torn slots and stable reads follow quiesce. Empty/missing ring defined: missing/0-byte/wrong-size nonzero no output; valid zero-record ring exits 0 with zero-count report. |
+| **Recommendations** | Profile statuses pinned in fixture data file; opt-in SKIP 77 ctest gate added; record-hash vs file-digest wording clarified; only dubeolsik R5-key equality claimed under B11; selfcheck adds proposals no-auto-apply/insufficient/forbidden scan, time-split cutoff/excluded-ingest, feature/candidate/mixed stats, multi-log TSF, zero-record/missing ring, missing arm/t, human-readable no-text; real-first-live is `[person]`/`[device]` while synthetic TSF ring is the `[ctest]` path check; measured reader/meta rows labelled pre-extension and re-measurement required after implementation. |
