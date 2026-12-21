@@ -3560,8 +3560,8 @@ re-measured after the #464 implementation (`docs/IMPLEMENTATION-464.md`).
 | schema-2 ring, 1024 mixed records (1,048,832 bytes) | analyze 61.3 ms, meta 0.5 ms | current `suggestion-record.py` functions on a synthetic ring |
 | key-log join, 10,000 lines | 20.6 ms | current raw line counter; ring+keylog+meta ~99.9 ms |
 | selfchecks (medians of 3, pre-extension) | suggestion-record 102.6 ms, candidate-eval 94.2 ms, tsf-candidate-latency 74.8 ms, touch-geometry 117.0 ms | subprocess timing |
-| extended reader/meta/proposals (post-extension + validation fixes, 2026-12-21) | schema-2 ring 1024 mixed records: analyze 94.3 ms, meta 0.9 ms, proposals 0.6 ms; key-log join 10,000 lines 140.5 ms | Python 3.13.14, `tools/suggestion-record.py` functions over a synthetic ring / synthetic key log |
-| extended selfchecks (medians of 3, post-extension + validation fixes, 2026-12-21) | suggestion-record 354.9 ms, candidate-eval 136.7 ms, tsf-candidate-latency 90.3 ms, touch-geometry 139.2 ms, candidate-fixture-check 434.3 ms | subprocess timing on this PC |
+| extended reader/meta/proposals (post-extension + re-validation fixes, 2026-12-21) | schema-2 ring 1024 mixed records: analyze 89.4 ms, meta 1.6 ms, proposals 0.8 ms; key-log join 10,000 lines 122.3 ms | Python 3.13.14, `tools/suggestion-record.py` functions over a synthetic ring / synthetic key log |
+| extended selfchecks (medians of 3, post-extension + re-validation fixes, 2026-12-21) | suggestion-record 352.1 ms, candidate-eval 120.1 ms, tsf-candidate-latency 75.6 ms, touch-geometry 120.5 ms, candidate-fixture-check 414.8 ms | subprocess timing on this PC |
 | engine refresh, warm (default unoptimized build, llvm-mingw) | sin3-p2-basic p50 74 / p90 135 / p95 159 / p99 271 µs, max 1.06 ms (n=2,561); dubeolsik p50 80 / p90 148 / p95 174 / p99 281 µs, max 1.09 ms (n=2,556) | `candidate_refresh` via ctypes, 400 held-out public words/layout, 86,942-word out-of-tree public artifact (14,062,198 bytes; built from public train sentences; not committed) |
 | first key/load | first key per fresh layer p50 35–40 µs, p95 43–48 µs; first artifact load max 32.4 ms (sin3; dubeolsik 5.1 ms after the shared lexicon was warm) | fresh layer per word, n=400; load motivates prepare off key path |
 | state snapshot write+fsync (265,616 bytes) | p50 0.82 ms, p90 0.99 ms, max 1.95 ms (n=15) | local write+fsync only; apply/ring walk/provider publish excluded |
@@ -3726,7 +3726,7 @@ test results are in `docs/IMPLEMENTATION-464.md`.
   comparison; `tools/candidate-fixture-check.py` checks
   `libhunmin/tests/fixtures/candidate/profile-status.json` and provenance
   rules; `tools/candidate-public-reproduction.py` is registered as the opt-in
-  skip-77 ctest (default 0.22 s skip on this PC; no public profile is
+  skip-77 ctest (default 0.13 s skip on this PC; no public profile is
   equality-eligible from committed data under B11).
 - Pending: the actual public reproduction run with external documented data;
   real TSF/Android/Linux live reports (`[person]`/`[device]`); provider

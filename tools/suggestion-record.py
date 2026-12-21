@@ -26,6 +26,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import math
 import pathlib
 import re
 import struct
@@ -790,20 +791,23 @@ def _analyze_key_logs(paths, report, ring_sessions, ring_rounds=None):
             raise ValueError("key log is missing")
         records = []
         meta = None
-        with open(p, encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    rec = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(rec, dict):
-                    continue
-                if isinstance(rec.get("meta"), dict):
-                    meta = rec["meta"]
-                records.append(rec)
+        try:
+            with open(p, encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(rec, dict):
+                        continue
+                    if isinstance(rec.get("meta"), dict):
+                        meta = rec["meta"]
+                    records.append(rec)
+        except OSError as exc:
+            raise ValueError(f"key log `{p.name}` is unreadable") from exc
         analysis = trace_schema.analyze(records)
         out["events"] += analysis["events"]
         out["presses"] += analysis["presses"]
@@ -1004,9 +1008,20 @@ def _proposal_evidence(report, slice_name="all"):
     }
 
 
+def _eval_item_sort_key(item):
+    return (
+        item.get("profile") or "", item.get("layout") or "",
+        item.get("surface") or "", item.get("ranker") or "",
+        item.get("total", 0), item.get("suggested", 0),
+        item.get("top1_acc") if item.get("top1_acc") is not None else -1.0,
+        item.get("top3_acc") if item.get("top3_acc") is not None else -1.0,
+    )
+
+
 def _attach_eval_evidence(ev, eval_summaries):
     counts = ev["counts"]
     dens = ev["denominators"]
+    items = []
     for summary in eval_summaries:
         if not isinstance(summary, dict):
             continue
@@ -1019,20 +1034,50 @@ def _attach_eval_evidence(ev, eval_summaries):
         ranker = summary.get("ranker") if summary.get("ranker") in S.EVAL_RANKERS else None
         acc1 = metrics.get("top1_acc")
         acc3 = metrics.get("top3_acc")
-        if not (isinstance(acc1, (int, float)) and not isinstance(acc1, bool)):
+        if not (isinstance(acc1, (int, float)) and not isinstance(acc1, bool) and
+                math.isfinite(acc1)):
             acc1 = None
-        if not (isinstance(acc3, (int, float)) and not isinstance(acc3, bool)):
+        if not (isinstance(acc3, (int, float)) and not isinstance(acc3, bool) and
+                math.isfinite(acc3)):
             acc3 = None
         total = metrics.get("total") if type(metrics.get("total")) is int and metrics["total"] >= 0 else 0
         suggested = metrics.get("suggested") if type(metrics.get("suggested")) is int and metrics["suggested"] >= 0 else 0
-        counts["eval_results"] += 1
-        counts["eval_metrics"].append({
+        items.append({
             "profile": profile, "layout": layout, "surface": surface,
             "ranker": ranker, "top1_acc": acc1, "top3_acc": acc3,
             "total": total, "suggested": suggested,
         })
-        dens["eval_total"] += total
+    items.sort(key=_eval_item_sort_key)
+    counts["eval_metrics"] = items
+    counts["eval_results"] = len(items)
+    dens["eval_total"] = sum(item["total"] for item in items)
 
+
+def _eval_weighted_top1(eval_metrics):
+    rows = [
+        m for m in eval_metrics
+        if m.get("total", 0) > 0 and
+        isinstance(m.get("top1_acc"), (int, float)) and
+        not isinstance(m.get("top1_acc"), bool) and
+        math.isfinite(m["top1_acc"])
+    ]
+    if not rows:
+        return None
+    rows.sort(key=_eval_item_sort_key)
+    total = sum(m["total"] for m in rows)
+    if total <= 0:
+        return None
+    return sum(m["top1_acc"] * m["total"] for m in rows) / total
+
+
+def _eval_direction(eval_metrics, kind):
+    acc = _eval_weighted_top1(eval_metrics)
+    low = acc is not None and acc < 0.5
+    if kind == "ranking_weight":
+        return "increase_context_weight" if low else "hold_weights"
+    if kind == "error_cost":
+        return "recalibrate_error_costs" if low else "hold_error_costs"
+    return "review_error_priors" if low else "hold_error_priors"
 
 def _cell_evidence(report, slice_name, dim, value, bucket, eval_summaries):
     ev = _proposal_evidence(report, slice_name)
@@ -1215,16 +1260,7 @@ def build_proposals(report, eval_summaries, inputs):
                 entry_ev=cell_ev, entry_meets=cell_meets))
 
     def eval_direction(kind):
-        if not eval_present:
-            return None
-        first = counts["eval_metrics"][0] if counts["eval_metrics"] else {}
-        acc = first.get("top1_acc")
-        low = isinstance(acc, (int, float)) and not isinstance(acc, bool) and acc < 0.5
-        if kind == "ranking_weight":
-            return "increase_context_weight" if low else "hold_weights"
-        if kind == "error_cost":
-            return "recalibrate_error_costs" if low else "hold_error_costs"
-        return "review_error_priors" if low else "hold_error_priors"
+        return _eval_direction(counts["eval_metrics"], kind)
 
     weight_cells = [(dim, value, bucket)
                     for dim in ("surface", "layout", "offer_kind")
@@ -1927,6 +1963,8 @@ def selfcheck():
     for bad in (
         {"unknown_key": 1},
         {"setup": "C:/path/to/setup"},
+        {"setup": "two words"},
+        {"build": "bad;build"},
         {"artifact_sha256": "zz"},
         {"options": {"bad_option": 1}},
     ):
@@ -1991,26 +2029,96 @@ def selfcheck():
         problems.append("weight/error proposals without artifact not insufficient_evidence")
     if "candidate_set_sha256" in json.dumps(prop_big):
         problems.append("candidate_set_sha256 leaked into proposals")
-    # invalid eval results rejected (queries / unknown field / leaks / types)
+    # multiple --eval-result inputs aggregate deterministically, order-independent
+    rm_artifact = dict(rm_omitted)
+    rm_artifact["artifact_sha256"] = "b" * 64
+    many_artifact = _strip_split_method(analyze_ring_bytes(
+        many_img, ingest_binding="unbound", run_meta=rm_artifact))
+    ev_low = {"profile": "live", "layout": "dubeolsik",
+              "surface": "onscreen", "ranker": "live",
+              "metrics": {"total": 100, "suggested": 90,
+                          "top1_acc": 0.2, "top3_acc": 0.3}}
+    ev_high = {"profile": "baseline-r5-key", "layout": "sin3-p2-basic",
+               "surface": "physical", "ranker": "lexfreq",
+               "metrics": {"total": 300, "suggested": 280,
+                           "top1_acc": 0.9, "top3_acc": 0.95}}
+    S.validate_eval_result(ev_low)
+    S.validate_eval_result(ev_high)
+    prop_a = build_proposals(many_artifact, [ev_low, ev_high], inputs)
+    prop_b = build_proposals(many_artifact, [ev_high, ev_low], inputs)
+    if prop_a != prop_b:
+        problems.append("multi eval-result proposal output is order-dependent")
+    problems += [f"proposals multi-eval: {p}" for p in S.check_proposals(prop_a)]
+    weight_a = [p for p in prop_a["proposals"]
+                if p["target_kind"] == "ranking_weight"]
+    if not weight_a or any(p["status"] != "proposed" or
+                           p["direction"] != "hold_weights" for p in weight_a):
+        problems.append("weighted multi-eval direction not hold_weights")
+    weight_low = [p for p in build_proposals(
+        many_artifact, [ev_low], inputs)["proposals"]
+        if p["target_kind"] == "ranking_weight"]
+    if not weight_low or any(p["direction"] != "increase_context_weight"
+                             for p in weight_low):
+        problems.append("single low-eval direction not increase_context_weight")
+    # invalid eval results rejected (queries / unknown field / leaks / types /
+    # non-finite numbers / empty rows / bad comparison fields)
+    base_metric = {"total": 1, "suggested": 1, "top1_acc": 1.0, "top3_acc": 1.0}
     for bad in (
         {"profile": "live", "queries": []},
         {"profile": "live", "other": 1},
         {"profile": "live", "candidate_set_sha256": "abc"},
         {"profile": "RAW_LEAK_WORD", "layout": "dubeolsik",
-         "surface": "onscreen", "ranker": "live",
-         "metrics": {"total": 1, "suggested": 1, "top1_acc": 1.0}},
+         "surface": "onscreen", "ranker": "live", "metrics": base_metric},
         {"profile": "live", "layout": "C:/private/path",
-         "surface": "onscreen", "ranker": "live",
-         "metrics": {"total": 1, "suggested": 1, "top1_acc": 1.0}},
+         "surface": "onscreen", "ranker": "live", "metrics": base_metric},
         {"profile": "live", "layout": "dubeolsik",
          "surface": "onscreen", "ranker": "live",
          "metrics": {"total": 1, "suggested": 1, "top1_acc": "text"}},
+        {"profile": "live", "layout": "dubeolsik",
+         "surface": "onscreen", "ranker": "live",
+         "metrics": {"total": 1, "suggested": 1, "top1_acc": float("nan")}},
+        {"profile": "live", "layout": "dubeolsik",
+         "surface": "onscreen", "ranker": "live",
+         "metrics": {"total": 1, "suggested": 1, "top3_acc": float("inf")}},
+        {"profile": "live", "layout": "dubeolsik",
+         "surface": "onscreen", "ranker": "live", "metrics": base_metric,
+         "by_class": {"completion": {"total": 1, "suggested": 1,
+                                     "top1_acc": float("nan")}}},
+        {"profile": "live", "layout": "dubeolsik",
+         "surface": "onscreen", "ranker": "live", "metrics": {}},
+        {"profile": "live", "layout": "dubeolsik",
+         "surface": "onscreen", "ranker": "live", "metrics": base_metric,
+         "by_class": {"completion": {}}},
+        {"profile": "live", "layout": "dubeolsik",
+         "surface": "onscreen", "ranker": "live", "metrics": base_metric,
+         "comparison": {"status": "RAW_LEAK_WORD"}},
+        {"profile": "live", "layout": "dubeolsik",
+         "surface": "onscreen", "ranker": "live", "metrics": base_metric,
+         "comparison": {"status": "reproduced", "tolerance_pp": float("nan")}},
+        {"profile": "live", "layout": "dubeolsik",
+         "surface": "onscreen", "ranker": "live", "metrics": base_metric,
+         "comparison": {"status": "reproduced", "tolerance_pp": -1}},
+        {"profile": "live", "layout": "dubeolsik",
+         "surface": "onscreen", "ranker": "live", "metrics": base_metric,
+         "comparison": {"status": "reproduced", "tolerance_pp": "0.05"}},
     ):
         try:
             S.validate_eval_result(bad)
             problems.append(f"invalid eval result accepted: {bad}")
         except ValueError:
             pass
+    valid_comp_eval = {
+        "profile": "live", "layout": "dubeolsik",
+        "surface": "onscreen", "ranker": "live", "metrics": base_metric,
+        "by_class": {"completion": dict(base_metric)},
+        "comparison": {"expected": "expected.json", "tolerance_pp": 0.05,
+                       "failures": [], "ok": True, "equality_eligible": True,
+                       "status": "reproduced"},
+    }
+    try:
+        S.validate_eval_result(valid_comp_eval)
+    except ValueError as exc:
+        problems.append(f"valid eval result rejected: {exc}")
     # proposal evidence value types and nested options are validated
     import copy
     bad_prop = copy.deepcopy(prop_big)
@@ -2194,6 +2302,19 @@ def selfcheck():
                 problems.append("eval-result with queries accepted")
         if (bad_out / "report.json").exists():
             problems.append("invalid inputs wrote a report")
+        # unreadable key log exits nonzero with filename-only stderr
+        bad_key_dir = root / "keydir"
+        bad_key_dir.mkdir()
+        errbuf = io.StringIO()
+        with contextlib.redirect_stderr(errbuf):
+            rk = main(["suggestion-record.py", "--ring", str(ring_path),
+                       "--key-log", str(bad_key_dir), "--out", str(bad_out)])
+        if rk == 0:
+            problems.append("unreadable key log accepted")
+        if str(root) in errbuf.getvalue():
+            problems.append("key-log OSError leaked a full path")
+        if "keydir" not in errbuf.getvalue():
+            problems.append("key-log OSError lacks the file name")
         # valid zero-record ring exits 0 and writes a zero-count report
         zero_path = root / "zero-ring"
         zero_path.write_bytes(zero_img)

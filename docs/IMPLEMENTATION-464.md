@@ -191,12 +191,24 @@ changed. No public or personal corpus is committed.
   identical meta bytes regardless of `--json`/`--proposals-out` output mode.
 - `meta.sources.exclusions` avoids the literal eval-result hash field name so
   the no-output scan for that token does not trip on provenance text.
+- `eval_metrics` in proposal evidence is sorted by a stable key, and the
+  weight/error/prior direction aggregates **all** `--eval-result` inputs as a
+  deterministic total-weighted `top1_acc` over finite accuracy rows after that
+  sort (not `eval_metrics[0]`), so multiple `--eval-result` inputs are
+  order-independent; `meta.inputs` keeps CLI order per the design. Non-finite
+  numbers, negative denominators, empty metric rows and invalid comparison
+  fields are rejected by `candidate-eval` eligibility/comparison and by
+  `validate_eval_result`.
 - `--eval-result` accepts only candidate-eval enum values for
-  `profile`/`ranker`/`operators`/`surface`, path-free `layout` ids, numeric
-  metric scalars and validated `comparison` keys; proposal evidence copies
-  only validated enum/scalar values and `check_proposals` revalidates every
-  evidence value including nested `run_config.options`. Error messages from
-  unreadable inputs report only the file name, never a full path.
+  `profile`/`ranker`/`operators`/`surface`, path-free `layout` ids, finite
+  numeric metric scalars (non-finite JSON numbers are rejected recursively),
+  non-empty metric rows, and validated `comparison` keys including `status`
+  (`reproduced`/`not_reproduced`/`unverified`) and finite non-negative
+  `tolerance_pp`; proposal evidence copies only validated enum/scalar values
+  and `check_proposals` revalidates every evidence value including nested
+  `run_config.options`. Error messages from unreadable inputs report only the
+  file name, never a full path (including unreadable key logs). Run-meta
+  `setup`/`build`/selection-key text uses the tightened safe charset.
 - `coverage.sessions_missing_started` and key-log fields keep the earlier
   interpretation documented above; `matched_rounds_by_outcome` now maps
   `backspace-undone` → `backspace_undone` and `mode-switched` →
@@ -227,15 +239,38 @@ changed. No public or personal corpus is committed.
   rows; fixture-check validates their field types; `candidate-public-
   reproduction.py` is executable in git.
 
+## Re-validation fixes (e31c6ee -> this commit, 2026-12-21)
+
+- Non-finite numbers (`NaN`/`Infinity`) are rejected in `is_equality_eligible`,
+  `compare_expected` (expected and observed leaves), and
+  `validate_eval_result` (recursive scan), so a NaN expected metric cannot be
+  equality-eligible or `reproduced`; expected files also require non-negative
+  `total`/`suggested` denominators (`suggested <= total`).
+- `validate_eval_result` validates `comparison.status`, finite non-negative
+  `comparison.tolerance_pp`, `comparison.failures` entry objects and rejects
+  empty `metrics`/`by_class`/`by_prefix` metric rows; positive and negative
+  selfchecks cover these plus empty rows and malformed comparison values.
+- Weight/error/prior proposal direction now aggregates all `--eval-result`
+  inputs deterministically (stable-sorted total-weighted `top1_acc`) instead
+  of using the first input; proposal `eval_metrics` evidence is sorted, so
+  reordering `--eval-result` arguments yields identical `proposals.json`.
+  Selfcheck uses low/high inputs in both orders and asserts the weighted
+  `hold_*` direction vs single-low `increase_context_weight`.
+- Tightened run-meta `setup`/`build`/selection-key text to the safe charset;
+  key-log `OSError` messages report only the file name (tested with an
+  unreadable key-log directory); updated stale 0.22 s skip timings in
+  `docs/REQ-MAP.md` and `docs/DESIGN-SUGGESTION-RECORD.md` to the measured
+  0.13 s.
+
 ## Measurements (this PC, Python 3.13.14, 2026-12-21)
 
 - Extended reader over a synthetic 1,048,832-byte schema-2 ring with 1024
-  mixed records (re-measured after the validation fixes, this PC): analyze
-  94.3 ms, meta 0.9 ms, proposals 0.6 ms.
-- Key-log join over a synthetic 10,000-line key log: 140.5 ms.
+  mixed records (re-measured after the re-validation fixes, this PC): analyze
+  89.4 ms, meta 1.6 ms, proposals 0.8 ms.
+- Key-log join over a synthetic 10,000-line key log: 122.3 ms.
 - Selfchecks (medians of 3 subprocess runs, re-measured): suggestion-record
-  354.9 ms, candidate-eval 136.7 ms, tsf-candidate-latency 90.3 ms,
-  touch-geometry 139.2 ms, candidate-fixture-check 434.3 ms.
+  352.1 ms, candidate-eval 120.1 ms, tsf-candidate-latency 75.6 ms,
+  touch-geometry 120.5 ms, candidate-fixture-check 414.8 ms.
 - New ctest `candidate-public-reproduction` default (external paths unset):
   Skipped in 0.13 s (`ctest --test-dir build-464-check -R
   candidate-public-reproduction`); build-464-check has 138 tests after
@@ -257,7 +292,7 @@ changed. No public or personal corpus is committed.
   time-attribution-selfcheck|suggestion-.*)$'` — 14 tests, 13 passed, 1
   expected skip (`candidate-public-reproduction`, rc 77).
 - `ctest --test-dir build-464-check -j16 -LE slow --output-on-failure` —
-  134/134 passed in 66.47 s (4 slow tests excluded); `candidate-public-
+  134/134 passed in 64.62 s (4 slow tests excluded); `candidate-public-
   reproduction` skipped as expected; `candidate-frontend` passed. The
   opt-in gate's ineligible expected and comparison-failure paths were also
   exercised manually: both wrote persistent per-layout `failure-<layout>.json`

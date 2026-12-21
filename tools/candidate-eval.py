@@ -769,7 +769,23 @@ def summary_of(result):
 
 
 def _is_num(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return False
+
+
+def _row_values_finite(row):
+    for k, v in row.items():
+        if isinstance(v, bool) or v is None or isinstance(v, (int, float)):
+            if isinstance(v, float) and not math.isfinite(v):
+                return False
+        else:
+            return False
+    return True
 
 
 def is_equality_eligible(exp):
@@ -785,11 +801,14 @@ def is_equality_eligible(exp):
             c not in "0123456789abcdef" for c in exp["candidate_set_sha256"]):
         return False
     metrics = exp.get("metrics")
-    if not isinstance(metrics, dict):
+    if not isinstance(metrics, dict) or not _row_values_finite(metrics):
         return False
     for k in ("total", "suggested"):
-        if type(metrics.get(k)) is not int:
+        val = metrics.get(k)
+        if type(val) is not int or val < 0:
             return False
+    if metrics.get("suggested", 0) > metrics.get("total", 0):
+        return False
     for k in ("top1_acc", "top3_acc"):
         if not _is_num(metrics.get(k)):
             return False
@@ -798,11 +817,14 @@ def is_equality_eligible(exp):
         if not isinstance(rows, dict) or not rows:
             return False
         for row in rows.values():
-            if not isinstance(row, dict):
+            if not isinstance(row, dict) or not _row_values_finite(row):
                 return False
             for k in ("total", "suggested"):
-                if type(row.get(k)) is not int:
+                val = row.get(k)
+                if type(val) is not int or val < 0:
                     return False
+            if row.get("suggested", 0) > row.get("total", 0):
+                return False
             for k in ("top1_acc", "top3_acc"):
                 if not _is_num(row.get(k)):
                     return False
@@ -812,7 +834,12 @@ def is_equality_eligible(exp):
 def compare_expected(result, expected_path, tol_pp):
     exp = read_json(expected_path)
     failures = []
-    tol = tol_pp / 100.0
+    if not _is_num(tol_pp) or tol_pp < 0:
+        failures.append({"key": "tolerance_pp", "got": tol_pp,
+                         "error": "invalid tolerance"})
+        tol = 0.0
+    else:
+        tol = tol_pp / 100.0
 
     def walk(prefix, got, want):
         if isinstance(want, dict):
@@ -830,6 +857,10 @@ def compare_expected(result, expected_path, tol_pp):
             if not isinstance(got, bool) or got != want:
                 failures.append({"key": prefix, "got": got, "want": want})
         elif isinstance(want, (int, float)) and not isinstance(want, bool):
+            if not _is_num(want):
+                failures.append({"key": prefix, "got": got, "want": want,
+                                 "error": "non-finite expected number"})
+                return
             if not _is_num(got):
                 failures.append({"key": prefix, "got": got, "want": want,
                                  "error": "expected numeric"})
@@ -942,7 +973,7 @@ def selfcheck():
                    lambda f: f.get("key", "").endswith(".total") and f.get("exact"))
         bad_prefix = expected_from(res3)
         first_pfx = next(iter(bad_prefix["by_prefix"]))
-        bad_prefix["by_prefix"][first_pfx]["suggested"] += 1
+        bad_prefix["by_prefix"][first_pfx]["suggested"] -= 1
         check_case("bad_prefix_suggested", bad_prefix, "not_reproduced",
                    lambda f: f.get("key", "").endswith(".suggested") and f.get("exact"))
         bad_hash = expected_from(res3)
@@ -966,6 +997,37 @@ def selfcheck():
         no_class_denoms = expected_from(res3)
         no_class_denoms["by_class"][first_cls].pop("total")
         assert not is_equality_eligible(no_class_denoms)
+        # non-finite numbers and negative denominators are rejected
+        nan_doc = expected_from(res3)
+        nan_doc["metrics"]["top1_acc"] = float("nan")
+        assert not is_equality_eligible(nan_doc)
+        nan_path = td / "nan.json"
+        nan_path.write_text(json.dumps(nan_doc, allow_nan=True), encoding="utf-8")
+        st_nan = compare_status(res3, nan_path, 0.05)
+        assert st_nan["status"] == "unverified", st_nan
+        assert any(f.get("error") == "non-finite expected number"
+                   for f in st_nan["failures"]), st_nan["failures"]
+        nan_class = expected_from(res3)
+        nan_class["by_class"][first_cls]["top1_acc"] = float("nan")
+        assert not is_equality_eligible(nan_class)
+        nan_class_path = td / "nan_class.json"
+        nan_class_path.write_text(json.dumps(nan_class, allow_nan=True),
+                                  encoding="utf-8")
+        st_nan_c = compare_status(res3, nan_class_path, 0.05)
+        assert st_nan_c["status"] == "unverified"
+        assert any(f.get("error") == "non-finite expected number"
+                   for f in st_nan_c["failures"]), st_nan_c["failures"]
+        inf_doc = expected_from(res3)
+        inf_doc["metrics"]["top3_acc"] = float("inf")
+        assert not is_equality_eligible(inf_doc)
+        neg_den = expected_from(res3)
+        neg_den["metrics"]["total"] = -1
+        assert not is_equality_eligible(neg_den)
+        nan_got = json.loads(json.dumps(res3))
+        nan_got["metrics"]["top1_acc"] = float("nan")
+        got_fail = compare_expected(nan_got, good, 0.05)
+        assert any(f.get("key") == "metrics.top1_acc" and
+                   f.get("error") == "expected numeric" for f in got_fail), got_fail
     print(json.dumps({"selfcheck": "ok", "queries": res["metrics"]["total"],
                       "live_top1": res["metrics"]["top1_acc"],
                       "baseline_top1": res3["metrics"]["top1_acc"]}, ensure_ascii=False))

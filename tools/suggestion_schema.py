@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import pathlib
 import re
 import struct
@@ -328,6 +329,7 @@ EVAL_METRIC_KEYS = frozenset((
 EVAL_COMPARISON_KEYS = frozenset((
     "expected", "tolerance_pp", "failures", "ok", "equality_eligible", "status",
 ))
+EVAL_COMPARISON_STATUSES = ("reproduced", "not_reproduced", "unverified")
 
 
 def safe_layout_id(value) -> bool:
@@ -405,9 +407,9 @@ def default_run_config() -> dict:
 
 
 def _no_path_string(value, cap: int = 64) -> bool:
-    return (isinstance(value, str) and 1 <= len(value) <= cap and
-            value.isascii() and "/" not in value and "\\" not in value and
-            not any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F for c in value))
+    if not (isinstance(value, str) and 1 <= len(value) <= cap and value.isascii()):
+        return False
+    return bool(re.fullmatch(rf"[A-Za-z0-9._:+@-]{{1,{cap}}}", value))
 
 
 def normalize_run_meta(obj):
@@ -508,12 +510,33 @@ def normalize_run_meta(obj):
 
 
 def _metric_number(value) -> bool:
-    return (isinstance(value, (int, float)) and not isinstance(value, bool)) or value is None
+    if value is None:
+        return True
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return False
+
+
+def _reject_nonfinite(obj, where):
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            _reject_nonfinite(v, f"{where}.{k}")
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            _reject_nonfinite(v, f"{where}[{i}]")
+    elif isinstance(obj, float) and not math.isfinite(obj):
+        raise ValueError(f"eval result {where} contains a non-finite number")
 
 
 def _validate_metric_row(row, where):
     if not isinstance(row, dict):
         raise ValueError(f"eval result {where} is not an object")
+    if not row:
+        raise ValueError(f"eval result {where} is an empty metric row")
     extra = sorted(set(row) - EVAL_METRIC_KEYS)
     if extra:
         raise ValueError(f"eval result {where} has unknown metric `{extra[0]}`")
@@ -522,13 +545,17 @@ def _validate_metric_row(row, where):
             if type(v) is not int or v < 0:
                 raise ValueError(f"eval result {where}.{k} is not a non-negative integer")
         elif not _metric_number(v):
-            raise ValueError(f"eval result {where}.{k} is not numeric or null")
+            raise ValueError(f"eval result {where}.{k} is not a finite number or null")
+    for a, b in (("suggested", "total"), ("top3", "total")):
+        if a in row and b in row and row[a] > row[b]:
+            raise ValueError(f"eval result {where}.{a} exceeds {b}")
 
 
 def validate_eval_result(obj):
     """Validate one --eval-result aggregate object; raises ValueError."""
     if not isinstance(obj, dict):
         raise ValueError("eval result is not an object")
+    _reject_nonfinite(obj, "object")
     def has_queries(x):
         if isinstance(x, dict):
             return "queries" in x or any(has_queries(v) for v in x.values())
@@ -575,7 +602,7 @@ def validate_eval_result(obj):
             if not isinstance(k, str) or not re.fullmatch(r"[A-Za-z0-9_]{1,32}", k):
                 raise ValueError("eval result `guards` has an invalid key")
             if not (isinstance(v, bool) or type(v) is int or
-                    isinstance(v, (int, float))):
+                    (isinstance(v, float) and math.isfinite(v))):
                 raise ValueError(f"eval result `guards.{k}` is not scalar")
     if "comparison" in obj and obj["comparison"] is not None:
         comp = obj["comparison"]
@@ -584,8 +611,18 @@ def validate_eval_result(obj):
         extra = sorted(set(comp) - EVAL_COMPARISON_KEYS)
         if extra:
             raise ValueError(f"eval result `comparison` has unknown field `{extra[0]}`")
-        if "failures" in comp and not isinstance(comp["failures"], list):
-            raise ValueError("eval result `comparison.failures` is not a list")
+        if "status" in comp and comp["status"] not in EVAL_COMPARISON_STATUSES:
+            raise ValueError("eval result `comparison.status` is invalid")
+        if "tolerance_pp" in comp:
+            v = comp["tolerance_pp"]
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or \
+                    not math.isfinite(v) or v < 0:
+                raise ValueError("eval result `comparison.tolerance_pp` is invalid")
+        if "failures" in comp:
+            if not isinstance(comp["failures"], list):
+                raise ValueError("eval result `comparison.failures` is not a list")
+            if not all(isinstance(f, dict) for f in comp["failures"]):
+                raise ValueError("eval result `comparison.failures` entries are not objects")
         if "expected" in comp and comp["expected"] is not None and not isinstance(comp["expected"], str):
             raise ValueError("eval result `comparison.expected` is not a string")
         if "ok" in comp and not isinstance(comp["ok"], bool):
@@ -1238,8 +1275,10 @@ def _check_proposal_evidence(ev, where, problems):
                     problems.append(f"{iw}.layout is invalid or carries a path")
                 for k in ("top1_acc", "top3_acc"):
                     v = item.get(k)
-                    if v is not None and not (isinstance(v, (int, float)) and not isinstance(v, bool)):
-                        problems.append(f"{iw}.{k} is not numeric or null")
+                    if v is not None and not (isinstance(v, (int, float)) and
+                                              not isinstance(v, bool) and
+                                              math.isfinite(v)):
+                        problems.append(f"{iw}.{k} is not finite numeric or null")
                 for k in ("total", "suggested"):
                     v = item.get(k)
                     if not _is_int(v) or v < 0:
