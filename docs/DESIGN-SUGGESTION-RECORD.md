@@ -1723,9 +1723,18 @@ one refcounted provider view published off the key path with anchor-only decay
 and pending attach detach hook, lock-free live-key queue, runtime config,
 rollback/latch/consumed-seq, shared hook bind/sync/detach/reset/flush/disable,
 Android `SuggestionKeyVault`/`SuggestionModel`/session/JNI `v=1`, 16-symbol
-`symbols-suggestion.txt` and default/flagged opt-out scan. Frontend designs
-#461–#463 rebase on this code in their own PRs; #308/#464 formulas and device
-rounds remain as listed in `FE25-INGEST-RULINGS`. Where §1–§5 or §467 conflicts with this
+`symbols-suggestion.txt` and default/flagged opt-out scan. Validation hardening
+(2026-12-21) fixed the implementation-review findings: Android key zeroization
+and header-fsync ordering, immutable refcounted provider maps with locked
+provider snapshots/retired contexts exercised under concurrent
+callback/commit/load/detach stress, interface contract/modeSwitched, rollback
+restoring the previous decay anchor, ring-less hook/session flush with sync,
+derive pre-model keyless flush no-op, seq_cst session rwlock plus retire/reload
+race test, and JNI lease-error lock release; the Android session now opens the
+base model when known and uses internal begin/finish transaction ordering.
+Frontend designs #461–#463 rebase on this code in their own PRs (TSF #461 is
+merged on master); #308/#464 formulas and device rounds remain as listed in
+`FE25-INGEST-RULINGS`. Where §1–§5 or §467 conflicts with this
 section, this section governs; earlier review responses remain history.
 Descriptive subsection names below are handles used in review, not requirement
 ids. FE24/FE25 text stays in `docs/SPEC-FRONTEND.md`, and

@@ -137,11 +137,13 @@ static int sink_cb(void *u, const hunmin_suggestion_record *rs, int n) {
     return 0;
 }
 
+#ifdef HUNMIN_SUGGESTION_ENGINE_TEST
 static void remove_file_in_dir(const char *name) {
     char p[2048];
     snprintf(p, sizeof p, "%s/%s", g_dir, name);
     remove(p);
 }
+#endif
 
 static int state_exists_for_default(void) {
     return file_exists("suggestion-state-a") || file_exists("suggestion-state-b");
@@ -158,6 +160,10 @@ static void test_opt_in_reset_truth_table(void) {
     set_env("HUNMIN_SUGGESTION_ENABLED", "0");
     hunmin_suggestion_frontend_set_opt_in(1);
     CHECK(!hunmin_suggestion_frontend_enabled(), "env=0 forces OFF over stored1");
+    CHECK(hunmin_suggestion_frontend_bind_engine_sink("fixture/1") == 0,
+          "bind while OFF records desired only");
+    CHECK(hunmin_suggestion_frontend_ingest_handle() == NULL,
+          "bind while OFF creates no engine handle");
     set_env("HUNMIN_SUGGESTION_ENABLED", "1");
     hunmin_suggestion_frontend_set_opt_in(0);
     CHECK(hunmin_suggestion_frontend_enabled(), "env=1 forces ON over stored0");

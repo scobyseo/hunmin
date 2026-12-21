@@ -15,6 +15,7 @@
 
 #if defined(_WIN32)
 #include <direct.h>
+#include <process.h>
 #include <windows.h>
 #else
 #include <dirent.h>
@@ -79,9 +80,14 @@ static void cleanup_dir(void) {
 #endif
 }
 static void setup_dir(const char *tag) {
-    snprintf(g_base, sizeof g_base, "%s/hunmin-ingest-test-%s-%lu-%lu",
+#if defined(_WIN32)
+    int pid = _getpid();
+#else
+    int pid = (int)getpid();
+#endif
+    snprintf(g_base, sizeof g_base, "%s/hunmin-ingest-test-%s-%lu-%lu-%d",
              tmp_base(), tag, (unsigned long)clock(),
-             (unsigned long)g_counter++);
+             (unsigned long)g_counter++, pid);
     mkdir_one(g_base);
     snprintf(g_dir, sizeof g_dir, "%s/state", g_base);
     mkdir_one(g_dir);

@@ -1156,6 +1156,12 @@ class SuggestionRecordWriterTest {
             assertTrue(File(dir, SuggestionRecordWriter.STATE_A).exists() ||
                 File(dir, SuggestionRecordWriter.STATE_B).exists())
             integ.flush(1_150_000uL)
+            val repoRoot = File(System.getenv("HUNMIN_REPO_ROOT") ?: "../../../..").canonicalFile
+            val ctx = HunminNativeBridge.nativeCtxNew(File(repoRoot, "libhunmin/data").absolutePath)
+            assertTrue(ctx != 0L)
+            val layer = HunminNativeBridge.nativeLayerNew(ctx, "dubeolsik", null, "word")
+            assertTrue(layer != 0L)
+            assertEquals(0, integ.attachLayer(layer))
             integ.reset(2_000_000uL)
             val goneBy = System.currentTimeMillis() + 5_000
             while ((File(dir, SuggestionRecordWriter.KEY_FILE).exists() ||
@@ -1177,6 +1183,9 @@ class SuggestionRecordWriterTest {
             assertNotNull(rec)
             assertEquals(1uL, rec!!.seq)
             assertEquals(2uL, rec.sid)
+            // Layer free after executor reset must see no dangling detach hook.
+            HunminNativeBridge.nativeLayerFree(layer)
+            HunminNativeBridge.nativeCtxFree(ctx)
             integ.shutdown(3_000_000uL)
         } finally {
             dir.deleteRecursively()

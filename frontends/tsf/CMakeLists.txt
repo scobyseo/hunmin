@@ -169,6 +169,22 @@ else()
     message(STATUS "libhunmin (.lib) not found: hunmin-tsf and its tier-F1 harness disabled; build the core first")
     return()
 endif()
+if(HUNMIN_SUGGESTION_RECORD)
+  # Standalone/root TSF flagged builds must link an engine archive built with
+  # -DHUNMIN_SUGGESTION_RECORD=ON; fail closed when the symbol is absent.
+  find_program(HUNMIN_NM_TOOL NAMES llvm-nm nm)
+  if(HUNMIN_NM_TOOL)
+    execute_process(COMMAND ${HUNMIN_NM_TOOL} --defined-only ${HUNMIN_ENGINE_LIB}
+      OUTPUT_VARIABLE _hunmin_engine_syms ERROR_QUIET RESULT_VARIABLE _nm_rc)
+    if(_nm_rc EQUAL 0 AND NOT _hunmin_engine_syms MATCHES "hunmin_suggestion_ingest_new_with_key_source")
+      message(FATAL_ERROR
+        "HUNMIN_SUGGESTION_RECORD=ON requires an engine archive built with "
+        "-DHUNMIN_SUGGESTION_RECORD=ON (selected ${HUNMIN_ENGINE_LIB} lacks "
+        "hunmin_suggestion_ingest_new_with_key_source). Rebuild the core with "
+        "-DHUNMIN_SUGGESTION_RECORD=ON or pass the matching HUNMIN_STATIC_LIB.")
+    endif()
+  endif()
+endif()
 target_link_libraries(hunmin-tsf PRIVATE
     ${HUNMIN_ENGINE_LIB}
     ole32
