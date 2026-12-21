@@ -15,8 +15,9 @@ Korean reading is recognized through the shared word-recognition model (Korean
 lexicon plus Korean ending/particle composition), not by a structural syllable
 test except the explicit 옛한글 layout carve-out in §ReqMode8, and the same model
 supplies the Latin reading's sources. The one-sided switch formula is unchanged;
-when both or neither reading is recognized the current mode is kept and the
-candidate window presents plausible alternatives (no silent change), and choosing
+when both or neither reading is recognized the current mode is kept (no silent
+change), and where the candidate window is served — the Hangul composing layer of
+FE24 (`docs/SPEC-FRONTEND.md` §FE24) — it presents plausible alternatives; choosing
 an opposite-language candidate commits that text and switches input mode to that
 language.
 
@@ -687,18 +688,21 @@ both valid / both invalid                          -> commit in the current mode
   English dictionary (`en_US` plus the user dictionary), Linux command-line
   vocabulary, symbol-prefixed command forms such as `/quit`, compound/composed
   forms such as `opencode` derived from recognized parts, and added/learned
-  words present in the person-owned user dictionary/learned word store. A Korean
-  reading is recognized through the Korean lexicon and Korean ending/particle
-  (josa/eomi) composition; a well-formed syllable string alone is not sufficient
-  for a modern Korean reading.
+  words present in the person-owned user dictionary (added and learned entries
+  share that one plain-text file and source kind). A Korean reading is
+  recognized through the Korean lexicon and Korean ending/particle (josa/eomi)
+  composition; a well-formed syllable string alone is not sufficient for a
+  modern Korean reading.
 - **Added/learned words and personal state.** Added/learned words are recognized
-  when present in the person-owned user dictionary/learned word store, which is
-  outside the repository and packages: the person's frontend store writes it
-  through the explicit/opt-in add/learn path, the engine only reads it, and its
-  reset/delete is separate from the FE25 suggestion-record reset. The bounded
-  personal state of FE25 is an overlay for words already present in public or
-  user data (personal frequency, recency and confidence calibration); its hashed
-  records store no raw text and do not make an unknown raw word valid.
+  when present in the person-owned user dictionary, which is outside the
+  repository and packages and is loaded read-only by the frontends from their
+  platform path; the engine only reads it, and its reset/delete is separate from
+  the FE25 suggestion-record reset. Explicit add/edit/learn UI is not provided by
+  this amendment (the applicable task defines the initial load path/caps). The
+  bounded personal state of FE25 is an overlay for words already present in
+  public or user data (personal frequency, recency and confidence calibration);
+  its hashed records store no raw text and do not make an unknown raw word
+  valid.
 - **Data, not code lists.** Recognition sources and composition rules are data
   with recorded provenance and licence terms; the data contract validates them
   (`docs/SPEC-SCHEMA.md` §Shared recognition data). Specific words such as
@@ -706,10 +710,12 @@ both valid / both invalid                          -> commit in the current mode
   data fails closed, and autoswitch is not enabled where required recognition
   data is absent (ReqMode13's data gate).
 - **Both valid or both invalid is not silent replacement.** The current mode is
-  kept as typed; the candidate window presents the plausible expressions
-  (including opposite-language and typo-corrected candidates) with confidence
-  for the person to choose. Autoswitch's clear one-sided switch remains the only
-  automatic replacement of typed text.
+  kept as typed. Where the candidate window is served — the Hangul composing
+  layer of FE24 — it presents the plausible expressions (including
+  opposite-language and typo-corrected candidates) with confidence for the
+  person to choose; in a mode where candidate display is out of scope (Latin
+  mode, FE24) the typed current-mode text simply stays. Autoswitch's clear
+  one-sided switch remains the only automatic replacement of typed text.
 - **Choosing a candidate commits it and sets the mode by its language.**
   Selecting a candidate of the other language commits that text and switches
   input mode to the candidate's language; selecting a candidate of the current

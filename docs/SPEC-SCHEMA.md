@@ -245,11 +245,14 @@ degrades loudly, and the word-set test asserts the runtime half:
 a schema-violating file loads `1`, keeps its good words, and names the bad ones.
 
 **The user dictionary is not in this directory.** It is a plain text file the
-person owns — one word per line, `#` starts a comment, blank lines and a UTF-8
-BOM tolerated — passed at runtime to
+person owns — one entry per line, `#` starts a comment, blank lines and a UTF-8
+BOM tolerated, format/caps and extension to Hangul/Latin/command forms in
+§Shared recognition data below — passed at runtime to
 `hunmin_buffered_preedit_load_user_words`. The engine merges it with the shipped
-list at lookup time and never writes back, so a frontend's own store remains the
-persistence for words added through `hunmin_buffered_preedit_add_user_word`.
+list at lookup time and never writes back; `hunmin_buffered_preedit_add_user_word`
+is an in-memory load for the current session, and the initial #482 scope wires
+only the read-only platform-path load (a user-visible add/edit/learn action is
+not provided yet).
 
 ## Candidate model data (`data/candidate/`, FE24)
 
@@ -349,8 +352,9 @@ Additional files under `libhunmin/data/candidate/`:
 | file | format and checks |
 |---|---|
 | `recognize-rules.json` | `schema: hunmin.candidate-recognize-rules/1`; data-driven recognition rules: Latin word/command token shapes, the symbol-prefix list for command forms (initial `/`) and its allowed suffix classes/minimum length, compound/composition bounds (minimum part length, maximum parts, maximum length), and Korean ending/particle composition attachment classes plus generic allomorph/phonological condition ids and bounds. All bounds finite and non-negative, required groups present, condition ids in the declared vocabulary, no word list hardcoded in engine code; a newer schema fails closed |
-| `recognize-latin.bin` | magic/version; header counts and size caps; sorted/unique lowercase ASCII Latin forms within the declared word/command shapes, with positive counts and source/class tags (`word`, `command`, symbol-prefixed form class data); derived from the admissible sources above; used together with `modes/en-US.json`, the user dictionary and learned words; no raw corpus text |
-| `recognize-ko.bin` | magic/version; header counts and size caps; sorted/unique NFC Hangul entries: (a) ending/particle forms with attachment classes and counts; (b) stem-class/part-of-speech and derived Korean word-form table with classes (from `krdict`/public sources); derived from the admissible sources above; the frequency/context lexical body remains `lexicon.bin`, and words only in this table are recognition forms unless the candidate pool also carries a frequency row; no raw corpus text |
+| `recognize-latin.bin` | magic/version; header counts and size caps; sorted/unique lowercase ASCII Latin forms within the declared word/command shapes, with positive counts and source/class tags (`word`, `command`, symbol-prefixed form class data); derived from the admissible sources above; used together with `modes/en-US.json` and the user dictionary; no raw corpus text |
+| `recognize-ko.bin` | magic/version; header counts and size caps; sorted/unique NFC Hangul entries: (a) ending/particle forms with attachment classes and counts; (b) stem-class/part-of-speech and Korean word-form table with classes (from `krdict`/public sources); derived from the admissible sources above; the frequency/context lexical body remains `lexicon.bin`, and words only in this table are recognition forms (not candidate-index entries); no raw corpus text |
+| `derived-ko.bin` | magic/version; header counts and size caps; sorted/unique NFC derived Korean candidate forms (stem + ending/particle) with their **global word id** (base lexicon ids 0..N_base-1, derived ids N_base..N_total-1), text NFC, source tag `ending`, stem word id (for M1 context link only), data frequency/prior and per-layout canonical key sequences/replay hash; initial cap at most 30,000 derived forms; no raw corpus text. `keys-<layout>.bin` is updated to a versioned format carrying global word ids including derived entries (sorted/unique, every sequence replay-verified, cap ≤250,000 entries / ≤10 MiB per layout index); the merged word table is the single identity for candidate text, features, FE25 hashing and the personal-provider map |
 | `meta.json`, `LICENSE.md` | updated by the builder run: `meta.json` records each new file's schema/model version, **logical source identifiers + SHA-256 hashes** for every input (never machine-local absolute paths), method, counts, exclusions, licences/attribution and what the artefact does not represent; `LICENSE.md` carries every source's attribution and terms; previous required groups remain. The schema rejects machine-local paths (`[A-Za-z]:[\\/]`, `/Users/`, `/home/`, backslash paths) in provenance; the existing committed candidate artifact's machine-local path fields are corrected only by regenerating through its builder (never hand-edited) before that check gates it |
 | `ranking.json` | candidate ranking profiles gain the candidate language/source-kind dimensions (same-language Hangul/Latin, opposite-language, command, compound, ending-composition) plus source weights and no-context frequency backoff values so weights, bounds and guards are data; every served `(surface, layout, script, kind)` has finite weights and in-range bounds. Versioned schema; older profiles are rejected or explicitly migrated, never reinterpreted. Context/compute features for sources without Korean M1 counts use the data-declared neutral backoff; personal provider overlays apply only to candidates carrying a public Korean lexicon word id |
 | `error-*.json` | error models may carry versioned Latin reading-edit class parameters for opposite-language/command candidates; existing per-surface/layout Korean key models remain valid and doctor-checked |
@@ -366,22 +370,31 @@ Rules that apply to all recognition data:
   both the separate English dictionary component (`modes/en-US.json`, the
   unrelated package `hunmin-en-us`) and the recognition files in the candidate
   data component (`hunmin-data`: `lexicon.bin`, `recognize-rules.json`,
-  `recognize-latin.bin`, `recognize-ko.bin`) to be present and minimally valid.
+  `recognize-latin.bin`, `recognize-ko.bin`, `derived-ko.bin`) to be present and
+  minimally valid.
   A missing or broken component leaves autoswitch off and judgement abstaining
   (never "everything is recognized") and reports which component is missing to
   the settings surfaces; no package dependency between the components is added.
   The combined presence/status answer is cached once per context (a context
   rebuild sees a newly installed package, as before).
-- **User dictionary and learned words are outside the data directories.** The
-  person-owned plain-text user dictionary remains outside `libhunmin/data/`
-  and packages: UTF-8, one entry per line, trailing ASCII spaces trimmed, blank
-  lines and UTF-8 BOM tolerated, `#` starts a comment, Hangul/Latin/command-form
-  entries; lines outside the declared forms are skipped with a warning. The
-  frontend store owns persistence and writes explicitly added or learned entries
-  through the person's opt-in add/learn path; the engine only reads it and never
-  writes it; reset/delete is a separate user-dictionary operation, not the FE25
-  record reset. Learned forms live only in this person-owned store; FE25 records
-  and personal state keep keyed hashes/counts only.
+- **User dictionary (including learned entries) is outside the data
+  directories.** The person-owned plain-text user dictionary remains outside
+  `libhunmin/data/` and packages: UTF-8, one entry per line, trailing ASCII
+  spaces trimmed, blank lines and UTF-8 BOM tolerated, `#` starts a comment,
+  Hangul/Latin/command-form entries; lines outside the declared forms are
+  skipped with a warning. Added and learned entries share this one file and
+  have no tag: every loaded entry is source kind `user` (there is no separate
+  `learned` data file or FE25 source kind). Caps: line ≤256 bytes, file ≤1 MiB,
+  ≤20,000 entries; exceeding the file or entry cap fails closed (no user words
+  loaded, warning), which also bounds per-key prefix scans. The frontends load
+  the file read-only from their platform path through
+  `hunmin_buffered_preedit_load_user_words`; the engine never writes it, and
+  reset/delete is a separate user-dictionary operation, not the FE25 record
+  reset. The initial implementation scope is this file load wiring only:
+  user-visible add/edit/learn actions are deferred (no frontend call site/action
+  exists today) and are not claimed; learned words are entries later written to
+  the same file by that future path. FE25 records and personal state keep keyed
+  hashes/counts only.
 - **Doctor gate.** The data doctor extends its candidate checks to validate
   the new files mechanically (schemas/versions, required provenance/licence
   fields, logical source ids and hashes, no machine-local paths, shapes,

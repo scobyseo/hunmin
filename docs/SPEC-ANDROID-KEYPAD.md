@@ -1016,6 +1016,8 @@ Android on-screen keypad the candidate strip stays on the Hangul TEXT page
 the existing symbol/numeric/secure/Hanja hidden rules. Tap/click remains the
 selection gesture, with the FE24 trial allowing hardware digit keys `1` and `2`
 while the window is open and leaving closed-window digit behaviour unchanged.
-Selecting an opposite-language candidate follows ReqMode8's mode rule; the
-mode toggle origin/toast and the FE25 v2 record fields are recorded in
-`docs/SPEC-ANDROID-KEYPAD.md` §KP19 and `docs/SPEC-FRONTEND.md` §FE25.
+Selecting an opposite-language candidate follows ReqMode8's mode rule. A mode
+change caused by candidate selection is UI-originated under §KP19 and suppresses
+the mode toast (no OverlayActivity launch; the keypad and strip show the mode);
+the existing KP19 origin policy is unchanged. FE25 v2 record fields are recorded
+in `docs/SPEC-FRONTEND.md` §FE25.

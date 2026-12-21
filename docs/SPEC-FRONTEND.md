@@ -309,7 +309,8 @@ engine code.
 - **Candidate set.** The model can offer same-language completions and typo
   corrections, opposite-language candidates, command candidates including
   symbol-prefixed forms such as `/quit`, Korean ending/particle-composed forms,
-  compound/composed forms such as `opencode`, and user-dictionary/learned forms.
+  compound/composed forms such as `opencode`, and person-owned user-dictionary
+  forms (added and learned entries share that file/source kind).
 - **Default display.** Whenever the candidate model finds a plausible
   expression, the candidate window presents it by default; no additional opt-in
   beyond existing candidate availability and data presence is required. A
@@ -333,9 +334,9 @@ engine code.
   present these candidates through their existing candidate surfaces, under the
   FE11 thin-frontend budget; ranking, script judgment, candidate generation and
   key precedence live in the engine, never in a frontend (ReqMode3, FE2). No raw
-  corpora or personal data are committed; the user dictionary stays person-owned.
-  Existing secure-field rules suppress candidate display and learned-word
-  addition.
+  corpora or personal data are committed; the user dictionary stays person-owned
+  and is loaded read-only from the platform path defined in the design. Existing
+  secure-field rules suppress candidate display and user-word addition.
 
 ### FE25. Every frontend records each candidate suggestion and its outcome in one shared suggestion record schema (REQUESTED)
 
@@ -383,8 +384,9 @@ The shared suggestion record schema extends to record, for each suggested candid
   correction (the relation kind and cause remain recorded as before);
 - the displayed relative/provisional confidence in addition to the existing
   score: the existing per-candidate score field is unchanged (not new); the new
-  field records the confidence shown at suggestion time, with its formula/model
-  version recorded, until calibration from FE25 outcomes;
+  field records the confidence shown at suggestion time, with its confidence
+  formula/version recorded separately from the model/rules version (and from the
+  base model digest/grouping key), until calibration from FE25 outcomes;
 - the outcome and the mode-switch result: whether the suggestion/selection
   changed the input language and to which language, or that it was unchanged or
   not observed. A candidate selection that switches language settles as the
@@ -393,16 +395,18 @@ The shared suggestion record schema extends to record, for each suggested candid
   is recorded as unknown.
 
 The extension is versioned and pinned in the one shared schema fixture. Record
-v1 stays valid and unchanged; new readers accept v1 and v2 records, while an old
-reader fails closed on a v2 record rather than misreading it. The record version
-versions the slot contents inside the existing ring layout. C and Kotlin writers,
-the Python schema/reader and the fixture are updated together.
+v1 stays valid and unchanged; new readers accept v1 and v2 records (including
+mixed v1/v2 rings, reporting each record's confidence under its own formula
+version without mixing formulas), while an old reader fails closed on a v2
+record rather than misreading it. The record version versions the slot contents
+inside the existing ring layout. C and Kotlin writers, the Python
+schema/reader and the fixture are updated together.
 
 The security, capacity, adaptivity and ownership rules above are unchanged: the
 record lives in the application's private directory, is opt-in with a reset
 path, is never uploaded or exported, stores no raw text (per-installation keyed
 hashes only), stays a fixed-size bounded ring ingested into model state and then
 dropped, and suppresses recording in secure fields; secure fields also suppress
-learned-word additions, and the person-owned user dictionary has its own reset
+user-word additions, and the person-owned user dictionary has its own reset
 separate from the FE25 suggestion-record reset. Calibration and adaptive updates
 may use the new dimensions, but reports remain counts-only.
