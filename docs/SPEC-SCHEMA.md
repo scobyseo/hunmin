@@ -308,19 +308,51 @@ directory with its own `LICENSE.md` and `meta.json` (FE14). AI Hub-derived data
 follows the maintainer ruling of 2026-12-21: derived counts/forms may be
 committed and packaged with source attribution, raw originals are not
 redistributed, committed or packaged. Any CC-BY-SA-derived table (for example
-from `data/krdict/`) stays attributed and isolated with its ShareAlike terms
-recorded; no raw corpora, sentences, per-source token lists or personal text
-belong in the directory.
+from `libhunmin/data/krdict/`) stays attributed and isolated with its
+ShareAlike terms recorded; no raw corpora, sentences, per-source token lists or
+personal text belong in the directory.
+
+**Admissible sources and exclusions for the first recognition artefact.**
+Every source used is recorded with a logical source identifier and its input
+SHA-256 in `meta.json` and attributed with its terms in `LICENSE.md`; raw
+inputs stay outside the repository and packages.
+
+- Korean: the existing committed candidate lexicon (sources and terms in
+  `docs/IMPLEMENTATION-456.md` / `meta.json`); `kfreq-particles` and
+  `kfreq-endings` forms (National Institute of Korean Language, 국립국어원,
+  2003 usage-frequency survey, KOGL Type 1 attribution); and stem-class /
+  part-of-speech data derived from the public `krdict` dump of the National
+  Institute of Korean Language Korean Basic Dictionary (CC-BY-SA 2.0 KR), with
+  attribution and ShareAlike terms recorded in the candidate artifact's
+  `LICENSE.md`/`meta.json`. Krdict-derived Hangul word forms and their classes
+  are part of `recognize-ko.bin`; no krdict XML or raw dictionary dump is
+  committed.
+- Latin command vocabulary and Latin source counts: tldr-pages content
+  (CC-BY 4.0, scripts MIT); `mathiasbynens/dotfiles` (MIT); Python
+  documentation module index (PSF License 2; examples 0BSD); Rust standard
+  library documentation (Apache-2.0 OR MIT); `psf/requests` (Apache-2.0);
+  `pallets/flask` (BSD-3-Clause). Excluded from the first artefact: AI Hub 119
+  mixed-English list;
+  man-pages 6.20 (mixed per-page terms, not audited per token); the Stack
+  Exchange sample (CC BY-SA 4.0 mixed vintage, not needed for the command
+  source); KLDP, package metadata, OpenJDK and Wikimedia edit histories as in
+  `docs/INTENT-RANKING.md` §3.1.
+- `modes/en-US.json` remains the English dictionary membership source;
+  `opencode` is not in it and is recognised by the data-declared compound rule
+  from `open` + `code` (both dictionary forms); `quit`, `hello`, `open` and
+  `code` are in it. `/quit` is recognised as a command form by the
+  data-declared `/` prefix rule (source kind `command`); no specific word is
+  hardcoded in engine code.
 
 Additional files under `libhunmin/data/candidate/`:
 
 | file | format and checks |
 |---|---|
-| `recognize-rules.json` | `schema: hunmin.candidate-recognize-rules/1`; data-driven recognition rules: Latin word/command token shapes, the symbol-prefix list for command forms (initial `/`), compound/composition bounds (minimum part length, maximum parts, maximum length), and Korean ending/particle composition attachment classes plus allomorph/phonological rules. All bounds finite and non-negative, required groups present, no word list hardcoded in engine code; a newer schema fails closed |
-| `recognize-latin.bin` | magic/version; header counts; sorted/unique lowercase ASCII Latin forms within the declared word/command shapes, with positive counts and source/class tags (`word`, `command`, symbol-prefixed form class data); derived from public sources only; used together with `modes/en-US.json`, the user dictionary and learned words; no raw corpus text |
-| `recognize-ko.bin` | magic/version; header counts; sorted/unique NFC Hangul ending/particle and stem-class composition entries with attachment classes and positive counts/rules; derived from public sources; the Korean lexical body remains `lexicon.bin`; no raw corpus text |
-| `meta.json`, `LICENSE.md` | updated by the same builder run: `meta.json` records each new file's schema/model version, source inputs and hashes, method, counts, exclusions, licences/attribution and what the artefact does not represent; `LICENSE.md` carries every source's attribution and terms; previous required groups remain |
-| `ranking.json` | candidate ranking profiles gain the candidate language/source-kind dimensions (same-language Hangul/Latin, opposite-language, command, compound, ending-composition) so weights, bounds and guards are data; every served `(surface, layout, script, kind)` has finite weights and in-range bounds. Versioned schema; older profiles are rejected or explicitly migrated, never reinterpreted |
+| `recognize-rules.json` | `schema: hunmin.candidate-recognize-rules/1`; data-driven recognition rules: Latin word/command token shapes, the symbol-prefix list for command forms (initial `/`) and its allowed suffix classes/minimum length, compound/composition bounds (minimum part length, maximum parts, maximum length), and Korean ending/particle composition attachment classes plus generic allomorph/phonological condition ids and bounds. All bounds finite and non-negative, required groups present, condition ids in the declared vocabulary, no word list hardcoded in engine code; a newer schema fails closed |
+| `recognize-latin.bin` | magic/version; header counts and size caps; sorted/unique lowercase ASCII Latin forms within the declared word/command shapes, with positive counts and source/class tags (`word`, `command`, symbol-prefixed form class data); derived from the admissible sources above; used together with `modes/en-US.json`, the user dictionary and learned words; no raw corpus text |
+| `recognize-ko.bin` | magic/version; header counts and size caps; sorted/unique NFC Hangul entries: (a) ending/particle forms with attachment classes and counts; (b) stem-class/part-of-speech and derived Korean word-form table with classes (from `krdict`/public sources); derived from the admissible sources above; the frequency/context lexical body remains `lexicon.bin`, and words only in this table are recognition forms unless the candidate pool also carries a frequency row; no raw corpus text |
+| `meta.json`, `LICENSE.md` | updated by the builder run: `meta.json` records each new file's schema/model version, **logical source identifiers + SHA-256 hashes** for every input (never machine-local absolute paths), method, counts, exclusions, licences/attribution and what the artefact does not represent; `LICENSE.md` carries every source's attribution and terms; previous required groups remain. The schema rejects machine-local paths (`[A-Za-z]:[\\/]`, `/Users/`, `/home/`, backslash paths) in provenance; the existing committed candidate artifact's machine-local path fields are corrected only by regenerating through its builder (never hand-edited) before that check gates it |
+| `ranking.json` | candidate ranking profiles gain the candidate language/source-kind dimensions (same-language Hangul/Latin, opposite-language, command, compound, ending-composition) plus source weights and no-context frequency backoff values so weights, bounds and guards are data; every served `(surface, layout, script, kind)` has finite weights and in-range bounds. Versioned schema; older profiles are rejected or explicitly migrated, never reinterpreted. Context/compute features for sources without Korean M1 counts use the data-declared neutral backoff; personal provider overlays apply only to candidates carrying a public Korean lexicon word id |
 | `error-*.json` | error models may carry versioned Latin reading-edit class parameters for opposite-language/command candidates; existing per-surface/layout Korean key models remain valid and doctor-checked |
 
 Rules that apply to all recognition data:
@@ -330,20 +362,30 @@ Rules that apply to all recognition data:
   rules, never hardcoded strings in engine code. Loading is through the same
   data-dir discovery as the other tables; missing, malformed or newer data
   fails closed, with that source contributing no recognition.
-- **Autoswitch data gate.** ReqMode13's B3 gate is extended to require the
-  required recognition sources (English dictionary, Korean lexicon and
-  composition data, Latin/command/compound rules) to be present and parseable
-  before autoswitch can be enabled; absent data leaves autoswitch off and
-  judgement abstaining, never "everything is recognized".
+- **Autoswitch data gate and install components.** ReqMode13's B3 gate requires
+  both the separate English dictionary component (`modes/en-US.json`, the
+  unrelated package `hunmin-en-us`) and the recognition files in the candidate
+  data component (`hunmin-data`: `lexicon.bin`, `recognize-rules.json`,
+  `recognize-latin.bin`, `recognize-ko.bin`) to be present and minimally valid.
+  A missing or broken component leaves autoswitch off and judgement abstaining
+  (never "everything is recognized") and reports which component is missing to
+  the settings surfaces; no package dependency between the components is added.
+  The combined presence/status answer is cached once per context (a context
+  rebuild sees a newly installed package, as before).
 - **User dictionary and learned words are outside the data directories.** The
   person-owned plain-text user dictionary remains outside `libhunmin/data/`
-  and packages (one entry per line, blank lines and UTF-8 BOM tolerated, `#`
-  comments; Hangul, Latin and command-form entries), is never committed and
-  the engine never writes to it. Learned forms live only in the person's own
-  store; FE25 records keep keyed hashes only.
+  and packages: UTF-8, one entry per line, trailing ASCII spaces trimmed, blank
+  lines and UTF-8 BOM tolerated, `#` starts a comment, Hangul/Latin/command-form
+  entries; lines outside the declared forms are skipped with a warning. The
+  frontend store owns persistence and writes explicitly added or learned entries
+  through the person's opt-in add/learn path; the engine only reads it and never
+  writes it; reset/delete is a separate user-dictionary operation, not the FE25
+  record reset. Learned forms live only in this person-owned store; FE25 records
+  and personal state keep keyed hashes/counts only.
 - **Doctor gate.** The data doctor extends its candidate checks to validate
   the new files mechanically (schemas/versions, required provenance/licence
-  fields, shapes, sort/unique, bounds/ranges, counts, cross-file references and
+  fields, logical source ids and hashes, no machine-local paths, shapes,
+  sort/unique, bounds/ranges, counts, size caps, cross-file references and
   absence of raw-text fields), so `schema-contract` gates committed data. The
   validation stays bounded (header/shape/fixture checks, not full inference or
   corpus replay).

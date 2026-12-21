@@ -70,16 +70,11 @@ The maintainer's earlier recorded position (`SPEC-MODES.md` ReqMode3, now
 requirement-only) is superseded for design; the rule — one state,
 `hunmin_ic_set_option(autoswitch)`, no per-frontend settings store — is unaffected.
 
-*Amended 2026-12-21 (#482):* ReqMode8's validity source is the shared
-word-recognition model (Korean lexicon plus ending/particle composition; English
-dictionary, Linux command vocabulary, symbol-prefixed/compound/user words on the
-Latin side), and the same model feeds FE24's candidate generation, including
-opposite-language and command candidates. The engine owns recognition, candidate
-generation/ranking and selection-key precedence; each frontend presents the
-candidate surface, performs the mode change the engine's judgement or candidate
-choice asks for, and writes FE25 records. Requirement text is
-`docs/SPEC-MODES.md` §ReqMode8, `docs/SPEC-FRONTEND.md` §FE24/§FE25,
-`docs/SPEC-SCHEMA.md` §Shared recognition data; mechanism is
+*Amended 2026-12-21 (#482):* ReqMode8's validity source and FE24's candidate
+source are one engine-owned shared word-recognition model, with data contract in
+`docs/SPEC-SCHEMA.md` §Shared recognition data. Requirement text lives only in
+`docs/SPEC-MODES.md` §ReqMode8, `docs/SPEC-FRONTEND.md` §FE24/§FE25 and
+`docs/SPEC-ANDROID-KEYPAD.md` §KP27; mechanism and design-review record live in
 `docs/DESIGN-AUTOSWITCH-CANDIDATES.md`.
 
 ## 4. Data vs code
@@ -102,7 +97,7 @@ choice asks for, and writes FE25 records. Requirement text is
 | fcitx5 addon lifecycle | `HunminAdapter`, `HunminState` | `hunminadapter.cpp#HunminAdapter` owns the adapter; `HunminState::keyEvent` feeds the layer and `HunminState::applyJudgement` performs the mode change the engine's judgement asks for |
 | Cross-frontend equivalence | `docs/DESIGN-FRONTEND.md` | same key sequence → same commit/preedit/consumed; TSF interim and native agree |
 | Shared candidate model (FE24) | `hunmin_buffered_preedit_candidate_prepare/refresh/choose`, `hunmin_buffered_preedit_classify` | engine owns key sequences, edit search, ranking, guards and replacement span; `candidate.c` reads layout/surface data generically (no layout branch), `docs/DESIGN-CANDIDATE-MODEL.md` holds the design; 2026-12-21 (#482) extends it with cross-script/command candidates and the 1/2 selection trial (`docs/DESIGN-AUTOSWITCH-CANDIDATES.md`) |
-| Shared word recognition (ReqMode8, FE24) | declared per `docs/DESIGN-AUTOSWITCH-CANDIDATES.md` | ctx-cached recognition data loaded through `hm_data_dirs`, per-source fail-closed; supplies both reading validities and candidate pools; data contract in `docs/SPEC-SCHEMA.md` §Shared recognition data; no per-layout code |
+| Shared word recognition (ReqMode8, FE24) | symbols per `docs/DESIGN-AUTOSWITCH-CANDIDATES.md` | ctx-cached recognition data loaded through `hm_data_dirs`, per-source fail-closed; mechanism and data contract pointers in `docs/DESIGN-AUTOSWITCH-CANDIDATES.md` / `docs/SPEC-SCHEMA.md` §Shared recognition data; no per-layout code |
 
 ## 6. Version / ABI policy
 

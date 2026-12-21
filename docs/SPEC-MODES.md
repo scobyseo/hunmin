@@ -13,11 +13,12 @@ removed on 2026-11-08; they described a definition the ruling replaced.
 **2026-12-21 (issue #482):** ReqMode8's validity source is amended below. The
 Korean reading is recognized through the shared word-recognition model (Korean
 lexicon plus Korean ending/particle composition), not by a structural syllable
-test, and the same model supplies the Latin reading's sources. The one-sided
-switch formula is unchanged; when both or neither reading is recognized the
-current mode is kept and the candidate window presents plausible alternatives
-(no silent change), and choosing an opposite-language candidate commits that
-text and switches input mode to that language.
+test except the explicit 옛한글 layout carve-out in §ReqMode8, and the same model
+supplies the Latin reading's sources. The one-sided switch formula is unchanged;
+when both or neither reading is recognized the current mode is kept and the
+candidate window presents plausible alternatives (no silent change), and choosing
+an opposite-language candidate commits that text and switches input mode to that
+language.
 
 This document contains **requirements only**. How to measure the judgement, and
 the corpus terms a measurement must respect, are in
@@ -681,21 +682,29 @@ both valid / both invalid                          -> commit in the current mode
 ```
 
 - **One shared recognition supplies both readings.** The recognition sources
-  are the same ones that generate candidate expressions for the candidate model
+  are the same ones that supply candidate expressions for the candidate model
   (`docs/SPEC-FRONTEND.md` §FE24). A Latin reading is recognized through the
   English dictionary (`en_US` plus the user dictionary), Linux command-line
   vocabulary, symbol-prefixed command forms such as `/quit`, compound/composed
-  forms such as `opencode` derived from recognized parts or added/learned words,
-  and added/learned words. A Korean reading is recognized through the Korean
-  lexicon and Korean ending/particle (josa/eomi) composition; a well-formed
-  syllable string alone is no longer valid Korean recognition.
+  forms such as `opencode` derived from recognized parts, and added/learned
+  words present in the person-owned user dictionary/learned word store. A Korean
+  reading is recognized through the Korean lexicon and Korean ending/particle
+  (josa/eomi) composition; a well-formed syllable string alone is not sufficient
+  for a modern Korean reading.
+- **Added/learned words and personal state.** Added/learned words are recognized
+  when present in the person-owned user dictionary/learned word store, which is
+  outside the repository and packages: the person's frontend store writes it
+  through the explicit/opt-in add/learn path, the engine only reads it, and its
+  reset/delete is separate from the FE25 suggestion-record reset. The bounded
+  personal state of FE25 is an overlay for words already present in public or
+  user data (personal frequency, recency and confidence calibration); its hashed
+  records store no raw text and do not make an unknown raw word valid.
 - **Data, not code lists.** Recognition sources and composition rules are data
   with recorded provenance and licence terms; the data contract validates them
   (`docs/SPEC-SCHEMA.md` §Shared recognition data). Specific words such as
-  `opencode` or `/quit` are not hardcoded in engine code. Added/learned words
-  come from the person-owned user dictionary and bounded personal state
-  (FE25/§FE24); missing or unreadable data fails closed, and autoswitch is not
-  enabled where required recognition data is absent (ReqMode13's data gate).
+  `opencode` or `/quit` are not hardcoded in engine code. Missing or unreadable
+  data fails closed, and autoswitch is not enabled where required recognition
+  data is absent (ReqMode13's data gate).
 - **Both valid or both invalid is not silent replacement.** The current mode is
   kept as typed; the candidate window presents the plausible expressions
   (including opposite-language and typo-corrected candidates) with confidence
@@ -707,12 +716,18 @@ both valid / both invalid                          -> commit in the current mode
   language leaves the mode unchanged. The new mode applies from the next key
   onward (ReqMode10) and is the engine's judgement performed by the frontend
   (ReqMode3).
+- **옛한글 carve-out (explicit).** On a layout whose load-time `old_hangul`
+  capability is true, a reading that contains a jamo outside the modern
+  19/21/28 sets keeps the existing widened structural rule
+  (`hunmin_hangul_valid_old`) as its Korean validity definition — the 2026-11-01
+  옛한글 option, preserved. Modern readings on every layout and readings on a
+  layout without `old_hangul` use lexical/ending recognition only; no other
+  structural-syllable validity remains.
 - **Unchanged guards and conditions.** ReqMode7's symmetric rule, ReqMode9's
   three-key guard, ReqMode10's non-retroactivity, ReqMode13's engine-owned
-  on/off state and data gate, and ReqMode14's off identity remain in force. The
-  옛한글 widened shape rule for layouts that emit archaic jamo remains a
-  layout-derived option; its interaction with lexical recognition is designed
-  in `docs/DESIGN-AUTOSWITCH-CANDIDATES.md`.
+  on/off state and data gate, and ReqMode14's off identity remain in force.
+  Existing secure-field/editor-hint rules suppress autoswitch recognition,
+  judgement and learning in secure fields.
 - **What remains issue #308's ruling:** the final candidate display/selection
   policy (final shown count, thresholds, margin, selection keys beyond the
   recorded trial). The trial defaults in FE24 are not a #308 ruling.

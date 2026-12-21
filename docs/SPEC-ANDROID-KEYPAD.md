@@ -1009,14 +1009,13 @@ threshold and the selecting key remain #308's open ruling. The model answers wit
 per-keystroke latency budget measured on the device, and its size and memory are
 measured.
 
-**2026-12-21 amendment (issue #482):** The FE24/FE25 amendment in
-`docs/SPEC-FRONTEND.md` §FE24/§FE25 applies to this keypad presentation:
-cross-script/command candidates from the shared recognition model, default
-display of plausible candidates with per-candidate relative/provisional
-confidence, trial default at most two shown candidates, and the selection trial
-— tap/click remains; hardware digit keys `1` and `2` select the displayed
-candidates while the window is open, and when the window is closed digits keep
-their normal typing/boundary behaviour. Selecting an opposite-language
-candidate commits it and follows ReqMode8's mode rule. The final shown count,
-threshold and selecting-key policy remain issue #308's ruling, and the trial
-defaults are not a #308 ruling.
+**2026-12-21 amendment (issue #482):** The FE24/FE25 requirements in
+`docs/SPEC-FRONTEND.md` §FE24/§FE25 apply to this keypad presentation. On the
+Android on-screen keypad the candidate strip stays on the Hangul TEXT page
+(no English-page strip; the Latin-mode candidate window is out of scope), with
+the existing symbol/numeric/secure/Hanja hidden rules. Tap/click remains the
+selection gesture, with the FE24 trial allowing hardware digit keys `1` and `2`
+while the window is open and leaving closed-window digit behaviour unchanged.
+Selecting an opposite-language candidate follows ReqMode8's mode rule; the
+mode toggle origin/toast and the FE25 v2 record fields are recorded in
+`docs/SPEC-ANDROID-KEYPAD.md` §KP19 and `docs/SPEC-FRONTEND.md` §FE25.
