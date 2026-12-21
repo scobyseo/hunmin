@@ -16,9 +16,16 @@
 #include "inputscope.h" /* GUID_PROP_INPUTSCOPE -> the shared EditorHint */
 #include "utf.h" /* HunminUtf8ToWide: the layer speaks UTF-8 */
 
+#include <cstdio>
+#include <cstring>
+#include <cwchar>
 #include <string>
 #ifdef HUNMIN_SUGGESTION_RECORD
+extern "C" {
+#include "../../common/session/hunmin_session.h"
+#include "../../common/suggestion/suggestion.h"
 #include "../../common/suggestion/suggestion_hook.h"
+}
 #endif
 
 #ifdef HUNMIN_TRACE
@@ -70,8 +77,20 @@ bool CTextService::HasEditContextFocus(ITfContext *pic) {
 }
 
 void CTextService::DiscardInFlightWord() {
-    if (cand_)
+#ifdef HUNMIN_SUGGESTION_RECORD
+    LatencyAbandonPending();
+#endif
+    /* FE24: cancel a queued interim candidate drain before it can replace the
+     * old span after focus loss; the refusal callback settles UNKNOWN. */
+    if (delivery_)
+        delivery_->CancelPendingCandidateDrain();
+    /* FE24/FE25: settle pending suggestion rounds explicitly UNKNOWN (preserve
+     * sd) and hide the suggestion BEFORE ending the composition and resetting
+     * the layer, so no stale choice survives. */
+    if (cand_) {
+        cand_->SettlePendingUnknown();
         cand_->Close();
+    }
     ITfContext *ctx = compCtx_ ? compCtx_ : lastCtx_;
     if (composition_ && ctx)
         CompositionEnd(ctx, L"");
@@ -136,6 +155,17 @@ static const char *EnglishPassthroughChar(uint32_t base, unsigned int mods, char
 #endif /* HUNMIN_TRACE */
 
 STDMETHODIMP CTextService::OnTestKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lParam, BOOL *pfEat) {
+#ifdef HUNMIN_SUGGESTION_RECORD
+    LatencyBeginTestKey();
+#endif
+    const HRESULT hr = OnTestKeyDownImpl(pic, wParam, lParam, pfEat);
+#ifdef HUNMIN_SUGGESTION_RECORD
+    LatencyEndTestKey(wParam, pfEat ? *pfEat : FALSE);
+#endif
+    return hr;
+}
+
+STDMETHODIMP CTextService::OnTestKeyDownImpl(ITfContext *pic, WPARAM wParam, LPARAM lParam, BOOL *pfEat) {
     (void)lParam;
     /* The previous key's deferred doc write runs before this key is
      * classified - a keystroke storm must not reorder the doc writes
@@ -200,8 +230,27 @@ STDMETHODIMP CTextService::OnTestKeyDown(ITfContext *pic, WPARAM wParam, LPARAM 
         /* An open window answers the toggle without a lookup: a live
          * conversion must not be reset by the test phase before the down
          * phase cancels it (issue #303). */
+        /* Hanja hit while a suggestion is visible: close and settle the
+         * suggestion dismissed (typed word unchanged) before the lookup. On a
+         * Hanja miss the suggestion stays closed/settled, no suspend is left,
+         * and the key passes uneaten (zero-candidate rule). */
+        if (cand_->SuggestActive())
+            cand_->DismissForHanja(pic);
         bool fallback = false, reverse = false;
         eat = cand_->Active() || cand_->ListCount(pic, &fallback, &reverse) > 0 ? TRUE : FALSE;
+    } else if (preedit_ && cand_->SuggestActive() && ClassifyFe24Key(wParam, true) == HUNMIN_KEY_CANDIDATE_SELECT) {
+        /* FE24 configured selection key while the FE24 list is current. */
+        eat = TRUE;
+    } else if (preedit_ && cand_->SuggestActive() && ClassifyFe24Key(wParam, true) == HUNMIN_KEY_CANDIDATE) {
+        /* FE24 owns the surface and the classifier answered CANDIDATE for a
+         * navigation/list key: TSF does not consume it; close/settle the
+         * suggestion and obey the reclassified (candidates_open=0) answer. */
+        std::string fw;
+        const bool have = CaptureTypedWordPrecomposed(&fw);
+        cand_->CloseSuggestionBeforeReclassify(fw, have);
+        if (IsKeyOfPassage(wParam))
+            BoundaryFlush(pic);
+        eat = FALSE;
     } else if (!hangulMode_ && !AutoswitchOn())
         /* The English passthrough (ruled 2026-11-02: with autoswitch ON the
          * engine keeps the keys so ReqMode8's MODES-symmetric-rule line can answer Hangul). Both key
@@ -286,6 +335,17 @@ STDMETHODIMP CTextService::OnTestKeyDown(ITfContext *pic, WPARAM wParam, LPARAM 
 }
 
 STDMETHODIMP CTextService::OnKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lParam, BOOL *pfEat) {
+#ifdef HUNMIN_SUGGESTION_RECORD
+    LatencyBeginDownKey();
+#endif
+    const HRESULT hr = OnKeyDownImpl(pic, wParam, lParam, pfEat);
+#ifdef HUNMIN_SUGGESTION_RECORD
+    LatencyEndDownKey();
+#endif
+    return hr;
+}
+
+STDMETHODIMP CTextService::OnKeyDownImpl(ITfContext *pic, WPARAM wParam, LPARAM lParam, BOOL *pfEat) {
     /* Same entry flush as the test phase: whichever callback the host
      * reaches first settles the previous key's doc write. */
     FlushPendingDocWrites();
@@ -348,6 +408,35 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lPar
         cand_->Toggle(pic, (unsigned long)wParam, pfEat);
         return S_OK;
     }
+    /* FE21/FE24 precedence (design §2.2): while Hanja is active its
+     * ListKey/EatsListKey routing precedes the shared classifier in BOTH
+     * phases - Hanja digits/arrows/pages/Enter/Esc go to ListKey and are never
+     * fed to the engine; candidate_select_key cannot fire while suspended. */
+    if (cand_->Active() && cand_->ListKey(pic, (unsigned long)wParam, pfEat))
+        return S_OK;
+    /* FE24 shared classifier: HUNMIN_KEY_CANDIDATE_SELECT chooses row 0 (or the
+     * clicked row); a stale choose (0) hides presentation without select/settle
+     * and reclassifies with candidates_open=0. A FE24-only surface's navigation
+     * key (CANDIDATE) closes/settles the suggestion and is reclassified too. */
+    if (preedit_) {
+        hunmin_key_action act = ClassifyFe24Key(wParam, cand_->SuggestActive() || cand_->Active());
+        if (act == HUNMIN_KEY_CANDIDATE_SELECT && cand_->SuggestActive()) {
+            if (cand_->ChooseSuggestion(pic, 0)) {
+                if (pfEat)
+                    *pfEat = TRUE;
+                return S_OK;
+            }
+            /* stale choose: presentation hidden; obey reclassified answer. */
+            act = ClassifyFe24Key(wParam, false);
+        }
+        if (act == HUNMIN_KEY_CANDIDATE && cand_->SuggestActive()) {
+            std::string fw;
+            const bool have = CaptureTypedWordPrecomposed(&fw);
+            cand_->CloseSuggestionBeforeReclassify(fw, have);
+            act = ClassifyFe24Key(wParam, false);
+        }
+        (void)act;
+    }
     /* The English passthrough, ruled 2026-11-02: "autoswitch ON stops English
      * passthrough to support eng -> han support". With the switch on the engine
      * keeps seeing the keys in Latin mode too, so ReqMode8's MODES-symmetric-rule line can judge a word
@@ -384,8 +473,6 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lPar
 #endif
         return S_OK; // passthrough English
     }
-    if (cand_->Active() && cand_->ListKey(pic, (unsigned long)wParam, pfEat))
-        return S_OK;
     if (IsKeyOfPassage(wParam)) {
         DrainAndPass(pic, wParam, pfEat, "edit key");
         return S_OK;
@@ -412,9 +499,22 @@ bool CTextService::HintBypass(ITfContext *pic) {
         return false;
     }
 #ifdef HUNMIN_SUGGESTION_RECORD
-    /* FE25 secure-field suppression (TSF password InputScopes, TSF19). */
+    LatencyAbandonPending();
+#endif
+    /* FE24/FE25: a queued interim candidate drain must not land in a field
+     * that just became secure; cancel it before the hook settles UNKNOWN. */
+    if (delivery_)
+        delivery_->CancelPendingCandidateDrain();
+#ifdef HUNMIN_SUGGESTION_RECORD
+    /* FE25 secure-field suppression (TSF password InputScopes, TSF19): the
+     * hook settles pending rounds UNKNOWN (preserving sd) and suppresses
+     * before TSF hides presentation. */
     hunmin_suggestion_frontend_set_secure(1);
 #endif
+    /* Hide/close the suggestion presentation WITHOUT re-settling or
+     * overwriting the record the hook just settled. */
+    if (cand_)
+        cand_->HideSuggestionAfterExternalSettle();
     PurgeHintComposition(pic);
     hunmin_logger.log(" editor hint=%d -> pass through, no composition/judgement\n", (int)editorHint_);
     return true;
@@ -434,21 +534,44 @@ void CTextService::PurgeHintComposition(ITfContext *pic) {
     ComposeReset();
 }
 
-/* The notes about CLIENT text (hostFusedCopy_, hostInsertPending_) describe a
- * document. When the key context changes, the old document is behind us. The
- * pending insert note never crosses (the paste or passthrough happened there);
- * the fused copy note crosses only within ONE document manager - a second
- * view of the same document continues the word, another document drops it,
- * because the word is committed text the old document already holds and must
- * not be re-adopted (it rewrote text the new document merely matched) or
- * re-delivered (it would land twice). FE23 is the requirement; issue #401
- * measured both shapes. */
-void CTextService::SettleOldDocumentNotes(ITfContext *pic) {
-    if (!lastCtx_ || lastCtx_ == pic)
+/* FE24/FE25 whole typed word snapshot: the NFD accessor copied with the
+ * caller-owned copy API, then precomposed exactly once. True when the layer
+ * could be read; *out may be empty (an observed empty word). */
+bool CTextService::CaptureTypedWordPrecomposed(std::string *out) {
+    out->clear();
+    if (!preedit_)
+        return false;
+    const int need = hunmin_buffered_preedit_candidate_typed_word_copy(preedit_, nullptr, 0);
+    if (need <= 0)
+        return true;
+    std::string buf((size_t)need, '\0');
+    const int copied = hunmin_buffered_preedit_candidate_typed_word_copy(preedit_, &buf[0], (size_t)need);
+    if (copied < 0)
+        return false;
+    buf.resize((size_t)copied);
+    *out = HunminPrecompose(buf.c_str());
+    return true;
+}
+
+/* FE23 + FE24/FE25: settle and transition the key/document context.
+ *
+ * Ordering (design §3.3): compute oldDoc/newDoc first, capture the whole typed
+ * word and settle any pending suggestion round BEFORE detaching/clearing; on a
+ * different document manager end the old composition with context-ring
+ * insertion suppressed (DetachCompositionForDocumentChange, never commit_word
+ * first), then clear the context ring AFTER the detach and reset the old
+ * layer word (also for the interim/no-composition case). A same-document view
+ * keeps the context ring and the fused-copy note and closes only the
+ * suggestion. */
+void CTextService::ApplyContextChange(ITfContext *pic) {
+    if (lastCtx_ == pic)
         return;
-    hostInsertPending_ = false;
-    if (hostFusedCopy_.empty())
+    if (!lastCtx_) {
+        lastCtx_ = pic;
+        if (lastCtx_)
+            lastCtx_->AddRef();
         return;
+    }
     ITfDocumentMgr *oldDoc = nullptr;
     ITfDocumentMgr *newDoc = nullptr;
     lastCtx_->GetDocumentMgr(&oldDoc);
@@ -459,25 +582,45 @@ void CTextService::SettleOldDocumentNotes(ITfContext *pic) {
         oldDoc->Release();
     if (newDoc)
         newDoc->Release();
-    if (sameDocument)
-        return; /* another context of the same document: still ours to re-adopt */
-    hunmin_logger.log(" context switch: dropping the fused copy note (%zu chars)\n", hostFusedCopy_.size());
-    hostFusedCopy_.clear();
-    ComposeReset();
-}
 
-void CTextService::TrackKeyContext(ITfContext *pic) {
-    if (lastCtx_ == pic)
-        return;
-    SettleOldDocumentNotes(pic);
-    if (lastCtx_)
-        lastCtx_->Release();
+#ifdef HUNMIN_SUGGESTION_RECORD
+    LatencyAbandonPending();
+#endif
+    /* FE24: a context switch invalidates any queued interim candidate drain;
+     * its refusal callback settles the selected round UNKNOWN before the
+     * context settlement below. */
+    if (delivery_)
+        delivery_->CancelPendingCandidateDrain();
+    std::string finalWord;
+    const bool have = CaptureTypedWordPrecomposed(&finalWord);
+    if (cand_)
+        cand_->OnContextChange(finalWord, have && !finalWord.empty());
+    hostInsertPending_ = false;
+    if (!sameDocument) {
+        if (!hostFusedCopy_.empty())
+            hunmin_logger.log(" context switch: dropping the fused copy note (%zu chars)\n", hostFusedCopy_.size());
+        hostFusedCopy_.clear();
+        DetachCompositionForDocumentChange();
+        if (preedit_) {
+            hunmin_buffered_preedit_candidate_context_clear(preedit_);
+            hunmin_buffered_preedit_reset(preedit_);
+        }
+    } else {
+        /* another context of the same document: keep the ring and the
+         * fused-copy note; detach the old composition if it belongs to the old
+         * context without ComposeReset wiping the ring (FE23). */
+        if (composition_ && compCtx_ && compCtx_ != pic)
+            DetachCompositionPreservingContext();
+    }
+    lastCtx_->Release();
     lastCtx_ = pic;
     if (lastCtx_)
         lastCtx_->AddRef();
-    if (composition_ && compCtx_ && compCtx_ != pic)
-        DetachComposition();
 }
+
+void CTextService::SettleOldDocumentNotes(ITfContext *pic) { ApplyContextChange(pic); }
+
+void CTextService::TrackKeyContext(ITfContext *pic) { ApplyContextChange(pic); }
 
 bool CTextService::IsModeToggle(WPARAM wParam) {
     return hunmin_tsf_keybindings_match(toggleKeys_.data(), (int)toggleKeys_.size(), (unsigned)wParam, hunmin_tsf_keymods_from_state()) != FALSE;
@@ -670,6 +813,210 @@ void CTextService::DrainAndPass(ITfContext *pic, WPARAM wParam, BOOL *pfEat, con
  * used to carry is the engine's own map (schema_loader.c BASE/SHIFTED), selected
  * in the engine by the Shift bit that travels beside the base
  * (DESIGN-FRONTEND.md Part B A3'). */
+#ifdef HUNMIN_SUGGESTION_RECORD
+static uint64_t LatSessionUs() { return hunmin_session_now_us(nullptr); }
+
+void CTextService::LatencyBeginTestKey() {
+    /* A previous key whose OnKeyDown never arrived leaves no pending line. */
+    if (!latPendingDrain_)
+        latPendingDrain_ = false;
+    latInKey_ = true;
+    latAwaitDown_ = false;
+    latTestEmitted_ = false;
+    latSkipEmit_ = false;
+    latKeyStartUs_ = LatSessionUs();
+    latKeyRefreshUs_ = 0;
+    latKeyRecordUs_ = 0;
+}
+
+void CTextService::LatencyEndTestKey(WPARAM wParam, BOOL eat) {
+    if (!latInKey_)
+        return;
+    /* A test-phase boundary (passage key) or declined-feed path completed the
+     * key's work here; if the host also calls OnKeyDown, the once-per-key guard
+     * (latTestEmitted_) stops a second line. */
+    const bool handledHere = (testDeclinedKey_ == wParam && wParam != 0) ||
+                             (IsKeyOfPassage(wParam) && !eat);
+    if (handledHere) {
+        const uint64_t now = LatSessionUs();
+        LatencyEmit(now >= latKeyStartUs_ ? now - latKeyStartUs_ : 0, 0, 0);
+        latTestEmitted_ = true;
+        latAwaitDown_ = false;
+        latInKey_ = false;
+    } else {
+        latAwaitDown_ = true;
+        latInKey_ = false;
+    }
+}
+
+void CTextService::LatencyBeginDownKey() {
+    if (latTestEmitted_) {
+        latSkipEmit_ = true;
+        latTestEmitted_ = false;
+        latInKey_ = false;
+        return;
+    }
+    latSkipEmit_ = false;
+    if (!latAwaitDown_) {
+        latKeyStartUs_ = LatSessionUs();
+        latKeyRefreshUs_ = 0;
+        latKeyRecordUs_ = 0;
+    }
+    latAwaitDown_ = false;
+    latInKey_ = true;
+}
+
+void CTextService::LatencyNoteDeliverySettled() {
+    latKeyRefreshUs_ = cand_ ? cand_->LastRefreshUs() : 0;
+    latKeyRecordUs_ = cand_ ? cand_->LastRecordUs() : 0;
+    if (latPendingDrain_)
+        LatencyCompleteAfterDrain();
+}
+
+void CTextService::LatencyCompleteAfterDrain() {
+    if (!latPendingDrain_)
+        return;
+    latPendingDrain_ = false;
+    const uint64_t now = LatSessionUs();
+    const uint64_t handlerUs = latPendingHandlerEndUs_ >= latPendingStartUs_ ? latPendingHandlerEndUs_ - latPendingStartUs_ : 0;
+    const uint64_t drainUs = now >= latPendingHandlerEndUs_ ? now - latPendingHandlerEndUs_ : 0;
+    LatencyEmit(handlerUs, drainUs, 0);
+    latKeyRefreshUs_ = 0;
+    latKeyRecordUs_ = 0;
+}
+
+void CTextService::LatencyAbandonPending() {
+    if (!latPendingDrain_)
+        return;
+    latPendingDrain_ = false;
+    const uint64_t now = LatSessionUs();
+    const uint64_t handlerUs = latPendingHandlerEndUs_ >= latPendingStartUs_ ? latPendingHandlerEndUs_ - latPendingStartUs_ : 0;
+    const uint64_t drainUs = now >= latPendingHandlerEndUs_ ? now - latPendingHandlerEndUs_ : 0;
+    LatencyEmit(handlerUs, drainUs, 1);
+    latKeyRefreshUs_ = 0;
+    latKeyRecordUs_ = 0;
+}
+
+void CTextService::LatencyEndDownKey() {
+    if (latSkipEmit_) {
+        latSkipEmit_ = false;
+        latInKey_ = false;
+        return;
+    }
+    if (!latInKey_)
+        return;
+    latInKey_ = false;
+    const uint64_t now = LatSessionUs();
+    const uint64_t handlerUs = now >= latKeyStartUs_ ? now - latKeyStartUs_ : 0;
+    if (delivery_ && delivery_->OwnsDocumentText() && delivery_->HasPendingWrite()) {
+        /* Interim: attribute take_word/refresh/popup/record work to this key
+         * when its posted InterimWrite completes. */
+        latPendingDrain_ = true;
+        latPendingStartUs_ = latKeyStartUs_;
+        latPendingHandlerEndUs_ = now;
+        return;
+    }
+    LatencyEmit(handlerUs, 0, 0);
+}
+
+void CTextService::LatencyEmit(uint64_t handlerUs, uint64_t drainUs, int reason) {
+    if (!hunmin_suggestion_frontend_enabled())
+        return;
+    char flag[8] = {0};
+    if (!GetEnvironmentVariableA("HUNMIN_TSF_CANDIDATE_LAT", flag, sizeof flag) || strcmp(flag, "1") != 0)
+        return;
+    char dir[MAX_PATH] = {0};
+    if (GetEnvironmentVariableA("HUNMIN_TSF_LOG_DIR", dir, sizeof dir) == 0 || dir[0] == '\0') {
+        HMODULE mod = GetModuleHandleW(L"hunmin-tsf.dll");
+        wchar_t wpath[MAX_PATH] = {0};
+        if (mod && GetModuleFileNameW(mod, wpath, MAX_PATH)) {
+            wchar_t *slash = wcsrchr(wpath, L'\\');
+            if (slash)
+                *slash = L'\0';
+            WideCharToMultiByte(CP_UTF8, 0, wpath, -1, dir, (int)sizeof dir, nullptr, nullptr);
+        } else {
+            snprintf(dir, sizeof dir, ".");
+        }
+    }
+    char path[MAX_PATH * 2];
+    snprintf(path, sizeof path, "%s/tsf-candidate-lat.log", dir);
+    const long kCap = 1048576;
+    const HunminTsfSnapshot snap = Snapshot();
+    const bool shown = snap.suggestActive && snap.suggestShownCount > 0;
+    const uint64_t totalUs = handlerUs + drainUs;
+    char line[256];
+    const int n = snprintf(line, sizeof line,
+                           "t_us=%llu total_us=%llu handler_us=%llu drain_us=%llu refresh_us=%llu record_us=%llu mode=%s shown=%d reason=%d\n",
+                           (unsigned long long)LatSessionUs(), (unsigned long long)totalUs, (unsigned long long)handlerUs,
+                           (unsigned long long)drainUs, (unsigned long long)latKeyRefreshUs_,
+                           (unsigned long long)latKeyRecordUs_, (delivery_ && delivery_->OwnsDocumentText()) ? "interim" : "native",
+                           shown ? 1 : 0, reason);
+    if (n <= 0 || n >= (int)sizeof line)
+        return;
+    FILE *f = fopen(path, "ab");
+    if (!f)
+        return;
+    fseek(f, 0, SEEK_END);
+    const long size = ftell(f);
+    if (size >= 0 && size < kCap) {
+        if (size + n <= kCap) {
+            fwrite(line, 1, (size_t)n, f);
+        } else {
+            /* one cap=1 marker, then stop. */
+            static const char capLine[] = "cap=1\n";
+            char tail[8] = {0};
+            if (size >= 6) {
+                fseek(f, -6, SEEK_END);
+                if (fread(tail, 1, 6, f) == 6 && memcmp(tail, capLine, 6) == 0) {
+                    fclose(f);
+                    return;
+                }
+                fseek(f, 0, SEEK_END);
+            }
+            if (size + 6 <= kCap)
+                fwrite(capLine, 1, 6, f);
+        }
+    }
+    fclose(f);
+}
+#endif /* HUNMIN_SUGGESTION_RECORD */
+
+hunmin_key_id CTextService::VkToKeyId(WPARAM wParam) {
+    switch (wParam) {
+    case VK_LEFT: return HUNMIN_KEY_LEFT;
+    case VK_RIGHT: return HUNMIN_KEY_RIGHT;
+    case VK_UP: return HUNMIN_KEY_UP;
+    case VK_DOWN: return HUNMIN_KEY_DOWN;
+    case VK_PRIOR: return HUNMIN_KEY_PAGE_UP;
+    case VK_NEXT: return HUNMIN_KEY_PAGE_DOWN;
+    case VK_RETURN: return HUNMIN_KEY_ENTER;
+    case VK_ESCAPE: return HUNMIN_KEY_ESCAPE;
+    default: return HUNMIN_KEY_TEXT;
+    }
+}
+
+hunmin_key_event CTextService::MakeKeyEvent(WPARAM wParam, bool candidatesOpen) const {
+    const unsigned int mods = hunmin_tsf_keymods_from_state();
+    hunmin_key_event ev{};
+    ev.base = VkToBase(wParam);
+    ev.shift = (mods & HUNMIN_TSF_KEYMOD_SHIFT) ? 1u : 0u;
+    if (mods & HUNMIN_TSF_KEYMOD_CTRL)
+        ev.mods |= HUNMIN_MOD_CTRL;
+    if (mods & HUNMIN_TSF_KEYMOD_ALT)
+        ev.mods |= HUNMIN_MOD_ALT;
+    ev.id = VkToKeyId(wParam);
+    ev.candidates_open = candidatesOpen ? 1 : 0;
+    ev.language_key = 0;
+    return ev;
+}
+
+hunmin_key_action CTextService::ClassifyFe24Key(WPARAM wParam, bool candidatesOpen) const {
+    if (!preedit_)
+        return HUNMIN_KEY_BOUNDARY_PASS;
+    const hunmin_key_event ev = MakeKeyEvent(wParam, candidatesOpen);
+    return hunmin_buffered_preedit_classify(preedit_, &ev);
+}
+
 uint32_t CTextService::VkToBase(WPARAM wParam) {
     if (wParam >= 'A' && wParam <= 'Z')
         return (uint32_t)(wParam + 32); /* the lowercase half */
@@ -810,6 +1157,10 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
         hunmin_logger.log(" classifier: boundary -> commit + passthrough\n");
         return;
     }
+    /* FE24/FE25: capture the whole typed word BEFORE process_key (a declined
+     * key performs the boundary internally and clears the layer state). */
+    std::string preKeyFinalWord;
+    const bool preKeyFinalObserved = CaptureTypedWordPrecomposed(&preKeyFinalWord);
     hunmin_key_result out{};
     if (wParam == VK_BACK)
         LogHostState(pic, clientId_, composition_, "bs-state", "down-before", 0);
@@ -823,6 +1174,10 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
          * word it no longer holds, and its boundary is what replaces the
          * judgement with -1 (issue #175: that is how the answer used to be
          * discarded before it was read). */
+        /* Boundary order: capture final typed word -> hide/settle suggestion
+         * dismissed/retyped -> deliver boundary word -> ApplyJudgement. */
+        if (cand_)
+            cand_->OnBoundaryBeforeDelivery(preKeyFinalWord, preKeyFinalObserved && !preKeyFinalWord.empty());
         size_t committedLen = 0;
         if (out.commit && *out.commit) {
             const std::wstring committed = HunminUtf8ToWidePrecomposed(out.commit);
@@ -849,6 +1204,20 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
         if (wParam == VK_BACK)
             LogHostState(pic, clientId_, composition_, "bs-state", "declined-pass", committedLen);
         return;
+    }
+    /* FE24/FE25: a consumed key that delivered a word/syllable is a boundary
+     * delivery: capture the whole typed word (post-key, fallback pre-key when
+     * process_key cleared the layer), hide/settle any pending suggestion from
+     * it BEFORE InsertText and ApplyJudgement. */
+    if (out.commit && *out.commit) {
+        std::string finalWord;
+        bool have = CaptureTypedWordPrecomposed(&finalWord);
+        if (finalWord.empty() && preKeyFinalObserved) {
+            finalWord = preKeyFinalWord;
+            have = true;
+        }
+        if (cand_)
+            cand_->OnBoundaryBeforeDelivery(finalWord, have);
     }
     /* A per-syllable commit unit would hand text back on a consumed key; the
      * buffered unit (TSF's, see RebuildLayer) hands back nothing until the

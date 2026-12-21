@@ -338,6 +338,10 @@ public:
     std::wstring doc; // the client document text
     std::vector<std::wstring> insertions; // one entry per NON-composition SetText, in order
     int sessionCount = 0;
+    /* FE24 delivery-status tests: refuse every edit session (native
+     * candidate replacement refusal path). Default false: existing cases are
+     * unchanged. */
+    bool failEditSessions = false;
     /* Issue #420: keys the harness observed passed through unclaimed in both
      * phases (the mock's key-forward counter). */
     int keyForwards = 0;
@@ -398,6 +402,11 @@ public:
             return S_OK;
         }
         sessionCount++;
+        if (failEditSessions) {
+            if (phrSession)
+                *phrSession = E_FAIL;
+            return S_OK;
+        }
         if (phrSession)
             *phrSession = pes->DoEditSession(kCookie);
         return S_OK;

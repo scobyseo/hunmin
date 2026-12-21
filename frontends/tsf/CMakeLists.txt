@@ -75,7 +75,6 @@ if(HUNMIN_SUGGESTION_RECORD)
   target_sources(hunmin-tsf PRIVATE
       ../common/suggestion/suggestion.c
       ../common/suggestion/suggestion_schema.c
-      ../common/suggestion/suggestion_engine_sink.c
       ../common/suggestion/suggestion_nf.c
       ../common/suggestion/suggestion_key.c
       ../common/suggestion/suggestion_ring.c
