@@ -760,37 +760,147 @@ def evaluate(model, records, profile_name, ranker, operators, layout_data, sim,
     }
 
 
+def summary_of(result):
+    """Aggregate-only candidate-eval result for --summary-out / --eval-result."""
+    allowed = ("profile", "layout", "surface", "ranker", "operators",
+               "guards", "metrics", "by_class", "by_prefix", "comparison",
+               "candidate_set_sha256")
+    return {k: result[k] for k in allowed if k in result}
+
+
+def _is_num(value):
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return False
+
+
+def _row_values_finite(row):
+    for k, v in row.items():
+        if isinstance(v, bool) or v is None or isinstance(v, (int, float)):
+            if isinstance(v, float) and not math.isfinite(v):
+                return False
+        else:
+            return False
+    return True
+
+
+def is_equality_eligible(exp):
+    """True only when provenance, denominators, accuracy rows and a documented set hash pin it."""
+    if not isinstance(exp, dict):
+        return False
+    src = exp.get("source_table")
+    if not isinstance(src, str) or not src.strip():
+        return False
+    if not isinstance(exp.get("candidate_set_sha256"), str):
+        return False
+    if len(exp["candidate_set_sha256"]) != 64 or any(
+            c not in "0123456789abcdef" for c in exp["candidate_set_sha256"]):
+        return False
+    metrics = exp.get("metrics")
+    if not isinstance(metrics, dict) or not _row_values_finite(metrics):
+        return False
+    for k in ("total", "suggested"):
+        val = metrics.get(k)
+        if type(val) is not int or val < 0:
+            return False
+    if metrics.get("suggested", 0) > metrics.get("total", 0):
+        return False
+    for k in ("top1_acc", "top3_acc"):
+        if not _is_num(metrics.get(k)):
+            return False
+    for group in ("by_class", "by_prefix"):
+        rows = exp.get(group)
+        if not isinstance(rows, dict) or not rows:
+            return False
+        for row in rows.values():
+            if not isinstance(row, dict) or not _row_values_finite(row):
+                return False
+            for k in ("total", "suggested"):
+                val = row.get(k)
+                if type(val) is not int or val < 0:
+                    return False
+            if row.get("suggested", 0) > row.get("total", 0):
+                return False
+            for k in ("top1_acc", "top3_acc"):
+                if not _is_num(row.get(k)):
+                    return False
+    return True
+
+
 def compare_expected(result, expected_path, tol_pp):
     exp = read_json(expected_path)
     failures = []
-    tol = tol_pp / 100.0
+    if not _is_num(tol_pp) or tol_pp < 0:
+        failures.append({"key": "tolerance_pp", "got": tol_pp,
+                         "error": "invalid tolerance"})
+        tol = 0.0
+    else:
+        tol = tol_pp / 100.0
+
     def walk(prefix, got, want):
         if isinstance(want, dict):
             if not isinstance(got, dict):
-                failures.append({"key": prefix, "got": got, "want": want})
+                failures.append({"key": prefix, "got": got, "want": want,
+                                 "error": "expected object"})
                 return
             for k, v in want.items():
+                child = prefix + "." + k if prefix else k
                 if k not in got:
-                    failures.append({"key": prefix + "." + k if prefix else k,
-                                     "got": None, "want": v})
+                    failures.append({"key": child, "got": None, "want": v})
                     continue
-                walk(prefix + "." + k if prefix else k, got[k], v)
+                walk(child, got[k], v)
         elif isinstance(want, bool):
-            if got != want:
+            if not isinstance(got, bool) or got != want:
                 failures.append({"key": prefix, "got": got, "want": want})
-        elif isinstance(want, (int, float)) and isinstance(got, (int, float)):
-            if abs(got - want) > tol + 1e-12:
+        elif isinstance(want, (int, float)) and not isinstance(want, bool):
+            if not _is_num(want):
+                failures.append({"key": prefix, "got": got, "want": want,
+                                 "error": "non-finite expected number"})
+                return
+            if not _is_num(got):
+                failures.append({"key": prefix, "got": got, "want": want,
+                                 "error": "expected numeric"})
+                return
+            leaf = prefix.split(".")[-1]
+            if leaf in ("total", "suggested"):
+                if got != want:
+                    failures.append({"key": prefix, "got": got, "want": want,
+                                     "exact": True})
+            elif abs(got - want) > tol + 1e-12:
                 failures.append({"key": prefix, "got": got, "want": want,
                                  "tol_pp": tol_pp})
+        elif want is None:
+            if got is not None:
+                failures.append({"key": prefix, "got": got, "want": want})
+        else:
+            failures.append({"key": prefix, "got": got, "want": want,
+                             "error": "unsupported expected value type"})
     if "candidate_set_sha256" in exp:
         if result.get("candidate_set_sha256") != exp["candidate_set_sha256"]:
             failures.append({"key": "candidate_set_sha256",
                              "got": result.get("candidate_set_sha256"),
                              "want": exp["candidate_set_sha256"]})
-    for top in ("metrics", "by_class"):
+    for top in ("metrics", "by_class", "by_prefix"):
         if top in exp:
             walk(top, result.get(top, {}), exp[top])
     return failures
+
+def compare_status(result, expected_path, tol_pp):
+    exp = read_json(expected_path)
+    failures = compare_expected(result, expected_path, tol_pp)
+    eligible = is_equality_eligible(exp)
+    if not eligible:
+        status = "unverified"
+    elif failures:
+        status = "not_reproduced"
+    else:
+        status = "reproduced"
+    return {"failures": failures, "equality_eligible": eligible,
+            "status": status}
 
 
 def selfcheck():
@@ -812,6 +922,112 @@ def selfcheck():
                     ROOT / "libhunmin" / "data", None, True, False, 0, None)
     failures = compare_expected(res3, DEFAULT_FIXTURE / "expected-baseline-r5-key.json", 0.05)
     assert not failures, failures
+    summary = summary_of(res3)
+    assert "queries" not in summary and summary["candidate_set_sha256"]
+    exp_path = DEFAULT_FIXTURE / "expected-baseline-r5-key.json"
+    assert not is_equality_eligible(read_json(exp_path)), "fixture expected lacks denominators/source"
+    st = compare_status(res3, exp_path, 0.05)
+    assert st["status"] == "unverified" and not st["failures"], st
+    # denominator identity is exact even when accuracy passes tolerance
+    import tempfile
+    def expected_from(res, **over):
+        doc = {
+            "source_table": "synthetic selfcheck",
+            "candidate_set_sha256": res["candidate_set_sha256"],
+            "metrics": {k: res["metrics"][k] for k in
+                        ("total", "suggested", "top1_acc", "top3_acc")},
+            "by_class": {k: {kk: row[kk] for kk in
+                             ("total", "suggested", "top1_acc", "top3_acc")}
+                         for k, row in res["by_class"].items()},
+            "by_prefix": {k: {kk: row[kk] for kk in
+                              ("total", "suggested", "top1_acc", "top3_acc")}
+                          for k, row in res["by_prefix"].items()},
+        }
+        doc.update(over)
+        return doc
+    with tempfile.TemporaryDirectory(prefix="hunmin-cand-selfcheck-") as td:
+        td = pathlib.Path(td)
+        good_doc = expected_from(res3)
+        assert is_equality_eligible(good_doc), "complete expected not eligible"
+        good = td / "good.json"
+        good.write_text(json.dumps(good_doc), encoding="utf-8")
+        st_good = compare_status(res3, good, 0.05)
+        assert st_good["status"] == "reproduced" and not st_good["failures"], st_good
+
+        def check_case(name, doc, want_status, key_check=None):
+            path = td / f"{name}.json"
+            path.write_text(json.dumps(doc), encoding="utf-8")
+            st = compare_status(res3, path, 0.05)
+            assert st["status"] == want_status, (name, st)
+            if key_check is not None:
+                assert any(key_check(f) for f in st["failures"]), (name, st["failures"])
+
+        bad_metrics = expected_from(res3)
+        bad_metrics["metrics"]["total"] = res3["metrics"]["total"] + 1
+        check_case("bad_total", bad_metrics, "not_reproduced",
+                   lambda f: f.get("key") == "metrics.total" and f.get("exact"))
+        bad_class = expected_from(res3)
+        first_cls = next(iter(bad_class["by_class"]))
+        bad_class["by_class"][first_cls]["total"] += 1
+        check_case("bad_class_total", bad_class, "not_reproduced",
+                   lambda f: f.get("key", "").endswith(".total") and f.get("exact"))
+        bad_prefix = expected_from(res3)
+        first_pfx = next(iter(bad_prefix["by_prefix"]))
+        bad_prefix["by_prefix"][first_pfx]["suggested"] -= 1
+        check_case("bad_prefix_suggested", bad_prefix, "not_reproduced",
+                   lambda f: f.get("key", "").endswith(".suggested") and f.get("exact"))
+        bad_hash = expected_from(res3)
+        bad_hash["candidate_set_sha256"] = "0" * 64
+        check_case("bad_hash", bad_hash, "not_reproduced",
+                   lambda f: f.get("key") == "candidate_set_sha256")
+        bad_acc = expected_from(res3)
+        bad_acc["metrics"]["top1_acc"] = 1.0 - (bad_acc["metrics"]["top1_acc"] or 0)
+        check_case("bad_acc", bad_acc, "not_reproduced",
+                   lambda f: f.get("key") == "metrics.top1_acc")
+        malformed = expected_from(res3)
+        malformed["by_class"][first_cls]["top1_acc"] = "not-a-number"
+        check_case("malformed_leaf", malformed, "unverified",
+                   lambda f: f.get("error") == "unsupported expected value type")
+        no_prefix = expected_from(res3)
+        no_prefix.pop("by_prefix")
+        assert not is_equality_eligible(no_prefix)
+        no_acc = expected_from(res3)
+        no_acc["metrics"].pop("top1_acc")
+        assert not is_equality_eligible(no_acc)
+        no_class_denoms = expected_from(res3)
+        no_class_denoms["by_class"][first_cls].pop("total")
+        assert not is_equality_eligible(no_class_denoms)
+        # non-finite numbers and negative denominators are rejected
+        nan_doc = expected_from(res3)
+        nan_doc["metrics"]["top1_acc"] = float("nan")
+        assert not is_equality_eligible(nan_doc)
+        nan_path = td / "nan.json"
+        nan_path.write_text(json.dumps(nan_doc, allow_nan=True), encoding="utf-8")
+        st_nan = compare_status(res3, nan_path, 0.05)
+        assert st_nan["status"] == "unverified", st_nan
+        assert any(f.get("error") == "non-finite expected number"
+                   for f in st_nan["failures"]), st_nan["failures"]
+        nan_class = expected_from(res3)
+        nan_class["by_class"][first_cls]["top1_acc"] = float("nan")
+        assert not is_equality_eligible(nan_class)
+        nan_class_path = td / "nan_class.json"
+        nan_class_path.write_text(json.dumps(nan_class, allow_nan=True),
+                                  encoding="utf-8")
+        st_nan_c = compare_status(res3, nan_class_path, 0.05)
+        assert st_nan_c["status"] == "unverified"
+        assert any(f.get("error") == "non-finite expected number"
+                   for f in st_nan_c["failures"]), st_nan_c["failures"]
+        inf_doc = expected_from(res3)
+        inf_doc["metrics"]["top3_acc"] = float("inf")
+        assert not is_equality_eligible(inf_doc)
+        neg_den = expected_from(res3)
+        neg_den["metrics"]["total"] = -1
+        assert not is_equality_eligible(neg_den)
+        nan_got = json.loads(json.dumps(res3))
+        nan_got["metrics"]["top1_acc"] = float("nan")
+        got_fail = compare_expected(nan_got, good, 0.05)
+        assert any(f.get("key") == "metrics.top1_acc" and
+                   f.get("error") == "expected numeric" for f in got_fail), got_fail
     print(json.dumps({"selfcheck": "ok", "queries": res["metrics"]["total"],
                       "live_top1": res["metrics"]["top1_acc"],
                       "baseline_top1": res3["metrics"]["top1_acc"]}, ensure_ascii=False))
@@ -835,6 +1051,7 @@ def main():
     ap.add_argument("--sim", default=str(ROOT / "build" / "hunmin-sim.exe"))
     ap.add_argument("--train-sentences")
     ap.add_argument("--out")
+    ap.add_argument("--summary-out")
     ap.add_argument("--expected")
     ap.add_argument("--tolerance-pp", type=float, default=0.05)
     ap.add_argument("--guard-dist0", type=int, default=1)
@@ -878,10 +1095,17 @@ def main():
                       args.sim, bool(args.guard_dist0), bool(args.suppress_valid),
                       args.min_margin_milli, args.train_sentences)
     if args.expected:
-        failures = compare_expected(result, args.expected, args.tolerance_pp)
+        st = compare_status(result, args.expected, args.tolerance_pp)
         result["comparison"] = {"expected": args.expected,
                                 "tolerance_pp": args.tolerance_pp,
-                                "failures": failures, "ok": not failures}
+                                "failures": st["failures"],
+                                "ok": not st["failures"],
+                                "equality_eligible": st["equality_eligible"],
+                                "status": st["status"]}
+    if args.summary_out:
+        pathlib.Path(args.summary_out).write_text(
+            json.dumps(summary_of(result), ensure_ascii=False, indent=1) + "\n",
+            encoding="utf-8")
     text = json.dumps(result, ensure_ascii=False, indent=1) + "\n"
     if args.out:
         pathlib.Path(args.out).write_text(text, encoding="utf-8")

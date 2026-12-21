@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import pathlib
 import re
 import struct
@@ -116,15 +117,1336 @@ STATE_CALIBRATION = (264448, 64, 12)
 STATE_WINDOW = (265216, 50, 8)
 WINDOW_CODES = {0: "empty", 1: "kept", 2: "selected-undone", 3: "dismissed", 4: "retyped"}
 
-# Allowed output fields for the reader's count-only report/meta (§4).
+# Allowed output fields for the reader's count-only report/meta/proposals and
+# its input contracts (docs/DESIGN-SUGGESTION-RECORD.md #464).
 REPORT_KEYS = frozenset((
     "schema", "tool_version", "records", "rounds", "outcomes", "candidates",
     "overflow", "expired", "torn", "dropped_encode", "dropped_corrupt",
-    "dropped_old_schema",
-    "accepted_share", "accepted_precision", "latency_ms", "dt_ms", "sd_ms",
-    "by_version", "by_surface", "by_layout", "by_kind", "by_cause",
-    "ambiguous", "mode_switched", "unknown", "not_shown", "pending",
+    "dropped_old_schema", "accepted_share", "accepted_precision",
+    "latency_us", "dt_ms", "sd_ms", "by_version", "by_surface",
+    "by_layout", "by_kind", "by_cause", "time_split", "key_log",
+    "by_frontend", "by_guard", "by_latin_layout", "by_base_version",
+    "by_provider_schema", "round_stats", "candidate_stats",
+    "feature_stats", "ew_stats", "ed_stats", "false_offers",
+    "backspaces_saved_lower_bound", "sessions", "tsf_latency", "coverage",
+    "run_config", "ingest_binding", "ingest_controlled",
+    "identity_ambiguous",
 ))
+
+META_KEYS = frozenset((
+    "schema", "tool_version", "sources", "input_sha256", "input_bytes",
+    "schema_in", "records", "rounds", "outcomes", "candidates", "overflow",
+    "expired", "torn", "dropped_encode", "dropped_corrupt",
+    "dropped_old_schema", "accepted_share", "accepted_precision",
+    "latency_us", "dt_ms", "sd_ms", "by_version", "by_surface",
+    "by_layout", "by_kind", "by_cause", "time_split", "inputs", "flags",
+    "split_method", "coverage", "run_config", "ingest_binding",
+    "ingest_controlled", "identity_ambiguous", "tsf_latency", "key_log",
+))
+
+PROPOSAL_KEYS = frozenset((
+    "schema", "tool_version", "source", "inputs", "proposals",
+))
+
+RUN_META_KEYS = frozenset((
+    "run_label", "setup", "build", "artifact_sha256", "state_sha256",
+    "state_version", "layout", "surface", "frontend", "session_count",
+    "options", "switch", "ingest_binding", "arm", "provider",
+))
+
+EVAL_RESULT_KEYS = frozenset((
+    "profile", "layout", "surface", "ranker", "operators", "guards",
+    "metrics", "by_class", "by_prefix", "comparison",
+    "candidate_set_sha256",
+))
+
+OPTION_KEYS = frozenset((
+    "candidate_shown_max", "candidate_show_exact",
+    "candidate_min_margin_milli", "candidate_select_key", "option_source",
+))
+OPTION_SOURCES = ("env", "registry", "settings", "ui", "default")
+INPUT_KEYS = frozenset(("role", "index", "sha256", "bytes"))
+INPUT_ROLES = ("ring", "key_log", "tsf_latency_log", "eval_result", "run_meta")
+
+COVERAGE_KEYS = frozenset((
+    "on_counts", "duration_ms", "sessions_with_records",
+    "sessions_missing_started", "rounds_shown", "records_valid",
+    "records_torn", "records_stale_ignored", "dropped_overflow",
+    "dropped_expired", "dropped_encode", "dropped_corrupt",
+    "dropped_old_schema",
+))
+
+RUN_CONFIG_KEYS = frozenset((
+    "provided", "run_label", "setup", "build", "artifact_sha256",
+    "state_sha256", "state_version", "layout", "surface", "frontend",
+    "session_count", "options", "switch", "ingest_binding", "arm",
+    "provider",
+))
+
+QUANTILE_KEYS = frozenset(("count", "min", "p50", "p90", "p99", "max"))
+TSF_QUANTILE_KEYS = frozenset(("count", "min", "p50", "p90", "p95", "max"))
+RATIO_KEYS = frozenset(("numerator", "denominator", "value"))
+FALSE_OFFER_KEYS = frozenset(("count", "denominator", "value"))
+RECORDS_KEYS = frozenset(("seen", "valid", "live", "torn", "pending"))
+ROUNDS_KEYS = frozenset((
+    "shown", "selected", "kept", "dismissed", "retyped", "ambiguous",
+    "mode_switched", "unknown", "decided", "backspace_undone",
+    "false_offers", "pending",
+))
+CANDIDATES_KEYS = frozenset(("shown", "not_shown", "selected", "not_chosen"))
+TIME_SPLIT_KEYS = frozenset((
+    "earlier", "later", "records_excluded_from_ingest",
+    "rounds_excluded_from_ingest",
+))
+TIME_SLICE_KEYS = frozenset((
+    "records", "rounds_shown", "selected", "kept", "backspace_undone",
+    "dismissed", "retyped", "decided", "accepted_share",
+    "accepted_precision", "false_offers", "by_version", "by_surface",
+    "by_layout", "by_kind", "by_cause", "latency_us", "dt_ms", "sd_ms",
+))
+KEY_LOG_KEYS = frozenset((
+    "provided", "events", "presses", "sessions_seen", "matched",
+    "declined", "no_consumed", "release_echoes", "missing_started",
+    "missing_t", "slots", "keys", "deletes", "lang_keys",
+    "keys_per_slot", "time_to_boundary_ms", "backspaces_per_100_keys",
+    "matched_rounds", "matched_rounds_by_outcome",
+))
+MATCHED_OUTCOME_KEYS = frozenset((
+    "selected", "kept", "backspace_undone", "dismissed", "retyped",
+    "mode_switched", "unknown", "ambiguous",
+))
+EW_STATS_KEYS = frozenset(("zero", "nonzero", "eu_none", "quantiles"))
+ED_STATS_KEYS = frozenset(("0", "1", "2", "255", "ed_unknown"))
+FM_BITS_KEYS = frozenset((
+    "freq", "mru", "context", "edit_cost", "key_freq", "key_recency",
+))
+FEATURE_FIELDS = ("fq", "mr", "cx", "ec", "kf", "kr", "sc")
+FEATURE_STATS_KEYS = frozenset((
+    "fm_bits", "feature_values", "kh_present", "formula_status",
+))
+FEATURE_VALUE_KEYS = frozenset((
+    "count", "min", "p50", "p90", "p99", "max", "canonical_zero",
+    "sentinel",
+))
+SESSIONS_KEYS = frozenset(("distinct",))
+SOURCE_KEYS = frozenset(("source", "method", "exclusions", "limits"))
+FLAGS_KEYS = frozenset((
+    "split_cutoff_provided", "run_meta_provided", "eval_result_count",
+    "key_log_count", "tsf_latency_log_count",
+))
+TSF_LATENCY_KEYS = frozenset(("logs", "aggregate"))
+TSF_AGGREGATE_KEYS = frozenset(("handled", "ignored_lines", "capped", "modes"))
+TSF_MODE_AGG_KEYS = frozenset(("handled", "shown", "not_shown", "reasons"))
+TSF_LOG_KEYS = frozenset((
+    "tool_version", "source", "handled", "ignored_lines", "capped",
+    "modes",
+))
+TSF_MODE_KEYS = frozenset((
+    "handled", "shown", "not_shown", "reasons", "attributed",
+))
+TSF_ATTRIBUTED_KEYS = frozenset(("shown", "not_shown"))
+TSF_ATTRIBUTED_BUCKET_KEYS = frozenset((
+    "handled", "total_us", "handler_us", "drain_us", "refresh_us",
+    "record_us",
+))
+
+DIMENSIONS = (
+    "offer_kind", "error_cause", "first_error_unit", "first_error_index",
+    "first_error_place", "guard", "surface", "layout", "latin_layout",
+    "model_version", "base_model_version", "provider_schema", "frontend",
+    "mode", "edit_ops",
+)
+CANDIDATE_DIMS = DIMENSIONS + ("feature_mask",)
+ROUND_BUCKET_KEYS = frozenset((
+    "shown", "selected", "kept", "undone", "dismissed", "retyped",
+    "mode_switched", "unknown", "ambiguous", "decided",
+    "mixed_attribute_rounds", "accepted_share", "accepted_precision",
+    "false_offers", "latency_us", "dt_ms", "sd_ms",
+))
+CANDIDATE_BUCKET_KEYS = frozenset((
+    "shown_total", "completion", "typo", "kept", "dismissed", "retyped",
+    "backspace-undone", "not-chosen", "mode-switched", "unknown",
+    "pending",
+))
+
+PROPOSAL_ENTRY_KEYS = frozenset((
+    "target_kind", "target", "current_value", "proposed_value", "direction",
+    "status", "evidence", "sample_size", "meets_min_sample",
+    "expected_effect_metric", "required_ruling", "owner_task",
+    "auto_applied",
+))
+PROPOSAL_TARGET_KINDS = (
+    "show_policy", "guard", "ranking_weight", "error_cost", "error_prior",
+    "calibration_formula", "key_recency_formula", "rollback_threshold",
+    "frontend_surface",
+)
+PROPOSAL_STATUSES = ("proposed", "insufficient_sample", "insufficient_evidence")
+PROPOSAL_EVIDENCE_KEYS = frozenset((
+    "counts", "denominators", "slice", "surface", "layout", "kind",
+    "cause", "position", "guard", "model_version", "base_model_version",
+    "provider_schema", "run_label", "run_config", "coverage",
+))
+EVIDENCE_COUNTS_KEYS = frozenset((
+    "shown_rounds", "decided", "selected", "kept", "dismissed", "retyped",
+    "backspace_undone", "shown_candidates", "false_offers",
+    "latency_p50_us", "latency_p90_us", "eval_results", "eval_metrics",
+))
+EVIDENCE_EVAL_METRIC_KEYS = frozenset((
+    "profile", "layout", "surface", "ranker", "top1_acc", "top3_acc",
+    "total", "suggested",
+))
+EVIDENCE_DENOM_KEYS = frozenset((
+    "decided", "selected", "min_decided", "min_selected", "eval_total",
+))
+EVIDENCE_RUN_CONFIG_KEYS = frozenset((
+    "provided", "run_label", "setup", "build", "options", "switch",
+    "ingest_binding", "arm", "provider", "session_count", "layout",
+    "surface", "frontend",
+))
+EVIDENCE_COVERAGE_KEYS = frozenset((
+    "rounds_shown", "records_valid", "identity_ambiguous", "ingest_binding",
+    "ingest_controlled", "on_counts", "dropped_overflow", "dropped_expired",
+    "dropped_encode", "dropped_corrupt", "dropped_old_schema",
+))
+
+ALLOWED_SCHEMA_CHARS = frozenset(
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._:/%+-"
+)
+MODEL_VERSION_RE = re.compile(r"^[A-Za-z0-9._:/%+-]{1,48}$")
+LAYOUT_RE = re.compile(r"^[A-Za-z0-9._:/%+\-]{1,31}$")
+RUN_LABEL_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+HEX64_RE = re.compile(r"[0-9a-f]{64}")
+HEX32_RE = re.compile(r"(?<![0-9A-Za-z.])[0-9a-f]{32}(?![0-9A-Za-z.])")
+HEX16_RE = re.compile(r"(?<![0-9A-Za-z.])[0-9a-f]{16}(?![0-9A-Za-z.])")
+EVAL_PROFILES = ("baseline-r1-r4", "baseline-r5-key", "baseline-r5-replay", "live")
+EVAL_RANKERS = ("lexfreq", "charlm", "hybrid", "m1", "m2", "m3", "d_combined", "live")
+EVAL_OPERATORS = ("r1_r4", "live", "r5_key", "r5_replay")
+EVAL_METRIC_KEYS = frozenset((
+    "total", "suggested", "suggested_rate", "top1", "top3", "top1_acc",
+    "top3_acc", "false_suggestion_rate_among_suggestions",
+))
+EVAL_COMPARISON_KEYS = frozenset((
+    "expected", "tolerance_pp", "failures", "ok", "equality_eligible", "status",
+))
+EVAL_COMPARISON_STATUSES = ("reproduced", "not_reproduced", "unverified")
+
+
+def safe_layout_id(value) -> bool:
+    """Schema-valid layout id that is not a path/drive (run-meta / eval-result)."""
+    return (isinstance(value, str) and bool(LAYOUT_RE.fullmatch(value)) and
+            not any(c in value for c in "/\\:"))
+
+
+def _valid_base_model(s: str) -> bool:
+    return 1 <= len(s) <= 48 and all(c in ALLOWED_SCHEMA_CHARS for c in s)
+
+
+def base_model_version(raw: str):
+    """Mirror hunmin_suggestion_base_model_version / Kotlin baseModelVersion."""
+    if not isinstance(raw, str) or not raw or len(raw) > 192:
+        return None
+    if raw.endswith("/none"):
+        cut = len(raw) - 5
+    else:
+        tag = "/fe25-personal/"
+        last = raw.rfind(tag)
+        if last >= 0:
+            schema = raw[last + len(tag):]
+            if not schema or not _valid_base_model(schema):
+                return None
+            cut = last
+        else:
+            cut = len(raw)
+    base = raw[:cut]
+    return base if _valid_base_model(base) else None
+
+
+def provider_schema_of(raw: str) -> str:
+    """`none` for bare or `/none`, the suffix for a provider version, else `unparsed`."""
+    base = base_model_version(raw)
+    if base is None:
+        return "unparsed"
+    if isinstance(raw, str) and "/fe25-personal/" in raw and not raw.endswith("/none"):
+        return raw[raw.rfind("/fe25-personal/") + 1:]
+    return "none"
+
+
+def derive_model_versions(raw: str) -> tuple[str, str]:
+    base = base_model_version(raw)
+    if base is None:
+        return "unparsed", "unparsed"
+    return base, provider_schema_of(raw)
+
+
+def default_run_config() -> dict:
+    return {
+        "provided": False,
+        "run_label": None,
+        "setup": None,
+        "build": None,
+        "artifact_sha256": None,
+        "state_sha256": None,
+        "state_version": None,
+        "layout": None,
+        "surface": None,
+        "frontend": None,
+        "session_count": None,
+        "options": {
+            "candidate_shown_max": None,
+            "candidate_show_exact": None,
+            "candidate_min_margin_milli": None,
+            "candidate_select_key": None,
+            "option_source": "default",
+        },
+        "switch": "unknown",
+        "ingest_binding": "unknown",
+        "arm": "unknown",
+        "provider": "unknown",
+    }
+
+
+def _no_path_string(value, cap: int = 64) -> bool:
+    if not (isinstance(value, str) and 1 <= len(value) <= cap and value.isascii()):
+        return False
+    return bool(re.fullmatch(rf"[A-Za-z0-9._:+@-]{{1,{cap}}}", value))
+
+
+def normalize_run_meta(obj):
+    """Validate and normalise one --run-meta object; raises ValueError."""
+    if not isinstance(obj, dict):
+        raise ValueError("run meta is not an object")
+    unknown = sorted(set(obj) - RUN_META_KEYS)
+    if unknown:
+        raise ValueError(f"run meta has unknown field `{unknown[0]}`")
+    rc = default_run_config()
+    rc["provided"] = True
+    for name, cap in (("run_label", 128), ("setup", 128), ("build", 64)):
+        if name in obj and obj[name] is not None:
+            v = obj[name]
+            if name == "run_label":
+                if not (isinstance(v, str) and RUN_LABEL_RE.fullmatch(v)):
+                    raise ValueError("run meta `run_label` is invalid")
+            elif not _no_path_string(v, cap):
+                raise ValueError(f"run meta `{name}` is invalid or carries a path")
+            rc[name] = v
+    for name in ("artifact_sha256", "state_sha256"):
+        if name in obj and obj[name] is not None:
+            v = obj[name]
+            if not (isinstance(v, str) and SHA256_RE.fullmatch(v)):
+                raise ValueError(f"run meta `{name}` is not 64 lowercase hex")
+            rc[name] = v
+    if "state_version" in obj and obj["state_version"] is not None:
+        v = obj["state_version"]
+        if type(v) is not int or v < 0:
+            raise ValueError("run meta `state_version` is not a non-negative integer")
+        rc["state_version"] = v
+    if "layout" in obj and obj["layout"] is not None:
+        v = obj["layout"]
+        if not safe_layout_id(v):
+            raise ValueError("run meta `layout` is invalid")
+        rc["layout"] = v
+    if "surface" in obj and obj["surface"] is not None:
+        v = obj["surface"]
+        if v not in ENUMS["sf"]:
+            raise ValueError("run meta `surface` is invalid")
+        rc["surface"] = v
+    if "frontend" in obj and obj["frontend"] is not None:
+        v = obj["frontend"]
+        if v not in ENUMS["fe"]:
+            raise ValueError("run meta `frontend` is invalid")
+        rc["frontend"] = v
+    if "session_count" in obj and obj["session_count"] is not None:
+        v = obj["session_count"]
+        if type(v) is not int or v < 0:
+            raise ValueError("run meta `session_count` is not a non-negative integer")
+        rc["session_count"] = v
+    if "options" in obj and obj["options"] is not None:
+        opts = obj["options"]
+        if not isinstance(opts, dict):
+            raise ValueError("run meta `options` is not an object")
+        extra = sorted(set(opts) - OPTION_KEYS)
+        if extra:
+            raise ValueError(f"run meta options has unknown field `{extra[0]}`")
+        out = dict(rc["options"])
+        if "candidate_shown_max" in opts and opts["candidate_shown_max"] is not None:
+            v = opts["candidate_shown_max"]
+            if type(v) is not int or not (1 <= v <= 8):
+                raise ValueError("run meta option candidate_shown_max is invalid")
+            out["candidate_shown_max"] = v
+        if "candidate_show_exact" in opts and opts["candidate_show_exact"] is not None:
+            v = opts["candidate_show_exact"]
+            if type(v) is not int or v not in (0, 1):
+                raise ValueError("run meta option candidate_show_exact is invalid")
+            out["candidate_show_exact"] = v
+        if "candidate_min_margin_milli" in opts and opts["candidate_min_margin_milli"] is not None:
+            v = opts["candidate_min_margin_milli"]
+            if type(v) is not int or v < 0:
+                raise ValueError("run meta option candidate_min_margin_milli is invalid")
+            out["candidate_min_margin_milli"] = v
+        if "candidate_select_key" in opts and opts["candidate_select_key"] is not None:
+            v = opts["candidate_select_key"]
+            if not _no_path_string(v, 32):
+                raise ValueError("run meta option candidate_select_key is invalid")
+            out["candidate_select_key"] = v
+        if "option_source" in opts and opts["option_source"] is not None:
+            v = opts["option_source"]
+            if v not in OPTION_SOURCES:
+                raise ValueError("run meta option option_source is invalid")
+            out["option_source"] = v
+        rc["options"] = out
+    for name, allowed in (
+        ("switch", ("on", "off", "unknown")),
+        ("ingest_binding", ("unbound", "bound", "unknown")),
+        ("arm", ("on", "off", "unknown")),
+        ("provider", ("attached", "absent", "unknown")),
+    ):
+        if name in obj and obj[name] is not None:
+            v = obj[name]
+            if v not in allowed:
+                raise ValueError(f"run meta `{name}` is invalid")
+            rc[name] = v
+    return rc
+
+
+def _metric_number(value) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return False
+
+
+def _reject_nonfinite(obj, where):
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            _reject_nonfinite(v, f"{where}.{k}")
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            _reject_nonfinite(v, f"{where}[{i}]")
+    elif isinstance(obj, float) and not math.isfinite(obj):
+        raise ValueError(f"eval result {where} contains a non-finite number")
+
+
+def _validate_metric_row(row, where):
+    if not isinstance(row, dict):
+        raise ValueError(f"eval result {where} is not an object")
+    if not row:
+        raise ValueError(f"eval result {where} is an empty metric row")
+    extra = sorted(set(row) - EVAL_METRIC_KEYS)
+    if extra:
+        raise ValueError(f"eval result {where} has unknown metric `{extra[0]}`")
+    for k, v in row.items():
+        if k in ("total", "suggested", "top1", "top3"):
+            if type(v) is not int or v < 0:
+                raise ValueError(f"eval result {where}.{k} is not a non-negative integer")
+        elif not _metric_number(v):
+            raise ValueError(f"eval result {where}.{k} is not a finite number or null")
+    for a, b in (("suggested", "total"), ("top3", "total")):
+        if a in row and b in row and row[a] > row[b]:
+            raise ValueError(f"eval result {where}.{a} exceeds {b}")
+
+
+def validate_eval_result(obj):
+    """Validate one --eval-result aggregate object; raises ValueError."""
+    if not isinstance(obj, dict):
+        raise ValueError("eval result is not an object")
+    _reject_nonfinite(obj, "object")
+    def has_queries(x):
+        if isinstance(x, dict):
+            return "queries" in x or any(has_queries(v) for v in x.values())
+        if isinstance(x, list):
+            return any(has_queries(v) for v in x)
+        return False
+    if has_queries(obj):
+        raise ValueError("eval result contains `queries`; pass candidate-eval --summary-out instead")
+    extra = sorted(set(obj) - EVAL_RESULT_KEYS)
+    if extra:
+        raise ValueError(f"eval result has unknown field `{extra[0]}`")
+    if "candidate_set_sha256" in obj and obj["candidate_set_sha256"] is not None:
+        v = obj["candidate_set_sha256"]
+        if not (isinstance(v, str) and SHA256_RE.fullmatch(v)):
+            raise ValueError("eval result candidate_set_sha256 is not 64 lowercase hex")
+    if "profile" in obj and obj["profile"] is not None and obj["profile"] not in EVAL_PROFILES:
+        raise ValueError("eval result `profile` is not a candidate-eval profile")
+    if "ranker" in obj and obj["ranker"] is not None and obj["ranker"] not in EVAL_RANKERS:
+        raise ValueError("eval result `ranker` is not a candidate-eval ranker")
+    if "operators" in obj and obj["operators"] is not None and obj["operators"] not in EVAL_OPERATORS:
+        raise ValueError("eval result `operators` is not a candidate-eval operator profile")
+    if "surface" in obj and obj["surface"] is not None and obj["surface"] not in ENUMS["sf"]:
+        raise ValueError("eval result `surface` is invalid")
+    if "layout" in obj and obj["layout"] is not None and not safe_layout_id(obj["layout"]):
+        raise ValueError("eval result `layout` is invalid or carries a path")
+    if "metrics" in obj and obj["metrics"] is not None:
+        _validate_metric_row(obj["metrics"], "metrics")
+    for group in ("by_class", "by_prefix"):
+        rows = obj.get(group)
+        if rows is None:
+            continue
+        if not isinstance(rows, dict):
+            raise ValueError(f"eval result `{group}` is not an object")
+        for key, row in rows.items():
+            if not (isinstance(key, str) and
+                    re.fullmatch(r"[A-Za-z0-9._:+/-]{1,64}", key)):
+                raise ValueError(f"eval result `{group}` has an invalid key")
+            _validate_metric_row(row, f"{group}.{key}")
+    if "guards" in obj and obj["guards"] is not None:
+        guards = obj["guards"]
+        if not isinstance(guards, dict):
+            raise ValueError("eval result `guards` is not an object")
+        for k, v in guards.items():
+            if not isinstance(k, str) or not re.fullmatch(r"[A-Za-z0-9_]{1,32}", k):
+                raise ValueError("eval result `guards` has an invalid key")
+            if not (isinstance(v, bool) or type(v) is int or
+                    (isinstance(v, float) and math.isfinite(v))):
+                raise ValueError(f"eval result `guards.{k}` is not scalar")
+    if "comparison" in obj and obj["comparison"] is not None:
+        comp = obj["comparison"]
+        if not isinstance(comp, dict):
+            raise ValueError("eval result `comparison` is not an object")
+        extra = sorted(set(comp) - EVAL_COMPARISON_KEYS)
+        if extra:
+            raise ValueError(f"eval result `comparison` has unknown field `{extra[0]}`")
+        if "status" in comp and comp["status"] not in EVAL_COMPARISON_STATUSES:
+            raise ValueError("eval result `comparison.status` is invalid")
+        if "tolerance_pp" in comp:
+            v = comp["tolerance_pp"]
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or \
+                    not math.isfinite(v) or v < 0:
+                raise ValueError("eval result `comparison.tolerance_pp` is invalid")
+        if "failures" in comp:
+            if not isinstance(comp["failures"], list):
+                raise ValueError("eval result `comparison.failures` is not a list")
+            if not all(isinstance(f, dict) for f in comp["failures"]):
+                raise ValueError("eval result `comparison.failures` entries are not objects")
+        if "expected" in comp and comp["expected"] is not None and not isinstance(comp["expected"], str):
+            raise ValueError("eval result `comparison.expected` is not a string")
+        if "ok" in comp and not isinstance(comp["ok"], bool):
+            raise ValueError("eval result `comparison.ok` is not a bool")
+        if "equality_eligible" in comp and not isinstance(comp["equality_eligible"], bool):
+            raise ValueError("eval result `comparison.equality_eligible` is not a bool")
+    return True
+
+def _check_keys(obj, want, where, problems):
+    if not isinstance(obj, dict):
+        problems.append(f"{where} is not an object")
+        return False
+    got = set(obj)
+    missing = sorted(set(want) - got)
+    extra = sorted(got - set(want))
+    if missing:
+        problems.append(f"{where} missing key `{missing[0]}`")
+    if extra:
+        problems.append(f"{where} has unknown key `{extra[0]}`")
+    return not missing and not extra
+
+
+def _is_int(v):
+    return type(v) is int
+
+
+def _check_quantiles(obj, where, problems, keys: frozenset[str] = QUANTILE_KEYS):
+    if not isinstance(obj, dict):
+        problems.append(f"{where} is not an object")
+        return
+    extra = sorted(set(obj) - keys)
+    if extra:
+        problems.append(f"{where} has unknown key `{extra[0]}`")
+    if "count" not in obj or not _is_int(obj.get("count")):
+        problems.append(f"{where}.count is missing or not an integer")
+    for k in keys - {"count"}:
+        if k in obj and not _is_int(obj[k]):
+            problems.append(f"{where}.{k} is not an integer")
+
+
+def _check_ratio(obj, where, problems, keys: frozenset[str] = RATIO_KEYS):
+    if not _check_keys(obj, keys, where, problems):
+        return
+    for k in keys - {"value"}:
+        if not _is_int(obj.get(k)):
+            problems.append(f"{where}.{k} is not an integer")
+    if obj.get("value") is not None and not isinstance(obj.get("value"), (int, float)):
+        problems.append(f"{where}.value is not a number or null")
+
+
+def _dim_key_ok(dim: str, key) -> bool:
+    k = str(key)
+    if dim == "offer_kind":
+        return k in ENUMS["ok"]
+    if dim == "error_cause":
+        return k in ENUMS["cause"]
+    if dim == "first_error_unit":
+        return k in ENUMS["eu"]
+    if dim == "first_error_place":
+        return k in ENUMS["ep"]
+    if dim == "guard":
+        return k in ("0", "1", "2", "3")
+    if dim == "first_error_index":
+        return k.isdigit() and 0 <= int(k) <= 255
+    if dim == "edit_ops":
+        return k.isdigit() and 0 <= int(k) <= 255
+    if dim == "feature_mask":
+        return k.isdigit() and 0 <= int(k) <= 65535
+    if dim == "surface":
+        return k in ENUMS["sf"]
+    if dim == "frontend":
+        return k in ENUMS["fe"]
+    if dim == "mode":
+        return k in ENUMS["mode"]
+    if dim == "latin_layout":
+        return k == "absent" or bool(LAYOUT_RE.fullmatch(k))
+    if dim == "layout":
+        return bool(LAYOUT_RE.fullmatch(k))
+    if dim == "model_version":
+        return bool(MODEL_VERSION_RE.fullmatch(k)) or k == "unparsed"
+    if dim == "base_model_version":
+        return bool(MODEL_VERSION_RE.fullmatch(k)) or k == "unparsed"
+    if dim == "provider_schema":
+        if k in ("none", "unparsed"):
+            return True
+        tag = "fe25-personal/"
+        return k.startswith(tag) and _valid_base_model(k[len(tag):])
+    return False
+
+
+def _check_round_stats(obj, where, problems):
+    if not _check_keys(obj, DIMENSIONS, where, problems):
+        return
+    for dim in DIMENSIONS:
+        buckets = obj[dim]
+        if not isinstance(buckets, dict):
+            problems.append(f"{where}.{dim} is not an object")
+            continue
+        for key, bucket in buckets.items():
+            if not _dim_key_ok(dim, key):
+                problems.append(f"{where}.{dim} has disallowed bucket `{key}`")
+            bwhere = f"{where}.{dim}.{key}"
+            if not _check_keys(bucket, ROUND_BUCKET_KEYS, bwhere, problems):
+                continue
+            for k in ("shown", "selected", "kept", "undone", "dismissed",
+                      "retyped", "mode_switched", "unknown", "ambiguous",
+                      "decided", "mixed_attribute_rounds"):
+                if not _is_int(bucket.get(k)):
+                    problems.append(f"{bwhere}.{k} is not an integer")
+            _check_ratio(bucket.get("accepted_share"), bwhere + ".accepted_share", problems)
+            _check_ratio(bucket.get("accepted_precision"), bwhere + ".accepted_precision", problems)
+            _check_ratio(bucket.get("false_offers"), bwhere + ".false_offers", problems, FALSE_OFFER_KEYS)
+            for q in ("latency_us", "dt_ms", "sd_ms"):
+                _check_quantiles(bucket.get(q), bwhere + "." + q, problems)
+
+
+def _check_candidate_stats(obj, where, problems):
+    want = set(CANDIDATE_DIMS) | {"not_shown"}
+    if not _check_keys(obj, want, where, problems):
+        return
+    for dim in CANDIDATE_DIMS:
+        buckets = obj[dim]
+        if not isinstance(buckets, dict):
+            problems.append(f"{where}.{dim} is not an object")
+            continue
+        for key, bucket in buckets.items():
+            if not _dim_key_ok(dim, key):
+                problems.append(f"{where}.{dim} has disallowed bucket `{key}`")
+            bwhere = f"{where}.{dim}.{key}"
+            if _check_keys(bucket, CANDIDATE_BUCKET_KEYS, bwhere, problems):
+                for k in CANDIDATE_BUCKET_KEYS:
+                    if not _is_int(bucket.get(k)):
+                        problems.append(f"{bwhere}.{k} is not an integer")
+    ns = obj.get("not_shown")
+    if _check_keys(ns, {"total"} | set(CANDIDATE_DIMS), where + ".not_shown", problems):
+        if not _is_int(ns.get("total")):
+            problems.append(f"{where}.not_shown.total is not an integer")
+        for dim in CANDIDATE_DIMS:
+            m = ns.get(dim)
+            if not isinstance(m, dict):
+                problems.append(f"{where}.not_shown.{dim} is not an object")
+                continue
+            for key, v in m.items():
+                if not _dim_key_ok(dim, key):
+                    problems.append(f"{where}.not_shown.{dim} has disallowed bucket `{key}`")
+                if not _is_int(v):
+                    problems.append(f"{where}.not_shown.{dim}.{key} is not an integer")
+
+
+def _check_by_map(obj, where, dim, problems):
+    if not isinstance(obj, dict):
+        problems.append(f"{where} is not an object")
+        return
+    for key, v in obj.items():
+        if not _dim_key_ok(dim, key):
+            problems.append(f"{where} has disallowed key `{key}`")
+        if not _is_int(v):
+            problems.append(f"{where}.{key} is not an integer")
+
+
+def _check_time_split(obj, where, problems):
+    if not _check_keys(obj, TIME_SPLIT_KEYS, where, problems):
+        return
+    for side in ("earlier", "later"):
+        s = obj.get(side)
+        sw = f"{where}.{side}"
+        if not _check_keys(s, TIME_SLICE_KEYS, sw, problems):
+            continue
+        for k in ("records", "rounds_shown", "selected", "kept",
+                  "backspace_undone", "dismissed", "retyped", "decided"):
+            if not _is_int(s.get(k)):
+                problems.append(f"{sw}.{k} is not an integer")
+        _check_ratio(s.get("accepted_share"), sw + ".accepted_share", problems)
+        _check_ratio(s.get("accepted_precision"), sw + ".accepted_precision", problems)
+        _check_ratio(s.get("false_offers"), sw + ".false_offers", problems, FALSE_OFFER_KEYS)
+        for name, dim in (("by_version", "model_version"),
+                          ("by_surface", "surface"),
+                          ("by_layout", "layout"),
+                          ("by_kind", "offer_kind"),
+                          ("by_cause", "error_cause")):
+            _check_by_map(s.get(name), sw + "." + name, dim, problems)
+        for q in ("latency_us", "dt_ms", "sd_ms"):
+            _check_quantiles(s.get(q), sw + "." + q, problems)
+    for k in ("records_excluded_from_ingest", "rounds_excluded_from_ingest"):
+        v = obj.get(k)
+        if v is not None and not _is_int(v):
+            problems.append(f"{where}.{k} is not an integer or null")
+
+
+def _check_key_log(obj, where, problems):
+    if not _check_keys(obj, KEY_LOG_KEYS, where, problems):
+        return
+    for k in ("provided", "events", "presses", "sessions_seen", "matched",
+              "declined", "no_consumed", "release_echoes", "missing_started",
+              "missing_t", "slots", "keys", "deletes", "lang_keys",
+              "matched_rounds"):
+        if k == "provided":
+            if not isinstance(obj.get(k), bool):
+                problems.append(f"{where}.provided is not a bool")
+        elif not _is_int(obj.get(k)):
+            problems.append(f"{where}.{k} is not an integer")
+    b = obj.get("backspaces_per_100_keys")
+    if b is not None and not isinstance(b, (int, float)):
+        problems.append(f"{where}.backspaces_per_100_keys is not a number or null")
+    for q in ("keys_per_slot", "time_to_boundary_ms"):
+        _check_quantiles(obj.get(q), where + "." + q, problems)
+    mro = obj.get("matched_rounds_by_outcome")
+    if _check_keys(mro, MATCHED_OUTCOME_KEYS, where + ".matched_rounds_by_outcome", problems):
+        for k in MATCHED_OUTCOME_KEYS:
+            if not _is_int(mro.get(k)):
+                problems.append(f"{where}.matched_rounds_by_outcome.{k} is not an integer")
+
+
+def _check_tsf_latency(obj, where, problems):
+    if not _check_keys(obj, TSF_LATENCY_KEYS, where, problems):
+        return
+    logs = obj.get("logs")
+    if not isinstance(logs, list):
+        problems.append(f"{where}.logs is not a list")
+    else:
+        for i, log in enumerate(logs):
+            lw = f"{where}.logs[{i}]"
+            if not _check_keys(log, TSF_LOG_KEYS, lw, problems):
+                continue
+            modes = log.get("modes")
+            if not _check_keys(modes, {"native", "interim"}, lw + ".modes", problems):
+                continue
+            for name in ("native", "interim"):
+                g = modes[name]
+                gw = f"{lw}.modes.{name}"
+                if not _check_keys(g, TSF_MODE_KEYS, gw, problems):
+                    continue
+                for k in ("handled", "shown", "not_shown"):
+                    if not _is_int(g.get(k)):
+                        problems.append(f"{gw}.{k} is not an integer")
+                if not isinstance(g.get("reasons"), dict):
+                    problems.append(f"{gw}.reasons is not an object")
+                att = g.get("attributed")
+                if _check_keys(att, TSF_ATTRIBUTED_KEYS, gw + ".attributed", problems):
+                    for label in TSF_ATTRIBUTED_KEYS:
+                        a = att[label]
+                        aw = f"{gw}.attributed.{label}"
+                        if not _check_keys(a, TSF_ATTRIBUTED_BUCKET_KEYS, aw, problems):
+                            continue
+                        if not _is_int(a.get("handled")):
+                            problems.append(f"{aw}.handled is not an integer")
+                        for m in TSF_ATTRIBUTED_BUCKET_KEYS - {"handled"}:
+                            _check_quantiles(a.get(m), aw + "." + m, problems, TSF_QUANTILE_KEYS)
+    agg = obj.get("aggregate")
+    if _check_keys(agg, TSF_AGGREGATE_KEYS, where + ".aggregate", problems):
+        for k in ("handled", "ignored_lines"):
+            if not _is_int(agg.get(k)):
+                problems.append(f"{where}.aggregate.{k} is not an integer")
+        if not isinstance(agg.get("capped"), bool):
+            problems.append(f"{where}.aggregate.capped is not a bool")
+        modes = agg.get("modes")
+        if _check_keys(modes, {"native", "interim"}, where + ".aggregate.modes", problems):
+            for name in ("native", "interim"):
+                g = modes[name]
+                gw = f"{where}.aggregate.modes.{name}"
+                if not _check_keys(g, TSF_MODE_AGG_KEYS, gw, problems):
+                    continue
+                for k in ("handled", "shown", "not_shown"):
+                    if not _is_int(g.get(k)):
+                        problems.append(f"{gw}.{k} is not an integer")
+                if not isinstance(g.get("reasons"), dict):
+                    problems.append(f"{gw}.reasons is not an object")
+
+
+def _check_run_config(obj, where, problems):
+    if not _check_keys(obj, RUN_CONFIG_KEYS, where, problems):
+        return
+    if not isinstance(obj.get("provided"), bool):
+        problems.append(f"{where}.provided is not a bool")
+    for name, cap in (("run_label", 128), ("setup", 128), ("build", 64)):
+        v = obj.get(name)
+        if v is not None:
+            if name == "run_label":
+                if not (isinstance(v, str) and RUN_LABEL_RE.fullmatch(v)):
+                    problems.append(f"{where}.{name} is invalid")
+            elif not _no_path_string(v, cap):
+                problems.append(f"{where}.{name} is invalid or carries a path")
+    for name in ("artifact_sha256", "state_sha256"):
+        v = obj.get(name)
+        if v is not None and not (isinstance(v, str) and SHA256_RE.fullmatch(v)):
+            problems.append(f"{where}.{name} is not null or 64 lowercase hex")
+    sv = obj.get("state_version")
+    if sv is not None and not (_is_int(sv) and sv >= 0):
+        problems.append(f"{where}.state_version is not null or a non-negative integer")
+    if obj.get("layout") is not None and not safe_layout_id(obj.get("layout")):
+        problems.append(f"{where}.layout is invalid")
+    if obj.get("surface") is not None and obj["surface"] not in ENUMS["sf"]:
+        problems.append(f"{where}.surface is invalid")
+    if obj.get("frontend") is not None and obj["frontend"] not in ENUMS["fe"]:
+        problems.append(f"{where}.frontend is invalid")
+    sc = obj.get("session_count")
+    if sc is not None and not (_is_int(sc) and sc >= 0):
+        problems.append(f"{where}.session_count is not null or a non-negative integer")
+    opts = obj.get("options")
+    if _check_keys(opts, OPTION_KEYS, where + ".options", problems):
+        if opts.get("option_source") not in OPTION_SOURCES:
+            problems.append(f"{where}.options.option_source is invalid")
+        csmax = opts.get("candidate_shown_max")
+        if csmax is not None and not (_is_int(csmax) and 1 <= csmax <= 8):
+            problems.append(f"{where}.options.candidate_shown_max is invalid")
+        exact = opts.get("candidate_show_exact")
+        if exact is not None and not (_is_int(exact) and exact in (0, 1)):
+            problems.append(f"{where}.options.candidate_show_exact is invalid")
+        mm = opts.get("candidate_min_margin_milli")
+        if mm is not None and not (_is_int(mm) and mm >= 0):
+            problems.append(f"{where}.options.candidate_min_margin_milli is invalid")
+        ck = opts.get("candidate_select_key")
+        if ck is not None and not _no_path_string(ck, 32):
+            problems.append(f"{where}.options.candidate_select_key is invalid")
+    for name, allowed in (("switch", ("on", "off", "unknown")),
+                          ("ingest_binding", ("unbound", "bound", "unknown")),
+                          ("arm", ("on", "off", "unknown")),
+                          ("provider", ("attached", "absent", "unknown"))):
+        if obj.get(name) not in allowed:
+            problems.append(f"{where}.{name} is invalid")
+
+
+def _check_inputs(obj, where, problems):
+    if not isinstance(obj, list):
+        problems.append(f"{where} is not a list")
+        return
+    if not obj:
+        problems.append(f"{where} is empty")
+        return
+    last = {r: -1 for r in INPUT_ROLES}
+    order = {r: i for i, r in enumerate(INPUT_ROLES)}
+    prev_rank = -1
+    for i, item in enumerate(obj):
+        iw = f"{where}[{i}]"
+        if not _check_keys(item, INPUT_KEYS, iw, problems):
+            continue
+        role = item.get("role")
+        if role not in INPUT_ROLES:
+            problems.append(f"{iw}.role is invalid")
+            continue
+        if order[role] < prev_rank:
+            problems.append(f"{iw}.role is out of deterministic order")
+        prev_rank = order[role]
+        if not _is_int(item.get("index")) or item["index"] < 0:
+            problems.append(f"{iw}.index is invalid")
+        elif item["index"] <= last[role]:
+            problems.append(f"{iw}.index is not increasing per role")
+        else:
+            last[role] = item["index"]
+        if not (isinstance(item.get("sha256"), str) and SHA256_RE.fullmatch(item["sha256"])):
+            problems.append(f"{iw}.sha256 is not 64 lowercase hex")
+        if not _is_int(item.get("bytes")) or item["bytes"] < 0:
+            problems.append(f"{iw}.bytes is invalid")
+
+
+def check_report(report):
+    problems = []
+    if not _check_keys(report, REPORT_KEYS, "report", problems):
+        return problems
+    if not _is_int(report.get("schema")):
+        problems.append("report.schema is not an integer")
+    if not isinstance(report.get("tool_version"), str):
+        problems.append("report.tool_version is not a string")
+    if _check_keys(report.get("records"), RECORDS_KEYS, "report.records", problems):
+        for k in RECORDS_KEYS:
+            if not _is_int(report["records"].get(k)):
+                problems.append(f"report.records.{k} is not an integer")
+    if _check_keys(report.get("rounds"), ROUNDS_KEYS, "report.rounds", problems):
+        for k in ROUNDS_KEYS:
+            if not _is_int(report["rounds"].get(k)):
+                problems.append(f"report.rounds.{k} is not an integer")
+    outcomes = report.get("outcomes")
+    if not isinstance(outcomes, dict):
+        problems.append("report.outcomes is not an object")
+    else:
+        for k, v in outcomes.items():
+            if k not in ENUMS["oc"]:
+                problems.append(f"report.outcomes has disallowed key `{k}`")
+            if not _is_int(v):
+                problems.append(f"report.outcomes.{k} is not an integer")
+    if _check_keys(report.get("candidates"), CANDIDATES_KEYS, "report.candidates", problems):
+        for k in CANDIDATES_KEYS:
+            if not _is_int(report["candidates"].get(k)):
+                problems.append(f"report.candidates.{k} is not an integer")
+    for k in ("overflow", "expired", "torn", "dropped_encode",
+              "dropped_corrupt", "dropped_old_schema",
+              "backspaces_saved_lower_bound"):
+        if not _is_int(report.get(k)):
+            problems.append(f"report.{k} is not an integer")
+    _check_ratio(report.get("accepted_share"), "report.accepted_share", problems)
+    _check_ratio(report.get("accepted_precision"), "report.accepted_precision", problems)
+    _check_ratio(report.get("false_offers"), "report.false_offers", problems, FALSE_OFFER_KEYS)
+    for q in ("latency_us", "dt_ms", "sd_ms"):
+        _check_quantiles(report.get(q), "report." + q, problems)
+    for name, dim in (("by_version", "model_version"),
+                      ("by_surface", "surface"),
+                      ("by_layout", "layout"),
+                      ("by_kind", "offer_kind"),
+                      ("by_cause", "error_cause"),
+                      ("by_frontend", "frontend"),
+                      ("by_guard", "guard"),
+                      ("by_latin_layout", "latin_layout"),
+                      ("by_base_version", "base_model_version"),
+                      ("by_provider_schema", "provider_schema")):
+        _check_by_map(report.get(name), "report." + name, dim, problems)
+    _check_time_split(report.get("time_split"), "report.time_split", problems)
+    _check_key_log(report.get("key_log"), "report.key_log", problems)
+    _check_round_stats(report.get("round_stats"), "report.round_stats", problems)
+    _check_candidate_stats(report.get("candidate_stats"), "report.candidate_stats", problems)
+    fs = report.get("feature_stats")
+    if _check_keys(fs, FEATURE_STATS_KEYS, "report.feature_stats", problems):
+        if _check_keys(fs.get("fm_bits"), FM_BITS_KEYS, "report.feature_stats.fm_bits", problems):
+            for k in FM_BITS_KEYS:
+                if not _is_int(fs["fm_bits"].get(k)):
+                    problems.append(f"report.feature_stats.fm_bits.{k} is not an integer")
+        fv = fs.get("feature_values")
+        if _check_keys(fv, set(FEATURE_FIELDS), "report.feature_stats.feature_values", problems):
+            for k in FEATURE_FIELDS:
+                v = fv[k]
+                vw = "report.feature_stats.feature_values." + k
+                if not isinstance(v, dict):
+                    problems.append(vw + " is not an object")
+                    continue
+                extra = sorted(set(v) - FEATURE_VALUE_KEYS)
+                if extra:
+                    problems.append(f"{vw} has unknown key `{extra[0]}`")
+                for q in ("min", "p50", "p90", "p99", "max", "canonical_zero", "sentinel"):
+                    if q in v and not _is_int(v[q]):
+                        problems.append(f"{vw}.{q} is not an integer")
+                if not _is_int(v.get("count")):
+                    problems.append(vw + ".count is not an integer")
+        if not _is_int(fs.get("kh_present")):
+            problems.append("report.feature_stats.kh_present is not an integer")
+        if fs.get("formula_status") != "open":
+            problems.append("report.feature_stats.formula_status is not open")
+    ew = report.get("ew_stats")
+    if _check_keys(ew, EW_STATS_KEYS, "report.ew_stats", problems):
+        for k in ("zero", "nonzero", "eu_none"):
+            if not _is_int(ew.get(k)):
+                problems.append(f"report.ew_stats.{k} is not an integer")
+        _check_quantiles(ew.get("quantiles"), "report.ew_stats.quantiles", problems)
+    ed = report.get("ed_stats")
+    if _check_keys(ed, ED_STATS_KEYS, "report.ed_stats", problems):
+        for k in ED_STATS_KEYS:
+            if not _is_int(ed.get(k)):
+                problems.append(f"report.ed_stats.{k} is not an integer")
+    if _check_keys(report.get("sessions"), SESSIONS_KEYS, "report.sessions", problems):
+        if not _is_int(report["sessions"].get("distinct")):
+            problems.append("report.sessions.distinct is not an integer")
+    _check_tsf_latency(report.get("tsf_latency"), "report.tsf_latency", problems)
+    cov = report.get("coverage")
+    if _check_keys(cov, COVERAGE_KEYS, "report.coverage", problems):
+        oc = cov.get("on_counts")
+        if _check_keys(oc, {str(i) for i in range(1, 9)}, "report.coverage.on_counts", problems):
+            for k in oc:
+                if not _is_int(oc[k]):
+                    problems.append(f"report.coverage.on_counts.{k} is not an integer")
+        _check_quantiles(cov.get("duration_ms"), "report.coverage.duration_ms", problems)
+        for k in ("sessions_with_records", "sessions_missing_started",
+                  "rounds_shown", "records_valid", "records_torn",
+                  "records_stale_ignored", "dropped_overflow",
+                  "dropped_expired", "dropped_encode", "dropped_corrupt",
+                  "dropped_old_schema"):
+            if not _is_int(cov.get(k)):
+                problems.append(f"report.coverage.{k} is not an integer")
+    _check_run_config(report.get("run_config"), "report.run_config", problems)
+    if report.get("ingest_binding") not in ("unbound", "bound", "unknown"):
+        problems.append("report.ingest_binding is invalid")
+    if not isinstance(report.get("ingest_controlled"), bool):
+        problems.append("report.ingest_controlled is not a bool")
+    if not isinstance(report.get("identity_ambiguous"), bool):
+        problems.append("report.identity_ambiguous is not a bool")
+    return problems
+
+
+def check_meta(meta):
+    problems = []
+    if not _check_keys(meta, META_KEYS, "meta", problems):
+        return problems
+    if not _is_int(meta.get("schema")):
+        problems.append("meta.schema is not an integer")
+    if not isinstance(meta.get("tool_version"), str):
+        problems.append("meta.tool_version is not a string")
+    src = meta.get("sources")
+    if _check_keys(src, SOURCE_KEYS, "meta.sources", problems):
+        if not isinstance(src.get("source"), str) or not isinstance(src.get("method"), str):
+            problems.append("meta.sources source/method is not a string")
+        for k in ("exclusions", "limits"):
+            v = src.get(k)
+            if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+                problems.append(f"meta.sources.{k} is not a list of strings")
+    if not (isinstance(meta.get("input_sha256"), str) and SHA256_RE.fullmatch(meta["input_sha256"])):
+        problems.append("meta.input_sha256 is not 64 lowercase hex")
+    if not _is_int(meta.get("input_bytes")) or meta["input_bytes"] < 0:
+        problems.append("meta.input_bytes is invalid")
+    _check_inputs(meta.get("inputs"), "meta.inputs", problems)
+    flags = meta.get("flags")
+    if _check_keys(flags, FLAGS_KEYS, "meta.flags", problems):
+        for k in ("split_cutoff_provided", "run_meta_provided"):
+            if not isinstance(flags.get(k), bool):
+                problems.append(f"meta.flags.{k} is not a bool")
+        for k in ("eval_result_count", "key_log_count", "tsf_latency_log_count"):
+            if not _is_int(flags.get(k)) or flags[k] < 0:
+                problems.append(f"meta.flags.{k} is invalid")
+    if meta.get("split_method") not in ("cutoff", "midpoint"):
+        problems.append("meta.split_method is invalid")
+    # Remaining fields reuse the report's exact shapes.
+    dummy = {
+        "schema": meta["schema"], "tool_version": meta["tool_version"],
+        "records": meta.get("records"), "rounds": meta.get("rounds"),
+        "outcomes": meta.get("outcomes"), "candidates": meta.get("candidates"),
+        "overflow": meta.get("overflow"), "expired": meta.get("expired"),
+        "torn": meta.get("torn"), "dropped_encode": meta.get("dropped_encode"),
+        "dropped_corrupt": meta.get("dropped_corrupt"),
+        "dropped_old_schema": meta.get("dropped_old_schema"),
+        "accepted_share": meta.get("accepted_share"),
+        "accepted_precision": meta.get("accepted_precision"),
+        "latency_us": meta.get("latency_us"), "dt_ms": meta.get("dt_ms"),
+        "sd_ms": meta.get("sd_ms"), "by_version": meta.get("by_version"),
+        "by_surface": meta.get("by_surface"), "by_layout": meta.get("by_layout"),
+        "by_kind": meta.get("by_kind"), "by_cause": meta.get("by_cause"),
+        "time_split": meta.get("time_split"), "key_log": meta.get("key_log"),
+        "coverage": meta.get("coverage"),
+        "run_config": meta.get("run_config"),
+        "ingest_binding": meta.get("ingest_binding"),
+        "ingest_controlled": meta.get("ingest_controlled"),
+        "identity_ambiguous": meta.get("identity_ambiguous"),
+        "tsf_latency": meta.get("tsf_latency"),
+    }
+    # Validate those fields with the report helpers without requiring absent keys.
+    if _check_keys(dummy.get("records"), RECORDS_KEYS, "meta.records", problems):
+        for k in RECORDS_KEYS:
+            if not _is_int(dummy["records"].get(k)):
+                problems.append(f"meta.records.{k} is not an integer")
+    if _check_keys(dummy.get("rounds"), ROUNDS_KEYS, "meta.rounds", problems):
+        for k in ROUNDS_KEYS:
+            if not _is_int(dummy["rounds"].get(k)):
+                problems.append(f"meta.rounds.{k} is not an integer")
+    if not isinstance(dummy.get("outcomes"), dict):
+        problems.append("meta.outcomes is not an object")
+    if _check_keys(dummy.get("candidates"), CANDIDATES_KEYS, "meta.candidates", problems):
+        for k in CANDIDATES_KEYS:
+            if not _is_int(dummy["candidates"].get(k)):
+                problems.append(f"meta.candidates.{k} is not an integer")
+    for k in ("overflow", "expired", "torn", "dropped_encode",
+              "dropped_corrupt", "dropped_old_schema"):
+        if not _is_int(dummy.get(k)):
+            problems.append(f"meta.{k} is not an integer")
+    _check_ratio(dummy.get("accepted_share"), "meta.accepted_share", problems)
+    _check_ratio(dummy.get("accepted_precision"), "meta.accepted_precision", problems)
+    for q in ("latency_us", "dt_ms", "sd_ms"):
+        _check_quantiles(dummy.get(q), "meta." + q, problems)
+    for name, dim in (("by_version", "model_version"),
+                      ("by_surface", "surface"),
+                      ("by_layout", "layout"),
+                      ("by_kind", "offer_kind"),
+                      ("by_cause", "error_cause")):
+        _check_by_map(dummy.get(name), "meta." + name, dim, problems)
+    _check_time_split(dummy.get("time_split"), "meta.time_split", problems)
+    _check_key_log(dummy.get("key_log"), "meta.key_log", problems)
+    _check_tsf_latency(dummy.get("tsf_latency"), "meta.tsf_latency", problems)
+    cov = dummy.get("coverage")
+    if isinstance(cov, dict) and _check_keys(cov, COVERAGE_KEYS, "meta.coverage", problems):
+        oc = cov.get("on_counts")
+        if isinstance(oc, dict) and _check_keys(oc, {str(i) for i in range(1, 9)}, "meta.coverage.on_counts", problems):
+            for k in oc:
+                if not _is_int(oc[k]):
+                    problems.append(f"meta.coverage.on_counts.{k} is not an integer")
+        _check_quantiles(cov.get("duration_ms"), "meta.coverage.duration_ms", problems)
+        for k in ("sessions_with_records", "sessions_missing_started",
+                  "rounds_shown", "records_valid", "records_torn",
+                  "records_stale_ignored", "dropped_overflow",
+                  "dropped_expired", "dropped_encode", "dropped_corrupt",
+                  "dropped_old_schema"):
+            if not _is_int(cov.get(k)):
+                problems.append(f"meta.coverage.{k} is not an integer")
+    _check_run_config(dummy.get("run_config"), "meta.run_config", problems)
+    if dummy.get("ingest_binding") not in ("unbound", "bound", "unknown"):
+        problems.append("meta.ingest_binding is invalid")
+    if not isinstance(dummy.get("ingest_controlled"), bool):
+        problems.append("meta.ingest_controlled is not a bool")
+    if not isinstance(dummy.get("identity_ambiguous"), bool):
+        problems.append("meta.identity_ambiguous is not a bool")
+    return problems
+
+
+def check_proposals(proposals):
+    problems = []
+    if not _check_keys(proposals, PROPOSAL_KEYS, "proposals", problems):
+        return problems
+    if not _is_int(proposals.get("schema")):
+        problems.append("proposals.schema is not an integer")
+    if not isinstance(proposals.get("tool_version"), str):
+        problems.append("proposals.tool_version is not a string")
+    if not isinstance(proposals.get("source"), str):
+        problems.append("proposals.source is not a string")
+    _check_inputs(proposals.get("inputs"), "proposals.inputs", problems)
+    entries = proposals.get("proposals")
+    if not isinstance(entries, list):
+        problems.append("proposals.proposals is not a list")
+        return problems
+    for i, e in enumerate(entries):
+        ew = f"proposals.proposals[{i}]"
+        if not _check_keys(e, PROPOSAL_ENTRY_KEYS, ew, problems):
+            continue
+        if e.get("target_kind") not in PROPOSAL_TARGET_KINDS:
+            problems.append(f"{ew}.target_kind is invalid")
+        if not isinstance(e.get("target"), str):
+            problems.append(f"{ew}.target is not a string")
+        if e.get("status") not in PROPOSAL_STATUSES:
+            problems.append(f"{ew}.status is invalid")
+        if e.get("auto_applied") is not False:
+            problems.append(f"{ew}.auto_applied is not false")
+        if not _is_int(e.get("sample_size")) or not isinstance(e.get("meets_min_sample"), bool):
+            problems.append(f"{ew}.sample_size/meets_min_sample invalid")
+        for k in ("expected_effect_metric", "required_ruling", "owner_task"):
+            if not isinstance(e.get(k), str):
+                problems.append(f"{ew}.{k} is not a string")
+        if e.get("direction") is not None and not isinstance(e.get("direction"), str):
+            problems.append(f"{ew}.direction is not a string or null")
+        ev = e.get("evidence")
+        if not _check_keys(ev, PROPOSAL_EVIDENCE_KEYS, ew + ".evidence", problems):
+            continue
+        ewhere = ew + ".evidence"
+        _check_proposal_evidence(ev, ewhere, problems)
+    return problems
+
+
+def _check_proposal_evidence(ev, where, problems):
+    counts = ev.get("counts")
+    if _check_keys(counts, EVIDENCE_COUNTS_KEYS, where + ".counts", problems):
+        for k in EVIDENCE_COUNTS_KEYS - {"eval_metrics"}:
+            if not _is_int(counts.get(k)) or counts[k] < 0:
+                problems.append(f"{where}.counts.{k} is not a non-negative integer")
+        em = counts.get("eval_metrics")
+        if not isinstance(em, list):
+            problems.append(f"{where}.counts.eval_metrics is not a list")
+        else:
+            for j, item in enumerate(em):
+                iw = f"{where}.counts.eval_metrics[{j}]"
+                if not _check_keys(item, EVIDENCE_EVAL_METRIC_KEYS, iw, problems):
+                    continue
+                if item.get("profile") is not None and item["profile"] not in EVAL_PROFILES:
+                    problems.append(f"{iw}.profile is invalid")
+                if item.get("ranker") is not None and item["ranker"] not in EVAL_RANKERS:
+                    problems.append(f"{iw}.ranker is invalid")
+                if item.get("surface") is not None and item["surface"] not in ENUMS["sf"]:
+                    problems.append(f"{iw}.surface is invalid")
+                if item.get("layout") is not None and not safe_layout_id(item["layout"]):
+                    problems.append(f"{iw}.layout is invalid or carries a path")
+                for k in ("top1_acc", "top3_acc"):
+                    v = item.get(k)
+                    if v is not None and not (isinstance(v, (int, float)) and
+                                              not isinstance(v, bool) and
+                                              math.isfinite(v)):
+                        problems.append(f"{iw}.{k} is not finite numeric or null")
+                for k in ("total", "suggested"):
+                    v = item.get(k)
+                    if not _is_int(v) or v < 0:
+                        problems.append(f"{iw}.{k} is not a non-negative integer")
+    dens = ev.get("denominators")
+    if _check_keys(dens, EVIDENCE_DENOM_KEYS, where + ".denominators", problems):
+        for k in EVIDENCE_DENOM_KEYS:
+            if not _is_int(dens.get(k)) or dens[k] < 0:
+                problems.append(f"{where}.denominators.{k} is not a non-negative integer")
+    if ev.get("slice") not in ("all", "earlier", "later"):
+        problems.append(f"{where}.slice is invalid")
+    if ev.get("surface") is not None and ev["surface"] not in ENUMS["sf"]:
+        problems.append(f"{where}.surface is invalid")
+    if ev.get("layout") is not None and not safe_layout_id(ev["layout"]):
+        problems.append(f"{where}.layout is invalid or carries a path")
+    if ev.get("kind") is not None and ev["kind"] not in ENUMS["ok"]:
+        problems.append(f"{where}.kind is invalid")
+    if ev.get("cause") is not None and ev["cause"] not in ENUMS["cause"]:
+        problems.append(f"{where}.cause is invalid")
+    if ev.get("position") is not None and ev["position"] not in ENUMS["ep"]:
+        problems.append(f"{where}.position is invalid")
+    if ev.get("guard") is not None and ev["guard"] not in ("0", "1", "2", "3"):
+        problems.append(f"{where}.guard is invalid")
+    for name in ("model_version", "base_model_version"):
+        v = ev.get(name)
+        if v is not None and not (isinstance(v, str) and
+                                  (MODEL_VERSION_RE.fullmatch(v) or v == "unparsed")):
+            problems.append(f"{where}.{name} is invalid")
+    v = ev.get("provider_schema")
+    if v is not None and not (v in ("none", "unparsed") or
+                              (isinstance(v, str) and v.startswith("fe25-personal/") and
+                               _valid_base_model(v[len("fe25-personal/"):]))):
+        problems.append(f"{where}.provider_schema is invalid")
+    rl = ev.get("run_label")
+    if rl is not None and not (isinstance(rl, str) and RUN_LABEL_RE.fullmatch(rl)):
+        problems.append(f"{where}.run_label is invalid")
+    rc = ev.get("run_config")
+    if rc is not None and _check_keys(rc, EVIDENCE_RUN_CONFIG_KEYS, where + ".run_config", problems):
+        rw = where + ".run_config"
+        if not isinstance(rc.get("provided"), bool):
+            problems.append(f"{rw}.provided is not a bool")
+        for name, cap in (("run_label", 128), ("setup", 128), ("build", 64)):
+            val = rc.get(name)
+            if val is not None:
+                if name == "run_label":
+                    if not (isinstance(val, str) and RUN_LABEL_RE.fullmatch(val)):
+                        problems.append(f"{rw}.{name} is invalid")
+                elif not _no_path_string(val, cap):
+                    problems.append(f"{rw}.{name} is invalid or carries a path")
+        opts = rc.get("options")
+        if _check_keys(opts, OPTION_KEYS, rw + ".options", problems):
+            if opts.get("option_source") not in OPTION_SOURCES:
+                problems.append(f"{rw}.options.option_source is invalid")
+            csmax = opts.get("candidate_shown_max")
+            if csmax is not None and not (_is_int(csmax) and 1 <= csmax <= 8):
+                problems.append(f"{rw}.options.candidate_shown_max is invalid")
+            exact = opts.get("candidate_show_exact")
+            if exact is not None and not (_is_int(exact) and exact in (0, 1)):
+                problems.append(f"{rw}.options.candidate_show_exact is invalid")
+            mm = opts.get("candidate_min_margin_milli")
+            if mm is not None and not (_is_int(mm) and mm >= 0):
+                problems.append(f"{rw}.options.candidate_min_margin_milli is invalid")
+            ck = opts.get("candidate_select_key")
+            if ck is not None and not _no_path_string(ck, 32):
+                problems.append(f"{rw}.options.candidate_select_key is invalid")
+        if rc.get("layout") is not None and not safe_layout_id(rc["layout"]):
+            problems.append(f"{rw}.layout is invalid")
+        if rc.get("surface") is not None and rc["surface"] not in ENUMS["sf"]:
+            problems.append(f"{rw}.surface is invalid")
+        if rc.get("frontend") is not None and rc["frontend"] not in ENUMS["fe"]:
+            problems.append(f"{rw}.frontend is invalid")
+        for name, allowed in (("switch", ("on", "off", "unknown")),
+                              ("ingest_binding", ("unbound", "bound", "unknown")),
+                              ("arm", ("on", "off", "unknown")),
+                              ("provider", ("attached", "absent", "unknown"))):
+            if rc.get(name) not in allowed:
+                problems.append(f"{rw}.{name} is invalid")
+        sc = rc.get("session_count")
+        if sc is not None and not (_is_int(sc) and sc >= 0):
+            problems.append(f"{rw}.session_count is invalid")
+    cov = ev.get("coverage")
+    if cov is not None and _check_keys(cov, EVIDENCE_COVERAGE_KEYS, where + ".coverage", problems):
+        cw = where + ".coverage"
+        for k in ("rounds_shown", "records_valid", "dropped_overflow",
+                  "dropped_expired", "dropped_encode", "dropped_corrupt",
+                  "dropped_old_schema"):
+            if not _is_int(cov.get(k)) or cov[k] < 0:
+                problems.append(f"{cw}.{k} is not a non-negative integer")
+        for k in ("identity_ambiguous", "ingest_controlled"):
+            if not isinstance(cov.get(k), bool):
+                problems.append(f"{cw}.{k} is not a bool")
+        if cov.get("ingest_binding") not in ("unbound", "bound", "unknown"):
+            problems.append(f"{cw}.ingest_binding is invalid")
+        oc = cov.get("on_counts")
+        if isinstance(oc, dict) and _check_keys(oc, {str(i) for i in range(1, 9)}, cw + ".on_counts", problems):
+            for k in oc:
+                if not _is_int(oc[k]):
+                    problems.append(f"{cw}.on_counts.{k} is not an integer")
+    return problems
+
+
+def digest_problems(kind: str, obj) -> list[str]:
+    """Structural check of 64-hex file digests and banned 32/16-hex tokens."""
+    problems = []
+
+    def walk(x, path):
+        if isinstance(x, dict):
+            for k, v in x.items():
+                walk(v, path + (str(k),))
+        elif isinstance(x, list):
+            for i, v in enumerate(x):
+                walk(v, path + (str(i),))
+        elif isinstance(x, str):
+            allowed_digest = False
+            if kind == "meta" and path in (
+                    ("input_sha256",),
+                    ("run_config", "artifact_sha256"),
+                    ("run_config", "state_sha256")):
+                allowed_digest = True
+            if kind in ("report", "meta") and path in (
+                    ("run_config", "artifact_sha256"),
+                    ("run_config", "state_sha256")):
+                allowed_digest = True
+            if kind in ("meta", "proposals") and len(path) == 3 and \
+                    path[0] == "inputs" and path[1].isdigit() and \
+                    path[2] == "sha256":
+                allowed_digest = True
+            if allowed_digest:
+                if not SHA256_RE.fullmatch(x):
+                    problems.append(f"{kind} digest at {'/'.join(path)} is not 64 lowercase hex")
+            elif HEX64_RE.search(x):
+                problems.append(f"{kind} carries a 64-hex digest at unexpected path {'/'.join(path)}")
+            if HEX32_RE.search(x):
+                problems.append(f"{kind} carries a 32-hex record hash at {'/'.join(path)}")
+            if HEX16_RE.search(x):
+                problems.append(f"{kind} carries a 16-hex key id at {'/'.join(path)}")
+    walk(obj, ())
+    return problems
+
+
+def privacy_problems(blobs, *, words=(), session_ids=(), paths=(), key_id=None,
+                     key_hex=None, raw_lines=(), candidate_set_sha256=None):
+    """Generic no-text/no-token scan over output strings (report/meta/proposals/stdout)."""
+    problems = []
+    for blob in blobs:
+        for w in words:
+            if w and w in blob:
+                problems.append("output contains a synthetic word")
+        for s in session_ids:
+            if s and s in blob:
+                problems.append("output contains a session id")
+        for p in paths:
+            if p and str(p) in blob:
+                problems.append("output contains an input path")
+        for line in raw_lines:
+            if line and line in blob:
+                problems.append("output contains a raw log line")
+        if key_id and key_id in blob:
+            problems.append("output contains the key id")
+        if key_hex and key_hex in blob:
+            problems.append("output contains the key bytes")
+        if candidate_set_sha256 and candidate_set_sha256 in blob:
+            problems.append("output contains candidate_set_sha256")
+        if HEX32_RE.search(blob):
+            problems.append("output contains a 32-hex token")
+        if HEX16_RE.search(blob):
+            problems.append("output contains a 16-hex token")
+    return problems
 
 
 def _nf_decode(data: bytes, i: int):

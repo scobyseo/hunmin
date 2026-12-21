@@ -6,6 +6,9 @@ if(BUILD_TESTING AND Python3_FOUND)
   # FE24 candidate fixture (#456): synthetic out-of-tree data, canonical token
   # goldens, doctor and the evaluation tool selfcheck; never restricted data.
   hunmin_add_test(NAME candidate-fixture-check COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/candidate-fixture-check.py --lib $<TARGET_FILE:hunmin> LABELS tier-B)
+  # #464 opt-in public held-out reproduction: instant SKIP (77) unless the
+  # external public paths and documented expected files are supplied.
+  hunmin_add_test(NAME candidate-public-reproduction COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/candidate-public-reproduction.py LABELS tier-B SKIP_RETURN_CODE 77)
   # App-read Android keypad symbol data (issue #297, KP11): a frontend data
   # contract, deliberately NOT part of doctor.py -- the engine never loads
   # this file, so its contract lives beside the other data contracts but

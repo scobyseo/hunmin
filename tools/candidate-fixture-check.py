@@ -207,12 +207,66 @@ def main():
         parity = check_core_tool_parity(pathlib.Path(args.lib), FIX / "candidate",
                                         ROOT / "libhunmin" / "data")
         assert parity == 6, parity
-    # both committed expected profiles record a candidate-set hash; the public
-    # profile hash must exercise compare_expected's set check when present
-    for name in ("expected-baseline-r5-key.json", "expected-public-r5-key-dubeolsik.json"):
-        ef = json.loads((FIX / name).read_text(encoding="utf-8"))
-        h = ef.get("candidate_set_sha256")
-        assert isinstance(h, str) and len(h) == 64 and all(c in "0123456789abcdef" for c in h), (name, h)
+    # #464 profile-status contract: provenance/denominator/status rules.
+    spec = importlib.util.spec_from_file_location("candidate_eval", ROOT / "tools" / "candidate-eval.py")
+    assert spec is not None and spec.loader is not None
+    ev_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ev_mod)
+    ps = json.loads((FIX / "profile-status.json").read_text(encoding="utf-8"))
+    allowed_status = {"reproduced", "partial", "unverified", "different-shaped", "absent"}
+    rows = ps.get("profiles")
+    assert isinstance(rows, list) and rows, "profile-status has no profiles"
+    by_key = {}
+    required = ("profile", "ranker", "layout", "status", "source_table",
+                "expected_file", "tolerance_pp", "partial",
+                "equality_eligible")
+    for row in rows:
+        for key in required:
+            assert key in row, (row, key)
+        assert row["status"] in allowed_status, row
+        assert isinstance(row["source_table"], str) and row["source_table"].strip(), row
+        assert isinstance(row["tolerance_pp"], (int, float)) and row["tolerance_pp"] > 0, row
+        assert isinstance(row["partial"], bool), row
+        assert isinstance(row["equality_eligible"], bool), row
+        assert row["denominators"] is None or isinstance(row["denominators"], dict), row
+        by_key[(row["profile"], row["ranker"], row["layout"])] = row
+        if row["expected_file"] is not None:
+            ef_path = FIX / row["expected_file"]
+            assert ef_path.is_file(), row
+            ef = json.loads(ef_path.read_text(encoding="utf-8"))
+            h = ef.get("candidate_set_sha256")
+            if h is not None:
+                assert isinstance(h, str) and len(h) == 64 and all(
+                    c in "0123456789abcdef" for c in h), (row, h)
+                if row.get("candidate_set_sha256") is not None:
+                    assert row["candidate_set_sha256"] == h, row
+            if row["status"] == "reproduced":
+                assert row["equality_eligible"] is True, row
+                assert ev_mod.is_equality_eligible(ef), row
+            else:
+                assert row["equality_eligible"] is False, row
+                assert not ev_mod.is_equality_eligible(ef), row
+        else:
+            assert row["status"] != "reproduced", row
+            assert row["equality_eligible"] is False, row
+    # documented statuses that must not drift into equality claims
+    legacy = by_key[("baseline-r5-key", "lexfreq", "dubeolsik")]
+    assert legacy["status"] == "unverified" and legacy["equality_eligible"] is False
+    assert legacy["expected_file"] == "expected-public-r5-key-dubeolsik.json"
+    sin3 = by_key[("baseline-r5-key", "lexfreq", "sin3-p2-basic")]
+    assert sin3["status"] == "partial" and sin3["expected_file"] is None
+    for ranker in ("lexfreq", "m1", "d_combined"):
+        for layout in ("dubeolsik", "sin3-p2-basic"):
+            r1 = by_key.get(("baseline-r1-r4", ranker, layout))
+            assert r1 is not None and r1["status"] == "partial", (ranker, layout, r1)
+    for prof, st in (("charlm", "different-shaped"), ("hybrid", "different-shaped"),
+                     ("m2", "different-shaped"), ("m3", "different-shaped"),
+                     ("m4", "absent"), ("m5", "absent")):
+        for layout in ("dubeolsik", "sin3-p2-basic"):
+            row = by_key.get((prof, prof, layout))
+            assert row is not None and row["status"] == st, (prof, layout, row)
+    assert any(r["status"] == "reproduced" for r in rows) is False, \
+        "no public profile is equality-eligible from committed data under B11"
     # provenance recorded by the builder
     meta = json.loads((FIX / "candidate" / "meta.json").read_text(encoding="utf-8"))
     assert meta["licence"]["redistributable"] is True

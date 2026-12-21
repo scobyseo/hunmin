@@ -100,8 +100,13 @@ def read_log(path):
     return meta, events
 
 
-def slots_of(events):
-    """One record per word slot, anchored on the text the application accepted."""
+def slots_of(events, with_times=False):
+    """One record per word slot, anchored on the text the application accepted.
+
+    When `with_times` is true, each slot additionally carries `_start_t`,
+    `_end_t`, and `_missing_t` for the reader's key-log timing join; the
+    default output is unchanged.
+    """
     slots, cur = [], None
     for ev in events:
         in_ = ev.get("in") or {}
@@ -114,6 +119,18 @@ def slots_of(events):
         if cur is None:
             cur = {"client": "", "keys": 0, "deletes": 0, "lang_keys": 0,
                    "judged": [], "first_text": "", "preedit": ""}
+            if with_times:
+                cur["_start_t"] = None
+                cur["_end_t"] = None
+                cur["_missing_t"] = False
+        if with_times:
+            t = ev.get("t")
+            if isinstance(t, (int, float)) and not isinstance(t, bool):
+                if cur["_start_t"] is None:
+                    cur["_start_t"] = t
+                cur["_end_t"] = t
+            else:
+                cur["_missing_t"] = True
         if commit:
             cur["client"] += commit
         if not consumed:
