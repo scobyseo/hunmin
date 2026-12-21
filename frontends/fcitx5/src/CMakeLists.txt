@@ -18,6 +18,9 @@ set_target_properties(hunmin_addon PROPERTIES
   LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/fcitx5-addon")
 
 target_link_libraries(hunmin_addon PRIVATE Fcitx5::Core Fcitx5::Config hunmin)
+if(UNIX)
+  target_link_libraries(hunmin_addon PRIVATE m)
+endif()
 target_compile_definitions(hunmin_addon PRIVATE
   HUNMIN_DEFAULT_DATA_DIR="${CMAKE_INSTALL_FULL_DATADIR}/hunmin")
 

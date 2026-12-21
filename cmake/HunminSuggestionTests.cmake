@@ -134,6 +134,9 @@ target_include_directories(candidate-frontend-test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/cJSON)
 target_compile_definitions(candidate-frontend-test PRIVATE HUNMIN_SUGGESTION_RECORD=1)
 target_link_libraries(candidate-frontend-test PRIVATE hunmin)
+if(UNIX)
+    target_link_libraries(candidate-frontend-test PRIVATE m)
+endif()
 hunmin_add_test(NAME candidate-frontend
     COMMAND $<TARGET_FILE:candidate-frontend-test>
     LABELS tier-A TIMEOUT 60
