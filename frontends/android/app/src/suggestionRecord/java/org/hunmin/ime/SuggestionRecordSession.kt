@@ -23,6 +23,7 @@ internal class SuggestionRecordSession(
     private val executor = Executors.newSingleThreadExecutor()
     private val handleLock = Any()
     private var nativeHandle: Long = 0L
+    private var handleModel: String? = null
     private val layers: MutableSet<Long> = Collections.synchronizedSet(HashSet())
 
     private fun nowMs(): ULong = System.currentTimeMillis().toULong()
@@ -32,9 +33,11 @@ internal class SuggestionRecordSession(
 
     private fun ensureHandle(model: String? = null): Long = synchronized(handleLock) {
         if (nativeHandle == 0L) {
+            val base = model ?: writer.lastBaseModel
             nativeHandle = SuggestionIngestJni.open(
-                dir.absolutePath, model, writer.vault,
+                dir.absolutePath, base, writer.vault,
             )
+            handleModel = base
         }
         nativeHandle
     }
@@ -43,27 +46,28 @@ internal class SuggestionRecordSession(
         if (nativeHandle != 0L) {
             SuggestionIngestJni.free(nativeHandle)
             nativeHandle = 0L
+            handleModel = null
         }
     }
 
     private val nativeSink = object : SuggestionIngestSink {
         override fun begin(): Int {
-            val h = ensureHandle()
+            val h = ensureHandle(writer.lastBaseModel)
             if (h == 0L) return SuggestionIngestResult.RETRY
-            return SuggestionIngestJni.load(h, nowMs())
+            return SuggestionIngestJni.begin(h)
         }
         override fun round(records: List<SuggestionRecord>): Int {
-            val h = ensureHandle()
+            val h = ensureHandle(writer.lastBaseModel)
             if (h == 0L) return SuggestionIngestResult.RETRY
             return SuggestionIngestJni.round(h, records.toTypedArray())
         }
         override fun finish(): Int {
-            val h = ensureHandle()
+            val h = ensureHandle(writer.lastBaseModel)
             if (h == 0L) return SuggestionIngestResult.RETRY
-            return SuggestionIngestJni.commit(h, nowMs())
+            return SuggestionIngestJni.finish(h, nowMs())
         }
         override fun flush(): Int {
-            val h = ensureHandle()
+            val h = ensureHandle(writer.lastBaseModel)
             if (h == 0L) return SuggestionIngestResult.RETRY
             return SuggestionIngestJni.flushState(h, nowMs())
         }
@@ -100,9 +104,9 @@ internal class SuggestionRecordSession(
     override fun flush() { queue.flush(nowUs()) }
     override fun flush(eventUs: ULong) = queue.flush(eventUs)
     override fun finishInput(eventUs: ULong) = queue.finishInput(eventUs)
-    override fun modeSwitched(eventUs: ULong) {} // round-scoped variant below
-
-    fun modeSwitched(handle: RoundHandle, eventUs: ULong) = queue.modeSwitched(handle, eventUs)
+    override fun modeSwitched(eventUs: ULong) = queue.ingest(eventUs)
+    override fun modeSwitched(handle: RoundHandle, eventUs: ULong) =
+        queue.modeSwitched(handle, eventUs)
 
     override fun setEnabled(enabled: Boolean) {
         if (!enabled) detachAllLayers()
@@ -124,51 +128,49 @@ internal class SuggestionRecordSession(
 
     override fun shutdown() {
         detachAllLayers()
-        queue.shutdownAndJoin(nowUs())
-        executor.shutdown()
+        if (queue.shutdownAndJoin(nowUs())) executor.shutdown()
     }
     override fun shutdown(eventUs: ULong) {
         detachAllLayers()
-        queue.shutdownAndJoin(eventUs)
-        executor.shutdown()
+        if (queue.shutdownAndJoin(eventUs)) executor.shutdown()
     }
 
     /* --- #468 shared-wiring surfaces consumed by #461-#463 adapters --- */
-    internal fun ingestHandle(): Long = ensureHandle()
-    internal fun prepareLayout(layout: String): Int {
-        val h = ensureHandle()
+    override fun ingestHandle(): Long = ensureHandle(writer.lastBaseModel)
+    override fun prepareLayout(layout: String): Int {
+        val h = ensureHandle(writer.lastBaseModel)
         return if (h == 0L) SuggestionIngestResult.RETRY
         else SuggestionIngestJni.prepareLayout(h, layout)
     }
-    internal fun liveKey(layout: String, keyCode: Int): Int {
+    override fun liveKey(layout: String, keyCode: Int): Int {
         val h = synchronized(handleLock) { nativeHandle }
         if (h == 0L) return SuggestionIngestResult.OK
         return SuggestionIngestJni.liveKey(h, layout, keyCode)
     }
-    internal fun attachLayer(layer: Long): Int {
-        val h = ensureHandle()
+    override fun attachLayer(layer: Long): Int {
+        val h = ensureHandle(writer.lastBaseModel)
         if (h == 0L) return SuggestionIngestResult.RETRY
         val rc = SuggestionIngestJni.attachLayer(h, layer)
         if (rc == 0) layers.add(layer)
         return rc
     }
-    internal fun detachLayer(layer: Long) {
+    override fun detachLayer(layer: Long) {
         layers.remove(layer)
         val h = synchronized(handleLock) { nativeHandle }
         if (h != 0L) SuggestionIngestJni.detachLayer(h, layer)
     }
 
-    internal fun suggestionRound(
+    override fun suggestionRound(
         sid: ULong, suggestionUs: ULong, wallMs: ULong, inputs: List<SuggestionInput>,
     ): RoundHandle? = queue.suggestionRound(sid, suggestionUs, wallMs, inputs)
-    internal fun select(handle: RoundHandle, rk: Int, sdMs: ULong?, eventUs: ULong): Boolean =
+    override fun select(handle: RoundHandle, rk: Int, sdMs: ULong?, eventUs: ULong): Boolean =
         queue.select(handle, rk, sdMs, eventUs)
-    internal fun settle(
+    override fun settle(
         handle: RoundHandle, rk: Int, outcome: String, dtMs: ULong,
         sdMs: ULong?, finalWord: String?,
     ): Boolean = queue.settle(handle, rk, outcome, dtMs, sdMs, finalWord)
-    internal fun roundBoundary(handle: RoundHandle, finalWord: String?, eventUs: ULong): Boolean =
+    override fun roundBoundary(handle: RoundHandle, finalWord: String?, eventUs: ULong): Boolean =
         queue.roundBoundary(handle, finalWord, eventUs)
-    internal fun tap(handle: RoundHandle, rk: Int, tapUs: ULong) =
+    override fun tap(handle: RoundHandle, rk: Int, tapUs: ULong) =
         queue.tap(handle, rk, tapUs)
 }

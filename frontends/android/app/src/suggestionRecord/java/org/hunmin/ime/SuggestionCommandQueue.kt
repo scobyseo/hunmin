@@ -14,16 +14,6 @@ package org.hunmin.ime
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
-internal class RoundHandle(
-    val sid: ULong,
-    val suggestionUs: ULong,
-    val epoch: ULong,
-    val on: Int,
-) {
-    internal val seqs = LongArray(on) // 0 = not written yet / failed
-    @Volatile internal var failed: Boolean = false
-}
-
 internal class SuggestionCommandQueue(
     private val writer: SuggestionRecordWriter,
     private val executor: Executor = Executors.newSingleThreadExecutor(),
@@ -181,29 +171,41 @@ internal class SuggestionCommandQueue(
         submit(Cmd(epoch, null, { writer.shutdown(eventUs); afterShutdown() }))
     }
 
-    /** Wait for every queued FIFO command to finish (used by tests/session shutdown). */
-    fun shutdownAndJoin(eventUs: ULong) {
+    /** Run the shutdown boundary and wait for it; false on timeout/error/stale. */
+    fun shutdownAndJoin(eventUs: ULong): Boolean {
         val epoch = serviceEpoch
-        submit(Cmd(epoch, null, { writer.shutdown(eventUs); afterShutdown() }))
-        drainForTest()
-    }
-
-    fun drainForTest() {
         val done = java.util.concurrent.CountDownLatch(1)
         val error = java.util.concurrent.atomic.AtomicReference<Throwable?>()
-        executor.execute { done.countDown() }
-        // The executor may run callbacks on itself; a direct executor is done.
-        try { done.await(5, java.util.concurrent.TimeUnit.SECONDS) } catch (_: Exception) {}
+        submit(Cmd(epoch, null, {
+            try {
+                writer.shutdown(eventUs)
+                afterShutdown()
+            } catch (t: Throwable) {
+                error.set(t)
+            } finally {
+                done.countDown()
+            }
+        }))
+        val finished = try {
+            done.await(5, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
         if (error.get() != null) throw RuntimeException(error.get())
+        return finished
     }
 
     fun modeSwitched(handle: RoundHandle, eventUs: ULong) {
         val epoch = serviceEpoch
         submit(Cmd(epoch, null, {
             if (handleUsable(handle, epoch)) {
+                val dt = if (eventUs >= handle.suggestionUs)
+                    (eventUs - handle.suggestionUs) / 1000uL else 0uL
                 for (seq in handle.seqs) {
-                    if (seq > 0L) writer.settle(seq.toULong(), "mode-switched", 0uL, null, null)
+                    if (seq > 0L) writer.settle(seq.toULong(), "mode-switched", dt, null, null)
                 }
+                writer.ingest(writer.ingestSink)
             } else failedCommands++
         }))
     }
@@ -218,7 +220,7 @@ internal class SuggestionCommandQueue(
 
     fun flush(eventUs: ULong) {
         val epoch = serviceEpoch
-        submit(Cmd(epoch, null, { writer.ingest(writer.ingestSink) }))
+        submit(Cmd(epoch, null, { writer.flushState() }))
     }
 
     fun tap(handle: RoundHandle, rk: Int, tapUs: ULong) {

@@ -33,6 +33,7 @@
 #include "suggestion_crypto.h"
 #include "hunmin_session.h"
 #include "suggestion_state.h"
+#include "suggestion_atomic.h"
 
 static int fails = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { \
@@ -575,6 +576,15 @@ static void test_keysource_and_result_enum(void) {
     fk.fail = 1;
     CHECK(hunmin_suggestion_ingest_flush(st, 1000) == -1,
           "acquire failure returns retry");
+    {
+        hunmin_suggestion_record rr[1];
+        make_round(rr, 1, "kept", "m1");
+        rr[0].seq = 1000;
+        CHECK(hunmin_suggestion_ingest_round(st, rr, 1) == -1,
+              "round with failing/retired key lease returns retry");
+        CHECK(hunmin_suggestion_ingest_commit(st, 1000) == -1,
+              "commit with failing/retired key lease returns retry");
+    }
     fk.fail = 0;
     /* Raw-key convenience constructor wraps a source too. */
     uint8_t raw[32];
@@ -1457,6 +1467,237 @@ static void test_live_key_queue(void) {
     teardown_all();
 }
 
+
+struct refresh_arg {
+    hunmin_buffered_preedit *layer;
+    h_atomic32 *stop;
+    int iterations;
+};
+#if defined(_WIN32)
+static DWORD WINAPI refresh_stress_thread(LPVOID arg) {
+#else
+static void *refresh_stress_thread(void *arg) {
+#endif
+    struct refresh_arg *a = (struct refresh_arg *)arg;
+    for (int i = 0; i < a->iterations; i++)
+        (void)hunmin_buffered_preedit_candidate_refresh(a->layer);
+    h_atomic32_store(a->stop, 1, H_MO_RELEASE);
+#if defined(_WIN32)
+    return 0;
+#else
+    return NULL;
+#endif
+}
+
+struct source_race_arg {
+    hunmin_suggestion_key_source src;
+    const uint8_t *expect;
+    h_atomic32 *stop;
+    h_atomic32 *ok;
+    h_atomic32 *bad;
+};
+#if defined(_WIN32)
+static DWORD WINAPI source_race_thread(LPVOID arg) {
+#else
+static void *source_race_thread(void *arg) {
+#endif
+    struct source_race_arg *a = (struct source_race_arg *)arg;
+    while (h_atomic32_load(a->stop, H_MO_ACQUIRE) == 0) {
+        hunmin_suggestion_key_lease lease;
+        if (a->src.acquire(a->src.user, &lease) == 0) {
+            int allzero = 1;
+            for (int i = 0; i < 32; i++) if (lease.key[i] != 0) allzero = 0;
+            if (allzero || memcmp(lease.key, a->expect, 32) != 0)
+                h_atomic32_fetch_add(a->bad, 1, H_MO_RELAXED);
+            else
+                h_atomic32_fetch_add(a->ok, 1, H_MO_RELAXED);
+            a->src.release(a->src.user, &lease);
+        }
+    }
+#if defined(_WIN32)
+    return 0;
+#else
+    return NULL;
+#endif
+}
+
+static void test_derive_premodel_keyless_flush(void) {
+    setup_dir("deriveflush");
+    fake_key fk;
+    fake_init(&fk, 41, 91);
+    fk.fail = 1; /* no key available */
+    hunmin_suggestion_key_source src = fake_source(&fk);
+    hunmin_suggestion_ingest_state *st =
+        hunmin_suggestion_ingest_new_with_key_source(g_dir, NULL, &src);
+    CHECK(st != NULL, "derive keyless handle");
+    CHECK(hunmin_suggestion_ingest_flush(st, 1000) == 0,
+          "derive pre-model flush without key is 0 no-op");
+    CHECK(hunmin_suggestion_ingest_load(st, 1000) == 0,
+          "derive pre-model load without key is 0 no-op");
+    CHECK(hunmin_suggestion_ingest_commit(st, 1000) == 0,
+          "derive pre-model commit without key is 0 no-op");
+    CHECK(!file_exists("suggestion-state-a") &&
+              !file_exists("suggestion-state-b"),
+          "derive pre-model flush/load/commit created no files");
+    hunmin_suggestion_ingest_free(st);
+    teardown_all();
+}
+
+static void test_session_flush_without_ring_and_source_race(void) {
+    setup_dir("flushnoring");
+    hunmin_suggestion_session *s = hunmin_suggestion_session_new(g_dir, 1);
+    hunmin_suggestion_input in;
+    fill_input(&in, 1, "m1");
+    in.wt = hunmin_session_wall_ms();
+    uint64_t seq = 0;
+    CHECK(hunmin_suggestion_write(s, &in, &seq) == 0 && seq == 1,
+          "flushnoring seed write key+ring");
+    remove_file(g_dir, "suggestion-ring");
+    CHECK(!file_exists("suggestion-ring"), "ring removed for keys-only flush");
+    hunmin_suggestion_key_source src;
+    CHECK(hunmin_suggestion_session_key_source(s, &src) == 0,
+          "session source for flush test");
+    hunmin_suggestion_engine_sink_ctx *ctx =
+        hunmin_suggestion_engine_sink_new(g_dir, "m1", &src);
+    const hunmin_suggestion_engine_sink *sink =
+        hunmin_suggestion_engine_sink_interface(ctx);
+    hunmin_suggestion_ingest_state *st =
+        hunmin_suggestion_engine_sink_ingest(ctx);
+    CHECK(hunmin_suggestion_ingest_prepare_layout(st, "dubeolsik") == 0 &&
+              hunmin_suggestion_ingest_live_key(st, "dubeolsik", 'q') == 0,
+          "queue live key without ring");
+    CHECK(hunmin_suggestion_flush_state(s, sink) == 0,
+          "session flush_state runs without ring");
+    CHECK(state_file_count() >= 1, "keys-only flush wrote state snapshot");
+    uint8_t key[32];
+    uint8_t ld[16];
+    CHECK(suggestion_key_load(g_dir, key) == 0, "load generated key");
+    suggestion_hmac16(key, "suggestion1:layout", "dubeolsik",
+                      strlen("dubeolsik"), ld);
+    int32_t kw = 0;
+    CHECK(snapshot_key_weight(ld, 'q', &kw) && kw == 65536,
+          "keys-only flush persisted live key weight=%d", kw);
+    hunmin_suggestion_engine_sink_free(ctx);
+    hunmin_suggestion_session_free(s);
+    teardown_all();
+
+    /* C session key source: concurrent lease readers vs retire/reload stress. */
+    setup_dir("srcrace");
+    s = hunmin_suggestion_session_new(g_dir, 1);
+    fill_input(&in, 2, "m1");
+    in.wt = hunmin_session_wall_ms();
+    CHECK(hunmin_suggestion_write(s, &in, &seq) == 0, "srcrace seed write");
+    uint8_t expect[32];
+    CHECK(suggestion_key_load(g_dir, expect) == 0, "srcrace expected key");
+    CHECK(hunmin_suggestion_session_key_source(s, &src) == 0,
+          "srcrace session source");
+    h_atomic32 stop, ok, bad;
+    h_atomic32_init(&stop, 0);
+    h_atomic32_init(&ok, 0);
+    h_atomic32_init(&bad, 0);
+    struct source_race_arg ra = {src, expect, &stop, &ok, &bad};
+#if defined(_WIN32)
+    HANDLE th = CreateThread(NULL, 0, source_race_thread, &ra, 0, NULL);
+#else
+    pthread_t th;
+    pthread_create(&th, NULL, source_race_thread, &ra);
+#endif
+    for (int i = 0; i < 400; i++) {
+        CHECK(hunmin_suggestion_session_key_retire(s) == 0, "srcrace retire");
+        CHECK(hunmin_suggestion_session_key_load_existing(s) == 1,
+              "srcrace reload existing");
+    }
+    h_atomic32_store(&stop, 1, H_MO_RELEASE);
+#if defined(_WIN32)
+    WaitForSingleObject(th, INFINITE);
+    CloseHandle(th);
+#else
+    pthread_join(th, NULL);
+#endif
+    CHECK(h_atomic32_load(&bad, H_MO_ACQUIRE) == 0,
+          "retire/reload never exposed zero/retired key to lease reader (%d bad)",
+          h_atomic32_load(&bad, H_MO_ACQUIRE));
+    CHECK(h_atomic32_load(&ok, H_MO_ACQUIRE) > 0,
+          "lease reader observed valid keys during retire race");
+    hunmin_suggestion_session_free(s);
+    teardown_all();
+}
+
+static void test_pending_commit_and_provider_stress(void) {
+    setup_dir("pendingcommit");
+    fake_key fk;
+    fake_init(&fk, 51, 111);
+    hunmin_suggestion_key_source src = fake_source(&fk);
+    const char *dirs[2] = {"libhunmin/data", "libhunmin/tests/fixtures/candidate"};
+    hunmin_ctx *c = hunmin_ctx_new(dirs, 2);
+    hunmin_buffered_preedit *l =
+        hunmin_buffered_preedit_new(c, "dubeolsik", NULL, HUNMIN_COMMIT_AT_BOUNDARY);
+    CHECK(c != NULL && l != NULL, "pendingcommit layer");
+    hunmin_suggestion_engine_sink_ctx *ctx =
+        hunmin_suggestion_engine_sink_new(g_dir, NULL, &src);
+    hunmin_suggestion_ingest_state *st =
+        hunmin_suggestion_engine_sink_ingest(ctx);
+    CHECK(hunmin_suggestion_ingest_attach_layer(st, l) == 0,
+          "attach pending before first model commit");
+    CHECK(strcmp(hunmin_buffered_preedit_candidate_model_version(l),
+                 "fixture/1/none") == 0,
+          "pending layer stays public-only before commit");
+    hunmin_suggestion_record r[8];
+    make_round(r, 1, "kept", "m1");
+    CHECK(hunmin_suggestion_ingest_round(st, r, 1) == 0,
+          "derive first model round");
+    CHECK(strcmp(hunmin_buffered_preedit_candidate_model_version(l),
+                 "fixture/1/none") == 0,
+          "layer stays public-only until durable commit");
+    CHECK(hunmin_suggestion_ingest_commit(st, 1000) == 0,
+          "first commit publishes and installs pending layer");
+    CHECK(strcmp(hunmin_buffered_preedit_candidate_model_version(l),
+                 "fixture/1/fe25-personal/1") == 0,
+          "pending still-live layer receives provider after commit");
+    hunmin_buffered_preedit_reset(l);
+    CHECK(hunmin_suggestion_ingest_attach_layer(st, l) == 0,
+          "reattach pendingcommit layer");
+    /* Concurrent provider callbacks (refresh), view swaps (commit/load) and
+     * detach/attach layer swaps must stay race/UAF free. */
+    hunmin_buffered_preedit_process_key(l, 'r', 0, NULL);
+    hunmin_buffered_preedit_process_key(l, 'k', 0, NULL);
+    (void)hunmin_buffered_preedit_candidate_refresh(l);
+    h_atomic32 stop;
+    h_atomic32_init(&stop, 0);
+    struct refresh_arg ra = {l, &stop, 2000};
+#if defined(_WIN32)
+    HANDLE th = CreateThread(NULL, 0, refresh_stress_thread, &ra, 0, NULL);
+#else
+    pthread_t th;
+    pthread_create(&th, NULL, refresh_stress_thread, &ra);
+#endif
+    for (int i = 0; i < 12; i++) {
+        make_round(r, 1, "kept", "m1");
+        r[0].seq = 50 + (uint64_t)i;
+        uint8_t hh[16];
+        hash16(hh, (uint8_t)(i + 1));
+        set_hex(r[0].sh, hh);
+        set_hex(r[0].th, hh);
+        (void)hunmin_suggestion_ingest_round(st, r, 1);
+        (void)hunmin_suggestion_ingest_commit(st, (uint64_t)(1000 + i * 10));
+        (void)hunmin_suggestion_ingest_load(st, (uint64_t)(1000 + i * 10));
+        hunmin_suggestion_ingest_detach_layer(st, l);
+        (void)hunmin_suggestion_ingest_attach_layer(st, l);
+    }
+    h_atomic32_store(&stop, 1, H_MO_RELEASE);
+#if defined(_WIN32)
+    WaitForSingleObject(th, INFINITE);
+    CloseHandle(th);
+#else
+    pthread_join(th, NULL);
+#endif
+    hunmin_suggestion_ingest_detach_layer(st, l);
+    hunmin_suggestion_engine_sink_free(ctx);
+    hunmin_buffered_preedit_free(l);
+    hunmin_ctx_free(c);
+    teardown_all();
+}
+
 static void test_privacy_scans(void) {
     setup_dir("privacy");
     fake_key fk;
@@ -1673,6 +1914,9 @@ int main(void) {
     test_provider_pending_anchor_and_mru();
     test_live_key_queue();
     test_privacy_scans();
+    test_derive_premodel_keyless_flush();
+    test_session_flush_without_ring_and_source_race();
+    test_pending_commit_and_provider_stress();
     test_session_key_source_and_lazy_transaction();
     if (fails) {
         fprintf(stderr, "suggestion-ingest-test: %d failure(s)\n", fails);

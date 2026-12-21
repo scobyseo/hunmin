@@ -85,49 +85,6 @@ internal data class SuggestionRecord(
     )
 }
 
-internal data class SuggestionInput(
-    val seq: ULong = 0u,
-    val s: String? = null,
-    val wt: ULong = 0u,
-    val t: ULong = 0u,
-    val dt: ULong? = null,
-    val sd: ULong? = null,
-    val lat: ULong = 0u,
-    val mv: String = "",
-    val sf: String = "physical",
-    val fe: String = "android",
-    val lay: String = "dubeolsik",
-    val llay: String? = null,
-    val mode: String = "hangul",
-    val ok: String = "completion",
-    val cause: String = "none",
-    val eu: String = "none",
-    val ei: Int = 255,
-    val ep: String = "none",
-    val ew: Int = 0,
-    val ed: Int = 0,
-    val gm: Int = 0,
-    val fm: Int = 0,
-    val fq: Int = 0,
-    val mr: UInt = 4294967295u,
-    val cx: Int = 0,
-    val ec: UInt = 0u,
-    val kf: Int = 0,
-    val kr: UInt = 4294967295u,
-    val keyLayout: String? = null,
-    val keyCode: Int = 0,
-    val sc: Int = 0,
-    val rk: Int = 0,
-    val on: Int = 1,
-    val sid: ULong = 0u,
-    val shown: Int = 1,
-    val oc: String? = null,
-    val suggestedWord: String? = null,
-    val typedWord: String? = null,
-    val prevWord: String? = null,
-    val finalWord: String? = null,
-)
-
 internal class SuggestionRecordWriter(
     private val dir: File?,
     var enabled: Boolean = false,
@@ -705,6 +662,7 @@ internal class SuggestionRecordWriter(
     val epoch: ULong get() = writerEpoch
     /* One flag-gated owner of the 32-byte key (no free raw key field). */
     internal val vault = SuggestionKeyVault()
+    @Volatile internal var lastBaseModel: String? = null
     private var keyId: ByteArray? = null
     private data class PendingSuggestion(
         val seq: ULong, val suggestionUs: ULong, var selected: Boolean = false, var sd: ULong = 0uL,
@@ -841,13 +799,13 @@ internal class SuggestionRecordWriter(
             removeRingAndState(d)
             // If another process somehow made a valid key, use it instead.
             val existing = loadKey(d) ?: fresh
-            val existingWasFresh = existing === fresh
+            val sameAsFresh = existing.contentEquals(fresh)
             vault.install(existing)
             keyId?.let { zeroize(it) }
             keyId = keyIdBytes(existing)
-            zeroize(existing)
-            if (existingWasFresh) zeroize(fresh)
-            if (!existingWasFresh) removeRingAndState(d)
+            zeroize(fresh)
+            if (existing !== fresh) zeroize(existing)
+            if (!sameAsFresh) removeRingAndState(d)
             return vault.acquire()
         } catch (e: Exception) {
             try { temp.delete() } catch (_: Exception) {}
@@ -1128,6 +1086,7 @@ internal class SuggestionRecordWriter(
                     sd = null, finalWord = null, oc = oc,
                 )
                 val rec = buildRecord(k, local)
+                SuggestionModel.baseModelVersion(local.mv)?.let { lastBaseModel = it }
                 val seq = h.writeSeq + 1uL
                 val withSeq = rec.copy(seq = seq, ki = hex(kid))
                 val line = renderRecord(withSeq)
@@ -1436,6 +1395,16 @@ internal class SuggestionRecordWriter(
         if (writerEpoch == 0uL) writerEpoch = 1uL
     }
 
+    /** Live-key/dirty-state flush without a ring walk (FE25-INGEST-SINK). */
+    fun flushState(): Int {
+        if (!enabled || secureActive || newerSchema) return 0
+        val d = dir ?: return 0
+        if (!d.isDirectory) return 0
+        if (!installExistingKeyFromDisk(d)) return 0
+        val sink = ingestSink ?: return 0
+        return sink.flush()
+    }
+
     fun ingest(): Int = ingestTransactional(ingestSink)
 
     fun ingest(legacy: ((List<SuggestionRecord>) -> Boolean)?): Int =
@@ -1586,6 +1555,9 @@ internal class SuggestionRecordWriter(
                             continue
                         }
                         if (members.any { it.oc == "pending" }) break
+                        SuggestionModel.baseModelVersion(members.first().mv)?.let {
+                            lastBaseModel = it
+                        }
                         val br = beginOnce()
                         if (br == SuggestionIngestResult.DISABLED_NEWER) {
                             disableNewer = true; rc = br; return@withLock
@@ -1631,15 +1603,16 @@ internal class SuggestionRecordWriter(
                         val newPos = if (lr.primaryPos < 0) 0 else 1 - lr.primaryPos
                         h.generation++
                         if (h.generation == 0L) h.generation = 1
-                        /* Header advance is the ring commit point; clear slots
-                         * after the durable header write (best effort). */
+                        /* Header advance + fsync is the ring commit point;
+                         * clear slots only after it is durable. */
                         writeHeader(raf, h, newPos)
+                        raf.fd.sync()
                         lr.primaryPos = newPos
                         for (s in zeroSeqs) {
                             val ix = ((s - 1u) % SLOT_COUNT.toULong()).toInt()
                             writeAt(raf, 256L + ix.toLong() * SLOT_BYTES, ByteArray(SLOT_BYTES))
                         }
-                        raf.fd.sync()
+                        try { raf.fd.sync() } catch (_: Exception) {}
                     }
                     rc = 0
                 } finally { raf.close() }

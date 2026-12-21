@@ -56,12 +56,11 @@ static int session_dir(char *out, size_t cap) {
     return hunmin_suggestion_default_dir(out, cap);
 }
 
-static int ring_file_exists(void) {
+static int suggestion_file_exists(const char *name) {
     char dir[2048];
     if (session_dir(dir, sizeof dir) != 0) return 0;
     char path[2048];
-    int n = snprintf(path, sizeof path, "%s/%s", dir,
-                     HUNMIN_SUGGESTION_RING_FILE);
+    int n = snprintf(path, sizeof path, "%s/%s", dir, name);
     if (n <= 0 || (size_t)n >= sizeof path) return 0;
     FILE *f = fopen(path, "rb");
     if (!f) return 0;
@@ -93,7 +92,12 @@ static int trigger_ingest_internal(void);
 static int do_disable(uint64_t event_us) {
     ensure_session();
     if (!g_session) return 0;
-    if (!hunmin_suggestion_session_enabled(g_session)) return 0;
+    if (!hunmin_suggestion_session_enabled(g_session)) {
+#ifdef HUNMIN_SUGGESTION_ENGINE_SINK
+        engine_ctx_drop();
+#endif
+        return 0;
+    }
     int rc = 0;
     if (!g_secure) {
         if (!g_has_custom_sink) (void)hunmin_suggestion_frontend_sync_engine_sink();
@@ -150,15 +154,22 @@ int hunmin_suggestion_frontend_bind_engine_sink(const char *base_model_version) 
     if (g_engine_ctx) {
         int same = (g_desired_model[0] == 0 && !fixed) ||
                    (fixed && strcmp(g_desired_model, base) == 0);
-        if (same) { g_want_engine = 1; return 0; }
+        if (same && hunmin_suggestion_session_enabled(g_session)) {
+            g_want_engine = 1;
+            return 0;
+        }
         engine_ctx_drop();
     }
+    g_desired_model[0] = 0;
+    if (fixed) snprintf(g_desired_model, sizeof g_desired_model, "%s", base);
+    g_want_engine = 1;
+    /* While OFF record only the desired binding: no handle/context is made
+     * until the session is enabled and a key exists (ingest_handle stays null). */
+    if (!hunmin_suggestion_session_enabled(g_session)) return 0;
     char dir[2048];
     if (session_dir(dir, sizeof dir) != 0) return -1;
     hunmin_suggestion_key_source src;
     if (hunmin_suggestion_session_key_source(g_session, &src) != 0) return -1;
-    g_desired_model[0] = 0;
-    if (fixed) snprintf(g_desired_model, sizeof g_desired_model, "%s", base);
     g_engine_ctx = hunmin_suggestion_engine_sink_new(
         dir, fixed ? g_desired_model : NULL, &src);
     if (!g_engine_ctx) return -1;
@@ -238,6 +249,7 @@ int hunmin_suggestion_frontend_flush_state(void) {
     ensure_session();
     if (!g_session) return 0;
     if (!hunmin_suggestion_session_enabled(g_session) || g_secure) return 0;
+    if (!g_has_custom_sink) (void)hunmin_suggestion_frontend_sync_engine_sink();
     const hunmin_suggestion_engine_sink *sink = active_sink();
     if (!sink) return 0;
     return hunmin_suggestion_flush_state(g_session, sink);
@@ -333,9 +345,11 @@ static int trigger_ingest_internal(void) {
     }
     const hunmin_suggestion_engine_sink *sink = active_sink();
     if (!sink) return 0;
-    if (!ring_file_exists()) return 0;
-    (void)hunmin_suggestion_ingest(g_session, sink);
-    (void)hunmin_suggestion_flush_state(g_session, sink);
+    int have_ring = suggestion_file_exists(HUNMIN_SUGGESTION_RING_FILE);
+    int have_key = suggestion_file_exists(HUNMIN_SUGGESTION_KEY_FILE);
+    if (!have_ring && !have_key) return 0; /* no-op, create nothing */
+    if (have_ring) (void)hunmin_suggestion_ingest(g_session, sink);
+    if (have_key) (void)hunmin_suggestion_flush_state(g_session, sink);
     return 1;
 }
 

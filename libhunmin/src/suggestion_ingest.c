@@ -181,6 +181,7 @@ typedef struct provider_rev {
 } provider_rev;
 
 typedef struct provider_map {
+    h_atomic32 refs;
     uint32_t nwords;
     uint32_t nvalid;
     uint8_t *fwd;
@@ -197,6 +198,7 @@ typedef struct provider_view {
     /* MRU set and ordered list (most recent first) */
     uint8_t *mru_used;
     uint8_t *mru_hash; /* 16 * VIEW_MRU_TABLE */
+    uint64_t *mru_last_seq;
     suggestion_state_mru_entry mru_order[SUGGESTION_STATE_MRU];
     uint32_t nmru;
     uint64_t word_event_seq;
@@ -216,9 +218,11 @@ typedef struct provider_hub {
 
 typedef struct provider_ctx {
     provider_hub *hub;
-    provider_map map;
+    h_spinlock map_lock;
+    provider_map *map; /* immutable, refcounted; swapped under map_lock */
     uint64_t map_generation;
     int surface;
+    struct provider_ctx *retired_next; /* kept alive until handle free */
 } provider_ctx;
 
 typedef struct attach_entry {
@@ -267,6 +271,7 @@ struct hunmin_suggestion_ingest_state {
     int natt;
     int capatt;
     provider_hub *hub;
+    provider_ctx *retired;
 };
 
 /* ------------------------------------------------------------- view helpers */
@@ -279,6 +284,7 @@ static void view_unref(provider_view *v) {
         free(v->word_last_seq);
         free(v->mru_used);
         free(v->mru_hash);
+        free(v->mru_last_seq);
         memset(v, 0, sizeof *v);
         free(v);
     }
@@ -351,34 +357,48 @@ static int view_word_find(const provider_view *v, const uint8_t hash[16],
 
 static int view_mru_contains(const provider_view *v, const uint8_t hash[16],
                              uint64_t *last_seq) {
-    if (!v || !v->mru_hash) return 0;
+    if (!v || !v->mru_hash || !v->mru_last_seq) return 0;
     uint32_t mask = VIEW_MRU_TABLE - 1;
     uint32_t idx = view_hash_index(hash, mask);
     for (uint32_t n = 0; n < VIEW_MRU_TABLE; n++) {
         uint32_t i = (idx + n) & mask;
         if (!v->mru_used[i]) return 0;
         if (memcmp(v->mru_hash + (size_t)i * 16, hash, 16) == 0) {
-            /* Find its ordered last_seq (sorted desc, first match). */
-            if (last_seq) {
-                *last_seq = 0;
-                for (uint32_t j = 0; j < v->nmru; j++) {
-                    if (memcmp(v->mru_order[j].hash, hash, 16) == 0) {
-                        *last_seq = v->mru_order[j].last_seq;
-                        break;
-                    }
-                }
-            }
+            if (last_seq) *last_seq = v->mru_last_seq[i];
             return 1;
         }
     }
     return 0;
 }
 
-static void provider_map_free(provider_map *m) {
+static void provider_map_unref(provider_map *m) {
     if (!m) return;
-    free(m->fwd);
-    free(m->rev);
-    memset(m, 0, sizeof *m);
+    if (h_atomic32_fetch_add(&m->refs, -1, H_MO_ACQ_REL) == 1) {
+        if (m->fwd) suggestion_secure_zero(m->fwd, (size_t)m->nwords * 16);
+        free(m->fwd);
+        free(m->rev);
+        memset(m, 0, sizeof *m);
+        free(m);
+    }
+}
+static provider_map *provider_map_ref(provider_map *m) {
+    if (m) h_atomic32_fetch_add(&m->refs, 1, H_MO_RELAXED);
+    return m;
+}
+static provider_map *pctx_acquire_map(provider_ctx *p) {
+    if (!p) return NULL;
+    h_spin_lock(&p->map_lock);
+    provider_map *m = provider_map_ref(p->map);
+    h_spin_unlock(&p->map_lock);
+    return m;
+}
+static void pctx_swap_map(provider_ctx *p, provider_map *nm) {
+    if (!p) { provider_map_unref(nm); return; }
+    h_spin_lock(&p->map_lock);
+    provider_map *old = p->map;
+    p->map = nm;
+    h_spin_unlock(&p->map_lock);
+    if (old) provider_map_unref(old);
 }
 
 static int rev_cmp(const void *A, const void *B) {
@@ -407,26 +427,30 @@ static int rev_lookup(const provider_map *m, const uint8_t hash[16],
 
 /* Caller already triggered lexicon loading (hm_cand_lexicon_count) before any
  * key lease; this loop only reads loaded entries and hashes. */
-static int provider_map_build(provider_map *m, hunmin_buffered_preedit *l,
-                              const uint8_t key[32]) {
-    provider_map_free(m);
-    uint32_t n = hm_cand_lexicon_count(l);
-    if (n == 0) return 0;
+/* Build an immutable refcounted map from the already-loaded lexicon only;
+ * never triggers lazy lexicon I/O off the layer-owning thread. */
+static provider_map *provider_map_build(hunmin_buffered_preedit *l,
+                                        const uint8_t key[32]) {
+    provider_map *m = (provider_map *)calloc(1, sizeof *m);
+    if (!m) return NULL;
+    h_atomic32_init(&m->refs, 1);
+    uint32_t n = hm_cand_lexicon_count_loaded(l);
+    if (n == 0) return m;
     m->fwd = (uint8_t *)calloc((size_t)n, 16);
     m->rev = (provider_rev *)calloc((size_t)n, sizeof *m->rev);
     if (!m->fwd || !m->rev) {
-        provider_map_free(m);
-        return -1;
+        provider_map_unref(m);
+        return NULL;
     }
     m->nwords = n;
     for (uint32_t wid = 0; wid < n; wid++) {
-        const char *w = hm_cand_lexicon_word(l, wid);
+        const char *w = hm_cand_lexicon_word_loaded(l, wid);
         if (!w) continue;
         size_t cap = strlen(w) + 1;
         char *nf = (char *)malloc(cap);
         if (!nf) {
-            provider_map_free(m);
-            return -1;
+            provider_map_unref(m);
+            return NULL;
         }
         int nn = hunmin_text_precompose(w, nf, cap);
         if (nn < 0) {
@@ -445,7 +469,7 @@ static int provider_map_build(provider_map *m, hunmin_buffered_preedit *l,
     uint32_t nv = 0;
     while (nv < n && m->rev[nv].valid) nv++;
     m->nvalid = nv;
-    return 0;
+    return m;
 }
 
 /* Build an immutable view from the current state (off key path). */
@@ -459,8 +483,10 @@ static provider_view *view_build(const suggestion_state *state) {
     v->word_last_seq = (uint64_t *)calloc(VIEW_WORD_TABLE, sizeof(uint64_t));
     v->mru_used = (uint8_t *)calloc(VIEW_MRU_TABLE, 1);
     v->mru_hash = (uint8_t *)calloc(VIEW_MRU_TABLE, 16);
+    v->mru_last_seq = (uint64_t *)calloc(VIEW_MRU_TABLE, sizeof(uint64_t));
     if (!v->word_used || !v->word_hash || !v->word_weight ||
-        !v->word_last_seq || !v->mru_used || !v->mru_hash) {
+        !v->word_last_seq || !v->mru_used || !v->mru_hash ||
+        !v->mru_last_seq) {
         view_unref(v);
         return NULL;
     }
@@ -497,6 +523,7 @@ static provider_view *view_build(const suggestion_state *state) {
                 v->mru_used[i] = 1;
                 memcpy(v->mru_hash + (size_t)i * 16,
                        v->mru_order[k].hash, 16);
+                v->mru_last_seq[i] = v->mru_order[k].last_seq;
                 break;
             }
         }
@@ -526,13 +553,17 @@ static int cb_word_metrics(void *user, uint32_t word_id, double *recent,
     if (!p || !recent || !personal_count) return -1;
     *recent = 0.0;
     *personal_count = 0.0;
-    provider_view *v = hub_acquire_view(p->hub);
-    if (!v) return 0;
-    if (word_id >= p->map.nwords || !p->map.fwd) {
-        view_unref(v);
+    provider_map *m = pctx_acquire_map(p);
+    if (!m) return 0;
+    if (word_id >= m->nwords || !m->fwd) {
+        provider_map_unref(m);
         return 0;
     }
-    const uint8_t *hash = p->map.fwd + (size_t)word_id * 16;
+    uint8_t hash[16];
+    memcpy(hash, m->fwd + (size_t)word_id * 16, 16);
+    provider_map_unref(m);
+    provider_view *v = hub_acquire_view(p->hub);
+    if (!v) return 0;
     int32_t w = 0;
     if (view_word_find(v, hash, &w) && w > 0)
         *personal_count = (double)w / 65536.0;
@@ -549,8 +580,10 @@ static int cb_recent_ids(void *user,
                          void (*emit)(void *ctx, uint32_t word_id), void *ctx) {
     provider_ctx *p = (provider_ctx *)user;
     if (!p || !emit) return -1;
+    provider_map *m = pctx_acquire_map(p);
+    if (!m) return 0;
     provider_view *v = hub_acquire_view(p->hub);
-    if (!v) return 0;
+    if (!v) { provider_map_unref(m); return 0; }
     uint32_t emitted[SUGGESTION_STATE_MRU];
     uint32_t nemitted = 0;
     for (uint32_t i = 0; i < v->nmru; i++) {
@@ -562,7 +595,7 @@ static int cb_recent_ids(void *user,
         if (v->word_event_seq < e->last_seq) continue;
         if (v->word_event_seq - e->last_seq >= 500) continue;
         uint32_t wid = 0;
-        if (!rev_lookup(&p->map, e->hash, &wid)) continue;
+        if (!rev_lookup(m, e->hash, &wid)) continue;
         int dup = 0;
         for (uint32_t j = 0; j < nemitted; j++)
             if (emitted[j] == wid) { dup = 1; break; }
@@ -571,6 +604,7 @@ static int cb_recent_ids(void *user,
         emit(ctx, wid);
     }
     view_unref(v);
+    provider_map_unref(m);
     return 0;
 }
 
@@ -661,18 +695,19 @@ static void cfg_defaults(suggestion_state_config *c) {
 /* --------------------------------------------------------------- provider ops */
 static void pctx_free(provider_ctx *p) {
     if (!p) return;
-    provider_map_free(&p->map);
+    if (p->map) provider_map_unref(p->map);
     if (p->hub) hub_unref(p->hub);
     memset(p, 0, sizeof *p);
     free(p);
 }
 
-static void entry_clear_provider(hunmin_buffered_preedit *layer,
-                                 provider_ctx *pctx) {
-    if (layer) {
-        hunmin_buffered_preedit_candidate_set_personal_state(layer, NULL);
-    }
-    pctx_free(pctx);
+/* Keep detached provider contexts alive until handle free: a concurrent input
+ * thread may still be inside a provider callback holding a map ref. */
+static void retire_pctx_locked(hunmin_suggestion_ingest_state *st,
+                               provider_ctx *p) {
+    if (!st || !p) return;
+    p->retired_next = st->retired;
+    st->retired = p;
 }
 
 static void remove_att_index_locked(hunmin_suggestion_ingest_state *st, int idx,
@@ -686,7 +721,7 @@ static void remove_att_index_locked(hunmin_suggestion_ingest_state *st, int idx,
         if (e.pctx)
             hunmin_buffered_preedit_candidate_set_personal_state(e.layer, NULL);
     }
-    if (e.pctx) pctx_free(e.pctx);
+    if (e.pctx) retire_pctx_locked(st, e.pctx);
 }
 
 static void on_layer_detach(void *user, hunmin_buffered_preedit *l) {
@@ -698,12 +733,12 @@ static void on_layer_detach(void *user, hunmin_buffered_preedit *l) {
             attach_entry e = st->att[i];
             for (int j = i + 1; j < st->natt; j++) st->att[j - 1] = st->att[j];
             st->natt--;
+            retire_pctx_locked(st, e.pctx);
             h_spin_unlock(&st->attach_lock);
             /* Layer reset/free already cleared its detach hook; clear the
              * provider binding if this was a bound layer. Do not touch hook. */
             if (e.pctx)
                 hunmin_buffered_preedit_candidate_set_personal_state(l, NULL);
-            if (e.pctx) pctx_free(e.pctx);
             return;
         }
     }
@@ -715,11 +750,13 @@ static int entry_install_provider(hunmin_suggestion_ingest_state *st,
                                   uint64_t generation) {
     provider_ctx *p = (provider_ctx *)calloc(1, sizeof *p);
     if (!p) return -1;
+    h_spin_init(&p->map_lock);
     p->hub = st->hub;
     if (p->hub) h_atomic32_fetch_add(&p->hub->refs, 1, H_MO_RELAXED);
     p->map_generation = generation;
     if (key) {
-        if (provider_map_build(&p->map, e->layer, key) != 0) {
+        p->map = provider_map_build(e->layer, key);
+        if (!p->map) {
             pctx_free(p);
             return -1;
         }
@@ -761,9 +798,8 @@ static int publish_view_and_maps(hunmin_suggestion_ingest_state *st,
         h_spin_unlock(&st->attach_lock);
         return 0;
     }
-    /* Lazy lexicon I/O must happen before taking the key lease. */
-    for (int i = 0; i < st->natt; i++)
-        (void)hm_cand_lexicon_count(st->att[i].layer);
+    /* attach_layer already triggered lazy lexicon loading on the layer-owning
+     * thread; map builds below only read already-loaded lexicon entries. */
     hunmin_suggestion_key_lease lease;
     int lease_ok = key_acquire(st, &lease) == 0;
     uint64_t gen = lease_ok ? lease.generation
@@ -772,18 +808,19 @@ static int publish_view_and_maps(hunmin_suggestion_ingest_state *st,
         attach_entry *e = &st->att[i];
         if (!e->layer) continue;
         if (!lease_ok) {
-            if (e->pctx) entry_clear_provider(e->layer, e->pctx);
+            if (e->pctx) {
+                hunmin_buffered_preedit_candidate_set_personal_state(e->layer, NULL);
+                retire_pctx_locked(st, e->pctx);
+            }
             e->pctx = NULL;
             e->pending = 1;
             continue;
         }
         if (e->pctx) {
             if (!rebuild_existing && e->pctx->map_generation == gen) continue;
-            provider_map nm;
-            memset(&nm, 0, sizeof nm);
-            if (provider_map_build(&nm, e->layer, lease.key) == 0) {
-                provider_map_free(&e->pctx->map);
-                e->pctx->map = nm;
+            provider_map *nm = provider_map_build(e->layer, lease.key);
+            if (nm) {
+                pctx_swap_map(e->pctx, nm);
                 e->pctx->map_generation = gen;
             }
         } else {
@@ -1093,7 +1130,7 @@ static int reload_state_locked(hunmin_suggestion_ingest_state *st,
     st->dirty = 0;
     st->dirty_base_version = suggestion_state_state_version(st->state);
     st->model_ready = 1;
-    if (publish_view_and_maps(st, 1, 1) != 0) return -1;
+    if (publish_view_and_maps(st, 0, 1) != 0) return -1;
     return 0;
 }
 
@@ -1194,8 +1231,9 @@ int suggestion_ingest_tx_flush(hunmin_suggestion_ingest_state *st,
                                uint64_t now_wall_ms) {
     if (!st) return -1;
     if (st->newer) return 2;
-    if (check_key_generation(st) != 0) return -1;
+    /* Derive pre-model flush is a 0 no-op without key access or files. */
     if (!st->model_set) return 0; /* queued keys stay intact */
+    if (check_key_generation(st) != 0) return -1;
     int pr = prepare_tx_locked(st, now_wall_ms);
     if (pr != 0) return pr;
     if (drain_live_keys_locked(st) < 0) return -1;
@@ -1472,7 +1510,7 @@ int hunmin_suggestion_ingest_load(hunmin_suggestion_ingest_state *st,
     st->dirty_base_version = suggestion_state_state_version(st->state);
     st->ndirty_keys = 0;
     st->model_ready = 1;
-    if (publish_view_and_maps(st, 1, 1) != 0) return -1;
+    if (publish_view_and_maps(st, 0, 1) != 0) return -1;
     return 0;
 }
 
@@ -1488,6 +1526,9 @@ int hunmin_suggestion_ingest_round(hunmin_suggestion_ingest_state *st,
     char base[49];
     if (validate_round_records(records, count, base) != 0)
         return HUNMIN_SUGGESTION_INGEST_DROP;
+    /* Missing/retired/rotated key lease is RETRY; no key bytes are read. */
+    if (check_key_generation(st) != 0)
+        return HUNMIN_SUGGESTION_INGEST_RETRY;
     uint64_t now = ingest_now_wall_ms();
     int der = 0;
     if (!st->fixed) {
@@ -1577,6 +1618,8 @@ int hunmin_suggestion_ingest_commit(hunmin_suggestion_ingest_state *st,
     if (!st) return -1;
     if (st->newer) return 2;
     if (!st->model_set) return 0; /* derive pre-model no-op */
+    /* Missing/retired/rotated key lease is RETRY; no key bytes are read. */
+    if (check_key_generation(st) != 0) return HUNMIN_SUGGESTION_INGEST_RETRY;
     if (!st->digests_valid || !st->state) {
         int er = ensure_state_open(st, st->fixed ? st->fixed_model : st->model,
                                    now_wall_ms, 0);
@@ -1665,12 +1708,19 @@ void hunmin_suggestion_ingest_free(hunmin_suggestion_ingest_state *st) {
             hunmin_buffered_preedit_candidate_set_personal_state(e->layer,
                                                                  NULL);
         }
-        if (e->pctx) pctx_free(e->pctx);
+        if (e->pctx) retire_pctx_locked(st, e->pctx);
     }
     free(st->att);
     st->att = NULL;
     st->natt = 0;
+    provider_ctx *rp = st->retired;
+    st->retired = NULL;
     h_spin_unlock(&st->attach_lock);
+    while (rp) {
+        provider_ctx *next = rp->retired_next;
+        pctx_free(rp);
+        rp = next;
+    }
     queue_clear_for_reset(st);
     if (st->state) suggestion_state_free(st->state);
     if (st->dirty_keys) {
@@ -1724,7 +1774,7 @@ int hunmin_suggestion_ingest_attach_layer(hunmin_suggestion_ingest_state *st,
         /* Initial attach after load publishes the first view; an attach during
          * an uncommitted transaction reuses the last committed view unchanged.
          * Pending layers are installed by the shared map/install pass. */
-        if (publish_view_and_maps(st, did_load ? 1 : 0, did_load) != 0)
+        if (publish_view_and_maps(st, 0, did_load) != 0)
             return -1;
     }
     h_spin_lock(&st->attach_lock);

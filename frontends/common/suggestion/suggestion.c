@@ -32,28 +32,30 @@ static void rw_init(suggestion_rwlock *l) {
     h_atomic32_init(&l->writer, 0);
     h_atomic32_init(&l->readers, 0);
 }
+/* Store-load rwlock: both sides use seq_cst operations so a concurrent
+ * reader and writer cannot both miss each other's store (Dekker hazard). */
 static void rw_read_lock(suggestion_rwlock *l) {
     for (;;) {
-        while (h_atomic32_load(&l->writer, H_MO_ACQUIRE) != 0) h_cpu_relax();
-        h_atomic32_fetch_add(&l->readers, 1, H_MO_ACQUIRE);
-        if (h_atomic32_load(&l->writer, H_MO_ACQUIRE) == 0) return;
-        h_atomic32_fetch_add(&l->readers, -1, H_MO_RELEASE);
+        while (h_atomic32_load(&l->writer, H_MO_SEQ_CST) != 0) h_cpu_relax();
+        h_atomic32_fetch_add(&l->readers, 1, H_MO_SEQ_CST);
+        if (h_atomic32_load(&l->writer, H_MO_SEQ_CST) == 0) return;
+        h_atomic32_fetch_add(&l->readers, -1, H_MO_SEQ_CST);
         h_cpu_relax();
     }
 }
 static void rw_read_unlock(suggestion_rwlock *l) {
-    h_atomic32_fetch_add(&l->readers, -1, H_MO_RELEASE);
+    h_atomic32_fetch_add(&l->readers, -1, H_MO_SEQ_CST);
 }
 static void rw_write_lock(suggestion_rwlock *l) {
     int32_t exp = 0;
-    while (!h_atomic32_cas(&l->writer, &exp, 1, H_MO_ACQUIRE)) {
+    while (!h_atomic32_cas(&l->writer, &exp, 1, H_MO_SEQ_CST)) {
         exp = 0;
         h_cpu_relax();
     }
-    while (h_atomic32_load(&l->readers, H_MO_ACQUIRE) != 0) h_cpu_relax();
+    while (h_atomic32_load(&l->readers, H_MO_SEQ_CST) != 0) h_cpu_relax();
 }
 static void rw_write_unlock(suggestion_rwlock *l) {
-    h_atomic32_store(&l->writer, 0, H_MO_RELEASE);
+    h_atomic32_store(&l->writer, 0, H_MO_SEQ_CST);
 }
 
 struct hunmin_suggestion_session {
@@ -460,6 +462,8 @@ static int write_internal(hunmin_suggestion_session *s, const hunmin_suggestion_
     if (session_key_locked(s, dir) != 0) { rc = -1; goto done; }
     rw_read_lock(&s->key_lock);
     key_locked = 1;
+    if (!s->key_valid) { rc = -1; goto done; }
+    const uint8_t *session_key = s->key;
     suggestion_ring_header h;
     int primary_pos = -1, recovered = 0;
     rc = open_ring_epoch(s, dir, &rf, &h, &primary_pos, &recovered);
@@ -494,14 +498,14 @@ static int write_internal(hunmin_suggestion_session *s, const hunmin_suggestion_
     else
         local.dt = 0;
     hunmin_suggestion_record rec;
-    if (hunmin_suggestion_make_record(s->key, &local, &rec) != 0) {
+    if (hunmin_suggestion_make_record(session_key, &local, &rec) != 0) {
         rc = -1;
         goto done;
     }
     uint64_t seq = 0;
     uint64_t wall_now = legacy_fields ? local.wt : wall_ms;
-    rc = suggestion_ring_append(&rf, s->key, s->key_id, &h, &primary_pos, &rec,
-                           wall_now, &seq);
+    rc = suggestion_ring_append(&rf, session_key, s->key_id, &h, &primary_pos,
+                           &rec, wall_now, &seq);
     if (rc != 0) goto done;
     if (out_seq) *out_seq = seq;
     if (result) { result->rc = 0; result->seq = seq; result->epoch = s->epoch; }
@@ -566,6 +570,7 @@ int hunmin_suggestion_select_at(hunmin_suggestion_session *s, uint64_t seq,
     if (session_key_load_existing_locked(s, dir) != 1) { rc = 1; goto done; }
     rw_read_lock(&s->key_lock);
     key_locked = 1;
+    if (!s->key_valid) { rc = 1; goto done; }
     if (suggestion_ring_file_open(dir, 0, &rf) != 0) { rc = 1; goto done; }
     suggestion_ring_header h;
     int primary_pos = -1, recovered = 0;
@@ -649,6 +654,7 @@ int hunmin_suggestion_settle(hunmin_suggestion_session *s, uint64_t seq, int out
     if (session_key_load_existing_locked(s, dir) != 1) { rc = 1; goto done; }
     rw_read_lock(&s->key_lock);
     key_locked = 1;
+    if (!s->key_valid) { rc = 1; goto done; }
     if (suggestion_ring_file_open(dir, 0, &rf) != 0) { rc = 1; goto done; }
     suggestion_ring_header h;
     int primary_pos = -1, recovered = 0;
@@ -686,6 +692,7 @@ static int settle_pending_at(hunmin_suggestion_session *s, int selected_outcome,
     if (session_key_load_existing_locked(s, dir) != 1) { rc = 1; goto done; }
     rw_read_lock(&s->key_lock);
     key_locked = 1;
+    if (!s->key_valid) { rc = 1; goto done; }
     if (suggestion_ring_file_open(dir, 0, &rf) != 0) { rc = 1; goto done; }
     suggestion_ring_header h;
     int primary_pos = -1, recovered = 0;
@@ -1132,12 +1139,8 @@ int hunmin_suggestion_flush_state(hunmin_suggestion_session *s,
     FILE *f = fopen(path, "rb");
     if (!f) return 0; /* no key: no-op, never creates files */
     fclose(f);
-    n = snprintf(path, sizeof path, "%s/%s", dir,
-                 HUNMIN_SUGGESTION_RING_FILE);
-    if (n <= 0 || (size_t)n >= sizeof path) return 0;
-    f = fopen(path, "rb");
-    if (!f) return 0; /* no ring: no-op, never creates state */
-    fclose(f);
+    /* A ring is not required: live-key flush_state must also run when only
+     * the key exists (FE25-INGEST-SINK / FE25-INGEST-KEY-LIFECYCLE). */
     hunmin_suggestion_lock lock;
     if (suggestion_lock_acquire(dir, 1, s->lock_timeout_ms, &lock) != 0)
         return -1;

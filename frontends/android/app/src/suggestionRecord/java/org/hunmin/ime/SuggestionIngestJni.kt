@@ -29,6 +29,8 @@ internal object SuggestionIngestJni {
     @JvmStatic external fun nativeSuggestionIngestOpen(
         dir: String, model: String?, vault: SuggestionKeyVault,
     ): Long
+    @JvmStatic external fun nativeSuggestionIngestBegin(handle: Long): Int
+    @JvmStatic external fun nativeSuggestionIngestFinish(handle: Long, nowWallMs: Long): Int
     @JvmStatic external fun nativeSuggestionIngestLoad(handle: Long, nowWallMs: Long): Int
     @JvmStatic external fun nativeSuggestionIngestRound(handle: Long, records: Array<SuggestionRecord>): Int
     @JvmStatic external fun nativeSuggestionIngestCommit(handle: Long, nowWallMs: Long): Int
@@ -42,6 +44,9 @@ internal object SuggestionIngestJni {
 
     fun open(dir: String, model: String?, vault: SuggestionKeyVault): Long =
         nativeSuggestionIngestOpen(dir, model, vault)
+    fun begin(handle: Long): Int = nativeSuggestionIngestBegin(handle)
+    fun finish(handle: Long, nowWallMs: ULong): Int =
+        nativeSuggestionIngestFinish(handle, nowWallMs.toLong())
     fun load(handle: Long, nowWallMs: ULong): Int =
         nativeSuggestionIngestLoad(handle, nowWallMs.toLong())
     fun round(handle: Long, records: Array<SuggestionRecord>): Int =

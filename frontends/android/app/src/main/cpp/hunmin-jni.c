@@ -30,6 +30,7 @@
 #include "hunmin.h"
 #ifdef HUNMIN_SUGGESTION_RECORD
 #include "hunmin_suggestion_ingest.h"
+#include "suggestion_ingest_internal.h"
 #endif
 
 /*
@@ -789,6 +790,29 @@ static JNIEnv *adapter_env(jni_key_adapter *a) {
     return NULL;
 }
 
+/* Release a Kotlin vault lease and its local ref on every path after
+ * SuggestionKeyVault.acquire() succeeded (the Kotlin guard is held). */
+static void adapter_release_lease_obj(JNIEnv *env, jobject vault, jobject lease) {
+    if (!env || !lease) return;
+    if (vault) {
+        jclass vcls = (*env)->GetObjectClass(env, vault);
+        if (vcls) {
+            jmethodID rel = (*env)->GetMethodID(env, vcls, "release",
+                "(Lorg/hunmin/ime/SuggestionKeyVault$Lease;)V");
+            if (rel) {
+                (*env)->CallVoidMethod(env, vault, rel, lease);
+                if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+            } else {
+                (*env)->ExceptionClear(env);
+            }
+            (*env)->DeleteLocalRef(env, vcls);
+        } else {
+            (*env)->ExceptionClear(env);
+        }
+    }
+    (*env)->DeleteLocalRef(env, lease);
+}
+
 static int adapter_acquire(void *user, hunmin_suggestion_key_lease *out) {
     jni_key_adapter *a = (jni_key_adapter *)user;
     if (!a || !out || !a->vault) return -1;
@@ -802,24 +826,33 @@ static int adapter_acquire(void *user, hunmin_suggestion_key_lease *out) {
     if (!mid) { (*env)->ExceptionClear(env); (*env)->DeleteLocalRef(env, cls); return -1; }
     jobject lease = (*env)->CallObjectMethod(env, a->vault, mid);
     (*env)->DeleteLocalRef(env, cls);
-    if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); return -1; }
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        if (lease) adapter_release_lease_obj(env, a->vault, lease);
+        return -1;
+    }
     if (!lease) return -1;
     jclass lcls = (*env)->GetObjectClass(env, lease);
-    if (!lcls) { (*env)->DeleteLocalRef(env, lease); return -1; }
+    if (!lcls) {
+        (*env)->ExceptionClear(env);
+        adapter_release_lease_obj(env, a->vault, lease);
+        return -1;
+    }
     jfieldID fk = (*env)->GetFieldID(env, lcls, "key", "[B");
     jfieldID fg = (*env)->GetFieldID(env, lcls, "generation", "J");
     if (!fk || !fg) {
         (*env)->ExceptionClear(env);
         (*env)->DeleteLocalRef(env, lcls);
-        (*env)->DeleteLocalRef(env, lease);
+        adapter_release_lease_obj(env, a->vault, lease);
         return -1;
     }
     jbyteArray jb = (jbyteArray)(*env)->GetObjectField(env, lease, fk);
     jlong gen = (*env)->GetLongField(env, lease, fg);
     (*env)->DeleteLocalRef(env, lcls);
     if (!jb || (*env)->GetArrayLength(env, jb) != 32) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
         if (jb) (*env)->DeleteLocalRef(env, jb);
-        (*env)->DeleteLocalRef(env, lease);
+        adapter_release_lease_obj(env, a->vault, lease);
         return -1;
     }
     (*env)->GetByteArrayRegion(env, jb, 0, 32, (jbyte *)a->lease_buf);
@@ -827,7 +860,7 @@ static int adapter_acquire(void *user, hunmin_suggestion_key_lease *out) {
     if ((*env)->ExceptionCheck(env)) {
         (*env)->ExceptionClear(env);
         memset(a->lease_buf, 0, sizeof a->lease_buf);
-        (*env)->DeleteLocalRef(env, lease);
+        adapter_release_lease_obj(env, a->vault, lease);
         return -1;
     }
     a->lease_obj = lease;
@@ -844,21 +877,7 @@ static void adapter_release(void *user, const hunmin_suggestion_key_lease *lease
     memset(a->lease_buf, 0, sizeof a->lease_buf);
     if (!a->lease_obj) return;
     JNIEnv *env = adapter_env(a);
-    if (env && a->vault) {
-        jclass cls = (*env)->GetObjectClass(env, a->vault);
-        if (cls) {
-            jmethodID mid = (*env)->GetMethodID(env, cls, "release",
-                "(Lorg/hunmin/ime/SuggestionKeyVault$Lease;)V");
-            if (mid) {
-                (*env)->CallVoidMethod(env, a->vault, mid, a->lease_obj);
-                if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
-            } else {
-                (*env)->ExceptionClear(env);
-            }
-            (*env)->DeleteLocalRef(env, cls);
-        }
-        (*env)->DeleteLocalRef(env, a->lease_obj);
-    }
+    if (env) adapter_release_lease_obj(env, a->vault, a->lease_obj);
     a->lease_obj = NULL;
     a->generation = 0;
 }
@@ -935,6 +954,28 @@ JNIEXPORT jlong JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestion
     }
     ingest_env_leave(prev);
     return (jlong)(intptr_t)h;
+}
+
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionIngestBegin(
+        JNIEnv *env, jclass k, jlong handle) {
+    (void)k;
+    jni_ingest_handle *h = (jni_ingest_handle *)(intptr_t)handle;
+    if (!h || !h->ing) return -1;
+    JNIEnv *prev = ingest_env_enter(env);
+    int rc = suggestion_ingest_tx_begin(h->ing);
+    ingest_env_leave(prev);
+    return (jint)rc;
+}
+
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionIngestFinish(
+        JNIEnv *env, jclass k, jlong handle, jlong now_wall_ms) {
+    (void)k;
+    jni_ingest_handle *h = (jni_ingest_handle *)(intptr_t)handle;
+    if (!h || !h->ing) return -1;
+    JNIEnv *prev = ingest_env_enter(env);
+    int rc = suggestion_ingest_tx_finish(h->ing, (uint64_t)now_wall_ms);
+    ingest_env_leave(prev);
+    return (jint)rc;
 }
 
 JNIEXPORT jint JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionIngestLoad(
@@ -1097,20 +1138,7 @@ JNIEXPORT void JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionI
     if (h->ing) hunmin_suggestion_ingest_free(h->ing);
     JNIEnv *cur = adapter_env(&h->adapter);
     if (cur && h->adapter.lease_obj) {
-        jclass cls = (*cur)->GetObjectClass(cur, h->adapter.vault);
-        if (cls) {
-            jmethodID mid = (*cur)->GetMethodID(cur, cls, "release",
-                "(Lorg/hunmin/ime/SuggestionKeyVault$Lease;)V");
-            if (mid) {
-                (*cur)->CallVoidMethod(cur, h->adapter.vault, mid,
-                                       h->adapter.lease_obj);
-                if ((*cur)->ExceptionCheck(cur)) (*cur)->ExceptionClear(cur);
-            } else {
-                (*cur)->ExceptionClear(cur);
-            }
-            (*cur)->DeleteLocalRef(cur, cls);
-        }
-        (*cur)->DeleteLocalRef(cur, h->adapter.lease_obj);
+        adapter_release_lease_obj(cur, h->adapter.vault, h->adapter.lease_obj);
         h->adapter.lease_obj = NULL;
     }
     memset(h->adapter.lease_buf, 0, sizeof h->adapter.lease_buf);

@@ -1094,6 +1094,96 @@ class SuggestionRecordWriterTest {
         }
     }
 
+    @Test fun jniKeyAdapterReleasesVaultLockOnLeaseError() {
+        if (HunminSuggestionBuildFlag.ENABLED == false) return
+        val shim = System.getenv("HUNMIN_JNI_LIB")
+        if (shim.isNullOrEmpty()) return
+        val dir = tempDir("suggestion-jni-lease-error")
+        try {
+            HunminNativeBridge.nativeCtxFree(0L)
+            val vault = SuggestionKeyVault()
+            vault.install(ByteArray(32) { (it * 7 + 3).toByte() })
+            val keyField = SuggestionKeyVault::class.java.getDeclaredField("key")
+            keyField.isAccessible = true
+            keyField.set(vault, ByteArray(16)) // invalid lease length
+            val h = SuggestionIngestJni.open(dir.absolutePath, "rules-1", vault)
+            assertTrue(h != 0L)
+            assertTrue(SuggestionIngestJni.load(h, 1000uL) < 0)
+            val guardField = SuggestionKeyVault::class.java.getDeclaredField("guard")
+            guardField.isAccessible = true
+            val guard = guardField.get(vault) as java.util.concurrent.locks.ReentrantLock
+            assertFalse("vault guard leaked after adapter acquire error", guard.isLocked)
+            SuggestionIngestJni.free(h)
+            vault.retire()
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun integrationInterfaceExposesContractAndModeSwitched() {
+        if (HunminSuggestionBuildFlag.ENABLED == false) return
+        val shim = System.getenv("HUNMIN_JNI_LIB")
+        if (shim.isNullOrEmpty()) return
+        TraceSession.begin()
+        val dir = tempDir("suggestion-integration-interface")
+        try {
+            HunminNativeBridge.nativeCtxFree(0L)
+            val integ: SuggestionRecordIntegration =
+                createSuggestionRecordIntegration(dir, true)!!
+            val h = integ.suggestionRound(1uL, 1_000_000uL,
+                1_797_768_000_000uL, listOf(completionInput()))
+            assertNotNull(h)
+            val deadline = System.currentTimeMillis() + 5_000
+            val reader0 = SuggestionRecordWriter(dir, true)
+            while (reader0.readSlotForTest(1uL) == null &&
+                   System.currentTimeMillis() < deadline) Thread.sleep(10)
+            assertNotNull(reader0.readSlotForTest(1uL))
+            assertTrue(integ.ingestHandle() != 0L)
+            var prc = -1
+            while (prc != 0 && System.currentTimeMillis() < deadline) {
+                prc = integ.prepareLayout("dubeolsik")
+                if (prc != 0) Thread.sleep(10)
+            }
+            assertEquals(SuggestionIngestResult.OK, prc)
+            assertEquals(SuggestionIngestResult.OK, integ.liveKey("dubeolsik", 0x72))
+            assertTrue(integ.select(h!!, 0, null, 1_050_000uL))
+            assertTrue(integ.roundBoundary(h, "안녕", 1_100_000uL))
+            integ.modeSwitched(h, 1_120_000uL)
+            val stateBy = System.currentTimeMillis() + 5_000
+            while (!File(dir, SuggestionRecordWriter.STATE_A).exists() &&
+                   !File(dir, SuggestionRecordWriter.STATE_B).exists() &&
+                   System.currentTimeMillis() < stateBy) Thread.sleep(10)
+            assertTrue(File(dir, SuggestionRecordWriter.STATE_A).exists() ||
+                File(dir, SuggestionRecordWriter.STATE_B).exists())
+            integ.flush(1_150_000uL)
+            integ.reset(2_000_000uL)
+            val goneBy = System.currentTimeMillis() + 5_000
+            while ((File(dir, SuggestionRecordWriter.KEY_FILE).exists() ||
+                    File(dir, SuggestionRecordWriter.RING_FILE).exists()) &&
+                   System.currentTimeMillis() < goneBy) Thread.sleep(10)
+            assertFalse(File(dir, SuggestionRecordWriter.KEY_FILE).exists())
+            // Fresh seq-1 after reset.
+            val h2 = integ.suggestionRound(2uL, 2_100_000uL,
+                1_797_768_002_000uL, listOf(completionInput(2uL)))
+            assertNotNull(h2)
+            val writeBy = System.currentTimeMillis() + 5_000
+            val reader = SuggestionRecordWriter(dir, true)
+            var rec: SuggestionRecord? = null
+            while (System.currentTimeMillis() < writeBy) {
+                rec = reader.readSlotForTest(1uL)
+                if (rec != null) break
+                Thread.sleep(10)
+            }
+            assertNotNull(rec)
+            assertEquals(1uL, rec!!.seq)
+            assertEquals(2uL, rec.sid)
+            integ.shutdown(3_000_000uL)
+        } finally {
+            dir.deleteRecursively()
+            TraceSession.end()
+        }
+    }
+
     @Test fun jniFieldExportNameAndProguardKeepAreStable() {
         val method = SuggestionRecord::class.java.methods.firstOrNull {
             it.name == "toIngestFields"

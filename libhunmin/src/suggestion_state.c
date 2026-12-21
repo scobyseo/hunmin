@@ -1181,7 +1181,8 @@ int suggestion_state_commit(suggestion_state *st, uint64_t now_wall_ms) {
             if (restore_from_raw(st, prev_raw, old_version, 1, 1, prev_slot) != 0) {
                 free(prev_raw); free(aout); return -1;
             }
-            st->updated_wall_ms = now_wall_ms;
+            /* Keep the restored snapshot's decay anchor: its weights are at
+             * that anchor and read-only queries/next commit decay from there. */
             suggestion_state_encode(st, aout);
             int target = prev_slot; /* overwrite source, old current becomes previous */
             int wr = write_snapshot_atomic(st, target, aout);
@@ -1233,11 +1234,12 @@ int suggestion_state_manual_rollback(suggestion_state *st,
     int prev_slot = read_previous_valid(st, prev_raw);
     if (prev_slot < 0) { free(prev_raw); free(out); return -1; }
     uint64_t old_version = st->state_version;
+    (void)now_wall_ms;
     if (restore_from_raw(st, prev_raw, old_version, st->rollback_latch, 0,
                          prev_slot) != 0) {
         free(prev_raw); free(out); return -1;
     }
-    st->updated_wall_ms = now_wall_ms;
+    /* Preserve the restored snapshot's anchor with its tables (FE25-INGEST-STATE). */
     suggestion_state_encode(st, out);
     int wr = write_snapshot_atomic(st, prev_slot, out);
     free(prev_raw); free(out);

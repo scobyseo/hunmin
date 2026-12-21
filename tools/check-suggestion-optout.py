@@ -79,6 +79,10 @@ def scan_flagged_build(path: pathlib.Path, problems: list[str]) -> int:
             continue
         if personal_name(p.name):
             problems.append(f"{p}: personal suggestion data staged in flagged build output")
+        norm = p.as_posix()
+        if norm.endswith(("candidate/lexicon.bin", "candidate/meta.json",
+                          "candidate/ranking.json")):
+            problems.append(f"{p}: candidate data asset staged in flagged build output")
         count += 1
     print(f"ok  : flagged build {path} scanned for staged personal data ({count} file(s))")
     return count
@@ -173,7 +177,18 @@ def main(argv=None):
     for d in args.flagged_android_classes:
         p = pathlib.Path(d)
         if p.is_dir():
-            flagged_scanned += len(list(p.rglob("*.class")))
+            files = sorted(p.rglob("*.class"))
+            marked = 0
+            for c in files:
+                blob = c.read_bytes()
+                if any(m in blob for m in MARKERS):
+                    marked += 1
+                if personal_name(c.name):
+                    problems.append(f"flagged android:{c.name}: personal data class")
+            if files and marked == 0:
+                problems.append(f"flagged android classes {p}: expected suggestion markers, found none")
+            flagged_scanned += len(files)
+            print(f"ok  : flagged Android classes {p} scanned ({marked}/{len(files)} marker-bearing)")
     if not scanned and not flagged_scanned and not args.flagged_build_dir and not args.flagged_apk_dir:
         print("FAIL: no default-build binary found to scan", file=sys.stderr)
         return 2
