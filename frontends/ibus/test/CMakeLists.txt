@@ -51,6 +51,9 @@ target_include_directories(testhunminibustracejudged PRIVATE
     ${CMAKE_SOURCE_DIR}/third_party/cJSON)
 target_compile_definitions(testhunminibustracejudged PRIVATE HUNMIN_TRACE=1)
 target_link_libraries(testhunminibustracejudged PRIVATE GTest::gtest_main hunmin)
+if(UNIX)
+    target_link_libraries(testhunminibustracejudged PRIVATE m)
+endif()
 add_test(NAME engine-d1-ibus-trace-judged COMMAND testhunminibustracejudged)
 set_tests_properties(engine-d1-ibus-trace-judged PROPERTIES LABELS "tier-D1"
                      ENVIRONMENT "${HUNMIN_IBUS_TEST_ENV}")

@@ -13,8 +13,11 @@ personal text stay out of the repository and packages.
 
 Inputs:
   --sentences JSONL with a "text" field (public training sentences; Hangul runs
-              become word counts and M1 word bigram/trigram counts)
-  or --counts TSV "word<TAB>count" (no context counts)
+              supply M1 word bigram/trigram context counts and, when --counts
+              is absent, the word-frequency counts too)
+  --counts    TSV "word<TAB>count" or header TSV with token/count (and optional
+              class/source columns; class=hangul rows are summed by token) as
+              the authoritative word-frequency table"
   --pair surface:layout (repeatable; e.g. physical:sin3-p2-basic,
               onscreen:dubeolsik)
   --data     layout/compose data directory (libhunmin/data)
@@ -120,6 +123,14 @@ CORRECTION_SEEDS = {
     "sin3-p2-basic": {"context": 0.5292, "frequency": -0.3983, "recent": -5.4090, "edit_cost": 3.0807},
     "dubeolsik": {"context": 0.5295, "frequency": -0.3954, "recent": -5.2474, "edit_cost": 2.6818},
 }
+# A layout whose canonical key sequences match another layout's measured seed
+# may inherit that seed provisionally. The builder checks every lexicon key
+# sequence before inheriting and records the result in ranking.json/meta.json;
+# a mismatch falls back to the builder default and records that instead. This
+# is inherited/provisional data, not a fresh measurement on the new layout.
+INHERITED_CORRECTION_SEEDS = {
+    "sin3-p2": "sin3-p2-basic",
+}
 
 
 def sha256_file(path):
@@ -197,30 +208,40 @@ def read_sources(args):
                     sentence_words.update(toks)
     if args.counts:
         p = pathlib.Path(args.counts)
-        inputs.append({"path": str(p).replace("\\", "/"), "sha256": sha256_file(p), "format": "tsv word<TAB>count"})
         with open(p, encoding="utf-8") as f:
-            lines = [ln.rstrip("\n") for ln in f if ln.strip() and not ln.startswith("#")]
+            lines = [ln.rstrip("\r\n") for ln in f if ln.strip() and not ln.startswith("#")]
         header = lines[0].split("\t") if lines else []
         if "token" in header and "count" in header:
             ti, ci = header.index("token"), header.index("count")
             kli = header.index("class") if "class" in header else None
+            fmt = "tsv header (" + ",".join(header) + ")"
+            if kli is not None:
+                fmt += "; class=hangul rows summed by token"
+            inputs.append({"path": str(p).replace("\\", "/"), "sha256": sha256_file(p), "format": fmt})
             for line in lines[1:]:
                 parts = line.split("\t")
-                if len(parts) <= max(ti, ci):
+                if len(parts) <= max(ti, ci, kli or 0):
                     continue
                 if kli is not None and parts[kli] != "hangul":
                     continue
                 w = unicodedata.normalize("NFC", parts[ti])
-                c = int(parts[ci])
+                try:
+                    c = int(parts[ci])
+                except ValueError:
+                    continue
                 if HANGUL_RUN.fullmatch(w) and c > 0:
                     count_words[w] += c
         else:
+            inputs.append({"path": str(p).replace("\\", "/"), "sha256": sha256_file(p), "format": "tsv word<TAB>count"})
             for line in lines:
                 parts = line.split("\t")
                 if len(parts) < 2:
                     continue
                 w = unicodedata.normalize("NFC", parts[0])
-                c = int(parts[1])
+                try:
+                    c = int(parts[1])
+                except ValueError:
+                    continue
                 if HANGUL_RUN.fullmatch(w) and c > 0:
                     count_words[w] += c
     # --counts (when given) is the authoritative word-frequency table; --sentences
@@ -700,10 +721,45 @@ def build_error_model(surface, layout_id, info, args, model_version, outdir):
     }
 
 
-def build_ranking(pairs, model_version, outdir):
+def correction_seed_for(layout_id, layouts_info):
+    """Return (weights, provenance) for a layout's correction profile.
+
+    Direct seeds are the measured Round-4 values. A layout listed in
+    INHERITED_CORRECTION_SEEDS inherits its parent's seed only when its derived
+    canonical key sequences equal the parent's for every lexicon entry; the
+    provenance records that comparison, so an inherited seed never reads as a
+    fresh measurement on the child layout. Any mismatch uses the builder default.
+    """
+    if layout_id in CORRECTION_SEEDS:
+        return dict(CORRECTION_SEEDS[layout_id]), None
+    if layout_id in INHERITED_CORRECTION_SEEDS:
+        parent = INHERITED_CORRECTION_SEEDS[layout_id]
+        child_keys = layouts_info.get(layout_id, {}).get("keys", {})
+        parent_keys = layouts_info.get(parent, {}).get("keys", {})
+        if parent in CORRECTION_SEEDS and child_keys and child_keys == parent_keys:
+            return dict(CORRECTION_SEEDS[parent]), {
+                "status": "provisional-inherited",
+                "inherited_from": parent,
+                "basis": (f"{layout_id} and {parent} canonical key sequences are "
+                          f"identical for all {len(child_keys)} lexicon entries "
+                          "(builder comparison); no key-map difference was observed"),
+                "note": (f"Round-4 D_combined raw coefficients measured on {parent} "
+                         f"physical; inherited provisionally for {layout_id} live trial, "
+                         f"not freshly measured on {layout_id}"),
+            }
+        reason = (f"{layout_id} key sequences do not match {parent} or {parent} "
+                  "has no measured seed; builder default used")
+        return ({"context": 1.0, "frequency": 0.0, "recent": 0.0, "edit_cost": 1.0},
+                {"status": "builder-default", "note": reason})
+    return ({"context": 1.0, "frequency": 0.0, "recent": 0.0, "edit_cost": 1.0},
+            {"status": "builder-default", "note": "no measured Round-4 seed for this layout"})
+
+
+def build_ranking(pairs, model_version, outdir, layouts_info):
     profiles = []
+    seed_provenance = {}
     for surface, layout_id in pairs:
-        seeds = CORRECTION_SEEDS.get(layout_id, {"context": 1.0, "frequency": 0.0, "recent": 0.0, "edit_cost": 1.0})
+        seeds, provenance = correction_seed_for(layout_id, layouts_info)
         completion = {
             "surface": surface, "layout": layout_id, "kind": "completion",
             "weights": {"context": 1.0, "frequency": 0.0, "recent": 0.0, "edit_cost": 0.0},
@@ -717,6 +773,10 @@ def build_ranking(pairs, model_version, outdir):
                                  "recent": 0.0, "edit_cost": seeds["edit_cost"]},
             "bounds": dict(BOUNDS),
         }
+        if provenance is not None:
+            correction["seed_provenance"] = provenance
+            if layout_id not in seed_provenance:
+                seed_provenance[layout_id] = provenance
         profiles.extend([completion, correction])
     obj = {
         "schema": "hunmin.candidate-ranking/1",
@@ -727,6 +787,7 @@ def build_ranking(pairs, model_version, outdir):
     (outdir / "ranking.json").write_text(
         json.dumps(obj, ensure_ascii=False, indent=1) + "\n", encoding="utf-8",
         newline="\n")
+    return seed_provenance
 
 
 def main():
@@ -788,7 +849,7 @@ def main():
     for surface, layout_id in pairs:
         info = layouts_info[layout_id]
         errors[f"{surface}:{layout_id}"] = build_error_model(surface, layout_id, info, args, args.model_version, outdir)
-    build_ranking(pairs, args.model_version, outdir)
+    seed_provenance = build_ranking(pairs, args.model_version, outdir, layouts_info)
 
     lic_lines = [
         "# Candidate data terms and provenance",
@@ -851,7 +912,7 @@ def main():
             "key_sequences": "tools/jamo-keytable.py slot table probed from layout data and hunmin-sim; canonical token bytes (base id + 0x80 shift) with deterministic preference; every sequence replay-verified with hunmin-sim --batch",
             "context": "M1 word bigram/trigram counts over consecutive Hangul word runs of the sentence input (absolute discounting D=0.75 at runtime)",
             "error_model": "explicit symmetric key-pair rows derived from the surface geometry; rare keys = lowest ceil(25%) by training-split key frequency; boundary shapes evaluation-only live:false",
-            "ranking": "profiles keyed by (surface, layout, kind); initial weights from DESIGN-CANDIDATE-MODEL.md §6.1",
+            "ranking": "profiles keyed by (surface, layout, kind); initial weights from DESIGN-CANDIDATE-MODEL.md §6.1; layouts without a measured seed record seed_provenance",
             "deterministic": True,
         },
         "counts": counts,
@@ -874,6 +935,8 @@ def main():
             "English completion",
         ],
     }
+    if seed_provenance:
+        meta["method"]["correction_seed_provenance"] = seed_provenance
     (outdir / "meta.json").write_text(
         json.dumps(meta, ensure_ascii=False, indent=1) + "\n", encoding="utf-8",
         newline="\n")

@@ -200,7 +200,7 @@ hunmin_state *hunmin_state_new(const char *const *dirs, int ndirs) {
     host.hanja_reset_metadata = host_hanja_reset_metadata;
     s->cand = hunmin_candidate_frontend_new("ibus", &host);
     if (!s->cand) { hunmin_state_free(s); return NULL; }
-    s->cand_enabled = 1; s->cand_max = 1; s->cand_min_margin = 0; s->cand_suggestion_record = 0;
+    s->cand_enabled = 1; s->cand_max = 2; s->cand_min_margin = 0; s->cand_suggestion_record = 0;
     hunmin_candidate_frontend_configure(s->cand, s->cand_enabled, s->cand_max, s->cand_min_margin, s->cand_suggestion_record);
     return s;
 }

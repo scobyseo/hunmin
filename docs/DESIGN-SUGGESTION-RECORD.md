@@ -1648,14 +1648,16 @@ Record/core changes required (design task does not implement them):
 
 1. **#308 show/select policy** — shown count (`candidate_shown_max` value),
    exact-entry visibility (`candidate_show_exact` value), margin threshold,
-   selecting key and UI; this design supplies shared options and provisional
-   defaults (1, 0, 0, none/tap) only.
+   selecting key and UI; this design supplies shared options and trial
+   provisional defaults (shown 2, exact hidden 0, margin 0, none/tap, with
+   provisional relative-confidence display) only — none of these is a ruling.
 2. **Candidate artifact packaging/attribution (AI Hub part of B11 resolved
    2026-12-21)** — the maintainer ruling in `docs/DESIGN-CANDIDATE-MODEL.md`
    §4.1 permits derived candidate data to be committed, installed and packaged
-   with source attribution, while raw originals must not be redistributed; the
-   artifact is not yet built or committed. This design changes no data packaging
-   and keeps out-of-tree/fixture routes for tests.
+   with source attribution, while raw originals must not be redistributed. The
+   derived artifact is committed under `libhunmin/data/candidate/`
+   (`docs/IMPLEMENTATION-456.md`); this design keeps out-of-tree/fixture routes
+   for tests.
 3. **Requirement text** — unchanged. FE24/FE25 text in `docs/SPEC-FRONTEND.md`
    is not edited; whether a future schema revision should record a list-level
    suppressed-valid event (not required by FE25's "each candidate it suggests") is
@@ -2854,9 +2856,9 @@ policy: shown count, exact-entry visibility, margin threshold, selecting key,
 UI; FE24/FE25 defaults provisional. (2) Candidate artifact packaging:
 the AI Hub part of B11 is resolved by the maintainer ruling of 2026-12-21
 (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1: derived candidate data distributable
-with source attribution, raw originals not; the artifact is not yet built or
-committed, and every source's attribution/terms travel in its
-`LICENSE.md`/`meta.json`). (3)
+with source attribution, raw originals not). The derived artifact is committed
+under `libhunmin/data/candidate/` (`docs/IMPLEMENTATION-456.md`), and every
+source's attribution/terms travel in its `LICENSE.md`/`meta.json`. (3)
 Calibration formulas and key-recency multiplier parameters, plus automatic-
 rollback precision proxy/limit/minimum-selected/undo thresholds enabled by
 config: default OFF/identity until ruled; #464 owns measurement/fitting,
@@ -2906,10 +2908,10 @@ this-PC results from the commands named beside them (Python 3.13.14,
 pre-extension tool baseline and must be re-measured after implementation. The AI Hub part of the licence/AI-Hub provenance gate called B11 in
 `docs/DESIGN-CANDIDATE-MODEL.md` §4.1 is resolved by the maintainer ruling of
 2026-12-21: derived candidate data may be distributed with source attribution,
-while raw originals must not be redistributed. No bulk corpus, public held-out
-text or candidate artifact is committed or packaged in this task; the artifact
-is not yet built/committed, and source attribution/terms travel in its
-`LICENSE.md`/`meta.json` when built. `tools/suggestion-record.py`
+while raw originals must not be redistributed. This design task committed no bulk corpus, public held-out text or candidate
+artifact; the derived artifact is committed separately under
+`libhunmin/data/candidate/` (`docs/IMPLEMENTATION-456.md`) with source
+attribution/terms in its `LICENSE.md`/`meta.json`. `tools/suggestion-record.py`
 remains the one reader/report home.
 
 ### EVAL-PREMISE
@@ -3094,6 +3096,27 @@ sentinels tallied under `canonical_zero`/`sentinel`), `kh_present` count,
 `lat` quantiles stay model refresh only; per-dimension latency uses the
 carrier's `lat` and the round's `dt`/`sd`.
 
+**Provisional relative confidence (`confidence_stats`, #308 trial — not a
+ruling).** FE25 record schema stays v1: each shown record already carries
+per-candidate `sc` (`round_half_away_from_zero(score*1e6)` saturated int32).
+The reader derives the same display percentage from each shown round's recorded
+`sc` values (`docs/DESIGN-CANDIDATE-MODEL.md` §11.2; exact shared vectors in
+`tests/suggestion/confidence-vectors.json`): for rounds with at least two shown
+candidates, stable softmax `exp((sc_i - max(sc))/1e6) / sum_j exp((sc_j -
+max(sc))/1e6)`, then `round_half_away_from_zero(p_i*100)` clamped 0..100; rounds
+with fewer than two shown contribute no percentage. Report and meta add exact
+top-level `confidence_stats` with keys `formula` (`relative-shown-softmax-v1`),
+`rounds_shown`, `rounds_with_confidence`, `rounds_without_confidence`,
+`candidates_scored`, and buckets `candidate_pct` (every shown candidate in a
+scored round), `top1_pct` (rank 0 per scored round), `selected_pct` (selected
+candidate per selected round) and `by_outcome` (candidate percentages keyed by
+the round outcome `kept`/`backspace-undone`/`dismissed`/`retyped`/
+`mode-switched`/`unknown`/`ambiguous`). A bucket is `{count}` when empty or
+`{count,min,p50,p90,p99,max,mean}` otherwise. Values are count-only aggregates
+(no text), relative among shown candidates and explicitly uncalibrated; the
+writer-side display formula is carried in `candidate_confidence.h` (C/C++) and
+`CandidateConfidence` (Kotlin) with the same vectors pinned in C/Kotlin/Python.
+
 **Coverage, on, duration, run config and digests.** Add report top-level
 `coverage` with exact keys `on_counts` (`"1"`..`"8"` shown rounds by `on`),
 `duration_ms` (`_quantiles` of each session's `t` span, no absolute
@@ -3192,8 +3215,9 @@ dropped_old_schema, accepted_share, accepted_precision, latency_us, dt_ms,
 sd_ms, by_version, by_surface, by_layout, by_kind, by_cause, time_split,
 key_log`) plus (`by_frontend, by_guard, by_latin_layout, by_base_version,
 by_provider_schema, round_stats, candidate_stats, feature_stats, ew_stats,
-ed_stats, false_offers, backspaces_saved_lower_bound, sessions, tsf_latency,
-coverage, run_config, ingest_binding, ingest_controlled, identity_ambiguous`);
+ed_stats, confidence_stats, false_offers, backspaces_saved_lower_bound, sessions,
+tsf_latency, coverage, run_config, ingest_binding, ingest_controlled,
+identity_ambiguous`);
 stale `latency_ms` is not emitted and is removed from the allowlist.
 `META_KEYS` is the existing `make_meta` set (`schema, tool_version, sources,
 input_sha256, input_bytes, schema_in, records, rounds, outcomes, candidates,
@@ -3201,7 +3225,7 @@ overflow, expired, torn, dropped_encode, dropped_corrupt, dropped_old_schema,
 accepted_share, accepted_precision, latency_us, dt_ms, sd_ms, by_version,
 by_surface, by_layout, by_kind, by_cause, time_split`) plus (`inputs, flags,
 split_method, coverage, run_config, ingest_binding, ingest_controlled,
-identity_ambiguous, tsf_latency, key_log`), where `input_sha256`/`input_bytes`
+identity_ambiguous, tsf_latency, key_log, confidence_stats`), where `input_sha256`/`input_bytes`
 are explicitly retained as the legacy single-ring input digest alias (64-hex /
 integer) and `inputs` is the authoritative multi-input list; `PROPOSAL_KEYS`/
 `RUN_META_KEYS`/`EVAL_RESULT_KEYS` are the exact key sets listed below. Only documented bucket
@@ -3385,8 +3409,8 @@ attribution waits on the owner wiring listed in open items.
   archive lacks the suggestion symbols) as a measurement build, never the
   default install payload; stage one combined data directory (`libhunmin/data`
   minus `candidate` plus the out-of-tree public artifact) and set
-  `HUNMIN_DATA_DIR`, `HUNMIN_TSF_HANGUL_LAYOUT=sin3-p2-basic` (default
-  `sin3-p2` is unserved), runtime `HUNMIN_SUGGESTION_ENABLED=1`; latency log
+  `HUNMIN_DATA_DIR`, `HUNMIN_TSF_HANGUL_LAYOUT=sin3-p2-basic` (or the served
+  default `sin3-p2`), runtime `HUNMIN_SUGGESTION_ENABLED=1`; latency log
   is the separate bounded ASCII file `<HUNMIN_TSF_LOG_DIR>/tsf-candidate-lat.log`
   (or module dir if unset), enabled only when `HUNMIN_TSF_CANDIDATE_LAT=1`,
   never the existing debug log. Optional key log needs a `HUNMIN_TRACE=ON`
@@ -3645,8 +3669,9 @@ report adds no key-path work.
 - **Open items:** device/person latency, memory and acceptance figures (TSF
   installed build, Android emulator/phone, real fcitx5/IBus stack); real-stack
   D3 unavailable on paired Linux hosts; #308; the derived candidate artifact is
-  not yet built or committed (AI Hub part of B11 resolved 2026-12-21, with
-  source attribution/terms recorded in its `LICENSE.md`/`meta.json` when built);
+  committed under `libhunmin/data/candidate/` (`docs/IMPLEMENTATION-456.md`, AI
+  Hub part of B11 resolved 2026-12-21, source attribution/terms in its
+  `LICENSE.md`/`meta.json`);
   calibration/key-recency formula adoption and rollback thresholds default
   OFF/identity; TSF/Linux engine-sink binding and unbound-capture measurement
   mode; no merged frontend provider-attach/live-key/prepare wiring and no
@@ -3743,6 +3768,11 @@ test results are in `docs/IMPLEMENTATION-464.md`.
   `PROPOSAL_KEYS`/`RUN_META_KEYS`/`EVAL_RESULT_KEYS` sets, nested shapes,
   model-version derivation and digest/privacy scans; the permissive fallback
   regex is gone.
+- **Provisional #308 trial reader extension (2026-12-21):** `TOOL_VERSION` 3
+  adds top-level `confidence_stats` to report/meta (exact `CONFIDENCE_STATS_KEYS`
+  shapes validated by `check_report`/`check_meta`) derived from recorded `sc`
+  with the shared formula; existing report keys are unchanged and the record
+  schema/ring schema stay v1/2. See `docs/IMPLEMENTATION-308.md`.
 - `tools/candidate-eval.py` adds `--summary-out`, denominator-exact
   `compare_expected`, equality-eligibility classification and `by_prefix`
   comparison; `tools/candidate-fixture-check.py` checks

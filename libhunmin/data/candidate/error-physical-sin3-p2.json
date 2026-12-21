@@ -1,0 +1,880 @@
+{
+ "schema": "hunmin.candidate-error/1",
+ "version": 1,
+ "identity": {
+  "surface": "physical",
+  "layout": "sin3-p2",
+  "model_version": "candidate/1",
+  "threshold": 1.0,
+  "normaliser": 1.25
+ },
+ "geometry": {
+  "source": "US-QWERTY key-centre distance extended to punctuation rows, / 1.25",
+  "threshold": 1.0,
+  "normaliser": 1.25
+ },
+ "alphabet": [
+  "'",
+  "/",
+  ";",
+  "a",
+  "b",
+  "c",
+  "d",
+  "e",
+  "f",
+  "g",
+  "h",
+  "i",
+  "j",
+  "k",
+  "l",
+  "m",
+  "n",
+  "o",
+  "p",
+  "q",
+  "r",
+  "s",
+  "t",
+  "u",
+  "v",
+  "w",
+  "x",
+  "y",
+  "z"
+ ],
+ "error_classes": {
+  "substitution": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0
+  },
+  "transposition": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0
+  },
+  "omission": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0
+  },
+  "doubling": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0
+  },
+  "rare_key_recall": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0
+  },
+  "boundary_literal": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0,
+   "live": false
+  }
+ },
+ "rare_key_recall": {
+  "definition": "lowest ceil(0.25 * 29) = 8 keys by training-split key frequency (ties by token spelling)",
+  "total_key_occurrences": 3846186916,
+  "counts": {
+   "'": 24813346,
+   "/": 55967045,
+   ";": 66226370,
+   "a": 140452910,
+   "b": 105620543,
+   "c": 123789765,
+   "d": 298511451,
+   "e": 116233505,
+   "f": 346480617,
+   "g": 204721095,
+   "h": 85016564,
+   "i": 91179319,
+   "j": 346745459,
+   "k": 189720538,
+   "l": 142091128,
+   "m": 123448510,
+   "n": 126005736,
+   "o": 64974892,
+   "p": 21287268,
+   "q": 18032104,
+   "r": 155462146,
+   "s": 252860924,
+   "t": 74827002,
+   "u": 163794664,
+   "v": 139460391,
+   "w": 139242581,
+   "x": 57918436,
+   "y": 110715012,
+   "z": 60587595
+  },
+  "rare_quantile_n": 8,
+  "rare_keys": [
+   "q",
+   "p",
+   "'",
+   "/",
+   "x",
+   "z",
+   "o",
+   ";"
+  ],
+  "replacement_weights": {
+   "a": 0.04040206066548781,
+   "b": 0.03038233658389679,
+   "c": 0.03560881433710757,
+   "d": 0.08586847899872484,
+   "e": 0.033435214125305625,
+   "f": 0.09966707637064726,
+   "g": 0.05888916149686818,
+   "h": 0.024455487439166097,
+   "i": 0.02622823818798674,
+   "j": 0.09974325964481914,
+   "k": 0.0545741678528767,
+   "l": 0.04087330318384712,
+   "m": 0.035510650438528316,
+   "n": 0.036246250718987884,
+   "r": 0.04471955087209601,
+   "s": 0.07273685102985265,
+   "t": 0.021524403262421384,
+   "u": 0.04711644601461936,
+   "v": 0.04011655705541914,
+   "w": 0.04005390279760739,
+   "y": 0.031847788923734015
+  },
+  "replacement_weights_role": "evaluation/profile data; the live score uses the class cost per DESIGN-CANDIDATE-MODEL.md §6.1",
+  "weighting": "frequency",
+  "canonical_token_spelling": "base id or base.shift"
+ },
+ "adjacency": [
+  {
+   "a": "'",
+   "b": "/",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "'",
+   "b": ";",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "/",
+   "b": "'",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "/",
+   "b": ";",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": ";",
+   "b": "'",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": ";",
+   "b": "/",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": ";",
+   "b": "l",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": ";",
+   "b": "p",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "a",
+   "b": "q",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "a",
+   "b": "s",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "a",
+   "b": "w",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "a",
+   "b": "z",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "b",
+   "b": "g",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "b",
+   "b": "h",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "b",
+   "b": "n",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "b",
+   "b": "v",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "c",
+   "b": "d",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "c",
+   "b": "f",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "c",
+   "b": "v",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "c",
+   "b": "x",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "d",
+   "b": "c",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "d",
+   "b": "e",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "d",
+   "b": "f",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "d",
+   "b": "r",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "d",
+   "b": "s",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "d",
+   "b": "x",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "e",
+   "b": "d",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "e",
+   "b": "r",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "e",
+   "b": "s",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "e",
+   "b": "w",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "f",
+   "b": "c",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "f",
+   "b": "d",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "f",
+   "b": "g",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "f",
+   "b": "r",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "f",
+   "b": "t",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "f",
+   "b": "v",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "g",
+   "b": "b",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "g",
+   "b": "f",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "g",
+   "b": "h",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "g",
+   "b": "t",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "g",
+   "b": "v",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "g",
+   "b": "y",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "h",
+   "b": "b",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "h",
+   "b": "g",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "h",
+   "b": "j",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "h",
+   "b": "n",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "h",
+   "b": "u",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "h",
+   "b": "y",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "i",
+   "b": "j",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "i",
+   "b": "k",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "i",
+   "b": "o",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "i",
+   "b": "u",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "j",
+   "b": "h",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "j",
+   "b": "i",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "j",
+   "b": "k",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "j",
+   "b": "m",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "j",
+   "b": "n",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "j",
+   "b": "u",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "k",
+   "b": "i",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "k",
+   "b": "j",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "k",
+   "b": "l",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "k",
+   "b": "m",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "k",
+   "b": "o",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "l",
+   "b": ";",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "l",
+   "b": "k",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "l",
+   "b": "o",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "l",
+   "b": "p",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "m",
+   "b": "j",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "m",
+   "b": "k",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "m",
+   "b": "n",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "n",
+   "b": "b",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "n",
+   "b": "h",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "n",
+   "b": "j",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "n",
+   "b": "m",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "o",
+   "b": "i",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "o",
+   "b": "k",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "o",
+   "b": "l",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "o",
+   "b": "p",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "p",
+   "b": ";",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "p",
+   "b": "l",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "p",
+   "b": "o",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "q",
+   "b": "a",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "q",
+   "b": "w",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "r",
+   "b": "d",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "r",
+   "b": "e",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "r",
+   "b": "f",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "r",
+   "b": "t",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "s",
+   "b": "a",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "s",
+   "b": "d",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "s",
+   "b": "e",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "s",
+   "b": "w",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "s",
+   "b": "x",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "s",
+   "b": "z",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "t",
+   "b": "f",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "t",
+   "b": "g",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "t",
+   "b": "r",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "t",
+   "b": "y",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "u",
+   "b": "h",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "u",
+   "b": "i",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "u",
+   "b": "j",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "u",
+   "b": "y",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "v",
+   "b": "b",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "v",
+   "b": "c",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "v",
+   "b": "f",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "v",
+   "b": "g",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "w",
+   "b": "a",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "w",
+   "b": "e",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "w",
+   "b": "q",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "w",
+   "b": "s",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "x",
+   "b": "c",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "x",
+   "b": "d",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "x",
+   "b": "s",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "x",
+   "b": "z",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "y",
+   "b": "g",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "y",
+   "b": "h",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "y",
+   "b": "t",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "y",
+   "b": "u",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "z",
+   "b": "a",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "z",
+   "b": "s",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "z",
+   "b": "x",
+   "cost": 0.8,
+   "live": true
+  }
+ ],
+ "evaluation_only": [],
+ "definition": {
+  "source": "round-6 public training split seed 451 proportion 0.2 (document-level; held-out documents excluded); sentences-train.jsonl 36694 public sentences (kowiki-sentences 12000, aihub-sentences 12000, tldr-ko 12000, kowiki-intros 694) supplies M1 context counts; ranker-base-split-2026-12-20/train/tokens.tsv class=hangul rows (214493 unique forms; aihub-ko, aihub-sentences, kowiki-clean, kowiki-sentences, kowiki-intros, kfreq-words, kfreq-propernouns, kfreq-particles, kfreq-endings, tldr-ko) supplies authoritative frequencies; public data only, no personal text, raw sentences/token lists not included",
+  "exclusions": "held-out documents excluded; no personal text",
+  "basis": "explicit symmetric data rows; the engine reads the table, not geometry"
+ }
+}

@@ -249,8 +249,10 @@ static void test_engine_sink_lifecycle(void) {
           "sync waits while no key exists");
     hunmin_suggestion_ingest_state *h = hunmin_suggestion_frontend_ingest_handle();
     CHECK(h != NULL, "keyless bind still exposes handle for pending attach");
-    hunmin_ctx *c = hunmin_ctx_new((const char *[]){"libhunmin/data",
-        "libhunmin/tests/fixtures/candidate"}, 2);
+    /* Fixture first: libhunmin/data now carries the committed candidate
+     * artifact, which would otherwise shadow the synthetic fixture. */
+    hunmin_ctx *c = hunmin_ctx_new((const char *[]){"libhunmin/tests/fixtures/candidate",
+        "libhunmin/data"}, 2);
     hunmin_buffered_preedit *l =
         hunmin_buffered_preedit_new(c, "dubeolsik", NULL, HUNMIN_COMMIT_AT_BOUNDARY);
     CHECK(c != NULL && l != NULL, "layer for pending attach");

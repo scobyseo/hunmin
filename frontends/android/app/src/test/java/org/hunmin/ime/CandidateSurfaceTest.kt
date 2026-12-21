@@ -14,6 +14,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
+import org.json.JSONObject
 import java.io.File
 
 class CandidateSurfaceTest {
@@ -23,6 +24,9 @@ class CandidateSurfaceTest {
     private val dataDir: File by lazy { File(repoRoot, "libhunmin/data").canonicalFile }
     private val fixtureRoot: File by lazy {
         File(repoRoot, "libhunmin/tests/fixtures/candidate").canonicalFile
+    }
+    private val confidenceFixture: File by lazy {
+        File(repoRoot, "tests/suggestion/confidence-vectors.json").canonicalFile
     }
 
     private var ctx: Long = 0
@@ -34,7 +38,9 @@ class CandidateSurfaceTest {
         assumeTrue("host JNI shim missing at $shim", File(shim!!).isFile)
         assumeTrue("data dir missing $dataDir", dataDir.isDirectory)
         assumeTrue("fixture missing $fixtureRoot", fixtureRoot.isDirectory)
-        ctx = HunminNativeBridge.nativeCtxNewWithExtra(dataDir.absolutePath, fixtureRoot.absolutePath)
+        // Fixture first so the committed libhunmin/data/candidate artifact
+        // cannot shadow the synthetic candidate fixture this test pins.
+        ctx = HunminNativeBridge.nativeCtxNewWithExtra(fixtureRoot.absolutePath, dataDir.absolutePath)
         assertTrue("ctx with fixture root", ctx != 0L)
     }
 
@@ -47,6 +53,35 @@ class CandidateSurfaceTest {
         ctxFeature: Double = 0.2, editCost: Double = 0.0, dist0: Double = 0.0,
     ) = CandidateEntry(index, text, kind, cause, firstError, guard, score, 0.5,
         freq, recent, ctxFeature, editCost, dist0)
+
+    @Test
+    fun confidenceFormulaMatchesSharedVectors() {
+        assertTrue("confidence fixture missing $confidenceFixture", confidenceFixture.isFile)
+        val root = JSONObject(confidenceFixture.readText())
+        assertEquals(CandidateConfidence.FORMULA, root.getString("formula"))
+        val cases = root.getJSONArray("cases")
+        assertTrue(cases.length() >= 8)
+        for (i in 0 until cases.length()) {
+            val c = cases.getJSONObject(i)
+            val name = c.getString("name")
+            val scores = c.getJSONArray("scores").let { a ->
+                (0 until a.length()).map { a.getDouble(it) }
+            }
+            val wantSc = c.getJSONArray("sc").let { a ->
+                (0 until a.length()).map { a.getInt(it) }
+            }
+            assertEquals("$name sc", wantSc, scores.map { CandidateConfidence.scoreToSc(it) })
+            val wantPct: List<Int>? =
+                if (c.isNull("pct")) null
+                else c.getJSONArray("pct").let { a ->
+                    (0 until a.length()).map { a.getInt(it) }
+                }
+            assertEquals("$name pct from sc", wantPct,
+                CandidateConfidence.relativePctFromSc(wantSc))
+            assertEquals("$name pct from scores", wantPct,
+                CandidateConfidence.relativePct(scores))
+        }
+    }
 
     @Test
     fun presenterSkipsExactByGuardBitAndMapsEngineIndex() {
@@ -68,6 +103,10 @@ class CandidateSurfaceTest {
         val onlyExact = listOf(entry(0, "가", guard = CandidatePresenter.GUARD_DIST0_FIRST_ENTRY))
         assertTrue(CandidatePresenter.shown(onlyExact, 1, 0).isEmpty())
         assertEquals(listOf(0), CandidatePresenter.shown(onlyExact, 1, 1).map { it.engineIndex })
+        // confidence is relative among the shown candidates; one shown -> none
+        val scored = listOf(entry(0, "가나", score = 0.0), entry(1, "가다", score = -1.0))
+        assertEquals(listOf(73, 27), CandidatePresenter.shown(scored, 2, 0).map { it.confidencePct })
+        assertEquals(listOf(null), CandidatePresenter.shown(scored.take(1), 2, 0).map { it.confidencePct })
     }
 
     @Test
@@ -150,6 +189,9 @@ class CandidateSurfaceTest {
         assertEquals("org.hunmin.ime:id/candidate:3",
             CandidateStripModel.accessibilityViewId("org.hunmin.ime", 3))
         assertEquals("가나다라마", CandidateStripModel.contentDescription("가나다라마"))
+        assertEquals("가나 73%", CandidateStripModel.chipText("가나", 73))
+        assertEquals("가나 73%", CandidateStripModel.contentDescription("가나", 73))
+        assertEquals("가나", CandidateStripModel.chipText("가나", null))
         // Chip show/hide does not alter row height; readiness does.
         assertEquals(46, KeypadGeometry.rowHeightDp(false, 914, candidateReady = true))
         assertEquals(30, KeypadGeometry.rowHeightDp(true, 411, candidateReady = true))
@@ -211,7 +253,7 @@ class CandidateSurfaceTest {
         )
         assertTrue(adapter.isUsable)
         assertEquals(1, adapter.getOption("candidate_surface"))
-        assertEquals(1, adapter.candidateShownMax())
+        assertEquals(2, adapter.candidateShownMax())
         assertEquals(0, adapter.candidateShowExact())
         assertTrue(adapter.prepareContextCandidates(CandidateSurfaceIds.SURFACE_NAME, CandidateSurfaceIds.LAYOUT_ID))
         assertFalse(adapter.prepareContextCandidates("bogus", CandidateSurfaceIds.LAYOUT_ID))
@@ -318,16 +360,26 @@ class CandidateSurfaceTest {
 
     @Test
     fun missingDataBackspaceSuspendAndOptionsFailClosed() {
-        // missing candidate data (shipped root only) -> prepare false, refresh 0
-        val noCand = HunminNativeBridge.nativeCtxNew(dataDir.absolutePath)
-        assertTrue(noCand != 0L)
-        val adapter = HunminAdapter(noCand, "dubeolsik", "us-qwerty", "word", candidateSurface = true)
-        assertFalse(adapter.prepareContextCandidates("onscreen", "dubeolsik"))
-        adapter.onKey(key('r'), 0, RecordingInputConnection())
-        assertEquals(0, adapter.candidateRefresh())
-        assertEquals(0, adapter.candidateCount())
-        adapter.close()
-        HunminNativeBridge.nativeCtxFree(noCand)
+        // Missing candidate data: libhunmin/data now carries the committed
+        // artifact, so stage a layouts+compose root without candidate/.
+        val bare = File(System.getProperty("java.io.tmpdir"), "hunmin-nocand-${System.nanoTime()}")
+        try {
+            bare.mkdirs()
+            for (sub in listOf("layouts", "compose")) {
+                File(dataDir, sub).copyRecursively(File(bare, sub), overwrite = true)
+            }
+            val noCand = HunminNativeBridge.nativeCtxNew(bare.absolutePath)
+            assertTrue(noCand != 0L)
+            val adapter = HunminAdapter(noCand, "dubeolsik", "us-qwerty", "word", candidateSurface = true)
+            assertFalse(adapter.prepareContextCandidates("onscreen", "dubeolsik"))
+            adapter.onKey(key('r'), 0, RecordingInputConnection())
+            assertEquals(0, adapter.candidateRefresh())
+            assertEquals(0, adapter.candidateCount())
+            adapter.close()
+            HunminNativeBridge.nativeCtxFree(noCand)
+        } finally {
+            bare.deleteRecursively()
+        }
 
         // backspace makes the key log unreliable; suspend clears; context clear works
         val a = HunminAdapter(ctx, "dubeolsik", "us-qwerty", "word", candidateSurface = true)

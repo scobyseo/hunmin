@@ -123,15 +123,20 @@ add_executable(candidate-frontend-test
     ${HUNMIN_SUGGESTION_COMMON_SOURCES}
     frontends/common/suggestion/suggestion_hook.c
     frontends/common/candidate/candidate_view.c
-    frontends/common/candidate/candidate_frontend.c)
+    frontends/common/candidate/candidate_frontend.c
+    third_party/cJSON/cJSON.c)
 target_include_directories(candidate-frontend-test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/candidate
     ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/suggestion
     ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/session
     ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/src)
+    ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/cJSON)
 target_compile_definitions(candidate-frontend-test PRIVATE HUNMIN_SUGGESTION_RECORD=1)
 target_link_libraries(candidate-frontend-test PRIVATE hunmin)
+if(UNIX)
+    target_link_libraries(candidate-frontend-test PRIVATE m)
+endif()
 hunmin_add_test(NAME candidate-frontend
     COMMAND $<TARGET_FILE:candidate-frontend-test>
     LABELS tier-A TIMEOUT 60

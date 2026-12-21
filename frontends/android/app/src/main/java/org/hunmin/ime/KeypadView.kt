@@ -256,8 +256,8 @@ class KeypadView(context: Context) : LinearLayout(context) {
         if (candidateStripIsOverlay) holder.visibility = View.VISIBLE
         for (c in shown) {
             val chip = TextView(context)
-            chip.text = CandidateStripModel.contentDescription(c.text)
-            chip.contentDescription = CandidateStripModel.contentDescription(c.text)
+            chip.text = CandidateStripModel.chipText(c.text, c.confidencePct)
+            chip.contentDescription = CandidateStripModel.contentDescription(c.text, c.confidencePct)
             chip.maxLines = CandidateStripModel.MAX_LINES
             chip.ellipsize = if (CandidateStripModel.ELLIPSIZE_END)
                 android.text.TextUtils.TruncateAt.END else null

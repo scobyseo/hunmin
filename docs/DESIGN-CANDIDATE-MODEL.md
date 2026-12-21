@@ -1,7 +1,9 @@
 # DESIGN-CANDIDATE-MODEL — shared engine candidate model for completion and typo correction
 
-Status: **design proposal for #456, revised 2026-12-20 after design validation; no
-implementation.** It designs the engine side of FE24 (`docs/SPEC-FRONTEND.md`: one
+Status: **design proposal for #456, revised 2026-12-20 after design validation;
+implementation landed on #456 and the derived candidate artifact is committed
+under `libhunmin/data/candidate/` (provenance, counts, sizes and verification:
+`docs/IMPLEMENTATION-456.md`).** It designs the engine side of FE24 (`docs/SPEC-FRONTEND.md`: one
 candidate model for word completion and typo correction, presented by every frontend)
 and its Android on-screen application KP27 (`docs/SPEC-ANDROID-KEYPAD.md`). The
 measurement record is `docs/CANDIDATE-MODEL.md` (Rounds 1–5 and prior art); figures
@@ -9,8 +11,9 @@ quoted here are `engine-measured` on this PC unless marked otherwise, and device
 latency and phone memory stay `unverifiable-here` (`[device]` pending). Evidence grades
 follow `docs/MODES-MEASUREMENT.md` §5 rule 7.
 
-It serves two surface/layout pairs first: the physical keyboard with primary layout
-`sin3-p2-basic`, and the on-screen keypad with `dubeolsik` (KP17's on-screen layout).
+It serves the physical keyboard with primary layouts `sin3-p2-basic` and `sin3-p2`
+(the maintainer's daily layout; added by `PREREQ-sin3-p2-data` in the committed
+artifact), and the on-screen keypad with `dubeolsik` (KP17's on-screen layout).
 Another layout becomes available by adding data, never code. It does **not** decide the
 show/select policy (#308), FE25 record storage/writer (#428), any personalisation
 algorithm, or English completion. FE2 (one key rule in the engine), FE3 (no frontend
@@ -114,7 +117,7 @@ option vocabulary (`hunmin_buffered_preedit_set_option`/`get_option`):
 | `"candidate_select_key"` | 0 = none/tap-only (default until #308) or a US base key code (0..0x7F) | #308; routed by the shared classifier (§2.5) |
 | `"candidate_select_shift"` | 0/1, default 0; row of `candidate_select_key` | #308 |
 
-Shown count and exact-entry visibility are separate display options (`candidate_shown_max`, default 1, range 1..8; `candidate_show_exact`, default 0) defined in §11.2; they do not change the engine list or its `candidate_max` cap.
+Shown count and exact-entry visibility are separate display options (`candidate_shown_max`, default 2 as the #308 trial provisional default, range 1..8; `candidate_show_exact`, default 0) defined in §11.2; they do not change the engine list or its `candidate_max` cap. A provisional relative-confidence percentage may be shown beside each candidate when two or more are shown (formula and display rules in §11.2); it is a presentation-only trial for #308, not a calibrated probability or a ruling.
 
 Kinds are the two FE25 values, `completion` and `correction`. Lists are deduplicated by
 word and sorted by score; ties break on higher frequency, shorter key sequence,
@@ -369,7 +372,13 @@ code/doc corpora). Only aggregate word and word-context counts are derived; raw
 sentences, bulk corpora and per-source token lists stay outside the repository
 (AGENTS.md "Bulk corpora live outside this repository"). The rejected-word count in
 `meta.json` records words with no verified canonical sequence (the in-lexicon ceiling
-and OOV figures remain those measured in `docs/CANDIDATE-MODEL.md`).
+and OOV figures remain those measured in `docs/CANDIDATE-MODEL.md`). The committed
+artifact uses the training token count table
+(`ranker-base-split-2026-12-20/train/tokens.tsv`, class `hangul`, 214,493 unique
+forms, duplicate source rows summed) as its authoritative frequency input and
+`sentences-train.jsonl` for M1 context counts; both inputs and hashes are recorded
+in `meta.json` `source.inputs`, and counts/sizes are in
+`docs/IMPLEMENTATION-456.md`.
 
 **AI Hub licence/provenance ruling (maintainer, 2026-12-21).** The maintainer
 ruled, exact words:
@@ -382,7 +391,11 @@ here the aggregate word/frequency/context counts and the candidate data artifact
 built from them — may be distributed. Only raw original AI Hub data/corpora must
 not be redistributed, committed or packaged. **This resolves the AI Hub part of the
 B11 licence/AI-Hub provenance gate that previously blocked committing, installing or
-packaging `libhunmin/data/candidate/`.** Other conditions remain:
+packaging `libhunmin/data/candidate/`.** The derived artifact is committed under
+`libhunmin/data/candidate/` (2026-12-21); its source input/hash, source split,
+source attribution/terms, layout hashes, counts, sizes and served layouts
+(`physical:sin3-p2`, `physical:sin3-p2-basic`, `onscreen:dubeolsik`) are recorded
+in `docs/IMPLEMENTATION-456.md`. Other conditions remain:
 
 - the artifact is isolated in `libhunmin/data/candidate/` with its own `LICENSE.md`
   and `meta.json` (FE14), separate from LGPL data, recording attribution and terms
@@ -402,24 +415,26 @@ packaging `libhunmin/data/candidate/`.** Other conditions remain:
 ### 4.2 Artifact shape
 
 One shared word/frequency/context store plus one key index per layout, so words and
-context counts are not duplicated between `sin3-p2-basic` and `dubeolsik`:
+context counts are not duplicated between layouts:
 
-| file (under `libhunmin/data/candidate/`, terms/provenance per §4.1) | content | size driver (measured/planned) |
+| file (under `libhunmin/data/candidate/`, terms/provenance per §4.1) | content | size driver (measured in `docs/IMPLEMENTATION-456.md`) |
 |---|---|---|
-| `lexicon.bin` | header (magic/version/counts); 214,493 word forms as UTF-8 (NFC; engine converts to conjoining-jamo output); uint32 frequency per word; compact sparse M1 word bigram/trigram counts keyed by word id | word text ~2.5 MB, frequencies <1 MB, context a few MB packed (Round-4 JSON 15.8 MB; actual sparse size must be measured and recorded before packaging) |
-| `keys-<layout>.bin` | per served layout (`sin3-p2-basic`, `dubeolsik` initially): sorted canonical token bytes, offsets, word ids; precomputed short-prefix top lists | key bytes ~2.1 MB/layout; offsets/ids and top lists a few MB |
-| `error-<surface>-<layout>.json` | error model of §5, initially `physical-sin3-p2-basic` and `onscreen-dubeolsik` | kilobytes |
-| `ranking.json` | profiles keyed by `(surface, layout, kind)`: weights, guards, candidate bounds, margin and context params (§6 as data); each served layout has both kinds in its profile | kilobytes |
+| `lexicon.bin` | header (magic/version/counts); UTF-8 NFC Hangul word forms (engine converts to conjoining-jamo output); uint32 frequency per word; compact sparse M1 word bigram/trigram counts keyed by word id | word text, frequencies and sparse context packed |
+| `keys-<layout>.bin` | per served layout (`sin3-p2`, `sin3-p2-basic`, `dubeolsik`): sorted canonical token bytes, offsets, word ids; precomputed short-prefix top lists | key bytes plus offsets/ids and top lists |
+| `error-<surface>-<layout>.json` | error model of §5 for `physical-sin3-p2`, `physical-sin3-p2-basic` and `onscreen-dubeolsik` | kilobytes |
+| `ranking.json` | profiles keyed by `(surface, layout, kind)`: weights, guards, candidate bounds, margin and context params (§6 as data); each served layout has both kinds in its profile; non-direct correction seeds carry builder-written `seed_provenance` | kilobytes |
 | `meta.json`, `LICENSE.md` | provenance, generator, input hashes/URLs, method, counts (incl. rejected words and artifact sizes), exclusions, split identity, what the artifact does not represent; licence/attribution | required by `tools/doctor.py` |
 
 Binary packing is chosen for load time and device memory; a JSON/JSONL lexicon would
-be larger and slower at every context creation. File names and magic/version are the
-schema; a generator (`tools/build-candidate-lexicon.py` or an extension of the
-existing lexicon builder) writes deterministically, verifies every key sequence
-through the engine, and writes `meta.json` itself (an artefact without retrievable
-provenance is not evidence). Planned sizes are estimates until the generated artifact
-is measured; Android asset inclusion and any pruned subset follow the attribution and
-terms requirements of §4.1 and are measured when the artifact is built.
+be larger and slower at every context creation. The committed artifact has 214,493
+lexical entries (0 rejected; exact file sizes/hashes in
+`docs/IMPLEMENTATION-456.md`). File names and magic/version are the
+schema; a generator (`tools/build-candidate-lexicon.py`) writes deterministically,
+verifies every key sequence through the engine, and writes `meta.json` itself (an
+artefact without retrievable provenance is not evidence). Measured file sizes and
+entry counts are recorded once in `docs/IMPLEMENTATION-456.md`; Android asset
+inclusion and any pruned subset follow the attribution and terms requirements of
+§4.1.
 
 ### 4.3 Stored organisation and checks
 
@@ -585,9 +600,12 @@ the list when the pre-truncation top1−runner-up margin (over the full live lis
 two or more candidates, before `candidate_max` truncation) is below the threshold;
 default 0 (no policy suppression). The engine exposes score/margin; how many are
 shown and which key/tap selects remains #308, with the shared display options in
-§11.2. Frontend provisional default: show at most `candidate_shown_max=1` entry from
-the returned list and hide the guarded exact typed entry (`candidate_show_exact=0`),
-never auto-apply, and never compute ranking or guards (FE2, ReqMode3).
+§11.2. Frontend provisional default (the #308 trial, not a ruling): show at most
+`candidate_shown_max=2` entries from the returned list and hide the guarded exact typed
+entry (`candidate_show_exact=0`), never auto-apply, and never compute ranking or guards
+(FE2, ReqMode3). When two or more entries are shown, each frontend also shows the
+provisional relative-confidence percentage defined in §11.2; fewer than two shown shows
+no percentage.
 
 ### 6.2 Record features FE25 needs
 
@@ -731,16 +749,15 @@ records the shipped artifact's measured sizes.
    data may be used for non-profit research/development and derivative works (the
    aggregate counts and candidate data artifact) may be distributed; only raw
    originals must not. Committing, installing and packaging a derived
-   `libhunmin/data/candidate/` artifact with attribution is therefore allowed, but
-   the artifact is not yet built or committed. Still required when it is built:
-   record attribution and terms for every source in `LICENSE.md`/`meta.json`
-   (CC-BY-SA/KOGL/CC-BY attribution and ShareAlike isolation; the recorded caveats —
-   no notice in `kfreq.zip`, and the licence ruling on weights derived from
-   CC-BY-SA sources — stay open as `unverifiable-here`), keep raw
-   corpora/sentences/per-source token lists/personal text out of the repository and
-   packages, and decide the full 214k-entry artifact and context table versus a
-   pruned/Android subset from measured sizes. Public evaluation equality rules are
-   unchanged.
+   `libhunmin/data/candidate/` artifact with attribution is therefore allowed.
+   The derived artifact is committed under `libhunmin/data/candidate/` (2026-12-21);
+   its provenance, attribution/terms, counts, sizes and verification are in
+   `docs/IMPLEMENTATION-456.md`. Raw corpora/sentences/per-source token lists/
+   personal text stay outside the repository and packages; deciding the full
+   committed artifact versus any pruned/Android subset from measured sizes remains
+   open, as do the recorded source caveats (`kfreq.zip` notice and the licence
+   ruling on weights derived from CC-BY-SA sources, `unverifiable-here`). Public
+   evaluation equality rules are unchanged.
 3. **Boundary-inserted shapes (ㅠ→space, ㅂ→1):** live recovery is not designed or
    promised because the layer treats space/digit as a boundary; a live path needs a
    ruling on FE2/FE4/FE5/FE18 semantics (pre-boundary interception or an undo/
@@ -1028,7 +1045,7 @@ vocabulary so all frontends and #308 agree without code changes:
 
 | option | values / provisional default | effect |
 |---|---|---|
-| `"candidate_shown_max"` | 1..8, default 1; reject 0 and >8 | maximum shown candidates per round; 8 matches FE25 `on` 1..8 |
+| `"candidate_shown_max"` | 1..8, default 2; reject 0 and >8 | maximum shown candidates per round; 8 matches FE25 `on` 1..8; default 2 is the #308 trial provisional default, not a ruling |
 | `"candidate_show_exact"` | 0/1, default 0 | 0 hides an entry carrying engine `DIST0_FIRST_ENTRY` (the exact typed word kept by the guard); 1 shows it |
 
 Both options are display-only: `set_option`/`get_option` accept them, they do not
@@ -1047,8 +1064,8 @@ row that writes these layer options; the effective shown list is computed once:
    available entries. The hidden exact entry is not suggested and writes no record
    (optional `not-shown` recording remains schema-allowed but is not required).
 
-The provisional defaults (shown 1, exact hidden 0) are not a #308 ruling; #308 may
-change them through configuration/data/UI. `candidate_shown_max` and
+The provisional defaults (shown 2, exact hidden 0) are the #308 trial and not a
+ruling; #308 may change them through configuration/data/UI. `candidate_shown_max` and
 `candidate_show_exact` are shared option names, not per-frontend reimplementations;
 all three frontend designs read the same options (the TSF design's earlier
 `display_max`/`hide_exact_typed` names are revised to these shared names with
@@ -1057,13 +1074,46 @@ all three frontend designs read the same options (the TSF design's earlier
 every option; implementation must special-case these two display options so they
 change presentation only, not the cached list/generation.
 
+**Provisional relative-confidence display (#308 trial, not a ruling).** When at least
+two candidates are shown in a round, every candidate surface presents a percentage
+derived only from the shown candidates' engine scores; it is explicitly **relative among
+the shown candidates, uncalibrated and provisional**, never a calibrated probability and
+never used for ranking, guards or outcomes (FE2/ReqMode3 unchanged). Exact definition
+(one formula, mirrored by C/Kotlin/Python, with test vectors in
+`tests/suggestion/confidence-vectors.json`):
+
+1. Quantise each shown candidate's engine score to the same FE25 micro-unit scalar:
+   `sc_i = round_half_away_from_zero(score_i * 1000000)`, saturated int32
+   (`[-2147483648, 2147483647]`); non-finite scores fail closed (no percentage).
+2. Stable softmax over the shown set using those integers:
+   `e_i = exp((sc_i - max(sc)) / 1000000)`, `p_i = e_i / sum_j e_j`.
+3. Display `pct_i = clamp(round_half_away_from_zero(p_i * 100), 0, 100)` followed by `%`.
+   Independent rounding means displayed percentages need not sum to exactly 100.
+4. With fewer than two shown candidates (including a single-row list or suppressed empty
+   list) no percentage is shown. The shared C helper is
+   `frontends/common/candidate/candidate_confidence.h`; Android mirrors it in
+   `CandidateConfidence` (Kotlin), and `tools/suggestion-record.py` derives the same
+   values from the recorded FE25 `sc` values.
+
+Where it is shown: TSF appends ` NN%` to each suggestion row (the candidate window
+measures the full line); fcitx5/IBus fill the shared candidate view's `detail` field
+(`NN%`, or empty when fewer than two rows); Android exposes `confidencePct` on
+`ShownCandidate` and shows `word NN%` on the chip and in its content description. The
+FE25 record schema is unchanged: the record already stores per-candidate `sc`; the reader
+exposes derived count-only aggregates under `confidence_stats` in `report.json`/`meta.json`
+(`docs/DESIGN-SUGGESTION-RECORD.md` §EVAL-READER-REPORT) with no raw text. Calibration
+from live records remains future work.
+
 **Tests:** margin with two or more live candidates is finite and identical for
 `candidate_max=1` and `candidate_max=5` (truncation does not change the pre-list
 top-2); one-live-candidate margin is `+INFINITY`; empty/suppressed margin is `NAN`;
 margin suppression uses pre-truncation `ln`; option validation (0/9/negative
 rejected), get/set, and no list invalidation for display options; shown-list
 mapping with exact hidden/shown and `candidate_shown_max` values 1..8, including
-the all-filtered empty presentation; engine count unchanged by display options.
+the all-filtered empty presentation; engine count unchanged by display options; the
+default is 2 (trial, not a ruling); shared confidence vectors across C/Kotlin/Python
+including rounding half away from zero, saturation, single/empty no-percent and
+percentages that do not sum to 100.
 
 ### 11.3 Merged core changes, tests and remaining rulings
 
@@ -1115,8 +1165,9 @@ Remaining maintainer rulings (not decided here): **#308** show/select policy
 (values of shown count, exact-entry visibility, margin threshold, selecting key
 and UI); the AI Hub part of **B11** is resolved by the maintainer ruling of
 2026-12-21 (§4.1: derived candidate data distributable with source attribution,
-raw originals not; no artifact is built or committed yet, and source
-attribution/terms are recorded in its `LICENSE.md`/`meta.json` when built);
+raw originals not; the derived artifact is committed under
+`libhunmin/data/candidate/` with source attribution/terms in its
+`LICENSE.md`/`meta.json`, see `docs/IMPLEMENTATION-456.md`);
 requirement text (unchanged; #467 is mechanism); optional
 `candidate_prev_word`/`ph` is not added; radius-2 remains out of scope (§8).
 

@@ -31,10 +31,10 @@ SHIFT_TO_BASE = {s: b for b, s in zip(US_BASE, US_SHIFT)}
 def check_committed_candidate():
     """Validate a committed libhunmin/data/candidate artifact when present.
 
-    Absent data is a normal fail-closed state (no artifact has been built and
-    committed yet). Present data must carry FE14 attribution/terms, valid
-    provenance, redistributability true, and only derived artifact files (no
-    raw corpora/sentences/personal text).
+    The committed artifact is present in this tree; absent data remains a normal
+    fail-closed state for out-of-tree/test data roots. Present data must carry
+    FE14 attribution/terms, valid provenance, redistributability true, and only
+    derived artifact files (no raw corpora/sentences/personal text).
     """
     if not DATA_CANDIDATE.exists():
         return "absent"
@@ -100,6 +100,23 @@ def check_committed_candidate():
                 (p.name.startswith("error-") and p.suffix == ".json")))
         assert ok, \
             f"committed candidate directory contains non-derived/unexpected file {rel}"
+    # The committed artifact serves the FE24 layout pairs, including the
+    # maintainer's daily TSF layout sin3-p2 (physical) and Android's onscreen
+    # dubeolsik. Each served pair needs its key index, error model and both
+    # ranking profiles.
+    rk = json.loads((DATA_CANDIDATE / "ranking.json").read_text(encoding="utf-8"))
+    profs = {(p.get("surface"), p.get("layout"), p.get("kind"))
+             for p in rk.get("profiles", [])}
+    for surface, layout in (("physical", "sin3-p2"),
+                            ("physical", "sin3-p2-basic"),
+                            ("onscreen", "dubeolsik")):
+        assert (DATA_CANDIDATE / f"keys-{layout}.bin").is_file(), \
+            f"committed candidate data is missing keys-{layout}.bin"
+        assert (DATA_CANDIDATE / f"error-{surface}-{layout}.json").is_file(), \
+            f"committed candidate data is missing error-{surface}-{layout}.json"
+        for kind in ("completion", "correction"):
+            assert (surface, layout, kind) in profs, \
+                f"committed ranking.json lacks ({surface}, {layout}, {kind})"
     return "present"
 
 
@@ -171,7 +188,10 @@ def check_core_tool_parity(lib_path, data_root, layout_data):
         L.hunmin_text_precompose(b, out, len(out))
         return out.value.decode("utf-8")
 
-    dirs = (c_char_p * 2)(str(ROOT / "libhunmin" / "data").encode(), str(data_root.parent).encode())
+    # Fixture first: libhunmin/data may also carry a committed candidate
+    # artifact, which would otherwise shadow the synthetic fixture this parity
+    # check compares against.
+    dirs = (c_char_p * 2)(str(data_root.parent).encode(), str(ROOT / "libhunmin" / "data").encode())
     ctx = L.hunmin_ctx_new(dirs, 2)
     assert ctx, "core context failed to load"
     model = ev.Model(pathlib.Path(data_root), "dubeolsik", pathlib.Path(layout_data))

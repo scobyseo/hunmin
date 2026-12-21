@@ -26,8 +26,9 @@ and real-stack D3/live smoke, which is **unavailable on the paired host** (`fcit
 IBus D3 fails at `ibus engine hunmin` when the connection is closed before keys) — recorded as an open
 gate, not a passed measurement. TSF #461 is merged (#473); Android #463 remains open. The AI Hub part
 of B11 is resolved by the maintainer ruling of 2026-12-21 (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1:
-derived candidate data distributable with source attribution, raw originals not; the artifact is not
-yet built or committed).
+derived candidate data distributable with source attribution, raw originals not; the derived
+artifact is committed under `libhunmin/data/candidate/` with `LICENSE.md`/`meta.json` attribution
+(`docs/IMPLEMENTATION-456.md`)).
 
 ## 1. What exists, and the budget fact
 
@@ -211,8 +212,8 @@ the open list's keys; (4) chord; (5) unmapped; (6) feed. Adapters obey the answe
   1..8 so FE25 `on` matches) and renders up to the returned list without re-ranking or hiding the
   distance-0 exact entry (hiding/pulling next rank needs max>=2 and is #308).
 - **Config surface:** fcitx5 `HunminConfig` rows `CandidateEnabled` (default true), `CandidateMax`
-  (default 1, 1..8), `CandidateMinMarginMilli` (default 0), `SuggestionRecord` (default false), `SuggestionReset`
-  (one-shot false, §5.3); IBus GSettings keys `candidate-enabled`, `candidate-max`,
+  (default 2 — the #308 trial provisional default, not a ruling; 1..8), `CandidateMinMarginMilli` (default 0), `SuggestionRecord` (default false), `SuggestionReset`
+  (one-shot false, §5.3); IBus GSettings keys `candidate-enabled`, `candidate-max` (default 2, trial),
   `candidate-min-margin-milli`, `suggestion-record`, `suggestion-reset-nonce` (§5.3), exposed in the settings
   window. Defaults live only in config.h/.gschema.xml. `CandidateEnabled=false` skips prepare/refresh/
   display/FE25 suggestions entirely and closes a stale FE24 window while leaving Hanja/FE21 unaffected. Live
@@ -274,10 +275,16 @@ event. FE23/secure ordering as table. Focus/rebuild explicitly calls `suspend(l,
 | preedit channel | client preedit or panel preedit branch | one `UpdatePreeditText` channel |
 | click/select | `HunminCandidateWord::select` -> state method | `candidate_clicked` vfunc |
 | focus/reset hook | per-context `HunminAdapter::reset` | engine `focus_out`/`reset` |
-| detail/aux | FE24 empty comment/auxDown | FE24 empty aux text, empty detail |
+| detail/aux | FE24 comment carries the provisional relative-confidence percentage (`NN%`) when >=2 rows are shown, else empty; auxDown stays Hanja-gloss only | FE24 detail/aux text carries `NN%` when >=2 rows are shown (fewer than two -> empty); Hanja gloss unchanged |
 
 Semantics, classifier precedence, options, FE25 fields and outcomes are shared; only `fe` and host
-differences differ.
+differences differ. **Provisional relative-confidence display (#308 trial, not a ruling):** the shared view
+fills each FE24 row's `detail` with the percentage from the shared formula
+(`docs/DESIGN-CANDIDATE-MODEL.md` §11.2; `frontends/common/candidate/candidate_confidence.h`) over
+the shown rows' engine scores; fewer than two shown rows leave detail empty. This is presentation
+only (no ranking/guard/outcome change), relative among shown rows and uncalibrated; the FE25
+record schema is unchanged (`sc` per candidate) and `tools/suggestion-record.py` derives
+`confidence_stats` from recorded `sc`.
 
 ## 5. FE25 record integration
 
@@ -368,7 +375,7 @@ re-creating a session after process shutdown.
 |---|---|
 | `fe`,`sf`,`lay`,`mode` | `"fcitx5"`/`"ibus"`, `"physical"`, active layout id from layer, `"hangul"` |
 | `llay` | frontend's configured Latin layout id, omitted if none |
-| `s`,`wt`,`t`,`oid`,`rk`,`on`,`shown` | shared session/helper; `on=N` shown candidates (`N` = returned count, provisional 1, clamp 1..8), `rk=0..N-1`, `shown=1`; display max equals engine `candidate_max` so no `not-shown` row |
+| `s`,`wt`,`t`,`oid`,`rk`,`on`,`shown` | shared session/helper; `on=N` shown candidates (`N` = returned count; trial default 2, not a ruling; clamp 1..8), `rk=0..N-1`, `shown=1`; display max equals engine `candidate_max` so no `not-shown` row |
 | `ok` | engine `completion` -> `completion`; `correction` -> `typo` |
 | `cause` | `none`->`none`; `substitution`->`physical-neighbour` (or `onscreen-neighbour` on screen); `transposition`->`transposition-rollover`; `rare_key_recall`->`rare-key-recall`; `omission`->`omission`; `doubling`->`doubling`; `insertion`->`insertion`; other -> `unknown` |
 | `eu`,`ei`,`ep`,`ew`,`ed` | completion `none`,255,`none`,0,0. Typo known cause: `eu=key`, `ei=candidate_first_error`, `ew=candidate_typed_key_count(l)` (engine key log, not helper counter; must be >0), `ep` exactly validator rule (`ei==0` start; `ew>0 && ei==ew-1` late; else middle; plus omission-end rule below), `ed=1` radius-1; **`ed=255` only for `cause=unknown` when position/ops are unavailable** (known cause requires 1 or 2). If `ew==0` or `ei>ew` outside the #467 omission/doubling end rule, fail closed: write no FE25 record for that round rather than an invalid one |
@@ -425,17 +432,17 @@ ingest complete.
 
 The AI Hub part of B11 is resolved by the maintainer ruling of 2026-12-21
 (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1): with source attribution, derived candidate data may be
-committed, installed and packaged, while raw originals must not be redistributed; the artifact
-itself is not yet built or committed. When present, `libhunmin/data/candidate/` carries its own
-`LICENSE.md`/`meta.json` attribution and terms (FE14 travel with the data); no raw corpora,
+committed, installed and packaged, while raw originals must not be redistributed. The derived
+artifact is committed under `libhunmin/data/candidate/` (`docs/IMPLEMENTATION-456.md`) and carries
+its own `LICENSE.md`/`meta.json` attribution and terms (FE14 travel with the data); no raw corpora,
 sentences or personal text enter the repository or packages. Frontends embed no
 data/parser/path/per-layout branch (FE12); engine searches `hm_data_dirs` (`HUNMIN_DATA_PATH`
 colon-separated plus installed data dir) for `candidate/` and layout/surface files. Tests/live probes use synthetic fixture
 `libhunmin/tests/fixtures/candidate` as a second data dir or an out-of-tree dir via `HUNMIN_DATA_PATH`.
 Missing/malformed/newer data => `prepare=0`, `refresh=0`, no window/record; typing/Hanja/FE21/FE23
-unchanged; absent state cached (no per-key retry/log spam). Shipped default `sin3-p2` and physical
-`dubeolsik` are unserved until data exists; `sin3-p2-basic` is the served physical layout and must be
-stated in tests/measurements.
+unchanged; absent state cached (no per-key retry/log spam). The committed artifact serves physical
+`sin3-p2` and `sin3-p2-basic` (plus on-screen `dubeolsik`); physical `dubeolsik` remains unserved and
+must fail closed.
 
 ## 7. Tests, verification and live measurement
 
@@ -516,12 +523,13 @@ ctest --test-dir build-462 -j12 \
   still opens after suspend/open-failure unsuspend; tool procedure, not a new slow ctest registration
   unless budget measures and allows.
 - **Live counts (host named, no text):** flag-on build, `HUNMIN_SUGGESTION_ENABLED=1`, scratch
-  `XDG_STATE_HOME`; fixture first (wiring only) and an out-of-tree derived artifact built from public sources with attribution when supplied;
+  `XDG_STATE_HOME`; fixture first for wiring tests, or the committed `libhunmin/data/candidate/`
+  artifact (or a staged copy with the same attribution);
   then `PYTHONUTF8=1 python3 tools/suggestion-record.py --ring <state>/hunmin/suggestion-ring --out <outdir>`.
   Report host, artifact kind, model version, layout `sin3-p2-basic`, `lat` quantiles, rounds
   shown/selected/kept/dismissed/retyped, suggestion rate, `skipped_locked`; reader never prints text. Synthetic
   fixture latency/acceptance are not real-model figures; real-desktop/real-artifact latency and acceptance
-  remain `[person]` until the candidate artifact is built and a real-data run happens. #462 does not
+  remain `[person]` until a real-data run with the committed candidate artifact happens. #462 does not
   claim ingest/adaptive metrics (#468 contracts merged in #474, but frontend engine-sink binding is not
   wired here).
 - **CI budget:** run `tools/ci-time-budget.sh build` before adding any ctest registration (inner `-LE slow`
@@ -534,15 +542,15 @@ ctest --test-dir build-462 -j12 \
    includes 59 excluded opt-in trace LOC on each side plus compaction; without trace relocation
    headroom is lower still. This requires a maintainer FE11 ruling on the trace-unit exclusion/compaction
    or a further genuinely shared move before merge; any later move must keep I2/I3/I8/I9 meaningful.
-2. **#308 show/select policy:** one-candidate default, margin 0, Enter/tap provisional acceptance, no
+2. **#308 show/select policy:** trial default two candidates (not a ruling) with provisional relative-confidence display, margin 0, Enter/tap provisional acceptance, no
    auto-apply, no selection-key row; final counts, thresholds, distance-0 hiding and selecting key remain
    maintainer's ruling.
 3. **B11 licence/AI-Hub (AI Hub part resolved 2026-12-21):** the maintainer ruling
    (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1) permits derived candidate data to ship with source
-   attribution and forbids redistributing raw originals; the artifact itself is not yet built or
-   committed, so real-data latency/acceptance and installed defaults wait and fixture/out-of-tree
-   probes prove wiring only. Other source attribution/terms travel in the artifact's
-   `LICENSE.md`/`meta.json`.
+   attribution and forbids redistributing raw originals; the derived artifact is committed under
+   `libhunmin/data/candidate/` (`docs/IMPLEMENTATION-456.md`), so real-data latency/acceptance and
+   installed defaults remain open measurements (fixture/out-of-tree probes prove wiring only).
+   Source attribution/terms travel in the artifact's `LICENSE.md`/`meta.json`.
 4. **Named cross-task items:** merged #467/#473 provides CORE-1 accessors, delete-all fix, NF-1 hash
    contract, OMISSION-END/insertion schema and TSF #461; the branch carries the one-line
    `hm_cand_on_reset` suspended-clear fix on top of master (needs core-owner merge/confirmation).

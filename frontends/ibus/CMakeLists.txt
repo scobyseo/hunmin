@@ -16,6 +16,9 @@ target_include_directories(hunmin_ibus_state PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_SOURCE_DIR}/frontends/common/candidate)
 target_link_libraries(hunmin_ibus_state PUBLIC hunmin)
+if(UNIX)
+  target_link_libraries(hunmin_ibus_state PUBLIC m)
+endif()
 set_target_properties(hunmin_ibus_state PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 if(HUNMIN_SUGGESTION_RECORD)
   target_sources(hunmin_ibus_state PRIVATE

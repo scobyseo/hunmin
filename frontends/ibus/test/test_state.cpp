@@ -71,7 +71,7 @@ void on_delete_surrounding(void *user, int offset, unsigned int nchars) {
 class IbusStateTest : public ::testing::Test {
 protected:
     void SetUp() override {
-        const char *dirs[2] = {HUNMIN_REPO_DATA, HUNMIN_CANDIDATE_FIXTURE};
+        const char *dirs[2] = {HUNMIN_CANDIDATE_FIXTURE, HUNMIN_REPO_DATA};
         state_ = hunmin_state_new(dirs, 2);
         ASSERT_NE(state_, nullptr);
         sink_.user = &rec_;
@@ -500,12 +500,20 @@ TEST_F(IbusStateTest, Fe24CandidatesPresentedAndSelectedThroughState) {
     Type("kf");
     ASSERT_TRUE(hunmin_state_candidates_open(state_));
     EXPECT_TRUE(rec_.list_open);
-    ASSERT_GE(hunmin_state_candidate_count(state_), 1);
-    EXPECT_LE(hunmin_state_candidate_count(state_), 2);
+    // Synthetic fixture kf serves 가 and 가나 (repo-first would shadow with
+    // the committed artifact's 가/같은).
+    ASSERT_EQ(hunmin_state_candidate_count(state_), 2);
     EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 0)), "가");
-    EXPECT_EQ(std::string(hunmin_state_candidate_detail(state_, 0)), "");
-    const int n = hunmin_state_candidate_count(state_);
-    if (n > 1) EXPECT_EQ(Named(HUNMIN_KEY_DOWN), 1);
+    EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 1)), "가나");
+    // Provisional #308 trial: two shown rows carry relative confidence; one
+    // shown row carries no percentage.
+    const std::string detail0 = hunmin_state_candidate_detail(state_, 0);
+    ASSERT_FALSE(detail0.empty()) << "two shown rows should show confidence";
+    EXPECT_EQ('%', detail0.back());
+    const std::string detail1 = hunmin_state_candidate_detail(state_, 1);
+    ASSERT_FALSE(detail1.empty()) << "two shown rows should show confidence";
+    EXPECT_EQ('%', detail1.back());
+    EXPECT_EQ(Named(HUNMIN_KEY_DOWN), 1);
     const int chosen = hunmin_state_candidate_cursor(state_);
     const std::string want = hunmin_state_candidate_text(state_, chosen);
     rec_.Clear();
@@ -514,6 +522,15 @@ TEST_F(IbusStateTest, Fe24CandidatesPresentedAndSelectedThroughState) {
     EXPECT_EQ(rec_.preedit, "");
     EXPECT_FALSE(rec_.list_open);
     EXPECT_FALSE(hunmin_state_candidates_open(state_));
+
+    // Below two shown: one row has no relative-confidence percentage.
+    hunmin_state_reset(state_);
+    Type("kk");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    ASSERT_EQ(hunmin_state_candidate_count(state_), 1);
+    EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 0)), "까");
+    EXPECT_TRUE(std::string(hunmin_state_candidate_detail(state_, 0)).empty())
+        << "single shown row must not show a percentage";
 }
 
 TEST_F(IbusStateTest, Fe24EscapeKeepsTextAndLeftRightDeclines) {

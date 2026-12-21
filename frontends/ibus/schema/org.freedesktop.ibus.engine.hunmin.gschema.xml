@@ -94,9 +94,9 @@
     </key>
     <key name="candidate-max" type="i">
       <range min="1" max="8"/>
-      <default>1</default>
+      <default>2</default>
       <summary>Maximum candidate rows shown</summary>
-      <description>Maximum candidates requested from the engine and presented (1..8; provisional show policy #308).</description>
+      <description>Maximum candidates requested from the engine and presented (1..8; default 2 is the #308 trial provisional default, not a ruling).</description>
     </key>
     <key name="candidate-min-margin-milli" type="i">
       <range min="0" max="1000000000"/>

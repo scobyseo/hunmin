@@ -61,10 +61,10 @@ class HunminDataInstallerTest {
             "a data directory the APK ships but the installer does not extract " +
                 "is invisible to the engine on a device -- that is how the modes " +
                 "data came to be missing (#177). Add it to " +
-                "HunminDataInstaller.DATA_SUBDIRS, or to `notInTheApk` here AND " +
-                "to the asset sync's `exclude(...)` in build.gradle.kts",
+                "HunminDataInstaller.DATA_SUBDIRS/OPTIONAL_DATA_SUBDIRS, or to " +
+                "`notInTheApk` here AND to the asset sync's `exclude(...)` in build.gradle.kts",
             shipped,
-            HunminDataInstaller.DATA_SUBDIRS.toSet(),
+            HunminDataInstaller.ALL_DATA_SUBDIRS.toSet(),
         )
     }
 
@@ -76,6 +76,30 @@ class HunminDataInstallerTest {
             "modes/en-US.json is the judgement's word list; without it B3's gate " +
                 "is closed on every device",
             HunminDataInstaller.DATA_SUBDIRS.contains("modes"),
+        )
+    }
+
+    @Test
+    fun `candidate data is optional and copies binary, json and licence files`() {
+        assertTrue(
+            "the committed FE24 candidate artifact must be extracted",
+            HunminDataInstaller.OPTIONAL_DATA_SUBDIRS.contains("candidate"),
+        )
+        assertEquals(
+            "candidate carries the lexicon/key binaries and FE14 terms as well as JSON",
+            listOf("lexicon.bin", "keys-dubeolsik.bin", "ranking.json", "meta.json", "LICENSE.md"),
+            HunminDataInstaller.extractableFiles(
+                "candidate",
+                listOf("lexicon.bin", "keys-dubeolsik.bin", "ranking.json", "meta.json", "LICENSE.md", "subdir/"),
+            ),
+        )
+        assertEquals(
+            "required data dirs keep the JSON-only extraction",
+            listOf("dubeolsik.json", "meta.json"),
+            HunminDataInstaller.extractableFiles(
+                "layouts",
+                listOf("dubeolsik.json", "meta.json", "LICENSE.md"),
+            ),
         )
     }
 }

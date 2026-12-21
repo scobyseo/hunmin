@@ -754,7 +754,13 @@ void scheduleEvent(Instance *instance) {
             FCITX_ASSERT(clist->size() == 2) << "CandidateMax=2 list size " << clist->size();
             FCITX_ASSERT(clist->candidate(0).text().toString() == "\uac00") << clist->candidate(0).text().toString();
 #ifdef HUNMIN_FCITX_CANDIDATE_COMMENT
-            FCITX_ASSERT(clist->candidate(0).comment().toString().empty());
+            {
+                const std::string comment =
+                    clist->candidate(0).comment().toString();
+                FCITX_ASSERT(!comment.empty())
+                    << "two shown rows should carry relative confidence";
+                FCITX_ASSERT(comment.back() == '%') << "comment " << comment;
+            }
 #endif
             FCITX_ASSERT(clist->layoutHint() == CandidateLayoutHint::Vertical);
 #ifndef HUNMIN_FCITX_CANDIDATE_COMMENT
@@ -958,7 +964,9 @@ int main() {
         setenv("HUNMIN_SUGGESTION_ENABLED", "1", 1);
     }
 #endif
-    setenv("HUNMIN_DATA_PATH", TESTING_SOURCE_DIR "/libhunmin/data:" TESTING_SOURCE_DIR "/libhunmin/tests/fixtures/candidate", 1);
+    /* Fixture first: libhunmin/data now carries the committed candidate
+     * artifact, which would otherwise shadow the synthetic fixture. */
+    setenv("HUNMIN_DATA_PATH", TESTING_SOURCE_DIR "/libhunmin/tests/fixtures/candidate:" TESTING_SOURCE_DIR "/libhunmin/data", 1);
     hunmin_test::setupTestingEnvironmentPath(TESTING_BINARY_DIR, {TEST_ADDON_DIR}, {TEST_DATA_DIR});
     char arg0[] = "testhunminui";
     char arg1[] = "--disable=all";

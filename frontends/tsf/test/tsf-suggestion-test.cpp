@@ -6,10 +6,11 @@
  * Tier F1 (issue #461): FE24/FE25 TSF candidate suggestion presentation,
  * Hanja/type coexistence, key precedence, FE23 context ring ordering and the
  * FE25 shared record integration (docs/DESIGN-TSF-CANDIDATE.md). The synthetic
- * candidate fixture is staged out-of-tree into a temporary full-data tree;
- * libhunmin/data/candidate/ is absent until a derived public artifact is built
- * and committed with its LICENSE.md/meta.json attribution (AI Hub part of B11
- * resolved 2026-12-21; raw originals stay out).
+ * candidate fixture is staged out-of-tree into a temporary full-data tree so
+ * the committed libhunmin/data/candidate artifact (with LICENSE.md/meta.json
+ * attribution; AI Hub part of B11 resolved 2026-12-21; raw originals stay out)
+ * cannot shadow the synthetic fixture. Missing-candidate cases stage a
+ * no-candidate copy of libhunmin/data.
  *
  * Hangul expectations are UTF-8 byte escapes or wide \uXXXX literals (MSVC
  * ANSI-codepage pitfall, docs/ENVIRONMENT.md).
@@ -113,6 +114,23 @@ StagedData &GetStagedData() {
             std::ofstream ewf((cand / "error-physical-dubeolsik.json").string(), std::ios::binary | std::ios::trunc);
             ewf.write(ebody.data(), (std::streamsize)ebody.size());
         }
+        d.dir = dest.string();
+        return d;
+    }();
+    return data;
+}
+
+StagedData &GetNoCandidateData() {
+    static StagedData data = [] {
+        StagedData d;
+        const std::filesystem::path dest =
+            std::filesystem::temp_directory_path() / ("hunmin-tsf-nocand-" + std::to_string((unsigned long)GetCurrentProcessId()));
+        std::error_code ec;
+        std::filesystem::remove_all(dest, ec);
+        std::filesystem::create_directories(dest, ec);
+        std::filesystem::copy(HUNMIN_TSF_DATA_DIR, dest,
+                              std::filesystem::copy_options::recursive, ec);
+        std::filesystem::remove_all(dest / "candidate", ec);
         d.dir = dest.string();
         return d;
     }();
@@ -286,6 +304,21 @@ struct SuggestionTest : public CandidateTest {
         return v.records.back();
     }
 
+    /* Latest round's record for a shown rank (default 2-entry rounds now
+     * include a rank-1 not-chosen row, so selected/settled checks address
+     * rank 0 explicitly). */
+    const hunmin_suggestion_record *LatestRank(const RingView &v, int rk) const {
+        uint64_t maxSid = 0;
+        for (const auto &rec : v.records)
+            if (rec.sid > maxSid)
+                maxSid = rec.sid;
+        const hunmin_suggestion_record *found = nullptr;
+        for (const auto &rec : v.records)
+            if (rec.sid == maxSid && rec.rk == rk)
+                found = &rec;
+        return found;
+    }
+
     std::string RingBytes() const {
         std::ifstream f(RingDir() + "\\suggestion-ring", std::ios::binary);
         if (!f.good())
@@ -305,8 +338,16 @@ TEST_F(SuggestionTest, CompletionPresentedWithoutChangingComposition) {
     ASSERT_TRUE(s.suggestActive);
     EXPECT_FALSE(s.candActive) << "suggestion state separate from Hanja candActive";
     EXPECT_EQ(s.suggestEngineCount, 5);
-    EXPECT_EQ(s.suggestShownCount, 1);
+    EXPECT_EQ(s.suggestShownCount, 2) << "#308 trial provisional default shows 2";
     EXPECT_EQ(s.suggestText, kGana);
+    ASSERT_EQ(s.suggestConfidencePct.size(), (size_t)2);
+    for (int pct : s.suggestConfidencePct) {
+        EXPECT_GE(pct, 0);
+        EXPECT_LE(pct, 100);
+    }
+    ASSERT_EQ(s.suggestDisplayRows.size(), (size_t)2);
+    for (const auto &line : s.suggestDisplayRows)
+        EXPECT_NE(line.find(L'%'), std::wstring::npos) << "display row lacks confidence";
     EXPECT_EQ(s.suggestKind, "completion");
     EXPECT_EQ(s.suggestCause, "none");
     EXPECT_TRUE(s.suggestMarginValid);
@@ -318,13 +359,15 @@ TEST_F(SuggestionTest, CompletionPresentedWithoutChangingComposition) {
 #ifdef HUNMIN_SUGGESTION_RECORD
     RingView r = ReadRing();
     ASSERT_TRUE(r.ok);
-    ASSERT_EQ(r.records.size(), (size_t)1);
-    EXPECT_STREQ("pending", r.records[0].oc);
-    EXPECT_STREQ("completion", r.records[0].ok);
-    EXPECT_STREQ("none", r.records[0].cause);
-    EXPECT_EQ(r.records[0].ew, 0);
-    EXPECT_EQ(r.records[0].ei, 255);
-    EXPECT_STREQ("none", r.records[0].ep);
+    ASSERT_EQ(r.records.size(), (size_t)2);
+    for (const auto &rec : r.records) {
+        EXPECT_STREQ("pending", rec.oc);
+        EXPECT_STREQ("completion", rec.ok);
+        EXPECT_STREQ("none", rec.cause);
+        EXPECT_EQ(rec.ew, 0);
+        EXPECT_EQ(rec.ei, 255);
+        EXPECT_STREQ("none", rec.ep);
+    }
 #endif
     Teardown();
 }
@@ -353,6 +396,10 @@ TEST_F(SuggestionTest, DisplayMaxHideExactAndMarginSuppression) {
     ASSERT_TRUE(s.suggestActive);
     EXPECT_EQ(s.suggestShownCount, 1);
     EXPECT_EQ(s.suggestText, kGa) << "hide_exact=0 shows the exact typed word";
+    ASSERT_EQ(s.suggestConfidencePct.size(), (size_t)1);
+    EXPECT_EQ(s.suggestConfidencePct[0], -1) << "fewer than two shown -> no percentage";
+    ASSERT_EQ(s.suggestDisplayRows.size(), (size_t)1);
+    EXPECT_EQ(s.suggestDisplayRows[0].find(L'%'), std::wstring::npos);
 #ifdef HUNMIN_SUGGESTION_RECORD
     RingView r = ReadRing();
     ASSERT_TRUE(r.ok);
@@ -485,7 +532,9 @@ TEST_F(SuggestionTest, ConfiguredSelectKeyChoosesAndStaleChooseDoesNotSettle) {
 #ifdef HUNMIN_SUGGESTION_RECORD
     RingView r = ReadRing();
     ASSERT_TRUE(r.ok);
-    EXPECT_STREQ("kept", Latest(r).oc);
+    const hunmin_suggestion_record *rank0 = LatestRank(r, 0);
+    ASSERT_NE(rank0, nullptr);
+    EXPECT_STREQ("kept", rank0->oc);
 #endif
     Teardown();
 
@@ -571,7 +620,7 @@ TEST_F(SuggestionTest, TestPhaseDeclinedFeedSettlesWithoutRefresh) {
     TypeSug("r"); /* ㄱ: suggestion active; dubeolsik leaves digit '1' unmapped */
     ASSERT_TRUE(Snap().suggestActive);
 #ifdef HUNMIN_SUGGESTION_RECORD
-    ASSERT_EQ(ReadRing().records.size(), (size_t)1);
+    ASSERT_EQ(ReadRing().records.size(), (size_t)2);
 #endif
     BOOL testEat = TRUE;
     TestKey('1', &testEat); /* OnTestKeyDown declines it and feeds the boundary */
@@ -581,8 +630,9 @@ TEST_F(SuggestionTest, TestPhaseDeclinedFeedSettlesWithoutRefresh) {
 #ifdef HUNMIN_SUGGESTION_RECORD
     RingView r = ReadRing();
     ASSERT_TRUE(r.ok);
-    ASSERT_EQ(r.records.size(), (size_t)1) << "declined test-phase feed does not refresh";
-    EXPECT_STREQ("dismissed", r.records[0].oc);
+    ASSERT_EQ(r.records.size(), (size_t)2) << "declined test-phase feed does not refresh";
+    for (const auto &rec : r.records)
+        EXPECT_STREQ("dismissed", rec.oc);
 #endif
     Teardown();
 }
@@ -780,16 +830,20 @@ TEST_F(SuggestionTest, InterimCandidateQueuedThenSettledKeptAtDrain) {
     {
         RingView r = ReadRing();
         ASSERT_TRUE(r.ok);
-        ASSERT_EQ(r.records.size(), (size_t)1);
-        EXPECT_STREQ("pending", r.records[0].oc) << "selected-uncommitted stays pending";
-        EXPECT_TRUE(r.records[0].has_sd);
+        ASSERT_EQ(r.records.size(), (size_t)2);
+        const hunmin_suggestion_record *rank0 = LatestRank(r, 0);
+        ASSERT_NE(rank0, nullptr);
+        EXPECT_STREQ("pending", rank0->oc) << "selected-uncommitted stays pending";
+        EXPECT_TRUE(rank0->has_sd);
     }
     Flush(); /* posted candidate drain completes */
     EXPECT_EQ(utf8(ctrl_.doc().c_str()), std::string(kGana)) << "interim span replaced with chosen text";
     RingView after = ReadRing();
     ASSERT_TRUE(after.ok);
-    ASSERT_EQ(after.records.size(), (size_t)1);
-    EXPECT_STREQ("kept", after.records[0].oc) << "kept only at the drain boundary";
+    ASSERT_EQ(after.records.size(), (size_t)2);
+    const hunmin_suggestion_record *afterRank0 = LatestRank(after, 0);
+    ASSERT_NE(afterRank0, nullptr);
+    EXPECT_STREQ("kept", afterRank0->oc) << "kept only at the drain boundary";
     Teardown();
 #else
     GTEST_SKIP() << "HUNMIN_SUGGESTION_RECORD build only";
@@ -839,10 +893,11 @@ TEST_F(SuggestionTest, NativeDeliveryRefusalSettlesUnknownPreservingSd) {
 #ifdef HUNMIN_SUGGESTION_RECORD
     RingView r = ReadRing();
     ASSERT_TRUE(r.ok);
-    const hunmin_suggestion_record &rec = Latest(r);
-    EXPECT_STREQ("unknown", rec.oc);
-    EXPECT_TRUE(rec.has_sd) << "sd preserved on refusal";
-    EXPECT_NE(rec.dt, UINT64_MAX);
+    const hunmin_suggestion_record *rec = LatestRank(r, 0);
+    ASSERT_NE(rec, nullptr);
+    EXPECT_STREQ("unknown", rec->oc);
+    EXPECT_TRUE(rec->has_sd) << "sd preserved on refusal";
+    EXPECT_NE(rec->dt, UINT64_MAX);
 #endif
     Teardown();
 }
@@ -858,9 +913,10 @@ TEST_F(SuggestionTest, InterimDrainRefusalSettlesUnknownPreservingSd) {
 #ifdef HUNMIN_SUGGESTION_RECORD
     RingView r = ReadRing();
     ASSERT_TRUE(r.ok);
-    const hunmin_suggestion_record &rec = Latest(r);
-    EXPECT_STREQ("unknown", rec.oc);
-    EXPECT_TRUE(rec.has_sd);
+    const hunmin_suggestion_record *rec = LatestRank(r, 0);
+    ASSERT_NE(rec, nullptr);
+    EXPECT_STREQ("unknown", rec->oc);
+    EXPECT_TRUE(rec->has_sd);
 #endif
     Teardown();
 }
@@ -931,9 +987,10 @@ TEST_F(SuggestionTest, FocusLossSettlesSelectedPendingUnknownPreservingSd) {
 #ifdef HUNMIN_SUGGESTION_RECORD
     RingView r = ReadRing();
     ASSERT_TRUE(r.ok);
-    const hunmin_suggestion_record &rec = Latest(r);
-    EXPECT_STREQ("unknown", rec.oc);
-    EXPECT_TRUE(rec.has_sd);
+    const hunmin_suggestion_record *rec = LatestRank(r, 0);
+    ASSERT_NE(rec, nullptr);
+    EXPECT_STREQ("unknown", rec->oc);
+    EXPECT_TRUE(rec->has_sd);
 #endif
     Teardown();
 }
@@ -961,8 +1018,10 @@ TEST_F(SuggestionTest, QueuedInterimCandidateDrainCancelledOnLifecyclePaths) {
     {
         RingView r = ReadRing();
         ASSERT_TRUE(r.ok);
-        EXPECT_STREQ("unknown", Latest(r).oc);
-        EXPECT_TRUE(Latest(r).has_sd);
+        const hunmin_suggestion_record *r0 = LatestRank(r, 0);
+        ASSERT_NE(r0, nullptr);
+        EXPECT_STREQ("unknown", r0->oc);
+        EXPECT_TRUE(r0->has_sd);
     }
 #endif
     Teardown();
@@ -981,7 +1040,9 @@ TEST_F(SuggestionTest, QueuedInterimCandidateDrainCancelledOnLifecyclePaths) {
     {
         RingView r = ReadRing();
         ASSERT_TRUE(r.ok);
-        EXPECT_STREQ("unknown", Latest(r).oc);
+        const hunmin_suggestion_record *r0 = LatestRank(r, 0);
+        ASSERT_NE(r0, nullptr);
+        EXPECT_STREQ("unknown", r0->oc);
     }
 #endif
     Teardown();
@@ -994,8 +1055,10 @@ TEST_F(SuggestionTest, QueuedInterimCandidateDrainCancelledOnLifecyclePaths) {
     {
         RingView r = ReadRing();
         ASSERT_TRUE(r.ok);
-        EXPECT_STREQ("unknown", Latest(r).oc);
-        EXPECT_TRUE(Latest(r).has_sd) << "sd preserved before shared session shutdown";
+        const hunmin_suggestion_record *r0 = LatestRank(r, 0);
+        ASSERT_NE(r0, nullptr);
+        EXPECT_STREQ("unknown", r0->oc);
+        EXPECT_TRUE(r0->has_sd) << "sd preserved before shared session shutdown";
     }
 #endif
     Teardown();
@@ -1065,9 +1128,10 @@ TEST_F(SuggestionTest, DeactivateSettlesPendingUnknownBeforeShutdown) {
 #ifdef HUNMIN_SUGGESTION_RECORD
     RingView r = ReadRing();
     ASSERT_TRUE(r.ok);
-    const hunmin_suggestion_record &rec = Latest(r);
-    EXPECT_STREQ("unknown", rec.oc);
-    EXPECT_TRUE(rec.has_sd) << "sd preserved before shared session shutdown";
+    const hunmin_suggestion_record *rec = LatestRank(r, 0);
+    ASSERT_NE(rec, nullptr);
+    EXPECT_STREQ("unknown", rec->oc);
+    EXPECT_TRUE(rec->has_sd) << "sd preserved before shared session shutdown";
 #endif
     Teardown();
 }
@@ -1203,13 +1267,13 @@ TEST_F(SuggestionTest, ContextRingRetainedAfterChooseNativeAndInterim) {
 
 /* 13. Missing data/unserved layout fail closed; record reset/off/raw scan. */
 TEST_F(SuggestionTest, UnservedLayoutAndMissingDataFailClosed) {
-    BeginSug("sin3-p2"); /* unserved default layout in the fixture data */
+    BeginSug("sin3-p2"); /* the synthetic fixture serves sin3-p2-basic, not sin3-p2 */
     TypeSug("kfh");
     EXPECT_FALSE(Snap().suggestActive);
     EXPECT_EQ(Snap().suggestEngineCount, 0);
     Teardown();
 
-    _putenv_s("HUNMIN_DATA_DIR", HUNMIN_TSF_DATA_DIR); /* no candidate dir */
+    _putenv_s("HUNMIN_DATA_DIR", GetNoCandidateData().dir.c_str()); /* no candidate dir */
     interim_ = false;
     _putenv_s("HUNMIN_TSF_INTERIM", "");
     _putenv_s("HUNMIN_TSF_HANGUL_LAYOUT", "dubeolsik");
@@ -1229,6 +1293,8 @@ TEST_F(SuggestionTest, UnservedLayoutAndMissingDataFailClosed) {
 }
 
 TEST_F(SuggestionTest, MissingLayoutEnvDefaultsSin3P2UnservedNoOffers) {
+    /* The staged synthetic fixture only serves sin3-p2-basic; the committed
+     * artifact serves sin3-p2 separately (see candidate-fixture-check). */
     BeginSug("sin3-p2");
     TypeSug("k");
     EXPECT_FALSE(Snap().suggestActive);
@@ -1468,9 +1534,9 @@ TEST_F(SuggestionTest, GuardSuppressValidAndLossyFallback) {
 #ifdef HUNMIN_SUGGESTION_RECORD
     RingView r = ReadRing();
     ASSERT_TRUE(r.ok);
-    const hunmin_suggestion_record &rec = Latest(r);
-    EXPECT_STREQ("retyped", rec.oc) << "previous round settled; suppressed empty writes no fabricated record";
-    EXPECT_EQ(r.records.size(), (size_t)1) << "no record written for the suppressed round";
+    ASSERT_EQ(r.records.size(), (size_t)2) << "no record written for the suppressed round";
+    for (const auto &rec : r.records)
+        EXPECT_STREQ("retyped", rec.oc) << "previous round settled; suppressed empty writes no fabricated record";
 #endif
     Teardown();
 }

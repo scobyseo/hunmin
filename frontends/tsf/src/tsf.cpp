@@ -321,7 +321,8 @@ void CTextService::RebuildLayer() {
                     }
                     return v;
                 };
-                const long displayMax = read_env_int("HUNMIN_TSF_CANDIDATE_DISPLAY_MAX", 1, 8, 1, "display_max");
+                /* 2 is the #308 trial provisional default, not a ruling. */
+                const long displayMax = read_env_int("HUNMIN_TSF_CANDIDATE_DISPLAY_MAX", 1, 8, 2, "display_max");
                 const long minMargin = read_env_int("HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI", 0, 2000000000L, 250, "min_margin_milli");
                 const long selectKey = read_env_int("HUNMIN_TSF_CANDIDATE_SELECT_KEY", 0, 0x7f, 0, "select_key");
                 const long selectShift = read_env_int("HUNMIN_TSF_CANDIDATE_SELECT_SHIFT", 0, 1, 0, "select_shift");

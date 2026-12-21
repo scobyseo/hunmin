@@ -40,7 +40,7 @@ sys.path.insert(0, str(TOOLS))
 import suggestion_schema as S  # noqa: E402
 import trace_schema  # noqa: E402
 
-TOOL_VERSION = "2"
+TOOL_VERSION = "3"
 SOURCE = "tools/suggestion-record.py"
 SESSION_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 HEX32_RE = re.compile(r"(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])")
@@ -74,6 +74,70 @@ def _quantiles(values):
     return {
         "count": len(xs), "min": xs[0], "p50": q(0.50),
         "p90": q(0.90), "p99": q(0.99), "max": xs[-1],
+    }
+
+
+CONFIDENCE_FORMULA = "relative-shown-softmax-v1"
+
+
+def score_to_sc(score):
+    """Same FE25 scalar as the display helper: round half away from zero,
+    saturated int32; non-finite -> None."""
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
+        return None
+    v = float(score)
+    if not math.isfinite(v):
+        return None
+    x = v * 1_000_000.0
+    if x >= 2_147_483_646.5:
+        return 2_147_483_647
+    if x <= -2_147_483_647.5:
+        return -2_147_483_648
+    r = math.floor(x + 0.5) if x >= 0.0 else math.ceil(x - 0.5)
+    return int(r)
+
+
+def relative_confidence_from_sc(scores_sc):
+    """Provisional #308 relative shown-candidate confidence percentages from
+    FE25 integer `sc` values; None when fewer than two or more than eight."""
+    n = len(scores_sc)
+    if n < 2 or n > 8:
+        return None
+    mx = max(scores_sc)
+    exps = [math.exp((int(s) - int(mx)) / 1_000_000.0) for s in scores_sc]
+    total = sum(exps)
+    if not math.isfinite(total) or total <= 0.0:
+        return None
+    return [max(0, min(100, math.floor((e / total) * 100.0 + 0.5)))
+            for e in exps]
+
+
+def relative_confidence(scores):
+    """Relative percentages from engine score doubles (same conversion as sc)."""
+    if len(scores) < 2 or len(scores) > 8:
+        return None
+    sc = []
+    for score in scores:
+        v = score_to_sc(score)
+        if v is None:
+            return None
+        sc.append(v)
+    return relative_confidence_from_sc(sc)
+
+
+def _confidence_bucket(values):
+    if not values:
+        return {"count": 0}
+    xs = sorted(values)
+
+    def q(p):
+        idx = min(len(xs) - 1, max(0, int(round((len(xs) - 1) * p))))
+        return xs[idx]
+
+    return {
+        "count": len(xs), "min": xs[0], "p50": q(0.50),
+        "p90": q(0.90), "p99": q(0.99), "max": xs[-1],
+        "mean": round(sum(xs) / len(xs), 3),
     }
 
 
@@ -560,6 +624,40 @@ def analyze_ring_bytes(data: bytes, sessions_out=None, rounds_out=None,
     ed_counts["ed_unknown"] = sum(1 for r in recs if r["ed"] == 255)
     ed_stats = ed_counts
 
+    # --- provisional #308 relative confidence derived from recorded `sc` -----
+    conf_rounds_with = 0
+    conf_candidates = []
+    conf_top1 = []
+    conf_selected = []
+    conf_by_outcome = {}
+    for members, carrier, outcome, _wt, _s in rounds_list:
+        shown_members = [r for r in members if r["shown"]]
+        if len(shown_members) < 2:
+            continue
+        pcts = relative_confidence_from_sc([int(r["sc"]) for r in shown_members])
+        if pcts is None:
+            continue
+        conf_rounds_with += 1
+        conf_candidates.extend(pcts)
+        conf_by_outcome.setdefault(outcome, []).extend(pcts)
+        for r, pct in zip(shown_members, pcts):
+            if r["rk"] == 0:
+                conf_top1.append(pct)
+            if r["oc"] in ("kept", "backspace-undone"):
+                conf_selected.append(pct)
+    confidence_stats = {
+        "formula": CONFIDENCE_FORMULA,
+        "rounds_shown": round_counters["shown"],
+        "rounds_with_confidence": conf_rounds_with,
+        "rounds_without_confidence": round_counters["shown"] - conf_rounds_with,
+        "candidates_scored": len(conf_candidates),
+        "candidate_pct": _confidence_bucket(conf_candidates),
+        "top1_pct": _confidence_bucket(conf_top1),
+        "selected_pct": _confidence_bucket(conf_selected),
+        "by_outcome": {k: _confidence_bucket(conf_by_outcome[k])
+                       for k in sorted(conf_by_outcome)},
+    }
+
     backspaces_saved = 0
     for members, carrier, outcome, _wt, _s in rounds_list:
         if outcome == "kept" and carrier["ok"] == "typo" and \
@@ -717,6 +815,7 @@ def analyze_ring_bytes(data: bytes, sessions_out=None, rounds_out=None,
         "round_stats": round_stats,
         "candidate_stats": candidate_stats,
         "feature_stats": feature_stats,
+        "confidence_stats": confidence_stats,
         "ew_stats": ew_stats,
         "ed_stats": ed_stats,
         "time_split": time_split,
@@ -900,6 +999,9 @@ def make_meta(data: bytes, report: dict, inputs=None, flags=None,
             ],
             "limits": [
                 "counts only; ring records expired by the last wall time are not re-dated",
+                "relative confidence is provisional (#308 trial), an uncalibrated softmax "
+                "over shown candidates' recorded sc; not a calibrated probability",
+                "no percentage is derived for a round with fewer than two shown candidates",
                 "key-log join is counts only and never feeds ingest",
                 "baseline mid/earlier/later split is count-only; cutoff wt is not emitted",
                 "reader takes no suggestion.lock; a live read can show torn slots "
@@ -930,6 +1032,7 @@ def make_meta(data: bytes, report: dict, inputs=None, flags=None,
         "by_kind": report["by_kind"],
         "by_cause": report["by_cause"],
         "time_split": report["time_split"],
+        "confidence_stats": report["confidence_stats"],
         "inputs": inputs,
         "flags": flags,
         "split_method": split_method,
@@ -1465,6 +1568,10 @@ def _human_summary(report):
         f"false_offers={r['rounds']['false_offers']} "
         f"pending={r['rounds']['pending']}"
     )
+    cs = r.get("confidence_stats", {})
+    if cs.get("candidate_pct", {}).get("count", 0) > 0:
+        line += (f" confidence_rounds={cs['rounds_with_confidence']}"
+                 f" confidence_p50={cs['candidate_pct'].get('p50', 0)}")
     if r["key_log"]["provided"]:
         line += f" key_presses={r['key_log']['presses']}"
     if r["tsf_latency"]["logs"]:
@@ -1557,6 +1664,24 @@ def selfcheck():
     if sum(vec_report["ew_stats"][k] for k in ("zero", "nonzero")) != len(vec["cases"]):
         problems.append("ew_stats partition")
 
+    # --- shared provisional #308 confidence vectors (C/Kotlin/Python agree) --
+    conf_fixture = ROOT / "tests" / "suggestion" / "confidence-vectors.json"
+    conf = json.loads(conf_fixture.read_text(encoding="utf-8"))
+    if conf.get("formula") != CONFIDENCE_FORMULA:
+        problems.append("confidence fixture formula mismatch")
+    for case in conf.get("cases", []):
+        name = case.get("name", "?")
+        scores = case.get("scores", [])
+        got_sc = [score_to_sc(x) for x in scores]
+        if got_sc != case.get("sc"):
+            problems.append(f"confidence vector {name}: sc {got_sc} != {case.get('sc')}")
+        got_pct = relative_confidence_from_sc(case.get("sc", []))
+        if got_pct != case.get("pct"):
+            problems.append(f"confidence vector {name}: sc pct {got_pct} != {case.get('pct')}")
+        got_direct = relative_confidence(scores)
+        if got_direct != case.get("pct"):
+            problems.append(f"confidence vector {name}: score pct {got_direct} != {case.get('pct')}")
+
     # --- outcomes / rounds / stats / mixed / multi-candidate ---------------
     raw = [
         dict(seq=1, oc="dismissed", dt=200, sid=0),  # stale below
@@ -1573,9 +1698,11 @@ def selfcheck():
         dict(seq=11, sid=9, oc="pending", dt=S.UINT64_MAX,
              wt=1_997_768_000_000),
         dict(seq=12, sid=10, on=2, rk=0, oc="kept", dt=100, sd=50,
-             ok="typo", cause="doubling", eu="key", ei=0, ep="start", ew=1, ed=2),
+             ok="typo", cause="doubling", eu="key", ei=0, ep="start", ew=1, ed=2,
+             sc=0),
         dict(seq=13, sid=10, on=2, rk=1, oc="not-chosen", dt=60,
-             llay="us-qwerty", mv="synth-model-1/fe25-personal/1"),
+             llay="us-qwerty", mv="synth-model-1/fe25-personal/1",
+             sc=-1_000_000),
         dict(seq=14, sid=11, on=2, rk=0, oc="dismissed", dt=140,
              ok="typo", cause="omission", eu="key", ei=2, ep="late", ew=2, ed=1),
         dict(seq=15, sid=11, on=2, rk=1, oc="not-chosen", dt=80,
@@ -1691,6 +1818,23 @@ def selfcheck():
         problems.append("candidate_stats not-chosen count")
     if report["coverage"]["on_counts"]["2"] != 3:
         problems.append(f"on_counts {report['coverage']['on_counts']}")
+    cs = report["confidence_stats"]
+    if cs["formula"] != CONFIDENCE_FORMULA:
+        problems.append(f"confidence formula {cs['formula']}")
+    if cs["rounds_shown"] != 8 or cs["rounds_with_confidence"] != 3 or \
+            cs["rounds_without_confidence"] != 5 or cs["candidates_scored"] != 6:
+        problems.append(f"confidence round counts {cs}")
+    if cs["candidate_pct"].get("count") != 6 or cs["candidate_pct"].get("min") != 27 or \
+            cs["candidate_pct"].get("max") != 73:
+        problems.append(f"confidence candidate bucket {cs['candidate_pct']}")
+    if cs["top1_pct"].get("count") != 3 or cs["top1_pct"].get("p50") != 50 or \
+            cs["top1_pct"].get("max") != 73:
+        problems.append(f"confidence top1 bucket {cs['top1_pct']}")
+    if cs["selected_pct"].get("count") != 2 or cs["selected_pct"].get("max") != 73:
+        problems.append(f"confidence selected bucket {cs['selected_pct']}")
+    if cs["by_outcome"].get("kept", {}).get("count") != 4 or \
+            cs["by_outcome"].get("dismissed", {}).get("count") != 2:
+        problems.append(f"confidence by_outcome {cs['by_outcome']}")
 
     meta = make_meta(img_bytes, report)
     problems += _validate_outputs(report, meta)
@@ -2338,8 +2482,9 @@ def selfcheck():
             print("FAIL:", p, file=sys.stderr)
         return 1
     print("suggestion-record selfcheck ok: 42-field vector matrix, rounds/"
-          "candidates/features, key-log join, TSF multi-log, coverage/run_config, "
-          "digests/allowlists, time split, proposals no-auto-apply, zero/missing ring")
+          "candidates/features, confidence vectors/stats, key-log join, TSF multi-log, "
+          "coverage/run_config, digests/allowlists, time split, proposals no-auto-apply, "
+          "zero/missing ring")
     return 0
 
 

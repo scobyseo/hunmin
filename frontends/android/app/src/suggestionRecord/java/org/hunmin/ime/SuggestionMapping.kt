@@ -24,22 +24,23 @@ internal object SuggestionMapping {
         if (v.isFinite()) Pair(fm or bit, true) else Pair(fm and bit.inv(), false)
 
     private fun scaledInt32(v: Double, scale: Double): Int {
-        val r = Math.rint(v * scale)
-        return when {
-            !r.isFinite() -> 0
-            r <= INT32_MIN.toDouble() -> INT32_MIN
-            r >= INT32_MAX.toDouble() -> INT32_MAX
-            else -> r.toLong().toInt()
-        }
+        if (!v.isFinite()) return 0
+        val x = v * scale
+        if (!x.isFinite()) return if (x > 0.0) INT32_MAX else INT32_MIN
+        if (x >= 2_147_483_646.5) return INT32_MAX
+        if (x <= -2_147_483_647.5) return INT32_MIN
+        // round half away from zero, matching FE25 sc and CandidateConfidence
+        val r = if (x >= 0.0) Math.floor(x + 0.5) else Math.ceil(x - 0.5)
+        return r.toInt()
     }
 
     private fun scaledUInt32(v: Double, scale: Double): UInt {
-        val r = Math.rint(v * scale)
-        return when {
-            !r.isFinite() || r <= 0.0 -> 0u
-            r >= UINT32_MAX.toDouble() -> UInt.MAX_VALUE
-            else -> r.toLong().toUInt()
-        }
+        val x = v * scale
+        if (!x.isFinite()) return if (x > 0.0) UInt.MAX_VALUE else 0u
+        if (x <= 0.0) return 0u
+        if (x >= 4_294_967_294.5) return UInt.MAX_VALUE
+        // round half away from zero (non-negative here), matching C round_u32_sat
+        return Math.floor(x + 0.5).toLong().toUInt()
     }
 
     private fun mapCause(engine: String): String = when (engine) {

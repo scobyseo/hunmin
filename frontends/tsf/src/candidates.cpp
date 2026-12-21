@@ -18,6 +18,7 @@
 #include "candidates.h"
 
 #include "utf.h"
+#include "../../common/candidate/candidate_confidence.h"
 
 #include <algorithm>
 #include <cmath>
@@ -79,7 +80,7 @@ static uint64_t ElapsedMs(uint64_t startUs, uint64_t endUs) {
 static int ClampInt32(double v) {
     if (!std::isfinite(v))
         return 0;
-    double r = std::floor(v + 0.5);
+    double r = v >= 0.0 ? std::floor(v + 0.5) : std::ceil(v - 0.5);
     if (r > (double)std::numeric_limits<int32_t>::max())
         return std::numeric_limits<int32_t>::max();
     if (r < (double)std::numeric_limits<int32_t>::min())
@@ -153,6 +154,9 @@ public:
     int suggestShownCount_ = 0;
     std::vector<int> suggestEngineIdx_;
     std::vector<std::string> suggestRows_;
+    /* Per shown row provisional #308 relative confidence percentage, or -1
+     * when fewer than two candidates are shown. */
+    std::vector<int> suggestConfidencePct_;
     std::string suggestText_;
     std::string suggestKind_;
     std::string suggestCause_;
@@ -333,6 +337,8 @@ public:
         out->suggestShownCount = suggestShownCount_;
         out->suggestText = suggestText_;
         out->suggestRows = suggestRows_;
+        out->suggestConfidencePct = suggestConfidencePct_;
+        out->suggestDisplayRows = DisplaySuggestionLines();
         out->suggestKind = suggestKind_;
         out->suggestCause = suggestCause_;
         out->suggestMarginValid = suggestMarginValid_;
@@ -525,11 +531,12 @@ public:
         HideSuggestionPresentation();
         const uint64_t t0 = NowQpcUs();
         const int n = hunmin_buffered_preedit_candidate_refresh(layer);
-        int shownMax = 1, showExact = 0;
+        /* #308 trial provisional defaults (not a ruling): two shown, exact hidden. */
+        int shownMax = 2, showExact = 0;
         (void)hunmin_buffered_preedit_get_option(layer, "candidate_shown_max", &shownMax);
         (void)hunmin_buffered_preedit_get_option(layer, "candidate_show_exact", &showExact);
         if (shownMax < 1)
-            shownMax = 1;
+            shownMax = 2;
         if (shownMax > kMaxShownSuggestions)
             shownMax = kMaxShownSuggestions;
 
@@ -581,6 +588,20 @@ public:
         suggestShownCount_ = (int)rows.size();
         suggestEngineIdx_ = idx;
         suggestRows_ = rows;
+        {
+            std::vector<int> pct(rows.size(), -1);
+            if (rows.size() >= 2 && rows.size() <= kMaxShownSuggestions) {
+                std::vector<double> scores;
+                scores.reserve(idx.size());
+                for (int ei : idx)
+                    scores.push_back(hunmin_buffered_preedit_candidate_score(layer, ei));
+                std::vector<int> out(rows.size(), 0);
+                if (hunmin_candidate_relative_confidence(scores.data(),
+                                                         (int)scores.size(), out.data()))
+                    pct = out;
+            }
+            suggestConfidencePct_ = pct;
+        }
         suggestText_ = rows[0];
         suggestKind_ = kind;
         suggestCause_ = cause;
@@ -695,7 +716,7 @@ public:
                     in.fm |= 0x0008u;
                     in.ec = ClampUInt32(fEc * 1000.0);
                 }
-                in.sc = ClampInt32(std::isfinite(sc) ? sc * 1000000.0 : 0.0);
+                in.sc = (int)hunmin_candidate_score_to_sc(std::isfinite(sc) ? sc : 0.0);
                 in.rk = (uint8_t)row;
                 in.on = (uint8_t)suggestShownCount_;
                 in.sid = suggestOid_;
@@ -860,6 +881,7 @@ private:
         suggestShownCount_ = 0;
         suggestEngineIdx_.clear();
         suggestRows_.clear();
+        suggestConfidencePct_.clear();
         suggestText_.clear();
         suggestKind_.clear();
         suggestCause_.clear();
@@ -939,14 +961,23 @@ private:
             return;
         }
         HWND fontHost = haveCaret ? (gti.hwndFocus ? gti.hwndFocus : gti.hwndCaret) : nullptr;
+        std::vector<std::wstring> lines = DisplaySuggestionLines();
+        HunminCandidates *self = this;
+        candWnd_.Show(rc, fontHost, lines, [self](int row) { self->ClickSuggestionRow(row); });
+    }
+
+    std::vector<std::wstring> DisplaySuggestionLines() const {
         std::vector<std::wstring> lines;
+        if (!suggestActive_)
+            return lines;
         for (int i = 0; i < suggestShownCount_; ++i) {
             std::wstring line = std::wstring(i == suggestClickRow_ ? L">> " : L"   ") +
                                 std::to_wstring(i + 1) + L". " + HunminUtf8ToWide(suggestRows_[i].c_str());
+            if (i < (int)suggestConfidencePct_.size() && suggestConfidencePct_[i] >= 0)
+                line += L" " + std::to_wstring(suggestConfidencePct_[i]) + L"%";
             lines.push_back(line);
         }
-        HunminCandidates *self = this;
-        candWnd_.Show(rc, fontHost, lines, [self](int row) { self->ClickSuggestionRow(row); });
+        return lines;
     }
 
     /* --- Hanja private implementation (unchanged) --- */
