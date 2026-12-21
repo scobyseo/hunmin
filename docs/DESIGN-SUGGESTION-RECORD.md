@@ -2883,9 +2883,10 @@ this commit.
 
 ## Issue #464 candidate-offer live evaluation and tuning loop
 
-Status: **design proposal for #464, revision 2 (2026-12-21, after design
-validation of 233a07c); refs #456, #461, #462, #463, #468; no code,
-requirement text or ruling is changed here.** FE24 is the shared candidate
+Status: **design proposal for #464, revision 4 (2026-12-21, after
+re-validation of a666a32; revision 2/3 responses below remain history); refs
+#456, #461, #462, #463, #468; no code, requirement text or ruling is changed
+here.** FE24 is the shared candidate
 model (`docs/DESIGN-CANDIDATE-MODEL.md`); FE25 is the shared suggestion record
 and reader (`docs/SPEC-FRONTEND.md#§FE25`, this document §1–§5, §467,
 FE25-INGEST); FE11 is the thin-frontend budget. Figures marked *measured* are
@@ -2980,13 +2981,23 @@ out of band in one optional `--run-meta` for the entire invocation: no
 run-meta segments and no per-record run schema. Multiple arms, runs or state
 snapshots therefore require separate ring copies and separate reports, each
 with its own one run meta (or none); a ring mixing arms/states cannot be
-described by one run meta. If run meta is absent, or its declared
-`session_count` differs from the report's `sessions.distinct`, or
-`provider`/`state_sha256` is `unknown`, the report sets
+described by one run meta. If run meta is absent, `session_count` differs from
+`sessions.distinct`, or `provider`/`ingest_binding`/`arm` is `unknown`, the
+report sets
 `identity_ambiguous: true` and claims no arm/state attribution or ON/OFF
 comparison. State identity is the snapshot file digest `state_sha256` (optional
 `state_version` is informational only because there is no public accessor and
-is never required or inferred). `provider` (`attached`/`absent`/`unknown`) is a
+is never required or inferred). Null digests are defined: `state_sha256: null`
+is valid and does **not** by itself set `identity_ambiguous` when
+`provider: absent` and `ingest_binding`/`arm` are known (producer-only
+TSF/Linux runs, opt-in OFF or no snapshot file present); for `provider:
+attached` or any per-state/personalization comparison a non-null
+`state_sha256` is required, otherwise `identity_ambiguous: true` and no state
+attribution is claimed. `artifact_sha256: null` means no artifact identity was
+identified (e.g. failed/missing data); it allows counts but sets
+`identity_ambiguous: true` for cross-artifact comparison or weight/prior
+proposals and is never fabricated. `inputs[].sha256` is always 64 lowercase hex
+for an actual input file. `provider` (`attached`/`absent`/`unknown`) is a
 run-meta claim from frontend configuration, never inferred from the ring; for
 merged producers it is `absent` until owner wiring lands. Android's
 `meta.settings.candidate_arm` exists only in `ui.trace` and is not a
@@ -3077,7 +3088,9 @@ timestamps), `sessions_with_records`, `sessions_missing_started`,
 `dropped_overflow`/`dropped_expired`/`dropped_encode`/`dropped_corrupt`/
 `dropped_old_schema`. Add report and meta top-level `run_config` with exact keys
 `provided`, `run_label`, `setup`, `build` (ASCII build id/hash cap 64),
-`artifact_sha256`, `state_sha256`, `state_version` (optional informational
+`artifact_sha256` (64 lowercase hex or `null` when no artifact identity is
+available), `state_sha256` (64 lowercase hex or `null` when no snapshot
+exists/applies), `state_version` (optional informational
 integer or null; no public accessor, never inferred), `layout`, `surface`,
 `frontend`, `session_count`, `options` (`candidate_shown_max`,
 `candidate_show_exact`, `candidate_min_margin_milli`, `candidate_select_key`,
@@ -3085,8 +3098,10 @@ integer or null; no public accessor, never inferred), `layout`, `surface`,
 (`on|off|unknown`), `ingest_binding` (`unbound|bound|unknown`), `arm`
 (`on|off|unknown`), `provider` (`attached|absent|unknown`). Meta `inputs` is a
 list of `{role, index, sha256, bytes}`; file digests are allowed only at those
-`inputs[].sha256` and `run_config.artifact_sha256`/`run_config.state_sha256`
-exact fields (64 lowercase hex), never as record hashes.
+`inputs[].sha256` (always 64 lowercase hex), `run_config.artifact_sha256` and
+`run_config.state_sha256` (64 lowercase hex or `null`), and the legacy meta
+input digest alias `meta.input_sha256` (64 lowercase hex, equal to the ring
+input file digest; `meta.input_bytes` its byte count), never as record hashes.
 
 **Key-log join (net strokes/time, backspaces-saved proxy).** Reuse
 `tools/trace_schema.py`: call `analyze(records)` for press/release/declined
@@ -3149,26 +3164,33 @@ Default-build marker scans are unchanged.
 digests: forbid every record hash/token/key id (`sh`, `th`, `ph`, `fh`, `kh`
 32-hex, `ki`/key id 16-hex), words/text, raw session ids, paths, key bytes and
 raw log lines; permit only explicitly named tool input file digests
-(`inputs[].sha256`, `run_config.artifact_sha256`, `run_config.state_sha256`,
-64-hex) with the exact keys defined above; no other 64-hex digest is allowed.
-Replace the permissive `_forbidden_scan` fallback regex with exact top-level and
-nested key sets in `tools/suggestion_schema.py`: `REPORT_KEYS` is the existing
-report key set (`schema, tool_version, records, rounds, outcomes, candidates,
+(`meta.input_sha256` legacy ring digest, `inputs[].sha256`,
+`run_config.artifact_sha256`/`run_config.state_sha256` 64-hex or `null` as
+defined above; `meta.input_bytes` is its integer byte count) with the exact
+keys defined above; no other 64-hex digest is allowed. Replace the permissive
+`_forbidden_scan` fallback regex with exact top-level and nested key sets in
+`tools/suggestion_schema.py`. Note the merged `REPORT_KEYS` is stale relative to
+the emitted report: it lists `latency_ms` while the reader emits `latency_us`,
+and it omits `time_split` and `key_log`; implementation replaces it with the
+exact set of emitted keys (`schema, tool_version, records, rounds, outcomes,
+candidates, overflow, expired, torn, dropped_encode, dropped_corrupt,
+dropped_old_schema, accepted_share, accepted_precision, latency_us, dt_ms,
+sd_ms, by_version, by_surface, by_layout, by_kind, by_cause, time_split,
+key_log`) plus (`by_frontend, by_guard, by_latin_layout, by_base_version,
+by_provider_schema, round_stats, candidate_stats, feature_stats, ew_stats,
+ed_stats, false_offers, backspaces_saved_lower_bound, sessions, tsf_latency,
+coverage, run_config, ingest_binding, ingest_controlled, identity_ambiguous`);
+stale `latency_ms` is not emitted and is removed from the allowlist.
+`META_KEYS` is the existing `make_meta` set (`schema, tool_version, sources,
+input_sha256, input_bytes, schema_in, records, rounds, outcomes, candidates,
 overflow, expired, torn, dropped_encode, dropped_corrupt, dropped_old_schema,
-accepted_share, accepted_precision, latency_us, dt_ms, sd_ms, by_version,
-by_surface, by_layout, by_kind, by_cause, time_split, key_log`) plus
-(`by_frontend, by_guard, by_latin_layout, by_base_version, by_provider_schema,
-round_stats, candidate_stats, feature_stats, ew_stats, ed_stats, false_offers,
-backspaces_saved_lower_bound, sessions, tsf_latency, coverage, run_config,
-ingest_binding, ingest_controlled, identity_ambiguous`); `META_KEYS` is the
-existing `make_meta` set (`schema, tool_version, sources, input_sha256,
-input_bytes, schema_in, records, rounds, outcomes, candidates, overflow,
-expired, torn, dropped_encode, dropped_corrupt, dropped_old_schema,
 accepted_share, accepted_precision, latency_us, dt_ms, sd_ms, by_version,
 by_surface, by_layout, by_kind, by_cause, time_split`) plus (`inputs, flags,
 split_method, coverage, run_config, ingest_binding, ingest_controlled,
-identity_ambiguous, tsf_latency, key_log`); `PROPOSAL_KEYS`/`RUN_META_KEYS`/
-`EVAL_RESULT_KEYS` are the exact key sets listed below. Only documented bucket
+identity_ambiguous, tsf_latency, key_log`), where `input_sha256`/`input_bytes`
+are explicitly retained as the legacy single-ring input digest alias (64-hex /
+integer) and `inputs` is the authoritative multi-input list; `PROPOSAL_KEYS`/
+`RUN_META_KEYS`/`EVAL_RESULT_KEYS` are the exact key sets listed below. Only documented bucket
 maps (`by_*`, `round_stats`/`candidate_stats` value maps) accept constrained
 keys: schema enums, numeric strings for `gm`/`ei`/`ed`, `"absent"` for
 `latin_layout`, and schema-validated layout/model/run-label schemas, never an
@@ -3250,18 +3272,19 @@ means all of those identities match within tolerance; **partially reproduced**
 means only documented per-class rows are comparable (report deltas, no
 equality or candidate-set claim); **not reproduced** means the published
 method/profile is absent or different-shaped. Per-profile status is pinned in
-committed fixture data `libhunmin/tests/fixtures/candidate/profile-status.json`
-(no bulk data: status `unverified|partial|different-shaped|absent|reproduced`,
-source table, expected file, tolerance, partial flag, optional
-hash/denominator expectations).
+fixture data `libhunmin/tests/fixtures/candidate/profile-status.json` (no bulk
+data: status `unverified|partial|different-shaped|absent|reproduced`, source
+table, expected file, tolerance, partial flag, optional hash/denominator
+expectations); this file and its `candidate-fixture-check` assertions are
+**pending implementation, not committed yet**.
 
 **Existing expected-public file and documented sources.** There is no
 published Round-5 R5-4 typo class/overall table; R5-4 holds correctly-typed
 word rows and named-shape rows only. The committed
 `expected-public-r5-key-dubeolsik.json` (overall 0.5441/0.5976 plus class
 rows and a hash, no denominators) is therefore an **undocumented, unverified
-legacy snapshot**, not a published baseline; it is marked `unverified` in
-`profile-status.json` and is not equality-eligible. The documented per-class
+legacy snapshot**, not a published baseline; it is to be marked `unverified`
+in the pending `profile-status.json` and is not equality-eligible. The documented per-class
 references are the R5-2 table (a)/(b) `D0` columns: dubeolsik (b) on-screen
 grid substitution 57.73/66.80, transposition 1.47/1.47, rare-key primary
 51.62/58.63, rare-key uniform 52.50/59.50, omission 46.13/63.13, doubling
@@ -3287,9 +3310,11 @@ file then).
 | `live` profile | both | no equality gate; record top-1/top-3, false suggestions, candidate-set hash and costs afresh; transposition, doubling, rare-key, on-screen grid and unified live score are new-shape measurements only |
 
 **Evidence boundary and opt-in gate.** `candidate-fixture-check` (existing
-ctest) checks the synthetic fixture, doctor, tool selfcheck, profile-status
-data and comparison machinery — that is the `[ctest]` evidence and it cannot
-prove a public corpus reproduction under B11. Add an opt-in ctest
+ctest) checks the synthetic fixture, doctor, tool selfcheck and comparison
+machinery; it is to check the pending profile-status data, provenance and
+denominator rules once implementation adds them — that is the `[ctest]`
+evidence and it cannot prove a public corpus reproduction under B11. Add an
+opt-in ctest
 `candidate-public-reproduction` gated on external path env vars
 (`HUNMIN_CANDIDATE_HELDOUT`, `HUNMIN_CANDIDATE_DATA`,
 `HUNMIN_CANDIDATE_TRAIN_SENTENCES` when needed, and a documented expected JSON
@@ -3311,7 +3336,10 @@ python3 tools/candidate-eval.py --profile baseline-r5-key --ranker lexfreq \
 Run both layouts with recorded layout-data and artifact provenance; no public
 profile is equality-eligible from committed data today, and the committed
 `expected-public-r5-key-dubeolsik.json` is an unverified legacy snapshot not
-used as a pass gate until replaced with provenance.
+used as a pass gate until replaced with provenance. The pending
+`profile-status.json`, `candidate-fixture-check` provenance rules and
+`candidate-public-reproduction` registration are implementation work, not
+committed files.
 
 ### EVAL-LIVE-COLLECTION
 
@@ -3506,8 +3534,9 @@ and automatic rollback thresholds are maintainer rulings
 (FE25-INGEST-RULINGS). Implementation owners: #456 core/weights/provider
 adapter where applicable, #461 TSF, #462 Linux, #463 Android, #468 shared
 sink/provider contracts (provider attach/live-key/prepare wiring is open on
-all frontends; merged producers write raw `mv` and only ingest normalises it,
-recorded for owners); #464 measures and proposes. No verdict is written in an
+all frontends; merged producers write raw `mv` and only ingest/writer
+normalisation paths convert it, recorded for owners); #464 measures and
+proposes. No verdict is written in an
 issue or design document.
 
 ### EVAL-COST
@@ -3552,9 +3581,11 @@ report adds no key-path work.
   `--eval-result`. Keep `tsf-candidate-latency.py --selfcheck`,
   `touch-geometry.py --selfcheck` and `suggestion-record-vector` green.
 - **Public baseline `[ctest]` + external measurement:** `candidate-fixture-check`
-  keeps the synthetic fixture selfcheck/comparison machinery, profile-status
-  data and provenance/hash rules green; the actual public run is on-demand or
-  opt-in ctest `candidate-public-reproduction` gated on external paths and a
+  keeps the synthetic fixture selfcheck/comparison machinery green and is to
+  add the pending profile-status data, provenance and denominator checks at
+  implementation (none of those files/checks are committed yet); the actual
+  public run is on-demand or opt-in ctest `candidate-public-reproduction`
+  gated on external paths and a
   documented expected JSON (returning 77 when unset; measure
   `tools/ci-time-budget.sh build` before registering). Under B11 the
   public-baseline `[ctest]` verification item cannot be met; it is relabelled
@@ -3631,3 +3662,17 @@ or ruling is changed.
 | **No frontend provider attach/live-key wiring and no public state version** | Checked merged code: Android service calls none of `attachLayer`/`prepareLayout`/`liveKey` (only interface/session/JNI wrappers exist), TSF/Linux have no sink binding or provider calls; `hunmin_suggestion_ingest.h` exports no state-version getter (only internal `suggestion_state_state_version`). `EVAL-PREMISE`, live collection, tuning and open items now state no provider overlays/key-recency bits/calibration are active (`provider: absent`, `fm` key bits clear for current runs), personalization attribution waits on owner wiring, and state identity uses the snapshot file digest `state_sha256` (optional `state_version` informational only, never required or inferred). |
 | **`matched_rounds` contradiction** | Key-log join now defines `matched` (existing distinct matched key-log session count), `matched_rounds` (shown suggestion rounds whose `s` is in the matched-session set) and `matched_rounds_by_outcome` (those rounds counted by reader outcome: selected/kept/backspace_undone/dismissed/retyped/mode_switched/unknown/ambiguous); `matched_rounds` no longer claims to count sessions. |
 | **Recommendations** | Profile statuses pinned in `profile-status.json` including `unverified` for the legacy dubeolsik snapshot; opt-in SKIP 77 ctest gate requires a documented expected file; record-hash vs file-digest wording and exact digest keys clarified; no equality claim from committed data under B11; selfcheck adds coverage/run_config/digest allowlists, raw/suffixed `mv` derivation, `matched_rounds`, identity ambiguity and the prior proposal/time-split/feature/candidate/TSF/ring/key-log/human-readable no-text cases; real-first-live stays `[person]`/`[device]` with synthetic TSF ring as the `[ctest]` path check; measured rows are labelled pre-extension and reader/meta/proposal re-measurement is required after implementation. |
+
+### Design review response (issue #464; revision 4 after a666a32 re-validation)
+
+Revision 4 resolves the remaining must-fix allowlist/digest inconsistency and
+the concrete recommendations; no item is disputed. No code, requirement text
+or ruling is changed. Revision 2/3 responses remain as history.
+
+| re-validation item | resolution in this revision |
+|---|---|
+| **Item 3 must-fix — meta digest vs exact digest allowance** | `meta.input_sha256`/`meta.input_bytes` are now explicitly allowed in the digest rule and in `META_KEYS` as the retained legacy single-ring input digest alias (64 lowercase hex ring digest / integer bytes), with `inputs[]` authoritative for multi-input runs; allowed 64-hex locations are exactly `meta.input_sha256`, `inputs[].sha256` (always 64-hex), `run_config.artifact_sha256` and `run_config.state_sha256` (64-hex or `null`), and no other 64-hex digest is allowed. Absent/null values are defined: `artifact_sha256: null` means no artifact identity was identified (counts still emitted, sets `identity_ambiguous` for cross-artifact comparison or weight/prior proposals, never fabricated); `state_sha256: null` means no snapshot exists/applies (valid for `provider: absent` with known `ingest_binding`/`arm`, including snapshot-less TSF/Linux runs, and does **not** by itself set `identity_ambiguous`); for `provider: attached` or per-state/personalization comparison a non-null `state_sha256` is required or `identity_ambiguous: true` and no state attribution is claimed. `run_config` exact key text and `RUN_META_KEYS` allow the same keys. |
+| **Recommendation — stale revision-2 status header** | Section status header updated to revision 4 (after re-validation of a666a32), noting revision 2/3 responses remain history. |
+| **Recommendation — pending profile-status / fixture-check additions** | `profile-status.json`, its `candidate-fixture-check` provenance/denominator/status assertions, and the `candidate-public-reproduction` registration are now explicitly marked pending implementation (not committed files) in comparison wording, the expected-public paragraph, evidence boundary and verification list; the existing committed `expected-public-r5-key-dubeolsik.json` remains unverified legacy data only. |
+| **Recommendation — merged `REPORT_KEYS` differs** | Clarified that merged `tools/suggestion_schema.py` `REPORT_KEYS` is stale against the emitted report: it lists `latency_ms` while the reader emits `latency_us`, and omits `time_split`/`key_log`. The design allowlist is the exact emitted-key set (`latency_us`, `time_split`, `key_log` included) plus new keys; stale `latency_ms` is not emitted and is removed from the allowlist. `META_KEYS` retains the legacy `input_sha256`/`input_bytes` alias explicitly and adds the new exact keys. |
+| **Recommendation — does null `state_sha256` avoid `identity_ambiguous`?** | Defined in `EVAL-ARMS` and the digest paragraph: yes for `provider: absent` with known `ingest_binding`/`arm` (null is valid, not ambiguous); no for `provider: attached` or state/personalization comparison (null makes `identity_ambiguous: true` and no state attribution). Unknown `provider`/`arm`/`ingest_binding`, absent run meta or `session_count` mismatch still set `identity_ambiguous: true`. |
