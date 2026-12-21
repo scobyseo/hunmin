@@ -6,10 +6,11 @@
  * Tier F1 (issue #461): FE24/FE25 TSF candidate suggestion presentation,
  * Hanja/type coexistence, key precedence, FE23 context ring ordering and the
  * FE25 shared record integration (docs/DESIGN-TSF-CANDIDATE.md). The synthetic
- * candidate fixture is staged out-of-tree into a temporary full-data tree;
- * libhunmin/data/candidate/ is absent until a derived public artifact is built
- * and committed with its LICENSE.md/meta.json attribution (AI Hub part of B11
- * resolved 2026-12-21; raw originals stay out).
+ * candidate fixture is staged out-of-tree into a temporary full-data tree so
+ * the committed libhunmin/data/candidate artifact (with LICENSE.md/meta.json
+ * attribution; AI Hub part of B11 resolved 2026-12-21; raw originals stay out)
+ * cannot shadow the synthetic fixture. Missing-candidate cases stage a
+ * no-candidate copy of libhunmin/data.
  *
  * Hangul expectations are UTF-8 byte escapes or wide \uXXXX literals (MSVC
  * ANSI-codepage pitfall, docs/ENVIRONMENT.md).
@@ -113,6 +114,23 @@ StagedData &GetStagedData() {
             std::ofstream ewf((cand / "error-physical-dubeolsik.json").string(), std::ios::binary | std::ios::trunc);
             ewf.write(ebody.data(), (std::streamsize)ebody.size());
         }
+        d.dir = dest.string();
+        return d;
+    }();
+    return data;
+}
+
+StagedData &GetNoCandidateData() {
+    static StagedData data = [] {
+        StagedData d;
+        const std::filesystem::path dest =
+            std::filesystem::temp_directory_path() / ("hunmin-tsf-nocand-" + std::to_string((unsigned long)GetCurrentProcessId()));
+        std::error_code ec;
+        std::filesystem::remove_all(dest, ec);
+        std::filesystem::create_directories(dest, ec);
+        std::filesystem::copy(HUNMIN_TSF_DATA_DIR, dest,
+                              std::filesystem::copy_options::recursive, ec);
+        std::filesystem::remove_all(dest / "candidate", ec);
         d.dir = dest.string();
         return d;
     }();
@@ -1203,13 +1221,13 @@ TEST_F(SuggestionTest, ContextRingRetainedAfterChooseNativeAndInterim) {
 
 /* 13. Missing data/unserved layout fail closed; record reset/off/raw scan. */
 TEST_F(SuggestionTest, UnservedLayoutAndMissingDataFailClosed) {
-    BeginSug("sin3-p2"); /* unserved default layout in the fixture data */
+    BeginSug("sin3-p2"); /* the synthetic fixture serves sin3-p2-basic, not sin3-p2 */
     TypeSug("kfh");
     EXPECT_FALSE(Snap().suggestActive);
     EXPECT_EQ(Snap().suggestEngineCount, 0);
     Teardown();
 
-    _putenv_s("HUNMIN_DATA_DIR", HUNMIN_TSF_DATA_DIR); /* no candidate dir */
+    _putenv_s("HUNMIN_DATA_DIR", GetNoCandidateData().dir.c_str()); /* no candidate dir */
     interim_ = false;
     _putenv_s("HUNMIN_TSF_INTERIM", "");
     _putenv_s("HUNMIN_TSF_HANGUL_LAYOUT", "dubeolsik");
@@ -1229,6 +1247,8 @@ TEST_F(SuggestionTest, UnservedLayoutAndMissingDataFailClosed) {
 }
 
 TEST_F(SuggestionTest, MissingLayoutEnvDefaultsSin3P2UnservedNoOffers) {
+    /* The staged synthetic fixture only serves sin3-p2-basic; the committed
+     * artifact serves sin3-p2 separately (see candidate-fixture-check). */
     BeginSug("sin3-p2");
     TypeSug("k");
     EXPECT_FALSE(Snap().suggestActive);

@@ -6,10 +6,11 @@
  * candidate-model-test.cpp - tier A for FE24 shared candidate model (#456).
  *
  * The fixture is synthetic and lives outside libhunmin/data/candidate/
- * (derived candidate data may be committed there with LICENSE.md/meta.json
+ * (derived candidate data is committed there with LICENSE.md/meta.json
  * attribution under the 2026-12-21 AI Hub ruling; this test pins the synthetic
- * fixture). It is passed as a second search dir to hunmin_ctx_new, the same
- * out-of-tree mechanism the design specifies.
+ * fixture). The staged-fixture roots are searched BEFORE libhunmin/data so the
+ * committed artifact cannot shadow the synthetic candidate data; missing-data
+ * tests stage a layout-only root instead.
  */
 #include <gtest/gtest.h>
 
@@ -56,7 +57,7 @@ std::vector<Key> keys_of(const char *s) {
 class CandidateTest : public ::testing::Test {
   protected:
     void SetUp() override {
-        const char *dirs[2] = {kRepoData, kFixture};
+        const char *dirs[2] = {kFixture, kRepoData};
         ctx_ = hunmin_ctx_new(dirs, 2);
         ASSERT_NE(ctx_, nullptr);
     }
@@ -128,7 +129,23 @@ TEST_F(CandidateTest, ContextPrepareLoadsAllFivePairTables) {
 }
 
 TEST_F(CandidateTest, NoCandidateDataFailsClosed) {
-    const char *dirs[1] = {kRepoData};
+    /* libhunmin/data now carries the committed candidate artifact; stage a
+     * layouts+compose root without candidate/ so absent data stays testable. */
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    static unsigned long long seq = 0;
+    std::error_code ec;
+    auto bare = std::filesystem::temp_directory_path(ec) /
+                ("hunmin-nocand-" + std::to_string(stamp) + "-" + std::to_string(seq++));
+    std::filesystem::remove_all(bare, ec);
+    std::filesystem::create_directories(bare, ec);
+    ASSERT_FALSE(ec) << ec.message();
+    for (const char *sub : {"layouts", "compose"}) {
+        std::filesystem::copy(std::filesystem::path(kRepoData) / sub, bare / sub,
+                              std::filesystem::copy_options::recursive, ec);
+        ASSERT_FALSE(ec) << sub << ": " << ec.message();
+    }
+    std::string barestr = bare.string();
+    const char *dirs[1] = {barestr.c_str()};
     hunmin_ctx *ctx = hunmin_ctx_new(dirs, 1);
     ASSERT_NE(ctx, nullptr);
     hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(ctx, "dubeolsik", nullptr, HUNMIN_COMMIT_AT_BOUNDARY);
@@ -141,6 +158,8 @@ TEST_F(CandidateTest, NoCandidateDataFailsClosed) {
     EXPECT_EQ(hunmin_buffered_preedit_candidate_count(l), 0);
     hunmin_buffered_preedit_free(l);
     hunmin_ctx_free(ctx);
+    std::error_code rmec;
+    std::filesystem::remove_all(bare, rmec);
 }
 
 struct ProviderData {
@@ -212,7 +231,7 @@ class StagedCandidateTest : public CandidateTest {
                               std::filesystem::copy_options::recursive, ec);
         ASSERT_FALSE(ec) << ec.message();
         std::string rootstr = root_.string();
-        const char *dirs[2] = {kRepoData, rootstr.c_str()};
+        const char *dirs[2] = {rootstr.c_str(), kRepoData};
         ctx_ = hunmin_ctx_new(dirs, 2);
         ASSERT_NE(ctx_, nullptr);
     }
@@ -242,7 +261,7 @@ class StagedCandidateTest : public CandidateTest {
     void reopen_ctx() {
         if (ctx_) hunmin_ctx_free(ctx_);
         std::string rootstr = root_.string();
-        const char *dirs[2] = {kRepoData, rootstr.c_str()};
+        const char *dirs[2] = {rootstr.c_str(), kRepoData};
         ctx_ = hunmin_ctx_new(dirs, 2);
         ASSERT_NE(ctx_, nullptr);
     }
@@ -754,7 +773,7 @@ TEST_F(CandidateTest, ContextRingUpdatesAndClears) {
 }
 
 TEST_F(CandidateTest, LanguageChangeClearsContextRing) {
-    const char *dirs[2] = {kRepoData, kFixture};
+    const char *dirs[2] = {kFixture, kRepoData};
     hunmin_ctx *ctx = hunmin_ctx_new(dirs, 2);
     ASSERT_NE(ctx, nullptr);
     hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(ctx, "dubeolsik", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);

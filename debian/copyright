@@ -13,11 +13,11 @@ License: LGPL-2.1-or-later
   libhangul 0.2.0 keyboard data under data-orig/ and from normative
   신세벌식 ist.xml sources; see tools/*.py headers for provenance.
   .
-  This stanza is a DEFAULT for the directory. Three subdirectories carry their
-  own terms and are staved separately below, because "Copyright: Seo Bon Keun
-  / LGPL" over a ShareAlike derivative of a government dictionary was a false
-  claim and would have shipped in every deb built from this file. Most specific
-  stanza wins.
+  This stanza is a DEFAULT for the directory. Several subdirectories carry
+  their own terms and are staved separately below, because "Copyright: Seo Bon
+  Keun / LGPL" over a ShareAlike derivative of a government dictionary was a
+  false claim and would have shipped in every deb built from this file. Most
+  specific stanza wins.
 
 Files: libhunmin/data/hanja/*
 Copyright: 2005-2006 Choe Hwanjin
@@ -44,6 +44,24 @@ License: SCOWL
   package hunmin-en-us, which is where the base package keeps it out of
   (issue #172; debian/control).
   Provenance, method and exclusions: libhunmin/data/modes/meta.json.
+
+Files: libhunmin/data/candidate/*
+Copyright: 2026 Seo Bon Keun
+           2026 Korean Wikipedia contributors
+           2026 tldr-pages contributors
+           AI Hub (Korean language corpus)
+License: Candidate-Data
+ Comment: Derived aggregate/candidate data built from the public training split
+  of the round-6 document split (seed 451, held-out proportion 0.2; no personal
+  data) of Korean Wikipedia (kowiki-sentences/kowiki-intros, CC BY-SA 4.0 and
+  GFDL), AI Hub (aihub-sentences; usage policy
+  https://aihub.or.kr/intrcn/guid/usagepolicy.do?currMenu=151&topMenu=105;
+  maintainer ruling 2026-12-21: non-profit research/development with source
+  attribution, derivative works distributable, raw originals not distributed),
+  and tldr-ko (CC BY 4.0). Raw sentences/corpora are not included. Full source
+  attribution and terms travel with the data in
+  libhunmin/data/candidate/LICENSE.md and meta.json; provenance and counts are
+  recorded in docs/IMPLEMENTATION-456.md.
 
 Files: libhunmin/data/krdict/*
 License: CC-BY-SA-2.0
@@ -130,6 +148,12 @@ Files: frontends/tsf/assets/*
 Copyright: 2022 어반브러시 (Urbanbrush)
 License: individual (the site's 무료일반 terms) — see assets/README.md;
  attribution REQUIRED when the watermark is removed: 출처: 어반브러시.
+
+License: Candidate-Data
+ This derived artifact is redistributable with the source attribution and terms
+ in libhunmin/data/candidate/LICENSE.md and meta.json; raw source sentences and
+ corpora are not redistributed. See libhunmin/data/candidate/LICENSE.md for the
+ full attribution, source split identity and terms.
 
 License: SCOWL
  Copyright 2000-2018 by Kevin Atkinson and the SCOWL contributors.

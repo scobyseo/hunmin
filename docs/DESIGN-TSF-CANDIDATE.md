@@ -1,6 +1,6 @@
 # DESIGN-TSF-CANDIDATE — TSF physical-keyboard candidate suggestions (FE24, FE25, #461)
 
-Status: **design at revision 3 for issue #461, implemented (FE24/FE25 TSF); the shared prerequisites (`PREREQ-core-fe25-accessors`, `PREREQ-fe25-schema`, shared display options, timestamped writer API, offer→suggestion rename) merged in master at 372cf4f / #467. Open gates: frontend live-key/engine-sink wiring for the shared #468 ingest sink/personal-provider contracts merged in master #474, ring cadence (#428/#464), nightly flagged-ON tier-F1 CI (`PREREQ-flagged-tier-f1`), and live/device measurement; the AI Hub part of B11 was resolved by the maintainer ruling of 2026-12-21 (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1: derived candidate data distributable with source attribution, raw originals not; the artifact is not yet built or committed).** No requirement text or ruling is changed here. Designs the Windows TSF half of FE24 (shared candidate model for word completion and typo correction, presented by every frontend) and its FE25 record production (`docs/SPEC-FRONTEND.md`). Engine model/API: `docs/DESIGN-CANDIDATE-MODEL.md` (#456); record schema/writer/ring/opt-in: `docs/DESIGN-SUGGESTION-RECORD.md` (#428); TSF seams: `frontends/tsf/src/tsf.h`.
+Status: **design at revision 3 for issue #461, implemented (FE24/FE25 TSF); the shared prerequisites (`PREREQ-core-fe25-accessors`, `PREREQ-fe25-schema`, shared display options, timestamped writer API, offer→suggestion rename) merged in master at 372cf4f / #467. Open gates: frontend live-key/engine-sink wiring for the shared #468 ingest sink/personal-provider contracts merged in master #474, ring cadence (#428/#464), nightly flagged-ON tier-F1 CI (`PREREQ-flagged-tier-f1`), and live/device measurement; the AI Hub part of B11 was resolved by the maintainer ruling of 2026-12-21 (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1: derived candidate data distributable with source attribution, raw originals not); the derived artifact is committed under `libhunmin/data/candidate/` (`docs/IMPLEMENTATION-456.md`), serving physical `sin3-p2` (the TSF default) and `sin3-p2-basic`, and on-screen `dubeolsik`.** No requirement text or ruling is changed here. Designs the Windows TSF half of FE24 (shared candidate model for word completion and typo correction, presented by every frontend) and its FE25 record production (`docs/SPEC-FRONTEND.md`). Engine model/API: `docs/DESIGN-CANDIDATE-MODEL.md` (#456); record schema/writer/ring/opt-in: `docs/DESIGN-SUGGESTION-RECORD.md` (#428); TSF seams: `frontends/tsf/src/tsf.h`.
 
 Ids at first use: FE2 = one key rule in the engine; FE3 = no frontend word buffer; FE4 = one delivery
 per word at a boundary; FE5 = commit unit (`word` or `syllable`); FE14 = data terms travel with the
@@ -16,8 +16,9 @@ The first two blocking shared prerequisites (`PREREQ-core-fe25-accessors` and
 `PREREQ-fe25-schema`), the shared display options, the timestamped writer API and the
 offer→suggestion rename merged in master at 372cf4f (#467); the #461 implementation consumes them
 and runs the `th`/`ew`/`ep`/outcome-dependent FE25 tests under the flagged build. The remaining
-dependencies below (`PREREQ-ring-cadence`, `PREREQ-ingest-provider`, `PREREQ-sin3-p2-data`,
-`PREREQ-flagged-tier-f1`) stay open and are not worked around here.
+dependencies below (`PREREQ-ring-cadence`, `PREREQ-ingest-provider`,
+`PREREQ-flagged-tier-f1`) stay open and are not worked around here;
+`PREREQ-sin3-p2-data` is resolved by the committed artifact.
 
 - **PREREQ-core-fe25-accessors — Core FE25 accessors (merged #467):** add append-only
   `const char *hunmin_buffered_preedit_candidate_typed_word(const hunmin_buffered_preedit *l)` and
@@ -61,9 +62,13 @@ dependencies below (`PREREQ-ring-cadence`, `PREREQ-ingest-provider`, `PREREQ-sin
 - **PREREQ-ingest-provider — Ingest sink/personal provider (owner #428/#456, shared):** TSF writes the ring but does not
   wire `hunmin_suggestion_frontend_set_sink` or `candidate_set_personal_state`; FE25's ingest-into-state
   requirement remains open at the shared layer, tracked as this dependency.
-- **PREREQ-sin3-p2-data — Optional data-only layout task:** #461 live measurement uses `sin3-p2-basic` explicitly
-  (§7.3). Adding `keys-sin3-p2.bin`, `error-physical-sin3-p2.json` and ranking profiles for `sin3-p2`
-  is a data-only follow-up (builder/doctor/licence gate), not required for this implementation.
+- **PREREQ-sin3-p2-data — Resolved (2026-12-21):** the committed artifact adds
+  `keys-sin3-p2.bin`, `error-physical-sin3-p2.json` and both ranking profiles for
+  `sin3-p2` alongside `sin3-p2-basic` and on-screen `dubeolsik`; its correction seed is
+  provisional-inherited from `sin3-p2-basic` because all derived key sequences match
+  (recorded in `ranking.json`/`meta.json`; `docs/IMPLEMENTATION-456.md`). #461 live
+  measurement may still configure `sin3-p2-basic` explicitly for comparability with
+  earlier rounds; `sin3-p2` is now served for the maintainer's daily TSF trial.
 - **PREREQ-flagged-tier-f1 — Flagged-ON tier-F1 run:** the nightly `windows-tsf` job currently configures
   `HUNMIN_SUGGESTION_RECORD=OFF`. Add/run an explicit second configure/build with
   `-DHUNMIN_SUGGESTION_RECORD=ON` and `ctest -L tier-F1` so the `#ifdef` FE25 cases are actually exercised
@@ -340,10 +345,11 @@ provisional constants; invalid values logged and fall back; never written to reg
 `HUNMIN_TSF_CANDIDATE_DISPLAY_MAX` (1..8), `HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI` (>=0),
 `HUNMIN_TSF_CANDIDATE_SELECT_KEY` (0 or US base 0..0x7F), `HUNMIN_TSF_CANDIDATE_SELECT_SHIFT` (0/1),
 `HUNMIN_TSF_CANDIDATE_GUARD_SUPPRESS_VALID` (0/1), `HUNMIN_TSF_CANDIDATE_HIDE_EXACT` (0/1). Layout
-scope fails closed: served physical pair is `(physical, sin3-p2-basic)`, while TSF's stored layout
-default is `sin3-p2` (a different layout), so an unserved layout yields no suggestions. **Product state:**
-on an unmodified TSF install, FE24 suggestions remain absent until the user selects `sin3-p2-basic` or
-`PREREQ-sin3-p2-data` adds `sin3-p2`; record this for release/issue handoff. Open for #308:
+scope fails closed: the served physical pairs are `(physical, sin3-p2)` and
+`(physical, sin3-p2-basic)`, and TSF's stored layout default `sin3-p2` is now served; an unserved
+layout yields no suggestions. **Product state:** with the committed artifact installed, an
+unmodified TSF install has candidate data for its default `sin3-p2` layout (previously absent until
+`PREREQ-sin3-p2-data`); display defaults remain unchanged and #308 is still open. Open for #308:
 show trigger, count (1..N), absolute/margin thresholds, accept key, exact-typed-word display,
 separate completion/correction thresholds, dismiss gesture, and whether a settings row exposes them.
 
@@ -471,9 +477,9 @@ as PREREQ-ring-cadence, not changed in TSF. `on=1` does not reduce records per m
 
 The AI Hub part of B11 is resolved by the maintainer ruling of 2026-12-21
 (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1): with source attribution, derivative candidate data may be
-committed, installed, packaged and staged, while raw originals must not be redistributed; the
-artifact is not yet built or committed. CMake install, the Windows installer and the TSF post-build
-staging include `data/candidate` only when that committed artifact is present (FE14 terms travel
+committed, installed, packaged and staged, while raw originals must not be redistributed. The
+derived artifact is committed under `libhunmin/data/candidate/` (`docs/IMPLEMENTATION-456.md`);
+CMake install, the Windows installer and the TSF post-build staging include it (FE14 terms travel
 with the data). The engine searches `<data dir>/candidate/lexicon.bin` via `hm_data_dirs`. TSF13
 means one data directory wins (`HUNMIN_DATA_DIR`, else `<module>\data`, else checkout climb); no
 additive chain.
@@ -564,7 +570,7 @@ the existing secure-field test. Cases:
    a real `ToggleModeCore` press settles its captured word boundary outcome before switching, while
    a manual config switch before a clear boundary outcome settles `mode-switched`; test all paths;
    no round stays `pending` across new round/boundary; `backspace-undone` never written.
-10. Missing data/unserved layout (`sin3-p2` vs `sin3-p2-basic`) gives no suggestions/unchanged typing;
+10. Missing data/unserved layout (staged no-candidate root or an unserved layout on the synthetic fixture, which serves only `sin3-p2-basic`) gives no suggestions/unchanged typing;
     default build has no marker strings; reset test asserts `suggestion-key`, temp key files, `suggestion-ring`,
     `suggestion-state-a`, `suggestion-state-b` absent and engine fresh, without asserting `suggestion.lock` absent;
     `HUNMIN_SUGGESTION_ENABLED=0` creates no file; raw-word scan over full ring bytes and latency file
@@ -585,12 +591,12 @@ when PREREQ-core-fe25-accessors lands.
 ### 7.3 Live measurement without supplied prompt text
 
 The usability round is passive: the maintainer runs the flagged TSF build with
-`HUNMIN_SUGGESTION_ENABLED=1`, the staged public candidate data, and **`sin3-p2-basic` explicitly
-configured as the active Hangul layout** (`HUNMIN_TSF_HANGUL_LAYOUT=sin3-p2-basic` or the registry
-`HangulLayout` value; `LatinLayout` is the Latin counterpart) because the default `sin3-p2` is
-unserved (§4); a smoke step verifies suggestions
-appear and the report names the layout actually used. They type their own normal work for a bounded
-session, turn the switch off, and run the count-only reader over
+`HUNMIN_SUGGESTION_ENABLED=1`, the installed/staged public candidate data, and the active layout
+recorded — `sin3-p2-basic` explicitly (`HUNMIN_TSF_HANGUL_LAYOUT=sin3-p2-basic` or the registry
+`HangulLayout` value; `LatinLayout` is the Latin counterpart) when comparing with the earlier
+measurement, or the TSF default `sin3-p2`, which the committed artifact now serves (§4); a smoke
+step verifies suggestions appear and the report names the layout actually used. They type their own
+normal work for a bounded session, turn the switch off, and run the count-only reader over
 `%LOCALAPPDATA%\hunmin\suggestion-ring` (plus `--key-log` when enabled):
 
 ```sh
@@ -652,16 +658,18 @@ the live round.
 - **B11 licence/AI-Hub provenance (AI Hub part resolved 2026-12-21):** the maintainer ruling
   (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1) permits derived candidate data to be committed,
   installed and packaged with source attribution; raw original AI Hub data/corpora must not be
-  redistributed, and no restricted/personal data enters reports/tests. The artifact itself is not
-  yet built or committed; live measurement uses a separately staged full-data-plus-candidate
-  directory from public sources with recorded attribution/terms in its `LICENSE.md`/`meta.json`.
+  redistributed, and no restricted/personal data enters reports/tests. The derived artifact is
+  committed under `libhunmin/data/candidate/` (`docs/IMPLEMENTATION-456.md`) with recorded
+  attribution/terms in its `LICENSE.md`/`meta.json`; live measurement uses the committed
+  artifact (or a separately staged copy with the same attribution).
 - **#308 policy:** one-candidate default, 250 milli marginal proposal, tap-only acceptance,
   `candidate_show_exact=0` (hide-exact) default, thresholds, accept key and any settings row are provisional/unruled;
   the #339 one-owner priority API remains open.
-- **Layout mismatch:** TSF default `sin3-p2` is unserved; measurement configures `sin3-p2-basic`;
-  adding `sin3-p2` data is PREREQ-sin3-p2-data; do not change the cross-frontend default silently.
-  Product state: FE24 suggestions are absent on an unmodified TSF default `sin3-p2` until the user picks
-  `sin3-p2-basic` or the data task lands.
+- **Layout coverage:** the committed artifact serves both physical `sin3-p2` (TSF default) and
+  `sin3-p2-basic`, plus on-screen `dubeolsik`; `PREREQ-sin3-p2-data` is resolved. Measurement may
+  still name `sin3-p2-basic` explicitly for comparability; do not change the cross-frontend default
+  silently. Product state: an unmodified TSF install has FE24 candidate data for its default
+  `sin3-p2` layout (display defaults unchanged; #308 open).
 - **Ring capacity/sink and #468 ingest:** 512 slots overflow in minutes at ~95 % suggestion rate;
   bounded session used for #461, shared #428/#464 (PREREQ-ring-cadence) owns ring size/sink/sampling;
   the shared #468 ingest sink/personal-state provider contracts are merged in master #474

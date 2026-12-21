@@ -1,7 +1,9 @@
 # DESIGN-CANDIDATE-MODEL — shared engine candidate model for completion and typo correction
 
-Status: **design proposal for #456, revised 2026-12-20 after design validation; no
-implementation.** It designs the engine side of FE24 (`docs/SPEC-FRONTEND.md`: one
+Status: **design proposal for #456, revised 2026-12-20 after design validation;
+implementation landed on #456 and the derived candidate artifact is committed
+under `libhunmin/data/candidate/` (provenance, counts, sizes and verification:
+`docs/IMPLEMENTATION-456.md`).** It designs the engine side of FE24 (`docs/SPEC-FRONTEND.md`: one
 candidate model for word completion and typo correction, presented by every frontend)
 and its Android on-screen application KP27 (`docs/SPEC-ANDROID-KEYPAD.md`). The
 measurement record is `docs/CANDIDATE-MODEL.md` (Rounds 1–5 and prior art); figures
@@ -9,8 +11,9 @@ quoted here are `engine-measured` on this PC unless marked otherwise, and device
 latency and phone memory stay `unverifiable-here` (`[device]` pending). Evidence grades
 follow `docs/MODES-MEASUREMENT.md` §5 rule 7.
 
-It serves two surface/layout pairs first: the physical keyboard with primary layout
-`sin3-p2-basic`, and the on-screen keypad with `dubeolsik` (KP17's on-screen layout).
+It serves the physical keyboard with primary layouts `sin3-p2-basic` and `sin3-p2`
+(the maintainer's daily layout; added by `PREREQ-sin3-p2-data` in the committed
+artifact), and the on-screen keypad with `dubeolsik` (KP17's on-screen layout).
 Another layout becomes available by adding data, never code. It does **not** decide the
 show/select policy (#308), FE25 record storage/writer (#428), any personalisation
 algorithm, or English completion. FE2 (one key rule in the engine), FE3 (no frontend
@@ -382,7 +385,11 @@ here the aggregate word/frequency/context counts and the candidate data artifact
 built from them — may be distributed. Only raw original AI Hub data/corpora must
 not be redistributed, committed or packaged. **This resolves the AI Hub part of the
 B11 licence/AI-Hub provenance gate that previously blocked committing, installing or
-packaging `libhunmin/data/candidate/`.** Other conditions remain:
+packaging `libhunmin/data/candidate/`.** The derived artifact is committed under
+`libhunmin/data/candidate/` (2026-12-21); its source input/hash, source split,
+source attribution/terms, layout hashes, counts, sizes and served layouts
+(`physical:sin3-p2`, `physical:sin3-p2-basic`, `onscreen:dubeolsik`) are recorded
+in `docs/IMPLEMENTATION-456.md`. Other conditions remain:
 
 - the artifact is isolated in `libhunmin/data/candidate/` with its own `LICENSE.md`
   and `meta.json` (FE14), separate from LGPL data, recording attribution and terms
@@ -402,24 +409,24 @@ packaging `libhunmin/data/candidate/`.** Other conditions remain:
 ### 4.2 Artifact shape
 
 One shared word/frequency/context store plus one key index per layout, so words and
-context counts are not duplicated between `sin3-p2-basic` and `dubeolsik`:
+context counts are not duplicated between layouts:
 
-| file (under `libhunmin/data/candidate/`, terms/provenance per §4.1) | content | size driver (measured/planned) |
+| file (under `libhunmin/data/candidate/`, terms/provenance per §4.1) | content | size driver (measured in `docs/IMPLEMENTATION-456.md`) |
 |---|---|---|
-| `lexicon.bin` | header (magic/version/counts); 214,493 word forms as UTF-8 (NFC; engine converts to conjoining-jamo output); uint32 frequency per word; compact sparse M1 word bigram/trigram counts keyed by word id | word text ~2.5 MB, frequencies <1 MB, context a few MB packed (Round-4 JSON 15.8 MB; actual sparse size must be measured and recorded before packaging) |
-| `keys-<layout>.bin` | per served layout (`sin3-p2-basic`, `dubeolsik` initially): sorted canonical token bytes, offsets, word ids; precomputed short-prefix top lists | key bytes ~2.1 MB/layout; offsets/ids and top lists a few MB |
-| `error-<surface>-<layout>.json` | error model of §5, initially `physical-sin3-p2-basic` and `onscreen-dubeolsik` | kilobytes |
-| `ranking.json` | profiles keyed by `(surface, layout, kind)`: weights, guards, candidate bounds, margin and context params (§6 as data); each served layout has both kinds in its profile | kilobytes |
+| `lexicon.bin` | header (magic/version/counts); UTF-8 NFC Hangul word forms (engine converts to conjoining-jamo output); uint32 frequency per word; compact sparse M1 word bigram/trigram counts keyed by word id | word text, frequencies and sparse context packed |
+| `keys-<layout>.bin` | per served layout (`sin3-p2`, `sin3-p2-basic`, `dubeolsik`): sorted canonical token bytes, offsets, word ids; precomputed short-prefix top lists | key bytes plus offsets/ids and top lists |
+| `error-<surface>-<layout>.json` | error model of §5 for `physical-sin3-p2`, `physical-sin3-p2-basic` and `onscreen-dubeolsik` | kilobytes |
+| `ranking.json` | profiles keyed by `(surface, layout, kind)`: weights, guards, candidate bounds, margin and context params (§6 as data); each served layout has both kinds in its profile; non-direct correction seeds carry builder-written `seed_provenance` | kilobytes |
 | `meta.json`, `LICENSE.md` | provenance, generator, input hashes/URLs, method, counts (incl. rejected words and artifact sizes), exclusions, split identity, what the artifact does not represent; licence/attribution | required by `tools/doctor.py` |
 
 Binary packing is chosen for load time and device memory; a JSON/JSONL lexicon would
 be larger and slower at every context creation. File names and magic/version are the
-schema; a generator (`tools/build-candidate-lexicon.py` or an extension of the
-existing lexicon builder) writes deterministically, verifies every key sequence
-through the engine, and writes `meta.json` itself (an artefact without retrievable
-provenance is not evidence). Planned sizes are estimates until the generated artifact
-is measured; Android asset inclusion and any pruned subset follow the attribution and
-terms requirements of §4.1 and are measured when the artifact is built.
+schema; a generator (`tools/build-candidate-lexicon.py`) writes deterministically,
+verifies every key sequence through the engine, and writes `meta.json` itself (an
+artefact without retrievable provenance is not evidence). Measured file sizes and
+entry counts are recorded once in `docs/IMPLEMENTATION-456.md`; Android asset
+inclusion and any pruned subset follow the attribution and terms requirements of
+§4.1.
 
 ### 4.3 Stored organisation and checks
 
@@ -731,16 +738,15 @@ records the shipped artifact's measured sizes.
    data may be used for non-profit research/development and derivative works (the
    aggregate counts and candidate data artifact) may be distributed; only raw
    originals must not. Committing, installing and packaging a derived
-   `libhunmin/data/candidate/` artifact with attribution is therefore allowed, but
-   the artifact is not yet built or committed. Still required when it is built:
-   record attribution and terms for every source in `LICENSE.md`/`meta.json`
-   (CC-BY-SA/KOGL/CC-BY attribution and ShareAlike isolation; the recorded caveats —
-   no notice in `kfreq.zip`, and the licence ruling on weights derived from
-   CC-BY-SA sources — stay open as `unverifiable-here`), keep raw
-   corpora/sentences/per-source token lists/personal text out of the repository and
-   packages, and decide the full 214k-entry artifact and context table versus a
-   pruned/Android subset from measured sizes. Public evaluation equality rules are
-   unchanged.
+   `libhunmin/data/candidate/` artifact with attribution is therefore allowed.
+   The derived artifact is committed under `libhunmin/data/candidate/` (2026-12-21);
+   its provenance, attribution/terms, counts, sizes and verification are in
+   `docs/IMPLEMENTATION-456.md`. Raw corpora/sentences/per-source token lists/
+   personal text stay outside the repository and packages; deciding the full
+   committed artifact versus any pruned/Android subset from measured sizes remains
+   open, as do the recorded source caveats (`kfreq.zip` notice and the licence
+   ruling on weights derived from CC-BY-SA sources, `unverifiable-here`). Public
+   evaluation equality rules are unchanged.
 3. **Boundary-inserted shapes (ㅠ→space, ㅂ→1):** live recovery is not designed or
    promised because the layer treats space/digit as a boundary; a live path needs a
    ruling on FE2/FE4/FE5/FE18 semantics (pre-boundary interception or an undo/

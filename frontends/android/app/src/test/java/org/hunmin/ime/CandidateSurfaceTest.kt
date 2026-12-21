@@ -34,7 +34,9 @@ class CandidateSurfaceTest {
         assumeTrue("host JNI shim missing at $shim", File(shim!!).isFile)
         assumeTrue("data dir missing $dataDir", dataDir.isDirectory)
         assumeTrue("fixture missing $fixtureRoot", fixtureRoot.isDirectory)
-        ctx = HunminNativeBridge.nativeCtxNewWithExtra(dataDir.absolutePath, fixtureRoot.absolutePath)
+        // Fixture first so the committed libhunmin/data/candidate artifact
+        // cannot shadow the synthetic candidate fixture this test pins.
+        ctx = HunminNativeBridge.nativeCtxNewWithExtra(fixtureRoot.absolutePath, dataDir.absolutePath)
         assertTrue("ctx with fixture root", ctx != 0L)
     }
 
@@ -318,16 +320,26 @@ class CandidateSurfaceTest {
 
     @Test
     fun missingDataBackspaceSuspendAndOptionsFailClosed() {
-        // missing candidate data (shipped root only) -> prepare false, refresh 0
-        val noCand = HunminNativeBridge.nativeCtxNew(dataDir.absolutePath)
-        assertTrue(noCand != 0L)
-        val adapter = HunminAdapter(noCand, "dubeolsik", "us-qwerty", "word", candidateSurface = true)
-        assertFalse(adapter.prepareContextCandidates("onscreen", "dubeolsik"))
-        adapter.onKey(key('r'), 0, RecordingInputConnection())
-        assertEquals(0, adapter.candidateRefresh())
-        assertEquals(0, adapter.candidateCount())
-        adapter.close()
-        HunminNativeBridge.nativeCtxFree(noCand)
+        // Missing candidate data: libhunmin/data now carries the committed
+        // artifact, so stage a layouts+compose root without candidate/.
+        val bare = File(System.getProperty("java.io.tmpdir"), "hunmin-nocand-${System.nanoTime()}")
+        try {
+            bare.mkdirs()
+            for (sub in listOf("layouts", "compose")) {
+                File(dataDir, sub).copyRecursively(File(bare, sub), overwrite = true)
+            }
+            val noCand = HunminNativeBridge.nativeCtxNew(bare.absolutePath)
+            assertTrue(noCand != 0L)
+            val adapter = HunminAdapter(noCand, "dubeolsik", "us-qwerty", "word", candidateSurface = true)
+            assertFalse(adapter.prepareContextCandidates("onscreen", "dubeolsik"))
+            adapter.onKey(key('r'), 0, RecordingInputConnection())
+            assertEquals(0, adapter.candidateRefresh())
+            assertEquals(0, adapter.candidateCount())
+            adapter.close()
+            HunminNativeBridge.nativeCtxFree(noCand)
+        } finally {
+            bare.deleteRecursively()
+        }
 
         // backspace makes the key log unreliable; suspend clears; context clear works
         val a = HunminAdapter(ctx, "dubeolsik", "us-qwerty", "word", candidateSurface = true)

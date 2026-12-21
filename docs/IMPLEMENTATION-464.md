@@ -316,8 +316,9 @@ changed. No public or personal corpus is committed.
 - The actual public held-out reproduction run with external documented data
   and expected files (no public profile is equality-eligible from committed
   data without it; the AI Hub part of the B11 licence/provenance ruling was
-  resolved 2026-12-21, `docs/DESIGN-CANDIDATE-MODEL.md` §4.1, and the derived
-  candidate artifact is not yet built or committed).
+  resolved 2026-12-21, `docs/DESIGN-CANDIDATE-MODEL.md` §4.1; the derived
+  candidate artifact was built and committed later, recorded in
+  `docs/IMPLEMENTATION-456.md`).
 - Real live TSF installed-build, Android emulator/phone and fcitx5/IBus
   reports (`[person]`/`[device]`); only the synthetic TSF-shaped/Android-shaped
   ring path is asserted by ctest.

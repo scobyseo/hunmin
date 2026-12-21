@@ -47,9 +47,26 @@ object HunminDataInstaller {
      * excludes it from the asset sync (size, and its CC-BY-SA terms are kept in
      * their own directory), so naming it here would make `complete()` fail
      * forever and re-extract the tables on every process start.
+     *
+     * `candidate` (FE24 candidate model, #456) is optional: it is extracted
+     * only when `assets/data/candidate` exists. The committed derived artifact
+     * carries `.bin` files plus `.json` and `LICENSE.md`/`meta.json`
+     * attribution, so its extraction copies every file; stale extracted
+     * candidate files are removed when the asset is absent. `complete()` keeps
+     * requiring only DATA_SUBDIRS.
      */
     internal val DATA_SUBDIRS =
         listOf("layouts", "compose", "hanja", "idioms", "modes")
+    internal val OPTIONAL_DATA_SUBDIRS = listOf("candidate")
+    internal val ALL_DATA_SUBDIRS = DATA_SUBDIRS + OPTIONAL_DATA_SUBDIRS
+
+    /**
+     * Asset names extracted for [subdir]. Required data dirs carry JSON tables;
+     * the optional candidate dir also carries binary indexes and terms files.
+     */
+    internal fun extractableFiles(subdir: String, names: List<String>): List<String> =
+        if (subdir == "candidate") names.filter { !it.endsWith("/") }
+        else names.filter { it.endsWith(".json") }
 
     /**
      * Where the tables live inside the APK.
@@ -105,8 +122,38 @@ object HunminDataInstaller {
                 Log.e(TAG, "cannot create $dir")
                 return null
             }
-            for (name in files) {
-                if (!name.endsWith(".json")) continue
+            for (name in extractableFiles(sub, files)) {
+                try {
+                    context.assets.open("$ASSET_ROOT/$sub/$name").use { input ->
+                        File(dir, name).outputStream().use { output ->
+                            input.copyTo(output)
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "cannot extract $sub/$name", e)
+                    return null
+                }
+            }
+        }
+
+        for (sub in OPTIONAL_DATA_SUBDIRS) {
+            val files = try {
+                context.assets.list("$ASSET_ROOT/$sub")?.toList().orEmpty()
+            } catch (e: Exception) {
+                Log.e(TAG, "cannot list assets under $ASSET_ROOT/$sub", e)
+                return null
+            }
+            val dir = File(target, sub)
+            if (files.isEmpty()) {
+                // Optional asset absent: drop any stale extracted candidate tree.
+                dir.deleteRecursively()
+                continue
+            }
+            if (!dir.mkdirs()) {
+                Log.e(TAG, "cannot create $dir")
+                return null
+            }
+            for (name in extractableFiles(sub, files)) {
                 try {
                     context.assets.open("$ASSET_ROOT/$sub/$name").use { input ->
                         File(dir, name).outputStream().use { output ->
@@ -140,7 +187,7 @@ object HunminDataInstaller {
      */
     private fun digest(context: Context): String {
         val md = MessageDigest.getInstance("SHA-256")
-        for (sub in DATA_SUBDIRS) {
+        for (sub in ALL_DATA_SUBDIRS) {
             val names = context.assets.list("$ASSET_ROOT/$sub")?.sorted().orEmpty()
             for (name in names) {
                 md.update("$sub/$name:".toByteArray())

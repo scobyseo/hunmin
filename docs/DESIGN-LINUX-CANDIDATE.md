@@ -425,17 +425,17 @@ ingest complete.
 
 The AI Hub part of B11 is resolved by the maintainer ruling of 2026-12-21
 (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1): with source attribution, derived candidate data may be
-committed, installed and packaged, while raw originals must not be redistributed; the artifact
-itself is not yet built or committed. When present, `libhunmin/data/candidate/` carries its own
-`LICENSE.md`/`meta.json` attribution and terms (FE14 travel with the data); no raw corpora,
+committed, installed and packaged, while raw originals must not be redistributed. The derived
+artifact is committed under `libhunmin/data/candidate/` (`docs/IMPLEMENTATION-456.md`) and carries
+its own `LICENSE.md`/`meta.json` attribution and terms (FE14 travel with the data); no raw corpora,
 sentences or personal text enter the repository or packages. Frontends embed no
 data/parser/path/per-layout branch (FE12); engine searches `hm_data_dirs` (`HUNMIN_DATA_PATH`
 colon-separated plus installed data dir) for `candidate/` and layout/surface files. Tests/live probes use synthetic fixture
 `libhunmin/tests/fixtures/candidate` as a second data dir or an out-of-tree dir via `HUNMIN_DATA_PATH`.
 Missing/malformed/newer data => `prepare=0`, `refresh=0`, no window/record; typing/Hanja/FE21/FE23
-unchanged; absent state cached (no per-key retry/log spam). Shipped default `sin3-p2` and physical
-`dubeolsik` are unserved until data exists; `sin3-p2-basic` is the served physical layout and must be
-stated in tests/measurements.
+unchanged; absent state cached (no per-key retry/log spam). The committed artifact serves physical
+`sin3-p2` and `sin3-p2-basic` (plus on-screen `dubeolsik`); physical `dubeolsik` remains unserved and
+must fail closed.
 
 ## 7. Tests, verification and live measurement
 
@@ -539,10 +539,10 @@ ctest --test-dir build-462 -j12 \
    maintainer's ruling.
 3. **B11 licence/AI-Hub (AI Hub part resolved 2026-12-21):** the maintainer ruling
    (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1) permits derived candidate data to ship with source
-   attribution and forbids redistributing raw originals; the artifact itself is not yet built or
-   committed, so real-data latency/acceptance and installed defaults wait and fixture/out-of-tree
-   probes prove wiring only. Other source attribution/terms travel in the artifact's
-   `LICENSE.md`/`meta.json`.
+   attribution and forbids redistributing raw originals; the derived artifact is committed under
+   `libhunmin/data/candidate/` (`docs/IMPLEMENTATION-456.md`), so real-data latency/acceptance and
+   installed defaults remain open measurements (fixture/out-of-tree probes prove wiring only).
+   Source attribution/terms travel in the artifact's `LICENSE.md`/`meta.json`.
 4. **Named cross-task items:** merged #467/#473 provides CORE-1 accessors, delete-all fix, NF-1 hash
    contract, OMISSION-END/insertion schema and TSF #461; the branch carries the one-line
    `hm_cand_on_reset` suspended-clear fix on top of master (needs core-owner merge/confirmation).

@@ -1,0 +1,142 @@
+{
+ "what": "FE24 shared candidate-model lexicon, per-layout key indexes, error models and ranking profiles",
+ "generator": "tools/build-candidate-lexicon.py",
+ "model_version": "candidate/1",
+ "source": {
+  "inputs": [
+   {
+    "path": "C:/Users/pc/hunmin-measurements/456-candidate-model-2026-12-20/sentences-train.jsonl",
+    "sha256": "a5b38dbad85284bb6d8cb30169b5274dfe60afb4a7f2d7e08826f8b1cfbd57d7",
+    "format": "jsonl sentences"
+   }
+  ],
+  "layout_hashes": {
+   "dubeolsik": "284c082e7357f5f213102189fdf431f8a537ee0d63671900406f7ecad8df14ca",
+   "sin3-p2": "6734411d0c601bcaba089e7591688458ad56a0d7734266a8d619646f5d9c56eb",
+   "sin3-p2-basic": "32a335fcdc616767312764435a8820a28cbc24254bf82c01ca76a805e60094dc"
+  },
+  "public_data_only": true,
+  "personal_text_read": false,
+  "source_note": "round-6 public training split seed 451 proportion 0.2 (document-level; held-out documents excluded); sentences-train.jsonl 36694 public sentences: kowiki-sentences 12000, aihub-sentences 12000, tldr-ko 12000, kowiki-intros 694; public data only, no personal text, raw sentences not included"
+ },
+ "method": {
+  "key_sequences": "tools/jamo-keytable.py slot table probed from layout data and hunmin-sim; canonical token bytes (base id + 0x80 shift) with deterministic preference; every sequence replay-verified with hunmin-sim --batch",
+  "context": "M1 word bigram/trigram counts over consecutive Hangul word runs of the sentence input (absolute discounting D=0.75 at runtime)",
+  "error_model": "explicit symmetric key-pair rows derived from the surface geometry; rare keys = lowest ceil(25%) by training-split key frequency; boundary shapes evaluation-only live:false",
+  "ranking": "profiles keyed by (surface, layout, kind); initial weights from DESIGN-CANDIDATE-MODEL.md §6.1; layouts without a measured seed record seed_provenance",
+  "deterministic": true,
+  "correction_seed_provenance": {
+   "sin3-p2": {
+    "status": "provisional-inherited",
+    "inherited_from": "sin3-p2-basic",
+    "basis": "sin3-p2 and sin3-p2-basic canonical key sequences are identical for all 86942 lexicon entries (builder comparison); no key-map difference was observed",
+    "note": "Round-4 D_combined raw coefficients measured on sin3-p2-basic physical; inherited provisionally for sin3-p2 live trial, not freshly measured on sin3-p2"
+   }
+  }
+ },
+ "counts": {
+  "words": 86942,
+  "rejected_words": 0,
+  "bigram_contexts": 80561,
+  "trigram_contexts": 254257,
+  "by_layout": {
+   "dubeolsik": {
+    "entries": 86942,
+    "rejected": 0
+   },
+   "sin3-p2": {
+    "entries": 86942,
+    "rejected": 0
+   },
+   "sin3-p2-basic": {
+    "entries": 86942,
+    "rejected": 0
+   }
+  },
+  "error_models": {
+   "physical:sin3-p2": {
+    "rows": 120,
+    "alphabet": 29,
+    "rare_keys": 8
+   },
+   "physical:sin3-p2-basic": {
+    "rows": 120,
+    "alphabet": 29,
+    "rare_keys": 8
+   },
+   "onscreen:dubeolsik": {
+    "rows": 112,
+    "alphabet": 33,
+    "rare_keys": 9
+   }
+  }
+ },
+ "licence": {
+  "terms": "# Source attribution and terms for the committed FE24 candidate data artifact (#456)\n\nThis artifact is derived aggregate/candidate data built from the public training\nsplit of the round-6 document split (split seed 451, held-out proportion 0.2,\ndocument-level split). The input is the public training sentence file\n`sentences-train.jsonl` (36,694 sentences): kowiki-sentences 12,000,\naihub-sentences 12,000, tldr-ko 12,000, kowiki-intros 694. No held-out document\nand no personal text, mail, log or private vocabulary was read or included.\nOnly derived word frequencies, word-context counts, canonical key sequences,\nerror-model tables and ranking profiles are included; raw sentences and source\ncorpora are not included in this artifact or repository.\n\n## Sources and attribution\n\n- Korean Wikipedia (`kowiki-sentences`, 12,000 sentences; `kowiki-intros`, 694\n  sentences): Korean Wikipedia (ko.wikipedia.org) contributor text, CC BY-SA 4.0\n  and GNU Free Documentation License (GFDL) as stated by Wikipedia. Attribution:\n  Korean Wikipedia contributors. Derived data is isolated in\n  `libhunmin/data/candidate/` under its own LICENSE.md; the CC BY-SA/GFDL terms\n  apply to this derived candidate data and not to the rest of libhunmin's LGPL\n  data.\n- AI Hub (`aihub-sentences`, 12,000 sentences): AI Hub usage policy\n  https://aihub.or.kr/intrcn/guid/usagepolicy.do?currMenu=151&topMenu=105 .\n  Maintainer ruling of 2026-12-21 (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1):\n  with source attribution, AI Hub data may be used for non-profit research and\n  development, and derivative works made from it (aggregate counts and\n  candidate data) may be distributed; raw original AI Hub data/corpora must not\n  be redistributed, committed or packaged. Attribution: AI Hub (Korean language\n  corpus, 웹데이터 기반 한국어 말뭉치).\n- tldr-ko (`tldr-ko`, 12,000 sentences): tldr-pages contributors, CC BY 4.0.\n  Attribution: tldr-pages contributors (tldr-ko).\n\n## Terms and provenance\n\n- Source split identity: round-6 document split, seed 451, proportion 0.2;\n  held-out documents excluded from training. The source sentence file path and\n  SHA-256 are recorded in meta.json `source.inputs`, layout file hashes in\n  `source.layout_hashes`, and the split/source counts in `source.source_note`.\n- Personal data: public sources only; no personal text was read\n  (`source.public_data_only: true`, `source.personal_text_read: false`).\n- Redistribution: this derived artifact is redistributable with the source\n  attribution and terms above; raw source\n  sentences/corpora are not redistributed and must not be committed.",
+  "redistributable": true,
+  "gate": "DESIGN-CANDIDATE-MODEL.md §4.1 (maintainer ruling 2026-12-21): derived candidate data may be committed, installed and packaged with source attribution; raw original AI Hub data/corpora must not be redistributed"
+ },
+ "verification": {
+  "replay_verified": true,
+  "mismatches": 0,
+  "checked_words_by_layout": {
+   "dubeolsik": 86942,
+   "sin3-p2": 86942,
+   "sin3-p2-basic": 86942
+  }
+ },
+ "artifacts": [
+  {
+   "name": "LICENSE.md",
+   "bytes": 3512,
+   "sha256": "5cfae0213c6b8d41cc0788a9720f03d9c03913986e8c9b890ff2a76ad889d607"
+  },
+  {
+   "name": "error-onscreen-dubeolsik.json",
+   "bytes": 11608,
+   "sha256": "833e2f615afb01fe2ceea954366e01977de96934d1925aa0a8f8d8bce285196c"
+  },
+  {
+   "name": "error-physical-sin3-p2-basic.json",
+   "bytes": 11648,
+   "sha256": "cd76b884bdd0672d3815e0ec372c779ced6bfe3025245057c0b295a97c08a6ff"
+  },
+  {
+   "name": "error-physical-sin3-p2.json",
+   "bytes": 11642,
+   "sha256": "64388af8921cb18c78cd2ba9408d2498ea7aac30cf5e84e4ddb09dce70a171e9"
+  },
+  {
+   "name": "keys-dubeolsik.bin",
+   "bytes": 1336152,
+   "sha256": "3956b662a7268904890c2357a6ee85fcc08e7169861bb9bc6d7a795be7be487f"
+  },
+  {
+   "name": "keys-sin3-p2-basic.bin",
+   "bytes": 1338896,
+   "sha256": "3143dd5d2e480acef638604adfd5c917ad166c0df0fe23273a37853d1de817ba"
+  },
+  {
+   "name": "keys-sin3-p2.bin",
+   "bytes": 1338890,
+   "sha256": "f2e67bfea81846398f80660d57cde0680a62c7ca79f796776b27126c094e4236"
+  },
+  {
+   "name": "lexicon.bin",
+   "bytes": 11359178,
+   "sha256": "d87c6d46b017434ccead304043710391010304e4afcc876ce92e5ce8604b3332"
+  },
+  {
+   "name": "ranking.json",
+   "bytes": 4135,
+   "sha256": "e4d31ba011a58eb73f7d6efdfde957b7036bd7a62264f945e11234d2dd5569a0"
+  }
+ ],
+ "does_not_represent": [
+  "a redistribution right for raw source corpora (raw originals stay out of the repository and packages)",
+  "the maintainer's personal vocabulary or typing-error rates",
+  "device latency or memory ([device] pending, #463/#464)",
+  "a complete shipped lexicon when built from a fixture or subset",
+  "English completion"
+ ]
+}

@@ -26,7 +26,7 @@ not worked around in Kotlin.
 | FE25 writer | extend `OfferRecordIntegration` with a FIFO executor contract: `offerRound` returns a `RoundHandle` synchronously, all settlement/reset/toggle commands carry service-captured µs event times and target the handle; shared writer timestamped API is a named #467/#428 prerequisite; machine mapping §5.2; opt-in/reset UI flag-only | returning a writer `seq` synchronously would put file I/O on the key path; letting the writer call `nowMs()` on a worker mis-times `dt` and races reset/toggle |
 | tap boundary | a candidate tap's `commitText` **is** the word boundary: enqueue `select(handle, tapUs)` then `roundBoundary(handle, null, tapUs)` (`kept`); a later Backspace is an ordinary edit, not `backspace-undone` | deferring settlement until an unrelated later boundary records `kept` late and mislabels Backspace on committed text as undo |
 | press record | additive optional numeric `dur_ms`, `pointers` (max over gesture), `pid`, `pressure`, `size` on `ui: press`; additive `ui: candidate` action record with no text; intended labels stay in FE25 | an intended-key field or copying FE25 fields into `ui.trace` creates a second home; no raw text is added |
-| candidate data | derived `candidate/**` may be packaged in an APK (debug or release) when a committed artifact carries its `LICENSE.md`/`meta.json` attribution and terms (maintainer ruling 2026-12-21, `docs/DESIGN-CANDIDATE-MODEL.md` §4.1); until that artifact is built and committed no APK carries candidate data; synthetic fixture for tests and `run-as` sideload into an app-private out-of-tree dir for device work | raw original AI Hub data/corpora may not be redistributed; derived counts and the candidate artifact may, with source attribution; see §7 |
+| candidate data | derived `candidate/**` may be packaged in an APK (debug or release) when a committed artifact carries its `LICENSE.md`/`meta.json` attribution and terms (maintainer ruling 2026-12-21, `docs/DESIGN-CANDIDATE-MODEL.md` §4.1); the artifact is committed (`docs/IMPLEMENTATION-456.md`) and packaged; synthetic fixture for tests and `run-as` sideload into an app-private out-of-tree dir for device work | raw original AI Hub data/corpora may not be redistributed; derived counts and the candidate artifact may, with source attribution; see §7 |
 
 ## 2. Candidate surface, placement and window behaviour (#285, #429)
 
@@ -477,14 +477,14 @@ measured that intended-key labels are absent. Decision for #463:
 
 The engine loads candidate data lazily through `hm_data_dirs` from
 `<dataDir>/candidate/{lexicon.bin, keys-dubeolsik.bin, error-onscreen-dubeolsik.json,
-ranking.json, meta.json, LICENSE.md}`. `libhunmin/data/candidate/` is absent until the
-derived artifact is built and committed; the AI Hub part of B11 is resolved by the
-maintainer ruling of 2026-12-21 (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1: with source
-attribution AI Hub data may be used for non-profit research/development and derivative
-works may be distributed, while raw originals must not). `frontends/android/app/build.gradle.kts`
-no longer excludes `candidate/**` from the asset sync, and CMake install includes it when
-present; with the artifact absent the asset sync stages no candidate files and the
-candidate surface stays disabled.
+ranking.json, meta.json, LICENSE.md}`. `libhunmin/data/candidate/` is now committed (`docs/IMPLEMENTATION-456.md`); the
+AI Hub part of B11 is resolved by the maintainer ruling of 2026-12-21
+(`docs/DESIGN-CANDIDATE-MODEL.md` §4.1: with source attribution AI Hub data may be
+used for non-profit research/development and derivative works may be distributed,
+while raw originals must not). `frontends/android/app/build.gradle.kts` includes
+`candidate/**` in the asset sync, and CMake install includes it; if an out-of-tree
+build lacks the artifact the asset sync stages no candidate files and the candidate
+surface stays disabled.
 
 - **Candidate assets when present (B7, refined 2026-12-21):** remove the rev-1
   `-PhunminCandidateAssetsDir` Gradle property; asset sync comes only from
@@ -518,11 +518,11 @@ candidate surface stays disabled.
   `assets/data/candidate` exists, copy all files (`.bin`, `.json`, `LICENSE.md`,
   `meta.json`), not only `*.json`; include the optional candidate names in `digest()`;
   remove stale extracted candidate files when the asset is absent; keep `complete()` keyed
-  to the required existing subdirs. The artifact itself is not yet built or committed
-  (next task); when it is, commit it under `libhunmin/data/candidate/` with
-  `LICENSE.md`/`meta.json` attribution, apply the installer rule, confirm
-  `tools/doctor.py` `check_candidate`/`candidate-fixture-check`, and record APK
-  size/memory cost (FE14 terms travel with the data).
+  to the required existing subdirs. The derived artifact is committed under
+  `libhunmin/data/candidate/` with its `LICENSE.md`/`meta.json` attribution
+  (`docs/IMPLEMENTATION-456.md`); the installer rule and its unit test are applied,
+  and `tools/doctor.py` `check_candidate`/`candidate-fixture-check` validate the
+  committed artifact. APK size/memory cost remains `[device]` pending.
 
 ## 8. Verification, measurement and what remains open
 
@@ -598,8 +598,8 @@ host where ctest shell registrations die at spawn; keep `builds-android` green. 
 supplied prompt text: natural usage only; reports print counts, keys and latency
 quantiles, never typed text.
 
-- **Emulator E2E:** ordinary debug APK (candidate artifact not committed yet); `adb shell run-as` pushes the
-  synthetic fixture into `filesDir/hunmin-candidate/candidate`; type a fixture word,
+- **Emulator E2E:** ordinary debug APK (the committed candidate artifact is packaged); `adb shell run-as` pushes the
+  synthetic fixture into `filesDir/hunmin-candidate/candidate`; type the fixture word,
   assert the chip in the platform hierarchy and `org.hunmin.ime:id/candidate:<engineIndex>`,
   tap it and assert the candidate text in the testeditor (hierarchy, not logs); rotate
   portrait→landscape→portrait and assert strip geometry/keypad height; open Hanja and
@@ -688,10 +688,9 @@ implementation or the stated approach is not implementable):**
    maintainer ruling of 2026-12-21 (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1): with source
    attribution, AI Hub data may be used for non-profit research/development and
    derivative candidate data may be distributed; raw originals must not. The artifact
-   itself is not yet built or committed, and source attribution/terms (including
-   CC-BY-SA/KOGL/CC-BY conditions) must be recorded in its `LICENSE.md`/`meta.json`
-   when built; sideload and synthetic-fixture paths remain development/test routes
-   until then.
+   is committed under `libhunmin/data/candidate/` (`docs/IMPLEMENTATION-456.md`) with
+   source attribution/terms in its `LICENSE.md`/`meta.json`; sideload and
+   synthetic-fixture paths remain development/test routes.
 10. **Device latency/memory and live report:** `[device]`/`[person]` pending (§8.2); no
     budget is claimed until the `hunmin-e2e` and Samsung SM-F971N measurements exist.
 
@@ -780,10 +779,11 @@ requirement or ruling.
   composition per FE23), so the rotation check types the fixture word again and
   asserts the landscape strip/keypad geometry; the chip is not assumed to
   survive a session restart.
-- **Still pending/gated.** Candidate data remains unshipped because the derived
-  artifact is not yet built or committed (AI Hub part of B11 resolved 2026-12-21;
-  debug/emulator work uses the synthetic fixture sideload via the optional second
-  context root);
+- **Still pending/gated.** The derived candidate artifact is committed and packaged
+  (AI Hub part of B11 resolved 2026-12-21; `docs/IMPLEMENTATION-456.md`); device
+  latency/memory and APK size measurements remain `[device]` pending; debug/emulator
+  work can still use the synthetic fixture sideload via the optional second context
+  root;
   #308 show/select defaults are provisional options; #285/#429 placement stays
   provisional; the FE25 ingest-sink follow-up is #468; E2 Hanja hide/resume
   remains pending because on-screen composition lives in `touchEngine` while

@@ -1,0 +1,880 @@
+{
+ "schema": "hunmin.candidate-error/1",
+ "version": 1,
+ "identity": {
+  "surface": "physical",
+  "layout": "sin3-p2",
+  "model_version": "candidate/1",
+  "threshold": 1.0,
+  "normaliser": 1.25
+ },
+ "geometry": {
+  "source": "US-QWERTY key-centre distance extended to punctuation rows, / 1.25",
+  "threshold": 1.0,
+  "normaliser": 1.25
+ },
+ "alphabet": [
+  "'",
+  "/",
+  ";",
+  "a",
+  "b",
+  "c",
+  "d",
+  "e",
+  "f",
+  "g",
+  "h",
+  "i",
+  "j",
+  "k",
+  "l",
+  "m",
+  "n",
+  "o",
+  "p",
+  "q",
+  "r",
+  "s",
+  "t",
+  "u",
+  "v",
+  "w",
+  "x",
+  "y",
+  "z"
+ ],
+ "error_classes": {
+  "substitution": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0
+  },
+  "transposition": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0
+  },
+  "omission": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0
+  },
+  "doubling": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0
+  },
+  "rare_key_recall": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0
+  },
+  "boundary_literal": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0,
+   "live": false
+  }
+ },
+ "rare_key_recall": {
+  "definition": "lowest ceil(0.25 * 29) = 8 keys by training-split key frequency (ties by token spelling)",
+  "total_key_occurrences": 2934588,
+  "counts": {
+   "'": 31197,
+   "/": 57770,
+   ";": 56539,
+   "a": 121435,
+   "b": 78626,
+   "c": 119409,
+   "d": 228570,
+   "e": 83832,
+   "f": 248953,
+   "g": 140997,
+   "h": 52054,
+   "i": 73166,
+   "j": 256148,
+   "k": 132827,
+   "l": 111085,
+   "m": 92378,
+   "n": 117563,
+   "o": 48794,
+   "p": 25305,
+   "q": 9350,
+   "r": 124891,
+   "s": 186135,
+   "t": 59534,
+   "u": 110239,
+   "v": 115477,
+   "w": 106830,
+   "x": 34840,
+   "y": 80404,
+   "z": 30240
+  },
+  "rare_quantile_n": 8,
+  "rare_keys": [
+   "q",
+   "p",
+   "z",
+   "'",
+   "x",
+   "o",
+   "h",
+   ";"
+  ],
+  "replacement_weights": {
+   "/": 0.021830736028725727,
+   "a": 0.04588913674308999,
+   "b": 0.029712020962343585,
+   "c": 0.04512353052543033,
+   "d": 0.08637443887979643,
+   "e": 0.03167931907149273,
+   "f": 0.09407698159181851,
+   "g": 0.05328143132840992,
+   "i": 0.02764873865808805,
+   "j": 0.09679590396894647,
+   "k": 0.050194065682664914,
+   "l": 0.041977969737770425,
+   "m": 0.034908771557237754,
+   "n": 0.044425944603515365,
+   "r": 0.047195126421388,
+   "s": 0.07033865415798621,
+   "t": 0.02249733492702367,
+   "u": 0.04165827434777039,
+   "v": 0.043637664953940815,
+   "w": 0.04037004552447238,
+   "y": 0.030383910328088338
+  },
+  "replacement_weights_role": "evaluation/profile data; the live score uses the class cost per DESIGN-CANDIDATE-MODEL.md §6.1",
+  "weighting": "frequency",
+  "canonical_token_spelling": "base id or base.shift"
+ },
+ "adjacency": [
+  {
+   "a": "'",
+   "b": "/",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "'",
+   "b": ";",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "/",
+   "b": "'",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "/",
+   "b": ";",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": ";",
+   "b": "'",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": ";",
+   "b": "/",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": ";",
+   "b": "l",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": ";",
+   "b": "p",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "a",
+   "b": "q",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "a",
+   "b": "s",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "a",
+   "b": "w",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "a",
+   "b": "z",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "b",
+   "b": "g",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "b",
+   "b": "h",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "b",
+   "b": "n",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "b",
+   "b": "v",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "c",
+   "b": "d",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "c",
+   "b": "f",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "c",
+   "b": "v",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "c",
+   "b": "x",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "d",
+   "b": "c",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "d",
+   "b": "e",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "d",
+   "b": "f",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "d",
+   "b": "r",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "d",
+   "b": "s",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "d",
+   "b": "x",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "e",
+   "b": "d",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "e",
+   "b": "r",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "e",
+   "b": "s",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "e",
+   "b": "w",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "f",
+   "b": "c",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "f",
+   "b": "d",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "f",
+   "b": "g",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "f",
+   "b": "r",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "f",
+   "b": "t",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "f",
+   "b": "v",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "g",
+   "b": "b",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "g",
+   "b": "f",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "g",
+   "b": "h",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "g",
+   "b": "t",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "g",
+   "b": "v",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "g",
+   "b": "y",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "h",
+   "b": "b",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "h",
+   "b": "g",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "h",
+   "b": "j",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "h",
+   "b": "n",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "h",
+   "b": "u",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "h",
+   "b": "y",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "i",
+   "b": "j",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "i",
+   "b": "k",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "i",
+   "b": "o",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "i",
+   "b": "u",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "j",
+   "b": "h",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "j",
+   "b": "i",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "j",
+   "b": "k",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "j",
+   "b": "m",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "j",
+   "b": "n",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "j",
+   "b": "u",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "k",
+   "b": "i",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "k",
+   "b": "j",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "k",
+   "b": "l",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "k",
+   "b": "m",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "k",
+   "b": "o",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "l",
+   "b": ";",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "l",
+   "b": "k",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "l",
+   "b": "o",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "l",
+   "b": "p",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "m",
+   "b": "j",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "m",
+   "b": "k",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "m",
+   "b": "n",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "n",
+   "b": "b",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "n",
+   "b": "h",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "n",
+   "b": "j",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "n",
+   "b": "m",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "o",
+   "b": "i",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "o",
+   "b": "k",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "o",
+   "b": "l",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "o",
+   "b": "p",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "p",
+   "b": ";",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "p",
+   "b": "l",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "p",
+   "b": "o",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "q",
+   "b": "a",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "q",
+   "b": "w",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "r",
+   "b": "d",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "r",
+   "b": "e",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "r",
+   "b": "f",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "r",
+   "b": "t",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "s",
+   "b": "a",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "s",
+   "b": "d",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "s",
+   "b": "e",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "s",
+   "b": "w",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "s",
+   "b": "x",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "s",
+   "b": "z",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "t",
+   "b": "f",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "t",
+   "b": "g",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "t",
+   "b": "r",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "t",
+   "b": "y",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "u",
+   "b": "h",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "u",
+   "b": "i",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "u",
+   "b": "j",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "u",
+   "b": "y",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "v",
+   "b": "b",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "v",
+   "b": "c",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "v",
+   "b": "f",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "v",
+   "b": "g",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "w",
+   "b": "a",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "w",
+   "b": "e",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "w",
+   "b": "q",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "w",
+   "b": "s",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "x",
+   "b": "c",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "x",
+   "b": "d",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "x",
+   "b": "s",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "x",
+   "b": "z",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "y",
+   "b": "g",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "y",
+   "b": "h",
+   "cost": 0.824621125,
+   "live": true
+  },
+  {
+   "a": "y",
+   "b": "t",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "y",
+   "b": "u",
+   "cost": 0.8,
+   "live": true
+  },
+  {
+   "a": "z",
+   "b": "a",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "z",
+   "b": "s",
+   "cost": 0.894427191,
+   "live": true
+  },
+  {
+   "a": "z",
+   "b": "x",
+   "cost": 0.8,
+   "live": true
+  }
+ ],
+ "evaluation_only": [],
+ "definition": {
+  "source": "round-6 public training split seed 451 proportion 0.2 (document-level; held-out documents excluded); sentences-train.jsonl 36694 public sentences: kowiki-sentences 12000, aihub-sentences 12000, tldr-ko 12000, kowiki-intros 694; public data only, no personal text, raw sentences not included",
+  "exclusions": "held-out documents excluded; no personal text",
+  "basis": "explicit symmetric data rows; the engine reads the table, not geometry"
+ }
+}

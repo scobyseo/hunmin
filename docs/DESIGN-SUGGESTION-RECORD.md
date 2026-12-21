@@ -1653,9 +1653,10 @@ Record/core changes required (design task does not implement them):
 2. **Candidate artifact packaging/attribution (AI Hub part of B11 resolved
    2026-12-21)** — the maintainer ruling in `docs/DESIGN-CANDIDATE-MODEL.md`
    §4.1 permits derived candidate data to be committed, installed and packaged
-   with source attribution, while raw originals must not be redistributed; the
-   artifact is not yet built or committed. This design changes no data packaging
-   and keeps out-of-tree/fixture routes for tests.
+   with source attribution, while raw originals must not be redistributed. The
+   derived artifact is committed under `libhunmin/data/candidate/`
+   (`docs/IMPLEMENTATION-456.md`); this design keeps out-of-tree/fixture routes
+   for tests.
 3. **Requirement text** — unchanged. FE24/FE25 text in `docs/SPEC-FRONTEND.md`
    is not edited; whether a future schema revision should record a list-level
    suppressed-valid event (not required by FE25's "each candidate it suggests") is
@@ -2854,9 +2855,9 @@ policy: shown count, exact-entry visibility, margin threshold, selecting key,
 UI; FE24/FE25 defaults provisional. (2) Candidate artifact packaging:
 the AI Hub part of B11 is resolved by the maintainer ruling of 2026-12-21
 (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1: derived candidate data distributable
-with source attribution, raw originals not; the artifact is not yet built or
-committed, and every source's attribution/terms travel in its
-`LICENSE.md`/`meta.json`). (3)
+with source attribution, raw originals not). The derived artifact is committed
+under `libhunmin/data/candidate/` (`docs/IMPLEMENTATION-456.md`), and every
+source's attribution/terms travel in its `LICENSE.md`/`meta.json`. (3)
 Calibration formulas and key-recency multiplier parameters, plus automatic-
 rollback precision proxy/limit/minimum-selected/undo thresholds enabled by
 config: default OFF/identity until ruled; #464 owns measurement/fitting,
@@ -2906,10 +2907,10 @@ this-PC results from the commands named beside them (Python 3.13.14,
 pre-extension tool baseline and must be re-measured after implementation. The AI Hub part of the licence/AI-Hub provenance gate called B11 in
 `docs/DESIGN-CANDIDATE-MODEL.md` §4.1 is resolved by the maintainer ruling of
 2026-12-21: derived candidate data may be distributed with source attribution,
-while raw originals must not be redistributed. No bulk corpus, public held-out
-text or candidate artifact is committed or packaged in this task; the artifact
-is not yet built/committed, and source attribution/terms travel in its
-`LICENSE.md`/`meta.json` when built. `tools/suggestion-record.py`
+while raw originals must not be redistributed. This design task committed no bulk corpus, public held-out text or candidate
+artifact; the derived artifact is committed separately under
+`libhunmin/data/candidate/` (`docs/IMPLEMENTATION-456.md`) with source
+attribution/terms in its `LICENSE.md`/`meta.json`. `tools/suggestion-record.py`
 remains the one reader/report home.
 
 ### EVAL-PREMISE
@@ -3385,8 +3386,8 @@ attribution waits on the owner wiring listed in open items.
   archive lacks the suggestion symbols) as a measurement build, never the
   default install payload; stage one combined data directory (`libhunmin/data`
   minus `candidate` plus the out-of-tree public artifact) and set
-  `HUNMIN_DATA_DIR`, `HUNMIN_TSF_HANGUL_LAYOUT=sin3-p2-basic` (default
-  `sin3-p2` is unserved), runtime `HUNMIN_SUGGESTION_ENABLED=1`; latency log
+  `HUNMIN_DATA_DIR`, `HUNMIN_TSF_HANGUL_LAYOUT=sin3-p2-basic` (or the served
+  default `sin3-p2`), runtime `HUNMIN_SUGGESTION_ENABLED=1`; latency log
   is the separate bounded ASCII file `<HUNMIN_TSF_LOG_DIR>/tsf-candidate-lat.log`
   (or module dir if unset), enabled only when `HUNMIN_TSF_CANDIDATE_LAT=1`,
   never the existing debug log. Optional key log needs a `HUNMIN_TRACE=ON`
@@ -3645,8 +3646,9 @@ report adds no key-path work.
 - **Open items:** device/person latency, memory and acceptance figures (TSF
   installed build, Android emulator/phone, real fcitx5/IBus stack); real-stack
   D3 unavailable on paired Linux hosts; #308; the derived candidate artifact is
-  not yet built or committed (AI Hub part of B11 resolved 2026-12-21, with
-  source attribution/terms recorded in its `LICENSE.md`/`meta.json` when built);
+  committed under `libhunmin/data/candidate/` (`docs/IMPLEMENTATION-456.md`, AI
+  Hub part of B11 resolved 2026-12-21, source attribution/terms in its
+  `LICENSE.md`/`meta.json`);
   calibration/key-recency formula adoption and rollback thresholds default
   OFF/identity; TSF/Linux engine-sink binding and unbound-capture measurement
   mode; no merged frontend provider-attach/live-key/prepare wiring and no

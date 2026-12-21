@@ -263,12 +263,14 @@ aggregate counts and candidate data artifact — may be distributed; raw
 originals must not be redistributed, committed or packaged.** Every source's
 attribution and terms (CC-BY-SA/KOGL/CC-BY attribution, ShareAlike isolation)
 must be recorded in the artifact's own `LICENSE.md`/`meta.json`; no raw
-corpora, sentences or personal text belong in it. The artifact itself is not
-yet built or committed. Engine code and tests may also run against an
-out-of-tree directory passed through `hunmin_ctx_new` (the synthetic test
-fixture is held outside `data/`). The doctor/check contract below is active
-whenever the directory exists, so a shipped artifact is gated by
-`schema-contract` and `candidate-fixture-check`.
+corpora, sentences or personal text belong in it. The derived artifact is
+committed under `libhunmin/data/candidate/`; its provenance, counts, sizes and
+served layouts (`physical:sin3-p2`, `physical:sin3-p2-basic`,
+`onscreen:dubeolsik`) are recorded in `docs/IMPLEMENTATION-456.md`. Engine code
+and tests may also run against an out-of-tree directory passed through
+`hunmin_ctx_new` (the synthetic test fixture is held outside `data/`). The
+doctor/check contract below is active whenever the directory exists, so a
+shipped artifact is gated by `schema-contract` and `candidate-fixture-check`.
 
 Files:
 
@@ -277,8 +279,8 @@ Files:
 | `lexicon.bin` | magic `HMLEX001`, version, counts, total frequency; UTF-8 NFC Hangul words sorted/unique with positive frequencies; unigram top list; sparse bigram/trigram M1 word-context counts with in-range ids, positive counts, sorted contexts and pairs |
 | `keys-<layout>.bin` | magic `HMKEY001`, version, layout id equal to filename; canonical key token bytes, word ids, sorted/unique; short-prefix lists (lengths 0..`short_prefix_keys`) referencing entries with matching prefixes |
 | `error-<surface>-<layout>.json` | `schema: hunmin.candidate-error/1`; identity surface (`physical`/`onscreen`), layout id existing in `data/layouts/`, model version, threshold, normaliser; canonical token alphabet; the six error-class records (`substitution`, `transposition`, `omission`, `doubling`, `rare_key_recall`, `boundary_literal`); rare-key list and counts (`replacement_weights` is evaluation/profile data; the live score uses the class cost per the design §6.1); explicit symmetric live adjacency rows with finite non-negative costs; evaluation-only boundary rows marked `live:false` |
-| `ranking.json` | `schema: hunmin.candidate-ranking/1`; profiles keyed by `(surface, layout, kind)` where kind is `completion`/`correction`; finite `weights` and `provider_weights`, bounds for `candidate_max_word_keys` (1..64, design maximum), `candidate_max_variants`, `short_prefix_keys`, `prefix_top_m`, `prefix_heap_extra`, `prefix_scan_cap`, `context_top_k`, `correction_pool_cap`, `extra_key_cost` with finite ranges enforced by the loader and doctor; every served `(surface, layout)` has both kinds |
-| `meta.json`, `LICENSE.md` | FE14 provenance and terms, written by the candidate lexicon builder; `meta.model_version`, source input hashes, method, counts, licence/redistributability and `verification.replay_verified` are required |
+| `ranking.json` | `schema: hunmin.candidate-ranking/1`; profiles keyed by `(surface, layout, kind)` where kind is `completion`/`correction`; finite `weights` and `provider_weights`, bounds for `candidate_max_word_keys` (1..64, design maximum), `candidate_max_variants`, `short_prefix_keys`, `prefix_top_m`, `prefix_heap_extra`, `prefix_scan_cap`, `context_top_k`, `correction_pool_cap`, `extra_key_cost` with finite ranges enforced by the loader and doctor; every served `(surface, layout)` has both kinds. A correction profile may carry builder-written `seed_provenance` when its weights are inherited provisionally or use builder defaults (the engine ignores it; extra keys are allowed) |
+| `meta.json`, `LICENSE.md` | FE14 provenance and terms, written by the candidate lexicon builder; `meta.model_version`, source input hashes, method, counts, licence/redistributability and `verification.replay_verified` are required; non-direct correction seeds also have `meta.method.correction_seed_provenance` |
 
 **Canonical key token:** one byte per key press: low 7 bits are the US base key
 id (`docs/SPEC-SCHEMA.md` "Key ids": `a-z`, `0-9`, 21 punctuation ids), bit 7 is

@@ -1,0 +1,859 @@
+{
+ "schema": "hunmin.candidate-error/1",
+ "version": 1,
+ "identity": {
+  "surface": "onscreen",
+  "layout": "dubeolsik",
+  "model_version": "candidate/1",
+  "threshold": 1.0,
+  "normaliser": 1.0
+ },
+ "geometry": {
+  "source": "KP13 on-screen keypad keycap grid rows/weights: horizontal neighbours; vertical overlap >= 25% of narrower key",
+  "threshold": 1.0,
+  "normaliser": 1.0
+ },
+ "alphabet": [
+  "a",
+  "b",
+  "c",
+  "d",
+  "e",
+  "f",
+  "g",
+  "h",
+  "i",
+  "j",
+  "k",
+  "l",
+  "m",
+  "n",
+  "o",
+  "p",
+  "q",
+  "r",
+  "s",
+  "t",
+  "u",
+  "v",
+  "w",
+  "x",
+  "y",
+  "z",
+  "e.shift",
+  "o.shift",
+  "p.shift",
+  "q.shift",
+  "r.shift",
+  "t.shift",
+  "w.shift"
+ ],
+ "error_classes": {
+  "substitution": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0
+  },
+  "transposition": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0
+  },
+  "omission": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0
+  },
+  "doubling": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0
+  },
+  "rare_key_recall": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0
+  },
+  "boundary_literal": {
+   "enabled": true,
+   "cost": 1.0,
+   "prior": 1.0,
+   "live": false
+  }
+ },
+ "rare_key_recall": {
+  "definition": "lowest ceil(0.25 * 33) = 9 keys by training-split key frequency (ties by token spelling)",
+  "total_key_occurrences": 2922345,
+  "counts": {
+   "a": 80881,
+   "b": 10277,
+   "c": 30185,
+   "d": 367306,
+   "e": 100202,
+   "f": 180612,
+   "g": 95693,
+   "h": 158830,
+   "i": 6622,
+   "j": 123159,
+   "k": 247916,
+   "l": 225255,
+   "m": 162007,
+   "n": 97235,
+   "o": 62057,
+   "p": 57282,
+   "q": 76818,
+   "r": 188124,
+   "s": 231377,
+   "t": 124155,
+   "u": 59534,
+   "v": 26342,
+   "w": 110533,
+   "x": 32929,
+   "y": 16536,
+   "z": 13093,
+   "e.shift": 5776,
+   "o.shift": 26,
+   "p.shift": 6812,
+   "q.shift": 748,
+   "r.shift": 3415,
+   "t.shift": 19670,
+   "w.shift": 938
+  },
+  "rare_quantile_n": 9,
+  "rare_keys": [
+   "o.shift",
+   "q.shift",
+   "w.shift",
+   "r.shift",
+   "e.shift",
+   "i",
+   "p.shift",
+   "b",
+   "z"
+  ],
+  "replacement_weights": {
+   "a": 0.02813606443663515,
+   "c": 0.010500452578724695,
+   "d": 0.1277746971966557,
+   "e": 0.03485725854872857,
+   "f": 0.06282947626796835,
+   "g": 0.03328871322232573,
+   "h": 0.0552521743607369,
+   "j": 0.04284330757472767,
+   "k": 0.08624251123097934,
+   "l": 0.07835943169192086,
+   "m": 0.056357356995906965,
+   "n": 0.03382512859010421,
+   "o": 0.02158776165903324,
+   "p": 0.019926682942339173,
+   "q": 0.026722669080419866,
+   "r": 0.0654426748689748,
+   "s": 0.08048909114817239,
+   "t": 0.043189785983487314,
+   "u": 0.02071008593081981,
+   "v": 0.009163588597938244,
+   "w": 0.03845110236488908,
+   "x": 0.011455007552255276,
+   "y": 0.00575237647314201,
+   "t.shift": 0.0068426007031146185
+  },
+  "replacement_weights_role": "evaluation/profile data; the live score uses the class cost per DESIGN-CANDIDATE-MODEL.md §6.1",
+  "weighting": "frequency",
+  "canonical_token_spelling": "base id or base.shift"
+ },
+ "adjacency": [
+  {
+   "a": "a",
+   "b": "q",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "a",
+   "b": "s",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "b",
+   "b": "h",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "b",
+   "b": "n",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "b",
+   "b": "v",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "c",
+   "b": "f",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "c",
+   "b": "v",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "c",
+   "b": "x",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "d",
+   "b": "e",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "d",
+   "b": "f",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "d",
+   "b": "r",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "d",
+   "b": "s",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "d",
+   "b": "x",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "e",
+   "b": "d",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "e",
+   "b": "r",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "e",
+   "b": "w",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "e",
+   "b": "e.shift",
+   "cost": 0.0,
+   "live": true
+  },
+  {
+   "a": "f",
+   "b": "c",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "f",
+   "b": "d",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "f",
+   "b": "g",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "f",
+   "b": "r",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "f",
+   "b": "t",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "g",
+   "b": "f",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "g",
+   "b": "h",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "g",
+   "b": "t",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "g",
+   "b": "v",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "g",
+   "b": "y",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "h",
+   "b": "b",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "h",
+   "b": "g",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "h",
+   "b": "j",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "h",
+   "b": "u",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "h",
+   "b": "y",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "i",
+   "b": "j",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "i",
+   "b": "o",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "i",
+   "b": "u",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "j",
+   "b": "h",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "j",
+   "b": "i",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "j",
+   "b": "k",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "j",
+   "b": "n",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "j",
+   "b": "u",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "k",
+   "b": "j",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "k",
+   "b": "l",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "k",
+   "b": "m",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "k",
+   "b": "o",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "l",
+   "b": "k",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "l",
+   "b": "p",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "m",
+   "b": "k",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "m",
+   "b": "n",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "n",
+   "b": "b",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "n",
+   "b": "j",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "n",
+   "b": "m",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "o",
+   "b": "i",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "o",
+   "b": "k",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "o",
+   "b": "p",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "o",
+   "b": "o.shift",
+   "cost": 0.0,
+   "live": true
+  },
+  {
+   "a": "p",
+   "b": "l",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "p",
+   "b": "o",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "p",
+   "b": "p.shift",
+   "cost": 0.0,
+   "live": true
+  },
+  {
+   "a": "q",
+   "b": "a",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "q",
+   "b": "w",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "q",
+   "b": "q.shift",
+   "cost": 0.0,
+   "live": true
+  },
+  {
+   "a": "r",
+   "b": "d",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "r",
+   "b": "e",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "r",
+   "b": "f",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "r",
+   "b": "t",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "r",
+   "b": "r.shift",
+   "cost": 0.0,
+   "live": true
+  },
+  {
+   "a": "s",
+   "b": "a",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "s",
+   "b": "d",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "s",
+   "b": "w",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "s",
+   "b": "z",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "t",
+   "b": "f",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "t",
+   "b": "g",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "t",
+   "b": "r",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "t",
+   "b": "y",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "t",
+   "b": "t.shift",
+   "cost": 0.0,
+   "live": true
+  },
+  {
+   "a": "u",
+   "b": "h",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "u",
+   "b": "i",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "u",
+   "b": "j",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "u",
+   "b": "y",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "v",
+   "b": "b",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "v",
+   "b": "c",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "v",
+   "b": "g",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "w",
+   "b": "e",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "w",
+   "b": "q",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "w",
+   "b": "s",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "w",
+   "b": "w.shift",
+   "cost": 0.0,
+   "live": true
+  },
+  {
+   "a": "x",
+   "b": "c",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "x",
+   "b": "d",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "x",
+   "b": "z",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "y",
+   "b": "g",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "y",
+   "b": "h",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "y",
+   "b": "t",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "y",
+   "b": "u",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "z",
+   "b": "s",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "z",
+   "b": "x",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "e.shift",
+   "b": "e",
+   "cost": 0.0,
+   "live": true
+  },
+  {
+   "a": "e.shift",
+   "b": "r.shift",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "e.shift",
+   "b": "w.shift",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "o.shift",
+   "b": "o",
+   "cost": 0.0,
+   "live": true
+  },
+  {
+   "a": "o.shift",
+   "b": "p.shift",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "p.shift",
+   "b": "p",
+   "cost": 0.0,
+   "live": true
+  },
+  {
+   "a": "p.shift",
+   "b": "o.shift",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "q.shift",
+   "b": "q",
+   "cost": 0.0,
+   "live": true
+  },
+  {
+   "a": "q.shift",
+   "b": "w.shift",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "r.shift",
+   "b": "r",
+   "cost": 0.0,
+   "live": true
+  },
+  {
+   "a": "r.shift",
+   "b": "e.shift",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "r.shift",
+   "b": "t.shift",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "t.shift",
+   "b": "t",
+   "cost": 0.0,
+   "live": true
+  },
+  {
+   "a": "t.shift",
+   "b": "r.shift",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "w.shift",
+   "b": "w",
+   "cost": 0.0,
+   "live": true
+  },
+  {
+   "a": "w.shift",
+   "b": "e.shift",
+   "cost": 1.0,
+   "live": true
+  },
+  {
+   "a": "w.shift",
+   "b": "q.shift",
+   "cost": 1.0,
+   "live": true
+  }
+ ],
+ "evaluation_only": [
+  {
+   "a": "q",
+   "b": "1",
+   "surface": "onscreen",
+   "live": false,
+   "note": "evaluation-only boundary shape ㅂ→1; not a live word-key transition (FE2/FE4/FE5/FE18)"
+  },
+  {
+   "a": "b",
+   "b": "space",
+   "surface": "onscreen",
+   "live": false,
+   "note": "evaluation-only boundary shape ㅠ→space; not a live word-key transition (FE2/FE4/FE5/FE18)"
+  }
+ ],
+ "definition": {
+  "source": "round-6 public training split seed 451 proportion 0.2 (document-level; held-out documents excluded); sentences-train.jsonl 36694 public sentences: kowiki-sentences 12000, aihub-sentences 12000, tldr-ko 12000, kowiki-intros 694; public data only, no personal text, raw sentences not included",
+  "exclusions": "held-out documents excluded; no personal text",
+  "basis": "explicit symmetric data rows; the engine reads the table, not geometry"
+ }
+}

@@ -1153,7 +1153,7 @@ static void test_provider_pending_anchor_and_mru(void) {
     fake_key fk;
     fake_init(&fk, 12, 50);
     hunmin_suggestion_key_source src = fake_source(&fk);
-    const char *dirs[2] = {"libhunmin/data", "libhunmin/tests/fixtures/candidate"};
+    const char *dirs[2] = {"libhunmin/tests/fixtures/candidate", "libhunmin/data"};
     hunmin_ctx *c = hunmin_ctx_new(dirs, 2);
     CHECK(c != NULL, "ctx new");
     hunmin_buffered_preedit *l =
@@ -1649,7 +1649,7 @@ static void test_pending_commit_and_provider_stress(void) {
     fake_key fk;
     fake_init(&fk, 51, 111);
     hunmin_suggestion_key_source src = fake_source(&fk);
-    const char *dirs[2] = {"libhunmin/data", "libhunmin/tests/fixtures/candidate"};
+    const char *dirs[2] = {"libhunmin/tests/fixtures/candidate", "libhunmin/data"};
     hunmin_ctx *c = hunmin_ctx_new(dirs, 2);
     hunmin_buffered_preedit *l =
         hunmin_buffered_preedit_new(c, "dubeolsik", NULL, HUNMIN_COMMIT_AT_BOUNDARY);
@@ -1825,8 +1825,8 @@ static void test_privacy_scans(void) {
     CHECK(saw_binary_hash, "state contains expected 16-byte binary hash");
     free(buf);
     /* provider outputs: model version string only public base/schema */
-    hunmin_ctx *c = hunmin_ctx_new((const char *[]){"libhunmin/data",
-        "libhunmin/tests/fixtures/candidate"}, 2);
+    hunmin_ctx *c = hunmin_ctx_new((const char *[]){"libhunmin/tests/fixtures/candidate",
+        "libhunmin/data"}, 2);
     hunmin_buffered_preedit *l =
         hunmin_buffered_preedit_new(c, "dubeolsik", NULL, HUNMIN_COMMIT_AT_BOUNDARY);
     hunmin_suggestion_ingest_state *h =

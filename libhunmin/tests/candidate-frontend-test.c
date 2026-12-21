@@ -270,7 +270,9 @@ static void free_cf_layer(hunmin_candidate_frontend *cf, hunmin_buffered_preedit
 }
 
 int main(void) {
-    const char *dirs[2] = {kRepoData, kFixture};
+    /* Fixture first: libhunmin/data now carries the committed candidate
+     * artifact, which would otherwise shadow the synthetic fixture. */
+    const char *dirs[2] = {kFixture, kRepoData};
     hunmin_ctx *ctx = hunmin_ctx_new(dirs, 2);
     if (!ctx) { fprintf(stderr, "candidate fixture/context missing\n"); return 2; }
 
