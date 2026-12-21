@@ -8,12 +8,12 @@ suggestion record contract and the NF/omission/insertion schema decisions; `cand
 not added, so optional `ph` is omitted (schema-valid). The one-line `hm_cand_on_reset` suspended-clear
 core fix is **carried on this branch only** (not yet in merged master #467/#473; scope to confirm with
 the core owner). **FE11 target is NOT settled:** `tools/check-frontend-invariants.py` measures fcitx5
-899/1000 and IBus 896/1000 (101/104-line numeric headroom), but that number relies substantially on
-relocating opt-in trace units into excluded `trace/` files (`fcitx_trace.cpp` 59 LOC, `diag.c` 59 LOC,
-compiled only with `HUNMIN_TRACE`) and on line compaction. Without the trace relocation the validation
-estimates headroom at about 42 (fcitx5) and 66 (IBus) code LOC, below the §2.1 >=100 target. Per §2.1
-the branch does not claim the target met; it requires a maintainer FE11 ruling (or a further genuine
-shared move) before merge. It designs the Linux frontend side of FE24
+**911/1000** and IBus **917/1000** (numeric headroom 89/83, itself below the >=100 target), and that
+number already relies on relocating opt-in trace units into excluded `trace/` files
+(`fcitx_trace.cpp` 59 LOC, `diag.c` 59 LOC, compiled only with `HUNMIN_TRACE`) and on line compaction.
+Without the trace relocation the validation estimates headroom well below the §2.1 >=100 target. Per
+§2.1 the branch does not claim the target met; it requires a maintainer FE11 ruling (or a further
+genuine shared move) before merge. It designs the Linux frontend side of FE24
 (`docs/SPEC-FRONTEND.md`, one candidate model presented by every frontend) and FE25 (the shared
 suggestion record) on fcitx5 and IBus. Requirement text stays in `docs/SPEC-FRONTEND.md`; the engine
 model is `docs/DESIGN-CANDIDATE-MODEL.md` (#456, merged), the TSF side is
@@ -43,10 +43,10 @@ Both frontends present Hanja and FE24 through their existing surfaces (fcitx5 `C
 `HunminCandidateWord`; IBus `IBusLookupTable` via `hunmin_state`'s sink and
 `candidate_clicked`/cursor vfuncs). **Before #462 the FE11 budget was saturated (measured 2026-12-20
 by `tools/check-frontend-invariants.py`): fcitx5 992/1000 code LOC, IBus 1000/1000.**
-`check-frontend-invariants.py` now reports fcitx5 **899/1000** and IBus **896/1000**, but that includes
-59 excluded `trace/` LOC on each side plus compaction; without the opt-in trace relocation the
-remaining headroom is estimated at ~42/~66, below the §2.1 >=100 target. FE11 is therefore an open
-maintainer ruling, not a settled acceptance gate.
+`check-frontend-invariants.py` now reports fcitx5 **911/1000** and IBus **917/1000** (headroom 89/83,
+already below the >=100 target); those figures still include 59 excluded `trace/` LOC on each side plus
+compaction, so removing the trace relocation leaves even less. FE11 is therefore an open maintainer
+ruling, not a settled acceptance gate.
 
 ## 2. Shared seam, FE11 budget plan and core accessor blockers
 
@@ -91,11 +91,11 @@ guards, edit search, key rules and replacement span stay in `libhunmin`.
    tools/check-frontend-invariants.py` reports both adapters <=1000 with measured headroom for the
    planned call sites (target >=100 code LOC headroom each; if not met, propose a further shared move
    or obtain a maintainer FE11 ruling rather than shaving tests or splitting hidden files).
-   **Measured on this branch: fcitx5 899/1000 (numeric headroom 101), IBus 896/1000 (numeric headroom
-   104) — NOT accepted as settled.** Those figures include 59 code LOC in each new `trace/` unit
-   (`frontends/fcitx5/src/trace/fcitx_trace.cpp`, `frontends/ibus/src/trace/diag.c`, both compiled only
-   under HUNMIN_TRACE) and line compaction; excluding the trace relocation the validation estimates
-   ~42/~66 code LOC of headroom, below the >=100 target. Shared candidate helpers (`precompose_dup`,
+   **Measured on this branch: fcitx5 911/1000 (numeric headroom 89), IBus 917/1000 (numeric headroom
+   83) — NOT accepted as settled (below the >=100 target).** Those figures include 59 code LOC in each
+   new `trace/` unit (`frontends/fcitx5/src/trace/fcitx_trace.cpp`, `frontends/ibus/src/trace/diag.c`,
+   both compiled only under HUNMIN_TRACE) and line compaction; excluding the trace relocation leaves
+   less headroom still. Shared candidate helpers (`precompose_dup`,
    config apply, Hanja begin/select/step) moved into `frontends/common/candidate`, IBus settings
    surface/implementation into `frontends/ibus/store/`, and the dead `closeCandidates`/candidate-word
    branches were removed (structural anchors updated only for those real moves); I2/I3 (one
@@ -521,10 +521,10 @@ ctest --test-dir build-462 -j12 \
 ## 8. Risks, limits and what remains open
 
 1. **FE11 approval/refactor (open ruling):** the §2.1 structural move is implemented, but the >=100
-   headroom target is not settled: measured 899/896 includes 59 excluded opt-in trace LOC on each side
-   plus compaction; without trace relocation headroom is ~42/~66, below target. This requires a
-   maintainer FE11 ruling on the trace-unit exclusion/compaction or a further genuinely shared move
-   before merge; any later move must keep I2/I3/I8/I9 meaningful.
+   headroom target is not settled: measured 911/917 (headroom 89/83) is itself below target and also
+   includes 59 excluded opt-in trace LOC on each side plus compaction; without trace relocation
+   headroom is lower still. This requires a maintainer FE11 ruling on the trace-unit exclusion/compaction
+   or a further genuinely shared move before merge; any later move must keep I2/I3/I8/I9 meaningful.
 2. **#308 show/select policy:** one-candidate default, margin 0, Enter/tap provisional acceptance, no
    auto-apply, no selection-key row; final counts, thresholds, distance-0 hiding and selecting key remain
    maintainer's ruling.

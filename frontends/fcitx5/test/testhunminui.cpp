@@ -20,6 +20,7 @@
 #include "testdir.h"
 #include "../src/config.h"
 #ifdef HUNMIN_SUGGESTION_RECORD
+#include <dlfcn.h>
 extern "C" {
 #include "../../common/suggestion/suggestion.h"
 #include "../../common/suggestion/suggestion_ring.h"
@@ -957,12 +958,42 @@ int main() {
     char arg2[] = "--enable=testim,testfrontend,hunmin";
     char *argv[] = {arg0, arg1, arg2};
     fcitx::Log::setLogRule("default=5,hunmin=5");
+#ifdef HUNMIN_SUGGESTION_RECORD
+    /* Look up the ADDON's own hook copy (the test binary links no hook) so the
+     * destructor's process-shutdown call is observable after unload. */
+    void *hook_load = dlopen(TEST_ADDON_DIR "/libhunmin.so", RTLD_NOW | RTLD_LOCAL);
+    if (!hook_load) {
+        fprintf(stderr, "FAIL: cannot dlopen addon: %s\n", dlerror());
+        return 1;
+    }
+    auto hook_session = reinterpret_cast<hunmin_suggestion_session *(*)(void)>(
+        reinterpret_cast<void *>(dlsym(hook_load, "hunmin_suggestion_frontend_session")));
+    auto hook_start = reinterpret_cast<void (*)(void)>(
+        reinterpret_cast<void *>(dlsym(hook_load, "hunmin_suggestion_frontend_start")));
+    if (!hook_session || !hook_start) {
+        fprintf(stderr, "FAIL: addon hook symbols missing\n");
+        dlclose(hook_load);
+        return 1;
+    }
+    hook_start();
+    if (!hook_session()) {
+        fprintf(stderr, "FAIL: addon hook start made no session\n");
+        dlclose(hook_load);
+        return 1;
+    }
+#endif
     Instance instance(FCITX_ARRAY_SIZE(argv), argv);
     instance.addonManager().registerDefaultLoader(nullptr);
     g_instance = &instance;
     scheduleEvent(&instance);
     instance.exec();
 #ifdef HUNMIN_SUGGESTION_RECORD
+    if (hook_session() != nullptr) {
+        fprintf(stderr, "FAIL: HunminAdapter destructor did not shut down the suggestion hook\n");
+        dlclose(hook_load);
+        return 1;
+    }
+    dlclose(hook_load);
     unsetenv("HUNMIN_SUGGESTION_ENABLED");
     unsetenv("XDG_STATE_HOME");
     std::string hdir = std::string(suggestionBase) + "/hunmin";
