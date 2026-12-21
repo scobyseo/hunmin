@@ -8,7 +8,7 @@ suggestion record contract and the NF/omission/insertion schema decisions; `cand
 not added, so optional `ph` is omitted (schema-valid). The one-line `hm_cand_on_reset` suspended-clear
 core fix is **carried on this branch only** (not yet in merged master #467/#473; scope to confirm with
 the core owner). **FE11 target is NOT settled:** `tools/check-frontend-invariants.py` measures fcitx5
-**911/1000** and IBus **917/1000** (numeric headroom 89/83, itself below the >=100 target), and that
+**917/1000** and IBus **917/1000** (numeric headroom 83/83, itself below the >=100 target), and that
 number already relies on relocating opt-in trace units into excluded `trace/` files
 (`fcitx_trace.cpp` 59 LOC, `diag.c` 59 LOC, compiled only with `HUNMIN_TRACE`) and on line compaction.
 Without the trace relocation the validation estimates headroom well below the §2.1 >=100 target. Per
@@ -43,7 +43,7 @@ Both frontends present Hanja and FE24 through their existing surfaces (fcitx5 `C
 `HunminCandidateWord`; IBus `IBusLookupTable` via `hunmin_state`'s sink and
 `candidate_clicked`/cursor vfuncs). **Before #462 the FE11 budget was saturated (measured 2026-12-20
 by `tools/check-frontend-invariants.py`): fcitx5 992/1000 code LOC, IBus 1000/1000.**
-`check-frontend-invariants.py` now reports fcitx5 **911/1000** and IBus **917/1000** (headroom 89/83,
+`check-frontend-invariants.py` now reports fcitx5 **917/1000** and IBus **917/1000** (headroom 83/83,
 already below the >=100 target); those figures still include 59 excluded `trace/` LOC on each side plus
 compaction, so removing the trace relocation leaves even less. FE11 is therefore an open maintainer
 ruling, not a settled acceptance gate.
@@ -91,7 +91,7 @@ guards, edit search, key rules and replacement span stay in `libhunmin`.
    tools/check-frontend-invariants.py` reports both adapters <=1000 with measured headroom for the
    planned call sites (target >=100 code LOC headroom each; if not met, propose a further shared move
    or obtain a maintainer FE11 ruling rather than shaving tests or splitting hidden files).
-   **Measured on this branch: fcitx5 911/1000 (numeric headroom 89), IBus 917/1000 (numeric headroom
+   **Measured on this branch: fcitx5 917/1000 (numeric headroom 83), IBus 917/1000 (numeric headroom
    83) — NOT accepted as settled (below the >=100 target).** Those figures include 59 code LOC in each
    new `trace/` unit (`frontends/fcitx5/src/trace/fcitx_trace.cpp`, `frontends/ibus/src/trace/diag.c`,
    both compiled only under HUNMIN_TRACE) and line compaction; excluding the trace relocation leaves
@@ -521,7 +521,7 @@ ctest --test-dir build-462 -j12 \
 ## 8. Risks, limits and what remains open
 
 1. **FE11 approval/refactor (open ruling):** the §2.1 structural move is implemented, but the >=100
-   headroom target is not settled: measured 911/917 (headroom 89/83) is itself below target and also
+   headroom target is not settled: measured 917/917 (headroom 83/83) is itself below target and also
    includes 59 excluded opt-in trace LOC on each side plus compaction; without trace relocation
    headroom is lower still. This requires a maintainer FE11 ruling on the trace-unit exclusion/compaction
    or a further genuinely shared move before merge; any later move must keep I2/I3/I8/I9 meaningful.
