@@ -2883,8 +2883,8 @@ this commit.
 
 ## Issue #464 candidate-offer live evaluation and tuning loop
 
-Status: **design proposal for #464, revision 4 (2026-12-21, after
-re-validation of a666a32; revision 2/3 responses below remain history); refs
+Status: **design proposal for #464, revision 5 (2026-12-21, after
+re-validation of 07daca5; revision 2/3/4 responses below remain history); refs
 #456, #461, #462, #463, #468; no code, requirement text or ruling is changed
 here.** FE24 is the shared candidate
 model (`docs/DESIGN-CANDIDATE-MODEL.md`); FE25 is the shared suggestion record
@@ -3210,12 +3210,20 @@ invocation (no segments) and accepts only `RUN_META_KEYS`: `run_label`,
 option keys above), `switch`, `ingest_binding`, `arm`, `provider`; paths/text
 are rejected. It supplies the observed option/arm/provider/state identity that
 the ring does not carry, and `session_count` is compared with
-`sessions.distinct` for `identity_ambiguous`. `--eval-result` accepts only candidate-eval aggregate fields
-(`profile`, `layout`, `surface`, `ranker`, `operators`, `guards`, `metrics`,
-`by_class`, `by_prefix`, `comparison`, optional `candidate_set_sha256`); a file
-containing `queries` or any other field is rejected (candidate-eval adds a
-`--summary-out` aggregate-only file for this input; full `--out` with query
-rows stays local/out-of-tree and is never passed here or committed).
+`sessions.distinct` for `identity_ambiguous`. Omitting `artifact_sha256` or
+`state_sha256` (or `state_version`) from run meta normalises to explicit
+`null` in `run_config`/meta (never omitted from output and never fabricated);
+an explicit `null` value is equivalent to omission. `--eval-result` accepts only
+candidate-eval aggregate fields (`profile`, `layout`, `surface`, `ranker`,
+`operators`, `guards`, `metrics`, `by_class`, `by_prefix`, `comparison`,
+optional `candidate_set_sha256`); a file containing `queries` or any other
+field is rejected. `candidate_set_sha256` is used only as an input validation
+check for expected profile comparison: it is **never emitted** into
+`report.json`, `meta.json`, `proposals.json` or stdout, so the output 64-hex
+scan cannot collide with it; only the input file digest appears in
+`meta.inputs[].sha256`. Candidate-eval adds a `--summary-out` aggregate-only
+file for this input; full `--out` with query rows stays local/out-of-tree and
+is never passed here or committed.
 
 **Selfcheck and synthetic fixtures.** Extend existing `--selfcheck` (no new
 file): synthesize rings from all 42 cases in `tests/suggestion/vector.json`
@@ -3233,10 +3241,14 @@ cases for `coverage` (`on_counts`, `duration_ms`, counters, missing started),
 `run_config` (`build`, `artifact_sha256`, `state_sha256`, options, provider,
 session_count), report/meta/proposal allowlist scans (forbidden words/tokens/
 session ids/paths/key ids/record hashes; file digests allowed only in
-`inputs[].sha256` and `run_config` digest fields), deterministic multi-input
-meta order, identity ambiguity (absent run meta, mismatched session_count,
-unknown provider/state), proposal no-auto-apply/`insufficient_sample`/invalid
-input rejection, time-split explicit cutoff/`records_excluded_from_ingest`,
+`meta.input_sha256`, `inputs[].sha256` and `run_config.artifact_sha256`/
+`state_sha256` (or their `null` values); `candidate_set_sha256` from
+`--eval-result` is input-only and never emitted/absent from output),
+deterministic multi-input meta order, identity ambiguity (absent run meta,
+mismatched session_count, unknown provider/state; null `state_sha256` is
+accepted for `provider: absent` and ambiguous for `provider: attached`, run-meta
+omission normalising to `null`), proposal no-auto-apply/`insufficient_sample`/
+invalid input rejection, time-split explicit cutoff/`records_excluded_from_ingest`,
 human-readable stdout no-text scan, and zero-record valid ring report. Assert
 exact counts/ratios/quantiles; the existing `suggestion-record-selfcheck` ctest
 covers it.
@@ -3676,3 +3688,16 @@ or ruling is changed. Revision 2/3 responses remain as history.
 | **Recommendation — pending profile-status / fixture-check additions** | `profile-status.json`, its `candidate-fixture-check` provenance/denominator/status assertions, and the `candidate-public-reproduction` registration are now explicitly marked pending implementation (not committed files) in comparison wording, the expected-public paragraph, evidence boundary and verification list; the existing committed `expected-public-r5-key-dubeolsik.json` remains unverified legacy data only. |
 | **Recommendation — merged `REPORT_KEYS` differs** | Clarified that merged `tools/suggestion_schema.py` `REPORT_KEYS` is stale against the emitted report: it lists `latency_ms` while the reader emits `latency_us`, and omits `time_split`/`key_log`. The design allowlist is the exact emitted-key set (`latency_us`, `time_split`, `key_log` included) plus new keys; stale `latency_ms` is not emitted and is removed from the allowlist. `META_KEYS` retains the legacy `input_sha256`/`input_bytes` alias explicitly and adds the new exact keys. |
 | **Recommendation — does null `state_sha256` avoid `identity_ambiguous`?** | Defined in `EVAL-ARMS` and the digest paragraph: yes for `provider: absent` with known `ingest_binding`/`arm` (null is valid, not ambiguous); no for `provider: attached` or state/personalization comparison (null makes `identity_ambiguous: true` and no state attribution). Unknown `provider`/`arm`/`ingest_binding`, absent run meta or `session_count` mismatch still set `identity_ambiguous: true`. |
+
+### Design review response (issue #464; revision 5 after 07daca5 validation)
+
+Revision 5 resolves the remaining must-fix selfcheck digest-allowance wording
+and both clarifying recommendations; no item is disputed. No code, requirement
+text or ruling is changed. Revisions 2-4 responses remain as history.
+
+| re-validation item | resolution in this revision |
+|---|---|
+| **Must-fix — selfcheck digest locations omitted `meta.input_sha256`** | The selfcheck case now states the exact allowed file-digest locations: `meta.input_sha256`, `inputs[].sha256`, and `run_config.artifact_sha256`/`state_sha256` (including explicit `null` values); record hashes/tokens/key ids remain forbidden, and `meta.input_bytes` is the matching integer count. |
+| **Recommendation — omitted run-meta digests normalize to null** | `EVAL-READER-REPORT` run-meta input section now states that omitting `artifact_sha256`, `state_sha256` or `state_version` from run meta normalises to explicit `null` in `run_config`/meta (never omitted and never fabricated), and that explicit `null` is equivalent to omission; the provider-absent/attached ambiguity rule applies to the resulting `null`. Selfcheck covers the normalization. |
+| **Recommendation — `candidate_set_sha256` input-only collision** | `--eval-result` paragraph now states that `candidate_set_sha256` is accepted only as an input validation field for expected-profile comparison and is never emitted into `report.json`, `meta.json`, `proposals.json` or stdout; only the eval-result input file digest appears in `meta.inputs[].sha256`, so the output 64-hex allowlist/scan cannot collide with it. Selfcheck asserts its absence from all output. |
+| **Status header** | Section status updated to revision 5 after re-validation of 07daca5; revision 2/3/4 responses remain history. |
