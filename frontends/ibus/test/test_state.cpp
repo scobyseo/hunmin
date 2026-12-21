@@ -20,7 +20,10 @@
 
 #include <hunmin.h>
 
+#include <cstdio>
+#include <cstdlib>
 #include <string>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -611,6 +614,17 @@ TEST_F(IbusStateTest, FailedLayerRebuildUnbindsCandidateLayer) {
 /* Recommendation: process reset clears adapter-owned FE22 reverse metadata
  * even though no conversion session is active for a reverse Hanja list. */
 TEST_F(IbusStateTest, ProcessResetClearsReverseHanjaMetadata) {
+    /* Record-ON builds reach suggestion_reset_directory: isolate the state dir
+     * and enabled switch so the reset can never touch the user's real files. */
+    char base[] = "/tmp/hunmin-ibus-state-reset-XXXXXX";
+    ASSERT_NE(nullptr, mkdtemp(base)) << "cannot create scratch state dir";
+    const char *old_xdg = getenv("XDG_STATE_HOME");
+    const char *old_enabled = getenv("HUNMIN_SUGGESTION_ENABLED");
+    const std::string saved_xdg = old_xdg ? old_xdg : "";
+    const std::string saved_enabled = old_enabled ? old_enabled : "";
+    setenv("XDG_STATE_HOME", base, 1);
+    setenv("HUNMIN_SUGGESTION_ENABLED", "0", 1);
+
     hunmin_state_set_selection(state_, "\xE6\xB0\xB4", -1, 1);
     ASSERT_EQ(hunmin_state_toggle_candidates(state_), 1);
     ASSERT_TRUE(hunmin_state_candidates_open(state_));
@@ -619,6 +633,17 @@ TEST_F(IbusStateTest, ProcessResetClearsReverseHanjaMetadata) {
     EXPECT_FALSE(hunmin_state_candidates_open(state_));
     EXPECT_EQ(hunmin_state_toggle_candidates(state_), 0)
         << "process reset left the reverse selection readable";
+
+    if (old_xdg) setenv("XDG_STATE_HOME", saved_xdg.c_str(), 1);
+    else unsetenv("XDG_STATE_HOME");
+    if (old_enabled) setenv("HUNMIN_SUGGESTION_ENABLED", saved_enabled.c_str(), 1);
+    else unsetenv("HUNMIN_SUGGESTION_ENABLED");
+    const std::string dir = std::string(base) + "/hunmin";
+    for (const char *f : {"suggestion.lock", "suggestion-key", "suggestion-ring",
+                          "suggestion-state-a", "suggestion-state-b"})
+        remove((dir + "/" + f).c_str());
+    rmdir(dir.c_str());
+    rmdir(base);
 }
 
 /* Recommendation: CandidateEnabled=false skips the off-key-path warm probe

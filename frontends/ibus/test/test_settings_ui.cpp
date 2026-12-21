@@ -230,6 +230,8 @@ TEST_F(SettingsUiTest, CandidateRowsReadAndWriteTheStoreAndResetBumpsNonce) {
     EXPECT_EQ(1u, g_settings_get_uint(gs_, "suggestion-reset-nonce"));
     if (old_xdg) g_setenv("XDG_STATE_HOME", saved_xdg.c_str(), TRUE);
     else g_unsetenv("XDG_STATE_HOME");
+    g_remove((std::string(base) + "/hunmin/suggestion.lock").c_str());
+    g_rmdir((std::string(base) + "/hunmin").c_str());
     g_rmdir(base);
 #else
     EXPECT_EQ(nullptr, hunmin_ibus_ui_suggestion_record(ui_));
@@ -259,6 +261,9 @@ TEST_F(SettingsUiTest, SuggestionResetDeletesFilesWithNoEngineRunning) {
             << "offline reset left " << f;
     if (old_xdg) g_setenv("XDG_STATE_HOME", saved_xdg.c_str(), TRUE);
     else g_unsetenv("XDG_STATE_HOME");
+    for (const char *f : {"suggestion.lock", "suggestion-key", "suggestion-ring",
+                          "suggestion-state-a", "suggestion-state-b"})
+        g_remove((dir + "/" + f).c_str());
     g_rmdir(dir.c_str());
     g_rmdir(base);
 }

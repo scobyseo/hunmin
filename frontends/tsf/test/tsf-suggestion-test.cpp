@@ -148,6 +148,7 @@ struct SuggestionTest : public CandidateTest {
         _putenv_s("HUNMIN_TSF_LOG_DIR", "");
 #ifdef HUNMIN_SUGGESTION_RECORD
         hunmin_suggestion_frontend_shutdown();
+        hunmin_suggestion_frontend_start();
 #endif
     }
 
@@ -170,6 +171,7 @@ struct SuggestionTest : public CandidateTest {
         interim_ = false;
 #ifdef HUNMIN_SUGGESTION_RECORD
         hunmin_suggestion_frontend_shutdown();
+        hunmin_suggestion_frontend_start();
         std::error_code ec;
         std::filesystem::remove_all(localApp_ / "hunmin", ec);
 #endif
@@ -1068,6 +1070,35 @@ TEST_F(SuggestionTest, DeactivateSettlesPendingUnknownBeforeShutdown) {
     Teardown();
 }
 
+/* Deactivate shuts the process hook down; a later Activate must start a fresh
+ * session or TSF records nothing for the rest of the process. */
+TEST_F(SuggestionTest, DeactivateThenActivateResumesRecording) {
+#ifdef HUNMIN_SUGGESTION_RECORD
+    BeginSug("sin3-p2-basic");
+    TypeSug("k");
+    ASSERT_TRUE(Snap().suggestActive);
+    RingView before = ReadRing();
+    ASSERT_TRUE(before.ok);
+    const size_t n0 = before.records.size();
+    ASSERT_GT(n0, (size_t)0);
+
+    svc->Deactivate();
+    svc->Activate(tm, 1);
+    ASSERT_TRUE(tm->keySink) << "reactivated service did not re-advise the key sink";
+
+    TypeSug("kfh");
+    ASSERT_TRUE(Snap().suggestActive) << "candidate presentation after reactivation";
+    RingView after = ReadRing();
+    ASSERT_TRUE(after.ok);
+    EXPECT_GT(after.records.size(), n0)
+        << "no suggestion record written after Deactivate -> Activate";
+    EXPECT_STREQ("pending", Latest(after).oc);
+    Teardown();
+#else
+    GTEST_SKIP() << "HUNMIN_SUGGESTION_RECORD build only";
+#endif
+}
+
 TEST_F(SuggestionTest, MergedSchemaCauseMappingInsertionAndOmissionLate) {
 #ifdef HUNMIN_SUGGESTION_RECORD
     _putenv_s("HUNMIN_TSF_CANDIDATE_DISPLAY_MAX", "2");
@@ -1234,6 +1265,7 @@ TEST_F(SuggestionTest, SuggestRecordResetOffRawScanAndLatency) {
     /* OFF creates no directory/key/ring/state. */
     _putenv_s("HUNMIN_SUGGESTION_ENABLED", "0");
     hunmin_suggestion_frontend_shutdown();
+    hunmin_suggestion_frontend_start();
     BeginSug("sin3-p2-basic");
     TypeSug("kfh");
     EXPECT_TRUE(Snap().suggestActive) << "presentation still works with recording OFF";
@@ -1244,6 +1276,7 @@ TEST_F(SuggestionTest, SuggestRecordResetOffRawScanAndLatency) {
     /* Reset deletes key/temp key/ring/state A/B but not suggestion.lock. */
     _putenv_s("HUNMIN_SUGGESTION_ENABLED", "1");
     hunmin_suggestion_frontend_shutdown();
+    hunmin_suggestion_frontend_start();
     _putenv_s("HUNMIN_TSF_CANDIDATE_LAT", "");
     const std::string logDir = (localApp_ / "logs").string();
     std::error_code ec;
@@ -1272,6 +1305,7 @@ TEST_F(SuggestionTest, SuggestRecordResetOffRawScanAndLatency) {
 
     /* Raw-word scan over full ring bytes and the latency log finds no words. */
     hunmin_suggestion_frontend_shutdown();
+    hunmin_suggestion_frontend_start();
     BeginSug("sin3-p2-basic");
     _putenv_s("HUNMIN_TSF_CANDIDATE_LAT", "1");
     _putenv_s("HUNMIN_TSF_LOG_DIR", logDir.c_str());

@@ -357,7 +357,9 @@ ring, timer or raw-text store exists. Runtime switch remains `HUNMIN_SUGGESTION_
 the hook; OFF creates no `%LOCALAPPDATA%\hunmin` key, ring or state. TSF stays boundary-only with no
 60 s timer; ingest runs at boundaries only when an engine sink is registered via
 `hunmin_suggestion_frontend_set_sink` (shared PREREQ-ingest-provider, not wired here; with no sink the ring is left for the
-reader). `Deactivate` closes/settles before `hunmin_suggestion_frontend_shutdown()`; in a secure field
+reader). `Activate` calls `hunmin_suggestion_frontend_start()` so a service restarted
+after `Deactivate` gets a fresh process session; `Deactivate` closes/settles before
+`hunmin_suggestion_frontend_shutdown()`; in a secure field
 the hook settles pending `UNKNOWN` preserving `sd`; `HintBypass` hides presentation after the hook
 without re-settling; writer errors never break typing (numeric error counter only).
 
@@ -541,7 +543,8 @@ the existing secure-field test. Cases:
    `OnSetFocus`/`SettleOldDocumentNotes`/`TrackKeyContext`: same-document keeps context; different
    document detaches/commits the old word with ring insertion suppressed then clears, and a test
    asserts **an old-word context score has no effect on the next suggestion in the new document**;
-   focus loss/Deactivate settles explicit unknown; secure field typing creates no key/ring/record and
+   focus loss/Deactivate settles explicit unknown; Deactivate→Activate restarts the process session
+   (`hunmin_suggestion_frontend_start`) and later keys record again; secure field typing creates no key/ring/record and
    secure entry settles pending unknown preserving sd.
 7. FE5 syllable commit, TSF interim and `word_cap`: final-word capture before boundary clear,
    `retyped` vs `dismissed`; `th`/`ew`/`ep` equal whole-word/key-count values from

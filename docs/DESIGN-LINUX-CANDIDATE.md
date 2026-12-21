@@ -8,7 +8,7 @@ suggestion record contract and the NF/omission/insertion schema decisions; `cand
 not added, so optional `ph` is omitted (schema-valid). The one-line `hm_cand_on_reset` suspended-clear
 core fix is **carried on this branch only** (not yet in merged master #467/#473; scope to confirm with
 the core owner). **FE11 target is NOT settled:** `tools/check-frontend-invariants.py` measures fcitx5
-**917/1000** and IBus **917/1000** (numeric headroom 83/83, itself below the >=100 target), and that
+**927/1000** and IBus **917/1000** (numeric headroom 73/83, itself below the >=100 target), and that
 number already relies on relocating opt-in trace units into excluded `trace/` files
 (`fcitx_trace.cpp` 59 LOC, `diag.c` 59 LOC, compiled only with `HUNMIN_TRACE`) and on line compaction.
 Without the trace relocation the validation estimates headroom well below the §2.1 >=100 target. Per
@@ -43,7 +43,7 @@ Both frontends present Hanja and FE24 through their existing surfaces (fcitx5 `C
 `HunminCandidateWord`; IBus `IBusLookupTable` via `hunmin_state`'s sink and
 `candidate_clicked`/cursor vfuncs). **Before #462 the FE11 budget was saturated (measured 2026-12-20
 by `tools/check-frontend-invariants.py`): fcitx5 992/1000 code LOC, IBus 1000/1000.**
-`check-frontend-invariants.py` now reports fcitx5 **917/1000** and IBus **917/1000** (headroom 83/83,
+`check-frontend-invariants.py` now reports fcitx5 **927/1000** and IBus **917/1000** (headroom 73/83,
 already below the >=100 target); those figures still include 59 excluded `trace/` LOC on each side plus
 compaction, so removing the trace relocation leaves even less. FE11 is therefore an open maintainer
 ruling, not a settled acceptance gate.
@@ -91,7 +91,7 @@ guards, edit search, key rules and replacement span stay in `libhunmin`.
    tools/check-frontend-invariants.py` reports both adapters <=1000 with measured headroom for the
    planned call sites (target >=100 code LOC headroom each; if not met, propose a further shared move
    or obtain a maintainer FE11 ruling rather than shaving tests or splitting hidden files).
-   **Measured on this branch: fcitx5 917/1000 (numeric headroom 83), IBus 917/1000 (numeric headroom
+   **Measured on this branch: fcitx5 927/1000 (numeric headroom 73), IBus 917/1000 (numeric headroom
    83) — NOT accepted as settled (below the >=100 target).** Those figures include 59 code LOC in each
    new `trace/` unit (`frontends/fcitx5/src/trace/fcitx_trace.cpp`, `frontends/ibus/src/trace/diag.c`,
    both compiled only under HUNMIN_TRACE) and line compaction; excluding the trace relocation leaves
@@ -368,7 +368,7 @@ re-creating a session after process shutdown.
 | `ok` | engine `completion` -> `completion`; `correction` -> `typo` |
 | `cause` | `none`->`none`; `substitution`->`physical-neighbour` (or `onscreen-neighbour` on screen); `transposition`->`transposition-rollover`; `rare_key_recall`->`rare-key-recall`; `omission`->`omission`; `doubling`->`doubling`; `insertion`->`insertion`; other -> `unknown` |
 | `eu`,`ei`,`ep`,`ew`,`ed` | completion `none`,255,`none`,0,0. Typo known cause: `eu=key`, `ei=candidate_first_error`, `ew=candidate_typed_key_count(l)` (engine key log, not helper counter; must be >0), `ep` exactly validator rule (`ei==0` start; `ew>0 && ei==ew-1` late; else middle; plus omission-end rule below), `ed=1` radius-1; **`ed=255` only for `cause=unknown` when position/ops are unavailable** (known cause requires 1 or 2). If `ew==0` or `ei>ew` outside the #467 omission/doubling end rule, fail closed: write no FE25 record for that round rather than an invalid one |
-| `gm` | translate engine bits, never OR raw: distance-0-first (`guard(i)&2` or `list_guard&1`) -> `0x0001`; suppress-valid (`(guard(i)\|list_guard)&4`) -> `0x0002`; engine bits 1/2/4, FE25 rejects bit 4. Under current engine suppress-valid is an empty list, so no suggestion row carries bit 2; only a future #428 event could |
+| `gm` | translate engine bits, never OR raw: distance-0-first (`guard(i)&2` or `list_guard&1`) -> `0x0001`; suppress-valid (`list_guard&4`, the shared #467.1 mapping; entry bit 4 is ignored) -> `0x0002`; engine bits 1/2/4, FE25 rejects bit 4. Under current engine suppress-valid is an empty list, so no suggestion row carries bit 2; only a future #428 event could |
 | `fm`,`fq`,`cx`,`ec`,`mr`,`kf`,`kr`,`kh`,`sc` | record the engine features the score form evaluated: `frequency`->`0x0001`, `fq=round(x*1e6)`; `context`->`0x0004`, `cx`; `edit_cost`->`0x0008`, `ec=round(x*1000)`; `sc=round(score*1e6)`, round half away from zero, saturate int32/uint32; non-finite -> fail closed (no record). Weight-zero profile features still set their bit because value is part of the model record (if FE25 means nonzero-weight only, that needs an engine weight accessor; open). `recent` is a 0/1 flag not MRU age -> MRU bit clear, `mr=UINT32_MAX`; key freq/recency unavailable -> bits clear, `kf=0`, `kr=UINT32_MAX`, no `kh`; canonical zeros when bits clear |
 | `mv` | `candidate_model_version`; validate allowed ASCII/48 cap at prepare/suggestion; empty or invalid -> fail closed for the FE25 record only (no record for that round; the candidate window itself is unchanged). `lay` must pass layout-id schema allowlist/31 cap (invalid -> no record); `llay` is omitted when empty or outside the allowlist |
 | `oh`,`th`,`ph`,`fh` | `oh` candidate text, `th` `candidate_typed_word` (raw typed word, excludes judged-display override), `ph` `candidate_prev_word` (optional, engine-cleared), `fh` observed final word; callers pass commitment NFD and the writer applies `NF()` internally (OFF-1) before transient HMAC; no helper retention |
@@ -521,7 +521,7 @@ ctest --test-dir build-462 -j12 \
 ## 8. Risks, limits and what remains open
 
 1. **FE11 approval/refactor (open ruling):** the §2.1 structural move is implemented, but the >=100
-   headroom target is not settled: measured 917/917 (headroom 83/83) is itself below target and also
+   headroom target is not settled: measured 927/917 (headroom 73/83) is itself below target and also
    includes 59 excluded opt-in trace LOC on each side plus compaction; without trace relocation
    headroom is lower still. This requires a maintainer FE11 ruling on the trace-unit exclusion/compaction
    or a further genuinely shared move before merge; any later move must keep I2/I3/I8/I9 meaningful.

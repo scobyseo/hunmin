@@ -535,7 +535,7 @@ int main(void) {
         type_keys(cf, l, &fake, "kf");
         hunmin_suggestion_record latest;
         uint64_t seq = scan_latest(&latest);
-        CHECK(seq > 0, "offer written");
+        CHECK(seq > 0, "suggestion written");
         hunmin_suggestion_record round[8];
         int nr = scan_round(latest.sid, round);
         CHECK(nr == 2, "multi-candidate round has on=2 rows, got %d", nr);
@@ -649,7 +649,7 @@ int main(void) {
     }
     cleanup_state();
 
-    /* 7c. Lock-skipped offer writes fail closed: no pending partial round. */
+    /* 7c. Lock-skipped suggestion writes fail closed: no pending partial round. */
     fresh_state("locked");
     SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
     hunmin_suggestion_frontend_set_opt_in(1);
@@ -908,7 +908,7 @@ int main(void) {
               "judged display overrides a different typed word (display=%s)", disp ? disp : "");
         hunmin_suggestion_record rec;
         uint64_t seq = scan_latest(&rec);
-        CHECK(seq > 0, "judged offer written");
+        CHECK(seq > 0, "judged suggestion written");
         uint8_t key[32];
         char nf[512], expect[33];
         if (suggestion_key_load(g_dir, key) == 0 &&

@@ -914,7 +914,17 @@ void HunminAdapter::activate(const InputMethodEntry &entry, InputContextEvent &e
     if (auto *state = event.inputContext()->propertyFor(&factory_)) {
         state->reset();
     }
+#ifdef HUNMIN_SUGGESTION_RECORD
+    const bool secure = event.inputContext() &&
+        hunmin_editor_hint_should_bypass_engine(
+            editorHintForCapabilities(event.inputContext()->capabilityFlags()));
+    hunmin_suggestion_frontend_set_secure(secure ? 1 : 0);
+    HUNMIN_FCITX_SUGGESTION_TIMER_SYNC(
+        instance_, hunmin_suggestion_frontend_enabled() &&
+        !hunmin_suggestion_frontend_is_secure());
+#else
     HUNMIN_FCITX_SUGGESTION_TIMER_SYNC(instance_, hunmin_suggestion_frontend_enabled());
+#endif
 }
 
 bool HunminAdapter::warmCandidates(const std::string &layout) {

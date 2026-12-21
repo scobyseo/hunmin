@@ -289,10 +289,10 @@ static void hunmin_enable(IBusEngine *engine) {
     HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(engine);
     ibus_engine_get_surrounding_text(engine, NULL, NULL, NULL);
     if (self->settings) {
-        (void)hunmin_candidate_process_set_opt_in(
-            hunmin_ibus_settings_suggestion_record(self->settings) ? 1 : 0);
         (void)hunmin_candidate_process_handle_reset_nonce(
             hunmin_ibus_settings_current_suggestion_reset_nonce(self->settings), 0);
+        (void)hunmin_candidate_process_set_opt_in(
+            hunmin_ibus_settings_suggestion_record(self->settings) ? 1 : 0);
     }
     HUNMIN_IBUS_SUGGESTION_TIMER_SYNC(
         hunmin_suggestion_frontend_enabled() &&

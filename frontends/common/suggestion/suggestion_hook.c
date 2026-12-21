@@ -40,6 +40,10 @@ static void ensure_session(void) {
 void hunmin_suggestion_frontend_start(void) {
     g_terminated = 0;
     ensure_session();
+    if (!g_session) return;
+    int want = hunmin_suggestion_frontend_effective(g_stored_opt_in);
+    if (hunmin_suggestion_session_enabled(g_session) != want)
+        hunmin_suggestion_session_set_enabled(g_session, want);
 }
 
 void hunmin_suggestion_frontend_set_opt_in(int stored_opt_in) {
