@@ -22,6 +22,7 @@ if(HUNMIN_SUGGESTION_RECORD)
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion.c
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_schema.c
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_engine_sink.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_model.c
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_nf.c
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_key.c
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_ring.c
@@ -30,7 +31,10 @@ if(HUNMIN_SUGGESTION_RECORD)
   target_include_directories(hunmin_ibus_state PUBLIC
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion
       ${CMAKE_SOURCE_DIR}/frontends/common/session)
+  target_include_directories(hunmin_ibus_state PRIVATE
+      ${CMAKE_SOURCE_DIR}/libhunmin/src)
   target_compile_definitions(hunmin_ibus_state PUBLIC HUNMIN_SUGGESTION_RECORD=1)
+  target_compile_definitions(hunmin_ibus_state PRIVATE HUNMIN_SUGGESTION_ENGINE_SINK=1)
 endif()
 
 # The store's plumbing (schema, grammar, the daemon's trigger list) is its own

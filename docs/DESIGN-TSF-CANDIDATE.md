@@ -1,6 +1,6 @@
 # DESIGN-TSF-CANDIDATE — TSF physical-keyboard candidate suggestions (FE24, FE25, #461)
 
-Status: **design at revision 3 for issue #461, implemented (FE24/FE25 TSF); the shared prerequisites (`PREREQ-core-fe25-accessors`, `PREREQ-fe25-schema`, shared display options, timestamped writer API, offer→suggestion rename) merged in master at 372cf4f / #467. Open gates: #468 ingest sink/personal provider, ring cadence (#428/#464), nightly flagged-ON tier-F1 CI (`PREREQ-flagged-tier-f1`), B11 candidate-data licence/AI-Hub packaging, and live/device measurement.** No requirement text or ruling is changed here. Designs the Windows TSF half of FE24 (shared candidate model for word completion and typo correction, presented by every frontend) and its FE25 record production (`docs/SPEC-FRONTEND.md`). Engine model/API: `docs/DESIGN-CANDIDATE-MODEL.md` (#456); record schema/writer/ring/opt-in: `docs/DESIGN-SUGGESTION-RECORD.md` (#428); TSF seams: `frontends/tsf/src/tsf.h`.
+Status: **design at revision 3 for issue #461, implemented (FE24/FE25 TSF); the shared prerequisites (`PREREQ-core-fe25-accessors`, `PREREQ-fe25-schema`, shared display options, timestamped writer API, offer→suggestion rename) merged in master at 372cf4f / #467. Open gates: frontend live-key/engine-sink wiring for the shared #468 ingest sink/personal-provider contracts merged in master #474, ring cadence (#428/#464), nightly flagged-ON tier-F1 CI (`PREREQ-flagged-tier-f1`), B11 candidate-data licence/AI-Hub packaging, and live/device measurement.** No requirement text or ruling is changed here. Designs the Windows TSF half of FE24 (shared candidate model for word completion and typo correction, presented by every frontend) and its FE25 record production (`docs/SPEC-FRONTEND.md`). Engine model/API: `docs/DESIGN-CANDIDATE-MODEL.md` (#456); record schema/writer/ring/opt-in: `docs/DESIGN-SUGGESTION-RECORD.md` (#428); TSF seams: `frontends/tsf/src/tsf.h`.
 
 Ids at first use: FE2 = one key rule in the engine; FE3 = no frontend word buffer; FE4 = one delivery
 per word at a boundary; FE5 = commit unit (`word` or `syllable`); FE14 = data terms travel with the
@@ -658,13 +658,13 @@ the live round.
   `sin3-p2-basic` or the data task lands.
 - **Ring capacity/sink and #468 ingest:** 512 slots overflow in minutes at ~95 % suggestion rate;
   bounded session used for #461, shared #428/#464 (PREREQ-ring-cadence) owns ring size/sink/sampling;
-  the ingest sink/personal-state provider (#468, PREREQ-ingest-provider) is not wired here and
-  remains open.
+  the shared #468 ingest sink/personal-state provider contracts are merged in master #474
+  (PREREQ-ingest-provider), but frontend engine-sink/live-key wiring is not wired here and remains open.
 - **Interim timing/tap:** interim popup updates after the posted write (timer/next key), none inside
   the key callback for that write; fast tap flushes/refreshes and matches row text before choosing;
   `HunminCandWindow` installs its window proc/geometry and tier-F1 exercises the click callback and
   flow seam, while live click delivery on `WS_EX_NOACTIVATE` remains unmeasured live.
-- **Personal provider:** no provider/sink wired (#468); MRU/key-frequency/key-recency bits remain
+- **Personal provider:** no provider/sink wired here (#468 contracts merged in master #474); MRU/key-frequency/key-recency bits remain
   clear; attaching a provider later needs engine accessors for values beyond binary `recent`.
 - **Live latency/device:** tier-F1 measures logic only; installed-build total/model latency and
   interaction are `[person]`/device measurements pending the live round. The nightly `windows-tsf`

@@ -19,8 +19,9 @@ suggestion record) on fcitx5 and IBus. Requirement text stays in `docs/SPEC-FRON
 model is `docs/DESIGN-CANDIDATE-MODEL.md` (#456, merged), the TSF side is
 `docs/DESIGN-TSF-CANDIDATE.md` (#461, merged #473) and the record/writer is
 `docs/DESIGN-SUGGESTION-RECORD.md` (#428, merged). **Current gates:** #308 show/select policy
-(provisional defaults only), B11 licence/AI-Hub candidate data, #468 FE25-INGEST (producer-only here;
-no sink registered), live `[person]` latency/acceptance measurements after B11, the FE11 ruling above,
+(provisional defaults only), B11 licence/AI-Hub candidate data, #468 FE25-INGEST contracts merged in
+master #474 while this branch stays producer-only (no production engine sink bound), live `[person]`
+latency/acceptance measurements after B11, the FE11 ruling above,
 and real-stack D3/live smoke, which is **unavailable on the paired host** (`fcitx5` CLI is absent and
 IBus D3 fails at `ibus engine hunmin` when the connection is closed before keys) — recorded as an open
 gate, not a passed measurement. TSF #461 is merged (#473); Android #463 remains open.
@@ -404,19 +405,18 @@ accessor is not part of #462.
 - **Latency:** `lat` is `candidate_refresh` duration in µs on shared monotonic clock; writer lock/ring IO
   outside `lat`; report `hunmin_suggestion_session_skipped_locked` separately.
 
-### 5.6 FE25 ingest scope and follow-up (BLOCK-7; tracked as #468)
+### 5.6 FE25 ingest scope and follow-up (#468, merged in master #474)
 
-No shipped frontend registers a sink and `suggestion_state.h` is internal, not public ABI; without a
-sink the hook timer is a no-op and final records stay in the ring (the reader reports, it does not
-ingest). **#462 is explicitly producer-only**: it writes schema-valid records, honours
-opt-in/secure/reset, and leaves ingest/adaptive state out of scope. The named follow-up is opened as
-**#468 (FE25-INGEST; owner #456/#428)**: expose an append-only public engine ingest seam and a shared
-C frontend sink under `frontends/common/suggestion/`, register via
-`hunmin_suggestion_frontend_set_sink`, ingest at boundary/focus/close/mode/selection/secure/
-session-end/60 s timer, and reset/detach engine state in the same in-process reset path. Include
-MRU-age and key-frequency/recency accessors in that follow-up before attaching any personal provider,
-otherwise `fm` would omit features that affected the score. #462 tests assert ring records via the
-reader and do not claim bounded-ring ingest complete.
+The shared **#468 (FE25-INGEST)** contracts are now in merged master #474: an append-only public
+engine ingest seam, shared C frontend sink under `frontends/common/suggestion/`, hook bind/sync/
+detach/flush/disable lifecycle and engine-state reset path. **#462 remains explicitly producer-only**:
+it writes schema-valid records, honours opt-in/secure/reset, calls the shared hook lifecycle, and does
+not bind the production engine sink or implement adaptive state; without a bound sink the hook timer
+is a no-op and final records stay in the ring (the reader reports, it does not ingest). Production
+frontend engine-sink/live-key/timer binding and MRU-age/key-frequency/recency provider formulas remain
+follow-up work (#464/#308) before any personal provider attaches, otherwise `fm` would omit features
+that affected the score. #462 tests assert ring records via the reader and do not claim bounded-ring
+ingest complete.
 
 ## 6. Data, licence and failure fallback
 
@@ -514,7 +514,8 @@ ctest --test-dir build-462 -j12 \
   Report host, artifact kind, model version, layout `sin3-p2-basic`, `lat` quantiles, rounds
   shown/selected/kept/dismissed/retyped, suggestion rate, `skipped_locked`; reader never prints text. Synthetic
   fixture latency/acceptance are not real-model figures; real-desktop/real-artifact latency and acceptance
-  remain `[person]` after B11. #462 does not claim ingest/adaptive metrics (FE25-INGEST follow-up).
+  remain `[person]` after B11. #462 does not claim ingest/adaptive metrics (#468 contracts merged in
+  #474, but frontend engine-sink binding is not wired here).
 - **CI budget:** run `tools/ci-time-budget.sh build` before adding any ctest registration (inner `-LE slow`
   30 s, slow `-L slow` 60 s); trim cases if needed, not coverage; no slow D3 without fresh measurement.
 
@@ -533,7 +534,8 @@ ctest --test-dir build-462 -j12 \
 4. **Named cross-task items:** merged #467/#473 provides CORE-1 accessors, delete-all fix, NF-1 hash
    contract, OMISSION-END/insertion schema and TSF #461; the branch carries the one-line
    `hm_cand_on_reset` suspended-clear fix on top of master (needs core-owner merge/confirmation).
-   Still open: #468 FE25-INGEST public seam/sink follow-up (producer-only here), Android #463, optional
+   Still open: frontend production engine-sink/live-key binding for the merged #468 contracts (this
+   branch remains producer-only), Android #463, optional
    `ph` omission (no `candidate_prev_word` accessor), shared-doc reconciliation for the suppressed-valid
    event/guard bit 4, the FE11 ruling above, and live `[person]`/real-stack smoke unavailable on the
    paired host. None is silently worked around.

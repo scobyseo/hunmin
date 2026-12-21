@@ -1705,3 +1705,1178 @@ disputed.
 | **Owner bookkeeping** | §467.3/§467.4 now state #467 owns shared sink/ring/record changes, #456 (open) owns engine state/provider seam, #461–#463 wiring, #464 measurement; `FE25-INGEST` is the named follow-up issue to open before implementation (closed #428 not reopened). |
 | **Ingest-only legacy ring path** | §467.3 migration specifies `hunmin_suggestion_ingest` is ring-agnostic (reads/writes state snapshots only, never opens/replaces ring); a direct ingest with no records returns 0 and leaves a legacy schema-1 ring untouched; the writer open path drops/replaces it before any sink callback, so legacy records are never ingested. |
 | **Test/budget list** | §467.4 retains explicit `tools/ci-time-budget.sh build` measurement after expanding existing test targets as well as before new registrations; FIFO/epoch and write_at boundary timing tests retained in §467.2. |
+
+
+## Issue #468 FE25 ingest sink and personal-state provider
+
+Status: **design for #468, revision 3 (2026-12-20, after re-validation of
+`03755ca`); no requirement text and no ruling is changed here.** It
+is written against `master` `372cf4f` (which includes #467's renamed shared
+writer, ring schema 2, engine state, opt-in ingest API, sink adapter, provider
+bridge and Android/Kotlin linkage). **Implementation note (2026-12-21, branch
+`task/468-offer-ingest`):** the shared contracts in `FE25-INGEST-*` below are
+implemented and covered by the existing test ids — key-source lease and session
+key source, shared result enum, transactional sink begin/finish/flush, lazy
+begin and expiry-before-pending ring walk, whole-round validation matrix,
+derive-on-first-round/fixed model behavior, header-probe dirty retry/reload,
+one refcounted provider view published off the key path with anchor-only decay
+and pending attach detach hook, lock-free live-key queue, runtime config,
+rollback/latch/consumed-seq, shared hook bind/sync/detach/reset/flush/disable,
+Android `SuggestionKeyVault`/`SuggestionModel`/session/JNI `v=1`, 16-symbol
+`symbols-suggestion.txt` and default/flagged opt-out scan. Validation hardening
+(2026-12-21) fixed the implementation-review findings: Android key zeroization
+and header-fsync ordering, immutable refcounted provider maps with locked
+provider snapshots/retired contexts exercised under concurrent
+callback/commit/load/detach stress, interface contract/modeSwitched, rollback
+restoring the previous decay anchor, ring-less hook/session flush with sync,
+derive pre-model keyless flush no-op, seq_cst session rwlock plus retire/reload
+race test, and JNI lease-error lock release; the Android session now opens the
+base model when known and uses internal begin/finish transaction ordering.
+Frontend designs #461–#463 rebase on this code in their own PRs (TSF #461 is
+merged on master); #308/#464 formulas and device rounds remain as listed in
+`FE25-INGEST-RULINGS`. Where §1–§5 or §467 conflicts with this
+section, this section governs; earlier review responses remain history.
+Descriptive subsection names below are handles used in review, not requirement
+ids. FE24/FE25 text stays in `docs/SPEC-FRONTEND.md`, and
+`docs/DESIGN-CANDIDATE-MODEL.md` stays the home of the core provider
+struct/features and ranking weights.
+
+### FE25-INGEST-PREMISE
+
+**What #467 already merged.** A premise check against `372cf4f` finds the
+items the #468 issue body listed as missing partly present under the renamed
+paths and partly still open:
+
+- Present: `libhunmin/include/hunmin_suggestion_types.h`,
+  `libhunmin/include/hunmin_suggestion_ingest.h`,
+  `libhunmin/src/suggestion_state.c` (state tables, decay, eviction, window,
+  snapshot I/O, manual/automatic rollback, live key table,
+  `suggestion_state_mru_snapshot`), `libhunmin/src/suggestion_ingest.c`
+  (handle, provider maps, `fe25-personal/1` callbacks for word metrics/MRU),
+  `frontends/common/suggestion/suggestion_engine_sink.{h,c}`,
+  `frontends/common/suggestion/suggestion_hook.{h,c}` (ingest/timer/secure
+  functions and the 15 s constant; the #462 worktree additionally carries
+  `set_opt_in`/`reset`/`reset_files_only`), Android writer/JNI/FIFO classes
+  and `SuggestionRecordIntegration`, and tests `suggestion-state-selfcheck`,
+  `suggestion-ingest-test`, `suggestion-hook-test`, `suggestion-ring-test`.
+- Still open in the merged code and designed below: engine key access across
+  the libhunmin/frontend/Android boundary (currently a raw pointer in
+  `hunmin_suggestion_ingest_new` and a copied `h->key` in `hunmin-jni.c`);
+  pending keyless `attach_layer` detach-hook registration; Android JNI
+  `v`-field fill; one public/sink result-code table; derive-on-first-round
+  before-model behavior; one-commit key drain in `finish_ingest`; expiry-
+  before-pending ordering; round validation incl. valid selected-then-
+  mode-switched/unknown shapes and enum/ordering rules; provider publication
+  off key path with concurrent lifecycle, MRU presence and anchor-only decay;
+  corrected per-artifact privacy scans; base model-version helper/linkage;
+  public config/rollback/live-key/layout-prepare/flush APIs; rollback
+  preserving `consumed_seq`; rollback-latch semantics; and the frontend
+  #461–#463 contract/doc-renaming updates below.
+
+Nothing here changes FE24/FE25 requirement text, adds a requirement, or opens
+an issue.
+
+### FE25-INGEST-TRIGGERS
+
+**When ingest runs.** The eight trigger classes remain §3/§467.3's list, with
+one shared trigger function per frontend path and no trigger that creates a
+file: (1) word commit or space, (2) focus/document change, (3) explicit
+candidate-window close, (4) mode/language switch, (5) selection of an earlier
+settled round (the selected-uncommitted round itself waits for its boundary),
+(6) secure-field entry after pending settlement, (7) session end/unload, and
+(8) a 15 s runtime timer while enabled and non-secure. TSF is boundary-only
+(triggers 1–7, no timer); fcitx5/IBus own an event-loop timer; Android owns a
+service handler timer. A timer tick when OFF, secure, disabled, without a
+bound engine sink, or without an existing key/ring is a no-op and creates no
+directory/key/ring/state/timer. Each trigger runs the ring ingest transaction
+and then the pending-key flush (`FE25-INGEST-KEY-LIFECYCLE`); `finish_ingest`
+drains live keys into its one commit when rounds were accepted, so a trigger
+never writes two snapshots (`FE25-INGEST-SINK`).
+
+**Shared hook contract for TSF/fcitx5/IBus.** The hook owns one engine sink
+binding and exposes these internal functions/macros (adopting the #462 branch
+names where already added):
+
+- `HUNMIN_SUGGESTION_HOOK_INGEST()` /
+  `hunmin_suggestion_frontend_ingest()` at triggers 1–5 and after the explicit
+  secure-entry settlement; it syncs the engine sink first (no key/file
+  creation), runs `hunmin_suggestion_ingest` when bound, then runs
+  `hunmin_suggestion_frontend_flush_state()` (idempotent when finish already
+  drained keys);
+- `HUNMIN_SUGGESTION_HOOK_TIMER_TICK()` from the frontend's 15 s timer; the
+  timer is scheduled only when `hunmin_suggestion_frontend_enabled()` and not
+  secure, and cancelled on secure, disable, reset and shutdown;
+- `HUNMIN_SUGGESTION_HOOK_SECURE(1)` before any key is delivered in a secure
+  field (settles the previous field's pending round `unknown`, ingests/flushes
+  earlier settled rounds and pending live keys once, then suppresses), and
+  `SECURE(0)` on leave;
+- `HUNMIN_SUGGESTION_HOOK_SHUTDOWN()` at process/session end (settles pending
+  `unknown` preserving `sd`, runs ingest/flush once, detaches the engine sink,
+  frees the session, and sets a terminal shutdown guard: accessors do not
+  resurrect it, `reset()` returns -1, and timer/secure/ingest are no-ops); a
+  later process/service begins with `HUNMIN_SUGGESTION_HOOK_START()` /
+  `hunmin_suggestion_frontend_start()` or an explicit config apply
+  (`set_opt_in` / `bind_engine_sink`), as TSF `Activate`, fcitx5 addon/timer
+  init and multi-engine IBus last-engine teardown use;
+- `HUNMIN_SUGGESTION_HOOK_SET_OPT_IN(v)` /
+  `hunmin_suggestion_frontend_set_opt_in(int stored)` (existing #462 hook
+  addition; truth table `HUNMIN_SUGGESTION_ENABLED=0` forces OFF, non-empty
+  not `"0"` forces ON, unset/empty uses stored opt-in; OFF creates no
+  file/directory);
+- `HUNMIN_SUGGESTION_HOOK_RESET()` / `hunmin_suggestion_frontend_reset()`
+  (clear caller/registry helper state without writes, detach/unbind the engine
+  sink, then session reset deletes key/ring/state under the lock and
+  increments epoch; works while OFF and secure);
+  `hunmin_suggestion_frontend_reset_files_only()` for another process without
+  a session (#462); `reset()` returns -1 while terminally shut down and works
+  while OFF/secure once a live process/session exists;
+- shared sink helpers (implemented in #468):
+  `int hunmin_suggestion_frontend_bind_engine_sink(const char *base_model_version)`,
+  `int hunmin_suggestion_frontend_sync_engine_sink(void)`,
+  `hunmin_suggestion_ingest_state *hunmin_suggestion_frontend_ingest_handle(void)`,
+  `void hunmin_suggestion_frontend_detach_engine_sink(void)`,
+  `int hunmin_suggestion_frontend_flush_state(void)`, and
+  `int hunmin_suggestion_frontend_set_enabled(int enabled)`. `bind_engine_sink`
+  is an explicit config/startup apply (clears the terminal shutdown guard),
+  records the desired base model, creates no file and returns 0 while
+  waiting for a key. `sync_engine_sink` binds only if a key already exists/is
+  loaded (never creates), loads state off the key path under the installation
+  lock, and returns 1 bound / 0 waiting / -1 error. The hook calls
+  `sync_engine_sink` before every ingest, timer, flush and provider use;
+  frontends also call it after the first successful non-secure write (which
+  creates the key) and after an active layout change. The low-level
+  `hunmin_suggestion_frontend_set_sink()` remains for tests/custom adapters
+  and must follow the same single-handle/key-source lifecycle.
+
+**Android trigger calls.** The service keeps one `SuggestionRecordIntegration`
+and drives one FIFO queue. It calls ingest at finish/focus change, secure-field
+entry (after settlement), disable (`setEnabled(false)`), shutdown
+(`shutdown()`), and the 15 s handler tick (`timerTick()`), plus a
+`flush(eventUs)` command on the same triggers for live keys when no ring
+transaction accepted rounds. `reset` from the settings/reset action goes
+through FIFO `reset(eventUs)`, never directly against the writer from another
+thread. All commands carry the service epoch as §467.2 defines; stale epoch
+commands (including ingest/timer ticks queued around reset/disable) are
+ignored. No nested executor submission may occur inside a sink callback
+(`FE25-INGEST-SINK`).
+
+**Boundary-ingest latency (measurement).** Boundary/timer ingest performs the
+state snapshot write/fsync once per trigger after composition/delivery commit,
+never between key feed and preedit. Frontends measure `ingest_us` (ring walk +
+state apply + one snapshot write + provider view publish + drained keys)
+alongside refresh latency in #461–#463/#464 reports and compare it with the
+frontend key-latency budget before claiming FE25 ready. If synchronous boundary
+ingest violates that frontend's key-latency budget, the frontend may move all
+writer calls (write/settle/ingest/flush/reset/disable) to its single FIFO
+worker as Android does (§467.2) — never a separate ingest worker racing
+writes — and must keep the key path free of file I/O and writer locks. No
+latency number is asserted until measured.
+
+**Secure fields and OFF.** OFF creates no directory/key/ring/state/timer and
+the engine provider is absent/base-only; OFF alone deletes nothing. In a
+secure field no record, outcome, timer ingest, key recency update, state
+update, key creation or state load is performed; entering a secure field is
+the only transition that settles the previous non-secure round and
+ingests/flushes already-settled earlier work. Leaving it does not
+retroactively record the field. Each frontend keeps its existing unit test
+that types in a secure field and asserts zero new ring records, state writes,
+key files, key-recency increments and timer activity.
+
+### FE25-INGEST-KEY-LIFECYCLE
+
+**Engine key source across the boundary.** The engine handle never receives
+or stores a raw 32-byte key pointer. Add to the opt-in public header
+`libhunmin/include/hunmin_suggestion_ingest.h` an engine-visible key-source
+interface:
+
+```c
+typedef struct hunmin_suggestion_key_lease {
+    const uint8_t *key;   /* borrowed 32 bytes, valid only until release */
+    uint64_t generation;  /* >0; changes on bind/retire/rotate */
+} hunmin_suggestion_key_lease;
+
+typedef struct hunmin_suggestion_key_source {
+    void *user;
+    /* Acquire the owner's shared key guard and return a borrowed key pointer
+     * plus generation. 0 ok; nonzero absent/disabled/retired/error. Never
+     * called from a key-path callback. */
+    int (*acquire)(void *user, hunmin_suggestion_key_lease *out);
+    void (*release)(void *user, const hunmin_suggestion_key_lease *lease);
+} hunmin_suggestion_key_source;
+
+/* Production constructor: the engine copies only the callback struct; the
+ * source object and its user live at least as long as the handle. */
+HUNMIN_EXPORT hunmin_suggestion_ingest_state *
+hunmin_suggestion_ingest_new_with_key_source(const char *private_dir,
+        const char *model_version, const hunmin_suggestion_key_source *source);
+```
+
+`hunmin_suggestion_ingest_new(dir, model, const uint8_t key[32])` remains only
+as a test/standalone single-thread convenience wrapping a static source
+(generation 1, no lock); production C frontends and Android use
+`new_with_key_source`. The engine handle stores only the callback copy,
+generation seen at bind, and derived digests — never a persistent key pointer
+or byte copy. Engine operations that need key bytes (`load` digest mismatch,
+provider lexicon HMAC map build, `prepare_layout`, `ingest_flush` digest
+refresh if needed) call `acquire`, verify `generation` is non-zero/current,
+use the bytes, and call `release` before file I/O; `round` validation/apply,
+`commit` snapshot encode, provider callbacks and `live_key` never call
+`acquire`. If `acquire` fails or the generation changed, the operation returns
+`RETRY`/falls back public-only without reading retired bytes. Internal
+`suggestion_state` no longer stores a key pointer: the ingest handle computes
+expected `key_id`/`model_digest` under a lease and passes digests to state
+functions; `suggestion_state_live_key` takes a precomputed layout digest.
+
+**C session key source and lock order.** `hunmin_suggestion_session` owns the
+32-byte key, a platform rwlock/SRWLOCK and monotonic `key_generation`, and
+implements `hunmin_suggestion_key_source` (`acquire` takes the shared lock and
+returns the key pointer+generation; `release` unlocks). Internal writer
+functions: `hunmin_suggestion_session_key_load_existing` (1 loaded, 0 absent,
+-1 error; never creates; under installation lock), `hunmin_suggestion_
+session_key_source(s, &source)` (returns the borrowed source struct),
+`hunmin_suggestion_session_key_retire` (exclusive lock, generation++,
+zeroize, after sink unbind/detach), and `hunmin_suggestion_flush_state(session,
+sink)`. Lock order is `suggestion.lock` then key lock; no path takes key lock
+then `suggestion.lock`. The hook/sink pass the session key source to the
+engine sink context (`hunmin_suggestion_engine_sink_new(dir, model, source)`
+replaces the raw-key parameter; the sink ctx stores the source copy). The
+frontend sink/flow is the same single owner: `reset`/`setEnabled(false)`/
+`shutdown` stop new key-path work, mark sink inactive/unbind engine handle
+(clear layout cache/queue), then retire the key (exclusive guard, generation++,
+zeroize), then delete/keep files.
+
+**Android key vault and JNI adapter (no out-of-guard copy).** Kotlin owns the
+Android key in one flag-gated `SuggestionKeyVault` class
+(`frontends/android/app/src/suggestionRecord/java/org/hunmin/ime/
+SuggestionKeyVault.kt`): it holds the 32-byte key, a synchronized lock and a
+`generation: ULong`; `acquire(): Lease?` returns a transient copy under the
+synchronized lock (or the native adapter copies while the lock is held),
+`release(lease)` zeroizes the transient bytes and unlocks, `install`/`retire`
+mutate under the synchronized write lock and increment generation; the writer
+uses the vault for its key load/create/HMAC/zeroize operations instead of a
+free raw key, and `keyForIngest()` copy is removed. `hunmin-jni.c` implements
+`hunmin_suggestion_key_source` with a per-handle adapter context: global ref
+to the vault + `JavaVM*` + a transient 32-byte lease buffer; every native
+ingest wrapper sets a thread-local `JNIEnv*` on entry/clears on exit; the
+adapter `acquire` upcalls the vault's synchronized acquire, copies the 32 bytes
+into its transient buffer, returns buffer+generation; `release` zeroizes the
+buffer and upcalls unlock. No persistent key bytes exist in the JNI handle;
+the native handle is opened with `nativeSuggestionIngestOpen(dir, model,
+vault)` (no `jbyteArray key`), and callback upcalls happen only inside the
+JNI-invoked wrappers on the executor thread. JNI reset/disable marks the
+engine inactive/unbinds, retires the vault under its write lock after the
+main-thread layer-detach handshake, and frees the global ref/handle; provider
+callbacks hold no key. Tests: open takes a vault not a byte array; acquire/
+release balanced; transient buffer zeroized; generation changes on
+rotate/reset; ingest after reset returns RETRY/neutral; no `h->key` copy or
+`keyForIngest` remains.
+
+**Enabled startup with no key yet.** Opt-in ON must not create a key until the
+first non-secure record write. `bind_engine_sink(base_model_version)` records
+a pending binding without touching files; `sync_engine_sink` only loads an
+existing key (never creates one). If no key exists: `sync_engine_sink` returns
+0, hook stays unbound, `attach_layer` records the layer as pending **and
+immediately registers the layer detach hook** (`hm_cand_set_provider_detach(l,
+on_layer_detach, st)`) without installing the provider (layer stays
+public-only, model version `/none`), `live_key`/`flush`/ingest are no-ops, and
+no directory/key/ring/state exists. The hook is registered before any key or
+provider exists, so `hunmin_buffered_preedit_reset/free` before sync invokes
+`on_layer_detach` and removes the pending entry; the engine free/detach path
+clears both the provider and detach hook on every entry before freeing. The
+writer's first non-secure write creates/loads the key; the frontend/hook calls
+`sync_engine_sink`, which acquires the key lease, loads state off the key path
+under the installation lock, builds maps/view, and installs the provider on
+still-live pending layers (or leaves public-only if state newer/corrupt/OFF).
+Tests: enabled startup without key creates nothing and offers public-base
+candidates; attach-before-sync then layer reset/free removes pending entry and
+leaves no dangling pointer; first write creates key; sync binds; second
+suggestion sees provider; secure startup creates nothing.
+
+### FE25-INGEST-SINK
+
+**One engine handle per process/session.** A process has one
+`hunmin_suggestion_ingest_state` behind its shared sink, not one for ingest
+and another for provider attachment. Add the internal frontend accessor
+`hunmin_suggestion_ingest_state *hunmin_suggestion_engine_sink_ingest(
+hunmin_suggestion_engine_sink_ctx *ctx)` (borrowed; valid until sink reset/
+detach/free) and use it for attach/detach/live-key/flush/prepare-layout.
+Android exposes the same single JNI handle (see `FE25-INGEST-FRONTEND-
+CONTRACT`). Provider attachment therefore observes the same handle the sink
+commits, with no double state load and no key copy.
+
+**One result-code table (public API, sink callbacks, Kotlin).** All opt-in
+ingest entry points and sink callbacks use this single `int` table
+(`hunmin_suggestion_ingest_result` in `hunmin_suggestion_ingest.h`, mirrored
+by Kotlin `SuggestionIngestResult`):
+
+| constant | value | meaning |
+|---|---|---|
+| `HUNMIN_SUGGESTION_INGEST_OK` | `0` | accepted / committed / loaded ok or fresh / nothing to do |
+| `HUNMIN_SUGGESTION_INGEST_DROP` | `1` | **permanent** invalid/unsupported round (only `round`/sink `round`); no state/`consumed_seq` mutation |
+| `HUNMIN_SUGGESTION_INGEST_RETRY` | `-1` | transient/ephemeral failure or error (I/O, lock, probe, missing/retired key lease, invalid NULL API args); ring untouched, retry later |
+| `HUNMIN_SUGGESTION_INGEST_DISABLED_NEWER` | `2` | newer ring/state schema refusal; ring/state untouched, personalization disabled until explicit reset |
+
+Mapping is explicit and replaces the merged ambiguity: `load` returns `0`
+ok/fresh, **`2` newer schema (not `1`)**, `-1` error — update the header
+comment and tests; `round` returns `0` accepted/idempotent skip, `1`
+permanent malformed/unsupported round, `2` newer schema, `-1` transient/
+caller error; `commit`/`flush` return `0`, `-1` transient, `2` newer schema
+(never `1`); `begin_ingest`/`finish_ingest`/`flush_state` return `0`, `-1`,
+`2` (never `1`); internal `suggestion_state_load`'s
+`HUNMIN_SUGGESTION_STATE_NEWER_SCHEMA = 1` is translated to public `2` in
+`hunmin_suggestion_ingest.c`, and internal state errors map to `-1` except
+round-validation failures mapped to `1`. Kotlin `SuggestionIngestSink`
+`begin()/round()/finish()/flush()` return these same ints; `nativeSuggestion
+IngestLoad/Round/Commit/FlushState` pass them through unchanged. Ring and
+tests use the same constants with no per-layer translation.
+
+**Sink transaction contract (C and Kotlin).** Append optional transaction
+callbacks to `hunmin_suggestion_engine_sink` (append-only; existing aggregate
+initializers zero them):
+
+```c
+typedef struct hunmin_suggestion_engine_sink {
+    void *user;
+    int (*ingest_round)(void *user, const hunmin_suggestion_record *records,
+                        int count);
+    int (*begin_ingest)(void *user);   /* start one ring transaction */
+    int (*finish_ingest)(void *user);  /* commit accepted rounds + live keys once */
+    int (*flush_state)(void *user);    /* flush live keys/dirty state when no rounds */
+} hunmin_suggestion_engine_sink;
+```
+
+`hunmin_suggestion_ingest` (C writer) and Kotlin
+`SuggestionRecordWriter.ingest` wrap one ring walk as **one transaction**:
+
+1. Under `suggestion.lock`, after key/enabled/secure/header validation, walk
+   live slots. `begin_ingest` is called lazily **once before passing the
+   first complete final shown round**; a walk with no such round (empty ring,
+   only pending/expired/not-shown/gap/drop units) never calls
+   `begin_ingest` or `finish_ingest`. `begin_ingest` `0` proceeds; `-1` aborts
+   with ring untouched; `2` aborts and disables; `1` never returned.
+2. For each complete final round call `ingest_round` once with its shown
+   members in `rk` order. `0` counts accepted; `1` drops that round
+   permanently (no state mutation) and continues; `-1` aborts with ring
+   untouched; `2` aborts and disables.
+3. `finish_ingest` is called **only when at least one round was accepted in
+   this transaction**. Before committing its one snapshot, `finish_ingest`
+   **drains the pending live-key queue into the transaction state** under
+   `suggestion.lock` and applies decay; commit writes one snapshot and
+   publishes one provider view. `0` commits once; `-1` leaves the ring
+   untouched and keeps dirty in-memory state (including drained key updates);
+   `2` aborts and disables. With zero accepted rounds in the ring walk there
+   is no `finish_ingest` call; after the walk the writer calls
+   `sink->flush_state` if present (and the hook/writer session flush path does
+   likewise when no ring exists), which drains live keys and commits at most
+   one snapshot only if keys/dirty state changed. Thus one trigger writes at
+   most one snapshot even when both rounds and live keys are present.
+4. On success the ring writes its alternating header with new `ingest_seq`/
+   counters (durable fsync), then zeroes processed slots (best effort, flush).
+   Header advance is the ring commit point. Crash after `finish_ingest` before
+   header replays; state `consumed_seq` skips committed rounds. Crash after
+   header before zero leaves `seq <= ingest_seq` slots that ingest and reader
+   ignore and next append overwrites; never counted corrupt. Aborted/failed
+   transaction writes no header/slots, so dropped counters are not
+   double-counted. Custom/test sinks with NULL callbacks keep per-round
+   durable callback behavior; shipped engine sink sets all callbacks.
+
+**Engine sink begin/retry/reload/body-corrupt ordering (pinned).**
+`begin_ingest`/`flush_state` on the engine sink adapter (under
+`suggestion.lock`, off key path):
+
+1. Check enabled/bound/key source lease; if unbound/disabled/acquire fails
+   return `-1` (ring untouched) or `2` if newer schema already known.
+2. Probe the two snapshot **headers only** (256 bytes each: magic/schema/
+   header_bytes/header CRC/version/key_id/model_digest/window bounds; no body
+   CRC, no table copy). Newer schema -> `2`. The probe's claimed version is
+   only a reload hint; no body bytes are trusted yet.
+3. If dirty in-memory accepted state exists from a failed `finish_ingest`
+   (including drained live keys): if disk header version is **equal** to
+   `dirty_base_version`, verify the current snapshot's body CRC before
+   retrying: valid body -> retry `commit` of dirty state first (failure `-1`,
+   success clears dirty); **corrupt body** -> do not overwrite it with dirty
+   state: discard dirty uncommitted rounds (ring still holds rounds), re-queue
+   dirty drained live-key events into the bounded key queue (overflow counted/
+   watermark as live_key), then continue with normal corrupt-state load; disk
+   version newer -> discard dirty rounds, re-queue drained live keys, reload
+   newer state; probe/compare/body-read error -> `-1` (never blindly commit
+   dirty over newer or corrupt disk state).
+4. If not dirty: reload when never loaded or disk `state_version` is newer
+   than cached; actual load validates full header+body CRC/reserved fields and
+   applies key/model/corrupt rules (corrupt current rolls previous forward as
+   new version; corrupt previous keeps current; both corrupt fresh; key
+   mismatch rules in `FE25-INGEST-STATE`); if loaded version is newer than
+   dirty base discard/re-queue as above; load failure `-1`.
+5. Only then accept rounds; `finish_ingest` drains live keys once and commits
+   once. `flush_state` follows steps 1–4, drains live keys, commits only if
+   dirty/keys changed, never touches ring.
+
+**Derive-on-first-round model behavior (fixed vs derived).** Record `mv` and
+state model use the **base** candidate model version from model data `meta`
+(e.g. `fixture/1`), never the provider-suffixed string
+`hunmin_buffered_preedit_candidate_model_version` returns. Add shared C helper
+`int hunmin_suggestion_base_model_version(const char *candidate_model_version,
+char out[49])` in `frontends/common/suggestion/suggestion_model.{h,c}`: strip
+final `/none`, else strip from the last `/fe25-personal/` followed by non-empty
+schema ASCII; validate 1..48 schema ASCII; idempotent base pass-through; return
+0 invalid. Kotlin mirror `fun baseModelVersion(raw: String): String?` in
+`frontends/android/app/src/suggestionRecord/java/org/hunmin/ime/SuggestionMod
+el.kt`. C helper linkage: add `suggestion_model.c` to
+`HUNMIN_SUGGESTION_COMMON_SOURCES` in `cmake/HunminSuggestionTests.cmake`,
+`suggestion-ingest-test`, `suggestion-hook-test` (flagged block also), and
+flagged source blocks of `frontends/fcitx5/src/CMakeLists.txt`,
+`frontends/ibus/CMakeLists.txt` (`hunmin_ibus_state`),
+`frontends/tsf/CMakeLists.txt`, plus flagged test targets in
+`frontends/fcitx5/test/CMakeLists.txt`,
+`frontends/ibus/test/CMakeLists.txt`, `frontends/tsf/test/CMakeLists.txt`
+wherever suggestion sources are listed. Frontends pass the base to
+`hunmin_suggestion_engine_sink_new`/`bind_engine_sink` and
+`hunmin_suggestion_input.mv`.
+
+`hunmin_suggestion_engine_sink_new(dir, model_version, const
+hunmin_suggestion_key_source *source)` treats non-empty `model_version` as the
+**fixed active base** (normalized by helper; invalid -> error/NULL): existing
+state can load/attach provider and `flush_state` can commit live keys (creating
+a fresh snapshot with that fixed model) before any suggestion round. NULL/`""`
+selects **derive-on-first-round** mode with these pinned pre-model rules:
+`begin_ingest` is a no-op preparation (checks key source/generation/enabled,
+does no state load/open/I/O); `load` returns `0` no-op without file I/O;
+`commit`/`flush_state` return `0` no-op without file I/O and leave any queued
+live-key events intact (no guessed model, no state/key/directory creation);
+provider `attach_layer` records pending with the detach hook registered and
+leaves the layer public-only; `live_key` queues under the bounded queue (no
+persistence). The first `ingest_round` that is **not** a permanent drop (`1`)
+validates the round, derives its base `mv` (invalid/mixed -> `1`), opens the
+state handle with that base (normal load/model-mismatch fresh rules; newer
+schema -> `2`, load error -> `-1`), then applies the round. If all rounds are
+dropped, no model/state is opened. After the first successful
+`finish_ingest` commit (or later successful load/rollback) the handle sets its
+model, publishes the provider view, builds lexicon maps, and installs the
+provider on still-live pending layers off the key path; until then layers stay
+public-only. Later rounds with a different base in derive mode reopen the
+state for the new model under the model-mismatch fresh-state rule, discarding
+uncommitted old-model rounds (and re-queuing drained keys as above) as the
+ring advances past them on success. Fixed mode treats other-model rounds as
+old/foreign consumed without applying; frontends recreate/re-bind the sink
+when their active base changes. Each round must be homogeneous in `mv`; mixed
+`mv` is permanently invalid (`1`). Tests pin helper vectors, fixed flush
+before rounds, derive no-round no-op/no-files, first valid round opens model
+and commits queued keys, first dropped round does not set model, derive model
+change, fixed old-model skip.
+
+**Android JNI valid-round mapping (`v` field).** Merged
+`SuggestionRecord.toIngestFields()` omits `v` and `hunmin-jni.c`
+`nativeSuggestionIngestRound` zero-fills `hunmin_suggestion_record` before
+copying those 40 fields, which would leave `r->v == 0` and make every Android
+round permanently dropped under the `v == 1` validation below. Fix contract:
+JNI sets `r->v = 1` explicitly for every record after `memset` (the Kotlin
+`SuggestionRecord` constructor validates/defaults `v = 1`, and
+`SuggestionMapping` only maps records with `v == 1`; any future added field
+must keep this explicit assignment; `toIngestFields` remains the 40-field
+mapping or includes v with both sides updated together). Add a C valid-round
+test with a record shaped exactly like Android's filled record (`v=1`,
+identity/secondary metadata) accepted, negative `v=0`/`v=2` rejected (`1`),
+and Android unit/instrumentation test asserting a mapped Android round reaches
+`nativeSuggestionIngestRound` with `v=1` and is accepted (and direct Kotlin
+`toIngestFields`/mapping test).
+
+**Round grouping and validation.** `hunmin_suggestion_ingest_round` accepts
+exactly one settled round: `1 <= count <= 8`, every record `shown == 1`, `v
+== 1`, `sf` in `physical|onscreen`, `ok` in `completion|typo`, `mv` one
+non-empty valid schema string, same non-empty `s` (20-char UTC session id),
+same `ki` (16 lowercase hex), same `sid`, `on == count`, and for index `i`:
+`rk == i` and `seq == records[0].seq + i` with `seq >= 1`. Enum/consistency:
+`oc` in the final set (`kept`, `dismissed`, `retyped`, `backspace-undone`,
+`not-chosen`, `mode-switched`, `unknown`; no `pending`/`not-shown`); `cause`
+in schema enum; completion has `cause=none, eu=none, ei=255, ep=none, ew=0,
+ed=0`; typo follows §1.3/§467.1 cause/unit/position/`ei <= ew` (including
+`ei==ew` only for omission/doubling) and `ed` 1–2 or 255 for unknown; `sh`/
+`th` 32 lowercase hex; `fh` presence/value by outcome (`retyped` requires
+valid `fh`; `backspace-undone` optional valid `fh`; others must not carry
+`fh`); selected carrier `has_sd` follows the matrix below.
+
+**Valid round outcome matrix** (selected carrier = unique record with
+`has_sd`):
+
+| round shape | required records | rules |
+|---|---|---|
+| unselected dismissed | all `dismissed` | no `has_sd`, no `not-chosen`, no `fh` |
+| unselected retyped | all `retyped` | no `has_sd`, no `not-chosen`, every record has valid `fh` |
+| unselected mode-switched/unknown | all `mode-switched` or all `unknown` | no `has_sd`, no `not-chosen`, no `fh`; mixed outcomes rejected |
+| selected kept | exactly one `kept`, rest `not-chosen` | `kept` has `has_sd`, no `fh`; rest no `has_sd`/`fh` |
+| selected backspace-undone | exactly one `backspace-undone`, rest `not-chosen` | selected has `has_sd`; optional valid `fh` on selected; rest no `has_sd`/`fh` |
+| selected then mode-switched/unknown | exactly one `mode-switched` or `unknown` with `has_sd`, rest `not-chosen` | selected has `has_sd`, no `fh`; rest no `has_sd`/`fh`; valid selected-then-switch/unknown round |
+
+Any other combination is permanently invalid (`1`): mixed outcomes in one
+round, `not-chosen` without a selected carrier, two `has_sd` records,
+`kept`/`backspace-undone` without `has_sd`, selected `kept` with `fh`, or
+shape disagreement. Validation runs over the whole round **before** any table
+mutation/`consumed_seq` advance; `1` guarantees no state mutation. Reject
+`count > 8` as `1`, remove the fixed `fresh[8]` truncation. Records with
+`seq <= consumed_seq` are idempotent skips; all consumed returns 0 without
+applying. Existing state tests using incomplete synthetic records update to
+valid shapes (`has_sd` on selected+`not-chosen` rounds) and add valid
+selected-then-mode-switched/unknown plus all invalid cases.
+
+**Ring walk, expiry/pending ordering, drops and clearing.** Walk uses
+monotonicised header wall clock `effective_now = max(h.last_wall_ms,
+current_wall_ms)`, `age = (effective_now >= wt) ? effective_now - wt : 0`;
+expired iff `age > SUGGESTION_RING_MAX_AGE_MS` (strictly older than 1 h;
+exactly 1 h fresh; backward wall jump never expires). Counters count candidate
+records; each live-range slot is accounted at most once:
+
+- Missing/torn/wrong-key/wrong-index/unused slot at cursor: zero it, count
+  `dropped_corrupt += 1` per slot, advance.
+- Standalone `not-shown` (`shown=0, oc=not-shown, rk=0, on=1`, own `sid`):
+  drop without sink; expired -> `dropped_expired += 1`, else no counter; zero
+  and advance. Never stalls/drops a shown round. A `not-shown` row sharing a
+  shown round's `sid`/`on` is malformed: consume/zero corrupt.
+- Round starts at `rk == 0`; scan contiguous same-`sid` slots until `on`
+  members, different `sid`, or gap/torn. If head overwritten (`rk != 0` at
+  cursor), scan/zero contiguous same-`sid` members, count `dropped_corrupt`
+  once per remaining record, advance; overwritten head already counted in
+  `dropped_overflow` at append, never recounted.
+- Partial round (head `rk=0`, fewer than `on` contiguous members before gap/
+  other sid): never waits for pending. Zero present members; each expired
+  present member counts `dropped_expired`, each remaining present counts
+  `dropped_corrupt`; advance past present; missing seq slots count
+  `dropped_corrupt` when reached as gaps.
+- Complete round (all `on` members present, contiguous `rk`): **expiry is
+  checked before pending**. If any member — `pending` or final — has `age >
+  1 h`, drop the entire round: zero all `on`, count `dropped_expired += on`,
+  advance and continue with later rounds. An abandoned expired pending round
+  never stalls FIFO ingest. Only if none expired: any `pending` member stops
+  the walk **before the round's first seq**; nothing in this or later rounds
+  is consumed this transaction; a fresh pending waits until settled or until
+  its next trigger after 1 h, when the expiry rule drops it and later rounds
+  proceed. Otherwise pass shown members (not-shown filtered) to sink per the
+  transaction contract: `1` drop counts `dropped_corrupt += on` (zero
+  members) and continues; `0` accepted; `-1`/`2` abort with no header/slot
+  writes.
+- `dropped_overflow` counts records overwritten at append; `dropped_expired`/
+  `dropped_corrupt` count candidate records dropped by the rules above
+  (missing gap slots once); `dropped_encode` writer-side; `dropped_old_schema`
+  one-time schema-1 drop. Counters write only with successful header advance,
+  so transient failure/replay recounts nothing twice.
+
+**Liveness tests:** fresh pending stops walk and later final round waits;
+wall advance >1 h (+1 ms) expires pending head (`dropped_expired += on`) and
+consumes later final round in same transaction; exactly 1 h fresh; backward
+jump no expiry; abandoned pending overwritten/partial no stall; expired pending
+alone drops; all-expired/zero-accepted writes header/counters without
+`finish_ingest`; permanent invalid round dropped while later valid rounds
+commit; transient `-1` leaves header/slots untouched and retries.
+
+**Epochs, reset and no double ingest.** Lock serialisation sequences processes/
+threads; sink probes/reloads newer `state_version` before applying or retrying
+dirty state, so a stale handle never clobbers another frontend's commit.
+State commit then header failure/crash replays idempotently by `consumed_seq`;
+header advance then slot-zero failure never re-ingests. Key-mismatch handling
+never unlinks an open ring inside a transaction (see `FE25-INGEST-STATE`).
+`hunmin_suggestion_engine_sink_reset(ctx)` runs after successful writer reset
+deletes key/ring/state: mark inactive/unbind key, detach pending/attached
+layers on the layer-owning thread, drop/free cached handle and rebuild fresh on
+next `sync_engine_sink` (fresh seq-1 not skipped), clear queue/layout cache/
+dirty. Disable (`setEnabled(false)`) settles pending `unknown`, runs one
+ingest/flush while bound and non-secure (transient leaves it for next enable),
+then detaches/unbinds/frees handle and retires key keeping files. Reset
+deletes key first, then ring and both snapshots, increments session epoch on
+every request (§467.2), writes no stale settlement. Timer/boundary after reset
+sees no key/ring and creates nothing.
+
+### FE25-INGEST-STATE
+
+**State update table (state schema stays 1, 265,616 bytes/snapshot).** Ingest
+applies one validated round (all members final, homogeneous current `mv`)
+before commit. Magnitudes are Q16.16 weights saturating at `INT32_MIN`/
+`INT32_MAX`; labels/bounds stay merged state behavior:
+
+| outcome | words | prefixes | MRU / word event | calibration | window |
+|---|---|---|---|---|---|
+| `kept` | `sh` `+65536`; `word_event_seq++` and `last_seq=seq` | `th` `+65536` (`last_seq=seq`) | insert/move `sh` at `seq` | shown `+65536`, kept `+65536` | one code `1` per round |
+| `dismissed` | `sh` `-16384` | none | none | shown `+65536` | one code `3` per round |
+| `retyped` | `sh` `-32768`; if `fh` present `fh` `+65536` with `word_event_seq++`/`last_seq` | none | positive `fh` does not enter MRU | shown `+65536` | one code `4` per round |
+| `backspace-undone` | `sh` `-32768`; if `fh` present `fh` `+65536` with `word_event_seq++`/`last_seq` | none | positive `fh` does not enter MRU | shown `+65536`, undo `+65536` | one code `2` per round |
+| `not-chosen` | none | none | none | shown `+65536` (if shown candidate) | no entry |
+| `mode-switched`, `unknown`, `not-shown` | none | none | none | shown only for shown candidate (`not-shown` excluded) | no entry |
+
+One multi-candidate round adds one window entry and at most one selected
+outcome; calibration increments only for records whose `mv` equals loaded state
+model; old-model records consumed without applying labels/calibration.
+`not-shown` never reaches sink; direct engine call carrying it is rejected.
+50-entry window stores one byte code per decided round (`1` kept, `2`
+selected-undone, `3` dismissed, `4` retyped), circular via `win_head/win_count`;
+ambiguous/mode-switched/unknown/not-chosen/not-shown do not enter. Accepted
+precision is `rounds_kept / rounds_selected` with `selected = kept +
+backspace-undone`; accepted share is count-only reader metric, never rollback
+trigger.
+
+**Bounds, decay and recency.** Caps words 4096, prefixes 4096, MRU 512, keys
+256, calibration 64, window 50; snapshot layout/offsets/CRCs unchanged (state
+schema 1, 265,616 bytes; two snapshots + ring schema 2 = 1,580,064 bytes).
+Eviction chooses smallest decayed-at-commit weight, tie lexicographically
+smallest hash; keys tie layout digest then key code; MRU evicts smallest
+`last_seq`; hits saturate 65535; seq fields u64. Decay is global at commit with
+7-day half-life: `Δ = now_wall - updated_wall_ms` clamped at 0 for backward
+jump (anchor then `now_wall`), every occupied table/calibration weight
+multiplied by `2^(-Δ/7d)` in integer Q16.16 half-away-from-zero; read-only
+queries apply same decay to query wall without mutating. `mr = word_event_seq -
+last_seq` only inside 500-word window (`age < 500`, else sentinel
+`4294967295`); `kr = key_press_seq - last_seq` saturated at `4294967294`.
+Half-life/magnitudes/caps are provisional model parameters (#464/#308).
+
+**Live key recency (key-path safe, public opt-in API).** Add to
+`libhunmin/include/hunmin_suggestion_ingest.h` (opt-in only):
+
+```c
+/* Cache layout digest off key path under the key lease (no file I/O). */
+int hunmin_suggestion_ingest_prepare_layout(hunmin_suggestion_ingest_state *st,
+                                            const char *layout);
+/* Queue one non-secure text-key press for next commit; no key access, no file
+ * I/O, no writer lock wait. Returns 0 accepted/ignored, -1 invalid args. */
+int hunmin_suggestion_ingest_live_key(hunmin_suggestion_ingest_state *st,
+                                      const char *layout, uint16_t key_code);
+/* Flush pending live keys/dirty state without touching the ring (same result
+ * enum): 0 committed/nothing, -1 retry, 2 disabled-newer. */
+int hunmin_suggestion_ingest_flush(hunmin_suggestion_ingest_state *st,
+                                   uint64_t now_wall_ms);
+/* Atomic dropped-event diagnostic count since handle bind/reset. */
+uint64_t hunmin_suggestion_ingest_dropped_keys(const hunmin_suggestion_ingest_state *st);
+```
+
+The handle keeps up to 8 volatile `(layout id, 8-byte digest, generation)`
+entries; `prepare_layout` acquires the key source lease under the lifecycle/
+writer serialization, computes `suggestion1:layout` first 8 bytes, caches it
+and releases (no I/O); cache invalidates on unbind/retire/generation change/
+reset. `live_key` never hashes or touches key bytes: lookup only; miss/inactive/
+unbound returns 0 ignored. Frontends call `prepare_layout` for active Hangul/
+Latin (and keypad) layouts at bind/sync and on layout/language change off the
+key path; `attach_layer` also prepares the layer's active layout when bound.
+
+Pending queue is a bounded lock-free ring of 4096 entries `(layout_digest[8],
+key_code u16, event_seq u64)` using C11 atomics/platform atomic wrapper (`<std
+atomic.h>` or Windows intrinsics) with explicit memory ordering: fields are
+`atomic_int accepting` (store 0 release on reset/disable, store 1 release on
+bind), `atomic_uint inflight` (producer increments acquire after checking
+`accepting`, rechecks accepting, decrements release), `atomic_uint_fast64_t
+claim_seq` (`fetch_add(relaxed)+1`), `atomic_uint_fast64_t dropped_watermark`
+(atomic max via CAS acq_rel), `atomic_uint64_t key_dropped` (fetch_add
+relaxed), `atomic_uint32_t head/tail` (CAS loops acquire on reserve/publish),
+and per-slot `atomic_uint state` (0 empty, 1 writing, 2 ready, 3 draining):
+producer reserves tail slot, writes digest/code/seq relaxed, stores state ready
+release; single writer-side drainer loads state acquire, copies, stores state
+empty release, advances head release; consumer checks head acquire/tail
+acquire. Every accepted call claims `event_seq = fetch_add(claim_seq,1)+1`;
+with room it publishes and returns 0; when full it increments `key_dropped`,
+raises `dropped_watermark = max(watermark, event_seq)`, returns 0 (no wait/
+allocation/growth); dropped getter reads `key_dropped` acquire. The key path
+is lock-free (CAS retry loop only; no mutex/condvar/syscall; uncontended single
+producer wait-free). Writer drain at `commit`/`finish_ingest`/`flush`: apply
+each queued event (`weight += 65536`, `last_seq = max(last_seq, event_seq)`,
+same 256 cap/eviction), then `key_press_seq = max(key_press_seq, max drained
+event_seq, dropped_watermark)`; dropped events add no weight/`last_seq` but
+advance recency. Multiple producers safe; drain each committed entry once.
+Reset/disable stores `accepting=0` release, waits (bounded spin/yield on writer
+thread) for `inflight==0` acquire, then clears queue/watermarks/counters/
+layout cache without racing producers, invalidates cache; handle free requires
+no frontend live_key callers (owner-thread hook/Android detach handshake).
+`finish_ingest` drains keys into its transaction before one commit; only a
+successful commit discards drained entries; failed commit keeps them in dirty
+state without double-applying; if dirty is discarded because disk version is
+newer/corrupt, drained entries are re-queued ahead of new events under the same
+bounded capacity/watermark. `key_press_seq` semantics: every accepted/observed
+key claims sequence; dropped keys advance recency counter but not weight.
+`suggestion_state_live_key` remains internal merge helper. Tests: cache-miss no
+key lease, prepare_layout, event sequence/drop/watermark, overflow diagnostic,
+concurrent producers/drain with atomics stress, flush persistence with no
+rounds, commit failure retry/requeue no double weight, reset race clearing,
+persistence one snapshot per trigger.
+
+**Snapshots, rollback, latch, reset, key-mismatch and config.**
+
+- Two alternating snapshots `suggestion-state-a`/`b`; valid higher
+  `state_version` current, other valid previous; commit decays, increments
+  version, writes other slot atomically (temp/fsync/rename/dir fsync or
+  `MoveFileEx(WRITE_THROUGH)`), 0700 dir/0600 files, `O_NOFOLLOW` where
+  implemented. Newer `state_schema` untouched, disables ingest/commit/provider
+  until explicit reset. Key mismatch: **state load deletes only both state
+  snapshots** and returns fresh; it never deletes `suggestion-ring` (state load
+  runs inside an open ring transaction or provider attach; writer owns the ring
+  epoch). The writer open path (`open_ring_epoch`) deletes/replaces a stale
+  ring on key_id mismatch before any transaction; session reset/hook reset
+  deletes ring after key. Thus a key mismatch inside a writer transaction
+  cannot unlink the open ring under its handle; after key change the next
+  writer open drops the stale ring fresh, while state load starts fresh.
+  Model mismatch replaces both snapshots with one fresh snapshot for new model
+  (old version+1, no rollback across models). Corrupt current rolls valid
+  previous forward as new version; corrupt previous with valid current loads
+  current; both corrupt fresh while keeping ring under matching key; full
+  header+body CRC/reserved validation fails closed.
+- **Conflicting-process reload/header-body probe:** begin/flush probes headers
+  only (256 bytes, CRC/version/key/model/window bounds) as a reload hint; actual
+  decode validates body CRC/reserved fields. If dirty retry is considered,
+  verify current snapshot body CRC first: valid -> retry commit; corrupt ->
+  discard dirty/requeue keys and follow normal corrupt load; newer header/body
+  version -> discard dirty/requeue keys and reload; probe/body read error ->
+  retry. A stale process never clobbers newer/corrupt disk state.
+- **Rollback preserves ring consumption:** manual and automatic rollback
+  restore previous tables/window/anchors as new monotonic `state_version` with
+  `rolled_back_from = old_version` (automatic sets latch=1), but keep current
+  `consumed_seq` (or larger of current/restored) so consumed rounds never
+  replay/double-apply after crash. Tests update old lower-consumed expectations.
+  Manual rollback requires valid previous snapshot matching schema/key/model/
+  CRC; otherwise nonzero/no change; does not clear restored window.
+- **Rollback latch semantics:** persisted diagnostic `rollback_latch` (0 never
+  automatic in lineage, 1 automatic occurred), set on any automatic rollback
+  including no-previous fresh fallback, preserved by manual rollback/restored
+  snapshots, cleared only by key/model/reset fresh state; it does not block a
+  later automatic rollback — the loop guard is cleared window + fresh full 50
+  decided + minimum selected sample (one-step depth). Tests cover two cycles
+  and manual.
+- **Automatic rollback configuration:** defaults remain OFF
+  (`automatic_rollback=0`, `min_selected_rounds=20`,
+  `precision_limit_permille=900`, `undo_limit=0`); values are maintainer
+  ruling. Public opt-in config struct/API:
+
+```c
+typedef struct hunmin_suggestion_personal_config {
+    int automatic_rollback;            /* default 0; valid 0 or 1 only */
+    uint32_t min_selected_rounds;      /* 1..50, default 20 */
+    uint32_t precision_limit_permille; /* 1..1000, default 900 */
+    uint32_t undo_limit;               /* 0..50, default 0 */
+} hunmin_suggestion_personal_config;
+
+int hunmin_suggestion_ingest_configure(hunmin_suggestion_ingest_state *st,
+                                       const hunmin_suggestion_personal_config *cfg);
+int hunmin_suggestion_ingest_get_config(const hunmin_suggestion_ingest_state *st,
+                                        hunmin_suggestion_personal_config *out);
+int hunmin_suggestion_ingest_rollback(hunmin_suggestion_ingest_state *st,
+                                      uint64_t now_wall_ms);
+```
+
+  Configure validates `automatic_rollback` is exactly `0` or `1` (reject 2/-1
+  with -1 and unchanged config), `min_selected_rounds` 1..50,
+  `precision_limit_permille` 1..1000, `undo_limit` 0..50; NULL handle/config
+  -1. **Config is runtime-only/non-persisted:** lives only in handle memory;
+  not in state header/tables/snapshots; defaults applied every new handle/
+  process; frontends do not tune it; tests recreate handle and assert
+  defaults/absence from bytes. Trigger when enabled, window 50 decided,
+  `selected >= min_selected_rounds`, precision `kept*1000 < limit_permille*
+  selected` or `undo > undo_limit`; restore one-step previous valid snapshot
+  (or fresh tables with latch if none), clear window, set latch, keep
+  `consumed_seq`, require fresh full window+minimum sample before next. Manual
+  rollback allowed regardless latch.
+- **Reset/OFF:** reset deletes key first, then ring and both snapshots
+  (writer/hook/Kotlin ordering); engine reset deletes only snapshots, never
+  key/ring; OFF stops writing/reading, reverts base without deleting files;
+  reset returns base/enabled-fresh and resets cached ingest handle/sink so new
+  seq-1 records ingest. Pending key queue/layout cache/dirty/provider view
+  cleared/zeroized on reset/OFF/free; key lease/bytes retired by owner.
+
+**Privacy invariants (corrected per-artifact contract).** Raw **word text**
+(suggested/typed/previous/final words) exists only transiently inside the
+writer hash step; it never enters the engine ingest API
+(`hunmin_suggestion_record` has hashes/metadata only), ring slots, state
+snapshot, provider view or reader output. Ring slots intentionally carry
+layout/model/session metadata (`lay`/`llay`, `mv`, `s`, `fe`, `sf`, etc.);
+state snapshots carry keyed digests only; provider exposes ids/numbers only;
+reader report/meta are counts/allowlisted aggregates. Per-artifact tests:
+
+- **Ring slots** intentionally contain canonical ASCII metadata (`v`, `ki` =
+  16 lowercase hex key-id, `seq`, `sid`, `s` session id, `wt`/`t`/`dt`/`sd`,
+  `mv`, `sf`, `fe`, `lay`/`llay`, `mode`, `ok`, `cause`, `eu`/`ei`/`ep`/`ew`/
+  `ed`, `gm`/`fm`, numeric features) and keyed hash fields `sh`/`th`/`ph`/
+  `fh`/`kh` as 32 lowercase hex tokens. Tests assert: no raw synthetic word
+  (NFC or NFD bytes), no raw 32-byte/HMAC key bytes or 64-hex key string in
+  any slot; `ki` equals header key_id hex; hash fields are deterministic keyed
+  HMACs changing with a different key; after ingest consumed slots are zeroed
+  or ignored via `seq <= ingest_seq`. Do not assert absence of layout/version/
+  session ids or 32-hex tokens in ring bytes — they are intentional schema
+  metadata/hashes.
+- **State snapshots** intentionally contain fixed header/tables: 16-byte
+  binary HMAC hashes, 8-byte binary key_id/model_digest/layout digests,
+  numeric weights/sequences/counters; no raw synthetic words (NFC/NFD), no raw
+  layout/model/session/path strings, no raw key bytes or 64-hex key, no ASCII
+  hex encoding of hashed fields (assert expected binary 16-byte hash present
+  and its 32-hex string absent). Do not scan intended 8-byte binary digests as
+  forbidden.
+- **Provider outputs** expose only public lexicon word ids, numeric recent/
+  personal/key/calibration values, booleans and presentation model version
+  string (`<public base>/<provider schema>`); no raw text/hashes/key/paths/
+  session/time. **Reader report/meta** remain count-only under §4 allowlist
+  (aggregate `by_version`/`by_layout` keys allowed; no raw words, 32-hex
+  tokens, session ids, paths, key ids, key bytes); selfcheck forbidden scan
+  stays. Flagged-build opt-out scan is defined in `FE25-INGEST-VERIFY`.
+  OFF/secure tests assert zero new files/key/records/state/key-recency events;
+  reset deletes key first then ring/snapshots.
+
+### FE25-INGEST-PROVIDER
+
+**Seam and ownership.** Core seam is existing append-only
+`hunmin_candidate_personal_state` (`HUNMIN_CANDIDATE_PERSONAL_SCHEMA =
+"fe25-personal/1"`) in `libhunmin/include/hunmin.h`; no core struct field/
+signature change. Engine adapter `libhunmin/src/suggestion_ingest.c` owns only
+provider implementation (`word_metrics`, `recent_word_ids`, `key_recency`,
+`calibration`). Frontends only attach/detach through
+`hunmin_suggestion_ingest_attach_layer/detach_layer`; never compute features/
+hashes/frequencies/decay/multipliers, never read state files, never call the
+writer from a provider callback. Callbacks are read-only: never mutate state,
+acquire `suggestion.lock`/key lock, call writer, allocate unbounded memory, or
+expose raw text/hashes/key material. `candidate.c` fail-closed rule remains:
+absent/disabled/corrupt/newer-schema/key-mismatched state -> empty overlay/
+public base; schema mismatch ignores provider; callback nonzero/non-finite/
+negative personal count/`multiplier <= 0` makes that refresh public-only;
+composition/typing never fail. Provider mode suffix in `candidate_model_version`
+is presentation only.
+
+**Publication only off the key path.** Handle publishes an immutable,
+refcounted provider view with occupied word entries (hash -> anchor weight,
+`last_seq`), MRU hashes/resolved recent ids, key-table entries, calibration
+values. View is built/swapped **off key path only** at successful `load`,
+transaction `commit`/`finish_ingest`, `flush` commit, `rollback`, or initial
+`attach_layer` after sync/model/load — **never per round** inside a transaction
+and never during candidate refresh. While transaction applies in memory,
+provider callbacks read last committed view; new view appears once after
+durable commit. `attach_layer` may build lexicon word-id HMAC maps only off key
+path at startup/prepare (uses key source lease transiently under writer/lock
+serialization), never inside key callback/refresh. In derive-before-model mode
+provider stays pending/public-only until first model commit/load then builds
+maps/view and installs on still-live pending layers. Tests: provider values
+unchanged after `round` before `commit`; change once after commit; one
+transaction with multiple rounds + live keys makes at most one commit/view
+publication.
+
+**Thread-safe lifecycle and pending attach hook.** Handle has small lifecycle
+lock protecting active/unbound flag, attached/pending layer list and view
+pointer. Provider callbacks run on layer-owning/input thread: acquire view ref
+under lock (short, no writer/key lock/file I/O), O(1)/O(recent) lookup outside
+lock, release; view swap frees old view when refs drop. Inactive/unbound
+callbacks return neutral values (`recent=0`, `personal_count=0`, no recent ids,
+`multiplier=1.0`, scale `1.0`/margin `0.0`) with 0 (public base); no state/key
+memory touched. `attach_layer` on layer-owning thread:
+- if handle has bound key/model (or fixed model): build/publish provider under
+  lock and set it on layer;
+- if unbound/keyless/derive-before-first-model: add to pending list and
+  **immediately call `hm_cand_set_provider_detach(l, on_layer_detach, st)`**
+  without setting provider; layer reset/free invokes `on_layer_detach` and
+  removes the pending entry safely; sync/first commit later moves still-live
+  entries to provider-bound only; never writes to freed layer.
+`detach_layer` clears layer provider + detach hook, removes attached or pending
+entry. `hunmin_suggestion_ingest_free` marks inactive under lifecycle lock,
+clears provider + detach hook on every attached/pending layer, frees contexts
+and views; caller must obey layer-owning thread rule or detach on owner thread
+first. Public mutating calls run writer thread under `suggestion.lock`; Android
+input thread may read views concurrently with executor commit safely; provider
+never reads key/writer lock. Key retire/reset safe: views/maps hold no key,
+callbacks don't read key, live_key doesn't use key. Tests: attach before sync,
+layer reset/free removes pending hook with no dangling pointer, free/detach
+stress with concurrent callback/swap, inactive neutral responses.
+
+**Exact callback mappings.**
+
+- `word_metrics(user, word_id, &recent, &personal_count)`: precomputed
+  `word_id -> 16-byte word-domain HMAC hash` map for active lexicon; absent/
+  unknown id/state returns `recent=0.0`, `personal_count=0.0`. Word table
+  presence = occupied flag; `personal_count = max(0.0, anchor_decayed_weight_
+  q16/65536.0)` (negative/zero yields 0; eviction/negative weight does not
+  erase MRU presence). `recent = 1.0` iff word hash is **present in MRU table**
+  (occupied: `last_seq != 0` and non-zero hash), `word_event_seq >= last_seq`,
+  and `age = word_event_seq - last_seq < 500` (0..499 recent; 500 not; absent
+  sentinel clear), independent of word-table presence. **Anchor-only decay:**
+  provider values decayed to state commit anchor `updated_wall_ms` and fixed
+  until next load/commit/flush/rollback; no wall decay between commits and no
+  clock read on key path; state query APIs retain exact query-time decay.
+  Tests: wall advance without commit unchanged; commit at advanced time one
+  half-life decay; age 499/500 boundary; MRU present despite word eviction.
+- `recent_word_ids(user, emit, ctx)`: emit up to 512 MRU entries satisfying
+  occupied/age<500 rule, descending `last_seq`, resolved via precomputed
+  reverse map to public lexicon ids; dedupe; ignore absent ids; retain no raw
+  text. Inactive/unbound -> emit nothing, return 0. Maps rebuild attach/sync,
+  data reload (detach/attach), key change, reset, state load.
+- `key_recency(user, layout, key_token, &multiplier)`: resolve layout digest,
+  map canonical token to state key code, query anchor-decayed key weight/
+  recency `kr`, return multiplier. **Physical mapping now:** `key_code = token
+  & 0x7f`. **On-screen mapping deferred until #463 shared keypad definition
+  data/helper exists:** callback has no surface arg; adapter reads attached
+  layer `candidate_surface` (O(1)); onscreen returns identity `1.0` until
+  then (no guessed keycap index). Until #308/#464 rule recency formula, adapter
+  leaves callback NULL (identity 1.0); absent entry/unmapped token/unavailable
+  data returns `1.0` never fails refresh; genuine query error nonzero/fail
+  closed. Formula ownership `suggestion_ingest.c`; tests raw key table,
+  physical mapping, default/deferred onscreen identity.
+- `calibration(user, surface, &score_scale, &margin_offset)`: state stores raw
+  per-surface×kind×cause shown/kept/undo weights (incl. insertion slots
+  40..43); `cb_calibration` in `suggestion_ingest.c` is single home converting
+  calibration/window evidence to per-surface scale/margin. Until #464/#308
+  rule pass `NULL` (1.0/0.0); no frontend formula; state entries queryable.
+- **Prefix frequency is state-owned and internal.** Prefixes table updated on
+  `kept` (`th +65536`, decayed/evicted/queryable through internal
+  `suggestion_state_prefix_weight`), reconciling #468 word/prefix wording:
+  provider exposes word frequency (`word_metrics`) + recent/MRU; core scoring
+  inputs (`DESIGN-CANDIDATE-MODEL.md` §6.1) are context, word frequency,
+  recent, edit cost; no prefix callback in `hunmin_candidate_personal_state`.
+  Prefix frequency remains internal for future append-only core/provider
+  design; frontends never read it; tests cover update/decay/eviction/query.
+
+**ABI/build contract.** Default builds (`HUNMIN_SUGGESTION_RECORD=OFF`) compile
+no suggestion code, export no suggestion symbol; `hunmin.h` and
+`libhunmin/tests/abi/symbols.txt` unchanged. Flagged build exports only opt-in
+symbols: existing eight `hunmin_suggestion_ingest_*` plus new
+`hunmin_suggestion_ingest_new_with_key_source`, `_configure`, `_get_config`,
+`_rollback`, `_live_key`, `_prepare_layout`, `_flush`, `_dropped_keys` (sixteen
+total), sorted in `libhunmin/tests/abi/symbols-suggestion.txt` and checked by
+`abi-suggestion`; no `suggestion_state_*`/provider helper leaks as `hunmin_*`.
+Sink-struct callbacks/fields and Kotlin/JNI additions flagged only. Flagged
+frontend builds link engine built with `HUNMIN_SUGGESTION_RECORD=ON` (root
+CMake propagates/validates for frontend subdirs; TSF standalone configure
+checks selected static archive was built ON and documents matching
+`-DHUNMIN_SUGGESTION_RECORD=ON` core build). Opt-out scan definition in
+`FE25-INGEST-VERIFY`.
+
+**Provider fallback/feature tests.** Absent/detached/disabled provider -> public
+base; any callback failure -> public only refresh; schema mismatch ignored;
+corrupt/newer/key-mismatched state -> fresh/empty no crash; recent 499/500 and
+MRU presence independent eviction/negative; anchor-only decay; fixed recent/
+frequency/context/edit-cost/calibration fallbacks; attach before/after
+prepare; reload detach/attach; no scan/HMAC/key lease on key path; O(1) lookup
+large synthetic table; concurrent callback/swap/detach stress no UAF; inactive
+neutral; physical/deferred onscreen mapping; no hashes/raw words/keys/paths/
+session/time in outputs.
+
+### FE25-INGEST-FRONTEND-CONTRACT
+
+The shared writer/engine/hook code above is #468's deliverable; frontend
+tasks #461 (TSF physical), #462 (fcitx5/IBus physical), #463 (Android
+on-screen) must call it and must not reimplement ranking/features/state/
+hashing/decay/rollback/calibration.
+
+**Required calls (all frontends):**
+
+- Base model: call `hunmin_suggestion_base_model_version(
+  hunmin_buffered_preedit_candidate_model_version(l), out)` for record `mv` and
+  `bind_engine_sink(out)`/sink constructor; never provider-suffixed string.
+  Android uses `SuggestionModel.baseModelVersion`.
+- Key/engine binding: C hook/session owns `hunmin_suggestion_key_source`;
+  frontends never pass raw key to engine sink/ingest constructor. At enabled
+  startup (non-secure) call `hunmin_suggestion_frontend_bind_engine_sink(
+  base_mv)`; call `hunmin_suggestion_frontend_sync_engine_sink()` after first
+  successful non-secure write (key creation), on non-secure focus/enable and
+  before layer attach; attach layers off key path with
+  `hunmin_suggestion_ingest_attach_layer(handle, l)` (handle from
+  `hunmin_suggestion_frontend_ingest_handle()`), detach on layer owner thread.
+- Triggers: at word commit/space/focus/document change/window close/mode
+  switch/selection call `HUNMIN_SUGGESTION_HOOK_INGEST()` (or Android FIFO
+  `ingest(eventUs)`), which runs ring ingest then flush; secure entry
+  `HUNMIN_SUGGESTION_HOOK_SECURE(1)` before field keys, leave `SECURE(0)`;
+  disable `SET_OPT_IN(0)`/`setEnabled(false,eventUs)` (settle pending `unknown`,
+  one ingest/flush, detach/unbind/free handle, retire key, keep files); reset
+  `RESET()`/Android FIFO `reset(eventUs)` (no stale write; main-thread detach,
+  delete key then ring/state, epoch++); session end `SHUTDOWN()`/`shutdown(
+  eventUs)` (settle pending `unknown`, ingest/flush once, detach/free, shut
+  executor).
+- Live keys: off key path call
+  `hunmin_suggestion_ingest_prepare_layout(handle, layout)` for active Hangul/
+  Latin/keypad layouts at bind/layout change; on each non-secure enabled Hangul
+  text key call `hunmin_suggestion_ingest_live_key(handle, layout, key_code)`
+  (Android JNI `nativeSuggestionIngestLiveKey(handle, layout, keyCode)` on
+  input thread only; no secure/OFF calls).
+- Timers: only fcitx5/IBus event loop and Android service handler, 15,000 ms
+  (`HUNMIN_SUGGESTION_FRONTEND_TIMER_MS = 15000`), active only enabled and
+  non-secure, calling `HUNMIN_SUGGESTION_HOOK_TIMER_TICK()` /
+  `timerTick(eventUs)`; TSF has no timer and relies on triggers 1–7.
+- Android exact wiring: one `SuggestionRecordIntegration`/one native handle,
+  one FIFO executor owns writer/state mutations. Replace `keyForIngest()` copy
+  with `SuggestionKeyVault`; `SuggestionIngestJni` adds
+  `nativeSuggestionIngestOpen(dir, model, vault)`,
+  `nativeSuggestionIngestPrepareLayout(handle, layout)`,
+  `nativeSuggestionIngestLiveKey(handle, layout, keyCode)`,
+  `nativeSuggestionIngestFlushState(handle, nowWallMs)` and keeps
+  load/round/commit/consumedSeq/free/attachLayer/detachLayer; JNI wrappers
+  return the shared result ints and `nativeSuggestionIngestRound` sets `v=1`.
+  `SuggestionRecordIntegration` exposes
+  `suggestionRound(round, suggestionUs, wallMs): RoundHandle?`, `select`,
+  `settle`, `roundBoundary`, `modeSwitched`, `finishInput`, `setSecureField`,
+  `setEnabled`, `ingest`, `timerTick`, `flush`, `reset`, `shutdown`, and
+  internal `ingestHandle(): Long`, `prepareLayout`, `liveKey`, `attachLayer`,
+  `detachLayer`; no nested executor deadlock, sink `begin/round/finish/flush`
+  call JNI synchronously on executor; main-thread detach handshake before
+  executor frees handle/retires vault; one handle serves attach/live-key/
+  ingest; no Kotlin state logic.
+
+**Frontend design/branch updates required (stale after #467 rename/withdrawn
+partial-ingest scope):**
+
+- **#461 / `docs/DESIGN-TSF-CANDIDATE.md`** on `task/461-tsf-candidate-offer`:
+  §0 replace `HUNMIN_OFFER_*`/`offer-*`/`PREREQ-ring-cadence`/`PREREQ-ingest-
+  provider` with `HUNMIN_SUGGESTION_RECORD`/`suggestion-*`, schema-2 1024-slot
+  ring, 15 s timer statement for frontends that own one (TSF boundary-only),
+  this section as ingest/provider contract; §4 `candidate_shown_max`/
+  `candidate_show_exact`; §5.1 replace `offer_hook.h`/`frontends/common/offer/
+  offer.c`/`hunmin_offer_frontend_set_sink`/60 s with `suggestion_hook.h`/
+  `frontends/common/suggestion/suggestion.c`, bind/sync key source lifecycle,
+  startup keyless behavior, reset/shutdown; §5.2 `mv` base helper; §5.3/§5.4
+  `hunmin_suggestion_settle/select_at/session_round_boundary_at` and valid
+  selected-then-mode-switched/unknown; §5.5 ring capacity wired; §7.1/§7.2
+  build/opt-out (`HUNMIN_SUGGESTION_RECORD`, `tools/check-suggestion-optout.py`,
+  `suggestion-*` tests, 15 s); §7.3/§8 remove old sink/provider/512 blockers,
+  record base helper, keyless startup/sync, live-key prepare/calls, flush,
+  reset/disable, ingest latency.
+- **#462 / `docs/DESIGN-LINUX-CANDIDATE.md`** on
+  `task/462-linux-candidate-offer`: §1 `frontends/common/offer/` ->
+  `frontends/common/suggestion/`, 15 s not 60 s, `DESIGN-OFFER-RECORD.md` ->
+  `DESIGN-SUGGESTION-RECORD.md`; §2.1/§2.2 `hunmin_offer_*` ->
+  `hunmin_suggestion_*`; §5.1–§5.3 names + #462 hook additions
+  (`effective/set_opt_in/reset/reset_files_only`) plus key source bind/sync/
+  detach/flush; §5.4 base `mv`; §5.6 replace producer-only/no-sink with this
+  contract (single handle provider attach, triggers, flush, reset/detach) and
+  note `candidate_frontend.c` WIP must use base helper/sync/key source/
+  live-key; §7/§8 tests, 15 s timer, schema-2 ring, `suggestion-*` names,
+  remove partial blockers.
+- **#463 / `docs/DESIGN-ANDROID-CANDIDATE.md`** on
+  `task/463-android-candidate-offer`: §1 `OfferRecordIntegration` ->
+  `SuggestionRecordIntegration`, `offerRound` -> `suggestionRound`,
+  `OfferRecordWriter` -> `SuggestionRecordWriter`, 15 s, JNI single handle,
+  `SuggestionKeyVault`; §5.1 sink transaction `SuggestionIngestSink`
+  begin/round/finish/flush sync on executor, no nested executor deadlock,
+  reset/disable detach handshake/handle free, key vault no `keyForIngest`;
+  §5.2 base `mv`, #467 insertion/end-position clauses landed, live-key JNI/
+  prepare_layout, JNI `v=1`; §5.3/§5.4 replace `offer-key`/`offer-ring`/
+  `HUNMIN_OFFER_RECORD`/`src/offerRecordUi` with `suggestion-*`/
+  `HUNMIN_SUGGESTION_RECORD`/`src/suggestionRecord*` as in renamed tree and
+  replace partial FE25/null ingestSink/512-slot with wired sink/provider/key
+  vault/reset-disable lifecycle; §8.1/§8.3 update tests/blockers, device
+  latency/memory remains `[device]`.
+
+Current tree/#467 names are authoritative over stale offer-era names; frontend
+branches rebase on renamed shared code and update cited sections in their PRs
+(no compatibility aliases).
+
+### FE25-INGEST-VERIFY
+
+**Tests, placement and linkage (no new ctest registration).** Expand existing
+targets; measure `tools/ci-time-budget.sh build` before/after expansions and
+before pushing. `suggestion-ingest-test` builds only under
+`HUNMIN_SUGGESTION_RECORD=ON`; default checks include `suggestion-optout`/
+`suggestion-optout-android`.
+
+- **`suggestion-state-selfcheck` (`suggestion-state-test`)**: stays state-
+  table only with existing `suggestion_state.c` + `suggestion_crypto.c`; do
+  not put handle/queue/flush tests there (no libhunmin link). Covers state
+  update table/shapes via internal state functions, all rollback/latch/
+  consumed_seq/config validation (`automatic_rollback` 0/1 etc.)/decay/evict/
+  caps/window/calibration/snapshot header+config/privacy state scan/key-
+  mismatch state-only discard. Live-key queue/prepare_layout/flush tests move
+  to `suggestion-ingest-test`.
+- **`suggestion-ingest-test`** (flagged only, links flagged `hunmin`): keep
+  sources plus add `frontends/common/suggestion/suggestion_model.c` (and
+  session/crypto already listed; `suggestion_engine_sink.c` already). Covers
+  end-to-end ring->engine sink->state->header/slot drop; key-source
+  acquire/release/generation (fake + C session source), Android-shaped v=1
+  valid round test plus v=0/2 reject, result enum mapping load=2/round 1/
+  retry/disabled, sink transaction begin/lazy/zero-round/no-finish/drop/
+  retry/finish-drains-keys one snapshot per trigger, derive-before-first-round
+  no-ops/no-files/first-round model open, fixed flush before rounds, header/
+  body corrupt probe/dirty retry/requeue, key-mismatch no ring unlink inside
+  transaction, expiry-before-pending/liveness/counters, validation matrix,
+  config/manual rollback, live-key prepare/queue memory order/drop diagnostic/
+  flush/persistence, provider view/publication/anchor decay/MRU presence/
+  pending attach detach hook/concurrent stress, corrected per-artifact privacy
+  scans, OFF/secure no files. Add `nativeSuggestionIngest*` contract tests in
+  Android host/emulator tier where native lib loads; C v=1 test always.
+- **`suggestion-ring-test`**: transaction callbacks/results, begin/finish
+  failure leaves header/slots untouched, zero-round, header-first clear,
+  counters, not-shown standalone, pending expiry/FIFO liveness, overwrite/
+  stale equilibrium, missing-slot accounting.
+- **`suggestion-hook-test`**: keep built in default build with common sources
+  and custom capture sink; **in `if(HUNMIN_SUGGESTION_RECORD)` add
+  `frontends/common/suggestion/suggestion_engine_sink.c` and
+  `suggestion_model.c` to its sources, link `hunmin` (flagged engine exports
+  ingest API), and set a test compile definition (e.g.
+  `HUNMIN_SUGGESTION_ENGINE_TEST=1`) gating engine-sink/hook lifecycle cases.**
+  Covers bind/sync keyless startup, first-write sync, session key source
+  acquire/release, pending attach detach hook, flush/one commit, timer 15 s/
+  OFF/secure, secure entry settle+ingest/flush, shutdown, reset/disable
+  unbind/free before key retire, #462 opt-in/reset; default build compiles
+  hook without engine linkage.
+- **`candidate-model-test`**: provider callbacks/fallback/feature values;
+  identity key_recency/calibration defaults; anchor-only decay/MRU presence;
+  no provider read blocking.
+- Android `SuggestionRecordWriterTest`/instrumentation: FIFO/epoch ingest
+  stale filtering, sink transaction results, reset clears/free JNI handle/fresh
+  seq-1, no nested executor deadlock, main-thread detach before executor free/
+  vault retire, `SuggestionKeyVault` generation/zeroize/no keyForIngest, JNI
+  `v=1` valid round accepted, base helper vectors, secure/disable timer/live-
+  key suppression; device secure/OFF `[device]`.
+- **Flagged-build opt-out scan definition:** `tools/check-suggestion-optout.py`
+  keeps default-build scan: default `libhunmin`/frontends/Android
+  classes/APK must contain none of the marker strings (`HUNMIN_SUGGESTION_
+  RECORD`, `suggestion-key`, `suggestion-ring`, `HUNSUG01`,
+  `hunmin_suggestion_ingest`, `SuggestionIngestJni`, `SuggestionKeyVault`,
+  `SuggestionModel`) and no candidate data assets. For a flagged build
+  (`HUNMIN_SUGGESTION_RECORD=ON`) markers are expected: scan asserts no
+  personal data files/keys/rings/state snapshots are staged in build/install
+  outputs or embedded in APK, no candidate data assets in APK, only ABI-listed
+  suggestion symbols exported (`abi-suggestion` exact diff), and default
+  (non-flagged) classes/APK remain marker-free; runtime OFF/secure no-file
+  behavior is asserted by hook/ring/ingest tests. Document script flags
+  `--build-dir <default> --flagged-build-dir <flagged> --android-classes ...
+  --flagged-apk-dir ...` and expected assets.
+- `suggestion-record.py --selfcheck`/vector: reader ignores `seq <=
+  ingest_seq` stale after header-first zero crash; selfcheck forbidden scan
+  remains report/meta scoped. Ingest latency microbench/report `ingest_us`
+  field; no pass threshold asserted until #464.
+
+**Docs and REQ-MAP plan.** Implementation updates `docs/REQ-MAP.md` honestly
+without requirement text change: FE25 implementation/verified-by cells point to
+new symbols (`hunmin_suggestion_engine_sink_ingest`, sink transaction callbacks
+incl. `flush_state`, `hunmin_suggestion_ingest_new_with_key_source/live_key/
+prepare_layout/configure/get_config/rollback/flush/dropped_keys`,
+`hunmin_suggestion_base_model_version`, hook bind/sync/detach/flush/reset
+helpers, Kotlin sink transaction/key vault/reset/JNI), existing test ids
+(`suggestion-ingest-test`, `suggestion-state-selfcheck`, `suggestion-ring-test`,
+`suggestion-hook-test`, Android unit) and updated design sections; FE24 points
+to provider view/fallback contract/tests where applicable. Update design
+status/implementation note, `docs/architecture.md` only if old per-round sink
+named, run docs-lint --build-dir, req-map-check, wiki-lint, doctor,
+check-suggestion-optout, ci-time-budget. No requirement text/layout data/
+candidate artifact/B11 packaging change.
+
+### FE25-INGEST-RULINGS
+
+**What remains a maintainer ruling or another issue.** (1) #308 show/select
+policy: shown count, exact-entry visibility, margin threshold, selecting key,
+UI; FE24/FE25 defaults provisional. (2) B11 licence/AI-Hub provenance and
+artifact packaging: no candidate data committed/installed until ruled. (3)
+Calibration formulas and key-recency multiplier parameters, plus automatic-
+rollback precision proxy/limit/minimum-selected/undo thresholds enabled by
+config: default OFF/identity until ruled; #464 owns measurement/fitting,
+#308 policy; adapter locations fixed here. (4) Android secure-field/opt-out
+device rounds remain `[device]`; frontend presentation/surface wiring/tests
+belong to #461–#463; #468 owns shared engine/state/sink/provider/hook
+contracts/shared tests.
+
+## Design review response (issue #468; revision 3 after `03755ca` validation)
+
+Revision 3 above resolves all seven must-fix contract gaps and the
+recommendations. No item is disputed. The changes are in the named
+`FE25-INGEST-*` subsections, with the corresponding tests/CMake linkage listed
+in `FE25-INGEST-VERIFY`. No code, SPEC, or frontend branch file is changed in
+this commit.
+
+| review item | resolution in this revision |
+|---|---|
+| **FE25-REVIEW-KEY-SOURCE-BOUNDARY (must-fix)** — engine key-guard API undefined; handle gets raw pointer, cannot use session lock/generation; Android JNI copies key outside guard | New `FE25-INGEST-KEY-LIFECYCLE` defines the public opt-in `hunmin_suggestion_key_source` (`acquire` returns borrowed `const uint8_t *key` + `generation`, `release`) and `hunmin_suggestion_ingest_new_with_key_source`; engine handle stores only callback copy/generation/derived digests, never a key pointer/copy, uses leases transiently only in `load` digest check/provider map build/`prepare_layout`, never in `round`/`commit`/provider callbacks/`live_key`, and internal `suggestion_state` stores no key pointer (digests passed in). C session implements the source with its rwlock/generation and lock order; reset/disable unbind → retire key → delete/keep. The raw-key `hunmin_suggestion_ingest_new` is marked test/standalone only. Android replaces `keyForIngest()` and JNI `h->key` copy with flag-gated `SuggestionKeyVault` (synchronized key byte array + generation; acquire returns transient lease bytes, release zeroizes/unlocks) and a JNI key-source adapter holding only vault global ref/JavaVM/transient buffer; `nativeSuggestionIngestOpen(dir, model, vault)` takes no byte array, thread-local JNIEnv is set around wrappers, no persistent key bytes in handle. Tests cover lease/generation/zeroize/balanced calls/reset race. |
+| **FE25-REVIEW-PENDING-ATTACH (must-fix)** — keyless attach_layer must register detach hook immediately or layer free leaves dangling pointer | `FE25-INGEST-KEY-LIFECYCLE` (startup) and `FE25-INGEST-PROVIDER` (lifecycle) require pending/unbound `attach_layer` to immediately call `hm_cand_set_provider_detach(l, on_layer_detach, st)` without setting the provider; layer reset/free invokes the hook and removes the pending entry; sync/first model commit installs provider only on still-live entries; `detach_layer` clears both provider and detach hook; `free` clears both on every attached/pending layer. Tests attach-before-sync then layer reset/free leaves no dangling pointer. |
+| **FE25-REVIEW-ANDROID-V (must-fix)** — `v==1` validation conflicts with JNI zero-filled records/toIngestFields omitting v | `FE25-INGEST-SINK` "Android JNI valid-round mapping" pins that `nativeSuggestionIngestRound` sets `r->v = 1` after `memset` for every record (Kotlin `SuggestionRecord` defaults/validates `v=1`, mapping rejects others; future field additions keep this assignment in sync), adds C valid-round test with Android-shaped `v=1` record accepted and `v=0`/`v=2` rejected (`1`), plus Android unit/instrumentation test that mapped round reaches JNI with `v=1` accepted. |
+| **FE25-REVIEW-RESULT-CODES (must-fix)** — public ingest return codes vs sink 0/1/-1/2 ambiguous; load documents 1=newer schema | `FE25-INGEST-SINK` defines one `hunmin_suggestion_ingest_result` enum for all public calls, sink callbacks and Kotlin: `OK=0`, `DROP=1` (permanent invalid round only), `RETRY=-1`, `DISABLED_NEWER=2`. Explicit per-function mapping: `load` returns `2` (not `1`) on newer schema (header/tests updated), `round` returns `0/1/2/-1`, `commit`/`flush`/`begin`/`finish`/`flush_state` return `0/-1/2` (never 1); internal state `NEWER_SCHEMA=1` is translated to public `2` in `suggestion_ingest.c`; Kotlin/JNI pass these ints unchanged. |
+| **FE25-REVIEW-TEST-LINKAGE (must-fix)** — state selfcheck cannot link live-key/flush tests; hook test lacks engine sink/libhunmin | `FE25-INGEST-VERIFY` pins target split/CMake: `suggestion-state-test` stays state-table only (`suggestion_state.c`+crypto) and handle/queue/flush tests move to flagged `suggestion-ingest-test` (links flagged `hunmin`, adds `suggestion_model.c`, tests key source/v=1/result enum/flush/etc.); `suggestion-hook-test` stays built in default config with custom sink, while `if(HUNMIN_SUGGESTION_RECORD)` adds `suggestion_engine_sink.c` + `suggestion_model.c` to its sources, links flagged `hunmin`, and defines `HUNMIN_SUGGESTION_ENGINE_TEST=1` gating engine-sink/hook lifecycle cases. |
+| **FE25-REVIEW-DERIVE-PRE-MODEL (must-fix)** — derive-on-first-round undefined before first round | `FE25-INGEST-SINK` pins fixed vs derived behavior: fixed model loads state/attaches provider/flushes live keys (creating fresh snapshot with fixed model) before rounds; derived mode has `begin_ingest` as no-op preparation (no state I/O), `load`/`commit`/`flush_state` return `0` no-op without files, queued live keys remain intact, pending attach layers stay public-only, first non-dropped round validates and derives base `mv` to open/load model then applies; all-dropped rounds never open model; first successful finish commit publishes provider/builds maps/installs pending layers off key path; later model change reopens fresh/discards uncommitted old rounds. Tests cover every pre-model case. |
+| **FE25-REVIEW-FINISH-DRAINS-KEYS (must-fix)** — `finish_ingest` must drain live keys before commit so one trigger writes one snapshot | `FE25-INGEST-SINK` pins `finish_ingest` drains pending live-key queue into transaction state under `suggestion.lock` before its one commit; `flush_state` is called after ring ingest/walk only for zero accepted rounds and writes at most one snapshot if keys/dirty changed, otherwise no-op; only successful commit discards drained entries, failed commit keeps them in dirty state without double apply, and newer/corrupt dirty discard re-queues drained entries bounded. Tests assert one `state_version` increment/snapshot write per trigger for rounds+keys, keys-only, no-work, and failure/requeue no double count. |
+| **Recommendation — privacy opening sentence** | `FE25-INGEST-STATE` opening now says raw **word text** never enters ring/state/provider/reader; ring slots intentionally carry layout/model/session metadata (`lay`/`llay`, `mv`, `s`, etc.), state stores keyed digests only, provider ids/numbers, reader counts/allowlisted aggregates; `FE25-INGEST-PROVIDER` repeats provider boundary. |
+| **Recommendation — lock-free queue ordering/diagnostics** | `FE25-INGEST-STATE` pins C11/platform atomics and memory orders for `accepting` (release/acquire), `inflight` (acquire/recheck/release), `claim_seq` relaxed fetch_add, slot state write/ready-release, consumer acquire/empty-release, head/tail acquire/release, watermark CAS acq_rel, `key_dropped` relaxed fetch_add with acquire getter; reset waits `inflight==0` before clearing to avoid racing producers; drop semantics/watermark preserved; added `hunmin_suggestion_ingest_dropped_keys` diagnostic getter; tests include stress. |
+| **Recommendation — header probe/body-corrupt** | `FE25-INGEST-SINK` begin/flush ordering and `FE25-INGEST-STATE` snapshots pin header-only probe (256 bytes; no body trust) as reload hint, full body CRC/reserved validation only during actual load; dirty retry verifies current snapshot body CRC first, and corrupt body discards dirty/requeues keys then applies normal corrupt roll-forward/fresh rules; loaded version/dirty compare re-applied after actual load; tests for header-valid/body-corrupt current, both corrupt, dirty retry with corrupt body. |
+| **Recommendation — key-mismatch ring deletion inside open transaction** | `FE25-INGEST-STATE` pins state load on key mismatch deletes only both state snapshots, never `suggestion-ring`; writer open path/reset owns stale ring deletion/replacement before any transaction, so an open ring file is never unlinked under its handle; tests key-mismatch state discard + writer open fresh ring. |
+| **Recommendation — exact Android JNI names** | `FE25-INGEST-FRONTEND-CONTRACT` lists exact wrappers: `nativeSuggestionIngestOpen(dir, model, vault)`, `nativeSuggestionIngestLoad/Round/Commit/ConsumedSeq/Free`, `nativeSuggestionIngestAttachLayer/DetachLayer`, `nativeSuggestionIngestPrepareLayout(handle, layout)`, `nativeSuggestionIngestLiveKey(handle, layout, keyCode)`, `nativeSuggestionIngestFlushState(handle, nowWallMs)`; `SuggestionRecordIntegration` exposes `ingestHandle(): Long`, `prepareLayout`, `liveKey`, `attachLayer`, `detachLayer`, plus `flush(eventUs)`; `SuggestionIngestResult` shared values. |
+| **Recommendation — automatic_rollback 0/1 validation** | `FE25-INGEST-STATE` config contract validates `automatic_rollback` is exactly `0` or `1` (reject 2/-1 and any other int with -1/no change) plus existing range checks; tests cover invalid values unchanged. |
+| **Recommendation — flagged-build opt-out scan definition** | `FE25-INGEST-VERIFY` defines default-build marker scan and flagged-build scan separately: default binaries/classes/APK contain none of the updated marker list (`HUNMIN_SUGGESTION_RECORD`, `suggestion-key`, `suggestion-ring`, `HUNSUG01`, `hunmin_suggestion_ingest`, `SuggestionIngestJni`, `SuggestionKeyVault`, `SuggestionModel`) and no candidate assets; flagged build allows markers but asserts no personal data files/keys/rings/state snapshots staged/embedded, no candidate assets in APK, only ABI-listed suggestion symbols (`abi-suggestion`), default classes still clean; runtime OFF/secure no-file tests remain. |
+| **Unresolved maintainer rulings** | Unchanged in `FE25-INGEST-RULINGS`: #308 show/select policy, B11 licence/AI-Hub packaging, calibration/key-recency formulas and automatic-rollback thresholds (defaults OFF/identity), device `[device]`, frontend wiring #461–#463. |

@@ -8,12 +8,29 @@
 package org.hunmin.ime
 
 internal fun ingestModelVersion(records: List<SuggestionRecord>): String =
-    records.firstOrNull()?.mv ?: ""
+    SuggestionModel.baseModelVersion(records.firstOrNull()?.mv ?: "") ?: ""
+
+internal object SuggestionIngestResult {
+    const val OK = 0
+    const val DROP = 1
+    const val DISABLED_NEWER = 2
+    const val RETRY = -1
+}
+
+/** Shared transactional sink contract (FE25-INGEST-SINK): begin/round/finish/flush. */
+internal interface SuggestionIngestSink {
+    fun begin(): Int
+    fun round(records: List<SuggestionRecord>): Int
+    fun finish(): Int
+    fun flush(): Int
+}
 
 internal object SuggestionIngestJni {
     @JvmStatic external fun nativeSuggestionIngestOpen(
-        dir: String, model: String?, key: ByteArray,
+        dir: String, model: String?, vault: SuggestionKeyVault,
     ): Long
+    @JvmStatic external fun nativeSuggestionIngestBegin(handle: Long): Int
+    @JvmStatic external fun nativeSuggestionIngestFinish(handle: Long, nowWallMs: Long): Int
     @JvmStatic external fun nativeSuggestionIngestLoad(handle: Long, nowWallMs: Long): Int
     @JvmStatic external fun nativeSuggestionIngestRound(handle: Long, records: Array<SuggestionRecord>): Int
     @JvmStatic external fun nativeSuggestionIngestCommit(handle: Long, nowWallMs: Long): Int
@@ -21,9 +38,15 @@ internal object SuggestionIngestJni {
     @JvmStatic external fun nativeSuggestionIngestFree(handle: Long)
     @JvmStatic external fun nativeSuggestionIngestAttachLayer(handle: Long, layer: Long): Int
     @JvmStatic external fun nativeSuggestionIngestDetachLayer(handle: Long, layer: Long)
+    @JvmStatic external fun nativeSuggestionIngestPrepareLayout(handle: Long, layout: String): Int
+    @JvmStatic external fun nativeSuggestionIngestLiveKey(handle: Long, layout: String, keyCode: Int): Int
+    @JvmStatic external fun nativeSuggestionIngestFlushState(handle: Long, nowWallMs: Long): Int
 
-    fun open(dir: String, model: String?, key: ByteArray): Long =
-        nativeSuggestionIngestOpen(dir, model, key)
+    fun open(dir: String, model: String?, vault: SuggestionKeyVault): Long =
+        nativeSuggestionIngestOpen(dir, model, vault)
+    fun begin(handle: Long): Int = nativeSuggestionIngestBegin(handle)
+    fun finish(handle: Long, nowWallMs: ULong): Int =
+        nativeSuggestionIngestFinish(handle, nowWallMs.toLong())
     fun load(handle: Long, nowWallMs: ULong): Int =
         nativeSuggestionIngestLoad(handle, nowWallMs.toLong())
     fun round(handle: Long, records: Array<SuggestionRecord>): Int =
@@ -37,4 +60,10 @@ internal object SuggestionIngestJni {
         nativeSuggestionIngestAttachLayer(handle, layer)
     fun detachLayer(handle: Long, layer: Long) =
         nativeSuggestionIngestDetachLayer(handle, layer)
+    fun prepareLayout(handle: Long, layout: String): Int =
+        nativeSuggestionIngestPrepareLayout(handle, layout)
+    fun liveKey(handle: Long, layout: String, keyCode: Int): Int =
+        nativeSuggestionIngestLiveKey(handle, layout, keyCode)
+    fun flushState(handle: Long, nowWallMs: ULong): Int =
+        nativeSuggestionIngestFlushState(handle, nowWallMs.toLong())
 }

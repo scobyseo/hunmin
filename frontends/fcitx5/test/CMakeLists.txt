@@ -128,6 +128,7 @@ if(HUNMIN_SUGGESTION_RECORD)
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion.c
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_schema.c
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_nf.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_model.c
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_key.c
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_ring.c
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_crypto.c

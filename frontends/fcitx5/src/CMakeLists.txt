@@ -33,6 +33,7 @@ if(HUNMIN_SUGGESTION_RECORD)
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion.c
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_schema.c
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_engine_sink.c
+      ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_model.c
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_nf.c
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_key.c
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion/suggestion_ring.c
@@ -41,8 +42,9 @@ if(HUNMIN_SUGGESTION_RECORD)
       ${CMAKE_CURRENT_SOURCE_DIR}/suggestion_timer.cpp)
   target_include_directories(hunmin_addon PRIVATE
       ${CMAKE_SOURCE_DIR}/frontends/common/suggestion
+      ${CMAKE_SOURCE_DIR}/libhunmin/src
       ${CMAKE_SOURCE_DIR}/frontends/common/session)
-  target_compile_definitions(hunmin_addon PRIVATE HUNMIN_SUGGESTION_RECORD=1)
+  target_compile_definitions(hunmin_addon PRIVATE HUNMIN_SUGGESTION_RECORD=1 HUNMIN_SUGGESTION_ENGINE_SINK=1)
 endif()
 if(HUNMIN_TRACE)
   # The one C/C++ writer and the one session (issue #374): the bytes and the

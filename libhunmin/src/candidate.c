@@ -18,6 +18,27 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+#endif
+
+/* Tiny spinlock for provider state copied between a writer/executor thread
+ * and the layer-owning input thread (FE25-INGEST-PROVIDER / #468). */
+typedef struct hm_prov_lock { volatile int v; } hm_prov_lock;
+static void hm_prov_lock_acquire(hm_prov_lock *l) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    while (_InterlockedCompareExchange((volatile long *)&l->v, 1, 0) != 0) {}
+#else
+    while (__atomic_exchange_n(&l->v, 1, __ATOMIC_ACQUIRE) != 0) {}
+#endif
+}
+static void hm_prov_lock_release(hm_prov_lock *l) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    _InterlockedExchange((volatile long *)&l->v, 0);
+#else
+    __atomic_store_n(&l->v, 0, __ATOMIC_RELEASE);
+#endif
+}
 
 #define CAND_MAX_WORD_KEYS_DEFAULT 64
 #define CAND_MAX_VARIANTS_DEFAULT 4096
@@ -1096,6 +1117,7 @@ struct hm_cand_layer {
     int nctx;
     hunmin_candidate_personal_state prov;
     bool prov_set;
+    hm_prov_lock prov_lock;
     int count;
     unsigned list_gen;
     unsigned list_guard;
@@ -1189,13 +1211,13 @@ void hm_cand_layer_init(hunmin_buffered_preedit *l) {
 void hm_cand_layer_free(hunmin_buffered_preedit *l) {
     if (!l || !l->cand) return;
     hm_cand_layer *c = l->cand;
-    if (c->prov_detach) {
-        void (*cb)(void *, hunmin_buffered_preedit *) = c->prov_detach;
-        void *u = c->prov_detach_user;
-        c->prov_detach = NULL;
-        c->prov_detach_user = NULL;
-        cb(u, l);
-    }
+    hm_prov_lock_acquire(&c->prov_lock);
+    void (*detach_cb)(void *, hunmin_buffered_preedit *) = c->prov_detach;
+    void *detach_user = c->prov_detach_user;
+    c->prov_detach = NULL;
+    c->prov_detach_user = NULL;
+    hm_prov_lock_release(&c->prov_lock);
+    if (detach_cb) detach_cb(detach_user, l);
     clear_entries(c);
     for (int i = 0; i < 16; i++) { free(c->entries[i].text_nfd); c->entries[i].text_nfd = NULL; }
     free(c->wkeys);
@@ -1300,13 +1322,13 @@ void hm_cand_on_boundary(hunmin_buffered_preedit *l, const char *flushed, bool d
 
 void hm_cand_on_reset(hunmin_buffered_preedit *l) {
     if (!l || !l->cand) return;
-    if (l->cand->prov_detach) {
-        void (*cb)(void *, hunmin_buffered_preedit *) = l->cand->prov_detach;
-        void *u = l->cand->prov_detach_user;
-        l->cand->prov_detach = NULL;
-        l->cand->prov_detach_user = NULL;
-        cb(u, l);
-    }
+    hm_prov_lock_acquire(&l->cand->prov_lock);
+    void (*detach_cb)(void *, hunmin_buffered_preedit *) = l->cand->prov_detach;
+    void *detach_user = l->cand->prov_detach_user;
+    l->cand->prov_detach = NULL;
+    l->cand->prov_detach_user = NULL;
+    hm_prov_lock_release(&l->cand->prov_lock);
+    if (detach_cb) detach_cb(detach_user, l);
     clear_word_state(l->cand);
     clear_context(l->cand);
     l->cand->suspended = false;
@@ -1358,12 +1380,28 @@ const char *hm_cand_lexicon_word(const hunmin_buffered_preedit *l, uint32_t word
     return d->words[word_id].text;
 }
 
+/* Read-only loaded-lexicon accessors: never trigger lazy data load or mutate
+ * the context, safe off the layer-owning thread under the attach handshake. */
+uint32_t hm_cand_lexicon_count_loaded(const hunmin_buffered_preedit *l) {
+    if (!l || !l->ctx || !l->ctx->cand || l->ctx->cand->state != 1) return 0;
+    return l->ctx->cand->nwords;
+}
+const char *hm_cand_lexicon_word_loaded(const hunmin_buffered_preedit *l,
+                                        uint32_t word_id) {
+    if (!l || !l->ctx || !l->ctx->cand || l->ctx->cand->state != 1) return NULL;
+    hm_cand_data *d = l->ctx->cand;
+    if (word_id >= d->nwords) return NULL;
+    return d->words[word_id].text;
+}
+
 void hm_cand_set_provider_detach(hunmin_buffered_preedit *l,
                                  void (*cb)(void *, hunmin_buffered_preedit *),
                                  void *user) {
     if (!l || !l->cand) return;
+    hm_prov_lock_acquire(&l->cand->prov_lock);
     l->cand->prov_detach = cb;
     l->cand->prov_detach_user = user;
+    hm_prov_lock_release(&l->cand->prov_lock);
 }
 
 /* -------------------------------------------------------------- accessors */
@@ -2035,24 +2073,32 @@ int hunmin_buffered_preedit_candidate_refresh(hunmin_buffered_preedit *l) {
     if (c->nctx >= 1 && c->ctx_words[c->nctx - 1]) prev1_id = find_word_id(d, c->ctx_words[c->nctx - 1]);
     if (c->nctx >= 2 && c->ctx_words[c->nctx - 2]) prev2_id = find_word_id(d, c->ctx_words[c->nctx - 2]);
 
-    /* provider: validate schema + calibration, collect recent ids */
+    /* provider: snapshot under the provider lock, validate schema + calibration,
+     * collect recent ids. The writer/executor may swap provider fields at any
+     * time; this thread never reads the layer's structure unsafely. */
     prov_run pr = {0};
     double score_scale = 1.0, margin_offset = 0.0;
-    if (c->prov_set && c->prov.schema_version &&
-        !strcmp(c->prov.schema_version, HUNMIN_CANDIDATE_PERSONAL_SCHEMA)) {
+    hunmin_candidate_personal_state prov_snap;
+    bool prov_set_snap = false;
+    hm_prov_lock_acquire(&c->prov_lock);
+    prov_snap = c->prov;
+    prov_set_snap = c->prov_set;
+    hm_prov_lock_release(&c->prov_lock);
+    if (prov_set_snap && prov_snap.schema_version &&
+        !strcmp(prov_snap.schema_version, HUNMIN_CANDIDATE_PERSONAL_SCHEMA)) {
         pr.active = true;
-        pr.p = &c->prov;
-        if (c->prov.calibration) {
+        pr.p = &prov_snap;
+        if (prov_snap.calibration) {
             double sc = 1.0, mo = 0.0;
-            if (c->prov.calibration(c->prov.user, surface_name(c->surface), &sc, &mo) != 0 ||
+            if (prov_snap.calibration(prov_snap.user, surface_name(c->surface), &sc, &mo) != 0 ||
                 !isfinite(sc) || sc <= 0.0 || !isfinite(mo)) {
                 pr.active = false;
             } else {
                 score_scale = sc; margin_offset = mo;
             }
         }
-        if (pr.active && c->prov.recent_word_ids) {
-            if (c->prov.recent_word_ids(c->prov.user, prov_emit, &pr) != 0) {
+        if (pr.active && prov_snap.recent_word_ids) {
+            if (prov_snap.recent_word_ids(prov_snap.user, prov_emit, &pr) != 0) {
                 pr.active = false;
                 free(pr.recent); pr.recent = NULL; pr.nrecent = pr.caprecent = 0;
             } else if (pr.nrecent) {
@@ -2418,10 +2464,14 @@ const char *hunmin_buffered_preedit_candidate_model_version(const hunmin_buffere
     if (!l || !l->cand) return "";
     if (!l->ctx || !l->ctx->cand || l->ctx->cand->state != 1) return "";
     const char *pub = l->ctx->cand->meta_version;
-    const char *pers = "none";
-    if (l->cand->prov_set && l->cand->prov.schema_version && *l->cand->prov.schema_version)
-        pers = l->cand->prov.schema_version;
-    snprintf(l->cand->version_out, sizeof l->cand->version_out, "%s/%s", pub, pers);
+    char pers_buf[64];
+    snprintf(pers_buf, sizeof pers_buf, "%s", "none");
+    hm_prov_lock_acquire(&l->cand->prov_lock);
+    if (l->cand->prov_set && l->cand->prov.schema_version &&
+        *l->cand->prov.schema_version)
+        snprintf(pers_buf, sizeof pers_buf, "%s", l->cand->prov.schema_version);
+    hm_prov_lock_release(&l->cand->prov_lock);
+    snprintf(l->cand->version_out, sizeof l->cand->version_out, "%s/%s", pub, pers_buf);
     return l->cand->version_out;
 }
 
@@ -2635,6 +2685,7 @@ void hunmin_buffered_preedit_candidate_suspend(hunmin_buffered_preedit *l, int s
 void hunmin_buffered_preedit_candidate_set_personal_state(hunmin_buffered_preedit *l,
                                                          const hunmin_candidate_personal_state *state) {
     if (!l || !l->cand) return;
+    hm_prov_lock_acquire(&l->cand->prov_lock);
     if (state) {
         l->cand->prov = *state;
         l->cand->prov_set = true;
@@ -2642,7 +2693,9 @@ void hunmin_buffered_preedit_candidate_set_personal_state(hunmin_buffered_preedi
         memset(&l->cand->prov, 0, sizeof l->cand->prov);
         l->cand->prov_set = false;
     }
-    hm_cand_invalidate(l);
+    hm_prov_lock_release(&l->cand->prov_lock);
+    /* Do not touch entry lists from a writer/executor thread; the next
+     * candidate_refresh always recomputes with the snapped provider. */
 }
 bool hm_cand_select_binding(const hunmin_buffered_preedit *l, const hunmin_key_event *ev) {
     if (!l || !l->cand || !ev) return false;

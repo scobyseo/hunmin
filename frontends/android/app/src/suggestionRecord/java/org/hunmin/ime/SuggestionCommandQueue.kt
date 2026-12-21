@@ -14,21 +14,14 @@ package org.hunmin.ime
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
-internal class RoundHandle(
-    val sid: ULong,
-    val suggestionUs: ULong,
-    val epoch: ULong,
-    val on: Int,
-) {
-    internal val seqs = LongArray(on) // 0 = not written yet / failed
-    @Volatile internal var failed: Boolean = false
-}
-
-@Suppress("UNUSED_PARAMETER")
 internal class SuggestionCommandQueue(
     private val writer: SuggestionRecordWriter,
     private val executor: Executor = Executors.newSingleThreadExecutor(),
+    private val afterReset: () -> Unit = {},
+    private val afterDisable: () -> Unit = {},
+    private val afterShutdown: () -> Unit = {},
 ) {
+    private val ownedExecutor: Executor = executor
     @Volatile var serviceEpoch: ULong = 1uL
         private set
     @Volatile var executorEpoch: ULong = 1uL
@@ -153,14 +146,14 @@ internal class SuggestionCommandQueue(
         serviceEpoch++
         if (serviceEpoch == 0uL) serviceEpoch = 1uL
         val ne = serviceEpoch
-        submit(Cmd(ne, ne, { writer.setEnabled(false, eventUs) }))
+        submit(Cmd(ne, ne, { writer.setEnabled(false, eventUs); afterDisable() }))
     }
 
     fun reset(eventUs: ULong) {
         serviceEpoch++
         if (serviceEpoch == 0uL) serviceEpoch = 1uL
         val ne = serviceEpoch
-        submit(Cmd(ne, ne, { writer.reset(eventUs) }))
+        submit(Cmd(ne, ne, { writer.reset(eventUs); afterReset() }))
     }
 
     fun ingest(eventUs: ULong) {
@@ -175,7 +168,73 @@ internal class SuggestionCommandQueue(
 
     fun shutdown(eventUs: ULong) {
         val epoch = serviceEpoch
-        submit(Cmd(epoch, null, { writer.shutdown(eventUs) }))
+        submit(Cmd(epoch, null, { writer.shutdown(eventUs); afterShutdown() }))
+    }
+
+    /** Run the shutdown boundary and wait for it; false on timeout/error/stale. */
+    fun shutdownAndJoin(eventUs: ULong): Boolean {
+        val epoch = serviceEpoch
+        val done = java.util.concurrent.CountDownLatch(1)
+        val error = java.util.concurrent.atomic.AtomicReference<Throwable?>()
+        submit(Cmd(epoch, null, {
+            try {
+                writer.shutdown(eventUs)
+                afterShutdown()
+            } catch (t: Throwable) {
+                error.set(t)
+            } finally {
+                done.countDown()
+            }
+        }))
+        val finished = try {
+            done.await(5, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        if (error.get() != null) throw RuntimeException(error.get())
+        return finished
+    }
+
+    fun modeSwitched(handle: RoundHandle, eventUs: ULong) {
+        val epoch = serviceEpoch
+        submit(Cmd(epoch, null, {
+            if (handleUsable(handle, epoch)) {
+                val dt = if (eventUs >= handle.suggestionUs)
+                    (eventUs - handle.suggestionUs) / 1000uL else 0uL
+                for (seq in handle.seqs) {
+                    if (seq > 0L) writer.settle(seq.toULong(), "mode-switched", dt, null, null)
+                }
+                writer.ingest(writer.ingestSink)
+            } else failedCommands++
+        }))
+    }
+
+    fun finishInput(eventUs: ULong) {
+        val epoch = serviceEpoch
+        submit(Cmd(epoch, null, {
+            writer.roundBoundary(null, eventUs)
+            writer.ingest(writer.ingestSink)
+        }))
+    }
+
+    fun flush(eventUs: ULong) {
+        val epoch = serviceEpoch
+        submit(Cmd(epoch, null, { writer.flushState() }))
+    }
+
+    fun tap(handle: RoundHandle, rk: Int, tapUs: ULong) {
+        val epoch = serviceEpoch
+        submit(Cmd(epoch, null, {
+            if (handleUsable(handle, epoch) && rk in 0 until handle.on) {
+                val seq = handle.seqs[rk]
+                if (seq <= 0L) failedCommands++
+                else {
+                    writer.select(seq.toULong(), null, tapUs)
+                    writer.settle(seq.toULong(), "kept", 0uL, null, null)
+                }
+            } else failedCommands++
+        }))
     }
 
     /* Test hooks for stale-epoch commands and FIFO order; never used by the

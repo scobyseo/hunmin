@@ -217,9 +217,19 @@ shim_is_fresh() {
 
 build_shim() {
     shim_is_fresh && return 0
-    "$CC_BIN" "${LINK_FLAGS[@]}" \
+    local extra_defs=()
+    # The JNI shim mirrors the engine's opt-in suggestion-record gate: when
+    # this build dir was configured with HUNMIN_SUGGESTION_RECORD=ON the
+    # flagged nativeSuggestionIngest* wrappers are compiled in, otherwise the
+    # default build carries none of them (tools/check-suggestion-optout.py).
+    local extra_inc=()
+    if grep -q '^HUNMIN_SUGGESTION_RECORD:BOOL=ON' "$BUILD_DIR/CMakeCache.txt" 2>/dev/null; then
+        extra_defs+=(-DHUNMIN_SUGGESTION_RECORD=1)
+        extra_inc+=(-I"$ROOT/libhunmin/src")
+    fi
+    "$CC_BIN" "${LINK_FLAGS[@]}" "${extra_defs[@]}" \
       -I"$JNI_INC" -I"$JNI_MD" \
-      -I"$ROOT/libhunmin/include" \
+      -I"$ROOT/libhunmin/include" "${extra_inc[@]}" \
       -o "$OUT_TMP" "$SRC" \
       "${LIBDIR_FLAGS[@]}" -lhunmin
     # mv is atomic within a directory: a concurrent `java` sees either the old
