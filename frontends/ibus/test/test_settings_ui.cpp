@@ -212,12 +212,13 @@ TEST_F(SettingsUiTest, CandidateRowsReadAndWriteTheStoreAndResetBumpsNonce) {
     ASSERT_NE(nullptr, hunmin_ibus_ui_candidate_enabled(ui_));
     ASSERT_NE(nullptr, hunmin_ibus_ui_candidate_max(ui_));
     ASSERT_NE(nullptr, hunmin_ibus_ui_candidate_min_margin(ui_));
-    ASSERT_NE(nullptr, hunmin_ibus_ui_suggestion_record(ui_));
-    ASSERT_NE(nullptr, hunmin_ibus_ui_suggestion_reset(ui_));
     EXPECT_TRUE(gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(hunmin_ibus_ui_candidate_enabled(ui_))));
     EXPECT_EQ(1, gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(hunmin_ibus_ui_candidate_max(ui_))));
     gtk_spin_button_set_value(GTK_SPIN_BUTTON(hunmin_ibus_ui_candidate_max(ui_)), 4);
     EXPECT_EQ(4, g_settings_get_int(gs_, "candidate-max"));
+#ifdef HUNMIN_SUGGESTION_RECORD
+    ASSERT_NE(nullptr, hunmin_ibus_ui_suggestion_record(ui_));
+    ASSERT_NE(nullptr, hunmin_ibus_ui_suggestion_reset(ui_));
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(hunmin_ibus_ui_suggestion_record(ui_)), TRUE);
     EXPECT_TRUE(g_settings_get_boolean(gs_, "suggestion-record"));
     char base[] = "/tmp/hunmin-ibus-settings-ui-XXXXXX";
@@ -230,6 +231,10 @@ TEST_F(SettingsUiTest, CandidateRowsReadAndWriteTheStoreAndResetBumpsNonce) {
     if (old_xdg) g_setenv("XDG_STATE_HOME", saved_xdg.c_str(), TRUE);
     else g_unsetenv("XDG_STATE_HOME");
     g_rmdir(base);
+#else
+    EXPECT_EQ(nullptr, hunmin_ibus_ui_suggestion_record(ui_));
+    EXPECT_EQ(nullptr, hunmin_ibus_ui_suggestion_reset(ui_));
+#endif
 }
 
 #ifdef HUNMIN_SUGGESTION_RECORD

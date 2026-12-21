@@ -348,6 +348,7 @@ TEST_F(IbusUiTest, SecurePurposeSuppressesSuggestionRecordAndSettlesSelected) {
     setenv("HUNMIN_SUGGESTION_ENABLED", "1", 1);
     setenv("XDG_STATE_HOME", base, 1);
     hunmin_suggestion_frontend_shutdown();
+    hunmin_suggestion_frontend_start();
     std::string dir = std::string(base) + "/hunmin";
     hunmin_suggestion_session *os = hunmin_suggestion_frontend_session();
     ASSERT_NE(nullptr, os);
@@ -968,6 +969,7 @@ TEST_F(IbusUiTest, Fe24CandidatesRideTheOneLookupTable) {
     setenv("HUNMIN_SUGGESTION_ENABLED", "1", 1);
     setenv("XDG_STATE_HOME", base, 1);
     hunmin_suggestion_frontend_shutdown();
+    hunmin_suggestion_frontend_start();
     const std::string sdir = std::string(base) + "/hunmin";
 #endif
     hunmin_state *state = hunmin_ibus_engine_state(HUNMIN_IBUS_ENGINE(engine_));
@@ -1162,6 +1164,93 @@ TEST_F(IbusUiTest, SuggestionSettingsChangesDoNotCommitOpenRound) {
     g_settings_reset(gs, "suggestion-record");
     g_settings_reset(gs, "suggestion-reset-nonce");
     g_clear_object(&gs);
+    if (old_en) setenv("HUNMIN_SUGGESTION_ENABLED", saved_en.c_str(), 1);
+    else unsetenv("HUNMIN_SUGGESTION_ENABLED");
+    if (old_xdg) setenv("XDG_STATE_HOME", saved_xdg.c_str(), 1);
+    else unsetenv("XDG_STATE_HOME");
+    for (const char *f : {"suggestion-key", "suggestion-ring", "suggestion.lock"}) {
+        std::string p = sdir + "/" + f;
+        remove(p.c_str());
+    }
+    rmdir(sdir.c_str());
+    rmdir(base);
+}
+#endif
+
+#ifdef HUNMIN_SUGGESTION_RECORD
+/* M3: disposing one IBus engine settles its own state while the process session
+ * and secure state survive for other live engines; the last engine shuts the
+ * process hook down. */
+TEST_F(IbusUiTest, SuggestionHookLifecycleMultiEngineDispose) {
+    char base[] = "/tmp/hunmin-ibus-lifecycle-XXXXXX";
+    ASSERT_NE(nullptr, mkdtemp(base));
+    const char *old_en = getenv("HUNMIN_SUGGESTION_ENABLED");
+    const char *old_xdg = getenv("XDG_STATE_HOME");
+    const std::string saved_en = old_en ? old_en : "", saved_xdg = old_xdg ? old_xdg : "";
+    setenv("HUNMIN_SUGGESTION_ENABLED", "1", 1);
+    setenv("XDG_STATE_HOME", base, 1);
+    hunmin_suggestion_frontend_shutdown();
+    hunmin_suggestion_frontend_start();
+    const std::string sdir = std::string(base) + "/hunmin";
+    hunmin_suggestion_session *s0 = hunmin_suggestion_frontend_session();
+    ASSERT_NE(nullptr, s0);
+    ASSERT_TRUE(hunmin_suggestion_session_enabled(s0));
+
+    IBusEngine *second = ibus_engine_new_with_type(
+        HUNMIN_TYPE_IBUS_ENGINE, "hunmin-extra",
+        "/org/freedesktop/IBus/Engine/hunmin_extra_462", connection_);
+    ASSERT_NE(nullptr, second);
+    hunmin_state *s2 = hunmin_ibus_engine_state(HUNMIN_IBUS_ENGINE(second));
+    ASSERT_NE(nullptr, s2);
+    ASSERT_TRUE(hunmin_state_set_layouts(s2, "sin3-p2-basic", "us-qwerty"));
+    hunmin_state_set_candidate_options(s2, 1, 2, 0, 1);
+    hunmin_key_event ev{};
+    ev.id = HUNMIN_KEY_TEXT;
+    ev.base = 'k';
+    ev.candidates_open = hunmin_state_candidates_open(s2);
+    (void)hunmin_state_key(s2, &ev);
+    ev.base = 'f';
+    ev.candidates_open = hunmin_state_candidates_open(s2);
+    (void)hunmin_state_key(s2, &ev);
+
+    auto scan_latest = [&](hunmin_suggestion_record *out) {
+        uint8_t key[32], kid[8], slot[SUGGESTION_RING_SLOT_BYTES];
+        if (suggestion_key_load(sdir.c_str(), key) != 0) return false;
+        suggestion_key_id(key, kid);
+        suggestion_ring_file rf;
+        if (suggestion_ring_file_open(sdir.c_str(), 0, &rf) != 0) return false;
+        bool got = false;
+        uint64_t best = 0;
+        for (int i = 0; i < SUGGESTION_RING_SLOTS; i++) {
+            if (suggestion_ring_file_read_at(&rf, 256ull + (uint64_t)i * 1024ull,
+                                             slot, sizeof slot) != 0) break;
+            hunmin_suggestion_record tmp;
+            if (suggestion_ring_slot_decode(slot, i, kid, &tmp) == 1 && tmp.seq >= best) {
+                best = tmp.seq; *out = tmp; got = true;
+            }
+        }
+        suggestion_ring_file_close(&rf);
+        return got;
+    };
+    hunmin_suggestion_record rec;
+    ASSERT_TRUE(scan_latest(&rec));
+    const uint64_t seq = rec.seq;
+    ASSERT_STREQ(rec.oc, "pending");
+
+    g_object_run_dispose(G_OBJECT(second));
+    g_object_unref(second);
+    EXPECT_EQ(s0, hunmin_suggestion_frontend_session())
+        << "disposing one engine shut down the process session used by another";
+    EXPECT_TRUE(scan_latest(&rec) && strcmp(rec.oc, "unknown") == 0)
+        << "disposed engine's pending round did not settle unknown: " << rec.oc;
+
+    hunmin_suggestion_frontend_set_secure(1);
+    ASSERT_TRUE(hunmin_suggestion_frontend_is_secure());
+    g_object_run_dispose(G_OBJECT(engine_));
+    EXPECT_EQ(nullptr, hunmin_suggestion_frontend_session())
+        << "last engine dispose must shut down the process hook";
+    EXPECT_FALSE(hunmin_suggestion_frontend_is_secure());
+
     if (old_en) setenv("HUNMIN_SUGGESTION_ENABLED", saved_en.c_str(), 1);
     else unsetenv("HUNMIN_SUGGESTION_ENABLED");
     if (old_xdg) setenv("XDG_STATE_HOME", saved_xdg.c_str(), 1);

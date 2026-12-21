@@ -167,6 +167,7 @@ TEST(TsfSuggestionSecureTest, SecureFieldSettlesSelectedAndCreatesNoFiles) {
     _putenv_s("LOCALAPPDATA", dir);
     _putenv_s("HUNMIN_SUGGESTION_ENABLED", "1");
     hunmin_suggestion_frontend_shutdown();
+    hunmin_suggestion_frontend_start();
 
     {
         Service f;
@@ -218,6 +219,7 @@ TEST(TsfSuggestionSecureTest, SecureFieldSettlesSelectedAndCreatesNoFiles) {
     }
     /* Fresh secure field: typing there creates no key/ring/state. */
     hunmin_suggestion_frontend_shutdown();
+    hunmin_suggestion_frontend_start();
     char dir2[MAX_PATH];
     snprintf(dir2, sizeof dir2, "%s\\hunmin-tsf-suggestion2-%lu", base,
              (unsigned long)GetTickCount());

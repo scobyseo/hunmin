@@ -453,7 +453,10 @@ static void hunmin_candidate_clicked(IBusEngine *engine, guint index, guint butt
 /* ------------------------------------------------------------- lifecycle */
 
 static void hunmin_ibus_engine_dispose(GObject *object) {
-    HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(object); HUNMIN_SUGGESTION_HOOK_SHUTDOWN(); HUNMIN_IBUS_SUGGESTION_TIMER_SYNC(0);
+    HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(object);
+    /* Free this engine's state first: its frontend settles its own pending
+     * round while the shared session is still live. Only the last live state
+     * in the process shuts the session hook down. */
     if (self->state) {
         hunmin_state_free(self->state);
         self->state = NULL;
@@ -462,6 +465,10 @@ static void hunmin_ibus_engine_dispose(GObject *object) {
     self->settings = NULL;
     g_clear_object(&self->mode_prop);
     HUNMIN_TRACE_ENGINE_DISPOSE();
+    if (hunmin_candidate_process_live_count() == 0) {
+        HUNMIN_SUGGESTION_HOOK_SHUTDOWN();
+        HUNMIN_IBUS_SUGGESTION_TIMER_SYNC(0);
+    }
     G_OBJECT_CLASS(hunmin_ibus_engine_parent_class)->dispose(object);
 }
 
@@ -484,6 +491,9 @@ static void hunmin_ibus_engine_class_init(HunminIbusEngineClass *klass) {
 }
 
 static void hunmin_ibus_engine_init(HunminIbusEngine *self) {
+#ifdef HUNMIN_SUGGESTION_RECORD
+    HUNMIN_SUGGESTION_HOOK_START();
+#endif
     /* NULL/0 dirs: the engine resolves HUNMIN_DATA_PATH and then the installed
      * data directory, the same rule every other hunmin consumer follows. No
      * path is compiled into this frontend. */

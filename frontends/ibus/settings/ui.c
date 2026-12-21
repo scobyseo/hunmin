@@ -143,6 +143,7 @@ static void on_candidate_min_margin_changed(GtkSpinButton *spin, gpointer user) 
                        gtk_spin_button_get_value_as_int(spin));
 }
 
+#ifdef HUNMIN_SUGGESTION_RECORD
 static void on_suggestion_record_toggled(GtkToggleButton *button, gpointer user) {
     hunmin_ibus_ui *a = user;
     g_settings_set_boolean(a->gs, "suggestion-record",
@@ -156,10 +157,9 @@ static void on_suggestion_reset_clicked(GtkButton *button, gpointer user) {
     g_settings_set_uint(a->gs, "suggestion-reset-nonce", nonce + 1);
     /* The settings process deletes key/ring/state under the writer lock too,
      * so reset works while no engine is running (design §5.3). */
-#ifdef HUNMIN_SUGGESTION_RECORD
     (void)hunmin_candidate_process_reset_files_only();
-#endif
 }
+#endif
 
 /* ------------------------------------------------------------- the fifth row */
 
@@ -370,17 +370,21 @@ static void build_window(hunmin_ibus_ui *a) {
     labelled_row(GTK_GRID(grid), 4, "자동 전환", a->autoswitch_check,
                  data ? NULL : "사용할 수 없음: 사전(modes/en-US.json)이 설치되어 있지 않습니다.");
 
-    /* FE24 candidate presentation and FE25 offer record rows (#462). */
+    /* FE24 candidate presentation and FE25 suggestion record rows (#462).
+     * The record rows are hidden in builds without HUNMIN_SUGGESTION_RECORD:
+     * that build creates no record files, so a reset control would be inert. */
     a->candidate_enabled_check = gtk_check_button_new_with_label("후보 제안");
     labelled_row(GTK_GRID(grid), 7, "후보 제안", a->candidate_enabled_check, NULL);
     a->candidate_max_spin = gtk_spin_button_new_with_range(1, 8, 1);
     labelled_row(GTK_GRID(grid), 8, "후보 최대 개수", a->candidate_max_spin, NULL);
     a->candidate_min_margin_spin = gtk_spin_button_new_with_range(0, 1000000000, 1000);
     labelled_row(GTK_GRID(grid), 9, "후보 최소 마진", a->candidate_min_margin_spin, NULL);
+#ifdef HUNMIN_SUGGESTION_RECORD
     a->suggestion_record_check = gtk_check_button_new_with_label("제안 기록");
     labelled_row(GTK_GRID(grid), 10, "제안 기록", a->suggestion_record_check, NULL);
     a->suggestion_reset_button = gtk_button_new_with_label("제안 기록 초기화");
     labelled_row(GTK_GRID(grid), 11, "제안 기록 초기화", a->suggestion_reset_button, NULL);
+#endif
 
     /* Row 5: the language keys. */
     a->keys_list = gtk_list_box_new();
@@ -433,8 +437,9 @@ static void build_window(hunmin_ibus_ui *a) {
                               g_settings_get_int(a->gs, "candidate-max"));
     gtk_spin_button_set_value(GTK_SPIN_BUTTON(a->candidate_min_margin_spin),
                               g_settings_get_int(a->gs, "candidate-min-margin-milli"));
-    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(a->suggestion_record_check),
-                                 g_settings_get_boolean(a->gs, "suggestion-record"));
+    if (a->suggestion_record_check)
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(a->suggestion_record_check),
+                                     g_settings_get_boolean(a->gs, "suggestion-record"));
     refresh_keys(a);
 
     g_signal_connect(a->hangul_combo, "changed", G_CALLBACK(on_hangul_changed), a);
@@ -447,10 +452,12 @@ static void build_window(hunmin_ibus_ui *a) {
                      G_CALLBACK(on_candidate_max_changed), a);
     g_signal_connect(a->candidate_min_margin_spin, "value-changed",
                      G_CALLBACK(on_candidate_min_margin_changed), a);
-    g_signal_connect(a->suggestion_record_check, "toggled",
-                     G_CALLBACK(on_suggestion_record_toggled), a);
-    g_signal_connect(a->suggestion_reset_button, "clicked",
-                     G_CALLBACK(on_suggestion_reset_clicked), a);
+    if (a->suggestion_record_check)
+        g_signal_connect(a->suggestion_record_check, "toggled",
+                         G_CALLBACK(on_suggestion_record_toggled), a);
+    if (a->suggestion_reset_button)
+        g_signal_connect(a->suggestion_reset_button, "clicked",
+                         G_CALLBACK(on_suggestion_reset_clicked), a);
 
     gtk_widget_show_all(a->window);
 }

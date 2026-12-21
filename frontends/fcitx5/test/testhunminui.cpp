@@ -22,6 +22,7 @@
 #ifdef HUNMIN_SUGGESTION_RECORD
 extern "C" {
 #include "../../common/suggestion/suggestion.h"
+#include "../../common/suggestion/suggestion_hook.h"
 #include "../../common/suggestion/suggestion_ring.h"
 #include "../../common/session/hunmin_session.h"
 }
@@ -30,6 +31,7 @@ extern "C" {
 #include "harness_compat.h"
 #include "testfrontend_public.h"
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <fcitx-config/rawconfig.h>
 #include <fcitx-utils/capabilityflags.h>
@@ -956,12 +958,18 @@ int main() {
     char arg2[] = "--enable=testim,testfrontend,hunmin";
     char *argv[] = {arg0, arg1, arg2};
     fcitx::Log::setLogRule("default=5,hunmin=5");
-    Instance instance(FCITX_ARRAY_SIZE(argv), argv);
-    instance.addonManager().registerDefaultLoader(nullptr);
-    g_instance = &instance;
-    scheduleEvent(&instance);
-    instance.exec();
+    {
+        Instance instance(FCITX_ARRAY_SIZE(argv), argv);
+        instance.addonManager().registerDefaultLoader(nullptr);
+        g_instance = &instance;
+        scheduleEvent(&instance);
+        instance.exec();
+    }
 #ifdef HUNMIN_SUGGESTION_RECORD
+    if (hunmin_suggestion_frontend_session() != nullptr) {
+        fprintf(stderr, "FAIL: HunminAdapter destructor did not shut down the suggestion hook\n");
+        return 1;
+    }
     unsetenv("HUNMIN_SUGGESTION_ENABLED");
     unsetenv("XDG_STATE_HOME");
     std::string hdir = std::string(suggestionBase) + "/hunmin";

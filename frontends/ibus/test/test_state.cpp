@@ -26,6 +26,7 @@
 
 extern "C" {
 #include "hunmin_state.h"
+#include "candidate_frontend.h"
 }
 
 namespace {
@@ -605,6 +606,29 @@ TEST_F(IbusStateTest, FailedLayerRebuildUnbindsCandidateLayer) {
     rec_.Clear();
     EXPECT_EQ(Key(' '), 0);
     EXPECT_EQ(rec_.committed, "가");
+}
+
+/* Recommendation: process reset clears adapter-owned FE22 reverse metadata
+ * even though no conversion session is active for a reverse Hanja list. */
+TEST_F(IbusStateTest, ProcessResetClearsReverseHanjaMetadata) {
+    hunmin_state_set_selection(state_, "\xE6\xB0\xB4", -1, 1);
+    ASSERT_EQ(hunmin_state_toggle_candidates(state_), 1);
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    ASSERT_EQ(hunmin_state_candidate_count(state_), 1);
+    (void)hunmin_candidate_process_reset();
+    EXPECT_FALSE(hunmin_state_candidates_open(state_));
+    EXPECT_EQ(hunmin_state_toggle_candidates(state_), 0)
+        << "process reset left the reverse selection readable";
+}
+
+/* Recommendation: CandidateEnabled=false skips the off-key-path warm probe
+ * and prepare entirely; enabling warms the configured layout pair. */
+TEST_F(IbusStateTest, CandidateDisabledSkipsWarmProbe) {
+    hunmin_state_set_candidate_options(state_, 0, 2, 0, 0);
+    ASSERT_TRUE(hunmin_state_set_layouts(state_, "sin3-p2-basic", "us-qwerty"));
+    EXPECT_FALSE(hunmin_state_prepare_candidates(state_));
+    hunmin_state_set_candidate_options(state_, 1, 2, 0, 0);
+    EXPECT_TRUE(hunmin_state_prepare_candidates(state_));
 }
 
 }  // namespace

@@ -23,10 +23,15 @@ extern "C" {
 #ifdef HUNMIN_SUGGESTION_RECORD
 /* Secure-field transition (must be called on every secure-field change). */
 void hunmin_suggestion_frontend_set_secure(int secure);
-/* Process-level shutdown (session end/unload): does not consume the ring;
- * pending rounds remain for the next process's ingest. */
+/* Process-level shutdown (session end/unload): settles pending rounds unknown
+ * preserving sd and does not consume the ring; pending/now-final records remain
+ * for the next process's ingest. Until an explicit start/config apply no
+ * accessor creates or resurrects a session. */
 void hunmin_suggestion_frontend_shutdown(void);
-/* The process session when the runtime switch is enabled (or NULL). */
+/* Explicit process/addon start: clears the shutdown guard and ensures a session
+ * from the current env/stored opt-in without creating files while OFF. */
+void hunmin_suggestion_frontend_start(void);
+/* The process session when enabled and started (NULL while OFF or shut down). */
 hunmin_suggestion_session *hunmin_suggestion_frontend_session(void);
 /* Runtime switch state (false when the effective switch is OFF). */
 int hunmin_suggestion_frontend_enabled(void);
@@ -57,6 +62,7 @@ int hunmin_suggestion_frontend_ingest(void);
 int hunmin_suggestion_frontend_timer_tick(void);
 #define HUNMIN_SUGGESTION_HOOK_SECURE(v) hunmin_suggestion_frontend_set_secure(v)
 #define HUNMIN_SUGGESTION_HOOK_SHUTDOWN() hunmin_suggestion_frontend_shutdown()
+#define HUNMIN_SUGGESTION_HOOK_START() hunmin_suggestion_frontend_start()
 #define HUNMIN_SUGGESTION_HOOK_TIMER_TICK() hunmin_suggestion_frontend_timer_tick()
 #define HUNMIN_SUGGESTION_HOOK_INGEST() hunmin_suggestion_frontend_ingest()
 #define HUNMIN_SUGGESTION_HOOK_SET_OPT_IN(v) hunmin_suggestion_frontend_set_opt_in(v)
@@ -66,6 +72,7 @@ int hunmin_suggestion_frontend_timer_tick(void);
 #define hunmin_suggestion_frontend_is_secure() 0
 #define HUNMIN_SUGGESTION_HOOK_SECURE(v) ((void)0)
 #define HUNMIN_SUGGESTION_HOOK_SHUTDOWN() ((void)0)
+#define HUNMIN_SUGGESTION_HOOK_START() ((void)0)
 #define HUNMIN_SUGGESTION_FRONTEND_TIMER_MS 15000
 #define HUNMIN_SUGGESTION_HOOK_TIMER_TICK() ((void)0)
 #define HUNMIN_SUGGESTION_HOOK_INGEST() ((void)0)

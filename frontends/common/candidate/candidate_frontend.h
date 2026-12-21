@@ -48,6 +48,8 @@ typedef struct hunmin_candidate_host {
     /* Optional: only the cursor moved (keep the existing list object); NULL
      * falls back to window_changed(1). */
     void (*cursor_changed)(void *user);
+    /* Clear adapter-owned FE22 reverse-Hanja metadata on reset/rebuild. */
+    void (*hanja_reset_metadata)(void *user);
 } hunmin_candidate_host;
 
 /* Create/destroy one frontend state (registers in the process registry for
@@ -64,7 +66,9 @@ void hunmin_candidate_frontend_set_latin_layout(hunmin_candidate_frontend *cf,
                                                 const char *latin_layout);
 /* Configure candidate presentation/record options. max is clamped 1..8;
  * min_margin_milli < 0 becomes 0. Disabling closes a stale FE24 window while
- * leaving Hanja/FE21 untouched. */
+ * leaving Hanja/FE21 untouched. The process suggestion hook owns the effective
+ * opt-in truth table; `suggestion_record` is accepted for adapter call-site
+ * compatibility and is not cached in the view. */
 void hunmin_candidate_frontend_configure(hunmin_candidate_frontend *cf, int enabled,
                                          int max, int min_margin_milli, int suggestion_record);
 int hunmin_candidate_frontend_enabled(const hunmin_candidate_frontend *cf);
@@ -120,7 +124,8 @@ int hunmin_candidate_frontend_fill_suggest_rows(hunmin_candidate_frontend *cf,
                                                 hunmin_ctx *ctx, int n, int fallback_kind);
 
 /* Key/event routing. */
-/* HUNMIN_KEY_CANDIDATE: 1 consumed, 0 declined to client (FE24 Left/Right). */
+/* HUNMIN_KEY_CANDIDATE: 1 consumed, 2 stale choose needs classifier re-run,
+ * 0 declined to client (FE24 Left/Right). */
 int hunmin_candidate_frontend_handle_candidate_key(hunmin_candidate_frontend *cf,
                                                    const hunmin_key_event *ev);
 /* HUNMIN_KEY_CANDIDATE_SELECT: 1 handled, 0 stale (caller reclassifies). */
@@ -166,6 +171,8 @@ int hunmin_candidate_process_reset_files_only(void);
 /* IBus reset nonce coordinator: records the startup baseline and runs one
  * process-wide reset when a newer nonce is observed. Returns 1 on reset. */
 int hunmin_candidate_process_handle_reset_nonce(uint32_t nonce, int startup);
+/* Number of live candidate frontend states in this process. */
+int hunmin_candidate_process_live_count(void);
 
 #ifdef __cplusplus
 }

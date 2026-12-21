@@ -419,6 +419,24 @@ int main(void) {
         (void)hunmin_buffered_preedit_process_key(l, 'k', 0, NULL);
         CHECK(hunmin_candidate_frontend_select_row(cf, staleRow) == 0, "stale choose returns 0");
         CHECK(fake.delivered[0] == 0, "stale choose commits nothing");
+
+        /* Stale Enter asks the adapter to reclassify the same event (2),
+         * closes the view and commits nothing. */
+        hunmin_candidate_frontend_reset_local(cf);
+        hunmin_buffered_preedit_reset(l);
+        reset_fake(&fake);
+        type_keys(cf, l, &fake, "kf");
+        CHECK(find_row(cf, "가") >= 0, "row before stale Enter");
+        (void)hunmin_buffered_preedit_process_key(l, 'k', 0, NULL);
+        hunmin_key_event staleEnter;
+        memset(&staleEnter, 0, sizeof staleEnter);
+        staleEnter.id = HUNMIN_KEY_ENTER;
+        staleEnter.candidates_open = 1;
+        CHECK(hunmin_candidate_frontend_handle_candidate_key(cf, &staleEnter) == 2,
+              "stale Enter requests classifier re-run");
+        CHECK(hunmin_candidate_view_count(hunmin_candidate_frontend_view(cf)) == 0,
+              "stale Enter closed the view");
+        CHECK(fake.delivered[0] == 0, "stale Enter commits nothing");
         free_cf_layer(cf, l);
     }
     cleanup_state();
@@ -698,6 +716,30 @@ int main(void) {
         free_cf_layer(cf, l);
         CHECK(read_slot(seq, &rec) && strcmp(rec.oc, "unknown") == 0 && !rec.has_fh,
               "teardown settled unknown, got %s", rec.oc);
+    }
+    cleanup_state();
+
+    /* 7e. Process shutdown settles pending unknown and frontend_free cannot
+     * resurrect the session. */
+    fresh_state("shutdownguard");
+    SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
+    hunmin_suggestion_frontend_set_opt_in(1);
+    {
+        hunmin_buffered_preedit *l = make_layer(ctx, HUNMIN_COMMIT_AT_BOUNDARY);
+        FakeHost fake;
+        hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 1, 0, 1);
+        CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare shutdown guard");
+        type_keys(cf, l, &fake, "kf");
+        hunmin_suggestion_record rec;
+        uint64_t seq = scan_latest(&rec);
+        CHECK(seq > 0 && strcmp(rec.oc, "pending") == 0, "pending before shutdown");
+        hunmin_suggestion_frontend_shutdown();
+        CHECK(hunmin_suggestion_frontend_session() == NULL, "shutdown session null");
+        free_cf_layer(cf, l);
+        CHECK(hunmin_suggestion_frontend_session() == NULL,
+              "frontend_free must not resurrect a shut-down session");
+        CHECK(read_slot(seq, &rec) && strcmp(rec.oc, "unknown") == 0 && !rec.has_fh,
+              "shutdown settled pending unknown, got %s", rec.oc);
     }
     cleanup_state();
 

@@ -12,9 +12,7 @@
 #include "../../common/candidate/candidate_frontend.h"
 #include "trace/fcitx_trace.h"
 #include <hunmin/editor_hint.h>
-#ifdef HUNMIN_SUGGESTION_RECORD
 #include "../../common/suggestion/suggestion_hook.h"
-#endif
 #include <cstdlib>
 #include <cstring>
 #include <fcitx-config/iniparser.h>
@@ -168,6 +166,7 @@ static int candHanjaStep(void *user, int direction);
 static void candHanjaFinish(void *user);
 static void candHanjaClose(void *user);
 static int candHanjaOpen(void *user);
+static void candHanjaResetMetadata(void *user);
 
 /* A candidate that commits when chosen.
  *
@@ -199,8 +198,9 @@ class HunminState : public InputContextProperty {
 public:
     HunminState(HunminAdapter *engine, InputContext *ic) : engine_(engine), ic_(ic) {
         hunmin_candidate_host host = {this, candDeliver, candWindowChanged, candHanjaActive,
-            candHanjaCommit, candHanjaStep, candHanjaFinish, candHanjaClose, candHanjaOpen, 10, 0};
+            candHanjaCommit, candHanjaStep, candHanjaFinish, candHanjaClose, candHanjaOpen, 10, 0, 0};
         host.cursor_changed = candCursorChanged;
+        host.hanja_reset_metadata = candHanjaResetMetadata;
         cand_ = hunmin_candidate_frontend_new("fcitx5", &host);
     }
 
@@ -413,10 +413,15 @@ public:
         }
         if (action == HUNMIN_KEY_CANDIDATE) {
             const int handled = hunmin_candidate_frontend_handle_candidate_key(cand_, &ev);
-            HUNMIN_FCITX_TRACE_KEY(&ev, preedit_, "", "", handled != 0);
-            updateUI();
-            if (handled) keyEvent.filterAndAccept();
-            return;
+            if (handled == 2) {
+                ev.candidates_open = hunmin_candidate_frontend_candidates_open(cand_) ? 1 : 0;
+                action = hunmin_buffered_preedit_classify(preedit_, &ev);
+            } else {
+                HUNMIN_FCITX_TRACE_KEY(&ev, preedit_, "", "", handled != 0);
+                updateUI();
+                if (handled) keyEvent.filterAndAccept();
+                return;
+            }
         }
 
         if (action == HUNMIN_KEY_BOUNDARY_PASS) {
@@ -718,6 +723,7 @@ static int candHanjaStep(void *u, int d) { return static_cast<HunminState *>(u)-
 static void candHanjaFinish(void *u) { static_cast<HunminState *>(u)->finishConversion(); }
 static void candHanjaClose(void *u) { static_cast<HunminState *>(u)->cancelConversion(); }
 static int candHanjaOpen(void *u) { return static_cast<HunminState *>(u)->openCandidates() ? 1 : 0; }
+static void candHanjaResetMetadata(void *u) { static_cast<HunminState *>(u)->cancelConversion(); }
 
 HunminCandidateWord::HunminCandidateWord(Text text, Text comment, int row)
     : CandidateWord(std::move(text)), row_(row), comment_(std::move(comment)) {
@@ -784,8 +790,14 @@ void HunminAdapter::specialPerform(void * /*user*/, hunmin_special_function fn) 
      * the chord at all; the actual switch is inside libhunmin. */
 }
 
-HunminAdapter::~HunminAdapter() { HUNMIN_FCITX_SUGGESTION_TIMER_SYNC(instance_, false); }
+HunminAdapter::~HunminAdapter() {
+    HUNMIN_FCITX_SUGGESTION_TIMER_SYNC(instance_, false);
+    HUNMIN_SUGGESTION_HOOK_SHUTDOWN();
+}
 HunminAdapter::HunminAdapter(Instance *instance) : instance_(instance), factory_([this](InputContext &ic) { return new HunminState(this, &ic); }) {
+#ifdef HUNMIN_SUGGESTION_RECORD
+    HUNMIN_SUGGESTION_HOOK_START();
+#endif
     // Data path: HUNMIN_DATA_PATH first (tests, source trees), then the
     // installed share/hunmin default.
     ctx_ = hunmin_ctx_new(nullptr, 0);
@@ -906,7 +918,7 @@ void HunminAdapter::activate(const InputMethodEntry &entry, InputContextEvent &e
 }
 
 bool HunminAdapter::warmCandidates(const std::string &layout) {
-    if (!ctx_) return false;
+    if (!ctx_ || !*config_.CandidateEnabled) return false;
     const std::string &target = layout.empty() ? *config_.hangulLayout : layout;
     const int maxRows = std::max(1, std::min(8, static_cast<int>(*config_.CandidateMax)));
     const int margin = std::max(0, static_cast<int>(*config_.CandidateMinMarginMilli));

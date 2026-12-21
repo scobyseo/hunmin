@@ -104,6 +104,14 @@ static void host_hanja_close(void *u) {
     if (s->conv) hunmin_conversion_cancel(s->conv);
     s->cand_reverse = 0;
 }
+static void host_hanja_reset_metadata(void *u) {
+    hunmin_state *s = (hunmin_state *)u;
+    s->cand_reverse = 0;
+    free(s->selection_text);
+    s->selection_text = NULL;
+    s->selection_offset = 0;
+    s->selection_nchars = 0;
+}
 static void host_hanja_finish(void *u) { finish_conversion((hunmin_state *)u); }
 static int host_hanja_step(void *u, int dir) {
     hunmin_state *s = (hunmin_state *)u;
@@ -188,7 +196,8 @@ hunmin_state *hunmin_state_new(const char *const *dirs, int ndirs) {
     s->policy = HUNMIN_COMMIT_AT_BOUNDARY;
     if (!s->hangul_id || !s->latin_id) { hunmin_state_free(s); return NULL; }
     hunmin_candidate_host host = {s, host_deliver, host_window_changed, host_hanja_active,
-        host_hanja_commit_row, host_hanja_step, host_hanja_finish, host_hanja_close, host_hanja_open, 9};
+        host_hanja_commit_row, host_hanja_step, host_hanja_finish, host_hanja_close, host_hanja_open, 9, 0, 0};
+    host.hanja_reset_metadata = host_hanja_reset_metadata;
     s->cand = hunmin_candidate_frontend_new("ibus", &host);
     if (!s->cand) { hunmin_state_free(s); return NULL; }
     s->cand_enabled = 1; s->cand_max = 1; s->cand_min_margin = 0; s->cand_suggestion_record = 0;
@@ -235,7 +244,7 @@ void hunmin_state_set_candidate_options(hunmin_state *s, int enabled, int max, i
 }
 
 bool hunmin_state_prepare_candidates(hunmin_state *s) {
-    if (!s || !s->ctx) return false;
+    if (!s || !s->ctx || !s->cand_enabled) return false;
     int ok = hunmin_candidate_warm_probe(s->ctx, s->hangul_id, s->latin_id, s->cand_max, s->cand_min_margin);
     if (s->layer && hunmin_candidate_frontend_prepare(s->cand)) ok = 1;
     return ok != 0;
@@ -361,8 +370,13 @@ int hunmin_state_key(hunmin_state *s, const hunmin_key_event *ev) {
         emit_commit(s, out.commit); emit_preedit(s);
         return toggled;
     }
-    if (action == HUNMIN_KEY_CANDIDATE)
-        return hunmin_candidate_frontend_handle_candidate_key(s->cand, use);
+    if (action == HUNMIN_KEY_CANDIDATE) {
+        const int handled = hunmin_candidate_frontend_handle_candidate_key(s->cand, use);
+        if (handled != 2) return handled;
+        reclassified.candidates_open = hunmin_state_candidates_open(s);
+        use = &reclassified;
+        action = hunmin_buffered_preedit_classify(s->layer, use);
+    }
     if (action == HUNMIN_KEY_BOUNDARY_PASS) {
         if (hunmin_conversion_active(s->conv)) {
             finish_conversion(s);

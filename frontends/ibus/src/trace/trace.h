@@ -35,6 +35,13 @@ void hunmin_ibus_trace_judged(int language);
 void hunmin_ibus_trace_mode(int language);
 void hunmin_ibus_trace_event(const hunmin_key_event *ev, int consumed, unsigned int raw,
                              int is_release);
+/* Engine diagnostic helpers (diag.c, opt-in HUNMIN_TRACE builds only). */
+void hunmin_ibus_trace_engine_init(void *engine, void *prop_list);
+void hunmin_ibus_trace_engine_dispose(void);
+void hunmin_ibus_trace_focus_in(void *engine, void *state);
+void hunmin_ibus_trace_first_key(void *engine, void *state, const hunmin_key_event *ev,
+                                 int used);
+void hunmin_ibus_trace_declined(unsigned int keyval, unsigned int state);
 #define HUNMIN_TRACE_SET_LAYOUT(id) hunmin_ibus_trace_set_layout(id)
 #define HUNMIN_TRACE_SET_LATIN_LAYOUT(id) hunmin_ibus_trace_set_latin_layout(id)
 #define HUNMIN_TRACE_RESET() hunmin_ibus_trace_reset()

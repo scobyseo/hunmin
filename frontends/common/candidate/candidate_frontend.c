@@ -42,7 +42,6 @@ struct hunmin_candidate_frontend {
     int enabled;
     int max_rows;
     int min_margin_milli;
-    int suggestion_record;
     int suspended;
     candidate_round round;
     struct hunmin_candidate_frontend *next;
@@ -449,6 +448,7 @@ void hunmin_candidate_frontend_set_latin_layout(hunmin_candidate_frontend *cf,
 void hunmin_candidate_frontend_configure(hunmin_candidate_frontend *cf, int enabled,
                                          int max, int min_margin_milli, int suggestion_record) {
     if (!cf) return;
+    (void)suggestion_record; /* hook owns the opt-in truth table */
     if (max < 1) max = 1;
     if (max > CANDIDATE_FE24_MAX) max = CANDIDATE_FE24_MAX;
     if (min_margin_milli < 0) min_margin_milli = 0;
@@ -458,7 +458,6 @@ void hunmin_candidate_frontend_configure(hunmin_candidate_frontend *cf, int enab
     cf->enabled = enabled ? 1 : 0;
     cf->max_rows = max;
     cf->min_margin_milli = min_margin_milli;
-    cf->suggestion_record = suggestion_record ? 1 : 0;
     int options_changed = old_max != max || old_margin != min_margin_milli;
     if (!cf->enabled || (old_enabled && options_changed)) {
         if (cf->view.owner == HUNMIN_CANDIDATE_OWNER_FE24) {
@@ -687,6 +686,8 @@ static void cancel_active_hanja(hunmin_candidate_frontend *cf) {
         cf->host.hanja_is_conversion_active(cf->host.user) &&
         cf->host.hanja_close)
         cf->host.hanja_close(cf->host.user);
+    if (cf->host.hanja_reset_metadata)
+        cf->host.hanja_reset_metadata(cf->host.user);
 }
 
 void hunmin_candidate_frontend_reset_local(hunmin_candidate_frontend *cf) {
@@ -889,8 +890,7 @@ int hunmin_candidate_frontend_handle_candidate_key(hunmin_candidate_frontend *cf
         const int page = cf->host.page_size > 0 ? cf->host.page_size : 10;
         switch (ev->id) {
         case HUNMIN_KEY_ENTER:
-            (void)hunmin_candidate_frontend_select_row(cf, cf->view.cursor);
-            return 1;
+            return hunmin_candidate_frontend_select_row(cf, cf->view.cursor) ? 1 : 2;
         case HUNMIN_KEY_ESCAPE: {
             const char *observed = cf->layer
                 ? hunmin_buffered_preedit_candidate_typed_word(cf->layer) : NULL;
@@ -1015,6 +1015,12 @@ int hunmin_candidate_process_reset_files_only(void) {
 #else
     return 0;
 #endif
+}
+
+int hunmin_candidate_process_live_count(void) {
+    int n = 0;
+    for (hunmin_candidate_frontend *cf = g_frontends; cf; cf = cf->next) ++n;
+    return n;
 }
 
 int hunmin_candidate_process_handle_reset_nonce(uint32_t nonce, int startup) {
