@@ -111,16 +111,34 @@ object HunminSuggestionBuildFlag {
         val wireContent = if (enabled) """// Generated at build time by generateHunminSuggestionFlag -- do not edit.
 package org.hunmin.ime
 
+import android.content.Context
 import java.io.File
 
 internal fun createSuggestionRecordIntegration(dir: File, enabled: Boolean): SuggestionRecordIntegration? =
     SuggestionRecordSession(dir, enabled)
+
+/** Offline reset when no live writer/executor exists (#463 §5.4). */
+internal fun resetSuggestionRecordFiles(dir: File): Boolean = SuggestionRecordFiles.reset(dir)
+
+/** Flag-gated opt-in/reset rows for the settings list (#463 §5.4). */
+internal fun createSuggestionRecordSettingsUi(
+    context: Context,
+    refresh: () -> Unit,
+): List<SuggestionRecordSettingRow>? = SuggestionRecordSettingsUi.rows(context, refresh)
 """ else """// Generated at build time by generateHunminSuggestionFlag -- do not edit.
 package org.hunmin.ime
 
+import android.content.Context
 import java.io.File
 
 internal fun createSuggestionRecordIntegration(dir: File, enabled: Boolean): SuggestionRecordIntegration? = null
+
+internal fun resetSuggestionRecordFiles(dir: File): Boolean = false
+
+internal fun createSuggestionRecordSettingsUi(
+    context: Context,
+    refresh: () -> Unit,
+): List<SuggestionRecordSettingRow>? = null
 """
         if (!wireFile.exists() || wireFile.readText() != wireContent) wireFile.writeText(wireContent)
     }
@@ -415,7 +433,10 @@ android {
             // Generated at build time: org.hunmin.ime.HunminBuildId (issue #374).
             java.srcDir(layout.buildDirectory.dir("generated/hunminBuildId/kotlin"))
             java.srcDir(layout.buildDirectory.dir("generated/hunminSuggestionFlag/kotlin"))
-            if (hunminSuggestionRecordEnabled) java.srcDir("src/suggestionRecord/java")
+            if (hunminSuggestionRecordEnabled) {
+                java.srcDir("src/suggestionRecord/java")
+                java.srcDir("src/suggestionRecordUi/java")
+            }
             // The engine's data ships inside the APK as assets. libhunmin's
             // loader is a filesystem layout scanner -- it opens <dir>/compose/
             // and <dir>/layouts/*.json with opendir/fopen -- so the service

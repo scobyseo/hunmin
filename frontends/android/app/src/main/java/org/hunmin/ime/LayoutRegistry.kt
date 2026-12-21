@@ -214,6 +214,20 @@ object ImeSettings {
      *  (which the gate may have refused), not the request. */
     var onAutoSwitchChosen: (Boolean) -> Int? = { null }
 
+    /* FE25 #463 §5.4: the opt-in switch and reset path. The UI rows live in the
+     * flag-gated source set; the service owns the writer/executor. */
+    var offerRecordEnabled: () -> Boolean = { false }
+    var onOfferRecordEnabledChosen: (Boolean) -> Unit = {}
+    var resetOfferRecord: () -> Unit = {}
+
     /** Whether a service is there to talk to at all. */
     val connected: Boolean get() = layoutsProvider() != null
 }
+
+/** One settings row supplied by the flag-gated suggestion-record UI (#463). */
+data class SuggestionRecordSettingRow(
+    val title: String,
+    val badge: String,
+    val enabled: Boolean = true,
+    val onClick: () -> Unit,
+)

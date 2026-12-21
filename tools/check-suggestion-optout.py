@@ -31,6 +31,13 @@ MARKERS = (
     b"SuggestionIngestJni",
     b"SuggestionKeyVault",
     b"SuggestionModel",
+    # #463 flag-gated FE25 UI/session classes (class descriptors, not the
+    # always-generated wiring hook name) and their labels
+    b"Lorg/hunmin/ime/SuggestionRecordSettingsUi;",
+    b"Lorg/hunmin/ime/SuggestionRecordSession;",
+    b"Lorg/hunmin/ime/SuggestionMapping;",
+    b"Lorg/hunmin/ime/SuggestionCommandQueue;",
+    "입력 제안 기록".encode("utf-8"), "입력 제안 기록 지우기".encode("utf-8"),
 )
 FORBIDDEN_FILES = (
     "suggestion-key",

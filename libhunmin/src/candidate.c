@@ -1867,6 +1867,25 @@ int hunmin_buffered_preedit_candidate_prepare(hunmin_buffered_preedit *l) {
     return pair_ready(l, d, NULL, NULL, NULL) ? 1 : 0;
 }
 
+int hunmin_ctx_candidate_prepare(hunmin_ctx *ctx, const char *surface, const char *layout) {
+    if (!ctx || !surface || !layout || !*surface || !*layout) return 0;
+    int surf;
+    if (!strcmp(surface, "onscreen")) surf = SURF_ONSCREEN;
+    else if (!strcmp(surface, "physical")) surf = SURF_PHYSICAL;
+    else return 0;
+    const hm_layout *L = find_layout(ctx, layout);
+    if (!L || !L->composes_hangul) return 0;
+    hm_cand_data *d = cand_data_ensure(ctx);
+    if (!d) return 0;
+    rank_entry *re = find_rank(d, surf, layout);
+    if (!re || !re->has[KIND_COMPLETION] || !re->has[KIND_CORRECTION]) return 0;
+    key_index *ki = load_key_index(d, layout);
+    if (!ki || ki->state != 1) return 0;
+    err_model *err = load_err_model(d, ctx, surface, layout);
+    if (!err || err->state != 1) return 0;
+    return 1;
+}
+
 /* -------------------------------------------------------------- refresh */
 typedef struct {
     uint32_t wid;

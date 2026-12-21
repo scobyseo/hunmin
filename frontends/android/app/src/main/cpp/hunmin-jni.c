@@ -23,6 +23,7 @@
  * See docs/DESIGN-FRONTEND.md Part B for the per-function assumptions.
  */
 #include <jni.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -123,6 +124,25 @@ JNIEXPORT jlong JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCtxNew(JNIE
     return (jlong)(intptr_t)ctx;
 }
 
+/* Optional second data root (FE24 #463 §7): debug builds may pass
+ * filesDir/hunmin-candidate so a sideloaded candidate fixture is found after
+ * the shipped root; release always passes null/one root. Both are passed to
+ * hunmin_ctx_new in order. */
+JNIEXPORT jlong JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCtxNewWithExtra(
+        JNIEnv *env, jclass k, jstring data_dir, jstring extra_dir) {
+    (void)k;
+    char *dir = dup_java_string(env, data_dir);
+    char *extra = extra_dir ? dup_java_string(env, extra_dir) : NULL;
+    const char *dirs[2];
+    int n = 0;
+    if (dir) dirs[n++] = dir;
+    if (extra && *extra) dirs[n++] = extra;
+    hunmin_ctx *ctx = n > 0 ? hunmin_ctx_new(dirs, n) : NULL;
+    free(dir);
+    free(extra);
+    return (jlong)(intptr_t)ctx;
+}
+
 JNIEXPORT void JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCtxFree(JNIEnv *env, jclass k, jlong ctx) {
     (void)env;
     (void)k;
@@ -181,6 +201,21 @@ JNIEXPORT jboolean JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCtxAutos
     (void)k;
     hunmin_ctx *c = (hunmin_ctx *)(intptr_t)ctx;
     return (c && hunmin_ctx_autoswitch_data_present(c)) ? JNI_TRUE : JNI_FALSE;
+}
+
+/* FE24 context-level candidate prepare (#463 §3.2): mechanical pass-through
+ * to hunmin_ctx_candidate_prepare; no layer pointer and no policy here. */
+JNIEXPORT jboolean JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCtxCandidatePrepare(
+        JNIEnv *env, jclass k, jlong ctx, jstring surface, jstring layout) {
+    (void)k;
+    hunmin_ctx *c = (hunmin_ctx *)(intptr_t)ctx;
+    if (!c) return JNI_FALSE;
+    char *s = dup_java_string(env, surface);
+    char *l = dup_java_string(env, layout);
+    jboolean ok = (s && l && hunmin_ctx_candidate_prepare(c, s, l)) ? JNI_TRUE : JNI_FALSE;
+    free(s);
+    free(l);
+    return ok;
 }
 
 /* ===================== hunmin_ic ======================================== */
@@ -446,6 +481,141 @@ JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeLayerTakeJud
     (void)k;
     hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
     return l ? (jint)hunmin_buffered_preedit_take_judgement(l) : -1;
+}
+
+/* ===================== FE24 candidate model (mechanical pass-through) ==== */
+
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidatePrepare(
+        JNIEnv *env, jclass k, jlong layer) {
+    (void)env; (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    return l ? (jint)hunmin_buffered_preedit_candidate_prepare(l) : 0;
+}
+
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateRefresh(
+        JNIEnv *env, jclass k, jlong layer) {
+    (void)env; (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    return l ? (jint)hunmin_buffered_preedit_candidate_refresh(l) : 0;
+}
+
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateCount(
+        JNIEnv *env, jclass k, jlong layer) {
+    (void)env; (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    return l ? (jint)hunmin_buffered_preedit_candidate_count(l) : 0;
+}
+
+JNIEXPORT jstring JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateText(
+        JNIEnv *env, jclass k, jlong layer, jint i) {
+    (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    return precomposed_or_empty(env, l ? hunmin_buffered_preedit_candidate_text(l, (int)i) : NULL);
+}
+
+JNIEXPORT jstring JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateKind(
+        JNIEnv *env, jclass k, jlong layer, jint i) {
+    (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    return str_or_empty(env, l ? hunmin_buffered_preedit_candidate_kind(l, (int)i) : NULL);
+}
+
+JNIEXPORT jstring JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateCause(
+        JNIEnv *env, jclass k, jlong layer, jint i) {
+    (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    return str_or_empty(env, l ? hunmin_buffered_preedit_candidate_cause(l, (int)i) : NULL);
+}
+
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateFirstError(
+        JNIEnv *env, jclass k, jlong layer, jint i) {
+    (void)env; (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    return l ? (jint)hunmin_buffered_preedit_candidate_first_error(l, (int)i) : -1;
+}
+
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateGuard(
+        JNIEnv *env, jclass k, jlong layer, jint i) {
+    (void)env; (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    return l ? (jint)hunmin_buffered_preedit_candidate_guard(l, (int)i) : 0;
+}
+
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateListGuard(
+        JNIEnv *env, jclass k, jlong layer) {
+    (void)env; (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    return l ? (jint)hunmin_buffered_preedit_candidate_list_guard(l) : 0;
+}
+
+JNIEXPORT jdouble JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateFeature(
+        JNIEnv *env, jclass k, jlong layer, jint i, jstring name) {
+    (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    char *n = dup_java_string(env, name);
+    double v = (l && n) ? hunmin_buffered_preedit_candidate_feature(l, (int)i, n)
+                        : (double)NAN;
+    free(n);
+    return (jdouble)v;
+}
+
+JNIEXPORT jdouble JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateScore(
+        JNIEnv *env, jclass k, jlong layer, jint i) {
+    (void)env; (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    return l ? (jdouble)hunmin_buffered_preedit_candidate_score(l, (int)i) : (jdouble)NAN;
+}
+
+JNIEXPORT jdouble JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateMargin(
+        JNIEnv *env, jclass k, jlong layer) {
+    (void)env; (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    return l ? (jdouble)hunmin_buffered_preedit_candidate_margin(l) : (jdouble)NAN;
+}
+
+JNIEXPORT jstring JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateModelVersion(
+        JNIEnv *env, jclass k, jlong layer) {
+    (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    return str_or_empty(env, l ? hunmin_buffered_preedit_candidate_model_version(l) : NULL);
+}
+
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateTypedKeyCount(
+        JNIEnv *env, jclass k, jlong layer) {
+    (void)env; (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    return l ? (jint)hunmin_buffered_preedit_candidate_typed_key_count(l) : 0;
+}
+
+JNIEXPORT jstring JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateTypedWord(
+        JNIEnv *env, jclass k, jlong layer) {
+    (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    return precomposed_or_empty(env, l ? hunmin_buffered_preedit_candidate_typed_word(l) : NULL);
+}
+
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateChoose(
+        JNIEnv *env, jclass k, jlong layer, jint i) {
+    (void)env; (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    if (!l) return 0;
+    hunmin_key_result out;
+    memset(&out, 0, sizeof out);
+    return hunmin_buffered_preedit_candidate_choose(l, (int)i, &out) ? 1 : 0;
+}
+
+JNIEXPORT void JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateContextClear(
+        JNIEnv *env, jclass k, jlong layer) {
+    (void)env; (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    if (l) hunmin_buffered_preedit_candidate_context_clear(l);
+}
+
+JNIEXPORT void JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateSuspend(
+        JNIEnv *env, jclass k, jlong layer, jboolean suspended) {
+    (void)env; (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    if (l) hunmin_buffered_preedit_candidate_suspend(l, suspended ? 1 : 0);
 }
 
 /* ===================== hanja candidates (P3) ============================ */

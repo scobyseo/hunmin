@@ -652,6 +652,15 @@ typedef struct hunmin_candidate_personal_state {
  * never runs on the key path unless called there. */
 HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_prepare(hunmin_buffered_preedit *l);
 
+/* Context-level candidate prepare (FE24 / #463 §3.2): load and validate the
+ * shared candidate data plus the per-pair key index and error model for
+ * `surface` ("onscreen" or "physical") and `layout`, with no layer pointer.
+ * Returns 1 only when lexicon.bin, ranking.json, meta.json, keys-<layout>.bin
+ * and error-<surface>-<layout>.json are all loaded and valid, so the first
+ * refresh performs no lazy file I/O. 0 on absent/malformed data or bad args.
+ * Does not touch any layer's composing/list state. */
+HUNMIN_EXPORT int hunmin_ctx_candidate_prepare(hunmin_ctx *ctx, const char *surface, const char *layout);
+
 /* Decode the current composing word from the recorded reliable keys and the
  * active layout/surface. Fills the layer list and returns its size: 0 when no
  * composing key, no data, keys_unreliable, invalid key log, active Hanja/FE21

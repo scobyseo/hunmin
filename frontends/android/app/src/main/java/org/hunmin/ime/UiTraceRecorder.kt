@@ -60,15 +60,18 @@ object UiTraceRecorder {
     fun setSessionMeta(
         marginPercent: Int, split: Boolean, device: String,
         deleteUnit: String = "",
+        candidateArm: String = "",
     ) {
         /* The delete unit in force (#400): without it a capture cannot say
          * whether a run of deletes was the key, syllable or word unit. Empty
          * omits the field, the dialect's rule for an absent value. */
         val unit = if (deleteUnit.isNotEmpty())
             ", \"delete_unit\": \"${HunminTraceRecorder.escape(deleteUnit)}\"" else ""
+        val arm = if (candidateArm.isNotEmpty())
+            ", \"candidate_arm\": \"${HunminTraceRecorder.escape(candidateArm)}\"" else ""
         sessionFields =
             "\"surface\": \"touch+hardware\", " +
-            "\"settings\": {\"edge_margin_percent\": $marginPercent, \"split\": $split$unit}, " +
+            "\"settings\": {\"edge_margin_percent\": $marginPercent, \"split\": $split$unit$arm}, " +
             "\"device\": \"${HunminTraceRecorder.escape(device)}\""
     }
 
@@ -167,6 +170,8 @@ object UiTraceRecorder {
         page: String, key: String, kind: String,
         x: Float, y: Float, w: Int, h: Int,
         outcome: String, consumed: Boolean, commit: String, preedit: String,
+        durMs: Long? = null, pointers: Int? = null, pid: Int? = null,
+        pressure: Float? = null, size: Float? = null,
     ) {
         if (!open) return
         val parts = mutableListOf<String>()
@@ -182,10 +187,29 @@ object UiTraceRecorder {
             parts += "\"y\": " + String.format(java.util.Locale.US, "%.1f", y)
             parts += "\"w\": " + w + ", \"h\": " + h
         }
+        if (w > 0 && h > 0) {
+            if (durMs != null) parts += "\"dur_ms\": " + durMs
+            if (pointers != null) parts += "\"pointers\": " + pointers
+            if (pid != null) parts += "\"pid\": " + pid
+            if (pressure != null && pressure.isFinite())
+                parts += "\"pressure\": " + String.format(java.util.Locale.US, "%.3f", pressure)
+            if (size != null && size.isFinite())
+                parts += "\"size\": " + String.format(java.util.Locale.US, "%.2f", size)
+        }
         parts += "\"outcome\": \"" + outcome + "\", \"consumed\": " + consumed
         parts += "\"commit\": \"" + HunminTraceRecorder.escape(commit) + "\""
         parts += "\"preedit\": \"" + HunminTraceRecorder.escape(preedit) + "\""
         write("{" + parts.joinToString(", ") + "}")
+    }
+
+    /** Additive candidate UI event (#463 §6): numbers/enums only, NEVER text. */
+    fun candidate(action: String, rank: Int, engineIndex: Int, kind: String, shownCount: Int) {
+        if (!open) return
+        write(
+            """{"ui": "candidate", "action": "$action", "rank": $rank, """ +
+                """"engine_index": $engineIndex, "kind": "${HunminTraceRecorder.escape(kind)}", """ +
+                """"shown_count": $shownCount}"""
+        )
     }
 
     /** A direct symbol commit (KP11): the page it came from, the whole entry. */

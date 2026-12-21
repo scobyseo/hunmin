@@ -676,9 +676,23 @@ object KeypadGeometry {
     const val SPLIT_GAP_MIN_DP = 48
     const val SPLIT_GAP_MAX_DP = 180
 
+    /** FE24 #463 §2.2: the reserved candidate strip height, paper/adult; it is
+     *  fixed per orientation and page while candidate data is READY so a chip
+     *  appearing/disappearing never reflows the keycaps or resizes the window. */
+    const val CANDIDATE_STRIP_DP = 44
+
+    /** Below this leftover the unsplit candidate surface is unavailable
+     *  (stripVertical = 0) rather than eating into the KP22 row floor. PROVISIONAL. */
+    const val CANDIDATE_STRIP_MIN_DP = 30
+
+    /** Split landscape: padding each side of the gap slot and minimum usable
+     *  chip width (`gap - 2*padding >= 48`). PROVISIONAL (#463 §2.2). */
+    const val SPLIT_CANDIDATE_PADDING_DP = 8
+    const val SPLIT_CANDIDATE_MIN_WIDTH_DP = 48
 
     /**
-     * The row height for the current orientation, in dp.
+     * The row height for the current orientation, in dp (legacy signature:
+     * candidate data absent, unsplit — delegates to the full function).
      *
      * @param landscape Configuration.ORIENTATION_LANDSCAPE, not "width > height":
      *   the configuration is the platform's own answer and also covers
@@ -686,12 +700,85 @@ object KeypadGeometry {
      * @param screenHeightDp the height the platform reports for the current
      *   orientation (Configuration.screenHeightDp).
      */
-    fun rowHeightDp(landscape: Boolean, screenHeightDp: Int): Int {
+    fun rowHeightDp(landscape: Boolean, screenHeightDp: Int): Int =
+        rowHeightDp(landscape, screenHeightDp, candidateReady = false, split = false)
+
+    /**
+     * Row height with the FE24 candidate strip budget reserved BEFORE dividing
+     * the row budget (#463 §2.2, KP22). Row heights never depend on candidate
+     * visibility — only orientation or candidate-data readiness changes them.
+     * Split tablet landscape puts the strip in the centre gap (no vertical
+     * charge). Ready phone landscape at 411 dp: stripDp=30, row=30, grid=175.
+     */
+    fun rowHeightDp(
+        landscape: Boolean,
+        screenHeightDp: Int,
+        candidateReady: Boolean,
+        split: Boolean = false,
+    ): Int {
         if (!landscape) return PORTRAIT_ROW_DP
+        val half = (screenHeightDp * MAX_SCREEN_FRACTION).toInt()
         val gaps = ROW_GAP_DP * ROWS
-        val budget = (screenHeightDp * MAX_SCREEN_FRACTION).toInt() - gaps
-        val fit = budget / ROWS
-        return fit.coerceIn(MIN_ROW_DP, PORTRAIT_ROW_DP)
+        if (split) return ((half - gaps) / ROWS).coerceIn(MIN_ROW_DP, PORTRAIT_ROW_DP)
+        val strip = stripHeightDp(true, screenHeightDp, split = false, ready = candidateReady)
+        return ((half - gaps - strip) / ROWS).coerceIn(MIN_ROW_DP, PORTRAIT_ROW_DP)
+    }
+
+    /** Vertical candidate strip reservation in dp (#463 §2.2). Portrait reserves
+     *  the full 44 while READY; split landscape 0 (gap slot); unsplit landscape
+     *  the leftover within half minus gap and 30 dp row floor, capped at 44, or
+     *  0 when below [CANDIDATE_STRIP_MIN_DP] (surface unavailable). */
+    fun stripHeightDp(landscape: Boolean, screenHeightDp: Int, split: Boolean, ready: Boolean): Int {
+        if (!ready) return 0
+        if (!landscape) return CANDIDATE_STRIP_DP
+        if (split) return 0
+        val half = (screenHeightDp * MAX_SCREEN_FRACTION).toInt()
+        val headroom = half - ROW_GAP_DP * ROWS - ROWS * MIN_ROW_DP
+        val strip = headroom.coerceIn(0, CANDIDATE_STRIP_DP)
+        return if (strip < CANDIDATE_STRIP_MIN_DP) 0 else strip
+    }
+
+    /** Key grid height for a row height, in dp. */
+    fun gridHeightDp(rowHeightDp: Int): Int = ROWS * rowHeightDp + ROW_GAP_DP * ROWS
+
+    /** Keypad height = grid + vertical strip reservation, in dp. Named
+     *  `keypadHeightDp` explicitly excluding the LayoutPicker toolbar above. */
+    fun keypadHeightDp(
+        landscape: Boolean,
+        screenHeightDp: Int,
+        candidateReady: Boolean,
+        split: Boolean = false,
+        screenWidthDp: Int = 0,
+    ): Int {
+        val stripReady = candidateReady && (!split ||
+            (screenWidthDp > 0 && splitCandidateAvailable(screenWidthDp)))
+        val row = rowHeightDp(landscape, screenHeightDp, stripReady, split)
+        val strip = if (split && stripReady) 0 else
+            stripHeightDp(landscape, screenHeightDp, split, stripReady)
+        return gridHeightDp(row) + strip
+    }
+
+    /** Split landscape gap slot usable width and availability (#463 §2.2). */
+    fun splitCandidateWidthDp(screenWidthDp: Int): Int =
+        (splitGapDp(screenWidthDp) - 2 * SPLIT_CANDIDATE_PADDING_DP).coerceAtLeast(0)
+
+    fun splitCandidateAvailable(screenWidthDp: Int): Boolean =
+        splitCandidateWidthDp(screenWidthDp) >= SPLIT_CANDIDATE_MIN_WIDTH_DP
+
+    /** #463 §2.2/§8.1: whether the candidate strip has usable geometry now.
+     *  Unsplit low-headroom displays return false (stripVertical=0) and narrow
+     *  split gaps return false, so the service does not refresh/offer chips no
+     *  KeypadView can draw. */
+    fun candidateSurfaceAvailable(
+        landscape: Boolean,
+        screenWidthDp: Int,
+        screenHeightDp: Int,
+        ready: Boolean,
+    ): Boolean {
+        if (!ready) return false
+        val split = shouldSplit(landscape, minOf(screenWidthDp, screenHeightDp))
+        return if (split) splitCandidateAvailable(screenWidthDp)
+        else stripHeightDp(landscape, screenHeightDp, split = false, ready = true) > 0
     }
 
     /**

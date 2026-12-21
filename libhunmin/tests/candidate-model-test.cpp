@@ -114,6 +114,17 @@ TEST_F(CandidateTest, PrepareAndModelVersion) {
     hunmin_buffered_preedit_free(l);
 }
 
+TEST_F(CandidateTest, ContextPrepareLoadsAllFivePairTables) {
+    EXPECT_EQ(hunmin_ctx_candidate_prepare(nullptr, "onscreen", "dubeolsik"), 0);
+    EXPECT_EQ(hunmin_ctx_candidate_prepare(ctx_, nullptr, "dubeolsik"), 0);
+    EXPECT_EQ(hunmin_ctx_candidate_prepare(ctx_, "onscreen", nullptr), 0);
+    EXPECT_EQ(hunmin_ctx_candidate_prepare(ctx_, "bogus", "dubeolsik"), 0);
+    EXPECT_EQ(hunmin_ctx_candidate_prepare(ctx_, "onscreen", "dubeolsik"), 1);
+    EXPECT_EQ(hunmin_ctx_candidate_prepare(ctx_, "physical", "dubeolsik"), 0);
+    EXPECT_EQ(hunmin_ctx_candidate_prepare(ctx_, "onscreen", "us-qwerty"), 0);
+    EXPECT_EQ(hunmin_ctx_candidate_prepare(ctx_, "onscreen", "dubeolsik"), 1);
+}
+
 TEST_F(CandidateTest, NoCandidateDataFailsClosed) {
     const char *dirs[1] = {kRepoData};
     hunmin_ctx *ctx = hunmin_ctx_new(dirs, 1);
@@ -1522,6 +1533,25 @@ TEST_F(StagedCandidateTest, SyntheticLayoutIdNeedsOnlyDataFiles) {
     type(l, keys_of("rk"));
     ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
     EXPECT_EQ(pre(hunmin_buffered_preedit_candidate_text(l, 0)), "가");
+    hunmin_buffered_preedit_free(l);
+}
+
+TEST_F(StagedCandidateTest, ContextPrepareLoadsAllTablesBeforeRefresh) {
+    ASSERT_EQ(hunmin_ctx_candidate_prepare(ctx_, "onscreen", "dubeolsik"), 1);
+    for (const char *name : {"lexicon.bin", "ranking.json", "meta.json",
+                             "keys-dubeolsik.bin", "error-onscreen-dubeolsik.json"}) {
+        const auto p = root_ / "candidate" / name;
+        std::error_code ec;
+        std::filesystem::remove(p, ec);
+        ASSERT_FALSE(ec) << name;
+        ASSERT_FALSE(std::filesystem::exists(p)) << name;
+    }
+    hunmin_buffered_preedit *l = make_layer("dubeolsik", 1);
+    ASSERT_NE(l, nullptr);
+    type(l, keys_of("rk"));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    EXPECT_EQ(pre(hunmin_buffered_preedit_candidate_text(l, 0)), "가");
+    EXPECT_EQ(hunmin_ctx_candidate_prepare(ctx_, "onscreen", "dubeolsik"), 1);
     hunmin_buffered_preedit_free(l);
 }
 

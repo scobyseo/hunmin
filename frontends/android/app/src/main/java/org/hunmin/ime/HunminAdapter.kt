@@ -60,6 +60,9 @@ class HunminAdapter(
      *  "syllable" delivers each syllable as the engine finalises it. Both
      *  produce the same text; the choice is the user's (setting `commit_behavior`). */
     private val commitBehavior: String = "word",
+    /** FE24: the soft on-screen pair sets `candidate_surface=1` at creation (#463
+     *  §3.1); the hardware pair keeps its physical surface and is untouched. */
+    private val candidateSurface: Boolean = false,
     private val native: NativeOps = JniOps,
 ) : AutoCloseable {
 
@@ -82,6 +85,26 @@ class HunminAdapter(
         fun layerGetOption(layer: Long, name: String): IntArray?
         /** B3's data gate (issue #169): whether this install carries the list. */
         fun ctxAutoswitchDataPresent(ctx: Long): Boolean
+        /* FE24 shared candidate model pass-throughs (#463 §3.1). */
+        fun ctxCandidatePrepare(ctx: Long, surface: String, layout: String): Boolean
+        fun candidatePrepare(layer: Long): Int
+        fun candidateRefresh(layer: Long): Int
+        fun candidateCount(layer: Long): Int
+        fun candidateText(layer: Long, i: Int): String
+        fun candidateKind(layer: Long, i: Int): String
+        fun candidateCause(layer: Long, i: Int): String
+        fun candidateFirstError(layer: Long, i: Int): Int
+        fun candidateGuard(layer: Long, i: Int): Int
+        fun candidateListGuard(layer: Long): Int
+        fun candidateFeature(layer: Long, i: Int, name: String): Double
+        fun candidateScore(layer: Long, i: Int): Double
+        fun candidateMargin(layer: Long): Double
+        fun candidateModelVersion(layer: Long): String
+        fun candidateTypedKeyCount(layer: Long): Int
+        fun candidateTypedWord(layer: Long): String
+        fun candidateChoose(layer: Long, i: Int): Int
+        fun candidateContextClear(layer: Long)
+        fun candidateSuspend(layer: Long, suspended: Boolean)
         /** The layer's language action (FE7); true when it switched. */
         fun layerToggleLanguage(layer: Long): Boolean
         /** HUNMIN_LANGUAGE_* as the layer reports it. */
@@ -140,6 +163,26 @@ class HunminAdapter(
             HunminNativeBridge.nativeLayerGetOption(layer, name)
         override fun ctxAutoswitchDataPresent(ctx: Long) =
             HunminNativeBridge.nativeCtxAutoswitchDataPresent(ctx)
+        override fun ctxCandidatePrepare(ctx: Long, surface: String, layout: String) =
+            HunminNativeBridge.nativeCtxCandidatePrepare(ctx, surface, layout)
+        override fun candidatePrepare(layer: Long) = HunminNativeBridge.nativeCandidatePrepare(layer)
+        override fun candidateRefresh(layer: Long) = HunminNativeBridge.nativeCandidateRefresh(layer)
+        override fun candidateCount(layer: Long) = HunminNativeBridge.nativeCandidateCount(layer)
+        override fun candidateText(layer: Long, i: Int) = HunminNativeBridge.nativeCandidateText(layer, i)
+        override fun candidateKind(layer: Long, i: Int) = HunminNativeBridge.nativeCandidateKind(layer, i)
+        override fun candidateCause(layer: Long, i: Int) = HunminNativeBridge.nativeCandidateCause(layer, i)
+        override fun candidateFirstError(layer: Long, i: Int) = HunminNativeBridge.nativeCandidateFirstError(layer, i)
+        override fun candidateGuard(layer: Long, i: Int) = HunminNativeBridge.nativeCandidateGuard(layer, i)
+        override fun candidateListGuard(layer: Long) = HunminNativeBridge.nativeCandidateListGuard(layer)
+        override fun candidateFeature(layer: Long, i: Int, name: String) = HunminNativeBridge.nativeCandidateFeature(layer, i, name)
+        override fun candidateScore(layer: Long, i: Int) = HunminNativeBridge.nativeCandidateScore(layer, i)
+        override fun candidateMargin(layer: Long) = HunminNativeBridge.nativeCandidateMargin(layer)
+        override fun candidateModelVersion(layer: Long) = HunminNativeBridge.nativeCandidateModelVersion(layer)
+        override fun candidateTypedKeyCount(layer: Long) = HunminNativeBridge.nativeCandidateTypedKeyCount(layer)
+        override fun candidateTypedWord(layer: Long) = HunminNativeBridge.nativeCandidateTypedWord(layer)
+        override fun candidateChoose(layer: Long, i: Int) = HunminNativeBridge.nativeCandidateChoose(layer, i)
+        override fun candidateContextClear(layer: Long) = HunminNativeBridge.nativeCandidateContextClear(layer)
+        override fun candidateSuspend(layer: Long, suspended: Boolean) = HunminNativeBridge.nativeCandidateSuspend(layer, suspended)
         override fun layerToggleLanguage(layer: Long) =
             HunminNativeBridge.nativeLayerToggleLanguage(layer) != 0
         override fun layerLanguage(layer: Long) = HunminNativeBridge.nativeLayerLanguage(layer)
@@ -182,6 +225,7 @@ class HunminAdapter(
      * frontends share one definition of a mode change. Until 2026-10-25 this
      * passed `null` for the latin slot and the service did the switch. */
     private var layer: Long = native.layerNew(ctx, layoutId, latinLayoutId, commitBehavior)
+        .also { if (it != 0L && candidateSurface) native.layerSetOption(it, "candidate_surface", 1) }
 
     /** The layer holds both slots, so it can perform the language action. */
     val ownsLanguageAction: Boolean get() = layer != 0L && latinLayoutId != null
@@ -330,24 +374,52 @@ class HunminAdapter(
     fun specialBind(fn: Int, mods: Int): Boolean =
         layer != 0L && native.layerSpecialBind(layer, fn, mods)
 
-    fun onKey(keyCode: Int, metaState: Int, ic_: InputConnection): Boolean {
+    /** FE24 list open on THIS layer (distinct from FE21 [candidatesOpen]). */
+    var fe24ListOpen: Boolean = false
+        private set
+
+    /** Engine index of the chip shown at rank 0, or -1 (#463 §3.2). */
+    var fe24ShownEngineIndex: Int = -1
+        private set
+
+    fun setFe24ListState(open: Boolean, shownEngineIndex: Int = -1) {
+        fe24ListOpen = open
+        fe24ShownEngineIndex = if (open) shownEngineIndex else -1
+    }
+
+    fun onKey(
+        keyCode: Int,
+        metaState: Int,
+        ic_: InputConnection,
+        keyId: Int = HUNMIN_KEY_TEXT,
+        candidatesOpen: Boolean = false,
+        onCandidateSelect: ((InputConnection) -> Boolean)? = null,
+    ): Boolean {
         if (layer == 0L) return false
 
         /* The key's MEANING is the layer's answer (issue #128, decision C): the
          * adapter maps the platform key into the shared vocabulary -- unshifted
-         * base, shift bit, chord bits; this path has no candidate window of its
-         * own -- and the precedence (chord, unmapped, feed) is asserted once in
-         * tier A's engine-key-rule instead of here. */
+         * base, shift bit, chord bits; candidates_open reports whether THIS
+         * frontend's FE24 list is open -- and the precedence (chord, unmapped,
+         * feed) is asserted once in tier A's engine-key-rule instead of here. */
         val base0 = HunminKeyRegistry.engineBase(keyCode)
         val action = native.layerClassify(
             layer,
             base0?.code ?: 0,
             if (HunminKeyRegistry.isShiftOn(metaState)) 1 else 0,
             if (HunminKeyRegistry.isModifierChord(metaState)) HUNMIN_MOD_CHORD else 0,
-            HUNMIN_KEY_TEXT,
-            false,
+            keyId,
+            candidatesOpen || fe24ListOpen,
             false,
         )
+        if (action == HUNMIN_KEY_CANDIDATE_SELECT) {
+            /* FE24 (#456 classification, #463 §4): the configured selection
+             * key. The service's callback runs the same commitCandidate /
+             * select + roundBoundary settlement as a chip tap; the key is the
+             * engine's candidate path, not a second outcome path. */
+            onCandidateSelect?.invoke(ic_)
+            return true
+        }
         if (action == HUNMIN_KEY_BOUNDARY_PASS) {
             // A chord or an unmapped key cannot compose: it is a word boundary
             // AND a pass-through, and the key then reaches the client.
@@ -408,7 +480,7 @@ class HunminAdapter(
                 base = base.code,
                 shift = if (HunminKeyRegistry.isShiftOn(metaState)) 1 else 0,
                 mods = if (HunminKeyRegistry.isModifierChord(metaState)) HUNMIN_MOD_CHORD else 0,
-                id = HUNMIN_KEY_TEXT,
+                id = keyId,
                 char = tracedChar,
                 commit = delivered,
                 preedit = preedit(),
@@ -652,6 +724,76 @@ class HunminAdapter(
         sawComposingRegion = false
     }
 
+    // ------------------------------------------------------------ FE24 candidates
+
+    /** Generic layer option write (tests / display-policy parameters). */
+    fun setOption(name: String, value: Int): Boolean =
+        layer != 0L && native.layerSetOption(layer, name, value)
+
+    fun getOption(name: String): Int? =
+        if (layer != 0L) native.layerGetOption(layer, name)?.firstOrNull() else null
+
+    /** Context-level prepare for one surface/layout pair (#463 §3.2). */
+    fun prepareContextCandidates(surface: String, layout: String): Boolean =
+        ctx != 0L && native.ctxCandidatePrepare(ctx, surface, layout)
+
+    /** Per-layer prepare (engine API; tests drive it directly). */
+    fun prepareCandidates(): Boolean = layer != 0L && native.candidatePrepare(layer) != 0
+
+    fun candidateRefresh(): Int = if (layer != 0L) native.candidateRefresh(layer) else 0
+    fun candidateCount(): Int = if (layer != 0L) native.candidateCount(layer) else 0
+    fun candidateText(i: Int): String = if (layer != 0L) native.candidateText(layer, i) else ""
+    fun candidateKind(i: Int): String = if (layer != 0L) native.candidateKind(layer, i) else ""
+    fun candidateCause(i: Int): String = if (layer != 0L) native.candidateCause(layer, i) else ""
+    fun candidateFirstError(i: Int): Int = if (layer != 0L) native.candidateFirstError(layer, i) else -1
+    fun candidateGuard(i: Int): Int = if (layer != 0L) native.candidateGuard(layer, i) else 0
+    fun candidateListGuard(): Int = if (layer != 0L) native.candidateListGuard(layer) else 0
+    fun candidateFeature(i: Int, name: String): Double =
+        if (layer != 0L) native.candidateFeature(layer, i, name) else Double.NaN
+    fun candidateScore(i: Int): Double = if (layer != 0L) native.candidateScore(layer, i) else Double.NaN
+    fun candidateMargin(): Double = if (layer != 0L) native.candidateMargin(layer) else Double.NaN
+    fun candidateModelVersion(): String =
+        if (layer != 0L) native.candidateModelVersion(layer) else ""
+    fun candidateTypedKeyCount(): Int =
+        if (layer != 0L) native.candidateTypedKeyCount(layer) else 0
+    fun candidateTypedWord(): String =
+        if (layer != 0L) native.candidateTypedWord(layer) else ""
+
+    /** Display-policy options read from the engine option surface; fail-safe
+     *  defaults only if the engine lacks them (#463 §4). */
+    fun candidateShownMax(): Int =
+        if (layer != 0L) native.layerGetOption(layer, "candidate_shown_max")?.firstOrNull() ?: 1 else 1
+    fun candidateShowExact(): Int =
+        if (layer != 0L) native.layerGetOption(layer, "candidate_show_exact")?.firstOrNull() ?: 0 else 0
+
+    fun candidateSuspend(suspended: Boolean) {
+        if (layer != 0L) native.candidateSuspend(layer, suspended)
+        setFe24ListState(false)
+    }
+
+    fun candidateContextClear() {
+        if (layer != 0L) native.candidateContextClear(layer)
+    }
+
+    /**
+     * Tap/candidate-select path (#463 §4): candidate_choose(i); on success the
+     * replacement stays in the layer's delivered string, which is delivered
+     * once. A valid empty remainder does NOT call commitText("") -- it only
+     * clears the composing region through updatePreedit, leaving the already
+     * delivered prefix in place. Returns false for a stale index (nothing
+     * changes).
+     */
+    fun chooseCandidateDeliver(engineIndex: Int, ic_: InputConnection): Boolean {
+        if (layer == 0L) return false
+        if (native.candidateChoose(layer, engineIndex) == 0) return false
+        val out = native.layerDelivered(layer)
+        delivered = out
+        if (out.isNotEmpty()) ic_.commitText(out, 1)
+        updatePreedit(ic_)
+        setFe24ListState(false)
+        return true
+    }
+
     // ------------------------------------------------------------ Hanja (P3)
 
     /** Get the number of Hanja candidates for the given Hangul text. */
@@ -794,8 +936,9 @@ class HunminAdapter(
          * per constant: they are contract values, and tier A's engine-key-rule
          * is what pins their meaning. */
         private const val HUNMIN_MOD_CHORD = 0x07 /* CTRL | ALT | GUI */
-        private const val HUNMIN_KEY_TEXT = 0
+        const val HUNMIN_KEY_TEXT = 0
         private const val HUNMIN_KEY_BOUNDARY_PASS = 1
+        private const val HUNMIN_KEY_CANDIDATE_SELECT = 5
 
         /** Editor info hint: we do our own composition, so say so. */
         const val IME_FLAG_NO_PERSONALIZED_LEARNING: Int =

@@ -3,9 +3,9 @@
 #
 #   tools/android-e2e.sh [abi]
 #
-# HUNMIN_E2E_SKIP_TO_GESTURE=1 runs install + the #312 gesture round only — a
-# selection lever like ctest -R, for iterating on the gesture round when an
-# earlier round is environment-bound; the default (and ctest) runs every round.
+# HUNMIN_E2E_SKIP_TO_GESTURE=1 skips the earlier settings/touch/landscape rounds
+# and runs install + the #312 gesture round + #333 hint rounds + #463 candidate
+# round — a selection lever like ctest -R; the default (and ctest) runs every round.
 #
 # Exit 0 pass, 1 fail, 77 skip (no SDK / no device / no APK). Registered as ctest
 # `engine-android-e2e`; see docs/TESTING.md tier E.
@@ -396,8 +396,8 @@ if [ -n "$INITIAL" ]; then
        "would be meaningless"
 fi
 
-# HUNMIN_E2E_SKIP_TO_GESTURE=1 runs install + the #312 gesture round only
-# (a selection lever like ctest -R; the default runs every round).
+# HUNMIN_E2E_SKIP_TO_GESTURE=1 skips the earlier settings/touch/landscape rounds
+# and still runs the gesture, #333 hint and #463 candidate rounds.
 if [ "${HUNMIN_E2E_SKIP_TO_GESTURE:-0}" != 1 ]; then
 # --- type ------------------------------------------------------------------
 # Per-key `input keyevent`, not `input text`. The adapter maps KEYCODE_* to
@@ -1833,10 +1833,134 @@ echo "the password surface typed into a masked field reads: '${PW_TEXT}'"
 # shell matches '•' too — measured — so no byte-range check belongs here.)
 echo "password editor: English page, inert 한/영, keystroke delivered"
 
+# --- #463: on-screen candidate surface (FE24/KP27), debug sideload path ---------
+# The APK ships no candidate data (B11): the redistributable synthetic fixture
+# is pushed into filesDir/hunmin-candidate via run-as, the debug-only second
+# context root. The chip is asserted in the platform hierarchy (view id
+# candidate:<engineIndex>), tapped, and the committed candidate text is read
+# back from the editor.
+restore_surface || fail "cannot restore for the #463 candidate round"
+ensure_mode '한'
+# Always start from a clean sideload root and remove it after the round so a
+# later run's candidate arm/READY state is not contaminated by leftovers.
+"$ADB" shell run-as "$PKG" rm -rf files/hunmin-candidate >/dev/null 2>&1 || true
+FIX="$ROOT/libhunmin/tests/fixtures/candidate/candidate"
+"$ADB" shell run-as "$PKG" mkdir -p files/hunmin-candidate/candidate >/dev/null 2>&1 \
+  || fail "#463: cannot create the debug candidate sideload root"
+for f in "$FIX"/*; do
+  name="$(basename "$f")"
+  "$ADB" shell "run-as $PKG sh -c 'cat > files/hunmin-candidate/candidate/$name'" < "$f" \
+    || fail "#463: cannot push fixture file $name"
+done
+# Fresh temp for this round; OVERLAP_TMP belongs to the skipped earlier block
+# and is unbound under HUNMIN_E2E_SKIP_TO_GESTURE=1 (validation must-fix 4).
+CAND_TMP="$(mktemp)"
+cleanup_463() {
+  rm -f "$CAND_TMP"
+  "$ADB" shell run-as "$PKG" rm -rf files/hunmin-candidate >/dev/null 2>&1 || true
+}
+# The extra root is discovered at onCreate; restart the IME process so the
+# debug root is passed to hunmin_ctx_new, then focus the plain editor again.
+"$ADB" shell am force-stop "$PKG" >/dev/null 2>&1 || true
+sleep 1
+select_ime || fail "#463: cannot reselect the IME after restart"
+restore_surface || fail "#463: cannot restore the editor after restart"
+# fixture word keys dubeolsik: r,k -> 가 (exact hidden), next completion shown
+# Retry the cold prepare race: if the first keys landed before prepare READY,
+# no refresh ran; reset the field and type the word again now that READY holds.
+dump_candidate_chip() {
+  local attempt
+  for attempt in 1 2 3; do
+    ensure_mode '한'
+    tap_desc 'key:r'
+    tap_desc 'key:k'
+    sleep 1
+    if CAND_DUMP="$(dump_ui /sdcard/kpcand.xml "$PKG" 'org.hunmin.ime:id/candidate:' 2>/dev/null)"; then
+      return 0
+    fi
+    restore_surface || true
+  done
+  return 1
+}
+dump_candidate_chip || fail "#463: no candidate chip after typing the fixture word"
+CAND_NODE="$(printf '%s' "$CAND_DUMP" | tr '>' '\n' \
+  | grep -F 'org.hunmin.ime:id/candidate:' | head -1)"
+CAND_RID="$(printf '%s' "$CAND_NODE" | sed -n 's/.*resource-id="\([^"]*\)".*/\1/p')"
+CAND_WORD="$(printf '%s' "$CAND_NODE" | sed -n 's/.*content-desc="\([^"]*\)".*/\1/p')"
+[ -n "$CAND_RID" ] && [ -n "$CAND_WORD" ] \
+  || fail "#463: candidate chip lacks resource-id/content-desc: $CAND_NODE"
+echo "#463 candidate chip: $CAND_RID announces '$CAND_WORD'"
+# portrait strip geometry check: chip above key grid, keypad incl strip <= half
+"$ADB" exec-out cat /sdcard/kpcand.xml > "$CAND_TMP"
+CAND_DISPLAY=$("$ADB" shell dumpsys window displays | sed -n 's/.*cur=[0-9]*x\([0-9]*\).*/\1/p' | head -1 | tr -d '\r')
+python3 "$ROOT/tools/keypad-geometry-check.py" "$CAND_TMP" \
+  --display-height "$CAND_DISPLAY" --max-fraction 0.5 \
+  --expect-candidate --label candidate \
+  || fail "#463: candidate strip/keypad geometry failed"
+# symbol page draws no candidate strip; returning to TEXT redraws cached list
+tap_desc 'fn:symbols-page'
+sleep 0.8
+if dump_ui /sdcard/kpcandsym.xml "$PKG" 'org.hunmin.ime:id/candidate:' >/dev/null 2>&1; then
+  fail "#463: the symbol page must not draw the candidate strip"
+fi
+# On Tier 1 the 한/영 mode key returns to the text mode (KP9) and redraws
+# the cached candidate chip.
+tap_desc 'fn:language-toggle'
+sleep 1
+dump_ui /sdcard/kpcandback.xml "$PKG" 'org.hunmin.ime:id/candidate:' >/dev/null \
+  || fail "#463: returning to TEXT did not redraw the cached candidate chip"
+# tap the chip: the accepted candidate text lands in the editor; never auto-applied
+tap_resource_id "$CAND_RID" >/dev/null || fail "#463: cannot tap candidate $CAND_RID"
+sleep 1
+CAND_AFTER="$(field_text)"
+[ "$CAND_AFTER" = "$CAND_WORD" ] \
+  || fail "#463: tapped candidate expected '$CAND_WORD', editor reads '$CAND_AFTER'"
+# second chip for the rotation round: focus resets the editor, type r,k again
+restore_surface || fail "#463: cannot restore for the rotation candidate round"
+dump_candidate_chip || fail "#463: no candidate chip before rotation"
+ROT_SET=$("$ADB" shell settings get system user_rotation | tr -d '\r')
+ROT_LOCK=$("$ADB" shell settings get system accelerometer_rotation | tr -d '\r')
+"$ADB" shell settings put system accelerometer_rotation 0
+"$ADB" shell settings put system user_rotation 1
+sleep 3
+# On this AVD the test editor activity relaunches on rotation, so the IME
+# input session restarts and drops the old composition (FE23). Assert the
+# landscape chip/strip geometry with a fresh fixture word after rotation.
+restore_surface || fail "#463: cannot restore the editor after rotation"
+dump_candidate_chip || fail "#463: no candidate chip after rotation"
+"$ADB" exec-out cat /sdcard/kpcand.xml > "$CAND_TMP"
+ROT_DIMS=$("$ADB" shell dumpsys window displays | sed -n 's/.*cur=\([0-9]*x[0-9]*\).*/\1/p' | head -1 | tr -d '\r')
+ROT_W="${ROT_DIMS%x*}"; ROT_DISPLAY="${ROT_DIMS#*x}"
+case "$ROT_W:$ROT_DISPLAY" in
+  ''|*[!0-9:]*|*:|:* ) fail "#463: cannot read rotation display size (got '$ROT_DIMS')" ;;
+esac
+[ "$ROT_W" -gt "$ROT_DISPLAY" ] \
+  || fail "#463: rotation did not reach landscape (cur=${ROT_DIMS}, user_rotation=$ROT_SET)"
+python3 "$ROOT/tools/keypad-geometry-check.py" "$CAND_TMP" \
+  --display-height "$ROT_DISPLAY" --max-fraction 0.5 \
+  --expect-candidate --label candidate-landscape \
+  || fail "#463: landscape candidate strip/keypad geometry failed"
+"$ADB" shell settings put system user_rotation "$ROT_SET"
+"$ADB" shell settings put system accelerometer_rotation "$ROT_LOCK"
+sleep 2
+restore_surface || true
+# §8.2 secure-field check: with candidate data READY, a password editor must
+# show no candidate chip (secure suppression in the service and keypad).
+ensure_mode '한'
+tap_resource_id 'org.hunmin.testeditor:id/passwordEditor' >/dev/null 2>&1 \
+  || fail "#463: password editor not available for the secure-field check"
+SEC_DUMP="$(dump_ui /sdcard/kpcandsec.xml "$PKG" 'resource-id="org.hunmin.ime:id/key:q"')" \
+  || fail "#463: secure editor keypad not in the hierarchy"
+if printf '%s' "$SEC_DUMP" | grep -q 'org.hunmin.ime:id/candidate:'; then
+  fail "#463: a secure editor must not show the candidate chip"
+fi
+restore_surface || true
+cleanup_463
+echo "#463 on-screen candidate surface: chip shown, tapped/accepted, hidden on symbol page, landscape strip geometry, suppressed in secure editor"
+
 if [ "${HUNMIN_E2E_SKIP_TO_GESTURE:-0}" = 1 ]; then
-  echo "PASS (gesture round only): the #312 gestures work — swipe-up=shift,"
-  echo "      long-press equivalence, KP5 short-drift tap, backspace word-repeat,"
-  echo "      and the 기호-key picker -> extended panel -> returns (KP10/KP9)"
+  echo "PASS (skip-to-gesture selection): the #312 gestures, #333 hint modes,"
+  echo "      and the #463 on-screen candidate round all passed"
 else
   echo "PASS: the APK installed, the IME was enabled, keys reached the engine," &&
        echo "      and '$EXPECTED' -- byte-identical to the tier A golden -- is" &&

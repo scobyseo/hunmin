@@ -62,6 +62,7 @@ hunmin_conversion_new
 hunmin_conversion_round
 hunmin_conversion_select
 hunmin_ctx_autoswitch_data_present
+hunmin_ctx_candidate_prepare
 hunmin_ctx_free
 hunmin_ctx_layout_autoswitch_capable
 hunmin_ctx_layout_count

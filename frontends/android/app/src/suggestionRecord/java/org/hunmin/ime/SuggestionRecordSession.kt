@@ -17,9 +17,11 @@ import java.util.concurrent.Executors
 internal class SuggestionRecordSession(
     private val dir: File,
     enabled: Boolean,
+    private val installIngestSink: Boolean = true,
 ) : SuggestionRecordIntegration {
 
     private val writer = SuggestionRecordWriter(dir, false)
+    @Volatile private var closed = false
     private val executor = Executors.newSingleThreadExecutor()
     private val handleLock = Any()
     private var nativeHandle: Long = 0L
@@ -81,8 +83,25 @@ internal class SuggestionRecordSession(
     )
 
     init {
-        writer.setSink(nativeSink)
+        if (installIngestSink) writer.setSink(nativeSink)
         if (enabled) queue.setEnabled(true, nowUs())
+    }
+
+    /** Synchronous #463 offer contract: map the engine round and enqueue the
+     *  writer commands immediately, returning its handle before any I/O. */
+    override fun offerRound(
+        round: CandidateOfferRound, offerUs: ULong, wallMs: ULong,
+    ): RoundHandle? {
+        if (closed) return null
+        val mapped = SuggestionMapping.mapRound(round)
+        if (mapped.diagnostics.isNotEmpty()) {
+            android.util.Log.w(
+                "HunminSuggestion",
+                "FE25 mapping: ${mapped.diagnostics.joinToString("; ")}",
+            )
+        }
+        if (mapped.inputs.isEmpty()) return null
+        return queue.suggestionRound(round.sid, offerUs, wallMs, mapped.inputs)
     }
 
     /** Detach every attached layer on the calling (main) thread first. */
@@ -126,13 +145,34 @@ internal class SuggestionRecordSession(
         queue.reset(eventUs)
     }
 
+    private fun joinExecutor() {
+        executor.shutdown()
+        var interrupted = false
+        while (true) {
+            try {
+                if (executor.isTerminated ||
+                    executor.awaitTermination(100, java.util.concurrent.TimeUnit.MILLISECONDS)
+                ) break
+            } catch (_: InterruptedException) {
+                interrupted = true
+            }
+        }
+        if (interrupted) Thread.currentThread().interrupt()
+    }
+
     override fun shutdown() {
+        if (closed) return
+        closed = true
         detachAllLayers()
-        if (queue.shutdownAndJoin(nowUs())) executor.shutdown()
+        queue.shutdownAndJoin(nowUs())
+        joinExecutor()
     }
     override fun shutdown(eventUs: ULong) {
+        if (closed) return
+        closed = true
         detachAllLayers()
-        if (queue.shutdownAndJoin(eventUs)) executor.shutdown()
+        queue.shutdownAndJoin(eventUs)
+        joinExecutor()
     }
 
     /* --- #468 shared-wiring surfaces consumed by #461-#463 adapters --- */
@@ -171,6 +211,27 @@ internal class SuggestionRecordSession(
     ): Boolean = queue.settle(handle, rk, outcome, dtMs, sdMs, finalWord)
     override fun roundBoundary(handle: RoundHandle, finalWord: String?, eventUs: ULong): Boolean =
         queue.roundBoundary(handle, finalWord, eventUs)
-    override fun tap(handle: RoundHandle, rk: Int, tapUs: ULong) =
+    override fun tap(handle: RoundHandle, rk: Int, tapUs: ULong) {
         queue.tap(handle, rk, tapUs)
+    }
+}
+
+/** Flag-only reset for the settings screen when no service/writer is connected
+ *  (#463 §5.4): deletes the same files the writer owns, with no live writer. */
+internal object SuggestionRecordFiles {
+    fun reset(dir: File): Boolean {
+        if (!dir.exists()) return true
+        dir.listFiles()?.forEach { f ->
+            val n = f.name
+            if (n == SuggestionRecordWriter.KEY_FILE ||
+                n.startsWith("${SuggestionRecordWriter.KEY_FILE}.tmp") ||
+                n == SuggestionRecordWriter.RING_FILE ||
+                n == SuggestionRecordWriter.STATE_A ||
+                n == SuggestionRecordWriter.STATE_B
+            ) {
+                f.delete()
+            }
+        }
+        return true
+    }
 }

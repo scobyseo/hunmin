@@ -172,6 +172,15 @@ def main():
                 continue
             want = bytes(canon_token(s, keyset) for s in spellings)
             assert by_key.get(word) == want, (layout_id, word, by_key.get(word), want)
+    # #463 §3.2: the boundary rows (1<->ㅂ / space<->ㅠ) exist only as
+    # evaluation_only with live:false and are absent from live adjacency.
+    ed = json.loads((FIX / "candidate" / "error-onscreen-dubeolsik.json").read_text(encoding="utf-8"))
+    ev_only = ed.get("evaluation_only") or []
+    pairs = {(r.get("a"), r.get("b")) for r in ev_only}
+    assert ("q", "1") in pairs and ("b", "space") in pairs, pairs
+    assert all(r.get("live") is False for r in ev_only), ev_only
+    live_pairs = {(r.get("a"), r.get("b")) for r in ed.get("adjacency", []) if r.get("live") is not False}
+    assert ("q", "1") not in live_pairs and ("b", "space") not in live_pairs, live_pairs
     # doctor on the fixture
     r = subprocess.run([sys.executable, str(ROOT / "tools" / "doctor.py"), str(FIX)],
                        capture_output=True, text=True, encoding="utf-8", errors="replace")

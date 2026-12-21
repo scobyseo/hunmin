@@ -562,6 +562,14 @@ def score_natural(trace: list[dict], ui: list[dict], layout: str,
         total_s += r["strokes"]
         total_i += r["ideal"]
         scored.append(r)
+    # #463: ui: candidate events are NOT keycap strokes; count acceptances
+    # separately so the accepted share is visible without changing strokes.
+    cand_events = [r for r in ui if r.get("ui") == "candidate"]
+    cand_counts = {
+        "shown": sum(1 for r in cand_events if r.get("action") == "shown"),
+        "accepted": sum(1 for r in cand_events if r.get("action") == "accepted"),
+        "dismissed": sum(1 for r in cand_events if r.get("action") == "dismissed"),
+    }
     summary = {
         "source": source,
         "sessions": len(rows),
@@ -572,6 +580,7 @@ def score_natural(trace: list[dict], ui: list[dict], layout: str,
         "drops": sum(r["drops"] for r in rows),
         "session_ids": sorted({r["session"] for r in rows if r.get("session")}),
         "over_ideal": sum(1 for r in scored if r["ideal"] > r["strokes"]),
+        "candidates": cand_counts,
     }
     if unverified:
         summary["unverified"] = len(unverified)
@@ -1141,6 +1150,11 @@ def selfcheck() -> int:
         {"meta": {"platform": "android-ui", "case": "selfcheck", "started": "S"}},
         press("d", preedit="\u110b", t=120), press("k", commit="\uc544", preedit="", t=150),
     ]
+    # #463: a candidate acceptance is counted separately and is NOT a stroke.
+    ui.append({"t": 100, "ui": "candidate", "action": "shown", "rank": 0,
+               "engine_index": 1, "kind": "completion", "shown_count": 1})
+    ui.append({"t": 110, "ui": "candidate", "action": "accepted", "rank": 0,
+               "engine_index": 1, "kind": "completion", "shown_count": 1})
     summary, _ = score_natural([], ui, "dubeolsik", require_verified=False)
     assert summary["source"] == "ui:press", summary
     assert summary["sessions"] == 2 and summary["scored"] == 2, summary
@@ -1148,6 +1162,7 @@ def selfcheck() -> int:
     # session 1 typed 4 strokes for 안 (3 jamo) -> +33 %; session 2 typed 2 for 아
     assert summary["strokes"] == 6 and summary["ideal"] == 5, summary
     assert summary["drops"] == 1, summary
+    assert summary["candidates"]["accepted"] == 1, summary
     assert reconstruct([{"commit": "\uc548", "preedit": ""},
                         {"commit": "", "preedit": "\ub155"}]) == "\uc548\ub155"
     # a delete with no composition removes a committed character — both shapes:
@@ -1422,6 +1437,10 @@ def main() -> int:
                   f"(target <= {TARGET_OVERHEAD*100:.0f} %)")
             print(f"drops           : {summary['drops']} press(es) with no engine "
                   "answer (outcome none)")
+            c = summary.get("candidates", {})
+            print(f"candidates      : accepted {c.get('accepted', 0)} of "
+                  f"{c.get('shown', 0)} shown, dismissed {c.get('dismissed', 0)} "
+                  "(not keycap strokes)")
             if detail:
                 print("worst sessions:")
                 print(detail)

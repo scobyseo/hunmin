@@ -49,19 +49,32 @@ def main():
                          "edge (KP23: the outermost key must not sit on it)")
     ap.add_argument("--min-edge-inset-px", type=int, default=0,
                     help="the smallest palm margin a split keypad may have")
+    ap.add_argument("--expect-candidate", action="store_true",
+                    help="fail when no candidate chip node is in the dump")
+    ap.add_argument("--density", type=float, default=0.0,
+                    help="display density (px per dp), to check the chip width "
+                         "against gap - 2*8dp padding when provided")
     args = ap.parse_args()
 
     root = ET.parse(args.dump).getroot()
     caps = []
+    chps = []
     for node in root.iter("node"):
         rid = node.get("resource-id") or ""
         if rid.startswith(PREFIX) and rid[len(PREFIX):].startswith(KINDS):
             box = bounds(node)
             if box:
                 caps.append((rid[len(PREFIX):], box))
+        elif rid.startswith(PREFIX + "candidate:"):
+            box = bounds(node)
+            if box:
+                chps.append((rid[len(PREFIX):], box))
     if not caps:
         print("keypad-split: no keycaps in the dump (IME window absent?)", file=sys.stderr)
         return 2
+    if args.expect_candidate and not chps:
+        print("FAIL: expected a candidate chip in the dump", file=sys.stderr)
+        return 1
 
     rows = {}
     for rid, box in caps:
@@ -103,6 +116,56 @@ def main():
             if right_inset < args.min_edge_inset_px:
                 findings.append(f"right palm margin {right_inset}px < {args.min_edge_inset_px}px")
 
+    # #463 §2.2: candidate strip placement. In split it sits inside the centre
+    # gap column (no vertical charge); unsplit it sits above the key grid.
+    if chps:
+        key_top = min(b[1] for _, b in caps)
+        key_bottom = max(b[3] for _, b in caps)
+        for rid, box in chps:
+            cx = (box[0] + box[2]) / 2.0
+            cw = box[2] - box[0]
+            if args.expect == "split":
+                placed = False
+                for y in sorted(rows):
+                    keys = sorted(rows[y])
+                    gaps = [((keys[i][0] - keys[i - 1][1]), keys[i - 1][1], keys[i][0])
+                            for i in range(1, len(keys))]
+                    if gaps:
+                        w, gx0, gx1 = max(gaps)
+                        center = (gx0 + gx1) / 2.0
+                        if w >= args.min_gap_px and gx0 <= cx <= gx1:
+                            placed = True
+                            print(f"candidate {rid}: centre gap {gx0}..{gx1}px "
+                                  f"(centre {center:.1f}), chip x={box[0]}..{box[2]}px "
+                                  f"width {cw}px")
+                            # Symmetric placement checks (#463 validation): chip inside
+                            # the gap column, centred on the gap within 2px, and width
+                            # bounded by the gap minus the 8dp padding each side when
+                            # density is supplied; also no vertical charge.
+                            if cw > w - 2:
+                                findings.append(f"candidate {rid} width {cw}px exceeds gap {w}px")
+                            if args.density > 0:
+                                max_w = w - 2 * 8 * args.density
+                                if cw > max_w + 2:
+                                    findings.append(
+                                        f"candidate {rid} width {cw}px > gap-16dp {max_w:.1f}px")
+                            if abs(cx - center) > 2.0:
+                                findings.append(
+                                    f"candidate {rid} centre {cx:.1f} is off gap centre {center:.1f}")
+                            break
+                if not placed:
+                    findings.append(f"candidate {rid} is not in the split centre gap")
+                if box[1] < key_top - 2 or box[3] > key_bottom + 2:
+                    findings.append(
+                        f"candidate {rid} vertical bounds {box[1]}..{box[3]} "
+                        f"exceed key grid {key_top}..{key_bottom} (vertical charge)")
+            else:
+                if box[3] > key_top + 2:
+                    findings.append(f"candidate {rid} overlaps the key grid instead of sitting above it")
+                elif box[1] >= key_bottom:
+                    findings.append(f"candidate {rid} is below the key grid")
+                else:
+                    print(f"candidate {rid}: above key grid (bottom {box[3]}px <= top {key_top}px)")
     if args.expect == "split":
         if splits < 3:
             findings.append(f"only {splits} row(s) split; the grid is not split")

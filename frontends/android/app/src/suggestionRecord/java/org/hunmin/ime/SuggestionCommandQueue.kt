@@ -223,7 +223,11 @@ internal class SuggestionCommandQueue(
         submit(Cmd(epoch, null, { writer.flushState() }))
     }
 
-    fun tap(handle: RoundHandle, rk: Int, tapUs: ULong) {
+    /** One tap event (#463 §4/§5.3): select then roundBoundary in one FIFO
+     *  command with the same service-captured tapUs, so dt == sd and the
+     *  outcome is kept (never dt=0 via a separate settle). */
+    fun tap(handle: RoundHandle, rk: Int, tapUs: ULong): Boolean {
+        if (!localEnabled) return false
         val epoch = serviceEpoch
         submit(Cmd(epoch, null, {
             if (handleUsable(handle, epoch) && rk in 0 until handle.on) {
@@ -231,10 +235,11 @@ internal class SuggestionCommandQueue(
                 if (seq <= 0L) failedCommands++
                 else {
                     writer.select(seq.toULong(), null, tapUs)
-                    writer.settle(seq.toULong(), "kept", 0uL, null, null)
+                    writer.roundBoundary(null, tapUs)
                 }
             } else failedCommands++
         }))
+        return true
     }
 
     /* Test hooks for stale-epoch commands and FIFO order; never used by the
