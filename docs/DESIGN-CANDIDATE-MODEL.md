@@ -1165,8 +1165,9 @@ Remaining maintainer rulings (not decided here): **#308** show/select policy
 (values of shown count, exact-entry visibility, margin threshold, selecting key
 and UI); the AI Hub part of **B11** is resolved by the maintainer ruling of
 2026-12-21 (§4.1: derived candidate data distributable with source attribution,
-raw originals not; no artifact is built or committed yet, and source
-attribution/terms are recorded in its `LICENSE.md`/`meta.json` when built);
+raw originals not; the derived artifact is committed under
+`libhunmin/data/candidate/` with source attribution/terms in its
+`LICENSE.md`/`meta.json`, see `docs/IMPLEMENTATION-456.md`);
 requirement text (unchanged; #467 is mechanism); optional
 `candidate_prev_word`/`ph` is not added; radius-2 remains out of scope (§8).
 

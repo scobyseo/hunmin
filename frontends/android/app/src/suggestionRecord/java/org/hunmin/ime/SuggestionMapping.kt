@@ -35,12 +35,12 @@ internal object SuggestionMapping {
     }
 
     private fun scaledUInt32(v: Double, scale: Double): UInt {
-        val r = Math.rint(v * scale)
-        return when {
-            !r.isFinite() || r <= 0.0 -> 0u
-            r >= UINT32_MAX.toDouble() -> UInt.MAX_VALUE
-            else -> r.toLong().toUInt()
-        }
+        val x = v * scale
+        if (!x.isFinite()) return if (x > 0.0) UInt.MAX_VALUE else 0u
+        if (x <= 0.0) return 0u
+        if (x >= 4_294_967_294.5) return UInt.MAX_VALUE
+        // round half away from zero (non-negative here), matching C round_u32_sat
+        return Math.floor(x + 0.5).toLong().toUInt()
     }
 
     private fun mapCause(engine: String): String = when (engine) {

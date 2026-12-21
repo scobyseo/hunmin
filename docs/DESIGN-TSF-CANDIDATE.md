@@ -55,7 +55,7 @@ dependencies below (`PREREQ-ring-cadence`, `PREREQ-ingest-provider`,
   and the derived `ep` rule; TSF records are FE25-complete for the engine's radius-1 classes, with
   the lossy `cause=unknown, eu=none` fallback and diagnostic counter only for an out-of-range
   position that the schema still cannot represent.
-- **PREREQ-ring-cadence — Ring/sink cadence (owner #428/#464, shared):** the merged 512-slot ring and TSF's
+- **PREREQ-ring-cadence — Ring/sink cadence (owner #428/#464, shared):** the merged schema-2 1024-slot ring and TSF's
   boundary-only/no-timer shape hold only minutes at the measured ~95 % suggestion rate (§5.5). TSF
   measurement uses a bounded session (§7.3); ring resize, boundary ingest sink or record-sampling
   policy is an open #428/#464 decision, not duplicated in TSF.
@@ -687,8 +687,7 @@ the live round.
   still name `sin3-p2-basic` explicitly for comparability; do not change the cross-frontend default
   silently. Product state: an unmodified TSF install has FE24 candidate data for its default
   `sin3-p2` layout (trial display defaults; #308 open).
-- **Ring capacity/sink and #468 ingest:** 512 slots overflow in minutes at ~95 % suggestion rate;
-  schema-2 1024 slots overflow in minutes too (about 2.5 min at the trial default `on=2`;
+- **Ring capacity/sink and #468 ingest:** schema-2 1024 slots overflow in minutes (about 2.5 min at the trial default `on=2`;
   bounded session used for #461, shared #428/#464 (PREREQ-ring-cadence) owns ring size/sink/sampling;
   the shared #468 ingest sink/personal-state provider contracts are merged in master #474
   (PREREQ-ingest-provider), but frontend engine-sink/live-key wiring is not wired here and remains open.

@@ -211,5 +211,8 @@ Run in `build-data` (llvm-mingw, Ninja; default configuration) unless noted:
   scope here; `[device]` pending, `#463/#464`).
 - No fresh measurement of the `sin3-p2` correction weights; its seed remains
   provisional-inherited until measured.
-- #308 show/select policy, confidence/display defaults, public reproduction
-  equality rules and `#428/#464` policy are unchanged.
+- #456 does not change #308 show/select policy, confidence/display defaults,
+  public reproduction equality rules or `#428/#464` policy; the combined branch
+  carries the #308 trial provisional two-shown relative-confidence display
+  (`docs/IMPLEMENTATION-308.md`, not a ruling), while the #308 show/select
+  policy, public reproduction equality rules and `#428/#464` policy remain open.

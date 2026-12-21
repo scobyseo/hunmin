@@ -166,7 +166,9 @@ protected:
          * first written. A case that needs another layout sets it itself
          * (LayoutOverrideKeepsTheLanguageKeyAlive, CapsLockBlocksTheSymbolTier). */
         setenv("HUNMIN_IBUS_LAYOUT", "dubeolsik", 1);
-        setenv("HUNMIN_DATA_PATH", HUNMIN_REPO_DATA ":" HUNMIN_CANDIDATE_FIXTURE, 1);
+        /* Fixture first: libhunmin/data now carries the committed candidate
+         * artifact, which would otherwise shadow the synthetic fixture. */
+        setenv("HUNMIN_DATA_PATH", HUNMIN_CANDIDATE_FIXTURE ":" HUNMIN_REPO_DATA, 1);
         dbus_ = g_test_dbus_new(G_TEST_DBUS_NONE);
         g_test_dbus_up(dbus_);
         ibus_init();
@@ -958,7 +960,8 @@ TEST_F(IbusUiTest, CapsLockBlocksTheSymbolTier) {
 
 
 /* FE24 candidates ride the one lookup table surface (page 9 ceiling), with
- * empty auxiliary detail, and Return commits the highlighted row. */
+ * the trial relative-confidence auxiliary detail when at least two rows are
+ * shown, and Return commits the highlighted row. */
 TEST_F(IbusUiTest, Fe24CandidatesRideTheOneLookupTable) {
 #ifdef HUNMIN_SUGGESTION_RECORD
     char base[] = "/tmp/hunmin-ibus-fe24-XXXXXX";
@@ -984,11 +987,16 @@ TEST_F(IbusUiTest, Fe24CandidatesRideTheOneLookupTable) {
     const auto &table = captured_.tables.back();
     EXPECT_TRUE(table.visible);
     EXPECT_EQ(table.page_size, 9u);
-    ASSERT_GE(table.candidates.size(), 1u);
+    ASSERT_EQ(table.candidates.size(), 2u);
     EXPECT_EQ(table.candidates[0], "가");
+    EXPECT_EQ(table.candidates[1], "가나");
     ASSERT_FALSE(captured_.aux.empty());
-    EXPECT_FALSE(captured_.aux.back().visible);
-    EXPECT_TRUE(captured_.aux.back().text.empty());
+    EXPECT_TRUE(captured_.aux.back().visible);
+    ASSERT_FALSE(captured_.aux.back().text.empty());
+    EXPECT_EQ('%', captured_.aux.back().text.back());
+    EXPECT_EQ(captured_.aux.back().text,
+              std::string(hunmin_state_candidate_detail(
+                  state, hunmin_state_candidate_cursor(state))));
 #ifdef HUNMIN_SUGGESTION_RECORD
     auto scan_latest = [&](hunmin_suggestion_record *out) {
         uint8_t key[32], kid[8], slot[SUGGESTION_RING_SLOT_BYTES];
@@ -1041,6 +1049,19 @@ TEST_F(IbusUiTest, Fe24CandidatesRideTheOneLookupTable) {
     ASSERT_FALSE(captured_.commits.empty());
     EXPECT_FALSE(captured_.commits.back().empty());
     EXPECT_GT(captured_.hides, hides_before);
+
+    /* One shown candidate: no relative confidence, auxiliary text hidden/empty. */
+    hunmin_state_reset(state);
+    captured_.tables.clear();
+    captured_.aux.clear();
+    Type("kk");
+    ASSERT_FALSE(captured_.tables.empty());
+    const auto &one = captured_.tables.back();
+    ASSERT_EQ(one.candidates.size(), 1u);
+    EXPECT_EQ(one.candidates[0], "까");
+    ASSERT_FALSE(captured_.aux.empty());
+    EXPECT_FALSE(captured_.aux.back().visible);
+    EXPECT_TRUE(captured_.aux.back().text.empty());
 #ifdef HUNMIN_SUGGESTION_RECORD
     {
         hunmin_suggestion_record round[8];

@@ -964,7 +964,9 @@ int main() {
         setenv("HUNMIN_SUGGESTION_ENABLED", "1", 1);
     }
 #endif
-    setenv("HUNMIN_DATA_PATH", TESTING_SOURCE_DIR "/libhunmin/data:" TESTING_SOURCE_DIR "/libhunmin/tests/fixtures/candidate", 1);
+    /* Fixture first: libhunmin/data now carries the committed candidate
+     * artifact, which would otherwise shadow the synthetic fixture. */
+    setenv("HUNMIN_DATA_PATH", TESTING_SOURCE_DIR "/libhunmin/tests/fixtures/candidate:" TESTING_SOURCE_DIR "/libhunmin/data", 1);
     hunmin_test::setupTestingEnvironmentPath(TESTING_BINARY_DIR, {TEST_ADDON_DIR}, {TEST_DATA_DIR});
     char arg0[] = "testhunminui";
     char arg1[] = "--disable=all";

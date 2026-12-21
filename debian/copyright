@@ -50,6 +50,7 @@ Copyright: 2026 Seo Bon Keun
            2026 Korean Wikipedia contributors
            2026 tldr-pages contributors
            AI Hub (Korean language corpus)
+           2003 National Institute of Korean Language (국립국어원)
 License: Candidate-Data
  Comment: Derived aggregate/candidate data built from the public training split
   of the round-6 document split (seed 451, held-out proportion 0.2; no personal
@@ -58,8 +59,11 @@ License: Candidate-Data
   https://aihub.or.kr/intrcn/guid/usagepolicy.do?currMenu=151&topMenu=105;
   maintainer ruling 2026-12-21: non-profit research/development with source
   attribution, derivative works distributable, raw originals not distributed),
-  and tldr-ko (CC BY 4.0). Raw sentences/corpora are not included. Full source
-  attribution and terms travel with the data in
+  tldr-ko (CC BY 4.0), and the National Institute of Korean Language
+  (국립국어원) 2003 usage-frequency survey (kfreq-words/kfreq-propernouns/
+  kfreq-particles/kfreq-endings), KOGL Type 1 attribution (제1유형 출처표시;
+  docs/MODES-MEASUREMENT.md §4). Raw sentences/corpora are not included. Full
+  source attribution and terms travel with the data in
   libhunmin/data/candidate/LICENSE.md and meta.json; provenance and counts are
   recorded in docs/IMPLEMENTATION-456.md.
 

@@ -197,6 +197,35 @@ class SuggestionMappingTest {
         assertEquals(-3, half.inputs[1].sc)
     }
 
+    @Test
+    fun editCostUIntScalingRoundsHalfAwayFromZeroAndClamps() {
+        fun ecOf(editCost: Double): UInt {
+            val out = SuggestionMapping.mapRound(round(listOf(entry(editCost = editCost))))
+            assertEquals(1, out.inputs.size)
+            val rec = renderable(out.inputs[0])
+            assertEquals("completion", rec.ok)
+            return out.inputs[0].ec
+        }
+        // x = editCost * 1000: half-away differs from rint at 0.5 and 2.5.
+        assertEquals(1u, ecOf(0.0005))
+        assertEquals(2u, ecOf(0.0015))
+        assertEquals(3u, ecOf(0.0025))
+        assertEquals(500u, ecOf(0.5))
+        assertEquals(1500u, ecOf(1.5))
+        assertEquals(2500u, ecOf(2.5))
+        assertEquals(0u, ecOf(0.0))
+        assertEquals(0u, ecOf(-0.0005))
+        assertEquals(0u, ecOf(-1.5))
+        assertEquals(4_294_967_000u, ecOf(4_294_967.0))
+        assertEquals(UInt.MAX_VALUE, ecOf(1e20))
+        // non-finite clears the feature bit and writes canonical zero
+        val nan = SuggestionMapping.mapRound(round(listOf(entry(editCost = Double.NaN))))
+        assertEquals(1, nan.inputs.size)
+        assertEquals(0x0005, nan.inputs[0].fm)
+        assertEquals(0u, nan.inputs[0].ec)
+        renderable(nan.inputs[0])
+    }
+
     private class ManualExecutor : java.util.concurrent.Executor {
         private val q = ArrayDeque<Runnable>()
         override fun execute(command: Runnable) { q.addLast(command) }
