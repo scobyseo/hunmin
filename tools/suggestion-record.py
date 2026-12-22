@@ -77,7 +77,8 @@ def _quantiles(values):
     }
 
 
-CONFIDENCE_FORMULA = "relative-shown-softmax-v1"
+CONFIDENCE_FORMULA = "relative-shown-softmax-v2"
+CONFIDENCE_FORMULA_V1 = "relative-shown-softmax-v1"
 
 
 def score_to_sc(score):
@@ -98,11 +99,13 @@ def score_to_sc(score):
 
 
 def relative_confidence_from_sc(scores_sc):
-    """Provisional #308 relative shown-candidate confidence percentages from
-    FE25 integer `sc` values; None when fewer than two or more than eight."""
+    """Provisional relative shown-candidate confidence percentages v2 from
+    FE25 integer `sc` values; single shown = 100, None for 0 or >8 shown."""
     n = len(scores_sc)
-    if n < 2 or n > 8:
+    if n < 1 or n > 8:
         return None
+    if n == 1:
+        return [100]
     mx = max(scores_sc)
     exps = [math.exp((int(s) - int(mx)) / 1_000_000.0) for s in scores_sc]
     total = sum(exps)
@@ -112,9 +115,16 @@ def relative_confidence_from_sc(scores_sc):
             for e in exps]
 
 
+def relative_confidence_from_sc_v1(scores_sc):
+    """Legacy v1 derived confidence: fewer than two shown -> None."""
+    if len(scores_sc) < 2 or len(scores_sc) > 8:
+        return None
+    return relative_confidence_from_sc(scores_sc)
+
+
 def relative_confidence(scores):
-    """Relative percentages from engine score doubles (same conversion as sc)."""
-    if len(scores) < 2 or len(scores) > 8:
+    """Relative percentages from engine score doubles (v2; single = 100)."""
+    if len(scores) < 1 or len(scores) > 8:
         return None
     sc = []
     for score in scores:
@@ -390,6 +400,8 @@ def analyze_ring_bytes(data: bytes, sessions_out=None, rounds_out=None,
     by_version, by_surface, by_layout, by_kind, by_cause = {}, {}, {}, {}, {}
     by_frontend, by_guard, by_latin_layout = {}, {}, {}
     by_base_version, by_provider_schema = {}, {}
+    by_candidate_language, by_candidate_kind = {}, {}
+    by_opposite, by_mode_change = {}, {}
     cand = {"shown": 0, "not_shown": 0, "selected": 0, "not_chosen": 0}
     lat, dts, sds = [], [], []
     pending_records = 0
@@ -420,6 +432,10 @@ def analyze_ring_bytes(data: bytes, sessions_out=None, rounds_out=None,
             (str(rec["gm"]), by_guard),
             (rec.get("llay", "absent"), by_latin_layout),
             (base, by_base_version), (prov, by_provider_schema),
+            (rec.get("cl", "not-recorded"), by_candidate_language),
+            (rec.get("ck", "not-recorded"), by_candidate_kind),
+            (str(rec["co"]) if "co" in rec else "unknown", by_opposite),
+            (rec.get("mc", "unknown"), by_mode_change),
         ):
             table[key] = table.get(key, 0) + 1
 
@@ -624,39 +640,103 @@ def analyze_ring_bytes(data: bytes, sessions_out=None, rounds_out=None,
     ed_counts["ed_unknown"] = sum(1 for r in recs if r["ed"] == 255)
     ed_stats = ed_counts
 
-    # --- provisional #308 relative confidence derived from recorded `sc` -----
-    conf_rounds_with = 0
-    conf_candidates = []
-    conf_top1 = []
-    conf_selected = []
-    conf_by_outcome = {}
-    for members, carrier, outcome, _wt, _s in rounds_list:
-        shown_members = [r for r in members if r["shown"]]
-        if len(shown_members) < 2:
-            continue
-        pcts = relative_confidence_from_sc([int(r["sc"]) for r in shown_members])
-        if pcts is None:
-            continue
-        conf_rounds_with += 1
-        conf_candidates.extend(pcts)
-        conf_by_outcome.setdefault(outcome, []).extend(pcts)
-        for r, pct in zip(shown_members, pcts):
-            if r["rk"] == 0:
-                conf_top1.append(pct)
-            if r["oc"] in ("kept", "backspace-undone"):
-                conf_selected.append(pct)
-    confidence_stats = {
-        "formula": CONFIDENCE_FORMULA,
-        "rounds_shown": round_counters["shown"],
-        "rounds_with_confidence": conf_rounds_with,
-        "rounds_without_confidence": round_counters["shown"] - conf_rounds_with,
-        "candidates_scored": len(conf_candidates),
-        "candidate_pct": _confidence_bucket(conf_candidates),
-        "top1_pct": _confidence_bucket(conf_top1),
-        "selected_pct": _confidence_bucket(conf_selected),
-        "by_outcome": {k: _confidence_bucket(conf_by_outcome[k])
-                       for k in sorted(conf_by_outcome)},
+    # --- provisional relative confidence: v1 derived under legacy formula,
+    # v2 stored cf/cv under its own formula; never mixed under one formula ---
+    def _empty_confidence_bucket(name):
+        return {
+            "formula": name, "rounds_shown": 0,
+            "rounds_with_confidence": 0, "rounds_without_confidence": 0,
+            "candidates_scored": 0,
+            "candidate_pct": _confidence_bucket([]),
+            "top1_pct": _confidence_bucket([]),
+            "selected_pct": _confidence_bucket([]),
+            "by_outcome": {},
+        }
+
+    conf = {
+        CONFIDENCE_FORMULA_V1: {
+            "bucket": _empty_confidence_bucket(CONFIDENCE_FORMULA_V1),
+            "candidates": [], "top1": [], "selected": [],
+            "by_outcome": {},
+        },
+        CONFIDENCE_FORMULA: {
+            "bucket": _empty_confidence_bucket(CONFIDENCE_FORMULA),
+            "candidates": [], "top1": [], "selected": [],
+            "by_outcome": {},
+        },
     }
+    for members, carrier, outcome, _wt, _s in rounds_list:
+        ver = members[0].get("v", 1)
+        if any(m.get("v", 1) != ver for m in members):
+            continue
+        fname = CONFIDENCE_FORMULA if ver == 2 else CONFIDENCE_FORMULA_V1
+        state = conf[fname]
+        bucket = state["bucket"]
+        bucket["rounds_shown"] += 1
+        shown_members = [r for r in members if r["shown"]]
+        if ver == 2:
+            pcts = [int(r["cf"]) for r in shown_members if "cf" in r]
+            if len(pcts) != len(shown_members):
+                pcts = None
+        else:
+            pcts = (relative_confidence_from_sc_v1(
+                [int(r["sc"]) for r in shown_members])
+                if len(shown_members) >= 2 else None)
+        if pcts is not None:
+            bucket["rounds_with_confidence"] += 1
+            state["candidates"].extend(pcts)
+            state["by_outcome"].setdefault(outcome, []).extend(pcts)
+            for r, pct in zip(shown_members, pcts):
+                if r["rk"] == 0:
+                    state["top1"].append(pct)
+                if r["oc"] in ("kept", "backspace-undone"):
+                    state["selected"].append(pct)
+        else:
+            bucket["rounds_without_confidence"] += 1
+    for fname, state in conf.items():
+        b = state["bucket"]
+        b["candidates_scored"] = len(state["candidates"])
+        b["candidate_pct"] = _confidence_bucket(state["candidates"])
+        b["top1_pct"] = _confidence_bucket(state["top1"])
+        b["selected_pct"] = _confidence_bucket(state["selected"])
+        b["by_outcome"] = {
+            k: _confidence_bucket(state["by_outcome"][k])
+            for k in sorted(state["by_outcome"])
+        }
+    present = [f for f in (CONFIDENCE_FORMULA_V1, CONFIDENCE_FORMULA)
+               if conf[f]["bucket"]["rounds_shown"] > 0]
+    if len(present) == 1:
+        top_formula = present[0]
+        top = dict(conf[top_formula]["bucket"])
+        by_formula = {top_formula: dict(conf[top_formula]["bucket"])}
+        mixed_formula = False
+    elif len(present) == 2:
+        top_formula = "mixed"
+        top = {
+            "formula": "mixed",
+            "rounds_shown": sum(conf[f]["bucket"]["rounds_shown"] for f in present),
+            "rounds_with_confidence": sum(
+                conf[f]["bucket"]["rounds_with_confidence"] for f in present),
+            "rounds_without_confidence": sum(
+                conf[f]["bucket"]["rounds_without_confidence"] for f in present),
+            "candidates_scored": sum(
+                conf[f]["bucket"]["candidates_scored"] for f in present),
+            "candidate_pct": _confidence_bucket([]),
+            "top1_pct": _confidence_bucket([]),
+            "selected_pct": _confidence_bucket([]),
+            "by_outcome": {},
+        }
+        by_formula = {f: dict(conf[f]["bucket"]) for f in present}
+        mixed_formula = True
+    else:
+        top_formula = CONFIDENCE_FORMULA
+        empty = _empty_confidence_bucket(CONFIDENCE_FORMULA)
+        top = dict(empty)
+        by_formula = {CONFIDENCE_FORMULA: dict(empty)}
+        mixed_formula = False
+    confidence_stats = dict(top)
+    confidence_stats["mixed_formula"] = mixed_formula
+    confidence_stats["by_formula"] = by_formula
 
     backspaces_saved = 0
     for members, carrier, outcome, _wt, _s in rounds_list:
@@ -812,6 +892,10 @@ def analyze_ring_bytes(data: bytes, sessions_out=None, rounds_out=None,
         "by_latin_layout": by_latin_layout,
         "by_base_version": by_base_version,
         "by_provider_schema": by_provider_schema,
+        "by_candidate_language": by_candidate_language,
+        "by_candidate_kind": by_candidate_kind,
+        "by_opposite": by_opposite,
+        "by_mode_change": by_mode_change,
         "round_stats": round_stats,
         "candidate_stats": candidate_stats,
         "feature_stats": feature_stats,
@@ -1031,6 +1115,10 @@ def make_meta(data: bytes, report: dict, inputs=None, flags=None,
         "by_layout": report["by_layout"],
         "by_kind": report["by_kind"],
         "by_cause": report["by_cause"],
+        "by_candidate_language": report["by_candidate_language"],
+        "by_candidate_kind": report["by_candidate_kind"],
+        "by_opposite": report["by_opposite"],
+        "by_mode_change": report["by_mode_change"],
         "time_split": report["time_split"],
         "confidence_stats": report["confidence_stats"],
         "inputs": inputs,
@@ -1290,12 +1378,13 @@ def build_proposals(report, eval_summaries, inputs):
                         any(rc["options"].get(k) is not None for k in (
                             "candidate_shown_max", "candidate_show_exact",
                             "candidate_min_margin_milli",
-                            "candidate_select_key")))
+                            "candidate_select_key", "candidate_digit_select")))
     show_dims = ("offer_kind", "error_cause", "first_error_place", "guard")
     show_cells = [(dim, value, bucket) for dim in show_dims
                   for value, bucket in dim_cells(dim)]
     for opt in ("candidate_shown_max", "candidate_show_exact",
-                "candidate_min_margin_milli", "candidate_select_key"):
+                "candidate_min_margin_milli", "candidate_select_key",
+                "candidate_digit_select"):
         current = rc["options"].get(opt)
         if not observed_options:
             proposals.append(entry(
@@ -1748,6 +1837,7 @@ def selfcheck():
                               "candidate_show_exact": 0,
                               "candidate_min_margin_milli": 0,
                               "candidate_select_key": "tap",
+                              "candidate_digit_select": 1,
                               "option_source": "settings"},
                   "switch": "on", "ingest_binding": "unbound", "arm": "on",
                   "provider": "absent"})
@@ -1819,8 +1909,10 @@ def selfcheck():
     if report["coverage"]["on_counts"]["2"] != 3:
         problems.append(f"on_counts {report['coverage']['on_counts']}")
     cs = report["confidence_stats"]
-    if cs["formula"] != CONFIDENCE_FORMULA:
+    if cs["formula"] != CONFIDENCE_FORMULA_V1 or cs["mixed_formula"] is not False:
         problems.append(f"confidence formula {cs['formula']}")
+    if CONFIDENCE_FORMULA_V1 not in cs.get("by_formula", {}):
+        problems.append("confidence v1 by_formula missing")
     if cs["rounds_shown"] != 8 or cs["rounds_with_confidence"] != 3 or \
             cs["rounds_without_confidence"] != 5 or cs["candidates_scored"] != 6:
         problems.append(f"confidence round counts {cs}")
@@ -1857,6 +1949,7 @@ def selfcheck():
                               "candidate_show_exact": 0,
                               "candidate_min_margin_milli": 0,
                               "candidate_select_key": "tap",
+                              "candidate_digit_select": 1,
                               "option_source": "settings"},
                   "switch": "on", "ingest_binding": "unbound", "arm": "on",
                   "provider": "absent"}))
@@ -1891,6 +1984,42 @@ def selfcheck():
         problems.append(f"legacy reader {lr['schema']}/{lr['records']['valid']}")
     if lr["by_cause"].get("none") != 2:
         problems.append("legacy reader cause counts")
+
+    # mixed v1/v2 schema-2 ring: both counted, formulas never mixed under one
+    # formula name, v1 absent v2 dims bucketed not-recorded/unknown
+    mix = {}
+    v1in = _valid_inp(key, seq=20, sid=20, oc="kept", dt=250, sd=120)
+    mix[20] = (_rec(key, v1in), kid)
+    v2in = _valid_inp(key, seq=21, sid=21, oc="kept", dt=250, sd=120,
+                      v=2, cl="latin", co=1, ck="lexicon", cf=100,
+                      cv=S.CONFIDENCE_FORMULA, mc="latin")
+    mix[21] = (_rec(key, v2in), kid)
+    mix_img = _synth_ring(key, mix, header_over={"write_seq": 21,
+                                                 "ingest_seq": 0})
+    mix_rep = _strip_split_method(analyze_ring_bytes(
+        mix_img, ingest_binding="unbound"))
+    if mix_rep["records"]["valid"] != 2 or mix_rep["outcomes"].get("kept") != 2:
+        problems.append(f"mixed v1/v2 ring counts {mix_rep['records']}")
+    if mix_rep["by_candidate_language"] != {"latin": 1, "not-recorded": 1} or \
+            mix_rep["by_candidate_kind"] != {"lexicon": 1, "not-recorded": 1} or \
+            mix_rep["by_opposite"] != {"1": 1, "unknown": 1} or \
+            mix_rep["by_mode_change"] != {"latin": 1, "unknown": 1}:
+        problems.append(f"mixed v1/v2 new dimensions {mix_rep['by_candidate_language']}/"
+                        f"{mix_rep['by_candidate_kind']}/"
+                        f"{mix_rep['by_opposite']}/{mix_rep['by_mode_change']}")
+    mcs = mix_rep["confidence_stats"]
+    if mcs.get("formula") != "mixed" or mcs.get("mixed_formula") is not True:
+        problems.append(f"mixed confidence formula {mcs.get('formula')}")
+    byf = mcs.get("by_formula", {})
+    v1b = byf.get(CONFIDENCE_FORMULA_V1, {})
+    v2b = byf.get(CONFIDENCE_FORMULA, {})
+    if v1b.get("rounds_shown") != 1 or v1b.get("rounds_with_confidence") != 0 or \
+            v2b.get("rounds_shown") != 1 or v2b.get("rounds_with_confidence") != 1 or \
+            v2b.get("candidate_pct", {}).get("count") != 1 or \
+            v2b.get("candidate_pct", {}).get("min") != 100:
+        problems.append(f"mixed confidence buckets {mcs}")
+    mix_meta = make_meta(mix_img, mix_rep)
+    problems += [f"mixed report: {p}" for p in _validate_outputs(mix_rep, mix_meta)]
 
     # schema-2 header dropped_old_schema
     img2 = _synth_ring(key, live, header_over={
@@ -2330,6 +2459,7 @@ def selfcheck():
             "options": {"candidate_shown_max": 2, "candidate_show_exact": 0,
                         "candidate_min_margin_milli": 0,
                         "candidate_select_key": "tap",
+                        "candidate_digit_select": 1,
                         "option_source": "settings"},
             "switch": "on", "ingest_binding": "unbound", "arm": "on",
             "provider": "absent"}), encoding="utf-8")

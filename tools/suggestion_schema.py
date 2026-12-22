@@ -37,6 +37,7 @@ FIELD_ORDER = (
     "gm", "fm", "fq", "mr", "cx", "ec", "kf", "kr", "kh", "sc", "rk", "on",
     "sid", "shown", "sh", "th", "ph", "fh", "oc",
 )
+FIELD_ORDER_V2 = FIELD_ORDER + ("cl", "co", "ck", "cf", "cv", "mc")
 
 OPTIONAL_FIELDS = frozenset(("sd", "llay", "kh", "ph", "fh"))
 
@@ -71,6 +72,20 @@ ENUMS = {
         "pending", "kept", "dismissed", "retyped", "backspace-undone",
         "not-chosen", "mode-switched", "unknown", "not-shown",
     ),
+}
+CANDIDATE_LANGUAGES = ("hangul", "latin")
+CANDIDATE_KINDS = (
+    "lexicon", "dictionary", "command", "compound", "ending", "user",
+    "other",
+)
+MODE_CHANGES = ("none", "hangul", "latin", "unknown")
+CONFIDENCE_FORMULA_V1 = "relative-shown-softmax-v1"
+CONFIDENCE_FORMULA = "relative-shown-softmax-v2"
+CONFIDENCE_FORMULAS = frozenset((CONFIDENCE_FORMULA,))
+ENUMS_V2 = {
+    "cl": CANDIDATE_LANGUAGES,
+    "ck": CANDIDATE_KINDS,
+    "mc": MODE_CHANGES,
 }
 
 TYPO_CAUSES = tuple(c for c in ENUMS["cause"] if c != "none")
@@ -126,7 +141,8 @@ REPORT_KEYS = frozenset((
     "latency_us", "dt_ms", "sd_ms", "by_version", "by_surface",
     "by_layout", "by_kind", "by_cause", "time_split", "key_log",
     "by_frontend", "by_guard", "by_latin_layout", "by_base_version",
-    "by_provider_schema", "round_stats", "candidate_stats",
+    "by_provider_schema", "by_candidate_language", "by_candidate_kind",
+    "by_opposite", "by_mode_change", "round_stats", "candidate_stats",
     "feature_stats", "ew_stats", "ed_stats", "confidence_stats", "false_offers",
     "backspaces_saved_lower_bound", "sessions", "tsf_latency", "coverage",
     "run_config", "ingest_binding", "ingest_controlled",
@@ -142,7 +158,8 @@ META_KEYS = frozenset((
     "by_layout", "by_kind", "by_cause", "time_split", "inputs", "flags",
     "split_method", "coverage", "run_config", "ingest_binding",
     "ingest_controlled", "identity_ambiguous", "tsf_latency", "key_log",
-    "confidence_stats",
+    "confidence_stats", "by_candidate_language", "by_candidate_kind",
+    "by_opposite", "by_mode_change",
 ))
 
 PROPOSAL_KEYS = frozenset((
@@ -163,7 +180,8 @@ EVAL_RESULT_KEYS = frozenset((
 
 OPTION_KEYS = frozenset((
     "candidate_shown_max", "candidate_show_exact",
-    "candidate_min_margin_milli", "candidate_select_key", "option_source",
+    "candidate_min_margin_milli", "candidate_select_key",
+    "candidate_digit_select", "option_source",
 ))
 OPTION_SOURCES = ("env", "registry", "settings", "ui", "default")
 INPUT_KEYS = frozenset(("role", "index", "sha256", "bytes"))
@@ -230,9 +248,15 @@ FEATURE_VALUE_KEYS = frozenset((
     "sentinel",
 ))
 CONFIDENCE_STATS_KEYS = frozenset((
+    "formula", "mixed_formula", "by_formula", "rounds_shown",
+    "rounds_with_confidence", "rounds_without_confidence",
+    "candidates_scored", "candidate_pct", "top1_pct", "selected_pct",
+    "by_outcome",
+))
+CONFIDENCE_FORMULA_KEYS = frozenset((
     "formula", "rounds_shown", "rounds_with_confidence",
-    "rounds_without_confidence", "candidates_scored",
-    "candidate_pct", "top1_pct", "selected_pct", "by_outcome",
+    "rounds_without_confidence", "candidates_scored", "candidate_pct",
+    "top1_pct", "selected_pct", "by_outcome",
 ))
 CONFIDENCE_BUCKET_KEYS = frozenset((
     "count", "min", "p50", "p90", "p99", "max", "mean",
@@ -410,6 +434,7 @@ def default_run_config() -> dict:
             "candidate_show_exact": None,
             "candidate_min_margin_milli": None,
             "candidate_select_key": None,
+            "candidate_digit_select": None,
             "option_source": "default",
         },
         "switch": "unknown",
@@ -502,6 +527,11 @@ def normalize_run_meta(obj):
             if not _no_path_string(v, 32):
                 raise ValueError("run meta option candidate_select_key is invalid")
             out["candidate_select_key"] = v
+        if "candidate_digit_select" in opts and opts["candidate_digit_select"] is not None:
+            v = opts["candidate_digit_select"]
+            if type(v) is not int or v not in (0, 1):
+                raise ValueError("run meta option candidate_digit_select is invalid")
+            out["candidate_digit_select"] = v
         if "option_source" in opts and opts["option_source"] is not None:
             v = opts["option_source"]
             if v not in OPTION_SOURCES:
@@ -696,11 +726,9 @@ def _check_confidence_bucket(obj, where, problems):
         problems.append(f"{where}.mean is not a finite percentage 0..100")
 
 
-def _check_confidence_stats(obj, where, problems):
-    if not _check_keys(obj, CONFIDENCE_STATS_KEYS, where, problems):
+def _check_confidence_bucket_stats(obj, where, problems, keys):
+    if not _check_keys(obj, keys, where, problems):
         return
-    if obj.get("formula") != "relative-shown-softmax-v1":
-        problems.append(f"{where}.formula is not relative-shown-softmax-v1")
     for k in ("rounds_shown", "rounds_with_confidence",
               "rounds_without_confidence", "candidates_scored"):
         if not _is_int(obj.get(k)) or obj[k] < 0:
@@ -721,6 +749,39 @@ def _check_confidence_stats(obj, where, problems):
             if key not in CONFIDENCE_OUTCOMES:
                 problems.append(f"{where}.by_outcome has unknown key `{key}`")
             _check_confidence_bucket(bucket, f"{where}.by_outcome.{key}", problems)
+
+
+def _check_confidence_stats(obj, where, problems):
+    if not _check_keys(obj, CONFIDENCE_STATS_KEYS, where, problems):
+        return
+    formula = obj.get("formula")
+    if formula not in (CONFIDENCE_FORMULA_V1, CONFIDENCE_FORMULA, "mixed"):
+        problems.append(f"{where}.formula is not a known formula or mixed")
+    if not isinstance(obj.get("mixed_formula"), bool):
+        problems.append(f"{where}.mixed_formula is not a bool")
+    elif obj["mixed_formula"] != (formula == "mixed"):
+        problems.append(f"{where}.mixed_formula does not match formula")
+    byf = obj.get("by_formula")
+    if not isinstance(byf, dict):
+        problems.append(f"{where}.by_formula is not an object")
+    else:
+        for key, bucket in byf.items():
+            if key not in (CONFIDENCE_FORMULA_V1, CONFIDENCE_FORMULA):
+                problems.append(f"{where}.by_formula has unknown formula `{key}`")
+                continue
+            bw = f"{where}.by_formula.{key}"
+            _check_confidence_bucket_stats(bucket, bw,
+                                           problems, CONFIDENCE_FORMULA_KEYS)
+            if bucket.get("formula") != key:
+                problems.append(f"{bw}.formula does not match key")
+        if formula in (CONFIDENCE_FORMULA_V1, CONFIDENCE_FORMULA):
+            if set(byf) != {formula}:
+                problems.append(f"{where}.by_formula must contain only `{formula}`")
+        elif set(byf) - {CONFIDENCE_FORMULA_V1, CONFIDENCE_FORMULA}:
+            problems.append(f"{where}.by_formula has impossible mixed formula")
+    base = {k: obj.get(k) for k in CONFIDENCE_FORMULA_KEYS if k != "formula"}
+    base["formula"] = formula
+    _check_confidence_bucket_stats(base, where, problems, CONFIDENCE_FORMULA_KEYS)
 
 
 def _check_ratio(obj, where, problems, keys: frozenset[str] = RATIO_KEYS):
@@ -759,6 +820,14 @@ def _dim_key_ok(dim: str, key) -> bool:
         return k in ENUMS["mode"]
     if dim == "latin_layout":
         return k == "absent" or bool(LAYOUT_RE.fullmatch(k))
+    if dim == "candidate_language":
+        return k in CANDIDATE_LANGUAGES or k == "not-recorded"
+    if dim == "candidate_kind":
+        return k in CANDIDATE_KINDS or k == "not-recorded"
+    if dim == "opposite":
+        return k in ("0", "1", "unknown")
+    if dim == "mode_change":
+        return k in MODE_CHANGES or k == "unknown"
     if dim == "layout":
         return bool(LAYOUT_RE.fullmatch(k))
     if dim == "model_version":
@@ -997,6 +1066,9 @@ def _check_run_config(obj, where, problems):
         ck = opts.get("candidate_select_key")
         if ck is not None and not _no_path_string(ck, 32):
             problems.append(f"{where}.options.candidate_select_key is invalid")
+        cds = opts.get("candidate_digit_select")
+        if cds is not None and not (_is_int(cds) and cds in (0, 1)):
+            problems.append(f"{where}.options.candidate_digit_select is invalid")
     for name, allowed in (("switch", ("on", "off", "unknown")),
                           ("ingest_binding", ("unbound", "bound", "unknown")),
                           ("arm", ("on", "off", "unknown")),
@@ -1086,7 +1158,11 @@ def check_report(report):
                       ("by_guard", "guard"),
                       ("by_latin_layout", "latin_layout"),
                       ("by_base_version", "base_model_version"),
-                      ("by_provider_schema", "provider_schema")):
+                      ("by_provider_schema", "provider_schema"),
+                      ("by_candidate_language", "candidate_language"),
+                      ("by_candidate_kind", "candidate_kind"),
+                      ("by_opposite", "opposite"),
+                      ("by_mode_change", "mode_change")):
         _check_by_map(report.get(name), "report." + name, dim, problems)
     _check_time_split(report.get("time_split"), "report.time_split", problems)
     _check_key_log(report.get("key_log"), "report.key_log", problems)
@@ -1206,6 +1282,10 @@ def check_meta(meta):
         "sd_ms": meta.get("sd_ms"), "by_version": meta.get("by_version"),
         "by_surface": meta.get("by_surface"), "by_layout": meta.get("by_layout"),
         "by_kind": meta.get("by_kind"), "by_cause": meta.get("by_cause"),
+        "by_candidate_language": meta.get("by_candidate_language"),
+        "by_candidate_kind": meta.get("by_candidate_kind"),
+        "by_opposite": meta.get("by_opposite"),
+        "by_mode_change": meta.get("by_mode_change"),
         "time_split": meta.get("time_split"), "key_log": meta.get("key_log"),
         "coverage": meta.get("coverage"),
         "run_config": meta.get("run_config"),
@@ -1241,7 +1321,11 @@ def check_meta(meta):
                       ("by_surface", "surface"),
                       ("by_layout", "layout"),
                       ("by_kind", "offer_kind"),
-                      ("by_cause", "error_cause")):
+                      ("by_cause", "error_cause"),
+                      ("by_candidate_language", "candidate_language"),
+                      ("by_candidate_kind", "candidate_kind"),
+                      ("by_opposite", "opposite"),
+                      ("by_mode_change", "mode_change")):
         _check_by_map(dummy.get(name), "meta." + name, dim, problems)
     _check_time_split(dummy.get("time_split"), "meta.time_split", problems)
     _check_key_log(dummy.get("key_log"), "meta.key_log", problems)
@@ -1665,16 +1749,19 @@ def _derived_ep(ei: int, ew: int) -> str:
 
 
 def validate_record(rec: dict, *, canonical_order: list[str] | None = None) -> str | None:
-    """Validate every domain, optional-field and consistency rule of §1."""
+    """Validate every domain, optional-field and consistency rule of §1
+    (v1 42 fields, v2 48 appended fields)."""
     if not isinstance(rec, dict):
         return "record is not an object"
+    version = rec.get("v")
+    order = FIELD_ORDER_V2 if version == 2 else FIELD_ORDER
     keys = canonical_order if canonical_order is not None else list(rec.keys())
-    if keys != [f for f in FIELD_ORDER if f in rec]:
+    if keys != [f for f in order if f in rec]:
         return "fields are not in canonical order or an unknown field exists"
-    unknown = [k for k in rec if k not in FIELD_ORDER]
+    unknown = [k for k in rec if k not in order]
     if unknown:
         return f"unknown field `{unknown[0]}`"
-    missing = [f for f in FIELD_ORDER if f not in OPTIONAL_FIELDS and f not in rec]
+    missing = [f for f in order if f not in OPTIONAL_FIELDS and f not in rec]
     if missing:
         return f"missing field `{missing[0]}`"
 
@@ -1689,8 +1776,8 @@ def validate_record(rec: dict, *, canonical_order: list[str] | None = None) -> s
         err = _int_field(rec, name, lo, hi)
         if err:
             return err
-    if rec["v"] != 1:
-        return "`v` is not schema version 1"
+    if rec["v"] not in (1, 2):
+        return "`v` is not schema version 1 or 2"
 
     for name, cap, hex_only in (
         ("crc", 8, True), ("ki", 16, True), ("s", 20, False),
@@ -1791,6 +1878,54 @@ def validate_record(rec: dict, *, canonical_order: list[str] | None = None) -> s
                      "insertion") and eu != "key":
             return f"{cause} uses eu=key"
 
+    if version not in (1, 2):
+        return "`v` is not schema version 1 or 2"
+    if version == 2:
+        for name, lo, hi in (("co", 0, 1), ("cf", 0, 255)):
+            err = _int_field(rec, name, lo, hi)
+            if err:
+                return err
+        for name, cap in (("cl", 15), ("ck", 23), ("cv", 32), ("mc", 15)):
+            err = _str_field(rec, name, cap)
+            if err:
+                return err
+        for name, values in ENUMS_V2.items():
+            if rec[name] not in values:
+                return f"`{name}` is not a known value"
+        if rec["cv"] not in CONFIDENCE_FORMULAS:
+            return "`cv` is not a registered confidence formula"
+        if rec["co"] != (1 if rec["cl"] != rec["mode"] else 0):
+            return "`co` must equal (cl != mode ? 1 : 0)"
+        if rec["mode"] == "latin":
+            if "llay" not in rec or rec["llay"] == rec["lay"]:
+                return "mode=latin requires a distinct `llay`"
+        if rec["shown"] == 1:
+            if not (0 <= rec["cf"] <= 100):
+                return "shown record `cf` must be 0..100"
+        elif rec["cf"] != 255:
+            return "shown=0 record `cf` must be 255"
+        oc_v2, mc_v2 = rec["oc"], rec["mc"]
+        if oc_v2 == "pending":
+            if mc_v2 != "none":
+                return "pending requires mc=none"
+        elif oc_v2 == "kept":
+            want = rec["cl"] if rec["co"] else "none"
+            if mc_v2 != want:
+                return "kept mc must be cl on a language switch else none"
+        elif oc_v2 in ("backspace-undone", "dismissed", "retyped",
+                       "not-chosen", "not-shown"):
+            if mc_v2 != "none":
+                return f"{oc_v2} requires mc=none"
+        elif oc_v2 == "mode-switched":
+            if mc_v2 not in ("hangul", "latin", "unknown"):
+                return "mode-switched mc must be hangul/latin/unknown"
+        elif oc_v2 == "unknown":
+            if mc_v2 not in ("none", "unknown"):
+                return "unknown mc must be none or unknown"
+        if rec["mode"] == "latin" and rec["ok"] == "typo":
+            if rec["cause"] in ("digit-in-word", "space-in-word") or \
+                    rec["eu"] == "syllable":
+                return "Latin typo uses key units, not dubeolsik split causes"
     # Outcome state machine (§1.2).
     oc, shown, dt = rec["oc"], rec["shown"], rec["dt"]
     has_sd, has_fh = "sd" in rec, "fh" in rec
@@ -1837,8 +1972,9 @@ def render_record(rec: dict) -> str:
     err = validate_record(rec)
     if err:
         raise ValueError(err)
+    order = FIELD_ORDER_V2 if rec.get("v") == 2 else FIELD_ORDER
     body_parts = []
-    for name in FIELD_ORDER:
+    for name in order:
         if name == "crc" or name not in rec:
             continue
         v = rec[name]
@@ -1915,6 +2051,9 @@ def record_from_input(inp: dict, key: bytes) -> dict:
         rec["fh"] = hmac16_hex(key, "suggestion1:word",
                                nf_bytes(inp["final_word"].encode("utf-8")))
     rec["oc"] = inp["oc"]
+    if rec["v"] == 2:
+        for name in ("cl", "co", "ck", "cf", "cv", "mc"):
+            rec[name] = inp[name]
     # Reflect any outcome-implied fields the input omitted by keeping them
     # explicit: the fixture input names every present field.
     rec["crc"] = "00000000"
@@ -2126,6 +2265,40 @@ def writer_problems(root: pathlib.Path = ROOT) -> list[str]:
             problems.append(
                 f"{label}: field order differs from tools/suggestion_schema.py: "
                 f"{list(found)}")
+
+    # v2 appended field order parity (C and Kotlin writers).
+    for path, label, pattern in (
+        (c_path, "C writer", r"SUGGESTION_FIELD_ORDER_V2\[\][^=]*=\s*\{(.*?)\}\s*;"),
+        (kt_path, "Kotlin writer",
+         r"SUGGESTION_FIELD_ORDER_V2\s*=\s*listOf\s*\((.*?)\)\s*;"),
+    ):
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8")
+        m = re.search(pattern, text, re.S)
+        if not m:
+            problems.append(f"{label}: no v2 field-order table found")
+            continue
+        found = tuple(re.findall(r'"([A-Za-z0-9_]+)"', m.group(1)))
+        if found != FIELD_ORDER_V2:
+            problems.append(
+                f"{label}: v2 field order differs from tools/suggestion_schema.py: "
+                f"{list(found)}")
+
+    if types_path.is_file():
+        text = types_path.read_text(encoding="utf-8")
+        m = re.search(r'#define\s+HUNMIN_SUGGESTION_CONFIDENCE_FORMULA_V2\s+"([^"]+)"', text)
+        if not m:
+            problems.append("C types: no v2 confidence formula constant")
+        elif m.group(1) not in CONFIDENCE_FORMULAS:
+            problems.append("C types: v2 confidence formula differs from tools/suggestion_schema.py")
+    if kt_path.is_file():
+        text = kt_path.read_text(encoding="utf-8")
+        m = re.search(r'const\s+val\s+(?:FORMULA|CONFIDENCE_FORMULA)\s*=\s*"([^"]+)"', text)
+        if not m:
+            problems.append("Kotlin writer: no confidence FORMULA constant")
+        elif m.group(1) not in CONFIDENCE_FORMULAS:
+            problems.append("Kotlin writer: confidence formula differs from tools/suggestion_schema.py")
 
     def check_causes(path: pathlib.Path, label: str, pattern: str):
         if not path.is_file():

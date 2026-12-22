@@ -10,6 +10,18 @@ r8 judgement golden** (the map's verified column names the check).
 test**. The earlier corpus list, its cap and the measurements behind them were
 removed on 2026-11-08; they described a definition the ruling replaced.
 
+**2026-12-21 (issue #482):** ReqMode8's validity source is amended below. The
+Korean reading is recognized through the shared word-recognition model (Korean
+lexicon plus Korean ending/particle composition), not by a structural syllable
+test except the explicit 옛한글 layout carve-out in §ReqMode8, and the same model
+supplies the Latin reading's sources. The one-sided switch formula is unchanged;
+when both or neither reading is recognized the current mode is kept (no silent
+change), and the candidate window presents plausible alternatives in the active
+composing layer (Hangul or Latin, `docs/SPEC-FRONTEND.md` §FE24) — the Latin
+candidate layer applies only while autoswitch is ON (2026-12-21 clarification
+below); choosing an opposite-language candidate commits that text and switches
+input mode to that language.
+
 This document contains **requirements only**. How to measure the judgement, and
 the corpus terms a measurement must respect, are in
 `docs/MODES-MEASUREMENT.md`; engine rules and the state machine in
@@ -451,6 +463,14 @@ compose. This is the same statement as ReqMode2's "English mode picks qwerty and
 like". Therefore there is no need to build a composition buffer in English mode,
 and no dictionary lookup for one either.
 
+**2026-12-21 (issue #482) — ON-only Latin candidate layer:** the Latin
+composing candidate layer of `docs/SPEC-FRONTEND.md` §FE24 applies only in
+autoswitch ON mode, per the maintainer clarification recorded in
+`docs/SPEC-MODES.md` §ReqMode8. ReqMode5 applies to autoswitch OFF unchanged
+(English mode remains per-character with no composition buffer or Latin
+candidate window), and ReqMode14 is unchanged. This requirement's ON/OFF
+autoswitch buffer definition above is not amended by FE24.
+
 ---
 
 ## ReqMode7. When judgement is ambiguous, depend on the current mode [D]
@@ -647,6 +667,111 @@ set, `hunmin_hangul_valid` otherwise; the boundary's own guard reads the same
 load-time `composes_hangul` flag behind `hunmin_ctx_layout_autoswitch_capable`, so
 a layout that composes no Hangul has no syllables to judge and the feature stays
 disabled there rather than guessing. The requirement text above is unchanged.
+**2026-12-21 (#482):** the shared-recognition carve-out in §ReqMode8 narrows
+the recognition call site to `old_hangul_structural` (a layout that emits an
+archaic choseong) so modern `sin3-p2`/`sin3-p2-basic` keep `old_hangul` for the
+capability API but do not structurally accept their incidental `opencode`
+reading; `hunmin_hangul_valid_old` and the layout answers themselves are
+unchanged.
+
+### Shared word recognition and the candidate link (2026-12-21, issue #482) [D]
+
+The maintainer direction recorded in issue #482 (2026-12-21):
+
+> "link Korean/Latin automatic switching with the candidate window. Show a
+> plausible expression by default; the candidate window shows typo corrections
+> and opposite-language candidates with confidence. English dictionary,
+> compound/derived words such as `opencode`, Korean ending/particle composition,
+> and Linux command-line words are needed. When the candidate window is open,
+> number keys `1` and `2` select candidates while the person tries it."
+
+The formula is unchanged — switch only when exactly one reading is recognized;
+otherwise keep the current mode:
+
+```
+english_valid = the Latin reading is recognized by the shared word-recognition model
+hangul_valid  = the Korean reading is recognized by the shared word-recognition model
+
+latin_reading valid AND NOT korean_reading valid   -> commit Latin and switch to Latin mode
+korean_reading valid AND NOT latin_reading valid   -> commit Korean and stay/switch to Hangul mode
+both valid / both invalid                          -> commit in the current mode, no mode change
+```
+
+- **One shared recognition supplies both readings.** The recognition sources
+  are the same ones that supply candidate expressions for the candidate model
+  (`docs/SPEC-FRONTEND.md` §FE24). A Latin reading is recognized through the
+  English dictionary (`en_US` plus the user dictionary), Linux command-line
+  vocabulary, symbol-prefixed command forms such as `/quit`, compound/composed
+  forms such as `opencode` derived from recognized parts, and added/learned
+  words present in the person-owned user dictionary (added and learned entries
+  share that one plain-text file and source kind). A Korean reading is
+  recognized through the Korean lexicon and Korean ending/particle (josa/eomi)
+  composition; a well-formed syllable string alone is not sufficient for a
+  modern Korean reading.
+- **Added/learned words and personal state.** Added/learned words are recognized
+  when present in the person-owned user dictionary, which is outside the
+  repository and packages and is loaded read-only by the frontends from their
+  platform path; the engine only reads it, and its reset/delete is separate from
+  the FE25 suggestion-record reset. Explicit add/edit/learn UI is not provided by
+  this amendment (the applicable task defines the initial load path/caps). The
+  bounded personal state of FE25 is an overlay for words already present in
+  public or user data (personal frequency, recency and confidence calibration);
+  its hashed records store no raw text and do not make an unknown raw word
+  valid.
+- **Data, not code lists.** Recognition sources and composition rules are data
+  with recorded provenance and licence terms; the data contract validates them
+  (`docs/SPEC-SCHEMA.md` §Shared recognition data). Specific words such as
+  `opencode` or `/quit` are not hardcoded in engine code. Missing or unreadable
+  data fails closed, and autoswitch is not enabled where required recognition
+  data is absent (ReqMode13's data gate).
+- **Both valid or both invalid is not silent replacement.** The current mode is
+  kept as typed. In the active composing layer — the Hangul layer or the Latin
+  layer of FE24 — the candidate window presents the plausible expressions
+  (including same-language typo/completion and opposite-language candidates)
+  with confidence for the person to choose. Autoswitch's clear one-sided switch
+  remains the only automatic replacement of typed text.
+- **Choosing a candidate commits it and sets the mode by its language.**
+  Selecting a candidate of the other language commits that text and switches
+  input mode to the candidate's language; selecting a candidate of the current
+  language leaves the mode unchanged. The new mode applies from the next key
+  onward (ReqMode10) and is the engine's judgement performed by the frontend
+  (ReqMode3).
+- **Latin candidate layer is autoswitch ON only (maintainer clarification,
+  2026-12-21, verbatim):**
+
+  > "자동변환 모드일 때의 이야기를 하는 중이잖아?"
+
+  The Latin candidate layer of FE24 — both Latin-layer candidates (same-language
+  Latin and opposite-language Korean from Latin keys) and Hangul-layer
+  opposite-language Latin candidates — applies only while autoswitch is ON.
+  With autoswitch OFF, ReqMode5 and ReqMode14 are preserved exactly: English
+  mode stays per-character with no composition buffer and no Latin candidate
+  buffer/UI, and each frontend keeps its existing OFF path (including TSF's
+  existing English passthrough). The existing Hangul-mode Korean candidate
+  model's behaviour is unchanged.
+- **옛한글 carve-out (explicit).** The structural carve-out applies only on a
+  layout that genuinely composes old-Hangul syllables — a layout whose load-time
+  data emits an archaic choseong (the internal `old_hangul_structural`
+  capability derived from the layout's keys and combination tables). On such a
+  layout, a reading that contains a jamo outside the modern 19/21/28 sets keeps
+  the existing widened structural rule (`hunmin_hangul_valid_old`) as its Korean
+  validity definition — the 2026-11-01 옛한글 option, preserved. The broader
+  load-time `old_hangul` answer (any archaic jamo emitted) remains unchanged for
+  the layout capability API, but does not by itself enable structural
+  recognition: modern `sin3-p2`/`sin3-p2-basic` expose an incidental archaic
+  vowel/jong key and would otherwise accept their `opencode` reading
+  (`ᄎᆞᆸ세칩`) as Korean, preventing the one-sided switch to Latin (issue #482
+  fixed case). Modern readings on every layout and readings on a layout without
+  genuine old-Hangul composition use lexical/ending recognition only; no other
+  structural-syllable validity remains.
+- **Unchanged guards and conditions.** ReqMode7's symmetric rule, ReqMode9's
+  three-key guard, ReqMode10's non-retroactivity, ReqMode13's engine-owned
+  on/off state and data gate, and ReqMode14's off identity remain in force.
+  Existing secure-field/editor-hint rules suppress autoswitch recognition,
+  judgement and learning in secure fields.
+- **What remains issue #308's ruling:** the final candidate display/selection
+  policy (final shown count, thresholds, margin, selection keys beyond the
+  recorded trial). The trial defaults in FE24 are not a #308 ruling.
 
 ## ReqMode9. Short words are not switched [D]
 > "짧은 단어에서 이런 변환이 일어나는 건 위험성이 크고, 단순 오타에 대한

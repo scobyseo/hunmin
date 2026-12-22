@@ -92,7 +92,7 @@ class AutoswitchDataGateTest : public hunmin_test::CtxTest {
         /* ASSERT_*, not EXPECT_*: a fatal assertion in SetUp skips the body
          * instead of running it against a half-staged tree. */
         ASSERT_FALSE(ec) << "could not create the staging root: " << ec.message();
-        for (const char *sub : {"layouts", "compose"}) {
+        for (const char *sub : {"layouts", "compose", "candidate"}) {
             ec.clear();
             std::filesystem::copy(std::filesystem::path(kDataPath) / sub, root_ / sub, std::filesystem::copy_options::recursive, ec);
             ASSERT_FALSE(ec) << "could not stage " << sub << ": " << ec.message();
@@ -143,6 +143,57 @@ TEST_F(AutoswitchDataGateTest, TheDataTheSwitchNeedsIsReportedAbsent) {
     int v = 7;
     ASSERT_TRUE(hunmin_buffered_preedit_get_option(layer_, "autoswitch", &v));
     EXPECT_EQ(v, 0) << "the B3 default, untouched by the query";
+}
+
+TEST_F(AutoswitchDataGateTest, StatusPrecedenceAndEveryExactEnum) {
+    EXPECT_EQ(HUNMIN_AUTOSWITCH_DATA_ERROR, hunmin_ctx_autoswitch_data_status(nullptr));
+    /* Modes are checked before recognition: staged candidate data is present,
+     * modes are missing -> MODES_MISSING. */
+    EXPECT_EQ(HUNMIN_AUTOSWITCH_DATA_MODES_MISSING, hunmin_ctx_autoswitch_data_status(ctx_));
+    write_modes("[\"computer\", \"run");
+    hunmin_ctx *broken = fresh_ctx();
+    ASSERT_NE(broken, nullptr);
+    EXPECT_EQ(HUNMIN_AUTOSWITCH_DATA_MODES_BROKEN, hunmin_ctx_autoswitch_data_status(broken));
+    hunmin_ctx_free(broken);
+    write_modes("[\"computer\", \"running\"]");
+    hunmin_ctx *ready = fresh_ctx();
+    ASSERT_NE(ready, nullptr);
+    EXPECT_EQ(HUNMIN_AUTOSWITCH_DATA_READY, hunmin_ctx_autoswitch_data_status(ready));
+    hunmin_ctx_free(ready);
+
+    /* Recognition missing when modes are ready and a required file is absent. */
+    const auto rules = root_ / "candidate" / "recognize-rules.json";
+    const auto rules_bak = root_ / "candidate" / "recognize-rules.bak";
+    std::error_code ec;
+    std::filesystem::rename(rules, rules_bak, ec);
+    ASSERT_FALSE(ec);
+    hunmin_ctx *missing = fresh_ctx();
+    ASSERT_NE(missing, nullptr);
+    EXPECT_EQ(HUNMIN_AUTOSWITCH_DATA_RECOGNITION_MISSING,
+              hunmin_ctx_autoswitch_data_status(missing));
+    hunmin_ctx_free(missing);
+    std::filesystem::rename(rules_bak, rules, ec);
+    ASSERT_FALSE(ec);
+
+    /* Present but broken recognition -> RECOGNITION_BROKEN. */
+    const auto latin = root_ / "candidate" / "recognize-latin.bin";
+    std::ifstream latin_in(latin, std::ios::binary);
+    std::string orig((std::istreambuf_iterator<char>(latin_in)),
+                     std::istreambuf_iterator<char>());
+    ASSERT_FALSE(orig.empty());
+    {
+        std::ofstream out(latin, std::ios::binary | std::ios::trunc);
+        out << "BROKEN00";
+    }
+    hunmin_ctx *bad = fresh_ctx();
+    ASSERT_NE(bad, nullptr);
+    EXPECT_EQ(HUNMIN_AUTOSWITCH_DATA_RECOGNITION_BROKEN,
+              hunmin_ctx_autoswitch_data_status(bad));
+    hunmin_ctx_free(bad);
+    {
+        std::ofstream out(latin, std::ios::binary | std::ios::trunc);
+        out.write(orig.data(), (std::streamsize)orig.size());
+    }
 }
 
 TEST_F(AutoswitchDataGateTest, EnablingItWhereTheDataIsAbsentIsRefused) {

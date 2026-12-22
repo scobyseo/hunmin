@@ -333,17 +333,20 @@ static char *nf_dup(const char *s) {
     return nf;
 }
 
-int hunmin_suggestion_make_record(const uint8_t key[32],
-                             const hunmin_suggestion_input *in,
-                             hunmin_suggestion_record *out) {
+static int make_record_base(const uint8_t key[32],
+                            const hunmin_suggestion_input *in,
+                            int version, hunmin_suggestion_record *out) {
     if (!key || !in || !out) return -1;
     memset(out, 0, sizeof *out);
-    const uint64_t all_bits = (1ull << HUNMIN_SUGGESTION_FIELD_COUNT) - 1ull;
+    int field_count = version == HUNMIN_SUGGESTION_SCHEMA_VERSION_V2
+                          ? HUNMIN_SUGGESTION_FIELD_COUNT_V2
+                          : HUNMIN_SUGGESTION_FIELD_COUNT;
+    const uint64_t all_bits = (1ull << field_count) - 1ull;
     const uint64_t required = all_bits & ~(SUGGESTION_BIT(SD) | SUGGESTION_BIT(LLAY) |
                                            SUGGESTION_BIT(KH) | SUGGESTION_BIT(PH) |
                                            SUGGESTION_BIT(FH));
     out->present = required;
-    out->v = 1;
+    out->v = (uint16_t)version;
     snprintf(out->crc, sizeof out->crc, "00000000");
     suggestion_key_id_hex(key, out->ki);
     out->seq = in->seq;
@@ -409,7 +412,34 @@ int hunmin_suggestion_make_record(const uint8_t key[32],
     const char *oc = in->oc;
     if (!oc || !*oc) oc = in->shown ? "pending" : "not-shown";
     if (copy_field(out->oc, sizeof out->oc, oc) != 0) return -1;
-    if (suggestion_validate_record(out) != 0) return -1;
+    if (version == HUNMIN_SUGGESTION_SCHEMA_VERSION &&
+        suggestion_validate_record(out) != 0)
+        return -1;
+    return 0;
+}
+
+int hunmin_suggestion_make_record(const uint8_t key[32],
+                             const hunmin_suggestion_input *in,
+                             hunmin_suggestion_record *out) {
+    return make_record_base(key, in, HUNMIN_SUGGESTION_SCHEMA_VERSION, out);
+}
+
+int hunmin_suggestion_make_record_v2(const uint8_t key[32],
+                                     const hunmin_suggestion_input_v2 *in,
+                                     hunmin_suggestion_record_v2 *out) {
+    if (!key || !in || !out) return -1;
+    memset(out, 0, sizeof *out);
+    if (make_record_base(key, &in->v1, HUNMIN_SUGGESTION_SCHEMA_VERSION_V2,
+                         &out->v1) != 0)
+        return -1;
+    if (!in->cl || !in->ck || !in->cv || !in->mc) return -1;
+    if (copy_field(out->cl, sizeof out->cl, in->cl) != 0) return -1;
+    out->co = in->co;
+    if (copy_field(out->ck, sizeof out->ck, in->ck) != 0) return -1;
+    out->cf = in->cf;
+    if (copy_field(out->cv, sizeof out->cv, in->cv) != 0) return -1;
+    if (copy_field(out->mc, sizeof out->mc, in->mc) != 0) return -1;
+    if (suggestion_validate_record_v2(out) != 0) return -1;
     return 0;
 }
 
@@ -417,10 +447,15 @@ static int settle_pending_at(hunmin_suggestion_session *s, int selected_outcome,
                              const char *final_word_utf8, int classify_unselected,
                              uint64_t event_us);
 
-static int write_internal(hunmin_suggestion_session *s, const hunmin_suggestion_input *in,
+static int write_internal(hunmin_suggestion_session *s,
+                          const hunmin_suggestion_input *in1,
+                          const hunmin_suggestion_input_v2 *in2,
                           uint64_t suggestion_us, uint64_t wall_ms,
                           int legacy_fields, uint64_t *out_seq,
                           hunmin_suggestion_write_result *result) {
+    const hunmin_suggestion_input *in = in2 ? &in2->v1 : in1;
+    int version = in2 ? HUNMIN_SUGGESTION_SCHEMA_VERSION_V2
+                      : HUNMIN_SUGGESTION_SCHEMA_VERSION;
     hunmin_suggestion_write_result z = {-1, 0, s ? s->epoch : 0};
     if (result) *result = z;
     if (out_seq) *out_seq = 0;
@@ -498,14 +533,29 @@ static int write_internal(hunmin_suggestion_session *s, const hunmin_suggestion_
     else
         local.dt = 0;
     hunmin_suggestion_record rec;
-    if (hunmin_suggestion_make_record(session_key, &local, &rec) != 0) {
-        rc = -1;
-        goto done;
-    }
+    hunmin_suggestion_record_v2 rec2;
     uint64_t seq = 0;
     uint64_t wall_now = legacy_fields ? local.wt : wall_ms;
-    rc = suggestion_ring_append(&rf, session_key, s->key_id, &h, &primary_pos,
-                           &rec, wall_now, &seq);
+    if (version == HUNMIN_SUGGESTION_SCHEMA_VERSION_V2) {
+        hunmin_suggestion_input_v2 local2 = *in2;
+        local2.v1 = local;
+        if (strcmp(local.oc, "pending") == 0 ||
+            strcmp(local.oc, "not-shown") == 0)
+            local2.mc = "none";
+        if (hunmin_suggestion_make_record_v2(session_key, &local2, &rec2) != 0) {
+            rc = -1;
+            goto done;
+        }
+        rc = suggestion_ring_append_v2(&rf, session_key, s->key_id, &h,
+                                       &primary_pos, &rec2, wall_now, &seq);
+    } else {
+        if (hunmin_suggestion_make_record(session_key, &local, &rec) != 0) {
+            rc = -1;
+            goto done;
+        }
+        rc = suggestion_ring_append(&rf, session_key, s->key_id, &h, &primary_pos,
+                                    &rec, wall_now, &seq);
+    }
     if (rc != 0) goto done;
     if (out_seq) *out_seq = seq;
     if (result) { result->rc = 0; result->seq = seq; result->epoch = s->epoch; }
@@ -537,7 +587,24 @@ done:
 int hunmin_suggestion_write_at(hunmin_suggestion_session *s, const hunmin_suggestion_input *in,
                           uint64_t suggestion_us, uint64_t wall_ms,
                           hunmin_suggestion_write_result *out) {
-    return write_internal(s, in, suggestion_us, wall_ms, 0, NULL, out);
+    return write_internal(s, in, NULL, suggestion_us, wall_ms, 0, NULL, out);
+}
+
+int hunmin_suggestion_write_at_v2(hunmin_suggestion_session *s,
+                                  const hunmin_suggestion_input_v2 *in,
+                                  uint64_t suggestion_us, uint64_t wall_ms,
+                                  hunmin_suggestion_write_result *out) {
+    return write_internal(s, NULL, in, suggestion_us, wall_ms, 0, NULL, out);
+}
+
+int hunmin_suggestion_write_v2(hunmin_suggestion_session *s,
+                               const hunmin_suggestion_input_v2 *in,
+                               uint64_t *out_seq) {
+    if (out_seq) *out_seq = 0;
+    if (!s || !in) return -1;
+    hunmin_suggestion_write_result r;
+    return write_internal(s, NULL, in, in->v1.t * 1000ull, in->v1.wt, 1,
+                          out_seq, &r);
 }
 
 int hunmin_suggestion_write(hunmin_suggestion_session *s, const hunmin_suggestion_input *in,
@@ -546,7 +613,7 @@ int hunmin_suggestion_write(hunmin_suggestion_session *s, const hunmin_suggestio
     if (!s || !in) return -1;
     /* Legacy wrapper: keeps in->t/in->wt and records suggestion_us = t*1000. */
     hunmin_suggestion_write_result r;
-    int rc = write_internal(s, in, in->t * 1000ull, in->wt, 1,
+    int rc = write_internal(s, in, NULL, in->t * 1000ull, in->wt, 1,
                             out_seq, &r);
     return rc;
 }
@@ -588,17 +655,17 @@ int hunmin_suggestion_select_at(hunmin_suggestion_session *s, uint64_t seq,
     if (!have_suggestion) {
         int index = (int)((seq - 1) % SUGGESTION_RING_SLOTS);
         uint8_t slot[SUGGESTION_RING_SLOT_BYTES];
-        hunmin_suggestion_record rec;
+        hunmin_suggestion_record_v2 rec;
         if (suggestion_ring_file_read_at(&rf, 256ull + (uint64_t)index * 1024ull,
                                     slot, sizeof slot) == 0 &&
-            suggestion_ring_slot_decode(slot, index, s->key_id, &rec) == 1)
-            suggestion_us = rec.t * 1000ull;
+            suggestion_ring_slot_decode_any(slot, index, s->key_id, &rec) == 1)
+            suggestion_us = rec.v1.t * 1000ull;
     }
     uint64_t effective_sd = sd_ms;
     if (sd_ms == UINT64_MAX)
         effective_sd = event_us >= suggestion_us ? (event_us - suggestion_us) / 1000ull : 0;
     int stale = 0;
-    rc = suggestion_ring_select(&rf, s->key_id, &h, seq, effective_sd, &stale);
+    rc = suggestion_ring_select_any(&rf, s->key_id, &h, seq, effective_sd, &stale);
     if (rc == 0) {
         uint64_t others[8], dts[8];
         int no = 0;
@@ -617,9 +684,9 @@ int hunmin_suggestion_select_at(hunmin_suggestion_session *s, uint64_t seq,
          * selection (dt = event->selection). */
         for (int i = 0; i < no; i++) {
             int st2 = 0;
-            if (suggestion_ring_settle(&rf, s->key_id, others[i], &h,
+            if (suggestion_ring_settle_any(&rf, s->key_id, others[i], &h,
                                   HUNMIN_SUGGESTION_OUTCOME_NOT_CHOSEN, dts[i],
-                                  UINT64_MAX, NULL, s->key, &st2) == 0)
+                                  UINT64_MAX, NULL, s->key, NULL, &st2) == 0)
                 forget_pending(s, others[i]);
         }
     }
@@ -634,9 +701,19 @@ int hunmin_suggestion_select(hunmin_suggestion_session *s, uint64_t seq, uint64_
     return hunmin_suggestion_select_at(s, seq, sd_ms, hunmin_session_now_us(NULL));
 }
 
-int hunmin_suggestion_settle(hunmin_suggestion_session *s, uint64_t seq, int outcome,
-                        uint64_t dt_ms, uint64_t sd_ms,
-                        const char *final_word_utf8) {
+int hunmin_suggestion_select_at_v2(hunmin_suggestion_session *s, uint64_t seq,
+                                   uint64_t sd_ms, uint64_t event_us) {
+    return hunmin_suggestion_select_at(s, seq, sd_ms, event_us);
+}
+
+int hunmin_suggestion_select_v2(hunmin_suggestion_session *s, uint64_t seq,
+                                uint64_t sd_ms) {
+    return hunmin_suggestion_select_at(s, seq, sd_ms, hunmin_session_now_us(NULL));
+}
+
+static int settle_one_at(hunmin_suggestion_session *s, uint64_t seq, int outcome,
+                         uint64_t dt_ms, uint64_t sd_ms,
+                         const char *final_word_utf8, const char *mc) {
     if (!s) return -1;
     if (!s->enabled || s->secure || s->newer_schema) return 0;
     char dir[2048];
@@ -661,14 +738,26 @@ int hunmin_suggestion_settle(hunmin_suggestion_session *s, uint64_t seq, int out
     rc = suggestion_ring_load(&rf, s->key_id, &h, &primary_pos, &recovered);
     if (rc != 0) goto done;
     int stale = 0;
-    rc = suggestion_ring_settle(&rf, s->key_id, seq, &h, outcome, dt_ms, sd_ms,
-                           final_word_utf8, s->key, &stale);
+    rc = suggestion_ring_settle_any(&rf, s->key_id, seq, &h, outcome, dt_ms, sd_ms,
+                                    final_word_utf8, s->key, mc, &stale);
     if (rc == 0) forget_pending(s, seq);
 done:
     if (key_locked) rw_read_unlock(&s->key_lock);
     suggestion_ring_file_close(&rf);
     suggestion_lock_release(&lock);
     return rc;
+}
+
+int hunmin_suggestion_settle(hunmin_suggestion_session *s, uint64_t seq, int outcome,
+                        uint64_t dt_ms, uint64_t sd_ms,
+                        const char *final_word_utf8) {
+    return settle_one_at(s, seq, outcome, dt_ms, sd_ms, final_word_utf8, NULL);
+}
+
+int hunmin_suggestion_settle_v2(hunmin_suggestion_session *s, uint64_t seq,
+                                int outcome, uint64_t dt_ms, uint64_t sd_ms,
+                                const char *final_word_utf8, const char *mc) {
+    return settle_one_at(s, seq, outcome, dt_ms, sd_ms, final_word_utf8, mc);
 }
 
 static int settle_pending_at(hunmin_suggestion_session *s, int selected_outcome,
@@ -725,12 +814,12 @@ static int settle_pending_at(hunmin_suggestion_session *s, int selected_outcome,
             suggestion_hash_prefix(s->key, nf, fh_prefix);
             int index = (int)((seqs[i] - 1) % SUGGESTION_RING_SLOTS);
             uint8_t slot[SUGGESTION_RING_SLOT_BYTES];
-            hunmin_suggestion_record rec;
+            hunmin_suggestion_record_v2 rec;
             int same = 0;
             if (suggestion_ring_file_read_at(&rf, 256ull + (uint64_t)index * 1024ull,
                                         slot, sizeof slot) == 0 &&
-                suggestion_ring_slot_decode(slot, index, s->key_id, &rec) == 1 &&
-                strcmp(rec.th, fh_prefix) == 0)
+                suggestion_ring_slot_decode_any(slot, index, s->key_id, &rec) == 1 &&
+                strcmp(rec.v1.th, fh_prefix) == 0)
                 same = 1;
             outcome = same ? HUNMIN_SUGGESTION_OUTCOME_DISMISSED
                            : HUNMIN_SUGGESTION_OUTCOME_RETYPED;
@@ -739,8 +828,8 @@ static int settle_pending_at(hunmin_suggestion_session *s, int selected_outcome,
             outcome = HUNMIN_SUGGESTION_OUTCOME_UNKNOWN;
         }
         int st = 0;
-        int rc2 = suggestion_ring_settle(&rf, s->key_id, seqs[i], &h, outcome, dt,
-                                    sd, fw, s->key, &st);
+        int rc2 = suggestion_ring_settle_any(&rf, s->key_id, seqs[i], &h, outcome, dt,
+                                    sd, fw, s->key, NULL, &st);
         if (rc2 == 0 || rc2 == 1) forget_pending(s, seqs[i]);
         if (rc2 < 0) rc = rc2;
     }
@@ -765,9 +854,23 @@ int hunmin_suggestion_session_round_boundary(hunmin_suggestion_session *s,
                                                   hunmin_session_now_us(NULL));
 }
 
-int hunmin_suggestion_session_end_at(hunmin_suggestion_session *s,
-                                const hunmin_suggestion_engine_sink *sink,
-                                uint64_t event_us) {
+int hunmin_suggestion_session_round_boundary_at_v2(hunmin_suggestion_session *s,
+                                                  const char *final_word_utf8,
+                                                  uint64_t event_us) {
+    return hunmin_suggestion_session_round_boundary_at(s, final_word_utf8,
+                                                     event_us);
+}
+
+int hunmin_suggestion_session_round_boundary_v2(hunmin_suggestion_session *s,
+                                                const char *final_word_utf8) {
+    return hunmin_suggestion_session_round_boundary_at(s, final_word_utf8,
+                                                     hunmin_session_now_us(NULL));
+}
+
+static int session_end_impl(hunmin_suggestion_session *s,
+                            const hunmin_suggestion_engine_sink *sink1,
+                            const hunmin_suggestion_engine_sink_v2 *sink2,
+                            uint64_t event_us) {
     if (!s) return -1;
     int rc = 0;
     if (s->enabled && !s->newer_schema) {
@@ -776,8 +879,11 @@ int hunmin_suggestion_session_end_at(hunmin_suggestion_session *s,
         int sr = settle_pending_at(s, HUNMIN_SUGGESTION_OUTCOME_UNKNOWN, NULL, 0,
                                    event_us);
         if (sr < 0) rc = sr;
-        if (sink && sink->ingest_round) {
-            int ir = hunmin_suggestion_ingest(s, sink);
+        if (sink1 && sink1->ingest_round) {
+            int ir = hunmin_suggestion_ingest(s, sink1);
+            if (rc == 0 && ir < 0) rc = ir;
+        } else if (sink2 && (sink2->ingest_round_v2 || sink2->ingest_round)) {
+            int ir = hunmin_suggestion_ingest_v2(s, sink2);
             if (rc == 0 && ir < 0) rc = ir;
         }
         s->secure = was_secure;
@@ -785,9 +891,26 @@ int hunmin_suggestion_session_end_at(hunmin_suggestion_session *s,
     return rc;
 }
 
+int hunmin_suggestion_session_end_at(hunmin_suggestion_session *s,
+                                const hunmin_suggestion_engine_sink *sink,
+                                uint64_t event_us) {
+    return session_end_impl(s, sink, NULL, event_us);
+}
+
 int hunmin_suggestion_session_end(hunmin_suggestion_session *s,
                              const hunmin_suggestion_engine_sink *sink) {
     return hunmin_suggestion_session_end_at(s, sink, hunmin_session_now_us(NULL));
+}
+
+int hunmin_suggestion_session_end_at_v2(
+    hunmin_suggestion_session *s, const hunmin_suggestion_engine_sink_v2 *sink,
+    uint64_t event_us) {
+    return session_end_impl(s, NULL, sink, event_us);
+}
+
+int hunmin_suggestion_session_end_v2(hunmin_suggestion_session *s,
+                                     const hunmin_suggestion_engine_sink_v2 *sink) {
+    return hunmin_suggestion_session_end_at_v2(s, sink, hunmin_session_now_us(NULL));
 }
 
 static int safe_u32_add(uint32_t a, uint32_t b, uint32_t *out) {
@@ -821,23 +944,30 @@ static void zero_list_push(ingest_zero_list *zl, uint64_t seq) {
     if (zl->seqs) zl->seqs[zl->n++] = seq;
 }
 
-static int ingest_begin_once(const hunmin_suggestion_engine_sink *sink,
-                             int *begun) {
+static int ingest_begin_once_any(const hunmin_suggestion_engine_sink *s1,
+                                 const hunmin_suggestion_engine_sink_v2 *s2,
+                                 int *begun) {
     if (*begun) return 0;
-    if (!sink->begin_ingest) {
+    int (*cb)(void *) = s1 ? s1->begin_ingest
+                           : (s2 ? s2->begin_ingest : NULL);
+    void *user = s1 ? s1->user : (s2 ? s2->user : NULL);
+    if (!cb) {
         *begun = 1;
         return 0;
     }
-    int rc = sink->begin_ingest(sink->user);
+    int rc = cb(user);
     if (rc == 0) *begun = 1;
     return rc;
 }
 
-int hunmin_suggestion_ingest(hunmin_suggestion_session *s,
-                        const hunmin_suggestion_engine_sink *sink) {
+static int ingest_impl(hunmin_suggestion_session *s,
+                       const hunmin_suggestion_engine_sink *sink1,
+                       const hunmin_suggestion_engine_sink_v2 *sink2) {
     if (!s) return -1;
     if (!s->enabled || s->secure || s->newer_schema) return 0;
-    if (!sink || !sink->ingest_round) return 0;
+    if (!sink1 && !sink2) return 0;
+    if (sink1 && !sink1->ingest_round) return 0;
+    if (sink2 && !sink2->ingest_round_v2 && !sink2->ingest_round) return 0;
     char dir[2048];
     if (resolve_dir(s, dir, sizeof dir) != 0) return -1;
     /* Ingest never creates key/ring/state when they do not exist. */
@@ -896,8 +1026,18 @@ int hunmin_suggestion_ingest(hunmin_suggestion_session *s,
             rc = -1;
             goto done;
         }
-        hunmin_suggestion_record first;
-        int dec = suggestion_ring_slot_decode(slot, index, s->key_id, &first);
+        hunmin_suggestion_record_v2 first2;
+        int dec = suggestion_ring_slot_decode_any(slot, index, s->key_id, &first2);
+        int version = dec == 1 ? first2.v1.v : 0;
+        /* Old v1 sink cannot represent v2 slots (fail closed as corrupt). */
+        if (dec == 1 && (
+                (sink1 && !sink2 && version != HUNMIN_SUGGESTION_SCHEMA_VERSION) ||
+                (!sink1 && version == HUNMIN_SUGGESTION_SCHEMA_VERSION_V2 &&
+                 !sink2->ingest_round_v2) ||
+                (!sink1 && version == HUNMIN_SUGGESTION_SCHEMA_VERSION &&
+                 !sink2->ingest_round)))
+            dec = -1;
+        const hunmin_suggestion_record *first = &first2.v1;
         if (dec != 1) {
             /* Missing/torn/wrong-key/wrong-index/unused slot at cursor. */
             add_corrupt++;
@@ -909,10 +1049,10 @@ int hunmin_suggestion_ingest(hunmin_suggestion_session *s,
         /* Standalone not-shown row (own sid, rk=0, on=1): drop without sink;
          * expired counts expired, otherwise no counter. Any other not-shown
          * row sharing a shown round is malformed. */
-        if (first.oc[0] == 'n' && strcmp(first.oc, "not-shown") == 0) {
-            if (first.shown == 0 && first.rk == 0 && first.on == 1) {
-                uint64_t age = effective_now >= first.wt
-                                   ? effective_now - first.wt : 0;
+        if (first->oc[0] == 'n' && strcmp(first->oc, "not-shown") == 0) {
+            if (first->shown == 0 && first->rk == 0 && first->on == 1) {
+                uint64_t age = effective_now >= first->wt
+                                   ? effective_now - first->wt : 0;
                 if (age > SUGGESTION_RING_MAX_AGE_MS) add_expired++;
                 zero_list_push(&zero, cursor);
                 last_processed = cursor;
@@ -925,7 +1065,7 @@ int hunmin_suggestion_ingest(hunmin_suggestion_session *s,
             cursor++;
             continue;
         }
-        if (first.rk != 0) {
+        if (first->rk != 0) {
             /* Remaining members of a round whose oldest member was
              * overwritten: zero contiguous same-sid members, count corrupt
              * once per remaining record. Head overflow already counted. */
@@ -940,27 +1080,26 @@ int hunmin_suggestion_ingest(hunmin_suggestion_session *s,
                                                  256ull + (uint64_t)i2 * 1024ull,
                                                  sl2, sizeof sl2) != 0)
                     break;
-                hunmin_suggestion_record m2;
-                if (suggestion_ring_slot_decode(sl2, i2, s->key_id, &m2) != 1)
+                hunmin_suggestion_record_v2 m2;
+                if (suggestion_ring_slot_decode_any(sl2, i2, s->key_id, &m2) != 1)
                     break;
-                if (m2.sid != first.sid) break;
+                if (m2.v1.sid != first->sid || m2.v1.v != version) break;
                 add_corrupt++;
                 zero_list_push(&zero, scan);
                 end = scan;
-                if ((int)m2.rk + 1 >= m2.on) break;
+                if ((int)m2.v1.rk + 1 >= m2.v1.on) break;
                 scan++;
             }
             last_processed = end;
             cursor = end + 1;
             continue;
         }
-        hunmin_suggestion_record members[8];
+        hunmin_suggestion_record_v2 members[8];
         uint64_t member_seqs[8];
         int count = 0;
-        uint64_t round_sid = first.sid;
-        int wanted_on = first.on;
+        uint64_t round_sid = first->sid;
+        int wanted_on = first->on;
         if (wanted_on < 1 || wanted_on > 8) wanted_on = 1;
-        int scan = 0;
         uint64_t sc = cursor;
         while (sc <= h.write_seq && count < wanted_on) {
             int idx2 = (int)((sc - 1) % SUGGESTION_RING_SLOTS);
@@ -970,32 +1109,29 @@ int hunmin_suggestion_ingest(hunmin_suggestion_session *s,
                 rc = -1;
                 goto done;
             }
-            hunmin_suggestion_record m;
-            if (suggestion_ring_slot_decode(sl2, idx2, s->key_id, &m) != 1)
+            hunmin_suggestion_record_v2 m;
+            if (suggestion_ring_slot_decode_any(sl2, idx2, s->key_id, &m) != 1)
                 break;
-            if (m.sid != round_sid) break;
-            if (count > 0 && m.rk != count) break;
-            if (m.on != wanted_on) break;
-            if (m.shown == 0 || strcmp(m.oc, "not-shown") == 0) break;
+            if (m.v1.v != version) break;
+            if (m.v1.sid != round_sid) break;
+            if (count > 0 && m.v1.rk != count) break;
+            if (m.v1.on != wanted_on) break;
+            if (m.v1.shown == 0 || strcmp(m.v1.oc, "not-shown") == 0) break;
             members[count] = m;
             member_seqs[count] = sc;
             count++;
             sc++;
-            (void)scan;
         }
         int any_expired = 0;
         for (int i = 0; i < count; i++) {
-            uint64_t age = effective_now >= members[i].wt
-                               ? effective_now - members[i].wt : 0;
+            uint64_t age = effective_now >= members[i].v1.wt
+                               ? effective_now - members[i].v1.wt : 0;
             if (age > SUGGESTION_RING_MAX_AGE_MS) any_expired = 1;
         }
         if (count < wanted_on) {
-            /* Partial round: never waits for pending. Present expired members
-             * count expired, remaining present count corrupt; advance past
-             * present (missing seq slots count corrupt when reached). */
             for (int i = 0; i < count; i++) {
-                uint64_t age = effective_now >= members[i].wt
-                                   ? effective_now - members[i].wt : 0;
+                uint64_t age = effective_now >= members[i].v1.wt
+                                   ? effective_now - members[i].v1.wt : 0;
                 if (age > SUGGESTION_RING_MAX_AGE_MS) add_expired++;
                 else add_corrupt++;
                 zero_list_push(&zero, member_seqs[i]);
@@ -1005,7 +1141,6 @@ int hunmin_suggestion_ingest(hunmin_suggestion_session *s,
             continue;
         }
         if (any_expired) {
-            /* Expiry is checked before pending: drop the entire round. */
             for (int i = 0; i < count; i++) zero_list_push(&zero, member_seqs[i]);
             add_expired += (uint32_t)wanted_on;
             last_processed = member_seqs[count - 1];
@@ -1014,15 +1149,22 @@ int hunmin_suggestion_ingest(hunmin_suggestion_session *s,
         }
         int any_pending = 0;
         for (int i = 0; i < count; i++)
-            if (strcmp(members[i].oc, "pending") == 0) any_pending = 1;
+            if (strcmp(members[i].v1.oc, "pending") == 0) any_pending = 1;
         if (any_pending) {
-            /* Fresh pending stops the walk before the round's first seq. */
             break;
         }
-        int brc = ingest_begin_once(sink, &begun);
+        int brc = ingest_begin_once_any(sink1, sink2, &begun);
         if (brc == 2) { disable_newer = 1; rc = 2; goto done; }
         if (brc != 0) { rc = brc < 0 ? brc : -1; goto done; }
-        int sr = sink->ingest_round(sink->user, members, count);
+        int sr = 0;
+        if (version == HUNMIN_SUGGESTION_SCHEMA_VERSION_V2) {
+            sr = sink2->ingest_round_v2(sink2->user, members, count);
+        } else {
+            hunmin_suggestion_record v1members[8];
+            for (int i = 0; i < count; i++) v1members[i] = members[i].v1;
+            if (sink1) sr = sink1->ingest_round(sink1->user, v1members, count);
+            else sr = sink2->ingest_round(sink2->user, v1members, count);
+        }
         if (sr == 0) {
             accepted++;
             for (int i = 0; i < count; i++)
@@ -1032,7 +1174,6 @@ int hunmin_suggestion_ingest(hunmin_suggestion_session *s,
             continue;
         }
         if (sr == 1) {
-            /* Permanent invalid round: drop it, zero all members, continue. */
             add_corrupt += (uint32_t)wanted_on;
             for (int i = 0; i < count; i++)
                 zero_list_push(&zero, member_seqs[i]);
@@ -1045,13 +1186,18 @@ int hunmin_suggestion_ingest(hunmin_suggestion_session *s,
         goto done;
     }
 
-    if (accepted > 0 && sink->finish_ingest) {
-        int fr = sink->finish_ingest(sink->user);
+    int (*finish_cb)(void *) = sink1 ? sink1->finish_ingest
+                                     : (sink2 ? sink2->finish_ingest : NULL);
+    int (*flush_cb)(void *) = sink1 ? sink1->flush_state
+                                    : (sink2 ? sink2->flush_state : NULL);
+    void *cb_user = sink1 ? sink1->user : (sink2 ? sink2->user : NULL);
+    if (accepted > 0 && finish_cb) {
+        int fr = finish_cb(cb_user);
         if (fr == 2) { disable_newer = 1; rc = 2; goto done; }
         if (fr != 0) { rc = fr < 0 ? fr : -1; goto done; }
     }
-    if (accepted == 0 && sink->flush_state) {
-        int fr = sink->flush_state(sink->user);
+    if (accepted == 0 && flush_cb) {
+        int fr = flush_cb(cb_user);
         if (fr == 2) { disable_newer = 1; rc = 2; goto done; }
         if (fr != 0) { rc = fr < 0 ? fr : -1; goto done; }
     }
@@ -1069,8 +1215,6 @@ int hunmin_suggestion_ingest(hunmin_suggestion_session *s,
         header_changed = 1;
     }
     if (header_changed) {
-        /* Header advance is the ring commit point; zero processed slots after
-         * the durable header write (best effort). */
         int new_pos = (primary_pos < 0) ? 0 : (primary_pos == 0 ? 1 : 0);
         h.generation++;
         if (h.generation == 0) h.generation = 1;
@@ -1092,6 +1236,16 @@ done:
     suggestion_ring_file_close(&rf);
     suggestion_lock_release(&lock);
     return rc;
+}
+
+int hunmin_suggestion_ingest(hunmin_suggestion_session *s,
+                        const hunmin_suggestion_engine_sink *sink) {
+    return ingest_impl(s, sink, NULL);
+}
+
+int hunmin_suggestion_ingest_v2(hunmin_suggestion_session *s,
+                                const hunmin_suggestion_engine_sink_v2 *sink) {
+    return ingest_impl(s, NULL, sink);
 }
 
 int hunmin_suggestion_session_key_load_existing(hunmin_suggestion_session *s) {
@@ -1154,9 +1308,33 @@ int hunmin_suggestion_flush_state(hunmin_suggestion_session *s,
     return rc;
 }
 
-int hunmin_suggestion_session_enter_secure_at(hunmin_suggestion_session *s,
-                                         const hunmin_suggestion_engine_sink *sink,
-                                         uint64_t event_us) {
+int hunmin_suggestion_flush_state_v2(hunmin_suggestion_session *s,
+                                     const hunmin_suggestion_engine_sink_v2 *sink) {
+    if (!s || !sink || !sink->flush_state) return 0;
+    if (!s->enabled || s->secure || s->newer_schema) return 0;
+    char dir[2048];
+    if (resolve_dir(s, dir, sizeof dir) != 0) return -1;
+    char path[2048];
+    int n = snprintf(path, sizeof path, "%s/%s", dir,
+                     HUNMIN_SUGGESTION_KEY_FILE);
+    if (n <= 0 || (size_t)n >= sizeof path) return 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    fclose(f);
+    hunmin_suggestion_lock lock;
+    if (suggestion_lock_acquire(dir, 1, s->lock_timeout_ms, &lock) != 0)
+        return -1;
+    int rc = 0;
+    if (session_key_load_existing_locked(s, dir) != 1) rc = 0;
+    else rc = sink->flush_state(sink->user);
+    suggestion_lock_release(&lock);
+    return rc;
+}
+
+static int enter_secure_impl(hunmin_suggestion_session *s,
+                             const hunmin_suggestion_engine_sink *sink1,
+                             const hunmin_suggestion_engine_sink_v2 *sink2,
+                             uint64_t event_us) {
     if (!s) return -1;
     if (!s->enabled) {
         s->secure = 1;
@@ -1169,19 +1347,40 @@ int hunmin_suggestion_session_enter_secure_at(hunmin_suggestion_session *s,
     /* Trigger (6): secure-field entry settles pending, then ingests/flushes
      * earlier settled rounds and live keys once whenever a consumer is
      * supplied, then suppresses. */
-    if (sink && sink->ingest_round) {
-        hunmin_suggestion_ingest(s, sink);
-        hunmin_suggestion_flush_state(s, sink);
+    if (sink1 && sink1->ingest_round) {
+        hunmin_suggestion_ingest(s, sink1);
+        hunmin_suggestion_flush_state(s, sink1);
+    } else if (sink2 && (sink2->ingest_round_v2 || sink2->ingest_round)) {
+        hunmin_suggestion_ingest_v2(s, sink2);
+        hunmin_suggestion_flush_state_v2(s, sink2);
     }
     s->secure = 1;
     (void)was_secure;
     return sr < 0 ? sr : 0;
 }
 
+int hunmin_suggestion_session_enter_secure_at(hunmin_suggestion_session *s,
+                                         const hunmin_suggestion_engine_sink *sink,
+                                         uint64_t event_us) {
+    return enter_secure_impl(s, sink, NULL, event_us);
+}
+
 int hunmin_suggestion_session_enter_secure(hunmin_suggestion_session *s,
                                       const hunmin_suggestion_engine_sink *sink) {
     return hunmin_suggestion_session_enter_secure_at(s, sink,
                                                 hunmin_session_now_us(NULL));
+}
+
+int hunmin_suggestion_session_enter_secure_at_v2(
+    hunmin_suggestion_session *s, const hunmin_suggestion_engine_sink_v2 *sink,
+    uint64_t event_us) {
+    return enter_secure_impl(s, NULL, sink, event_us);
+}
+
+int hunmin_suggestion_session_enter_secure_v2(
+    hunmin_suggestion_session *s, const hunmin_suggestion_engine_sink_v2 *sink) {
+    return hunmin_suggestion_session_enter_secure_at_v2(
+        s, sink, hunmin_session_now_us(NULL));
 }
 
 void hunmin_suggestion_session_leave_secure(hunmin_suggestion_session *s) {
@@ -1220,6 +1419,17 @@ void hunmin_suggestion_session_set_enabled(hunmin_suggestion_session *s, int ena
                                               hunmin_session_now_us(NULL));
 }
 
+int hunmin_suggestion_session_set_enabled_at_v2(hunmin_suggestion_session *s,
+                                                int enabled, uint64_t event_us) {
+    return hunmin_suggestion_session_set_enabled_at(s, enabled, event_us);
+}
+
+int hunmin_suggestion_session_set_enabled_v2(hunmin_suggestion_session *s,
+                                             int enabled) {
+    return hunmin_suggestion_session_set_enabled_at(s, enabled,
+                                                    hunmin_session_now_us(NULL));
+}
+
 int hunmin_suggestion_session_reset_at(hunmin_suggestion_session *s, uint64_t event_us) {
     (void)event_us;
     if (!s) return -1;
@@ -1244,6 +1454,15 @@ int hunmin_suggestion_session_reset_at(hunmin_suggestion_session *s, uint64_t ev
 }
 
 int hunmin_suggestion_session_reset(hunmin_suggestion_session *s) {
+    return hunmin_suggestion_session_reset_at(s, hunmin_session_now_us(NULL));
+}
+
+int hunmin_suggestion_session_reset_at_v2(hunmin_suggestion_session *s,
+                                          uint64_t event_us) {
+    return hunmin_suggestion_session_reset_at(s, event_us);
+}
+
+int hunmin_suggestion_session_reset_v2(hunmin_suggestion_session *s) {
     return hunmin_suggestion_session_reset_at(s, hunmin_session_now_us(NULL));
 }
 

@@ -1,11 +1,11 @@
 {
- "what": "FE24 shared candidate-model lexicon, per-layout key indexes, error models and ranking profiles",
+ "what": "FE24 shared candidate-model lexicon, per-layout key indexes, error models, ranking profiles and shared recognition data (#482)",
  "generator": "tools/build-candidate-lexicon.py",
  "model_version": "fixture/1",
  "source": {
   "inputs": [
    {
-    "path": "libhunmin/tests/fixtures/candidate/source/sentences.jsonl",
+    "source": "fixture-sentences",
     "sha256": "f4158affb0c6285597e9cdb50e49365c0325322f028e245152336a8d34ba8557",
     "format": "jsonl sentences"
    }
@@ -17,14 +17,56 @@
   },
   "public_data_only": true,
   "personal_text_read": false,
-  "source_note": "synthetic fixture sentences"
+  "source_note": "synthetic fixture sentences; excluded sources: AI Hub 119 mixed-English list, man-pages 6.20, Stack Exchange sample, KLDP, package metadata, OpenJDK, Wikimedia edit histories",
+  "exclusions": [
+   "AI Hub 119 mixed-English list: excluded from the first recognize-latin.bin (not needed for command vocabulary; attributable under the AI Hub ruling if added later)",
+   "man-pages 6.20: excluded (mixed per-page terms, not audited per token)",
+   "Stack Exchange sample: excluded (CC BY-SA 4.0 mixed vintage; not needed for command vocabulary)",
+   "KLDP: excluded (no reuse permission found)",
+   "package metadata (PyPI/npm/crates): excluded (no bulk-dataset licence)",
+   "OpenJDK: excluded (GPL-2.0)",
+   "Wikimedia edit histories: excluded (inventoried, not used)"
+  ]
  },
  "method": {
   "key_sequences": "tools/jamo-keytable.py slot table probed from layout data and hunmin-sim; canonical token bytes (base id + 0x80 shift) with deterministic preference; every sequence replay-verified with hunmin-sim --batch",
   "context": "M1 word bigram/trigram counts over consecutive Hangul word runs of the sentence input (absolute discounting D=0.75 at runtime)",
   "error_model": "explicit symmetric key-pair rows derived from the surface geometry; rare keys = lowest ceil(25%) by training-split key frequency; boundary shapes evaluation-only live:false",
-  "ranking": "profiles keyed by (surface, layout, kind); initial weights from DESIGN-CANDIDATE-MODEL.md §6.1",
-  "deterministic": true
+  "ranking": "profiles keyed by (surface, layout, kind); initial weights from DESIGN-CANDIDATE-MODEL.md §6.1; layouts without a measured seed record seed_provenance",
+  "deterministic": true,
+  "recognition": {
+   "rules": "recognize-rules.json schema hunmin.candidate-recognize-rules/1",
+   "derived": "bounded high-frequency stem+ending/particle forms (global ids after base lexicon) selected by data caps and replay-verified in keys-<layout>.bin HMKEY002",
+   "provenance": "logical source ids + SHA-256 only; no machine-local paths; raw inputs stay outside the repository",
+   "files": {
+    "recognize-rules.json": {
+     "schema": "hunmin.candidate-recognize-rules/1",
+     "version": 1,
+     "model_version": "fixture/1"
+    },
+    "recognize-latin.bin": {
+     "schema": "HMLAT001",
+     "version": 1,
+     "model_version": "fixture/1"
+    },
+    "recognize-ko.bin": {
+     "schema": "HMRKO001",
+     "version": 1,
+     "model_version": "fixture/1"
+    },
+    "derived-ko.bin": {
+     "schema": "HMRDK001",
+     "version": 1,
+     "model_version": "fixture/1"
+    }
+   }
+  },
+  "correction_seed_provenance": {
+   "sebeolsik-final": {
+    "status": "builder-default",
+    "note": "no measured Round-4 seed for this layout"
+   }
+  }
  },
  "counts": {
   "words": 13,
@@ -61,6 +103,18 @@
     "alphabet": 11,
     "rare_keys": 3
    }
+  },
+  "recognition": {
+   "latin_entries": 0,
+   "ko_forms": 0,
+   "ko_endings": 0,
+   "derived_forms": 0,
+   "base_words": 13,
+   "rejected": {
+    "krdict": 0,
+    "latin": 0
+   },
+   "derived_rejected": 0
   }
  },
  "licence": {
@@ -80,8 +134,13 @@
  "artifacts": [
   {
    "name": "LICENSE.md",
-   "bytes": 1136,
-   "sha256": "3873781f003be6ce47426d456328f041c74e70442e9fbb1019f598a24043986a"
+   "bytes": 1697,
+   "sha256": "589303956a2668e380f1de39a25c28b855a2901bce83bf006f1e9bef8c1b7e54"
+  },
+  {
+   "name": "derived-ko.bin",
+   "bytes": 95,
+   "sha256": "bca35c7cfb734316ed192e742ca0743c6eac5f66cf6bd7018fe5ed229454d0c4"
   },
   {
    "name": "error-onscreen-dubeolsik.json",
@@ -100,18 +159,18 @@
   },
   {
    "name": "keys-dubeolsik.bin",
-   "bytes": 379,
-   "sha256": "59f2f1e652f8bcf6b02f24268cb27d606a19bc9e119e9782c61edfa21bc5297b"
+   "bytes": 383,
+   "sha256": "8b5fb02562666f0933f602c6f319a358af234cdff5a9192915e57680f7df1874"
   },
   {
    "name": "keys-sebeolsik-final.bin",
-   "bytes": 353,
-   "sha256": "a42edc36cd9cb733ca169aea23cfd3ac03056754f5dfbfbe1f22d2e723743ff3"
+   "bytes": 357,
+   "sha256": "df2b3127346236b3e1d594a6514e5c320a5c1446a7ce6596e075c834db7c729f"
   },
   {
    "name": "keys-sin3-p2-basic.bin",
-   "bytes": 378,
-   "sha256": "037d7f2b886afc657c376b4c49c14febaec114c8ee06d84c1fb23c5e11d95dd4"
+   "bytes": 382,
+   "sha256": "c15594489c55e4810a9f85a6dac2a7b81930d5747a52c005326853ae7c8055c5"
   },
   {
    "name": "lexicon.bin",
@@ -120,8 +179,23 @@
   },
   {
    "name": "ranking.json",
-   "bytes": 3689,
-   "sha256": "4954761b773c33a40e55f0d6e949d45a4f51744fe8953c5b0580e2d0980ec1f2"
+   "bytes": 10157,
+   "sha256": "0fbaf7bd2e6558b5802cf63d84e8a0cdbc02a67f75f60ae0f31233677e47ce6f"
+  },
+  {
+   "name": "recognize-ko.bin",
+   "bytes": 24,
+   "sha256": "91419613060891bac3d3aca691a8da4c76601c67d26c56177df6baf02c1ec4e4"
+  },
+  {
+   "name": "recognize-latin.bin",
+   "bytes": 20,
+   "sha256": "0500d09697b9839d47786d57d1c11dea156d6c155191b3ea845b4d390655f844"
+  },
+  {
+   "name": "recognize-rules.json",
+   "bytes": 2679,
+   "sha256": "f4803dfe9e97f2fdfd3aece6da55ab4912885893359208323ffcdd011dd6d671"
   }
  ],
  "does_not_represent": [
@@ -129,6 +203,8 @@
   "the maintainer's personal vocabulary or typing-error rates",
   "device latency or memory ([device] pending, #463/#464)",
   "a complete shipped lexicon when built from a fixture or subset",
-  "English completion"
+  "a complete manual morphological analyser: Korean ending/particle recognition is bounded data-driven composition",
+  "the full external corpora: only derived counts/forms are committed",
+  "device latency or memory ([device] pending, #482)"
  ]
 }

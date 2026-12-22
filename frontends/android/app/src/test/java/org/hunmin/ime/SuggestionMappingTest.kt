@@ -25,9 +25,12 @@ class SuggestionMappingTest {
         freq: Double = 0.25, recent: Double = 0.0, context: Double = -0.5,
         editCost: Double = 1.25, dist0: Double = 0.0,
         engineIndex: Int = rank,
+        language: String = "hangul", sourceKind: String = "lexicon",
+        confidencePct: Int? = null,
     ) = CandidateOfferEntry(
         rank, engineIndex, text, kind, cause, firstError, guard, listGuard,
         typedKeys, score, freq, recent, context, editCost, dist0,
+        language = language, sourceKind = sourceKind, confidencePct = confidencePct,
     )
 
     private fun round(
@@ -35,9 +38,13 @@ class SuggestionMappingTest {
         mv: String = "fixture/1",
         typedWord: String = "가나",
         latUs: ULong = 850u,
+        mode: String = "hangul",
+        layout: String = "dubeolsik",
+        latinLayout: String = "us-qwerty",
     ) = CandidateOfferRound(
         sid = 7uL, modelVersion = mv, typedWord = typedWord, prevWord = null,
         latUs = latUs, entries = entries, shownCount = entries.size.coerceIn(1, 8),
+        layout = layout, latinLayout = latinLayout, mode = mode,
     )
 
     private fun renderable(input: SuggestionInput): SuggestionRecord {
@@ -83,6 +90,17 @@ class SuggestionMappingTest {
         assertNull(a.keyLayout)
         assertEquals(0, a.keyCode)
         assertNull(a.prevWord)
+        // #482 v2 appended fields
+        assertEquals(2, a.v)
+        assertEquals("hangul", a.cl)
+        assertEquals(0, a.co)
+        assertEquals("lexicon", a.ck)
+        assertEquals(50, a.cf)
+        assertEquals(CandidateConfidence.FORMULA, a.cv)
+        assertEquals("none", a.mc)
+        assertEquals("hangul", a.mode)
+        assertEquals("dubeolsik", a.lay)
+        assertEquals("us-qwerty", a.llay)
         renderable(a)
         // second row list-only guard mapping
         assertEquals(0x0001, out.inputs[1].gm)
@@ -241,6 +259,142 @@ class SuggestionMappingTest {
         mr = 4294967295u, kr = 4294967295u, rk = 0, on = 1, sid = sid,
         shown = 1, suggestedWord = "가나", typedWord = "가나",
     )
+
+    @Test
+    fun latinLayerRoundMapsModeLayoutClCoCfAndTypoMetadata() {
+        val out = SuggestionMapping.mapRound(round(
+            listOf(
+                entry(rank = 0, text = "opencode", kind = "completion",
+                    language = "latin", sourceKind = "compound", typedKeys = 7,
+                    score = -1.0, confidencePct = 80),
+                entry(rank = 1, text = "hello", kind = "correction",
+                    cause = "omission", firstError = 3, typedKeys = 4,
+                    language = "latin", sourceKind = "dictionary",
+                    score = -2.0, confidencePct = 20),
+            ),
+            mode = "latin", layout = "dubeolsik", latinLayout = "us-qwerty",
+            typedWord = "helo",
+        ))
+        assertEquals(2, out.inputs.size)
+        val comp = out.inputs[0]
+        assertEquals("latin", comp.mode)
+        assertEquals("dubeolsik", comp.lay)
+        assertEquals("us-qwerty", comp.llay)
+        assertEquals(2, comp.v)
+        assertEquals("latin", comp.cl); assertEquals(0, comp.co)
+        assertEquals("compound", comp.ck); assertEquals(80, comp.cf)
+        assertEquals(CandidateConfidence.FORMULA, comp.cv); assertEquals("none", comp.mc)
+        // Latin/non-lexicon sources never set the Korean M1 context bit/cx
+        assertEquals(0x0009, comp.fm)
+        assertEquals(0, comp.cx)
+        assertEquals("completion", comp.ok); assertEquals("none", comp.cause)
+        assertEquals("none", comp.eu); assertEquals(255, comp.ei)
+        assertEquals("none", comp.ep); assertEquals(0, comp.ew); assertEquals(0, comp.ed)
+        renderable(comp)
+        val typo = out.inputs[1]
+        assertEquals("latin", typo.cl); assertEquals(0, typo.co)
+        assertEquals("dictionary", typo.ck); assertEquals(20, typo.cf)
+        assertEquals(0x0009, typo.fm); assertEquals(0, typo.cx)
+        assertEquals("typo", typo.ok); assertEquals("omission", typo.cause)
+        assertEquals("key", typo.eu); assertEquals(3, typo.ei)
+        assertEquals("late", typo.ep); assertEquals(4, typo.ew); assertEquals(1, typo.ed)
+        renderable(typo)
+
+        // Opposite Korean row in the Latin layer: cl=hangul, co=1.
+        val opp = SuggestionMapping.mapRound(round(
+            listOf(entry(rank = 0, text = "안녕", kind = "completion",
+                language = "hangul", sourceKind = "lexicon", confidencePct = 100)),
+            mode = "latin", layout = "dubeolsik", latinLayout = "us-qwerty",
+            typedWord = "dkssud",
+        ))
+        assertEquals(1, opp.inputs.size)
+        val ko = opp.inputs[0]
+        assertEquals("latin", ko.mode); assertEquals("dubeolsik", ko.lay)
+        assertEquals("us-qwerty", ko.llay)
+        assertEquals("hangul", ko.cl); assertEquals(1, ko.co)
+        assertEquals("lexicon", ko.ck); assertEquals(100, ko.cf)
+        // Opposite Korean lexicon keeps the context bit (ck=lexicon)
+        assertEquals(0x000D, ko.fm)
+        renderable(ko)
+    }
+
+    @Test
+    fun latinNonLexiconSourcesClearContextBitEvenWhenContextIsFinite() {
+        val out = SuggestionMapping.mapRound(round(
+            listOf(
+                entry(rank = 0, text = "hello", language = "latin",
+                    sourceKind = "dictionary", context = 0.0, confidencePct = 100),
+                entry(rank = 1, text = "help", language = "latin",
+                    sourceKind = "user", context = -0.5, confidencePct = 0),
+            ),
+            mode = "latin", layout = "dubeolsik", latinLayout = "us-qwerty",
+            typedWord = "hel",
+        ))
+        assertEquals(2, out.inputs.size)
+        for (inp in out.inputs) {
+            assertEquals(0x0009, inp.fm)
+            assertEquals(0, inp.cx)
+            renderable(inp)
+        }
+        // A Hangul user entry is also non-lexicon/ending: context bit clear.
+        val hangulUser = SuggestionMapping.mapRound(round(
+            listOf(entry(rank = 0, text = "사용자", language = "hangul",
+                sourceKind = "user", context = -0.5, confidencePct = 100)),
+            mode = "hangul", typedWord = "사용자",
+        ))
+        assertEquals(1, hangulUser.inputs.size)
+        assertEquals(0x0009, hangulUser.inputs[0].fm)
+        assertEquals(0, hangulUser.inputs[0].cx)
+        renderable(hangulUser.inputs[0])
+    }
+
+    @Test
+    fun latinOppositeSelectionSettlesKeptWithModeChangeAndLatinLayout() {
+        TraceSession.begin()
+        val dir = File(System.getProperty("java.io.tmpdir"), "mapping-latin-v2-${System.nanoTime()}")
+        try {
+            val manual = ManualExecutor()
+            val w = SuggestionRecordWriter(dir, true)
+            val q = SuggestionCommandQueue(w, manual)
+            val input = SuggestionMapping.mapRound(round(
+                listOf(entry(rank = 0, text = "안녕", kind = "completion",
+                    language = "hangul", sourceKind = "lexicon", confidencePct = 100)),
+                mode = "latin", layout = "dubeolsik", latinLayout = "us-qwerty",
+                typedWord = "dkssud",
+            )).inputs.single()
+            val h = q.suggestionRound(1uL, 1_000_000uL, 1_797_768_000_000uL, listOf(input))
+            assertNotNull(h)
+            assertTrue(q.tap(h!!, 0, 1_050_000uL))
+            manual.drain()
+            val kept = w.readSlotForTest(h.seqs[0].toULong())
+            assertNotNull(kept)
+            assertEquals("kept", kept!!.oc)
+            assertEquals("latin", kept.mode)
+            assertEquals("dubeolsik", kept.lay)
+            assertEquals("us-qwerty", kept.llay)
+            assertEquals("hangul", kept.cl)
+            assertEquals(1, kept.co)
+            assertEquals("lexicon", kept.ck)
+            assertEquals(100, kept.cf)
+            assertEquals(CandidateConfidence.FORMULA, kept.cv)
+            assertEquals("hangul", kept.mc)
+            // With no mode record change, kept mc is none.
+            val dom = SuggestionMapping.mapRound(round(
+                listOf(entry(rank = 0, text = "가나", kind = "completion",
+                    language = "hangul", sourceKind = "lexicon", confidencePct = 100)),
+                mode = "hangul", typedWord = "가나",
+            )).inputs.single()
+            val h2 = q.suggestionRound(2uL, 2_000_000uL, 1_797_768_000_000uL, listOf(dom))
+            assertNotNull(h2)
+            assertTrue(q.tap(h2!!, 0, 2_050_000uL))
+            manual.drain()
+            val kept2 = w.readSlotForTest(h2.seqs[0].toULong())!!
+            assertEquals("none", kept2.mc)
+        } finally {
+            dir.deleteRecursively()
+            TraceSession.end()
+        }
+    }
 
     @Test
     fun queueTapSettlesKeptWithSameTapUsAndModeSwitchFinishInput() {

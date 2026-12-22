@@ -245,11 +245,14 @@ degrades loudly, and the word-set test asserts the runtime half:
 a schema-violating file loads `1`, keeps its good words, and names the bad ones.
 
 **The user dictionary is not in this directory.** It is a plain text file the
-person owns — one word per line, `#` starts a comment, blank lines and a UTF-8
-BOM tolerated — passed at runtime to
+person owns — one entry per line, `#` starts a comment, blank lines and a UTF-8
+BOM tolerated, format/caps and extension to Hangul/Latin/command forms in
+§Shared recognition data below — passed at runtime to
 `hunmin_buffered_preedit_load_user_words`. The engine merges it with the shipped
-list at lookup time and never writes back, so a frontend's own store remains the
-persistence for words added through `hunmin_buffered_preedit_add_user_word`.
+list at lookup time and never writes back; `hunmin_buffered_preedit_add_user_word`
+is an in-memory load for the current session, and the initial #482 scope wires
+only the read-only platform-path load (a user-visible add/edit/learn action is
+not provided yet).
 
 ## Candidate model data (`data/candidate/`, FE24)
 
@@ -296,6 +299,131 @@ hand-written jamo→key map exists.
 The data doctor validates the candidate directory mechanically without scoring
 or full replay (`check_candidate`); `docs/REQ-MAP.md` FE24 records the
 implementation and verification pointers.
+
+## Shared recognition data (2026-12-21, issue #482)
+
+The shared word-recognition model behind ReqMode8's two reading validities and
+FE24's candidate model extends the candidate data contract below. The English
+dictionary remains the separate `libhunmin/data/modes/` artefact (hunspell
+`en_US`; SCOWL/BSD terms in its `LICENSE.md`/`meta.json`, B3 distribution); the
+new recognition sources live in the isolated `libhunmin/data/candidate/`
+directory with its own `LICENSE.md` and `meta.json` (FE14). AI Hub-derived data
+follows the maintainer ruling of 2026-12-21: derived counts/forms may be
+committed and packaged with source attribution, raw originals are not
+redistributed, committed or packaged. Any CC-BY-SA-derived table (for example
+from `libhunmin/data/krdict/`) stays attributed and isolated with its
+ShareAlike terms recorded; no raw corpora, sentences, per-source token lists or
+personal text belong in the directory.
+
+**Admissible sources and exclusions for the first recognition artefact.**
+Every source used is recorded with a logical source identifier and its input
+SHA-256 in `meta.json` and attributed with its terms in `LICENSE.md`; raw
+inputs stay outside the repository and packages.
+
+- Korean: the existing committed candidate lexicon (sources and terms in
+  `docs/IMPLEMENTATION-456.md` / `meta.json`); `kfreq-particles` and
+  `kfreq-endings` forms (National Institute of Korean Language, 국립국어원,
+  2003 usage-frequency survey, KOGL Type 1 attribution); and stem-class /
+  part-of-speech data derived from the public `krdict` dump of the National
+  Institute of Korean Language Korean Basic Dictionary (CC-BY-SA 2.0 KR), with
+  attribution and ShareAlike terms recorded in the candidate artifact's
+  `LICENSE.md`/`meta.json`. Krdict-derived Hangul word forms and their classes
+  are part of `recognize-ko.bin`; no krdict XML or raw dictionary dump is
+  committed.
+- Latin command vocabulary and Latin source counts: tldr-pages content
+  (CC-BY 4.0, scripts MIT); `mathiasbynens/dotfiles` (MIT); Python
+  documentation module index (PSF License 2; examples 0BSD); Rust standard
+  library documentation (Apache-2.0 OR MIT); `psf/requests` (Apache-2.0);
+  `pallets/flask` (BSD-3-Clause). Excluded from the first artefact: AI Hub 119
+  mixed-English list;
+  man-pages 6.20 (mixed per-page terms, not audited per token); the Stack
+  Exchange sample (CC BY-SA 4.0 mixed vintage, not needed for the command
+  source); KLDP, package metadata, OpenJDK and Wikimedia edit histories as in
+  `docs/INTENT-RANKING.md` §3.1.
+- `modes/en-US.json` remains the English dictionary membership source;
+  `opencode` is not in it and is recognised by the data-declared compound rule
+  from `open` + `code` (both dictionary forms) when it is absent from the
+  command table; the committed `recognize-latin.bin` also carries `opencode`
+  from tldr command tokens, and the design §4.1 source precedence
+  (user > command > ending > compound > dictionary) therefore reports source
+  kind `command` for that form. `quit`, `hello`, `open` and `code` are in it.
+  `/quit` is recognised as a command form by the data-declared `/` prefix rule
+  (source kind `command`); no specific word is hardcoded in engine code.
+
+Additional files under `libhunmin/data/candidate/`:
+
+| file | format and checks |
+|---|---|
+| `recognize-rules.json` | `schema: hunmin.candidate-recognize-rules/1`; data-driven recognition rules: Latin word/command token shapes, the symbol-prefix list for command forms (initial `/`) and its allowed suffix classes/minimum length, compound/composition bounds (minimum part length, maximum parts, maximum length), and Korean ending/particle composition attachment classes plus generic allomorph/phonological condition ids and bounds. All bounds finite and non-negative, required groups present, condition ids in the declared vocabulary, no word list hardcoded in engine code; a newer schema fails closed |
+| `recognize-latin.bin` | magic/version; header counts and size caps; sorted/unique lowercase ASCII Latin forms within the declared word/command shapes, with positive counts and source/class tags (`word`, `command`, symbol-prefixed form class data); derived from the admissible sources above; used together with `modes/en-US.json` and the user dictionary; no raw corpus text |
+| `recognize-ko.bin` | magic/version; header counts and size caps; sorted/unique NFC Hangul entries: (a) ending/particle forms with attachment classes and counts; (b) stem-class/part-of-speech and Korean word-form table with classes (from `krdict`/public sources); derived from the admissible sources above; the frequency/context lexical body remains `lexicon.bin`, and words only in this table are recognition forms (not candidate-index entries); no raw corpus text |
+| `derived-ko.bin` | magic/version; header counts and size caps; sorted/unique NFC derived Korean candidate forms (stem + ending/particle) with their **global word id** (base lexicon ids 0..N_base-1, derived ids N_base..N_total-1), text NFC, source tag `ending`, stem word id (for M1 context link only), data frequency/prior and per-layout canonical key sequences/replay hash; initial cap at most 30,000 derived forms; no raw corpus text. `keys-<layout>.bin` is updated to a versioned format carrying global word ids including derived entries (sorted/unique, every sequence replay-verified, cap ≤250,000 entries / ≤10 MiB per layout index); the merged word table is the single identity for candidate text, features, FE25 hashing and the personal-provider map |
+| `meta.json`, `LICENSE.md` | updated by the builder run: `meta.json` records each new file's schema/model version, **logical source identifiers + SHA-256 hashes** for every input (never machine-local absolute paths), method, counts, exclusions, licences/attribution and what the artefact does not represent; `LICENSE.md` carries every source's attribution and terms; previous required groups remain. The schema rejects machine-local paths (`[A-Za-z]:[\\/]`, `/Users/`, `/home/`, backslash paths) in provenance; the existing committed candidate artifact's machine-local path fields are corrected only by regenerating through its builder (never hand-edited) before that check gates it |
+| `ranking.json` | candidate ranking profiles gain the candidate language/source-kind dimensions (same-language Hangul/Latin, opposite-language, command, compound, ending-composition) plus source weights and no-context frequency backoff values so weights, bounds and guards are data. Both composing layers are served: Latin string-pool profiles are keyed by `(surface, script, kind)` (layout-independent, since Latin candidates are searched on the reading string) and Korean key-index/derived profiles by `(surface, layout, kind)` for the active Hangul layout — the same Hangul layout index serves same-language Korean in the Hangul layer and opposite-language Korean from Latin keys; every surface has both Latin and Hangul profiles with finite weights and in-range bounds. Versioned schema; older profiles are rejected or explicitly migrated, never reinterpreted. Context/compute features for sources without Korean M1 counts use the data-declared neutral backoff; personal provider overlays apply only to candidates carrying a public Korean lexicon word id |
+| `error-*.json` | error models may carry versioned Latin reading-edit class parameters for opposite-language/command candidates; existing per-surface/layout Korean key models remain valid and doctor-checked |
+
+Rules that apply to all recognition data:
+
+- **Data, not code lists.** Specific words such as `opencode`, `quit` or
+  `/quit` are derived forms or composition results from the data files and
+  rules, never hardcoded strings in engine code. Loading is through the same
+  data-dir discovery as the other tables; missing, malformed or newer data
+  fails closed, with that source contributing no recognition.
+- **Autoswitch data gate and install components.** ReqMode13's B3 gate requires
+  both the separate English dictionary component (`modes/en-US.json`, the
+  unrelated package `hunmin-en-us`) and the recognition files in the candidate
+  data component (`hunmin-data`: `lexicon.bin`, `recognize-rules.json`,
+  `recognize-latin.bin`, `recognize-ko.bin`, `derived-ko.bin`) to be present and
+  minimally valid.
+  A missing or broken component leaves autoswitch off and judgement abstaining
+  (never "everything is recognized") and reports which component is missing to
+  the settings surfaces; no package dependency between the components is added.
+  The combined presence/status answer is cached once per context (a context
+  rebuild sees a newly installed package, as before).
+- **User dictionary (including learned entries) is outside the data
+  directories.** The person-owned plain-text user dictionary remains outside
+  `libhunmin/data/` and packages: UTF-8, one entry per line, trailing ASCII
+  spaces trimmed, blank lines and UTF-8 BOM tolerated, `#` starts a comment,
+  Hangul/Latin/command-form entries; lines outside the declared forms are
+  skipped with a warning. Added and learned entries share this one file and
+  have no tag: every loaded entry is source kind `user` (there is no separate
+  `learned` data file or FE25 source kind). Caps: line ≤256 bytes, file ≤1 MiB,
+  ≤20,000 entries; exceeding the file or entry cap fails closed (no user words
+  loaded, warning), which also bounds per-key prefix scans. The frontends load
+  the file read-only from their platform path through
+  `hunmin_buffered_preedit_load_user_words`; the engine never writes it, and
+  reset/delete is a separate user-dictionary operation, not the FE25 record
+  reset. The initial implementation scope is this file load wiring only:
+  user-visible add/edit/learn actions are deferred (no frontend call site/action
+  exists today) and are not claimed; learned words are entries later written to
+  the same file by that future path. FE25 records and personal state keep keyed
+  hashes/counts only.
+- **Both composing layers use the same candidate data when autoswitch is ON.**
+  The Latin candidate layer applies only in autoswitch ON mode (maintainer
+  clarification recorded in `docs/SPEC-MODES.md` §ReqMode8); with autoswitch OFF
+  no Latin candidate buffer/UI/round exists and ReqMode5/14 OFF behavior is
+  unchanged. Under ON, in the Hangul layer the active Hangul layout's key index
+  (`keys-<layout>.bin`, `HMKEY002`) and error/ranking profiles serve Korean
+  candidates, while the Latin reading serves Latin candidates from the sorted
+  `modes/en-US.json` + `recognize-latin.bin` + user words. In the Latin layer
+  the active Latin layout's reading serves same-language Latin candidates from
+  the same sorted arrays, and the raw word keys replayed on the active Hangul
+  layout serve opposite-language Korean candidates from that Hangul layout's
+  key index/derived table; if a raw key is not in the active Hangul layout's key
+  map, the Korean opposite source fails closed for that word while the Latin
+  layer's Latin candidates remain available.
+  Candidate key capture records one reliable key token per word key press in
+  both layers (the Latin layout's canonical physical token in Latin mode); FE25
+  `ew` is the word key count in both layers and Latin word hashes use the same
+  NF/HMAC (Latin text unchanged by NF). No new data directory or key index is
+  required for Latin strings.
+- **Doctor gate.** The data doctor extends its candidate checks to validate
+  the new files mechanically (schemas/versions, required provenance/licence
+  fields, logical source ids and hashes, no machine-local paths, shapes,
+  sort/unique, bounds/ranges, counts, size caps, cross-file references and
+  absence of raw-text fields), so `schema-contract` gates committed data. The
+  validation stays bounded (header/shape/fixture checks, not full inference or
+  corpus replay).
 
 ## Reference trace format (goldens / tier C)
 JSONL: line 1 `{"meta":{...}}`; then one line per event

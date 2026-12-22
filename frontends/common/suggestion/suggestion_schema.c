@@ -18,6 +18,13 @@ const char *const SUGGESTION_FIELD_ORDER[] = {
     "gm", "fm", "fq", "mr", "cx", "ec", "kf", "kr", "kh", "sc", "rk", "on",
     "sid", "shown", "sh", "th", "ph", "fh", "oc"
 };
+const char *const SUGGESTION_FIELD_ORDER_V2[] = {
+    "crc", "v", "ki", "seq", "s", "wt", "t", "dt", "sd", "lat", "mv", "sf",
+    "fe", "lay", "llay", "mode", "ok", "cause", "eu", "ei", "ep", "ew", "ed",
+    "gm", "fm", "fq", "mr", "cx", "ec", "kf", "kr", "kh", "sc", "rk", "on",
+    "sid", "shown", "sh", "th", "ph", "fh", "oc",
+    "cl", "co", "ck", "cf", "cv", "mc"
+};
 
 static const char *const SF_VALUES[] = {"physical", "onscreen", NULL};
 static const char *const FE_VALUES[] = {"tsf", "fcitx5", "ibus", "android", NULL};
@@ -34,12 +41,27 @@ static const char *const OC_VALUES[] = {
     "pending", "kept", "dismissed", "retyped", "backspace-undone",
     "not-chosen", "mode-switched", "unknown", "not-shown", NULL
 };
+static const char *const CL_VALUES[] = {"hangul", "latin", NULL};
+static const char *const CK_VALUES[] = {
+    "lexicon", "dictionary", "command", "compound", "ending", "user", "other",
+    NULL
+};
+static const char *const MC_VALUES[] = {"none", "hangul", "latin", "unknown", NULL};
+static const char *const CV_VALUES[] = {
+    HUNMIN_SUGGESTION_CONFIDENCE_FORMULA_V2, NULL
+};
+
+static int str_in(const char *s, const char *const *list);
 
 unsigned suggestion_map_guard_bits(unsigned entry_guard, unsigned list_guard) {
     unsigned gm = 0;
     if ((entry_guard & 2u) || (list_guard & 1u)) gm |= 0x0001u;
     if (list_guard & 4u) gm |= 0x0002u;
     return gm;
+}
+
+int suggestion_confidence_formula_known(const char *cv) {
+    return cv && *cv && strlen(cv) <= 32 && str_in(cv, CV_VALUES);
 }
 
 static int str_in(const char *s, const char *const *list) {
@@ -93,21 +115,23 @@ static const char *derived_ep(uint32_t ei, uint32_t ew) {
     return "middle";
 }
 
-int suggestion_validate_record(const hunmin_suggestion_record *r0) {
+static int validate_core(const hunmin_suggestion_record *r0, int version,
+                         int field_count) {
     if (!r0) return -1;
     hunmin_suggestion_record r = *r0;
     /* Required fields must be present. */
-    const uint64_t all_bits = (1ull << HUNMIN_SUGGESTION_FIELD_COUNT) - 1ull;
+    const uint64_t all_bits = (1ull << field_count) - 1ull;
     const uint64_t required = all_bits & ~(SUGGESTION_BIT(SD) | SUGGESTION_BIT(LLAY) |
                                            SUGGESTION_BIT(KH) | SUGGESTION_BIT(PH) |
                                            SUGGESTION_BIT(FH));
     if ((r.present & required) != required) return -1;
+    if (r.present & ~all_bits) return -1;
     if ((r.present & SUGGESTION_BIT(SD)) != (r.has_sd ? SUGGESTION_BIT(SD) : 0)) return -1;
     if ((r.present & SUGGESTION_BIT(LLAY)) != (r.has_llay ? SUGGESTION_BIT(LLAY) : 0)) return -1;
     if ((r.present & SUGGESTION_BIT(KH)) != (r.has_kh ? SUGGESTION_BIT(KH) : 0)) return -1;
     if ((r.present & SUGGESTION_BIT(PH)) != (r.has_ph ? SUGGESTION_BIT(PH) : 0)) return -1;
     if ((r.present & SUGGESTION_BIT(FH)) != (r.has_fh ? SUGGESTION_BIT(FH) : 0)) return -1;
-    if (r.v != HUNMIN_SUGGESTION_SCHEMA_VERSION) return -1;
+    if (r.v != version) return -1;
     if (!is_hex_lower(r.crc, 8) || !is_hex_lower(r.ki, 16)) return -1;
     if (!is_session(r.s)) return -1;
     if (r.seq < 1) return -1;
@@ -200,9 +224,82 @@ int suggestion_validate_record(const hunmin_suggestion_record *r0) {
     return 0;
 }
 
-int suggestion_render_record(const hunmin_suggestion_record *r, char *out, size_t cap) {
+int suggestion_validate_record(const hunmin_suggestion_record *r) {
+    return validate_core(r, HUNMIN_SUGGESTION_SCHEMA_VERSION,
+                         HUNMIN_SUGGESTION_FIELD_COUNT);
+}
+
+int suggestion_validate_record_v2(const hunmin_suggestion_record_v2 *r0) {
+    if (!r0) return -1;
+    hunmin_suggestion_record_v2 r = *r0;
+    if (validate_core(&r.v1, HUNMIN_SUGGESTION_SCHEMA_VERSION_V2,
+                      HUNMIN_SUGGESTION_FIELD_COUNT_V2) != 0)
+        return -1;
+    if (!is_allowed(r.cl, 15) || !str_in(r.cl, CL_VALUES)) return -1;
+    if (r.co > 1) return -1;
+    if (!is_allowed(r.ck, 23) || !str_in(r.ck, CK_VALUES)) return -1;
+    if (!is_allowed(r.cv, 32) || !suggestion_confidence_formula_known(r.cv))
+        return -1;
+    if (!is_allowed(r.mc, 15) || !str_in(r.mc, MC_VALUES)) return -1;
+    if (strcmp(r.v1.mode, "latin") == 0) {
+        /* llay is required in Latin rounds and must name a distinct Latin
+         * layout id (never a duplicate of lay). */
+        if (!r.v1.has_llay || !r.v1.llay[0] ||
+            strcmp(r.v1.llay, r.v1.lay) == 0)
+            return -1;
+    }
+    int expected_co = strcmp(r.cl, r.v1.mode) != 0 ? 1 : 0;
+    if ((int)r.co != expected_co) return -1;
+    if (r.v1.shown == 1) {
+        if (r.cf > 100) return -1;
+    } else {
+        if (r.cf != 255) return -1;
+    }
+    const char *oc = r.v1.oc;
+    if (strcmp(oc, "pending") == 0) {
+        if (strcmp(r.mc, "none") != 0) return -1;
+    } else if (strcmp(oc, "kept") == 0) {
+        const char *want = r.co ? r.cl : "none";
+        if (strcmp(r.mc, want) != 0) return -1;
+    } else if (strcmp(oc, "backspace-undone") == 0 ||
+               strcmp(oc, "dismissed") == 0 || strcmp(oc, "retyped") == 0 ||
+               strcmp(oc, "not-chosen") == 0 || strcmp(oc, "not-shown") == 0) {
+        if (strcmp(r.mc, "none") != 0) return -1;
+    } else if (strcmp(oc, "mode-switched") == 0) {
+        if (strcmp(r.mc, "hangul") != 0 && strcmp(r.mc, "latin") != 0 &&
+            strcmp(r.mc, "unknown") != 0)
+            return -1;
+    } else if (strcmp(oc, "unknown") == 0) {
+        if (strcmp(r.mc, "none") != 0 && strcmp(r.mc, "unknown") != 0)
+            return -1;
+    } else {
+        return -1;
+    }
+    if (strcmp(r.v1.mode, "latin") == 0 && strcmp(r.v1.ok, "typo") == 0) {
+        /* digit-in-word/space-in-word/eu=syllable stay Korean dubeolsik
+         * word-split cases and are not emitted for Latin corrections. */
+        if (strcmp(r.v1.cause, "digit-in-word") == 0 ||
+            strcmp(r.v1.cause, "space-in-word") == 0 ||
+            strcmp(r.v1.eu, "syllable") == 0)
+            return -1;
+    }
+    return 0;
+}
+
+static int render_impl(const hunmin_suggestion_record_v2 *r, int version,
+                       char *out, size_t cap) {
     if (!r || !out || cap == 0) return -1;
-    if (suggestion_validate_record(r) != 0) return -1;
+    if (version == HUNMIN_SUGGESTION_SCHEMA_VERSION) {
+        if (suggestion_validate_record(&r->v1) != 0) return -1;
+    } else if (version == HUNMIN_SUGGESTION_SCHEMA_VERSION_V2) {
+        if (suggestion_validate_record_v2(r) != 0) return -1;
+    } else {
+        return -1;
+    }
+    const char *const *order = version == 2 ? SUGGESTION_FIELD_ORDER_V2
+                                            : SUGGESTION_FIELD_ORDER;
+    int count = version == 2 ? HUNMIN_SUGGESTION_FIELD_COUNT_V2
+                             : HUNMIN_SUGGESTION_FIELD_COUNT;
     char body[2048];
     size_t used = 0;
     int first = 1;
@@ -212,57 +309,63 @@ int suggestion_render_record(const hunmin_suggestion_record *r, char *out, size_
         if (n_ < 0 || (size_t)n_ >= sizeof body - used) return -1;                \
         used += (size_t)n_;                                                       \
     } while (0)
-    for (int i = 1; i < HUNMIN_SUGGESTION_FIELD_COUNT; i++) {
-        const char *name = SUGGESTION_FIELD_ORDER[i];
-        if (i == SUGGESTION_F_SD && !r->has_sd) continue;
-        if (i == SUGGESTION_F_LLAY && !r->has_llay) continue;
-        if (i == SUGGESTION_F_KH && !r->has_kh) continue;
-        if (i == SUGGESTION_F_PH && !r->has_ph) continue;
-        if (i == SUGGESTION_F_FH && !r->has_fh) continue;
+    for (int i = 1; i < count; i++) {
+        const char *name = order[i];
+        if (i == SUGGESTION_F_SD && !r->v1.has_sd) continue;
+        if (i == SUGGESTION_F_LLAY && !r->v1.has_llay) continue;
+        if (i == SUGGESTION_F_KH && !r->v1.has_kh) continue;
+        if (i == SUGGESTION_F_PH && !r->v1.has_ph) continue;
+        if (i == SUGGESTION_F_FH && !r->v1.has_fh) continue;
         APPEND("%s\"%s\":", first ? "" : ",", name);
         first = 0;
         switch (i) {
-        case SUGGESTION_F_V: APPEND("%u", (unsigned)r->v); break;
-        case SUGGESTION_F_SEQ: APPEND("%llu", (unsigned long long)r->seq); break;
-        case SUGGESTION_F_WT: APPEND("%llu", (unsigned long long)r->wt); break;
-        case SUGGESTION_F_T: APPEND("%llu", (unsigned long long)r->t); break;
-        case SUGGESTION_F_DT: APPEND("%llu", (unsigned long long)r->dt); break;
-        case SUGGESTION_F_SD: APPEND("%llu", (unsigned long long)r->sd); break;
-        case SUGGESTION_F_LAT: APPEND("%llu", (unsigned long long)r->lat); break;
-        case SUGGESTION_F_EI: APPEND("%u", (unsigned)r->ei); break;
-        case SUGGESTION_F_EW: APPEND("%u", (unsigned)r->ew); break;
-        case SUGGESTION_F_ED: APPEND("%u", (unsigned)r->ed); break;
-        case SUGGESTION_F_GM: APPEND("%u", (unsigned)r->gm); break;
-        case SUGGESTION_F_FM: APPEND("%u", (unsigned)r->fm); break;
-        case SUGGESTION_F_FQ: APPEND("%d", (int)r->fq); break;
-        case SUGGESTION_F_MR: APPEND("%u", (unsigned)r->mr); break;
-        case SUGGESTION_F_CX: APPEND("%d", (int)r->cx); break;
-        case SUGGESTION_F_EC: APPEND("%u", (unsigned)r->ec); break;
-        case SUGGESTION_F_KF: APPEND("%d", (int)r->kf); break;
-        case SUGGESTION_F_KR: APPEND("%u", (unsigned)r->kr); break;
-        case SUGGESTION_F_SC: APPEND("%d", (int)r->sc); break;
-        case SUGGESTION_F_RK: APPEND("%u", (unsigned)r->rk); break;
-        case SUGGESTION_F_ON: APPEND("%u", (unsigned)r->on); break;
-        case SUGGESTION_F_SID: APPEND("%llu", (unsigned long long)r->sid); break;
-        case SUGGESTION_F_SHOWN: APPEND("%u", (unsigned)r->shown); break;
-        case SUGGESTION_F_KI: APPEND("\"%s\"", r->ki); break;
-        case SUGGESTION_F_S: APPEND("\"%s\"", r->s); break;
-        case SUGGESTION_F_MV: APPEND("\"%s\"", r->mv); break;
-        case SUGGESTION_F_SF: APPEND("\"%s\"", r->sf); break;
-        case SUGGESTION_F_FE: APPEND("\"%s\"", r->fe); break;
-        case SUGGESTION_F_LAY: APPEND("\"%s\"", r->lay); break;
-        case SUGGESTION_F_LLAY: APPEND("\"%s\"", r->llay); break;
-        case SUGGESTION_F_MODE: APPEND("\"%s\"", r->mode); break;
-        case SUGGESTION_F_OK: APPEND("\"%s\"", r->ok); break;
-        case SUGGESTION_F_CAUSE: APPEND("\"%s\"", r->cause); break;
-        case SUGGESTION_F_EU: APPEND("\"%s\"", r->eu); break;
-        case SUGGESTION_F_EP: APPEND("\"%s\"", r->ep); break;
-        case SUGGESTION_F_KH: APPEND("\"%s\"", r->kh); break;
-        case SUGGESTION_F_SH: APPEND("\"%s\"", r->sh); break;
-        case SUGGESTION_F_TH: APPEND("\"%s\"", r->th); break;
-        case SUGGESTION_F_PH: APPEND("\"%s\"", r->ph); break;
-        case SUGGESTION_F_FH: APPEND("\"%s\"", r->fh); break;
-        case SUGGESTION_F_OC: APPEND("\"%s\"", r->oc); break;
+        case SUGGESTION_F_V: APPEND("%u", (unsigned)r->v1.v); break;
+        case SUGGESTION_F_SEQ: APPEND("%llu", (unsigned long long)r->v1.seq); break;
+        case SUGGESTION_F_WT: APPEND("%llu", (unsigned long long)r->v1.wt); break;
+        case SUGGESTION_F_T: APPEND("%llu", (unsigned long long)r->v1.t); break;
+        case SUGGESTION_F_DT: APPEND("%llu", (unsigned long long)r->v1.dt); break;
+        case SUGGESTION_F_SD: APPEND("%llu", (unsigned long long)r->v1.sd); break;
+        case SUGGESTION_F_LAT: APPEND("%llu", (unsigned long long)r->v1.lat); break;
+        case SUGGESTION_F_EI: APPEND("%u", (unsigned)r->v1.ei); break;
+        case SUGGESTION_F_EW: APPEND("%u", (unsigned)r->v1.ew); break;
+        case SUGGESTION_F_ED: APPEND("%u", (unsigned)r->v1.ed); break;
+        case SUGGESTION_F_GM: APPEND("%u", (unsigned)r->v1.gm); break;
+        case SUGGESTION_F_FM: APPEND("%u", (unsigned)r->v1.fm); break;
+        case SUGGESTION_F_FQ: APPEND("%d", (int)r->v1.fq); break;
+        case SUGGESTION_F_MR: APPEND("%u", (unsigned)r->v1.mr); break;
+        case SUGGESTION_F_CX: APPEND("%d", (int)r->v1.cx); break;
+        case SUGGESTION_F_EC: APPEND("%u", (unsigned)r->v1.ec); break;
+        case SUGGESTION_F_KF: APPEND("%d", (int)r->v1.kf); break;
+        case SUGGESTION_F_KR: APPEND("%u", (unsigned)r->v1.kr); break;
+        case SUGGESTION_F_SC: APPEND("%d", (int)r->v1.sc); break;
+        case SUGGESTION_F_RK: APPEND("%u", (unsigned)r->v1.rk); break;
+        case SUGGESTION_F_ON: APPEND("%u", (unsigned)r->v1.on); break;
+        case SUGGESTION_F_SID: APPEND("%llu", (unsigned long long)r->v1.sid); break;
+        case SUGGESTION_F_SHOWN: APPEND("%u", (unsigned)r->v1.shown); break;
+        case SUGGESTION_F_KI: APPEND("\"%s\"", r->v1.ki); break;
+        case SUGGESTION_F_S: APPEND("\"%s\"", r->v1.s); break;
+        case SUGGESTION_F_MV: APPEND("\"%s\"", r->v1.mv); break;
+        case SUGGESTION_F_SF: APPEND("\"%s\"", r->v1.sf); break;
+        case SUGGESTION_F_FE: APPEND("\"%s\"", r->v1.fe); break;
+        case SUGGESTION_F_LAY: APPEND("\"%s\"", r->v1.lay); break;
+        case SUGGESTION_F_LLAY: APPEND("\"%s\"", r->v1.llay); break;
+        case SUGGESTION_F_MODE: APPEND("\"%s\"", r->v1.mode); break;
+        case SUGGESTION_F_OK: APPEND("\"%s\"", r->v1.ok); break;
+        case SUGGESTION_F_CAUSE: APPEND("\"%s\"", r->v1.cause); break;
+        case SUGGESTION_F_EU: APPEND("\"%s\"", r->v1.eu); break;
+        case SUGGESTION_F_EP: APPEND("\"%s\"", r->v1.ep); break;
+        case SUGGESTION_F_KH: APPEND("\"%s\"", r->v1.kh); break;
+        case SUGGESTION_F_SH: APPEND("\"%s\"", r->v1.sh); break;
+        case SUGGESTION_F_TH: APPEND("\"%s\"", r->v1.th); break;
+        case SUGGESTION_F_PH: APPEND("\"%s\"", r->v1.ph); break;
+        case SUGGESTION_F_FH: APPEND("\"%s\"", r->v1.fh); break;
+        case SUGGESTION_F_OC: APPEND("\"%s\"", r->v1.oc); break;
+        case SUGGESTION_F_CL: APPEND("\"%s\"", r->cl); break;
+        case SUGGESTION_F_CO: APPEND("%u", (unsigned)r->co); break;
+        case SUGGESTION_F_CK: APPEND("\"%s\"", r->ck); break;
+        case SUGGESTION_F_CF: APPEND("%u", (unsigned)r->cf); break;
+        case SUGGESTION_F_CV: APPEND("\"%s\"", r->cv); break;
+        case SUGGESTION_F_MC: APPEND("\"%s\"", r->mc); break;
         default: return -1;
         }
     }
@@ -277,11 +380,34 @@ int suggestion_render_record(const hunmin_suggestion_record *r, char *out, size_
     return 0;
 }
 
+int suggestion_render_record(const hunmin_suggestion_record *r, char *out, size_t cap) {
+    if (!r) return -1;
+    hunmin_suggestion_record_v2 tmp;
+    memset(&tmp, 0, sizeof tmp);
+    tmp.v1 = *r;
+    return render_impl(&tmp, HUNMIN_SUGGESTION_SCHEMA_VERSION, out, cap);
+}
+
+int suggestion_render_record_v2(const hunmin_suggestion_record_v2 *r, char *out,
+                                size_t cap) {
+    return render_impl(r, HUNMIN_SUGGESTION_SCHEMA_VERSION_V2, out, cap);
+}
+
+int suggestion_render_record_any(const hunmin_suggestion_record_v2 *r, char *out,
+                                 size_t cap) {
+    if (!r) return -1;
+    if (r->v1.v == HUNMIN_SUGGESTION_SCHEMA_VERSION)
+        return render_impl(r, HUNMIN_SUGGESTION_SCHEMA_VERSION, out, cap);
+    if (r->v1.v == HUNMIN_SUGGESTION_SCHEMA_VERSION_V2)
+        return render_impl(r, HUNMIN_SUGGESTION_SCHEMA_VERSION_V2, out, cap);
+    return -1;
+}
+
 /* --- strict canonical parser -------------------------------------------- */
 static int field_index(const char *name, size_t len) {
-    for (int i = 0; i < HUNMIN_SUGGESTION_FIELD_COUNT; i++) {
-        if (strlen(SUGGESTION_FIELD_ORDER[i]) == len &&
-            memcmp(SUGGESTION_FIELD_ORDER[i], name, len) == 0)
+    for (int i = 0; i < HUNMIN_SUGGESTION_FIELD_COUNT_V2; i++) {
+        if (strlen(SUGGESTION_FIELD_ORDER_V2[i]) == len &&
+            memcmp(SUGGESTION_FIELD_ORDER_V2[i], name, len) == 0)
             return i;
     }
     return -1;
@@ -322,7 +448,7 @@ static int parse_int32_token(const char *tok, size_t len, int32_t *out) {
     return 0;
 }
 
-static int assign_string(hunmin_suggestion_record *r, int idx, const char *val,
+static int assign_string(hunmin_suggestion_record_v2 *r, int idx, const char *val,
                          size_t len) {
     for (size_t i = 0; i < len; i++) {
         unsigned char c = (unsigned char)val[i];
@@ -332,71 +458,95 @@ static int assign_string(hunmin_suggestion_record *r, int idx, const char *val,
             return -1;
     }
     switch (idx) {
-    case SUGGESTION_F_CRC: if (len != 8) return -1; memcpy(r->crc, val, len); r->crc[len] = 0; break;
-    case SUGGESTION_F_KI: if (len != 16) return -1; memcpy(r->ki, val, len); r->ki[len] = 0; break;
-    case SUGGESTION_F_S: if (len != 20) return -1; memcpy(r->s, val, len); r->s[len] = 0; break;
-    case SUGGESTION_F_MV: if (len < 1 || len > 48) return -1; memcpy(r->mv, val, len); r->mv[len] = 0; break;
-    case SUGGESTION_F_SF: if (len > 15) return -1; memcpy(r->sf, val, len); r->sf[len] = 0; break;
-    case SUGGESTION_F_FE: if (len > 15) return -1; memcpy(r->fe, val, len); r->fe[len] = 0; break;
-    case SUGGESTION_F_LAY: if (len < 1 || len > 31) return -1; memcpy(r->lay, val, len); r->lay[len] = 0; break;
-    case SUGGESTION_F_LLAY: if (len < 1 || len > 31) return -1; memcpy(r->llay, val, len); r->llay[len] = 0; r->has_llay = 1; break;
-    case SUGGESTION_F_MODE: if (len > 15) return -1; memcpy(r->mode, val, len); r->mode[len] = 0; break;
-    case SUGGESTION_F_OK: if (len > 15) return -1; memcpy(r->ok, val, len); r->ok[len] = 0; break;
-    case SUGGESTION_F_CAUSE: if (len > 31) return -1; memcpy(r->cause, val, len); r->cause[len] = 0; break;
-    case SUGGESTION_F_EU: if (len > 15) return -1; memcpy(r->eu, val, len); r->eu[len] = 0; break;
-    case SUGGESTION_F_EP: if (len > 15) return -1; memcpy(r->ep, val, len); r->ep[len] = 0; break;
-    case SUGGESTION_F_KH: if (len != 32) return -1; memcpy(r->kh, val, len); r->kh[len] = 0; r->has_kh = 1; break;
-    case SUGGESTION_F_SH: if (len != 32) return -1; memcpy(r->sh, val, len); r->sh[len] = 0; break;
-    case SUGGESTION_F_TH: if (len != 32) return -1; memcpy(r->th, val, len); r->th[len] = 0; break;
-    case SUGGESTION_F_PH: if (len != 32) return -1; memcpy(r->ph, val, len); r->ph[len] = 0; r->has_ph = 1; break;
-    case SUGGESTION_F_FH: if (len != 32) return -1; memcpy(r->fh, val, len); r->fh[len] = 0; r->has_fh = 1; break;
-    case SUGGESTION_F_OC: if (len > 23) return -1; memcpy(r->oc, val, len); r->oc[len] = 0; break;
+    case SUGGESTION_F_CRC: if (len != 8) return -1; memcpy(r->v1.crc, val, len); r->v1.crc[len] = 0; break;
+    case SUGGESTION_F_KI: if (len != 16) return -1; memcpy(r->v1.ki, val, len); r->v1.ki[len] = 0; break;
+    case SUGGESTION_F_S: if (len != 20) return -1; memcpy(r->v1.s, val, len); r->v1.s[len] = 0; break;
+    case SUGGESTION_F_MV: if (len < 1 || len > 48) return -1; memcpy(r->v1.mv, val, len); r->v1.mv[len] = 0; break;
+    case SUGGESTION_F_SF: if (len > 15) return -1; memcpy(r->v1.sf, val, len); r->v1.sf[len] = 0; break;
+    case SUGGESTION_F_FE: if (len > 15) return -1; memcpy(r->v1.fe, val, len); r->v1.fe[len] = 0; break;
+    case SUGGESTION_F_LAY: if (len < 1 || len > 31) return -1; memcpy(r->v1.lay, val, len); r->v1.lay[len] = 0; break;
+    case SUGGESTION_F_LLAY: if (len < 1 || len > 31) return -1; memcpy(r->v1.llay, val, len); r->v1.llay[len] = 0; r->v1.has_llay = 1; break;
+    case SUGGESTION_F_MODE: if (len > 15) return -1; memcpy(r->v1.mode, val, len); r->v1.mode[len] = 0; break;
+    case SUGGESTION_F_OK: if (len > 15) return -1; memcpy(r->v1.ok, val, len); r->v1.ok[len] = 0; break;
+    case SUGGESTION_F_CAUSE: if (len > 31) return -1; memcpy(r->v1.cause, val, len); r->v1.cause[len] = 0; break;
+    case SUGGESTION_F_EU: if (len > 15) return -1; memcpy(r->v1.eu, val, len); r->v1.eu[len] = 0; break;
+    case SUGGESTION_F_EP: if (len > 15) return -1; memcpy(r->v1.ep, val, len); r->v1.ep[len] = 0; break;
+    case SUGGESTION_F_KH: if (len != 32) return -1; memcpy(r->v1.kh, val, len); r->v1.kh[len] = 0; r->v1.has_kh = 1; break;
+    case SUGGESTION_F_SH: if (len != 32) return -1; memcpy(r->v1.sh, val, len); r->v1.sh[len] = 0; break;
+    case SUGGESTION_F_TH: if (len != 32) return -1; memcpy(r->v1.th, val, len); r->v1.th[len] = 0; break;
+    case SUGGESTION_F_PH: if (len != 32) return -1; memcpy(r->v1.ph, val, len); r->v1.ph[len] = 0; r->v1.has_ph = 1; break;
+    case SUGGESTION_F_FH: if (len != 32) return -1; memcpy(r->v1.fh, val, len); r->v1.fh[len] = 0; r->v1.has_fh = 1; break;
+    case SUGGESTION_F_OC: if (len > 23) return -1; memcpy(r->v1.oc, val, len); r->v1.oc[len] = 0; break;
+    case SUGGESTION_F_CL: if (len < 1 || len > 15) return -1; memcpy(r->cl, val, len); r->cl[len] = 0; break;
+    case SUGGESTION_F_CK: if (len < 1 || len > 23) return -1; memcpy(r->ck, val, len); r->ck[len] = 0; break;
+    case SUGGESTION_F_CV: if (len < 1 || len > 32) return -1; memcpy(r->cv, val, len); r->cv[len] = 0; break;
+    case SUGGESTION_F_MC: if (len < 1 || len > 15) return -1; memcpy(r->mc, val, len); r->mc[len] = 0; break;
     default: return -1;
     }
     return 0;
 }
 
-static int assign_number(hunmin_suggestion_record *r, int idx, const char *tok,
+static int assign_number(hunmin_suggestion_record_v2 *r, int idx, const char *tok,
                          size_t len) {
     if (idx == SUGGESTION_F_FQ || idx == SUGGESTION_F_CX ||
         idx == SUGGESTION_F_KF || idx == SUGGESTION_F_SC) {
         int32_t v;
         if (parse_int32_token(tok, len, &v) != 0) return -1;
-        if (idx == SUGGESTION_F_FQ) r->fq = v;
-        else if (idx == SUGGESTION_F_CX) r->cx = v;
-        else if (idx == SUGGESTION_F_KF) r->kf = v;
-        else r->sc = v;
+        if (idx == SUGGESTION_F_FQ) r->v1.fq = v;
+        else if (idx == SUGGESTION_F_CX) r->v1.cx = v;
+        else if (idx == SUGGESTION_F_KF) r->v1.kf = v;
+        else r->v1.sc = v;
         return 0;
     }
     if (len > 0 && (tok[0] == '-' || tok[0] == '+')) return -1;
     uint64_t v;
     if (parse_uint64_token(tok, len, &v) != 0) return -1;
     switch (idx) {
-    case SUGGESTION_F_V: if (v > 65535) return -1; r->v = (uint16_t)v; break;
-    case SUGGESTION_F_SEQ: r->seq = v; break;
-    case SUGGESTION_F_WT: r->wt = v; break;
-    case SUGGESTION_F_T: r->t = v; break;
-    case SUGGESTION_F_DT: r->dt = v; break;
-    case SUGGESTION_F_SD: r->sd = v; r->has_sd = 1; break;
-    case SUGGESTION_F_LAT: r->lat = v; break;
-    case SUGGESTION_F_EI: if (v > 65535) return -1; r->ei = (uint16_t)v; break;
-    case SUGGESTION_F_EW: if (v > 65535) return -1; r->ew = (uint16_t)v; break;
-    case SUGGESTION_F_ED: if (v > 65535) return -1; r->ed = (uint16_t)v; break;
-    case SUGGESTION_F_GM: if (v > 65535) return -1; r->gm = (uint16_t)v; break;
-    case SUGGESTION_F_FM: if (v > 65535) return -1; r->fm = (uint16_t)v; break;
-    case SUGGESTION_F_MR: if (v > UINT32_MAX) return -1; r->mr = (uint32_t)v; break;
-    case SUGGESTION_F_EC: if (v > UINT32_MAX) return -1; r->ec = (uint32_t)v; break;
-    case SUGGESTION_F_KR: if (v > UINT32_MAX) return -1; r->kr = (uint32_t)v; break;
-    case SUGGESTION_F_RK: if (v > 255) return -1; r->rk = (uint8_t)v; break;
-    case SUGGESTION_F_ON: if (v > 255) return -1; r->on = (uint8_t)v; break;
-    case SUGGESTION_F_SID: r->sid = v; break;
-    case SUGGESTION_F_SHOWN: if (v > 1) return -1; r->shown = (uint8_t)v; break;
+    case SUGGESTION_F_V: if (v > 65535) return -1; r->v1.v = (uint16_t)v; break;
+    case SUGGESTION_F_SEQ: r->v1.seq = v; break;
+    case SUGGESTION_F_WT: r->v1.wt = v; break;
+    case SUGGESTION_F_T: r->v1.t = v; break;
+    case SUGGESTION_F_DT: r->v1.dt = v; break;
+    case SUGGESTION_F_SD: r->v1.sd = v; r->v1.has_sd = 1; break;
+    case SUGGESTION_F_LAT: r->v1.lat = v; break;
+    case SUGGESTION_F_EI: if (v > 65535) return -1; r->v1.ei = (uint16_t)v; break;
+    case SUGGESTION_F_EW: if (v > 65535) return -1; r->v1.ew = (uint16_t)v; break;
+    case SUGGESTION_F_ED: if (v > 65535) return -1; r->v1.ed = (uint16_t)v; break;
+    case SUGGESTION_F_GM: if (v > 65535) return -1; r->v1.gm = (uint16_t)v; break;
+    case SUGGESTION_F_FM: if (v > 65535) return -1; r->v1.fm = (uint16_t)v; break;
+    case SUGGESTION_F_MR: if (v > UINT32_MAX) return -1; r->v1.mr = (uint32_t)v; break;
+    case SUGGESTION_F_EC: if (v > UINT32_MAX) return -1; r->v1.ec = (uint32_t)v; break;
+    case SUGGESTION_F_KR: if (v > UINT32_MAX) return -1; r->v1.kr = (uint32_t)v; break;
+    case SUGGESTION_F_RK: if (v > 255) return -1; r->v1.rk = (uint8_t)v; break;
+    case SUGGESTION_F_ON: if (v > 255) return -1; r->v1.on = (uint8_t)v; break;
+    case SUGGESTION_F_SID: r->v1.sid = v; break;
+    case SUGGESTION_F_SHOWN: if (v > 1) return -1; r->v1.shown = (uint8_t)v; break;
+    case SUGGESTION_F_CO: if (v > 1) return -1; r->co = (uint8_t)v; break;
+    case SUGGESTION_F_CF: if (v > 255) return -1; r->cf = (uint8_t)v; break;
     default: return -1;
     }
     return 0;
 }
 
-int suggestion_parse_record(const char *line, size_t len, hunmin_suggestion_record *out) {
+static int is_numeric_index(int idx) {
+    switch (idx) {
+    case SUGGESTION_F_V: case SUGGESTION_F_SEQ: case SUGGESTION_F_WT:
+    case SUGGESTION_F_T: case SUGGESTION_F_DT: case SUGGESTION_F_SD:
+    case SUGGESTION_F_LAT: case SUGGESTION_F_EI: case SUGGESTION_F_EW:
+    case SUGGESTION_F_ED: case SUGGESTION_F_GM: case SUGGESTION_F_FM:
+    case SUGGESTION_F_FQ: case SUGGESTION_F_MR: case SUGGESTION_F_CX:
+    case SUGGESTION_F_EC: case SUGGESTION_F_KF: case SUGGESTION_F_KR:
+    case SUGGESTION_F_SC: case SUGGESTION_F_RK: case SUGGESTION_F_ON:
+    case SUGGESTION_F_SID: case SUGGESTION_F_SHOWN:
+    case SUGGESTION_F_CO: case SUGGESTION_F_CF:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+static int parse_impl(const char *line, size_t len, hunmin_suggestion_record_v2 *out,
+                      int require_version) {
     if (!line || !out) return -1;
     while (len > 0 && line[len - 1] == ' ') len--;
     if (len < 2 || len > HUNMIN_SUGGESTION_MAX_LINE || line[0] != '{' ||
@@ -417,21 +567,14 @@ int suggestion_parse_record(const char *line, size_t len, hunmin_suggestion_reco
         size_t name_len = pos - name_start;
         int idx = field_index(line + name_start, name_len);
         if (idx < 0 || idx <= last_idx) return -1;
-        if ((out->present & (1ull << idx)) != 0) return -1;
+        if ((out->v1.present & (1ull << idx)) != 0) return -1;
         last_idx = idx;
         pos++;
         if (pos >= len - 1 || line[pos] != ':') return -1;
         pos++;
         if (idx == SUGGESTION_F_CRC) saw_crc = 1;
         if (pos >= len - 1) return -1;
-        if (idx == SUGGESTION_F_V || idx == SUGGESTION_F_SEQ || idx == SUGGESTION_F_WT ||
-            idx == SUGGESTION_F_T || idx == SUGGESTION_F_DT || idx == SUGGESTION_F_SD ||
-            idx == SUGGESTION_F_LAT || idx == SUGGESTION_F_EI || idx == SUGGESTION_F_EW ||
-            idx == SUGGESTION_F_ED || idx == SUGGESTION_F_GM || idx == SUGGESTION_F_FM ||
-            idx == SUGGESTION_F_FQ || idx == SUGGESTION_F_MR || idx == SUGGESTION_F_CX ||
-            idx == SUGGESTION_F_EC || idx == SUGGESTION_F_KF || idx == SUGGESTION_F_KR ||
-            idx == SUGGESTION_F_SC || idx == SUGGESTION_F_RK || idx == SUGGESTION_F_ON ||
-            idx == SUGGESTION_F_SID || idx == SUGGESTION_F_SHOWN) {
+        if (is_numeric_index(idx)) {
             size_t start = pos;
             while (pos < len - 1 && line[pos] != ',' && line[pos] != '}') pos++;
             if (assign_number(out, idx, line + start, pos - start) != 0) return -1;
@@ -444,7 +587,7 @@ int suggestion_parse_record(const char *line, size_t len, hunmin_suggestion_reco
             if (assign_string(out, idx, line + start, pos - start) != 0) return -1;
             pos++;
         }
-        out->present |= (1ull << idx);
+        out->v1.present |= (1ull << idx);
         if (pos < len - 1) {
             if (line[pos] != ',') return -1;
             if (idx == SUGGESTION_F_CRC) crc_tail = line + pos;
@@ -454,22 +597,46 @@ int suggestion_parse_record(const char *line, size_t len, hunmin_suggestion_reco
         }
     }
     if (!saw_crc || !crc_tail) return -1;
-    if (out->present & ~((1ull << HUNMIN_SUGGESTION_FIELD_COUNT) - 1ull)) return -1;
-    /* CRC covers from the comma after crc through the closing brace. */
-    const char *end = line + len;
-    if (crc_tail == line + len - 1) {
-        /* malformed: crc was the only field, required checks catch it */
+    int version = out->v1.v;
+    if (require_version && version != require_version) return -1;
+    if (version == HUNMIN_SUGGESTION_SCHEMA_VERSION) {
+        if (out->v1.present & ~((1ull << HUNMIN_SUGGESTION_FIELD_COUNT) - 1ull))
+            return -1;
+        if (suggestion_validate_record(&out->v1) != 0) return -1;
+    } else if (version == HUNMIN_SUGGESTION_SCHEMA_VERSION_V2) {
+        if (suggestion_validate_record_v2(out) != 0) return -1;
+    } else {
+        return -1;
     }
-    if (suggestion_validate_record(out) != 0) return -1;
+    const char *end = line + len;
     uint32_t want = suggestion_crc32(crc_tail, (size_t)(end - crc_tail));
     char crc_hex[9];
     snprintf(crc_hex, sizeof crc_hex, "%08x", (unsigned)want);
-    if (strcmp(out->crc, crc_hex) != 0) return -1;
-    /* Round-trip canonical bytes. */
+    if (strcmp(out->v1.crc, crc_hex) != 0) return -1;
+    /* Round-trip canonical bytes for the record's own version. */
     char rebuilt[HUNMIN_SUGGESTION_MAX_LINE + 1];
-    if (suggestion_render_record(out, rebuilt, sizeof rebuilt) != 0) return -1;
+    if (render_impl(out, version, rebuilt, sizeof rebuilt) != 0) return -1;
     if (strlen(rebuilt) != len || memcmp(rebuilt, line, len) != 0) return -1;
     return 0;
+}
+
+int suggestion_parse_record(const char *line, size_t len, hunmin_suggestion_record *out) {
+    if (!out) return -1;
+    hunmin_suggestion_record_v2 tmp;
+    if (parse_impl(line, len, &tmp, HUNMIN_SUGGESTION_SCHEMA_VERSION) != 0)
+        return -1;
+    *out = tmp.v1;
+    return 0;
+}
+
+int suggestion_parse_record_v2(const char *line, size_t len,
+                               hunmin_suggestion_record_v2 *out) {
+    return parse_impl(line, len, out, HUNMIN_SUGGESTION_SCHEMA_VERSION_V2);
+}
+
+int suggestion_parse_record_any(const char *line, size_t len,
+                                hunmin_suggestion_record_v2 *out) {
+    return parse_impl(line, len, out, 0);
 }
 
 void suggestion_hash_word(const uint8_t key[32], const char *word_utf8, char out[33]) {

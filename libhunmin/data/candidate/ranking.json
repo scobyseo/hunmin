@@ -1,11 +1,12 @@
 {
- "schema": "hunmin.candidate-ranking/1",
- "version": 1,
+ "schema": "hunmin.candidate-ranking/2",
+ "version": 2,
  "model_version": "candidate/1",
  "profiles": [
   {
    "surface": "physical",
    "layout": "sin3-p2",
+   "script": "hangul",
    "kind": "completion",
    "weights": {
     "context": 1.0,
@@ -19,6 +20,26 @@
     "recent": 1.0,
     "edit_cost": 0.0
    },
+   "source_weights": {
+    "lexicon": 0.0,
+    "ending": 0.0,
+    "user": 1.0,
+    "compound": 0.25,
+    "dictionary": 0.0,
+    "command": 0.5,
+    "other": 0.0
+   },
+   "source_biases": {
+    "lexicon": 0.0,
+    "ending": 0.0,
+    "user": 0.0,
+    "compound": 0.0,
+    "dictionary": 0.0,
+    "command": 0.0,
+    "other": 0.0
+   },
+   "neutral_context": 0.0,
+   "neutral_frequency": 0.0,
    "bounds": {
     "candidate_max_word_keys": 64,
     "candidate_max_variants": 4096,
@@ -34,6 +55,7 @@
   {
    "surface": "physical",
    "layout": "sin3-p2",
+   "script": "hangul",
    "kind": "correction",
    "weights": {
     "context": 0.5292,
@@ -47,6 +69,26 @@
     "recent": 0.0,
     "edit_cost": 3.0807
    },
+   "source_weights": {
+    "lexicon": 0.0,
+    "ending": 0.0,
+    "user": 1.0,
+    "compound": 0.25,
+    "dictionary": 0.0,
+    "command": 0.5,
+    "other": 0.0
+   },
+   "source_biases": {
+    "lexicon": 0.0,
+    "ending": 0.0,
+    "user": 0.0,
+    "compound": 0.0,
+    "dictionary": 0.0,
+    "command": 0.0,
+    "other": 0.0
+   },
+   "neutral_context": 0.0,
+   "neutral_frequency": 0.0,
    "bounds": {
     "candidate_max_word_keys": 64,
     "candidate_max_variants": 4096,
@@ -68,6 +110,7 @@
   {
    "surface": "physical",
    "layout": "sin3-p2-basic",
+   "script": "hangul",
    "kind": "completion",
    "weights": {
     "context": 1.0,
@@ -81,6 +124,26 @@
     "recent": 1.0,
     "edit_cost": 0.0
    },
+   "source_weights": {
+    "lexicon": 0.0,
+    "ending": 0.0,
+    "user": 1.0,
+    "compound": 0.25,
+    "dictionary": 0.0,
+    "command": 0.5,
+    "other": 0.0
+   },
+   "source_biases": {
+    "lexicon": 0.0,
+    "ending": 0.0,
+    "user": 0.0,
+    "compound": 0.0,
+    "dictionary": 0.0,
+    "command": 0.0,
+    "other": 0.0
+   },
+   "neutral_context": 0.0,
+   "neutral_frequency": 0.0,
    "bounds": {
     "candidate_max_word_keys": 64,
     "candidate_max_variants": 4096,
@@ -96,6 +159,7 @@
   {
    "surface": "physical",
    "layout": "sin3-p2-basic",
+   "script": "hangul",
    "kind": "correction",
    "weights": {
     "context": 0.5292,
@@ -109,6 +173,26 @@
     "recent": 0.0,
     "edit_cost": 3.0807
    },
+   "source_weights": {
+    "lexicon": 0.0,
+    "ending": 0.0,
+    "user": 1.0,
+    "compound": 0.25,
+    "dictionary": 0.0,
+    "command": 0.5,
+    "other": 0.0
+   },
+   "source_biases": {
+    "lexicon": 0.0,
+    "ending": 0.0,
+    "user": 0.0,
+    "compound": 0.0,
+    "dictionary": 0.0,
+    "command": 0.0,
+    "other": 0.0
+   },
+   "neutral_context": 0.0,
+   "neutral_frequency": 0.0,
    "bounds": {
     "candidate_max_word_keys": 64,
     "candidate_max_variants": 4096,
@@ -124,6 +208,7 @@
   {
    "surface": "onscreen",
    "layout": "dubeolsik",
+   "script": "hangul",
    "kind": "completion",
    "weights": {
     "context": 1.0,
@@ -137,6 +222,26 @@
     "recent": 1.0,
     "edit_cost": 0.0
    },
+   "source_weights": {
+    "lexicon": 0.0,
+    "ending": 0.0,
+    "user": 1.0,
+    "compound": 0.25,
+    "dictionary": 0.0,
+    "command": 0.5,
+    "other": 0.0
+   },
+   "source_biases": {
+    "lexicon": 0.0,
+    "ending": 0.0,
+    "user": 0.0,
+    "compound": 0.0,
+    "dictionary": 0.0,
+    "command": 0.0,
+    "other": 0.0
+   },
+   "neutral_context": 0.0,
+   "neutral_frequency": 0.0,
    "bounds": {
     "candidate_max_word_keys": 64,
     "candidate_max_variants": 4096,
@@ -152,6 +257,7 @@
   {
    "surface": "onscreen",
    "layout": "dubeolsik",
+   "script": "hangul",
    "kind": "correction",
    "weights": {
     "context": 0.5295,
@@ -165,6 +271,218 @@
     "recent": 0.0,
     "edit_cost": 2.6818
    },
+   "source_weights": {
+    "lexicon": 0.0,
+    "ending": 0.0,
+    "user": 1.0,
+    "compound": 0.25,
+    "dictionary": 0.0,
+    "command": 0.5,
+    "other": 0.0
+   },
+   "source_biases": {
+    "lexicon": 0.0,
+    "ending": 0.0,
+    "user": 0.0,
+    "compound": 0.0,
+    "dictionary": 0.0,
+    "command": 0.0,
+    "other": 0.0
+   },
+   "neutral_context": 0.0,
+   "neutral_frequency": 0.0,
+   "bounds": {
+    "candidate_max_word_keys": 64,
+    "candidate_max_variants": 4096,
+    "short_prefix_keys": 2,
+    "prefix_top_m": 64,
+    "prefix_heap_extra": 8,
+    "prefix_scan_cap": 4096,
+    "context_top_k": 32,
+    "correction_pool_cap": 1024,
+    "extra_key_cost": 1.0
+   }
+  },
+  {
+   "surface": "onscreen",
+   "script": "latin",
+   "kind": "completion",
+   "weights": {
+    "context": 0.0,
+    "frequency": 1.0,
+    "recent": 0.0,
+    "edit_cost": 0.0
+   },
+   "provider_weights": {
+    "context": 0.0,
+    "frequency": 1.0,
+    "recent": 0.0,
+    "edit_cost": 0.0
+   },
+   "source_weights": {
+    "lexicon": 0.0,
+    "ending": 0.0,
+    "user": 1.0,
+    "compound": 0.25,
+    "dictionary": 0.0,
+    "command": 0.5,
+    "other": 0.0
+   },
+   "source_biases": {
+    "lexicon": 0.0,
+    "ending": 0.0,
+    "user": 0.0,
+    "compound": 0.0,
+    "dictionary": 0.0,
+    "command": 0.0,
+    "other": 0.0
+   },
+   "neutral_context": 0.0,
+   "neutral_frequency": 0.0,
+   "bounds": {
+    "candidate_max_word_keys": 64,
+    "candidate_max_variants": 4096,
+    "short_prefix_keys": 2,
+    "prefix_top_m": 64,
+    "prefix_heap_extra": 8,
+    "prefix_scan_cap": 4096,
+    "context_top_k": 32,
+    "correction_pool_cap": 1024,
+    "extra_key_cost": 1.0
+   }
+  },
+  {
+   "surface": "onscreen",
+   "script": "latin",
+   "kind": "correction",
+   "weights": {
+    "context": 0.0,
+    "frequency": 1.0,
+    "recent": 0.0,
+    "edit_cost": 1.0
+   },
+   "provider_weights": {
+    "context": 0.0,
+    "frequency": 1.0,
+    "recent": 0.0,
+    "edit_cost": 1.0
+   },
+   "source_weights": {
+    "lexicon": 0.0,
+    "ending": 0.0,
+    "user": 1.0,
+    "compound": 0.25,
+    "dictionary": 0.0,
+    "command": 0.5,
+    "other": 0.0
+   },
+   "source_biases": {
+    "lexicon": 0.0,
+    "ending": 0.0,
+    "user": 0.0,
+    "compound": 0.0,
+    "dictionary": 0.0,
+    "command": 0.0,
+    "other": 0.0
+   },
+   "neutral_context": 0.0,
+   "neutral_frequency": 0.0,
+   "bounds": {
+    "candidate_max_word_keys": 64,
+    "candidate_max_variants": 4096,
+    "short_prefix_keys": 2,
+    "prefix_top_m": 64,
+    "prefix_heap_extra": 8,
+    "prefix_scan_cap": 4096,
+    "context_top_k": 32,
+    "correction_pool_cap": 1024,
+    "extra_key_cost": 1.0
+   }
+  },
+  {
+   "surface": "physical",
+   "script": "latin",
+   "kind": "completion",
+   "weights": {
+    "context": 0.0,
+    "frequency": 1.0,
+    "recent": 0.0,
+    "edit_cost": 0.0
+   },
+   "provider_weights": {
+    "context": 0.0,
+    "frequency": 1.0,
+    "recent": 0.0,
+    "edit_cost": 0.0
+   },
+   "source_weights": {
+    "lexicon": 0.0,
+    "ending": 0.0,
+    "user": 1.0,
+    "compound": 0.25,
+    "dictionary": 0.0,
+    "command": 0.5,
+    "other": 0.0
+   },
+   "source_biases": {
+    "lexicon": 0.0,
+    "ending": 0.0,
+    "user": 0.0,
+    "compound": 0.0,
+    "dictionary": 0.0,
+    "command": 0.0,
+    "other": 0.0
+   },
+   "neutral_context": 0.0,
+   "neutral_frequency": 0.0,
+   "bounds": {
+    "candidate_max_word_keys": 64,
+    "candidate_max_variants": 4096,
+    "short_prefix_keys": 2,
+    "prefix_top_m": 64,
+    "prefix_heap_extra": 8,
+    "prefix_scan_cap": 4096,
+    "context_top_k": 32,
+    "correction_pool_cap": 1024,
+    "extra_key_cost": 1.0
+   }
+  },
+  {
+   "surface": "physical",
+   "script": "latin",
+   "kind": "correction",
+   "weights": {
+    "context": 0.0,
+    "frequency": 1.0,
+    "recent": 0.0,
+    "edit_cost": 1.0
+   },
+   "provider_weights": {
+    "context": 0.0,
+    "frequency": 1.0,
+    "recent": 0.0,
+    "edit_cost": 1.0
+   },
+   "source_weights": {
+    "lexicon": 0.0,
+    "ending": 0.0,
+    "user": 1.0,
+    "compound": 0.25,
+    "dictionary": 0.0,
+    "command": 0.5,
+    "other": 0.0
+   },
+   "source_biases": {
+    "lexicon": 0.0,
+    "ending": 0.0,
+    "user": 0.0,
+    "compound": 0.0,
+    "dictionary": 0.0,
+    "command": 0.0,
+    "other": 0.0
+   },
+   "neutral_context": 0.0,
+   "neutral_frequency": 0.0,
    "bounds": {
     "candidate_max_word_keys": 64,
     "candidate_max_variants": 4096,

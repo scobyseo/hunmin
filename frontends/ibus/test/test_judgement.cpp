@@ -200,6 +200,9 @@ TEST_F(IbusJudgementCorpus, EveryCaseReplaysThroughTheFrontend) {
         /* A VALUE, written as one: a toggle per case would make the state depend
          * on how many cases ran before (issue #233). */
         hunmin_state_set_autoswitch(state, c.autoswitch);
+        /* Judgement lane: disable FE24 presentation so trial 1/2 candidate
+         * selection does not intercept ReqMode6 digit runs. */
+        hunmin_state_set_candidate_options(state, 0, 2, 0, 0);
         const int want_language =
             (c.mode == "latin") ? HUNMIN_LANGUAGE_LATIN : HUNMIN_LANGUAGE_HANGUL;
         EXPECT_EQ(hunmin_state_set_language(state, want_language), want_language)

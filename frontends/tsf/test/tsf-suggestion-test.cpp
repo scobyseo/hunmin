@@ -89,8 +89,13 @@ StagedData &GetStagedData() {
         {
             std::ifstream rf((cand / "ranking.json").string(), std::ios::binary);
             std::string body((std::istreambuf_iterator<char>(rf)), std::istreambuf_iterator<char>());
-            const std::string from = "\"surface\": \"onscreen\"";
-            const std::string to = "\"surface\": \"physical\"";
+            /* Only the dubeolsik Hangul profiles are copied to physical; the
+             * #482 ranking also carries surface-level Latin profiles and
+             * replacing those would duplicate the physical Latin entries. */
+            const std::string from =
+                "\"surface\": \"onscreen\",\n   \"layout\": \"dubeolsik\"";
+            const std::string to =
+                "\"surface\": \"physical\",\n   \"layout\": \"dubeolsik\"";
             size_t pos = 0;
             while ((pos = body.find(from, pos)) != std::string::npos) {
                 body.replace(pos, from.size(), to);
@@ -148,6 +153,7 @@ struct SuggestionTest : public CandidateTest {
         "HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI", "HUNMIN_TSF_CANDIDATE_SELECT_KEY",
         "HUNMIN_TSF_CANDIDATE_SELECT_SHIFT", "HUNMIN_TSF_CANDIDATE_GUARD_SUPPRESS_VALID",
         "HUNMIN_TSF_CANDIDATE_HIDE_EXACT", "HUNMIN_TSF_COMMIT_UNIT", "HUNMIN_TSF_AUTOSWITCH",
+        "HUNMIN_USER_DICT",
     };
 
     void SetUp() override {
@@ -164,6 +170,8 @@ struct SuggestionTest : public CandidateTest {
         _putenv_s("HUNMIN_SUGGESTION_ENABLED", "1");
         for (size_t i = 5; i < sizeof(kEnvNames) / sizeof(kEnvNames[0]); ++i)
             _putenv_s(kEnvNames[i], "");
+        /* Isolate the suite from the user's live registry autoswitch row. */
+        _putenv_s("HUNMIN_TSF_AUTOSWITCH", "0");
         _putenv_s("HUNMIN_TSF_CANDIDATE_LAT", "");
         _putenv_s("HUNMIN_TSF_LOG_DIR", "");
 #ifdef HUNMIN_SUGGESTION_RECORD
@@ -279,9 +287,9 @@ struct SuggestionTest : public CandidateTest {
             uint8_t slot[SUGGESTION_RING_SLOT_BYTES];
             if (suggestion_ring_file_read_at(&rf, 256ull + (uint64_t)index * 1024ull, slot, sizeof slot) != 0)
                 continue;
-            hunmin_suggestion_record rec{};
-            if (suggestion_ring_slot_decode(slot, index, kid, &rec) == 1)
-                v.records.push_back(rec);
+            hunmin_suggestion_record_v2 rec2{};
+            if (suggestion_ring_slot_decode_any(slot, index, kid, &rec2) == 1)
+                v.records.push_back(rec2.v1);
         }
         suggestion_ring_file_close(&rf);
         return v;
@@ -316,6 +324,67 @@ struct SuggestionTest : public CandidateTest {
         for (const auto &rec : v.records)
             if (rec.sid == maxSid && rec.rk == rk)
                 found = &rec;
+        return found;
+    }
+
+    struct RingViewV2 {
+        bool ok = false;
+        std::vector<hunmin_suggestion_record_v2> records;
+    };
+
+    RingViewV2 ReadRingV2() const {
+        RingViewV2 v;
+        const std::string dir = RingDir();
+        uint8_t key[32], kid[8];
+        if (suggestion_key_load(dir.c_str(), key) != 0)
+            return v;
+        suggestion_key_id(key, kid);
+        suggestion_ring_file rf;
+        if (suggestion_ring_file_open(dir.c_str(), 0, &rf) != 0)
+            return v;
+        suggestion_ring_header header{};
+        int primary = -1, recovered = 0;
+        if (suggestion_ring_load(&rf, kid, &header, &primary, &recovered) != 0) {
+            suggestion_ring_file_close(&rf);
+            return v;
+        }
+        v.ok = true;
+        for (uint64_t seq = 1; seq <= header.write_seq; ++seq) {
+            const int index = (int)((seq - 1) % SUGGESTION_RING_SLOTS);
+            uint8_t slot[SUGGESTION_RING_SLOT_BYTES];
+            if (suggestion_ring_file_read_at(&rf, 256ull + (uint64_t)index * 1024ull, slot, sizeof slot) != 0)
+                continue;
+            hunmin_suggestion_record_v2 rec{};
+            if (suggestion_ring_slot_decode_any(slot, index, kid, &rec) == 1)
+                v.records.push_back(rec);
+        }
+        suggestion_ring_file_close(&rf);
+        return v;
+    }
+
+    const hunmin_suggestion_record_v2 *LatestKeptV2(const RingViewV2 &v) const {
+        if (v.records.empty())
+            return nullptr;
+        uint64_t maxSid = 0;
+        for (const auto &rec : v.records)
+            if (rec.v1.sid > maxSid)
+                maxSid = rec.v1.sid;
+        for (const auto &rec : v.records)
+            if (rec.v1.sid == maxSid && strcmp(rec.v1.oc, "kept") == 0)
+                return &rec;
+        return nullptr;
+    }
+
+    const hunmin_suggestion_record_v2 *LatestV2(const RingViewV2 &v) const {
+        if (v.records.empty())
+            return nullptr;
+        uint64_t maxSeq = 0;
+        const hunmin_suggestion_record_v2 *found = nullptr;
+        for (const auto &rec : v.records)
+            if (rec.v1.seq >= maxSeq) {
+                maxSeq = rec.v1.seq;
+                found = &rec;
+            }
         return found;
     }
 
@@ -397,9 +466,9 @@ TEST_F(SuggestionTest, DisplayMaxHideExactAndMarginSuppression) {
     EXPECT_EQ(s.suggestShownCount, 1);
     EXPECT_EQ(s.suggestText, kGa) << "hide_exact=0 shows the exact typed word";
     ASSERT_EQ(s.suggestConfidencePct.size(), (size_t)1);
-    EXPECT_EQ(s.suggestConfidencePct[0], -1) << "fewer than two shown -> no percentage";
+    EXPECT_EQ(s.suggestConfidencePct[0], 100) << "single shown candidate is 100% under relative-shown-softmax-v2";
     ASSERT_EQ(s.suggestDisplayRows.size(), (size_t)1);
-    EXPECT_EQ(s.suggestDisplayRows[0].find(L'%'), std::wstring::npos);
+    EXPECT_NE(s.suggestDisplayRows[0].find(L"100%"), std::wstring::npos);
 #ifdef HUNMIN_SUGGESTION_RECORD
     RingView r = ReadRing();
     ASSERT_TRUE(r.ok);
@@ -623,7 +692,9 @@ TEST_F(SuggestionTest, TestPhaseDeclinedFeedSettlesWithoutRefresh) {
     ASSERT_EQ(ReadRing().records.size(), (size_t)2);
 #endif
     BOOL testEat = TRUE;
-    TestKey('1', &testEat); /* OnTestKeyDown declines it and feeds the boundary */
+    /* '3' is outside the trial 1/2 selection ranks, so an open list does not
+     * claim it; dubeolsik leaves it unmapped and the test phase declines it. */
+    TestKey('3', &testEat); /* OnTestKeyDown declines it and feeds the boundary */
     EXPECT_FALSE(testEat);
     EXPECT_FALSE(Snap().suggestActive);
     EXPECT_FALSE(ctx->compositionActive);
@@ -1586,5 +1657,314 @@ TEST_F(SuggestionTest, SyllableUnitFinalWordCaptureAndOutcomes) {
     Teardown();
 }
 
+
+
+/* 14. #482 v2 record fields, confidence and trial digit selection. */
+TEST_F(SuggestionTest, V2RecordFieldsConfidenceAndDigitSelection) {
+    _putenv_s("HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI", "0");
+    BeginSug("sin3-p2-basic");
+    TypeSug("kf");
+    HunminTsfSnapshot s = Snap();
+    ASSERT_TRUE(s.suggestActive);
+    ASSERT_EQ(s.suggestShownCount, 2);
+    ASSERT_EQ(s.suggestConfidencePct.size(), (size_t)2);
+    for (int pct : s.suggestConfidencePct) {
+        EXPECT_GE(pct, 0);
+        EXPECT_LE(pct, 100);
+    }
+    for (const auto &line : s.suggestDisplayRows)
+        EXPECT_NE(line.find(L'%'), std::wstring::npos);
+#ifdef HUNMIN_SUGGESTION_RECORD
+    {
+        RingViewV2 rv = ReadRingV2();
+        ASSERT_TRUE(rv.ok);
+        ASSERT_FALSE(rv.records.empty());
+        uint64_t maxSid = 0;
+        for (const auto &rec : rv.records)
+            if (rec.v1.sid > maxSid) maxSid = rec.v1.sid;
+        int latestCount = 0;
+        for (const auto &rec : rv.records) {
+            if (rec.v1.sid != maxSid) continue;
+            latestCount++;
+            EXPECT_STREQ("hangul", rec.v1.mode);
+            EXPECT_STREQ("sin3-p2-basic", rec.v1.lay);
+            EXPECT_TRUE(rec.v1.has_llay);
+            EXPECT_STREQ("us-qwerty", rec.v1.llay);
+            EXPECT_STREQ("hangul", rec.cl);
+            EXPECT_EQ(rec.co, 0);
+            EXPECT_STREQ("lexicon", rec.ck);
+            EXPECT_LE(rec.cf, 100);
+            EXPECT_STREQ("relative-shown-softmax-v2", rec.cv);
+            EXPECT_STREQ("none", rec.mc);
+            EXPECT_STREQ("pending", rec.v1.oc);
+            EXPECT_EQ(rec.v1.rk < 2, true);
+            EXPECT_EQ(rec.v1.on, 2);
+        }
+        EXPECT_EQ(latestCount, 2);
+    }
+#endif
+    /* Trial digits 1/2 select the displayed ranks while open. */
+    BOOL testEat = FALSE, downEat = FALSE;
+    TestKey('2', &testEat);
+    EXPECT_TRUE(testEat) << "open list claims digit 2";
+    Key('2', &downEat);
+    EXPECT_TRUE(downEat);
+    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGada))
+        << "digit 2 commits displayed rank 1";
+    EXPECT_FALSE(Snap().suggestActive);
+    EXPECT_EQ(hunmin_buffered_preedit_take_judgement(Snap().layer), -1)
+        << "choose drained engine pending judgement";
+    Teardown();
+
+    /* Single shown candidate carries 100% under relative-shown-softmax-v2. */
+    _putenv_s("HUNMIN_TSF_CANDIDATE_DISPLAY_MAX", "1");
+    BeginSug("sin3-p2-basic");
+    TypeSug("kf");
+    s = Snap();
+    ASSERT_TRUE(s.suggestActive);
+    ASSERT_EQ(s.suggestShownCount, 1);
+    ASSERT_EQ(s.suggestConfidencePct.size(), (size_t)1);
+    EXPECT_EQ(s.suggestConfidencePct[0], 100);
+    EXPECT_NE(s.suggestDisplayRows[0].find(L"100%"), std::wstring::npos);
+#ifdef HUNMIN_SUGGESTION_RECORD
+    {
+        RingViewV2 rv = ReadRingV2();
+        ASSERT_TRUE(rv.ok);
+        uint64_t maxSid = 0;
+        for (const auto &rec : rv.records)
+            if (rec.v1.sid > maxSid) maxSid = rec.v1.sid;
+        int latestCount = 0;
+        for (const auto &rec : rv.records) {
+            if (rec.v1.sid != maxSid) continue;
+            latestCount++;
+            EXPECT_EQ(rec.cf, 100);
+            EXPECT_EQ(rec.v1.on, 1);
+        }
+        EXPECT_EQ(latestCount, 1);
+    }
+#endif
+    /* Absent rank 2 is unclaimed (normal typing/boundary): the classifier
+     * does not return CANDIDATE_SELECT for it. */
+    {
+        hunmin_key_event ev{};
+        ev.id = HUNMIN_KEY_TEXT;
+        ev.base = '2';
+        ev.candidates_open = 1;
+        EXPECT_NE(hunmin_buffered_preedit_classify(Snap().layer, &ev),
+                  HUNMIN_KEY_CANDIDATE_SELECT)
+            << "digit 2 with only one shown is not a selection";
+    }
+    Teardown();
+
+    /* Closed digits keep normal typing/boundary behaviour. */
+    BeginSug("sin3-p2-basic");
+    TypeSug("kf");
+    Press(VK_SPACE);
+    EXPECT_FALSE(Snap().suggestActive);
+    testEat = FALSE;
+    TestKey('1', &testEat);
+    EXPECT_FALSE(Snap().suggestActive);
+    (void)testEat;
+    Teardown();
+}
+
+/* 15. Latin ON candidate display/v2 records/selection and mode switch. */
+TEST_F(SuggestionTest, LatinOnCandidatesV2AndModeSwitch) {
+    _putenv_s("HUNMIN_TSF_AUTOSWITCH", "1");
+    _putenv_s("HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI", "0");
+    _putenv_s("HUNMIN_TSF_CANDIDATE_DISPLAY_MAX", "8");
+    BeginSug("sin3-p2-basic");
+    ASSERT_TRUE(Snap().autoswitch);
+    BOOL toggleEat = FALSE;
+    Key(HUNMIN_TSF_VIRTUAL_HANGEUL, &toggleEat);
+    ASSERT_FALSE(Snap().hangulMode);
+    TypeSug("recieve");
+    HunminTsfSnapshot s = Snap();
+    ASSERT_TRUE(s.suggestActive) << "Latin layer presents candidates under autoswitch ON";
+    ASSERT_FALSE(s.suggestRows.empty());
+    int helloRow = -1;
+    for (size_t i = 0; i < s.suggestRows.size(); ++i)
+        if (s.suggestRows[i] == "receive") helloRow = (int)i;
+    std::string rowsDump;
+    for (const auto &r : s.suggestRows) rowsDump += "[" + r + "]";
+    ASSERT_GE(helloRow, 0) << "recieve correction offers receive, rows=" << rowsDump;
+    for (const auto &line : s.suggestDisplayRows)
+        EXPECT_NE(line.find(L'%'), std::wstring::npos);
+#ifdef HUNMIN_SUGGESTION_RECORD
+    {
+        RingViewV2 rv = ReadRingV2();
+        ASSERT_TRUE(rv.ok);
+        uint64_t maxSid = 0;
+        for (const auto &rec : rv.records)
+            if (rec.v1.sid > maxSid) maxSid = rec.v1.sid;
+        const hunmin_suggestion_record_v2 *typo = nullptr;
+        for (const auto &rec : rv.records)
+            if (!typo && rec.v1.sid == maxSid && rec.v1.ok[0] == 't') typo = &rec;
+        ASSERT_NE(typo, nullptr) << "Latin typo row recorded in latest round";
+        EXPECT_STREQ("latin", typo->v1.mode);
+        EXPECT_STREQ("sin3-p2-basic", typo->v1.lay);
+        EXPECT_TRUE(typo->v1.has_llay);
+        EXPECT_STREQ("us-qwerty", typo->v1.llay);
+        EXPECT_STREQ("latin", typo->cl);
+        EXPECT_EQ(typo->co, 0);
+        EXPECT_STREQ("dictionary", typo->ck);
+        EXPECT_STREQ("transposition-rollover", typo->v1.cause);
+        EXPECT_STREQ("key", typo->v1.eu);
+        EXPECT_EQ(typo->v1.ei, 3);
+        EXPECT_EQ(typo->v1.ew, 7);
+        EXPECT_STREQ("middle", typo->v1.ep);
+        EXPECT_EQ(typo->v1.ed, 1);
+        EXPECT_STREQ("relative-shown-softmax-v2", typo->cv);
+        EXPECT_STREQ("none", typo->mc);
+        EXPECT_LE(typo->cf, 100);
+    }
+#endif
+    ASSERT_TRUE(svc->ChooseSuggestionAt(ctx, helloRow));
+    EXPECT_EQ(utf8(ctx->compositionText), std::string("receive"));
+    EXPECT_FALSE(Snap().hangulMode) << "same-language Latin selection keeps Latin";
+    EXPECT_EQ(hunmin_buffered_preedit_take_judgement(Snap().layer), -1);
+#ifdef HUNMIN_SUGGESTION_RECORD
+    {
+        RingViewV2 rv = ReadRingV2();
+        ASSERT_TRUE(rv.ok);
+        const hunmin_suggestion_record_v2 *kept = LatestKeptV2(rv);
+        ASSERT_NE(kept, nullptr);
+        EXPECT_STREQ("latin", kept->v1.mode);
+        EXPECT_STREQ("none", kept->mc) << "same-language kept mc none";
+        EXPECT_STREQ("latin", kept->cl);
+        EXPECT_EQ(kept->co, 0);
+    }
+#endif
+    Teardown();
+
+    /* Hangul ON: opposite Latin candidate selection switches Hangul->Latin
+     * and records mode=hangul, cl=latin, co=1, mc=latin. */
+    BeginSug("sin3-p2-basic");
+    TypeSug("hello");
+    s = Snap();
+    ASSERT_TRUE(s.suggestActive);
+    int row = -1;
+    for (size_t i = 0; i < s.suggestRows.size(); ++i)
+        if (s.suggestRows[i] == "hello") row = (int)i;
+    ASSERT_GE(row, 0) << "opposite Latin hello offered in Hangul layer";
+    ASSERT_TRUE(svc->ChooseSuggestionAt(ctx, row));
+    EXPECT_EQ(utf8(ctx->compositionText), std::string("hello"));
+    EXPECT_FALSE(Snap().hangulMode) << "opposite Latin selection switched to Latin";
+    EXPECT_EQ(hunmin_buffered_preedit_take_judgement(Snap().layer), -1);
+#ifdef HUNMIN_SUGGESTION_RECORD
+    {
+        RingViewV2 rv = ReadRingV2();
+        ASSERT_TRUE(rv.ok);
+        const hunmin_suggestion_record_v2 *kept = LatestKeptV2(rv);
+        ASSERT_NE(kept, nullptr);
+        EXPECT_STREQ("hangul", kept->v1.mode);
+        EXPECT_STREQ("latin", kept->cl);
+        EXPECT_EQ(kept->co, 1);
+        EXPECT_STREQ("latin", kept->mc);
+    }
+#endif
+    Teardown();
+}
+
+/* 15b. Latin commit-unit gating: word-unit holds and replaces the whole
+ * word; syllable unit has no replaceable held span, so no Latin candidates
+ * appear and typed text is never rewritten. */
+TEST_F(SuggestionTest, LatinCommitUnitGatingWordUnitAndSyllable) {
+    _putenv_s("HUNMIN_TSF_AUTOSWITCH", "1");
+    _putenv_s("HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI", "0");
+    _putenv_s("HUNMIN_TSF_COMMIT_UNIT", "syllable");
+    BeginSug("sin3-p2-basic");
+    /* ReqMode/issue #207: the per-syllable policy switches autoswitch off. */
+    EXPECT_FALSE(Snap().autoswitch) << "syllable commit unit has no autoswitch";
+    BOOL toggleEat = FALSE;
+    Key(HUNMIN_TSF_VIRTUAL_HANGEUL, &toggleEat);
+    ASSERT_FALSE(Snap().hangulMode);
+    TypeSug("helo");
+    HunminTsfSnapshot s = Snap();
+    EXPECT_FALSE(s.suggestActive) << "syllable unit: no replaceable Latin span";
+    EXPECT_EQ(s.suggestEngineCount, 0);
+    EXPECT_NE(utf8(ctx->compositionText), std::string("hello"));
+    EXPECT_NE(utf8(ctx->doc), std::string("hello"));
+    Teardown();
+
+    _putenv_s("HUNMIN_TSF_COMMIT_UNIT", "word");
+    BeginSug("sin3-p2-basic");
+    ASSERT_TRUE(Snap().autoswitch);
+    Key(HUNMIN_TSF_VIRTUAL_HANGEUL, &toggleEat);
+    ASSERT_FALSE(Snap().hangulMode);
+    TypeSug("recieve");
+    s = Snap();
+    ASSERT_TRUE(s.suggestActive) << "word unit holds the Latin word and offers receive";
+    int row = -1;
+    for (size_t i = 0; i < s.suggestRows.size(); ++i)
+        if (s.suggestRows[i] == "receive") row = (int)i;
+    ASSERT_GE(row, 0);
+    ASSERT_TRUE(svc->ChooseSuggestionAt(ctx, row));
+    EXPECT_EQ(utf8(ctx->compositionText), std::string("receive"));
+    Teardown();
+}
+
+/* 16. Autoswitch OFF Latin identity: no Latin candidate window/FE25. */
+TEST_F(SuggestionTest, LatinOffIdentityNoLatinCandidates) {
+    _putenv_s("HUNMIN_TSF_AUTOSWITCH", "0");
+    _putenv_s("HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI", "0");
+    BeginSug("sin3-p2-basic");
+    ASSERT_FALSE(Snap().autoswitch);
+    BOOL toggleEat = FALSE;
+    Key(HUNMIN_TSF_VIRTUAL_HANGEUL, &toggleEat);
+    ASSERT_FALSE(Snap().hangulMode);
+    TypeSug("helo");
+    EXPECT_FALSE(Snap().suggestActive) << "OFF Latin layer presents no candidates";
+    EXPECT_EQ(Snap().suggestEngineCount, 0);
+    EXPECT_EQ(utf8(ctx->compositionText), std::string(""))
+        << "OFF Latin passthrough leaves document text to the host";
+#ifdef HUNMIN_SUGGESTION_RECORD
+    EXPECT_FALSE(ReadRing().ok) << "OFF Latin layer writes no FE25 record";
+#endif
+    Teardown();
+}
+
+/* 17. Person-owned user dictionary loaded at layer creation/rebuild. */
+TEST_F(SuggestionTest, UserDictionaryLoadedAtLayerRebuild) {
+    const std::string dict = (localApp_ / "user-words.txt").string();
+    {
+        std::ofstream f(dict, std::ios::binary | std::ios::trunc);
+        f << "mycustomword\n";
+    }
+    _putenv_s("HUNMIN_USER_DICT", dict.c_str());
+    BeginSug("sin3-p2-basic");
+    HunminTsfSnapshot s = Snap();
+    ASSERT_TRUE(s.layer);
+    EXPECT_EQ(hunmin_buffered_preedit_english_valid(s.layer, "mycustomword"), 1)
+        << "user dictionary loaded read-only at layer rebuild";
+    Teardown();
+}
+
+/* 18. Queued selected candidate: Backspace before settlement is
+ * backspace-undone with mc=none and discards the local pending judgement. */
+TEST_F(SuggestionTest, QueuedCandidateBackspaceUndoneDiscardsPending) {
+#ifdef HUNMIN_SUGGESTION_RECORD
+    _putenv_s("HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI", "0");
+    BeginSug("sin3-p2-basic", true);
+    TypeSug("k");
+    ASSERT_TRUE(Snap().suggestActive);
+    ASSERT_TRUE(svc->ChooseSuggestionAt(ctx, 0)); /* queued selected-uncommitted */
+    BOOL eat = FALSE;
+    Key(VK_BACK, &eat);
+    Flush();
+    RingViewV2 rv = ReadRingV2();
+    ASSERT_TRUE(rv.ok);
+    const hunmin_suggestion_record_v2 *undone = nullptr;
+    for (const auto &rec : rv.records)
+        if (strcmp(rec.v1.oc, "backspace-undone") == 0) undone = &rec;
+    ASSERT_NE(undone, nullptr) << "queued selection removed by Backspace settles backspace-undone";
+    EXPECT_STREQ("none", undone->mc);
+    EXPECT_TRUE(undone->v1.has_sd);
+    EXPECT_EQ(hunmin_buffered_preedit_take_judgement(Snap().layer), -1);
+    Teardown();
+#else
+    GTEST_SKIP() << "HUNMIN_SUGGESTION_RECORD build only";
+#endif
+}
 
 } /* namespace */

@@ -144,6 +144,22 @@ extern "C" int hunmin_tsf_config_load(HKEY root, HunminTsfConfig *out) {
     return fromReg;
 }
 
+extern "C" int hunmin_tsf_user_dict_path(char *out, size_t cap) {
+    if (!out || cap < 2) return 0;
+    out[0] = 0;
+    char overridePath[1024];
+    DWORD n = GetEnvironmentVariableA(HUNMIN_TSF_ENV_USER_DICT, overridePath, (DWORD)sizeof overridePath);
+    if (n > 0 && n < sizeof overridePath && overridePath[0]) {
+        copyStr(overridePath, out, cap);
+        return 1;
+    }
+    char appdata[1024];
+    n = GetEnvironmentVariableA("APPDATA", appdata, (DWORD)sizeof appdata);
+    if (n == 0 || n >= sizeof appdata || !appdata[0]) return 0;
+    int wrote = snprintf(out, cap, "%s\\hunmin\\user-words.txt", appdata);
+    return (wrote > 0 && (size_t)wrote < cap) ? 1 : 0;
+}
+
 extern "C" BOOL hunmin_tsf_config_save(HKEY root, const HunminTsfConfig *cfg) {
     if (!root || !cfg)
         return FALSE;

@@ -51,21 +51,45 @@ Copyright: 2026 Seo Bon Keun
            2026 tldr-pages contributors
            AI Hub (Korean language corpus)
            2003 National Institute of Korean Language (국립국어원)
+           2026 Mathias Bynens
+           Python Software Foundation
+           The Rust Project Developers
+           Kenneth Reitz and contributors
+           Armin Ronacher and contributors
 License: Candidate-Data
  Comment: Derived aggregate/candidate data built from the public training split
   of the round-6 document split (seed 451, held-out proportion 0.2; no personal
-  data) of Korean Wikipedia (kowiki-sentences/kowiki-intros, CC BY-SA 4.0 and
-  GFDL), AI Hub (aihub-sentences; usage policy
+  data) of Korean Wikipedia (kowiki-sentences/kowiki-intros/kowiki-clean,
+  CC BY-SA 4.0 and GFDL), AI Hub (aihub-sentences/aihub-ko; usage policy
   https://aihub.or.kr/intrcn/guid/usagepolicy.do?currMenu=151&topMenu=105;
   maintainer ruling 2026-12-21: non-profit research/development with source
   attribution, derivative works distributable, raw originals not distributed),
-  tldr-ko (CC BY 4.0), and the National Institute of Korean Language
-  (국립국어원) 2003 usage-frequency survey (kfreq-words/kfreq-propernouns/
+  tldr-ko (CC BY 4.0, scripts MIT), and the National Institute of Korean
+  Language (국립국어원) 2003 usage-frequency survey (kfreq-words/kfreq-propernouns/
   kfreq-particles/kfreq-endings), KOGL Type 1 attribution (제1유형 출처표시;
-  docs/MODES-MEASUREMENT.md §4). Raw sentences/corpora are not included. Full
-  source attribution and terms travel with the data in
-  libhunmin/data/candidate/LICENSE.md and meta.json; provenance and counts are
-  recorded in docs/IMPLEMENTATION-456.md.
+  docs/MODES-MEASUREMENT.md §4). The shared recognition tables added for #482
+  also derive from:
+  - the National Institute of Korean Language Korean Basic Dictionary
+    (국립국어원 한국어기초사전), public dump via spellcheck-ko/korean-dict-nikl:
+    CC-BY-SA 2.0 KR, attribution 국립국어원 한국어기초사전; the derived
+    stem/POS and word-form table is isolated in libhunmin/data/candidate under
+    its own LICENSE.md and meta.json, and raw XML/dump is not included;
+  - tldr-pages: content CC BY 4.0, scripts MIT, attribution tldr-pages
+    contributors;
+  - mathiasbynens/dotfiles: MIT, attribution Mathias Bynens;
+  - Python documentation module index: PSF License Version 2 (examples and
+    recipes additionally 0BSD), attribution Python Software Foundation;
+  - Rust standard library documentation: Apache-2.0 OR MIT, attribution The
+    Rust Project Developers;
+  - psf/requests: Apache-2.0, attribution Kenneth Reitz and contributors;
+  - pallets/flask: BSD-3-Clause, attribution Armin Ronacher and contributors.
+  Excluded from the first recognition artefact: AI Hub 119 mixed-English list,
+  man-pages 6.20 (mixed per-page terms), Stack Exchange sample (CC BY-SA 4.0
+  mixed vintage), KLDP, package metadata, OpenJDK (GPL-2.0), and Wikimedia
+  edit histories. Raw sentences/corpora are not included. Full source
+  attribution, per-file schema/model versions, exclusions and terms travel with
+  the data in libhunmin/data/candidate/LICENSE.md and meta.json; provenance and
+  counts are recorded in docs/IMPLEMENTATION-456.md.
 
 Files: libhunmin/data/krdict/*
 License: CC-BY-SA-2.0
@@ -156,8 +180,15 @@ License: individual (the site's 무료일반 terms) — see assets/README.md;
 License: Candidate-Data
  This derived artifact is redistributable with the source attribution and terms
  in libhunmin/data/candidate/LICENSE.md and meta.json; raw source sentences and
- corpora are not redistributed. See libhunmin/data/candidate/LICENSE.md for the
- full attribution, source split identity and terms.
+ corpora are not redistributed. It combines CC BY-SA 4.0/GFDL (Korean
+ Wikipedia), AI Hub usage-policy terms (ruling 2026-12-21), KOGL Type 1
+ (국립국어원 2003 usage-frequency survey), CC-BY-SA 2.0 KR (국립국어원
+ 한국어기초사전 krdict-derived tables), CC BY 4.0/MIT (tldr-pages), MIT
+ (mathiasbynens/dotfiles), PSF-2/0BSD (Python documentation), Apache-2.0 OR MIT
+ (Rust standard library documentation), Apache-2.0 (psf/requests) and
+ BSD-3-Clause (pallets/flask). See libhunmin/data/candidate/LICENSE.md and
+ meta.json for the full attribution, per-source terms, exclusions, source split
+ identity and file schema/model versions.
 
 License: SCOWL
  Copyright 2000-2018 by Kevin Atkinson and the SCOWL contributors.

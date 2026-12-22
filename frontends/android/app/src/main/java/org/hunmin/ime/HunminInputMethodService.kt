@@ -331,6 +331,19 @@ class HunminInputMethodService : InputMethodService() {
 
     // ---------------------------------------------------- FE24 candidate surface
 
+    /** Read-only person-owned user dictionary path (#482 §2.4): app-private
+     *  filesDir/user-words.txt, never an asset. Missing file is normal. */
+    private fun userWordsFile(): File = File(filesDir, "user-words.txt")
+
+    private fun loadUserWords(adapter: HunminAdapter?) {
+        val a = adapter ?: return
+        when (val rc = a.loadUserWords(userWordsFile().absolutePath)) {
+            1 -> Log.d(TAG, "hunmin: user-words.txt loaded")
+            -1 -> Unit // absent is the normal initial state (#482 §2.4)
+            else -> Log.w(TAG, "hunmin: user-words.txt malformed or over cap; user words ignored")
+        }
+    }
+
     private fun candidateSurfaceAvailableNow(): Boolean {
         val cfg = resources.configuration
         return KeypadGeometry.candidateSurfaceAvailable(
@@ -374,10 +387,11 @@ class HunminInputMethodService : InputMethodService() {
     }
 
     private fun candidateActive(): Boolean =
-        candidateLifecycle.canRefresh(
-            layerUsable = touchEngine?.isUsable == true,
-            surfaceAvailable = candidateSurfaceAvailableNow(),
-        )
+        !isSecureEditor && keypad?.isCandidatePageActive() == true &&
+            candidateLifecycle.canRefresh(
+                layerUsable = touchEngine?.isUsable == true,
+                surfaceAvailable = candidateSurfaceAvailableNow(),
+            )
 
     private fun traceDismissed(prev: List<ShownCandidate>) {
         if (prev.isEmpty()) return
@@ -419,12 +433,27 @@ class HunminInputMethodService : InputMethodService() {
                     context = e.candidateFeature(i, "context"),
                     editCost = e.candidateFeature(i, "edit_cost"),
                     distance0 = e.candidateFeature(i, "distance0"),
+                    language = e.candidateLanguage(i),
+                    sourceKind = e.candidateSourceKind(i),
+                    opposite = e.candidateOpposite(i),
                 ),
             )
         }
         val shownMax = e.candidateShownMax()
         val showExact = e.candidateShowExact()
-        val shown = CandidatePresenter.shown(entries, shownMax, showExact)
+        // #482 M7: the engine shown mapping is the single source of truth for
+        // rows, ranks and confidence; no frontend-side guard/option filter.
+        val shownCount = e.candidateShownCount().coerceIn(0, 8)
+        val indices = ArrayList<Int>(shownCount)
+        for (rank in 0 until shownCount) {
+            val ei = e.candidateShownIndex(rank)
+            if (ei < 0 || ei >= count) break
+            indices.add(ei)
+        }
+        val byIndex = entries.associateBy { it.engineIndex }
+        val shown = CandidatePresenter.fromEngine(indices, byIndex) { i ->
+            e.candidateConfidence(i)
+        }
         return CandidateSnapshot(
             entries = entries,
             listGuard = e.candidateListGuard(),
@@ -451,6 +480,10 @@ class HunminInputMethodService : InputMethodService() {
         val snap = if (refreshed > 0) snapshotCandidates(e) else null
         val latUs = ((System.nanoTime() - startNs) / 1000L).coerceAtLeast(0L).toULong()
         if (refreshed <= 0 || snap == null || snap.shown.isEmpty()) {
+            val boundaryUs = nowUs()
+            val old = candidateLifecycle.takeHandle()
+            val observed = candidateLifecycle.normalizeWord(observedWord ?: e.preedit())
+            if (old != null) suggestionWriter?.roundBoundary(old, observed, boundaryUs)
             clearChipOnly()
             return
         }
@@ -472,10 +505,15 @@ class HunminInputMethodService : InputMethodService() {
                 frequency = ent.frequency, recent = ent.recent,
                 context = ent.context, editCost = ent.editCost,
                 distance0 = ent.distance0,
+                language = ent.language,
+                sourceKind = ent.sourceKind,
+                confidencePct = sc.confidencePct,
+                modeChange = "none",
             )
         }
         val offerUs = nowUs()
         val wallMs = System.currentTimeMillis().toULong()
+        val touchMode = if (e.isHangulLanguage()) "hangul" else "latin"
         val round = CandidateOfferRound(
             sid = candidateLifecycle.nextRoundId(),
             modelVersion = snap.modelVersion,
@@ -484,6 +522,9 @@ class HunminInputMethodService : InputMethodService() {
             latUs = latUs,
             entries = offerEntries,
             shownCount = shown.size,
+            layout = CandidateSurfaceIds.LAYOUT_ID,
+            latinLayout = CandidateSurfaceIds.LATIN_LAYOUT_ID,
+            mode = touchMode,
         )
         if (integ != null && suggestionEnabledApplied)
             candidateLifecycle.setHandle(integ.offerRound(round, offerUs, wallMs))
@@ -528,11 +569,43 @@ class HunminInputMethodService : InputMethodService() {
             return
         }
         val tapUs = nowUs()
-        val ok = e.chooseCandidateDeliver(sc.engineIndex, ic)
-        if (!ok) {
+        val choice = try {
+            e.chooseCandidate(sc.engineIndex)
+        } catch (ex: UnsatisfiedLinkError) {
+            Log.e(TAG, "hunmin: native candidate choose unavailable", ex)
+            clearChipOnly()
+            null
+        } catch (ex: Exception) {
+            Log.e(TAG, "hunmin: candidate choose failed", ex)
+            clearChipOnly()
+            null
+        }
+        if (choice == null) {
+            // Stale/failed choose: discard local judgement, write no selection,
+            // no mode switch; pending round settles at the normal boundary.
             clearChipOnly()
             val r = candidateLifecycle.settleBoundary(e.preedit())
             if (r.handle != null) suggestionWriter?.roundBoundary(r.handle, r.word, tapUs)
+            return
+        }
+        val deliverOk = try {
+            e.deliverCandidateText(ic, choice.text)
+            true
+        } catch (ex: Exception) {
+            Log.e(TAG, "hunmin: candidate delivery failed", ex)
+            false
+        }
+        if (!deliverOk) {
+            // Selected but delivery failed: settle selected UNKNOWN preserving
+            // sd; discard the local judgement and do not switch mode.
+            clearChipOnly()
+            val h = candidateLifecycle.takeHandle()
+            val integ = suggestionWriter
+            if (h != null && integ != null) {
+                val eventUs = nowUs()
+                integ.select(h, sc.rank, null, eventUs)
+                integ.settle(h, sc.rank, "unknown", 0uL, null, null)
+            }
             return
         }
         UiTraceRecorder.candidate("accepted", sc.rank, sc.engineIndex, sc.kind, shownCount)
@@ -540,6 +613,10 @@ class HunminInputMethodService : InputMethodService() {
         val integ = suggestionWriter
         if (h != null && integ != null) integ.tap(h, sc.rank, tapUs)
         clearChipOnly(emitDismissed = false)
+        val currentLang =
+            if (e.isHangulLanguage()) HUNMIN_LANGUAGE_HANGUL else HUNMIN_LANGUAGE_LATIN
+        if (choice.judgement >= 0 && choice.judgement != currentLang)
+            toggleHangulEnglish(ModeToggleOrigin.CANDIDATE_SELECTION)
     }
 
     private fun handleCandidateSelectKey(): Boolean {
@@ -956,6 +1033,11 @@ class HunminInputMethodService : InputMethodService() {
         engine?.let { SpecialBindings.apply(it, keyBindings) }
         latinEngine?.let { SpecialBindings.apply(it, keyBindings) }
         touchEngine?.let { SpecialBindings.apply(it, keyBindings) }
+        /* #482 §2.4: load the read-only app-private user dictionary at layer
+         * creation/rebuild (no per-key stat/read, no editor UI). */
+        loadUserWords(engine)
+        loadUserWords(latinEngine)
+        loadUserWords(touchEngine)
         /* The special-function host (ruled 2026-10-31) is registered on BOTH
          * layers: the chord is resolved by whichever engine is composing, and a
          * host on only the hangul one would make Alt+한/영 dead in English mode. */
@@ -1140,6 +1222,7 @@ class HunminInputMethodService : InputMethodService() {
         }
         pad.setKeycaps(caps(KeypadModel.SOFT_HANGUL_LAYOUT), caps(KeypadModel.SOFT_LATIN_LAYOUT))
         pad.setEdgeMargin(readEdgeMargin())
+        pad.setAutoswitch(autoswitchValue() == 1)
         pad.setMode(isHangulMode)
         pad.setHint(currentHint, isHangulMode)
         pad.setCandidateReady(
@@ -1514,6 +1597,7 @@ class HunminInputMethodService : InputMethodService() {
      * @return the engine's answer (0/1), or null when no layer answered.
      */
     private fun applyAutoswitch(on: Boolean): Int? {
+        val previous = autoswitchValue()
         var answer: Int? = null
         for (layer in listOfNotNull(engine, latinEngine, touchEngine)) {
             val v = layer.setAutoswitch(on)
@@ -1522,6 +1606,13 @@ class HunminInputMethodService : InputMethodService() {
         if (answer != null) {
             getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                 .putBoolean(KEY_AUTOSWITCH, answer == 1).apply()
+            if (previous != answer) {
+                /* #482 §5.2: a state change is a candidate boundary; clear
+                 * stale Latin chips/round so OFF has no Latin UI or FE25 carry-over. */
+                settleCandidateBoundary(touchEngine?.preedit(), nowUs())
+            }
+            /* #482 §5.2: the English TEXT strip follows autoswitch ON/OFF. */
+            keypad?.setAutoswitch(answer == 1)
         }
         return answer
     }
@@ -2351,6 +2442,7 @@ class HunminInputMethodService : InputMethodService() {
          * the special-function chords go quiet (#375). */
         next.registerSpecialHost(specialHost)
         SpecialBindings.apply(next, keyBindings)
+        loadUserWords(next)
         if (!next.isUsable) {
             // Refuse rather than leave the IME with no engine: the user would
             // get silence instead of the layout they asked for.
@@ -2448,6 +2540,9 @@ class HunminInputMethodService : InputMethodService() {
         }
         ImeSettings.autoSwitchDataPresent = {
             (engine ?: latinEngine)?.autoswitchDataPresent() ?: false
+        }
+        ImeSettings.autoSwitchDataStatus = {
+            (engine ?: latinEngine)?.autoswitchDataStatus() ?: 5
         }
         ImeSettings.onAutoSwitchChosen = { on -> applyAutoswitch(on) }
         /* #463 §5.4: FE25 opt-in toggle and reset rows (flag-gated UI). */

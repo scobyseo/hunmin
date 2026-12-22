@@ -752,7 +752,8 @@ void scheduleEvent(Instance *instance) {
             auto clist = cic->inputPanel().candidateList();
             FCITX_ASSERT(clist) << "FE24 candidate list did not open";
             FCITX_ASSERT(clist->size() == 2) << "CandidateMax=2 list size " << clist->size();
-            FCITX_ASSERT(clist->candidate(0).text().toString() == "\uac00") << clist->candidate(0).text().toString();
+            FCITX_ASSERT(clist->candidate(0).text().toString() == "\uac00\ub098")
+                << "shown mapping hides exact typed 가; row0 is " << clist->candidate(0).text().toString();
 #ifdef HUNMIN_FCITX_CANDIDATE_COMMENT
             {
                 const std::string comment =
@@ -799,7 +800,7 @@ void scheduleEvent(Instance *instance) {
                     << "FE24 suggestion did not create the suggestion ring";
             }
 #endif
-            tf->call<ITestFrontend::pushCommitExpectation>("\uac00");
+            tf->call<ITestFrontend::pushCommitExpectation>("\uac00\ub098");
             FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(candUuid, Key(FcitxKey_Return), false));
             FCITX_ASSERT(!cic->inputPanel().candidateList());
             FCITX_ASSERT(panelOf(cic).toString().empty());

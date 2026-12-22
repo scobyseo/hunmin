@@ -16,9 +16,12 @@ package org.hunmin.ime
 enum class ModeToggleOrigin {
     HARDWARE_KEY,
     AUTOMATIC_JUDGEMENT,
+    CANDIDATE_SELECTION,
     UI;
 
-    /** Whether this origin still shows the one-line mode toast. */
+    /** Whether this origin still shows the one-line mode toast. Candidate
+     *  selection is UI-originated under KP19 (#482 §5.2): its mode change
+     *  suppresses the toast/Activity launch. */
     val showModeToast: Boolean
-        get() = this != UI
+        get() = this == HARDWARE_KEY || this == AUTOMATIC_JUDGEMENT
 }

@@ -71,18 +71,21 @@ internal class AutoSwitchSettings(
         }
     }
 
-    /** The three facts ReqMode13's surface B has to display. */
+    /** The four facts ReqMode13's surface B has to display; dataStatus is the
+     *  combined #482 status enum naming the specific missing/broken component. */
     data class State(
         val on: Int?,
         val key: String,
         val dataPresent: Boolean,
+        val dataStatus: Int = 0,
     ) {
         val usable: Boolean get() = on != null && dataPresent
     }
 
     /** Read-only: the layer already carries the stored value since [init]. */
     fun state(): State {
-        if (layer == 0L) return State(null, "", false)
+        if (layer == 0L) return State(null, "", false, DATA_ERROR)
+        val status = HunminNativeBridge.nativeCtxAutoswitchDataStatus(ctx)
         return State(
             on = option(),
             key = SpecialFunction.chordLabel(
@@ -93,6 +96,7 @@ internal class AutoSwitchSettings(
                 languageKeyName(),
             ),
             dataPresent = HunminNativeBridge.nativeCtxAutoswitchDataPresent(ctx),
+            dataStatus = status,
         )
     }
 
@@ -118,7 +122,13 @@ internal class AutoSwitchSettings(
         ctx = 0
     }
 
-    private companion object {
+    companion object {
         const val OPTION = "autoswitch"
+        const val DATA_READY = 0
+        const val DATA_MODES_MISSING = 1
+        const val DATA_MODES_BROKEN = 2
+        const val DATA_RECOGNITION_MISSING = 3
+        const val DATA_RECOGNITION_BROKEN = 4
+        const val DATA_ERROR = 5
     }
 }

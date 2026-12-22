@@ -96,6 +96,18 @@ static const hunmin_suggestion_engine_sink *active_sink(void) {
 }
 
 #ifdef HUNMIN_SUGGESTION_ENGINE_SINK
+/* v2 sink sibling for the new FE25 v2 records (mixed rings keep v1 rounds
+ * flowing through the optional v1 callback on the same interface). NULL when a
+ * custom v1 test sink is installed. */
+static const hunmin_suggestion_engine_sink_v2 *active_sink_v2(void) {
+    if (g_has_custom_sink) return NULL;
+    if (g_engine_ctx)
+        return hunmin_suggestion_engine_sink_interface_v2(g_engine_ctx);
+    return NULL;
+}
+#endif
+
+#ifdef HUNMIN_SUGGESTION_ENGINE_SINK
 static void engine_ctx_drop(void) {
     if (g_engine_ctx) {
         hunmin_suggestion_engine_sink_free(g_engine_ctx);
@@ -119,11 +131,22 @@ static int do_disable(uint64_t event_us) {
     int rc = 0;
     if (!g_secure) {
         if (!g_has_custom_sink) (void)hunmin_suggestion_frontend_sync_engine_sink();
-        const hunmin_suggestion_engine_sink *sink = active_sink();
-        int sr = hunmin_suggestion_session_end_at(g_session, sink, event_us);
-        if (sr < 0) rc = sr;
-        int fr = hunmin_suggestion_flush_state(g_session, sink);
-        if (rc == 0 && fr < 0) rc = fr;
+#ifdef HUNMIN_SUGGESTION_ENGINE_SINK
+        const hunmin_suggestion_engine_sink_v2 *sink2 = active_sink_v2();
+        if (sink2 && (sink2->ingest_round_v2 || sink2->ingest_round)) {
+            int sr = hunmin_suggestion_session_end_at_v2(g_session, sink2, event_us);
+            if (sr < 0) rc = sr;
+            int fr = hunmin_suggestion_flush_state_v2(g_session, sink2);
+            if (rc == 0 && fr < 0) rc = fr;
+        } else
+#endif
+        {
+            const hunmin_suggestion_engine_sink *sink = active_sink();
+            int sr = hunmin_suggestion_session_end_at(g_session, sink, event_us);
+            if (sr < 0) rc = sr;
+            int fr = hunmin_suggestion_flush_state(g_session, sink);
+            if (rc == 0 && fr < 0) rc = fr;
+        }
     }
 #ifdef HUNMIN_SUGGESTION_ENGINE_SINK
     engine_ctx_drop();
@@ -138,7 +161,7 @@ int hunmin_suggestion_frontend_set_enabled(int enabled) {
         g_terminated = 0;
         ensure_session();
         if (!g_session) return -1;
-        return hunmin_suggestion_session_set_enabled_at(
+        return hunmin_suggestion_session_set_enabled_at_v2(
             g_session, 1, hunmin_session_now_us(NULL));
     }
     return do_disable(hunmin_session_now_us(NULL));
@@ -274,6 +297,11 @@ int hunmin_suggestion_frontend_flush_state(void) {
     if (!g_session) return 0;
     if (!hunmin_suggestion_session_enabled(g_session) || g_secure) return 0;
     if (!g_has_custom_sink) (void)hunmin_suggestion_frontend_sync_engine_sink();
+#ifdef HUNMIN_SUGGESTION_ENGINE_SINK
+    const hunmin_suggestion_engine_sink_v2 *sink2 = active_sink_v2();
+    if (sink2 && (sink2->ingest_round_v2 || sink2->ingest_round))
+        return hunmin_suggestion_flush_state_v2(g_session, sink2);
+#endif
     const hunmin_suggestion_engine_sink *sink = active_sink();
     if (!sink) return 0;
     return hunmin_suggestion_flush_state(g_session, sink);
@@ -287,9 +315,16 @@ void hunmin_suggestion_frontend_set_secure(int secure) {
     if (want == g_secure) return;
     if (want) {
         if (!g_has_custom_sink) (void)hunmin_suggestion_frontend_sync_engine_sink();
-        const hunmin_suggestion_engine_sink *sink =
-            active_sink();
-        hunmin_suggestion_session_enter_secure(g_session, sink);
+#ifdef HUNMIN_SUGGESTION_ENGINE_SINK
+        const hunmin_suggestion_engine_sink_v2 *sink2 = active_sink_v2();
+        if (sink2 && (sink2->ingest_round_v2 || sink2->ingest_round))
+            hunmin_suggestion_session_enter_secure_v2(g_session, sink2);
+        else
+#endif
+        {
+            const hunmin_suggestion_engine_sink *sink = active_sink();
+            hunmin_suggestion_session_enter_secure(g_session, sink);
+        }
         g_secure = 1;
     } else {
         hunmin_suggestion_session_leave_secure(g_session);
@@ -301,11 +336,20 @@ void hunmin_suggestion_frontend_shutdown(void) {
     if (g_session) {
         if (!g_secure && !g_has_custom_sink)
             (void)hunmin_suggestion_frontend_sync_engine_sink();
-        const hunmin_suggestion_engine_sink *sink = active_sink();
-        /* Settle pending suggestions unknown preserving sd per #467.2, then
-         * ingest/flush once while the sink is still bound. */
-        hunmin_suggestion_session_end(g_session, sink);
-        hunmin_suggestion_flush_state(g_session, sink);
+#ifdef HUNMIN_SUGGESTION_ENGINE_SINK
+        const hunmin_suggestion_engine_sink_v2 *sink2 = active_sink_v2();
+        if (sink2 && (sink2->ingest_round_v2 || sink2->ingest_round)) {
+            /* Settle pending suggestions unknown preserving sd per #467.2,
+             * then ingest/flush once while the sink is still bound. */
+            hunmin_suggestion_session_end_v2(g_session, sink2);
+            hunmin_suggestion_flush_state_v2(g_session, sink2);
+        } else
+#endif
+        {
+            const hunmin_suggestion_engine_sink *sink = active_sink();
+            hunmin_suggestion_session_end(g_session, sink);
+            hunmin_suggestion_flush_state(g_session, sink);
+        }
 #ifdef HUNMIN_SUGGESTION_ENGINE_SINK
         engine_ctx_drop();
         g_want_engine = 0;
@@ -356,7 +400,7 @@ int hunmin_suggestion_frontend_reset(void) {
 #endif
     ensure_session();
     if (!g_session) return -1;
-    return hunmin_suggestion_session_reset_at(g_session, hunmin_session_now_us(NULL));
+    return hunmin_suggestion_session_reset_at_v2(g_session, hunmin_session_now_us(NULL));
 }
 
 int hunmin_suggestion_frontend_reset_files_only(void) {
@@ -378,6 +422,17 @@ static int trigger_ingest_internal(void) {
         return 0;
 #endif
     }
+#ifdef HUNMIN_SUGGESTION_ENGINE_SINK
+    const hunmin_suggestion_engine_sink_v2 *sink2 = active_sink_v2();
+    if (sink2 && (sink2->ingest_round_v2 || sink2->ingest_round)) {
+        int have_ring = suggestion_file_exists(HUNMIN_SUGGESTION_RING_FILE);
+        int have_key = suggestion_file_exists(HUNMIN_SUGGESTION_KEY_FILE);
+        if (!have_ring && !have_key) return 0; /* no-op, create nothing */
+        if (have_ring) (void)hunmin_suggestion_ingest_v2(g_session, sink2);
+        if (have_key) (void)hunmin_suggestion_flush_state_v2(g_session, sink2);
+        return 1;
+    }
+#endif
     const hunmin_suggestion_engine_sink *sink = active_sink();
     if (!sink) return 0;
     int have_ring = suggestion_file_exists(HUNMIN_SUGGESTION_RING_FILE);

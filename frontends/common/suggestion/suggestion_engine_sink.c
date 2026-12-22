@@ -24,6 +24,7 @@ struct hunmin_suggestion_engine_sink_ctx {
     int fixed;
     hunmin_suggestion_key_source source;
     hunmin_suggestion_engine_sink iface;
+    hunmin_suggestion_engine_sink_v2 iface_v2;
 };
 
 static int sink_begin_ingest(void *user) {
@@ -40,6 +41,15 @@ static int sink_ingest_round(void *user,
         (hunmin_suggestion_engine_sink_ctx *)user;
     if (!c || !c->ingest || !records || count < 0) return -1;
     return hunmin_suggestion_ingest_round(c->ingest, records, count);
+}
+
+static int sink_ingest_round_v2(void *user,
+                                const hunmin_suggestion_record_v2 *records,
+                                int count) {
+    hunmin_suggestion_engine_sink_ctx *c =
+        (hunmin_suggestion_engine_sink_ctx *)user;
+    if (!c || !c->ingest || !records || count < 0) return -1;
+    return hunmin_suggestion_ingest_round_v2(c->ingest, records, count);
 }
 
 static int sink_finish_ingest(void *user) {
@@ -66,6 +76,12 @@ static int reopen_ingest(hunmin_suggestion_engine_sink_ctx *c) {
     c->iface.begin_ingest = sink_begin_ingest;
     c->iface.finish_ingest = sink_finish_ingest;
     c->iface.flush_state = sink_flush_state;
+    c->iface_v2.user = c;
+    c->iface_v2.ingest_round = sink_ingest_round;
+    c->iface_v2.ingest_round_v2 = sink_ingest_round_v2;
+    c->iface_v2.begin_ingest = sink_begin_ingest;
+    c->iface_v2.finish_ingest = sink_finish_ingest;
+    c->iface_v2.flush_state = sink_flush_state;
     return 0;
 }
 
@@ -106,6 +122,11 @@ void hunmin_suggestion_engine_sink_free(hunmin_suggestion_engine_sink_ctx *ctx) 
 const hunmin_suggestion_engine_sink *hunmin_suggestion_engine_sink_interface(
     hunmin_suggestion_engine_sink_ctx *ctx) {
     return ctx ? &ctx->iface : NULL;
+}
+
+const hunmin_suggestion_engine_sink_v2 *hunmin_suggestion_engine_sink_interface_v2(
+    hunmin_suggestion_engine_sink_ctx *ctx) {
+    return ctx ? &ctx->iface_v2 : NULL;
 }
 
 hunmin_suggestion_ingest_state *hunmin_suggestion_engine_sink_ingest(

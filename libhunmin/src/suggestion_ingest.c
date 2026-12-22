@@ -1413,6 +1413,75 @@ static int validate_round_records(const hunmin_suggestion_record *records,
     return 0;
 }
 
+static const char *const INGEST_CL[] = {"hangul", "latin", NULL};
+static const char *const INGEST_CK[] = {
+    "lexicon", "dictionary", "command", "compound", "ending", "user",
+    "other", NULL
+};
+static const char *const INGEST_MC[] = {"none", "hangul", "latin", "unknown", NULL};
+
+static int validate_one_final_v2(const hunmin_suggestion_record_v2 *r) {
+    if (!r) return -1;
+    if (r->v1.v != HUNMIN_SUGGESTION_SCHEMA_VERSION_V2) return -1;
+    /* Same shared-field validation as v1 (copy with v=1). */
+    hunmin_suggestion_record base = r->v1;
+    base.v = HUNMIN_SUGGESTION_SCHEMA_VERSION;
+    if (validate_one_final(&base) != 0) return -1;
+    if (!schema_allowed(r->cl, 15) || !str_one_of(r->cl, INGEST_CL)) return -1;
+    if (r->co > 1) return -1;
+    if (!schema_allowed(r->ck, 23) || !str_one_of(r->ck, INGEST_CK)) return -1;
+    if (!schema_allowed(r->cv, 32) ||
+        strcmp(r->cv, HUNMIN_SUGGESTION_CONFIDENCE_FORMULA_V2) != 0)
+        return -1;
+    if (!schema_allowed(r->mc, 15) || !str_one_of(r->mc, INGEST_MC)) return -1;
+    if (strcmp(r->v1.mode, "latin") == 0) {
+        if (!r->v1.has_llay || !r->v1.llay[0] ||
+            strcmp(r->v1.llay, r->v1.lay) == 0)
+            return -1;
+    }
+    int expected_co = strcmp(r->cl, r->v1.mode) != 0 ? 1 : 0;
+    if ((int)r->co != expected_co) return -1;
+    if (r->cf > 100) return -1;
+    const char *oc = r->v1.oc;
+    if (strcmp(oc, "kept") == 0) {
+        const char *want = r->co ? r->cl : "none";
+        if (strcmp(r->mc, want) != 0) return -1;
+    } else if (strcmp(oc, "backspace-undone") == 0 ||
+               strcmp(oc, "dismissed") == 0 ||
+               strcmp(oc, "retyped") == 0 ||
+               strcmp(oc, "not-chosen") == 0) {
+        if (strcmp(r->mc, "none") != 0) return -1;
+    } else if (strcmp(oc, "mode-switched") == 0) {
+        if (strcmp(r->mc, "hangul") != 0 && strcmp(r->mc, "latin") != 0 &&
+            strcmp(r->mc, "unknown") != 0)
+            return -1;
+    } else if (strcmp(oc, "unknown") == 0) {
+        if (strcmp(r->mc, "none") != 0 && strcmp(r->mc, "unknown") != 0)
+            return -1;
+    } else {
+        return -1;
+    }
+    if (strcmp(r->v1.mode, "latin") == 0 && strcmp(r->v1.ok, "typo") == 0) {
+        if (strcmp(r->v1.cause, "digit-in-word") == 0 ||
+            strcmp(r->v1.cause, "space-in-word") == 0 ||
+            strcmp(r->v1.eu, "syllable") == 0)
+            return -1;
+    }
+    return 0;
+}
+
+static int validate_round_records_v2(const hunmin_suggestion_record_v2 *records,
+                                     int count, char base_out[49]) {
+    if (!records || count < 1 || count > 8) return -1;
+    hunmin_suggestion_record v1s[8];
+    for (int i = 0; i < count; i++) {
+        if (validate_one_final_v2(&records[i]) != 0) return -1;
+        v1s[i] = records[i].v1;
+        v1s[i].v = HUNMIN_SUGGESTION_SCHEMA_VERSION;
+    }
+    return validate_round_records(v1s, count, base_out);
+}
+
 /* ------------------------------------------------------------- public API */
 static hunmin_suggestion_ingest_state *ingest_alloc(void) {
     hunmin_suggestion_ingest_state *st =
@@ -1514,18 +1583,31 @@ int hunmin_suggestion_ingest_load(hunmin_suggestion_ingest_state *st,
     return 0;
 }
 
-int hunmin_suggestion_ingest_round(hunmin_suggestion_ingest_state *st,
-                                   const hunmin_suggestion_record *records,
-                                   int count) {
+static int ingest_round_impl(hunmin_suggestion_ingest_state *st,
+                             const hunmin_suggestion_record *records,
+                             const hunmin_suggestion_record_v2 *records2,
+                             int count) {
     if (!st) return -1;
-    if (!records) return count == 0 ? 0 : -1;
+    if (!records && !records2) return count == 0 ? 0 : -1;
     if (count < 0) return -1;
     if (count == 0) return 0;
     if (count > 8) return HUNMIN_SUGGESTION_INGEST_DROP;
     if (st->newer) return HUNMIN_SUGGESTION_INGEST_DISABLED_NEWER;
     char base[49];
-    if (validate_round_records(records, count, base) != 0)
-        return HUNMIN_SUGGESTION_INGEST_DROP;
+    hunmin_suggestion_record normalized[8];
+    const hunmin_suggestion_record *inrecs = records;
+    if (records2) {
+        if (validate_round_records_v2(records2, count, base) != 0)
+            return HUNMIN_SUGGESTION_INGEST_DROP;
+        for (int i = 0; i < count; i++) {
+            normalized[i] = records2[i].v1;
+            normalized[i].v = HUNMIN_SUGGESTION_SCHEMA_VERSION;
+        }
+        inrecs = normalized;
+    } else {
+        if (validate_round_records(records, count, base) != 0)
+            return HUNMIN_SUGGESTION_INGEST_DROP;
+    }
     /* Missing/retired/rotated key lease is RETRY; no key bytes are read. */
     if (check_key_generation(st) != 0)
         return HUNMIN_SUGGESTION_INGEST_RETRY;
@@ -1597,20 +1679,32 @@ int hunmin_suggestion_ingest_round(hunmin_suggestion_ingest_state *st,
     }
     (void)der;
     /* Idempotent skip when every member is already consumed. */
-    uint64_t max_seq = records[count - 1].seq;
+    uint64_t max_seq = inrecs[count - 1].seq;
     if (st->state &&
         max_seq <= suggestion_state_consumed_seq(st->state))
         return HUNMIN_SUGGESTION_INGEST_OK;
     /* Normalize mv to the derived base for state model matching. */
     hunmin_suggestion_record norm[8];
     for (int i = 0; i < count; i++) {
-        norm[i] = records[i];
+        norm[i] = inrecs[i];
         snprintf(norm[i].mv, sizeof norm[i].mv, "%s", base);
     }
     int rc = suggestion_state_ingest_round(st->state, norm, count);
     if (rc != 0) return HUNMIN_SUGGESTION_INGEST_RETRY;
     st->dirty = 1;
     return HUNMIN_SUGGESTION_INGEST_OK;
+}
+
+int hunmin_suggestion_ingest_round(hunmin_suggestion_ingest_state *st,
+                                   const hunmin_suggestion_record *records,
+                                   int count) {
+    return ingest_round_impl(st, records, NULL, count);
+}
+
+int hunmin_suggestion_ingest_round_v2(hunmin_suggestion_ingest_state *st,
+                                      const hunmin_suggestion_record_v2 *records,
+                                      int count) {
+    return ingest_round_impl(st, NULL, records, count);
 }
 
 int hunmin_suggestion_ingest_commit(hunmin_suggestion_ingest_state *st,

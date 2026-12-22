@@ -321,9 +321,10 @@ void CTextService::RebuildLayer() {
                     }
                     return v;
                 };
-                /* 2 is the #308 trial provisional default, not a ruling. */
+                /* 2 is the #308 trial provisional default, not a ruling; #482
+                 * aligns the margin trial default with the other frontends. */
                 const long displayMax = read_env_int("HUNMIN_TSF_CANDIDATE_DISPLAY_MAX", 1, 8, 2, "display_max");
-                const long minMargin = read_env_int("HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI", 0, 2000000000L, 250, "min_margin_milli");
+                const long minMargin = read_env_int("HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI", 0, 2000000000L, 0, "min_margin_milli");
                 const long selectKey = read_env_int("HUNMIN_TSF_CANDIDATE_SELECT_KEY", 0, 0x7f, 0, "select_key");
                 const long selectShift = read_env_int("HUNMIN_TSF_CANDIDATE_SELECT_SHIFT", 0, 1, 0, "select_shift");
                 const long guardSuppress = read_env_int("HUNMIN_TSF_CANDIDATE_GUARD_SUPPRESS_VALID", 0, 1, 0, "guard_suppress_valid");
@@ -342,10 +343,18 @@ void CTextService::RebuildLayer() {
                     {"candidate_select_shift", (int)selectShift},
                     {"candidate_shown_max", (int)displayMax},
                     {"candidate_show_exact", hideExact ? 0 : 1},
+                    {"candidate_digit_select", 1},
                 };
                 for (const Opt &o : opts) {
                     if (!hunmin_buffered_preedit_set_option(preedit_, o.name, o.value))
                         hunmin_logger.log("  candidate option %s=%d rejected\n", o.name, o.value);
+                }
+                /* Read-only person-owned user dictionary (#482):
+                 * %APPDATA%\\hunmin\\user-words.txt or HUNMIN_USER_DICT. */
+                {
+                    char userDict[1024];
+                    if (hunmin_tsf_user_dict_path(userDict, sizeof userDict))
+                        (void)hunmin_buffered_preedit_load_user_words(preedit_, userDict);
                 }
                 /* Load/prepare candidate data once per layer off the key path;
                  * missing/unserved data fails closed (returns 0). */
@@ -441,21 +450,9 @@ void CTextService::ApplyAutoswitch() {
     hunmin_buffered_preedit_set_option(preedit_, "autoswitch", AutoswitchOn() ? 1 : 0);
 }
 
-std::string CTextService::ApplyJudgement(ITfContext *pic) {
+std::string CTextService::ApplyJudgementLanguage(ITfContext *pic, int judged) {
     std::string switched;
-    if (!preedit_)
-        return switched;
-    /* ReqMode8, ruled 2026-11-01 (#164): the engine judges and delivers the word; the
-     * frontend performs the switch. Asking costs one call and answers -1 in the
-     * common case (the switch is off, the word was too short, or both readings
-     * agreed), so this is safe to call on every key.
-     *
-     * The word is already in the client by the time this runs -- it arrived in
-     * out.commit -- so nothing is inserted or rewritten here (ReqMode10). What is
-     * left is the state the next key reads: the layer's slot, the conversion
-     * compartment the host stores, and the langbar. */
-    const int judged = hunmin_buffered_preedit_take_judgement(preedit_);
-    if (judged < 0)
+    if (!preedit_ || judged < 0)
         return switched;
 #ifdef HUNMIN_TRACE
     /* Recorded even when it agrees with the current language: the log's
@@ -481,6 +478,28 @@ std::string CTextService::ApplyJudgement(ITfContext *pic) {
     UpdateLangBarItem(threadMgr_);
     hunmin_logger.log(" autoswitch -> mode=%s\n", hangulMode_ ? "hangul" : "english");
     return switched;
+}
+
+std::string CTextService::ApplyJudgement(ITfContext *pic) {
+    /* ReqMode8, ruled 2026-11-01 (#164): the engine judges and delivers the word; the
+     * frontend performs the switch. Asking costs one call and answers -1 in the
+     * common case (the switch is off, the word was too short, or both readings
+     * agreed), so this is safe to call on every key.
+     *
+     * The word is already in the client by the time this runs -- it arrived in
+     * out.commit -- so nothing is inserted or rewritten here (ReqMode10). What is
+     * left is the state the next key reads: the layer's slot, the conversion
+     * compartment the host stores, and the langbar. */
+    if (!preedit_)
+        return {};
+    return ApplyJudgementLanguage(pic, hunmin_buffered_preedit_take_judgement(preedit_));
+}
+
+int CTextService::ApplyCandidateJudgement(ITfContext *pic, int language) {
+    if (!preedit_ || language < 0) return 0;
+    if (hunmin_buffered_preedit_language(preedit_) == language) return 0;
+    (void)ApplyJudgementLanguage(pic, language);
+    return hunmin_buffered_preedit_language(preedit_) == language ? 1 : 0;
 }
 
 void CTextService::ToggleModeCore(ITfContext *pic) {

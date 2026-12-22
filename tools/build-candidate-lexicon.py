@@ -46,6 +46,8 @@ import subprocess
 import sys
 import unicodedata
 
+import candidate_recognition as cr
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 HANGUL_RUN = re.compile(r"[\uac00-\ud7a3]+")
 US_BASE = "`1234567890-=[]\\;',./"
@@ -193,8 +195,9 @@ def read_sources(args):
     sentences = []
     inputs = []
     if args.sentences:
-        p = pathlib.Path(args.sentences)
-        inputs.append({"path": str(p).replace("\\", "/"), "sha256": sha256_file(p), "format": "jsonl sentences"})
+        src_id, spath = cr.split_logical(args.sentences, "sentences")
+        p = pathlib.Path(spath)
+        inputs.append({"source": src_id, "sha256": sha256_file(p), "format": "jsonl sentences"})
         with open(p, encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
@@ -207,7 +210,8 @@ def read_sources(args):
                     sentences.append(toks)
                     sentence_words.update(toks)
     if args.counts:
-        p = pathlib.Path(args.counts)
+        src_id, cpath = cr.split_logical(args.counts, "counts")
+        p = pathlib.Path(cpath)
         with open(p, encoding="utf-8") as f:
             lines = [ln.rstrip("\r\n") for ln in f if ln.strip() and not ln.startswith("#")]
         header = lines[0].split("\t") if lines else []
@@ -217,7 +221,7 @@ def read_sources(args):
             fmt = "tsv header (" + ",".join(header) + ")"
             if kli is not None:
                 fmt += "; class=hangul rows summed by token"
-            inputs.append({"path": str(p).replace("\\", "/"), "sha256": sha256_file(p), "format": fmt})
+            inputs.append({"source": src_id, "sha256": sha256_file(p), "format": fmt})
             for line in lines[1:]:
                 parts = line.split("\t")
                 if len(parts) <= max(ti, ci, kli or 0):
@@ -232,7 +236,7 @@ def read_sources(args):
                 if HANGUL_RUN.fullmatch(w) and c > 0:
                     count_words[w] += c
         else:
-            inputs.append({"path": str(p).replace("\\", "/"), "sha256": sha256_file(p), "format": "tsv word<TAB>count"})
+            inputs.append({"source": src_id, "sha256": sha256_file(p), "format": "tsv word<TAB>count"})
             for line in lines:
                 parts = line.split("\t")
                 if len(parts) < 2:
@@ -586,6 +590,50 @@ def verify_and_write_lexicon(outdir, words, sentences, layouts_info, args, input
     }
 
 
+def write_key_index_v2(outdir, layout_id, base_keys, base_word_id, base_freqs,
+                       derived_records, derived_keys):
+    """Write HMKEY002 carrying base + derived global word ids."""
+    combined_freq = {}
+    entries = []
+    for w, toks in base_keys.items():
+        if w in base_word_id:
+            wid = base_word_id[w]
+            combined_freq[wid] = int(base_freqs[wid])
+            entries.append((toks, wid))
+    for text, gid, stem_wid, freq in derived_records:
+        toks = derived_keys.get(text)
+        if toks is None:
+            continue
+        combined_freq[gid] = int(freq)
+        entries.append((toks, gid))
+    entries.sort(key=lambda x: x[0])
+    blob = bytearray()
+    blob += b"HMKEY002"
+    blob += struct.pack("<I", 2)
+    lid = layout_id.encode("utf-8")
+    blob += struct.pack("<I", len(lid)) + lid
+    blob += struct.pack("<IIII", len(entries), len(base_word_id), BOUNDS["short_prefix_keys"], BOUNDS["short_prefix_m"] if "short_prefix_m" in BOUNDS else BOUNDS["prefix_top_m"])
+    for toks, wid in entries:
+        blob += struct.pack("<B", len(toks)) + toks + struct.pack("<I", wid)
+    lists = []
+    for plen in range(0, BOUNDS["short_prefix_keys"] + 1):
+        buckets = collections.defaultdict(list)
+        for idx, (toks, wid) in enumerate(entries):
+            if len(toks) < plen:
+                continue
+            pref = toks[:plen]
+            buckets[pref].append((idx, combined_freq.get(wid, 0), toks))
+        for pref, items in sorted(buckets.items()):
+            items.sort(key=lambda x: (-x[1], x[2]))
+            lists.append((plen, pref, [x[0] for x in items[:BOUNDS["prefix_top_m"]]]))
+    blob += struct.pack("<I", len(lists))
+    for plen, pref, idxs in lists:
+        blob += struct.pack("<B", plen) + pref + struct.pack("<I", len(idxs))
+        for idx in idxs:
+            blob += struct.pack("<I", idx)
+    (outdir / f"keys-{layout_id}.bin").write_bytes(bytes(blob))
+
+
 def build_error_model(surface, layout_id, info, args, model_version, outdir):
     layout = load_layout(pathlib.Path(args.data) / "layouts" / f"{layout_id}.json")
     layout_keys = layout["keys"]
@@ -799,6 +847,14 @@ def main():
     ap.add_argument("--sim", default=str(ROOT / "build" / "hunmin-sim.exe"))
     ap.add_argument("--sentences")
     ap.add_argument("--counts")
+    ap.add_argument("--kfreq")
+    ap.add_argument("--krdict")
+    ap.add_argument("--tldr")
+    ap.add_argument("--dotfiles")
+    ap.add_argument("--python-docs")
+    ap.add_argument("--rust-docs")
+    ap.add_argument("--requests")
+    ap.add_argument("--flask")
     ap.add_argument("--pair", action="append", default=[])
     ap.add_argument("--out", required=True)
     ap.add_argument("--licence")
@@ -849,8 +905,60 @@ def main():
     for surface, layout_id in pairs:
         info = layouts_info[layout_id]
         errors[f"{surface}:{layout_id}"] = build_error_model(surface, layout_id, info, args, args.model_version, outdir)
-    seed_provenance = build_ranking(pairs, args.model_version, outdir, layouts_info)
 
+    # ---- shared recognition data (#482) ----
+    rec_args = {
+        "lexicon_freqs": {w: int(words[w]) for w in lex["kept_words"]},
+        "kfreq": args.kfreq, "krdict": args.krdict, "tldr": args.tldr,
+        "dotfiles": args.dotfiles, "python_docs": args.python_docs,
+        "rust_docs": args.rust_docs, "requests": args.requests, "flask": args.flask,
+    }
+    rec = cr.collect(rec_args)
+    derived_rows = cr.select_derived(rec, lex["kept_words"], lex["freqs"], lex["word_id"])
+    # Derive and replay-verify canonical keys for every derived form per layout.
+    derived_texts = [r[0] for r in derived_rows]
+    per_layout_derived = {}
+    rejected_derived = set()
+    for layout_id in sorted({l for _, l in pairs}):
+        if derived_texts:
+            dinfo = derive_layout_keys(layout_id, derived_texts, args, sim, jkt)
+            per_layout_derived[layout_id] = dinfo["keys"]
+            rejected_derived |= set(dinfo["rejected"])
+        else:
+            per_layout_derived[layout_id] = {}
+    derived_rows = [r for r in derived_rows if r[0] not in rejected_derived]
+    derived_records = []
+    nbase = len(lex["kept_words"])
+    for i, (text, stem_wid, prior) in enumerate(derived_rows):
+        derived_records.append((text, nbase + i, stem_wid, prior))
+    derived_keys = {text: (stem_wid, prior) for text, stem_wid, prior in derived_rows}
+    layout_hashes = {}
+    for layout_id in sorted({l for _, l in pairs}):
+        dkeys = {r[0]: per_layout_derived[layout_id][r[0]] for r in derived_records}
+        write_key_index_v2(outdir, layout_id, layouts_info[layout_id]["keys"],
+                           lex["word_id"], lex["freqs"], derived_records, dkeys)
+        h = hashlib.sha256()
+        for text, gid, _stem, _freq in derived_records:
+            toks = dkeys.get(text, b"")
+            h.update(struct.pack("<HI", len(toks), gid))
+            h.update(toks)
+        layout_hashes[layout_id] = int.from_bytes(h.digest()[:8], "little")
+
+    cr.write_rules(outdir / "recognize-rules.json")
+    latin_count = cr.write_latin(outdir / "recognize-latin.bin", rec["latin"])
+    ending_rows = cr._ending_rows(rec)
+    ko_forms_count, ko_endings_count = cr.write_ko(
+        outdir / "recognize-ko.bin", rec["krdict"], ending_rows)
+    cr.write_derived(outdir / "derived-ko.bin", nbase, derived_records, layout_hashes)
+    seed_provenance = cr.build_ranking(pairs, args.model_version, outdir, layouts_info, correction_seed_for)
+
+    inputs = inputs + rec["inputs"]
+    source_note = args.source_note or ""
+    if "man-pages" not in source_note:
+        summary = ("; excluded sources: AI Hub 119 mixed-English list, man-pages 6.20, "
+                   "Stack Exchange sample, KLDP, package metadata, OpenJDK, "
+                   "Wikimedia edit histories")
+        source_note = (source_note + summary) if source_note else summary.lstrip("; ")
     lic_lines = [
         "# Candidate data terms and provenance",
         "",
@@ -860,12 +968,20 @@ def main():
         "",
     ]
     for inp in inputs:
-        lic_lines.append(f"- `{inp['path']}` ({inp['format']}, sha256 `{inp['sha256']}`)")
+        lic_lines.append(f"- `{inp['source']}` ({inp['format']}, sha256 `{inp['sha256']}`)")
     lic_lines += [
         "",
         "## Terms",
         "",
         licence_terms.strip(),
+        "",
+        "## Shared recognition sources (#482)",
+        "",
+        *cr.terms_section(rec["inputs"]),
+        "",
+        "## Exclusions",
+        "",
+        *cr.exclusions_section(),
         "",
         "## Licence and attribution",
         "",
@@ -885,6 +1001,10 @@ def main():
         p = outdir / name
         file_info.append({"name": name, "bytes": p.stat().st_size, "sha256": sha256_file(p)})
 
+    all_terms = licence_terms.strip()
+    rec_terms = "\n".join(cr.terms_section(rec["inputs"]))
+    if rec_terms:
+        all_terms = all_terms + "\n\n" + rec_terms
     counts = {
         "words": len(lex["kept_words"]),
         "rejected_words": len(lex["rejected_all"]),
@@ -896,9 +1016,18 @@ def main():
         },
         "error_models": {k: {"rows": v["rows"], "alphabet": len(v["alphabet"]),
                              "rare_keys": len(v["rare_keys"])} for k, v in errors.items()},
+        "recognition": {
+            "latin_entries": latin_count,
+            "ko_forms": ko_forms_count,
+            "ko_endings": ko_endings_count,
+            "derived_forms": len(derived_records),
+            "base_words": nbase,
+            "rejected": rec["rejected"],
+            "derived_rejected": len(rejected_derived),
+        },
     }
     meta = {
-        "what": "FE24 shared candidate-model lexicon, per-layout key indexes, error models and ranking profiles",
+        "what": "FE24 shared candidate-model lexicon, per-layout key indexes, error models, ranking profiles and shared recognition data (#482)",
         "generator": "tools/build-candidate-lexicon.py",
         "model_version": args.model_version,
         "source": {
@@ -906,7 +1035,8 @@ def main():
             "layout_hashes": {lid: info["layout_sha256"] for lid, info in layouts_info.items()},
             "public_data_only": True,
             "personal_text_read": False,
-            "source_note": args.source_note,
+            "source_note": source_note,
+            "exclusions": list(cr.EXCLUSIONS),
         },
         "method": {
             "key_sequences": "tools/jamo-keytable.py slot table probed from layout data and hunmin-sim; canonical token bytes (base id + 0x80 shift) with deterministic preference; every sequence replay-verified with hunmin-sim --batch",
@@ -914,10 +1044,19 @@ def main():
             "error_model": "explicit symmetric key-pair rows derived from the surface geometry; rare keys = lowest ceil(25%) by training-split key frequency; boundary shapes evaluation-only live:false",
             "ranking": "profiles keyed by (surface, layout, kind); initial weights from DESIGN-CANDIDATE-MODEL.md §6.1; layouts without a measured seed record seed_provenance",
             "deterministic": True,
+            "recognition": {
+                "rules": "recognize-rules.json schema hunmin.candidate-recognize-rules/1",
+                "derived": "bounded high-frequency stem+ending/particle forms (global ids after base lexicon) selected by data caps and replay-verified in keys-<layout>.bin HMKEY002",
+                "provenance": "logical source ids + SHA-256 only; no machine-local paths; raw inputs stay outside the repository",
+                "files": {
+                    name: {**info, "model_version": args.model_version}
+                    for name, info in cr.RECOGNITION_FILES.items()
+                },
+            },
         },
         "counts": counts,
         "licence": {
-            "terms": licence_terms.strip(),
+            "terms": all_terms,
             "redistributable": bool(args.redistributable),
             "gate": "DESIGN-CANDIDATE-MODEL.md §4.1 (maintainer ruling 2026-12-21): derived candidate data may be committed, installed and packaged with source attribution; raw original AI Hub data/corpora must not be redistributed",
         },
@@ -932,7 +1071,9 @@ def main():
             "the maintainer's personal vocabulary or typing-error rates",
             "device latency or memory ([device] pending, #463/#464)",
             "a complete shipped lexicon when built from a fixture or subset",
-            "English completion",
+            "a complete manual morphological analyser: Korean ending/particle recognition is bounded data-driven composition",
+            "the full external corpora: only derived counts/forms are committed",
+            "device latency or memory ([device] pending, #482)",
         ],
     }
     if seed_provenance:

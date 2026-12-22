@@ -127,10 +127,10 @@ CASES = [
          note="the same keys at judge_hold 1: the display waits for a second agreeing key, so nothing is shown in the other language -- and the commit is the same 'hello', which is INDICATOR-expectability's equal-pool-share property in one case"),
     dict(case="e6-e1-flash-in-latin-mode", req="E6", layout="dubeolsik", mode="latin",
          autoswitch=1, keys="english ", display=True,
-         note="issue #221's observed flash, per key: 'Engl' renders as the Hangul reading 두히 at the fourth key and returns one key later; the commit is 'English' either way"),
+         note="shared lexical recognition does not accept the intermediate Hangul readings as Korean words, so the per-key display stays Latin (no flash); the commit is unchanged"),
     dict(case="e6-hold-drops-the-e1-flash", req="E6", layout="dubeolsik", mode="latin",
          autoswitch=1, keys="english ", judge_hold=1, display=True,
-         note="judge_hold 1 on the same word: one key of agreement is not enough, so the flash never reaches the screen. Text identical to the case above"),
+         note="judge_hold 1 on the same word: the display is identical to the case above; the commit is unchanged"),
     # --- ReqMode4: a symbol is a termination condition too ---------------------
     dict(case="r4-symbol-ends-the-word-in-latin-mode", req="ReqMode4", layout="sin3-p2", mode="latin",
          autoswitch=1, keys="jgz.",
@@ -172,7 +172,7 @@ def probe_for(sim, layout):
             if mode == "latin":
                 cmd.append("--start-latin")
             cmd += ["--keys", keys]
-            res = subprocess.run(cmd, capture_output=True, text=True)
+            res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
             if res.returncode != 0:
                 sys.exit("%s: probe run failed for %r: %s" % (layout, keys, res.stderr.strip()))
             rows = [json.loads(l) for l in res.stdout.splitlines() if l.startswith("{")]
@@ -192,7 +192,7 @@ def trace(sim, case: dict[str, Any]) -> dict[str, Any]:
     if case.get("judge_hold"):
         cmd += ["--judge-hold", str(case["judge_hold"])]
     cmd += ["--keys", case["keys"], "--trace"]
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if res.returncode != 0:
         sys.exit("%s: hunmin-sim failed (%d): %s" % (case["case"], res.returncode, res.stderr.strip()))
     rows = [json.loads(l) for l in res.stdout.splitlines() if l.startswith("{")]
@@ -293,7 +293,7 @@ def main():
         print("OK  %s (%d cases)" % (OUT, len(cases)))
         return 0
 
-    with open(OUT, "w", encoding="utf-8") as f:
+    with open(OUT, "w", encoding="utf-8", newline="\n") as f:
         f.write(body)
     print("wrote %s (%d cases)" % (OUT, len(cases)))
     return 0

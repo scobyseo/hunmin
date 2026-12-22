@@ -933,6 +933,122 @@ static void test_legacy_schema1_ring_drop(void) {
     hunmin_suggestion_session_free(s);
 }
 
+static void fill_v2_input(hunmin_suggestion_input_v2 *in2, const char *cl,
+                          int co, const char *ck, uint8_t cf, const char *mc) {
+    memset(in2, 0, sizeof *in2);
+    fill_input(&in2->v1);
+    in2->cl = cl;
+    in2->co = (uint8_t)co;
+    in2->ck = ck;
+    in2->cf = cf;
+    in2->cv = "relative-shown-softmax-v2";
+    in2->mc = mc;
+}
+
+static void test_v2_mixed_ring_and_session(void) {
+    const char *dir = new_dir();
+    hunmin_suggestion_session *s = hunmin_suggestion_session_new(dir, 1);
+
+    /* v1 pending settled by the v2-aware path stays v1. */
+    hunmin_suggestion_input in1;
+    fill_input(&in1);
+    in1.sid = 1;
+    hunmin_suggestion_write_result wr;
+    CHECK(hunmin_suggestion_write_at(s, &in1, 100000ull, 1797768000000ull,
+                                     &wr) == 0 && wr.seq == 1,
+          "v1 write seed");
+    CHECK(hunmin_suggestion_select_at_v2(s, 1, 100, 200000ull) == 0,
+          "v2 select v1 slot");
+    CHECK(hunmin_suggestion_settle_v2(s, 1, HUNMIN_SUGGESTION_OUTCOME_KEPT,
+                                      200, UINT64_MAX, NULL, NULL) == 0,
+          "v2 settle v1 slot kept");
+
+    /* v2 pending selected/settled kept with candidate-language switch. */
+    hunmin_suggestion_input_v2 in2;
+    fill_v2_input(&in2, "latin", 1, "dictionary", 100, "none");
+    in2.v1.sid = 2;
+    in2.v1.suggested_word = "hello";
+    in2.v1.typed_word = "hello";
+    CHECK(hunmin_suggestion_write_at_v2(s, &in2, 300000ull, 1797768000000ull,
+                                        &wr) == 0 && wr.seq == 2,
+          "v2 write pending");
+    CHECK(hunmin_suggestion_select_at_v2(s, 2, 120, 400000ull) == 0,
+          "v2 select");
+    CHECK(hunmin_suggestion_settle_v2(s, 2, HUNMIN_SUGGESTION_OUTCOME_KEPT,
+                                      220, UINT64_MAX, NULL, NULL) == 0,
+          "v2 settle kept");
+
+    /* v2 pending settled mode-switched with observed hangul mode switch. */
+    hunmin_suggestion_input_v2 in3;
+    fill_v2_input(&in3, "latin", 1, "command", 100, "none");
+    in3.v1.sid = 3;
+    in3.v1.suggested_word = "/quit";
+    in3.v1.typed_word = "/quit";
+    CHECK(hunmin_suggestion_write_at_v2(s, &in3, 500000ull, 1797768001000ull,
+                                        &wr) == 0 && wr.seq == 3,
+          "v2 write pending 2");
+    CHECK(hunmin_suggestion_settle_v2(s, 3, HUNMIN_SUGGESTION_OUTCOME_MODE_SWITCHED,
+                                      90, UINT64_MAX, NULL, "hangul") == 0,
+          "v2 settle mode-switched");
+
+    /* v2 not-shown standalone record (cf=255). */
+    hunmin_suggestion_input_v2 in4;
+    fill_v2_input(&in4, "latin", 1, "other", 255, "none");
+    in4.v1.sid = 4;
+    in4.v1.shown = 0;
+    in4.v1.rk = 0;
+    in4.v1.on = 1;
+    in4.v1.oc = "not-shown";
+    CHECK(hunmin_suggestion_write_at_v2(s, &in4, 600000ull, 1797768002000ull,
+                                        &wr) == 0 && wr.seq == 4,
+          "v2 write not-shown");
+
+    /* Decode the mixed ring: v1 slot stayed v1, v2 slots kept/scanned. */
+    uint8_t key[32];
+    CHECK(suggestion_key_load(dir, key) == 0, "v2 key");
+    uint8_t kid[8];
+    suggestion_key_id(key, kid);
+    suggestion_ring_file rf;
+    CHECK(suggestion_ring_file_open(dir, 0, &rf) == 0, "open mixed ring");
+    suggestion_ring_header h;
+    int pos = -1, recov = 0;
+    CHECK(suggestion_ring_load(&rf, kid, &h, &pos, &recov) == 0, "load mixed");
+    uint8_t slot[SUGGESTION_RING_SLOT_BYTES];
+    hunmin_suggestion_record_v2 rec;
+    CHECK(suggestion_ring_file_read_at(&rf, 256ull, slot, sizeof slot) == 0 &&
+              suggestion_ring_slot_decode_any(slot, 0, kid, &rec) == 1,
+          "decode v1 slot");
+    CHECK(rec.v1.v == 1 && strcmp(rec.v1.oc, "kept") == 0 && rec.v1.has_sd,
+          "v1 slot preserved v1 after v2 settle");
+    CHECK(suggestion_ring_file_read_at(&rf, 256ull + 1024ull, slot, sizeof slot) == 0 &&
+              suggestion_ring_slot_decode_any(slot, 1, kid, &rec) == 1,
+          "decode v2 kept slot");
+    CHECK(rec.v1.v == 2 && strcmp(rec.v1.oc, "kept") == 0 &&
+              strcmp(rec.cl, "latin") == 0 && rec.co == 1 &&
+              strcmp(rec.mc, "latin") == 0,
+          "v2 kept switch mc=latin (got cl=%s co=%u mc=%s v=%u)",
+          rec.cl, (unsigned)rec.co, rec.mc, (unsigned)rec.v1.v);
+    CHECK(suggestion_ring_file_read_at(&rf, 256ull + 2048ull, slot, sizeof slot) == 0 &&
+              suggestion_ring_slot_decode_any(slot, 2, kid, &rec) == 1,
+          "decode v2 mode-switched slot");
+    CHECK(rec.v1.v == 2 && strcmp(rec.v1.oc, "mode-switched") == 0 &&
+              strcmp(rec.mc, "hangul") == 0,
+          "v2 mode-switched mc=hangul (got %s/%s)", rec.v1.oc, rec.mc);
+    CHECK(suggestion_ring_file_read_at(&rf, 256ull + 3ull * 1024ull, slot,
+                                        sizeof slot) == 0 &&
+              suggestion_ring_slot_decode_any(slot, 3, kid, &rec) == 1,
+          "decode v2 not-shown slot");
+    CHECK(rec.v1.v == 2 && strcmp(rec.v1.oc, "not-shown") == 0 &&
+              rec.v1.shown == 0 && rec.cf == 255,
+          "v2 not-shown cf=255");
+    /* Old v1 slot decode rejects every v2 slot fail-closed. */
+    hunmin_suggestion_record v1only;
+    CHECK(suggestion_ring_slot_decode(slot, 3, kid, &v1only) == -1,
+          "old v1 slot decode rejects v2");
+    suggestion_ring_file_close(&rf);
+    hunmin_suggestion_session_free(s);
+}
+
 #if !defined(_WIN32)
 static void test_two_process_shared_key_ring(void) {
     const char *dir = new_dir();
@@ -997,6 +1113,7 @@ int main(void) {
     test_selected_pending_lifecycle_and_retyped_domain();
     test_timestamped_writer_and_epoch();
     test_legacy_schema1_ring_drop();
+    test_v2_mixed_ring_and_session();
 #if !defined(_WIN32)
     test_two_process_shared_key_ring();
 #endif

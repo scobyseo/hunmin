@@ -80,11 +80,14 @@ class HunminAdapter(
         fun layerCommitWord(layer: Long): String
         fun layerExternalText(layer: Long, text: String): String
         fun layerReset(layer: Long)
+        fun layerLoadUserWords(layer: Long, path: String): Int
         fun layerSetOption(layer: Long, name: String, value: Int): Boolean
         /** ReqMode13's read half: the engine's answer, null for an unknown name. */
         fun layerGetOption(layer: Long, name: String): IntArray?
         /** B3's data gate (issue #169): whether this install carries the list. */
         fun ctxAutoswitchDataPresent(ctx: Long): Boolean
+        /** Combined autoswitch data status (#482): HUNMIN_AUTOSWITCH_DATA_* value. */
+        fun ctxAutoswitchDataStatus(ctx: Long): Int
         /* FE24 shared candidate model pass-throughs (#463 §3.1). */
         fun ctxCandidatePrepare(ctx: Long, surface: String, layout: String): Boolean
         fun candidatePrepare(layer: Long): Int
@@ -96,6 +99,12 @@ class HunminAdapter(
         fun candidateFirstError(layer: Long, i: Int): Int
         fun candidateGuard(layer: Long, i: Int): Int
         fun candidateListGuard(layer: Long): Int
+        fun candidateLanguage(layer: Long, i: Int): String
+        fun candidateSourceKind(layer: Long, i: Int): String
+        fun candidateOpposite(layer: Long, i: Int): Int
+        fun candidateShownCount(layer: Long): Int
+        fun candidateShownIndex(layer: Long, rank: Int): Int
+        fun candidateConfidence(layer: Long, i: Int): Double
         fun candidateFeature(layer: Long, i: Int, name: String): Double
         fun candidateScore(layer: Long, i: Int): Double
         fun candidateMargin(layer: Long): Double
@@ -157,12 +166,16 @@ class HunminAdapter(
         override fun layerExternalText(layer: Long, text: String) =
             HunminNativeBridge.nativeLayerExternalText(layer, text)
         override fun layerReset(layer: Long) = HunminNativeBridge.nativeLayerReset(layer)
+        override fun layerLoadUserWords(layer: Long, path: String) =
+            HunminNativeBridge.nativeLayerLoadUserWords(layer, path)
         override fun layerSetOption(layer: Long, name: String, value: Int) =
             HunminNativeBridge.nativeLayerSetOption(layer, name, value)
         override fun layerGetOption(layer: Long, name: String): IntArray? =
             HunminNativeBridge.nativeLayerGetOption(layer, name)
         override fun ctxAutoswitchDataPresent(ctx: Long) =
             HunminNativeBridge.nativeCtxAutoswitchDataPresent(ctx)
+        override fun ctxAutoswitchDataStatus(ctx: Long) =
+            HunminNativeBridge.nativeCtxAutoswitchDataStatus(ctx)
         override fun ctxCandidatePrepare(ctx: Long, surface: String, layout: String) =
             HunminNativeBridge.nativeCtxCandidatePrepare(ctx, surface, layout)
         override fun candidatePrepare(layer: Long) = HunminNativeBridge.nativeCandidatePrepare(layer)
@@ -174,6 +187,12 @@ class HunminAdapter(
         override fun candidateFirstError(layer: Long, i: Int) = HunminNativeBridge.nativeCandidateFirstError(layer, i)
         override fun candidateGuard(layer: Long, i: Int) = HunminNativeBridge.nativeCandidateGuard(layer, i)
         override fun candidateListGuard(layer: Long) = HunminNativeBridge.nativeCandidateListGuard(layer)
+        override fun candidateLanguage(layer: Long, i: Int) = HunminNativeBridge.nativeCandidateLanguage(layer, i)
+        override fun candidateSourceKind(layer: Long, i: Int) = HunminNativeBridge.nativeCandidateSourceKind(layer, i)
+        override fun candidateOpposite(layer: Long, i: Int) = HunminNativeBridge.nativeCandidateOpposite(layer, i)
+        override fun candidateShownCount(layer: Long) = HunminNativeBridge.nativeCandidateShownCount(layer)
+        override fun candidateShownIndex(layer: Long, rank: Int) = HunminNativeBridge.nativeCandidateShownIndex(layer, rank)
+        override fun candidateConfidence(layer: Long, i: Int) = HunminNativeBridge.nativeCandidateConfidence(layer, i)
         override fun candidateFeature(layer: Long, i: Int, name: String) = HunminNativeBridge.nativeCandidateFeature(layer, i, name)
         override fun candidateScore(layer: Long, i: Int) = HunminNativeBridge.nativeCandidateScore(layer, i)
         override fun candidateMargin(layer: Long) = HunminNativeBridge.nativeCandidateMargin(layer)
@@ -225,7 +244,25 @@ class HunminAdapter(
      * frontends share one definition of a mode change. Until 2026-10-25 this
      * passed `null` for the latin slot and the service did the switch. */
     private var layer: Long = native.layerNew(ctx, layoutId, latinLayoutId, commitBehavior)
-        .also { if (it != 0L && candidateSurface) native.layerSetOption(it, "candidate_surface", 1) }
+        .also { if (it != 0L && candidateSurface) applyCandidateTrialOptions(it) }
+
+    /** On-screen trial defaults (#482 §4.4/§5.2): shown cap 2, exact hidden,
+     *  list cap max(5, shown), margin 0, guard dist0 on, and tap-only selection.
+     *  The soft keypad number row types digits normally; no hardware-digit
+     *  candidate selection exists here. */
+    private fun applyCandidateTrialOptions(l: Long) {
+        native.layerSetOption(l, "candidate_surface", 1)
+        native.layerSetOption(l, "candidate_shown_max", 2)
+        native.layerSetOption(l, "candidate_show_exact", 0)
+        native.layerSetOption(l, "candidate_max", 5)
+        native.layerSetOption(l, "candidate_min_margin_milli", 0)
+        native.layerSetOption(l, "candidate_guard_dist0", 1)
+        native.layerSetOption(l, "candidate_guard_suppress_valid", 0)
+        native.layerSetOption(l, "candidate_edit_radius", 1)
+        native.layerSetOption(l, "candidate_select_key", 0)
+        native.layerSetOption(l, "candidate_select_shift", 0)
+        native.layerSetOption(l, "candidate_digit_select", 0)
+    }
 
     /** The layer holds both slots, so it can perform the language action. */
     val ownsLanguageAction: Boolean get() = layer != 0L && latinLayoutId != null
@@ -369,6 +406,15 @@ class HunminAdapter(
     /** Whether the automatic switch can be enabled on THIS install (B3's data
      *  gate). The frontend asks; it does not run a presence test of its own. */
     fun autoswitchDataPresent(): Boolean = native.ctxAutoswitchDataPresent(ctx)
+
+    /** Combined data status (#482 §5.4): HUNMIN_AUTOSWITCH_DATA_* for the
+     *  settings row's specific missing/broken reason. */
+    fun autoswitchDataStatus(): Int = native.ctxAutoswitchDataStatus(ctx)
+
+    /** Load the read-only person-owned user dictionary (#482 §2.4). Returns 1
+     *  loaded, -1 absent (normal), 0 malformed/caps error. */
+    fun loadUserWords(path: String): Int =
+        if (layer == 0L) -1 else native.layerLoadUserWords(layer, path)
 
     /** Seed or override one function's chord, the dialog's write path. */
     fun specialBind(fn: Int, mods: Int): Boolean =
@@ -748,6 +794,18 @@ class HunminAdapter(
     fun candidateFirstError(i: Int): Int = if (layer != 0L) native.candidateFirstError(layer, i) else -1
     fun candidateGuard(i: Int): Int = if (layer != 0L) native.candidateGuard(layer, i) else 0
     fun candidateListGuard(): Int = if (layer != 0L) native.candidateListGuard(layer) else 0
+    fun candidateLanguage(i: Int): String =
+        if (layer != 0L) native.candidateLanguage(layer, i) else ""
+    fun candidateSourceKind(i: Int): String =
+        if (layer != 0L) native.candidateSourceKind(layer, i) else ""
+    fun candidateOpposite(i: Int): Int =
+        if (layer != 0L) native.candidateOpposite(layer, i) else -1
+    /** Engine's single shown mapping (#482 §4.1/§5.2): displayed rank/count. */
+    fun candidateShownCount(): Int = if (layer != 0L) native.candidateShownCount(layer) else 0
+    fun candidateShownIndex(rank: Int): Int =
+        if (layer != 0L) native.candidateShownIndex(layer, rank) else -1
+    fun candidateConfidence(i: Int): Double =
+        if (layer != 0L) native.candidateConfidence(layer, i) else Double.NaN
     fun candidateFeature(i: Int, name: String): Double =
         if (layer != 0L) native.candidateFeature(layer, i, name) else Double.NaN
     fun candidateScore(i: Int): Double = if (layer != 0L) native.candidateScore(layer, i) else Double.NaN
@@ -776,6 +834,32 @@ class HunminAdapter(
         if (layer != 0L) native.candidateContextClear(layer)
     }
 
+    data class CandidateChoice(val judgement: Int, val text: String)
+
+    /** Choose one engine index and immediately drain the engine judgement into
+     *  the local pending choice (#482 §3.3/§5.2). Null means stale/failed
+     *  choose (nothing changes; no local judgement). Delivery is a separate
+     *  step so a commit exception can be distinguished from a choose failure. */
+    fun chooseCandidate(engineIndex: Int): CandidateChoice? {
+        if (layer == 0L) return null
+        if (native.candidateChoose(layer, engineIndex) == 0) {
+            setFe24ListState(false)
+            return null
+        }
+        val judged = native.layerTakeJudgement(layer)
+        val out = native.layerDelivered(layer)
+        delivered = out
+        setFe24ListState(false)
+        return CandidateChoice(judged, out)
+    }
+
+    /** Commit the chosen replacement text once. A valid empty remainder does
+     *  NOT call commitText("") -- updatePreedit clears the composing region. */
+    fun deliverCandidateText(ic_: InputConnection, text: String) {
+        if (text.isNotEmpty()) ic_.commitText(text, 1)
+        updatePreedit(ic_)
+    }
+
     /**
      * Tap/candidate-select path (#463 §4): candidate_choose(i); on success the
      * replacement stays in the layer's delivered string, which is delivered
@@ -785,13 +869,8 @@ class HunminAdapter(
      * changes).
      */
     fun chooseCandidateDeliver(engineIndex: Int, ic_: InputConnection): Boolean {
-        if (layer == 0L) return false
-        if (native.candidateChoose(layer, engineIndex) == 0) return false
-        val out = native.layerDelivered(layer)
-        delivered = out
-        if (out.isNotEmpty()) ic_.commitText(out, 1)
-        updatePreedit(ic_)
-        setFe24ListState(false)
+        val choice = chooseCandidate(engineIndex) ?: return false
+        deliverCandidateText(ic_, choice.text)
         return true
     }
 

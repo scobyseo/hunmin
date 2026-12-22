@@ -78,6 +78,7 @@ class KeypadView(context: Context) : LinearLayout(context) {
     private var candidateShown: List<ShownCandidate> = emptyList()
     private var candidateStripHolder: android.widget.LinearLayout? = null
     private var candidateStripIsOverlay = false
+    private var autoswitchOn = false
 
 
     /* Gesture timing lives here (the view owns the pointer); every DECISION
@@ -241,9 +242,25 @@ class KeypadView(context: Context) : LinearLayout(context) {
         updateCandidateStrip()
     }
 
+    /** Engine autoswitch state (#482 §5.2): the English TEXT page shows the
+     *  candidate strip only while ON; Hangul page unchanged, OFF identity. */
+    fun setAutoswitch(on: Boolean) {
+        if (autoswitchOn == on) return
+        autoswitchOn = on
+        rebuild()
+    }
+
     /** True while the strip is drawn on the current page/mode/editor. */
+    fun isCandidatePageActive(): Boolean = candidatePageActive()
+
     private fun candidatePageActive(): Boolean =
-        candidateReady && state.page == KeypadState.Page.TEXT && hangulMode && !hintForcedEnglish
+        CandidateStripModel.pageActive(
+            candidateReady = candidateReady,
+            textPage = state.page == KeypadState.Page.TEXT,
+            hangulMode = hangulMode,
+            autoswitchOn = autoswitchOn,
+            hintForcedEnglish = hintForcedEnglish,
+        )
 
     private fun updateCandidateStrip() {
         val holder = candidateStripHolder ?: return

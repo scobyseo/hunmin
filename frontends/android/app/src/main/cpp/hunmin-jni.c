@@ -203,6 +203,16 @@ JNIEXPORT jboolean JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCtxAutos
     return (c && hunmin_ctx_autoswitch_data_present(c)) ? JNI_TRUE : JNI_FALSE;
 }
 
+/* Combined autoswitch data status (#482, SPEC-MODES ReqMode8 / design §5.4):
+ * append-only pass-through of hunmin_ctx_autoswitch_data_status so the
+ * Android settings row can name the specific missing/broken component. */
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCtxAutoswitchDataStatus(JNIEnv *env, jclass k, jlong ctx) {
+    (void)env;
+    (void)k;
+    hunmin_ctx *c = (hunmin_ctx *)(intptr_t)ctx;
+    return c ? (jint)hunmin_ctx_autoswitch_data_status(c) : (jint)HUNMIN_AUTOSWITCH_DATA_ERROR;
+}
+
 /* FE24 context-level candidate prepare (#463 §3.2): mechanical pass-through
  * to hunmin_ctx_candidate_prepare; no layer pointer and no policy here. */
 JNIEXPORT jboolean JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCtxCandidatePrepare(
@@ -415,6 +425,21 @@ JNIEXPORT void JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeLayerReset(J
     if (l) hunmin_buffered_preedit_reset(l);
 }
 
+/* Read-only app-private user dictionary (#482 §2.4): a mechanical pass-through
+ * at layer creation/rebuild. Missing file is -1 (normal); malformed/caps 0;
+ * loaded 1. No writer or editor exists here. */
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeLayerLoadUserWords(
+        JNIEnv *env, jclass k, jlong layer, jstring path) {
+    (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    if (!l) return -1;
+    char *p = dup_java_string(env, path);
+    if (!p) return -1;
+    jint rc = (jint)hunmin_buffered_preedit_load_user_words(l, p);
+    free(p);
+    return rc;
+}
+
 JNIEXPORT jboolean JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeLayerSetOption(JNIEnv *env, jclass k, jlong layer, jstring name, jint value) {
     (void)k;
     hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
@@ -539,6 +564,50 @@ JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateGua
     (void)env; (void)k;
     hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
     return l ? (jint)hunmin_buffered_preedit_candidate_guard(l, (int)i) : 0;
+}
+
+/* Candidate axes and shown mapping (#482 FE24): append-only mechanical
+ * pass-throughs of the engine's single shown-list source of truth. */
+JNIEXPORT jstring JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateLanguage(
+        JNIEnv *env, jclass k, jlong layer, jint i) {
+    (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    return str_or_empty(env, l ? hunmin_buffered_preedit_candidate_language(l, (int)i) : NULL);
+}
+
+JNIEXPORT jstring JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateSourceKind(
+        JNIEnv *env, jclass k, jlong layer, jint i) {
+    (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    return str_or_empty(env, l ? hunmin_buffered_preedit_candidate_source_kind(l, (int)i) : NULL);
+}
+
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateOpposite(
+        JNIEnv *env, jclass k, jlong layer, jint i) {
+    (void)env; (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    return l ? (jint)hunmin_buffered_preedit_candidate_opposite(l, (int)i) : -1;
+}
+
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateShownCount(
+        JNIEnv *env, jclass k, jlong layer) {
+    (void)env; (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    return l ? (jint)hunmin_buffered_preedit_candidate_shown_count(l) : 0;
+}
+
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateShownIndex(
+        JNIEnv *env, jclass k, jlong layer, jint rank) {
+    (void)env; (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    return l ? (jint)hunmin_buffered_preedit_candidate_shown_index(l, (int)rank) : -1;
+}
+
+JNIEXPORT jdouble JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateConfidence(
+        JNIEnv *env, jclass k, jlong layer, jint i) {
+    (void)env; (void)k;
+    hunmin_buffered_preedit *l = (hunmin_buffered_preedit *)(intptr_t)layer;
+    return l ? (jdouble)hunmin_buffered_preedit_candidate_confidence(l, (int)i) : (jdouble)NAN;
 }
 
 JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCandidateListGuard(
@@ -1159,6 +1228,99 @@ JNIEXPORT jint JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionI
     return (jint)rc;
 }
 
+static int fill_suggestion_v1_fields(JNIEnv *env, jobjectArray f,
+                                     hunmin_suggestion_record *r, uint16_t version) {
+    int rc = 0;
+    jstring j0 = jfields_at(env, f, 0);
+    jstring j1 = jfields_at(env, f, 1);
+    jstring j2 = jfields_at(env, f, 2);
+    jstring j3 = jfields_at(env, f, 3);
+    jstring j4 = jfields_at(env, f, 4);
+    jstring j5 = jfields_at(env, f, 5);
+    jstring j6 = jfields_at(env, f, 6);
+    jstring j7 = jfields_at(env, f, 7);
+    jstring j8 = jfields_at(env, f, 8);
+    jstring j9 = jfields_at(env, f, 9);
+    jstring j10 = jfields_at(env, f, 10);
+    jstring j11 = jfields_at(env, f, 11);
+    jstring j12 = jfields_at(env, f, 12);
+    jstring j13 = jfields_at(env, f, 13);
+    jstring j14 = jfields_at(env, f, 14);
+    jstring j15 = jfields_at(env, f, 15);
+    jstring j16 = jfields_at(env, f, 16);
+    jstring j17 = jfields_at(env, f, 17);
+    jstring j18 = jfields_at(env, f, 18);
+    jstring j19 = jfields_at(env, f, 19);
+    jstring j20 = jfields_at(env, f, 20);
+    jstring j21 = jfields_at(env, f, 21);
+    jstring j22 = jfields_at(env, f, 22);
+    jstring j23 = jfields_at(env, f, 23);
+    jstring j24 = jfields_at(env, f, 24);
+    jstring j25 = jfields_at(env, f, 25);
+    jstring j26 = jfields_at(env, f, 26);
+    jstring j27 = jfields_at(env, f, 27);
+    jstring j28 = jfields_at(env, f, 28);
+    jstring j29 = jfields_at(env, f, 29);
+    jstring j30 = jfields_at(env, f, 30);
+    jstring j31 = jfields_at(env, f, 31);
+    jstring j32 = jfields_at(env, f, 32);
+    jstring j33 = jfields_at(env, f, 33);
+    jstring j34 = jfields_at(env, f, 34);
+    jstring j35 = jfields_at(env, f, 35);
+    jstring j36 = jfields_at(env, f, 36);
+    jstring j37 = jfields_at(env, f, 37);
+    jstring j38 = jfields_at(env, f, 38);
+    jstring j39 = jfields_at(env, f, 39);
+    r->v = version; /* Kotlin field list omits v; explicit by record version */
+    uint64_t u = 0;
+    int32_t si = 0;
+    if (jstr_to_u64(env, j0, &u) != 0) rc = -1; else r->seq = u;
+    jstr_copy(env, j1, r->s, sizeof r->s);
+    jstr_copy(env, j2, r->ki, sizeof r->ki);
+    if (jstr_to_u64(env, j3, &u) == 0) r->wt = u;
+    if (jstr_to_u64(env, j4, &u) == 0) r->t = u;
+    if (jstr_to_u64(env, j5, &u) == 0) r->dt = u;
+    if (jstr_to_u64(env, j6, &u) == 0) { r->sd = u; r->has_sd = 1; }
+    if (jstr_to_u64(env, j7, &u) == 0) r->lat = u;
+    jstr_copy(env, j8, r->mv, sizeof r->mv);
+    jstr_copy(env, j9, r->sf, sizeof r->sf);
+    jstr_copy(env, j10, r->fe, sizeof r->fe);
+    jstr_copy(env, j11, r->lay, sizeof r->lay);
+    jstr_copy(env, j12, r->llay, sizeof r->llay);
+    if (r->llay[0]) r->has_llay = 1;
+    jstr_copy(env, j13, r->mode, sizeof r->mode);
+    jstr_copy(env, j14, r->ok, sizeof r->ok);
+    jstr_copy(env, j15, r->cause, sizeof r->cause);
+    jstr_copy(env, j16, r->eu, sizeof r->eu);
+    if (jstr_to_u64(env, j17, &u) == 0) r->ei = (uint16_t)u;
+    jstr_copy(env, j18, r->ep, sizeof r->ep);
+    if (jstr_to_u64(env, j19, &u) == 0) r->ew = (uint16_t)u;
+    if (jstr_to_u64(env, j20, &u) == 0) r->ed = (uint16_t)u;
+    if (jstr_to_u64(env, j21, &u) == 0) r->gm = (uint16_t)u;
+    if (jstr_to_u64(env, j22, &u) == 0) r->fm = (uint16_t)u;
+    if (jstr_to_i32(env, j23, &si) == 0) r->fq = si;
+    if (jstr_to_u64(env, j24, &u) == 0) r->mr = (uint32_t)u;
+    if (jstr_to_i32(env, j25, &si) == 0) r->cx = si;
+    if (jstr_to_u64(env, j26, &u) == 0) r->ec = (uint32_t)u;
+    if (jstr_to_i32(env, j27, &si) == 0) r->kf = si;
+    if (jstr_to_u64(env, j28, &u) == 0) r->kr = (uint32_t)u;
+    jstr_copy(env, j29, r->kh, sizeof r->kh);
+    if (r->kh[0]) r->has_kh = 1;
+    if (jstr_to_i32(env, j30, &si) == 0) r->sc = si;
+    if (jstr_to_u64(env, j31, &u) == 0) r->rk = (uint8_t)u;
+    if (jstr_to_u64(env, j32, &u) == 0) r->on = (uint8_t)u;
+    if (jstr_to_u64(env, j33, &u) == 0) r->sid = u;
+    if (jstr_to_u64(env, j34, &u) == 0) r->shown = (uint8_t)u;
+    jstr_copy(env, j35, r->sh, sizeof r->sh);
+    jstr_copy(env, j36, r->th, sizeof r->th);
+    jstr_copy(env, j37, r->ph, sizeof r->ph);
+    if (r->ph[0]) r->has_ph = 1;
+    jstr_copy(env, j38, r->fh, sizeof r->fh);
+    if (r->fh[0]) r->has_fh = 1;
+    jstr_copy(env, j39, r->oc, sizeof r->oc);
+    return rc;
+}
+
 JNIEXPORT jint JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionIngestRound(
         JNIEnv *env, jclass k, jlong handle, jobjectArray records) {
     (void)k;
@@ -1181,100 +1343,73 @@ JNIEXPORT jint JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionI
         jobjectArray f = (jobjectArray)(*env)->CallObjectMethod(env, rec, mid);
         if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); rc = -1; break; }
         if (!f) { rc = -1; break; }
-        jstring j0 = jfields_at(env, f, 0);
-        jstring j1 = jfields_at(env, f, 1);
-        jstring j2 = jfields_at(env, f, 2);
-        jstring j3 = jfields_at(env, f, 3);
-        jstring j4 = jfields_at(env, f, 4);
-        jstring j5 = jfields_at(env, f, 5);
-        jstring j6 = jfields_at(env, f, 6);
-        jstring j7 = jfields_at(env, f, 7);
-        jstring j8 = jfields_at(env, f, 8);
-        jstring j9 = jfields_at(env, f, 9);
-        jstring j10 = jfields_at(env, f, 10);
-        jstring j11 = jfields_at(env, f, 11);
-        jstring j12 = jfields_at(env, f, 12);
-        jstring j13 = jfields_at(env, f, 13);
-        jstring j14 = jfields_at(env, f, 14);
-        jstring j15 = jfields_at(env, f, 15);
-        jstring j16 = jfields_at(env, f, 16);
-        jstring j17 = jfields_at(env, f, 17);
-        jstring j18 = jfields_at(env, f, 18);
-        jstring j19 = jfields_at(env, f, 19);
-        jstring j20 = jfields_at(env, f, 20);
-        jstring j21 = jfields_at(env, f, 21);
-        jstring j22 = jfields_at(env, f, 22);
-        jstring j23 = jfields_at(env, f, 23);
-        jstring j24 = jfields_at(env, f, 24);
-        jstring j25 = jfields_at(env, f, 25);
-        jstring j26 = jfields_at(env, f, 26);
-        jstring j27 = jfields_at(env, f, 27);
-        jstring j28 = jfields_at(env, f, 28);
-        jstring j29 = jfields_at(env, f, 29);
-        jstring j30 = jfields_at(env, f, 30);
-        jstring j31 = jfields_at(env, f, 31);
-        jstring j32 = jfields_at(env, f, 32);
-        jstring j33 = jfields_at(env, f, 33);
-        jstring j34 = jfields_at(env, f, 34);
-        jstring j35 = jfields_at(env, f, 35);
-        jstring j36 = jfields_at(env, f, 36);
-        jstring j37 = jfields_at(env, f, 37);
-        jstring j38 = jfields_at(env, f, 38);
-        jstring j39 = jfields_at(env, f, 39);
-        hunmin_suggestion_record *r = &recs[i];
-        r->v = 1; /* Kotlin SuggestionRecord field list omits v; v==1 explicit */
-        uint64_t u = 0;
-        int32_t si = 0;
-        if (jstr_to_u64(env, j0, &u) != 0) rc = -1; else r->seq = u;
-        jstr_copy(env, j1, r->s, sizeof r->s);
-        jstr_copy(env, j2, r->ki, sizeof r->ki);
-        if (jstr_to_u64(env, j3, &u) == 0) r->wt = u;
-        if (jstr_to_u64(env, j4, &u) == 0) r->t = u;
-        if (jstr_to_u64(env, j5, &u) == 0) r->dt = u;
-        if (jstr_to_u64(env, j6, &u) == 0) { r->sd = u; r->has_sd = 1; }
-        if (jstr_to_u64(env, j7, &u) == 0) r->lat = u;
-        jstr_copy(env, j8, r->mv, sizeof r->mv);
-        jstr_copy(env, j9, r->sf, sizeof r->sf);
-        jstr_copy(env, j10, r->fe, sizeof r->fe);
-        jstr_copy(env, j11, r->lay, sizeof r->lay);
-        jstr_copy(env, j12, r->llay, sizeof r->llay);
-        if (r->llay[0]) r->has_llay = 1;
-        jstr_copy(env, j13, r->mode, sizeof r->mode);
-        jstr_copy(env, j14, r->ok, sizeof r->ok);
-        jstr_copy(env, j15, r->cause, sizeof r->cause);
-        jstr_copy(env, j16, r->eu, sizeof r->eu);
-        if (jstr_to_u64(env, j17, &u) == 0) r->ei = (uint16_t)u;
-        jstr_copy(env, j18, r->ep, sizeof r->ep);
-        if (jstr_to_u64(env, j19, &u) == 0) r->ew = (uint16_t)u;
-        if (jstr_to_u64(env, j20, &u) == 0) r->ed = (uint16_t)u;
-        if (jstr_to_u64(env, j21, &u) == 0) r->gm = (uint16_t)u;
-        if (jstr_to_u64(env, j22, &u) == 0) r->fm = (uint16_t)u;
-        if (jstr_to_i32(env, j23, &si) == 0) r->fq = si;
-        if (jstr_to_u64(env, j24, &u) == 0) r->mr = (uint32_t)u;
-        if (jstr_to_i32(env, j25, &si) == 0) r->cx = si;
-        if (jstr_to_u64(env, j26, &u) == 0) r->ec = (uint32_t)u;
-        if (jstr_to_i32(env, j27, &si) == 0) r->kf = si;
-        if (jstr_to_u64(env, j28, &u) == 0) r->kr = (uint32_t)u;
-        jstr_copy(env, j29, r->kh, sizeof r->kh);
-        if (r->kh[0]) r->has_kh = 1;
-        if (jstr_to_i32(env, j30, &si) == 0) r->sc = si;
-        if (jstr_to_u64(env, j31, &u) == 0) r->rk = (uint8_t)u;
-        if (jstr_to_u64(env, j32, &u) == 0) r->on = (uint8_t)u;
-        if (jstr_to_u64(env, j33, &u) == 0) r->sid = u;
-        if (jstr_to_u64(env, j34, &u) == 0) r->shown = (uint8_t)u;
-        jstr_copy(env, j35, r->sh, sizeof r->sh);
-        jstr_copy(env, j36, r->th, sizeof r->th);
-        jstr_copy(env, j37, r->ph, sizeof r->ph);
-        if (r->ph[0]) r->has_ph = 1;
-        jstr_copy(env, j38, r->fh, sizeof r->fh);
-        if (r->fh[0]) r->has_fh = 1;
-        jstr_copy(env, j39, r->oc, sizeof r->oc);
+        rc = fill_suggestion_v1_fields(env, f, &recs[i], 1);
         (*env)->DeleteLocalRef(env, f);
         (*env)->DeleteLocalRef(env, rec);
     }
     if (rc == 0) {
         JNIEnv *prev = ingest_env_enter(env);
         rc = hunmin_suggestion_ingest_round(h->ing, recs, (int)n);
+        ingest_env_leave(prev);
+    }
+    return (jint)rc;
+}
+
+/* FE25 v2 ingest (#482): reads the append-only toIngestFieldsV2 export
+ * (unchanged 40 v1 fields + cl/co/ck/cf/cv/mc) and calls the new v2 ingest
+ * symbol. Keep nativeSuggestionIngestRound v1-only for old producers. */
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionIngestRoundV2(
+        JNIEnv *env, jclass k, jlong handle, jobjectArray records) {
+    (void)k;
+    jni_ingest_handle *h = (jni_ingest_handle *)(intptr_t)handle;
+    if (!h || !h->ing) return -1;
+    if (!records) return 0;
+    jsize n = (*env)->GetArrayLength(env, records);
+    if (n <= 0) return 0;
+    if (n > 64) return -1;
+    jclass cls = (*env)->FindClass(env, "org/hunmin/ime/SuggestionRecord");
+    if (!cls) return -1;
+    jmethodID mid = (*env)->GetMethodID(env, cls, "toIngestFieldsV2", "()[Ljava/lang/String;");
+    if (!mid) { (*env)->ExceptionClear(env); return -1; }
+    hunmin_suggestion_record_v2 recs[64];
+    memset(recs, 0, sizeof(hunmin_suggestion_record_v2) * (size_t)n);
+    int rc = 0;
+    for (jsize i = 0; i < n && rc == 0; i++) {
+        jobject rec = (*env)->GetObjectArrayElement(env, records, i);
+        if (!rec) { rc = -1; break; }
+        jobjectArray f = (jobjectArray)(*env)->CallObjectMethod(env, rec, mid);
+        if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); rc = -1; break; }
+        if (!f) { rc = -1; break; }
+        if ((*env)->GetArrayLength(env, f) < 46) {
+            (*env)->DeleteLocalRef(env, f);
+            (*env)->DeleteLocalRef(env, rec);
+            rc = -1;
+            break;
+        }
+        hunmin_suggestion_record_v2 *r2 = &recs[i];
+        rc = fill_suggestion_v1_fields(env, f, &r2->v1, 2);
+        jstring j40 = jfields_at(env, f, 40);
+        jstring j41 = jfields_at(env, f, 41);
+        jstring j42 = jfields_at(env, f, 42);
+        jstring j43 = jfields_at(env, f, 43);
+        jstring j44 = jfields_at(env, f, 44);
+        jstring j45 = jfields_at(env, f, 45);
+        jstr_copy(env, j40, r2->cl, sizeof r2->cl);
+        int32_t si = 0;
+        if (jstr_to_i32(env, j41, &si) == 0 && si >= 0 && si <= 1) r2->co = (uint8_t)si;
+        else rc = -1;
+        jstr_copy(env, j42, r2->ck, sizeof r2->ck);
+        si = 0;
+        if (jstr_to_i32(env, j43, &si) == 0 && si >= 0 && si <= 255) r2->cf = (uint8_t)si;
+        else rc = -1;
+        jstr_copy(env, j44, r2->cv, sizeof r2->cv);
+        jstr_copy(env, j45, r2->mc, sizeof r2->mc);
+        (*env)->DeleteLocalRef(env, f);
+        (*env)->DeleteLocalRef(env, rec);
+    }
+    if (rc == 0) {
+        JNIEnv *prev = ingest_env_enter(env);
+        rc = hunmin_suggestion_ingest_round_v2(h->ing, recs, (int)n);
         ingest_env_leave(prev);
     }
     return (jint)rc;

@@ -73,57 +73,75 @@ static int32_t jint32(const cJSON *o, const char *k, int32_t def) {
     return cJSON_IsNumber(v) ? (int32_t)v->valuedouble : def;
 }
 
+static void fill_input_common(const cJSON *inp, hunmin_suggestion_input *in) {
+    memset(in, 0, sizeof *in);
+    in->seq = jnum(inp, "seq", 0);
+    in->s = jstr(inp, "s");
+    in->wt = jnum(inp, "wt", 0);
+    in->t = jnum(inp, "t", 0);
+    if (jhas(inp, "dt")) {
+        in->dt = jnum(inp, "dt", 0);
+        in->has_dt = 1;
+    }
+    if (jhas(inp, "sd")) {
+        in->sd = jnum(inp, "sd", 0);
+        in->has_sd = 1;
+    }
+    in->lat = jnum(inp, "lat", 0);
+    in->mv = jstr(inp, "mv");
+    in->sf = jstr(inp, "sf");
+    in->fe = jstr(inp, "fe");
+    in->lay = jstr(inp, "lay");
+    in->llay = jstr(inp, "llay");
+    in->mode = jstr(inp, "mode");
+    in->ok = jstr(inp, "ok");
+    in->cause = jstr(inp, "cause");
+    in->eu = jstr(inp, "eu");
+    in->ei = (uint16_t)jnum(inp, "ei", 0);
+    in->ep = jstr(inp, "ep");
+    in->ew = (uint16_t)jnum(inp, "ew", 0);
+    in->ed = (uint16_t)jnum(inp, "ed", 0);
+    in->gm = (uint16_t)jnum(inp, "gm", 0);
+    in->fm = (uint16_t)jnum(inp, "fm", 0);
+    in->fq = jint32(inp, "fq", 0);
+    in->mr = (uint32_t)jnum(inp, "mr", 0);
+    in->cx = jint32(inp, "cx", 0);
+    in->ec = (uint32_t)jnum(inp, "ec", 0);
+    in->kf = jint32(inp, "kf", 0);
+    in->kr = (uint32_t)jnum(inp, "kr", 0);
+    in->key_layout = jstr(inp, "key_layout");
+    in->key_code = (uint16_t)jnum(inp, "key_code", 0);
+    in->sc = jint32(inp, "sc", 0);
+    in->rk = (uint8_t)jnum(inp, "rk", 0);
+    in->on = (uint8_t)jnum(inp, "on", 1);
+    in->sid = jnum(inp, "sid", 0);
+    in->shown = (uint8_t)jnum(inp, "shown", 0);
+    in->oc = jstr(inp, "oc");
+    in->suggested_word = jstr(inp, "suggested_word");
+    in->typed_word = jstr(inp, "typed_word");
+    in->prev_word = jstr(inp, "prev_word");
+    in->final_word = jstr(inp, "final_word");
+}
+
 static int build_from_fixture(const cJSON *inp, const uint8_t key[32],
                               hunmin_suggestion_record *rec) {
     hunmin_suggestion_input in;
-    memset(&in, 0, sizeof in);
-    in.seq = jnum(inp, "seq", 0);
-    in.s = jstr(inp, "s");
-    in.wt = jnum(inp, "wt", 0);
-    in.t = jnum(inp, "t", 0);
-    if (jhas(inp, "dt")) {
-        in.dt = jnum(inp, "dt", 0);
-        in.has_dt = 1;
-    }
-    if (jhas(inp, "sd")) {
-        in.sd = jnum(inp, "sd", 0);
-        in.has_sd = 1;
-    }
-    in.lat = jnum(inp, "lat", 0);
-    in.mv = jstr(inp, "mv");
-    in.sf = jstr(inp, "sf");
-    in.fe = jstr(inp, "fe");
-    in.lay = jstr(inp, "lay");
-    in.llay = jstr(inp, "llay");
-    in.mode = jstr(inp, "mode");
-    in.ok = jstr(inp, "ok");
-    in.cause = jstr(inp, "cause");
-    in.eu = jstr(inp, "eu");
-    in.ei = (uint16_t)jnum(inp, "ei", 0);
-    in.ep = jstr(inp, "ep");
-    in.ew = (uint16_t)jnum(inp, "ew", 0);
-    in.ed = (uint16_t)jnum(inp, "ed", 0);
-    in.gm = (uint16_t)jnum(inp, "gm", 0);
-    in.fm = (uint16_t)jnum(inp, "fm", 0);
-    in.fq = jint32(inp, "fq", 0);
-    in.mr = (uint32_t)jnum(inp, "mr", 0);
-    in.cx = jint32(inp, "cx", 0);
-    in.ec = (uint32_t)jnum(inp, "ec", 0);
-    in.kf = jint32(inp, "kf", 0);
-    in.kr = (uint32_t)jnum(inp, "kr", 0);
-    in.key_layout = jstr(inp, "key_layout");
-    in.key_code = (uint16_t)jnum(inp, "key_code", 0);
-    in.sc = jint32(inp, "sc", 0);
-    in.rk = (uint8_t)jnum(inp, "rk", 0);
-    in.on = (uint8_t)jnum(inp, "on", 1);
-    in.sid = jnum(inp, "sid", 0);
-    in.shown = (uint8_t)jnum(inp, "shown", 0);
-    in.oc = jstr(inp, "oc");
-    in.suggested_word = jstr(inp, "suggested_word");
-    in.typed_word = jstr(inp, "typed_word");
-    in.prev_word = jstr(inp, "prev_word");
-    in.final_word = jstr(inp, "final_word");
+    fill_input_common(inp, &in);
     return hunmin_suggestion_make_record(key, &in, rec);
+}
+
+static int build_from_fixture_v2(const cJSON *inp, const uint8_t key[32],
+                                 hunmin_suggestion_record_v2 *rec) {
+    hunmin_suggestion_input_v2 in;
+    memset(&in, 0, sizeof in);
+    fill_input_common(inp, &in.v1);
+    in.cl = jstr(inp, "cl");
+    in.co = (uint8_t)jnum(inp, "co", 0);
+    in.ck = jstr(inp, "ck");
+    in.cf = (uint8_t)jnum(inp, "cf", 0);
+    in.cv = jstr(inp, "cv");
+    in.mc = jstr(inp, "mc");
+    return hunmin_suggestion_make_record_v2(key, &in, rec);
 }
 
 #define FAIL(...) do { fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); fails++; } while (0)
@@ -465,6 +483,83 @@ int main(int argc, char **argv) {
 #else
             rmdir(dir);
 #endif
+        }
+    }
+
+    /* v2 cases (#482): build/render/parse, old-v1 rejection, mixed-ring slot
+     * decode any preserving each slot's version. */
+    const cJSON *v2cases = cJSON_GetObjectItemCaseSensitive(root, "v2_cases");
+    const char *first_v1_line = NULL, *first_v2_line = NULL;
+    cJSON_ArrayForEach(it, cases) {
+        if (!first_v1_line) first_v1_line = jstr(it, "expect");
+    }
+    size_t max_len_v2 = 0;
+    cJSON_ArrayForEach(it, v2cases) {
+        const char *name = jstr(it, "name");
+        const char *expect = jstr(it, "expect");
+        const cJSON *inp = cJSON_GetObjectItemCaseSensitive(it, "input");
+        if (!first_v2_line) first_v2_line = expect;
+        hunmin_suggestion_record_v2 rec;
+        if (build_from_fixture_v2(inp, key, &rec) != 0) {
+            FAIL("v2 case %s: make_record_v2 failed", name);
+            continue;
+        }
+        char line[HUNMIN_SUGGESTION_MAX_LINE + 1];
+        if (suggestion_render_record_v2(&rec, line, sizeof line) != 0) {
+            FAIL("v2 case %s: render failed", name);
+            continue;
+        }
+        if (!expect || strcmp(line, expect) != 0)
+            FAIL("v2 case %s: bytes differ\n  got:  %s\n  want: %s", name, line,
+                 expect ? expect : "(null)");
+        size_t len = strlen(line);
+        if (len > max_len_v2) max_len_v2 = len;
+        hunmin_suggestion_record_v2 parsed;
+        if (suggestion_parse_record_v2(expect, expect ? strlen(expect) : 0,
+                                       &parsed) != 0)
+            FAIL("v2 case %s: v2 parse rejected canonical line", name);
+        hunmin_suggestion_record_v2 any;
+        if (suggestion_parse_record_any(expect, expect ? strlen(expect) : 0,
+                                        &any) != 0 || any.v1.v != 2)
+            FAIL("v2 case %s: parse any rejected v2", name);
+        hunmin_suggestion_record v1only;
+        if (suggestion_parse_record(expect, expect ? strlen(expect) : 0,
+                                    &v1only) == 0)
+            FAIL("v2 case %s: old v1 parser accepted v2", name);
+    }
+    uint64_t claimed_max_v2 = jnum(root, "max_line_bytes_v2", 0);
+    if (claimed_max_v2 && max_len_v2 != claimed_max_v2)
+        FAIL("max_line_bytes_v2: measured %llu vs fixture %llu",
+             (unsigned long long)max_len_v2,
+             (unsigned long long)claimed_max_v2);
+    if (max_len_v2 > HUNMIN_SUGGESTION_MAX_LINE)
+        FAIL("v2 max line exceeds 1023 bytes");
+    const cJSON *v2neg = cJSON_GetObjectItemCaseSensitive(root, "v2_negative_cases");
+    cJSON_ArrayForEach(it, v2neg) {
+        const char *name = jstr(it, "name");
+        const char *line = jstr(it, "line");
+        hunmin_suggestion_record_v2 parsed;
+        hunmin_suggestion_record v1parsed;
+        if (suggestion_parse_record_v2(line, line ? strlen(line) : 0, &parsed) == 0 ||
+            suggestion_parse_record_any(line, line ? strlen(line) : 0, &parsed) == 0 ||
+            suggestion_parse_record(line, line ? strlen(line) : 0, &v1parsed) == 0)
+            FAIL("v2 negative case %s was accepted", name);
+    }
+    if (first_v1_line && first_v2_line) {
+        uint8_t keyid[8];
+        if (hex_to_bytes(key_id_hex, keyid, 8) == 8) {
+            uint8_t s1[SUGGESTION_RING_SLOT_BYTES], s2[SUGGESTION_RING_SLOT_BYTES];
+            suggestion_ring_slot_encode(first_v1_line, strlen(first_v1_line), s1);
+            suggestion_ring_slot_encode(first_v2_line, strlen(first_v2_line), s2);
+            hunmin_suggestion_record_v2 r1, r2;
+            hunmin_suggestion_record v1rec;
+            if (suggestion_ring_slot_decode_any(s1, 0, keyid, &r1) != 1 ||
+                r1.v1.v != 1 ||
+                suggestion_ring_slot_decode_any(s2, 0, keyid, &r2) != 1 ||
+                r2.v1.v != 2)
+                FAIL("mixed v1/v2 slot decode any failed");
+            if (suggestion_ring_slot_decode(s2, 0, keyid, &v1rec) != -1)
+                FAIL("old v1 slot decode accepted a v2 slot");
         }
     }
 

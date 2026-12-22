@@ -59,6 +59,16 @@ typedef struct hunmin_suggestion_input {
     const char *final_word;   /* optional raw; hashed into fh */
 } hunmin_suggestion_input;
 
+typedef struct hunmin_suggestion_input_v2 {
+    hunmin_suggestion_input v1; /* unchanged v1 fields */
+    const char *cl;             /* hangul | latin */
+    uint8_t co;                 /* opposite-language flag 0/1 */
+    const char *ck;             /* candidate source kind */
+    uint8_t cf;                 /* displayed confidence percent / 255 */
+    const char *cv;             /* closed confidence formula id */
+    const char *mc;             /* mode-switch result */
+} hunmin_suggestion_input_v2;
+
 /* Result of a timestamped write: rc 0 ok, 1 stale/newer schema, -1 error,
  * -2 lock skipped; seq is the assigned ring sequence when rc==0, else 0;
  * epoch is the session's writer epoch at the call. */
@@ -91,6 +101,9 @@ int hunmin_suggestion_session_reset(hunmin_suggestion_session *s);
 int hunmin_suggestion_make_record(const uint8_t key[32],
                              const hunmin_suggestion_input *in,
                              hunmin_suggestion_record *out);
+int hunmin_suggestion_make_record_v2(const uint8_t key[32],
+                                     const hunmin_suggestion_input_v2 *in,
+                                     hunmin_suggestion_record_v2 *out);
 
 /* Writer API proposed in docs/DESIGN-SUGGESTION-RECORD.md §4. */
 int hunmin_suggestion_write(hunmin_suggestion_session *s, const hunmin_suggestion_input *in,
@@ -125,6 +138,14 @@ int hunmin_suggestion_hash(const uint8_t key[32], const char *domain,
 int hunmin_suggestion_write_at(hunmin_suggestion_session *s, const hunmin_suggestion_input *in,
                           uint64_t suggestion_us, uint64_t wall_ms,
                           hunmin_suggestion_write_result *out);
+/* FE25 v2 writers (#482): new writes are v2; existing v1 write APIs stay v1. */
+int hunmin_suggestion_write_at_v2(hunmin_suggestion_session *s,
+                                  const hunmin_suggestion_input_v2 *in,
+                                  uint64_t suggestion_us, uint64_t wall_ms,
+                                  hunmin_suggestion_write_result *out);
+int hunmin_suggestion_write_v2(hunmin_suggestion_session *s,
+                               const hunmin_suggestion_input_v2 *in,
+                               uint64_t *out_seq);
 int hunmin_suggestion_select_at(hunmin_suggestion_session *s, uint64_t seq,
                            uint64_t sd_ms, uint64_t event_us);
 int hunmin_suggestion_session_round_boundary_at(hunmin_suggestion_session *s,
@@ -153,6 +174,44 @@ int hunmin_suggestion_session_key_source(hunmin_suggestion_session *s,
 int hunmin_suggestion_session_key_retire(hunmin_suggestion_session *s);
 int hunmin_suggestion_flush_state(hunmin_suggestion_session *s,
                                   const hunmin_suggestion_engine_sink *sink);
+
+/* v2-aware session/ingest path (#482). Settlement/select preserve each
+ * slot's original version (v1 stays v1; v2 updates mc per §6.1); the v2 sink
+ * interface routes v2 rounds to ingest_round_v2 and old v1 rounds to the
+ * optional v1 callback. */
+int hunmin_suggestion_select_at_v2(hunmin_suggestion_session *s, uint64_t seq,
+                                   uint64_t sd_ms, uint64_t event_us);
+int hunmin_suggestion_select_v2(hunmin_suggestion_session *s, uint64_t seq,
+                                uint64_t sd_ms);
+int hunmin_suggestion_settle_v2(hunmin_suggestion_session *s, uint64_t seq,
+                                int outcome, uint64_t dt_ms, uint64_t sd_ms,
+                                const char *final_word_utf8, const char *mc);
+int hunmin_suggestion_session_round_boundary_at_v2(hunmin_suggestion_session *s,
+                                                  const char *final_word_utf8,
+                                                  uint64_t event_us);
+int hunmin_suggestion_session_round_boundary_v2(hunmin_suggestion_session *s,
+                                                const char *final_word_utf8);
+int hunmin_suggestion_session_end_at_v2(
+    hunmin_suggestion_session *s, const hunmin_suggestion_engine_sink_v2 *sink,
+    uint64_t event_us);
+int hunmin_suggestion_session_end_v2(hunmin_suggestion_session *s,
+                                     const hunmin_suggestion_engine_sink_v2 *sink);
+int hunmin_suggestion_ingest_v2(hunmin_suggestion_session *s,
+                                const hunmin_suggestion_engine_sink_v2 *sink);
+int hunmin_suggestion_flush_state_v2(
+    hunmin_suggestion_session *s, const hunmin_suggestion_engine_sink_v2 *sink);
+int hunmin_suggestion_session_enter_secure_at_v2(
+    hunmin_suggestion_session *s, const hunmin_suggestion_engine_sink_v2 *sink,
+    uint64_t event_us);
+int hunmin_suggestion_session_enter_secure_v2(
+    hunmin_suggestion_session *s, const hunmin_suggestion_engine_sink_v2 *sink);
+int hunmin_suggestion_session_set_enabled_at_v2(hunmin_suggestion_session *s,
+                                                int enabled, uint64_t event_us);
+int hunmin_suggestion_session_set_enabled_v2(hunmin_suggestion_session *s,
+                                             int enabled);
+int hunmin_suggestion_session_reset_at_v2(hunmin_suggestion_session *s,
+                                          uint64_t event_us);
+int hunmin_suggestion_session_reset_v2(hunmin_suggestion_session *s);
 
 #ifdef __cplusplus
 }

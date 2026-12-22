@@ -33,6 +33,7 @@ internal object SuggestionIngestJni {
     @JvmStatic external fun nativeSuggestionIngestFinish(handle: Long, nowWallMs: Long): Int
     @JvmStatic external fun nativeSuggestionIngestLoad(handle: Long, nowWallMs: Long): Int
     @JvmStatic external fun nativeSuggestionIngestRound(handle: Long, records: Array<SuggestionRecord>): Int
+    @JvmStatic external fun nativeSuggestionIngestRoundV2(handle: Long, records: Array<SuggestionRecord>): Int
     @JvmStatic external fun nativeSuggestionIngestCommit(handle: Long, nowWallMs: Long): Int
     @JvmStatic external fun nativeSuggestionIngestConsumedSeq(handle: Long): Long
     @JvmStatic external fun nativeSuggestionIngestFree(handle: Long)
@@ -49,8 +50,13 @@ internal object SuggestionIngestJni {
         nativeSuggestionIngestFinish(handle, nowWallMs.toLong())
     fun load(handle: Long, nowWallMs: ULong): Int =
         nativeSuggestionIngestLoad(handle, nowWallMs.toLong())
-    fun round(handle: Long, records: Array<SuggestionRecord>): Int =
-        nativeSuggestionIngestRound(handle, records)
+    fun round(handle: Long, records: Array<SuggestionRecord>): Int = when {
+        records.all { it.v == 2 } -> roundV2(handle, records)
+        records.all { it.v == 1 } -> nativeSuggestionIngestRound(handle, records)
+        else -> SuggestionIngestResult.RETRY
+    }
+    fun roundV2(handle: Long, records: Array<SuggestionRecord>): Int =
+        nativeSuggestionIngestRoundV2(handle, records)
     fun commit(handle: Long, nowWallMs: ULong): Int =
         nativeSuggestionIngestCommit(handle, nowWallMs.toLong())
     fun consumedSeq(handle: Long): ULong =

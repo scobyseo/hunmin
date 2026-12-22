@@ -167,6 +167,7 @@ static void candHanjaFinish(void *user);
 static void candHanjaClose(void *user);
 static int candHanjaOpen(void *user);
 static void candHanjaResetMetadata(void *user);
+static int candApplyLanguage(void *user, int language);
 
 /* A candidate that commits when chosen.
  *
@@ -198,9 +199,10 @@ class HunminState : public InputContextProperty {
 public:
     HunminState(HunminAdapter *engine, InputContext *ic) : engine_(engine), ic_(ic) {
         hunmin_candidate_host host = {this, candDeliver, candWindowChanged, candHanjaActive,
-            candHanjaCommit, candHanjaStep, candHanjaFinish, candHanjaClose, candHanjaOpen, 10, 0, 0};
+            candHanjaCommit, candHanjaStep, candHanjaFinish, candHanjaClose, candHanjaOpen, 10, 0, 0, 0};
         host.cursor_changed = candCursorChanged;
         host.hanja_reset_metadata = candHanjaResetMetadata;
+        host.apply_language = candApplyLanguage;
         cand_ = hunmin_candidate_frontend_new("fcitx5", &host);
     }
 
@@ -230,7 +232,23 @@ public:
     void applyCandidateConfig() {
         if (!cand_) return;
         const auto &cfg = engine_->config();
+        hunmin_candidate_frontend_set_hangul_layout(cand_, cfg.hangulLayout->c_str());
+        hunmin_candidate_frontend_set_latin_layout(cand_, cfg.latinLayout->c_str());
         hunmin_candidate_frontend_apply_config(cand_, *cfg.CandidateEnabled ? 1 : 0, static_cast<int>(*cfg.CandidateMax), static_cast<int>(*cfg.CandidateMinMarginMilli), *cfg.SuggestionRecord ? 1 : 0, preedit_ ? cfg.latinLayout->c_str() : nullptr);
+    }
+    /* Shared glue applies a choose-origin local judgement only after delivery
+     * and FE25 kept settlement; this adapter performs the existing mode-switch
+     * half (layer slot + boundary commit + UI refresh) for either direction. */
+    int applyCandidateLanguage(int language) {
+        if (!preedit_ || hunmin_buffered_preedit_language(preedit_) == language) return 0;
+        HUNMIN_FCITX_TRACE_JUDGED(language);
+        hunmin_key_result out{};
+        if (!hunmin_buffered_preedit_toggle_language(preedit_, &out)) return 0;
+        const std::string boundary = precomposed(out.commit);
+        if (!boundary.empty()) deliverCandidateCommit(boundary.c_str());
+        FCITX_INFO() << "hunmin: autoswitch -> " << hunmin_buffered_preedit_layout_id(preedit_);
+        updateUI();
+        return 1;
     }
     int commitCandidateRow(int row) {
         const auto *v = hunmin_candidate_frontend_view(cand_);
@@ -405,7 +423,7 @@ public:
 
         hunmin_key_action action = hunmin_buffered_preedit_classify(preedit_, &ev);
         if (action == HUNMIN_KEY_CANDIDATE_SELECT) {
-            if (hunmin_candidate_frontend_handle_select_key(cand_)) {
+            if (hunmin_candidate_frontend_handle_select_key_event(cand_, &ev)) {
                 updateUI(); keyEvent.filterAndAccept(); return;
             }
             ev.candidates_open = hunmin_candidate_frontend_candidates_open(cand_) ? 1 : 0;
@@ -730,6 +748,9 @@ static void candHanjaFinish(void *u) { static_cast<HunminState *>(u)->finishConv
 static void candHanjaClose(void *u) { static_cast<HunminState *>(u)->cancelConversion(); }
 static int candHanjaOpen(void *u) { return static_cast<HunminState *>(u)->openCandidates() ? 1 : 0; }
 static void candHanjaResetMetadata(void *u) { static_cast<HunminState *>(u)->cancelConversion(); }
+static int candApplyLanguage(void *u, int language) {
+    return static_cast<HunminState *>(u)->applyCandidateLanguage(language);
+}
 
 HunminCandidateWord::HunminCandidateWord(Text text, Text comment, int row)
     : CandidateWord(std::move(text)), row_(row), comment_(std::move(comment)) {
@@ -1078,7 +1099,8 @@ void HunminAdapter::recordAutoswitch(int held) {
 }
 
 void HunminAdapter::refreshAutoswitchRow() {
-    autoswitchDataPresent_ = ctx_ && hunmin_ctx_autoswitch_data_present(ctx_);
+    const int status = ctx_ ? hunmin_ctx_autoswitch_data_status(ctx_) : HUNMIN_AUTOSWITCH_DATA_ERROR;
+    autoswitchDataPresent_ = ctx_ && status == HUNMIN_AUTOSWITCH_DATA_READY;
     /* The key is the engine's, and it lives on a LAYER (special_bind), not on the
      * context, so the row reads it from a probe built the way ensureIc() builds
      * one. A rebuilt layer starts from the engine's default table, so the probe
@@ -1095,7 +1117,7 @@ void HunminAdapter::refreshAutoswitchRow() {
         }
     }
     config_.autoswitch.annotation().setChord(autoswitchChord_);
-    config_.autoswitch.annotation().setDataPresent(autoswitchDataPresent_);
+    config_.autoswitch.annotation().setStatus(status);
     /* The label's base half is the platform's (docs/SPEC-MODES.md §MODES-key-assignment, ruled
      * 2026-12-13): name the key this desktop actually has configured, so a
      * moved language switch does not leave the row claiming 한/영. */

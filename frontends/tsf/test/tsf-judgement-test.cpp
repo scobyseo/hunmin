@@ -67,6 +67,8 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
+#include <string>
 #include <windows.h>
 
 #include "cJSON.h"
@@ -315,6 +317,11 @@ protected:
      * real HKCU store cannot leak in. The case's layout pair and autoswitch
      * VALUE are written before Activate. */
     void makeService(Service &s, const CorpusCase &c, bool interim) {
+        /* Judgement lane isolation: FE24 trial digit 1/2 selection belongs to
+         * the candidate lane. Show at most one row so digit '2' (rank 2) is
+         * unclaimed while a ReqMode6 digit run passes through; recognition data
+         * stays loaded because ReqMode8 uses it. */
+        _putenv_s("HUNMIN_TSF_CANDIDATE_DISPLAY_MAX", "1");
         _putenv_s(HUNMIN_TSF_ENV_HANGUL_LAYOUT, c.layout.c_str());
         _putenv_s(HUNMIN_TSF_ENV_LATIN_LAYOUT, c.latin.c_str());
         _putenv_s(HUNMIN_TSF_ENV_AUTOSWITCH, c.autoswitch ? "1" : "0");
@@ -341,6 +348,7 @@ protected:
     }
 
     void clearEnv() {
+        _putenv_s("HUNMIN_TSF_CANDIDATE_DISPLAY_MAX", "");
         _putenv_s(HUNMIN_TSF_ENV_HANGUL_LAYOUT, "");
         _putenv_s(HUNMIN_TSF_ENV_LATIN_LAYOUT, "");
         _putenv_s(HUNMIN_TSF_ENV_AUTOSWITCH, "");

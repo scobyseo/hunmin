@@ -873,7 +873,7 @@
  ],
  "evaluation_only": [],
  "definition": {
-  "source": "round-6 public training split seed 451 proportion 0.2 (document-level; held-out documents excluded); sentences-train.jsonl 36694 public sentences (kowiki-sentences 12000, aihub-sentences 12000, tldr-ko 12000, kowiki-intros 694) supplies M1 context counts; ranker-base-split-2026-12-20/train/tokens.tsv class=hangul rows (214493 unique forms; aihub-ko, aihub-sentences, kowiki-clean, kowiki-sentences, kowiki-intros, kfreq-words, kfreq-propernouns, kfreq-particles, kfreq-endings, tldr-ko) supplies authoritative frequencies; public data only, no personal text, raw sentences/token lists not included",
+  "source": "round-6 public training split seed 451 proportion 0.2 (document-level; held-out documents excluded); sentences-train.jsonl supplies M1 context counts; tokens.tsv class=hangul rows supply authoritative frequencies; public data only, no personal text, raw sentences/token lists not included; Latin sources are tldr English command examples/titles, dotfiles, Python/Rust docs, requests, flask; excluded sources per SPEC-SCHEMA",
   "exclusions": "held-out documents excluded; no personal text",
   "basis": "explicit symmetric data rows; the engine reads the table, not geometry"
  }

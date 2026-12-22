@@ -1,13 +1,13 @@
 /*
  * SPDX-License-Identifier: LGPL-2.1-or-later
  *
- * CandidateSurface — the Android on-screen candidate presentation decisions
- * (#463, FE24/FE25/KP27). Pure Kotlin over values the engine returns: no
- * ranking, scoring, thresholding, cause classification or neighbour logic here
- * (ReqMode3/FE2). The engine list is copied for presentation and the display
- * policy options (candidate_shown_max / candidate_show_exact) decide which
- * entries the strip shows; every entry keeps its ENGINE INDEX so a tap maps
- * through candidate_choose even when the exact entry is hidden.
+ * CandidateSurface — the Android on-screen candidate presentation (#463,
+ * FE24/FE25/KP27). Pure Kotlin over values the engine returns: no ranking,
+ * scoring, thresholding, cause classification, neighbour or shown-filter logic
+ * here (ReqMode3/FE2). The engine's candidate_shown_count/index and
+ * candidate_confidence are the single shown-list/confidence source (#482 §4.4/
+ * §5.2); every entry keeps its ENGINE INDEX so a tap maps through
+ * candidate_choose even when the exact entry is hidden.
  */
 package org.hunmin.ime
 
@@ -26,12 +26,16 @@ data class CandidateEntry(
     val context: Double,
     val editCost: Double,
     val distance0: Double,
+    /* Candidate axes (#482 FE24), read from the engine shown list. */
+    val language: String = "hangul",
+    val sourceKind: String = "lexicon",
+    val opposite: Int = 0,
 )
 
-/** One chip the strip draws: [rank] is the shown rank, [engineIndex] the
- *  engine list index (`candidate:<engineIndex>` view id). [confidencePct] is
- *  the provisional #308 relative-confidence percentage (0..100), or null when
- *  fewer than two candidates are shown (no percentage displayed). */
+/** One chip the strip draws: [rank] is the engine's shown rank, [engineIndex]
+ *  the engine list index (`candidate:<engineIndex>` view id). [confidencePct]
+ *  is the engine's provisional relative-shown-softmax-v2 percentage (0..100),
+ *  including 100 for a single shown candidate. */
 data class ShownCandidate(
     val rank: Int,
     val engineIndex: Int,
@@ -41,17 +45,18 @@ data class ShownCandidate(
 )
 
 /**
- * Provisional #308 trial relative confidence (not a calibrated probability,
- * not a ruling). Mirrors frontends/common/candidate/candidate_confidence.h and
- * tools/suggestion-record.py:
+ * Provisional relative shown-candidate confidence (relative-shown-softmax-v2,
+ * FE25 `cv`; not a calibrated probability, not a ruling). A single shown
+ * candidate is 100; zero shown is unavailable. Mirrors
+ * frontends/common/candidate/candidate_confidence.h and tools/suggestion-record.py:
  *   sc_i  = round_half_away_from_zero(score_i * 1e6) saturated int32
  *   p_i   = exp((sc_i - max sc)/1e6) / sum_j exp((sc_j - max sc)/1e6)
  *   pct_i = round_half_away_from_zero(p_i * 100) clamped 0..100
  * Percentages are relative among the shown candidates only and may not sum
- * to exactly 100. Fewer than two shown candidates shows no percentage.
+ * to exactly 100.
  */
 object CandidateConfidence {
-    const val FORMULA = "relative-shown-softmax-v1"
+    const val FORMULA = "relative-shown-softmax-v2"
     private const val INT32_MIN = Int.MIN_VALUE
     private const val INT32_MAX = Int.MAX_VALUE
 
@@ -65,10 +70,11 @@ object CandidateConfidence {
         return r.toInt()
     }
 
-    /** Stable softmax percentages over already-quantised `sc` values; null
-     *  when fewer than two (or more than eight) are shown. */
+    /** Stable softmax percentages over already-quantised `sc` values; a single
+     *  shown candidate is 100, null for zero or more than eight shown. */
     fun relativePctFromSc(scoresSc: List<Int>): List<Int>? {
-        if (scoresSc.size !in 2..8) return null
+        if (scoresSc.isEmpty() || scoresSc.size > 8) return null
+        if (scoresSc.size == 1) return listOf(100)
         val mx = scoresSc.max()
         val exps = scoresSc.map { sc ->
             val d = (sc.toLong() - mx.toLong()).toDouble()
@@ -82,10 +88,10 @@ object CandidateConfidence {
         }
     }
 
-    /** Relative percentages directly from engine score doubles; null when
-     *  fewer than two are shown or any score is non-finite. */
+    /** Relative percentages directly from engine score doubles; single = 100,
+     *  null when zero or more than eight shown or any score is non-finite. */
     fun relativePct(scores: List<Double>): List<Int>? {
-        if (scores.size !in 2..8) return null
+        if (scores.isEmpty() || scores.size > 8) return null
         if (scores.any { !it.isFinite() }) return null
         return relativePctFromSc(scores.map { scoreToSc(it) })
     }
@@ -107,27 +113,24 @@ object CandidatePresenter {
     /** Engine guard bit: the entry matches the typed word exactly. */
     const val GUARD_DIST0_FIRST_ENTRY = 2
 
-    /** Pure display policy (#463 §4): skip exact entries only when
-     *  showExact == 0, by engine guard bit (never text comparison); show up
-     *  to min(shownMax, list size). The effective list never exceeds the
-     *  engine's returned list (raising candidate_max is a separate option). */
-    fun shown(entries: List<CandidateEntry>, shownMax: Int, showExact: Int): List<ShownCandidate> {
-        val max = shownMax.coerceIn(1, 8)
-        val chosen = ArrayList<CandidateEntry>(minOf(max, entries.size))
-        for (e in entries) {
-            if (showExact == 0 && (e.guard and GUARD_DIST0_FIRST_ENTRY) != 0) continue
-            chosen.add(e)
-            if (chosen.size >= max) break
-        }
-        val pcts = CandidateConfidence.relativePct(chosen.map { it.score })
-        return chosen.mapIndexed { rank, e ->
-            ShownCandidate(rank, e.engineIndex, e.text, e.kind, pcts?.get(rank))
-        }
+    /** Round the engine's relative-shown-softmax-v2 percentage to the record's
+     *  0..100 integer domain; non-finite stays null (invalid). */
+    fun confidencePct(confidence: Double): Int? {
+        if (!confidence.isFinite() || confidence < 0.0 || confidence > 100.0) return null
+        return Math.floor(confidence + 0.5).toInt().coerceIn(0, 100)
     }
 
-    /** Effective shown count: min(option, returned engine list size). */
-    fun effectiveShownMax(shownMax: Int, listSize: Int): Int =
-        shownMax.coerceIn(1, 8).coerceAtMost(listSize.coerceAtLeast(0))
+    /** Build chips from the engine's shown mapping only (#482 M7): the caller
+     *  supplies engine shown indices in rank order and the engine confidence
+     *  per index. No guard/option filtering or local confidence here. */
+    fun fromEngine(
+        engineIndices: List<Int>,
+        entries: Map<Int, CandidateEntry>,
+        confidence: (Int) -> Double,
+    ): List<ShownCandidate> = engineIndices.mapIndexedNotNull { rank, ei ->
+        val e = entries[ei] ?: return@mapIndexedNotNull null
+        ShownCandidate(rank, ei, e.text, e.kind, confidencePct(confidence(ei)))
+    }
 }
 
 /** FE24 candidate surface lifecycle (#463 §3.2). */
@@ -152,6 +155,11 @@ data class CandidateOfferEntry(
     val context: Double,
     val editCost: Double,
     val distance0: Double,
+    /* v2 FE25 fields (#482); defaults keep phase-1 callers source compatible. */
+    val language: String = "hangul",
+    val sourceKind: String = "lexicon",
+    val confidencePct: Int? = null,
+    val modeChange: String = "none",
 )
 
 data class CandidateOfferRound(
@@ -203,6 +211,18 @@ object CandidateStripModel {
     const val MAX_LINES = 1
     const val ELLIPSIZE_END = true
     const val STRIP_BEFORE_KEYS = true
+
+    /** KP27/FE24 page gate on the on-screen keypad (#482 §5.2/§13 M3):
+     *  candidate strip only on TEXT pages, hidden on forced-English secure
+     *  hints, and the English page only while autoswitch is ON. */
+    fun pageActive(
+        candidateReady: Boolean,
+        textPage: Boolean,
+        hangulMode: Boolean,
+        autoswitchOn: Boolean,
+        hintForcedEnglish: Boolean,
+    ): Boolean = candidateReady && textPage && !hintForcedEnglish &&
+        (hangulMode || autoswitchOn)
 
     fun placement(
         landscape: Boolean,

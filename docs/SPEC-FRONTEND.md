@@ -286,11 +286,121 @@ its design (the measured causes are in `docs/CANDIDATE-MODEL.md`).
 - **Every frontend presents it.** TSF, fcitx5, IBus and Android present candidates
   through their own candidate surfaces; ranking, guards and candidate generation live in
   the engine, never in a frontend (`ReqMode3`, `FE2`).
-- **What it does not decide:** when to show, how many candidates, confidence thresholds
-  and the exact selecting key remain the ruling of issue #308. The implementation exposes
-  them as per-surface parameters with provisional defaults.
+- **What remains issue #308's ruling:** the final shown count, confidence thresholds,
+  margin and selection-key policy remain the ruling of issue #308. The implementation
+  exposes them as per-surface parameters; the 2026-12-21 trial defaults below are not a
+  #308 ruling.
 - **Cost is part of the requirement:** the model answers within the per-keystroke latency
   budget measured on a device, and its size and memory are measured.
+
+**2026-12-21 amendment (issue #482) — shared recognition candidates, default display, confidence and the selection trial:**
+
+The maintainer direction of 2026-12-21 is recorded once in
+`docs/SPEC-MODES.md` §ReqMode8. The maintainer correction (2026-12-21, verbatim):
+
+> "영문 조합시에 안 보여주면 opencode는 어떻게 입력해?"
+
+— candidate display covers both composing layers, not only the Hangul layer.
+The Latin candidate layer belongs to **autoswitch ON mode only**, per the
+maintainer clarification recorded in `docs/SPEC-MODES.md` §ReqMode8; with
+autoswitch OFF, ReqMode5 and ReqMode14 are preserved exactly (English mode
+per-character, no composition buffer, no Latin candidate buffer/UI, existing
+frontend OFF paths unchanged). The candidate model shares that requirement's
+recognition model and data sources (source list and data contract there and in
+`docs/SPEC-SCHEMA.md` §Shared recognition data); no word list is hardcoded in
+engine code.
+
+- **Scope — both composing layers when autoswitch is ON.** With autoswitch ON,
+  candidate generation, display and selection cover the active composing layer
+  in both modes:
+  - **Hangul composing layer** (`sin3-p2`, `sin3-p2-basic`, `dubeolsik`): the
+    existing Korean completion/typo/ending/particle candidate model plus
+    opposite-language Latin candidates from the Latin reading of the same keys
+    (including command forms such as `/quit`, compounds such as `opencode`,
+    dictionary words such as `hello`, and user-dictionary forms).
+  - **Latin composing layer** (the active Latin layout, e.g. `us-qwerty`):
+    same-language Latin word completion and typo correction from the English
+    dictionary, Linux command vocabulary, compounds, and user-dictionary forms,
+    plus opposite-language Korean candidates from the Hangul reading of the same
+    keys when that reading is recognized on the active Hangul layout. In Latin
+    mode `opencode` is typed directly; completion/typo corrections (for example
+    a missing letter or transposition) and opposite-language Korean candidates
+    are offered while composing, and the same selection rules apply.
+  With autoswitch OFF, the Latin-mode candidate buffer/window and the
+  opposite-language Latin candidates are not active; the existing Hangul-mode
+  Korean candidate behavior is unchanged and ReqMode5/ReqMode14 OFF behavior is
+  preserved exactly.
+- **Candidate set.** In either layer the model can offer same-language
+  completions and typo corrections, opposite-language candidates, command
+  candidates including symbol-prefixed forms such as `/quit`, Korean
+  ending/particle-composed forms, compound/composed forms such as `opencode`,
+  and person-owned user-dictionary forms (added and learned entries share that
+  file/source kind).
+- **Default display.** Whenever the candidate model finds a plausible
+  expression in the active layer, the candidate window presents it by default;
+  no additional opt-in beyond existing candidate availability and data presence
+  is required. A candidate is offered, never auto-applied. Each shown candidate
+  carries a confidence value presented beside it; confidence is
+  relative/provisional until calibrated from FE25 outcomes and is not presented
+  as a calibrated probability. The existing per-candidate score is unchanged and
+  separate from this display confidence.
+- **Trial display default (recorded, not a #308 ruling).** At most two
+  candidates are shown by default. Exact-entry visibility keeps its existing
+  meaning: it hides the exact typed word in the active composing script; an
+  opposite-language exact candidate is display-eligible. Final shown count,
+  thresholds and margin remain issue #308's ruling.
+- **Selection trial (recorded, not a #308 ruling).** While the candidate window
+  is open, digit keys `1` and `2` select the displayed 1st and 2nd candidate
+  respectively; when the window is closed, digits keep their normal
+  typing/boundary behaviour. In the Hangul layer, a lone incomplete jamo
+  fragment (no complete syllable yet) does not claim the trial digits: they keep
+  the layout's literal/tier meaning (ReqMode6, e.g. sin3-p2 `jk1` -> `ㅇµ`).
+  Tap/click selection remains. Selecting a candidate
+  commits that candidate and applies ReqMode8's mode rule for the candidate's
+  language. The final selection-key policy remains issue #308's ruling.
+- **All frontends present the shared model in both layers.** TSF, fcitx5, IBus
+  and Android present these candidates through their existing candidate surfaces
+  in both the Hangul and Latin composing layers, under the FE11 thin-frontend
+  budget; ranking, script judgment, candidate generation, key capture and key
+  precedence live in the engine, never in a frontend (ReqMode3, FE2). Where a
+  frontend currently passes Latin keys straight to the host when automatic
+  switching is off (TSF's English passthrough), while candidate data is present
+  and prepared it feeds the Latin composing word to the engine so the Latin
+  candidate window works under autoswitch ON; TSF's existing autoswitch-OFF
+  English passthrough (`!hangulMode_ && !AutoswitchOn()`) stays untouched and
+  no Latin candidate buffer/UI appears in OFF. TSF has no separate
+  candidate-enable preference: under autoswitch ON, candidate display is active
+  whenever candidate data is present/prepared (frontends that have an existing
+  candidate-enable preference keep it; no new opt-in preference is added, and
+  TSF adds no config/settings row). The Android on-screen candidate strip is
+  presented on both the Hangul and English TEXT pages when autoswitch is ON,
+  candidate data is ready and the shown list is non-empty; with autoswitch OFF
+  the English page strip is absent and existing behavior is unchanged.
+  Symbol/numeric/secure/PASSWORD/RAW/Hanja hidden rules and
+  `!hintForcedEnglish` suppression stay explicit on both pages. Android
+  physical-keyboard candidate surface/digit selection is out of scope for this
+  amendment (there is no new overlay; KP12 hides the IME strip/window with a
+  physical keyboard; candidate prepare/refresh/choose/lifecycle remain
+  touchEngine-only on the on-screen keypad). No raw corpora or personal data
+  are committed; the user dictionary stays person-owned and is loaded read-only
+  from the platform path defined in the design. Existing secure-field rules
+  suppress candidate display and user-word addition in both layers.
+- **Replacement span limitation (explicit, autoswitch ON).** Presentation in
+  either layer is bounded by the FE5/FE18 replacement span: characters already
+  delivered to the client (syllable-unit commit or TSF interim delivery) cannot
+  be reopened. Candidates whose replacement would rewrite delivered text are
+  filtered or hidden, and with no layer-held span no replaceable candidates are
+  shown. In word-unit/boundary delivery the layer holds the word and the full
+  candidate set (including Latin completion/typo/opposite-language candidates)
+  is presented. With autoswitch OFF there is no Latin composing buffer at all
+  (ReqMode5/14 unchanged).
+- **Latin-layer symbol-prefix holding (autoswitch ON).** In the Latin composing
+  layer the data-declared symbol-prefix forms (such as `/quit`) are
+  composing-word characters when they start a word and hold through their
+  suffix; other symbols and symbols elsewhere remain delimiters (`hello.` splits
+  into `hello` and `.`; `/quit` holds, `/quit.` splits at `.`). The Hangul
+  layer's existing symbol-delimiter behaviour is unchanged; with autoswitch OFF
+  the Latin layer has no candidate word buffer/UI.
 
 ### FE25. Every frontend records each candidate suggestion and its outcome in one shared suggestion record schema (REQUESTED)
 
@@ -327,3 +437,68 @@ fields).
 
 *Ruling:* issue #428; the security, capacity and adaptivity ruling of 2026-12-19 is quoted
 above.
+
+**2026-12-21 amendment (issue #482) — cross-script/command candidate facts and mode-switch result:**
+
+The shared suggestion record schema extends to record, for each suggested candidate:
+
+- the candidate's language/script (Hangul or Latin);
+- whether the candidate is an opposite-language candidate and whether it is a
+  command candidate, distinguishable from same-language completion and typo
+  correction (the relation kind and cause remain recorded as before);
+- the displayed relative/provisional confidence in addition to the existing
+  score: the existing per-candidate score field is unchanged (not new); the new
+  field records the confidence shown at suggestion time, with its confidence
+  formula/version recorded separately from the model/rules version (and from the
+  base model digest/grouping key), until calibration from FE25 outcomes. The
+  formula id is a closed, known set; an unknown formula id fails closed and old
+  readers reject a new id rather than misreading it;
+- the outcome and the mode-switch result: whether the suggestion/selection
+  changed the input language and to which language, or that it was unchanged or
+  not observed. A candidate selection that switches language settles as the
+  selected/kept outcome with its mode-switch result; the existing `mode-switched`
+  outcome remains for a mode change before a clear outcome, and unobserved mode
+  is recorded as unknown.
+
+The same record covers both composing layers when autoswitch is ON: a Latin-layer
+round records `mode=latin`, the whole typed Latin word/key count (`ew` is the
+word key count in both layers), hashed typed/chosen words, displayed `rk`/`on`,
+candidate language/source/opposite/confidence, and the mode-switch result in
+both directions (Latin->Hangul opposite selection and Hangul->Latin opposite
+selection; same-language choices record no switch). With autoswitch OFF no
+Latin-layer round exists and existing OFF behavior/records are unchanged. A
+Latin word selection that switches language settles as the selected/kept
+outcome with its mode-switch result, as above. Layout fields keep their existing contract: `lay` remains the
+Hangul layout id (on-screen: the keypad definition id, FE20) in every round and
+is never replaced by the Latin layout; `llay` is the Latin layout id, required
+when `mode=latin` (not a duplicate of `lay`; the on-screen `lay` stays the FE20
+keypad definition id) and optional in Hangul rounds; key identity/HMAC
+`suggestion1:layout` and `by_layout` continue to use `lay`. Latin typo
+corrections use the same key-unit metadata as Hangul key errors: `eu=key`, `ei`
+0-based index in the typed key/character sequence, `ew` the typed whole-word key
+count (`helo`=4, `/qiot`=5), `ed` edit count, cause from the same closed enum
+(`helo`->`hello` omission with end/middle-derived `ep`; `/qiot`->`/quit`
+transposition-rollover at the lower index; physical/onscreen-neighbour
+substitutions as applicable); completions keep the existing
+`ok=completion, cause=none, eu=none, ei=255, ep=none, ew=0, ed=0` form (so
+`/qu`->`/quit` is a completion and `helo`->`hello` is a typo with `ew=4`). C,
+Kotlin and Python writers map engine causes/positions/`ew`/`ed` identically.
+Latin chosen words and typed Latin word boundaries do not enter the Korean M1
+context ring.
+
+The extension is versioned and pinned in the one shared schema fixture. Record
+v1 stays valid and unchanged; new readers accept v1 and v2 records (including
+mixed v1/v2 rings, reporting each record's confidence under its own formula
+version without mixing formulas), while an old reader fails closed on a v2
+record rather than misreading it. The record version versions the slot contents
+inside the existing ring layout. C and Kotlin writers, the Python
+schema/reader and the fixture are updated together.
+
+The security, capacity, adaptivity and ownership rules above are unchanged: the
+record lives in the application's private directory, is opt-in with a reset
+path, is never uploaded or exported, stores no raw text (per-installation keyed
+hashes only), stays a fixed-size bounded ring ingested into model state and then
+dropped, and suppresses recording in secure fields; secure fields also suppress
+user-word additions, and the person-owned user dictionary has its own reset
+separate from the FE25 suggestion-record reset. Calibration and adaptive updates
+may use the new dimensions, but reports remain counts-only.

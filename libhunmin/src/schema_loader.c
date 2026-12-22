@@ -443,54 +443,74 @@ static void hm_val_clear(hm_val *v) {
  *                     Those layouts need hunmin_hangul_valid_old(); the rest must
  *                     not, because widening the rule there would accept shapes
  *                     their composer cannot produce.
+ *   old_hangul_structural  a subset of old_hangul: the layout genuinely composes
+ *                     old-Hangul syllables (it can emit an archaic choseong), not
+ *                     merely an extra vowel/jong key on a modern layout. sin3-p2
+ *                     and sin3-p2-basic emit U+119E/archaic jong variants but no
+ *                     archaic choseong; sin3-p2-yet, the yet layouts and
+ *                     ahnmatmae do. Recognition's structural carve-out uses this
+ *                     narrower capability so a modern layout's incidental U+119E
+ *                     reading (e.g. sin3-p2 `opencode` -> ᄎᆞᆸ세칩) is not
+ *                     accepted as a Korean word.
  */
 static bool modern_jamo(uint32_t c) {
     if (c == 0x11a7) return true; /* the no-jongseong filler, inside the jong set */
     return hm_is_choseong_conjoinable((ucschar)c) || hm_is_jungseong_conjoinable((ucschar)c) || hm_is_jongseong_conjoinable((ucschar)c);
 }
 
-static void note_jamo(uint32_t c, bool *any, bool *old) {
+static bool archaic_cho(uint32_t c) {
+    /* hm_is_choseong covers the conjoining choseong block and the extended-A
+     * plane; the modern conjoinable set is U+1100..U+1112. U+115F is the CF
+     * filler, not an old syllable letter. */
+    return hm_is_choseong((ucschar)c) && c != 0x115f &&
+           !hm_is_choseong_conjoinable((ucschar)c);
+}
+
+static void note_jamo(uint32_t c, bool *any, bool *old, bool *old_cho) {
     if (!hm_is_jamo((ucschar)c)) return;
     *any = true;
     if (!modern_jamo(c)) *old = true;
+    if (archaic_cho(c)) *old_cho = true;
 }
 
-static void val_jamo_scan(const hm_val *v, bool *any, bool *old) {
+static void val_jamo_scan(const hm_val *v, bool *any, bool *old, bool *old_cho) {
     if (!v) return;
     switch (v->kind) {
-    case HK_JAMO: note_jamo(v->code, any, old); break;
+    case HK_JAMO: note_jamo(v->code, any, old, old_cho); break;
     case HK_CASE:
-        val_jamo_scan(v->then, any, old);
-        val_jamo_scan(v->els, any, old);
+        val_jamo_scan(v->then, any, old, old_cho);
+        val_jamo_scan(v->els, any, old, old_cho);
         break;
     case HK_SEQ:
-        for (size_t i = 0; i < v->seqlen; i++) note_jamo(v->seq[i], any, old);
+        for (size_t i = 0; i < v->seqlen; i++) note_jamo(v->seq[i], any, old, old_cho);
         break;
     default: break; /* HK_LIT / HK_TIER / HK_NONE carry no jamo */
     }
 }
 
 static void compute_capability(hm_layout *l) {
-    bool any = false, old = false;
+    bool any = false, old = false, old_cho = false;
 
     /* The keys decide whether the layout composes Hangul at all, and that answer
      * gates everything else: every shipped layout references a combination table
      * — the Latin layouts reference `modern` too — so scanning tables alone would
      * report that us-qwerty composes Hangul, which it cannot, because none of its
      * keys ever feeds a jamo into one. */
-    for (int k = 0; k < KEYSPACE; k++) val_jamo_scan(&l->keys[k], &any, &old);
+    for (int k = 0; k < KEYSPACE; k++) val_jamo_scan(&l->keys[k], &any, &old, &old_cho);
 
     if (any) {
         /* `r` is what the table produces, so it answers "can this layout emit X".
          * Needed for the layouts whose archaic vowels or ᇬ-family jongseong come
          * out of a combination rather than a key — proved by scrubbing one layout's
          * keys in a scratch data copy and watching this answer stay 1. */
-        for (size_t i = 0; i < l->ncombo; i++) note_jamo(l->combo[i].r, &any, &old);
+        for (size_t i = 0; i < l->ncombo; i++) note_jamo(l->combo[i].r, &any, &old, &old_cho);
     } else {
         old = false; /* a layout that composes no Hangul cannot compose old Hangul */
+        old_cho = false;
     }
     l->composes_hangul = any;
     l->old_hangul = old;
+    l->old_hangul_structural = old && old_cho;
 }
 
 static bool build_compose(const cJSON *root, hm_layout *l) {
@@ -789,6 +809,8 @@ void hm_data_free(hunmin_ctx *ctx) {
     if (!ctx) return;
     hm_cand_data_free(ctx->cand);
     ctx->cand = NULL;
+    hm_wordset_free(ctx->english_shared);
+    ctx->english_shared = NULL;
     for (int i = 0; i < ncomps; i++) free(comps[i].items);
     ncomps = 0;
     for (int i = 0; ctx->layouts && i < ctx->n; i++) {

@@ -140,6 +140,20 @@ static int host_hanja_commit_row(void *u, int row) {
     if (n == 0) { deliver_conversion(s); return 0; }
     return 1;
 }
+static int host_apply_language(void *u, int language) {
+    hunmin_state *s = (hunmin_state *)u;
+    if (!s->layer) return 0;
+    if (hunmin_buffered_preedit_language(s->layer) == language) return 0;
+    HUNMIN_TRACE_JUDGED(language);
+    s->judged_pending = 1;
+    s->judged_language = language;
+    hunmin_key_result out = {0};
+    if (!hunmin_buffered_preedit_toggle_language(s->layer, &out)) return 0;
+    if (out.commit && *out.commit) emit_commit(s, out.commit);
+    emit_preedit(s);
+    return 1;
+}
+
 static int host_hanja_open(void *u) {
     hunmin_state *s = (hunmin_state *)u;
     if (!ensure_layer(s)) return 0;
@@ -180,6 +194,8 @@ static bool ensure_layer(hunmin_state *s) {
     hunmin_buffered_preedit_set_option(s->layer, "autoswitch", s->autoswitch_want);
     if (!hunmin_buffered_preedit_get_option(s->layer, "autoswitch", &s->autoswitch_held)) s->autoswitch_held = 0;
     hunmin_candidate_frontend_bind_layer(s->cand, s->layer);
+    hunmin_candidate_frontend_set_hangul_layout(s->cand, hangul);
+    hunmin_candidate_frontend_set_latin_layout(s->cand, s->latin_id ? s->latin_id : "");
     hunmin_candidate_frontend_apply_config(s->cand, s->cand_enabled, s->cand_max,
         s->cand_min_margin, s->cand_suggestion_record,
         s->latin_id ? s->latin_id : "");
@@ -196,8 +212,9 @@ hunmin_state *hunmin_state_new(const char *const *dirs, int ndirs) {
     s->policy = HUNMIN_COMMIT_AT_BOUNDARY;
     if (!s->hangul_id || !s->latin_id) { hunmin_state_free(s); return NULL; }
     hunmin_candidate_host host = {s, host_deliver, host_window_changed, host_hanja_active,
-        host_hanja_commit_row, host_hanja_step, host_hanja_finish, host_hanja_close, host_hanja_open, 9, 0, 0};
+        host_hanja_commit_row, host_hanja_step, host_hanja_finish, host_hanja_close, host_hanja_open, 9, 0, 0, 0};
     host.hanja_reset_metadata = host_hanja_reset_metadata;
+    host.apply_language = host_apply_language;
     s->cand = hunmin_candidate_frontend_new("ibus", &host);
     if (!s->cand) { hunmin_state_free(s); return NULL; }
     s->cand_enabled = 1; s->cand_max = 2; s->cand_min_margin = 0; s->cand_suggestion_record = 0;
@@ -354,7 +371,7 @@ int hunmin_state_key(hunmin_state *s, const hunmin_key_event *ev) {
     const hunmin_key_event *use = ev;
     hunmin_key_action action = hunmin_buffered_preedit_classify(s->layer, use);
     if (action == HUNMIN_KEY_CANDIDATE_SELECT) {
-        if (hunmin_candidate_frontend_handle_select_key(s->cand)) { emit_preedit(s); return 1; }
+        if (hunmin_candidate_frontend_handle_select_key_event(s->cand, use)) { emit_preedit(s); return 1; }
         reclassified.candidates_open = hunmin_state_candidates_open(s);
         use = &reclassified;
         action = hunmin_buffered_preedit_classify(s->layer, use);

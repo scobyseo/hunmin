@@ -76,6 +76,13 @@ class SuggestionRecordWriterTest {
             typedWord = s("typed_word"),
             prevWord = s("prev_word"),
             finalWord = s("final_word"),
+            v = if (o.has("v")) o.getInt("v") else 1,
+            cl = s("cl"),
+            co = if (o.has("co")) o.getInt("co") else null,
+            ck = s("ck"),
+            cf = if (o.has("cf")) o.getInt("cf") else null,
+            cv = s("cv"),
+            mc = s("mc"),
         )
     }
 
@@ -128,6 +135,22 @@ class SuggestionRecordWriterTest {
         }
         assertEquals(f.getInt("max_line_bytes"), maxLen)
         assertTrue(maxLen <= SuggestionRecordWriter.MAX_LINE)
+        val v2cases = f.getJSONArray("v2_cases")
+        var maxLenV2 = 0
+        for (i in 0 until v2cases.length()) {
+            val c = v2cases.getJSONObject(i)
+            val inp = inputFromJson(c.getJSONObject("input"))
+            val rec = SuggestionRecordWriter.buildRecord(key, inp)
+            assertEquals(2, rec.v)
+            val line = SuggestionRecordWriter.renderRecord(rec)
+            assertEquals("v2 case ${c.getString("name")}", c.getString("expect"), line)
+            val parsed = SuggestionRecordWriter.parseLine(line.toByteArray(Charsets.US_ASCII))
+            assertEquals(2, parsed.v)
+            assertEquals(line, SuggestionRecordWriter.renderRecord(parsed))
+            maxLenV2 = maxOf(maxLenV2, line.length)
+        }
+        assertEquals(f.getInt("max_line_bytes_v2"), maxLenV2)
+        assertTrue(maxLenV2 <= SuggestionRecordWriter.MAX_LINE)
     }
 
     @Test fun fixturePinsNegativeRejections() {
@@ -143,6 +166,18 @@ class SuggestionRecordWriterTest {
                 rejected = true
             }
             assertTrue("negative case ${c.getString("name")} was accepted", rejected)
+        }
+        val neg2 = f.getJSONArray("v2_negative_cases")
+        for (i in 0 until neg2.length()) {
+            val c = neg2.getJSONObject(i)
+            val line = c.getString("line").toByteArray(Charsets.UTF_8)
+            var rejected = false
+            try {
+                SuggestionRecordWriter.parseLine(line)
+            } catch (e: Exception) {
+                rejected = true
+            }
+            assertTrue("v2 negative case ${c.getString("name")} was accepted", rejected)
         }
     }
 
@@ -1002,6 +1037,19 @@ class SuggestionRecordWriterTest {
             rejected = true
         }
         assertTrue(rejected)
+        // v2 record exports the unchanged 40 fields plus cl/co/ck/cf/cv/mc.
+        val v2 = SuggestionRecordWriter.buildRecord(key, freshInput().copy(
+            seq = 1uL, mv = "rules-1", sid = 99uL, dt = ULong.MAX_VALUE,
+            mode = "latin", llay = "us-qwerty",
+            v = 2, cl = "hangul", co = 1, ck = "lexicon", cf = 75,
+            cv = SuggestionRecordWriter.CONFIDENCE_FORMULA, mc = "none",
+            suggestedWord = "안녕", typedWord = "dkssud",
+        ))
+        assertEquals(2, v2.v)
+        val f2 = v2.toIngestFieldsV2()
+        assertEquals(46, f2.size)
+        assertEquals(listOf("hangul", "1", "lexicon", "75",
+            SuggestionRecordWriter.CONFIDENCE_FORMULA, "none"), f2.takeLast(6))
     }
 
     @Test fun writerTransactionalSinkIsLazyAndFlushesZeroAcceptedRounds() {
@@ -1088,6 +1136,49 @@ class SuggestionRecordWriterTest {
                 SuggestionIngestJni.round(h, arrayOf(settled)))
             assertEquals(SuggestionIngestResult.OK, SuggestionIngestJni.commit(h, 1000uL))
             assertEquals(1uL, SuggestionIngestJni.consumedSeq(h))
+            SuggestionIngestJni.free(h)
+            vault.retire()
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun nativeIngestRoundV2AcceptsAndroidV2Record() {
+        if (HunminSuggestionBuildFlag.ENABLED == false) return
+        val shim = System.getenv("HUNMIN_JNI_LIB")
+        if (shim.isNullOrEmpty()) return
+        val dir = tempDir("suggestion-jni-round-v2")
+        try {
+            HunminNativeBridge.nativeCtxFree(0L)
+            val vault = SuggestionKeyVault()
+            val key = ByteArray(32) { (it * 5 + 2).toByte() }
+            vault.install(key)
+            val pending = SuggestionRecordWriter.buildRecord(key, freshInput(sid = 72u).copy(
+                seq = 1uL, mv = "rules-1", dt = ULong.MAX_VALUE, oc = "pending",
+                mode = "latin", llay = "us-qwerty",
+                v = 2, cl = "hangul", co = 1, ck = "lexicon", cf = 100,
+                cv = SuggestionRecordWriter.CONFIDENCE_FORMULA, mc = "none",
+                suggestedWord = "안녕", typedWord = "dkssud",
+            ))
+            val settled = pending.copy(oc = "kept", sd = 10uL, dt = 0uL, mc = "hangul")
+            val h = SuggestionIngestJni.open(dir.absolutePath, "rules-1", vault)
+            assertTrue(h != 0L)
+            assertEquals(SuggestionIngestResult.OK, SuggestionIngestJni.load(h, 1000uL))
+            // Explicit v2 entry and the version-dispatching round wrapper both
+            // reach hunmin_suggestion_ingest_round_v2 (v1 stays compatible).
+            assertEquals(SuggestionIngestResult.OK,
+                SuggestionIngestJni.roundV2(h, arrayOf(settled)))
+            // The version-dispatching wrapper routes pure-v2 rounds to v2 too.
+            assertEquals(SuggestionIngestResult.OK,
+                SuggestionIngestJni.round(h, arrayOf(settled.copy(seq = 2uL))))
+            assertEquals(SuggestionIngestResult.OK, SuggestionIngestJni.commit(h, 1000uL))
+            assertEquals(2uL, SuggestionIngestJni.consumedSeq(h))
+            // A mixed-version list fails closed rather than misreading v2 as v1.
+            val v1 = SuggestionRecordWriter.buildRecord(key,
+                freshInput(sid = 73u).copy(seq = 2uL, mv = "rules-1",
+                    dt = ULong.MAX_VALUE, oc = "pending"))
+            assertEquals(SuggestionIngestResult.RETRY,
+                SuggestionIngestJni.round(h, arrayOf(settled, v1)))
             SuggestionIngestJni.free(h)
             vault.retire()
         } finally {
@@ -1200,6 +1291,11 @@ class SuggestionRecordWriterTest {
         }
         assertNotNull(method)
         assertTrue(method!!.returnType == Array<String>::class.java)
+        val methodV2 = SuggestionRecord::class.java.methods.firstOrNull {
+            it.name == "toIngestFieldsV2"
+        }
+        assertNotNull(methodV2)
+        assertTrue(methodV2!!.returnType == Array<String>::class.java)
         assertTrue(SuggestionRecord::class.java.methods.none {
             it.name.startsWith("toIngestFields\$")
         })

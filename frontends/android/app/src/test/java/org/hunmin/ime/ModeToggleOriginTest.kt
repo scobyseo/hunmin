@@ -17,6 +17,7 @@ class ModeToggleOriginTest {
     @Test
     fun `UI toggles suppress the mode toast and the other origins keep it`() {
         assertFalse(ModeToggleOrigin.UI.showModeToast)
+        assertFalse(ModeToggleOrigin.CANDIDATE_SELECTION.showModeToast)
         assertTrue(ModeToggleOrigin.HARDWARE_KEY.showModeToast)
         assertTrue(ModeToggleOrigin.AUTOMATIC_JUDGEMENT.showModeToast)
     }

@@ -170,13 +170,17 @@ def read_lexicon(path):
 
 def read_keys(path):
     b = pathlib.Path(path).read_bytes()
-    if b[:8] != b"HMKEY001":
+    if b[:8] not in (b"HMKEY001", b"HMKEY002"):
         raise ValueError("bad key index magic")
+    v2 = b[:8] == b"HMKEY002"
     off = 8
     ver = struct.unpack_from("<I", b, off)[0]; off += 4
     lidlen = struct.unpack_from("<I", b, off)[0]; off += 4
     lid = b[off:off + lidlen].decode(); off += lidlen
-    n, spk, ptm = struct.unpack_from("<III", b, off); off += 12
+    if v2:
+        n, nbase, spk, ptm = struct.unpack_from("<IIII", b, off); off += 16
+    else:
+        n, spk, ptm = struct.unpack_from("<III", b, off); off += 12
     entries = []
     key_to_wid = {}
     for _ in range(n):

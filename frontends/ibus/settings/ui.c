@@ -365,10 +365,32 @@ static void build_window(hunmin_ibus_ui *a) {
      * this window does not restate the data gate, it shows whether the data is
      * here at all. */
     a->autoswitch_check = gtk_check_button_new_with_label("자동 한/영 전환");
-    const bool data = a->ctx ? hunmin_ctx_autoswitch_data_present(a->ctx) : false;
+    const int status = a->ctx ? hunmin_ctx_autoswitch_data_status(a->ctx)
+                              : HUNMIN_AUTOSWITCH_DATA_ERROR;
+    const bool data = status == HUNMIN_AUTOSWITCH_DATA_READY;
+    const char *unavailable = NULL;
+    switch (status) {
+    case HUNMIN_AUTOSWITCH_DATA_READY:
+        break;
+    case HUNMIN_AUTOSWITCH_DATA_MODES_BROKEN:
+        unavailable = "사용할 수 없음: 사전(modes/en-US.json)을 읽을 수 없습니다.";
+        break;
+    case HUNMIN_AUTOSWITCH_DATA_RECOGNITION_MISSING:
+        unavailable = "사용할 수 없음: 후보 데이터(candidate/lexicon.bin 등)가 설치되어 있지 않습니다.";
+        break;
+    case HUNMIN_AUTOSWITCH_DATA_RECOGNITION_BROKEN:
+        unavailable = "사용할 수 없음: 후보 데이터를 읽을 수 없습니다.";
+        break;
+    case HUNMIN_AUTOSWITCH_DATA_ERROR:
+        unavailable = "사용할 수 없음: 자동 전환 데이터를 확인할 수 없습니다.";
+        break;
+    case HUNMIN_AUTOSWITCH_DATA_MODES_MISSING:
+    default:
+        unavailable = "사용할 수 없음: 사전(modes/en-US.json)이 설치되어 있지 않습니다.";
+        break;
+    }
     gtk_widget_set_sensitive(a->autoswitch_check, data);
-    labelled_row(GTK_GRID(grid), 4, "자동 전환", a->autoswitch_check,
-                 data ? NULL : "사용할 수 없음: 사전(modes/en-US.json)이 설치되어 있지 않습니다.");
+    labelled_row(GTK_GRID(grid), 4, "자동 전환", a->autoswitch_check, unavailable);
 
     /* FE24 candidate presentation and FE25 suggestion record rows (#462).
      * The record rows are hidden in builds without HUNMIN_SUGGESTION_RECORD:

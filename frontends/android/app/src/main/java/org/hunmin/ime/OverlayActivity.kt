@@ -543,7 +543,15 @@ class OverlayActivity : AppCompatActivity() {
         if (!ImeSettings.autoSwitchDataPresent()) {
             /* B3's gate. Saying "꺼짐" would be true and useless: the control
              * cannot be turned on here at all, and the row has to say why. */
-            return AutoSwitchState(on, "사용할 수 없음 (자동 전환 사전 없음)", toggleable = false)
+            val reason = when (ImeSettings.autoSwitchDataStatus()) {
+                AutoSwitchSettings.DATA_MODES_MISSING -> "영문 사전(modes) 없음"
+                AutoSwitchSettings.DATA_MODES_BROKEN -> "영문 사전(modes)이 손상됨"
+                AutoSwitchSettings.DATA_RECOGNITION_MISSING -> "후보 인식 데이터 없음"
+                AutoSwitchSettings.DATA_RECOGNITION_BROKEN -> "후보 인식 데이터가 손상됨"
+                AutoSwitchSettings.DATA_ERROR -> "자동 전환 데이터를 확인할 수 없음"
+                else -> "자동 전환 사전 없음"
+            }
+            return AutoSwitchState(on, "사용할 수 없음 ($reason)", toggleable = false)
         }
         val state = if (on == 1) "켜짐" else "꺼짐"
         val badge = if (key.isEmpty()) state else "$state · $key"

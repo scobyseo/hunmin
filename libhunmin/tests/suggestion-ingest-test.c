@@ -388,6 +388,98 @@ static void make_round(hunmin_suggestion_record *r, int on, const char *shape,
     }
 }
 
+static void make_v2_rec(hunmin_suggestion_record_v2 *r2, uint64_t seq, int rk,
+                        int on, const char *oc, int has_sd, int has_fh,
+                        const char *mv, uint8_t seed) {
+    memset(r2, 0, sizeof *r2);
+    make_rec(&r2->v1, seq, rk, on, oc, has_sd, has_fh, mv, seed);
+    r2->v1.v = HUNMIN_SUGGESTION_SCHEMA_VERSION_V2;
+    snprintf(r2->cl, sizeof r2->cl, "latin");
+    r2->co = 1;
+    snprintf(r2->ck, sizeof r2->ck, "dictionary");
+    r2->cf = 100;
+    snprintf(r2->cv, sizeof r2->cv, "%s", HUNMIN_SUGGESTION_CONFIDENCE_FORMULA_V2);
+    if (strcmp(oc, "kept") == 0) snprintf(r2->mc, sizeof r2->mc, "latin");
+    else if (strcmp(oc, "mode-switched") == 0) snprintf(r2->mc, sizeof r2->mc, "hangul");
+    else if (strcmp(oc, "unknown") == 0) snprintf(r2->mc, sizeof r2->mc, "unknown");
+    else snprintf(r2->mc, sizeof r2->mc, "none");
+}
+
+static void make_round_v2(hunmin_suggestion_record_v2 *r, int on,
+                          const char *shape, const char *mv) {
+    const char *oc0 = strcmp(shape, "kept") == 0 ? "kept" :
+                      strcmp(shape, "mode-switched") == 0 ? "mode-switched" :
+                      strcmp(shape, "unknown") == 0 ? "unknown" : "dismissed";
+    for (int i = 0; i < on; i++)
+        make_v2_rec(&r[i], 1 + i, i, on, i == 0 ? oc0 : "not-chosen",
+                    i == 0 && strcmp(oc0, "kept") == 0,
+                    i == 0 && strcmp(oc0, "unknown") == 0, mv,
+                    (uint8_t)(70 + i));
+}
+
+static void test_v2_round_validation_and_ingest(void) {
+    setup_dir("v2ingest");
+    fake_key fk;
+    fake_init(&fk, 4, 7);
+    hunmin_suggestion_key_source src = fake_source(&fk);
+    hunmin_suggestion_ingest_state *st =
+        hunmin_suggestion_ingest_new_with_key_source(g_dir, "m1", &src);
+    CHECK(st != NULL, "v2 ingest new");
+    hunmin_suggestion_record_v2 r[2];
+    make_round_v2(r, 2, "kept", "m1");
+    r[0].v1.seq = 3; r[1].v1.seq = 4;
+    CHECK(hunmin_suggestion_ingest_round_v2(st, r, 2) == 0,
+          "v2 kept round accepted");
+    CHECK(hunmin_suggestion_ingest_consumed_seq(st) == 4,
+          "v2 consumed seq 4, got %llu",
+          (unsigned long long)hunmin_suggestion_ingest_consumed_seq(st));
+    CHECK(hunmin_suggestion_ingest_commit(st, 2000) == 0 &&
+              state_version() >= 1, "v2 round commits state snapshot");
+
+    /* Old v1 API still rejects structs versioned 2. */
+    {
+        hunmin_suggestion_record v1bad = r[0].v1;
+        v1bad.seq = 100;
+        CHECK(hunmin_suggestion_ingest_round(st, &v1bad, 1) == 1,
+              "v1 ingest still rejects v=2");
+    }
+    /* v2 API rejects v1 records and invalid v2 domains; consumed unchanged. */
+    uint64_t before = hunmin_suggestion_ingest_consumed_seq(st);
+    make_round_v2(r, 1, "kept", "m1");
+    r[0].v1.seq = 100;
+    snprintf(r[0].cv, sizeof r[0].cv, "future-formula");
+    CHECK(hunmin_suggestion_ingest_round_v2(st, r, 1) == 1,
+          "v2 unknown cv dropped");
+    make_round_v2(r, 1, "kept", "m1");
+    r[0].v1.seq = 100; r[0].co = 0;
+    CHECK(hunmin_suggestion_ingest_round_v2(st, r, 1) == 1,
+          "v2 co mismatch dropped");
+    make_round_v2(r, 1, "kept", "m1");
+    r[0].v1.seq = 100; r[0].cf = 101;
+    CHECK(hunmin_suggestion_ingest_round_v2(st, r, 1) == 1,
+          "v2 cf>100 dropped");
+    make_round_v2(r, 1, "kept", "m1");
+    r[0].v1.seq = 100; snprintf(r[0].mc, sizeof r[0].mc, "none");
+    CHECK(hunmin_suggestion_ingest_round_v2(st, r, 1) == 1,
+          "v2 kept wrong mc dropped");
+    make_round_v2(r, 1, "kept", "m1");
+    r[0].v1.seq = 100; r[0].v1.v = 1;
+    CHECK(hunmin_suggestion_ingest_round_v2(st, r, 1) == 1,
+          "v2 API rejects v1 record");
+    make_round_v2(r, 1, "kept", "m1");
+    r[0].v1.seq = 100;
+    snprintf(r[0].v1.mode, sizeof r[0].v1.mode, "latin");
+    snprintf(r[0].cl, sizeof r[0].cl, "latin");
+    r[0].co = 0;
+    snprintf(r[0].mc, sizeof r[0].mc, "none");
+    CHECK(hunmin_suggestion_ingest_round_v2(st, r, 1) == 1,
+          "v2 latin without llay dropped");
+    CHECK(hunmin_suggestion_ingest_consumed_seq(st) == before,
+          "v2 invalid rounds do not advance consumed_seq");
+    hunmin_suggestion_ingest_free(st);
+    teardown_all();
+}
+
 static int engine_ingest_round(hunmin_suggestion_engine_sink_ctx *ctx,
                                const hunmin_suggestion_record *r, int n) {
     const hunmin_suggestion_engine_sink *s =
@@ -549,6 +641,92 @@ static void test_model_helper_and_validation(void) {
     teardown_all();
 }
 
+static void fill_writer_in_v1(hunmin_suggestion_input *in, uint64_t sid) {
+    memset(in, 0, sizeof *in);
+    in->s = SESS;
+    in->wt = 1797768000000ull;
+    in->t = 100;
+    in->lat = 100;
+    in->mv = "m1";
+    in->sf = "physical";
+    in->fe = "tsf";
+    in->lay = "sin3-p2-basic";
+    in->mode = "hangul";
+    in->ok = "completion";
+    in->cause = "none";
+    in->eu = "none";
+    in->ei = 255;
+    in->ep = "none";
+    in->ew = 0;
+    in->ed = 0;
+    in->fm = 0;
+    in->mr = 0xFFFFFFFFu;
+    in->kr = 0xFFFFFFFFu;
+    in->rk = 0;
+    in->on = 1;
+    in->sid = sid;
+    in->shown = 1;
+    in->suggested_word = "SYNTHWORD";
+    in->typed_word = "SYNTHWORD";
+}
+
+static void test_v2_session_sink_ingest(void) {
+    setup_dir("v2sink");
+    hunmin_suggestion_session *s = hunmin_suggestion_session_new(g_dir, 1);
+    uint64_t wall = hunmin_session_wall_ms();
+    hunmin_suggestion_input in1;
+    fill_writer_in_v1(&in1, 1);
+    hunmin_suggestion_write_result wr;
+    CHECK(hunmin_suggestion_write_at(s, &in1, 100000, wall, &wr) == 0 &&
+              wr.seq == 1, "v2sink v1 write");
+    CHECK(hunmin_suggestion_select_at_v2(s, 1, 50, 200000) == 0,
+          "v2sink select v1");
+    CHECK(hunmin_suggestion_settle_v2(s, 1, HUNMIN_SUGGESTION_OUTCOME_KEPT,
+                                      100, UINT64_MAX, NULL, NULL) == 0,
+          "v2sink settle v1 kept");
+
+    hunmin_suggestion_input_v2 in2;
+    memset(&in2, 0, sizeof in2);
+    fill_writer_in_v1(&in2.v1, 2);
+    in2.cl = "latin";
+    in2.co = 1;
+    in2.ck = "dictionary";
+    in2.cf = 100;
+    in2.cv = HUNMIN_SUGGESTION_CONFIDENCE_FORMULA_V2;
+    in2.mc = "none";
+    CHECK(hunmin_suggestion_write_at_v2(s, &in2, 300000, wall,
+                                        &wr) == 0 && wr.seq == 2,
+          "v2sink v2 write");
+    CHECK(hunmin_suggestion_select_at_v2(s, 2, 60, 400000) == 0,
+          "v2sink select v2");
+    CHECK(hunmin_suggestion_settle_v2(s, 2, HUNMIN_SUGGESTION_OUTCOME_KEPT,
+                                      120, UINT64_MAX, NULL, NULL) == 0,
+          "v2sink settle v2 kept");
+
+    hunmin_suggestion_key_source src;
+    CHECK(hunmin_suggestion_session_key_source(s, &src) == 0,
+          "v2sink session key source");
+    hunmin_suggestion_engine_sink_ctx *ctx =
+        hunmin_suggestion_engine_sink_new(g_dir, "m1", &src);
+    CHECK(ctx != NULL, "v2sink engine ctx");
+    const hunmin_suggestion_engine_sink_v2 *iface =
+        hunmin_suggestion_engine_sink_interface_v2(ctx);
+    CHECK(iface != NULL && iface->ingest_round_v2 != NULL &&
+              iface->ingest_round != NULL, "v2sink iface v2");
+    int dbgrc = hunmin_suggestion_ingest_v2(s, iface);
+    CHECK(dbgrc == 0,
+          "v2sink ingest mixed v1/v2 ring through v2 sink");
+    hunmin_suggestion_ingest_state *h =
+        hunmin_suggestion_engine_sink_ingest(ctx);
+    CHECK(h != NULL && hunmin_suggestion_ingest_consumed_seq(h) == 2,
+          "v2sink engine consumed both rounds (%llu)",
+          (unsigned long long)(h ? hunmin_suggestion_ingest_consumed_seq(h) : 0));
+    CHECK(state_version() >= 1, "v2sink state snapshot committed");
+    hunmin_suggestion_engine_sink_free(ctx);
+    hunmin_suggestion_session_free(s);
+    teardown_all();
+}
+
 static void test_keysource_and_result_enum(void) {
     setup_dir("keysrc");
     fake_key fk;
@@ -702,6 +880,7 @@ static void test_derive_and_fixed_mode(void) {
     src = fake_source(&fk);
     ctx = hunmin_suggestion_engine_sink_new(g_dir, "fixture/1/none", &src);
     CHECK(ctx != NULL, "fixed sink new normalizes base");
+    sink = hunmin_suggestion_engine_sink_interface(ctx);
     st = hunmin_suggestion_engine_sink_ingest(ctx);
     /* flush before rounds creates fresh snapshot with fixed model and keys */
     CHECK(hunmin_suggestion_ingest_prepare_layout(st, "dubeolsik") == 0,
@@ -1402,6 +1581,68 @@ static void *producer_thread(void *arg) {
 #endif
 }
 
+static void test_provider_derived_word_hash(void) {
+    setup_dir("providerderived");
+    fake_key fk;
+    fake_init(&fk, 13, 50);
+    hunmin_suggestion_key_source src = fake_source(&fk);
+    const char *dirs[1] = {"libhunmin/data"};
+    hunmin_ctx *c = hunmin_ctx_new(dirs, 1);
+    CHECK(c != NULL, "derived ctx new");
+    hunmin_buffered_preedit *l =
+        hunmin_buffered_preedit_new(c, "dubeolsik", NULL, HUNMIN_COMMIT_AT_BOUNDARY);
+    CHECK(l != NULL, "derived layer new");
+    hunmin_buffered_preedit_set_option(l, "candidate_surface", 1);
+    CHECK(hunmin_buffered_preedit_candidate_prepare(l) == 1, "derived prepare");
+    const char *keys = "rkrurrh"; /* 가격고: derived global id 214493, stem 가격 */
+    const char *word = "\xEA\xB0\x80\xEA\xB2\xA9\xEA\xB3\xA0";
+    for (const char *k = keys; *k; k++)
+        hunmin_buffered_preedit_process_key(l, (uint32_t)(unsigned char)*k, 0, NULL);
+    int n = hunmin_buffered_preedit_candidate_refresh(l);
+    double base_freq = 0.0;
+    for (int i = 0; i < n; i++) {
+        const char *t = hunmin_buffered_preedit_candidate_text(l, i);
+        char buf[128];
+        int pn = hunmin_text_precompose(t, buf, sizeof buf);
+        if (pn >= 0 && strcmp(buf, word) == 0)
+            base_freq = hunmin_buffered_preedit_candidate_feature(l, i, "frequency");
+    }
+    CHECK(base_freq > 0.0, "derived candidate present before provider");
+    hunmin_suggestion_engine_sink_ctx *ctx =
+        hunmin_suggestion_engine_sink_new(g_dir, "m1", &src);
+    hunmin_suggestion_ingest_state *st =
+        hunmin_suggestion_engine_sink_ingest(ctx);
+    CHECK(hunmin_suggestion_ingest_load(st, 1000) == 0, "derived provider load");
+    uint8_t sh[16], th[16];
+    suggestion_hmac16(fk.key, "suggestion1:word", word, strlen(word), sh);
+    suggestion_hmac16(fk.key, "suggestion1:prefix", word, strlen(word), th);
+    hunmin_suggestion_record r[8];
+    make_round(r, 1, "kept", "m1");
+    set_hex(r[0].sh, sh);
+    set_hex(r[0].th, th);
+    CHECK(hunmin_suggestion_ingest_round(st, r, 1) == 0, "derived provider round");
+    CHECK(hunmin_suggestion_ingest_commit(st, 1000) == 0, "derived provider commit");
+    CHECK(hunmin_suggestion_ingest_attach_layer(st, l) == 0, "derived provider attach");
+    n = hunmin_buffered_preedit_candidate_refresh(l);
+    double rec = 0.0, freq = 0.0;
+    for (int i = 0; i < n; i++) {
+        const char *t = hunmin_buffered_preedit_candidate_text(l, i);
+        char buf[128];
+        int pn = hunmin_text_precompose(t, buf, sizeof buf);
+        if (pn >= 0 && strcmp(buf, word) == 0) {
+            rec = hunmin_buffered_preedit_candidate_feature(l, i, "recent");
+            freq = hunmin_buffered_preedit_candidate_feature(l, i, "frequency");
+        }
+    }
+    CHECK(rec == 1.0 && freq > base_freq,
+          "derived provider hash maps to derived global id (%g, %g > %g)",
+          rec, freq, base_freq);
+    hunmin_buffered_preedit_free(l);
+    hunmin_ctx_free(c);
+    hunmin_suggestion_engine_sink_free(ctx);
+    teardown_all();
+}
+
 static void test_live_key_queue(void) {
     setup_dir("livekey");
     fake_key fk;
@@ -1927,12 +2168,15 @@ static void test_session_key_source_and_lazy_transaction(void) {
 
 int main(void) {
     test_model_helper_and_validation();
+    test_v2_round_validation_and_ingest();
+    test_v2_session_sink_ingest();
     test_keysource_and_result_enum();
     test_derive_and_fixed_mode();
     test_transaction_and_dirty_retry();
     test_ring_liveness_and_expiry();
     test_config_rollback_privacy();
     test_provider_pending_anchor_and_mru();
+    test_provider_derived_word_hash();
     test_live_key_queue();
     test_privacy_scans();
     test_derive_premodel_keyless_flush();

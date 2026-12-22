@@ -275,6 +275,61 @@ TEST(EnglishLoadingPath, AMalformedShippedListIsAnErrorNotAnEmptyDictionary) {
     EXPECT_EQ(0, hunmin_buffered_preedit_english_valid(on.layer, "computer"));
 }
 
+TEST_F(WordSetTest, UserDictionaryShapeAndCaps) {
+    ASSERT_EQ(1, hunmin_buffered_preedit_load_english_shipped(layer_));
+    std::string path = scratch_dir() + "/hunmin-user-caps.txt";
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out << "# comment\n\n";
+        out << "\xED\x95\x99\xEA\xB5\x90\n";     /* 학교 */
+        out << "customword\n";
+        out << "/quit\n";
+        out << "bad word\n";                 /* outside shapes -> skipped */
+        out << std::string(300, 'a') << "\n"; /* line >256 bytes -> skipped */
+    }
+    ASSERT_EQ(1, hunmin_buffered_preedit_load_user_words(layer_, path.c_str()));
+    EXPECT_EQ(1, hunmin_buffered_preedit_english_valid(layer_, "학교"));
+    EXPECT_EQ(1, hunmin_buffered_preedit_english_valid(layer_, "customword"));
+    EXPECT_EQ(1, hunmin_buffered_preedit_english_valid(layer_, "/quit"));
+    EXPECT_EQ(0, hunmin_buffered_preedit_english_valid(layer_, "bad word"));
+    EXPECT_EQ(0, hunmin_buffered_preedit_english_valid(layer_, std::string(300, 'a').c_str()));
+    std::remove(path.c_str());
+
+    /* File > 1 MiB fails closed: no user words loaded (fresh layer). */
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        std::string line = "zzzzuser\n";
+        for (int i = 0; i < 150000; i++) out << line;
+    }
+    const char *dirs[1] = {kDataPath};
+    hunmin_ctx *c2 = hunmin_ctx_new(dirs, 1);
+    ASSERT_NE(c2, nullptr);
+    hunmin_buffered_preedit *l2 = hunmin_buffered_preedit_new(c2, "dubeolsik", nullptr, HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l2, nullptr);
+    ASSERT_EQ(1, hunmin_buffered_preedit_load_english_shipped(l2));
+    EXPECT_EQ(0, hunmin_buffered_preedit_load_user_words(l2, path.c_str()));
+    EXPECT_EQ(0, hunmin_buffered_preedit_english_valid(l2, "zzzzuser"));
+    hunmin_buffered_preedit_free(l2);
+    hunmin_ctx_free(c2);
+    std::remove(path.c_str());
+
+    /* > 20,000 entries fails closed. */
+    {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        for (int i = 0; i < 20001; i++) out << "zzuser" << i << "\n";
+    }
+    hunmin_ctx *c3 = hunmin_ctx_new(dirs, 1);
+    ASSERT_NE(c3, nullptr);
+    hunmin_buffered_preedit *l3 = hunmin_buffered_preedit_new(c3, "dubeolsik", nullptr, HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l3, nullptr);
+    ASSERT_EQ(1, hunmin_buffered_preedit_load_english_shipped(l3));
+    EXPECT_EQ(0, hunmin_buffered_preedit_load_user_words(l3, path.c_str()));
+    EXPECT_EQ(0, hunmin_buffered_preedit_english_valid(l3, "zzuser0"));
+    hunmin_buffered_preedit_free(l3);
+    hunmin_ctx_free(c3);
+    std::remove(path.c_str());
+}
+
 TEST_F(WordSetTest, CaseAndHyphenPolicyIsTheSchemasNotTheLoadersMood) {
     ASSERT_EQ(1, hunmin_buffered_preedit_load_english_shipped(layer_));
 
@@ -704,9 +759,12 @@ TEST_F(WordSetTest, PerKeyTimingInLatinModeShowsHangulForEnglishThenReturns) {
 
     std::vector<std::string> per_key_shown;
     const std::string per_key = run(1, &per_key_shown);
-    const std::vector<std::string> expected = {"E", "En", "Eng", "뚜히", "Engli", "Englis", "English", ""};
+    /* Shared lexical recognition does not recognize the intermediate Hangul
+     * prefixes (`뚜히` etc) as Korean words, so there is no flash: the screen
+     * stays Latin throughout while the delivered word is unchanged. */
+    const std::vector<std::string> expected = {"E", "En", "Eng", "Engl", "Engli", "Englis", "English", ""};
     EXPECT_EQ(expected, per_key_shown) << "the per-key display of `english` in Latin mode, key by key";
-    EXPECT_EQ("English", per_key) << "the flash is display only: the delivered word is unchanged";
+    EXPECT_EQ("English", per_key) << "the display only: the delivered word is unchanged";
 
     std::vector<std::string> boundary_shown;
     const std::string boundary = run(0, &boundary_shown);
@@ -790,8 +848,9 @@ TEST_F(WordSetTest, TheHoldReducesTheFlickerAndNeverMovesTheText) {
     std::string commit_a, commit_b;
     const std::vector<std::string> a = display_run(immediate, "alphabetically ", &commit_a);
     const std::vector<std::string> b = display_run(held, "alphabetically ", &commit_b);
-    EXPECT_GT(display_changes_of(a), 1) << "the shipped rendering flickers on a long English word";
-    EXPECT_EQ(0, display_changes_of(b)) << "one key of agreement is enough to keep this word's screen still";
+    EXPECT_GT(display_changes_of(a), 1) << "the shipped rendering shows the other language during a long word";
+    EXPECT_LE(display_changes_of(b), 1) << "one key of agreement removes the mid-word flicker; only the final word's own flip remains";
+    EXPECT_LT(display_changes_of(b), display_changes_of(a));
     /* Same delivered text and same judgement, which is what makes this an INDICATOR-expectability
      * result at an equal pool share and not a behaviour change (MODES-display-flicker's ruling). */
     EXPECT_EQ(commit_a, commit_b);
@@ -823,8 +882,9 @@ TEST_F(WordSetTest, TheHoldDelaysAGenuineFlipAndKeepsTheFlashOutOfTheE1Direction
     EXPECT_EQ(1, display_changes_of(a));
     EXPECT_EQ(1, display_changes_of(b)) << "the genuine flip is not lost, only delayed";
 
-    /* issue #221's flash, MODES-symmetric-rule direction: at hold 0 `english` in Latin mode renders
-     * the Hangul reading at key 4 and returns at 5; at hold 1 it never does. */
+    /* MODES-symmetric-rule direction: with shared lexical recognition the
+     * intermediate Hangul readings of `english` are not Korean words, so the
+     * earlier structural-test flash is gone at both hold values. */
     hunmin_buffered_preedit *latin_immediate = pair_layer(ctx_, 1);
     hunmin_buffered_preedit *latin_held = pair_layer(ctx_, 1);
     ASSERT_NE(latin_immediate, nullptr);
@@ -837,9 +897,9 @@ TEST_F(WordSetTest, TheHoldDelaysAGenuineFlipAndKeepsTheFlashOutOfTheE1Direction
     const std::vector<std::string> d = display_run(latin_held, "english ");
     ASSERT_GT(c.size(), 3u);
     ASSERT_GT(d.size(), 3u);
-    EXPECT_EQ("두히", c[3]) << "the flash issue #221 observed (lower-case keys; the shifted "
-                                "first key of that test's `English` reads 뚜히)";
+    EXPECT_EQ("engl", c[3]) << "lexical Korean recognition does not validate the intermediate reading";
     EXPECT_EQ("engl", d[3]) << "held: the screen stays in the mode's language";
+    EXPECT_EQ(0, display_changes_of(c));
     EXPECT_EQ(0, display_changes_of(d));
 
     hunmin_buffered_preedit_free(latin_immediate);
@@ -898,7 +958,7 @@ TEST_F(WordSetTest, TheFormulaSwitchesOnlyWhenTheTwoReadingsDisagree) {
     } cases[] = {
         {"hello ", HUNMIN_LANGUAGE_LATIN, "English word, not a syllable run"},
         {"one ", HUNMIN_LANGUAGE_LATIN, "English word, not a syllable run"},
-        {"the ", -1, "both valid: `the` is a word and the syllable is well-formed"},
+        {"the ", HUNMIN_LANGUAGE_LATIN, "English word; the Hangul reading is not a recognized Korean word"},
         {"kbs ", -1, "neither valid"},
         {"dkssud ", -1, "Hangul only"},
     };
@@ -946,7 +1006,7 @@ TEST_F(WordSetTest, TheJudgementIsTakenOnceAndClearedByTheNextBoundary) {
     hunmin_key_result out{};
     for (const char *p = "one "; *p; ++p) hunmin_buffered_preedit_process_key(l, static_cast<uint32_t>(*p), 0, &out);
     ASSERT_EQ(HUNMIN_LANGUAGE_LATIN, hunmin_buffered_preedit_take_judgement(l));
-    for (const char *p = "the "; *p; ++p) hunmin_buffered_preedit_process_key(l, static_cast<uint32_t>(*p), 0, &out);
+    for (const char *p = "dkssud "; *p; ++p) hunmin_buffered_preedit_process_key(l, static_cast<uint32_t>(*p), 0, &out);
     EXPECT_EQ(-1, hunmin_buffered_preedit_take_judgement(l)) << "the second word judged nothing, so nothing is left over from the first";
     hunmin_buffered_preedit_free(l);
 }
@@ -991,10 +1051,17 @@ TEST_F(WordSetTest, UserWordKbsDrivesTheJudgementEndToEnd) {
 
 TEST_F(WordSetTest, NoDictionaryMeansNoJudgement) {
     /* B3: data absent is a normal state, and the judgement abstains rather than
-     * calling every word not-English. */
-    hunmin_buffered_preedit *fresh = hunmin_buffered_preedit_new(ctx_, "dubeolsik", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+     * calling every word not-English. Shared recognition uses the context data
+     * directories, so absent data is a context whose tree lacks both modes and
+     * candidate recognition data. */
+    ScratchDataDir no_data("hunmin-no-judgement-data");
+    const char *dir = no_data.path().c_str();
+    hunmin_ctx *nctx = hunmin_ctx_new(&dir, 1);
+    ASSERT_NE(nctx, nullptr);
+    EXPECT_FALSE(hunmin_ctx_autoswitch_data_present(nctx));
+    hunmin_buffered_preedit *fresh = hunmin_buffered_preedit_new(nctx, "dubeolsik", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
     ASSERT_NE(fresh, nullptr);
-    hunmin_buffered_preedit_set_option(fresh, "autoswitch", 1);
+    EXPECT_FALSE(hunmin_buffered_preedit_set_option(fresh, "autoswitch", 1));
     const WordRun r = type_and_judge(fresh, "hello ");
     EXPECT_EQ(-1, r.mode);
 
@@ -1003,6 +1070,7 @@ TEST_F(WordSetTest, NoDictionaryMeansNoJudgement) {
     EXPECT_EQ(type_and_judge(off, "hello ").commit, r.commit) << "the text is untouched";
     hunmin_buffered_preedit_free(off);
     hunmin_buffered_preedit_free(fresh);
+    hunmin_ctx_free(nctx);
 }
 
 TEST_F(WordSetTest, WhatTheJudgementCannotDecideItDeclines) {

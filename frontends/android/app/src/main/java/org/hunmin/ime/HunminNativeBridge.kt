@@ -76,6 +76,9 @@ object HunminNativeBridge {
      *  offering a control that never fires. */
     @JvmStatic external fun nativeCtxAutoswitchDataPresent(ctx: Long): Boolean
 
+    /** Combined autoswitch data status (#482): HUNMIN_AUTOSWITCH_DATA_* value. */
+    @JvmStatic external fun nativeCtxAutoswitchDataStatus(ctx: Long): Int
+
     /** ic = hunmin_ic_new(ctx, layout) — 0 for an unknown or unsupported id. */
     /** The shared buffered/syllable layer (issue #128). Two languages: a null
      *  latin layout makes the layer's Han/Eng action report "not ours".
@@ -134,6 +137,9 @@ object HunminNativeBridge {
 
     @JvmStatic external fun nativeLayerReset(layer: Long)
 
+    /** Read-only user dictionary load (#482 §2.4): 1 loaded, -1 absent, 0 error/caps. */
+    @JvmStatic external fun nativeLayerLoadUserWords(layer: Long, path: String): Int
+
     @JvmStatic external fun nativeLayerSetOption(layer: Long, name: String, value: Int): Boolean
 
     /** The read half of the same option surface (ReqMode13): a one-element array
@@ -153,6 +159,13 @@ object HunminNativeBridge {
     @JvmStatic external fun nativeCandidateFirstError(layer: Long, i: Int): Int
     @JvmStatic external fun nativeCandidateGuard(layer: Long, i: Int): Int
     @JvmStatic external fun nativeCandidateListGuard(layer: Long): Int
+    /** Candidate language/source/opposite axes and shown mapping (#482 FE24). */
+    @JvmStatic external fun nativeCandidateLanguage(layer: Long, i: Int): String
+    @JvmStatic external fun nativeCandidateSourceKind(layer: Long, i: Int): String
+    @JvmStatic external fun nativeCandidateOpposite(layer: Long, i: Int): Int
+    @JvmStatic external fun nativeCandidateShownCount(layer: Long): Int
+    @JvmStatic external fun nativeCandidateShownIndex(layer: Long, rank: Int): Int
+    @JvmStatic external fun nativeCandidateConfidence(layer: Long, i: Int): Double
     @JvmStatic external fun nativeCandidateFeature(layer: Long, i: Int, name: String): Double
     @JvmStatic external fun nativeCandidateScore(layer: Long, i: Int): Double
     @JvmStatic external fun nativeCandidateMargin(layer: Long): Double

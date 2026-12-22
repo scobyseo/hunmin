@@ -876,16 +876,12 @@ bool hunmin_ctx_layout_old_hangul(const hunmin_ctx *ctx, int i) {
      * cannot produce. */
     return ctx && i >= 0 && i < ctx->n && ctx->layouts[i].old_hangul;
 }
+int hunmin_ctx_autoswitch_data_status(const hunmin_ctx *ctx) {
+    if (!ctx) return 5; /* HUNMIN_AUTOSWITCH_DATA_ERROR */
+    return hm_autoswitch_data_status((hunmin_ctx *)ctx);
+}
 bool hunmin_ctx_autoswitch_data_present(const hunmin_ctx *ctx) {
-    /* The data half of ReqMode13's on/off switch (docs/SPEC-MODES.md §ReqMode13,
-     * the B3 bullet): the judgement needs the modes word list, so the feature is
-     * enable-able only where that list is installed -- and "installed" is asked
-     * through the same search every data subdirectory uses (hm_data_dirs), so no
-     * frontend assembles "<dir>/modes/en-US.json" itself. The cache the answer
-     * is read from is not observable state: the cast only spares every caller a
-     * search, and it is the reason the option writer and a settings row cannot
-     * disagree. */
-    return hm_modes_data_present((hunmin_ctx *)ctx) == 1;
+    return hunmin_ctx_autoswitch_data_status(ctx) == 0;
 }
 hunmin_ctx *hunmin_ctx_new(const char *const *dirs, int ndirs) { return hm_data_load(dirs, ndirs); }
 void hunmin_ctx_free(hunmin_ctx *ctx) { hm_data_free(ctx); }
