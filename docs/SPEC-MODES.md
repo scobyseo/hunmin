@@ -705,9 +705,19 @@ both valid / both invalid                          -> commit in the current mode
   forms such as `opencode` derived from recognized parts, and added/learned
   words present in the person-owned user dictionary (added and learned entries
   share that one plain-text file and source kind). A Korean reading is
-  recognized through the Korean lexicon and Korean ending/particle (josa/eomi)
-  composition; a well-formed syllable string alone is not sufficient for a
-  modern Korean reading.
+  recognized through the Korean lexicon, Korean ending/particle (josa/eomi)
+  composition, data-driven derivational suffix rows from the public `krdict`
+  dump, declared contraction rules (initial `coda_n`: a final coda ㄴ may be
+  stripped when the stripped form is a recognized lexicon word, standalone
+  `ko_form` word or user word), and — only when the Latin/English composing
+  layer reads a Hangul reading that none of those recognize — bounded
+  data-driven multi-word segmentation into 2..N recognized pieces. Segmentation
+  never changes the committed text (no spaces are inserted), applies only in
+  the Latin/English composing layer (not in the Hangul composing layer, so
+  Hangul-to-Latin one-sided switches stay unchanged), and is bounded by
+  declared rules (`max_segments`, `min_segment_len`, `max_work`); a
+  well-formed syllable string alone is not sufficient for a modern Korean
+  reading.
 - **Added/learned words and personal state.** Added/learned words are recognized
   when present in the person-owned user dictionary, which is outside the
   repository and packages and is loaded read-only by the frontends from their

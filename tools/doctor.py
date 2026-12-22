@@ -510,6 +510,7 @@ RECOGNIZE_CONDITIONS = [
     "any", "final_consonant_present", "final_consonant_absent",
     "final_consonant_present_not_rieul", "final_consonant_absent_or_rieul",
 ]
+RECOGNIZE_CONTRACTIONS = {"coda_n"}
 RECOGNIZE_WORD_SHAPE = "[a-z]+(?:['-][a-z]+)*"
 RECOGNIZE_COMMAND_SHAPE = "[a-z][a-z0-9._+-]*"
 RECOGNITION_FILE_SCHEMAS = {
@@ -1235,6 +1236,24 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):  # pyright: ign
             conds = ko.get("conditions")
             if conds != RECOGNIZE_CONDITIONS:
                 raise ValueError("korean.conditions not the declared vocabulary")
+            contr = ko.get("contractions")
+            if contr is not None:
+                if not isinstance(contr, list) or not all(
+                        isinstance(x, str) and x in RECOGNIZE_CONTRACTIONS for x in contr):
+                    raise ValueError("korean.contractions not the declared vocabulary")
+                if len(contr) != len(set(contr)):
+                    raise ValueError("korean.contractions has duplicate entries")
+            seg = ko.get("segmentation")
+            if seg is not None:
+                if not isinstance(seg, dict):
+                    raise ValueError("korean.segmentation must be an object")
+                for bk, lo, hi in (("max_segments", 2, 8),
+                                   ("min_segment_len", 1, 16),
+                                   ("min_total_len", 2, 128),
+                                   ("max_work", 1, 10000)):
+                    v = seg.get(bk)
+                    if not isinstance(v, int) or isinstance(v, bool) or v < lo or v > hi:
+                        raise ValueError(f"korean.segmentation.{bk} must be an integer in [{lo},{hi}]")
             ud = rl["user_dictionary"]
             for bk in ("max_line_bytes", "max_file_bytes", "max_entries", "prefix_scan_cap"):
                 v = ud.get(bk)

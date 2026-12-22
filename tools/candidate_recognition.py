@@ -47,6 +47,11 @@ CONDITIONS = [
 LATIN_WORD = re.compile(r"[A-Za-z]+(?:['-][A-Za-z]+)*")
 LATIN_TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9._+-]*")
 KO_FORM = re.compile(r"[가-힣]{1,12}")
+# Krdict affix suffix rows (pos=접사, leading '-') are bounded to the ending
+# scan window declared by recognize-rules.json (max_ending_len initial 6).
+SUFFIX_MAX_LEN = 6
+# Derivational suffixes attach to nominal/adverb stems; condition is 'any'.
+KO_SUFFIX_CLASSES = KO_NOMINAL | KO_ADVERB
 
 # Derived candidate caps (DESIGN-AUTOSWITCH-CANDIDATES §4.2).
 DERIVED_CAP = 20000
@@ -228,7 +233,13 @@ def _particle_condition(form):
 
 
 def read_krdict(logical_id, path, lexicon_freqs):
-    """Read POS/stem classes and Hangul forms from the committed krdict extract."""
+    """Read POS/stem classes and Hangul forms from the committed krdict extract.
+
+    Krdict affix entries (pos=접사) with a leading '-' are derivational suffixes;
+    their stripped forms are collected as bounded ending rows (allow nominal|
+    adverb, condition any, count = lexicon frequency of the stripped form or 1).
+    Prefix entries (trailing '-') stay rejected as before.
+    """
     p = pathlib.Path(path)
     if not p.is_file():
         raise SystemExit(f"krdict source not found: {p}")
@@ -237,12 +248,23 @@ def read_krdict(logical_id, path, lexicon_freqs):
     if not isinstance(entries, list):
         raise SystemExit("krdict source is not the expected entries JSON")
     forms = {}
+    suffixes = {}
     rejected = 0
     for e in entries:
         if not isinstance(e, dict):
             continue
-        ko = str(e.get("ko") or "").strip().strip("-")
+        raw_ko = str(e.get("ko") or "").strip()
         pos = str(e.get("pos") or "")
+        if pos == "접사" and raw_ko.startswith("-"):
+            suf = unicodedata.normalize("NFC", raw_ko[1:])
+            if not KO_FORM.fullmatch(suf) or len(suf) > SUFFIX_MAX_LEN:
+                rejected += 1
+                continue
+            freq = int(lexicon_freqs.get(suf, 1))
+            if freq > suffixes.get(suf, 0):
+                suffixes[suf] = freq
+            continue
+        ko = raw_ko.strip("-")
         if not KO_FORM.fullmatch(ko):
             rejected += 1
             continue
@@ -270,9 +292,9 @@ def read_krdict(logical_id, path, lexicon_freqs):
         "source": logical_id,
         "sha256": sha256_file(p),
         "format": "krdict entries JSON (ko, pos; Hanja-origin extraction)",
-        "role": "Korean stem-class/POS table and word forms",
+        "role": "Korean stem-class/POS table, word forms and derivational suffix forms",
     }
-    return forms, rejected, inp
+    return forms, suffixes, rejected, inp
 
 
 def _latin_add(counter, text, command=False):
@@ -432,6 +454,7 @@ def collect(args):
         "particles": {},
         "endings": {},
         "krdict": {},
+        "suffixes": {},
         "latin": {},
         "inputs": [],
         "rejected": {"krdict": 0, "latin": 0},
@@ -447,8 +470,9 @@ def collect(args):
         result["kfreq_present"] = True
     if args.get("krdict"):
         lid, raw = split_logical(args["krdict"], "krdict")
-        forms, rejected, inp = read_krdict(lid, raw, lexicon_freqs)
+        forms, suffixes, rejected, inp = read_krdict(lid, raw, lexicon_freqs)
         result["krdict"] = forms
+        result["suffixes"] = suffixes
         result["rejected"]["krdict"] = rejected
         result["inputs"].append(inp)
         result["krdict_present"] = True
@@ -493,12 +517,15 @@ def condition_holds(cond, stem):
     return False
 
 
-def _ending_rows(rec):
+def _ending_rows(rec, include_suffixes=False):
     rows = []
     for form, count in sorted(rec["particles"].items()):
         rows.append((form, int(count), KO_NOMINAL, _particle_condition(form)))
     for form, count in sorted(rec["endings"].items()):
         rows.append((form, int(count), KO_VERB | KO_ADJ, COND_ANY))
+    if include_suffixes:
+        for form, count in sorted((rec.get("suffixes") or {}).items()):
+            rows.append((form, int(count), KO_SUFFIX_CLASSES, COND_ANY))
     # unique by (form, allow, condition)
     ded = {}
     for form, count, allow, cond in rows:
@@ -640,6 +667,13 @@ def write_rules(path):
             "min_stem_len": 1,
             "max_word_len": 32,
             "conditions": CONDITIONS,
+            "contractions": ["coda_n"],
+            "segmentation": {
+                "max_segments": 3,
+                "min_segment_len": 1,
+                "min_total_len": 3,
+                "max_work": 256,
+            },
         },
         "user_dictionary": {
             "max_line_bytes": 256,

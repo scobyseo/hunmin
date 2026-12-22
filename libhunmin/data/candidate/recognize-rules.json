@@ -220,7 +220,16 @@
    "final_consonant_absent",
    "final_consonant_present_not_rieul",
    "final_consonant_absent_or_rieul"
-  ]
+  ],
+  "contractions": [
+   "coda_n"
+  ],
+  "segmentation": {
+   "max_segments": 3,
+   "min_segment_len": 1,
+   "min_total_len": 3,
+   "max_work": 256
+  }
  },
  "user_dictionary": {
   "max_line_bytes": 256,

@@ -946,7 +946,7 @@ def main():
 
     cr.write_rules(outdir / "recognize-rules.json")
     latin_count = cr.write_latin(outdir / "recognize-latin.bin", rec["latin"])
-    ending_rows = cr._ending_rows(rec)
+    ending_rows = cr._ending_rows(rec, include_suffixes=True)
     ko_forms_count, ko_endings_count = cr.write_ko(
         outdir / "recognize-ko.bin", rec["krdict"], ending_rows)
     cr.write_derived(outdir / "derived-ko.bin", nbase, derived_records, layout_hashes)
@@ -1020,6 +1020,7 @@ def main():
             "latin_entries": latin_count,
             "ko_forms": ko_forms_count,
             "ko_endings": ko_endings_count,
+            "ko_suffixes": len(rec.get("suffixes") or {}),
             "derived_forms": len(derived_records),
             "base_words": nbase,
             "rejected": rec["rejected"],
@@ -1047,6 +1048,9 @@ def main():
             "recognition": {
                 "rules": "recognize-rules.json schema hunmin.candidate-recognize-rules/1",
                 "derived": "bounded high-frequency stem+ending/particle forms (global ids after base lexicon) selected by data caps and replay-verified in keys-<layout>.bin HMKEY002",
+                "suffixes": "krdict pos=접사 leading-hyphen suffix forms (stripped, KO_FORM-valid, <=6 syllables) written as recognize-ko.bin ending rows with allow=nominal|adverb, condition=any and count=lexicon frequency of the stripped form (fallback 1); excluded from derived-ko.bin materialisation and recognised dynamically by stem+suffix decomposition",
+                "contractions": "recognize-rules.json korean.contractions declares data rules; coda_n strips a final modern Hangul syllable's coda ㄴ when the stripped form is a recognised lexicon word, ko_form standalone word or user word",
+                "segmentation": "recognize-rules.json korean.segmentation bounds a deterministic DP that splits an unrecognised Hangul reading of at least min_total_len syllables into 2..max_segments recognised pieces (min_segment_len syllables each, bounded max_work) in the Latin/English composing layer only; commit keeps the typed reading without inserted spaces and parts are reported for diagnostics",
                 "provenance": "logical source ids + SHA-256 only; no machine-local paths; raw inputs stay outside the repository",
                 "files": {
                     name: {**info, "model_version": args.model_version}
@@ -1071,7 +1075,7 @@ def main():
             "the maintainer's personal vocabulary or typing-error rates",
             "device latency or memory ([device] pending, #463/#464)",
             "a complete shipped lexicon when built from a fixture or subset",
-            "a complete manual morphological analyser: Korean ending/particle recognition is bounded data-driven composition",
+            "a complete manual morphological analyser: Korean ending/particle recognition, krdict derivational suffixes, the declared coda_n contraction rule and bounded multi-word segmentation are data-driven composition over the recorded public sources",
             "the full external corpora: only derived counts/forms are committed",
             "device latency or memory ([device] pending, #482)",
         ],
