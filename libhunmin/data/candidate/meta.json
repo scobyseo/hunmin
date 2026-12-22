@@ -29,7 +29,7 @@
    {
     "source": "round2-tldr",
     "sha256": "1adcd7b9e9637980004170b785b680e2cba644243c1a78c2508fd1765fc9bdfc",
-    "format": "tldr-pages tarball (.md pages, pages.ko excluded)",
+    "format": "tldr-pages tarball (.md English pages/ command examples and titles; other languages and prose lines excluded)",
     "role": "Latin command vocabulary and counts"
    },
    {
@@ -158,8 +158,8 @@
  "artifacts": [
   {
    "name": "LICENSE.md",
-   "bytes": 7836,
-   "sha256": "ff45cf6c9aa66df867d172f26e1ef8232f0d5a6ad6d7f2443170316f4c162f79"
+   "bytes": 7896,
+   "sha256": "c22bdff25d4d19c0d479dc2550d5f1ad821716d14b5ce0cbbc98905bcd585fac"
   },
   {
    "name": "derived-ko.bin",

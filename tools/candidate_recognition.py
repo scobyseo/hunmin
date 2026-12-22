@@ -321,7 +321,7 @@ def read_latin_sources(args):
                         local[tok] += 1
         # Commands named in title positions and all tldr tokens are allowed
         # command-vocabulary input; mark tokens seen in title positions already.
-        add_input(lid, p, "tldr-pages tarball (.md pages, pages.ko excluded)",
+        add_input(lid, p, "tldr-pages tarball (.md English pages/ command examples and titles; other languages and prose lines excluded)",
                   "Latin command vocabulary and counts")
     if args.get("dotfiles"):
         lid, raw = split_logical(args["dotfiles"], "dotfiles")

@@ -4021,6 +4021,42 @@ static int refresh_latin(hunmin_buffered_preedit *l) {
     return cand_vec_finish(l, &vec, c->max_n, NULL, T, L, -1);
 }
 
+static void hangul_user_pool(cand_vec *v, const hm_cand_data *d,
+                             const hunmin_buffered_preedit *l) {
+    if (!l->english || l->cand->prefix_len > 0) return;
+    const char *tw = hunmin_buffered_preedit_candidate_typed_word(l);
+    if (!tw || !*tw) return;
+    char *nfc_typed = normalize_nfc(tw);
+    if (!nfc_typed) return;
+    size_t n = 0;
+    const char *const *ul = hm_wordset_sorted(l->english, &n);
+    for (size_t i = 0; i < n; i++) {
+        const char *w = ul[i];
+        if (!w || (unsigned char)w[0] < 0x80) continue; /* Hangul user words */
+        if (strncmp(w, nfc_typed, strlen(nfc_typed)) != 0) continue;
+        char *nfd = word_to_nfd(w);
+        if (!nfd) continue;
+        cand_item *it = cand_vec_add(v, nfd, LANG_HANGUL);
+        free(nfd);
+        if (!it) continue;
+        it->source_kind = SRCK_USER;
+        it->kind = KIND_COMPLETION;
+        it->cause = CAUSE_NONE;
+        it->first_error = -1;
+        it->edit_cost = 0.0;
+        it->frequency = log(2.0);
+        it->recent = 0.0;
+        it->context = 0.0;
+        if (!strcmp(w, nfc_typed)) {
+            it->distance0 = 1.0;
+            it->guard |= HUNMIN_CANDIDATE_GUARD_DIST0_FIRST_ENTRY;
+        }
+        it->score = hangul_item_score(d, l, it);
+        it->sort_freq = it->frequency;
+    }
+    free(nfc_typed);
+}
+
 static int merge_entries_with_vec(hunmin_buffered_preedit *l, cand_vec *extra, int max_n) {
     hm_cand_layer *c = l->cand;
     if (!extra || extra->n == 0) return c->count;
@@ -4489,6 +4525,12 @@ int hunmin_buffered_preedit_candidate_refresh(hunmin_buffered_preedit *l) {
     c->list_guard = list_guard;
     c->margin = margin;
     c->margin_offset = pr.active ? margin_offset : 0.0;
+    {
+        cand_vec uv = {0};
+        hangul_user_pool(&uv, d, l);
+        if (uv.n > 0) merge_entries_with_vec(l, &uv, c->max_n);
+        cand_vec_free(&uv);
+    }
     bool as_on = l->ic && l->ic->autoswitch &&
                  l->commit_policy != HUNMIN_COMMIT_PER_SYLLABLE;
     if (as_on && d->recog_ok && c->prefix_len == 0) {

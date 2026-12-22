@@ -875,9 +875,9 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):
                 if nbase_k != nw:
                     raise ValueError("HMKEY002 nbase does not match lexicon words")
                 max_wid = nw + nderv if 'nderv' in locals() else 5000000
-                if n == 0 or n > 500000:
-                    raise ValueError(f"bad entry count {n}")
-                if n > 10 * 1024 * 1024:
+                if n == 0 or n > 250000:
+                    raise ValueError(f"bad entry count {n} (cap 250000)")
+                if len(kb) > 10 * 1024 * 1024:
                     raise ValueError("key index exceeds 10 MiB cap")
             else:
                 n, spk, ptm = struct.unpack_from("<III", kb, off); off += 12
@@ -1097,6 +1097,8 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):
                 raise ValueError("derived nbase does not equal lexicon word count")
             if nderv > 30000:
                 raise ValueError("derived forms exceed 30000 cap")
+            if nbase + nderv > 250000:
+                raise ValueError("base+derived word table exceeds 250000 cap")
             if nlay > 32:
                 raise ValueError("too many layout replay hashes")
             lhashes = {}
