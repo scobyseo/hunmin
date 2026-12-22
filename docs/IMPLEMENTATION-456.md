@@ -216,3 +216,116 @@ Run in `build-data` (llvm-mingw, Ninja; default configuration) unless noted:
   carries the #308 trial provisional two-shown relative-confidence display
   (`docs/IMPLEMENTATION-308.md`, not a ruling), while the #308 show/select
   policy, public reproduction equality rules and `#428/#464` policy remain open.
+
+## Recognition rules rebuild (2026-12-22, #456 follow-up)
+
+Status: committed under `libhunmin/data/candidate/` on branch
+`task/456-korean-recognition`, refs #456. This is the one home for the rebuilt
+artifact's provenance, counts, sizes and verification record. Requirement text
+is `docs/SPEC-MODES.md` §ReqMode8; the mechanism is
+`docs/DESIGN-AUTOSWITCH-CANDIDATES.md` §2.3 and the file contract is
+`docs/SPEC-SCHEMA.md` §Shared recognition data.
+
+### Data-driven recognition changes
+
+- **Derivational suffix rows:** `tools/candidate_recognition.py` `read_krdict`
+  now reads krdict entries with `pos == "접사"` whose `ko` starts with `-`
+  (prefix entries ending `-` stay rejected). Their stripped forms (NFC,
+  `KO_FORM`-valid, bounded to 6 syllables) are written as `recognize-ko.bin`
+  ending rows with `allow = KO_NOMINAL | KO_ADVERB` (1|8 = 9), `condition = any`
+  and count = lexicon frequency of the stripped form (fallback 1). Krdict gives
+  only the `접사` POS and meanings, not an attachment-class field, so the generic
+  nominal/adverb attachment is recorded here as the data rule. 149 unique
+  suffix forms (229 krdict entries) are added; they are excluded from
+  `derived-ko.bin` materialisation (`_ending_rows(rec)` without suffixes) so the
+  20,000-form derived table is unchanged, and are recognised dynamically by
+  `ko_decompose` (`언제` + `적` -> `언제적`).
+- **Contraction rule:** `recognize-rules.json` `korean.contractions` declares
+  `["coda_n"]` (optional, backward-compatible; absent means disabled). In
+  `hm_recog_korean`, a reading ending in a modern Hangul syllable with coda ㄴ
+  (jong index 4) may strip that coda when the stripped form is an exact
+  standalone lexicon word, standalone `ko_form` word or user word (never a bare
+  ending/particle/suffix row); recursion depth and `max_word_len` are bounded.
+  Result source kind is `ending`; `뭔` -> `뭐`.
+- **Multi-word eojeol segmentation:** `recognize-rules.json`
+  `korean.segmentation` declares `{"max_segments": 3, "min_segment_len": 1,
+  "min_total_len": 3, "max_work": 256}` (optional, backward-compatible). Only
+  in the Latin/English composing layer (`!l->hangul_mode`), an unrecognised
+  Hangul reading of at least `min_total_len` syllables may be split by a
+  deterministic memoised DP into 2..N pieces, each recognised by the
+  exact/decomposition/contraction rules (no recursive segmentation inside a
+  piece). The commit text is the typed reading with no inserted spaces; the
+  pieces are reported in `parts` for diagnostics and source kind is `compound`.
+  `min_total_len` = 3 guards 1+1-syllable intermediate readings (measured
+  regression: per-key display of `Engl` reads `뚜히` = `뚜`+`히`, both fixture
+  lexicon words). Hangul-mode `opencode` (`찹세칩`), `hello` and `/quit` Latin
+  switches stay one-sided because segmentation is gated out of the Hangul
+  layer.
+
+### Builder command and inputs
+
+Same approved public inputs and logical source ids as the 2026-12-21 build
+(all SHA-256 values matched `meta.json` before the rebuild); run from the repo
+root with a built `hunmin-sim`:
+
+```sh
+python3 tools/build-candidate-lexicon.py \
+  --sentences round6-sentences=C:/Users/pc/hunmin-measurements/456-candidate-model-2026-12-20/sentences-train.jsonl \
+  --counts round6-tokens=C:/Users/pc/hunmin-measurements/ranker-base-split-2026-12-20/train/tokens.tsv \
+  --kfreq nikl-2003-kfreq=C:/Workspace/nikl-2003-freq/kfreq.zip \
+  --krdict krdict-json=libhunmin/data/krdict/krdict.json \
+  --tldr round2-tldr=C:/Users/pc/hunmin-measurements/intent-ranking-round2-2026-12-19/data/tldr/tldr-main.tar.gz \
+  --dotfiles round2-dotfiles=C:/Users/pc/hunmin-measurements/intent-ranking-round2-2026-12-19/data/dotfiles/dotfiles-main.tar.gz \
+  --python-docs round2-python-docs=C:/Users/pc/hunmin-measurements/intent-ranking-round2-2026-12-19/data/python_docs/py-modindex.html \
+  --rust-docs round2-rust-docs=C:/Users/pc/hunmin-measurements/intent-ranking-round2-2026-12-19/data/rust_docs/std-all.html \
+  --requests round2-requests=C:/Users/pc/hunmin-measurements/intent-ranking-round2-2026-12-19/data/requests/requests-main.tar.gz \
+  --flask round2-flask=C:/Users/pc/hunmin-measurements/intent-ranking-round2-2026-12-19/data/flask/flask-main.tar.gz \
+  --data libhunmin/data --sim build-data/hunmin-sim.exe \
+  --pair physical:sin3-p2 --pair physical:sin3-p2-basic --pair onscreen:dubeolsik \
+  --out libhunmin/data/candidate \
+  --licence-file C:/Users/pc/hunmin-measurements/456-candidate-model-2026-12-20/candidate-licence.txt \
+  --redistributable \
+  --source-note 'round-6 public training split seed 451 proportion 0.2 (document-level; held-out documents excluded); sentences-train.jsonl supplies M1 context counts; tokens.tsv class=hangul rows supply authoritative frequencies; public data only, no personal text, raw sentences/token lists not included; Latin sources are tldr English command examples/titles, dotfiles, Python/Rust docs, requests, flask; excluded sources per SPEC-SCHEMA'
+```
+
+### Counts and sizes (measured)
+
+Counts (`meta.json` `counts.recognition`): `latin_entries` 26,890; `ko_forms`
+37,523; `ko_endings` 825 (676 kfreq rows + 149 krdict suffix rows);
+`ko_suffixes` 149; `derived_forms` 20,000; `base_words` 214,493;
+`rejected.krdict` 1,133 (was 1,362; the 229 accepted krdict suffix entries are
+no longer rejected); `rejected.latin` 0; `derived_rejected` 0.
+
+Totals: 26,215,503 bytes across 14 files (was 26,212,540 bytes; +2,963 bytes).
+The three changed files:
+
+| file | bytes | sha256 |
+|---|---:|---|
+| `recognize-ko.bin` | 649,981 | `be64dcd3130d1dad8feebd4215f372f16b830e7316c894166c93599d6a7a602e` |
+| `recognize-rules.json` | 2,830 | `4878332f9dcab2fa37009580070619bac63b32a7a952db43608f7771ef034aac` |
+| `meta.json` | 16,915 | `0836cf125d1b9b40d5bbd935f21ac40b8fd0b1b838cbd67af960a35de4e6b77e` |
+
+All other 11 files (`lexicon.bin`, `keys-sin3-p2.bin`,
+`keys-sin3-p2-basic.bin`, `keys-dubeolsik.bin`, `error-physical-sin3-p2.json`,
+`error-physical-sin3-p2-basic.json`, `error-onscreen-dubeolsik.json`,
+`ranking.json`, `derived-ko.bin`, `recognize-latin.bin`, `LICENSE.md`) were
+reproduced byte-for-byte (`cmp` identical to the pre-rebuild committed files;
+hashes as recorded in the 2026-12-21 table and `meta.json`).
+
+Caps hold: base+derived 234,493 <= 250,000; derived 20,000 <= 30,000;
+`recognize-ko.bin` 649,981 bytes < 8 MiB and 38,348 entries < 500,000;
+`recognize-rules.json` 2,807 bytes < 512 KiB; key indexes unchanged.
+
+### Verification measured on this host
+
+- `python3 tools/doctor.py libhunmin/data` — 0 errors, 11 pre-existing
+  hanja/idiom duplicate-reading warnings; fixture root 0 errors.
+- Engine regression tests in `libhunmin/tests/candidate-model-test.cpp`:
+  `LatinLayerKoreanContractionSuffixAndSegmentation` (`iors ` -> `뭔`,
+  `jrslclrc ` -> `언제적`, `iorsnvydjw ` -> `뭔소리야`,
+  `jrslclrcjdjw ` -> `언제적이야`, all judged Hangul),
+  `LatinLayerSpacedKoreanInputStillCommitsWords`, `LatinLayerRecognitionOffIdentity`,
+  `HangulModeLatinSwitchesStayOneSided` (`opencode`/`hello`/`/quit`),
+  synthetic suffix/contraction/segmentation rules and bare-suffix negatives.
+- `ctest --test-dir build-data -R '^engine-candidate-model$' --output-on-failure`
+  — passed (12.24 s).
