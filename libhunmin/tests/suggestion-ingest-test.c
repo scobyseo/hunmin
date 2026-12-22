@@ -1581,6 +1581,68 @@ static void *producer_thread(void *arg) {
 #endif
 }
 
+static void test_provider_derived_word_hash(void) {
+    setup_dir("providerderived");
+    fake_key fk;
+    fake_init(&fk, 13, 50);
+    hunmin_suggestion_key_source src = fake_source(&fk);
+    const char *dirs[1] = {"libhunmin/data"};
+    hunmin_ctx *c = hunmin_ctx_new(dirs, 1);
+    CHECK(c != NULL, "derived ctx new");
+    hunmin_buffered_preedit *l =
+        hunmin_buffered_preedit_new(c, "dubeolsik", NULL, HUNMIN_COMMIT_AT_BOUNDARY);
+    CHECK(l != NULL, "derived layer new");
+    hunmin_buffered_preedit_set_option(l, "candidate_surface", 1);
+    CHECK(hunmin_buffered_preedit_candidate_prepare(l) == 1, "derived prepare");
+    const char *keys = "rkrurrh"; /* 가격고: derived global id 214493, stem 가격 */
+    const char *word = "\xEA\xB0\x80\xEA\xB2\xA9\xEA\xB3\xA0";
+    for (const char *k = keys; *k; k++)
+        hunmin_buffered_preedit_process_key(l, (uint32_t)(unsigned char)*k, 0, NULL);
+    int n = hunmin_buffered_preedit_candidate_refresh(l);
+    double base_freq = 0.0;
+    for (int i = 0; i < n; i++) {
+        const char *t = hunmin_buffered_preedit_candidate_text(l, i);
+        char buf[128];
+        int pn = hunmin_text_precompose(t, buf, sizeof buf);
+        if (pn >= 0 && strcmp(buf, word) == 0)
+            base_freq = hunmin_buffered_preedit_candidate_feature(l, i, "frequency");
+    }
+    CHECK(base_freq > 0.0, "derived candidate present before provider");
+    hunmin_suggestion_engine_sink_ctx *ctx =
+        hunmin_suggestion_engine_sink_new(g_dir, "m1", &src);
+    hunmin_suggestion_ingest_state *st =
+        hunmin_suggestion_engine_sink_ingest(ctx);
+    CHECK(hunmin_suggestion_ingest_load(st, 1000) == 0, "derived provider load");
+    uint8_t sh[16], th[16];
+    suggestion_hmac16(fk.key, "suggestion1:word", word, strlen(word), sh);
+    suggestion_hmac16(fk.key, "suggestion1:prefix", word, strlen(word), th);
+    hunmin_suggestion_record r[8];
+    make_round(r, 1, "kept", "m1");
+    set_hex(r[0].sh, sh);
+    set_hex(r[0].th, th);
+    CHECK(hunmin_suggestion_ingest_round(st, r, 1) == 0, "derived provider round");
+    CHECK(hunmin_suggestion_ingest_commit(st, 1000) == 0, "derived provider commit");
+    CHECK(hunmin_suggestion_ingest_attach_layer(st, l) == 0, "derived provider attach");
+    n = hunmin_buffered_preedit_candidate_refresh(l);
+    double rec = 0.0, freq = 0.0;
+    for (int i = 0; i < n; i++) {
+        const char *t = hunmin_buffered_preedit_candidate_text(l, i);
+        char buf[128];
+        int pn = hunmin_text_precompose(t, buf, sizeof buf);
+        if (pn >= 0 && strcmp(buf, word) == 0) {
+            rec = hunmin_buffered_preedit_candidate_feature(l, i, "recent");
+            freq = hunmin_buffered_preedit_candidate_feature(l, i, "frequency");
+        }
+    }
+    CHECK(rec == 1.0 && freq > base_freq,
+          "derived provider hash maps to derived global id (%g, %g > %g)",
+          rec, freq, base_freq);
+    hunmin_buffered_preedit_free(l);
+    hunmin_ctx_free(c);
+    hunmin_suggestion_engine_sink_free(ctx);
+    teardown_all();
+}
+
 static void test_live_key_queue(void) {
     setup_dir("livekey");
     fake_key fk;
@@ -2114,6 +2176,7 @@ int main(void) {
     test_ring_liveness_and_expiry();
     test_config_rollback_privacy();
     test_provider_pending_anchor_and_mru();
+    test_provider_derived_word_hash();
     test_live_key_queue();
     test_privacy_scans();
     test_derive_premodel_keyless_flush();

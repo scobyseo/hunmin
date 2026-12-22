@@ -433,8 +433,14 @@ struct hm_cand_data {
     size_t nranks, rankcap;
     rank_profile latin_prof[2][2]; /* [surface][kind] */
     int latin_has[2][2];
-    /* Shared recognition tables (#482). */
-    int recog_state; /* 0 untried, 1 loaded, -1 failed */
+    /* Shared recognition tables (#482). Each source loads independently and
+     * fails closed only for itself: a missing/broken recognition file must not
+     * disable the existing Korean candidate model (ReqMode5/14 OFF). */
+    int derived_state; /* 0 untried, 1 loaded, -1 failed */
+    bool derived_ok;
+    int rules_state, latin_state, ko_state;
+    bool rules_ok, latin_ok, ko_ok;
+    int recog_state; /* combined: 1 when rules+latin+ko all loaded */
     bool recog_ok;
     recog_rules rules;
     lat_entry *latin;
@@ -669,51 +675,69 @@ static key_index *load_key_index(hm_cand_data *d, const char *layout) {
     (void)spk; (void)ptm;
     k->entries = calloc(n, sizeof *k->entries);
     if (!k->entries) goto fail;
-    k->nentries = n;
+    uint32_t *old_to_new = malloc((size_t)n * sizeof *old_to_new);
+    if (!old_to_new) goto fail;
+    for (uint32_t i = 0; i < n; i++) old_to_new[i] = UINT32_MAX;
+    uint32_t kept = 0;
     for (uint32_t i = 0; i < n; i++) {
         uint8_t len = rd_u8(&r);
-        if (!r.ok || len == 0 || len > CAND_MAX_WORD_KEYS_DEFAULT) goto fail;
+        if (!r.ok || len == 0 || len > CAND_MAX_WORD_KEYS_DEFAULT) { free(old_to_new); goto fail; }
         const unsigned char *kb = rd_bytes(&r, len);
         uint32_t wid = rd_u32(&r);
-        if (!r.ok || !kb || wid >= d->nwords) goto fail;
-        if (v1 && wid >= d->nbase) goto fail;
-        if (i && key_entry_cmp(&k->entries[i - 1], kb, len) >= 0) goto fail;
-        k->entries[i].key = malloc(len);
-        if (!k->entries[i].key) goto fail;
-        memcpy(k->entries[i].key, kb, len);
-        k->entries[i].len = len;
-        k->entries[i].word_id = wid;
+        if (!r.ok || !kb) { free(old_to_new); goto fail; }
+        if (v1 && wid >= d->nbase) { free(old_to_new); goto fail; }
+        if (wid >= d->nwords) {
+            /* A missing derived table leaves HMKEY002 entries for derived ids
+             * out of range; skip those entries (the base lexicon stays usable)
+             * unless derived was loaded, where an out-of-range id is corruption. */
+            if (d->derived_ok) { free(old_to_new); goto fail; }
+            continue;
+        }
+        if (kept && key_entry_cmp(&k->entries[kept - 1], kb, len) >= 0) {
+            free(old_to_new); goto fail;
+        }
+        k->entries[kept].key = malloc(len);
+        if (!k->entries[kept].key) { free(old_to_new); goto fail; }
+        memcpy(k->entries[kept].key, kb, len);
+        k->entries[kept].len = len;
+        k->entries[kept].word_id = wid;
+        old_to_new[i] = kept;
+        kept++;
     }
+    k->nentries = kept;
     k->word_to_entry = malloc(sizeof(int32_t) * d->nwords);
-    if (!k->word_to_entry) goto fail;
+    if (!k->word_to_entry) { free(old_to_new); goto fail; }
     for (uint32_t i = 0; i < d->nwords; i++) k->word_to_entry[i] = -1;
-    for (uint32_t i = 0; i < n; i++) k->word_to_entry[k->entries[i].word_id] = (int32_t)i;
+    for (uint32_t i = 0; i < kept; i++) k->word_to_entry[k->entries[i].word_id] = (int32_t)i;
     uint32_t nshort = rd_u32(&r);
-    if (!r.ok || nshort > 5000) goto fail;
+    if (!r.ok || nshort > 5000) { free(old_to_new); goto fail; }
     k->short_lists = nshort ? calloc(nshort, sizeof *k->short_lists) : NULL;
-    if (nshort && !k->short_lists) goto fail;
+    if (nshort && !k->short_lists) { free(old_to_new); goto fail; }
     k->nshort = nshort;
     for (uint32_t i = 0; i < nshort; i++) {
         uint8_t plen = rd_u8(&r);
         const unsigned char *pb = rd_bytes(&r, plen);
         uint32_t cnt = rd_u32(&r);
-        if (!r.ok || plen > spk || cnt > n || (plen && !pb)) goto fail;
+        if (!r.ok || plen > spk || cnt > n || (plen && !pb)) { free(old_to_new); goto fail; }
         short_list *sl = &k->short_lists[i];
         sl->plen = plen;
         if (plen) {
             sl->prefix = malloc(plen);
-            if (!sl->prefix) goto fail;
+            if (!sl->prefix) { free(old_to_new); goto fail; }
             memcpy(sl->prefix, pb, plen);
         }
-        sl->count = cnt;
         sl->indices = cnt ? malloc(sizeof(uint32_t) * cnt) : NULL;
-        if (cnt && !sl->indices) goto fail;
+        if (cnt && !sl->indices) { free(old_to_new); goto fail; }
+        uint32_t kept_cnt = 0;
         for (uint32_t j = 0; j < cnt; j++) {
             uint32_t idx = rd_u32(&r);
-            if (!r.ok || idx >= n) goto fail;
-            sl->indices[j] = idx;
+            if (!r.ok || idx >= n) { free(old_to_new); goto fail; }
+            if (old_to_new[idx] == UINT32_MAX) continue;
+            sl->indices[kept_cnt++] = old_to_new[idx];
         }
+        sl->count = kept_cnt;
     }
+    free(old_to_new);
     if (!r.ok || r.off != r.n) goto fail;
     free(buf);
     k->state = 1;
@@ -1066,6 +1090,9 @@ static bool load_derived(hm_cand_data *d) {
     rd r = {buf, sz, 0, 1};
     const unsigned char *magic = rd_bytes(&r, 8);
     bool ok = false;
+    lex_word *extra = NULL;
+    uint32_t *stems = NULL, *freqs = NULL;
+    uint32_t nloaded = 0;
     if (!magic || memcmp(magic, "HMRDK001", 8) != 0) goto done;
     if (rd_u32(&r) != 1) goto done;
     uint32_t nbase = rd_u32(&r);
@@ -1083,13 +1110,10 @@ static bool load_derived(hm_cand_data *d) {
     uint32_t cap = rd_u32(&r);
     if (!r.ok || cap > 30000 || nderv > cap) goto done;
     if (nderv) {
-        lex_word *nw = realloc(d->words, (size_t)(d->nbase + nderv) * sizeof *nw);
-        if (!nw) goto done;
-        d->words = nw;
-        memset(d->words + d->nbase, 0, nderv * sizeof *d->words);
-        d->derived_stem = calloc(nderv, sizeof *d->derived_stem);
-        d->derived_freq = calloc(nderv, sizeof *d->derived_freq);
-        if (!d->derived_stem || !d->derived_freq) goto done;
+        extra = calloc(nderv, sizeof *extra);
+        stems = calloc(nderv, sizeof *stems);
+        freqs = calloc(nderv, sizeof *freqs);
+        if (!extra || !stems || !freqs) goto done;
     }
     const char *prev = NULL;
     for (uint32_t i = 0; i < nderv; i++) {
@@ -1108,17 +1132,38 @@ static bool load_derived(hm_cand_data *d) {
         txt[tlen] = 0;
         if (prev && strcmp(prev, txt) >= 0) { free(txt); goto done; }
         if (find_word_id(d, txt) >= 0) { free(txt); goto done; }
-        prev = d->words[gid].text = txt;
-        d->words[gid].len = tlen;
-        d->words[gid].freq = freq;
-        d->derived_stem[i] = stem;
-        d->derived_freq[i] = freq;
+        prev = extra[i].text = txt;
+        extra[i].len = tlen;
+        extra[i].freq = freq;
+        stems[i] = stem;
+        freqs[i] = freq;
+        nloaded++;
     }
     if (!r.ok || r.off != r.n) goto done;
+    if (nderv) {
+        lex_word *nw = realloc(d->words, (size_t)(d->nbase + nderv) * sizeof *nw);
+        if (!nw) goto done;
+        d->words = nw;
+        memcpy(d->words + d->nbase, extra, nderv * sizeof *extra);
+        free(d->derived_stem);
+        free(d->derived_freq);
+        d->derived_stem = stems;
+        d->derived_freq = freqs;
+        stems = NULL;
+        freqs = NULL;
+        free(extra);
+        extra = NULL;
+    }
     d->nderv = nderv;
     d->nwords = d->nbase + nderv;
     ok = true;
 done:
+    if (extra) {
+        for (uint32_t i = 0; i < nloaded; i++) free(extra[i].text);
+        free(extra);
+    }
+    free(stems);
+    free(freqs);
     free(buf);
     return ok;
 }
@@ -1174,9 +1219,13 @@ static bool load_rules(hm_cand_data *d) {
         goto done;
     const char *shape = json_str(lat, "word_shape");
     if (!shape || strlen(shape) >= sizeof ru->word_shape) goto done;
+    /* The engine implements the two declared shape patterns; a different
+     * pattern is unsupported schema and fails closed rather than being ignored. */
+    if (strcmp(shape, "[a-z]+(?:['-][a-z]+)*") != 0) goto done;
     snprintf(ru->word_shape, sizeof ru->word_shape, "%s", shape);
     const char *cshape = json_str(lat, "command_shape");
     if (!cshape || strlen(cshape) >= sizeof ru->command_shape) goto done;
+    if (strcmp(cshape, "[a-z][a-z0-9._+-]*") != 0) goto done;
     snprintf(ru->command_shape, sizeof ru->command_shape, "%s", cshape);
     const cJSON *prefs = cJSON_GetObjectItemCaseSensitive(lat, "symbol_prefixes");
     if (!cJSON_IsArray(prefs) || cJSON_GetArraySize(prefs) > 8) goto done;
@@ -1388,16 +1437,26 @@ done:
     return ok;
 }
 
-static bool load_recognition(hm_cand_data *d) {
-    if (d->recog_state) return d->recog_ok;
-    d->recog_state = -1;
-    d->recog_ok = false;
-    if (!load_rules(d)) return false;
-    if (!load_latin_table(d)) return false;
-    if (!load_ko_table(d)) return false;
-    d->recog_state = 1;
-    d->recog_ok = true;
-    return true;
+/* Load the three recognition sources independently; each source contributes
+ * only when its own file parses. The combined recog_ok is the all-sources
+ * readiness flag (autoswitch data gate / full recognition readiness); the
+ * individual flags gate only the path that needs that source. */
+static void load_recognition(hm_cand_data *d) {
+    if (d->recog_state) return;
+    if (d->rules_state == 0) {
+        d->rules_ok = load_rules(d);
+        d->rules_state = d->rules_ok ? 1 : -1;
+    }
+    if (d->latin_state == 0) {
+        d->latin_ok = load_latin_table(d);
+        d->latin_state = d->latin_ok ? 1 : -1;
+    }
+    if (d->ko_state == 0) {
+        d->ko_ok = load_ko_table(d);
+        d->ko_state = d->ko_ok ? 1 : -1;
+    }
+    d->recog_ok = d->rules_ok && d->latin_ok && d->ko_ok;
+    d->recog_state = d->recog_ok ? 1 : -1;
 }
 
 static void cand_data_clear(hm_cand_data *d) {
@@ -1428,6 +1487,53 @@ static void cand_data_clear(hm_cand_data *d) {
 
 static const char *surface_name(int s) { return s == SURF_ONSCREEN ? "onscreen" : "physical"; }
 
+static bool cand_find_dir(const hunmin_ctx *ctx, char *dir, size_t cap) {
+    if (!ctx || !dir || cap == 0) return false;
+    const char *const *dirs = NULL;
+    int nd = hm_data_dirs(ctx, &dirs);
+    char path[1400];
+    for (int i = 0; i < nd; i++) {
+        snprintf(path, sizeof path, "%s/candidate/lexicon.bin", dirs[i]);
+        FILE *f = fopen(path, "rb");
+        if (f) {
+            fclose(f);
+            snprintf(dir, cap, "%s/candidate", dirs[i]);
+            return true;
+        }
+    }
+    return false;
+}
+
+/* User-dictionary caps are declared in recognize-rules.json. This reads them
+ * without forcing the full candidate load (frontends call it at layer build). */
+int hm_cand_user_caps(const hunmin_ctx *ctx, int *max_line, int *max_file,
+                      int *max_entries, int *prefix_cap) {
+    if (max_line) *max_line = 256;
+    if (max_file) *max_file = 1048576;
+    if (max_entries) *max_entries = 20000;
+    if (prefix_cap) *prefix_cap = 64;
+    if (!ctx) return 0;
+    const hm_cand_data *loaded = ctx->cand;
+    if (loaded && loaded->rules.loaded && loaded->rules_state > 0) {
+        if (max_line) *max_line = loaded->rules.user_max_line;
+        if (max_file) *max_file = loaded->rules.user_max_file;
+        if (max_entries) *max_entries = loaded->rules.user_max_entries;
+        if (prefix_cap) *prefix_cap = loaded->rules.user_prefix_cap;
+        return 1;
+    }
+    char dir[1024];
+    if (!cand_find_dir(ctx, dir, sizeof dir)) return 0;
+    hm_cand_data tmp;
+    memset(&tmp, 0, sizeof tmp);
+    snprintf(tmp.dir, sizeof tmp.dir, "%s", dir);
+    if (!load_rules(&tmp)) return 0;
+    if (max_line) *max_line = tmp.rules.user_max_line;
+    if (max_file) *max_file = tmp.rules.user_max_file;
+    if (max_entries) *max_entries = tmp.rules.user_max_entries;
+    if (prefix_cap) *prefix_cap = tmp.rules.user_prefix_cap;
+    return 1;
+}
+
 static hm_cand_data *cand_data_ensure(hunmin_ctx *ctx) {
     if (!ctx) return NULL;
     if (ctx->cand) return ctx->cand->state == 1 ? ctx->cand : NULL;
@@ -1435,21 +1541,8 @@ static hm_cand_data *cand_data_ensure(hunmin_ctx *ctx) {
     if (!d) return NULL;
     ctx->cand = d;
     d->state = -1;
-    const char *const *dirs = NULL;
-    int nd = hm_data_dirs(ctx, &dirs);
     char path[1400];
-    bool found = false;
-    for (int i = 0; i < nd; i++) {
-        snprintf(path, sizeof path, "%s/candidate/lexicon.bin", dirs[i]);
-        FILE *f = fopen(path, "rb");
-        if (f) {
-            fclose(f);
-            snprintf(d->dir, sizeof d->dir, "%s/candidate", dirs[i]);
-            found = true;
-            break;
-        }
-    }
-    if (!found) return NULL;
+    if (!cand_find_dir(ctx, d->dir, sizeof d->dir)) return NULL;
     /* meta.json carries the public model/rule version; absent/invalid is a
      * fail-closed data error, not an empty success. */
     snprintf(path, sizeof path, "%s/meta.json", d->dir);
@@ -1466,9 +1559,18 @@ static hm_cand_data *cand_data_ensure(hunmin_ctx *ctx) {
     if (!meta_ok) return NULL;
     snprintf(path, sizeof path, "%s/lexicon.bin", d->dir);
     if (!read_lexicon(path, d)) { cand_data_clear(d); return NULL; }
-    if (!load_derived(d)) { cand_data_clear(d); return NULL; }
+    /* derived-ko.bin is optional per source: a missing/broken derived table
+     * fails closed for derived forms only; the base lexicon candidates remain. */
+    d->derived_ok = load_derived(d);
+    d->derived_state = d->derived_ok ? 1 : -1;
+    if (!d->derived_ok) {
+        /* load_derived is transactional, but the base table is still the merged
+         * table when it is absent. */
+        d->nderv = 0;
+        d->nwords = d->nbase;
+    }
     if (!load_ranking(d)) { cand_data_clear(d); return NULL; }
-    if (!load_recognition(d)) { cand_data_clear(d); return NULL; }
+    load_recognition(d);
     d->state = 1;
     return d;
 }
@@ -1730,14 +1832,22 @@ static bool ko_decompose(const hm_cand_data *d, const hunmin_buffered_preedit *l
     return false;
 }
 
-static int recognition_ensure(const hunmin_buffered_preedit *l) {
+static int recognition_ensure_latin(const hunmin_buffered_preedit *l) {
     if (!l || !l->ctx) return 0;
     hm_cand_data *d = cand_data_ensure((hunmin_ctx *)l->ctx);
-    return d && d->recog_ok ? 1 : 0;
+    return d && d->rules_ok && d->latin_ok ? 1 : 0;
+}
+
+static int recognition_ensure_ko(const hunmin_buffered_preedit *l) {
+    if (!l || !l->ctx) return 0;
+    hm_cand_data *d = cand_data_ensure((hunmin_ctx *)l->ctx);
+    return d && d->rules_ok && d->ko_ok ? 1 : 0;
 }
 
 int hm_cand_recognition_ready(const hunmin_buffered_preedit *l) {
-    return recognition_ensure(l);
+    if (!l || !l->ctx) return 0;
+    hm_cand_data *d = cand_data_ensure((hunmin_ctx *)l->ctx);
+    return d && d->recog_ok ? 1 : 0;
 }
 
 int hm_recognition_load(hunmin_ctx *ctx) {
@@ -1955,7 +2065,7 @@ static bool latin_compound_dp(const hm_cand_data *d, const hunmin_buffered_preed
 int hm_recog_latin(const hunmin_buffered_preedit *l, const char *reading,
                    hm_recog_info *out) {
     if (out) { memset(out, 0, sizeof *out); out->source_kind = "other"; }
-    if (!l || !reading || !*reading || !recognition_ensure(l)) return 0;
+    if (!l || !reading || !*reading || !recognition_ensure_latin(l)) return 0;
     hm_cand_data *d = l->ctx->cand;
     char *low = strdup0(reading);
     if (!low) return 0;
@@ -1997,14 +2107,27 @@ int hm_recog_latin(const hunmin_buffered_preedit *l, const char *reading,
             return 0;
         }
     }
-    /* user word exact has first precedence */
+    /* Shape gate: the declared word/command shapes (and their min/max lengths)
+     * decide whether the reading can be a Latin word/command at all. */
+    if (!latin_shape_word(low, &d->rules) && !latin_shape_command(low, &d->rules)) {
+        free(low);
+        return 0;
+    }
+    /* Source precedence (design §4.1): user > command > ending > compound >
+     * dictionary/lexicon. */
     if (l && l->english && hm_wordset_is_user_overlay(l->english) &&
         hm_wordset_has_local(l->english, low)) {
         if (out) { out->recognized = true; out->sources = 32; out->source_kind = "user"; }
         free(low);
         return 1;
     }
-    /* compound DP over 2..max_parts parts (before the dictionary/command table) */
+    int ei = lat_exact(d, low);
+    if (ei >= 0 && (d->latin[ei].classes & 2)) {
+        if (out) { out->recognized = true; out->sources = 2; out->source_kind = "command"; }
+        free(low);
+        return 1;
+    }
+    /* compound DP over 2..max_parts parts (before the dictionary table) */
     int len = (int)strlen(low);
     if (len <= d->rules.compound_max_len) {
         char parts[256];
@@ -2021,7 +2144,6 @@ int hm_recog_latin(const hunmin_buffered_preedit *l, const char *reading,
             return 1;
         }
     }
-    int ei = lat_exact(d, low);
     hm_wordset *shared = hm_wordset_shared((hunmin_ctx *)l->ctx);
     if (shared && hm_wordset_has(shared, low)) {
         if (out) { out->recognized = true; out->sources = 1; out->source_kind = "dictionary"; }
@@ -2031,11 +2153,6 @@ int hm_recog_latin(const hunmin_buffered_preedit *l, const char *reading,
     if (l && l->english && !hm_wordset_is_user_overlay(l->english) &&
         hm_wordset_has_local(l->english, low)) {
         if (out) { out->recognized = true; out->sources = 1; out->source_kind = "dictionary"; }
-        free(low);
-        return 1;
-    }
-    if (ei >= 0 && (d->latin[ei].classes & 2)) {
-        if (out) { out->recognized = true; out->sources = 2; out->source_kind = "command"; }
         free(low);
         return 1;
     }
@@ -2051,13 +2168,13 @@ int hm_recog_latin(const hunmin_buffered_preedit *l, const char *reading,
 int hm_recog_korean(const hunmin_buffered_preedit *l, const char *reading,
                     hm_recog_info *out) {
     if (out) { memset(out, 0, sizeof *out); out->source_kind = "other"; }
-    if (!l || !reading || !*reading || !recognition_ensure(l)) return 0;
+    if (!l || !reading || !*reading || !recognition_ensure_ko(l)) return 0;
     hm_cand_data *d = l->ctx->cand;
     bool old_layout = false;
     if (l->ctx && l->hangul_id) {
         for (int i = 0; i < l->ctx->n; i++)
             if (!strcmp(l->ctx->layouts[i].id, l->hangul_id))
-                old_layout = l->ctx->layouts[i].old_hangul;
+                old_layout = l->ctx->layouts[i].old_hangul_structural;
     }
     if (old_layout && has_archaic_jamo(reading)) {
         int ok = hangul_valid_for(l, reading);
@@ -2088,14 +2205,8 @@ int hm_recog_korean(const hunmin_buffered_preedit *l, const char *reading,
         free(nfc);
         return 1;
     }
-    {
-        uint32_t ei = ko_ending_lower(d, nfc);
-        if (ei < d->nko_ends && !strcmp(d->ko_ends[ei].text, nfc)) {
-            if (out) { out->recognized = true; out->source_kind = "ending"; out->sources = 16; }
-            free(nfc);
-            return 1;
-        }
-    }
+    /* Bare ending/particle forms are suffixes, not standalone words: a match
+     * must decompose with a recognized stem (design §2.3). */
     char parts[256];
     parts[0] = 0;
     if (ko_decompose(d, l, nfc, 0, parts, sizeof parts)) {
@@ -2117,7 +2228,7 @@ void hm_recognition_rules_symbol_prefixes(const hunmin_buffered_preedit *l,
     if (n) *n = 0;
     if (!l || !l->ctx) return;
     hm_cand_data *d = l->ctx->cand;
-    if (!d || !d->recog_ok) return;
+    if (!d || !d->rules_ok) return;
     int k = d->rules.nsymbol_prefixes;
     if (k > 8) k = 8;
     if (out) for (int i = 0; i < k; i++) out[i] = d->rules.symbol_prefixes[i];
@@ -3157,6 +3268,20 @@ static int source_kind_from_label(const char *s) {
     return SRCK_OTHER;
 }
 
+/* Design §4.1 precedence when several sources yield the same form:
+ * user > command > ending > compound > dictionary/lexicon > other. */
+static int source_precedence(int s) {
+    switch (s) {
+    case SRCK_USER: return 5;
+    case SRCK_COMMAND: return 4;
+    case SRCK_ENDING: return 3;
+    case SRCK_COMPOUND: return 2;
+    case SRCK_DICTIONARY: return 1;
+    case SRCK_LEXICON: return 1;
+    default: return 0;
+    }
+}
+
 typedef struct cand_item {
     char *text;
     uint32_t word_id;
@@ -3298,6 +3423,11 @@ static int latin_token_count(const hm_cand_data *d, const hunmin_buffered_preedi
         return 1;
     }
     int ei = lat_exact(d, tok);
+    /* §4.1 precedence: command before dictionary when both match. */
+    if (ei >= 0 && (d->latin[ei].classes & 2)) {
+        if (source_out) *source_out = SRCK_COMMAND;
+        return (int)d->latin[ei].count;
+    }
     hm_wordset *shared = hm_wordset_shared((hunmin_ctx *)l->ctx);
     if (shared && hm_wordset_has(shared, tok)) {
         if (source_out) *source_out = SRCK_DICTIONARY;
@@ -3309,7 +3439,7 @@ static int latin_token_count(const hm_cand_data *d, const hunmin_buffered_preedi
         return ei >= 0 ? (int)d->latin[ei].count : 1;
     }
     if (ei >= 0) {
-        if (source_out) *source_out = (d->latin[ei].classes & 2) ? SRCK_COMMAND : SRCK_DICTIONARY;
+        if (source_out) *source_out = SRCK_DICTIONARY;
         return (int)d->latin[ei].count;
     }
     return 0;
@@ -3351,6 +3481,46 @@ static int prefix_pick_cmp(const void *A, const void *B) {
     return strcmp(a->full, b->full);
 }
 
+static void prefix_pick_add(prefix_pick *picks, size_t *np, size_t cap,
+                            const char *full, int src, uint32_t cnt) {
+    if (!full || !*full || cap == 0) return;
+    for (size_t i = 0; i < *np; i++) {
+        if (!strcmp(picks[i].full, full)) {
+            if (source_precedence(src) > source_precedence(picks[i].source))
+                picks[i].source = src;
+            if (cnt > picks[i].count) picks[i].count = cnt;
+            if (*np > 1) qsort(picks, *np, sizeof *picks, prefix_pick_cmp);
+            return;
+        }
+    }
+    if (*np < cap) {
+        strncpy(picks[*np].full, full, sizeof picks[*np].full - 1);
+        picks[*np].full[sizeof picks[*np].full - 1] = 0;
+        picks[*np].source = src;
+        picks[*np].count = cnt;
+        (*np)++;
+    } else {
+        if (*np > 1) qsort(picks, *np, sizeof *picks, prefix_pick_cmp);
+        if (cnt <= picks[cap - 1].count) return;
+        strncpy(picks[cap - 1].full, full, sizeof picks[cap - 1].full - 1);
+        picks[cap - 1].full[sizeof picks[cap - 1].full - 1] = 0;
+        picks[cap - 1].source = src;
+        picks[cap - 1].count = cnt;
+    }
+    if (*np > 1) qsort(picks, *np, sizeof *picks, prefix_pick_cmp);
+}
+
+static size_t latin_prefix_scan_cap(const hm_cand_data *d, const rank_profile *pf) {
+    size_t cap = d->rules.prefix_scan_cap > 0 ? (size_t)d->rules.prefix_scan_cap : 4096;
+    if (pf && pf->prefix_scan_cap > 0) {
+        size_t p = (size_t)pf->prefix_scan_cap;
+        if (p < cap) cap = p;
+    }
+    if (cap < 1) cap = 1;
+    if (cap > 4096) cap = 4096;
+    return cap;
+}
+
 static void latin_prefix_complete(cand_vec *v, const hm_cand_data *d,
                                   const hunmin_buffered_preedit *l, const char *suffix,
                                   const char *prefix, int source_override, int limit) {
@@ -3364,32 +3534,24 @@ static void latin_prefix_complete(cand_vec *v, const hm_cand_data *d,
     size_t np = 0;
     const rank_profile *pf = d->latin_has[l->cand->surface][KIND_COMPLETION] ?
                              &d->latin_prof[l->cand->surface][KIND_COMPLETION] : NULL;
-    size_t scan_cap = pf && pf->prefix_scan_cap > 0 ? (size_t)pf->prefix_scan_cap : 4096;
-    if (scan_cap > 4096) scan_cap = 4096;
+    size_t scan_cap = latin_prefix_scan_cap(d, pf);
+    size_t user_cap = d->rules.user_prefix_cap > 0 ? (size_t)d->rules.user_prefix_cap : 64;
+    if (user_cap > 20000) user_cap = 20000;
 
-#define PICK_ADD(fullstr, srcv, cntv) do { \
-        if (np < cap_picks || (cntv) > picks[np < cap_picks ? np - 1 : cap_picks - 1].count) { \
-            if (np < cap_picks) { strncpy(picks[np].full, (fullstr), sizeof picks[np].full - 1); \
-                picks[np].full[sizeof picks[np].full - 1] = 0; \
-                picks[np].source = (srcv); picks[np].count = (uint32_t)(cntv); np++; \
-            } else { \
-                strncpy(picks[cap_picks - 1].full, (fullstr), sizeof picks[cap_picks - 1].full - 1); \
-                picks[cap_picks - 1].full[sizeof picks[cap_picks - 1].full - 1] = 0; \
-                picks[cap_picks - 1].source = (srcv); picks[cap_picks - 1].count = (uint32_t)(cntv); \
-            } \
-            if (np > 1) qsort(picks, np, sizeof *picks, prefix_pick_cmp); \
-        } \
-    } while (0)
-
-    /* user local list */
+    /* user local list: sorted, bounded by the declared user prefix scan cap */
     size_t un = 0;
     const char *const *ul = l->english ? hm_wordset_sorted(l->english, &un) : NULL;
+    size_t uscanned = 0;
     for (size_t i = 0; i < un; i++) {
-        if (!ul[i] || strncmp(ul[i], suffix, usuf) != 0) continue;
+        if (!ul[i]) continue;
+        int cmp = strncmp(ul[i], suffix, usuf);
+        if (cmp > 0) break;
+        if (cmp != 0) continue;
+        if (++uscanned > user_cap) break;
         char full[160];
         snprintf(full, sizeof full, "%s%s", prefix ? prefix : "", ul[i]);
         int src = source_override >= 0 ? source_override : SRCK_USER;
-        PICK_ADD(full, src, 1000000);
+        prefix_pick_add(picks, &np, cap_picks, full, src, 1000000);
     }
     /* dictionary sorted array */
     hm_wordset *shared = hm_wordset_shared((hunmin_ctx *)l->ctx);
@@ -3410,7 +3572,7 @@ static void latin_prefix_complete(cand_vec *v, const hm_cand_data *d,
             char full[160];
             snprintf(full, sizeof full, "%s%s", prefix ? prefix : "", ws[i]);
             int src = source_override >= 0 ? source_override : SRCK_DICTIONARY;
-            PICK_ADD(full, src, cnt);
+            prefix_pick_add(picks, &np, cap_picks, full, src, cnt);
         }
     }
     /* recognize-latin table */
@@ -3427,9 +3589,8 @@ static void latin_prefix_complete(cand_vec *v, const hm_cand_data *d,
         snprintf(full, sizeof full, "%s%s", prefix ? prefix : "", d->latin[i].text);
         int src = source_override >= 0 ? source_override :
                   ((d->latin[i].classes & 2) ? SRCK_COMMAND : SRCK_DICTIONARY);
-        PICK_ADD(full, src, d->latin[i].count);
+        prefix_pick_add(picks, &np, cap_picks, full, src, d->latin[i].count);
     }
-#undef PICK_ADD
     if (np > 1) qsort(picks, np, sizeof *picks, prefix_pick_cmp);
     size_t outn = np < (size_t)limit ? np : (size_t)limit;
     for (size_t i = 0; i < outn; i++) {
@@ -3438,12 +3599,17 @@ static void latin_prefix_complete(cand_vec *v, const hm_cand_data *d,
         if (!it) continue;
         if (it->distance0 > 0.0 && it->source_kind != SRCK_OTHER) continue;
         if (it->kind == KIND_CORRECTION && it->source_kind != SRCK_OTHER) continue;
+        int src = picks[i].source;
+        if (it->source_kind != SRCK_OTHER &&
+            source_precedence(it->source_kind) > source_precedence(src))
+            src = it->source_kind;
         it->kind = KIND_COMPLETION;
-        it->source_kind = picks[i].source;
+        it->source_kind = src;
         it->cause = CAUSE_NONE;
         it->first_error = -1;
         it->edit_cost = 0.0;
-        it->frequency = log(1.0 + (double)picks[i].count);
+        double f = log(1.0 + (double)picks[i].count);
+        if (it->frequency <= 0.0 || f > it->frequency) it->frequency = f;
     }
     free(picks);
 }
@@ -3467,29 +3633,31 @@ static void latin_add_correction(cand_vec *v, const hm_cand_data *d,
     }
 }
 
-static void latin_variant_lookup(cand_vec *v, const hm_cand_data *d,
-                                 const hunmin_buffered_preedit *l,
-                                 const char *pref, const char *variant, int cause,
-                                 int first_error, double edit_cost, int sym_cmd) {
-    if (!variant || !*variant) return;
+static int latin_variant_lookup(cand_vec *v, const hm_cand_data *d,
+                                const hunmin_buffered_preedit *l,
+                                const char *pref, const char *variant, int cause,
+                                int first_error, double edit_cost, int sym_cmd) {
+    if (!variant || !*variant) return 0;
     char full[260];
     if (pref && *pref) snprintf(full, sizeof full, "%s%s", pref, variant);
     else snprintf(full, sizeof full, "%s", variant);
-    if (!strcmp(full, pref && *pref ? pref : "")) return;
+    if (!strcmp(full, pref && *pref ? pref : "")) return 0;
     int src = SRCK_OTHER;
     int count = latin_token_count(d, l, variant, &src);
-    if (!count) return;
+    if (!count) return 0;
     if (sym_cmd && src != SRCK_USER) src = SRCK_COMMAND;
     if (pref && *pref && src != SRCK_USER) src = SRCK_COMMAND;
+    int is_new = cand_vec_find(v, full, LANG_LATIN) == NULL;
     cand_item *it = cand_vec_add(v, full, LANG_LATIN);
-    if (!it) return;
-    if (it->kind == KIND_COMPLETION && it->source_kind != SRCK_OTHER) return;
+    if (!it) return 0;
+    if (it->kind == KIND_COMPLETION && it->source_kind != SRCK_OTHER) return 0;
     it->kind = KIND_CORRECTION;
     it->source_kind = src;
     it->cause = cause;
     it->first_error = first_error;
     it->edit_cost = edit_cost;
     it->frequency = log(1.0 + (double)count);
+    return is_new;
 }
 
 static void latin_generate_corrections(cand_vec *v, const hm_cand_data *d,
@@ -3514,13 +3682,19 @@ static void latin_generate_corrections(cand_vec *v, const hm_cand_data *d,
     }
     size_t n = strlen(suf);
     if (n == 0 || n > 48) return;
+    int max_edits = ru->edit_max_edits;
+    if (l->cand->edit_radius < max_edits) max_edits = l->cand->edit_radius;
+    if (max_edits <= 0) return;
     int pref_len = (int)strlen(pref);
     int attempts = 0;
     int max_attempts = 4096;
+    int matches = 0;
+    int max_matches = ru->correction_pool_cap > 0 ? ru->correction_pool_cap : 128;
+    if (max_matches > 4096) max_matches = 4096;
     char var[80];
 #define LAT_TRY(vp, cause, fe, cost) do { \
-        if (++attempts > max_attempts) break; \
-        latin_variant_lookup(v, d, l, pref, vp, cause, pref_len + (fe), (cost), sym_cmd); \
+        if (++attempts > max_attempts || matches >= max_matches) break; \
+        matches += latin_variant_lookup(v, d, l, pref, vp, cause, pref_len + (fe), (cost), sym_cmd); \
     } while (0)
     /* deletion (typed extra key) */
     for (size_t pos = 0; pos < n; pos++) {
@@ -3663,6 +3837,9 @@ static void latin_pool_build(cand_vec *v, const hm_cand_data *d,
                 if (!strcmp(full, reading_lower)) continue;
                 cand_item *it = cand_vec_add(v, full, LANG_LATIN);
                 if (!it) continue;
+                if (it->source_kind != SRCK_OTHER &&
+                    source_precedence(it->source_kind) > source_precedence(SRCK_COMPOUND))
+                    continue; /* user/command/ending already owns this form */
                 it->source_kind = SRCK_COMPOUND;
                 it->kind = KIND_COMPLETION;
                 it->cause = CAUSE_NONE;
@@ -3948,11 +4125,18 @@ static int cand_vec_finish(hunmin_buffered_preedit *l, cand_vec *v, int max_n,
     return out_n;
 }
 
+static bool text_has_delivered_prefix(const char *tx, const char *prefix, size_t plen) {
+    if (!tx) return false;
+    if (plen == 0) return true;
+    if (!prefix) return false;
+    return strncmp(tx, prefix, plen) == 0;
+}
+
 /* Latin-layer refresh: same-language Latin pool + opposite Korean pool. */
 static int refresh_latin(hunmin_buffered_preedit *l) {
     hm_cand_layer *c = l->cand;
     hm_cand_data *d = cand_data_ensure(l->ctx);
-    if (!d || !d->recog_ok || c->keys_bad || l->keys_unreliable || !c->nwkeys) {
+    if (!d || !d->rules_ok || !d->latin_ok || c->keys_bad || l->keys_unreliable || !c->nwkeys) {
         clear_entries(c);
         return 0;
     }
@@ -3985,7 +4169,7 @@ static int refresh_latin(hunmin_buffered_preedit *l) {
         int keep = 0;
         for (int i = 0; i < vec.n; i++) {
             const char *tx = vec.items[i].text;
-            if (tx && strncmp(tx, c->prefix, c->prefix_len) == 0) {
+            if (text_has_delivered_prefix(tx, c->prefix, c->prefix_len)) {
                 if (keep != i) vec.items[keep] = vec.items[i];
                 keep++;
             } else {
@@ -4000,6 +4184,12 @@ static int refresh_latin(hunmin_buffered_preedit *l) {
     korean_items_score(d, l, &kvec);
     for (int i = 0; i < kvec.n; i++) {
         if (kvec.items[i].source_kind == SRCK_OTHER) continue;
+        /* The delivered-prefix rule (FE5/FE18) is language-neutral: an opposite
+         * Korean candidate that does not start with the already-delivered text
+         * cannot be chosen (candidate_choose rejects it) and must not be shown. */
+        if (c->prefix_len > 0 && c->prefix &&
+            !text_has_delivered_prefix(kvec.items[i].text, c->prefix, c->prefix_len))
+            continue;
         cand_item *it = cand_vec_add(&vec, kvec.items[i].text, kvec.items[i].language);
         if (!it) continue;
         /* replace text fields with Korean item values (vec_add copies text) */
@@ -4030,10 +4220,18 @@ static void hangul_user_pool(cand_vec *v, const hm_cand_data *d,
     if (!nfc_typed) return;
     size_t n = 0;
     const char *const *ul = hm_wordset_sorted(l->english, &n);
+    size_t user_cap = d->rules.user_prefix_cap > 0 ? (size_t)d->rules.user_prefix_cap : 64;
+    if (user_cap > 20000) user_cap = 20000;
+    size_t tlen = strlen(nfc_typed);
+    size_t scanned = 0;
     for (size_t i = 0; i < n; i++) {
         const char *w = ul[i];
-        if (!w || (unsigned char)w[0] < 0x80) continue; /* Hangul user words */
-        if (strncmp(w, nfc_typed, strlen(nfc_typed)) != 0) continue;
+        if (!w) continue;
+        int cmp = strncmp(w, nfc_typed, tlen);
+        if (cmp > 0) break;
+        if (cmp != 0) continue;
+        if ((unsigned char)w[0] < 0x80) continue; /* Hangul user words */
+        if (++scanned > user_cap) break;
         char *nfd = word_to_nfd(w);
         if (!nfd) continue;
         cand_item *it = cand_vec_add(v, nfd, LANG_HANGUL);
@@ -4437,7 +4635,12 @@ int hunmin_buffered_preedit_candidate_refresh(hunmin_buffered_preedit *l) {
             }
         }
         it->edit_cost = edcost;
-        double ctx = log(m1_prob(d, prev2_id, prev1_id, it->wid));
+        /* Derived forms use their own global id for identity/provider/frequency,
+         * but M1 context is the stem's (design §4.2/§4.3). */
+        uint32_t ctx_wid = it->wid;
+        if (it->wid >= d->nbase && it->wid < d->nwords && d->derived_stem)
+            ctx_wid = d->derived_stem[it->wid - d->nbase];
+        double ctx = log(m1_prob(d, prev2_id, prev1_id, ctx_wid));
         double freq = log(1.0 + (double)it->pub_freq + (pr.active ? it->personal_count : 0.0));
         double recent = (pr.active && it->recent_flag > 0.0) ? 1.0 : 0.0;
         double score = a * ctx + b * freq + dd * recent - g * edcost;
@@ -4533,7 +4736,7 @@ int hunmin_buffered_preedit_candidate_refresh(hunmin_buffered_preedit *l) {
     }
     bool as_on = l->ic && l->ic->autoswitch &&
                  l->commit_policy != HUNMIN_COMMIT_PER_SYLLABLE;
-    if (as_on && d->recog_ok && c->prefix_len == 0) {
+    if (as_on && d->rules_ok && d->latin_ok && c->prefix_len == 0) {
         char *lat = replay_keys_alloc(l, l->latin_id);
         if (lat && *lat) {
             for (char *q = lat; *q; q++)
@@ -4656,6 +4859,10 @@ double hunmin_buffered_preedit_candidate_confidence(const hunmin_buffered_preedi
     int found = -1;
     for (int k = 0; k < n; k++) if (idx[k] == i) { found = k; break; }
     if (found < 0) return NAN;
+    /* Fail closed on a non-finite score before the single-entry 100% shortcut:
+     * an invalid score cannot carry a confidence percentage. */
+    for (int k = 0; k < n; k++)
+        if (!isfinite(l->cand->entries[idx[k]].score)) return NAN;
     if (n == 1) return 100.0;
     int32_t sc[8];
     int32_t mx = INT32_MIN;

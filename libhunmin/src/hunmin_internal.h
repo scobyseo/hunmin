@@ -54,6 +54,7 @@ typedef struct {
      * modern 19/21/28 needs the widened rule. */
     bool composes_hangul;
     bool old_hangul;
+    bool old_hangul_structural; /* old_hangul and emits an archaic choseong */
     int flags[128]; /* user flags from preprocessing defaults */
     bool key_is_base[128]; /* schema base key ids from the layout's "keys" map
                             * (resolved shifted chars live in keys[] too) */
@@ -235,6 +236,10 @@ int hm_recognition_load(hunmin_ctx *ctx);
 int hm_autoswitch_data_status(hunmin_ctx *ctx);
 int hm_cand_recognition_ready(const hunmin_buffered_preedit *l);
 void hm_recognition_rules_symbol_prefixes(const hunmin_buffered_preedit *l, const char **out, int *n);
+int hm_cand_user_caps(const hunmin_ctx *ctx, int *max_line, int *max_file,
+                      int *max_entries, int *prefix_cap);
+int hm_wordset_load_words_caps(hm_wordset *w, const char *path,
+                               int max_line, int max_file, int max_entries);
 
 /* candidate.c -- shared candidate model (FE24, docs/DESIGN-CANDIDATE-MODEL.md).
  * The context-shared read-only data is opaque; its free is wired into

@@ -312,14 +312,15 @@ static void hangul_reading(hunmin_buffered_preedit *l) {
 
 /* Layout-sensitive structural validity used by the explicit 옛한글 carve-out
  * (ReqMode8; docs/SPEC-MODES.md §ReqMode8). Shared recognition uses the widened
- * rule only when the active Hangul layout is old_hangul and the reading holds an
- * archaic jamo; all other Korean validity is lexical/ending recognition. */
+ * rule only when the active Hangul layout genuinely composes old-Hangul
+ * syllables (old_hangul_structural: emits an archaic choseong) and the reading
+ * holds an archaic jamo; all other Korean validity is lexical/ending recognition. */
 int hangul_valid_for(const hunmin_buffered_preedit *l, const char *text) {
     bool old = false;
     if (l && l->ctx && l->hangul_id) {
         for (int i = 0; i < l->ctx->n; i++) {
             if (!strcmp(l->ctx->layouts[i].id, l->hangul_id)) {
-                old = hunmin_ctx_layout_old_hangul(l->ctx, i);
+                old = l->ctx->layouts[i].old_hangul_structural;
                 break;
             }
         }
@@ -1475,7 +1476,9 @@ int hunmin_buffered_preedit_load_user_words(hunmin_buffered_preedit *l, const ch
     hm_wordset *w = english_set(l, true);
     if (!w) return 0;
     if (!path || !*path) return -1;
-    return hm_wordset_load_words(w, path);
+    int max_line = 256, max_file = 1048576, max_entries = 20000, prefix_cap = 64;
+    (void)hm_cand_user_caps(l->ctx, &max_line, &max_file, &max_entries, &prefix_cap);
+    return hm_wordset_load_words_caps(w, path, max_line, max_file, max_entries);
 }
 
 int hunmin_buffered_preedit_add_user_word(hunmin_buffered_preedit *l, const char *word) {

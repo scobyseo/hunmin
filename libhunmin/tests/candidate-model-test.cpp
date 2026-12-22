@@ -54,6 +54,29 @@ std::vector<Key> keys_of(const char *s) {
     return out;
 }
 
+void put_u16(std::string &b, uint16_t v) {
+    b.push_back((char)(v & 0xff));
+    b.push_back((char)((v >> 8) & 0xff));
+}
+void put_u32(std::string &b, uint32_t v) {
+    for (int i = 0; i < 4; i++) b.push_back((char)((v >> (8 * i)) & 0xff));
+}
+void write_recognize_ko_one_ending(const std::filesystem::path &path, const char *ending) {
+    std::string b = "HMRKO001";
+    put_u32(b, 1);          /* version */
+    put_u32(b, 0);          /* nforms */
+    put_u32(b, 1);          /* nends */
+    put_u32(b, 500000);     /* cap */
+    size_t n = std::strlen(ending);
+    put_u16(b, (uint16_t)n);
+    b.append(ending, n);
+    put_u32(b, 10);         /* count */
+    b.push_back((char)1);   /* allow nominal */
+    b.push_back((char)0);   /* condition any */
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(b.data(), (std::streamsize)b.size());
+}
+
 class CandidateTest : public ::testing::Test {
   protected:
     void SetUp() override {
@@ -1631,7 +1654,9 @@ TEST(AutoswitchCandidateTest, LatinLayerCompletionTypoCommandCompound) {
     int i = p.find("hello");
     ASSERT_NE(i, -1);
     EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_language(p.l, i)), "latin");
-    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_source_kind(p.l, i)), "dictionary");
+    /* hello is command-class in the committed recognize-latin (tldr); §4.1
+     * precedence command > dictionary applies to corrections too. */
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_source_kind(p.l, i)), "command");
     EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_kind(p.l, i)), "correction");
     EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_cause(p.l, i)), "omission");
     EXPECT_EQ(hunmin_buffered_preedit_candidate_first_error(p.l, i), 3);
@@ -1664,7 +1689,9 @@ TEST(AutoswitchCandidateTest, LatinLayerCompletionTypoCommandCompound) {
     ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(p.l), 0);
     i = p.find("opencode");
     ASSERT_NE(i, -1);
-    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_source_kind(p.l, i)), "compound");
+    /* Committed recognize-latin carries opencode as command-class from tldr;
+     * design §4.1 precedence is user > command > ending > compound > dictionary. */
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_source_kind(p.l, i)), "command");
     EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_kind(p.l, i)), "completion");
     ASSERT_TRUE(hunmin_buffered_preedit_set_option(p.l, "candidate_show_exact", 1));
     hunmin_buffered_preedit_reset(p.l);
@@ -1805,5 +1832,300 @@ TEST(AutoswitchCandidateTest, LatinSymbolPrefixDelimiters) {
     EXPECT_EQ(p.type("/xyzzy"), "");
 }
 
+TEST(AutoswitchCandidateTest, OpencodeSwitchesToLatinOnSin3P2Layouts) {
+    for (const char *layout : {"sin3-p2", "sin3-p2-basic"}) {
+        const char *dir = kRepoData;
+        hunmin_ctx *ctx = hunmin_ctx_new(&dir, 1);
+        ASSERT_NE(ctx, nullptr) << layout;
+        hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(
+            ctx, layout, "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+        ASSERT_NE(l, nullptr) << layout;
+        ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_surface", 1));
+        ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "autoswitch", 1));
+        std::string committed;
+        for (const char *q = "opencode "; *q; q++) {
+            hunmin_key_result out{};
+            hunmin_buffered_preedit_process_key(l, (unsigned char)*q, 0, &out);
+            if (out.commit && *out.commit) committed += out.commit;
+        }
+        EXPECT_EQ(committed, "opencode") << layout;
+        EXPECT_EQ(hunmin_buffered_preedit_take_judgement(l), HUNMIN_LANGUAGE_LATIN)
+            << layout << " opencode must be one-sided Latin (old-Hangul carve-out narrowed)";
+        hunmin_buffered_preedit_free(l);
+        hunmin_ctx_free(ctx);
+    }
+}
+
+TEST(AutoswitchCandidateTest, LatinDeliveredPrefixFiltersOppositeKorean) {
+    LayerPair p;
+    ASSERT_NE(p.l, nullptr);
+    p.to_latin();
+    p.type("dks");
+    (void)hunmin_buffered_preedit_take_word(p.l); /* delivered prefix "dks" */
+    p.type("sud");
+    ASSERT_GE(hunmin_buffered_preedit_candidate_refresh(p.l), 0);
+    EXPECT_EQ(p.find_pre("안녕"), -1)
+        << "opposite Korean candidate differing from the delivered prefix must be filtered";
+}
+
+TEST(AutoswitchCandidateTest, UserSourceNotOverwrittenByDictionaryPrefix) {
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto uf = std::filesystem::temp_directory_path() /
+                    ("hunmin-user-prefix-" + std::to_string(stamp) + ".txt");
+    {
+        std::ofstream f(uf, std::ios::binary | std::ios::trunc);
+        f << "worldview\n";
+    }
+    LayerPair p;
+    ASSERT_NE(p.l, nullptr);
+    p.to_latin();
+    ASSERT_EQ(hunmin_buffered_preedit_load_user_words(p.l, uf.string().c_str()), 1);
+    p.type("worldvie");
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(p.l), 0);
+    int i = p.find("worldview");
+    ASSERT_NE(i, -1);
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_source_kind(p.l, i)), "user");
+    std::error_code ec;
+    std::filesystem::remove(uf, ec);
+}
+
+TEST(AutoswitchCandidateTest, DerivedCandidateUsesStemContextAndOwnProviderId) {
+    const char *dir = kRepoData;
+    hunmin_ctx *ctx = hunmin_ctx_new(&dir, 1);
+    ASSERT_NE(ctx, nullptr);
+    hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(
+        ctx, "dubeolsik", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l, nullptr);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_surface", 1));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_max", 16));
+    /* context baseline for exact derived form 가격고 (global id 214493, stem 36 가격) */
+    std::string committed;
+    for (const char *q = "rkrurrh"; *q; q++) {
+        hunmin_key_result out{};
+        hunmin_buffered_preedit_process_key(l, (unsigned char)*q, 0, &out);
+        if (out.commit && *out.commit) committed += out.commit;
+    }
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    int wi = -1;
+    for (int i = 0; i < hunmin_buffered_preedit_candidate_count(l); i++)
+        if (pre(hunmin_buffered_preedit_candidate_text(l, i)) == "가격고") wi = i;
+    ASSERT_NE(wi, -1);
+    double ctx_plain = hunmin_buffered_preedit_candidate_feature(l, wi, "context");
+    hunmin_buffered_preedit_free(l);
+
+    l = hunmin_buffered_preedit_new(ctx, "dubeolsik", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l, nullptr);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_surface", 1));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_max", 16));
+    /* previous word 가량 has a bigram context row for stem 가격 (id 36) */
+    for (const char *q = "rkfid "; *q; q++) {
+        hunmin_key_result out{};
+        hunmin_buffered_preedit_process_key(l, (unsigned char)*q, 0, &out);
+    }
+    for (const char *q = "rkrurrh"; *q; q++) {
+        hunmin_key_result out{};
+        hunmin_buffered_preedit_process_key(l, (unsigned char)*q, 0, &out);
+    }
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    wi = -1;
+    for (int i = 0; i < hunmin_buffered_preedit_candidate_count(l); i++)
+        if (pre(hunmin_buffered_preedit_candidate_text(l, i)) == "가격고") wi = i;
+    ASSERT_NE(wi, -1);
+    double ctx_with = hunmin_buffered_preedit_candidate_feature(l, wi, "context");
+    EXPECT_GT(ctx_with, ctx_plain + 1.0)
+        << "derived M1 context must come from stem_word_id, not the derived global id";
+    hunmin_buffered_preedit_free(l);
+
+    /* provider identity uses the derived global id (214493), not the stem id */
+    ProviderData pd;
+    pd.recent_id = 214493;
+    pd.personal_count = 9.0;
+    hunmin_candidate_personal_state st{};
+    st.user = &pd;
+    st.schema_version = HUNMIN_CANDIDATE_PERSONAL_SCHEMA;
+    st.word_metrics = prov_metrics;
+    st.recent_word_ids = prov_recent_ids;
+    l = hunmin_buffered_preedit_new(ctx, "dubeolsik", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l, nullptr);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_surface", 1));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_max", 16));
+    hunmin_buffered_preedit_candidate_set_personal_state(l, &st);
+    for (const char *q = "rkrurrh"; *q; q++) {
+        hunmin_key_result out{};
+        hunmin_buffered_preedit_process_key(l, (unsigned char)*q, 0, &out);
+    }
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    wi = -1;
+    for (int i = 0; i < hunmin_buffered_preedit_candidate_count(l); i++)
+        if (pre(hunmin_buffered_preedit_candidate_text(l, i)) == "가격고") wi = i;
+    ASSERT_NE(wi, -1);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_feature(l, wi, "recent"), 1.0);
+    hunmin_buffered_preedit_free(l);
+    hunmin_ctx_free(ctx);
+}
+
+TEST_F(StagedCandidateTest, RecognitionRulesCapsAndShapesAreEnforced) {
+    const auto rules = root_ / "candidate" / "recognize-rules.json";
+    const auto uf = root_ / "user-words.txt";
+    {
+        std::ofstream f(uf, std::ios::binary | std::ios::trunc);
+        f << "qqqqzzza\nqqqqzzzb\n";
+    }
+    replace_in_file(rules, "\"prefix_scan_cap\": 64", "\"prefix_scan_cap\": 1", true);
+    reopen_ctx();
+    hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(
+        ctx_, "dubeolsik", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l, nullptr);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_surface", 1));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "autoswitch", 1));
+    ASSERT_EQ(hunmin_buffered_preedit_load_user_words(l, uf.string().c_str()), 1);
+    hunmin_key_result out{};
+    ASSERT_EQ(hunmin_buffered_preedit_toggle_language(l, &out), 1);
+    type(l, keys_of("qqqq"));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    int a = find_text(l, "qqqqzzza"), b = find_text(l, "qqqqzzzb");
+    EXPECT_TRUE((a >= 0) != (b >= 0))
+        << "user prefix scan cap=1 must truncate to one matching user word";
+    hunmin_buffered_preedit_free(l);
+
+    /* dictionary prefix scan cap=1 and edit_max_edits=0: only one completion */
+    replace_in_file(rules, "\"edit_max_edits\": 1", "\"edit_max_edits\": 0");
+    reopen_ctx();
+    l = hunmin_buffered_preedit_new(ctx_, "dubeolsik", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l, nullptr);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_surface", 1));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "autoswitch", 1));
+    ASSERT_EQ(hunmin_buffered_preedit_toggle_language(l, &out), 1);
+    type(l, keys_of("worl"));
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_refresh(l), 1)
+        << "dictionary prefix scan cap=1 must truncate to one completion";
+    hunmin_buffered_preedit_free(l);
+
+    /* user_dictionary max_entries cap fails closed */
+    replace_in_file(rules, "\"max_entries\": 20000", "\"max_entries\": 1");
+    reopen_ctx();
+    l = hunmin_buffered_preedit_new(ctx_, "dubeolsik", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l, nullptr);
+    EXPECT_EQ(hunmin_buffered_preedit_load_user_words(l, uf.string().c_str()), 0);
+    hunmin_buffered_preedit_free(l);
+
+    /* word_max_len is enforced in Latin recognition (hello length 5 > 2) */
+    replace_in_file(rules, "\"word_max_len\": 48", "\"word_max_len\": 2");
+    replace_in_file(rules, "\"command_max_len\": 48", "\"command_max_len\": 2");
+    reopen_ctx();
+    l = hunmin_buffered_preedit_new(ctx_, "dubeolsik", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l, nullptr);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_surface", 1));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "autoswitch", 1));
+    for (const char *q = "hello "; *q; q++) {
+        hunmin_key_result ko{};
+        hunmin_buffered_preedit_process_key(l, (unsigned char)*q, 0, &ko);
+    }
+    EXPECT_EQ(hunmin_buffered_preedit_take_judgement(l), -1)
+        << "word_max_len=2 makes hello unrecognized Latin, so no one-sided switch";
+    hunmin_buffered_preedit_free(l);
+
+    /* unsupported declared word_shape fails closed for recognition, not lexicon */
+    replace_in_file(rules, "\"word_shape\": \"[a-z]+(?:['-][a-z]+)*\"",
+                    "\"word_shape\": \"[a-z]+\"");
+    reopen_ctx();
+    l = hunmin_buffered_preedit_new(ctx_, "dubeolsik", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l, nullptr);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_surface", 1));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "autoswitch", 1));
+    hunmin_key_result out2{};
+    ASSERT_EQ(hunmin_buffered_preedit_toggle_language(l, &out2), 1);
+    type(l, keys_of("helo"));
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_refresh(l), 0)
+        << "unsupported word_shape fails closed for Latin recognition";
+    hunmin_buffered_preedit_free(l);
+}
+
+TEST_F(StagedCandidateTest, MissingRecognitionFileKeepsKoreanCandidates) {
+    std::error_code ec;
+    std::filesystem::remove(root_ / "candidate" / "recognize-ko.bin", ec);
+    ASSERT_FALSE(ec);
+    std::filesystem::remove(root_ / "candidate" / "recognize-rules.json", ec);
+    ASSERT_FALSE(ec);
+    reopen_ctx();
+    hunmin_buffered_preedit *l = make_layer("dubeolsik", 1);
+    ASSERT_NE(l, nullptr);
+    ASSERT_EQ(hunmin_buffered_preedit_candidate_prepare(l), 1);
+    type(l, keys_of("rk"));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    EXPECT_NE(find_text(l, "가나"), -1)
+        << "missing recognition source must fail closed per source, keeping Korean candidates";
+    EXPECT_EQ(hunmin_ctx_autoswitch_data_status(ctx_),
+              HUNMIN_AUTOSWITCH_DATA_RECOGNITION_MISSING);
+    hunmin_buffered_preedit_free(l);
+}
+
+TEST_F(StagedCandidateTest, BareEndingAloneIsNotRecognizedKorean) {
+    write_recognize_ko_one_ending(root_ / "candidate" / "recognize-ko.bin",
+                                  "\xED\x96\x89"); /* 행 */
+    reopen_ctx();
+    hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(
+        ctx_, "dubeolsik", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l, nullptr);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_surface", 1));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "autoswitch", 1));
+    std::string committed;
+    for (const char *q = "god "; *q; q++) {
+        hunmin_key_result out{};
+        hunmin_buffered_preedit_process_key(l, (unsigned char)*q, 0, &out);
+        if (out.commit && *out.commit) committed += out.commit;
+    }
+    /* god -> 행 on dubeolsik; 행 is only a bare ending row, not a word */
+    EXPECT_EQ(committed, "god");
+    EXPECT_EQ(hunmin_buffered_preedit_take_judgement(l), HUNMIN_LANGUAGE_LATIN);
+    hunmin_buffered_preedit_free(l);
+}
+
+TEST_F(StagedCandidateTest, OpencodeFallsBackToCompoundWithoutCommandEntry) {
+    hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(
+        ctx_, "dubeolsik", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l, nullptr);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_surface", 1));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "autoswitch", 1));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_show_exact", 1));
+    hunmin_key_result out{};
+    ASSERT_EQ(hunmin_buffered_preedit_toggle_language(l, &out), 1);
+    type(l, keys_of("opencode"));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    int i = find_text(l, "opencode");
+    ASSERT_NE(i, -1);
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_source_kind(l, i)), "compound");
+    hunmin_buffered_preedit_free(l);
+}
+
+TEST_F(StagedCandidateTest, NonFiniteShownScoreHasNoConfidence) {
+    replace_in_file(root_ / "candidate" / "ranking.json",
+                    "\"context\": 1.0", "\"context\": 1e308", true);
+    {
+        std::ifstream rf(root_ / "candidate" / "ranking.json", std::ios::binary);
+        std::string body((std::istreambuf_iterator<char>(rf)), std::istreambuf_iterator<char>());
+        ASSERT_NE(body.find("\"context\": 1e308"), std::string::npos);
+    }
+    reopen_ctx();
+    hunmin_buffered_preedit *l = make_layer("dubeolsik", 1);
+    ASSERT_NE(l, nullptr);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_shown_max", 8));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_max", 8));
+    type(l, keys_of("rk"));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    bool saw_nonfinite = false;
+    int shown = hunmin_buffered_preedit_candidate_shown_count(l);
+    for (int r = 0; r < shown; r++) {
+        int ei = hunmin_buffered_preedit_candidate_shown_index(l, r);
+        ASSERT_GE(ei, 0);
+        if (!std::isfinite(hunmin_buffered_preedit_candidate_score(l, ei))) {
+            saw_nonfinite = true;
+            EXPECT_TRUE(std::isnan(hunmin_buffered_preedit_candidate_confidence(l, ei)))
+                << "non-finite shown score must fail closed (not 100% for one shown)";
+        }
+    }
+    ASSERT_TRUE(saw_nonfinite) << "overflowed ranking weight should yield a non-finite score";
+    hunmin_buffered_preedit_free(l);
+}
 
 } // namespace

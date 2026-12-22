@@ -414,23 +414,31 @@ static int user_word_shape(const char *s) {
     return has_alpha;
 }
 
-int hm_wordset_load_words(hm_wordset *w, const char *path) {
+int hm_wordset_load_words_caps(hm_wordset *w, const char *path,
+                               int max_line, int max_file, int max_entries) {
     if (!w) return 0;
+    if (max_line < 1) max_line = 256;
+    if (max_file < 1) max_file = 1048576;
+    if (max_entries < 1) max_entries = 20000;
+    if (max_line > 256) max_line = 256;
+    if (max_file > 1048576) max_file = 1048576;
+    if (max_entries > 20000) max_entries = 20000;
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
     if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
     long fsz = ftell(f);
     if (fsz < 0) { fclose(f); return 0; }
     rewind(f);
-    /* Schema caps (§2.4): file <= 1 MiB, line <= 256 bytes, <= 20,000 entries;
-     * exceeding file/entry cap fails closed with no words loaded. */
-    if (fsz > 1048576) { fclose(f); return 0; }
+    /* Caps come from recognize-rules.json user_dictionary (§2.4); exceeding the
+     * file/entry cap fails closed with no words loaded. */
+    if (fsz > (long)max_file) { fclose(f); return 0; }
     char *buf = malloc((size_t)fsz + 1);
     if (!buf) { fclose(f); return 0; }
     size_t got = fread(buf, 1, (size_t)fsz, f);
     fclose(f);
     buf[got] = 0;
-    char *add_list[20001];
+    char **add_list = calloc((size_t)max_entries + 1, sizeof *add_list);
+    if (!add_list) { free(buf); return 0; }
     size_t nadd = 0, bad = 0, line_no = 0;
     char *p = buf;
     if ((unsigned char)p[0] == 0xEF && (unsigned char)p[1] == 0xBB &&
@@ -443,7 +451,7 @@ int hm_wordset_load_words(hm_wordset *w, const char *path) {
         line_no++;
         size_t ll = strlen(line);
         while (ll && (line[ll - 1] == '\n' || line[ll - 1] == '\r')) line[--ll] = 0;
-        if (ll > 256) { bad++; continue; }
+        if (ll > (size_t)max_line) { bad++; continue; }
         while (ll && (line[ll - 1] == ' ' || line[ll - 1] == '\t'))
             line[--ll] = 0;
         char *hash = strchr(line, '#');
@@ -458,15 +466,22 @@ int hm_wordset_load_words(hm_wordset *w, const char *path) {
                         path, line_no);
             continue;
         }
-        if (nadd >= 20000) {
-            fprintf(stderr, "warn: %s: user dictionary exceeds 20000 entries -- no user words loaded\n",
-                    path);
+        if (nadd >= (size_t)max_entries) {
+            fprintf(stderr, "warn: %s: user dictionary exceeds %d entries -- no user words loaded\n",
+                    path, max_entries);
             free(buf);
+            for (size_t i = 0; i < nadd; i++) free(add_list[i]);
+            free(add_list);
             return 0;
         }
         size_t n = strlen(line);
         char *cp = malloc(n + 1);
-        if (!cp) { free(buf); return 0; }
+        if (!cp) {
+            free(buf);
+            for (size_t i = 0; i < nadd; i++) free(add_list[i]);
+            free(add_list);
+            return 0;
+        }
         memcpy(cp, line, n + 1);
         add_list[nadd++] = cp;
     }
@@ -476,9 +491,14 @@ int hm_wordset_load_words(hm_wordset *w, const char *path) {
         hm_wordset_add(w, add_list[i]);
         free(add_list[i]);
     }
+    free(add_list);
     if (w->nlist > 1 && !w->list_sorted) {
         qsort(w->list, w->nlist, sizeof *w->list, word_cmp);
         w->list_sorted = 1;
     }
     return 1;
+}
+
+int hm_wordset_load_words(hm_wordset *w, const char *path) {
+    return hm_wordset_load_words_caps(w, path, 256, 1048576, 20000);
 }

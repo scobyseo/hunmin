@@ -1341,7 +1341,7 @@ int main(void) {
                     if (rec) {
                         CHECK(strcmp(rec->v1.mode, "hangul") == 0, "mode hangul");
                         CHECK(strcmp(rec->cl, "latin") == 0 && rec->co == 1, "cl latin co 1");
-                        CHECK(strcmp(rec->ck, "dictionary") == 0, "ck dictionary: %s", rec->ck);
+                        CHECK(strcmp(rec->ck, "command") == 0, "ck command: %s", rec->ck);
                         CHECK(strcmp(rec->mc, "latin") == 0, "kept mc latin: %s", rec->mc);
                     }
                 }
@@ -1379,7 +1379,7 @@ int main(void) {
                         CHECK(strcmp(round[i].v1.ep, "late") == 0, "helo ep late: %s", round[i].v1.ep);
                         CHECK(round[i].v1.ed == 1, "Latin typo ed");
                         CHECK(strcmp(round[i].cl, "latin") == 0 && round[i].co == 0, "cl/co");
-                        CHECK(strcmp(round[i].ck, "dictionary") == 0, "ck dictionary");
+                        CHECK(strcmp(round[i].ck, "command") == 0, "ck command");
                         CHECK((round[i].v1.fm & 0x0004u) == 0 && round[i].v1.cx == 0,
                               "Latin context bit clear, cx=0");
                     }
