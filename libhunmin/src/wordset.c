@@ -76,7 +76,7 @@ static bool grow(hm_wordset *w, size_t want) {
     return true;
 }
 
-int hm_wordset_add(hm_wordset *w, const char *word) {
+static int wordset_insert(hm_wordset *w, const char *word, int keep_sorted) {
     if (!w || !word || !*word) return 0;
     if (w->n + 1 > w->cap / 2 && !grow(w, w->n + 1)) return 0;
     uint64_t h = hash_word(word);
@@ -97,11 +97,32 @@ int hm_wordset_add(hm_wordset *w, const char *word) {
         char *cp = malloc(len + 1);
         if (cp) {
             memcpy(cp, word, len + 1);
-            w->list[w->nlist++] = cp;
-            w->list_sorted = 0;
+            size_t at = w->nlist;
+            w->list[at] = cp;
+            w->nlist++;
+            if (!keep_sorted) {
+                w->list_sorted = 0;
+            } else if (!w->list_sorted) {
+                /* Rare path (first add to a fresh set): establish order once. */
+                qsort(w->list, w->nlist, sizeof *w->list, word_cmp);
+                w->list_sorted = 1;
+            } else {
+                /* Ordered insert keeps prefix scans' early break valid after
+                 * add_user_word() calls arriving in any order. */
+                size_t pos = at;
+                while (pos > 0 && word_cmp(&w->list[pos - 1], &cp) > 0) {
+                    w->list[pos] = w->list[pos - 1];
+                    pos--;
+                }
+                w->list[pos] = cp;
+            }
         }
     }
     return 1;
+}
+
+int hm_wordset_add(hm_wordset *w, const char *word) {
+    return wordset_insert(w, word, 1);
 }
 
 static int has_self(const hm_wordset *w, const char *word) {
@@ -252,7 +273,7 @@ int hm_wordset_load_json(hm_wordset *w, const char *path) {
                 fprintf(stderr, "warn: %s: element %zu '%s' is outside the schema's word "
                                 "shape -- loaded anyway\n", path, index, word);
         }
-        hm_wordset_add(w, word);
+        wordset_insert(w, word, 0);
         index++;
     }
     if (bad > WORD_WARN_CAP)
@@ -488,7 +509,7 @@ int hm_wordset_load_words_caps(hm_wordset *w, const char *path,
     free(buf);
     w->user_overlay = 1;
     for (size_t i = 0; i < nadd; i++) {
-        hm_wordset_add(w, add_list[i]);
+        wordset_insert(w, add_list[i], 0);
         free(add_list[i]);
     }
     free(add_list);

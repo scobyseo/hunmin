@@ -1889,6 +1889,19 @@ TEST(AutoswitchCandidateTest, UserSourceNotOverwrittenByDictionaryPrefix) {
     std::filesystem::remove(uf, ec);
 }
 
+TEST(AutoswitchCandidateTest, UserAddedWordsOutOfOrderStayPrefixSearchable) {
+    LayerPair p;
+    ASSERT_NE(p.l, nullptr);
+    p.to_latin();
+    ASSERT_EQ(hunmin_buffered_preedit_add_user_word(p.l, "zzzzword"), 1);
+    ASSERT_EQ(hunmin_buffered_preedit_add_user_word(p.l, "qwzxaa"), 1);
+    p.type("qwzx");
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(p.l), 0);
+    const int i = p.find("qwzxaa");
+    ASSERT_NE(i, -1) << "out-of-order add_user_word must remain visible to capped prefix scan";
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_source_kind(p.l, i)), "user");
+}
+
 TEST(AutoswitchCandidateTest, DerivedCandidateUsesStemContextAndOwnProviderId) {
     const char *dir = kRepoData;
     hunmin_ctx *ctx = hunmin_ctx_new(&dir, 1);

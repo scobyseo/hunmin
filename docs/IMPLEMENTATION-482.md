@@ -203,3 +203,15 @@ touched Android files are `HunminInputMethodService.kt` (+102/−7),
   candidate surface/digit selection remains explicitly out of scope (M3).
 - Live TSF `[person]` and Android `[device]` measurements remain open per
   design §8.
+
+## Validation-4 fixes (out-of-order add_user_word and cleanups)
+
+- `libhunmin/src/wordset.c`: `hm_wordset_add` keeps the sorted user-word list ordered
+  (binary/ordered insert; bulk loaders use the unsorted append path then sort once), so
+  capped prefix scans stay valid when `hunmin_buffered_preedit_add_user_word` entries
+  arrive out of order. Added `UserAddedWordsOutOfOrderStayPrefixSearchable` in
+  `libhunmin/tests/candidate-model-test.cpp`.
+- `libhunmin/include/hunmin.h`: `hunmin_ctx_candidate_prepare` comment now states core
+  readiness with per-source recognition fail-closed.
+- `docs/DESIGN-AUTOSWITCH-CANDIDATES.md` §2.6/§7/§10 updated to name the derived
+  `old_hangul_structural` capability; `docs/REQ-MAP.md` stale status text updated.

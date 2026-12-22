@@ -671,10 +671,12 @@ HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_prepare(hunmin_buffered_pree
 /* Context-level candidate prepare (FE24 / #463 §3.2): load and validate the
  * shared candidate data plus the per-pair key index, error model and shared
  * recognition tables for `surface` ("onscreen" or "physical") and `layout`,
- * with no layer pointer. Returns 1 only when the candidate core files and
- * recognition data are all loaded and valid, so the first refresh performs no
- * lazy file I/O. 0 on absent/malformed data or bad args. Does not touch any
- * layer's composing/list state. */
+ * with no layer pointer. Returns 1 when the candidate core files are ready and
+ * each recognition source is either loaded and valid or fail-closed on its
+ * own (a missing recognition file never disables the existing Korean candidate
+ * model); invalid core data or bad args return 0. The first refresh performs no
+ * lazy file I/O for ready sources. Does not touch any layer's composing/list
+ * state. */
 HUNMIN_EXPORT int hunmin_ctx_candidate_prepare(hunmin_ctx *ctx, const char *surface, const char *layout);
 
 /* Decode the current composing word from the recorded reliable keys and the
