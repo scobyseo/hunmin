@@ -310,13 +310,13 @@ static void hangul_reading(hunmin_buffered_preedit *l) {
     replay_reading(l, l->hangul_id, &l->hangul_out, &l->hangulcap);
 }
 
-/* ReqMode8/옛한글 widening (DESIGN-CORE.md#r8-정정-23-readings-and-validity): choose
- * modern vs widened shape rule from hangul_id (not active ic; in Latin mode active
- * ic is Latin). Derived from layout keys/combination table via
- * hunmin_ctx_layout_old_hangul/schema capability. */
-static int hangul_valid_for(const hunmin_buffered_preedit *l, const char *text) {
+/* Layout-sensitive structural validity used by the explicit 옛한글 carve-out
+ * (ReqMode8; docs/SPEC-MODES.md §ReqMode8). Shared recognition uses the widened
+ * rule only when the active Hangul layout is old_hangul and the reading holds an
+ * archaic jamo; all other Korean validity is lexical/ending recognition. */
+int hangul_valid_for(const hunmin_buffered_preedit *l, const char *text) {
     bool old = false;
-    if (l->ctx && l->hangul_id) {
+    if (l && l->ctx && l->hangul_id) {
         for (int i = 0; i < l->ctx->n; i++) {
             if (!strcmp(l->ctx->layouts[i].id, l->hangul_id)) {
                 old = hunmin_ctx_layout_old_hangul(l->ctx, i);
@@ -428,7 +428,7 @@ static const char *judged_display(hunmin_buffered_preedit *l, const char *shown_
         if (advance) l->judge_verdict = -1; /* no vote: two guarded keys are not agreement */
         return NULL;
     }
-    if (!hm_wordset_ready(l->english)) {
+    if (hm_autoswitch_data_status((hunmin_ctx *)l->ctx) != 0) {
         if (advance) l->judge_verdict = -1;
         return NULL;
     }
@@ -439,15 +439,17 @@ static const char *judged_display(hunmin_buffered_preedit *l, const char *shown_
         /* The word on screen is Hangul; the other half is its Latin reading. */
         if (!l->ic->L || !l->ic->L->composes_hangul) return NULL;
         reading = replay_reading(l, l->latin_id, &l->judged_out, &l->judgedcap);
-        verdict = reading && *reading && hm_wordset_has(l->english, reading) &&
-                  !hangul_valid_for(l, shown_text); /* both valid: keep the mode */
+        hm_recog_info en, ko;
+        bool en_ok = reading && *reading && hm_recog_latin(l, reading, &en);
+        bool ko_ok = hm_recog_korean(l, shown_text, &ko);
+        verdict = en_ok && !ko_ok; /* both valid: keep the mode */
     } else {
-        /* MODES-symmetric-rule: the word on screen is Latin; the other half is its Hangul reading,
-         * and the judgement fires when that reads as syllables and the Latin does
-         * not read as a word. */
+        /* MODES-symmetric-rule: the word on screen is Latin; the other half is its Hangul reading. */
         reading = replay_reading(l, l->hangul_id, &l->judged_out, &l->judgedcap);
-        verdict = reading && *reading && !hm_wordset_has(l->english, shown_text) &&
-                  hangul_valid_for(l, reading); /* english_valid on the typed prefix */
+        hm_recog_info en, ko;
+        bool en_ok = hm_recog_latin(l, shown_text, &en);
+        bool ko_ok = reading && *reading && hm_recog_korean(l, reading, &ko);
+        verdict = !en_ok && ko_ok;
     }
     if (!advance) return l->judge_shown ? reading : NULL;
     if (!reading || !*reading) {
@@ -597,17 +599,26 @@ void hunmin_buffered_preedit_free(hunmin_buffered_preedit *l) {
  * Returns replacement text to deliver, or NULL to deliver the Hangul word. */
 
 static const char *judge_boundary(hunmin_buffered_preedit *l, size_t keys) {
-    /* Identity/fail-closed gates (B3/ReqMode13, ReqMode9 key guard, missing data). */
+    /* Identity/fail-closed gates (B3/ReqMode13, ReqMode9 key guard, shared data). */
     if (!l->ic || !l->ic->autoswitch) return NULL;
     if (!l->latin_id) return NULL;
     if (keys < JUDGE_MIN_KEYS) return NULL;
-    if (!hm_wordset_ready(l->english)) return NULL;
+    if (hm_autoswitch_data_status((hunmin_ctx *)l->ctx) != 0) return NULL;
+    /* The Hangul slot must be able to compose a Korean reading in either layer. */
+    bool hangul_capable = false;
+    if (l->ctx && l->hangul_id) {
+        for (int i = 0; i < l->ctx->n; i++)
+            if (!strcmp(l->ctx->layouts[i].id, l->hangul_id))
+                hangul_capable = l->ctx->layouts[i].composes_hangul;
+    }
+    if (!hangul_capable) return NULL;
 
+    hm_recog_info en, ko;
     if (l->hangul_mode) {
-        if (!l->ic->L || !l->ic->L->composes_hangul) return NULL; /* ReqMode8 */
-        if (!l->latin_out || !*l->latin_out) return NULL;
-        const bool english_valid = hm_wordset_has(l->english, l->latin_out);
-        const bool hangul_valid = hangul_valid_for(l, l->word ? l->word : "");
+        const char *latin = l->latin_out ? l->latin_out : "";
+        if (!*latin) return NULL;
+        const bool english_valid = hm_recog_latin(l, latin, &en);
+        const bool hangul_valid = hm_recog_korean(l, l->word ? l->word : "", &ko);
         if (!english_valid || hangul_valid) return NULL;
         l->judged = HUNMIN_LANGUAGE_LATIN;
         return l->latin_out;
@@ -616,8 +627,8 @@ static const char *judge_boundary(hunmin_buffered_preedit *l, size_t keys) {
     /* MODES-symmetric-rule symmetric line (SPEC-MODES ReqMode8). */
     const char *reading = l->hangul_out;
     if (!reading || !*reading) return NULL;
-    const bool english_valid = hm_wordset_has(l->english, l->word ? l->word : "");
-    const bool hangul_valid = hangul_valid_for(l, reading);
+    const bool english_valid = hm_recog_latin(l, l->word ? l->word : "", &en);
+    const bool hangul_valid = hm_recog_korean(l, reading, &ko);
     if (english_valid || !hangul_valid) return NULL;
     l->judged = HUNMIN_LANGUAGE_HANGUL;
     return reading;
@@ -655,7 +666,7 @@ static const char *boundary(hunmin_buffered_preedit *l, bool judge) {
     l->judge_verdict = -1;
     l->judge_shown = 0;
     if (l->commit_policy == HUNMIN_COMMIT_PER_SYLLABLE) {
-        hm_cand_on_boundary(l, flushed, true);
+        hm_cand_on_boundary(l, flushed, l->hangul_mode);
         return set_commit(l, flushed);
     }
     word_append(l, flushed);
@@ -664,7 +675,7 @@ static const char *boundary(hunmin_buffered_preedit *l, bool judge) {
      * and ReqMode10 forbids reassembling them, so the judgement has nothing to judge. */
     const char *judged = judge ? judge_boundary(l, keys) : NULL;
     if (judged) {
-        hm_cand_on_boundary(l, "", false);
+        hm_cand_on_boundary(l, "", l->hangul_mode);
         word_clear(l);
         return set_commit(l, judged);
     }
@@ -673,7 +684,7 @@ static const char *boundary(hunmin_buffered_preedit *l, bool judge) {
      * word into two commits for no bound gained. The cap exists for the preedit a
      * frontend keeps re-rendering key by key (word_flush_half). */
     const char *out = set_commit(l, l->word ? l->word : "");
-    hm_cand_on_boundary(l, "", true);
+    hm_cand_on_boundary(l, "", l->hangul_mode);
     word_clear(l);
     return out;
 }
@@ -1264,7 +1275,8 @@ hunmin_key_action hunmin_buffered_preedit_classify(const hunmin_buffered_preedit
     }
     /* FE24 (#456): the configured FE24 selection key while an FE24 list is
      * current and open and no Hanja session is suspended. */
-    if (hm_cand_select_binding(l, ev)) return HUNMIN_KEY_CANDIDATE_SELECT;
+    if (hunmin_buffered_preedit_candidate_select_target(l, ev, NULL) != -1)
+        return HUNMIN_KEY_CANDIDATE_SELECT;
     /* Then the frontend's open list: while it is open, these keys are the
      * list's. A different key closes nothing here -- the frontend closes the
      * window and re-classifies, which is its presentation decision. */
@@ -1327,7 +1339,7 @@ int hunmin_buffered_preedit_special_peek(const hunmin_buffered_preedit *l, const
         if (l->special_host.supports && !l->special_host.supports(l->special_host.user, (hunmin_special_function)fn)) return -1;
         /* B3 key-surface gate (DESIGN-CORE.md#b3-autoswitch-data-gate-and-default):
          * autoswitch chord cannot move state when modes data is absent. */
-        if (fn == HUNMIN_SPECIAL_AUTOSWITCH && hm_modes_data_present(l->ctx) != 1) return -1;
+        if (fn == HUNMIN_SPECIAL_AUTOSWITCH && hm_autoswitch_data_status(l->ctx) != 0) return -1;
         return fn;
     }
     return 0;

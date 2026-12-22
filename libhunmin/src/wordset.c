@@ -30,7 +30,18 @@ typedef struct hm_wordset {
     size_t cap; /* power of two, 0 before the first word */
     size_t n;
     int loaded; /* 0 untried, 1 loaded, -1 absent (candidate_tables.c) */
+    const struct hm_wordset *parent; /* shared shipped dictionary, checked by has */
+    char **list; /* forms for prefix scan/completion; sorted for shipped lists */
+    size_t nlist, listcap;
+    int list_sorted;
+    int user_overlay; /* layer-local entries came from the user dictionary */
 } hm_wordset;
+
+static int word_cmp(const void *A, const void *B) {
+    const char *a = *(char *const *)A;
+    const char *b = *(char *const *)B;
+    return strcmp(a, b);
+}
 
 /* FNV-1a over the ASCII-lowercased bytes. Non-ASCII bytes pass through
  * unchanged: the shipped list is ASCII after generation, and a user word with
@@ -76,10 +87,24 @@ int hm_wordset_add(hm_wordset *w, const char *word) {
     }
     w->slot[i] = h;
     w->n++;
+    if (w->nlist == w->listcap) {
+        size_t nc = w->listcap ? w->listcap * 2 : 256;
+        char **nl = realloc(w->list, nc * sizeof *nl);
+        if (nl) { w->list = nl; w->listcap = nc; }
+    }
+    if (w->nlist < w->listcap) {
+        size_t len = strlen(word);
+        char *cp = malloc(len + 1);
+        if (cp) {
+            memcpy(cp, word, len + 1);
+            w->list[w->nlist++] = cp;
+            w->list_sorted = 0;
+        }
+    }
     return 1;
 }
 
-int hm_wordset_has(const hm_wordset *w, const char *word) {
+static int has_self(const hm_wordset *w, const char *word) {
     if (!w || !word || !*word || !w->cap) return 0;
     uint64_t h = hash_word(word);
     size_t i = (size_t)h & (w->cap - 1);
@@ -90,17 +115,41 @@ int hm_wordset_has(const hm_wordset *w, const char *word) {
     return 0;
 }
 
+int hm_wordset_has_local(const hm_wordset *w, const char *word) {
+    return has_self(w, word);
+}
+
+int hm_wordset_has(const hm_wordset *w, const char *word) {
+    if (has_self(w, word)) return 1;
+    return w && w->parent ? hm_wordset_has(w->parent, word) : 0;
+}
+
 hm_wordset *hm_wordset_new(void) {
     return calloc(1, sizeof(hm_wordset));
 }
 
 void hm_wordset_free(hm_wordset *w) {
     if (!w) return;
+    for (size_t i = 0; i < w->nlist; i++) free(w->list[i]);
+    free(w->list);
     free(w->slot);
     free(w);
 }
 
-int hm_wordset_ready(const hm_wordset *w) { return w && w->loaded == 1; }
+int hm_wordset_ready(const hm_wordset *w) {
+    if (!w) return 0;
+    if (w->loaded == 1) return 1;
+    return w->parent && hm_wordset_ready(w->parent);
+}
+
+const char *const *hm_wordset_sorted(const hm_wordset *w, size_t *n) {
+    if (n) *n = 0;
+    if (!w) return NULL;
+    if (n) *n = w->nlist;
+    return (const char *const *)w->list;
+}
+
+int hm_wordset_is_user_overlay(const hm_wordset *w) { return w && w->user_overlay; }
 
 /* ------------------------------------------------------- the shipped list */
 
@@ -210,6 +259,10 @@ int hm_wordset_load_json(hm_wordset *w, const char *path) {
         fprintf(stderr, "warn: %s: %zu elements are outside the schema (the first %d are "
                         "named above)\n", path, bad, WORD_WARN_CAP);
     cJSON_Delete(root);
+    if (w->nlist > 1) {
+        qsort(w->list, w->nlist, sizeof *w->list, word_cmp);
+        w->list_sorted = 1;
+    }
     w->loaded = 1;
     return 1;
 }
@@ -222,8 +275,7 @@ int hm_wordset_load_json(hm_wordset *w, const char *path) {
  * an installed-but-broken dictionary would silently read as "no english words"
  * (the confident-zero rule). No dir holding one is -1, the state B3 makes
  * normal (docs/SPEC-MODES.md ReqMode8, issue #167). */
-int hm_wordset_load_shipped(hm_wordset *w, const hunmin_ctx *ctx) {
-    if (!w) return 0;
+static int wordset_load_shipped_uncached(hm_wordset *w, const hunmin_ctx *ctx) {
     const char *const *dirs = NULL;
     int n = hm_data_dirs(ctx, &dirs);
     for (int d = 0; d < n; d++) {
@@ -231,6 +283,40 @@ int hm_wordset_load_shipped(hm_wordset *w, const hunmin_ctx *ctx) {
         snprintf(path, sizeof path, "%s/modes/en-US.json", dirs[d]);
         int rc = hm_wordset_load_json(w, path);
         if (rc != -1) return rc;
+    }
+    w->loaded = -1;
+    return -1;
+}
+
+hm_wordset *hm_wordset_shared(hunmin_ctx *ctx) {
+    if (!ctx) return NULL;
+    if (ctx->english_shared_tried) return ctx->english_shared;
+    ctx->english_shared_tried = 1;
+    hm_wordset *w = hm_wordset_new();
+    if (!w) return NULL;
+    int rc = wordset_load_shipped_uncached(w, ctx);
+    if (rc == 1) ctx->english_shared = w;
+    else hm_wordset_free(w);
+    return ctx->english_shared;
+}
+
+int hm_wordset_load_shipped(hm_wordset *w, const hunmin_ctx *ctx) {
+    if (!w) return 0;
+    hm_wordset *shared = hm_wordset_shared((hunmin_ctx *)ctx);
+    if (shared) {
+        w->parent = shared;
+        w->loaded = 1;
+        w->user_overlay = 1;
+        return 1;
+    }
+    /* Distinguish absent from malformed exactly as the old search did. */
+    const char *const *dirs = NULL;
+    int n = hm_data_dirs(ctx, &dirs);
+    for (int d = 0; d < n; d++) {
+        char path[4608];
+        snprintf(path, sizeof path, "%s/modes/en-US.json", dirs[d]);
+        FILE *f = fopen(path, "rb");
+        if (f) { fclose(f); w->loaded = 0; return 0; }
     }
     w->loaded = -1;
     return -1;
@@ -294,29 +380,105 @@ int hm_modes_data_present(hunmin_ctx *ctx) {
 
 /* One word per line, `#` starts a comment, blank lines ignored, a UTF-8 BOM on
  * the first line dropped (a person's editor writes one). */
+static int user_word_shape(const char *s) {
+    if (!s || !*s) return 0;
+    const unsigned char *p = (const unsigned char *)s;
+    int ascii = 1;
+    for (const unsigned char *q = p; *q; q++) if (*q >= 0x80) { ascii = 0; break; }
+    if (!ascii) {
+        /* Hangul syllables only (NFC). */
+        const unsigned char *q = p;
+        while (*q) {
+            if (*q < 0xe0) return 0;
+            size_t n = (*q & 0xf0) == 0xe0 ? 3 : 0;
+            if (!n || !q[1] || !q[2]) return 0;
+            uint32_t cp = ((uint32_t)(q[0] & 0x0f) << 12) |
+                          ((uint32_t)(q[1] & 0x3f) << 6) |
+                          (uint32_t)(q[2] & 0x3f);
+            if (cp < 0xac00 || cp > 0xd7a3) return 0;
+            q += 3;
+        }
+        return 1;
+    }
+    /* Latin word shape or command/symbol-prefixed command shape. */
+    const char *q = s;
+    if (*q == '/') q++;
+    if (!((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z'))) return 0;
+    int has_alpha = 0;
+    for (; *q; q++) {
+        unsigned char c = (unsigned char)*q;
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) { has_alpha = 1; continue; }
+        if ((c >= '0' && c <= '9') || c == '.' || c == '_' || c == '+' || c == '-' || c == '\'') continue;
+        return 0;
+    }
+    return has_alpha;
+}
+
 int hm_wordset_load_words(hm_wordset *w, const char *path) {
     if (!w) return 0;
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
-    char line[256];
-    bool first = true;
-    while (fgets(line, sizeof line, f)) {
-        char *s = line;
-        if (first) {
-            first = false;
-            if ((unsigned char)s[0] == 0xEF && (unsigned char)s[1] == 0xBB &&
-                (unsigned char)s[2] == 0xBF)
-                s += 3;
-        }
-        char *hash = strchr(s, '#');
-        if (hash) *hash = '\0';
-        size_t n = strlen(s);
-        while (n && (s[n - 1] == '\n' || s[n - 1] == '\r' || s[n - 1] == ' ' ||
-                     s[n - 1] == '\t'))
-            s[--n] = '\0';
-        while (*s == ' ' || *s == '\t') s++;
-        if (*s) hm_wordset_add(w, s);
-    }
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return 0; }
+    long fsz = ftell(f);
+    if (fsz < 0) { fclose(f); return 0; }
+    rewind(f);
+    /* Schema caps (§2.4): file <= 1 MiB, line <= 256 bytes, <= 20,000 entries;
+     * exceeding file/entry cap fails closed with no words loaded. */
+    if (fsz > 1048576) { fclose(f); return 0; }
+    char *buf = malloc((size_t)fsz + 1);
+    if (!buf) { fclose(f); return 0; }
+    size_t got = fread(buf, 1, (size_t)fsz, f);
     fclose(f);
+    buf[got] = 0;
+    char *add_list[20001];
+    size_t nadd = 0, bad = 0, line_no = 0;
+    char *p = buf;
+    if ((unsigned char)p[0] == 0xEF && (unsigned char)p[1] == 0xBB &&
+        (unsigned char)p[2] == 0xBF)
+        p += 3;
+    while (*p) {
+        char *line = p;
+        char *nl = strchr(p, '\n');
+        if (nl) { *nl = 0; p = nl + 1; } else { p += strlen(p); }
+        line_no++;
+        size_t ll = strlen(line);
+        while (ll && (line[ll - 1] == '\n' || line[ll - 1] == '\r')) line[--ll] = 0;
+        if (ll > 256) { bad++; continue; }
+        while (ll && (line[ll - 1] == ' ' || line[ll - 1] == '\t'))
+            line[--ll] = 0;
+        char *hash = strchr(line, '#');
+        if (hash) *hash = 0;
+        ll = strlen(line);
+        while (ll && (line[ll - 1] == ' ' || line[ll - 1] == '\t')) line[--ll] = 0;
+        while (*line == ' ' || *line == '\t') line++;
+        if (!*line) continue;
+        if (!user_word_shape(line)) {
+            if (bad++ < 8)
+                fprintf(stderr, "warn: %s:%zu: user word outside declared shapes -- skipped\n",
+                        path, line_no);
+            continue;
+        }
+        if (nadd >= 20000) {
+            fprintf(stderr, "warn: %s: user dictionary exceeds 20000 entries -- no user words loaded\n",
+                    path);
+            free(buf);
+            return 0;
+        }
+        size_t n = strlen(line);
+        char *cp = malloc(n + 1);
+        if (!cp) { free(buf); return 0; }
+        memcpy(cp, line, n + 1);
+        add_list[nadd++] = cp;
+    }
+    free(buf);
+    w->user_overlay = 1;
+    for (size_t i = 0; i < nadd; i++) {
+        hm_wordset_add(w, add_list[i]);
+        free(add_list[i]);
+    }
+    if (w->nlist > 1 && !w->list_sorted) {
+        qsort(w->list, w->nlist, sizeof *w->list, word_cmp);
+        w->list_sorted = 1;
+    }
     return 1;
 }

@@ -1,0 +1,231 @@
+{
+ "schema": "hunmin.candidate-recognize-rules/1",
+ "version": 1,
+ "latin": {
+  "word_shape": "[a-z]+(?:['-][a-z]+)*",
+  "word_min_len": 1,
+  "word_max_len": 48,
+  "command_shape": "[a-z][a-z0-9._+-]*",
+  "command_min_len": 1,
+  "command_max_len": 48,
+  "symbol_prefixes": [
+   "/"
+  ],
+  "symbol_suffix_min_len": 2,
+  "symbol_suffix_max_len": 48,
+  "symbol_suffix_classes": [
+   "command",
+   "dictionary",
+   "user"
+  ],
+  "compound_min_part_len": 3,
+  "compound_max_parts": 3,
+  "compound_max_len": 32,
+  "compound_prefix_splits": 4,
+  "compound_prefix_candidates": 8,
+  "edit_alphabet": "abcdefghijklmnopqrstuvwxyz",
+  "latin_adjacency": {
+   "q": [
+    "a",
+    "s",
+    "w"
+   ],
+   "w": [
+    "a",
+    "d",
+    "e",
+    "q",
+    "s"
+   ],
+   "e": [
+    "d",
+    "f",
+    "r",
+    "s",
+    "w"
+   ],
+   "r": [
+    "d",
+    "e",
+    "f",
+    "g",
+    "t"
+   ],
+   "t": [
+    "f",
+    "g",
+    "h",
+    "r",
+    "y"
+   ],
+   "y": [
+    "g",
+    "h",
+    "j",
+    "t",
+    "u"
+   ],
+   "u": [
+    "h",
+    "i",
+    "j",
+    "k",
+    "y"
+   ],
+   "i": [
+    "j",
+    "k",
+    "l",
+    "o",
+    "u"
+   ],
+   "o": [
+    "i",
+    "k",
+    "l",
+    "p"
+   ],
+   "p": [
+    "l",
+    "o"
+   ],
+   "a": [
+    "q",
+    "s",
+    "w",
+    "z"
+   ],
+   "s": [
+    "a",
+    "d",
+    "e",
+    "q",
+    "w",
+    "x",
+    "z"
+   ],
+   "d": [
+    "c",
+    "e",
+    "f",
+    "r",
+    "s",
+    "w",
+    "x"
+   ],
+   "f": [
+    "c",
+    "d",
+    "e",
+    "g",
+    "r",
+    "t",
+    "v"
+   ],
+   "g": [
+    "b",
+    "f",
+    "h",
+    "r",
+    "t",
+    "v",
+    "y"
+   ],
+   "h": [
+    "b",
+    "g",
+    "j",
+    "n",
+    "t",
+    "u",
+    "y"
+   ],
+   "j": [
+    "h",
+    "i",
+    "k",
+    "m",
+    "n",
+    "u",
+    "y"
+   ],
+   "k": [
+    "i",
+    "j",
+    "l",
+    "m",
+    "o",
+    "u"
+   ],
+   "l": [
+    "i",
+    "k",
+    "o",
+    "p"
+   ],
+   "z": [
+    "a",
+    "s",
+    "x"
+   ],
+   "x": [
+    "c",
+    "d",
+    "s",
+    "z"
+   ],
+   "c": [
+    "d",
+    "f",
+    "v",
+    "x"
+   ],
+   "v": [
+    "b",
+    "c",
+    "f",
+    "g"
+   ],
+   "b": [
+    "g",
+    "h",
+    "n",
+    "v"
+   ],
+   "n": [
+    "b",
+    "h",
+    "j",
+    "m"
+   ],
+   "m": [
+    "j",
+    "k",
+    "n"
+   ]
+  },
+  "edit_max_edits": 1,
+  "prefix_scan_cap": 64,
+  "prefix_top_m": 32,
+  "correction_pool_cap": 128
+ },
+ "korean": {
+  "max_ending_len": 6,
+  "max_attachments": 2,
+  "min_stem_len": 1,
+  "max_word_len": 32,
+  "conditions": [
+   "any",
+   "final_consonant_present",
+   "final_consonant_absent",
+   "final_consonant_present_not_rieul",
+   "final_consonant_absent_or_rieul"
+  ]
+ },
+ "user_dictionary": {
+  "max_line_bytes": 256,
+  "max_file_bytes": 1048576,
+  "max_entries": 20000,
+  "prefix_scan_cap": 64
+ }
+}

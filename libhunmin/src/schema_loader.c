@@ -789,6 +789,8 @@ void hm_data_free(hunmin_ctx *ctx) {
     if (!ctx) return;
     hm_cand_data_free(ctx->cand);
     ctx->cand = NULL;
+    hm_wordset_free(ctx->english_shared);
+    ctx->english_shared = NULL;
     for (int i = 0; i < ncomps; i++) free(comps[i].items);
     ncomps = 0;
     for (int i = 0; ctx->layouts && i < ctx->n; i++) {

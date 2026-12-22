@@ -1504,7 +1504,7 @@ TEST_F(StagedCandidateTest, OtherMalformedDataFailClosed) {
     std::ifstream in(rk, std::ios::binary);
     std::string rk_orig((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     in.close();
-    replace_in_file(rk, "hunmin.candidate-ranking/1", "hunmin.candidate-ranking/999");
+    replace_in_file(rk, "hunmin.candidate-ranking/2", "hunmin.candidate-ranking/999");
     reopen_ctx();
     hunmin_buffered_preedit *l = make_layer("dubeolsik", 1);
     EXPECT_EQ(hunmin_buffered_preedit_candidate_prepare(l), 0);
@@ -1522,7 +1522,7 @@ TEST_F(StagedCandidateTest, OtherMalformedDataFailClosed) {
     { std::ofstream out(ep, std::ios::binary | std::ios::trunc); out << ep_orig; }
 
     const auto kp = root_ / "candidate" / "keys-dubeolsik.bin";
-    replace_in_file(kp, "HMKEY001", "HMKEY999");
+    replace_in_file(kp, "HMKEY002", "HMKEY999");
     reopen_ctx();
     l = make_layer("dubeolsik", 1);
     EXPECT_EQ(hunmin_buffered_preedit_candidate_prepare(l), 0);
@@ -1575,5 +1575,235 @@ TEST_F(StagedCandidateTest, ContextPrepareLoadsAllTablesBeforeRefresh) {
     EXPECT_EQ(hunmin_ctx_candidate_prepare(ctx_, "onscreen", "dubeolsik"), 1);
     hunmin_buffered_preedit_free(l);
 }
+
+/* ------------------------------------------------ #482 cross-script model */
+struct LayerPair {
+    hunmin_ctx *ctx = nullptr;
+    hunmin_buffered_preedit *l = nullptr;
+    LayerPair() {
+        const char *dir = kRepoData;
+        ctx = hunmin_ctx_new(&dir, 1);
+        if (ctx) l = hunmin_buffered_preedit_new(ctx, "dubeolsik", "us-qwerty",
+                                                 HUNMIN_COMMIT_AT_BOUNDARY);
+        if (l) {
+            hunmin_buffered_preedit_set_option(l, "candidate_surface", 1);
+            hunmin_buffered_preedit_set_option(l, "autoswitch", 1);
+        }
+    }
+    ~LayerPair() {
+        if (l) hunmin_buffered_preedit_free(l);
+        if (ctx) hunmin_ctx_free(ctx);
+    }
+    std::string type(const char *s) {
+        std::string commits;
+        for (; *s; s++) {
+            hunmin_key_result out{};
+            hunmin_buffered_preedit_process_key(l, (unsigned char)*s, 0, &out);
+            if (out.commit && *out.commit) commits += out.commit;
+        }
+        return commits;
+    }
+    int find(const char *text) {
+        int n = hunmin_buffered_preedit_candidate_count(l);
+        for (int i = 0; i < n; i++)
+            if (strcmp(hunmin_buffered_preedit_candidate_text(l, i), text) == 0) return i;
+        return -1;
+    }
+    int find_pre(const char *text) {
+        int n = hunmin_buffered_preedit_candidate_count(l);
+        for (int i = 0; i < n; i++)
+            if (pre(hunmin_buffered_preedit_candidate_text(l, i)) == text) return i;
+        return -1;
+    }
+    void to_latin() {
+        hunmin_key_result out{};
+        hunmin_buffered_preedit_toggle_language(l, &out);
+    }
+};
+
+TEST(AutoswitchCandidateTest, LatinLayerCompletionTypoCommandCompound) {
+    LayerPair p;
+    ASSERT_NE(p.l, nullptr);
+    p.to_latin();
+    ASSERT_EQ(HUNMIN_LANGUAGE_LATIN, hunmin_buffered_preedit_language(p.l));
+    p.type("helo");
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(p.l), 0);
+    int i = p.find("hello");
+    ASSERT_NE(i, -1);
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_language(p.l, i)), "latin");
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_source_kind(p.l, i)), "dictionary");
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_kind(p.l, i)), "correction");
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_cause(p.l, i)), "omission");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_first_error(p.l, i), 3);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(p.l), 4);
+    hunmin_key_result out{};
+    ASSERT_EQ(hunmin_buffered_preedit_candidate_choose(p.l, i, &out), 1);
+    EXPECT_STREQ(out.commit, "hello");
+    EXPECT_EQ(hunmin_buffered_preedit_take_judgement(p.l), -1);
+
+    hunmin_buffered_preedit_reset(p.l);
+    p.type("/qu");
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(p.l), 0);
+    i = p.find("/quit");
+    ASSERT_NE(i, -1);
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_source_kind(p.l, i)), "command");
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_kind(p.l, i)), "completion");
+
+    hunmin_buffered_preedit_reset(p.l);
+    p.type("/qiot");
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(p.l), 0);
+    i = p.find("/quit");
+    ASSERT_NE(i, -1);
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_kind(p.l, i)), "correction");
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_cause(p.l, i)), "transposition");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_first_error(p.l, i), 2);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(p.l), 5);
+
+    hunmin_buffered_preedit_reset(p.l);
+    p.type("opencod");
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(p.l), 0);
+    i = p.find("opencode");
+    ASSERT_NE(i, -1);
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_source_kind(p.l, i)), "compound");
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_kind(p.l, i)), "completion");
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(p.l, "candidate_show_exact", 1));
+    hunmin_buffered_preedit_reset(p.l);
+    p.type("hello");
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(p.l), 0);
+    i = p.find("hello");
+    ASSERT_NE(i, -1);
+    EXPECT_TRUE(hunmin_buffered_preedit_candidate_guard(p.l, i) &
+                HUNMIN_CANDIDATE_GUARD_DIST0_FIRST_ENTRY);
+    EXPECT_GE(hunmin_buffered_preedit_candidate_shown_count(p.l), 1);
+}
+
+TEST(AutoswitchCandidateTest, LatinLayerOppositeKoreanAndModeSwitch) {
+    LayerPair p;
+    ASSERT_NE(p.l, nullptr);
+    p.to_latin();
+    p.type("dkssud");
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(p.l), 0);
+    int i = p.find_pre("안녕");
+    ASSERT_NE(i, -1);
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_language(p.l, i)), "hangul");
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_source_kind(p.l, i)), "lexicon");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_opposite(p.l, i), 1);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_guard(p.l, i) &
+              HUNMIN_CANDIDATE_GUARD_DIST0_FIRST_ENTRY, 0u);
+    hunmin_key_result out{};
+    ASSERT_EQ(hunmin_buffered_preedit_candidate_choose(p.l, i, &out), 1);
+    EXPECT_EQ(pre(out.commit), "안녕");
+    EXPECT_EQ(hunmin_buffered_preedit_take_judgement(p.l), HUNMIN_LANGUAGE_HANGUL);
+    EXPECT_EQ(hunmin_buffered_preedit_take_judgement(p.l), -1);
+}
+
+TEST(AutoswitchCandidateTest, HangulLayerOppositeLatinAndChoice) {
+    LayerPair p;
+    ASSERT_NE(p.l, nullptr);
+    p.type("hello");
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(p.l), 0);
+    int i = p.find("hello");
+    ASSERT_NE(i, -1);
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_language(p.l, i)), "latin");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_opposite(p.l, i), 1);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_guard(p.l, i) &
+              HUNMIN_CANDIDATE_GUARD_DIST0_FIRST_ENTRY, 0u);
+    hunmin_key_result out{};
+    ASSERT_EQ(hunmin_buffered_preedit_candidate_choose(p.l, i, &out), 1);
+    EXPECT_STREQ(out.commit, "hello");
+    EXPECT_EQ(hunmin_buffered_preedit_take_judgement(p.l), HUNMIN_LANGUAGE_LATIN);
+    /* OFF: Latin layer returns no candidates and no key count */
+    hunmin_buffered_preedit_reset(p.l);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(p.l, "autoswitch", 0));
+    p.to_latin();
+    p.type("hello");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_refresh(p.l), 0);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(p.l), 0);
+}
+
+TEST(AutoswitchCandidateTest, ShownMappingConfidenceAndSelectTarget) {
+    LayerPair p;
+    ASSERT_NE(p.l, nullptr);
+    p.to_latin();
+    p.type("helo");
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(p.l), 0);
+    int shown = hunmin_buffered_preedit_candidate_shown_count(p.l);
+    ASSERT_GE(shown, 2);
+    EXPECT_LE(shown, 2);
+    for (int r = 0; r < shown; r++) {
+        int ei = hunmin_buffered_preedit_candidate_shown_index(p.l, r);
+        EXPECT_GE(ei, 0);
+        double conf = hunmin_buffered_preedit_candidate_confidence(p.l, ei);
+        EXPECT_TRUE(std::isfinite(conf));
+        EXPECT_GE(conf, 0.0);
+        EXPECT_LE(conf, 100.0);
+        hunmin_key_event ev{};
+        ev.id = HUNMIN_KEY_TEXT;
+        ev.candidates_open = 1;
+        ev.base = (uint32_t)('1' + r);
+        int sr = -9;
+        int target = hunmin_buffered_preedit_candidate_select_target(p.l, &ev, &sr);
+        EXPECT_EQ(target, ei);
+        EXPECT_EQ(sr, r);
+    }
+    hunmin_key_event ev{};
+    ev.id = HUNMIN_KEY_TEXT;
+    ev.candidates_open = 1;
+    ev.base = '3';
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_select_target(p.l, &ev, nullptr), -1);
+    ev.base = '1';
+    ev.candidates_open = 0;
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_select_target(p.l, &ev, nullptr), -1);
+    ev.candidates_open = 1;
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(p.l, "candidate_select_key", '1'));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(p.l), 0);
+    int sr = -9;
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_select_target(p.l, &ev, &sr),
+              HUNMIN_CANDIDATE_SELECT_CURSOR);
+    EXPECT_EQ(sr, -1);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(p.l, "candidate_select_key", 0));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(p.l), 0);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(p.l, "candidate_shown_max", 1));
+    ASSERT_EQ(hunmin_buffered_preedit_candidate_shown_count(p.l), 1);
+    int only = hunmin_buffered_preedit_candidate_shown_index(p.l, 0);
+    EXPECT_NEAR(hunmin_buffered_preedit_candidate_confidence(p.l, only), 100.0, 1e-9);
+    EXPECT_TRUE(std::isnan(hunmin_buffered_preedit_candidate_confidence(p.l, 99)));
+}
+
+TEST(AutoswitchCandidateTest, ChooseFailureClearsPendingJudgement) {
+    LayerPair p;
+    ASSERT_NE(p.l, nullptr);
+    p.to_latin();
+    p.type("dkssud");
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(p.l), 0);
+    int i = p.find_pre("안녕");
+    ASSERT_NE(i, -1);
+    hunmin_key_result out{};
+    ASSERT_EQ(hunmin_buffered_preedit_candidate_choose(p.l, i, &out), 1);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_choose(p.l, 99, &out), 0);
+    EXPECT_EQ(hunmin_buffered_preedit_take_judgement(p.l), -1);
+}
+
+TEST(AutoswitchCandidateTest, LatinSymbolPrefixDelimiters) {
+    LayerPair p;
+    ASSERT_NE(p.l, nullptr);
+    p.to_latin();
+    EXPECT_EQ(p.type("/quit"), "");
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(p.l), 0);
+    EXPECT_NE(p.find("/quit"), -1);
+    hunmin_key_result out{};
+    hunmin_buffered_preedit_process_key(p.l, ' ', 0, &out);
+    EXPECT_STREQ(out.commit, "/quit");
+
+    hunmin_buffered_preedit_reset(p.l);
+    EXPECT_EQ(p.type("hello."), "hello.");
+    hunmin_buffered_preedit_reset(p.l);
+    EXPECT_EQ(p.type("/quit."), "/quit.");
+    hunmin_buffered_preedit_reset(p.l);
+    EXPECT_EQ(p.type("hello/"), "hello/");
+    hunmin_buffered_preedit_reset(p.l);
+    EXPECT_EQ(p.type("/xyzzy"), "");
+}
+
 
 } // namespace

@@ -504,6 +504,15 @@ CANDIDATE_BOUNDS = ("candidate_max_word_keys", "candidate_max_variants",
                     "extra_key_cost")
 CANDIDATE_US_BASE = "`1234567890-=[]\\;',./"
 CANDIDATE_US_SHIFT = "~!@#$%^&*()_+{}|:\"<>?"
+MACHINE_PATH_RE = re.compile(
+    r"(?<![A-Za-z])[A-Za-z]:[\\/]|/Users/|/home/|\\\\[A-Za-z0-9._-]+\\")
+RECOGNIZE_CONDITIONS = [
+    "any", "final_consonant_present", "final_consonant_absent",
+    "final_consonant_present_not_rieul", "final_consonant_absent_or_rieul",
+]
+
+def _machine_path_hits(text):
+    return MACHINE_PATH_RE.findall(text)
 
 
 def _cand_layouts(data: Path):
@@ -584,6 +593,56 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):
     ver = meta.get("verification")
     if not isinstance(ver, dict) or ver.get("replay_verified") is not True:
         vfile.err("meta.json: verification.replay_verified must be true (builder replay gate)")
+    raw_meta = (directory / "meta.json").read_text(encoding="utf-8")
+    if _machine_path_hits(raw_meta):
+        vfile.err("meta.json: machine-local path in provenance (logical source ids only)")
+    lic_path = directory / "LICENSE.md"
+    if not lic_path.is_file():
+        vfile.err("candidate/LICENSE.md: missing")
+    else:
+        lic_text = lic_path.read_text(encoding="utf-8")
+        if not lic_text.strip() or "## Source" not in lic_text or "## Terms" not in lic_text:
+            vfile.err("candidate/LICENSE.md: missing source/terms sections")
+        if "attribution" not in lic_text.lower():
+            vfile.err("candidate/LICENSE.md: missing attribution terms")
+        if _machine_path_hits(lic_text):
+            vfile.err("candidate/LICENSE.md: machine-local path in provenance")
+    src = meta.get("source")
+    if not isinstance(src, dict):
+        vfile.err("meta.json: source must be an object")
+    else:
+        if src.get("public_data_only") is not True:
+            vfile.err("meta.json: source.public_data_only must be true")
+        if src.get("personal_text_read") is not False:
+            vfile.err("meta.json: source.personal_text_read must be false")
+        inputs = src.get("inputs")
+        if not isinstance(inputs, list) or not inputs:
+            vfile.err("meta.json: source.inputs must be a non-empty list")
+        else:
+            for i, inp in enumerate(inputs):
+                if not isinstance(inp, dict):
+                    vfile.err(f"meta.json: source.inputs[{i}] must be an object")
+                    continue
+                loc = inp.get("source")
+                if not isinstance(loc, str) or not loc.strip():
+                    vfile.err(f"meta.json: source.inputs[{i}] needs logical source id")
+                elif _machine_path_hits(loc):
+                    vfile.err(f"meta.json: source.inputs[{i}] source is a machine path")
+                sha = inp.get("sha256")
+                if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
+                    vfile.err(f"meta.json: source.inputs[{i}] needs 64-hex sha256")
+    lic_obj = meta.get("licence")
+    if not isinstance(lic_obj, dict):
+        vfile.err("meta.json: licence must be an object")
+    else:
+        if lic_obj.get("redistributable") is not True:
+            vfile.err("meta.json: licence.redistributable must be true")
+        if not isinstance(lic_obj.get("terms"), str) or not lic_obj["terms"].strip():
+            vfile.err("meta.json: licence.terms must be non-empty")
+        if not isinstance(lic_obj.get("gate"), str) or not lic_obj["gate"].strip():
+            vfile.err("meta.json: licence.gate must be non-empty")
+    if not isinstance(meta.get("does_not_represent"), list) or not meta["does_not_represent"]:
+        vfile.err("meta.json: does_not_represent must be a non-empty list")
 
     # ---- lexicon.bin ----
     vfile.data = "candidate/lexicon.bin"
@@ -694,7 +753,7 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):
     profiles = {}
     try:
         rk = json.loads((directory / "ranking.json").read_text(encoding="utf-8"))
-        if not isinstance(rk, dict) or rk.get("schema") != "hunmin.candidate-ranking/1":
+        if not isinstance(rk, dict) or rk.get("schema") != "hunmin.candidate-ranking/2":
             raise ValueError("bad schema")
         profs = rk.get("profiles")
         if not isinstance(profs, list) or not profs:
@@ -703,15 +762,39 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):
             if not isinstance(p, dict):
                 raise ValueError(f"profile[{i}] must be object")
             surf = p.get("surface"); lay = p.get("layout"); kind = p.get("kind")
+            script = p.get("script", "hangul")
             if surf not in ("physical", "onscreen"):
                 raise ValueError(f"profile[{i}] bad surface {surf!r}")
             if kind not in ("completion", "correction"):
                 raise ValueError(f"profile[{i}] bad kind {kind!r}")
-            if lay not in layouts:
-                vfile.err(f"profile[{i}] layout {lay!r} does not exist in data/layouts")
-            key = (surf, lay, kind)
+            if script not in ("hangul", "latin"):
+                raise ValueError(f"profile[{i}] bad script {script!r}")
+            if script == "hangul":
+                if lay not in layouts:
+                    vfile.err(f"profile[{i}] layout {lay!r} does not exist in data/layouts")
+                key = (surf, lay, kind)
+            else:
+                if lay is not None and lay != "":
+                    raise ValueError(f"profile[{i}] Latin profile must be layout-independent")
+                key = (surf, "latin", kind)
             if key in profiles:
                 raise ValueError(f"duplicate profile {key}")
+            sw = p.get("source_weights")
+            sb = p.get("source_biases")
+            if not isinstance(sw, dict) or not sw:
+                raise ValueError(f"profile[{i}] source_weights missing")
+            for k, v in sw.items():
+                if not isinstance(v, (int, float)) or not math.isfinite(v):
+                    raise ValueError(f"profile[{i}] source_weights[{k}] not finite")
+            if not isinstance(sb, dict) or set(sb) != set(sw):
+                raise ValueError(f"profile[{i}] source_biases must match source_weights")
+            for k, v in sb.items():
+                if not isinstance(v, (int, float)) or not math.isfinite(v):
+                    raise ValueError(f"profile[{i}] source_biases[{k}] not finite")
+            for nk in ("neutral_context", "neutral_frequency"):
+                nv = p.get(nk)
+                if not isinstance(nv, (int, float)) or not math.isfinite(nv):
+                    raise ValueError(f"profile[{i}] {nk} not finite")
             w = p.get("weights")
             if not isinstance(w, dict) or set(w) != {"context", "frequency", "recent", "edit_cost"}:
                 raise ValueError(f"profile[{i}] weights keys invalid")
@@ -769,21 +852,37 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):
         lkeys = layouts[layout_id]
         try:
             kb = _read_bin(kp)
-            if len(kb) < 8 or kb[:8] != b"HMKEY001":
+            magic = kb[:8]
+            if magic not in (b"HMKEY001", b"HMKEY002"):
                 raise ValueError("bad magic")
             off = 8
             ver_k = _u32(kb, off); off += 4
-            if ver_k != 1:
-                raise ValueError(f"unsupported version {ver_k}")
+            if magic == b"HMKEY001":
+                if ver_k != 1:
+                    raise ValueError(f"unsupported version {ver_k}")
+                nbase_k = None
+            else:
+                if ver_k != 2:
+                    raise ValueError(f"unsupported version {ver_k}")
             lid_len = _u32(kb, off); off += 4
             if off + lid_len > len(kb):
                 raise ValueError("layout id truncated")
             lid = kb[off:off + lid_len].decode("utf-8"); off += lid_len
             if lid != layout_id:
                 raise ValueError(f"header layout {lid!r} != filename")
-            n, spk, ptm = struct.unpack_from("<III", kb, off); off += 12
-            if n == 0 or n > nw:
-                raise ValueError(f"bad entry count {n}")
+            if magic == b"HMKEY002":
+                n, nbase_k, spk, ptm = struct.unpack_from("<IIII", kb, off); off += 16
+                if nbase_k != nw:
+                    raise ValueError("HMKEY002 nbase does not match lexicon words")
+                max_wid = nw + nderv if 'nderv' in locals() else 5000000
+                if n == 0 or n > 500000:
+                    raise ValueError(f"bad entry count {n}")
+                if n > 10 * 1024 * 1024:
+                    raise ValueError("key index exceeds 10 MiB cap")
+            else:
+                n, spk, ptm = struct.unpack_from("<III", kb, off); off += 12
+                if n == 0 or n > nw:
+                    raise ValueError(f"bad entry count {n}")
             entries = []
             seen_words = set()
             prev_key = None
@@ -795,7 +894,10 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):
                     raise ValueError(f"entry[{i}] bad key length {kl}")
                 key = bytes(kb[off:off + kl]); off += kl
                 wid = _u32(kb, off); off += 4
-                if wid >= nw:
+                if magic == b"HMKEY002":
+                    if wid >= nw + 30000:
+                        raise ValueError(f"entry[{i}] word_id {wid} out of range")
+                elif wid >= nw:
                     raise ValueError(f"entry[{i}] word_id {wid} out of range")
                 if wid in seen_words:
                     raise ValueError(f"entry[{i}] duplicate word_id {wid}")
@@ -973,6 +1075,218 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):
         except Exception as e:
             vfile.err(f"{ep.name}: {e}")
 
+    # ---- shared recognition files (#482) ----
+    derived_words = {}
+    derived_path = directory / "derived-ko.bin"
+    vfile.data = "candidate/derived-ko.bin"
+    if not derived_path.is_file():
+        vfile.err("missing derived-ko.bin")
+    else:
+        try:
+            db = _read_bin(derived_path)
+            if len(db) < 8 or db[:8] != b"HMRDK001":
+                raise ValueError("bad magic")
+            off = 8
+            dver = _u32(db, off); off += 4
+            if dver != 1:
+                raise ValueError(f"unsupported version {dver}")
+            nbase = _u32(db, off); off += 4
+            nderv = _u32(db, off); off += 4
+            nlay = _u32(db, off); off += 4
+            if nbase != nw:
+                raise ValueError("derived nbase does not equal lexicon word count")
+            if nderv > 30000:
+                raise ValueError("derived forms exceed 30000 cap")
+            if nlay > 32:
+                raise ValueError("too many layout replay hashes")
+            lhashes = {}
+            for _ in range(nlay):
+                ll = struct.unpack_from("<H", db, off)[0]; off += 2
+                lid = db[off:off + ll].decode("utf-8"); off += ll
+                hv = struct.unpack_from("<Q", db, off)[0]; off += 8
+                lhashes[lid] = hv
+            dcap = _u32(db, off); off += 4
+            if dcap > 30000:
+                raise ValueError("derived file cap exceeds 30000")
+            prev = None
+            ids = []
+            for i in range(nderv):
+                gid = _u32(db, off); off += 4
+                tl = struct.unpack_from("<H", db, off)[0]; off += 2
+                text = db[off:off + tl].decode("utf-8"); off += tl
+                src = db[off]; off += 1
+                stem, freq = struct.unpack_from("<II", db, off); off += 8
+                if gid != nbase + i:
+                    raise ValueError(f"derived[{i}] global_id not contiguous")
+                if not re.fullmatch(r"[\uac00-\ud7a3]+", text) or unicodedata.normalize("NFC", text) != text:
+                    raise ValueError(f"derived[{i}] not NFC Hangul")
+                if prev is not None and text <= prev:
+                    raise ValueError(f"derived[{i}] not sorted/unique")
+                prev = text
+                if src != 0:
+                    raise ValueError(f"derived[{i}] unknown source tag {src}")
+                if stem >= nbase:
+                    raise ValueError(f"derived[{i}] stem_word_id out of range")
+                if freq == 0:
+                    raise ValueError(f"derived[{i}] frequency must be positive")
+                derived_words[gid] = text
+                ids.append((text, gid))
+            if off != len(db):
+                raise ValueError("trailing bytes")
+            counts_obj = meta.get("counts")
+            rc = counts_obj.get("recognition") if isinstance(counts_obj, dict) else None
+            if isinstance(rc, dict):
+                if rc.get("derived_forms") != nderv or rc.get("base_words") != nw:
+                    vfile.err("meta.json counts.recognition does not match derived-ko.bin")
+            for lid, hv in lhashes.items():
+                if lid not in layouts:
+                    vfile.err(f"derived replay hash layout {lid!r} not in data/layouts")
+        except Exception as e:
+            vfile.err(f"derived-ko.bin: {e}")
+    rules_path = directory / "recognize-rules.json"
+    vfile.data = "candidate/recognize-rules.json"
+    if not rules_path.is_file():
+        vfile.err("missing recognize-rules.json")
+    else:
+        try:
+            rl = json.loads(rules_path.read_text(encoding="utf-8"))
+            if not isinstance(rl, dict) or rl.get("schema") != "hunmin.candidate-recognize-rules/1" or rl.get("version") != 1:
+                raise ValueError("bad schema/version")
+            for grp in ("latin", "korean", "user_dictionary"):
+                if not isinstance(rl.get(grp), dict):
+                    raise ValueError(f"missing {grp} group")
+            lat = rl["latin"]
+            for bk in ("word_min_len", "word_max_len", "command_min_len", "command_max_len",
+                       "symbol_suffix_min_len", "symbol_suffix_max_len", "compound_min_part_len",
+                       "compound_max_parts", "compound_max_len", "compound_prefix_splits",
+                       "compound_prefix_candidates", "edit_max_edits", "prefix_scan_cap",
+                       "prefix_top_m", "correction_pool_cap"):
+                v = lat.get(bk)
+                if not isinstance(v, int) or isinstance(v, bool) or v < 0:
+                    raise ValueError(f"latin.{bk} must be a non-negative integer")
+            if not isinstance(lat.get("symbol_prefixes"), list) or not all(
+                    isinstance(x, str) and len(x) == 1 for x in lat["symbol_prefixes"]):
+                raise ValueError("latin.symbol_prefixes invalid")
+            if not isinstance(lat.get("symbol_suffix_classes"), list) or not lat["symbol_suffix_classes"]:
+                raise ValueError("latin.symbol_suffix_classes invalid")
+            if not isinstance(lat.get("edit_alphabet"), str) or not lat["edit_alphabet"].isascii():
+                raise ValueError("latin.edit_alphabet invalid")
+            ko = rl["korean"]
+            for bk in ("max_ending_len", "max_attachments", "min_stem_len", "max_word_len"):
+                v = ko.get(bk)
+                if not isinstance(v, int) or isinstance(v, bool) or v < 0:
+                    raise ValueError(f"korean.{bk} must be a non-negative integer")
+            conds = ko.get("conditions")
+            if conds != RECOGNIZE_CONDITIONS:
+                raise ValueError("korean.conditions not the declared vocabulary")
+            ud = rl["user_dictionary"]
+            for bk in ("max_line_bytes", "max_file_bytes", "max_entries", "prefix_scan_cap"):
+                v = ud.get(bk)
+                if not isinstance(v, int) or isinstance(v, bool) or v <= 0:
+                    raise ValueError(f"user_dictionary.{bk} must be positive integer")
+            if ud["max_line_bytes"] > 256 or ud["max_file_bytes"] > 1048576 or ud["max_entries"] > 20000:
+                raise ValueError("user_dictionary caps exceed the schema limits")
+        except Exception as e:
+            vfile.err(f"recognize-rules.json: {e}")
+
+    def _check_rec_bin(name, magic, header_fields, entry_kind):
+        fp = directory / name
+        vfile.data = f"candidate/{name}"
+        if not fp.is_file():
+            vfile.err(f"missing {name}")
+            return None
+        try:
+            rb = _read_bin(fp)
+            if len(rb) > 8 * 1024 * 1024:
+                raise ValueError("file exceeds 8 MiB recognition cap")
+            if len(rb) < 8 or rb[:8] != magic:
+                raise ValueError("bad magic")
+            off = 8
+            vals = []
+            for _ in range(header_fields):
+                vals.append(_u32(rb, off)); off += 4
+            if vals[0] != 1:
+                raise ValueError(f"unsupported version {vals[0]}")
+            return rb, off, vals
+        except Exception as e:
+            vfile.err(f"{name}: {e}")
+            return None
+
+    res = _check_rec_bin("recognize-latin.bin", b"HMLAT001", 3, "latin")
+    if res:
+        try:
+            rb, off, vals = res
+            n, cap = vals[1], vals[2]
+            if cap > 500000 or n > cap:
+                raise ValueError("entry cap exceeded")
+            prev = None
+            for i in range(n):
+                ln = struct.unpack_from("<H", rb, off)[0]; off += 2
+                if ln == 0 or off + ln + 5 > len(rb):
+                    raise ValueError(f"entry[{i}] truncated")
+                text = rb[off:off + ln].decode("ascii"); off += ln
+                count = _u32(rb, off); off += 4
+                classes = rb[off]; off += 1
+                if not re.fullmatch(r"[a-z]+(?:['-][a-z]+)*|[a-z][a-z0-9._+-]*", text):
+                    raise ValueError(f"entry[{i}] {text!r} out of Latin shape")
+                if count == 0 or classes == 0 or (classes & ~3):
+                    raise ValueError(f"entry[{i}] bad count/classes")
+                if prev is not None and text <= prev:
+                    raise ValueError(f"entry[{i}] not sorted/unique")
+                prev = text
+            if off != len(rb):
+                raise ValueError("trailing bytes")
+        except Exception as e:
+            vfile.err(f"recognize-latin.bin: {e}")
+    res = _check_rec_bin("recognize-ko.bin", b"HMRKO001", 4, "ko")
+    if res:
+        try:
+            rb, off, vals = res
+            nforms, nend, cap = vals[1], vals[2], vals[3]
+            if cap > 500000 or nforms + nend > cap:
+                raise ValueError("entry cap exceeded")
+            prev = None
+            for i in range(nforms):
+                ln = struct.unpack_from("<H", rb, off)[0]; off += 2
+                if ln == 0 or off + ln + 6 > len(rb):
+                    raise ValueError(f"form[{i}] truncated")
+                text = rb[off:off + ln].decode("utf-8"); off += ln
+                count = _u32(rb, off); off += 4
+                cls = rb[off]; off += 1
+                flags = rb[off]; off += 1
+                if not re.fullmatch(r"[\uac00-\ud7a3]+", text) or unicodedata.normalize("NFC", text) != text:
+                    raise ValueError(f"form[{i}] not NFC Hangul syllable")
+                if count == 0 or cls == 0 or cls & ~0x1f or flags not in (1, 2, 3):
+                    raise ValueError(f"form[{i}] bad count/class/flags")
+                if prev is not None and text <= prev:
+                    raise ValueError(f"form[{i}] not sorted/unique")
+                prev = text
+            prev = None
+            for i in range(nend):
+                ln = struct.unpack_from("<H", rb, off)[0]; off += 2
+                if ln == 0 or off + ln + 6 > len(rb):
+                    raise ValueError(f"ending[{i}] truncated")
+                text = rb[off:off + ln].decode("utf-8"); off += ln
+                count = _u32(rb, off); off += 4
+                allow = rb[off]; off += 1
+                cond = rb[off]; off += 1
+                if not re.fullmatch(r"[\uac00-\ud7a3]+", text) or unicodedata.normalize("NFC", text) != text:
+                    raise ValueError(f"ending[{i}] not NFC Hangul syllable")
+                if count == 0 or allow == 0 or allow & ~0x1f or cond >= len(RECOGNIZE_CONDITIONS):
+                    raise ValueError(f"ending[{i}] bad count/allow/condition")
+                key = (text, allow, cond)
+                if prev is not None and key <= prev:
+                    raise ValueError(f"ending[{i}] not sorted/unique")
+                prev = key
+            if off != len(rb):
+                raise ValueError("trailing bytes")
+            rc = meta.get("counts", {}).get("recognition") if isinstance(meta.get("counts"), dict) else None
+            if isinstance(rc, dict):
+                if rc.get("ko_forms") != nforms or rc.get("ko_endings") != nend:
+                    vfile.err("meta.json counts.recognition does not match recognize-ko.bin")
+        except Exception as e:
+            vfile.err(f"recognize-ko.bin: {e}")
+
     # every served (surface, layout) has both kind profiles, and every layout
     # index has a matching error model for at least one surface
     for (surface, layout_id) in sorted(error_pairs):
@@ -981,8 +1295,14 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):
                 vfile.err(f"ranking.json missing profile ({surface}, {layout_id}, {kind})")
     for key in sorted(profiles):
         surf, lay, kind = key
+        if lay == "latin":
+            continue
         if (surf, lay) not in error_pairs:
             vfile.err(f"ranking profile {key} has no matching error-{surf}-{lay}.json")
+    for surface in sorted({s for s, _ in error_pairs}):
+        for kind in ("completion", "correction"):
+            if (surface, "latin", kind) not in profiles:
+                vfile.err(f"ranking.json missing Latin profile ({surface}, latin, {kind})")
     for layout_id in sorted(key_layouts):
         if not any(l == layout_id for (_, l) in error_pairs):
             vfile.err(f"keys-{layout_id}.bin has no error model (layout is not served)")

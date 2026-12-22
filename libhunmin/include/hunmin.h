@@ -72,12 +72,26 @@ const char *hunmin_ctx_layout_name(const hunmin_ctx *ctx, int i, const char *lan
  * cannot drift from the data it is about. */
 HUNMIN_EXPORT bool hunmin_ctx_layout_autoswitch_capable(const hunmin_ctx *ctx, int i);
 
-/* B3 data gate for enabling autoswitch (SPEC-MODES ReqMode13;
- * DESIGN-CORE.md#b3-autoswitch-data-gate-and-default). 1 if hm_data_dirs finds
- * a usable modes word list (cached), else 0. Distinct from
- * hunmin_ctx_layout_autoswitch_capable() (layout emits jamo; no data). Pair
- * with get_option("autoswitch") for "off, chosen" vs "off, data missing". */
+/* B3 data gate for enabling autoswitch (SPEC-MODES ReqMode13 / §ReqMode8;
+ * SPEC-SCHEMA §Shared recognition data; issue #482). 1 only when both the
+ * modes word list (modes/en-US.json, hunmin-en-us component) and the candidate
+ * recognition data (lexicon.bin, recognize-rules.json, recognize-latin.bin,
+ * recognize-ko.bin, derived-ko.bin; hunmin-data component) are present and
+ * minimally valid. Cached once per context. Equivalent to
+ * hunmin_ctx_autoswitch_data_status(ctx) == HUNMIN_AUTOSWITCH_DATA_READY.
+ * Distinct from hunmin_ctx_layout_autoswitch_capable() (layout emits jamo). */
 HUNMIN_EXPORT bool hunmin_ctx_autoswitch_data_present(const hunmin_ctx *ctx);
+
+/* Combined autoswitch data status (SPEC-MODES §ReqMode8, SPEC-SCHEMA §Shared
+ * recognition data, issue #482). Modes data is checked before recognition data;
+ * missing is reported before broken within each component. */
+#define HUNMIN_AUTOSWITCH_DATA_READY 0
+#define HUNMIN_AUTOSWITCH_DATA_MODES_MISSING 1
+#define HUNMIN_AUTOSWITCH_DATA_MODES_BROKEN 2
+#define HUNMIN_AUTOSWITCH_DATA_RECOGNITION_MISSING 3
+#define HUNMIN_AUTOSWITCH_DATA_RECOGNITION_BROKEN 4
+#define HUNMIN_AUTOSWITCH_DATA_ERROR 5
+HUNMIN_EXPORT int hunmin_ctx_autoswitch_data_status(const hunmin_ctx *ctx);
 
 /* 1 when this layout can emit a jamo outside the modern 19/21/28 — the 옛글
  * layouts. Judge those with hunmin_hangul_valid_old() and everything else with
@@ -649,42 +663,68 @@ typedef struct hunmin_candidate_personal_state {
 } hunmin_candidate_personal_state;
 
 /* Load/prepare the candidate data and models for the active layout/surface if
- * present; returns 1 ready, 0 absent/failed; changes no composing state and
- * never runs on the key path unless called there. */
+ * present; returns 1 ready (candidate artifact + shared recognition data for
+ * both composing layers under autoswitch ON), 0 absent/failed; changes no
+ * composing state and never runs on the key path unless called there. */
 HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_prepare(hunmin_buffered_preedit *l);
 
 /* Context-level candidate prepare (FE24 / #463 §3.2): load and validate the
- * shared candidate data plus the per-pair key index and error model for
- * `surface` ("onscreen" or "physical") and `layout`, with no layer pointer.
- * Returns 1 only when lexicon.bin, ranking.json, meta.json, keys-<layout>.bin
- * and error-<surface>-<layout>.json are all loaded and valid, so the first
- * refresh performs no lazy file I/O. 0 on absent/malformed data or bad args.
- * Does not touch any layer's composing/list state. */
+ * shared candidate data plus the per-pair key index, error model and shared
+ * recognition tables for `surface` ("onscreen" or "physical") and `layout`,
+ * with no layer pointer. Returns 1 only when the candidate core files and
+ * recognition data are all loaded and valid, so the first refresh performs no
+ * lazy file I/O. 0 on absent/malformed data or bad args. Does not touch any
+ * layer's composing/list state. */
 HUNMIN_EXPORT int hunmin_ctx_candidate_prepare(hunmin_ctx *ctx, const char *surface, const char *layout);
 
 /* Decode the current composing word from the recorded reliable keys and the
- * active layout/surface. Fills the layer list and returns its size: 0 when no
- * composing key, no data, keys_unreliable, invalid key log, active Hanja/FE21
- * session (candidate_suspend), or suppressed. Cached until the next invalidating
- * call. */
+ * active layout/surface. Works in both composing layers under autoswitch ON
+ * (same-language and opposite-language pools); with autoswitch OFF the Latin
+ * layer returns 0 and existing Hangul-layer Korean behavior is unchanged.
+ * Fills the layer list and returns its size: 0 when no composing key, no data,
+ * keys_unreliable, invalid key log, active Hanja/FE21 session
+ * (candidate_suspend), or suppressed. Cached until the next invalidating call. */
 HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_refresh(hunmin_buffered_preedit *l);
 
 /* Size of the last refreshed list; 0 before refresh or after an invalidating
  * call. */
 HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_count(const hunmin_buffered_preedit *l);
 
-/* Word from the stored lexicon text converted to the engine's commitment
- * normal form (conjoining jamo). Frontends apply hunmin_text_precompose as
- * for commit text. "" for an invalid index. */
+/* Candidate orthogonal axes (#482): "hangul"/"latin", source kind
+ * "lexicon"|"dictionary"|"command"|"compound"|"ending"|"user"|"other",
+ * opposite 1/0 (-1 invalid). */
+HUNMIN_EXPORT const char *hunmin_buffered_preedit_candidate_language(const hunmin_buffered_preedit *l, int i);
+HUNMIN_EXPORT const char *hunmin_buffered_preedit_candidate_source_kind(const hunmin_buffered_preedit *l, int i);
+HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_opposite(const hunmin_buffered_preedit *l, int i);
+
+/* Single shown-list mapping (#482): displayed rows after candidate_show_exact
+ * and candidate_shown_max; 0..8 and engine index, -1 out of range. */
+HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_shown_count(const hunmin_buffered_preedit *l);
+HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_shown_index(const hunmin_buffered_preedit *l, int shown_rank);
+
+/* Provisional relative confidence percent for a shown candidate
+ * (relative-shown-softmax-v2; single shown = 100); NAN invalid/not shown. */
+HUNMIN_EXPORT double hunmin_buffered_preedit_candidate_confidence(const hunmin_buffered_preedit *l, int i);
+
+/* Selection target for one key event (#482): engine index >=0 and displayed
+ * rank, HUNMIN_CANDIDATE_SELECT_CURSOR (-2) for the configured cursor binding,
+ * -1 when the event is not claimed. */
+#define HUNMIN_CANDIDATE_SELECT_CURSOR (-2)
+HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_select_target(const hunmin_buffered_preedit *l, const hunmin_key_event *ev, int *shown_rank_out);
+
+/* Candidate text: Hangul entries in the engine's commitment normal form
+ * (conjoining jamo; frontends apply hunmin_text_precompose as for commit text)
+ * and Latin entries as stored UTF-8. "" for an invalid index. */
 HUNMIN_EXPORT const char *hunmin_buffered_preedit_candidate_text(const hunmin_buffered_preedit *l, int i);
 
-/* Whole composing typed word from word start to now, in the engine's
- * commitment normal form (NFD conjoining jamo): delivered client prefix +
- * layer-held word (word-unit mode) or the in-flight engine preedit (both
- * modes). It is the typed text, not the judged/autoswitch display. Never NULL;
- * "" when l == NULL or there is no current word text (before the first key and
- * after word-state clear). Borrowed layer buffer: valid until the next mutating
- * layer call; use typed_word_copy for a caller-owned snapshot. */
+/* Whole composing typed word from word start to now in the active mode:
+ * Hangul NFD conjoining jamo in the Hangul layer, or Latin UTF-8 in the Latin
+ * layer under autoswitch ON. Built from delivered client prefix + layer-held
+ * word (word-unit mode) or the in-flight engine preedit. It is the typed text,
+ * not the judged/autoswitch display. Never NULL; "" when l == NULL or there is
+ * no current word text (before the first key and after word-state clear).
+ * Borrowed layer buffer: valid until the next mutating layer call; use
+ * typed_word_copy for a caller-owned snapshot. */
 HUNMIN_EXPORT const char *hunmin_buffered_preedit_candidate_typed_word(const hunmin_buffered_preedit *l);
 
 /* Copy the same NFD typed-word bytes into caller-owned out with a NUL
@@ -697,9 +737,11 @@ HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_typed_word_copy(const hunmin
 
 /* Length of the layer's whole-word canonical key log from word start
  * (including delivered prefix keys) -- the same L used by refresh and the
- * exact FE25 ew. Returns 0 for l == NULL, no word key, or an unreliable key
- * log (candidate keys_bad or layer keys_unreliable). Latin/one-language layers
- * have no Hangul candidate key log and also return 0. */
+ * exact FE25 ew. Returns the whole-word key count in both modes under
+ * autoswitch ON (Latin canonical keys in Latin mode, Hangul keys in Hangul
+ * mode); 0 for l == NULL, no word key, an unreliable key log (candidate
+ * keys_bad or layer keys_unreliable), or Latin mode with autoswitch OFF/no
+ * candidate layer. */
 HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_typed_key_count(const hunmin_buffered_preedit *l);
 
 /* "completion" or "correction" (the FE25 suggestion kind); "" invalid index. One
@@ -737,11 +779,16 @@ HUNMIN_EXPORT double hunmin_buffered_preedit_candidate_margin(const hunmin_buffe
  * or "/none"; "" when no data is loaded, never NULL. */
 HUNMIN_EXPORT const char *hunmin_buffered_preedit_candidate_model_version(const hunmin_buffered_preedit *l);
 
-/* Replace the eligible layer-held span with candidate i, clear composing/
- * engine/pending-restore state and the candidate list, fill out (consumed=1,
- * commit = replacement text, preedit="") and set delivered to out.commit.
+/* Replace the eligible layer-held span with candidate i (mode-aware: Hangul
+ * syllable normalization/NFD in the Hangul layer for Hangul candidates, UTF-8
+ * code-point prefix match and suffix output for Latin candidates), clear
+ * composing/engine/pending-restore state and the candidate list, fill out
+ * (consumed=1, commit = replacement text, preedit="") and set delivered to
+ * out.commit. Sets the pending judgement to the candidate language when it
+ * differs from the active layer language, none when the same; clears any prior
+ * pending judgement at entry (so a failed/stale choose cannot leave one).
  * Returns 1; 0 for stale/out-of-range index or ineligible candidate, changing
- * nothing. */
+ * no text/list. */
 HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_choose(hunmin_buffered_preedit *l, int i, hunmin_key_result *out);
 
 /* Clear the in-memory previous-word ring (document/focus change, FE23). */

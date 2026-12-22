@@ -86,6 +86,12 @@ struct hunmin_ctx {
     /* Shared lazy candidate data (candidate.c); owned by the context, NULL
      * until prepare/refresh loads libhunmin/data/candidate. */
     struct hm_cand_data *cand;
+    /* Shared shipped English dictionary parsed once per context (#482). */
+    struct hm_wordset *english_shared;
+    int english_shared_tried;
+    /* Cached combined autoswitch data status (0..5). */
+    int autoswitch_status;
+    int autoswitch_status_set;
 };
 
 #define STR_CAP 64 /* ucschar buffer capacity (libhangul parity) */
@@ -207,7 +213,28 @@ int hm_modes_data_present(hunmin_ctx *ctx);
 int hm_wordset_load_words(hm_wordset *w, const char *path);
 int hm_wordset_add(hm_wordset *w, const char *word);
 int hm_wordset_has(const hm_wordset *w, const char *word);
+int hm_wordset_has_local(const hm_wordset *w, const char *word);
 int hm_wordset_ready(const hm_wordset *w);
+/* Shared shipped English dictionary (parsed once per ctx) and its sorted
+ * array for Latin completion lookups. Internal. */
+hm_wordset *hm_wordset_shared(hunmin_ctx *ctx);
+const char *const *hm_wordset_sorted(const hm_wordset *w, size_t *n);
+int hm_wordset_is_user_overlay(const hm_wordset *w);
+
+/* Shared word-recognition result (#482). */
+typedef struct hm_recog_info {
+    bool recognized;
+    unsigned sources;         /* bitmask, internal */
+    const char *source_kind;  /* lexicon|dictionary|command|compound|ending|user|other */
+    char parts[256];
+} hm_recog_info;
+int hangul_valid_for(const hunmin_buffered_preedit *l, const char *text);
+int hm_recog_latin(const hunmin_buffered_preedit *l, const char *reading, hm_recog_info *out);
+int hm_recog_korean(const hunmin_buffered_preedit *l, const char *reading, hm_recog_info *out);
+int hm_recognition_load(hunmin_ctx *ctx);
+int hm_autoswitch_data_status(hunmin_ctx *ctx);
+int hm_cand_recognition_ready(const hunmin_buffered_preedit *l);
+void hm_recognition_rules_symbol_prefixes(const hunmin_buffered_preedit *l, const char **out, int *n);
 
 /* candidate.c -- shared candidate model (FE24, docs/DESIGN-CANDIDATE-MODEL.md).
  * The context-shared read-only data is opaque; its free is wired into

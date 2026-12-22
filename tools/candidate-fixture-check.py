@@ -89,7 +89,9 @@ def check_committed_candidate():
         "candidate licence.gate must record the ruling/terms"
     assert "must not be committed" not in gate.lower(), \
         "candidate licence.gate still describes the obsolete no-commit block"
-    allowed_exact = {"LICENSE.md", "meta.json", "lexicon.bin", "ranking.json"}
+    allowed_exact = {"LICENSE.md", "meta.json", "lexicon.bin", "ranking.json",
+                     "derived-ko.bin", "recognize-rules.json",
+                     "recognize-latin.bin", "recognize-ko.bin"}
     for p in sorted(DATA_CANDIDATE.rglob("*")):
         if not p.is_file():
             continue
@@ -142,12 +144,16 @@ def canon_token(s, keys):
 
 def read_keys(path):
     b = path.read_bytes()
-    assert b[:8] == b"HMKEY001"
+    assert b[:8] in (b"HMKEY001", b"HMKEY002")
+    v2 = b[:8] == b"HMKEY002"
     off = 8
     off += 4
     lidlen = struct.unpack_from("<I", b, off)[0]; off += 4
     lid = b[off:off + lidlen].decode(); off += lidlen
-    n, spk, ptm = struct.unpack_from("<III", b, off); off += 12
+    if v2:
+        n, nbase, spk, ptm = struct.unpack_from("<IIII", b, off); off += 16
+    else:
+        n, spk, ptm = struct.unpack_from("<III", b, off); off += 12
     entries = []
     for _ in range(n):
         kl = b[off]; off += 1
