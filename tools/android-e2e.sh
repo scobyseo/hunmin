@@ -1888,10 +1888,14 @@ dump_candidate_chip || fail "#463: no candidate chip after typing the fixture wo
 CAND_NODE="$(printf '%s' "$CAND_DUMP" | tr '>' '\n' \
   | grep -F 'org.hunmin.ime:id/candidate:' | head -1)"
 CAND_RID="$(printf '%s' "$CAND_NODE" | sed -n 's/.*resource-id="\([^"]*\)".*/\1/p')"
-CAND_WORD="$(printf '%s' "$CAND_NODE" | sed -n 's/.*content-desc="\([^"]*\)".*/\1/p')"
+CAND_ANNOUNCE="$(printf '%s' "$CAND_NODE" | sed -n 's/.*content-desc="\([^"]*\)".*/\1/p')"
+# #482 shows the provisional confidence on the chip, and the announced name is
+# "word NN%" (DESIGN-ANDROID-CANDIDATE §2.3). The editor receives the candidate
+# word only, so strip the trailing confidence percentage before comparing.
+CAND_WORD="$(printf '%s' "$CAND_ANNOUNCE" | sed 's/ [0-9][0-9]*%$//')"
 [ -n "$CAND_RID" ] && [ -n "$CAND_WORD" ] \
   || fail "#463: candidate chip lacks resource-id/content-desc: $CAND_NODE"
-echo "#463 candidate chip: $CAND_RID announces '$CAND_WORD'"
+echo "#463 candidate chip: $CAND_RID announces '$CAND_ANNOUNCE' (word '$CAND_WORD')"
 # portrait strip geometry check: chip above key grid, keypad incl strip <= half
 "$ADB" exec-out cat /sdcard/kpcand.xml > "$CAND_TMP"
 CAND_DISPLAY=$("$ADB" shell dumpsys window displays | sed -n 's/.*cur=[0-9]*x\([0-9]*\).*/\1/p' | head -1 | tr -d '\r')
