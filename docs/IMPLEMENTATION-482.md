@@ -194,10 +194,13 @@ touched Android files are `HunminInputMethodService.kt` (+102/−7),
   `p2-2-2-tiers.trace.in` (fcitx5 and IBus) aborted because the candidate
   window was shown for a lone incomplete Hangul jamo (`ㅇ` after sin3-p2
   `j`,`k`), so the trial digit `1` selection claimed the sin3-p2 tier literal
-  `1` instead of committing `ㅇµ`. The engine shown-list now requires at least
-  one complete syllable in the Hangul composing text (raw `candidate_count`
-  unchanged); a partial jamo shows no candidates and digits stay literal.
-  Added `PartialHangulJamoShowsNoCandidates`; design §4.1/§4.4 updated.
+  `1` instead of committing `ㅇµ`. The trial digit selection in `candidate_select_target`
+  now requires a complete syllable in the Hangul composing text; incomplete
+  jamo keeps existing completion display and leaves digits as layout input.
+  Added `PartialHangulJamoDoesNotClaimTrialDigits`; SPEC-FRONTEND FE24 and
+  design §4.4/§4.5 updated. The first attempt (hiding the shown list for
+  incomplete jamo) broke existing FE24 display/IBus tests and was replaced by
+  this narrower digit-selection gate.
 - Removed a stale bare test-count claim from the Verification section that
   `docs-lint` rejects against the CI build registration count.
 

@@ -352,7 +352,10 @@ engine code.
 - **Selection trial (recorded, not a #308 ruling).** While the candidate window
   is open, digit keys `1` and `2` select the displayed 1st and 2nd candidate
   respectively; when the window is closed, digits keep their normal
-  typing/boundary behaviour. Tap/click selection remains. Selecting a candidate
+  typing/boundary behaviour. In the Hangul layer, a lone incomplete jamo
+  fragment (no complete syllable yet) does not claim the trial digits: they keep
+  the layout's literal/tier meaning (ReqMode6, e.g. sin3-p2 `jk1` -> `ㅇµ`).
+  Tap/click selection remains. Selecting a candidate
   commits that candidate and applies ReqMode8's mode rule for the candidate's
   language. The final selection-key policy remains issue #308's ruling.
 - **All frontends present the shared model in both layers.** TSF, fcitx5, IBus

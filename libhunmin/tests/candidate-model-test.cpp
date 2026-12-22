@@ -1889,7 +1889,7 @@ TEST(AutoswitchCandidateTest, UserSourceNotOverwrittenByDictionaryPrefix) {
     std::filesystem::remove(uf, ec);
 }
 
-TEST(AutoswitchCandidateTest, PartialHangulJamoShowsNoCandidates) {
+TEST(AutoswitchCandidateTest, PartialHangulJamoDoesNotClaimTrialDigits) {
     const char *dir = kRepoData;
     hunmin_ctx *ctx = hunmin_ctx_new(&dir, 1);
     ASSERT_NE(ctx, nullptr);
@@ -1902,8 +1902,8 @@ TEST(AutoswitchCandidateTest, PartialHangulJamoShowsNoCandidates) {
     hunmin_buffered_preedit_process_key(l, 'k', 0, &out);
     ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
     EXPECT_GT(hunmin_buffered_preedit_candidate_count(l), 0);
-    EXPECT_EQ(hunmin_buffered_preedit_candidate_shown_count(l), 0)
-        << "a lone incomplete Hangul jamo is not shown, keeping layout digits";
+    EXPECT_GT(hunmin_buffered_preedit_candidate_shown_count(l), 0)
+        << "existing FE24 completion display on a partial jamo is unchanged";
     hunmin_buffered_preedit_process_key(l, '1', 0, &out);
     ASSERT_NE(out.commit, nullptr);
     EXPECT_NE(std::string(out.commit).find("\xE3\x85\x87"), std::string::npos)

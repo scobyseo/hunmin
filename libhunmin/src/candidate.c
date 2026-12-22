@@ -4813,13 +4813,10 @@ int hunmin_buffered_preedit_candidate_opposite(const hunmin_buffered_preedit *l,
     return l->cand->entries[i].language != active ? 1 : 0;
 }
 
-/* Shown-list eligibility for the Hangul layer: while the composing text is
- * only an incomplete jamo fragment (e.g. a lone choseong such as ㅇ, before any
- * syllable has a vowel), the candidate window stays closed. Such fragments
- * are not \"plausible expressions\", and keeping the window closed preserves
- * literal digit keys on sebeolsik layouts (e.g. sin3-p2 tier digits) where the
- * trial 1/2 selection keys would otherwise be claimed. Raw candidate_count is
- * unchanged; every frontend/record uses the shown mapping. */
+/* Hangul-layer completeness check used by the trial digit selection: a lone
+ * incomplete jamo fragment (e.g. a choseong such as ㅇ) is still a completion
+ * prefix (existing FE24 display behaviour), but its digits remain layout
+ * input such as sin3-p2 tier digits (ReqMode6). */
 static bool has_complete_hangul_syllable(const char *s) {
     if (!s || !*s) return false;
     const size_t len = strlen(s);
@@ -4844,10 +4841,6 @@ static int shown_indices(const hunmin_buffered_preedit *l, int *out, int cap) {
     int n = 0;
     if (!l || !l->cand) return 0;
     if (l->cand->list_gen != l->cand->gen) return 0;
-    if (l->hangul_mode) {
-        const char *tw = hunmin_buffered_preedit_candidate_typed_word(l);
-        if (!has_complete_hangul_syllable(tw)) return 0;
-    }
     int smax = l->cand->shown_max;
     if (smax < 1) smax = 1;
     if (smax > 8) smax = 8;
@@ -4932,6 +4925,12 @@ int hunmin_buffered_preedit_candidate_select_target(const hunmin_buffered_preedi
     }
     if (c->digit_select && !ev->shift && !(ev->mods & HUNMIN_MOD_SHIFT)) {
         if (ev->base == '1' || ev->base == '2') {
+            /* In the Hangul layer trial digits are claimed only once the
+             * composing text contains a complete syllable: a lone incomplete
+             * jamo keeps sin3-p2 tier digits (ReqMode6) as layout input. */
+            if (l->hangul_mode &&
+                !has_complete_hangul_syllable(hunmin_buffered_preedit_candidate_typed_word(l)))
+                return -1;
             int rank = (int)(ev->base - '1');
             int count = hunmin_buffered_preedit_candidate_shown_count(l);
             if (rank >= count) return -1;
