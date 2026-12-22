@@ -572,7 +572,7 @@ def _u64(b, o):
     return struct.unpack_from("<Q", b, o)[0]
 
 
-def check_candidate(directory: Path, vfile: V, data_root: Path):
+def check_candidate(directory: Path, vfile: V, data_root: Path):  # pyright: ignore[reportGeneralTypeIssues]
     if not directory.is_dir():
         return
     layouts = _cand_layouts(data_root)

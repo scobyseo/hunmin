@@ -101,11 +101,11 @@ def sha256_file(path):
     return h.hexdigest()
 
 
-def split_logical(value, fallback):
+def split_logical(value, fallback) -> tuple[str, str]:
     """Return (logical_id, path). `logical_id=path` passes an explicit id;
     otherwise the basename becomes the logical id (never a host path)."""
     if value is None:
-        return None, None
+        raise ValueError(f"missing source path for {fallback}")
     if "=" in value:
         left, right = value.split("=", 1)
         if left and "/" not in left and "\\" not in left:
