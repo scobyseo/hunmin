@@ -64,7 +64,7 @@ MUTATIONS: list[tuple[str, str, str, bool, bool, bool]] = [
         "",
         True,
         True,  # closed by de0de72: D1 pins sin3-p2-yet and replays the golden
-        True,  # caps affects composition, not what is published to the panel
+        False,  # caps affects composition, not what is published to the panel
     ),
     # The anchor names the config accessor, so it has to be renamed whenever
     # that accessor is: 1521fad ("Add DVORAK and Colemak layouts with separate
@@ -81,7 +81,7 @@ MUTATIONS: list[tuple[str, str, str, bool, bool, bool]] = [
         "        (void)layout;\n        const std::string &want = *engine_->config().hangulLayout;",
         True,  # I7 checks the ternary and the call site structurally
         True,
-        True,  # D2 pins the same layout the default does, so no difference
+        False,  # D2 pins the same layout the default does, so no difference
     ),
     # I9 -- filterAndAccept must stay UNGATED. Gating it on `used` was the
     # pre-P3 rule; A11 reversed it so F9 is interceptable, and putting the
@@ -93,7 +93,7 @@ MUTATIONS: list[tuple[str, str, str, bool, bool, bool]] = [
         "        keyEvent.filterAndAccept();",
         True,
         True,  # D1: a declined key would be swallowed instead of reaching the client
-        True,
+        False,
     ),
     # Tier D2 (InputPanel presentation) -- these were found by planting them
     # while writing testhunminui; all four compile and pass D1, so without the
@@ -153,7 +153,7 @@ MUTATIONS: list[tuple[str, str, str, bool, bool, bool]] = [
         "engine_->recordAutoswitch(applyAutoswitch(0));",
         False,  # the checker does not model the row; D1 is the guard
         True,
-        True,
+        False,
     ),
 ]
 
