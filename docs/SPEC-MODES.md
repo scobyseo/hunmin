@@ -16,9 +16,9 @@ lexicon plus Korean ending/particle composition), not by a structural syllable
 test except the explicit 옛한글 layout carve-out in §ReqMode8, and the same model
 supplies the Latin reading's sources. The one-sided switch formula is unchanged;
 when both or neither reading is recognized the current mode is kept (no silent
-change), and where the candidate window is served — the Hangul composing layer of
-FE24 (`docs/SPEC-FRONTEND.md` §FE24) — it presents plausible alternatives; choosing
-an opposite-language candidate commits that text and switches input mode to that
+change), and the candidate window presents plausible alternatives in the active
+composing layer (Hangul or Latin, `docs/SPEC-FRONTEND.md` §FE24); choosing an
+opposite-language candidate commits that text and switches input mode to that
 language.
 
 This document contains **requirements only**. How to measure the judgement, and
@@ -462,6 +462,17 @@ compose. This is the same statement as ReqMode2's "English mode picks qwerty and
 like". Therefore there is no need to build a composition buffer in English mode,
 and no dictionary lookup for one either.
 
+**2026-12-21 amendment (issue #482) — Latin composing layer for candidates:**
+`docs/SPEC-FRONTEND.md` §FE24 defines a Latin composing layer for candidate
+display/selection and Latin dictionary/command recognition in Latin mode when
+candidate display is active. That layer is the candidate-display word layer and
+does not change the autoswitch judgement buffer defined in ReqMode4/ReqMode6;
+the "no composition buffer / no dictionary lookup" sentence above is narrowed
+to the autoswitch buffer definition and no longer excludes FE24's Latin
+candidate layer. ReqMode5's OFF per-character English path remains when
+candidate display is inactive (for example TSF passthrough); when candidate
+display is active, frontends feed the Latin composing word per FE24.
+
 ---
 
 ## ReqMode7. When judgement is ambiguous, depend on the current mode [D]
@@ -710,12 +721,11 @@ both valid / both invalid                          -> commit in the current mode
   data fails closed, and autoswitch is not enabled where required recognition
   data is absent (ReqMode13's data gate).
 - **Both valid or both invalid is not silent replacement.** The current mode is
-  kept as typed. Where the candidate window is served — the Hangul composing
-  layer of FE24 — it presents the plausible expressions (including
-  opposite-language and typo-corrected candidates) with confidence for the
-  person to choose; in a mode where candidate display is out of scope (Latin
-  mode, FE24) the typed current-mode text simply stays. Autoswitch's clear
-  one-sided switch remains the only automatic replacement of typed text.
+  kept as typed. In the active composing layer — the Hangul layer or the Latin
+  layer of FE24 — the candidate window presents the plausible expressions
+  (including same-language typo/completion and opposite-language candidates)
+  with confidence for the person to choose. Autoswitch's clear one-sided switch
+  remains the only automatic replacement of typed text.
 - **Choosing a candidate commits it and sets the mode by its language.**
   Selecting a candidate of the other language commits that text and switches
   input mode to the candidate's language; selecting a candidate of the current

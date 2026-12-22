@@ -296,29 +296,44 @@ its design (the measured causes are in `docs/CANDIDATE-MODEL.md`).
 **2026-12-21 amendment (issue #482) — shared recognition candidates, default display, confidence and the selection trial:**
 
 The maintainer direction of 2026-12-21 is recorded once in
-`docs/SPEC-MODES.md` §ReqMode8. The candidate model shares that requirement's
-recognition model and data sources (source list and data contract there and in
-`docs/SPEC-SCHEMA.md` §Shared recognition data); no word list is hardcoded in
-engine code.
+`docs/SPEC-MODES.md` §ReqMode8. The maintainer correction (2026-12-21, verbatim):
 
-- **Scope.** Candidate generation and display in this amendment are the
-  existing FE24 Hangul composing layer (`sin3-p2`, `sin3-p2-basic`, `dubeolsik`);
-  opposite-language candidates come from the other (Latin) reading. A Latin-mode
-  candidate window is out of scope for this amendment; ReqMode8's symmetric
-  reading validity still applies in both language directions.
-- **Candidate set.** The model can offer same-language completions and typo
-  corrections, opposite-language candidates, command candidates including
-  symbol-prefixed forms such as `/quit`, Korean ending/particle-composed forms,
-  compound/composed forms such as `opencode`, and person-owned user-dictionary
-  forms (added and learned entries share that file/source kind).
+> "영문 조합시에 안 보여주면 opencode는 어떻게 입력해?"
+
+— candidate display covers both composing layers, not only the Hangul layer.
+The candidate model shares that requirement's recognition model and data
+sources (source list and data contract there and in `docs/SPEC-SCHEMA.md`
+§Shared recognition data); no word list is hardcoded in engine code.
+
+- **Scope — both composing layers.** Candidate generation, display and
+  selection cover the active composing layer in both modes:
+  - **Hangul composing layer** (`sin3-p2`, `sin3-p2-basic`, `dubeolsik`): same-language
+    Korean completion/typo/ending/particle candidates plus opposite-language
+    Latin candidates from the Latin reading of the same keys (including command
+    forms such as `/quit`, compounds such as `opencode`, dictionary words such
+    as `hello`, and user-dictionary forms).
+  - **Latin composing layer** (the active Latin layout, e.g. `us-qwerty`):
+    same-language Latin word completion and typo correction from the English
+    dictionary, Linux command vocabulary, compounds, and user-dictionary forms,
+    plus opposite-language Korean candidates from the Hangul reading of the same
+    keys when that reading is recognized on the active Hangul layout. In Latin
+    mode `opencode` is typed directly; completion/typo corrections (for example
+    a missing letter or transposition) and opposite-language Korean candidates
+    are offered while composing, and the same selection rules apply.
+- **Candidate set.** In either layer the model can offer same-language
+  completions and typo corrections, opposite-language candidates, command
+  candidates including symbol-prefixed forms such as `/quit`, Korean
+  ending/particle-composed forms, compound/composed forms such as `opencode`,
+  and person-owned user-dictionary forms (added and learned entries share that
+  file/source kind).
 - **Default display.** Whenever the candidate model finds a plausible
-  expression, the candidate window presents it by default; no additional opt-in
-  beyond existing candidate availability and data presence is required. A
-  candidate is offered, never auto-applied. Each shown candidate carries a
-  confidence value presented beside it; confidence is relative/provisional until
-  calibrated from FE25 outcomes and is not presented as a calibrated
-  probability. The existing per-candidate score is unchanged and separate from
-  this display confidence.
+  expression in the active layer, the candidate window presents it by default;
+  no additional opt-in beyond existing candidate availability and data presence
+  is required. A candidate is offered, never auto-applied. Each shown candidate
+  carries a confidence value presented beside it; confidence is
+  relative/provisional until calibrated from FE25 outcomes and is not presented
+  as a calibrated probability. The existing per-candidate score is unchanged and
+  separate from this display confidence.
 - **Trial display default (recorded, not a #308 ruling).** At most two
   candidates are shown by default. Exact-entry visibility keeps its existing
   meaning: it hides the exact typed word in the active composing script; an
@@ -330,13 +345,24 @@ engine code.
   typing/boundary behaviour. Tap/click selection remains. Selecting a candidate
   commits that candidate and applies ReqMode8's mode rule for the candidate's
   language. The final selection-key policy remains issue #308's ruling.
-- **All frontends present the shared model.** TSF, fcitx5, IBus and Android
-  present these candidates through their existing candidate surfaces, under the
-  FE11 thin-frontend budget; ranking, script judgment, candidate generation and
-  key precedence live in the engine, never in a frontend (ReqMode3, FE2). No raw
-  corpora or personal data are committed; the user dictionary stays person-owned
-  and is loaded read-only from the platform path defined in the design. Existing
-  secure-field rules suppress candidate display and user-word addition.
+- **All frontends present the shared model in both layers.** TSF, fcitx5, IBus
+  and Android present these candidates through their existing candidate surfaces
+  in both the Hangul and Latin composing layers, under the FE11 thin-frontend
+  budget; ranking, script judgment, candidate generation, key capture and key
+  precedence live in the engine, never in a frontend (ReqMode3, FE2). Where a
+  frontend currently passes Latin keys straight to the host when automatic
+  switching is off (TSF's English passthrough), while candidate display is
+  enabled and candidate data is present it feeds the Latin composing word to the
+  engine so the Latin candidate window works; when candidate display is disabled
+  the previous per-character passthrough behaviour remains. The Android
+  on-screen candidate strip is presented on both the Hangul and English TEXT
+  pages when candidate data is ready and the shown list is non-empty; the
+  existing symbol/numeric/secure/Hanja hidden rules are unchanged, and a
+  hardware physical keyboard uses the candidate surface where the IME strip/window
+  exists. No raw corpora or personal data are committed; the user dictionary
+  stays person-owned and is loaded read-only from the platform path defined in
+  the design. Existing secure-field rules suppress candidate display and
+  user-word addition in both layers.
 
 ### FE25. Every frontend records each candidate suggestion and its outcome in one shared suggestion record schema (REQUESTED)
 
@@ -393,6 +419,15 @@ The shared suggestion record schema extends to record, for each suggested candid
   selected/kept outcome with its mode-switch result; the existing `mode-switched`
   outcome remains for a mode change before a clear outcome, and unobserved mode
   is recorded as unknown.
+
+The same record covers both composing layers: a Latin-layer round records
+`mode=latin`, the whole typed Latin word/key count (`ew` is the word key count in
+both layers), hashed typed/chosen words, displayed `rk`/`on`, candidate
+language/source/opposite/confidence, and the mode-switch result in both
+directions (Latin->Hangul opposite selection and Hangul->Latin opposite
+selection; same-language choices record no switch). A Latin word selection that
+switches language settles as the selected/kept outcome with its mode-switch
+result, as above.
 
 The extension is versioned and pinned in the one shared schema fixture. Record
 v1 stays valid and unchanged; new readers accept v1 and v2 records (including

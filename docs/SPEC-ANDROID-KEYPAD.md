@@ -1010,14 +1010,18 @@ per-keystroke latency budget measured on the device, and its size and memory are
 measured.
 
 **2026-12-21 amendment (issue #482):** The FE24/FE25 requirements in
-`docs/SPEC-FRONTEND.md` §FE24/§FE25 apply to this keypad presentation. On the
-Android on-screen keypad the candidate strip stays on the Hangul TEXT page
-(no English-page strip; the Latin-mode candidate window is out of scope), with
-the existing symbol/numeric/secure/Hanja hidden rules. Tap/click remains the
-selection gesture, with the FE24 trial allowing hardware digit keys `1` and `2`
-while the window is open and leaving closed-window digit behaviour unchanged.
-Selecting an opposite-language candidate follows ReqMode8's mode rule. A mode
-change caused by candidate selection is UI-originated under §KP19 and suppresses
-the mode toast (no OverlayActivity launch; the keypad and strip show the mode);
-the existing KP19 origin policy is unchanged. FE25 v2 record fields are recorded
-in `docs/SPEC-FRONTEND.md` §FE25.
+`docs/SPEC-FRONTEND.md` §FE24/§FE25 apply to this keypad presentation in both
+composing layers. On the Android on-screen keypad the candidate strip is shown
+on both the Hangul and English TEXT pages when candidate data is ready and the
+shown list is non-empty; the existing symbol/numeric/secure/Hanja hidden rules
+are unchanged. Tap/click remains a selection gesture; the FE24 trial allows
+hardware digit keys `1` and `2` while the window is open and leaves
+closed-window digit behaviour unchanged. Where a hardware physical keyboard is
+attached, the candidate surface exists where the IME window/strip is shown (no
+new overlay window in this issue), and its keys/digits follow the same shared
+candidate rules. Selecting an opposite-language candidate switches the mode in
+both directions (Hangul<->Latin) per ReqMode8. A mode change caused by candidate
+selection is UI-originated under §KP19 and suppresses the mode toast (no
+OverlayActivity launch; the keypad and strip show the mode); the existing KP19
+origin policy is unchanged. FE25 v2 record fields cover Latin-layer rounds in
+`docs/SPEC-FRONTEND.md` §FE25.

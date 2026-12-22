@@ -356,7 +356,7 @@ Additional files under `libhunmin/data/candidate/`:
 | `recognize-ko.bin` | magic/version; header counts and size caps; sorted/unique NFC Hangul entries: (a) ending/particle forms with attachment classes and counts; (b) stem-class/part-of-speech and Korean word-form table with classes (from `krdict`/public sources); derived from the admissible sources above; the frequency/context lexical body remains `lexicon.bin`, and words only in this table are recognition forms (not candidate-index entries); no raw corpus text |
 | `derived-ko.bin` | magic/version; header counts and size caps; sorted/unique NFC derived Korean candidate forms (stem + ending/particle) with their **global word id** (base lexicon ids 0..N_base-1, derived ids N_base..N_total-1), text NFC, source tag `ending`, stem word id (for M1 context link only), data frequency/prior and per-layout canonical key sequences/replay hash; initial cap at most 30,000 derived forms; no raw corpus text. `keys-<layout>.bin` is updated to a versioned format carrying global word ids including derived entries (sorted/unique, every sequence replay-verified, cap ≤250,000 entries / ≤10 MiB per layout index); the merged word table is the single identity for candidate text, features, FE25 hashing and the personal-provider map |
 | `meta.json`, `LICENSE.md` | updated by the builder run: `meta.json` records each new file's schema/model version, **logical source identifiers + SHA-256 hashes** for every input (never machine-local absolute paths), method, counts, exclusions, licences/attribution and what the artefact does not represent; `LICENSE.md` carries every source's attribution and terms; previous required groups remain. The schema rejects machine-local paths (`[A-Za-z]:[\\/]`, `/Users/`, `/home/`, backslash paths) in provenance; the existing committed candidate artifact's machine-local path fields are corrected only by regenerating through its builder (never hand-edited) before that check gates it |
-| `ranking.json` | candidate ranking profiles gain the candidate language/source-kind dimensions (same-language Hangul/Latin, opposite-language, command, compound, ending-composition) plus source weights and no-context frequency backoff values so weights, bounds and guards are data; every served `(surface, layout, script, kind)` has finite weights and in-range bounds. Versioned schema; older profiles are rejected or explicitly migrated, never reinterpreted. Context/compute features for sources without Korean M1 counts use the data-declared neutral backoff; personal provider overlays apply only to candidates carrying a public Korean lexicon word id |
+| `ranking.json` | candidate ranking profiles gain the candidate language/source-kind dimensions (same-language Hangul/Latin, opposite-language, command, compound, ending-composition) plus source weights and no-context frequency backoff values so weights, bounds and guards are data. Both composing layers are served: Latin string-pool profiles are keyed by `(surface, script, kind)` (layout-independent, since Latin candidates are searched on the reading string) and Korean key-index/derived profiles by `(surface, layout, kind)` for the active Hangul layout — the same Hangul layout index serves same-language Korean in the Hangul layer and opposite-language Korean from Latin keys; every surface has both Latin and Hangul profiles with finite weights and in-range bounds. Versioned schema; older profiles are rejected or explicitly migrated, never reinterpreted. Context/compute features for sources without Korean M1 counts use the data-declared neutral backoff; personal provider overlays apply only to candidates carrying a public Korean lexicon word id |
 | `error-*.json` | error models may carry versioned Latin reading-edit class parameters for opposite-language/command candidates; existing per-surface/layout Korean key models remain valid and doctor-checked |
 
 Rules that apply to all recognition data:
@@ -395,6 +395,21 @@ Rules that apply to all recognition data:
   exists today) and are not claimed; learned words are entries later written to
   the same file by that future path. FE25 records and personal state keep keyed
   hashes/counts only.
+- **Both composing layers use the same candidate data.** In the Hangul layer
+  the active Hangul layout's key index (`keys-<layout>.bin`, `HMKEY002`) and
+  error/ranking profiles serve Korean candidates, while the Latin reading serves
+  Latin candidates from the sorted `modes/en-US.json` + `recognize-latin.bin` +
+  user words. In the Latin layer the active Latin layout's reading serves
+  same-language Latin candidates from the same sorted arrays, and the raw word
+  keys replayed on the active Hangul layout serve opposite-language Korean
+  candidates from that Hangul layout's key index/derived table; if a raw key is
+  not in the active Hangul layout's key map, the Korean opposite source fails
+  closed for that word while the Latin layer's Latin candidates remain available.
+  Candidate key capture records one reliable key token per word key press in
+  both layers (the Latin layout's canonical physical token in Latin mode); FE25
+  `ew` is the word key count in both layers and Latin word hashes use the same
+  NF/HMAC (Latin text unchanged by NF). No new data directory or key index is
+  required for Latin strings.
 - **Doctor gate.** The data doctor extends its candidate checks to validate
   the new files mechanically (schemas/versions, required provenance/licence
   fields, logical source ids and hashes, no machine-local paths, shapes,

@@ -71,7 +71,8 @@ requirement-only) is superseded for design; the rule — one state,
 `hunmin_ic_set_option(autoswitch)`, no per-frontend settings store — is unaffected.
 
 *Amended 2026-12-21 (#482):* ReqMode8's validity source and FE24's candidate
-source are one engine-owned shared word-recognition model, with data contract in
+source are one engine-owned shared word-recognition model covering both
+composing layers (Hangul and Latin), with data contract in
 `docs/SPEC-SCHEMA.md` §Shared recognition data. Requirement text lives only in
 `docs/SPEC-MODES.md` §ReqMode8, `docs/SPEC-FRONTEND.md` §FE24/§FE25 and
 `docs/SPEC-ANDROID-KEYPAD.md` §KP27; mechanism and design-review record live in
