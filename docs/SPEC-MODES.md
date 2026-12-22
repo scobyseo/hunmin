@@ -17,9 +17,10 @@ test except the explicit 옛한글 layout carve-out in §ReqMode8, and the same 
 supplies the Latin reading's sources. The one-sided switch formula is unchanged;
 when both or neither reading is recognized the current mode is kept (no silent
 change), and the candidate window presents plausible alternatives in the active
-composing layer (Hangul or Latin, `docs/SPEC-FRONTEND.md` §FE24); choosing an
-opposite-language candidate commits that text and switches input mode to that
-language.
+composing layer (Hangul or Latin, `docs/SPEC-FRONTEND.md` §FE24) — the Latin
+candidate layer applies only while autoswitch is ON (2026-12-21 clarification
+below); choosing an opposite-language candidate commits that text and switches
+input mode to that language.
 
 This document contains **requirements only**. How to measure the judgement, and
 the corpus terms a measurement must respect, are in
@@ -462,16 +463,13 @@ compose. This is the same statement as ReqMode2's "English mode picks qwerty and
 like". Therefore there is no need to build a composition buffer in English mode,
 and no dictionary lookup for one either.
 
-**2026-12-21 amendment (issue #482) — Latin composing layer for candidates:**
-`docs/SPEC-FRONTEND.md` §FE24 defines a Latin composing layer for candidate
-display/selection and Latin dictionary/command recognition in Latin mode when
-candidate display is active. That layer is the candidate-display word layer and
-does not change the autoswitch judgement buffer defined in ReqMode4/ReqMode6;
-the "no composition buffer / no dictionary lookup" sentence above is narrowed
-to the autoswitch buffer definition and no longer excludes FE24's Latin
-candidate layer. ReqMode5's OFF per-character English path remains when
-candidate display is inactive (for example TSF passthrough); when candidate
-display is active, frontends feed the Latin composing word per FE24.
+**2026-12-21 (issue #482) — ON-only Latin candidate layer:** the Latin
+composing candidate layer of `docs/SPEC-FRONTEND.md` §FE24 applies only in
+autoswitch ON mode, per the maintainer clarification recorded in
+`docs/SPEC-MODES.md` §ReqMode8. ReqMode5 applies to autoswitch OFF unchanged
+(English mode remains per-character with no composition buffer or Latin
+candidate window), and ReqMode14 is unchanged. This requirement's ON/OFF
+autoswitch buffer definition above is not amended by FE24.
 
 ---
 
@@ -732,6 +730,19 @@ both valid / both invalid                          -> commit in the current mode
   language leaves the mode unchanged. The new mode applies from the next key
   onward (ReqMode10) and is the engine's judgement performed by the frontend
   (ReqMode3).
+- **Latin candidate layer is autoswitch ON only (maintainer clarification,
+  2026-12-21, verbatim):**
+
+  > "자동변환 모드일 때의 이야기를 하는 중이잖아?"
+
+  The Latin candidate layer of FE24 — both Latin-layer candidates (same-language
+  Latin and opposite-language Korean from Latin keys) and Hangul-layer
+  opposite-language Latin candidates — applies only while autoswitch is ON.
+  With autoswitch OFF, ReqMode5 and ReqMode14 are preserved exactly: English
+  mode stays per-character with no composition buffer and no Latin candidate
+  buffer/UI, and each frontend keeps its existing OFF path (including TSF's
+  existing English passthrough). The existing Hangul-mode Korean candidate
+  model's behaviour is unchanged.
 - **옛한글 carve-out (explicit).** On a layout whose load-time `old_hangul`
   capability is true, a reading that contains a jamo outside the modern
   19/21/28 sets keeps the existing widened structural rule

@@ -1010,18 +1010,24 @@ per-keystroke latency budget measured on the device, and its size and memory are
 measured.
 
 **2026-12-21 amendment (issue #482):** The FE24/FE25 requirements in
-`docs/SPEC-FRONTEND.md` §FE24/§FE25 apply to this keypad presentation in both
-composing layers. On the Android on-screen keypad the candidate strip is shown
+`docs/SPEC-FRONTEND.md` §FE24/§FE25 apply to this on-screen keypad presentation
+in both composing layers **when autoswitch is ON** (the Latin candidate layer is
+autoswitch ON only per the clarification recorded in `docs/SPEC-MODES.md`
+§ReqMode8; with autoswitch OFF the existing behavior is unchanged and no Latin
+candidate strip/buffer appears). With autoswitch ON the candidate strip is shown
 on both the Hangul and English TEXT pages when candidate data is ready and the
-shown list is non-empty; the existing symbol/numeric/secure/Hanja hidden rules
-are unchanged. Tap/click remains a selection gesture; the FE24 trial allows
-hardware digit keys `1` and `2` while the window is open and leaves
-closed-window digit behaviour unchanged. Where a hardware physical keyboard is
-attached, the candidate surface exists where the IME window/strip is shown (no
-new overlay window in this issue), and its keys/digits follow the same shared
-candidate rules. Selecting an opposite-language candidate switches the mode in
-both directions (Hangul<->Latin) per ReqMode8. A mode change caused by candidate
-selection is UI-originated under §KP19 and suppresses the mode toast (no
-OverlayActivity launch; the keypad and strip show the mode); the existing KP19
-origin policy is unchanged. FE25 v2 record fields cover Latin-layer rounds in
-`docs/SPEC-FRONTEND.md` §FE25.
+shown list is non-empty; the existing symbol/numeric/Hanja hidden rules and
+secure/PASSWORD/RAW/`!hintForcedEnglish` suppression stay explicit on both
+pages. Candidate prepare/refresh/choose/lifecycle remain owned by the on-screen
+`touchEngine` inside `KeypadView`; tap/click remains the selection gesture
+(closed-window digits keep normal keypad meaning). The Android
+**physical-keyboard candidate surface and hardware-digit candidate selection are
+out of scope** for this amendment: there is no new overlay window, and with a
+physical keyboard attached §KP12 hides the IME/keypad window/strip, so the
+touch-engine candidate strip is not a hardware candidate surface. Selecting an
+opposite-language candidate switches the mode in both directions
+(Hangul<->Latin) per ReqMode8. A mode change caused by candidate selection is
+UI-originated under §KP19 and suppresses the mode toast (no OverlayActivity
+launch; the keypad and strip show the mode); the existing KP19 origin policy is
+unchanged. FE25 v2 record fields cover Latin-layer rounds (autoswitch ON only)
+in `docs/SPEC-FRONTEND.md` §FE25.

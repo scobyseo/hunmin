@@ -395,16 +395,20 @@ Rules that apply to all recognition data:
   exists today) and are not claimed; learned words are entries later written to
   the same file by that future path. FE25 records and personal state keep keyed
   hashes/counts only.
-- **Both composing layers use the same candidate data.** In the Hangul layer
-  the active Hangul layout's key index (`keys-<layout>.bin`, `HMKEY002`) and
-  error/ranking profiles serve Korean candidates, while the Latin reading serves
-  Latin candidates from the sorted `modes/en-US.json` + `recognize-latin.bin` +
-  user words. In the Latin layer the active Latin layout's reading serves
-  same-language Latin candidates from the same sorted arrays, and the raw word
-  keys replayed on the active Hangul layout serve opposite-language Korean
-  candidates from that Hangul layout's key index/derived table; if a raw key is
-  not in the active Hangul layout's key map, the Korean opposite source fails
-  closed for that word while the Latin layer's Latin candidates remain available.
+- **Both composing layers use the same candidate data when autoswitch is ON.**
+  The Latin candidate layer applies only in autoswitch ON mode (maintainer
+  clarification recorded in `docs/SPEC-MODES.md` §ReqMode8); with autoswitch OFF
+  no Latin candidate buffer/UI/round exists and ReqMode5/14 OFF behavior is
+  unchanged. Under ON, in the Hangul layer the active Hangul layout's key index
+  (`keys-<layout>.bin`, `HMKEY002`) and error/ranking profiles serve Korean
+  candidates, while the Latin reading serves Latin candidates from the sorted
+  `modes/en-US.json` + `recognize-latin.bin` + user words. In the Latin layer
+  the active Latin layout's reading serves same-language Latin candidates from
+  the same sorted arrays, and the raw word keys replayed on the active Hangul
+  layout serve opposite-language Korean candidates from that Hangul layout's
+  key index/derived table; if a raw key is not in the active Hangul layout's key
+  map, the Korean opposite source fails closed for that word while the Latin
+  layer's Latin candidates remain available.
   Candidate key capture records one reliable key token per word key press in
   both layers (the Latin layout's canonical physical token in Latin mode); FE25
   `ew` is the word key count in both layers and Latin word hashes use the same
