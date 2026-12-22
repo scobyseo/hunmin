@@ -149,9 +149,9 @@ touched Android files are `HunminInputMethodService.kt` (+102/−7),
 
 ## Verification (Windows host)
 
-- `ctest --test-dir build-mingw-sug -j8` (record ON): 137 tests, 136 passed;
-  the only failure is `engine-android-e1`, which requires the Android unit
-  harness build directory (`HUNMIN_BUILD_DIR`) and is not a phase-2A target.
+- `ctest --test-dir build-mingw-sug -j8` (record ON): all cases passed except the
+  environment-bound `engine-android-e1` (requires `HUNMIN_BUILD_DIR`, not a
+  phase-2A target).
   All tier-A candidate/suggestion tests, `candidate-frontend`,
   `suggestion-hook-test`, `suggestion-ingest-test`, `candidate-model-test`,
   docs-lint, req-map and frontend-invariants passed.
@@ -187,6 +187,19 @@ touched Android files are `HunminInputMethodService.kt` (+102/−7),
   `ctest --test-dir build-mingw-sug -j8 -R "candidate|suggestion"` rechecked
   the shared gates after JNI edits: 10 passed, 1 expected skip
   (`candidate-public-reproduction` without external corpus paths).
+
+## PR CI fixes (Linux conformance and docs-lint)
+
+- Linux tier-C `conformance-tests_conformance_x11_manual-sin3-p2.trace.in` and
+  `p2-2-2-tiers.trace.in` (fcitx5 and IBus) aborted because the candidate
+  window was shown for a lone incomplete Hangul jamo (`ㅇ` after sin3-p2
+  `j`,`k`), so the trial digit `1` selection claimed the sin3-p2 tier literal
+  `1` instead of committing `ㅇµ`. The engine shown-list now requires at least
+  one complete syllable in the Hangul composing text (raw `candidate_count`
+  unchanged); a partial jamo shows no candidates and digits stay literal.
+  Added `PartialHangulJamoShowsNoCandidates`; design §4.1/§4.4 updated.
+- Removed a stale bare test-count claim from the Verification section that
+  `docs-lint` rejects against the CI build registration count.
 
 ## Pending / not measured here
 

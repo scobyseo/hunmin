@@ -4813,10 +4813,41 @@ int hunmin_buffered_preedit_candidate_opposite(const hunmin_buffered_preedit *l,
     return l->cand->entries[i].language != active ? 1 : 0;
 }
 
+/* Shown-list eligibility for the Hangul layer: while the composing text is
+ * only an incomplete jamo fragment (e.g. a lone choseong such as ㅇ, before any
+ * syllable has a vowel), the candidate window stays closed. Such fragments
+ * are not \"plausible expressions\", and keeping the window closed preserves
+ * literal digit keys on sebeolsik layouts (e.g. sin3-p2 tier digits) where the
+ * trial 1/2 selection keys would otherwise be claimed. Raw candidate_count is
+ * unchanged; every frontend/record uses the shown mapping. */
+static bool has_complete_hangul_syllable(const char *s) {
+    if (!s || !*s) return false;
+    const size_t len = strlen(s);
+    for (size_t i = 0; i < len;) {
+        uint32_t cp = 0;
+        size_t cl = utf8_decode(s, len, i, &cp);
+        if (!cl) break;
+        if (cp >= 0xAC00u && cp <= 0xD7A3u) return true; /* precomposed syllable */
+        if ((cp >= 0x1100u && cp <= 0x1112u) || (cp >= 0xA960u && cp <= 0xA97Cu)) {
+            uint32_t cp2 = 0;
+            size_t cl2 = (i + cl < len) ? utf8_decode(s, len, i + cl, &cp2) : 0;
+            if (cl2 && ((cp2 >= 0x1161u && cp2 <= 0x11A7u) ||
+                        (cp2 >= 0xD7B0u && cp2 <= 0xD7C6u)))
+                return true; /* choseong + jungseong, modern or archaic */
+        }
+        i += cl;
+    }
+    return false;
+}
+
 static int shown_indices(const hunmin_buffered_preedit *l, int *out, int cap) {
     int n = 0;
     if (!l || !l->cand) return 0;
     if (l->cand->list_gen != l->cand->gen) return 0;
+    if (l->hangul_mode) {
+        const char *tw = hunmin_buffered_preedit_candidate_typed_word(l);
+        if (!has_complete_hangul_syllable(tw)) return 0;
+    }
     int smax = l->cand->shown_max;
     if (smax < 1) smax = 1;
     if (smax > 8) smax = 8;

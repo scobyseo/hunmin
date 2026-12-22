@@ -1889,6 +1889,29 @@ TEST(AutoswitchCandidateTest, UserSourceNotOverwrittenByDictionaryPrefix) {
     std::filesystem::remove(uf, ec);
 }
 
+TEST(AutoswitchCandidateTest, PartialHangulJamoShowsNoCandidates) {
+    const char *dir = kRepoData;
+    hunmin_ctx *ctx = hunmin_ctx_new(&dir, 1);
+    ASSERT_NE(ctx, nullptr);
+    hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(
+        ctx, "sin3-p2", "us-qwerty", HUNMIN_COMMIT_PER_SYLLABLE);
+    ASSERT_NE(l, nullptr);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_surface", 0));
+    hunmin_key_result out{};
+    hunmin_buffered_preedit_process_key(l, 'j', 0, &out);
+    hunmin_buffered_preedit_process_key(l, 'k', 0, &out);
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    EXPECT_GT(hunmin_buffered_preedit_candidate_count(l), 0);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_shown_count(l), 0)
+        << "a lone incomplete Hangul jamo is not shown, keeping layout digits";
+    hunmin_buffered_preedit_process_key(l, '1', 0, &out);
+    ASSERT_NE(out.commit, nullptr);
+    EXPECT_NE(std::string(out.commit).find("\xE3\x85\x87"), std::string::npos)
+        << "sin3-p2 tier digit 1 still commits after the partial jamo";
+    hunmin_buffered_preedit_free(l);
+    hunmin_ctx_free(ctx);
+}
+
 TEST(AutoswitchCandidateTest, UserAddedWordsOutOfOrderStayPrefixSearchable) {
     LayerPair p;
     ASSERT_NE(p.l, nullptr);
