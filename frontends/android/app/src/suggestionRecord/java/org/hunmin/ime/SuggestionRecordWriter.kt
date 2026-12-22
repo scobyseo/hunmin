@@ -65,9 +65,20 @@ internal data class SuggestionRecord(
     val ph: String?,
     val fh: String?,
     val oc: String,
+    /* v2 appended FE25 fields (#482); null for v1 records. */
+    val cl: String? = null,
+    val co: Int? = null,
+    val ck: String? = null,
+    val cf: Int? = null,
+    val cv: String? = null,
+    val mc: String? = null,
 ) {
     init {
-        require(v == 1) { "v" }
+        require(v == 1 || v == 2) { "v" }
+        if (v == 2) {
+            require(cl != null && co != null && ck != null && cf != null &&
+                    cv != null && mc != null) { "v2 fields" }
+        }
     }
 
     /* Mechanical field export for the JNI ingest wrapper (no model logic).
@@ -83,6 +94,13 @@ internal data class SuggestionRecord(
         kh ?: "", sc.toString(), rk.toString(), on.toString(), sid.toString(),
         shown.toString(), sh, th, ph ?: "", fh ?: "", oc,
     )
+
+    /* v2 field export (#482): unchanged v1 fields followed by cl/co/ck/cf/cv/mc. */
+    fun toIngestFieldsV2(): Array<String> =
+        toIngestFields() + arrayOf(
+            cl ?: "", (co ?: 0).toString(), ck ?: "", (cf ?: 255).toString(),
+            cv ?: "", mc ?: "",
+        )
 }
 
 internal class SuggestionRecordWriter(
@@ -91,7 +109,9 @@ internal class SuggestionRecordWriter(
 ) {
     companion object {
         const val SCHEMA_VERSION = 1
+        const val SCHEMA_VERSION_V2 = 2
         const val MAX_LINE = 1023
+        const val CONFIDENCE_FORMULA = "relative-shown-softmax-v2"
         const val RING_SCHEMA = 2
         const val HEADER_BYTES = 128
         const val SLOT_COUNT = 1024
@@ -116,6 +136,13 @@ internal class SuggestionRecordWriter(
             "sf", "fe", "lay", "llay", "mode", "ok", "cause", "eu", "ei", "ep",
             "ew", "ed", "gm", "fm", "fq", "mr", "cx", "ec", "kf", "kr", "kh",
             "sc", "rk", "on", "sid", "shown", "sh", "th", "ph", "fh", "oc"
+        );
+        private val SUGGESTION_FIELD_ORDER_V2 = listOf(
+            "crc", "v", "ki", "seq", "s", "wt", "t", "dt", "sd", "lat", "mv",
+            "sf", "fe", "lay", "llay", "mode", "ok", "cause", "eu", "ei", "ep",
+            "ew", "ed", "gm", "fm", "fq", "mr", "cx", "ec", "kf", "kr", "kh",
+            "sc", "rk", "on", "sid", "shown", "sh", "th", "ph", "fh", "oc",
+            "cl", "co", "ck", "cf", "cv", "mc"
         );
 
         private val OPTIONAL = setOf("sd", "llay", "kh", "ph", "fh")
@@ -142,6 +169,13 @@ internal class SuggestionRecordWriter(
                 "not-chosen", "mode-switched", "unknown", "not-shown"
             ),
         )
+        private val CL_VALUES = setOf("hangul", "latin")
+        private val CK_VALUES = setOf(
+            "lexicon", "dictionary", "command", "compound", "ending", "user",
+            "other"
+        )
+        private val MC_VALUES = setOf("none", "hangul", "latin", "unknown")
+        private val CV_VALUES = setOf(CONFIDENCE_FORMULA)
         private val KNOWN_TYPO_CAUSES = setOf(
             "physical-neighbour", "transposition-rollover", "rare-key-recall",
             "omission", "doubling", "onscreen-neighbour", "digit-in-word",
@@ -320,7 +354,9 @@ internal class SuggestionRecordWriter(
             s.length == len && HEX_RE.matches(s)
 
         fun validateRecord(r: SuggestionRecord): String? {
-            if (r.v != 1) return "v"
+            if (r.v != 1 && r.v != 2) return "v"
+            if (r.v == 1 && (r.cl != null || r.co != null || r.ck != null ||
+                    r.cf != null || r.cv != null || r.mc != null)) return "v1-v2-fields"
             if (!hexLower(r.ki, 16)) return "ki"
             if (r.seq == 0UL) return "seq"
             if (!SESSION_RE.matches(r.s)) return "s"
@@ -400,6 +436,39 @@ internal class SuggestionRecordWriter(
                     }
                 }
             }
+            if (r.v == 2) {
+                val cl = r.cl ?: return "cl"
+                val co = r.co ?: return "co"
+                val ck = r.ck ?: return "ck"
+                val cf = r.cf ?: return "cf"
+                val cv = r.cv ?: return "cv"
+                val mc = r.mc ?: return "mc"
+                if (!allowedString(cl, 15) || cl !in CL_VALUES) return "cl"
+                if (co !in 0..1) return "co"
+                if (!allowedString(ck, 23) || ck !in CK_VALUES) return "ck"
+                if (cf !in 0..255) return "cf"
+                if (!allowedString(cv, 32) || cv !in CV_VALUES) return "cv"
+                if (!allowedString(mc, 15) || mc !in MC_VALUES) return "mc"
+                if (r.mode == "latin" && (r.llay == null || r.llay == r.lay))
+                    return "latin-layout"
+                if (co != (if (cl != r.mode) 1 else 0)) return "co"
+                if (r.shown == 1) {
+                    if (cf !in 0..100) return "cf"
+                } else if (cf != 255) return "cf"
+                when (r.oc) {
+                    "pending" -> if (mc != "none") return "mc"
+                    "kept" -> if (mc != (if (co == 1) cl else "none")) return "mc"
+                    "backspace-undone", "dismissed", "retyped",
+                    "not-chosen", "not-shown" -> if (mc != "none") return "mc"
+                    "mode-switched" -> if (mc !in setOf("hangul", "latin", "unknown"))
+                        return "mc"
+                    "unknown" -> if (mc !in setOf("none", "unknown")) return "mc"
+                    else -> return "oc"
+                }
+                if (r.mode == "latin" && r.ok == "typo" &&
+                    (r.cause in setOf("digit-in-word", "space-in-word") ||
+                        r.eu == "syllable")) return "latin-typo"
+            }
             return null
         }
 
@@ -450,6 +519,14 @@ internal class SuggestionRecordWriter(
             if (r.ph != null) s("ph", r.ph)
             if (r.fh != null) s("fh", r.fh)
             s("oc", r.oc)
+            if (r.v == 2) {
+                s("cl", r.cl!!)
+                n("co", r.co!!.toString())
+                s("ck", r.ck!!)
+                n("cf", r.cf!!.toString())
+                s("cv", r.cv!!)
+                s("mc", r.mc!!)
+            }
             val body = parts.joinToString(",")
             val crc = crc32(",$body}".toByteArray(Charsets.US_ASCII))
             val line = "{\"crc\":\"%08x\",%s}".format(crc.toLong(), body)
@@ -458,6 +535,7 @@ internal class SuggestionRecordWriter(
         }
 
         fun buildRecord(key: ByteArray, input: SuggestionInput, started: String? = null): SuggestionRecord {
+            if (input.v == 2) return buildRecordV2(key, input, started)
             val oc = input.oc ?: if (input.shown != 0) "pending" else "not-shown"
             val ki = keyIdHex(key)
             val suggested = input.suggestedWord ?: throw SuggestionFormatException("suggested_word")
@@ -481,6 +559,43 @@ internal class SuggestionRecordWriter(
                 ph = input.prevWord?.let { hashWordNf(key, it) },
                 fh = input.finalWord?.let { hashWordNf(key, it) },
                 oc = oc,
+            )
+            val err = validateRecord(rec)
+            if (err != null) throw SuggestionFormatException(err)
+            return rec
+        }
+
+        fun buildRecordV2(key: ByteArray, input: SuggestionInput, started: String? = null): SuggestionRecord {
+            val oc = input.oc ?: if (input.shown != 0) "pending" else "not-shown"
+            val ki = keyIdHex(key)
+            val suggested = input.suggestedWord ?: throw SuggestionFormatException("suggested_word")
+            val typed = input.typedWord ?: throw SuggestionFormatException("typed_word")
+            val cl = input.cl ?: input.mode
+            val co = input.co ?: (if (cl != input.mode) 1 else 0)
+            val ck = input.ck ?: "lexicon"
+            val cf = input.cf ?: (if (input.shown == 0) 255 else 0)
+            val cv = input.cv ?: CONFIDENCE_FORMULA
+            val mc = if (oc == "pending" || oc == "not-shown") "none"
+                     else (input.mc ?: "none")
+            val rec = SuggestionRecord(
+                v = 2, ki = ki, seq = input.seq,
+                s = input.s ?: started ?: throw SuggestionFormatException("session"),
+                wt = input.wt, t = input.t,
+                dt = input.dt ?: 0u, sd = input.sd, lat = input.lat,
+                mv = input.mv, sf = input.sf, fe = input.fe, lay = input.lay,
+                llay = input.llay, mode = input.mode, ok = input.ok,
+                cause = input.cause, eu = input.eu, ei = input.ei, ep = input.ep,
+                ew = input.ew, ed = input.ed, gm = input.gm, fm = input.fm,
+                fq = input.fq, mr = input.mr, cx = input.cx, ec = input.ec,
+                kf = input.kf, kr = input.kr,
+                kh = if ((input.fm and 0x0030) != 0)
+                    hashKey(key, input.keyLayout ?: input.lay, input.keyCode) else null,
+                sc = input.sc, rk = input.rk, on = input.on, sid = input.sid,
+                shown = input.shown,
+                sh = hashWordNf(key, suggested), th = hashPrefixNf(key, typed),
+                ph = input.prevWord?.let { hashWordNf(key, it) },
+                fh = input.finalWord?.let { hashWordNf(key, it) },
+                oc = oc, cl = cl, co = co, ck = ck, cf = cf, cv = cv, mc = mc,
             )
             val err = validateRecord(rec)
             if (err != null) throw SuggestionFormatException(err)
@@ -530,7 +645,8 @@ internal class SuggestionRecordWriter(
             var crcTail = -1
             val stringFields = setOf(
                 "crc", "ki", "s", "mv", "sf", "fe", "lay", "llay", "mode",
-                "ok", "cause", "eu", "ep", "kh", "sh", "th", "ph", "fh", "oc"
+                "ok", "cause", "eu", "ep", "kh", "sh", "th", "ph", "fh", "oc",
+                "cl", "ck", "cv", "mc"
             )
             while (pos < end - 1) {
                 if (text[pos] != '"') throw SuggestionFormatException("name")
@@ -539,7 +655,7 @@ internal class SuggestionRecordWriter(
                 while (pos < end - 1 && text[pos] != '"') pos++
                 if (pos >= end - 1) throw SuggestionFormatException("name end")
                 val name = text.substring(ns, pos)
-                val idx = SUGGESTION_FIELD_ORDER.indexOf(name)
+                val idx = SUGGESTION_FIELD_ORDER_V2.indexOf(name)
                 if (idx < 0) throw SuggestionFormatException("unknown field")
                 // Enforce strict order against field index.
                 if (idx <= lastIdx) throw SuggestionFormatException("order")
@@ -576,9 +692,6 @@ internal class SuggestionRecordWriter(
                 }
             }
             if (!vals.containsKey("crc") || crcTail < 0) throw SuggestionFormatException("crc")
-            for (f in SUGGESTION_FIELD_ORDER) {
-                if (f !in OPTIONAL && !vals.containsKey(f)) throw SuggestionFormatException("missing $f")
-            }
             fun str(k: String): String = vals[k] as? String ?: throw SuggestionFormatException(k)
             fun us(k: String, max: ULong): ULong = parseUnsigned(vals[k] as? String
                 ?: throw SuggestionFormatException(k), max, k)
@@ -588,10 +701,15 @@ internal class SuggestionRecordWriter(
             }
             fun si(k: String): Int = parseSigned(vals[k] as? String
                 ?: throw SuggestionFormatException(k), k)
+            val version = us("v", 65535UL).toInt()
+            val order = if (version == 2) SUGGESTION_FIELD_ORDER_V2 else SUGGESTION_FIELD_ORDER
+            for (f in order) {
+                if (f !in OPTIONAL && !vals.containsKey(f)) throw SuggestionFormatException("missing $f")
+            }
             val crc = str("crc")
             if (!hexLower(crc, 8)) throw SuggestionFormatException("crc hex")
             val rec = SuggestionRecord(
-                v = us("v", 65535UL).toInt(),
+                v = version,
                 ki = str("ki"),
                 seq = us("seq", UINT64_MAX),
                 s = str("s"),
@@ -618,6 +736,12 @@ internal class SuggestionRecordWriter(
                 ph = if (vals.containsKey("ph")) str("ph") else null,
                 fh = if (vals.containsKey("fh")) str("fh") else null,
                 oc = str("oc"),
+                cl = if (vals.containsKey("cl")) str("cl") else null,
+                co = if (vals.containsKey("co")) us("co", 1UL).toInt() else null,
+                ck = if (vals.containsKey("ck")) str("ck") else null,
+                cf = if (vals.containsKey("cf")) us("cf", 255UL).toInt() else null,
+                cv = if (vals.containsKey("cv")) str("cv") else null,
+                mc = if (vals.containsKey("mc")) str("mc") else null,
             )
             val err = validateRecord(rec)
             if (err != null) throw SuggestionFormatException(err)
@@ -1228,6 +1352,7 @@ internal class SuggestionRecordWriter(
 
     fun settle(
         seq: ULong, outcome: String, dtMs: ULong, sdMs: ULong?, finalWord: String?,
+        mc: String? = null,
     ): Int {
         if (!enabled || secureActive || newerSchema) return 0
         val d = dir ?: return -1
@@ -1265,6 +1390,23 @@ internal class SuggestionRecordWriter(
                     var updated = rec.copy(
                         oc = outcome, dt = dtMs, sd = null, fh = null,
                     )
+                    if (rec.v == 2) {
+                        val newMc = when (outcome) {
+                            "kept" -> if (rec.cl != rec.mode) rec.cl else "none"
+                            "backspace-undone", "dismissed", "retyped",
+                            "not-chosen", "not-shown" -> "none"
+                            "mode-switched" -> when (mc) {
+                                "hangul", "latin" -> mc
+                                else -> "unknown"
+                            }
+                            "unknown" -> when (mc) {
+                                "hangul", "latin", "unknown" -> mc
+                                else -> "none"
+                            }
+                            else -> "none"
+                        }
+                        updated = updated.copy(mc = newMc)
+                    }
                     when (outcome) {
                         "kept" -> updated = updated.copy(sd = sdMs ?: rec.sd)
                         "backspace-undone" -> updated = updated.copy(

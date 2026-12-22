@@ -61,8 +61,27 @@ def main(argv):
             return 1
         except S.CanonicalError:
             pass
+    if data.get("record_fields_v2") != list(S.FIELD_ORDER_V2):
+        print("FAIL: record_fields_v2 differs from Python schema", file=sys.stderr)
+        return 1
+    for c in data.get("v2_cases", []):
+        line = S.encode_input(c["input"], key)
+        if line != c["expect"]:
+            print(f"FAIL: v2 fixture case {c['name']} differs from Python schema",
+                  file=sys.stderr)
+            return 1
+        S.parse_line(line)
+    for n in data.get("v2_negative_cases", []):
+        try:
+            S.parse_line(n["line"])
+            print(f"FAIL: Python accepted v2 negative {n['name']}", file=sys.stderr)
+            return 1
+        except S.CanonicalError:
+            pass
     print(f"suggestion-record-vector ok: C + Python + Kotlin field table, "
-          f"{len(data['cases'])} cases, {len(data['negative_cases'])} negatives")
+          f"{len(data['cases'])} v1 cases, {len(data.get('v2_cases', []))} v2 cases, "
+          f"{len(data['negative_cases'])} negative cases, "
+          f"{len(data.get('v2_negative_cases', []))} v2 negatives")
     return 0
 
 

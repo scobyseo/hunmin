@@ -31,6 +31,10 @@ hunmin_suggestion_engine_sink_ctx *hunmin_suggestion_engine_sink_new(
 void hunmin_suggestion_engine_sink_free(hunmin_suggestion_engine_sink_ctx *ctx);
 const hunmin_suggestion_engine_sink *hunmin_suggestion_engine_sink_interface(
     hunmin_suggestion_engine_sink_ctx *ctx);
+/* Appended v2 sink interface (#482): routes v2 rounds to
+ * hunmin_suggestion_ingest_round_v2 and optional old v1 rounds to v1 ingest. */
+const hunmin_suggestion_engine_sink_v2 *hunmin_suggestion_engine_sink_interface_v2(
+    hunmin_suggestion_engine_sink_ctx *ctx);
 /* One handle per session: borrowed ingest handle used for provider
  * attach/detach, live-key, flush and prepare-layout. */
 hunmin_suggestion_ingest_state *hunmin_suggestion_engine_sink_ingest(

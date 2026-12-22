@@ -104,6 +104,10 @@ internal object SuggestionMapping {
         }
         if (round.entries.isEmpty()) return Outcome(emptyList(), diagnostics)
         val on = round.shownCount.coerceIn(1, 8)
+        val orderedEntries = round.entries.sortedBy { it.rank }
+        val pcts = if (round.entries.size == on)
+            CandidateConfidence.relativePct(orderedEntries.map { it.score })
+        else null
         val inputs = ArrayList<SuggestionInput>()
         for (e in round.entries) {
             // #463 validation: one bad entry skips the WHOLE round rather than
@@ -115,6 +119,18 @@ internal object SuggestionMapping {
             }
             if (!e.score.isFinite()) {
                 diagnostics.add("skip round: non-finite score")
+                return Outcome(emptyList(), diagnostics)
+            }
+            val candidateLanguage = e.language
+            if (candidateLanguage !in setOf("hangul", "latin")) {
+                diagnostics.add("skip round: invalid candidate language")
+                return Outcome(emptyList(), diagnostics)
+            }
+            val candidateKind = e.sourceKind
+            if (candidateKind !in setOf(
+                    "lexicon", "dictionary", "command", "compound",
+                    "ending", "user", "other")) {
+                diagnostics.add("skip round: invalid candidate source kind")
                 return Outcome(emptyList(), diagnostics)
             }
             val kind = e.kind
@@ -198,6 +214,13 @@ internal object SuggestionMapping {
                     typedWord = round.typedWord,
                     prevWord = round.prevWord,
                     finalWord = null,
+                    v = 2,
+                    cl = candidateLanguage,
+                    co = if (candidateLanguage != round.mode) 1 else 0,
+                    ck = candidateKind,
+                    cf = e.confidencePct ?: pcts?.getOrNull(e.rank) ?: 0,
+                    cv = CandidateConfidence.FORMULA,
+                    mc = "none",
                 ),
             )
         }

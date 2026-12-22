@@ -41,17 +41,18 @@ data class ShownCandidate(
 )
 
 /**
- * Provisional #308 trial relative confidence (not a calibrated probability,
- * not a ruling). Mirrors frontends/common/candidate/candidate_confidence.h and
- * tools/suggestion-record.py:
+ * Provisional relative shown-candidate confidence (relative-shown-softmax-v2,
+ * FE25 `cv`; not a calibrated probability, not a ruling). A single shown
+ * candidate is 100; zero shown is unavailable. Mirrors
+ * frontends/common/candidate/candidate_confidence.h and tools/suggestion-record.py:
  *   sc_i  = round_half_away_from_zero(score_i * 1e6) saturated int32
  *   p_i   = exp((sc_i - max sc)/1e6) / sum_j exp((sc_j - max sc)/1e6)
  *   pct_i = round_half_away_from_zero(p_i * 100) clamped 0..100
  * Percentages are relative among the shown candidates only and may not sum
- * to exactly 100. Fewer than two shown candidates shows no percentage.
+ * to exactly 100.
  */
 object CandidateConfidence {
-    const val FORMULA = "relative-shown-softmax-v1"
+    const val FORMULA = "relative-shown-softmax-v2"
     private const val INT32_MIN = Int.MIN_VALUE
     private const val INT32_MAX = Int.MAX_VALUE
 
@@ -65,10 +66,11 @@ object CandidateConfidence {
         return r.toInt()
     }
 
-    /** Stable softmax percentages over already-quantised `sc` values; null
-     *  when fewer than two (or more than eight) are shown. */
+    /** Stable softmax percentages over already-quantised `sc` values; a single
+     *  shown candidate is 100, null for zero or more than eight shown. */
     fun relativePctFromSc(scoresSc: List<Int>): List<Int>? {
-        if (scoresSc.size !in 2..8) return null
+        if (scoresSc.isEmpty() || scoresSc.size > 8) return null
+        if (scoresSc.size == 1) return listOf(100)
         val mx = scoresSc.max()
         val exps = scoresSc.map { sc ->
             val d = (sc.toLong() - mx.toLong()).toDouble()
@@ -82,10 +84,10 @@ object CandidateConfidence {
         }
     }
 
-    /** Relative percentages directly from engine score doubles; null when
-     *  fewer than two are shown or any score is non-finite. */
+    /** Relative percentages directly from engine score doubles; single = 100,
+     *  null when zero or more than eight shown or any score is non-finite. */
     fun relativePct(scores: List<Double>): List<Int>? {
-        if (scores.size !in 2..8) return null
+        if (scores.isEmpty() || scores.size > 8) return null
         if (scores.any { !it.isFinite() }) return null
         return relativePctFromSc(scores.map { scoreToSc(it) })
     }
@@ -152,6 +154,11 @@ data class CandidateOfferEntry(
     val context: Double,
     val editCost: Double,
     val distance0: Double,
+    /* v2 FE25 fields (#482); defaults keep phase-1 callers source compatible. */
+    val language: String = "hangul",
+    val sourceKind: String = "lexicon",
+    val confidencePct: Int? = null,
+    val modeChange: String = "none",
 )
 
 data class CandidateOfferRound(

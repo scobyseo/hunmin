@@ -83,6 +83,11 @@ void suggestion_ring_slot_encode(const char *line, size_t len,
 int suggestion_ring_slot_decode(const uint8_t in[SUGGESTION_RING_SLOT_BYTES], int index,
                            const uint8_t key_id[8],
                            hunmin_suggestion_record *rec);
+/* Version-aware decode (#482): accepts v1 or v2 slots; rec.v1.v reports the
+ * slot's version. v1 slot_decode stays v1-only and rejects v2 fail-closed. */
+int suggestion_ring_slot_decode_any(const uint8_t in[SUGGESTION_RING_SLOT_BYTES],
+                                    int index, const uint8_t key_id[8],
+                                    hunmin_suggestion_record_v2 *rec);
 
 /* Append one record, assigning seq and ki from the session key. The caller
  * holds the installation lock. Returns 0 ok, 1 newer schema, -1 error. */
@@ -90,18 +95,39 @@ int suggestion_ring_append(suggestion_ring_file *f, const uint8_t key[32],
                       const uint8_t key_id[8], suggestion_ring_header *h,
                       int *primary_pos, hunmin_suggestion_record *rec,
                       uint64_t wall_ms_now, uint64_t *out_seq);
+/* Append one v2 record into the schema-2 ring (seq/ki assigned). */
+int suggestion_ring_append_v2(suggestion_ring_file *f, const uint8_t key[32],
+                      const uint8_t key_id[8], suggestion_ring_header *h,
+                      int *primary_pos, hunmin_suggestion_record_v2 *rec,
+                      uint64_t wall_ms_now, uint64_t *out_seq);
 
 /* Rewrite a pending record's slot at the same seq. `allow_selected` controls
  * the selected-uncommitted transition rules. Caller holds the lock. */
 int suggestion_ring_update_slot(suggestion_ring_file *f, const uint8_t key_id[8],
                            uint64_t seq, const hunmin_suggestion_record *rec);
+/* Version-aware slot update: preserves the record's own version (v1 stays v1,
+ * v2 renders v2). */
+int suggestion_ring_update_slot_any(suggestion_ring_file *f, const uint8_t key_id[8],
+                                    uint64_t seq,
+                                    const hunmin_suggestion_record_v2 *rec);
 int suggestion_ring_settle(suggestion_ring_file *f, const uint8_t key_id[8], uint64_t seq,
                       const suggestion_ring_header *h, int outcome,
                       uint64_t dt_ms, uint64_t sd_ms, const char *final_word_utf8,
                       const uint8_t key[32], int *was_stale);
+/* Version-aware settle/select for mixed v1/v2 rings (#482). A v1 slot stays
+ * v1; a v2 slot updates mc per the outcome matrix (mc_hint may name an
+ * observed mode switch for outcome=mode-switched, else derived). */
+int suggestion_ring_settle_any(suggestion_ring_file *f, const uint8_t key_id[8],
+                               uint64_t seq, const suggestion_ring_header *h,
+                               int outcome, uint64_t dt_ms, uint64_t sd_ms,
+                               const char *final_word_utf8, const uint8_t key[32],
+                               const char *mc_hint, int *was_stale);
 int suggestion_ring_select(suggestion_ring_file *f, const uint8_t key_id[8],
                       const suggestion_ring_header *h, uint64_t seq, uint64_t sd_ms,
                       int *was_stale);
+int suggestion_ring_select_any(suggestion_ring_file *f, const uint8_t key_id[8],
+                               const suggestion_ring_header *h, uint64_t seq,
+                               uint64_t sd_ms, int *was_stale);
 
 #ifdef __cplusplus
 }

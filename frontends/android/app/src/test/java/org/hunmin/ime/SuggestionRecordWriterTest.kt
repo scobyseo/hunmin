@@ -76,6 +76,13 @@ class SuggestionRecordWriterTest {
             typedWord = s("typed_word"),
             prevWord = s("prev_word"),
             finalWord = s("final_word"),
+            v = if (o.has("v")) o.getInt("v") else 1,
+            cl = s("cl"),
+            co = if (o.has("co")) o.getInt("co") else null,
+            ck = s("ck"),
+            cf = if (o.has("cf")) o.getInt("cf") else null,
+            cv = s("cv"),
+            mc = s("mc"),
         )
     }
 
@@ -128,6 +135,22 @@ class SuggestionRecordWriterTest {
         }
         assertEquals(f.getInt("max_line_bytes"), maxLen)
         assertTrue(maxLen <= SuggestionRecordWriter.MAX_LINE)
+        val v2cases = f.getJSONArray("v2_cases")
+        var maxLenV2 = 0
+        for (i in 0 until v2cases.length()) {
+            val c = v2cases.getJSONObject(i)
+            val inp = inputFromJson(c.getJSONObject("input"))
+            val rec = SuggestionRecordWriter.buildRecord(key, inp)
+            assertEquals(2, rec.v)
+            val line = SuggestionRecordWriter.renderRecord(rec)
+            assertEquals("v2 case ${c.getString("name")}", c.getString("expect"), line)
+            val parsed = SuggestionRecordWriter.parseLine(line.toByteArray(Charsets.US_ASCII))
+            assertEquals(2, parsed.v)
+            assertEquals(line, SuggestionRecordWriter.renderRecord(parsed))
+            maxLenV2 = maxOf(maxLenV2, line.length)
+        }
+        assertEquals(f.getInt("max_line_bytes_v2"), maxLenV2)
+        assertTrue(maxLenV2 <= SuggestionRecordWriter.MAX_LINE)
     }
 
     @Test fun fixturePinsNegativeRejections() {
@@ -143,6 +166,18 @@ class SuggestionRecordWriterTest {
                 rejected = true
             }
             assertTrue("negative case ${c.getString("name")} was accepted", rejected)
+        }
+        val neg2 = f.getJSONArray("v2_negative_cases")
+        for (i in 0 until neg2.length()) {
+            val c = neg2.getJSONObject(i)
+            val line = c.getString("line").toByteArray(Charsets.UTF_8)
+            var rejected = false
+            try {
+                SuggestionRecordWriter.parseLine(line)
+            } catch (e: Exception) {
+                rejected = true
+            }
+            assertTrue("v2 negative case ${c.getString("name")} was accepted", rejected)
         }
     }
 

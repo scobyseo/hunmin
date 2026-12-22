@@ -82,6 +82,11 @@ HUNMIN_EXPORT int hunmin_suggestion_ingest_load(hunmin_suggestion_ingest_state *
 HUNMIN_EXPORT int hunmin_suggestion_ingest_round(
     hunmin_suggestion_ingest_state *st, const hunmin_suggestion_record *records,
     int count);
+/* v2 round ingest (#482): validates v2 records, normalizes them into the
+ * unchanged state-schema-1 slots and keeps calibration slots 44..63 reserved. */
+HUNMIN_EXPORT int hunmin_suggestion_ingest_round_v2(
+    hunmin_suggestion_ingest_state *st,
+    const hunmin_suggestion_record_v2 *records, int count);
 
 /* Decay to now_wall_ms and write the alternating snapshot atomically. Returns
  * 0 ok, 2 newer schema, -1 transient error. */

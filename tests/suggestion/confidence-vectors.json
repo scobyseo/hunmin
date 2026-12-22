@@ -1,19 +1,25 @@
 {
-  "schema": 1,
-  "formula": "relative-shown-softmax-v1",
-  "note": "Provisional #308 trial display vectors, not a calibrated probability or a ruling. Inputs are engine score doubles; sc is round_half_away_from_zero(score*1e6) saturated int32 (the FE25 scalar); pct is the relative softmax percentage over shown candidates, null when fewer than two shown.",
+  "schema": 2,
+  "formula": "relative-shown-softmax-v2",
+  "note": "Provisional relative shown-candidate confidence vectors (formula relative-shown-softmax-v2), not a calibrated probability or a ruling. Inputs are engine score doubles; sc is round_half_away_from_zero(score*1e6) saturated int32 (the FE25 scalar). pct is the relative softmax percentage over shown candidates: a single shown candidate is 100, shown>=2 uses the stable softmax, and 0 shown is unavailable (null). Vectors are shared by the C helper, Kotlin mirror and Python reader.",
   "cases": [
     {
-      "name": "empty_no_pct",
+      "name": "empty_unavailable",
       "scores": [],
       "sc": [],
       "pct": null
     },
     {
-      "name": "single_no_pct",
+      "name": "single_shown_100",
       "scores": [0.0],
       "sc": [0],
-      "pct": null
+      "pct": [100]
+    },
+    {
+      "name": "single_shown_negative_100",
+      "scores": [-1.25],
+      "sc": [-1250000],
+      "pct": [100]
     },
     {
       "name": "equal_two",

@@ -67,6 +67,13 @@ internal data class SuggestionInput(
     val typedWord: String? = null,
     val prevWord: String? = null,
     val finalWord: String? = null,
+    val v: Int = 1,
+    val cl: String? = null,
+    val co: Int? = null,
+    val ck: String? = null,
+    val cf: Int? = null,
+    val cv: String? = null,
+    val mc: String? = null,
 )
 
 internal interface SuggestionRecordIntegration {

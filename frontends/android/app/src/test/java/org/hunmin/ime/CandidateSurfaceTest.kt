@@ -103,10 +103,10 @@ class CandidateSurfaceTest {
         val onlyExact = listOf(entry(0, "가", guard = CandidatePresenter.GUARD_DIST0_FIRST_ENTRY))
         assertTrue(CandidatePresenter.shown(onlyExact, 1, 0).isEmpty())
         assertEquals(listOf(0), CandidatePresenter.shown(onlyExact, 1, 1).map { it.engineIndex })
-        // confidence is relative among the shown candidates; one shown -> none
+        // confidence is relative among the shown candidates; single shown = 100
         val scored = listOf(entry(0, "가나", score = 0.0), entry(1, "가다", score = -1.0))
         assertEquals(listOf(73, 27), CandidatePresenter.shown(scored, 2, 0).map { it.confidencePct })
-        assertEquals(listOf(null), CandidatePresenter.shown(scored.take(1), 2, 0).map { it.confidencePct })
+        assertEquals(listOf(100), CandidatePresenter.shown(scored.take(1), 2, 0).map { it.confidencePct })
     }
 
     @Test

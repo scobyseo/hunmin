@@ -7,12 +7,14 @@
  * Linux frontend). This is a display helper, not model scoring and not a
  * calibrated probability; Kotlin carries the mirror in CandidateConfidence.
  *
- * Definition (docs/DESIGN-CANDIDATE-MODEL.md §11.2, trial for #308):
+ * Definition (docs/DESIGN-AUTOSWITCH-CANDIDATES.md §4.4, FE25 v2 `cv`):
+ *   formula = relative-shown-softmax-v2
  *   sc_i = round_half_away_from_zero(score_i * 1000000) saturated int32
  *   p_i  = exp((sc_i - max sc) / 1000000) / sum_j exp((sc_j - max sc) / 1000000)
  *   pct_i = round_half_away_from_zero(p_i * 100), clamped 0..100
- * With fewer than two shown candidates no percentage is shown. Percentages are
- * relative among the shown candidates only and may not sum to exactly 100.
+ * With a single shown candidate the percentage is 100; 0 shown is unavailable.
+ * Percentages are relative among the shown candidates only and may not sum to
+ * exactly 100.
  */
 #ifndef HUNMIN_CANDIDATE_CONFIDENCE_H
 #define HUNMIN_CANDIDATE_CONFIDENCE_H
@@ -24,7 +26,7 @@
 extern "C" {
 #endif
 
-#define HUNMIN_CANDIDATE_CONFIDENCE_FORMULA "relative-shown-softmax-v1"
+#define HUNMIN_CANDIDATE_CONFIDENCE_FORMULA "relative-shown-softmax-v2"
 
 /* Same scalar as FE25 `sc`: round half away from zero, saturated int32.
  * Non-finite input maps to 0 (callers fail closed before display). */
@@ -38,11 +40,15 @@ static inline int32_t hunmin_candidate_score_to_sc(double score) {
 }
 
 /* Relative shown-candidate confidence from already-quantised FE25 `sc`
- * values. n must be 2..8. Returns 1 and fills out_pct[0..n-1], or 0 when no
- * percentage should be shown (n < 2 or n > 8). */
+ * values. n must be 1..8; n==1 yields 100. Returns 1 and fills out_pct,
+ * or 0 when no percentage should be shown (n == 0 or n > 8). */
 static inline int hunmin_candidate_relative_confidence_sc(const int32_t *sc,
                                                           int n, int *out_pct) {
-    if (!sc || !out_pct || n < 2 || n > 8) return 0;
+    if (!sc || !out_pct || n < 1 || n > 8) return 0;
+    if (n == 1) {
+        out_pct[0] = 100;
+        return 1;
+    }
     int32_t mx = sc[0];
     for (int i = 1; i < n; i++)
         if (sc[i] > mx) mx = sc[i];
@@ -67,10 +73,10 @@ static inline int hunmin_candidate_relative_confidence_sc(const int32_t *sc,
 
 /* Convenience wrapper over engine score doubles: converts every score with
  * the same FE25 scalar first, failing closed on non-finite input or n outside
- * 2..8. */
+ * 1..8. */
 static inline int hunmin_candidate_relative_confidence(const double *scores,
                                                        int n, int *out_pct) {
-    if (!scores || !out_pct || n < 2 || n > 8) return 0;
+    if (!scores || !out_pct || n < 1 || n > 8) return 0;
     int32_t sc[8];
     for (int i = 0; i < n; i++) {
         if (!isfinite(scores[i])) return 0;
