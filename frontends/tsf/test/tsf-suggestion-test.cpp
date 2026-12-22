@@ -1866,6 +1866,44 @@ TEST_F(SuggestionTest, LatinOnCandidatesV2AndModeSwitch) {
     Teardown();
 }
 
+/* 15b. Latin commit-unit gating: word-unit holds and replaces the whole
+ * word; syllable unit has no replaceable held span, so no Latin candidates
+ * appear and typed text is never rewritten. */
+TEST_F(SuggestionTest, LatinCommitUnitGatingWordUnitAndSyllable) {
+    _putenv_s("HUNMIN_TSF_AUTOSWITCH", "1");
+    _putenv_s("HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI", "0");
+    _putenv_s("HUNMIN_TSF_COMMIT_UNIT", "syllable");
+    BeginSug("sin3-p2-basic");
+    /* ReqMode/issue #207: the per-syllable policy switches autoswitch off. */
+    EXPECT_FALSE(Snap().autoswitch) << "syllable commit unit has no autoswitch";
+    BOOL toggleEat = FALSE;
+    Key(HUNMIN_TSF_VIRTUAL_HANGEUL, &toggleEat);
+    ASSERT_FALSE(Snap().hangulMode);
+    TypeSug("helo");
+    HunminTsfSnapshot s = Snap();
+    EXPECT_FALSE(s.suggestActive) << "syllable unit: no replaceable Latin span";
+    EXPECT_EQ(s.suggestEngineCount, 0);
+    EXPECT_NE(utf8(ctx->compositionText), std::string("hello"));
+    EXPECT_NE(utf8(ctx->doc), std::string("hello"));
+    Teardown();
+
+    _putenv_s("HUNMIN_TSF_COMMIT_UNIT", "word");
+    BeginSug("sin3-p2-basic");
+    ASSERT_TRUE(Snap().autoswitch);
+    Key(HUNMIN_TSF_VIRTUAL_HANGEUL, &toggleEat);
+    ASSERT_FALSE(Snap().hangulMode);
+    TypeSug("recieve");
+    s = Snap();
+    ASSERT_TRUE(s.suggestActive) << "word unit holds the Latin word and offers receive";
+    int row = -1;
+    for (size_t i = 0; i < s.suggestRows.size(); ++i)
+        if (s.suggestRows[i] == "receive") row = (int)i;
+    ASSERT_GE(row, 0);
+    ASSERT_TRUE(svc->ChooseSuggestionAt(ctx, row));
+    EXPECT_EQ(utf8(ctx->compositionText), std::string("receive"));
+    Teardown();
+}
+
 /* 16. Autoswitch OFF Latin identity: no Latin candidate window/FE25. */
 TEST_F(SuggestionTest, LatinOffIdentityNoLatinCandidates) {
     _putenv_s("HUNMIN_TSF_AUTOSWITCH", "0");

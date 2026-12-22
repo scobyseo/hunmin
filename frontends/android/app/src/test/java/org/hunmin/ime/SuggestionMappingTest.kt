@@ -284,6 +284,9 @@ class SuggestionMappingTest {
         assertEquals("latin", comp.cl); assertEquals(0, comp.co)
         assertEquals("compound", comp.ck); assertEquals(80, comp.cf)
         assertEquals(CandidateConfidence.FORMULA, comp.cv); assertEquals("none", comp.mc)
+        // Latin/non-lexicon sources never set the Korean M1 context bit/cx
+        assertEquals(0x0009, comp.fm)
+        assertEquals(0, comp.cx)
         assertEquals("completion", comp.ok); assertEquals("none", comp.cause)
         assertEquals("none", comp.eu); assertEquals(255, comp.ei)
         assertEquals("none", comp.ep); assertEquals(0, comp.ew); assertEquals(0, comp.ed)
@@ -291,6 +294,7 @@ class SuggestionMappingTest {
         val typo = out.inputs[1]
         assertEquals("latin", typo.cl); assertEquals(0, typo.co)
         assertEquals("dictionary", typo.ck); assertEquals(20, typo.cf)
+        assertEquals(0x0009, typo.fm); assertEquals(0, typo.cx)
         assertEquals("typo", typo.ok); assertEquals("omission", typo.cause)
         assertEquals("key", typo.eu); assertEquals(3, typo.ei)
         assertEquals("late", typo.ep); assertEquals(4, typo.ew); assertEquals(1, typo.ed)
@@ -309,7 +313,39 @@ class SuggestionMappingTest {
         assertEquals("us-qwerty", ko.llay)
         assertEquals("hangul", ko.cl); assertEquals(1, ko.co)
         assertEquals("lexicon", ko.ck); assertEquals(100, ko.cf)
+        // Opposite Korean lexicon keeps the context bit (ck=lexicon)
+        assertEquals(0x000D, ko.fm)
         renderable(ko)
+    }
+
+    @Test
+    fun latinNonLexiconSourcesClearContextBitEvenWhenContextIsFinite() {
+        val out = SuggestionMapping.mapRound(round(
+            listOf(
+                entry(rank = 0, text = "hello", language = "latin",
+                    sourceKind = "dictionary", context = 0.0, confidencePct = 100),
+                entry(rank = 1, text = "help", language = "latin",
+                    sourceKind = "user", context = -0.5, confidencePct = 0),
+            ),
+            mode = "latin", layout = "dubeolsik", latinLayout = "us-qwerty",
+            typedWord = "hel",
+        ))
+        assertEquals(2, out.inputs.size)
+        for (inp in out.inputs) {
+            assertEquals(0x0009, inp.fm)
+            assertEquals(0, inp.cx)
+            renderable(inp)
+        }
+        // A Hangul user entry is also non-lexicon/ending: context bit clear.
+        val hangulUser = SuggestionMapping.mapRound(round(
+            listOf(entry(rank = 0, text = "사용자", language = "hangul",
+                sourceKind = "user", context = -0.5, confidencePct = 100)),
+            mode = "hangul", typedWord = "사용자",
+        ))
+        assertEquals(1, hangulUser.inputs.size)
+        assertEquals(0x0009, hangulUser.inputs[0].fm)
+        assertEquals(0, hangulUser.inputs[0].cx)
+        renderable(hangulUser.inputs[0])
     }
 
     @Test

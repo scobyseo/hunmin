@@ -165,7 +165,12 @@ internal object SuggestionMapping {
             fm = freqBit.first
             if (freqBit.second) fq = scaledInt32(e.frequency, 1_000_000.0)
             var cx = 0
-            val ctxBit = finiteOrBit(e.context, 0x0004, fm)
+            // Context (fm 0x0004) is M1 Korean lexicon/ending context only;
+            // dictionary/command/compound/user/Latin sources carry no Korean
+            // word id and record the canonical zero with the bit clear.
+            val koreanSource = candidateKind == "lexicon" || candidateKind == "ending"
+            val ctxBit = if (koreanSource) finiteOrBit(e.context, 0x0004, fm)
+                         else Pair(fm and 0x0004.inv(), false)
             fm = ctxBit.first
             if (ctxBit.second) cx = scaledInt32(e.context, 1_000_000.0)
             var ec = 0u
