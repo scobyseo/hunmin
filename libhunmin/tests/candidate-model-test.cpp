@@ -14,6 +14,7 @@
  */
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -61,20 +62,40 @@ void put_u16(std::string &b, uint16_t v) {
 void put_u32(std::string &b, uint32_t v) {
     for (int i = 0; i < 4; i++) b.push_back((char)((v >> (8 * i)) & 0xff));
 }
-void write_recognize_ko_one_ending(const std::filesystem::path &path, const char *ending) {
+struct KoEndRow {
+    const char *text;
+    uint32_t count;
+    uint8_t allow;
+    uint8_t cond;
+};
+
+void write_recognize_ko_ends(const std::filesystem::path &path,
+                             std::vector<KoEndRow> rows) {
+    std::sort(rows.begin(), rows.end(), [](const KoEndRow &a, const KoEndRow &b) {
+        int c = std::strcmp(a.text, b.text);
+        if (c != 0) return c < 0;
+        if (a.allow != b.allow) return a.allow < b.allow;
+        return a.cond < b.cond;
+    });
     std::string b = "HMRKO001";
-    put_u32(b, 1);          /* version */
-    put_u32(b, 0);          /* nforms */
-    put_u32(b, 1);          /* nends */
-    put_u32(b, 500000);     /* cap */
-    size_t n = std::strlen(ending);
-    put_u16(b, (uint16_t)n);
-    b.append(ending, n);
-    put_u32(b, 10);         /* count */
-    b.push_back((char)1);   /* allow nominal */
-    b.push_back((char)0);   /* condition any */
+    put_u32(b, 1);                        /* version */
+    put_u32(b, 0);                        /* nforms */
+    put_u32(b, (uint32_t)rows.size());    /* nends */
+    put_u32(b, 500000);                   /* cap */
+    for (const KoEndRow &r : rows) {
+        size_t n = std::strlen(r.text);
+        put_u16(b, (uint16_t)n);
+        b.append(r.text, n);
+        put_u32(b, r.count);
+        b.push_back((char)r.allow);
+        b.push_back((char)r.cond);
+    }
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     out.write(b.data(), (std::streamsize)b.size());
+}
+
+void write_recognize_ko_one_ending(const std::filesystem::path &path, const char *ending) {
+    write_recognize_ko_ends(path, {{ending, 10, 1, 0}});
 }
 
 class CandidateTest : public ::testing::Test {
@@ -287,6 +308,29 @@ class StagedCandidateTest : public CandidateTest {
         const char *dirs[2] = {rootstr.c_str(), kRepoData};
         ctx_ = hunmin_ctx_new(dirs, 2);
         ASSERT_NE(ctx_, nullptr);
+    }
+    std::pair<std::string, int> run_keys(const char *keys, const char *layout,
+                                         bool latin_mode, int autoswitch = 1) {
+        hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(
+            ctx_, layout, "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+        if (!l) return {std::string(), -99};
+        hunmin_buffered_preedit_set_option(l, "candidate_surface", 1);
+        hunmin_buffered_preedit_set_option(l, "autoswitch", autoswitch);
+        if (latin_mode) {
+            hunmin_key_result t{};
+            hunmin_buffered_preedit_toggle_language(l, &t);
+        }
+        std::string committed;
+        int judged = -1;
+        for (const char *q = keys; *q; q++) {
+            hunmin_key_result out{};
+            hunmin_buffered_preedit_process_key(l, (unsigned char)*q, 0, &out);
+            if (out.commit && *out.commit) committed += out.commit;
+            int j = hunmin_buffered_preedit_take_judgement(l);
+            if (j >= 0) judged = j;
+        }
+        hunmin_buffered_preedit_free(l);
+        return {committed, judged};
     }
     std::filesystem::path root_;
 };
@@ -1856,6 +1900,154 @@ TEST(AutoswitchCandidateTest, OpencodeSwitchesToLatinOnSin3P2Layouts) {
     }
 }
 
+TEST(AutoswitchCandidateTest, LatinLayerKoreanContractionSuffixAndSegmentation) {
+    struct Case {
+        const char *keys;
+        const char *commit;
+    } cases[] = {
+        {"iors ", "뭔"},
+        {"jrslclrc ", "언제적"},
+        {"iorsnvydjw ", "뭔소리야"},
+        {"jrslclrcjdjw ", "언제적이야"},
+    };
+    for (const Case &c : cases) {
+        const char *dir = kRepoData;
+        hunmin_ctx *ctx = hunmin_ctx_new(&dir, 1);
+        ASSERT_NE(ctx, nullptr);
+        hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(
+            ctx, "sin3-p2-basic", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+        ASSERT_NE(l, nullptr);
+        ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_surface", 0));
+        ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "autoswitch", 1));
+        hunmin_key_result tog{};
+        ASSERT_EQ(hunmin_buffered_preedit_toggle_language(l, &tog), 1);
+        std::string committed;
+        for (const char *q = c.keys; *q; q++) {
+            hunmin_key_result out{};
+            hunmin_buffered_preedit_process_key(l, (unsigned char)*q, 0, &out);
+            if (out.commit && *out.commit) committed += pre(out.commit);
+        }
+        EXPECT_EQ(committed, c.commit) << c.keys;
+        EXPECT_EQ(hunmin_buffered_preedit_take_judgement(l), HUNMIN_LANGUAGE_HANGUL)
+            << c.keys;
+        hunmin_buffered_preedit_free(l);
+        hunmin_ctx_free(ctx);
+    }
+}
+
+TEST(AutoswitchCandidateTest, LatinLayerSpacedKoreanInputStillCommitsWords) {
+    auto type_word = [](hunmin_buffered_preedit *l, const char *keys) {
+        std::string committed;
+        int judged = -1;
+        for (const char *q = keys; *q; q++) {
+            hunmin_key_result out{};
+            hunmin_buffered_preedit_process_key(l, (unsigned char)*q, 0, &out);
+            if (out.commit && *out.commit) committed += pre(out.commit);
+            int j = hunmin_buffered_preedit_take_judgement(l);
+            if (j >= 0) judged = j;
+        }
+        return std::pair<std::string, int>{committed, judged};
+    };
+    const char *dir = kRepoData;
+    hunmin_ctx *ctx = hunmin_ctx_new(&dir, 1);
+    ASSERT_NE(ctx, nullptr);
+    /* Spaced input in Latin mode: both words are recognised, the judgement
+     * switches the frontend to Hangul after the first word. */
+    hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(
+        ctx, "sin3-p2-basic", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l, nullptr);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_surface", 0));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "autoswitch", 1));
+    hunmin_key_result tog{};
+    ASSERT_EQ(hunmin_buffered_preedit_toggle_language(l, &tog), 1);
+    auto first = type_word(l, "iors ");
+    EXPECT_EQ(first.first, "뭔");
+    EXPECT_EQ(first.second, HUNMIN_LANGUAGE_HANGUL);
+    hunmin_key_result switched{};
+    ASSERT_EQ(hunmin_buffered_preedit_toggle_language(l, &switched), 1);
+    auto second = type_word(l, "nvydjw ");
+    EXPECT_EQ(second.first, "소리야");
+    EXPECT_EQ(second.second, -1);
+    hunmin_buffered_preedit_free(l);
+    /* Spaced input without an intervening frontend switch: each word still
+     * commits its own Hangul reading. */
+    l = hunmin_buffered_preedit_new(
+        ctx, "sin3-p2-basic", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l, nullptr);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_surface", 0));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "autoswitch", 1));
+    hunmin_key_result tog2{};
+    ASSERT_EQ(hunmin_buffered_preedit_toggle_language(l, &tog2), 1);
+    first = type_word(l, "iors ");
+    EXPECT_EQ(first.first, "뭔");
+    EXPECT_EQ(first.second, HUNMIN_LANGUAGE_HANGUL);
+    second = type_word(l, "nvydjw ");
+    EXPECT_EQ(second.first, "소리야");
+    EXPECT_EQ(second.second, HUNMIN_LANGUAGE_HANGUL);
+    hunmin_buffered_preedit_free(l);
+    hunmin_ctx_free(ctx);
+}
+
+TEST(AutoswitchCandidateTest, LatinLayerRecognitionOffIdentity) {
+    const char *keys[] = {"iors ", "jrslclrc ", "iorsnvydjw "};
+    for (const char *k : keys) {
+        const char *dir = kRepoData;
+        hunmin_ctx *ctx = hunmin_ctx_new(&dir, 1);
+        ASSERT_NE(ctx, nullptr);
+        hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(
+            ctx, "sin3-p2-basic", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+        ASSERT_NE(l, nullptr);
+        ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_surface", 0));
+        ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "autoswitch", 0));
+        hunmin_key_result tog{};
+        ASSERT_EQ(hunmin_buffered_preedit_toggle_language(l, &tog), 1);
+        std::string committed;
+        for (const char *q = k; *q; q++) {
+            hunmin_key_result out{};
+            hunmin_buffered_preedit_process_key(l, (unsigned char)*q, 0, &out);
+            if (out.commit && *out.commit) committed += out.commit;
+        }
+        std::string want(k);
+        if (!want.empty() && want.back() == ' ') want.pop_back();
+        EXPECT_EQ(committed, want) << k;
+        EXPECT_EQ(hunmin_buffered_preedit_take_judgement(l), -1) << k;
+        hunmin_buffered_preedit_free(l);
+        hunmin_ctx_free(ctx);
+    }
+}
+
+TEST(AutoswitchCandidateTest, HangulModeLatinSwitchesStayOneSided) {
+    struct Case {
+        const char *keys;
+        const char *commit;
+    } cases[] = {
+        {"opencode ", "opencode"},
+        {"hello ", "hello"},
+        {"/quit ", "/quit"},
+    };
+    for (const Case &c : cases) {
+        const char *dir = kRepoData;
+        hunmin_ctx *ctx = hunmin_ctx_new(&dir, 1);
+        ASSERT_NE(ctx, nullptr);
+        hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(
+            ctx, "sin3-p2-basic", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+        ASSERT_NE(l, nullptr);
+        ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_surface", 0));
+        ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "autoswitch", 1));
+        std::string committed;
+        for (const char *q = c.keys; *q; q++) {
+            hunmin_key_result out{};
+            hunmin_buffered_preedit_process_key(l, (unsigned char)*q, 0, &out);
+            if (out.commit && *out.commit) committed += pre(out.commit);
+        }
+        EXPECT_EQ(committed, c.commit) << c.keys;
+        EXPECT_EQ(hunmin_buffered_preedit_take_judgement(l), HUNMIN_LANGUAGE_LATIN)
+            << c.keys << " must stay one-sided Latin";
+        hunmin_buffered_preedit_free(l);
+        hunmin_ctx_free(ctx);
+    }
+}
+
 TEST(AutoswitchCandidateTest, LatinDeliveredPrefixFiltersOppositeKorean) {
     LayerPair p;
     ASSERT_NE(p.l, nullptr);
@@ -2094,6 +2286,111 @@ TEST_F(StagedCandidateTest, MissingRecognitionFileKeepsKoreanCandidates) {
     EXPECT_EQ(hunmin_ctx_autoswitch_data_status(ctx_),
               HUNMIN_AUTOSWITCH_DATA_RECOGNITION_MISSING);
     hunmin_buffered_preedit_free(l);
+}
+
+TEST_F(StagedCandidateTest, SuffixRowDecomposesAndBareSuffixIsDenied) {
+    /* 적 as a krdict-derived suffix row (allow nominal|adverb, condition any) */
+    write_recognize_ko_ends(root_ / "candidate" / "recognize-ko.bin",
+                            {{"적", 10, 9, 0}});
+    reopen_ctx();
+    auto r = run_keys("rkwjr ", "dubeolsik", true, 1);
+    EXPECT_EQ(pre(r.first.c_str()), "가적");
+    EXPECT_EQ(r.second, HUNMIN_LANGUAGE_HANGUL);
+    /* the bare suffix row alone is not a standalone word */
+    r = run_keys("wjr ", "dubeolsik", true, 1);
+    EXPECT_EQ(r.first, "wjr");
+    EXPECT_EQ(r.second, -1);
+}
+
+TEST_F(StagedCandidateTest, ContractionRuleIsDataDrivenAndBounded) {
+    /* Old fixture rules (no contractions): 간 is not a fixture word */
+    auto r = run_keys("rks ", "dubeolsik", true, 1);
+    EXPECT_EQ(r.first, "rks");
+    EXPECT_EQ(r.second, -1);
+    const std::string conds =
+        "\"conditions\": [\n"
+        "   \"any\",\n"
+        "   \"final_consonant_present\",\n"
+        "   \"final_consonant_absent\",\n"
+        "   \"final_consonant_present_not_rieul\",\n"
+        "   \"final_consonant_absent_or_rieul\"\n"
+        "  ]";
+    replace_in_file(root_ / "candidate" / "recognize-rules.json", conds,
+                    conds + ",\n  \"contractions\": [\n   \"coda_n\"\n  ]");
+    reopen_ctx();
+    /* coda_n strips final ㄴ: 간 -> 가 (fixture lexicon word) */
+    r = run_keys("rks ", "dubeolsik", true, 1);
+    EXPECT_EQ(pre(r.first.c_str()), "간");
+    EXPECT_EQ(r.second, HUNMIN_LANGUAGE_HANGUL);
+    /* stripped form must be an exact standalone word, not an ending row */
+    write_recognize_ko_ends(root_ / "candidate" / "recognize-ko.bin",
+                            {{"나", 10, 1, 0}});
+    reopen_ctx();
+    r = run_keys("sks ", "dubeolsik", true, 1);
+    EXPECT_EQ(r.first, "sks");
+    EXPECT_EQ(r.second, -1);
+}
+
+TEST_F(StagedCandidateTest, SegmentationIsBoundedDataDrivenAndLatinLayerOnly) {
+    /* Absent segmentation rules: whole unrecognised string stays Latin */
+    auto r = run_keys("rksktkrhk ", "dubeolsik", true, 1);
+    EXPECT_EQ(r.first, "rksktkrhk");
+    EXPECT_EQ(r.second, -1);
+    const std::string conds =
+        "\"conditions\": [\n"
+        "   \"any\",\n"
+        "   \"final_consonant_present\",\n"
+        "   \"final_consonant_absent\",\n"
+        "   \"final_consonant_present_not_rieul\",\n"
+        "   \"final_consonant_absent_or_rieul\"\n"
+        "  ]";
+    replace_in_file(root_ / "candidate" / "recognize-rules.json", conds,
+                    conds + ",\n  \"segmentation\": {\n"
+                    "   \"max_segments\": 2,\n"
+                    "   \"min_segment_len\": 1,\n"
+                    "   \"min_total_len\": 3,\n"
+                    "   \"max_work\": 64\n"
+                    "  }");
+    reopen_ctx();
+    /* 가나사과 = 가나 + 사과; commit keeps the typed reading without a space */
+    r = run_keys("rksktkrhk ", "dubeolsik", true, 1);
+    EXPECT_EQ(pre(r.first.c_str()), "가나사과");
+    EXPECT_EQ(r.second, HUNMIN_LANGUAGE_HANGUL);
+    /* two single-syllable words (가각 = 가+각) stay below min_total_len=3:
+     * no over-recognition of short intermediate readings like 뚜히 */
+    r = run_keys("rkrkr ", "dubeolsik", true, 1);
+    EXPECT_EQ(r.first, "rkrkr");
+    EXPECT_EQ(r.second, -1);
+    /* three pieces exceed max_segments=2 (no recursive segmentation) */
+    r = run_keys("rksktkrhkrksk ", "dubeolsik", true, 1);
+    EXPECT_EQ(r.first, "rksktkrhkrksk");
+    EXPECT_EQ(r.second, -1);
+    /* Hangul mode does not segment: a valid Latin user word stays one-sided */
+    hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(
+        ctx_, "dubeolsik", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l, nullptr);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_surface", 1));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "autoswitch", 1));
+    ASSERT_EQ(hunmin_buffered_preedit_add_user_word(l, "rksktkrhk"), 1);
+    std::string committed;
+    int judged = -1;
+    for (const char *q = "rksktkrhk "; *q; q++) {
+        hunmin_key_result out{};
+        hunmin_buffered_preedit_process_key(l, (unsigned char)*q, 0, &out);
+        if (out.commit && *out.commit) committed += out.commit;
+        int j = hunmin_buffered_preedit_take_judgement(l);
+        if (j >= 0) judged = j;
+    }
+    EXPECT_EQ(committed, "rksktkrhk");
+    EXPECT_EQ(judged, HUNMIN_LANGUAGE_LATIN);
+    hunmin_buffered_preedit_free(l);
+    /* a bare suffix row cannot be used as a segment (적 + 사과 fails) */
+    write_recognize_ko_ends(root_ / "candidate" / "recognize-ko.bin",
+                            {{"적", 10, 9, 0}});
+    reopen_ctx();
+    r = run_keys("wjrtkrhk ", "dubeolsik", true, 1);
+    EXPECT_EQ(r.first, "wjrtkrhk");
+    EXPECT_EQ(r.second, -1);
 }
 
 TEST_F(StagedCandidateTest, BareEndingAloneIsNotRecognizedKorean) {

@@ -24,7 +24,7 @@
     "source": "krdict-json",
     "sha256": "cbc651bc29d0e6b4bdf6673d0e63980a32e2335425e70a7b9fa27eb46c463b99",
     "format": "krdict entries JSON (ko, pos; Hanja-origin extraction)",
-    "role": "Korean stem-class/POS table and word forms"
+    "role": "Korean stem-class/POS table, word forms and derivational suffix forms"
    },
    {
     "source": "round2-tldr",
@@ -90,6 +90,9 @@
   "recognition": {
    "rules": "recognize-rules.json schema hunmin.candidate-recognize-rules/1",
    "derived": "bounded high-frequency stem+ending/particle forms (global ids after base lexicon) selected by data caps and replay-verified in keys-<layout>.bin HMKEY002",
+   "suffixes": "krdict pos=접사 leading-hyphen suffix forms (stripped, KO_FORM-valid, <=6 syllables) written as recognize-ko.bin ending rows with allow=nominal|adverb, condition=any and count=lexicon frequency of the stripped form (fallback 1); excluded from derived-ko.bin materialisation and recognised dynamically by stem+suffix decomposition",
+   "contractions": "recognize-rules.json korean.contractions declares data rules; coda_n strips a final modern Hangul syllable's coda ㄴ when the stripped form is a recognised lexicon word, ko_form standalone word or user word",
+   "segmentation": "recognize-rules.json korean.segmentation bounds a deterministic DP that splits an unrecognised Hangul reading of at least min_total_len syllables into 2..max_segments recognised pieces (min_segment_len syllables each, bounded max_work) in the Latin/English composing layer only; commit keeps the typed reading without inserted spaces and parts are reported for diagnostics",
    "provenance": "logical source ids + SHA-256 only; no machine-local paths; raw inputs stay outside the repository",
    "files": {
     "recognize-rules.json": {
@@ -162,11 +165,12 @@
   "recognition": {
    "latin_entries": 26890,
    "ko_forms": 37523,
-   "ko_endings": 676,
+   "ko_endings": 825,
+   "ko_suffixes": 149,
    "derived_forms": 20000,
    "base_words": 214493,
    "rejected": {
-    "krdict": 1362,
+    "krdict": 1133,
     "latin": 0
    },
    "derived_rejected": 0
@@ -239,8 +243,8 @@
   },
   {
    "name": "recognize-ko.bin",
-   "bytes": 648324,
-   "sha256": "b51461ad1054eedc973511b0cbb440ca381d30c83bf94f34d93b22c3a2e4a562"
+   "bytes": 649981,
+   "sha256": "be64dcd3130d1dad8feebd4215f372f16b830e7316c894166c93599d6a7a602e"
   },
   {
    "name": "recognize-latin.bin",
@@ -249,8 +253,8 @@
   },
   {
    "name": "recognize-rules.json",
-   "bytes": 2679,
-   "sha256": "f4803dfe9e97f2fdfd3aece6da55ab4912885893359208323ffcdd011dd6d671"
+   "bytes": 2830,
+   "sha256": "4878332f9dcab2fa37009580070619bac63b32a7a952db43608f7771ef034aac"
   }
  ],
  "does_not_represent": [
@@ -258,7 +262,7 @@
   "the maintainer's personal vocabulary or typing-error rates",
   "device latency or memory ([device] pending, #463/#464)",
   "a complete shipped lexicon when built from a fixture or subset",
-  "a complete manual morphological analyser: Korean ending/particle recognition is bounded data-driven composition",
+  "a complete manual morphological analyser: Korean ending/particle recognition, krdict derivational suffixes, the declared coda_n contraction rule and bounded multi-word segmentation are data-driven composition over the recorded public sources",
   "the full external corpora: only derived counts/forms are committed",
   "device latency or memory ([device] pending, #482)"
  ]

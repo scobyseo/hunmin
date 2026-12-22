@@ -401,6 +401,8 @@ typedef struct {
     int edit_max_edits;
     int prefix_scan_cap, prefix_top_m, correction_pool_cap;
     int ko_max_ending_len, ko_max_attachments, ko_min_stem_len, ko_max_word_len;
+    int ko_contraction_coda_n; /* recognize-rules.json korean.contractions */
+    int ko_seg_max_segments, ko_seg_min_len, ko_seg_min_total, ko_seg_max_work; /* 0 = disabled */
     int user_max_line, user_max_file, user_max_entries, user_prefix_cap;
     char latin_adj[26][8]; /* ASCII letter -> adjacent letters (data-driven) */
     int n_latin_adj[26];
@@ -1296,6 +1298,28 @@ static bool load_rules(hm_cand_data *d) {
             idx++;
         }
     }
+    {
+        /* Optional backward-compatible rules: absent means disabled. */
+        const cJSON *contr = cJSON_GetObjectItemCaseSensitive(ko, "contractions");
+        if (contr) {
+            if (!cJSON_IsArray(contr) || cJSON_GetArraySize(contr) > 8) goto done;
+            const cJSON *it = NULL;
+            cJSON_ArrayForEach(it, contr) {
+                if (!cJSON_IsString(it)) goto done;
+                if (!strcmp(it->valuestring, "coda_n")) ru->ko_contraction_coda_n = 1;
+                else goto done;
+            }
+        }
+        const cJSON *seg = cJSON_GetObjectItemCaseSensitive(ko, "segmentation");
+        if (seg) {
+            if (!cJSON_IsObject(seg)) goto done;
+            if (!rec_rule_int(seg, "max_segments", &ru->ko_seg_max_segments, 2, 8) ||
+                !rec_rule_int(seg, "min_segment_len", &ru->ko_seg_min_len, 1, 16) ||
+                !rec_rule_int(seg, "min_total_len", &ru->ko_seg_min_total, 2, 128) ||
+                !rec_rule_int(seg, "max_work", &ru->ko_seg_max_work, 1, 10000))
+                goto done;
+        }
+    }
     ru->loaded = true;
     ok = true;
 done:
@@ -1776,6 +1800,55 @@ static bool ko_condition_holds(int cond, const char *stem) {
     }
 }
 
+/* Exact standalone Korean forms only: lexicon/derived words, ko_form standalone
+ * words and user words. Ending/particle rows are not standalone forms, so a
+ * contraction or segmentation step can never validate a bare suffix. */
+static bool ko_exact_standalone(const hm_cand_data *d, const hunmin_buffered_preedit *l,
+                                const char *form) {
+    if (!form || !*form) return false;
+    if (find_word_id(d, form) >= 0) return true;
+    const ko_form *f = ko_form_find(d, form, NULL);
+    if (f && (f->flags & 1)) return true;
+    if (l && l->english && hm_wordset_has_local(l->english, form)) return true;
+    return false;
+}
+
+/* Strip a final modern Hangul syllable's coda ㄴ (jong index 4). */
+static bool ko_strip_coda_n(const char *s, char *out, size_t cap) {
+    size_t len = strlen(s);
+    if (!len || len + 1 > cap) return false;
+    size_t start = len - 1;
+    while (start > 0 && ((unsigned char)s[start] & 0xc0) == 0x80) start--;
+    uint32_t cp = 0;
+    size_t n = utf8_decode(s, len, start, &cp);
+    if (!n || start + n != len) return false;
+    if (cp < 0xac00 || cp > 0xd7a3) return false;
+    if ((int)((cp - 0xac00) % 28) != 4) return false;
+    if (start) memcpy(out, s, start);
+    size_t put = utf8_put(out + start, cap - start, cp - 4);
+    if (!put) return false;
+    out[start + put] = 0;
+    return true;
+}
+
+/* Data-declared contraction rule (recognize-rules.json korean.contractions):
+ * a reading ending in coda ㄴ is recognised when the stripped form is an exact
+ * standalone Korean form. Recursion depth and word-length caps are bounded. */
+static bool ko_contraction_match(const hm_cand_data *d, const hunmin_buffered_preedit *l,
+                                 const char *form, int depth, char *base_out,
+                                 size_t basecap) {
+    if (!d->rules.ko_contraction_coda_n || depth > 1) return false;
+    size_t len = strlen(form);
+    if (!len || len > (size_t)d->rules.ko_max_word_len * 3) return false;
+    char stripped[512];
+    if (!ko_strip_coda_n(form, stripped, sizeof stripped)) return false;
+    if (ko_exact_standalone(d, l, stripped)) {
+        if (base_out && basecap) snprintf(base_out, basecap, "%s", stripped);
+        return true;
+    }
+    return ko_contraction_match(d, l, stripped, depth + 1, base_out, basecap);
+}
+
 static bool ko_decompose(const hm_cand_data *d, const hunmin_buffered_preedit *l,
                          const char *nfc, int depth, char *parts, size_t partscap) {
     size_t len = strlen(nfc);
@@ -1830,6 +1903,121 @@ static bool ko_decompose(const hm_cand_data *d, const hunmin_buffered_preedit *l
         free(stem);
     }
     return false;
+}
+
+/* ------------------------------------------- bounded eojeol segmentation
+ * When a whole Hangul reading is not recognised by the exact/decomposition/
+ * contraction rules, a deterministic memoised DP may split it into 2..N pieces
+ * each recognised by those same rules. Bounds (max segments, minimum segment
+ * length, max work) come from recognize-rules.json korean.segmentation; the
+ * commit text is never changed (no spaces are inserted), only parts are
+ * reported for diagnostics. Enabled only in the Latin/English composing layer
+ * (caller gates on !l->hangul_mode) so Hangul-mode Latin switches stay
+ * one-sided. */
+#define KO_SEG_MAX_SYLLABLES 129
+#define KO_SEG_MAX_PARTS 9
+
+typedef struct {
+    const hm_cand_data *d;
+    const hunmin_buffered_preedit *l;
+    const char *nfc;
+    size_t off[KO_SEG_MAX_SYLLABLES];
+    int n;
+    int max_seg, min_len, max_work, work;
+    signed char memo[KO_SEG_MAX_SYLLABLES][KO_SEG_MAX_PARTS];
+    short next_end[KO_SEG_MAX_SYLLABLES][KO_SEG_MAX_PARTS];
+} ko_seg_ctx;
+
+static bool ko_segment_recognized(const hm_cand_data *d, const hunmin_buffered_preedit *l,
+                                  const char *seg) {
+    if (!seg || !*seg) return false;
+    if (strlen(seg) > (size_t)d->rules.ko_max_word_len * 3) return false;
+    char parts[256];
+    parts[0] = 0;
+    if (ko_decompose(d, l, seg, 0, parts, sizeof parts)) return true;
+    char base[512];
+    return ko_contraction_match(d, l, seg, 0, base, sizeof base);
+}
+
+static bool ko_seg_dp(ko_seg_ctx *c, int pos, int used) {
+    if (pos == c->n) return used >= 2;
+    if (used >= c->max_seg) return false;
+    if (c->memo[pos][used] >= 0) return c->memo[pos][used] != 0;
+    c->memo[pos][used] = 0;
+    for (int end = c->n; end >= pos + c->min_len; end--) {
+        int left = c->n - end;
+        if (left > 0 && left < c->min_len) continue;
+        if (left > 0 && used + 1 >= c->max_seg) continue;
+        if (end == c->n && used + 1 < 2) continue;
+        if (c->work >= c->max_work) return false;
+        c->work++;
+        size_t s = c->off[pos], e = c->off[end];
+        size_t seg_len = e - s;
+        if (seg_len == 0 || seg_len >= 512) continue;
+        char seg[512];
+        memcpy(seg, c->nfc + s, seg_len);
+        seg[seg_len] = 0;
+        if (!ko_segment_recognized(c->d, c->l, seg)) continue;
+        if (ko_seg_dp(c, end, used + 1)) {
+            c->memo[pos][used] = 1;
+            c->next_end[pos][used] = (short)end;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool ko_segment(const hm_cand_data *d, const hunmin_buffered_preedit *l,
+                       const char *nfc, char *parts, size_t partscap) {
+    if (!d->rules.ko_seg_max_segments) return false;
+    size_t len = strlen(nfc);
+    if (!len || len > (size_t)d->rules.ko_max_word_len * 3) return false;
+    ko_seg_ctx c;
+    memset(&c, 0, sizeof c);
+    c.d = d; c.l = l; c.nfc = nfc;
+    c.max_seg = d->rules.ko_seg_max_segments;
+    c.min_len = d->rules.ko_seg_min_len;
+    c.max_work = d->rules.ko_seg_max_work;
+    for (int i = 0; i < KO_SEG_MAX_SYLLABLES; i++)
+        for (int j = 0; j < KO_SEG_MAX_PARTS; j++) {
+            c.memo[i][j] = -1;
+            c.next_end[i][j] = -1;
+        }
+    int n = 0;
+    size_t i = 0;
+    c.off[0] = 0;
+    while (i < len) {
+        uint32_t cp = 0;
+        size_t cl = utf8_decode(nfc, len, i, &cp);
+        if (!cl || cp < 0xac00 || cp > 0xd7a3) return false;
+        i += cl;
+        n++;
+        if (n >= KO_SEG_MAX_SYLLABLES) return false;
+        c.off[n] = i;
+    }
+    c.n = n;
+    if (n < 2 * c.min_len || n < d->rules.ko_seg_min_total || c.max_seg < 2)
+        return false;
+    if (!ko_seg_dp(&c, 0, 0)) return false;
+    if (parts && partscap) {
+        parts[0] = 0;
+        int pos = 0, used = 0;
+        size_t out = 0;
+        while (pos < n) {
+            int end = c.next_end[pos][used];
+            if (end <= pos) break;
+            size_t s = c.off[pos], e = c.off[end];
+            if (out > 0 && out + 1 < partscap) parts[out++] = '+';
+            size_t seg_len = e - s;
+            if (out + seg_len >= partscap) seg_len = partscap - 1 - out;
+            memcpy(parts + out, nfc + s, seg_len);
+            out += seg_len;
+            parts[out] = 0;
+            pos = end;
+            used++;
+        }
+    }
+    return true;
 }
 
 static int recognition_ensure_latin(const hunmin_buffered_preedit *l) {
@@ -2218,6 +2406,32 @@ int hm_recog_korean(const hunmin_buffered_preedit *l, const char *reading,
         }
         free(nfc);
         return 1;
+    }
+    char contracted[512];
+    if (ko_contraction_match(d, l, nfc, 0, contracted, sizeof contracted)) {
+        if (out) {
+            out->recognized = true;
+            out->source_kind = "ending";
+            out->sources = 16;
+            snprintf(out->parts, sizeof out->parts, "%s+coda_n", contracted);
+        }
+        free(nfc);
+        return 1;
+    }
+    /* Multi-word eojeol segmentation applies only in the Latin/English layer
+     * so Hangul-mode Latin switch cases remain one-sided (ReqMode8). */
+    if (!l->hangul_mode) {
+        parts[0] = 0;
+        if (ko_segment(d, l, nfc, parts, sizeof parts)) {
+            if (out) {
+                out->recognized = true;
+                out->source_kind = "compound";
+                out->sources = 8;
+                snprintf(out->parts, sizeof out->parts, "%s", parts);
+            }
+            free(nfc);
+            return 1;
+        }
     }
     free(nfc);
     return 0;
