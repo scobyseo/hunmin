@@ -1337,11 +1337,12 @@ event's own modifiers.
   up to ~1.1 s in the middle of a sentence — a quiet-window detector over
   `TEXT:` therefore exits mid-sentence, which was measured (191–201 ms settles,
   four of eight cases truncated). The replacement is a **barrier key**: the
-  injection ends with `{Up}`, which the engine declines and a single-line
-  `GtkEntry` ignores (so neither the buffer nor the expectation moves), and the
-  harness prints `KEYSINK:<keyval>` from an after-handler, i.e. only once that
-  key has been through the widget's `GtkIMContext`. `KEYSINK:ff52` for the last
-  injected key is then a fence: every earlier key has been processed, and since
+  injection ends with `{F1}`, an unmapped key the engine declines as a boundary
+  (which flushes the composing word) and a single-line `GtkEntry` ignores, so
+  neither the buffer nor the expectation moves, and the harness prints
+  `KEYSINK:<keyval>` from an after-handler, i.e. only once that key has been
+  through the widget's `GtkIMContext`. `KEYSINK:ffbe` for the last injected key
+  is then a fence: every earlier key has been processed, and since
   the daemon answers a key synchronously, its commit is already in the buffer.
   GTK 4 has no `key-press-event` signal (event signals became controllers), so
   the same line comes from a `Gtk.EventControllerKey` there. The falsifier is

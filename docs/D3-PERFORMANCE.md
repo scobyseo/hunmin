@@ -354,7 +354,7 @@ stage:
 | was | now | resolution measured |
 |---|---|---|
 | `sleep 0.4` before injection | wait for a focused input-context id this run has not consumed (snapshot taken before the entry swap) | 10–124 ms per case, 10–17 ms for 7 of 8 |
-| `sleep 0.8` then read the last `TEXT:` | inject `{Up}` as a barrier; wait for the harness's `KEYSINK:ff52` for it | 8/8 cases, every run |
+| `sleep 0.8` then read the last `TEXT:` | inject `{F1}` as a barrier; wait for the harness's `KEYSINK:ffbe` for it | 8/8 cases, every run |
 | `layout_settle=1.0` for the GTK client | 0.1 s, the XIM value — the per-case gate is what that sleep stood in for | — |
 
 The barrier key is declined by the engine and ignored by a single-line
@@ -363,7 +363,11 @@ prints `KEYSINK:<keyval>` from an **after**-handler (GTK 3) or from a
 `Gtk.EventControllerKey` (GTK 4 — the event signal does not exist there), which
 is what makes the marker mean "that key has been through the widget's
 `GtkIMContext`". A declined key flushes the composition, so the expectation fold
-now ends with the trace's trailing `preedit`.
+now ends with the trace's trailing `preedit`. The barrier was `{Up}` until
+2026-12-22 (issue #479): with the FE24 candidate list open, Up is the list's
+navigation key and the engine consumes it, so it neither reached the client nor
+flushed the composition; `{F1}` is unmapped in every layout and always takes the
+boundary-pass path.
 
 **What it costs, measured on this host (16 cores).**
 
