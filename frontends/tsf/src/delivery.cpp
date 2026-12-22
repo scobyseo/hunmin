@@ -170,6 +170,16 @@ public:
         return true;
     }
 
+    void DropPendingCandidateDrain() override {
+        if (pendingWriteKind_ != kPendingCandidateDrain)
+            return;
+        pendingWriteKind_ = kPendingNone;
+        pendingCandidateText_.clear();
+        pendingCandidateHas_ = false;
+        pendingCandidateSeq_ = 0;
+        KillTimer(nullptr, kWriteTimerId);
+    }
+
     /* A commit arriving from the engine (the syllable unit delivers each
      * finalised syllable here; the buffered unit delivers only at the
      * boundary). The text REPLACES the span's current content and the span

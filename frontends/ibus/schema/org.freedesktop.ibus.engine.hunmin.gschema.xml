@@ -96,7 +96,7 @@
       <range min="1" max="8"/>
       <default>2</default>
       <summary>Maximum candidate rows shown</summary>
-      <description>Maximum candidates requested from the engine and presented (1..8; default 2 is the #308 trial provisional default, not a ruling).</description>
+      <description>Shown candidate cap (1..8; default 2 is the #308 trial provisional default, not a ruling). The engine list cap is kept at max(5, shown_max) so the shown mapping has enough entries.</description>
     </key>
     <key name="candidate-min-margin-milli" type="i">
       <range min="0" max="1000000000"/>

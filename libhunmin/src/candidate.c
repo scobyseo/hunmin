@@ -4084,9 +4084,9 @@ static int merge_entries_with_vec(hunmin_buffered_preedit *l, cand_vec *extra, i
         if (i == 0 && (e->guard & HUNMIN_CANDIDATE_GUARD_DIST0_FIRST_ENTRY))
             all[i].guard |= HUNMIN_CANDIDATE_GUARD_DIST0_FIRST_ENTRY;
     }
+    const int base_count = c->count;
     c->count = 0;
-    for (int i = 0; i < extra->n; i++) all[c->count + i] = extra->items[i];
-    c->count = 0;
+    for (int i = 0; i < extra->n; i++) all[base_count + i] = extra->items[i];
     for (int i = 0; i < extra->n; i++) extra->items[i].text = NULL;
     extra->n = 0;
     cand_item **arr = malloc((size_t)total * sizeof *arr);

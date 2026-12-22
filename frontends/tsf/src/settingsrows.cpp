@@ -71,7 +71,9 @@ void hunmin_tsf_autoswitch_row(hunmin_ctx *ctx, const char *hangulId, const char
     hunmin_tsf_toggle_keyname(toggleKeys, baseName, sizeof baseName);
     /* B3's gate first: it answers even when no layer can be built, which is the
      * state a machine without the separate data package is in. */
-    out->available = (ctx && hunmin_ctx_autoswitch_data_present(ctx)) ? 1 : 0;
+    const int dataStatus = ctx ? hunmin_ctx_autoswitch_data_status(ctx)
+                               : HUNMIN_AUTOSWITCH_DATA_ERROR;
+    out->available = (ctx && dataStatus == HUNMIN_AUTOSWITCH_DATA_READY) ? 1 : 0;
     out->value = stored ? 1 : 0;
     /* The chord and the value are both read from a LAYER, never spelled here:
      * the engine owns the assignment (ReqMode13) and it owns the data veto. */
@@ -114,10 +116,28 @@ void hunmin_tsf_autoswitch_row(hunmin_ctx *ctx, const char *hangulId, const char
         snprintf(out->label, sizeof out->label, "\uC790\uB3D9 \uD55C/\uC601 \uC804\uD658 (\uC9C0\uC6D0 \uC571\uC5D0\uC11C\uB9CC, %s)", out->key);
     } else {
         /* ReqMode13's discoverability rule applies to the disabled state: say
-         * WHICH data is missing, not merely that the control is off. */
+         * WHICH data is missing/broken, not merely that the control is off. */
+        const char *reason = "\uC0AC\uC804 \uC5C6\uC74C"; /* 사전 없음 */
+        switch (dataStatus) {
+        case HUNMIN_AUTOSWITCH_DATA_MODES_BROKEN:
+            reason = "\uC0AC\uC804 \uC190\uC0C1"; /* 사전 손상 */
+            break;
+        case HUNMIN_AUTOSWITCH_DATA_RECOGNITION_MISSING:
+            reason = "\uD6C4\uBCF4 \uB370\uC774\uD130 \uC5C6\uC74C"; /* 후보 데이터 없음 */
+            break;
+        case HUNMIN_AUTOSWITCH_DATA_RECOGNITION_BROKEN:
+            reason = "\uD6C4\uBCF4 \uB370\uC774\uD130 \uC190\uC0C1"; /* 후보 데이터 손상 */
+            break;
+        case HUNMIN_AUTOSWITCH_DATA_ERROR:
+            reason = "\uB370\uC774\uD130 \uC624\uB958"; /* 데이터 오류 */
+            break;
+        case HUNMIN_AUTOSWITCH_DATA_MODES_MISSING:
+        default:
+            break;
+        }
         snprintf(out->label, sizeof out->label,
                  "\uC790\uB3D9 \uD55C/\uC601 \uC804\uD658 (\uC9C0\uC6D0 \uC571\uC5D0\uC11C\uB9CC, %s) "
-                 "\u2014 \uC0AC\uC804 \uC5C6\uC74C: \uC0AC\uC6A9\uD560 \uC218 \uC5C6\uC74C",
-                 out->key);
+                 "\u2014 %s: \uC0AC\uC6A9\uD560 \uC218 \uC5C6\uC74C",
+                 out->key, reason);
     }
 }

@@ -167,6 +167,13 @@ STDMETHODIMP CTextService::OnTestKeyDown(ITfContext *pic, WPARAM wParam, LPARAM 
 
 STDMETHODIMP CTextService::OnTestKeyDownImpl(ITfContext *pic, WPARAM wParam, LPARAM lParam, BOOL *pfEat) {
     (void)lParam;
+    /* Backspace before a queued selected candidate settles: the selection is
+     * undone (backspace-undone, local judgement discarded, no mode switch). */
+    if (wParam == VK_BACK && cand_ && cand_->HasQueuedSelectedCandidate()) {
+        if (delivery_)
+            delivery_->DropPendingCandidateDrain();
+        cand_->SettleQueuedSelectionBackspaceUndone();
+    }
     /* The previous key's deferred doc write runs before this key is
      * classified - a keystroke storm must not reorder the doc writes
      * behind the engine state. */
@@ -346,6 +353,11 @@ STDMETHODIMP CTextService::OnKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lPar
 }
 
 STDMETHODIMP CTextService::OnKeyDownImpl(ITfContext *pic, WPARAM wParam, LPARAM lParam, BOOL *pfEat) {
+    if (wParam == VK_BACK && cand_ && cand_->HasQueuedSelectedCandidate()) {
+        if (delivery_)
+            delivery_->DropPendingCandidateDrain();
+        cand_->SettleQueuedSelectionBackspaceUndone();
+    }
     /* Same entry flush as the test phase: whichever callback the host
      * reaches first settles the previous key's doc write. */
     FlushPendingDocWrites();
@@ -421,7 +433,16 @@ STDMETHODIMP CTextService::OnKeyDownImpl(ITfContext *pic, WPARAM wParam, LPARAM 
     if (preedit_) {
         hunmin_key_action act = ClassifyFe24Key(wParam, cand_->SuggestActive() || cand_->Active());
         if (act == HUNMIN_KEY_CANDIDATE_SELECT && cand_->SuggestActive()) {
-            if (cand_->ChooseSuggestion(pic, 0)) {
+            /* Resolve the displayed target through the engine (digits 1/2,
+             * configured key cursor row 0); closed/stale states return -1. */
+            hunmin_key_event kev = MakeKeyEvent(wParam, true);
+            int shownRank = -1;
+            const int target = hunmin_buffered_preedit_candidate_select_target(
+                preedit_, &kev, &shownRank);
+            if (target == -2) {
+                shownRank = 0; /* configured key: TSF cursor default row 0 */
+            }
+            if (target != -1 && shownRank >= 0 && cand_->ChooseSuggestion(pic, shownRank)) {
                 if (pfEat)
                     *pfEat = TRUE;
                 return S_OK;

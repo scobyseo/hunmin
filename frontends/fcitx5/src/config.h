@@ -76,15 +76,45 @@ struct AutoswitchAnnotation {
     /* hunmin_ctx_autoswitch_data_present(): the pair issue #169 ruled the row
      * draws from — value 0 WITH a clear value means "off by choice", value 0
      * with this false means "off because the data is missing". */
-    void setDataPresent(bool present) { present_ = present; }
+    void setDataPresent(bool present) {
+        status_ = present ? HUNMIN_AUTOSWITCH_DATA_READY : HUNMIN_AUTOSWITCH_DATA_MODES_MISSING;
+    }
+    /* #482 combined status (hunmin_ctx_autoswitch_data_status): the row names
+     * the specific missing/broken component instead of one generic message. */
+    void setStatus(int status) { status_ = status; }
 
     bool skipDescription() const { return false; }
     bool skipSave() const { return false; }
     void dumpDescription(RawConfig &config) const {
         const std::string name = _("자동 한/영 전환");
-        if (!present_) {
-            config.setValueByPath("Description", name + _(" (사용할 수 없음: 사전 없음)"));
-            config.setValueByPath("ToolTip", _("자동 전환에 쓰는 사전(modes/en-US.json)이 설치되어 있지 않아 켤 수 없습니다. 데이터를 설치한 뒤 다시 열어 주세요."));
+        if (status_ != HUNMIN_AUTOSWITCH_DATA_READY) {
+            std::string suffix;
+            std::string tip;
+            switch (status_) {
+            case HUNMIN_AUTOSWITCH_DATA_MODES_BROKEN:
+                suffix = _(" (사용할 수 없음: 사전 손상)");
+                tip = _("자동 전환에 쓰는 사전(modes/en-US.json)을 읽을 수 없습니다. 데이터를 다시 설치한 뒤 열어 주세요.");
+                break;
+            case HUNMIN_AUTOSWITCH_DATA_RECOGNITION_MISSING:
+                suffix = _(" (사용할 수 없음: 후보 데이터 없음)");
+                tip = _("자동 전환에 쓰는 후보 데이터(candidate/lexicon.bin 등)가 설치되어 있지 않아 켤 수 없습니다. 데이터를 설치한 뒤 다시 열어 주세요.");
+                break;
+            case HUNMIN_AUTOSWITCH_DATA_RECOGNITION_BROKEN:
+                suffix = _(" (사용할 수 없음: 후보 데이터 손상)");
+                tip = _("자동 전환에 쓰는 후보 데이터를 읽을 수 없습니다. 데이터를 다시 설치한 뒤 열어 주세요.");
+                break;
+            case HUNMIN_AUTOSWITCH_DATA_ERROR:
+                suffix = _(" (사용할 수 없음: 데이터 오류)");
+                tip = _("자동 전환 데이터를 확인할 수 없습니다. 데이터를 설치한 뒤 다시 열어 주세요.");
+                break;
+            case HUNMIN_AUTOSWITCH_DATA_MODES_MISSING:
+            default:
+                suffix = _(" (사용할 수 없음: 사전 없음)");
+                tip = _("자동 전환에 쓰는 사전(modes/en-US.json)이 설치되어 있지 않아 켤 수 없습니다. 데이터를 설치한 뒤 다시 열어 주세요.");
+                break;
+            }
+            config.setValueByPath("Description", name + suffix);
+            config.setValueByPath("ToolTip", tip);
             return;
         }
         const std::string chord = chordText(mods_);
@@ -117,7 +147,7 @@ private:
     }
 
     unsigned mods_ = HUNMIN_MOD_CTRL;
-    bool present_ = true;
+    int status_ = HUNMIN_AUTOSWITCH_DATA_READY;
     std::string baseName_ = "한/영";
 };
 

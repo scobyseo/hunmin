@@ -168,7 +168,7 @@ static void check_confidence_vectors(void) {
     cJSON_Delete(root);
 }
 
-static int read_slot(uint64_t seq, hunmin_suggestion_record *rec) {
+static int read_slot_v2(uint64_t seq, hunmin_suggestion_record_v2 *rec) {
     uint8_t key[32], kid[8], slot[SUGGESTION_RING_SLOT_BYTES];
     if (suggestion_key_load(g_dir, key) != 0) return 0;
     suggestion_key_id(key, kid);
@@ -178,11 +178,18 @@ static int read_slot(uint64_t seq, hunmin_suggestion_record *rec) {
     int ok = suggestion_ring_file_read_at(&rf, 256ull + (uint64_t)idx * 1024ull,
                                           slot, sizeof slot) == 0;
     suggestion_ring_file_close(&rf);
-    return ok && suggestion_ring_slot_decode(slot, idx, kid, rec) == 1;
+    return ok && suggestion_ring_slot_decode_any(slot, idx, kid, rec) == 1;
+}
+
+static int read_slot(uint64_t seq, hunmin_suggestion_record *rec) {
+    hunmin_suggestion_record_v2 v2;
+    if (!read_slot_v2(seq, &v2)) return 0;
+    *rec = v2.v1;
+    return 1;
 }
 
 /* Scan every ring slot, return the highest sequence and its record. */
-static uint64_t scan_latest(hunmin_suggestion_record *out) {
+static uint64_t scan_latest_v2(hunmin_suggestion_record_v2 *out) {
     uint8_t key[32], kid[8], slot[SUGGESTION_RING_SLOT_BYTES];
     if (suggestion_key_load(g_dir, key) != 0) return 0;
     suggestion_key_id(key, kid);
@@ -192,10 +199,10 @@ static uint64_t scan_latest(hunmin_suggestion_record *out) {
     for (int i = 0; i < SUGGESTION_RING_SLOTS; i++) {
         if (suggestion_ring_file_read_at(&rf, 256ull + (uint64_t)i * 1024ull,
                                          slot, sizeof slot) != 0) break;
-        hunmin_suggestion_record rec;
-        if (suggestion_ring_slot_decode(slot, i, kid, &rec) != 1) continue;
-        if (rec.seq >= best) {
-            best = rec.seq;
+        hunmin_suggestion_record_v2 rec;
+        if (suggestion_ring_slot_decode_any(slot, i, kid, &rec) != 1) continue;
+        if (rec.v1.seq >= best) {
+            best = rec.v1.seq;
             if (out) *out = rec;
         }
     }
@@ -203,8 +210,15 @@ static uint64_t scan_latest(hunmin_suggestion_record *out) {
     return best;
 }
 
+static uint64_t scan_latest(hunmin_suggestion_record *out) {
+    hunmin_suggestion_record_v2 v2;
+    uint64_t seq = scan_latest_v2(&v2);
+    if (out && seq > 0) *out = v2.v1;
+    return seq;
+}
+
 /* Collect all slots with the given round sid (at most 8). */
-static int scan_round(uint64_t sid, hunmin_suggestion_record out[8]) {
+static int scan_round_v2(uint64_t sid, hunmin_suggestion_record_v2 out[8]) {
     uint8_t key[32], kid[8], slot[SUGGESTION_RING_SLOT_BYTES];
     if (suggestion_key_load(g_dir, key) != 0) return 0;
     suggestion_key_id(key, kid);
@@ -214,16 +228,24 @@ static int scan_round(uint64_t sid, hunmin_suggestion_record out[8]) {
     for (int i = 0; i < SUGGESTION_RING_SLOTS && n < 8; i++) {
         if (suggestion_ring_file_read_at(&rf, 256ull + (uint64_t)i * 1024ull,
                                          slot, sizeof slot) != 0) break;
-        hunmin_suggestion_record rec;
-        if (suggestion_ring_slot_decode(slot, i, kid, &rec) != 1) continue;
-        if (rec.sid == sid) out[n++] = rec;
+        hunmin_suggestion_record_v2 rec;
+        if (suggestion_ring_slot_decode_any(slot, i, kid, &rec) != 1) continue;
+        if (rec.v1.sid == sid) out[n++] = rec;
     }
     suggestion_ring_file_close(&rf);
     return n;
 }
 
+static int scan_round(uint64_t sid, hunmin_suggestion_record out[8]) {
+    hunmin_suggestion_record_v2 tmp[8];
+    int n = scan_round_v2(sid, tmp);
+    for (int i = 0; i < n; i++) out[i] = tmp[i].v1;
+    return n;
+}
+
 typedef struct FakeHost {
     hunmin_candidate_frontend *cf;
+    hunmin_buffered_preedit *layer;
     char delivered[512];
     int window_events;
     int window_open;
@@ -231,6 +253,8 @@ typedef struct FakeHost {
     int hanja_active;
     int hanja_closed;
     int page_size;
+    int applied_language;
+    int apply_calls;
 } FakeHost;
 
 static void fake_deliver(void *u, const char *text) {
@@ -256,6 +280,24 @@ static int fake_open(void *u) {
     h->hanja_active = 1;
     return 1;
 }
+static int fake_apply_language(void *u, int language) {
+    FakeHost *h = (FakeHost *)u;
+    h->apply_calls++;
+    h->applied_language = language;
+    if (!h->layer) return 0;
+    if (hunmin_buffered_preedit_language(h->layer) == language) return 0;
+    hunmin_key_result out;
+    memset(&out, 0, sizeof out);
+    if (!hunmin_buffered_preedit_toggle_language(h->layer, &out)) return 0;
+    if (out.commit && *out.commit) {
+        char shown[256];
+        int n = hunmin_text_precompose(out.commit, shown, sizeof shown);
+        if (n < 0) snprintf(shown, sizeof shown, "%s", out.commit);
+        snprintf(h->delivered + strlen(h->delivered),
+                 sizeof h->delivered - strlen(h->delivered), "%s", shown);
+    }
+    return 1;
+}
 
 static char *pre(const char *raw, char *buf, size_t cap) {
     int n = hunmin_text_precompose(raw, buf, cap);
@@ -268,6 +310,8 @@ static void reset_fake(FakeHost *h) {
     h->window_events = 0;
     h->window_open = 0;
     h->hanja_closed = 0;
+    h->applied_language = -1;
+    h->apply_calls = 0;
 }
 
 static hunmin_buffered_preedit *make_layer_named(hunmin_ctx *ctx, const char *layout,
@@ -289,9 +333,11 @@ static hunmin_candidate_frontend *make_cf(const char *fe, FakeHost *fake,
     memset(fake, 0, sizeof *fake);
     fake->page_size = 10;
     hunmin_candidate_host host = {fake, fake_deliver, fake_window, fake_active,
-        fake_commit_row, fake_step, fake_finish, fake_close, fake_open, 10};
+        fake_commit_row, fake_step, fake_finish, fake_close, fake_open, 10, 0, 0, 0};
+    host.apply_language = fake_apply_language;
     hunmin_candidate_frontend *cf = hunmin_candidate_frontend_new(fe, &host);
     fake->cf = cf;
+    fake->layer = layer;
     hunmin_candidate_frontend_bind_layer(cf, layer);
     hunmin_candidate_frontend_set_latin_layout(cf, "us-qwerty");
     hunmin_candidate_frontend_configure(cf, enabled, max, margin, suggestion);
@@ -375,7 +421,10 @@ int main(void) {
         hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 3, 25, 0);
         CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare fixture");
         int v = -1;
-        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_max", &v) && v == 3, "max mapped");
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_shown_max", &v) && v == 3, "shown max mapped");
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_max", &v) && v == 5, "list max keeps engine entries");
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_show_exact", &v) && v == 0, "exact hidden default");
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_digit_select", &v) && v == 1, "digit trial on");
         CHECK(hunmin_buffered_preedit_get_option(l, "candidate_min_margin_milli", &v) && v == 25, "margin mapped");
         hunmin_candidate_frontend_configure(cf, 1, 3, 0, 0);
         CHECK(hunmin_buffered_preedit_get_option(l, "candidate_surface", &v) && v == 0, "physical surface");
@@ -385,15 +434,14 @@ int main(void) {
         const hunmin_candidate_view *view = hunmin_candidate_frontend_view(cf);
         int n = hunmin_candidate_view_count(view);
         CHECK(hunmin_candidate_view_owner(view) == HUNMIN_CANDIDATE_OWNER_FE24, "FE24 owner");
-        CHECK(n > 0 && n <= 3, "rendered count %d <= max 3", n);
-        CHECK(strcmp(hunmin_candidate_view_text(view, 0), "가") == 0, "exact row first");
+        CHECK(n > 0 && n <= 3, "rendered count %d <= shown max 3", n);
+        CHECK(strcmp(hunmin_candidate_view_text(view, 0), "가나") == 0,
+              "shown mapping hides exact typed 가, first row %s",
+              hunmin_candidate_view_text(view, 0));
         {
             const char *det0 = hunmin_candidate_view_detail(view, 0);
-            if (n >= 2)
-                CHECK(det0[0] && det0[strlen(det0) - 1] == '%',
-                      "FE24 two shown rows carry confidence, got '%s'", det0);
-            else
-                CHECK(strcmp(det0, "") == 0, "FE24 single shown row has no confidence");
+            CHECK(det0[0] && det0[strlen(det0) - 1] == '%',
+                  "every shown row carries confidence, got '%s'", det0);
         }
         CHECK(hunmin_candidate_frontend_candidates_open(cf) == 1, "FE24 open");
 
@@ -494,7 +542,7 @@ int main(void) {
         hunmin_candidate_frontend_reset_local(cf);
         reset_fake(&fake);
         type_keys(cf, l, &fake, "kf");
-        int staleRow = find_row(cf, "가");
+        int staleRow = find_row(cf, "가나");
         CHECK(staleRow >= 0, "row before stale");
         (void)hunmin_buffered_preedit_process_key(l, 'k', 0, NULL);
         CHECK(hunmin_candidate_frontend_select_row(cf, staleRow) == 0, "stale choose returns 0");
@@ -506,7 +554,7 @@ int main(void) {
         hunmin_buffered_preedit_reset(l);
         reset_fake(&fake);
         type_keys(cf, l, &fake, "kf");
-        CHECK(find_row(cf, "가") >= 0, "row before stale Enter");
+        CHECK(find_row(cf, "가나") >= 0, "row before stale Enter");
         (void)hunmin_buffered_preedit_process_key(l, 'k', 0, NULL);
         hunmin_key_event staleEnter;
         memset(&staleEnter, 0, sizeof staleEnter);
@@ -540,7 +588,7 @@ int main(void) {
               "configured select key classified");
         reset_fake(&fake);
         CHECK(hunmin_candidate_frontend_handle_select_key(cf) == 1, "select key chooses");
-        CHECK(strcmp(fake.delivered, "가") == 0, "select key commits row 0: %s", fake.delivered);
+        CHECK(strcmp(fake.delivered, "가나") == 0, "select key commits row 0: %s", fake.delivered);
         CHECK(hunmin_candidate_frontend_handle_select_key(cf) == 0, "second select is stale");
         ev.candidates_open = hunmin_candidate_frontend_candidates_open(cf);
         CHECK(hunmin_buffered_preedit_classify(l, &ev) != HUNMIN_KEY_CANDIDATE_SELECT,
@@ -1104,6 +1152,293 @@ int main(void) {
         CHECK(!file_exists("suggestion-key") && !file_exists("suggestion-ring"),
               "opt-out writes no files");
         free_cf_layer(cf, l);
+    }
+    cleanup_state();
+
+    /* 13. #482 v2 record fields, shown mapping, confidence and selection keys. */
+    fresh_state("v2fields");
+    SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
+    hunmin_suggestion_frontend_set_opt_in(1);
+    {
+        hunmin_buffered_preedit *l = make_layer(ctx, HUNMIN_COMMIT_AT_BOUNDARY);
+        FakeHost fake;
+        hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 2, 0, 1);
+        hunmin_candidate_frontend_set_hangul_layout(cf, "sin3-p2-basic");
+        CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare v2");
+        type_keys(cf, l, &fake, "kf");
+        hunmin_suggestion_record_v2 latest, round[8];
+        uint64_t seq = scan_latest_v2(&latest);
+        CHECK(seq > 0, "v2 record written");
+        int nr = scan_round_v2(latest.v1.sid, round);
+        CHECK(nr == 2, "v2 shown round on=2, got %d", nr);
+        for (int i = 0; i < nr; i++) {
+            hunmin_suggestion_record_v2 *r = &round[i];
+            CHECK(r->v1.shown == 1 && r->v1.on == 2 && r->v1.rk < 2, "v2 rk/on");
+            CHECK(strcmp(r->cl, "hangul") == 0 && r->co == 0, "v2 cl/co");
+            CHECK(strcmp(r->ck, "lexicon") == 0, "v2 ck lexicon: %s", r->ck);
+            CHECK(r->cf <= 100, "v2 cf shown 0..100: %u", r->cf);
+            CHECK(strcmp(r->cv, "relative-shown-softmax-v2") == 0, "v2 cv: %s", r->cv);
+            CHECK(strcmp(r->mc, "none") == 0 && strcmp(r->v1.oc, "pending") == 0, "pending mc none");
+            CHECK(strcmp(r->v1.mode, "hangul") == 0, "v2 mode hangul");
+            CHECK(r->v1.has_llay && strcmp(r->v1.llay, "us-qwerty") == 0, "v2 llay optional");
+        }
+        /* Single shown candidate: 100% confidence in view and record. */
+        hunmin_candidate_frontend_reset_local(cf);
+        hunmin_buffered_preedit_reset(l);
+        hunmin_candidate_frontend_configure(cf, 1, 1, 0, 1);
+        type_keys(cf, l, &fake, "kf");
+        const hunmin_candidate_view *v = hunmin_candidate_frontend_view(cf);
+        CHECK(hunmin_candidate_view_count(v) == 1, "shown max 1 renders one row");
+        CHECK(strcmp(hunmin_candidate_view_detail(v, 0), "100%") == 0,
+              "single shown row confidence 100%%: %s", hunmin_candidate_view_detail(v, 0));
+        hunmin_suggestion_record_v2 one;
+        CHECK(scan_latest_v2(&one) > 0 && one.v1.on == 1 && one.cf == 100,
+              "single shown v2 cf=100 on=1 got %u/%u", one.cf, one.v1.on);
+
+        /* Digit 1/2 selection through classifier + select_target; closed digits
+         * and absent rank are unclaimed. */
+        hunmin_candidate_frontend_reset_local(cf);
+        hunmin_buffered_preedit_reset(l);
+        hunmin_candidate_frontend_configure(cf, 1, 2, 0, 1);
+        type_keys(cf, l, &fake, "kf");
+        hunmin_key_event ev;
+        memset(&ev, 0, sizeof ev);
+        ev.id = HUNMIN_KEY_TEXT;
+        ev.base = '1';
+        ev.candidates_open = 1;
+        CHECK(hunmin_buffered_preedit_classify(l, &ev) == HUNMIN_KEY_CANDIDATE_SELECT,
+              "open digit 1 classified select");
+        reset_fake(&fake);
+        CHECK(hunmin_candidate_frontend_handle_select_key_event(cf, &ev) == 1,
+              "digit 1 handled");
+        CHECK(strcmp(fake.delivered, "가나") == 0, "digit 1 delivered row 0: %s", fake.delivered);
+        CHECK(hunmin_buffered_preedit_take_judgement(l) == -1,
+              "choose drained engine pending judgement");
+        CHECK(fake.apply_calls == 0, "same-language selection does not switch");
+
+        hunmin_candidate_frontend_reset_local(cf);
+        hunmin_buffered_preedit_reset(l);
+        type_keys(cf, l, &fake, "kf");
+        ev.base = '2';
+        ev.candidates_open = 1;
+        CHECK(hunmin_buffered_preedit_classify(l, &ev) == HUNMIN_KEY_CANDIDATE_SELECT,
+              "open digit 2 classified select");
+        reset_fake(&fake);
+        CHECK(hunmin_candidate_frontend_handle_select_key_event(cf, &ev) == 1,
+              "digit 2 handled");
+        CHECK(strcmp(fake.delivered, "가다") == 0, "digit 2 delivered row 1: %s", fake.delivered);
+
+        hunmin_candidate_frontend_reset_local(cf);
+        hunmin_buffered_preedit_reset(l);
+        hunmin_candidate_frontend_configure(cf, 1, 1, 0, 1);
+        type_keys(cf, l, &fake, "kf");
+        ev.base = '2';
+        ev.candidates_open = 1;
+        CHECK(hunmin_buffered_preedit_classify(l, &ev) != HUNMIN_KEY_CANDIDATE_SELECT,
+              "absent shown rank 2 unclaimed");
+        CHECK(hunmin_candidate_frontend_handle_select_key_event(cf, &ev) == 0,
+              "absent rank handler declines");
+        ev.base = '1';
+        ev.candidates_open = 0;
+        CHECK(hunmin_buffered_preedit_classify(l, &ev) != HUNMIN_KEY_CANDIDATE_SELECT,
+              "closed digit unclaimed");
+        free_cf_layer(cf, l);
+    }
+    cleanup_state();
+
+    /* 14. Latin ON candidates, v2 Latin fields, mode switch both directions,
+     * and OFF identity (no Latin candidate list/FE25). */
+    {
+        const char *rdirs[1] = {kRepoData};
+        hunmin_ctx *rctx = hunmin_ctx_new(rdirs, 1);
+        CHECK(rctx != NULL, "repo ctx");
+        if (rctx) {
+            /* Latin ON: opposite Korean selection switches Latin->Hangul. */
+            fresh_state("latin_on");
+            SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
+            hunmin_suggestion_frontend_set_opt_in(1);
+            {
+                hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(
+                    rctx, "sin3-p2-basic", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+                hunmin_buffered_preedit_load_english_shipped(l);
+                CHECK(hunmin_buffered_preedit_set_option(l, "autoswitch", 1), "ON");
+                FakeHost fake;
+                hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 2, 0, 1);
+                hunmin_candidate_frontend_set_hangul_layout(cf, "sin3-p2-basic");
+                CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare latin");
+                hunmin_key_result out;
+                memset(&out, 0, sizeof out);
+                hunmin_buffered_preedit_toggle_language(l, &out);
+                CHECK(hunmin_buffered_preedit_language(l) == HUNMIN_LANGUAGE_LATIN,
+                      "in Latin layer");
+                type_keys(cf, l, &fake, "he");
+                int row = find_row(cf, "내");
+                CHECK(row >= 0, "opposite Korean 내 offered in Latin layer");
+                if (row >= 0) {
+                    reset_fake(&fake);
+                    CHECK(hunmin_candidate_frontend_select_row(cf, row) == 1, "choose Korean");
+                    CHECK(strcmp(fake.delivered, "내") == 0, "delivered Korean: %s", fake.delivered);
+                    CHECK(fake.apply_calls == 1 && fake.applied_language == HUNMIN_LANGUAGE_HANGUL,
+                          "local pending judgement applied after kept settlement");
+                    CHECK(hunmin_buffered_preedit_language(l) == HUNMIN_LANGUAGE_HANGUL,
+                          "Latin->Hangul mode switch");
+                    CHECK(hunmin_buffered_preedit_take_judgement(l) == -1,
+                          "next key take_judgement is -1");
+                    hunmin_suggestion_record_v2 latest, round[8], *rec = NULL;
+                    CHECK(scan_latest_v2(&latest) > 0, "Latin round written");
+                    int nr = scan_round_v2(latest.v1.sid, round);
+                    for (int i = 0; i < nr; i++)
+                        if (strcmp(round[i].v1.oc, "kept") == 0) rec = &round[i];
+                    CHECK(rec != NULL, "selected Latin round row kept");
+                    if (rec) {
+                        CHECK(strcmp(rec->v1.mode, "latin") == 0, "mode latin");
+                        CHECK(rec->v1.has_llay && strcmp(rec->v1.llay, "us-qwerty") == 0, "llay");
+                        CHECK(strcmp(rec->v1.lay, "sin3-p2-basic") == 0, "lay stays Hangul layout: %s", rec->v1.lay);
+                        CHECK(strcmp(rec->cl, "hangul") == 0 && rec->co == 1, "opposite cl/co: %s/%u", rec->cl, rec->co);
+                        CHECK(strcmp(rec->ck, "lexicon") == 0, "ck lexicon: %s", rec->ck);
+                        CHECK(strcmp(rec->mc, "hangul") == 0, "kept mc hangul: %s", rec->mc);
+                        CHECK(rec->cf <= 100 && strcmp(rec->cv, "relative-shown-softmax-v2") == 0,
+                              "Latin cf/cv");
+                    }
+                }
+                free_cf_layer(cf, l);
+            }
+            cleanup_state();
+
+            /* Hangul ON: opposite Latin selection switches Hangul->Latin and
+             * records mode=hangul, cl=latin, co=1, mc=latin. */
+            fresh_state("hangul_on");
+            SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
+            hunmin_suggestion_frontend_set_opt_in(1);
+            {
+                hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(
+                    rctx, "sin3-p2-basic", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+                hunmin_buffered_preedit_load_english_shipped(l);
+                CHECK(hunmin_buffered_preedit_set_option(l, "autoswitch", 1), "ON");
+                FakeHost fake;
+                hunmin_candidate_frontend *cf = make_cf("ibus", &fake, l, 1, 2, 0, 1);
+                hunmin_candidate_frontend_set_hangul_layout(cf, "sin3-p2-basic");
+                CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare hangul");
+                type_keys(cf, l, &fake, "hello");
+                int row = find_row(cf, "hello");
+                CHECK(row >= 0, "opposite Latin hello offered in Hangul layer");
+                if (row >= 0) {
+                    reset_fake(&fake);
+                    CHECK(hunmin_candidate_frontend_select_row(cf, row) == 1, "choose Latin");
+                    CHECK(strcmp(fake.delivered, "hello") == 0, "delivered Latin: %s", fake.delivered);
+                    CHECK(fake.apply_calls == 1 && fake.applied_language == HUNMIN_LANGUAGE_LATIN,
+                          "local pending judgement applied");
+                    CHECK(hunmin_buffered_preedit_language(l) == HUNMIN_LANGUAGE_LATIN,
+                          "Hangul->Latin mode switch");
+                    CHECK(hunmin_buffered_preedit_take_judgement(l) == -1,
+                          "next key take_judgement is -1");
+                    hunmin_suggestion_record_v2 latest, round[8], *rec = NULL;
+                    CHECK(scan_latest_v2(&latest) > 0, "Hangul round written");
+                    int nr = scan_round_v2(latest.v1.sid, round);
+                    for (int i = 0; i < nr; i++)
+                        if (strcmp(round[i].v1.oc, "kept") == 0) rec = &round[i];
+                    CHECK(rec != NULL, "selected Hangul round row kept");
+                    if (rec) {
+                        CHECK(strcmp(rec->v1.mode, "hangul") == 0, "mode hangul");
+                        CHECK(strcmp(rec->cl, "latin") == 0 && rec->co == 1, "cl latin co 1");
+                        CHECK(strcmp(rec->ck, "dictionary") == 0, "ck dictionary: %s", rec->ck);
+                        CHECK(strcmp(rec->mc, "latin") == 0, "kept mc latin: %s", rec->mc);
+                    }
+                }
+                free_cf_layer(cf, l);
+            }
+            cleanup_state();
+
+            /* Latin typo record metadata (helo->hello) with v2 fields. */
+            fresh_state("latin_typo");
+            SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
+            hunmin_suggestion_frontend_set_opt_in(1);
+            {
+                hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(
+                    rctx, "sin3-p2-basic", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+                hunmin_buffered_preedit_load_english_shipped(l);
+                CHECK(hunmin_buffered_preedit_set_option(l, "autoswitch", 1), "ON");
+                FakeHost fake;
+                hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 2, 0, 1);
+                hunmin_candidate_frontend_set_hangul_layout(cf, "sin3-p2-basic");
+                CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare latin typo");
+                hunmin_key_result out;
+                memset(&out, 0, sizeof out);
+                hunmin_buffered_preedit_toggle_language(l, &out);
+                type_keys(cf, l, &fake, "helo");
+                hunmin_suggestion_record_v2 round[8], latest;
+                CHECK(scan_latest_v2(&latest) > 0, "latin typo record written");
+                int nr = scan_round_v2(latest.v1.sid, round);
+                int found = 0;
+                for (int i = 0; i < nr; i++) {
+                    if (strcmp(round[i].v1.ok, "typo") == 0) {
+                        found = 1;
+                        CHECK(strcmp(round[i].v1.eu, "key") == 0, "Latin typo eu key");
+                        CHECK(round[i].v1.ei == 3 && round[i].v1.ew == 4, "helo ei/ew %u/%u",
+                              round[i].v1.ei, round[i].v1.ew);
+                        CHECK(strcmp(round[i].v1.ep, "late") == 0, "helo ep late: %s", round[i].v1.ep);
+                        CHECK(round[i].v1.ed == 1, "Latin typo ed");
+                        CHECK(strcmp(round[i].cl, "latin") == 0 && round[i].co == 0, "cl/co");
+                        CHECK(strcmp(round[i].ck, "dictionary") == 0, "ck dictionary");
+                        CHECK((round[i].v1.fm & 0x0004u) == 0 && round[i].v1.cx == 0,
+                              "Latin context bit clear, cx=0");
+                    }
+                }
+                CHECK(found, "helo->hello correction row present");
+                free_cf_layer(cf, l);
+            }
+            cleanup_state();
+
+            /* OFF identity: Latin layer refresh returns no candidates/record. */
+            fresh_state("latin_off");
+            SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
+            hunmin_suggestion_frontend_set_opt_in(1);
+            {
+                hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(
+                    rctx, "sin3-p2-basic", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+                hunmin_buffered_preedit_load_english_shipped(l);
+                CHECK(hunmin_buffered_preedit_set_option(l, "autoswitch", 0), "OFF");
+                FakeHost fake;
+                hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 2, 0, 1);
+                hunmin_candidate_frontend_set_hangul_layout(cf, "sin3-p2-basic");
+                CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare latin off");
+                hunmin_key_result out;
+                memset(&out, 0, sizeof out);
+                hunmin_buffered_preedit_toggle_language(l, &out);
+                type_keys(cf, l, &fake, "helo");
+                CHECK(!hunmin_candidate_frontend_candidates_open(cf),
+                      "OFF Latin layer presents no candidates");
+                CHECK(scan_latest_v2(NULL) == 0, "OFF Latin layer writes no FE25 record");
+                free_cf_layer(cf, l);
+            }
+            cleanup_state();
+            hunmin_ctx_free(rctx);
+        }
+    }
+
+    /* 15. Linux user dictionary path/load (HUNMIN_USER_DICT override). */
+    fresh_state("userdict");
+    {
+        char path[1200];
+        snprintf(path, sizeof path, "%s/user-words.txt", g_base);
+        FILE *f = fopen(path, "wb");
+        CHECK(f != NULL, "user dict file");
+        if (f) {
+            fputs("mycustomword\n", f);
+            fclose(f);
+        }
+        SETENV("HUNMIN_USER_DICT", path);
+        char *resolved = hunmin_candidate_frontend_user_dict_path();
+        CHECK(resolved && strcmp(resolved, path) == 0, "HUNMIN_USER_DICT override path");
+        free(resolved);
+        hunmin_buffered_preedit *l = make_layer(ctx, HUNMIN_COMMIT_AT_BOUNDARY);
+        FakeHost fake;
+        hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 2, 0, 0);
+        hunmin_candidate_frontend_set_hangul_layout(cf, "sin3-p2-basic");
+        CHECK(hunmin_buffered_preedit_english_valid(l, "mycustomword") == 1,
+              "user word loaded at layer bind");
+        free_cf_layer(cf, l);
+        SETENV("HUNMIN_USER_DICT", NULL);
     }
     cleanup_state();
 

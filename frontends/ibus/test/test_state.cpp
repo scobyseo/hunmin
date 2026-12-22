@@ -500,11 +500,11 @@ TEST_F(IbusStateTest, Fe24CandidatesPresentedAndSelectedThroughState) {
     Type("kf");
     ASSERT_TRUE(hunmin_state_candidates_open(state_));
     EXPECT_TRUE(rec_.list_open);
-    // Synthetic fixture kf serves 가 and 가나 (repo-first would shadow with
-    // the committed artifact's 가/같은).
+    // Synthetic fixture kf serves exact 가 (hidden by show_exact=0) then the
+    // shown completions 가나 and 가다.
     ASSERT_EQ(hunmin_state_candidate_count(state_), 2);
-    EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 0)), "가");
-    EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 1)), "가나");
+    EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 0)), "가나");
+    EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 1)), "가다");
     // Provisional #308 trial: two shown rows carry relative confidence; one
     // shown row carries no percentage.
     const std::string detail0 = hunmin_state_candidate_detail(state_, 0);
@@ -523,14 +523,14 @@ TEST_F(IbusStateTest, Fe24CandidatesPresentedAndSelectedThroughState) {
     EXPECT_FALSE(rec_.list_open);
     EXPECT_FALSE(hunmin_state_candidates_open(state_));
 
-    // Below two shown: one row has no relative-confidence percentage.
+    // Single shown: relative-shown-softmax-v2 gives 100%.
     hunmin_state_reset(state_);
     Type("kk");
     ASSERT_TRUE(hunmin_state_candidates_open(state_));
     ASSERT_EQ(hunmin_state_candidate_count(state_), 1);
     EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 0)), "까");
-    EXPECT_TRUE(std::string(hunmin_state_candidate_detail(state_, 0)).empty())
-        << "single shown row must not show a percentage";
+    EXPECT_EQ(std::string(hunmin_state_candidate_detail(state_, 0)), "100%")
+        << "single shown row is 100% under relative-shown-softmax-v2";
 }
 
 TEST_F(IbusStateTest, Fe24EscapeKeepsTextAndLeftRightDeclines) {

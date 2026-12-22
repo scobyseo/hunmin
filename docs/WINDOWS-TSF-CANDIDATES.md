@@ -134,7 +134,15 @@ reads as deliberate rather than forgotten.
 
 For FE24 (#461) the same surface also presents suggestion rows from the shared
 candidate model with separate Hanja/suggestion state; the design and record
-contract are `docs/DESIGN-TSF-CANDIDATE.md`.
+contract are `docs/DESIGN-TSF-CANDIDATE.md`, and the #482 frontend update is
+`docs/IMPLEMENTATION-482.md`. Under autoswitch ON the surface also presents the
+Latin composing layer (completion/typo and opposite Korean candidates) and the
+Hangul layer's opposite Latin candidates; with autoswitch OFF the existing
+English passthrough and no Latin candidate UI/FE25 remain. Rows/ranks,
+confidence and FE25 v2 `rk`/`on`/`cl`/`co`/`ck`/`cf`/`cv`/`mc` come from the
+engine shown mapping; digits `1`/`2` select displayed ranks while the list is
+open and closed digits keep normal behaviour; a chosen opposite-language
+candidate settles `kept` before applying the mode switch.
 
 Out of the mock harness's scope deliberately: `mock-tsf.h` offers the
 harness no screen geometry (`GetTextExt` fails; a console process has no

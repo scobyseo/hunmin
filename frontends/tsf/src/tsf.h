@@ -240,6 +240,9 @@ struct Delivery {
      * TsfCore::OnCandidateDrainResult(false, seq) so the selected round settles
      * explicit UNKNOWN preserving sd. */
     virtual bool CancelPendingCandidateDrain() { return false; }
+    /* Backspace before a queued selected candidate settles: drop the queued
+     * drain silently; the candidate flow settles backspace-undone itself. */
+    virtual void DropPendingCandidateDrain() {}
 };
 
 struct HunminDeliveryFactory {
@@ -295,6 +298,10 @@ struct CandBackend {
     virtual bool HangulMode() const = 0;
     /* Posted interim doc writes dispatch (click flush before refresh/choose). */
     virtual void FlushPending() = 0;
+    /* Apply a choose-origin language judgement after FE25 kept settlement
+     * (value helper: does not read the engine's judgement again). Returns 1
+     * when the layer switched. */
+    virtual int ApplyCandidateJudgement(ITfContext *pic, int language) = 0;
 };
 
 /* The candidate flow the shell drives (issue #67): the open/close/motion
@@ -372,6 +379,10 @@ struct Candidates {
     virtual void ClickSuggestionRow(int row) = 0;
     /* Posted interim candidate-drain result callback. */
     virtual void OnCandidateDrainResult(bool accepted, uint64_t seq) = 0;
+    /* Backspace arrived while a queued selected candidate was unsettled:
+     * settle backspace-undone (mc=none), discard local judgement, drop drain. */
+    virtual bool HasQueuedSelectedCandidate() const = 0;
+    virtual void SettleQueuedSelectionBackspaceUndone() = 0;
     /* Latency log observables (model refresh/snapshot and writer time). */
     virtual uint64_t LastRefreshUs() const = 0;
     virtual uint64_t LastRecordUs() const = 0;
@@ -433,6 +444,9 @@ public:
      * inserted (empty in the normal case), which belongs to the key's trace
      * line the same way fcitx5 adds its own `switched` string. */
     std::string ApplyJudgement(ITfContext *pic);
+    /* Apply a known language judgement value (used by candidate selection
+     * after kept settlement, never re-reading the engine). */
+    std::string ApplyJudgementLanguage(ITfContext *pic, int judged);
     /* ReqMode13's state as THIS delivery can honour it (issue #175, ruled
      * 2026-11-02: "interim model cannot support autoswitch"). The interim path
      * moves the finished word into the document per key, so at its boundary the
@@ -471,6 +485,7 @@ public:
     bool ApplyCandidateText(ITfContext *pic, const std::wstring &text) override;
     void OnDeliverySettled(ITfContext *pic) override;
     void OnCandidateDrainResult(bool accepted, uint64_t seq) override;
+    int ApplyCandidateJudgement(ITfContext *pic, int language) override;
     /* CandBackend */
     Delivery *ActiveDelivery() override { return delivery_; }
     hunmin_ctx *EngineContext() override { return ctx_; }

@@ -988,8 +988,8 @@ TEST_F(IbusUiTest, Fe24CandidatesRideTheOneLookupTable) {
     EXPECT_TRUE(table.visible);
     EXPECT_EQ(table.page_size, 9u);
     ASSERT_EQ(table.candidates.size(), 2u);
-    EXPECT_EQ(table.candidates[0], "가");
-    EXPECT_EQ(table.candidates[1], "가나");
+    EXPECT_EQ(table.candidates[0], "가나");
+    EXPECT_EQ(table.candidates[1], "가다");
     ASSERT_FALSE(captured_.aux.empty());
     EXPECT_TRUE(captured_.aux.back().visible);
     ASSERT_FALSE(captured_.aux.back().text.empty());
@@ -1008,9 +1008,9 @@ TEST_F(IbusUiTest, Fe24CandidatesRideTheOneLookupTable) {
         uint64_t best = 0;
         for (int i = 0; i < SUGGESTION_RING_SLOTS; i++) {
             if (suggestion_ring_file_read_at(&rf, 256ull + (uint64_t)i * 1024ull, slot, sizeof slot) != 0) break;
-            hunmin_suggestion_record tmp;
-            if (suggestion_ring_slot_decode(slot, i, kid, &tmp) == 1 && tmp.seq >= best) {
-                best = tmp.seq; *out = tmp; got = true;
+            hunmin_suggestion_record_v2 tmp2;
+            if (suggestion_ring_slot_decode_any(slot, i, kid, &tmp2) == 1 && tmp2.v1.seq >= best) {
+                best = tmp2.v1.seq; *out = tmp2.v1; got = true;
             }
         }
         suggestion_ring_file_close(&rf);
@@ -1025,8 +1025,8 @@ TEST_F(IbusUiTest, Fe24CandidatesRideTheOneLookupTable) {
         int n = 0;
         for (int i = 0; i < SUGGESTION_RING_SLOTS && n < 8; i++) {
             if (suggestion_ring_file_read_at(&rf, 256ull + (uint64_t)i * 1024ull, slot, sizeof slot) != 0) break;
-            hunmin_suggestion_record tmp;
-            if (suggestion_ring_slot_decode(slot, i, kid, &tmp) == 1 && tmp.sid == sid) out[n++] = tmp;
+            hunmin_suggestion_record_v2 tmp2;
+            if (suggestion_ring_slot_decode_any(slot, i, kid, &tmp2) == 1 && tmp2.v1.sid == sid) out[n++] = tmp2.v1;
         }
         suggestion_ring_file_close(&rf);
         return n;
@@ -1050,7 +1050,7 @@ TEST_F(IbusUiTest, Fe24CandidatesRideTheOneLookupTable) {
     EXPECT_FALSE(captured_.commits.back().empty());
     EXPECT_GT(captured_.hides, hides_before);
 
-    /* One shown candidate: no relative confidence, auxiliary text hidden/empty. */
+    /* One shown candidate: 100% under relative-shown-softmax-v2. */
     hunmin_state_reset(state);
     captured_.tables.clear();
     captured_.aux.clear();
@@ -1060,8 +1060,8 @@ TEST_F(IbusUiTest, Fe24CandidatesRideTheOneLookupTable) {
     ASSERT_EQ(one.candidates.size(), 1u);
     EXPECT_EQ(one.candidates[0], "까");
     ASSERT_FALSE(captured_.aux.empty());
-    EXPECT_FALSE(captured_.aux.back().visible);
-    EXPECT_TRUE(captured_.aux.back().text.empty());
+    EXPECT_TRUE(captured_.aux.back().visible);
+    EXPECT_EQ(captured_.aux.back().text, "100%");
 #ifdef HUNMIN_SUGGESTION_RECORD
     {
         hunmin_suggestion_record round[8];
@@ -1121,9 +1121,9 @@ TEST_F(IbusUiTest, SuggestionSettingsChangesDoNotCommitOpenRound) {
         for (int i = 0; i < SUGGESTION_RING_SLOTS; i++) {
             if (suggestion_ring_file_read_at(&rf, 256ull + (uint64_t)i * 1024ull,
                                              slot, sizeof slot) != 0) break;
-            hunmin_suggestion_record tmp;
-            if (suggestion_ring_slot_decode(slot, i, kid, &tmp) == 1 && tmp.seq >= best) {
-                best = tmp.seq; *out = tmp; got = true;
+            hunmin_suggestion_record_v2 tmp2;
+            if (suggestion_ring_slot_decode_any(slot, i, kid, &tmp2) == 1 && tmp2.v1.seq >= best) {
+                best = tmp2.v1.seq; *out = tmp2.v1; got = true;
             }
         }
         suggestion_ring_file_close(&rf);
@@ -1245,9 +1245,9 @@ TEST_F(IbusUiTest, SuggestionHookLifecycleMultiEngineDispose) {
         for (int i = 0; i < SUGGESTION_RING_SLOTS; i++) {
             if (suggestion_ring_file_read_at(&rf, 256ull + (uint64_t)i * 1024ull,
                                              slot, sizeof slot) != 0) break;
-            hunmin_suggestion_record tmp;
-            if (suggestion_ring_slot_decode(slot, i, kid, &tmp) == 1 && tmp.seq >= best) {
-                best = tmp.seq; *out = tmp; got = true;
+            hunmin_suggestion_record_v2 tmp2;
+            if (suggestion_ring_slot_decode_any(slot, i, kid, &tmp2) == 1 && tmp2.v1.seq >= best) {
+                best = tmp2.v1.seq; *out = tmp2.v1; got = true;
             }
         }
         suggestion_ring_file_close(&rf);

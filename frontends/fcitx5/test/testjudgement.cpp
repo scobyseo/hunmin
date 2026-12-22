@@ -245,6 +245,9 @@ bool runCase(ICUUID uuid, const Case &c, int &skipped) {
          * chord that also changes it TOGGLES, so pressing it per case made the
          * state depend on how many cases had run before — see the header. */
         raw.setValueByPath("AutoSwitch", c.autoswitch ? "True" : "False");
+        /* Judgement lane: FE24 candidate presentation has its own D2 tests, and
+         * the trial 1/2 selection keys must not intercept ReqMode6 digit runs. */
+        raw.setValueByPath("CandidateEnabled", "False");
         hunmin->setConfig(raw);
     };
     configure("us-qwerty");                       /* sentinel: differs from every case layout */

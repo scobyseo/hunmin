@@ -448,6 +448,7 @@ static void hunmin_candidate_clicked(IBusEngine *engine, guint index, guint butt
     HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(engine);
     if (self->state == NULL) return;
     hunmin_state_candidate_commit(self->state, (int)index);
+    publish_mode(self);
 }
 
 /* ------------------------------------------------------------- lifecycle */

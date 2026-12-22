@@ -50,6 +50,12 @@ typedef struct hunmin_candidate_host {
     void (*cursor_changed)(void *user);
     /* Clear adapter-owned FE22 reverse-Hanja metadata on reset/rebuild. */
     void (*hanja_reset_metadata)(void *user);
+    /* Apply a local pending language judgement after confirmed candidate
+     * delivery (HUNMIN_LANGUAGE_HANGUL/LATIN). Return 1 when the adapter
+     * switched the layer; the adapter owns host surface updates and any
+     * boundary commit the switch produces. NULL keeps the judgement
+     * discarded. */
+    int (*apply_language)(void *user, int language);
 } hunmin_candidate_host;
 
 /* Create/destroy one frontend state (registers in the process registry for
@@ -64,6 +70,11 @@ void hunmin_candidate_frontend_bind_layer(hunmin_candidate_frontend *cf,
 hunmin_buffered_preedit *hunmin_candidate_frontend_layer(const hunmin_candidate_frontend *cf);
 void hunmin_candidate_frontend_set_latin_layout(hunmin_candidate_frontend *cf,
                                                 const char *latin_layout);
+/* The Hangul layout id recorded as FE25 `lay` in every round (including Latin
+ * rounds, where the active layout is the Latin one). NULL falls back to the
+ * layer's active id while it is in Hangul mode. */
+void hunmin_candidate_frontend_set_hangul_layout(hunmin_candidate_frontend *cf,
+                                                 const char *hangul_layout);
 /* Configure candidate presentation/record options. max is clamped 1..8;
  * min_margin_milli < 0 becomes 0. Disabling closes a stale FE24 window while
  * leaving Hanja/FE21 untouched. The process suggestion hook owns the effective
@@ -80,6 +91,13 @@ void hunmin_candidate_frontend_apply_config(hunmin_candidate_frontend *cf,
                                             const char *latin_layout);
 /* Precompose a borrowed engine string into a newly allocated UTF-8 string. */
 char *hunmin_candidate_frontend_precompose_dup(const char *raw);
+/* Resolve the Linux person-owned user dictionary path
+ * (${HUNMIN_USER_DICT} override, else ${XDG_CONFIG_HOME:-$HOME/.config}/hunmin/user-words.txt).
+ * Returns a malloc'd string or NULL when no path can be resolved. */
+char *hunmin_candidate_frontend_user_dict_path(void);
+/* Load that file read-only into the layer's user dictionary (returns the
+ * engine's hunmin_buffered_preedit_load_user_words answer). */
+int hunmin_candidate_frontend_load_user_words(hunmin_buffered_preedit *layer);
 /* Hanja match-length step and suggestion-row fill (FE21). */
 int hunmin_candidate_frontend_hanja_step(hunmin_candidate_frontend *cf,
                                          hunmin_ctx *ctx, int direction);
@@ -128,8 +146,13 @@ int hunmin_candidate_frontend_fill_suggest_rows(hunmin_candidate_frontend *cf,
  * 0 declined to client (FE24 Left/Right). */
 int hunmin_candidate_frontend_handle_candidate_key(hunmin_candidate_frontend *cf,
                                                    const hunmin_key_event *ev);
-/* HUNMIN_KEY_CANDIDATE_SELECT: 1 handled, 0 stale (caller reclassifies). */
+/* HUNMIN_KEY_CANDIDATE_SELECT: 1 handled, 0 stale (caller reclassifies).
+ * Event-aware form resolves the engine target via candidate_select_target
+ * (digits 1/2 and configured key/cursor); handle_select_key selects the
+ * highlighted cursor row. */
 int hunmin_candidate_frontend_handle_select_key(hunmin_candidate_frontend *cf);
+int hunmin_candidate_frontend_handle_select_key_event(hunmin_candidate_frontend *cf,
+                                                      const hunmin_key_event *ev);
 /* Tap/click on view row index: 1 handled (committed/reopened), 0 stale/failed. */
 int hunmin_candidate_frontend_select_row(hunmin_candidate_frontend *cf, int row);
 /* Hanja trigger (F9 in fcitx5, Hangul_Hanja/Control_R in IBus): 1 consumed,

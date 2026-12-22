@@ -27,12 +27,19 @@ overrides (`HUNMIN_TSF_CANDIDATE_DISPLAY_MAX`,
 `HUNMIN_TSF_CANDIDATE_GUARD_SUPPRESS_VALID`,
 `HUNMIN_TSF_CANDIDATE_HIDE_EXACT`) are read per rebuilt layer from the process
 environment only, never stored in the registry; see
-`docs/DESIGN-TSF-CANDIDATE.md` §4. `HUNMIN_TSF_CANDIDATE_DISPLAY_MAX` (1..8)
-defaults to **2** as the provisional #308 trial default (not a ruling); when
-two or more suggestion rows are shown, each TSF row appends the provisional
-relative-confidence percentage (`NN%`) derived from the shown engine scores
-(§11.2 of `docs/DESIGN-CANDIDATE-MODEL.md`), and fewer than two shown rows
-show no percentage.
+`docs/DESIGN-TSF-CANDIDATE.md` §4 and `docs/IMPLEMENTATION-482.md`.
+`HUNMIN_TSF_CANDIDATE_DISPLAY_MAX` (1..8) defaults to **2** as the provisional
+#308 trial default (not a ruling); the engine shown mapping is the single
+source for displayed rows, and every shown row appends the provisional
+relative-confidence percentage (`NN%`) under `relative-shown-softmax-v2`
+(single shown = `100%`, §11.2 of `docs/DESIGN-CANDIDATE-MODEL.md`).
+`HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI` defaults to **0** (trial alignment,
+changed from 250); digits `1`/`2` select displayed ranks while the candidate
+list is open and keep normal typing/boundary behaviour when closed. The
+read-only person-owned user dictionary is loaded at layer creation/rebuild
+from `HUNMIN_USER_DICT` or `%APPDATA%\hunmin\user-words.txt`; no in-app
+editor or reset control is provided. The settings autoswitch row names the
+specific missing/broken component from `hunmin_ctx_autoswitch_data_status`.
 
 ## Slot validation
 

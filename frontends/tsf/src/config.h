@@ -67,6 +67,8 @@ extern "C" {
  * <fn> is hunmin.h's hunmin_special_function and <mods> the HUNMIN_MOD_* bits.
  * Empty = nothing stored, so the engine's ruled defaults stay in force. */
 #define HUNMIN_TSF_ENV_SPECIAL_MODS "HUNMIN_TSF_SPECIAL_MODS"
+/* Person-owned user dictionary override for tests/portable installs (#482). */
+#define HUNMIN_TSF_ENV_USER_DICT "HUNMIN_USER_DICT"
 #define HUNMIN_TSF_REGVAL_HANGUL "HangulLayout"
 #define HUNMIN_TSF_REGVAL_LATIN "LatinLayout"
 #define HUNMIN_TSF_REGVAL_TOGGLE "HangulEngKeys"
@@ -127,6 +129,11 @@ int hunmin_tsf_config_load(HKEY root, HunminTsfConfig *out);
  * never silently drop an explicit user action). Layout ids longer than the
  * capacity are rejected rather than truncated. */
 BOOL hunmin_tsf_config_save(HKEY root, const HunminTsfConfig *cfg);
+
+/* Resolve the read-only person-owned user dictionary path (#482):
+ * HUNMIN_USER_DICT override, else %APPDATA%\hunmin\user-words.txt.
+ * Returns 1 and writes the path when resolved, 0 otherwise. */
+int hunmin_tsf_user_dict_path(char *out, size_t cap);
 
 #ifdef __cplusplus
 }

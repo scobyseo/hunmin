@@ -179,6 +179,7 @@ public:
     bool pendingRound_ = false;
     bool pendingSelected_ = false;
     bool pendingSelectedValid_ = false;
+    int pendingChooseLanguage_ = -1; /* choose-origin local judgement */
     bool pendingDrain_ = false;
     uint64_t pendingDrainSeq_ = 0;
     std::string pendingDrainText_;
@@ -415,14 +416,19 @@ public:
         const uint64_t rowSeq = (row < kMaxShownSuggestions) ? pendingSeqs_[row] : 0;
         hunmin_key_result out{};
         if (!hunmin_buffered_preedit_candidate_choose(layer, engineIdx, &out)) {
-            /* Stale/out-of-range choose: do NOT call select, write or settle any
-             * round, and do not deliver. Hide the stale presentation; leave the
-             * pending record to the normal boundary/next-refresh settlement. */
+            /* Stale/out-of-range choose: engine cleared any prior pending
+             * judgement at entry; do NOT select, write, settle or deliver. Hide
+             * the stale presentation and leave the pending round for normal
+             * boundary/refresh settlement. */
             suggestStaleChoose_++;
             hunmin_logger.log(" suggest: stale choose engineIdx=%d\n", engineIdx);
             HideSuggestionPresentation();
             return false;
         }
+        /* Immediate drain once: the engine must not retain a choose-origin
+         * judgement across another key. Apply only after confirmed delivery
+         * and FE25 kept settlement. */
+        const int chosenJudged = hunmin_buffered_preedit_take_judgement(layer);
         std::string chosenNfd = out.commit ? out.commit : "";
         std::string chosenPre = HunminPrecompose(chosenNfd.c_str());
         const uint64_t nowUs = QpcToSessionUs();
@@ -432,7 +438,7 @@ public:
         hunmin_suggestion_session *session = hunmin_suggestion_frontend_session();
         if (pendingRound_ && rowSeq && session) {
             const uint64_t sd = ElapsedMs(pendingSuggestionUs_, nowUs);
-            const int sr = hunmin_suggestion_select_at(session, rowSeq, sd, nowUs);
+            const int sr = hunmin_suggestion_select_at_v2(session, rowSeq, sd, nowUs);
             if (sr == 0) {
                 selectOk = true;
                 selectedSeq = rowSeq;
@@ -454,34 +460,40 @@ public:
         if (result == CandidateDeliveryAcceptedNow) {
             if (selectOk && session && pendingRound_) {
                 const uint64_t endUs = QpcToSessionUs();
-                (void)hunmin_suggestion_session_round_boundary_at(session, chosenPre.c_str(), endUs);
+                (void)hunmin_suggestion_session_round_boundary_at_v2(session, chosenPre.c_str(), endUs);
             }
+            /* Settlement precedes the mode switch; the value comes from the
+             * local drain, never another engine read. */
+            ApplyLocalPendingJudgement(pic, chosenJudged);
             ClearPendingRecordState();
         } else if (result == CandidateDeliveryQueued) {
-            if (selectOk && session && pendingRound_) {
-                pendingSelected_ = true;
-                pendingSelectedValid_ = true;
-                pendingDrain_ = true;
-                pendingDrainSeq_ = selectedSeq;
+            pendingSelected_ = selectOk;
+            pendingSelectedValid_ = selectOk;
+            pendingDrain_ = true;
+            pendingDrainSeq_ = selectedSeq;
+            pendingChooseLanguage_ = chosenJudged;
+            if (selectOk)
                 pendingDrainText_ = chosenPre;
-            } else {
-                /* Stale select: deliver only; no unrelated settlement later. */
-                ClearPendingRecordState();
-            }
+            else
+                pendingDrainText_.clear();
         } else {
             if (selectOk && session && pendingRound_) {
                 const uint64_t endUs = QpcToSessionUs();
                 const uint64_t dt = ElapsedMs(pendingSuggestionUs_, endUs);
-                (void)hunmin_suggestion_settle(session, selectedSeq, HUNMIN_SUGGESTION_OUTCOME_UNKNOWN, dt,
-                                               UINT64_MAX, NULL);
+                (void)hunmin_suggestion_settle_v2(session, selectedSeq, HUNMIN_SUGGESTION_OUTCOME_UNKNOWN, dt,
+                                                  UINT64_MAX, NULL, NULL);
             }
+            /* Refused delivery: discard the local pending judgement, no switch. */
             ClearPendingRecordState();
         }
 #else
         if (result == CandidateDeliveryQueued) {
             pendingDrain_ = true;
             pendingDrainSeq_ = 0;
+            pendingChooseLanguage_ = chosenJudged;
         } else {
+            if (result == CandidateDeliveryAcceptedNow)
+                ApplyLocalPendingJudgement(pic, chosenJudged);
             ClearPendingRecordState();
         }
 #endif
@@ -492,21 +504,27 @@ public:
 
     void OnCandidateDrainResult(bool accepted, uint64_t seq) override {
 #ifdef HUNMIN_SUGGESTION_RECORD
-        if (!pendingDrain_ || seq != pendingDrainSeq_ || !pendingSelected_)
+        if (!pendingDrain_ || seq != pendingDrainSeq_)
             return; /* stale/already settled (focus loss/abandon) */
         pendingDrain_ = false;
+        const int localLang = pendingChooseLanguage_;
         hunmin_suggestion_session *session = hunmin_suggestion_frontend_session();
-        if (session && pendingRound_ && pendingSelectedValid_) {
-            const uint64_t endUs = QpcToSessionUs();
-            if (accepted) {
+        if (accepted) {
+            if (session && pendingRound_ && pendingSelected_ && pendingSelectedValid_) {
                 /* Queued interim acceptance settles kept only NOW at its drain
                  * boundary. */
-                (void)hunmin_suggestion_session_round_boundary_at(session, pendingDrainText_.c_str(), endUs);
-            } else {
-                suggestRefused_++;
-                const uint64_t dt = ElapsedMs(pendingSuggestionUs_, endUs);
-                (void)hunmin_suggestion_settle(session, seq, HUNMIN_SUGGESTION_OUTCOME_UNKNOWN, dt, UINT64_MAX, NULL);
+                const uint64_t endUs = QpcToSessionUs();
+                (void)hunmin_suggestion_session_round_boundary_at_v2(session, pendingDrainText_.c_str(), endUs);
             }
+            ApplyLocalPendingJudgement(nullptr, localLang);
+        } else {
+            suggestRefused_++;
+            if (session && pendingRound_ && pendingSelected_ && pendingSelectedValid_) {
+                const uint64_t endUs = QpcToSessionUs();
+                const uint64_t dt = ElapsedMs(pendingSuggestionUs_, endUs);
+                (void)hunmin_suggestion_settle_v2(session, seq, HUNMIN_SUGGESTION_OUTCOME_UNKNOWN, dt, UINT64_MAX, NULL, NULL);
+            }
+            /* Refused/abandoned: discard the local pending judgement, no switch. */
         }
         ClearPendingRecordState();
 #else
@@ -514,11 +532,36 @@ public:
         (void)seq;
         if (pendingDrain_ && seq == pendingDrainSeq_) {
             pendingDrain_ = false;
+            const int localLang = pendingChooseLanguage_;
             if (!accepted)
                 suggestRefused_++;
+            else
+                ApplyLocalPendingJudgement(nullptr, localLang);
             ClearPendingRecordState();
         }
 #endif
+    }
+
+    bool HasQueuedSelectedCandidate() const override {
+        return pendingDrain_ && pendingSelected_;
+    }
+
+    void SettleQueuedSelectionBackspaceUndone() override {
+#ifdef HUNMIN_SUGGESTION_RECORD
+        hunmin_suggestion_session *session = hunmin_suggestion_frontend_session();
+        if (session && pendingRound_ && pendingSelected_ && pendingSelectedValid_) {
+            uint64_t seq = pendingDrainSeq_;
+            if (seq) {
+                const uint64_t endUs = QpcToSessionUs();
+                const uint64_t dt = ElapsedMs(pendingSuggestionUs_, endUs);
+                (void)hunmin_suggestion_settle_v2(session, seq, HUNMIN_SUGGESTION_OUTCOME_BACKSPACE_UNDONE,
+                                                  dt, UINT64_MAX, NULL, NULL);
+            }
+        }
+#endif
+        /* Backspace removed the selection before settlement: discard local
+         * judgement, no mode switch. */
+        ClearPendingRecordState();
     }
 
     void RefreshSuggestion(ITfContext *pic) override {
@@ -531,24 +574,19 @@ public:
         HideSuggestionPresentation();
         const uint64_t t0 = NowQpcUs();
         const int n = hunmin_buffered_preedit_candidate_refresh(layer);
-        /* #308 trial provisional defaults (not a ruling): two shown, exact hidden. */
-        int shownMax = 2, showExact = 0;
-        (void)hunmin_buffered_preedit_get_option(layer, "candidate_shown_max", &shownMax);
-        (void)hunmin_buffered_preedit_get_option(layer, "candidate_show_exact", &showExact);
-        if (shownMax < 1)
-            shownMax = 2;
-        if (shownMax > kMaxShownSuggestions)
-            shownMax = kMaxShownSuggestions;
+        /* #482 shown mapping: the engine's shown accessors are the single
+         * source of truth for rows, ranks, confidence and records. */
+        int shown = hunmin_buffered_preedit_candidate_shown_count(layer);
+        if (shown > kMaxShownSuggestions) shown = kMaxShownSuggestions;
 
         std::vector<int> idx;
         std::vector<std::string> rows;
-        for (int i = 0; i < n && (int)rows.size() < shownMax; ++i) {
-            const unsigned guard = hunmin_buffered_preedit_candidate_guard(layer, i);
-            if (!showExact && (guard & HUNMIN_CANDIDATE_GUARD_DIST0_FIRST_ENTRY))
-                continue; /* shared display mapping: hidden exact entry writes no record */
-            const char *nfd = hunmin_buffered_preedit_candidate_text(layer, i);
+        for (int r = 0; r < shown; ++r) {
+            const int ei = hunmin_buffered_preedit_candidate_shown_index(layer, r);
+            if (ei < 0) break;
+            const char *nfd = hunmin_buffered_preedit_candidate_text(layer, ei);
             rows.push_back(HunminPrecompose(nfd));
-            idx.push_back(i);
+            idx.push_back(ei);
         }
         std::string kind, cause;
         if (!idx.empty()) {
@@ -590,15 +628,14 @@ public:
         suggestRows_ = rows;
         {
             std::vector<int> pct(rows.size(), -1);
-            if (rows.size() >= 2 && rows.size() <= kMaxShownSuggestions) {
-                std::vector<double> scores;
-                scores.reserve(idx.size());
-                for (int ei : idx)
-                    scores.push_back(hunmin_buffered_preedit_candidate_score(layer, ei));
-                std::vector<int> out(rows.size(), 0);
-                if (hunmin_candidate_relative_confidence(scores.data(),
-                                                         (int)scores.size(), out.data()))
-                    pct = out;
+            for (size_t r = 0; r < rows.size(); ++r) {
+                double conf = hunmin_buffered_preedit_candidate_confidence(layer, idx[r]);
+                if (std::isfinite(conf)) {
+                    int p = (int)std::floor(conf + 0.5);
+                    if (p < 0) p = 0;
+                    if (p > 100) p = 100;
+                    pct[r] = p;
+                }
             }
             suggestConfidencePct_ = pct;
         }
@@ -630,30 +667,36 @@ public:
         const uint64_t suggestionUs = QpcToSessionUs();
         const uint64_t wallMs = hunmin_session_wall_ms();
         const uint64_t listGuard = hunmin_buffered_preedit_candidate_list_guard(layer);
+        const bool latinMode = !backend_->HangulMode();
+        const char *layId = backend_->HangulLayoutId();
+        const char *llayId = backend_->LatinLayoutId();
+        const bool llayOk = llayId && *llayId && layId && *layId &&
+                            (!latinMode || strcmp(llayId, layId) != 0);
         bool wroteAny = false;
         hunmin_suggestion_session *session = hunmin_suggestion_frontend_session();
         if (session && hunmin_suggestion_frontend_enabled() && !suggestRows_.empty() && !modelVersion.empty() &&
-            modelVersion.size() <= 48) {
+            modelVersion.size() <= 48 && layId && *layId && (!latinMode || llayOk)) {
             pendingRound_ = true;
             pendingSuggestionUs_ = suggestionUs;
             pendingSelected_ = false;
             pendingSelectedValid_ = false;
+            pendingChooseLanguage_ = -1;
             pendingDrain_ = false;
             pendingDrainSeq_ = 0;
             pendingDrainText_.clear();
             for (int row = 0; row < suggestShownCount_; ++row) {
                 const int ei = suggestEngineIdx_[row];
-                hunmin_suggestion_input in{};
+                hunmin_suggestion_input_v2 in2{};
+                hunmin_suggestion_input &in = in2.v1;
                 in.wt = wallMs;
                 in.lat = lastRefreshUs_;
                 in.mv = modelVersion.c_str();
                 in.sf = "physical";
                 in.fe = "tsf";
-                in.lay = backend_->HangulLayoutId();
-                const char *llay = backend_->LatinLayoutId();
-                if (llay && *llay)
-                    in.llay = llay;
-                in.mode = backend_->HangulMode() ? "hangul" : "latin";
+                in.lay = layId;
+                if (llayOk)
+                    in.llay = llayId;
+                in.mode = latinMode ? "latin" : "hangul";
                 const char *engineKind = hunmin_buffered_preedit_candidate_kind(layer, ei);
                 const bool completion = !strcmp(engineKind, "completion");
                 in.ok = completion ? "completion" : "typo";
@@ -686,7 +729,7 @@ public:
                     } else {
                         /* Schema-valid lossy fallback for an unrepresentable
                          * position/cause (diagnostic counter below). */
-                        in.cause = strcmp(mapped, "unknown") == 0 ? "unknown" : "unknown";
+                        in.cause = "unknown";
                         in.eu = "none";
                         in.ei = 255;
                         in.ew = 0;
@@ -708,9 +751,15 @@ public:
                     in.fm |= 0x0001u;
                     in.fq = ClampInt32(fFreq * 1000000.0);
                 }
-                if (std::isfinite(fCtx)) {
+                const char *cl = hunmin_buffered_preedit_candidate_language(layer, ei);
+                const char *ck = hunmin_buffered_preedit_candidate_source_kind(layer, ei);
+                const int co = hunmin_buffered_preedit_candidate_opposite(layer, ei);
+                const bool koreanSource = ck && (!strcmp(ck, "lexicon") || !strcmp(ck, "ending"));
+                if (koreanSource && std::isfinite(fCtx)) {
                     in.fm |= 0x0004u;
                     in.cx = ClampInt32(fCtx * 1000000.0);
+                } else {
+                    in.cx = 0;
                 }
                 if (std::isfinite(fEc)) {
                     in.fm |= 0x0008u;
@@ -723,8 +772,18 @@ public:
                 in.shown = 1;
                 in.suggested_word = suggestRows_[row].c_str();
                 in.typed_word = typedPre.c_str();
+                double conf = hunmin_buffered_preedit_candidate_confidence(layer, ei);
+                int cf = std::isfinite(conf) ? (int)std::floor(conf + 0.5) : -1;
+                if (cf < 0) cf = 0;
+                if (cf > 100) cf = 100;
+                in2.cl = (cl && *cl) ? cl : "hangul";
+                in2.co = (uint8_t)(co > 0 ? 1 : 0);
+                in2.ck = (ck && *ck) ? ck : "other";
+                in2.cf = (uint8_t)cf;
+                in2.cv = HUNMIN_CANDIDATE_CONFIDENCE_FORMULA;
+                in2.mc = "none";
                 hunmin_suggestion_write_result wr{};
-                const int rc = hunmin_suggestion_write_at(session, &in, suggestionUs, wallMs, &wr);
+                const int rc = hunmin_suggestion_write_at_v2(session, &in2, suggestionUs, wallMs, &wr);
                 if (rc == 0 && wr.rc == 0 && wr.seq > 0) {
                     pendingSeqs_[row] = wr.seq;
                     wroteAny = true;
@@ -863,10 +922,17 @@ private:
 #endif
     }
 
+    void ApplyLocalPendingJudgement(ITfContext *pic, int language) {
+        if (language < 0) return;
+        ITfContext *ctx = pic ? pic : (suggestPic_ ? suggestPic_ : backend_->LastCtx());
+        (void)backend_->ApplyCandidateJudgement(ctx, language);
+    }
+
     void ClearPendingRecordState() {
         pendingRound_ = false;
         pendingSelected_ = false;
         pendingSelectedValid_ = false;
+        pendingChooseLanguage_ = -1;
         pendingDrain_ = false;
         pendingDrainSeq_ = 0;
         pendingDrainText_.clear();
@@ -915,7 +981,7 @@ private:
         if (pendingRound_) {
             hunmin_suggestion_session *session = hunmin_suggestion_frontend_session();
             if (session)
-                (void)hunmin_suggestion_session_round_boundary_at(session, finalWordPrecomposed.c_str(), QpcToSessionUs());
+                (void)hunmin_suggestion_session_round_boundary_at_v2(session, finalWordPrecomposed.c_str(), QpcToSessionUs());
         }
 #else
         (void)finalWordPrecomposed;
@@ -932,7 +998,7 @@ private:
                 for (int i = 0; i < kMaxShownSuggestions; ++i) {
                     if (!pendingSeqs_[i])
                         continue;
-                    const int rc = hunmin_suggestion_settle(session, pendingSeqs_[i], outcome, dt, UINT64_MAX, NULL);
+                    const int rc = hunmin_suggestion_settle_v2(session, pendingSeqs_[i], outcome, dt, UINT64_MAX, NULL, NULL);
                     (void)rc; /* stale (already not-chosen/settled) is benign */
                 }
             }
