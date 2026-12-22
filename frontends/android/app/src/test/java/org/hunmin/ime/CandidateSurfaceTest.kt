@@ -488,13 +488,14 @@ class CandidateSurfaceTest {
             assertEquals(1, adapter.setAutoswitch(true))
             assertTrue(adapter.prepareContextCandidates("onscreen", "dubeolsik"))
             val ic = RecordingInputConnection()
-            // Hangul layer: opposite Latin dictionary candidate (hello).
+            // Hangul layer: opposite Latin command-class candidate (hello is in
+            // the committed recognize-latin.bin command table, #482 §4.1).
             typeWord(adapter, ic, "hello")
             assertTrue(adapter.candidateRefresh() > 0)
             val hello = findCandidate(adapter, "hello")
             assertTrue("Hangul layer offers opposite hello", hello >= 0)
             assertEquals("latin", adapter.candidateLanguage(hello))
-            assertEquals("dictionary", adapter.candidateSourceKind(hello))
+            assertEquals("command", adapter.candidateSourceKind(hello))
             assertEquals(1, adapter.candidateOpposite(hello))
             val toLatin = adapter.chooseCandidate(hello)
             assertTrue(toLatin != null)

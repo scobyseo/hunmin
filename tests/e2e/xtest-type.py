@@ -28,6 +28,7 @@ import time
 # syllable instead of opening the window, because the engine declines it as an
 # unmapped keysym (tools/repro-f9-candidates.sh header, 2026-10-15).
 NAMED_KEYSYMS = {
+    "F1": 0xFFBE,
     "F9": 0xFFC6,
     "Return": 0xFF0D,
     "Escape": 0xFF1B,

@@ -77,6 +77,13 @@ endif()
 # (missing Xvfb / ibus-gtk / gi) into a skip, which is what the fcitx5 wrapper
 # exists to do and is a ctest property here.
 if(HUNMIN_HAS_IBUS AND X11_FOUND)
+  # The IBus D3 engine must read the BUILD schema, not whatever a host has
+  # installed: a stale packaged schema missing a newer key aborts the engine
+  # at init (measured 2026-12-22 on IBus 1.5.34, issue #479), while a host
+  # with no schema at all silently runs layer defaults. The unit lanes already
+  # set GSETTINGS_SCHEMA_DIR to the build tree; the D3 lanes do the same so
+  # the daemon and its spawned engine see the same storage contract.
+  set(HUNMIN_D3_IBUS_SCHEMA_ENV "GSETTINGS_SCHEMA_DIR=${CMAKE_CURRENT_BINARY_DIR}/frontends/ibus/glib-2.0/schemas")
   hunmin_add_test(NAME engine-d3-ibus
     COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/run-d3.sh
       $<TARGET_FILE:hunmin-sim> ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/data
@@ -85,7 +92,7 @@ if(HUNMIN_HAS_IBUS AND X11_FOUND)
       ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_BINARY_DIR}
       ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/cases.tsv
       ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_BINARY_DIR}
-    ENVIRONMENT "HUNMIN_D3_HOST=ibus;HUNMIN_D3_CLIENT=gtk;HUNMIN_D3_IBUS_ENGINE=$<TARGET_FILE:hunmin-ibus>;HUNMIN_D3_IBUS_COMPONENT=${CMAKE_CURRENT_BINARY_DIR}/frontends/ibus/hunmin.xml"
+    ENVIRONMENT "HUNMIN_D3_HOST=ibus;HUNMIN_D3_CLIENT=gtk;${HUNMIN_D3_IBUS_SCHEMA_ENV};HUNMIN_D3_IBUS_ENGINE=$<TARGET_FILE:hunmin-ibus>;HUNMIN_D3_IBUS_COMPONENT=${CMAKE_CURRENT_BINARY_DIR}/frontends/ibus/hunmin.xml"
     LABELS tier-D3 slow SKIP_RETURN_CODE 77 TIMEOUT 300)
   # The EDIT case family (issue #316): backspace mid-word, word boundaries,
   # the mode-toggle boundary and the F9 candidate path, through the real
@@ -103,7 +110,7 @@ if(HUNMIN_HAS_IBUS AND X11_FOUND)
       ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_BINARY_DIR}
       ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/cases.tsv
       ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_BINARY_DIR}
-    ENVIRONMENT "HUNMIN_D3_HOST=ibus;HUNMIN_D3_CLIENT=gtk;HUNMIN_D3_EDIT_CASES=${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/cases-edit.tsv;HUNMIN_D3_IBUS_ENGINE=$<TARGET_FILE:hunmin-ibus>;HUNMIN_D3_IBUS_COMPONENT=${CMAKE_CURRENT_BINARY_DIR}/frontends/ibus/hunmin.xml"
+    ENVIRONMENT "HUNMIN_D3_HOST=ibus;HUNMIN_D3_CLIENT=gtk;${HUNMIN_D3_IBUS_SCHEMA_ENV};HUNMIN_D3_EDIT_CASES=${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/cases-edit.tsv;HUNMIN_D3_IBUS_ENGINE=$<TARGET_FILE:hunmin-ibus>;HUNMIN_D3_IBUS_COMPONENT=${CMAKE_CURRENT_BINARY_DIR}/frontends/ibus/hunmin.xml"
     LABELS tier-D3 slow SKIP_RETURN_CODE 77 TIMEOUT 300)
   # The CANDIDATE case family (issue #316): the same cases-candidate.tsv, with
   # the difference this frontend's design records -- IBus publishes the HOST's
@@ -119,6 +126,6 @@ if(HUNMIN_HAS_IBUS AND X11_FOUND)
       ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_BINARY_DIR}
       ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/tests/e2e/cases-candidate.tsv
       ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_BINARY_DIR}
-    ENVIRONMENT "HUNMIN_D3_HOST=ibus;HUNMIN_D3_CLIENT=candidate;HUNMIN_D3_IBUS_ENGINE=$<TARGET_FILE:hunmin-ibus>;HUNMIN_D3_IBUS_COMPONENT=${CMAKE_CURRENT_BINARY_DIR}/frontends/ibus/hunmin.xml"
+    ENVIRONMENT "HUNMIN_D3_HOST=ibus;HUNMIN_D3_CLIENT=candidate;${HUNMIN_D3_IBUS_SCHEMA_ENV};HUNMIN_D3_IBUS_ENGINE=$<TARGET_FILE:hunmin-ibus>;HUNMIN_D3_IBUS_COMPONENT=${CMAKE_CURRENT_BINARY_DIR}/frontends/ibus/hunmin.xml"
     LABELS tier-D3 slow SKIP_RETURN_CODE 77 TIMEOUT 300)
 endif()
