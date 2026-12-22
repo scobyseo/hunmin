@@ -342,10 +342,13 @@ inputs stay outside the repository and packages.
   `docs/INTENT-RANKING.md` §3.1.
 - `modes/en-US.json` remains the English dictionary membership source;
   `opencode` is not in it and is recognised by the data-declared compound rule
-  from `open` + `code` (both dictionary forms); `quit`, `hello`, `open` and
-  `code` are in it. `/quit` is recognised as a command form by the
-  data-declared `/` prefix rule (source kind `command`); no specific word is
-  hardcoded in engine code.
+  from `open` + `code` (both dictionary forms) when it is absent from the
+  command table; the committed `recognize-latin.bin` also carries `opencode`
+  from tldr command tokens, and the design §4.1 source precedence
+  (user > command > ending > compound > dictionary) therefore reports source
+  kind `command` for that form. `quit`, `hello`, `open` and `code` are in it.
+  `/quit` is recognised as a command form by the data-declared `/` prefix rule
+  (source kind `command`); no specific word is hardcoded in engine code.
 
 Additional files under `libhunmin/data/candidate/`:
 

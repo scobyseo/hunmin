@@ -667,6 +667,12 @@ set, `hunmin_hangul_valid` otherwise; the boundary's own guard reads the same
 load-time `composes_hangul` flag behind `hunmin_ctx_layout_autoswitch_capable`, so
 a layout that composes no Hangul has no syllables to judge and the feature stays
 disabled there rather than guessing. The requirement text above is unchanged.
+**2026-12-21 (#482):** the shared-recognition carve-out in §ReqMode8 narrows
+the recognition call site to `old_hangul_structural` (a layout that emits an
+archaic choseong) so modern `sin3-p2`/`sin3-p2-basic` keep `old_hangul` for the
+capability API but do not structurally accept their incidental `opencode`
+reading; `hunmin_hangul_valid_old` and the layout answers themselves are
+unchanged.
 
 ### Shared word recognition and the candidate link (2026-12-21, issue #482) [D]
 
@@ -743,12 +749,20 @@ both valid / both invalid                          -> commit in the current mode
   buffer/UI, and each frontend keeps its existing OFF path (including TSF's
   existing English passthrough). The existing Hangul-mode Korean candidate
   model's behaviour is unchanged.
-- **옛한글 carve-out (explicit).** On a layout whose load-time `old_hangul`
-  capability is true, a reading that contains a jamo outside the modern
-  19/21/28 sets keeps the existing widened structural rule
-  (`hunmin_hangul_valid_old`) as its Korean validity definition — the 2026-11-01
-  옛한글 option, preserved. Modern readings on every layout and readings on a
-  layout without `old_hangul` use lexical/ending recognition only; no other
+- **옛한글 carve-out (explicit).** The structural carve-out applies only on a
+  layout that genuinely composes old-Hangul syllables — a layout whose load-time
+  data emits an archaic choseong (the internal `old_hangul_structural`
+  capability derived from the layout's keys and combination tables). On such a
+  layout, a reading that contains a jamo outside the modern 19/21/28 sets keeps
+  the existing widened structural rule (`hunmin_hangul_valid_old`) as its Korean
+  validity definition — the 2026-11-01 옛한글 option, preserved. The broader
+  load-time `old_hangul` answer (any archaic jamo emitted) remains unchanged for
+  the layout capability API, but does not by itself enable structural
+  recognition: modern `sin3-p2`/`sin3-p2-basic` expose an incidental archaic
+  vowel/jong key and would otherwise accept their `opencode` reading
+  (`ᄎᆞᆸ세칩`) as Korean, preventing the one-sided switch to Latin (issue #482
+  fixed case). Modern readings on every layout and readings on a layout without
+  genuine old-Hangul composition use lexical/ending recognition only; no other
   structural-syllable validity remains.
 - **Unchanged guards and conditions.** ReqMode7's symmetric rule, ReqMode9's
   three-key guard, ReqMode10's non-retroactivity, ReqMode13's engine-owned
