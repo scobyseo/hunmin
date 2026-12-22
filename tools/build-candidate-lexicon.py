@@ -953,6 +953,12 @@ def main():
     seed_provenance = cr.build_ranking(pairs, args.model_version, outdir, layouts_info, correction_seed_for)
 
     inputs = inputs + rec["inputs"]
+    source_note = args.source_note or ""
+    if "man-pages" not in source_note:
+        summary = ("; excluded sources: AI Hub 119 mixed-English list, man-pages 6.20, "
+                   "Stack Exchange sample, KLDP, package metadata, OpenJDK, "
+                   "Wikimedia edit histories")
+        source_note = (source_note + summary) if source_note else summary.lstrip("; ")
     lic_lines = [
         "# Candidate data terms and provenance",
         "",
@@ -972,6 +978,10 @@ def main():
         "## Shared recognition sources (#482)",
         "",
         *cr.terms_section(rec["inputs"]),
+        "",
+        "## Exclusions",
+        "",
+        *cr.exclusions_section(),
         "",
         "## Licence and attribution",
         "",
@@ -1025,7 +1035,8 @@ def main():
             "layout_hashes": {lid: info["layout_sha256"] for lid, info in layouts_info.items()},
             "public_data_only": True,
             "personal_text_read": False,
-            "source_note": args.source_note,
+            "source_note": source_note,
+            "exclusions": list(cr.EXCLUSIONS),
         },
         "method": {
             "key_sequences": "tools/jamo-keytable.py slot table probed from layout data and hunmin-sim; canonical token bytes (base id + 0x80 shift) with deterministic preference; every sequence replay-verified with hunmin-sim --batch",
@@ -1037,6 +1048,10 @@ def main():
                 "rules": "recognize-rules.json schema hunmin.candidate-recognize-rules/1",
                 "derived": "bounded high-frequency stem+ending/particle forms (global ids after base lexicon) selected by data caps and replay-verified in keys-<layout>.bin HMKEY002",
                 "provenance": "logical source ids + SHA-256 only; no machine-local paths; raw inputs stay outside the repository",
+                "files": {
+                    name: {**info, "model_version": args.model_version}
+                    for name, info in cr.RECOGNITION_FILES.items()
+                },
             },
         },
         "counts": counts,

@@ -70,7 +70,16 @@
   },
   "public_data_only": true,
   "personal_text_read": false,
-  "source_note": "round-6 public training split seed 451 proportion 0.2 (document-level; held-out documents excluded); sentences-train.jsonl supplies M1 context counts; tokens.tsv class=hangul rows supply authoritative frequencies; public data only, no personal text, raw sentences/token lists not included; Latin sources are tldr English command examples/titles, dotfiles, Python/Rust docs, requests, flask; excluded sources per SPEC-SCHEMA"
+  "source_note": "round-6 public training split seed 451 proportion 0.2 (document-level; held-out documents excluded); sentences-train.jsonl supplies M1 context counts; tokens.tsv class=hangul rows supply authoritative frequencies; public data only, no personal text, raw sentences/token lists not included; Latin sources are tldr English command examples/titles, dotfiles, Python/Rust docs, requests, flask; excluded sources per SPEC-SCHEMA; excluded sources: AI Hub 119 mixed-English list, man-pages 6.20, Stack Exchange sample, KLDP, package metadata, OpenJDK, Wikimedia edit histories",
+  "exclusions": [
+   "AI Hub 119 mixed-English list: excluded from the first recognize-latin.bin (not needed for command vocabulary; attributable under the AI Hub ruling if added later)",
+   "man-pages 6.20: excluded (mixed per-page terms, not audited per token)",
+   "Stack Exchange sample: excluded (CC BY-SA 4.0 mixed vintage; not needed for command vocabulary)",
+   "KLDP: excluded (no reuse permission found)",
+   "package metadata (PyPI/npm/crates): excluded (no bulk-dataset licence)",
+   "OpenJDK: excluded (GPL-2.0)",
+   "Wikimedia edit histories: excluded (inventoried, not used)"
+  ]
  },
  "method": {
   "key_sequences": "tools/jamo-keytable.py slot table probed from layout data and hunmin-sim; canonical token bytes (base id + 0x80 shift) with deterministic preference; every sequence replay-verified with hunmin-sim --batch",
@@ -81,7 +90,29 @@
   "recognition": {
    "rules": "recognize-rules.json schema hunmin.candidate-recognize-rules/1",
    "derived": "bounded high-frequency stem+ending/particle forms (global ids after base lexicon) selected by data caps and replay-verified in keys-<layout>.bin HMKEY002",
-   "provenance": "logical source ids + SHA-256 only; no machine-local paths; raw inputs stay outside the repository"
+   "provenance": "logical source ids + SHA-256 only; no machine-local paths; raw inputs stay outside the repository",
+   "files": {
+    "recognize-rules.json": {
+     "schema": "hunmin.candidate-recognize-rules/1",
+     "version": 1,
+     "model_version": "candidate/1"
+    },
+    "recognize-latin.bin": {
+     "schema": "HMLAT001",
+     "version": 1,
+     "model_version": "candidate/1"
+    },
+    "recognize-ko.bin": {
+     "schema": "HMRKO001",
+     "version": 1,
+     "model_version": "candidate/1"
+    },
+    "derived-ko.bin": {
+     "schema": "HMRDK001",
+     "version": 1,
+     "model_version": "candidate/1"
+    }
+   }
   },
   "correction_seed_provenance": {
    "sin3-p2": {
@@ -158,8 +189,8 @@
  "artifacts": [
   {
    "name": "LICENSE.md",
-   "bytes": 7896,
-   "sha256": "c22bdff25d4d19c0d479dc2550d5f1ad821716d14b5ce0cbbc98905bcd585fac"
+   "bytes": 8458,
+   "sha256": "ea4ff6cc4194756edfee1848cd0c1776bac6c82796fe4c8a43c966dcdb399acb"
   },
   {
    "name": "derived-ko.bin",

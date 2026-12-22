@@ -53,6 +53,31 @@ DERIVED_CAP = 20000
 DERIVED_PER_STEM = 16
 DERIVED_STEM_LIMIT = 5000
 
+# Schema/version recorded per recognition file in meta.json.
+RECOGNITION_FILES = {
+    "recognize-rules.json": {
+        "schema": "hunmin.candidate-recognize-rules/1",
+        "version": 1,
+    },
+    "recognize-latin.bin": {"schema": "HMLAT001", "version": 1},
+    "recognize-ko.bin": {"schema": "HMRKO001", "version": 1},
+    "derived-ko.bin": {"schema": "HMRDK001", "version": 1},
+}
+
+# Explicit exclusions for the first recognition artefact (SPEC-SCHEMA
+# §Shared recognition data; docs/INTENT-RANKING.md §3.1). Written into
+# meta.json source.exclusions and LICENSE.md so the contract is machine-checked.
+EXCLUSIONS = [
+    "AI Hub 119 mixed-English list: excluded from the first recognize-latin.bin "
+    "(not needed for command vocabulary; attributable under the AI Hub ruling if added later)",
+    "man-pages 6.20: excluded (mixed per-page terms, not audited per token)",
+    "Stack Exchange sample: excluded (CC BY-SA 4.0 mixed vintage; not needed for command vocabulary)",
+    "KLDP: excluded (no reuse permission found)",
+    "package metadata (PyPI/npm/crates): excluded (no bulk-dataset licence)",
+    "OpenJDK: excluded (GPL-2.0)",
+    "Wikimedia edit histories: excluded (inventoried, not used)",
+]
+
 # Source terms recorded in LICENSE.md/meta.json for the recognition inputs.
 SOURCE_TERMS = {
     "kfreq": (
@@ -803,3 +828,7 @@ def terms_section(inputs):
         if words:
             lines.append(f"- `{src}`: {words}")
     return lines
+
+
+def exclusions_section():
+    return [f"- {x}" for x in EXCLUSIONS]

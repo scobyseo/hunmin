@@ -510,6 +510,18 @@ RECOGNIZE_CONDITIONS = [
     "any", "final_consonant_present", "final_consonant_absent",
     "final_consonant_present_not_rieul", "final_consonant_absent_or_rieul",
 ]
+RECOGNIZE_WORD_SHAPE = "[a-z]+(?:['-][a-z]+)*"
+RECOGNIZE_COMMAND_SHAPE = "[a-z][a-z0-9._+-]*"
+RECOGNITION_FILE_SCHEMAS = {
+    "recognize-rules.json": ("hunmin.candidate-recognize-rules/1", 1),
+    "recognize-latin.bin": ("HMLAT001", 1),
+    "recognize-ko.bin": ("HMRKO001", 1),
+    "derived-ko.bin": ("HMRDK001", 1),
+}
+RECOGNITION_EXCLUSIONS_REQUIRED = (
+    "ai hub 119", "man-pages", "stack exchange", "kldp",
+    "package metadata", "openjdk", "wikimedia edit histories",
+)
 
 def _machine_path_hits(text):
     return MACHINE_PATH_RE.findall(text)
@@ -605,6 +617,12 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):  # pyright: ign
             vfile.err("candidate/LICENSE.md: missing source/terms sections")
         if "attribution" not in lic_text.lower():
             vfile.err("candidate/LICENSE.md: missing attribution terms")
+        if "## Exclusions" not in lic_text:
+            vfile.err("candidate/LICENSE.md: missing Exclusions section")
+        low_lic = lic_text.lower()
+        for token in RECOGNITION_EXCLUSIONS_REQUIRED:
+            if token not in low_lic:
+                vfile.err(f"candidate/LICENSE.md: exclusions do not name {token!r}")
         if _machine_path_hits(lic_text):
             vfile.err("candidate/LICENSE.md: machine-local path in provenance")
     src = meta.get("source")
@@ -631,6 +649,38 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):  # pyright: ign
                 sha = inp.get("sha256")
                 if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha):
                     vfile.err(f"meta.json: source.inputs[{i}] needs 64-hex sha256")
+        excl = src.get("exclusions")
+        if not isinstance(excl, list) or not excl or not all(
+                isinstance(x, str) and x.strip() for x in excl):
+            vfile.err("meta.json: source.exclusions must be a non-empty string list")
+        else:
+            joined = " ".join(excl).lower()
+            for token in RECOGNITION_EXCLUSIONS_REQUIRED:
+                if token not in joined:
+                    vfile.err(f"meta.json: source.exclusions does not name {token!r}")
+        note = src.get("source_note")
+        if not isinstance(note, str) or not note.strip():
+            vfile.err("meta.json: source.source_note must be non-empty")
+        else:
+            low_note = note.lower()
+            for token in RECOGNITION_EXCLUSIONS_REQUIRED:
+                if token not in low_note:
+                    vfile.err(f"meta.json: source.source_note does not name {token!r}")
+    method = meta.get("method")
+    rec_method = method.get("recognition") if isinstance(method, dict) else None
+    rec_files = rec_method.get("files") if isinstance(rec_method, dict) else None
+    if not isinstance(rec_files, dict):
+        vfile.err("meta.json: method.recognition.files missing (per-file schema/model version)")
+    else:
+        for name, (schema, version) in RECOGNITION_FILE_SCHEMAS.items():
+            info = rec_files.get(name)
+            if not isinstance(info, dict):
+                vfile.err(f"meta.json: method.recognition.files missing {name}")
+                continue
+            if info.get("schema") != schema or info.get("version") != version:
+                vfile.err(f"meta.json: {name} schema/version mismatch")
+            if info.get("model_version") != meta.get("model_version"):
+                vfile.err(f"meta.json: {name} model_version does not match meta.model_version")
     lic_obj = meta.get("licence")
     if not isinstance(lic_obj, dict):
         vfile.err("meta.json: licence must be an object")
@@ -1173,6 +1223,10 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):  # pyright: ign
                 raise ValueError("latin.symbol_suffix_classes invalid")
             if not isinstance(lat.get("edit_alphabet"), str) or not lat["edit_alphabet"].isascii():
                 raise ValueError("latin.edit_alphabet invalid")
+            if lat.get("word_shape") != RECOGNIZE_WORD_SHAPE:
+                raise ValueError("latin.word_shape is not the supported word shape")
+            if lat.get("command_shape") != RECOGNIZE_COMMAND_SHAPE:
+                raise ValueError("latin.command_shape is not the supported command shape")
             ko = rl["korean"]
             for bk in ("max_ending_len", "max_attachments", "min_stem_len", "max_word_len"):
                 v = ko.get(bk)

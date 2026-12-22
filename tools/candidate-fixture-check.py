@@ -89,6 +89,26 @@ def check_committed_candidate():
         "candidate licence.gate must record the ruling/terms"
     assert "must not be committed" not in gate.lower(), \
         "candidate licence.gate still describes the obsolete no-commit block"
+    exclusions = src.get("exclusions")
+    assert isinstance(exclusions, list) and exclusions, \
+        "candidate source.exclusions must name excluded sources"
+    excl_text = " ".join(str(x) for x in exclusions).lower()
+    for token in ("ai hub 119", "man-pages", "stack exchange", "kldp",
+                  "package metadata", "openjdk", "wikimedia edit histories"):
+        assert token in excl_text, f"source.exclusions missing {token!r}"
+    note_text = str(src.get("source_note", "")).lower()
+    for token in ("man-pages", "stack exchange", "openjdk"):
+        assert token in note_text, f"source_note missing excluded source {token!r}"
+    rec_files = meta.get("method", {}).get("recognition", {}).get("files", {})
+    for name, schema in (("recognize-rules.json", "hunmin.candidate-recognize-rules/1"),
+                         ("recognize-latin.bin", "HMLAT001"),
+                         ("recognize-ko.bin", "HMRKO001"),
+                         ("derived-ko.bin", "HMRDK001")):
+        info = rec_files.get(name)
+        assert isinstance(info, dict) and info.get("schema") == schema and info.get("version") == 1, \
+            f"method.recognition.files missing schema/version for {name}"
+        assert info.get("model_version") == meta.get("model_version"), \
+            f"method.recognition.files model_version mismatch for {name}"
     allowed_exact = {"LICENSE.md", "meta.json", "lexicon.bin", "ranking.json",
                      "derived-ko.bin", "recognize-rules.json",
                      "recognize-latin.bin", "recognize-ko.bin"}
@@ -306,6 +326,27 @@ def main():
         r = subprocess.run([sys.executable, str(ROOT / "tools" / "doctor.py"), str(root)],
                            capture_output=True, text=True, encoding="utf-8", errors="replace")
         assert r.returncode != 0, "doctor accepted candidate_max_word_keys=256"
+    # doctor rejects missing exclusions and missing per-file schema/model versions
+    with tempfile.TemporaryDirectory(prefix="hunmin-cand-prov-") as td:
+        root = pathlib.Path(td)
+        shutil.copytree(FIX / "candidate", root / "candidate")
+        mp = root / "candidate" / "meta.json"
+        meta_obj = json.loads(mp.read_text(encoding="utf-8"))
+        del meta_obj["source"]["exclusions"]
+        mp.write_text(json.dumps(meta_obj, ensure_ascii=False), encoding="utf-8")
+        r = subprocess.run([sys.executable, str(ROOT / "tools" / "doctor.py"), str(root)],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+        assert r.returncode != 0, "doctor accepted missing source.exclusions"
+    with tempfile.TemporaryDirectory(prefix="hunmin-cand-files-") as td:
+        root = pathlib.Path(td)
+        shutil.copytree(FIX / "candidate", root / "candidate")
+        mp = root / "candidate" / "meta.json"
+        meta_obj = json.loads(mp.read_text(encoding="utf-8"))
+        del meta_obj["method"]["recognition"]["files"]
+        mp.write_text(json.dumps(meta_obj, ensure_ascii=False), encoding="utf-8")
+        r = subprocess.run([sys.executable, str(ROOT / "tools" / "doctor.py"), str(root)],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+        assert r.returncode != 0, "doctor accepted missing recognition.files"
     parity = 0
     if args.lib:
         parity = check_core_tool_parity(pathlib.Path(args.lib), FIX / "candidate",

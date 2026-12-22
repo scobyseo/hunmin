@@ -100,6 +100,16 @@ Hangul token/count sources present in `tokens.tsv` `class=hangul` rows:
 - `round2-requests`: psf/requests: Apache-2.0. Attribution: Kenneth Reitz and contributors.
 - `round2-flask`: pallets/flask: BSD-3-Clause. Attribution: Armin Ronacher and contributors.
 
+## Exclusions
+
+- AI Hub 119 mixed-English list: excluded from the first recognize-latin.bin (not needed for command vocabulary; attributable under the AI Hub ruling if added later)
+- man-pages 6.20: excluded (mixed per-page terms, not audited per token)
+- Stack Exchange sample: excluded (CC BY-SA 4.0 mixed vintage; not needed for command vocabulary)
+- KLDP: excluded (no reuse permission found)
+- package metadata (PyPI/npm/crates): excluded (no bulk-dataset licence)
+- OpenJDK: excluded (GPL-2.0)
+- Wikimedia edit histories: excluded (inventoried, not used)
+
 ## Licence and attribution
 
 This artifact is isolated in its own directory for FE14, separate from LGPL data.
