@@ -61,7 +61,13 @@ internal class SuggestionRecordSession(
         override fun round(records: List<SuggestionRecord>): Int {
             val h = ensureHandle(writer.lastBaseModel)
             if (h == 0L) return SuggestionIngestResult.RETRY
-            return SuggestionIngestJni.round(h, records.toTypedArray())
+            val arr = records.toTypedArray()
+            // #482: new rounds are v2; old pending/round v1 stays supported.
+            return when {
+                records.all { it.v == 2 } -> SuggestionIngestJni.roundV2(h, arr)
+                records.all { it.v == 1 } -> SuggestionIngestJni.round(h, arr)
+                else -> SuggestionIngestResult.RETRY
+            }
         }
         override fun finish(): Int {
             val h = ensureHandle(writer.lastBaseModel)

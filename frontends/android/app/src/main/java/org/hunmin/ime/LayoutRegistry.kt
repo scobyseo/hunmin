@@ -210,6 +210,10 @@ object ImeSettings {
      *  "off, chosen". */
     var autoSwitchDataPresent: () -> Boolean = { false }
 
+    /** Combined autoswitch data status (#482 §5.4): 0 ready, 1/2 modes
+     *  missing/broken, 3/4 recognition missing/broken, 5 no answer/error. */
+    var autoSwitchDataStatus: () -> Int = { AutoSwitchSettings.DATA_ERROR }
+
     /** Called when the window asks for a new value. Returns the engine's answer
      *  (which the gate may have refused), not the request. */
     var onAutoSwitchChosen: (Boolean) -> Int? = { null }

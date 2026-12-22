@@ -57,6 +57,11 @@
     <string name="autoswitch_unknown">알 수 없음</string>
     <string name="autoswitch_unavailable">사용할 수 없음</string>
     <string name="autoswitch_missing_data">자동 전환 사전 없음</string>
+    <string name="autoswitch_missing_modes">영문 사전(modes) 없음</string>
+    <string name="autoswitch_broken_modes">영문 사전(modes)이 손상됨</string>
+    <string name="autoswitch_missing_recognition">후보 인식 데이터 없음</string>
+    <string name="autoswitch_broken_recognition">후보 인식 데이터가 손상됨</string>
+    <string name="autoswitch_data_error">자동 전환 데이터를 확인할 수 없음</string>
     <string name="autoswitch_key">키 조합: %1$s</string>
     <string name="autoswitch_key_hint">물리 키보드에서 %1$s 키를 눌러도 켜고 끌 수 있습니다.</string>
     <string name="autoswitch_missing_hint">자동 전환 사전이 설치되어 있지 않아 켤 수 없습니다.</string>

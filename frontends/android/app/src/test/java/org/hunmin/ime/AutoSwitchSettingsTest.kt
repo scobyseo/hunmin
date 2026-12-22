@@ -77,6 +77,8 @@ class AutoSwitchSettingsTest {
             assertEquals("OFF on a fresh install (B3, ruled 2026-10-11)", 0, state.on)
             assertEquals("the key the hook honours, named by the engine", "Ctrl+한/영", state.key)
             assertTrue("the shipped install carries the modes data", state.dataPresent)
+            assertEquals("combined status ready (#482)",
+                AutoSwitchSettings.DATA_READY, state.dataStatus)
             assertTrue("off, chosen is a usable row", state.usable)
         }
     }
@@ -128,6 +130,8 @@ class AutoSwitchSettingsTest {
             open(tmp!!).use { settings ->
                 val state = settings.state()
                 assertFalse("no modes directory: the engine must answer absent", state.dataPresent)
+                assertEquals("specific combined status names modes missing (#482)",
+                    AutoSwitchSettings.DATA_MODES_MISSING, state.dataStatus)
                 assertFalse("the control cannot be offered", state.usable)
                 assertEquals("the stored ON is refused", 0, state.on)
 
@@ -156,6 +160,8 @@ class AutoSwitchSettingsTest {
         open(missing).use { settings ->
             val state = settings.state()
             assertEquals("cannot answer is not the same as off", null, state.on)
+            assertEquals("no data root maps to combined error status",
+                AutoSwitchSettings.DATA_ERROR, state.dataStatus)
             assertFalse(state.usable)
         }
     }

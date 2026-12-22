@@ -169,7 +169,7 @@ class SettingsActivity : AppCompatActivity() {
             state.on == null -> getString(R.string.autoswitch_unknown)
             !state.dataPresent ->
                 getString(R.string.autoswitch_unavailable) +
-                    " (" + getString(R.string.autoswitch_missing_data) + ")"
+                    " (" + getString(autoSwitchReasonRes(state.dataStatus)) + ")"
             state.on == 1 -> getString(R.string.autoswitch_on)
             else -> getString(R.string.autoswitch_off)
         }
@@ -179,9 +179,21 @@ class SettingsActivity : AppCompatActivity() {
 
         hintView?.text = when {
             state.on == null -> getString(R.string.autoswitch_no_engine)
-            !state.dataPresent -> getString(R.string.autoswitch_missing_hint)
+            !state.dataPresent ->
+                getString(autoSwitchReasonRes(state.dataStatus)) + ": " +
+                    getString(R.string.autoswitch_missing_hint)
             else -> getString(R.string.autoswitch_key_hint, state.key)
         }
+    }
+
+    /** #482 §5.4: the row names the specific missing/broken component. */
+    private fun autoSwitchReasonRes(status: Int): Int = when (status) {
+        AutoSwitchSettings.DATA_MODES_MISSING -> R.string.autoswitch_missing_modes
+        AutoSwitchSettings.DATA_MODES_BROKEN -> R.string.autoswitch_broken_modes
+        AutoSwitchSettings.DATA_RECOGNITION_MISSING -> R.string.autoswitch_missing_recognition
+        AutoSwitchSettings.DATA_RECOGNITION_BROKEN -> R.string.autoswitch_broken_recognition
+        AutoSwitchSettings.DATA_ERROR -> R.string.autoswitch_data_error
+        else -> R.string.autoswitch_missing_data
     }
 
     /**
@@ -213,11 +225,13 @@ class SettingsActivity : AppCompatActivity() {
             on = on,
             key = SpecialFunction.chordLabel(chord),
             dataPresent = ImeSettings.autoSwitchDataPresent(),
+            dataStatus = ImeSettings.autoSwitchDataStatus(),
         )
     }
 
     private fun state(): AutoSwitchSettings.State =
-        liveState() ?: offline()?.state() ?: AutoSwitchSettings.State(null, "", false)
+        liveState() ?: offline()?.state()
+            ?: AutoSwitchSettings.State(null, "", false, AutoSwitchSettings.DATA_ERROR)
 
     /** Build the offline layer only when the running service cannot answer. */
     private fun offline(): AutoSwitchSettings? {

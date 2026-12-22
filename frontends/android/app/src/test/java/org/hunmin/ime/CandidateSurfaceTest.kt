@@ -84,29 +84,74 @@ class CandidateSurfaceTest {
     }
 
     @Test
-    fun presenterSkipsExactByGuardBitAndMapsEngineIndex() {
-        val entries = listOf(
-            entry(0, "가나", guard = CandidatePresenter.GUARD_DIST0_FIRST_ENTRY),
-            entry(1, "가나", guard = 0),       // same text but NOT guarded -> shown
-            entry(2, "가다", guard = 0),
-            entry(3, "가각", guard = 0),
+    fun engineShownMappingIsSingleSourceForChipsAndConfidence() {
+        val adapter = HunminAdapter(
+            ctx, "dubeolsik", "us-qwerty", "word", candidateSurface = true,
         )
-        val hiddenExact = CandidatePresenter.shown(entries, shownMax = 2, showExact = 0)
-        assertEquals(listOf(1, 2), hiddenExact.map { it.engineIndex })
-        assertEquals(listOf(0, 1), hiddenExact.map { it.rank })
-        val shownExact = CandidatePresenter.shown(entries, shownMax = 2, showExact = 1)
-        assertEquals(listOf(0, 1), shownExact.map { it.engineIndex })
-        assertEquals(3, CandidatePresenter.effectiveShownMax(8, 3))
-        assertEquals(2, CandidatePresenter.effectiveShownMax(2, 4))
-        assertEquals(4, CandidatePresenter.shown(entries, 8, 1).size)
-        // all-filtered exact-only list is empty, and no index is invented
-        val onlyExact = listOf(entry(0, "가", guard = CandidatePresenter.GUARD_DIST0_FIRST_ENTRY))
-        assertTrue(CandidatePresenter.shown(onlyExact, 1, 0).isEmpty())
-        assertEquals(listOf(0), CandidatePresenter.shown(onlyExact, 1, 1).map { it.engineIndex })
-        // confidence is relative among the shown candidates; single shown = 100
-        val scored = listOf(entry(0, "가나", score = 0.0), entry(1, "가다", score = -1.0))
-        assertEquals(listOf(73, 27), CandidatePresenter.shown(scored, 2, 0).map { it.confidencePct })
-        assertEquals(listOf(100), CandidatePresenter.shown(scored.take(1), 2, 0).map { it.confidencePct })
+        assertTrue(adapter.prepareContextCandidates("onscreen", "dubeolsik"))
+        val ic = RecordingInputConnection()
+        adapter.onKey(key('r'), 0, ic)
+        adapter.onKey(key('k'), 0, ic)
+        assertTrue(adapter.candidateRefresh() > 0)
+        val count = adapter.candidateCount()
+        assertTrue(count > 0)
+        fun shownIndices(): List<Int> = (0 until adapter.candidateShownCount())
+            .map { adapter.candidateShownIndex(it) }
+        fun assertShownMatchesEngine() {
+            val indices = shownIndices()
+            assertTrue("engine shown count keeps 1..2 trial rows", indices.size in 1..2)
+            assertTrue(indices.all { it in 0 until count })
+            val entries = (0 until count).associate { i ->
+                i to CandidateEntry(
+                    i, adapter.candidateText(i), adapter.candidateKind(i),
+                    adapter.candidateCause(i), adapter.candidateFirstError(i),
+                    adapter.candidateGuard(i), adapter.candidateScore(i),
+                    adapter.candidateMargin(), adapter.candidateFeature(i, "frequency"),
+                    adapter.candidateFeature(i, "recent"), adapter.candidateFeature(i, "context"),
+                    adapter.candidateFeature(i, "edit_cost"), adapter.candidateFeature(i, "distance0"),
+                    language = adapter.candidateLanguage(i),
+                    sourceKind = adapter.candidateSourceKind(i),
+                    opposite = adapter.candidateOpposite(i),
+                )
+            }
+            val shown = CandidatePresenter.fromEngine(indices, entries) {
+                adapter.candidateConfidence(it)
+            }
+            assertEquals(indices.indices.toList(), shown.map { it.rank })
+            assertEquals(indices, shown.map { it.engineIndex })
+            assertEquals(indices.map { adapter.candidateText(it) }, shown.map { it.text })
+            val enginePct = indices.map {
+                val c = adapter.candidateConfidence(it)
+                assertTrue("finite engine confidence", c.isFinite() && c in 0.0..100.0)
+                CandidatePresenter.confidencePct(c)!!
+            }
+            assertEquals(enginePct, shown.map { it.confidencePct })
+            if (indices.size == 1) assertEquals(listOf(100), enginePct)
+            else {
+                val want = CandidateConfidence.relativePct(indices.map { adapter.candidateScore(it) })
+                assertEquals("engine matches Kotlin confidence vectors", want, enginePct)
+            }
+        }
+        assertShownMatchesEngine()
+        // Display options are applied inside the engine's shown mapping; the
+        // Kotlin side has no filtering copy.
+        assertTrue(adapter.setOption("candidate_show_exact", 1))
+        assertTrue(adapter.candidateRefresh() > 0)
+        assertShownMatchesEngine()
+        assertTrue(adapter.setOption("candidate_shown_max", 1))
+        assertTrue(adapter.candidateRefresh() > 0)
+        assertEquals(1, adapter.candidateShownCount())
+        assertShownMatchesEngine()
+        // Android soft strip is tap-only (#482 §5.2): digits keep typing.
+        assertEquals(0, adapter.getOption("candidate_digit_select"))
+        adapter.setFe24ListState(true, shownIndices().firstOrNull() ?: -1)
+        var selected = false
+        adapter.onKey(
+            key('1'), 0, ic, candidatesOpen = true,
+            onCandidateSelect = { selected = true; true },
+        )
+        assertFalse("digit tap never selects a candidate on Android", selected)
+        adapter.close()
     }
 
     @Test
@@ -268,25 +313,24 @@ class CandidateSurfaceTest {
         assertTrue(adapter.candidateText(0).isNotEmpty())
         assertTrue(adapter.candidateScore(0).isFinite())
         assertEquals("completion", adapter.candidateKind(0))
-        // display policy parameters change the PRESENTATION, not the engine list
-        val entries = (0 until adapter.candidateCount()).map { i ->
-            CandidateEntry(
-                i, adapter.candidateText(i), adapter.candidateKind(i),
-                adapter.candidateCause(i), adapter.candidateFirstError(i),
-                adapter.candidateGuard(i), adapter.candidateScore(i),
-                adapter.candidateMargin(), adapter.candidateFeature(i, "frequency"),
-                adapter.candidateFeature(i, "recent"), adapter.candidateFeature(i, "context"),
-                adapter.candidateFeature(i, "edit_cost"), adapter.candidateFeature(i, "distance0"),
-            )
-        }
+        // display policy parameters change the ENGINE shown mapping, not the
+        // engine list
         val before = adapter.candidateCount()
         assertTrue(adapter.setOption("candidate_shown_max", 2))
         assertTrue(adapter.setOption("candidate_show_exact", 1))
         assertEquals(before, adapter.candidateCount())
         assertEquals(2, adapter.candidateShownMax())
         assertEquals(1, adapter.candidateShowExact())
-        val shown = CandidatePresenter.shown(entries, adapter.candidateShownMax(), adapter.candidateShowExact())
-        assertTrue(shown.size <= 2)
+        val shownCount = adapter.candidateShownCount()
+        assertTrue(shownCount <= 2)
+        val shown = (0 until shownCount).map { rank ->
+            val ei = adapter.candidateShownIndex(rank)
+            assertTrue("engine shown index < count", ei in 0 until before)
+            val conf = adapter.candidateConfidence(ei)
+            assertTrue("shown confidence finite", conf.isFinite() && conf in 0.0..100.0)
+            ShownCandidate(rank, ei, adapter.candidateText(ei), adapter.candidateKind(ei),
+                CandidatePresenter.confidencePct(conf))
+        }
         assertTrue(shown.all { it.engineIndex < before })
         adapter.close()
     }
@@ -405,6 +449,135 @@ class CandidateSurfaceTest {
         assertEquals(0, b.candidateCount())
         b.close()
         a.close()
+    }
+
+    @Test
+    fun candidatePageActiveIsOnOnlyEnglishAndSecureSuppressed() {
+        // Hangul TEXT page: strip remains as before regardless of autoswitch.
+        assertTrue(CandidateStripModel.pageActive(true, true, true, false, false))
+        assertTrue(CandidateStripModel.pageActive(true, true, true, true, false))
+        // English TEXT page: only under autoswitch ON (#482 §5.2/§13 M3).
+        assertTrue(CandidateStripModel.pageActive(true, true, false, true, false))
+        assertFalse(CandidateStripModel.pageActive(true, true, false, false, false))
+        // Secure/PASSWORD/RAW forced-English hint suppresses both pages.
+        assertFalse(CandidateStripModel.pageActive(true, true, true, true, true))
+        assertFalse(CandidateStripModel.pageActive(true, true, false, true, true))
+        // Non-TEXT pages and not-ready data hide the strip.
+        assertFalse(CandidateStripModel.pageActive(true, false, true, true, false))
+        assertFalse(CandidateStripModel.pageActive(false, true, true, true, false))
+    }
+
+    private fun typeWord(adapter: HunminAdapter, ic: RecordingInputConnection, text: String) {
+        for (ch in text) adapter.onKey(key(ch), 0, ic)
+    }
+
+    private fun findCandidate(adapter: HunminAdapter, text: String): Int {
+        for (i in 0 until adapter.candidateCount())
+            if (adapter.candidateText(i) == text) return i
+        return -1
+    }
+
+    @Test
+    fun candidateAxesOppositeLanguagesAndSelectionModeSwitchBothDirections() {
+        val shipped = HunminNativeBridge.nativeCtxNew(dataDir.absolutePath)
+        assertTrue("shipped data context", shipped != 0L)
+        val adapter = HunminAdapter(
+            shipped, "dubeolsik", "us-qwerty", "word", candidateSurface = true,
+        )
+        try {
+            assertEquals(1, adapter.setAutoswitch(true))
+            assertTrue(adapter.prepareContextCandidates("onscreen", "dubeolsik"))
+            val ic = RecordingInputConnection()
+            // Hangul layer: opposite Latin dictionary candidate (hello).
+            typeWord(adapter, ic, "hello")
+            assertTrue(adapter.candidateRefresh() > 0)
+            val hello = findCandidate(adapter, "hello")
+            assertTrue("Hangul layer offers opposite hello", hello >= 0)
+            assertEquals("latin", adapter.candidateLanguage(hello))
+            assertEquals("dictionary", adapter.candidateSourceKind(hello))
+            assertEquals(1, adapter.candidateOpposite(hello))
+            val toLatin = adapter.chooseCandidate(hello)
+            assertTrue(toLatin != null)
+            assertEquals("hello", toLatin!!.text)
+            assertEquals(HUNMIN_LANGUAGE_LATIN, toLatin.judgement)
+            assertEquals("choose drains engine judgement", -1, adapter.takeJudgement())
+            assertTrue(adapter.toggleLanguage(ic))
+            assertFalse("Hangul -> Latin switch", adapter.isHangulLanguage())
+
+            // Latin layer: opposite Korean candidate (dkssud -> 안녕).
+            adapter.reset(ic)
+            typeWord(adapter, ic, "dkssud")
+            assertTrue(adapter.candidateRefresh() > 0)
+            val annyeong = findCandidate(adapter, "안녕")
+            assertTrue("Latin layer offers opposite 안녕", annyeong >= 0)
+            assertEquals("hangul", adapter.candidateLanguage(annyeong))
+            assertEquals("lexicon", adapter.candidateSourceKind(annyeong))
+            assertEquals(1, adapter.candidateOpposite(annyeong))
+            assertEquals(0, adapter.candidateGuard(annyeong) and CandidatePresenter.GUARD_DIST0_FIRST_ENTRY)
+            val toHangul = adapter.chooseCandidate(annyeong)
+            assertTrue(toHangul != null)
+            assertEquals("안녕", toHangul!!.text)
+            assertEquals(HUNMIN_LANGUAGE_HANGUL, toHangul.judgement)
+            assertTrue(adapter.toggleLanguage(ic))
+            assertTrue("Latin -> Hangul switch", adapter.isHangulLanguage())
+
+            // Same-language choice leaves no mode judgement.
+            adapter.reset(ic)
+            assertTrue(adapter.toggleLanguage(ic))
+            adapter.reset(ic)
+            typeWord(adapter, ic, "helo")
+            assertTrue(adapter.candidateRefresh() > 0)
+            val typo = findCandidate(adapter, "hello")
+            assertTrue("Latin typo hello offered", typo >= 0)
+            assertEquals("correction", adapter.candidateKind(typo))
+            assertEquals("latin", adapter.candidateLanguage(typo))
+            assertEquals(0, adapter.candidateOpposite(typo))
+            val same = adapter.chooseCandidate(typo)
+            assertTrue(same != null)
+            assertEquals(-1, same!!.judgement)
+        } finally {
+            adapter.close()
+            HunminNativeBridge.nativeCtxFree(shipped)
+        }
+    }
+
+    @Test
+    fun readOnlyUserDictionaryLoadsAndFailCapsClosed() {
+        val shipped = HunminNativeBridge.nativeCtxNew(dataDir.absolutePath)
+        assertTrue(shipped != 0L)
+        val dir = File(System.getProperty("java.io.tmpdir"), "hunmin-userdict-${System.nanoTime()}")
+        try {
+            dir.mkdirs()
+            val adapter = HunminAdapter(
+                shipped, "dubeolsik", "us-qwerty", "word", candidateSurface = true,
+            )
+            try {
+                assertEquals("missing file is normal", -1,
+                    adapter.loadUserWords(File(dir, "missing.txt").absolutePath))
+                val words = File(dir, "user-words.txt")
+                words.writeText("mycustomword\n", Charsets.UTF_8)
+                assertEquals(1, adapter.loadUserWords(words.absolutePath))
+                assertEquals(1, adapter.setAutoswitch(true))
+                assertTrue(adapter.prepareContextCandidates("onscreen", "dubeolsik"))
+                val ic = RecordingInputConnection()
+                assertTrue(adapter.toggleLanguage(ic))
+                typeWord(adapter, ic, "mycustomwor")
+                assertTrue(adapter.candidateRefresh() > 0)
+                val idx = findCandidate(adapter, "mycustomword")
+                assertTrue("user word offered as completion", idx >= 0)
+                assertEquals("latin", adapter.candidateLanguage(idx))
+                assertEquals("user", adapter.candidateSourceKind(idx))
+                // File cap > 1 MiB fails closed (0), not a user-word load.
+                val big = File(dir, "big.txt")
+                big.writeBytes(ByteArray(1_048_577) { 'a'.code.toByte() })
+                assertEquals(0, adapter.loadUserWords(big.absolutePath))
+            } finally {
+                adapter.close()
+            }
+        } finally {
+            dir.deleteRecursively()
+            HunminNativeBridge.nativeCtxFree(shipped)
+        }
     }
 
     @Test

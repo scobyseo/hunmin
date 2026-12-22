@@ -1,10 +1,10 @@
-# IMPLEMENTATION-482 — frontends for shared candidates (phase 2A)
+# IMPLEMENTATION-482 — frontends for shared candidates (phase 2A + 2B)
 
-Implementation record for issue #482, phase 2A: Linux shared glue, fcitx5, IBus
-and Windows TSF. Design authority is `docs/DESIGN-AUTOSWITCH-CANDIDATES.md`
-revision 6 (§5/§6/§13); requirements are `docs/SPEC-FRONTEND.md` FE24/FE25 and
-`docs/SPEC-MODES.md` ReqMode8. Android/JNI is phase 2B and is not implemented
-here.
+Implementation record for issue #482, phase 2A (Linux shared glue, fcitx5,
+IBus and Windows TSF) and phase 2B (Android/JNI). Design authority is
+`docs/DESIGN-AUTOSWITCH-CANDIDATES.md` revision 6 (§5/§6/§13); requirements are
+`docs/SPEC-FRONTEND.md` FE24/FE25, `docs/SPEC-MODES.md` ReqMode8 and
+`docs/SPEC-ANDROID-KEYPAD.md` KP27.
 
 ## Shared glue (`frontends/common/candidate`, `frontends/common/suggestion`)
 
@@ -72,6 +72,63 @@ when the engine list cap was greater than the merged extra count. The offset
 is now captured before zeroing (`base_count`), which is required for the
 trial `candidate_max=max(5, shown_max)` behaviour.
 
+## Android/JNI (phase 2B)
+
+- **JNI append-only pass-throughs (`hunmin-jni.c`, `HunminNativeBridge.kt`):**
+  `nativeCtxAutoswitchDataStatus` (combined `hunmin_ctx_autoswitch_data_status`
+  enum), `nativeLayerLoadUserWords` (read-only
+  `hunmin_buffered_preedit_load_user_words`), and candidate axes/shown mapping
+  `nativeCandidateLanguage`, `nativeCandidateSourceKind`,
+  `nativeCandidateOpposite`, `nativeCandidateShownCount`,
+  `nativeCandidateShownIndex`, `nativeCandidateConfidence`. No engine ABI or
+  existing symbol changed.
+- **FE25 v2 ingest:** added `nativeSuggestionIngestRoundV2` reading the
+  append-only `SuggestionRecord.toIngestFieldsV2()` export (unchanged 40 v1
+  fields + `cl/co/ck/cf/cv/mc`) and calling
+  `hunmin_suggestion_ingest_round_v2`. `nativeSuggestionIngestRound` remains
+  v1-only. Kotlin `SuggestionIngestJni.roundV2` binds v2;
+  `SuggestionIngestJni.round` dispatches pure-v2 rounds to v2 and pure-v1 to
+  v1 (mixed lists fail closed `RETRY`); `SuggestionRecordSession.nativeSink`
+  routes v2 records to `roundV2` and keeps v1 rounds working.
+- **Candidate presentation (`CandidateSurface.kt`, `HunminAdapter.kt`,
+  `KeypadView.kt`, `HunminInputMethodService.kt`):** removed the local
+  `showExact`/`shownMax` filter; `CandidatePresenter` builds chips only from
+  the engine's `candidate_shown_count/index` and `candidate_confidence`
+  (`relative-shown-softmax-v2`, single shown = 100), with language/source/
+  opposite axes carried into the FE25 round. The touch candidate layer applies
+  the trial options (`candidate_surface=1`, `candidate_shown_max=2`,
+  `candidate_show_exact=0`, `candidate_max=5`, margin 0, distance-0 guard,
+  `candidate_digit_select=0` because the Android soft strip is tap-only).
+  `CandidateStripModel.pageActive`/`KeypadView.candidatePageActive` shows the
+  strip only on ready TEXT pages while `!hintForcedEnglish && (hangulMode ||
+  autoswitchOn)`; Android autoswitch is passed from the service and refreshed
+  on state changes. `candidateActive` also requires the page gate and
+  `!isSecureEditor`, so secure/PASSWORD/RAW and OFF English paths present no
+  candidates and write no FE25 round.
+- **Selection and mode switch:** `HunminAdapter.chooseCandidate` drains
+  `take_judgement()` immediately into a local `CandidateChoice`; the service
+  delivers the chosen replacement text, settles `kept` through the existing
+  tap FIFO command, then calls `toggleHangulEnglish(CANDIDATE_SELECTION)` for
+  a language-changing candidate in both directions.
+  `ModeToggleOrigin.CANDIDATE_SELECTION` suppresses the toast/OverlayActivity
+  launch per KP19. Choose failure/stale discards the local judgement and
+  settles the prior round at the boundary; delivery failure settles the
+  selected candidate `unknown` preserving `sd`; Backspace/no-refresh and
+  boundary/focus/mode/reset paths settle the pending round with the observed
+  word. The kept record's `mc` is written as `cl` on a language change and
+  `none` otherwise; pending rows keep `mc=none`.
+- **User dictionary and status:** app-private `filesDir/user-words.txt` is
+  loaded read-only at hardware/touch layer creation and layout rebuild (no
+  editor/writer/UI); missing file is normal, malformed/cap failures are
+  logged and fail closed, and FE25 reset does not touch it. `AutoSwitchSettings`
+  now exposes the combined data status and `SettingsActivity`/`OverlayActivity`
+  name the specific modes/recognition missing/broken or error reason.
+- **FE25 v2 Android fields:** service rounds now pass engine `mode`
+  (`hangul`/`latin`), `lay=dubeolsik` (FE20 keypad id, never replaced),
+  `llay=us-qwerty`, engine candidate language/source/confidence and
+  `ew`/Latin typo metadata. `SuggestionMapping` writes v2 `cl/co/ck/cf/cv/mc`;
+  Latin-layer rounds validate `llay != lay` and keep `mode=latin`.
+
 ## Adapter LOC deltas (measured)
 
 `PYTHONUTF8=1 python3 tools/check-frontend-invariants.py`:
@@ -83,8 +140,12 @@ trial `candidate_max=max(5, shown_max)` behaviour.
 
 Both remain under the 1000-line limit. TSF is not under that script's budget;
 measured `frontends/tsf/src` diff against the phase-2A baseline is +254/−80
-(net +174) across the adapter files. Android Kotlin was not modified (phase
-2B).
+(net +174) across the adapter files. Android production files (phase 2B, diff
+against `9a6656a`): `hunmin-jni.c` +223/−88 (net +135); 13 Kotlin/resource
+files +331/−58 (net +273); total 14 files +554/−146 (net +408). The largest
+touched Android files are `HunminInputMethodService.kt` (+102/−7),
+`HunminAdapter.kt` (+87/−8), `CandidateSurface.kt` (+43/−30) and
+`KeypadView.kt` (+18/−1); Android tests add +394/−35 across 5 files.
 
 ## Verification (Windows host)
 
@@ -108,6 +169,24 @@ measured `frontends/tsf/src` diff against the phase-2A baseline is +254/−80
   `suggestion-record.py --selfcheck`, `candidate-frontend`,
   `suggestion-hook-test`, `suggestion-ingest-test` and
   `check-frontend-invariants.py` passed.
+- Android tier E1 (phase 2B, Windows host, real host JNI shim + engine):
+  `HUNMIN_BUILD_DIR=<worktree>/build-mingw-sug HUNMIN_SUGGESTION_RECORD=1
+  bash tools/android-unit.sh -PhunminSuggestionRecord=1` -> **333/333 passed**
+  (flagged build), and default record-OFF `HUNMIN_BUILD_DIR=<worktree>/build-mingw
+  bash tools/android-unit.sh` -> **333/333 passed**. Tests cover engine shown
+  mapping/confidence, both-layer opposite candidates and mode pointers, tap-only
+  digits, user-dictionary load/missing/over-cap, candidate page gate for
+  ON/OFF/forced-English, settings status READY/modes-missing/error, v2
+  mapping/Latin metadata/kept `mc`, JNI `toIngestFieldsV2` + `roundV2` ingest
+  and mixed-version rejection.
+  `tools/check-suggestion-optout.py --build-dir build-mingw --android-classes
+  frontends/android/app/build/tmp/kotlin-classes/debug` -> 245 default items
+  clean, 0 flagged personal-data items. Android unit test JVM sum 11.4 s
+  (Android Gradle wall 40 s flagged / 34 s default on this host). No C/engine
+  source changed in phase 2B; no new ctest registration was added. Targeted
+  `ctest --test-dir build-mingw-sug -j8 -R "candidate|suggestion"` rechecked
+  the shared gates after JNI edits: 10 passed, 1 expected skip
+  (`candidate-public-reproduction` without external corpus paths).
 
 ## Pending / not measured here
 
@@ -116,7 +195,11 @@ measured `frontends/tsf/src` diff against the phase-2A baseline is +254/−80
   syntax-checked where possible (`hunmin_state.c` compiled cleanly with the
   MinGW C compiler) and all shared selection/v2 behaviour is covered by
   `candidate-frontend`.
-- Android/JNI phase 2B (candidate strip English page, tap selection, mode
-  switch, JNI pass-throughs, user dictionary path) remains to be implemented.
+- Android `[device]`/emulator live measurements (candidate strip on the
+  English TEXT page under autoswitch ON/OFF, tap/confidence/mode switching,
+  secure/PASSWORD/RAW suppression, user-dictionary read path and APK packaging)
+  remain open per design §8; the phase 2B runs above are host JVM tier E1 with
+  the real engine/JNI shim, not a device round. Hardware physical-keyboard
+  candidate surface/digit selection remains explicitly out of scope (M3).
 - Live TSF `[person]` and Android `[device]` measurements remain open per
   design §8.
