@@ -574,8 +574,6 @@ ruling. Entries currently ruled:
 | Frontend | Option or feature | Exception | Reason |
 |---|---|---|---|
 | fcitx5 | language-key list (`FE17` fifth row) | no stored frontend row; the host owns the trigger list | `FE13`: the platform owns the language trigger; the frontend reads the configured language key for its labels and chords |
-| fcitx5 | Hanja/candidate key | no stored row; F9 is matched in the adapter for the Hanja window | host key mapping (fixed key); no configurable Hanja row is offered |
-| IBus | Hanja/candidate key | no stored row; `Hangul_Hanja`/`Control_R` are adapter-fixed trigger spellings | host key mapping (fixed keys); no configurable Hanja row is offered |
 | TSF | candidate-enable preference | no preference or settings row is added | `FE24` amendment (issue #482): with automatic switch ON, candidate display is active whenever data is prepared |
 | Android | candidate-enable preference | no preference row; candidate display follows candidate data/surface conditions | no candidate-enable preference exists in the Android hard-coded layer; not added under `FE24` amendment (issue #482) |
 | TSF | automatic switch under interim delivery | the row names the support condition instead of the running host's state | `docs/DESIGN-FRONTEND.md#§2.1` ruling (issue #215): interim delivery cannot carry the switch |
@@ -585,7 +583,11 @@ ruling. Entries currently ruled:
 | IBus | suggestion record in a build without `HUNMIN_SUGGESTION_RECORD` | the window hides the record/reset rows (existing `#ifdef`); schema keys remain internal with no offered row | build-capability exception; IBus CMake option `HUNMIN_SUGGESTION_RECORD` (default OFF) |
 | Android | soft-keypad layout and physical candidate surface | the soft keypad uses its fixed `dubeolsik`/`us-qwerty` pair independent of the hardware layout rows; the physical-keyboard candidate surface is out of scope | `KP17`; `FE24` amendment (issue #482) |
 | All | person-owned user dictionary reset | no in-app reset control or action; the documented manual removal/emptying of the platform user-words file is the separate reset path | `FE25` separate reset; ruled `#482` design (`docs/DESIGN-AUTOSWITCH-CANDIDATES.md#§2.4`) defers per-frontend reset controls and leaves the file read-only to the engine |
-| All | candidate selection-key options (`candidate_select_key`, `candidate_select_shift`, `candidate_digit_select` fate) | option set and defaults wait for issue #308; no unruled row/default is fabricated | `FE26` pointer to issue #308's selection-key ruling |
+
+Requirement deferral (not a ruled exception): the candidate selection-key option
+set and defaults, including the fate of `candidate_digit_select`, are deferred to
+issue #308 until that ruling exists; `FE26` itself carries that pointer and no
+unruled row/default is fabricated.
 
 The table covers shared/engine options that a frontend does not offer; host-only
 `— (not offered)` presentation rows are exempt and need no entry. Build-capability

@@ -72,7 +72,7 @@ shared-candidate amendment that sets TSF/Android surface scope.
   maintainer ruling are outside this task. Open policy items are listed in
   `§10` and are not silently resolved.
 
-### 1.3 Premises checked against the tree (2026-12-25, revision 2)
+### 1.3 Premises checked against the tree (2026-12-25, revision 3)
 
 The issue's premises hold in the main; reading the current tree found these
 specific facts to encode:
@@ -160,6 +160,17 @@ specific facts to encode:
   (only surface/shown/exact/max/margin/guards/select/digit options), and TSF
   has none by the `#482` ruling recorded in `FE24`. No new candidate-enable
   preference is added to TSF or Android.
+- **Hanja-key default (ruled 2026-10-31).** The active ruling
+  (`wiki/decisions/2026-10-31-hanja-key-default-f9-was-a-test-scaffold.md`) says
+  the Hanja key is the default trigger for 한자 입력: Android `KEYCODE_EISU`,
+  Windows `VK_HANJA`, fcitx5 `Hangul_Hanja`; F9 was a test scaffold, not a
+  shipped default; and the binding is configurable in each frontend's settings
+  dialog as the Han/Eng assignment is. Current tree: TSF already has
+  `HanjaKey` (`v1:25:0`), Android has the `Hanja` key action and EISU platform
+  alternate, while fcitx5 still matches F9 in the adapter and IBus still
+  matches fixed `Hangul_Hanja`/`Control_R` values. This design adds configurable
+  `hanja_key` rows for fcitx5 and IBus; F9 remains only a test scaffold/optional
+  implementation alternate.
 - **Existing fcitx5/IBus max-row keys.** `CandidateMax` (fcitx5) and
   `candidate-max` (IBus) are the legacy 1..8 shown cap passed to the shared
   candidate frontend; `candidate_frontend` writes that value as
@@ -281,7 +292,7 @@ Store: `frontends/fcitx5/src/config.h`, rendered by fcitx5-configtool.
 | `HangulLayout` | `sin3-p2` | shared/engine | list from engine; stale/unsupported handling alongside engine |
 | `LatinLayout` | `us-qwerty` | shared/engine | same |
 | **(language-key list)** | no row; host global trigger | platform (`FE13`) | recorded `FE17`/`FE26` exception: fcitx5 owns no language-key row; configured trigger key is read by the host for labels/chords |
-| **(Hanja/candidate key)** | no stored row; F9 is matched in the adapter for the Hanja window | host key mapping + engine candidate open | recorded `FE26` exception: no list row; fixed host key |
+| **`HanjaKey`** | new stored row; default `Hangul_Hanja` (fcitx keysym spelling); F9 only a test scaffold | host key binding, engine candidate open | configurable row per ruling 2026-10-31; validated keysym |
 | `CommitBehavior` | `word` | engine preference | `syllable` masks automatic switch off (`#207`) — dependent rows disabled/normalised |
 | `AutoSwitch` | `false` | engine `ReqMode13` | annotation shows engine chord and data status; dependency with commit unit and data status; no per-row reset control |
 | `AutoSwitchMod` | empty = engine default | shared special-chord table | unavailable when automatic switch unavailable (data or syllable commit); relies on fcitx global trigger key (`FE13`) |
@@ -291,7 +302,7 @@ Store: `frontends/fcitx5/src/config.h`, rendered by fcitx5-configtool.
 | `CandidateMinMarginMilli` | `0` | engine candidate model | depends on candidate feature; expose engine value and restore default |
 | `SuggestionRecord` | `false` | shared FE25 record | depends on candidate feature/record build; currently defined even in default build and calls stubs (inert row) — default build must omit/disable with build reason or record build-capability exception |
 | `SuggestionReset` | `false`, one-shot | shared FE25 record action | action row, not a persisted preference; same default-build inert-row treatment as `SuggestionRecord` |
-| — | — | — | Missing: separate engine list cap (`candidate_max`), `candidate_show_exact`, guards/edit radius, candidate selection key/shift (#308), overall reset action, `VOICE` unavailable state. No user-dictionary reset row is missing: #482 rules manual file removal, not an in-app action. |
+| — | — | — | Missing: separate engine list cap (`candidate_max`), `candidate_show_exact`, guards/edit radius, candidate selection key/shift (#308), overall reset action, `VOICE` unavailable state. No user-dictionary reset row is missing: #482 rules manual file removal, not an in-app action. The configurable `HanjaKey` row is added by this design (`§6.2`). |
 
 ### 2.5 IBus — GSettings rows and gaps
 
@@ -303,7 +314,7 @@ applied by `frontends/ibus/store/store.c`; Gtk window in
 |---|---|---|---|
 | `hangul-layout` | `sin3-p2` | shared/engine | stale id falls back with reason; expose resolved/read-back state in window |
 | `latin-layout` | `us-qwerty` | shared/engine | same |
-| **(Hanja/candidate key)** | no stored row; `Hangul_Hanja` and `Control_R` trigger spellings are adapter-fixed | host key mapping + engine candidate open | recorded `FE26` exception: no list row; fixed host keys per the Hanja open implementation |
+| **`hanja-keys`** | new stored row; default `Hangul_Hanja` plus physical-key spelling `Control_R` (IBus hotkey grammar, both validated) | host key binding, engine candidate open | configurable row per ruling 2026-10-31 |
 | `commit-unit` | `word` | engine preference | dependency with `autoswitch` and automatic-switch modifier |
 | `autoswitch` | `false` | engine `ReqMode13` | window already disables with data-status sentence; sync from engine exists; syllable masking must show effective 0 with policy reason |
 | `auto-switch-mod` | empty | shared special-chord table | disable with same reason when automatic switch unavailable (data or syllable commit) or language key list has no usable key |
@@ -315,7 +326,7 @@ applied by `frontends/ibus/store/store.c`; Gtk window in
 | `suggestion-record` | `false` | shared FE25 record | depends on candidate feature and build capability; live nonce ordering exists; window rows are hidden under `#ifdef HUNMIN_SUGGESTION_RECORD` in default builds (record build-capability exception) |
 | `suggestion-reset-nonce` | `0` | shared FE25 action | action nonce; reset availability; same default-build hidden treatment |
 | `managed-triggers` | empty | internal bookkeeping | not user row |
-| — | — | — | Missing: separate engine list cap, `candidate-show-exact`, guard/edit-radius options, candidate selection keys (#308), reset controls for other rows, unavailable-state enforcement beyond autoswitch, `VOICE` unavailable state. No user-dictionary reset row is missing: #482 rules manual file removal. |
+| — | — | — | Missing: separate engine list cap, `candidate-show-exact`, guard/edit-radius options, candidate selection keys (#308), reset controls for other rows, unavailable-state enforcement beyond autoswitch, `VOICE` unavailable state. No user-dictionary reset row is missing: #482 rules manual file removal. The configurable `hanja-keys` row is added by this design (`§6.3`). |
 
 ### 2.6 Android — preferences, surfaces and gaps
 
@@ -428,7 +439,7 @@ shared model and tests use; a legacy key name never defines a second option):
 | Input | `commit_unit` | `CommitBehavior` | `commit-unit` | `CommitUnit` | `commit_behavior` |
 | Input | `autoswitch` | `AutoSwitch` | `autoswitch` | `Autoswitch` | `autoswitch` |
 | Input | `language_keys` | not a row (`FE13` exception) | `switch-keys` | `HangulEngKeys` | `hunmin_keys` binding `hangul_eng` |
-| Input | `hanja_key` | not a row; fixed F9 (`FE26` exception) | not a row; fixed `Hangul_Hanja`/`Control_R` (`FE26` exception) | `HanjaKey` | `hunmin_keys` binding `hanja` |
+| Input | `hanja_key` | `HanjaKey` (new; default `Hangul_Hanja`) | `hanja-keys` (new; default `Hangul_Hanja`, `Control_R`) | `HanjaKey` | `hunmin_keys` binding `hanja` |
 | Candidate | `candidate_enabled` | `CandidateEnabled` | `candidate-enabled` | not a row (`FE26` exception; `FE24` #482) | not a row; no preference (`FE26` exception) |
 | Candidate | `candidate_shown_max` | `CandidateMax` (legacy key, shown cap) | `candidate-max` (legacy key, shown cap) | `CandidateShownMax` (new) | `candidate_shown_max` (new) |
 | Candidate | `candidate_max` | `CandidateListMax` (new) | `candidate-list-max` (new) | `CandidateListMax` (new) | `candidate_max` (new) |
@@ -448,15 +459,20 @@ shared model and tests use; a legacy key name never defines a second option):
 | Host UI | `keypad_delete_unit` | — (not offered) | — (not offered) | — (not offered) | `swipe_left_delete` |
 | Host UI | `keypad_edge_margin` | — (not offered) | — (not offered) | — (not offered) | `keypad_edge_margin` |
 | Host UI | `keypad_long_press_timeout` | — (not offered) | — (not offered) | — (not offered) | `long_press_timeout_ms` |
-| Host UI | `key_binding_hangul_eng` | — (not offered) | — (not offered) | `HangulEngKeys` | `hunmin_keys` `hangul_eng` |
 | Host UI | `key_binding_voice` | — (not offered) | — (not offered) | — (not offered) | `hunmin_keys` `voice` |
 | Host UI | `key_binding_auto_toggle` | — (not offered) | — (not offered) | — (not offered) | `hunmin_keys` `auto_toggle` |
-| Host UI | `key_binding_hanja` | — (not offered) | — (not offered) | `HanjaKey` | `hunmin_keys` `hanja` |
 
 Where a frontend has no row for a **shared or engine canonical ID**, the
 exception is the one recorded in the `FE26` exception table or an open
 decision in `§10`; no frontend invents a second canonical id for the same
-value. Host UI rows marked `— (not offered)` are host-only presentation
+value. **Native mapping uniqueness:** each canonical ID maps to at most one
+native store key/entry per frontend, and one native store key/entry is mapped
+by at most one canonical descriptor (`language_keys` is the single descriptor
+for TSF `HangulEngKeys` / Android `hangul_eng`; `hanja_key` is the single
+descriptor for TSF `HanjaKey` / Android `hanja`); no duplicate host-UI alias
+rows are added. Collection-valued native keys such as TSF/Android
+special-modifier maps map one different entry per canonical function
+descriptor. Host UI rows marked `— (not offered)` are host-only presentation
 options that frontend does not offer (for example Android keypad geometry is
 not a TSF or fcitx5 surface); they are exempt from the missing-row rule and
 need no exception entry. The person-owned user dictionary is deliberately not
@@ -526,7 +542,7 @@ Values marked provisional are the current trial values, not rulings.
 | `commit_unit` | `word` / `syllable`; default `word` |
 | `autoswitch` | 0/1; default 0; effective 0 with policy reason under `HUNMIN_COMMIT_PER_SYLLABLE` |
 | `language_keys` | host binding list; TSF `v1:<vk>:<mods>;...` empty = physical Han/Eng alternate; IBus keysym pattern list default `Hangul`, `Alt_R`; Android key action default platform alternates/EISU; fcitx5 no row (`FE13`) |
-| `hanja_key` | TSF `v1:<vk>:<mods>`, default `v1:25:0`; Android key binding default EISU with platform alternates; where no row exists, host policy |
+| `hanja_key` | fcitx5 `HanjaKey` keysym spelling default `Hangul_Hanja`; IBus `hanja-keys` hotkey list default `Hangul_Hanja` plus physical-key spelling `Control_R`; TSF `v1:<vk>:<mods>`, default `v1:25:0`; Android key binding default EISU (`KEYCODE_EISU`) with platform alternates; F9 is a test scaffold only |
 | `candidate_enabled` | 0/1; default 1; fcitx5 and IBus only |
 | `candidate_shown_max` | 1..8; default 2 (provisional); existing fcitx5 `CandidateMax`/IBus `candidate-max` are 1..8 and map here; shared frontend clamps `max_rows` 1..8 |
 | `candidate_max` | engine 1..16 default 5 when explicitly stored or unconstrained; **when the row is absent the effective list cap is the legacy derivation `min(16, max(5, candidate_shown_max))`** (so legacy shown cap 8 yields list cap 8, preserving current fcitx5/IBus `CandidateMax`/`candidate-max`=8 and TSF `displayMax`>5 behaviour); once the user sets the row, its stored 1..16 value is used; legacy max-row input remains 1..8 |
@@ -938,7 +954,10 @@ WinUI rendering and capture remain `[person]`/device-bound as today.
 
 **Rows.** Keep existing eleven rows and add the missing candidate display/guard
 rows (`CandidateShowExact`, `CandidateListMax`/`candidate_max`, guard options,
-edit radius) plus selection-key rows only when #308 defines them. Existing
+edit radius), the configurable `HanjaKey` row (default `Hangul_Hanja` keysym
+spelling per the 2026-10-31 ruling; F9 is only a test scaffold/optional
+implementation alternate), and selection-key rows only when #308 defines
+them. Existing
 `CandidateMax` maps to canonical `candidate_shown_max` (legacy 1..8 key
 retained; display label updated/clear it is the shown cap); when `candidate_max`
 is absent the shared fallback `min(16, max(5, candidate_shown_max))` preserves
@@ -979,12 +998,19 @@ frontend (`candidate-frontend` covers the option round-trip), legacy
 `CandidateMax`=8 behavior, default-build vs flag-ON suggestion row treatment,
 and #308 selection rows once defined. Record any approved host exceptions in
 `docs/SPEC-FRONTEND.md` §"Frontend configuration exceptions (FE26)" or the
-frontend's own SPEC (`SPEC-TSF.md`, `SPEC-ANDROID-KEYPAD.md`).
+frontend's own SPEC (`SPEC-TSF.md`, `SPEC-ANDROID-KEYPAD.md`). The `HanjaKey`
+row must be configurable and the hook must honour the stored value (not
+adapter-fixed F9); test default `Hangul_Hanja`, set/read-back/reset and that
+the Hanja window opens on the configured key, with validated keysym spelling
+(F9 remains a test scaffold only).
 
 ### 6.3 IBus — GSettings and settings window
 
 **Schema and read-back.** Keep `org.freedesktop.ibus.engine.hunmin` as the
-single store/default home. Add candidate display/guard rows (`candidate-show-
+single store/default home. Add `hanja-keys` rows default `['Hangul_Hanja',
+'Control_R']` (public keysym spelling plus the physical-key value, both
+validated with the stored-key grammar and configurable in the window like the
+Han/Eng list; no daemon trigger-list edit), plus candidate display/guard rows (`candidate-show-
 exact`, `candidate-list-max`, guard/radius rows) with canonical mapping; retain
 `candidate-max` as legacy `candidate_shown_max` alias; when `candidate_max` is
 absent use the shared fallback `min(16, max(5, candidate_shown_max))`; add #308
@@ -1005,7 +1031,9 @@ builds.
 evaluator using Gtk sensitivity + reason labels for all dependent rows
 (automatic-switch data/syllable gate, candidate data/feature off, unsupported
 function, invalid key list, env overrides, record build). Remove/disable
-`voice-mod` with reason. Missing rows and dependency transitions refresh on
+`voice-mod` with reason. Add a `hanja-keys` row edited with the same key-capture
+and validation helper as `switch-keys`; capture and stored values are read back
+from the hook's configured key set. Missing rows and dependency transitions refresh on
 GSettings `changed` and window focus. Add explicit reset controls/actions:
 per-row reset or a section reset action plus the suggestion-record reset action;
 reset writes schema defaults through the same apply/read-back path. For
@@ -1021,7 +1049,8 @@ per `#482` (recorded `FE26` exception).
 **Tests.** Extend `engine-d1-ibus-settings`, `engine-d1-ibus-settings-persist`
 and `engine-d2-ibus-settings-ui` with every row's set/apply/read-back/reset,
 store failure, dependency transitions, syllable masking, environment override
-states, invalid-store rejection, candidate display rows through the shared
+states, invalid-store rejection, `hanja-keys` default `Hangul_Hanja`/`Control_R`
+capture/validation/read-back/reset, candidate display rows through the shared
 candidate frontend, legacy `candidate-max`=8 behavior, default-build vs flag-ON
 suggestion row treatment, managed-trigger reset exact lists. Keep the memory vs
 keyfile backend split from `docs/OPTIONS-MEASURED.md#§IBC-5`. No in-app
@@ -1211,7 +1240,9 @@ are exposed now under `FE26` (`§3.4`, `§4.2`, `§6`) and are not deferred here
   candidate display rows unexposed; Android `SettingsActivity` partial; missing
   candidate display/guard rows on fcitx5/IBus/TSF/Android; `frontends/common/candidate`
   hard-coded option apply must be replaced (`§5.4`); fcitx5/IBus
-  `voice-mod` inert row; fcitx5 default-build suggestion rows need
+  `voice-mod` inert row; fcitx5 adapter F9 scaffold and IBus fixed Hanja trigger
+  spellings must become the configurable `HanjaKey`/`hanja-keys` rows per the
+  2026-10-31 ruling; fcitx5 default-build suggestion rows need
   unavailable/omitted treatment; no reset controls across surfaces;
   environment-seam read-back reporting. Person-owned user-dictionary in-app
   reset is not a gap: `#482` rules manual file removal and defers per-frontend
@@ -1228,7 +1259,9 @@ future `frontend-config-model` ctest id, registration only after the
 `tools/ci-time-budget.sh` check) pins:
 
 - every canonical descriptor has one id, owner, category, native mapping and
-  declared default source; no duplicate id/default; legacy alias mapping
+  declared default source; no duplicate id/default; **native mapping
+  uniqueness per frontend** (one canonical ID per native store key/entry, and
+  one native store key/entry per canonical descriptor); legacy alias mapping
   (`CandidateMax`/`candidate-max` → `candidate_shown_max`) resolves once;
   every shared/engine canonical missing-row case has an `FE26` exception or
   open `§10` decision, and host-only `— (not offered)` cells are exempt;
@@ -1295,9 +1328,9 @@ Reuse existing test homes and commands:
 
 | Frontend | Existing test ids / seams | Add |
 |---|---|---|
-| TSF | tier-F1 `tsf-test`, `tsf-config-test`, flagged `HUNMIN_SUGGESTION_RECORD=ON` standalone run | both-surface rows, `TSF12` precedence/env readback, candidate display rows and legacy `DISPLAY_MAX` > 5 list-cap fallback, suggestion opt-in/reset with `HUNMIN_SUGGESTION_ENABLED` masking, syllable normalisation, probe read-back, resets (no in-app user-dict action) |
-| fcitx5 | `engine-d1-fcitx5`, `engine-d2-ui`, config cases in `testhunminui.cpp` | config write guard/read-back/mask, store failure (save fail), resets, candidate display rows through `candidate-frontend`, legacy `CandidateMax`=8 fallback, env override reporting, `VOICE` unavailable, default vs flag-ON suggestion rows |
-| IBus | `engine-d1-ibus-settings`, `engine-d1-ibus-settings-persist`, `engine-d2-ibus-settings-ui` (memory/keyfile split per `IBC-5`) | all-row deps, syllable masking, store failure, resets including managed-trigger exact lists, candidate display rows through `candidate-frontend`, legacy `candidate-max`=8 fallback, default vs flag-ON suggestion rows, env overrides |
+| TSF | tier-F1 `tsf-test`, `tsf-config-test`, flagged `HUNMIN_SUGGESTION_RECORD=ON` standalone run | both-surface rows, `TSF12` precedence/env readback, candidate display rows and legacy `DISPLAY_MAX` > 5 list-cap fallback, `HanjaKey` default `v1:25:0` capture/read-back/reset, suggestion opt-in/reset with `HUNMIN_SUGGESTION_ENABLED` masking, syllable normalisation, probe read-back, resets (no in-app user-dict action) |
+| fcitx5 | `engine-d1-fcitx5`, `engine-d2-ui`, config cases in `testhunminui.cpp` | config write guard/read-back/mask, store failure (save fail), resets, `HanjaKey` default `Hangul_Hanja` validation/read-back/hook behavior, candidate display rows through `candidate-frontend`, legacy `CandidateMax`=8 fallback, env override reporting, `VOICE` unavailable, default vs flag-ON suggestion rows |
+| IBus | `engine-d1-ibus-settings`, `engine-d1-ibus-settings-persist`, `engine-d2-ibus-settings-ui` (memory/keyfile split per `IBC-5`) | all-row deps, syllable masking, store failure, resets including managed-trigger exact lists, `hanja-keys` default `Hangul_Hanja`/`Control_R` capture/read-back/reset, candidate display rows through `candidate-frontend`, legacy `candidate-max`=8 fallback, default vs flag-ON suggestion rows, env overrides |
 | Android | JVM `engine-android-e1` unit tests; `bash tools/android-unit.sh` (needs SDK/JDK and absolute `HUNMIN_BUILD_DIR` on this host) | shared row model/deps/reset/offline local context vs unknown-live, both Activity parity, candidate display rows and absent `candidate_max` fallback, keypad hardware-hidden note, VOICE recognizer vs permission-prompt, store failure via `commit()`/read-back, default vs flag-ON suggestion rows |
 | Shared/engine | new common model test; `candidate-frontend`; existing engine suites for read-back | full dependency/domain matrix, shared candidate option application round-trip/no-overwrite, store failure/masking, ABI acceptance step if status query added |
 
@@ -1393,6 +1426,12 @@ host-appropriate Android/Windows/Linux tiers listed in `AGENTS.md`).
   candidate option set and stop overwriting it with constants; missing
   `candidate_max` uses `min(16, max(5, candidate_shown_max))` compatibility
   fallback. Covered by `candidate-frontend` and fcitx5/IBus settings tests.
+- **Hanja-key rows.** The active 2026-10-31 ruling
+  (`wiki/decisions/2026-10-31-hanja-key-default-f9-was-a-test-scaffold.md`)
+  makes the Hanja key a configurable setting on each frontend: fcitx5
+  `HanjaKey` default `Hangul_Hanja` and IBus `hanja-keys` default
+  `Hangul_Hanja` plus physical-key spelling `Control_R`. F9 remains only a test
+  scaffold; no fixed-key exception is recorded.
 - **Build capability treatment for suggestion record.** All four frontends have
   the build capability (fcitx5/IBus/TSF CMake option; Android Gradle property
   or env). Default builds must not show active-looking inert rows: TSF/Android
