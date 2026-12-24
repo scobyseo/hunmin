@@ -556,4 +556,29 @@ TEST_F(SettingsTest, CandidateDisplayRowsAndHanjaKeysReachTheLayer) {
     EXPECT_TRUE(hunmin_ibus_settings_is_hanja_key(settings_, IBUS_KEY_Hangul_Hanja, 0));
 }
 
+/* #498/FE26 MUST-FIX 5/8: off -> on candidate-enabled, conflict refusal via
+ * shared evaluator and preservation of stored preferences. */
+TEST_F(SettingsTest, CandidateEnabledOffOnAndSelectionConflict) {
+    ASSERT_TRUE(g_settings_set_boolean(gs_, "candidate-enabled", FALSE));
+    ASSERT_TRUE(g_settings_set_int(gs_, "candidate-max", 4));
+    ASSERT_EQ(hunmin_ibus_settings_apply(settings_, state_), 0);
+    ASSERT_TRUE(g_settings_set_boolean(gs_, "candidate-enabled", TRUE));
+    ASSERT_EQ(hunmin_ibus_settings_apply(settings_, state_), 0);
+    EXPECT_TRUE(g_settings_get_boolean(gs_, "candidate-enabled"));
+    EXPECT_EQ(4, g_settings_get_int(gs_, "candidate-max"));
+
+    /* Selection key collides with configured Hanja key F1 -> rejected with
+     * owner and falls back to default; conflict message names the owner. */
+    const gchar *hj[] = {"F1", nullptr};
+    ASSERT_TRUE(g_settings_set_strv(gs_, "hanja-keys", hj));
+    ASSERT_TRUE(g_settings_set_string(gs_, "candidate-select-keys",
+                                      "F1,F2,,,,,,"));
+    EXPECT_EQ(hunmin_ibus_settings_apply(settings_, state_), 1);
+    EXPECT_NE(std::string(hunmin_ibus_settings_rejected(settings_)).find("hanja_key"),
+              std::string::npos)
+        << "conflict report must name the winning owner: "
+        << hunmin_ibus_settings_rejected(settings_);
+    EXPECT_STREQ(hunmin_state_candidate_select_keys(state_), "F1,F2,,,,,,");
+}
+
 } // namespace
