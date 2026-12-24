@@ -1,5 +1,7 @@
 # DESIGN-ANDROID-CANDIDATE — the Android on-screen candidate surface (FE24/FE25, KP27)
 
+**2026-12-25 #308 update:** candidate selection keys are configurable on desktop frontends with default F1/F2 for displayed ranks 0/1 and additional ranks unbound (`docs/DESIGN-CANDIDATE-MODEL.md` §2.7); `candidate_digit_select` is removed and no digit is claimed. Android on-screen candidate selection remains tap/gesture only, no selection-key setting is exposed, the Android layers keep all rank bindings unbound, and the physical-keyboard candidate surface remains out of scope per KP27. Earlier passages naming `candidate_select_key=0` or later #308 binding describe the pre-amendment provisional state.
+
 Status: **design proposal for issue #463, revision 3 (2026-12-20), revised after
 re-validation of rev 2 (commit 0f2bb57). No code, no requirement text and no ruling is
 changed here.** Requirement text lives in `docs/SPEC-FRONTEND.md` (`FE24`, `FE25`) and
@@ -21,7 +23,7 @@ not worked around in Kotlin.
 | placement | portrait: horizontal strip above row 0; landscape (2026-12-24 #429 direction): vertical stack in the KP23 centre gap (split tablet) or in the right side gutter of the centred 60 % key band (phone unsplit); all geometry in `KeypadGeometry` | #285 candidate-window shape remains open; #429's maintainer direction settles landscape width/vertical-list placement but not the numeric `0` placement or top-strip controls |
 | height stability | strip height is stable per orientation while on TEXT Hangul and candidate data is prepared; key row heights never depend on candidate visibility | dynamic "while shown" row height reflows keycaps under the finger and breaks KP22; see §2.2 |
 | engine wiring | `touchEngine` (`dubeolsik` + `us-qwerty`, KP17) gets `candidate_surface=1`; a single-thread executor runs candidate-data prepare off the key path behind a READY gate; JNI marshals existing/new append-only accessors | a Kotlin ranker/filter is candidate logic (FE2, `ReqMode3`); an unguarded background prepare races refresh/close and lets the first key load data synchronously |
-| provisional display | parameterized: `candidate_shown_max` default `2` (the #308 trial provisional default, not a ruling), `candidate_show_exact` default `0`; margin obeyed from engine (default `0`); tap selects; `candidate_select_key=0`; never auto-apply; with >=2 shown, each chip also shows provisional relative confidence | hardcoded Kotlin count/hide branch would force a code change on a #308 ruling; count and exact-entry visibility are parameters |
+| provisional display | parameterized: `candidate_shown_max` default `2` (the #308 trial provisional default, not a ruling), `candidate_show_exact` default `0`; margin obeyed from engine (default `0`); tap selects; on-screen touch engine is tap/gesture-only with all selection-key bindings unbound (`docs/DESIGN-CANDIDATE-MODEL.md` §2.7; Android physical-keyboard candidate surface and selection keys out of scope per KP27); never auto-apply; with >=2 shown, each chip also shows provisional relative confidence | hardcoded Kotlin count/hide branch would force a code change on a #308 ruling; count and exact-entry visibility are parameters |
 | Hanja coexistence | FE21 `OverlayActivity` dialog unchanged; opening suspends the engine FE24 list and hides the strip; `suspend(0)` on every exit path | two candidate sessions for one layer; source-layer mismatch stays a named issue (§2.4, §8.3) |
 | FE25 writer | extend `OfferRecordIntegration` with a FIFO executor contract: `offerRound` returns a `RoundHandle` synchronously, all settlement/reset/toggle commands carry service-captured µs event times and target the handle; shared writer timestamped API is a named #467/#428 prerequisite; machine mapping §5.2; opt-in/reset UI flag-only | returning a writer `seq` synchronously would put file I/O on the key path; letting the writer call `nowMs()` on a worker mis-times `dt` and races reset/toggle |
 | tap boundary | a candidate tap's `commitText` **is** the word boundary: enqueue `select(handle, tapUs)` then `roundBoundary(handle, null, tapUs)` (`kept`); a later Backspace is an ordinary edit, not `backspace-undone` | deferring settlement until an unrelated later boundary records `kept` late and mislabels Backspace on committed text as undo |
@@ -165,9 +167,7 @@ where stated, and the context ring cleared where stated. `layerDisplay` is captu
 | keypad visibility/page/secure change | hide on non-TEXT/non-Hangul/secure/hidden; no refresh in secure | secure entry `setSecureField(true)` | secure/selection clear |
 | offer round replacement by a new refresh | clear old chip before render | **explicit** `roundBoundary(oldHandle, observedLayerWord, boundaryUs)` before writing the new round (never rely on writer's automatic `roundBoundary(null)`, which yields `unknown`) | unchanged |
 
-The classifier's `HUNMIN_KEY_CANDIDATE_SELECT` path (when #308 later binds a key) runs
-the same `commitCandidate`/`select`+`roundBoundary` settlement as a chip tap (§4, §5.3);
-it is not a second outcome path.
+The classifier's `HUNMIN_KEY_CANDIDATE_SELECT` path (defined for desktop hardware frontends in `docs/DESIGN-CANDIDATE-MODEL.md` §2.7; Android on-screen stays tap/gesture-only and hardware candidate selection stays out of scope per KP27) runs the same `commitCandidate`/`select`+`roundBoundary` settlement as a chip tap (§4, §5.3) where a frontend routes it; it is not a second outcome path.
 
 ## 3. Engine and layer wiring (FE2, FE24, KP13/KP17)
 
@@ -239,8 +239,9 @@ thresholds, classifies a cause or computes neighbours.
   `onKey` passes `candidates_open = fe24ListOpen` and the event's base/id (not hardcoded
   `false`/`HUNMIN_KEY_TEXT`) only for the touch layer; hardware remains physical/unaffected.
   The classifier's `HUNMIN_KEY_CANDIDATE_SELECT` maps the **engine index** (not the shown
-  rank, which differs when the exact entry is hidden) through `candidate_choose`. With
-  provisional `candidate_select_key=0` no key is claimed, so Space stays the boundary.
+  rank, which differs when the exact entry is hidden) through `candidate_choose`. Android on-screen
+  has all selection-key bindings unbound (§2.7) and routes no hardware selection keys (KP27), so
+  Space stays the boundary and tap/gesture is the only selection path.
 
 ### 3.3 FE23 context ring and focus
 

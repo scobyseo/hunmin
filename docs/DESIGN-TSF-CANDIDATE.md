@@ -2,7 +2,7 @@
 
 Status: **design at revision 3 for issue #461, implemented (FE24/FE25 TSF); the shared prerequisites (`PREREQ-core-fe25-accessors`, `PREREQ-fe25-schema`, shared display options, timestamped writer API, offer→suggestion rename) merged in master at 372cf4f / #467. The shared #468 ingest sink/personal-provider contracts merged in master #474 and their TSF production wiring (bind/sync, layer attach, layout prepare/live-key, ingest triggers, base `mv`) landed in the 2026-12-22 #468 frontend wiring branch; open gates: ring cadence (#428/#464), nightly flagged-ON tier-F1 CI (`PREREQ-flagged-tier-f1`), and live/device measurement; the AI Hub part of B11 was resolved by the maintainer ruling of 2026-12-21 (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1: derived candidate data distributable with source attribution, raw originals not); the derived artifact is committed under `libhunmin/data/candidate/` (`docs/IMPLEMENTATION-456.md`), serving physical `sin3-p2` (the TSF default) and `sin3-p2-basic`, and on-screen `dubeolsik`.** No requirement text or ruling is changed here. Designs the Windows TSF half of FE24 (shared candidate model for word completion and typo correction, presented by every frontend) and its FE25 record production (`docs/SPEC-FRONTEND.md`). Engine model/API: `docs/DESIGN-CANDIDATE-MODEL.md` (#456); record schema/writer/ring/opt-in: `docs/DESIGN-SUGGESTION-RECORD.md` (#428); TSF seams: `frontends/tsf/src/tsf.h`.
 
-**#482 phase 2A update:** the shared shown mapping, relative-shown-softmax-v2 confidence (including single shown), margin trial default alignment, trial digit selection, Latin ON candidates, user-dictionary read path and FE25 v2 record fields are implemented per `docs/DESIGN-AUTOSWITCH-CANDIDATES.md` revision 6 and recorded in `docs/IMPLEMENTATION-482.md`; where this #461 record names earlier provisional defaults (margin, confidence below two rows), the #482 record/design supersedes them.
+**#482 phase 2A update:** the shared shown mapping, relative-shown-softmax-v2 confidence (including single shown), margin trial default alignment, Latin ON candidates, user-dictionary read path and FE25 v2 record fields are implemented per `docs/DESIGN-AUTOSWITCH-CANDIDATES.md` revision 6 and recorded in `docs/IMPLEMENTATION-482.md`; where this #461 record names earlier provisional defaults (margin, confidence below two rows), the #482 record/design supersedes them. **#308 update (2026-12-25):** configurable candidate selection keys (`docs/DESIGN-CANDIDATE-MODEL.md` §2.7) supersede the trial digit selection and the `candidate_select_key=0` default: defaults are F1 (displayed rank 0) and F2 (rank 1), other ranks unbound unless configured, `candidate_digit_select` is removed, and TSF exposes persisted `CandidateSelectKeys` rows on both settings surfaces. The provisional rows below are retained as history where they name the earlier policy.
 
 Ids at first use: FE2 = one key rule in the engine; FE3 = no frontend word buffer; FE4 = one delivery
 per word at a boundary; FE5 = commit unit (`word` or `syllable`); FE14 = data terms travel with the
@@ -83,7 +83,7 @@ dependencies below (`PREREQ-ring-cadence`, `PREREQ-ingest-provider`,
 | surface | existing `HunminCandWindow` owned by one flow in `candidates.cpp`, with separate Hanja and suggestion state (`Active()` remains Hanja-only) | sharing `candActive_`/`EatsListKey` makes the suggestion claim Enter/arrows/digits and makes the Hanja key close the suggestion instead of opening Hanja |
 | refresh | once per consumed key **after delivery settles**: native after `process_key`+`Consumed`; interim inside `InterimWrite` after `TakeFinishedWord`; no refresh/computation in `OnTestKeyDown` | refresh before the interim drain uses a stale `client_prefix`; refusing to settle in test-phase boundary paths leaves pending rounds on default-sink hosts |
 | choose | `candidate_choose` first, then `Delivery::ApplyChosenCandidate` returning a three-state `CandidateDeliveryResult` (accepted-now / queued / refused), replacing the held span (including empty) **without** `ComposeReset`/`commit_word` | reset after choose wipes the context ring `candidate_choose` updated; a two-state accepted/refused signature cannot express deferred interim acceptance and would settle `kept` before the posted drain confirms it |
-| policy | engine options including the shared display options (`candidate_shown_max` default 2 as the #308 trial provisional default, not a ruling, 1..8; `candidate_show_exact` default 0, i.e. hide exact typed entry); engine `candidate_max` kept at 5 (or `max(5, display_max)` up to 8); provisional 250 milli margin; tap-only accept (`candidate_select_key=0`); never auto-apply | hardcoded one-row display needs code changes for a #308 N>1 ruling; showing the exact typed word records a suggestion for unchanged text; margin does not require `candidate_max>=2` in merged `candidate.c` (pre-truncation margin) |
+| policy | engine options including the shared display options (`candidate_shown_max` default 2 as the #308 trial provisional default, not a ruling, 1..8; `candidate_show_exact` default 0, i.e. hide exact typed entry); engine `candidate_max` kept at 5 (or `max(5, display_max)` up to 8); provisional 250 milli margin; configurable selection keys (§2.7: default F1/F2 for displayed ranks 0/1, other ranks unbound unless configured) plus legacy cursor option; never auto-apply | hardcoded one-row display needs code changes for a #308 N>1 ruling; showing the exact typed word records a suggestion for unchanged text; margin does not require `candidate_max>=2` in merged `candidate.c` (pre-truncation margin) |
 | record | shared C writer via `suggestion_hook` under `HUNMIN_SUGGESTION_RECORD`; TSF supplies fields/times and settles every round with explicit settle calls where `kept` is not intended | relying on `round_boundary(NULL)`/`session_end` marks selected pending `kept`; a TSF-local record duplicates #428 |
 | data | candidate files in a staged copy of full `libhunmin/data`; when the committed `candidate/` artifact is present it is staged with its `LICENSE.md`/`meta.json` attribution, tests still run against the synthetic fixture; missing data fails closed | layouts+compose alone omits Hanja/autoswitch data; raw AI Hub originals stay out, derived candidate data with source attribution is distributable (maintainer ruling 2026-12-21, `docs/DESIGN-CANDIDATE-MODEL.md` §4.1) |
 
@@ -101,8 +101,10 @@ dependencies below (`PREREQ-ring-cadence`, `PREREQ-ingest-provider`,
   suggestion text, kind/cause/margin/oid/recorded; predicates `SuggestActive()`,
   `SuggestShownCount()`, `CloseSuggestion()`, `ChooseSuggestion(pic, row)`,
   `UpdateSuggestion(pic)`. `EatsSuggestionKey(ev)` is true only for a configured
-  `HUNMIN_KEY_CANDIDATE_SELECT` match; with `candidate_select_key=0` it claims no key (no digits,
-  arrows, Enter, Space or Esc). Opening either kind closes the other; only one popup instance exists.
+  `HUNMIN_KEY_CANDIDATE_SELECT` match for a configured selection binding (`HUNMIN_KEY_F1`..`F12`
+  named keys or a configured printable key; §2.7). With the default bindings F1/F2 it claims
+  only those function keys while the list is open/current and their displayed rank exists; it
+  never claims digits, arrows, Enter, Space or Esc. Opening either kind closes the other; only one popup instance exists.
   The popup never changes composition text, never sets the FE21 conversion override, and never takes
   focus.
 - `HunminTsfSnapshot` gains: `suggestActive`, `suggestEngineCount`, `suggestShownCount`,
@@ -142,9 +144,10 @@ creates the HWND. Live click delivery on `WS_EX_NOACTIVATE` remains a measured-l
   `HUNMIN_KEY_TEXT` events while Hanja is not active (suspend also blocks it).
 - TSF fills `hunmin_key_event` (`base`, `shift`, `mods`, `id`, `candidates_open`), true while the
   surface shows a current FE24 list (or the Hanja list). The classifier returns
-  `HUNMIN_KEY_CANDIDATE_SELECT` only when the FE24 list is current, not suspended and
-  `candidate_select_key` is set. With provisional `candidate_select_key=0` it never claims a key:
-  Space stays boundary and Enter/arrows stay host keys. If only FE24 owns the surface and the
+  `HUNMIN_KEY_CANDIDATE_SELECT` only when the FE24 list is current, not suspended and a
+  displayed-rank binding or legacy cursor binding matches (§2.7). Default bindings F1/F2 claim
+  only their displayed ranks; Space stays boundary, digits keep normal typing/boundary meaning
+  and Enter/arrows stay host keys. If only FE24 owns the surface and the
   classifier answers `HUNMIN_KEY_CANDIDATE` for a navigation key, TSF does not consume it: it closes
   the suggestion, reclassifies with `candidates_open=0`, and obeys the boundary/feed answer (FE2).
   On `HUNMIN_KEY_CANDIDATE_SELECT` TSF calls `candidate_choose` on highlighted row 0 (or the clicked
@@ -152,7 +155,7 @@ creates the HWND. Live click delivery on `WS_EX_NOACTIVATE` remains a measured-l
   classification predicate so no key is consumed twice. Hanja suspend makes a stale FE24 list
   impossible to route `HUNMIN_KEY_CANDIDATE_SELECT`; while Hanja is active, Hanja `ListKey` routing
   is checked before the classifier so Hanja digits/arrows select Hanja candidates and
-  `candidate_select_key` cannot fire on them.
+  selection bindings (including the legacy `candidate_select_key` cursor option) cannot fire on them.
 
 ### 2.3 #295 / #339 hint path
 
@@ -318,7 +321,7 @@ layer build (`RebuildLayer`, also reached by `ApplyConfigStore`):
 | engine `candidate_edit_radius` | 1 | 1 | radius 1 only |
 | engine `candidate_guard_dist0`/`_suppress_valid` | 1/0 | 1/0 | engine-owned; #308/#464 trade |
 | engine `candidate_min_margin_milli` | 0 | **250 (proposal, unmeasured)** | applied by engine over the pre-truncation list when >=2 live candidates; #464 calibrates |
-| engine `candidate_select_key`/`_shift` | 0/0 | 0/0 | no key stolen; tap only |
+| engine selection bindings (§2.7) | `candidate_select_key_0`/`_1` = F1/F2, ranks 2..7 unbound; legacy `candidate_select_key`/`_shift` 0/0 | same | default F1/F2 select displayed ranks 0/1 while open; other ranks unbound; legacy cursor unset; no digits |
 | shared `candidate_shown_max` (TSF env `HUNMIN_TSF_CANDIDATE_DISPLAY_MAX`) | 2 (trial) | **2** (1..8) | #308 trial provisional default, not a ruling: shown = min(shown_max, engine count, 8); #308 can change 1..N by parameter, no code change |
 | shared `candidate_show_exact` (TSF env `HUNMIN_TSF_CANDIDATE_HIDE_EXACT`=1 maps to 0) | 0 | **0** (exact typed entry hidden) | shared display mapping (§11.2 of DESIGN-CANDIDATE-MODEL): skip entries carrying `DIST0_FIRST_ENTRY`, then take the first `candidate_shown_max` remaining entries; the hidden exact entry writes no suggestion record. With `display_max>1` this shows lower completions/corrections instead of dropping them (the earlier whole-round-hide consequence is superseded by the merged shared display mapping, recorded for #308) |
 
@@ -333,8 +336,10 @@ basis in #456 and is explicitly provisional; the effective options are recorded 
 
 TSF calls `candidate_prepare` once in `RebuildLayer` off the key path (shared per context). The
 provisional acceptance gesture is tap/click on the shown row (2.1). A configured
-`candidate_select_key` is future #308 policy using the existing engine option and classifier action;
-TSF adds no key table. Nothing auto-applies on Space, Enter, timeout, refresh or boundary. Declining
+The configurable selection-key contract is `docs/DESIGN-CANDIDATE-MODEL.md` §2.7; TSF exposes persisted
+`CandidateSelectKeys` rows (canonical 8-slot list, default `F1,F2,,,,,,`) on both settings surfaces
+and maps `VK_F1`..`VK_F12` to named key ids; it adds no key table and no digit selection. Nothing
+auto-applies on Space, Enter, timeout, refresh or boundary. Declining
 is typing on, a boundary, opening Hanja, or a mode switch; typed text is unchanged. The exact
 typed-word display (hide vs show) is surfaced to #308 through the shared `candidate_show_exact`
 (default 0); the hidden exact entry (`DIST0_FIRST_ENTRY`) is skipped before taking

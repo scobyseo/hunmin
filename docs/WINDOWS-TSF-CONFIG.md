@@ -12,7 +12,9 @@ BuildTools 14.44, during the 2026-10-17 milestone C work.
 
 `frontends/tsf/src/config.{h,cpp}`. One per-user key,
 `HKCU\Software\Hunmin\TSF`, `REG_SZ` values `HangulLayout`, `LatinLayout`,
-`HangulEngKeys`, `HanjaKey`, `CommitUnit`; an empty string removes the value.
+`HangulEngKeys`, `HanjaKey`, `CommitUnit`, and (from #308) `CandidateSelectKeys`
+(canonical eight-slot selection-binding list, default `F1,F2,,,,,,`); an empty
+string removes the value (for `CandidateSelectKeys` it restores the default).
 The option names mirror the fcitx5 addon so both frontends read the same
 settings; there is no per-frontend store for engine state (SPEC-MODES ReqMode13
 boundary — engine options go through `hunmin_ic_set_option`).
@@ -34,9 +36,16 @@ source for displayed rows, and every shown row appends the provisional
 relative-confidence percentage (`NN%`) under `relative-shown-softmax-v2`
 (single shown = `100%`, §11.2 of `docs/DESIGN-CANDIDATE-MODEL.md`).
 `HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI` defaults to **0** (trial alignment,
-changed from 250); digits `1`/`2` select displayed ranks while the candidate
-list is open and keep normal typing/boundary behaviour when closed. The
-read-only person-owned user dictionary is loaded at layer creation/rebuild
+changed from 250). Candidate selection keys follow
+`docs/DESIGN-CANDIDATE-MODEL.md` §2.7 (#308): persisted `CandidateSelectKeys`
+(default `F1,F2,,,,,,`, editable in both the WinUI settings exe and the interim
+dialog with key capture and #498 dependency states) maps to engine rank
+bindings; default F1/F2 select displayed ranks 0/1 while the candidate list is
+open/current, other ranks are unbound unless configured, no digit is claimed,
+and `candidate_digit_select` is removed. `HUNMIN_TSF_CANDIDATE_SELECT_KEY`/
+`_SHIFT` remain legacy/test overrides for the engine cursor binding only, never
+user settings; `HUNMIN_TSF_CANDIDATE_SELECT_KEYS` is an optional test-only
+canonical-list override. The read-only person-owned user dictionary is loaded at layer creation/rebuild
 from `HUNMIN_USER_DICT` or `%APPDATA%\hunmin\user-words.txt`; no in-app
 editor or reset control is provided. The settings autoswitch row names the
 specific missing/broken component from `hunmin_ctx_autoswitch_data_status`.

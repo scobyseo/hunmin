@@ -185,37 +185,38 @@ suggestions again; Hanja open failure does not leave FE24 suspended.
 
 ### 3.4 Key precedence, acceptance and provisional show policy
 
-Classifier precedence (FE2, engine-owned): (1) language key; (2) `HUNMIN_KEY_CANDIDATE_SELECT` when an
-FE24 list is current/open and the configured text-key binding matches (binding only matches
-`HUNMIN_KEY_TEXT` base codes; named keys like Enter are never bindable); (3) `HUNMIN_KEY_CANDIDATE` for
-the open list's keys; (4) chord; (5) unmapped; (6) feed. Adapters obey the answer.
+Classifier precedence (FE2, engine-owned; see `docs/DESIGN-CANDIDATE-MODEL.md` §2.7 for the 2026-12-25 #308 selection-key contract): (1) language key; (2) `HUNMIN_KEY_CANDIDATE_SELECT` when an FE24 list is current/open and a displayed-rank binding or legacy cursor binding matches (`HUNMIN_KEY_TEXT` printable base codes or named `HUNMIN_KEY_F1`..`F12`; Enter/Escape/arrows/pages are never bindable); (3) `HUNMIN_KEY_CANDIDATE` for the open list's keys; (4) chord; (5) unmapped; (6) feed. Adapters obey the answer.
 
-- **`HUNMIN_KEY_CANDIDATE_SELECT`:** handler implemented now, `candidate_select_key=0` provisional so
-  classifier never returns it until #308 sets an option. Choose highlighted index (default 0); on success
-  deliver `out.commit`, settle `kept`, clear view; on `candidate_choose` returning 0 (stale) close/dismiss
-  without committing and re-run the classifier for the same event with updated `candidates_open` (never
-  bypass the classifier).
+- **`HUNMIN_KEY_CANDIDATE_SELECT`:** handler resolves the engine target (§2.7): a displayed rank binding
+  chooses that shown rank/engine index, and the legacy cursor binding (if explicitly configured) chooses the
+  highlighted index (default 0). Defaults are F1 for displayed rank 0 and F2 for rank 1, other ranks unbound;
+  `candidate_digit_select` is removed and digits are never claimed. On success deliver `out.commit`, settle
+  `kept`, clear view; on `candidate_choose` returning 0 (stale) close/dismiss without committing and re-run
+  the classifier for the same event with updated `candidates_open` (never bypass the classifier).
 - **`HUNMIN_KEY_CANDIDATE` on FE24:** Enter chooses highlighted; Escape closes/dismisses keeping typed
   text; Up/Down/PageUp/PageDown move/no-op and stay open; Left/Right close/dismiss and decline to client
   (fcitx5 no filter/accept, IBus returns 0). Hanja routing unchanged. Tap/click calls shared `select`.
   Never auto-apply.
 - **Other keys:** language key with FE24 open settles `mode-switched` and closes before switching;
   chord/unmapped/boundary closes/settles before boundary flush; feed closes/settles with the exact order
-  in §4.2. Space remains the ordinary boundary when `candidate_select_key=0`.
+  in §4.2. Space remains the ordinary boundary; digits keep their normal layout/literal/boundary meaning.
 - **Provisional options per layer:** `candidate_surface=0` (physical), `candidate_max=1`,
   `candidate_min_margin_milli=0`, `candidate_guard_dist0=1`, `candidate_guard_suppress_valid=0`,
-  `candidate_edit_radius=1`, `candidate_select_key=0`. Frontend passes configured values (max clamped
+  `candidate_edit_radius=1`, selection bindings per §2.7 (default F1/F2 for displayed ranks 0/1, other
+  ranks unbound; legacy cursor option not exposed). Frontend passes configured values (max clamped
   1..8 so FE25 `on` matches) and renders up to the returned list without re-ranking or hiding the
   distance-0 exact entry (hiding/pulling next rank needs max>=2 and is #308).
 - **Config surface:** fcitx5 `HunminConfig` rows `CandidateEnabled` (default true), `CandidateMax`
   (default 2 — the #308 trial provisional default, not a ruling; 1..8), `CandidateMinMarginMilli` (default 0), `SuggestionRecord` (default false), `SuggestionReset`
-  (one-shot false, §5.3); IBus GSettings keys `candidate-enabled`, `candidate-max` (default 2, trial),
-  `candidate-min-margin-milli`, `suggestion-record`, `suggestion-reset-nonce` (§5.3), exposed in the settings
-  window. Defaults live only in config.h/.gschema.xml. `CandidateEnabled=false` skips prepare/refresh/
-  display/FE25 suggestions entirely and closes a stale FE24 window while leaving Hanja/FE21 unaffected. Live
-  changes apply to live layers, close stale windows, and resync opt-in/timer (§5.3). Exact labels and
-  whether the enable toggle defaults on/off stay open; no selection-key row until #308; FE17's five-row
-  vocabulary is unchanged.
+  (one-shot false, §5.3), and `CandidateSelectKeys` (canonical 8-slot selection list, default
+  `F1,F2,,,,,,`, exposed with key capture per `docs/DESIGN-CANDIDATE-MODEL.md` §2.7 and #498 dependency
+  rows); IBus GSettings keys `candidate-enabled`, `candidate-max` (default 2, trial),
+  `candidate-min-margin-milli`, `candidate-select-keys` (default `F1,F2,,,,,,`), `suggestion-record`,
+  `suggestion-reset-nonce` (§5.3), exposed in the settings window. Defaults live only in
+  config.h/.gschema.xml. `CandidateEnabled=false` skips prepare/refresh/display/FE25 suggestions entirely
+  and closes a stale FE24 window while leaving Hanja/FE21 unaffected. Live changes apply to live layers,
+  close stale windows, and resync opt-in/timer (§5.3). Exact labels and whether the enable toggle defaults
+  on/off stay open; FE17's five-row vocabulary is unchanged.
 
 ## 4. Refresh, invalidation, display and commit
 
@@ -478,7 +479,7 @@ must fail closed.
   `CandidateEnabled=false` no window; no-data layout no window; two contexts settle the first open round on
   focus change before the second records (one process pending round); default-build presentation still
   works; flag-on suggestion assertions. The shared glue/layer test (and IBus D1 state test) drives a non-default
-  `candidate_select_key`, checks stale choose, and re-runs the normal classifier path.
+  selection bindings (§2.7, including the legacy `candidate_select_key` compatibility path and default F1/F2 rank bindings), checks stale choose, and re-runs the normal classifier path.
 - **IBus D1/D2 (`engine-d1-ibus`, `engine-d2-ibus-ui`):** same at sink/bus level: one lookup table page
   9, click/Return/Down/Escape, Left/Right returns 0, Hanja/FE24 owner close isolation, Hanja open
   failure unsuspends, focus/reset/context, PASSWORD suppression with open round, new GSettings rows/UI

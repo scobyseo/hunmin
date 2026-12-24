@@ -3148,9 +3148,10 @@ timestamps), `sessions_with_records`, `sessions_missing_started`,
 available), `state_sha256` (64 lowercase hex or `null` when no snapshot
 exists/applies), `state_version` (optional informational
 integer or null; no public accessor, never inferred), `layout`, `surface`,
-`frontend`, `session_count`, `options` (`candidate_shown_max`,
-`candidate_show_exact`, `candidate_min_margin_milli`, `candidate_select_key`,
-`option_source` in `env|registry|settings|ui|default`), `switch`
+`frontend`, `session_count`, `options` (current set: `candidate_shown_max`,
+`candidate_show_exact`, `candidate_min_margin_milli`, `candidate_select_keys`,
+`option_source` in `env|registry|settings|ui|default`; see the 2026-12-25 option
+vocabulary note below), `switch`
 (`on|off|unknown`), `ingest_binding` (`unbound|bound|unknown`), `arm`
 (`on|off|unknown`), `provider` (`attached|absent|unknown`). Meta `inputs` is a
 list of `{role, index, sha256, bytes}`; file digests are allowed only at those
@@ -3158,6 +3159,25 @@ list of `{role, index, sha256, bytes}`; file digests are allowed only at those
 `run_config.state_sha256` (64 lowercase hex or `null`), and the legacy meta
 input digest alias `meta.input_sha256` (64 lowercase hex, equal to the ring
 input file digest; `meta.input_bytes` its byte count), never as record hashes.
+**Option vocabulary after #308 (2026-12-25).** `candidate_digit_select` is
+removed from the current option vocabulary: new reports/meta/`--run-meta` use
+the exact current set `candidate_shown_max`, `candidate_show_exact`,
+`candidate_min_margin_milli`, `candidate_select_keys`, `option_source`, where
+`candidate_select_keys` is the canonical eight-slot displayed-rank binding list
+(`F1,F2,,,,,,` default; grammar and cap in
+`docs/DESIGN-CANDIDATE-MODEL.md` §2.7) and no digit-selection option exists.
+The legacy exact set (`candidate_select_key` and `candidate_digit_select` in
+place of `candidate_select_keys`) remains a defined readable/validated shape in
+current readers and validators for existing reports, meta, fixtures and
+`--run-meta`; a legacy input keeps its legacy set on output and is not
+reinterpreted as a current binding. Mixing current and legacy option keys, or
+missing a required key of either set, fails closed; old readers fail closed on
+the current set (unknown `candidate_select_keys`/missing
+`candidate_digit_select`). Ring record v1/v2 slots do not contain options and
+the ring schema is unchanged. Proposals handle both shapes, and the shared
+schema fixture/selfcheck covers current, legacy and mixed-rejection cases.
+Requirement: `docs/SPEC-FRONTEND.md` §FE25.
+
 
 **Key-log join (net strokes/time, backspaces-saved proxy).** Reuse
 `tools/trace_schema.py`: call `analyze(records)` for press/release/declined
@@ -3264,8 +3284,8 @@ inputs/flags produce identical bytes.
 invocation (no segments) and accepts only `RUN_META_KEYS`: `run_label`,
 `setup`, `build`, `artifact_sha256`, `state_sha256`, optional `state_version`,
 `layout`, `surface`, `frontend`, `session_count`, `options` (the five exact
-option keys above), `switch`, `ingest_binding`, `arm`, `provider`; paths/text
-are rejected. It supplies the observed option/arm/provider/state identity that
+current option keys above, or the legacy option set defined above), `switch`,
+`ingest_binding`, `arm`, `provider`; paths/text are rejected. It supplies the observed option/arm/provider/state identity that
 the ring does not carry, and `session_count` is compared with
 `sessions.distinct` for `identity_ambiguous`. Omitting `artifact_sha256` or
 `state_sha256` (or `state_version`) from run meta normalises to explicit
