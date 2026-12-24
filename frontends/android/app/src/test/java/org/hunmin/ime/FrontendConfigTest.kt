@@ -383,30 +383,75 @@ class FrontendConfigTest {
     }
 
     @Test
-    fun liveLayoutApplyPreservesCommitBehaviorAndCandidateOptions() {
+    fun liveLayoutApplyPreservesTwoSlotPairAndCandidateOptions() {
         val ctx = HunminNativeBridge.nativeCtxNew(dataDir.absolutePath)
         assumeTrue("ctx unavailable", ctx != 0L)
         val opts = CandidateDisplayOptions(shownMax = 4, hasListMax = true, listMax = 12,
             showExact = 1, minMarginMilli = 300, guardDist0 = 0,
             guardSuppressValid = 1, editRadius = 0)
-        val adapter = HunminInputMethodService.buildLayoutAdapter(
-            ctx, "dubeolsik", "syllable", opts)
         try {
-            assertTrue("replacement layout adapter must be usable", adapter.isUsable)
-            assertFalse("one-slot replacement must not carry a bogus latin layout",
-                adapter.ownsLanguageAction)
-            assertEquals("syllable", adapter.configuredCommitBehavior())
-            val l = adapter.layerHandle()
-            assertTrue(l != 0L)
-            assertEquals(4, HunminNativeBridge.nativeLayerGetOption(l, "candidate_shown_max")!![0])
-            assertEquals(12, HunminNativeBridge.nativeLayerGetOption(l, "candidate_max")!![0])
-            assertEquals(1, HunminNativeBridge.nativeLayerGetOption(l, "candidate_show_exact")!![0])
-            assertEquals(300, HunminNativeBridge.nativeLayerGetOption(l, "candidate_min_margin_milli")!![0])
-            assertEquals(0, HunminNativeBridge.nativeLayerGetOption(l, "candidate_guard_dist0")!![0])
-            assertEquals(1, HunminNativeBridge.nativeLayerGetOption(l, "candidate_guard_suppress_valid")!![0])
-            assertEquals(0, HunminNativeBridge.nativeLayerGetOption(l, "candidate_edit_radius")!![0])
+            /* Initial pair + moded layout changes: Hangul change keeps the
+             * Latin slot and a two-slot pair; Latin change updates both the
+             * pair's Latin slot and the one-slot Latin adapter. */
+            val initial = HunminInputMethodService.buildEnginePair(
+                ctx, "dubeolsik", "us-qwerty", "syllable", opts)
+            try {
+                assertTrue("pair must be usable", initial.isUsable)
+                assertTrue("pair owns the language action (FE7)", initial.ownsLanguageAction)
+                assertEquals("syllable", initial.configuredCommitBehavior())
+                assertEquals("dubeolsik", initial.activeLayoutId())
+                assertTrue("pair starts Hangul", initial.isHangulLanguage())
+                assertTrue(initial.toggleLanguage(null))
+                assertFalse("toggle switches to Latin slot", initial.isHangulLanguage())
+                assertEquals("us-qwerty", initial.activeLayoutId())
+                assertTrue(initial.toggleLanguage(null))
+                assertEquals("dubeolsik", initial.activeLayoutId())
+
+                /* Hangul layout change: new pair keeps Latin slot and is still
+                 * two-slot; Latin mode follow-up works with the old Latin id. */
+                val hangulChanged = HunminInputMethodService.buildEnginePair(
+                    ctx, "sin3-p2", "us-qwerty", "syllable", opts)
+                try {
+                    assertTrue(hangulChanged.ownsLanguageAction)
+                    assertEquals("sin3-p2", hangulChanged.activeLayoutId())
+                    assertTrue(hangulChanged.toggleLanguage(null))
+                    assertEquals("us-qwerty", hangulChanged.activeLayoutId())
+                    assertTrue(hangulChanged.toggleLanguage(null))
+                    assertEquals("sin3-p2", hangulChanged.activeLayoutId())
+                    val l = hangulChanged.layerHandle()
+                    assertEquals(4, HunminNativeBridge.nativeLayerGetOption(l, "candidate_shown_max")!![0])
+                    assertEquals(12, HunminNativeBridge.nativeLayerGetOption(l, "candidate_max")!![0])
+                    assertEquals(1, HunminNativeBridge.nativeLayerGetOption(l, "candidate_show_exact")!![0])
+                    assertEquals(300, HunminNativeBridge.nativeLayerGetOption(l, "candidate_min_margin_milli")!![0])
+                    assertEquals(0, HunminNativeBridge.nativeLayerGetOption(l, "candidate_guard_dist0")!![0])
+                    assertEquals(1, HunminNativeBridge.nativeLayerGetOption(l, "candidate_guard_suppress_valid")!![0])
+                    assertEquals(0, HunminNativeBridge.nativeLayerGetOption(l, "candidate_edit_radius")!![0])
+                } finally {
+                    hangulChanged.close()
+                }
+
+                /* Latin layout change: pair's Latin slot is the new layout,
+                 * and the rebuilt one-slot Latin adapter targets the new id. */
+                val latinChangedPair = HunminInputMethodService.buildEnginePair(
+                    ctx, "dubeolsik", "dvorak", "syllable", opts)
+                val latinChangedOne = HunminInputMethodService.buildLatinEngine(
+                    ctx, "dvorak", "syllable", opts)
+                try {
+                    assertTrue(latinChangedPair.ownsLanguageAction)
+                    assertTrue(latinChangedPair.toggleLanguage(null))
+                    assertEquals("dvorak", latinChangedPair.activeLayoutId())
+                    assertTrue(latinChangedOne.isUsable)
+                    assertFalse(latinChangedOne.ownsLanguageAction)
+                    assertEquals("dvorak", latinChangedOne.activeLayoutId())
+                    assertEquals("syllable", latinChangedOne.configuredCommitBehavior())
+                } finally {
+                    latinChangedPair.close()
+                    latinChangedOne.close()
+                }
+            } finally {
+                initial.close()
+            }
         } finally {
-            adapter.close()
             HunminNativeBridge.nativeCtxFree(ctx)
         }
     }

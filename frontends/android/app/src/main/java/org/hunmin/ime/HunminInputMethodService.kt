@@ -71,12 +71,19 @@ internal fun judgedModeDiffers(judged: Int, isHangulMode: Boolean): Boolean {
 class HunminInputMethodService : InputMethodService() {
 
     companion object {
-        /** #498/FE26: replacement adapter for a one-slot live layout change.
-         * Keeps explicit named positions: latinLayoutId=null (one-slot), the
-         * real commitBehavior in fourth position and stored candidate options. */
-        internal fun buildLayoutAdapter(ctx: Long, id: String, commitBehavior: String,
+        /** #498/FE26: FE7 two-slot pair for the hardware key path. */
+        internal fun buildEnginePair(ctx: Long, hangulLayoutId: String,
+            latinLayoutId: String, commitBehavior: String,
             candidateOptions: CandidateDisplayOptions): HunminAdapter =
-            HunminAdapter(ctx, id, null, commitBehavior, candidateOptions = candidateOptions)
+            HunminAdapter(ctx, hangulLayoutId, latinLayoutId, commitBehavior,
+                candidateOptions = candidateOptions)
+
+        /** #498/FE26: one-slot direct Latin adapter (voice/latin paths). */
+        internal fun buildLatinEngine(ctx: Long, latinLayoutId: String,
+            commitBehavior: String,
+            candidateOptions: CandidateDisplayOptions): HunminAdapter =
+            HunminAdapter(ctx, latinLayoutId, null, commitBehavior,
+                candidateOptions = candidateOptions)
 
         /** SharedPreferences key for the commit unit; values [COMMIT_WORD] / [COMMIT_SYLLABLE]. */
         const val KEY_COMMIT_BEHAVIOR = "commit_behavior"
@@ -2542,37 +2549,62 @@ class HunminInputMethodService : InputMethodService() {
             if (mode == LayoutMode.LATIN) latinLayoutId = id else layoutId = id
             return
         }
-        currentInputConnection?.let { current.commitWord(it) }
-        current.close()
-        val next = buildLayoutAdapter(ctx, id, commitBehavior, candidateDisplayOptions())
-        /* A fresh layer starts from the engine's defaults; the host and the
-         * stored overrides are re-seeded here so a layout switch does not make
-         * the special-function chords go quiet (#375). */
-        next.registerSpecialHost(specialHost)
-        SpecialBindings.apply(next, keyBindings)
-        loadUserWords(next)
-        if (!next.isUsable) {
-            // Refuse rather than leave the IME with no engine: the user would
-            // get silence instead of the layout they asked for.
+        /* Flush both live hardware layers before replacing them: the pair owns
+         * key-path composition in either mode while latinEngine is addressed
+         * directly by the Latin/voice paths (FE7). */
+        currentInputConnection?.let { conn ->
+            engine?.commitWord(conn)
+            latinEngine?.commitWord(conn)
+        }
+        val opts = candidateDisplayOptions()
+        val nextHangul = if (mode == LayoutMode.HANGUL) id else layoutId
+        val nextLatin = if (mode == LayoutMode.LATIN) id else latinLayoutId
+        val oldPair = engine
+        val oldLatin = latinEngine
+        val nextPair = if (ctx == 0L) null else buildEnginePair(
+            ctx, nextHangul, nextLatin, commitBehavior, opts)
+        val nextLatinEngine = if (mode == LayoutMode.LATIN) {
+            if (ctx == 0L) null else buildLatinEngine(ctx, nextLatin, commitBehavior, opts)
+        } else oldLatin
+        if (nextPair == null || !nextPair.isUsable ||
+            (mode == LayoutMode.LATIN && nextLatinEngine?.isUsable != true)) {
             Log.e(TAG, "hunmin: refusing to switch to unsupported layout '$id'")
-            next.close()
+            nextPair?.close()
+            if (mode == LayoutMode.LATIN) nextLatinEngine?.close()
             return
         }
+        fun seed(adapter: HunminAdapter) {
+            adapter.registerSpecialHost(specialHost)
+            SpecialBindings.apply(adapter, keyBindings)
+            loadUserWords(adapter)
+        }
+        seed(nextPair)
+        if (mode == LayoutMode.LATIN && nextLatinEngine != null && nextLatinEngine !== oldLatin)
+            seed(nextLatinEngine)
+        /* Close replaced adapters only after the new pair is usable. */
+        oldPair?.close()
+        if (mode == LayoutMode.LATIN && oldLatin != null && oldLatin !== nextLatinEngine)
+            oldLatin.close()
         if (mode == LayoutMode.LATIN) {
             latinLayoutId = id
-            latinEngine = next
+            latinEngine = nextLatinEngine
         } else {
             layoutId = id
-            engine = next
         }
+        engine = nextPair
+        /* Preserve the current language/mode on the fresh pair (the pair is
+         * built in Hangul; a session in English must stay Latin). */
+        if (!isHangulMode && nextPair.isHangulLanguage()) {
+            val synced = nextPair.toggleLanguage(null)
+            Log.i(TAG, "hunmin: layout change synced pair language to Latin (toggled=$synced)")
+        }
+        restoreAutoswitch()
         persistLayout(mode, id)
         suggestionLayoutsPrepared = false
         prepareSuggestionLayouts()
         refreshStrip()
-        // Only the engine that is composing right now needs the new preedit.
-        if (!isHangulMode == (mode == LayoutMode.LATIN)) {
-            currentInputConnection?.let { next.updatePreedit(it) }
-        }
+        picker?.setActiveLayout(currentLayout())
+        currentInputConnection?.let { nextPair.updatePreedit(it) }
     }
 
     /** The active layout id, for the picker UI and for tier E assertions. */
