@@ -4,12 +4,16 @@
 
 The engine's *behavior* is data + pure C logic, so it is unit-testable to near-100% on a
 plain host. The hard part — an IME only truly lives inside foreign frameworks (fcitx5,
-Android IMMS, Windows TSF) — is handled by making every frontend a thin *adapter* (<~1000
-LOC) whose only jobs are (1) event mapping and (2) buffer/candidate presentation. Tests
-therefore attack a pyramid: golden engine vectors (A), ABI/data contracts (B), a
-**platform-neutral conformance-trace suite** that every adapter must reproduce (C), then
-the smallest possible real-framework end-to-end layer per platform (D/E/F). Any behavior
-bug must be reproducible at tier A or C; tiers D–F exist only to catch *adapter* bugs.
+IBus, Android IMMS, Windows TSF) — is handled by making every frontend a *host-integration
+adapter* (FE11, `docs/SPEC-FRONTEND.md#§FE11`): it owns platform key/event translation,
+host delivery/rendering, host config storage/UI, host capability/permission mapping, and
+host-specific presentation, while shared behaviour lives in `libhunmin` or
+`frontends/common` with one implementation. Adapter line count is only a review signal,
+never a pass/fail line. Tests therefore attack a pyramid: golden engine vectors (A),
+ABI/data contracts (B), a **platform-neutral conformance-trace suite** that every adapter
+must reproduce (C), then the smallest possible real-framework end-to-end layer per
+platform (D/E/F). Any behavior bug must be reproducible at tier A or C; tiers D–F exist
+only to catch *adapter* bugs.
 
 Legend: 🤖 fully automated in CI · 🧑 manual (scripted checklist) · 📦 required per-release gate
 

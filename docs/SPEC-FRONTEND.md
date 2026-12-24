@@ -114,12 +114,25 @@ asserted where it is cheap: tier A equality, and per frontend where a delivery
 makes the moment observable. *Ruling:* `docs/DESIGN-FRONTEND.md#6-one-corpus-frontend-specific-delivery-not-a-second-copy` and
 `#§6.1`.
 
-### FE11. A frontend stays thin
+### FE11. A frontend owns host integration; shared behaviour has one home
 
-A frontend is an adapter under the ~1000 code-LOC budget (comments and blanks
-excluded); logic that grows past event mapping and presentation belongs in the
-core. *Ruling:* `AGENTS.md#§Guidelines` (maintainer: "~700 is okay",
-2026-10-25; raised to 1000 on 2026-11-22, issue #322).
+A frontend adapter owns only host integration: platform key/event translation,
+host delivery and rendering, host config storage and UI, host
+capability/permission mapping, and host-specific presentation. Shared
+behaviour — composition and judgement, the candidate model and ranking, Hanja
+conversion state, the special-function chord table and state, editor-hint
+policy, trace/suggestion schema and state, session/clock, and data
+interpretation — lives in `libhunmin` or the shared frontend common layer, with
+one implementation for every behaviour two or more frontends need. Moving shared
+logic into another directory without removing the duplication does not satisfy
+this requirement.
+
+Adapter code-LOC is a diagnostic and review signal — a smell that shared logic
+may have leaked into an adapter — never a pass/fail line, and never a reason to
+drop a feature or shave tests. *Ruling:* maintainer direction, 2026-12-24
+(superseding the ~1000 code-LOC budget of 2026-10-25 / 2026-11-22, issue #322).
+Detailed design homes: `docs/architecture.md#§2` and
+`docs/DESIGN-FRONTEND.md#§11` (invariants: `docs/DESIGN-FRONTEND.md#§5`).
 
 ### FE12. No per-layout anything in a frontend
 
@@ -360,8 +373,8 @@ engine code.
   language. The final selection-key policy remains issue #308's ruling.
 - **All frontends present the shared model in both layers.** TSF, fcitx5, IBus
   and Android present these candidates through their existing candidate surfaces
-  in both the Hangul and Latin composing layers, under the FE11 thin-frontend
-  budget; ranking, script judgment, candidate generation, key capture and key
+  in both the Hangul and Latin composing layers, under FE11's ownership
+  boundary; ranking, script judgment, candidate generation, key capture and key
   precedence live in the engine, never in a frontend (ReqMode3, FE2). Where a
   frontend currently passes Latin keys straight to the host when automatic
   switching is off (TSF's English passthrough), while candidate data is present

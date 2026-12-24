@@ -19,8 +19,9 @@
  * four then produced different information in the same format, which is what
  * makes one evaluation unable to compare them -- the whole point of the
  * dialect. A frontend now supplies only what only it knows: platform, the
- * resolved data directory, the layout id, the engine calls that yield the
- * judgement and the language, and a clock.
+ * resolved data directory, the layout id, and the engine calls that yield the
+ * judgement and the language. The session clock is the shared
+ * `frontends/common/session` clock (issue #490).
  *
  * Compiled only under -DHUNMIN_TRACE (each frontend adds it to its own target),
  * so a shipped binary has no sink, no fopen and no getenv on the key path.
@@ -50,10 +51,6 @@ typedef struct hunmin_trace_origin {
     const char *dialect;    /* "personal-key" */
     const char *source;     /* optional provenance */
     int resumed;            /* nonzero writes "resumed":true */
-    /* Monotonic session clock, milliseconds. NULL omits `t` -- the dialect
-     * says the field is written when the sink has a clock, and a log without
-     * one is still readable ("noticed and stopped" is weaker, not wrong). */
-    long long (*now_ms)(void);
     /* Nonzero writes the diagnostic `in.raw` (IBus: HUNMIN_TRACE_RAW). NULL
      * never writes it: a platform without a raw key value has none to report. */
     int (*raw_enabled)(void);

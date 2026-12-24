@@ -239,8 +239,9 @@ symbol grid.
 - **`ReqMode4`/`ReqMode8`:** the autoswitch key log currently records
   `(base, shift)`. Any third-row selector must be recorded and replayed, or the
   Latin/Hangul readings drift from the keys the user actually pressed.
-- **`FE11`:** the Android frontend stays thin. A symbol grid is presentation;
-  parsing, validation and selection logic belong in data/engine seams.
+- **`FE11`:** the Android frontend owns host integration only. A symbol grid is
+  presentation; parsing, validation and selection logic belong in data/engine
+  seams, and shared behaviour has one home in `libhunmin` or `frontends/common`.
 - **`FE12`/`A1`:** no per-layout frontend code. B1's frontend constants are a
   symbol inventory, not a per-layout rule, but they still move layout behaviour
   out of data. B3's hide-by-id is per-layout code unless a schema contract

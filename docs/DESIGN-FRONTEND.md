@@ -854,19 +854,28 @@ Still open, and not decided by the above:
 
 **The ruling: the judgement's host action does not move into the core; the seam
 is written down here as a contract instead.** The inventory that produced it is
-`docs/DESIGN-PHASE5-CORE-MOVE.md` (Steps 1–3, issue #272 P5).
+`docs/DESIGN-PHASE5-CORE-MOVE.md` (Steps 1–3, issue #272 P5). **Requirement:**
+`docs/SPEC-FRONTEND.md#§FE11` states the ownership boundary;
+`docs/architecture.md#§2` holds the module ownership rule. This section is the
+detailed seam design.
 
-### What the core owns, and no frontend may re-implement
+### What is shared (libhunmin or frontends/common), and no frontend may re-implement
 
-| The core decides | Symbol / home | Requirement |
+| The shared home decides | Symbol / home | Requirement |
 |---|---|---|
 | whether a boundary switches, and which language the triggering word arrives in | `hunmin_buffered_preedit_take_judgement` (consuming), `judge_boundary` | ReqMode8, ReqMode10 |
 | what counts as valid in either reading | `hunmin_buffered_preedit_latin_text`, `hunmin_hangul_valid*`, `english_valid` | ReqMode8 |
 | the short-word guard | `JUDGE_MIN_KEYS` | ReqMode9 |
 | the `autoswitch` value, its data gate, and the read-back | `set/get_option("autoswitch")`, `hunmin_ctx_autoswitch_data_present` | ReqMode13, B3 |
-| the special-chord binding and its resolution | the `special_*` family | MODES-key-assignment, ReqMode13 |
+| the special-function chord table, state and resolution | the `special_*` family | MODES-key-assignment, ReqMode13 |
 | the key classification a frontend acts on | `hunmin_buffered_preedit_classify` | FE2 |
 | the word buffer, its cap and the flush | `word_cap`, `word_flush_half` | ReqMode4 |
+| the candidate model, ranking, guards and selection-key precedence | `hunmin_buffered_preedit_candidate_*`, `candidate.c` | FE24 |
+| Hanja conversion state (round, span, re-open, finish/cancel) | `hunmin_conversion_*` | FE21 |
+| the editor-hint vocabulary and bypass policy | `libhunmin/include/hunmin/editor_hint.h#hunmin_editor_hint_should_bypass_engine` | TSF19, HINT-engine-role |
+| trace and suggestion schema/state | `frontends/common/trace/`, `frontends/common/suggestion/` | FE19, FE20, FE25 |
+| the session id, monotonic clock and wall clock | `frontends/common/session/hunmin_session.h` | FE20, FE25 |
+| layout/data interpretation (ids, modes, defaults, terms) | `hunmin_ctx_layout_*`, `libhunmin/data/`, `tools/doctor.py` | FE12, FE14 |
 
 ### What stays a frontend's, and why that is not duplication
 
@@ -875,22 +884,52 @@ is written down here as a contract instead.** The inventory that produced it is
   `InputConnection` change on Android. The three read the same core answer and
   then do three different things; a core helper would have to learn host
   topology to be useful, which §1 and FE13 forbid.
-- **Key-code translation and modifier models** (fcitx5 key events, TSF VK,
-  Android keyCode), **delivery contracts**, **candidate presentation**, and
-  **settings storage/UI**.
+- **Platform key/event translation and modifier models** (fcitx5 key events, TSF
+  VK, Android keyCode), **host delivery and rendering**, **candidate
+  presentation**, **settings storage/UI**, and **host capability/permission
+  mapping** into a shared contract.
 - **The `v1:` binding grammar as stored.** TSF stores a virtual-key scan code,
   Android a key code; the shared thing is the format's shape, not a parser.
+- **Host-specific presentation that has no shared home.** fcitx5 does not
+  intercept Up/Down/Return for a `CursorMovableCandidateList` (only offers
+  `prevCandidate()`/`nextCandidate()`), and below fcitx5 5.1.9 `CandidateWord`
+  has no `setComment`, so the gloss rides `auxDown`; those are frontend work a
+  core that knows nothing of the fcitx5 comment/auxDown split cannot own.
 
 ### The rule this leaves in place
 
 A frontend that needs an engine-owned answer calls the engine for it; it may not
 restate the rule locally, and it may not keep a second copy of the expectations
 (§6). A behaviour that is genuinely shared and currently duplicated gets a
-`DESIGN-*.md` heading — this one — before it gets code.
+`DESIGN-*.md` heading — this one — before it gets code. Adapter code-LOC is a
+diagnostic signal only (FE11): a large adapter cues a review for shared logic
+that leaked, not a pass/fail line and never a reason to drop a feature or shave
+tests.
 
-**What would change the ruling:** FE11's shell scope for Android and TSF written
-down and showing duplicated *policy* rather than duplicated wiring; or a second
-frontend needing an identical state contract (today only the autoswitch
+### Audit note — 2026-12-24 (#490)
+
+- **Moved:** the per-frontend trace origin clocks
+  (`frontends/fcitx5/src/trace`, `frontends/ibus/src/trace`,
+  `frontends/tsf/src/trace`) and TSF's QPC latency clock in
+  `frontends/tsf/src/candidates.cpp` now use
+  `frontends/common/session/hunmin_session.h`; the trace origin struct no longer
+  carries a clock callback.
+- **Retained with reason:** platform key-code translation, modifier models,
+  host delivery/rendering, candidate widgets, settings storage/UI and host
+  capability mapping stay in the adapters; TSF/Android `v1:` binding parsing
+  stays frontend-owned because each stores its own key namespace.
+- **Follow-ups:** Android's Kotlin `EditorHintPolicy`/`KeypadView` hint bypass
+  duplicates the shared `editor_hint.h` policy and is left to #429 because
+  `KeypadView` is active there; `frontends/tsf/src/settingsrows.cpp`/
+  `config.cpp` and `frontends/android/app/src/main/java/org/hunmin/ime/`
+  `SpecialFunction.kt`/`SpecialBindings` still carry their own
+  special-modifier/chord helpers — #488 adds `frontends/common/special` for
+  fcitx5/IBus, and extending that one home to TSF/Android is a follow-up. No
+  other high-confidence move was found outside the #429/#488 active areas.
+
+**What would change the ruling:** a shared behaviour whose host translation
+differs enough that no one `libhunmin`/`frontends/common` contract fits; or a
+second frontend needing an identical state contract (today only the autoswitch
 desired→effective path looks like that, and its three stores differ). Either
 would be a new ruling, not a continuation of this one.
 
@@ -948,29 +987,33 @@ places the wiki is imprecise.
 | `src/hunmin-addon.conf.in.in` | `addon/hunmin.conf` template → addon registration (`Library=libhunmin`, `OnDemand=True`) |
 | `test/testhunmin.cpp` | tier D1: headless `Instance` + `testfrontend`, asserts commit strings |
 
-Both sources are inside the "frontends stay thin" budget (rule #4): no
-composition logic, no per-layout knowledge, no jamo handling.
+Both sources follow FE11's ownership boundary (rule #4): host integration only
+— event mapping and presentation; no composition logic, no per-layout
+knowledge, no jamo handling. Shared behaviour lives in `libhunmin` or
+`frontends/common` (Part A §11 and `docs/architecture.md#§2`).
 
-⚠️ **Sizes are measured, not written here.** This table used to carry exact
-per-file LOC counts, which rotted silently — they had drifted by 100+ lines with
-no test noticing, because a number in prose cannot fail. The budget is now
-invariant **I8** in `tools/check-frontend-invariants.py` (ctest
-`frontend-invariants`): it counts code lines across every translation unit the
-adapter owns — `hunminadapter.{h,cpp}`, `config.h` — comments and blanks
-excluded, and fails above **1000** — the maintainer's 2026-10-25 ruling was
-~700, raised to 1000 on 2026-11-22 (issue #322) so the fcitx5 5.1.7 gloss
-fallback had honest room; the 545 this line used to carry was a pre-ruling
-figure the checker never enforced.
-(`language_detect.{h,cpp}` left that list with
-the detector on 2026-11-01, #164.) Do not add counts back to this table;
-add a rule to the checker instead. Reading the current number:
+⚠️ **Sizes are reported as a signal, not written here and not a gate.** This
+table used to carry exact per-file LOC counts, which rotted silently — they had
+drifted by 100+ lines with no test noticing, because a number in prose cannot
+fail. Invariant **I8** in `tools/check-frontend-invariants.py` (ctest
+`frontend-invariants`) now reports code lines across the adapter-owned
+translation units — `hunminadapter.{h,cpp}`, `config.h` — comments and blanks
+excluded, as an **advisory review signal**; it does not fail on the count. The
+former ~700 → 1000 code-LOC budget (maintainer, 2026-10-25; raised 2026-11-22,
+issue #322) is superseded by the maintainer's 2026-12-24 direction: design
+ownership is the constraint (FE11), and a high number is a cue to check whether
+shared logic leaked into the adapter, never a reason to drop a feature or shave
+tests. (`language_detect.{h,cpp}` left that list with the detector on
+2026-11-01, #164.) Do not add counts back to this table; rely on the checker's
+signal and review. Reading the current signal:
 
 ```sh
 python3 tools/check-frontend-invariants.py | grep I8
 ```
 
-The budget exists to catch *composition* logic or per-layout knowledge
-appearing in the frontend, which is rule #4's actual failure mode.
+The signal exists to prompt review for *composition* logic or per-layout
+knowledge appearing in the frontend, which is rule #4's actual failure mode;
+the structural invariants I1–I11 still fail on violations.
 
 ## 2. The interfaces (a 2026-10-02 snapshot)
 
@@ -1250,26 +1293,30 @@ showed that a prose rule nobody can execute catches nothing. Run
    `config().layout` → `config().hangulLayout` by `1521fad` (separate
    Hangul/Latin pickers); this check and `tools/frontend-mutations.py`'s
    `I5-layout-override-ignored` anchor name it, so both move with it.
-8. **The adapter stays inside the thin-adapter budget (rule #4).**
-   Check: code lines across `hunminadapter.{h,cpp}`, `config.h`
-   ≤ **1000**, comments and blanks excluded. This is a measurement, not a
-   description — see §1. Exceeding it means composition logic or per-layout
-   knowledge has crept into the frontend, which is the failure mode rule #4
-   exists to prevent. The count is of *every* translation unit the adapter
-   owns, not just `hunminadapter.{h,cpp}`, because splitting logic into a new file
-   would otherwise walk straight past the budget while the adapter grew. The
-   limit has moved four times, each time for work that is frontend by nature and
-   cannot live in the core: the F9/candidate presentation (400 → 465),
-   keyboard selection in the candidate window (465 → 545, 2026-10-11), which
-   exists because fcitx5 does not intercept Up/Down/Return for a
-   `CursorMovableCandidateList` — it only offers `prevCandidate()`/
-   `nextCandidate()` and calling them is the input method's job, the
-   fcitx5 < 5.1.9 gloss fallback (700 → raised, issue #322): below 5.1.9
-   `CandidateWord` has no `setComment`, so the gloss rides `auxDown` —
-   presentation that cannot move to a core that knows nothing of fcitx5's
-   comment/auxDown split — and the maintainer's 2026-11-22 ruling raising the
-   budget to 1000 so that fallback did not have to be shaved to fit (the fcitx5
-   adapter measured 713, the IBus adapter 698, against the old 700).
+8. **The adapter follows the ownership boundary (FE11 / rule #4).**
+   Check: the structural invariants I1–I11 in
+   `tools/check-frontend-invariants.py` still fail on violations. **I8** reports
+   code lines across `hunminadapter.{h,cpp}`, `config.h` (comments and blanks
+   excluded) as an **advisory signal** and does not fail on the count — see §1.
+   A high count is where review asks whether shared behaviour has leaked into the
+   adapter; it is never a pass/fail threshold and never a reason to drop a
+   feature or shave tests. The boundary itself is Part A §11 and
+   `docs/architecture.md#§2`: host integration stays in the frontend; shared
+   behaviour (composition/judgement, candidate model/ranking, Hanja conversion
+   state, special-function chord table/state, editor-hint policy,
+   trace/suggestion schema/state, session/clock, data interpretation) lives in
+   `libhunmin` or `frontends/common` with one implementation for behaviours
+   multiple frontends need.
+
+   Some growth is frontend by nature and cannot move to the core: fcitx5's
+   F9/candidate presentation, keyboard selection in the candidate window
+   (fcitx5 does not intercept Up/Down/Return for a `CursorMovableCandidateList`
+   — it only offers `prevCandidate()`/`nextCandidate()` and calling them is the
+   input method's job), and the fcitx5 < 5.1.9 gloss fallback (`CandidateWord`
+   has no `setComment`, so the gloss rides `auxDown` — presentation a core that
+   knows nothing of fcitx5's comment/auxDown split cannot own). The 2026-11-22
+   #322 measurement history (before 700/1000) is kept in the project records as
+   history, not as a gate.
 9. **The Hanja window never REQUIRES surrounding text.**
    Check (I9): no `getSurroundingText` / `setCursorPos` call anywhere in
    `hunminadapter.cpp`; on the forward candidate path `openCandidates()` reads
@@ -1315,11 +1362,12 @@ showed that a prose rule nobody can execute catches nothing. Run
     (`picker offers 0 layouts, data ships 12`).
 
 Invariants 1, 2 and 5 are exactly the ones D1 does **not** cover. Do not
-rely on the suite for them. 7 and 8 are likewise uncovered by any behavioural
-test: 7 because the bug was invisible at runtime, 8 because no test can fail on
-a number written in prose. 11 is covered by D2 *behaviourally* (row count
-against the shipped data, and every id checked against a file on disk) and by
-I11 *structurally*, so a build is not needed to catch it.
+rely on the suite for them. 7 is likewise uncovered by any behavioural test
+because the bug was invisible at runtime. Rule 8 is the ownership boundary
+(FE11) plus I8's advisory LOC signal, not a failing number; 11 is covered by D2
+*behaviourally* (row count against the shipped data, and every id checked
+against a file on disk) and by I11 *structurally*, so a build is not needed to
+catch it.
 
 ---
 

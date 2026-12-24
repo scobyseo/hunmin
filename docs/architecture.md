@@ -10,25 +10,35 @@ Status: **shape + contract reference only** — no design verdict, no implementa
 | Module | Lives in | Role | Depends on |
 |---|---|---|---|
 | **libhunmin** | `libhunmin/` | Core engine: `hunmin_ctx` (layout/load), `hunmin_ic` (per-key composition, commit/preedit, options), the shared word-recognition model behind ReqMode8 and FE24, and the shared FE24 candidate model (`candidate.c`; layer-scoped list, key-index search, scoring, guards, FE21 suspend, FE23 context ring). Stable ABI, append-only. | `data/` (JSON: layouts, compose, hanja, krdict, idioms; candidate and recognition data when present under `candidate/` with its own `LICENSE.md`/`meta.json` attribution/terms; English dictionary under `modes/`) |
-| **fcitx5 addon** | `frontends/fcitx5/` | Thin frontend: fcitx5 `InputMethodEngine`/`InputContext`. It carries no judgement of its own since 2026-11-01 (#164) — the engine's answer is `hunmin_buffered_preedit_take_judgement`. | `libhunmin` ABI |
-| **Android IME** | `frontends/android/` | Kotlin IME (`HunminInputMethodService`), JNI shim (`HunminNativeBridge`), layout/keys data, settings/UI. | `libhunmin` ABI (shipped as `.so`) |
+| **fcitx5 addon** | `frontends/fcitx5/` | Host-integration adapter (FE11): fcitx5 `InputMethodEngine`/`InputContext`. It carries no judgement of its own since 2026-11-01 (#164) — the engine's answer is `hunmin_buffered_preedit_take_judgement`. | `libhunmin` ABI; `frontends/common` |
+| **IBus engine** | `frontends/ibus/` | Host-integration adapter (FE11): IBus engine, settings store and UI. | `libhunmin` ABI; `frontends/common` |
+| **Android IME** | `frontends/android/` | Kotlin IME (`HunminInputMethodService`), JNI shim (`HunminNativeBridge`), layout/keys data, settings/UI. | `libhunmin` ABI (shipped as `.so`); `frontends/common` |
+| **Windows TSF TIP** | `frontends/tsf/` | Host-integration adapter (FE11): TSF text service, candidates, settings/UI. | `libhunmin` ABI; `frontends/common` |
+| **frontends/common** | `frontends/common/` | Shared host-neutral frontend glue/state: candidate view/frontend, trace dialect/session, suggestion record schema/state, session id/clock. One implementation, not a copy per adapter. | `libhunmin` ABI |
 | **tools** | `tools/` | `kbd2data`, `extract_tables`, `gen-conformance`, `trace-check`, `doctor.py`, `docs-lint`, etc. | `libhunmin` dev headers |
 
 ## 2. Ownership rule
 
-- **Engine owned**: layout discovery, composition, commit/preedit, buffer lifecycle, options, `hunmin_ctx_layout_mode()` (the per-layout `hangul`/`latin` split), shared word recognition for ReqMode8/FE24, candidate generation/ranking/guards and selection-key precedence.
-- **Frontend owned**: key mapping, preedit/candidate display, per-IM settings, on/off *surface* (ReqMode13) — the engine owns the state, the frontend exposes it.
+FE11 (`docs/SPEC-FRONTEND.md#§FE11`) is the requirement; the detailed seam is
+`docs/DESIGN-FRONTEND.md#§11`.
+
+- **Engine owned (`libhunmin`)**: layout discovery and data interpretation, composition and judgement, commit/preedit, buffer lifecycle, options, `hunmin_ctx_layout_mode()` (the per-layout `hangul`/`latin` split), shared word recognition for ReqMode8/FE24, candidate model/ranking/guards and selection-key precedence, Hanja conversion state, special-function chord table/state/resolution, the editor-hint vocabulary and bypass policy, and the append-only ABI.
+- **Shared frontend-owned (`frontends/common`)**: host-neutral behaviour, schema and state that more than one frontend needs — the shared candidate frontend/view, trace dialect/session, suggestion record schema/state/hooks, and the shared session id/clock. One implementation lives here, never a copy in each adapter.
+- **Frontend owned**: host integration only — platform key/event translation, host delivery/rendering, host config storage/UI, host capability/permission mapping into a shared contract, and host-specific presentation (including candidate display and the per-IM on/off *surface*, ReqMode13; the engine owns the state, the frontend exposes it).
 - **None owned in the core**: anything that differs between frontends (adaptation of the same rule to different event spaces) belongs in the frontend, not `libhunmin`.
+- **Adapter code-LOC is a diagnostic signal only** (`tools/check-frontend-invariants.py` I8), not a pass/fail line: a large adapter cues a review for shared logic that leaked into the wrong layer. The fix is moving shared behaviour to its one home, never dropping a feature or shaving tests.
 
 ## 2a. Dependency direction
 
 The allowed direction is **frontends → libhunmin**, never the reverse:
-`libhunmin` sources and headers never include a frontend path, and every
-frontend reaches the core through the `hunmin` target / installed ABI. A rule
-that is the SAME in every frontend (for example the pure editor-hint bypass
-decision) lives in `libhunmin` as a platform-free contract; the translation
-of each platform's signal into that contract stays in the frontend. This is
-why `libhunmin/include/hunmin/editor_hint.h` owns the shared `hunmin_editor_hint`
+`libhunmin` sources and headers never include a frontend or `frontends/common`
+path, and every frontend reaches the core through the `hunmin` target /
+installed ABI. Frontends may share host-neutral glue through
+`frontends/common`; a rule that is the SAME in every frontend (for example the
+pure editor-hint bypass decision) lives in `libhunmin` as a platform-free
+contract, and the translation of each platform's signal into that contract
+stays in the frontend. This is why
+`libhunmin/include/hunmin/editor_hint.h` owns the shared `hunmin_editor_hint`
 vocabulary and `hunmin_editor_hint_should_bypass_engine()`, while fcitx5,
 IBus, TSF and Android each read their own signal. Header-only contracts add
 no ABI symbol; `hunmin.h` and `hunmin/editor_hint.h` are installed by the

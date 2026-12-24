@@ -219,7 +219,7 @@ signals: `docs/USABILITY-0.4-PLAN.md`. The four tracks below are means to that g
 
 **Common area (all tracks):** widen `libhunmin` + `hunmin_buffered_preedit` and
 the frontend contract (`docs/FRONTEND-EQUIVALENCE.md`, `docs/FRONTEND-CONTRACT.md`)
-so every frontend reuses the same shared layer; each frontend stays thin (FE11).
+so every frontend reuses the same shared layer; each frontend owns host integration only (FE11).
 Design rationale lives in `docs/DESIGN-*.md` (umbrella #272); requirement text
 stays in `docs/SPEC-*.md`; `docs/TESTING.md` keeps only the evaluation method.
 
@@ -303,9 +303,12 @@ because `deb` needs its fcitx5 install-tree artefact. Each packaging step prints
 its own `dpkg-buildpackage` wall time; the numbers belong to the first nightly
 run, not to prose here.
 
-Still open from the list above: FE11's reading —
-`tools/check-frontend-invariants.py` applies one budget (1000 lines since 2026-11-22, issue #322; 700 before) to each
-frontend; the opt-in trace sink lives outside the counted adapter files.
+**Resolved 2026-12-24 (issue #490):** FE11's reading is no longer a per-frontend
+LOC budget. The maintainer direction is that design ownership is the constraint:
+shared behaviour lives in `libhunmin` or `frontends/common`, and
+`tools/check-frontend-invariants.py` reports adapter code-LOC as an advisory
+signal only (the former 1000-line budget from #322 is history). The opt-in trace
+sink still lives outside the adapter files.
 
 **The config store is decided (2026-11-22, issue #327).** Not open any more, and not yet
 built: five rows, a GSettings schema, a separate setup binary launched from the panel's

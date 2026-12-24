@@ -14,8 +14,9 @@ because it is optional.
 ## Goal
 
 An AI-maintainable Hangul input engine whose full behavior is defined by **data files +
-golden tests**, fronted by thin adapters on Linux (fcitx5 addon), Android (own IME),
-and later Windows (TSF TIP). 신세벌식 P2 (pat.im/1136) is the flagship layout; all
+golden tests**, fronted by host-integration adapters on Linux (fcitx5 addon),
+Android (own IME), IBus, and later Windows (TSF TIP) — shared behaviour lives in
+`libhunmin` or `frontends/common` (FE11). 신세벌식 P2 (pat.im/1136) is the flagship layout; all
 libhangul-era layouts (2, 2y, 32, 39, 3f, 3s, 3y, ro, ahn) ship as data so others can use them.
 
 **And it decides hangul vs latin for the user** (P8). Typing English while in
@@ -97,8 +98,11 @@ frontend gets it.
    tiers via j+k/l/;, 초성체 compat-jamo mode, CapsLock/W modes, ssang finals) expresses
    through these + rule tables + per-layout flags.
 3. ABI is append-only; layout identity is a string, never a number; symbol list is tested.
-4. Frontends stay thin (< ~1000 LOC each): map platform events ↔ hunmin key ids, render
-   commit/preedit/candidates, nothing else.
+4. Frontends own host integration only (`docs/SPEC-FRONTEND.md#§FE11`): map platform
+   events ↔ hunmin key ids, deliver/render commit/preedit/candidates, store settings/UI,
+   map host capabilities/permissions, and present host-specific UI. Shared behaviour
+   lives in `libhunmin` or `frontends/common` with one implementation; adapter LOC is
+   only a review signal, never a pass/fail line.
 5. Voice/external text enters via the pass-through, never through the jamo
    pipeline. Candidate/suggest seam (built for hanja) is the future host of a
    corrector module (v2).

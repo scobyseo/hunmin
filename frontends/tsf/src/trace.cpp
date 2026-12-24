@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later
  *
  * trace.cpp - the TIP's half of the personal key log: the platform, the data
- * directory, the layout the engine resolved, a monotonic clock, and the place
- * the judgement is handed over. The log's format, values and release rule are
+ * directory, the layout the engine resolved, and the place the judgement is
+ * handed over. The log's format, values, session clock and release rule are
  * common code (frontends/common/trace/trace_session.c, issue #374); see trace.h
  * for why that split is the point.
  *
@@ -22,13 +22,6 @@
 
 #include "datadir.h" /* hunmin_tsf_data_dir: the directory the engine read */
 #include "trace_session.h"
-
-#include <windows.h>
-
-/* Milliseconds from a monotonic source. GetTickCount64 never goes backwards and
- * has no epoch, which is exactly what `t` needs: the delta from the log's first
- * line, not a wall clock. */
-static long long tsf_now_ms(void) { return (long long)GetTickCount64(); }
 
 static hunmin_trace_session *session(void) {
     static hunmin_trace_session *s = NULL;
@@ -47,7 +40,6 @@ static hunmin_trace_session *session(void) {
         origin.dialect = "personal-key";
         origin.source = NULL;
         origin.resumed = 0;
-        origin.now_ms = tsf_now_ms;
         origin.raw_enabled = NULL; /* the TIP has no raw key value to report */
         s = hunmin_trace_session_new(&origin);
     }
