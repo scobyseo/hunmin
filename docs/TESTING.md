@@ -1633,6 +1633,14 @@ event's own modifiers.
   The 2026-10-13 "12 of 12" figure was the same six `@Test` methods counted
   twice — `am instrument -r` prints a start record and an end record per test —
   and `tools/android-espresso.sh` counts end records now.
+  The candidate device measurement harness (`CandidateDeviceMeasurementTest`,
+  `tools/android-candidate-measure.py`, #456) is deliberately not part of this
+  tier: its tests carry `@DeviceMeasurementOnly`, and
+  `tools/android-espresso.sh` passes
+  `-e notAnnotation org.hunmin.ime.DeviceMeasurementOnly`, so the six behaviour
+  tests above stay the suite's count while the measurement is run explicitly by
+  the host script (results in `docs/IMPLEMENTATION-456.md` § Device
+  measurement).
   The tier found a real adapter defect on its first full run, which is the reason
   it exists: `secure_field_does_not_compose_Hangul` sent `p,a,s,s` into a
   password editor and the field read `퓬ㄴ` with `ime-target=true` — the keys
