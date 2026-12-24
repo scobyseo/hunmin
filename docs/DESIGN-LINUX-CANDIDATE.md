@@ -44,8 +44,8 @@ Both frontends present Hanja and FE24 through their existing surfaces (fcitx5 `C
 `HunminCandidateWord`; IBus `IBusLookupTable` via `hunmin_state`'s sink and
 `candidate_clicked`/cursor vfuncs). **Before #462 the FE11 budget was saturated (measured 2026-12-20
 by `tools/check-frontend-invariants.py`): fcitx5 992/1000 code LOC, IBus 1000/1000.**
-`check-frontend-invariants.py` now reports fcitx5 **927/1000** and IBus **917/1000** (headroom 73/83,
-already below the >=100 target); those figures still include 59 excluded `trace/` LOC on each side plus
+`check-frontend-invariants.py` now reports fcitx5 **968** code LOC and IBus **998** code LOC (2026-12-25 advisory; the earlier 927/917 figures are historical);
+those figures still include 59 excluded `trace/` LOC on each side plus
 compaction, so removing the trace relocation leaves even less. FE11 is therefore an open maintainer
 ruling, not a settled acceptance gate.
 
@@ -92,8 +92,7 @@ guards, edit search, key rules and replacement span stay in `libhunmin`.
    tools/check-frontend-invariants.py` reports both adapters <=1000 with measured headroom for the
    planned call sites (target >=100 code LOC headroom each; if not met, propose a further shared move
    or obtain a maintainer FE11 ruling rather than shaving tests or splitting hidden files).
-   **Measured on this branch: fcitx5 927/1000 (numeric headroom 73), IBus 917/1000 (numeric headroom
-   83) — NOT accepted as settled (below the >=100 target).** Those figures include 59 code LOC in each
+   **Measured on this branch (2026-12-25): fcitx5 968 code LOC (headroom 32), IBus 998 code LOC (headroom 2) — NOT accepted as settled (below the >=100 target); earlier 927/917 figures are historical.** Those figures include 59 code LOC in each
    new `trace/` unit (`frontends/fcitx5/src/trace/fcitx_trace.cpp`, `frontends/ibus/src/trace/diag.c`,
    both compiled only under HUNMIN_TRACE) and line compaction; excluding the trace relocation leaves
    less headroom still. Shared candidate helpers (`precompose_dup`,
@@ -541,9 +540,7 @@ ctest --test-dir build-462 -j12 \
    integration; shared behaviour has one home in `libhunmin` or `frontends/common`), and adapter code
    LOC is advisory. The earlier >=100 headroom plan in §2.1 is historical; structural invariants
    I1–I11 still apply.
-2. **#308 show/select policy:** trial default two candidates (not a ruling) with provisional relative-confidence display, margin 0, Enter/tap provisional acceptance, no
-   auto-apply, no selection-key row; final counts, thresholds, distance-0 hiding and selecting key remain
-   maintainer's ruling.
+2. **#308 show/select policy:** trial default two candidates (not a ruling) with provisional relative-confidence display, margin 0, no auto-apply. Selection keys are amended by the 2026-12-25 #308 ruling and designed in `docs/DESIGN-CANDIDATE-MODEL.md` §2.7 (configurable `CandidateSelectKeys`, default F1/F2 for displayed ranks 0/1, additional ranks unbound, no digit stealing; legacy `candidate_select_key` cursor compatibility not exposed in UI). Final shown counts, thresholds and distance-0 hiding remain the maintainer's ruling; opening `Hint`/hint path stays open.
 3. **B11 licence/AI-Hub (AI Hub part resolved 2026-12-21):** the maintainer ruling
    (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1) permits derived candidate data to ship with source
    attribution and forbids redistributing raw originals; the derived artifact is committed under

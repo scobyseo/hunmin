@@ -335,8 +335,8 @@ basis in #456 and is explicitly provisional; the effective options are recorded 
 `meta.json`.
 
 TSF calls `candidate_prepare` once in `RebuildLayer` off the key path (shared per context). The
-provisional acceptance gesture is tap/click on the shown row (2.1). A configured
-The configurable selection-key contract is `docs/DESIGN-CANDIDATE-MODEL.md` §2.7; TSF exposes persisted
+provisional acceptance gesture is tap/click on the shown row (2.1). The configurable
+selection-key contract is `docs/DESIGN-CANDIDATE-MODEL.md` §2.7; TSF exposes persisted
 `CandidateSelectKeys` rows (canonical 8-slot list, default `F1,F2,,,,,,`) on both settings surfaces
 and maps `VK_F1`..`VK_F12` to named key ids; it adds no key table and no digit selection. Nothing
 auto-applies on Space, Enter, timeout, refresh or boundary. Declining
@@ -374,7 +374,7 @@ unmodified TSF install has candidate data for its default `sin3-p2` layout (prev
 `PREREQ-sin3-p2-data`); the trial default shows two candidates with relative confidence and #308 is
 still open. Open for #308:
 show trigger, count (1..N), absolute/margin thresholds, accept key, exact-typed-word display,
-separate completion/correction thresholds, dismiss gesture, and whether a settings row exposes them.
+separate completion/correction thresholds and dismiss gesture; selection keys and their persisted settings rows are defined in `docs/DESIGN-CANDIDATE-MODEL.md` §2.7 (#308).
 
 ## 5. FE25 record integration
 
@@ -394,7 +394,7 @@ after `Deactivate` gets a fresh process session; `Deactivate` closes/settles bef
 the hook settles pending `UNKNOWN` preserving `sd`; `HintBypass` hides presentation after the hook
 without re-settling; writer errors never break typing (numeric error counter only).
 
-**Opt-in procedure (TSF, no settings row until a #308/FE17 ruling):** build with
+**Opt-in procedure (TSF: no FE25 recording row exposed yet; selection keys are a separate #308/#498 config row per `docs/DESIGN-CANDIDATE-MODEL.md` §2.7):** build with
 `-DHUNMIN_SUGGESTION_RECORD=ON`; set `HUNMIN_SUGGESTION_ENABLED=1` in the host process environment (launch the
 host from a script/diagnostic run with the variable set, or set it for the user environment and
 restart the host); verify the ring appears under `%LOCALAPPDATA%\hunmin`. **Reset procedure:** close
@@ -560,7 +560,7 @@ the existing secure-field test. Cases:
    lossy fallback with diagnostic counters (not claimed complete).
 3. Selection order: tap (`ChooseSuggestion`), direct window-proc click callback/geometry and the
    flow's row-text-matched click seam, configured `HUNMIN_KEY_CANDIDATE_SELECT` (including a
-   normally-passage key if configured), default `select_key=0` leaves Space/Enter/arrows unclaimed;
+   normally-passage key if configured), default rank bindings F1/F2 claim only displayed ranks 0/1 while the list is open/current, leaving Space/Enter/arrows and unclaimed F keys unclaimed; legacy `candidate_select_key` cursor is a test/compat seam;
    **stale `choose` 0 does not call `select` or write/settle any round**; stale `select` after a
    successful choose still delivers the chosen text, logs `record_stale_select`, and touches no
    unrelated round; no test/down double consume.
@@ -691,7 +691,7 @@ the live round.
   artifact (or a separately staged copy with the same attribution).
 - **#308 policy:** the trial default is two shown candidates with a provisional relative
   confidence percentage; 250 milli marginal proposal, tap-only acceptance,
-  `candidate_show_exact=0` (hide-exact) default, thresholds, accept key and any settings row are provisional/unruled (the trial is not a #308 ruling); the #339 one-owner priority API remains open.
+  `candidate_show_exact=0` (hide-exact) default, thresholds, final shown count and dismissal remain provisional/unruled; selection keys follow the 2026-12-25 #308 amendment in `docs/DESIGN-CANDIDATE-MODEL.md` §2.7 (persisted `CandidateSelectKeys` rows on both TSF surfaces, default F1/F2, no digits); the #339 one-owner priority API remains open.
 - **Layout coverage:** the committed artifact serves both physical `sin3-p2` (TSF default) and
   `sin3-p2-basic`, plus on-screen `dubeolsik`; `PREREQ-sin3-p2-data` is resolved. Measurement may
   still name `sin3-p2-basic` explicitly for comparability; do not change the cross-frontend default

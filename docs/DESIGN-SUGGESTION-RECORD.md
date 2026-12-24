@@ -3161,22 +3161,31 @@ input digest alias `meta.input_sha256` (64 lowercase hex, equal to the ring
 input file digest; `meta.input_bytes` its byte count), never as record hashes.
 **Option vocabulary after #308 (2026-12-25).** `candidate_digit_select` is
 removed from the current option vocabulary: new reports/meta/`--run-meta` use
-the exact current set `candidate_shown_max`, `candidate_show_exact`,
+the exact current five-key set `candidate_shown_max`, `candidate_show_exact`,
 `candidate_min_margin_milli`, `candidate_select_keys`, `option_source`, where
 `candidate_select_keys` is the canonical eight-slot displayed-rank binding list
-(`F1,F2,,,,,,` default; grammar and cap in
-`docs/DESIGN-CANDIDATE-MODEL.md` §2.7) and no digit-selection option exists.
-The legacy exact set (`candidate_select_key` and `candidate_digit_select` in
-place of `candidate_select_keys`) remains a defined readable/validated shape in
-current readers and validators for existing reports, meta, fixtures and
-`--run-meta`; a legacy input keeps its legacy set on output and is not
-reinterpreted as a current binding. Mixing current and legacy option keys, or
-missing a required key of either set, fails closed; old readers fail closed on
-the current set (unknown `candidate_select_keys`/missing
-`candidate_digit_select`). Ring record v1/v2 slots do not contain options and
-the ring schema is unchanged. Proposals handle both shapes, and the shared
-schema fixture/selfcheck covers current, legacy and mixed-rejection cases.
-Requirement: `docs/SPEC-FRONTEND.md` §FE25.
+(`F1,F2,,,,,,` default; grammar, explicit comma-safe validator and 103-char /
+104-byte cap in `docs/DESIGN-CANDIDATE-MODEL.md` §2.7) and no digit-selection
+option exists. The legacy exact six-key set (`candidate_shown_max`,
+`candidate_show_exact`, `candidate_min_margin_milli`, `candidate_select_key`,
+`candidate_digit_select`, `option_source`) remains a defined
+readable/validated shape in current readers and validators for existing reports,
+meta, fixtures and `--run-meta`; a legacy input keeps its legacy set on output
+and is not reinterpreted as a current binding. Mixing current and legacy option
+keys, or missing a required key of either set, fails closed; old readers fail
+closed on the current set (unknown `candidate_select_keys`/missing
+`candidate_digit_select`). `default_run_config`/`normalize_run_meta`/
+`check_run_config`/`check_meta`/evidence validation share one shape validator;
+partial `--run-meta` input preserves existing merging by shape (recommended
+policy, open decision in §2.7). Ring record v1/v2 slots do not contain options,
+no C/Kotlin option writer exists, and the ring schema is unchanged. Option
+metadata is written/validated by the Python schema/reader/proposal tools and the
+`tools/linux-candidate-live.py` run-meta producer (mapping updated to current
+`candidate_select_keys`; legacy cursor experiments emit the legacy set); the
+C/shared codec parses frontend configuration only. Proposals handle both shapes,
+and the shared schema fixture/selfcheck covers current, legacy (including
+`candidate_digit_select` validation in every path), partial shapes and
+mixed-rejection cases. Requirement: `docs/SPEC-FRONTEND.md` §FE25.
 
 
 **Key-log join (net strokes/time, backspaces-saved proxy).** Reuse

@@ -236,12 +236,20 @@ thresholds, classifies a cause or computes neighbours.
   neighbour table is written in Kotlin.
 - **Adapter/classifier names:** `HunminAdapter.candidatesOpen()` already means the FE21
   conversion session; the FE24 state gets a distinct name (`fe24ListOpen`/`fe24ShownEngineIndex`).
-  `onKey` passes `candidates_open = fe24ListOpen` and the event's base/id (not hardcoded
-  `false`/`HUNMIN_KEY_TEXT`) only for the touch layer; hardware remains physical/unaffected.
-  The classifier's `HUNMIN_KEY_CANDIDATE_SELECT` maps the **engine index** (not the shown
-  rank, which differs when the exact entry is hidden) through `candidate_choose`. Android on-screen
-  has all selection-key bindings unbound (§2.7) and routes no hardware selection keys (KP27), so
-  Space stays the boundary and tap/gesture is the only selection path.
+  `onKey` passes `candidates_open = fe24ListOpen && visibleRows > 0` and the event's base/id (not
+  hardcoded `false`/`HUNMIN_KEY_TEXT`) only for the touch layer; hardware remains
+  physical/unaffected. The classifier's `HUNMIN_KEY_CANDIDATE_SELECT` maps the **engine index**
+  (not the shown rank, which differs when the exact entry is hidden) through `candidate_choose`.
+  **Every Android layer** (touch and hardware, not only the `candidateSurface=true` touch layer)
+  zeroes `candidate_select_key_0..7` and `candidate_select_shift_0..7` at layer creation in a
+  common unbind helper; `applyCandidateTrialOptions` is not the only place and the internal
+  `candidate_digit_select` call is removed. Android on-screen remains tap/gesture-only and routes
+  no hardware selection keys (KP27), so Space stays the boundary and tap/gesture is the only
+  selection path. Tests to update: `CandidateSurfaceTest.kt` assertions on
+  `candidate_digit_select` and `candidate_select_key` (replace with all-rank-unbound assertions on
+  touch and hardware layers and F-key-not-select), `candidate-frontend-test.c` digit-trial assertion,
+  `candidate-model-test.cpp` digit/legacy-select-key cases (new F1/F2/legacy-cursor cases per
+  `DESIGN-CANDIDATE-MODEL.md` §2.7), and `tsf-suggestion-test.cpp` digit/select-key cases.
 
 ### 3.3 FE23 context ring and focus
 
