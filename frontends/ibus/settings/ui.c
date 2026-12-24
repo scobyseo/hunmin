@@ -278,6 +278,17 @@ static int set_selection_keys_text(hunmin_ibus_ui *a, const char *text) {
         set_selection_status(a, "Unavailable: candidate data/surface missing; not saved.");
         return 0;
     }
+    if (r.status == HUNMIN_CFG_STATUS_REFUSED || r.status == HUNMIN_CFG_STATUS_INVALID) {
+        char buf[128];
+        if (r.reason == HUNMIN_CFG_REASON_KEY_CONFLICT)
+            snprintf(buf, sizeof buf, "Conflict with %s; not saved.",
+                     r.detail[0] ? r.detail : "host-binding");
+        else
+            snprintf(buf, sizeof buf, "Refused: %s; not saved.",
+                     hunmin_config_reason_code(r.reason));
+        set_selection_status(a, buf);
+        return 0;
+    }
     g_settings_set_string(a->gs, "candidate-select-keys",
                           text[0] ? text : HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT);
     set_selection_status(a, "");
@@ -1276,6 +1287,11 @@ hunmin_ibus_ui *hunmin_ibus_ui_new(GSettings *gs, hunmin_ctx *ctx) {
 
 void hunmin_ibus_ui_free(hunmin_ibus_ui *ui) {
     if (!ui) return;
+    /* Disconnect the GSettings "changed" handler bound to this UI before the
+     * UI is freed; the GSettings object outlives a temporary window (and the
+     * persistent test store), so a dangling user pointer would be a
+     * use-after-free on the next external write. */
+    if (ui->gs) g_signal_handlers_disconnect_by_data(ui->gs, ui);
     if (ui->window && gtk_widget_get_toplevel(ui->window) == ui->window)
         gtk_widget_destroy(ui->window);
     g_clear_object(&ui->gs);

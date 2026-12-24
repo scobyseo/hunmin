@@ -607,16 +607,20 @@ TEST_F(SettingsTest, SpecialAndCandidateRowsUseSharedEvaluatorOnBypass) {
     g_free(vm2);
     EXPECT_EQ(hunmin_state_commit_policy(state_), HUNMIN_COMMIT_PER_SYLLABLE);
 
-    /* candidate guard rows are evaluated; negative margin is clamped/rejected
-     * while valid display rows pass through */
+    /* candidate guard rows are evaluated; the schema refuses out-of-range
+     * margin (-5, min=0) before the store sees it, while in-range rows pass
+     * through the evaluator */
     ASSERT_TRUE(g_settings_set_string(gs_, "commit-unit", "word"));
-    ASSERT_TRUE(g_settings_set_int(gs_, "candidate-min-margin-milli", -5));
+    EXPECT_FALSE(g_settings_set_int(gs_, "candidate-min-margin-milli", -5))
+        << "GSettings schema range 0..1000000000 refuses -5";
+    EXPECT_EQ(0, g_settings_get_int(gs_, "candidate-min-margin-milli"));
+    ASSERT_TRUE(g_settings_set_int(gs_, "candidate-min-margin-milli", 500));
     ASSERT_TRUE(g_settings_set_boolean(gs_, "candidate-show-exact", TRUE));
     ASSERT_TRUE(g_settings_set_boolean(gs_, "candidate-guard-dist0", FALSE));
     ASSERT_TRUE(g_settings_set_boolean(gs_, "candidate-guard-suppress-valid", TRUE));
     ASSERT_TRUE(g_settings_set_boolean(gs_, "candidate-edit-radius", FALSE));
-    EXPECT_GE(hunmin_ibus_settings_apply(settings_, state_), 1);
-    EXPECT_EQ(0, g_settings_get_int(gs_, "candidate-min-margin-milli"));
+    EXPECT_EQ(hunmin_ibus_settings_apply(settings_, state_), 0);
+    EXPECT_EQ(500, g_settings_get_int(gs_, "candidate-min-margin-milli"));
     EXPECT_TRUE(g_settings_get_boolean(gs_, "candidate-show-exact"));
     EXPECT_FALSE(g_settings_get_boolean(gs_, "candidate-guard-dist0"));
     EXPECT_TRUE(g_settings_get_boolean(gs_, "candidate-guard-suppress-valid"));
