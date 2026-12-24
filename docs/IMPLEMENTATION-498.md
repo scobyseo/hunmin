@@ -214,8 +214,8 @@ closure or maintainer ruling was made in this work.
 ## FE11 adapter LOC deltas (measured after implementation)
 
 `PYTHONUTF8=1 python3 tools/check-frontend-invariants.py`:
-- fcitx5 adapter code LOC **1514** (approved baseline **968**, delta **+546**:
-  `hunminadapter.cpp` 1257 + `hunminadapter.h` 53 + `config.h` 204). Shared
+- fcitx5 adapter code LOC **1525** (approved baseline **968**, delta **+557**:
+  `hunminadapter.cpp` 1268 + `hunminadapter.h` 53 + `config.h` 204). Shared
   evaluator/option logic lives in `frontends/common/config` and the candidate
   option application in `frontends/common/candidate`; this is an advisory
   review signal, not a pass/fail budget.
@@ -241,7 +241,7 @@ closure or maintainer ruling was made in this work.
   modes-corpus-selfcheck), including `frontend-config-model`,
   `candidate-frontend`, `schema-contract`, `req-map`, `frontend-invariants`.
 - Android tier E1 (`HUNMIN_BUILD_DIR=<worktree>/build-mingw`,
-  `bash tools/android-unit.sh`): **345/345 passed** (includes new
+  `bash tools/android-unit.sh`): **346/346 passed** (includes new
   `FrontendConfigTest`: inventory/exceptions, dependency matrix, store
   failure/guard/masking, fallback/row states, offline local context, adapter
   option application, key grammar/special modifiers).
