@@ -49,8 +49,12 @@ changed from 250). Candidate selection keys follow
 (default `F1,F2,,,,,,`, editable in both the WinUI settings exe and the interim
 dialog with per-rank key capture and #498/FE26 dependency states) maps to
 engine rank bindings; default F1/F2 select displayed ranks 0/1 while the
-candidate list is open/current, other ranks are unbound unless configured, no
-digit is claimed, and `candidate_digit_select` is removed. `HUNMIN_TSF_CANDIDATE_SELECT_KEY`/
+candidate list is open/current, other ranks are unbound unless configured; no
+digit or Space is claimed by default and `candidate_digit_select` is removed.
+Explicitly configured digit and Space bindings are allowed and captured as
+printable key bindings per ruling B (`docs/DESIGN-CANDIDATE-MODEL.md` §2.7):
+while the list is current/open/displayed the bound digit/Space selects its
+candidate; otherwise the keys keep normal typing/boundary meaning. `HUNMIN_TSF_CANDIDATE_SELECT_KEY`/
 `_SHIFT` remain legacy/test overrides for the engine cursor binding only, never
 user settings; `HUNMIN_TSF_CANDIDATE_SELECT_KEYS` is the test-only canonical-list
 override (same precedence as above). Max-length 103-char round-trip and >103

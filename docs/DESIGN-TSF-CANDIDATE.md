@@ -103,8 +103,10 @@ dependencies below (`PREREQ-ring-cadence`, `PREREQ-ingest-provider`,
   `UpdateSuggestion(pic)`. `EatsSuggestionKey(ev)` is true only for a configured
   `HUNMIN_KEY_CANDIDATE_SELECT` match for a configured selection binding (`HUNMIN_KEY_F1`..`F12`
   named keys or a configured printable key; §2.7). With the default bindings F1/F2 it claims
-  only those function keys while the list is open/current and their displayed rank exists; it
-  never claims digits, arrows, Enter, Space or Esc. Opening either kind closes the other; only one popup instance exists.
+  only those function keys while the list is open/current and their displayed rank exists.
+  It never claims arrows, Enter or Esc; a digit or Space is claimed only when the user
+  explicitly configures it as a selection binding (ruling B, §2.7) while the list is
+  open/current and its bound rank exists. Opening either kind closes the other; only one popup instance exists.
   The popup never changes composition text, never sets the FE21 conversion override, and never takes
   focus.
 - `HunminTsfSnapshot` gains: `suggestActive`, `suggestEngineCount`, `suggestShownCount`,
@@ -146,8 +148,9 @@ creates the HWND. Live click delivery on `WS_EX_NOACTIVATE` remains a measured-l
   surface shows a current FE24 list (or the Hanja list). The classifier returns
   `HUNMIN_KEY_CANDIDATE_SELECT` only when the FE24 list is current, not suspended and a
   displayed-rank binding or legacy cursor binding matches (§2.7). Default bindings F1/F2 claim
-  only their displayed ranks; Space stays boundary, digits keep normal typing/boundary meaning
-  and Enter/arrows stay host keys. If only FE24 owns the surface and the
+  only their displayed ranks; without an explicit digit/Space binding Space stays boundary and
+  digits keep normal typing/boundary meaning, while an explicitly configured digit/Space
+  selects its bound rank only while the list is open/current/displayed; Enter/arrows stay host keys. If only FE24 owns the surface and the
   classifier answers `HUNMIN_KEY_CANDIDATE` for a navigation key, TSF does not consume it: it closes
   the suggestion, reclassifies with `candidates_open=0`, and obeys the boundary/feed answer (FE2).
   On `HUNMIN_KEY_CANDIDATE_SELECT` TSF calls `candidate_choose` on highlighted row 0 (or the clicked
@@ -321,7 +324,7 @@ layer build (`RebuildLayer`, also reached by `ApplyConfigStore`):
 | engine `candidate_edit_radius` | 1 | 1 | radius 1 only |
 | engine `candidate_guard_dist0`/`_suppress_valid` | 1/0 | 1/0 | engine-owned; #308/#464 trade |
 | engine `candidate_min_margin_milli` | 0 | **250 (proposal, unmeasured)** | applied by engine over the pre-truncation list when >=2 live candidates; #464 calibrates |
-| engine selection bindings (§2.7) | `candidate_select_key_0`/`_1` = F1/F2, ranks 2..7 unbound; legacy `candidate_select_key`/`_shift` 0/0 | same | default F1/F2 select displayed ranks 0/1 while open; other ranks unbound; legacy cursor unset; no digits |
+| engine selection bindings (§2.7) | `candidate_select_key_0`/`_1` = F1/F2, ranks 2..7 unbound; legacy `candidate_select_key`/`_shift` 0/0 | same | default F1/F2 select displayed ranks 0/1 while open; other ranks unbound; legacy cursor unset; no default digit/Space binding, explicit digit/Space allowed when configured per ruling B |
 | shared `candidate_shown_max` (TSF env `HUNMIN_TSF_CANDIDATE_DISPLAY_MAX`) | 2 (trial) | **2** (1..8) | #308 trial provisional default, not a ruling: shown = min(shown_max, engine count, 8); #308 can change 1..N by parameter, no code change |
 | shared `candidate_show_exact` (TSF env `HUNMIN_TSF_CANDIDATE_HIDE_EXACT`=1 maps to 0) | 0 | **0** (exact typed entry hidden) | shared display mapping (§11.2 of DESIGN-CANDIDATE-MODEL): skip entries carrying `DIST0_FIRST_ENTRY`, then take the first `candidate_shown_max` remaining entries; the hidden exact entry writes no suggestion record. With `display_max>1` this shows lower completions/corrections instead of dropping them (the earlier whole-round-hide consequence is superseded by the merged shared display mapping, recorded for #308) |
 
@@ -338,7 +341,7 @@ TSF calls `candidate_prepare` once in `RebuildLayer` off the key path (shared pe
 provisional acceptance gesture is tap/click on the shown row (2.1). The configurable
 selection-key contract is `docs/DESIGN-CANDIDATE-MODEL.md` §2.7; TSF exposes persisted
 `CandidateSelectKeys` rows (canonical 8-slot list, default `F1,F2,,,,,,`) on both settings surfaces
-and maps `VK_F1`..`VK_F12` to named key ids; it adds no key table and no digit selection. Nothing
+and maps `VK_F1`..`VK_F12` to named key ids; it adds no key table and no digit-selection option, while explicit digit/Space bindings are accepted as ordinary configured selection bindings per ruling B (§2.7). Nothing
 auto-applies on Space, Enter, timeout, refresh or boundary. Declining
 is typing on, a boundary, opening Hanja, or a mode switch; typed text is unchanged. The exact
 typed-word display (hide vs show) is surfaced to #308 through the shared `candidate_show_exact`
@@ -568,7 +571,7 @@ the existing secure-field test. Cases:
    settles the pending round and hides the popup; no candidate refresh/computation occurs in test
    phase.
 5. Hanja coexistence: separate `Active()`/`SuggestActive()`; suggestion does not set `candActive`
-   or claim digits/arrows/Enter; **Hanja digits/arrows/pages/Enter/Esc route to `ListKey` before the
+   or claim arrows/Enter by default (digits/Space are claimed only when explicitly configured as selection bindings per §2.7); **Hanja digits/arrows/pages/Enter/Esc route to `ListKey` before the
    shared classifier in both phases and are never fed to the engine**; Hanja hit while suggestion
    visible closes/settles suggestion, opens Hanja, suspends FE24; Hanja miss closes/settles
    suggestion, passes key, no suspend left; closing Hanja resumes suggestions; selection key never
@@ -691,7 +694,7 @@ the live round.
   artifact (or a separately staged copy with the same attribution).
 - **#308 policy:** the trial default is two shown candidates with a provisional relative
   confidence percentage; 250 milli marginal proposal, tap-only acceptance,
-  `candidate_show_exact=0` (hide-exact) default, thresholds, final shown count and dismissal remain provisional/unruled; selection keys follow the 2026-12-25 #308 amendment in `docs/DESIGN-CANDIDATE-MODEL.md` §2.7 (persisted `CandidateSelectKeys` rows on both TSF surfaces, default F1/F2, no digits); the #339 one-owner priority API remains open.
+  `candidate_show_exact=0` (hide-exact) default, thresholds, final shown count and dismissal remain provisional/unruled; selection keys follow the 2026-12-25 #308 amendment and ruling B in `docs/DESIGN-CANDIDATE-MODEL.md` §2.7 (persisted `CandidateSelectKeys` rows on both TSF surfaces, default F1/F2, no default digit/Space binding, explicit digit/Space binding allowed when configured); the #339 one-owner priority API remains open.
 - **Layout coverage:** the committed artifact serves both physical `sin3-p2` (TSF default) and
   `sin3-p2-basic`, plus on-screen `dubeolsik`; `PREREQ-sin3-p2-data` is resolved. Measurement may
   still name `sin3-p2-basic` explicitly for comparability; do not change the cross-frontend default

@@ -124,7 +124,7 @@ option vocabulary (`hunmin_buffered_preedit_set_option`/`get_option`):
 | `"candidate_select_shift"` | 0/1, default 0; row of the legacy `candidate_select_key` | §2.7 |
 | `"candidate_select_key_0"` .. `"candidate_select_key_7"` | binding code per displayed rank; defaults F1 (rank 0), F2 (rank 1), ranks 2..7 unbound | §2.7 (#308); routed by the shared classifier |
 | `"candidate_select_shift_0"` .. `"candidate_select_shift_7"` | 0/1 per rank, default 0; exact Shift match for that rank binding | §2.7 (#308) |
-| `"candidate_digit_select"` | removed (not accepted or read; no digit selection) | §2.7 (#308) |
+| `"candidate_digit_select"` | removed (not accepted or read; no digit-selection option; explicit digit/Space bindings are ordinary configured rank/legacy bindings per ruling B) | §2.7 (#308) |
 
 Every selection-key option above is routing-only and non-invalidating: `set_option`
 returns before `hm_cand_invalidate`, and `get_option` reads back the accepted value
@@ -218,8 +218,9 @@ legacy cursor binding.
   the engine classifier order inside §2.7's combined dispatch order (language
   trigger -> Hanja trigger/list routing -> FE24 selection -> open-list keys ->
   chord/named/unmapped/feed). Default rank bindings are F1 (rank 0) and F2
-  (rank 1); no digit key is bound by default, and unclaimed keys follow the
-  normal host/typing rule.
+  (rank 1); no digit or Space key is bound by default (explicit digit/Space
+  bindings per ruling B are ordinary configured bindings), and unclaimed keys
+  follow the normal host/typing rule.
 - On `CANDIDATE_SELECT` the frontend resolves the engine target from §2.7
   (displayed rank or legacy cursor row), calls `candidate_choose` for that
   item, delivers `out.commit`, and resets the list; on a stale `0` it
@@ -254,31 +255,35 @@ with the dependency-aware configuration requirement FE26 (`docs/SPEC-FRONTEND.md
 on `task/498-frontend-config`, branch tip `a3d2f40`, not yet on master; issue #498).
 Requirement text lives only in the SPECs. This section defines the engine
 vocabulary, canonical key representation, classifier/target contract, frontend
-configuration and persistence, FE25 option shapes, open decisions and test plan.
+configuration and persistence, FE25 option shapes, resolved and open decisions and
+test plan.
 It supersedes the trial plain-digit `1`/`2` selection and the
 `candidate_digit_select` option in this document and in
 `docs/DESIGN-AUTOSWITCH-CANDIDATES.md`; earlier passages remain historical unless
 updated. Validation of this revision is recorded in §14 below.
 
-**Open maintainer decisions (must not be silently decided).**
+**Maintainer decision 1 (resolved 2026-12-25) — ruling B.** Explicit digit
+and Space bindings are allowed when the user explicitly configures them; defaults
+remain F1/F2. No digit or Space key is claimed for candidate selection by default
+or through the removed `candidate_digit_select` option. Engine option validation,
+the shared canonical codec and frontend capture/validation accept digits
+(`0`..`9`) and Space (`0x20`) as printable character bindings; while the FE24 list
+is current, open and the bound displayed rank exists, an explicitly bound digit or
+Space selects the bound candidate, and otherwise digits and Space keep their
+normal layout/literal/boundary/ReqMode6 behaviour. Uppercase letters and
+non-US/non-ASCII characters remain outside the binding grammar. Defaults remain
+F1 for rank 0, F2 for rank 1, ranks 2..7 unbound.
 
-1. **Explicit digit and/or Space bindings.** Whether an explicit user binding of
-   a digit (`0`..`9`) or Space (`0x20`) is accepted or rejected entirely is
-   pending a maintainer ruling. Until ruled, no digit/Space binding is a default
-   and no digit-selection option exists; the requirement's current statement is
-   that digits keep normal layout/literal/ReqMode6 behaviour unless this ruling
-   changes it. **Recommendation:** reject explicit digit and Space bindings in
-   the canonical codec and engine option validation; if later allowed, permit
-   them only as an explicit non-default user binding and never as a default.
-   Implementation of the codec's acceptance of these keycaps waits for the
-   ruling (the codec has a single validation rule point, not per-frontend
-   conditionals).
+**Open maintainer decisions 2–4 (must not be silently decided; recommendation
+recorded).**
+
 2. **Legacy cursor option retention.** Recommend keeping
    `candidate_select_key`/`candidate_select_shift` as deprecated internal/test-only
-   compatibility (no user configuration row; precedence after rank bindings). If
-   the strict binding ruling rejects digits/Space, the legacy option accepts only
-   the same canonical printable set (and `0` to unbind). Removal later is a
-   separate decision; FE15's old-frontend compatibility argues for retention.
+   compatibility (no user configuration row; precedence after rank bindings).
+   If retained, the legacy option accepts the same canonical printable set
+   (including digits and Space under ruling B) and `0` to unbind. Removal later
+   is a separate decision; FE15's old-frontend compatibility argues for
+   retention.
 3. **UI/widget/label ownership and #308 vs #498/FE26 sequencing.** Recommend #308
    owns the engine vocabulary/defaults, key representation and classification,
    the shared canonical binding codec and event normalization in
@@ -308,7 +313,7 @@ selection option, including the legacy cursor options, is **routing-only**:
 |---|---|---|
 | `"candidate_select_key_0"` .. `"candidate_select_key_7"` | binding code below; defaults: rank 0 = F1, rank 1 = F2, ranks 2..7 = 0 (unbound) | selection key for displayed candidate rank `r` (0-based `rk`) |
 | `"candidate_select_shift_0"` .. `"candidate_select_shift_7"` | 0/1; default 0 | whether that rank binding requires Shift held (exact shift match) |
-| `"candidate_select_key"`, `"candidate_select_shift"` | legacy cursor binding: 0 or an allowed US base key code; shift 0/1; default 0/0 | compatibility only: when non-zero, selects the frontend's highlighted/cursor displayed row (`HUNMIN_CANDIDATE_SELECT_CURSOR`); not exposed in user configuration; checked after all rank bindings |
+| `"candidate_select_key"`, `"candidate_select_shift"` | legacy cursor binding: 0 or a canonical printable US base key code (including digits and Space if the legacy option is retained per open decision 2); shift 0/1; default 0/0 | compatibility only: when non-zero, selects the frontend's highlighted/cursor displayed row (`HUNMIN_CANDIDATE_SELECT_CURSOR`); not exposed in user configuration; checked after all rank bindings |
 | `"candidate_digit_select"` | removed | `set_option` returns false, `get_option` returns false, and no option value claims a digit |
 
 Binding code encoding for `candidate_select_key_r`:
@@ -341,9 +346,9 @@ same representation the layout schema already uses: `base` is the **unshifted
 US-QWERTY base keycap** over lowercase letters `a-z`, digits `0-9`, US
 punctuation `` ` - = [ ] \ ; ' , . / ``, and Space `0x20`; uppercase letters
 and non-US/non-ASCII characters are outside the printable binding grammar.
-Whether explicit digit and Space bindings are accepted is pending decision 1
-(they remain inside the printable keycap set, not excluded by the grammar
-definition); `shift` is 0/1. Frontends must normalise platform printable
+Digits and Space are valid explicit bindings under maintainer ruling B (never
+created by default and never claimed through the removed digit option);
+`shift` is 0/1. Frontends must normalise platform printable
 keys to this canonical pair once, in one shared helper in `frontends/common`
 (FE11), rather than comparing shifted symbols in each adapter:
 
@@ -376,11 +381,16 @@ duplicate bindings across slots, exactly seven commas/eight slots. The default i
 `F1,F2,,,,,,`. Worst-case token length is 12 (`Shift+U+XXXX`); worst-case total
 is `8*12 + 7 = 103` ASCII characters; with NUL the maximum storage is 104 bytes.
 Codecs and validators cap the string at **103 chars / 104 bytes including NUL**
-and reject longer input or truncation. Whether digit (`U+0030`..`U+0039`) and
-Space (`U+0020`) tokens are accepted is open decision 1; their acceptance rule
-lives only in the shared codec's validation point. The codec is the single
-definition of the persisted string, the frontend option values and the FE25
-`candidate_select_keys` value; engine options remain integer codes.
+and reject longer input or truncation. Digits (`U+0030`..`U+0039`) and Space (`U+0020`) are valid explicit
+tokens under ruling B; for example `U+0031,U+0020,,,,,,` binds displayed rank 0
+to digit `1` and rank 1 to Space, and `Shift+U+0031,F1,,,,,,` binds Shift+digit
+`1` and F1. The default remains `F1,F2,,,,,,`; the length bound is unchanged
+(103 ASCII characters / 104 bytes including NUL, worst-case token still
+`Shift+U+XXXX`). Uppercase base characters (`U+0041`..`U+005A`), non-US and
+non-ASCII tokens, duplicates and overflow are rejected by the shared codec,
+which is the single definition of the persisted string, the frontend option
+values and the FE25 `candidate_select_keys` value; engine options remain integer
+codes.
 
 **Selection target, classifier precedence and legacy row semantics.**
 `hunmin_buffered_preedit_candidate_select_target(l, ev, &shown_rank_out)` is the
@@ -422,8 +432,12 @@ colliding with the language trigger or Hanja trigger/list never overrides it;
 the FE26/#498 dependency check should also reject or warn on such collisions.
 Unclaimed bindings — hidden/closed/stale/empty/suspended list, unavailable display
 (see below), rank not displayed, wrong shift, chord modifier, or unconfigured
-key — pass to the host; function keys stay keys of passage and digits/Space keep
-their typing/boundary meaning absent a ruled explicit binding.
+key — pass to the host; function keys stay keys of passage. An explicitly bound
+digit or Space matches like any character binding (`id == HUNMIN_KEY_TEXT`,
+canonical base, shift predicate) and selects its displayed rank only while the
+list is current/open; absent such an explicit binding (the default!), or when
+unclaimed, digits and Space keep their normal layout/literal/boundary/ReqMode6
+meaning.
 
 On `HUNMIN_KEY_CANDIDATE_SELECT`, frontends use the existing choose/settle
 contract (`docs/DESIGN-AUTOSWITCH-CANDIDATES.md` §5.2): a rank target selects the
@@ -527,7 +541,9 @@ parses frontend configuration only. Exact option sets:
   `candidate_min_margin_milli`, `candidate_select_keys`, `option_source`.
   `candidate_select_keys` uses the 103-char canonical grammar above and an
   explicit validator (it cannot use `_no_path_string`, whose character class
-  forbids commas). Exact expected representations so fixtures assert one output:
+  forbids commas); explicit digit and Space bindings are valid tokens per ruling
+  B (e.g. `U+0031,U+0020,,,,,,`), while the default remains `F1,F2,,,,,,`. Exact
+  expected representations so fixtures assert one output:
   `default_run_config()` returns the current shape with
   `candidate_select_keys: null` (all five option values null except
   `option_source: "default"`, `provided: false`); a producer-provided
@@ -597,18 +613,20 @@ assertions named above).
   `candidate_digit_select` set/get false; internal digit field/calls absent;
   every selection option (rank and legacy) set/get does not invalidate the list
   or generation; invalid binding values rejected; input range/grammar per
-  decision 1; rank/legacy shift predicate unified (event `shift` and
+  ruling B (digits and Space accepted as explicit bindings; uppercase/non-US/
+  non-ASCII rejected); rank/legacy shift predicate unified (event `shift` and
   `mods & HUNMIN_MOD_SHIFT` both); rank binding order/duplicate lowest-rank;
   absent rank/>shown_max dormant; hidden-exact/shown mapping; legacy cursor still
   returns -2 and works in TSF (`-2` -> rank 0) and shared frontend (view cursor);
   legacy cursor non-match for named F1 event with TSF-like nonzero base; named
   F-key matching is id-only; character/legacy matching requires
   `ev->id == HUNMIN_KEY_TEXT`; closed/stale/empty/suspended/Hanja states return
-  -1; digits/Space keep layout/literal/ReqMode6 behaviour in both Hangul and
-  Latin layers (including sin3-p2 digit run and incomplete jamo) under the
-  pending no-binding rule; Hangul-layer selection under autoswitch OFF (FE24
-  Hangul list exists with OFF) and both layouts/layers under ON; selection
-  commits and applies mode rule.
+  -1; default digits/Space keep layout/literal/ReqMode6 behaviour in both Hangul
+  and Latin layers (including sin3-p2 digit run and incomplete jamo) and are not
+  claimed; an explicitly bound digit/Space binding selects its displayed rank
+  only while the list is current/open/displayed and otherwise passes normally;
+  Hangul-layer selection under autoswitch OFF (FE24 Hangul list exists with OFF)
+  and both layouts/layers under ON; selection commits and applies mode rule.
 - **Translation parity/adapters:** cross-frontend printable/shifted binding
   translation vectors for TSF/fcitx5/IBus (uppercase, shifted punctuation, space,
   digits, non-US symbols); canonical `(base, shift)` equivalence and no text
@@ -618,8 +636,9 @@ assertions named above).
   hardware selection.
 - **Unavailable states:** `CandidateEnabled=false`, secure field, TSF
   interim/non-replaceable delivered-prefix filtering, hidden exact rows/zero
-  shown rows, closed/stale/Hanja, Android no surface — F1/F2 unclaimed and reach
-  normal host/typing path; tests in shared glue and each frontend.
+  shown rows, closed/stale/Hanja, Android no surface — F1/F2 and any explicitly
+  configured digit/Space binding are unclaimed and reach the normal host/typing
+  path; tests in shared glue and each frontend.
 - **Frontend config/persistence:** TSF dedicated loader precedence env >
   registry > default, empty/reset semantics, max-length 103-char round-trip and
   >103 rejection/no truncation, save validation, WinUI/interim row parity; fcitx5
@@ -630,9 +649,10 @@ assertions named above).
   `default_run_config`/`normalize_run_meta`/`check_report`/`check_meta`/evidence
   validation; legacy `candidate_digit_select` validation in every path;
   partial run-meta current/legacy/common-only shapes and mixed rejection;
-  canonical `candidate_select_keys` grammar/cap/validator; `linux-candidate-live`
-  run_meta producer output current shape and legacy cursor case; existing
-  v1/v2 fixtures/ring schema unchanged; old-reader fail-closed.
+  canonical `candidate_select_keys` grammar/cap/validator including explicit
+  digit/Space tokens (`U+0020`/`U+0030`..`U+0039`) and uppercase/non-US rejection;
+  `linux-candidate-live` run_meta producer output current shape and legacy cursor
+  case; existing v1/v2 fixtures/ring schema unchanged; old-reader fail-closed.
 
 
 ## 3. Key-sequence representation, replay and search
@@ -1104,8 +1124,9 @@ records the shipped artifact's measured sizes.
   updates the context ring.
 - **Key-rule/coexistence tests:** classifier precedence with FE24 list open/closed,
   default F1/F2 rank bindings and configured higher-rank bindings (§2.7), legacy
-  `candidate_select_key` cursor compatibility, no digit selection and no digit theft
-  (`candidate_digit_select` rejected), closed/named function-key pass-through, tap
+  `candidate_select_key` cursor compatibility, no default digit/Space selection and
+  no theft (explicit digit/Space bindings allowed when configured per ruling B;
+  `candidate_digit_select` rejected), closed/named function-key pass-through, tap
   path, stale choose; a stale non-empty FE24 list followed by `candidate_suspend(l,1)`
   must clear `candidate_count` to 0 and leave the Hanja navigation/enter keys routing
   to `HUNMIN_KEY_CANDIDATE` (no FE24 select capture); `suspend(l,0)` resumes refresh;
@@ -1158,8 +1179,9 @@ records the shipped artifact's measured sizes.
    thresholds remain the ruling of issue #308; this design exposes parameters and
    provisional display defaults only. The selection-key part was amended by the
    maintainer direction of 2026-12-25 and is designed in §2.7 (configurable keys,
-   defaults F1/F2 for ranks 0/1, no digit stealing); open maintainer decisions
-   listed in §2.7 are explicit digit/Space binding acceptance, legacy cursor
+   defaults F1/F2 for ranks 0/1, no default digit/Space stealing; maintainer
+   ruling B resolved explicit digit/Space bindings as allowed when explicitly
+   configured). Open maintainer decisions listed in §2.7 remain legacy cursor
    option retention, #308/#498-FE26 UI/dependency ownership/sequencing, and the
    partial `--run-meta` compatibility policy. Final shown count/thresholds/margin
    also remain open.
@@ -1634,13 +1656,13 @@ disputed.
 ## 14. Design validation response (2026-12-25, issue #308 selection keys)
 
 Independent validation of commits `fbb5e2a` + `da506b8` returned 11 must-fix
-items; item 1 is a pending maintainer decision and is marked open in §2.7
-without a silent choice. Items 2–11 and the non-blocking notes are resolved in
-the revised §2.7 as follows.
+items; item 1 was pending a maintainer decision during validation and is now
+resolved as ruling B in §2.7. Items 2–11 and the non-blocking notes are resolved
+in the revised §2.7 as follows.
 
 | validation item | resolution |
 |---|---|
-| 1. Explicit digit/Space binding ruling | Open decision 1 in §2.7; recommendation recorded (reject explicitly), requirement notes current normal-digit behavior unless the ruling changes it; no codec acceptance decided. |
+| 1. Explicit digit/Space binding ruling | **Resolved 2026-12-25 as ruling B:** explicit user-configured digit and Space bindings are allowed and validated/captured as printable key bindings; defaults remain F1/F2, and no digit/Space is claimed by default or through the removed `candidate_digit_select`. §2.7 and FE24/FE25 wording updated; decision 1 no longer open. |
 | 2. Named F keys / legacy cursor guard | TSF forces `base=0` for VK_F1..F12 in MakeKeyEvent; named binding match is id-only (base ignored); character/legacy matching requires `ev->id == HUNMIN_KEY_TEXT`; both tested (including TSF F1 nonzero-base legacy non-match). |
 | 3. Printable binding portability | One canonical `(base, shift)` unshifted US keycap representation, grammar and US shifted-punctuation normalization table in `frontends/common`; TSF/fcitx5/IBus adapted/normalized; cross-frontend vectors added. |
 | 4. FE25 option precision | Explicit `candidate_select_keys` validator (not `_no_path_string`), exact 103-char/104-byte cap from 8×12+7, partial `--run-meta` policy defined (recommended preserve merge, open decision 4), exact current 5-key vs legacy 6-key sets, shared `default_run_config`/`normalize_run_meta`/`check_run_config`/`check_meta`/evidence validator; existing inconsistencies named. |
@@ -1651,12 +1673,14 @@ the revised §2.7 as follows.
 | 9. Android binding seam/tests | All Android layers (touch and hardware) zero all eight rank bindings, not only `applyCandidateTrialOptions`; internal digit field/calls removed; existing Android/C/Kotlin/TSF tests to update named explicitly. |
 | 10. Requirement/document consistency | SPEC-ANDROID-KEYPAD §KP27 and REQ-MAP KP27 updated; stale async/TSF/Linux passages fixed; old-frontend release claim corrected (loses digit trial, F-key pass-through unchanged); current FE11 advisory baseline 968/998 recorded with codec/config placed in common. |
 | 11. Test-plan additions | §2.7 test plan adds cross-frontend translation parity, TSF F-key base=0 and legacy non-match, partial run-meta/legacy validation, live producer output, TSF max-length config round-trip, unavailable/secure/disabled/filtered states, Hangul-layer selection under autoswitch OFF, and existing digit/select-key test updates. |
-| Non-blocking notes | Unified shift predicate; explicit codec grammar/U+ cap/Space/digit open decision; all selection option setter paths non-invalidating; TSF/common legacy cursor row semantics; internal digit removal; TSF/fcitx5 UI choices recorded; precedence wording unified in §2.7 (combined order language -> Hanja -> selection -> nav -> chord/host -> feed). |
+| Non-blocking notes | Unified shift predicate; explicit codec grammar/U+ cap and digit/Space acceptance under ruling B; all selection option setter paths non-invalidating; TSF/common legacy cursor row semantics; internal digit removal; TSF/fcitx5 UI choices recorded; precedence wording unified in §2.7 (combined order language -> Hanja -> selection -> nav -> chord/host -> feed). |
 
 **Re-validation follow-up (2026-12-26):** wording contradictions around the
-still-open explicit digit/Space decision were qualified in the companion design
-docs (default/removed-option claims only), Space stays inside the printable
-grammar pending decision 1 (non-US/non-ASCII excluded), the #498/FE26 reference
+explicit digit/Space decision were qualified in the companion design docs and
+then resolved by maintainer ruling B on 2026-12-25 (explicit digit/Space
+bindings allowed when configured; defaults F1/F2; no default/removed-option
+claim); Space and digits are inside the printable grammar as explicit tokens
+(non-US/non-ASCII excluded), the #498/FE26 reference
 is updated to branch tip `a3d2f40` with the descriptor-table reconciliation
 recorded as a coordinated implementation item, FE25 wording now says run-meta is
 produced by the live-stack producer and validated by the Python
@@ -1664,5 +1688,5 @@ schema/reader/proposal tools, the proposed status symbol
 `hunmin_ctx_candidate_data_status` is named consistently as proposed, and the
 exact `default_run_config()` (`candidate_select_keys: null`) vs
 producer-provided defaults (`"F1,F2,,,,,,"`) representations are pinned for
-fixtures. The four open maintainer decisions in §2.7 remain open with their
-recommendations.
+fixtures. Three open maintainer decisions (2–4) remain open in §2.7 with their
+recommendations; decision 1 is resolved as B.

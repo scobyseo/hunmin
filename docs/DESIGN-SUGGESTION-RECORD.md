@@ -3164,9 +3164,10 @@ removed from the current option vocabulary: new reports/meta/`--run-meta` use
 the exact current five-key set `candidate_shown_max`, `candidate_show_exact`,
 `candidate_min_margin_milli`, `candidate_select_keys`, `option_source`, where
 `candidate_select_keys` is the canonical eight-slot displayed-rank binding list
-(`F1,F2,,,,,,` default; grammar, explicit comma-safe validator and 103-char /
-104-byte cap in `docs/DESIGN-CANDIDATE-MODEL.md` §2.7) and no digit-selection
-option exists. The legacy exact six-key set (`candidate_shown_max`,
+(`F1,F2,,,,,,` default; grammar, explicit comma-safe validator, explicit
+digit/Space printable tokens allowed when configured under ruling B, e.g.
+`U+0031,U+0020,,,,,,`, and 103-char / 104-byte cap in
+`docs/DESIGN-CANDIDATE-MODEL.md` §2.7) and no digit-selection option exists. The legacy exact six-key set (`candidate_shown_max`,
 `candidate_show_exact`, `candidate_min_margin_milli`, `candidate_select_key`,
 `candidate_digit_select`, `option_source`) remains a defined
 readable/validated shape in current readers and validators for existing reports,
@@ -3188,7 +3189,8 @@ while a producer-provided defaults path writes `"F1,F2,,,,,,"`; partial run-meta
 omitting the key keeps `null`. Proposals handle both shapes,
 and the shared schema fixture/selfcheck covers current, legacy (including
 `candidate_digit_select` validation in every path), partial shapes and
-mixed-rejection cases. Requirement: `docs/SPEC-FRONTEND.md` §FE25.
+mixed-rejection cases, and explicit digit/Space tokens in current
+`candidate_select_keys` (ruling B, e.g. `U+0031,U+0020,,,,,,`). Requirement: `docs/SPEC-FRONTEND.md` §FE25.
 
 
 **Key-log join (net strokes/time, backspaces-saved proxy).** Reuse

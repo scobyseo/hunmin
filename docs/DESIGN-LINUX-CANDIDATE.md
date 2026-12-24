@@ -189,9 +189,12 @@ Classifier precedence (FE2, engine-owned; see `docs/DESIGN-CANDIDATE-MODEL.md` �
 - **`HUNMIN_KEY_CANDIDATE_SELECT`:** handler resolves the engine target (§2.7): a displayed rank binding
   chooses that shown rank/engine index, and the legacy cursor binding (if explicitly configured) chooses the
   highlighted index (default 0). Defaults are F1 for displayed rank 0 and F2 for rank 1, other ranks unbound;
-  `candidate_digit_select` is removed and no digit is claimed by default or through that removed
-  option; explicit digit/Space binding acceptance is open decision 1 in
-  `docs/DESIGN-CANDIDATE-MODEL.md` §2.7. On success deliver `out.commit`, settle
+  `candidate_digit_select` is removed and no digit or Space key is claimed by default
+  or through that removed option. Explicit digit and Space bindings are allowed when
+  the user configures them (ruling B, `docs/DESIGN-CANDIDATE-MODEL.md` §2.7) and are
+  validated/captured as printable key bindings; while the FE24 list is current, open
+  and the bound rank is displayed, an explicitly bound digit or Space selects that
+  candidate. On success deliver `out.commit`, settle
   `kept`, clear view; on `candidate_choose` returning 0 (stale) close/dismiss without committing and re-run
   the classifier for the same event with updated `candidates_open` (never bypass the classifier).
 - **`HUNMIN_KEY_CANDIDATE` on FE24:** Enter chooses highlighted; Escape closes/dismisses keeping typed
@@ -200,8 +203,10 @@ Classifier precedence (FE2, engine-owned; see `docs/DESIGN-CANDIDATE-MODEL.md` �
   Never auto-apply.
 - **Other keys:** language key with FE24 open settles `mode-switched` and closes before switching;
   chord/unmapped/boundary closes/settles before boundary flush; feed closes/settles with the exact order
-  in §4.2. Space remains the ordinary boundary and digits keep their normal layout/literal/boundary
-  meaning unless the maintainer's pending explicit digit/Space binding ruling (§2.7) changes it.
+  in §4.2. With no explicit digit/Space binding (the default), Space remains the ordinary
+  boundary and digits keep their normal layout/literal/boundary meaning; an explicitly
+  configured digit or Space binding is claimed only while the list is current/open and its
+  bound rank is displayed, otherwise it passes normally.
 - **Provisional options per layer:** `candidate_surface=0` (physical), `candidate_max=1`,
   `candidate_min_margin_milli=0`, `candidate_guard_dist0=1`, `candidate_guard_suppress_valid=0`,
   `candidate_edit_radius=1`, selection bindings per §2.7 (default F1/F2 for displayed ranks 0/1, other
@@ -543,7 +548,7 @@ ctest --test-dir build-462 -j12 \
    integration; shared behaviour has one home in `libhunmin` or `frontends/common`), and adapter code
    LOC is advisory. The earlier >=100 headroom plan in §2.1 is historical; structural invariants
    I1–I11 still apply.
-2. **#308 show/select policy:** trial default two candidates (not a ruling) with provisional relative-confidence display, margin 0, no auto-apply. Selection keys are amended by the 2026-12-25 #308 ruling and designed in `docs/DESIGN-CANDIDATE-MODEL.md` §2.7 (configurable `CandidateSelectKeys`, default F1/F2 for displayed ranks 0/1, additional ranks unbound, no digit stealing; legacy `candidate_select_key` cursor compatibility not exposed in UI). Final shown counts, thresholds and distance-0 hiding remain the maintainer's ruling; opening `Hint`/hint path stays open.
+2. **#308 show/select policy:** trial default two candidates (not a ruling) with provisional relative-confidence display, margin 0, no auto-apply. Selection keys are amended by the 2026-12-25 #308 ruling and designed in `docs/DESIGN-CANDIDATE-MODEL.md` §2.7 (configurable `CandidateSelectKeys`, default F1/F2 for displayed ranks 0/1, additional ranks unbound, no default digit/Space stealing; explicit digit/Space bindings allowed when configured per ruling B; legacy `candidate_select_key` cursor compatibility not exposed in UI). Final shown counts, thresholds and distance-0 hiding remain the maintainer's ruling; opening `Hint`/hint path stays open.
 3. **B11 licence/AI-Hub (AI Hub part resolved 2026-12-21):** the maintainer ruling
    (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1) permits derived candidate data to ship with source
    attribution and forbids redistributing raw originals; the derived artifact is committed under
