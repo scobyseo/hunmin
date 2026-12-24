@@ -574,9 +574,26 @@ ruling. Entries currently ruled:
 | Frontend | Option or feature | Exception | Reason |
 |---|---|---|---|
 | fcitx5 | language-key list (`FE17` fifth row) | no stored frontend row; the host owns the trigger list | `FE13`: the platform owns the language trigger; the frontend reads the configured language key for its labels and chords |
+| fcitx5 | Hanja/candidate key | no stored row; F9 is matched in the adapter for the Hanja window | host key mapping (fixed key); no configurable Hanja row is offered |
+| IBus | Hanja/candidate key | no stored row; `Hangul_Hanja`/`Control_R` are adapter-fixed trigger spellings | host key mapping (fixed keys); no configurable Hanja row is offered |
 | TSF | candidate-enable preference | no preference or settings row is added | `FE24` amendment (issue #482): with automatic switch ON, candidate display is active whenever data is prepared |
+| Android | candidate-enable preference | no preference row; candidate display follows candidate data/surface conditions | no candidate-enable preference exists in the Android hard-coded layer; not added under `FE24` amendment (issue #482) |
 | TSF | automatic switch under interim delivery | the row names the support condition instead of the running host's state | `docs/DESIGN-FRONTEND.md#§2.1` ruling (issue #215): interim delivery cannot carry the switch |
 | TSF | suggestion record in a build without `HUNMIN_SUGGESTION_RECORD` | the build omits the record capability, so no runtime opt-in or reset row is offered | build-capability exception; `FE25` record exists only in flag-ON builds |
+| Android | suggestion record in the default build | the flag-gated record rows are absent | build-capability exception; Android gates via Gradle property `hunminSuggestionRecord` or environment `HUNMIN_SUGGESTION_RECORD`, default OFF |
+| fcitx5 | suggestion record in a build without `HUNMIN_SUGGESTION_RECORD` | the build omits the record capability; `SuggestionRecord`/`SuggestionReset` rows must be omitted or unavailable with the build reason, never active-looking inert rows | build-capability exception; the build capability is the fcitx5 CMake option `HUNMIN_SUGGESTION_RECORD` (default OFF) |
+| IBus | suggestion record in a build without `HUNMIN_SUGGESTION_RECORD` | the window hides the record/reset rows (existing `#ifdef`); schema keys remain internal with no offered row | build-capability exception; IBus CMake option `HUNMIN_SUGGESTION_RECORD` (default OFF) |
 | Android | soft-keypad layout and physical candidate surface | the soft keypad uses its fixed `dubeolsik`/`us-qwerty` pair independent of the hardware layout rows; the physical-keyboard candidate surface is out of scope | `KP17`; `FE24` amendment (issue #482) |
-| Android | suggestion record in the default build | the flag-gated record rows are absent | build-capability exception; `FE25` record exists only in flag-ON builds |
-| All | editor input hints and keycap hints | not user preferences: editor hints map to the shared bypass policy; keycap hints are layout-data presentation | `HINT-engine-role`, `TSF19`, `KP13`, `KP16`: mandatory shared policy and layout-data presentation, not user preferences |
+| All | person-owned user dictionary reset | no in-app reset control or action; the documented manual removal/emptying of the platform user-words file is the separate reset path | `FE25` separate reset; ruled `#482` design (`docs/DESIGN-AUTOSWITCH-CANDIDATES.md#§2.4`) defers per-frontend reset controls and leaves the file read-only to the engine |
+| All | candidate selection-key options (`candidate_select_key`, `candidate_select_shift`, `candidate_digit_select` fate) | option set and defaults wait for issue #308; no unruled row/default is fabricated | `FE26` pointer to issue #308's selection-key ruling |
+
+The table covers shared/engine options that a frontend does not offer; host-only
+`— (not offered)` presentation rows are exempt and need no entry. Build-capability
+entries rely on the corrective `FE26` wording confirmation recorded in
+`docs/DESIGN-FRONTEND-CONFIG.md#§10` item 4.
+
+Existing policy that is not an `FE26` exception: editor input hints map to the
+shared bypass policy (`HINT-engine-role`, `TSF19`) and keycap hints are
+layout-data presentation (`KP13`, `KP16`). Whether issue #498 intended a new
+user-configurable hint display is an open scope question in
+`docs/DESIGN-FRONTEND-CONFIG.md#§10` item 3, not a ruled exception in this table.

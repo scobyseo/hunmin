@@ -1,7 +1,7 @@
 # DESIGN-FRONTEND-CONFIG — complete, dependency-aware frontend configuration (issue #498)
 
-Status: **design revision 2, 2026-12-25, issue #498 (validation revisions
-applied).** This record designs the configuration surface required by
+Status: **design revision 3, 2026-12-25, issue #498 (second validation
+revisions applied).** This record designs the configuration surface required by
 `docs/SPEC-FRONTEND.md#§FE26` (`FE26`, approved 2026-12-25; `FE17` remains the
 five-row minimum). No runtime code, frontend implementation, data, ABI or test
 is changed in this worktree.
@@ -65,7 +65,9 @@ shared-candidate amendment that sets TSF/Android surface scope.
   frontend already applies (including provisional trial values), and dependency
   enforcement is the only runtime behaviour change.
 - No new frontend feature is added. A feature that exists on one frontend and
-  not another stays a recorded host exception, not a new implementation.
+  not another stays a recorded host exception, not a new implementation. In
+  particular, person-owned user-dictionary reset is the documented manual file
+  removal under the ruled `#482` design; no in-app reset action is added here.
 - Prompt sheets, forced input for validation, issue closure, merging or any
   maintainer ruling are outside this task. Open policy items are listed in
   `§10` and are not silently resolved.
@@ -95,7 +97,12 @@ specific facts to encode:
   effective state; it must not rely on a refusal boolean the setter does not
   return.
 - **TSF suggestion record runtime switch.** `HUNMIN_SUGGESTION_RECORD` is the
-  build-time option that compiles the writer. Runtime enablement is the shared
+  build-time option that compiles the writer (frontend CMake options in
+  fcitx5/IBus/TSF; Android's Gradle gate is the `hunminSuggestionRecord`
+  project property or `HUNMIN_SUGGESTION_RECORD` environment value, default
+  OFF, which also drives the native `HUNMIN_SUGGESTION_RECORD` define). All
+  four frontends therefore have a record build capability; default-build row
+  treatment is specified per frontend below. Runtime enablement is the shared
   hook's `hunmin_suggestion_frontend_effective`: `HUNMIN_SUGGESTION_ENABLED`
   non-empty `0` forces OFF, any other non-empty value forces ON, and
   unset/empty uses the stored opt-in. TSF calls
@@ -103,13 +110,36 @@ specific facts to encode:
   `hunmin_suggestion_frontend_set_opt_in`, so with the build ON and the
   environment unset the stored opt-in is never enabled. TSF tests set
   `HUNMIN_SUGGESTION_ENABLED=1`. Stored opt-in and reset must be added, and the
-  env override must be reported by read-back as masking the stored value.
+  env override must be reported by read-back as masking the stored value. In
+  default builds fcitx5 exposes `SuggestionRecord`/`SuggestionReset` rows whose
+  adapter calls are stubs (inert rows), while IBus hides its record rows in
+  the window under `#ifdef`; both need the default-build treatment in `§6.2`/
+  `§6.3` and the exception table.
 - **Person-owned user dictionary.** The tree has read-only load paths only
   (`hunmin_tsf_user_dict_path`, `hunmin_candidate_frontend_user_dict_path`,
-  Android `filesDir/user-words.txt`); no frontend has a reset action today,
-  although `FE25` requires the user dictionary to have its own reset separate
-  from the suggestion-record reset. This is an implementation gap to add, not
-  an existing feature to test.
+  Android `filesDir/user-words.txt`), and no in-app reset control. The ruled
+  `#482` design (`docs/DESIGN-AUTOSWITCH-CANDIDATES.md#§2.4`) explicitly states
+  the reset/delete path is the person removing/emptying the documented platform
+  file (Linux `$XDG_CONFIG_HOME/hunmin/user-words.txt` or the
+  `HUNMIN_USER_DICT` override; TSF `%APPDATA%\hunmin\user-words.txt`; Android
+  app-private `filesDir/user-words.txt`), with user-visible add/edit/learn UI,
+  writer and per-frontend reset controls deferred and not claimed. That manual
+  path is the separate user-dictionary reset `FE25` distinguishes from the
+  suggestion-record reset; adding an in-app action here would contradict the
+  ruled design and needs a separate maintainer decision if later requested.
+- **Shared candidate frontend application.** `frontends/common/candidate`
+  (`apply_options` in `candidate_frontend.c`) currently hard-codes
+  `candidate_show_exact=0`, guard/radius defaults, selection defaults and
+  derives `candidate_max = max(5, shown_max)` clamped 8. `hunmin_candidate_frontend_configure`
+  / `apply_config` accept only enabled/max/min_margin/suggestion_record, and
+  fcitx5 `applyCandidateConfig` and IBus `hunmin_state_set_candidate_options`
+  pass only those fields. Exposing the new rows without extending this shared
+  frontend would overwrite them at every prepare/refresh; `§5` and `§6.2`/
+  `§6.3` plan the shared change once under `FE11`.
+- **Android write persistence.** `SharedPreferences.Editor.apply()` is
+  asynchronous and has no failure callback or return value; `commit()` returns
+  a boolean, or the adapter can verify by re-reading the store. `store_failed`
+  is observable on Android only through `commit()` or read-back verification.
 - **Candidate display/guard options exist in the engine today.** `hm_cand_set_option`
   / `hm_cand_get_option` define `candidate_shown_max` (1..8, default 2 trial),
   `candidate_show_exact` (0/1, default 0), `candidate_max` (1..16, default 5),
@@ -197,14 +227,14 @@ they are not mistaken for gaps:
 |---|---|---|---|
 | `HUNMIN_DATA_PATH` | engine data search path (else build default; `SPEC-SCHEMA`) | load/portable/test seam | not an option; data availability is evaluated from the loaded context |
 | `HUNMIN_DATA_DIR` | TSF context/settings data-directory override, first candidate in TSF's data search | load/test seam | not an option; data availability status explains missing layouts/candidate data |
-| `HUNMIN_USER_DICT` | Linux/TSF person-dictionary path override (Android uses app-private path only) | test/portable path seam | not an option; path resolution for the separate user-dictionary reset action; active override reported |
+| `HUNMIN_USER_DICT` | Linux/TSF person-dictionary path override (Android uses app-private path only) | test/portable path seam | not an option; documents the manual file path used as the separate user-dictionary reset per #482; active override reported |
 | `HUNMIN_IBUS_LAYOUT` | IBus engine-start override of stored Hangul layout (D3 test/real-use seam) | runtime override (test seam) | not an option; read-back snapshot reports override active and resolved layout so the window does not show a stale stored value as active |
 | `HUNMIN_IBUS_AUTOSWITCH` | IBus engine-start override forcing automatic switch ON | runtime override (test/real-use seam) | not an option; read-back reports effective ON/override active |
 | `HUNMIN_TSF_INTERIM` | TSF debug/probe escape hatch forcing interim delivery (`1`/`on`/`true`) | debug/probe delivery override | not an option; delivery condition reported with the automatic-switch row; never claims the switch is honoured under interim |
 | `HUNMIN_TSF_CANDIDATE_LAT` | TSF `=1` latency logging/probe enable | measurement-only | not an option; no settings surface |
 | `HUNMIN_SUGGESTION_ENABLED` | shared suggestion hook (TSF/fcitx5/IBus): non-empty `0` forces OFF, other non-empty forces ON, unset/empty uses stored opt-in | runtime override / test feature flag | stored opt-in row added where missing; read-back reports effective vs stored and the active override; UI never presents masked store as active |
 | `HUNMIN_SUGGESTION_INGEST` | shared hook `=0` leaves engine sink unbound while writer stays ON (evaluation arm) | evaluation-only | not an option; evaluation metadata only |
-| `HUNMIN_SUGGESTION_RECORD` | CMake compile-time option (`ON/OFF`, default OFF; TSF and Android record build capability) | build capability | build-absent capability is recorded in the `FE26` exception table; when built, stored opt-in/reset rows are offered |
+| `HUNMIN_SUGGESTION_RECORD` | build capability: fcitx5/IBus/TSF CMake option `HUNMIN_SUGGESTION_RECORD` (default OFF); Android Gradle property `hunminSuggestionRecord` or environment `HUNMIN_SUGGESTION_RECORD` (default OFF; passed to native build as the same CMake define) | build capability | build-absent capability is recorded in the `FE26` exception table; default-build treatment makes currently inert rows unavailable/omitted with the build reason per frontend (§6.2 fcitx5 inert-row removal, §6.3 IBus hidden rows, §6.1 TSF, §6.4 Android); when built, stored opt-in/reset rows are offered |
 | `HUNMIN_TSF_CANDIDATE_*` (`DISPLAY_MAX`, `MIN_MARGIN_MILLI`, `SELECT_KEY`, `SELECT_SHIFT`, `GUARD_SUPPRESS_VALID`, `HIDE_EXACT`) | TSF per-layer measurement overrides (old phase trial) | runtime override / test seam | stored rows added (`§6.1`); precedence becomes `TSF12` environment → registry → default; read-back reports an active override rather than presenting the store as active |
 | `HUNMIN_TSF_HANGUL_LAYOUT`, `..._LATIN_LAYOUT`, `..._TOGGLE_KEYS`, `..._HANJA_KEY`, `..._COMMIT_UNIT`, `..._AUTOSWITCH`, `..._SPECIAL_MODS` | TSF tier-F1/config test overrides (`TSF12`) | test seam (runtime override) | remain; read-back reports active overrides |
 | `HUNMIN_TSF_SETTINGS_EXE` | launcher path override for the settings exe / test stand-in | install/test seam | not an option |
@@ -228,11 +258,11 @@ Store: `frontends/tsf/src/config.h` / `config.cpp`, read order environment →
 | Candidate displayed rows | only `HUNMIN_TSF_CANDIDATE_DISPLAY_MAX`, default 2 (provisional) | engine candidate model + shared display mapping | no | no | environment-only; expose as `candidate_shown_max` 1..8 default 2 |
 | Candidate exact-entry visibility | only `HUNMIN_TSF_CANDIDATE_HIDE_EXACT`, default 1 (maps to `candidate_show_exact` 0) | engine candidate model | no | no | environment-only; expose `candidate_show_exact` 0/1 default 0 (inverse of hide) |
 | Candidate minimum margin | only `HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI`, default 0 | engine candidate model | no | no | environment-only; expose `candidate_min_margin_milli` >=0 (env range 0..2000000000) |
-| Candidate list cap | derived `maxN = displayMax > 5 ? displayMax : 5` capped 8 | engine candidate model | no | no | expose `candidate_max` 1..16 default 5, decoupled from displayed cap |
+| Candidate list cap | derived `maxN = displayMax > 5 ? displayMax : 5` capped 8 | engine candidate model | no | no | expose `candidate_max` 1..16; when the stored row is absent derive legacy `min(16, max(5, candidate_shown_max))` so shown max > 5 and stored 8 keep the current list cap |
 | Candidate guards/radius | `candidate_guard_dist0=1`, `candidate_guard_suppress_valid` env default 0, `candidate_edit_radius=1` | engine candidate model | no | no | expose guard options (0/1) and edit radius; env override remains test seam |
 | Candidate selection key/shift/digit | `HUNMIN_TSF_CANDIDATE_SELECT_KEY`/`_SHIFT` env default 0/0; `candidate_digit_select=1` in layer options | engine candidate model, #308 policy | no | no | #308 integration contract; no defaults decided here |
 | Suggestion record opt-in / reset | build-time `HUNMIN_SUGGESTION_RECORD`; runtime only `HUNMIN_SUGGESTION_ENABLED` env; no TSF stored opt-in/reset | shared FE25 record state | no | no | add stored `SuggestionRecord` opt-in + reset action on both surfaces; report env override; runtime opt-in is required by `FE25`/`FE26`, not an open policy question |
-| Person user dictionary | path `HUNMIN_USER_DICT` or `%APPDATA%\hunmin\user-words.txt` | person-owned data (`FE25`), read-only load | no | no | not a settings value row; separate reset action required by `FE25` and planned here; currently absent in tree (gap) |
+| Person user dictionary | path `HUNMIN_USER_DICT` or `%APPDATA%\hunmin\user-words.txt` | person-owned data (`FE25`), read-only load | no | no | not a settings value row or action; reset is manual file removal per #482 (`docs/DESIGN-AUTOSWITCH-CANDIDATES.md#§2.4`), no in-app reset control (recorded `FE26` exception/deferral); existing read-only load only |
 
 Additional TSF constraints already ruled and to preserve: the interim delivery
 cannot carry the automatic switch (`docs/DESIGN-FRONTEND.md#§2.1`), so the
@@ -251,6 +281,7 @@ Store: `frontends/fcitx5/src/config.h`, rendered by fcitx5-configtool.
 | `HangulLayout` | `sin3-p2` | shared/engine | list from engine; stale/unsupported handling alongside engine |
 | `LatinLayout` | `us-qwerty` | shared/engine | same |
 | **(language-key list)** | no row; host global trigger | platform (`FE13`) | recorded `FE17`/`FE26` exception: fcitx5 owns no language-key row; configured trigger key is read by the host for labels/chords |
+| **(Hanja/candidate key)** | no stored row; F9 is matched in the adapter for the Hanja window | host key mapping + engine candidate open | recorded `FE26` exception: no list row; fixed host key |
 | `CommitBehavior` | `word` | engine preference | `syllable` masks automatic switch off (`#207`) — dependent rows disabled/normalised |
 | `AutoSwitch` | `false` | engine `ReqMode13` | annotation shows engine chord and data status; dependency with commit unit and data status; no per-row reset control |
 | `AutoSwitchMod` | empty = engine default | shared special-chord table | unavailable when automatic switch unavailable (data or syllable commit); relies on fcitx global trigger key (`FE13`) |
@@ -258,9 +289,9 @@ Store: `frontends/fcitx5/src/config.h`, rendered by fcitx5-configtool.
 | `CandidateEnabled` | `true` | host feature + engine/shared candidate frontend | keep existing preference; unavailable/off-with-reason when candidate data absent |
 | `CandidateMax` | `2` (provisional) | shared candidate config | **legacy shown cap** (1..8, maps to canonical `candidate_shown_max`); not engine `candidate_max` |
 | `CandidateMinMarginMilli` | `0` | engine candidate model | depends on candidate feature; expose engine value and restore default |
-| `SuggestionRecord` | `false` | shared FE25 record | depends on candidate feature/record support; show/storage rows for effective vs stored with env override |
-| `SuggestionReset` | `false`, one-shot | shared FE25 record action | action row, not a persisted preference; self-clears/saves today; retain as reset action |
-| — | — | — | Missing: separate engine list cap (`candidate_max`), `candidate_show_exact`, guards/edit radius, candidate selection key/shift (#308), overall reset action, user-dictionary reset action, `VOICE` unavailable state |
+| `SuggestionRecord` | `false` | shared FE25 record | depends on candidate feature/record build; currently defined even in default build and calls stubs (inert row) — default build must omit/disable with build reason or record build-capability exception |
+| `SuggestionReset` | `false`, one-shot | shared FE25 record action | action row, not a persisted preference; same default-build inert-row treatment as `SuggestionRecord` |
+| — | — | — | Missing: separate engine list cap (`candidate_max`), `candidate_show_exact`, guards/edit radius, candidate selection key/shift (#308), overall reset action, `VOICE` unavailable state. No user-dictionary reset row is missing: #482 rules manual file removal, not an in-app action. |
 
 ### 2.5 IBus — GSettings rows and gaps
 
@@ -272,6 +303,7 @@ applied by `frontends/ibus/store/store.c`; Gtk window in
 |---|---|---|---|
 | `hangul-layout` | `sin3-p2` | shared/engine | stale id falls back with reason; expose resolved/read-back state in window |
 | `latin-layout` | `us-qwerty` | shared/engine | same |
+| **(Hanja/candidate key)** | no stored row; `Hangul_Hanja` and `Control_R` trigger spellings are adapter-fixed | host key mapping + engine candidate open | recorded `FE26` exception: no list row; fixed host keys per the Hanja open implementation |
 | `commit-unit` | `word` | engine preference | dependency with `autoswitch` and automatic-switch modifier |
 | `autoswitch` | `false` | engine `ReqMode13` | window already disables with data-status sentence; sync from engine exists; syllable masking must show effective 0 with policy reason |
 | `auto-switch-mod` | empty | shared special-chord table | disable with same reason when automatic switch unavailable (data or syllable commit) or language key list has no usable key |
@@ -280,10 +312,10 @@ applied by `frontends/ibus/store/store.c`; Gtk window in
 | `candidate-enabled` | `true` | host feature + shared candidate frontend | keep existing preference; disable/off with reason when candidate data unavailable |
 | `candidate-max` | `2` (provisional) | shared candidate config | **legacy shown cap**, schema range 1..8 maps to canonical `candidate_shown_max`; not engine `candidate_max` |
 | `candidate-min-margin-milli` | `0` | engine candidate model | depends on candidate feature; schema range 0..1000000000 |
-| `suggestion-record` | `false` | shared FE25 record | depends on candidate feature and build capability; live nonce ordering exists |
-| `suggestion-reset-nonce` | `0` | shared FE25 action | action nonce; reset availability |
+| `suggestion-record` | `false` | shared FE25 record | depends on candidate feature and build capability; live nonce ordering exists; window rows are hidden under `#ifdef HUNMIN_SUGGESTION_RECORD` in default builds (record build-capability exception) |
+| `suggestion-reset-nonce` | `0` | shared FE25 action | action nonce; reset availability; same default-build hidden treatment |
 | `managed-triggers` | empty | internal bookkeeping | not user row |
-| — | — | — | Missing: separate engine list cap, `candidate-show-exact`, guard/edit-radius options, candidate selection keys (#308), reset controls for other rows, unavailable-state enforcement beyond autoswitch, user-dictionary reset action, `VOICE` unavailable state |
+| — | — | — | Missing: separate engine list cap, `candidate-show-exact`, guard/edit-radius options, candidate selection keys (#308), reset controls for other rows, unavailable-state enforcement beyond autoswitch, `VOICE` unavailable state. No user-dictionary reset row is missing: #482 rules manual file removal. |
 
 ### 2.6 Android — preferences, surfaces and gaps
 
@@ -305,10 +337,10 @@ option. Surfaces: `OverlayActivity` (in-keyboard dialog) and `SettingsActivity`
 | Keypad long-press timeout | `long_press_timeout_ms`, `200`; choices 100..500 ms | host keypad gesture | yes (keypad section + top-level badge) | **no** | host-owned; availability = soft-keypad feature; reset |
 | Key bindings | `hunmin_keys` values for `HangulEng`, `Voice`, `AutoToggle`, `Hanja`; default platform alternates / EISU / empty | host binding, engine classifier | yes (key-binding section, capture) | **no** | conflict warning only (defined precedence, not an impossible combination); reset to defaults |
 | Special-function modifiers | `special_mods`, `v1:<fn>:<mods>;...`, empty = engine defaults; functions AUTOSWITCH, VOICE | shared special-chord table, host applies | yes | **no** | dependency on host capability (VOICE recognizer, AUTOSWITCH data and word commit) and language key; permission is prompt-on-use, not unavailability; reset |
-| Suggestion record opt-in / reset | `suggestion_record_enabled`, `false`; reset action | shared FE25 record | flag-gated yes | **no** | rows exist only in flag-ON builds; dependency on candidate feature and record build; offline vs connected; reset controls on both surfaces |
+| Suggestion record opt-in / reset | `suggestion_record_enabled`, `false`; reset action | shared FE25 record | flag-gated yes | **no** | rows compiled only when Gradle property/env `hunminSuggestionRecord`/`HUNMIN_SUGGESTION_RECORD` is ON (default OFF); build-capability exception when absent; dependency on candidate feature and record build; offline vs connected; reset controls on both surfaces |
 | Candidate presentation: shown/exact/max/margin/guards/radius | hard-coded on layer: surface 1, shown max 2, show exact 0, candidate max 5, margin 0, guard dist0 1, guard suppress valid 0, edit radius 1, trial digits off for on-screen | engine/shared candidate model | **no** | **no** | not user-settable; expose display/guard/margin/list-cap rows (no candidate-enable preference on Android); depend on candidate surface/data; #308 policy/defaults apply only to selection-key/shift/digit group |
 | Candidate selection keys | layer options `candidate_select_key` 0, `_shift` 0, `candidate_digit_select` 0 for on-screen trial | engine candidate model, #308 | **no** | **no** | integration contract; on-screen tap selection stays; physical candidate surface out of scope per #482 |
-| Person user dictionary | no stored value; `filesDir/user-words.txt` read-only | person-owned data (`FE25`) | no | no | separate user-dictionary reset action required by `FE25`, missing today; add to both surfaces (or recorded exception if frontend cannot write/delete) |
+| Person user dictionary | no stored value; `filesDir/user-words.txt` read-only | person-owned data (`FE25`) | no | no | not a settings value or action; reset is manual removal of the app-private file per #482 (`docs/DESIGN-AUTOSWITCH-CANDIDATES.md#§2.4`), no in-app reset action (recorded `FE26` exception/deferral); existing read-only load only |
 | Editor input hints (`inputType`) | none | shared policy + host mapping (`HINT-engine-role`) | read-only state, not a row | none | not a user option; secure/numeric behavior is requirement, not preference |
 | Keycap corner hints/sublabels | drawn from layout data (`KP13`, `KP16`) | host presentation + layout data | not a row | none | data-derived; no separate user option in this design |
 
@@ -358,9 +390,12 @@ adapter's store default agree. This preserves
 second default home.
 
 Actions are modeled beside values but not persisted as preferences:
-suggestion-record reset, user-dictionary reset, restoring an option's default,
-and restoring all options in a section. An action has no stored "on" state
-after it completes.
+suggestion-record reset, restoring an option's default, and restoring all
+options in a section. An action has no stored "on" state after it completes.
+The person-owned user dictionary is not an action or option here: under the
+ruled `#482` design its separate reset is manual removal/emptying of the
+documented platform file, and per-frontend in-app reset controls remain
+deferred (recorded in the `FE26` exception table).
 
 ### 3.2 Categories and canonical option IDs
 
@@ -374,8 +409,10 @@ One category list is shared by every surface, mapped to host labels:
 4. **Special functions** — automatic-switch modifier, voice-input modifier,
    and any future engine special function, sourced from the engine's
    `hunmin_special_function` vocabulary.
-5. **Suggestion record / user dictionary** — record opt-in, record reset,
-   user-dictionary reset.
+5. **Suggestion record / user dictionary** — record opt-in and record reset;
+   the person-owned user dictionary is not an option here (the documented
+   platform file and its manual removal are the separate reset path per
+   `#482`).
 6. **Keypad / presentation (host-owned)** — Android keypad erase unit, edge
    margin, long-press timeout, toolbar style; TSF host-only items.
 7. **Input hints / presentation** — only if a host genuinely offers a user
@@ -391,8 +428,8 @@ shared model and tests use; a legacy key name never defines a second option):
 | Input | `commit_unit` | `CommitBehavior` | `commit-unit` | `CommitUnit` | `commit_behavior` |
 | Input | `autoswitch` | `AutoSwitch` | `autoswitch` | `Autoswitch` | `autoswitch` |
 | Input | `language_keys` | not a row (`FE13` exception) | `switch-keys` | `HangulEngKeys` | `hunmin_keys` binding `hangul_eng` |
-| Input | `hanja_key` | host fixed/not a row | host fixed/not a row | `HanjaKey` | `hunmin_keys` binding `hanja` |
-| Candidate | `candidate_enabled` | `CandidateEnabled` | `candidate-enabled` | not a row (`FE24` #482 exception) | not a row (no preference) |
+| Input | `hanja_key` | not a row; fixed F9 (`FE26` exception) | not a row; fixed `Hangul_Hanja`/`Control_R` (`FE26` exception) | `HanjaKey` | `hunmin_keys` binding `hanja` |
+| Candidate | `candidate_enabled` | `CandidateEnabled` | `candidate-enabled` | not a row (`FE26` exception; `FE24` #482) | not a row; no preference (`FE26` exception) |
 | Candidate | `candidate_shown_max` | `CandidateMax` (legacy key, shown cap) | `candidate-max` (legacy key, shown cap) | `CandidateShownMax` (new) | `candidate_shown_max` (new) |
 | Candidate | `candidate_max` | `CandidateListMax` (new) | `candidate-list-max` (new) | `CandidateListMax` (new) | `candidate_max` (new) |
 | Candidate | `candidate_show_exact` | `CandidateShowExact` (new) | `candidate-show-exact` (new) | `CandidateShowExact` (new) | `candidate_show_exact` (new) |
@@ -407,19 +444,24 @@ shared model and tests use; a legacy key name never defines a second option):
 | Special | `special_voice_mod` | `VoiceMod` | `voice-mod` | `SpecialMods` entry `VOICE` | `special_mods` entry `VOICE` |
 | Suggestion | `suggestion_record_enabled` | `SuggestionRecord` | `suggestion-record` | `SuggestionRecord` (new) | `suggestion_record_enabled` |
 | Suggestion | `suggestion_record_reset` (action) | `SuggestionReset` one-shot | `suggestion-reset-nonce` | new reset action | reset action |
-| Suggestion | `user_dictionary_reset` (action) | new action | new action | new action | new action (app-private file) |
-| Host UI | `toolbar_style` | — | — | — | `input_view_style` |
-| Host UI | `keypad_delete_unit` | — | — | — | `swipe_left_delete` |
-| Host UI | `keypad_edge_margin` | — | — | — | `keypad_edge_margin` |
-| Host UI | `keypad_long_press_timeout` | — | — | — | `long_press_timeout_ms` |
-| Host UI | `key_binding_hangul_eng` | — | — | `HangulEngKeys` | `hunmin_keys` `hangul_eng` |
-| Host UI | `key_binding_voice` | — | — | — | `hunmin_keys` `voice` |
-| Host UI | `key_binding_auto_toggle` | — | — | — | `hunmin_keys` `auto_toggle` |
-| Host UI | `key_binding_hanja` | — | — | `HanjaKey` | `hunmin_keys` `hanja` |
+| Host UI | `toolbar_style` | — (not offered) | — (not offered) | — (not offered) | `input_view_style` |
+| Host UI | `keypad_delete_unit` | — (not offered) | — (not offered) | — (not offered) | `swipe_left_delete` |
+| Host UI | `keypad_edge_margin` | — (not offered) | — (not offered) | — (not offered) | `keypad_edge_margin` |
+| Host UI | `keypad_long_press_timeout` | — (not offered) | — (not offered) | — (not offered) | `long_press_timeout_ms` |
+| Host UI | `key_binding_hangul_eng` | — (not offered) | — (not offered) | `HangulEngKeys` | `hunmin_keys` `hangul_eng` |
+| Host UI | `key_binding_voice` | — (not offered) | — (not offered) | — (not offered) | `hunmin_keys` `voice` |
+| Host UI | `key_binding_auto_toggle` | — (not offered) | — (not offered) | — (not offered) | `hunmin_keys` `auto_toggle` |
+| Host UI | `key_binding_hanja` | — (not offered) | — (not offered) | `HanjaKey` | `hunmin_keys` `hanja` |
 
-Where a frontend has no row for a canonical ID, the exception is the one
-recorded in the `FE26` exception table or an open decision in `§10`; no
-frontend invents a second canonical id for the same value.
+Where a frontend has no row for a **shared or engine canonical ID**, the
+exception is the one recorded in the `FE26` exception table or an open
+decision in `§10`; no frontend invents a second canonical id for the same
+value. Host UI rows marked `— (not offered)` are host-only presentation
+options that frontend does not offer (for example Android keypad geometry is
+not a TSF or fcitx5 surface); they are exempt from the missing-row rule and
+need no exception entry. The person-owned user dictionary is deliberately not
+in this table: it is person-owned data with a manual file reset, not a
+configuration option.
 
 ### 3.3 Persistence, live apply, read-back, reset
 
@@ -435,10 +477,14 @@ storage/apply callback:
 3. **Write** the requested value to the host store only when the shared model
    permits it as a valid request. A store write is not complete until the
    adapter confirms it succeeded. If storage fails (`hunmin_tsf_config_save`
-   returns false, GSettings/SharedPreferences write fails or its asynchronous
-   commit reports failure), the status is `store_failed`; the previous
-   persisted/effective value stays visible, the failure is reported, and no
-   new value is presented as stored or active.
+   returns false; GSettings write reports failure; Android `SharedPreferences.Editor.commit()`
+   returns false or a follow-up read-back does not match the requested value —
+   note `apply()` is asynchronous with no failure signal, so Android must use
+   `commit()` or read-back verification for `store_failed`), the status is
+   `store_failed`; the previous persisted/effective value stays visible, the
+   failure is reported, and no new value is presented as stored or active. If
+   `commit()` is avoided on the UI thread, the read-back verification path
+   defines `store_failed` instead.
 4. **Apply** to the live owner (engine option write, layer rebuild, or host
    widget update). Live apply must not silently break an in-flight word;
    existing delivery rules stay with their owners (`FE5`, `FE23`, engine layer
@@ -452,12 +498,14 @@ storage/apply callback:
    the store cannot claim an impossible ON; the UI shows the effective value
    and reason. A refused, clamped or failed write is reported as such.
 6. **Reset** writes the adapter's store default through the same
-   evaluate/write/apply/read-back sequence. Resetting an action (suggestion
-   record, user dictionary) invokes the action owner and never writes a fake
-   persisted value. Where the host presentation has no per-row reset control,
-   one explicit reset action for the section performs the same step; every
-   value row has a reachable reset path on every surface (per-row or section
-   action). Resets are user actions, never automatic.
+   evaluate/write/apply/read-back sequence. Resetting the suggestion-record
+   action invokes the record owner and never writes a fake persisted value.
+   Where the host presentation has no per-row reset control, one explicit
+   reset action for the section performs the same step; every value row has a
+   reachable reset path on every surface (per-row or section action). Resets
+   are user actions, never automatic. Person-owned user-dictionary reset is
+   not a UI action: it is manual file removal at the documented path per
+   `#482`.
 
 Read-back states are part of the model: `effective`, `stored`, `override`
 (environment or debug seam active), `status` (`ready`, `unavailable` with
@@ -481,7 +529,7 @@ Values marked provisional are the current trial values, not rulings.
 | `hanja_key` | TSF `v1:<vk>:<mods>`, default `v1:25:0`; Android key binding default EISU with platform alternates; where no row exists, host policy |
 | `candidate_enabled` | 0/1; default 1; fcitx5 and IBus only |
 | `candidate_shown_max` | 1..8; default 2 (provisional); existing fcitx5 `CandidateMax`/IBus `candidate-max` are 1..8 and map here; shared frontend clamps `max_rows` 1..8 |
-| `candidate_max` | engine 1..16 default 5; shared candidate frontend's legacy derived value is `max(5, shown_max)` clamped 8; exposing list cap separates it from the shown cap (frontend row range 1..16; legacy max-row input remains 1..8) |
+| `candidate_max` | engine 1..16 default 5 when explicitly stored or unconstrained; **when the row is absent the effective list cap is the legacy derivation `min(16, max(5, candidate_shown_max))`** (so legacy shown cap 8 yields list cap 8, preserving current fcitx5/IBus `CandidateMax`/`candidate-max`=8 and TSF `displayMax`>5 behaviour); once the user sets the row, its stored 1..16 value is used; legacy max-row input remains 1..8 |
 | `candidate_show_exact` | 0/1; default 0 (exact typed entry hidden) |
 | `candidate_min_margin_milli` | engine accepts int >= 0; default 0; host storage bounds: fcitx5 int option, IBus schema 0..1000000000, TSF env 0..2000000000 (new stored row uses captured host bound), Android new row uses 0..2000000000; negative is invalid |
 | `candidate_guard_dist0` | 0/1; default 1 |
@@ -492,9 +540,8 @@ Values marked provisional are the current trial values, not rulings.
 | `candidate_digit_select` | #308: engine 0/1 (engine default 1; Android on-screen trial sets 0); replacement/default policy #308 |
 | `special_autoswitch_mod` | empty = engine default (`Ctrl`), `ctrl`/`alt`/`shift`/`ctrl+alt`/`super`; requires word commit and autoswitch data ready |
 | `special_voice_mod` | same modifier domain; requires host VOICE capability (not merely permission grant on Android) |
-| `suggestion_record_enabled` | 0/1; default 0; effective follows `HUNMIN_SUGGESTION_ENABLED` override when set; requires record build capability and candidate feature |
+| `suggestion_record_enabled` | 0/1; default 0; effective follows `HUNMIN_SUGGESTION_ENABLED` override when set; requires record build capability and candidate feature; build-absent rows omitted/disabled with reason per frontend |
 | `suggestion_record_reset` | action; no persisted on-state; available when record capability built |
-| `user_dictionary_reset` | action; no persisted on-state; available when dictionary path resolvable and host can delete/clear it; separate from record reset |
 | `toolbar_style` | `one_line` / `two_line`; default `one_line` |
 | `keypad_delete_unit` | `key` / `syllable` / `word` / `all`; default `key` |
 | `keypad_edge_margin` | 0, 1, 2, 3, 5, 8 percent; default 2 |
@@ -521,7 +568,7 @@ evaluator takes:
   (`hunmin_special_host.supports` / engine special peek), build capabilities
   (suggestion record compiled, voice recognizer present), effective env/debug
   overrides, and host availability (connected IME, soft-keypad feature
-  present, path writability);
+  present);
 - the current **stored/effective values** of the options the rule references.
 
 An adapter never hand-codes a dependency predicate in a surface. It supplies
@@ -551,7 +598,6 @@ rather than code branches.
 | Candidate selection key/shift/digit (#308) | candidate feature available; selection-key surface exists; engine classifier accepts and conflict rules permit (unless engine precedence explicitly allows); **option set/defaults defined by #308** | candidate feature off/absent; tap-only/out-of-scope surface; key collides with language/Hanja/higher-precedence action or reserved key; undefined until #308 defines it | prerequisites; tap-only/out-of-scope; conflict owner; waiting for #308 definition (design-record exception, not a guessed control) |
 | Suggestion record opt-in | record capability built; candidate feature available; stored opt-in exists; effective override check | build flag absent; candidate feature unavailable/off; env `HUNMIN_SUGGESTION_ENABLED` forces OFF/ON → effective state reported and stored value shown as masked, never active when env masks it | not built in / candidate unavailable / env override active / no producer |
 | Suggestion record reset | record capability built | build flag absent | not built in |
-| User dictionary reset | person dictionary path resolved; host can write/delete that file | path absent or host cannot write/delete it (recorded exception per frontend) | no user dictionary / path not writable / host exception |
 | Android keypad rows (delete unit, edge margin, long-press timeout) | soft-keypad feature/surface exists for the build/device | **not** current visibility; a hardware keyboard may add an informational note that the keypad is hidden for this editor, while rows remain persistable/resettable; unavailable only if build/device has no soft-keypad surface | feature absent; informational hidden-for-editor note |
 | Android key bindings/special modifiers | host binding surface; physical/hardware key event; function capability | action cannot be triggered (unsupported function/no voice path); ungranted permission is prompt-on-use, not disabled; conflicts keep documented precedence and show winner | unsupported on this device; conflict winner; permission note |
 | Host presentation rows (toolbar style, TSF layout/key list) | host surface exists | row not applicable on that entry point (recorded exception rather than inert row) | exception from the `FE26` exception table |
@@ -573,7 +619,11 @@ Additional cross-option rules encoded once:
 - **Candidate counts:** raising `candidate_shown_max` above the engine list cap
   is valid when engine mapping defines effective shown count as
   `min(shown_max, returned list, 8)`; the effective/clamped value is reported.
-  Raising list cap `candidate_max` is a separate option in 1..16. Out-of-domain
+  Raising list cap `candidate_max` is a separate option in 1..16. When the
+  `candidate_max` row is absent, the legacy derivation
+  `min(16, max(5, candidate_shown_max))` preserves the current behaviour for
+  shown max 6..8; when the row is explicitly stored its value is used and the
+  effective shown count is `min(shown_max, returned list, 8)`. Out-of-domain
   values are rejected by the engine/domain check.
 - **Binding conflicts:** a chord used by two actions follows the existing host
   binding owner rules (Android warning + precedence; TSF appends unavoidable
@@ -653,8 +703,11 @@ suggestion and session modules already are). It owns:
 - reset/action semantics and read-back/refusal states.
 
 `libhunmin` remains the owner/source of truth for engine-owned values and their
-validation; this design adds no per-option state to the core. If the existing
-public read-back cannot answer a dependency (for example a candidate data
+validation; this design adds no per-option state to the core. The shared
+candidate frontend in `frontends/common/candidate` is also updated once under
+`FE11` (`§5.4`) so its layer-option application passes the complete canonical
+candidate option set instead of overwriting it with hard-coded defaults. If the
+existing public read-back cannot answer a dependency (for example a candidate data
 status distinguishing missing from broken, or a resolved layout status), the
 engine gets an append-only read-only query with a closed status enum, accepted
 deliberately in `libhunmin/tests/abi/symbols.txt` under `FE15`; the exact
@@ -751,6 +804,49 @@ computation in a frontend. This is an implementation choice within `FE11`/
 `FE15`, not a policy ruling; if new symbols are added they require deliberate
 ABI acceptance and updating `libhunmin/tests/abi/symbols.txt`.
 
+### 5.4 Shared candidate frontend option application (`frontends/common/candidate`)
+
+The shared candidate frontend is the single home for layer-option application
+used by fcitx5 and IBus (and the `hunmin_candidate_warm_probe` path), so its
+change is planned here once rather than per adapter:
+
+- Extend the shared configure/apply interface (currently
+  `hunmin_candidate_frontend_configure` / `apply_config` accepting only enabled,
+  shown max, minimum margin and suggestion record) to accept the canonical
+  candidate option set: `candidate_shown_max`, `candidate_max`,
+  `candidate_show_exact`, `candidate_min_margin_milli`, `candidate_guard_dist0`,
+  `candidate_guard_suppress_valid`, `candidate_edit_radius`, `candidate_surface`
+  (host-set; 0 for these physical surfaces), and the #308 selection-key group
+  once defined. Missing/unspecified fields use the documented defaults rather
+  than overwriting stored rows.
+- Change `apply_options()` so it no longer unconditionally writes
+  `candidate_show_exact=0`, guard/radius constants, `select_key=0`,
+  `select_shift=0`, `digit_select=1` or a derived
+  `candidate_max = max(5, shown_max)` over the configured values. When
+  `candidate_max` is absent, apply the compatibility fallback
+  `min(16, max(5, candidate_shown_max))`; when explicitly supplied, apply its
+  1..16 value. `candidate_surface` remains caller-supplied and is not forced to
+  0 for surfaces beyond the physical path. `hunmin_candidate_warm_probe` uses
+  the same canonical option set/fallback so the off-key-path warm probe cannot
+  desynchronise from the configured layer.
+- Update fcitx5 `applyCandidateConfig()` / `HunminConfig` option passing and
+  IBus `hunmin_state_set_candidate_options()` / `apply_config` to give the full
+  canonical set, including the new display/exact/list-cap/margin/guard/radius
+  rows; preserve existing defaults for unset fields and the legacy shown-cap
+  mapping (`CandidateMax`/`candidate-max` → `candidate_shown_max`). The shared
+  frontend does not own settings storage or UI; adapters still map their store
+  keys to the canonical option set.
+- TSF and Android pass their layer options through their own adapter paths
+  (`tsf.cpp#RebuildLayer`, `HunminAdapter.applyCandidateTrialOptions` → stored
+  option wiring) because they do not use the fcitx5/IBus shared frontend path;
+  both use the same canonical names/domains and the same absent-row fallback.
+- Tests: `candidate-frontend` must prove every canonical option round-trips
+  from configure/apply to the engine option read-back and survives
+  prepare/refresh without being overwritten; preserve legacy tests for
+  `CandidateMax`/`candidate-max` and TSF env `DISPLAY_MAX` values 5..8. Add
+  fcitx5/IBus settings tests that change each new row and observe the engine
+  option and candidate display behavior.
+
 ---
 
 ## 6. Per-frontend plan
@@ -776,7 +872,8 @@ contract (`§7`); no defaults are invented here. Keep existing values/defaults
 unchanged; migrate the candidate read sites from process-only values to the
 `TSF12` order **environment → registry → default**; the current effective
 defaults (shown 2, show exact 0,
-margin 0, guard dist0 1, guard suppress 0, list cap derived from shown) are
+margin 0, guard dist0 1, guard suppress 0, list cap derived as
+`min(16, max(5, candidate_shown_max))` when absent, preserving displayMax > 5) are
 preserved. Record an active env override in read-back so the UI does not show a
 masked stored value as active. `HUNMIN_TSF_CANDIDATE_LAT` and test overrides
 remain measurement/test seams; no user feature is env-only once the rows exist.
@@ -805,12 +902,11 @@ missing/broken component or syllable-policy reason; special-function modifier
 rows with unsupported `VOICE` disabled with reason and `AUTOSWITCH` disabled
 with the same prerequisite reason as the automatic-switch row; candidate
 display/guard rows; suggestion-record runtime opt-in/reset on both surfaces
-when built; user-dictionary reset action separate from suggestion-record
-reset. Both surfaces read the same row model/reason codes and render them.
+when built. Both surfaces read the same row model/reason codes and render them.
 Reset controls: both surfaces provide per-row reset or one explicit
-"restore defaults" action per section plus reset actions for suggestion record
-and user dictionary; each writes defaults through the same apply/read-back
-path; destructive resets confirm.
+"restore defaults" action per section plus the suggestion-record reset action;
+each writes defaults through the same apply/read-back path; destructive resets
+confirm.
 
 **Dependencies specific to TSF.** Automatic switch: data status and word
 commit; under syllable commit the row is disabled, engine effective reads 0
@@ -823,17 +919,20 @@ disabled with reason. Candidate display/guard rows require candidate data
 prepared for the active pair; TSF has no candidate-enable preference
 (`#482`) and must not add one. Suggestion record requires build capability;
 when built, runtime opt-in/reset is required and `HUNMIN_SUGGESTION_ENABLED`
-env override is reported by read-back. User dictionary reset is separate and
-uses `HUNMIN_USER_DICT`/`%APPDATA%\hunmin\user-words.txt`, with confirmation;
-if the path cannot be deleted/written, record the host exception and show the
-reason.
+env override is reported by read-back. The person-owned user dictionary is
+loaded read-only from `HUNMIN_USER_DICT`/`%APPDATA%\hunmin\user-words.txt`;
+under the ruled `#482` design its separate reset is manual removal/emptying of
+that documented file, with no in-app reset action or control (recorded `FE26`
+exception).
 
 **Tests.** Extend tier-F1 `tsf-config-test` / `tsf-test` (and the flagged-ON
 record build test) for every row's store round trip, default, reset, `TSF12`
 precedence with env override read-back, dependency states, engine read-back,
 syllable normalisation (store/readback cannot claim ON; candidate/judgement
-paths OFF), both-surface row parity and user-dictionary reset. Live WinUI
-rendering and capture remain `[person]`/device-bound as today.
+paths OFF), legacy `HUNMIN_TSF_CANDIDATE_DISPLAY_MAX` > 5 list-cap behavior,
+short-option/absence defaults, both-surface row parity. No in-app user-dictionary
+reset action is claimed or tested; existing read-only load tests remain. Live
+WinUI rendering and capture remain `[person]`/device-bound as today.
 
 ### 6.2 fcitx5 — `HunminConfig`
 
@@ -841,9 +940,15 @@ rendering and capture remain `[person]`/device-bound as today.
 rows (`CandidateShowExact`, `CandidateListMax`/`candidate_max`, guard options,
 edit radius) plus selection-key rows only when #308 defines them. Existing
 `CandidateMax` maps to canonical `candidate_shown_max` (legacy 1..8 key
-retained; display label updated/clear it is the shown cap); `CandidateEnabled`
+retained; display label updated/clear it is the shown cap); when `candidate_max`
+is absent the shared fallback `min(16, max(5, candidate_shown_max))` preserves
+legacy `CandidateMax`/`candidate-max` = 8 and shown values 6..8. `CandidateEnabled`
 stays the only fcitx5 candidate-enable preference. Canonical IDs/native names
-are the shared table (`§3.2`); All options use one descriptor definition.
+are the shared table (`§3.2`); all options use one descriptor definition. The
+`frontends/common/candidate` option-application change (`§5.4`) must be made
+once for fcitx5/IBus rather than per adapter: `applyCandidateConfig()` passes
+the complete canonical candidate set so exact/guards/radius/list-cap/selection
+rows are not overwritten by hard-coded defaults.
 
 **Dependency enforcement.** `setConfig`/`onChange` and `reloadConfig` go
 through the shared evaluator and owner write guard before applying. A row
@@ -854,21 +959,25 @@ annotation label/status and shows syllable-policy disabled state/effective 0;
 `AutoSwitchMod` is unavailable with the same reason; `VoiceMod` is unavailable
 with "fcitx5 has no voice recorder" reason. Candidate rows are unavailable
 when candidate data is absent; candidate display rows are exposed now (not
-deferred to #308). Suggestion record/reset follow shared record state;
-`SuggestionReset` remains an action and self-clears. Add an explicit
-reset-defaults action row (one-shot option pattern) that resets all value rows
-to their store defaults through the evaluator; keep suggestion-record reset
-and user-dictionary reset distinct actions. User-dictionary reset resolves the
-Linux shared path (`HUNMIN_USER_DICT` or XDG config path) and deletes/clears
-after confirmation; if the path cannot be written/deleted, record the host
-exception and show reason. The fcitx5 configtool no-disabled-state exception
-remains proposed pending `§10.1` item 1; write guard/read-back holds either way.
+deferred to #308). Suggestion record/reset follow shared record state; in the
+default build (`HUNMIN_SUGGESTION_RECORD=OFF`) the currently inert
+`SuggestionRecord`/`SuggestionReset` rows must not look active: omit them or
+show unavailable with the build-capability reason (recorded in the `FE26`
+exception table), and only offer stored opt-in/reset in flag-ON builds. Add an
+explicit reset-defaults action row (one-shot option pattern) that resets all
+value rows to their store defaults through the evaluator; keep the
+suggestion-record reset as its own action. The fcitx5 configtool no-disabled-state
+exception remains proposed pending `§10.1` item 1; write guard/read-back holds
+either way. Person-owned user dictionary has no in-app reset action; its
+manual file removal path is documented per `#482` (recorded `FE26` exception).
 
 **Tests.** Extend fcitx5 config/UI tiers (`engine-d1-fcitx5`, `engine-d2-ui`
 and their config cases) with dependency state, rejected/masked write
 normalising to read-back, store failure, reset actions, persistence, env
-override reporting, candidate display rows and #308 selection rows once
-defined. Record any approved host exceptions in
+override reporting, candidate display rows through the shared candidate
+frontend (`candidate-frontend` covers the option round-trip), legacy
+`CandidateMax`=8 behavior, default-build vs flag-ON suggestion row treatment,
+and #308 selection rows once defined. Record any approved host exceptions in
 `docs/SPEC-FRONTEND.md` §"Frontend configuration exceptions (FE26)" or the
 frontend's own SPEC (`SPEC-TSF.md`, `SPEC-ANDROID-KEYPAD.md`).
 
@@ -877,13 +986,20 @@ frontend's own SPEC (`SPEC-TSF.md`, `SPEC-ANDROID-KEYPAD.md`).
 **Schema and read-back.** Keep `org.freedesktop.ibus.engine.hunmin` as the
 single store/default home. Add candidate display/guard rows (`candidate-show-
 exact`, `candidate-list-max`, guard/radius rows) with canonical mapping; retain
-`candidate-max` as legacy `candidate_shown_max` alias; add #308 selection rows
-when defined. `switch-keys` already validates stored entries and reports
+`candidate-max` as legacy `candidate_shown_max` alias; when `candidate_max` is
+absent use the shared fallback `min(16, max(5, candidate_shown_max))`; add #308
+selection rows when defined. The `frontends/common/candidate` change (`§5.4`)
+and `hunmin_state_set_candidate_options()` must pass the full canonical set
+from the store and stop hard-coded overwrites. `switch-keys` already validates stored entries and reports
 invalid ones; `voice-mod` becomes unavailable with the "IBus refuses VOICE"
 reason; `auto-switch-mod` disabled with the same prerequisite reason as
 `autoswitch` (data or syllable policy). `--print` reports stored value, owner
 read-back, effective/override state, status/rejection reason and effective
-values for tests; no private content.
+values for tests; no private content. In default builds the window already
+hides `suggestion-record`/reset rows under `#ifdef HUNMIN_SUGGESTION_RECORD`;
+keep that omission as the recorded build-capability exception (schema keys
+remain but no offered row), and offer stored opt-in/reset only in flag-ON
+builds.
 
 **Window.** `frontends/ibus/settings/ui.c` renders rows from the shared
 evaluator using Gtk sensitivity + reason labels for all dependent rows
@@ -891,23 +1007,26 @@ evaluator using Gtk sensitivity + reason labels for all dependent rows
 function, invalid key list, env overrides, record build). Remove/disable
 `voice-mod` with reason. Missing rows and dependency transitions refresh on
 GSettings `changed` and window focus. Add explicit reset controls/actions:
-per-row reset or a section reset action plus suggestion-record and
-user-dictionary reset actions; reset writes schema defaults through the same
-apply/read-back path. For `switch-keys` reset, restore entries in
+per-row reset or a section reset action plus the suggestion-record reset action;
+reset writes schema defaults through the same apply/read-back path. For
+`switch-keys` reset, restore entries in
 `managed-triggers` that are no longer owned by the resulting `switch-keys`
 list; a default reset still owns `Hangul`/`Alt_R`, so those daemon trigger
 entries remain removed; tests assert the exact resulting lists rather than
-claiming the daemon trigger list returns to its pre-edit state. User-dictionary
-reset resolves the shared Linux path and deletes/clears after confirmation; if
-not writable, exception with reason. Suggestion reset remains the GSettings
-nonce action and live apply watcher re-reads.
+claiming the daemon trigger list returns to its pre-edit state. Suggestion reset
+remains the GSettings nonce action and live apply watcher re-reads. Person-owned
+user dictionary has no in-app reset; its manual file removal path is documented
+per `#482` (recorded `FE26` exception).
 
 **Tests.** Extend `engine-d1-ibus-settings`, `engine-d1-ibus-settings-persist`
 and `engine-d2-ibus-settings-ui` with every row's set/apply/read-back/reset,
 store failure, dependency transitions, syllable masking, environment override
-states, invalid-store rejection, candidate display rows, managed-trigger reset
-and user-dictionary reset. Keep the memory vs keyfile backend split from
-`docs/OPTIONS-MEASURED.md#§IBC-5`.
+states, invalid-store rejection, candidate display rows through the shared
+candidate frontend, legacy `candidate-max`=8 behavior, default-build vs flag-ON
+suggestion row treatment, managed-trigger reset exact lists. Keep the memory vs
+keyfile backend split from `docs/OPTIONS-MEASURED.md#§IBC-5`. No in-app
+user-dictionary reset action is claimed or tested; existing read-only load paths
+remain.
 
 ### 6.4 Android — `OverlayActivity` and `SettingsActivity`
 
@@ -922,7 +1041,13 @@ layer. Only live host state (currently connected service/layer, active editor
 mode/page, live delivery condition) is `unknown-host-state`; do not mark all
 engine dependencies unknown offline. Writes from either Activity go through
 `ImeSettings` callbacks when connected and the offline helper path otherwise,
-then re-render from read-back.
+then re-render from read-back. Android `SharedPreferences.Editor.apply()` is
+asynchronous with no failure callback, so a store write is confirmed for
+`store_failed` reporting by using `commit()` (boolean return) or by re-reading
+the stored value after write and comparing; if a row remains on `apply()`, the
+adapter must perform the read-back verification and report `store_failed` when
+the stored value does not match. Tests cover a failed `commit()`/mismatched
+read-back leaving the previous effective value visible.
 
 **Rows to add/fix.**
 - Add the missing **commit unit** row (`commit_behavior`) to both surfaces.
@@ -930,9 +1055,11 @@ then re-render from read-back.
   `candidate_shown_max`, `candidate_max`, `candidate_show_exact`,
   `candidate_min_margin_milli`, `candidate_guard_dist0`,
   `candidate_guard_suppress_valid`, `candidate_edit_radius`) matching current
-  trial defaults (2, 5, 0, 0, 1, 0, 1) with current engine domains; stop
-  relying solely on hard-coded `applyCandidateTrialOptions` values. No
-  candidate-enable preference is added to Android. Candidate selection
+  trial defaults (2, 5, 0, 0, 1, 0, 1) with current engine domains; absent
+  `candidate_max` uses the shared fallback `min(16, max(5, candidate_shown_max))`;
+  stop relying solely on hard-coded `applyCandidateTrialOptions` values and
+  pass stored/effective values into layer options. No candidate-enable
+  preference is added to Android. Candidate selection
   key/shift/digit rows follow #308 once defined; on-screen tap selection
   remains, and physical candidate surface is out of scope (`#482`) with
   recorded exception.
@@ -952,14 +1079,15 @@ then re-render from read-back.
   and effective winner; impossible/reserved chords are refused. Reset returns
   each binding to platform default/alternate.
 - Suggestion record opt-in/reset: expose flag-gated rows on both surfaces when
-  built; in default builds record as build-capability exception in the `FE26`
-  exception table instead of an inert row or hidden env-only switch. Both
-  surfaces share offline/connected handling.
-- Add a separate **user dictionary reset** action on both surfaces (app-private
-  `filesDir/user-words.txt`), with confirmation, distinct from suggestion-record
-  reset; if no file exists show unavailable with reason; tests cover separate
-  actions not affecting the other file/state. Current tree has no reset action;
-  this is a planned gap close, not an existing feature.
+  the Gradle property `hunminSuggestionRecord` or environment
+  `HUNMIN_SUGGESTION_RECORD` builds the capability; in default builds record as
+  build-capability exception in the `FE26` exception table instead of an inert
+  row or hidden env-only switch. Both surfaces share offline/connected handling.
+- Person-owned user dictionary: read-only `filesDir/user-words.txt` load only;
+  no in-app reset action is added. Under the ruled `#482` design its separate
+  reset is manual removal/emptying of that documented app-private file
+  (recorded `FE26` exception); if the maintainer later requests an in-app
+  reset, that is a separate feature decision.
 - Input hints/keycap hints: no new user option; editor-hint policy remains
   shared requirement (`HINT-engine-role`, `TSF19`); keycap hints are
   layout-data presentation (`KP13`, `KP16`). Any future hint-display preference
@@ -969,11 +1097,13 @@ then re-render from read-back.
 row-model/dependency tests plus existing `AutoSwitchTest`, `CandidateSurfaceTest`,
 `Keypad*Test`, `SpecialBindingsTest`, `SecureEditorTest`-adjacent policy
 where relevant) for every row, dependency transitions, reset/persistence,
-offline local-context evaluation vs `unknown-host-state`, store failure,
-refusal/read-back, candidate display rows, VOICE unavailable vs permission
-note, keypad rows with hardware keyboard hidden note, user-dictionary reset,
-and both Activity row parity. Device/E2E rounds for rendered dialogs remain
-`[device]`; unit tests must not require an emulator.
+offline local-context evaluation vs `unknown-host-state`, store failure via
+`commit()` boolean/read-back verification, refusal/read-back, candidate display
+rows and absent `candidate_max` fallback, VOICE unavailable vs permission
+note, keypad rows with hardware keyboard hidden note, and both Activity row
+parity. Device/E2E rounds for rendered dialogs remain `[device]`; unit tests
+must not require an emulator. No in-app user-dictionary reset action is
+claimed or tested; existing read-only user-word load tests remain.
 
 ---
 
@@ -1027,7 +1157,11 @@ are exposed now under `FE26` (`§3.4`, `§4.2`, `§6`) and are not deferred here
   never guessed. Legacy candidate max-row keys are explicitly mapped as
   `§3.2`/`§3.4` say (`CandidateMax`/`candidate-max` → canonical
   `candidate_shown_max`); engine list cap uses new canonical `candidate_max`
-  keys.
+  keys. When the new `candidate_max` row is absent, its effective list cap is
+  the legacy derivation `min(16, max(5, candidate_shown_max))`, so a migrated
+  `CandidateMax`/`candidate-max` value of 8 or TSF env `DISPLAY_MAX` > 5 keeps
+  the pre-change list cap rather than dropping to 5; tests cover those legacy
+  inputs and a newly stored 1..16 value.
 - **Environment overrides keep their documented precedence only as seams.**
   `TSF12` **environment → registry → default** remains for every TSF row
   including the migrated candidate rows; the candidate `HUNMIN_TSF_CANDIDATE_*`
@@ -1042,8 +1176,9 @@ are exposed now under `FE26` (`§3.4`, `§4.2`, `§6`) and are not deferred here
   defaults and current behavior; dependency enforcement may disable a row
   whose data is absent, which is required rather than a behavior default
   change. `#308` owns the only default-behavior change lane (selection keys,
-  digit removal, F1/F2 defaults). User-dictionary reset is a new explicit
-  destructive action required by `FE25`, not a default-behavior change.
+  digit removal, F1/F2 defaults). Person-owned user-dictionary reset is not a
+  new action: it is the documented manual file removal under `#482`, separate
+  from the suggestion-record reset and recorded in the `FE26` exception table.
 - **ABI and packaging.** The shared option model has no per-layout or
   per-frontend branch (`FE11`, `FE12`) and adds no engine state. Any new engine
   read-only status symbol is append-only (`FE15`) and accepted in
@@ -1060,16 +1195,27 @@ are exposed now under `FE26` (`§3.4`, `§4.2`, `§6`) and are not deferred here
   the exception table until ruled. fcitx5's missing language-key list row is
   recorded there under `FE13`; fcitx5 configtool limitation is pending its own
   ruling.
-- **Current build capabilities are exceptions, not inert rows.** TSF/Android
-  builds without `HUNMIN_SUGGESTION_RECORD` omit record rows (recorded in the
-  exception table); builds with it expose runtime stored opt-in/reset.
+- **Current build capabilities are exceptions, not inert rows.** All four
+  frontends have an `HUNMIN_SUGGESTION_RECORD` build capability (fcitx5/IBus/
+  TSF CMake options; Android Gradle property `hunminSuggestionRecord` or env
+  `HUNMIN_SUGGESTION_RECORD`): default-build TSF/Android omit record rows
+  (recorded in the exception table); default-build fcitx5 must hide/disable
+  its currently inert `SuggestionRecord`/`SuggestionReset` rows with the build
+  reason (recorded exception; no active-looking rows on stub calls); and
+  default-build IBus keeps its existing `#ifdef`-hidden window rows (recorded
+  exception; schema keys remain internal). Builds with the flag expose runtime
+  stored opt-in/reset on all four.
 - **Current tree gaps to close under implementation.** TSF WinUI missing
   autoswitch/special rows (`TSF15`); TSF no stored suggestion opt-in/reset;
-  no frontend user-dictionary reset action; Android `commit_behavior` and
+  Android `commit_behavior` and
   candidate display rows unexposed; Android `SettingsActivity` partial; missing
-  candidate display/guard rows on fcitx5/IBus/TSF/Android; fcitx5/IBus
-  `voice-mod` inert row; no reset controls across surfaces; environment-seam
-  read-back reporting.
+  candidate display/guard rows on fcitx5/IBus/TSF/Android; `frontends/common/candidate`
+  hard-coded option apply must be replaced (`§5.4`); fcitx5/IBus
+  `voice-mod` inert row; fcitx5 default-build suggestion rows need
+  unavailable/omitted treatment; no reset controls across surfaces;
+  environment-seam read-back reporting. Person-owned user-dictionary in-app
+  reset is not a gap: `#482` rules manual file removal and defers per-frontend
+  reset controls, recorded as an `FE26` exception.
 
 ---
 
@@ -1084,6 +1230,8 @@ future `frontend-config-model` ctest id, registration only after the
 - every canonical descriptor has one id, owner, category, native mapping and
   declared default source; no duplicate id/default; legacy alias mapping
   (`CandidateMax`/`candidate-max` → `candidate_shown_max`) resolves once;
+  every shared/engine canonical missing-row case has an `FE26` exception or
+  open `§10` decision, and host-only `— (not offered)` cells are exempt;
 - dependency table over every snapshot combination: available, data missing,
   data broken, prerequisite off, host unsupported, build absent, env override
   active, unknown host, out-of-domain value, clamped/masked value, engine
@@ -1092,8 +1240,10 @@ future `frontend-config-model` ctest id, registration only after the
   read-back mismatch yields `refused`/`clamped`/`masked` with effective value;
   a failed store write yields `store_failed` and does not show active;
 - reset writes adapter default through the same path; action rows have no
-  persisted value; user-dictionary reset is separate from suggestion-record
-  reset;
+  persisted value; suggestion-record reset is independent of the manual
+  person-owned user-dictionary file path (`#482`);
+- absent `candidate_max` resolves to `min(16, max(5, candidate_shown_max))`
+  including shown=8, while an explicit row uses its stored 1..16 value;
 - every #308 selection-key descriptor plugs into the table without a second
   key map once defined.
 
@@ -1128,25 +1278,28 @@ For each frontend, cover for every option:
    availability/reason/effective values for every rule in `§4.2` (data gates,
    commit unit ↔ automatic switch and automatic-switch modifier, candidate
    data/display, special function support, keypad feature vs visibility, record
-   build/env, env overrides, user-dict path writability).
+   build/env, env overrides).
 5. **Invalid-state rejection**: direct store edits/programmatic requests for
    impossible combinations refused/clamped/reported; no UI shows unapplied
-   stored value as active; store failure visible and previous value preserved.
+   stored value as active; store failure visible and previous value preserved
+   (Android via `commit()` boolean or read-back verification, including a
+   simulated failed commit/mismatch).
 6. **Reset/actions**: per-row/section reset returns defaults through the same
-   path; suggestion reset clears record state; user-dictionary reset clears
-   only the user dictionary file and reloads, separate from record reset;
-   IBus trigger-list reset restores exactly entries no longer owned; reset does
-   not reset unrelated options.
+   path; suggestion reset clears record state; IBus trigger-list reset restores
+   exactly entries no longer owned; reset does not reset unrelated options. No
+   in-app user-dictionary reset action is claimed or tested (`#482` manual file
+   removal remains the separate reset path); existing read-only user-word load
+   tests remain.
 
 Reuse existing test homes and commands:
 
 | Frontend | Existing test ids / seams | Add |
 |---|---|---|
-| TSF | tier-F1 `tsf-test`, `tsf-config-test`, flagged `HUNMIN_SUGGESTION_RECORD=ON` standalone run | both-surface rows, `TSF12` precedence/env readback, candidate display rows, suggestion opt-in/reset with `HUNMIN_SUGGESTION_ENABLED` masking, syllable normalisation, probe read-back, resets including user dictionary |
-| fcitx5 | `engine-d1-fcitx5`, `engine-d2-ui`, config cases in `testhunminui.cpp` | config write guard/read-back/mask, store failure, resets, candidate display rows, env override reporting, `VOICE` unavailable |
-| IBus | `engine-d1-ibus-settings`, `engine-d1-ibus-settings-persist`, `engine-d2-ibus-settings-ui` (memory/keyfile split per `IBC-5`) | all-row deps, syllable masking, store failure, resets including managed-trigger exact lists and user dictionary, candidate display rows, env overrides |
-| Android | JVM `engine-android-e1` unit tests; `bash tools/android-unit.sh` (needs SDK/JDK and absolute `HUNMIN_BUILD_DIR` on this host) | shared row model/deps/reset/offline local context vs unknown-live, both Activity parity, candidate display rows, keypad hardware-hidden note, VOICE recognizer vs permission-prompt, user-dict reset, store failure |
-| Shared/engine | new common model test; existing engine suites for read-back | full dependency/domain matrix, store failure/masking, ABI acceptance step if status query added |
+| TSF | tier-F1 `tsf-test`, `tsf-config-test`, flagged `HUNMIN_SUGGESTION_RECORD=ON` standalone run | both-surface rows, `TSF12` precedence/env readback, candidate display rows and legacy `DISPLAY_MAX` > 5 list-cap fallback, suggestion opt-in/reset with `HUNMIN_SUGGESTION_ENABLED` masking, syllable normalisation, probe read-back, resets (no in-app user-dict action) |
+| fcitx5 | `engine-d1-fcitx5`, `engine-d2-ui`, config cases in `testhunminui.cpp` | config write guard/read-back/mask, store failure (save fail), resets, candidate display rows through `candidate-frontend`, legacy `CandidateMax`=8 fallback, env override reporting, `VOICE` unavailable, default vs flag-ON suggestion rows |
+| IBus | `engine-d1-ibus-settings`, `engine-d1-ibus-settings-persist`, `engine-d2-ibus-settings-ui` (memory/keyfile split per `IBC-5`) | all-row deps, syllable masking, store failure, resets including managed-trigger exact lists, candidate display rows through `candidate-frontend`, legacy `candidate-max`=8 fallback, default vs flag-ON suggestion rows, env overrides |
+| Android | JVM `engine-android-e1` unit tests; `bash tools/android-unit.sh` (needs SDK/JDK and absolute `HUNMIN_BUILD_DIR` on this host) | shared row model/deps/reset/offline local context vs unknown-live, both Activity parity, candidate display rows and absent `candidate_max` fallback, keypad hardware-hidden note, VOICE recognizer vs permission-prompt, store failure via `commit()`/read-back, default vs flag-ON suggestion rows |
+| Shared/engine | new common model test; `candidate-frontend`; existing engine suites for read-back | full dependency/domain matrix, shared candidate option application round-trip/no-overwrite, store failure/masking, ABI acceptance step if status query added |
 
 ### 9.4 Budget and verification commands
 
@@ -1196,14 +1349,15 @@ host-appropriate Android/Windows/Linux tiers listed in `AGENTS.md`).
    Evidence that would change it: an engine-free read-only state channel for
    the settings exe, or a ruling narrowing `FE26` for TSF data-dependent rows.
    Until ruled, `§6.1` alternative marks unknown/unavailable with an exception.
-3. **Meaning of "input hints" in issue #498's inventory.** This design records
-   editor input hints (`InputScope`/`inputType` bypass) as mandatory shared
-   policy, not a user option (`HINT-engine-role`, `TSF19`), and keycap corner
-   hints/sublabels as layout-data presentation (`KP13`, `KP16`). If the
-   maintainer intended a user-configurable hint display/behavior in #498, that
-   is a new feature scope needing its own requirement/ruling. *Recommendation:*
-   keep them non-options and record the policy exception; if a hint-display
-   preference is wanted, open a separate feature item.
+3. **Meaning of "input hints" in issue #498's inventory.** Existing policy is
+   ruled: editor input hints (`InputScope`/`inputType` bypass) are mandatory
+   shared policy, not a user option (`HINT-engine-role`, `TSF19`), and keycap
+   corner hints/sublabels are layout-data presentation (`KP13`, `KP16`); the
+   `FE26` exception table records them as existing policy, not a ruled
+   exception. The open scope question is only whether issue #498 intended a
+   new user-configurable hint display/behavior; no such option is added here.
+   *Recommendation:* keep them non-options; if a hint-display preference is
+   wanted, open a separate feature requirement/ruling.
 4. **Confirm the corrective `FE26` wording expansion.** The revised `FE26`
    scopes source-of-truth/rejection by owner (engine-owned vs host/shared-owned),
    permits documented host-toolkit/build-capability/unsupported-feature
@@ -1211,7 +1365,8 @@ host-appropriate Android/Windows/Linux tiers listed in `AGENTS.md`).
    candidate selection-key options only. This is a wording expansion drafted
    to fix the validation's contract mismatch; please confirm it as the
    authoritative requirement wording. *Recommendation:* approve as written
-   (the exception table currently records only already-ruled exceptions; fcitx5
+   (the exception table records ruled and build-capability exceptions; its
+   build-capability entries rely on this confirmation, while fcitx5 configtool
    and probe exceptions remain open above). If rejected, the previous narrow
    wording returns and fcitx5 configtool/TSF probe/unsupported rows require
    their own individual rulings before implementation.
@@ -1233,6 +1388,29 @@ host-appropriate Android/Windows/Linux tiers listed in `AGENTS.md`).
   `OverlayActivity` and `SettingsActivity`, with offline local-context
   evaluation distinct from unknown live host state. No partial-surface exception
   is needed.
+- **Shared candidate frontend option application.** Extend
+  `frontends/common/candidate` once (`§5.4`) to accept/apply the full canonical
+  candidate option set and stop overwriting it with constants; missing
+  `candidate_max` uses `min(16, max(5, candidate_shown_max))` compatibility
+  fallback. Covered by `candidate-frontend` and fcitx5/IBus settings tests.
+- **Build capability treatment for suggestion record.** All four frontends have
+  the build capability (fcitx5/IBus/TSF CMake option; Android Gradle property
+  or env). Default builds must not show active-looking inert rows: TSF/Android
+  omit theirs, IBus keeps its hidden `#ifdef` rows, and fcitx5 omits or disables
+  its `SuggestionRecord`/`SuggestionReset` rows with the build reason. These are
+  recorded in the `FE26` exception table; flag-ON builds expose stored
+  opt-in/reset.
+- **Person-owned user-dictionary reset.** Under the ruled `#482` design the
+  separate reset is the documented manual removal/emptying of the platform
+  user-words file (`HUNMIN_USER_DICT`/XDG path on Linux, `%APPDATA%` on TSF,
+  app-private `filesDir` on Android). No in-app reset action is added in this
+  design; per-frontend reset controls remain deferred and are recorded in the
+  `FE26` exception table. An in-app action would be a separate maintainer
+  decision.
+- **Android store-failure observability.** `SharedPreferences.Editor.apply()`
+  has no failure signal; use `commit()` boolean or post-write read-back
+  verification to produce `store_failed` (and test a failed commit/mismatch).
+  The previous effective value remains visible.
 - **TSF suggestion-record opt-in.** `FE25` already requires opt-in with clear
   reset path and `FE26` requires every user-facing option/action to be
   settable/resettable. Add stored runtime opt-in + reset on both TSF surfaces
