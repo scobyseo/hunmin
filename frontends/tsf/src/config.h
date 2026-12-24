@@ -67,6 +67,9 @@ extern "C" {
  * <fn> is hunmin.h's hunmin_special_function and <mods> the HUNMIN_MOD_* bits.
  * Empty = nothing stored, so the engine's ruled defaults stay in force. */
 #define HUNMIN_TSF_ENV_SPECIAL_MODS "HUNMIN_TSF_SPECIAL_MODS"
+/* #308 candidate selection-key list (canonical eight-slot string, default
+ * F1,F2,,,,,,). Test/measurement env override plus registry value. */
+#define HUNMIN_TSF_ENV_CANDIDATE_SELECT_KEYS "HUNMIN_TSF_CANDIDATE_SELECT_KEYS"
 /* Person-owned user dictionary override for tests/portable installs (#482). */
 #define HUNMIN_TSF_ENV_USER_DICT "HUNMIN_USER_DICT"
 #define HUNMIN_TSF_REGVAL_HANGUL "HangulLayout"
@@ -76,6 +79,7 @@ extern "C" {
 #define HUNMIN_TSF_REGVAL_COMMITUNIT "CommitUnit"
 #define HUNMIN_TSF_REGVAL_AUTOSWITCH "Autoswitch"
 #define HUNMIN_TSF_REGVAL_SPECIAL_MODS "SpecialMods"
+#define HUNMIN_TSF_REGVAL_CANDIDATE_SELECT_KEYS "CandidateSelectKeys"
 
 /* Slots are fixed-size: layout ids are short ASCII strings and the engine
  * compares them by exact bytes; 64 covers every id in libhunmin/data. */
@@ -89,6 +93,11 @@ extern "C" {
 #define HUNMIN_TSF_HANJA_KEY_CAP 32
 #define HUNMIN_TSF_COMMIT_UNIT_CAP 16
 #define HUNMIN_TSF_SPECIAL_MODS_CAP 128
+/* Canonical candidate selection-key list (#308): buffer includes NUL; canonical
+ * max is 103 ASCII chars / 104 bytes. Dedicated cap/loader, never loadSlot's
+ * layout buffer. */
+#define HUNMIN_TSF_CANDIDATE_SELECT_KEYS_CAP 128
+#define HUNMIN_TSF_CANDIDATE_SELECT_KEYS_DEFAULT "F1,F2,,,,,,"
 
 typedef struct HunminTsfConfig {
     char hangulLayout[HUNMIN_TSF_LAYOUT_ID_CAP];
@@ -108,6 +117,8 @@ typedef struct HunminTsfConfig {
     /* The special-function modifier overrides, "v1:<fn>:<mods>;..." (issue
      * #375): empty means every function keeps the engine's default chord. */
     char specialMods[HUNMIN_TSF_SPECIAL_MODS_CAP];
+    /* #308 canonical candidate selection-key list (default F1,F2,,,,,,). */
+    char candidateSelectKeys[HUNMIN_TSF_CANDIDATE_SELECT_KEYS_CAP];
     /* ReqMode13's ON/OFF, as a person's preference: 0 = off (the B3 default),
      * 1 = on. The layer is told with hunmin_buffered_preedit_set_option(l,
      * "autoswitch", …) once per rebuild, and the engine's own refusal (data

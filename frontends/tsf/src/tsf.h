@@ -648,6 +648,8 @@ private:
     /* The special-function modifier overrides (#375), "v1:<fn>:<mods>;..." as
      * stored; RebuildLayer seeds them onto the layer with special_bind. */
     char specialMods_[HUNMIN_TSF_SPECIAL_MODS_CAP] = "";
+    /* #308 canonical candidate selection-key list, refreshed by ApplyConfigStore. */
+    char candidateSelectKeys_[HUNMIN_TSF_CANDIDATE_SELECT_KEYS_CAP] = HUNMIN_TSF_CANDIDATE_SELECT_KEYS_DEFAULT;
     /* ReqMode13's ON/OFF as the layer was last told it (issue #175): the
      * engine's value, not a second setting -- the dialog reads the engine and
      * the engine vetoes this where its data is absent (B3, #169). */

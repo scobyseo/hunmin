@@ -126,6 +126,11 @@
       <summary>Minimum candidate margin (milli-score)</summary>
       <description>Engine margin suppression threshold in milli-score units; 0 disables margin suppression (provisional #308).</description>
     </key>
+    <key name="candidate-select-keys" type="s">
+      <default>'F1,F2,,,,,,'</default>
+      <summary>Candidate selection keys</summary>
+      <description>Canonical eight-slot displayed-rank selection binding list (#308; default F1,F2,,,,,,; explicit digit/Space tokens allowed; legacy cursor option not exposed). Invalid stored values are rejected and fall back to this default.</description>
+    </key>
     <key name="suggestion-record" type="b">
       <default>false</default>
       <summary>Record candidate suggestions</summary>

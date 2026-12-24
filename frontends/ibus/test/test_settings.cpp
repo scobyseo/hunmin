@@ -78,6 +78,7 @@ class SettingsTest : public ::testing::Test {
         g_settings_reset(gs_, "candidate-enabled");
         g_settings_reset(gs_, "candidate-max");
         g_settings_reset(gs_, "candidate-min-margin-milli");
+        g_settings_reset(gs_, "candidate-select-keys");
         g_settings_reset(gs_, "suggestion-record");
         g_settings_reset(gs_, "suggestion-reset-nonce");
         ASSERT_EQ(hunmin_ibus_settings_apply(settings_, state_), 0);
@@ -450,16 +451,30 @@ TEST_F(SettingsTest, CandidateAndSuggestionRowsRoundTrip) {
     EXPECT_TRUE(g_settings_get_boolean(gs_, "candidate-enabled"));
     EXPECT_EQ(2, g_settings_get_int(gs_, "candidate-max"));
     EXPECT_EQ(0, g_settings_get_int(gs_, "candidate-min-margin-milli"));
+    gchar *selkeys = g_settings_get_string(gs_, "candidate-select-keys");
+    ASSERT_NE(selkeys, nullptr);
+    EXPECT_STREQ(selkeys, "F1,F2,,,,,,") << "default selection key list";
+    g_free(selkeys);
     EXPECT_FALSE(g_settings_get_boolean(gs_, "suggestion-record"));
     EXPECT_EQ(0u, g_settings_get_uint(gs_, "suggestion-reset-nonce"));
     ASSERT_TRUE(g_settings_set_boolean(gs_, "candidate-enabled", FALSE));
     ASSERT_TRUE(g_settings_set_int(gs_, "candidate-max", 3));
     ASSERT_TRUE(g_settings_set_int(gs_, "candidate-min-margin-milli", 500));
+    ASSERT_TRUE(g_settings_set_string(gs_, "candidate-select-keys",
+                                     "U+0031,U+0020,,,,,,"));
     ASSERT_TRUE(g_settings_set_boolean(gs_, "suggestion-record", TRUE));
     ASSERT_TRUE(g_settings_set_uint(gs_, "suggestion-reset-nonce", 7));
     ASSERT_EQ(0, hunmin_ibus_settings_apply(settings_, state_));
+    EXPECT_STREQ(hunmin_state_candidate_select_keys(state_), "U+0031,U+0020,,,,,,");
     EXPECT_TRUE(hunmin_ibus_settings_suggestion_record(settings_));
     EXPECT_EQ(7u, hunmin_ibus_settings_suggestion_reset_nonce(settings_));
+
+    /* Invalid stored list is rejected/reported and falls back to default. */
+    ASSERT_TRUE(g_settings_set_string(gs_, "candidate-select-keys",
+                                     "F1,F1,,,,,,"));
+    EXPECT_EQ(1, hunmin_ibus_settings_apply(settings_, state_));
+    EXPECT_STREQ(hunmin_ibus_settings_rejected(settings_), "F1,F1,,,,,,");
+    EXPECT_STREQ(hunmin_state_candidate_select_keys(state_), "F1,F2,,,,,,");
 }
 
 } // namespace

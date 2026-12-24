@@ -7,6 +7,7 @@
  * store (frontends/tsf/src/config.h). Deliberately ctx-free: raw IO only.
  */
 #include "config.h"
+#include "../../common/candidate/candidate_select_keys.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -103,6 +104,78 @@ static int loadSpecialMods(HKEY root, char *dst) {
     return 0;
 }
 
+/* #308 canonical candidate selection-key list: dedicated cap/loader like
+ * loadSpecialMods, never loadSlot's 64-byte layout buffer. Precedence is
+ * non-empty env > non-empty registry value > default; empty values fall
+ * through; invalid/over-cap values fail closed to default with a log line. */
+static int loadCandidateSelectKeys(HKEY root, char *dst) {
+    char envBuf[HUNMIN_TSF_CANDIDATE_SELECT_KEYS_CAP];
+    DWORD envn = GetEnvironmentVariableA(HUNMIN_TSF_ENV_CANDIDATE_SELECT_KEYS,
+                                         envBuf, (DWORD)sizeof envBuf);
+    if (envn > 0) {
+        if (envn >= sizeof envBuf) {
+            fprintf(stderr, "hunmin-tsf: %s over cap; using default\n",
+                    HUNMIN_TSF_ENV_CANDIDATE_SELECT_KEYS);
+            copyStr(HUNMIN_TSF_CANDIDATE_SELECT_KEYS_DEFAULT, dst,
+                    HUNMIN_TSF_CANDIDATE_SELECT_KEYS_CAP);
+            return 0;
+        }
+        if (envBuf[0] != '\0') {
+            if (hunmin_candidate_select_keys_valid(envBuf)) {
+                copyStr(envBuf, dst, HUNMIN_TSF_CANDIDATE_SELECT_KEYS_CAP);
+                return 0; /* env is not a registry-sourced slot */
+            }
+            fprintf(stderr, "hunmin-tsf: invalid %s env value; using default\n",
+                    HUNMIN_TSF_ENV_CANDIDATE_SELECT_KEYS);
+            copyStr(HUNMIN_TSF_CANDIDATE_SELECT_KEYS_DEFAULT, dst,
+                    HUNMIN_TSF_CANDIDATE_SELECT_KEYS_CAP);
+            return 0;
+        }
+    }
+    if (root) {
+        HKEY key = nullptr;
+        if (RegOpenKeyExA(root, HUNMIN_TSF_CONFIG_ROOT_RELPATH, 0, KEY_READ, &key) ==
+            ERROR_SUCCESS) {
+            DWORD type = 0;
+            BYTE buf[HUNMIN_TSF_CANDIDATE_SELECT_KEYS_CAP];
+            DWORD size = (DWORD)sizeof buf;
+            LONG got = RegQueryValueExA(key, HUNMIN_TSF_REGVAL_CANDIDATE_SELECT_KEYS,
+                                        nullptr, &type, buf, &size);
+            RegCloseKey(key);
+            if (got == ERROR_MORE_DATA) {
+                fprintf(stderr, "hunmin-tsf: CandidateSelectKeys over cap; using default\n");
+                copyStr(HUNMIN_TSF_CANDIDATE_SELECT_KEYS_DEFAULT, dst,
+                        HUNMIN_TSF_CANDIDATE_SELECT_KEYS_CAP);
+                return 0;
+            }
+            if (got == ERROR_SUCCESS && type == REG_SZ && size > 0) {
+                if (buf[size - 1] != 0 || memchr(buf, 0, size) != buf + size - 1) {
+                    fprintf(stderr, "hunmin-tsf: CandidateSelectKeys not NUL-terminated; using default\n");
+                    copyStr(HUNMIN_TSF_CANDIDATE_SELECT_KEYS_DEFAULT, dst,
+                            HUNMIN_TSF_CANDIDATE_SELECT_KEYS_CAP);
+                    return 0;
+                }
+                const char *text = (const char *)buf;
+                if (text[0] != '\0') {
+                    if (strlen(text) > HUNMIN_CANDIDATE_SELECT_KEYS_MAX ||
+                        !hunmin_candidate_select_keys_valid(text)) {
+                        fprintf(stderr, "hunmin-tsf: invalid CandidateSelectKeys registry value; using default\n");
+                        copyStr(HUNMIN_TSF_CANDIDATE_SELECT_KEYS_DEFAULT, dst,
+                                HUNMIN_TSF_CANDIDATE_SELECT_KEYS_CAP);
+                        return 0;
+                    }
+                    copyStr(text, dst, HUNMIN_TSF_CANDIDATE_SELECT_KEYS_CAP);
+                    return 1;
+                }
+                /* empty registry value restores default */
+            }
+        }
+    }
+    copyStr(HUNMIN_TSF_CANDIDATE_SELECT_KEYS_DEFAULT, dst,
+            HUNMIN_TSF_CANDIDATE_SELECT_KEYS_CAP);
+    return 0;
+}
+
 /* A flag slot: the same env -> registry -> default chain, parsed as "1" = on.
  * Anything else (absent, empty, a typo) means OFF, which is the B3 default and
  * the fail-closed direction: a corrupted store must not enable a feature nobody
@@ -138,6 +211,8 @@ extern "C" int hunmin_tsf_config_load(HKEY root, HunminTsfConfig *out) {
     /* The stored function->modifier overrides (#375), applied onto the layer at
      * rebuild so the key hook and the dialog read the same bound chord. */
     fromReg += loadSpecialMods(root, out->specialMods);
+    /* #308 candidate selection keys (dedicated cap/loader). */
+    fromReg += loadCandidateSelectKeys(root, out->candidateSelectKeys);
     /* ReqMode13's ON/OFF (issue #175), written by the settings dialog and read
      * once per Activate/Apply. OFF unless the store says "1" (B3). */
     out->autoswitch = loadFlag(root, HUNMIN_TSF_ENV_AUTOSWITCH, HUNMIN_TSF_REGVAL_AUTOSWITCH);
@@ -166,8 +241,17 @@ extern "C" BOOL hunmin_tsf_config_save(HKEY root, const HunminTsfConfig *cfg) {
     if (memchr(cfg->hangulLayout, '\0', HUNMIN_TSF_LAYOUT_ID_CAP) == nullptr || memchr(cfg->latinLayout, '\0', HUNMIN_TSF_LAYOUT_ID_CAP) == nullptr ||
         memchr(cfg->toggleKeys, '\0', HUNMIN_TSF_TOGGLE_KEYS_CAP) == nullptr || memchr(cfg->hanjaKey, '\0', HUNMIN_TSF_HANJA_KEY_CAP) == nullptr ||
         memchr(cfg->commitUnit, '\0', HUNMIN_TSF_COMMIT_UNIT_CAP) == nullptr ||
-        memchr(cfg->specialMods, '\0', HUNMIN_TSF_SPECIAL_MODS_CAP) == nullptr)
+        memchr(cfg->specialMods, '\0', HUNMIN_TSF_SPECIAL_MODS_CAP) == nullptr ||
+        memchr(cfg->candidateSelectKeys, '\0', HUNMIN_TSF_CANDIDATE_SELECT_KEYS_CAP) == nullptr)
         return FALSE; /* unterminated field: reject, never truncate */
+    /* #308: empty restores default, otherwise canonical grammar and 103-char
+     * cap must hold; reject rather than truncate. */
+    {
+        const size_t n = strlen(cfg->candidateSelectKeys);
+        if (n > HUNMIN_CANDIDATE_SELECT_KEYS_MAX ||
+            (n > 0 && !hunmin_candidate_select_keys_valid(cfg->candidateSelectKeys)))
+            return FALSE;
+    }
     HKEY key = nullptr;
     if (RegCreateKeyExA(root, HUNMIN_TSF_CONFIG_ROOT_RELPATH, 0, nullptr, 0, KEY_WRITE, nullptr, &key, nullptr) != ERROR_SUCCESS)
         return FALSE;
@@ -177,14 +261,15 @@ extern "C" BOOL hunmin_tsf_config_save(HKEY root, const HunminTsfConfig *cfg) {
     struct {
         const char *name;
         const char *value;
-    } vals[7] = {{HUNMIN_TSF_REGVAL_HANGUL, cfg->hangulLayout},
+    } vals[8] = {{HUNMIN_TSF_REGVAL_HANGUL, cfg->hangulLayout},
                  {HUNMIN_TSF_REGVAL_LATIN, cfg->latinLayout},
                  {HUNMIN_TSF_REGVAL_TOGGLE, cfg->toggleKeys},
                  {HUNMIN_TSF_REGVAL_HANJAKEY, cfg->hanjaKey},
                  {HUNMIN_TSF_REGVAL_COMMITUNIT, cfg->commitUnit},
                  {HUNMIN_TSF_REGVAL_AUTOSWITCH, autoswitchText},
-                 {HUNMIN_TSF_REGVAL_SPECIAL_MODS, cfg->specialMods}};
-    for (int i = 0; i < 7; ++i) {
+                 {HUNMIN_TSF_REGVAL_SPECIAL_MODS, cfg->specialMods},
+                 {HUNMIN_TSF_REGVAL_CANDIDATE_SELECT_KEYS, cfg->candidateSelectKeys}};
+    for (int i = 0; i < 8; ++i) {
         if (RegSetValueExA(key, vals[i].name, 0, REG_SZ, (const BYTE *)vals[i].value, (DWORD)strlen(vals[i].value) + 1) != ERROR_SUCCESS) {
             RegCloseKey(key);
             return FALSE;

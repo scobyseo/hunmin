@@ -10,6 +10,7 @@
 #include "hunminadapter.h"
 #include "languagekey.h"
 #include "../../common/candidate/candidate_frontend.h"
+#include "../../common/candidate/candidate_select_keys.h"
 #include "../../common/special/special_mod.h"
 #include "trace/fcitx_trace.h"
 #include <hunmin/editor_hint.h>
@@ -124,6 +125,18 @@ struct SymKeyId {
     hunmin_key_id id;
 };
 const SymKeyId kSymKeyIds[] = {
+    {FcitxKey_F1, HUNMIN_KEY_F1},
+    {FcitxKey_F2, HUNMIN_KEY_F2},
+    {FcitxKey_F3, HUNMIN_KEY_F3},
+    {FcitxKey_F4, HUNMIN_KEY_F4},
+    {FcitxKey_F5, HUNMIN_KEY_F5},
+    {FcitxKey_F6, HUNMIN_KEY_F6},
+    {FcitxKey_F7, HUNMIN_KEY_F7},
+    {FcitxKey_F8, HUNMIN_KEY_F8},
+    {FcitxKey_F9, HUNMIN_KEY_F9},
+    {FcitxKey_F10, HUNMIN_KEY_F10},
+    {FcitxKey_F11, HUNMIN_KEY_F11},
+    {FcitxKey_F12, HUNMIN_KEY_F12},
     {FcitxKey_Up, HUNMIN_KEY_UP},
     {FcitxKey_KP_Up, HUNMIN_KEY_UP},
     {FcitxKey_Down, HUNMIN_KEY_DOWN},
@@ -224,6 +237,8 @@ public:
         const std::string hangul = layout_.empty() ? *cfg.hangulLayout : layout_;
         hunmin_candidate_frontend_set_hangul_layout(cand_, hangul.c_str());
         hunmin_candidate_frontend_set_latin_layout(cand_, cfg.latinLayout->c_str());
+        if (!hunmin_candidate_frontend_set_select_keys(cand_, cfg.CandidateSelectKeys->c_str()))
+            FCITX_WARN() << "hunmin: invalid CandidateSelectKeys, using default";
         hunmin_candidate_frontend_apply_config(cand_, *cfg.CandidateEnabled ? 1 : 0, static_cast<int>(*cfg.CandidateMax), static_cast<int>(*cfg.CandidateMinMarginMilli), *cfg.SuggestionRecord ? 1 : 0, preedit_ ? cfg.latinLayout->c_str() : nullptr);
     }
     /* Shared glue applies a choose-origin local judgement only after delivery
@@ -395,19 +410,29 @@ public:
                 ev.id = row.id;
                 break;
             }
-        // A character (base 0 = the platform mapped nothing). 0x08 is BackSpace,
-        // the same convention as libhangul and the golden traces.
-        if (ev.id == HUNMIN_KEY_TEXT && sym == FcitxKey_BackSpace)
+        const uint32_t shift_state = states.test(KeyState::Shift) ? 1u : 0u;
+        if (ev.id != HUNMIN_KEY_TEXT) {
+            /* Named keys carry id only; base stays 0 (#308). Shift is still
+             * captured for named selection bindings (Shift+F1..). */
+            ev.base = 0;
+            ev.shift = shift_state;
+        } else if (sym == FcitxKey_BackSpace) {
+            // 0x08 is BackSpace, the same convention as libhangul/goldens.
             ev.base = 0x08;
-        else if (ev.id == HUNMIN_KEY_TEXT && sym >= 0x20 && sym <= 0x7E)
-            ev.base = static_cast<uint32_t>(sym);
-        /* An uppercase symbol means the row was shifted; the engine resolves
-         * the case endpoint from (base, shift) itself. The layer logs the same
-         * pair for ReqMode8's Latin reading, so no adapter-side copy of the key is
-         * kept here any more (the detector that needed one is retired). */
-        if (ev.base >= 'A' && ev.base <= 'Z') {
-            ev.shift = 1;
-            ev.base = ev.base + 'a' - 'A';
+            ev.shift = 0;
+        } else {
+            /* Shared canonical printable normalization (#308): uppercase and
+             * shifted US punctuation resolve to the unshifted base + shift. */
+            uint32_t base = 0, shift = 0;
+            if (sym >= 0 && sym <= 0x10FFFF &&
+                hunmin_candidate_select_normalize_key(
+                    static_cast<uint32_t>(sym), shift_state, &base, &shift)) {
+                ev.base = base;
+                ev.shift = shift;
+            } else {
+                ev.base = 0;
+                ev.shift = shift_state;
+            }
         }
         ev.candidates_open = hunmin_candidate_frontend_candidates_open(cand_) ? 1 : 0;
 

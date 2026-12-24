@@ -46,6 +46,7 @@ struct Service {
     CTextService *svc = nullptr;
 
     Service() {
+        _putenv_s("HUNMIN_SUGGESTION_INGEST", "0");
         _putenv_s("HUNMIN_DATA_DIR", HUNMIN_TSF_DATA_DIR);
         _putenv_s(HUNMIN_TSF_ENV_HANGUL_LAYOUT, "dubeolsik");
         _putenv_s(HUNMIN_TSF_ENV_LATIN_LAYOUT, "us-qwerty");

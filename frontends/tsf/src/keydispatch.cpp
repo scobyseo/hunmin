@@ -1004,6 +1004,18 @@ void CTextService::LatencyEmit(uint64_t handlerUs, uint64_t drainUs, int reason)
 
 hunmin_key_id CTextService::VkToKeyId(WPARAM wParam) {
     switch (wParam) {
+    case VK_F1: return HUNMIN_KEY_F1;
+    case VK_F2: return HUNMIN_KEY_F2;
+    case VK_F3: return HUNMIN_KEY_F3;
+    case VK_F4: return HUNMIN_KEY_F4;
+    case VK_F5: return HUNMIN_KEY_F5;
+    case VK_F6: return HUNMIN_KEY_F6;
+    case VK_F7: return HUNMIN_KEY_F7;
+    case VK_F8: return HUNMIN_KEY_F8;
+    case VK_F9: return HUNMIN_KEY_F9;
+    case VK_F10: return HUNMIN_KEY_F10;
+    case VK_F11: return HUNMIN_KEY_F11;
+    case VK_F12: return HUNMIN_KEY_F12;
     case VK_LEFT: return HUNMIN_KEY_LEFT;
     case VK_RIGHT: return HUNMIN_KEY_RIGHT;
     case VK_UP: return HUNMIN_KEY_UP;
@@ -1019,7 +1031,9 @@ hunmin_key_id CTextService::VkToKeyId(WPARAM wParam) {
 hunmin_key_event CTextService::MakeKeyEvent(WPARAM wParam, bool candidatesOpen) const {
     const unsigned int mods = hunmin_tsf_keymods_from_state();
     hunmin_key_event ev{};
-    ev.base = VkToBase(wParam);
+    /* #308: named function keys carry id only and base=0 (VkToBase would
+     * otherwise leak their 0x70..0x7B VK value as a character base). */
+    ev.base = (wParam >= VK_F1 && wParam <= VK_F12) ? 0u : VkToBase(wParam);
     ev.shift = (mods & HUNMIN_TSF_KEYMOD_SHIFT) ? 1u : 0u;
     if (mods & HUNMIN_TSF_KEYMOD_CTRL)
         ev.mods |= HUNMIN_MOD_CTRL;
@@ -1039,6 +1053,8 @@ hunmin_key_action CTextService::ClassifyFe24Key(WPARAM wParam, bool candidatesOp
 }
 
 uint32_t CTextService::VkToBase(WPARAM wParam) {
+    if (wParam >= VK_F1 && wParam <= VK_F12)
+        return 0; /* #308 named F keys carry base 0 */
     if (wParam >= 'A' && wParam <= 'Z')
         return (uint32_t)(wParam + 32); /* the lowercase half */
     if (wParam >= '0' && wParam <= '9')

@@ -24,6 +24,7 @@ extern "C" {
 #endif
 
 #include "candidates.h"
+#include "../../common/candidate/candidate_select_keys.h"
 #include "delivery.h"
 #include "displayattr.h" /* the provider forwards + DisplayAttr construction */
 #include "langbar.h" /* the tear-off language-bar item (S6) */
@@ -433,12 +434,13 @@ void CTextService::RebuildLayer() {
                     {"candidate_select_shift", (int)selectShift},
                     {"candidate_shown_max", (int)displayMax},
                     {"candidate_show_exact", hideExact ? 0 : 1},
-                    {"candidate_digit_select", 1},
                 };
                 for (const Opt &o : opts) {
                     if (!hunmin_buffered_preedit_set_option(preedit_, o.name, o.value))
                         hunmin_logger.log("  candidate option %s=%d rejected\n", o.name, o.value);
                 }
+                if (!hunmin_candidate_select_keys_apply(preedit_, candidateSelectKeys_))
+                    hunmin_logger.log("  invalid CandidateSelectKeys; using default\n");
                 /* Read-only person-owned user dictionary (#482):
                  * %APPDATA%\\hunmin\\user-words.txt or HUNMIN_USER_DICT. */
                 {
@@ -473,6 +475,9 @@ void CTextService::ApplyConfigStore() {
      * env -> registry -> default chain every other setting uses. */
     snprintf(commitUnit_, sizeof commitUnit_, "%s", cfg.commitUnit);
     snprintf(specialMods_, sizeof specialMods_, "%s", cfg.specialMods);
+    snprintf(candidateSelectKeys_, sizeof candidateSelectKeys_, "%s",
+             cfg.candidateSelectKeys[0] ? cfg.candidateSelectKeys
+                                        : HUNMIN_TSF_CANDIDATE_SELECT_KEYS_DEFAULT);
     autoswitch_ = cfg.autoswitch;
     hunmin_tsf_resolve_layout_slot(ctx_, cfg.hangulLayout, kHangulDefaultId, true, &hangulId_);
     hunmin_tsf_resolve_layout_slot(ctx_, cfg.latinLayout, kLatinDefaultId, false, &latinId_);

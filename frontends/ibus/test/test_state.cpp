@@ -601,6 +601,62 @@ TEST_F(IbusStateTest, Fe24CandidatesPresentedAndSelectedThroughState) {
         << "single shown row is 100% under relative-shown-softmax-v2";
 }
 
+TEST_F(IbusStateTest, Fe24SelectionKeysDefaultF1F2AndConfiguredDigitSpace) {
+    ASSERT_TRUE(hunmin_state_set_layouts(state_, "sin3-p2-basic", "us-qwerty"));
+    hunmin_state_set_candidate_options(state_, 1, 2, 0, 0);
+
+    /* #308 default F1/F2 select displayed ranks 0/1 while open. */
+    Type("kf");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    rec_.Clear();
+    EXPECT_EQ(Named(HUNMIN_KEY_F1), 1) << "default F1 selects displayed rank 0";
+    EXPECT_EQ(rec_.committed, "가나");
+    EXPECT_FALSE(hunmin_state_candidates_open(state_));
+
+    hunmin_state_reset(state_);
+    Type("kf");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    rec_.Clear();
+    EXPECT_EQ(Named(HUNMIN_KEY_F2), 1) << "default F2 selects displayed rank 1";
+    EXPECT_EQ(rec_.committed, "가다");
+    EXPECT_FALSE(hunmin_state_candidates_open(state_));
+
+    /* Configured digit/Space bindings select their displayed rank only while
+     * current/open; a removed digit option is rejected. */
+    EXPECT_EQ(hunmin_state_set_candidate_select_keys(state_, "U+0031,U+0020,,,,,,"), 1);
+    EXPECT_STREQ(hunmin_state_candidate_select_keys(state_), "U+0031,U+0020,,,,,,");
+    hunmin_state_reset(state_);
+    Type("kf");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    rec_.Clear();
+    EXPECT_EQ(Key('1'), 1) << "configured digit 1 selects rank 0";
+    EXPECT_EQ(rec_.committed, "가나");
+    EXPECT_FALSE(hunmin_state_candidates_open(state_));
+
+    hunmin_state_reset(state_);
+    Type("kf");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    rec_.Clear();
+    EXPECT_EQ(Key(' '), 1) << "configured Space selects rank 1";
+    EXPECT_EQ(rec_.committed, "가다");
+    EXPECT_FALSE(hunmin_state_candidates_open(state_));
+
+    /* Invalid stored list fails closed to default F1/F2. */
+    EXPECT_EQ(hunmin_state_set_candidate_select_keys(state_, "F1,F1,,,,,,"), 0);
+    EXPECT_STREQ(hunmin_state_candidate_select_keys(state_), "F1,F2,,,,,,");
+    hunmin_state_reset(state_);
+    Type("kf");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    rec_.Clear();
+    EXPECT_EQ(Key('1'), 0) << "invalid list fallback does not claim digit";
+    EXPECT_EQ(rec_.committed, "");
+    hunmin_state_reset(state_);
+    Type("kf");
+    rec_.Clear();
+    EXPECT_EQ(Named(HUNMIN_KEY_F2), 1);
+    EXPECT_EQ(rec_.committed, "가다");
+}
+
 TEST_F(IbusStateTest, Fe24EscapeKeepsTextAndLeftRightDeclines) {
     ASSERT_TRUE(hunmin_state_set_layouts(state_, "sin3-p2-basic", "us-qwerty"));
     hunmin_state_set_candidate_options(state_, 1, 2, 0, 0);

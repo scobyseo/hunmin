@@ -149,6 +149,11 @@ TEST_F(PersistTest, AStoredRowSurvivesIntoTheNextProcess) {
     Set("switch-keys", "['Hangul']");
     EXPECT_EQ(Print("switch-keys"), "Hangul");
 
+    /* #308 persisted candidate selection-key list. */
+    EXPECT_EQ(Print("candidate-select-keys"), "F1,F2,,,,,,");
+    Set("candidate-select-keys", "U+0031,U+0020,,,,,,");
+    EXPECT_EQ(Print("candidate-select-keys"), "U+0031,U+0020,,,,,,");
+
     /* #488: the special-function modifier rows survive a process restart too. */
     EXPECT_EQ(Print("auto-switch-mod"), "");
     Set("auto-switch-mod", "ctrl+alt");
