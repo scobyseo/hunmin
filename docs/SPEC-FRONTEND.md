@@ -371,10 +371,13 @@ engine code.
   The `candidate_digit_select` option and its digit-stealing behaviour are removed:
   no digit key is claimed for candidate selection by default or through a
   digit-selection option, and digit keys keep their layout/literal/ReqMode6
-  behaviour in both layers whether the candidate window is open or closed.
-  Candidate selection keys are configurable through each frontend's user
-  configuration surface (FE17 and the shared configuration framework of issue
-  #498; option shape and dependency integration in
+  behaviour in both layers whether the candidate window is open or closed,
+  unless the maintainer's pending ruling on explicit digit or Space bindings
+  changes that (the open decisions are recorded in
+  `docs/DESIGN-CANDIDATE-MODEL.md` §2.7). Candidate selection keys are
+  configurable through each frontend's user configuration surface (FE17 and the
+  shared dependency-aware configuration requirement of issue #498, on its
+  parallel design branch until merged; option shape and dependency integration in
   `docs/DESIGN-CANDIDATE-MODEL.md` §2.7). The default selection key is **F1**
   for displayed candidate rank 0 and **F2** for displayed candidate rank 1;
   additional shown ranks have no default selection key and are key-selected only
@@ -548,6 +551,11 @@ valid to current readers: the reader accepts the legacy option set as a distinct
 defined shape, validates its values and reports them without reinterpretation as
 a current binding; mixing legacy and current option sets in one object fails
 closed. Old readers encountering the current option set fail closed rather than
-misreading it. The two option sets, their validation and the legacy fixtures are
-shared by C/Kotlin/Python writers and the Python reader, and the change is pinned
-in the shared schema fixture and selfcheck (`docs/DESIGN-SUGGESTION-RECORD.md`).
+misreading it. The two option sets are validated by the Python schema/reader/proposal tools and
+the live-stack run-meta producer; ring records carry no option fields, and
+C/Kotlin ring writers do not write option metadata (the C/shared codec only parses
+frontend configuration). Current/legacy shape detection, the canonical
+`candidate_select_keys` grammar and length cap, and partial `--run-meta` merge
+behavior are defined in `docs/DESIGN-CANDIDATE-MODEL.md` §2.7; the shared schema
+fixture and selfcheck cover both sets, mixing, and legacy `candidate_digit_select`
+validation (`docs/DESIGN-SUGGESTION-RECORD.md`).
