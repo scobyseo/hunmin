@@ -81,7 +81,7 @@ MUTATIONS: list[tuple[str, str, str, bool, bool, bool]] = [
         "        (void)layout;\n        const std::string &want = *engine_->config().hangulLayout;",
         True,  # I7 checks the ternary and the call site structurally
         True,
-        False,  # D2 pins the same layout the default does, so no difference
+        True,  # D2 pins profile sin3-p2-basic against fallback sin3-p2 (#462)
     ),
     # I9 -- filterAndAccept must stay UNGATED. Gating it on `used` was the
     # pre-P3 rule; A11 reversed it so F9 is interceptable, and putting the
