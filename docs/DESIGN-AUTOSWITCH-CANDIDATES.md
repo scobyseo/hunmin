@@ -238,7 +238,7 @@ int hunmin_buffered_preedit_candidate_select_target(
     int *shown_rank_out);
 ```
 
-Superseded 2026-12-25 by `docs/DESIGN-CANDIDATE-MODEL.md` §2.7 (#308): the target API and shown mapping remain, but selection uses configured per-rank bindings (defaults F1/F2 for ranks 0/1; additional ranks unbound), legacy `candidate_select_key`/`_shift` is a cursor binding, and `candidate_digit_select` is removed. The contract is quoted here as a pointer:
+Superseded 2026-12-25 by `docs/DESIGN-CANDIDATE-MODEL.md` §2.7 (#308): the target API and shown mapping remain, but selection uses configured per-rank bindings (defaults F1/F2 for ranks 0/1; additional ranks unbound), legacy `candidate_select_key`/`_shift` is a cursor binding kept only as deprecated internal/test compatibility (resolved decision 2, no user-facing row; user-facing mechanism is `candidate_select_keys`, default F1/F2), and `candidate_digit_select` is removed. The contract is quoted here as a pointer:
 
 - Engine index `>= 0` with `*shown_rank_out` = 0-based displayed rank (0..shown_count-1) for a matching rank binding; `HUNMIN_CANDIDATE_SELECT_CURSOR (-2)` for the legacy cursor binding (highlighted row); `-1` unclaimed.
 - Valid only for a non-NULL, non-suspended, current non-empty list with `ev->candidates_open != 0`, no chord modifiers, and a `HUNMIN_KEY_TEXT` or named `HUNMIN_KEY_F1`..`HUNMIN_KEY_F12` event; closed/stale/suspended/unavailable/later-rank states return `-1` and mutate nothing.

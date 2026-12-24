@@ -274,16 +274,19 @@ normal layout/literal/boundary/ReqMode6 behaviour. Uppercase letters and
 non-US/non-ASCII characters remain outside the binding grammar. Defaults remain
 F1 for rank 0, F2 for rank 1, ranks 2..7 unbound.
 
-**Open maintainer decisions 2–4 (must not be silently decided; recommendation
+**Maintainer decision 2 (resolved 2026-12-25) — recommendation A.** Keep
+`candidate_select_key`/`candidate_select_shift` and the TSF legacy environment
+overrides (`HUNMIN_TSF_CANDIDATE_SELECT_KEY`/`_SHIFT`) only as deprecated
+internal/test compatibility, with no user-facing configuration row. The
+user-facing configurable mechanism is `candidate_select_keys` (default F1/F2),
+mapped to the per-rank engine options `candidate_select_key_0..7` /
+`candidate_select_shift_0..7`. The retained legacy cursor option accepts the same
+canonical printable set (including digits and Space under ruling B) and `0` to
+unbind; it is checked after rank bindings and never exposed in settings.
+
+**Open maintainer decisions 3–4 (must not be silently decided; recommendation
 recorded).**
 
-2. **Legacy cursor option retention.** Recommend keeping
-   `candidate_select_key`/`candidate_select_shift` as deprecated internal/test-only
-   compatibility (no user configuration row; precedence after rank bindings).
-   If retained, the legacy option accepts the same canonical printable set
-   (including digits and Space under ruling B) and `0` to unbind. Removal later
-   is a separate decision; FE15's old-frontend compatibility argues for
-   retention.
 3. **UI/widget/label ownership and #308 vs #498/FE26 sequencing.** Recommend #308
    owns the engine vocabulary/defaults, key representation and classification,
    the shared canonical binding codec and event normalization in
@@ -313,7 +316,7 @@ selection option, including the legacy cursor options, is **routing-only**:
 |---|---|---|
 | `"candidate_select_key_0"` .. `"candidate_select_key_7"` | binding code below; defaults: rank 0 = F1, rank 1 = F2, ranks 2..7 = 0 (unbound) | selection key for displayed candidate rank `r` (0-based `rk`) |
 | `"candidate_select_shift_0"` .. `"candidate_select_shift_7"` | 0/1; default 0 | whether that rank binding requires Shift held (exact shift match) |
-| `"candidate_select_key"`, `"candidate_select_shift"` | legacy cursor binding: 0 or a canonical printable US base key code (including digits and Space if the legacy option is retained per open decision 2); shift 0/1; default 0/0 | compatibility only: when non-zero, selects the frontend's highlighted/cursor displayed row (`HUNMIN_CANDIDATE_SELECT_CURSOR`); not exposed in user configuration; checked after all rank bindings |
+| `"candidate_select_key"`, `"candidate_select_shift"` | legacy cursor binding: 0 or a canonical printable US base key code (including digits and Space under ruling B); shift 0/1; default 0/0 | deprecated internal/test compatibility per resolved decision 2: when non-zero, selects the frontend's highlighted/cursor displayed row (`HUNMIN_CANDIDATE_SELECT_CURSOR`); no user-facing configuration row; checked after all rank bindings |
 | `"candidate_digit_select"` | removed | `set_option` returns false, `get_option` returns false, and no option value claims a digit |
 
 Binding code encoding for `candidate_select_key_r`:
@@ -518,9 +521,9 @@ must not do heavy data loading on the UI/key path.
 
 | frontend | user-configurable and persisted | UI/default/reset | test/measurement seam only |
 |---|---|---|---|
-| TSF | registry `HKCU\Software\Hunmin\TSF` `REG_SZ` value `CandidateSelectKeys`; new `HunminTsfConfig` field `candidateSelectKeys` and dedicated cap `HUNMIN_TSF_CANDIDATE_SELECT_KEYS_CAP 128` (buffer includes NUL; canonical max 103 chars/104 bytes); **dedicated loader/saver like `loadSpecialMods`**, never `loadSlot`'s 64-byte layout buffer. Precedence: non-empty env `HUNMIN_TSF_CANDIDATE_SELECT_KEYS` > non-empty registry value > default `F1,F2,,,,,,`; empty env/absent or empty registry -> default; invalid/over-cap value fails closed to default with a log line; save validates NUL-termination/canonical grammar/cap and returns FALSE instead of truncating; empty-string registry value or reset restores default (reset writes default or deletes the value; loader yields default either way). | Both WinUI settings exe and interim Win32 dialog expose per-rank capture rows for ranks 0..7 in parity (TSF15), e.g. label "Candidate selection key (rank N)", capture control and reset-to-default per row or shared reset; #498/FE26 disables/explains rows when rank >= shown_max or candidate presentation unavailable; invalid/duplicate/forbidden capture rejected with a message; labels/widget wording implementation choice recorded in implementation note. | Legacy `HUNMIN_TSF_CANDIDATE_SELECT_KEY`/`_SHIFT` remain test-only cursor override, never persisted/settings; `_KEYS` is a test-only canonical-list override; `candidate_digit_select` removed. |
-| fcitx5 | `HunminConfig` `Option<std::string> CandidateSelectKeys` persisted in addon config; codec validation on load/apply; invalid stored value rejected/logged with default fallback; live apply to bound layers. | Config UI row(s) expose the binding setting; implementation choice recorded: preferred custom per-rank key-capture widget, else a validated text-entry row showing the token grammar/help with invalid input rejected (no silent acceptance), plus reset to default; #498/FE26 dependency/disabled reasons. | Direct engine options/config object in tests; no env-only user path; legacy cursor option not exposed. |
-| IBus | GSettings key `candidate-select-keys` (type `s`) in the existing schema; codec validation on store/apply; live apply. | Settings window rows with key capture per displayed rank, reset to default, #498/FE26 dependency/disabled reasons; invalid input rejected. | GSettings test backend/direct engine options; legacy cursor option not exposed. |
+| TSF | registry `HKCU\Software\Hunmin\TSF` `REG_SZ` value `CandidateSelectKeys`; new `HunminTsfConfig` field `candidateSelectKeys` and dedicated cap `HUNMIN_TSF_CANDIDATE_SELECT_KEYS_CAP 128` (buffer includes NUL; canonical max 103 chars/104 bytes); **dedicated loader/saver like `loadSpecialMods`**, never `loadSlot`'s 64-byte layout buffer. Precedence: non-empty env `HUNMIN_TSF_CANDIDATE_SELECT_KEYS` > non-empty registry value > default `F1,F2,,,,,,`; empty env/absent or empty registry -> default; invalid/over-cap value fails closed to default with a log line; save validates NUL-termination/canonical grammar/cap and returns FALSE instead of truncating; empty-string registry value or reset restores default (reset writes default or deletes the value; loader yields default either way). | Both WinUI settings exe and interim Win32 dialog expose per-rank capture rows for ranks 0..7 in parity (TSF15), e.g. label "Candidate selection key (rank N)", capture control and reset-to-default per row or shared reset; #498/FE26 disables/explains rows when rank >= shown_max or candidate presentation unavailable; invalid/duplicate/forbidden capture rejected with a message; labels/widget wording implementation choice recorded in implementation note; **no user-facing row for any legacy cursor option**. | Legacy `HUNMIN_TSF_CANDIDATE_SELECT_KEY`/`_SHIFT` remain deprecated internal/test-only cursor override per resolved decision 2, never persisted/settings; `_KEYS` is a test-only canonical-list override; `candidate_digit_select` removed. |
+| fcitx5 | `HunminConfig` `Option<std::string> CandidateSelectKeys` persisted in addon config; codec validation on load/apply; invalid stored value rejected/logged with default fallback; live apply to bound layers. | Config UI row(s) expose the binding setting; implementation choice recorded: preferred custom per-rank key-capture widget, else a validated text-entry row showing the token grammar/help with invalid input rejected (no silent acceptance), plus reset to default; #498/FE26 dependency/disabled reasons. | Direct engine options/config object in tests; no env-only user path; legacy cursor option not exposed (deprecated internal/test-only per resolved decision 2). |
+| IBus | GSettings key `candidate-select-keys` (type `s`) in the existing schema; codec validation on store/apply; live apply. | Settings window rows with key capture per displayed rank, reset to default, #498/FE26 dependency/disabled reasons; invalid input rejected. | GSettings test backend/direct engine options; legacy cursor option not exposed (deprecated internal/test-only per resolved decision 2). |
 | Android | None. No selection-key setting or row. **All Android layers** (touch and hardware, not only the `candidateSurface=true` touch layer) set `candidate_select_key_0..7 = 0` and shifts 0; remove internal digit option call. On-screen remains tap/gesture only; hardware candidate surface and selection keys out of scope (KP27). | No row. | Engine/tap paths and tier-E1 tests; update/remove existing assertions in `CandidateSurfaceTest.kt` (lines/assertions for `candidate_digit_select` and the classifier `candidate_select_key` test), `candidate-frontend-test.c` (digit-trial assertion), `candidate-model-test.cpp` (digit/F-key selection cases), TSF `tsf-suggestion-test.cpp` digit/select-key cases, and add Android hardware-layer unbound assertion. |
 
 FE11 placement: key normalization, canonical codec and config parsing live in
@@ -558,7 +561,10 @@ parses frontend configuration only. Exact option sets:
   `candidate_digit_select`, `option_source`. Current readers/validators accept
   it unchanged for existing reports/meta/fixtures/`--run-meta`; legacy input
   stays legacy on output (no fabricated mapping to rank bindings). Provide an
-  explicit legacy default shape for normalization.
+  explicit legacy default shape for normalization. This FE25 legacy shape is a
+  reader compatibility format only; the engine legacy cursor option is
+  deprecated internal/test compatibility per resolved decision 2 with no
+  user-facing row.
 - **Shape consistency:** `normalize_run_meta`, `check_run_config`,
   `check_meta` (including evidence `run_config`) and proposal option code share
   one shape validator: complete current or complete legacy set for output; mixed
@@ -614,7 +620,9 @@ assertions named above).
   every selection option (rank and legacy) set/get does not invalidate the list
   or generation; invalid binding values rejected; input range/grammar per
   ruling B (digits and Space accepted as explicit bindings; uppercase/non-US/
-  non-ASCII rejected); rank/legacy shift predicate unified (event `shift` and
+  non-ASCII rejected); legacy cursor options accepted only as deprecated
+  internal/test compatibility per resolved decision 2 (no user-facing row; JSON
+  legacy shape still readable); rank/legacy shift predicate unified (event `shift` and
   `mods & HUNMIN_MOD_SHIFT` both); rank binding order/duplicate lowest-rank;
   absent rank/>shown_max dormant; hidden-exact/shown mapping; legacy cursor still
   returns -2 and works in TSF (`-2` -> rank 0) and shared frontend (view cursor);
@@ -1181,10 +1189,12 @@ records the shipped artifact's measured sizes.
    maintainer direction of 2026-12-25 and is designed in §2.7 (configurable keys,
    defaults F1/F2 for ranks 0/1, no default digit/Space stealing; maintainer
    ruling B resolved explicit digit/Space bindings as allowed when explicitly
-   configured). Open maintainer decisions listed in §2.7 remain legacy cursor
-   option retention, #308/#498-FE26 UI/dependency ownership/sequencing, and the
-   partial `--run-meta` compatibility policy. Final shown count/thresholds/margin
-   also remain open.
+   configured). Legacy cursor retention is resolved as recommendation A
+   (deprecated internal/test compatibility only, no user-facing row; user
+   mechanism is `candidate_select_keys`, default F1/F2). Open maintainer
+   decisions listed in §2.7 remain #308/#498-FE26 UI/dependency
+   ownership/sequencing and the partial `--run-meta` compatibility policy. Final
+   shown count/thresholds/margin also remain open.
 2. **Source attribution/terms and artifact composition (§4.1):** the maintainer's
    2026-12-21 ruling resolves the AI Hub part of B11: with source attribution, AI Hub
    data may be used for non-profit research/development and derivative works (the
@@ -1688,5 +1698,8 @@ schema/reader/proposal tools, the proposed status symbol
 `hunmin_ctx_candidate_data_status` is named consistently as proposed, and the
 exact `default_run_config()` (`candidate_select_keys: null`) vs
 producer-provided defaults (`"F1,F2,,,,,,"`) representations are pinned for
-fixtures. Three open maintainer decisions (2–4) remain open in §2.7 with their
-recommendations; decision 1 is resolved as B.
+fixtures. Decision 2 is resolved as recommendation A (legacy cursor option and
+TSF legacy env kept only as deprecated internal/test compatibility with no
+user-facing row; user-facing mechanism is `candidate_select_keys` default F1/F2),
+and decision 1 is resolved as B. Two open maintainer decisions (3–4) remain open
+in §2.7 with their recommendations.

@@ -3172,7 +3172,10 @@ digit/Space printable tokens allowed when configured under ruling B, e.g.
 `candidate_digit_select`, `option_source`) remains a defined
 readable/validated shape in current readers and validators for existing reports,
 meta, fixtures and `--run-meta`; a legacy input keeps its legacy set on output
-and is not reinterpreted as a current binding. Mixing current and legacy option
+and is not reinterpreted as a current binding. It is a reader compatibility
+shape only: the engine's legacy cursor option is deprecated internal/test
+compatibility per resolved decision 2 with no user-facing row, while the
+user-facing mechanism is `candidate_select_keys` (default F1/F2). Mixing current and legacy option
 keys, or missing a required key of either set, fails closed; old readers fail
 closed on the current set (unknown `candidate_select_keys`/missing
 `candidate_digit_select`). `default_run_config`/`normalize_run_meta`/

@@ -379,10 +379,14 @@ engine code.
   keys are configurable through each frontend's user configuration surface
   (FE17 and the shared dependency-aware configuration requirement of issue #498,
   on its parallel design branch until merged; option shape and dependency
-  integration in `docs/DESIGN-CANDIDATE-MODEL.md` §2.7). The default selection
-  key is **F1** for displayed candidate rank 0 and **F2** for displayed candidate
-  rank 1; additional shown ranks have no default selection key and are
-  key-selected only when a key is configured for them. A selection key claims a
+  integration in `docs/DESIGN-CANDIDATE-MODEL.md` §2.7). The user-facing
+  configurable mechanism is the printable key-binding list (including any
+  configured digit or Space binding); a legacy single-key cursor option is
+  deprecated internal/test compatibility only and is not exposed as a user
+  setting. The default selection key is **F1** for displayed candidate rank 0
+  and **F2** for displayed candidate rank 1; additional shown ranks have no
+  default selection key and are key-selected only when a key is configured for
+  them. A selection key claims a
   key only while the FE24 list is current, open, non-empty and unsuspended and
   the bound rank is displayed; the engine classifies it
   (`HUNMIN_KEY_CANDIDATE_SELECT` via the candidate selection-target path) after
@@ -392,10 +396,7 @@ engine code.
   candidate commits that candidate and applies ReqMode8's mode rule for the
   candidate's language. Android on-screen candidate selection remains
   tap/gesture only; the Android physical-keyboard candidate surface and hardware
-  selection keys remain out of scope per KP27.  Tap/click selection remains. Selecting a candidate commits that candidate and
-  applies ReqMode8's mode rule for the candidate's language. Android on-screen
-  candidate selection remains tap/gesture only; the Android physical-keyboard
-  candidate surface and hardware selection keys remain out of scope per KP27.
+  selection keys remain out of scope per KP27.
 - **All frontends present the shared model in both layers.** TSF, fcitx5, IBus
   and Android present these candidates through their existing candidate surfaces
   in both the Hangul and Latin composing layers, under FE11's ownership
@@ -556,7 +557,9 @@ carry `candidate_digit_select` (and the legacy `candidate_select_key`) remain
 valid to current readers: the reader accepts the legacy option set as a distinct
 defined shape, validates its values and reports them without reinterpretation as
 a current binding; mixing legacy and current option sets in one object fails
-closed. Old readers encountering the current option set fail closed rather than
+closed. The legacy option shape is retained for reading old records/run metadata
+only; the engine's legacy cursor option is deprecated internal/test compatibility
+and is not a user-facing setting (`docs/DESIGN-CANDIDATE-MODEL.md` §2.7). Old readers encountering the current option set fail closed rather than
 misreading it. Run metadata is produced by the live-stack run-meta producer and validated by
 the Python schema/reader/proposal tools; ring records carry no option fields and
 C/Kotlin ring writers do not write option metadata (the C/shared codec only

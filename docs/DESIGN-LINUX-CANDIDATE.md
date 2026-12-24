@@ -213,7 +213,7 @@ Classifier precedence (FE2, engine-owned; see `docs/DESIGN-CANDIDATE-MODEL.md` �
   ranks unbound; legacy cursor option not exposed). Frontend passes configured values (max clamped
   1..8 so FE25 `on` matches) and renders up to the returned list without re-ranking or hiding the
   distance-0 exact entry (hiding/pulling next rank needs max>=2 and is #308).
-- **Config surface:** fcitx5 `HunminConfig` rows `CandidateEnabled` (default true), `CandidateMax`
+- **Config surface:** the user-facing mechanism is `CandidateSelectKeys` (default F1/F2); the legacy `candidate_select_key`/`_shift` cursor option is deprecated internal/test compatibility only (resolved decision 2) with no user-facing row. fcitx5 `HunminConfig` rows `CandidateEnabled` (default true), `CandidateMax`
   (default 2 — the #308 trial provisional default, not a ruling; 1..8), `CandidateMinMarginMilli` (default 0), `SuggestionRecord` (default false), `SuggestionReset`
   (one-shot false, §5.3), and `CandidateSelectKeys` (canonical 8-slot selection list, default
   `F1,F2,,,,,,`, exposed with key capture per `docs/DESIGN-CANDIDATE-MODEL.md` §2.7 and #498 dependency

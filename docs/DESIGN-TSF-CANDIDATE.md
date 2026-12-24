@@ -324,7 +324,7 @@ layer build (`RebuildLayer`, also reached by `ApplyConfigStore`):
 | engine `candidate_edit_radius` | 1 | 1 | radius 1 only |
 | engine `candidate_guard_dist0`/`_suppress_valid` | 1/0 | 1/0 | engine-owned; #308/#464 trade |
 | engine `candidate_min_margin_milli` | 0 | **250 (proposal, unmeasured)** | applied by engine over the pre-truncation list when >=2 live candidates; #464 calibrates |
-| engine selection bindings (§2.7) | `candidate_select_key_0`/`_1` = F1/F2, ranks 2..7 unbound; legacy `candidate_select_key`/`_shift` 0/0 | same | default F1/F2 select displayed ranks 0/1 while open; other ranks unbound; legacy cursor unset; no default digit/Space binding, explicit digit/Space allowed when configured per ruling B |
+| engine selection bindings (§2.7) | `candidate_select_key_0`/`_1` = F1/F2, ranks 2..7 unbound; legacy `candidate_select_key`/`_shift` 0/0 | same | default F1/F2 select displayed ranks 0/1 while open; other ranks unbound; legacy cursor unset (deprecated internal/test compat, no UI row per resolved decision 2); no default digit/Space binding, explicit digit/Space allowed when configured per ruling B |
 | shared `candidate_shown_max` (TSF env `HUNMIN_TSF_CANDIDATE_DISPLAY_MAX`) | 2 (trial) | **2** (1..8) | #308 trial provisional default, not a ruling: shown = min(shown_max, engine count, 8); #308 can change 1..N by parameter, no code change |
 | shared `candidate_show_exact` (TSF env `HUNMIN_TSF_CANDIDATE_HIDE_EXACT`=1 maps to 0) | 0 | **0** (exact typed entry hidden) | shared display mapping (§11.2 of DESIGN-CANDIDATE-MODEL): skip entries carrying `DIST0_FIRST_ENTRY`, then take the first `candidate_shown_max` remaining entries; the hidden exact entry writes no suggestion record. With `display_max>1` this shows lower completions/corrections instead of dropping them (the earlier whole-round-hide consequence is superseded by the merged shared display mapping, recorded for #308) |
 
@@ -341,7 +341,7 @@ TSF calls `candidate_prepare` once in `RebuildLayer` off the key path (shared pe
 provisional acceptance gesture is tap/click on the shown row (2.1). The configurable
 selection-key contract is `docs/DESIGN-CANDIDATE-MODEL.md` §2.7; TSF exposes persisted
 `CandidateSelectKeys` rows (canonical 8-slot list, default `F1,F2,,,,,,`) on both settings surfaces
-and maps `VK_F1`..`VK_F12` to named key ids; it adds no key table and no digit-selection option, while explicit digit/Space bindings are accepted as ordinary configured selection bindings per ruling B (§2.7). Nothing
+and maps `VK_F1`..`VK_F12` to named key ids; it adds no key table and no digit-selection option, while explicit digit/Space bindings are accepted as ordinary configured selection bindings per ruling B (§2.7). The legacy cursor option/TSF env remains deprecated internal/test compatibility only (resolved decision 2), with no user-facing row. Nothing
 auto-applies on Space, Enter, timeout, refresh or boundary. Declining
 is typing on, a boundary, opening Hanja, or a mode switch; typed text is unchanged. The exact
 typed-word display (hide vs show) is surfaced to #308 through the shared `candidate_show_exact`
@@ -366,7 +366,8 @@ from the recorded `sc` (count-only report/meta, no raw text).
 For measurement only, process environment variables (read in `RebuildLayer`; env-first over the
 provisional constants; invalid values logged and fall back; never written to registry/settings) are:
 `HUNMIN_TSF_CANDIDATE_DISPLAY_MAX` (1..8), `HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI` (>=0),
-`HUNMIN_TSF_CANDIDATE_SELECT_KEY` (0 or US base 0..0x7F), `HUNMIN_TSF_CANDIDATE_SELECT_SHIFT` (0/1),
+`HUNMIN_TSF_CANDIDATE_SELECT_KEY` (0 or US base 0..0x7F; deprecated internal/test-only compatibility
+per resolved decision 2, never user settings), `HUNMIN_TSF_CANDIDATE_SELECT_SHIFT` (0/1),
 `HUNMIN_TSF_CANDIDATE_GUARD_SUPPRESS_VALID` (0/1), `HUNMIN_TSF_CANDIDATE_HIDE_EXACT` (0/1). The env
 default for `HUNMIN_TSF_CANDIDATE_DISPLAY_MAX` is 2 (the #308 trial provisional default, not a
 ruling); relative-confidence display follows the trial formula below. Layout

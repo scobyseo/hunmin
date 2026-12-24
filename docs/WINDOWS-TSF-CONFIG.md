@@ -55,9 +55,10 @@ Explicitly configured digit and Space bindings are allowed and captured as
 printable key bindings per ruling B (`docs/DESIGN-CANDIDATE-MODEL.md` §2.7):
 while the list is current/open/displayed the bound digit/Space selects its
 candidate; otherwise the keys keep normal typing/boundary meaning. `HUNMIN_TSF_CANDIDATE_SELECT_KEY`/
-`_SHIFT` remain legacy/test overrides for the engine cursor binding only, never
-user settings; `HUNMIN_TSF_CANDIDATE_SELECT_KEYS` is the test-only canonical-list
-override (same precedence as above). Max-length 103-char round-trip and >103
+`_SHIFT` remain deprecated internal/test-only overrides for the legacy engine
+cursor binding per resolved decision 2, never user settings and with no
+user-facing row; `HUNMIN_TSF_CANDIDATE_SELECT_KEYS` is the test-only canonical-list
+override (same precedence as above). The user-facing mechanism is `CandidateSelectKeys`. Max-length 103-char round-trip and >103
 rejection tests cover the slot. The read-only person-owned user dictionary is loaded at layer creation/rebuild
 from `HUNMIN_USER_DICT` or `%APPDATA%\hunmin\user-words.txt`; no in-app
 editor or reset control is provided. The settings autoswitch row names the
