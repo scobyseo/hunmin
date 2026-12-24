@@ -6,6 +6,7 @@
 #include "hunmin_state.h"
 #include "candidate_frontend.h"
 #include "candidate_select_keys.h"
+#include "../../common/config/hunmin_config.h"
 #include "../../common/special/special_mod.h"
 #include "trace/trace.h"
 #include <stdio.h>
@@ -21,6 +22,7 @@ struct hunmin_state {
     hunmin_state_sink sink;
     hunmin_candidate_frontend *cand;
     int cand_enabled, cand_max, cand_min_margin, cand_suggestion_record;
+    hunmin_candidate_options cand_full;
     char cand_select_keys[HUNMIN_CANDIDATE_SELECT_KEYS_CAP];
     int cand_reverse; /* FE22 selection metadata, adapter-owned */
     char *selection_text;
@@ -208,17 +210,20 @@ static bool ensure_layer(hunmin_state *s) {
     if (!hunmin_buffered_preedit_get_option(s->layer, "autoswitch", &s->autoswitch_held)) s->autoswitch_held = 0;
     s->special_auto_default = hunmin_buffered_preedit_special_chord(s->layer, HUNMIN_SPECIAL_AUTOSWITCH);
     s->special_voice_default = hunmin_buffered_preedit_special_chord(s->layer, HUNMIN_SPECIAL_VOICE);
-    hunmin_special_bind_overrides(s->layer, s->special_auto, s->special_auto_default,
-                                  s->special_voice, s->special_voice_default);
+    if (s->policy == HUNMIN_COMMIT_AT_BOUNDARY)
+        hunmin_special_bind_overrides(s->layer, s->special_auto, s->special_auto_default,
+                                      s->special_voice, s->special_voice_default);
+    else
+        hunmin_special_bind_overrides(s->layer, 0, s->special_auto_default,
+                                      s->special_voice, s->special_voice_default);
     hunmin_special_host host = {s, hunmin_special_supports_autoswitch_only, special_perform};
     hunmin_buffered_preedit_special_host(s->layer, &host);
     hunmin_candidate_frontend_bind_layer(s->cand, s->layer);
     hunmin_candidate_frontend_set_hangul_layout(s->cand, hangul);
     hunmin_candidate_frontend_set_latin_layout(s->cand, s->latin_id ? s->latin_id : "");
-    (void)hunmin_candidate_frontend_set_select_keys(s->cand, s->cand_select_keys);
-    hunmin_candidate_frontend_apply_config(s->cand, s->cand_enabled, s->cand_max,
-        s->cand_min_margin, s->cand_suggestion_record,
-        s->latin_id ? s->latin_id : "");
+    s->cand_full.select_keys = s->cand_select_keys;
+    (void)hunmin_candidate_frontend_apply_options(s->cand, &s->cand_full,
+                                                  s->latin_id ? s->latin_id : "");
     return true;
 }
 
@@ -240,7 +245,12 @@ hunmin_state *hunmin_state_new(const char *const *dirs, int ndirs) {
     s->cand_enabled = 1; s->cand_max = 2; s->cand_min_margin = 0; s->cand_suggestion_record = 0;
     snprintf(s->cand_select_keys, sizeof s->cand_select_keys, "%s",
              HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT);
-    hunmin_candidate_frontend_configure(s->cand, s->cand_enabled, s->cand_max, s->cand_min_margin, s->cand_suggestion_record);
+    hunmin_candidate_options_defaults(&s->cand_full);
+    s->cand_full.enabled = s->cand_enabled;
+    s->cand_full.shown_max = s->cand_max;
+    s->cand_full.min_margin_milli = s->cand_min_margin;
+    s->cand_full.suggestion_record = s->cand_suggestion_record;
+    hunmin_candidate_frontend_configure_options(s->cand, &s->cand_full);
     return s;
 }
 
@@ -278,8 +288,61 @@ void hunmin_state_set_candidate_options(hunmin_state *s, int enabled, int max, i
     if (margin < 0) margin = 0;
     s->cand_enabled = enabled ? 1 : 0; s->cand_max = max;
     s->cand_min_margin = margin; s->cand_suggestion_record = suggestion_record ? 1 : 0;
-    hunmin_candidate_frontend_configure(s->cand, s->cand_enabled, s->cand_max,
-                                        s->cand_min_margin, s->cand_suggestion_record);
+    s->cand_full.enabled = s->cand_enabled;
+    s->cand_full.shown_max = s->cand_max;
+    s->cand_full.has_list_max = 0;
+    s->cand_full.list_max = 0;
+    s->cand_full.min_margin_milli = s->cand_min_margin;
+    s->cand_full.suggestion_record = s->cand_suggestion_record;
+    hunmin_candidate_frontend_configure_options(s->cand, &s->cand_full);
+}
+
+void hunmin_state_set_candidate_full_options(hunmin_state *s,
+                                             const hunmin_candidate_options *opts) {
+    if (!s || !opts) return;
+    hunmin_candidate_options merged = s->cand_full;
+    if (opts->enabled >= 0) merged.enabled = opts->enabled ? 1 : 0;
+    if (opts->shown_max >= 0) merged.shown_max = opts->shown_max;
+    merged.has_list_max = opts->has_list_max ? 1 : 0;
+    merged.list_max = opts->has_list_max ? opts->list_max : 0;
+    if (opts->show_exact >= 0) merged.show_exact = opts->show_exact ? 1 : 0;
+    if (opts->min_margin_milli >= 0) merged.min_margin_milli = opts->min_margin_milli;
+    if (opts->guard_dist0 >= 0) merged.guard_dist0 = opts->guard_dist0 ? 1 : 0;
+    if (opts->guard_suppress_valid >= 0)
+        merged.guard_suppress_valid = opts->guard_suppress_valid ? 1 : 0;
+    if (opts->edit_radius >= 0) merged.edit_radius = opts->edit_radius ? 1 : 0;
+    if (opts->surface >= 0) merged.surface = opts->surface;
+    merged.suggestion_record = opts->suggestion_record ? 1 : 0;
+    const char *sk = opts->select_keys ? opts->select_keys : s->cand_select_keys;
+    snprintf(s->cand_select_keys, sizeof s->cand_select_keys, "%s",
+             hunmin_candidate_select_keys_valid(sk) ? sk
+                                                    : HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT);
+    merged.select_keys = s->cand_select_keys;
+    s->cand_full = merged;
+    s->cand_enabled = merged.enabled < 0 ? 1 : (merged.enabled ? 1 : 0);
+    s->cand_max = merged.shown_max < 0 ? 2 : hunmin_config_clamp_shown_max(merged.shown_max);
+    s->cand_min_margin = merged.min_margin_milli < 0 ? 0 : merged.min_margin_milli;
+    s->cand_suggestion_record = merged.suggestion_record;
+    if (s->cand) hunmin_candidate_frontend_configure_options(s->cand, &s->cand_full);
+}
+
+bool hunmin_state_get_candidate_option(const hunmin_state *s, const char *name,
+                                       int *out) {
+    if (!s || !s->layer || !name || !out) return false;
+    return hunmin_buffered_preedit_get_option(s->layer, name, out) != 0;
+}
+
+hunmin_ctx *hunmin_state_ctx(const hunmin_state *s) { return s ? s->ctx : NULL; }
+
+int hunmin_state_autoswitch_data_status(const hunmin_state *s) {
+    return (s && s->ctx) ? hunmin_ctx_autoswitch_data_status(s->ctx)
+                         : HUNMIN_AUTOSWITCH_DATA_ERROR;
+}
+
+int hunmin_state_candidate_data_status(const hunmin_state *s, const char *surface,
+                                       const char *layout) {
+    return (s && s->ctx) ? hunmin_ctx_candidate_data_status(s->ctx, surface, layout)
+                         : HUNMIN_CANDIDATE_DATA_ERROR;
 }
 
 int hunmin_state_set_candidate_select_keys(hunmin_state *s, const char *keys) {
@@ -287,6 +350,7 @@ int hunmin_state_set_candidate_select_keys(hunmin_state *s, const char *keys) {
     int valid = hunmin_candidate_frontend_set_select_keys(s->cand, keys);
     snprintf(s->cand_select_keys, sizeof s->cand_select_keys, "%s",
              hunmin_candidate_frontend_select_keys(s->cand));
+    s->cand_full.select_keys = s->cand_select_keys;
     return valid;
 }
 
@@ -297,7 +361,9 @@ const char *hunmin_state_candidate_select_keys(const hunmin_state *s) {
 
 bool hunmin_state_prepare_candidates(hunmin_state *s) {
     if (!s || !s->ctx || !s->cand_enabled) return false;
-    int ok = hunmin_candidate_warm_probe(s->ctx, s->hangul_id, s->latin_id, s->cand_max, s->cand_min_margin);
+    hunmin_candidate_options opts = s->cand_full;
+    opts.select_keys = s->cand_select_keys;
+    int ok = hunmin_candidate_warm_probe_options(s->ctx, s->hangul_id, s->latin_id, &opts);
     if (s->layer && hunmin_candidate_frontend_prepare(s->cand)) ok = 1;
     return ok != 0;
 }

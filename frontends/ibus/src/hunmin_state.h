@@ -67,10 +67,24 @@ void hunmin_state_set_sink(hunmin_state *s, const hunmin_state_sink *sink);
  * built. Returns false when the layer did not load. */
 bool hunmin_state_set_layouts(hunmin_state *s, const char *hangul_id, const char *latin_id);
 bool hunmin_state_set_commit_policy(hunmin_state *s, int policy);
+#include "../../common/candidate/candidate_frontend.h"
+
 /* FE24/FE25 candidate configuration: enabled, max (clamped 1..8), minimum
  * margin in milli-score units, and the stored per-frontend suggestion record opt-in. */
 void hunmin_state_set_candidate_options(hunmin_state *s, int enabled, int max,
                                         int min_margin_milli, int suggestion_record);
+/* #498/FE26: apply the complete canonical candidate option set once through
+ * the shared candidate frontend (no hard-coded overwrite). */
+void hunmin_state_set_candidate_full_options(hunmin_state *s,
+                                             const hunmin_candidate_options *opts);
+/* Read-back of an engine candidate option from the live layer (tests). */
+bool hunmin_state_get_candidate_option(const hunmin_state *s, const char *name,
+                                       int *out);
+/* Shared owner answers for the settings store/window evaluator. */
+hunmin_ctx *hunmin_state_ctx(const hunmin_state *s);
+int hunmin_state_autoswitch_data_status(const hunmin_state *s);
+int hunmin_state_candidate_data_status(const hunmin_state *s, const char *surface,
+                                       const char *layout);
 /* #308: canonical eight-slot candidate selection-key list (NULL/empty/invalid
  * falls back to default F1,F2,,,,,,); reaches the bound layer's per-rank
  * options and is applied to every layer rebuild. Returns 1 when valid. */

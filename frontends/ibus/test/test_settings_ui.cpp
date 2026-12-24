@@ -184,11 +184,15 @@ TEST_F(SettingsUiTest, TheSpecialModifierPickersSuggestAndWriteEverySpelling) {
 
     ASSERT_TRUE(gtk_combo_box_set_active_id(GTK_COMBO_BOX(hunmin_ibus_ui_auto_switch_mod(ui_)),
                                             "super"));
+    /* #498/FE26: IBus refuses VOICE (no recorder); the row is disabled with
+     * reason and the write guard keeps the stored value instead of claiming
+     * the refused request as active. */
+    EXPECT_FALSE(gtk_widget_get_sensitive(hunmin_ibus_ui_voice_mod(ui_)));
     ASSERT_TRUE(gtk_combo_box_set_active_id(GTK_COMBO_BOX(hunmin_ibus_ui_voice_mod(ui_)), "alt"));
     char *auto_mod_v = g_settings_get_string(gs_, "auto-switch-mod");
     char *voice_mod_v = g_settings_get_string(gs_, "voice-mod");
     EXPECT_STREQ(auto_mod_v, "super");
-    EXPECT_STREQ(voice_mod_v, "alt");
+    EXPECT_STREQ(voice_mod_v, "shift");
     g_free(auto_mod_v);
     g_free(voice_mod_v);
 }

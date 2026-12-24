@@ -76,8 +76,14 @@ class SettingsTest : public ::testing::Test {
         g_settings_reset(gs_, "voice-mod");
         g_settings_reset(gs_, "switch-keys");
         g_settings_reset(gs_, "candidate-enabled");
+        g_settings_reset(gs_, "hanja-keys");
         g_settings_reset(gs_, "candidate-max");
+        g_settings_reset(gs_, "candidate-list-max");
+        g_settings_reset(gs_, "candidate-show-exact");
         g_settings_reset(gs_, "candidate-min-margin-milli");
+        g_settings_reset(gs_, "candidate-guard-dist0");
+        g_settings_reset(gs_, "candidate-guard-suppress-valid");
+        g_settings_reset(gs_, "candidate-edit-radius");
         g_settings_reset(gs_, "candidate-select-keys");
         g_settings_reset(gs_, "suggestion-record");
         g_settings_reset(gs_, "suggestion-reset-nonce");
@@ -120,6 +126,21 @@ TEST_F(SettingsTest, DefaultsAreTheDocumentedOnes) {
     EXPECT_STREQ(keys[0], "Hangul");
     EXPECT_STREQ(keys[1], "Alt_R");
     g_strfreev(keys);
+
+    /* #498/FE26 defaults: configurable Hanja key (2026-10-31 ruling) and the
+     * candidate display/guard rows; candidate-list-max 0 means absent ->
+     * shared min(16,max(5,shown)) fallback. */
+    gchar **hj = g_settings_get_strv(gs_, "hanja-keys");
+    ASSERT_NE(hj, nullptr);
+    ASSERT_EQ(g_strv_length(hj), 2u);
+    EXPECT_STREQ(hj[0], "Hangul_Hanja");
+    EXPECT_STREQ(hj[1], "Control_R");
+    g_strfreev(hj);
+    EXPECT_EQ(0, g_settings_get_int(gs_, "candidate-list-max"));
+    EXPECT_FALSE(g_settings_get_boolean(gs_, "candidate-show-exact"));
+    EXPECT_TRUE(g_settings_get_boolean(gs_, "candidate-guard-dist0"));
+    EXPECT_FALSE(g_settings_get_boolean(gs_, "candidate-guard-suppress-valid"));
+    EXPECT_TRUE(g_settings_get_boolean(gs_, "candidate-edit-radius"));
 }
 
 /* A stored value reaches the engine, not just the store: this is the case the
@@ -475,6 +496,64 @@ TEST_F(SettingsTest, CandidateAndSuggestionRowsRoundTrip) {
     EXPECT_EQ(1, hunmin_ibus_settings_apply(settings_, state_));
     EXPECT_STREQ(hunmin_ibus_settings_rejected(settings_), "F1,F1,,,,,,");
     EXPECT_STREQ(hunmin_state_candidate_select_keys(state_), "F1,F2,,,,,,");
+}
+
+/* #498/FE26: every new candidate display/guard row reaches the shared
+ * candidate frontend's real engine layer options; absent list cap follows the
+ * shared fallback; hanja-keys is configurable and validated. */
+TEST_F(SettingsTest, CandidateDisplayRowsAndHanjaKeysReachTheLayer) {
+    ASSERT_TRUE(g_settings_set_boolean(gs_, "candidate-show-exact", TRUE));
+    ASSERT_TRUE(g_settings_set_int(gs_, "candidate-list-max", 12));
+    ASSERT_TRUE(g_settings_set_int(gs_, "candidate-max", 4));
+    ASSERT_TRUE(g_settings_set_int(gs_, "candidate-min-margin-milli", 250));
+    ASSERT_TRUE(g_settings_set_boolean(gs_, "candidate-guard-dist0", FALSE));
+    ASSERT_TRUE(g_settings_set_boolean(gs_, "candidate-guard-suppress-valid", TRUE));
+    ASSERT_TRUE(g_settings_set_boolean(gs_, "candidate-edit-radius", FALSE));
+    ASSERT_EQ(hunmin_ibus_settings_apply(settings_, state_), 0);
+    /* Build the layer through a key and read its engine options back. */
+    hunmin_key_event ev{};
+    ev.base = 'k';
+    ev.id = HUNMIN_KEY_TEXT;
+    hunmin_state_set_layouts(state_, "dubeolsik", "us-qwerty");
+    (void)hunmin_state_key(state_, &ev);
+    int v = -1;
+    ASSERT_TRUE(hunmin_state_get_candidate_option(state_, "candidate_shown_max", &v));
+    EXPECT_EQ(v, 4);
+    ASSERT_TRUE(hunmin_state_get_candidate_option(state_, "candidate_max", &v));
+    EXPECT_EQ(v, 12);
+    ASSERT_TRUE(hunmin_state_get_candidate_option(state_, "candidate_show_exact", &v));
+    EXPECT_EQ(v, 1);
+    ASSERT_TRUE(hunmin_state_get_candidate_option(state_, "candidate_min_margin_milli", &v));
+    EXPECT_EQ(v, 250);
+    ASSERT_TRUE(hunmin_state_get_candidate_option(state_, "candidate_guard_dist0", &v));
+    EXPECT_EQ(v, 0);
+    ASSERT_TRUE(hunmin_state_get_candidate_option(state_, "candidate_guard_suppress_valid", &v));
+    EXPECT_EQ(v, 1);
+    ASSERT_TRUE(hunmin_state_get_candidate_option(state_, "candidate_edit_radius", &v));
+    EXPECT_EQ(v, 0);
+
+    /* Absent candidate-list-max (0) uses min(16,max(5,shown_max)): 4 -> 5, 8 -> 8. */
+    ASSERT_TRUE(g_settings_set_int(gs_, "candidate-list-max", 0));
+    ASSERT_TRUE(g_settings_set_int(gs_, "candidate-max", 8));
+    ASSERT_EQ(hunmin_ibus_settings_apply(settings_, state_), 0);
+    ASSERT_TRUE(hunmin_state_prepare_candidates(state_));
+    ASSERT_TRUE(hunmin_state_get_candidate_option(state_, "candidate_max", &v));
+    EXPECT_EQ(v, 8);
+
+    /* Hanja key default is Hangul_Hanja + Control_R; a stored binding replaces it. */
+    EXPECT_TRUE(hunmin_ibus_settings_is_hanja_key(settings_, IBUS_KEY_Hangul_Hanja, 0));
+    EXPECT_TRUE(hunmin_ibus_settings_is_hanja_key(settings_, IBUS_KEY_Control_R, 0));
+    const gchar *only_f9[] = {"F9", nullptr};
+    ASSERT_TRUE(g_settings_set_strv(gs_, "hanja-keys", only_f9));
+    ASSERT_EQ(hunmin_ibus_settings_apply(settings_, state_), 0);
+    EXPECT_FALSE(hunmin_ibus_settings_is_hanja_key(settings_, IBUS_KEY_Hangul_Hanja, 0));
+    EXPECT_TRUE(hunmin_ibus_settings_is_hanja_key(settings_, IBUS_KEY_F9, 0));
+    /* Invalid stored entry is rejected with reason and the good one survives. */
+    const gchar *bad_mix[] = {"Alt+Release+Alt_R", "Hangul_Hanja", nullptr};
+    ASSERT_TRUE(g_settings_set_strv(gs_, "hanja-keys", bad_mix));
+    EXPECT_EQ(hunmin_ibus_settings_apply(settings_, state_), 1);
+    EXPECT_STREQ(hunmin_ibus_settings_rejected(settings_), "Alt+Release+Alt_R");
+    EXPECT_TRUE(hunmin_ibus_settings_is_hanja_key(settings_, IBUS_KEY_Hangul_Hanja, 0));
 }
 
 } // namespace

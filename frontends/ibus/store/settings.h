@@ -65,6 +65,9 @@ IBusHotkeyProfile *hunmin_ibus_settings_keys(const hunmin_ibus_settings *s);
  * a binding must not break under Caps Lock. */
 bool hunmin_ibus_settings_is_language_key(const hunmin_ibus_settings *s, guint keyval,
                                           guint state);
+/* True when (keyval, state) is one of the stored hanja-keys entries. */
+bool hunmin_ibus_settings_is_hanja_key(const hunmin_ibus_settings *s, guint keyval,
+                                       guint state);
 
 /* The first entry dropped by the last apply(), and how many: the settings
  * window shows these rather than a value that looks stored but is not. Never

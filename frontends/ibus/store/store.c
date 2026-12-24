@@ -8,6 +8,7 @@
 #include "hunmin_state.h"
 #include "../../common/special/special_mod.h"
 #include "../../common/candidate/candidate_select_keys.h"
+#include "../../common/config/hunmin_config.h"
 
 #include <gio/gio.h>
 #include <glib.h>
@@ -233,6 +234,28 @@ void hunmin_ibus_store_rebuild_keys(hunmin_ibus_settings *s, char **const entrie
     s->n_bare_keys = nbare;
 }
 
+static void build_hanja_keys(hunmin_ibus_settings *s, char **entries, gsize n) {
+    if (s->hanja_keys) {
+        g_object_unref(s->hanja_keys);
+        s->hanja_keys = NULL;
+    }
+    IBusHotkeyProfile *profile = NULL;
+    for (gsize i = 0; i < n; ++i) {
+        bool ok = false;
+        const char *reason = hunmin_ibus_stored_key_ok(entries[i], &ok);
+        if (!ok) {
+            hunmin_ibus_store_record_rejection(s, entries[i]);
+            g_debug("hunmin: hanja-keys entry `%s` dropped: %s", entries[i], reason);
+            continue;
+        }
+        if (!profile) profile = ibus_hotkey_profile_new();
+        if (!profile) break;
+        ibus_hotkey_profile_add_hotkey_from_string(profile, entries[i],
+                                                   g_quark_from_string(entries[i]));
+    }
+    s->hanja_keys = profile;
+}
+
 hunmin_ibus_settings *hunmin_ibus_settings_new(void) {
     GSettingsSchemaSource *source = g_settings_schema_source_get_default();
     if (!source) return NULL;
@@ -254,6 +277,11 @@ hunmin_ibus_settings *hunmin_ibus_settings_new(void) {
     char **keys = g_settings_get_strv(s->gs, "switch-keys");
     hunmin_ibus_store_rebuild_keys(s, keys, keys ? g_strv_length(keys) : 0);
     g_strfreev(keys);
+    /* Default hanja-keys compiled at open so the engine's first key check
+     * has the store's list even before apply(). */
+    char **hkeys = g_settings_get_strv(s->gs, "hanja-keys");
+    build_hanja_keys(s, hkeys, hkeys ? g_strv_length(hkeys) : 0);
+    g_strfreev(hkeys);
     return s;
 }
 
@@ -261,6 +289,7 @@ void hunmin_ibus_settings_free(hunmin_ibus_settings *s) {
     if (!s) return;
     if (s->changed_id && s->gs) g_signal_handler_disconnect(s->gs, s->changed_id);
     if (s->keys) g_object_unref(s->keys);
+    if (s->hanja_keys) g_object_unref(s->hanja_keys);
     g_free(s->bare_keys);
     g_clear_object(&s->gs);
     g_free(s->rejected);
@@ -334,30 +363,86 @@ int hunmin_ibus_store_apply(hunmin_ibus_settings *s, struct hunmin_state *state)
     g_free(auto_mod);
     g_free(voice_mod);
 
-    /* FE24/FE25 candidate rows. */
-    const int cand_enabled = g_settings_get_boolean(s->gs, "candidate-enabled") ? 1 : 0;
+    /* FE24/FE25 candidate rows: the full canonical set goes through the shared
+     * candidate frontend once (#498/FE26 §5.4); no hard-coded overwrite. */
+    hunmin_candidate_options cand;
+    hunmin_candidate_options_defaults(&cand);
+    cand.enabled = g_settings_get_boolean(s->gs, "candidate-enabled") ? 1 : 0;
     int cand_max = g_settings_get_int(s->gs, "candidate-max");
-    if (cand_max < 1) cand_max = 1;
-    if (cand_max > 8) cand_max = 8;
+    if (cand_max < 1 || cand_max > 8) {
+        cand_max = hunmin_config_clamp_shown_max(cand_max);
+        g_settings_set_int(s->gs, "candidate-max", cand_max);
+    }
+    cand.shown_max = cand_max;
+    int list_max = g_settings_get_int(s->gs, "candidate-list-max");
+    if (list_max != 0) {
+        if (list_max < 1 || list_max > 16) {
+            list_max = list_max < 1 ? 0 : 16;
+            g_settings_set_int(s->gs, "candidate-list-max", list_max);
+        }
+        cand.has_list_max = list_max > 0 ? 1 : 0;
+        cand.list_max = list_max;
+    }
+    cand.show_exact = g_settings_get_boolean(s->gs, "candidate-show-exact") ? 1 : 0;
     int cand_margin = g_settings_get_int(s->gs, "candidate-min-margin-milli");
-    if (cand_margin < 0) cand_margin = 0;
+    if (cand_margin < 0) {
+        cand_margin = 0;
+        g_settings_set_int(s->gs, "candidate-min-margin-milli", 0);
+    }
+    cand.min_margin_milli = cand_margin;
+    cand.guard_dist0 = g_settings_get_boolean(s->gs, "candidate-guard-dist0") ? 1 : 0;
+    cand.guard_suppress_valid =
+        g_settings_get_boolean(s->gs, "candidate-guard-suppress-valid") ? 1 : 0;
+    cand.edit_radius = g_settings_get_boolean(s->gs, "candidate-edit-radius") ? 1 : 0;
+    cand.surface = 0;
     s->suggestion_record =
         g_settings_get_boolean(s->gs, "suggestion-record") ? 1 : 0;
     s->suggestion_reset_nonce =
         g_settings_get_uint(s->gs, "suggestion-reset-nonce");
-    hunmin_state_set_candidate_options(state, cand_enabled, cand_max, cand_margin,
-                                       s->suggestion_record);
+    cand.suggestion_record = s->suggestion_record;
     char *select_keys = g_settings_get_string(s->gs, "candidate-select-keys");
     if (!select_keys || !hunmin_candidate_select_keys_valid(select_keys)) {
         hunmin_ibus_store_record_rejection(s, select_keys ? select_keys : "");
         g_debug("hunmin: candidate-select-keys `%s` invalid; using default",
                 select_keys ? select_keys : "");
+        cand.select_keys = HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT;
         (void)hunmin_state_set_candidate_select_keys(
             state, HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT);
     } else {
-        (void)hunmin_state_set_candidate_select_keys(state, select_keys);
+        cand.select_keys = select_keys;
     }
+    hunmin_state_set_candidate_full_options(state, &cand);
     g_free(select_keys);
+
+    /* #498: autoswitch under syllable commit is masked to effective 0; the
+     * stored value is normalised to the read-back so the store cannot claim ON. */
+    {
+        hunmin_ctx *ctx = hunmin_state_ctx(state);
+        hunmin_cfg_snapshot snap = {};
+        snap.autoswitch_data_status = hunmin_state_autoswitch_data_status(state);
+        snap.commit_syllable = hunmin_state_commit_policy(state) == HUNMIN_COMMIT_PER_SYLLABLE;
+        snap.candidate_data_status = hunmin_state_candidate_data_status(
+            state, "physical", hunmin_state_hangul_layout_id(state));
+        snap.live_host_state_known = 1;
+        snap.env_record_override = -1;
+        snap.env_autoswitch = -1;
+        (void)ctx;
+        hunmin_cfg_result r;
+        const int want = g_settings_get_boolean(s->gs, "autoswitch") ? 1 : 0;
+        if (hunmin_config_evaluate(HUNMIN_CFG_OPT_AUTOSWITCH, &snap, want, "", &r) &&
+            r.status == HUNMIN_CFG_STATUS_MASKED && r.effective_int == 0 &&
+            want != 0) {
+            g_settings_set_boolean(s->gs, "autoswitch", FALSE);
+            hunmin_state_set_autoswitch(state, 0);
+        }
+    }
+
+    /* #498: hanja-keys row (§6.3), same validator as switch-keys. */
+    {
+        char **hkeys = g_settings_get_strv(s->gs, "hanja-keys");
+        build_hanja_keys(s, hkeys, hkeys ? g_strv_length(hkeys) : 0);
+        g_strfreev(hkeys);
+    }
 
     char **keys = g_settings_get_strv(s->gs, "switch-keys");
     const gsize nkeys = keys ? g_strv_length(keys) : 0;
@@ -395,6 +480,11 @@ bool hunmin_ibus_settings_is_language_key(const hunmin_ibus_settings *s, guint k
     /* IBus's matcher ignores LOCK and MOD5 (measured 2026-11-22): Caps Lock
      * therefore cannot break a binding, and AltGr cannot distinguish one. */
     return ibus_hotkey_profile_lookup_hotkey(s->keys, keyval, state) != 0;
+}
+bool hunmin_ibus_settings_is_hanja_key(const hunmin_ibus_settings *s, guint keyval,
+                                       guint state) {
+    if (!s || !s->hanja_keys || keyval == 0) return false;
+    return ibus_hotkey_profile_lookup_hotkey(s->hanja_keys, keyval, state) != 0;
 }
 bool hunmin_ibus_settings_is_language_base_key(const hunmin_ibus_settings *s, guint keyval) {
     if (!s || !s->bare_keys || keyval == 0) return false;
