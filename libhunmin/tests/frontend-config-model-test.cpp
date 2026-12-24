@@ -301,17 +301,77 @@ TEST(FrontendConfigModel, ReadbackReconcileStoreFailureAndReset) {
 TEST(FrontendConfigModel, UnknownHostStateIsNamedNotGuessed) {
     hunmin_cfg_snapshot s = ReadySnapshot();
     hunmin_cfg_result r;
-    /* A stale or disagreeing live host is reported as unknown-host-state. */
+    /* Offline local-context evaluation (Android) answers engine capability from
+     * local data without a live host publisher. */
     s.live_host_state_known = 0;
     ASSERT_TRUE(Eval(HUNMIN_CFG_OPT_CANDIDATE_SHOWN_MAX, s, 2, "", &r));
-    EXPECT_EQ(r.status, HUNMIN_CFG_STATUS_OK) << "engine-only rows still evaluate offline";
-    s.host_state_stale = 1;
+    EXPECT_EQ(r.status, HUNMIN_CFG_STATUS_OK);
+
+    /* A surface that requires the live TSF publisher reports UNKNOWN_HOST with
+     * the specific reason for absent, stale and disagreeing hosts. */
+    s.enforce_live_host = 1;
+    EXPECT_FALSE(Eval(HUNMIN_CFG_OPT_AUTOSWITCH, s, 0, "", &r));
+    EXPECT_EQ(r.status, HUNMIN_CFG_STATUS_UNKNOWN_HOST);
+    EXPECT_EQ(r.reason, HUNMIN_CFG_REASON_NO_LIVE_HOST);
+    EXPECT_FALSE(r.store_writable);
     s.live_host_state_known = 1;
+    s.host_state_stale = 1;
+    EXPECT_FALSE(Eval(HUNMIN_CFG_OPT_CANDIDATE_SHOWN_MAX, s, 2, "", &r));
+    EXPECT_EQ(r.status, HUNMIN_CFG_STATUS_UNKNOWN_HOST);
+    EXPECT_EQ(r.reason, HUNMIN_CFG_REASON_STALE_HOST);
+    s.host_state_stale = 0;
+    s.host_state_disagreement = 1;
+    EXPECT_FALSE(Eval(HUNMIN_CFG_OPT_CANDIDATE_SELECT_KEYS, s, 0, "F1,F2,,,,,,", &r));
+    EXPECT_EQ(r.status, HUNMIN_CFG_STATUS_UNKNOWN_HOST);
+    EXPECT_EQ(r.reason, HUNMIN_CFG_REASON_HOST_DISAGREEMENT);
+    /* Static layout row still validates without a live host. */
+    s = ReadySnapshot();
+    s.enforce_live_host = 1;
+    s.live_host_state_known = 0;
     ASSERT_TRUE(Eval(HUNMIN_CFG_OPT_HANGUL_LAYOUT, s, 0, "sin3-p2", &r));
     EXPECT_EQ(r.status, HUNMIN_CFG_STATUS_OK);
-    /* Reset-all action is always available as a UI action. */
     s = ReadySnapshot();
     ASSERT_TRUE(Eval(HUNMIN_CFG_OPT_RESET_ALL, s, 0, "", &r));
+    EXPECT_EQ(r.status, HUNMIN_CFG_STATUS_OK);
+}
+
+TEST(FrontendConfigModel, SelectionKeyConflictUsesSharedCodecAndReportsWinner) {
+    const int host_keys[] = {0x100 + HUNMIN_KEY_F2};
+    const int host_shifts[] = {0};
+    int host_idx = -1;
+    EXPECT_EQ(hunmin_config_selection_keys_conflict("F1,F2,,,,,,", host_keys, host_shifts, 1,
+                                                    &host_idx), 1);
+    EXPECT_EQ(host_idx, 0);
+    EXPECT_EQ(hunmin_config_selection_keys_conflict("F1,F3,,,,,,", host_keys, host_shifts, 1,
+                                                    &host_idx), -1);
+    /* explicit digit/Space tokens also collide when a host action binds them */
+    const int digit[] = {'1'};
+    const int dshift[] = {0};
+    EXPECT_EQ(hunmin_config_selection_keys_conflict("U+0031,,,,,,,", digit, dshift, 1,
+                                                    &host_idx), 0);
+
+    hunmin_cfg_snapshot s = ReadySnapshot();
+    s.selection_key_conflict = 1;
+    s.selection_conflict_owner = "hanja_key";
+    hunmin_cfg_result r;
+    EXPECT_FALSE(Eval(HUNMIN_CFG_OPT_CANDIDATE_SELECT_KEYS, s, 0, "F1,F2,,,,,,", &r));
+    EXPECT_EQ(r.status, HUNMIN_CFG_STATUS_REFUSED);
+    EXPECT_EQ(r.reason, HUNMIN_CFG_REASON_KEY_CONFLICT);
+    EXPECT_STREQ(r.detail, "hanja_key");
+}
+
+TEST(FrontendConfigModel, CandidateEnabledCanBeToggledOffAndOn) {
+    hunmin_cfg_snapshot s = ReadySnapshot();
+    hunmin_cfg_result r;
+    ASSERT_TRUE(Eval(HUNMIN_CFG_OPT_CANDIDATE_ENABLED, s, 0, "", &r));
+    EXPECT_EQ(r.status, HUNMIN_CFG_STATUS_OK);
+    EXPECT_EQ(r.effective_int, 0);
+    ASSERT_TRUE(Eval(HUNMIN_CFG_OPT_CANDIDATE_ENABLED, s, 1, "", &r));
+    EXPECT_EQ(r.status, HUNMIN_CFG_STATUS_OK);
+    EXPECT_EQ(r.effective_int, 1);
+    /* Candidate display rows remain evaluable while CandidateEnabled is off. */
+    EXPECT_TRUE(s.candidate_surface_present);
+    ASSERT_TRUE(Eval(HUNMIN_CFG_OPT_CANDIDATE_SHOWN_MAX, s, 3, "", &r));
     EXPECT_EQ(r.status, HUNMIN_CFG_STATUS_OK);
 }
 

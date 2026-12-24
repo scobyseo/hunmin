@@ -221,7 +221,12 @@ typedef struct hunmin_cfg_snapshot {
 
     /* Extra notes/answers. */
     int selection_key_conflict;     /* 1 when a binding collides with host action */
+    const char *selection_conflict_owner; /* winner/owner name for the detail */
     int store_failed;
+    /* 1 when this surface needs a live host publisher for dependency rows
+     * (TSF WinUI/settings); 0 for offline local-context evaluation (Android)
+     * and in-process adapters that answer from the engine directly. */
+    int enforce_live_host;
 
     hunmin_cfg_validator owner_accept;
     void *owner_accept_user;
@@ -234,6 +239,7 @@ typedef struct hunmin_cfg_result {
     int store_writable;             /* may the adapter persist the request */
     int64_t effective_int;
     char effective_str[HUNMIN_CONFIG_STR_CAP];
+    char detail[64];                /* conflict winner or extra owner detail */
     const char *effective_from;     /* "request", "default", "owner", "env", "build" */
 } hunmin_cfg_result;
 
@@ -264,6 +270,18 @@ int hunmin_config_candidate_list_max_effective(int has_stored_row,
                                                int stored_max,
                                                int shown_max);
 int hunmin_config_clamp_shown_max(int value);
+
+/* #498/#308 conflict detection shared across frontends: parse the canonical
+ * selection-key list and compare each selected binding against host bindings
+ * expressed in the same canonical key representation (0 = unset,
+ * HUNMIN_CANDIDATE_SELECT_NAMED_BASE + hunmin_key_id for F1..F12, printable US
+ * base otherwise; shift 0/1). Returns the first conflicting rank 0..7 and the
+ * index of the colliding host binding (or -1 when none). */
+int hunmin_config_selection_keys_conflict(const char *select_keys,
+                                          const int *host_keys,
+                                          const int *host_shifts,
+                                          int host_count,
+                                          int *host_index_out);
 int hunmin_config_clamp_candidate_max(int value);
 
 /* Read-back reconciliation: owner returned readback after a write; a masked
