@@ -216,8 +216,8 @@ Classifier precedence (FE2, engine-owned; see `docs/DESIGN-CANDIDATE-MODEL.md` �
 - **Config surface:** the user-facing mechanism is `CandidateSelectKeys` (default F1/F2); the legacy `candidate_select_key`/`_shift` cursor option is deprecated internal/test compatibility only (resolved decision 2) with no user-facing row. fcitx5 `HunminConfig` rows `CandidateEnabled` (default true), `CandidateMax`
   (default 2 — the #308 trial provisional default, not a ruling; 1..8), `CandidateMinMarginMilli` (default 0), `SuggestionRecord` (default false), `SuggestionReset`
   (one-shot false, §5.3), and `CandidateSelectKeys` (canonical 8-slot selection list, default
-  `F1,F2,,,,,,`, exposed with key capture per `docs/DESIGN-CANDIDATE-MODEL.md` §2.7 and #498 dependency
-  rows); IBus GSettings keys `candidate-enabled`, `candidate-max` (default 2, trial),
+  `F1,F2,,,,,,`; decision 3 A: #308 owns its persistence/config action, while #498/FE26 owns
+  the full settings-surface key-capture row and dependency rows per `docs/DESIGN-CANDIDATE-MODEL.md` §2.7); IBus GSettings keys `candidate-enabled`, `candidate-max` (default 2, trial),
   `candidate-min-margin-milli`, `candidate-select-keys` (default `F1,F2,,,,,,`), `suggestion-record`,
   `suggestion-reset-nonce` (§5.3), exposed in the settings window. Defaults live only in
   config.h/.gschema.xml. `CandidateEnabled=false` skips prepare/refresh/display/FE25 suggestions entirely

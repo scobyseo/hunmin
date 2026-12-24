@@ -565,6 +565,10 @@ the Python schema/reader/proposal tools; ring records carry no option fields and
 C/Kotlin ring writers do not write option metadata (the C/shared codec only
 parses frontend configuration). Current/legacy shape detection, the canonical
 `candidate_select_keys` grammar and length cap, and partial `--run-meta` merge
-behavior are defined in `docs/DESIGN-CANDIDATE-MODEL.md` §2.7; the shared schema
-fixture and selfcheck cover both sets, mixing, and legacy `candidate_digit_select`
-validation (`docs/DESIGN-SUGGESTION-RECORD.md`).
+behavior are defined in `docs/DESIGN-CANDIDATE-MODEL.md` §2.7. Partial option
+objects are accepted and missing keys filled from the selected shape's defaults:
+legacy-only keys select the legacy shape, `candidate_select_keys` selects current,
+common-only keys select current, and mixed legacy/current keys are rejected; the
+existing `rm_omitted` selfcheck stays compatible and shape tests cover these
+cases. The shared schema fixture and selfcheck cover both sets, mixing, and
+legacy `candidate_digit_select` validation (`docs/DESIGN-SUGGESTION-RECORD.md`).

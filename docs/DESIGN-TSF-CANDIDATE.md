@@ -2,7 +2,7 @@
 
 Status: **design at revision 3 for issue #461, implemented (FE24/FE25 TSF); the shared prerequisites (`PREREQ-core-fe25-accessors`, `PREREQ-fe25-schema`, shared display options, timestamped writer API, offer→suggestion rename) merged in master at 372cf4f / #467. The shared #468 ingest sink/personal-provider contracts merged in master #474 and their TSF production wiring (bind/sync, layer attach, layout prepare/live-key, ingest triggers, base `mv`) landed in the 2026-12-22 #468 frontend wiring branch; open gates: ring cadence (#428/#464), nightly flagged-ON tier-F1 CI (`PREREQ-flagged-tier-f1`), and live/device measurement; the AI Hub part of B11 was resolved by the maintainer ruling of 2026-12-21 (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1: derived candidate data distributable with source attribution, raw originals not); the derived artifact is committed under `libhunmin/data/candidate/` (`docs/IMPLEMENTATION-456.md`), serving physical `sin3-p2` (the TSF default) and `sin3-p2-basic`, and on-screen `dubeolsik`.** No requirement text or ruling is changed here. Designs the Windows TSF half of FE24 (shared candidate model for word completion and typo correction, presented by every frontend) and its FE25 record production (`docs/SPEC-FRONTEND.md`). Engine model/API: `docs/DESIGN-CANDIDATE-MODEL.md` (#456); record schema/writer/ring/opt-in: `docs/DESIGN-SUGGESTION-RECORD.md` (#428); TSF seams: `frontends/tsf/src/tsf.h`.
 
-**#482 phase 2A update:** the shared shown mapping, relative-shown-softmax-v2 confidence (including single shown), margin trial default alignment, Latin ON candidates, user-dictionary read path and FE25 v2 record fields are implemented per `docs/DESIGN-AUTOSWITCH-CANDIDATES.md` revision 6 and recorded in `docs/IMPLEMENTATION-482.md`; where this #461 record names earlier provisional defaults (margin, confidence below two rows), the #482 record/design supersedes them. **#308 update (2026-12-25):** configurable candidate selection keys (`docs/DESIGN-CANDIDATE-MODEL.md` §2.7) supersede the trial digit selection and the `candidate_select_key=0` default: defaults are F1 (displayed rank 0) and F2 (rank 1), other ranks unbound unless configured, `candidate_digit_select` is removed, and TSF exposes persisted `CandidateSelectKeys` rows on both settings surfaces. The provisional rows below are retained as history where they name the earlier policy.
+**#482 phase 2A update:** the shared shown mapping, relative-shown-softmax-v2 confidence (including single shown), margin trial default alignment, Latin ON candidates, user-dictionary read path and FE25 v2 record fields are implemented per `docs/DESIGN-AUTOSWITCH-CANDIDATES.md` revision 6 and recorded in `docs/IMPLEMENTATION-482.md`; where this #461 record names earlier provisional defaults (margin, confidence below two rows), the #482 record/design supersedes them. **#308 update (2026-12-25):** configurable candidate selection keys (`docs/DESIGN-CANDIDATE-MODEL.md` §2.7) supersede the trial digit selection and the `candidate_select_key=0` default: defaults are F1 (displayed rank 0) and F2 (rank 1), other ranks unbound unless configured, `candidate_digit_select` is removed; under resolved decision 3 A #308 persists `CandidateSelectKeys` via the config action, while #498/FE26 owns the full settings-surface rows on both TSF surfaces integrating that option without duplicate definitions. The provisional rows below are retained as history where they name the earlier policy.
 
 Ids at first use: FE2 = one key rule in the engine; FE3 = no frontend word buffer; FE4 = one delivery
 per word at a boundary; FE5 = commit unit (`word` or `syllable`); FE14 = data terms travel with the
@@ -339,9 +339,10 @@ basis in #456 and is explicitly provisional; the effective options are recorded 
 
 TSF calls `candidate_prepare` once in `RebuildLayer` off the key path (shared per context). The
 provisional acceptance gesture is tap/click on the shown row (2.1). The configurable
-selection-key contract is `docs/DESIGN-CANDIDATE-MODEL.md` §2.7; TSF exposes persisted
-`CandidateSelectKeys` rows (canonical 8-slot list, default `F1,F2,,,,,,`) on both settings surfaces
-and maps `VK_F1`..`VK_F12` to named key ids; it adds no key table and no digit-selection option, while explicit digit/Space bindings are accepted as ordinary configured selection bindings per ruling B (§2.7). The legacy cursor option/TSF env remains deprecated internal/test compatibility only (resolved decision 2), with no user-facing row. Nothing
+selection-key contract is `docs/DESIGN-CANDIDATE-MODEL.md` §2.7; under decision 3 A TSF
+persists `CandidateSelectKeys` (canonical 8-slot list, default `F1,F2,,,,,,`) through the
+#308 config action, while #498/FE26 owns its full settings-surface rows on both TSF
+surfaces (key capture/dependency rows); TSF also maps `VK_F1`..`VK_F12` to named key ids; it adds no key table and no digit-selection option, while explicit digit/Space bindings are accepted as ordinary configured selection bindings per ruling B (§2.7). The legacy cursor option/TSF env remains deprecated internal/test compatibility only (resolved decision 2), with no user-facing row. Nothing
 auto-applies on Space, Enter, timeout, refresh or boundary. Declining
 is typing on, a boundary, opening Hanja, or a mode switch; typed text is unchanged. The exact
 typed-word display (hide vs show) is surfaced to #308 through the shared `candidate_show_exact`
@@ -378,7 +379,7 @@ unmodified TSF install has candidate data for its default `sin3-p2` layout (prev
 `PREREQ-sin3-p2-data`); the trial default shows two candidates with relative confidence and #308 is
 still open. Open for #308:
 show trigger, count (1..N), absolute/margin thresholds, accept key, exact-typed-word display,
-separate completion/correction thresholds and dismiss gesture; selection keys and their persisted settings rows are defined in `docs/DESIGN-CANDIDATE-MODEL.md` §2.7 (#308).
+separate completion/correction thresholds and dismiss gesture; selection keys and their persistence/config actions are defined in `docs/DESIGN-CANDIDATE-MODEL.md` §2.7 (#308), with full settings-surface rows owned by #498/FE26 (decision 3 A).
 
 ## 5. FE25 record integration
 
@@ -398,7 +399,7 @@ after `Deactivate` gets a fresh process session; `Deactivate` closes/settles bef
 the hook settles pending `UNKNOWN` preserving `sd`; `HintBypass` hides presentation after the hook
 without re-settling; writer errors never break typing (numeric error counter only).
 
-**Opt-in procedure (TSF: no FE25 recording row exposed yet; selection keys are a separate #308/#498 config row per `docs/DESIGN-CANDIDATE-MODEL.md` §2.7):** build with
+**Opt-in procedure (TSF: no FE25 recording row exposed yet; selection keys are a separate #308 persistence/config action integrated into #498/FE26 settings-surface rows per `docs/DESIGN-CANDIDATE-MODEL.md` §2.7):** build with
 `-DHUNMIN_SUGGESTION_RECORD=ON`; set `HUNMIN_SUGGESTION_ENABLED=1` in the host process environment (launch the
 host from a script/diagnostic run with the variable set, or set it for the user environment and
 restart the host); verify the ring appears under `%LOCALAPPDATA%\hunmin`. **Reset procedure:** close
@@ -695,7 +696,7 @@ the live round.
   artifact (or a separately staged copy with the same attribution).
 - **#308 policy:** the trial default is two shown candidates with a provisional relative
   confidence percentage; 250 milli marginal proposal, tap-only acceptance,
-  `candidate_show_exact=0` (hide-exact) default, thresholds, final shown count and dismissal remain provisional/unruled; selection keys follow the 2026-12-25 #308 amendment and ruling B in `docs/DESIGN-CANDIDATE-MODEL.md` §2.7 (persisted `CandidateSelectKeys` rows on both TSF surfaces, default F1/F2, no default digit/Space binding, explicit digit/Space binding allowed when configured); the #339 one-owner priority API remains open.
+  `candidate_show_exact=0` (hide-exact) default, thresholds, final shown count and dismissal remain provisional/unruled; selection keys follow the 2026-12-25 #308 amendment, ruling B and decision 3 A in `docs/DESIGN-CANDIDATE-MODEL.md` §2.7 (TSF persists `CandidateSelectKeys` via #308 config action, #498/FE26 owns full settings-surface rows on both TSF surfaces; default F1/F2, no default digit/Space binding, explicit digit/Space binding allowed when configured); the #339 one-owner priority API remains open.
 - **Layout coverage:** the committed artifact serves both physical `sin3-p2` (TSF default) and
   `sin3-p2-basic`, plus on-screen `dubeolsik`; `PREREQ-sin3-p2-data` is resolved. Measurement may
   still name `sin3-p2-basic` explicitly for comparability; do not change the cross-frontend default

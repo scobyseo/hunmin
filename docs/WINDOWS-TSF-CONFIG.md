@@ -47,7 +47,8 @@ relative-confidence percentage (`NN%`) under `relative-shown-softmax-v2`
 changed from 250). Candidate selection keys follow
 `docs/DESIGN-CANDIDATE-MODEL.md` §2.7 (#308): persisted `CandidateSelectKeys`
 (default `F1,F2,,,,,,`, editable in both the WinUI settings exe and the interim
-dialog with per-rank key capture and #498/FE26 dependency states) maps to
+dialog; decision 3 A: #308 owns persistence/config action, #498/FE26 owns the full
+settings-surface rows with per-rank key capture and dependency states) maps to
 engine rank bindings; default F1/F2 select displayed ranks 0/1 while the
 candidate list is open/current, other ranks are unbound unless configured; no
 digit or Space is claimed by default and `candidate_digit_select` is removed.

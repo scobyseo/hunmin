@@ -3180,8 +3180,11 @@ keys, or missing a required key of either set, fails closed; old readers fail
 closed on the current set (unknown `candidate_select_keys`/missing
 `candidate_digit_select`). `default_run_config`/`normalize_run_meta`/
 `check_run_config`/`check_meta`/evidence validation share one shape validator;
-partial `--run-meta` input preserves existing merging by shape (recommended
-policy, open decision in §2.7). Ring record v1/v2 slots do not contain options,
+partial `--run-meta` input preserves existing merging by shape (decision 4
+resolved as A: legacy-only keys -> legacy; presence of `candidate_select_keys`
+-> current; common-only -> current; mixed -> reject; missing keys fill from the
+selected shape's defaults; existing selfcheck `rm_omitted` remains compatible and
+shape tests cover all cases). Ring record v1/v2 slots do not contain options,
 no C/Kotlin option writer exists, and the ring schema is unchanged. Run metadata
 is produced by the live-stack run-meta producer (`tools/linux-candidate-live.py`;
 mapping updated to current `candidate_select_keys`, legacy cursor experiments
@@ -3191,8 +3194,9 @@ pinned: `default_run_config()` current shape has `candidate_select_keys: null`,
 while a producer-provided defaults path writes `"F1,F2,,,,,,"`; partial run-meta
 omitting the key keeps `null`. Proposals handle both shapes,
 and the shared schema fixture/selfcheck covers current, legacy (including
-`candidate_digit_select` validation in every path), partial shapes and
-mixed-rejection cases, and explicit digit/Space tokens in current
+`candidate_digit_select` validation in every path), partial shapes including the
+existing `rm_omitted` expectation and added legacy-only/current/common-only/mixed
+cases (decision 4 A), and explicit digit/Space tokens in current
 `candidate_select_keys` (ruling B, e.g. `U+0031,U+0020,,,,,,`). Requirement: `docs/SPEC-FRONTEND.md` §FE25.
 
 
