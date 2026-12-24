@@ -91,6 +91,8 @@ int hunmin_state_set_language(hunmin_state *s, int language);
 int hunmin_state_set_autoswitch(hunmin_state *s, int want);
 bool hunmin_state_get_autoswitch(const hunmin_state *s, int *out);
 bool hunmin_state_autoswitch_data_present(const hunmin_state *s);
+/* Special-function modifier overrides (#488): 0 leaves the engine default. */
+int hunmin_state_set_special_mods(hunmin_state *s, unsigned auto_mods, unsigned voice_mods);
 
 /* Caps Lock as the layout's `caps` variable. The frontend owns the detection
  * (A3: the platform's lock bit is not the engine's business) and sets it
@@ -100,7 +102,9 @@ void hunmin_state_set_caps(hunmin_state *s, int on);
 /* One key, already translated. Returns true when the engine consumed it; a
  * false key belongs to the client and the word in flight has been delivered.
  * Language keys are events with ev->language_key set (FE13: where the platform
- * owns the trigger, the frontend says so and the engine performs the switch). */
+ * owns the trigger, the frontend says so and the engine performs the switch).
+ * A bound special-function chord on that key is resolved before classification
+ * and is consumed only when the host services it (-1 refusal passes through). */
 int hunmin_state_key(hunmin_state *s, const hunmin_key_event *ev);
 
 /* FE22: the host's selected text (UTF-8) when there is no composition, with

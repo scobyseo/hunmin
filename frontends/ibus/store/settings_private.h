@@ -20,6 +20,8 @@
 struct hunmin_ibus_settings {
     GSettings *gs;
     IBusHotkeyProfile *keys; /* compiled switch-keys; NULL when the list is empty */
+    guint *bare_keys;        /* keysyms of bare switch-keys entries (#488) */
+    gsize n_bare_keys;
     char *rejected;          /* first dropped entry, owned */
     int rejected_count;
     guint changed_id;

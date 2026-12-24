@@ -148,6 +148,14 @@ TEST_F(PersistTest, AStoredRowSurvivesIntoTheNextProcess) {
     EXPECT_EQ(Print("switch-keys"), "Hangul,Alt_R");
     Set("switch-keys", "['Hangul']");
     EXPECT_EQ(Print("switch-keys"), "Hangul");
+
+    /* #488: the special-function modifier rows survive a process restart too. */
+    EXPECT_EQ(Print("auto-switch-mod"), "");
+    Set("auto-switch-mod", "ctrl+alt");
+    EXPECT_EQ(Print("auto-switch-mod"), "ctrl+alt");
+    EXPECT_EQ(Print("voice-mod"), "");
+    Set("voice-mod", "shift");
+    EXPECT_EQ(Print("voice-mod"), "shift");
 }
 
 /* The store really is on disk, in the scratch directory: a case that read its own

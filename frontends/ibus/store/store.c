@@ -6,6 +6,7 @@
 #include "settings_private.h"
 
 #include "hunmin_state.h"
+#include "../../common/special/special_mod.h"
 
 #include <gio/gio.h>
 #include <glib.h>
@@ -203,7 +204,12 @@ void hunmin_ibus_store_rebuild_keys(hunmin_ibus_settings *s, char **const entrie
         g_object_unref(s->keys);
         s->keys = NULL;
     }
+    g_free(s->bare_keys);
+    s->bare_keys = NULL;
+    s->n_bare_keys = 0;
     IBusHotkeyProfile *profile = NULL;
+    guint *bare = g_new0(guint, n ? n : 1);
+    gsize nbare = 0;
     for (gsize i = 0; i < n; ++i) {
         bool ok = false;
         const char *reason = hunmin_ibus_stored_key_ok(entries[i], &ok);
@@ -216,8 +222,14 @@ void hunmin_ibus_store_rebuild_keys(hunmin_ibus_settings *s, char **const entrie
         if (!profile) break;
         ibus_hotkey_profile_add_hotkey_from_string(profile, entries[i],
                                                    g_quark_from_string(entries[i]));
+        if (strchr(entries[i], '+') == NULL) {
+            guint kv = ibus_keyval_from_name(entries[i]);
+            if (kv != 0 && kv != IBUS_KEY_VoidSymbol) bare[nbare++] = kv;
+        }
     }
     s->keys = profile;
+    s->bare_keys = bare;
+    s->n_bare_keys = nbare;
 }
 
 hunmin_ibus_settings *hunmin_ibus_settings_new(void) {
@@ -248,6 +260,7 @@ void hunmin_ibus_settings_free(hunmin_ibus_settings *s) {
     if (!s) return;
     if (s->changed_id && s->gs) g_signal_handler_disconnect(s->gs, s->changed_id);
     if (s->keys) g_object_unref(s->keys);
+    g_free(s->bare_keys);
     g_clear_object(&s->gs);
     g_free(s->rejected);
     g_free(s);
@@ -313,6 +326,13 @@ int hunmin_ibus_store_apply(hunmin_ibus_settings *s, struct hunmin_state *state)
 
     hunmin_state_set_autoswitch(state, g_settings_get_boolean(s->gs, "autoswitch") ? 1 : 0);
 
+    char *auto_mod = g_settings_get_string(s->gs, "auto-switch-mod");
+    char *voice_mod = g_settings_get_string(s->gs, "voice-mod");
+    hunmin_state_set_special_mods(state, hunmin_special_mods_from_name(auto_mod),
+                                  hunmin_special_mods_from_name(voice_mod));
+    g_free(auto_mod);
+    g_free(voice_mod);
+
     /* FE24/FE25 candidate rows. */
     const int cand_enabled = g_settings_get_boolean(s->gs, "candidate-enabled") ? 1 : 0;
     int cand_max = g_settings_get_int(s->gs, "candidate-max");
@@ -363,6 +383,19 @@ bool hunmin_ibus_settings_is_language_key(const hunmin_ibus_settings *s, guint k
     /* IBus's matcher ignores LOCK and MOD5 (measured 2026-11-22): Caps Lock
      * therefore cannot break a binding, and AltGr cannot distinguish one. */
     return ibus_hotkey_profile_lookup_hotkey(s->keys, keyval, state) != 0;
+}
+bool hunmin_ibus_settings_is_language_base_key(const hunmin_ibus_settings *s, guint keyval) {
+    if (!s || !s->bare_keys || keyval == 0) return false;
+    for (gsize i = 0; i < s->n_bare_keys; ++i)
+        if (s->bare_keys[i] == keyval) return true;
+    return false;
+}
+void hunmin_ibus_settings_sync_autoswitch(hunmin_ibus_settings *s, struct hunmin_state *state) {
+    if (!s || !s->gs || !state) return;
+    int held = 0;
+    if (!hunmin_state_get_autoswitch(state, &held)) return;
+    if (g_settings_get_boolean(s->gs, "autoswitch") != (held != 0))
+        g_settings_set_boolean(s->gs, "autoswitch", held != 0);
 }
 const char *hunmin_ibus_settings_rejected(const hunmin_ibus_settings *s) {
     return (s && s->rejected) ? s->rejected : "";

@@ -30,6 +30,7 @@
 #include <hunmin.h>
 
 #include <algorithm>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -71,6 +72,8 @@ class SettingsTest : public ::testing::Test {
         g_settings_reset(gs_, "latin-layout");
         g_settings_reset(gs_, "commit-unit");
         g_settings_reset(gs_, "autoswitch");
+        g_settings_reset(gs_, "auto-switch-mod");
+        g_settings_reset(gs_, "voice-mod");
         g_settings_reset(gs_, "switch-keys");
         g_settings_reset(gs_, "candidate-enabled");
         g_settings_reset(gs_, "candidate-max");
@@ -92,6 +95,8 @@ TEST_F(SettingsTest, DefaultsAreTheDocumentedOnes) {
     gchar *hangul = g_settings_get_string(gs_, "hangul-layout");
     gchar *latin = g_settings_get_string(gs_, "latin-layout");
     gchar *unit = g_settings_get_string(gs_, "commit-unit");
+    gchar *auto_mod = g_settings_get_string(gs_, "auto-switch-mod");
+    gchar *voice_mod = g_settings_get_string(gs_, "voice-mod");
     /* The default is the schema's, and it is the layout the other two frontends
      * default to (fcitx5's config.h, the TSF DLL) — so a person moving between
      * them types the same keys. Pinned here so a change to it is a deliberate
@@ -100,9 +105,13 @@ TEST_F(SettingsTest, DefaultsAreTheDocumentedOnes) {
     EXPECT_STREQ(latin, "us-qwerty");
     EXPECT_STREQ(unit, "word");
     EXPECT_FALSE(g_settings_get_boolean(gs_, "autoswitch"));
+    EXPECT_STREQ(auto_mod, "");
+    EXPECT_STREQ(voice_mod, "");
     g_free(hangul);
     g_free(latin);
     g_free(unit);
+    g_free(auto_mod);
+    g_free(voice_mod);
 
     gchar **keys = g_settings_get_strv(gs_, "switch-keys");
     ASSERT_NE(keys, nullptr);
@@ -363,6 +372,77 @@ TEST_F(SettingsTest, AChangeReachesTheRunningEngine) {
     EXPECT_STREQ(hunmin_state_hangul_layout_id(state_), "dubeolsik");
 }
 
+
+/* #488: the two special-function modifier rows accept the same six spellings
+ * as fcitx5 and reach the layer through the engine's binding table. Each row is
+ * exercised through a real key press on the state, not only stored text. */
+TEST_F(SettingsTest, SpecialModifierRowsAcceptEverySpellingAndReachTheLayer) {
+    struct Case {
+        const char *name;
+        unsigned mods;
+        int shift;
+    } cases[] = {
+        {"", HUNMIN_MOD_CTRL, 0},
+        {"ctrl", HUNMIN_MOD_CTRL, 0},
+        {"alt", HUNMIN_MOD_ALT, 0},
+        {"shift", 0u, 1},
+        {"ctrl+alt", HUNMIN_MOD_CTRL | HUNMIN_MOD_ALT, 0},
+        {"super", HUNMIN_MOD_GUI, 0},
+    };
+    auto send_language = [&](unsigned mods, int shift) {
+        hunmin_key_event ev{};
+        ev.id = HUNMIN_KEY_TEXT;
+        ev.language_key = 1;
+        ev.mods = mods;
+        ev.shift = shift ? 1u : 0u;
+        return hunmin_state_key(state_, &ev);
+    };
+    for (const Case &c : cases) {
+        ASSERT_TRUE(g_settings_set_string(gs_, "auto-switch-mod", c.name)) << c.name;
+        /* Keep the other function off the chosen chord so the test measures the
+         * row under test rather than the engine's two-function collision rule. */
+        ASSERT_TRUE(g_settings_set_string(gs_, "voice-mod", strcmp(c.name, "super") == 0 ? "shift" : "super"));
+        ASSERT_EQ(hunmin_ibus_settings_apply(settings_, state_), 0) << c.name;
+        hunmin_state_set_language(state_, HUNMIN_LANGUAGE_HANGUL);
+        EXPECT_EQ(send_language(c.mods, c.shift), 1) << c.name;
+        int held = 0;
+        ASSERT_TRUE(hunmin_state_get_autoswitch(state_, &held));
+        EXPECT_EQ(held, 1) << "auto-switch-mod spelling did not arm the chord: " << c.name;
+        EXPECT_EQ(send_language(c.mods, c.shift), 1) << c.name;
+        ASSERT_TRUE(hunmin_state_get_autoswitch(state_, &held));
+        EXPECT_EQ(held, 0) << c.name;
+        EXPECT_EQ(hunmin_state_language(state_), HUNMIN_LANGUAGE_HANGUL) << c.name;
+    }
+    /* VOICE accepts the same spellings and stays refused; it never toggles. */
+    for (const Case &c : cases) {
+        ASSERT_TRUE(g_settings_set_string(gs_, "auto-switch-mod",
+                                          (strcmp(c.name, "alt") == 0 || c.name[0] == '\0') ? "ctrl" : "alt"));
+        ASSERT_TRUE(g_settings_set_string(gs_, "voice-mod", c.name));
+        ASSERT_EQ(hunmin_ibus_settings_apply(settings_, state_), 0) << c.name;
+        hunmin_state_set_language(state_, HUNMIN_LANGUAGE_HANGUL);
+        const unsigned vmods = c.name[0] == '\0' ? HUNMIN_MOD_ALT : c.mods;
+        EXPECT_EQ(send_language(vmods, c.shift), 0) << c.name;
+        EXPECT_EQ(hunmin_state_language(state_), HUNMIN_LANGUAGE_HANGUL) << c.name;
+        int held = 0;
+        ASSERT_TRUE(hunmin_state_get_autoswitch(state_, &held));
+        EXPECT_EQ(held, 0) << c.name;
+    }
+}
+
+/* #488: a modifier + a bare switch-keys base is the engine's special chord; a
+ * configured chord alias is not a base and does not make the bare key one. */
+TEST_F(SettingsTest, BareLanguageBaseKeyIsDistinctFromStoredChordAliases) {
+    EXPECT_TRUE(hunmin_ibus_settings_is_language_base_key(settings_, IBUS_KEY_Hangul));
+    EXPECT_TRUE(hunmin_ibus_settings_is_language_base_key(settings_, IBUS_KEY_Alt_R));
+    EXPECT_FALSE(hunmin_ibus_settings_is_language_base_key(settings_, 'a'));
+
+    const gchar *keys[] = {"Shift+space", nullptr};
+    ASSERT_TRUE(g_settings_set_strv(gs_, "switch-keys", keys));
+    ASSERT_EQ(hunmin_ibus_settings_apply(settings_, state_), 0);
+    EXPECT_FALSE(hunmin_ibus_settings_is_language_base_key(settings_, IBUS_KEY_space))
+        << "a configured chord is an alias, not the physical base key";
+    EXPECT_TRUE(hunmin_ibus_settings_is_language_key(settings_, IBUS_KEY_space, IBUS_SHIFT_MASK));
+}
 
 /* FE24/FE25 config rows: schema defaults, storage round trip, and the stored
  * opt-in/nonce observed by the engine process. */

@@ -351,6 +351,29 @@ void scheduleEvent(Instance *instance) {
                 reset.setValueByPath("AutoSwitchMod", "");
                 hunmin->setConfig(reset);
             }
+
+            // #488 parity: the shared modifier spelling parser accepts VoiceMod
+            // and it does not move the AutoSwitch chord; the unsupported VOICE
+            // function stays refused.
+            {
+                HunminConfig rows;
+                RawConfig desc;
+                rows.dumpDescription(desc);
+                const std::string *am = desc.valueByPath("HunminConfig/AutoSwitchMod/DefaultValue");
+                const std::string *vm = desc.valueByPath("HunminConfig/VoiceMod/DefaultValue");
+                FCITX_ASSERT(am && *am == "") << "AutoSwitchMod default: " << (am ? *am : "(absent)");
+                FCITX_ASSERT(vm && *vm == "") << "VoiceMod default: " << (vm ? *vm : "(absent)");
+                const bool before = cfg->autoswitch.value();
+                RawConfig raw;
+                raw.setValueByPath("VoiceMod", "shift");
+                hunmin->setConfig(raw);
+                press(uuid, Key(FcitxKey_Hangul, KeyState::Ctrl));
+                FCITX_ASSERT(cfg->autoswitch.value() != before)
+                    << "VoiceMod must not move the AutoSwitch chord";
+                RawConfig reset;
+                reset.setValueByPath("VoiceMod", "");
+                hunmin->setConfig(reset);
+            }
         }
 
         instance->deactivate();

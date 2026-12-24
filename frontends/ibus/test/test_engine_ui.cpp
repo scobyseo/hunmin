@@ -169,6 +169,15 @@ protected:
         /* Fixture first: libhunmin/data now carries the committed candidate
          * artifact, which would otherwise shadow the synthetic fixture. */
         setenv("HUNMIN_DATA_PATH", HUNMIN_CANDIDATE_FIXTURE ":" HUNMIN_REPO_DATA, 1);
+        /* #488 rows live in the shared memory-backed store; every case starts
+         * from the schema defaults so one case cannot arm a chord for the next. */
+        if (GSettings *fresh = g_settings_new("org.freedesktop.ibus.engine.hunmin")) {
+            g_settings_reset(fresh, "autoswitch");
+            g_settings_reset(fresh, "auto-switch-mod");
+            g_settings_reset(fresh, "voice-mod");
+            g_settings_reset(fresh, "switch-keys");
+            g_object_unref(fresh);
+        }
         dbus_ = g_test_dbus_new(G_TEST_DBUS_NONE);
         g_test_dbus_up(dbus_);
         ibus_init();
@@ -334,6 +343,147 @@ TEST_F(IbusUiTest, PasswordPurposePurgesSilentlyAndPassesKeysThrough) {
     EXPECT_TRUE(Key('r'));
     ASSERT_FALSE(captured_.preedits.empty());
     EXPECT_EQ(captured_.preedits.back().text, "ㄱ");
+}
+
+/* #488: purpose keeps its existing mapping and the hint bits join it.
+ * HIDDEN_TEXT is the secure bypass; PRIVATE/MULTILINE are reported only; LATIN
+ * has no shared enum value and is ignored. */
+TEST_F(IbusUiTest, EditorHintMapsPurposeAndHintsIntoTheSharedVocabulary) {
+    EXPECT_EQ(hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_FREE_FORM, 0), HUNMIN_EDITOR_HINT_NONE);
+    EXPECT_EQ(hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_PASSWORD, 0), HUNMIN_EDITOR_HINT_PASSWORD);
+    EXPECT_EQ(hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_PIN, 0), HUNMIN_EDITOR_HINT_PASSWORD);
+    EXPECT_EQ(hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_DIGITS, 0), HUNMIN_EDITOR_HINT_NUMERIC);
+    EXPECT_EQ(hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_NUMBER, 0), HUNMIN_EDITOR_HINT_NUMERIC);
+    EXPECT_EQ(hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_PHONE, 0), HUNMIN_EDITOR_HINT_PHONE);
+    EXPECT_EQ(hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_URL, 0), HUNMIN_EDITOR_HINT_URL);
+    EXPECT_EQ(hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_EMAIL, 0), HUNMIN_EDITOR_HINT_EMAIL);
+    EXPECT_EQ(hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_NAME, 0), HUNMIN_EDITOR_HINT_NAME);
+    EXPECT_EQ(hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_ALPHA, 0), HUNMIN_EDITOR_HINT_NAME);
+    EXPECT_EQ(hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_TERMINAL, 0), HUNMIN_EDITOR_HINT_TERMINAL);
+#if defined(IBUS_CHECK_VERSION) && IBUS_CHECK_VERSION(1, 5, 34)
+    EXPECT_EQ(hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_DATE, 0), HUNMIN_EDITOR_HINT_DATE);
+    EXPECT_EQ(hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_DATETIME, 0), HUNMIN_EDITOR_HINT_DATE);
+    EXPECT_EQ(hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_TIME, 0), HUNMIN_EDITOR_HINT_TIME);
+#endif
+    EXPECT_EQ(hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_FREE_FORM, IBUS_INPUT_HINT_HIDDEN_TEXT),
+              HUNMIN_EDITOR_HINT_PASSWORD);
+    EXPECT_TRUE(hunmin_editor_hint_should_bypass_engine(
+        hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_FREE_FORM, IBUS_INPUT_HINT_HIDDEN_TEXT)));
+    EXPECT_EQ(hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_NAME, IBUS_INPUT_HINT_HIDDEN_TEXT),
+              HUNMIN_EDITOR_HINT_PASSWORD) << "hidden text wins over a non-secure purpose";
+    EXPECT_EQ(hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_FREE_FORM, IBUS_INPUT_HINT_PRIVATE),
+              HUNMIN_EDITOR_HINT_PRIVATE);
+    EXPECT_FALSE(hunmin_editor_hint_should_bypass_engine(HUNMIN_EDITOR_HINT_PRIVATE));
+    EXPECT_EQ(hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_FREE_FORM, IBUS_INPUT_HINT_MULTILINE),
+              HUNMIN_EDITOR_HINT_MULTILINE);
+    EXPECT_FALSE(hunmin_editor_hint_should_bypass_engine(HUNMIN_EDITOR_HINT_MULTILINE));
+    EXPECT_EQ(hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_FREE_FORM, IBUS_INPUT_HINT_LATIN),
+              HUNMIN_EDITOR_HINT_NONE) << "LATIN has no shared value and no bypass ruling";
+    EXPECT_EQ(hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_EMAIL, IBUS_INPUT_HINT_PRIVATE),
+              HUNMIN_EDITOR_HINT_EMAIL) << "a known purpose mapping is preserved";
+}
+
+/* #488: HIDDEN_TEXT takes the same silent purge + raw-key path as PASSWORD. */
+TEST_F(IbusUiTest, HiddenTextHintPurgesSilentlyAndPassesKeysThrough) {
+    Type("rk");
+    captured_.commits.clear();
+    captured_.preedits.clear();
+    SetContentType(IBUS_INPUT_PURPOSE_FREE_FORM, IBUS_INPUT_HINT_HIDDEN_TEXT);
+    ASSERT_FALSE(captured_.preedits.empty());
+    EXPECT_EQ(captured_.preedits.back().text, "");
+    EXPECT_TRUE(captured_.commits.empty());
+    captured_.preedits.clear();
+    EXPECT_FALSE(Key('s'));
+    EXPECT_TRUE(captured_.preedits.empty());
+    SetContentType(IBUS_INPUT_PURPOSE_FREE_FORM, 0);
+    EXPECT_TRUE(Key('r'));
+    ASSERT_FALSE(captured_.preedits.empty());
+    EXPECT_EQ(captured_.preedits.back().text, "ㄱ");
+}
+
+/* #488: PRIVATE, MULTILINE and LATIN are reported values, not bypass bits. */
+TEST_F(IbusUiTest, PrivateMultilineAndLatinHintsKeepTheCompositionPath) {
+    hunmin_state *state = hunmin_ibus_engine_state(HUNMIN_IBUS_ENGINE(engine_));
+    for (guint hint : {IBUS_INPUT_HINT_PRIVATE, IBUS_INPUT_HINT_MULTILINE, IBUS_INPUT_HINT_LATIN}) {
+        hunmin_state_reset(state);
+        captured_.preedits.clear();
+        captured_.commits.clear();
+        SetContentType(IBUS_INPUT_PURPOSE_FREE_FORM, hint);
+        EXPECT_TRUE(Key('r')) << "hint " << hint;
+        EXPECT_TRUE(Key('k')) << "hint " << hint;
+        ASSERT_FALSE(captured_.preedits.empty()) << "hint " << hint;
+        EXPECT_EQ(captured_.preedits.back().text, "가") << "hint " << hint;
+        EXPECT_FALSE(Key(IBUS_KEY_space)) << "hint " << hint;
+        ASSERT_FALSE(captured_.commits.empty()) << "hint " << hint;
+        EXPECT_EQ(captured_.commits.back(), "가") << "hint " << hint;
+    }
+}
+
+/* #488: default Ctrl + configured Han/Eng services AUTOSWITCH (engine host),
+ * a bare key still toggles, and Alt (VOICE) is refused and passes. */
+TEST_F(IbusUiTest, SpecialDefaultChordsServiceAutoswitchAndRefuseVoice) {
+    hunmin_state *state = hunmin_ibus_engine_state(HUNMIN_IBUS_ENGINE(engine_));
+    Type("rk");
+    captured_.commits.clear();
+    EXPECT_TRUE(Key(IBUS_KEY_Hangul, IBUS_CONTROL_MASK));
+    ASSERT_FALSE(captured_.commits.empty());
+    EXPECT_EQ(captured_.commits.back(), "가");
+    int held = 0;
+    ASSERT_TRUE(hunmin_state_get_autoswitch(state, &held));
+    EXPECT_EQ(held, 1);
+    EXPECT_EQ(hunmin_state_language(state), HUNMIN_LANGUAGE_HANGUL);
+
+    EXPECT_TRUE(Key(IBUS_KEY_Hangul));
+    EXPECT_EQ(hunmin_state_language(state), HUNMIN_LANGUAGE_LATIN);
+
+    EXPECT_FALSE(Key(IBUS_KEY_Hangul, IBUS_MOD1_MASK))
+        << "VOICE is refused: the key passes through instead of toggling";
+    EXPECT_EQ(hunmin_state_language(state), HUNMIN_LANGUAGE_LATIN);
+    ASSERT_TRUE(hunmin_state_get_autoswitch(state, &held));
+    EXPECT_EQ(held, 1);
+}
+
+/* #488: live-applied modifier rows change which chord fires; stored autoswitch
+ * follows a serviced chord across the store. */
+TEST_F(IbusUiTest, SpecialModifierRowsApplyLiveAndPersistTheToggledState) {
+    GSettings *gs = g_settings_new("org.freedesktop.ibus.engine.hunmin");
+    ASSERT_NE(nullptr, gs);
+    hunmin_state *state = hunmin_ibus_engine_state(HUNMIN_IBUS_ENGINE(engine_));
+    ASSERT_TRUE(g_settings_set_string(gs, "auto-switch-mod", "ctrl+alt"));
+    ASSERT_TRUE(g_settings_set_string(gs, "voice-mod", "super"));
+    Settle();
+
+    EXPECT_TRUE(Key(IBUS_KEY_Hangul, IBUS_CONTROL_MASK | IBUS_MOD1_MASK));
+    int held = 0;
+    ASSERT_TRUE(hunmin_state_get_autoswitch(state, &held));
+    EXPECT_EQ(held, 1);
+    EXPECT_TRUE(g_settings_get_boolean(gs, "autoswitch"))
+        << "the serviced chord is mirrored into the store";
+
+    EXPECT_TRUE(Key(IBUS_KEY_Hangul, IBUS_CONTROL_MASK))
+        << "plain Ctrl is no longer the configured chord: unbound toggle";
+    EXPECT_EQ(hunmin_state_language(state), HUNMIN_LANGUAGE_LATIN);
+    ASSERT_TRUE(hunmin_state_get_autoswitch(state, &held));
+    EXPECT_EQ(held, 1) << "the unbound Ctrl chord did not change autoswitch";
+    EXPECT_TRUE(Key(IBUS_KEY_Hangul));
+    EXPECT_EQ(hunmin_state_language(state), HUNMIN_LANGUAGE_HANGUL);
+
+    EXPECT_FALSE(Key(IBUS_KEY_Hangul, IBUS_SUPER_MASK))
+        << "VOICE chord (Super) is bound but refused, so the key passes";
+    EXPECT_EQ(hunmin_state_language(state), HUNMIN_LANGUAGE_HANGUL);
+    g_object_unref(gs);
+}
+
+/* #488: secure fields bypass before any special chord can toggle state. */
+TEST_F(IbusUiTest, SecureFieldDeclinesSpecialChordWithoutChangingState) {
+    hunmin_state *state = hunmin_ibus_engine_state(HUNMIN_IBUS_ENGINE(engine_));
+    SetContentType(IBUS_INPUT_PURPOSE_PASSWORD, 0);
+    EXPECT_FALSE(Key(IBUS_KEY_Hangul, IBUS_CONTROL_MASK));
+    int held = 0;
+    ASSERT_TRUE(hunmin_state_get_autoswitch(state, &held));
+    EXPECT_EQ(held, 0);
+    EXPECT_EQ(hunmin_state_language(state), HUNMIN_LANGUAGE_HANGUL);
+    SetContentType(IBUS_INPUT_PURPOSE_FREE_FORM, 0);
 }
 
 #ifdef HUNMIN_SUGGESTION_RECORD
