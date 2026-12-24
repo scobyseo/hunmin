@@ -7,24 +7,18 @@ interfaces).** Merged #467/#473 provides the append-only core accessors, delete-
 suggestion record contract and the NF/omission/insertion schema decisions; `candidate_prev_word` was
 not added, so optional `ph` is omitted (schema-valid). The one-line `hm_cand_on_reset` suspended-clear
 core fix is **carried on this branch only** (not yet in merged master #467/#473; scope to confirm with
-the core owner). **FE11 target is NOT settled:** `tools/check-frontend-invariants.py` measures fcitx5
-**927/1000** and IBus **917/1000** (numeric headroom 73/83, itself below the >=100 target), and that
-number already relies on relocating opt-in trace units into excluded `trace/` files
-(`fcitx_trace.cpp` 59 LOC, `diag.c` 59 LOC, compiled only with `HUNMIN_TRACE`) and on line compaction.
-Without the trace relocation the validation estimates headroom well below the §2.1 >=100 target. Per
-§2.1 the branch does not claim the target met; it requires a maintainer FE11 ruling (or a further
-genuine shared move) before merge. It designs the Linux frontend side of FE24
+the core owner). **FE11 (amended 2026-12-24, #490):** design ownership is the constraint
+(`docs/SPEC-FRONTEND.md` FE11, `docs/DESIGN-FRONTEND.md` §11): adapters own host integration only,
+shared behaviour has one home in `libhunmin` or `frontends/common`, and adapter code LOC is an
+advisory review signal rather than a pass/fail budget. The earlier >=100 headroom target is therefore
+retired; no FE11 ruling is outstanding. It designs the Linux frontend side of FE24
 (`docs/SPEC-FRONTEND.md`, one candidate model presented by every frontend) and FE25 (the shared
 suggestion record) on fcitx5 and IBus. Requirement text stays in `docs/SPEC-FRONTEND.md`; the engine
 model is `docs/DESIGN-CANDIDATE-MODEL.md` (#456, merged), the TSF side is
 `docs/DESIGN-TSF-CANDIDATE.md` (#461, merged #473) and the record/writer is
 `docs/DESIGN-SUGGESTION-RECORD.md` (#428, merged). **Current gates:** #308 show/select policy
 (provisional defaults only), #468 FE25-INGEST contracts merged in
-master #474; production engine-sink/live-key wiring landed in the 2026-12-22 #468 frontend wiring branch (shared candidate glue now binds/syncs the sink, attaches the layer, prepares layouts, queues live keys, fires ingest triggers and writes base `mv`), live `[person]`
-latency/acceptance measurements with a built candidate artifact, the FE11 ruling above,
-and real-stack D3/live smoke, which is **unavailable on the paired host** (`fcitx5` CLI is absent and
-IBus D3 fails at `ibus engine hunmin` when the connection is closed before keys) — recorded as an open
-gate, not a passed measurement. TSF #461 is merged (#473); Android #463 remains open. The AI Hub part
+master #474; production engine-sink/live-key wiring landed in the 2026-12-22 #468 frontend wiring branch (shared candidate glue now binds/syncs the sink, attaches the layer, prepares layouts, queues live keys, fires ingest triggers and writes base `mv`). The **2026-12-24 live real-stack measurement** on `scoby-Swift-SFE16-43` (fcitx5 5.1.19 + IBus 1.5.34, private Xvfb/D-Bus, committed artifact, `HUNMIN_SUGGESTION_INGEST=0` unbound capture) is recorded in `docs/IMPLEMENTATION-462.md`; the earlier paired-host unavailability below is historical. TSF #461 is merged (#473); Android #463 remains open. The AI Hub part
 of B11 is resolved by the maintainer ruling of 2026-12-21 (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1:
 derived candidate data distributable with source attribution, raw originals not; the derived
 artifact is committed under `libhunmin/data/candidate/` with `LICENSE.md`/`meta.json` attribution
@@ -514,11 +508,11 @@ ctest --test-dir build-462 -j12 \
   --output-on-failure
 ```
 
-- **Paired-host status:** `lancolga-remote` / `Bonkeun-Desktop` run the default and
-  `HUNMIN_SUGGESTION_RECORD=ON` builds and ctests; **D3/live smoke is unavailable on the paired host**:
-  the `fcitx5` CLI is not installed there and IBus D3 (`engine-d3-ibus` / `engine-d3-ibus-candidate`)
-  fails at `ibus engine hunmin` before keys (`Set global engine failed: The connection is closed`),
-  identically on the basic lane. This is an environment-blocked open gate, not a passed measurement.
+- **Paired-host status (historical):** `lancolga-remote` / `Bonkeun-Desktop` run the default and
+  `HUNMIN_SUGGESTION_RECORD=ON` builds and ctests; D3/live smoke was unavailable there because
+  `fcitx5` CLI was absent and IBus D3 failed at `ibus engine hunmin` before keys. This is no longer
+  the only status: the 2026-12-24 run on `scoby-Swift-SFE16-43` passed both D3 candidate lanes and
+  produced the live measurement in `docs/IMPLEMENTATION-462.md`.
 - **Xvfb/dbus smoke:** reuse D3 harness shape (`tests/e2e/run-d3.sh` with `HUNMIN_D3_CLIENT=candidate` /
   `HUNMIN_D3_HOST=ibus`) or a probe script following `repro-f9-candidates.sh`/`ibus-gloss-probe.sh`
   (private Xvfb + `dbus-run-session` + fixture `HUNMIN_DATA_PATH`), driving real fcitx5 addon and IBus
@@ -526,43 +520,44 @@ ctest --test-dir build-462 -j12 \
   still opens after suspend/open-failure unsuspend; tool procedure, not a new slow ctest registration
   unless budget measures and allows.
 - **Live counts (host named, no text):** flag-on build, `HUNMIN_SUGGESTION_ENABLED=1`, scratch
-  `XDG_STATE_HOME`; fixture first for wiring tests, or the committed `libhunmin/data/candidate/`
-  artifact (or a staged copy with the same attribution);
-  then `PYTHONUTF8=1 python3 tools/suggestion-record.py --ring <state>/hunmin/suggestion-ring --out <outdir>`.
-  Report host, artifact kind, model version, layout `sin3-p2-basic`, `lat` quantiles, rounds
-  shown/selected/kept/dismissed/retyped, suggestion rate, `skipped_locked`; reader never prints text. Synthetic
-  fixture latency/acceptance are not real-model figures; real-desktop/real-artifact latency and acceptance
-  remain `[person]` until a real-data run with the committed candidate artifact happens. #462 does not
-  claim ingest/adaptive metrics beyond the 2026-12-22 #468 frontend wiring (which binds/syncs the
-  engine sink, attaches layers, prepares layouts/live keys and fires triggers; calibration/recency
-  formulas remain #464/#308 deferred).
+  `XDG_STATE_HOME`, and `HUNMIN_SUGGESTION_INGEST=0` for the `unbound-capture` evaluation arm
+  (writer ON, engine sink unbound; default/non-zero keeps #468 production ingest binding). Use the
+  committed `libhunmin/data/candidate/` artifact (fixture only for wiring tests), then
+  `PYTHONUTF8=1 python3 tools/suggestion-record.py --ring <state>/hunmin/suggestion-ring --run-meta <run-meta.json> --out <outdir>`.
+  `tools/linux-candidate-live.py --build-dir <build> --out <dir>` automates the isolated
+  fcitx5+IBus real-stack run and writes both frontends' reports plus provenance `meta.json`.
+  The 2026-12-24 host run (synthetic prefix/action workload; not a maintainer natural-use session)
+  is recorded in `docs/IMPLEMENTATION-462.md`; the maintainer's natural-use `[person]` session
+  remains separate. #462 does not claim ingest/adaptive metrics beyond the 2026-12-22 #468
+  frontend wiring (which binds/syncs the engine sink, attaches layers, prepares layouts/live keys
+  and fires triggers; calibration/recency formulas remain #464/#308 deferred).
 - **CI budget:** run `tools/ci-time-budget.sh build` before adding any ctest registration (inner `-LE slow`
   30 s, slow `-L slow` 60 s); trim cases if needed, not coverage; no slow D3 without fresh measurement.
 
 ## 8. Risks, limits and what remains open
 
-1. **FE11 approval/refactor (open ruling):** the §2.1 structural move is implemented, but the >=100
-   headroom target is not settled: measured 927/917 (headroom 73/83) is itself below target and also
-   includes 59 excluded opt-in trace LOC on each side plus compaction; without trace relocation
-   headroom is lower still. This requires a maintainer FE11 ruling on the trace-unit exclusion/compaction
-   or a further genuinely shared move before merge; any later move must keep I2/I3/I8/I9 meaningful.
+1. **FE11 (resolved by #490, 2026-12-24):** design ownership is the requirement (adapters own host
+   integration; shared behaviour has one home in `libhunmin` or `frontends/common`), and adapter code
+   LOC is advisory. The earlier >=100 headroom plan in §2.1 is historical; structural invariants
+   I1–I11 still apply.
 2. **#308 show/select policy:** trial default two candidates (not a ruling) with provisional relative-confidence display, margin 0, Enter/tap provisional acceptance, no
    auto-apply, no selection-key row; final counts, thresholds, distance-0 hiding and selecting key remain
    maintainer's ruling.
 3. **B11 licence/AI-Hub (AI Hub part resolved 2026-12-21):** the maintainer ruling
    (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1) permits derived candidate data to ship with source
    attribution and forbids redistributing raw originals; the derived artifact is committed under
-   `libhunmin/data/candidate/` (`docs/IMPLEMENTATION-456.md`), so real-data latency/acceptance and
-   installed defaults remain open measurements (fixture/out-of-tree probes prove wiring only).
-   Source attribution/terms travel in the artifact's `LICENSE.md`/`meta.json`.
+   `libhunmin/data/candidate/` (`docs/IMPLEMENTATION-456.md`). The 2026-12-24 live-stack run uses
+   the committed artifact (not a fixture) and is recorded in `docs/IMPLEMENTATION-462.md`; installed
+   default packaging remains separate. Source attribution/terms travel in the artifact's
+   `LICENSE.md`/`meta.json`.
 4. **Named cross-task items:** merged #467/#473 provides CORE-1 accessors, delete-all fix, NF-1 hash
    contract, OMISSION-END/insertion schema and TSF #461; the branch carries the one-line
    `hm_cand_on_reset` suspended-clear fix on top of master (needs core-owner merge/confirmation).
-   Still open: live `[person]` latency and real-artifact acceptance for the now-wired shared glue
-   (2026-12-22 #468 sync/attach/live-key/timer wiring), Android #463 device rounds, optional
-   `ph` omission (no `candidate_prev_word` accessor), shared-doc reconciliation for the suppressed-valid
-   event/guard bit 4, the FE11 ruling above, and live `[person]`/real-stack smoke unavailable on the
-   paired host. None is silently worked around.
+   The real-stack latency/offer/accept measurement for the now-wired shared glue (2026-12-22 #468
+   sync/attach/live-key/timer wiring) is recorded in `docs/IMPLEMENTATION-462.md`; the maintainer's
+   natural-use `[person]` session remains separate. Still open: Android #463 device rounds, optional
+   `ph` omission (no `candidate_prev_word` accessor), and shared-doc reconciliation for the
+   suppressed-valid event/guard bit 4. None is silently worked around.
 5. **Linux outcome difference:** selected candidates commit immediately, so `backspace-undone` is not
    observable; `kept` settles at choose with `dt`/`sd`; consistent with FE25 word-boundary rule.
 6. **Performance/IO:** prepare must be warmed off the key path at the named init/config sites; refresh

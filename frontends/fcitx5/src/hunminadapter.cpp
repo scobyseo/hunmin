@@ -217,7 +217,12 @@ public:
     void applyCandidateConfig() {
         if (!cand_) return;
         const auto &cfg = engine_->config();
-        hunmin_candidate_frontend_set_hangul_layout(cand_, cfg.hangulLayout->c_str());
+        /* The per-profile item Layout is the layer's real layout; the global
+         * HangulLayout option is only its fallback. The candidate frontend's
+         * FE25 `lay` and layout preparation must use the layout actually in
+         * use, not the fallback default (#462 live-stack measurement). */
+        const std::string hangul = layout_.empty() ? *cfg.hangulLayout : layout_;
+        hunmin_candidate_frontend_set_hangul_layout(cand_, hangul.c_str());
         hunmin_candidate_frontend_set_latin_layout(cand_, cfg.latinLayout->c_str());
         hunmin_candidate_frontend_apply_config(cand_, *cfg.CandidateEnabled ? 1 : 0, static_cast<int>(*cfg.CandidateMax), static_cast<int>(*cfg.CandidateMinMarginMilli), *cfg.SuggestionRecord ? 1 : 0, preedit_ ? cfg.latinLayout->c_str() : nullptr);
     }

@@ -2978,12 +2978,14 @@ the central measurement boundary:
 - **`unbound-capture` (evaluation arm):** frontend writer opt-in stays ON while
   the engine ingest sink is left unbound (no ingest/state/provider update); the
   ring retains all finalized rounds to its bounded capacity and the reader can
-  see the whole captured slice. TSF/Linux are already producer-only; Android
-  currently binds the sink, so #463/#468 (and TSF/Linux when they bind) need an
-  explicit bounded measurement mode that keeps the writer enabled and leaves
-  the engine sink unbound (or detaches it before the measured session). This
-  arm is required for full-session reports and for any slice that must never
-  be fed to ingest. Record `ingest_binding: unbound` and `arm` in the run meta.
+  see the whole captured slice. Production wiring binds the sink by default
+  (#468); the shared C hook (fcitx5/IBus/TSF) supports the explicit bounded
+  measurement mode with `HUNMIN_SUGGESTION_INGEST=0` (writer stays enabled,
+  engine sink unbound; covered by `suggestion-hook-test` and used by
+  `tools/linux-candidate-live.py`). Android still needs its own equivalent
+  switch (or detaches the sink before the measured session). This arm is
+  required for full-session reports and for any slice that must never be fed to
+  ingest. Record `ingest_binding: unbound` and `arm` in the run meta.
 - **`bound-ingest` (product arm):** normal ingest applies boundary/15 s
   consumption; a reader snapshot sees only the last unconsumed interval
   (`ingest_binding: bound`, reported as interval-only). A

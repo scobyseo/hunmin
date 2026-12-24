@@ -36,6 +36,17 @@ static int g_engine_loaded;
 static int do_disable(uint64_t event_us);
 static void ensure_session(void);
 
+/* Evaluation arm EVAL-ARMS (docs/DESIGN-SUGGESTION-RECORD.md): writer opt-in
+ * stays ON while the engine ingest sink is left unbound, so the ring retains
+ * the whole captured slice. Default (unset or any value except "0") keeps the
+ * product behaviour: production ingest binds when the sink is compiled in. */
+#ifdef HUNMIN_SUGGESTION_ENGINE_SINK
+static int engine_sink_unbound_by_env(void) {
+    const char *v = getenv("HUNMIN_SUGGESTION_INGEST");
+    return v && *v && strcmp(v, "0") == 0;
+}
+#endif
+
 int hunmin_suggestion_frontend_effective(int stored_opt_in) {
     const char *flag = getenv("HUNMIN_SUGGESTION_ENABLED");
     if (flag && *flag) return strcmp(flag, "0") != 0;
@@ -198,6 +209,12 @@ int hunmin_suggestion_frontend_bind_engine_sink(const char *base_model_version) 
     g_terminated = 0;
     ensure_session();
     if (!g_session) return -1;
+    if (engine_sink_unbound_by_env()) {
+        engine_ctx_drop();
+        g_want_engine = 0;
+        g_desired_model[0] = 0;
+        return 0; /* unbound-capture measurement arm: writer only */
+    }
     if (g_engine_ctx) {
         int same = (g_desired_model[0] == 0 && !fixed) ||
                    (fixed && strcmp(g_desired_model, base) == 0);
@@ -238,6 +255,12 @@ int hunmin_suggestion_frontend_sync_engine_sink(void) {
     if (!g_session || !hunmin_suggestion_session_enabled(g_session) ||
         g_secure)
         return 0;
+    if (engine_sink_unbound_by_env()) {
+        engine_ctx_drop();
+        g_want_engine = 0;
+        g_desired_model[0] = 0;
+        return 0;
+    }
     if (!g_want_engine) return 0;
     if (g_has_custom_sink) return 0;
     int kr = hunmin_suggestion_session_key_load_existing(g_session);
@@ -277,6 +300,12 @@ int hunmin_suggestion_frontend_sync_engine_sink(void) {
 hunmin_suggestion_ingest_state *hunmin_suggestion_frontend_ingest_handle(void) {
 #ifdef HUNMIN_SUGGESTION_ENGINE_SINK
     if (g_has_custom_sink) return NULL;
+    if (engine_sink_unbound_by_env()) {
+        engine_ctx_drop();
+        g_want_engine = 0;
+        g_desired_model[0] = 0;
+        return NULL;
+    }
     if (!g_engine_ctx) return NULL;
     return hunmin_suggestion_engine_sink_ingest(g_engine_ctx);
 #else
