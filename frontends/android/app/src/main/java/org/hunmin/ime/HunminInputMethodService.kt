@@ -71,6 +71,13 @@ internal fun judgedModeDiffers(judged: Int, isHangulMode: Boolean): Boolean {
 class HunminInputMethodService : InputMethodService() {
 
     companion object {
+        /** #498/FE26: replacement adapter for a one-slot live layout change.
+         * Keeps explicit named positions: latinLayoutId=null (one-slot), the
+         * real commitBehavior in fourth position and stored candidate options. */
+        internal fun buildLayoutAdapter(ctx: Long, id: String, commitBehavior: String,
+            candidateOptions: CandidateDisplayOptions): HunminAdapter =
+            HunminAdapter(ctx, id, null, commitBehavior, candidateOptions = candidateOptions)
+
         /** SharedPreferences key for the commit unit; values [COMMIT_WORD] / [COMMIT_SYLLABLE]. */
         const val KEY_COMMIT_BEHAVIOR = "commit_behavior"
         const val COMMIT_WORD = "word"
@@ -2537,8 +2544,7 @@ class HunminInputMethodService : InputMethodService() {
         }
         currentInputConnection?.let { current.commitWord(it) }
         current.close()
-        val next = HunminAdapter(ctx, id, commitBehavior,
-            candidateOptions = candidateDisplayOptions())
+        val next = buildLayoutAdapter(ctx, id, commitBehavior, candidateDisplayOptions())
         /* A fresh layer starts from the engine's defaults; the host and the
          * stored overrides are re-seeded here so a layout switch does not make
          * the special-function chords go quiet (#375). */

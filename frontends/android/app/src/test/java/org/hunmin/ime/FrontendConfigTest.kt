@@ -383,6 +383,35 @@ class FrontendConfigTest {
     }
 
     @Test
+    fun liveLayoutApplyPreservesCommitBehaviorAndCandidateOptions() {
+        val ctx = HunminNativeBridge.nativeCtxNew(dataDir.absolutePath)
+        assumeTrue("ctx unavailable", ctx != 0L)
+        val opts = CandidateDisplayOptions(shownMax = 4, hasListMax = true, listMax = 12,
+            showExact = 1, minMarginMilli = 300, guardDist0 = 0,
+            guardSuppressValid = 1, editRadius = 0)
+        val adapter = HunminInputMethodService.buildLayoutAdapter(
+            ctx, "dubeolsik", "syllable", opts)
+        try {
+            assertTrue("replacement layout adapter must be usable", adapter.isUsable)
+            assertFalse("one-slot replacement must not carry a bogus latin layout",
+                adapter.ownsLanguageAction)
+            assertEquals("syllable", adapter.configuredCommitBehavior())
+            val l = adapter.layerHandle()
+            assertTrue(l != 0L)
+            assertEquals(4, HunminNativeBridge.nativeLayerGetOption(l, "candidate_shown_max")!![0])
+            assertEquals(12, HunminNativeBridge.nativeLayerGetOption(l, "candidate_max")!![0])
+            assertEquals(1, HunminNativeBridge.nativeLayerGetOption(l, "candidate_show_exact")!![0])
+            assertEquals(300, HunminNativeBridge.nativeLayerGetOption(l, "candidate_min_margin_milli")!![0])
+            assertEquals(0, HunminNativeBridge.nativeLayerGetOption(l, "candidate_guard_dist0")!![0])
+            assertEquals(1, HunminNativeBridge.nativeLayerGetOption(l, "candidate_guard_suppress_valid")!![0])
+            assertEquals(0, HunminNativeBridge.nativeLayerGetOption(l, "candidate_edit_radius")!![0])
+        } finally {
+            adapter.close()
+            HunminNativeBridge.nativeCtxFree(ctx)
+        }
+    }
+
+    @Test
     fun keyRowsUseStoredGrammarAndSpecialModsEncodeRoundTrip() {
         val store = MapConfigStore()
         val snap = ConfigSnapshot(candidateStatus = 0, voiceCapability = 2,

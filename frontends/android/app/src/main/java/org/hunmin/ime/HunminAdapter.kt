@@ -466,6 +466,8 @@ class HunminAdapter(
     fun readOption(name: String): Int? =
         if (layer == 0L) null else native.layerGetOption(layer, name)?.firstOrNull()
 
+    internal fun configuredCommitBehavior(): String = commitBehavior
+
     /**
      * Write the value, then return what the ENGINE answered -- deliberately not
      * what was asked for.
