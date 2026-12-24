@@ -449,12 +449,19 @@ void scheduleEvent(Instance *instance) {
                     << "conflicting HanjaKey write restored: " << cfg->HanjaKey.value();
                 FCITX_ASSERT(cfg->CandidateSelectKeys.value() == "F1,F2,,,,,,");
 
-                /* Stale layout id resolves to a supported default. */
+                /* Stale layout id resolves to a supported default with a
+                 * resolved-default reason (not layout-unsupported). */
                 RawConfig badLayout;
                 badLayout.setValueByPath("HangulLayout", "no-such-layout");
                 hunmin->setConfig(badLayout);
                 FCITX_ASSERT(cfg->hangulLayout.value() == "sin3-p2")
                     << "stale layout not resolved: " << cfg->hangulLayout.value();
+                RawConfig layoutDesc;
+                cfg->dumpDescription(layoutDesc);
+                const std::string *lReason =
+                    layoutDesc.valueByPath("HunminConfig/HangulLayout/Description");
+                FCITX_ASSERT(lReason && lReason->find("resolved to default") != std::string::npos)
+                    << "stale layout reason wrong: " << (lReason ? *lReason : "");
 
                 /* Syllable commit: auto modifier preserved while unavailable and
                  * CandidateEnabled off -> on remains possible. */

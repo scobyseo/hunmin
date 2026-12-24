@@ -148,6 +148,7 @@ hunmin_cfg_snapshot configSnapshot(hunmin_ctx *ctx, const HunminConfig &cfg,
         const int n = hunmin_ctx_layout_count(ctx);
         for (int i = 0; i < n && hn < HUNMIN_CONFIG_MAX_LAYOUTS &&
                         ln < HUNMIN_CONFIG_MAX_LAYOUTS; ++i) {
+            if (!hunmin_ctx_layout_supported(ctx, i)) continue;
             const char *id = hunmin_ctx_layout_id(ctx, i);
             const char *mode = hunmin_ctx_layout_mode(ctx, i);
             if (!id || !mode) continue;
@@ -1315,42 +1316,31 @@ static void guardFcitxConfig(hunmin_ctx *ctx, HunminConfig &cfg,
 
     /* Layouts: resolve stale stored ids; reject unsupported writes. */
     std::string h = *cfg.hangulLayout;
-    if (hunmin_config_evaluate(HUNMIN_CFG_OPT_HANGUL_LAYOUT, &snap, 0, h.c_str(), &r) &&
-        r.status == HUNMIN_CFG_STATUS_MASKED) {
+    if (h != snap.resolved_hangul) {
+        /* Stale/unsupported stored id resolves to a supported default. */
+        cfg.hangulLayout.setValue(std::string(snap.resolved_hangul));
+        setGuard(cfg.hangulLayout, "Stored layout resolved to default: " +
+                 std::string(snap.resolved_hangul),
+                 "Hangul layout id from the data directory");
+    } else if (hunmin_config_evaluate(HUNMIN_CFG_OPT_HANGUL_LAYOUT, &snap, 0, h.c_str(), &r) &&
+               r.status == HUNMIN_CFG_STATUS_MASKED) {
         setGuard(cfg.hangulLayout, std::string("Environment override active; effective=") +
                  r.effective_str, "Hangul layout id from the data directory");
-    } else if (hunmin_config_evaluate(HUNMIN_CFG_OPT_HANGUL_LAYOUT, &snap, 0, h.c_str(), &r) &&
-        r.status == HUNMIN_CFG_STATUS_OK) {
-        if (h != snap.resolved_hangul) {
-            cfg.hangulLayout.setValue(std::string(snap.resolved_hangul));
-            setGuard(cfg.hangulLayout, "Stored layout resolved to default: " +
-                     std::string(snap.resolved_hangul));
-        } else {
-            setGuard(cfg.hangulLayout, "", "Hangul layout id from the data directory");
-        }
     } else {
-        if (from_write && prev) restoreOr(cfg.hangulLayout, prev->hangulLayout, "sin3-p2");
-        else cfg.hangulLayout.setValue(std::string(snap.resolved_hangul ? snap.resolved_hangul : "sin3-p2"));
-        setGuard(cfg.hangulLayout, reasonText(r.status, r.reason, r.detail));
+        setGuard(cfg.hangulLayout, "", "Hangul layout id from the data directory");
     }
     std::string l = *cfg.latinLayout;
-    if (hunmin_config_evaluate(HUNMIN_CFG_OPT_LATIN_LAYOUT, &snap, 0, l.c_str(), &r) &&
-        r.status == HUNMIN_CFG_STATUS_MASKED) {
+    if (l != snap.resolved_latin) {
+        cfg.latinLayout.setValue(std::string(snap.resolved_latin));
+        setGuard(cfg.latinLayout, "Stored layout resolved to default: " +
+                 std::string(snap.resolved_latin),
+                 "Latin layout id from the data directory");
+    } else if (hunmin_config_evaluate(HUNMIN_CFG_OPT_LATIN_LAYOUT, &snap, 0, l.c_str(), &r) &&
+               r.status == HUNMIN_CFG_STATUS_MASKED) {
         setGuard(cfg.latinLayout, std::string("Environment override active; effective=") +
                  r.effective_str, "Latin layout id from the data directory");
-    } else if (hunmin_config_evaluate(HUNMIN_CFG_OPT_LATIN_LAYOUT, &snap, 0, l.c_str(), &r) &&
-        r.status == HUNMIN_CFG_STATUS_OK) {
-        if (l != snap.resolved_latin) {
-            cfg.latinLayout.setValue(std::string(snap.resolved_latin));
-            setGuard(cfg.latinLayout, "Stored layout resolved to default: " +
-                     std::string(snap.resolved_latin));
-        } else {
-            setGuard(cfg.latinLayout, "", "Latin layout id from the data directory");
-        }
     } else {
-        if (from_write && prev) restoreOr(cfg.latinLayout, prev->latinLayout, "us-qwerty");
-        else cfg.latinLayout.setValue(std::string(snap.resolved_latin ? snap.resolved_latin : "us-qwerty"));
-        setGuard(cfg.latinLayout, reasonText(r.status, r.reason, r.detail));
+        setGuard(cfg.latinLayout, "", "Latin layout id from the data directory");
     }
     /* Commit unit. */
     std::string commit = *cfg.commitBehavior;
