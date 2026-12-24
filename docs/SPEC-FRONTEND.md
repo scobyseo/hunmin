@@ -515,3 +515,30 @@ dropped, and suppresses recording in secure fields; secure fields also suppress
 user-word additions, and the person-owned user dictionary has its own reset
 separate from the FE25 suggestion-record reset. Calibration and adaptive updates
 may use the new dimensions, but reports remain counts-only.
+
+### FE26. Every feature option is settable, and impossible combinations are unavailable
+
+A frontend's configuration surface exposes every user-facing option of every
+feature that frontend offers: each option can be set, is persisted, can be reset
+to its default, and is read back from the engine where the engine owns its
+state. A measurement or test environment override may remain, but never as the
+only way to set a feature the user is offered.
+
+The configuration surface reflects option dependencies from the same state the
+engine reads: an option whose prerequisite or data is absent is unavailable and
+is disabled or hidden with the reason, so a combination that cannot take effect
+cannot be chosen. The engine remains the source of truth and rejects invalid
+combinations. The surface presents the engine's read-back and never presents an
+unapplied stored value as active; a refused write is shown as a refusal.
+
+A setting a platform cannot express — because the host does not offer the
+surface or owns the trigger — is recorded as an exception in that frontend's
+SPEC with its reason; it is not silently omitted. The shared option model,
+including dependency rules, has one home under the frontend ownership boundary
+of `FE11`; adapters keep only host storage, presentation and capability
+mapping. Every option, dependency transition, persistence and reset path, and
+invalid-state rejection has a test.
+
+*Ruling:* maintainer direction, 2026-12-25 (verbatim):
+
+> "configuration UI는 각 frontend가 제공하는 기능을 모두 설정할 수 있게 기능을 제공해야 해. 설정의 의존성을 잘 반영해서, 논리적으로 있을 수 없는 설정을 하지 않게 도와줘야 하고."
