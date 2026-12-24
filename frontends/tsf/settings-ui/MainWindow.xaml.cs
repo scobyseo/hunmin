@@ -1149,7 +1149,21 @@ public partial class MainWindow : Window
         var loaded = _loadedValues.TryGetValue(ValCommit, out var lv) ? lv ?? "word" : "word";
         if (!string.Equals(loaded, tag, StringComparison.Ordinal))
         {
-            WriteStoreChanges(new Dictionary<string, string?> { [ValCommit] = tag }, dword: false);
+            var changes = new Dictionary<string, string?> { [ValCommit] = tag };
+            if (tag == "syllable")
+            {
+                /* Owner normalisation in the same serialized write: syllable
+                 * commit cannot hold Autoswitch ON, so do not leave a stored
+                 * contradictory pair while waiting for the TIP. */
+                using var root = Registry.CurrentUser.OpenSubKey(RegRoot);
+                if (ReadStoreInt(root, ValAutoSwitch, 0) == 1)
+                {
+                    changes[ValAutoSwitch] = "0";
+                    if (_autoswitchRow != null) _autoswitchRow.IsOn = false;
+                    _loadedValues[ValAutoSwitch] = "0";
+                }
+            }
+            WriteStoreChanges(changes, dword: false);
             _loadedValues[ValCommit] = tag;
         }
         /* Immediate dependency refresh: syllable commit disables/normalises
