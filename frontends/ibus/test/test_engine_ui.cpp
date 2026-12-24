@@ -365,25 +365,30 @@ TEST_F(IbusUiTest, EditorHintMapsPurposeAndHintsIntoTheSharedVocabulary) {
     EXPECT_EQ(hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_DATETIME, 0), HUNMIN_EDITOR_HINT_DATE);
     EXPECT_EQ(hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_TIME, 0), HUNMIN_EDITOR_HINT_TIME);
 #endif
+#if defined(IBUS_CHECK_VERSION) && IBUS_CHECK_VERSION(1, 5, 34)
     EXPECT_EQ(hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_FREE_FORM, IBUS_INPUT_HINT_HIDDEN_TEXT),
               HUNMIN_EDITOR_HINT_PASSWORD);
     EXPECT_TRUE(hunmin_editor_hint_should_bypass_engine(
         hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_FREE_FORM, IBUS_INPUT_HINT_HIDDEN_TEXT)));
     EXPECT_EQ(hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_NAME, IBUS_INPUT_HINT_HIDDEN_TEXT),
               HUNMIN_EDITOR_HINT_PASSWORD) << "hidden text wins over a non-secure purpose";
+#endif
     EXPECT_EQ(hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_FREE_FORM, IBUS_INPUT_HINT_PRIVATE),
               HUNMIN_EDITOR_HINT_PRIVATE);
     EXPECT_FALSE(hunmin_editor_hint_should_bypass_engine(HUNMIN_EDITOR_HINT_PRIVATE));
+#if defined(IBUS_CHECK_VERSION) && IBUS_CHECK_VERSION(1, 5, 34)
     EXPECT_EQ(hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_FREE_FORM, IBUS_INPUT_HINT_MULTILINE),
               HUNMIN_EDITOR_HINT_MULTILINE);
     EXPECT_FALSE(hunmin_editor_hint_should_bypass_engine(HUNMIN_EDITOR_HINT_MULTILINE));
     EXPECT_EQ(hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_FREE_FORM, IBUS_INPUT_HINT_LATIN),
               HUNMIN_EDITOR_HINT_NONE) << "LATIN has no shared value and no bypass ruling";
+#endif
     EXPECT_EQ(hunmin_ibus_editor_hint(IBUS_INPUT_PURPOSE_EMAIL, IBUS_INPUT_HINT_PRIVATE),
               HUNMIN_EDITOR_HINT_EMAIL) << "a known purpose mapping is preserved";
 }
 
 /* #488: HIDDEN_TEXT takes the same silent purge + raw-key path as PASSWORD. */
+#if defined(IBUS_CHECK_VERSION) && IBUS_CHECK_VERSION(1, 5, 34)
 TEST_F(IbusUiTest, HiddenTextHintPurgesSilentlyAndPassesKeysThrough) {
     Type("rk");
     captured_.commits.clear();
@@ -400,11 +405,18 @@ TEST_F(IbusUiTest, HiddenTextHintPurgesSilentlyAndPassesKeysThrough) {
     ASSERT_FALSE(captured_.preedits.empty());
     EXPECT_EQ(captured_.preedits.back().text, "ㄱ");
 }
+#endif
 
 /* #488: PRIVATE, MULTILINE and LATIN are reported values, not bypass bits. */
 TEST_F(IbusUiTest, PrivateMultilineAndLatinHintsKeepTheCompositionPath) {
     hunmin_state *state = hunmin_ibus_engine_state(HUNMIN_IBUS_ENGINE(engine_));
-    for (guint hint : {IBUS_INPUT_HINT_PRIVATE, IBUS_INPUT_HINT_MULTILINE, IBUS_INPUT_HINT_LATIN}) {
+    for (guint hint : {
+             IBUS_INPUT_HINT_PRIVATE,
+#if defined(IBUS_CHECK_VERSION) && IBUS_CHECK_VERSION(1, 5, 34)
+             IBUS_INPUT_HINT_MULTILINE,
+             IBUS_INPUT_HINT_LATIN,
+#endif
+         }) {
         hunmin_state_reset(state);
         captured_.preedits.clear();
         captured_.commits.clear();

@@ -111,8 +111,12 @@ static void sink_candidates(void *user, int open) {
  * MULTILINE and LATIN are reported modes only — LATIN has no shared enum value
  * today, so it does not bypass without a ruling (#488). */
 hunmin_editor_hint hunmin_ibus_editor_hint(guint purpose, guint hints) {
+#if defined(IBUS_CHECK_VERSION) && IBUS_CHECK_VERSION(1, 5, 34)
+    /* HIDDEN_TEXT and MULTILINE were added in IBus 1.5.34; the frontend
+     * floor is 1.5.26, where these hint bits do not exist. */
     if (hints & IBUS_INPUT_HINT_HIDDEN_TEXT)
         return HUNMIN_EDITOR_HINT_PASSWORD;
+#endif
     switch (purpose) {
     case IBUS_INPUT_PURPOSE_PASSWORD:
     case IBUS_INPUT_PURPOSE_PIN:
@@ -145,8 +149,10 @@ hunmin_editor_hint hunmin_ibus_editor_hint(guint purpose, guint hints) {
     }
     if (hints & IBUS_INPUT_HINT_PRIVATE)
         return HUNMIN_EDITOR_HINT_PRIVATE;
+#if defined(IBUS_CHECK_VERSION) && IBUS_CHECK_VERSION(1, 5, 34)
     if (hints & IBUS_INPUT_HINT_MULTILINE)
         return HUNMIN_EDITOR_HINT_MULTILINE;
+#endif
     return HUNMIN_EDITOR_HINT_NONE;
 }
 
