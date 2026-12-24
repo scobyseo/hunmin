@@ -57,9 +57,11 @@ shared-candidate amendment that sets TSF/Android surface scope.
 ### 1.2 What is deliberately not decided here
 
 - Candidate selection-key defaults and the removal or replacement of
-  `candidate_digit_select` belong to issue #308. This design defines only how
-  the #308 selection-key options plug into the shared option model, and uses
-  no new default. Candidate display/exact/margin/guard/list-cap options are
+  `candidate_digit_select` belonged to issue #308 (resolved 2026-12-25: the
+  canonical `candidate_select_keys` list, default `F1,F2,,,,,,`; digit/Space
+  tokens only when explicitly configured; `candidate_digit_select` removed).
+  This design defines how that resolved #308 option plugs into the shared
+  option model. Candidate display/exact/margin/guard/list-cap options are
   **not** deferred to #308: they already exist in the engine and are exposed
   now (`§3.4`, `§4.2`, `§6`).
 - No default behaviour changes. New stored rows default to the value the
@@ -148,14 +150,12 @@ specific facts to encode:
   `candidate_show_exact` (0/1, default 0), `candidate_max` (1..16, default 5),
   `candidate_min_margin_milli` (>=0, default 0), `candidate_guard_dist0`
   (0/1, default 1), `candidate_guard_suppress_valid` (0/1, default 0),
-  `candidate_edit_radius` (0/1, default 1), `candidate_select_key`
-  (0..0x7f, default 0), `candidate_select_shift` (0/1, default 0),
-  `candidate_digit_select` (0/1, engine default 1) and internal
-  `candidate_surface` (0 physical / 1 onscreen). Only the selection-key group
-  (`candidate_select_key`, `candidate_select_shift`, the fate/default of
-  `candidate_digit_select`) is issue #308's policy scope; display, exact,
-  margin, guard and list-cap options are user-facing feature options to expose
-  now.
+  `candidate_edit_radius` (0/1, default 1), the #308 selection-key group
+  `candidate_select_key_0..7` / `candidate_select_shift_0..7` (derived from the
+  canonical `candidate_select_keys` list) and internal `candidate_surface`
+  (0 physical / 1 onscreen). `candidate_digit_select` was removed by #308;
+  display, exact, margin, guard and list-cap options are user-facing feature
+  options exposed now.
 - **Existing frontend candidate-enable rows.** Only fcitx5
   (`HunminConfig.CandidateEnabled`, default true) and IBus
   (`candidate-enabled`, default true) have a candidate-enable preference.
@@ -274,7 +274,7 @@ Store: `frontends/tsf/src/config.h` / `config.cpp`, read order environment →
 | Candidate minimum margin | only `HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI`, default 0 | engine candidate model | no | no | environment-only; expose `candidate_min_margin_milli` >=0 (env range 0..2000000000) |
 | Candidate list cap | derived `maxN = displayMax > 5 ? displayMax : 5` capped 8 | engine candidate model | no | no | expose `candidate_max` 1..16; when the stored row is absent derive legacy `min(16, max(5, candidate_shown_max))` so shown max > 5 and stored 8 keep the current list cap |
 | Candidate guards/radius | `candidate_guard_dist0=1`, `candidate_guard_suppress_valid` env default 0, `candidate_edit_radius=1` | engine candidate model | no | no | expose guard options (0/1) and edit radius; env override remains test seam |
-| Candidate selection key/shift/digit | `HUNMIN_TSF_CANDIDATE_SELECT_KEY`/`_SHIFT` env default 0/0; `candidate_digit_select=1` in layer options | engine candidate model, #308 policy | no | no | #308 integration contract; no defaults decided here |
+| Candidate selection keys | `CandidateSelectKeys` canonical list, default `F1,F2,,,,,,`; legacy `HUNMIN_TSF_CANDIDATE_SELECT_KEY`/`_SHIFT` env stay internal/test-only | engine candidate model, #308 contract | yes (per-rank capture/validated rows) | yes | resolved by #308; shared canonical codec, rank gating, reset/read-back |
 | Suggestion record opt-in / reset | build-time `HUNMIN_SUGGESTION_RECORD`; runtime only `HUNMIN_SUGGESTION_ENABLED` env; no TSF stored opt-in/reset | shared FE25 record state | no | no | add stored `SuggestionRecord` opt-in + reset action on both surfaces; report env override; runtime opt-in is required by `FE25`/`FE26`, not an open policy question |
 | Person user dictionary | path `HUNMIN_USER_DICT` or `%APPDATA%\hunmin\user-words.txt` | person-owned data (`FE25`), read-only load | no | no | not a settings value row or action; reset is manual file removal per #482 (`docs/DESIGN-AUTOSWITCH-CANDIDATES.md#§2.4`), no in-app reset control (recorded `FE26` exception/deferral); existing read-only load only |
 
@@ -353,7 +353,7 @@ option. Surfaces: `OverlayActivity` (in-keyboard dialog) and `SettingsActivity`
 | Special-function modifiers | `special_mods`, `v1:<fn>:<mods>;...`, empty = engine defaults; functions AUTOSWITCH, VOICE | shared special-chord table, host applies | yes | **no** | dependency on host capability (VOICE recognizer, AUTOSWITCH data and word commit) and language key; permission is prompt-on-use, not unavailability; reset |
 | Suggestion record opt-in / reset | `suggestion_record_enabled`, `false`; reset action | shared FE25 record | flag-gated yes | **no** | rows compiled only when Gradle property/env `hunminSuggestionRecord`/`HUNMIN_SUGGESTION_RECORD` is ON (default OFF); build-capability exception when absent; dependency on candidate feature and record build; offline vs connected; reset controls on both surfaces |
 | Candidate presentation: shown/exact/max/margin/guards/radius | hard-coded on layer: surface 1, shown max 2, show exact 0, candidate max 5, margin 0, guard dist0 1, guard suppress valid 0, edit radius 1, trial digits off for on-screen | engine/shared candidate model | **no** | **no** | not user-settable; expose display/guard/margin/list-cap rows (no candidate-enable preference on Android); depend on candidate surface/data; #308 policy/defaults apply only to selection-key/shift/digit group |
-| Candidate selection keys | layer options `candidate_select_key` 0, `_shift` 0, `candidate_digit_select` 0 for on-screen trial | engine candidate model, #308 | **no** | **no** | integration contract; on-screen tap selection stays; physical candidate surface out of scope per #482 |
+| Candidate selection keys | canonical `candidate_select_keys` not offered; layer rank bindings zeroed | engine candidate model, #308 contract | **no** | **no** | recorded `FE26` exception: on-screen tap selection stays; physical candidate surface out of scope per #482 |
 | Person user dictionary | no stored value; `filesDir/user-words.txt` read-only | person-owned data (`FE25`) | no | no | not a settings value or action; reset is manual removal of the app-private file per #482 (`docs/DESIGN-AUTOSWITCH-CANDIDATES.md#§2.4`), no in-app reset action (recorded `FE26` exception/deferral); existing read-only load only |
 | Editor input hints (`inputType`) | none | shared policy + host mapping (`HINT-engine-role`) | read-only state, not a row | none | not a user option; secure/numeric behavior is requirement, not preference |
 | Keycap corner hints/sublabels | drawn from layout data (`KP13`, `KP16`) | host presentation + layout data | not a row | none | data-derived; no separate user option in this design |
@@ -418,8 +418,8 @@ One category list is shared by every surface, mapped to host labels:
 1. **Layout** — Hangul layout, Latin layout.
 2. **Input** — commit unit, automatic switch, language-key bindings/list.
 3. **Candidate** — enabled (where already offered), shown cap, list cap,
-   minimum margin, exact-entry visibility, guard options, edit radius, and
-   selection key/shift/digit (#308 reserved).
+   minimum margin, exact-entry visibility, guard options, edit radius, and the
+   #308 canonical `candidate_select_keys` list.
 4. **Special functions** — automatic-switch modifier, voice-input modifier,
    and any future engine special function, sourced from the engine's
    `hunmin_special_function` vocabulary.
@@ -451,9 +451,12 @@ shared model and tests use; a legacy key name never defines a second option):
 | Candidate | `candidate_guard_dist0` | `CandidateGuardDist0` (new) | `candidate-guard-dist0` (new) | `CandidateGuardDist0` (new) | `candidate_guard_dist0` (new) |
 | Candidate | `candidate_guard_suppress_valid` | `CandidateGuardSuppressValid` (new) | `candidate-guard-suppress-valid` (new) | `CandidateGuardSuppressValid` (new) | `candidate_guard_suppress_valid` (new) |
 | Candidate | `candidate_edit_radius` | `CandidateEditRadius` (new) | `candidate-edit-radius` (new) | `CandidateEditRadius` (new) | `candidate_edit_radius` (new) |
-| Candidate | `candidate_select_key` | #308 mapping TBD | #308 mapping TBD | #308 mapping TBD (`SELECT_KEY` env seam) | #308 mapping TBD |
-| Candidate | `candidate_select_shift` | #308 mapping TBD | #308 mapping TBD | #308 mapping TBD (`SELECT_SHIFT` env seam) | #308 mapping TBD |
-| Candidate | `candidate_digit_select` | #308 fate TBD | #308 fate TBD | #308 fate TBD | #308 fate TBD |
+| Candidate | `candidate_select_keys` | `CandidateSelectKeys` | `CandidateSelectKeys` | `candidate-select-keys` | not offered (`FE24`/`#482` tap-only exception) |
+
+The #308 handoff resolved the selection-key vocabulary above; the earlier
+per-rank `candidate_select_key` / `candidate_select_shift` / `candidate_digit_select`
+rows are retired/internal (rank options are derived from the one canonical
+list by the shared codec and are not separate user rows).
 | Special | `special_autoswitch_mod` | `AutoSwitchMod` | `auto-switch-mod` | `SpecialMods` entry `AUTOSWITCH` | `special_mods` entry `AUTOSWITCH` |
 | Special | `special_voice_mod` | `VoiceMod` | `voice-mod` | `SpecialMods` entry `VOICE` | `special_mods` entry `VOICE` |
 | Suggestion | `suggestion_record_enabled` | `SuggestionRecord` | `suggestion-record` | `SuggestionRecord` (new) | `suggestion_record_enabled` |
@@ -553,9 +556,7 @@ Values marked provisional are the current trial values, not rulings.
 | `candidate_guard_dist0` | 0/1; default 1 |
 | `candidate_guard_suppress_valid` | 0/1; default 0 |
 | `candidate_edit_radius` | 0/1; default 1 |
-| `candidate_select_key` | #308: engine accepts 0 (none/tap-only) or US base 0..0x7f; default policy #308; current env/default 0 |
-| `candidate_select_shift` | #308: 0/1; default policy #308; current 0 |
-| `candidate_digit_select` | #308: engine 0/1 (engine default 1; Android on-screen trial sets 0); replacement/default policy #308 |
+| `candidate_select_keys` | canonical 8-slot list (max 103 chars); each slot empty, `F1..F12`, `Shift+F1..F12`, `U+XXXX`, `Shift+U+XXXX` (canonical US printable); default `F1,F2,,,,,,`; explicit digit/Space tokens allowed; invalid/empty falls closed to the default; engine rank bindings `candidate_select_key_0..7` / `_shift_0..7` are derived and not separate user rows; `candidate_digit_select` is retired |
 | `special_autoswitch_mod` | empty = engine default (`Ctrl`), `ctrl`/`alt`/`shift`/`ctrl+alt`/`super`; requires word commit and autoswitch data ready |
 | `special_voice_mod` | same modifier domain; requires host VOICE capability (not merely permission grant on Android) |
 | `suggestion_record_enabled` | 0/1; default 0; effective follows `HUNMIN_SUGGESTION_ENABLED` override when set; requires record build capability and candidate feature; build-absent rows omitted/disabled with reason per frontend |
@@ -613,7 +614,7 @@ rather than code branches.
 | Special-function modifier (`AUTOSWITCH`) | same prerequisites as automatic switch (data ready **and word commit policy**), plus language key/chord namespace valid | automatic switch unavailable, including `syllable` commit policy; disable with the same reason as the automatic-switch row; do not claim an active chord override while unavailable | same reason as automatic switch row; invalid modifier |
 | Candidate feature (data/presentation) | candidate model supported by active surface; candidate data present and prepared for active layout pair; engine option accepted | candidate data absent/broken, surface has no candidate presentation, or surface out of scope (Android physical candidate surface under `#482`; TSF has no candidate-enable row under `#482`); Android no candidate-enable option | data missing/broken; surface unsupported; model option not applicable |
 | Candidate display options (shown cap, list cap, margin, exact visibility, guards, edit radius) | candidate feature available; engine accepts range | feature off/absent; value outside declared domain; engine read-back clamps/rejects; shown count effective = `min(shown_max, returned list, 8)`, list cap and shown cap are separate (raising shown max does not widen engine list; raising list cap `candidate_max` is its own option); clamp reported with effective value | prerequisite off; data unavailable; range/validation; effective/clamped value |
-| Candidate selection key/shift/digit (#308) | candidate feature available; selection-key surface exists; engine classifier accepts and conflict rules permit (unless engine precedence explicitly allows); **option set/defaults defined by #308** | candidate feature off/absent; tap-only/out-of-scope surface; key collides with language/Hanja/higher-precedence action or reserved key; undefined until #308 defines it | prerequisites; tap-only/out-of-scope; conflict owner; waiting for #308 definition (design-record exception, not a guessed control) |
+| Candidate selection keys (#308 handoff) | candidate feature available; selection-key surface exists (not Android #482 tap-only); shared codec accepts the list; no conflict with Hanja/language/special bindings | candidate feature off/absent; tap-only/out-of-scope surface; invalid/duplicate token; key collides with a host/binding action (refused with the winner named) | prerequisites; tap-only/out-of-scope; conflict owner; grammar rejection |
 | Suggestion record opt-in | record capability built; candidate feature available; stored opt-in exists; effective override check | build flag absent; candidate feature unavailable/off; env `HUNMIN_SUGGESTION_ENABLED` forces OFF/ON → effective state reported and stored value shown as masked, never active when env masks it | not built in / candidate unavailable / env override active / no producer |
 | Suggestion record reset | record capability built | build flag absent | not built in |
 | Android keypad rows (delete unit, edge margin, long-press timeout) | soft-keypad feature/surface exists for the build/device | **not** current visibility; a hardware keyboard may add an informational note that the keypad is hidden for this editor, while rows remain persistable/resettable; unavailable only if build/device has no soft-keypad surface | feature absent; informational hidden-for-editor note |
@@ -807,7 +808,9 @@ Existing calls cover most dependencies:
   for `candidate_shown_max`, `candidate_show_exact`, `candidate_max`,
   `candidate_min_margin_milli`, `candidate_guard_dist0`,
   `candidate_guard_suppress_valid`, `candidate_edit_radius`, `candidate_surface`,
-  `candidate_select_key`, `candidate_select_shift`, `candidate_digit_select`;
+  and the #308 `candidate_select_keys` list / derived rank options
+  `candidate_select_key_0..7` / `candidate_select_shift_0..7` (`candidate_digit_select`
+  is retired; `hunmin_ctx_candidate_data_status` provides the owner status);
 - suggestion record: candidate process opt-in/reset functions, the record hook
   effective state including `HUNMIN_SUGGESTION_ENABLED`, and build capability.
 
@@ -1247,9 +1250,14 @@ claimed or tested; existing read-only user-word load tests remain.
 
 ## 7. Candidate selection-key integration contract (issue #308)
 
-This section is a contract only, and covers only the selection-key/default
-policy reserved to #308. Candidate display/exact/margin/guard/list-cap options
-are exposed now under `FE26` (`§3.4`, `§4.2`, `§6`) and are not deferred here.
+Status: **resolved by the #308 handoff (2026-12-25)**. The contract below is
+the handoff record; #308 implemented `candidate_select_keys` (default
+`F1,F2,,,,,,`, explicit digit/Space tokens when configured, `candidate_digit_select`
+removed), derived rank options and `hunmin_ctx_candidate_data_status`, and
+`docs/IMPLEMENTATION-498.md` records how the shared model/frontends consume it.
+The earlier "until #308 defines" wording below is historical context, not an
+open item. Candidate display/exact/margin/guard/list-cap options are exposed
+under `FE26` (`§3.4`, `§4.2`, `§6`).
 
 - **Ownership.** Issue #308 owns the candidate selection-key option set,
   their defaults, the fate of `candidate_digit_select`, and the engine's

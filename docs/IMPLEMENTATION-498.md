@@ -1,7 +1,7 @@
 # Implementation record — complete, dependency-aware frontend configuration (#498)
 
 Status: implementation on branch `scobyseo/task/498-frontend-config`, with the
-finished #308 selection-key branch merged in as `8a6e522` (only
+finished #308 selection-key branch merged in as `0c526ef` (only
 `docs/SPEC-FRONTEND.md` and `docs/REQ-MAP.md` conflicted; FE24/FE25 #308 rows
 and FE26/#498 rows are both preserved). Design and maintainer rulings are
 `docs/DESIGN-FRONTEND-CONFIG.md` revision 4 and `docs/SPEC-FRONTEND.md`
@@ -197,8 +197,8 @@ closure or maintainer ruling was made in this work.
 ## FE11 adapter LOC deltas (measured after implementation)
 
 `PYTHONUTF8=1 python3 tools/check-frontend-invariants.py`:
-- fcitx5 adapter code LOC **1308** (approved baseline **968**, delta **+340**:
-  `hunminadapter.cpp` 1086 + `hunminadapter.h` 53 + `config.h` 169). Shared
+- fcitx5 adapter code LOC **1525** (approved baseline **968**, delta **+557**:
+  `hunminadapter.cpp` 1268 + `hunminadapter.h` 53 + `config.h` 204). Shared
   evaluator/option logic lives in `frontends/common/config` and the candidate
   option application in `frontends/common/candidate`; this is an advisory
   review signal, not a pass/fail budget.
@@ -209,7 +209,7 @@ closure or maintainer ruling was made in this work.
 
 ## Verification measured on this Windows host
 
-- Merge: `git merge --no-ff scobyseo/task/308-candidate-select-keys` → `8a6e522`
+- Merge: `git merge --no-ff scobyseo/task/308-candidate-select-keys` → `0c526ef`
   after resolving only `docs/REQ-MAP.md` and `docs/SPEC-FRONTEND.md` conflicts
   (FE24/FE25 #308 rows and FE26/#498 rows both kept). `git status` clean at
   commit time.
@@ -223,16 +223,19 @@ closure or maintainer ruling was made in this work.
   modes-corpus-selfcheck), including `frontend-config-model`,
   `candidate-frontend`, `schema-contract`, `req-map`, `frontend-invariants`.
 - Android tier E1 (`HUNMIN_BUILD_DIR=<worktree>/build-mingw`,
-  `bash tools/android-unit.sh`): **343/343 passed** (includes new
+  `bash tools/android-unit.sh`): **345/345 passed** (includes new
   `FrontendConfigTest`: inventory/exceptions, dependency matrix, store
   failure/guard/masking, fallback/row states, offline local context, adapter
   option application, key grammar/special modifiers).
 - TSF tier F1 (MSVC VS 2022 x64, static engine `build-msvc/Release/hunmin_static.lib`
   built with `HUNMIN_SUGGESTION_RECORD=ON` and static runtime, standalone TSF
   `HUNMIN_SUGGESTION_RECORD=ON`): `ctest --test-dir frontends/tsf/build-msvc -C
-  Release -R ^tsf-test$` **passed** (165 tests, 18 suites, includes new
-  `TsfConfig498` extended-row/merge/env/HostState cases and all existing
-  tier-F1 cases).
+  Release -R ^tsf-test$` **passed** (167 tests, 18 suites, includes new
+  `TsfConfig498` extended-row/merge/env/conflict/HostState-row cases and all
+  existing tier-F1 cases). Default-OFF build (`build-msvc-off`, OFF engine +
+  OFF TSF `HUNMIN_SUGGESTION_RECORD=OFF`): `ctest ... -R ^tsf-test$` **167/167
+  passed**, including `DefaultOffBuildReportsSuggestionRowsBuildAbsent`;
+  WinUI exe `dotnet build` ON and OFF both **0 errors**.
 - Static/schema checks: `PYTHONUTF8=1 python3 tools/req-map-check.py` all 116
   rows resolve; `tools/docs-lint.py --build-dir build-mingw` 0 errors;
   `tools/wiki-lint.py` 0 errors; `tools/check-frontend-invariants.py` all
@@ -243,6 +246,59 @@ closure or maintainer ruling was made in this work.
   106.6 s vs 30 s budget, slow 338.4 s vs 60 s, explicitly over budget due to
   host-registered Android/emulator tiers; this is host-specific, not evidence
   about the Linux CI runner, per AGENTS.md).
+
+## Validation must-fix pass (2026-12-25)
+
+After validator found 9 must-fix items against `c87045a`, this branch fixes:
+
+1. **TSF row UI/HostState semantics:** `configchannel` publishes resolved layout
+   IDs, complete generations with `PublishedAtUnixMs` last and checked writes;
+   readers reject stale/PID-reuse/partial generations, compare all
+   effective/status/reason/source/revision across live hosts, and report
+   absent/stale/pending/disagreement. `hunmin_tsf_settings_row_state` renders row
+   state for the interim dialog (status box, disabled controls with reasons,
+   static rows still validatable offline/no-live dependency rows UNKNOWN_HOST);
+   the WinUI exe reads per-row HostState, disables dependency/unsupported rows
+   (VOICE/AUTOSWITCH/candidate/syllable) with reasons, shows pending/stale/
+   disagreement and never labels stored preferences as active. Live-host
+   enforcement and UNKNOWN_HOST paths are wired through `HUNMIN_CFG_REQ_LIVE_HOST`
+   + `enforce_live_host` and tested.
+2. **TSF suggestion rows build gate:** interim dialog and WinUI both gate
+   record rows on `HUNMIN_SUGGESTION_RECORD` (C# csproj define parity; default
+   OFF shows an explicit build-capability note/omission); default-OFF TSF+engine
+   build/test passed and HostState reports `build-absent`.
+3. **TSF env mask:** required-size probes replace fixed small buffers; long
+   (`>7`-char) overrides for layouts, toggle/hanja/commit/special mods and
+   candidate keys are detected and tested.
+4. **Selection-key UI:** TSF WinUI/interim add per-rank 0..7 capture/editing
+   with shown-rank/candidate gating, reset/readback, shared codec validation and
+   conflict owner refusal (WinUI P/Invokes `hunmin-tsf-codec` built from the
+   shared C codec without linking the engine; interim uses the shared C codec);
+   fcitx5 `CandidateSelectKeys` has grammar help/rejection/conflict reasons in
+   its annotation and is validated through the shared codec; IBus adds a
+   validated entry + rank capture + reset + status row with GSettings changed/
+   focus refresh and read-back.
+5. **CandidateEnabled circularity:** candidate surface capability is independent
+   of the preference in shared/fcitx5/IBus snapshots; off -> on tests added.
+6. **fcitx5 preserve + resolve:** guard distinguishes new writes (reject/restore
+   impossible requests) from stored preferences (preserve unavailable values and
+   annotate reasons); stale layouts resolve to supported defaults; all guarded
+   rows carry reason/help annotations; guard tests added.
+7. **Android live apply/read-back:** `ImeSettings.liveConfigValue` reads live
+   engine/service values (stored vs effective shown separately in row badges);
+   `applyConfigRowLive` covers layouts, commit, toolbar/keypad, suggestions,
+   special modifiers, candidates and reset-all (rebuilds live layers); apply
+   verifies read-back and reports `store_failed`; reset evaluates/read-backs and
+   reset-all live-applies every row; invalid stored rows remain editable/
+   resettable; tests added.
+8. **Conflict/live-host wiring:** shared `hunmin_config_selection_keys_conflict`
+   and conflict-owner detail are wired in TSF/fcitx5/IBus snapshots/store/UI;
+   IBus store apply uses the shared evaluator for candidate rows/selection keys;
+   `HUNMIN_CFG_REASON_KEY_CONFLICT` reports the winning owner; tests cover
+   conflict refusal and UNKNOWN_HOST.
+9. **Docs:** `DESIGN-FRONTEND-CONFIG.md` stale per-rank/digit/TBD statements are
+   marked superseded by the #308 handoff with current mappings; this record's
+   merge hash, suite/test counts and LOC are corrected.
 
 ## Unverified / environment-bound items
 
@@ -259,13 +315,14 @@ closure or maintainer ruling was made in this work.
   environment-gated. Key rows in the generic Android editor use validated
   grammar text entry + reset; OverlayActivity routes key-binding rows to the
   existing capture section.
-- **TSF WinUI exe** was not built/run here (no WindowsAppSDK build/publish
-  performed); its new rows/HostState read-back/mutex writes are source-verified
-  only. The interim Win32 dialog's new dynamic controls and live HostState
-  interaction were not manually driven; tier-F1 covers config/channel logic.
-- Default-build TSF `HUNMIN_SUGGESTION_RECORD=OFF` was not separately rebuilt
-  here (the ON build passed; the OFF guards are preprocessor-scoped). Default
-  Android build flag was OFF in the E1 run and its hidden-row test passed.
+- **TSF WinUI exe** builds with `dotnet build` in both ON/OFF record modes here
+  (0 errors), but live WinUI rendering/HostState interaction was not driven in a
+  desktop session; the interim Win32 dialog compiled and its config/row-state
+  logic is tier-F1 tested, not manually clicked live. The WinUI codec P/Invoke
+  expects `hunmin-tsf-codec.dll` beside the exe (build script copies it when
+  present).
+- Default-OFF TSF was rebuilt and tested (`build-msvc-off`, 167/167 passed,
+  including the build-absent row test); Android E1 uses default build-flag OFF.
 - Live multi-process TSF HostState disagreement was not measured with two real
   TSF host processes; the stale/PID-reuse/pending/clear paths are unit-tested.
 - Person-owned user-dictionary reset remains the manual file path per #482 and
