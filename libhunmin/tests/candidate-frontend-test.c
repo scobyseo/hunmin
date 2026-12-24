@@ -677,7 +677,7 @@ int main(void) {
             CHECK(strcmp(r->lay, "sin3-p2-basic") == 0, "lay");
             CHECK(r->has_llay && strcmp(r->llay, "us-qwerty") == 0, "llay");
             CHECK(strcmp(r->mode, "hangul") == 0, "mode");
-            CHECK(strcmp(r->mv, "fixture/1/none") == 0, "mv %s", r->mv);
+            CHECK(strcmp(r->mv, "fixture/1") == 0, "mv %s", r->mv);
             CHECK(strcmp(r->ok, "completion") == 0 && strcmp(r->cause, "none") == 0, "ok/cause");
             CHECK(strcmp(r->eu, "none") == 0 && r->ei == 255 && strcmp(r->ep, "none") == 0 &&
                   r->ew == 0 && r->ed == 0, "completion typo fields");

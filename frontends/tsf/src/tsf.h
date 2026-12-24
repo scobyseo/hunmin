@@ -302,6 +302,9 @@ struct CandBackend {
      * (value helper: does not read the engine's judgement again). Returns 1
      * when the layer switched. */
     virtual int ApplyCandidateJudgement(ITfContext *pic, int language) = 0;
+    /* FE25 wiring (#468): bind/sync/attach the shared engine sink after a
+     * non-secure write/layer prepare. Default no-op keeps the seam small. */
+    virtual void SyncSuggestionEngine() {}
 };
 
 /* The candidate flow the shell drives (issue #67): the open/close/motion
@@ -472,6 +475,14 @@ public:
     STDMETHOD(OnPreservedKey)(ITfContext *pic, const GUID &rguid, BOOL *pfEat) override;
     STDMETHOD(OnCompositionTerminated)(TfEditCookie ecWrite, ITfComposition *pComposition) override;
 
+    /* FE25 production wiring (#468): shared engine sink bind/sync/attach,
+     * ingest trigger and live-key call on the layer-owner thread. */
+    void SyncSuggestionEngine() override;
+    void DetachSuggestionLayer();
+    void TriggerSuggestionIngest();
+    void NoteSuggestionLiveKey(uint32_t key_base, bool was_hangul,
+                               const char *layout);
+
     /* --- the seams, implemented --- */
     /* TsfCore */
     hunmin_buffered_preedit *Layer() override { return preedit_; }
@@ -621,6 +632,12 @@ private:
      * boundary and the commit unit. Nothing adapter-side buffers text. */
     hunmin_buffered_preedit *preedit_;
     bool hangulMode_;
+#ifdef HUNMIN_SUGGESTION_RECORD
+    char suggestion_model_[49] = {0};
+    hunmin_buffered_preedit *suggestion_attached_ = nullptr;
+    int suggestion_synced_ = 0;
+    int suggestion_layouts_prepared_ = 0;
+#endif
     /* The resolved layout pair (issue #66): hangulMode_ switches between
      * these, config-read at Activate and re-read by the settings dialog
      * (#71). Defaults match the fcitx5 addon config. */

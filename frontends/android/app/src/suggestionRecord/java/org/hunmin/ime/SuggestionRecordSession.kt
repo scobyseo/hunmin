@@ -114,8 +114,10 @@ internal class SuggestionRecordSession(
     private fun detachAllLayers() {
         val copy = synchronized(layers) { layers.toList() }
         for (l in copy) {
-            val h = synchronized(handleLock) { nativeHandle }
-            if (h != 0L) SuggestionIngestJni.detachLayer(h, l)
+            synchronized(handleLock) {
+                val h = nativeHandle
+                if (h != 0L) SuggestionIngestJni.detachLayer(h, l)
+            }
         }
         layers.clear()
     }
@@ -183,27 +185,34 @@ internal class SuggestionRecordSession(
 
     /* --- #468 shared-wiring surfaces consumed by #461-#463 adapters --- */
     override fun ingestHandle(): Long = ensureHandle(writer.lastBaseModel)
-    override fun prepareLayout(layout: String): Int {
+    override fun baseModelVersion(raw: String): String =
+        SuggestionModel.baseModelVersion(raw) ?: ""
+    override fun prepareLayout(layout: String): Int = synchronized(handleLock) {
         val h = ensureHandle(writer.lastBaseModel)
-        return if (h == 0L) SuggestionIngestResult.RETRY
+        if (h == 0L) SuggestionIngestResult.RETRY
         else SuggestionIngestJni.prepareLayout(h, layout)
     }
-    override fun liveKey(layout: String, keyCode: Int): Int {
-        val h = synchronized(handleLock) { nativeHandle }
-        if (h == 0L) return SuggestionIngestResult.OK
-        return SuggestionIngestJni.liveKey(h, layout, keyCode)
+    override fun liveKey(layout: String, keyCode: Int): Int = synchronized(handleLock) {
+        val h = nativeHandle
+        if (h == 0L) SuggestionIngestResult.OK
+        else SuggestionIngestJni.liveKey(h, layout, keyCode)
     }
-    override fun attachLayer(layer: Long): Int {
+    override fun attachLayer(layer: Long): Int = synchronized(handleLock) {
         val h = ensureHandle(writer.lastBaseModel)
-        if (h == 0L) return SuggestionIngestResult.RETRY
-        val rc = SuggestionIngestJni.attachLayer(h, layer)
-        if (rc == 0) layers.add(layer)
-        return rc
+        if (h == 0L) {
+            SuggestionIngestResult.RETRY
+        } else {
+            val rc = SuggestionIngestJni.attachLayer(h, layer)
+            if (rc == 0) layers.add(layer)
+            rc
+        }
     }
     override fun detachLayer(layer: Long) {
         layers.remove(layer)
-        val h = synchronized(handleLock) { nativeHandle }
-        if (h != 0L) SuggestionIngestJni.detachLayer(h, layer)
+        synchronized(handleLock) {
+            val h = nativeHandle
+            if (h != 0L) SuggestionIngestJni.detachLayer(h, layer)
+        }
     }
 
     override fun suggestionRound(

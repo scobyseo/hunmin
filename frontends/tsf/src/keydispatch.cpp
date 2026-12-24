@@ -1185,7 +1185,13 @@ void CTextService::FeedEngineKey(ITfContext *pic, WPARAM wParam, BOOL *pfEat) {
     hunmin_key_result out{};
     if (wParam == VK_BACK)
         LogHostState(pic, clientId_, composition_, "bs-state", "down-before", 0);
+    const bool preKeyHangul = preedit_ &&
+        hunmin_buffered_preedit_language(preedit_) == HUNMIN_LANGUAGE_HANGUL;
+    const char *preKeyLayout = preedit_
+        ? hunmin_buffered_preedit_layout_id(preedit_) : "";
     const bool consumed = hunmin_buffered_preedit_process_key(preedit_, ev.base, ev.shift, &out) != 0;
+    if (consumed && ev.id == HUNMIN_KEY_TEXT && ev.base && preKeyHangul)
+        NoteSuggestionLiveKey(ev.base, true, preKeyLayout);
     if (!consumed) {
         /* A key the engine declines is a boundary AND a pass-through: the layer
          * has already delivered the word in out.commit, which starts the

@@ -13,6 +13,10 @@
 #include "tsf.h"
 #ifdef HUNMIN_SUGGESTION_RECORD
 #include "../../common/suggestion/suggestion_hook.h"
+#include "../../common/suggestion/suggestion_model.h"
+extern "C" {
+#include "hunmin_suggestion_ingest.h"
+}
 #endif
 
 #ifdef HUNMIN_TRACE
@@ -121,6 +125,7 @@ CTextService::~CTextService() {
         compCtx_->Release();
         compCtx_ = nullptr;
     }
+    DetachSuggestionLayer();
     if (preedit_)
         hunmin_buffered_preedit_free(preedit_);
     if (ctx_)
@@ -260,10 +265,95 @@ void CTextService::LoadHanjaKey(const HunminTsfConfig &cfg) {
     }
 }
 
+#ifdef HUNMIN_SUGGESTION_RECORD
+void CTextService::DetachSuggestionLayer() {
+    if (suggestion_attached_) {
+        hunmin_suggestion_ingest_state *h = hunmin_suggestion_frontend_ingest_handle();
+        if (h) hunmin_suggestion_ingest_detach_layer(h, suggestion_attached_);
+    }
+    suggestion_attached_ = nullptr;
+    suggestion_synced_ = 0;
+    suggestion_layouts_prepared_ = 0;
+}
+
+void CTextService::SyncSuggestionEngine() {
+    if (!preedit_) return;
+    char base[49];
+    if (!hunmin_suggestion_base_model_version(
+            hunmin_buffered_preedit_candidate_model_version(preedit_), base))
+        return;
+    hunmin_suggestion_ingest_state *h = hunmin_suggestion_frontend_ingest_handle();
+    if (!suggestion_model_[0] || strcmp(suggestion_model_, base) != 0) {
+        if (suggestion_attached_ && h)
+            hunmin_suggestion_ingest_detach_layer(h, suggestion_attached_);
+        suggestion_attached_ = nullptr;
+        suggestion_synced_ = 0;
+        suggestion_layouts_prepared_ = 0;
+        snprintf(suggestion_model_, sizeof suggestion_model_, "%s", base);
+        (void)hunmin_suggestion_frontend_bind_engine_sink(base);
+    } else if (!h) {
+        suggestion_attached_ = nullptr;
+        suggestion_synced_ = 0;
+        suggestion_layouts_prepared_ = 0;
+        (void)hunmin_suggestion_frontend_bind_engine_sink(base);
+    }
+    if (!suggestion_synced_) {
+        if (hunmin_suggestion_frontend_sync_engine_sink() == 1)
+            suggestion_synced_ = 1;
+    }
+    h = hunmin_suggestion_frontend_ingest_handle();
+    if (!h) {
+        suggestion_attached_ = nullptr;
+        return;
+    }
+    if (suggestion_attached_ != preedit_) {
+        if (suggestion_attached_)
+            hunmin_suggestion_ingest_detach_layer(h, suggestion_attached_);
+        (void)hunmin_suggestion_ingest_attach_layer(h, preedit_);
+        suggestion_attached_ = preedit_;
+        suggestion_layouts_prepared_ = 0;
+    }
+    if (!suggestion_layouts_prepared_) {
+        int ok = 1;
+        if (!hangulId_.empty())
+            ok &= (hunmin_suggestion_ingest_prepare_layout(h, hangulId_.c_str()) == 0);
+        if (!latinId_.empty() && latinId_ != hangulId_)
+            ok &= (hunmin_suggestion_ingest_prepare_layout(h, latinId_.c_str()) == 0);
+        const char *active = hunmin_buffered_preedit_layout_id(preedit_);
+        if (active && *active && strcmp(active, hangulId_.c_str()) != 0 &&
+            (latinId_.empty() || strcmp(active, latinId_.c_str()) != 0))
+            ok &= (hunmin_suggestion_ingest_prepare_layout(h, active) == 0);
+        suggestion_layouts_prepared_ = ok;
+    }
+}
+
+void CTextService::TriggerSuggestionIngest() {
+    (void)hunmin_suggestion_frontend_ingest();
+}
+
+void CTextService::NoteSuggestionLiveKey(uint32_t key_base, bool was_hangul,
+                                         const char *layout) {
+    if (!key_base || !was_hangul || !layout || !*layout) return;
+    if (!hunmin_suggestion_frontend_enabled() ||
+        hunmin_suggestion_frontend_is_secure())
+        return;
+    hunmin_suggestion_ingest_state *h = hunmin_suggestion_frontend_ingest_handle();
+    if (!h) return;
+    (void)hunmin_suggestion_ingest_live_key(h, layout,
+                                            (uint16_t)(key_base & 0x7fu));
+}
+#else
+void CTextService::DetachSuggestionLayer() {}
+void CTextService::SyncSuggestionEngine() {}
+void CTextService::TriggerSuggestionIngest() {}
+void CTextService::NoteSuggestionLiveKey(uint32_t, bool, const char *) {}
+#endif
+
 /* The engine instance for the CURRENT mode: the config boundary and the mode
  * toggle both swap it, so the free+new pair has one home. */
 void CTextService::RebuildLayer() {
     if (preedit_) {
+        DetachSuggestionLayer();
         hunmin_buffered_preedit_free(preedit_);
         preedit_ = nullptr;
     }
@@ -371,6 +461,7 @@ void CTextService::RebuildLayer() {
             hunmin_buffered_preedit_special_host(preedit_, &host);
         }
         hangulMode_ = (hunmin_buffered_preedit_language(preedit_) == HUNMIN_LANGUAGE_HANGUL);
+        SyncSuggestionEngine();
     }
 }
 
@@ -679,6 +770,7 @@ STDMETHODIMP CTextService::Deactivate() {
     if (cand_)
         cand_->SettlePendingUnknown();
 #ifdef HUNMIN_SUGGESTION_RECORD
+    DetachSuggestionLayer();
     hunmin_suggestion_frontend_shutdown();
 #endif
     /* The advice comes off first, so no new event reaches a session that is
@@ -714,6 +806,7 @@ STDMETHODIMP CTextService::Deactivate() {
         }
     }
     if (preedit_) {
+        DetachSuggestionLayer();
         hunmin_buffered_preedit_free(preedit_);
         preedit_ = nullptr;
     }

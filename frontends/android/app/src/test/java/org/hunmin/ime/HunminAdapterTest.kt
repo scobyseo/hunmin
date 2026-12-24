@@ -1270,6 +1270,35 @@ class HunminAdapterTest {
         engine.close()
     }
 
+    @Test
+    fun `FE25 live-key seam exposes layer handle, active layout and text keys`() {
+        val ic = RecordingInputConnection()
+        val pair = HunminAdapter(ctx, "sin3-p2", "us-qwerty")
+        assumeTrue(pair.isUsable)
+        assertTrue("native layer handle must be visible for provider attach", pair.layerHandle() != 0L)
+        assertEquals("sin3-p2", pair.activeLayoutId())
+        val seen = mutableListOf<Pair<Int, String>>()
+        assertTrue(pair.onKey(
+            keyCodeOf('k'), 0, ic,
+            onTextKey = { base, layout -> seen.add(base to layout) },
+        ))
+        assertEquals(listOf('k'.code to "sin3-p2"), seen)
+        // Space is a boundary, not a text feed: no live-key callback.
+        seen.clear()
+        pair.onKey(62 /* KEYCODE_SPACE */, 0, ic) { base, layout -> seen.add(base to layout) }
+        assertTrue("boundary/pass keys must not be queued as live text keys", seen.isEmpty())
+        // Latin slot reports its own layout and does not queue Hangul keys.
+        assertTrue(pair.toggleLanguage())
+        assertEquals("us-qwerty", pair.activeLayoutId())
+        seen.clear()
+        pair.onKey(
+            keyCodeOf('k'), 0, ic,
+            onTextKey = { base, layout -> seen.add(base to layout) },
+        )
+        assertTrue("Latin-mode text key must not queue a Hangul live key", seen.isEmpty())
+        pair.close()
+    }
+
     private companion object {
         // Anchored to the "in" object so the "meta" lines -- which also carry
         // text -- cannot be mistaken for events.

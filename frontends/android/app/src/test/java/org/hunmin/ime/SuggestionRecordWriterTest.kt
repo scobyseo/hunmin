@@ -1285,6 +1285,29 @@ class SuggestionRecordWriterTest {
         }
     }
 
+    @Test fun integrationBaseModelVersionAndOffSecureCreateNoFiles() {
+        val dir = File(System.getProperty("java.io.tmpdir"),
+            "suggestion-integration-off-${System.nanoTime()}")
+        try {
+            val integ = SuggestionRecordSession(dir, false, installIngestSink = false)
+            assertEquals("fixture/1", integ.baseModelVersion("fixture/1"))
+            assertEquals("fixture/1", integ.baseModelVersion("fixture/1/none"))
+            assertEquals("fixture/1", integ.baseModelVersion("fixture/1/fe25-personal/1"))
+            assertEquals("", integ.baseModelVersion(""))
+            // OFF/secure surface probes stay inert: no directory, key, ring,
+            // state snapshot or timer-visible file is created.
+            assertEquals(SuggestionIngestResult.OK, integ.liveKey("dubeolsik", 0x72))
+            assertEquals(SuggestionIngestResult.OK, integ.liveKey("us-qwerty", 0x71))
+            integ.setSecureField(true, 1_000uL)
+            integ.setSecureField(false, 1_001uL)
+            integ.setEnabled(false, 1_002uL)
+            integ.shutdown(2_000uL)
+            assertFalse("OFF/secure integration created its state directory", dir.exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun jniFieldExportNameAndProguardKeepAreStable() {
         val method = SuggestionRecord::class.java.methods.firstOrNull {
             it.name == "toIngestFields"

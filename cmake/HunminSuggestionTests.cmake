@@ -107,8 +107,15 @@ target_compile_definitions(suggestion-hook-test PRIVATE HUNMIN_SUGGESTION_RECORD
 if(HUNMIN_SUGGESTION_RECORD)
   target_sources(suggestion-hook-test PRIVATE
       frontends/common/suggestion/suggestion_engine_sink.c
-      frontends/common/suggestion/suggestion_crypto.c)
+      frontends/common/suggestion/suggestion_crypto.c
+      frontends/common/candidate/candidate_view.c
+      frontends/common/candidate/candidate_frontend.c)
+  target_include_directories(suggestion-hook-test PRIVATE
+      ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/candidate)
   target_link_libraries(suggestion-hook-test PRIVATE hunmin)
+  if(UNIX)
+    target_link_libraries(suggestion-hook-test PRIVATE m)
+  endif()
   target_compile_definitions(suggestion-hook-test PRIVATE HUNMIN_SUGGESTION_ENGINE_TEST=1 HUNMIN_SUGGESTION_ENGINE_SINK=1)
 endif()
 hunmin_add_test(NAME suggestion-hook-test

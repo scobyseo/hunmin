@@ -267,6 +267,13 @@ class HunminAdapter(
     /** The layer holds both slots, so it can perform the language action. */
     val ownsLanguageAction: Boolean get() = layer != 0L && latinLayoutId != null
 
+    /** The native layer handle for the FE25 provider attach/detach seam. */
+    fun layerHandle(): Long = layer
+
+    /** Active layout id for the current language (Hangul or Latin slot). */
+    fun activeLayoutId(): String =
+        if (isHangulLanguage()) layout else (latinLayoutId ?: layout)
+
     /**
      * The language action (FE7): boundary, switch and other-slot attach, done
      * by the layer. False means this adapter is one-language.
@@ -440,6 +447,7 @@ class HunminAdapter(
         keyId: Int = HUNMIN_KEY_TEXT,
         candidatesOpen: Boolean = false,
         onCandidateSelect: ((InputConnection) -> Boolean)? = null,
+        onTextKey: ((keyBase: Int, layout: String) -> Unit)? = null,
     ): Boolean {
         if (layer == 0L) return false
 
@@ -506,8 +514,12 @@ class HunminAdapter(
         // bit passes verbatim, so CapsLock+Shift now composes the shifted
         // row; that delta is recorded in A3' and reversing it would be a
         // one-line change here awaiting a ruling.
+        val liveHangul = isHangulLanguage()
+        val liveLayout = activeLayoutId()
         val used = native.layerKey(
             layer, base.code, if (HunminKeyRegistry.isShiftOn(metaState)) 1 else 0)
+        if (onTextKey != null && liveHangul && used)
+            onTextKey.invoke(base.code, liveLayout)
         /* One delivery point: whatever the layer decided to hand the client
          * belongs in the client, in the unit the user chose (word at the
          * boundary, or per syllable). A declined key is a boundary the layer

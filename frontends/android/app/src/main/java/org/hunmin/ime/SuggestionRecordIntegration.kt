@@ -114,6 +114,8 @@ internal interface SuggestionRecordIntegration {
     fun modeSwitched(handle: RoundHandle, eventUs: ULong) {}
     fun modeSwitched(eventUs: ULong) = ingest(eventUs)
     fun ingestHandle(): Long = 0L
+    /** Base candidate model version (never the provider-suffixed string). */
+    fun baseModelVersion(raw: String): String = raw
     fun prepareLayout(layout: String): Int = 0
     fun liveKey(layout: String, keyCode: Int): Int = 0
     fun attachLayer(layer: Long): Int = 0

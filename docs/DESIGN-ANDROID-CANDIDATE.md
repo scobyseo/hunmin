@@ -690,10 +690,10 @@ implementation or the stated approach is not implementable):**
    `live:false`; runtime adjacency does not load them; live recovery would change the
    FE2/FE4/FE5/FE18 boundary rule and needs a requirement ruling. Offline evaluation keeps
    measuring them; #463 claims only grid-neighbour corrections among layout keys.
-7. **Personal-state seam on Android:** JNI personal-state ingest/provider is not wired;
-   `ingestSink` null means the ring is not consumed/dropped, overflow overwrites, and
-   adaptive/rollback cannot be demonstrated; no Kotlin state logic is added. This belongs
-   to the #428/#456 seam and must precede adaptive figures.
+7. **Personal-state seam on Android:** the JNI personal-state ingest/provider seam
+   and service layer attach/live-key wiring landed in the 2026-12-22 #468 frontend
+   branch; pre-wiring text recorded the null `ingestSink` partial behavior, and device
+   secure/opt-out measurement rounds remain `[device]`.
 8. **Hanja source layer on-screen:** `openHanjaWindow()` addresses the hardware `engine`
    while touch composition is in `touchEngine`; #463 guarantees suspend/hide and
    `suspend(0)` on every exit path but does not reconcile the source layer. Existing gap,
@@ -793,6 +793,17 @@ requirement or ruling.
   composition per FE23), so the rotation check types the fixture word again and
   asserts the landscape strip/keypad geometry; the chip is not assumed to
   survive a session restart.
+- **Production wiring (2026-12-22, branch `task/468-fe25-ingest-wiring`).**
+  `HunminInputMethodService` now attaches the production touch candidate layer
+  to the single `SuggestionRecordSession` handle, detaches it on the main
+  thread before replacing/closing/resetting the layer or retiring the handle,
+  prepares active layouts and queues non-secure enabled Hangul text keys from
+  `HunminAdapter.onKey`, fires the ingest triggers at boundary/focus/window
+  close/mode switch/selection/secure/finish/destroy/15 s timer, and passes the
+  base model version via `SuggestionModel.baseModelVersion`. OFF/secure keeps
+  the layer detached, creates no directory/key/ring/state/timer and suppresses
+  live-key calls. Device latency/memory and device secure/opt-out rounds remain
+  `[device]`; #308/#464 formulas/rollback thresholds remain default OFF/identity.
 - **Still pending/gated.** The derived candidate artifact is committed and packaged
   (AI Hub part of B11 resolved 2026-12-21; `docs/IMPLEMENTATION-456.md`); device
   latency/memory and APK size measurements remain `[device]` pending; debug/emulator

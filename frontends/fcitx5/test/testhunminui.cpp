@@ -693,6 +693,10 @@ void scheduleEvent(Instance *instance) {
                 << "secure field created a suggestion key";
             FCITX_ASSERT(access((hdir + "/suggestion-ring").c_str(), F_OK) != 0)
                 << "secure field created a suggestion ring";
+            FCITX_ASSERT(access((hdir + "/suggestion-state-a").c_str(), F_OK) != 0)
+                << "secure field created a suggestion state";
+            FCITX_ASSERT(access((hdir + "/suggestion-state-b").c_str(), F_OK) != 0)
+                << "secure field created a suggestion state";
         }
 #endif
         FCITX_ASSERT(panelOf(hic).toString().empty()) << "the composing word reached the sensitive field";
@@ -850,6 +854,10 @@ void scheduleEvent(Instance *instance) {
                 std::string hdir = std::string(stateDir) + "/hunmin";
                 FCITX_ASSERT(access((hdir + "/suggestion-key").c_str(), F_OK) == 0);
                 FCITX_ASSERT(access((hdir + "/suggestion-ring").c_str(), F_OK) == 0);
+                /* The production shared glue bound/synced the engine sink and
+                 * ingested a settled round into a personal-state snapshot. */
+                FCITX_ASSERT(access((hdir + "/suggestion-state-a").c_str(), F_OK) == 0 ||
+                             access((hdir + "/suggestion-state-b").c_str(), F_OK) == 0);
                 RawConfig raw;
                 raw.setValueByPath("HangulLayout", "sin3-p2-basic");
                 raw.setValueByPath("LatinLayout", "us-qwerty");
@@ -864,6 +872,9 @@ void scheduleEvent(Instance *instance) {
                     << "SuggestionReset did not delete the suggestion key";
                 FCITX_ASSERT(access((hdir + "/suggestion-ring").c_str(), F_OK) != 0)
                     << "SuggestionReset did not delete the suggestion ring";
+                FCITX_ASSERT(access((hdir + "/suggestion-state-a").c_str(), F_OK) != 0 &&
+                             access((hdir + "/suggestion-state-b").c_str(), F_OK) != 0)
+                    << "SuggestionReset did not delete suggestion state snapshots";
             }
 #endif
         }
@@ -1007,7 +1018,10 @@ int main() {
     unsetenv("HUNMIN_SUGGESTION_ENABLED");
     unsetenv("XDG_STATE_HOME");
     std::string hdir = std::string(suggestionBase) + "/hunmin";
-    for (const char *name : {"suggestion-key", "suggestion-ring", "suggestion.lock"}) {
+    for (const char *name : {
+             "suggestion-key", "suggestion-ring", "suggestion.lock",
+             "suggestion-state-a", "suggestion-state-b",
+             "suggestion-state-a.tmp", "suggestion-state-b.tmp"}) {
         std::string p = hdir + "/" + name;
         remove(p.c_str());
     }

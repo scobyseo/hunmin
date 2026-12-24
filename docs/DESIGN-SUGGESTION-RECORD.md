@@ -1739,7 +1739,21 @@ race test, and JNI lease-error lock release; the Android session now opens the
 base model when known and uses internal begin/finish transaction ordering.
 Frontend designs #461–#463 rebase on this code in their own PRs (TSF #461 is
 merged on master); #308/#464 formulas and device rounds remain as listed in
-`FE25-INGEST-RULINGS`. Where §1–§5 or §467 conflicts with this
+`FE25-INGEST-RULINGS`. **Frontend wiring note (2026-12-22, branch
+`task/468-fe25-ingest-wiring`):** the production frontends now call the shared
+contracts: fcitx5/IBus shared glue (`frontends/common/candidate/candidate_frontend.c`)
+and TSF (`tsf.cpp`/`candidates.cpp`/`keydispatch.cpp`) bind/sync the engine sink
+with `hunmin_suggestion_base_model_version`, attach/detach their candidate layer,
+prepare active layouts and queue live keys, fire the eight ingest triggers and
+their 15 s timer where owned, and write base `mv`; Android
+`HunminInputMethodService` attaches/detaches the touch candidate layer to the
+single `SuggestionRecordSession` handle on the main thread before retirement,
+prepares layouts, queues live keys, fires the triggers/timer and uses
+`SuggestionModel.baseModelVersion`. OFF/secure still creates no files/state/timer
+and no provider overlay; #308/#464 formulas remain default OFF/identity and
+issue #468 remains open for maintainer verification. Pre-wiring statements in
+the `EVAL-*` capture notes and historical review responses remain history.
+Where §1–§5 or §467 conflicts with this
 section, this section governs; earlier review responses remain history.
 Descriptive subsection names below are handles used in review, not requirement
 ids. FE24/FE25 text stays in `docs/SPEC-FRONTEND.md`, and
@@ -2921,12 +2935,14 @@ remains the one reader/report home.
 read), C/Kotlin writers, engine state/ingest sink/provider and the TSF (#461),
 fcitx5/IBus (#462) and Android (#463) producers are merged. Android binds the
 shared ingest sink (15 s timer/boundary ingest); TSF and Linux are producer-only
-until their binding lands. No merged frontend calls provider attach,
-`prepare_layout` or `live_key` (the Android JNI/session methods exist but the
-service never calls them; TSF/Linux have no sink binding), so no provider
-overlay, personal key-recency bits or calibration are active in current
-producers; Android's bound sink consumes records into state snapshots while
-candidates remain on the public base. Merged producers write the raw
+in the pre-wiring tree, and this paragraph and the capture matrix below are
+historical until the 2026-12-22 frontend wiring note above (all three production
+frontends now bind/sync, attach the candidate layer, prepare layouts and queue
+live keys; `mv` is written as the base model). Before that wiring note no merged
+frontend called provider attach, `prepare_layout` or `live_key`, so no provider
+overlay, personal key-recency bits or calibration were active in those
+producers; the earlier bound Android sink consumed records into state snapshots
+while candidates remained on the public base. Merged producers write the raw
 `hunmin_buffered_preedit_candidate_model_version` string into `mv` (TSF
 `candidates.cpp`, Linux `candidate_frontend.c`, Android `SuggestionMapping.kt`),
 not the base version; only ingest/writer normalisation paths call the base
@@ -3674,11 +3690,10 @@ report adds no key-path work.
   Hub part of B11 resolved 2026-12-21, source attribution/terms in its
   `LICENSE.md`/`meta.json`);
   calibration/key-recency formula adoption and rollback thresholds default
-  OFF/identity; TSF/Linux engine-sink binding and unbound-capture measurement
-  mode; no merged frontend provider-attach/live-key/prepare wiring and no
+  OFF/identity; unbound-capture measurement mode (frontend engine-sink/live-key
+  wiring and base `mv` landed in the 2026-12-22 frontend wiring note above); no
   public state-version accessor (state identity via snapshot `state_sha256`
-  digest only); merged producers write raw `mv` (suffix may appear) rather
-  than base; `input-cost.py`/arm grouping and record effective options; ingest
+  digest only); `input-cost.py`/arm grouping and record effective options; ingest
   microbench and device secure/opt-in rounds; documented public expected
   tables/denominators/hashes (both dubeolsik legacy snapshot and sin3 partial
   R5-2 D0 only), mapped/different-shaped rows (`charlm`/`hybrid`, `m2`/`m3`
