@@ -593,11 +593,15 @@ public:
         const bool mValid = std::isfinite(margin);
         const bool mInf = std::isinf(margin) && margin > 0.0;
         const double mMilli = (mValid && !mInf) ? margin * 1000.0 : 0.0;
-        char baseModel[49];
         std::string modelVersion;
+#ifdef HUNMIN_SUGGESTION_RECORD
+        char baseModel[49];
         if (hunmin_suggestion_base_model_version(
                 hunmin_buffered_preedit_candidate_model_version(layer), baseModel))
             modelVersion = baseModel;
+#else
+        modelVersion = hunmin_buffered_preedit_candidate_model_version(layer);
+#endif
         int typedKeyCount = hunmin_buffered_preedit_candidate_typed_key_count(layer);
         std::string typedNfd;
         {
