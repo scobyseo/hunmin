@@ -128,3 +128,150 @@ Where it is shown:
   FE25 records remains future work. The exact displayed values can change if
   `candidate_show_exact`/shown count changes because the softmax is over the
   shown set only (not over the full engine list).
+
+# Selection-key implementation record (issue #308)
+
+Status: implemented 2026-12-25 on `task/308-candidate-select-keys` (on top of
+the approved requirement/design commits through `aabf561`). This record covers
+the configurable candidate selection-key contract in
+`docs/DESIGN-CANDIDATE-MODEL.md` §2.7 and the 2026-12-25 FE24/FE25 amendments;
+the earlier trial-display section above remains the record of that provisional
+trial. Ring records v1/v2 are unchanged and still carry no option fields.
+
+## Implemented
+
+- **Engine (`libhunmin/`):**
+  - `candidate_digit_select` removed: `set_option`/`get_option` return false,
+    the internal `digit_select` field/default/calls are gone, and no digit or
+    Space key is claimed by default.
+  - Per-rank routing-only options `candidate_select_key_0..7` /
+    `candidate_select_shift_0..7` with defaults F1/F2 for displayed ranks 0/1
+    and ranks 2..7 unbound; canonical printable US base validation (including
+    explicit digits and Space per ruling B), F1..F12 named codes
+    (`0x100 + hunmin_key_id`), exact Shift predicate (`ev->shift` or
+    `mods & HUNMIN_MOD_SHIFT`), duplicate lowest-rank resolution and rank /
+    shown-list gating. Every selection option, including the deprecated legacy
+    cursor `candidate_select_key`/`candidate_select_shift`, returns before
+    `hm_cand_invalidate` and reads back with `get_option`.
+  - `HUNMIN_KEY_F1 = 9` .. `HUNMIN_KEY_F12 = 20` appended to `hunmin_key_id`
+    (ABI append-only); named matching is by id only with `ev->base` ignored.
+  - `hunmin_buffered_preedit_candidate_select_target` enforces the current,
+    non-empty, open/non-suspended, non-chord, TEXT-or-named-F event gates,
+    checks rank bindings before the legacy cursor sentinel
+    `HUNMIN_CANDIDATE_SELECT_CURSOR (-2)` (TEXT guard for character/legacy
+    bindings), and reads only displayed ranks.
+  - Append-only `hunmin_ctx_candidate_data_status(ctx, surface, layout)` added
+    with closed `HUNMIN_CANDIDATE_DATA_*` enum (READY / core missing-broken /
+    pair missing-broken / error), cached per context with bounded probes;
+    recorded in both ABI symbol lists.
+- **Shared key representation/config (`frontends/common/candidate/`):**
+  `candidate_select_keys.{h,c}` provides the canonical US printable
+  `(base, shift)` normalizer (uppercase and shifted punctuation table),
+  eight-slot canonical list parser/validator/formatter (max 103 chars / 104
+  bytes including NUL, `Shift+` support, no uppercase/non-US/non-ASCII,
+  duplicate or overflow), default `F1,F2,,,,,,`, and layer apply helper.
+  - `candidate_frontend` gained
+    `hunmin_candidate_frontend_set_select_keys`/`_select_keys`; valid values map
+    to the bound layer's rank options, invalid/empty values fall closed to the
+    default. `apply_options` no longer sets the removed digit option.
+- **TSF:** `HunminTsfConfig.candidateSelectKeys[128]` dedicated loader/saver
+  (`CandidateSelectKeys` registry value; `HUNMIN_TSF_CANDIDATE_SELECT_KEYS` env
+  > registry > default; empty/invalid/over-cap fallback; save validates
+  NUL/canonical cap and returns FALSE rather than truncating); dedicated
+  `candidate_select_keys_` field reapplied in `RebuildLayer`; `VkToKeyId` maps
+  VK_F1..F12 and `MakeKeyEvent`/`VkToBase` force `base=0` for them; legacy env
+  overrides remain internal/test compatibility.
+- **fcitx5:** `HunminConfig` option `CandidateSelectKeys` (default
+  `F1,F2,,,,,,`), validated through the shared codec on apply with warning and
+  default fallback; F1..F12 sym mapping; shared printable normalization;
+  legacy cursor option not exposed.
+- **IBus:** GSettings key `candidate-select-keys` (type `s`, default
+  `F1,F2,,,,,,`), store validation/rejection + default fallback, state
+  `hunmin_state_set_candidate_select_keys`/`_select_keys` apply action, F1..F12
+  translation and shared printable normalization; legacy cursor option not
+  exposed. `--print` exposes the row; full settings-window rows remain #498.
+- **Android:** all layers (touch and hardware) zero all eight rank bindings and
+  shifts and no longer set `candidate_digit_select`; no selection-key
+  persistence/config or hardware selection surface (KP27).
+- **FE25 tools:** `tools/suggestion_schema.py` now distinguishes the current
+  five-key option shape (`candidate_shown_max`, `candidate_show_exact`,
+  `candidate_min_margin_milli`, `candidate_select_keys`, `option_source`) from
+  the legacy six-key shape (`candidate_select_key`, `candidate_digit_select`),
+  validates legacy `candidate_digit_select` in report/meta/evidence paths,
+  shares one complete-shape validator, detects/normalizes partial `--run-meta`
+  objects (legacy-only -> legacy, current key -> current, common-only ->
+  current, mixed -> reject; missing keys filled from shape defaults; current
+  `candidate_select_keys` stays null while producer defaults use
+  `F1,F2,,,,,,`), and rejects unknown/invalid grammars/over-cap values.
+  `tools/suggestion-record.py` `TOOL_VERSION` bumped to 4, proposal options use
+  the report's shape (current reports never target `candidate_digit_select`),
+  and selfcheck covers shapes/grammar/partial merge; `linux-candidate-live.py`
+  emits the current options with `candidate_select_keys: "F1,F2,,,,,,"`.
+
+## Tests added/updated
+
+- `engine-candidate-model`: option defaults/validation, removed digit option,
+  codec/normalization vectors and 103-char cap, non-invalidating selection
+  options, state-gated selection target (defaults F1/F2, explicit digit/Space,
+  Shift, duplicate lowest-rank, dormant ranks, closed/stale/suspended/hidden,
+  legacy cursor, named base ignored, Hangul OFF selection), and candidate-data
+  status probes.
+- `candidate-frontend`: shared setter/list mapping and invalid fallback,
+  default F1/F2 event selection, explicit digit/Space selection, disabled and
+  suspended unavailability; removed digit-trial assertions.
+- TSF tier F1: config default/env/registry/invalid/empty/max-length/save-reject
+  tests, default F1/F2 selection, configured digit/Space list, legacy env
+  compatibility and named-F base guard, digit-unclaimed/boundary tests, secure
+  F1/F2 unclaimed. Existing suggestion tests run under the documented
+  `HUNMIN_SUGGESTION_INGEST=0` unbound-capture fixture environment so the ring
+  retains the records they assert after choose/boundary.
+- fcitx5/IBus: config option/GSettings round trip, rejection/default,
+  translation vectors (uppercase, shifted punctuation, Space, digits, non-US,
+  F1/F2 named ids), and D1/D2 selection plus legacy cursor/normalization tests
+  (Linux source; not built on this Windows host).
+- Android tier E1: `CandidateSurfaceTest.kt` asserts the removed digit option,
+  zeroed rank bindings/shift on touch and hardware layers, and no callback on
+  unbound digits/characters.
+
+## Verification measured on this Windows host
+
+- `cmake -S . -B build-mingw -G Ninja` (llvm-mingw) + `cmake --build build-mingw`:
+  passed. Focused ctest (`engine-candidate-model`, `candidate-frontend`,
+  `engine-key-rule`, `suggestion-record-selfcheck`,
+  `suggestion-record-vector`, `schema-contract`, `req-map`): 7/7 passed.
+  `sh tools/abi-check.sh build-mingw/libhunmin.dll libhunmin/tests/abi/symbols.txt`:
+  `abi ok` (the ABI guard is not registered on a Windows configure).
+- Full `ctest --test-dir build-mingw -j8 -LE slow`: **134/134 passed**, with
+  7 environment-gated skips (`candidate-public-reproduction`, `keymap-fixture`,
+  `engine-android-goldens`, `engine-android-e2e`, `align-16k`,
+  `builds-fcitx5-addon`, `modes-corpus-selfcheck`). `engine-android-espresso`
+  ran and passed; the earlier emulator package
+  signature mismatch was cleared by uninstalling the stale test package on
+  `emulator-5554`.
+- `PYTHONUTF8=1 python3 tools/suggestion-record.py --selfcheck`: passed
+  (including the expanded option shape/selection-key codec matrix).
+- `HUNMIN_BUILD_DIR=<abs build-mingw> bash tools/android-unit.sh`:
+  **336/336** tier E1 tests ran and passed.
+- TSF MSVC tier F1 (`build-msvc` Release, `-DHUNMIN_SUGGESTION_RECORD=ON`):
+  `ctest --test-dir build-msvc -C Release -j4 -R '^tsf'`: **26/26 passed**
+  (24 mock-trace tests, `tsf-trace-writer`, and the merged `tsf-test`
+  executable with all 161 cases). `tsf-trace-emit` was built as well.
+- `pyright tools/`: 0 errors (2 pre-existing warnings).
+  `tools/req-map-check.py` all 115 rows resolve; `tools/doctor.py
+  libhunmin/data` 0 errors (11 pre-existing duplicate warnings);
+  `tools/docs-lint.py --build-dir build-mingw` 0 errors;
+  `tools/wiki-lint.py` 0 errors.
+- `tools/ci-time-budget.sh build-mingw` on this Windows host reports
+  **over budget** locally (inner loop 80.3 s vs 30 s, slow 360.0 s vs 60 s;
+  suite -LE mutation 86.1 s). This host registers Android tier E1 and appears
+  in the local slow/E2 counts that the script itself says differ from the
+  runner; the added assertions extended existing targets (no new ctest
+  registration) and the local overspend is dominated by host/emulator tiers
+  not present on the Linux runner, not by a new target.
+- fcitx5/IBus binaries and tests are not buildable on this Windows host (no
+  Fcitx5Core/IBus toolchain); source edits and tests are present for the
+  paired Linux environment. The live #498/FE26 framework/UI rows are
+  intentionally not implemented here; `candidate_select_keys` descriptor
+  mapping, dependency rows and full TSF/IBus/fcitx5 settings surfaces are the
+  #498 handoff using the persistence/apply actions and read-back seam in this
+  branch.
