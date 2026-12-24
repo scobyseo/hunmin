@@ -307,13 +307,18 @@ class FrontendConfigTest {
             // live engine value is shown separately from the stored preference
             val rowsLive = AndroidConfigRows.buildRows(store, snap,
                 liveValues = mapOf(ConfigIds.CANDIDATE_SHOWN_MAX to "5",
-                    ConfigIds.HANGUL_LAYOUT to "dubeolsik"))
+                    ConfigIds.HANGUL_LAYOUT to "dubeolsik",
+                    ConfigIds.KEYPAD_EDGE_MARGIN to "2",
+                    ConfigIds.KEYPAD_LONG_PRESS_TIMEOUT to "200"))
             val shownRow = rowsLive.first { it.id == ConfigIds.CANDIDATE_SHOWN_MAX }
             assertEquals(2, shownRow.intValue)
             assertEquals("5", shownRow.liveValue)
             assertTrue(shownRow.badge.contains("실제 5"))
             val layoutLive = rowsLive.first { it.id == ConfigIds.HANGUL_LAYOUT }
             assertTrue(layoutLive.badge.contains("실제 dubeolsik"))
+            // normalized equal values (2% / 200ms) must not show as differing
+            assertFalse(rowsLive.first { it.id == ConfigIds.KEYPAD_EDGE_MARGIN }.badge.contains("저장"))
+            assertFalse(rowsLive.first { it.id == ConfigIds.KEYPAD_LONG_PRESS_TIMEOUT }.badge.contains("저장"))
         } finally {
             HunminNativeBridge.nativeCtxFree(ctx)
         }
@@ -337,6 +342,25 @@ class FrontendConfigTest {
         assertEquals(listOf(ConfigIds.CANDIDATE_SHOWN_MAX), live)
         assertEquals(2, AndroidConfigStore.read(store, ConfigIds.CANDIDATE_SHOWN_MAX,
             FrontendConfig.TYPE_INT).intValue)
+        // reset read-back mismatch (store claims success but keeps old value)
+        store.putInt(AndroidConfigDefaults.FILE, "candidate_shown_max", 5)
+        store.ignoreWrites = true
+        var rr = AndroidConfigRows.resetResult(store, shownDesc, snap)
+        assertEquals(ConfigStatus.STORE_FAILED, rr.status)
+        assertEquals(5, rr.effectiveInt)
+        assertFalse(AndroidConfigRows.reset(store, shownDesc, snap))
+        // RESET_ALL surfaces any row reset failure as store_failed
+        store.ignoreWrites = false
+        store.putInt(AndroidConfigDefaults.FILE, "candidate_shown_max", 6)
+        store.ignoreWrites = true
+        val resetDesc0 = FrontendConfig.descriptor(ConfigIds.RESET_ALL)!!
+        rr = AndroidConfigRows.apply(store, resetDesc0, 0, null, snap)
+        assertEquals(ConfigStatus.STORE_FAILED, rr.status)
+        assertEquals(ConfigReason.STORE_FAILED, rr.reason)
+        store.ignoreWrites = false
+        store.putInt(AndroidConfigDefaults.FILE, "candidate_shown_max", 2)
+        AndroidConfigRows.reset(store, shownDesc, snap)
+        store.putInt(AndroidConfigDefaults.FILE, "candidate_shown_max", 5)
         // reset_all resets every value row and live-applies each one
         store.putInt(AndroidConfigDefaults.FILE, "candidate_shown_max", 6)
         store.putString(AndroidConfigDefaults.FILE, "commit_behavior", "syllable")

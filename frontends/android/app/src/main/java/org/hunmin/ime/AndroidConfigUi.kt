@@ -178,7 +178,13 @@ internal object AndroidConfigUi {
             onChanged()
         }
         val reset: () -> Unit = {
-            AndroidConfigRows.reset(info.store, descriptor, info.snapshot, liveApply)
+            val rev = AndroidConfigRows.resetResult(info.store, descriptor,
+                info.snapshot, liveApply)
+            if (rev.status == ConfigStatus.STORE_FAILED) {
+                Toast.makeText(activity,
+                    "초기화하지 못했습니다: " + AndroidConfigRows.reasonText(rev.reason),
+                    Toast.LENGTH_SHORT).show()
+            }
             onChanged()
         }
 
@@ -296,7 +302,8 @@ internal object AndroidConfigUi {
         fun render() {
             container.removeAllViews()
             val info = contextInfo(activity, ImeSettings.connected)
-            val current = AndroidConfigRows.buildRows(info.store, info.snapshot)
+            val current = AndroidConfigRows.buildRows(info.store, info.snapshot,
+                liveValues = info.liveValues)
             val descriptors = FrontendConfig.androidDescriptors().associateBy { it.id }
             renderRows(activity, container, current, palette) { row ->
                 val desc = descriptors[row.id] ?: return@renderRows

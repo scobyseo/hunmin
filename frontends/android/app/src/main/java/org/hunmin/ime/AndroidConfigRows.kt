@@ -213,7 +213,19 @@ internal object AndroidConfigRows {
                 AndroidConfigDefaults.badge(d.id, ev.effectiveInt, rw.strValue)
             }
             val live = liveValues[d.id]
-            val badge = if (live != null && live != storedBadge) "저장 $storedBadge · 실제 $live" else storedBadge
+            val liveDiffers = when {
+                live == null -> false
+                d.type == FrontendConfig.TYPE_INT || d.type == FrontendConfig.TYPE_BOOL ->
+                    live.toIntOrNull() != ev.effectiveInt
+                else -> live != ev.effectiveStr.ifEmpty { rw.strValue }
+            }
+            val liveBadge = if (liveDiffers && live != null) {
+                if (d.type == FrontendConfig.TYPE_INT || d.type == FrontendConfig.TYPE_BOOL)
+                    AndroidConfigDefaults.badge(d.id, live.toIntOrNull() ?: 0, rw.strValue)
+                else
+                    AndroidConfigDefaults.badge(d.id, rw.intValue, live)
+            } else storedBadge
+            val badge = if (liveDiffers) "저장 $storedBadge · 실제 $liveBadge" else storedBadge
             val reason = reasonText(ev.reason)
             val note = noteText(ev.note)
             // Invalid/refused stored rows stay reachable so the person can edit
@@ -256,12 +268,16 @@ internal object AndroidConfigRows {
         val id = descriptor.id
         if (descriptor.kind == FrontendConfig.KIND_ACTION) {
             if (id == ConfigIds.RESET_ALL) {
+                var failed = false
                 for (d in FrontendConfig.androidDescriptors()) {
                     if (d.kind == FrontendConfig.KIND_ACTION) continue
                     if (d.id == ConfigIds.CANDIDATE_SELECT_KEYS || d.id == ConfigIds.CANDIDATE_ENABLED) continue
-                    AndroidConfigStore.reset(store, d.id, d.type)
-                    val rw = AndroidConfigStore.read(store, d.id, d.type)
-                    liveApply?.invoke(d.id, rw.intValue, rw.strValue)
+                    val rr = resetResult(store, d, snapshot, liveApply)
+                    if (rr.status == ConfigStatus.STORE_FAILED) failed = true
+                }
+                if (failed) {
+                    return ConfigEvaluation(ConfigStatus.STORE_FAILED, ConfigReason.STORE_FAILED,
+                        ConfigNote.NONE, false, 0, "")
                 }
                 liveApply?.invoke(id, 0, "")
                 return ConfigEvaluation(ConfigStatus.OK, ConfigReason.NONE, ConfigNote.NONE, true, 0, "")
@@ -328,6 +344,49 @@ internal object AndroidConfigRows {
         return rw.intValue
     }
 
+    /** Reset one value row through evaluate/reset/read-back/apply. */
+    fun resetResult(
+        store: ConfigStore,
+        descriptor: OptionDescriptor,
+        snapshot: ConfigSnapshot,
+        liveApply: ((String, Int, String) -> Unit)? = null,
+    ): ConfigEvaluation {
+        if (descriptor.kind == FrontendConfig.KIND_ACTION) {
+            return ConfigEvaluation(ConfigStatus.INVALID, ConfigReason.DOMAIN_INVALID,
+                ConfigNote.NONE, false, 0, "")
+        }
+        val id = descriptor.id
+        val prev = AndroidConfigStore.read(store, id, descriptor.type)
+        if (!AndroidConfigStore.reset(store, id, descriptor.type)) {
+            return ConfigEvaluation(ConfigStatus.STORE_FAILED, ConfigReason.STORE_FAILED,
+                ConfigNote.NONE, false, prev.intValue, prev.strValue)
+        }
+        val rw = AndroidConfigStore.read(store, id, descriptor.type)
+        // Verify the reset actually took effect (default is what AndroidConfigStore
+        // read returns for a cleared preference).
+        val expectedDefaultMatches = when (descriptor.type) {
+            FrontendConfig.TYPE_INT, FrontendConfig.TYPE_BOOL ->
+                rw.intValue == AndroidConfigDefaults.defaultInt(id)
+            else -> rw.strValue == AndroidConfigDefaults.defaultString(id)
+        }
+        if (!expectedDefaultMatches) {
+            return ConfigEvaluation(ConfigStatus.STORE_FAILED, ConfigReason.STORE_FAILED,
+                ConfigNote.NONE, false, rw.intValue, rw.strValue)
+        }
+        val desiredInt = if (id == ConfigIds.CANDIDATE_MAX && rw.intValue == 0) {
+            val shown = AndroidConfigStore.read(store, ConfigIds.CANDIDATE_SHOWN_MAX,
+                FrontendConfig.TYPE_INT).intValue
+            FrontendConfig.candidateListMaxEffective(false, 0, shown)
+        } else rw.intValue
+        val ev = FrontendConfig.evaluate(id, desiredInt,
+            if (descriptor.type == FrontendConfig.TYPE_STRING ||
+                descriptor.type == FrontendConfig.TYPE_ENUM ||
+                descriptor.type == FrontendConfig.TYPE_KEYLIST) rw.strValue else null,
+            snapshot.copy(bindingValid = bindingValid(id, rw.strValue)))
+        liveApply?.invoke(id, rw.intValue, rw.strValue)
+        return ev
+    }
+
     /** Reset one value row to its Android store default through the same path. */
     fun reset(
         store: ConfigStore,
@@ -335,20 +394,7 @@ internal object AndroidConfigRows {
         snapshot: ConfigSnapshot,
         liveApply: ((String, Int, String) -> Unit)? = null,
     ): Boolean {
-        if (descriptor.kind == FrontendConfig.KIND_ACTION) return false
-        if (!AndroidConfigStore.reset(store, descriptor.id, descriptor.type)) return false
-        val rw = AndroidConfigStore.read(store, descriptor.id, descriptor.type)
-        val desiredInt = if (descriptor.id == ConfigIds.CANDIDATE_MAX && rw.intValue == 0) {
-            val shown = AndroidConfigStore.read(store, ConfigIds.CANDIDATE_SHOWN_MAX,
-                FrontendConfig.TYPE_INT).intValue
-            FrontendConfig.candidateListMaxEffective(false, 0, shown)
-        } else rw.intValue
-        val ev = FrontendConfig.evaluate(descriptor.id, desiredInt,
-            if (descriptor.type == FrontendConfig.TYPE_STRING ||
-                descriptor.type == FrontendConfig.TYPE_ENUM ||
-                descriptor.type == FrontendConfig.TYPE_KEYLIST) rw.strValue else null,
-            snapshot.copy(bindingValid = bindingValid(descriptor.id, rw.strValue)))
-        liveApply?.invoke(descriptor.id, rw.intValue, rw.strValue)
-        return ev.accepted || ev.unavailable
+        val ev = resetResult(store, descriptor, snapshot, liveApply)
+        return ev.status != ConfigStatus.STORE_FAILED && (ev.accepted || ev.unavailable)
     }
 }

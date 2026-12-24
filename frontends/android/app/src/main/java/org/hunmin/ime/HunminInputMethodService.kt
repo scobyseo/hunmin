@@ -2537,7 +2537,8 @@ class HunminInputMethodService : InputMethodService() {
         }
         currentInputConnection?.let { current.commitWord(it) }
         current.close()
-        val next = HunminAdapter(ctx, id, commitBehavior)
+        val next = HunminAdapter(ctx, id, commitBehavior,
+            candidateOptions = candidateDisplayOptions())
         /* A fresh layer starts from the engine's defaults; the host and the
          * stored overrides are re-seeded here so a layout switch does not make
          * the special-function chords go quiet (#375). */
