@@ -61,6 +61,34 @@ static int (*g_hook_alive)(void) = nullptr;
 
 // Press a key without asserting acceptance — preedit tests care about the
 // panel, and pass-through keys (space) legitimately return false.
+#ifdef HUNMIN_SUGGESTION_RECORD
+static std::string latest_ring_lay() {
+    const char *state = getenv("XDG_STATE_HOME");
+    if (!state) return "";
+    const std::string hdir = std::string(state) + "/hunmin";
+    uint8_t key[32], kid[8], slot[SUGGESTION_RING_SLOT_BYTES];
+    if (suggestion_key_load(hdir.c_str(), key) != 0) return "";
+    suggestion_key_id(key, kid);
+    suggestion_ring_file rf;
+    if (suggestion_ring_file_open(hdir.c_str(), 0, &rf) != 0) return "";
+    std::string lay;
+    uint64_t best = 0;
+    for (int i = 0; i < SUGGESTION_RING_SLOTS; i++) {
+        if (suggestion_ring_file_read_at(&rf, 256ull + (uint64_t)i * 1024ull,
+                                         slot, sizeof slot) != 0)
+            break;
+        hunmin_suggestion_record_v2 rec;
+        if (suggestion_ring_slot_decode_any(slot, i, kid, &rec) == 1 &&
+            rec.v1.seq >= best) {
+            best = rec.v1.seq;
+            lay = rec.v1.lay;
+        }
+    }
+    suggestion_ring_file_close(&rf);
+    return lay;
+}
+#endif
+
 static void tap(ICUUID uuid, const Key &key) {
     auto *tf = g_instance->addonManager().addon("testfrontend");
     FCITX_ASSERT(tf);
@@ -735,7 +763,10 @@ void scheduleEvent(Instance *instance) {
             instance->inputMethodManager().setGroup(cgroup);
             auto setCfg = [&](bool enabled, int maxRows) {
                 RawConfig raw;
-                raw.setValueByPath("HangulLayout", "sin3-p2-basic");
+                /* Deliberately differs from the profile's sin3-p2-basic: the
+                 * layer and FE25 `lay` must follow the per-item profile layout,
+                 * not this global fallback. */
+                raw.setValueByPath("HangulLayout", "sin3-p2");
                 raw.setValueByPath("LatinLayout", "us-qwerty");
                 raw.setValueByPath("CommitBehavior", "word");
                 raw.setValueByPath("CandidateEnabled", enabled ? "True" : "False");
@@ -756,6 +787,10 @@ void scheduleEvent(Instance *instance) {
             auto clist = cic->inputPanel().candidateList();
             FCITX_ASSERT(clist) << "FE24 candidate list did not open";
             FCITX_ASSERT(clist->size() == 2) << "CandidateMax=2 list size " << clist->size();
+#ifdef HUNMIN_SUGGESTION_RECORD
+            FCITX_ASSERT(latest_ring_lay() == "sin3-p2-basic")
+                << "FE25 lay followed the global fallback: " << latest_ring_lay();
+#endif
             FCITX_ASSERT(clist->candidate(0).text().toString() == "\uac00\ub098")
                 << "shown mapping hides exact typed 가; row0 is " << clist->candidate(0).text().toString();
 #ifdef HUNMIN_FCITX_CANDIDATE_COMMENT

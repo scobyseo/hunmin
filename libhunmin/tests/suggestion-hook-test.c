@@ -622,6 +622,10 @@ static void test_frontend_production_wiring(void) {
 }
 #endif
 
+#ifdef HUNMIN_SUGGESTION_ENGINE_TEST
+static void test_unbound_capture_mode(void);
+#endif
+
 int main(void) {
     reset_env();
     /* Runtime switch OFF: no key/ring/state/timer, timer tick no-op. */
@@ -743,6 +747,7 @@ int main(void) {
 #ifdef HUNMIN_SUGGESTION_ENGINE_TEST
     test_engine_sink_lifecycle();
     test_frontend_production_wiring();
+    test_unbound_capture_mode();
 #endif
     cleanup();
     if (fails) {
@@ -752,3 +757,40 @@ int main(void) {
     printf("suggestion-hook-test: ok\n");
     return 0;
 }
+
+#ifdef HUNMIN_SUGGESTION_ENGINE_TEST
+static void test_unbound_capture_mode(void) {
+    reset_env();
+    set_env("HUNMIN_SUGGESTION_ENABLED", "1");
+    set_env("HUNMIN_SUGGESTION_INGEST", "0");
+    hunmin_suggestion_frontend_shutdown();
+    CHECK(hunmin_suggestion_frontend_bind_engine_sink("fixture/1") == 0,
+          "unbound bind returns 0");
+    CHECK(hunmin_suggestion_frontend_ingest_handle() == NULL,
+          "unbound mode exposes no engine handle");
+    hunmin_suggestion_session *s = hunmin_suggestion_frontend_session();
+    CHECK(s != NULL, "unbound mode keeps the writer session");
+    hunmin_suggestion_input in;
+    fill_input(&in, 41);
+    in.wt = hunmin_session_wall_ms();
+    uint64_t seq = 0;
+    CHECK(hunmin_suggestion_write(s, &in, &seq) == 0 && seq == 1,
+          "unbound mode writes the ring");
+    CHECK(hunmin_suggestion_select(s, seq, 30) == 0 &&
+              hunmin_suggestion_settle(s, seq, HUNMIN_SUGGESTION_OUTCOME_KEPT,
+                                       10, 30, NULL) == 0,
+          "unbound mode settles the round");
+    CHECK(hunmin_suggestion_frontend_sync_engine_sink() == 0,
+          "unbound mode sync stays unbound");
+    CHECK(HUNMIN_SUGGESTION_HOOK_INGEST() == 0,
+          "unbound mode trigger does not ingest");
+    CHECK(hunmin_suggestion_frontend_timer_tick() == 0,
+          "unbound mode timer is a no-op");
+    CHECK(!state_exists_for_default(), "unbound mode writes no state snapshot");
+    CHECK(file_exists("suggestion-key") && file_exists("suggestion-ring"),
+          "unbound mode keeps key and ring files");
+    hunmin_suggestion_frontend_shutdown();
+    set_env("HUNMIN_SUGGESTION_INGEST", "");
+    cleanup();
+}
+#endif
