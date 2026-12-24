@@ -548,7 +548,9 @@ surface stays disabled.
   `libhunmin/data/candidate/` with its `LICENSE.md`/`meta.json` attribution
   (`docs/IMPLEMENTATION-456.md`); the installer rule and its unit test are applied,
   and `tools/doctor.py` `check_candidate`/`candidate-fixture-check` validate the
-  committed artifact. APK size/memory cost remains `[device]` pending.
+  committed artifact. The named-emulator APK size/memory measurement is recorded
+  in `docs/IMPLEMENTATION-456.md` § Device measurement; the phone measurement
+  remains `[device]` pending.
 
 ## 8. Verification, measurement and what remains open
 
@@ -657,6 +659,15 @@ quantiles, never typed text.
   device/config, natural sessions): delete actions per 100 words/committed characters, a
   count ratio without claiming a per-offer counterfactual. Rotation/landscape/split states
   group separately (`meta.settings`), never pooled.
+- **Recorded emulator run (2026-12-24):** `tools/android-candidate-measure.py` runs
+  `CandidateDeviceMeasurementTest#prepareData` and `#measureCandidateModel` in
+  separate fresh app processes on the named `hunmin-e2e` AVD (API 35, x86_64); the
+  artifact/APK, prepare, cold/warm refresh, RSS/VmHWM and sampled-peak numbers are
+  recorded in `docs/IMPLEMENTATION-456.md` § Device measurement. The test class is
+  annotated `@DeviceMeasurementOnly` and excluded from the routine Espresso tier by
+  `tools/android-espresso.sh`. The phone measurement remains pending on this host;
+  this synthetic refresh benchmark did not measure the FE25 writer or natural-use
+  offer outcomes.
 - **Live report [person]:** the maintainer's natural-use report stays a person item; this
   design fixes what is read and that it contains no text.
 
@@ -725,8 +736,11 @@ implementation or the stated approach is not implementable):**
    is committed under `libhunmin/data/candidate/` (`docs/IMPLEMENTATION-456.md`) with
    source attribution/terms in its `LICENSE.md`/`meta.json`; sideload and
    synthetic-fixture paths remain development/test routes.
-10. **Device latency/memory and live report:** `[device]`/`[person]` pending (§8.2); no
-    budget is claimed until the `hunmin-e2e` and Samsung SM-F971N measurements exist.
+10. **Device latency/memory and live report:** the `hunmin-e2e` emulator
+    latency/memory measurement is recorded in `docs/IMPLEMENTATION-456.md`
+    § Device measurement (2026-12-24); the Samsung SM-F971N phone measurement and
+    the live `[person]` report remain pending (§8.2), and no phone budget is
+    claimed until those numbers exist.
 
 ## 9. Design review response (revision 2, 2026-12-20)
 
@@ -842,11 +856,15 @@ requirement or ruling.
   close/mode switch/selection/secure/finish/destroy/15 s timer, and passes the
   base model version via `SuggestionModel.baseModelVersion`. OFF/secure keeps
   the layer detached, creates no directory/key/ring/state/timer and suppresses
-  live-key calls. Device latency/memory and device secure/opt-out rounds remain
-  `[device]`; #308/#464 formulas/rollback thresholds remain default OFF/identity.
+  live-key calls. The 2026-12-24 emulator latency/memory measurement is recorded
+  in `docs/IMPLEMENTATION-456.md` § Device measurement; device secure/opt-out
+  rounds and the phone measurement remain `[device]`; #308/#464
+  formulas/rollback thresholds remain default OFF/identity.
 - **Still pending/gated.** The derived candidate artifact is committed and packaged
-  (AI Hub part of B11 resolved 2026-12-21; `docs/IMPLEMENTATION-456.md`); device
-  latency/memory and APK size measurements remain `[device]` pending; debug/emulator
+  (AI Hub part of B11 resolved 2026-12-21; `docs/IMPLEMENTATION-456.md`); the
+  named-emulator latency/memory/APK measurement is recorded in
+  `docs/IMPLEMENTATION-456.md` § Device measurement while the phone measurement
+  remains `[device]` pending; debug/emulator
   work can still use the synthetic fixture sideload via the optional second context
   root;
   #308 show/select defaults are provisional options; #285's candidate-window shape and
@@ -856,5 +874,7 @@ requirement or ruling.
   `openHanjaWindow()` reads the hardware `engine` layer (§8.3 item 8); the #429
   landscape 60 % key area and vertical candidate list were measured on the emulator
   2026-12-24 (`DESIGN-ANDROID-KEYPAD.md` §17.7), including the 2560x1600 tablet override
-  split (no longer only tier-E1 model-tested); device/emulator latency, memory
-  and natural-session readings are `[device]`/`[person]` as §8.2 states.
+  split (no longer only tier-E1 model-tested); the emulator latency/memory
+  measurement is recorded 2026-12-24 (`docs/IMPLEMENTATION-456.md`), while phone
+  latency/memory and natural-session readings remain `[device]`/`[person]` as
+  §8.2 states.

@@ -114,13 +114,17 @@ def start_emulator(emu: Path, adb: Path, avd: str, out_dir: Path) -> tuple[str, 
 def stop_pid(pid: int | None) -> None:
     if not pid:
         return
-    try:
-        os.killpg(pid, signal.SIGTERM)
-    except Exception:
+    killpg = getattr(os, "killpg", None)
+    if callable(killpg):
         try:
-            os.kill(pid, signal.SIGTERM)
+            killpg(pid, signal.SIGTERM)
+            return
         except Exception:
             pass
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except Exception:
+        pass
 
 
 def run_instrument(adb: Path, serial: str, method: str, out_dir: Path, log_name: str) -> str:
