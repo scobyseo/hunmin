@@ -54,7 +54,8 @@ static int print_rows(const char *row) {
      * asked about — and the two rows the engine may answer differently print
      * their engine answer beside it. A refused value is then visible as a
      * disagreement rather than as a value that works. */
-    const char *rows_str[] = {"hangul-layout", "latin-layout", "commit-unit", NULL};
+    const char *rows_str[] = {"hangul-layout", "latin-layout", "commit-unit",
+                              "auto-switch-mod", "voice-mod", NULL};
     for (int i = 0; rows_str[i]; ++i) {
         if (row && g_strcmp0(row, rows_str[i]) != 0) continue;
         char *v = g_settings_get_string(gs, rows_str[i]);

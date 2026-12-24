@@ -10,6 +10,7 @@
 #include "hunminadapter.h"
 #include "languagekey.h"
 #include "../../common/candidate/candidate_frontend.h"
+#include "../../common/special/special_mod.h"
 #include "trace/fcitx_trace.h"
 #include <hunmin/editor_hint.h>
 #include "../../common/suggestion/suggestion_hook.h"
@@ -50,33 +51,17 @@ std::string precomposed(const char *s) {
     return out;
 }
 
-/* The stored special-function modifier overrides (#375): an empty option means
- * "nothing stored", so the engine's ruled default stays in force; otherwise the
- * named modifier bits replace it on the fresh layer through the engine's own
- * table, which is what keeps what the dialog shows and what a press services
- * the same value (ReqMode13). */
-unsigned specialModsFromName(const std::string &name) {
-    if (name == "ctrl")
-        return HUNMIN_MOD_CTRL;
-    if (name == "alt")
-        return HUNMIN_MOD_ALT;
-    if (name == "shift")
-        return HUNMIN_MOD_SHIFT;
-    if (name == "ctrl+alt")
-        return HUNMIN_MOD_CTRL | HUNMIN_MOD_ALT;
-    if (name == "super")
-        return HUNMIN_MOD_GUI;
-    return 0u;
-}
-
+/* The stored special-function modifier overrides (#375, #488): an empty option
+ * means "nothing stored", so the engine's ruled default stays in force; the
+ * spelling comes from the one shared parser in frontends/common/special. */
 void applySpecialModsToLayer(hunmin_buffered_preedit *layer, const HunminConfig &cfg) {
     if (!layer)
         return;
     const std::string autoName = *cfg.autoSwitchMod;
-    if (const unsigned mods = specialModsFromName(autoName))
+    if (const unsigned mods = hunmin_special_mods_from_name(autoName.c_str()))
         hunmin_buffered_preedit_special_bind(layer, HUNMIN_SPECIAL_AUTOSWITCH, mods);
     const std::string voiceName = *cfg.voiceMod;
-    if (const unsigned mods = specialModsFromName(voiceName))
+    if (const unsigned mods = hunmin_special_mods_from_name(voiceName.c_str()))
         hunmin_buffered_preedit_special_bind(layer, HUNMIN_SPECIAL_VOICE, mods);
 }
 
@@ -804,12 +789,12 @@ void HunminState::updateCandidateList() {
     ic_->inputPanel().setCandidateList(std::move(list));
 }
 
-int HunminAdapter::specialSupports(void * /*user*/, hunmin_special_function fn) {
+int HunminAdapter::specialSupports(void *user, hunmin_special_function fn) {
     /* fcitx5 has no voice recorder yet, so VOICE is refused. The engine's
      * contract is that 0 is a legal answer -- the frontend degrades rather
      * than pretending. Adding the recorder later means only filling in this
      * function, not adding a new frontend surface. */
-    return fn == HUNMIN_SPECIAL_AUTOSWITCH ? 1 : 0;
+    return hunmin_special_supports_autoswitch_only(user, fn);
 }
 
 void HunminAdapter::specialPerform(void * /*user*/, hunmin_special_function fn) {

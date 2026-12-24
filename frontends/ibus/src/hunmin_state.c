@@ -5,6 +5,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "hunmin_state.h"
 #include "candidate_frontend.h"
+#include "../../common/special/special_mod.h"
 #include "trace/trace.h"
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +25,8 @@ struct hunmin_state {
     unsigned int selection_nchars;
     hunmin_conversion *conv;
     char *preedit_conv;
+    unsigned special_auto, special_voice; /* stored overrides (#488), 0 = default */
+    unsigned special_auto_default, special_voice_default;
 };
 
 static char *dup_or_empty(const char *s) {
@@ -89,6 +92,13 @@ static void layer_free(hunmin_state *s) {
 }
 
 static bool ensure_layer(hunmin_state *s);
+static void special_perform(void *user, hunmin_special_function fn) {
+    hunmin_state *s = (hunmin_state *)user;
+    int held = 0;
+    if (fn == HUNMIN_SPECIAL_AUTOSWITCH && s->layer &&
+        hunmin_buffered_preedit_get_option(s->layer, "autoswitch", &held))
+        s->autoswitch_want = held;
+}
 static void host_deliver(void *u, const char *t) { emit_commit((hunmin_state *)u, t); }
 static void host_window_changed(void *u, int open) {
     hunmin_state *s = (hunmin_state *)u;
@@ -193,6 +203,12 @@ static bool ensure_layer(hunmin_state *s) {
     s->autoswitch_held = s->autoswitch_want;
     hunmin_buffered_preedit_set_option(s->layer, "autoswitch", s->autoswitch_want);
     if (!hunmin_buffered_preedit_get_option(s->layer, "autoswitch", &s->autoswitch_held)) s->autoswitch_held = 0;
+    s->special_auto_default = hunmin_buffered_preedit_special_chord(s->layer, HUNMIN_SPECIAL_AUTOSWITCH);
+    s->special_voice_default = hunmin_buffered_preedit_special_chord(s->layer, HUNMIN_SPECIAL_VOICE);
+    hunmin_special_bind_overrides(s->layer, s->special_auto, s->special_auto_default,
+                                  s->special_voice, s->special_voice_default);
+    hunmin_special_host host = {s, hunmin_special_supports_autoswitch_only, special_perform};
+    hunmin_buffered_preedit_special_host(s->layer, &host);
     hunmin_candidate_frontend_bind_layer(s->cand, s->layer);
     hunmin_candidate_frontend_set_hangul_layout(s->cand, hangul);
     hunmin_candidate_frontend_set_latin_layout(s->cand, s->latin_id ? s->latin_id : "");
@@ -346,6 +362,15 @@ bool hunmin_state_autoswitch_data_present(const hunmin_state *s) {
     return s && s->ctx && hunmin_ctx_autoswitch_data_present(s->ctx);
 }
 
+int hunmin_state_set_special_mods(hunmin_state *s, unsigned auto_mods, unsigned voice_mods) {
+    if (!s) return 0;
+    s->special_auto = auto_mods;
+    s->special_voice = voice_mods;
+    hunmin_special_bind_overrides(s->layer, s->special_auto, s->special_auto_default,
+                                  s->special_voice, s->special_voice_default);
+    return 1;
+}
+
 void hunmin_state_set_caps(hunmin_state *s, int on) {
     if (!s) return;
     s->caps = on ? 1 : 0;
@@ -367,6 +392,21 @@ static void apply_judgement(hunmin_state *s, char **switched_out) {
 
 int hunmin_state_key(hunmin_state *s, const hunmin_key_event *ev) {
     if (!s || !ev || !ensure_layer(s)) return 0;
+    if (ev->language_key) {
+        const int peek = hunmin_buffered_preedit_special_peek(s->layer, ev);
+        if (peek != 0) {
+            if (peek < 0 || hunmin_buffered_preedit_special(s->layer, ev) <= 0) return 0;
+            if (hunmin_conversion_active(s->conv)) {
+                finish_conversion(s);
+                hunmin_candidate_frontend_suspend(s->cand, 0);
+                hunmin_candidate_frontend_clear_view(s->cand);
+            }
+            hunmin_candidate_frontend_hide_view(s->cand);
+            emit_commit(s, hunmin_buffered_preedit_commit_word(s->layer));
+            emit_preedit(s);
+            return 1;
+        }
+    }
     hunmin_key_event reclassified = *ev;
     const hunmin_key_event *use = ev;
     hunmin_key_action action = hunmin_buffered_preedit_classify(s->layer, use);

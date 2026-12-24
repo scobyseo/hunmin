@@ -43,6 +43,8 @@ struct hunmin_ibus_ui {
     GtkWidget *latin_combo;
     GtkWidget *commit_combo;
     GtkWidget *autoswitch_check;
+    GtkWidget *auto_switch_mod_combo;
+    GtkWidget *voice_mod_combo;
     GtkWidget *candidate_enabled_check;
     GtkWidget *candidate_max_spin;
     GtkWidget *candidate_min_margin_spin;
@@ -60,6 +62,8 @@ typedef struct {
     GtkWidget *latin_combo;
     GtkWidget *commit_combo;
     GtkWidget *autoswitch_check;
+    GtkWidget *auto_switch_mod_combo;
+    GtkWidget *voice_mod_combo;
     GtkWidget *candidate_enabled_check;
     GtkWidget *candidate_max_spin;
     GtkWidget *candidate_min_margin_spin;
@@ -125,6 +129,27 @@ static void on_commit_changed(GtkComboBox *combo, gpointer user) {
 static void on_autoswitch_toggled(GtkToggleButton *button, gpointer user) {
     hunmin_ibus_ui *a = user;
     g_settings_set_boolean(a->gs, "autoswitch", gtk_toggle_button_get_active(button));
+}
+
+static void on_auto_switch_mod_changed(GtkComboBox *combo, gpointer user) {
+    hunmin_ibus_ui *a = user;
+    const char *id = gtk_combo_box_get_active_id(combo);
+    if (id) g_settings_set_string(a->gs, "auto-switch-mod", id);
+}
+
+static void on_voice_mod_changed(GtkComboBox *combo, gpointer user) {
+    hunmin_ibus_ui *a = user;
+    const char *id = gtk_combo_box_get_active_id(combo);
+    if (id) g_settings_set_string(a->gs, "voice-mod", id);
+}
+
+static GtkWidget *special_mod_combo(void) {
+    GtkWidget *combo = gtk_combo_box_text_new();
+    static const char *const names[] = {"", "ctrl", "alt", "shift", "ctrl+alt", "super"};
+    static const char *const labels[] = {"엔진 기본", "Ctrl", "Alt", "Shift", "Ctrl+Alt", "Super"};
+    for (int i = 0; i < 6; ++i)
+        gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(combo), names[i], labels[i]);
+    return combo;
 }
 
 static void on_candidate_enabled_toggled(GtkToggleButton *button, gpointer user) {
@@ -390,22 +415,26 @@ static void build_window(hunmin_ibus_ui *a) {
         break;
     }
     gtk_widget_set_sensitive(a->autoswitch_check, data);
-    labelled_row(GTK_GRID(grid), 4, "자동 전환", a->autoswitch_check, unavailable);
+    labelled_row(GTK_GRID(grid), 3, "자동 전환", a->autoswitch_check, unavailable);
+    a->auto_switch_mod_combo = special_mod_combo();
+    labelled_row(GTK_GRID(grid), 5, "자동 전환 수정자", a->auto_switch_mod_combo, NULL);
+    a->voice_mod_combo = special_mod_combo();
+    labelled_row(GTK_GRID(grid), 6, "음성 입력 수정자", a->voice_mod_combo, NULL);
 
     /* FE24 candidate presentation and FE25 suggestion record rows (#462).
      * The record rows are hidden in builds without HUNMIN_SUGGESTION_RECORD:
      * that build creates no record files, so a reset control would be inert. */
     a->candidate_enabled_check = gtk_check_button_new_with_label("후보 제안");
-    labelled_row(GTK_GRID(grid), 7, "후보 제안", a->candidate_enabled_check, NULL);
+    labelled_row(GTK_GRID(grid), 8, "후보 제안", a->candidate_enabled_check, NULL);
     a->candidate_max_spin = gtk_spin_button_new_with_range(1, 8, 1);
-    labelled_row(GTK_GRID(grid), 8, "후보 최대 개수", a->candidate_max_spin, NULL);
+    labelled_row(GTK_GRID(grid), 9, "후보 최대 개수", a->candidate_max_spin, NULL);
     a->candidate_min_margin_spin = gtk_spin_button_new_with_range(0, 1000000000, 1000);
-    labelled_row(GTK_GRID(grid), 9, "후보 최소 마진", a->candidate_min_margin_spin, NULL);
+    labelled_row(GTK_GRID(grid), 10, "후보 최소 마진", a->candidate_min_margin_spin, NULL);
 #ifdef HUNMIN_SUGGESTION_RECORD
     a->suggestion_record_check = gtk_check_button_new_with_label("제안 기록");
-    labelled_row(GTK_GRID(grid), 10, "제안 기록", a->suggestion_record_check, NULL);
+    labelled_row(GTK_GRID(grid), 11, "제안 기록", a->suggestion_record_check, NULL);
     a->suggestion_reset_button = gtk_button_new_with_label("제안 기록 초기화");
-    labelled_row(GTK_GRID(grid), 11, "제안 기록 초기화", a->suggestion_reset_button, NULL);
+    labelled_row(GTK_GRID(grid), 12, "제안 기록 초기화", a->suggestion_reset_button, NULL);
 #endif
 
     /* Row 5: the language keys. */
@@ -430,7 +459,7 @@ static void build_window(hunmin_ibus_ui *a) {
                                 "한 물리 키가 배열에 따라 다른 키심으로 오므로 보통 두 개가 필요합니다"
                                 " (us: Alt_R, kr: Hangul). 여기 있는 키는 IBus의 전역 트리거에서도"
                                 " 빠집니다.");
-    labelled_row(GTK_GRID(grid), 6, "한/영 키", keys_box, NULL);
+    labelled_row(GTK_GRID(grid), 7, "한/영 키", keys_box, NULL);
 
     a->status = gtk_label_new("");
     gtk_widget_set_no_show_all(a->status, TRUE);
@@ -453,6 +482,12 @@ static void build_window(hunmin_ibus_ui *a) {
     g_free(unit);
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(a->autoswitch_check),
                                  g_settings_get_boolean(a->gs, "autoswitch"));
+    char *auto_mod = g_settings_get_string(a->gs, "auto-switch-mod");
+    char *voice_mod = g_settings_get_string(a->gs, "voice-mod");
+    gtk_combo_box_set_active_id(GTK_COMBO_BOX(a->auto_switch_mod_combo), auto_mod);
+    gtk_combo_box_set_active_id(GTK_COMBO_BOX(a->voice_mod_combo), voice_mod);
+    g_free(auto_mod);
+    g_free(voice_mod);
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(a->candidate_enabled_check),
                                  g_settings_get_boolean(a->gs, "candidate-enabled"));
     gtk_spin_button_set_value(GTK_SPIN_BUTTON(a->candidate_max_spin),
@@ -468,6 +503,10 @@ static void build_window(hunmin_ibus_ui *a) {
     g_signal_connect(a->latin_combo, "changed", G_CALLBACK(on_latin_changed), a);
     g_signal_connect(a->commit_combo, "changed", G_CALLBACK(on_commit_changed), a);
     g_signal_connect(a->autoswitch_check, "toggled", G_CALLBACK(on_autoswitch_toggled), a);
+    g_signal_connect(a->auto_switch_mod_combo, "changed",
+                     G_CALLBACK(on_auto_switch_mod_changed), a);
+    g_signal_connect(a->voice_mod_combo, "changed",
+                     G_CALLBACK(on_voice_mod_changed), a);
     g_signal_connect(a->candidate_enabled_check, "toggled",
                      G_CALLBACK(on_candidate_enabled_toggled), a);
     g_signal_connect(a->candidate_max_spin, "value-changed",
@@ -515,6 +554,12 @@ GtkWidget *hunmin_ibus_ui_layout_combo(hunmin_ibus_ui *ui, const char *mode) {
 GtkWidget *hunmin_ibus_ui_commit_combo(hunmin_ibus_ui *ui) { return ui ? ui->commit_combo : NULL; }
 GtkWidget *hunmin_ibus_ui_autoswitch(hunmin_ibus_ui *ui) {
     return ui ? ui->autoswitch_check : NULL;
+}
+GtkWidget *hunmin_ibus_ui_auto_switch_mod(hunmin_ibus_ui *ui) {
+    return ui ? ui->auto_switch_mod_combo : NULL;
+}
+GtkWidget *hunmin_ibus_ui_voice_mod(hunmin_ibus_ui *ui) {
+    return ui ? ui->voice_mod_combo : NULL;
 }
 GtkWidget *hunmin_ibus_ui_keys_list(hunmin_ibus_ui *ui) { return ui ? ui->keys_list : NULL; }
 GtkWidget *hunmin_ibus_ui_candidate_enabled(hunmin_ibus_ui *ui) {

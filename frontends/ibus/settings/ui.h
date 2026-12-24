@@ -53,6 +53,8 @@ GtkWidget *hunmin_ibus_ui_window(hunmin_ibus_ui *ui);
 GtkWidget *hunmin_ibus_ui_layout_combo(hunmin_ibus_ui *ui, const char *mode);
 GtkWidget *hunmin_ibus_ui_commit_combo(hunmin_ibus_ui *ui);
 GtkWidget *hunmin_ibus_ui_autoswitch(hunmin_ibus_ui *ui);
+GtkWidget *hunmin_ibus_ui_auto_switch_mod(hunmin_ibus_ui *ui);
+GtkWidget *hunmin_ibus_ui_voice_mod(hunmin_ibus_ui *ui);
 GtkWidget *hunmin_ibus_ui_keys_list(hunmin_ibus_ui *ui);
 GtkWidget *hunmin_ibus_ui_candidate_enabled(hunmin_ibus_ui *ui);
 GtkWidget *hunmin_ibus_ui_candidate_max(hunmin_ibus_ui *ui);

@@ -105,11 +105,18 @@ static void sink_candidates(void *user, int open) {
 
 /* ------------------------------------------------------------- editor hint */
 
-/* IBus's side of HINT-engine-role: GTK's purposes arrive verbatim through set-content-type.
- * `hints` is carried for the common shape but carries no suppression bit on
- * this lane -- a GTK password field is a PURPOSE, not a hint. */
-static hunmin_editor_hint hunmin_ibus_editor_hint(guint purpose, guint hints) {
-    (void)hints;
+/* IBus's side of HINT-engine-role: GTK's purpose and hint bits arrive verbatim through
+ * set-content-type. HIDDEN_TEXT is the secure bypass bit; PRIVATE is reported
+ * but NOT a bypass (the shared header keeps it distinct from SENSITIVE);
+ * MULTILINE and LATIN are reported modes only — LATIN has no shared enum value
+ * today, so it does not bypass without a ruling (#488). */
+hunmin_editor_hint hunmin_ibus_editor_hint(guint purpose, guint hints) {
+#if defined(IBUS_CHECK_VERSION) && IBUS_CHECK_VERSION(1, 5, 34)
+    /* HIDDEN_TEXT and MULTILINE were added in IBus 1.5.34; the frontend
+     * floor is 1.5.26, where these hint bits do not exist. */
+    if (hints & IBUS_INPUT_HINT_HIDDEN_TEXT)
+        return HUNMIN_EDITOR_HINT_PASSWORD;
+#endif
     switch (purpose) {
     case IBUS_INPUT_PURPOSE_PASSWORD:
     case IBUS_INPUT_PURPOSE_PIN:
@@ -138,8 +145,15 @@ static hunmin_editor_hint hunmin_ibus_editor_hint(guint purpose, guint hints) {
     case IBUS_INPUT_PURPOSE_TERMINAL:
         return HUNMIN_EDITOR_HINT_TERMINAL;
     default:
-        return HUNMIN_EDITOR_HINT_NONE;
+        break;
     }
+    if (hints & IBUS_INPUT_HINT_PRIVATE)
+        return HUNMIN_EDITOR_HINT_PRIVATE;
+#if defined(IBUS_CHECK_VERSION) && IBUS_CHECK_VERSION(1, 5, 34)
+    if (hints & IBUS_INPUT_HINT_MULTILINE)
+        return HUNMIN_EDITOR_HINT_MULTILINE;
+#endif
+    return HUNMIN_EDITOR_HINT_NONE;
 }
 
 /* Entering a secure field drops the word in flight SILENTLY: flushing would
@@ -177,63 +191,64 @@ hunmin_key_event hunmin_ibus_translate_key(guint keyval, guint state, int candid
      * event keeps out of `mods`. */
     if (keys && ibus_hotkey_profile_lookup_hotkey(keys, keyval, state) != 0) {
         ev.language_key = 1;
-        return ev;
-    }
-
-    switch (keyval) {
-    case IBUS_KEY_BackSpace:
         ev.id = HUNMIN_KEY_TEXT;
-        ev.base = 0x08; /* libhangul's backspace, the golden-trace convention */
-        break;
-    case IBUS_KEY_Return:
-    case IBUS_KEY_KP_Enter:
-        ev.id = HUNMIN_KEY_ENTER;
-        break;
-    case IBUS_KEY_Escape:
-        ev.id = HUNMIN_KEY_ESCAPE;
-        break;
-    case IBUS_KEY_Up:
-    case IBUS_KEY_KP_Up:
-        ev.id = HUNMIN_KEY_UP;
-        break;
-    case IBUS_KEY_Down:
-    case IBUS_KEY_KP_Down:
-        ev.id = HUNMIN_KEY_DOWN;
-        break;
-    case IBUS_KEY_Left:
-    case IBUS_KEY_KP_Left:
-        ev.id = HUNMIN_KEY_LEFT;
-        break;
-    case IBUS_KEY_Right:
-    case IBUS_KEY_KP_Right:
-        ev.id = HUNMIN_KEY_RIGHT;
-        break;
-    case IBUS_KEY_Page_Up:
-    case IBUS_KEY_KP_Page_Up:
-        ev.id = HUNMIN_KEY_PAGE_UP;
-        break;
-    case IBUS_KEY_Page_Down:
-    case IBUS_KEY_KP_Page_Down:
-        ev.id = HUNMIN_KEY_PAGE_DOWN;
-        break;
-    default:
-        ev.id = HUNMIN_KEY_TEXT;
-        /* Caps first, then case: X11 reports a Caps Locked letter as its
-         * uppercase keyval with the lock bit set, exactly like fcitx5's
-         * rawKey() path (docs/DESIGN-FRONTEND.md Part B A3). Lowercasing it
-         * keeps the layout's shifted row off and lets the layout's `caps`
-         * variable carry the inversion instead. */
-        if ((state & IBUS_LOCK_MASK) && keyval >= 'A' && keyval <= 'Z')
-            keyval = keyval + ('a' - 'A');
-        if (keyval >= 'A' && keyval <= 'Z') {
-            ev.shift = 1;
-            ev.base = keyval + ('a' - 'A');
-        } else if (keyval >= 0x20 && keyval <= 0x7E) {
-            ev.base = keyval;
-        } else {
-            ev.base = 0; /* the platform mapped nothing: a boundary, not input */
+        ev.shift = (state & IBUS_SHIFT_MASK) ? 1u : 0u;
+    } else {
+        switch (keyval) {
+        case IBUS_KEY_BackSpace:
+            ev.id = HUNMIN_KEY_TEXT;
+            ev.base = 0x08; /* libhangul's backspace, the golden-trace convention */
+            break;
+        case IBUS_KEY_Return:
+        case IBUS_KEY_KP_Enter:
+            ev.id = HUNMIN_KEY_ENTER;
+            break;
+        case IBUS_KEY_Escape:
+            ev.id = HUNMIN_KEY_ESCAPE;
+            break;
+        case IBUS_KEY_Up:
+        case IBUS_KEY_KP_Up:
+            ev.id = HUNMIN_KEY_UP;
+            break;
+        case IBUS_KEY_Down:
+        case IBUS_KEY_KP_Down:
+            ev.id = HUNMIN_KEY_DOWN;
+            break;
+        case IBUS_KEY_Left:
+        case IBUS_KEY_KP_Left:
+            ev.id = HUNMIN_KEY_LEFT;
+            break;
+        case IBUS_KEY_Right:
+        case IBUS_KEY_KP_Right:
+            ev.id = HUNMIN_KEY_RIGHT;
+            break;
+        case IBUS_KEY_Page_Up:
+        case IBUS_KEY_KP_Page_Up:
+            ev.id = HUNMIN_KEY_PAGE_UP;
+            break;
+        case IBUS_KEY_Page_Down:
+        case IBUS_KEY_KP_Page_Down:
+            ev.id = HUNMIN_KEY_PAGE_DOWN;
+            break;
+        default:
+            ev.id = HUNMIN_KEY_TEXT;
+            /* Caps first, then case: X11 reports a Caps Locked letter as its
+             * uppercase keyval with the lock bit set, exactly like fcitx5's
+             * rawKey() path (docs/DESIGN-FRONTEND.md Part B A3). Lowercasing it
+             * keeps the layout's shifted row off and lets the layout's `caps`
+             * variable carry the inversion instead. */
+            if ((state & IBUS_LOCK_MASK) && keyval >= 'A' && keyval <= 'Z')
+                keyval = keyval + ('a' - 'A');
+            if (keyval >= 'A' && keyval <= 'Z') {
+                ev.shift = 1;
+                ev.base = keyval + ('a' - 'A');
+            } else if (keyval >= 0x20 && keyval <= 0x7E) {
+                ev.base = keyval;
+            } else {
+                ev.base = 0; /* the platform mapped nothing: a boundary, not input */
+            }
+            break;
         }
-        break;
     }
 
     if (state & IBUS_CONTROL_MASK) ev.mods |= HUNMIN_MOD_CTRL;
@@ -336,10 +351,18 @@ static gboolean hunmin_process_key_event(IBusEngine *engine, guint keyval, guint
     }
 
     hunmin_state_set_caps(self->state, (state & IBUS_LOCK_MASK) ? 1 : 0);
-    const hunmin_key_event ev = hunmin_ibus_translate_key(
+    hunmin_key_event ev = hunmin_ibus_translate_key(
         keyval, state, hunmin_state_candidates_open(self->state),
         hunmin_ibus_settings_keys(self->settings));
+    if (!ev.language_key && self->settings &&
+        hunmin_ibus_settings_is_language_base_key(self->settings, keyval)) {
+        ev.language_key = 1;
+        ev.id = HUNMIN_KEY_TEXT;
+        ev.shift = (state & IBUS_SHIFT_MASK) ? 1u : 0u;
+    }
     const int used = hunmin_state_key(self->state, &ev) ? TRUE : FALSE;
+    if (self->settings && ev.language_key)
+        hunmin_ibus_settings_sync_autoswitch(self->settings, self->state);
     HUNMIN_TRACE_FIRST_KEY(engine, self->state, &ev, used);
     /* The mode AFTER the key: with the preedit this is what makes a flip
      * readable, and with `judged` it separates "the person was in Latin" from

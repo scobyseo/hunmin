@@ -7,9 +7,9 @@
 #define HUNMIN_IBUS_SETTINGS_H_
 
 /*
- * The five stored rows (docs/SPEC-FRONTEND.md §FE17, priced in
- * docs/OPTIONS-MEASURED.md §IBC): the schema is their only home, and this file
- * is the only reader of it.
+ * The stored rows (docs/SPEC-FRONTEND.md §FE17 rows, plus the special-function
+ * modifier rows of issue #488; priced in docs/OPTIONS-MEASURED.md §IBC): the
+ * schema is their only home, and this file is the only reader of it.
  *
  * Two rules this file exists to keep:
  *
@@ -18,9 +18,11 @@
  *   disagree;
  *
  *   a STORED value is validated before it reaches the engine or IBus's parser —
- *   the fifth row is user-typed text in IBus's hotkey grammar, and two of that
- *   grammar's corners (Release, Meta) would otherwise produce a binding that
- *   never fires or an IBUS-CRITICAL in the journal (§IBC-4's measurements).
+ *   the switch-keys row is user-typed text in IBus's hotkey grammar, and two of
+ *   that grammar's corners (Release, Meta) would otherwise produce a binding
+ *   that never fires or an IBUS-CRITICAL in the journal (§IBC-4's
+ *   measurements). The special-function modifier rows go through the shared
+ *   spelling parser, so an unknown spelling leaves the engine default.
  *
  * Nothing here is host-UI code: the engine calls apply() and matches keys, and a
  * settings window writes the same schema through GSettings.
@@ -69,6 +71,15 @@ bool hunmin_ibus_settings_is_language_key(const hunmin_ibus_settings *s, guint k
  * NULL; empty when nothing was rejected. */
 const char *hunmin_ibus_settings_rejected(const hunmin_ibus_settings *s);
 int hunmin_ibus_settings_rejected_count(const hunmin_ibus_settings *s);
+
+/* True when keyval is the base key of a bare stored switch-keys entry (no
+ * modifiers). A modifier + that key is the engine's special-function chord, so
+ * the translation marks the key as a language key even under a modifier while
+ * configured chord aliases do not turn into a base (#488). */
+bool hunmin_ibus_settings_is_language_base_key(const hunmin_ibus_settings *s, guint keyval);
+/* Mirror an engine-owned autoswitch change (a serviced special chord) back into
+ * the store so a restart and a live row apply keep the same value. */
+void hunmin_ibus_settings_sync_autoswitch(hunmin_ibus_settings *s, struct hunmin_state *state);
 
 /* FE25 stored opt-in and one-shot reset nonce (docs/DESIGN-LINUX-CANDIDATE §5.3). */
 bool hunmin_ibus_settings_suggestion_record(const hunmin_ibus_settings *s);

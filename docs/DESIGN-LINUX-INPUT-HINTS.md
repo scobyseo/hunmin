@@ -62,6 +62,22 @@ not an editor hint, and is not used here.
 | `TERMINAL` (from IBus 1.5.24) | terminal | `readable-prior-art` |
 | `DATE`, `DATETIME`, `TIME` (from IBus 1.5.34) | date / time | `readable-prior-art` |
 
+The `hints` word carries portable-field bits from the same client. On the IBus
+lane (#488) the mapping is:
+
+| hint bit | common value | disposition | grade |
+|---|---|---|---|
+| `IBUS_INPUT_HINT_HIDDEN_TEXT` | password | bypass (the secure path, same as `PASSWORD`) | `readable-prior-art` |
+| `IBUS_INPUT_HINT_PRIVATE` | private | reported, not a bypass (the shared header keeps `PRIVATE` distinct from `SENSITIVE`; TSF `IS_PRIVATE` ruling) | `readable-prior-art` |
+| `IBUS_INPUT_HINT_MULTILINE` | multiline | reported, not a bypass | `readable-prior-art` |
+| `IBUS_INPUT_HINT_LATIN` | none | no matching shared enum value; ignored, no bypass without a ruling | `readable-prior-art` |
+
+`HIDDEN_TEXT` is checked before the purpose switch, so a hidden-text field
+cannot be downgraded by a non-secure purpose. A recognized purpose keeps its
+previous mapping; `PRIVATE` and `MULTILINE` are applied when the purpose
+itself has no more specific mapping (`FREE_FORM`/unknown). Other hint bits are
+unmapped.
+
 The Qt-to-IBus path is declared but never set: Qt's IBus proxy declares the
 ContentType D-Bus property and no code in the readable proxy writes it. That
 gap was measured on 2026-11-29 and is recorded here rather than treated as a
@@ -115,15 +131,18 @@ focus, which is how a real client reports it. Grade: `engine-measured`.
   `HunminState::reset()` -- a **silent** drop, never `flush()`, because a flush
   would commit the in-flight Hangul into the field the person must type in
   Latin -- clears the candidate window, and declines the key.
-- `hunmin_set_content_type` in `frontends/ibus/src/hunmin_engine.c` maps the
-  GTK purpose into the same value. Entering a secure field calls
+- `hunmin_ibus_editor_hint(purpose, hints)` in `frontends/ibus/src/hunmin_engine.c`
+  maps both the GTK purpose and the hint bits into the same value. Entering a
+  secure field (purpose `PASSWORD`/`PIN` or hint `HIDDEN_TEXT`) calls
   `hunmin_state_reset()`; `hunmin_process_key_event` then declines every key
   without re-purging, so a password field does not get an empty preedit event
-  per keystroke.
-- Numeric, phone, email, URL, name, date, time, multiline and terminal values
-  are carried in the common vocabulary but do **not** bypass. An autoswitch
-  policy for those fields is priced by the Android analysis, but no ruling for
-  the desktop lanes is recorded here, so none was implemented.
+  per keystroke. `PRIVATE`, `MULTILINE` and `LATIN` keep the ordinary
+  composition path; `LATIN` has no shared vocabulary value and is recorded as
+  ignored rather than given an unruled bypass.
+- Numeric, phone, email, URL, name, date, time, multiline, terminal and private
+  values are carried in the common vocabulary but do **not** bypass. An
+  autoswitch policy for those fields is priced by the Android analysis, but no
+  ruling for the desktop lanes is recorded here, so none was implemented.
 
 The bypass is deliberately a decline, not an accepted key: accepting would
 make fcitx5 or IBus believe the input method consumed the character, and the
@@ -134,7 +153,9 @@ client would receive nothing.
 - `engine-editor-hint-policy` (tier A, libhunmin) pins the shared pure function
   without a frontend. `engine-d2-ui` pins fcitx5's mapping, silent purge and
   raw-key decline. `engine-d2-ibus-ui` pins IBus's `set-content-type` handler,
-  silent purge, raw-key decline and return to composition.
+  the purpose and hint-bit mapping (`HIDDEN_TEXT` bypass; `PRIVATE`,
+  `MULTILINE`, `LATIN` non-bypass), silent purge, raw-key decline and return
+  to composition.
 - The GTK half is an environment-bound procedure, not a ctest tier: run
   `tools/linux-hint-probe.sh build`; its engine-side assertion is the logged
   content-type line quoted in §3. The opt-in `HUNMIN_IBUS_HINT_PROBE` message

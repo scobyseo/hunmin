@@ -103,10 +103,12 @@ protected:
         return hunmin_state_key(state_, &ev);
     }
 
-    int Language() {
+    int Language(unsigned mods = 0, int shift = 0) {
         hunmin_key_event ev{};
         ev.id = HUNMIN_KEY_TEXT;
         ev.language_key = 1;
+        ev.mods = mods;
+        ev.shift = shift ? 1u : 0u;
         return hunmin_state_key(state_, &ev);
     }
 
@@ -416,6 +418,72 @@ TEST_F(IbusStateTest, CommitPolicyChangeDeliversTheWordFirst) {
 }
 
 /* --- issue #316: the behaviours fcitx5's D1 pins, asserted here too ------- */
+
+/* ReqMode13 special-function chords on this frontend (#488): Ctrl+language
+ * services AUTOSWITCH through the engine host, VOICE is refused and passes
+ * the key, and a bare language key still toggles the mode. */
+TEST_F(IbusStateTest, SpecialCtrlChordTogglesAutoswitchAndBareKeyTogglesLanguage) {
+    Type("rk");
+    ASSERT_EQ(rec_.preedit, "가");
+    rec_.Clear();
+    EXPECT_EQ(Language(HUNMIN_MOD_CTRL), 1);
+    EXPECT_EQ(rec_.committed, "가") << "the special chord is a boundary";
+    EXPECT_EQ(rec_.preedit, "");
+    int held = 0;
+    ASSERT_TRUE(hunmin_state_get_autoswitch(state_, &held));
+    EXPECT_EQ(held, 1) << "the engine flipped the autoswitch state";
+    EXPECT_EQ(hunmin_state_language(state_), HUNMIN_LANGUAGE_HANGUL)
+        << "a special chord does not also switch the language";
+
+    rec_.Clear();
+    EXPECT_EQ(Language(), 1);
+    EXPECT_EQ(hunmin_state_language(state_), HUNMIN_LANGUAGE_LATIN)
+        << "the bare language key still toggles";
+    EXPECT_TRUE(rec_.committed.empty());
+
+    EXPECT_EQ(Language(HUNMIN_MOD_CTRL), 1);
+    ASSERT_TRUE(hunmin_state_get_autoswitch(state_, &held));
+    EXPECT_EQ(held, 0) << "the second chord toggles autoswitch back";
+    EXPECT_EQ(hunmin_state_language(state_), HUNMIN_LANGUAGE_LATIN);
+
+    rec_.Clear();
+    EXPECT_EQ(Language(HUNMIN_MOD_ALT), 0)
+        << "VOICE is refused: the key passes instead of toggling or switching";
+    EXPECT_EQ(hunmin_state_language(state_), HUNMIN_LANGUAGE_LATIN);
+    ASSERT_TRUE(hunmin_state_get_autoswitch(state_, &held));
+    EXPECT_EQ(held, 0);
+    EXPECT_TRUE(rec_.committed.empty());
+}
+
+TEST_F(IbusStateTest, SpecialModOverridesApplyLiveAndRestoreTheDefault) {
+    ASSERT_EQ(hunmin_state_set_special_mods(state_, HUNMIN_MOD_ALT, 0), 1);
+    EXPECT_EQ(Language(HUNMIN_MOD_ALT), 1);
+    int held = 0;
+    ASSERT_TRUE(hunmin_state_get_autoswitch(state_, &held));
+    EXPECT_EQ(held, 1);
+
+    /* Ctrl is no longer bound to any function: it is the unbound-chord toggle. */
+    EXPECT_EQ(Language(HUNMIN_MOD_CTRL), 1);
+    EXPECT_EQ(hunmin_state_language(state_), HUNMIN_LANGUAGE_LATIN);
+    ASSERT_TRUE(hunmin_state_get_autoswitch(state_, &held));
+    EXPECT_EQ(held, 1);
+
+    /* Override cleared: the layer returns to the engine's Ctrl default. */
+    ASSERT_EQ(hunmin_state_set_special_mods(state_, 0, 0), 1);
+    EXPECT_EQ(Language(HUNMIN_MOD_CTRL), 1);
+    ASSERT_TRUE(hunmin_state_get_autoswitch(state_, &held));
+    EXPECT_EQ(held, 0);
+    EXPECT_EQ(hunmin_state_language(state_), HUNMIN_LANGUAGE_LATIN);
+}
+
+TEST_F(IbusStateTest, SpecialAnalogueOfExplicitShiftModifierServicesAutoswitch) {
+    ASSERT_EQ(hunmin_state_set_special_mods(state_, HUNMIN_MOD_SHIFT, 0), 1);
+    EXPECT_EQ(Language(0, 1), 1);
+    int held = 0;
+    ASSERT_TRUE(hunmin_state_get_autoswitch(state_, &held));
+    EXPECT_EQ(held, 1);
+    EXPECT_EQ(hunmin_state_language(state_), HUNMIN_LANGUAGE_HANGUL);
+}
 
 /* Mode persistence across the focus cycle. fcitx5's reset() contract keeps the
  * mode (the layer's reset does not touch hangul_mode); a focus change that

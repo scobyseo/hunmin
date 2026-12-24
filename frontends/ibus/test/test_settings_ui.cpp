@@ -65,6 +65,8 @@ class SettingsUiTest : public ::testing::Test {
         g_settings_reset(gs_, "latin-layout");
         g_settings_reset(gs_, "commit-unit");
         g_settings_reset(gs_, "autoswitch");
+        g_settings_reset(gs_, "auto-switch-mod");
+        g_settings_reset(gs_, "voice-mod");
         g_settings_reset(gs_, "switch-keys");
         g_settings_reset(gs_, "candidate-enabled");
         g_settings_reset(gs_, "candidate-max");
@@ -157,6 +159,38 @@ TEST_F(SettingsUiTest, TheActiveRowsComeFromTheStore) {
 TEST_F(SettingsUiTest, TheCommitPickerSuggestsTheSchemasTwoValues) {
     const auto rows = ComboRows(hunmin_ibus_ui_commit_combo(ui_));
     EXPECT_EQ(rows, (std::vector<std::string>{"word", "syllable"}));
+}
+
+/* #488: the two special-function modifier rows offer fcitx5's spellings and
+ * write the selected id into the store. */
+TEST_F(SettingsUiTest, TheSpecialModifierPickersSuggestAndWriteEverySpelling) {
+    const std::vector<std::string> want = {"", "ctrl", "alt", "shift", "ctrl+alt", "super"};
+    GtkWidget *auto_mod = hunmin_ibus_ui_auto_switch_mod(ui_);
+    GtkWidget *voice_mod = hunmin_ibus_ui_voice_mod(ui_);
+    ASSERT_NE(nullptr, auto_mod);
+    ASSERT_NE(nullptr, voice_mod);
+    EXPECT_EQ(ComboRows(auto_mod), want);
+    EXPECT_EQ(ComboRows(voice_mod), want);
+
+    ASSERT_TRUE(g_settings_set_string(gs_, "auto-switch-mod", "ctrl+alt"));
+    ASSERT_TRUE(g_settings_set_string(gs_, "voice-mod", "shift"));
+    hunmin_ibus_ui_free(ui_);
+    ui_ = hunmin_ibus_ui_new(gs_, ctx_);
+    ASSERT_NE(ui_, nullptr);
+    EXPECT_STREQ(gtk_combo_box_get_active_id(GTK_COMBO_BOX(hunmin_ibus_ui_auto_switch_mod(ui_))),
+                 "ctrl+alt");
+    EXPECT_STREQ(gtk_combo_box_get_active_id(GTK_COMBO_BOX(hunmin_ibus_ui_voice_mod(ui_))),
+                 "shift");
+
+    ASSERT_TRUE(gtk_combo_box_set_active_id(GTK_COMBO_BOX(hunmin_ibus_ui_auto_switch_mod(ui_)),
+                                            "super"));
+    ASSERT_TRUE(gtk_combo_box_set_active_id(GTK_COMBO_BOX(hunmin_ibus_ui_voice_mod(ui_)), "alt"));
+    char *auto_mod_v = g_settings_get_string(gs_, "auto-switch-mod");
+    char *voice_mod_v = g_settings_get_string(gs_, "voice-mod");
+    EXPECT_STREQ(auto_mod_v, "super");
+    EXPECT_STREQ(voice_mod_v, "alt");
+    g_free(auto_mod_v);
+    g_free(voice_mod_v);
 }
 
 /* The autoswitch row says when it cannot be used instead of pretending: the

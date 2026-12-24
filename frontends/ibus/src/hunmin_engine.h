@@ -8,6 +8,7 @@
 
 #include <ibus.h>
 #include <hunmin.h>
+#include <hunmin/editor_hint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -55,6 +56,11 @@ struct hunmin_state *hunmin_ibus_engine_state(HunminIbusEngine *engine);
  * could disagree with the schema's. */
 hunmin_key_event hunmin_ibus_translate_key(guint keyval, guint state, int candidates_open,
                                            IBusHotkeyProfile *keys);
+
+/* IBus's purpose + hints -> the shared editor-hint vocabulary (HINT-engine-role).
+ * Exposed so tier D2 asserts each mapped bit directly as well as through the
+ * engine's bypass behaviour (#343, #488). */
+hunmin_editor_hint hunmin_ibus_editor_hint(guint purpose, guint hints);
 
 #ifdef __cplusplus
 }
