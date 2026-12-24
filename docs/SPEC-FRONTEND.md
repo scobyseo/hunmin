@@ -645,10 +645,20 @@ proposed exception is awaiting a ruling:
 | Android | soft-keypad layout and physical candidate surface | the soft keypad uses its fixed `dubeolsik`/`us-qwerty` pair independent of the hardware layout rows; the physical-keyboard candidate surface is out of scope | `KP17`; `FE24` amendment (issue #482) |
 | All | person-owned user dictionary reset | no in-app reset control or action; the documented manual removal/emptying of the platform user-words file is the separate reset path | `FE25` separate reset; ruled `#482` design (`docs/DESIGN-AUTOSWITCH-CANDIDATES.md#§2.4`) defers per-frontend reset controls and leaves the file read-only to the engine |
 
-Requirement deferral (not a ruled exception): the candidate selection-key option
-set and defaults, including the fate of `candidate_digit_select`, are deferred to
-issue #308 until that ruling exists; `FE26` itself carries that pointer and no
-unruled row/default is fabricated.
+Resolved handoff (formerly a requirement deferral; kept as history): the
+candidate selection-key option set and defaults, including the fate of
+`candidate_digit_select`, were deferred to issue #308 until that ruling existed.
+Issue #308 is now resolved and merged: the canonical `candidate_select_keys`
+list (default `F1,F2,,,,,,`, explicit digit/Space tokens allowed when
+configured) is the shared option, `candidate_digit_select` is removed, and
+`hunmin_ctx_candidate_data_status` supplies the owner readiness status. `FE26`
+consumes that resolution; no separate or duplicate selection-key row/default is
+fabricated, and Android's tap-only surface remains the recorded `#482`
+exception above. Historical deferral note follows rather than defining an open
+item: *the candidate selection-key option set and defaults, including the fate
+of `candidate_digit_select`, were deferred to issue #308 until that ruling
+existed; `FE26` itself carried that pointer and no unruled row/default was
+fabricated.*
 
 The table covers shared/engine options that a frontend does not offer; host-only
 `— (not offered)` presentation rows are exempt and need no entry. Build-capability

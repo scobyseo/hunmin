@@ -104,16 +104,26 @@ closure or maintainer ruling was made in this work.
   publishes the owner chord transition to HostState.
 - `settings-ui/MainWindow.xaml.cs` adds WinUI rows for automatic switch,
   special modifiers, candidate display/list/exact/margin/guards/radius,
-  selection keys, suggestion record/reset, restore defaults and a HostState
-  status line; writes are serialized under the same mutex, merge only changed
-  fields, bump `ConfigRevision` last and roll back on failure; no engine link
-  or candidate logic is present.
+  per-rank selection-key rows 0..7 with key capture, suggestion record/reset,
+  restore defaults and per-row HostState effective/status/reason/source. It
+  reads HostState per row (complete generation, schema, PID/start-time
+  freshness, pending/refused/stale/disagreement), disables unavailable/
+  unsupported rows with reasons, gates ranks on candidate_shown_max, refreshes
+  on CandidateShownMax/CommitUnit edits, validates selection keys through the
+  shared native codec (`hunmin-tsf-codec`, no engine link) and reports the
+  actual conflict owner (`hanja_key`/`language_keys`). Every settings write,
+  including CommitUnit, is serialized on `Local\HunminTsfConfigWrite`, merges
+  only changed fields, bumps `ConfigRevision` last and rolls back on failure;
+  no engine link or shared-codec duplication is present.
 - The interim Win32 dialog (`settingsdialog.cpp`) gains dynamically created
-  candidate/suggestion rows, suggestion-reset and restore-defaults actions,
-  syllable normalization, binding validation via the shared codec, and uses
+  candidate/suggestion rows, per-rank selection-key edits and capture, shared
+  evaluator/HostState status box, disabled-with-reason dependency rows,
+  suggestion-reset and restore-defaults actions, syllable normalization,
+  shared-codec binding validation/conflict owner, and uses
   `hunmin_tsf_config_save_merge` so unrelated/TIP-changed fields are not
-  clobbered. It still renders the existing layout/toggle/Hanja/commit/
-  autoswitch/special rows.
+  clobbered. Default-OFF builds omit the suggestion controls with a reason.
+  It still renders the existing layout/toggle/Hanja/commit/autoswitch/special
+  rows.
 
 ### fcitx5
 
@@ -127,13 +137,17 @@ closure or maintainer ruling was made in this work.
   fixed F9. `applyCandidateConfig` and `warmCandidates` pass the full
   `hunmin_candidate_options` set through the shared frontend.
 - `guardFcitxConfig` runs on `reloadConfig`/`setConfig`: shared evaluator
-  pre-write guard/clamp for layouts, commit, Hanja key, autoswitch (syllable
-  effective 0), special modifiers (VOICE always unavailable with reason;
-  AUTOSWITCH unavailable under syllable/data missing), candidate rows (data
-  absent resets/annotates; domain clamps), selection keys codec, suggestion
-  rows/build gate and restore-defaults action. fcitx-configtool's lack of a
-  disabled widget state is the approved exception; descriptions/tooltips carry
-  the reason and read-back is written back.
+  pre-write guard/clamp for layouts (stale ids resolve to a *supported* default
+  with resolved-default help/reason), commit, Hanja key, autoswitch (only
+  syllable policy is owner-normalised to effective 0), special modifiers
+  (VOICE always unavailable with reason; AUTOSWITCH unavailable under
+  syllable/data missing), candidate rows, selection keys codec/conflict with
+  grammar help and rejection reason, suggestion rows/build gate and
+  restore-defaults action. Unavailable prerequisites preserve the stored
+  preference and annotate the row reason (no silent clear/rewrite); invalid
+  new writes are rejected/restored to the previous value. fcitx-configtool's
+  lack of a disabled widget state is the approved exception; descriptions/
+  tooltips carry the reason and help text, and read-back is written back.
 
 ### IBus
 
@@ -141,20 +155,23 @@ closure or maintainer ruling was made in this work.
   `candidate-list-max`, `candidate-show-exact`,
   `candidate-guard-dist0`, `candidate-guard-suppress-valid`,
   `candidate-edit-radius`.
-- Store applies the full candidate option set through
-  `hunmin_state_set_candidate_full_options` → shared candidate frontend;
-  `candidate-max` remains the legacy shown cap, absent `candidate-list-max` uses
-  the shared fallback, syllable commit normalises stored autoswitch to 0 via the
-  shared evaluator, and `hanja-keys` is validated/built with the same grammar
-  as `switch-keys`. Engine Hanja trigger now reads the stored `hanja-keys`
-  profile instead of two hard-coded keysyms.
+- Store applies all special-modifier and candidate option rows through the
+  shared evaluator (`auto-switch-mod`, `voice-mod`, candidate enabled/shown/
+  list-max/exact/margin/guards/radius, selection keys codec/conflict) before
+  reaching `hunmin_state_set_special_mods` / `hunmin_state_set_candidate_full_options`;
+  unavailable/invalid bypass values are preserved in GSettings but not applied
+  as active chords/options, and domain/grammar rejections are recorded. The
+  `candidate-max` shown cap/absent list-cap fallback, syllable autoswitch
+  normalization and `hanja-keys` validation/engine trigger remain as designed.
 - Settings window adds candidate display/guard rows, `hanja-keys` list editor
-  with capture/validation/remove, dependency sensitivity and reasons for
-  autoswitch/auto-switch-mod/voice-mod/candidate rows via the shared evaluator,
-  section reset action and refresh on dependency transitions; default-build
-  suggestion rows remain hidden under the existing `#ifdef`. `--print` reports
-  the new stored rows, engine read-back, and shared evaluator
-  status/effective/override output.
+  with capture/validation/remove, candidate selection-key validated entry +
+  rank capture (gated by candidate_shown_max) + reset + conflict/invalid status,
+  dependency sensitivity and reasons for autoswitch/auto-switch-mod/voice-mod/
+  candidate rows via the shared evaluator, section reset action and refresh on
+  GSettings `changed`/window focus; selection-key widgets disable with reason
+  on UNKNOWN/UNAVAILABLE; default-build suggestion rows remain hidden under
+  the existing `#ifdef`. `--print` reports the new stored rows, engine
+  read-back, and shared evaluator status/effective/override output.
 
 ### Android
 
@@ -197,8 +214,8 @@ closure or maintainer ruling was made in this work.
 ## FE11 adapter LOC deltas (measured after implementation)
 
 `PYTHONUTF8=1 python3 tools/check-frontend-invariants.py`:
-- fcitx5 adapter code LOC **1525** (approved baseline **968**, delta **+557**:
-  `hunminadapter.cpp` 1268 + `hunminadapter.h` 53 + `config.h` 204). Shared
+- fcitx5 adapter code LOC **1514** (approved baseline **968**, delta **+546**:
+  `hunminadapter.cpp` 1257 + `hunminadapter.h` 53 + `config.h` 204). Shared
   evaluator/option logic lives in `frontends/common/config` and the candidate
   option application in `frontends/common/candidate`; this is an advisory
   review signal, not a pass/fail budget.
@@ -213,7 +230,8 @@ closure or maintainer ruling was made in this work.
   after resolving only `docs/REQ-MAP.md` and `docs/SPEC-FRONTEND.md` conflicts
   (FE24/FE25 #308 rows and FE26/#498 rows both kept). `git status` clean at
   commit time.
-- Shared model: `frontend-config-model-test` **11/11 passed**; `candidate-frontend`
+- Shared model: `frontend-config-model-test` **13/13 passed** (direct gtest
+  brief reports 13 tests, 0 skipped); `candidate-frontend`
   passed (includes new full-option round-trip/no-overwrite and absent-list-cap
   fallback cases).
 - MinGW (`build-mingw`, `-DHUNMIN_SUGGESTION_RECORD=ON`):
@@ -233,9 +251,11 @@ closure or maintainer ruling was made in this work.
   Release -R ^tsf-test$` **passed** (167 tests, 18 suites, includes new
   `TsfConfig498` extended-row/merge/env/conflict/HostState-row cases and all
   existing tier-F1 cases). Default-OFF build (`build-msvc-off`, OFF engine +
-  OFF TSF `HUNMIN_SUGGESTION_RECORD=OFF`): `ctest ... -R ^tsf-test$` **167/167
-  passed**, including `DefaultOffBuildReportsSuggestionRowsBuildAbsent`;
-  WinUI exe `dotnet build` ON and OFF both **0 errors**.
+  OFF TSF `HUNMIN_SUGGESTION_RECORD=OFF`): `ctest ... -R ^tsf-test$` exits 0,
+  but direct `tsf-test.exe --gtest_brief=1` reports **158 passed, 9 skipped**
+  of 167 tests across 17 suites (the 9 skips are the
+  `HUNMIN_SUGGESTION_RECORD build only` cases; ctest rc 0 does not surface
+  gtest skips). WinUI exe `dotnet build` ON and OFF both **0 errors**.
 - Static/schema checks: `PYTHONUTF8=1 python3 tools/req-map-check.py` all 116
   rows resolve; `tools/docs-lint.py --build-dir build-mingw` 0 errors;
   `tools/wiki-lint.py` 0 errors; `tools/check-frontend-invariants.py` all
@@ -321,8 +341,9 @@ After validator found 9 must-fix items against `c87045a`, this branch fixes:
   logic is tier-F1 tested, not manually clicked live. The WinUI codec P/Invoke
   expects `hunmin-tsf-codec.dll` beside the exe (build script copies it when
   present).
-- Default-OFF TSF was rebuilt and tested (`build-msvc-off`, 167/167 passed,
-  including the build-absent row test); Android E1 uses default build-flag OFF.
+- Default-OFF TSF was rebuilt and tested (`build-msvc-off`, ctest rc 0, direct
+  gtest **158 passed / 9 skipped** — the 9 record-only tests are skipped; the
+  build-absent row test passes); Android E1 uses default build-flag OFF.
 - Live multi-process TSF HostState disagreement was not measured with two real
   TSF host processes; the stale/PID-reuse/pending/clear paths are unit-tested.
 - Person-owned user-dictionary reset remains the manual file path per #482 and
