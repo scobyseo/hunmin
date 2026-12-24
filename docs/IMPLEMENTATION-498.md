@@ -197,7 +197,11 @@ closure or maintainer ruling was made in this work.
   applies them (including the absent-list-cap fallback) to every layer with the
   soft surface flag only for touch; `HunminInputMethodService` wires stored
   options, live-apply hook, special bindings, suggestion opt-in/reset and
-  auto-switch. `OverlayActivity` now renders the shared row model directly
+  auto-switch. Live layout changes rebuild the FE7 two-slot key-path pair with
+  the updated Hangul/Latin slot (preserving mode, commit behavior, candidate
+  options, special host/chords and user words), and rebuild the one-slot Latin
+  adapter on Latin changes; the E1 test asserts the pair keeps
+  `ownsLanguageAction` and toggles/uses both new layout slots. `OverlayActivity` now renders the shared row model directly
   (routing existing host sections for layouts/style/keypad/key-bindings) and
   `SettingsActivity` renders the same row list with the shared editor.
   `AndroidConfigUi.kt` is the shared row renderer/editor (choices, toggles,
@@ -306,8 +310,10 @@ After validator found 9 must-fix items against `c87045a`, this branch fixes:
    rows carry reason/help annotations; guard tests added.
 7. **Android live apply/read-back:** `ImeSettings.liveConfigValue` reads live
    engine/service values (stored vs effective shown separately in row badges);
-   `applyConfigRowLive` covers layouts, commit, toolbar/keypad, suggestions,
-   special modifiers, candidates and reset-all (rebuilds live layers); apply
+   `applyConfigRowLive` covers layouts (rebuilding the FE7 two-slot pair and
+   one-slot Latin adapter while preserving options/mode), commit, toolbar/keypad,
+   suggestions, special modifiers, candidates and reset-all (rebuilds live
+   layers); apply
    verifies read-back and reports `store_failed`; reset evaluates/read-backs and
    reset-all live-applies every row; invalid stored rows remain editable/
    resettable; tests added.
@@ -337,7 +343,8 @@ After validator found 9 must-fix items against `c87045a`, this branch fixes:
   existing capture section.
 - **TSF WinUI exe** builds with `dotnet build` in both ON/OFF record modes here
   (0 errors), but live WinUI rendering/HostState interaction was not driven in a
-  desktop session; the interim Win32 dialog compiled and its config/row-state
+  desktop session and no automated C# test covers the immediate CommitUnit
+  normalization path (source/build-verified only); the interim Win32 dialog compiled and its config/row-state
   logic is tier-F1 tested, not manually clicked live. The WinUI codec P/Invoke
   expects `hunmin-tsf-codec.dll` beside the exe (build script copies it when
   present).
