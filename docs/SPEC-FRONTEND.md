@@ -563,17 +563,21 @@ test.
 
 > "configuration UI는 각 frontend가 제공하는 기능을 모두 설정할 수 있게 기능을 제공해야 해. 설정의 의존성을 잘 반영해서, 논리적으로 있을 수 없는 설정을 하지 않게 도와줘야 하고."
 
+The maintainer confirmed the owner-scoped source-of-truth/rejection wording,
+the documented exception categories and the named exception home above as
+authoritative on 2026-12-25.
+
 # Frontend configuration exceptions (FE26)
 
 This is the exception home for `FE26`: an exception not carried in a
-frontend's own SPEC file is recorded here with its reason. Proposed exceptions
-that are awaiting a maintainer ruling stay open in
-`docs/DESIGN-FRONTEND-CONFIG.md#§10` and enter this table only after the
-ruling. Entries currently ruled:
+frontend's own SPEC file is recorded here with its reason. Exceptions enter
+this table after their maintainer ruling; all entries below are ruled and no
+proposed exception is awaiting a ruling:
 
 | Frontend | Option or feature | Exception | Reason |
 |---|---|---|---|
 | fcitx5 | language-key list (`FE17` fifth row) | no stored frontend row; the host owns the trigger list | `FE13`: the platform owns the language trigger; the frontend reads the configured language key for its labels and chords |
+| fcitx5 | fcitx5-configtool rows cannot render a disabled state | rows may remain visible with the reason; the pre-write guard/clamp and engine/host read-back apply; no separate fcitx5 settings executable is added | approved host-toolkit exception, maintainer ruling 2026-12-25 (option A): `OptionBase` carries no enable flag, only description/tooltip |
 | TSF | candidate-enable preference | no preference or settings row is added | `FE24` amendment (issue #482): with automatic switch ON, candidate display is active whenever data is prepared |
 | Android | candidate-enable preference | no preference row; candidate display follows candidate data/surface conditions | no candidate-enable preference exists in the Android hard-coded layer; not added under `FE24` amendment (issue #482) |
 | TSF | automatic switch under interim delivery | the row names the support condition instead of the running host's state | `docs/DESIGN-FRONTEND.md#§2.1` ruling (issue #215): interim delivery cannot carry the switch |
@@ -591,11 +595,12 @@ unruled row/default is fabricated.
 
 The table covers shared/engine options that a frontend does not offer; host-only
 `— (not offered)` presentation rows are exempt and need no entry. Build-capability
-entries rely on the corrective `FE26` wording confirmation recorded in
-`docs/DESIGN-FRONTEND-CONFIG.md#§10` item 4.
+entries are authorised by the confirmed `FE26` wording (maintainer ruling
+2026-12-25, option A).
 
-Existing policy that is not an `FE26` exception: editor input hints map to the
-shared bypass policy (`HINT-engine-role`, `TSF19`) and keycap hints are
-layout-data presentation (`KP13`, `KP16`). Whether issue #498 intended a new
-user-configurable hint display is an open scope question in
-`docs/DESIGN-FRONTEND-CONFIG.md#§10` item 3, not a ruled exception in this table.
+Existing policy that is not an `FE26` exception: maintainer ruling 2026-12-25
+(option A) closed the scope question — editor input hints map to the shared
+bypass policy (`HINT-engine-role`, `TSF19`) and keycap hints are layout-data
+presentation (`KP13`, `KP16`); neither is a new user-configurable option. Any
+future hint-display preference would be a separate future feature/ruling, not an
+exception or open item here.

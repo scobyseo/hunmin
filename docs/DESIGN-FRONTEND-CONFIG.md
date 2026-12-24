@@ -1,7 +1,7 @@
 # DESIGN-FRONTEND-CONFIG — complete, dependency-aware frontend configuration (issue #498)
 
-Status: **design revision 3, 2026-12-25, issue #498 (second validation
-revisions applied).** This record designs the configuration surface required by
+Status: **design revision 4, 2026-12-25, issue #498 (maintainer rulings
+applied).** This record designs the configuration surface required by
 `docs/SPEC-FRONTEND.md#§FE26` (`FE26`, approved 2026-12-25; `FE17` remains the
 five-row minimum). No runtime code, frontend implementation, data, ABI or test
 is changed in this worktree.
@@ -72,7 +72,7 @@ shared-candidate amendment that sets TSF/Android surface scope.
   maintainer ruling are outside this task. Open policy items are listed in
   `§10` and are not silently resolved.
 
-### 1.3 Premises checked against the tree (2026-12-25, revision 3)
+### 1.3 Premises checked against the tree (2026-12-25, revision 4)
 
 The issue's premises hold in the main; reading the current tree found these
 specific facts to encode:
@@ -688,19 +688,19 @@ Additional cross-option rules encoded once:
   only), rows whose dependency cannot be evaluated show unavailable/unknown
   with the named limitation rather than acting as active.
 
-### 4.4 fcitx5 host presentation constraint (proposed exception)
+### 4.4 fcitx5 host presentation constraint (approved exception)
 
 fcitx5-configtool has no disabled widget state in its config protocol
 (`frontends/fcitx5/src/config.h`: `OptionBase` carries no enable flag; only
 compile-time `HiddenOption`/`ConditionalHidden` and description/tooltip). This
 is a measured host constraint, not a reason to drop dependency enforcement.
-**Proposed exception, pending maintainer ruling (`§10.1` item 1):** the row stays
-visible with its annotation `Description`/`ToolTip` naming the reason, and the
-adapter rejects/clamps the write in `setConfig`/`onChange`, rewriting the
-config to the engine's read-back. The write guard and read-back hold even if
-the exception is not granted; the open part is only whether visible-with-reason
-satisfies `FE26`'s disabled-or-hidden requirement for this toolkit. The
-exception is not entered in the `FE26` exception table until ruled.
+**Maintainer ruling 2026-12-25 (option A): approved as a documented
+host-toolkit exception (`docs/SPEC-FRONTEND.md` exception table).** The row
+stays visible with its annotation `Description`/`ToolTip` naming the reason,
+and the adapter rejects/clamps the write in `setConfig`/`onChange`, rewriting
+the config to the engine's read-back. The pre-write guard and read-back are
+part of the requirement, not optional; no separate fcitx5 settings executable
+is proposed or added.
 
 ---
 
@@ -894,23 +894,75 @@ preserved. Record an active env override in read-back so the UI does not show a
 masked stored value as active. `HUNMIN_TSF_CANDIDATE_LAT` and test overrides
 remain measurement/test seams; no user feature is env-only once the rows exist.
 
-**Read-only probe for the out-of-process WinUI exe (proposed, conditional on
-§10.1 item 2).** The WinUI exe currently loads layout JSON and writes the registry
-without linking the engine. To provide engine read-back and dependency state
-without duplicating logic, the proposed design builds one small native
-read-only TSF configuration probe library (shared config evaluator + TSF
-snapshot + read-only `libhunmin` calls) consumed by both the interim dialog and
-the WinUI exe. This **changes the ruled issue #71 constraint "no engine
-linking, no candidate logic"** and requires installer/publish staging
-(`frontends/tsf/installer/hunmin.iss`) and explicit probe load-failure handling
-(if the probe cannot load/answer, rows show unavailable/unknown with the named
-failure rather than guessing). The probe constructs no composition and performs
-no candidate scoring; it answers a fresh-layer next-activation read-back, not
-the live TIP host's state (`TSF14`, `§2.1`), and the surface must label that
-limitation rather than imply live apply. This item remains an open decision in
-`§10.1` item 2; if rejected, WinUI rows whose engine dependency cannot be answered
-must be shown as unknown/unavailable under a recorded exception rather than
-inventing a second rules engine in C#.
+**Registry as the TSF state channel (issue #71 constraint kept; maintainer
+ruling 2026-12-25, option B).** The WinUI settings exe does not link the
+engine and holds no candidate logic. The registry is the shared state channel
+in both directions; no native read-only probe library, installer staging or
+engine-link change is added.
+
+- **Stored preferences (user-editable).** `HKCU\Software\Hunmin\TSF` keeps
+the existing seven values (`HangulLayout`, `LatinLayout`, `HangulEngKeys`,
+`HanjaKey`, `CommitUnit`, `Autoswitch`, `SpecialMods`) and gains the new
+canonical rows (`CandidateShownMax`, `CandidateListMax`, `CandidateShowExact`,
+`CandidateMinMarginMilli`, `CandidateGuardDist0`, `CandidateGuardSuppressValid`,
+`CandidateEditRadius`, `SuggestionRecord` + one-shot reset values/actions as
+appropriate). Only the settings surfaces write preferences (the TIP does not
+write preference values except owner-normalising a refused/masked engine row as
+specified below); the TIP reads them with the unchanged `TSF12` order
+**environment override → registry → default**. A sibling `ConfigRevision`
+REG_DWORD (monotonic, bumped by the settings writer on every successful save;
+never bumped on failure) records the stored edit generation. Storage failure
+(`hunmin_tsf_config_save`/registry write false) shows `store_failed` and leaves
+`ConfigRevision` and preferences unchanged.
+- **Published effective/dependency state (TIP-owned, read-only to the UI).**
+The live TIP publishes its owner answers under a separate subtree
+`HKCU\Software\Hunmin\TSF\HostState\<pid>` — only the TIP writes it; the
+settings exe and interim dialog never write there. The schema is shared as
+plain constants (no engine link): `SchemaVersion` REG_DWORD = 1,
+`ProcessStartTime` REG_QWORD (Unix ms, guards PID reuse), `PublishedAtUnixMs`
+REG_QWORD (written last as the publish commit marker), `ConfigRevision`
+REG_DWORD (the applied preference generation), `DeliveryMode` REG_DWORD
+(native/interim), and for each canonical row `Effective.<id>` REG_SZ,
+`Status.<id>` REG_DWORD (closed enum: ready/unavailable/refused/clamped/masked/
+unknown), `Reason.<id>` REG_SZ (closed reason code, never localized prose),
+`Source.<id>` REG_DWORD (`registry`, `env`, `default`, `build-absent`, host
+capability). The TIP publishes after `Activate`, `ApplyConfigStore` /
+`hunmin_tsf_apply_config_store`, every layout/config rebuild and dependency
+state change (data status, delivery mode, env override, candidate readiness,
+record build), with `PublishedAtUnixMs`/revision written last; it removes or
+marks its subkey on `Deactivate`/process teardown. Publish failures are logged
+and leave the previous generation, which readers treat as stale rather than
+current.
+- **Freshness and staleness.** The settings exe enumerates `HostState\*`,
+accepts only entries with `SchemaVersion` = 1, a `ProcessStartTime` matching the
+live process for that PID (checked with the Win32 process query; absent/dead
+or PID reuse = stale), a complete generation (all expected row values present;
+partial read retried once, then stale) and `ConfigRevision` at least the stored
+revision while showing which revision was applied. A live publisher with an
+older `ConfigRevision` than the stored preference is **pending apply**, not
+stale: its effective values are shown as the live host's current state while
+the newer saved preference is shown as pending, never as active. Multiple live
+TSF host processes may publish different states (for example native vs interim
+delivery): the UI considers all live entries, uses the common effective/status
+only when all live hosts agree, and otherwise marks the row `unknown-host-state`
+with the per-host difference named rather than picking one host's value as
+active.
+- **Absent or stale state.** With no live publisher, stale schema/process/
+incomplete read, or no TSF host running, the settings exe shows stored
+preferences as **saved/unconfirmed**, not active; dependency-dependent rows are
+unavailable with the reason `no live host state`/`stale host state`. Static
+format/domain validation that needs no engine (types, ranges, keysym/binding
+grammar, layout id characters) still runs before save; no candidate/ranking/
+judgement logic is duplicated in the exe. A save while no host is live is
+labelled pending apply and becomes confirmed only when a live TIP publishes it.
+- **Timing after a modal save.** `ITfFnConfigure::Show` waits for the settings
+exe to exit and then calls `hunmin_tsf_apply_config_store`; therefore the
+current dialog cannot display the result of that post-exit apply. It labels a
+save as saved/pending until an existing published generation confirms it; on
+the next opening/refresh the TIP's published `Status`/`Effective`/`Reason` is
+shown (including `refused`/`masked` and the engine effective value), while the
+stored preference that was normalised is visible as such. The UI never turns a
+pending/refused stored value into an active state on its own.
 
 **Both surfaces (`TSF15`).** Bring the WinUI exe to parity with the interim
 dialog: automatic-switch row with engine/data-status label and exact
@@ -929,13 +981,16 @@ commit; under syllable commit the row is disabled, engine effective reads 0
 with `hunmin_buffered_preedit_autoswitch_reason`, and stored value is
 normalised to 0 so it cannot claim ON. Interim delivery caveat stays the
 condition wording already ruled (`docs/DESIGN-FRONTEND.md#§2.1`, issue #215),
-not misrepresented as a data prerequisite. Special `AUTOSWITCH` modifier
+not misrepresented as a data prerequisite; the TIP publishes `DeliveryMode`
+and the effective/support status so the UI names the condition without
+claiming the switch is honoured in interim delivery. Special `AUTOSWITCH` modifier
 requires word commit and data ready; special `VOICE` is unsupported on TSF and
 disabled with reason. Candidate display/guard rows require candidate data
 prepared for the active pair; TSF has no candidate-enable preference
 (`#482`) and must not add one. Suggestion record requires build capability;
 when built, runtime opt-in/reset is required and `HUNMIN_SUGGESTION_ENABLED`
-env override is reported by read-back. The person-owned user dictionary is
+env override is reported by read-back/published `Source`. The person-owned user
+dictionary is
 loaded read-only from `HUNMIN_USER_DICT`/`%APPDATA%\hunmin\user-words.txt`;
 under the ruled `#482` design its separate reset is manual removal/emptying of
 that documented file, with no in-app reset action or control (recorded `FE26`
@@ -946,9 +1001,13 @@ record build test) for every row's store round trip, default, reset, `TSF12`
 precedence with env override read-back, dependency states, engine read-back,
 syllable normalisation (store/readback cannot claim ON; candidate/judgement
 paths OFF), legacy `HUNMIN_TSF_CANDIDATE_DISPLAY_MAX` > 5 list-cap behavior,
-short-option/absence defaults, both-surface row parity. No in-app user-dictionary
-reset action is claimed or tested; existing read-only load tests remain. Live
-WinUI rendering and capture remain `[person]`/device-bound as today.
+short-option/absence defaults, both-surface row parity, and the registry state
+channel: TIP publish schema/generation/effective/status/reason/source, stale
+and PID-reuse rejection, missing/partial state, pending `ConfigRevision`, save
+failure, multiple-host disagreement, and that the settings exe never opens or
+links the engine (issue #71 constraint). No in-app user-dictionary reset action
+is claimed or tested; existing read-only load tests remain. Live WinUI rendering
+and capture remain `[person]`/device-bound as today.
 
 ### 6.2 fcitx5 — `HunminConfig`
 
@@ -985,10 +1044,13 @@ show unavailable with the build-capability reason (recorded in the `FE26`
 exception table), and only offer stored opt-in/reset in flag-ON builds. Add an
 explicit reset-defaults action row (one-shot option pattern) that resets all
 value rows to their store defaults through the evaluator; keep the
-suggestion-record reset as its own action. The fcitx5 configtool no-disabled-state
-exception remains proposed pending `§10.1` item 1; write guard/read-back holds
-either way. Person-owned user dictionary has no in-app reset action; its
-manual file removal path is documented per `#482` (recorded `FE26` exception).
+suggestion-record reset as its own action. The fcitx5 configtool
+no-disabled-state limitation is the approved host-toolkit exception
+(maintainer ruling 2026-12-25, option A; recorded in the `FE26` exception
+table): rows remain visible with reason, the pre-write guard/clamp and
+engine/host read-back apply, and no separate fcitx5 settings executable is
+proposed. Person-owned user dictionary has no in-app reset action; its manual
+file removal path is documented per `#482` (recorded `FE26` exception).
 
 **Tests.** Extend fcitx5 config/UI tiers (`engine-d1-fcitx5`, `engine-d2-ui`
 and their config cases) with dependency state, rejected/masked write
@@ -1119,8 +1181,9 @@ read-back leaving the previous effective value visible.
   reset, that is a separate feature decision.
 - Input hints/keycap hints: no new user option; editor-hint policy remains
   shared requirement (`HINT-engine-role`, `TSF19`); keycap hints are
-  layout-data presentation (`KP13`, `KP16`). Any future hint-display preference
-  is a separate feature decision (`§10.1` item 3).
+  layout-data presentation (`KP13`, `KP16`). Maintainer ruling 2026-12-25
+  (option A) closes the scope question: these stay non-options; any future
+  hint-display preference is a separate future feature/ruling.
 
 **Tests.** Extend JVM unit tests (`engine-android-e1` family: new
 row-model/dependency tests plus existing `AutoSwitchTest`, `CandidateSurfaceTest`,
@@ -1167,7 +1230,7 @@ are exposed now under `FE26` (`§3.4`, `§4.2`, `§6`) and are not deferred here
   `candidate_digit_select` key: ignore/retire under the generic unknown-key
   rule rather than letting it become a hidden active setting). Until #308
   lands, the descriptor table carries current engine names as unexposed /
-  probe entries and the existing env seams remain test/measurement seams.
+  placeholder entries and the existing env seams remain test/measurement seams.
 - **Tests required from the integrating change.** For every new #308 option:
   dependency-disabled states (candidate off/data absent/no key surface),
   set/persist/read-back/reset, refusal on conflict/reserved value, and the
@@ -1213,17 +1276,18 @@ are exposed now under `FE26` (`§3.4`, `§4.2`, `§6`) and are not deferred here
   read-only status symbol is append-only (`FE15`) and accepted in
   `libhunmin/tests/abi/symbols.txt`; no symbol is added if existing status is
   sufficient. Packaging additions are the shared common config object linked
-  into existing targets, the conditional TSF probe helper (`§10.1` item 2) with its
-  installer staging and failure handling, and no new data files or
-  network/update path.
+  into existing targets; no TSF probe library, installer staging, new data
+  files or network/update path is added (issue #71 constraint kept; TSF state
+  travels through the registry `HostState` subtree).
 - **Exception home.** Ruled exceptions live in
   `docs/SPEC-FRONTEND.md` §"Frontend configuration exceptions (FE26)" or a
-  frontend's own SPEC (`SPEC-TSF.md`, `SPEC-ANDROID-KEYPAD.md`). Proposed
-  exceptions awaiting ruling (fcitx5 configtool disabled state `§10.1` item 1; any
-  further wording expansion `§10.1` item 4) stay open in `§10` and are not entered in
-  the exception table until ruled. fcitx5's missing language-key list row is
-  recorded there under `FE13`; fcitx5 configtool limitation is pending its own
-  ruling.
+  frontend's own SPEC (`SPEC-TSF.md`, `SPEC-ANDROID-KEYPAD.md`). All four
+  2026-12-25 maintainer decisions are resolved (`§10.1`), so no proposed
+  exception is awaiting ruling; fcitx5 configtool host-toolkit exception is
+  entered in the table, issue #71 is kept (no probe), input hints remain
+  non-option policy, and the expanded `FE26` wording is confirmed
+  authoritative. Build-capability entries are recorded with their frontend
+  build gates; no open item masquerades as ruled.
 - **Current build capabilities are exceptions, not inert rows.** All four
   frontends have an `HUNMIN_SUGGESTION_RECORD` build capability (fcitx5/IBus/
   TSF CMake options; Android Gradle property `hunminSuggestionRecord` or env
@@ -1328,7 +1392,7 @@ Reuse existing test homes and commands:
 
 | Frontend | Existing test ids / seams | Add |
 |---|---|---|
-| TSF | tier-F1 `tsf-test`, `tsf-config-test`, flagged `HUNMIN_SUGGESTION_RECORD=ON` standalone run | both-surface rows, `TSF12` precedence/env readback, candidate display rows and legacy `DISPLAY_MAX` > 5 list-cap fallback, `HanjaKey` default `v1:25:0` capture/read-back/reset, suggestion opt-in/reset with `HUNMIN_SUGGESTION_ENABLED` masking, syllable normalisation, probe read-back, resets (no in-app user-dict action) |
+| TSF | tier-F1 `tsf-test`, `tsf-config-test`, flagged `HUNMIN_SUGGESTION_RECORD=ON` standalone run | both-surface rows, `TSF12` precedence/env readback, candidate display rows and legacy `DISPLAY_MAX` > 5 list-cap fallback, `HanjaKey` default `v1:25:0` capture/read-back/reset, suggestion opt-in/reset with `HUNMIN_SUGGESTION_ENABLED` masking, syllable normalisation, registry `HostState` publish/read schema, stale/PID-reuse/missing/partial/pending-config-revision/multi-host states, no-engine-link invariant, resets (no in-app user-dict action) |
 | fcitx5 | `engine-d1-fcitx5`, `engine-d2-ui`, config cases in `testhunminui.cpp` | config write guard/read-back/mask, store failure (save fail), resets, `HanjaKey` default `Hangul_Hanja` validation/read-back/hook behavior, candidate display rows through `candidate-frontend`, legacy `CandidateMax`=8 fallback, env override reporting, `VOICE` unavailable, default vs flag-ON suggestion rows |
 | IBus | `engine-d1-ibus-settings`, `engine-d1-ibus-settings-persist`, `engine-d2-ibus-settings-ui` (memory/keyfile split per `IBC-5`) | all-row deps, syllable masking, store failure, resets including managed-trigger exact lists, `hanja-keys` default `Hangul_Hanja`/`Control_R` capture/read-back/reset, candidate display rows through `candidate-frontend`, legacy `candidate-max`=8 fallback, default vs flag-ON suggestion rows, env overrides |
 | Android | JVM `engine-android-e1` unit tests; `bash tools/android-unit.sh` (needs SDK/JDK and absolute `HUNMIN_BUILD_DIR` on this host) | shared row model/deps/reset/offline local context vs unknown-live, both Activity parity, candidate display rows and absent `candidate_max` fallback, keypad hardware-hidden note, VOICE recognizer vs permission-prompt, store failure via `commit()`/read-back, default vs flag-ON suggestion rows |
@@ -1355,63 +1419,52 @@ host-appropriate Android/Windows/Linux tiers listed in `AGENTS.md`).
 
 ---
 
-## 10. Open design decisions and resolved implementation choices
+## 10. Resolved maintainer rulings and implementation choices
 
-### 10.1 Maintainer decisions still open
+### 10.1 Maintainer rulings (2026-12-25, all resolved)
 
-1. **fcitx5 configtool disabled-row exception (policy/UX).** fcitx5's config
-   protocol has no disabled widget state (`OptionBase` carries no enable flag;
-   description/tooltip only). Should `FE26` permit visible-with-reason plus a
-   write guard/clamp for fcitx5, recorded in the exception table?
-   *Recommendation:* approve this as a documented host-toolkit exception; the
-   write guard/read-back already enforces dependency correctness, and a
-   separate settings window is a new surface decision not needed for `FE26`.
-   Evidence that would change it: a supported fcitx5 config annotation renders
-   disabled rows, or the maintainer requires a separate fcitx5 settings exe.
-   Until ruled, the write guard/read-back is designed but the exception is not
-   entered in the table.
-2. **TSF WinUI read-only native probe (changes issue #71).** Approve a small
-   native read-only TSF configuration probe library linked with
-   `frontends/common/config` + read-only `libhunmin` facts, consumed by both
-   interim dialog and WinUI exe, with installer/publish staging and load-failure
-   handling, even though issue #71 ruled "no engine linking, no candidate
-   logic"? *Recommendation:* approve the probe; it is the only way to give the
-   out-of-process WinUI surface engine read-back under `FE11`/`TSF14`, and it
-   performs no candidate logic. Its read-back is a fresh-layer
-   next-activation answer, not the live TIP host's state; label that clearly.
-   Evidence that would change it: an engine-free read-only state channel for
-   the settings exe, or a ruling narrowing `FE26` for TSF data-dependent rows.
-   Until ruled, `§6.1` alternative marks unknown/unavailable with an exception.
-3. **Meaning of "input hints" in issue #498's inventory.** Existing policy is
-   ruled: editor input hints (`InputScope`/`inputType` bypass) are mandatory
-   shared policy, not a user option (`HINT-engine-role`, `TSF19`), and keycap
-   corner hints/sublabels are layout-data presentation (`KP13`, `KP16`); the
-   `FE26` exception table records them as existing policy, not a ruled
-   exception. The open scope question is only whether issue #498 intended a
-   new user-configurable hint display/behavior; no such option is added here.
-   *Recommendation:* keep them non-options; if a hint-display preference is
-   wanted, open a separate feature requirement/ruling.
-4. **Confirm the corrective `FE26` wording expansion.** The revised `FE26`
-   scopes source-of-truth/rejection by owner (engine-owned vs host/shared-owned),
-   permits documented host-toolkit/build-capability/unsupported-feature
-   exceptions with a named exception home, and states the #308 deferral for
-   candidate selection-key options only. This is a wording expansion drafted
-   to fix the validation's contract mismatch; please confirm it as the
-   authoritative requirement wording. *Recommendation:* approve as written
-   (the exception table records ruled and build-capability exceptions; its
-   build-capability entries rely on this confirmation, while fcitx5 configtool
-   and probe exceptions remain open above). If rejected, the previous narrow
-   wording returns and fcitx5 configtool/TSF probe/unsupported rows require
-   their own individual rulings before implementation.
+No open maintainer decision remains from the #498 design. The four previously
+open items were ruled as follows:
+
+1. **fcitx5 configtool disabled-row exception — A (approve exception).** The
+   host-toolkit limitation is accepted: rows may remain visible with the reason,
+   plus the pre-write guard/clamp and engine/host read-back. The exception is
+   entered in the `FE26` exception table with its reason; `§4.4`, `§6.2`, `§8`
+   and the test plan treat it as approved. No separate fcitx5 settings
+   executable is proposed.
+2. **TSF WinUI state channel — B (no native probe; keep issue #71).** Do not add
+   the native read-only probe library, installer staging or engine link to the
+   settings exe; issue #71's constraint that the settings exe does not link the
+   engine and holds no candidate logic is kept. The TIP publishes
+   effective/read-back/dependency state through the registry `HostState`
+   channel specified in `§6.1`; the earlier engine-linking probe plan and its
+   "unknown/unavailable fallback" alternative are removed. `§6.1`, `§8`, `§9`
+   and `§10.2` use the registry channel as the selected design.
+3. **Input hints — A.** Editor input hints (`InputScope`/`inputType` bypass)
+   remain existing mandatory shared policy (`HINT-engine-role`, `TSF19`), and
+   keycap hints/sublabels remain layout-data presentation (`KP13`, `KP16`);
+   neither is a new user-configurable option. The scope question in the prior
+   design is closed; any future hint-display preference would be a separate
+   future feature/ruling.
+4. **Corrective `FE26` wording — A (confirmed authoritative).** The revised
+   `FE26` text is authoritative: owner-scoped source-of-truth/rejection wording
+   (engine-owned versus host/shared-owned), documented host-toolkit/
+   build-capability/unsupported-feature exceptions, the named exception home,
+   and the issue #308 candidate-selection-key deferral pointer. Build-capability
+   entries in the exception table now rely on this confirmed wording; no open
+   item is recorded as ruled.
 
 ### 10.2 Resolved implementation choices (no policy ruling needed)
 
-- **Engine candidate-data status query.** `hunmin_ctx_candidate_prepare`
-  returns a boolean and does not name missing/broken/unsupported surface-layout.
-  An append-only read-only status query with a closed enum is the recommended
-  implementation within `FE11`/`FE15`; any new exported symbol is a deliberate
-  ABI acceptance updating `libhunmin/tests/abi/symbols.txt`. Exact symbol name
-  is left to implementation.
+- **Engine candidate-data status query and read-back seam.**
+  `hunmin_ctx_candidate_prepare` returns a boolean and does not name
+  missing/broken/unsupported surface-layout. A read-only status/read-back query
+  with a closed enum (working name `hunmin_ctx_candidate_data_status`; exact
+  symbol name/final enum encoding pending implementation coordination) is the
+  recommended implementation within `FE11`/`FE15`; any new exported symbol is a
+  deliberate append-only ABI acceptance updating
+  `libhunmin/tests/abi/symbols.txt`. No frontend may compute a second readiness
+  rule in place of this engine/owner answer.
 - **Unsupported special-function rows.** Disabled-with-reason on surfaces that
   already carry the row (TSF interim and WinUI for parity, fcitx5, IBus);
   omit only where the host never had the feature and the exception is recorded.
@@ -1432,6 +1485,10 @@ host-appropriate Android/Windows/Linux tiers listed in `AGENTS.md`).
   `HanjaKey` default `Hangul_Hanja` and IBus `hanja-keys` default
   `Hangul_Hanja` plus physical-key spelling `Control_R`. F9 remains only a test
   scaffold; no fixed-key exception is recorded.
+- **TSF registry state channel.** The `HostState\<pid>` schema, publish timing,
+  freshness/staleness checks, pending-`ConfigRevision` handling, multi-host
+  disagreement handling and absent/stale UI states are specified in `§6.1`;
+  the settings exe remains registry-reading only and never links the engine.
 - **Build capability treatment for suggestion record.** All four frontends have
   the build capability (fcitx5/IBus/TSF CMake option; Android Gradle property
   or env). Default builds must not show active-looking inert rows: TSF/Android
@@ -1454,8 +1511,24 @@ host-appropriate Android/Windows/Linux tiers listed in `AGENTS.md`).
   reset path and `FE26` requires every user-facing option/action to be
   settable/resettable. Add stored runtime opt-in + reset on both TSF surfaces
   when built with `HUNMIN_SUGGESTION_RECORD=ON`; fix the false build-only
-  premise and report `HUNMIN_SUGGESTION_ENABLED` env masking in read-back.
-  Build-absent capability is a recorded exception.
+  premise and report `HUNMIN_SUGGESTION_ENABLED` env masking in published
+  read-back. Build-absent capability is a recorded exception.
 - **IBus trigger reset.** `managed-triggers` restores entries no longer owned
   by `switch-keys`; a default reset still owns `Hangul`/`Alt_R`, so those
   entries remain removed. Test exact resulting lists.
+
+### 10.3 Coordination notes (not decided here)
+
+- **Issue #308 candidate selection options.** The selection-key option set,
+  defaults (including F1/F2 default/F2/removal of `candidate_digit_select`), and
+  selection precedence remain #308's separate maintainer decisions; this design
+  only reserves the integration contract (`§7`) and records the selection-key
+  row as a requirement deferral in `FE26`. It does not decide those defaults
+  and does not fabricate descriptors until #308 defines them.
+- **Candidate data status/read-back seam.** The exact append-only symbol and
+  enum encoding for the pending `hunmin_ctx_candidate_data_status`/read-back
+  query (or equivalent owner status answer) remain an implementation/ABI
+  coordination item with the engine and shared-config owners. The design
+  requirement is fixed: one closed status/reason answer from the owner, no
+  frontend-side readiness recomputation, and deliberate `FE15` symbol-list
+  acceptance if a new symbol is added.
