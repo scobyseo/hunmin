@@ -1328,6 +1328,15 @@ static void guardFcitxConfig(hunmin_ctx *ctx, HunminConfig &cfg,
                 (void)hunmin_config_evaluate(optId, &snap, 0, stored.c_str(), &r);
                 setGuard(opt, "Rejected invalid layout: " +
                          reasonText(r.status, r.reason, r.detail), help);
+                /* Rebuild the snapshot from the restored layout so later
+                 * candidate/status rows in this same guard call use the
+                 * effective pair rather than the rejected write. */
+                {
+                    const char *ahNow = active_layout.empty()
+                        ? cfg.hangulLayout->c_str() : active_layout.c_str();
+                    snap = configSnapshot(ctx, cfg, ahNow,
+                                          cfg.latinLayout->c_str(), nullptr);
+                }
             } else if (hunmin_config_evaluate(optId, &snap, 0, stored.c_str(), &r) &&
                        r.status == HUNMIN_CFG_STATUS_MASKED) {
                 setGuard(opt, std::string("Environment override active; effective=") +
