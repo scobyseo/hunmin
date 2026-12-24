@@ -551,10 +551,10 @@ valid to current readers: the reader accepts the legacy option set as a distinct
 defined shape, validates its values and reports them without reinterpretation as
 a current binding; mixing legacy and current option sets in one object fails
 closed. Old readers encountering the current option set fail closed rather than
-misreading it. The two option sets are validated by the Python schema/reader/proposal tools and
-the live-stack run-meta producer; ring records carry no option fields, and
-C/Kotlin ring writers do not write option metadata (the C/shared codec only parses
-frontend configuration). Current/legacy shape detection, the canonical
+misreading it. Run metadata is produced by the live-stack run-meta producer and validated by
+the Python schema/reader/proposal tools; ring records carry no option fields and
+C/Kotlin ring writers do not write option metadata (the C/shared codec only
+parses frontend configuration). Current/legacy shape detection, the canonical
 `candidate_select_keys` grammar and length cap, and partial `--run-meta` merge
 behavior are defined in `docs/DESIGN-CANDIDATE-MODEL.md` §2.7; the shared schema
 fixture and selfcheck cover both sets, mixing, and legacy `candidate_digit_select`

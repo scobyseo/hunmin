@@ -3178,11 +3178,14 @@ closed on the current set (unknown `candidate_select_keys`/missing
 `check_run_config`/`check_meta`/evidence validation share one shape validator;
 partial `--run-meta` input preserves existing merging by shape (recommended
 policy, open decision in §2.7). Ring record v1/v2 slots do not contain options,
-no C/Kotlin option writer exists, and the ring schema is unchanged. Option
-metadata is written/validated by the Python schema/reader/proposal tools and the
-`tools/linux-candidate-live.py` run-meta producer (mapping updated to current
-`candidate_select_keys`; legacy cursor experiments emit the legacy set); the
-C/shared codec parses frontend configuration only. Proposals handle both shapes,
+no C/Kotlin option writer exists, and the ring schema is unchanged. Run metadata
+is produced by the live-stack run-meta producer (`tools/linux-candidate-live.py`;
+mapping updated to current `candidate_select_keys`, legacy cursor experiments
+emit the legacy set) and validated by the Python schema/reader/proposal tools;
+the C/shared codec parses frontend configuration only. Fixture representation is
+pinned: `default_run_config()` current shape has `candidate_select_keys: null`,
+while a producer-provided defaults path writes `"F1,F2,,,,,,"`; partial run-meta
+omitting the key keeps `null`. Proposals handle both shapes,
 and the shared schema fixture/selfcheck covers current, legacy (including
 `candidate_digit_select` validation in every path), partial shapes and
 mixed-rejection cases. Requirement: `docs/SPEC-FRONTEND.md` §FE25.

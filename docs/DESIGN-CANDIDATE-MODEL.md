@@ -251,7 +251,7 @@ without a key index or error model for the current surface yields an empty list.
 Implements the 2026-12-25 FE24 amendment (`docs/SPEC-FRONTEND.md` §FE24) and
 FE25 option-vocabulary amendment (`docs/SPEC-FRONTEND.md` §FE25), and integrates
 with the dependency-aware configuration requirement FE26 (`docs/SPEC-FRONTEND.md`
-on `task/498-frontend-config`, commit `c896d7c`, not yet on master; issue #498).
+on `task/498-frontend-config`, branch tip `a3d2f40`, not yet on master; issue #498).
 Requirement text lives only in the SPECs. This section defines the engine
 vocabulary, canonical key representation, classifier/target contract, frontend
 configuration and persistence, FE25 option shapes, open decisions and test plan.
@@ -338,10 +338,12 @@ layout (`id` is the named key, `base` is `0` by adapter construction, `shift` an
 **Canonical key representation for printable bindings across physical
 frontends.** Selection matching uses one canonical `(base, shift)` pair, the
 same representation the layout schema already uses: `base` is the **unshifted
-US-QWERTY base keycap** (lowercase letters `a-z`, digits `0-9`, and US
-punctuation `` ` - = [ ] \ ; ' , . / ``; uppercase letters, Space pending
-decision 1, and non-US/non-ASCII characters are not part of the printable
-binding grammar) and `shift` is 0/1. Frontends must normalise platform printable
+US-QWERTY base keycap** over lowercase letters `a-z`, digits `0-9`, US
+punctuation `` ` - = [ ] \ ; ' , . / ``, and Space `0x20`; uppercase letters
+and non-US/non-ASCII characters are outside the printable binding grammar.
+Whether explicit digit and Space bindings are accepted is pending decision 1
+(they remain inside the printable keycap set, not excluded by the grammar
+definition); `shift` is 0/1. Frontends must normalise platform printable
 keys to this canonical pair once, in one shared helper in `frontends/common`
 (FE11), rather than comparing shifted symbols in each adapter:
 
@@ -474,6 +476,11 @@ presentation. No private per-frontend dependency model is added by #308. For
 and reset restore `F1,F2,,,,,,`; row dependency rules: candidate presentation
 data ready on that frontend (see read-back seam), rank `r < candidate_shown_max`,
 and conflict warnings/rejections for Hanja trigger or language-key collisions.
+**Coordinated implementation item with #498/FE26:** reconcile the #498
+descriptor table (branch tip `a3d2f40`) so `candidate_select_keys` maps to the
+engine options `candidate_select_key_0..7`/`candidate_select_shift_0..7` and
+records legacy cursor handling, rather than defining a duplicate option or a
+private frontend parser.
 
 **Read-back/status seam.** Selection binding values and `candidate_shown_max`/
 `candidate_show_exact` are read back via `hunmin_buffered_preedit_get_option`.
@@ -482,9 +489,11 @@ Candidate-data availability has **no presence/status query in `hunmin.h` today**
 autoswitch gate requiring `modes/en-US.json` plus recognition data, while the
 Hangul candidate model can serve with only candidate core data, and it does not
 take `surface`/`layout`). The recommended append-only addition (accepted into
-`libhunmin/tests/abi/symbols.txt` at implementation under FE15) is
+`libhunmin/tests/abi/symbols.txt` at implementation under FE15) is the
+**proposed** symbol
 `int hunmin_ctx_candidate_data_status(const hunmin_ctx *ctx, const char *surface,
-const char *layout)` returning a closed enum (ready; core missing/broken; pair
+const char *layout)` (same proposed name to be recorded identically in #308 and
+#498/FE26 descriptors) returning a closed enum (ready; core missing/broken; pair
 index/error missing/broken; error for NULL/bad args), checked with the same
 bounded header/shape probes as `hunmin_ctx_candidate_prepare` and cached per ctx.
 Until that query exists, FE26 dependency rows may only read cached frontend
@@ -508,19 +517,26 @@ the measured adapter delta and keeps shared parsing/config outside adapters.
 (LOC is advisory only under FE11 amended 2026-12-24.)
 
 **FE25 option vocabulary, shapes and producer.** Suggestion ring records v1/v2
-have no option fields; no C or Kotlin run-meta/option writer exists. Option
-metadata is written/validated only by the Python schema/reader/proposal tools
-(`tools/suggestion_schema.py`, `tools/suggestion-record.py`) and the live
-run-meta producer `tools/linux-candidate-live.py`; the C/shared codec parses
-frontend configuration only. Exact option sets:
+have no option fields; no C or Kotlin run-meta/option writer exists. Run metadata
+is produced by the live-stack run-meta producer (`tools/linux-candidate-live.py`)
+and validated by the Python schema/reader/proposal tools
+(`tools/suggestion_schema.py`, `tools/suggestion-record.py`); the C/shared codec
+parses frontend configuration only. Exact option sets:
 
 - **Current five-key set:** `candidate_shown_max`, `candidate_show_exact`,
   `candidate_min_margin_milli`, `candidate_select_keys`, `option_source`.
   `candidate_select_keys` uses the 103-char canonical grammar above and an
   explicit validator (it cannot use `_no_path_string`, whose character class
-  forbids commas). `default_run_config()` returns this current shape with
-  `candidate_select_keys: null` (or the codec default string when a run records
-  defaults via run_meta) and `option_source: "default"`.
+  forbids commas). Exact expected representations so fixtures assert one output:
+  `default_run_config()` returns the current shape with
+  `candidate_select_keys: null` (all five option values null except
+  `option_source: "default"`, `provided: false`); a producer-provided
+  defaults path / explicit run metadata recording effective engine defaults
+  writes the canonical codec string `candidate_select_keys: "F1,F2,,,,,,"`
+  (with `candidate_shown_max: 2`, `candidate_show_exact: 0`,
+  `candidate_min_margin_milli: 0`, `option_source: "default"`). A partial
+  run-meta object omitting `candidate_select_keys` keeps `null` in the
+  normalized current shape; it is not silently replaced by the codec string.
 - **Legacy six-key set:** `candidate_shown_max`, `candidate_show_exact`,
   `candidate_min_margin_milli`, `candidate_select_key`,
   `candidate_digit_select`, `option_source`. Current readers/validators accept
@@ -1629,10 +1645,24 @@ the revised §2.7 as follows.
 | 3. Printable binding portability | One canonical `(base, shift)` unshifted US keycap representation, grammar and US shifted-punctuation normalization table in `frontends/common`; TSF/fcitx5/IBus adapted/normalized; cross-frontend vectors added. |
 | 4. FE25 option precision | Explicit `candidate_select_keys` validator (not `_no_path_string`), exact 103-char/104-byte cap from 8×12+7, partial `--run-meta` policy defined (recommended preserve merge, open decision 4), exact current 5-key vs legacy 6-key sets, shared `default_run_config`/`normalize_run_meta`/`check_run_config`/`check_meta`/evidence validator; existing inconsistencies named. |
 | 5. FE25 producer/claims | Requirement/design corrected: ring writers C/Kotlin do not write options; Python schema/reader/proposal tools and `tools/linux-candidate-live.py` produce/validate run meta; live mapping updated to `candidate_select_keys` and legacy cursor mapping defined. |
-| 6. #498/FE26 integration | §2.7 cites FE26 (parallel branch `task/498-frontend-config` commit `c896d7c`, not yet master), splits #308 engine/codec/classification/persistence from #498/FE26 dependency/row framework, and specifies the missing candidate-data status seam (`hunmin_ctx_candidate_data_status` proposed append-only; cached prepare state until then) instead of claiming a nonexistent API or using autoswitch status. |
+| 6. #498/FE26 integration | §2.7 cites FE26 (parallel branch `task/498-frontend-config` branch tip `a3d2f40`, not yet master), splits #308 engine/codec/classification/persistence from #498/FE26 dependency/row framework, and specifies the missing candidate-data status seam (`hunmin_ctx_candidate_data_status` proposed append-only; cached prepare state until then) instead of claiming a nonexistent API or using autoswitch status. |
 | 7. Unavailable display states | Frontend contract requires `candidates_open=0` plus hidden/cleared/suspended view whenever hidden/filtered/disabled/secure; explicit cases and F1/F2-unclaimed tests for CandidateEnabled=false, secure, TSF interim/non-replaceable filtering, hidden exact/zero shown; engine rank/list checks restated. |
 | 8. TSF config capacity | Dedicated `candidateSelectKeys` field, cap 128 buffer/104 max canonical bytes, dedicated loader (`loadSpecialMods`-style) with env > registry > default precedence, empty/invalid/reset semantics, save validation and max-length round-trip tests; never `loadSlot`'s 64-byte buffer. |
 | 9. Android binding seam/tests | All Android layers (touch and hardware) zero all eight rank bindings, not only `applyCandidateTrialOptions`; internal digit field/calls removed; existing Android/C/Kotlin/TSF tests to update named explicitly. |
 | 10. Requirement/document consistency | SPEC-ANDROID-KEYPAD §KP27 and REQ-MAP KP27 updated; stale async/TSF/Linux passages fixed; old-frontend release claim corrected (loses digit trial, F-key pass-through unchanged); current FE11 advisory baseline 968/998 recorded with codec/config placed in common. |
 | 11. Test-plan additions | §2.7 test plan adds cross-frontend translation parity, TSF F-key base=0 and legacy non-match, partial run-meta/legacy validation, live producer output, TSF max-length config round-trip, unavailable/secure/disabled/filtered states, Hangul-layer selection under autoswitch OFF, and existing digit/select-key test updates. |
 | Non-blocking notes | Unified shift predicate; explicit codec grammar/U+ cap/Space/digit open decision; all selection option setter paths non-invalidating; TSF/common legacy cursor row semantics; internal digit removal; TSF/fcitx5 UI choices recorded; precedence wording unified in §2.7 (combined order language -> Hanja -> selection -> nav -> chord/host -> feed). |
+
+**Re-validation follow-up (2026-12-26):** wording contradictions around the
+still-open explicit digit/Space decision were qualified in the companion design
+docs (default/removed-option claims only), Space stays inside the printable
+grammar pending decision 1 (non-US/non-ASCII excluded), the #498/FE26 reference
+is updated to branch tip `a3d2f40` with the descriptor-table reconciliation
+recorded as a coordinated implementation item, FE25 wording now says run-meta is
+produced by the live-stack producer and validated by the Python
+schema/reader/proposal tools, the proposed status symbol
+`hunmin_ctx_candidate_data_status` is named consistently as proposed, and the
+exact `default_run_config()` (`candidate_select_keys: null`) vs
+producer-provided defaults (`"F1,F2,,,,,,"`) representations are pinned for
+fixtures. The four open maintainer decisions in §2.7 remain open with their
+recommendations.

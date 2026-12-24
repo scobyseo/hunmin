@@ -189,7 +189,9 @@ Classifier precedence (FE2, engine-owned; see `docs/DESIGN-CANDIDATE-MODEL.md` �
 - **`HUNMIN_KEY_CANDIDATE_SELECT`:** handler resolves the engine target (§2.7): a displayed rank binding
   chooses that shown rank/engine index, and the legacy cursor binding (if explicitly configured) chooses the
   highlighted index (default 0). Defaults are F1 for displayed rank 0 and F2 for rank 1, other ranks unbound;
-  `candidate_digit_select` is removed and digits are never claimed. On success deliver `out.commit`, settle
+  `candidate_digit_select` is removed and no digit is claimed by default or through that removed
+  option; explicit digit/Space binding acceptance is open decision 1 in
+  `docs/DESIGN-CANDIDATE-MODEL.md` §2.7. On success deliver `out.commit`, settle
   `kept`, clear view; on `candidate_choose` returning 0 (stale) close/dismiss without committing and re-run
   the classifier for the same event with updated `candidates_open` (never bypass the classifier).
 - **`HUNMIN_KEY_CANDIDATE` on FE24:** Enter chooses highlighted; Escape closes/dismisses keeping typed
@@ -198,7 +200,8 @@ Classifier precedence (FE2, engine-owned; see `docs/DESIGN-CANDIDATE-MODEL.md` �
   Never auto-apply.
 - **Other keys:** language key with FE24 open settles `mode-switched` and closes before switching;
   chord/unmapped/boundary closes/settles before boundary flush; feed closes/settles with the exact order
-  in §4.2. Space remains the ordinary boundary; digits keep their normal layout/literal/boundary meaning.
+  in §4.2. Space remains the ordinary boundary and digits keep their normal layout/literal/boundary
+  meaning unless the maintainer's pending explicit digit/Space binding ruling (§2.7) changes it.
 - **Provisional options per layer:** `candidate_surface=0` (physical), `candidate_max=1`,
   `candidate_min_margin_milli=0`, `candidate_guard_dist0=1`, `candidate_guard_suppress_valid=0`,
   `candidate_edit_radius=1`, selection bindings per §2.7 (default F1/F2 for displayed ranks 0/1, other
