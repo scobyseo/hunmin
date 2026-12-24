@@ -448,12 +448,41 @@ int hunmin_ibus_store_apply(hunmin_ibus_settings *s, struct hunmin_state *state)
 
     hunmin_state_set_autoswitch(state, g_settings_get_boolean(s->gs, "autoswitch") ? 1 : 0);
 
-    char *auto_mod = g_settings_get_string(s->gs, "auto-switch-mod");
-    char *voice_mod = g_settings_get_string(s->gs, "voice-mod");
-    hunmin_state_set_special_mods(state, hunmin_special_mods_from_name(auto_mod),
-                                  hunmin_special_mods_from_name(voice_mod));
-    g_free(auto_mod);
-    g_free(voice_mod);
+    /* Shared snapshot for special modifiers and all candidate rows. */
+    char *select_keys = g_settings_get_string(s->gs, "candidate-select-keys");
+    hunmin_cfg_snapshot snap;
+    store_fill_snapshot(s->gs, state, select_keys && *select_keys ? select_keys
+                                                                  : HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT,
+                        &snap);
+    hunmin_cfg_result r;
+
+    /* #498/FE26 MUST-FIX 1: special modifier rows go through the shared
+     * evaluator too (VOICE unsupported on IBus; AUTOSWITCH unavailable under
+     * syllable commit/data missing). Unavailable/invalid stored preferences
+     * are preserved in GSettings but never applied as an active chord; only
+     * accepted values reach the engine. */
+    {
+        char *auto_mod = g_settings_get_string(s->gs, "auto-switch-mod");
+        char *voice_mod = g_settings_get_string(s->gs, "voice-mod");
+        unsigned auto_bits = 0, voice_bits = 0;
+        if (hunmin_config_evaluate(HUNMIN_CFG_OPT_SPECIAL_AUTOSWITCH_MOD, &snap, 0,
+                                   auto_mod ? auto_mod : "", &r) &&
+            (r.status == HUNMIN_CFG_STATUS_OK || r.status == HUNMIN_CFG_STATUS_CLAMPED)) {
+            auto_bits = hunmin_special_mods_from_name(auto_mod);
+        } else if (r.status == HUNMIN_CFG_STATUS_INVALID || r.status == HUNMIN_CFG_STATUS_REFUSED) {
+            hunmin_ibus_store_record_rejection(s, auto_mod ? auto_mod : "");
+        }
+        if (hunmin_config_evaluate(HUNMIN_CFG_OPT_SPECIAL_VOICE_MOD, &snap, 0,
+                                   voice_mod ? voice_mod : "", &r) &&
+            (r.status == HUNMIN_CFG_STATUS_OK || r.status == HUNMIN_CFG_STATUS_CLAMPED)) {
+            voice_bits = hunmin_special_mods_from_name(voice_mod);
+        } else if (r.status == HUNMIN_CFG_STATUS_INVALID || r.status == HUNMIN_CFG_STATUS_REFUSED) {
+            hunmin_ibus_store_record_rejection(s, voice_mod ? voice_mod : "");
+        }
+        hunmin_state_set_special_mods(state, auto_bits, voice_bits);
+        g_free(auto_mod);
+        g_free(voice_mod);
+    }
 
     /* FE24/FE25 candidate rows through the shared evaluator + full canonical
      * option set once (#498/FE26 §5.4); no hard-coded overwrite. Stored
@@ -461,22 +490,17 @@ int hunmin_ibus_store_apply(hunmin_ibus_settings *s, struct hunmin_state *state)
      * domain/grammar falls back/clamps and is reported. */
     hunmin_candidate_options cand;
     hunmin_candidate_options_defaults(&cand);
-    char *select_keys = g_settings_get_string(s->gs, "candidate-select-keys");
-    hunmin_cfg_snapshot snap;
-    store_fill_snapshot(s->gs, state, select_keys && *select_keys ? select_keys
-                                                                  : HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT,
-                        &snap);
-    hunmin_cfg_result r;
-    /* candidate-enabled: host capability is independent of this preference. */
+    /* candidate-enabled: host capability is independent of this preference.
+     * Unavailable/unknown data preserves the stored preference; an owner
+     * refusal still leaves the stored value untouched. */
     {
         int want = g_settings_get_boolean(s->gs, "candidate-enabled") ? 1 : 0;
-        if (hunmin_config_evaluate(HUNMIN_CFG_OPT_CANDIDATE_ENABLED, &snap, want, "", &r) &&
-            (r.status == HUNMIN_CFG_STATUS_OK || r.status == HUNMIN_CFG_STATUS_CLAMPED))
+        const int ev = hunmin_config_evaluate(HUNMIN_CFG_OPT_CANDIDATE_ENABLED, &snap,
+                                              want, "", &r);
+        if (ev && (r.status == HUNMIN_CFG_STATUS_OK || r.status == HUNMIN_CFG_STATUS_CLAMPED))
             cand.enabled = want;
-        else {
-            cand.enabled = want; /* preserve stored preference; row is unavailable */
-            s->rejected_count += 0;
-        }
+        else
+            cand.enabled = want; /* preserved stored preference; dependency row unavailable */
     }
     /* candidate-max = canonical candidate_shown_max (1..8). */
     {
@@ -488,8 +512,12 @@ int hunmin_ibus_store_apply(hunmin_ibus_settings *s, struct hunmin_state *state)
             hunmin_ibus_store_record_rejection(s, msg);
             g_settings_set_int(s->gs, "candidate-max", clamped);
         }
-        cand.shown_max = clamped;
-        (void)hunmin_config_evaluate(HUNMIN_CFG_OPT_CANDIDATE_SHOWN_MAX, &snap, clamped, "", &r);
+        const int ev = hunmin_config_evaluate(HUNMIN_CFG_OPT_CANDIDATE_SHOWN_MAX, &snap,
+                                              clamped, "", &r);
+        if (ev && (r.status == HUNMIN_CFG_STATUS_OK || r.status == HUNMIN_CFG_STATUS_CLAMPED))
+            cand.shown_max = clamped;
+        else
+            cand.shown_max = clamped; /* preserved stored preference */
     }
     /* candidate-list-max: 0 absent sentinel, explicit 1..16. */
     {
@@ -502,12 +530,29 @@ int hunmin_ibus_store_apply(hunmin_ibus_settings *s, struct hunmin_state *state)
             g_settings_set_int(s->gs, "candidate-list-max", fixed);
             want = fixed;
         }
-        cand.has_list_max = want > 0 ? 1 : 0;
-        cand.list_max = want;
-        if (want > 0)
-            (void)hunmin_config_evaluate(HUNMIN_CFG_OPT_CANDIDATE_MAX, &snap, want, "", &r);
+        if (want > 0) {
+            const int ev = hunmin_config_evaluate(HUNMIN_CFG_OPT_CANDIDATE_MAX, &snap,
+                                                  want, "", &r);
+            cand.has_list_max = ev &&
+                (r.status == HUNMIN_CFG_STATUS_OK || r.status == HUNMIN_CFG_STATUS_CLAMPED)
+                ? 1 : 0;
+            cand.list_max = want;
+        } else {
+            cand.has_list_max = 0;
+            cand.list_max = 0;
+        }
     }
-    cand.show_exact = g_settings_get_boolean(s->gs, "candidate-show-exact") ? 1 : 0;
+    {
+        const int want = g_settings_get_boolean(s->gs, "candidate-show-exact") ? 1 : 0;
+        const int ev = hunmin_config_evaluate(HUNMIN_CFG_OPT_CANDIDATE_SHOW_EXACT, &snap,
+                                              want, "", &r);
+        if (!ev || (r.status != HUNMIN_CFG_STATUS_OK && r.status != HUNMIN_CFG_STATUS_CLAMPED &&
+                    r.status != HUNMIN_CFG_STATUS_UNAVAILABLE && r.status != HUNMIN_CFG_STATUS_UNKNOWN_HOST &&
+                    r.status != HUNMIN_CFG_STATUS_MASKED)) {
+            hunmin_ibus_store_record_rejection(s, "candidate-show-exact");
+        }
+        cand.show_exact = want; /* preserved preference; evaluator guarded the write */
+    }
     {
         int want = g_settings_get_int(s->gs, "candidate-min-margin-milli");
         if (want < 0) {
@@ -517,12 +562,48 @@ int hunmin_ibus_store_apply(hunmin_ibus_settings *s, struct hunmin_state *state)
             want = 0;
             g_settings_set_int(s->gs, "candidate-min-margin-milli", 0);
         }
-        cand.min_margin_milli = want;
+        const int ev = hunmin_config_evaluate(HUNMIN_CFG_OPT_CANDIDATE_MIN_MARGIN_MILLI, &snap,
+                                              want, "", &r);
+        if (!ev || (r.status != HUNMIN_CFG_STATUS_OK && r.status != HUNMIN_CFG_STATUS_CLAMPED &&
+                    r.status != HUNMIN_CFG_STATUS_UNAVAILABLE && r.status != HUNMIN_CFG_STATUS_UNKNOWN_HOST &&
+                    r.status != HUNMIN_CFG_STATUS_MASKED)) {
+            hunmin_ibus_store_record_rejection(s, "candidate-min-margin-milli");
+        }
+        cand.min_margin_milli = want; /* preserved stored preference */
     }
-    cand.guard_dist0 = g_settings_get_boolean(s->gs, "candidate-guard-dist0") ? 1 : 0;
-    cand.guard_suppress_valid =
-        g_settings_get_boolean(s->gs, "candidate-guard-suppress-valid") ? 1 : 0;
-    cand.edit_radius = g_settings_get_boolean(s->gs, "candidate-edit-radius") ? 1 : 0;
+    {
+        const int want = g_settings_get_boolean(s->gs, "candidate-guard-dist0") ? 1 : 0;
+        const int ev = hunmin_config_evaluate(HUNMIN_CFG_OPT_CANDIDATE_GUARD_DIST0, &snap,
+                                              want, "", &r);
+        if (!ev || (r.status != HUNMIN_CFG_STATUS_OK && r.status != HUNMIN_CFG_STATUS_CLAMPED &&
+                    r.status != HUNMIN_CFG_STATUS_UNAVAILABLE && r.status != HUNMIN_CFG_STATUS_UNKNOWN_HOST &&
+                    r.status != HUNMIN_CFG_STATUS_MASKED)) {
+            hunmin_ibus_store_record_rejection(s, "candidate-guard-dist0");
+        }
+        cand.guard_dist0 = want;
+    }
+    {
+        const int want = g_settings_get_boolean(s->gs, "candidate-guard-suppress-valid") ? 1 : 0;
+        const int ev = hunmin_config_evaluate(HUNMIN_CFG_OPT_CANDIDATE_GUARD_SUPPRESS_VALID, &snap,
+                                              want, "", &r);
+        if (!ev || (r.status != HUNMIN_CFG_STATUS_OK && r.status != HUNMIN_CFG_STATUS_CLAMPED &&
+                    r.status != HUNMIN_CFG_STATUS_UNAVAILABLE && r.status != HUNMIN_CFG_STATUS_UNKNOWN_HOST &&
+                    r.status != HUNMIN_CFG_STATUS_MASKED)) {
+            hunmin_ibus_store_record_rejection(s, "candidate-guard-suppress-valid");
+        }
+        cand.guard_suppress_valid = want;
+    }
+    {
+        const int want = g_settings_get_boolean(s->gs, "candidate-edit-radius") ? 1 : 0;
+        const int ev = hunmin_config_evaluate(HUNMIN_CFG_OPT_CANDIDATE_EDIT_RADIUS, &snap,
+                                              want, "", &r);
+        if (!ev || (r.status != HUNMIN_CFG_STATUS_OK && r.status != HUNMIN_CFG_STATUS_CLAMPED &&
+                    r.status != HUNMIN_CFG_STATUS_UNAVAILABLE && r.status != HUNMIN_CFG_STATUS_UNKNOWN_HOST &&
+                    r.status != HUNMIN_CFG_STATUS_MASKED)) {
+            hunmin_ibus_store_record_rejection(s, "candidate-edit-radius");
+        }
+        cand.edit_radius = want;
+    }
     cand.surface = 0;
     s->suggestion_record =
         g_settings_get_boolean(s->gs, "suggestion-record") ? 1 : 0;

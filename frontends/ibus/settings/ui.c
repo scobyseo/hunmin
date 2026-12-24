@@ -270,6 +270,14 @@ static int set_selection_keys_text(hunmin_ibus_ui *a, const char *text) {
         set_selection_status(a, buf);
         return 0;
     }
+    hunmin_cfg_snapshot snap = ui_snapshot(a);
+    hunmin_cfg_result r;
+    const int ev = ui_eval(HUNMIN_CFG_OPT_CANDIDATE_SELECT_KEYS, &snap, 0, text, &r);
+    if (!ev || r.status == HUNMIN_CFG_STATUS_UNAVAILABLE ||
+        r.status == HUNMIN_CFG_STATUS_UNKNOWN_HOST) {
+        set_selection_status(a, "Unavailable: candidate data/surface missing; not saved.");
+        return 0;
+    }
     g_settings_set_string(a->gs, "candidate-select-keys",
                           text[0] ? text : HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT);
     set_selection_status(a, "");
@@ -312,6 +320,24 @@ static int selection_token_from_event(guint keyval, guint state, int *key_out, i
 
 int hunmin_ibus_ui_selection_key(hunmin_ibus_ui *ui, int rank, guint keyval, guint gdk_state) {
     if (!ui || rank < 0 || rank >= HUNMIN_CANDIDATE_SELECT_SLOTS) return 0;
+    const int shown = g_settings_get_int(ui->gs, "candidate-max");
+    if (rank >= (shown < 1 ? 1 : (shown > 8 ? 8 : shown))) {
+        set_selection_status(ui, "Rank outside candidate_shown_max; not captured.");
+        return 0;
+    }
+    {
+        hunmin_cfg_snapshot snap = ui_snapshot(ui);
+        hunmin_cfg_result r;
+        char *stored = g_settings_get_string(ui->gs, "candidate-select-keys");
+        const int ev = ui_eval(HUNMIN_CFG_OPT_CANDIDATE_SELECT_KEYS, &snap, 0,
+                               stored ? stored : "", &r);
+        g_free(stored);
+        if (!ev || r.status == HUNMIN_CFG_STATUS_UNAVAILABLE ||
+            r.status == HUNMIN_CFG_STATUS_UNKNOWN_HOST) {
+            set_selection_status(ui, "Unavailable: candidate data/surface missing; not captured.");
+            return 0;
+        }
+    }
     int key = 0, shift = 0;
     if (!selection_token_from_event(keyval, gdk_state, &key, &shift)) return 0;
     const char *cur = ui->candidate_select_keys_entry
@@ -375,6 +401,33 @@ static void refresh_selection_keys_ui(hunmin_ibus_ui *a) {
     hunmin_cfg_result r;
     const int ok = ui_eval(HUNMIN_CFG_OPT_CANDIDATE_SELECT_KEYS, &snap, 0,
                            stored ? stored : "", &r);
+    const gboolean unavailable = r.status == HUNMIN_CFG_STATUS_UNAVAILABLE ||
+                                 r.status == HUNMIN_CFG_STATUS_UNKNOWN_HOST;
+    if (a->candidate_select_keys_entry)
+        gtk_widget_set_sensitive(a->candidate_select_keys_entry, unavailable ? FALSE : TRUE);
+    if (a->candidate_select_keys_reset)
+        gtk_widget_set_sensitive(a->candidate_select_keys_reset, unavailable ? FALSE : TRUE);
+    if (a->candidate_select_keys_capture)
+        gtk_widget_set_sensitive(a->candidate_select_keys_capture, unavailable ? FALSE : TRUE);
+    {
+        const int shown = g_settings_get_int(a->gs, "candidate-max");
+        const int maxRank = shown < 1 ? 1 : (shown > 8 ? 8 : shown);
+        if (a->candidate_select_keys_rank) {
+            gtk_widget_set_sensitive(a->candidate_select_keys_rank, unavailable ? FALSE : TRUE);
+            if (!unavailable) {
+                int cur = gtk_combo_box_get_active(GTK_COMBO_BOX(a->candidate_select_keys_rank));
+                gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(a->candidate_select_keys_rank));
+                for (int i = 0; i < maxRank; ++i) {
+                    char num[8];
+                    snprintf(num, sizeof num, "%d", i);
+                    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(a->candidate_select_keys_rank),
+                                              num, num);
+                }
+                if (cur < 0 || cur >= maxRank) cur = maxRank - 1;
+                gtk_combo_box_set_active(GTK_COMBO_BOX(a->candidate_select_keys_rank), cur);
+            }
+        }
+    }
     if (r.status == HUNMIN_CFG_STATUS_REFUSED && r.reason == HUNMIN_CFG_REASON_KEY_CONFLICT) {
         char buf[128];
         snprintf(buf, sizeof buf, "Conflict with %s; engine/host binding wins.",
@@ -382,12 +435,13 @@ static void refresh_selection_keys_ui(hunmin_ibus_ui *a) {
         set_selection_status(a, buf);
     } else if (!ok || r.status == HUNMIN_CFG_STATUS_INVALID) {
         set_selection_status(a, "Invalid candidate selection-key list (shared codec).");
-    } else if (r.status == HUNMIN_CFG_STATUS_UNAVAILABLE ||
-               r.status == HUNMIN_CFG_STATUS_UNKNOWN_HOST) {
+    } else if (unavailable) {
         set_selection_status(a, "Unavailable: candidate data/selection surface missing.");
     } else {
         set_selection_status(a, "");
     }
+    if (a->candidate_select_keys_status)
+        gtk_widget_set_sensitive(a->candidate_select_keys_status, TRUE);
     g_free(stored);
 }
 
@@ -434,7 +488,9 @@ static void refresh_dependencies(hunmin_ibus_ui *a) {
     GtkWidget *cand_widgets[] = {a->candidate_enabled_check, a->candidate_max_spin,
         a->candidate_list_max_spin, a->candidate_show_exact_check,
         a->candidate_min_margin_spin, a->candidate_guard_dist0_check,
-        a->candidate_guard_suppress_valid_check, a->candidate_edit_radius_check};
+        a->candidate_guard_suppress_valid_check, a->candidate_edit_radius_check,
+        a->candidate_select_keys_entry, a->candidate_select_keys_rank,
+        a->candidate_select_keys_capture};
     for (size_t i = 0; i < sizeof cand_widgets / sizeof cand_widgets[0]; ++i)
         if (cand_widgets[i]) gtk_widget_set_sensitive(cand_widgets[i], cand_ok);
     set_note(a->candidate_note, cand_ok ? NULL

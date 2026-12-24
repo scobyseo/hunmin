@@ -384,4 +384,44 @@ TEST_F(SettingsUiTest, CandidateSelectKeysRowValidatesCapturesAndResets) {
     EXPECT_STREQ(gtk_entry_get_text(GTK_ENTRY(entry)), "F1,F2,,,,,,");
 }
 
+/* #498/FE26 MUST-FIX 1: selection-key widgets disable with reason when the
+ * dependency is unavailable, rank choices gate on candidate_shown_max, and
+ * GSettings changes refresh read-back/status. */
+TEST_F(SettingsUiTest, SelectionKeyDependencyAndRankGating) {
+    /* unavailable dependency (no context/candidate data) disables row widgets */
+    hunmin_ibus_ui *noData = hunmin_ibus_ui_new(gs_, nullptr);
+    ASSERT_NE(nullptr, noData);
+    EXPECT_FALSE(gtk_widget_get_sensitive(hunmin_ibus_ui_candidate_select_keys(noData)));
+    EXPECT_FALSE(gtk_widget_get_sensitive(hunmin_ibus_ui_candidate_select_keys_capture(noData)));
+    EXPECT_FALSE(gtk_widget_get_sensitive(hunmin_ibus_ui_candidate_select_keys_rank(noData)));
+    EXPECT_FALSE(gtk_widget_get_sensitive(hunmin_ibus_ui_candidate_select_keys_reset(noData)));
+    const std::string why = gtk_label_get_text(
+        GTK_LABEL(hunmin_ibus_ui_candidate_select_keys_status(noData)));
+    EXPECT_NE(why.find("Unavailable"), std::string::npos) << why;
+    hunmin_ibus_ui_free(noData);
+
+    /* with candidate data ready: rank choices gate on candidate_shown_max */
+    ASSERT_TRUE(g_settings_set_int(gs_, "candidate-max", 2));
+    hunmin_ibus_ui_refresh(ui_);
+    GtkWidget *rank = hunmin_ibus_ui_candidate_select_keys_rank(ui_);
+    GtkTreeModel *model = gtk_combo_box_get_model(GTK_COMBO_BOX(rank));
+    EXPECT_EQ(gtk_tree_model_iter_n_children(model, nullptr), 2);
+    EXPECT_EQ(hunmin_ibus_ui_selection_key(ui_, 2, GDK_KEY_F3, 0), 0);
+    EXPECT_NE(std::string(gtk_label_get_text(
+        GTK_LABEL(hunmin_ibus_ui_candidate_select_keys_status(ui_)))).find("Rank outside"),
+        std::string::npos);
+    EXPECT_EQ(hunmin_ibus_ui_selection_key(ui_, 1, GDK_KEY_F3, 0), 1);
+
+    /* GSettings external change refreshes status/rank gating */
+    ASSERT_TRUE(g_settings_set_int(gs_, "candidate-max", 4));
+    while (g_main_context_iteration(nullptr, FALSE)) {}
+    EXPECT_EQ(gtk_tree_model_iter_n_children(gtk_combo_box_get_model(
+        GTK_COMBO_BOX(rank)), nullptr), 4);
+    ASSERT_TRUE(g_settings_set_string(gs_, "candidate-select-keys", "F1,F1,,,,,,"));
+    while (g_main_context_iteration(nullptr, FALSE)) {}
+    EXPECT_NE(std::string(gtk_label_get_text(
+        GTK_LABEL(hunmin_ibus_ui_candidate_select_keys_status(ui_)))).find("Invalid"),
+        std::string::npos);
+}
+
 } // namespace

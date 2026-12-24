@@ -581,4 +581,46 @@ TEST_F(SettingsTest, CandidateEnabledOffOnAndSelectionConflict) {
     EXPECT_STREQ(hunmin_state_candidate_select_keys(state_), "F1,F2,,,,,,");
 }
 
+/* #498/FE26 MUST-FIX 1: special modifiers and candidate rows go through the
+ * shared evaluator; unavailable/invalid bypass writes do not become active
+ * engine values and stored preferences are preserved. */
+TEST_F(SettingsTest, SpecialAndCandidateRowsUseSharedEvaluatorOnBypass) {
+    /* invalid modifier spelling is rejected and stored value preserved */
+    ASSERT_TRUE(g_settings_set_string(gs_, "auto-switch-mod", "bogus"));
+    EXPECT_GE(hunmin_ibus_settings_apply(settings_, state_), 1);
+    EXPECT_STREQ(hunmin_ibus_settings_rejected(settings_), "bogus");
+    char *am = g_settings_get_string(gs_, "auto-switch-mod");
+    EXPECT_STREQ(am, "bogus");
+    g_free(am);
+
+    /* AUTOSWITCH modifier under syllable commit is unavailable: stored value
+     * preserved but not applied as an active chord */
+    ASSERT_TRUE(g_settings_set_string(gs_, "auto-switch-mod", "alt"));
+    ASSERT_TRUE(g_settings_set_string(gs_, "voice-mod", "shift"));
+    ASSERT_TRUE(g_settings_set_string(gs_, "commit-unit", "syllable"));
+    EXPECT_EQ(hunmin_ibus_settings_apply(settings_, state_), 0);
+    char *am2 = g_settings_get_string(gs_, "auto-switch-mod");
+    char *vm2 = g_settings_get_string(gs_, "voice-mod");
+    EXPECT_STREQ(am2, "alt");
+    EXPECT_STREQ(vm2, "shift");
+    g_free(am2);
+    g_free(vm2);
+    EXPECT_EQ(hunmin_state_commit_policy(state_), HUNMIN_COMMIT_PER_SYLLABLE);
+
+    /* candidate guard rows are evaluated; negative margin is clamped/rejected
+     * while valid display rows pass through */
+    ASSERT_TRUE(g_settings_set_string(gs_, "commit-unit", "word"));
+    ASSERT_TRUE(g_settings_set_int(gs_, "candidate-min-margin-milli", -5));
+    ASSERT_TRUE(g_settings_set_boolean(gs_, "candidate-show-exact", TRUE));
+    ASSERT_TRUE(g_settings_set_boolean(gs_, "candidate-guard-dist0", FALSE));
+    ASSERT_TRUE(g_settings_set_boolean(gs_, "candidate-guard-suppress-valid", TRUE));
+    ASSERT_TRUE(g_settings_set_boolean(gs_, "candidate-edit-radius", FALSE));
+    EXPECT_GE(hunmin_ibus_settings_apply(settings_, state_), 1);
+    EXPECT_EQ(0, g_settings_get_int(gs_, "candidate-min-margin-milli"));
+    EXPECT_TRUE(g_settings_get_boolean(gs_, "candidate-show-exact"));
+    EXPECT_FALSE(g_settings_get_boolean(gs_, "candidate-guard-dist0"));
+    EXPECT_TRUE(g_settings_get_boolean(gs_, "candidate-guard-suppress-valid"));
+    EXPECT_FALSE(g_settings_get_boolean(gs_, "candidate-edit-radius"));
+}
+
 } // namespace
