@@ -8,9 +8,9 @@ candidate model for word completion and typo correction, presented by every fron
 and its Android on-screen application KP27 (`docs/SPEC-ANDROID-KEYPAD.md`). The
 measurement record is `docs/CANDIDATE-MODEL.md` (Rounds 1–5 and prior art); figures
 quoted here are `engine-measured` on this PC unless marked otherwise; the
-named-emulator device measurement is recorded in `docs/IMPLEMENTATION-456.md`
-§ Device measurement, and the physical-phone measurement stays
-`unverifiable-here` (`[device]` pending). Evidence grades follow
+named-emulator and physical-phone (Samsung SM-S938N) device measurements are
+recorded in `docs/IMPLEMENTATION-456.md` § Device measurement; the design-named
+SM-F971N phone was not attached and remains unmeasured. Evidence grades follow
 `docs/MODES-MEASUREMENT.md` §5 rule 7.
 
 It serves the physical keyboard with primary layouts `sin3-p2-basic` and `sin3-p2`
@@ -641,8 +641,9 @@ list-level event would be a schema revision, not silent frontend invention.
 
 Standing reference: about 1–2 ms per decision (within-word inter-key gap measured at
 median 109 ms / p90 203 ms on this PC); the named-emulator device measurement is
-recorded in `docs/IMPLEMENTATION-456.md` § Device measurement and phone
-latency/memory remain `[device]` pending. The key path is binary-search prefix lookup, bounded top-`N` heap,
+recorded in `docs/IMPLEMENTATION-456.md` § Device measurement, together with
+the physical-phone measurement on Samsung SM-S938N (SM-F971N was not attached).
+The key path is binary-search prefix lookup, bounded top-`N` heap,
 context table lookup and 1-edit exact-map lookup; measured PC baselines are in
 `docs/CANDIDATE-MODEL.md` (single-edit retrieval ≤0.04 ms p90; C completion kernels
 <0.25 ms at every prefix; context-table C kernel and combined refresh not built in
@@ -652,8 +653,8 @@ named emulator/device by #463/#464): p95 ≤2 ms per key refresh, no single key 
 in the warm steady state, cold first-key ≤10 ms with `candidate_prepare` called off
 the key path (or data loaded at context creation/background); measure warm and cold
 load separately, and report RSS delta of the loaded artifact and peak during load.**
-The emulator numbers exist in `docs/IMPLEMENTATION-456.md`; the phone measurement
-remains `[device]` pending.
+The emulator and SM-S938N phone numbers exist in `docs/IMPLEMENTATION-456.md`;
+the design-named SM-F971N remains unmeasured.
 
 Memory: shared lexicon state is 3.7–3.9 MB per layout for keys+frequencies, context a
 few MB packed (actual size to measure), error/ranking files small, no ≤2 deletion
@@ -772,8 +773,10 @@ records the shipped artifact's measured sizes.
    calibration of provisional weights, and fresh held-out measurements for
    transposition/doubling/rare-key/on-screen grid and live score defaults are needed
    (no public model reached the 90 % acceptance bar).
-5. **Device latency/memory:** `[device]` pending (#463/#464); §7.1's acceptance
-   criteria and cold/warm load measurements must be recorded before FE24 closure.
+5. **Device latency/memory:** emulator and Samsung SM-S938N physical-phone
+   measurements are recorded 2026-12-24 (`docs/IMPLEMENTATION-456.md`
+   § Device measurement); the design-named SM-F971N was not attached, and
+   natural-use FE25 outcomes remain `[person]`.
 6. **Other layouts and English:** only `sin3-p2-basic` (physical) and `dubeolsik`
    (on-screen) are served first; physical dubeolsik (a shipped layout) and other
    Hangul layouts return no candidates until key-index, error-model and ranking-profile

@@ -548,9 +548,9 @@ surface stays disabled.
   `libhunmin/data/candidate/` with its `LICENSE.md`/`meta.json` attribution
   (`docs/IMPLEMENTATION-456.md`); the installer rule and its unit test are applied,
   and `tools/doctor.py` `check_candidate`/`candidate-fixture-check` validate the
-  committed artifact. The named-emulator APK size/memory measurement is recorded
-  in `docs/IMPLEMENTATION-456.md` § Device measurement; the phone measurement
-  remains `[device]` pending.
+  committed artifact. The named-emulator and physical-phone (Samsung SM-S938N)
+  APK size/memory/latency measurements are recorded in `docs/IMPLEMENTATION-456.md`
+  § Device measurement; the design-named SM-F971N was not attached.
 
 ## 8. Verification, measurement and what remains open
 
@@ -626,8 +626,11 @@ local ≠ CI because tier E1 registers only with `ANDROID_HOME`). Cases:
 ### 8.2 Device and emulator measurement [device], [person]
 
 Run on the named emulator **`hunmin-e2e` AVD, API 35, x86_64** (existing E2 tier) and the
-real phone **Samsung SM-F971N, API 37, serial R5KL808WBPN** when available (the #367/#397
-device). Use direct `bash tools/android-unit.sh` and `bash tools/android-e2e.sh` on this
+real phone when available. The design-named **Samsung SM-F971N, API 37, serial
+R5KL808WBPN** was not attached for the 2026-12-24 run; the attached phone was
+**Samsung SM-S938N** (serial `R3CY10VJD7E`), recorded in
+`docs/IMPLEMENTATION-456.md` § Device measurement. Use direct
+`bash tools/android-unit.sh` and `bash tools/android-e2e.sh` on this
 host where ctest shell registrations die at spawn; keep `builds-android` green. No
 supplied prompt text: natural usage only; reports print counts, keys and latency
 quantiles, never typed text.
@@ -665,9 +668,9 @@ quantiles, never typed text.
   artifact/APK, prepare, cold/warm refresh, RSS/VmHWM and sampled-peak numbers are
   recorded in `docs/IMPLEMENTATION-456.md` § Device measurement. The test class is
   annotated `@DeviceMeasurementOnly` and excluded from the routine Espresso tier by
-  `tools/android-espresso.sh`. The phone measurement remains pending on this host;
-  this synthetic refresh benchmark did not measure the FE25 writer or natural-use
-  offer outcomes.
+  `tools/android-espresso.sh`. The physical-phone run (Samsung SM-S938N, serial
+  `R3CY10VJD7E`) is also recorded there; this synthetic refresh benchmark did not
+  measure the FE25 writer or natural-use offer outcomes.
 - **Live report [person]:** the maintainer's natural-use report stays a person item; this
   design fixes what is read and that it contains no text.
 
@@ -736,11 +739,11 @@ implementation or the stated approach is not implementable):**
    is committed under `libhunmin/data/candidate/` (`docs/IMPLEMENTATION-456.md`) with
    source attribution/terms in its `LICENSE.md`/`meta.json`; sideload and
    synthetic-fixture paths remain development/test routes.
-10. **Device latency/memory and live report:** the `hunmin-e2e` emulator
-    latency/memory measurement is recorded in `docs/IMPLEMENTATION-456.md`
-    § Device measurement (2026-12-24); the Samsung SM-F971N phone measurement and
-    the live `[person]` report remain pending (§8.2), and no phone budget is
-    claimed until those numbers exist.
+10. **Device latency/memory and live report:** the `hunmin-e2e` emulator and
+    Samsung SM-S938N phone latency/memory measurements are recorded in
+    `docs/IMPLEMENTATION-456.md` § Device measurement (2026-12-24); the
+    design-named SM-F971N was not attached, and the live `[person]` report
+    remains pending (§8.2).
 
 ## 9. Design review response (revision 2, 2026-12-20)
 
@@ -856,15 +859,16 @@ requirement or ruling.
   close/mode switch/selection/secure/finish/destroy/15 s timer, and passes the
   base model version via `SuggestionModel.baseModelVersion`. OFF/secure keeps
   the layer detached, creates no directory/key/ring/state/timer and suppresses
-  live-key calls. The 2026-12-24 emulator latency/memory measurement is recorded
-  in `docs/IMPLEMENTATION-456.md` § Device measurement; device secure/opt-out
-  rounds and the phone measurement remain `[device]`; #308/#464
-  formulas/rollback thresholds remain default OFF/identity.
+  live-key calls. The 2026-12-24 emulator and physical-phone (SM-S938N)
+  latency/memory measurements are recorded in `docs/IMPLEMENTATION-456.md`
+  § Device measurement; device secure/opt-out rounds remain `[device]`
+  (SM-F971N not attached); #308/#464 formulas/rollback thresholds remain
+  default OFF/identity.
 - **Still pending/gated.** The derived candidate artifact is committed and packaged
   (AI Hub part of B11 resolved 2026-12-21; `docs/IMPLEMENTATION-456.md`); the
-  named-emulator latency/memory/APK measurement is recorded in
-  `docs/IMPLEMENTATION-456.md` § Device measurement while the phone measurement
-  remains `[device]` pending; debug/emulator
+  named-emulator and SM-S938N phone latency/memory/APK measurements are
+  recorded in `docs/IMPLEMENTATION-456.md` § Device measurement (the design-named
+  SM-F971N was not attached); debug/emulator
   work can still use the synthetic fixture sideload via the optional second context
   root;
   #308 show/select defaults are provisional options; #285's candidate-window shape and
@@ -874,7 +878,7 @@ requirement or ruling.
   `openHanjaWindow()` reads the hardware `engine` layer (§8.3 item 8); the #429
   landscape 60 % key area and vertical candidate list were measured on the emulator
   2026-12-24 (`DESIGN-ANDROID-KEYPAD.md` §17.7), including the 2560x1600 tablet override
-  split (no longer only tier-E1 model-tested); the emulator latency/memory
-  measurement is recorded 2026-12-24 (`docs/IMPLEMENTATION-456.md`), while phone
-  latency/memory and natural-session readings remain `[device]`/`[person]` as
-  §8.2 states.
+  split (no longer only tier-E1 model-tested); the emulator and SM-S938N phone
+  latency/memory measurements are recorded 2026-12-24
+  (`docs/IMPLEMENTATION-456.md`), while natural-session readings and the
+  design-named SM-F971N remain `[person]`/untested as §8.2 states.
