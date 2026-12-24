@@ -299,14 +299,14 @@ its design (the measured causes are in `docs/CANDIDATE-MODEL.md`).
 - **Every frontend presents it.** TSF, fcitx5, IBus and Android present candidates
   through their own candidate surfaces; ranking, guards and candidate generation live in
   the engine, never in a frontend (`ReqMode3`, `FE2`).
-- **What remains issue #308's ruling:** the final shown count, confidence thresholds,
-  margin and selection-key policy remain the ruling of issue #308. The implementation
-  exposes them as per-surface parameters; the 2026-12-21 trial defaults below are not a
-  #308 ruling.
+- **What remains issue #308's ruling:** the final shown count, confidence thresholds
+  and margin remain the ruling of issue #308. The implementation exposes them as
+  per-surface parameters; the 2026-12-21 trial defaults below are not a #308 ruling.
+  The selection-key policy is amended below (2026-12-25, issue #308).
 - **Cost is part of the requirement:** the model answers within the per-keystroke latency
   budget measured on a device, and its size and memory are measured.
 
-**2026-12-21 amendment (issue #482) — shared recognition candidates, default display, confidence and the selection trial:**
+**2026-12-21 amendment (issue #482) — shared recognition candidates, default display, confidence and selection keys:**
 
 The maintainer direction of 2026-12-21 is recorded once in
 `docs/SPEC-MODES.md` §ReqMode8. The maintainer correction (2026-12-21, verbatim):
@@ -362,15 +362,32 @@ engine code.
   meaning: it hides the exact typed word in the active composing script; an
   opposite-language exact candidate is display-eligible. Final shown count,
   thresholds and margin remain issue #308's ruling.
-- **Selection trial (recorded, not a #308 ruling).** While the candidate window
-  is open, digit keys `1` and `2` select the displayed 1st and 2nd candidate
-  respectively; when the window is closed, digits keep their normal
-  typing/boundary behaviour. In the Hangul layer, a lone incomplete jamo
-  fragment (no complete syllable yet) does not claim the trial digits: they keep
-  the layout's literal/tier meaning (ReqMode6, e.g. sin3-p2 `jk1` -> `ㅇµ`).
-  Tap/click selection remains. Selecting a candidate
-  commits that candidate and applies ReqMode8's mode rule for the candidate's
-  language. The final selection-key policy remains issue #308's ruling.
+- **Selection keys (2026-12-25 amendment, issue #308).** Maintainer direction
+  (verbatim):
+
+  > "candidate_digit_select 옵션은 의미가 없는 것 같아. 그냥 설정할 수 있게
+  > 고치고, 기본값을 F1, F2 등으로 하자."
+
+  The `candidate_digit_select` option and its digit-stealing behaviour are removed:
+  no digit key is claimed for candidate selection by default or through a
+  digit-selection option, and digit keys keep their layout/literal/ReqMode6
+  behaviour in both layers whether the candidate window is open or closed.
+  Candidate selection keys are configurable through each frontend's user
+  configuration surface (FE17 and the shared configuration framework of issue
+  #498; option shape and dependency integration in
+  `docs/DESIGN-CANDIDATE-MODEL.md` §2.7). The default selection key is **F1**
+  for displayed candidate rank 0 and **F2** for displayed candidate rank 1;
+  additional shown ranks have no default selection key and are key-selected only
+  when a key is configured for them. A selection key claims a key only while the
+  FE24 list is current, open, non-empty and unsuspended and the bound rank is
+  displayed; the engine classifies it (`HUNMIN_KEY_CANDIDATE_SELECT` via the
+  candidate selection-target path) after the language key, with Hanja
+  trigger/list keys, unchanged Hanja-list precedence, open-list navigation
+  keys, chords and host controls keeping precedence over candidate selection.
+  Tap/click selection remains. Selecting a candidate commits that candidate and
+  applies ReqMode8's mode rule for the candidate's language. Android on-screen
+  candidate selection remains tap/gesture only; the Android physical-keyboard
+  candidate surface and hardware selection keys remain out of scope per KP27.
 - **All frontends present the shared model in both layers.** TSF, fcitx5, IBus
   and Android present these candidates through their existing candidate surfaces
   in both the Hangul and Latin composing layers, under FE11's ownership
@@ -385,16 +402,18 @@ engine code.
   candidate-enable preference: under autoswitch ON, candidate display is active
   whenever candidate data is present/prepared (frontends that have an existing
   candidate-enable preference keep it; no new opt-in preference is added, and
-  TSF adds no config/settings row). The Android on-screen candidate strip is
+  TSF adds no candidate-enable config/settings row; selection-key rows are added
+  by the 2026-12-25 amendment). The Android on-screen candidate strip is
   presented on both the Hangul and English TEXT pages when autoswitch is ON,
   candidate data is ready and the shown list is non-empty; with autoswitch OFF
   the English page strip is absent and existing behavior is unchanged.
   Symbol/numeric/secure/PASSWORD/RAW/Hanja hidden rules and
   `!hintForcedEnglish` suppression stay explicit on both pages. Android
-  physical-keyboard candidate surface/digit selection is out of scope for this
-  amendment (there is no new overlay; KP12 hides the IME strip/window with a
-  physical keyboard; candidate prepare/refresh/choose/lifecycle remain
-  touchEngine-only on the on-screen keypad). No raw corpora or personal data
+  physical-keyboard candidate surface and hardware selection keys are out of
+  scope for this amendment (there is no new overlay; KP12 hides the IME
+  strip/window with a physical keyboard; candidate
+  prepare/refresh/choose/lifecycle remain touchEngine-only on the on-screen
+  keypad). No raw corpora or personal data
   are committed; the user dictionary stays person-owned and is loaded read-only
   from the platform path defined in the design. Existing secure-field rules
   suppress candidate display and user-word addition in both layers.
@@ -515,3 +534,20 @@ dropped, and suppresses recording in secure fields; secure fields also suppress
 user-word additions, and the person-owned user dictionary has its own reset
 separate from the FE25 suggestion-record reset. Calibration and adaptive updates
 may use the new dimensions, but reports remain counts-only.
+
+**2026-12-25 amendment (issue #308) — selection-key option vocabulary and legacy records:**
+
+`candidate_digit_select` is removed from the current option vocabulary and schema:
+new runs and their reports record the effective candidate selection bindings in
+one `candidate_select_keys` option value (canonical displayed-rank binding list
+defined in `docs/DESIGN-CANDIDATE-MODEL.md` §2.7) and do not write
+`candidate_digit_select`. Existing suggestion records (v1 and v2 ring slots) are
+unchanged, and the ring schema is not bumped. Older reports and run metadata that
+carry `candidate_digit_select` (and the legacy `candidate_select_key`) remain
+valid to current readers: the reader accepts the legacy option set as a distinct
+defined shape, validates its values and reports them without reinterpretation as
+a current binding; mixing legacy and current option sets in one object fails
+closed. Old readers encountering the current option set fail closed rather than
+misreading it. The two option sets, their validation and the legacy fixtures are
+shared by C/Kotlin/Python writers and the Python reader, and the change is pinned
+in the shared schema fixture and selfcheck (`docs/DESIGN-SUGGESTION-RECORD.md`).
