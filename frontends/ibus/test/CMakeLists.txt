@@ -39,6 +39,7 @@ add_executable(testhunminibustracejudged test_trace_judged.cpp
     ../src/hunmin_state.c ../src/trace/trace.c
     ${CMAKE_SOURCE_DIR}/frontends/common/candidate/candidate_view.c
     ${CMAKE_SOURCE_DIR}/frontends/common/candidate/candidate_frontend.c
+    ${CMAKE_SOURCE_DIR}/frontends/common/candidate/candidate_select_keys.c
     ${CMAKE_SOURCE_DIR}/frontends/common/trace/trace_session.c
     ${CMAKE_SOURCE_DIR}/frontends/common/trace/trace_dialect.c
     ${CMAKE_SOURCE_DIR}/frontends/common/session/hunmin_session.c

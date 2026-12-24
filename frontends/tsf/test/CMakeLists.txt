@@ -46,10 +46,14 @@ add_executable(tsf-trace-emit trace-emit.cpp ../src/tsf.cpp ../src/ids.cpp
                    ../src/datadir.cpp ../src/composition.cpp ../src/keydispatch.cpp ../src/settingspath.cpp ../src/langbar.cpp ../src/keybinding.cpp
                    ../src/config.cpp ../src/settings.cpp ../src/settingsrows.cpp
                    ../src/settingsdialog.cpp ../src/settingslaunch.cpp
-                   ../src/settingsprovider.cpp ../src/candwindow.cpp)
+                   ../src/settingsprovider.cpp ../src/candwindow.cpp
+                   ${HUNMIN_TSF_REPO_ROOT}/frontends/common/candidate/candidate_select_keys.c
+                   ${HUNMIN_TSF_REPO_ROOT}/frontends/common/session/hunmin_session.c)
 target_compile_definitions(tsf-trace-emit PRIVATE UNICODE _UNICODE)
 target_include_directories(tsf-trace-emit PRIVATE
-    ${HUNMIN_TSF_REPO_ROOT}/libhunmin/include)
+    ${HUNMIN_TSF_REPO_ROOT}/libhunmin/include
+    ${HUNMIN_TSF_REPO_ROOT}/frontends/common/candidate
+    ${HUNMIN_TSF_REPO_ROOT}/frontends/common/session)
 # The adapter is LINKED, not included: the component TUs (delivery,
 # candidates, keybinding) compile once and the harness links them like the
 # DLL does. The DLL target's own link settings (def file, SUFFIX) do not
@@ -150,7 +154,8 @@ add_executable(tsf-test tsf-test.cpp
     ../src/keybinding.cpp ../src/config.cpp
     ../src/settings.cpp ../src/settingsrows.cpp ../src/settingsdialog.cpp
     ../src/settingslaunch.cpp ../src/settingsprovider.cpp
-    ../src/candwindow.cpp)
+    ../src/candwindow.cpp
+    ${HUNMIN_TSF_REPO_ROOT}/frontends/common/candidate/candidate_select_keys.c)
 target_compile_definitions(tsf-test PRIVATE UNICODE _UNICODE)
 if(HUNMIN_SUGGESTION_RECORD)
   target_sources(tsf-test PRIVATE
@@ -173,6 +178,7 @@ endif()
 target_include_directories(tsf-test PRIVATE
     ${CMAKE_CURRENT_BINARY_DIR}
     ${HUNMIN_TSF_REPO_ROOT}/libhunmin/include
+    ${HUNMIN_TSF_REPO_ROOT}/frontends/common/candidate
     ${HUNMIN_TSF_REPO_ROOT}/third_party/cJSON)
 target_link_libraries(tsf-test PRIVATE
     ${HUNMIN_ENGINE_LIB}

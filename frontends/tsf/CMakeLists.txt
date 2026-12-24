@@ -69,6 +69,7 @@ add_library(hunmin-tsf MODULE
     src/settingsprovider.cpp
     src/candwindow.cpp
     ../common/session/hunmin_session.c
+    ../common/candidate/candidate_select_keys.c
 )
 target_include_directories(hunmin-tsf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common/session)
 if(HUNMIN_SUGGESTION_RECORD)
@@ -125,6 +126,7 @@ target_compile_definitions(hunmin-tsf PRIVATE UNICODE _UNICODE)
 # DLL and hit C1083 on hunmin.h).
 target_include_directories(hunmin-tsf PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../../libhunmin/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../common/candidate
     ${HUNMIN_TSF_GENERATED_DIR}
 )
 add_dependencies(hunmin-tsf hunmin-tsf-build-id)

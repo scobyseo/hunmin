@@ -844,6 +844,25 @@ void scheduleEvent(Instance *instance) {
             FCITX_ASSERT(!cic->inputPanel().candidateList());
             FCITX_ASSERT(panelOf(cic).toString().empty());
 
+            /* #308 default F1 selects displayed rank 0 while the list is open;
+             * F2 selects displayed rank 1. */
+            tap(candUuid, Key("k"));
+            tap(candUuid, Key("f"));
+            FCITX_ASSERT(cic->inputPanel().candidateList());
+            tf->call<ITestFrontend::pushCommitExpectation>("\uac00\ub098");
+            FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(candUuid, Key(FcitxKey_F1), false))
+                << "default F1 selection key declined";
+            FCITX_ASSERT(!cic->inputPanel().candidateList());
+            FCITX_ASSERT(panelOf(cic).toString().empty());
+            tap(candUuid, Key("k"));
+            tap(candUuid, Key("f"));
+            FCITX_ASSERT(cic->inputPanel().candidateList());
+            tf->call<ITestFrontend::pushCommitExpectation>("\uac00\ub2e4");
+            FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(candUuid, Key(FcitxKey_F2), false))
+                << "default F2 selection key declined";
+            FCITX_ASSERT(!cic->inputPanel().candidateList());
+            FCITX_ASSERT(panelOf(cic).toString().empty());
+
             /* Hanja/FE24 coexist: F9 replaces the one list; F9 again closes it
              * and FE24 resumes; an open failure is consumed and unsuspends. */
             tap(candUuid, Key("k"));

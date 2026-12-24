@@ -87,6 +87,7 @@ TEST_F(TsfConfigTest, EmptyEnvRestoresDefaults) {
     hunmin_tsf_config_load(nullptr, &cfg);
     EXPECT_STREQ(cfg.hangulLayout, kHangulDefaultId) << "default hangul";
     EXPECT_STREQ(cfg.latinLayout, kLatinDefaultId) << "default latin";
+    EXPECT_STREQ(cfg.candidateSelectKeys, "F1,F2,,,,,,") << "default selection keys";
     /* The candidate key (issue #67): default = the bare Hanja key (0x19 = 25). */
     EXPECT_STREQ(cfg.hanjaKey, "v1:25:0") << "default hanja key";
     _putenv_s(HUNMIN_TSF_ENV_HANJA_KEY, "v1:120:0");
@@ -784,4 +785,91 @@ TEST_F(TsfConfigTest, QuestionAndCommaThenEnterOnTheNativePath) {
     mctx->Release();
     dm->Release();
     tm->Release();
+}
+
+/* #308 candidate selection-key persistence: dedicated CandidateSelectKeys
+ * registry value, env > registry > default precedence, fail-closed default,
+ * empty-reset semantics, max 103-char round trip and save rejection. */
+TEST_F(TsfConfigTest, CandidateSelectKeysPersistencePrecedenceAndCap) {
+    _putenv_s(HUNMIN_TSF_ENV_CANDIDATE_SELECT_KEYS, "");
+    HunminTsfConfig cfg;
+    hunmin_tsf_config_load(nullptr, &cfg);
+    EXPECT_STREQ(cfg.candidateSelectKeys, "F1,F2,,,,,,") << "default selection keys";
+
+    _putenv_s(HUNMIN_TSF_ENV_CANDIDATE_SELECT_KEYS, "U+0031,U+0020,,,,,,");
+    hunmin_tsf_config_load(nullptr, &cfg);
+    EXPECT_STREQ(cfg.candidateSelectKeys, "U+0031,U+0020,,,,,,") << "env override";
+    _putenv_s(HUNMIN_TSF_ENV_CANDIDATE_SELECT_KEYS, "F1,F1,,,,,,");
+    hunmin_tsf_config_load(nullptr, &cfg);
+    EXPECT_STREQ(cfg.candidateSelectKeys, "F1,F2,,,,,,") << "invalid env fails closed";
+    _putenv_s(HUNMIN_TSF_ENV_CANDIDATE_SELECT_KEYS, "");
+
+    HKEY selftest = nullptr;
+    if (RegCreateKeyExA(HKEY_CURRENT_USER, "Software\\Hunmin\\TSF-selftest", 0,
+                        nullptr, 0, KEY_ALL_ACCESS, nullptr, &selftest, nullptr) !=
+        ERROR_SUCCESS) {
+        GTEST_SKIP() << "cannot create isolated registry root";
+    }
+    HunminTsfConfig write = {};
+    strcpy_s(write.candidateSelectKeys, "U+0031,U+0020,,,,,,");
+    ASSERT_EQ(hunmin_tsf_config_save(selftest, &write), TRUE);
+    int rc = hunmin_tsf_config_load(selftest, &cfg);
+    EXPECT_EQ(rc, 1) << "only CandidateSelectKeys came from the isolated registry";
+    EXPECT_STREQ(cfg.candidateSelectKeys, "U+0031,U+0020,,,,,,");
+
+    /* env wins over the stored value */
+    _putenv_s(HUNMIN_TSF_ENV_CANDIDATE_SELECT_KEYS, "F1,F2,,,,,,");
+    hunmin_tsf_config_load(selftest, &cfg);
+    EXPECT_STREQ(cfg.candidateSelectKeys, "F1,F2,,,,,,");
+    _putenv_s(HUNMIN_TSF_ENV_CANDIDATE_SELECT_KEYS, "");
+
+    /* invalid stored value falls closed to default, not partially applied.
+     * The config loader resolves the store path relative to the root handle. */
+    HKEY store = nullptr;
+    ASSERT_EQ(RegOpenKeyExA(selftest, HUNMIN_TSF_CONFIG_ROOT_RELPATH, 0,
+                            KEY_ALL_ACCESS, &store),
+              ERROR_SUCCESS);
+    const char *bad = "F1,F1,,,,,,";
+    ASSERT_EQ(RegSetValueExA(store, "CandidateSelectKeys", 0, REG_SZ,
+                             (const BYTE *)bad, (DWORD)strlen(bad) + 1),
+              ERROR_SUCCESS);
+    hunmin_tsf_config_load(selftest, &cfg);
+    EXPECT_STREQ(cfg.candidateSelectKeys, "F1,F2,,,,,,");
+
+    /* empty registry value restores default */
+    ASSERT_EQ(RegSetValueExA(store, "CandidateSelectKeys", 0, REG_SZ,
+                             (const BYTE *)"", 1), ERROR_SUCCESS);
+    hunmin_tsf_config_load(selftest, &cfg);
+    EXPECT_STREQ(cfg.candidateSelectKeys, "F1,F2,,,,,,");
+    RegCloseKey(store);
+
+    /* canonical 103-char maximum round-trips; >103 / invalid save is rejected */
+    std::string worst;
+    const char *tokens[8] = {"Shift+U+0061", "Shift+U+0062", "Shift+U+0063",
+                             "Shift+U+0064", "Shift+U+0065", "Shift+U+0066",
+                             "Shift+U+0067", "Shift+U+0068"};
+    for (int i = 0; i < 8; ++i) {
+        if (i) worst += ",";
+        worst += tokens[i];
+    }
+    ASSERT_EQ(worst.size(), (size_t)103);
+    HunminTsfConfig maxcfg = {};
+    strcpy_s(maxcfg.candidateSelectKeys, worst.c_str());
+    ASSERT_EQ(hunmin_tsf_config_save(selftest, &maxcfg), TRUE);
+    hunmin_tsf_config_load(selftest, &cfg);
+    EXPECT_EQ(std::string(cfg.candidateSelectKeys), worst);
+
+    std::string tooLong = worst + "a";
+    HunminTsfConfig overcfg = {};
+    strcpy_s(overcfg.candidateSelectKeys, tooLong.c_str());
+    EXPECT_EQ(hunmin_tsf_config_save(selftest, &overcfg), FALSE)
+        << "over-cap canonical value must be rejected, not truncated";
+    HunminTsfConfig badcfg = {};
+    strcpy_s(badcfg.candidateSelectKeys, "U+0041,,,,,,,");
+    EXPECT_EQ(hunmin_tsf_config_save(selftest, &badcfg), FALSE)
+        << "non-canonical uppercase base rejected on save";
+
+    RegCloseKey(selftest);
+    RegDeleteTreeA(HKEY_CURRENT_USER, "Software\\Hunmin\\TSF-selftest");
+    _putenv_s(HUNMIN_TSF_ENV_CANDIDATE_SELECT_KEYS, "");
 }

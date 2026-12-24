@@ -44,8 +44,8 @@ Both frontends present Hanja and FE24 through their existing surfaces (fcitx5 `C
 `HunminCandidateWord`; IBus `IBusLookupTable` via `hunmin_state`'s sink and
 `candidate_clicked`/cursor vfuncs). **Before #462 the FE11 budget was saturated (measured 2026-12-20
 by `tools/check-frontend-invariants.py`): fcitx5 992/1000 code LOC, IBus 1000/1000.**
-`check-frontend-invariants.py` now reports fcitx5 **927/1000** and IBus **917/1000** (headroom 73/83,
-already below the >=100 target); those figures still include 59 excluded `trace/` LOC on each side plus
+`check-frontend-invariants.py` now reports fcitx5 **968** code LOC and IBus **998** code LOC (2026-12-25 advisory; the earlier 927/917 figures are historical);
+those figures still include 59 excluded `trace/` LOC on each side plus
 compaction, so removing the trace relocation leaves even less. FE11 is therefore an open maintainer
 ruling, not a settled acceptance gate.
 
@@ -92,8 +92,7 @@ guards, edit search, key rules and replacement span stay in `libhunmin`.
    tools/check-frontend-invariants.py` reports both adapters <=1000 with measured headroom for the
    planned call sites (target >=100 code LOC headroom each; if not met, propose a further shared move
    or obtain a maintainer FE11 ruling rather than shaving tests or splitting hidden files).
-   **Measured on this branch: fcitx5 927/1000 (numeric headroom 73), IBus 917/1000 (numeric headroom
-   83) — NOT accepted as settled (below the >=100 target).** Those figures include 59 code LOC in each
+   **Measured on this branch (2026-12-25): fcitx5 968 code LOC (headroom 32), IBus 998 code LOC (headroom 2) — NOT accepted as settled (below the >=100 target); earlier 927/917 figures are historical.** Those figures include 59 code LOC in each
    new `trace/` unit (`frontends/fcitx5/src/trace/fcitx_trace.cpp`, `frontends/ibus/src/trace/diag.c`,
    both compiled only under HUNMIN_TRACE) and line compaction; excluding the trace relocation leaves
    less headroom still. Shared candidate helpers (`precompose_dup`,
@@ -185,37 +184,46 @@ suggestions again; Hanja open failure does not leave FE24 suspended.
 
 ### 3.4 Key precedence, acceptance and provisional show policy
 
-Classifier precedence (FE2, engine-owned): (1) language key; (2) `HUNMIN_KEY_CANDIDATE_SELECT` when an
-FE24 list is current/open and the configured text-key binding matches (binding only matches
-`HUNMIN_KEY_TEXT` base codes; named keys like Enter are never bindable); (3) `HUNMIN_KEY_CANDIDATE` for
-the open list's keys; (4) chord; (5) unmapped; (6) feed. Adapters obey the answer.
+Classifier precedence (FE2, engine-owned; see `docs/DESIGN-CANDIDATE-MODEL.md` §2.7 for the 2026-12-25 #308 selection-key contract): (1) language key; (2) `HUNMIN_KEY_CANDIDATE_SELECT` when an FE24 list is current/open and a displayed-rank binding or legacy cursor binding matches (`HUNMIN_KEY_TEXT` printable base codes or named `HUNMIN_KEY_F1`..`F12`; Enter/Escape/arrows/pages are never bindable); (3) `HUNMIN_KEY_CANDIDATE` for the open list's keys; (4) chord; (5) unmapped; (6) feed. Adapters obey the answer.
 
-- **`HUNMIN_KEY_CANDIDATE_SELECT`:** handler implemented now, `candidate_select_key=0` provisional so
-  classifier never returns it until #308 sets an option. Choose highlighted index (default 0); on success
-  deliver `out.commit`, settle `kept`, clear view; on `candidate_choose` returning 0 (stale) close/dismiss
-  without committing and re-run the classifier for the same event with updated `candidates_open` (never
-  bypass the classifier).
+- **`HUNMIN_KEY_CANDIDATE_SELECT`:** handler resolves the engine target (§2.7): a displayed rank binding
+  chooses that shown rank/engine index, and the legacy cursor binding (if explicitly configured) chooses the
+  highlighted index (default 0). Defaults are F1 for displayed rank 0 and F2 for rank 1, other ranks unbound;
+  `candidate_digit_select` is removed and no digit or Space key is claimed by default
+  or through that removed option. Explicit digit and Space bindings are allowed when
+  the user configures them (ruling B, `docs/DESIGN-CANDIDATE-MODEL.md` §2.7) and are
+  validated/captured as printable key bindings; while the FE24 list is current, open
+  and the bound rank is displayed, an explicitly bound digit or Space selects that
+  candidate. On success deliver `out.commit`, settle
+  `kept`, clear view; on `candidate_choose` returning 0 (stale) close/dismiss without committing and re-run
+  the classifier for the same event with updated `candidates_open` (never bypass the classifier).
 - **`HUNMIN_KEY_CANDIDATE` on FE24:** Enter chooses highlighted; Escape closes/dismisses keeping typed
   text; Up/Down/PageUp/PageDown move/no-op and stay open; Left/Right close/dismiss and decline to client
   (fcitx5 no filter/accept, IBus returns 0). Hanja routing unchanged. Tap/click calls shared `select`.
   Never auto-apply.
 - **Other keys:** language key with FE24 open settles `mode-switched` and closes before switching;
   chord/unmapped/boundary closes/settles before boundary flush; feed closes/settles with the exact order
-  in §4.2. Space remains the ordinary boundary when `candidate_select_key=0`.
+  in §4.2. With no explicit digit/Space binding (the default), Space remains the ordinary
+  boundary and digits keep their normal layout/literal/boundary meaning; an explicitly
+  configured digit or Space binding is claimed only while the list is current/open and its
+  bound rank is displayed, otherwise it passes normally.
 - **Provisional options per layer:** `candidate_surface=0` (physical), `candidate_max=1`,
   `candidate_min_margin_milli=0`, `candidate_guard_dist0=1`, `candidate_guard_suppress_valid=0`,
-  `candidate_edit_radius=1`, `candidate_select_key=0`. Frontend passes configured values (max clamped
+  `candidate_edit_radius=1`, selection bindings per §2.7 (default F1/F2 for displayed ranks 0/1, other
+  ranks unbound; legacy cursor option not exposed). Frontend passes configured values (max clamped
   1..8 so FE25 `on` matches) and renders up to the returned list without re-ranking or hiding the
   distance-0 exact entry (hiding/pulling next rank needs max>=2 and is #308).
-- **Config surface:** fcitx5 `HunminConfig` rows `CandidateEnabled` (default true), `CandidateMax`
+- **Config surface:** the user-facing mechanism is `CandidateSelectKeys` (default F1/F2); the legacy `candidate_select_key`/`_shift` cursor option is deprecated internal/test compatibility only (resolved decision 2) with no user-facing row. fcitx5 `HunminConfig` rows `CandidateEnabled` (default true), `CandidateMax`
   (default 2 — the #308 trial provisional default, not a ruling; 1..8), `CandidateMinMarginMilli` (default 0), `SuggestionRecord` (default false), `SuggestionReset`
-  (one-shot false, §5.3); IBus GSettings keys `candidate-enabled`, `candidate-max` (default 2, trial),
-  `candidate-min-margin-milli`, `suggestion-record`, `suggestion-reset-nonce` (§5.3), exposed in the settings
-  window. Defaults live only in config.h/.gschema.xml. `CandidateEnabled=false` skips prepare/refresh/
-  display/FE25 suggestions entirely and closes a stale FE24 window while leaving Hanja/FE21 unaffected. Live
-  changes apply to live layers, close stale windows, and resync opt-in/timer (§5.3). Exact labels and
-  whether the enable toggle defaults on/off stay open; no selection-key row until #308; FE17's five-row
-  vocabulary is unchanged.
+  (one-shot false, §5.3), and `CandidateSelectKeys` (canonical 8-slot selection list, default
+  `F1,F2,,,,,,`; decision 3 A: #308 owns its persistence/config action, while #498/FE26 owns
+  the full settings-surface key-capture row and dependency rows per `docs/DESIGN-CANDIDATE-MODEL.md` §2.7); IBus GSettings keys `candidate-enabled`, `candidate-max` (default 2, trial),
+  `candidate-min-margin-milli`, `candidate-select-keys` (default `F1,F2,,,,,,`), `suggestion-record`,
+  `suggestion-reset-nonce` (§5.3), exposed in the settings window. Defaults live only in
+  config.h/.gschema.xml. `CandidateEnabled=false` skips prepare/refresh/display/FE25 suggestions entirely
+  and closes a stale FE24 window while leaving Hanja/FE21 unaffected. Live changes apply to live layers,
+  close stale windows, and resync opt-in/timer (§5.3). Exact labels and whether the enable toggle defaults
+  on/off stay open; FE17's five-row vocabulary is unchanged.
 
 ## 4. Refresh, invalidation, display and commit
 
@@ -478,7 +486,7 @@ must fail closed.
   `CandidateEnabled=false` no window; no-data layout no window; two contexts settle the first open round on
   focus change before the second records (one process pending round); default-build presentation still
   works; flag-on suggestion assertions. The shared glue/layer test (and IBus D1 state test) drives a non-default
-  `candidate_select_key`, checks stale choose, and re-runs the normal classifier path.
+  selection bindings (§2.7, including the legacy `candidate_select_key` compatibility path and default F1/F2 rank bindings), checks stale choose, and re-runs the normal classifier path.
 - **IBus D1/D2 (`engine-d1-ibus`, `engine-d2-ibus-ui`):** same at sink/bus level: one lookup table page
   9, click/Return/Down/Escape, Left/Right returns 0, Hanja/FE24 owner close isolation, Hanja open
   failure unsuspends, focus/reset/context, PASSWORD suppression with open round, new GSettings rows/UI
@@ -540,9 +548,7 @@ ctest --test-dir build-462 -j12 \
    integration; shared behaviour has one home in `libhunmin` or `frontends/common`), and adapter code
    LOC is advisory. The earlier >=100 headroom plan in §2.1 is historical; structural invariants
    I1–I11 still apply.
-2. **#308 show/select policy:** trial default two candidates (not a ruling) with provisional relative-confidence display, margin 0, Enter/tap provisional acceptance, no
-   auto-apply, no selection-key row; final counts, thresholds, distance-0 hiding and selecting key remain
-   maintainer's ruling.
+2. **#308 show/select policy:** trial default two candidates (not a ruling) with provisional relative-confidence display, margin 0, no auto-apply. Selection keys are amended by the 2026-12-25 #308 ruling and designed in `docs/DESIGN-CANDIDATE-MODEL.md` §2.7 (configurable `CandidateSelectKeys`, default F1/F2 for displayed ranks 0/1, additional ranks unbound, no default digit/Space stealing; explicit digit/Space bindings allowed when configured per ruling B; legacy `candidate_select_key` cursor compatibility not exposed in UI). Final shown counts, thresholds and distance-0 hiding remain the maintainer's ruling; opening `Hint`/hint path stays open.
 3. **B11 licence/AI-Hub (AI Hub part resolved 2026-12-21):** the maintainer ruling
    (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1) permits derived candidate data to ship with source
    attribution and forbids redistributing raw originals; the derived artifact is committed under

@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -28,6 +29,8 @@
 #include "suggestion_nf.h"
 #include "suggestion_ring.h"
 #include "hunmin_suggestion_ingest.h"
+#include "candidate_select_keys.h"
+#include "cJSON.h"
 
 namespace {
 
@@ -170,6 +173,19 @@ TEST_F(CandidateTest, ContextPrepareLoadsAllFivePairTables) {
     EXPECT_EQ(hunmin_ctx_candidate_prepare(ctx_, "physical", "dubeolsik"), 0);
     EXPECT_EQ(hunmin_ctx_candidate_prepare(ctx_, "onscreen", "us-qwerty"), 0);
     EXPECT_EQ(hunmin_ctx_candidate_prepare(ctx_, "onscreen", "dubeolsik"), 1);
+    /* #308 candidate data status: ready, missing pair, and error args. */
+    EXPECT_EQ(hunmin_ctx_candidate_data_status(nullptr, "onscreen", "dubeolsik"),
+              HUNMIN_CANDIDATE_DATA_ERROR);
+    EXPECT_EQ(hunmin_ctx_candidate_data_status(ctx_, nullptr, "dubeolsik"),
+              HUNMIN_CANDIDATE_DATA_ERROR);
+    EXPECT_EQ(hunmin_ctx_candidate_data_status(ctx_, "onscreen", nullptr),
+              HUNMIN_CANDIDATE_DATA_ERROR);
+    EXPECT_EQ(hunmin_ctx_candidate_data_status(ctx_, "bogus", "dubeolsik"),
+              HUNMIN_CANDIDATE_DATA_ERROR);
+    EXPECT_EQ(hunmin_ctx_candidate_data_status(ctx_, "onscreen", "dubeolsik"),
+              HUNMIN_CANDIDATE_DATA_READY);
+    EXPECT_EQ(hunmin_ctx_candidate_data_status(ctx_, "physical", "dubeolsik"),
+              HUNMIN_CANDIDATE_DATA_PAIR_MISSING);
 }
 
 TEST_F(CandidateTest, NoCandidateDataFailsClosed) {
@@ -200,6 +216,8 @@ TEST_F(CandidateTest, NoCandidateDataFailsClosed) {
     type(l, keys_of("rk"));
     EXPECT_EQ(hunmin_buffered_preedit_candidate_refresh(l), 0);
     EXPECT_EQ(hunmin_buffered_preedit_candidate_count(l), 0);
+    EXPECT_EQ(hunmin_ctx_candidate_data_status(ctx, "onscreen", "dubeolsik"),
+              HUNMIN_CANDIDATE_DATA_CORE_MISSING);
     hunmin_buffered_preedit_free(l);
     hunmin_ctx_free(ctx);
     std::error_code rmec;
@@ -552,6 +570,20 @@ TEST_F(CandidateTest, StaleGenerationAndOptionInvalidation) {
     EXPECT_EQ(hunmin_buffered_preedit_process_key(l, 'r', 0, nullptr), 1);
     EXPECT_EQ(hunmin_buffered_preedit_candidate_count(l), 0);
     EXPECT_EQ(hunmin_buffered_preedit_candidate_choose(l, 0, &out), 0);
+    /* every selection option is routing-only: set/get does not invalidate */
+    type(l, keys_of("k"));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    int before = hunmin_buffered_preedit_candidate_count(l);
+    ASSERT_GT(before, 0);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_select_key_0", 'q'));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_select_key_1", 'w'));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_select_key_2", 0x100 + (int)HUNMIN_KEY_F3));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_select_shift_0", 1));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_select_shift_1", 0));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_select_key", ';'));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_select_shift", 0));
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_count(l), before);
+    EXPECT_TRUE(hunmin_buffered_preedit_candidate_choose(l, 0, &out));
     /* option change invalidates */
     type(l, keys_of("k"));
     ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
@@ -582,18 +614,260 @@ TEST_F(CandidateTest, OptionsDefaultsAndValidation) {
     EXPECT_EQ(v, 1);
     ASSERT_TRUE(hunmin_buffered_preedit_get_option(l, "candidate_guard_suppress_valid", &v));
     EXPECT_EQ(v, 0);
+    /* #308 defaults: rank 0 = F1, rank 1 = F2, ranks 2..7 unbound; no legacy
+     * cursor; removed candidate_digit_select reads/writes false. */
+    EXPECT_EQ(std::string(), "");
+    ASSERT_TRUE(hunmin_buffered_preedit_get_option(l, "candidate_select_key_0", &v));
+    EXPECT_EQ(v, 0x100 + (int)HUNMIN_KEY_F1);
+    ASSERT_TRUE(hunmin_buffered_preedit_get_option(l, "candidate_select_key_1", &v));
+    EXPECT_EQ(v, 0x100 + (int)HUNMIN_KEY_F2);
+    for (int r = 2; r < 8; r++) {
+        char name[40];
+        snprintf(name, sizeof name, "candidate_select_key_%d", r);
+        ASSERT_TRUE(hunmin_buffered_preedit_get_option(l, name, &v)) << name;
+        EXPECT_EQ(v, 0) << name;
+        snprintf(name, sizeof name, "candidate_select_shift_%d", r);
+        ASSERT_TRUE(hunmin_buffered_preedit_get_option(l, name, &v)) << name;
+        EXPECT_EQ(v, 0) << name;
+    }
     ASSERT_TRUE(hunmin_buffered_preedit_get_option(l, "candidate_select_key", &v));
     EXPECT_EQ(v, 0);
+    ASSERT_TRUE(hunmin_buffered_preedit_get_option(l, "candidate_select_shift", &v));
+    EXPECT_EQ(v, 0);
+    EXPECT_FALSE(hunmin_buffered_preedit_get_option(l, "candidate_digit_select", &v));
+    EXPECT_FALSE(hunmin_buffered_preedit_set_option(l, "candidate_digit_select", 0));
+    EXPECT_FALSE(hunmin_buffered_preedit_set_option(l, "candidate_digit_select", 1));
     EXPECT_FALSE(hunmin_buffered_preedit_set_option(l, "candidate_max", 0));
     EXPECT_FALSE(hunmin_buffered_preedit_set_option(l, "candidate_max", 17));
     EXPECT_FALSE(hunmin_buffered_preedit_set_option(l, "candidate_edit_radius", 2));
     EXPECT_FALSE(hunmin_buffered_preedit_set_option(l, "candidate_surface", 2));
     EXPECT_FALSE(hunmin_buffered_preedit_set_option(l, "candidate_guard_dist0", 2));
-    EXPECT_FALSE(hunmin_buffered_preedit_set_option(l, "candidate_select_key", 128));
     EXPECT_FALSE(hunmin_buffered_preedit_set_option(l, "candidate_min_margin_milli", -1));
+    /* Selection bindings accept canonical printable US bases (including digits
+     * and Space), F1..F12 named codes, and 0; reject uppercase/non-US/other
+     * named/unknown values. */
+    EXPECT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_select_key_0", '1'));
+    EXPECT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_select_key_0", 0x20));
+    EXPECT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_select_key_0", ';'));
+    EXPECT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_select_key_0", 0x100 + (int)HUNMIN_KEY_F12));
+    EXPECT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_select_key_0", 0));
+    EXPECT_FALSE(hunmin_buffered_preedit_set_option(l, "candidate_select_key_0", 'A'));
+    EXPECT_FALSE(hunmin_buffered_preedit_set_option(l, "candidate_select_key_0", '!'));
+    EXPECT_FALSE(hunmin_buffered_preedit_set_option(l, "candidate_select_key_0", 0x7f));
+    EXPECT_FALSE(hunmin_buffered_preedit_set_option(l, "candidate_select_key_0", 128));
+    EXPECT_FALSE(hunmin_buffered_preedit_set_option(l, "candidate_select_key_0", 0x100 + (int)HUNMIN_KEY_ESCAPE));
+    EXPECT_FALSE(hunmin_buffered_preedit_set_option(l, "candidate_select_key_0", 0x100 + (int)HUNMIN_KEY_ENTER));
+    EXPECT_FALSE(hunmin_buffered_preedit_set_option(l, "candidate_select_key_0", -1));
+    EXPECT_FALSE(hunmin_buffered_preedit_set_option(l, "candidate_select_key_8", 'a'));
+    EXPECT_FALSE(hunmin_buffered_preedit_set_option(l, "candidate_select_shift_0", 2));
+    /* Legacy cursor accepts the same canonical printable set and 0; no named F. */
+    EXPECT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_select_key", '1'));
+    EXPECT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_select_key", 0x20));
+    EXPECT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_select_key", 0));
+    EXPECT_FALSE(hunmin_buffered_preedit_set_option(l, "candidate_select_key", 'A'));
+    EXPECT_FALSE(hunmin_buffered_preedit_set_option(l, "candidate_select_key", 0x100 + (int)HUNMIN_KEY_F1));
+    EXPECT_FALSE(hunmin_buffered_preedit_set_option(l, "candidate_select_key", 128));
+    EXPECT_FALSE(hunmin_buffered_preedit_set_option(l, "candidate_select_shift", 2));
     EXPECT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_max", 16));
     EXPECT_TRUE(hunmin_buffered_preedit_get_option(l, "candidate_max", &v));
     EXPECT_EQ(v, 16);
+    hunmin_buffered_preedit_free(l);
+}
+
+TEST_F(CandidateTest, SharedSelectionKeyCodecAndNormalization) {
+    const char *good = "F1,F2,,,,,,";
+    hunmin_candidate_select_keys keys;
+    ASSERT_EQ(hunmin_candidate_select_keys_parse(good, &keys), 1);
+    EXPECT_EQ(keys.key[0], 0x100 + (int)HUNMIN_KEY_F1);
+    EXPECT_EQ(keys.key[1], 0x100 + (int)HUNMIN_KEY_F2);
+    for (int r = 2; r < 8; r++) EXPECT_EQ(keys.key[r], 0);
+    char out[HUNMIN_CANDIDATE_SELECT_KEYS_CAP];
+    ASSERT_EQ(hunmin_candidate_select_keys_format(&keys, out, sizeof out), 1);
+    EXPECT_STREQ(out, good);
+    const char *digitSpace = "U+0031,U+0020,,,,,,";
+    ASSERT_EQ(hunmin_candidate_select_keys_parse(digitSpace, &keys), 1);
+    EXPECT_EQ(keys.key[0], '1');
+    EXPECT_EQ(keys.key[1], ' ');
+    ASSERT_EQ(hunmin_candidate_select_keys_format(&keys, out, sizeof out), 1);
+    EXPECT_STREQ(out, digitSpace);
+    ASSERT_EQ(hunmin_candidate_select_keys_parse("Shift+U+0031,Shift+F1,,,,,,", &keys), 1);
+    EXPECT_EQ(keys.key[0], '1'); EXPECT_EQ(keys.shift[0], 1);
+    EXPECT_EQ(keys.key[1], 0x100 + (int)HUNMIN_KEY_F1); EXPECT_EQ(keys.shift[1], 1);
+    /* max canonical length is 103 chars / 104 bytes with NUL */
+    std::string worst;
+    const char *tok[8] = {"Shift+U+0061","Shift+U+0062","Shift+U+0063","Shift+U+0064",
+                          "Shift+U+0065","Shift+U+0066","Shift+U+0067","Shift+U+0068"};
+    for (int i = 0; i < 8; i++) { if (i) worst += ","; worst += tok[i]; }
+    EXPECT_EQ(worst.size(), (size_t)103);
+    ASSERT_EQ(hunmin_candidate_select_keys_parse(worst.c_str(), &keys), 1);
+    ASSERT_EQ(hunmin_candidate_select_keys_format(&keys, out, sizeof out), 1);
+    EXPECT_EQ(std::string(out), worst);
+    EXPECT_EQ(hunmin_candidate_select_keys_valid((worst + ",F1").c_str()), 0);
+    char small[20];
+    EXPECT_EQ(hunmin_candidate_select_keys_format(&keys, small, sizeof small), 0);
+    for (const char *bad : {"", ",", "F0,,,,,,,", "F13,,,,,,,", "F01,,,,,,,",
+                            "U+0041,,,,,,,", "U+0021,,,,,,,", "U+0061,U+0061,,,,,,",
+                            "F1,F1,,,,,,", "F1,F2,,,,,,,", "F1,F2,F3,F4,F5,F6,F7,F8,F9",
+                            " F1,F2,,,,,,", "F1,F2,,,,,,x", "U+00a1,,,,,,,",
+                            "Shift+,,,,,,,", "F1,Shift+,,,,,,",
+                            "Shift+Shift+F1,,,,,,,", "F1,F2,F3,F4,F5,F6,F7,F8,F9"}) {
+        EXPECT_EQ(hunmin_candidate_select_keys_valid(bad), 0) << bad;
+    }
+    /* formatter rejects duplicate (key, shift) structs and empty+shift */
+    {
+        hunmin_candidate_select_keys dup;
+        memset(&dup, 0, sizeof dup);
+        dup.key[0] = 'a'; dup.key[1] = 'a';
+        char txt[HUNMIN_CANDIDATE_SELECT_KEYS_CAP];
+        EXPECT_EQ(hunmin_candidate_select_keys_format(&dup, txt, sizeof txt), 0);
+        dup.shift[0] = 1; dup.shift[1] = 1;
+        EXPECT_EQ(hunmin_candidate_select_keys_format(&dup, txt, sizeof txt), 0);
+        dup.shift[0] = 0; dup.shift[1] = 1;
+        ASSERT_EQ(hunmin_candidate_select_keys_format(&dup, txt, sizeof txt), 1);
+        EXPECT_STREQ(txt, "U+0061,Shift+U+0061,,,,,,");
+        hunmin_candidate_select_keys parsed;
+        ASSERT_EQ(hunmin_candidate_select_keys_parse(txt, &parsed), 1);
+        EXPECT_EQ(memcmp(&dup, &parsed, sizeof dup), 0);
+        hunmin_candidate_select_keys dup_f = {};
+        dup_f.key[0] = 0x100 + (int)HUNMIN_KEY_F1;
+        dup_f.key[1] = 0x100 + (int)HUNMIN_KEY_F1;
+        EXPECT_EQ(hunmin_candidate_select_keys_format(&dup_f, txt, sizeof txt), 0);
+        hunmin_candidate_select_keys empty_shift = {};
+        empty_shift.shift[0] = 1;
+        EXPECT_EQ(hunmin_candidate_select_keys_format(&empty_shift, txt, sizeof txt), 0);
+    }
+    /* canonical US normalization across frontend key shapes */
+    struct V { uint32_t sym, in_shift, base, out_shift; } vs[] = {
+        {'A', 0, 'a', 1}, {'z', 1, 'z', 1}, {'1', 1, '1', 1},
+        {'!', 0, '1', 1}, {'@', 1, '2', 1}, {':', 0, ';', 1},
+        {'"', 0, '\'', 1}, {'?', 0, '/', 1}, {'~', 0, '`', 1},
+        {'_', 0, '-', 1}, {'+', 0, '=', 1}, {'{', 0, '[', 1},
+        {'}', 0, ']', 1}, {'|', 0, '\\', 1}, {'<', 0, ',', 1},
+        {'>', 0, '.', 1}, {' ', 0, ' ', 0}, {' ', 1, ' ', 1},
+        {';', 0, ';', 0}, {'0', 0, '0', 0},
+    };
+    for (const V &v : vs) {
+        uint32_t base = 0, sh = 0;
+        ASSERT_EQ(hunmin_candidate_select_normalize_key(v.sym, v.in_shift, &base, &sh), 1) << v.sym;
+        EXPECT_EQ(base, v.base); EXPECT_EQ(sh, v.out_shift);
+    }
+    uint32_t b = 0, sh = 0;
+    EXPECT_EQ(hunmin_candidate_select_normalize_key(0x00e9, 0, &b, &sh), 0);
+    EXPECT_EQ(hunmin_candidate_select_normalize_key('!', 0, nullptr, &sh), 0);
+
+    /* Shared C/Python codec + normalization fixture (same file consumed by
+     * tools/suggestion-record.py --selfcheck). */
+    {
+        std::ifstream f("tests/suggestion/selection-key-vectors.json", std::ios::binary);
+        ASSERT_TRUE(f.good()) << "selection-key shared fixture missing";
+        std::string body((std::istreambuf_iterator<char>(f)),
+                         std::istreambuf_iterator<char>());
+        cJSON *root = cJSON_ParseWithLength(body.data(), body.size());
+        ASSERT_NE(root, nullptr) << "selection-key fixture JSON";
+        const cJSON *valid = cJSON_GetObjectItemCaseSensitive(root, "valid");
+        const cJSON *invalid = cJSON_GetObjectItemCaseSensitive(root, "invalid");
+        const cJSON *roundtrip = cJSON_GetObjectItemCaseSensitive(root, "format_roundtrip");
+        const cJSON *freject = cJSON_GetObjectItemCaseSensitive(root, "format_reject");
+        const cJSON *norm = cJSON_GetObjectItemCaseSensitive(root, "normalize");
+        ASSERT_TRUE(cJSON_IsArray(valid) && cJSON_IsArray(invalid) &&
+                    cJSON_IsArray(roundtrip) && cJSON_IsArray(freject) &&
+                    cJSON_IsArray(norm));
+        if (cJSON_IsArray(valid)) {
+            const cJSON *it = nullptr;
+            cJSON_ArrayForEach(it, valid) {
+                ASSERT_TRUE(cJSON_IsString(it));
+                ASSERT_EQ(hunmin_candidate_select_keys_valid(it->valuestring), 1)
+                    << it->valuestring;
+                ASSERT_EQ(hunmin_candidate_select_keys_parse(it->valuestring, &keys), 1)
+                    << it->valuestring;
+                ASSERT_EQ(hunmin_candidate_select_keys_format(&keys, out, sizeof out), 1)
+                    << it->valuestring;
+                EXPECT_STREQ(out, it->valuestring);
+            }
+        }
+        if (cJSON_IsArray(invalid)) {
+            const cJSON *it = nullptr;
+            cJSON_ArrayForEach(it, invalid) {
+                ASSERT_TRUE(cJSON_IsString(it));
+                EXPECT_EQ(hunmin_candidate_select_keys_valid(it->valuestring), 0)
+                    << it->valuestring;
+            }
+        }
+        auto load_keys = [](const cJSON *obj, hunmin_candidate_select_keys *k) {
+            memset(k, 0, sizeof *k);
+            const cJSON *karr = cJSON_GetObjectItemCaseSensitive(obj, "keys");
+            const cJSON *sarr = cJSON_GetObjectItemCaseSensitive(obj, "shifts");
+            for (int i = 0; i < 8 && cJSON_IsArray(karr) && cJSON_IsArray(sarr); i++) {
+                k->key[i] = cJSON_GetArrayItem(karr, i)->valueint;
+                k->shift[i] = cJSON_GetArrayItem(sarr, i)->valueint;
+            }
+        };
+        auto check_roundtrip = [&](const cJSON *it) {
+            ASSERT_TRUE(cJSON_IsObject(it));
+            hunmin_candidate_select_keys k;
+            load_keys(it, &k);
+            char txt[HUNMIN_CANDIDATE_SELECT_KEYS_CAP];
+            ASSERT_EQ(hunmin_candidate_select_keys_format(&k, txt, sizeof txt), 1);
+            ASSERT_TRUE(cJSON_IsString(cJSON_GetObjectItemCaseSensitive(it, "text")));
+            const char *want = cJSON_GetObjectItemCaseSensitive(it, "text")->valuestring;
+            EXPECT_STREQ(txt, want);
+            hunmin_candidate_select_keys parsed;
+            ASSERT_EQ(hunmin_candidate_select_keys_parse(txt, &parsed), 1) << want;
+            EXPECT_EQ(memcmp(&k, &parsed, sizeof k), 0) << want;
+        };
+        if (cJSON_IsArray(roundtrip)) {
+            const cJSON *it = nullptr;
+            cJSON_ArrayForEach(it, roundtrip) check_roundtrip(it);
+        }
+        if (cJSON_IsArray(freject)) {
+            const cJSON *it = nullptr;
+            cJSON_ArrayForEach(it, freject) {
+                ASSERT_TRUE(cJSON_IsObject(it));
+                hunmin_candidate_select_keys k;
+                load_keys(it, &k);
+                char txt[HUNMIN_CANDIDATE_SELECT_KEYS_CAP];
+                EXPECT_EQ(hunmin_candidate_select_keys_format(&k, txt, sizeof txt), 0)
+                    << (cJSON_GetObjectItemCaseSensitive(it, "name") &&
+                        cJSON_GetObjectItemCaseSensitive(it, "name")->valuestring
+                            ? cJSON_GetObjectItemCaseSensitive(it, "name")->valuestring
+                            : "?");
+            }
+        }
+        if (cJSON_IsArray(norm)) {
+            const cJSON *it = nullptr;
+            cJSON_ArrayForEach(it, norm) {
+                ASSERT_TRUE(cJSON_IsObject(it));
+                const cJSON *sym = cJSON_GetObjectItemCaseSensitive(it, "sym");
+                const cJSON *ins = cJSON_GetObjectItemCaseSensitive(it, "shift");
+                const cJSON *bout = cJSON_GetObjectItemCaseSensitive(it, "base");
+                const cJSON *sout = cJSON_GetObjectItemCaseSensitive(it, "out_shift");
+                ASSERT_TRUE(cJSON_IsNumber(sym) && cJSON_IsNumber(ins) &&
+                            cJSON_IsNumber(bout) && cJSON_IsNumber(sout));
+                uint32_t base = 0, shift_out = 0;
+                ASSERT_EQ(hunmin_candidate_select_normalize_key(
+                              (uint32_t)sym->valueint, (uint32_t)ins->valueint,
+                              &base, &shift_out), 1)
+                    << "sym " << sym->valueint;
+                EXPECT_EQ((int)base, bout->valueint) << "sym " << sym->valueint;
+                EXPECT_EQ((int)shift_out, sout->valueint) << "sym " << sym->valueint;
+            }
+        }
+        cJSON_Delete(root);
+    }
+    /* parse_or_default falls back to F1/F2; apply sets layer options */
+    EXPECT_EQ(hunmin_candidate_select_keys_parse_or_default("bad", &keys), 0);
+    EXPECT_EQ(keys.key[0], 0x100 + (int)HUNMIN_KEY_F1);
+    EXPECT_EQ(keys.key[1], 0x100 + (int)HUNMIN_KEY_F2);
+    hunmin_buffered_preedit *l = make_layer("dubeolsik", 1);
+    EXPECT_EQ(hunmin_candidate_select_keys_apply(l, "U+0031,U+0020,,,,,,"), 1);
+    int v = 0;
+    ASSERT_TRUE(hunmin_buffered_preedit_get_option(l, "candidate_select_key_0", &v));
+    EXPECT_EQ(v, '1');
+    ASSERT_TRUE(hunmin_buffered_preedit_get_option(l, "candidate_select_key_1", &v));
+    EXPECT_EQ(v, ' ');
+    EXPECT_EQ(hunmin_candidate_select_keys_apply(l, "invalid"), 0);
+    ASSERT_TRUE(hunmin_buffered_preedit_get_option(l, "candidate_select_key_0", &v));
+    EXPECT_EQ(v, 0x100 + (int)HUNMIN_KEY_F1);
     hunmin_buffered_preedit_free(l);
 }
 
@@ -722,8 +996,32 @@ TEST_F(CandidateTest, SuspendClearsAndClassifierPrecedence) {
     ev.id = HUNMIN_KEY_TEXT;
     ev.base = ';';
     ev.candidates_open = 1;
-    /* default select_key=0: space/selection not claimed */
+    /* default: F1/F2 are the only selection bindings; digits, Space,
+     * punctuation and named non-F keys are not claimed. */
     EXPECT_EQ(hunmin_buffered_preedit_classify(l, &ev), HUNMIN_KEY_FEED);
+    for (char c : std::string("1 2\t;q")) {
+        hunmin_key_event plain{};
+        plain.id = HUNMIN_KEY_TEXT;
+        plain.base = (uint8_t)c;
+        plain.candidates_open = 1;
+        EXPECT_EQ(hunmin_buffered_preedit_classify(l, &plain), HUNMIN_KEY_FEED)
+            << (int)c;
+    }
+    {
+        hunmin_key_event f1{};
+        f1.id = HUNMIN_KEY_F1;
+        f1.base = 0x70; /* TSF-like nonzero base: named match is id-only */
+        f1.candidates_open = 1;
+        int sr = -9;
+        int ei = hunmin_buffered_preedit_candidate_select_target(l, &f1, &sr);
+        ASSERT_GE(ei, 0);
+        EXPECT_EQ(sr, 0);
+        EXPECT_EQ(hunmin_buffered_preedit_classify(l, &f1), HUNMIN_KEY_CANDIDATE_SELECT);
+        hunmin_key_event f2 = f1;
+        f2.id = HUNMIN_KEY_F2;
+        EXPECT_GE(hunmin_buffered_preedit_candidate_select_target(l, &f2, &sr), 0);
+        EXPECT_EQ(sr, 1);
+    }
     ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_select_key", ';'));
     ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
     EXPECT_EQ(hunmin_buffered_preedit_classify(l, &ev), HUNMIN_KEY_CANDIDATE_SELECT);
@@ -1596,6 +1894,43 @@ TEST_F(StagedCandidateTest, OtherMalformedDataFailClosed) {
     hunmin_buffered_preedit_free(l);
 }
 
+TEST_F(StagedCandidateTest, CandidateDataStatusReportsPairAndCoreBroken) {
+    EXPECT_EQ(hunmin_ctx_candidate_data_status(ctx_, "onscreen", "dubeolsik"),
+              HUNMIN_CANDIDATE_DATA_READY);
+    EXPECT_EQ(hunmin_ctx_candidate_data_status(ctx_, "physical", "dubeolsik"),
+              HUNMIN_CANDIDATE_DATA_PAIR_MISSING);
+    EXPECT_EQ(hunmin_ctx_candidate_data_status(ctx_, "onscreen", "no-such-layout"),
+              HUNMIN_CANDIDATE_DATA_ERROR);
+    EXPECT_EQ(hunmin_ctx_candidate_data_status(ctx_, "onscreen", "us-qwerty"),
+              HUNMIN_CANDIDATE_DATA_ERROR);
+    const auto kp = root_ / "candidate" / "keys-dubeolsik.bin";
+    std::ifstream in(kp, std::ios::binary);
+    std::string orig((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    replace_in_file(kp, "HMKEY002", "HMKEY999", true);
+    reopen_ctx();
+    EXPECT_EQ(hunmin_ctx_candidate_data_status(ctx_, "onscreen", "dubeolsik"),
+              HUNMIN_CANDIDATE_DATA_PAIR_BROKEN);
+    { std::ofstream out(kp, std::ios::binary | std::ios::trunc); out << orig; }
+    const auto rk = root_ / "candidate" / "ranking.json";
+    std::ifstream rin(rk, std::ios::binary);
+    std::string rorig((std::istreambuf_iterator<char>(rin)), std::istreambuf_iterator<char>());
+    rin.close();
+    replace_in_file(rk, "hunmin.candidate-ranking/2", "hunmin.candidate-ranking/999");
+    reopen_ctx();
+    EXPECT_EQ(hunmin_ctx_candidate_data_status(ctx_, "onscreen", "dubeolsik"),
+              HUNMIN_CANDIDATE_DATA_CORE_BROKEN);
+    { std::ofstream out(rk, std::ios::binary | std::ios::trunc); out << rorig; }
+    /* schema-valid ranking without this pair's profiles is not READY even
+     * when the key index and error model files are present. */
+    replace_in_file(rk, "\"layout\": \"dubeolsik\"",
+                    "\"layout\": \"other-layout\"", true);
+    reopen_ctx();
+    EXPECT_EQ(hunmin_ctx_candidate_data_status(ctx_, "onscreen", "dubeolsik"),
+              HUNMIN_CANDIDATE_DATA_PAIR_MISSING);
+    { std::ofstream out(rk, std::ios::binary | std::ios::trunc); out << rorig; }
+}
+
 TEST_F(StagedCandidateTest, SyntheticLayoutIdNeedsOnlyDataFiles) {
     std::filesystem::create_directories(root_ / "layouts");
     const auto src_layout = std::filesystem::path(kRepoData) / "layouts" / "dubeolsik.json";
@@ -1808,37 +2143,182 @@ TEST(AutoswitchCandidateTest, ShownMappingConfidenceAndSelectTarget) {
         EXPECT_TRUE(std::isfinite(conf));
         EXPECT_GE(conf, 0.0);
         EXPECT_LE(conf, 100.0);
+        /* #308 default bindings F1/F2 for displayed ranks 0/1. */
         hunmin_key_event ev{};
-        ev.id = HUNMIN_KEY_TEXT;
+        ev.id = (r == 0) ? HUNMIN_KEY_F1 : HUNMIN_KEY_F2;
         ev.candidates_open = 1;
-        ev.base = (uint32_t)('1' + r);
         int sr = -9;
         int target = hunmin_buffered_preedit_candidate_select_target(p.l, &ev, &sr);
         EXPECT_EQ(target, ei);
+        EXPECT_EQ(sr, r);
+        /* named bindings match id only: nonzero base ignored */
+        ev.base = 0x70;
+        sr = -9;
+        EXPECT_EQ(hunmin_buffered_preedit_candidate_select_target(p.l, &ev, &sr), ei);
         EXPECT_EQ(sr, r);
     }
     hunmin_key_event ev{};
     ev.id = HUNMIN_KEY_TEXT;
     ev.candidates_open = 1;
-    ev.base = '3';
+    /* default digit/Space: unclaimed even while list open/current */
+    for (uint32_t digit = '1'; digit <= '3'; digit++) {
+        ev.base = digit;
+        EXPECT_EQ(hunmin_buffered_preedit_candidate_select_target(p.l, &ev, nullptr), -1);
+    }
+    ev.base = ' ';
     EXPECT_EQ(hunmin_buffered_preedit_candidate_select_target(p.l, &ev, nullptr), -1);
     ev.base = '1';
     ev.candidates_open = 0;
     EXPECT_EQ(hunmin_buffered_preedit_candidate_select_target(p.l, &ev, nullptr), -1);
     ev.candidates_open = 1;
+    /* legacy cursor binding returns -2 with shown rank -1, only for TEXT */
     ASSERT_TRUE(hunmin_buffered_preedit_set_option(p.l, "candidate_select_key", '1'));
     ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(p.l), 0);
     int sr = -9;
     EXPECT_EQ(hunmin_buffered_preedit_candidate_select_target(p.l, &ev, &sr),
               HUNMIN_CANDIDATE_SELECT_CURSOR);
     EXPECT_EQ(sr, -1);
+    /* named F1 event with a nonzero base cannot match a character/legacy
+     * binding (explicit ev->id == HUNMIN_KEY_TEXT guard) */
+    {
+        hunmin_key_event f = {};
+        f.id = HUNMIN_KEY_F1;
+        f.base = '1';
+        f.candidates_open = 1;
+        /* F1 default bound to rank 0, but not via the legacy '1' path */
+        EXPECT_GE(hunmin_buffered_preedit_candidate_select_target(p.l, &f, &sr), 0);
+    }
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(p.l, "candidate_select_key", 0));
     ASSERT_TRUE(hunmin_buffered_preedit_set_option(p.l, "candidate_select_key", 0));
     ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(p.l), 0);
+
+    /* Explicit digit and Space bindings work while open/current, including
+     * shift exactness; absent binding leaves digits/Space unclaimed. */
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(p.l, "candidate_select_key_0", '1'));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(p.l, "candidate_select_key_1", ' '));
+    ev.base = '1';
+    ASSERT_GE(hunmin_buffered_preedit_candidate_select_target(p.l, &ev, &sr), 0);
+    EXPECT_EQ(sr, 0);
+    ev.base = ' ';
+    ASSERT_GE(hunmin_buffered_preedit_candidate_select_target(p.l, &ev, &sr), 0);
+    EXPECT_EQ(sr, 1);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(p.l, "candidate_select_shift_0", 1));
+    ev.base = '1';
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_select_target(p.l, &ev, &sr), -1);
+    ev.shift = 1;
+    EXPECT_GE(hunmin_buffered_preedit_candidate_select_target(p.l, &ev, &sr), 0);
+    ev.shift = 0;
+    ev.mods = HUNMIN_MOD_SHIFT;
+    EXPECT_GE(hunmin_buffered_preedit_candidate_select_target(p.l, &ev, &sr), 0);
+    ev.mods = 0;
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(p.l, "candidate_select_shift_0", 0));
+
+    /* Duplicate configured rank bindings resolve to the lowest rank. */
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(p.l, "candidate_select_key_0", 'q'));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(p.l, "candidate_select_key_1", 'q'));
+    ev.base = 'q';
+    ASSERT_GE(hunmin_buffered_preedit_candidate_select_target(p.l, &ev, &sr), 0);
+    EXPECT_EQ(sr, 0);
+
+    /* Higher-rank bindings are dormant until that displayed rank exists. */
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(p.l, "candidate_select_key_2", 'z'));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(p.l, "candidate_shown_max", 2));
+    ev.base = 'z';
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_select_target(p.l, &ev, &sr), -1);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(p.l, "candidate_shown_max", 3));
+    /* Raising shown max activates the rank-2 binding only when a third row is
+     * actually displayed (the fixture has at least two shown rows). */
+    ev.base = 'z';
+    if (hunmin_buffered_preedit_candidate_shown_count(p.l) >= 3)
+        EXPECT_GE(hunmin_buffered_preedit_candidate_select_target(p.l, &ev, &sr), 0);
+    else
+        EXPECT_EQ(hunmin_buffered_preedit_candidate_select_target(p.l, &ev, &sr), -1);
+
+    /* single shown = 100% confidence; hidden exact row not selectable */
     ASSERT_TRUE(hunmin_buffered_preedit_set_option(p.l, "candidate_shown_max", 1));
     ASSERT_EQ(hunmin_buffered_preedit_candidate_shown_count(p.l), 1);
     int only = hunmin_buffered_preedit_candidate_shown_index(p.l, 0);
     EXPECT_NEAR(hunmin_buffered_preedit_candidate_confidence(p.l, only), 100.0, 1e-9);
     EXPECT_TRUE(std::isnan(hunmin_buffered_preedit_candidate_confidence(p.l, 99)));
+    /* closed/suspended states return -1 and mutate nothing */
+    ev.id = HUNMIN_KEY_F2;
+    ev.base = 0;
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_select_target(p.l, &ev, &sr), -1);
+    hunmin_buffered_preedit_candidate_suspend(p.l, 1);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_select_target(p.l, &ev, &sr), -1);
+    EXPECT_EQ(sr, -1);
+}
+
+TEST(AutoswitchCandidateTest, SelectionTargetStateGatesAndHangulOffSelection) {
+    /* Hangul layer under autoswitch OFF: FE24 candidates exist with OFF, and
+     * selection commits with the mode rule unchanged (same-language Hangul). */
+    const char *dir = kRepoData;
+    hunmin_ctx *ctx = hunmin_ctx_new(&dir, 1);
+    ASSERT_NE(ctx, nullptr);
+    hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(
+        ctx, "sin3-p2-basic", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l, nullptr);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_surface", 0));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "autoswitch", 0));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_shown_max", 2));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_prepare(l), 0);
+    hunmin_key_result out{};
+    for (const char *q = "kf"; *q; q++)
+        hunmin_buffered_preedit_process_key(l, (unsigned char)*q, 0, &out);
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    int shown = hunmin_buffered_preedit_candidate_shown_count(l);
+    ASSERT_GE(shown, 1);
+    int target = hunmin_buffered_preedit_candidate_shown_index(l, 0);
+    hunmin_key_event f1{};
+    f1.id = HUNMIN_KEY_F1;
+    f1.candidates_open = 1;
+    int sr = -9;
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_select_target(l, &f1, &sr), target);
+    EXPECT_EQ(sr, 0);
+    ASSERT_EQ(hunmin_buffered_preedit_candidate_choose(l, target, &out), 1);
+    EXPECT_EQ(hunmin_buffered_preedit_take_judgement(l), -1)
+        << "same-language Hangul OFF selection does not switch mode";
+    hunmin_buffered_preedit_free(l);
+
+    /* State gates: closed candidates_open=0, stale list, hidden exact row
+     * leaving zero shown, suspended and empty list all unclaimed. */
+    l = hunmin_buffered_preedit_new(ctx, "dubeolsik", "us-qwerty",
+                                    HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l, nullptr);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_surface", 1));
+    ASSERT_TRUE(hunmin_buffered_preedit_candidate_prepare(l));
+    for (const char *q = "rk"; *q; q++)
+        hunmin_buffered_preedit_process_key(l, (unsigned char)*q, 0, nullptr);
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    hunmin_key_event f1b{};
+    f1b.id = HUNMIN_KEY_F1;
+    f1b.candidates_open = 1;
+    sr = -9;
+    EXPECT_GE(hunmin_buffered_preedit_candidate_select_target(l, &f1b, &sr), 0);
+    f1b.candidates_open = 0;
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_select_target(l, &f1b, &sr), -1);
+    f1b.candidates_open = 1;
+    /* stale generation after a key */
+    hunmin_buffered_preedit_process_key(l, 'k', 0, nullptr);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_select_target(l, &f1b, &sr), -1);
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    /* hidden exact rows all filtered -> zero shown -> F1/F2 unclaimed */
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_show_exact", 0));
+    if (hunmin_buffered_preedit_candidate_shown_count(l) == 0)
+        EXPECT_EQ(hunmin_buffered_preedit_candidate_select_target(l, &f1b, &sr), -1);
+    /* suspended clears list and target */
+    hunmin_buffered_preedit_candidate_suspend(l, 1);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_count(l), 0);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_select_target(l, &f1b, &sr), -1);
+    /* unknown/named non-function keys are never selection bindings */
+    hunmin_buffered_preedit_candidate_suspend(l, 0);
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    hunmin_key_event named{};
+    named.id = HUNMIN_KEY_ESCAPE;
+    named.candidates_open = 1;
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_select_target(l, &named, &sr), -1);
+    hunmin_buffered_preedit_free(l);
+    hunmin_ctx_free(ctx);
 }
 
 TEST(AutoswitchCandidateTest, ChooseFailureClearsPendingJudgement) {
@@ -2081,7 +2561,7 @@ TEST(AutoswitchCandidateTest, UserSourceNotOverwrittenByDictionaryPrefix) {
     std::filesystem::remove(uf, ec);
 }
 
-TEST(AutoswitchCandidateTest, PartialHangulJamoDoesNotClaimTrialDigits) {
+TEST(AutoswitchCandidateTest, PartialHangulJamoDigitsKeepLayoutAndExplicitBindingSelects) {
     const char *dir = kRepoData;
     hunmin_ctx *ctx = hunmin_ctx_new(&dir, 1);
     ASSERT_NE(ctx, nullptr);
@@ -2096,10 +2576,26 @@ TEST(AutoswitchCandidateTest, PartialHangulJamoDoesNotClaimTrialDigits) {
     EXPECT_GT(hunmin_buffered_preedit_candidate_count(l), 0);
     EXPECT_GT(hunmin_buffered_preedit_candidate_shown_count(l), 0)
         << "existing FE24 completion display on a partial jamo is unchanged";
+    /* Default: no digit selection key; tier digit 1 keeps its layout meaning. */
+    hunmin_key_event digit{};
+    digit.id = HUNMIN_KEY_TEXT;
+    digit.base = '1';
+    digit.candidates_open = 1;
+    EXPECT_EQ(hunmin_buffered_preedit_classify(l, &digit), HUNMIN_KEY_FEED);
     hunmin_buffered_preedit_process_key(l, '1', 0, &out);
     ASSERT_NE(out.commit, nullptr);
     EXPECT_NE(std::string(out.commit).find("\xE3\x85\x87"), std::string::npos)
         << "sin3-p2 tier digit 1 still commits after the partial jamo";
+    /* Explicitly configured digit/Space bindings are ordinary selection
+     * bindings while the list is current/open/displayed, in both layers. */
+    hunmin_buffered_preedit_reset(l);
+    hunmin_buffered_preedit_process_key(l, 'j', 0, &out);
+    hunmin_buffered_preedit_process_key(l, 'k', 0, &out);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "candidate_select_key_0", '1'));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    EXPECT_EQ(hunmin_buffered_preedit_classify(l, &digit), HUNMIN_KEY_CANDIDATE_SELECT);
+    digit.candidates_open = 0;
+    EXPECT_NE(hunmin_buffered_preedit_classify(l, &digit), HUNMIN_KEY_CANDIDATE_SELECT);
     hunmin_buffered_preedit_free(l);
     hunmin_ctx_free(ctx);
 }

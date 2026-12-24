@@ -7,6 +7,7 @@
 
 #include "hunmin_state.h"
 #include "../../common/special/special_mod.h"
+#include "../../common/candidate/candidate_select_keys.h"
 
 #include <gio/gio.h>
 #include <glib.h>
@@ -346,6 +347,17 @@ int hunmin_ibus_store_apply(hunmin_ibus_settings *s, struct hunmin_state *state)
         g_settings_get_uint(s->gs, "suggestion-reset-nonce");
     hunmin_state_set_candidate_options(state, cand_enabled, cand_max, cand_margin,
                                        s->suggestion_record);
+    char *select_keys = g_settings_get_string(s->gs, "candidate-select-keys");
+    if (!select_keys || !hunmin_candidate_select_keys_valid(select_keys)) {
+        hunmin_ibus_store_record_rejection(s, select_keys ? select_keys : "");
+        g_debug("hunmin: candidate-select-keys `%s` invalid; using default",
+                select_keys ? select_keys : "");
+        (void)hunmin_state_set_candidate_select_keys(
+            state, HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT);
+    } else {
+        (void)hunmin_state_set_candidate_select_keys(state, select_keys);
+    }
+    g_free(select_keys);
 
     char **keys = g_settings_get_strv(s->gs, "switch-keys");
     const gsize nkeys = keys ? g_strv_length(keys) : 0;

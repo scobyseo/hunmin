@@ -739,6 +739,40 @@ TEST_F(IbusUiTest, KeyTranslationKeepsTheLayoutRowAndTheCapsInversionApart) {
     EXPECT_EQ(ctrl_a.mods, HUNMIN_MOD_CTRL);
     EXPECT_EQ(ctrl_a.base, static_cast<uint32_t>('a'));
 
+    /* #308 canonical printable normalization across frontends. */
+    const struct { guint sym; guint state; uint32_t base; uint32_t shift; } norm[] = {
+        {'!', 0, '1', 1u}, {'!', IBUS_SHIFT_MASK, '1', 1u},
+        {'@', 0, '2', 1u}, {':', 0, ';', 1u}, {'"', 0, '\'', 1u},
+        {'?', 0, '/', 1u}, {'~', 0, '`', 1u}, {'_', 0, '-', 1u},
+        {'+', 0, '=', 1u}, {'{', 0, '[', 1u}, {'|', 0, '\\', 1u},
+        {'<', 0, ',', 1u}, {'>', 0, '.', 1u},
+        {' ', 0, ' ', 0u}, {' ', IBUS_SHIFT_MASK, ' ', 1u},
+        {'p', IBUS_SHIFT_MASK, 'p', 1u}, {'1', IBUS_SHIFT_MASK, '1', 1u},
+    };
+    for (const auto &v : norm) {
+        const hunmin_key_event ev = hunmin_ibus_translate_key(v.sym, v.state, 0, nullptr);
+        EXPECT_EQ(ev.id, HUNMIN_KEY_TEXT);
+        EXPECT_EQ(ev.base, v.base) << "sym " << v.sym;
+        EXPECT_EQ(ev.shift, v.shift) << "sym " << v.sym;
+    }
+    const hunmin_key_event nonus = hunmin_ibus_translate_key(0x00e9, 0, 0, nullptr);
+    EXPECT_EQ(nonus.base, 0u) << "non-US symbol is not a printable binding";
+
+    /* #308 named F keys map by id only with base=0 and carry shifted state. */
+    const struct { guint sym; hunmin_key_id id; } fkeys[] = {
+        {IBUS_KEY_F1, HUNMIN_KEY_F1}, {IBUS_KEY_F2, HUNMIN_KEY_F2},
+        {IBUS_KEY_F12, HUNMIN_KEY_F12},
+    };
+    for (const auto &f : fkeys) {
+        const hunmin_key_event ev = hunmin_ibus_translate_key(f.sym, 0, 0, nullptr);
+        EXPECT_EQ(ev.id, f.id);
+        EXPECT_EQ(ev.base, 0u);
+        EXPECT_EQ(ev.shift, 0u);
+        const hunmin_key_event sh = hunmin_ibus_translate_key(f.sym, IBUS_SHIFT_MASK, 0, nullptr);
+        EXPECT_EQ(sh.id, f.id);
+        EXPECT_EQ(sh.shift, 1u);
+    }
+
     /* The language key is a STORED row, so this needs the schema's compiled
      * default (§FE17). Read it through the same reader the engine uses rather
      * than restating the pair here. */
@@ -1123,6 +1157,56 @@ TEST_F(IbusUiTest, CapsLockBlocksTheSymbolTier) {
 }
 
 
+/* #308 selection keys on the shared Linux frontend: default F1/F2 select
+ * displayed ranks 0/1, an explicit digit/Space config selects its rank while
+ * open, and an invalid stored list falls closed to F1/F2. */
+TEST_F(IbusUiTest, Fe24SelectionKeysDefaultAndConfigured) {
+    hunmin_state *state = hunmin_ibus_engine_state(HUNMIN_IBUS_ENGINE(engine_));
+    ASSERT_NE(nullptr, state);
+    ASSERT_TRUE(hunmin_state_set_layouts(state, "sin3-p2-basic", "us-qwerty"));
+    hunmin_state_set_candidate_options(state, 1, 2, 0, 0);
+
+    Type("kf");
+    ASSERT_FALSE(captured_.tables.empty());
+    captured_.commits.clear();
+    EXPECT_TRUE(Key(IBUS_KEY_F1));
+    ASSERT_FALSE(captured_.commits.empty());
+    EXPECT_EQ(captured_.commits.back(), "가나");
+
+    hunmin_state_reset(state);
+    Type("kf");
+    captured_.commits.clear();
+    EXPECT_TRUE(Key(IBUS_KEY_F2));
+    ASSERT_FALSE(captured_.commits.empty());
+    EXPECT_EQ(captured_.commits.back(), "가다");
+
+    ASSERT_EQ(hunmin_state_set_candidate_select_keys(state, "U+0031,U+0020,,,,,,"), 1);
+    hunmin_state_reset(state);
+    Type("kf");
+    captured_.commits.clear();
+    EXPECT_TRUE(Key('1'));
+    ASSERT_FALSE(captured_.commits.empty());
+    EXPECT_EQ(captured_.commits.back(), "가나");
+
+    hunmin_state_reset(state);
+    Type("kf");
+    captured_.commits.clear();
+    EXPECT_TRUE(Key(IBUS_KEY_space));
+    ASSERT_FALSE(captured_.commits.empty());
+    EXPECT_EQ(captured_.commits.back(), "가다");
+
+    /* Invalid list falls back to default F1/F2. */
+    ASSERT_EQ(hunmin_state_set_candidate_select_keys(state, "F1,F1,,,,,,"), 0);
+    EXPECT_STREQ(hunmin_state_candidate_select_keys(state), "F1,F2,,,,,,");
+    hunmin_state_reset(state);
+    Type("kf");
+    captured_.commits.clear();
+    EXPECT_TRUE(Key(IBUS_KEY_F1));
+    ASSERT_FALSE(captured_.commits.empty());
+    EXPECT_EQ(captured_.commits.back(), "가나");
+    hunmin_state_reset(state);
+}
+
 /* FE24 candidates ride the one lookup table surface (page 9 ceiling), with
  * the trial relative-confidence auxiliary detail when at least two rows are
  * shown, and Return commits the highlighted row. */
@@ -1369,6 +1453,7 @@ TEST_F(IbusUiTest, SuggestionSettingsChangesDoNotCommitOpenRound) {
     g_settings_reset(gs, "candidate-enabled");
     g_settings_reset(gs, "candidate-max");
     g_settings_reset(gs, "candidate-min-margin-milli");
+    g_settings_reset(gs, "candidate-select-keys");
     g_settings_reset(gs, "suggestion-record");
     g_settings_reset(gs, "suggestion-reset-nonce");
     g_clear_object(&gs);

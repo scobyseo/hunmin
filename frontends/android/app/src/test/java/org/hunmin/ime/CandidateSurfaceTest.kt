@@ -10,6 +10,7 @@ package org.hunmin.ime
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -142,8 +143,13 @@ class CandidateSurfaceTest {
         assertTrue(adapter.candidateRefresh() > 0)
         assertEquals(1, adapter.candidateShownCount())
         assertShownMatchesEngine()
-        // Android soft strip is tap-only (#482 §5.2): digits keep typing.
-        assertEquals(0, adapter.getOption("candidate_digit_select"))
+        // Android soft strip is tap-only (#482 §5.2 / #308): the digit option is
+        // removed and every rank selection binding is zeroed on Android layers.
+        assertNull(adapter.getOption("candidate_digit_select"))
+        for (r in 0..7) {
+            assertEquals(0, adapter.getOption("candidate_select_key_$r"))
+            assertEquals(0, adapter.getOption("candidate_select_shift_$r"))
+        }
         adapter.setFe24ListState(true, shownIndices().firstOrNull() ?: -1)
         var selected = false
         adapter.onKey(
@@ -602,21 +608,36 @@ class CandidateSurfaceTest {
     }
 
     @Test
-    fun classifierCandidateSelectPathUsesCallbackAndEngineIndex() {
-        val adapter = HunminAdapter(ctx, "dubeolsik", "us-qwerty", "word", candidateSurface = true)
-        assertTrue(adapter.prepareContextCandidates("onscreen", "dubeolsik"))
-        val ic = RecordingInputConnection()
-        adapter.onKey(key('r'), 0, ic)
-        adapter.onKey(key('k'), 0, ic)
-        val selectKey = key('q')
-        assertTrue(adapter.setOption("candidate_select_key", 'q'.code))
-        assertTrue(adapter.candidateRefresh() > 0)
-        adapter.setFe24ListState(true, 0)
-        var callback = false
-        val handled = adapter.onKey(selectKey, 0, ic, candidatesOpen = true,
-            onCandidateSelect = { callback = true; true })
-        assertTrue("selection key consumed", handled)
-        assertTrue("classifier routed to callback", callback)
-        adapter.close()
+    fun androidHardwareAndTouchLayersKeepSelectionBindingsUnbound() {
+        // #308: all Android layers (touch and hardware) zero every displayed-
+        // rank selection binding and its shift; no hardware selection exists.
+        val touch = HunminAdapter(ctx, "dubeolsik", "us-qwerty", "word", candidateSurface = true)
+        val hardware = HunminAdapter(ctx, "dubeolsik", "us-qwerty", "word", candidateSurface = false)
+        try {
+            for (adapter in listOf(touch, hardware)) {
+                for (r in 0..7) {
+                    assertEquals("rank $r key", 0, adapter.getOption("candidate_select_key_$r"))
+                    assertEquals("rank $r shift", 0, adapter.getOption("candidate_select_shift_$r"))
+                }
+                assertNull(adapter.getOption("candidate_digit_select"))
+                assertEquals(0, adapter.getOption("candidate_select_key"))
+            }
+            assertTrue(touch.prepareContextCandidates("onscreen", "dubeolsik"))
+            val ic = RecordingInputConnection()
+            touch.onKey(key('r'), 0, ic)
+            touch.onKey(key('k'), 0, ic)
+            assertTrue(touch.candidateRefresh() > 0)
+            touch.setFe24ListState(true, 0)
+            var callback = false
+            touch.onKey(key('q'), 0, ic, candidatesOpen = true,
+                onCandidateSelect = { callback = true; true })
+            assertFalse("unbound q never selects a candidate", callback)
+            touch.onKey(key('1'), 0, ic, candidatesOpen = true,
+                onCandidateSelect = { callback = true; true })
+            assertFalse("unbound digit never selects a candidate", callback)
+        } finally {
+            touch.close()
+            hardware.close()
+        }
     }
 }
