@@ -214,8 +214,12 @@ adb install -r -g "$TEST_APK"   >/dev/null || fail "adb install (androidTest) fa
 adb install -r -g "$EDITOR_APK" >/dev/null || fail "adb install (fixture editor) failed"
 
 # --- run --------------------------------------------------------------------
-echo "== am instrument $RUNNER"
-OUT="$(adb shell am instrument -w -r "$RUNNER" 2>&1)" || true
+# The candidate device measurement class (§8.2) is a dedicated benchmark, not
+# part of this suite; its @DeviceMeasurementOnly annotation keeps it out unless
+# tools/android-candidate-measure.py runs it explicitly. The suite count stays
+# the six behavior tests this tier owns.
+echo "== am instrument $RUNNER (excluding DeviceMeasurementOnly)"
+OUT="$(adb shell am instrument -w -r -e notAnnotation org.hunmin.ime.DeviceMeasurementOnly "$RUNNER" 2>&1)" || true
 printf '%s\n' "$OUT"
 
 # What must be true for this run to mean anything:
