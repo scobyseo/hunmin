@@ -207,8 +207,8 @@ Run in `build-data` (llvm-mingw, Ninja; default configuration) unless noted:
 
 ## Not done / pending
 
-- Device/emulator runs and APK size/memory measurements (explicitly out of
-  scope here; `[device]` pending, `#463/#464`).
+- Emulator and physical-phone measurements were added 2026-12-24
+  (§ Device measurement).
 - No fresh measurement of the `sin3-p2` correction weights; its seed remains
   provisional-inherited until measured.
 - #456 does not change #308 show/select policy, confidence/display defaults,
@@ -329,3 +329,100 @@ Caps hold: base+derived 234,493 <= 250,000; derived 20,000 <= 30,000;
   synthetic suffix/contraction/segmentation rules and bare-suffix negatives.
 - `ctest --test-dir build-data -R '^engine-candidate-model$' --output-on-failure`
   — passed (12.24 s).
+
+## Device measurement (2026-12-24, #456 verification)
+
+Status: **emulator and physical-phone measurements recorded 2026-12-24;
+natural-use FE25 offer outcomes remain `[person]`.** Both are named-device
+measurements under the §8.2 harness and not verdicts on the acceptance targets.
+The physical phone attached was **Samsung SM-S938N** (serial `R3CY10VJD7E`,
+Android 17 / API 37); the design-named Samsung SM-F971N (serial
+`R5KL808WBPN`) was not attached and remains unmeasured. This verifies the
+size, memory and per-key refresh latency part of the #456 checklist.
+
+### Method and provenance
+
+- **Device:** named emulator **`hunmin-e2e` AVD**, Android 15 / API 35,
+  `x86_64`, model `sdk_gphone64_x86_64` (`emu64xa`, hardware `ranchu`), 1080x2400
+  at 420 dpi, serial `emulator-5554`. The physical-phone run is recorded
+  separately below.
+- **Build:** clean source `6c3513bfaad830aa8d34188e681af417a00143d4`, debug APK
+  `hunmin-0.3.0-debug.apk` (15,577,637 bytes) containing the committed 14-file,
+  26,215,503-byte candidate artifact. Candidate assets contribute 14 entries,
+  10,275,162 compressed bytes (26,215,503 uncompressed); the exact no-candidate
+  APK delta was not separately built.
+- **Harness:** `tools/android-candidate-measure.py --out <dir>` installs the
+  debug and test APKs, runs
+  `CandidateDeviceMeasurementTest#prepareData` in one fresh app process, then
+  force-stops and runs `CandidateDeviceMeasurementTest#measureCandidateModel` in
+  a second fresh process. The test class carries `@DeviceMeasurementOnly` and
+  `tools/android-espresso.sh` excludes it with `-e notAnnotation`, so the
+  routine Espresso tier still runs its six behaviour tests (`PASS: 6 Espresso
+  tests executed, none failed`). The script writes `result.json` and `meta.json`
+  beside the output; `meta.json` records source revision, device properties,
+  artifact hashes and the method/exclusions. No typed or candidate text is
+  stored.
+- **Workload:** deterministic synthetic dubeolsik key sequence (Java `Random`
+  seed 451; alternating consonants and vowels, 1–4 syllables per word). 40
+  warmup words (248 keys, not timed) followed by 400 measured words (2,324
+  keys). Of the measured rounds, 1,378 had candidates (1,378 shown: 1,062
+  completion, 614 correction), 946 had none. This is a latency workload, not a
+  natural-use session, not a prompt sheet and not a measurement of typing time.
+- **Timing definition:** refresh latency is `System.nanoTime()` around
+  `candidate_refresh()` and every JNI accessor read used by the service's
+  `snapshotCandidates()` path (the same window as the existing `lat` field,
+  §3.2). Prepare/load, UI rendering and FE25 writer I/O are excluded; the
+  separate key-path column also includes `nativeLayerKey()`. Quantiles are
+  nearest-rank over the 2,324 measured keys. The cold first key is a separate
+  single sample on a fresh layer after `hunmin_ctx_candidate_prepare` completed
+  off the key path; prepare time itself is reported separately.
+
+### Results (emulator, Android 15 / API 35, x86_64)
+
+| row | measured |
+|---|---:|
+| artifact files / bytes | 14 / 26,215,503 |
+| APK size / candidate assets compressed | 15,577,637 / 10,275,162 bytes |
+| context prepare (load artifact) | 55,638 µs (55.64 ms) |
+| cold first key — refresh / key path | 602 / 643 µs |
+| warm refresh — n | 2,324 keys |
+| warm refresh — min / p50 / p90 / p95 / p99 / max | 39 / 87 / 115 / 128 / 218 / 386 µs |
+| warm key path — min / p50 / p90 / p95 / p99 / max | 40 / 88 / 116 / 129 / 223 / 387 µs |
+| RSS before / after load / steady | 161,275,904 / 208,912,384 / 210,264,064 bytes |
+| RSS delta after load / steady vs before | 47,636,480 / 48,988,160 bytes |
+| VmHWM before / after load | 162,263,040 / 213,061,632 bytes |
+| sampled peak RSS during load | 213,061,632 bytes |
+| model version after prepare/refresh | `candidate/1/none` |
+
+### Results (physical phone, Samsung SM-S938N, Android 17 / API 37, arm64-v8a)
+
+**Device:** Samsung **SM-S938N** (`pa3q`, hardware `qcom`), Android 17 / API 37,
+`arm64-v8a`, 1440x3120 at 600 dpi, serial `R3CY10VJD7E`; the design-named
+Samsung SM-F971N was not attached, so no result is claimed for that model.
+**Build:** clean source `3174d8bf4cdc499bcec1df5b0d723693903285d5`, same
+15,577,637-byte debug APK with the same 14-file, 26,215,503-byte artifact
+(10,275,162 compressed asset bytes). **Harness:** the same
+`tools/android-candidate-measure.py` with `--serial R3CY10VJD7E` and the same
+deterministic seed-451 workload (400 measured words, 2,324 keys; 1,378 rounds
+with candidates: 1,062 completion, 614 correction; 946 with none). It is a
+synthetic latency benchmark, not natural use or a prompt sheet.
+
+| row | measured |
+|---|---:|
+| context prepare (load artifact) | 77,404 µs (77.40 ms) |
+| cold first key — refresh / key path | 293 / 354 µs |
+| warm refresh — min / p50 / p90 / p95 / p99 / max | 34 / 73 / 92 / 98 / 126 / 366 µs |
+| warm key path — min / p50 / p90 / p95 / p99 / max | 34 / 73 / 93 / 98 / 127 / 366 µs |
+| RSS before / after load / steady | 169,758,720 / 219,189,248 / 220,573,696 bytes |
+| RSS delta after load / steady vs before | 49,430,528 / 50,814,976 bytes |
+| VmHWM before / after load | 179,228,672 / 221,855,744 bytes |
+| sampled peak RSS during load | 221,184,000 bytes |
+| model version after prepare/refresh | `candidate/1/none` |
+
+Design target lines in `docs/DESIGN-CANDIDATE-MODEL.md` §7.1 are warm p50
+≤0.5 ms, warm p95 ≤2 ms, no warm key >5 ms, and cold first key ≤10 ms with
+prepare off the key path. The emulator and SM-S938N phone numbers are recorded
+as separate named-device measurements; the maintainer judges whether they
+satisfy the acceptance line. The FE25 `lat` record path and natural-use offer
+outcomes remain `[person]`/§8.2 items and were not measured by this synthetic
+benchmark.
