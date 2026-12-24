@@ -35,8 +35,11 @@ extern "C" {
 #include "../../common/session/hunmin_session.h"
 #include "../../common/suggestion/suggestion.h"
 #include "../../common/suggestion/suggestion_hook.h"
+#include "../../common/suggestion/suggestion_model.h"
 }
+static void TriggerSuggestionIngest() { (void)hunmin_suggestion_frontend_ingest(); }
 #else
+static void TriggerSuggestionIngest() {}
 /* Outcome codes used only as inert labels in the no-record build. */
 #define HUNMIN_SUGGESTION_OUTCOME_MODE_SWITCHED 6
 #define HUNMIN_SUGGESTION_OUTCOME_UNKNOWN 7
@@ -499,6 +502,7 @@ public:
 #endif
         if (result == CandidateDeliveryRefused)
             suggestRefused_++;
+        TriggerSuggestionIngest();
         return true;
     }
 
@@ -540,6 +544,7 @@ public:
             ClearPendingRecordState();
         }
 #endif
+        TriggerSuggestionIngest();
     }
 
     bool HasQueuedSelectedCandidate() const override {
@@ -597,7 +602,11 @@ public:
         const bool mValid = std::isfinite(margin);
         const bool mInf = std::isinf(margin) && margin > 0.0;
         const double mMilli = (mValid && !mInf) ? margin * 1000.0 : 0.0;
-        std::string modelVersion = hunmin_buffered_preedit_candidate_model_version(layer);
+        char baseModel[49];
+        std::string modelVersion;
+        if (hunmin_suggestion_base_model_version(
+                hunmin_buffered_preedit_candidate_model_version(layer), baseModel))
+            modelVersion = baseModel;
         int typedKeyCount = hunmin_buffered_preedit_candidate_typed_key_count(layer);
         std::string typedNfd;
         {
@@ -798,6 +807,8 @@ public:
         }
         suggestRecorded_ = wroteAny;
         lastRecordUs_ = NowQpcUs() - recStart;
+        if (wroteAny)
+            backend_->SyncSuggestionEngine();
 #else
         (void)typedKeyCount;
         (void)modelVersion;
@@ -813,6 +824,7 @@ public:
         /* Post-key capture: an observed empty word (e.g. Backspace delete-all)
          * is a real final word, never "unobserved". */
         const bool hasFinal = have;
+        const bool hadPending = pendingRound_;
         if (pendingRound_) {
             if (pendingSelected_ && pendingDrain_) {
                 /* Should not survive FlushPendingDocWrites at key entry; if it
@@ -826,6 +838,7 @@ public:
         }
         ClearPendingRecordState();
         HideSuggestionPresentation();
+        if (hadPending) TriggerSuggestionIngest();
         if (candActive_)
             return; /* Hanja owns the surface; FE24 suspended */
         RefreshSuggestion(pic);
@@ -843,6 +856,7 @@ public:
         }
         ClearPendingRecordState();
         HideSuggestionPresentation();
+        TriggerSuggestionIngest();
     }
 
     void CloseSuggestionBeforeReclassify(const std::string &finalWordPrecomposed, bool hasFinalWord) override {
@@ -861,6 +875,7 @@ public:
             SettleAllExplicit(HUNMIN_SUGGESTION_OUTCOME_MODE_SWITCHED);
         ClearPendingRecordState();
         HideSuggestionPresentation();
+        TriggerSuggestionIngest();
     }
 
     void SettlePendingUnknown() override {
@@ -868,6 +883,7 @@ public:
             SettleAllExplicit(HUNMIN_SUGGESTION_OUTCOME_UNKNOWN);
         ClearPendingRecordState();
         HideSuggestionPresentation();
+        TriggerSuggestionIngest();
     }
 
     void HideSuggestionAfterExternalSettle() override {
@@ -892,6 +908,7 @@ public:
         }
         ClearPendingRecordState();
         HideSuggestionPresentation();
+        TriggerSuggestionIngest();
     }
 
     void OnRowClick(int row) {

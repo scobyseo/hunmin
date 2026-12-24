@@ -1,6 +1,6 @@
 # DESIGN-TSF-CANDIDATE — TSF physical-keyboard candidate suggestions (FE24, FE25, #461)
 
-Status: **design at revision 3 for issue #461, implemented (FE24/FE25 TSF); the shared prerequisites (`PREREQ-core-fe25-accessors`, `PREREQ-fe25-schema`, shared display options, timestamped writer API, offer→suggestion rename) merged in master at 372cf4f / #467. Open gates: frontend live-key/engine-sink wiring for the shared #468 ingest sink/personal-provider contracts merged in master #474, ring cadence (#428/#464), nightly flagged-ON tier-F1 CI (`PREREQ-flagged-tier-f1`), and live/device measurement; the AI Hub part of B11 was resolved by the maintainer ruling of 2026-12-21 (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1: derived candidate data distributable with source attribution, raw originals not); the derived artifact is committed under `libhunmin/data/candidate/` (`docs/IMPLEMENTATION-456.md`), serving physical `sin3-p2` (the TSF default) and `sin3-p2-basic`, and on-screen `dubeolsik`.** No requirement text or ruling is changed here. Designs the Windows TSF half of FE24 (shared candidate model for word completion and typo correction, presented by every frontend) and its FE25 record production (`docs/SPEC-FRONTEND.md`). Engine model/API: `docs/DESIGN-CANDIDATE-MODEL.md` (#456); record schema/writer/ring/opt-in: `docs/DESIGN-SUGGESTION-RECORD.md` (#428); TSF seams: `frontends/tsf/src/tsf.h`.
+Status: **design at revision 3 for issue #461, implemented (FE24/FE25 TSF); the shared prerequisites (`PREREQ-core-fe25-accessors`, `PREREQ-fe25-schema`, shared display options, timestamped writer API, offer→suggestion rename) merged in master at 372cf4f / #467. The shared #468 ingest sink/personal-provider contracts merged in master #474 and their TSF production wiring (bind/sync, layer attach, layout prepare/live-key, ingest triggers, base `mv`) landed in the 2026-12-22 #468 frontend wiring branch; open gates: ring cadence (#428/#464), nightly flagged-ON tier-F1 CI (`PREREQ-flagged-tier-f1`), and live/device measurement; the AI Hub part of B11 was resolved by the maintainer ruling of 2026-12-21 (`docs/DESIGN-CANDIDATE-MODEL.md` §4.1: derived candidate data distributable with source attribution, raw originals not); the derived artifact is committed under `libhunmin/data/candidate/` (`docs/IMPLEMENTATION-456.md`), serving physical `sin3-p2` (the TSF default) and `sin3-p2-basic`, and on-screen `dubeolsik`.** No requirement text or ruling is changed here. Designs the Windows TSF half of FE24 (shared candidate model for word completion and typo correction, presented by every frontend) and its FE25 record production (`docs/SPEC-FRONTEND.md`). Engine model/API: `docs/DESIGN-CANDIDATE-MODEL.md` (#456); record schema/writer/ring/opt-in: `docs/DESIGN-SUGGESTION-RECORD.md` (#428); TSF seams: `frontends/tsf/src/tsf.h`.
 
 **#482 phase 2A update:** the shared shown mapping, relative-shown-softmax-v2 confidence (including single shown), margin trial default alignment, trial digit selection, Latin ON candidates, user-dictionary read path and FE25 v2 record fields are implemented per `docs/DESIGN-AUTOSWITCH-CANDIDATES.md` revision 6 and recorded in `docs/IMPLEMENTATION-482.md`; where this #461 record names earlier provisional defaults (margin, confidence below two rows), the #482 record/design supersedes them.
 
@@ -379,9 +379,11 @@ Under `HUNMIN_SUGGESTION_RECORD` TSF includes `suggestion_hook.h` and uses the s
 (`frontends/common/suggestion/suggestion.c`) and session (`frontends/common/session`). No TSF writer, schema,
 ring, timer or raw-text store exists. Runtime switch remains `HUNMIN_SUGGESTION_ENABLED` (default off) via
 the hook; OFF creates no `%LOCALAPPDATA%\hunmin` key, ring or state. TSF stays boundary-only with no
-60 s timer; ingest runs at boundaries only when an engine sink is registered via
-`hunmin_suggestion_frontend_set_sink` (shared PREREQ-ingest-provider, not wired here; with no sink the ring is left for the
-reader). `Activate` calls `hunmin_suggestion_frontend_start()` so a service restarted
+15 s timer; the 2026-12-22 #468 frontend wiring binds/syncs the shared engine sink from
+`SyncSuggestionEngine` (base `mv` via `hunmin_suggestion_base_model_version`), attaches the layer,
+prepares layouts/queues live keys and fires the ingest triggers at word/boundary, focus/document,
+window-close, mode-switch, selection and secure/session-end paths. The low-level
+`hunmin_suggestion_frontend_set_sink` remains for tests/custom adapters. `Activate` calls `hunmin_suggestion_frontend_start()` so a service restarted
 after `Deactivate` gets a fresh process session; `Deactivate` closes/settles before
 `hunmin_suggestion_frontend_shutdown()`; in a secure field
 the hook settles pending `UNKNOWN` preserving `sd`; `HintBypass` hides presentation after the hook
@@ -486,7 +488,8 @@ Merged #428 sized 512 slots for ~5.2 % of keystrokes producing suggestions (~260
 two candidates). #456 measured suggestions on ~95 % of non-empty prefixes; one record per shown candidate
 fills schema-2's 1024 slots in ~6.5 minutes at the trial default `on=2` and ~5,000 keys/hour
 (~12.9 minutes at `on=1`). This is a policy/ring/sink gap, not a writer bug. TSF is boundary-only with no timer and
-the shared ingest sink/provider is not wired (PREREQ-ring-cadence/PREREQ-ingest-provider). #461 measurement therefore uses a bounded
+the shared ingest sink/provider is wired by the 2026-12-22 #468 frontend branch
+(PREREQ-ingest-provider), while ring cadence (`PREREQ-ring-cadence`) remains open. Pre-wiring #461 measurement uses a bounded
 session and immediate read (§7.3) and reports `dropped_overflow`/coverage; ring resize (e.g. 4096
 slots ≈4 MiB), boundary sink cadence or record-sampling policy belongs to #428/#464 and is tracked
 as PREREQ-ring-cadence, not changed in TSF.
@@ -692,7 +695,8 @@ the live round.
 - **Ring capacity/sink and #468 ingest:** schema-2 1024 slots overflow in minutes (~12.9 min at `on=1`, ~6.5 min at the trial default `on=2`; the bounded #461 session cap is ~2.5 min at `on=2`, §5.5
   bounded session used for #461, shared #428/#464 (PREREQ-ring-cadence) owns ring size/sink/sampling;
   the shared #468 ingest sink/personal-state provider contracts are merged in master #474
-  (PREREQ-ingest-provider), but frontend engine-sink/live-key wiring is not wired here and remains open.
+  (PREREQ-ingest-provider); TSF engine-sink/live-key wiring landed in the 2026-12-22 #468 frontend
+  branch, while ring cadence and live Windows/device measurement remain open.
 - **Interim timing/tap:** interim popup updates after the posted write (timer/next key), none inside
   the key callback for that write; fast tap flushes/refreshes and matches row text before choosing;
   `HunminCandWindow` installs its window proc/geometry and tier-F1 exercises the click callback and

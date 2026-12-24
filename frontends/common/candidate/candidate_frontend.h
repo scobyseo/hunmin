@@ -182,6 +182,11 @@ void hunmin_candidate_frontend_reset_local(hunmin_candidate_frontend *cf);
  * Call after finishing an active Hanja conversion; clears suspend and view. */
 void hunmin_candidate_frontend_layer_rebuild(hunmin_candidate_frontend *cf);
 
+/* Call on each non-secure enabled Hangul text key (FE25 live-key queue; no
+ * key/file I/O, uses the layout digest prepared at bind/layout change). */
+void hunmin_candidate_frontend_live_key(hunmin_candidate_frontend *cf,
+                                        uint32_t key_base);
+
 /* Process-level coordination (registry of every live frontend state). */
 /* Recompute opt-in under the env/stored truth table; a live ON->OFF transition
  * settles an open round via round boundary with the observed word before

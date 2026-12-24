@@ -567,7 +567,9 @@ TEST_F(IbusUiTest, SecurePurposeSuppressesSuggestionRecordAndSettlesSelected) {
     else unsetenv("HUNMIN_SUGGESTION_ENABLED");
     if (old_xdg) setenv("XDG_STATE_HOME", saved_xdg.c_str(), 1);
     else unsetenv("XDG_STATE_HOME");
-    for (const char *f : {"suggestion-key", "suggestion-ring", "suggestion.lock"}) {
+    for (const char *f : {"suggestion-key", "suggestion-ring", "suggestion.lock",
+                              "suggestion-state-a", "suggestion-state-b",
+                              "suggestion-state-a.tmp", "suggestion-state-b.tmp"}) {
         std::string p = dir + "/" + f;
         remove(p.c_str());
     }
@@ -1160,6 +1162,19 @@ TEST_F(IbusUiTest, Fe24CandidatesRideTheOneLookupTable) {
               std::string(hunmin_state_candidate_detail(
                   state, hunmin_state_candidate_cursor(state))));
 #ifdef HUNMIN_SUGGESTION_RECORD
+    auto ring_ingest_seq = [&]() -> uint64_t {
+        uint8_t key[32], kid[8];
+        if (suggestion_key_load(sdir.c_str(), key) != 0) return 0;
+        suggestion_key_id(key, kid);
+        suggestion_ring_file rf;
+        if (suggestion_ring_file_open(sdir.c_str(), 0, &rf) != 0) return 0;
+        suggestion_ring_header h;
+        int pos = -1, recov = 0;
+        uint64_t seq = suggestion_ring_load(&rf, kid, &h, &pos, &recov) == 0
+            ? h.ingest_seq : 0;
+        suggestion_ring_file_close(&rf);
+        return seq;
+    };
     auto scan_latest = [&](hunmin_suggestion_record *out) {
         uint8_t key[32], kid[8], slot[SUGGESTION_RING_SLOT_BYTES];
         if (suggestion_key_load(sdir.c_str(), key) != 0) return false;
@@ -1178,27 +1193,13 @@ TEST_F(IbusUiTest, Fe24CandidatesRideTheOneLookupTable) {
         suggestion_ring_file_close(&rf);
         return got;
     };
-    auto scan_round = [&](uint64_t sid, hunmin_suggestion_record out[8]) {
-        uint8_t key[32], kid[8], slot[SUGGESTION_RING_SLOT_BYTES];
-        if (suggestion_key_load(sdir.c_str(), key) != 0) return 0;
-        suggestion_key_id(key, kid);
-        suggestion_ring_file rf;
-        if (suggestion_ring_file_open(sdir.c_str(), 0, &rf) != 0) return 0;
-        int n = 0;
-        for (int i = 0; i < SUGGESTION_RING_SLOTS && n < 8; i++) {
-            if (suggestion_ring_file_read_at(&rf, 256ull + (uint64_t)i * 1024ull, slot, sizeof slot) != 0) break;
-            hunmin_suggestion_record_v2 tmp2;
-            if (suggestion_ring_slot_decode_any(slot, i, kid, &tmp2) == 1 && tmp2.v1.sid == sid) out[n++] = tmp2.v1;
-        }
-        suggestion_ring_file_close(&rf);
-        return n;
-    };
     hunmin_suggestion_record rec;
     ASSERT_TRUE(scan_latest(&rec));
     const uint64_t sid = rec.sid;
     EXPECT_GE(rec.seq, 1u);
     EXPECT_STREQ(rec.fe, "ibus");
     EXPECT_STREQ(rec.lay, "sin3-p2-basic");
+    EXPECT_STREQ(rec.mv, "fixture/1") << "record mv must be the base model, not provider-suffixed";
     EXPECT_STREQ(rec.ok, "completion");
     EXPECT_STREQ(rec.oc, "pending");
     EXPECT_GE(rec.on, 1u);
@@ -1226,19 +1227,27 @@ TEST_F(IbusUiTest, Fe24CandidatesRideTheOneLookupTable) {
     EXPECT_EQ(captured_.aux.back().text, "100%");
 #ifdef HUNMIN_SUGGESTION_RECORD
     {
-        hunmin_suggestion_record round[8];
-        const int nr = scan_round(sid, round);
-        bool kept = false;
-        for (int i = 0; i < nr; i++)
-            if (strcmp(round[i].oc, "kept") == 0 && round[i].has_sd) kept = true;
-        EXPECT_TRUE(kept) << "selected FE24 record not settled kept with sd";
+        /* Selection is a trigger: the kept round was ingested into engine state
+         * (header ingest_seq advanced, ring slot consumed, snapshot written)
+         * and a later pending round still appears in the ring. */
+        EXPECT_GE(ring_ingest_seq(), rec.seq)
+            << "selection trigger did not ingest the settled kept round";
+        EXPECT_TRUE(g_file_test((sdir + "/suggestion-state-a").c_str(), G_FILE_TEST_EXISTS) ||
+                    g_file_test((sdir + "/suggestion-state-b").c_str(), G_FILE_TEST_EXISTS))
+            << "engine sink wrote no personal-state snapshot";
+        hunmin_suggestion_record latest;
+        ASSERT_TRUE(scan_latest(&latest));
+        EXPECT_STREQ(latest.oc, "pending") << "new shown round should remain pending after ingest";
+        (void)sid;
     }
     hunmin_suggestion_frontend_shutdown();
     if (old_en) setenv("HUNMIN_SUGGESTION_ENABLED", saved_en.c_str(), 1);
     else unsetenv("HUNMIN_SUGGESTION_ENABLED");
     if (old_xdg) setenv("XDG_STATE_HOME", saved_xdg.c_str(), 1);
     else unsetenv("XDG_STATE_HOME");
-    for (const char *f : {"suggestion-key", "suggestion-ring", "suggestion.lock"}) {
+    for (const char *f : {"suggestion-key", "suggestion-ring", "suggestion.lock",
+                              "suggestion-state-a", "suggestion-state-b",
+                              "suggestion-state-a.tmp", "suggestion-state-b.tmp"}) {
         std::string p = sdir + "/" + f;
         remove(p.c_str());
     }
@@ -1322,8 +1331,24 @@ TEST_F(IbusUiTest, SuggestionSettingsChangesDoNotCommitOpenRound) {
     captured_.commits.clear();
     g_settings_set_boolean(gs, "suggestion-record", FALSE);
     EXPECT_TRUE(captured_.commits.empty()) << "opt-in change committed the composing word";
-    ASSERT_TRUE(scan_latest(&rec)) << "OFF settlement lost the record";
-    EXPECT_STREQ(rec.oc, "dismissed") << "live OFF should settle the unchanged open round";
+    /* Disable settles the open round dismissed then runs one ingest/flush
+     * before unbinding: the ring slot is consumed into state. */
+    uint64_t off_ingest = 0;
+    {
+        uint8_t key[32], kid[8];
+        ASSERT_EQ(0, suggestion_key_load(sdir.c_str(), key));
+        suggestion_key_id(key, kid);
+        suggestion_ring_file rf;
+        ASSERT_EQ(0, suggestion_ring_file_open(sdir.c_str(), 0, &rf));
+        suggestion_ring_header h;
+        int pos = -1, recov = 0;
+        if (suggestion_ring_load(&rf, kid, &h, &pos, &recov) == 0) off_ingest = h.ingest_seq;
+        suggestion_ring_file_close(&rf);
+    }
+    EXPECT_GE(off_ingest, rec.seq) << "OFF settlement was not ingested into engine state";
+    EXPECT_TRUE(g_file_test((sdir + "/suggestion-state-a").c_str(), G_FILE_TEST_EXISTS) ||
+                g_file_test((sdir + "/suggestion-state-b").c_str(), G_FILE_TEST_EXISTS))
+        << "engine sink wrote no state snapshot on OFF";
 
     /* Candidate option change with an open round: no client commit. */
     g_settings_set_boolean(gs, "suggestion-record", TRUE);
@@ -1351,7 +1376,9 @@ TEST_F(IbusUiTest, SuggestionSettingsChangesDoNotCommitOpenRound) {
     else unsetenv("HUNMIN_SUGGESTION_ENABLED");
     if (old_xdg) setenv("XDG_STATE_HOME", saved_xdg.c_str(), 1);
     else unsetenv("XDG_STATE_HOME");
-    for (const char *f : {"suggestion-key", "suggestion-ring", "suggestion.lock"}) {
+    for (const char *f : {"suggestion-key", "suggestion-ring", "suggestion.lock",
+                              "suggestion-state-a", "suggestion-state-b",
+                              "suggestion-state-a.tmp", "suggestion-state-b.tmp"}) {
         std::string p = sdir + "/" + f;
         remove(p.c_str());
     }
@@ -1438,7 +1465,9 @@ TEST_F(IbusUiTest, SuggestionHookLifecycleMultiEngineDispose) {
     else unsetenv("HUNMIN_SUGGESTION_ENABLED");
     if (old_xdg) setenv("XDG_STATE_HOME", saved_xdg.c_str(), 1);
     else unsetenv("XDG_STATE_HOME");
-    for (const char *f : {"suggestion-key", "suggestion-ring", "suggestion.lock"}) {
+    for (const char *f : {"suggestion-key", "suggestion-ring", "suggestion.lock",
+                              "suggestion-state-a", "suggestion-state-b",
+                              "suggestion-state-a.tmp", "suggestion-state-b.tmp"}) {
         std::string p = sdir + "/" + f;
         remove(p.c_str());
     }

@@ -20,7 +20,7 @@ model is `docs/DESIGN-CANDIDATE-MODEL.md` (#456, merged), the TSF side is
 `docs/DESIGN-TSF-CANDIDATE.md` (#461, merged #473) and the record/writer is
 `docs/DESIGN-SUGGESTION-RECORD.md` (#428, merged). **Current gates:** #308 show/select policy
 (provisional defaults only), #468 FE25-INGEST contracts merged in
-master #474 while this branch stays producer-only (no production engine sink bound), live `[person]`
+master #474; production engine-sink/live-key wiring landed in the 2026-12-22 #468 frontend wiring branch (shared candidate glue now binds/syncs the sink, attaches the layer, prepares layouts, queues live keys, fires ingest triggers and writes base `mv`), live `[person]`
 latency/acceptance measurements with a built candidate artifact, the FE11 ruling above,
 and real-stack D3/live smoke, which is **unavailable on the paired host** (`fcitx5` CLI is absent and
 IBus D3 fails at `ibus engine hunmin` when the connection is closed before keys) — recorded as an open
@@ -41,8 +41,10 @@ The engine core (#456, merged with the #467 accessor fixes) exposes layer-scoped
 render/commit through `hunmin_text_precompose`. The merged core does not expose the previous
 context-ring word (`candidate_prev_word` was not added), so optional FE25 `ph` is omitted. The
 suggestion record system (#428/#467) owns one writer/ring/key/session/timer/secure hook in
-`frontends/common/suggestion/` with opt-in, reset, secure and sink seams; #462 Linux glue calls it
-producer-only and writes schema-valid records with a sink registered by no shipped frontend.
+`frontends/common/suggestion/` with opt-in, reset, secure and sink seams; #462 Linux glue records
+schema-valid rounds and the 2026-12-22 #468 frontend wiring now binds/syncs the production engine
+sink from that shared glue, attaches the layer, prepares layouts, queues live keys and fires the
+ingest triggers and 15 s timer.
 
 Both frontends present Hanja and FE24 through their existing surfaces (fcitx5 `CommonCandidateList` +
 `HunminCandidateWord`; IBus `IBusLookupTable` via `hunmin_state`'s sink and
@@ -419,14 +421,15 @@ accessor is not part of #462.
 
 The shared **#468 (FE25-INGEST)** contracts are now in merged master #474: an append-only public
 engine ingest seam, shared C frontend sink under `frontends/common/suggestion/`, hook bind/sync/
-detach/flush/disable lifecycle and engine-state reset path. **#462 remains explicitly producer-only**:
-it writes schema-valid records, honours opt-in/secure/reset, calls the shared hook lifecycle, and does
-not bind the production engine sink or implement adaptive state; without a bound sink the hook timer
-is a no-op and final records stay in the ring (the reader reports, it does not ingest). Production
-frontend engine-sink/live-key/timer binding and MRU-age/key-frequency/recency provider formulas remain
-follow-up work (#464/#308) before any personal provider attaches, otherwise `fm` would omit features
-that affected the score. #462 tests assert ring records via the reader and do not claim bounded-ring
-ingest complete.
+detach/flush/disable lifecycle and engine-state reset path. **#462 originally landed producer-only**
+and wrote schema-valid records through the shared hook without binding the engine sink; the
+2026-12-22 #468 frontend wiring branch now wires the same shared Linux glue to
+`hunmin_suggestion_frontend_bind_engine_sink`/`sync_engine_sink`, provider attach/detach,
+`prepare_layout`/`live_key`, the ingest triggers and the 15 s timer (base `mv`, no provider-suffixed
+string). Calibration/key-recency formula parameters and rollback thresholds remain deferred
+(`#464/#308`, defaults OFF/identity); live `[person]` measurements remain open. #462 tests still
+assert ring records and now also assert the production glue's engine-sink ingest/state/provider
+wiring under the flagged build.
 
 ## 6. Data, licence and failure fallback
 
@@ -530,8 +533,9 @@ ctest --test-dir build-462 -j12 \
   shown/selected/kept/dismissed/retyped, suggestion rate, `skipped_locked`; reader never prints text. Synthetic
   fixture latency/acceptance are not real-model figures; real-desktop/real-artifact latency and acceptance
   remain `[person]` until a real-data run with the committed candidate artifact happens. #462 does not
-  claim ingest/adaptive metrics (#468 contracts merged in #474, but frontend engine-sink binding is not
-  wired here).
+  claim ingest/adaptive metrics beyond the 2026-12-22 #468 frontend wiring (which binds/syncs the
+  engine sink, attaches layers, prepares layouts/live keys and fires triggers; calibration/recency
+  formulas remain #464/#308 deferred).
 - **CI budget:** run `tools/ci-time-budget.sh build` before adding any ctest registration (inner `-LE slow`
   30 s, slow `-L slow` 60 s); trim cases if needed, not coverage; no slow D3 without fresh measurement.
 
@@ -554,8 +558,8 @@ ctest --test-dir build-462 -j12 \
 4. **Named cross-task items:** merged #467/#473 provides CORE-1 accessors, delete-all fix, NF-1 hash
    contract, OMISSION-END/insertion schema and TSF #461; the branch carries the one-line
    `hm_cand_on_reset` suspended-clear fix on top of master (needs core-owner merge/confirmation).
-   Still open: frontend production engine-sink/live-key binding for the merged #468 contracts (this
-   branch remains producer-only), Android #463, optional
+   Still open: live `[person]` latency and real-artifact acceptance for the now-wired shared glue
+   (2026-12-22 #468 sync/attach/live-key/timer wiring), Android #463 device rounds, optional
    `ph` omission (no `candidate_prev_word` accessor), shared-doc reconciliation for the suppressed-valid
    event/guard bit 4, the FE11 ruling above, and live `[person]`/real-stack smoke unavailable on the
    paired host. None is silently worked around.

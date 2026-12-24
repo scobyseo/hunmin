@@ -459,6 +459,8 @@ public:
         hunmin_buffered_preedit_set_option(preedit_, "caps", caps ? 1 : 0);
         hunmin_key_result out{};
         const bool used = hunmin_buffered_preedit_process_key(preedit_, ev.base, ev.shift, &out) != 0;
+        if (used && ev.id == HUNMIN_KEY_TEXT && ev.base)
+            hunmin_candidate_frontend_live_key(cand_, ev.base);
         /* Both strings are borrowed until the next hunmin_* call, and
          * applyJudgement() below makes two of them (take_judgement, then a
          * possible toggle that re-creates the ic). On a boundary key that both
