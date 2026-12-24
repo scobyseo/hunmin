@@ -83,9 +83,14 @@ compose syllables and buffer an eojeol; it does not know what a keyboard is.
 Not hard rules, and they bend when the case demands — a rule you cannot weigh
 is a rule you stop reading.
 
-- **Frontends stay thin**, under roughly 1000 lines: event mapping and
-  presentation. Logic that grows in a frontend belongs in the core. The number is
-  a smell, not a budget to shave a test to fit. 같은 기능이 여러 프런트엔드에 필요하면 공통 코드 한 곳에서 구현하고, 구조를 옮기는 제안은 승인을 받은 뒤 구현한다.
+- **Frontends own host integration only** (`docs/SPEC-FRONTEND.md#§FE11`): an
+  adapter owns platform key/event translation, host delivery/rendering, host
+  config storage/UI, host capability/permission mapping, and host-specific
+  presentation. Shared behaviour lives in `libhunmin` or `frontends/common`
+  with one implementation for behaviours multiple frontends need; it is never
+  duplicated across adapters. Adapter line count is only a signal that shared
+  logic may have leaked, never a pass/fail budget and never a reason to drop a
+  feature or shave a test. 같은 기능이 여러 프런트엔드에 필요하면 공통 코드 한 곳에서 구현하고, 구조를 옮기는 제안은 승인을 받은 뒤 구현한다.
 
 ## Commands
 

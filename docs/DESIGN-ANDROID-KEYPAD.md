@@ -10,8 +10,8 @@ is cited by id, never restated. The provisional geometry it draws from is
 
 ## 1. The shape: three seams, one key path
 
-The frontend stays thin (FE11) by splitting the keypad into what is data, what
-is state, and what is pixels:
+The frontend keeps its FE11 host-integration boundary by splitting the keypad
+into what is data, what is state, and what is pixels:
 
 | seam | file | what it owns |
 |---|---|---|

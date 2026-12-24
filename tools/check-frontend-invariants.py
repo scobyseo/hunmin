@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""Structural checks for the fcitx5 frontend adapter.
+"""Structural checks for the frontend adapters.
 
-Every rule here corresponds to an invariant in docs/DESIGN-FRONTEND.md Part B §5.
-Those invariants are the ones tier D1 does *not* cover -- mutation testing
-showed that dropping the commit/flush split, or the caps option, still builds
-and still passes engine-d1-fcitx5. This script is the only guard on them.
+Every failing rule here corresponds to an invariant in docs/DESIGN-FRONTEND.md
+Part B §5. Those invariants are the ones tier D1 does *not* cover -- mutation
+testing showed that dropping the commit/flush split, or the caps option, still
+builds and still passes engine-d1-fcitx5. This script is the only guard on them.
+
+I8 is deliberately different: FE11 (docs/SPEC-FRONTEND.md#§FE11, amended
+2026-12-24, #490) makes design ownership the constraint, not a line-count
+budget. I8 reports adapter code-LOC as an advisory review signal and never
+fails solely on the count; the ownership audit is a review matter, not a number.
 
 Advisory, not a formatter: it reads source and reports violations.
 """
@@ -25,6 +30,11 @@ def check(label: str, ok: bool, detail: str = "") -> None:
     print(f"{'ok  ' if ok else 'FAIL'}: {label}{' -- ' + detail if detail else ''}")
     if not ok:
         failures.append(label)
+
+
+def signal(label: str, detail: str = "") -> None:
+    """Report an advisory measurement; printed for review, never a failure."""
+    print(f"info: {label}{' -- ' + detail if detail else ''}")
 
 
 def strip_comments(src: str) -> str:
@@ -198,59 +208,19 @@ def main() -> int:
                and "surroundingText()" in commit),
           "FE22 commitCandidate must re-check capability and replace only the selection")
 
-    # I8 -- the "frontends stay thin" budget (PLAN.md invariant 4, <~1000 LOC).
-    # This is a *rule*, not a description, so it is measured rather than written
-    # down: docs/DESIGN-FRONTEND.md Part B used to carry exact per-file LOC counts,
-    # which rotted on every commit that added a line and were never checked.
-    # Counting code lines (comments and blanks excluded) rather than raw lines
-    # keeps the budget about logic.
+    # I8 -- adapter code-LOC is an advisory signal, NOT a pass/fail budget.
     #
-    # The number is the MAINTAINER'S ruling. It was ~700 (2026-10-25, "~700 is
-    # okay"); raised to 1000 on 2026-11-22 (issue #322), so the fcitx5 adapter's
-    # 5.1.7 gloss fallback and the IBus adapter had honest room rather than the
-    # budget being shaved to fit. It is enforced here at the value the documents
-    # state. This gate used to enforce 560 while AGENTS.md, PLAN.md and
-    # docs/TESTING.md all said ~700 -- a reader tuning a file to the doc was 140
-    # lines inside the real limit, and nothing said so. One number, one home
-    # (AGENTS.md), enforced.
-    # Every file the adapter owns is counted, not just hunminadapter.{h,cpp}.
-    #
-    # Two moves forced this. language_detect.* is the ReqMode8 detector's own translation
-    # unit; config.h holds HunminConfig and came out of hunminadapter.h when the
-    # adapter needed the room. Counting hunminadapter.{h,cpp} alone would have made
-    # the config.h move look like a 23-line saving when it is a relocation --
-    # the same trick a new file walks past, which is how "frontends stay thin"
-    # stops being enforced.
-    #
-    # 400 -> 465 is not slack. hunminadapter.{h,cpp} alone is 383 and was 397 before
-    # the adapter landed; the 3 lines of headroom it had were the ones the
-    # comment above reserved for the F9/candidate work, which has since shipped
-    # (31 lines). 465 is the honest total for what the addon now contains.
-    #
-    # 465 -> 545 (2026-10-11): keyboard selection in the candidate window, 85
-    # code LOC. It is frontend work and cannot move to the core: fcitx5 does
-    # not intercept Up/Down/Return for a CursorMovableCandidateList -- it only
-    # provides prevCandidate()/nextCandidate(), and calling them is the input
-    # method's job. Before it, an arrow key fell through to the printable-ASCII
-    # test and reached the engine as a character, which is why picking a Hanja
-    # needed the mouse. The rest of the 80 lines are the vertical layout hint
-    # and its comment. Raising the limit is a decision with a reason recorded,
-    # not a shave: the alternative was splitting the window into its own
-    # translation unit, which keeps the same total and only hides it.
-    #
-    # 700 -> 1000 (2026-11-22, issue #322, maintainer ruling): the thin-adapter
-    # budget was raised rather than shaved for the fcitx5 5.1.7 gloss fallback.
-    # That change measured 713 code LOC (hunminadapter.cpp 595 + .h 50 +
-    # config.h 68) against a baseline that sat at exactly 700 -- presentation
-    # work (the setComment version guard, the gloss stored on the candidate and
-    # its accessor, and the auxDown publish block in updateUI) that cannot move
-    # to a core which knows nothing of fcitx5's comment/auxDown split. The IBus
-    # adapter was likewise at 698 of the old 700, so the same ruling gives both
-    # honest room. 1000 is the maintainer's number, not this file's.
+    # FE11 was redesigned by the maintainer's 2026-12-24 direction (#490):
+    # design ownership is the constraint (docs/SPEC-FRONTEND.md#§FE11,
+    # docs/DESIGN-FRONTEND.md#§11, docs/architecture.md#§2). Counting code
+    # lines (comments and blanks excluded) across the adapter-owned translation
+    # units still gives review a signal that shared logic may have leaked into
+    # an adapter; it never fails solely on the count. The former ~700 -> 1000
+    # budget (#322) is history. Moving code to an uncounted directory does not
+    # satisfy FE11 unless the duplication is removed; that is a review fact,
+    # not something a LOC threshold can prove.
     counted = 0
     parts = {}
-    # language_detect.{cpp,h} left the budget on 2026-11-01 (#164): the detector
-    # retired, so there is no second translation unit in this adapter.
     for name in ("hunminadapter.cpp", "hunminadapter.h", "config.h"):
         f = ENGINE.with_name(name)
         if not f.exists():
@@ -258,10 +228,9 @@ def main() -> int:
         n = len([ln for ln in strip_comments(f.read_text()).splitlines() if ln.strip()])
         counted += n
         parts[name] = n
-    check("I8 frontend stays inside the thin-adapter budget",
-          counted <= 1000,
-          f"{counted} code LOC across " + ", ".join(f"{k}={v}" for k, v in parts.items())
-          + " (limit 1000)")
+    signal("I8 fcitx5 adapter code LOC (advisory signal; never a fail line)",
+           f"{counted} code LOC across " + ", ".join(f"{k}={v}" for k, v in parts.items())
+           + " -- FE11 ownership boundary is the requirement; a high count cues review for shared logic, not a pass/fail")
 
     # I11 -- the layout picker's list comes from the core, and the picker keeps
     # it. AGENTS.md rule 1 ("layouts are data, never code") holds at the UI
@@ -308,29 +277,21 @@ def main() -> int:
               "add_dependencies(copy-addon hunmin_addon)" in body,
               "without it the tests assert against a stale libhunmin.so")
 
-    # The IBus frontend (issue #288) is held to the same 1000-line ceiling. That
-    # is the conservative reading of FE11 with two Linux frontends: the ruling
-    # on "one budget per frontend or one for the Linux frontend" is still open
-    # (docs/MILESTONES.md §0.4 Track 1), and applying the existing number twice
-    # pre-empts nothing. Its behaviour is asserted by engine-d1-ibus and
-    # engine-d2-ibus-ui; this is the shape rule a grep can hold for free.
-    # 2026-12-13 (#303): FE21's conversion session moved to the core
-    # (hunmin_conversion_*), and the IBus adapter measured 998 at that change.
+    # The IBus frontend gets the same advisory I8 signal (FE11, amended
+    # 2026-12-24): only the shipped adapter under src/ is counted; src/trace/
+    # is the opt-in key log compiled under HUNMIN_TRACE and is not adapter
+    # logic. Its behaviour is asserted by engine-d1-ibus and engine-d2-ibus-ui.
     ibus_src = _COMMON_ROOT / "frontends/ibus/src"
     if ibus_src.is_dir():
         counted = 0
-        # Only the shipped adapter counts. src/trace/ is the opt-in TRACK-autoswitch-improvement-1 key
-        # log, compiled out of released engines and therefore not adapter
-        # logic; CMakeLists declares it under HUNMIN_TRACE.
         parts = {}
         for path in sorted(ibus_src.glob("*.c")) + sorted(ibus_src.glob("*.h")):
             n = len([ln for ln in strip_comments(path.read_text()).splitlines() if ln.strip()])
             counted += n
             parts[path.name] = n
-        check("I8 the IBus frontend stays inside the thin-adapter budget",
-              counted <= 1000,
-              f"{counted} code LOC across "
-              + ", ".join(f"{k}={v}" for k, v in parts.items()) + " (limit 1000)")
+        signal("I8 IBus adapter code LOC (advisory signal; never a fail line)",
+               f"{counted} code LOC across " + ", ".join(f"{k}={v}" for k, v in parts.items())
+               + " -- FE11 ownership boundary is the requirement; a high count cues review for shared logic, not a pass/fail")
 
     print()
     if failures:

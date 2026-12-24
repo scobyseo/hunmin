@@ -2,9 +2,9 @@
 
 What binds TSF **only**. The behaviour every frontend shares — the key rule, the
 word buffer, one delivery per boundary, the commit unit, caps, the display
-source, the corpus, the thin-adapter budget — is `docs/SPEC-FRONTEND.md` and is
-cited here, never restated. If a requirement below looks common, it belongs
-there instead.
+source, the corpus, and the FE11 ownership boundary — is `docs/SPEC-FRONTEND.md`
+and is cited here, never restated. If a requirement below looks common, it
+belongs there instead.
 
 Mechanisms live in the design documents listed at the end. **Ruling** entries
 quote the decision (verbatim where the board note carries the words);

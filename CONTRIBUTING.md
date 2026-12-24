@@ -39,9 +39,18 @@ Changes to the core engine (`libhunmin/src/`) need:
 
 ### Frontend changes
 
-Frontends stay thin (≈1000 lines each). Logic that grows in a frontend belongs in
-the core. The fcitx5 addon is in `frontends/fcitx5/`, the Android IME in
-`frontends/android/`.
+Frontends own host integration only (FE11, `docs/SPEC-FRONTEND.md#§FE11`):
+platform key/event translation, host delivery/rendering, host config storage/UI,
+host capability/permission mapping, and host-specific presentation. Shared
+behaviour — composition/judgement, candidate model/ranking, Hanja conversion
+state, special-function chords, editor-hint policy, trace/suggestion schema and
+state, session/clock, and data interpretation — belongs in `libhunmin` or
+`frontends/common`, with one implementation for behaviours multiple frontends
+need. Adapter line count is only a review signal, never a pass/fail line and
+never a reason to drop a feature or shave a test. The fcitx5 addon is in
+`frontends/fcitx5/`, the IBus engine in `frontends/ibus/`, the Android IME in
+`frontends/android/`, the TSF TIP in `frontends/tsf/`, and shared frontend code
+in `frontends/common/`.
 
 ### Documentation
 

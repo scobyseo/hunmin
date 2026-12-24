@@ -5,23 +5,17 @@
  * fcitx_trace.cpp - the fcitx5 adapter's half of the opt-in personal key log.
  * The shared session state machine, meta line and release rule live in
  * frontends/common/trace/trace_session.c; this file adds only the platform
- * origin (x11), the data-directory answer and the monotonic clock.
+ * origin (x11) and the data-directory answer. The session clock is the shared
+ * one (`frontends/common/session`).
  */
 #include "fcitx_trace.h"
 
 #include "trace_session.h"
 
-#include <chrono>
 #include <cstdlib>
 #include <cstring>
 
 namespace {
-
-long long steady_now_ms() {
-    return std::chrono::duration_cast<std::chrono::milliseconds>(
-               std::chrono::steady_clock::now().time_since_epoch())
-        .count();
-}
 
 const char *resolved_data_dir() {
     const char *env = std::getenv("HUNMIN_DATA_PATH");
@@ -37,7 +31,6 @@ hunmin_trace_session *trace_session() {
         origin.data = resolved_data_dir();
         origin.case_label = "personal";
         origin.dialect = "personal-key";
-        origin.now_ms = steady_now_ms;
         session = hunmin_trace_session_new(&origin);
     }
     return session;

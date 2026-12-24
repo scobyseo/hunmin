@@ -10,7 +10,8 @@
  * `judged`/`mode`/`t` values and the release rule, so the four frontends carry
  * the same information and one evaluation can compare them. What stays in this
  * file is only what IBus knows and nothing else: the platform name, the data
- * override it reads, its monotonic clock, and the diagnostic raw keyval.
+ * override it reads, and the diagnostic raw keyval. The session clock is the
+ * shared one (`frontends/common/session`).
  *
  * This directory is opt-in measurement infrastructure: it compiles only under
  * HUNMIN_TRACE, so a shipped engine has no sink.
@@ -20,16 +21,6 @@
 #include "trace_session.h"
 
 #include <stdlib.h>
-#include <time.h>
-
-/* Milliseconds since the log opened. "Noticed and stopped" (a long gap before a
- * repair) is only visible with a clock, and telling a typo from a repair needs
- * it — docs/trace-spec.md §"Personal key log". */
-static long long ibus_now_ms(void) {
-    struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
-    return (long long)ts.tv_sec * 1000LL + (long long)(ts.tv_nsec / 1000000);
-}
 
 /* Diagnostic-only raw IBus keyval: base is 0 for every unmapped key, so without
  * this a Hangul press and a Right Alt press are indistinguishable in the log.
@@ -56,7 +47,6 @@ static hunmin_trace_session *session(void) {
             .dialect = "personal-key",
             .source = NULL,
             .resumed = 0,
-            .now_ms = ibus_now_ms,
             .raw_enabled = ibus_raw_enabled,
         };
         s = hunmin_trace_session_new(&origin);

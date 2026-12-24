@@ -2902,7 +2902,8 @@ implementation-status subsection at the end of this section; refs #456, #461,
 #462, #463, #468; no requirement text or ruling is changed here.** FE24 is the shared candidate
 model (`docs/DESIGN-CANDIDATE-MODEL.md`); FE25 is the shared suggestion record
 and reader (`docs/SPEC-FRONTEND.md#§FE25`, this document §1–§5, §467,
-FE25-INGEST); FE11 is the thin-frontend budget. Figures marked *measured* are
+FE25-INGEST); FE11 is the frontend ownership requirement (amended 2026-12-24,
+issue #490). Figures marked *measured* are
 this-PC results from the commands named beside them (Python 3.13.14,
 2026-12-21), not device figures; reader/meta/proposal figures are for the
 pre-extension tool baseline and must be re-measured after implementation. The AI Hub part of the licence/AI-Hub provenance gate called B11 in

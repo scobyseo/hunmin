@@ -11,7 +11,8 @@
  * rule; frontends/common/trace/trace_dialect.c owns the bytes. This file is the
  * TSF-specific half and nothing else: it names the platform, asks the TIP's own
  * data resolution for `meta.data`, hands the session the layout the engine
- * resolved, a monotonic clock, and the judgement the engine acted on.
+ * resolved, and the judgement the engine acted on. The session clock is the
+ * shared `frontends/common/session` clock.
  *
  * Its own TU (`trace.cpp`) rather than a block inside keydispatch.cpp, for one
  * measured reason: a TIP only compiles the sink under -DHUNMIN_TRACE, and no CI

@@ -19,6 +19,7 @@
 
 #include "utf.h"
 #include "../../common/candidate/candidate_confidence.h"
+#include "../../common/session/hunmin_session.h"
 
 #include <algorithm>
 #include <cmath>
@@ -32,7 +33,6 @@
 
 #ifdef HUNMIN_SUGGESTION_RECORD
 extern "C" {
-#include "../../common/session/hunmin_session.h"
 #include "../../common/suggestion/suggestion.h"
 #include "../../common/suggestion/suggestion_hook.h"
 }
@@ -59,15 +59,6 @@ static std::string LastSyllableOf(const std::string &s) {
         i += (b >= 0xF0) ? 4 : (b >= 0xE0) ? 3 : (b >= 0xC0) ? 2 : 1;
     }
     return s.substr(start);
-}
-
-static uint64_t NowQpcUs() {
-    LARGE_INTEGER f, c;
-    QueryPerformanceFrequency(&f);
-    QueryPerformanceCounter(&c);
-    if (f.QuadPart <= 0)
-        return 0;
-    return (uint64_t)((double)c.QuadPart * 1000000.0 / (double)f.QuadPart);
 }
 
 #ifdef HUNMIN_SUGGESTION_RECORD
@@ -431,7 +422,7 @@ public:
         const int chosenJudged = hunmin_buffered_preedit_take_judgement(layer);
         std::string chosenNfd = out.commit ? out.commit : "";
         std::string chosenPre = HunminPrecompose(chosenNfd.c_str());
-        const uint64_t nowUs = QpcToSessionUs();
+        const uint64_t nowUs = hunmin_session_now_us(nullptr);
         uint64_t selectedSeq = 0;
         bool selectOk = false;
 #ifdef HUNMIN_SUGGESTION_RECORD
@@ -459,7 +450,7 @@ public:
 #ifdef HUNMIN_SUGGESTION_RECORD
         if (result == CandidateDeliveryAcceptedNow) {
             if (selectOk && session && pendingRound_) {
-                const uint64_t endUs = QpcToSessionUs();
+                const uint64_t endUs = hunmin_session_now_us(nullptr);
                 (void)hunmin_suggestion_session_round_boundary_at_v2(session, chosenPre.c_str(), endUs);
             }
             /* Settlement precedes the mode switch; the value comes from the
@@ -478,7 +469,7 @@ public:
                 pendingDrainText_.clear();
         } else {
             if (selectOk && session && pendingRound_) {
-                const uint64_t endUs = QpcToSessionUs();
+                const uint64_t endUs = hunmin_session_now_us(nullptr);
                 const uint64_t dt = ElapsedMs(pendingSuggestionUs_, endUs);
                 (void)hunmin_suggestion_settle_v2(session, selectedSeq, HUNMIN_SUGGESTION_OUTCOME_UNKNOWN, dt,
                                                   UINT64_MAX, NULL, NULL);
@@ -513,14 +504,14 @@ public:
             if (session && pendingRound_ && pendingSelected_ && pendingSelectedValid_) {
                 /* Queued interim acceptance settles kept only NOW at its drain
                  * boundary. */
-                const uint64_t endUs = QpcToSessionUs();
+                const uint64_t endUs = hunmin_session_now_us(nullptr);
                 (void)hunmin_suggestion_session_round_boundary_at_v2(session, pendingDrainText_.c_str(), endUs);
             }
             ApplyLocalPendingJudgement(nullptr, localLang);
         } else {
             suggestRefused_++;
             if (session && pendingRound_ && pendingSelected_ && pendingSelectedValid_) {
-                const uint64_t endUs = QpcToSessionUs();
+                const uint64_t endUs = hunmin_session_now_us(nullptr);
                 const uint64_t dt = ElapsedMs(pendingSuggestionUs_, endUs);
                 (void)hunmin_suggestion_settle_v2(session, seq, HUNMIN_SUGGESTION_OUTCOME_UNKNOWN, dt, UINT64_MAX, NULL, NULL);
             }
@@ -552,7 +543,7 @@ public:
         if (session && pendingRound_ && pendingSelected_ && pendingSelectedValid_) {
             uint64_t seq = pendingDrainSeq_;
             if (seq) {
-                const uint64_t endUs = QpcToSessionUs();
+                const uint64_t endUs = hunmin_session_now_us(nullptr);
                 const uint64_t dt = ElapsedMs(pendingSuggestionUs_, endUs);
                 (void)hunmin_suggestion_settle_v2(session, seq, HUNMIN_SUGGESTION_OUTCOME_BACKSPACE_UNDONE,
                                                   dt, UINT64_MAX, NULL, NULL);
@@ -572,7 +563,7 @@ public:
             return;
         }
         HideSuggestionPresentation();
-        const uint64_t t0 = NowQpcUs();
+        const uint64_t t0 = hunmin_session_now_us(nullptr);
         const int n = hunmin_buffered_preedit_candidate_refresh(layer);
         /* #482 shown mapping: the engine's shown accessors are the single
          * source of truth for rows, ranks, confidence and records. */
@@ -612,7 +603,7 @@ public:
             }
         }
         const std::string typedPre = HunminPrecompose(typedNfd.c_str());
-        lastRefreshUs_ = NowQpcUs() - t0;
+        lastRefreshUs_ = hunmin_session_now_us(nullptr) - t0;
         if (lastRefreshUs_ == 0)
             lastRefreshUs_ = 1; /* measured floor: positive model latency */
 
@@ -663,8 +654,8 @@ public:
         }
 
 #ifdef HUNMIN_SUGGESTION_RECORD
-        const uint64_t recStart = NowQpcUs();
-        const uint64_t suggestionUs = QpcToSessionUs();
+        const uint64_t recStart = hunmin_session_now_us(nullptr);
+        const uint64_t suggestionUs = hunmin_session_now_us(nullptr);
         const uint64_t wallMs = hunmin_session_wall_ms();
         const uint64_t listGuard = hunmin_buffered_preedit_candidate_list_guard(layer);
         const bool latinMode = !backend_->HangulMode();
@@ -797,7 +788,7 @@ public:
             suggestWriteErrors_++; /* model version cap diagnostic */
         }
         suggestRecorded_ = wroteAny;
-        lastRecordUs_ = NowQpcUs() - recStart;
+        lastRecordUs_ = hunmin_session_now_us(nullptr) - recStart;
 #else
         (void)typedKeyCount;
         (void)modelVersion;
@@ -912,16 +903,6 @@ public:
     }
 
 private:
-    /* Convert QPC-ish helper names: writer/session times use the shared session
-     * monotonic origin (never QPC marks). */
-    static uint64_t QpcToSessionUs() {
-#ifdef HUNMIN_SUGGESTION_RECORD
-        return hunmin_session_now_us(nullptr);
-#else
-        return 0;
-#endif
-    }
-
     void ApplyLocalPendingJudgement(ITfContext *pic, int language) {
         if (language < 0) return;
         ITfContext *ctx = pic ? pic : (suggestPic_ ? suggestPic_ : backend_->LastCtx());
@@ -981,7 +962,7 @@ private:
         if (pendingRound_) {
             hunmin_suggestion_session *session = hunmin_suggestion_frontend_session();
             if (session)
-                (void)hunmin_suggestion_session_round_boundary_at_v2(session, finalWordPrecomposed.c_str(), QpcToSessionUs());
+                (void)hunmin_suggestion_session_round_boundary_at_v2(session, finalWordPrecomposed.c_str(), hunmin_session_now_us(nullptr));
         }
 #else
         (void)finalWordPrecomposed;
@@ -993,7 +974,7 @@ private:
         if (pendingRound_) {
             hunmin_suggestion_session *session = hunmin_suggestion_frontend_session();
             if (session) {
-                const uint64_t endUs = QpcToSessionUs();
+                const uint64_t endUs = hunmin_session_now_us(nullptr);
                 const uint64_t dt = ElapsedMs(pendingSuggestionUs_, endUs);
                 for (int i = 0; i < kMaxShownSuggestions; ++i) {
                     if (!pendingSeqs_[i])
