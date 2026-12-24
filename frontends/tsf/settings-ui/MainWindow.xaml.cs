@@ -21,6 +21,8 @@ using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Input;
 using Windows.System;
 using Microsoft.Win32;
+using System.Diagnostics;
+using System.Threading;
 
 namespace Hunmin.Tsf.SettingsUi;
 public partial class MainWindow : Window
@@ -45,6 +47,42 @@ public partial class MainWindow : Window
      * that too; the flag keeps a restore from being saved back as an edit. */
     bool _restoringCommit;
 
+    /* #498/FE26 extended rows and HostState read-back. The settings exe never
+     * links the engine; it reads stored preferences and the TIP's published
+     * HostState registry channel. */
+    const string ValAutoSwitch = "Autoswitch";
+    const string ValSpecialMods = "SpecialMods";
+    const string ValCandShown = "CandidateShownMax";
+    const string ValCandList = "CandidateListMax";
+    const string ValCandExact = "CandidateShowExact";
+    const string ValCandMargin = "CandidateMinMarginMilli";
+    const string ValCandDist0 = "CandidateGuardDist0";
+    const string ValCandSuppress = "CandidateGuardSuppressValid";
+    const string ValCandRadius = "CandidateEditRadius";
+    const string ValSelectKeys = "CandidateSelectKeys";
+    const string ValSuggestion = "SuggestionRecord";
+    const string ValSuggestionReset = "SuggestionReset";
+    const string ValRevision = "ConfigRevision";
+    ToggleSwitch? _autoswitchRow;
+    ComboBox? _specialAutoRow;
+    ComboBox? _specialVoiceRow;
+    TextBox? _candShownBox;
+    TextBox? _candListBox;
+    CheckBox? _candExactBox;
+    TextBox? _candMarginBox;
+    CheckBox? _candDist0Box;
+    CheckBox? _candSuppressBox;
+    CheckBox? _candRadiusBox;
+    TextBox? _selectKeysBox;
+    CheckBox? _suggestionRow;
+    Button? _suggestionResetButton;
+    TextBlock? _hostStateText;
+    readonly Dictionary<string, string?> _loadedValues = new();
+    readonly Dictionary<string, string?> _lastWrittenOld = new();
+
+    static readonly string[] SpecialModNames = { "", "ctrl", "alt", "shift", "ctrl+alt", "super" };
+    static readonly string[] SpecialModLabels = { "엔진 기본", "Ctrl", "Alt", "Shift", "Ctrl+Alt", "Win" };
+
     public MainWindow()
     {
         InitializeComponent();
@@ -60,6 +98,7 @@ public partial class MainWindow : Window
         Scroller.SizeChanged += (_, _) => FitContent();
         root.Loaded += (_, _) => root.Focus(FocusState.Programmatic);
         LoadLayouts();
+        BuildExtendedRows();
         Restore();
     }
 
@@ -389,6 +428,7 @@ public partial class MainWindow : Window
                 + $" (v1:{hanja.Value.vk}:{hanja.Value.mods})";
         }
         StatusText.Text = "";
+        RestoreExtended();
     }
 
     static void Select(ListView list, string id)
@@ -399,48 +439,373 @@ public partial class MainWindow : Window
         list.SelectedIndex = -1; // unknown stored id: no selection, not an error
     }
 
+    // ---- #498/FE26 extended rows (TSF15 parity, HostState read-back) ----
+    void BuildExtendedRows()
+    {
+        int row = 11;
+        void AddRow(string label, FrameworkElement control)
+        {
+            RootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var text = new TextBlock { Text = label, FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetRow(text, row);
+            Grid.SetColumn(text, 0);
+            Grid.SetRow(control, row);
+            Grid.SetColumn(control, 1);
+            RootGrid.Children.Add(text);
+            RootGrid.Children.Add(control);
+            row++;
+        }
+        _autoswitchRow = new ToggleSwitch { Header = "자동 한/영 전환", Margin = new Thickness(0), MinWidth = 0 };
+        AddRow("자동 한/영 전환", _autoswitchRow);
+        ComboBox MakeModCombo()
+        {
+            var c = new ComboBox { MinWidth = 150, FontSize = 13 };
+            foreach (var l in SpecialModLabels) c.Items.Add(l);
+            c.SelectedIndex = 0;
+            return c;
+        }
+        _specialAutoRow = MakeModCombo();
+        AddRow("자동 전환 수정자", _specialAutoRow);
+        _specialVoiceRow = MakeModCombo();
+        AddRow("음성 입력 수정자", _specialVoiceRow);
+        _candShownBox = new TextBox { Width = 80 };
+        AddRow("후보 표시 개수 (1..8)", _candShownBox);
+        _candListBox = new TextBox { Width = 80 };
+        AddRow("후보 목록 상한 (0=자동, 1..16)", _candListBox);
+        _candExactBox = new CheckBox { Content = "입력 원문 후보 표시" };
+        AddRow("입력 원문 후보 표시", _candExactBox);
+        _candMarginBox = new TextBox { Width = 120 };
+        AddRow("후보 최소 마진 (ms)", _candMarginBox);
+        _candDist0Box = new CheckBox { Content = "거리 0 가드" };
+        AddRow("거리 0 가드", _candDist0Box);
+        _candSuppressBox = new CheckBox { Content = "유효 후보 억제 가드" };
+        AddRow("유효 후보 억제 가드", _candSuppressBox);
+        _candRadiusBox = new CheckBox { Content = "편집 반경 1" };
+        AddRow("편집 반경 1", _candRadiusBox);
+        _selectKeysBox = new TextBox { Width = 220 };
+        AddRow("후보 선택 키 (F1,F2,,,,,,)", _selectKeysBox);
+        _suggestionRow = new CheckBox { Content = "제안 기록 (HUNMIN_SUGGESTION_RECORD=ON 빌드)" };
+        AddRow("제안 기록", _suggestionRow);
+        _suggestionResetButton = new Button { Content = "제안 기록 초기화" };
+        _suggestionResetButton.Click += (_, _) => ResetSuggestionRecord();
+        AddRow("제안 기록 초기화", _suggestionResetButton);
+        var resetButton = new Button { Content = "기본값으로 되돌리기" };
+        resetButton.Click += (_, _) => ResetAllDefaults();
+        AddRow("초기화", resetButton);
+        _hostStateText = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Microsoft.UI.Colors.Gray), FontSize = 11 };
+        AddRow("상태", _hostStateText);
+    }
+
+    static string ReadStoreString(RegistryKey? k, string name, string def)
+    {
+        var v = k?.GetValue(name);
+        if (v is string s) return s;
+        if (v is int i) return i.ToString();
+        return def;
+    }
+
+    static int ReadStoreInt(RegistryKey? k, string name, int def)
+    {
+        var v = k?.GetValue(name);
+        if (v is int i) return i;
+        if (v is string s && int.TryParse(s, out var parsed)) return parsed;
+        return def;
+    }
+
+    static string ModsName(int mods) => mods switch
+    {
+        1 => "ctrl",
+        2 => "alt",
+        8 => "shift",
+        3 => "ctrl+alt",
+        4 => "super",
+        _ => "",
+    };
+
+    static int SpecialStoredMods(string store, int fn)
+    {
+        foreach (var part in store.Split(';'))
+        {
+            var bits = part.Trim().Split(':');
+            if (bits.Length == 3 && bits[0] == "v1"
+                && int.TryParse(bits[1], out var f) && f == fn
+                && int.TryParse(bits[2], out var m))
+                return m;
+        }
+        return 0;
+    }
+
+    static string SpecialModsEncode(string store, int fn, int mods)
+    {
+        var map = new SortedDictionary<int, int>();
+        foreach (var part in store.Split(';'))
+        {
+            var bits = part.Trim().Split(':');
+            if (bits.Length == 3 && bits[0] == "v1"
+                && int.TryParse(bits[1], out var f) && int.TryParse(bits[2], out var m))
+                map[f] = m;
+        }
+        if (mods == 0) map.Remove(fn); else map[fn] = mods;
+        return string.Join(";", map.Select(kv => $"v1:{kv.Key}:{kv.Value}"));
+    }
+
+    void RestoreExtended()
+    {
+        using var key = Registry.CurrentUser.OpenSubKey(RegRoot);
+        string Get(string name, string def) => ReadStoreString(key, name, def);
+        _autoswitchRow!.IsOn = ReadStoreInt(key, ValAutoSwitch, 0) == 1;
+        var special = Get(ValSpecialMods, "");
+        int PickMod(int fn)
+        {
+            var mods = SpecialStoredMods(special, fn);
+            for (int i = 1; i < SpecialModNames.Length; i++)
+                if (SpecialModNames[i] == ModsName(mods)) return i;
+            return 0;
+        }
+        _specialAutoRow!.SelectedIndex = PickMod(2);
+        _specialVoiceRow!.SelectedIndex = PickMod(1);
+        _candShownBox!.Text = ReadStoreInt(key, ValCandShown, 2).ToString();
+        _candListBox!.Text = ReadStoreInt(key, ValCandList, 0).ToString();
+        _candExactBox!.IsChecked = ReadStoreInt(key, ValCandExact, 0) == 1;
+        _candMarginBox!.Text = ReadStoreInt(key, ValCandMargin, 0).ToString();
+        _candDist0Box!.IsChecked = ReadStoreInt(key, ValCandDist0, 1) == 1;
+        _candSuppressBox!.IsChecked = ReadStoreInt(key, ValCandSuppress, 0) == 1;
+        _candRadiusBox!.IsChecked = ReadStoreInt(key, ValCandRadius, 1) == 1;
+        _selectKeysBox!.Text = Get(ValSelectKeys, "F1,F2,,,,,,");
+        _suggestionRow!.IsChecked = ReadStoreInt(key, ValSuggestion, 0) == 1;
+        _loadedValues.Clear();
+        _loadedValues["HangulLayout"] = ((HangulList.SelectedItem as SlotRow)?.Id) ?? "sin3-p2";
+        _loadedValues["LatinLayout"] = ((LatinList.SelectedItem as SlotRow)?.Id) ?? "us-qwerty";
+        _loadedValues[ValToggle] = _storedToggle;
+        _loadedValues[ValHanja] = _storedHanja;
+        _loadedValues[ValCommit] = Get(ValCommit, "word");
+        _loadedValues[ValAutoSwitch] = (ReadStoreInt(key, ValAutoSwitch, 0) == 1) ? "1" : "0";
+        _loadedValues[ValSpecialMods] = special;
+        _loadedValues[ValCandShown] = ReadStoreInt(key, ValCandShown, 2).ToString();
+        _loadedValues[ValCandList] = ReadStoreInt(key, ValCandList, 0).ToString();
+        _loadedValues[ValCandExact] = (ReadStoreInt(key, ValCandExact, 0) == 1) ? "1" : "0";
+        _loadedValues[ValCandMargin] = ReadStoreInt(key, ValCandMargin, 0).ToString();
+        _loadedValues[ValCandDist0] = (ReadStoreInt(key, ValCandDist0, 1) == 1) ? "1" : "0";
+        _loadedValues[ValCandSuppress] = (ReadStoreInt(key, ValCandSuppress, 0) == 1) ? "1" : "0";
+        _loadedValues[ValCandRadius] = (ReadStoreInt(key, ValCandRadius, 1) == 1) ? "1" : "0";
+        _loadedValues[ValSelectKeys] = Get(ValSelectKeys, "F1,F2,,,,,,");
+        _loadedValues[ValSuggestion] = (ReadStoreInt(key, ValSuggestion, 0) == 1) ? "1" : "0";
+        RefreshHostStateText();
+    }
+
+    void RefreshHostStateText()
+    {
+        if (_hostStateText == null) return;
+        try
+        {
+            using var root = Registry.CurrentUser.OpenSubKey(RegRoot);
+            int storedRev = ReadStoreInt(root, ValRevision, 0);
+            var states = new List<(bool live, int rev, string effective, string status, string reason, string source)>();
+            using var hs = root?.OpenSubKey("HostState");
+            if (hs != null)
+            {
+                foreach (var pidName in hs.GetSubKeyNames())
+                {
+                    if (!int.TryParse(pidName, out var pid)) continue;
+                    using var child = hs.OpenSubKey(pidName);
+                    if (child == null) continue;
+                    if (ReadStoreInt(child, "SchemaVersion", 0) != 1) continue;
+                    bool live = false;
+                    try
+                    {
+                        using var proc = Process.GetProcessById(pid);
+                        var startMs = (long)(proc.StartTime.ToUniversalTime() - DateTime.UnixEpoch).TotalMilliseconds;
+                        var pubStart = Convert.ToInt64(child.GetValue("ProcessStartTime") ?? 0L);
+                        live = Math.Abs(startMs - pubStart) <= 2000;
+                    }
+                    catch { live = false; }
+                    if (!live) continue;
+                    states.Add((true, ReadStoreInt(child, "ConfigRevision", 0),
+                        ReadStoreString(child, "Effective.autoswitch", ""),
+                        ReadStoreString(child, "Status.autoswitch", "0"),
+                        ReadStoreString(child, "Reason.autoswitch", ""),
+                        ReadStoreString(child, "Source.autoswitch", "0")));
+                }
+            }
+            if (states.Count == 0)
+                _hostStateText.Text = "저장됨 (실행 중인 TSF 호스트 없음 — 확인 대기)";
+            else if (states.Select(x => x.effective).Distinct().Count() > 1)
+                _hostStateText.Text = "unknown-host-state: 실행 중인 호스트들의 상태가 다릅니다";
+            else if (states.Any(x => x.rev < storedRev))
+                _hostStateText.Text = $"저장됨 (다음 활성화에 적용 대기, 저장 revision {storedRev}, 적용 {states.Min(x => x.rev)})";
+            else
+                _hostStateText.Text = $"실행 중: revision {states.Min(x => x.rev)} / 저장 {storedRev}";
+        }
+        catch
+        {
+            _hostStateText.Text = "저장됨 (호스트 상태를 읽을 수 없음)";
+        }
+    }
+
+    void ResetSuggestionRecord()
+    {
+        WriteStoreChanges(new Dictionary<string, string?>
+        {
+            [ValSuggestionReset] = "dword:1",
+        }, dword: true);
+    }
+
+    void ResetAllDefaults()
+    {
+        WriteStoreChanges(new Dictionary<string, string?>
+        {
+            [ValHangul] = "sin3-p2",
+            [ValLatin] = "us-qwerty",
+            [ValCommit] = "word",
+            [ValAutoSwitch] = "0",
+            [ValSpecialMods] = "",
+            [ValCandShown] = "2",
+            [ValCandList] = "0",
+            [ValCandExact] = "0",
+            [ValCandMargin] = "0",
+            [ValCandDist0] = "1",
+            [ValCandSuppress] = "0",
+            [ValCandRadius] = "1",
+            [ValSelectKeys] = "F1,F2,,,,,,",
+            [ValSuggestion] = "0",
+        }, dword: false);
+        Restore();
+    }
+
+    void WriteStoreChanges(Dictionary<string, string?> changes, bool dword)
+    {
+        using var mutex = new Mutex(false, "Local\\HunminTsfConfigWrite");
+        bool locked = false;
+        try
+        {
+            locked = mutex.WaitOne(5000);
+            if (!locked) { StatusText.Text = "저장하지 못했습니다."; return; }
+            using var key = Registry.CurrentUser.CreateSubKey(RegRoot);
+            var old = new Dictionary<string, object?>();
+            foreach (var name in changes.Keys) old[name] = key.GetValue(name);
+            try
+            {
+                foreach (var kv in changes)
+                {
+                    if (string.Equals(kv.Key, ValSuggestionReset, StringComparison.Ordinal))
+                    {
+                        int nonce = Convert.ToInt32(key.GetValue(ValSuggestionReset) ?? 0);
+                        key.SetValue(ValSuggestionReset, nonce + 1, RegistryValueKind.DWord);
+                    }
+                    else if (dword || kv.Key == ValAutoSwitch || kv.Key.StartsWith("Candidate") && kv.Key != ValSelectKeys)
+                    {
+                        if (int.TryParse(kv.Value ?? "0", out var iv))
+                            key.SetValue(kv.Key, iv, RegistryValueKind.DWord);
+                    }
+                    else if (string.IsNullOrEmpty(kv.Value))
+                        key.DeleteValue(kv.Key, false);
+                    else
+                        key.SetValue(kv.Key, kv.Value!, RegistryValueKind.String);
+                }
+                int rev = ReadStoreInt(key, ValRevision, 0);
+                key.SetValue(ValRevision, rev + 1, RegistryValueKind.DWord);
+                StatusText.Text = "저장했습니다 (다음 활성화 시 적용).";
+                RefreshHostStateText();
+            }
+            catch
+            {
+                foreach (var kv in old)
+                {
+                    try
+                    {
+                        if (kv.Value == null) key.DeleteValue(kv.Key, false);
+                        else key.SetValue(kv.Key, kv.Value);
+                    }
+                    catch { }
+                }
+                StatusText.Text = "저장하지 못했습니다.";
+            }
+        }
+        finally
+        {
+            if (locked) mutex.ReleaseMutex();
+        }
+    }
+
     // ---- apply: the config.h contract write, now four values ----
     void Apply_Click(object sender, RoutedEventArgs e)
     {
         try
         {
-            using var key = Registry.CurrentUser.CreateSubKey(RegRoot);
-            Set(key, ValHangul, ((HangulList.SelectedItem as SlotRow)?.Id) ?? "");
-            Set(key, ValLatin, ((LatinList.SelectedItem as SlotRow)?.Id) ?? "");
-            if (_capturedVk >= 0)
+            var changes = new Dictionary<string, string?>();
+            void AddIfChanged(string name, string? value)
             {
-                Set(key, ValToggle, $"v1:{_capturedVk}:{_capturedMods}");
+                var loaded = _loadedValues.TryGetValue(name, out var lv) ? lv : "";
+                if (!string.Equals(loaded ?? "", value ?? "", StringComparison.Ordinal))
+                    changes[name] = value;
             }
-            else if (_uncaptured || !_storedHasToggle)
+            AddIfChanged(ValHangul, ((HangulList.SelectedItem as SlotRow)?.Id) ?? "");
+            AddIfChanged(ValLatin, ((LatinList.SelectedItem as SlotRow)?.Id) ?? "");
+            if (_capturedVk >= 0) AddIfChanged(ValToggle, $"v1:{_capturedVk}:{_capturedMods}");
+            else if (_uncaptured || !_storedHasToggle) AddIfChanged(ValToggle, "");
+            if (_hanjaCaptured) AddIfChanged(ValHanja, $"v1:{_hanjaVk}:{_hanjaMods}");
+            else if (!_storedHasHanja) AddIfChanged(ValHanja, "");
+            var commit = (CommitList.SelectedItem as ComboBoxItem)?.Tag as string ?? "word";
+            AddIfChanged(ValCommit, commit);
+            AddIfChanged(ValAutoSwitch, _autoswitchRow?.IsOn == true ? "1" : "0");
+            var autoMods = SpecialModNames[Math.Max(0, _specialAutoRow?.SelectedIndex ?? 0)];
+            var voiceMods = SpecialModNames[Math.Max(0, _specialVoiceRow?.SelectedIndex ?? 0)];
+            int Encode(string name) => name switch
             {
-                key.DeleteValue(ValToggle, false); // nothing configured: value out
-            }
-            else
+                "ctrl" => 1, "alt" => 2, "shift" => 8, "ctrl+alt" => 3, "super" => 4, _ => 0,
+            };
+            var oldSpecial = _loadedValues.TryGetValue(ValSpecialMods, out var osp) ? osp ?? "" : "";
+            var newSpecial = SpecialModsEncode(SpecialModsEncode(oldSpecial, 2, Encode(autoMods)), 1, Encode(voiceMods));
+            if (oldSpecial != newSpecial) changes[ValSpecialMods] = newSpecial;
+            if (int.TryParse(_candShownBox?.Text, out var shown)) { var v = Math.Min(8, Math.Max(1, shown)); AddIfChanged(ValCandShown, v.ToString()); }
+            if (int.TryParse(_candListBox?.Text, out var lm)) { var v = Math.Min(16, Math.Max(0, lm)); AddIfChanged(ValCandList, v.ToString()); }
+            AddIfChanged(ValCandExact, _candExactBox?.IsChecked == true ? "1" : "0");
+            if (int.TryParse(_candMarginBox?.Text, out var margin)) { var v = Math.Max(0, margin); AddIfChanged(ValCandMargin, v.ToString()); }
+            AddIfChanged(ValCandDist0, _candDist0Box?.IsChecked == true ? "1" : "0");
+            AddIfChanged(ValCandSuppress, _candSuppressBox?.IsChecked == true ? "1" : "0");
+            AddIfChanged(ValCandRadius, _candRadiusBox?.IsChecked == true ? "1" : "0");
+            AddIfChanged(ValSelectKeys, _selectKeysBox?.Text ?? "");
+            AddIfChanged(ValSuggestion, _suggestionRow?.IsChecked == true ? "1" : "0");
+            /* Dependency guard: syllable commit normalises autoswitch off; the
+             * generated candidate key list must validate canonical grammar. */
+            if (commit == "syllable" && _autoswitchRow?.IsOn == true)
+                changes[ValAutoSwitch] = "0";
+            var keys = _selectKeysBox?.Text ?? "";
+            if (keys.Length > 0 && !KeysCanonical(keys))
             {
-                Set(key, ValToggle, _storedToggle); // untouched: rewrite the stored one
+                StatusText.Text = "후보 선택 키 형식이 올바르지 않습니다.";
+                return;
             }
-            /* The Hanja/candidate key (issue #67): a capture wins; a cleared
-             * capture deletes the value (the adapter falls back to the
-             * physical Hanja key); no capture this session rewrites the
-             * stored binding unchanged. */
-            if (_hanjaCaptured)
-            {
-                Set(key, ValHanja, $"v1:{_hanjaVk}:{_hanjaMods}");
-            }
-            else if (_storedHasHanja)
-            {
-                Set(key, ValHanja, _storedHanja);
-            }
-            else
-            {
-                key.DeleteValue(ValHanja, false);
-            }
-            StatusText.Text = "저장했습니다.";
+            if (changes.Count > 0) WriteStoreChanges(changes, dword: false);
+            else StatusText.Text = "변경된 설정이 없습니다.";
         }
         catch
         {
             StatusText.Text = "저장하지 못했습니다.";
         }
+    }
+
+    static bool KeysCanonical(string text)
+    {
+        if (text.Length > 103) return false;
+        var parts = text.Split(',');
+        if (parts.Length != 8) return false;
+        var seen = new HashSet<string>();
+        foreach (var p in parts)
+        {
+            if (p.Length == 0) continue;
+            var tok = p;
+            if (tok.StartsWith("Shift+")) tok = tok.Substring(6);
+            if (tok.Length == 0) return false;
+            bool ok = (tok.Length >= 2 && tok[0] == 'F' && int.TryParse(tok.Substring(1), out var fn) && fn >= 1 && fn <= 12 && !tok.StartsWith("F0"));
+            if (!ok && tok.Length == 6 && tok.StartsWith("U+"))
+            {
+                ok = int.TryParse(tok.Substring(2), System.Globalization.NumberStyles.HexNumber, null, out var code);
+            }
+            if (!ok) return false;
+            if (!seen.Add(p)) return false;
+        }
+        return true;
     }
 
     /* OK (steering 2026-10-20): the dialog idiom — one click saves and

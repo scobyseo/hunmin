@@ -8,7 +8,9 @@
  */
 #include "config.h"
 #include "../../common/candidate/candidate_select_keys.h"
+#include "../../common/config/hunmin_config.h"
 
+#include <cstdlib>
 #include <stdio.h>
 #include <string.h>
 
@@ -186,6 +188,126 @@ static int loadFlag(HKEY root, const char *envName, const char *regValName) {
     return strcmp(buf, "1") == 0 ? 1 : 0;
 }
 
+/* #498/FE26: one stored integer row in TSF12 order env -> registry -> default. */
+static int loadIntSlot(HKEY root, const char *envName, const char *regName,
+                       int def, int lo, int hi, int *envUsed) {
+    if (envUsed) *envUsed = 0;
+    char buf[64];
+    DWORD n = envName ? GetEnvironmentVariableA(envName, buf, (DWORD)sizeof buf) : 0;
+    if (n > 0 && n < sizeof buf && buf[0] != '\0') {
+        if (envUsed) *envUsed = 1;
+        char *end = nullptr;
+        errno = 0;
+        long v = strtol(buf, &end, 10);
+        if (errno == 0 && end && *end == '\0' && v >= lo && v <= hi)
+            return (int)v;
+        fprintf(stderr, "hunmin-tsf: invalid %s=%s; using default %d\n", envName, buf, def);
+        return def;
+    }
+    if (root) {
+        HKEY key = nullptr;
+        if (RegOpenKeyExA(root, HUNMIN_TSF_CONFIG_ROOT_RELPATH, 0, KEY_READ, &key) == ERROR_SUCCESS) {
+            DWORD type = 0;
+            BYTE data[64];
+            DWORD size = (DWORD)sizeof data;
+            LONG got = RegQueryValueExA(key, regName, nullptr, &type, data, &size);
+            RegCloseKey(key);
+            if (got == ERROR_SUCCESS && type == REG_DWORD && size == sizeof(DWORD)) {
+                DWORD v = *(const DWORD *)data;
+                if ((long)v >= lo && (long)v <= hi) return (int)v;
+                return def;
+            }
+            if (got == ERROR_SUCCESS && type == REG_SZ && size > 0 &&
+                ((const char *)data)[0] != '\0') {
+                char *end = nullptr;
+                errno = 0;
+                long v = strtol((const char *)data, &end, 10);
+                if (errno == 0 && end && *end == '\0' && v >= lo && v <= hi)
+                    return (int)v;
+                return def;
+            }
+        }
+    }
+    return def;
+}
+
+static unsigned loadRevision(HKEY root) {
+    if (!root) return 0;
+    HKEY key = nullptr;
+    if (RegOpenKeyExA(root, HUNMIN_TSF_CONFIG_ROOT_RELPATH, 0, KEY_READ, &key) != ERROR_SUCCESS)
+        return 0;
+    DWORD type = 0, v = 0, size = sizeof v;
+    LONG got = RegQueryValueExA(key, HUNMIN_TSF_REGVAL_CONFIG_REVISION, nullptr, &type,
+                                (BYTE *)&v, &size);
+    RegCloseKey(key);
+    if (got == ERROR_SUCCESS && type == REG_DWORD && size == sizeof v) return (unsigned)v;
+    return 0;
+}
+
+struct ConfigWriteLock {
+    HANDLE mutex = nullptr;
+    bool held = false;
+    ConfigWriteLock() {
+        mutex = CreateMutexA(nullptr, FALSE, "Local\\HunminTsfConfigWrite");
+        if (mutex) {
+            DWORD r = WaitForSingleObject(mutex, 5000);
+            held = (r == WAIT_OBJECT_0 || r == WAIT_ABANDONED);
+        }
+    }
+    ~ConfigWriteLock() {
+        if (mutex) {
+            if (held) ReleaseMutex(mutex);
+            CloseHandle(mutex);
+        }
+    }
+};
+
+struct RegUndo {
+    char name[64];
+    int existed;
+    DWORD type;
+    BYTE data[320];
+    DWORD size;
+};
+
+static void trackUndo(HKEY key, const char *name, RegUndo *undo, int *count) {
+    if (*count >= 32) return;
+    RegUndo *u = &undo[(*count)++];
+    snprintf(u->name, sizeof u->name, "%s", name);
+    u->type = 0;
+    u->size = sizeof u->data;
+    u->existed = (RegQueryValueExA(key, name, nullptr, &u->type, u->data, &u->size) ==
+                  ERROR_SUCCESS) ? 1 : 0;
+    if (!u->existed) u->size = 0;
+}
+
+static void rollbackUndo(HKEY key, RegUndo *undo, int count) {
+    for (int i = count - 1; i >= 0; --i) {
+        if (undo[i].existed)
+            RegSetValueExA(key, undo[i].name, 0, undo[i].type, undo[i].data, undo[i].size);
+        else
+            RegDeleteValueA(key, undo[i].name);
+    }
+}
+
+static bool writeStringTracked(HKEY key, const char *name, const char *value,
+                               RegUndo *undo, int *undoCount) {
+    trackUndo(key, name, undo, undoCount);
+    return RegSetValueExA(key, name, 0, REG_SZ, (const BYTE *)value,
+                          (DWORD)strlen(value) + 1) == ERROR_SUCCESS;
+}
+
+static bool writeDwordTracked(HKEY key, const char *name, DWORD value,
+                              RegUndo *undo, int *undoCount) {
+    trackUndo(key, name, undo, undoCount);
+    return RegSetValueExA(key, name, 0, REG_DWORD, (const BYTE *)&value,
+                          sizeof value) == ERROR_SUCCESS;
+}
+
+static bool bumpRevisionTracked(HKEY key, DWORD newRev, RegUndo *undo, int *undoCount) {
+    return writeDwordTracked(key, HUNMIN_TSF_REGVAL_CONFIG_REVISION, newRev, undo, undoCount);
+}
+
 extern "C" int hunmin_tsf_config_load(HKEY root, HunminTsfConfig *out) {
     if (!out)
         return 0;
@@ -216,6 +338,89 @@ extern "C" int hunmin_tsf_config_load(HKEY root, HunminTsfConfig *out) {
     /* ReqMode13's ON/OFF (issue #175), written by the settings dialog and read
      * once per Activate/Apply. OFF unless the store says "1" (B3). */
     out->autoswitch = loadFlag(root, HUNMIN_TSF_ENV_AUTOSWITCH, HUNMIN_TSF_REGVAL_AUTOSWITCH);
+    /* #498/FE26: extended candidate/suggestion rows in the same TSF12 order.
+     * Defaults match the existing effective values; candidate_max 0 means the
+     * row is absent and the shared legacy fallback resolves it. */
+    int envFlag = 0;
+    uint32_t mask = 0;
+    out->candidateShownMax = loadIntSlot(root, HUNMIN_TSF_ENV_CANDIDATE_DISPLAY_MAX,
+                                         HUNMIN_TSF_REGVAL_CANDIDATE_SHOWN_MAX, 2, 1, 8, &envFlag);
+    if (envFlag) mask |= 1u << HUNMIN_CFG_OPT_CANDIDATE_SHOWN_MAX;
+    out->candidateListMax = loadIntSlot(root, HUNMIN_TSF_ENV_CANDIDATE_LIST_MAX,
+                                        HUNMIN_TSF_REGVAL_CANDIDATE_LIST_MAX, 0, 0, 16, &envFlag);
+    if (envFlag) mask |= 1u << HUNMIN_CFG_OPT_CANDIDATE_MAX;
+    int hideExact = loadIntSlot(root, HUNMIN_TSF_ENV_CANDIDATE_HIDE_EXACT,
+                                HUNMIN_TSF_REGVAL_CANDIDATE_SHOW_EXACT, 1, 0, 1, &envFlag);
+    if (envFlag) {
+        /* env HIDE_EXACT is the inverse of the stored candidate_show_exact. */
+        out->candidateShowExact = hideExact ? 0 : 1;
+        mask |= 1u << HUNMIN_CFG_OPT_CANDIDATE_SHOW_EXACT;
+    } else {
+        out->candidateShowExact = loadIntSlot(root, nullptr,
+            HUNMIN_TSF_REGVAL_CANDIDATE_SHOW_EXACT, 0, 0, 1, nullptr);
+    }
+    out->candidateMinMarginMilli = loadIntSlot(root, HUNMIN_TSF_ENV_CANDIDATE_MIN_MARGIN,
+        HUNMIN_TSF_REGVAL_CANDIDATE_MIN_MARGIN, 0, 0, 2000000000, &envFlag);
+    if (envFlag) mask |= 1u << HUNMIN_CFG_OPT_CANDIDATE_MIN_MARGIN_MILLI;
+    out->candidateGuardDist0 = loadIntSlot(root, HUNMIN_TSF_ENV_CANDIDATE_GUARD_DIST0,
+        HUNMIN_TSF_REGVAL_CANDIDATE_GUARD_DIST0, 1, 0, 1, &envFlag);
+    if (envFlag) mask |= 1u << HUNMIN_CFG_OPT_CANDIDATE_GUARD_DIST0;
+    out->candidateGuardSuppressValid = loadIntSlot(root, HUNMIN_TSF_ENV_CANDIDATE_GUARD_SUPPRESS,
+        HUNMIN_TSF_REGVAL_CANDIDATE_GUARD_SUPPRESS, 0, 0, 1, &envFlag);
+    if (envFlag) mask |= 1u << HUNMIN_CFG_OPT_CANDIDATE_GUARD_SUPPRESS_VALID;
+    out->candidateEditRadius = loadIntSlot(root, HUNMIN_TSF_ENV_CANDIDATE_EDIT_RADIUS,
+        HUNMIN_TSF_REGVAL_CANDIDATE_EDIT_RADIUS, 1, 0, 1, &envFlag);
+    if (envFlag) mask |= 1u << HUNMIN_CFG_OPT_CANDIDATE_EDIT_RADIUS;
+    {
+        char skProbe[8];
+        DWORD skn = GetEnvironmentVariableA(HUNMIN_TSF_ENV_CANDIDATE_SELECT_KEYS,
+                                            skProbe, (DWORD)sizeof skProbe);
+        if (skn > 0 && skn < sizeof skProbe && skProbe[0] != '\0')
+            mask |= 1u << HUNMIN_CFG_OPT_CANDIDATE_SELECT_KEYS;
+    }
+    out->suggestionRecord = loadIntSlot(root, HUNMIN_TSF_ENV_SUGGESTION_RECORD,
+        HUNMIN_TSF_REGVAL_SUGGESTION_RECORD, 0, 0, 1, &envFlag);
+    if (envFlag) mask |= 1u << HUNMIN_CFG_OPT_SUGGESTION_RECORD_ENABLED;
+    out->suggestionResetNonce = 0;
+    if (root) {
+        HKEY key = nullptr;
+        if (RegOpenKeyExA(root, HUNMIN_TSF_CONFIG_ROOT_RELPATH, 0, KEY_READ, &key) == ERROR_SUCCESS) {
+            DWORD type = 0, v = 0, size = sizeof v;
+            if (RegQueryValueExA(key, HUNMIN_TSF_REGVAL_SUGGESTION_RESET, nullptr,
+                                 &type, (BYTE *)&v, &size) == ERROR_SUCCESS &&
+                type == REG_DWORD && size == sizeof v)
+                out->suggestionResetNonce = (unsigned)v;
+            RegCloseKey(key);
+        }
+    }
+    out->envRecordOverride = -1;
+    {
+        char envBuf[8];
+        DWORD en = GetEnvironmentVariableA("HUNMIN_SUGGESTION_ENABLED", envBuf,
+                                           (DWORD)sizeof envBuf);
+        if (en > 0 && en < sizeof envBuf && envBuf[0] != '\0') {
+            out->envRecordOverride = strcmp(envBuf, "0") == 0 ? 0 : 1;
+            mask |= 1u << HUNMIN_CFG_OPT_SUGGESTION_RECORD_ENABLED;
+        }
+    }
+    /* Existing TSF12 env overrides reported by read-back. */
+    char probe[8];
+    auto setMaskIfEnv = [&](const char *name, int opt) {
+        DWORD pn = GetEnvironmentVariableA(name, probe, (DWORD)sizeof probe);
+        if (pn > 0 && pn < sizeof probe && probe[0] != '\0')
+            mask |= 1u << opt;
+    };
+    setMaskIfEnv(HUNMIN_TSF_ENV_HANGUL_LAYOUT, HUNMIN_CFG_OPT_HANGUL_LAYOUT);
+    setMaskIfEnv(HUNMIN_TSF_ENV_LATIN_LAYOUT, HUNMIN_CFG_OPT_LATIN_LAYOUT);
+    setMaskIfEnv(HUNMIN_TSF_ENV_COMMIT_UNIT, HUNMIN_CFG_OPT_COMMIT_UNIT);
+    setMaskIfEnv(HUNMIN_TSF_ENV_AUTOSWITCH, HUNMIN_CFG_OPT_AUTOSWITCH);
+    setMaskIfEnv(HUNMIN_TSF_ENV_TOGGLE_KEYS, HUNMIN_CFG_OPT_LANGUAGE_KEYS);
+    setMaskIfEnv(HUNMIN_TSF_ENV_HANJA_KEY, HUNMIN_CFG_OPT_HANJA_KEY);
+    setMaskIfEnv(HUNMIN_TSF_ENV_SPECIAL_MODS, HUNMIN_CFG_OPT_SPECIAL_AUTOSWITCH_MOD);
+    setMaskIfEnv(HUNMIN_TSF_ENV_SPECIAL_MODS, HUNMIN_CFG_OPT_SPECIAL_VOICE_MOD);
+    out->envOverrideMask = mask;
+    out->configRevision = loadRevision(root);
+    out->extended = 1;
     return fromReg;
 }
 
@@ -252,11 +457,16 @@ extern "C" BOOL hunmin_tsf_config_save(HKEY root, const HunminTsfConfig *cfg) {
             (n > 0 && !hunmin_candidate_select_keys_valid(cfg->candidateSelectKeys)))
             return FALSE;
     }
-    HKEY key = nullptr;
-    if (RegCreateKeyExA(root, HUNMIN_TSF_CONFIG_ROOT_RELPATH, 0, nullptr, 0, KEY_WRITE, nullptr, &key, nullptr) != ERROR_SUCCESS)
+    ConfigWriteLock lock;
+    if (!lock.held)
         return FALSE;
-    /* The flag is stored as the same REG_SZ "0"/"1" every other slot uses, so
-     * one reader shape (config_load) covers the whole store. */
+    HKEY key = nullptr;
+    if (RegCreateKeyExA(root, HUNMIN_TSF_CONFIG_ROOT_RELPATH, 0, nullptr, 0,
+                        KEY_READ | KEY_WRITE, nullptr, &key, nullptr) != ERROR_SUCCESS)
+        return FALSE;
+    RegUndo undo[32] = {};
+    int undoCount = 0;
+    const unsigned prevRev = loadRevision(root);
     const char *autoswitchText = cfg->autoswitch ? "1" : "0";
     struct {
         const char *name;
@@ -269,12 +479,166 @@ extern "C" BOOL hunmin_tsf_config_save(HKEY root, const HunminTsfConfig *cfg) {
                  {HUNMIN_TSF_REGVAL_AUTOSWITCH, autoswitchText},
                  {HUNMIN_TSF_REGVAL_SPECIAL_MODS, cfg->specialMods},
                  {HUNMIN_TSF_REGVAL_CANDIDATE_SELECT_KEYS, cfg->candidateSelectKeys}};
-    for (int i = 0; i < 8; ++i) {
-        if (RegSetValueExA(key, vals[i].name, 0, REG_SZ, (const BYTE *)vals[i].value, (DWORD)strlen(vals[i].value) + 1) != ERROR_SUCCESS) {
-            RegCloseKey(key);
-            return FALSE;
+    bool ok = true;
+    for (int i = 0; i < 8 && ok; ++i)
+        ok = writeStringTracked(key, vals[i].name, vals[i].value, undo, &undoCount) && ok;
+    if (ok && cfg->extended) {
+        char num[32];
+        auto clamp = [](int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); };
+        snprintf(num, sizeof num, "%d", clamp(cfg->candidateShownMax, 1, 8));
+        ok = writeStringTracked(key, HUNMIN_TSF_REGVAL_CANDIDATE_SHOWN_MAX, num, undo, &undoCount) && ok;
+        if (ok) {
+            int lm = clamp(cfg->candidateListMax, 0, 16);
+            if (lm == 0) {
+                trackUndo(key, HUNMIN_TSF_REGVAL_CANDIDATE_LIST_MAX, undo, &undoCount);
+                RegDeleteValueA(key, HUNMIN_TSF_REGVAL_CANDIDATE_LIST_MAX);
+            } else {
+                snprintf(num, sizeof num, "%d", lm);
+                ok = writeStringTracked(key, HUNMIN_TSF_REGVAL_CANDIDATE_LIST_MAX, num, undo, &undoCount) && ok;
+            }
         }
+        if (ok) {
+            snprintf(num, sizeof num, "%d", clamp(cfg->candidateShowExact, 0, 1));
+            ok = writeStringTracked(key, HUNMIN_TSF_REGVAL_CANDIDATE_SHOW_EXACT, num, undo, &undoCount) && ok;
+        }
+        if (ok) {
+            int mm = cfg->candidateMinMarginMilli < 0 ? 0 : cfg->candidateMinMarginMilli;
+            if (mm > 2000000000) mm = 2000000000;
+            snprintf(num, sizeof num, "%d", mm);
+            ok = writeStringTracked(key, HUNMIN_TSF_REGVAL_CANDIDATE_MIN_MARGIN, num, undo, &undoCount) && ok;
+        }
+        if (ok) {
+            snprintf(num, sizeof num, "%d", clamp(cfg->candidateGuardDist0, 0, 1));
+            ok = writeStringTracked(key, HUNMIN_TSF_REGVAL_CANDIDATE_GUARD_DIST0, num, undo, &undoCount) && ok;
+        }
+        if (ok) {
+            snprintf(num, sizeof num, "%d", clamp(cfg->candidateGuardSuppressValid, 0, 1));
+            ok = writeStringTracked(key, HUNMIN_TSF_REGVAL_CANDIDATE_GUARD_SUPPRESS, num, undo, &undoCount) && ok;
+        }
+        if (ok) {
+            snprintf(num, sizeof num, "%d", clamp(cfg->candidateEditRadius, 0, 1));
+            ok = writeStringTracked(key, HUNMIN_TSF_REGVAL_CANDIDATE_EDIT_RADIUS, num, undo, &undoCount) && ok;
+        }
+        if (ok) {
+            snprintf(num, sizeof num, "%d", clamp(cfg->suggestionRecord, 0, 1));
+            ok = writeStringTracked(key, HUNMIN_TSF_REGVAL_SUGGESTION_RECORD, num, undo, &undoCount) && ok;
+        }
+        if (ok)
+            ok = writeDwordTracked(key, HUNMIN_TSF_REGVAL_SUGGESTION_RESET,
+                                   (DWORD)cfg->suggestionResetNonce, undo, &undoCount) && ok;
+    }
+    /* ConfigRevision is the commit marker: written last, bumped only on success. */
+    if (ok)
+        ok = bumpRevisionTracked(key, (DWORD)(prevRev + 1), undo, &undoCount) && ok;
+    if (!ok) {
+        rollbackUndo(key, undo, undoCount);
+        RegCloseKey(key);
+        return FALSE;
     }
     RegCloseKey(key);
     return TRUE;
 }
+
+extern "C" BOOL hunmin_tsf_config_save_owner_string(HKEY root, const char *regValName,
+                                                     const char *value) {
+    if (!root || !regValName || !value)
+        return FALSE;
+    if (strlen(value) >= 256)
+        return FALSE;
+    ConfigWriteLock lock;
+    if (!lock.held)
+        return FALSE;
+    HKEY key = nullptr;
+    if (RegCreateKeyExA(root, HUNMIN_TSF_CONFIG_ROOT_RELPATH, 0, nullptr, 0,
+                        KEY_READ | KEY_WRITE, nullptr, &key, nullptr) != ERROR_SUCCESS)
+        return FALSE;
+    RegUndo undo[4] = {};
+    int undoCount = 0;
+    const unsigned prevRev = loadRevision(root);
+    bool ok = writeStringTracked(key, regValName, value, undo, &undoCount);
+    if (ok)
+        ok = bumpRevisionTracked(key, (DWORD)(prevRev + 1), undo, &undoCount) && ok;
+    if (!ok) {
+        rollbackUndo(key, undo, undoCount);
+        RegCloseKey(key);
+        return FALSE;
+    }
+    RegCloseKey(key);
+    return TRUE;
+}
+
+extern "C" BOOL hunmin_tsf_config_save_merge(HKEY root, const HunminTsfConfig *base,
+                                             const HunminTsfConfig *want) {
+    if (!root || !base || !want) return FALSE;
+    ConfigWriteLock lock;
+    if (!lock.held) return FALSE;
+    HKEY key = nullptr;
+    if (RegCreateKeyExA(root, HUNMIN_TSF_CONFIG_ROOT_RELPATH, 0, nullptr, 0,
+                        KEY_READ | KEY_WRITE, nullptr, &key, nullptr) != ERROR_SUCCESS)
+        return FALSE;
+    RegUndo undo[32] = {};
+    int undoCount = 0;
+    const unsigned prevRev = loadRevision(root);
+    bool ok = true;
+    auto writeStrIfChanged = [&](const char *name, const char *before, const char *after) {
+        if (!ok || strcmp(before, after) == 0) return;
+        ok = writeStringTracked(key, name, after, undo, &undoCount) && ok;
+    };
+    auto writeIntIfChanged = [&](const char *name, int before, int after, int lo, int hi) {
+        if (!ok || before == after) return;
+        int v = after < lo ? lo : (after > hi ? hi : after);
+        char num[32];
+        snprintf(num, sizeof num, "%d", v);
+        ok = writeStringTracked(key, name, num, undo, &undoCount) && ok;
+    };
+    writeStrIfChanged(HUNMIN_TSF_REGVAL_HANGUL, base->hangulLayout, want->hangulLayout);
+    writeStrIfChanged(HUNMIN_TSF_REGVAL_LATIN, base->latinLayout, want->latinLayout);
+    writeStrIfChanged(HUNMIN_TSF_REGVAL_TOGGLE, base->toggleKeys, want->toggleKeys);
+    writeStrIfChanged(HUNMIN_TSF_REGVAL_HANJAKEY, base->hanjaKey, want->hanjaKey);
+    writeStrIfChanged(HUNMIN_TSF_REGVAL_COMMITUNIT, base->commitUnit, want->commitUnit);
+    if (ok && base->autoswitch != want->autoswitch)
+        ok = writeStringTracked(key, HUNMIN_TSF_REGVAL_AUTOSWITCH,
+                                want->autoswitch ? "1" : "0", undo, &undoCount) && ok;
+    writeStrIfChanged(HUNMIN_TSF_REGVAL_SPECIAL_MODS, base->specialMods, want->specialMods);
+    writeStrIfChanged(HUNMIN_TSF_REGVAL_CANDIDATE_SELECT_KEYS,
+                      base->candidateSelectKeys, want->candidateSelectKeys);
+    writeIntIfChanged(HUNMIN_TSF_REGVAL_CANDIDATE_SHOWN_MAX,
+                      base->candidateShownMax, want->candidateShownMax, 1, 8);
+    if (ok && base->candidateListMax != want->candidateListMax) {
+        int lm = want->candidateListMax < 0 ? 0 : (want->candidateListMax > 16 ? 16 : want->candidateListMax);
+        if (lm == 0) {
+            trackUndo(key, HUNMIN_TSF_REGVAL_CANDIDATE_LIST_MAX, undo, &undoCount);
+            RegDeleteValueA(key, HUNMIN_TSF_REGVAL_CANDIDATE_LIST_MAX);
+        } else {
+            char num[32];
+            snprintf(num, sizeof num, "%d", lm);
+            ok = writeStringTracked(key, HUNMIN_TSF_REGVAL_CANDIDATE_LIST_MAX, num, undo, &undoCount) && ok;
+        }
+    }
+    writeIntIfChanged(HUNMIN_TSF_REGVAL_CANDIDATE_SHOW_EXACT,
+                      base->candidateShowExact, want->candidateShowExact, 0, 1);
+    writeIntIfChanged(HUNMIN_TSF_REGVAL_CANDIDATE_MIN_MARGIN,
+                      base->candidateMinMarginMilli, want->candidateMinMarginMilli, 0, 2000000000);
+    writeIntIfChanged(HUNMIN_TSF_REGVAL_CANDIDATE_GUARD_DIST0,
+                      base->candidateGuardDist0, want->candidateGuardDist0, 0, 1);
+    writeIntIfChanged(HUNMIN_TSF_REGVAL_CANDIDATE_GUARD_SUPPRESS,
+                      base->candidateGuardSuppressValid, want->candidateGuardSuppressValid, 0, 1);
+    writeIntIfChanged(HUNMIN_TSF_REGVAL_CANDIDATE_EDIT_RADIUS,
+                      base->candidateEditRadius, want->candidateEditRadius, 0, 1);
+    writeIntIfChanged(HUNMIN_TSF_REGVAL_SUGGESTION_RECORD,
+                      base->suggestionRecord, want->suggestionRecord, 0, 1);
+    if (ok && base->suggestionResetNonce != want->suggestionResetNonce)
+        ok = writeDwordTracked(key, HUNMIN_TSF_REGVAL_SUGGESTION_RESET,
+                               (DWORD)want->suggestionResetNonce, undo, &undoCount) && ok;
+    if (ok)
+        ok = bumpRevisionTracked(key, (DWORD)(prevRev + 1), undo, &undoCount) && ok;
+    if (!ok) {
+        rollbackUndo(key, undo, undoCount);
+        RegCloseKey(key);
+        return FALSE;
+    }
+    RegCloseKey(key);
+    return TRUE;
+}
+
+extern "C" unsigned hunmin_tsf_config_revision(HKEY root) { return loadRevision(root); }

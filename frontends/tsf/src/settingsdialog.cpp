@@ -27,6 +27,7 @@
 #include "log.h"
 #include "settings.h"
 #include "settingsrows.h"
+#include "../../common/candidate/candidate_select_keys.h"
 
 #include <windows.h>
 
@@ -54,6 +55,19 @@
 #define IDC_SPECIAL_VOICE 1010
 #define IDC_HINT_HANJA 2002
 #define IDC_HINT_TOGGLE 2001
+/* #498/FE26 extended rows (WinUI parity, dynamically created in a second
+ * column so the in-memory template stays unchanged). */
+#define IDC_CAND_SHOWN 3001
+#define IDC_CAND_LIST 3002
+#define IDC_CAND_EXACT 3003
+#define IDC_CAND_MARGIN 3004
+#define IDC_CAND_DIST0 3005
+#define IDC_CAND_SUPPRESS 3006
+#define IDC_CAND_RADIUS 3007
+#define IDC_SELECT_KEYS 3008
+#define IDC_SUGGESTION 3009
+#define IDC_SUGGESTION_RESET 3010
+#define IDC_RESET_DEFAULTS 3011
 
 /* UTF-8 (the data files' encoding) to wide, for a Win32 control. */
 static std::wstring utf8ToWide(const char *s) {
@@ -84,6 +98,9 @@ static std::string wideToStore(const std::wstring &w) {
 struct SettingsState {
     hunmin_ctx *ctx = nullptr;
     HunminTsfConfig cfg = {};
+    /* #498/FE26: the loaded base snapshot; Apply writes only changed fields
+     * under the serialized mutex (merge, never clobbers concurrent edits). */
+    HunminTsfConfig baseCfg = {};
     std::vector<HunminTsfLayoutRow> hangulRows;
     std::vector<HunminTsfLayoutRow> latinRows;
     int hangulSel = -1; /* row index preselected; vector index == combo index */
@@ -247,6 +264,8 @@ static std::vector<WORD> buildDialogTemplate() {
     return t;
 }
 
+static int editInt(HWND h, int id, int def);
+
 static std::wstring getEditText(HWND h, int id) {
     HWND c = GetDlgItem(h, id);
     int len = GetWindowTextLengthW(c);
@@ -318,7 +337,38 @@ static void applyAndClose(HWND h, SettingsState *s) {
         }
         strncpy_s(s->cfg.specialMods, HUNMIN_TSF_SPECIAL_MODS_CAP, mods.c_str(), _TRUNCATE);
     }
-    if (hunmin_tsf_config_save(HKEY_CURRENT_USER, &s->cfg)) {
+    /* #498/FE26 extended rows. Dependency normalization: syllable commit
+     * disables the automatic switch and its modifier. */
+    if (GetDlgItem(h, IDC_CAND_SHOWN)) {
+        s->cfg.candidateShownMax = editInt(h, IDC_CAND_SHOWN, s->cfg.candidateShownMax);
+        if (s->cfg.candidateShownMax < 1) s->cfg.candidateShownMax = 1;
+        if (s->cfg.candidateShownMax > 8) s->cfg.candidateShownMax = 8;
+        s->cfg.candidateListMax = editInt(h, IDC_CAND_LIST, s->cfg.candidateListMax);
+        if (s->cfg.candidateListMax < 0) s->cfg.candidateListMax = 0;
+        if (s->cfg.candidateListMax > 16) s->cfg.candidateListMax = 16;
+        s->cfg.candidateShowExact = SendMessageW(GetDlgItem(h, IDC_CAND_EXACT), BM_GETCHECK, 0, 0) == BST_CHECKED ? 1 : 0;
+        s->cfg.candidateMinMarginMilli = editInt(h, IDC_CAND_MARGIN, s->cfg.candidateMinMarginMilli);
+        if (s->cfg.candidateMinMarginMilli < 0) s->cfg.candidateMinMarginMilli = 0;
+        s->cfg.candidateGuardDist0 = SendMessageW(GetDlgItem(h, IDC_CAND_DIST0), BM_GETCHECK, 0, 0) == BST_CHECKED ? 1 : 0;
+        s->cfg.candidateGuardSuppressValid = SendMessageW(GetDlgItem(h, IDC_CAND_SUPPRESS), BM_GETCHECK, 0, 0) == BST_CHECKED ? 1 : 0;
+        s->cfg.candidateEditRadius = SendMessageW(GetDlgItem(h, IDC_CAND_RADIUS), BM_GETCHECK, 0, 0) == BST_CHECKED ? 1 : 0;
+        std::string sk = wideToStore(getEditText(h, IDC_SELECT_KEYS));
+        if (sk.size() >= sizeof s->cfg.candidateSelectKeys) {
+            MessageBoxW(h, L"Candidate selection key list too long.", L"Hunmin settings", MB_OK | MB_ICONWARNING);
+            return;
+        }
+        if (!sk.empty() && !hunmin_candidate_select_keys_valid(sk.c_str())) {
+            MessageBoxW(h, L"Candidate selection key list is invalid.", L"Hunmin settings", MB_OK | MB_ICONWARNING);
+            return;
+        }
+        strncpy_s(s->cfg.candidateSelectKeys, sizeof s->cfg.candidateSelectKeys, sk.c_str(), _TRUNCATE);
+        s->cfg.suggestionRecord = SendMessageW(GetDlgItem(h, IDC_SUGGESTION), BM_GETCHECK, 0, 0) == BST_CHECKED ? 1 : 0;
+    }
+    if (strcmp(s->cfg.commitUnit, "syllable") == 0) {
+        s->cfg.autoswitch = 0;
+        s->cfg.specialMods[0] = '\0';
+    }
+    if (hunmin_tsf_config_save_merge(HKEY_CURRENT_USER, &s->baseCfg, &s->cfg)) {
         s->applied = true;
         hunmin_logger.log("settings: saved hangul=%s latin=%s keys=%s hanja=%s autoswitch=%d\n", s->cfg.hangulLayout, s->cfg.latinLayout,
                           s->cfg.toggleKeys, s->cfg.hanjaKey, s->cfg.autoswitch);
@@ -560,6 +610,69 @@ static void RecordCapturedChordArm(HWND h, SettingsState *s) {
     hunmin_logger.log("settings: hook capture armed target=%d hook=%p\n", s->captureTarget, (void *)g_captureHook);
 }
 
+static HWND makeChild(HWND h, const wchar_t *cls, const wchar_t *text, DWORD style,
+                      int x, int y, int w, int ht, int id) {
+    return CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, x, y, w, ht, h,
+                           (HMENU)(INT_PTR)id, GetModuleHandleW(nullptr), nullptr);
+}
+
+static int editInt(HWND h, int id, int def) {
+    std::wstring w = getEditText(h, id);
+    if (w.empty()) return def;
+    return _wtoi(w.c_str());
+}
+
+static void setEditInt(HWND h, int id, int v) {
+    wchar_t buf[32];
+    _snwprintf_s(buf, _countof(buf), _TRUNCATE, L"%d", v);
+    SetWindowTextW(GetDlgItem(h, id), buf);
+}
+
+static void buildExtendedControls(HWND h, SettingsState *s) {
+    RECT rc = {};
+    GetWindowRect(h, &rc);
+    SetWindowPos(h, nullptr, 0, 0, (rc.right - rc.left) + 300, (rc.bottom - rc.top) + 40,
+                 SWP_NOMOVE | SWP_NOZORDER);
+    const int x = 330, lx = 330, cx = 500, w = 140;
+    int y = 14;
+    auto label = [&](const wchar_t *t) {
+        makeChild(h, L"STATIC", t, 0, lx, y, 250, 14, 0);
+    };
+    label(L"Candidate shown max (1..8)");
+    makeChild(h, L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, cx, y, 60, 18, IDC_CAND_SHOWN);
+    setEditInt(h, IDC_CAND_SHOWN, s->cfg.candidateShownMax);
+    y += 24;
+    label(L"Candidate list max (0=auto, 1..16)");
+    makeChild(h, L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, cx, y, 60, 18, IDC_CAND_LIST);
+    setEditInt(h, IDC_CAND_LIST, s->cfg.candidateListMax);
+    y += 24;
+    makeChild(h, L"BUTTON", L"Show exact typed entry", BS_AUTOCHECKBOX | WS_TABSTOP, lx, y, 240, 18, IDC_CAND_EXACT);
+    SendMessageW(GetDlgItem(h, IDC_CAND_EXACT), BM_SETCHECK, s->cfg.candidateShowExact ? BST_CHECKED : BST_UNCHECKED, 0);
+    y += 24;
+    label(L"Candidate min margin (ms)");
+    makeChild(h, L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, cx, y, 100, 18, IDC_CAND_MARGIN);
+    setEditInt(h, IDC_CAND_MARGIN, s->cfg.candidateMinMarginMilli);
+    y += 24;
+    makeChild(h, L"BUTTON", L"Guard dist0", BS_AUTOCHECKBOX | WS_TABSTOP, lx, y, 240, 18, IDC_CAND_DIST0);
+    SendMessageW(GetDlgItem(h, IDC_CAND_DIST0), BM_SETCHECK, s->cfg.candidateGuardDist0 ? BST_CHECKED : BST_UNCHECKED, 0);
+    y += 22;
+    makeChild(h, L"BUTTON", L"Guard suppress valid", BS_AUTOCHECKBOX | WS_TABSTOP, lx, y, 240, 18, IDC_CAND_SUPPRESS);
+    SendMessageW(GetDlgItem(h, IDC_CAND_SUPPRESS), BM_SETCHECK, s->cfg.candidateGuardSuppressValid ? BST_CHECKED : BST_UNCHECKED, 0);
+    y += 22;
+    makeChild(h, L"BUTTON", L"Edit radius 1", BS_AUTOCHECKBOX | WS_TABSTOP, lx, y, 240, 18, IDC_CAND_RADIUS);
+    SendMessageW(GetDlgItem(h, IDC_CAND_RADIUS), BM_SETCHECK, s->cfg.candidateEditRadius ? BST_CHECKED : BST_UNCHECKED, 0);
+    y += 24;
+    label(L"Candidate selection keys");
+    makeChild(h, L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, lx, y + 16, 280, 18, IDC_SELECT_KEYS);
+    SetWindowTextW(GetDlgItem(h, IDC_SELECT_KEYS), utf8ToWide(s->cfg.candidateSelectKeys).c_str());
+    y += 42;
+    makeChild(h, L"BUTTON", L"Record suggestions (opt-in)", BS_AUTOCHECKBOX | WS_TABSTOP, lx, y, 240, 18, IDC_SUGGESTION);
+    SendMessageW(GetDlgItem(h, IDC_SUGGESTION), BM_SETCHECK, s->cfg.suggestionRecord ? BST_CHECKED : BST_UNCHECKED, 0);
+    y += 26;
+    makeChild(h, L"BUTTON", L"Reset suggestion record", BS_PUSHBUTTON | WS_TABSTOP, lx, y, 140, 22, IDC_SUGGESTION_RESET);
+    makeChild(h, L"BUTTON", L"Restore defaults", BS_PUSHBUTTON | WS_TABSTOP, lx + 150, y, 120, 22, IDC_RESET_DEFAULTS);
+}
+
 static INT_PTR CALLBACK settingsProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     auto *s = (SettingsState *)GetWindowLongPtrW(h, GWLP_USERDATA);
     if (msg == WM_INITDIALOG && s == nullptr) {
@@ -625,6 +738,7 @@ static INT_PTR CALLBACK settingsProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             SendMessageW(box, BM_SETCHECK, (WPARAM)(s->featureRow.value ? BST_CHECKED : BST_UNCHECKED), 0);
             EnableWindow(box, s->featureRow.available ? TRUE : FALSE);
         }
+        buildExtendedControls(h, s);
         /* Windows 11 look: corners, dark title bar in dark mode, Variable
          * font. Logged HRESULTs are the measurement (see the manual
          * checklist). */
@@ -673,6 +787,34 @@ static INT_PTR CALLBACK settingsProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (LOWORD(wp) == IDC_HANJA_CAPTURE && HIWORD(wp) == BN_CLICKED) {
             s->captureTarget = IDC_HANJA_EDIT;
             RecordCapturedChordArm(h, s);
+            return TRUE;
+        }
+        if (LOWORD(wp) == IDC_SUGGESTION_RESET && HIWORD(wp) == BN_CLICKED) {
+            ++s->cfg.suggestionResetNonce;
+            return TRUE;
+        }
+        if (LOWORD(wp) == IDC_RESET_DEFAULTS && HIWORD(wp) == BN_CLICKED) {
+            HunminTsfConfig def;
+            hunmin_tsf_config_load(nullptr, &def);
+            s->cfg.candidateShownMax = def.candidateShownMax;
+            s->cfg.candidateListMax = def.candidateListMax;
+            s->cfg.candidateShowExact = def.candidateShowExact;
+            s->cfg.candidateMinMarginMilli = def.candidateMinMarginMilli;
+            s->cfg.candidateGuardDist0 = def.candidateGuardDist0;
+            s->cfg.candidateGuardSuppressValid = def.candidateGuardSuppressValid;
+            s->cfg.candidateEditRadius = def.candidateEditRadius;
+            strncpy_s(s->cfg.candidateSelectKeys, sizeof s->cfg.candidateSelectKeys,
+                      HUNMIN_TSF_CANDIDATE_SELECT_KEYS_DEFAULT, _TRUNCATE);
+            s->cfg.suggestionRecord = 0;
+            setEditInt(h, IDC_CAND_SHOWN, s->cfg.candidateShownMax);
+            setEditInt(h, IDC_CAND_LIST, s->cfg.candidateListMax);
+            SendMessageW(GetDlgItem(h, IDC_CAND_EXACT), BM_SETCHECK, BST_UNCHECKED, 0);
+            setEditInt(h, IDC_CAND_MARGIN, s->cfg.candidateMinMarginMilli);
+            SendMessageW(GetDlgItem(h, IDC_CAND_DIST0), BM_SETCHECK, BST_CHECKED, 0);
+            SendMessageW(GetDlgItem(h, IDC_CAND_SUPPRESS), BM_SETCHECK, BST_UNCHECKED, 0);
+            SendMessageW(GetDlgItem(h, IDC_CAND_RADIUS), BM_SETCHECK, BST_CHECKED, 0);
+            SetWindowTextW(GetDlgItem(h, IDC_SELECT_KEYS), utf8ToWide(s->cfg.candidateSelectKeys).c_str());
+            SendMessageW(GetDlgItem(h, IDC_SUGGESTION), BM_SETCHECK, BST_UNCHECKED, 0);
             return TRUE;
         }
         break;
@@ -746,6 +888,7 @@ bool hunmin_tsf_settings_dialog_run(HWND parent) {
     n = hunmin_tsf_rows_for_mode(s.ctx, false, buf, HUNMIN_TSF_SETTINGS_MAX_ROWS);
     s.latinRows.assign(buf, buf + n);
     hunmin_tsf_config_load(HKEY_CURRENT_USER, &s.cfg);
+    s.baseCfg = s.cfg;
     /* The automatic-switch row (issue #175): resolved against the SAME layout
      * pair the adapter will build its layer from, so the engine's answer here
      * is the one the TIP will hold after Apply. Nothing about the feature is

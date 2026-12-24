@@ -44,15 +44,17 @@ add_executable(tsf-trace-emit trace-emit.cpp ../src/tsf.cpp ../src/ids.cpp
                    ../src/candidates.cpp ../src/displayattr.cpp
                    ../src/inputscope.cpp
                    ../src/datadir.cpp ../src/composition.cpp ../src/keydispatch.cpp ../src/settingspath.cpp ../src/langbar.cpp ../src/keybinding.cpp
-                   ../src/config.cpp ../src/settings.cpp ../src/settingsrows.cpp
+                   ../src/config.cpp ../src/configchannel.cpp ../src/settings.cpp ../src/settingsrows.cpp
                    ../src/settingsdialog.cpp ../src/settingslaunch.cpp
                    ../src/settingsprovider.cpp ../src/candwindow.cpp
                    ${HUNMIN_TSF_REPO_ROOT}/frontends/common/candidate/candidate_select_keys.c
+                   ${HUNMIN_TSF_REPO_ROOT}/frontends/common/config/hunmin_config.c
                    ${HUNMIN_TSF_REPO_ROOT}/frontends/common/session/hunmin_session.c)
 target_compile_definitions(tsf-trace-emit PRIVATE UNICODE _UNICODE)
 target_include_directories(tsf-trace-emit PRIVATE
     ${HUNMIN_TSF_REPO_ROOT}/libhunmin/include
     ${HUNMIN_TSF_REPO_ROOT}/frontends/common/candidate
+    ${HUNMIN_TSF_REPO_ROOT}/frontends/common/config
     ${HUNMIN_TSF_REPO_ROOT}/frontends/common/session)
 # The adapter is LINKED, not included: the component TUs (delivery,
 # candidates, keybinding) compile once and the harness links them like the
@@ -141,7 +143,7 @@ set_tests_properties(tsf-trace-writer PROPERTIES
   TIMEOUT 120)
 
 add_executable(tsf-test tsf-test.cpp
-    tsf-config-test.cpp tsf-judgement-test.cpp tsf-settings-test.cpp tsf-candidate-test.cpp
+    tsf-config-test.cpp tsf-config-channel-test.cpp tsf-judgement-test.cpp tsf-settings-test.cpp tsf-candidate-test.cpp
     tsf-suggestion-test.cpp
     tsf-inputscope-test.cpp tsf-passthrough-test.cpp tsf-hoststate-test.cpp
     tsf-langbaritem-test.cpp tsf-datadir-test.cpp tsf-legacy-test.cpp
@@ -151,11 +153,12 @@ add_executable(tsf-test tsf-test.cpp
     ../src/delivery.cpp ../src/candidates.cpp
     ../src/langbar.cpp ../src/displayattr.cpp ../src/datadir.cpp
     ../src/inputscope.cpp ../src/composition.cpp ../src/keydispatch.cpp ../src/settingspath.cpp
-    ../src/keybinding.cpp ../src/config.cpp
+    ../src/keybinding.cpp ../src/config.cpp ../src/configchannel.cpp
     ../src/settings.cpp ../src/settingsrows.cpp ../src/settingsdialog.cpp
     ../src/settingslaunch.cpp ../src/settingsprovider.cpp
     ../src/candwindow.cpp
-    ${HUNMIN_TSF_REPO_ROOT}/frontends/common/candidate/candidate_select_keys.c)
+    ${HUNMIN_TSF_REPO_ROOT}/frontends/common/candidate/candidate_select_keys.c
+    ${HUNMIN_TSF_REPO_ROOT}/frontends/common/config/hunmin_config.c)
 target_compile_definitions(tsf-test PRIVATE UNICODE _UNICODE)
 if(HUNMIN_SUGGESTION_RECORD)
   target_sources(tsf-test PRIVATE
@@ -179,6 +182,7 @@ target_include_directories(tsf-test PRIVATE
     ${CMAKE_CURRENT_BINARY_DIR}
     ${HUNMIN_TSF_REPO_ROOT}/libhunmin/include
     ${HUNMIN_TSF_REPO_ROOT}/frontends/common/candidate
+    ${HUNMIN_TSF_REPO_ROOT}/frontends/common/config
     ${HUNMIN_TSF_REPO_ROOT}/third_party/cJSON)
 target_link_libraries(tsf-test PRIVATE
     ${HUNMIN_ENGINE_LIB}

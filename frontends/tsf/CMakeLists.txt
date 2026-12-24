@@ -62,6 +62,7 @@ add_library(hunmin-tsf MODULE
     src/langbar.cpp
     src/keybinding.cpp
     src/config.cpp
+    src/configchannel.cpp
     src/settings.cpp
     src/settingsrows.cpp
     src/settingsdialog.cpp
@@ -70,8 +71,10 @@ add_library(hunmin-tsf MODULE
     src/candwindow.cpp
     ../common/session/hunmin_session.c
     ../common/candidate/candidate_select_keys.c
+    ../common/config/hunmin_config.c
 )
-target_include_directories(hunmin-tsf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common/session)
+target_include_directories(hunmin-tsf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common/session
+    ${CMAKE_CURRENT_SOURCE_DIR}/../common/config)
 if(HUNMIN_SUGGESTION_RECORD)
   target_sources(hunmin-tsf PRIVATE
       ../common/suggestion/suggestion.c
@@ -127,6 +130,7 @@ target_compile_definitions(hunmin-tsf PRIVATE UNICODE _UNICODE)
 target_include_directories(hunmin-tsf PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../../libhunmin/include
     ${CMAKE_CURRENT_SOURCE_DIR}/../common/candidate
+    ${CMAKE_CURRENT_SOURCE_DIR}/../common/config
     ${HUNMIN_TSF_GENERATED_DIR}
 )
 add_dependencies(hunmin-tsf hunmin-tsf-build-id)
