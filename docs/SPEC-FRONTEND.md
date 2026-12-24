@@ -165,6 +165,13 @@ today, so this binds it as all five. *Ruling:* the maintainer, 2026-11-22 — "3
 store, the editing surface, live apply and the packaging are the analysis's recommendations).
 Costs, the options and the decided shape: `docs/OPTIONS-MEASURED.md#§IBC`.
 
+**Implementation note (2026-12-25, issue #498):** the sentence "The IBus
+frontend stores none today" records the 2026-11-22 state at ruling time; the
+IBus GSettings schema now stores all five rows (see the FE17 row in
+`docs/REQ-MAP.md` and `docs/OPTIONS-MEASURED.md#§IBC`). `FE26` extends this
+five-row minimum to every user-facing feature option; `FE17` remains the
+minimum.
+
 ### FE19. Every trace names its producer
 
 A trace states the source revision the binary was built from — `meta.engine`, a
@@ -519,26 +526,57 @@ may use the new dimensions, but reports remain counts-only.
 ### FE26. Every feature option is settable, and impossible combinations are unavailable
 
 A frontend's configuration surface exposes every user-facing option of every
-feature that frontend offers: each option can be set, is persisted, can be reset
-to its default, and is read back from the engine where the engine owns its
-state. A measurement or test environment override may remain, but never as the
-only way to set a feature the user is offered.
+feature that frontend offers: each option can be set, is persisted, can be
+reset to its default, and is read back from the owner of its state — the
+engine where the engine owns the state, otherwise the shared or host option
+owner. A measurement or test environment override may remain, but never as the
+only way to set a feature the user is offered, and an active override is
+reported by the read-back rather than presented as the stored value. Candidate
+selection-key behaviour and defaults, including the replacement of
+`candidate_digit_select`, remain issue #308's ruling until defined; once
+defined they plug into this requirement as options.
 
 The configuration surface reflects option dependencies from the same state the
-engine reads: an option whose prerequisite or data is absent is unavailable and
+owner reads: an option whose prerequisite or data is absent is unavailable and
 is disabled or hidden with the reason, so a combination that cannot take effect
-cannot be chosen. The engine remains the source of truth and rejects invalid
-combinations. The surface presents the engine's read-back and never presents an
-unapplied stored value as active; a refused write is shown as a refusal.
+cannot be chosen. The owner of the option is the source of truth for its
+effective value: the engine rejects invalid engine-owned values where its
+option contract defines a refusal and reports a masked effective value where
+its state is conditional, while host- and shared-owned options are validated
+by their owner through the shared option model. The surface presents the
+owner's read-back and never presents an unapplied stored value as active; a
+refused or failed store write is shown as a refusal or failure.
 
 A setting a platform cannot express — because the host does not offer the
-surface or owns the trigger — is recorded as an exception in that frontend's
-SPEC with its reason; it is not silently omitted. The shared option model,
-including dependency rules, has one home under the frontend ownership boundary
-of `FE11`; adapters keep only host storage, presentation and capability
-mapping. Every option, dependency transition, persistence and reset path, and
-invalid-state rejection has a test.
+surface or owns the trigger, the host toolkit cannot render a disabled control,
+a capability is not built into this build, or a host feature is unsupported —
+is recorded with its reason in the `Frontend configuration exceptions (FE26)`
+section of this file or in that frontend's own SPEC; it is not silently
+omitted. Proposed exceptions that are not yet ruled stay in the design record,
+not in this list. The shared option model, including dependency rules, has one
+home under the frontend ownership boundary of `FE11`; adapters keep only host
+storage, presentation and capability mapping. Every option, dependency
+transition, persistence and reset path, and invalid-state rejection has a
+test.
 
 *Ruling:* maintainer direction, 2026-12-25 (verbatim):
 
 > "configuration UI는 각 frontend가 제공하는 기능을 모두 설정할 수 있게 기능을 제공해야 해. 설정의 의존성을 잘 반영해서, 논리적으로 있을 수 없는 설정을 하지 않게 도와줘야 하고."
+
+# Frontend configuration exceptions (FE26)
+
+This is the exception home for `FE26`: an exception not carried in a
+frontend's own SPEC file is recorded here with its reason. Proposed exceptions
+that are awaiting a maintainer ruling stay open in
+`docs/DESIGN-FRONTEND-CONFIG.md#§10` and enter this table only after the
+ruling. Entries currently ruled:
+
+| Frontend | Option or feature | Exception | Reason |
+|---|---|---|---|
+| fcitx5 | language-key list (`FE17` fifth row) | no stored frontend row; the host owns the trigger list | `FE13`: the platform owns the language trigger; the frontend reads the configured language key for its labels and chords |
+| TSF | candidate-enable preference | no preference or settings row is added | `FE24` amendment (issue #482): with automatic switch ON, candidate display is active whenever data is prepared |
+| TSF | automatic switch under interim delivery | the row names the support condition instead of the running host's state | `docs/DESIGN-FRONTEND.md#§2.1` ruling (issue #215): interim delivery cannot carry the switch |
+| TSF | suggestion record in a build without `HUNMIN_SUGGESTION_RECORD` | the build omits the record capability, so no runtime opt-in or reset row is offered | build-capability exception; `FE25` record exists only in flag-ON builds |
+| Android | soft-keypad layout and physical candidate surface | the soft keypad uses its fixed `dubeolsik`/`us-qwerty` pair independent of the hardware layout rows; the physical-keyboard candidate surface is out of scope | `KP17`; `FE24` amendment (issue #482) |
+| Android | suggestion record in the default build | the flag-gated record rows are absent | build-capability exception; `FE25` record exists only in flag-ON builds |
+| All | editor input hints and keycap hints | not user preferences: editor hints map to the shared bypass policy; keycap hints are layout-data presentation | `HINT-engine-role`, `TSF19`, `KP13`, `KP16`: mandatory shared policy and layout-data presentation, not user preferences |
