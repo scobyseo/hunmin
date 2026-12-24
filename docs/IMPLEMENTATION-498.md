@@ -1,0 +1,272 @@
+# Implementation record — complete, dependency-aware frontend configuration (#498)
+
+Status: implementation on branch `scobyseo/task/498-frontend-config`, with the
+finished #308 selection-key branch merged in as `8a6e522` (only
+`docs/SPEC-FRONTEND.md` and `docs/REQ-MAP.md` conflicted; FE24/FE25 #308 rows
+and FE26/#498 rows are both preserved). Design and maintainer rulings are
+`docs/DESIGN-FRONTEND-CONFIG.md` revision 4 and `docs/SPEC-FRONTEND.md`
+§FE17/FE26 (+ FE24/FE25 as amended by #308). No merge to master, push, issue
+closure or maintainer ruling was made in this work.
+
+## Shared model and dependency evaluator
+
+- `frontends/common/config/hunmin_config.{h,c}` is the single shared home
+  (FE11): the canonical option inventory (`hunmin_config_options`), owners,
+  categories, native store mappings per frontend, FE26 exception codes,
+  defaults-source names (defaults stay in each adapter's store declaration),
+  the dependency evaluator (`hunmin_config_evaluate`), read-back
+  reconciliation (`hunmin_config_reconcile_readback`), `store_failed`
+  representation (`hunmin_config_store_failed`), reset wrapper
+  (`hunmin_config_evaluate_reset`), layout resolution
+  (`hunmin_config_resolve_layout`), build-capability row visibility
+  (`hunmin_config_hidden_by_build`) and the legacy absent-list-cap fallback
+  `candidate_max = min(16, max(5, candidate_shown_max))`
+  (`hunmin_config_candidate_list_max_effective`).
+- Canonical IDs cover: layouts (`hangul_layout`, `latin_layout`), input
+  (`commit_unit`, `autoswitch`, `language_keys`, `hanja_key`), candidate
+  (`candidate_enabled`, `candidate_shown_max`, `candidate_max`,
+  `candidate_show_exact`, `candidate_min_margin_milli`,
+  `candidate_guard_dist0`, `candidate_guard_suppress_valid`,
+  `candidate_edit_radius`, `candidate_select_keys`), special
+  (`special_autoswitch_mod`, `special_voice_mod`), suggestion
+  (`suggestion_record_enabled`, `suggestion_record_reset`) and Android host UI
+  (`toolbar_style`, `keypad_delete_unit`, `keypad_edge_margin`,
+  `keypad_long_press_timeout`, `key_binding_voice`, `key_binding_auto_toggle`)
+  plus the `reset_all` action. `candidate_digit_select` is not a row (retired
+  by #308). The old per-key/shift descriptors are replaced by the canonical
+  `candidate_select_keys` list; engine `candidate_select_key_0..7` /
+  `candidate_select_shift_0..7` remain the storage contract from #308.
+- Dependency behavior is table-driven over an adapter-supplied snapshot:
+  layouts (supported/mode list, resolved default, env mask), autoswitch
+  (data status, word commit, syllable mask to effective 0, env reported as
+  masked with source env), special AUTOSWITCH (same prerequisites) and VOICE
+  (host capability; Android `RECORD_AUDIO` ungranted is
+  `permission-prompt` note, not unavailable), candidate rows (candidate data
+  status/pair surface), selection keys (candidate + selection surface + shared
+  #308 codec + conflict refusal), suggestion record/reset (record build
+  capability, candidate feature, `HUNMIN_SUGGESTION_ENABLED` env masking),
+  keypad rows (feature existence not visibility; hardware-keyboard hidden note),
+  host-only rows, domain/range/choice validation, owner validator callback for
+  host key/binding grammar, `unknown-host-state` for missing/stale/disagreeing
+  live host answers. `candidate_digit_select` is absent from the table.
+- #308 integration resolution: the #308 `candidate_select_keys_*` codec/apply
+  helper is used by the shared candidate frontend; `candidate_select_keys` is
+  the single canonical list option mapped to TSF `CandidateSelectKeys`, fcitx5
+  `CandidateSelectKeys`, IBus `candidate-select-keys`; Android has the recorded
+  `#482` tap-only exception (no row). `hunmin_ctx_candidate_data_status` is used
+  as the owner answer for candidate dependency rows. No duplicate selection-key
+  store or per-rank row was added.
+- Shared candidate option application was extended once
+  (`hunmin_candidate_options`, `hunmin_candidate_frontend_configure_options`,
+  `_apply_options`, `hunmin_candidate_options_defaults`,
+  `hunmin_candidate_warm_probe_options`) so the full set round-trips without
+  hard-coded overwrites; existing `configure`/`apply_config`/`warm_probe`
+  remain compatible wrappers. The absent `candidate_max` row uses the shared
+  fallback.
+
+## Per-frontend surface changes
+
+### TSF
+
+- `HunminTsfConfig` gained stored candidate display/guard rows
+  (`CandidateShownMax`, `CandidateListMax`, `CandidateShowExact`,
+  `CandidateMinMarginMilli`, `CandidateGuardDist0`,
+  `CandidateGuardSuppressValid`, `CandidateEditRadius`), `SuggestionRecord`,
+  `SuggestionReset` (nonce), `ConfigRevision`, `extended`, env override mask
+  and env record override. Load uses the unchanged TSF12 order
+  environment → registry → default; the legacy `HUNMIN_TSF_CANDIDATE_*`
+  variables are read as overrides and reported in the mask.
+- `hunmin_tsf_config_save` now validates, serializes on the per-user mutex
+  `Local\HunminTsfConfigWrite`, writes changed values, increments
+  `ConfigRevision` last, and rolls back on failure. Existing callers with a
+  zero-initialised legacy struct keep old-slot-only writes (`extended` flag).
+  `hunmin_tsf_config_save_merge` writes only fields that differ between the
+  loaded base and edited snapshot (settings dialogs), and
+  `hunmin_tsf_config_save_owner_string` writes a single owner field (TIP chord
+  `HUNMIN_SPECIAL_AUTOSWITCH` transition and syllable normalization), bumping
+  `ConfigRevision` last with rollback. `SpecialPerform` no longer saves a whole
+  stale snapshot.
+- `frontends/tsf/src/configchannel.{h,cpp}` implements the registry state
+  channel: the TIP publishes `Software\Hunmin\TSF\HostState\<pid>` with
+  `SchemaVersion=1`, `ProcessStartTime`, `ConfigRevision`, `DeliveryMode`, and
+  per-row `Effective/Status/Reason/Source`, `PublishedAtUnixMs` last; it clears
+  its subkey on `Deactivate`. The reader rejects stale PID/start-time/schema/
+  partial generations, reports absent/stale/pending (stored revision ahead of
+  live publisher)/multi-publisher disagreement, and never picks one disagreeing
+  host's value as active. No engine link or native probe was added (issue #71
+  kept).
+- `frontends/tsf/src/tsf.cpp` applies stored candidate options in
+  `RebuildLayer`, honors syllable commit normalization (autoswitch stored
+  effective 0 and auto modifier unavailable), builds the shared snapshot for
+  HostState publication, applies the stored suggestion opt-in and one-shot
+  reset nonce under `HUNMIN_SUGGESTION_RECORD`, and publishes after
+  Activate/ApplyConfigStore/rebuild. `frontends/tsf/src/keydispatch.cpp`
+  publishes the owner chord transition to HostState.
+- `settings-ui/MainWindow.xaml.cs` adds WinUI rows for automatic switch,
+  special modifiers, candidate display/list/exact/margin/guards/radius,
+  selection keys, suggestion record/reset, restore defaults and a HostState
+  status line; writes are serialized under the same mutex, merge only changed
+  fields, bump `ConfigRevision` last and roll back on failure; no engine link
+  or candidate logic is present.
+- The interim Win32 dialog (`settingsdialog.cpp`) gains dynamically created
+  candidate/suggestion rows, suggestion-reset and restore-defaults actions,
+  syllable normalization, binding validation via the shared codec, and uses
+  `hunmin_tsf_config_save_merge` so unrelated/TIP-changed fields are not
+  clobbered. It still renders the existing layout/toggle/Hanja/commit/
+  autoswitch/special rows.
+
+### fcitx5
+
+- `HunminConfig` adds `HanjaKey` (default `Hangul_Hanja`; F9 is a test
+  scaffold only), `CandidateListMax` (0 = absent/derived), `CandidateShowExact`,
+  `CandidateGuardDist0`, `CandidateGuardSuppressValid`, `CandidateEditRadius`
+  and `ResetDefaults`; suggestion rows stay visible with a build-capability
+  annotation when `HUNMIN_SUGGESTION_RECORD` is OFF.
+- The hook now opens Hanja on the configured keysym (`parseHanjaKeySym`:
+  default `Hangul_Hanja`, explicit `F9`/other supported spellings), not a
+  fixed F9. `applyCandidateConfig` and `warmCandidates` pass the full
+  `hunmin_candidate_options` set through the shared frontend.
+- `guardFcitxConfig` runs on `reloadConfig`/`setConfig`: shared evaluator
+  pre-write guard/clamp for layouts, commit, Hanja key, autoswitch (syllable
+  effective 0), special modifiers (VOICE always unavailable with reason;
+  AUTOSWITCH unavailable under syllable/data missing), candidate rows (data
+  absent resets/annotates; domain clamps), selection keys codec, suggestion
+  rows/build gate and restore-defaults action. fcitx-configtool's lack of a
+  disabled widget state is the approved exception; descriptions/tooltips carry
+  the reason and read-back is written back.
+
+### IBus
+
+- GSettings schema adds `hanja-keys` (default `Hangul_Hanja`, `Control_R`),
+  `candidate-list-max`, `candidate-show-exact`,
+  `candidate-guard-dist0`, `candidate-guard-suppress-valid`,
+  `candidate-edit-radius`.
+- Store applies the full candidate option set through
+  `hunmin_state_set_candidate_full_options` → shared candidate frontend;
+  `candidate-max` remains the legacy shown cap, absent `candidate-list-max` uses
+  the shared fallback, syllable commit normalises stored autoswitch to 0 via the
+  shared evaluator, and `hanja-keys` is validated/built with the same grammar
+  as `switch-keys`. Engine Hanja trigger now reads the stored `hanja-keys`
+  profile instead of two hard-coded keysyms.
+- Settings window adds candidate display/guard rows, `hanja-keys` list editor
+  with capture/validation/remove, dependency sensitivity and reasons for
+  autoswitch/auto-switch-mod/voice-mod/candidate rows via the shared evaluator,
+  section reset action and refresh on dependency transitions; default-build
+  suggestion rows remain hidden under the existing `#ifdef`. `--print` reports
+  the new stored rows, engine read-back, and shared evaluator
+  status/effective/override output.
+
+### Android
+
+- `FrontendConfig.kt` bridges the shared C evaluator through new JNI
+  pass-throughs (`nativeConfigOption*`, `nativeConfigEvaluate`) compiled into
+  the host shim and Android JNI build; canonical inventory/native mappings are
+  queried from the shared C table, never duplicated in Kotlin. Android owns
+  only store defaults (`AndroidConfigDefaults`) and SharedPreferences access;
+  `PrefsConfigStore` writes via `commit()` and a read-back match to report
+  `store_failed`.
+- `AndroidConfigRows.kt` is the one row model/controller used by both
+  `OverlayActivity` and `SettingsActivity`: canonical rows, badges,
+  enabled/reason/note states, local-context snapshot evaluation
+  (`snapshotFromCtx`, offline still evaluates installed data/layout/candidate
+  capability and only live host state is unknown), apply/refuse/mask/store_failed
+  and reset. No candidate-enable preference is added; `candidate_select_keys` is
+  not offered (documented #482 tap-only exception); selection bindings remain
+  zeroed. Keypad rows depend on feature presence with hidden-for-editor note;
+  VOICE uses recognizer capability vs permission-prompt note; suggestion rows
+  are omitted in default builds and exposed when the build flag is ON; user
+  dictionary remains manual file removal only.
+- `HunminAdapter` accepts `CandidateDisplayOptions` from the stored rows and
+  applies them (including the absent-list-cap fallback) to every layer with the
+  soft surface flag only for touch; `HunminInputMethodService` wires stored
+  options, live-apply hook, special bindings, suggestion opt-in/reset and
+  auto-switch. `OverlayActivity` now renders the shared row model directly
+  (routing existing host sections for layouts/style/keypad/key-bindings) and
+  `SettingsActivity` renders the same row list with the shared editor.
+  `AndroidConfigUi.kt` is the shared row renderer/editor (choices, toggles,
+  numbers, grammar text field, reset, confirmation for reset actions).
+
+## Hints and user dictionary
+
+- Input hints remain mandatory policy (`InputScope`/`inputType` bypass) and
+  keycap hints remain layout-data presentation: no new preference row was
+  added.
+- The person-owned user dictionary remains the documented read-only
+  manual-removal path (#482); no in-app reset action was added.
+
+## FE11 adapter LOC deltas (measured after implementation)
+
+`PYTHONUTF8=1 python3 tools/check-frontend-invariants.py`:
+- fcitx5 adapter code LOC **1308** (approved baseline **968**, delta **+340**:
+  `hunminadapter.cpp` 1086 + `hunminadapter.h` 53 + `config.h` 169). Shared
+  evaluator/option logic lives in `frontends/common/config` and the candidate
+  option application in `frontends/common/candidate`; this is an advisory
+  review signal, not a pass/fail budget.
+- IBus adapter code LOC **1104** (approved baseline **998**, delta **+106**:
+  `hunmin_engine.c` 424 + `hunmin_state.c` 572 + `main.c` 22 +
+  `hunmin_engine.h` 23 + `hunmin_state.h` 63); exceeds the advisory 1000 mark.
+  Structural invariants hold; the same shared homes hold the evaluator/codec.
+
+## Verification measured on this Windows host
+
+- Merge: `git merge --no-ff scobyseo/task/308-candidate-select-keys` → `8a6e522`
+  after resolving only `docs/REQ-MAP.md` and `docs/SPEC-FRONTEND.md` conflicts
+  (FE24/FE25 #308 rows and FE26/#498 rows both kept). `git status` clean at
+  commit time.
+- Shared model: `frontend-config-model-test` **11/11 passed**; `candidate-frontend`
+  passed (includes new full-option round-trip/no-overwrite and absent-list-cap
+  fallback cases).
+- MinGW (`build-mingw`, `-DHUNMIN_SUGGESTION_RECORD=ON`):
+  `ctest --test-dir build-mingw -j12 -LE slow` **134/134 passed** (7
+  environment-gated skips: candidate-public-reproduction, keymap-fixture,
+  android-goldens, android-e2e, align-16k, builds-fcitx5-addon,
+  modes-corpus-selfcheck), including `frontend-config-model`,
+  `candidate-frontend`, `schema-contract`, `req-map`, `frontend-invariants`.
+- Android tier E1 (`HUNMIN_BUILD_DIR=<worktree>/build-mingw`,
+  `bash tools/android-unit.sh`): **343/343 passed** (includes new
+  `FrontendConfigTest`: inventory/exceptions, dependency matrix, store
+  failure/guard/masking, fallback/row states, offline local context, adapter
+  option application, key grammar/special modifiers).
+- TSF tier F1 (MSVC VS 2022 x64, static engine `build-msvc/Release/hunmin_static.lib`
+  built with `HUNMIN_SUGGESTION_RECORD=ON` and static runtime, standalone TSF
+  `HUNMIN_SUGGESTION_RECORD=ON`): `ctest --test-dir frontends/tsf/build-msvc -C
+  Release -R ^tsf-test$` **passed** (165 tests, 18 suites, includes new
+  `TsfConfig498` extended-row/merge/env/HostState cases and all existing
+  tier-F1 cases).
+- Static/schema checks: `PYTHONUTF8=1 python3 tools/req-map-check.py` all 116
+  rows resolve; `tools/docs-lint.py --build-dir build-mingw` 0 errors;
+  `tools/wiki-lint.py` 0 errors; `tools/check-frontend-invariants.py` all
+  invariants hold (advisory LOC above); `tools/doctor.py libhunmin/data` 0
+  errors (11 pre-existing duplicate warnings).
+- `tools/ci-time-budget.sh build-mingw` was run before registering the new
+  `frontend-config-model` test (baseline on this Windows host: inner loop
+  106.6 s vs 30 s budget, slow 338.4 s vs 60 s, explicitly over budget due to
+  host-registered Android/emulator tiers; this is host-specific, not evidence
+  about the Linux CI runner, per AGENTS.md).
+
+## Unverified / environment-bound items
+
+- **fcitx5 and IBus Linux build/tests were not run** here: this Windows host
+  has no Fcitx5Core, IBus 1.5.26+ or GTK3 toolchain. Their source/schema/UI
+  edits and updated tests (`engine-d1-fcitx5`, `engine-d2-ui`,
+  `engine-d1-ibus-settings`, `engine-d2-ibus-settings-ui`, `engine-d1-ibus`,
+  `engine-d2-ibus-ui`) are unmeasured locally; the paired Linux environments
+  are the place to compile/run them. Shared logic is compiled and tested by
+  `frontend-config-model`/`candidate-frontend`.
+- **Android device/emulator/E2E rounds** (`tools/android-e2e.sh`,
+  `android-golden-check.sh`, Espresso, live key capture in SettingsActivity,
+  rendered dialogs/popups) were not run; `engine-android-e2e`/goldens remain
+  environment-gated. Key rows in the generic Android editor use validated
+  grammar text entry + reset; OverlayActivity routes key-binding rows to the
+  existing capture section.
+- **TSF WinUI exe** was not built/run here (no WindowsAppSDK build/publish
+  performed); its new rows/HostState read-back/mutex writes are source-verified
+  only. The interim Win32 dialog's new dynamic controls and live HostState
+  interaction were not manually driven; tier-F1 covers config/channel logic.
+- Default-build TSF `HUNMIN_SUGGESTION_RECORD=OFF` was not separately rebuilt
+  here (the ON build passed; the OFF guards are preprocessor-scoped). Default
+  Android build flag was OFF in the E1 run and its hidden-row test passed.
+- Live multi-process TSF HostState disagreement was not measured with two real
+  TSF host processes; the stale/PID-reuse/pending/clear paths are unit-tested.
+- Person-owned user-dictionary reset remains the manual file path per #482 and
+  is intentionally not an in-app action.

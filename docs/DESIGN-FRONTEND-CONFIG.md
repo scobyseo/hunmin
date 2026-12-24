@@ -1591,3 +1591,11 @@ open items were ruled as follows:
   requirement is fixed: one closed status/reason answer from the owner, no
   frontend-side readiness recomputation, and deliberate `FE15` symbol-list
   acceptance if a new symbol is added.
+- **Resolved by the #308 handoff (2026-12-25, no design change).** Issue #308
+  implemented the canonical `candidate_select_keys` list option (default
+  `F1,F2,,,,,,`, explicit digit/Space tokens allowed, `candidate_digit_select`
+  removed) and the append-only `hunmin_ctx_candidate_data_status` query with
+  the `HUNMIN_CANDIDATE_DATA_*` enum. The shared model consumes that one
+  descriptor/native mapping list and that one owner status answer; no second
+  selection-key option or readiness computation was added. The implementation
+  record is `docs/IMPLEMENTATION-498.md`.
