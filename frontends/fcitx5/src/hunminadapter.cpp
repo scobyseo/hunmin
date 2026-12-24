@@ -789,12 +789,12 @@ void HunminState::updateCandidateList() {
     ic_->inputPanel().setCandidateList(std::move(list));
 }
 
-int HunminAdapter::specialSupports(void * /*user*/, hunmin_special_function fn) {
+int HunminAdapter::specialSupports(void *user, hunmin_special_function fn) {
     /* fcitx5 has no voice recorder yet, so VOICE is refused. The engine's
      * contract is that 0 is a legal answer -- the frontend degrades rather
      * than pretending. Adding the recorder later means only filling in this
      * function, not adding a new frontend surface. */
-    return fn == HUNMIN_SPECIAL_AUTOSWITCH ? 1 : 0;
+    return hunmin_special_supports_autoswitch_only(user, fn);
 }
 
 void HunminAdapter::specialPerform(void * /*user*/, hunmin_special_function fn) {

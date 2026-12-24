@@ -92,10 +92,6 @@ static void layer_free(hunmin_state *s) {
 }
 
 static bool ensure_layer(hunmin_state *s);
-static int special_supports(void *user, hunmin_special_function fn) {
-    (void)user;
-    return fn == HUNMIN_SPECIAL_AUTOSWITCH;
-}
 static void special_perform(void *user, hunmin_special_function fn) {
     hunmin_state *s = (hunmin_state *)user;
     int held = 0;
@@ -211,7 +207,7 @@ static bool ensure_layer(hunmin_state *s) {
     s->special_voice_default = hunmin_buffered_preedit_special_chord(s->layer, HUNMIN_SPECIAL_VOICE);
     hunmin_special_bind_overrides(s->layer, s->special_auto, s->special_auto_default,
                                   s->special_voice, s->special_voice_default);
-    hunmin_special_host host = {s, special_supports, special_perform};
+    hunmin_special_host host = {s, hunmin_special_supports_autoswitch_only, special_perform};
     hunmin_buffered_preedit_special_host(s->layer, &host);
     hunmin_candidate_frontend_bind_layer(s->cand, s->layer);
     hunmin_candidate_frontend_set_hangul_layout(s->cand, hangul);

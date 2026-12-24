@@ -36,6 +36,14 @@ static inline unsigned hunmin_special_mods_from_name(const char *name) {
     return 0u;
 }
 
+/* The shared host capability answer: AUTOSWITCH is supported, VOICE is refused
+ * until a recorder exists. */
+static inline int hunmin_special_supports_autoswitch_only(void *user,
+                                                          hunmin_special_function fn) {
+    (void)user;
+    return fn == HUNMIN_SPECIAL_AUTOSWITCH;
+}
+
 /* Bind the resolved overrides onto a layer, keeping the engine defaults where
  * no override is stored. When both functions resolve to the same chord a
  * refused VOICE must not hide a supported AUTOSWITCH, so VOICE yields. */
