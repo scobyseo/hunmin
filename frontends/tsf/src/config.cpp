@@ -371,13 +371,14 @@ extern "C" int hunmin_tsf_config_load(HKEY root, HunminTsfConfig *out) {
     out->candidateEditRadius = loadIntSlot(root, HUNMIN_TSF_ENV_CANDIDATE_EDIT_RADIUS,
         HUNMIN_TSF_REGVAL_CANDIDATE_EDIT_RADIUS, 1, 0, 1, &envFlag);
     if (envFlag) mask |= 1u << HUNMIN_CFG_OPT_CANDIDATE_EDIT_RADIUS;
-    {
-        char skProbe[8];
-        DWORD skn = GetEnvironmentVariableA(HUNMIN_TSF_ENV_CANDIDATE_SELECT_KEYS,
-                                            skProbe, (DWORD)sizeof skProbe);
-        if (skn > 0 && skn < sizeof skProbe && skProbe[0] != '\0')
-            mask |= 1u << HUNMIN_CFG_OPT_CANDIDATE_SELECT_KEYS;
-    }
+    /* Required-size probe: small stack buffers missed any real value longer
+     * than 7 chars (e.g. F1,F2,,,,,,, layouts, special-mod lists). */
+    auto envPresent = [](const char *name) -> bool {
+        const DWORD need = GetEnvironmentVariableA(name, nullptr, 0);
+        return need > 1; /* includes the terminating NUL; 1 is an empty value */
+    };
+    if (envPresent(HUNMIN_TSF_ENV_CANDIDATE_SELECT_KEYS))
+        mask |= 1u << HUNMIN_CFG_OPT_CANDIDATE_SELECT_KEYS;
     out->suggestionRecord = loadIntSlot(root, HUNMIN_TSF_ENV_SUGGESTION_RECORD,
         HUNMIN_TSF_REGVAL_SUGGESTION_RECORD, 0, 0, 1, &envFlag);
     if (envFlag) mask |= 1u << HUNMIN_CFG_OPT_SUGGESTION_RECORD_ENABLED;
@@ -394,21 +395,21 @@ extern "C" int hunmin_tsf_config_load(HKEY root, HunminTsfConfig *out) {
         }
     }
     out->envRecordOverride = -1;
-    {
-        char envBuf[8];
+    if (envPresent("HUNMIN_SUGGESTION_ENABLED")) {
+        char envBuf[64];
         DWORD en = GetEnvironmentVariableA("HUNMIN_SUGGESTION_ENABLED", envBuf,
                                            (DWORD)sizeof envBuf);
         if (en > 0 && en < sizeof envBuf && envBuf[0] != '\0') {
             out->envRecordOverride = strcmp(envBuf, "0") == 0 ? 0 : 1;
             mask |= 1u << HUNMIN_CFG_OPT_SUGGESTION_RECORD_ENABLED;
+        } else {
+            out->envRecordOverride = 1;
+            mask |= 1u << HUNMIN_CFG_OPT_SUGGESTION_RECORD_ENABLED;
         }
     }
     /* Existing TSF12 env overrides reported by read-back. */
-    char probe[8];
     auto setMaskIfEnv = [&](const char *name, int opt) {
-        DWORD pn = GetEnvironmentVariableA(name, probe, (DWORD)sizeof probe);
-        if (pn > 0 && pn < sizeof probe && probe[0] != '\0')
-            mask |= 1u << opt;
+        if (envPresent(name)) mask |= 1u << opt;
     };
     setMaskIfEnv(HUNMIN_TSF_ENV_HANGUL_LAYOUT, HUNMIN_CFG_OPT_HANGUL_LAYOUT);
     setMaskIfEnv(HUNMIN_TSF_ENV_LATIN_LAYOUT, HUNMIN_CFG_OPT_LATIN_LAYOUT);

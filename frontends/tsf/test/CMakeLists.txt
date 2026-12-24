@@ -158,7 +158,8 @@ add_executable(tsf-test tsf-test.cpp
     ../src/settingslaunch.cpp ../src/settingsprovider.cpp
     ../src/candwindow.cpp
     ${HUNMIN_TSF_REPO_ROOT}/frontends/common/candidate/candidate_select_keys.c
-    ${HUNMIN_TSF_REPO_ROOT}/frontends/common/config/hunmin_config.c)
+    ${HUNMIN_TSF_REPO_ROOT}/frontends/common/config/hunmin_config.c
+    ${HUNMIN_TSF_REPO_ROOT}/frontends/common/session/hunmin_session.c)
 target_compile_definitions(tsf-test PRIVATE UNICODE _UNICODE)
 if(HUNMIN_SUGGESTION_RECORD)
   target_sources(tsf-test PRIVATE
@@ -170,8 +171,7 @@ if(HUNMIN_SUGGESTION_RECORD)
       ${HUNMIN_TSF_REPO_ROOT}/frontends/common/suggestion/suggestion_key.c
       ${HUNMIN_TSF_REPO_ROOT}/frontends/common/suggestion/suggestion_ring.c
       ${HUNMIN_TSF_REPO_ROOT}/frontends/common/suggestion/suggestion_crypto.c
-      ${HUNMIN_TSF_REPO_ROOT}/frontends/common/suggestion/suggestion_hook.c
-      ${HUNMIN_TSF_REPO_ROOT}/frontends/common/session/hunmin_session.c)
+      ${HUNMIN_TSF_REPO_ROOT}/frontends/common/suggestion/suggestion_hook.c)
   target_include_directories(tsf-test PRIVATE
       ${HUNMIN_TSF_REPO_ROOT}/frontends/common/suggestion
       ${HUNMIN_TSF_REPO_ROOT}/libhunmin/src
@@ -183,6 +183,7 @@ target_include_directories(tsf-test PRIVATE
     ${HUNMIN_TSF_REPO_ROOT}/libhunmin/include
     ${HUNMIN_TSF_REPO_ROOT}/frontends/common/candidate
     ${HUNMIN_TSF_REPO_ROOT}/frontends/common/config
+    ${HUNMIN_TSF_REPO_ROOT}/frontends/common/session
     ${HUNMIN_TSF_REPO_ROOT}/third_party/cJSON)
 target_link_libraries(tsf-test PRIVATE
     ${HUNMIN_ENGINE_LIB}

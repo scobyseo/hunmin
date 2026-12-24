@@ -27,6 +27,8 @@
 #include "log.h"
 #include "settings.h"
 #include "settingsrows.h"
+#include "configchannel.h"
+#include "../../common/config/hunmin_config.h"
 #include "../../common/candidate/candidate_select_keys.h"
 
 #include <windows.h>
@@ -68,6 +70,12 @@
 #define IDC_SUGGESTION 3009
 #define IDC_SUGGESTION_RESET 3010
 #define IDC_RESET_DEFAULTS 3011
+#define IDC_SELECT_RANK_BASE 3100
+#define IDC_SELECT_CAPTURE_BASE 3110
+#define IDC_SELECT_LABEL_BASE 3120
+#define IDC_ROW_STATUS 3130
+static std::string canonicalTokenForVk(unsigned vk, unsigned mods);
+static int captureButtonForTarget(int target);
 
 /* UTF-8 (the data files' encoding) to wide, for a Win32 control. */
 static std::wstring utf8ToWide(const char *s) {
@@ -352,21 +360,65 @@ static void applyAndClose(HWND h, SettingsState *s) {
         s->cfg.candidateGuardDist0 = SendMessageW(GetDlgItem(h, IDC_CAND_DIST0), BM_GETCHECK, 0, 0) == BST_CHECKED ? 1 : 0;
         s->cfg.candidateGuardSuppressValid = SendMessageW(GetDlgItem(h, IDC_CAND_SUPPRESS), BM_GETCHECK, 0, 0) == BST_CHECKED ? 1 : 0;
         s->cfg.candidateEditRadius = SendMessageW(GetDlgItem(h, IDC_CAND_RADIUS), BM_GETCHECK, 0, 0) == BST_CHECKED ? 1 : 0;
-        std::string sk = wideToStore(getEditText(h, IDC_SELECT_KEYS));
-        if (sk.size() >= sizeof s->cfg.candidateSelectKeys) {
-            MessageBoxW(h, L"Candidate selection key list too long.", L"Hunmin settings", MB_OK | MB_ICONWARNING);
-            return;
+        /* Per-rank selection-key rows -> shared codec validation. */
+        hunmin_candidate_select_keys keys;
+        memset(&keys, 0, sizeof keys);
+        bool any_sk = false;
+        for (int r = 0; r < 8; ++r) {
+            std::string tok = wideToStore(getEditText(h, IDC_SELECT_RANK_BASE + r));
+            if (tok.empty()) continue;
+            any_sk = true;
+            std::string one = tok;
+            for (int k = 0; k < r; ++k) one += ",";
+            /* parse a single token using the shared codec on a slot list */
+            char full[HUNMIN_CANDIDATE_SELECT_KEYS_CAP] = {0};
+            std::string slot = tok;
+            hunmin_candidate_select_keys single;
+            /* Build an 8-slot string with the token at rank r by reusing the
+             * codec's parser on a constructed list. */
+            std::string list;
+            for (int k = 0; k < 8; ++k) {
+                if (k) list += ",";
+                if (k == r) list += tok;
+            }
+            if (!hunmin_candidate_select_keys_parse(list.c_str(), &single)) {
+                MessageBoxW(h, L"Candidate selection key token is invalid or duplicated.",
+                            L"Hunmin settings", MB_OK | MB_ICONWARNING);
+                return;
+            }
+            keys.key[r] = single.key[r];
+            keys.shift[r] = single.shift[r];
+            (void)full; (void)one; (void)slot;
         }
-        if (!sk.empty() && !hunmin_candidate_select_keys_valid(sk.c_str())) {
-            MessageBoxW(h, L"Candidate selection key list is invalid.", L"Hunmin settings", MB_OK | MB_ICONWARNING);
-            return;
+        if (any_sk) {
+            if (!hunmin_candidate_select_keys_format(&keys, s->cfg.candidateSelectKeys,
+                                                     sizeof s->cfg.candidateSelectKeys)) {
+                MessageBoxW(h, L"Candidate selection key list is invalid or duplicated.",
+                            L"Hunmin settings", MB_OK | MB_ICONWARNING);
+                return;
+            }
+            const char *owner = "";
+            if (hunmin_tsf_selection_key_conflict(&s->cfg, s->cfg.candidateSelectKeys,
+                                                  &owner) >= 0) {
+                std::wstring msg = L"Candidate selection key conflicts with ";
+                msg += utf8ToWide(owner);
+                MessageBoxW(h, msg.c_str(), L"Hunmin settings", MB_OK | MB_ICONWARNING);
+                return;
+            }
+        } else {
+            strncpy_s(s->cfg.candidateSelectKeys, sizeof s->cfg.candidateSelectKeys,
+                      HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT, _TRUNCATE);
         }
-        strncpy_s(s->cfg.candidateSelectKeys, sizeof s->cfg.candidateSelectKeys, sk.c_str(), _TRUNCATE);
-        s->cfg.suggestionRecord = SendMessageW(GetDlgItem(h, IDC_SUGGESTION), BM_GETCHECK, 0, 0) == BST_CHECKED ? 1 : 0;
+#ifdef HUNMIN_SUGGESTION_RECORD
+        if (GetDlgItem(h, IDC_SUGGESTION))
+            s->cfg.suggestionRecord =
+                SendMessageW(GetDlgItem(h, IDC_SUGGESTION), BM_GETCHECK, 0, 0) == BST_CHECKED ? 1 : 0;
+#endif
     }
     if (strcmp(s->cfg.commitUnit, "syllable") == 0) {
         s->cfg.autoswitch = 0;
-        s->cfg.specialMods[0] = '\0';
+        /* Preserve stored AutoSwitchMod preference; the adapter renders it
+         * unavailable with reason instead of clearing user data. */
     }
     if (hunmin_tsf_config_save_merge(HKEY_CURRENT_USER, &s->baseCfg, &s->cfg)) {
         s->applied = true;
@@ -538,7 +590,14 @@ static void recordCapturedChord(HWND h, SettingsState *s, WPARAM vk) {
     char combo[24];
     snprintf(combo, sizeof combo, "v1:%lu:%u", (unsigned long)vk, mods);
     HWND edit = GetDlgItem(h, s->captureTarget);
-    if (edit) {
+    if (edit && s->captureTarget >= IDC_SELECT_RANK_BASE &&
+        s->captureTarget < IDC_SELECT_RANK_BASE + 8) {
+        const std::string tok = canonicalTokenForVk((unsigned)vk, mods);
+        if (!tok.empty()) {
+            std::wstring w(tok.begin(), tok.end());
+            SetWindowTextW(edit, w.c_str());
+        }
+    } else if (edit) {
         if (s->captureTarget == IDC_TOGGLE_EDIT) {
             /* The toggle row is a LIST: the chord APPENDS, unless the
              * exact entry is already there (grammar
@@ -562,7 +621,8 @@ static void recordCapturedChord(HWND h, SettingsState *s, WPARAM vk) {
         UnhookWindowsHookEx(g_captureHook);
         g_captureHook = nullptr;
     }
-    SetWindowTextW(GetDlgItem(h, s->captureTarget == IDC_TOGGLE_EDIT ? IDC_TOGGLE_CAPTURE : IDC_HANJA_CAPTURE), CAPTURE_PROMPT_IDLE);
+    if (const int bid = captureButtonForTarget(s->captureTarget))
+        SetWindowTextW(GetDlgItem(h, bid), CAPTURE_PROMPT_IDLE);
     s->captureTarget = 0;
 }
 
@@ -573,7 +633,8 @@ static void recordCapturedAbort(HWND h, SettingsState *s) {
         UnhookWindowsHookEx(g_captureHook);
         g_captureHook = nullptr;
     }
-    SetWindowTextW(GetDlgItem(h, s->captureTarget == IDC_TOGGLE_EDIT ? IDC_TOGGLE_CAPTURE : IDC_HANJA_CAPTURE), CAPTURE_PROMPT_IDLE);
+    if (const int bid = captureButtonForTarget(s->captureTarget))
+        SetWindowTextW(GetDlgItem(h, bid), CAPTURE_PROMPT_IDLE);
     s->captureTarget = 0;
 }
 
@@ -606,7 +667,8 @@ static void RecordCapturedChordArm(HWND h, SettingsState *s) {
     g_captureDlg = h;
     if (!g_captureHook)
         g_captureHook = SetWindowsHookExW(WH_KEYBOARD, captureKeyHook, nullptr, GetCurrentThreadId());
-    SetWindowTextW(GetDlgItem(h, s->captureTarget == IDC_TOGGLE_EDIT ? IDC_TOGGLE_CAPTURE : IDC_HANJA_CAPTURE), CAPTURE_PROMPT_ACTIVE);
+    if (const int bid = captureButtonForTarget(s->captureTarget))
+        SetWindowTextW(GetDlgItem(h, bid), CAPTURE_PROMPT_ACTIVE);
     hunmin_logger.log("settings: hook capture armed target=%d hook=%p\n", s->captureTarget, (void *)g_captureHook);
 }
 
@@ -628,15 +690,227 @@ static void setEditInt(HWND h, int id, int v) {
     SetWindowTextW(GetDlgItem(h, id), buf);
 }
 
+/* Canonical token for a captured key chord (shared codec grammar). */
+static std::string canonicalTokenForVk(unsigned vk, unsigned mods) {
+    if (mods & ~HUNMIN_TSF_KEYMOD_SHIFT) return std::string();
+    const bool shift = (mods & HUNMIN_TSF_KEYMOD_SHIFT) != 0;
+    char buf[24] = {0};
+    if (vk >= 0x70 && vk <= 0x7B) {
+        snprintf(buf, sizeof buf, "%sF%u", shift ? "Shift+" : "", (unsigned)(vk - 0x70 + 1));
+        return buf;
+    }
+    int base = 0;
+    if (vk >= 'A' && vk <= 'Z') base = (int)(vk + ('a' - 'A'));
+    else if ((vk >= 'a' && vk <= 'z') || (vk >= '0' && vk <= '9') || vk == 0x20) base = (int)vk;
+    else {
+        switch (vk) {
+        case 0xBA: base = ';'; break;
+        case 0xBB: base = '='; break;
+        case 0xBC: base = ','; break;
+        case 0xBD: base = '-'; break;
+        case 0xBE: base = '.'; break;
+        case 0xBF: base = '/'; break;
+        case 0xC0: base = '`'; break;
+        case 0xDB: base = '['; break;
+        case 0xDC: base = '\\'; break;
+        case 0xDD: base = ']'; break;
+        case 0xDE: base = '\''; break;
+        default: break;
+        }
+    }
+    if (!base) return std::string();
+    snprintf(buf, sizeof buf, "%sU+%04X", shift ? "Shift+" : "", base);
+    return buf;
+}
+
+static int captureButtonForTarget(int target) {
+    if (target == IDC_TOGGLE_EDIT) return IDC_TOGGLE_CAPTURE;
+    if (target == IDC_HANJA_EDIT) return IDC_HANJA_CAPTURE;
+    if (target >= IDC_SELECT_RANK_BASE && target < IDC_SELECT_RANK_BASE + 8)
+        return IDC_SELECT_CAPTURE_BASE + (target - IDC_SELECT_RANK_BASE);
+    return 0;
+}
+
+static std::string rowStatusText(HWND h, SettingsState *s) {
+    std::string out;
+    const char *ids[32];
+    const int n = hunmin_tsf_hoststate_row_ids(ids, 32);
+    const char *freshNames[] = {"live", "absent", "stale", "pending", "disagreement"};
+    char line[320];
+    for (int i = 0; i < n; ++i) {
+        const int idx = hunmin_config_index(ids[i]);
+        const hunmin_cfg_option *o = hunmin_config_by_index(idx);
+        if (!o) continue;
+        int iv = 0;
+        const char *sv = "";
+        std::string sval;
+        if (idx == HUNMIN_CFG_OPT_HANGUL_LAYOUT) sv = s->cfg.hangulLayout;
+        else if (idx == HUNMIN_CFG_OPT_LATIN_LAYOUT) sv = s->cfg.latinLayout;
+        else if (idx == HUNMIN_CFG_OPT_COMMIT_UNIT) sv = s->cfg.commitUnit;
+        else if (idx == HUNMIN_CFG_OPT_AUTOSWITCH) iv = s->cfg.autoswitch;
+        else if (idx == HUNMIN_CFG_OPT_LANGUAGE_KEYS) sv = s->cfg.toggleKeys;
+        else if (idx == HUNMIN_CFG_OPT_HANJA_KEY) sv = s->cfg.hanjaKey;
+        else if (idx == HUNMIN_CFG_OPT_CANDIDATE_SHOWN_MAX) iv = s->cfg.candidateShownMax;
+        else if (idx == HUNMIN_CFG_OPT_CANDIDATE_MAX) {
+            iv = hunmin_config_candidate_list_max_effective(s->cfg.candidateListMax > 0,
+                s->cfg.candidateListMax, s->cfg.candidateShownMax);
+        }
+        else if (idx == HUNMIN_CFG_OPT_CANDIDATE_SHOW_EXACT) iv = s->cfg.candidateShowExact;
+        else if (idx == HUNMIN_CFG_OPT_CANDIDATE_MIN_MARGIN_MILLI) iv = s->cfg.candidateMinMarginMilli;
+        else if (idx == HUNMIN_CFG_OPT_CANDIDATE_GUARD_DIST0) iv = s->cfg.candidateGuardDist0;
+        else if (idx == HUNMIN_CFG_OPT_CANDIDATE_GUARD_SUPPRESS_VALID) iv = s->cfg.candidateGuardSuppressValid;
+        else if (idx == HUNMIN_CFG_OPT_CANDIDATE_EDIT_RADIUS) iv = s->cfg.candidateEditRadius;
+        else if (idx == HUNMIN_CFG_OPT_CANDIDATE_SELECT_KEYS) sv = s->cfg.candidateSelectKeys;
+        else if (idx == HUNMIN_CFG_OPT_SUGGESTION_RECORD_ENABLED) iv = s->cfg.suggestionRecord;
+        HunminTsfRowState rs;
+        hunmin_tsf_settings_row_state(HKEY_CURRENT_USER, s->ctx, &s->cfg, idx, iv, sv, &rs);
+        const char *fresh = (rs.freshness >= 0 && rs.freshness <= 4) ? freshNames[rs.freshness] : "?";
+        if (o->type == HUNMIN_CFG_TYPE_INT || o->type == HUNMIN_CFG_TYPE_BOOL)
+            snprintf(line, sizeof line, "%s: eff=%d status=%d reason=%s source=%d [%s]\n",
+                     ids[i], rs.effective_int, rs.status, rs.reason_code, rs.source, fresh);
+        else
+            snprintf(line, sizeof line, "%s: eff=%s status=%d reason=%s source=%d [%s]\n",
+                     ids[i], rs.effective[0] ? rs.effective : "(default)", rs.status,
+                     rs.reason_code, rs.source, fresh);
+        out += line;
+    }
+    (void)h;
+    return out;
+}
+
+static std::string specialModPreview(const char *mods, int fn) {
+    if (!mods || !*mods) return "";
+    const char *p = mods;
+    while (*p) {
+        const char *end = strchr(p, ';');
+        const size_t len = end ? (size_t)(end - p) : strlen(p);
+        char entry[64];
+        if (len < sizeof entry) {
+            memcpy(entry, p, len);
+            entry[len] = '\0';
+            unsigned f = 0, m = 0;
+            if (sscanf(entry, "v1:%u:%u", &f, &m) == 2 && (int)f == fn) {
+                if (m == HUNMIN_MOD_CTRL) return "ctrl";
+                if (m == HUNMIN_MOD_ALT) return "alt";
+                if (m == HUNMIN_MOD_SHIFT) return "shift";
+                if (m == (HUNMIN_MOD_CTRL | HUNMIN_MOD_ALT)) return "ctrl+alt";
+                if (m == HUNMIN_MOD_GUI) return "super";
+                return "";
+            }
+        }
+        if (!end) break;
+        p = end + 1;
+    }
+    return "";
+}
+
+/* Apply the shared evaluator/HostState dependency states to the dialog's
+ * controls: disable unsupported/unavailable rows and show the reason in the
+ * per-row status box (never present a stored preference as active). */
+static void refreshDialogDependencies(HWND h, SettingsState *s) {
+    if (!s) return;
+    auto evalCtlMap = [&](int optId, int ctlId, int iv, const char *sv,
+                          const wchar_t *baseLabel) {
+        HWND c = GetDlgItem(h, ctlId);
+        if (!c) return;
+        HunminTsfRowState rs;
+        hunmin_tsf_settings_row_state(HKEY_CURRENT_USER, s->ctx, &s->cfg, optId, iv, sv, &rs);
+        const bool enabled = rs.status == HUNMIN_CFG_STATUS_OK ||
+                             rs.status == HUNMIN_CFG_STATUS_MASKED ||
+                             rs.status == HUNMIN_CFG_STATUS_CLAMPED;
+        EnableWindow(c, enabled ? TRUE : FALSE);
+        if (baseLabel && ctlId >= IDC_SELECT_LABEL_BASE && ctlId < IDC_SELECT_LABEL_BASE + 8) {
+            wchar_t text[160];
+            if (enabled)
+                _snwprintf_s(text, _countof(text), _TRUNCATE, L"%ls", baseLabel);
+            else
+                _snwprintf_s(text, _countof(text), _TRUNCATE, L"%ls (disabled: %hs)",
+                             baseLabel, rs.reason_code[0] ? rs.reason_code : "unavailable");
+            SetWindowTextW(c, text);
+        }
+    };
+    /* Dependency-gated rows. */
+    evalCtlMap(HUNMIN_CFG_OPT_SPECIAL_VOICE_MOD, IDC_SPECIAL_VOICE, 0,
+               specialModPreview(s->cfg.specialMods, HUNMIN_SPECIAL_VOICE).c_str(), nullptr);
+    evalCtlMap(HUNMIN_CFG_OPT_SPECIAL_AUTOSWITCH_MOD, IDC_SPECIAL_AUTO, 0,
+               specialModPreview(s->cfg.specialMods, HUNMIN_SPECIAL_AUTOSWITCH).c_str(), nullptr);
+    evalCtlMap(HUNMIN_CFG_OPT_CANDIDATE_SHOWN_MAX, IDC_CAND_SHOWN,
+               editInt(h, IDC_CAND_SHOWN, s->cfg.candidateShownMax), "", nullptr);
+    evalCtlMap(HUNMIN_CFG_OPT_CANDIDATE_MAX, IDC_CAND_LIST,
+               editInt(h, IDC_CAND_LIST, s->cfg.candidateListMax), "", nullptr);
+    evalCtlMap(HUNMIN_CFG_OPT_CANDIDATE_SHOW_EXACT, IDC_CAND_EXACT,
+               SendMessageW(GetDlgItem(h, IDC_CAND_EXACT), BM_GETCHECK, 0, 0) == BST_CHECKED ? 1 : 0,
+               "", nullptr);
+    evalCtlMap(HUNMIN_CFG_OPT_CANDIDATE_MIN_MARGIN_MILLI, IDC_CAND_MARGIN,
+               editInt(h, IDC_CAND_MARGIN, s->cfg.candidateMinMarginMilli), "", nullptr);
+    evalCtlMap(HUNMIN_CFG_OPT_CANDIDATE_GUARD_DIST0, IDC_CAND_DIST0,
+               SendMessageW(GetDlgItem(h, IDC_CAND_DIST0), BM_GETCHECK, 0, 0) == BST_CHECKED ? 1 : 0,
+               "", nullptr);
+    evalCtlMap(HUNMIN_CFG_OPT_CANDIDATE_GUARD_SUPPRESS_VALID, IDC_CAND_SUPPRESS,
+               SendMessageW(GetDlgItem(h, IDC_CAND_SUPPRESS), BM_GETCHECK, 0, 0) == BST_CHECKED ? 1 : 0,
+               "", nullptr);
+    evalCtlMap(HUNMIN_CFG_OPT_CANDIDATE_EDIT_RADIUS, IDC_CAND_RADIUS,
+               SendMessageW(GetDlgItem(h, IDC_CAND_RADIUS), BM_GETCHECK, 0, 0) == BST_CHECKED ? 1 : 0,
+               "", nullptr);
+    evalCtlMap(HUNMIN_CFG_OPT_AUTOSWITCH, IDC_FEATURE_ROW, s->cfg.autoswitch, "", nullptr);
+#ifdef HUNMIN_SUGGESTION_RECORD
+    evalCtlMap(HUNMIN_CFG_OPT_SUGGESTION_RECORD_ENABLED, IDC_SUGGESTION,
+               SendMessageW(GetDlgItem(h, IDC_SUGGESTION), BM_GETCHECK, 0, 0) == BST_CHECKED ? 1 : 0,
+               "", nullptr);
+#endif
+    /* Selection-key ranks: evaluate availability and shown-rank gate. */
+    HunminTsfRowState sk;
+    std::string joined = s->cfg.candidateSelectKeys;
+    hunmin_tsf_settings_row_state(HKEY_CURRENT_USER, s->ctx, &s->cfg,
+                                  HUNMIN_CFG_OPT_CANDIDATE_SELECT_KEYS, 0, joined.c_str(), &sk);
+    const bool skEnabled = sk.status == HUNMIN_CFG_STATUS_OK ||
+                           sk.status == HUNMIN_CFG_STATUS_MASKED ||
+                           sk.status == HUNMIN_CFG_STATUS_CLAMPED;
+    const int shown = editInt(h, IDC_CAND_SHOWN, s->cfg.candidateShownMax);
+    for (int r = 0; r < 8; ++r) {
+        const int eid = IDC_SELECT_RANK_BASE + r;
+        const int bid = IDC_SELECT_CAPTURE_BASE + r;
+        const int lid = IDC_SELECT_LABEL_BASE + r;
+        HWND e = GetDlgItem(h, eid);
+        HWND b = GetDlgItem(h, bid);
+        HWND l = GetDlgItem(h, lid);
+        const bool rankOk = skEnabled && r < shown;
+        if (e) EnableWindow(e, rankOk ? TRUE : FALSE);
+        if (b) EnableWindow(b, rankOk ? TRUE : FALSE);
+        if (l) {
+            wchar_t text[160];
+            const char *why = !skEnabled ? (sk.reason_code[0] ? sk.reason_code : "unavailable")
+                                         : (r >= shown ? "rank-outside-shown-max" : "");
+            if (*why)
+                _snwprintf_s(text, _countof(text), _TRUNCATE, L"Rank %d (disabled: %hs)", r, why);
+            else
+                _snwprintf_s(text, _countof(text), _TRUNCATE, L"Rank %d", r);
+            SetWindowTextW(l, text);
+        }
+    }
+    /* Static rows: evaluate/disable only if unavailable or refused; status box
+     * always reports their HostState/evaluator state. */
+    evalCtlMap(HUNMIN_CFG_OPT_HANGUL_LAYOUT, IDC_HANGUL_LIST, 0, s->cfg.hangulLayout, nullptr);
+    evalCtlMap(HUNMIN_CFG_OPT_LATIN_LAYOUT, IDC_LATIN_LIST, 0, s->cfg.latinLayout, nullptr);
+    evalCtlMap(HUNMIN_CFG_OPT_COMMIT_UNIT, IDC_COMMIT_LIST, 0,
+               strcmp(s->cfg.commitUnit, "syllable") == 0 ? "syllable" : "word", nullptr);
+    evalCtlMap(HUNMIN_CFG_OPT_HANJA_KEY, IDC_HANJA_EDIT, 0, s->cfg.hanjaKey, nullptr);
+    evalCtlMap(HUNMIN_CFG_OPT_LANGUAGE_KEYS, IDC_TOGGLE_EDIT, 0, s->cfg.toggleKeys, nullptr);
+    if (HWND st = GetDlgItem(h, IDC_ROW_STATUS)) {
+        std::wstring ws = utf8ToWide(rowStatusText(h, s).c_str());
+        SetWindowTextW(st, ws.c_str());
+    }
+}
+
 static void buildExtendedControls(HWND h, SettingsState *s) {
     RECT rc = {};
     GetWindowRect(h, &rc);
-    SetWindowPos(h, nullptr, 0, 0, (rc.right - rc.left) + 300, (rc.bottom - rc.top) + 40,
+    SetWindowPos(h, nullptr, 0, 0, (rc.right - rc.left) + 560, (rc.bottom - rc.top) + 190,
                  SWP_NOMOVE | SWP_NOZORDER);
-    const int x = 330, lx = 330, cx = 500, w = 140;
+    const int lx = 330, cx = 500;
     int y = 14;
     auto label = [&](const wchar_t *t) {
-        makeChild(h, L"STATIC", t, 0, lx, y, 250, 14, 0);
+        makeChild(h, L"STATIC", t, 0, lx, y, 260, 14, 0);
     };
     label(L"Candidate shown max (1..8)");
     makeChild(h, L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, cx, y, 60, 18, IDC_CAND_SHOWN);
@@ -662,15 +936,50 @@ static void buildExtendedControls(HWND h, SettingsState *s) {
     makeChild(h, L"BUTTON", L"Edit radius 1", BS_AUTOCHECKBOX | WS_TABSTOP, lx, y, 240, 18, IDC_CAND_RADIUS);
     SendMessageW(GetDlgItem(h, IDC_CAND_RADIUS), BM_SETCHECK, s->cfg.candidateEditRadius ? BST_CHECKED : BST_UNCHECKED, 0);
     y += 24;
-    label(L"Candidate selection keys");
-    makeChild(h, L"EDIT", L"", WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL, lx, y + 16, 280, 18, IDC_SELECT_KEYS);
-    SetWindowTextW(GetDlgItem(h, IDC_SELECT_KEYS), utf8ToWide(s->cfg.candidateSelectKeys).c_str());
-    y += 42;
+    /* #308/FE26 per-rank selection-key capture rows 0..7 (shared codec grammar). */
+    label(L"Candidate selection keys (per shown rank)");
+    y += 16;
+    hunmin_candidate_select_keys parsed;
+    const bool valid = hunmin_candidate_select_keys_parse(s->cfg.candidateSelectKeys, &parsed);
+    for (int r = 0; r < 8; ++r) {
+        int ry = y + r * 22;
+        makeChild(h, L"STATIC", L"Rank", 0, lx, ry + 2, 130, 16, IDC_SELECT_LABEL_BASE + r);
+        std::wstring tok;
+        if (valid && parsed.key[r] != 0) {
+            hunmin_candidate_select_keys one;
+            memset(&one, 0, sizeof one);
+            one.key[0] = parsed.key[r];
+            one.shift[0] = parsed.shift[r];
+            char fbuf[HUNMIN_CANDIDATE_SELECT_KEYS_CAP] = {0};
+            if (hunmin_candidate_select_keys_format(&one, fbuf, sizeof fbuf)) {
+                /* format expects 8 comma-separated slots; take first token only */
+                const char *comma = strchr(fbuf, ',');
+                if (comma) *((char *)comma) = '\0';
+                tok = utf8ToWide(fbuf);
+            }
+        }
+        makeChild(h, L"EDIT", tok.c_str(), WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL,
+                  lx + 140, ry, 120, 18, IDC_SELECT_RANK_BASE + r);
+        makeChild(h, L"BUTTON", L"Input", BS_PUSHBUTTON | WS_TABSTOP,
+                  lx + 266, ry, 54, 18, IDC_SELECT_CAPTURE_BASE + r);
+    }
+    y += 8 * 22 + 6;
+#ifdef HUNMIN_SUGGESTION_RECORD
     makeChild(h, L"BUTTON", L"Record suggestions (opt-in)", BS_AUTOCHECKBOX | WS_TABSTOP, lx, y, 240, 18, IDC_SUGGESTION);
     SendMessageW(GetDlgItem(h, IDC_SUGGESTION), BM_SETCHECK, s->cfg.suggestionRecord ? BST_CHECKED : BST_UNCHECKED, 0);
     y += 26;
     makeChild(h, L"BUTTON", L"Reset suggestion record", BS_PUSHBUTTON | WS_TABSTOP, lx, y, 140, 22, IDC_SUGGESTION_RESET);
-    makeChild(h, L"BUTTON", L"Restore defaults", BS_PUSHBUTTON | WS_TABSTOP, lx + 150, y, 120, 22, IDC_RESET_DEFAULTS);
+#else
+    makeChild(h, L"STATIC", L"Suggestion record rows omitted: this build has HUNMIN_SUGGESTION_RECORD=OFF", 0, lx, y, 420, 16, 0);
+    y += 26;
+#endif
+    makeChild(h, L"BUTTON", L"Restore defaults", BS_PUSHBUTTON | WS_TABSTOP, lx, y, 120, 22, IDC_RESET_DEFAULTS);
+    /* Per-row read-back/status area (HostState or evaluator fallback). */
+    makeChild(h, L"STATIC", L"Per-row effective/status/reason/source", 0, 10, 330, 420, 14, 0);
+    makeChild(h, L"EDIT", L"",
+              WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
+              10, 348, 820, 150, IDC_ROW_STATUS);
+    refreshDialogDependencies(h, s);
 }
 
 static INT_PTR CALLBACK settingsProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
@@ -793,6 +1102,22 @@ static INT_PTR CALLBACK settingsProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             ++s->cfg.suggestionResetNonce;
             return TRUE;
         }
+        if (LOWORD(wp) >= IDC_SELECT_CAPTURE_BASE &&
+            LOWORD(wp) < IDC_SELECT_CAPTURE_BASE + 8 && HIWORD(wp) == BN_CLICKED) {
+            s->captureTarget = IDC_SELECT_RANK_BASE + (LOWORD(wp) - IDC_SELECT_CAPTURE_BASE);
+            RecordCapturedChordArm(h, s);
+            return TRUE;
+        }
+        if (LOWORD(wp) == IDC_CAND_SHOWN && HIWORD(wp) == EN_CHANGE) {
+            refreshDialogDependencies(h, s);
+            return TRUE;
+        }
+        if (LOWORD(wp) == IDC_COMMIT_LIST && HIWORD(wp) == CBN_SELCHANGE) {
+            const int sel = (int)SendMessageW(GetDlgItem(h, IDC_COMMIT_LIST), CB_GETCURSEL, 0, 0);
+            snprintf(s->cfg.commitUnit, sizeof s->cfg.commitUnit, "%s", sel == 1 ? "syllable" : "word");
+            refreshDialogDependencies(h, s);
+            return TRUE;
+        }
         if (LOWORD(wp) == IDC_RESET_DEFAULTS && HIWORD(wp) == BN_CLICKED) {
             HunminTsfConfig def;
             hunmin_tsf_config_load(nullptr, &def);
@@ -813,8 +1138,31 @@ static INT_PTR CALLBACK settingsProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             SendMessageW(GetDlgItem(h, IDC_CAND_DIST0), BM_SETCHECK, BST_CHECKED, 0);
             SendMessageW(GetDlgItem(h, IDC_CAND_SUPPRESS), BM_SETCHECK, BST_UNCHECKED, 0);
             SendMessageW(GetDlgItem(h, IDC_CAND_RADIUS), BM_SETCHECK, BST_CHECKED, 0);
-            SetWindowTextW(GetDlgItem(h, IDC_SELECT_KEYS), utf8ToWide(s->cfg.candidateSelectKeys).c_str());
-            SendMessageW(GetDlgItem(h, IDC_SUGGESTION), BM_SETCHECK, BST_UNCHECKED, 0);
+            {
+                hunmin_candidate_select_keys parsed;
+                hunmin_candidate_select_keys_parse(HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT, &parsed);
+                for (int r = 0; r < 8; ++r) {
+                    char tok[32] = {0};
+                    if (parsed.key[r]) {
+                        hunmin_candidate_select_keys one;
+                        memset(&one, 0, sizeof one);
+                        one.key[0] = parsed.key[r];
+                        one.shift[0] = parsed.shift[r];
+                        char fbuf[HUNMIN_CANDIDATE_SELECT_KEYS_CAP] = {0};
+                        if (hunmin_candidate_select_keys_format(&one, fbuf, sizeof fbuf)) {
+                            char *comma = strchr(fbuf, ',');
+                            if (comma) *comma = 0;
+                            snprintf(tok, sizeof tok, "%s", fbuf);
+                        }
+                    }
+                    SetWindowTextW(GetDlgItem(h, IDC_SELECT_RANK_BASE + r), utf8ToWide(tok).c_str());
+                }
+            }
+#ifdef HUNMIN_SUGGESTION_RECORD
+            if (GetDlgItem(h, IDC_SUGGESTION))
+                SendMessageW(GetDlgItem(h, IDC_SUGGESTION), BM_SETCHECK, BST_UNCHECKED, 0);
+#endif
+            refreshDialogDependencies(h, s);
             return TRUE;
         }
         break;

@@ -73,11 +73,54 @@ public partial class MainWindow : Window
     CheckBox? _candDist0Box;
     CheckBox? _candSuppressBox;
     CheckBox? _candRadiusBox;
-    TextBox? _selectKeysBox;
+    readonly TextBox?[] _selectRankBoxes = new TextBox?[8];
+    readonly Button?[] _selectRankButtons = new Button?[8];
+    readonly TextBlock?[] _selectRankLabels = new TextBlock?[8];
+    TextBlock? _selectRankHint;
+#if HUNMIN_SUGGESTION_RECORD
     CheckBox? _suggestionRow;
     Button? _suggestionResetButton;
+#endif
     TextBlock? _hostStateText;
+    TextBlock? _hostStateHeader;
     readonly Dictionary<string, string?> _loadedValues = new();
+    static readonly string[] RowIds = {
+        "hangul_layout", "latin_layout", "commit_unit", "autoswitch",
+        "language_keys", "hanja_key", "candidate_shown_max", "candidate_max",
+        "candidate_show_exact", "candidate_min_margin_milli",
+        "candidate_guard_dist0", "candidate_guard_suppress_valid",
+        "candidate_edit_radius", "candidate_select_keys",
+        "special_autoswitch_mod", "special_voice_mod",
+        "suggestion_record_enabled", "suggestion_record_reset", "reset_all",
+    };
+    static readonly string[] DependencyIds = {
+        "autoswitch", "candidate_shown_max", "candidate_max",
+        "candidate_show_exact", "candidate_min_margin_milli",
+        "candidate_guard_dist0", "candidate_guard_suppress_valid",
+        "candidate_edit_radius", "candidate_select_keys",
+        "special_autoswitch_mod", "special_voice_mod",
+        "suggestion_record_enabled", "suggestion_record_reset",
+    };
+    class HostRow
+    {
+        public string Effective = "";
+        public int Status = 7;
+        public string Reason = "no-live-host-state";
+        public int Source = 0;
+    }
+    class HostSnapshot
+    {
+        public int Freshness = 1;
+        public int StoredRevision = 0;
+        public int LiveRevision = 0;
+        public readonly Dictionary<string, HostRow> Rows = new();
+    }
+    [DllImport("hunmin-tsf-codec", CallingConvention = CallingConvention.Cdecl)]
+    static extern int hunmin_candidate_select_keys_valid([MarshalAs(UnmanagedType.LPStr)] string text);
+    [DllImport("hunmin-tsf-codec", CallingConvention = CallingConvention.Cdecl)]
+    static extern int hunmin_config_selection_keys_conflict(
+        [MarshalAs(UnmanagedType.LPStr)] string select_keys,
+        int[] host_keys, int[] host_shifts, int host_count, out int host_index);
     readonly Dictionary<string, string?> _lastWrittenOld = new();
 
     static readonly string[] SpecialModNames = { "", "ctrl", "alt", "shift", "ctrl+alt", "super" };
@@ -198,8 +241,10 @@ public partial class MainWindow : Window
             _capturing = false;
             if (_captureTargetRow == 0)
                 CaptureHint.Text = "";
-            else
+            else if (_captureTargetRow == 1)
                 HanjaCaptureHint.Text = "";
+            else if (_selectRankHint != null)
+                _selectRankHint.Text = "";
             Restore(); // dismissed capture keeps the stored binding
             return;
         }
@@ -214,8 +259,24 @@ public partial class MainWindow : Window
              * binds nothing (measured). */
             if (_captureTargetRow == 0)
                 CaptureHint.Text = "이 키는 IME가 가로챕니다: 다른 조합을 누르세요";
-            else
+            else if (_captureTargetRow == 1)
                 HanjaCaptureHint.Text = "이 키는 IME가 가로챕니다: 다른 조합을 누르세요";
+            else if (_selectRankHint != null)
+                _selectRankHint.Text = "이 키는 IME가 가로챕니다: 다른 조합을 누르세요";
+            return;
+        }
+        if (_captureTargetRow >= 2)
+        {
+            int rank = _captureTargetRow - 2;
+            string token = CanonicalTokenFromKey((int)e.Key, ModsNow());
+            if (token.Length > 0 && rank >= 0 && rank < 8 && _selectRankBoxes[rank] != null)
+            {
+                _selectRankBoxes[rank]!.Text = token;
+                if (_selectRankHint != null) _selectRankHint.Text = "";
+            }
+            else if (_selectRankHint != null)
+                _selectRankHint.Text = "지원하지 않는 키 조합입니다";
+            _capturing = false;
             return;
         }
         _capturedVk = (int)e.Key;
@@ -482,18 +543,48 @@ public partial class MainWindow : Window
         AddRow("유효 후보 억제 가드", _candSuppressBox);
         _candRadiusBox = new CheckBox { Content = "편집 반경 1" };
         AddRow("편집 반경 1", _candRadiusBox);
-        _selectKeysBox = new TextBox { Width = 220 };
-        AddRow("후보 선택 키 (F1,F2,,,,,,)", _selectKeysBox);
-        _suggestionRow = new CheckBox { Content = "제안 기록 (HUNMIN_SUGGESTION_RECORD=ON 빌드)" };
+        var rankPanel = new StackPanel { Spacing = 4 };
+        for (int r = 0; r < 8; r++)
+        {
+            var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            var lab = new TextBlock { Text = $"Rank {r}", FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Width = 180 };
+            var box = new TextBox { Width = 100, FontSize = 12 };
+            int rank = r;
+            var btn = new Button { Content = "입력", FontSize = 12 };
+            btn.Click += (_, _) =>
+            {
+                _captureTargetRow = 2 + rank;
+                _capturing = true;
+                if (_selectRankHint != null) _selectRankHint.Text = "키를 누르세요… (ESC 취소)";
+            };
+            _selectRankLabels[r] = lab;
+            _selectRankBoxes[r] = box;
+            _selectRankButtons[r] = btn;
+            line.Children.Add(lab);
+            line.Children.Add(box);
+            line.Children.Add(btn);
+            rankPanel.Children.Add(line);
+        }
+        _selectRankHint = new TextBlock { Text = "", FontSize = 11, Foreground = new SolidColorBrush(Microsoft.UI.Colors.Orange) };
+        rankPanel.Children.Add(_selectRankHint);
+        AddRow("후보 선택 키 (표시 순위별)", rankPanel);
+#if HUNMIN_SUGGESTION_RECORD
+        _suggestionRow = new CheckBox { Content = "제안 기록 (저장된 opt-in)" };
         AddRow("제안 기록", _suggestionRow);
         _suggestionResetButton = new Button { Content = "제안 기록 초기화" };
         _suggestionResetButton.Click += (_, _) => ResetSuggestionRecord();
         AddRow("제안 기록 초기화", _suggestionResetButton);
+#else
+        AddRow("제안 기록", new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12,
+            Text = "이 빌드는 HUNMIN_SUGGESTION_RECORD=OFF 로 빌드되어 제안 기록 행을 제공하지 않습니다." });
+#endif
         var resetButton = new Button { Content = "기본값으로 되돌리기" };
         resetButton.Click += (_, _) => ResetAllDefaults();
         AddRow("초기화", resetButton);
-        _hostStateText = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Microsoft.UI.Colors.Gray), FontSize = 11 };
-        AddRow("상태", _hostStateText);
+        _hostStateHeader = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Microsoft.UI.Colors.Gray), FontSize = 11 };
+        AddRow("상태", _hostStateHeader);
+        _hostStateText = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = new SolidColorBrush(Microsoft.UI.Colors.Gray), FontSize = 10 };
+        AddRow("행별 effective/status/reason/source", _hostStateText);
     }
 
     static string ReadStoreString(RegistryKey? k, string name, string def)
@@ -571,8 +662,13 @@ public partial class MainWindow : Window
         _candDist0Box!.IsChecked = ReadStoreInt(key, ValCandDist0, 1) == 1;
         _candSuppressBox!.IsChecked = ReadStoreInt(key, ValCandSuppress, 0) == 1;
         _candRadiusBox!.IsChecked = ReadStoreInt(key, ValCandRadius, 1) == 1;
-        _selectKeysBox!.Text = Get(ValSelectKeys, "F1,F2,,,,,,");
+        var storedKeys = Get(ValSelectKeys, "F1,F2,,,,,,");
+        var storedParts = storedKeys.Split(',');
+        for (int r = 0; r < 8; r++)
+            _selectRankBoxes[r]!.Text = r < storedParts.Length ? storedParts[r] : "";
+#if HUNMIN_SUGGESTION_RECORD
         _suggestionRow!.IsChecked = ReadStoreInt(key, ValSuggestion, 0) == 1;
+#endif
         _loadedValues.Clear();
         _loadedValues["HangulLayout"] = ((HangulList.SelectedItem as SlotRow)?.Id) ?? "sin3-p2";
         _loadedValues["LatinLayout"] = ((LatinList.SelectedItem as SlotRow)?.Id) ?? "us-qwerty";
@@ -593,53 +689,193 @@ public partial class MainWindow : Window
         RefreshHostStateText();
     }
 
+    static string StatusName(int status) => status switch
+    {
+        0 => "ok", 1 => "unavailable", 2 => "invalid", 3 => "refused",
+        4 => "clamped", 5 => "masked", 6 => "store_failed", 7 => "unknown-host-state",
+        _ => "unknown",
+    };
+    static int ReadRegInt(RegistryKey k, string name, int def) => ReadStoreInt(k, name, def);
+    static long ReadRegQword(RegistryKey k, string name)
+    {
+        var v = k.GetValue(name);
+        if (v is long l) return l;
+        if (v is int i) return i;
+        return 0;
+    }
+    static string ReadRegString(RegistryKey k, string name) => k.GetValue(name) as string ?? "";
+    static Dictionary<string, HostRow>? ReadGeneration(RegistryKey child)
+    {
+        if (ReadRegInt(child, "SchemaVersion", 0) != 1) return null;
+        if (ReadRegQword(child, "ProcessStartTime") == 0 || ReadRegQword(child, "PublishedAtUnixMs") == 0) return null;
+        var names = child.GetValueNames();
+        if (!names.Contains("ConfigRevision") || !names.Contains("DeliveryMode")) return null;
+        var rows = new Dictionary<string, HostRow>();
+        foreach (var id in RowIds)
+        {
+            if (!names.Contains($"Effective.{id}") || !names.Contains($"Status.{id}") ||
+                !names.Contains($"Reason.{id}") || !names.Contains($"Source.{id}"))
+                return null;
+            rows[id] = new HostRow
+            {
+                Effective = ReadRegString(child, $"Effective.{id}"),
+                Status = ReadRegInt(child, $"Status.{id}", 7),
+                Reason = ReadRegString(child, $"Reason.{id}"),
+                Source = ReadRegInt(child, $"Source.{id}", 0),
+            };
+        }
+        return rows;
+    }
+    HostSnapshot ReadHostSnapshot()
+    {
+        var snap = new HostSnapshot();
+        using var root = Registry.CurrentUser.OpenSubKey(RegRoot);
+        if (root == null) return snap;
+        snap.StoredRevision = ReadRegInt(root, ValRevision, 0);
+        using var hs = root.OpenSubKey("HostState");
+        if (hs == null) return snap;
+        bool anyStale = false;
+        var publishers = new List<(int rev, Dictionary<string, HostRow> rows)>();
+        foreach (var pidName in hs.GetSubKeyNames())
+        {
+            if (!int.TryParse(pidName, out var pid)) continue;
+            using var child = hs.OpenSubKey(pidName);
+            if (child == null) { anyStale = true; continue; }
+            var rows = ReadGeneration(child) ?? ReadGeneration(child);
+            if (rows == null) { anyStale = true; continue; }
+            bool live = false;
+            try
+            {
+                using var proc = Process.GetProcessById(pid);
+                var startMs = (long)(proc.StartTime.ToUniversalTime() - DateTime.UnixEpoch).TotalMilliseconds;
+                live = Math.Abs(startMs - ReadRegQword(child, "ProcessStartTime")) <= 2000;
+            }
+            catch { live = false; }
+            if (!live) { anyStale = true; continue; }
+            publishers.Add((ReadRegInt(child, "ConfigRevision", 0), rows));
+        }
+        if (publishers.Count == 0)
+        {
+            snap.Freshness = anyStale ? 2 : 1;
+            return snap;
+        }
+        bool disagree = false;
+        var first = publishers[0];
+        foreach (var p in publishers.Skip(1))
+        {
+            if (p.rev != first.rev) { disagree = true; break; }
+            foreach (var id in RowIds)
+            {
+                var a = first.rows[id]; var b = p.rows[id];
+                if (a.Effective != b.Effective || a.Status != b.Status ||
+                    a.Reason != b.Reason || a.Source != b.Source) { disagree = true; break; }
+            }
+            if (disagree) break;
+        }
+        if (disagree) { snap.Freshness = 4; return snap; }
+        snap.Freshness = snap.StoredRevision > first.rev ? 3 : 0;
+        snap.LiveRevision = first.rev;
+        foreach (var id in RowIds) snap.Rows[id] = first.rows[id];
+        return snap;
+    }
+    void SetEnabled(Control? control, bool enabled, string reason)
+    {
+        if (control == null) return;
+        control.IsEnabled = enabled;
+        ToolTipService.SetToolTip(control, enabled ? null : reason);
+    }
+    void ApplyHostState(HostSnapshot snap)
+    {
+        bool live = snap.Freshness == 0 || snap.Freshness == 3;
+        string noLive = snap.Freshness switch
+        {
+            1 => "no-live-host-state", 2 => "stale-host-state", 4 => "host-disagreement", _ => "pending",
+        };
+        bool StaticOk(string id, out string why)
+        {
+            why = "";
+            if (!live) return true;
+            if (!snap.Rows.TryGetValue(id, out var row)) { why = "missing-host-state"; return false; }
+            bool ok = row.Status == 0 || row.Status == 4;
+            if (!ok) why = $"{row.Reason} (effective={row.Effective}, status={StatusName(row.Status)})";
+            return ok;
+        }
+        bool DepOk(string id, out string why)
+        {
+            why = noLive;
+            if (!live || !snap.Rows.TryGetValue(id, out var row)) return false;
+            bool ok = row.Status == 0 || row.Status == 4;
+            why = $"{row.Reason} (effective={row.Effective}, status={StatusName(row.Status)})";
+            return ok;
+        }
+        string w;
+        SetEnabled(_autoswitchRow, DepOk("autoswitch", out w), w);
+        SetEnabled(_specialAutoRow, DepOk("special_autoswitch_mod", out w), w);
+        SetEnabled(_specialVoiceRow, false, live && snap.Rows.TryGetValue("special_voice_mod", out var vr)
+            ? $"{vr.Reason} (effective={vr.Effective})" : noLive);
+        SetEnabled(_candShownBox, DepOk("candidate_shown_max", out w), w);
+        SetEnabled(_candListBox, DepOk("candidate_max", out w), w);
+        SetEnabled(_candExactBox, DepOk("candidate_show_exact", out w), w);
+        SetEnabled(_candMarginBox, DepOk("candidate_min_margin_milli", out w), w);
+        SetEnabled(_candDist0Box, DepOk("candidate_guard_dist0", out w), w);
+        SetEnabled(_candSuppressBox, DepOk("candidate_guard_suppress_valid", out w), w);
+        SetEnabled(_candRadiusBox, DepOk("candidate_edit_radius", out w), w);
+        bool skOk = DepOk("candidate_select_keys", out string skWhy);
+        int shownEff = 2;
+        if (live && snap.Rows.TryGetValue("candidate_shown_max", out var sr) && int.TryParse(sr.Effective, out var pv))
+            shownEff = pv;
+        else if (int.TryParse(_candShownBox?.Text, out var sv)) shownEff = sv;
+        for (int r = 0; r < 8; r++)
+        {
+            bool ok = skOk && r < shownEff;
+            string why = !skOk ? skWhy : "rank-outside-shown-max";
+            SetEnabled(_selectRankBoxes[r], ok, why);
+            SetEnabled(_selectRankButtons[r], ok, why);
+            if (_selectRankLabels[r] != null)
+                _selectRankLabels[r]!.Text = ok ? $"Rank {r}" : $"Rank {r} (disabled: {why})";
+        }
+#if HUNMIN_SUGGESTION_RECORD
+        SetEnabled(_suggestionRow, DepOk("suggestion_record_enabled", out w), w);
+        SetEnabled(_suggestionResetButton, DepOk("suggestion_record_reset", out w), w);
+#endif
+        SetEnabled(HangulList, StaticOk("hangul_layout", out w), w);
+        SetEnabled(LatinList, StaticOk("latin_layout", out w), w);
+        SetEnabled(CommitList, StaticOk("commit_unit", out w), w);
+        SetEnabled(HanjaKeyChangeBtn, StaticOk("hanja_key", out w), w);
+        SetEnabled(ToggleKeyChangeBtn, StaticOk("language_keys", out w), w);
+    }
     void RefreshHostStateText()
     {
         if (_hostStateText == null) return;
-        try
+        HostSnapshot snap;
+        try { snap = ReadHostSnapshot(); }
+        catch { snap = new HostSnapshot { Freshness = 2 }; }
+        ApplyHostState(snap);
+        if (_hostStateHeader != null)
         {
-            using var root = Registry.CurrentUser.OpenSubKey(RegRoot);
-            int storedRev = ReadStoreInt(root, ValRevision, 0);
-            var states = new List<(bool live, int rev, string effective, string status, string reason, string source)>();
-            using var hs = root?.OpenSubKey("HostState");
-            if (hs != null)
+            _hostStateHeader.Text = snap.Freshness switch
             {
-                foreach (var pidName in hs.GetSubKeyNames())
-                {
-                    if (!int.TryParse(pidName, out var pid)) continue;
-                    using var child = hs.OpenSubKey(pidName);
-                    if (child == null) continue;
-                    if (ReadStoreInt(child, "SchemaVersion", 0) != 1) continue;
-                    bool live = false;
-                    try
-                    {
-                        using var proc = Process.GetProcessById(pid);
-                        var startMs = (long)(proc.StartTime.ToUniversalTime() - DateTime.UnixEpoch).TotalMilliseconds;
-                        var pubStart = Convert.ToInt64(child.GetValue("ProcessStartTime") ?? 0L);
-                        live = Math.Abs(startMs - pubStart) <= 2000;
-                    }
-                    catch { live = false; }
-                    if (!live) continue;
-                    states.Add((true, ReadStoreInt(child, "ConfigRevision", 0),
-                        ReadStoreString(child, "Effective.autoswitch", ""),
-                        ReadStoreString(child, "Status.autoswitch", "0"),
-                        ReadStoreString(child, "Reason.autoswitch", ""),
-                        ReadStoreString(child, "Source.autoswitch", "0")));
-                }
-            }
-            if (states.Count == 0)
-                _hostStateText.Text = "저장됨 (실행 중인 TSF 호스트 없음 — 확인 대기)";
-            else if (states.Select(x => x.effective).Distinct().Count() > 1)
-                _hostStateText.Text = "unknown-host-state: 실행 중인 호스트들의 상태가 다릅니다";
-            else if (states.Any(x => x.rev < storedRev))
-                _hostStateText.Text = $"저장됨 (다음 활성화에 적용 대기, 저장 revision {storedRev}, 적용 {states.Min(x => x.rev)})";
-            else
-                _hostStateText.Text = $"실행 중: revision {states.Min(x => x.rev)} / 저장 {storedRev}";
+                0 => $"Live TSF host state (ConfigRevision {snap.LiveRevision}, stored {snap.StoredRevision})",
+                3 => $"Pending apply: stored revision {snap.StoredRevision} newer than live revision {snap.LiveRevision}",
+                2 => "Stale host state: stored preferences are saved/unconfirmed, not active",
+                4 => "unknown-host-state: live TSF publishers disagree across rows/revisions",
+                _ => "No live TSF host state: stored preferences are saved/unconfirmed, not active",
+            };
         }
-        catch
+        bool live = snap.Freshness == 0 || snap.Freshness == 3;
+        var lines = new List<string>();
+        foreach (var id in RowIds)
         {
-            _hostStateText.Text = "저장됨 (호스트 상태를 읽을 수 없음)";
+            if (live && snap.Rows.TryGetValue(id, out var row))
+                lines.Add($"{id}: effective={row.Effective} status={StatusName(row.Status)} reason={row.Reason} source={row.Source}");
+            else if (!live)
+            {
+                bool dep = DependencyIds.Contains(id);
+                string reason = dep ? (snap.Freshness switch { 1 => "no-live-host-state", 2 => "stale-host-state", 4 => "host-disagreement", _ => "no-live-host-state" }) : "saved-unconfirmed";
+                lines.Add($"{id}: stored-saved-unconfirmed status={(dep ? "unknown-host-state" : "unconfirmed")} reason={reason} source=registry");
+            }
         }
+        _hostStateText.Text = string.Join("\n", lines);
     }
 
     void ResetSuggestionRecord()
@@ -652,7 +888,7 @@ public partial class MainWindow : Window
 
     void ResetAllDefaults()
     {
-        WriteStoreChanges(new Dictionary<string, string?>
+        var changes = new Dictionary<string, string?>
         {
             [ValHangul] = "sin3-p2",
             [ValLatin] = "us-qwerty",
@@ -667,8 +903,11 @@ public partial class MainWindow : Window
             [ValCandSuppress] = "0",
             [ValCandRadius] = "1",
             [ValSelectKeys] = "F1,F2,,,,,,",
-            [ValSuggestion] = "0",
-        }, dword: false);
+        };
+#if HUNMIN_SUGGESTION_RECORD
+        changes[ValSuggestion] = "0";
+#endif
+        WriteStoreChanges(changes, dword: false);
         Restore();
     }
 
@@ -727,6 +966,70 @@ public partial class MainWindow : Window
         }
     }
 
+    static string CanonicalTokenFromKey(int vk, int mods)
+    {
+        if ((mods & ~1) != 0) return "";
+        bool shift = (mods & 1) != 0;
+        if (vk >= 0x70 && vk <= 0x7B) return $"{(shift ? "Shift+" : "")}F{vk - 0x70 + 1}";
+        int baseCode = vk >= 'A' && vk <= 'Z' ? vk + ('a' - 'A') : vk;
+        if (!((baseCode >= 'a' && baseCode <= 'z') || (baseCode >= '0' && baseCode <= '9') || baseCode == 0x20))
+        {
+            baseCode = vk switch
+            {
+                0xBA => ';', 0xBB => '=', 0xBC => ',', 0xBD => '-', 0xBE => '.',
+                0xBF => '/', 0xC0 => '`', 0xDB => '[', 0xDC => '\\', 0xDD => ']', 0xDE => '\'',
+                _ => 0,
+            };
+        }
+        bool ok = (baseCode >= 'a' && baseCode <= 'z') || (baseCode >= '0' && baseCode <= '9') ||
+                  baseCode == 0x20 || "`-=[]\\;',./".Contains((char)Math.Max(0, baseCode));
+        if (!ok || baseCode <= 0) return "";
+        return $"{(shift ? "Shift+" : "")}U+{baseCode:X4}";
+    }
+
+    static (int key, int shift) CanonicalForV1(string binding)
+    {
+        var parts = ParseSingle(binding);
+        if (parts is null) return (0, 0);
+        int vk = parts.Value.vk, mods = parts.Value.mods;
+        int shift = (mods & 1) != 0 ? 1 : 0;
+        if ((mods & ~1) != 0) return (0, 0);
+        if (vk >= 0x70 && vk <= 0x7B) return (0x100 + 9 + (vk - 0x70), shift);
+        if (vk >= 'A' && vk <= 'Z') return (vk + ('a' - 'A'), shift | 1);
+        if ((vk >= 'a' && vk <= 'z') || (vk >= '0' && vk <= '9') || vk == 0x20) return (vk, shift);
+        int b = vk switch
+        {
+            0xBA => ';', 0xBB => '=', 0xBC => ',', 0xBD => '-', 0xBE => '.',
+            0xBF => '/', 0xC0 => '`', 0xDB => '[', 0xDC => '\\', 0xDD => ']', 0xDE => '\'',
+            _ => 0,
+        };
+        return b != 0 ? (b, shift) : (0, 0);
+    }
+
+    string? SelectionConflictOwner(string selectKeys, string toggleList, string hanjaBinding)
+    {
+        var hostKeys = new List<int>();
+        var hostShifts = new List<int>();
+        void AddList(string list)
+        {
+            foreach (var part in list.Split(';'))
+            {
+                var (k, s) = CanonicalForV1(part);
+                if (k != 0) { hostKeys.Add(k); hostShifts.Add(s); }
+            }
+        }
+        AddList(hanjaBinding);
+        AddList(toggleList);
+        try
+        {
+            int rank = hunmin_config_selection_keys_conflict(selectKeys, hostKeys.ToArray(),
+                hostShifts.ToArray(), hostKeys.Count, out _);
+            if (rank >= 0) return "hanja_key/language_keys";
+        }
+        catch { return "codec-unavailable"; }
+        return null;
+    }
+
     // ---- apply: the config.h contract write, now four values ----
     void Apply_Click(object sender, RoutedEventArgs e)
     {
@@ -764,18 +1067,42 @@ public partial class MainWindow : Window
             AddIfChanged(ValCandDist0, _candDist0Box?.IsChecked == true ? "1" : "0");
             AddIfChanged(ValCandSuppress, _candSuppressBox?.IsChecked == true ? "1" : "0");
             AddIfChanged(ValCandRadius, _candRadiusBox?.IsChecked == true ? "1" : "0");
-            AddIfChanged(ValSelectKeys, _selectKeysBox?.Text ?? "");
+            var keyTokens = new string[8];
+            for (int r = 0; r < 8; r++) keyTokens[r] = (_selectRankBoxes[r]?.Text ?? "").Trim();
+            var keys = string.Join(",", keyTokens);
+            if (keys.Length > 0)
+            {
+                try
+                {
+                    if (hunmin_candidate_select_keys_valid(keys) == 0)
+                    {
+                        StatusText.Text = "후보 선택 키 형식이 올바르지 않습니다 (공유 코덱 검사).";
+                        return;
+                    }
+                }
+                catch (DllNotFoundException)
+                {
+                    StatusText.Text = "공유 선택 키 코덱을 불러올 수 없습니다.";
+                    return;
+                }
+                var toggleValue = _capturedVk >= 0 ? $"v1:{_capturedVk}:{_capturedMods}" :
+                    (_uncaptured || !_storedHasToggle ? "" : _storedToggle);
+                var hanjaValue = _hanjaCaptured ? $"v1:{_hanjaVk}:{_hanjaMods}" :
+                    (!_storedHasHanja ? "" : _storedHanja);
+                var conflict = SelectionConflictOwner(keys, toggleValue, hanjaValue);
+                if (conflict != null)
+                {
+                    StatusText.Text = $"후보 선택 키가 다른 동작({conflict})과 충돌합니다.";
+                    return;
+                }
+            }
+            AddIfChanged(ValSelectKeys, keys);
+#if HUNMIN_SUGGESTION_RECORD
             AddIfChanged(ValSuggestion, _suggestionRow?.IsChecked == true ? "1" : "0");
-            /* Dependency guard: syllable commit normalises autoswitch off; the
-             * generated candidate key list must validate canonical grammar. */
+#endif
+            /* Dependency guard: syllable commit normalises autoswitch off. */
             if (commit == "syllable" && _autoswitchRow?.IsOn == true)
                 changes[ValAutoSwitch] = "0";
-            var keys = _selectKeysBox?.Text ?? "";
-            if (keys.Length > 0 && !KeysCanonical(keys))
-            {
-                StatusText.Text = "후보 선택 키 형식이 올바르지 않습니다.";
-                return;
-            }
             if (changes.Count > 0) WriteStoreChanges(changes, dword: false);
             else StatusText.Text = "변경된 설정이 없습니다.";
         }
@@ -783,29 +1110,6 @@ public partial class MainWindow : Window
         {
             StatusText.Text = "저장하지 못했습니다.";
         }
-    }
-
-    static bool KeysCanonical(string text)
-    {
-        if (text.Length > 103) return false;
-        var parts = text.Split(',');
-        if (parts.Length != 8) return false;
-        var seen = new HashSet<string>();
-        foreach (var p in parts)
-        {
-            if (p.Length == 0) continue;
-            var tok = p;
-            if (tok.StartsWith("Shift+")) tok = tok.Substring(6);
-            if (tok.Length == 0) return false;
-            bool ok = (tok.Length >= 2 && tok[0] == 'F' && int.TryParse(tok.Substring(1), out var fn) && fn >= 1 && fn <= 12 && !tok.StartsWith("F0"));
-            if (!ok && tok.Length == 6 && tok.StartsWith("U+"))
-            {
-                ok = int.TryParse(tok.Substring(2), System.Globalization.NumberStyles.HexNumber, null, out var code);
-            }
-            if (!ok) return false;
-            if (!seen.Add(p)) return false;
-        }
-        return true;
     }
 
     /* OK (steering 2026-10-20): the dialog idiom — one click saves and

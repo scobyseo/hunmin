@@ -23,6 +23,12 @@
     <AssemblyName>hunmin-tsf-settingsui</AssemblyName>
     <EnableDefaultApplicationDefinition>true</EnableDefaultApplicationDefinition>
   </PropertyGroup>
+  <!-- #498/FE26 build-capability parity: default OFF omits suggestion-record
+       rows from both settings surfaces; ON (same property/env as the TIP build)
+       exposes the stored opt-in/reset rows. -->
+  <PropertyGroup Condition="'$(HUNMIN_SUGGESTION_RECORD)' == '1' Or '$(HUNMIN_SUGGESTION_RECORD)' == 'ON' Or '$(HUNMIN_SUGGESTION_RECORD)' == 'true' Or '$(HUNMIN_SUGGESTION_RECORD)' == 'True'">
+    <DefineConstants>$(DefineConstants);HUNMIN_SUGGESTION_RECORD</DefineConstants>
+  </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.250907003" />
