@@ -23,6 +23,11 @@
 #include "suggestion_hook.h"
 #include "suggestion_ring.h"
 #include "hunmin_session.h"
+#ifdef HUNMIN_SUGGESTION_ENGINE_TEST
+#include "candidate_frontend.h"
+#include "suggestion_key.h"
+#include "hunmin.h"
+#endif
 
 static int fails = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { \
@@ -31,6 +36,9 @@ static int fails = 0;
 
 static char g_base[1024];
 static char g_dir[1024];
+#ifdef HUNMIN_SUGGESTION_ENGINE_TEST
+static char g_last_mv[49];
+#endif
 
 static void set_env(const char *name, const char *value) {
 #if defined(_WIN32)
@@ -364,6 +372,256 @@ static void test_engine_sink_lifecycle(void) {
 }
 #endif
 
+#ifdef HUNMIN_SUGGESTION_ENGINE_TEST
+typedef struct FrontHost {
+    hunmin_candidate_frontend *cf;
+    hunmin_buffered_preedit *layer;
+    char delivered[256];
+    int window_open;
+} FrontHost;
+
+static void front_deliver(void *u, const char *text) {
+    FrontHost *h = (FrontHost *)u;
+    snprintf(h->delivered + strlen(h->delivered),
+             sizeof h->delivered - strlen(h->delivered), "%s", text ? text : "");
+}
+static void front_window(void *u, int open) { ((FrontHost *)u)->window_open = open; }
+static int front_active(void *u) { (void)u; return 0; }
+static int front_commit_row(void *u, int row) { (void)u; (void)row; return 0; }
+static int front_step(void *u, int dir) { (void)u; (void)dir; return 0; }
+static void front_finish(void *u) { (void)u; }
+static void front_close(void *u) { (void)u; }
+static int front_open(void *u) { (void)u; return 0; }
+
+static void front_feed_key(hunmin_candidate_frontend *cf,
+                           hunmin_buffered_preedit *l, char ch) {
+    hunmin_candidate_frontend_hide_view(cf);
+    hunmin_key_result out;
+    memset(&out, 0, sizeof out);
+    (void)hunmin_buffered_preedit_process_key(l, (uint32_t)(unsigned char)ch, 0,
+                                              &out);
+    const char *tw = hunmin_buffered_preedit_candidate_typed_word(l);
+    int ended = (!tw || !*tw);
+    char raw[256];
+    snprintf(raw, sizeof raw, "%s", out.commit ? out.commit : "");
+    const char *observed = ended ? (raw[0] ? raw : "") : tw;
+    hunmin_candidate_frontend_after_feed(cf, observed, ended, 0);
+}
+
+static uint64_t latest_ring_seq(void) {
+    uint8_t key[32], kid[8], slot[SUGGESTION_RING_SLOT_BYTES];
+    if (suggestion_key_load(g_dir, key) != 0) return 0;
+    suggestion_key_id(key, kid);
+    suggestion_ring_file rf;
+    if (suggestion_ring_file_open(g_dir, 0, &rf) != 0) return 0;
+    uint64_t best = 0;
+    for (int i = 0; i < SUGGESTION_RING_SLOTS; i++) {
+        if (suggestion_ring_file_read_at(&rf, 256ull + (uint64_t)i * 1024ull,
+                                         slot, sizeof slot) != 0)
+            break;
+        hunmin_suggestion_record_v2 rec;
+        if (suggestion_ring_slot_decode_any(slot, i, kid, &rec) == 1 &&
+            rec.v1.seq >= best) {
+            best = rec.v1.seq;
+            snprintf(g_last_mv, sizeof g_last_mv, "%s", rec.v1.mv);
+        }
+    }
+    suggestion_ring_file_close(&rf);
+    return best;
+}
+
+static uint64_t ring_write_seq(void) {
+    uint8_t key[32], kid[8];
+    if (suggestion_key_load(g_dir, key) != 0) return 0;
+    suggestion_key_id(key, kid);
+    suggestion_ring_file rf;
+    if (suggestion_ring_file_open(g_dir, 0, &rf) != 0) return 0;
+    suggestion_ring_header h;
+    int pos = -1, recov = 0;
+    uint64_t seq = suggestion_ring_load(&rf, kid, &h, &pos, &recov) == 0
+                       ? h.write_seq : 0;
+    suggestion_ring_file_close(&rf);
+    return seq;
+}
+
+static void test_frontend_production_wiring(void) {
+    /* OFF: preparation/typing/live-key/timer create no files/handle/state. */
+    reset_env();
+    set_env("HUNMIN_SUGGESTION_ENABLED", "0");
+    hunmin_suggestion_frontend_shutdown();
+    hunmin_ctx *ctx = hunmin_ctx_new((const char *[]){"libhunmin/tests/fixtures/candidate",
+                                                      "libhunmin/data"}, 2);
+    CHECK(ctx != NULL, "wiring ctx");
+    if (!ctx) return;
+    hunmin_buffered_preedit *l =
+        hunmin_buffered_preedit_new(ctx, "sin3-p2-basic", "us-qwerty",
+                                    HUNMIN_COMMIT_AT_BOUNDARY);
+    CHECK(l != NULL, "wiring layer");
+    FrontHost host;
+    memset(&host, 0, sizeof host);
+    host.layer = l;
+    hunmin_candidate_host ch = {&host, front_deliver, front_window, front_active,
+        front_commit_row, front_step, front_finish, front_close, front_open, 10,
+        0, 0, 0};
+    hunmin_candidate_frontend *cf = hunmin_candidate_frontend_new("fcitx5", &ch);
+    host.cf = cf;
+    hunmin_candidate_frontend_bind_layer(cf, l);
+    hunmin_candidate_frontend_set_latin_layout(cf, "us-qwerty");
+    hunmin_candidate_frontend_configure(cf, 1, 2, 0, 1);
+    CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "OFF prepare still presents");
+    CHECK(hunmin_suggestion_frontend_ingest_handle() == NULL,
+          "OFF exposes no engine handle");
+    front_feed_key(cf, l, 'k');
+    front_feed_key(cf, l, 'f');
+    hunmin_candidate_frontend_live_key(cf, 'k');
+    CHECK(hunmin_suggestion_frontend_timer_tick() == 0, "OFF timer no-op");
+    CHECK(!file_exists("suggestion-key") && !file_exists("suggestion-ring") &&
+              !state_exists(), "OFF production glue creates no files/state");
+    hunmin_candidate_frontend_free(cf);
+    hunmin_buffered_preedit_free(l);
+    hunmin_ctx_free(ctx);
+    cleanup();
+
+    /* Enabled keyless startup: bind/sync/keyless pending attach, first write
+     * creates key, prepare/attach provider, base mv, selection/boundary/mode/
+     * focus/secure triggers, live-key and timer. */
+    reset_env();
+    set_env("HUNMIN_SUGGESTION_ENABLED", "1");
+    hunmin_suggestion_frontend_shutdown();
+    ctx = hunmin_ctx_new((const char *[]){"libhunmin/tests/fixtures/candidate",
+                                          "libhunmin/data"}, 2);
+    CHECK(ctx != NULL, "enabled wiring ctx");
+    l = hunmin_buffered_preedit_new(ctx, "sin3-p2-basic", "us-qwerty",
+                                    HUNMIN_COMMIT_AT_BOUNDARY);
+    memset(&host, 0, sizeof host);
+    host.layer = l;
+    cf = hunmin_candidate_frontend_new("fcitx5", &ch);
+    host.cf = cf;
+    hunmin_candidate_frontend_bind_layer(cf, l);
+    hunmin_candidate_frontend_set_latin_layout(cf, "us-qwerty");
+    hunmin_candidate_frontend_configure(cf, 1, 2, 0, 1);
+    CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "enabled prepare");
+    CHECK(hunmin_suggestion_frontend_ingest_handle() != NULL,
+          "enabled startup binds the engine sink while keyless");
+    CHECK(!file_exists("suggestion-key") && !file_exists("suggestion-ring") &&
+              !state_exists(), "keyless enabled startup creates no files");
+    CHECK(strstr(hunmin_buffered_preedit_candidate_model_version(l),
+                 "/fe25-personal/") == NULL,
+          "keyless pending layer stays public-only");
+
+    g_last_mv[0] = 0;
+    front_feed_key(cf, l, 'k');
+    front_feed_key(cf, l, 'f');
+    uint64_t seq = latest_ring_seq();
+    CHECK(file_exists("suggestion-key") && file_exists("suggestion-ring"),
+          "first non-secure write creates key/ring");
+    CHECK(seq > 0 && strcmp(g_last_mv, "fixture/1") == 0,
+          "record mv is base model (seq=%llu got '%s')",
+          (unsigned long long)seq, g_last_mv);
+    CHECK(strstr(hunmin_buffered_preedit_candidate_model_version(l),
+                 "/fe25-personal/1") != NULL,
+          "sync after first write publishes provider on attached layer");
+
+    /* live-key queues without file I/O; selection trigger ingests and writes
+     * the engine state snapshot. */
+    CHECK(seq > 0, "pending round seq");
+    hunmin_candidate_frontend_live_key(cf, 'k');
+    hunmin_candidate_frontend_live_key(cf, 'f');
+    CHECK(hunmin_candidate_frontend_select_row(cf, 0) == 1,
+          "select row triggers kept settlement");
+    CHECK(state_exists(), "selection trigger wrote engine state snapshot");
+    CHECK(hunmin_suggestion_frontend_timer_tick() == 1,
+          "enabled timer tick attempts ingest when key exists");
+
+    /* Word-boundary (after_feed word_ended), mode-switch and focus triggers. */
+    front_feed_key(cf, l, 'k');
+    front_feed_key(cf, l, 'f');
+    seq = latest_ring_seq();
+    hunmin_suggestion_session *s = hunmin_suggestion_frontend_session();
+    CHECK(seq > 0 && s, "boundary round");
+    CHECK(hunmin_suggestion_select(s, seq, 10) == 0 &&
+              hunmin_suggestion_settle(s, seq, HUNMIN_SUGGESTION_OUTCOME_KEPT,
+                                       10, 10, NULL) == 0,
+          "settle boundary round");
+    uint64_t v0 = state_version_max();
+    hunmin_candidate_frontend_after_feed(cf, "", 1, 0);
+    CHECK(state_version_max() > v0, "word-end after_feed trigger ingested");
+
+    hunmin_buffered_preedit_reset(l);
+    hunmin_candidate_frontend_reset_local(cf);
+    front_feed_key(cf, l, 'k');
+    front_feed_key(cf, l, 'f');
+    seq = latest_ring_seq();
+    CHECK(seq > 0 &&
+              hunmin_suggestion_select(s, seq, 10) == 0 &&
+              hunmin_suggestion_settle(s, seq, HUNMIN_SUGGESTION_OUTCOME_KEPT,
+                                       10, 10, NULL) == 0,
+          "settle mode round");
+    v0 = state_version_max();
+    hunmin_candidate_frontend_language_switched(cf);
+    CHECK(state_version_max() > v0, "mode-switch trigger ingested");
+
+    hunmin_buffered_preedit_reset(l);
+    hunmin_candidate_frontend_reset_local(cf);
+    front_feed_key(cf, l, 'k');
+    front_feed_key(cf, l, 'f');
+    seq = latest_ring_seq();
+    CHECK(seq > 0 &&
+              hunmin_suggestion_select(s, seq, 10) == 0 &&
+              hunmin_suggestion_settle(s, seq, HUNMIN_SUGGESTION_OUTCOME_KEPT,
+                                       10, 10, NULL) == 0,
+          "settle focus round");
+    v0 = state_version_max();
+    const char *observed = hunmin_buffered_preedit_candidate_typed_word(l);
+    hunmin_candidate_frontend_focus_clear(cf, observed);
+    CHECK(state_version_max() > v0, "focus trigger ingested");
+
+    /* Secure entry: hook settles/ingests earlier rounds, then suppresses
+     * writes, timer ticks, live-key and file creation. */
+    hunmin_buffered_preedit_reset(l);
+    hunmin_candidate_frontend_reset_local(cf);
+    front_feed_key(cf, l, 'k');
+    front_feed_key(cf, l, 'f');
+    seq = latest_ring_seq();
+    CHECK(seq > 0 &&
+              hunmin_suggestion_select(s, seq, 10) == 0 &&
+              hunmin_suggestion_settle(s, seq, HUNMIN_SUGGESTION_OUTCOME_KEPT,
+                                       10, 10, NULL) == 0,
+          "settle before secure");
+    v0 = state_version_max();
+    uint64_t w0 = ring_write_seq();
+    hunmin_suggestion_frontend_set_secure(1);
+    CHECK(state_version_max() > v0, "secure entry ingested settled round");
+    w0 = ring_write_seq();
+    uint64_t v_secure = state_version_max();
+    hunmin_buffered_preedit_reset(l);
+    hunmin_candidate_frontend_reset_local(cf);
+    front_feed_key(cf, l, 'k');
+    front_feed_key(cf, l, 'f');
+    hunmin_candidate_frontend_live_key(cf, 'k');
+    (void)hunmin_suggestion_frontend_timer_tick();
+    CHECK(ring_write_seq() == w0, "secure writes no ring record");
+    CHECK(state_version_max() == v_secure, "secure writes no state");
+    hunmin_suggestion_frontend_set_secure(0);
+
+    /* Disable/OFF detaches provider and leaves files; no further files. */
+    set_env("HUNMIN_SUGGESTION_ENABLED", "0");
+    CHECK(hunmin_candidate_process_set_opt_in(0) == 0, "live OFF");
+    CHECK(strstr(hunmin_buffered_preedit_candidate_model_version(l),
+                 "/fe25-personal/") == NULL,
+          "OFF detaches provider overlay");
+    CHECK(!file_exists("suggestion-key") ? 0 : 1, "OFF keeps existing key file");
+    CHECK(hunmin_suggestion_frontend_ingest_handle() == NULL,
+          "OFF frees/detaches engine handle");
+
+    hunmin_candidate_frontend_free(cf);
+    hunmin_buffered_preedit_free(l);
+    hunmin_ctx_free(ctx);
+    hunmin_suggestion_frontend_shutdown();
+    cleanup();
+}
+#endif
+
 int main(void) {
     reset_env();
     /* Runtime switch OFF: no key/ring/state/timer, timer tick no-op. */
@@ -484,6 +742,7 @@ int main(void) {
     test_opt_in_reset_truth_table();
 #ifdef HUNMIN_SUGGESTION_ENGINE_TEST
     test_engine_sink_lifecycle();
+    test_frontend_production_wiring();
 #endif
     cleanup();
     if (fails) {

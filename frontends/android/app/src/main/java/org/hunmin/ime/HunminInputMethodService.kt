@@ -252,6 +252,8 @@ class HunminInputMethodService : InputMethodService() {
     private var suggestionWriter: SuggestionRecordIntegration? = null
     private var suggestionEnabledApplied: Boolean = false
     private var suggestionSecureApplied: Boolean? = null
+    private var attachedSuggestionLayer: Long = 0L
+    private var suggestionLayoutsPrepared: Boolean = false
     private val suggestionHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val suggestionTimer = object : Runnable {
         override fun run() {
@@ -291,20 +293,81 @@ class HunminInputMethodService : InputMethodService() {
         }
     }
 
+    /** Detach the production touch candidate layer on the main thread before
+     *  any executor/handle retirement or layer free (#468). */
+    private fun detachSuggestionLayer() {
+        val integ = suggestionWriter
+        val layer = attachedSuggestionLayer
+        if (integ != null && layer != 0L) {
+            integ.detachLayer(layer)
+        }
+        attachedSuggestionLayer = 0L
+        suggestionLayoutsPrepared = false
+    }
+
+    /** Prepare active Hangul/Latin/keypad layout digests off the key path. */
+    private fun prepareSuggestionLayouts() {
+        if (!suggestionEnabledApplied || isSecureEditor) return
+        val integ = suggestionWriter ?: return
+        val layouts = linkedSetOf(
+            KeypadModel.SOFT_HANGUL_LAYOUT,
+            KeypadModel.SOFT_LATIN_LAYOUT,
+            layoutId,
+            latinLayoutId,
+        )
+        var ok = true
+        for (layout in layouts) {
+            if (layout.isNotEmpty() && integ.prepareLayout(layout) != 0) ok = false
+        }
+        suggestionLayoutsPrepared = ok
+    }
+
+    /** Attach the production touch candidate layer to the single ingest handle
+     *  and prepare its layouts; OFF/secure keeps the provider detached. */
+    private fun attachSuggestionLayer() {
+        if (!suggestionEnabledApplied || isSecureEditor) {
+            detachSuggestionLayer()
+            return
+        }
+        val integ = suggestionWriter ?: return
+        val layer = touchEngine?.layerHandle() ?: 0L
+        if (layer == 0L) return
+        if (attachedSuggestionLayer != 0L && attachedSuggestionLayer != layer)
+            detachSuggestionLayer()
+        if (attachedSuggestionLayer != layer) {
+            if (integ.attachLayer(layer) == 0) attachedSuggestionLayer = layer
+        }
+        if (!suggestionLayoutsPrepared) prepareSuggestionLayouts()
+    }
+
+    /** Queue one non-secure enabled Hangul text key press on the input thread. */
+    private fun noteSuggestionLiveKey(keyBase: Int, layout: String) {
+        if (!suggestionEnabledApplied || isSecureEditor) return
+        if (keyBase == 0 || layout.isEmpty()) return
+        suggestionWriter?.liveKey(layout, keyBase)
+    }
+
     /** Secure-field transition and 15 s timer for the suggestion record. */
     private fun syncSuggestionRecordHook() {
         suggestionHandler.removeCallbacks(suggestionTimer)
         val integ = ensureSuggestionIntegration() ?: return
         val optIn = suggestionOptInPref()
         if (optIn != suggestionEnabledApplied) {
+            if (!optIn) detachSuggestionLayer()
             if (optIn) TraceSession.begin()
             integ.setEnabled(optIn, nowUs())
             suggestionEnabledApplied = optIn
         }
         val us = nowUs()
         if (suggestionSecureApplied != isSecureEditor) {
+            if (isSecureEditor) detachSuggestionLayer()
             integ.setSecureField(isSecureEditor, us)
             suggestionSecureApplied = isSecureEditor
+        }
+        if (suggestionEnabledApplied && !isSecureEditor) {
+            attachSuggestionLayer()
+        } else {
+            detachSuggestionLayer()
         }
         if (shouldSuggestionTimerRun(suggestionEnabledApplied, isSecureEditor))
             suggestionHandler.postDelayed(suggestionTimer, SUGGESTION_INGEST_TIMER_MS)
@@ -322,6 +385,7 @@ class HunminInputMethodService : InputMethodService() {
 
     private fun resetSuggestionRecord() {
         val integ = ensureSuggestionIntegration()
+        detachSuggestionLayer()
         if (integ != null) {
             integ.reset(nowUs())
         } else {
@@ -492,7 +556,10 @@ class HunminInputMethodService : InputMethodService() {
         val observed = candidateLifecycle.normalizeWord(observedWord ?: e.preedit())
         val old = candidateLifecycle.takeHandle()
         val integ = suggestionWriter
-        if (old != null && integ != null) integ.roundBoundary(old, observed, boundaryUs)
+        if (old != null && integ != null) {
+            integ.roundBoundary(old, observed, boundaryUs)
+            integ.ingest(boundaryUs)
+        }
         val shown = snap.shown
         val byIndex = snap.entries.associateBy { it.engineIndex }
         val offerEntries = shown.map { sc ->
@@ -514,9 +581,10 @@ class HunminInputMethodService : InputMethodService() {
         val offerUs = nowUs()
         val wallMs = System.currentTimeMillis().toULong()
         val touchMode = if (e.isHangulLanguage()) "hangul" else "latin"
+        val baseModel = integ?.baseModelVersion(snap.modelVersion) ?: snap.modelVersion
         val round = CandidateOfferRound(
             sid = candidateLifecycle.nextRoundId(),
-            modelVersion = snap.modelVersion,
+            modelVersion = baseModel,
             typedWord = snap.typedWord,
             prevWord = null,
             latUs = latUs,
@@ -528,6 +596,9 @@ class HunminInputMethodService : InputMethodService() {
         )
         if (integ != null && suggestionEnabledApplied)
             candidateLifecycle.setHandle(integ.offerRound(round, offerUs, wallMs))
+        if (!suggestionLayoutsPrepared && suggestionEnabledApplied) {
+            candidateHandler.post { if (!suggestionLayoutsPrepared) prepareSuggestionLayouts() }
+        }
         presentCandidates(shown)
     }
 
@@ -539,6 +610,7 @@ class HunminInputMethodService : InputMethodService() {
         keypad?.setCandidates(emptyList())
         touchEngine?.setFe24ListState(false)
         if (r.handle != null) suggestionWriter?.roundBoundary(r.handle, r.word, eventUs)
+        suggestionWriter?.ingest(eventUs)
     }
 
     private fun settleCandidateModeSwitch(eventUs: ULong) {
@@ -546,7 +618,9 @@ class HunminInputMethodService : InputMethodService() {
         traceDismissed(r.dismissed)
         keypad?.setCandidates(emptyList())
         touchEngine?.setFe24ListState(false)
-        if (r.handle != null) suggestionWriter?.modeSwitched(r.handle, eventUs)
+        val integ = suggestionWriter
+        if (r.handle != null && integ != null) integ.modeSwitched(r.handle, eventUs)
+        else integ?.modeSwitched(eventUs)
         touchEngine?.candidateContextClear()
     }
 
@@ -586,6 +660,7 @@ class HunminInputMethodService : InputMethodService() {
             clearChipOnly()
             val r = candidateLifecycle.settleBoundary(e.preedit())
             if (r.handle != null) suggestionWriter?.roundBoundary(r.handle, r.word, tapUs)
+            suggestionWriter?.ingest(tapUs)
             return
         }
         val deliverOk = try {
@@ -605,13 +680,17 @@ class HunminInputMethodService : InputMethodService() {
                 val eventUs = nowUs()
                 integ.select(h, sc.rank, null, eventUs)
                 integ.settle(h, sc.rank, "unknown", 0uL, null, null)
+                integ.ingest(eventUs)
             }
             return
         }
         UiTraceRecorder.candidate("accepted", sc.rank, sc.engineIndex, sc.kind, shownCount)
         val h = candidateLifecycle.takeHandle()
         val integ = suggestionWriter
-        if (h != null && integ != null) integ.tap(h, sc.rank, tapUs)
+        if (h != null && integ != null) {
+            integ.tap(h, sc.rank, tapUs)
+            integ.ingest(tapUs)
+        }
         clearChipOnly(emitDismissed = false)
         val currentLang =
             if (e.isHangulLanguage()) HUNMIN_LANGUAGE_HANGUL else HUNMIN_LANGUAGE_LATIN
@@ -939,6 +1018,7 @@ class HunminInputMethodService : InputMethodService() {
 
     override fun onDestroy() {
         suggestionHandler.removeCallbacks(suggestionTimer)
+        detachSuggestionLayer()
         settleCandidateForFinish(nowUs())
         val integ = suggestionWriter
         if (integ != null) {
@@ -1006,13 +1086,19 @@ class HunminInputMethodService : InputMethodService() {
         touchEngine?.setFe24ListState(false)
         if (touchEngine != null) {
             val us = nowUs()
-            if (newEditor.handle != null)
+            if (newEditor.handle != null) {
                 suggestionWriter?.roundBoundary(newEditor.handle, null, us)
+                suggestionWriter?.ingest(us)
+            }
             touchEngine?.candidateContextClear()
             touchEngine?.candidateSuspend(false)
         }
+        detachSuggestionLayer()
         suggestionSecureApplied = null
         syncSuggestionRecordHook()
+        /* The hook attached the previous touch layer if it was still live;
+         * detach it before the old engine pair is replaced. */
+        detachSuggestionLayer()
         engine?.close()
         latinEngine?.close()
         /* The hangul adapter carries TWO slots (FE7): the layer performs the
@@ -1090,6 +1176,7 @@ class HunminInputMethodService : InputMethodService() {
         touchEngine?.candidateContextClear()
         touchEngine?.setFe24ListState(false)
         if (isSecureEditor) clearChipOnly(emitDismissed = false)
+        attachSuggestionLayer()
         currentInputConnection?.let { engine?.updatePreedit(it) }
         // The view is created once per IME window but the engine per editor, so
         // the picker's list and selection are refreshed here rather than trusted
@@ -1102,6 +1189,7 @@ class HunminInputMethodService : InputMethodService() {
         suggestionHandler.removeCallbacks(suggestionTimer)
         val us = nowUs()
         settleCandidateForFinish(us)
+        detachSuggestionLayer()
         resumeCandidatesAfterHanja()
         touchEngine?.candidateContextClear()
         engine?.close()
@@ -1164,6 +1252,7 @@ class HunminInputMethodService : InputMethodService() {
         val r = candidateLifecycle.settleSelection(observedWord)
         val us = nowUs()
         if (r.handle != null) suggestionWriter?.roundBoundary(r.handle, r.word, us)
+        suggestionWriter?.ingest(us)
         touchEngine?.candidateContextClear()
         layers.forEach { if (it !== owner) it.dropComposition() }
         Log.d(TAG, "onUpdateSelection: composition ended at selection $newSelStart..$newSelEnd " +
@@ -1316,6 +1405,7 @@ class HunminInputMethodService : InputMethodService() {
             // password editor: no composition, the guard below returns the key.
             val word = e.commitWord(target)
             target.commitText(" ", 1)
+            suggestionWriter?.ingest(nowUs())
             val judged = adoptJudgement(e)
             /* This branch returns before HunminAdapter.onKey, so without this
              * the ONE key every judgement happens on produced no line at all
@@ -1403,7 +1493,10 @@ class HunminInputMethodService : InputMethodService() {
             ?: return super.onKeyDown(keyCode, event)
 
         val consumed = try {
-            e?.onKey(keyCode, event.metaState, target) ?: false
+            e?.onKey(
+                keyCode, event.metaState, target,
+                onTextKey = { base, layout -> noteSuggestionLiveKey(base, layout) },
+            ) ?: false
         } catch (ex: UnsatisfiedLinkError) {
             Log.e(TAG, "hunmin: native library unavailable", ex)
             engine = null
@@ -2167,6 +2260,7 @@ class HunminInputMethodService : InputMethodService() {
                 keyCode, metaState, target,
                 keyId = touchEngineKeyId(keyCode),
                 candidatesOpen = shownBefore.isNotEmpty(),
+                onTextKey = { base, layout -> noteSuggestionLiveKey(base, layout) },
                 onCandidateSelect = {
                     val targetCandidate = shownBefore.firstOrNull()
                     if (targetCandidate != null) {
@@ -2458,6 +2552,8 @@ class HunminInputMethodService : InputMethodService() {
             engine = next
         }
         persistLayout(mode, id)
+        suggestionLayoutsPrepared = false
+        prepareSuggestionLayouts()
         refreshStrip()
         // Only the engine that is composing right now needs the new preedit.
         if (!isHangulMode == (mode == LayoutMode.LATIN)) {

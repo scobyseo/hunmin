@@ -416,6 +416,8 @@ int hunmin_state_key(hunmin_state *s, const hunmin_key_event *ev) {
     hunmin_buffered_preedit_set_option(s->layer, "caps", s->caps);
     hunmin_key_result out = {0};
     int used = hunmin_buffered_preedit_process_key(s->layer, use->base, use->shift, &out) != 0;
+    if (used && use->id == HUNMIN_KEY_TEXT && use->base)
+        hunmin_candidate_frontend_live_key(s->cand, use->base);
     char *delivered = dup_or_empty(out.commit), *switched = NULL;
     apply_judgement(s, &switched);
     if (delivered && *delivered) emit_commit(s, delivered);
