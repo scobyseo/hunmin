@@ -363,6 +363,14 @@ void scheduleEvent(Instance *instance) {
                 const std::string *vm = desc.valueByPath("HunminConfig/VoiceMod/DefaultValue");
                 FCITX_ASSERT(am && *am == "") << "AutoSwitchMod default: " << (am ? *am : "(absent)");
                 FCITX_ASSERT(vm && *vm == "") << "VoiceMod default: " << (vm ? *vm : "(absent)");
+                const std::string *hk = desc.valueByPath("HunminConfig/HanjaKey/DefaultValue");
+                FCITX_ASSERT(hk && *hk == "Hangul_Hanja")
+                    << "HanjaKey default (2026-10-31 ruling): " << (hk ? *hk : "(absent)");
+                const std::string *cm = desc.valueByPath("HunminConfig/CandidateListMax/DefaultValue");
+                FCITX_ASSERT(cm && *cm == "0") << "CandidateListMax default absent sentinel: "
+                                               << (cm ? *cm : "(absent)");
+                const std::string *cs = desc.valueByPath("HunminConfig/CandidateSelectKeys/DefaultValue");
+                FCITX_ASSERT(cs && *cs == "F1,F2,,,,,,") << "select keys default";
                 const bool before = cfg->autoswitch.value();
                 RawConfig raw;
                 raw.setValueByPath("VoiceMod", "shift");

@@ -154,6 +154,15 @@ void scheduleEvent(Instance *instance) {
         instance->inputMethodManager().setGroup(group);
 
         auto *tf = instance->addonManager().addon("testfrontend");
+        /* #498/FE26: the 2026-10-31 ruling makes Hangul_Hanja the fcitx5
+         * default; these legacy cases exercise F9 as the documented test
+         * scaffold, so select it explicitly here. The default value is pinned
+         * in testhunmin.cpp's config-row test. */
+        if (auto *hunmin = instance->addonManager().addon("hunmin")) {
+            RawConfig f9;
+            f9.setValueByPath("HanjaKey", "F9");
+            hunmin->setConfig(f9);
+        }
         auto uuid = tf->call<ITestFrontend::createInputContext>("d2app");
         auto *ic = instance->inputContextManager().findByUUID(uuid);
         FCITX_ASSERT(tf->call<ITestFrontend::sendKeyEvent>(uuid, Key("Control+space"), false));

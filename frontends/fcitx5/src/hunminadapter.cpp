@@ -11,6 +11,7 @@
 #include "languagekey.h"
 #include "../../common/candidate/candidate_frontend.h"
 #include "../../common/candidate/candidate_select_keys.h"
+#include "../../common/config/hunmin_config.h"
 #include "../../common/special/special_mod.h"
 #include "trace/fcitx_trace.h"
 #include <hunmin/editor_hint.h>
@@ -54,16 +55,97 @@ std::string precomposed(const char *s) {
 
 /* The stored special-function modifier overrides (#375, #488): an empty option
  * means "nothing stored", so the engine's ruled default stays in force; the
- * spelling comes from the one shared parser in frontends/common/special. */
+ * spelling comes from the one shared parser in frontends/common/special.
+ * #498/FE26: under syllable commit the automatic-switch modifier is
+ * unavailable and must not be seeded as active. */
 void applySpecialModsToLayer(hunmin_buffered_preedit *layer, const HunminConfig &cfg) {
     if (!layer)
         return;
-    const std::string autoName = *cfg.autoSwitchMod;
-    if (const unsigned mods = hunmin_special_mods_from_name(autoName.c_str()))
-        hunmin_buffered_preedit_special_bind(layer, HUNMIN_SPECIAL_AUTOSWITCH, mods);
+    if (std::string(*cfg.commitBehavior) != "syllable") {
+        const std::string autoName = *cfg.autoSwitchMod;
+        if (const unsigned mods = hunmin_special_mods_from_name(autoName.c_str()))
+            hunmin_buffered_preedit_special_bind(layer, HUNMIN_SPECIAL_AUTOSWITCH, mods);
+    }
     const std::string voiceName = *cfg.voiceMod;
     if (const unsigned mods = hunmin_special_mods_from_name(voiceName.c_str()))
         hunmin_buffered_preedit_special_bind(layer, HUNMIN_SPECIAL_VOICE, mods);
+}
+
+/* #498/FE26: the configurable Hanja/candidate key (2026-10-31 ruling).
+ * Default Hangul_Hanja; F9 remains an explicit test/scaffold choice, not the
+ * default. Returns 0 for an unknown keysym spelling. */
+KeySym parseHanjaKeySym(const char *name) {
+    if (!name || !*name) return FcitxKey_Hangul_Hanja;
+    if (strcmp(name, "F9") == 0) return FcitxKey_F9;
+    if (strcmp(name, "Hangul_Hanja") == 0) return FcitxKey_Hangul_Hanja;
+    if (strcmp(name, "Control_R") == 0) return FcitxKey_Control_R;
+    if (strcmp(name, "Hangul") == 0) return FcitxKey_Hangul;
+    if (strcmp(name, "Alt_R") == 0) return FcitxKey_Alt_R;
+    if (strncmp(name, "F", 1) == 0) {
+        int n = atoi(name + 1);
+        if (n >= 1 && n <= 12) return (KeySym)(FcitxKey_F1 + (n - 1));
+    }
+    return 0;
+}
+
+int validateHanjaKey(const char *name) {
+    return parseHanjaKeySym(name) != 0;
+}
+
+/* One snapshot for the shared evaluator (#498/FE26): the adapter supplies
+ * owner answers, never its own dependency predicates. */
+hunmin_cfg_snapshot configSnapshot(hunmin_ctx *ctx, const HunminConfig &cfg,
+                                   const char *active_hangul, const char *active_latin,
+                                   int *reason_state) {
+    hunmin_cfg_snapshot snap = {};
+    static const char *h_ids[HUNMIN_CONFIG_MAX_LAYOUTS];
+    static const char *l_ids[HUNMIN_CONFIG_MAX_LAYOUTS];
+    int hn = 0, ln = 0;
+    const char *resolved_h = active_hangul ? active_hangul : *cfg.hangulLayout;
+    const char *resolved_l = active_latin ? active_latin : *cfg.latinLayout;
+    if (ctx) {
+        const int n = hunmin_ctx_layout_count(ctx);
+        for (int i = 0; i < n && hn < HUNMIN_CONFIG_MAX_LAYOUTS &&
+                        ln < HUNMIN_CONFIG_MAX_LAYOUTS; ++i) {
+            const char *id = hunmin_ctx_layout_id(ctx, i);
+            const char *mode = hunmin_ctx_layout_mode(ctx, i);
+            if (!id || !mode) continue;
+            if (strcmp(mode, "hangul") == 0 && hn < HUNMIN_CONFIG_MAX_LAYOUTS)
+                h_ids[hn++] = id;
+            else if (strcmp(mode, "latin") == 0 && ln < HUNMIN_CONFIG_MAX_LAYOUTS)
+                l_ids[ln++] = id;
+        }
+    }
+    snap.hangul_layouts = h_ids;
+    snap.hangul_layout_count = hn;
+    snap.latin_layouts = l_ids;
+    snap.latin_layout_count = ln;
+    snap.resolved_hangul = resolved_h;
+    snap.resolved_latin = resolved_l;
+    snap.layout_data_missing = (ctx == nullptr || hn == 0 || ln == 0) ? 1 : 0;
+    snap.autoswitch_data_status = ctx ? hunmin_ctx_autoswitch_data_status(ctx)
+                                      : HUNMIN_AUTOSWITCH_DATA_ERROR;
+    snap.candidate_data_status = ctx ? hunmin_ctx_candidate_data_status(ctx, "physical", resolved_h)
+                                     : HUNMIN_CANDIDATE_DATA_ERROR;
+    snap.candidate_surface_present = *cfg.CandidateEnabled ? 1 : 0;
+    snap.selection_key_surface = 1;
+    snap.commit_syllable = std::string(*cfg.commitBehavior) == "syllable" ? 1 : 0;
+    snap.voice_capability = 0; /* fcitx5 has no voice recorder (FE26 host exception) */
+#ifdef HUNMIN_SUGGESTION_RECORD
+    snap.record_build = 1;
+#else
+    snap.record_build = 0;
+#endif
+    snap.keypad_feature_present = 0;
+    snap.live_host_state_known = 1;
+    snap.env_record_override = -1;
+    snap.env_autoswitch = -1;
+    const char *env = getenv("HUNMIN_SUGGESTION_ENABLED");
+    if (env && *env) snap.env_record_override = strcmp(env, "0") == 0 ? 0 : 1;
+    const char *eh = getenv("HUNMIN_FCITX_HANGUL_LAYOUT");
+    if (eh && *eh) snap.env_hangul_layout = eh;
+    (void)reason_state;
+    return snap;
 }
 
 /* fcitx5's side of HINT-engine-role: translate its capability bits into the common value.
@@ -237,9 +319,26 @@ public:
         const std::string hangul = layout_.empty() ? *cfg.hangulLayout : layout_;
         hunmin_candidate_frontend_set_hangul_layout(cand_, hangul.c_str());
         hunmin_candidate_frontend_set_latin_layout(cand_, cfg.latinLayout->c_str());
-        if (!hunmin_candidate_frontend_set_select_keys(cand_, cfg.CandidateSelectKeys->c_str()))
+        hunmin_candidate_options opts;
+        hunmin_candidate_options_defaults(&opts);
+        opts.enabled = *cfg.CandidateEnabled ? 1 : 0;
+        opts.shown_max = static_cast<int>(*cfg.CandidateMax);
+        opts.has_list_max = *cfg.CandidateListMax > 0 ? 1 : 0;
+        opts.list_max = static_cast<int>(*cfg.CandidateListMax);
+        opts.show_exact = *cfg.CandidateShowExact ? 1 : 0;
+        opts.min_margin_milli = static_cast<int>(*cfg.CandidateMinMarginMilli);
+        opts.guard_dist0 = *cfg.CandidateGuardDist0 ? 1 : 0;
+        opts.guard_suppress_valid = *cfg.CandidateGuardSuppressValid ? 1 : 0;
+        opts.edit_radius = *cfg.CandidateEditRadius ? 1 : 0;
+        opts.surface = 0;
+#ifdef HUNMIN_SUGGESTION_RECORD
+        opts.suggestion_record = *cfg.SuggestionRecord ? 1 : 0;
+#else
+        opts.suggestion_record = 0;
+#endif
+        opts.select_keys = cfg.CandidateSelectKeys->c_str();
+        if (!hunmin_candidate_frontend_apply_options(cand_, &opts, cfg.latinLayout->c_str()))
             FCITX_WARN() << "hunmin: invalid CandidateSelectKeys, using default";
-        hunmin_candidate_frontend_apply_config(cand_, *cfg.CandidateEnabled ? 1 : 0, static_cast<int>(*cfg.CandidateMax), static_cast<int>(*cfg.CandidateMinMarginMilli), *cfg.SuggestionRecord ? 1 : 0, preedit_ ? cfg.latinLayout->c_str() : nullptr);
     }
     /* Shared glue applies a choose-origin local judgement only after delivery
      * and FE25 kept settlement; this adapter performs the existing mode-switch
@@ -380,14 +479,16 @@ public:
             sym = static_cast<KeySym>(sym + 'a' - 'A');
         }
 
-        /* F9 opens the Hanja window for the current preedit (P3): presentation,
-         * so it stays here. Consumption is conditional on candidates, not on
-         * what the engine thought -- an open window closes, a preedit with
-         * candidates opens one, and anything else returns unconsumed so F9
-         * reaches the client. */
-        if (sym == FcitxKey_F9) {
-            const bool f9Open = conversionActive() || candidateActive();
-            HUNMIN_FCITX_TRACE_RAW(static_cast<uint32_t>(sym), f9Open ? 1 : 0, preedit_);
+        /* The configured Hanja/candidate key (2026-10-31 ruling; default
+         * Hangul_Hanja, F9 only a test scaffold) opens the Hanja window for the
+         * current preedit (P3): presentation stays here. Consumption is
+         * conditional on candidates, not on what the engine thought -- an open
+         * window closes, a preedit with candidates opens one, and anything
+         * else returns unconsumed so the key reaches the client. */
+        const KeySym hanjaSym = parseHanjaKeySym(engine_->config().HanjaKey->c_str());
+        if (hanjaSym != 0 && sym == hanjaSym) {
+            const bool hanjaOpen = conversionActive() || candidateActive();
+            HUNMIN_FCITX_TRACE_RAW(static_cast<uint32_t>(sym), hanjaOpen ? 1 : 0, preedit_);
             if (hunmin_candidate_frontend_toggle_hanja(cand_)) keyEvent.filterAndAccept();
             return;
         }
@@ -974,13 +1075,33 @@ void HunminAdapter::activate(const InputMethodEntry &entry, InputContextEvent &e
 bool HunminAdapter::warmCandidates(const std::string &layout) {
     if (!ctx_ || !*config_.CandidateEnabled) return false;
     const std::string &target = layout.empty() ? *config_.hangulLayout : layout;
-    const int maxRows = std::max(1, std::min(8, static_cast<int>(*config_.CandidateMax)));
-    const int margin = std::max(0, static_cast<int>(*config_.CandidateMinMarginMilli));
-    return hunmin_candidate_warm_probe(ctx_, target.c_str(), config_.latinLayout->c_str(), maxRows, margin) != 0;
+    hunmin_candidate_options opts;
+    hunmin_candidate_options_defaults(&opts);
+    opts.enabled = *config_.CandidateEnabled ? 1 : 0;
+    opts.shown_max = static_cast<int>(*config_.CandidateMax);
+    opts.has_list_max = *config_.CandidateListMax > 0 ? 1 : 0;
+    opts.list_max = static_cast<int>(*config_.CandidateListMax);
+    opts.show_exact = *config_.CandidateShowExact ? 1 : 0;
+    opts.min_margin_milli = static_cast<int>(*config_.CandidateMinMarginMilli);
+    opts.guard_dist0 = *config_.CandidateGuardDist0 ? 1 : 0;
+    opts.guard_suppress_valid = *config_.CandidateGuardSuppressValid ? 1 : 0;
+    opts.edit_radius = *config_.CandidateEditRadius ? 1 : 0;
+    opts.surface = 0;
+    opts.select_keys = config_.CandidateSelectKeys->c_str();
+    return hunmin_candidate_warm_probe_options(ctx_, target.c_str(),
+                                               config_.latinLayout->c_str(), &opts) != 0;
 }
 void HunminAdapter::applyCandidateSettings() {
-    if (*config_.SuggestionReset) { (void)hunmin_candidate_process_reset(); config_.SuggestionReset.setValue(false); safeSaveAsIni(config_, "conf/hunmin.conf"); }
+    if (*config_.SuggestionReset) {
+        (void)hunmin_candidate_process_reset();
+        config_.SuggestionReset.setValue(false);
+        safeSaveAsIni(config_, "conf/hunmin.conf");
+    }
+#ifdef HUNMIN_SUGGESTION_RECORD
     (void)hunmin_candidate_process_set_opt_in(*config_.SuggestionRecord ? 1 : 0);
+#else
+    (void)hunmin_candidate_process_set_opt_in(0);
+#endif
     instance_->inputContextManager().foreach ([this](InputContext *ic) { if (auto *s = state(ic)) s->applyCandidateConfig(); return true; });
     HUNMIN_FCITX_SUGGESTION_TIMER_SYNC(instance_, hunmin_suggestion_frontend_enabled() && !hunmin_suggestion_frontend_is_secure());
     (void)warmCandidates("");
@@ -1075,9 +1196,182 @@ void HunminAdapter::refreshLayoutList() {
     config_.latinLayout.annotation().setLayouts(std::move(latinLayouts));
 }
 
+/* #498/FE26: one pre-write guard/clamp shared by reloadConfig() and setConfig().
+ * Every option goes through frontends/common/config's evaluator; aliases keep
+ * the configtool-visible row aligned with the owner's read-back. */
+static void guardFcitxConfig(hunmin_ctx *ctx, HunminConfig &cfg,
+                             const std::string &active_layout) {
+    /* One-shot restore-defaults action row. */
+    if (*cfg.ResetDefaults) {
+        cfg.hangulLayout.setValue(std::string("sin3-p2"));
+        cfg.latinLayout.setValue(std::string("us-qwerty"));
+        cfg.HanjaKey.setValue(std::string("Hangul_Hanja"));
+        cfg.commitBehavior.setValue(std::string("word"));
+        cfg.autoswitch.setValue(false);
+        cfg.autoSwitchMod.setValue(std::string(""));
+        cfg.voiceMod.setValue(std::string(""));
+        cfg.CandidateEnabled.setValue(true);
+        cfg.CandidateMax.setValue(2);
+        cfg.CandidateListMax.setValue(0);
+        cfg.CandidateShowExact.setValue(false);
+        cfg.CandidateMinMarginMilli.setValue(0);
+        cfg.CandidateGuardDist0.setValue(true);
+        cfg.CandidateGuardSuppressValid.setValue(false);
+        cfg.CandidateEditRadius.setValue(true);
+        cfg.CandidateSelectKeys.setValue(std::string("F1,F2,,,,,,"));
+        cfg.SuggestionRecord.setValue(false);
+        cfg.SuggestionReset.setValue(false);
+        cfg.ResetDefaults.setValue(false);
+    }
+#ifndef HUNMIN_SUGGESTION_RECORD
+    cfg.SuggestionRecord.setValue(false);
+    cfg.SuggestionReset.setValue(false);
+#endif
+    const char *ah = active_layout.empty() ? cfg.hangulLayout->c_str()
+                                           : active_layout.c_str();
+    hunmin_cfg_snapshot snap = configSnapshot(ctx, cfg, ah, cfg.latinLayout->c_str(), nullptr);
+
+    /* Static domain clamps first, then dependency evaluation/read-back. */
+    if (static_cast<int>(*cfg.CandidateMax) < 1 || static_cast<int>(*cfg.CandidateMax) > 8) {
+        int v = hunmin_config_clamp_shown_max(static_cast<int>(*cfg.CandidateMax));
+        cfg.CandidateMax.setValue(v);
+    }
+    if (static_cast<int>(*cfg.CandidateListMax) != 0) {
+        int v = static_cast<int>(*cfg.CandidateListMax);
+        if (v < 1) v = 0;
+        if (v > 16) v = 16;
+        if (v != static_cast<int>(*cfg.CandidateListMax)) cfg.CandidateListMax.setValue(v);
+    }
+    if (static_cast<int>(*cfg.CandidateMinMarginMilli) < 0)
+        cfg.CandidateMinMarginMilli.setValue(0);
+
+    hunmin_cfg_result r;
+    auto evalString = [&](int id, const std::string &value, const char *fallback) {
+        if (!hunmin_config_evaluate(id, &snap, 0, value.c_str(), &r) || !r.store_writable) {
+            if (r.effective_str[0]) return std::string(r.effective_str);
+            if (fallback) return std::string(fallback);
+            return std::string();
+        }
+        return value;
+    };
+    auto evalInt = [&](int id, int64_t value, int64_t fallback) -> int64_t {
+        if (!hunmin_config_evaluate(id, &snap, value, "", &r) || !r.store_writable)
+            return fallback;
+        return value;
+    };
+
+    std::string h = evalString(HUNMIN_CFG_OPT_HANGUL_LAYOUT, cfg.hangulLayout->c_str(),
+                               snap.resolved_hangul && *snap.resolved_hangul
+                                   ? snap.resolved_hangul : "sin3-p2");
+    if (h != std::string(*cfg.hangulLayout)) cfg.hangulLayout.setValue(h);
+    std::string l = evalString(HUNMIN_CFG_OPT_LATIN_LAYOUT, cfg.latinLayout->c_str(),
+                               snap.resolved_latin && *snap.resolved_latin
+                                   ? snap.resolved_latin : "us-qwerty");
+    if (l != std::string(*cfg.latinLayout)) cfg.latinLayout.setValue(l);
+    std::string commit = evalString(HUNMIN_CFG_OPT_COMMIT_UNIT, cfg.commitBehavior->c_str(), "word");
+    if (commit != std::string(*cfg.commitBehavior)) cfg.commitBehavior.setValue(commit);
+    snap.commit_syllable = commit == "syllable" ? 1 : 0;
+
+    if (!hunmin_config_evaluate(HUNMIN_CFG_OPT_HANJA_KEY, &snap, 0, cfg.HanjaKey->c_str(), &r) ||
+        !r.store_writable) {
+        cfg.HanjaKey.setValue(std::string("Hangul_Hanja"));
+    } else if (!validateHanjaKey(cfg.HanjaKey->c_str())) {
+        cfg.HanjaKey.setValue(std::string("Hangul_Hanja"));
+    }
+
+    const int asWant = *cfg.autoswitch ? 1 : 0;
+    if (!hunmin_config_evaluate(HUNMIN_CFG_OPT_AUTOSWITCH, &snap, asWant, "", &r) ||
+        !r.store_writable || r.status == HUNMIN_CFG_STATUS_MASKED ||
+        r.status == HUNMIN_CFG_STATUS_UNAVAILABLE) {
+        if (r.effective_int != asWant || r.status == HUNMIN_CFG_STATUS_UNAVAILABLE) {
+            const bool eff = r.status == HUNMIN_CFG_STATUS_UNAVAILABLE ? false : r.effective_int != 0;
+            if (*cfg.autoswitch != eff) cfg.autoswitch.setValue(eff);
+        }
+    }
+    std::string am = evalString(HUNMIN_CFG_OPT_SPECIAL_AUTOSWITCH_MOD, cfg.autoSwitchMod->c_str(), "");
+    if (am != std::string(*cfg.autoSwitchMod)) cfg.autoSwitchMod.setValue(am);
+    std::string vm = evalString(HUNMIN_CFG_OPT_SPECIAL_VOICE_MOD, cfg.voiceMod->c_str(), "");
+    if (vm != std::string(*cfg.voiceMod)) cfg.voiceMod.setValue(vm);
+    cfg.voiceMod.annotation().setUnavailableReason(
+        "fcitx5에는 음성 기록기가 없어 사용할 수 없음을 알림");
+    const bool asUnavailable = snap.commit_syllable ||
+        snap.autoswitch_data_status != HUNMIN_AUTOSWITCH_DATA_READY;
+    cfg.autoSwitchMod.annotation().setUnavailableReason(
+        asUnavailable ? (snap.commit_syllable
+            ? "음절 커밋 단위에서는 자동 전환 수정자를 사용할 수 없음"
+            : "자동 전환 데이터가 없어 사용할 수 없음")
+                      : "");
+    cfg.autoswitch.annotation().setCommitSyllable(snap.commit_syllable != 0);
+
+    /* Candidate rows: unavailable when candidate data is absent, otherwise
+     * domain-checked through the same evaluator. The legacy CandidateMax row
+     * is the shown cap; CandidateListMax is the separate 1..16 engine cap. */
+    const bool candOk = snap.candidate_data_status == HUNMIN_CANDIDATE_DATA_READY;
+    if (!candOk) {
+        if (*cfg.CandidateMax != 2) cfg.CandidateMax.setValue(2);
+        if (*cfg.CandidateListMax != 0) cfg.CandidateListMax.setValue(0);
+        if (*cfg.CandidateShowExact) cfg.CandidateShowExact.setValue(false);
+        if (*cfg.CandidateMinMarginMilli != 0) cfg.CandidateMinMarginMilli.setValue(0);
+        if (!*cfg.CandidateGuardDist0) cfg.CandidateGuardDist0.setValue(true);
+        if (*cfg.CandidateGuardSuppressValid) cfg.CandidateGuardSuppressValid.setValue(false);
+        if (!*cfg.CandidateEditRadius) cfg.CandidateEditRadius.setValue(true);
+        cfg.CandidateSelectKeys.setValue(std::string("F1,F2,,,,,,"));
+        cfg.CandidateSelectKeys.annotation().setReason(
+            "후보 데이터가 없어 후보 설정을 사용할 수 없음");
+    } else {
+        const int shown = evalInt(HUNMIN_CFG_OPT_CANDIDATE_SHOWN_MAX,
+                                  static_cast<int>(*cfg.CandidateMax), 2);
+        if (shown != static_cast<int>(*cfg.CandidateMax)) cfg.CandidateMax.setValue(static_cast<int>(shown));
+        const int hasList = *cfg.CandidateListMax > 0 ? 1 : 0;
+        int listMax = static_cast<int>(*cfg.CandidateListMax);
+        if (hasList) {
+            if (!hunmin_config_evaluate(HUNMIN_CFG_OPT_CANDIDATE_MAX, &snap, listMax, "", &r) ||
+                !r.store_writable)
+                listMax = 0;
+        }
+        if (listMax != static_cast<int>(*cfg.CandidateListMax)) cfg.CandidateListMax.setValue(listMax);
+        const int exact = evalInt(HUNMIN_CFG_OPT_CANDIDATE_SHOW_EXACT,
+                                  *cfg.CandidateShowExact ? 1 : 0, 0);
+        if ((exact != 0) != *cfg.CandidateShowExact) cfg.CandidateShowExact.setValue(exact != 0);
+        const int margin = evalInt(HUNMIN_CFG_OPT_CANDIDATE_MIN_MARGIN_MILLI,
+                                   static_cast<int>(*cfg.CandidateMinMarginMilli), 0);
+        if (margin != static_cast<int>(*cfg.CandidateMinMarginMilli))
+            cfg.CandidateMinMarginMilli.setValue(static_cast<int>(margin));
+        const int d0 = evalInt(HUNMIN_CFG_OPT_CANDIDATE_GUARD_DIST0,
+                               *cfg.CandidateGuardDist0 ? 1 : 0, 1);
+        if ((d0 != 0) != *cfg.CandidateGuardDist0) cfg.CandidateGuardDist0.setValue(d0 != 0);
+        const int sup = evalInt(HUNMIN_CFG_OPT_CANDIDATE_GUARD_SUPPRESS_VALID,
+                                *cfg.CandidateGuardSuppressValid ? 1 : 0, 0);
+        if ((sup != 0) != *cfg.CandidateGuardSuppressValid)
+            cfg.CandidateGuardSuppressValid.setValue(sup != 0);
+        const int rad = evalInt(HUNMIN_CFG_OPT_CANDIDATE_EDIT_RADIUS,
+                                *cfg.CandidateEditRadius ? 1 : 0, 1);
+        if ((rad != 0) != *cfg.CandidateEditRadius) cfg.CandidateEditRadius.setValue(rad != 0);
+        std::string sk = evalString(HUNMIN_CFG_OPT_CANDIDATE_SELECT_KEYS,
+                                    cfg.CandidateSelectKeys->c_str(),
+                                    HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT);
+        if (sk != std::string(*cfg.CandidateSelectKeys)) cfg.CandidateSelectKeys.setValue(sk);
+        cfg.CandidateSelectKeys.annotation().setReason("");
+    }
+    /* Suggestion record rows: unavailable in default build and when candidate
+     * feature data is unavailable; env masking leaves the stored preference. */
+    if (!hunmin_config_evaluate(HUNMIN_CFG_OPT_SUGGESTION_RECORD_ENABLED, &snap,
+                                *cfg.SuggestionRecord ? 1 : 0, "", &r) ||
+        !r.store_writable) {
+        if (*cfg.SuggestionRecord) cfg.SuggestionRecord.setValue(false);
+    }
+    if (!hunmin_config_evaluate(HUNMIN_CFG_OPT_SUGGESTION_RECORD_RESET, &snap,
+                                0, "", &r) || r.status == HUNMIN_CFG_STATUS_UNAVAILABLE ||
+        r.status == HUNMIN_CFG_STATUS_UNKNOWN_HOST ||
+        r.status == HUNMIN_CFG_STATUS_INVALID || r.status == HUNMIN_CFG_STATUS_REFUSED) {
+        if (*cfg.SuggestionReset) cfg.SuggestionReset.setValue(false);
+    }
+}
+
 void HunminAdapter::reloadConfig() {
     refreshLayoutList();
     readAsIni(config_, "conf/hunmin.conf");
+    guardFcitxConfig(ctx_, config_, "");
     /* A stored preference can outlive the data package that enables it. The
      * engine's gate is what decides whether it can be held, so the row's two
      * answers are read first and then the value is pushed and reconciled
@@ -1143,6 +1437,7 @@ void HunminAdapter::refreshAutoswitchRow() {
 
 void HunminAdapter::setConfig(const fcitx::RawConfig &rawConfig) {
     config_.load(rawConfig, true);
+    guardFcitxConfig(ctx_, config_, "");
     /* The dialog's tick reaches the engine here and what comes back is what is
      * stored: fcitx5's config surface is the persistence, the engine's option is
      * the one value both surfaces read (ReqMode13's "no second copy"). */
