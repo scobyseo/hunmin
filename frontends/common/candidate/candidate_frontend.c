@@ -17,7 +17,11 @@
 #ifdef HUNMIN_SUGGESTION_RECORD
 #include "suggestion.h"
 #include "suggestion_hook.h"
+#include "suggestion_model.h"
 #include "../session/hunmin_session.h"
+#if defined(HUNMIN_SUGGESTION_ENGINE_SINK)
+#include "hunmin_suggestion_ingest.h"
+#endif
 #endif
 
 #define CANDIDATE_FE24_MAX 8
@@ -50,6 +54,12 @@ struct hunmin_candidate_frontend {
     int pending_language; /* choose-origin local judgement, -1 when none */
     int user_dict_loaded;
     candidate_round round;
+#if defined(HUNMIN_SUGGESTION_RECORD) && defined(HUNMIN_SUGGESTION_ENGINE_SINK)
+    char engine_model[49];
+    hunmin_buffered_preedit *attached_layer;
+    int engine_synced;
+    int layouts_prepared;
+#endif
     struct hunmin_candidate_frontend *next;
 };
 
@@ -58,6 +68,85 @@ static hunmin_candidate_frontend *g_frontends;
 static int finite_double(double x) {
     return x == x && x <= 1e308 && x >= -1e308;
 }
+
+#if defined(HUNMIN_SUGGESTION_RECORD) && defined(HUNMIN_SUGGESTION_ENGINE_SINK)
+static void detach_attached_layer(hunmin_candidate_frontend *cf,
+                                  hunmin_suggestion_ingest_state *handle) {
+    if (!cf) return;
+    if (handle && cf->attached_layer)
+        hunmin_suggestion_ingest_detach_layer(handle, cf->attached_layer);
+    cf->attached_layer = NULL;
+}
+
+static void prepare_suggestion_layouts(hunmin_candidate_frontend *cf,
+                                       hunmin_suggestion_ingest_state *handle) {
+    if (!cf || !handle || cf->layouts_prepared) return;
+    int ok = 1;
+    const char *active = cf->layer ? hunmin_buffered_preedit_layout_id(cf->layer)
+                                   : NULL;
+    if (active && *active)
+        ok &= (hunmin_suggestion_ingest_prepare_layout(handle, active) == 0);
+    if (cf->hangul_layout && *cf->hangul_layout &&
+        (!active || strcmp(active, cf->hangul_layout) != 0))
+        ok &= (hunmin_suggestion_ingest_prepare_layout(handle, cf->hangul_layout) == 0);
+    if (cf->latin_layout && *cf->latin_layout &&
+        (!active || strcmp(active, cf->latin_layout) != 0) &&
+        (!cf->hangul_layout || strcmp(cf->latin_layout, cf->hangul_layout) != 0))
+        ok &= (hunmin_suggestion_ingest_prepare_layout(handle, cf->latin_layout) == 0);
+    cf->layouts_prepared = ok;
+}
+
+/* Bind/sync the shared FE25 engine sink off the key path, prepare the active
+ * layouts and attach this context's layer once a handle exists. While OFF the
+ * hook records only the desired base model (no files/handle/provider); while
+ * keyless sync returns 0 and attach registers a pending detach hook. */
+static void sync_suggestion_engine(hunmin_candidate_frontend *cf) {
+    if (!cf || !cf->layer) return;
+    char base[49];
+    if (!hunmin_suggestion_base_model_version(
+            hunmin_buffered_preedit_candidate_model_version(cf->layer), base))
+        return;
+    hunmin_suggestion_ingest_state *h = hunmin_suggestion_frontend_ingest_handle();
+    if (!cf->engine_model[0] || strcmp(cf->engine_model, base) != 0) {
+        detach_attached_layer(cf, h);
+        cf->engine_synced = 0;
+        cf->layouts_prepared = 0;
+        snprintf(cf->engine_model, sizeof cf->engine_model, "%s", base);
+        (void)hunmin_suggestion_frontend_bind_engine_sink(base);
+    } else if (!h) {
+        /* The hook dropped the context on disable/reset/shutdown; re-apply the
+         * recorded desired binding so sync/attach can rebuild it. */
+        cf->engine_synced = 0;
+        cf->layouts_prepared = 0;
+        detach_attached_layer(cf, h);
+        (void)hunmin_suggestion_frontend_bind_engine_sink(base);
+    }
+    if (!cf->engine_synced) {
+        if (hunmin_suggestion_frontend_sync_engine_sink() == 1)
+            cf->engine_synced = 1;
+    }
+    h = hunmin_suggestion_frontend_ingest_handle();
+    if (!h) {
+        cf->attached_layer = NULL;
+        return;
+    }
+    prepare_suggestion_layouts(cf, h);
+    if (cf->attached_layer != cf->layer) {
+        if (cf->attached_layer)
+            hunmin_suggestion_ingest_detach_layer(h, cf->attached_layer);
+        (void)hunmin_suggestion_ingest_attach_layer(h, cf->layer);
+        cf->attached_layer = cf->layer;
+    }
+}
+
+static void trigger_ingest(hunmin_candidate_frontend *cf) {
+    (void)cf;
+    (void)hunmin_suggestion_frontend_ingest();
+}
+#else
+static void sync_suggestion_engine(hunmin_candidate_frontend *cf) { (void)cf; }
+static void trigger_ingest(hunmin_candidate_frontend *cf) { (void)cf; }
+#endif
 
 #ifdef HUNMIN_SUGGESTION_RECORD
 static uint64_t g_round_sid;
@@ -126,11 +215,11 @@ static int shown_confidence_pct(const hunmin_buffered_preedit *l, int ei,
 
 static int build_suggestion_inputs(hunmin_candidate_frontend *cf, int n,
                               hunmin_suggestion_input_v2 in2[CANDIDATE_FE24_MAX],
+                              const char *mv,
                               uint64_t sid, uint64_t wall_ms, uint64_t suggestion_us,
                               uint64_t lat_us) {
     hunmin_buffered_preedit *l = cf->layer;
     if (!l || n < 1 || n > CANDIDATE_FE24_MAX) return 0;
-    const char *mv = hunmin_buffered_preedit_candidate_model_version(l);
     int mode_lang = hunmin_buffered_preedit_language(l);
     const char *mode = mode_lang == HUNMIN_LANGUAGE_LATIN ? "latin" : "hangul";
     const char *lay = (cf->hangul_layout && *cf->hangul_layout)
@@ -278,10 +367,24 @@ static void record_suggestion(hunmin_candidate_frontend *cf, int n, uint64_t lat
     uint64_t suggestion_us = now_us();
     uint64_t wall_ms = hunmin_session_wall_ms();
     uint64_t sid = next_sid();
-    /* Validate every row before any write: a malformed round is fail-closed
+    /* Base model version (never the provider-suffixed presentation string):
+     * validate every row before any write; a malformed round is fail-closed
      * (settle the old round, write nothing for the new one). */
+    char base_mv[49];
+    if (!hunmin_suggestion_base_model_version(
+            hunmin_buffered_preedit_candidate_model_version(cf->layer), base_mv)) {
+        if (cf->round.open) {
+            const char *observed =
+                hunmin_buffered_preedit_candidate_typed_word(cf->layer);
+            (void)hunmin_suggestion_session_round_boundary_at_v2(sess, observed,
+                                                                 suggestion_us);
+            round_clear(cf);
+        }
+        return;
+    }
     hunmin_suggestion_input_v2 in[CANDIDATE_FE24_MAX];
-    if (!build_suggestion_inputs(cf, n, in, sid, wall_ms, suggestion_us, lat_us)) {
+    if (!build_suggestion_inputs(cf, n, in, base_mv, sid, wall_ms, suggestion_us,
+                                 lat_us)) {
         if (cf->round.open) {
             const char *observed = hunmin_buffered_preedit_candidate_typed_word(cf->layer);
             (void)hunmin_suggestion_session_round_boundary_at_v2(sess, observed, suggestion_us);
@@ -314,6 +417,9 @@ static void record_suggestion(hunmin_candidate_frontend *cf, int n, uint64_t lat
         cf->round.sid = sid;
         cf->round.suggestion_us = suggestion_us;
         cf->round.wall_ms = wall_ms;
+        /* First non-secure write creates the key: sync the engine sink and
+         * install the provider on any pending attached layer. */
+        sync_suggestion_engine(cf);
         return;
     }
     /* Partial/locked writes are fail-closed: settle every written member
@@ -468,6 +574,9 @@ hunmin_candidate_frontend *hunmin_candidate_frontend_new(const char *frontend_id
 
 void hunmin_candidate_frontend_free(hunmin_candidate_frontend *cf) {
     if (!cf) return;
+#if defined(HUNMIN_SUGGESTION_RECORD) && defined(HUNMIN_SUGGESTION_ENGINE_SINK)
+    detach_attached_layer(cf, hunmin_suggestion_frontend_ingest_handle());
+#endif
     hunmin_candidate_frontend **pp = &g_frontends;
     while (*pp) {
         if (*pp == cf) {
@@ -486,6 +595,15 @@ void hunmin_candidate_frontend_free(hunmin_candidate_frontend *cf) {
 void hunmin_candidate_frontend_bind_layer(hunmin_candidate_frontend *cf,
                                           hunmin_buffered_preedit *layer) {
     if (!cf) return;
+#if defined(HUNMIN_SUGGESTION_RECORD) && defined(HUNMIN_SUGGESTION_ENGINE_SINK)
+    if (cf->attached_layer && cf->layer != layer) {
+        hunmin_suggestion_ingest_state *h =
+            hunmin_suggestion_frontend_ingest_handle();
+        detach_attached_layer(cf, h);
+        cf->engine_synced = 0;
+        cf->layouts_prepared = 0;
+    }
+#endif
     cf->layer = layer;
     cf->suspended = 0;
     cf->pending_language = -1;
@@ -494,6 +612,7 @@ void hunmin_candidate_frontend_bind_layer(hunmin_candidate_frontend *cf,
         apply_options(cf);
         (void)hunmin_candidate_frontend_load_user_words(layer);
         cf->user_dict_loaded = 1;
+        sync_suggestion_engine(cf);
     }
 }
 
@@ -511,6 +630,10 @@ void hunmin_candidate_frontend_set_latin_layout(hunmin_candidate_frontend *cf,
         cf->latin_layout = (char *)malloc(n);
         if (cf->latin_layout) memcpy(cf->latin_layout, latin_layout, n);
     }
+#if defined(HUNMIN_SUGGESTION_RECORD) && defined(HUNMIN_SUGGESTION_ENGINE_SINK)
+    cf->layouts_prepared = 0;
+    if (cf->layer) sync_suggestion_engine(cf);
+#endif
 }
 
 void hunmin_candidate_frontend_set_hangul_layout(hunmin_candidate_frontend *cf,
@@ -523,6 +646,10 @@ void hunmin_candidate_frontend_set_hangul_layout(hunmin_candidate_frontend *cf,
         cf->hangul_layout = (char *)malloc(n);
         if (cf->hangul_layout) memcpy(cf->hangul_layout, hangul_layout, n);
     }
+#if defined(HUNMIN_SUGGESTION_RECORD) && defined(HUNMIN_SUGGESTION_ENGINE_SINK)
+    cf->layouts_prepared = 0;
+    if (cf->layer) sync_suggestion_engine(cf);
+#endif
 }
 
 void hunmin_candidate_frontend_configure(hunmin_candidate_frontend *cf, int enabled,
@@ -675,7 +802,9 @@ int hunmin_candidate_frontend_prepare(hunmin_candidate_frontend *cf) {
         (void)hunmin_candidate_frontend_load_user_words(cf->layer);
         cf->user_dict_loaded = 1;
     }
-    return hunmin_buffered_preedit_candidate_prepare(cf->layer);
+    int ok = hunmin_buffered_preedit_candidate_prepare(cf->layer);
+    if (ok > 0) sync_suggestion_engine(cf);
+    return ok;
 }
 
 int hunmin_candidate_frontend_refresh(hunmin_candidate_frontend *cf) {
@@ -851,6 +980,7 @@ void hunmin_candidate_frontend_layer_rebuild(hunmin_candidate_frontend *cf) {
         record_round_boundary(cf, observed);
     }
     view_clear_notify(cf);
+    trigger_ingest(cf);
 }
 
 void hunmin_candidate_frontend_after_feed(hunmin_candidate_frontend *cf,
@@ -868,6 +998,7 @@ void hunmin_candidate_frontend_after_feed(hunmin_candidate_frontend *cf,
     } else if (cf->round.open) {
         record_round_boundary(cf, observed_final_word);
     }
+    if (word_ended || mode_changed) trigger_ingest(cf);
     if (word_ended || !observed_final_word || !*observed_final_word) {
         if (cf->view.owner == HUNMIN_CANDIDATE_OWNER_FE24) view_clear_notify(cf);
         return;
@@ -881,6 +1012,7 @@ void hunmin_candidate_frontend_dismiss(hunmin_candidate_frontend *cf,
     discard_pending_language(cf);
     if (cf->round.open) record_round_boundary(cf, observed_word);
     view_clear_notify(cf);
+    trigger_ingest(cf);
 }
 
 void hunmin_candidate_frontend_boundary(hunmin_candidate_frontend *cf,
@@ -893,6 +1025,7 @@ void hunmin_candidate_frontend_language_switched(hunmin_candidate_frontend *cf) 
     discard_pending_language(cf);
     record_settle_all(cf, HUNMIN_SUGGESTION_OUTCOME_MODE_SWITCHED);
     view_clear_notify(cf);
+    trigger_ingest(cf);
 }
 
 void hunmin_candidate_frontend_focus_clear(hunmin_candidate_frontend *cf,
@@ -904,6 +1037,7 @@ void hunmin_candidate_frontend_focus_clear(hunmin_candidate_frontend *cf,
     if (cf->layer) hunmin_buffered_preedit_candidate_context_clear(cf->layer);
     cf->suspended = 0;
     if (cf->layer) hunmin_buffered_preedit_candidate_suspend(cf->layer, 0);
+    trigger_ingest(cf);
 }
 
 static int select_fe24_engine(hunmin_candidate_frontend *cf, int engine_idx,
@@ -941,6 +1075,7 @@ static int select_fe24_engine(hunmin_candidate_frontend *cf, int engine_idx,
     uint64_t event_us = 0;
 #endif
     record_select(cf, shown_rank, event_us);
+    trigger_ingest(cf);
     view_clear_notify(cf);
     int pending = cf->pending_language;
     cf->pending_language = -1;
@@ -1150,6 +1285,29 @@ int hunmin_candidate_frontend_toggle_hanja(hunmin_candidate_frontend *cf) {
     return fe24_open ? 1 : 0;
 }
 
+/* One non-secure enabled Hangul text key for the FE25 key-recency queue. No
+ * key/file I/O: lookup only, using the digest prepared at bind/layout change. */
+void hunmin_candidate_frontend_live_key(hunmin_candidate_frontend *cf,
+                                        uint32_t key_base) {
+#if defined(HUNMIN_SUGGESTION_RECORD) && defined(HUNMIN_SUGGESTION_ENGINE_SINK)
+    if (!cf || !cf->layer || !key_base) return;
+    if (!hunmin_suggestion_frontend_enabled() ||
+        hunmin_suggestion_frontend_is_secure())
+        return;
+    if (hunmin_buffered_preedit_language(cf->layer) != HUNMIN_LANGUAGE_HANGUL)
+        return;
+    hunmin_suggestion_ingest_state *h = hunmin_suggestion_frontend_ingest_handle();
+    if (!h) return;
+    const char *layout = hunmin_buffered_preedit_layout_id(cf->layer);
+    if (!layout || !*layout) return;
+    (void)hunmin_suggestion_ingest_live_key(h, layout,
+                                            (uint16_t)(key_base & 0x7fu));
+#else
+    (void)cf;
+    (void)key_base;
+#endif
+}
+
 int hunmin_candidate_process_set_opt_in(int stored_opt_in) {
 #ifdef HUNMIN_SUGGESTION_RECORD
     int new_eff = hunmin_suggestion_frontend_effective(stored_opt_in);
@@ -1170,8 +1328,17 @@ int hunmin_candidate_process_set_opt_in(int stored_opt_in) {
                 hunmin_buffered_preedit_candidate_context_clear(cf->layer);
         }
     }
-    hunmin_suggestion_frontend_set_opt_in(stored_opt_in);
-    return hunmin_suggestion_frontend_enabled();
+    int eff = hunmin_suggestion_frontend_set_opt_in(stored_opt_in);
+#if defined(HUNMIN_SUGGESTION_ENGINE_SINK)
+    for (hunmin_candidate_frontend *cf = g_frontends; cf; cf = cf->next) {
+        cf->attached_layer = NULL;
+        cf->engine_synced = 0;
+        cf->layouts_prepared = 0;
+        if (!eff) continue;
+        sync_suggestion_engine(cf);
+    }
+#endif
+    return eff;
 #else
     (void)stored_opt_in;
     return 0;
@@ -1184,6 +1351,11 @@ int hunmin_candidate_process_reset(void) {
         hunmin_candidate_frontend_reset_local(cf);
         if (cf->layer)
             hunmin_buffered_preedit_candidate_context_clear(cf->layer);
+#if defined(HUNMIN_SUGGESTION_RECORD) && defined(HUNMIN_SUGGESTION_ENGINE_SINK)
+        cf->attached_layer = NULL;
+        cf->engine_synced = 0;
+        cf->layouts_prepared = 0;
+#endif
     }
 #ifdef HUNMIN_SUGGESTION_RECORD
     return hunmin_suggestion_frontend_reset();
