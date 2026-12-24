@@ -1052,10 +1052,12 @@ in `docs/SPEC-FRONTEND.md` §FE25.
 
 **2026-12-25 amendment (issue #308, FE24 selection keys):** the FE24 candidate
 selection-key ruling applies to desktop hardware frontends (configurable keys,
-default F1/F2 for displayed ranks 0/1; no digit stealing; `candidate_digit_select`
-removed). Android on-screen candidate selection remains tap/gesture only, no
-selection-key option or setting is exposed, the Android layers keep all selection
-bindings unbound, and the physical-keyboard candidate surface and hardware
-selection keys remain out of scope per KP27. Digit keys and all other non-selection
-keys keep their normal keypad meaning in both layers and with every candidate
-state.
+default F1/F2 for displayed ranks 0/1; no default digit/Space stealing;
+`candidate_digit_select` removed; explicit digit/Space bindings allowed when
+configured on desktop hardware per maintainer ruling B, §2.7 of
+`docs/DESIGN-CANDIDATE-MODEL.md`). Android on-screen candidate selection remains
+tap/gesture only, no selection-key option or setting is exposed, the Android
+layers keep all selection bindings unbound, and the physical-keyboard candidate
+surface and hardware selection keys remain out of scope per KP27. Digit keys and
+all other non-selection keys keep their normal keypad meaning in both layers and
+with every candidate state on Android.

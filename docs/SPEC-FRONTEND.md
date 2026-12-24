@@ -368,26 +368,31 @@ engine code.
   > "candidate_digit_select 옵션은 의미가 없는 것 같아. 그냥 설정할 수 있게
   > 고치고, 기본값을 F1, F2 등으로 하자."
 
-  The `candidate_digit_select` option and its digit-stealing behaviour are removed:
-  no digit key is claimed for candidate selection by default or through a
-  digit-selection option, and digit keys keep their layout/literal/ReqMode6
-  behaviour in both layers whether the candidate window is open or closed,
-  unless the maintainer's pending ruling on explicit digit or Space bindings
-  changes that (the open decisions are recorded in
-  `docs/DESIGN-CANDIDATE-MODEL.md` §2.7). Candidate selection keys are
-  configurable through each frontend's user configuration surface (FE17 and the
-  shared dependency-aware configuration requirement of issue #498, on its
-  parallel design branch until merged; option shape and dependency integration in
-  `docs/DESIGN-CANDIDATE-MODEL.md` §2.7). The default selection key is **F1**
-  for displayed candidate rank 0 and **F2** for displayed candidate rank 1;
-  additional shown ranks have no default selection key and are key-selected only
-  when a key is configured for them. A selection key claims a key only while the
-  FE24 list is current, open, non-empty and unsuspended and the bound rank is
-  displayed; the engine classifies it (`HUNMIN_KEY_CANDIDATE_SELECT` via the
-  candidate selection-target path) after the language key, with Hanja
-  trigger/list keys, unchanged Hanja-list precedence, open-list navigation
-  keys, chords and host controls keeping precedence over candidate selection.
-  Tap/click selection remains. Selecting a candidate commits that candidate and
+  The `candidate_digit_select` option and its digit-stealing behaviour are
+  removed: no digit or Space key is claimed for candidate selection by default
+  or through a digit-selection option. Explicit user-configured candidate
+  selection bindings may include digit and Space keys and are validated and
+  captured as printable key bindings; while the FE24 list is current, open and
+  the bound displayed rank exists, an explicitly bound digit or Space selects
+  the bound candidate, and otherwise digit and Space keys keep their
+  layout/literal/boundary/ReqMode6 behaviour in both layers. Candidate selection
+  keys are configurable through each frontend's user configuration surface
+  (FE17 and the shared dependency-aware configuration requirement of issue #498,
+  on its parallel design branch until merged; option shape and dependency
+  integration in `docs/DESIGN-CANDIDATE-MODEL.md` §2.7). The default selection
+  key is **F1** for displayed candidate rank 0 and **F2** for displayed candidate
+  rank 1; additional shown ranks have no default selection key and are
+  key-selected only when a key is configured for them. A selection key claims a
+  key only while the FE24 list is current, open, non-empty and unsuspended and
+  the bound rank is displayed; the engine classifies it
+  (`HUNMIN_KEY_CANDIDATE_SELECT` via the candidate selection-target path) after
+  the language key, with Hanja trigger/list keys, unchanged Hanja-list
+  precedence, open-list navigation keys, chords and host controls keeping
+  precedence over candidate selection. Tap/click selection remains. Selecting a
+  candidate commits that candidate and applies ReqMode8's mode rule for the
+  candidate's language. Android on-screen candidate selection remains
+  tap/gesture only; the Android physical-keyboard candidate surface and hardware
+  selection keys remain out of scope per KP27.  Tap/click selection remains. Selecting a candidate commits that candidate and
   applies ReqMode8's mode rule for the candidate's language. Android on-screen
   candidate selection remains tap/gesture only; the Android physical-keyboard
   candidate surface and hardware selection keys remain out of scope per KP27.
@@ -543,8 +548,9 @@ may use the new dimensions, but reports remain counts-only.
 `candidate_digit_select` is removed from the current option vocabulary and schema:
 new runs and their reports record the effective candidate selection bindings in
 one `candidate_select_keys` option value (canonical displayed-rank binding list
-defined in `docs/DESIGN-CANDIDATE-MODEL.md` §2.7) and do not write
-`candidate_digit_select`. Existing suggestion records (v1 and v2 ring slots) are
+defined in `docs/DESIGN-CANDIDATE-MODEL.md` §2.7, including explicitly configured
+digit and Space key tokens when present; the default remains `F1,F2,,,,,,`) and
+do not write `candidate_digit_select`. Existing suggestion records (v1 and v2 ring slots) are
 unchanged, and the ring schema is not bumped. Older reports and run metadata that
 carry `candidate_digit_select` (and the legacy `candidate_select_key`) remain
 valid to current readers: the reader accepts the legacy option set as a distinct
