@@ -110,9 +110,11 @@ if(HUNMIN_SUGGESTION_RECORD)
       frontends/common/suggestion/suggestion_crypto.c
       frontends/common/candidate/candidate_view.c
       frontends/common/candidate/candidate_frontend.c
-      frontends/common/candidate/candidate_select_keys.c)
+      frontends/common/candidate/candidate_select_keys.c
+      frontends/common/config/hunmin_config.c)
   target_include_directories(suggestion-hook-test PRIVATE
-      ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/candidate)
+      ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/candidate
+      ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/config)
   target_link_libraries(suggestion-hook-test PRIVATE hunmin)
   if(UNIX)
     target_link_libraries(suggestion-hook-test PRIVATE m)
@@ -133,9 +135,11 @@ add_executable(candidate-frontend-test
     frontends/common/candidate/candidate_view.c
     frontends/common/candidate/candidate_frontend.c
     frontends/common/candidate/candidate_select_keys.c
+    frontends/common/config/hunmin_config.c
     third_party/cJSON/cJSON.c)
 target_include_directories(candidate-frontend-test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/candidate
+    ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/config
     ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/suggestion
     ${CMAKE_CURRENT_SOURCE_DIR}/frontends/common/session
     ${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/include

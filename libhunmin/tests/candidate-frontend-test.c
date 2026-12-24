@@ -1551,6 +1551,82 @@ int main(void) {
     }
     cleanup_state();
 
+    /* 16. #498/FE26 shared candidate option application: configure the full
+     * canonical set once, verify every engine option round-trips and survives
+     * prepare/refresh, and verify the absent candidate_max legacy fallback. */
+    {
+        hunmin_buffered_preedit *l = make_layer(ctx, HUNMIN_COMMIT_AT_BOUNDARY);
+        FakeHost fake;
+        hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 4, 250, 0);
+        hunmin_candidate_options opts;
+        hunmin_candidate_options_defaults(&opts);
+        opts.enabled = 1;
+        opts.shown_max = 4;
+        opts.has_list_max = 1;
+        opts.list_max = 12;
+        opts.show_exact = 1;
+        opts.min_margin_milli = 250;
+        opts.guard_dist0 = 0;
+        opts.guard_suppress_valid = 1;
+        opts.edit_radius = 0;
+        opts.surface = 0;
+        opts.select_keys = "U+0031,U+0020,,,,,,";
+        CHECK(hunmin_candidate_frontend_configure_options(cf, &opts) == 1,
+              "full canonical options accepted");
+        hunmin_candidate_frontend_set_hangul_layout(cf, "sin3-p2-basic");
+        (void)hunmin_candidate_frontend_prepare(cf);
+        int v = -1;
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_shown_max", &v) && v == 4,
+              "shown max round-trip: %d", v);
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_max", &v) && v == 12,
+              "explicit list max round-trip: %d", v);
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_show_exact", &v) && v == 1,
+              "show exact round-trip: %d", v);
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_min_margin_milli", &v) && v == 250,
+              "margin round-trip: %d", v);
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_guard_dist0", &v) && v == 0,
+              "guard dist0 round-trip: %d", v);
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_guard_suppress_valid", &v) && v == 1,
+              "guard suppress round-trip: %d", v);
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_edit_radius", &v) && v == 0,
+              "edit radius round-trip: %d", v);
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_select_key_0", &v) && v == '1',
+              "selection key slot0 round-trip: %d", v);
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_select_key_1", &v) && v == 0x20,
+              "selection key slot1 round-trip: %d", v);
+        CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare after options");
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_max", &v) && v == 12,
+              "list max survives prepare: %d", v);
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_show_exact", &v) && v == 1,
+              "show exact survives prepare: %d", v);
+        free_cf_layer(cf, l);
+    }
+    {
+        /* Absent candidate_max uses min(16, max(5, shown_max)): shown 8 -> 8. */
+        hunmin_buffered_preedit *l = make_layer(ctx, HUNMIN_COMMIT_AT_BOUNDARY);
+        FakeHost fake;
+        hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 2, 0, 0);
+        hunmin_candidate_options opts;
+        hunmin_candidate_options_defaults(&opts);
+        opts.enabled = 1;
+        opts.shown_max = 8;
+        opts.has_list_max = 0;
+        CHECK(hunmin_candidate_frontend_configure_options(cf, &opts) == 1, "absent list max accepted");
+        int v = -1;
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_max", &v) && v == 8,
+              "legacy fallback shown8 -> list max 8: %d", v);
+        opts.shown_max = 6;
+        CHECK(hunmin_candidate_frontend_configure_options(cf, &opts) == 1, "shown6 accepted");
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_max", &v) && v == 6,
+              "legacy fallback shown6 -> list max 6: %d", v);
+        opts.shown_max = 2;
+        CHECK(hunmin_candidate_frontend_configure_options(cf, &opts) == 1, "shown2 accepted");
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_max", &v) && v == 5,
+              "legacy fallback shown2 -> list max 5: %d", v);
+        free_cf_layer(cf, l);
+    }
+    cleanup_state();
+
     hunmin_ctx_free(ctx);
     if (fails) {
         fprintf(stderr, "candidate-frontend-test: %d failure(s)\n", fails);
