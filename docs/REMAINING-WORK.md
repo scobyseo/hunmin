@@ -178,10 +178,14 @@ Ordered so that each step leaves the repo in a state where the next is measurabl
   picture does not draw. **Landscape split built 2026-11-26 (#296, maintainer
   request 2026-11-23):** on a tablet-class display (short side ≥ 600 dp, the
   platform's `sw600dp` breakpoint) the grid separates into two equal halves
-  around a 15 % centre gap, with the space bar on both sides and an odd row's
+  around a centre gap, with the space bar on both sides and an odd row's
   middle key alternating sides; measured on a 975×610 dp display as 5 split
-  rows / 396 px gap / both space bars typing, and on the phone's own landscape
-  as no split. **KP24 (same day):** the maintainer then reported the edge
+  rows / both space bars typing, and on the phone's own landscape as no split.
+  The 2026-12-24 #429 direction then set the visible landscape key area to 60 %
+  of the display width (split gap derived from the remainder; phone-unsplit
+  60 % band with vertical candidate column in the side gutter; split vertical
+  candidates in the centre gap); measured values and open items are in
+  `docs/DESIGN-ANDROID-KEYPAD.md` §17.7. **KP24 (same day):** the maintainer then reported the edge
   contact as general ("it does in every layout", "not just a problem of
   split keyboard"), so the palm margin is its own requirement and applies
   on every page and both orientations — then rejected two constants

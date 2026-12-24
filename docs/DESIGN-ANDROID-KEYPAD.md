@@ -182,15 +182,20 @@ already exercises. No engine or ABI change is needed by either.
   the keypad should force 두벌식, or the default should change, is the
   maintainer's — not decided here.
 - Night-mode palette (the picture draws light only).
+- Numeric-pad `0` placement (#429): the survey proposal is recorded in
+  `docs/DESIGN-ANDROID-INPUT-HINTS.md` §6.3; `numeric.json` and the ruled
+  inventory are unchanged pending the maintainer's ruling.
 - **Built 2026-11-23/26 (#296)** and no longer open: the accessible names, the
   haptics, the landscape row geometry, the landscape split and the palm margin
   (KP20-KP24) — §14-§17. What #296 still leaves open is narrower and is listed
   in §17.6 and in KP22/KP23/KP24's provisional notes: the landscape half/30 dp
-  numbers, the split's gap percentage and alternation side, which palm-margin
-  percentage is the optimum, a split toggle below the tablet breakpoint,
-  portrait tablets, a per-layout centre assignment, and whether TalkBack speaks
-  the label child text as well as the frame's name (needs a person with speech
-  output; `tests/manual-checklists/android-keypad-accessibility.md`).
+  numbers, the split's alternation side, which palm-margin percentage is the
+  optimum, a split toggle below the tablet breakpoint, portrait tablets, a
+  per-layout centre assignment, and whether TalkBack speaks the label child
+  text as well as the frame's name (needs a person with speech output;
+  `tests/manual-checklists/android-keypad-accessibility.md`). The landscape
+  width/candidate direction of 2026-12-24 is recorded in §17.7; the gap ratio
+  is derived from the 60 % key area, no longer provisional.
 - Long-press backspace = repeated WORD-unit delete at a reasonable interval
   (maintainer request 2026-11-22, verbatim in #312's comment): added to #312's
   scope; the WORD unit of KP14 is the reusable seam. The prior-art premise
@@ -579,11 +584,12 @@ the condition the maintainer attached to the display ("글자가 겹치지만
 않는다면", KP16). A sublabelled key also lifts its main label 8 dp so the
 shifted-jamo sublabel keeps its ruled bottom-left corner.
 
-What this does **not** decide: keyboard width or split in landscape (full width
-here; a thumb-split is a separate proposal), the night palette (the picture
-draws light only — still open, §7), whether the platform's fullscreen editor
-fallback should ever be re-enabled for a soft keypad session, and whether the
-palm margin's 6 % is the right share given the key width it costs (KP24).
+What this does **not** decide: the night palette (the picture draws light only —
+still open, §7), whether the platform's fullscreen editor fallback should ever
+be re-enabled for a soft keypad session, and whether the palm margin's 6 % is
+the right share given the key width it costs (KP24). Landscape width is decided
+separately by the 2026-12-24 direction in §17.7 (60 % of the display width in
+every landscape; portrait is unchanged).
 
 ## 17 The landscape split (KP23)
 
@@ -683,16 +689,20 @@ gap for the most frequent key of all.
    The value is KP24's user setting (2 % of the width by default), not a split
    constant: on a tablet a person will likely want a larger percentage than on a
    phone, and the setting is theirs to move — §16's table is what each step
-   costs.
+   costs. In unsplit landscape the 60 % key band's gutter is already 20 % per
+   side (§17.7), so the shipped 0–8 % settings sit inside that gutter; the
+   setting still drives portrait and the split's outer inset.
 
 `KeypadView` lays a row out as: left half, a fixed-width gap view, right half,
 where each half normalises its own key weights so the two halves are **equal
 width**. That is why a 5-key half and a 4-key half do not share key widths — the
-point of a split is two thumb keyboards, not one grid with a hole. The gap is 15
-% of the display width (48–180 dp) so each half ends up about a portrait
-keypad's width: the reach the picture was drawn for.
+point of a split is two thumb keyboards, not one grid with a hole. Since the
+2026-12-24 direction (§17.7), the two visible halves together take **60 % of the
+full display width** and the gap absorbs the remainder after KP24's edge inset
+and the halves' outer key margins (default 2 % on 975 dp: layout gap 342 dp,
+each visible half 292.5 dp).
 
-### 17.5 Measured
+### 17.5 Measured (before the 2026-12-24 direction)
 
 `tools/keypad-split-check.py` over the platform hierarchy, AVD, 2026-11-26:
 
@@ -725,17 +735,19 @@ margin where the thumbs hold the edges.
 
 ### 17.6 What stays open (not decided here)
 
-- The centre gap's percentage and its 48/180 dp bounds, and which side starts
-  the middle-key alternation — provisional, measured, not ruled.
+- Which side starts the middle-key alternation — provisional, measured, not
+  ruled.
 - Which palm-margin percentage is the optimum (KP24). It is a setting now
   (여백 없음/1/2/3/5/8 %, default 2 %), so this is a measurement a person makes
   per device rather than a value this document can choose; §16 carries what each
   step costs in key width. Whether the setting should be per display class
   rather than global is a separate question, and nothing has measured a reason
-  for it yet.
+  for it yet. In unsplit landscape the 60 % band's 20 % side gutter subsumes the
+  shipped choices; whether a separate unsplit-landscape margin control is wanted
+  is open.
 - Whether a user toggle should force the split below the tablet breakpoint (the
   conventional products offer one; this implementation is automatic only on
-  tablet-class displays, which is the literal request).
+tablet-class displays, which is the literal request).
 - Portrait tablets: the request names landscape, so portrait does not split even
   on a tablet. A portrait split is a separate proposal.
 - Korean-specific centre assignment: the rule distributes by row, not by the
@@ -744,3 +756,59 @@ margin where the thumbs hold the edges.
   `KeypadSplit`, and the data in §17.3 is what it would be decided against.
 - Draggable halves and a per-half 한/영 (conventional in SwiftKey/Apple), and the
   night palette the picture does not draw.
+- Numeric-pad `0` placement (#429): the survey proposal is recorded in
+  `docs/DESIGN-ANDROID-INPUT-HINTS.md` §6.3; the ruled inventory and
+  `numeric.json` are unchanged pending the maintainer's ruling.
+- Top-strip controls moved into the split centre gap (#429 direction of
+  2026-12-19) are not implemented here; no strip function was removed and the
+  placement/decision remains for the maintainer.
+
+### 17.7 The 2026-12-24 direction: 60 % landscape key area and vertical candidates
+
+Maintainer direction (issue #429, 2026-12-24, verbatim):
+
+> "가로모드에서 키가 보이는 영역이 너무 커. 전체 폭의 60%를 사용하는 게 좋을 것 같아."
+> "그리고 그것 때문에 후보창의 항목이 거의 안보이는데, 가로모드의 후보창은 후보를 세로로 나열하는 게 공간 효율에 좋을 것 같아."
+
+**Rule.** In every landscape the visible key area (outermost keycap of each
+contiguous half/grid, excluding the centre gap or side gutters) is **60 % of
+the full display width**; portrait is unchanged. Split keeps KP23's trigger,
+equal halves, distributed centre keys and per-half space bar. KP24's edge inset
+stays at the display edge, and the gap absorbs the width removed from the key
+halves. Unsplit (phone) landscape centres the same 60 % band; its side gutters
+absorb the remaining 40 % (20 % per side by default). Candidate lists in
+landscape are **vertical**: chips stacked in the split's centre gap or in the
+unsplit band's right side gutter, each 44 dp high, with no vertical charge to
+KP22's half-display bound. Portrait keeps the horizontal 44 dp strip above the
+grid. Chip accessibility ids, selection, no-auto-apply, secure/OFF suppression
+and #308's provisional defaults are unchanged; no candidate logic moved into
+Kotlin.
+
+Implementation notes: the layout measures the actual content width (`KeypadView`
+width after root system-bar padding, refreshed once on size change) while the
+60 % target uses `Configuration.screenWidthDp` (full display width). A first
+measurement on the phone landscape was 54.1 % because root cutout padding
+narrowed the content while the gutters were computed from the full width; the
+content-width correction brought the measured span to 60.0 %. Keys are assigned
+one `ROW_GAP_DP` less than the layout group width by their own horizontal
+margins, so `splitGapDp` and `landscapeSideGutterDp` compensate one 5 dp margin
+per contiguous group.
+
+**Measured on the AVD (`hunmin-e2e`, API 35, 420 dpi; 2026-12-24), final build:**
+
+| surface | visible key area | rows / key size | IME & editor region | candidate list |
+|---|---|---|---|---|
+| portrait text (no chip / 2 chips) | 390.5 dp = 94.9 % (unchanged) | row 121 px = 46.1 dp; keys 34.3–35.8 dp (space 162.7 dp) | IME starts at y=486.9 dp (grid 657 px = 27.4 % of 2400 px); editor field visible 45.0 dp / 47.2 dp | horizontal strip 44.2 dp high; 2 chips each 203.8x44.2 dp above grid |
+| phone landscape text (unsplit) | 548.2 dp / 1439 px = **60.0 %** of 914.3 dp display | row 95 px = 36.2 dp; non-space keys 50.3–56.8 dp (space 232.8 dp); grid 527 px = 48.8 % of 1080 px | screen above IME 85.7 dp = 20.8 % of display; editor field visible 45.0–47.2 dp | vertical stack in right side gutter: 2 chips each 140.2x44.2 dp, total height 92.6 dp, x=2011..2379 (key band ends 1983) |
+| tablet split text 2560x1600 | 2 groups total 1536 px = 585.1 dp = **60.0 %** of 975.2 dp display; gap between keycaps 911 px = 347.0 dp | row 121 px = 46.1 dp; 5-key row keys 54.5 dp median, bottom non-space min 40.0 dp; grid 657 px = 41.1 % of 1600 px | screen above IME 226.3 dp = 37.1 % of display; editor field visible 47.2 dp; palm margin 56/57 px (21.3/21.7 dp) | vertical stack in centre gap: 2 chips each 326.1x44.2 dp, total height 92.6 dp, x=852..1708 in gap column 816..1741 |
+| portrait numeric | 390.5 dp = 94.9 % | rows 6/6/6/5/3; 6-key rows 60.6–61.3 dp, bottom row 73.9–74.3 dp, height 46.1 dp | IME starts at y=531.0 dp; no candidate strip (numeric page) | none |
+| phone landscape numeric | 548.2 dp = **60.0 %** | rows 6/6/6/5/3; 6-key rows 86.9–87.6 dp, 5-key row 105.5–105.9 dp, function row 158.1/221.7/158.5 dp; height 36.2 dp | screen above IME 85.7 dp = 20.8 % | none |
+| tablet split numeric | 2 groups total 1535–1536 px = **60.0 %** | rows split 3/3, 3/3, 3/3, 2/3, 2/1; 3-key row keys 94.1–95.2 dp, 2-key row 142.5 dp, function 120.8/169.1/289.9 dp; height 46.1 dp; `0` remains far right | screen above IME 226.3 dp = 37.1 % | none |
+
+Phone landscape margins are physically asymmetric (left 544 px = 207.2 dp,
+right 417 px = 158.9 dp) because the platform's 128 px left cutout/nav inset
+narrows the content area by 128 px; the 60 % band is centred inside that content,
+not on the full glass. The tablet split has no such inset (56/57 px edges).
+`tools/keypad-split-check.py` (including the corrected two-chip group-centre
+check), `tools/keypad-geometry-check.py` and `tools/keypad-symbol-data` pass on
+these dumps; numeric `0` placement stays as the survey proposal (pending ruling).

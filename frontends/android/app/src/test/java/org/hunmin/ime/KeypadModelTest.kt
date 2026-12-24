@@ -409,18 +409,43 @@ class KeypadModelTest {
     }
 
     @Test
-    fun `the centre gap follows the width, between a floor and a cap`() {
-        // KP23: 15% of the width, floored at 48 dp and capped at 180 dp.
-        assertEquals(90, KeypadGeometry.splitGapDp(600))
-        assertEquals(153, KeypadGeometry.splitGapDp(1024))
-        assertEquals(KeypadGeometry.SPLIT_GAP_MIN_DP, KeypadGeometry.splitGapDp(300))
-        assertEquals(KeypadGeometry.SPLIT_GAP_MAX_DP, KeypadGeometry.splitGapDp(2400))
-        // Each half ends up about a portrait keypad wide: the gap is what makes
-        // the reach in a split the reach the picture was drawn for.
+    fun `the landscape key band is 60 percent of the display width`() {
+        // Maintainer direction 2026-12-24 (#429, verbatim): "가로모드에서 키가
+        // 보이는 영역이 너무 커. 전체 폭의 60%를 사용하는 게 좋을 것 같아."
+        // Applies to every landscape; portrait stays the KP13 picture.
+        assertEquals(60, KeypadGeometry.LANDSCAPE_KEY_AREA_PERCENT)
+        assertEquals(585, KeypadGeometry.landscapeKeyAreaWidthDp(975))
+        assertEquals(548, KeypadGeometry.landscapeKeyAreaWidthDp(914))
+        assertEquals(360, KeypadGeometry.landscapeKeyAreaWidthDp(600))
+        // Split: KP24's palm margin stays at the edge and the centre gap
+        // absorbs everything left after the 60% visible key area and the two
+        // halves' outer key margins (ROW_GAP_DP each).
+        assertEquals(342, KeypadGeometry.splitGapDp(975))
+        assertEquals(206, KeypadGeometry.splitGapDp(600))
+        // A user-chosen larger palm margin shrinks the gap so keys stay 60%.
+        assertEquals(224, KeypadGeometry.splitGapDp(975, EdgeMargin.EIGHT.percent))
         for (width in listOf(600, 800, 914, 1024, 1280)) {
-            val half = (width - KeypadGeometry.splitGapDp(width)) / 2
-            assertTrue("a $width dp display leaves a half of $half dp", half >= 240)
+            val inset = KeypadGeometry.edgeInsetDp(EdgeMargin.DEFAULT.percent, width)
+            val keyArea = KeypadGeometry.landscapeKeyAreaWidthDp(width)
+            assertEquals("the split halves share the 60% band on $width dp",
+                width - 2 * inset - KeypadGeometry.splitGapDp(width),
+                keyArea + 2 * KeypadGeometry.ROW_GAP_DP)
+            assertTrue("a $width dp display leaves a half of ${keyArea / 2} dp",
+                keyArea / 2 >= 180)
         }
+        // Unsplit phone landscape: same 60% band, centred; the side gutter
+        // absorbs the rest (20% per side by default) and holds the vertical
+        // candidate list. KP24's setting remains the margin mechanism.
+        assertEquals(180, KeypadGeometry.landscapeSideGutterDp(914))
+        val visibleUnsplit = 914 - 2 * KeypadGeometry.landscapeSideGutterDp(914) -
+            KeypadGeometry.ROW_GAP_DP
+        assertTrue("visible key span is 60% within a dp of rounding",
+            kotlin.math.abs(visibleUnsplit - 548) <= 1)
+        // Actual content width after 128 px cutout padding (~865 dp) keeps the
+        // 60% band and widens the gutters.
+        assertEquals(156, KeypadGeometry.landscapeSideGutterDp(914, contentWidthDp = 865))
+        assertEquals("KP24's setting still drives the split's outer margin",
+            78, KeypadGeometry.edgeInsetDp(EdgeMargin.EIGHT.percent, 975))
     }
 
     @Test

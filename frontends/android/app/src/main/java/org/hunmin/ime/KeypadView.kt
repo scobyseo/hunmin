@@ -77,8 +77,13 @@ class KeypadView(context: Context) : LinearLayout(context) {
     private var candidateReady = false
     private var candidateShown: List<ShownCandidate> = emptyList()
     private var candidateStripHolder: android.widget.LinearLayout? = null
+    private var candidateStripContainer: View? = null
     private var candidateStripIsOverlay = false
+    private var candidateStripVertical = false
     private var autoswitchOn = false
+    /** KeypadView width the current grid was laid out from; -1 before first
+     *  layout. Root system-bar padding can make it narrower than the display. */
+    private var geometryWidthPx = -1
 
 
     /* Gesture timing lives here (the view owns the pointer); every DECISION
@@ -267,11 +272,17 @@ class KeypadView(context: Context) : LinearLayout(context) {
         holder.removeAllViews()
         val shown = candidateShown
         if (shown.isEmpty()) {
-            if (candidateStripIsOverlay) holder.visibility = View.GONE
+            if (candidateStripIsOverlay) {
+                holder.visibility = View.GONE
+                candidateStripContainer?.let { if (it !== holder) it.visibility = View.GONE }
+            }
             return
         }
-        if (candidateStripIsOverlay) holder.visibility = View.VISIBLE
-        for (c in shown) {
+        if (candidateStripIsOverlay) {
+            holder.visibility = View.VISIBLE
+            candidateStripContainer?.let { if (it !== holder) it.visibility = View.VISIBLE }
+        }
+        for ((index, c) in shown.withIndex()) {
             val chip = TextView(context)
             chip.text = CandidateStripModel.chipText(c.text, c.confidencePct)
             chip.contentDescription = CandidateStripModel.contentDescription(c.text, c.confidencePct)
@@ -302,7 +313,16 @@ class KeypadView(context: Context) : LinearLayout(context) {
             }
             chip.setPadding(dp(10), 0, dp(10), 0)
             chip.setOnClickListener { onCandidateSelected?.invoke(c) }
-            val lp = if (shown.size == 1) {
+            val lp = if (candidateStripVertical) {
+                // Landscape: stacked vertically in the 60% key band's freed
+                // horizontal space; one 44 dp touch target per chip.
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    dp(KeypadGeometry.CANDIDATE_STRIP_DP),
+                ).apply {
+                    bottomMargin = if (index < shown.lastIndex) dp(4) else 0
+                }
+            } else if (shown.size == 1) {
                 LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.MATCH_PARENT,
@@ -315,12 +335,43 @@ class KeypadView(context: Context) : LinearLayout(context) {
         }
     }
 
-    private fun candidateHolder(): android.widget.LinearLayout =
+    private fun candidateHolder(vertical: Boolean): android.widget.LinearLayout =
         android.widget.LinearLayout(context).apply {
-            orientation = android.widget.LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(2), 0, dp(2), 0)
+            orientation = if (vertical) android.widget.LinearLayout.VERTICAL
+            else android.widget.LinearLayout.HORIZONTAL
+            gravity = if (vertical) Gravity.TOP else Gravity.CENTER_VERTICAL
+            if (vertical) setPadding(0, dp(2), 0, dp(2))
+            else setPadding(dp(2), 0, dp(2), 0)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        // #429 landscape geometry is measured against the full display width,
+        // but root system-bar padding can make this view narrower (measured
+        // phone landscape: 128 px cutout padding). Re-layout once the actual
+        // content width is known so the visible 60% band holds.
+        if (w > 0 && w != geometryWidthPx) {
+            post { if (width > 0 && width != geometryWidthPx) rebuild() }
+        }
+    }
+
+    private fun contentWidthDp(): Int {
+        val config = context.resources.configuration
+        if (width <= 0) return config.screenWidthDp
+        return (width / resources.displayMetrics.density + 0.5f).toInt()
+    }
+
+    /** The landscape vertical candidate list scrolls inside the grid-height
+     *  overlay if more candidates are shown than fit. */
+    private fun verticalCandidateScroll(holder: LinearLayout): ScrollView =
+        ScrollView(context).apply {
+            isFillViewport = false
+            isVerticalScrollBarEnabled = false
+            addView(holder, android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+            ))
         }
 
     /**
@@ -350,7 +401,9 @@ class KeypadView(context: Context) : LinearLayout(context) {
         }
         removeAllViews()
         candidateStripHolder = null
+        candidateStripContainer = null
         candidateStripIsOverlay = false
+        candidateStripVertical = false
         // KP23/KP24: one geometry and one type scale for the whole page; the
         // kaomoji branch needs them too, so they are read before the switch.
         val geometry = gridGeometry()
@@ -398,11 +451,13 @@ class KeypadView(context: Context) : LinearLayout(context) {
             screenHeightDp = config.screenHeightDp,
             candidateReady = candidateReady,
             pageActive = stripPage,
+            edgePercent = edgeMargin.percent,
+            contentWidthDp = contentWidthDp(),
         )
         when (stripPlacement.mode) {
             CandidateStripPlacement.Mode.SPLIT_GAP -> {
-                /* KP23/#463 §2.2: strip slot in the centre gap column, no
-                 * vertical charge; rows are wrapped in a container once. */
+                /* KP23/#429: vertical candidate list in the wide centre gap
+                 * column, no vertical charge; rows are wrapped once. */
                 val frame = FrameLayout(context)
                 val inner = LinearLayout(context)
                 inner.orientation = VERTICAL
@@ -413,20 +468,56 @@ class KeypadView(context: Context) : LinearLayout(context) {
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.WRAP_CONTENT,
                 ))
-                val holder = candidateHolder()
+                val holder = candidateHolder(vertical = true)
                 holder.visibility = if (candidateShown.isEmpty()) View.GONE else View.VISIBLE
+                val scroll = verticalCandidateScroll(holder)
+                scroll.visibility = holder.visibility
                 candidateStripHolder = holder
+                candidateStripContainer = scroll
                 candidateStripIsOverlay = true
-                frame.addView(holder, FrameLayout.LayoutParams(
-                    dp(stripPlacement.slotWidthDp), dp(KeypadGeometry.CANDIDATE_STRIP_DP),
+                candidateStripVertical = true
+                frame.addView(scroll, FrameLayout.LayoutParams(
+                    dp(stripPlacement.slotWidthDp), geometry.gridHeightPx,
                     Gravity.TOP or Gravity.CENTER_HORIZONTAL,
                 ))
                 addView(frame, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             }
-            CandidateStripPlacement.Mode.ABOVE_GRID -> {
-                val holder = candidateHolder()
+            CandidateStripPlacement.Mode.SIDE_GUTTER -> {
+                /* #429 unsplit landscape: the centred 60% key band leaves side
+                 * gutters; the vertical candidate list sits in the right one
+                 * with no vertical charge to the key grid. */
+                val frame = FrameLayout(context)
+                val inner = LinearLayout(context)
+                inner.orientation = VERTICAL
+                for ((index, row) in rows.withIndex()) {
+                    inner.addView(rowView(index, row, geometry, narrowestKeyDp))
+                }
+                frame.addView(inner, FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                ))
+                val holder = candidateHolder(vertical = true)
+                holder.visibility = if (candidateShown.isEmpty()) View.GONE else View.VISIBLE
+                val scroll = verticalCandidateScroll(holder)
+                scroll.visibility = holder.visibility
                 candidateStripHolder = holder
+                candidateStripContainer = scroll
+                candidateStripIsOverlay = true
+                candidateStripVertical = true
+                frame.addView(scroll, FrameLayout.LayoutParams(
+                    dp(stripPlacement.slotWidthDp), geometry.gridHeightPx,
+                    Gravity.TOP or Gravity.END,
+                ).apply {
+                    rightMargin = dp(KeypadGeometry.SPLIT_CANDIDATE_PADDING_DP)
+                })
+                addView(frame, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+            }
+            CandidateStripPlacement.Mode.ABOVE_GRID -> {
+                val holder = candidateHolder(vertical = false)
+                candidateStripHolder = holder
+                candidateStripContainer = holder
                 candidateStripIsOverlay = false
+                candidateStripVertical = false
                 addView(holder, LayoutParams(
                     LayoutParams.MATCH_PARENT, dp(stripPlacement.verticalHeightDp)))
                 for ((index, row) in rows.withIndex())
@@ -448,16 +539,17 @@ class KeypadView(context: Context) : LinearLayout(context) {
      */
     private fun narrowestKeyDp(rows: List<List<KeypadKey>>, geometry: GridGeometry): Float {
         val config = context.resources.configuration
+        val landscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
         val inset = KeypadGeometry.edgeInsetDp(edgeMargin.percent, config.screenWidthDp)
-        val usable = (config.screenWidthDp - 2 * inset).toFloat()
+        val keyArea = KeypadGeometry.landscapeKeyAreaWidthDp(config.screenWidthDp)
+        val sideWidth = when {
+            geometry.split -> (keyArea + 2 * KeypadGeometry.ROW_GAP_DP) / 2f
+            landscape -> (keyArea + KeypadGeometry.ROW_GAP_DP).toFloat()
+            else -> (config.screenWidthDp - 2 * inset).toFloat()
+        }
         var narrowest = Float.MAX_VALUE
         for (row in rows) {
             val sides = if (geometry.split) KeypadSplit.split(rows.indexOf(row), row).toList() else listOf(row)
-            val sideWidth = if (geometry.split) {
-                (usable - KeypadGeometry.splitGapDp(config.screenWidthDp)) / 2f
-            } else {
-                usable
-            }
             for (side in sides) {
                 if (side.isEmpty()) continue
                 val width = sideWidth / side.size - KeypadGeometry.ROW_GAP_DP
@@ -480,45 +572,48 @@ class KeypadView(context: Context) : LinearLayout(context) {
     /** KP23's decisions read once per rebuild, from the platform's configuration. */
     private class GridGeometry(
         val rowHeightPx: Int,
+        val gridHeightPx: Int,
         val split: Boolean,
         val gapPx: Int,
-        /** KP23: the palm margin at each display edge; 0 when unsplit. */
+        /** Effective outer inset: KP24's margin in portrait/split, or the
+         *  centred 60% band's side gutter in unsplit landscape (#429). */
         val edgePx: Int,
-        /** #463 §2.2: reserved candidate strip height in dp (0 when unavailable). */
-        val candidateStripHeightPx: Int,
     )
 
     private fun gridGeometry(): GridGeometry {
         val config = context.resources.configuration
         val landscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
         val shortSide = minOf(config.screenWidthDp, config.screenHeightDp)
+        if (width > 0) geometryWidthPx = width
+        val contentWidthDp = contentWidthDp()
         // KP23: landscape on a tablet-class display (short side >= 600 dp)
         // splits; the short side is what decides, so a phone in landscape never
-        // splits. The centre gap is centred and the halves are inset from the
-        // display edges.
+        // splits. #429: in landscape the visible key band is 60% of the full
+        // display width; split gap absorbs the remainder after KP24 margins
+        // and the halves' outer key margins, unsplit is a centred 60% band
+        // whose side gutters hold the vertical candidate list (KP24's setting
+        // remains the margin mechanism).
         val split = KeypadGeometry.shouldSplit(landscape, shortSide)
-        val stripPage = candidatePageActive()
-        val stripReady = stripPage && (!split ||
-            KeypadGeometry.splitCandidateAvailable(config.screenWidthDp))
-        val stripDp = when {
-            !stripPage -> 0
-            split -> 0
-            else -> KeypadGeometry.stripHeightDp(landscape, config.screenHeightDp, false, true)
+        val edgeDp = when {
+            !landscape || split -> KeypadGeometry.edgeInsetDp(edgeMargin.percent, config.screenWidthDp)
+            else -> KeypadGeometry.landscapeSideGutterDp(
+                config.screenWidthDp, edgeMargin.percent, contentWidthDp,
+            )
         }
         val rowDp = KeypadGeometry.rowHeightDp(
-            landscape, config.screenHeightDp, candidateReady = stripReady, split = split,
+            landscape, config.screenHeightDp, candidateReady = candidateReady, split = split,
         )
         return GridGeometry(
             // The picture: 46px keys, 5px gaps, at a 360px phone — dp for dp. In
             // landscape the row shrinks so the grid does not eat the editor
             // (KP22, KeypadGeometry); the gaps and margins stay the picture's.
             rowHeightPx = dp(rowDp),
+            gridHeightPx = dp(KeypadGeometry.gridHeightDp(rowDp)),
             split = split,
-            gapPx = if (split) dp(KeypadGeometry.splitGapDp(config.screenWidthDp)) else 0,
-            // KP24: the display edge is a palm rest in EVERY layout and every
-            // orientation. The picture drew keys to the edges; that is amended.
-            edgePx = dp(KeypadGeometry.edgeInsetDp(edgeMargin.percent, config.screenWidthDp)),
-            candidateStripHeightPx = stripDp,
+            gapPx = if (split) dp(KeypadGeometry.splitGapDp(
+                config.screenWidthDp, edgeMargin.percent, contentWidthDp,
+            )) else 0,
+            edgePx = dp(edgeDp),
         )
     }
 

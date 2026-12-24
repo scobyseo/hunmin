@@ -117,55 +117,82 @@ def main():
                 findings.append(f"right palm margin {right_inset}px < {args.min_edge_inset_px}px")
 
     # #463 §2.2: candidate strip placement. In split it sits inside the centre
-    # gap column (no vertical charge); unsplit it sits above the key grid.
+    # gap column (no vertical charge); unsplit portrait sits above the key grid;
+    # #429 landscape unsplit uses the side gutter beside the 60% key band.
     if chps:
         key_top = min(b[1] for _, b in caps)
         key_bottom = max(b[3] for _, b in caps)
-        for rid, box in chps:
-            cx = (box[0] + box[2]) / 2.0
-            cw = box[2] - box[0]
-            if args.expect == "split":
-                placed = False
-                for y in sorted(rows):
-                    keys = sorted(rows[y])
-                    gaps = [((keys[i][0] - keys[i - 1][1]), keys[i - 1][1], keys[i][0])
-                            for i in range(1, len(keys))]
-                    if gaps:
-                        w, gx0, gx1 = max(gaps)
-                        center = (gx0 + gx1) / 2.0
-                        if w >= args.min_gap_px and gx0 <= cx <= gx1:
-                            placed = True
-                            print(f"candidate {rid}: centre gap {gx0}..{gx1}px "
-                                  f"(centre {center:.1f}), chip x={box[0]}..{box[2]}px "
-                                  f"width {cw}px")
-                            # Symmetric placement checks (#463 validation): chip inside
-                            # the gap column, centred on the gap within 2px, and width
-                            # bounded by the gap minus the 8dp padding each side when
-                            # density is supplied; also no vertical charge.
-                            if cw > w - 2:
-                                findings.append(f"candidate {rid} width {cw}px exceeds gap {w}px")
-                            if args.density > 0:
-                                max_w = w - 2 * 8 * args.density
-                                if cw > max_w + 2:
-                                    findings.append(
-                                        f"candidate {rid} width {cw}px > gap-16dp {max_w:.1f}px")
-                            if abs(cx - center) > 2.0:
-                                findings.append(
-                                    f"candidate {rid} centre {cx:.1f} is off gap centre {center:.1f}")
-                            break
-                if not placed:
-                    findings.append(f"candidate {rid} is not in the split centre gap")
-                if box[1] < key_top - 2 or box[3] > key_bottom + 2:
-                    findings.append(
-                        f"candidate {rid} vertical bounds {box[1]}..{box[3]} "
-                        f"exceed key grid {key_top}..{key_bottom} (vertical charge)")
+        if args.expect == "split":
+            gap_candidates = []
+            for y in sorted(rows):
+                keys = sorted(rows[y])
+                gaps = [((keys[i][0] - keys[i - 1][1]), keys[i - 1][1], keys[i][0])
+                        for i in range(1, len(keys))]
+                if gaps:
+                    w, gx0, gx1 = max(gaps)
+                    if w >= args.min_gap_px:
+                        gap_candidates.append((w, gx0, gx1, y))
+            if not gap_candidates:
+                findings.append("candidate chips shown but no split centre gap found")
             else:
-                if box[3] > key_top + 2:
-                    findings.append(f"candidate {rid} overlaps the key grid instead of sitting above it")
-                elif box[1] >= key_bottom:
-                    findings.append(f"candidate {rid} is below the key grid")
+                w, gx0, gx1, gy = max(gap_candidates)
+                # The split gap column is one x-span across rows; compare the
+                # chip GROUP's bounding box against it (the old check tested
+                # each chip's centre individually and failed a valid two-chip
+                # pair whose union was centred).
+                col_x0 = min(g[1] for g in gap_candidates)
+                col_x1 = max(g[2] for g in gap_candidates)
+                center = (col_x0 + col_x1) / 2.0
+                group_x0 = min(b[0] for _, b in chps)
+                group_x1 = max(b[2] for _, b in chps)
+                group_cx = (group_x0 + group_x1) / 2.0
+                for rid, box in chps:
+                    cx = (box[0] + box[2]) / 2.0
+                    cw = box[2] - box[0]
+                    ch = box[3] - box[1]
+                    print(f"candidate {rid}: gap column {col_x0}..{col_x1}px "
+                          f"(centre {center:.1f}), box x={box[0]}..{box[2]} "
+                          f"y={box[1]}..{box[3]} width {cw}px height {ch}px")
+                    if box[0] < col_x0 - 1 or box[2] > col_x1 + 1:
+                        findings.append(f"candidate {rid} is outside the split centre gap")
+                    if cw > w - 2:
+                        findings.append(f"candidate {rid} width {cw}px exceeds gap {w}px")
+                    if args.density > 0:
+                        max_w = w - 2 * 8 * args.density
+                        if cw > max_w + 2:
+                            findings.append(
+                                f"candidate {rid} width {cw}px > gap-16dp {max_w:.1f}px")
+                    if box[1] < key_top - 2 or box[3] > key_bottom + 2:
+                        findings.append(
+                            f"candidate {rid} vertical bounds {box[1]}..{box[3]} "
+                            f"exceed key grid {key_top}..{key_bottom} (vertical charge)")
+                if abs(group_cx - center) > 2.0:
+                    findings.append(
+                        f"candidate group centre {group_cx:.1f} is off gap centre {center:.1f}")
+        else:
+            for rid, box in chps:
+                cw = box[2] - box[0]
+                ch = box[3] - box[1]
+                if box[3] <= key_top + 2 and box[1] < key_top:
+                    if box[1] >= key_bottom:
+                        findings.append(f"candidate {rid} is below the key grid")
+                    else:
+                        print(f"candidate {rid}: above key grid "
+                              f"(bottom {box[3]}px <= top {key_top}px), "
+                              f"width {cw}px height {ch}px")
                 else:
-                    print(f"candidate {rid}: above key grid (bottom {box[3]}px <= top {key_top}px)")
+                    overlapped = any(
+                        box[0] < kb[2] and box[2] > kb[0] and
+                        box[1] < kb[3] and box[3] > kb[1]
+                        for _, kb in caps)
+                    if overlapped:
+                        findings.append(f"candidate {rid} overlaps a keycap")
+                    elif box[1] >= key_bottom:
+                        findings.append(f"candidate {rid} is below the key grid")
+                    else:
+                        print(f"candidate {rid}: beside/in the key grid without "
+                              f"overlap, x={box[0]}..{box[2]} y={box[1]}..{box[3]} "
+                              f"width {cw}px height {ch}px")
     if args.expect == "split":
         if splits < 3:
             findings.append(f"only {splits} row(s) split; the grid is not split")

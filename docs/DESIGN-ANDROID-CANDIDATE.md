@@ -18,7 +18,7 @@ not worked around in Kotlin.
 | area | proposal | main alternative and why not |
 |---|---|---|
 | candidate surface | one slot **inside `KeypadView`**, in the existing IME window; no new Window/Activity and no `onCreateCandidatesView()` | platform candidates view is a second surface to size/dismiss; `OverlayActivity` is the modal FE21 Hanja dialog and stays for Hanja only |
-| placement | provisional proposal awaiting #285/#429: portrait/unsplit strip above row 0; split tablet landscape inside the KP23 centre gap; all geometry in `KeypadGeometry` | #429 is analysis-only with no ruling/findings and #285 leaves the shape open; placement must not be described as decided |
+| placement | portrait: horizontal strip above row 0; landscape (2026-12-24 #429 direction): vertical stack in the KP23 centre gap (split tablet) or in the right side gutter of the centred 60 % key band (phone unsplit); all geometry in `KeypadGeometry` | #285 candidate-window shape remains open; #429's maintainer direction settles landscape width/vertical-list placement but not the numeric `0` placement or top-strip controls |
 | height stability | strip height is stable per orientation while on TEXT Hangul and candidate data is prepared; key row heights never depend on candidate visibility | dynamic "while shown" row height reflows keycaps under the finger and breaks KP22; see §2.2 |
 | engine wiring | `touchEngine` (`dubeolsik` + `us-qwerty`, KP17) gets `candidate_surface=1`; a single-thread executor runs candidate-data prepare off the key path behind a READY gate; JNI marshals existing/new append-only accessors | a Kotlin ranker/filter is candidate logic (FE2, `ReqMode3`); an unguarded background prepare races refresh/close and lets the first key load data synchronously |
 | provisional display | parameterized: `candidate_shown_max` default `2` (the #308 trial provisional default, not a ruling), `candidate_show_exact` default `0`; margin obeyed from engine (default `0`); tap selects; `candidate_select_key=0`; never auto-apply; with >=2 shown, each chip also shows provisional relative confidence | hardcoded Kotlin count/hide branch would force a code change on a #308 ruling; count and exact-entry visibility are parameters |
@@ -54,67 +54,81 @@ the narrow split gap the chip ellipsizes visually (max one line, full word in
 strip before the key grid (portrait) or at its gap position (split); system cutout/inset
 padding still comes from the root insets listener.
 
-### 2.2 Stable placement geometry (#285, #429 open)
+### 2.2 Stable placement geometry (#285; #429 direction 2026-12-24)
 
-Placement is pure data in `KeypadGeometry`/`KeypadModel`, asserted by tier E1. **Rule:
-key row heights never depend on candidate visibility; strip height is fixed per orientation
-and page while candidate data is READY.** Concretely:
+Placement is pure data in `KeypadGeometry`/`KeypadModel`/`CandidateStripModel`,
+asserted by tier E1. **Rule: key row heights never depend on candidate visibility;
+strip height is fixed per orientation and page while candidate data is READY.** The
+maintainer direction of 2026-12-24 (issue #429, verbatim) — "가로모드에서 키가 보이는
+영역이 너무 커. 전체 폭의 60%를 사용하는 게 좋을 것 같아." and "그리고 그것 때문에
+후보창의 항목이 거의 안보이는데, 가로모드의 후보창은 후보를 세로로 나열하는 게 공간
+효율에 좋을 것 같아." — supersedes the earlier landscape strip-vertical proposal:
 
-- **Portrait:** existing portrait rows (46 dp, KP13) are unchanged. On TEXT Hangul with
-  candidate data READY the strip reserves `CANDIDATE_STRIP_DP = 44` dp above row 0; it
-  stays reserved while the page is TEXT Hangul even when no chip is shown, so a chip
-  appearing/disappearing does not resize the IME window or move keys. With candidate data
-  absent (`prepare` 0, fail-closed) the strip takes 0 dp.
-- **Landscape:** reserve the strip **before** dividing the row budget, once per
-  orientation (never per chip show/hide). With `half = floor(screenHeightDp × 0.5)` and
-  the KP22 5 dp gaps (`ROWS × ROW_GAP_DP = 25`), first compute the headroom above the
-  30 dp row floor: `stripDp = clamp(half − 25 − 5×30, 0, 44)` (so `30` on the 411 dp
-  tall phone, `44` on the 610 dp tablet, `0` on a shorter display). Then
-  `rowHeightDp = clamp((half − 25 − stripDp) / 5, 30, 46)` and
-  `gridHeightDp = 5×rowHeightDp + 25`. On the measured 914×411 dp phone landscape
-  (`half=205`): `stripDp=30`, `rowHeight=30`, grid 175 dp, total 205 dp = exactly the
-  half bound with no KP22 exception (rows are 30 dp rather than today's 36 dp only while
-  candidate data is READY). This unsplit formula applies to phone landscape (`shortSide
-  < 600 dp`; the 975×610 dp tablet is split, §next bullet). If `stripDp <
-  CANDIDATE_STRIP_MIN_DP = 30` (provisional) the candidate surface is unavailable and
-  `stripVertical` is 0 instead of the sub-minimum value. Rows do not change when a chip
-  appears or disappears; only rotation or candidate-data readiness changes them.
-- **Split tablet landscape (KP23):** the slot is in the centre gap column (`splitGapDp`,
-  15 % clamped 48–180 dp), padded 8 dp, width ≤ gap − 16 dp, at the top of the gap column;
-  a long word ellipsizes (§2.1). Because the gap slot consumes **no vertical space**, a
-  split layout does not charge `stripDp` against the row budget: `stripVertical = 0` for
-  split, so rows are `clamp((half − 25)/5, 30, 46)` (the 610 dp tablet still caps at
-  46 dp; a smaller split tablet loses no rows). Availability additionally needs the gap
-  width to hold a usable chip (`gap − 16 >= 48 dp` provisional); otherwise the surface is
-  hidden rather than squeezing it. Split rows are wrapped in a container owning the gap
-  column once instead of a per-row spacer; key layout per half is unchanged.
-- **Unavailable strip:** if the computed `stripDp < CANDIDATE_STRIP_MIN_DP = 30`
-  (provisional) on an unsplit orientation, set `stripVertical = 0` (not the sub-minimum
-  value) and hide the candidate surface there; `rowHeightDp` then uses the existing KP22
-  budget (phone landscape without a strip: row 36 dp, grid 205 dp, keypad 205 dp ≤ 205).
-  An overlay or explicit KP22 exception needs a ruling.
-- **Height name and measurement:** the helpers are `stripHeightDp(...)` and
-  `keypadHeightDp = gridHeightDp + stripVertical` (**not** total IME/root height: the
-  `LayoutPicker` toolbar above `KeypadView` is outside this bound and is measured
-  separately if needed). Tests: portrait 255+44=299 reserved; phone landscape 914×411 dp
-  ready 175+30=205 ≤205 (unavailable 205+0=205 ≤205); tablet split 610 dp 255+0=255
-  vertical ≤305 with the strip in the gap. `tools/keypad-geometry-check.py` keeps its
-  keycap-only check and gains a keypad-height assertion including the strip bounds;
-  `keypad-split-check.py` gains strip placement. Readiness can change phone landscape
-  rows from today's 36 dp to 30 dp when data becomes READY; that 30 dp trade-off is
-  recorded and measured in §8.2 (the alternative would exceed KP22).
-  Rotation (`onConfigurationChanged` → `KeypadView.rebuild()`) recomputes the fixed
-  geometry and redraws the chip from the cached engine list without calling refresh.
+- **Portrait (unchanged):** portrait rows (46 dp, KP13) are unchanged. On TEXT Hangul
+  with candidate data READY the strip reserves `CANDIDATE_STRIP_DP = 44` dp above row 0;
+  it stays reserved while the page is TEXT Hangul even when no chip is shown, so a chip
+  appearing/disappearing does not resize the IME window or move keys. With candidate
+  data absent (`prepare` 0, fail-closed) the strip takes 0 dp. Chips stay side by side
+  in one horizontal strip (measured 2 chips each 203.8×44.2 dp on the phone).
+- **Landscape width rule (#429):** the visible key area is **60 % of the full display
+  width** in every landscape; portrait is unchanged. Split keeps KP23's trigger (short
+  side ≥ 600 dp), equal halves, distributed centre keys and per-half space bar; KP24's
+  edge inset stays at the display edge and the gap absorbs the width removed from the
+  halves. Unsplit (phone) landscape centres the 60 % band and its side gutters absorb
+  the rest (20 % per side at default). The layout measures the actual content width
+  after root system-bar padding (re-layout once on size change), so the visible span
+  holds at 60 % even though `Configuration.screenWidthDp` is the full display width.
+- **Landscape vertical candidate list:** both landscape placements stack chips
+  **vertically** in the horizontal space freed by the 60 % band, and reserve **zero
+  vertical height** (`stripHeightDp` = 0 in landscape); a chip appearing/disappearing
+  never changes `rowHeightDp`, which is now just `clamp((floor(screenHeightDp × 0.5) −
+  25) / 5, 30, 46)` in landscape (36 dp on the 914×411 dp phone, 46 dp on the 975×610
+  dp tablet). Each chip is `CANDIDATE_STRIP_DP = 44` dp high with a 4 dp gap, full width
+  of the slot, inside a scroll view bounded to the grid height (so >2 shown scrolls
+  rather than growing the IME window).
+  - **Split tablet landscape:** the column is the KP23 centre gap column, padded 8 dp
+    each side: `slotWidth = splitGapDp − 16`. The gap is derived, not fixed:
+    `splitGapDp = contentWidth − 2×edgeInset − 60 %×screenWidth − 2×ROW_GAP_DP`, where
+    the extra 5 dp per half compensates the outer key margin so the two visible key
+    groups total exactly 60 %. At default 2 % on a 975 dp display with no root inset:
+    gap 342 dp, slot 326 dp (measured 326.1 dp chips); a larger KP24 margin shrinks the
+    gap (8 % → gap 224 dp, slot 208 dp). Availability needs `slotWidth ≥ 48 dp`
+    (provisional). Split rows are wrapped once in a container; key layout per half is
+    unchanged.
+  - **Unsplit phone landscape:** the right side gutter of the centred 60 % band holds
+    the vertical column, 8 dp padding from the gutter edges: `sideGutter =
+    max(edgeInset, (contentWidth − (60 %×screenWidth + ROW_GAP_DP)) / 2)` and
+    `slotWidth = sideGutter − 16`. On the measured phone the 128 px cutout padding
+    makes content width ≈ 865 dp: gutter 156 dp, slot 140 dp (measured 140.2 dp chips),
+    while the visible key span is 548.2 dp = 60.0 % of the 914.3 dp display.
+- **Unavailable slot:** if the landscape slot is narrower than the 48 dp usable-chip
+  minimum, or portrait is not READY, the candidate surface is unavailable and the
+  service does not refresh/offer chips no `KeypadView` can draw. No vertical strip is
+  ever charged in landscape.
+- **Height name and measurement:** the helpers are `stripHeightDp(...)`,
+  `gridHeightDp(...)` and `keypadHeightDp = gridHeightDp + stripVertical` (**not** total
+  IME/root height: the `LayoutPicker` toolbar above `KeypadView` is outside this bound
+  and is measured separately if needed). Tests: portrait 255+44=299 reserved; phone
+  landscape 914×411 dp ready or not 205+0=205 ≤205 (rows 36 dp); tablet split 610 dp
+  255+0=255 ≤305 with the vertical gap list; unavailable narrow slot hides the surface.
+  `tools/keypad-geometry-check.py` accepts the candidate above the grid or
+  beside/in the gap without overlap (rejecting overlap/below-grid) and reports vertical
+  candidate dimensions; `tools/keypad-split-check.py` checks the chip group's bounding
+  centre (not each chip centre separately), gap-column containment, width bound and no
+  vertical charge. Rotation (`onConfigurationChanged` → `KeypadView.rebuild()`) and the
+  one size-change re-layout recompute the geometry and redraw the cached list without
+  calling refresh.
 
-**Premise correction (B9):** #429 is open with no comments, findings or rulings; its own
-scope makes candidate-window placement, numeric-pad `0` and split-width changes
-analysis-only before a maintainer ruling. The current `assets/keypad/numeric.json` still
-puts `0` at the far right; #463 changes neither the numeric pad nor split width/gap/KP13
-rows. The placement above is a **provisional proposal awaiting #285's shape decision and
-#429's placement ruling**. Behaviour-changing implementation of the placement requires the
-maintainer checkpoint/ruling; if implementation proceeds provisionally, that decision and
-the measurement gate (strip total height, usable editor area, touch reach, overlap) are
-recorded before code changes.
+**Direction record (B9 update):** #429's maintainer direction of 2026-12-24 is now the
+basis for the landscape 60 % key area and vertical candidate list above; it is recorded
+with the measured AVD values in `docs/DESIGN-ANDROID-KEYPAD.md` §17.7 and
+`docs/SPEC-ANDROID-KEYPAD.md` §KP23. Still awaiting a maintainer ruling: the numeric-pad
+`0` placement survey proposal (`docs/DESIGN-ANDROID-INPUT-HINTS.md` §6.3;
+`assets/keypad/numeric.json` and its `0` at the far right are unchanged), moving top-strip
+controls into the centre gap (#429's 2026-12-19 direction), and #285's candidate-window
+shape. No candidate logic was added to Kotlin; chips keep their engine-index view id,
+accessible name, tap selection, no-auto-apply, secure/OFF suppression and the provisional
+#308 display defaults.
 
 ### 2.3 Relation to the Hanja dialog
 
@@ -567,14 +581,18 @@ local ≠ CI because tier E1 registers only with `ANDROID_HOME`). Cases:
   selection-abandon with two editor sessions; no candidate/refresh/record in a secure
   editor; fixture/doctor test that `evaluation_only` rows exist and are not in live
   adjacency.
-- **Geometry (B2/B9):** candidate strip reserved stable height per orientation; keyboard
-  height `keypadHeightDp` (excluding `LayoutPicker`, named explicitly): portrait 255+44=299;
-  phone landscape 914×411 dp ready 175+30=205 ≤205 and unavailable 205+0=205 ≤205; tablet
-  split 610 dp 255+0=255 vertical ≤305 with strip in gap and no row loss; low-headroom
-  orientation hides strip (stripVertical=0) instead of exceeding KP22; rotation rebuild;
-  readiness transition 36→30 measured/recorded; no row-height change on chip show/hide;
-  no-overlap; accessibility name/id and traversal; long-word ellipsis in narrow gap;
-  Hanja hides strip; numeric pad/split unchanged.
+- **Geometry (B2/B9 + #429 2026-12-24):** candidate strip reserved stable height in
+  portrait; landscape list vertical in the horizontal space freed by the 60 % key band
+  and reserves zero vertical height. `keypadHeightDp` (excluding `LayoutPicker`, named
+  explicitly): portrait 255+44=299; phone landscape 914×411 dp (ready or not) rows 36 dp,
+  grid 205 dp, strip 0 → 205 ≤205; tablet split 610 dp rows 46 dp, 255+0=255 ≤305, gap
+  derived from the 60 % key area (default 2 %: gap 342 dp, slot 326 dp); unsplit phone
+  landscape content-width side gutter (measured 156 dp gutter / 140 dp slot) centres the
+  60 % key span; unavailable narrow slot hides the surface (no strip height to subtract);
+  rotation and one size-change re-layout; no row-height change on chip show/hide;
+  no-overlap; vertical candidates guarded by group centre/gap containment; accessibility
+  name/id and traversal; long-word ellipsis; Hanja hides strip; numeric pad rows unchanged
+  except the 60 % landscape width.
 - **Kotlin writer seam (B3/B4/B5/B6/B8 + async contract):** `offerRound` returns a
   handle before any I/O; a tap queued immediately behind/ before the offer write
   completes resolves the assigned `seq` in FIFO order and settles `kept` with
@@ -683,9 +701,11 @@ implementation or the stated approach is not implementable):**
 4. **#308 show/select policy:** count, margin threshold, selecting key, exact-entry
    visibility. Exposed as options with provisional defaults (one candidate, exact hidden,
    margin 0, tap only, never auto-apply).
-5. **#285/#429 open (analysis-only #429):** candidate-window shape and placement are
-   provisional proposals awaiting rulings; #429's numeric-pad/split analysis is unruled;
-   behaviour-changing implementation of placement needs a checkpoint/ruling (B9).
+5. **#285/#429 — split status:** #429's 2026-12-24 maintainer direction settles the
+   landscape 60 % key area and vertical candidate list (implemented and measured on the
+   emulator in `DESIGN-ANDROID-KEYPAD.md` §17.7). #285's candidate-window shape remains
+   open; #429's numeric-pad `0` proposal and centre-gap top-strip controls remain
+   unruled/pending.
 6. **Boundary shapes `1`↔`ㅂ` and `space`↔`ㅠ`:** `evaluation_only` rows with
    `live:false`; runtime adjacency does not load them; live recovery would change the
    FE2/FE4/FE5/FE18 boundary rule and needs a requirement ruling. Offline evaluation keeps
@@ -710,6 +730,8 @@ implementation or the stated approach is not implementable):**
 
 ## 9. Design review response (revision 2, 2026-12-20)
 
+*Historical record; §2.2 and the 2026-12-24 bullet in §11 supersede its landscape strip geometry.*
+
 | item | change in this revision |
 |---|---|
 | **B1 prepare/refresh race** | §3.2 adds a `candidateState` READY gate: refresh is never called before prepare returns READY, a context-level `hunmin_ctx_candidate_prepare(ctx, surface, layout)` (owner #456) replaces layer-pointer background prepare; fallback serialization/join on close is specified, executor is joined before layers/ctx free, and cold-key/close tests are listed (§8.1). |
@@ -725,6 +747,8 @@ implementation or the stated approach is not implementable):**
 
 ## 10. Design review response (revision 3, 2026-12-20)
 
+*Historical record; §2.2 and the 2026-12-24 bullet in §11 supersede its landscape strip geometry.*
+
 | item | change in this revision |
 |---|---|
 | **Async FE25 writer contract (blocking)** | §5.1 replaces `offerRound: OfferHandle?`/raw-`seq` returns with a synchronous `RoundHandle(oid, offerUs, epoch)` returned before any I/O; all commands (`tap`, `select`, `roundBoundary`, `modeSwitched`, `secureField`, `finishInput`, `setEnabled`, `reset`, `shutdown`, `ingest`) are immutable FIFO commands on one executor addressing the handle; the handle's writer `seq`s are resolved by the executor after `WriteRound` and a queued tap before completion works in order. §5.1/§5.3 pass service-captured `eventUs`/`tapUs`/`offerUs` and require the timestamped shared-writer API (`write(input, offerUs, wallMs)`, `select(seq, sdMs, eventUs)`, `roundBoundary(finalWord, eventUs)`, `setSecureField(value, eventUs)`, `shutdown(eventUs)`, plus `setEnabled`/`reset(eventUs)`) as a named #467/#428 interface prerequisite (§8.3 item 2), with `dt`/`sd` floor-divided from µs and no `nowMs()` on the worker. §5.4 puts reset/toggle/setEnabled on the same FIFO with a writer epoch; stale-epoch commands are ignored. §8.1 adds queued-tap-before-write, forced-delay timestamp, and reset-racing-write tests. |
@@ -738,6 +762,20 @@ implementation or the stated approach is not implementable):**
 | **No disagreements** | All revision-2 findings and non-blocking notes are accepted; remaining items are the owning-task interface prerequisites in §8.3 and the maintainer gates (#308, #285/#429). The AI Hub part of B11 was resolved by the 2026-12-21 ruling, §7, and the derived candidate artifact is committed with source attribution/terms in its `LICENSE.md`/`meta.json` (`docs/IMPLEMENTATION-456.md`). |
 
 ## 11. Implementation note (2026-12-21, issue #463)
+
+- **2026-12-24 #429 direction implemented.** Landscape (split and phone-unsplit) now
+  spends 60 % of the full display width on the visible key area; split gap is derived
+  (default 2 % on 975 dp: 342 dp layout gap, 326 dp candidate slot) and unsplit phone
+  landscape centres the 60 % band (measured 548.2 dp = 60.0 % of the display) with the
+  vertical candidate list in the right side gutter (measured slot 140.2 dp). Landscape
+  candidate lists are vertical (`CandidateStripPlacement.verticalList`), 44 dp chips
+  with 4 dp gaps, inside a grid-height scroll overlay with no vertical charge; portrait
+  keeps the horizontal 44 dp strip. `KeypadView` re-lays out once on size change because
+  root system-bar padding narrows the content width below the display width (the first
+  measurement read 54.1 % on phone landscape before that correction). Measured AVD
+  figures, numeric-pad rows, tool checks and the remaining pending items (numeric `0`,
+  top-strip controls, #285 shape) are recorded in `DESIGN-ANDROID-KEYPAD.md` §17.7 and
+  `DESIGN-ANDROID-INPUT-HINTS.md` §6.3.
 
 This section records what the implementation shipped and where it departed from
 the design text because a named prerequisite merged first; it changes no
@@ -785,7 +823,9 @@ requirement or ruling.
   invalid entry; `tools/touch-geometry.py --offer-ring` selfcheck builds real
   schema-2/schema-1 rings and uses file geometry for legacy 512-slot slot count;
   `tools/keypad-geometry-check.py` rejects a chip below/overlapping the grid and
-  `tools/keypad-split-check.py` checks symmetric gap placement/width. E2E #463
+  `tools/keypad-split-check.py` checks symmetric gap placement/width (and the
+  2026-12-24 #429 update checks the chip-group centre, since the split now draws
+  full-width vertically stacked chips). E2E #463
   allocates its own temp file (runnable under `HUNMIN_E2E_SKIP_TO_GESTURE=1`),
   cleans the sideloaded `files/hunmin-candidate` tree, retries the cold-prepare
   race and checks secure-editor suppression. On this emulator the test editor
@@ -798,10 +838,12 @@ requirement or ruling.
   latency/memory and APK size measurements remain `[device]` pending; debug/emulator
   work can still use the synthetic fixture sideload via the optional second context
   root;
-  #308 show/select defaults are provisional options; #285/#429 placement stays
-  provisional; the FE25 ingest-sink follow-up is #468; E2 Hanja hide/resume
+  #308 show/select defaults are provisional options; #285's candidate-window shape and
+  #429's numeric `0` placement / top-strip control proposal remain pending; the FE25
+  ingest-sink follow-up is #468; E2 Hanja hide/resume
   remains pending because on-screen composition lives in `touchEngine` while
-  `openHanjaWindow()` reads the hardware `engine` layer (§8.3 item 8), and
-  split/tablet placement has no E2 device (the only emulator AVD is a phone, so
-  split placement stays tier-E1 model-tested); device/emulator latency, memory
+  `openHanjaWindow()` reads the hardware `engine` layer (§8.3 item 8); the #429
+  landscape 60 % key area and vertical candidate list were measured on the emulator
+  2026-12-24 (`DESIGN-ANDROID-KEYPAD.md` §17.7), including the 2560x1600 tablet override
+  split (no longer only tier-E1 model-tested); device/emulator latency, memory
   and natural-session readings are `[device]`/`[person]` as §8.2 states.

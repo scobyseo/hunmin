@@ -189,7 +189,10 @@ object CandidateSurfaceIds {
 }
 
 /** Where the #463 strip goes for the current orientation/page. Pure so tier E1
- *  can assert portrait/landscape/rotation/split without a View. */
+ *  can assert portrait/landscape/rotation/split without a View. Landscape uses
+ *  a vertical list in the horizontal space freed by the 60% key band: the KP23
+ *  centre gap (split) or the centred band's side gutter (unsplit). Portrait
+ *  keeps the horizontal strip above the grid. */
 data class CandidateStripPlacement(
     val mode: Mode,
     val verticalHeightDp: Int,
@@ -197,15 +200,18 @@ data class CandidateStripPlacement(
     val maxLines: Int,
     val ellipsizeEnd: Boolean,
     val stripBeforeKeys: Boolean,
+    /** Stacked vertically (landscape) rather than side by side (portrait). */
+    val verticalList: Boolean = false,
 ) {
-    enum class Mode { NONE, ABOVE_GRID, SPLIT_GAP }
+    enum class Mode { NONE, ABOVE_GRID, SPLIT_GAP, SIDE_GUTTER }
 }
 
 /**
- * Pure presentation decisions for the candidate strip (#463 §2.1/§2.2):
- * placement, one accessible node per chip with the engine index in the view
- * id, and single-line end ellipsis in the narrow split gap. KeypadView renders
- * these values; it holds no separate geometry/policy of its own.
+ * Pure presentation decisions for the candidate strip (#463 §2.1/§2.2, #429):
+ * placement, list orientation, one accessible node per chip with the engine
+ * index in the view id, and single-line end ellipsis where the slot is narrow.
+ * KeypadView renders these values; it holds no separate geometry/policy of its
+ * own.
  */
 object CandidateStripModel {
     const val MAX_LINES = 1
@@ -230,6 +236,8 @@ object CandidateStripModel {
         screenHeightDp: Int,
         candidateReady: Boolean,
         pageActive: Boolean,
+        edgePercent: Int = EdgeMargin.DEFAULT.percent,
+        contentWidthDp: Int = screenWidthDp,
     ): CandidateStripPlacement {
         if (!candidateReady || !pageActive)
             return CandidateStripPlacement(
@@ -239,26 +247,33 @@ object CandidateStripModel {
         val shortSide = minOf(screenWidthDp, screenHeightDp)
         val split = KeypadGeometry.shouldSplit(landscape, shortSide)
         if (split) {
-            if (!KeypadGeometry.splitCandidateAvailable(screenWidthDp))
+            if (!KeypadGeometry.splitCandidateAvailable(screenWidthDp, edgePercent))
                 return CandidateStripPlacement(
                     CandidateStripPlacement.Mode.NONE, 0, 0, MAX_LINES, ELLIPSIZE_END,
                     STRIP_BEFORE_KEYS,
                 )
             return CandidateStripPlacement(
                 CandidateStripPlacement.Mode.SPLIT_GAP, 0,
-                KeypadGeometry.splitCandidateWidthDp(screenWidthDp),
-                MAX_LINES, ELLIPSIZE_END, STRIP_BEFORE_KEYS,
+                KeypadGeometry.splitCandidateWidthDp(screenWidthDp, edgePercent, contentWidthDp),
+                MAX_LINES, ELLIPSIZE_END, STRIP_BEFORE_KEYS, verticalList = true,
             )
         }
-        val vertical = KeypadGeometry.stripHeightDp(landscape, screenHeightDp, split = false, ready = true)
-        if (vertical <= 0)
+        if (landscape) {
+            if (!KeypadGeometry.unsplitCandidateAvailable(screenWidthDp, edgePercent, contentWidthDp))
+                return CandidateStripPlacement(
+                    CandidateStripPlacement.Mode.NONE, 0, 0, MAX_LINES, ELLIPSIZE_END,
+                    STRIP_BEFORE_KEYS,
+                )
             return CandidateStripPlacement(
-                CandidateStripPlacement.Mode.NONE, 0, 0, MAX_LINES, ELLIPSIZE_END,
-                STRIP_BEFORE_KEYS,
+                CandidateStripPlacement.Mode.SIDE_GUTTER, 0,
+                KeypadGeometry.unsplitCandidateWidthDp(screenWidthDp, edgePercent, contentWidthDp),
+                MAX_LINES, ELLIPSIZE_END, STRIP_BEFORE_KEYS, verticalList = true,
             )
+        }
+        val vertical = KeypadGeometry.stripHeightDp(landscape = false, screenHeightDp, split = false, ready = true)
         return CandidateStripPlacement(
             CandidateStripPlacement.Mode.ABOVE_GRID, vertical, 0,
-            MAX_LINES, ELLIPSIZE_END, STRIP_BEFORE_KEYS,
+            MAX_LINES, ELLIPSIZE_END, STRIP_BEFORE_KEYS, verticalList = false,
         )
     }
 
