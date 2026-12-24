@@ -160,19 +160,21 @@ class CandidateSurfaceTest {
         assertEquals(44, KeypadGeometry.stripHeightDp(false, 800, false, true))
         assertEquals(0, KeypadGeometry.stripHeightDp(false, 800, false, false))
         assertEquals(299, KeypadGeometry.keypadHeightDp(false, 800, candidateReady = true))
-        // phone landscape 914x411 ready: strip 30, row 30, grid 175, keypad 205 <= 205
-        assertEquals(30, KeypadGeometry.stripHeightDp(true, 411, false, true))
-        assertEquals(30, KeypadGeometry.rowHeightDp(true, 411, candidateReady = true, split = false))
-        assertEquals(175, KeypadGeometry.gridHeightDp(
+        // landscape #429: vertical candidate list uses freed horizontal space and
+        // reserves 0 vertical height; phone rows 36, grid/keypad 205 <= 205.
+        assertEquals(0, KeypadGeometry.stripHeightDp(true, 411, false, true))
+        assertEquals(36, KeypadGeometry.rowHeightDp(true, 411, candidateReady = true, split = false))
+        assertEquals(205, KeypadGeometry.gridHeightDp(
             KeypadGeometry.rowHeightDp(true, 411, candidateReady = true, split = false)))
         assertEquals(205, KeypadGeometry.keypadHeightDp(
             true, 411, candidateReady = true, split = false, screenWidthDp = 914))
-        // without candidate data: row returns to 36, grid/keypad 205, strip 0
+        // readiness does not change a landscape row height
         assertEquals(36, KeypadGeometry.rowHeightDp(true, 411, candidateReady = false, split = false))
         assertEquals(0, KeypadGeometry.stripHeightDp(true, 411, false, false))
         assertEquals(205, KeypadGeometry.keypadHeightDp(
             true, 411, candidateReady = false, split = false, screenWidthDp = 914))
-        // tablet split 975x610: strip in gap, no vertical charge, rows stay 46
+        // tablet split 975x610: strip in the 342 dp centre gap, no vertical
+        // charge, rows stay 46; gap slot = 342 - 2*8 = 326 dp.
         assertEquals(0, KeypadGeometry.stripHeightDp(true, 610, true, true))
         assertEquals(46, KeypadGeometry.rowHeightDp(true, 610, candidateReady = true, split = true))
         assertEquals(255, KeypadGeometry.keypadHeightDp(
@@ -180,13 +182,18 @@ class CandidateSurfaceTest {
         assertTrue(KeypadGeometry.keypadHeightDp(
             true, 610, candidateReady = true, split = true, screenWidthDp = 975) <= 305)
         assertTrue(KeypadGeometry.splitCandidateAvailable(975))
-        assertEquals(130, KeypadGeometry.splitCandidateWidthDp(975))
-        assertFalse(KeypadGeometry.splitCandidateAvailable(411))
-        // low headroom hides the unsplit strip instead of breaking KP22
+        assertEquals(326, KeypadGeometry.splitCandidateWidthDp(975))
+        assertEquals(224, KeypadGeometry.splitGapDp(975, EdgeMargin.EIGHT.percent))
+        assertEquals(208, KeypadGeometry.splitCandidateWidthDp(975, EdgeMargin.EIGHT.percent))
+        assertFalse(KeypadGeometry.splitCandidateAvailable(150))
+        assertTrue(KeypadGeometry.unsplitCandidateAvailable(914))
+        assertEquals(164, KeypadGeometry.unsplitCandidateWidthDp(914))
+        assertEquals(140, KeypadGeometry.unsplitCandidateWidthDp(914, contentWidthDp = 865))
+        assertFalse(KeypadGeometry.unsplitCandidateAvailable(250))
+        // low headroom no longer hides the landscape side-gutter list
         assertEquals(0, KeypadGeometry.stripHeightDp(true, 320, false, true))
-        assertEquals(0, KeypadGeometry.stripHeightDp(true, 359, false, true))
-        assertEquals(0, KeypadGeometry.stripHeightDp(true, 409, false, true))
-        assertEquals(30, KeypadGeometry.stripHeightDp(true, 410, false, true))
+        assertTrue(KeypadGeometry.candidateSurfaceAvailable(
+            landscape = true, screenWidthDp = 914, screenHeightDp = 320, ready = true))
     }
 
     @Test
@@ -196,36 +203,49 @@ class CandidateSurfaceTest {
             candidateReady = true, pageActive = true)
         assertEquals(CandidateStripPlacement.Mode.ABOVE_GRID, portrait.mode)
         assertEquals(44, portrait.verticalHeightDp)
+        assertFalse(portrait.verticalList)
         assertTrue("strip precedes the key grid in traversal", portrait.stripBeforeKeys)
         assertEquals("single line", 1, portrait.maxLines)
         assertTrue("long word ellipsizes in narrow width", portrait.ellipsizeEnd)
-        // Phone landscape reserves 30 dp above the grid; rotation recomputes it.
+        // Phone landscape now uses the 60% band's right side gutter, vertical.
         val landscape = CandidateStripModel.placement(
             landscape = true, screenWidthDp = 914, screenHeightDp = 411,
             candidateReady = true, pageActive = true)
-        assertEquals(CandidateStripPlacement.Mode.ABOVE_GRID, landscape.mode)
-        assertEquals(30, landscape.verticalHeightDp)
+        assertEquals(CandidateStripPlacement.Mode.SIDE_GUTTER, landscape.mode)
+        assertEquals(0, landscape.verticalHeightDp)
+        assertEquals(164, landscape.slotWidthDp)
+        assertTrue("landscape lists candidates vertically", landscape.verticalList)
+        // Actual phone content width after 128 px cutout padding (~865 dp).
+        assertEquals(140, CandidateStripModel.placement(
+            landscape = true, screenWidthDp = 914, screenHeightDp = 411,
+            candidateReady = true, pageActive = true, contentWidthDp = 865).slotWidthDp)
         assertTrue("strip placement only changes on rotation/readiness, not chip show/hide",
             landscape != portrait)
-        // Low-headroom unsplit orientation: unavailable (no strip, no refresh).
+        // Narrow landscape: no usable slot, so unavailable (no refresh).
         assertEquals(CandidateStripPlacement.Mode.NONE, CandidateStripModel.placement(
-            landscape = true, screenWidthDp = 914, screenHeightDp = 320,
+            landscape = true, screenWidthDp = 250, screenHeightDp = 200,
             candidateReady = true, pageActive = true).mode)
         assertFalse(KeypadGeometry.candidateSurfaceAvailable(
-            landscape = true, screenWidthDp = 914, screenHeightDp = 320, ready = true))
+            landscape = true, screenWidthDp = 250, screenHeightDp = 200, ready = true))
         assertTrue(KeypadGeometry.candidateSurfaceAvailable(
             landscape = false, screenWidthDp = 411, screenHeightDp = 914, ready = true))
         assertFalse(KeypadGeometry.candidateSurfaceAvailable(
             landscape = false, screenWidthDp = 411, screenHeightDp = 914, ready = false))
-        // Tablet split: chip in the centre gap, no vertical charge, bounded width.
+        // Tablet split: vertical list in the wider centre gap, no vertical charge.
         val split = CandidateStripModel.placement(
             landscape = true, screenWidthDp = 975, screenHeightDp = 610,
             candidateReady = true, pageActive = true)
         assertEquals(CandidateStripPlacement.Mode.SPLIT_GAP, split.mode)
         assertEquals(0, split.verticalHeightDp)
-        assertEquals(130, split.slotWidthDp)
+        assertEquals(326, split.slotWidthDp)
+        assertTrue(split.verticalList)
         assertTrue(KeypadGeometry.candidateSurfaceAvailable(
             landscape = true, screenWidthDp = 975, screenHeightDp = 610, ready = true))
+        // A larger KP24 margin shrinks the gap slot, still in the 60% band.
+        val splitWideMargin = CandidateStripModel.placement(
+            landscape = true, screenWidthDp = 975, screenHeightDp = 610,
+            candidateReady = true, pageActive = true, edgePercent = EdgeMargin.EIGHT.percent)
+        assertEquals(208, splitWideMargin.slotWidthDp)
         // Non-active page/mode hides the strip without changing row geometry.
         assertEquals(CandidateStripPlacement.Mode.NONE, CandidateStripModel.placement(
             landscape = false, screenWidthDp = 411, screenHeightDp = 914,
@@ -237,9 +257,9 @@ class CandidateSurfaceTest {
         assertEquals("가나 73%", CandidateStripModel.chipText("가나", 73))
         assertEquals("가나 73%", CandidateStripModel.contentDescription("가나", 73))
         assertEquals("가나", CandidateStripModel.chipText("가나", null))
-        // Chip show/hide does not alter row height; readiness does.
+        // Landscape row height does not depend on candidate readiness (#429).
         assertEquals(46, KeypadGeometry.rowHeightDp(false, 914, candidateReady = true))
-        assertEquals(30, KeypadGeometry.rowHeightDp(true, 411, candidateReady = true))
+        assertEquals(36, KeypadGeometry.rowHeightDp(true, 411, candidateReady = true))
         assertEquals(36, KeypadGeometry.rowHeightDp(true, 411, candidateReady = false))
     }
 

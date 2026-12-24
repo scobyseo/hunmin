@@ -293,6 +293,17 @@ with the N2 mode row, because the pad is a different task (math and delimiters,
 not typing words) and its geometry ancestor should be the calculator, not the
 text picture — but this is exactly what HINT-numeric-surface asks.
 
+**Numeric `0` placement survey (#429, recorded 2026-12-24; proposal, not a
+ruling).** The shipped `keypad/numeric.json` (the #333 provisional N1 layout)
+has bottom row `, . : ; 0`, putting `0` at the far right (verified from the
+committed asset: rows are `+123/=`, `-456()`, `*789[]`, `,.:;0`). The survey
+proposal is to move `0` to the bottom-row middle: `, . 0 : ;` (recommended),
+with `, 0 . : ;` as the alternative; the current far-right arrangement is the
+third option. No key is added or removed — the owned inventory and
+`RULED_NUMERIC_ROWS` stay unchanged. This is left open for the maintainer's
+ruling; `numeric.json` and `tools/symbol-data-check.py` are untouched until
+ruled.
+
 ### 6.4 Entry, return, and what the engine never sees
 
 - **Entry is automatic** (all three surveyed IMEs switch at `onStartInput`;

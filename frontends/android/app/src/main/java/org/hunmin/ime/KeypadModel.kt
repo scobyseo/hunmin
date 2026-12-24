@@ -667,26 +667,28 @@ object KeypadGeometry {
      */
     const val SPLIT_MIN_SHORT_SIDE_DP = 600
 
-    /** KP23: the centre gap, as a share of the display width. PROVISIONAL. */
-    const val SPLIT_GAP_FRACTION = 0.15f
+    /**
+     * Landscape key-area share of the FULL display width (maintainer direction
+     * 2026-12-24, issue #429, verbatim: "가로모드에서 키가 보이는 영역이 너무
+     * 커. 전체 폭의 60%를 사용하는 게 좋을 것 같아."). It applies to split
+     * and unsplit landscape; portrait is unchanged (KP13's 46 dp picture). The
+     * visible key region is 60% of the display width: split halves share that
+     * region equally and the centre gap absorbs the remainder left by KP24's
+     * palm margins; unsplit keys are centred in the same 60% band and the
+     * 20% per-side gutters absorb the rest. Integer percentage keeps the rule
+     * exact without float drift.
+     */
+    const val LANDSCAPE_KEY_AREA_PERCENT = 60
 
-    /** KP23: the gap's bounds in dp. PROVISIONAL — the floor keeps the two
-     *  sides visibly separate on a just-wide-enough display, the cap stops the
-     *  gap outrunning the keys on a tablet. */
-    const val SPLIT_GAP_MIN_DP = 48
-    const val SPLIT_GAP_MAX_DP = 180
-
-    /** FE24 #463 §2.2: the reserved candidate strip height, paper/adult; it is
-     *  fixed per orientation and page while candidate data is READY so a chip
-     *  appearing/disappearing never reflows the keycaps or resizes the window. */
+    /** FE24 #463 §2.2: the reserved portrait candidate strip height (paper/
+     *  adult); fixed per page while candidate data is READY so a chip
+     *  appearing/disappearing never reflows the keycaps or resizes the window.
+     *  In landscape the candidate list is vertical in the horizontal space the
+     *  60% key band frees (KP23 gap / side gutter) and reserves no height. */
     const val CANDIDATE_STRIP_DP = 44
 
-    /** Below this leftover the unsplit candidate surface is unavailable
-     *  (stripVertical = 0) rather than eating into the KP22 row floor. PROVISIONAL. */
-    const val CANDIDATE_STRIP_MIN_DP = 30
-
-    /** Split landscape: padding each side of the gap slot and minimum usable
-     *  chip width (`gap - 2*padding >= 48`). PROVISIONAL (#463 §2.2). */
+    /** Split/unsplit landscape candidate column: padding each side of the slot
+     *  and minimum usable chip width (`slot >= 48`). PROVISIONAL (#463 §2.2). */
     const val SPLIT_CANDIDATE_PADDING_DP = 8
     const val SPLIT_CANDIDATE_MIN_WIDTH_DP = 48
 
@@ -704,11 +706,12 @@ object KeypadGeometry {
         rowHeightDp(landscape, screenHeightDp, candidateReady = false, split = false)
 
     /**
-     * Row height with the FE24 candidate strip budget reserved BEFORE dividing
-     * the row budget (#463 §2.2, KP22). Row heights never depend on candidate
-     * visibility — only orientation or candidate-data readiness changes them.
-     * Split tablet landscape puts the strip in the centre gap (no vertical
-     * charge). Ready phone landscape at 411 dp: stripDp=30, row=30, grid=175.
+     * Row height for the current orientation and screen height (KP22). Landscape
+     * rows stay within [MAX_SCREEN_FRACTION] of the display height, down to
+     * [MIN_ROW_DP]. Candidate readiness never changes a landscape row height:
+     * the 2026-12-24 vertical landscape candidate list sits in the horizontal
+     * space freed by the 60% key band (centre gap or side gutter), not above
+     * the grid. Portrait stays the picture's 46 dp.
      */
     fun rowHeightDp(
         landscape: Boolean,
@@ -719,23 +722,16 @@ object KeypadGeometry {
         if (!landscape) return PORTRAIT_ROW_DP
         val half = (screenHeightDp * MAX_SCREEN_FRACTION).toInt()
         val gaps = ROW_GAP_DP * ROWS
-        if (split) return ((half - gaps) / ROWS).coerceIn(MIN_ROW_DP, PORTRAIT_ROW_DP)
-        val strip = stripHeightDp(true, screenHeightDp, split = false, ready = candidateReady)
-        return ((half - gaps - strip) / ROWS).coerceIn(MIN_ROW_DP, PORTRAIT_ROW_DP)
+        return ((half - gaps) / ROWS).coerceIn(MIN_ROW_DP, PORTRAIT_ROW_DP)
     }
 
     /** Vertical candidate strip reservation in dp (#463 §2.2). Portrait reserves
-     *  the full 44 while READY; split landscape 0 (gap slot); unsplit landscape
-     *  the leftover within half minus gap and 30 dp row floor, capped at 44, or
-     *  0 when below [CANDIDATE_STRIP_MIN_DP] (surface unavailable). */
+     *  the full 44 while READY; landscape reserves 0 because the vertical list
+     *  lives in the centre gap (split) or side gutter (unsplit) and takes no
+     *  vertical height from KP22's half-display bound. */
     fun stripHeightDp(landscape: Boolean, screenHeightDp: Int, split: Boolean, ready: Boolean): Int {
         if (!ready) return 0
-        if (!landscape) return CANDIDATE_STRIP_DP
-        if (split) return 0
-        val half = (screenHeightDp * MAX_SCREEN_FRACTION).toInt()
-        val headroom = half - ROW_GAP_DP * ROWS - ROWS * MIN_ROW_DP
-        val strip = headroom.coerceIn(0, CANDIDATE_STRIP_DP)
-        return if (strip < CANDIDATE_STRIP_MIN_DP) 0 else strip
+        return if (landscape) 0 else CANDIDATE_STRIP_DP
     }
 
     /** Key grid height for a row height, in dp. */
@@ -750,25 +746,69 @@ object KeypadGeometry {
         split: Boolean = false,
         screenWidthDp: Int = 0,
     ): Int {
-        val stripReady = candidateReady && (!split ||
-            (screenWidthDp > 0 && splitCandidateAvailable(screenWidthDp)))
-        val row = rowHeightDp(landscape, screenHeightDp, stripReady, split)
-        val strip = if (split && stripReady) 0 else
-            stripHeightDp(landscape, screenHeightDp, split, stripReady)
+        val row = rowHeightDp(landscape, screenHeightDp, candidateReady, split)
+        val strip = stripHeightDp(landscape, screenHeightDp, split, candidateReady)
         return gridHeightDp(row) + strip
     }
 
-    /** Split landscape gap slot usable width and availability (#463 §2.2). */
-    fun splitCandidateWidthDp(screenWidthDp: Int): Int =
-        (splitGapDp(screenWidthDp) - 2 * SPLIT_CANDIDATE_PADDING_DP).coerceAtLeast(0)
+    /** Landscape key area width in dp: 60% of the full display width. This is
+     *  the visible outermost-keycap span; rowView's inter-key margins shave
+     *  one ROW_GAP_DP from a contiguous key group, compensated by the layout
+     *  widths below. */
+    fun landscapeKeyAreaWidthDp(screenWidthDp: Int): Int =
+        screenWidthDp * LANDSCAPE_KEY_AREA_PERCENT / 100
 
-    fun splitCandidateAvailable(screenWidthDp: Int): Boolean =
-        splitCandidateWidthDp(screenWidthDp) >= SPLIT_CANDIDATE_MIN_WIDTH_DP
+    /** Unsplit landscape: the visible 60% key band is centred inside the
+     *  actual content width (root system-bar padding can narrow it below
+     *  Configuration.screenWidthDp), leaving this side gutter (20% of the full
+     *  display by default). KP24's percentage stays the margin mechanism; the
+     *  60% band's gutter is the larger effective edge inset (all shipped
+     *  settings are ≤ 8% < 20%). */
+    fun landscapeSideGutterDp(
+        screenWidthDp: Int,
+        edgePercent: Int = EdgeMargin.DEFAULT.percent,
+        contentWidthDp: Int = screenWidthDp,
+    ): Int {
+        val layoutBand = landscapeKeyAreaWidthDp(screenWidthDp) + ROW_GAP_DP
+        return maxOf(
+            edgeInsetDp(edgePercent, screenWidthDp),
+            (contentWidthDp - layoutBand) / 2,
+        )
+    }
 
-    /** #463 §2.2/§8.1: whether the candidate strip has usable geometry now.
-     *  Unsplit low-headroom displays return false (stripVertical=0) and narrow
-     *  split gaps return false, so the service does not refresh/offer chips no
-     *  KeypadView can draw. */
+    /** Split landscape gap slot usable width and availability (#463 §2.2).
+     *  The gap absorbs what KP24's palm margins and the two halves' outer key
+     *  margins leave after the 60% visible key area. */
+    fun splitCandidateWidthDp(
+        screenWidthDp: Int,
+        edgePercent: Int = EdgeMargin.DEFAULT.percent,
+        contentWidthDp: Int = screenWidthDp,
+    ): Int = (splitGapDp(screenWidthDp, edgePercent, contentWidthDp) -
+        2 * SPLIT_CANDIDATE_PADDING_DP).coerceAtLeast(0)
+
+    fun splitCandidateAvailable(
+        screenWidthDp: Int,
+        edgePercent: Int = EdgeMargin.DEFAULT.percent,
+    ): Boolean = splitCandidateWidthDp(screenWidthDp, edgePercent) >= SPLIT_CANDIDATE_MIN_WIDTH_DP
+
+    /** Unsplit landscape side-gutter candidate column usable width (#429). */
+    fun unsplitCandidateWidthDp(
+        screenWidthDp: Int,
+        edgePercent: Int = EdgeMargin.DEFAULT.percent,
+        contentWidthDp: Int = screenWidthDp,
+    ): Int = (landscapeSideGutterDp(screenWidthDp, edgePercent, contentWidthDp) -
+        2 * SPLIT_CANDIDATE_PADDING_DP).coerceAtLeast(0)
+
+    fun unsplitCandidateAvailable(
+        screenWidthDp: Int,
+        edgePercent: Int = EdgeMargin.DEFAULT.percent,
+        contentWidthDp: Int = screenWidthDp,
+    ): Boolean = unsplitCandidateWidthDp(screenWidthDp, edgePercent, contentWidthDp) >=
+        SPLIT_CANDIDATE_MIN_WIDTH_DP
+
+    /** #463 §2.2/§8.1: whether the candidate surface has usable geometry now.
+     *  Portrait needs its reserved strip while READY; split landscape needs the
+     *  derived centre gap; unsplit landscape needs its side gutter. */
     fun candidateSurfaceAvailable(
         landscape: Boolean,
         screenWidthDp: Int,
@@ -777,8 +817,11 @@ object KeypadGeometry {
     ): Boolean {
         if (!ready) return false
         val split = shouldSplit(landscape, minOf(screenWidthDp, screenHeightDp))
-        return if (split) splitCandidateAvailable(screenWidthDp)
-        else stripHeightDp(landscape, screenHeightDp, split = false, ready = true) > 0
+        return when {
+            split -> splitCandidateAvailable(screenWidthDp)
+            landscape -> unsplitCandidateAvailable(screenWidthDp)
+            else -> stripHeightDp(false, screenHeightDp, split = false, ready = true) > 0
+        }
     }
 
     /**
@@ -795,13 +838,21 @@ object KeypadGeometry {
         landscape && shortSideDp >= SPLIT_MIN_SHORT_SIDE_DP
 
     /**
-     * KP23: the centre gap in dp. Sized so each half ends up roughly a PORTRAIT
-     * keypad's width (a 914 dp landscape display minus a 137 dp gap leaves two
-     * ~388 dp halves): thumb reach in the split is thumb reach in portrait,
-     * which is the reach the picture's geometry was drawn for.
+     * KP23's centre gap, derived from the 2026-12-24 direction: the two visible
+     * key halves together take [LANDSCAPE_KEY_AREA_PERCENT] of the full display
+     * width, so the gap absorbs everything left after the KP24 palm inset on
+     * each edge and the two halves' outer key margins (ROW_GAP_DP each). At
+     * default 2% on a 975 dp display with zero root inset: gap = 975 - 2×19 -
+     * 585 - 10 = 342 dp; each half layout width 297.5 dp and visible key-spans
+     * 292.5 dp each = 585 dp total. The old 15% clamped gap (48–180 dp) is
+     * superseded by the 60% key-area direction.
      */
-    fun splitGapDp(screenWidthDp: Int): Int =
-        (screenWidthDp * SPLIT_GAP_FRACTION).toInt().coerceIn(SPLIT_GAP_MIN_DP, SPLIT_GAP_MAX_DP)
+    fun splitGapDp(
+        screenWidthDp: Int,
+        edgePercent: Int = EdgeMargin.DEFAULT.percent,
+        contentWidthDp: Int = screenWidthDp,
+    ): Int = (contentWidthDp - 2 * edgeInsetDp(edgePercent, screenWidthDp) -
+        landscapeKeyAreaWidthDp(screenWidthDp) - 2 * ROW_GAP_DP).coerceAtLeast(0)
 
     /**
      * KP24: the margin between an outermost key and the display edge, in dp, for

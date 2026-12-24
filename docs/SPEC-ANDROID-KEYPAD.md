@@ -843,10 +843,23 @@ Stated requirements, in the maintainer's order:
   on this AVD draws ONE keyboard across a 975 dp landscape display (no split),
   so a vendor cannot be copied as a threshold — the platform's tablet class is
   the reproducible rule.
-- **Centre gap — 15 % of the width, 48–180 dp.** A 975 dp display gets ~146 dp,
-  which leaves two ~414 dp halves — about a portrait phone's width, i.e. the
-  reach the picture's geometry was drawn for. PROVISIONAL: the percentage and
-  both bounds are measured against the AVD, not ruled.
+- **Centre gap — derived from the landscape key-width direction (2026-12-24).**
+  The maintainer's direction (issue #429, verbatim):
+
+  > "가로모드에서 키가 보이는 영역이 너무 커. 전체 폭의 60%를 사용하는 게 좋을 것 같아."
+  > "그리고 그것 때문에 후보창의 항목이 거의 안보이는데, 가로모드의 후보창은 후보를 세로로 나열하는 게 공간 효율에 좋을 것 같아."
+
+  The visible key area in **every landscape** (split and phone-unsplit) is
+  **60 % of the full display width**; portrait is unchanged (KP13). In the
+  split, the two equal halves together take that 60 % and the centre gap
+  absorbs everything left after KP24's palm margins (and the two halves'
+  outer key margins): at default 2 % on a 975 dp display with no system-bar
+  inset, the gap is 342 dp and each visible half is 292.5 dp. In unsplit
+  landscape the 60 % band is centred and side gutters absorb the rest. The
+  earlier provisional 15 % / 48–180 dp gap is superseded. Landscape candidate
+  lists are stacked vertically in that freed horizontal space (split centre
+  gap or unsplit side gutter), not side-by-side chips; portrait keeps the
+  horizontal strip above the grid.
 - **The two halves are equal width, and the gap is centred.** Each half divides
   its own width (5 keys vs 4 keys in a half therefore differ in key width):
   two thumb keyboards, not one grid with a hole.
@@ -897,7 +910,11 @@ constant this implementation picks.
   third answer is the one that does not guess: give the number a home in the UI
   and measure each choice on the device.
 - **0 % is a legal choice** and restores the picture's edge-to-edge grid (KP13)
-  exactly, which is what makes the comparison the maintainer wants possible.
+  in portrait and removes the split's outer inset in landscape. In **unsplit
+  landscape** #429's centred 60 % key band leaves 20 % side gutters, so the
+  palm-margin setting (≤ 8 %) is subsumed by the band's gutter there; the
+  mechanism and percentage rule remain unchanged, and the split/portrait
+  layouts still apply the chosen inset directly.
 - **The picture's edge-to-edge default is amended** (KP13). So is its type scale:
   a margin narrows the keys (at 2 % of a 411 dp phone the 10-across row goes
   36.2 → 34.1 dp), and with fixed 19/10/9 sp the label and corner hint
