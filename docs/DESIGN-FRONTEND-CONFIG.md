@@ -51,7 +51,8 @@ shared-candidate amendment that sets TSF/Android surface scope.
   Win32 dialog), fcitx5, IBus and Android (`§6`), including the candidate
   selection-key integration contract owned by issue #308 (`§7`).
 - Compatibility, migration, test plan and verification (`§8`, `§9`), with
-  genuine policy questions kept open (`§10`).
+  maintainer rulings recorded in `§10` and remaining #308/ABI coordination
+  noted separately.
 
 ### 1.2 What is deliberately not decided here
 
@@ -69,8 +70,10 @@ shared-candidate amendment that sets TSF/Android surface scope.
   particular, person-owned user-dictionary reset is the documented manual file
   removal under the ruled `#482` design; no in-app reset action is added here.
 - Prompt sheets, forced input for validation, issue closure, merging or any
-  maintainer ruling are outside this task. Open policy items are listed in
-  `§10` and are not silently resolved.
+  maintainer ruling are outside this task. The maintainer decisions on the
+  #498 open items are recorded as resolved in `§10.1`; separate #308
+  maintainer decisions and candidate data status/read-back coordination are
+  noted in `§10.3` and are not silently decided here.
 
 ### 1.3 Premises checked against the tree (2026-12-25, revision 4)
 
@@ -463,9 +466,8 @@ shared model and tests use; a legacy key name never defines a second option):
 | Host UI | `key_binding_auto_toggle` | — (not offered) | — (not offered) | — (not offered) | `hunmin_keys` `auto_toggle` |
 
 Where a frontend has no row for a **shared or engine canonical ID**, the
-exception is the one recorded in the `FE26` exception table or an open
-decision in `§10`; no frontend invents a second canonical id for the same
-value. **Native mapping uniqueness:** each canonical ID maps to at most one
+exception is the one recorded in the `FE26` exception table; no frontend
+invents a second canonical id for the same value. **Native mapping uniqueness:** each canonical ID maps to at most one
 native store key/entry per frontend, and one native store key/entry is mapped
 by at most one canonical descriptor (`language_keys` is the single descriptor
 for TSF `HangulEngKeys` / Android `hangul_eng`; `hanja_key` is the single
@@ -900,20 +902,59 @@ engine and holds no candidate logic. The registry is the shared state channel
 in both directions; no native read-only probe library, installer staging or
 engine-link change is added.
 
-- **Stored preferences (user-editable).** `HKCU\Software\Hunmin\TSF` keeps
+- **Stored preferences (user-editable) and TIP owner-intended writes.**
+  `HKCU\Software\Hunmin\TSF` keeps
 the existing seven values (`HangulLayout`, `LatinLayout`, `HangulEngKeys`,
 `HanjaKey`, `CommitUnit`, `Autoswitch`, `SpecialMods`) and gains the new
 canonical rows (`CandidateShownMax`, `CandidateListMax`, `CandidateShowExact`,
 `CandidateMinMarginMilli`, `CandidateGuardDist0`, `CandidateGuardSuppressValid`,
 `CandidateEditRadius`, `SuggestionRecord` + one-shot reset values/actions as
-appropriate). Only the settings surfaces write preferences (the TIP does not
-write preference values except owner-normalising a refused/masked engine row as
-specified below); the TIP reads them with the unchanged `TSF12` order
-**environment override → registry → default**. A sibling `ConfigRevision`
-REG_DWORD (monotonic, bumped by the settings writer on every successful save;
-never bumped on failure) records the stored edit generation. Storage failure
-(`hunmin_tsf_config_save`/registry write false) shows `store_failed` and leaves
-`ConfigRevision` and preferences unchanged.
+appropriate). Settings surfaces write the user-requested rows; the live TIP is
+also a legitimate preference writer for **owner-initiated transitions only**:
+`Autoswitch` when it services the `HUNMIN_SPECIAL_AUTOSWITCH` chord
+(`CTextService::SpecialPerform` reads the engine option and persists the new
+state — existing ReqMode13/TSF behaviour and tests are preserved, not removed),
+and owner-normalisation of a refused/masked engine-owned value as specified
+below. Every TIP read of preferences uses the unchanged `TSF12` order
+**environment override → registry → default**.
+- **Serialized preference write protocol.** All preference writers (settings
+exe, interim dialog where reachable, and the TIP owner-initiated writes) use
+one per-user named mutex (`Local\HunminTsfConfigWrite`) around
+read-modify-write:
+  1. Validate all values/terminators before writing; read current stored values
+     and `ConfigRevision` under the mutex.
+  2. Merge only the fields this writer owns or the user changed (settings
+     writes changed rows only; a TIP chord/normalisation write changes only its
+     single owner field). Do not rewrite untouched fields from a stale
+     snapshot; if `ConfigRevision` changed between read and write, re-read and
+     merge again or fail with a retryable `store_failed` reason.
+  3. Write only the changed preferences individually (not the whole seven-slot
+     `hunmin_tsf_config_save` snapshot), then increment and write
+     `ConfigRevision` last as the commit marker. A successful settings write or
+     TIP chord/normalisation write both bump `ConfigRevision` and become the
+     revision the TIP publishes in `HostState`.
+  4. **Partial-failure semantics:** on any value write failure, do not bump
+     `ConfigRevision`; attempt to restore already-written values from the
+     pre-read snapshot under the same mutex and report `store_failed`. If
+     rollback also fails (or the revision write itself fails after value
+     writes), leave `ConfigRevision` at the previous value, publish/report
+     `store_failed` (TIP publishes a refused/unknown status for the affected
+     row and the previous effective value), and never present the partial
+     snapshot as stored/applied. If a retry succeeds, it is a new serialized
+     write.
+  5. After a successful TIP chord/normalisation write, the TIP publishes
+     `HostState` with the same bumped `ConfigRevision` and the effective/
+     status/source values so the UI sees the change as applied rather than
+     pending. If an environment override masks `Autoswitch`, the TIP still
+     persists the engine answer as before but publishes `Source=env` and the
+     override-effective value; the UI does not claim the stored value is
+     active.
+- **ConfigRevision and storage failure.** A sibling `ConfigRevision`
+REG_DWORD (monotonic, bumped on every successful settings or TIP
+preference write; never bumped on failure) records the stored edit
+generation. Storage failure (`hunmin_tsf_config_save`/registry write false or
+the partial-failure case above) shows `store_failed` and leaves the previous
+effective/persisted value visible.
 - **Published effective/dependency state (TIP-owned, read-only to the UI).**
 The live TIP publishes its owner answers under a separate subtree
 `HKCU\Software\Hunmin\TSF\HostState\<pid>` — only the TIP writes it; the
@@ -1004,8 +1045,13 @@ paths OFF), legacy `HUNMIN_TSF_CANDIDATE_DISPLAY_MAX` > 5 list-cap behavior,
 short-option/absence defaults, both-surface row parity, and the registry state
 channel: TIP publish schema/generation/effective/status/reason/source, stale
 and PID-reuse rejection, missing/partial state, pending `ConfigRevision`, save
-failure, multiple-host disagreement, and that the settings exe never opens or
-links the engine (issue #71 constraint). No in-app user-dictionary reset action
+failure, partial-failure/rollback semantics, multiple-host disagreement, and
+that the settings exe never opens or links the engine (issue #71 constraint).
+TSF chord tests must cover `HUNMIN_SPECIAL_AUTOSWITCH` serviced-transition
+persistence to `Autoswitch` with `ConfigRevision` bump and matching published
+`HostState` visibility, and concurrent settings edit + chord write preserving
+both changes via serialized read-modify-write/merge (no whole-snapshot
+clobber). No in-app user-dictionary reset action
 is claimed or tested; existing read-only load tests remain. Live WinUI rendering
 and capture remain `[person]`/device-bound as today.
 
@@ -1298,6 +1344,16 @@ are exposed now under `FE26` (`§3.4`, `§4.2`, `§6`) and are not deferred here
   default-build IBus keeps its existing `#ifdef`-hidden window rows (recorded
   exception; schema keys remain internal). Builds with the flag expose runtime
   stored opt-in/reset on all four.
+- **TSF owner-initiated preference writes stay compatible.** The live TIP
+  continues to persist the serviced `HUNMIN_SPECIAL_AUTOSWITCH` chord transition
+  to `Autoswitch` (ReqMode13/TSF behaviour and its tests are preserved) and may
+  owner-normalise a refused/masked engine value. These writes use the serialized
+  mutex/read-modify-write/merge protocol, write only the affected field, bump
+  `ConfigRevision`, and publish the same revision in `HostState`; a concurrent
+  settings edit and chord write merge rather than clobbering each other. A
+  partial/failed write never advances `ConfigRevision`, rolls back when
+  possible, and reports `store_failed`; no partial snapshot is presented as
+  active.
 - **Current tree gaps to close under implementation.** TSF WinUI missing
   autoswitch/special rows (`TSF15`); TSF no stored suggestion opt-in/reset;
   Android `commit_behavior` and
@@ -1327,8 +1383,8 @@ future `frontend-config-model` ctest id, registration only after the
   uniqueness per frontend** (one canonical ID per native store key/entry, and
   one native store key/entry per canonical descriptor); legacy alias mapping
   (`CandidateMax`/`candidate-max` → `candidate_shown_max`) resolves once;
-  every shared/engine canonical missing-row case has an `FE26` exception or
-  open `§10` decision, and host-only `— (not offered)` cells are exempt;
+  every shared/engine canonical missing-row case has an `FE26` exception, and
+  host-only `— (not offered)` cells are exempt;
 - dependency table over every snapshot combination: available, data missing,
   data broken, prerequisite off, host unsupported, build absent, env override
   active, unknown host, out-of-domain value, clamped/masked value, engine
@@ -1392,7 +1448,7 @@ Reuse existing test homes and commands:
 
 | Frontend | Existing test ids / seams | Add |
 |---|---|---|
-| TSF | tier-F1 `tsf-test`, `tsf-config-test`, flagged `HUNMIN_SUGGESTION_RECORD=ON` standalone run | both-surface rows, `TSF12` precedence/env readback, candidate display rows and legacy `DISPLAY_MAX` > 5 list-cap fallback, `HanjaKey` default `v1:25:0` capture/read-back/reset, suggestion opt-in/reset with `HUNMIN_SUGGESTION_ENABLED` masking, syllable normalisation, registry `HostState` publish/read schema, stale/PID-reuse/missing/partial/pending-config-revision/multi-host states, no-engine-link invariant, resets (no in-app user-dict action) |
+| TSF | tier-F1 `tsf-test`, `tsf-config-test`, flagged `HUNMIN_SUGGESTION_RECORD=ON` standalone run | both-surface rows, `TSF12` precedence/env readback, candidate display rows and legacy `DISPLAY_MAX` > 5 list-cap fallback, `HanjaKey` default `v1:25:0` capture/read-back/reset, suggestion opt-in/reset with `HUNMIN_SUGGESTION_ENABLED` masking, syllable normalisation, registry `HostState` publish/read schema, stale/PID-reuse/missing/partial/pending-config-revision/multi-host states, chord-toggle Autoswitch persistence and concurrent settings/chord merge under `ConfigRevision`, no-engine-link invariant, resets (no in-app user-dict action) |
 | fcitx5 | `engine-d1-fcitx5`, `engine-d2-ui`, config cases in `testhunminui.cpp` | config write guard/read-back/mask, store failure (save fail), resets, `HanjaKey` default `Hangul_Hanja` validation/read-back/hook behavior, candidate display rows through `candidate-frontend`, legacy `CandidateMax`=8 fallback, env override reporting, `VOICE` unavailable, default vs flag-ON suggestion rows |
 | IBus | `engine-d1-ibus-settings`, `engine-d1-ibus-settings-persist`, `engine-d2-ibus-settings-ui` (memory/keyfile split per `IBC-5`) | all-row deps, syllable masking, store failure, resets including managed-trigger exact lists, `hanja-keys` default `Hangul_Hanja`/`Control_R` capture/read-back/reset, candidate display rows through `candidate-frontend`, legacy `candidate-max`=8 fallback, default vs flag-ON suggestion rows, env overrides |
 | Android | JVM `engine-android-e1` unit tests; `bash tools/android-unit.sh` (needs SDK/JDK and absolute `HUNMIN_BUILD_DIR` on this host) | shared row model/deps/reset/offline local context vs unknown-live, both Activity parity, candidate display rows and absent `candidate_max` fallback, keypad hardware-hidden note, VOICE recognizer vs permission-prompt, store failure via `commit()`/read-back, default vs flag-ON suggestion rows |
@@ -1487,8 +1543,11 @@ open items were ruled as follows:
   scaffold; no fixed-key exception is recorded.
 - **TSF registry state channel.** The `HostState\<pid>` schema, publish timing,
   freshness/staleness checks, pending-`ConfigRevision` handling, multi-host
-  disagreement handling and absent/stale UI states are specified in `§6.1`;
-  the settings exe remains registry-reading only and never links the engine.
+  disagreement handling and absent/stale UI states are specified in `§6.1`,
+  including the TIP's owner-initiated `Autoswitch`/normalisation preference
+  writes under the serialized mutex/merge protocol and their `ConfigRevision`
+  and `HostState` visibility; the settings exe remains registry-reading only
+  and never links the engine.
 - **Build capability treatment for suggestion record.** All four frontends have
   the build capability (fcitx5/IBus/TSF CMake option; Android Gradle property
   or env). Default builds must not show active-looking inert rows: TSF/Android
