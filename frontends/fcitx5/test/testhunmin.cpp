@@ -449,19 +449,41 @@ void scheduleEvent(Instance *instance) {
                     << "conflicting HanjaKey write restored: " << cfg->HanjaKey.value();
                 FCITX_ASSERT(cfg->CandidateSelectKeys.value() == "F1,F2,,,,,,");
 
-                /* Stale layout id resolves to a supported default with a
-                 * resolved-default reason (not layout-unsupported). */
+                /* New invalid/wrong-mode layout writes are refused and restore
+                 * the previous valid value; stale-stored resolution applies
+                 * only to reload/stored preferences (#498 MUST-FIX). */
+                RawConfig dubeol;
+                dubeol.setValueByPath("HangulLayout", "dubeolsik");
+                hunmin->setConfig(dubeol);
+                FCITX_ASSERT(cfg->hangulLayout.value() == "dubeolsik");
                 RawConfig badLayout;
                 badLayout.setValueByPath("HangulLayout", "no-such-layout");
                 hunmin->setConfig(badLayout);
-                FCITX_ASSERT(cfg->hangulLayout.value() == "sin3-p2")
-                    << "stale layout not resolved: " << cfg->hangulLayout.value();
+                FCITX_ASSERT(cfg->hangulLayout.value() == "dubeolsik")
+                    << "invalid write must restore previous layout: "
+                    << cfg->hangulLayout.value();
                 RawConfig layoutDesc;
                 cfg->dumpDescription(layoutDesc);
                 const std::string *lReason =
                     layoutDesc.valueByPath("HunminConfig/HangulLayout/Description");
-                FCITX_ASSERT(lReason && lReason->find("resolved to default") != std::string::npos)
-                    << "stale layout reason wrong: " << (lReason ? *lReason : "");
+                FCITX_ASSERT(lReason && lReason->find("Rejected invalid layout") != std::string::npos)
+                    << "invalid layout write reason wrong: " << (lReason ? *lReason : "");
+                RawConfig wrongMode;
+                wrongMode.setValueByPath("HangulLayout", "us-qwerty");
+                hunmin->setConfig(wrongMode);
+                FCITX_ASSERT(cfg->hangulLayout.value() == "dubeolsik")
+                    << "wrong-mode write must restore previous layout: "
+                    << cfg->hangulLayout.value();
+                RawConfig wrongDesc;
+                cfg->dumpDescription(wrongDesc);
+                const std::string *wReason =
+                    wrongDesc.valueByPath("HunminConfig/HangulLayout/Description");
+                FCITX_ASSERT(wReason && wReason->find("layout-wrong-mode") != std::string::npos)
+                    << "wrong-mode reason wrong: " << (wReason ? *wReason : "");
+                RawConfig backHangul;
+                backHangul.setValueByPath("HangulLayout", "sin3-p2");
+                hunmin->setConfig(backHangul);
+                FCITX_ASSERT(cfg->hangulLayout.value() == "sin3-p2");
 
                 /* Syllable commit: auto modifier preserved while unavailable and
                  * CandidateEnabled off -> on remains possible. */

@@ -1315,33 +1315,47 @@ static void guardFcitxConfig(hunmin_ctx *ctx, HunminConfig &cfg,
     };
 
     /* Layouts: resolve stale stored ids; reject unsupported writes. */
-    std::string h = *cfg.hangulLayout;
-    if (h != snap.resolved_hangul) {
-        /* Stale/unsupported stored id resolves to a supported default. */
-        cfg.hangulLayout.setValue(std::string(snap.resolved_hangul));
-        setGuard(cfg.hangulLayout, "Stored layout resolved to default: " +
-                 std::string(snap.resolved_hangul),
-                 "Hangul layout id from the data directory");
-    } else if (hunmin_config_evaluate(HUNMIN_CFG_OPT_HANGUL_LAYOUT, &snap, 0, h.c_str(), &r) &&
-               r.status == HUNMIN_CFG_STATUS_MASKED) {
-        setGuard(cfg.hangulLayout, std::string("Environment override active; effective=") +
-                 r.effective_str, "Hangul layout id from the data directory");
-    } else {
-        setGuard(cfg.hangulLayout, "", "Hangul layout id from the data directory");
-    }
-    std::string l = *cfg.latinLayout;
-    if (l != snap.resolved_latin) {
-        cfg.latinLayout.setValue(std::string(snap.resolved_latin));
-        setGuard(cfg.latinLayout, "Stored layout resolved to default: " +
-                 std::string(snap.resolved_latin),
-                 "Latin layout id from the data directory");
-    } else if (hunmin_config_evaluate(HUNMIN_CFG_OPT_LATIN_LAYOUT, &snap, 0, l.c_str(), &r) &&
-               r.status == HUNMIN_CFG_STATUS_MASKED) {
-        setGuard(cfg.latinLayout, std::string("Environment override active; effective=") +
-                 r.effective_str, "Latin layout id from the data directory");
-    } else {
-        setGuard(cfg.latinLayout, "", "Latin layout id from the data directory");
-    }
+    auto guardLayout = [&](int optId, auto &opt, const std::string &stored,
+                           const std::string &prevStored, const char *resolved,
+                           const char *help) {
+        const std::string resolvedStr = resolved ? resolved : "";
+        const bool validInSlot = stored == resolvedStr;
+        if (from_write && prev) {
+            if (!validInSlot) {
+                /* New write of an invalid/wrong-mode layout is refused and
+                 * the previous valid stored value is restored. */
+                opt.setValue(prevStored);
+                (void)hunmin_config_evaluate(optId, &snap, 0, stored.c_str(), &r);
+                setGuard(opt, "Rejected invalid layout: " +
+                         reasonText(r.status, r.reason, r.detail), help);
+            } else if (hunmin_config_evaluate(optId, &snap, 0, stored.c_str(), &r) &&
+                       r.status == HUNMIN_CFG_STATUS_MASKED) {
+                setGuard(opt, std::string("Environment override active; effective=") +
+                         r.effective_str, help);
+            } else {
+                setGuard(opt, "", help);
+            }
+            return;
+        }
+        /* Stored/reload path: a stale/unsupported stored id resolves to a
+         * supported default with the resolved-default reason. */
+        if (!validInSlot) {
+            opt.setValue(resolvedStr);
+            setGuard(opt, "Stored layout resolved to default: " + resolvedStr, help);
+        } else if (hunmin_config_evaluate(optId, &snap, 0, stored.c_str(), &r) &&
+                   r.status == HUNMIN_CFG_STATUS_MASKED) {
+            setGuard(opt, std::string("Environment override active; effective=") +
+                     r.effective_str, help);
+        } else {
+            setGuard(opt, "", help);
+        }
+    };
+    guardLayout(HUNMIN_CFG_OPT_HANGUL_LAYOUT, cfg.hangulLayout, *cfg.hangulLayout,
+                prev ? prev->hangulLayout : "", snap.resolved_hangul,
+                "Hangul layout id from the data directory");
+    guardLayout(HUNMIN_CFG_OPT_LATIN_LAYOUT, cfg.latinLayout, *cfg.latinLayout,
+                prev ? prev->latinLayout : "", snap.resolved_latin,
+                "Latin layout id from the data directory");
     /* Commit unit. */
     std::string commit = *cfg.commitBehavior;
     if (!hunmin_config_evaluate(HUNMIN_CFG_OPT_COMMIT_UNIT, &snap, 0, commit.c_str(), &r) ||
