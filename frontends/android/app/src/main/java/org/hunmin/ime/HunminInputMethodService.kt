@@ -2655,23 +2655,112 @@ class HunminInputMethodService : InputMethodService() {
         ImeSettings.onOfferRecordEnabledChosen = { on -> setSuggestionOptIn(on) }
         ImeSettings.resetOfferRecord = { resetSuggestionRecord() }
         ImeSettings.onConfigRowChosen = { id, iv, sv -> applyConfigRowLive(id, iv, sv) }
+        ImeSettings.liveConfigValue = { id -> liveConfigValue(id) }
+    }
+
+    /** #498/FE26: live owner read-back when connected (stored vs effective). */
+    private fun liveConfigValue(id: String): String? {
+        if (ctx == 0L) return null
+        return when (id) {
+            ConfigIds.HANGUL_LAYOUT -> layoutId
+            ConfigIds.LATIN_LAYOUT -> latinLayoutId
+            ConfigIds.COMMIT_UNIT -> commitBehavior
+            ConfigIds.AUTOSWITCH -> autoswitchValue()?.toString()
+            ConfigIds.CANDIDATE_SHOWN_MAX -> (touchEngine ?: engine)?.readOption("candidate_shown_max")?.toString()
+            ConfigIds.CANDIDATE_MAX -> (touchEngine ?: engine)?.readOption("candidate_max")?.toString()
+            ConfigIds.CANDIDATE_SHOW_EXACT -> (touchEngine ?: engine)?.readOption("candidate_show_exact")?.toString()
+            ConfigIds.CANDIDATE_MIN_MARGIN_MILLI ->
+                (touchEngine ?: engine)?.readOption("candidate_min_margin_milli")?.toString()
+            ConfigIds.CANDIDATE_GUARD_DIST0 -> (touchEngine ?: engine)?.readOption("candidate_guard_dist0")?.toString()
+            ConfigIds.CANDIDATE_GUARD_SUPPRESS_VALID ->
+                (touchEngine ?: engine)?.readOption("candidate_guard_suppress_valid")?.toString()
+            ConfigIds.CANDIDATE_EDIT_RADIUS -> (touchEngine ?: engine)?.readOption("candidate_edit_radius")?.toString()
+            ConfigIds.TOOLBAR_STYLE -> readToolbarStyle().key
+            ConfigIds.KEYPAD_DELETE_UNIT -> readSwipeUnit().pref
+            ConfigIds.KEYPAD_EDGE_MARGIN -> readEdgeMargin().percent.toString()
+            ConfigIds.KEYPAD_LONG_PRESS_TIMEOUT -> readLongPressTimeout().toString()
+            else -> null
+        }
+    }
+
+    /** #498/FE26: rebuild live layers after commit/layout/reset changes. */
+    private fun rebuildLiveEngines() {
+        if (ctx == 0L) return
+        currentInputConnection?.let { conn ->
+            engine?.commitWord(conn)
+            touchEngine?.commitWord(conn)
+        }
+        detachSuggestionLayer()
+        engine?.close()
+        latinEngine?.close()
+        touchEngine?.close()
+        val candOpts = candidateDisplayOptions()
+        engine = HunminAdapter(ctx, layoutId, latinLayoutId, commitBehavior,
+            candidateOptions = candOpts)
+        latinEngine = HunminAdapter(ctx, latinLayoutId, null, commitBehavior,
+            candidateOptions = candOpts)
+        touchEngine = HunminAdapter(ctx, KeypadModel.SOFT_HANGUL_LAYOUT,
+            KeypadModel.SOFT_LATIN_LAYOUT, commitBehavior,
+            candidateSurface = true, candidateOptions = candOpts)
+        val layers = listOfNotNull(engine, latinEngine, touchEngine)
+        for (next in layers) {
+            next.registerSpecialHost(specialHost)
+            SpecialBindings.apply(next, keyBindings)
+            loadUserWords(next)
+        }
+        restoreAutoswitch()
+        syncSuggestionRecordHook()
+        refreshStrip()
+        attachSuggestionLayer()
     }
 
     /** #498/FE26: live apply for a row whose persistence already succeeded. */
-    private fun applyConfigRowLive(id: String, iv: Int, _sv: String) {
+    private fun applyConfigRowLive(id: String, iv: Int, sv: String) {
         when {
             id == ConfigIds.AUTOSWITCH -> {
                 applyAutoswitch(iv != 0)
+            }
+            id == ConfigIds.HANGUL_LAYOUT -> {
+                if (sv.isNotEmpty()) setLayout(LayoutMode.HANGUL, sv)
+            }
+            id == ConfigIds.LATIN_LAYOUT -> {
+                if (sv.isNotEmpty()) setLayout(LayoutMode.LATIN, sv)
+            }
+            id == ConfigIds.COMMIT_UNIT -> rebuildLiveEngines()
+            id == ConfigIds.TOOLBAR_STYLE -> {
+                picker?.applyStyle(ToolbarStyle.of(sv))
+                refreshStrip()
+            }
+            id == ConfigIds.KEYPAD_EDGE_MARGIN -> {
+                keypad?.setEdgeMargin(EdgeMargin.of(sv.toIntOrNull()))
+            }
+            id == ConfigIds.KEYPAD_DELETE_UNIT -> {
+                /* gesture reads readSwipeUnit() from the store at use time */
+            }
+            id == ConfigIds.KEYPAD_LONG_PRESS_TIMEOUT -> {
+                keypad?.longPressTimeoutMs = sv.toLongOrNull()
+                    ?: KeypadModel.LONG_PRESS_TIMEOUT_MS
             }
             id == ConfigIds.SUGGESTION_RECORD_RESET -> resetSuggestionRecord()
             id == ConfigIds.SUGGESTION_RECORD_ENABLED -> syncSuggestionRecordHook()
             id == ConfigIds.SPECIAL_AUTOSWITCH_MOD || id == ConfigIds.SPECIAL_VOICE_MOD ||
                 id == ConfigIds.LANGUAGE_KEYS || id == ConfigIds.HANJA_KEY ||
-                id == ConfigIds.KEY_BINDING_VOICE || id == ConfigIds.KEY_BINDING_AUTO_TOGGLE ||
-                id == ConfigIds.RESET_ALL -> {
+                id == ConfigIds.KEY_BINDING_VOICE || id == ConfigIds.KEY_BINDING_AUTO_TOGGLE -> {
                 listOfNotNull(engine, latinEngine, touchEngine).forEach {
                     SpecialBindings.apply(it, keyBindings)
                 }
+            }
+            id == ConfigIds.RESET_ALL -> {
+                /* Reset-all also reset layout prefs: re-read and rebuild live. */
+                val catalog = LayoutRegistry.sorted(availableLayouts())
+                layoutId = LayoutRegistry.resolve(catalog, LayoutMode.HANGUL,
+                    readStoredLayout(LayoutMode.HANGUL), DEFAULT_LAYOUT)
+                latinLayoutId = LayoutRegistry.resolve(catalog, LayoutMode.LATIN,
+                    readStoredLayout(LayoutMode.LATIN), DEFAULT_LATIN_LAYOUT)
+                picker?.applyStyle(readToolbarStyle())
+                keypad?.setEdgeMargin(readEdgeMargin())
+                keypad?.longPressTimeoutMs = readLongPressTimeout()
+                rebuildLiveEngines()
             }
             id.startsWith("candidate_") -> {
                 val opts = CandidateDisplayOptions.fromStore(PrefsConfigStore(this))

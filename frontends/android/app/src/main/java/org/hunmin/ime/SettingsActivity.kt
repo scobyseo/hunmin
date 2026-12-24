@@ -57,7 +57,7 @@ class SettingsActivity : AppCompatActivity() {
         target.removeAllViews()
         val palette = HudTheme.of(this)
         val info = AndroidConfigUi.contextInfo(this, ImeSettings.connected)
-        val rows = AndroidConfigRows.buildRows(info.store, info.snapshot)
+        val rows = AndroidConfigRows.buildRows(info.store, info.snapshot, liveValues = info.liveValues)
         val descriptors = FrontendConfig.androidDescriptors().associateBy { it.id }
         AndroidConfigUi.renderRows(this, target, rows, palette) { row ->
             val desc = descriptors[row.id] ?: return@renderRows

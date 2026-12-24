@@ -462,6 +462,10 @@ class HunminAdapter(
     fun autoswitch(): Int? =
         if (layer == 0L) null else native.layerGetOption(layer, "autoswitch")?.firstOrNull()
 
+    /** #498/FE26: read any engine layer option for live read-back (settings). */
+    fun readOption(name: String): Int? =
+        if (layer == 0L) null else native.layerGetOption(layer, name)?.firstOrNull()
+
     /**
      * Write the value, then return what the ENGINE answered -- deliberately not
      * what was asked for.

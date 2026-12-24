@@ -203,7 +203,7 @@ class OverlayActivity : AppCompatActivity() {
          * dialogs stay as the host presentation for their rows. */
         val info = AndroidConfigUi.contextInfo(this, connected)
         val descriptors = FrontendConfig.androidDescriptors().associateBy { it.id }
-        val rows = AndroidConfigRows.buildRows(info.store, info.snapshot).mapNotNull { r ->
+        val rows = AndroidConfigRows.buildRows(info.store, info.snapshot, liveValues = info.liveValues).mapNotNull { r ->
             val badge = when (r.id) {
                 ConfigIds.HANGUL_LAYOUT -> labelOf(LayoutMode.HANGUL, ImeSettings.layoutChoice(LayoutMode.HANGUL))
                 ConfigIds.LATIN_LAYOUT -> labelOf(LayoutMode.LATIN, ImeSettings.layoutChoice(LayoutMode.LATIN))

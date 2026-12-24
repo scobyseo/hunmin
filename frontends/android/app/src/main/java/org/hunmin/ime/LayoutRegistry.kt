@@ -229,6 +229,11 @@ object ImeSettings {
      * live-apply hook. No-op when no service is live. */
     var onConfigRowChosen: (String, Int, String) -> Unit = { _, _, _ -> }
 
+    /** #498/FE26: live owner read-back when a service is connected. Returns the
+     * effective value string (distinct from the stored preference), or null
+     * when no live service/layer can answer. */
+    var liveConfigValue: (String) -> String? = { null }
+
     /** Whether a service is there to talk to at all. */
     val connected: Boolean get() = layoutsProvider() != null
 }

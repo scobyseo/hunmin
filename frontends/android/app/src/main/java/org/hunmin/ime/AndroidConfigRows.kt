@@ -20,6 +20,7 @@ internal data class AndroidConfigRow(
     val intValue: Int,
     val strValue: String,
     val action: Boolean = false,
+    val liveValue: String? = null,
 )
 
 internal object AndroidConfigRows {
@@ -98,6 +99,7 @@ internal object AndroidConfigRows {
         liveHostStateKnown: Boolean = false,
         hostStale: Boolean = false,
         hostDisagreement: Boolean = false,
+        autoswitchStatusOverride: Int? = null,
     ): ConfigSnapshot {
         val hangul = ArrayList<String>()
         val latin = ArrayList<String>()
@@ -123,7 +125,7 @@ internal object AndroidConfigRows {
         val envRecord = System.getenv("HUNMIN_SUGGESTION_ENABLED")
             ?.takeIf { it.isNotEmpty() }?.let { if (it == "0") 0 else 1 } ?: -1
         return ConfigSnapshot(
-            autoswitchStatus = if (ctx != 0L)
+            autoswitchStatus = autoswitchStatusOverride ?: if (ctx != 0L)
                 HunminNativeBridge.nativeCtxAutoswitchDataStatus(ctx)
             else AutoSwitchSettings.DATA_ERROR,
             candidateStatus = if (ctx != 0L) {
@@ -187,6 +189,7 @@ internal object AndroidConfigRows {
         store: ConfigStore,
         snapshot: ConfigSnapshot,
         descriptors: List<OptionDescriptor> = FrontendConfig.androidDescriptors(),
+        liveValues: Map<String, String> = emptyMap(),
     ): List<AndroidConfigRow> {
         val out = ArrayList<AndroidConfigRow>()
         for (d in descriptors) {
@@ -196,37 +199,42 @@ internal object AndroidConfigRows {
                 continue
             val (ev, rw) = evaluateRow(store, d, snapshot)
             val absentListMax = d.id == ConfigIds.CANDIDATE_MAX && rw.intValue == 0
-            val badge = if (absentListMax) {
+            val storedBadge = if (absentListMax) {
                 "자동 (${ev.effectiveInt})"
             } else if (d.id == ConfigIds.CANDIDATE_SHOWN_MAX || d.id == ConfigIds.CANDIDATE_MAX ||
                 d.id == ConfigIds.KEYPAD_EDGE_MARGIN || d.id == ConfigIds.KEYPAD_LONG_PRESS_TIMEOUT) {
                 AndroidConfigDefaults.badge(d.id, ev.effectiveInt, rw.strValue)
             } else if (d.type == FrontendConfig.TYPE_STRING || d.type == FrontendConfig.TYPE_ENUM ||
                 d.type == FrontendConfig.TYPE_KEYLIST) {
-                // Layouts and key rows show the effective resolved/read value.
                 val sv = if (d.id == ConfigIds.HANGUL_LAYOUT || d.id == ConfigIds.LATIN_LAYOUT)
                     ev.effectiveStr else rw.strValue
                 AndroidConfigDefaults.badge(d.id, rw.intValue, sv)
             } else {
                 AndroidConfigDefaults.badge(d.id, ev.effectiveInt, rw.strValue)
             }
+            val live = liveValues[d.id]
+            val badge = if (live != null && live != storedBadge) "저장 $storedBadge · 실제 $live" else storedBadge
             val reason = reasonText(ev.reason)
             val note = noteText(ev.note)
-            val enabled = d.kind == FrontendConfig.KIND_ACTION ||
-                ev.status == ConfigStatus.OK || ev.status == ConfigStatus.MASKED ||
-                ev.status == ConfigStatus.CLAMPED
+            // Invalid/refused stored rows stay reachable so the person can edit
+            // or reset them; unavailable/unknown dependency rows are disabled.
+            val editable = ev.status == ConfigStatus.OK || ev.status == ConfigStatus.MASKED ||
+                ev.status == ConfigStatus.CLAMPED || ev.status == ConfigStatus.INVALID ||
+                ev.status == ConfigStatus.REFUSED || ev.status == ConfigStatus.STORE_FAILED
+            val enabled = d.kind == FrontendConfig.KIND_ACTION || editable
             out.add(AndroidConfigRow(
                 id = d.id,
                 title = title(d.id),
                 badge = badge,
                 enabled = enabled,
-                reason = if (!enabled || ev.status == ConfigStatus.MASKED) reason else "",
+                reason = if (ev.status != ConfigStatus.OK || ev.status == ConfigStatus.MASKED) reason else "",
                 note = note,
                 type = d.type,
                 kind = d.kind,
                 intValue = rw.intValue,
                 strValue = rw.strValue,
                 action = d.kind == FrontendConfig.KIND_ACTION,
+                liveValue = live,
             ))
         }
         return out
@@ -252,6 +260,8 @@ internal object AndroidConfigRows {
                     if (d.kind == FrontendConfig.KIND_ACTION) continue
                     if (d.id == ConfigIds.CANDIDATE_SELECT_KEYS || d.id == ConfigIds.CANDIDATE_ENABLED) continue
                     AndroidConfigStore.reset(store, d.id, d.type)
+                    val rw = AndroidConfigStore.read(store, d.id, d.type)
+                    liveApply?.invoke(d.id, rw.intValue, rw.strValue)
                 }
                 liveApply?.invoke(id, 0, "")
                 return ConfigEvaluation(ConfigStatus.OK, ConfigReason.NONE, ConfigNote.NONE, true, 0, "")
@@ -284,14 +294,29 @@ internal object AndroidConfigRows {
             return ConfigEvaluation(ConfigStatus.STORE_FAILED, ConfigReason.STORE_FAILED,
                 ConfigNote.NONE, false, prevInt, prevStr)
         }
-        val effectiveInt = if (descriptor.type == FrontendConfig.TYPE_STRING ||
+        // Read-back verification: a store that did not retain the effective
+        // value is reported store_failed and the previous value stays visible.
+        val rb = AndroidConfigStore.read(store, id, descriptor.type)
+        val storedMatch = when (descriptor.type) {
+            FrontendConfig.TYPE_INT, FrontendConfig.TYPE_BOOL -> rb.intValue == writeInt
+            else -> writeStr.isEmpty() || rb.strValue == writeStr
+        }
+        if (!storedMatch) {
+            return ConfigEvaluation(ConfigStatus.STORE_FAILED, ConfigReason.STORE_FAILED,
+                ConfigNote.NONE, false, prevInt, prevStr)
+        }
+        val rbSnap = snapshot.copy(bindingValid = bindingValid(id, rb.strValue))
+        val rbDesiredInt = if (descriptor.type == FrontendConfig.TYPE_INT || descriptor.type == FrontendConfig.TYPE_BOOL)
+            rb.intValue else 0
+        val rbEv = FrontendConfig.evaluate(id, rbDesiredInt,
+            if (descriptor.type == FrontendConfig.TYPE_INT || descriptor.type == FrontendConfig.TYPE_BOOL)
+                null else rb.strValue, rbSnap)
+        liveApply?.invoke(id, rb.intValue, rb.strValue)
+        val effStr = if (descriptor.type == FrontendConfig.TYPE_STRING ||
             descriptor.type == FrontendConfig.TYPE_ENUM || descriptor.type == FrontendConfig.TYPE_KEYLIST)
-            ev.effectiveInt else ev.effectiveInt
-        liveApply?.invoke(id, writeInt, writeStr)
-        return ConfigEvaluation(ev.status, ev.reason, ev.note, true,
-            effectiveInt, if (descriptor.type == FrontendConfig.TYPE_STRING ||
-                descriptor.type == FrontendConfig.TYPE_ENUM || descriptor.type == FrontendConfig.TYPE_KEYLIST)
-                ev.effectiveStr.ifEmpty { writeStr } else ev.effectiveStr)
+            rbEv.effectiveStr.ifEmpty { rb.strValue } else rbEv.effectiveStr
+        return ConfigEvaluation(rbEv.status, rbEv.reason, rbEv.note, true,
+            rbEv.effectiveInt, effStr)
     }
 
     private fun desiredIntFrom(descriptor: OptionDescriptor, rw: ConfigReadWrite, newStr: String?): Int {
@@ -311,10 +336,19 @@ internal object AndroidConfigRows {
         liveApply: ((String, Int, String) -> Unit)? = null,
     ): Boolean {
         if (descriptor.kind == FrontendConfig.KIND_ACTION) return false
-        val ok = AndroidConfigStore.reset(store, descriptor.id, descriptor.type)
-        if (!ok) return false
+        if (!AndroidConfigStore.reset(store, descriptor.id, descriptor.type)) return false
         val rw = AndroidConfigStore.read(store, descriptor.id, descriptor.type)
+        val desiredInt = if (descriptor.id == ConfigIds.CANDIDATE_MAX && rw.intValue == 0) {
+            val shown = AndroidConfigStore.read(store, ConfigIds.CANDIDATE_SHOWN_MAX,
+                FrontendConfig.TYPE_INT).intValue
+            FrontendConfig.candidateListMaxEffective(false, 0, shown)
+        } else rw.intValue
+        val ev = FrontendConfig.evaluate(descriptor.id, desiredInt,
+            if (descriptor.type == FrontendConfig.TYPE_STRING ||
+                descriptor.type == FrontendConfig.TYPE_ENUM ||
+                descriptor.type == FrontendConfig.TYPE_KEYLIST) rw.strValue else null,
+            snapshot.copy(bindingValid = bindingValid(descriptor.id, rw.strValue)))
         liveApply?.invoke(descriptor.id, rw.intValue, rw.strValue)
-        return true
+        return ev.accepted || ev.unavailable
     }
 }

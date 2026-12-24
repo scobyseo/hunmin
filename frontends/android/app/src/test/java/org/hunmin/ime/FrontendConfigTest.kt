@@ -20,6 +20,7 @@ import java.io.File
 private class MapConfigStore : ConfigStore {
     val data = HashMap<String, Any>()
     var failWrites = false
+    var ignoreWrites = false
     private fun k(file: String, key: String) = "$file/$key"
     override fun getString(file: String, key: String): String? = data[k(file, key)] as? String
     override fun getInt(file: String, key: String, default: Int): Int =
@@ -28,22 +29,22 @@ private class MapConfigStore : ConfigStore {
         data[k(file, key)] as? Boolean ?: default
     override fun putString(file: String, key: String, value: String): Boolean {
         if (failWrites) return false
-        data[k(file, key)] = value
+        if (!ignoreWrites) data[k(file, key)] = value
         return true
     }
     override fun putInt(file: String, key: String, value: Int): Boolean {
         if (failWrites) return false
-        data[k(file, key)] = value
+        if (!ignoreWrites) data[k(file, key)] = value
         return true
     }
     override fun putBoolean(file: String, key: String, value: Boolean): Boolean {
         if (failWrites) return false
-        data[k(file, key)] = value
+        if (!ignoreWrites) data[k(file, key)] = value
         return true
     }
     override fun remove(file: String, key: String): Boolean {
         if (failWrites) return false
-        data.remove(k(file, key))
+        if (!ignoreWrites) data.remove(k(file, key))
         return true
     }
 }
@@ -275,6 +276,86 @@ class FrontendConfigTest {
         } finally {
             adapter.close()
         }
+    }
+
+    @Test
+    fun invalidStoredRowsStayEditableAndResettableAndLiveValuesAreSeparate() {
+        val store = MapConfigStore()
+        val ctx = HunminNativeBridge.nativeCtxNew(dataDir.absolutePath)
+        assumeTrue("ctx unavailable", ctx != 0L)
+        try {
+            store.putString(AndroidConfigDefaults.FILE, "layout_hangul", "no-such-layout")
+            store.putString(AndroidConfigDefaults.KEYS_FILE, "hanja", "garbage-binding")
+            val snap = AndroidConfigRows.snapshotFromCtx(ctx, store, voiceCapability = 2)
+            val rows = AndroidConfigRows.buildRows(store, snap)
+            val layout = rows.first { it.id == ConfigIds.HANGUL_LAYOUT }
+            assertTrue("invalid stored layout must still be reachable", layout.enabled)
+            assertTrue("reason must explain invalid stored value", layout.reason.isNotEmpty())
+            val hanja = rows.first { it.id == ConfigIds.HANJA_KEY }
+            assertTrue("invalid stored binding must still be reachable", hanja.enabled)
+            // editing the invalid row to a valid layout succeeds and reads back
+            val layoutDesc = FrontendConfig.descriptor(ConfigIds.HANGUL_LAYOUT)!!
+            val ev = AndroidConfigRows.apply(store, layoutDesc, 0, "dubeolsik", snap)
+            assertEquals(ConfigStatus.OK, ev.status)
+            assertEquals("dubeolsik", AndroidConfigStore.read(store, ConfigIds.HANGUL_LAYOUT,
+                FrontendConfig.TYPE_STRING).strValue)
+            // reset restores the store default
+            assertTrue(AndroidConfigRows.reset(store, layoutDesc, snap))
+            assertEquals(AndroidConfigDefaults.defaultString(ConfigIds.HANGUL_LAYOUT),
+                AndroidConfigStore.read(store, ConfigIds.HANGUL_LAYOUT,
+                    FrontendConfig.TYPE_STRING).strValue)
+            // live engine value is shown separately from the stored preference
+            val rowsLive = AndroidConfigRows.buildRows(store, snap,
+                liveValues = mapOf(ConfigIds.CANDIDATE_SHOWN_MAX to "5",
+                    ConfigIds.HANGUL_LAYOUT to "dubeolsik"))
+            val shownRow = rowsLive.first { it.id == ConfigIds.CANDIDATE_SHOWN_MAX }
+            assertEquals(2, shownRow.intValue)
+            assertEquals("5", shownRow.liveValue)
+            assertTrue(shownRow.badge.contains("실제 5"))
+            val layoutLive = rowsLive.first { it.id == ConfigIds.HANGUL_LAYOUT }
+            assertTrue(layoutLive.badge.contains("실제 dubeolsik"))
+        } finally {
+            HunminNativeBridge.nativeCtxFree(ctx)
+        }
+    }
+
+    @Test
+    fun applyReadsBackAndResetAllDrivesEveryRowLiveApply() {
+        val store = MapConfigStore()
+        val snap = ConfigSnapshot(candidateStatus = 0, voiceCapability = 2,
+            recordBuild = true, keypadFeaturePresent = true)
+        val shownDesc = FrontendConfig.descriptor(ConfigIds.CANDIDATE_SHOWN_MAX)!!
+        // write claims success but does not persist -> read-back store_failed
+        store.ignoreWrites = true
+        var ev = AndroidConfigRows.apply(store, shownDesc, 5, null, snap)
+        assertEquals(ConfigStatus.STORE_FAILED, ev.status)
+        assertEquals(ConfigReason.STORE_FAILED, ev.reason)
+        store.ignoreWrites = false
+        // reset invokes live apply with default and evaluates the readback
+        val live = ArrayList<String>()
+        assertTrue(AndroidConfigRows.reset(store, shownDesc, snap) { id, _, _ -> live.add(id) })
+        assertEquals(listOf(ConfigIds.CANDIDATE_SHOWN_MAX), live)
+        assertEquals(2, AndroidConfigStore.read(store, ConfigIds.CANDIDATE_SHOWN_MAX,
+            FrontendConfig.TYPE_INT).intValue)
+        // reset_all resets every value row and live-applies each one
+        store.putInt(AndroidConfigDefaults.FILE, "candidate_shown_max", 6)
+        store.putString(AndroidConfigDefaults.FILE, "commit_behavior", "syllable")
+        store.putString(AndroidConfigDefaults.FILE, "layout_hangul", "dubeolsik")
+        val resetDesc = FrontendConfig.descriptor(ConfigIds.RESET_ALL)!!
+        val applied = ArrayList<String>()
+        ev = AndroidConfigRows.apply(store, resetDesc, 0, null, snap) { id, _, _ -> applied.add(id) }
+        assertEquals(ConfigStatus.OK, ev.status)
+        assertEquals(2, AndroidConfigStore.read(store, ConfigIds.CANDIDATE_SHOWN_MAX,
+            FrontendConfig.TYPE_INT).intValue)
+        assertEquals("word", AndroidConfigStore.read(store, ConfigIds.COMMIT_UNIT,
+            FrontendConfig.TYPE_STRING).strValue)
+        assertEquals(AndroidConfigDefaults.defaultString(ConfigIds.HANGUL_LAYOUT),
+            AndroidConfigStore.read(store, ConfigIds.HANGUL_LAYOUT,
+                FrontendConfig.TYPE_STRING).strValue)
+        assertTrue(applied.contains(ConfigIds.COMMIT_UNIT))
+        assertTrue(applied.contains(ConfigIds.HANGUL_LAYOUT))
+        assertTrue(applied.contains(ConfigIds.CANDIDATE_SHOWN_MAX))
+        assertTrue(applied.contains(ConfigIds.RESET_ALL))
     }
 
     @Test

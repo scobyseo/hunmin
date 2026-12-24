@@ -26,6 +26,7 @@ internal object AndroidConfigUi {
     data class ContextInfo(
         val snapshot: ConfigSnapshot,
         val store: ConfigStore,
+        val liveValues: Map<String, String> = emptyMap(),
     )
 
     fun voiceCapability(context: Context): Int {
@@ -44,6 +45,14 @@ internal object AndroidConfigUi {
         val dir = HunminDataInstaller.install(context)
         var ctx = 0L
         if (dir != null) ctx = HunminNativeBridge.nativeCtxNew(dir.absolutePath)
+        val liveValues = LinkedHashMap<String, String>()
+        if (liveConnected) {
+            for (d in FrontendConfig.androidDescriptors()) {
+                ImeSettings.liveConfigValue(d.id)?.let { liveValues[d.id] = it }
+            }
+        }
+        val liveAutoStatus = if (liveConnected && ImeSettings.autoSwitchValue() != null)
+            ImeSettings.autoSwitchDataStatus() else null
         val snap = if (ctx != 0L) {
             AndroidConfigRows.snapshotFromCtx(
                 ctx, store,
@@ -51,6 +60,7 @@ internal object AndroidConfigUi {
                 voiceCapability = voiceCapability(context),
                 keypadVisible = keypadVisible(context),
                 liveHostStateKnown = liveConnected,
+                autoswitchStatusOverride = liveAutoStatus,
             ).also { HunminNativeBridge.nativeCtxFree(ctx) }
         } else {
             ConfigSnapshot(
@@ -58,9 +68,10 @@ internal object AndroidConfigUi {
                 keypadVisible = keypadVisible(context),
                 liveHostStateKnown = liveConnected,
                 recordBuild = HunminSuggestionBuildFlag.ENABLED,
+                autoswitchStatus = liveAutoStatus ?: AutoSwitchSettings.DATA_ERROR,
             )
         }
-        return ContextInfo(snap, store)
+        return ContextInfo(snap, store, liveValues)
     }
 
     fun renderRows(
