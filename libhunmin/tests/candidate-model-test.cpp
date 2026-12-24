@@ -30,6 +30,7 @@
 #include "suggestion_ring.h"
 #include "hunmin_suggestion_ingest.h"
 #include "candidate_select_keys.h"
+#include "cJSON.h"
 
 namespace {
 
@@ -708,8 +709,32 @@ TEST_F(CandidateTest, SharedSelectionKeyCodecAndNormalization) {
                             "U+0041,,,,,,,", "U+0021,,,,,,,", "U+0061,U+0061,,,,,,",
                             "F1,F1,,,,,,", "F1,F2,,,,,,,", "F1,F2,F3,F4,F5,F6,F7,F8,F9",
                             " F1,F2,,,,,,", "F1,F2,,,,,,x", "U+00a1,,,,,,,",
+                            "Shift+,,,,,,,", "F1,Shift+,,,,,,",
                             "Shift+Shift+F1,,,,,,,", "F1,F2,F3,F4,F5,F6,F7,F8,F9"}) {
         EXPECT_EQ(hunmin_candidate_select_keys_valid(bad), 0) << bad;
+    }
+    /* formatter rejects duplicate (key, shift) structs and empty+shift */
+    {
+        hunmin_candidate_select_keys dup;
+        memset(&dup, 0, sizeof dup);
+        dup.key[0] = 'a'; dup.key[1] = 'a';
+        char txt[HUNMIN_CANDIDATE_SELECT_KEYS_CAP];
+        EXPECT_EQ(hunmin_candidate_select_keys_format(&dup, txt, sizeof txt), 0);
+        dup.shift[0] = 1; dup.shift[1] = 1;
+        EXPECT_EQ(hunmin_candidate_select_keys_format(&dup, txt, sizeof txt), 0);
+        dup.shift[0] = 0; dup.shift[1] = 1;
+        ASSERT_EQ(hunmin_candidate_select_keys_format(&dup, txt, sizeof txt), 1);
+        EXPECT_STREQ(txt, "U+0061,Shift+U+0061,,,,,,");
+        hunmin_candidate_select_keys parsed;
+        ASSERT_EQ(hunmin_candidate_select_keys_parse(txt, &parsed), 1);
+        EXPECT_EQ(memcmp(&dup, &parsed, sizeof dup), 0);
+        hunmin_candidate_select_keys dup_f = {};
+        dup_f.key[0] = 0x100 + (int)HUNMIN_KEY_F1;
+        dup_f.key[1] = 0x100 + (int)HUNMIN_KEY_F1;
+        EXPECT_EQ(hunmin_candidate_select_keys_format(&dup_f, txt, sizeof txt), 0);
+        hunmin_candidate_select_keys empty_shift = {};
+        empty_shift.shift[0] = 1;
+        EXPECT_EQ(hunmin_candidate_select_keys_format(&empty_shift, txt, sizeof txt), 0);
     }
     /* canonical US normalization across frontend key shapes */
     struct V { uint32_t sym, in_shift, base, out_shift; } vs[] = {
@@ -729,6 +754,106 @@ TEST_F(CandidateTest, SharedSelectionKeyCodecAndNormalization) {
     uint32_t b = 0, sh = 0;
     EXPECT_EQ(hunmin_candidate_select_normalize_key(0x00e9, 0, &b, &sh), 0);
     EXPECT_EQ(hunmin_candidate_select_normalize_key('!', 0, nullptr, &sh), 0);
+
+    /* Shared C/Python codec + normalization fixture (same file consumed by
+     * tools/suggestion-record.py --selfcheck). */
+    {
+        std::ifstream f("tests/suggestion/selection-key-vectors.json", std::ios::binary);
+        ASSERT_TRUE(f.good()) << "selection-key shared fixture missing";
+        std::string body((std::istreambuf_iterator<char>(f)),
+                         std::istreambuf_iterator<char>());
+        cJSON *root = cJSON_ParseWithLength(body.data(), body.size());
+        ASSERT_NE(root, nullptr) << "selection-key fixture JSON";
+        const cJSON *valid = cJSON_GetObjectItemCaseSensitive(root, "valid");
+        const cJSON *invalid = cJSON_GetObjectItemCaseSensitive(root, "invalid");
+        const cJSON *roundtrip = cJSON_GetObjectItemCaseSensitive(root, "format_roundtrip");
+        const cJSON *freject = cJSON_GetObjectItemCaseSensitive(root, "format_reject");
+        const cJSON *norm = cJSON_GetObjectItemCaseSensitive(root, "normalize");
+        ASSERT_TRUE(cJSON_IsArray(valid) && cJSON_IsArray(invalid) &&
+                    cJSON_IsArray(roundtrip) && cJSON_IsArray(freject) &&
+                    cJSON_IsArray(norm));
+        if (cJSON_IsArray(valid)) {
+            const cJSON *it = nullptr;
+            cJSON_ArrayForEach(it, valid) {
+                ASSERT_TRUE(cJSON_IsString(it));
+                ASSERT_EQ(hunmin_candidate_select_keys_valid(it->valuestring), 1)
+                    << it->valuestring;
+                ASSERT_EQ(hunmin_candidate_select_keys_parse(it->valuestring, &keys), 1)
+                    << it->valuestring;
+                ASSERT_EQ(hunmin_candidate_select_keys_format(&keys, out, sizeof out), 1)
+                    << it->valuestring;
+                EXPECT_STREQ(out, it->valuestring);
+            }
+        }
+        if (cJSON_IsArray(invalid)) {
+            const cJSON *it = nullptr;
+            cJSON_ArrayForEach(it, invalid) {
+                ASSERT_TRUE(cJSON_IsString(it));
+                EXPECT_EQ(hunmin_candidate_select_keys_valid(it->valuestring), 0)
+                    << it->valuestring;
+            }
+        }
+        auto load_keys = [](const cJSON *obj, hunmin_candidate_select_keys *k) {
+            memset(k, 0, sizeof *k);
+            const cJSON *karr = cJSON_GetObjectItemCaseSensitive(obj, "keys");
+            const cJSON *sarr = cJSON_GetObjectItemCaseSensitive(obj, "shifts");
+            for (int i = 0; i < 8 && cJSON_IsArray(karr) && cJSON_IsArray(sarr); i++) {
+                k->key[i] = cJSON_GetArrayItem(karr, i)->valueint;
+                k->shift[i] = cJSON_GetArrayItem(sarr, i)->valueint;
+            }
+        };
+        auto check_roundtrip = [&](const cJSON *it) {
+            ASSERT_TRUE(cJSON_IsObject(it));
+            hunmin_candidate_select_keys k;
+            load_keys(it, &k);
+            char txt[HUNMIN_CANDIDATE_SELECT_KEYS_CAP];
+            ASSERT_EQ(hunmin_candidate_select_keys_format(&k, txt, sizeof txt), 1);
+            ASSERT_TRUE(cJSON_IsString(cJSON_GetObjectItemCaseSensitive(it, "text")));
+            const char *want = cJSON_GetObjectItemCaseSensitive(it, "text")->valuestring;
+            EXPECT_STREQ(txt, want);
+            hunmin_candidate_select_keys parsed;
+            ASSERT_EQ(hunmin_candidate_select_keys_parse(txt, &parsed), 1) << want;
+            EXPECT_EQ(memcmp(&k, &parsed, sizeof k), 0) << want;
+        };
+        if (cJSON_IsArray(roundtrip)) {
+            const cJSON *it = nullptr;
+            cJSON_ArrayForEach(it, roundtrip) check_roundtrip(it);
+        }
+        if (cJSON_IsArray(freject)) {
+            const cJSON *it = nullptr;
+            cJSON_ArrayForEach(it, freject) {
+                ASSERT_TRUE(cJSON_IsObject(it));
+                hunmin_candidate_select_keys k;
+                load_keys(it, &k);
+                char txt[HUNMIN_CANDIDATE_SELECT_KEYS_CAP];
+                EXPECT_EQ(hunmin_candidate_select_keys_format(&k, txt, sizeof txt), 0)
+                    << (cJSON_GetObjectItemCaseSensitive(it, "name") &&
+                        cJSON_GetObjectItemCaseSensitive(it, "name")->valuestring
+                            ? cJSON_GetObjectItemCaseSensitive(it, "name")->valuestring
+                            : "?");
+            }
+        }
+        if (cJSON_IsArray(norm)) {
+            const cJSON *it = nullptr;
+            cJSON_ArrayForEach(it, norm) {
+                ASSERT_TRUE(cJSON_IsObject(it));
+                const cJSON *sym = cJSON_GetObjectItemCaseSensitive(it, "sym");
+                const cJSON *ins = cJSON_GetObjectItemCaseSensitive(it, "shift");
+                const cJSON *bout = cJSON_GetObjectItemCaseSensitive(it, "base");
+                const cJSON *sout = cJSON_GetObjectItemCaseSensitive(it, "out_shift");
+                ASSERT_TRUE(cJSON_IsNumber(sym) && cJSON_IsNumber(ins) &&
+                            cJSON_IsNumber(bout) && cJSON_IsNumber(sout));
+                uint32_t base = 0, shift_out = 0;
+                ASSERT_EQ(hunmin_candidate_select_normalize_key(
+                              (uint32_t)sym->valueint, (uint32_t)ins->valueint,
+                              &base, &shift_out), 1)
+                    << "sym " << sym->valueint;
+                EXPECT_EQ((int)base, bout->valueint) << "sym " << sym->valueint;
+                EXPECT_EQ((int)shift_out, sout->valueint) << "sym " << sym->valueint;
+            }
+        }
+        cJSON_Delete(root);
+    }
     /* parse_or_default falls back to F1/F2; apply sets layer options */
     EXPECT_EQ(hunmin_candidate_select_keys_parse_or_default("bad", &keys), 0);
     EXPECT_EQ(keys.key[0], 0x100 + (int)HUNMIN_KEY_F1);
@@ -1772,6 +1897,12 @@ TEST_F(StagedCandidateTest, OtherMalformedDataFailClosed) {
 TEST_F(StagedCandidateTest, CandidateDataStatusReportsPairAndCoreBroken) {
     EXPECT_EQ(hunmin_ctx_candidate_data_status(ctx_, "onscreen", "dubeolsik"),
               HUNMIN_CANDIDATE_DATA_READY);
+    EXPECT_EQ(hunmin_ctx_candidate_data_status(ctx_, "physical", "dubeolsik"),
+              HUNMIN_CANDIDATE_DATA_PAIR_MISSING);
+    EXPECT_EQ(hunmin_ctx_candidate_data_status(ctx_, "onscreen", "no-such-layout"),
+              HUNMIN_CANDIDATE_DATA_ERROR);
+    EXPECT_EQ(hunmin_ctx_candidate_data_status(ctx_, "onscreen", "us-qwerty"),
+              HUNMIN_CANDIDATE_DATA_ERROR);
     const auto kp = root_ / "candidate" / "keys-dubeolsik.bin";
     std::ifstream in(kp, std::ios::binary);
     std::string orig((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -1789,6 +1920,14 @@ TEST_F(StagedCandidateTest, CandidateDataStatusReportsPairAndCoreBroken) {
     reopen_ctx();
     EXPECT_EQ(hunmin_ctx_candidate_data_status(ctx_, "onscreen", "dubeolsik"),
               HUNMIN_CANDIDATE_DATA_CORE_BROKEN);
+    { std::ofstream out(rk, std::ios::binary | std::ios::trunc); out << rorig; }
+    /* schema-valid ranking without this pair's profiles is not READY even
+     * when the key index and error model files are present. */
+    replace_in_file(rk, "\"layout\": \"dubeolsik\"",
+                    "\"layout\": \"other-layout\"", true);
+    reopen_ctx();
+    EXPECT_EQ(hunmin_ctx_candidate_data_status(ctx_, "onscreen", "dubeolsik"),
+              HUNMIN_CANDIDATE_DATA_PAIR_MISSING);
     { std::ofstream out(rk, std::ios::binary | std::ios::trunc); out << rorig; }
 }
 

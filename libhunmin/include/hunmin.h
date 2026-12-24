@@ -701,10 +701,14 @@ HUNMIN_EXPORT int hunmin_ctx_candidate_prepare(hunmin_ctx *ctx, const char *surf
 
 /* Candidate-data availability status (#308, append-only FE15): closed enum,
  * cached per ctx, bounded header/shape probes only (never loads the full
- * data). READY = core data and this surface/layout's key index and error
- * model are present and minimally valid; CORE_* = candidate core data
- * missing/broken; PAIR_* = key index or error model for the queried
- * surface/layout missing/broken; ERROR = NULL/bad arguments. */
+ * data). READY means core meta/lexicon/ranking schema are present and valid,
+ * ranking has both completion/correction profiles for this surface/layout,
+ * and this surface/layout's key header and error model identity are present;
+ * CORE_* = candidate core data missing/broken; PAIR_* = ranking pair,
+ * key-index header or error model for the queried surface/layout
+ * missing/broken; ERROR = NULL/bad arguments/unknown non-composing layout.
+ * JSON probes are capped at 1 MiB; full body parsing remains the contract of
+ * hunmin_ctx_candidate_prepare/refresh (which remain authoritative). */
 #define HUNMIN_CANDIDATE_DATA_READY 0
 #define HUNMIN_CANDIDATE_DATA_CORE_MISSING 1
 #define HUNMIN_CANDIDATE_DATA_CORE_BROKEN 2

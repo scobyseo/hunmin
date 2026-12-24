@@ -96,6 +96,7 @@ static int parse_slot(const char *s, size_t n, int *key_out, int *shift_out) {
         shift = 1;
         s += 6;
         n -= 6;
+        if (n == 0) return 0; /* bare Shift+ is not a canonical binding */
     }
     if (n == 0) {
         *key_out = 0;
@@ -186,6 +187,13 @@ int hunmin_candidate_select_keys_format(const hunmin_candidate_select_keys *keys
         if (key == 0) {
             if (sh) return 0;
             continue;
+        }
+        /* A hand-built struct must obey the same no-duplicate grammar the
+         * parser enforces, or format could emit a string its parser rejects. */
+        for (int prev = 0; prev < slot; prev++) {
+            if (keys->key[prev] == key &&
+                (keys->shift[prev] ? 1 : 0) == sh)
+                return 0;
         }
         if (sh) {
             if (o + 6 >= sizeof buf) return 0;

@@ -2290,8 +2290,12 @@ def selfcheck():
             "candidate_select_key": "tap", "candidate_digit_select": 1,
             "option_source": "default"}:
         problems.append(f"partial legacy shape merge: {rm_legacy['options']}")
-    # canonical selection-key grammar coverage including explicit digit/Space
-    for good in ("F1,F2,,,,,,", "U+0031,U+0020,,,,,,",
+    # canonical selection-key grammar coverage including explicit digit/Space,
+    # shared C/Python fixture vectors and bare Shift+ rejection.
+    sel_fix = json.loads((ROOT / "tests" / "suggestion" /
+                          "selection-key-vectors.json").read_text(encoding="utf-8"))
+    for good in tuple(sel_fix.get("valid", ())) + (
+                 "F1,F2,,,,,,", "U+0031,U+0020,,,,,,",
                  "Shift+U+0031,Shift+F12,,,,,,",
                  "U+0061,U+0062,U+0063,U+0064,U+0065,U+0066,U+0067,U+0068",
                  "," * 7):
@@ -2300,13 +2304,58 @@ def selfcheck():
     worst = ",".join(["Shift+U+00%02X" % (0x61 + i) for i in range(8)])
     if len(worst) != 103 or not S.candidate_select_keys_valid(worst):
         problems.append(f"103-char canonical max invalid: {worst}")
-    for bad in ("", ",", "F1,F1,,,,,,", "F0,,,,,,,", "F13,,,,,,,",
+    for bad in tuple(sel_fix.get("invalid", ())) + (
+                "", ",", "F1,F1,,,,,,", "F0,,,,,,,", "F13,,,,,,,",
                 "F01,,,,,,,", "U+0041,,,,,,,", "U+0021,,,,,,,",
                 "U+0061,U+0061,,,,,,", "F1,F2,F3,F4,F5,F6,F7,F8,F9",
                 " F1,F2,,,,,,", "U+00a1,,,,,,,",
+                "Shift+,,,,,,,", "F1,Shift+,,,,,,",
                 "Shift+Shift+F1,,,,,,,", worst + ",F1"):
         if S.candidate_select_keys_valid(bad):
             problems.append(f"invalid candidate_select_keys accepted: {bad}")
+    if not sel_fix.get("format_roundtrip") or not sel_fix.get("format_reject"):
+        problems.append("selection-key fixture missing format vectors")
+    for it in sel_fix.get("format_roundtrip", ()):
+        if not S.candidate_select_keys_valid(it.get("text", "")):
+            problems.append(f"selection-key roundtrip fixture invalid text: {it}")
+    # current-shape run_meta through analyze/report/meta/proposals (not only
+    # legacy option fixtures above).
+    rm_current_full = S.normalize_run_meta({
+        "run_label": "selfcheck-current", "layout": "sin3-p2-basic",
+        "surface": "physical", "frontend": "tsf",
+        "options": {"candidate_shown_max": 3, "candidate_show_exact": 1,
+                    "candidate_min_margin_milli": 0,
+                    "candidate_select_keys": "U+0031,U+0020,,,,,,",
+                    "option_source": "settings"},
+        "switch": "on", "ingest_binding": "unbound", "arm": "on",
+        "provider": "absent"})
+    current_report = _strip_split_method(analyze_ring_bytes(
+        img_bytes, split_cutoff_wt=split, ingest_binding="unbound",
+        run_meta=rm_current_full))
+    problems += [f"current-shape report: {p}"
+                 for p in S.check_report(current_report)]
+    want_cur_opts = {
+        "candidate_shown_max": 3, "candidate_show_exact": 1,
+        "candidate_min_margin_milli": 0,
+        "candidate_select_keys": "U+0031,U+0020,,,,,,",
+        "option_source": "settings"}
+    if current_report["run_config"]["options"] != want_cur_opts:
+        problems.append(f"current-shape report options {current_report['run_config']['options']}")
+    current_meta = make_meta(img_bytes, current_report)
+    problems += [f"current-shape meta: {p}" for p in S.check_meta(current_meta)]
+    current_props = build_proposals(
+        current_report, [],
+        [{"role": "ring", "index": 0,
+          "sha256": hashlib.sha256(img_bytes).hexdigest(),
+          "bytes": len(img_bytes)}])
+    problems += [f"current-shape proposals: {p}"
+                 for p in S.check_proposals(current_props)]
+    cur_dump = json.dumps(current_props)
+    if "candidate_digit_select" in cur_dump:
+        problems.append("current-shape proposals mention candidate_digit_select")
+    if not any(p["target"] == "candidate_select_keys"
+               for p in current_props["proposals"]):
+        problems.append("current-shape proposals lack candidate_select_keys target")
     for bad_opts in (
         {"candidate_select_key": "tap", "candidate_select_keys": "F1,F2,,,,,,"},
         {"candidate_digit_select": 1, "candidate_select_keys": "F1,F2,,,,,,"},

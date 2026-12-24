@@ -87,6 +87,46 @@ Where it is shown:
   `DESIGN-SUGGESTION-RECORD.md`, `WINDOWS-TSF-CONFIG.md`, `REQ-MAP.md` (KP27
   status wording only), this record.
 
+## FE11 adapter delta and environment record
+
+- `PYTHONUTF8=1 python3 tools/check-frontend-invariants.py` (I8 advisory):
+  - fcitx5 adapter code LOC **995** (approved design baseline **968**, delta
+    **+27**: `hunminadapter.cpp` 821 + `hunminadapter.h` 53 + `config.h` 121).
+  - IBus adapter code LOC **1033** (approved design baseline **998**, delta
+    **+35**: `hunmin_engine.c` 423 + `hunmin_state.c` 511 + `main.c` 22 +
+    `hunmin_engine.h` 23 + `hunmin_state.h` 54); this exceeds the advisory
+    1000-line mark. I8 is an **advisory review signal, not a pass/fail budget**
+    after the 2026-12-24 FE11 ownership revision; the structural invariants
+    hold. The canonical codec/config helpers live in `frontends/common`, not
+    adapters.
+- **Environment-bound / not measured here:** fcitx5 and IBus Linux compile +
+  D1/D2 tests were not run (no Fcitx5Core/IBus toolchain on this Windows host);
+  a record-ON Linux ABI/suite run and Linux CI budget were not measured; the
+  browser/phone `[device]`/`[person]` rounds were not run. The final local
+  `ctest --test-dir build-mingw -j8 -LE slow` skipped `engine-android-e2e`
+  (environment-gated), while `engine-android-espresso` ran and passed; the
+  local `tools/ci-time-budget.sh build-mingw` overage is host-specific
+  (Android/emulator tiers registered locally, no new ctest registration) and is
+  not evidence about the Linux runner; re-measure there before pushing.
+- **#498/FE26 handoff (not implemented here):** full shared configuration
+  inventory/dependency evaluation, validated key-capture rows and all settings
+  surfaces remain #498's work. Consume: the 16 engine options
+  `candidate_select_key_0..7` / `candidate_select_shift_0..7` and canonical
+  `candidate_select_keys` list codec (`F1,F2,,,,,,` default; explicit
+  digit/Space tokens valid; invalid/empty falls closed to default);
+  `hunmin_ctx_candidate_data_status` symbol and enum macros
+  `HUNMIN_CANDIDATE_DATA_{READY,CORE_MISSING,CORE_BROKEN,PAIR_MISSING,PAIR_BROKEN,ERROR}`
+  for dependency/availability rows (bounded probe; full prepare remains
+  authoritative); TSF dedicated `CandidateSelectKeys` loader/saver (cap 128,
+  max 103 chars/104 bytes) and `HUNMIN_TSF_CANDIDATE_SELECT_KEYS` env;
+  fcitx5 `HunminConfig` `CandidateSelectKeys` is a plain `Option<std::string>`
+  row only (no annotation/capture widget/dependency hint; #498 must add the
+  validated capture or text-entry row and disabled/dependency reason UI);
+  IBus GSettings `candidate-select-keys` (`s`, default `F1,F2,,,,,,`) store
+  rejection/default action and `hunmin_state_set_candidate_select_keys`; TSF
+  registry reset/empty semantics; legacy cursor options stay internal/test
+  compatibility with no user-facing row.
+
 ## Verification measured on this Windows host
 
 - Engine + tests (llvm-mingw `build-mingw`, `-DHUNMIN_SUGGESTION_RECORD=ON`):
@@ -161,9 +201,13 @@ trial. Ring records v1/v2 are unchanged and still carry no option fields.
     `HUNMIN_CANDIDATE_SELECT_CURSOR (-2)` (TEXT guard for character/legacy
     bindings), and reads only displayed ranks.
   - Append-only `hunmin_ctx_candidate_data_status(ctx, surface, layout)` added
-    with closed `HUNMIN_CANDIDATE_DATA_*` enum (READY / core missing-broken /
-    pair missing-broken / error), cached per context with bounded probes;
-    recorded in both ABI symbol lists.
+    with closed enum: `HUNMIN_CANDIDATE_DATA_READY 0`,
+    `_CORE_MISSING 1`, `_CORE_BROKEN 2`, `_PAIR_MISSING 3`, `_PAIR_BROKEN 4`,
+    `_ERROR 5`, cached per context; recorded in both ABI symbol lists. The
+    probe is bounded (1 MiB JSON cap, header/shape reads) and requires the
+    queried layout to exist/compose Hangul plus a matching completion and
+    correction profile in `ranking.json`; full lexicon/key-index/error body
+    validation remains `hunmin_ctx_candidate_prepare`/refresh's contract.
 - **Shared key representation/config (`frontends/common/candidate/`):**
   `candidate_select_keys.{h,c}` provides the canonical US printable
   `(base, shift)` normalizer (uppercase and shifted punctuation table),
@@ -193,6 +237,13 @@ trial. Ring records v1/v2 are unchanged and still carry no option fields.
 - **Android:** all layers (touch and hardware) zero all eight rank bindings and
   shifts and no longer set `candidate_digit_select`; no selection-key
   persistence/config or hardware selection surface (KP27).
+- **TSF test fixture mode:** the suggestion test fixture saves/restores and
+  sets `HUNMIN_SUGGESTION_INGEST=0` (the documented unbound-capture arm) because
+  its cases read the ring after choose/boundary; `TsfSuggestionSecureTest`
+  sets that env only within its own case. The production ingest-bound path is
+  covered by `suggestion-hook-test`, `suggestion-ingest-test` and the Linux
+  FE25 frontend tests; TSF tier F1 does not add a separate ingest-consumption
+  assertion under its unbound fixture.
 - **FE25 tools:** `tools/suggestion_schema.py` now distinguishes the current
   five-key option shape (`candidate_shown_max`, `candidate_show_exact`,
   `candidate_min_margin_milli`, `candidate_select_keys`, `option_source`) from
@@ -205,17 +256,22 @@ trial. Ring records v1/v2 are unchanged and still carry no option fields.
   `F1,F2,,,,,,`), and rejects unknown/invalid grammars/over-cap values.
   `tools/suggestion-record.py` `TOOL_VERSION` bumped to 4, proposal options use
   the report's shape (current reports never target `candidate_digit_select`),
-  and selfcheck covers shapes/grammar/partial merge; `linux-candidate-live.py`
-  emits the current options with `candidate_select_keys: "F1,F2,,,,,,"`.
+  and selfcheck covers shapes/grammar/partial merge, the shared C/Python
+  selection-key vectors, bare `Shift+`/duplicate invalid cases and a
+  current-shape run-meta path through analyze/report/meta/proposals;
+  `linux-candidate-live.py` emits the current options with
+  `candidate_select_keys: "F1,F2,,,,,,"`.
 
 ## Tests added/updated
 
 - `engine-candidate-model`: option defaults/validation, removed digit option,
-  codec/normalization vectors and 103-char cap, non-invalidating selection
-  options, state-gated selection target (defaults F1/F2, explicit digit/Space,
-  Shift, duplicate lowest-rank, dormant ranks, closed/stale/suspended/hidden,
-  legacy cursor, named base ignored, Hangul OFF selection), and candidate-data
-  status probes.
+  codec/normalization vectors and 103-char cap, bare `Shift+` rejection and
+  duplicate-format rejection, shared `tests/suggestion/selection-key-vectors.json`
+  C/Python vectors, non-invalidating selection options, state-gated selection
+  target (defaults F1/F2, explicit digit/Space, Shift, duplicate lowest-rank,
+  dormant ranks, closed/stale/suspended/hidden, legacy cursor, named base
+  ignored, Hangul OFF selection), and candidate-data status probes (including
+  schema-valid ranking with missing pair profiles).
 - `candidate-frontend`: shared setter/list mapping and invalid fallback,
   default F1/F2 event selection, explicit digit/Space selection, disabled and
   suspended unavailability; removed digit-trial assertions.
@@ -225,10 +281,17 @@ trial. Ring records v1/v2 are unchanged and still carry no option fields.
   F1/F2 unclaimed. Existing suggestion tests run under the documented
   `HUNMIN_SUGGESTION_INGEST=0` unbound-capture fixture environment so the ring
   retains the records they assert after choose/boundary.
-- fcitx5/IBus: config option/GSettings round trip, rejection/default,
-  translation vectors (uppercase, shifted punctuation, Space, digits, non-US,
-  F1/F2 named ids), and D1/D2 selection plus legacy cursor/normalization tests
-  (Linux source; not built on this Windows host).
+- fcitx5: `CandidateSelectKeys` config default/round trip in `testhunmin.cpp`;
+  default F1/F2 key selection in `testhunminui.cpp`. fcitx5 has no dedicated
+  invalid-stored-value rejection test and no legacy-cursor test in this branch;
+  legacy cursor is tested in engine/candidate-model, shared
+  candidate-frontend and TSF tests, and invalid fallback in shared
+  candidate-frontend plus IBus tests. IBus: GSettings default/persistence
+  (`test_settings_persist.cpp`), valid/invalid rejection and default fallback
+  (`test_settings.cpp`), D1 F1/F2 + configured digit/Space + invalid fallback
+  (`test_state.cpp`), UI F1/F2/digit/Space/fallback (`test_engine_ui.cpp`) and
+  F1/F2 + printable normalization translation vectors; no IBus legacy-cursor
+  test was added. These Linux sources are not built on this Windows host.
 - Android tier E1: `CandidateSurfaceTest.kt` asserts the removed digit option,
   zeroed rank bindings/shift on touch and hardware layers, and no callback on
   unbound digits/characters.

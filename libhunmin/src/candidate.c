@@ -247,6 +247,33 @@ static unsigned char *read_file_all(const char *path, size_t *sz_out) {
     return buf;
 }
 
+/* Bounded file read for #308 status probes. Unlike read_file_all this
+ * refuses oversized JSON rather than allocating the whole file; *over_cap is
+ * set when the file exists but exceeds cap. */
+static unsigned char *read_file_capped(const char *path, size_t cap,
+                                       size_t *sz_out, int *over_cap) {
+    if (over_cap) *over_cap = 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    if (fseek(f, 0, SEEK_END) != 0) { fclose(f); return NULL; }
+    long sz = ftell(f);
+    if (sz < 0) { fclose(f); return NULL; }
+    if ((size_t)sz > cap) {
+        if (over_cap) *over_cap = 1;
+        fclose(f);
+        return NULL;
+    }
+    if (fseek(f, 0, SEEK_SET) != 0) { fclose(f); return NULL; }
+    unsigned char *buf = malloc((size_t)sz + 1);
+    if (!buf) { fclose(f); return NULL; }
+    size_t got = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    if (got != (size_t)sz) { free(buf); return NULL; }
+    buf[got] = 0;
+    if (sz_out) *sz_out = got;
+    return buf;
+}
+
 typedef struct {
     const unsigned char *p;
     size_t n, off;
@@ -3314,6 +3341,8 @@ int hunmin_ctx_candidate_prepare(hunmin_ctx *ctx, const char *surface, const cha
     return 1;
 }
 
+#define HUNMIN_CANDIDATE_STATUS_JSON_CAP (1024 * 1024)
+
 static int probe_candidate_core(const hunmin_ctx *ctx, int *out_core) {
     const char *const *dirs = NULL;
     int nd = hm_data_dirs(ctx, &dirs);
@@ -3338,9 +3367,12 @@ static int probe_candidate_core(const hunmin_ctx *ctx, int *out_core) {
     char path[1600];
     snprintf(path, sizeof path, "%s/meta.json", cdir);
     size_t msz = 0;
-    unsigned char *mb = read_file_all(path, &msz);
+    int over_cap = 0;
+    unsigned char *mb = read_file_capped(path, HUNMIN_CANDIDATE_STATUS_JSON_CAP,
+                                         &msz, &over_cap);
     if (!mb) {
-        missing = true;
+        if (over_cap) broken = true;
+        else missing = true;
     } else {
         cJSON *meta = cJSON_ParseWithLength((const char *)mb, msz);
         free(mb);
@@ -3363,16 +3395,20 @@ static int probe_candidate_core(const hunmin_ctx *ctx, int *out_core) {
     else if (pr == 0) broken = true;
     snprintf(path, sizeof path, "%s/ranking.json", cdir);
     msz = 0;
-    mb = read_file_all(path, &msz);
+    over_cap = 0;
+    mb = read_file_capped(path, HUNMIN_CANDIDATE_STATUS_JSON_CAP, &msz, &over_cap);
     if (!mb) {
-        missing = true;
+        if (over_cap) broken = true;
+        else missing = true;
     } else {
         cJSON *rk = cJSON_ParseWithLength((const char *)mb, msz);
         free(mb);
         int ok = 0;
         if (rk) {
             const char *schema = json_str(rk, "schema");
-            ok = schema && !strcmp(schema, "hunmin.candidate-ranking/2");
+            const cJSON *profiles = cJSON_GetObjectItemCaseSensitive(rk, "profiles");
+            ok = schema && !strcmp(schema, "hunmin.candidate-ranking/2") &&
+                 cJSON_IsArray(profiles);
             cJSON_Delete(rk);
         }
         if (!ok) broken = true;
@@ -3381,6 +3417,59 @@ static int probe_candidate_core(const hunmin_ctx *ctx, int *out_core) {
                : broken ? HUNMIN_CANDIDATE_DATA_CORE_BROKEN
                         : HUNMIN_CANDIDATE_DATA_READY;
     return 1;
+}
+
+/* Pair ranking profiles: prepare/load_ranking requires both completion and
+ * correction for the queried Hangul surface/layout, so status must too. */
+static int probe_candidate_ranking_pair(const char *cdir, const char *surface,
+                                         const char *layout) {
+    char path[1600];
+    snprintf(path, sizeof path, "%s/ranking.json", cdir);
+    size_t sz = 0;
+    int over_cap = 0;
+    unsigned char *mb = read_file_capped(path, HUNMIN_CANDIDATE_STATUS_JSON_CAP,
+                                        &sz, &over_cap);
+    if (!mb) return over_cap ? HUNMIN_CANDIDATE_DATA_PAIR_BROKEN
+                             : HUNMIN_CANDIDATE_DATA_PAIR_MISSING;
+    cJSON *rk = cJSON_ParseWithLength((const char *)mb, sz);
+    free(mb);
+    if (!rk) return HUNMIN_CANDIDATE_DATA_PAIR_BROKEN;
+    const cJSON *profiles = cJSON_GetObjectItemCaseSensitive(rk, "profiles");
+    int result = HUNMIN_CANDIDATE_DATA_PAIR_MISSING;
+    if (!cJSON_IsArray(profiles)) {
+        result = HUNMIN_CANDIDATE_DATA_PAIR_BROKEN;
+        goto done;
+    }
+    bool saw_pair = false, has_completion = false, has_correction = false;
+    bool bad = false;
+    const cJSON *pj = NULL;
+    cJSON_ArrayForEach(pj, profiles) {
+        if (!cJSON_IsObject(pj)) { bad = true; continue; }
+        const char *surf = json_str(pj, "surface");
+        const char *kind = json_str(pj, "kind");
+        if (!surf || (strcmp(surf, "physical") && strcmp(surf, "onscreen")) ||
+            !kind) {
+            bad = true;
+            continue;
+        }
+        if (strcmp(surf, surface) != 0) continue;
+        const char *script = json_str(pj, "script");
+        if (script && strcmp(script, "hangul") != 0) continue; /* latin profile */
+        const char *lay = json_str(pj, "layout");
+        if (!lay) { bad = true; continue; }
+        if (strcmp(lay, layout) != 0) continue;
+        saw_pair = true;
+        if (!strcmp(kind, "completion")) has_completion = true;
+        else if (!strcmp(kind, "correction")) has_correction = true;
+        else bad = true;
+    }
+    if (!saw_pair) result = HUNMIN_CANDIDATE_DATA_PAIR_MISSING;
+    else if (bad || !has_completion || !has_correction)
+        result = HUNMIN_CANDIDATE_DATA_PAIR_BROKEN;
+    else result = HUNMIN_CANDIDATE_DATA_READY;
+done:
+    cJSON_Delete(rk);
+    return result;
 }
 
 static int probe_candidate_pair(const hunmin_ctx *ctx, const char *surface,
@@ -3406,6 +3495,9 @@ static int probe_candidate_pair(const hunmin_ctx *ctx, const char *surface,
     if (!found) return HUNMIN_CANDIDATE_DATA_PAIR_MISSING;
     char path[1600];
     bool missing = false, broken = false;
+    int rank_status = probe_candidate_ranking_pair(cdir, surface, layout);
+    if (rank_status == HUNMIN_CANDIDATE_DATA_PAIR_MISSING) missing = true;
+    else if (rank_status != HUNMIN_CANDIDATE_DATA_READY) broken = true;
     snprintf(path, sizeof path, "%s/keys-%s.bin", cdir, layout);
     FILE *f = fopen(path, "rb");
     if (!f) {
@@ -3424,9 +3516,12 @@ static int probe_candidate_pair(const hunmin_ctx *ctx, const char *surface,
     }
     snprintf(path, sizeof path, "%s/error-%s-%s.json", cdir, surface, layout);
     size_t esz = 0;
-    unsigned char *eb = read_file_all(path, &esz);
+    int over_cap = 0;
+    unsigned char *eb = read_file_capped(path, HUNMIN_CANDIDATE_STATUS_JSON_CAP,
+                                         &esz, &over_cap);
     if (!eb) {
-        missing = true;
+        if (over_cap) broken = true;
+        else missing = true;
     } else {
         cJSON *root = cJSON_ParseWithLength((const char *)eb, esz);
         free(eb);
@@ -3458,6 +3553,8 @@ int hunmin_ctx_candidate_data_status(const hunmin_ctx *ctx, const char *surface,
     if (strcmp(surface, "physical") != 0 && strcmp(surface, "onscreen") != 0)
         return HUNMIN_CANDIDATE_DATA_ERROR;
     if (strlen(layout) >= 64) return HUNMIN_CANDIDATE_DATA_ERROR;
+    const hm_layout *L = find_layout(ctx, layout);
+    if (!L || !L->composes_hangul) return HUNMIN_CANDIDATE_DATA_ERROR;
     hunmin_ctx *mctx = (hunmin_ctx *)ctx;
     if (!mctx->candidate_core_status_set) {
         int core = HUNMIN_CANDIDATE_DATA_CORE_MISSING;

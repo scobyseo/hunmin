@@ -46,7 +46,6 @@ struct Service {
     CTextService *svc = nullptr;
 
     Service() {
-        _putenv_s("HUNMIN_SUGGESTION_INGEST", "0");
         _putenv_s("HUNMIN_DATA_DIR", HUNMIN_TSF_DATA_DIR);
         _putenv_s(HUNMIN_TSF_ENV_HANGUL_LAYOUT, "dubeolsik");
         _putenv_s(HUNMIN_TSF_ENV_LATIN_LAYOUT, "us-qwerty");
@@ -163,10 +162,15 @@ TEST(TsfSuggestionSecureTest, SecureFieldSettlesSelectedAndCreatesNoFiles) {
     CreateDirectoryA(dir, NULL);
     char saved_appdata[1024] = "";
     char saved_enabled[64] = "";
+    char saved_ingest[64] = "";
     if (const char *v = getenv("LOCALAPPDATA")) snprintf(saved_appdata, sizeof saved_appdata, "%s", v);
     if (const char *v = getenv("HUNMIN_SUGGESTION_ENABLED")) snprintf(saved_enabled, sizeof saved_enabled, "%s", v);
+    if (const char *v = getenv("HUNMIN_SUGGESTION_INGEST")) snprintf(saved_ingest, sizeof saved_ingest, "%s", v);
     _putenv_s("LOCALAPPDATA", dir);
     _putenv_s("HUNMIN_SUGGESTION_ENABLED", "1");
+    /* This case inspects the raw ring slot; keep the engine ingest sink
+     * unbound for this test only so the written record is retained. */
+    _putenv_s("HUNMIN_SUGGESTION_INGEST", "0");
     hunmin_suggestion_frontend_shutdown();
     hunmin_suggestion_frontend_start();
 
@@ -243,6 +247,7 @@ TEST(TsfSuggestionSecureTest, SecureFieldSettlesSelectedAndCreatesNoFiles) {
         if (fr) fclose(fr);
     }
     hunmin_suggestion_frontend_shutdown();
+    _putenv_s("HUNMIN_SUGGESTION_INGEST", saved_ingest);
     _putenv_s("HUNMIN_SUGGESTION_ENABLED", saved_enabled);
     _putenv_s("LOCALAPPDATA", saved_appdata);
     _rmdir(dir);
