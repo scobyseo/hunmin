@@ -7,6 +7,7 @@
  */
 #include "candidate_frontend.h"
 #include "candidate_confidence.h"
+#include "candidate_select_keys.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -50,6 +51,7 @@ struct hunmin_candidate_frontend {
     int enabled;
     int max_rows;
     int min_margin_milli;
+    char select_keys[HUNMIN_CANDIDATE_SELECT_KEYS_CAP];
     int suspended;
     int pending_language; /* choose-origin local judgement, -1 when none */
     int user_dict_loaded;
@@ -550,7 +552,25 @@ static void apply_options(hunmin_candidate_frontend *cf) {
     hunmin_buffered_preedit_set_option(l, "candidate_edit_radius", 1);
     hunmin_buffered_preedit_set_option(l, "candidate_select_key", 0);
     hunmin_buffered_preedit_set_option(l, "candidate_select_shift", 0);
-    hunmin_buffered_preedit_set_option(l, "candidate_digit_select", 1);
+    (void)hunmin_candidate_select_keys_apply(
+        l, cf->select_keys[0] ? cf->select_keys : HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT);
+}
+
+int hunmin_candidate_frontend_set_select_keys(hunmin_candidate_frontend *cf,
+                                              const char *keys) {
+    if (!cf) return 0;
+    hunmin_candidate_select_keys parsed;
+    int valid = hunmin_candidate_select_keys_parse_or_default(keys, &parsed);
+    if (!hunmin_candidate_select_keys_format(&parsed, cf->select_keys,
+                                             sizeof cf->select_keys))
+        snprintf(cf->select_keys, sizeof cf->select_keys, "%s",
+                 HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT);
+    if (cf->layer) apply_options(cf);
+    return valid;
+}
+
+const char *hunmin_candidate_frontend_select_keys(const hunmin_candidate_frontend *cf) {
+    return cf ? cf->select_keys : HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT;
 }
 
 hunmin_candidate_frontend *hunmin_candidate_frontend_new(const char *frontend_id,
@@ -566,6 +586,8 @@ hunmin_candidate_frontend *hunmin_candidate_frontend_new(const char *frontend_id
     /* #308 trial provisional default (not a ruling): show two candidates. */
     cf->max_rows = 2;
     cf->min_margin_milli = 0;
+    snprintf(cf->select_keys, sizeof cf->select_keys, "%s",
+             HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT);
     cf->pending_language = -1;
     cf->next = g_frontends;
     g_frontends = cf;
@@ -789,7 +811,6 @@ int hunmin_candidate_warm_probe(hunmin_ctx *ctx, const char *layout, const char 
     hunmin_buffered_preedit_set_option(l, "candidate_guard_dist0", 1);
     hunmin_buffered_preedit_set_option(l, "candidate_guard_suppress_valid", 0);
     hunmin_buffered_preedit_set_option(l, "candidate_edit_radius", 1);
-    hunmin_buffered_preedit_set_option(l, "candidate_digit_select", 1);
     int ok = hunmin_buffered_preedit_candidate_prepare(l);
     hunmin_buffered_preedit_free(l);
     return ok;

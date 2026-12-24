@@ -2511,8 +2511,11 @@ struct hm_cand_layer {
     int surface, max_n, edit_radius, min_margin_milli;
     int shown_max, show_exact;
     int guard_dist0, guard_suppress_valid;
-    int select_key, select_shift;
-    int digit_select;
+    /* Per-displayed-rank selection bindings (#308) and the deprecated legacy
+     * cursor binding kept as internal/test compatibility only. */
+    int select_key[8];
+    int select_shift[8];
+    int legacy_select_key, legacy_select_shift;
     uint8_t *wkeys;
     size_t nwkeys, wkeycap;
     bool keys_bad;
@@ -2608,9 +2611,16 @@ void hm_cand_layer_init(hunmin_buffered_preedit *l) {
     c->show_exact = 0;
     c->guard_dist0 = 1;
     c->guard_suppress_valid = 0;
-    c->select_key = 0;
-    c->select_shift = 0;
-    c->digit_select = 1;
+    /* #308 defaults: F1 selects displayed rank 0, F2 rank 1; ranks 2..7
+     * unbound; no default digit/Space binding; legacy cursor unset. */
+    for (int r = 0; r < 8; r++) {
+        c->select_key[r] = 0;
+        c->select_shift[r] = 0;
+    }
+    c->select_key[0] = 0x100 + (int)HUNMIN_KEY_F1;
+    c->select_key[1] = 0x100 + (int)HUNMIN_KEY_F2;
+    c->legacy_select_key = 0;
+    c->legacy_select_shift = 0;
     c->margin = NAN;
     c->prefix_valid = -1;
     l->cand = c;
@@ -3302,6 +3312,178 @@ int hunmin_ctx_candidate_prepare(hunmin_ctx *ctx, const char *surface, const cha
     err_model *err = load_err_model(d, ctx, surface, layout);
     if (!err || err->state != 1) return 0;
     return 1;
+}
+
+static int probe_candidate_core(const hunmin_ctx *ctx, int *out_core) {
+    const char *const *dirs = NULL;
+    int nd = hm_data_dirs(ctx, &dirs);
+    char cdir[1400];
+    bool found = false;
+    for (int i = 0; i < nd; i++) {
+        snprintf(cdir, sizeof cdir, "%s/candidate", dirs[i]);
+        char probe[1600];
+        snprintf(probe, sizeof probe, "%s/meta.json", cdir);
+        FILE *f = fopen(probe, "rb");
+        if (!f) {
+            snprintf(probe, sizeof probe, "%s/lexicon.bin", cdir);
+            f = fopen(probe, "rb");
+            if (!f) continue;
+        }
+        fclose(f);
+        found = true;
+        break;
+    }
+    if (!found) { *out_core = HUNMIN_CANDIDATE_DATA_CORE_MISSING; return 1; }
+    bool missing = false, broken = false;
+    char path[1600];
+    snprintf(path, sizeof path, "%s/meta.json", cdir);
+    size_t msz = 0;
+    unsigned char *mb = read_file_all(path, &msz);
+    if (!mb) {
+        missing = true;
+    } else {
+        cJSON *meta = cJSON_ParseWithLength((const char *)mb, msz);
+        free(mb);
+        int ok = 0;
+        if (meta) {
+            const char *mv = json_str(meta, "model_version");
+            ok = mv && *mv;
+            cJSON_Delete(meta);
+        }
+        if (!ok) broken = true;
+    }
+    if (missing) {
+        /* A missing meta.json is still distinguishable from no candidate dir. */
+        *out_core = HUNMIN_CANDIDATE_DATA_CORE_MISSING;
+        return 1;
+    }
+    snprintf(path, sizeof path, "%s/lexicon.bin", cdir);
+    int pr = probe_magic_header(path, "HMLEX001", 1, 0);
+    if (pr == -1) missing = true;
+    else if (pr == 0) broken = true;
+    snprintf(path, sizeof path, "%s/ranking.json", cdir);
+    msz = 0;
+    mb = read_file_all(path, &msz);
+    if (!mb) {
+        missing = true;
+    } else {
+        cJSON *rk = cJSON_ParseWithLength((const char *)mb, msz);
+        free(mb);
+        int ok = 0;
+        if (rk) {
+            const char *schema = json_str(rk, "schema");
+            ok = schema && !strcmp(schema, "hunmin.candidate-ranking/2");
+            cJSON_Delete(rk);
+        }
+        if (!ok) broken = true;
+    }
+    *out_core = missing ? HUNMIN_CANDIDATE_DATA_CORE_MISSING
+               : broken ? HUNMIN_CANDIDATE_DATA_CORE_BROKEN
+                        : HUNMIN_CANDIDATE_DATA_READY;
+    return 1;
+}
+
+static int probe_candidate_pair(const hunmin_ctx *ctx, const char *surface,
+                                 const char *layout) {
+    const char *const *dirs = NULL;
+    int nd = hm_data_dirs(ctx, &dirs);
+    char cdir[1400];
+    bool found = false;
+    for (int i = 0; i < nd; i++) {
+        snprintf(cdir, sizeof cdir, "%s/candidate", dirs[i]);
+        char probe[1600];
+        snprintf(probe, sizeof probe, "%s/keys-%s.bin", cdir, layout);
+        FILE *f = fopen(probe, "rb");
+        if (!f) {
+            snprintf(probe, sizeof probe, "%s/error-%s-%s.json", cdir, surface, layout);
+            f = fopen(probe, "rb");
+            if (!f) continue;
+        }
+        fclose(f);
+        found = true;
+        break;
+    }
+    if (!found) return HUNMIN_CANDIDATE_DATA_PAIR_MISSING;
+    char path[1600];
+    bool missing = false, broken = false;
+    snprintf(path, sizeof path, "%s/keys-%s.bin", cdir, layout);
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        missing = true;
+    } else {
+        unsigned char hdr[16];
+        size_t got = fread(hdr, 1, sizeof hdr, f);
+        fclose(f);
+        if (got < 12) broken = true;
+        else {
+            bool v2 = !memcmp(hdr, "HMKEY002", 8);
+            bool v1 = !memcmp(hdr, "HMKEY001", 8);
+            uint32_t ver = le32(hdr + 8);
+            if (!((v2 && ver == 2) || (v1 && ver == 1))) broken = true;
+        }
+    }
+    snprintf(path, sizeof path, "%s/error-%s-%s.json", cdir, surface, layout);
+    size_t esz = 0;
+    unsigned char *eb = read_file_all(path, &esz);
+    if (!eb) {
+        missing = true;
+    } else {
+        cJSON *root = cJSON_ParseWithLength((const char *)eb, esz);
+        free(eb);
+        int ok = 0;
+        if (root) {
+            const char *schema = json_str(root, "schema");
+            const cJSON *ident = cJSON_GetObjectItemCaseSensitive(root, "identity");
+            if (schema && !strcmp(schema, "hunmin.candidate-error/1") &&
+                cJSON_IsObject(ident)) {
+                const char *s_surf = json_str(ident, "surface");
+                const char *s_lay = json_str(ident, "layout");
+                const char *ver = json_str(ident, "model_version");
+                ok = s_surf && !strcmp(s_surf, surface) &&
+                     s_lay && !strcmp(s_lay, layout) && ver && *ver;
+            }
+            cJSON_Delete(root);
+        }
+        if (!ok) broken = true;
+    }
+    return missing ? HUNMIN_CANDIDATE_DATA_PAIR_MISSING
+           : broken ? HUNMIN_CANDIDATE_DATA_PAIR_BROKEN
+                    : HUNMIN_CANDIDATE_DATA_READY;
+}
+
+int hunmin_ctx_candidate_data_status(const hunmin_ctx *ctx, const char *surface,
+                                     const char *layout) {
+    if (!ctx || !surface || !layout || !*surface || !*layout)
+        return HUNMIN_CANDIDATE_DATA_ERROR;
+    if (strcmp(surface, "physical") != 0 && strcmp(surface, "onscreen") != 0)
+        return HUNMIN_CANDIDATE_DATA_ERROR;
+    if (strlen(layout) >= 64) return HUNMIN_CANDIDATE_DATA_ERROR;
+    hunmin_ctx *mctx = (hunmin_ctx *)ctx;
+    if (!mctx->candidate_core_status_set) {
+        int core = HUNMIN_CANDIDATE_DATA_CORE_MISSING;
+        probe_candidate_core(ctx, &core);
+        mctx->candidate_core_status = core;
+        mctx->candidate_core_status_set = 1;
+    }
+    if (mctx->candidate_core_status != HUNMIN_CANDIDATE_DATA_READY)
+        return mctx->candidate_core_status;
+    for (int i = 0; i < mctx->candidate_pair_cache_n; i++) {
+        if (!strcmp(mctx->candidate_pair_cache[i].surface, surface) &&
+            !strcmp(mctx->candidate_pair_cache[i].layout, layout))
+            return mctx->candidate_pair_cache[i].status;
+    }
+    int status = probe_candidate_pair(ctx, surface, layout);
+    if (mctx->candidate_pair_cache_n <
+        (int)(sizeof mctx->candidate_pair_cache /
+              sizeof mctx->candidate_pair_cache[0])) {
+        int i = mctx->candidate_pair_cache_n++;
+        snprintf(mctx->candidate_pair_cache[i].surface,
+                 sizeof mctx->candidate_pair_cache[i].surface, "%s", surface);
+        snprintf(mctx->candidate_pair_cache[i].layout,
+                 sizeof mctx->candidate_pair_cache[i].layout, "%s", layout);
+        mctx->candidate_pair_cache[i].status = status;
+    }
+    return status;
 }
 
 /* -------------------------------------------------------------- refresh */
@@ -5027,30 +5209,6 @@ int hunmin_buffered_preedit_candidate_opposite(const hunmin_buffered_preedit *l,
     return l->cand->entries[i].language != active ? 1 : 0;
 }
 
-/* Hangul-layer completeness check used by the trial digit selection: a lone
- * incomplete jamo fragment (e.g. a choseong such as ㅇ) is still a completion
- * prefix (existing FE24 display behaviour), but its digits remain layout
- * input such as sin3-p2 tier digits (ReqMode6). */
-static bool has_complete_hangul_syllable(const char *s) {
-    if (!s || !*s) return false;
-    const size_t len = strlen(s);
-    for (size_t i = 0; i < len;) {
-        uint32_t cp = 0;
-        size_t cl = utf8_decode(s, len, i, &cp);
-        if (!cl) break;
-        if (cp >= 0xAC00u && cp <= 0xD7A3u) return true; /* precomposed syllable */
-        if ((cp >= 0x1100u && cp <= 0x1112u) || (cp >= 0xA960u && cp <= 0xA97Cu)) {
-            uint32_t cp2 = 0;
-            size_t cl2 = (i + cl < len) ? utf8_decode(s, len, i + cl, &cp2) : 0;
-            if (cl2 && ((cp2 >= 0x1161u && cp2 <= 0x11A7u) ||
-                        (cp2 >= 0xD7B0u && cp2 <= 0xD7C6u)))
-                return true; /* choseong + jungseong, modern or archaic */
-        }
-        i += cl;
-    }
-    return false;
-}
-
 static int shown_indices(const hunmin_buffered_preedit *l, int *out, int cap) {
     int n = 0;
     if (!l || !l->cand) return 0;
@@ -5119,6 +5277,40 @@ double hunmin_buffered_preedit_candidate_confidence(const hunmin_buffered_preedi
     return r;
 }
 
+static bool select_printable_base(uint32_t v) {
+    if (v == 0x20u) return true;
+    if (v >= 'a' && v <= 'z') return true;
+    if (v >= '0' && v <= '9') return true;
+    switch (v) {
+    case '`': case '-': case '=': case '[': case ']': case '\\':
+    case ';': case '\'': case ',': case '.': case '/':
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool select_rank_code_valid(int value) {
+    if (value == 0) return true;
+    if (value >= 0 && value < 0x100)
+        return select_printable_base((uint32_t)value);
+    return value >= 0x100 + (int)HUNMIN_KEY_F1 &&
+           value <= 0x100 + (int)HUNMIN_KEY_F12;
+}
+
+static bool select_legacy_code_valid(int value) {
+    return value == 0 || (value >= 0 && value < 0x100 &&
+                          select_printable_base((uint32_t)value));
+}
+
+static int select_rank_suffix(const char *name, const char *prefix) {
+    size_t n = strlen(prefix);
+    if (strncmp(name, prefix, n) != 0) return -1;
+    const char *tail = name + n;
+    if (tail[0] < '0' || tail[0] > '7' || tail[1] != '\0') return -1;
+    return tail[0] - '0';
+}
+
 int hunmin_buffered_preedit_candidate_select_target(const hunmin_buffered_preedit *l,
                                                      const hunmin_key_event *ev,
                                                      int *shown_rank_out) {
@@ -5128,31 +5320,39 @@ int hunmin_buffered_preedit_candidate_select_target(const hunmin_buffered_preedi
     if (c->suspended) return -1;
     if (!ev->candidates_open) return -1;
     if (c->count <= 0 || c->list_gen != c->gen) return -1;
-    if (ev->id != HUNMIN_KEY_TEXT) return -1;
     if (ev->mods & HUNMIN_MOD_CHORD) return -1;
-    if (c->select_key) {
-        uint32_t sh = (ev->shift || (ev->mods & HUNMIN_MOD_SHIFT)) ? 1u : 0u;
-        if ((int)ev->base == c->select_key && sh == (uint32_t)(c->select_shift ? 1 : 0)) {
-            if (shown_rank_out) *shown_rank_out = -1;
-            return -2; /* HUNMIN_CANDIDATE_SELECT_CURSOR */
+    if (ev->id != HUNMIN_KEY_TEXT &&
+        (ev->id < HUNMIN_KEY_F1 || ev->id > HUNMIN_KEY_F12))
+        return -1;
+    const uint32_t sh = (ev->shift || (ev->mods & HUNMIN_MOD_SHIFT)) ? 1u : 0u;
+    const int shown = shown_indices(l, NULL, 0);
+    int limit = shown < 8 ? shown : 8;
+    for (int r = 0; r < limit; r++) {
+        const int code = c->select_key[r];
+        if (!code) continue;
+        bool match = false;
+        if (code >= 0x100) {
+            const int id = code - 0x100;
+            match = (int)ev->id == id &&
+                    sh == (uint32_t)(c->select_shift[r] ? 1 : 0);
+        } else {
+            match = ev->id == HUNMIN_KEY_TEXT &&
+                    (int)ev->base == code &&
+                    sh == (uint32_t)(c->select_shift[r] ? 1 : 0);
         }
+        if (!match) continue;
+        const int ei = hunmin_buffered_preedit_candidate_shown_index(l, r);
+        if (ei < 0) continue;
+        if (shown_rank_out) *shown_rank_out = r;
+        return ei;
     }
-    if (c->digit_select && !ev->shift && !(ev->mods & HUNMIN_MOD_SHIFT)) {
-        if (ev->base == '1' || ev->base == '2') {
-            /* In the Hangul layer trial digits are claimed only once the
-             * composing text contains a complete syllable: a lone incomplete
-             * jamo keeps sin3-p2 tier digits (ReqMode6) as layout input. */
-            if (l->hangul_mode &&
-                !has_complete_hangul_syllable(hunmin_buffered_preedit_candidate_typed_word(l)))
-                return -1;
-            int rank = (int)(ev->base - '1');
-            int count = hunmin_buffered_preedit_candidate_shown_count(l);
-            if (rank >= count) return -1;
-            int ei = hunmin_buffered_preedit_candidate_shown_index(l, rank);
-            if (ei < 0) return -1;
-            if (shown_rank_out) *shown_rank_out = rank;
-            return ei;
-        }
+    /* Legacy cursor binding: deprecated internal/test compatibility, checked
+     * after every rank binding and only for character events. */
+    if (c->legacy_select_key && ev->id == HUNMIN_KEY_TEXT &&
+        (int)ev->base == c->legacy_select_key &&
+        sh == (uint32_t)(c->legacy_select_shift ? 1 : 0)) {
+        if (shown_rank_out) *shown_rank_out = -1;
+        return HUNMIN_CANDIDATE_SELECT_CURSOR;
     }
     return -1;
 }
@@ -5368,15 +5568,15 @@ bool hm_cand_set_option(hunmin_buffered_preedit *l, const char *name, int value)
         if (value != 0 && value != 1) return false;
         c->guard_suppress_valid = value;
     } else if (!strcmp(name, "candidate_select_key")) {
-        if (value < 0 || value > 0x7f) return false;
-        c->select_key = value;
+        if (!select_legacy_code_valid(value)) return false;
+        c->legacy_select_key = value;
+        return true; /* routing-only: no list invalidation */
     } else if (!strcmp(name, "candidate_select_shift")) {
         if (value != 0 && value != 1) return false;
-        c->select_shift = value;
+        c->legacy_select_shift = value;
+        return true; /* routing-only: no list invalidation */
     } else if (!strcmp(name, "candidate_digit_select")) {
-        if (value != 0 && value != 1) return false;
-        c->digit_select = value;
-        return true;
+        return false; /* removed (#308) */
     } else if (!strcmp(name, "candidate_shown_max")) {
         /* 1..8; default 2 is the #308 trial provisional default, not a ruling. */
         if (value < 1 || value > 8) return false;
@@ -5387,6 +5587,18 @@ bool hm_cand_set_option(hunmin_buffered_preedit *l, const char *name, int value)
         c->show_exact = value;
         return true; /* display-only: no list invalidation */
     } else {
+        int rank = select_rank_suffix(name, "candidate_select_key_");
+        if (rank >= 0) {
+            if (!select_rank_code_valid(value)) return false;
+            c->select_key[rank] = value;
+            return true; /* routing-only: no list invalidation */
+        }
+        rank = select_rank_suffix(name, "candidate_select_shift_");
+        if (rank >= 0) {
+            if (value != 0 && value != 1) return false;
+            c->select_shift[rank] = value;
+            return true; /* routing-only: no list invalidation */
+        }
         return false;
     }
     hm_cand_invalidate(l);
@@ -5401,11 +5613,15 @@ bool hm_cand_get_option(const hunmin_buffered_preedit *l, const char *name, int 
     if (!strcmp(name, "candidate_min_margin_milli")) { *out = c->min_margin_milli; return true; }
     if (!strcmp(name, "candidate_guard_dist0")) { *out = c->guard_dist0; return true; }
     if (!strcmp(name, "candidate_guard_suppress_valid")) { *out = c->guard_suppress_valid; return true; }
-    if (!strcmp(name, "candidate_select_key")) { *out = c->select_key; return true; }
-    if (!strcmp(name, "candidate_select_shift")) { *out = c->select_shift; return true; }
-    if (!strcmp(name, "candidate_digit_select")) { *out = c->digit_select; return true; }
+    if (!strcmp(name, "candidate_select_key")) { *out = c->legacy_select_key; return true; }
+    if (!strcmp(name, "candidate_select_shift")) { *out = c->legacy_select_shift; return true; }
+    if (!strcmp(name, "candidate_digit_select")) return false;
     if (!strcmp(name, "candidate_shown_max")) { *out = c->shown_max; return true; }
     if (!strcmp(name, "candidate_show_exact")) { *out = c->show_exact; return true; }
+    int rank = select_rank_suffix(name, "candidate_select_key_");
+    if (rank >= 0) { *out = c->select_key[rank]; return true; }
+    rank = select_rank_suffix(name, "candidate_select_shift_");
+    if (rank >= 0) { *out = c->select_shift[rank]; return true; }
     return false;
 }
 
@@ -5437,15 +5653,5 @@ void hunmin_buffered_preedit_candidate_set_personal_state(hunmin_buffered_preedi
      * candidate_refresh always recomputes with the snapped provider. */
 }
 bool hm_cand_select_binding(const hunmin_buffered_preedit *l, const hunmin_key_event *ev) {
-    if (!l || !l->cand || !ev) return false;
-    const hm_cand_layer *c = l->cand;
-    if (c->suspended) return false;
-    if (!ev->candidates_open) return false;
-    if (c->count <= 0 || c->list_gen != c->gen) return false;
-    if (!c->select_key) return false;
-    if (ev->id != HUNMIN_KEY_TEXT) return false;
-    if (ev->mods & HUNMIN_MOD_CHORD) return false;
-    if ((int)ev->base != c->select_key) return false;
-    uint32_t sh = (ev->shift || (ev->mods & HUNMIN_MOD_SHIFT)) ? 1u : 0u;
-    return sh == (uint32_t)(c->select_shift ? 1 : 0);
+    return hunmin_buffered_preedit_candidate_select_target(l, ev, NULL) != -1;
 }

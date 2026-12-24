@@ -365,8 +365,14 @@ HUNMIN_EXPORT void hunmin_buffered_preedit_reset(hunmin_buffered_preedit *l);
  * (1..8, default 2: maximum shown candidates per round; the default 2 is a
  * #308 trial provisional default, not a ruling) and "candidate_show_exact"
  * (0/1, default 0: 0 hides an entry carrying DIST0_FIRST_ENTRY, 1 shows it);
- * they are presentation-only and do not invalidate the engine list. A lowered
- * word_cap applies from the next key. Returns false for an unknown name or an
+ * they are presentation-only and do not invalidate the engine list. Selection
+ * options "candidate_select_key_0".."_7" (0 unbound, printable US base key,
+ * or 0x100+id for F1..F12; defaults F1/F2 then unbound),
+ * "candidate_select_shift_0".."_7" (0/1) and the deprecated internal/test
+ * legacy cursor "candidate_select_key"/"candidate_select_shift" are
+ * routing-only and return true before invalidating the list;
+ * "candidate_digit_select" is removed and rejected. A lowered word_cap
+ * applies from the next key. Returns false for an unknown name or an
  * out-of-range value. */
 HUNMIN_EXPORT bool hunmin_buffered_preedit_set_option(hunmin_buffered_preedit *l, const char *name, int value);
 
@@ -433,7 +439,21 @@ typedef enum hunmin_key_id {
     HUNMIN_KEY_PAGE_UP = 5,
     HUNMIN_KEY_PAGE_DOWN = 6,
     HUNMIN_KEY_ENTER = 7,
-    HUNMIN_KEY_ESCAPE = 8
+    HUNMIN_KEY_ESCAPE = 8,
+    /* Named function keys F1..F12 (#308; appended for ABI). A selection
+     * binding may name these by id only; the event's base is 0/ignored. */
+    HUNMIN_KEY_F1 = 9,
+    HUNMIN_KEY_F2 = 10,
+    HUNMIN_KEY_F3 = 11,
+    HUNMIN_KEY_F4 = 12,
+    HUNMIN_KEY_F5 = 13,
+    HUNMIN_KEY_F6 = 14,
+    HUNMIN_KEY_F7 = 15,
+    HUNMIN_KEY_F8 = 16,
+    HUNMIN_KEY_F9 = 17,
+    HUNMIN_KEY_F10 = 18,
+    HUNMIN_KEY_F11 = 19,
+    HUNMIN_KEY_F12 = 20
 } hunmin_key_id;
 
 /* One key event, already translated into the shared vocabulary. */
@@ -678,6 +698,22 @@ HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_prepare(hunmin_buffered_pree
  * lazy file I/O for ready sources. Does not touch any layer's composing/list
  * state. */
 HUNMIN_EXPORT int hunmin_ctx_candidate_prepare(hunmin_ctx *ctx, const char *surface, const char *layout);
+
+/* Candidate-data availability status (#308, append-only FE15): closed enum,
+ * cached per ctx, bounded header/shape probes only (never loads the full
+ * data). READY = core data and this surface/layout's key index and error
+ * model are present and minimally valid; CORE_* = candidate core data
+ * missing/broken; PAIR_* = key index or error model for the queried
+ * surface/layout missing/broken; ERROR = NULL/bad arguments. */
+#define HUNMIN_CANDIDATE_DATA_READY 0
+#define HUNMIN_CANDIDATE_DATA_CORE_MISSING 1
+#define HUNMIN_CANDIDATE_DATA_CORE_BROKEN 2
+#define HUNMIN_CANDIDATE_DATA_PAIR_MISSING 3
+#define HUNMIN_CANDIDATE_DATA_PAIR_BROKEN 4
+#define HUNMIN_CANDIDATE_DATA_ERROR 5
+HUNMIN_EXPORT int hunmin_ctx_candidate_data_status(const hunmin_ctx *ctx,
+                                                   const char *surface,
+                                                   const char *layout);
 
 /* Decode the current composing word from the recorded reliable keys and the
  * active layout/surface. Works in both composing layers under autoswitch ON

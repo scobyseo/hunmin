@@ -82,6 +82,14 @@ void hunmin_candidate_frontend_set_hangul_layout(hunmin_candidate_frontend *cf,
  * compatibility and is not cached in the view. */
 void hunmin_candidate_frontend_configure(hunmin_candidate_frontend *cf, int enabled,
                                          int max, int min_margin_milli, int suggestion_record);
+/* Set the canonical candidate selection-key list (#308, persisted per
+ * frontend config). Valid text is stored and applied to the bound layer's
+ * candidate_select_key_0..7/_shift_0..7 options; NULL/empty/invalid stores
+ * and applies the default F1,F2,,,,,,. Returns 1 when the text was valid,
+ * 0 when the default was used. */
+int hunmin_candidate_frontend_set_select_keys(hunmin_candidate_frontend *cf,
+                                              const char *keys);
+const char *hunmin_candidate_frontend_select_keys(const hunmin_candidate_frontend *cf);
 int hunmin_candidate_frontend_enabled(const hunmin_candidate_frontend *cf);
 /* Configure, set the Latin layout, and prepare a bound layer in one call. */
 void hunmin_candidate_frontend_apply_config(hunmin_candidate_frontend *cf,

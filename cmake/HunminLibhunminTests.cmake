@@ -88,10 +88,12 @@ add_executable(candidate-model-test
     frontends/common/suggestion/suggestion_key.c
     frontends/common/suggestion/suggestion_ring.c
     frontends/common/suggestion/suggestion_crypto.c
-    frontends/common/session/hunmin_session.c)
+    frontends/common/session/hunmin_session.c
+    frontends/common/candidate/candidate_select_keys.c)
 target_include_directories(candidate-model-test PRIVATE
     frontends/common/suggestion
-    frontends/common/session)
+    frontends/common/session
+    frontends/common/candidate)
 target_link_libraries(candidate-model-test PRIVATE hunmin GTest::gtest_main)
 target_link_options(candidate-model-test PRIVATE ${HUNMIN_TEST_LINK_OPTS})
 hunmin_add_test(NAME engine-candidate-model COMMAND candidate-model-test LABELS tier-A WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} ENVIRONMENT "HUNMIN_DATA_PATH=${CMAKE_CURRENT_SOURCE_DIR}/libhunmin/data")
