@@ -362,7 +362,11 @@ TEST(TsfConfig498, RowStateUsesHostStateAndUnknownHostSemantics) {
 TEST(TsfConfig498, ResolvedLayoutAndSelectionConflictInHostState) {
     IsolatedRoot iso;
     const std::string savedAuto = GetEnv(HUNMIN_TSF_ENV_AUTOSWITCH);
+    const std::string savedH = GetEnv(HUNMIN_TSF_ENV_HANGUL_LAYOUT);
+    const std::string savedL = GetEnv(HUNMIN_TSF_ENV_LATIN_LAYOUT);
     SetEnv(HUNMIN_TSF_ENV_AUTOSWITCH, "");
+    SetEnv(HUNMIN_TSF_ENV_HANGUL_LAYOUT, "");
+    SetEnv(HUNMIN_TSF_ENV_LATIN_LAYOUT, "");
     HunminTsfConfig cfg;
     hunmin_tsf_config_load(nullptr, &cfg);
     strcpy_s(cfg.hangulLayout, "no-such-layout");
@@ -381,6 +385,8 @@ TEST(TsfConfig498, ResolvedLayoutAndSelectionConflictInHostState) {
               HUNMIN_TSF_HOSTSTATE_LIVE);
     EXPECT_STREQ(eff, "sin3-p2") << "published resolved layout, not stale raw id";
     EXPECT_STREQ(reason, "resolved-default");
+    EXPECT_EQ(source, HUNMIN_TSF_SOURCE_DEFAULT)
+        << "resolved default must publish Source=default (live/non-live agree)";
     EXPECT_EQ(hunmin_tsf_hoststate_read_row(iso.root, "candidate_select_keys", 0, eff,
                                             sizeof eff, &status, reason, sizeof reason,
                                             &source, &rev),
@@ -390,12 +396,20 @@ TEST(TsfConfig498, ResolvedLayoutAndSelectionConflictInHostState) {
     const char *owner = "";
     EXPECT_EQ(hunmin_tsf_selection_key_conflict(&cfg, cfg.candidateSelectKeys, &owner), 0);
     EXPECT_STREQ(owner, "hanja_key");
+    /* Separate language-key conflict owner answer (actual winner owner). */
+    cfg.hanjaKey[0] = '\0';
+    strcpy_s(cfg.toggleKeys, "v1:113:0"); /* VK_F2 */
+    EXPECT_EQ(hunmin_tsf_selection_key_conflict(&cfg, cfg.candidateSelectKeys, &owner), 1);
+    EXPECT_STREQ(owner, "language_keys");
+    cfg.toggleKeys[0] = '\0';
     HunminTsfRowState rs;
     hunmin_tsf_settings_row_state(iso.root, ctx, &cfg, HUNMIN_CFG_OPT_HANGUL_LAYOUT, 0,
                                   "no-such-layout", &rs);
     EXPECT_STREQ(rs.effective, "sin3-p2");
     EXPECT_STREQ(rs.reason_code, "resolved-default");
     SetEnv(HUNMIN_TSF_ENV_AUTOSWITCH, savedAuto);
+    SetEnv(HUNMIN_TSF_ENV_HANGUL_LAYOUT, savedH);
+    SetEnv(HUNMIN_TSF_ENV_LATIN_LAYOUT, savedL);
     hunmin_ctx_free(ctx);
 }
 

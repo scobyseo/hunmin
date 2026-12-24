@@ -481,12 +481,9 @@ void CTextService::ApplyConfigStore() {
                 cfg.configRevision = hunmin_tsf_config_revision(HKEY_CURRENT_USER);
         }
     }
-    if (strcmp(cfg.commitUnit, "syllable") == 0 && !(cfg.envOverrideMask & (1u << HUNMIN_CFG_OPT_SPECIAL_AUTOSWITCH_MOD))) {
-        /* The automatic-switch modifier cannot take effect; normalise its
-         * stored override rather than presenting it active. Kept in memory
-         * for seeding; settings dialog write guard persists the removal. */
-        cfg.specialMods[0] = '\0';
-    }
+    /* Stored specialMods preferences are preserved in the snapshot/HostState
+     * under syllable commit; the evaluator reports the AUTOSWITCH modifier
+     * unavailable with its reason and RebuildLayer does not seed that override. */
     config_ = cfg;
     candidateShownMax_ = cfg.candidateShownMax;
     candidateListMax_ = cfg.candidateListMax;

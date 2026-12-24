@@ -83,6 +83,7 @@ public partial class MainWindow : Window
 #endif
     TextBlock? _hostStateText;
     TextBlock? _hostStateHeader;
+    bool _loadingExtended;
     readonly Dictionary<string, string?> _loadedValues = new();
     static readonly string[] RowIds = {
         "hangul_layout", "latin_layout", "commit_unit", "autoswitch",
@@ -530,6 +531,7 @@ public partial class MainWindow : Window
         _specialVoiceRow = MakeModCombo();
         AddRow("음성 입력 수정자", _specialVoiceRow);
         _candShownBox = new TextBox { Width = 80 };
+        _candShownBox.TextChanged += (_, _) => { if (!_loadingExtended) RefreshHostStateText(); };
         AddRow("후보 표시 개수 (1..8)", _candShownBox);
         _candListBox = new TextBox { Width = 80 };
         AddRow("후보 목록 상한 (0=자동, 1..16)", _candListBox);
@@ -642,6 +644,8 @@ public partial class MainWindow : Window
 
     void RestoreExtended()
     {
+        _loadingExtended = true;
+        try {
         using var key = Registry.CurrentUser.OpenSubKey(RegRoot);
         string Get(string name, string def) => ReadStoreString(key, name, def);
         _autoswitchRow!.IsOn = ReadStoreInt(key, ValAutoSwitch, 0) == 1;
@@ -686,6 +690,9 @@ public partial class MainWindow : Window
         _loadedValues[ValCandRadius] = (ReadStoreInt(key, ValCandRadius, 1) == 1) ? "1" : "0";
         _loadedValues[ValSelectKeys] = Get(ValSelectKeys, "F1,F2,,,,,,");
         _loadedValues[ValSuggestion] = (ReadStoreInt(key, ValSuggestion, 0) == 1) ? "1" : "0";
+        } finally {
+            _loadingExtended = false;
+        }
         RefreshHostStateText();
     }
 
@@ -995,7 +1002,7 @@ public partial class MainWindow : Window
         int shift = (mods & 1) != 0 ? 1 : 0;
         if ((mods & ~1) != 0) return (0, 0);
         if (vk >= 0x70 && vk <= 0x7B) return (0x100 + 9 + (vk - 0x70), shift);
-        if (vk >= 'A' && vk <= 'Z') return (vk + ('a' - 'A'), shift | 1);
+        if (vk >= 'A' && vk <= 'Z') return (vk + ('a' - 'A'), shift);
         if ((vk >= 'a' && vk <= 'z') || (vk >= '0' && vk <= '9') || vk == 0x20) return (vk, shift);
         int b = vk switch
         {
@@ -1008,23 +1015,29 @@ public partial class MainWindow : Window
 
     string? SelectionConflictOwner(string selectKeys, string toggleList, string hanjaBinding)
     {
-        var hostKeys = new List<int>();
-        var hostShifts = new List<int>();
-        void AddList(string list)
+        (int[] keys, int[] shifts) Collect(string list)
         {
+            var ks = new List<int>();
+            var ss = new List<int>();
             foreach (var part in list.Split(';'))
             {
                 var (k, s) = CanonicalForV1(part);
-                if (k != 0) { hostKeys.Add(k); hostShifts.Add(s); }
+                if (k != 0) { ks.Add(k); ss.Add(s); }
             }
+            return (ks.ToArray(), ss.ToArray());
         }
-        AddList(hanjaBinding);
-        AddList(toggleList);
+        // Shared C conflict helper compares canonical keys; the host VK mapping
+        // is adapter translation only. Report the actual winning owner.
         try
         {
-            int rank = hunmin_config_selection_keys_conflict(selectKeys, hostKeys.ToArray(),
-                hostShifts.ToArray(), hostKeys.Count, out _);
-            if (rank >= 0) return "hanja_key/language_keys";
+            var (hk, hs) = Collect(hanjaBinding);
+            if (hk.Length > 0 && hunmin_config_selection_keys_conflict(selectKeys, hk, hs,
+                    hk.Length, out _) >= 0)
+                return "hanja_key";
+            var (lk, ls) = Collect(toggleList);
+            if (lk.Length > 0 && hunmin_config_selection_keys_conflict(selectKeys, lk, ls,
+                    lk.Length, out _) >= 0)
+                return "language_keys";
         }
         catch { return "codec-unavailable"; }
         return null;
@@ -1133,8 +1146,15 @@ public partial class MainWindow : Window
     {
         if (_restoringCommit) return;
         string tag = (CommitList.SelectedItem as ComboBoxItem)?.Tag as string ?? "word";
-        using var key = Registry.CurrentUser.CreateSubKey(RegRoot);
-        if (key != null) Set(key, ValCommit, tag);
+        var loaded = _loadedValues.TryGetValue(ValCommit, out var lv) ? lv ?? "word" : "word";
+        if (!string.Equals(loaded, tag, StringComparison.Ordinal))
+        {
+            WriteStoreChanges(new Dictionary<string, string?> { [ValCommit] = tag }, dword: false);
+            _loadedValues[ValCommit] = tag;
+        }
+        /* Immediate dependency refresh: syllable commit disables/normalises
+         * Autoswitch and its modifier; other rows keep HostState reason. */
+        RefreshHostStateText();
     }
 
     void Set(RegistryKey key, string name, string value)

@@ -387,16 +387,17 @@ extern "C" void hunmin_tsf_hoststate_publish(HKEY root, hunmin_ctx *ctx,
         else
             snprintf(eff, sizeof eff, "%s", r.effective_str);
         const char *reason = hunmin_config_reason_code(r.reason);
-        if ((rv.id == HUNMIN_CFG_OPT_HANGUL_LAYOUT && strcmp(cfg->hangulLayout, resolved_h) != 0) ||
-            (rv.id == HUNMIN_CFG_OPT_LATIN_LAYOUT && strcmp(cfg->latinLayout, resolved_l) != 0))
-            reason = "resolved-default";
+        const bool resolved_default =
+            (rv.id == HUNMIN_CFG_OPT_HANGUL_LAYOUT && strcmp(cfg->hangulLayout, resolved_h) != 0) ||
+            (rv.id == HUNMIN_CFG_OPT_LATIN_LAYOUT && strcmp(cfg->latinLayout, resolved_l) != 0);
+        if (resolved_default) reason = "resolved-default";
         snprintf(name, sizeof name, "Effective.%s", o->id);
         ok = WriteString(key, name, eff) && ok;
         snprintf(name, sizeof name, "Status.%s", o->id);
         ok = WriteDword(key, name, (DWORD)r.status) && ok;
         snprintf(name, sizeof name, "Reason.%s", o->id);
         ok = WriteString(key, name, reason) && ok;
-        int source = HUNMIN_TSF_SOURCE_REGISTRY;
+        int source = resolved_default ? HUNMIN_TSF_SOURCE_DEFAULT : HUNMIN_TSF_SOURCE_REGISTRY;
         if (rv.id < 32 && (cfg->envOverrideMask & (1u << rv.id)))
             source = HUNMIN_TSF_SOURCE_ENV;
         if (r.reason == HUNMIN_CFG_REASON_BUILD_ABSENT)
