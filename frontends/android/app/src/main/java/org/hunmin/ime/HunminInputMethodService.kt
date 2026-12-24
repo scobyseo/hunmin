@@ -833,6 +833,10 @@ class HunminInputMethodService : InputMethodService() {
     private val commitBehavior: String
         get() = getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_COMMIT_BEHAVIOR, COMMIT_WORD) ?: COMMIT_WORD
 
+    /** #498/FE26: the stored candidate display/guard option set for every layer. */
+    private fun candidateDisplayOptions(): CandidateDisplayOptions =
+        CandidateDisplayOptions.fromStore(PrefsConfigStore(this))
+
     private val modeStore: HangulModeRepository by lazy {
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         HangulModeRepository(
@@ -1104,15 +1108,18 @@ class HunminInputMethodService : InputMethodService() {
         /* The hangul adapter carries TWO slots (FE7): the layer performs the
          * language action, so `latinEngine` survives only for the paths that
          * still address the latin slot directly. */
-        engine = if (ctx == 0L) null else HunminAdapter(ctx, layoutId, latinLayoutId, commitBehavior)
+        val candOpts = candidateDisplayOptions()
+        engine = if (ctx == 0L) null else HunminAdapter(ctx, layoutId, latinLayoutId, commitBehavior,
+            candidateOptions = candOpts)
         /* The latin adapter is ONE-language on purpose: it is addressed directly
          * by the voice/latin paths, and the pair lives on `engine` (FE7). */
-        latinEngine = if (ctx == 0L) null else HunminAdapter(ctx, latinLayoutId, null, commitBehavior)
+        latinEngine = if (ctx == 0L) null else HunminAdapter(ctx, latinLayoutId, null, commitBehavior,
+            candidateOptions = candOpts)
         /* KP17: the soft surface's pair, built from the fixed goal layouts —
          * never from layoutId/latinLayoutId. Independent of the hardware pair. */
         touchEngine = if (ctx == 0L) null else HunminAdapter(
             ctx, KeypadModel.SOFT_HANGUL_LAYOUT, KeypadModel.SOFT_LATIN_LAYOUT, commitBehavior,
-            candidateSurface = true)
+            candidateSurface = true, candidateOptions = candOpts)
         /* The person's function->modifier overrides (#375) are seeded onto every
          * fresh layer before anything can ask it which chord a function holds:
          * the key hook and the settings row must read the same bound value. */
@@ -2647,6 +2654,32 @@ class HunminInputMethodService : InputMethodService() {
         }
         ImeSettings.onOfferRecordEnabledChosen = { on -> setSuggestionOptIn(on) }
         ImeSettings.resetOfferRecord = { resetSuggestionRecord() }
+        ImeSettings.onConfigRowChosen = { id, iv, sv -> applyConfigRowLive(id, iv, sv) }
+    }
+
+    /** #498/FE26: live apply for a row whose persistence already succeeded. */
+    private fun applyConfigRowLive(id: String, iv: Int, _sv: String) {
+        when {
+            id == ConfigIds.AUTOSWITCH -> {
+                applyAutoswitch(iv != 0)
+            }
+            id == ConfigIds.SUGGESTION_RECORD_RESET -> resetSuggestionRecord()
+            id == ConfigIds.SUGGESTION_RECORD_ENABLED -> syncSuggestionRecordHook()
+            id == ConfigIds.SPECIAL_AUTOSWITCH_MOD || id == ConfigIds.SPECIAL_VOICE_MOD ||
+                id == ConfigIds.LANGUAGE_KEYS || id == ConfigIds.HANJA_KEY ||
+                id == ConfigIds.KEY_BINDING_VOICE || id == ConfigIds.KEY_BINDING_AUTO_TOGGLE ||
+                id == ConfigIds.RESET_ALL -> {
+                listOfNotNull(engine, latinEngine, touchEngine).forEach {
+                    SpecialBindings.apply(it, keyBindings)
+                }
+            }
+            id.startsWith("candidate_") -> {
+                val opts = CandidateDisplayOptions.fromStore(PrefsConfigStore(this))
+                engine?.applyCandidateDisplayOptions(opts)
+                latinEngine?.applyCandidateDisplayOptions(opts)
+                touchEngine?.applyCandidateDisplayOptions(opts)
+            }
+        }
     }
 
     /** The strip style in force, defaulting to the compact one row. */

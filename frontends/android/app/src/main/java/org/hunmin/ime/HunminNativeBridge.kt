@@ -50,8 +50,31 @@ object HunminNativeBridge {
     /** ctx = hunmin_ctx_new([dataDir]) — 0 on failure (no layout found). */
     @JvmStatic external fun nativeCtxNew(dataDir: String): Long
 
+    /* #498/FE26: shared frontend configuration model/evaluator (frontends/common/config). */
+    @JvmStatic external fun nativeConfigOptionCount(): Int
+    @JvmStatic external fun nativeConfigOptionId(index: Int): String
+    @JvmStatic external fun nativeConfigOptionNativeName(index: Int, frontend: Int): String
+    @JvmStatic external fun nativeConfigOptionType(index: Int): Int
+    @JvmStatic external fun nativeConfigOptionKind(index: Int): Int
+    @JvmStatic external fun nativeConfigOptionOffered(index: Int, frontend: Int): Boolean
+    @JvmStatic external fun nativeConfigEvaluate(
+        optionId: Int,
+        desiredInt: Int,
+        desiredStr: String?,
+        flags: IntArray,
+        hangulLayouts: String?,
+        latinLayouts: String?,
+        resolvedHangul: String?,
+        resolvedLatin: String?,
+        envHangul: String?,
+        envLatin: String?,
+    ): String
+
     /** Optional second data root (FE24 #463 §7): shipped dir then extra dir. */
     @JvmStatic external fun nativeCtxNewWithExtra(dataDir: String, extraDataDir: String?): Long
+
+    /** #498/FE26: candidate data status for dependency rows (HUNMIN_CANDIDATE_DATA_*). */
+    @JvmStatic external fun nativeCtxCandidateDataStatus(ctx: Long, surface: String, layout: String): Int
 
     /** FE24 context-level prepared candidates for one surface/layout pair. */
     @JvmStatic external fun nativeCtxCandidatePrepare(ctx: Long, surface: String, layout: String): Boolean

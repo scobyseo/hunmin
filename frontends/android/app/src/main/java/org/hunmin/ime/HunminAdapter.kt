@@ -49,6 +49,50 @@ import android.view.inputmethod.EditorInfo
  * @param native the engine surface, injectable so tier E1 can drive the voice
  *   path with no device; production is [JniOps].
  */
+private object FrontendConfigCandidate {
+    fun clampShown(v: Int): Int = minOf(8, maxOf(1, v))
+}
+
+/** #498/FE26: canonical candidate display option set applied to an Android layer. */
+data class CandidateDisplayOptions(
+    val shownMax: Int = 2,
+    val hasListMax: Boolean = false,
+    val listMax: Int = 0,
+    val showExact: Int = 0,
+    val minMarginMilli: Int = 0,
+    val guardDist0: Int = 1,
+    val guardSuppressValid: Int = 0,
+    val editRadius: Int = 1,
+) {
+    val effectiveListMax: Int
+        get() = FrontendConfig.candidateListMaxEffective(hasListMax, listMax, shownMax)
+
+    companion object {
+        val DEFAULT = CandidateDisplayOptions()
+        fun fromStore(store: ConfigStore): CandidateDisplayOptions {
+            val shown = AndroidConfigStore.read(store, ConfigIds.CANDIDATE_SHOWN_MAX,
+                FrontendConfig.TYPE_INT).intValue
+            val list = AndroidConfigStore.read(store, ConfigIds.CANDIDATE_MAX,
+                FrontendConfig.TYPE_INT).intValue
+            return CandidateDisplayOptions(
+                shownMax = shown,
+                hasListMax = list > 0,
+                listMax = list,
+                showExact = AndroidConfigStore.read(store, ConfigIds.CANDIDATE_SHOW_EXACT,
+                    FrontendConfig.TYPE_INT).intValue,
+                minMarginMilli = AndroidConfigStore.read(store, ConfigIds.CANDIDATE_MIN_MARGIN_MILLI,
+                    FrontendConfig.TYPE_INT).intValue,
+                guardDist0 = AndroidConfigStore.read(store, ConfigIds.CANDIDATE_GUARD_DIST0,
+                    FrontendConfig.TYPE_INT).intValue,
+                guardSuppressValid = AndroidConfigStore.read(store, ConfigIds.CANDIDATE_GUARD_SUPPRESS_VALID,
+                    FrontendConfig.TYPE_INT).intValue,
+                editRadius = AndroidConfigStore.read(store, ConfigIds.CANDIDATE_EDIT_RADIUS,
+                    FrontendConfig.TYPE_INT).intValue,
+            )
+        }
+    }
+}
+
 class HunminAdapter(
     private val ctx: Long,
     layoutId: String,
@@ -63,6 +107,7 @@ class HunminAdapter(
     /** FE24: the soft on-screen pair sets `candidate_surface=1` at creation (#463
      *  §3.1); the hardware pair keeps its physical surface and is untouched. */
     private val candidateSurface: Boolean = false,
+    private var candidateOptions: CandidateDisplayOptions = CandidateDisplayOptions.DEFAULT,
     private val native: NativeOps = JniOps,
 ) : AutoCloseable {
 
@@ -250,7 +295,7 @@ class HunminAdapter(
                  * displayed-rank selection bindings unbound; selection stays
                  * tap/gesture only and hardware keys never select candidates. */
                 clearCandidateSelectionBindings(it)
-                if (candidateSurface) applyCandidateTrialOptions(it)
+                applyCandidateOptions(it)
             }
         }
 
@@ -263,20 +308,28 @@ class HunminAdapter(
         native.layerSetOption(l, "candidate_select_shift", 0)
     }
 
-    /** On-screen trial defaults (#482 §4.4/§5.2): shown cap 2, exact hidden,
-     *  list cap max(5, shown), margin 0, guard dist0 on, and tap-only selection.
-     *  The soft keypad number row types digits normally; no hardware-digit
-     *  candidate selection exists here (rank bindings are zeroed above; the
-     *  removed candidate_digit_select is not set). */
-    private fun applyCandidateTrialOptions(l: Long) {
-        native.layerSetOption(l, "candidate_surface", 1)
-        native.layerSetOption(l, "candidate_shown_max", 2)
-        native.layerSetOption(l, "candidate_show_exact", 0)
-        native.layerSetOption(l, "candidate_max", 5)
-        native.layerSetOption(l, "candidate_min_margin_milli", 0)
-        native.layerSetOption(l, "candidate_guard_dist0", 1)
-        native.layerSetOption(l, "candidate_guard_suppress_valid", 0)
-        native.layerSetOption(l, "candidate_edit_radius", 1)
+    /** #498/FE26: stored/effective candidate display options (#482 §4.4/§5.2 for
+     *  the touch surface: surface=1; hardware keeps its physical surface). The
+     *  absent candidate_max row uses the shared min(16,max(5,shown)) fallback.
+     *  Selection stays tap-only on Android (#482; rank bindings zeroed above). */
+    private fun applyCandidateOptions(l: Long) {
+        val o = candidateOptions
+        native.layerSetOption(l, "candidate_surface", if (candidateSurface) 1 else 0)
+        native.layerSetOption(l, "candidate_shown_max",
+            FrontendConfigCandidate.clampShown(o.shownMax))
+        native.layerSetOption(l, "candidate_show_exact", if (o.showExact != 0) 1 else 0)
+        native.layerSetOption(l, "candidate_max", o.effectiveListMax)
+        native.layerSetOption(l, "candidate_min_margin_milli", maxOf(0, o.minMarginMilli))
+        native.layerSetOption(l, "candidate_guard_dist0", if (o.guardDist0 != 0) 1 else 0)
+        native.layerSetOption(l, "candidate_guard_suppress_valid",
+            if (o.guardSuppressValid != 0) 1 else 0)
+        native.layerSetOption(l, "candidate_edit_radius", if (o.editRadius != 0) 1 else 0)
+    }
+
+    /** #498/FE26: live-apply stored candidate display options to this layer. */
+    fun applyCandidateDisplayOptions(options: CandidateDisplayOptions) {
+        candidateOptions = options
+        if (layer != 0L) applyCandidateOptions(layer)
     }
 
     /** The layer holds both slots, so it can perform the language action. */
