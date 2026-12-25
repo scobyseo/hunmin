@@ -817,7 +817,9 @@ these dumps; numeric `0` placement stays as the survey proposal (pending ruling)
 
 Maintainer direction (2026-12-25, verbatim): "3을 거쳐서 2로 가려는 거야."
 The requirement is `docs/SPEC-ANDROID-KEYPAD.md#§KP28`; the measurement
-contract it acts on is `docs/TOUCH-GEOMETRY.md` (KP26).
+contract it acts on is `docs/TOUCH-GEOMETRY.md` (KP26). The final-text filter
+uses no prompt sheet and no surrounding-text read: it compares the IME's own
+delivered/preedit output and delete actions, which keeps I9 intact.
 
 ### 18.1 What is learned, and where it lives
 
@@ -834,6 +836,25 @@ contract it acts on is `docs/TOUCH-GEOMETRY.md` (KP26).
   keycap side (palm/whole-hand contact). Accessibility clicks have no point and
   therefore never learn or apply. Gesture records are not presses and never
   learn.
+- **Final-text filter and correction transfer.** A text press is held as a
+  pending press with the composition/commit state it produced, not learned
+  immediately. `TouchCorrectionTracker` mirrors only the IME's own tracked
+  output (preedit snapshots, own commits and delete actions — never a
+  surrounding-text read, I9) and releases a press to the model only when its
+  output survives. A preedit delete matches the prior composition state and
+  pops exactly the press(es) it undid; committed-text deletes pop the
+  per-character owner entries the IME committed. A removed press is excluded
+  from the wrong key's statistics. If a retype of a different character key
+  follows in the same bucket/generation within the provisional retype window
+  (5 text presses / 3 s) and the original finger point lies within the target's
+  correction reach (`-0.20..1.20` normalised from its static rect), that point
+  is converted into the retyped key's local coordinates and emitted as a
+  sample for the intended key. Otherwise the deleted press is only excluded.
+  The tracked output is transient, in memory and bounded (last two boundary
+  segments, at most 256 pending presses / committed characters, 32 suspects);
+  only aggregate count/mean survives in the local model. Word/editor boundaries
+  clear the retype window and settle older segments; editor finish/focus loss
+  flushes the remaining surviving presses as final.
 - **Local storage.** One app-private `SharedPreferences` entry holds the model
   (`TouchCorrectionModel` serialised as schema-versioned JSON; malformed or
   unknown-version data degrades to the empty model), and one boolean holds the

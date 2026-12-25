@@ -1080,7 +1080,11 @@ to per-layout/page/key aggregate statistics (count and running mean of the
 point normalised by the keycap's width and height); no raw touch points, typed
 text, candidates or personal data are stored by the correction, and nothing is
 uploaded. The correction starts with no learned offsets and never stores a
-point list.
+point list. Learning is conditioned on the IME's tracked final output: a press
+whose output is removed by a delete is excluded as evidence for the key it
+hit, and when that press is replaced by a retype its original touch point is
+used as evidence for the intended retyped key when the point lies within the
+correction's reach of that key.
 - **Invisible hit-area adjustment.** The learned offset shifts a key's touch
 rect in the direction the person's presses land, moving the seam between keys
 while every visible keycap and its size stay unchanged. Each key's shift is

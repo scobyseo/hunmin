@@ -85,6 +85,8 @@ class KeypadView(context: Context) : LinearLayout(context) {
     private val keyTargets = mutableListOf<KeyTarget>()
     private var activeTouchTarget: View? = null
     private var currentBucket: String = ""
+    private var geometryGeneration: Long = 0L
+    private val correctionTracker = TouchCorrectionTracker()
 
     private var candidateReady = false
     private var candidateShown: List<ShownCandidate> = emptyList()
@@ -220,6 +222,7 @@ class KeypadView(context: Context) : LinearLayout(context) {
         val pressure: Float?, val size: Float?,
         val corrU: Float?, val corrV: Float?, val staticKey: String?,
         val bucket: String,
+        val rootX: Float, val rootY: Float, val keyRect: TouchRect?, val generation: Long,
     )
 
     private var pressX = -1f
@@ -235,9 +238,14 @@ class KeypadView(context: Context) : LinearLayout(context) {
     private var pressCorrV: Float? = null
     private var pressStaticKey: String? = null
     private var pressBucket: String = ""
+    private var pressRootX = 0f
+    private var pressRootY = 0f
+    private var pressKeyRect: TouchRect? = null
+    private var pressGeneration = 0L
 
     private fun clearPressCorrection() {
         pressCorrU = null; pressCorrV = null; pressStaticKey = null; pressBucket = ""
+        pressRootX = 0f; pressRootY = 0f; pressKeyRect = null; pressGeneration = 0L
     }
 
     private fun clearPress() {
@@ -251,7 +259,7 @@ class KeypadView(context: Context) : LinearLayout(context) {
         val taken = PressData(
             pressX, pressY, pressW, pressH, pressDownTime, pressUpTime,
             pressPid, pressPressure, pressSize, pressCorrU, pressCorrV, pressStaticKey,
-            pressBucket,
+            pressBucket, pressRootX, pressRootY, pressKeyRect, pressGeneration,
         )
         clearPress()
         return taken
@@ -420,6 +428,7 @@ class KeypadView(context: Context) : LinearLayout(context) {
         handler.removeCallbacksAndMessages(null)
         keyTargets.clear()
         activeTouchTarget = null
+        geometryGeneration += 1L
         currentBucket = pageBucket()
         val sh = state.shiftArmed to state.capsLocked
         if (sh != lastShiftLogged) {
@@ -899,6 +908,14 @@ class KeypadView(context: Context) : LinearLayout(context) {
                     pressPid = ev.getPointerId(ev.actionIndex)
                     pressPressure = null; pressSize = null
                     pressBucket = currentBucket
+                    val kr = Rect()
+                    offsetDescendantRectToMyCoords(v, kr)
+                    pressRootX = kr.left + ev.x
+                    pressRootY = kr.top + ev.y
+                    pressKeyRect = TouchRect(
+                        kr.left.toFloat(), kr.top.toFloat(), kr.right.toFloat(), kr.bottom.toFloat(),
+                    )
+                    pressGeneration = geometryGeneration
                     val off = touchOffsetProvider?.invoke(currentBucket, key.id)
                     if (off != null && !off.isZero) {
                         pressCorrU = off.u; pressCorrV = off.v
@@ -1062,15 +1079,68 @@ class KeypadView(context: Context) : LinearLayout(context) {
                 corrV = if (touch) p.corrV else null,
                 staticKey = if (touch) p.staticKey else null,
             )
-            if (touch && p.bucket.isNotEmpty()) {
-                onTouchSample?.invoke(
-                    p.bucket, key.id,
-                    TouchSample(
-                        u = (p.x / p.w).toDouble(), v = (p.y / p.h).toDouble(),
-                        outcome = outcome, pointers = pointers, pressure = p.pressure,
-                        size = p.size, w = p.w, h = p.h,
-                    ),
+            val sample = if (touch) {
+                TouchSample(
+                    u = (p.x / p.w).toDouble(), v = (p.y / p.h).toDouble(),
+                    outcome = outcome, pointers = pointers, pressure = p.pressure,
+                    size = p.size, w = p.w, h = p.h,
                 )
+            } else {
+                // Accessibility click (or any key action without a finger point):
+                // ineligible as a geometry sample, but it still changes the
+                // tracked output text so later delete/ownership mapping stays
+                // aligned (w/h = 0 is rejected by eligibility).
+                TouchSample(0.5, 0.5, outcome, pointers, p.pressure, p.size, 0, 0)
+            }
+            val isTextKey = key.kind == KeypadKey.Kind.CHARACTER ||
+                key.kind == KeypadKey.Kind.DIGIT || key.kind == KeypadKey.Kind.SYMBOL ||
+                (key.kind == KeypadKey.Kind.FUNCTION && key.id == "space")
+            val routeBucket = p.bucket.ifEmpty { currentBucket }
+            val nowMs = if (p.downTime >= 0L) p.downTime else android.os.SystemClock.uptimeMillis()
+            if (isTextKey && routeBucket.isNotEmpty()) {
+                val obs = TouchPressObservation(
+                    bucket = routeBucket,
+                    keyId = key.id,
+                    kind = key.kind,
+                    outcome = outcome,
+                    sample = sample,
+                    commit = commit,
+                    preedit = preedit,
+                    rootX = p.rootX,
+                    rootY = p.rootY,
+                    keyRect = p.keyRect,
+                    generation = p.generation,
+                    timeMs = nowMs,
+                )
+                emitTouchSamples(correctionTracker.onPress(obs))
+                if (key.kind == KeypadKey.Kind.FUNCTION && key.id == "space") {
+                    emitTouchSamples(correctionTracker.onBoundary(flushPreedit = false, timeMs = nowMs))
+                }
+            } else if (touch && p.bucket.isNotEmpty()) {
+                val boundary = key.kind == KeypadKey.Kind.MODE ||
+                    key.kind == KeypadKey.Kind.SYMBOLS_PAGE ||
+                    (key.kind == KeypadKey.Kind.FUNCTION &&
+                        key.id != "backspace" && key.id != "space")
+                if (boundary) {
+                    val flush = key.kind == KeypadKey.Kind.MODE ||
+                        key.kind == KeypadKey.Kind.FUNCTION
+                    emitTouchSamples(correctionTracker.onBoundary(flushPreedit = flush, timeMs = nowMs))
+                }
+                onTouchSample?.invoke(p.bucket, key.id, sample)
+            } else if (!touch && (key.kind == KeypadKey.Kind.MODE ||
+                    key.kind == KeypadKey.Kind.SYMBOLS_PAGE ||
+                    key.kind == KeypadKey.Kind.FUNCTION)) {
+                // Accessibility/UI activation without a touch point can still be
+                // a word/edit boundary (enter, mode/page, navigation).
+                val boundary = key.kind == KeypadKey.Kind.MODE ||
+                    key.kind == KeypadKey.Kind.SYMBOLS_PAGE ||
+                    (key.kind == KeypadKey.Kind.FUNCTION &&
+                        key.id != "backspace" && key.id != "space")
+                if (boundary) {
+                    val flush = key.kind == KeypadKey.Kind.MODE ||
+                        key.kind == KeypadKey.Kind.FUNCTION
+                    emitTouchSamples(correctionTracker.onBoundary(flushPreedit = flush, timeMs = nowMs))
+                }
             }
         }
         fun recordAnswer(answer: TouchOutcome?) {
@@ -1280,6 +1350,33 @@ class KeypadView(context: Context) : LinearLayout(context) {
             keyboardVibration = read(KeypadHaptics.KEYBOARD_VIBRATION_ENABLED, KeypadHaptics.UNSET),
             hapticFeedback = read(Settings.System.HAPTIC_FEEDBACK_ENABLED, 1),
         )
+    }
+
+    private fun emitTouchSamples(samples: List<LearnedTouchSample>) {
+        if (samples.isEmpty()) return
+        for (s in samples) onTouchSample?.invoke(s.bucket, s.keyId, s.sample)
+    }
+
+    /** KP28: one service delete action, for final-text filtering and retype transfer. */
+    fun onSoftDelete(
+        unit: String,
+        path: String,
+        charsBefore: Int,
+        charsAfter: Int,
+        delsSent: Int,
+        preeditAfter: String,
+    ) {
+        emitTouchSamples(
+            correctionTracker.onDelete(
+                unit, path, charsBefore, charsAfter, delsSent, preeditAfter,
+                android.os.SystemClock.uptimeMillis(),
+            ),
+        )
+    }
+
+    /** KP28: editor finish/focus loss — pending text is now final. */
+    fun flushTouchCorrection() {
+        emitTouchSamples(correctionTracker.onFlush(android.os.SystemClock.uptimeMillis()))
     }
 
     /** KP28: the current page/layout bucket identity (layout data id). */

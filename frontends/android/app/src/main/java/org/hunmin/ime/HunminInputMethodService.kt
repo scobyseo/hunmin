@@ -1040,6 +1040,7 @@ class HunminInputMethodService : InputMethodService() {
     }
 
     override fun onDestroy() {
+        keypad?.flushTouchCorrection()
         suggestionHandler.removeCallbacks(suggestionTimer)
         detachSuggestionLayer()
         settleCandidateForFinish(nowUs())
@@ -1073,6 +1074,7 @@ class HunminInputMethodService : InputMethodService() {
     }
 
     override fun onWindowHidden() {
+        keypad?.flushTouchCorrection()
         settleCandidateForFinish(nowUs())
         suggestionWriter?.setSecureField(isSecureEditor, nowUs())
         touchEngine?.candidateContextClear()
@@ -1091,6 +1093,9 @@ class HunminInputMethodService : InputMethodService() {
      */
     override fun onStartInput(info: EditorInfo?, restarting: Boolean) {
         super.onStartInput(info, restarting)
+        // KP28: the previous editor's pending text is final; release it before
+        // the old composition is dropped for this new editor.
+        keypad?.flushTouchCorrection()
         // Classify the editor FIRST: the trace resume below must not open a
         // sink in a password/PIN field, and everything after this reads the
         // same shared hint rather than re-deriving the answer.
@@ -1212,6 +1217,7 @@ class HunminInputMethodService : InputMethodService() {
     }
 
     override fun onFinishInput() {
+        keypad?.flushTouchCorrection()
         suggestionHandler.removeCallbacks(suggestionTimer)
         val us = nowUs()
         settleCandidateForFinish(us)
@@ -2241,8 +2247,12 @@ class HunminInputMethodService : InputMethodService() {
         val before = if (tapDelete) touchEngine?.preedit()?.length ?: 0 else 0
         val out = dispatchTouchKeyRaw(keyCode, metaState)
         if (tapDelete) {
+            val afterPreedit = touchEngine?.preedit() ?: ""
             UiTraceRecorder.delete(
-                DeleteUnit.KEY.pref, "tap", before, touchEngine?.preedit()?.length ?: 0, 1, 0,
+                DeleteUnit.KEY.pref, "tap", before, afterPreedit.length, 1, 0,
+            )
+            keypad?.onSoftDelete(
+                DeleteUnit.KEY.pref, "tap", before, afterPreedit.length, 1, afterPreedit,
             )
         }
         return out
@@ -2374,13 +2384,14 @@ class HunminInputMethodService : InputMethodService() {
         val ic = currentInputConnection ?: return
         val preeditBefore = e?.preedit()
         val charsBefore = preeditBefore?.length ?: 0
+        var delsSent = 0
         inUnitDelete = true
         try {
         when (unit) {
             DeleteUnit.KEY ->
                 // The backspace key's own path: engine edits the composition,
                 // or the app deletes one character.
-                dispatchTouchKey(KeyEvent.KEYCODE_DEL, 0)
+                { dispatchTouchKey(KeyEvent.KEYCODE_DEL, 0); delsSent = 1 }
             DeleteUnit.SYLLABLE -> {
                 // Remove one syllable of the composing display, jamo by jamo,
                 // STOPPING when its target is gone: one DEL too many would
@@ -2396,19 +2407,21 @@ class HunminInputMethodService : InputMethodService() {
                 if (display.isEmpty()) {
                     dispatchTouchKey(KeyEvent.KEYCODE_DEL, 0)
                     UiTraceRecorder.delete(unit.pref, path, 0, e?.preedit()?.length ?: 0, 1, 0)
-                    return
+                    delsSent = 1
+                } else {
+                    val target = DeleteUnit.syllableDeleteTarget(display)
+                    val max = DeleteUnit.syllableDeleteDelBound(display)
+                    val lastJamo = DeleteUnit.lastCharJamoCount(display)
+                    var cur = display
+                    var i = 0
+                    while (i < max && cur.isNotEmpty() && cur != target) {
+                        dispatchTouchKey(KeyEvent.KEYCODE_DEL, 0)
+                        cur = e?.preedit() ?: ""
+                        i++
+                    }
+                    delsSent = i
+                    UiTraceRecorder.delete(unit.pref, path, charsBefore, cur.length, i, lastJamo)
                 }
-                val target = DeleteUnit.syllableDeleteTarget(display)
-                val max = DeleteUnit.syllableDeleteDelBound(display)
-                val lastJamo = DeleteUnit.lastCharJamoCount(display)
-                var cur = display
-                var i = 0
-                while (i < max && cur.isNotEmpty() && cur != target) {
-                    dispatchTouchKey(KeyEvent.KEYCODE_DEL, 0)
-                    cur = e?.preedit() ?: ""
-                    i++
-                }
-                UiTraceRecorder.delete(unit.pref, path, charsBefore, cur.length, i, lastJamo)
             }
             DeleteUnit.WORD ->
                 if (e != null && e.preedit().isNotEmpty()) {
@@ -2422,10 +2435,12 @@ class HunminInputMethodService : InputMethodService() {
                         suggestionWriter?.roundBoundary(r.handle, r.word, nowUs())
                     e.reset(ic)
                     UiTraceRecorder.delete(unit.pref, path, charsBefore, 0, 0, 0)
+                    delsSent = 0
                 } else {
                     // Nothing composing: the app's own word-delete, Ctrl+DEL.
                     dispatchTouchKey(KeyEvent.KEYCODE_DEL, metaCtrlOn)
                     UiTraceRecorder.delete(unit.pref, path, 0, 0, 1, 0)
+                    delsSent = 1
                 }
             DeleteUnit.ALL -> {
                 clearChipOnly()
@@ -2442,8 +2457,13 @@ class HunminInputMethodService : InputMethodService() {
                 // No length is read from the client anywhere (I9).
                 dispatchTouchKey(KeyEvent.KEYCODE_A, metaCtrlOn)
                 dispatchTouchKey(KeyEvent.KEYCODE_DEL, 0)
+                delsSent = 0
             }
         }
+        val afterPreedit = touchEngine?.preedit() ?: ""
+        keypad?.onSoftDelete(
+            unit.pref, path, charsBefore, afterPreedit.length, delsSent, afterPreedit,
+        )
         } finally {
             inUnitDelete = false
         }
