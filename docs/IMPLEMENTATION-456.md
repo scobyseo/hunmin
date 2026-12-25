@@ -426,3 +426,42 @@ as separate named-device measurements; the maintainer judges whether they
 satisfy the acceptance line. The FE25 `lat` record path and natural-use offer
 outcomes remain `[person]`/§8.2 items and were not measured by this synthetic
 benchmark.
+
+## Mixed stem+particle data regeneration (pending implementation, #339)
+
+Status: **pending; no data file is changed by the 2026-12-26 design/docs
+phase.** Design is `docs/DESIGN-MIXED-STEM-PARTICLE.md`; requirement text is
+`docs/SPEC-FRONTEND.md` §FE24/§FE25 and the data contract is
+`docs/SPEC-SCHEMA.md` §Shared recognition data. The currently committed
+candidate directory still has `recognize-rules.json` without `mixed`,
+`ranking.json` without `mixed_weight`/`mixed_bias`, and `meta.json` without
+`ko_particles`/`ko_verbal_endings`/`method.recognition.mixed` and with
+`model_version: candidate/1`.
+
+When implementation runs, the builder (updated in that phase; never hand-edit
+generated files) must deterministically regenerate at least:
+
+- `recognize-rules.json` — add the `mixed` object (classes, sources, bounds,
+  `suppress_when_whole_recognized`);
+- `ranking.json` — add finite `mixed_weight`/`mixed_bias` to every profile;
+- `meta.json` — add `counts.recognition.ko_particles` (target 155 allow=1
+  particle rows from `kfreq-particles`), `counts.recognition.ko_verbal_endings`
+  (target 521 allow=6 rows), `method.recognition.mixed`, and bump
+  `model_version` to `candidate/2` with every `method.recognition.files`
+  entry following it.
+
+The approved public inputs are the same logical sources and SHA-256 hashes
+recorded in `meta.source.inputs[]` (sentences/counts/kfreq/krdict/tldr/
+dotfiles/python-docs/rust-docs/requests/flask); they stay outside the
+repository, so the regeneration run is environment-bound and its command must
+be recorded here with the input hashes verified before the build. Expected
+unchanged (verify byte-for-byte with `cmp` and hashes, and record the result
+here as the 2026-12-22 #487 rebuild did): `lexicon.bin`, `recognize-ko.bin`,
+`derived-ko.bin`, `recognize-latin.bin`, the three `keys-*.bin` indexes, the
+three `error-*.json` models and `LICENSE.md` (existing `kfreq`/KOGL Type 1 and
+`krdict`/CC-BY-SA terms cover the particle/ending rows; no new source). Record
+new byte sizes, SHA-256s for changed files, counts, doctor/fixture results,
+classification-contract checks (allow=1/6/9 counts match `meta.json`) and test
+results in this section. Until that implementation run and record exist,
+`candidate/2` and the mixed data fields are targets, not committed artifact
+facts.
