@@ -218,8 +218,8 @@ closure or maintainer ruling was made in this work.
 ## FE11 adapter LOC deltas (measured after implementation)
 
 `PYTHONUTF8=1 python3 tools/check-frontend-invariants.py`:
-- fcitx5 adapter code LOC **1531** (approved baseline **968**, delta **+563**:
-  `hunminadapter.cpp` 1274 + `hunminadapter.h` 53 + `config.h` 204). Shared
+- fcitx5 adapter code LOC **1534** (approved baseline **968**, delta **+566**:
+  `hunminadapter.cpp` 1274 + `hunminadapter.h` 53 + `config.h` 207). Shared
   evaluator/option logic lives in `frontends/common/config` and the candidate
   option application in `frontends/common/candidate`; this is an advisory
   review signal, not a pass/fail budget.

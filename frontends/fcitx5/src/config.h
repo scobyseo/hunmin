@@ -251,12 +251,15 @@ struct SpecialModAnnotation : public EnumAnnotation {
         config.setValueByPath("EnumI18n/5", "Super");
         if (!reason_.empty()) {
             config.setValueByPath("Description", reason_);
-            config.setValueByPath("ToolTip", reason_);
+            config.setValueByPath("ToolTip", help_.empty() ? reason_ : help_);
+        } else if (!help_.empty()) {
+            config.setValueByPath("ToolTip", help_);
         }
     }
 
 private:
     std::string reason_;
+    std::string help_;
 };
 
 FCITX_CONFIGURATION(HunminConfig,

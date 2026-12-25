@@ -74,7 +74,7 @@ void applySpecialModsToLayer(hunmin_buffered_preedit *layer, const HunminConfig 
 
 /* #498/FE26: the configurable Hanja/candidate key (2026-10-31 ruling).
  * Default Hangul_Hanja; F9 remains an explicit test/scaffold choice, not the
- * default. Returns 0 for an unknown keysym spelling. */
+ * default. Returns FcitxKey_None for an unknown keysym spelling. */
 KeySym parseHanjaKeySym(const char *name) {
     if (!name || !*name) return FcitxKey_Hangul_Hanja;
     if (strcmp(name, "F9") == 0) return FcitxKey_F9;
@@ -86,11 +86,11 @@ KeySym parseHanjaKeySym(const char *name) {
         int n = atoi(name + 1);
         if (n >= 1 && n <= 12) return (KeySym)(FcitxKey_F1 + (n - 1));
     }
-    return 0;
+    return FcitxKey_None;
 }
 
 int validateHanjaKey(const char *name) {
-    return parseHanjaKeySym(name) != 0;
+    return parseHanjaKeySym(name) != FcitxKey_None;
 }
 
 /* One snapshot for the shared evaluator (#498/FE26): the adapter supplies
@@ -552,7 +552,7 @@ public:
          * window closes, a preedit with candidates opens one, and anything
          * else returns unconsumed so the key reaches the client. */
         const KeySym hanjaSym = parseHanjaKeySym(engine_->config().HanjaKey->c_str());
-        if (hanjaSym != 0 && sym == hanjaSym) {
+        if (hanjaSym != FcitxKey_None && sym == hanjaSym) {
             const bool hanjaOpen = conversionActive() || candidateActive();
             HUNMIN_FCITX_TRACE_RAW(static_cast<uint32_t>(sym), hanjaOpen ? 1 : 0, preedit_);
             if (hunmin_candidate_frontend_toggle_hanja(cand_)) keyEvent.filterAndAccept();
