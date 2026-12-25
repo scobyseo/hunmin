@@ -357,6 +357,10 @@ restore_setting() {  # restore_setting <key> <original-value>
 }
 
 restore_rotation() {
+  # A frozen display rotation survives settings writes, and thaw writes the
+  # current frozen rotation back to Settings; thaw FIRST so the restored values
+  # below are the final state.
+  "$ADB" shell cmd window user-rotation free >/dev/null 2>&1 || true
   restore_setting user_rotation "$ROT_SET"
   restore_setting accelerometer_rotation "$ROT_LOCK"
 }
@@ -367,8 +371,8 @@ fail_rotation() {  # print actual state, restore settings, then fail
   fail "$@"
 }
 
-wait_for_landscape() {  # bounded wait; retry WM rotation lock if Settings alone did not apply
-  local timeout="${1:-15}" start now dims next_wm=3
+wait_for_landscape() {  # wait_for_landscape [timeout] [wm-rotation] -- retry WM lock if needed
+  local timeout="${1:-15}" lock_rotation="${2:-1}" start now dims next_wm=3
   start=$SECONDS
   while :; do
     dims="$(display_dims)"
@@ -380,11 +384,18 @@ wait_for_landscape() {  # bounded wait; retry WM rotation lock if Settings alone
       return 1
     fi
     if [ $((now - start)) -ge "$next_wm" ]; then
-      "$ADB" shell cmd window user-rotation lock 1 >/dev/null 2>&1 || true
+      "$ADB" shell cmd window user-rotation lock "$lock_rotation" >/dev/null 2>&1 || true
       next_wm=$((now - start + 3))
     fi
     sleep 0.5
   done
+}
+
+enter_landscape() {  # write Settings and freeze WMS to rotation 1 for the round
+  "$ADB" shell settings put system accelerometer_rotation 0
+  "$ADB" shell settings put system user_rotation 1
+  "$ADB" shell cmd window user-rotation lock 1 >/dev/null 2>&1 || true
+  wait_for_landscape 15 1
 }
 
 mode_is() {  # mode_is 한|영 -> 0 when the input view shows that mode selected
@@ -1332,9 +1343,7 @@ ROT_SET=$("$ADB" shell settings get system user_rotation | tr -d '\r')
 # would pin every later run's orientation to portrait, which is device state this
 # tier has no business keeping.
 ROT_LOCK=$("$ADB" shell settings get system accelerometer_rotation | tr -d '\r')
-"$ADB" shell settings put system accelerometer_rotation 0
-"$ADB" shell settings put system user_rotation 1
-wait_for_landscape 15 \
+enter_landscape \
   || fail_rotation "the display did not rotate to landscape within 15 s (portrait ${PORT_DISPLAY}px)"
 restore_surface || fail_rotation "cannot refocus the editor in landscape"
 dump_ui /sdcard/kpland.xml >/dev/null || fail_rotation "no landscape dump; the rotation did not take"
@@ -1390,7 +1399,9 @@ ROT_LOCK=$("$ADB" shell settings get system accelerometer_rotation | tr -d '\r')
 # 2560x1600 px at 420 dpi is 975x610 dp: short side 610 >= 600, so it is a
 # tablet by the platform's own definition.
 "$ADB" shell wm size 2560x1600
-wait_for_landscape 15 \
+# rotation 0 with 2560x1600 stays landscape; freeze it so it cannot flip back.
+"$ADB" shell cmd window user-rotation lock 0 >/dev/null 2>&1 || true
+wait_for_landscape 15 0 \
   || fail_rotation "the split arm did not reach its 2560x1600 landscape display within 15 s"
 restore_surface || fail_rotation "cannot restore the surface for the split round"
 dump_ui /sdcard/kpsplit.xml >/dev/null || fail_rotation "no dump for the split round"
@@ -1448,8 +1459,7 @@ else
   "$ADB" shell wm size reset
 fi
 sleep 3
-"$ADB" shell settings put system user_rotation 1
-wait_for_landscape 15 \
+enter_landscape \
   || fail_rotation "the unsplit arm did not reach phone landscape within 15 s"
 restore_surface || fail_rotation "cannot refocus the editor for the unsplit arm"
 dump_ui /sdcard/kpsingle.xml >/dev/null || fail_rotation "no dump for the unsplit arm"
@@ -2013,9 +2023,7 @@ dump_candidate_chip || fail "#463: no candidate chip before rotation"
 
 ROT_SET=$("$ADB" shell settings get system user_rotation | tr -d '\r')
 ROT_LOCK=$("$ADB" shell settings get system accelerometer_rotation | tr -d '\r')
-"$ADB" shell settings put system accelerometer_rotation 0
-"$ADB" shell settings put system user_rotation 1
-wait_for_landscape 15 \
+enter_landscape \
   || fail_rotation "#463: rotation did not reach landscape within 15 s"
 # On this AVD the test editor activity relaunches on rotation, so the IME
 # input session restarts and drops the old composition (FE23). Assert the
