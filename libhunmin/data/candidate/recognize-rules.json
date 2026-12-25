@@ -236,5 +236,21 @@
   "max_file_bytes": 1048576,
   "max_entries": 20000,
   "prefix_scan_cap": 64
+ },
+ "mixed": {
+  "particle_attachment_classes": [
+   "nominal"
+  ],
+  "stem_sources": [
+   "dictionary",
+   "command",
+   "compound",
+   "user"
+  ],
+  "min_stem_len": 2,
+  "max_splits": 8,
+  "max_suffix_keys": 12,
+  "max_candidates": 2,
+  "suppress_when_whole_recognized": true
  }
 }

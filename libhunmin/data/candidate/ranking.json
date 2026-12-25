@@ -1,7 +1,7 @@
 {
  "schema": "hunmin.candidate-ranking/2",
  "version": 2,
- "model_version": "candidate/1",
+ "model_version": "candidate/2",
  "profiles": [
   {
    "surface": "physical",
@@ -38,6 +38,8 @@
     "command": 0.0,
     "other": 0.0
    },
+   "mixed_weight": 0.0,
+   "mixed_bias": 0.0,
    "neutral_context": 0.0,
    "neutral_frequency": 0.0,
    "bounds": {
@@ -87,6 +89,8 @@
     "command": 0.0,
     "other": 0.0
    },
+   "mixed_weight": 0.0,
+   "mixed_bias": 0.0,
    "neutral_context": 0.0,
    "neutral_frequency": 0.0,
    "bounds": {
@@ -142,6 +146,8 @@
     "command": 0.0,
     "other": 0.0
    },
+   "mixed_weight": 0.0,
+   "mixed_bias": 0.0,
    "neutral_context": 0.0,
    "neutral_frequency": 0.0,
    "bounds": {
@@ -191,6 +197,8 @@
     "command": 0.0,
     "other": 0.0
    },
+   "mixed_weight": 0.0,
+   "mixed_bias": 0.0,
    "neutral_context": 0.0,
    "neutral_frequency": 0.0,
    "bounds": {
@@ -240,6 +248,8 @@
     "command": 0.0,
     "other": 0.0
    },
+   "mixed_weight": 0.0,
+   "mixed_bias": 0.0,
    "neutral_context": 0.0,
    "neutral_frequency": 0.0,
    "bounds": {
@@ -289,6 +299,8 @@
     "command": 0.0,
     "other": 0.0
    },
+   "mixed_weight": 0.0,
+   "mixed_bias": 0.0,
    "neutral_context": 0.0,
    "neutral_frequency": 0.0,
    "bounds": {
@@ -337,6 +349,8 @@
     "command": 0.0,
     "other": 0.0
    },
+   "mixed_weight": 0.0,
+   "mixed_bias": 0.0,
    "neutral_context": 0.0,
    "neutral_frequency": 0.0,
    "bounds": {
@@ -385,6 +399,8 @@
     "command": 0.0,
     "other": 0.0
    },
+   "mixed_weight": 0.0,
+   "mixed_bias": 0.0,
    "neutral_context": 0.0,
    "neutral_frequency": 0.0,
    "bounds": {
@@ -433,6 +449,8 @@
     "command": 0.0,
     "other": 0.0
    },
+   "mixed_weight": 0.0,
+   "mixed_bias": 0.0,
    "neutral_context": 0.0,
    "neutral_frequency": 0.0,
    "bounds": {
@@ -481,6 +499,8 @@
     "command": 0.0,
     "other": 0.0
    },
+   "mixed_weight": 0.0,
+   "mixed_bias": 0.0,
    "neutral_context": 0.0,
    "neutral_frequency": 0.0,
    "bounds": {

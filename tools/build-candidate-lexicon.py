@@ -951,6 +951,11 @@ def main():
         outdir / "recognize-ko.bin", rec["krdict"], ending_rows)
     cr.write_derived(outdir / "derived-ko.bin", nbase, derived_records, layout_hashes)
     seed_provenance = cr.build_ranking(pairs, args.model_version, outdir, layouts_info, correction_seed_for)
+    rules_sha256 = sha256_file(outdir / "recognize-rules.json")
+    ranking_sha256 = sha256_file(outdir / "ranking.json")
+    ko_particles_count = sum(1 for _t, _c, a, _d in ending_rows if a == 1)
+    ko_verbal_endings_count = sum(1 for _t, _c, a, _d in ending_rows if a == 6)
+    ko_suffixes_count = sum(1 for _t, _c, a, _d in ending_rows if a == 9)
 
     inputs = inputs + rec["inputs"]
     source_note = args.source_note or ""
@@ -1020,7 +1025,9 @@ def main():
             "latin_entries": latin_count,
             "ko_forms": ko_forms_count,
             "ko_endings": ko_endings_count,
-            "ko_suffixes": len(rec.get("suffixes") or {}),
+            "ko_particles": ko_particles_count,
+            "ko_verbal_endings": ko_verbal_endings_count,
+            "ko_suffixes": ko_suffixes_count,
             "derived_forms": len(derived_records),
             "base_words": nbase,
             "rejected": rec["rejected"],
@@ -1051,6 +1058,13 @@ def main():
                 "suffixes": "krdict pos=접사 leading-hyphen suffix forms (stripped, KO_FORM-valid, <=6 syllables) written as recognize-ko.bin ending rows with allow=nominal|adverb, condition=any and count=lexicon frequency of the stripped form (fallback 1); excluded from derived-ko.bin materialisation and recognised dynamically by stem+suffix decomposition",
                 "contractions": "recognize-rules.json korean.contractions declares data rules; coda_n strips a final modern Hangul syllable's coda ㄴ when the stripped form is a recognised lexicon word, ko_form standalone word or user word",
                 "segmentation": "recognize-rules.json korean.segmentation bounds a deterministic DP that splits an unrecognised Hangul reading of at least min_total_len syllables into 2..max_segments recognised pieces (min_segment_len syllables each, bounded max_work) in the Latin/English composing layer only; commit keeps the typed reading without inserted spaces and parts are reported for diagnostics",
+                "mixed": {
+                    "rules": "recognize-rules.json mixed group; kfreq-particles particle rows allow=nominal (1); subset class match; exact NFC form; condition not evaluated on Latin stem",
+                    "particle_rows": "recognize-ko.bin ending/particle rows from kfreq-particles (allow=1)",
+                    "key_mapping": "runtime replay through active layouts; no stored particle key map",
+                    "rules_sha256": rules_sha256,
+                    "ranking_sha256": ranking_sha256,
+                },
                 "provenance": "logical source ids + SHA-256 only; no machine-local paths; raw inputs stay outside the repository",
                 "files": {
                     name: {**info, "model_version": args.model_version}

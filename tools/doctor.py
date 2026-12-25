@@ -9,6 +9,7 @@ import re
 import struct
 import sys
 import unicodedata
+import hashlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -523,6 +524,16 @@ RECOGNITION_EXCLUSIONS_REQUIRED = (
     "ai hub 119", "man-pages", "stack exchange", "kldp",
     "package metadata", "openjdk", "wikimedia edit histories",
 )
+MIXED_CLASS_BITS = {
+    "nominal": 0x01, "verb": 0x02, "adjective": 0x04,
+    "adverb": 0x08, "other": 0x10,
+}
+MIXED_STEM_SOURCES = {"dictionary", "command", "compound", "user"}
+MIXED_META_CONSTANTS = {
+    "rules": "recognize-rules.json mixed group; kfreq-particles particle rows allow=nominal (1); subset class match; exact NFC form; condition not evaluated on Latin stem",
+    "particle_rows": "recognize-ko.bin ending/particle rows from kfreq-particles (allow=1)",
+    "key_mapping": "runtime replay through active layouts; no stored particle key map",
+}
 
 def _machine_path_hits(text):
     return MACHINE_PATH_RE.findall(text)
@@ -806,6 +817,10 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):  # pyright: ign
         rk = json.loads((directory / "ranking.json").read_text(encoding="utf-8"))
         if not isinstance(rk, dict) or rk.get("schema") != "hunmin.candidate-ranking/2":
             raise ValueError("bad schema")
+        if not isinstance(rk.get("model_version"), str) or not rk.get("model_version"):
+            raise ValueError("model_version must be a non-empty string")
+        if rk.get("model_version") != meta.get("model_version"):
+            vfile.err("ranking.json: model_version does not match meta.model_version")
         profs = rk.get("profiles")
         if not isinstance(profs, list) or not profs:
             raise ValueError("profiles must be a non-empty list")
@@ -842,6 +857,12 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):  # pyright: ign
             for k, v in sb.items():
                 if not isinstance(v, (int, float)) or not math.isfinite(v):
                     raise ValueError(f"profile[{i}] source_biases[{k}] not finite")
+            for nk in ("mixed_weight", "mixed_bias"):
+                if nk in p:
+                    nv = p.get(nk)
+                    if (isinstance(nv, bool) or not isinstance(nv, (int, float))
+                            or not math.isfinite(nv)):
+                        raise ValueError(f"profile[{i}] {nk} must be a finite number")
             for nk in ("neutral_context", "neutral_frequency"):
                 nv = p.get(nk)
                 if not isinstance(nv, (int, float)) or not math.isfinite(nv):
@@ -1017,6 +1038,8 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):  # pyright: ign
                 raise ValueError("identity.threshold must be positive finite")
             if not isinstance(ident.get("model_version"), str) or not ident.get("model_version"):
                 raise ValueError("identity.model_version must be non-empty string")
+            if ident.get("model_version") != meta.get("model_version"):
+                vfile.err(f"{ep.name}: identity.model_version does not match meta.model_version")
             alpha = ed.get("alphabet")
             if not isinstance(alpha, list) or not alpha:
                 raise ValueError("alphabet must be a non-empty list")
@@ -1198,6 +1221,8 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):  # pyright: ign
             vfile.err(f"derived-ko.bin: {e}")
     rules_path = directory / "recognize-rules.json"
     vfile.data = "candidate/recognize-rules.json"
+    mixed_rules_present = False
+    mixed_rules_mask = 0
     if not rules_path.is_file():
         vfile.err("missing recognize-rules.json")
     else:
@@ -1261,6 +1286,45 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):  # pyright: ign
                     raise ValueError(f"user_dictionary.{bk} must be positive integer")
             if ud["max_line_bytes"] > 256 or ud["max_file_bytes"] > 1048576 or ud["max_entries"] > 20000:
                 raise ValueError("user_dictionary caps exceed the schema limits")
+            mixed = rl.get("mixed")
+            if mixed is not None:
+                if not isinstance(mixed, dict):
+                    raise ValueError("mixed must be an object")
+                classes = mixed.get("particle_attachment_classes")
+                if not isinstance(classes, list) or not classes:
+                    raise ValueError("mixed.particle_attachment_classes must be a non-empty list")
+                seen_cls = set()
+                cmask = 0
+                for c in classes:
+                    if not isinstance(c, str) or c not in MIXED_CLASS_BITS:
+                        raise ValueError(f"mixed.particle_attachment_classes unknown value {c!r}")
+                    if c in seen_cls:
+                        raise ValueError(f"mixed.particle_attachment_classes duplicate {c!r}")
+                    seen_cls.add(c)
+                    cmask |= MIXED_CLASS_BITS[c]
+                if cmask == 0:
+                    raise ValueError("mixed.particle_attachment_classes yields zero mask")
+                sources = mixed.get("stem_sources")
+                if not isinstance(sources, list) or not sources:
+                    raise ValueError("mixed.stem_sources must be a non-empty list")
+                seen_src = set()
+                for s in sources:
+                    if not isinstance(s, str) or s not in MIXED_STEM_SOURCES:
+                        raise ValueError(f"mixed.stem_sources unknown value {s!r}")
+                    if s in seen_src:
+                        raise ValueError(f"mixed.stem_sources duplicate {s!r}")
+                    seen_src.add(s)
+                for bk, lo, hi in (("min_stem_len", 1, 48),
+                                   ("max_splits", 1, 64),
+                                   ("max_suffix_keys", 1, 32),
+                                   ("max_candidates", 1, 8)):
+                    v = mixed.get(bk)
+                    if not isinstance(v, int) or isinstance(v, bool) or v < lo or v > hi:
+                        raise ValueError(f"mixed.{bk} must be an integer in [{lo},{hi}]")
+                if not isinstance(mixed.get("suppress_when_whole_recognized"), bool):
+                    raise ValueError("mixed.suppress_when_whole_recognized must be a boolean")
+                mixed_rules_present = True
+                mixed_rules_mask = cmask
         except Exception as e:
             vfile.err(f"recognize-rules.json: {e}")
 
@@ -1337,6 +1401,7 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):  # pyright: ign
                     raise ValueError(f"form[{i}] not sorted/unique")
                 prev = text
             prev = None
+            end_rows = []
             for i in range(nend):
                 ln = struct.unpack_from("<H", rb, off)[0]; off += 2
                 if ln == 0 or off + ln + 6 > len(rb):
@@ -1349,16 +1414,59 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):  # pyright: ign
                     raise ValueError(f"ending[{i}] not NFC Hangul syllable")
                 if count == 0 or allow == 0 or allow & ~0x1f or cond >= len(RECOGNIZE_CONDITIONS):
                     raise ValueError(f"ending[{i}] bad count/allow/condition")
+                if allow not in (1, 6, 9):
+                    raise ValueError(
+                        f"ending[{i}] allow mask 0x{allow:02x} outside the classification contract {{1,6,9}}")
                 key = (text, allow, cond)
                 if prev is not None and key <= prev:
                     raise ValueError(f"ending[{i}] not sorted/unique")
                 prev = key
+                end_rows.append((text, count, allow, cond))
             if off != len(rb):
                 raise ValueError("trailing bytes")
             rc = meta.get("counts", {}).get("recognition") if isinstance(meta.get("counts"), dict) else None
             if isinstance(rc, dict):
                 if rc.get("ko_forms") != nforms or rc.get("ko_endings") != nend:
                     vfile.err("meta.json counts.recognition does not match recognize-ko.bin")
+            if mixed_rules_present or nend > 0:
+                n_particles = sum(1 for _t, _c, a, _d in end_rows if a == 1)
+                n_verbal = sum(1 for _t, _c, a, _d in end_rows if a == 6)
+                n_suffix = sum(1 for _t, _c, a, _d in end_rows if a == 9)
+                if not isinstance(rc, dict):
+                    vfile.err("meta.json counts.recognition missing for mixed/ending data")
+                else:
+                    for field, want in (("ko_particles", n_particles),
+                                        ("ko_verbal_endings", n_verbal),
+                                        ("ko_suffixes", n_suffix),
+                                        ("ko_endings", nend)):
+                        got = rc.get(field)
+                        if not isinstance(got, int) or isinstance(got, bool) or got != want:
+                            vfile.err(f"meta.json counts.recognition.{field} {got!r} != {want}")
+                    if (n_particles + n_verbal + n_suffix) != nend:
+                        vfile.err("recognize-ko.bin classification counts do not sum to ko_endings")
+                method_rec = meta.get("method", {}).get("recognition") if isinstance(meta.get("method"), dict) else None
+                mx = method_rec.get("mixed") if isinstance(method_rec, dict) else None
+                if not isinstance(mx, dict):
+                    vfile.err("meta.json method.recognition.mixed missing for mixed/ending data")
+                else:
+                    want_keys = set(MIXED_META_CONSTANTS) | {"rules_sha256", "ranking_sha256"}
+                    if set(mx.keys()) != want_keys:
+                        vfile.err("meta.json method.recognition.mixed must have exactly the five #339 fields")
+                    else:
+                        for k, want in MIXED_META_CONSTANTS.items():
+                            if mx.get(k) != want:
+                                vfile.err(f"meta.json method.recognition.mixed.{k} constant mismatch")
+                        for k, fname in (("rules_sha256", "recognize-rules.json"),
+                                         ("ranking_sha256", "ranking.json")):
+                            got = mx.get(k)
+                            if not isinstance(got, str) or not re.fullmatch(r"[0-9a-f]{64}", got):
+                                vfile.err(f"meta.json method.recognition.mixed.{k} not 64-hex")
+                            elif got != hashlib.sha256((directory / fname).read_bytes()).hexdigest():
+                                vfile.err(f"meta.json method.recognition.mixed.{k} does not match {fname}")
+            if mixed_rules_present:
+                if not any(a != 0 and (a & ~mixed_rules_mask) == 0
+                           for _t, _c, a, _d in end_rows):
+                    vfile.err("recognize-rules.json: mixed declaration has no matching ending/particle rows in recognize-ko.bin")
         except Exception as e:
             vfile.err(f"recognize-ko.bin: {e}")
 

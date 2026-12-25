@@ -1,7 +1,7 @@
 {
  "what": "FE24 shared candidate-model lexicon, per-layout key indexes, error models, ranking profiles and shared recognition data (#482)",
  "generator": "tools/build-candidate-lexicon.py",
- "model_version": "candidate/1",
+ "model_version": "candidate/2",
  "source": {
   "inputs": [
    {
@@ -93,27 +93,34 @@
    "suffixes": "krdict pos=접사 leading-hyphen suffix forms (stripped, KO_FORM-valid, <=6 syllables) written as recognize-ko.bin ending rows with allow=nominal|adverb, condition=any and count=lexicon frequency of the stripped form (fallback 1); excluded from derived-ko.bin materialisation and recognised dynamically by stem+suffix decomposition",
    "contractions": "recognize-rules.json korean.contractions declares data rules; coda_n strips a final modern Hangul syllable's coda ㄴ when the stripped form is a recognised lexicon word, ko_form standalone word or user word",
    "segmentation": "recognize-rules.json korean.segmentation bounds a deterministic DP that splits an unrecognised Hangul reading of at least min_total_len syllables into 2..max_segments recognised pieces (min_segment_len syllables each, bounded max_work) in the Latin/English composing layer only; commit keeps the typed reading without inserted spaces and parts are reported for diagnostics",
+   "mixed": {
+    "rules": "recognize-rules.json mixed group; kfreq-particles particle rows allow=nominal (1); subset class match; exact NFC form; condition not evaluated on Latin stem",
+    "particle_rows": "recognize-ko.bin ending/particle rows from kfreq-particles (allow=1)",
+    "key_mapping": "runtime replay through active layouts; no stored particle key map",
+    "rules_sha256": "5ef4932e71ecf1da61110b20a0fd6306fbd688f92186334a79c531f5bf0b544a",
+    "ranking_sha256": "617ab19b876374febcf3742cdc76211e94ec33392aba8bea841ed7873ac63031"
+   },
    "provenance": "logical source ids + SHA-256 only; no machine-local paths; raw inputs stay outside the repository",
    "files": {
     "recognize-rules.json": {
      "schema": "hunmin.candidate-recognize-rules/1",
      "version": 1,
-     "model_version": "candidate/1"
+     "model_version": "candidate/2"
     },
     "recognize-latin.bin": {
      "schema": "HMLAT001",
      "version": 1,
-     "model_version": "candidate/1"
+     "model_version": "candidate/2"
     },
     "recognize-ko.bin": {
      "schema": "HMRKO001",
      "version": 1,
-     "model_version": "candidate/1"
+     "model_version": "candidate/2"
     },
     "derived-ko.bin": {
      "schema": "HMRDK001",
      "version": 1,
-     "model_version": "candidate/1"
+     "model_version": "candidate/2"
     }
    }
   },
@@ -166,6 +173,8 @@
    "latin_entries": 26890,
    "ko_forms": 37523,
    "ko_endings": 825,
+   "ko_particles": 155,
+   "ko_verbal_endings": 521,
    "ko_suffixes": 149,
    "derived_forms": 20000,
    "base_words": 214493,
@@ -204,17 +213,17 @@
   {
    "name": "error-onscreen-dubeolsik.json",
    "bytes": 11849,
-   "sha256": "0e0f8e40380bb8eaa5166cfc7e50a52efc5d45eb98be641e84b58e8200b95369"
+   "sha256": "02033be8cb42b3d368e76927698336ce1eaed8f096a4ee849cc493a6e799c237"
   },
   {
    "name": "error-physical-sin3-p2-basic.json",
    "bytes": 11875,
-   "sha256": "f9a2258e1303bdc088899bd0a532fd069f1fb7af69fcc0979c7782ffa6ba0503"
+   "sha256": "e822fcce60a1f4cbe69800d8f1f4a27267f7aeab926081573919cf1a05d4f8be"
   },
   {
    "name": "error-physical-sin3-p2.json",
    "bytes": 11869,
-   "sha256": "620d925742a10f35a32ea07757e35a22627afe8f29c2b633dceed0760d801343"
+   "sha256": "04cfe8d69b272ce583997dcdcae1e87082a64d07696defab5ef3d007c41990a9"
   },
   {
    "name": "keys-dubeolsik.bin",
@@ -238,8 +247,8 @@
   },
   {
    "name": "ranking.json",
-   "bytes": 10486,
-   "sha256": "5ddfa1ffec4ca942ddc2d3c5fccf93a0d2ec9567ef06859fa233f70a19d2125e"
+   "bytes": 10946,
+   "sha256": "617ab19b876374febcf3742cdc76211e94ec33392aba8bea841ed7873ac63031"
   },
   {
    "name": "recognize-ko.bin",
@@ -253,8 +262,8 @@
   },
   {
    "name": "recognize-rules.json",
-   "bytes": 2830,
-   "sha256": "4878332f9dcab2fa37009580070619bac63b32a7a952db43608f7771ef034aac"
+   "bytes": 3109,
+   "sha256": "5ef4932e71ecf1da61110b20a0fd6306fbd688f92186334a79c531f5bf0b544a"
   }
  ],
  "does_not_represent": [
