@@ -444,10 +444,10 @@ static void refresh_selection_keys_ui(hunmin_ibus_ui *a) {
         snprintf(buf, sizeof buf, "Conflict with %s; engine/host binding wins.",
                  r.detail[0] ? r.detail : "host-binding");
         set_selection_status(a, buf);
-    } else if (!ok || r.status == HUNMIN_CFG_STATUS_INVALID) {
-        set_selection_status(a, "Invalid candidate selection-key list (shared codec).");
     } else if (unavailable) {
         set_selection_status(a, "Unavailable: candidate data/selection surface missing.");
+    } else if (!ok || r.status == HUNMIN_CFG_STATUS_INVALID) {
+        set_selection_status(a, "Invalid candidate selection-key list (shared codec).");
     } else {
         set_selection_status(a, "");
     }

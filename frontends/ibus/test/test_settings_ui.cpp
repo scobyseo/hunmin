@@ -355,9 +355,14 @@ TEST_F(SettingsUiTest, CandidateSelectKeysRowValidatesCapturesAndResets) {
     EXPECT_STREQ(stored, "U+0031,U+0020,,,,,,");
     g_free(stored);
 
-    /* capture fills the selected rank with the canonical shared-codec token */
-    ASSERT_TRUE(gtk_combo_box_set_active(GTK_COMBO_BOX(
-        hunmin_ibus_ui_candidate_select_keys_rank(ui_)), 2));
+    /* capture fills the selected rank with the canonical shared-codec token;
+     * rank 2 requires candidate_shown_max >= 3 (default is 2, the #308 trial) */
+    ASSERT_TRUE(g_settings_set_int(gs_, "candidate-max", 3));
+    hunmin_ibus_ui_refresh(ui_);
+    GtkWidget *rank = hunmin_ibus_ui_candidate_select_keys_rank(ui_);
+    ASSERT_NE(nullptr, rank);
+    gtk_combo_box_set_active(GTK_COMBO_BOX(rank), 2);
+    EXPECT_EQ(2, gtk_combo_box_get_active(GTK_COMBO_BOX(rank)));
     EXPECT_EQ(hunmin_ibus_ui_selection_key(ui_, 2, GDK_KEY_F3, 0), 1);
     stored = g_settings_get_string(gs_, "candidate-select-keys");
     EXPECT_NE(std::string(stored).find("F3"), std::string::npos)
@@ -372,7 +377,7 @@ TEST_F(SettingsUiTest, CandidateSelectKeysRowValidatesCapturesAndResets) {
     EXPECT_EQ(std::string(stored).find("F1,"), std::string::npos)
         << "conflicting list must not be written: " << stored;
     g_free(stored);
-    EXPECT_NE(std::string(gtk_label_get_text(GTK_LABEL(status))).find("Conflict"),
+    EXPECT_NE(std::string(gtk_label_get_text(GTK_LABEL(status))).find("conflicts with hanja_key"),
               std::string::npos);
     ASSERT_TRUE(g_settings_set_strv(gs_, "hanja-keys",
         (const gchar *const[]){"Hangul_Hanja", "Control_R", nullptr}));
