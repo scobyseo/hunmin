@@ -315,6 +315,52 @@ from `libhunmin/data/krdict/`) stays attributed and isolated with its
 ShareAlike terms recorded; no raw corpora, sentences, per-source token lists or
 personal text belong in the directory.
 
+**Mixed stem+particle rules and data (2026-12-26, issue #339).** The mixed
+Latin stem + Korean particle candidate of FE24 (2026-12-26 amendment) uses the
+existing recognition files and layout data; it adds no corpus, word list or
+particle-list file and no raw text.
+
+- `recognize-rules.json` `mixed` object (absent = disabled, backward-compatible;
+  current committed data carries it): `particle_attachment_classes` is a
+  non-empty list drawn from the declared Korean attachment-class vocabulary
+  (`nominal`, `verb`, `adjective`, `adverb`, `other`); it selects the
+  `recognize-ko.bin` ending/particle rows whose allowed classes equal that
+  declared set (initial `["nominal"]`, so only particle rows from
+  `kfreq-particles` qualify, not verbal endings or derivational suffix rows).
+  `stem_sources` is a non-empty subset of `dictionary`, `command`, `compound`,
+  `user` naming the shared Latin recognition sources accepted as the stem.
+  Bounds: `min_stem_len` in [1,48], `max_splits` in [1,64], `max_suffix_keys`
+  in [1,32], `max_candidates` in [1,8], all finite integers (initial builder
+  values 2, 8, 12, 2 respectively); `suppress_when_whole_recognized` is a
+  boolean (initial true). The doctor validates the
+  schema, classes/sources, bounds and that matching particle rows exist in
+  `recognize-ko.bin`. Particle rows keep their data condition ids; a mixed
+  candidate matches the replayed particle form exactly and does not evaluate
+  the Korean stem/allomorph condition against the Latin stem.
+- `recognize-ko.bin` keeps its existing format. The builder classification is
+  part of the contract: particle rows from `kfreq-particles` are nominal-only,
+  verbal endings from `kfreq-endings` are verb|adjective, and derivational
+  suffix rows from `krdict` `pos=접사` are nominal|adverb. `meta.json` records
+  the derived particle-row count and the mixed rules under the same logical
+  source inputs and hashes; no new source or licence term is added.
+- `ranking.json` profiles carry optional finite `mixed_weight` and `mixed_bias`
+  numbers; the builder writes initial values (0.0 unless measured otherwise)
+  into every profile and the doctor validates them when present. They score
+  mixed candidates in the active composing layer's completion profile; a mixed
+  candidate has no Korean global word id, uses the data-declared neutral
+  context and recent backoff, and its frequency is the data-derived combined
+  stem/particle evidence weight recorded by the engine (no a priori word
+  frequency is asserted).
+- **Layout-derived keys.** No particle key map is stored. The split is derived
+  at runtime from the raw key run by replaying the prefix keys on the active
+  Latin layout and the suffix keys on the active Hangul layout through the
+  layout files in `libhunmin/data/layouts/`; a key absent from the relevant
+  layout or a suffix that does not read as a complete modern Hangul particle
+  form fails closed for that split. Layouts remain the single home for key
+  mappings (FE12). Absent or malformed `mixed` rules fail closed for mixed
+  candidates only, without disabling existing recognition, candidates or the
+  autoswitch judgement.
+
 **Admissible sources and exclusions for the first recognition artefact.**
 Every source used is recorded with a logical source identifier and its input
 SHA-256 in `meta.json` and attributed with its terms in `LICENSE.md`; raw
@@ -354,12 +400,12 @@ Additional files under `libhunmin/data/candidate/`:
 
 | file | format and checks |
 |---|---|
-| `recognize-rules.json` | `schema: hunmin.candidate-recognize-rules/1`; data-driven recognition rules: Latin word/command token shapes, the symbol-prefix list for command forms (initial `/`) and its allowed suffix classes/minimum length, compound/composition bounds (minimum part length, maximum parts, maximum length), and Korean ending/particle composition attachment classes plus generic allomorph/phonological condition ids and bounds. Optional backward-compatible `korean.contractions` declares contraction rule ids (initial `coda_n`: strip a final coda ㄴ when the stripped form is an exact standalone lexicon/`ko_form`/user word) and `korean.segmentation` declares bounded multi-word segmentation (`max_segments` in [2,8], `min_segment_len` in [1,16], `min_total_len` in [2,128], `max_work` in [1,10000]); absent means disabled. All bounds finite and non-negative, required groups present, condition/contraction ids in the declared vocabulary, no word list hardcoded in engine code; a newer schema fails closed |
+| `recognize-rules.json` | `schema: hunmin.candidate-recognize-rules/1`; data-driven recognition rules: Latin word/command token shapes, the symbol-prefix list for command forms (initial `/`) and its allowed suffix classes/minimum length, compound/composition bounds (minimum part length, maximum parts, maximum length), and Korean ending/particle composition attachment classes plus generic allomorph/phonological condition ids and bounds. Optional backward-compatible `korean.contractions` declares contraction rule ids (initial `coda_n`: strip a final coda ㄴ when the stripped form is an exact standalone lexicon/`ko_form`/user word) and `korean.segmentation` declares bounded multi-word segmentation (`max_segments` in [2,8], `min_segment_len` in [1,16], `min_total_len` in [2,128], `max_work` in [1,10000]); absent means disabled. Optional backward-compatible `mixed` declares the mixed Latin stem + Korean particle candidate rules (2026-12-26, issue #339; fields below); absent means disabled. All bounds finite and non-negative, required groups present, condition/contraction ids in the declared vocabulary, no word list hardcoded in engine code; a newer schema fails closed |
 | `recognize-latin.bin` | magic/version; header counts and size caps; sorted/unique lowercase ASCII Latin forms within the declared word/command shapes, with positive counts and source/class tags (`word`, `command`, symbol-prefixed form class data); derived from the admissible sources above; used together with `modes/en-US.json` and the user dictionary; no raw corpus text |
-| `recognize-ko.bin` | magic/version; header counts and size caps; sorted/unique NFC Hangul entries: (a) ending/particle forms with attachment classes and counts, including derivational suffix rows derived from `krdict` `pos=접사` leading-hyphen entries (stripped form, allow nominal|adverb, condition any, lexicon-frequency count; bounded length); (b) stem-class/part-of-speech and Korean word-form table with classes (from `krdict`/public sources); derived from the admissible sources above; the frequency/context lexical body remains `lexicon.bin`, and words only in this table are recognition forms (not candidate-index entries); suffix rows are not materialised into `derived-ko.bin` but are used by dynamic decomposition; no raw corpus text |
+| `recognize-ko.bin` | magic/version; header counts and size caps; sorted/unique NFC Hangul entries: (a) ending/particle forms with attachment classes and counts, including derivational suffix rows derived from `krdict` `pos=접사` leading-hyphen entries (stripped form, allow nominal|adverb, condition any, lexicon-frequency count; bounded length). Particle rows derived from `kfreq-particles` carry the nominal attachment class only, verbal endings from `kfreq-endings` carry verb|adjective, and derivational suffix rows carry nominal|adverb; the `mixed` rules select particle rows by their declared attachment-class set and add no separate particle list; (b) stem-class/part-of-speech and Korean word-form table with classes (from `krdict`/public sources); derived from the admissible sources above; the frequency/context lexical body remains `lexicon.bin`, and words only in this table are recognition forms (not candidate-index entries); suffix rows are not materialised into `derived-ko.bin` but are used by dynamic decomposition; no raw corpus text |
 | `derived-ko.bin` | magic/version; header counts and size caps; sorted/unique NFC derived Korean candidate forms (stem + ending/particle) with their **global word id** (base lexicon ids 0..N_base-1, derived ids N_base..N_total-1), text NFC, source tag `ending`, stem word id (for M1 context link only), data frequency/prior and per-layout canonical key sequences/replay hash; initial cap at most 30,000 derived forms; no raw corpus text. `keys-<layout>.bin` is updated to a versioned format carrying global word ids including derived entries (sorted/unique, every sequence replay-verified, cap ≤250,000 entries / ≤10 MiB per layout index); the merged word table is the single identity for candidate text, features, FE25 hashing and the personal-provider map |
 | `meta.json`, `LICENSE.md` | updated by the builder run: `meta.json` records each new file's schema/model version, **logical source identifiers + SHA-256 hashes** for every input (never machine-local absolute paths), method, counts, exclusions, licences/attribution and what the artefact does not represent; `LICENSE.md` carries every source's attribution and terms; previous required groups remain. The schema rejects machine-local paths (`[A-Za-z]:[\\/]`, `/Users/`, `/home/`, backslash paths) in provenance; the existing committed candidate artifact's machine-local path fields are corrected only by regenerating through its builder (never hand-edited) before that check gates it |
-| `ranking.json` | candidate ranking profiles gain the candidate language/source-kind dimensions (same-language Hangul/Latin, opposite-language, command, compound, ending-composition) plus source weights and no-context frequency backoff values so weights, bounds and guards are data. Both composing layers are served: Latin string-pool profiles are keyed by `(surface, script, kind)` (layout-independent, since Latin candidates are searched on the reading string) and Korean key-index/derived profiles by `(surface, layout, kind)` for the active Hangul layout — the same Hangul layout index serves same-language Korean in the Hangul layer and opposite-language Korean from Latin keys; every surface has both Latin and Hangul profiles with finite weights and in-range bounds. Versioned schema; older profiles are rejected or explicitly migrated, never reinterpreted. Context/compute features for sources without Korean M1 counts use the data-declared neutral backoff; personal provider overlays apply only to candidates carrying a public Korean lexicon word id |
+| `ranking.json` | candidate ranking profiles gain the candidate language/source-kind dimensions (same-language Hangul/Latin, opposite-language, command, compound, ending-composition) plus source weights and no-context frequency backoff values so weights, bounds and guards are data. Both composing layers are served: Latin string-pool profiles are keyed by `(surface, script, kind)` (layout-independent, since Latin candidates are searched on the reading string) and Korean key-index/derived profiles by `(surface, layout, kind)` for the active Hangul layout — the same Hangul layout index serves same-language Korean in the Hangul layer and opposite-language Korean from Latin keys; every surface has both Latin and Hangul profiles with finite weights and in-range bounds. Versioned schema; older profiles are rejected or explicitly migrated, never reinterpreted. Context/compute features for sources without Korean M1 counts use the data-declared neutral backoff; personal provider overlays apply only to candidates carrying a public Korean lexicon word id. Optional `mixed_weight` and `mixed_bias` finite numbers (2026-12-26, issue #339) carry the mixed stem+particle source weight/bias per profile; absent defaults to `0.0` for older data/readers and the schema/version is unchanged |
 | `error-*.json` | error models may carry versioned Latin reading-edit class parameters for opposite-language/command candidates; existing per-surface/layout Korean key models remain valid and doctor-checked |
 
 Rules that apply to all recognition data:
