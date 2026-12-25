@@ -568,3 +568,108 @@ reports `candidate/2/none` as its model version.
   trees and environment-bound Android tests), and no claim is made that the
   local wall clock meets the CI budget; the selected core suite above ran in
   19.36 s.
+
+### Validation-fix round (#339 follow-up)
+
+- **Malformed ranking mixed fields isolated (must-fix 2):** `ranking.json`
+  `mixed_weight`/`mixed_bias` are parsed tolerantly in `candidate.c`
+  (`parse_profile_fields` sets `mixed_bad`; `load_ranking` records
+  `mixed_ranking_ok=false` without failing the ranking/candidate load).
+  `mixed_pool_build` returns no mixed entries when `mixed_ranking_ok` is false,
+  so existing Latin/Korean candidates, recognition and autoswitch stay
+  available while only the mixed pool fails closed. Doctor/fixture checks still
+  reject malformed/non-numeric/non-finite committed ranking data. Runtime test
+  `StagedCandidateTest.MixedMalformedRankingFieldsFailClosedForMixedOnly` stages
+  malformed string `mixed_weight`/`mixed_bias`, asserts `candidate_prepare==1`,
+  autoswitch stays ON, existing `sample` candidate works and mixed `samplejgs`
+  is not offered.
+- **Added/strengthened tests (must-fix 3):**
+  - `candidate-model-test.cpp`: `MixedTieBreakConditionAndAllowObservable`
+    (highest count, then lowest condition, then lowest allow; observable via
+    diagnostic feature names `mixed_row_allow`/`mixed_row_cond` added to the
+    existing feature accessor, no new symbol), `MixedWholeReadingGuardLatinAndKoreanNonVacuous`
+    (recognized Latin compound and Korean whole readings suppress mixed only
+    while `suppress_when_whole_recognized=true`; turning it false yields the
+    same mixed candidates), `MixedMergedOrderDedupeLatinOppositeAndWeights`
+    (scratch noop layouts make two splits duplicate `go은`; merged order pins
+    mixed, same-language Latin completion `godmsx` and opposite Korean `해은`;
+    `mixed_weight=-5,mixed_bias=-1` changes mixed score by exactly -6 and flips
+    the order, duplicate occurrences=1), `MixedMaxCandidatesTruncation`
+    (literal scratch layout gives `abc은` and `ab가은`; max_candidates 1 keeps
+    higher-scoring `abc은` only, 2 keeps both), and
+    `MixedWorstCaseN64EvaluatedSplitBounds` (N=64, max_splits 31 vs 32 with
+    max_suffix_keys=32: the valid suffix-length-32 split appears only at the
+    32nd evaluated index).
+  - `candidate-frontend-test.c`: shared frontend mixed selection now exercises
+    default F1, default F2 unclaimed on a one-row list, swapped/configurable
+    F2 binding, configurable digit `U+0031` binding, delivered-prefix `sample`
+    (view shows `sample은`, F1 delivers only `은` with `sample` surviving),
+    delivered-prefix `samplej` (row filtered, no replaceable list, stale
+    select declined, no delivered rewrite), in addition to the existing
+    select-row/no-mode-switch/FE25 v2 checks.
+  - `frontends/tsf/test/tsf-suggestion-test.cpp`:
+    `SuggestionTest.MixedStemParticleCandidateOnAndOff` drives the committed
+    `candidate/2` data through the shared TSF candidate path (ON shows/chooses
+    `sample은` with no mode switch and v2 `ck=mixed` kept record; OFF has no
+    mixed candidate/row/record). TSF tier F1 is MSVC-only and not compiled/run
+    on this MinGW host; this remains environment-bound.
+  - `CandidateSurfaceTest.kt`: mixed Android strip test now asserts suspension
+    clears/restores the mixed candidate, strengthens OFF to exact
+    `candidateRefresh()==0`, `candidateCount()==0`, no `go은` row, and checks
+    PASSWORD/visible/web/number-password input types, `IME_FLAG_NO_PERSONALIZED_LEARNING`,
+    PASSWORD/RAW `bypassComposition`/`CandidateStripModel.pageActive(...false)`,
+    secure lifecycle active/refresh suppression for a mixed shown row.
+  - `SuggestionMapping.kt` additionally skips the whole round with a diagnostic
+    when `ck=mixed` appears in a non-Latin (`round.mode != "latin"`) round;
+    `SuggestionMappingTest` asserts the whole-round skip.
+  - `candidate-fixture-check.py` `_stage_mixed_root` now stages `fixture/2`
+    across meta, ranking, recognition-file metadata and every error model, and
+    adds negative doctor roots for missing `meta.method.recognition.mixed`,
+    mismatched `rules_sha256`, wrong mixed constant, recognition-file
+    `model_version` mismatch, and error-model `identity.model_version` mismatch.
+- **Header/ABI gate:** `libhunmin/include/hunmin.h` source-kind comment now
+  includes `mixed`; the diagnostic feature names are documented above
+  `hunmin_buffered_preedit_candidate_feature`. No ABI symbol/signature changed:
+  `libhunmin/tests/abi/symbols.txt` and `symbols-suggestion.txt` are unchanged.
+  (The `abi` ctest registration is guarded `NOT WIN32`, so it is not run by
+  the Windows CMake tree; the symbol lists and engine exports were inspected
+  only through the unchanged public declarations. On Linux the same guard
+  registers `abi`/`abi-suggestion`.)
+- **PC worst-case mixed latency and coverage measurement (2026-12-26):**
+  `tools/mixed-stem-measure.py --lib build-mingw/libhunmin.dll --data libhunmin/data --corpus C:/Users/pc/hunmin-measurements/456-candidate-model-2026-12-20/sentences-holdout.jsonl --iterations 1000`
+  (run from repo root; lib sha256 recorded in the JSON output; wall time around
+  `hunmin_buffered_preedit_candidate_refresh` after a fully typed 64-key word,
+  `perf_counter_ns`, nearest-rank quantiles; clean rebuild on this PC):
+
+  | scenario (N=64 keys) | max_splits/max_suffix | p50 ms | p95 ms | max ms |
+  |---|---:|---:|---:|---:|
+  | committed initial, real data | 8 / 12 | 0.0551 | 0.0594 | 0.0929 |
+  | staged initial dictionary | 8 / 12 | 0.0451 | 0.0485 | 0.4011 |
+  | staged initial compound | 8 / 12 | 0.0720 | 0.0768 | 0.6369 |
+  | staged initial user | 8 / 12 | 0.1568 | 0.1618 | 1.1676 |
+  | staged initial command | 8 / 12 | 0.0378 | 0.0408 | 0.0759 |
+  | staged hard dictionary | 32 / 32 | 0.1554 | 0.1613 | 1.3755 |
+  | staged hard compound | 32 / 32 | 0.1899 | 0.1975 | 1.1038 |
+  | staged hard user | 32 / 32 | 0.6231 | 0.6393 | 2.0146 |
+  | staged hard command | 32 / 32 | 0.1415 | 0.1482 | 1.1061 |
+
+  Staged scenarios copy the data root to a temporary directory and use a
+  scratch Hangul layout (`a` noop, `d` literal `은`) so raw keys `a*63+d`
+  (or `/a*62+d`) make every evaluated split reach a recognized
+  dictionary/compound/user/command stem and the `은` particle row; the staging
+  is removed after timing. Comparison to the design targets
+  (docs/DESIGN-CANDIDATE-MODEL.md §7.1: p50 <=0.5 ms, p95 <=2 ms, no key
+  >5 ms): all committed/initial and hard dictionary/compound/command scenarios
+  are within all three lines; the staged hard-max user-stem scenario is over
+  only the p50 line (0.6231 ms vs 0.5 ms; p95 0.6393 ms <=2 ms, max 2.0146 ms
+  <=5 ms). This is a reported PC measurement; acceptance/ruling remains the
+  maintainer's, and device/`[AVD]` numbers remain environment-bound.
+  Fixed acceptance cases via the same tool: 5/5 offered and exact with
+  `source_kind=mixed` (`samplejgs` on sin3-p2-basic and sin3-p2, `/quitjgs` on
+  sin3-p2-basic, `godms` and `/quitdms` on dubeolsik). The public held-out
+  sentence file (`sentences-holdout.jsonl`, sha256 `bce1427e...`) contains 9180
+  sentences and **0** mixed-script tokens / 0 particle-suffix opportunities, so
+  its engine coverage denominator is 0 (reported as observed; fixed cases carry
+  the positive coverage evidence). The §1.5 300-page dump population probe
+  remains the external `tools/modes-mixed-tokens.py` reference; no raw dump or
+  personal text was committed.
