@@ -319,6 +319,74 @@ scroll_to_node() {  # scroll_to_node <text> -- scroll a dialog list until the no
   done
   return 1
 }
+# Rotation through Settings is asynchronous on the API 35 AVD: fixed sleeps
+# left the display at 1080x1920 in nightly runs (issue #479). Poll the window
+# manager's own `cur=WxH` with a bounded timeout, fall back to its rotation
+# lock if Settings alone did not apply, and report the ACTUAL settings and
+# dimensions on failure (issue #479).
+display_dims() {
+  "$ADB" shell dumpsys window displays 2>/dev/null \
+    | sed -n 's/.*cur=\([0-9]*x[0-9]*\).*/\1/p' | head -1 | tr -d '\r'
+}
+
+display_is_landscape() {  # display_is_landscape <WxH>
+  local w="${1%x*}" h="${1#*x}"
+  case "$w:$h" in
+    ''|*[!0-9:]*|*:|:*) return 1 ;;
+  esac
+  [ "$w" -gt "$h" ]
+}
+
+rotation_state() {  # actual current values, for the failure diagnostic
+  local ur ar dims
+  ur="$("$ADB" shell settings get system user_rotation 2>/dev/null | tr -d '\r')"
+  ar="$("$ADB" shell settings get system accelerometer_rotation 2>/dev/null | tr -d '\r')"
+  dims="$(display_dims)"
+  echo "current settings: user_rotation=${ur:-<unreadable>} accelerometer_rotation=${ar:-<unreadable>}" >&2
+  echo "current dumpsys window displays: ${dims:-<unreadable>}" >&2
+  "$ADB" shell dumpsys window displays 2>/dev/null \
+    | grep -m1 -E 'cur=[0-9]+x[0-9]+' >&2 || true
+}
+
+restore_setting() {  # restore_setting <key> <original-value>
+  case "$2" in
+    '') ;;
+    null) "$ADB" shell settings delete system "$1" >/dev/null 2>&1 || true ;;
+    *) "$ADB" shell settings put system "$1" "$2" >/dev/null 2>&1 || true ;;
+  esac
+}
+
+restore_rotation() {
+  restore_setting user_rotation "$ROT_SET"
+  restore_setting accelerometer_rotation "$ROT_LOCK"
+}
+
+fail_rotation() {  # print actual state, restore settings, then fail
+  rotation_state
+  restore_rotation
+  fail "$@"
+}
+
+wait_for_landscape() {  # bounded wait; retry WM rotation lock if Settings alone did not apply
+  local timeout="${1:-15}" start now dims next_wm=3
+  start=$SECONDS
+  while :; do
+    dims="$(display_dims)"
+    if display_is_landscape "$dims"; then
+      return 0
+    fi
+    now=$SECONDS
+    if [ $((now - start)) -ge "$timeout" ]; then
+      return 1
+    fi
+    if [ $((now - start)) -ge "$next_wm" ]; then
+      "$ADB" shell cmd window user-rotation lock 1 >/dev/null 2>&1 || true
+      next_wm=$((now - start + 3))
+    fi
+    sleep 0.5
+  done
+}
+
 mode_is() {  # mode_is 한|영 -> 0 when the input view shows that mode selected
   # Retries until the IME window is in the dump: after a surface restore the
   # window can lag the editor, and a single-shot check read that absence as a
@@ -1259,28 +1327,29 @@ printf '%s\n' "$PORT_GEOM"
 PORT_ROW="$(printf '%s' "$PORT_GEOM" | sed -n 's/.*row height \([0-9]*\)px.*/\1/p' | head -1)"
 [ -n "$PORT_ROW" ] || fail "cannot read the portrait row height"
 
-ROTATION_SETTING=$("$ADB" shell settings get system user_rotation | tr -d '\r')
+ROT_SET=$("$ADB" shell settings get system user_rotation | tr -d '\r')
 # The rotation LOCK is a second setting and is restored too: leaving it at 0
 # would pin every later run's orientation to portrait, which is device state this
 # tier has no business keeping.
-ROTATION_LOCK=$("$ADB" shell settings get system accelerometer_rotation | tr -d '\r')
+ROT_LOCK=$("$ADB" shell settings get system accelerometer_rotation | tr -d '\r')
 "$ADB" shell settings put system accelerometer_rotation 0
 "$ADB" shell settings put system user_rotation 1
-sleep 3
-restore_surface || fail "cannot refocus the editor in landscape"
-dump_ui /sdcard/kpland.xml >/dev/null || fail "no landscape dump; the rotation did not take"
+wait_for_landscape 15 \
+  || fail_rotation "the display did not rotate to landscape within 15 s (portrait ${PORT_DISPLAY}px)"
+restore_surface || fail_rotation "cannot refocus the editor in landscape"
+dump_ui /sdcard/kpland.xml >/dev/null || fail_rotation "no landscape dump; the rotation did not take"
 "$ADB" exec-out cat /sdcard/kpland.xml > "$OVERLAP_TMP"
 LAND_DISPLAY=$("$ADB" shell dumpsys window displays | sed -n 's/.*cur=[0-9]*x\([0-9]*\).*/\1/p' | head -1 | tr -d '\r')
 LAND_DISPLAY_WIDTH=$("$ADB" shell dumpsys window displays | sed -n 's/.*cur=\([0-9]*\)x[0-9]*.*/\1/p' | head -1 | tr -d '\r')
-[ -n "$LAND_DISPLAY" ] || fail "cannot read the display height in landscape"
+[ -n "$LAND_DISPLAY" ] || fail_rotation "cannot read the display height in landscape"
 [ "$LAND_DISPLAY" -lt "$PORT_DISPLAY" ] \
-  || fail "the display did not rotate (portrait ${PORT_DISPLAY}px, landscape ${LAND_DISPLAY}px)"
+  || fail_rotation "the display did not rotate (portrait ${PORT_DISPLAY}px, landscape ${LAND_DISPLAY}px)"
 python3 "$ROOT/tools/keypad-geometry-check.py" "$OVERLAP_TMP" \
   --display-height "$LAND_DISPLAY" --max-fraction 0.5 \
   --max-row-height "$(( ${PORT_ROW:-0} - 1 ))" --label landscape \
-  || fail "the landscape grid takes more than half the display, or its rows did not shrink (KP22)"
+  || fail_rotation "the landscape grid takes more than half the display, or its rows did not shrink (KP22)"
 python3 "$ROOT/tools/keycap-accessibility-check.py" "$OVERLAP_TMP" \
-  || fail "the landscape keycaps lost their accessible names (KP20)"
+  || fail_rotation "the landscape keycaps lost their accessible names (KP20)"
 # The grid still types at the reduced row height: two taps, one word.
 tap_key 'key:d'
 tap_key 'key:k'
@@ -1290,14 +1359,8 @@ echo "landscape touch round reads: '${LAND_TEXT}'"
 [ "$LAND_TEXT" = "아" ] || fail "the landscape grid did not type (KP22): got '${LAND_TEXT}'"
 
 # Back to portrait, and put the rotation settings back as they were found.
-"$ADB" shell settings put system user_rotation 0
+restore_rotation
 sleep 2
-if [ -n "$ROTATION_SETTING" ] && [ "$ROTATION_SETTING" != "null" ]; then
-  "$ADB" shell settings put system user_rotation "$ROTATION_SETTING"
-fi
-if [ -n "$ROTATION_LOCK" ] && [ "$ROTATION_LOCK" != "null" ]; then
-  "$ADB" shell settings put system accelerometer_rotation "$ROTATION_LOCK"
-fi
 restore_surface || fail "cannot restore the surface after the landscape round"
 echo "landscape rows shrink so the grid stays within half the display, and it still types (KP22)"
 rm -f "$OVERLAP_TMP"
@@ -1320,16 +1383,17 @@ rm -f "$OVERLAP_TMP"
 # arm with `wm size` and restored afterwards, including a pre-existing override.
 
 SIZE_OVERRIDE="$("$ADB" shell wm size | sed -n 's/^Override size: //p' | tr -d '\r')"
-ROT_LOCK="$("$ADB" shell settings get system accelerometer_rotation | tr -d '\r')"
-ROT_USER="$("$ADB" shell settings get system user_rotation | tr -d '\r')"
+ROT_SET=$("$ADB" shell settings get system user_rotation | tr -d '\r')
+ROT_LOCK=$("$ADB" shell settings get system accelerometer_rotation | tr -d '\r')
 "$ADB" shell settings put system accelerometer_rotation 0
 "$ADB" shell settings put system user_rotation 0
 # 2560x1600 px at 420 dpi is 975x610 dp: short side 610 >= 600, so it is a
 # tablet by the platform's own definition.
 "$ADB" shell wm size 2560x1600
-sleep 3
-restore_surface || fail "cannot restore the surface for the split round"
-dump_ui /sdcard/kpsplit.xml >/dev/null || fail "no dump for the split round"
+wait_for_landscape 15 \
+  || fail_rotation "the split arm did not reach its 2560x1600 landscape display within 15 s"
+restore_surface || fail_rotation "cannot restore the surface for the split round"
+dump_ui /sdcard/kpsplit.xml >/dev/null || fail_rotation "no dump for the split round"
 "$ADB" exec-out cat /sdcard/kpsplit.xml > "$OVERLAP_TMP"
 # The palm margin is part of the check: the maintainer reported edge keys being
 # pressed by the palm ("the ui has too little gap on the edge"), so the outermost
@@ -1385,24 +1449,19 @@ else
 fi
 sleep 3
 "$ADB" shell settings put system user_rotation 1
-sleep 3
-restore_surface || fail "cannot refocus the editor for the unsplit arm"
-dump_ui /sdcard/kpsingle.xml >/dev/null || fail "no dump for the unsplit arm"
+wait_for_landscape 15 \
+  || fail_rotation "the unsplit arm did not reach phone landscape within 15 s"
+restore_surface || fail_rotation "cannot refocus the editor for the unsplit arm"
+dump_ui /sdcard/kpsingle.xml >/dev/null || fail_rotation "no dump for the unsplit arm"
 "$ADB" exec-out cat /sdcard/kpsingle.xml > "$OVERLAP_TMP"
 python3 "$ROOT/tools/keypad-split-check.py" "$OVERLAP_TMP" --expect single --min-gap-px 100 \
     --display-width-px "$LAND_DISPLAY_WIDTH" --min-edge-inset-px 15 \
-  || fail "a phone's landscape split into halves it has no room for, or lost its palm margin (KP23/KP24)"
+  || fail_rotation "a phone's landscape split into halves it has no room for, or lost its palm margin (KP23/KP24)"
 echo "the split appears on a tablet-class landscape display and not on this phone's (KP23)"
 rm -f "$OVERLAP_TMP"
 # Back to portrait, and the rotation settings as they were found.
-"$ADB" shell settings put system user_rotation 0
+restore_rotation
 sleep 2
-if [ -n "$ROT_USER" ] && [ "$ROT_USER" != "null" ]; then
-  "$ADB" shell settings put system user_rotation "$ROT_USER"
-fi
-if [ -n "$ROT_LOCK" ] && [ "$ROT_LOCK" != "null" ]; then
-  "$ADB" shell settings put system accelerometer_rotation "$ROT_LOCK"
-fi
 restore_surface || fail "cannot restore the surface after the split round"
 
 # --- KP14: the long swipe-left delete, per unit -----------------------------
@@ -1951,74 +2010,6 @@ CAND_AFTER="$(field_text)"
 # second chip for the rotation round: focus resets the editor, type r,k again
 restore_surface || fail "#463: cannot restore for the rotation candidate round"
 dump_candidate_chip || fail "#463: no candidate chip before rotation"
-
-# Rotation through Settings is asynchronous on the API 35 AVD: the fixed 3 s
-# sleep left the display at 1080x1920 in the nightly run (issue #479). Poll
-# the window manager's own `cur=WxH` with a bounded total timeout, fall back
-# to the window-manager rotation lock if the Settings write has not moved the
-# display, and report the ACTUAL settings/dimensions on failure.
-display_dims() {
-  "$ADB" shell dumpsys window displays 2>/dev/null \
-    | sed -n 's/.*cur=\([0-9]*x[0-9]*\).*/\1/p' | head -1 | tr -d '\r'
-}
-
-display_is_landscape() {  # display_is_landscape <WxH>
-  local w="${1%x*}" h="${1#*x}"
-  case "$w:$h" in
-    ''|*[!0-9:]*|*:|:*) return 1 ;;
-  esac
-  [ "$w" -gt "$h" ]
-}
-
-rotation_state() {  # actual current values, for the failure diagnostic
-  local ur ar dims
-  ur="$("$ADB" shell settings get system user_rotation 2>/dev/null | tr -d '\r')"
-  ar="$("$ADB" shell settings get system accelerometer_rotation 2>/dev/null | tr -d '\r')"
-  dims="$(display_dims)"
-  echo "current settings: user_rotation=${ur:-<unreadable>} accelerometer_rotation=${ar:-<unreadable>}" >&2
-  echo "current dumpsys window displays: ${dims:-<unreadable>}" >&2
-  "$ADB" shell dumpsys window displays 2>/dev/null \
-    | grep -m1 -E 'cur=[0-9]+x[0-9]+' >&2 || true
-}
-
-restore_setting() {  # restore_setting <key> <original-value>
-  case "$2" in
-    '') ;;
-    null) "$ADB" shell settings delete system "$1" >/dev/null 2>&1 || true ;;
-    *) "$ADB" shell settings put system "$1" "$2" >/dev/null 2>&1 || true ;;
-  esac
-}
-
-restore_rotation() {
-  restore_setting user_rotation "$ROT_SET"
-  restore_setting accelerometer_rotation "$ROT_LOCK"
-}
-
-fail_rotation() {  # print actual state, restore settings, then fail
-  rotation_state
-  restore_rotation
-  fail "$@"
-}
-
-wait_for_landscape() {  # bounded wait; retry WM rotation lock if Settings alone did not apply
-  local timeout="${1:-15}" start now dims next_wm=3
-  start=$SECONDS
-  while :; do
-    dims="$(display_dims)"
-    if display_is_landscape "$dims"; then
-      return 0
-    fi
-    now=$SECONDS
-    if [ $((now - start)) -ge "$timeout" ]; then
-      return 1
-    fi
-    if [ $((now - start)) -ge "$next_wm" ]; then
-      "$ADB" shell cmd window user-rotation lock 1 >/dev/null 2>&1 || true
-      next_wm=$((now - start + 3))
-    fi
-    sleep 0.5
-  done
-}
 
 ROT_SET=$("$ADB" shell settings get system user_rotation | tr -d '\r')
 ROT_LOCK=$("$ADB" shell settings get system accelerometer_rotation | tr -d '\r')
