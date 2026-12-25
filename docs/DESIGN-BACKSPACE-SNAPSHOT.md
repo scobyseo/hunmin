@@ -1,30 +1,30 @@
 # DESIGN-BACKSPACE-SNAPSHOT — per-key state snapshot pop for FE18 BackSpace (issue #509)
 
-Status: **design for issue #509, 2026-12-26.** This is the design home for the
-shared-layer mechanism; the requirement text lives in
-`docs/SPEC-FRONTEND.md` §FE18 (2026-12-26 amendment), with the linked pointer in
-`docs/SPEC-FRONTEND.md` §FE24 and the judgement rule in `docs/SPEC-MODES.md`
-§ReqMode8. No runtime code, tests, data, ABI symbol lists or goldens are changed
-in this design phase.
+Status: **design for issue #509, revised 2026-12-26 after design validation.** This
+is the mechanism home for the shared-layer snapshot stack. Normative behavior is
+in `docs/SPEC-FRONTEND.md` §FE18 (2026-12-26 amendment), linked from
+`docs/SPEC-FRONTEND.md` §FE24 and `docs/SPEC-MODES.md` §ReqMode8; this document
+records the mechanism, bounds, interaction rules, tests and open decisions, not
+a second home for requirement prose. No runtime code, tests, data, ABI symbol
+lists or goldens are changed in this design phase.
 
-Superseded historical design statements: the Backspace abstention clauses in
-`docs/DESIGN-CANDIDATE-MODEL.md` §2.4 and §11.1 (`keys_unreliable` / candidate
-`keys_bad` after a partial delete), the lazy `pending_restore` mechanism in
-`docs/DESIGN-FRONTEND.md` §5.2 (issue #458), and the `hm_cand_on_backspace`
-key-log sentence in `docs/DESIGN-AUTOSWITCH-CANDIDATES.md` §11 describe the
-pre-#509 behaviour. This document is the mechanism home for the replacement;
-the earlier documents remain as the record of what they measured.
+Superseded design statements are marked at their clauses in
+`docs/DESIGN-CANDIDATE-MODEL.md` §2.4/§7.2/§11.1, `docs/DESIGN-FRONTEND.md`
+§5.2, `docs/DESIGN-AUTOSWITCH-CANDIDATES.md` §11,
+`docs/DESIGN-LINUX-CANDIDATE.md` §2.2/§4.2 and
+`docs/DESIGN-TSF-CANDIDATE.md` §3.3/§5.3/§7.2. Their text and measurements stay
+as history; current mechanism is this document. Confirmation that those older
+documents remain historical rather than being rewritten is a coordinator item
+listed in §8.
 
 ## 1. Scope, oracle and preserved limits
 
-The mechanism is in the shared composing layer (`hunmin_buffered_preedit` and
-its candidate layer), the same object TSF, fcitx5, IBus and Android (physical
-and on-screen) already call. No frontend owns an undo stack, a deleted-key flag,
-a candidate-state copy or a second BackSpace rule (`FE2`, `FE11`, `FE3`). The
-candidate layer is part of the same snapshot entry, not refreshed by a separate
-frontend rule.
+The mechanism lives in the shared composing layer (`hunmin_buffered_preedit`
+and its candidate layer), the object TSF, fcitx5, IBus and Android (physical
+and on-screen) already call. No adapter owns an undo stack, a deleted-key flag,
+a candidate-state copy or a second BackSpace rule (`FE2`, `FE11`, `FE3`).
 
-The observable oracle for a restorable input key `K` is:
+For a restorable input key `K` the mechanism provides this oracle:
 
 ```
 state(prefix P, key K, BackSpace) == state(prefix P)
@@ -32,444 +32,561 @@ state(prefix P, key K, BackSpace) == state(prefix P)
 
 for display/preedit, held word, typed word and typed key count, candidate list
 (recomputed under the same data and options), pending judgement and per-key
-judged display. A following key `Q` behaves as if the sequence were `P Q`. The
-BackSpace itself delivers no commit (FE18), reaches no client when consumed and
-is not recorded as a word key.
+judged display, followed by `Q` behaving as `P Q`. The BackSpace key returns no
+commit and is not recorded as a word key.
 
-The limits are explicit and are not removed by this design:
+The limits are fixed by the requirement and `FE5`/`FE18`, and are recorded here
+as mechanism constraints:
 
-- **Text already delivered to the client is outside the layer.** Syllable-unit
-  delivery (`HUNMIN_COMMIT_PER_SYLLABLE`), TSF interim `take_word()`, a
-  `word_cap` half flush, a word-boundary commit, a chosen candidate and external
-  text move text or state out of the layer's replacement span (`FE5`, `FE18`).
-  Those events are delivery checkpoints: the snapshot stack is cleared and
-  rebound to the post-delivery state, so a BackSpace cannot rewrite delivered
-  text. Delivered text remains the client's or the existing decline/pass path's
-  responsibility.
-- **The fail-closed rule remains for unrecoverable history.** When no snapshot
-  can be used (the retained history was evicted by the snapshot bound, or a
-  snapshot could not be stored because of allocation failure), a BackSpace that
-  edits layer-held text falls back to the existing deletion path and marks the
-  word unreliable for the remainder of that word, so candidates and judgement do
-  not act on a state whose key history cannot be reconstructed. This is not a
-  deleted-key abstention for a key that was successfully popped: a successful
-  pop restores the pre-key state without `keys_unreliable` or candidate
-  `keys_bad`.
-- **The delivery-policy difference remains (`FE5`).** In word mode the earlier
-  syllable is still in the layer's word and is restorable; in syllable mode it
-  was already delivered and is not. BackSpace over delivered text keeps the
-  existing client-edit path.
-- **No new requirement id, ABI symbol or user-facing option is needed.** The
-  snapshots are internal to the opaque layer object; new behavior uses the
-  existing append-only API. Snapshot bounds are internal engineering limits, not
-  settings exposed to the person.
-
-BackSpace still edits the composing word and never commits it (FE18). If no
-layer-held text exists (or all held history is unrecoverable and the word is
-empty), the key declines and the existing frontend/client behavior applies.
+- **Delivery checkpoints are one-way.** Text moved to the client by a delivery
+  (syllable-unit commit, TSF interim `take_word`, `word_cap` half flush,
+  boundary/commit, candidate choose, external text), or state moved out by a
+  reset/layout/mode change, is outside the layer's replacement span. A
+  delivery checkpoint clears the snapshot stack and rebinds the base to the
+  live post-delivery state; no snapshot can remove or rewrite delivered text.
+  A key that delivers text **and** leaves new in-flight/held state preserves
+  that live post-key state exactly; it is not cleared merely because the key
+  delivered something. An empty `take_word()` (nothing moved) is not a
+  checkpoint.
+- **Unrecoverable history is fail-closed for the affected word.** When the
+  stack is empty but layer-held text remains at a checkpointed/evicted/
+  allocation-failed history, a BackSpace falls back to the existing deletion
+  path and marks candidate `keys_bad` and layer `keys_unreliable` for the rest
+  of that word. A successful snapshot pop never sets either flag.
+- **Whole-word delete-all is the only cleanup gate.** The existing whole-layer
+  empty-word cleanup runs only when the whole composing word is empty,
+  including candidate delivered `prefix` (`word_layer_is_empty` with
+  `hm_cand_prefix_empty`). A non-empty delivered prefix is never cleared by a
+  BackSpace; it stays a fixed prefix for candidates, key count and FE25
+  observation.
+- **Peek and process agree.** `hunmin_buffered_preedit_peek_key` predicts the
+  same consumption answer as `process_key` for both a successful pop and the
+  fallback path. TSF's test phase uses this agreement for `VK_BACK` instead of
+  testing display emptiness.
+- **No new ABI symbol or user option.** Snapshots are internal to the opaque
+  layer; the existing append-only API is used. Snapshot caps are internal
+  engineering limits.
 
 ## 2. Snapshot stack: state, copy and ownership
 
-The layer holds a stack of fixed-size snapshot records, one record for each
-restorable input key since the last fresh-word/delivery checkpoint. Before a
-non-BackSpace key that may mutate composing state, the layer saves the current
-state into a new top record; after the key returns, the record is kept only if
-the key left a restorable composing state and did not take a delivery/boundary
-checkpoint. A BackSpace never pushes a record; it pops the top record.
+The layer owns a stack `snap[0..depth)` ordered oldest to newest. Before a
+non-BackSpace consumed composition key is processed, the layer saves a record
+of the current state. A BackSpace pops the newest record whenever `depth > 0`,
+**independent of whether any visible preedit/word text is currently held** (a
+zero-output or tier key still has a record and is still poppable). BackSpace
+never pushes a record.
 
 ### 2.1 What one snapshot contains
 
-The record stores the **persistent key-composition state**, not derived output
-buffers or duplicate copies of append-only strings:
+The record stores persistent **key-composition state**; derived buffers and
+append-only byte contents are not duplicated:
 
-| group | fields saved before the key | why |
+| group | fields saved before the key | restore rule |
 |---|---|---|
-| engine composition | `ic->b` (`hm_buf_t`: `cho`, `jung`, `jong`, `jvar`, `stack[12]`, `index`) and `ic->T` | restores the exact jamo stack, variant flag and single-shot symbol tier; the rendered preedit is rebuilt from `b` on restore |
-| held word | `wordlen` and `nstates` (the append-only `word` buffer and its syllable-state array are truncated to these lengths; their content before those lengths is not rewritten by a consumed key) | restores the finished syllables and the state records used by the old `#458` restoration |
-| raw/judgement key log | `keylen`, `keys_unreliable` | restores the keys used by MODES readings and the key-count guard; keys before `keylen` are append-only |
-| judgement/display | `judged`, `judge_run`, `judge_verdict`, `judge_shown` | restores pending judgement and the per-key display/hold counters exactly; displayed reading text is derived from the restored state |
-| candidate word/key state | `cand->nwkeys`, `cand->keys_bad`, `cand->prefix_len`, `cand->prefix_valid` | restores the whole-word canonical key log, failure flag and delivered-prefix span; `wkeys` and `prefix` bytes before those lengths/at that span are unchanged within a stack generation |
-| history marker | a flag for whether older entries exist / were evicted | lets the bottom of the retained stack distinguish a clean fresh-word base from a truncated history |
+| engine composition | `ic->b` (`hm_buf_t`: `cho`, `jung`, `jong`, `jvar`, `stack[12]`, `index`) and `ic->T` | copy back; rebuild the rendered preedit from `b` without replaying keys |
+| held word | `wordlen`, `nstates`, and the existing syllable-state record values through those counts | truncate the append-only `word` and `states` arrays to the saved lengths; state records before the cut are unchanged within a generation |
+| raw/judgement key log | `keylen`, `keys_unreliable` | truncate append-only raw `keys` pairs to `keylen`; restore the flag |
+| judgement/display | `judged`, `judge_run`, `judge_verdict`, `judge_shown`, `judge_epoch` | copy counters only if the snapshot's display epoch equals the current epoch; on an epoch mismatch restore word/key/engine/candidate state but apply the current option's display reset (see §4.4) |
+| candidate word/key state | `cand->nwkeys`, `cand->keys_bad`, `cand->prefix_len`, `cand->prefix_valid` | truncate append-only `wkeys` to `nwkeys`; restore keys_bad/prefix lengths; `prefix` bytes inside the span are immutable while the record lives |
+| stack base marker | `history_lost` (see §2.2) and the entry's index/generation identity | distinguishes a clean fresh-word baseline from a checkpointed/evicted baseline with layer-held state |
 
-Explicitly **not** in a snapshot, because they are not per-key composition
-state or because they are derivable/rebuilt:
+Not stored, deliberately:
 
-- **Options and context identity:** layout ids, `commit_policy`, `autoswitch`,
-  capability/secure flags, caps, candidate display/selection options, `judge_timing`
-  and `judge_hold`. These are changed by their own setters or by a layout/mode
-  change; a layout/mode change is a boundary and clears the stack. A BackSpace
-  restores the word under the current options, not an old option value.
-- **Derived output/readings:** `preedit_out`, `commit_out`, `typed_buf`,
-  `judged_out`, candidate `entries`, `list_gen`, `gen`, margins and confidence.
-  Readings are rebuilt by the existing reading/display path from restored word
-  and keys; candidate entries are invalidated and recomputed by the existing
-  refresh path. `latin_out` and `hangul_out` are not changed by a consumed key
-  within a stack generation (they change at a boundary/reading checkpoint, which
-  clears the stack), so their lifetime is already the checkpoint's.
-- **Persistent/model effects:** candidate provider/calibration state, the FE25
-  suggestion record ring/model, and the two-word context ring. The context ring
-  changes only at boundary/choose/flush checkpoints, which clear the stack;
-  FE25 state is append-only history outside this feature and is never rewound
-  by BackSpace.
+- **Options/context identity:** layout ids, `commit_policy`, `autoswitch`,
+  capability/secure flags, `word_cap`, `judge_timing`/`judge_hold`, candidate
+  display/selection options and `candidate_suspend`. They are current state or
+  their own gate; layout/mode toggle clears the stack, while option changes use
+  the rules in §4.4. A BackSpace restores word/keys under current options.
+- **Derived outputs/readings:** `preedit_out`, `commit_out`, `typed_buf`,
+  `judged_out`, `latin_out`, `hangul_out`, candidate `entries`, `list_gen`,
+  `gen`, margins, confidence and selection target. Readings are rebuilt from
+  the restored word/keys; `latin_out`/`hangul_out` only change at a
+  boundary/checkpoint which clears or rebinds the stack; candidates are
+  invalidated and recomputed by refresh.
+- **Context ring and provider/model state:** candidate context words, FE25
+  suggestion record ring/model and provider calibration are outside the
+  per-key composition state. Context words change only at boundary/choose/
+  flush checkpoints (which clear/rebind the stack) or through the explicit
+  `candidate_context_clear` call classified in §4.4; FE25/model state is never
+  rewound by BackSpace.
+- **`candidate_suspend`/`suspended` gate:** a candidate-session gate, not a
+  word key state; see §4.4.
 
-### 2.2 Copy and ownership rule
+### 2.2 Copy, ownership and history-marker invariants
 
 `word`, `wkeys`, raw `keys`, `states` and candidate `prefix` are append-only
-within one stack generation: a consumed key appends or, at a delivery/boundary
-checkpoint, the stack is cleared/rebound. Therefore a snapshot stores lengths
-(or prefix spans) rather than duplicating those buffers; restoring truncates to
-the pre-key length and leaves later bytes ignored until overwritten by the next
-append. Any operation that moves, shifts, truncates or rewrites those buffers
-(`word_flush_half`, `take_word`, a word-boundary flush, symbol split, candidate
-choose, reset, layout/mode toggle, external text, or a fallback deletion without
-a snapshot) **must clear or rebind the stack before it can be popped**. This
-invariant is the ownership rule: no snapshot points into a buffer whose bytes
-can change, and no buffer is freed while a snapshot still needs it.
+within one stack generation. A consumed key appends to them, or a delivery/
+boundary checkpoint clears/rebinds the stack. Restoring truncates to saved
+lengths; bytes beyond the cut are ignored until overwritten by the next append.
+Every operation that moves, shifts, truncates or rewrites those buffers must
+clear/rebind the stack before it can be popped: `word_flush_half`, `take_word`,
+word-boundary/commit flush, symbol split, candidate choose, reset, layout/mode
+toggle, external text, delivery checkpoint, and fallback deletion without a
+snapshot. That is the ownership rule: snapshots never point into a mutable
+buffer, and the stack array is owned by the layer and freed with it.
 
-The stack array is owned by the layer and freed with the layer; clearing marks
-the depth zero and releases no borrowed pointer. `ic->b` and the small fixed
-fields are copied by value. The record is approximately `sizeof(hm_buf_t)` plus
-length/counter fields (design estimate about 120–140 bytes per entry on a
-64-bit target; the implementation records the exact `sizeof` and static-asserts
-the cap arithmetic).
+Invariants for the cap/history marker (checked by tests and assertions):
 
-### 2.3 What is pushed, and when
+- `depth <= effective_max_entries`; `snap` is newly grown lazily and entries
+  beyond `depth` are ignored.
+- `history_lost == false` means the bottom of the stack is the true
+  fresh-word/state baseline: every layer-held key since the last clean empty
+  state is represented by one entry. `history_lost == true` means the bottom
+  has layer-held state that no record can restore (delivery checkpoint left
+  layer-held state, eviction of oldest records, allocation failure, or an
+  explicit state reset that kept text).
+- A successful pop decrements `depth`; when `depth` reaches `0` with
+  `history_lost == false` and no layer-held word/preedit remains, the layer is
+  at the clean empty baseline and applies the delete-all cleanup only if the
+  candidate delivered prefix is also empty. If layer-held text remains after a
+  pop to `depth == 0`, the next BackSpace uses the unrecoverable fallback,
+  never a claimed exact restore.
+- Clearing/rebinding (`history_clear` then optional `history_lost` set for a
+  delivery that leaves layer-held text) is O(1) on the marker and resets
+  `depth = 0`; it does not free or mutate live text buffers. Actual array
+  storage is reused up to the cap and released with the layer.
 
-- Push before a feed key that is consumed as composition input while the layer
-  can hold/continue a composing word, including a key that changes an in-flight
-  syllable, a tier key, a composing key or a symbol key whose result remains a
-  restorable word. The record is discarded if the key ends a word, takes a
-  boundary/delivery checkpoint, chooses a candidate, resets, changes mode/layout,
-  or otherwise makes the state non-restorable.
-- Do not push for BackSpace. Do not push for a declined key (it is a boundary).
-- `hunmin_buffered_preedit_reset`, `external_text`, candidate choose, language
-  toggle/layout change, `word_cap` flush, TSF `take_word`/interim delivery,
-  syllable-unit delivery, boundary commit and delete-all clear/rebind the stack.
-- A push allocation failure clears/disables the stack for the current word
-  without altering the text the person is typing and without setting an
+### 2.3 What is pushed, kept or discarded
+
+- Push before every feed key that is consumed as composition input and can
+  alter layer state, including composition keys, tier keys with no visible
+  output, symbol keys whose result remains a restorable word, and keys that
+  change only `ic->T`/a jamo state. The current state is copied before the key.
+- Update/keep the record only if the key did not take a delivery or boundary
+  checkpoint. If the key clears the word (boundary, choose, reset, layout/mode
+  toggle, external text) or delivers text (non-empty delivery checkpoint), the
+  pre-key record is discarded and the post-key state is handled by §4.3.
+- Do not push for BackSpace or for a declined key (declined is a boundary).
+- A push allocation failure clears the stack and sets `history_lost` for any
+  layer-held text, without altering the typed text and without setting an
   abstention flag; only a later BackSpace that cannot pop marks the word
-  unreliable through the fallback rule.
+  unreliable.
 
 ## 3. Bounds, memory and time
 
-The stack is bounded independently of `word_cap` (which may be 0/unbounded) and
-of candidate caps:
+Bounds are internal and independent of `word_cap` (which may be 0) and candidate
+caps:
 
-- **Entry cap:** `SNAPSHOT_MAX_ENTRIES = 512` records per layer (provisional
-  design value; covers a 256-byte default word with realistic multi-key
-  syllables and bounds zero-output key runs such as repeated tier keys).
-- **Byte cap:** `SNAPSHOT_MAX_BYTES = 96 KiB` per layer including any array
-  header/auxiliary fixed storage (provisional; the entry cap is checked first
-  and the byte cap is the hard ceiling if a future record grows).
-- Entries are allocated lazily in a geometrically grown owned array; an idle or
-  short-word layer holds only the records it has used (a typical 6-key word is
-  under 1 KiB). The array is reused within the layer and cleared at reset/free;
-  the worst case is bounded by the smaller of the two caps.
-- **Eviction:** when a cap is reached, the oldest records are evicted and the
-  bottom retained record is marked history-truncated. The most recent keys keep
-  exact pop; a BackSpace beyond the retained history uses the fail-closed
-  fallback in §4 and does not pretend to restore an evicted state.
-- **Zero-output keys** (tier keys that consume without adding text) are limited
-  by the entry cap, not by `word_cap`; the byte cap bounds their fixed records.
+- **Entry cap:** `SNAPSHOT_MAX_ENTRIES = 512` records per layer (provisional).
+- **Byte cap:** `SNAPSHOT_MAX_BYTES = 96 KiB` per layer including the array
+  allocation/header and any auxiliary fixed storage (provisional).
+- **Effective limit:** `effective_max_entries = min(SNAPSHOT_MAX_ENTRIES,
+  floor(SNAPSHOT_MAX_BYTES / sizeof(snapshot_record)))`, with any array header
+  subtracted from the byte budget before the division. The implementation
+  records the exact `sizeof(snapshot_record)`, the derived effective limit and
+  a static assertion that a non-zero limit exists. A future field that pushes
+  `sizeof` past the byte cap lowers the effective entry count instead of
+  exceeding the memory cap. The current design estimate is roughly 120–150
+  bytes per record (including the display epoch), so the 96 KiB cap leaves the
+  512-entry cap as the binding entry limit; the measured value is recorded
+  before locking constants.
+- Entries grow lazily (geometric owned array); an idle or short word holds only
+  the used records (a typical 6-key word is under 1 KiB). Storage is reused
+  within a layer and freed with the layer/reset; worst case is bounded by the
+  effective limit or byte cap. A high-water memory measurement is required on
+  the named Android/desktop targets before locking these provisional caps.
+- **Eviction:** at the effective limit the oldest records are evicted, the
+  newest `effective_max_entries` remain poppable, and `history_lost` is set
+  for any layer-held state below the bottom retained record. A BackSpace past
+  the retained history uses the fail-closed fallback in §4.2; it never
+  pretends an evicted state was restored.
+- **Zero-output keys** (tier keys and similar) are bounded by the entry cap,
+  not by `word_cap`; their fixed records count against both caps.
 
-**Time:** pushing one snapshot is a fixed-size copy of the record (no heap
-allocation per key after growth, no key replay, no string copy after the append
-buffers); popping is a fixed-size restore plus candidate-list invalidation, and
-display/readings are rebuilt from the restored state. Candidate refresh after
-the BackSpace is the same existing refresh cost as typing the restored state
-(bounded by the existing candidate caps); no extra replay is added. Clearing
-walks the array once (`O(depth)`) only at word end/reset/checkpoint. The design
-target is that push/pop stays well below the per-key refresh budget; the
-implementation records the exact push/pop timing and memory high-water mark and
-runs `tools/ci-time-budget.sh build` before and after registering or expanding
-tests. No unmeasured latency claim is made here.
+**Time:** push is one fixed-size record copy after growth (no per-key heap
+allocation, no replay, no string copy); pop is one fixed-size restore plus
+candidate-list invalidation and render (`advance=false`, §4.1); candidate
+refresh after the BackSpace is the existing refresh cost bounded by existing
+candidate caps; display/readings are rebuilt from restored state. Clear/rebind
+is O(1); freeing storage is O(depth) only at reset/free. The implementation
+records push/pop timing and high-water memory, and runs
+`tools/ci-time-budget.sh build` before/after expanding or registering tests.
+No latency number is claimed before that measurement.
 
-**Interaction with existing bounds:** `word_cap` is a delivery bound, not a
-snapshot bound: a half flush clears/rebinds the stack, and the delivered half is
-outside FE18 restoration. Candidate `candidate_max_word_keys`/token caps already
-bound the restored candidate key log; snapshots do not raise them. Candidate
-`shown_max`/`show_exact`/guard options are read at refresh time, so a restored
-state is shown under current options. `word_cap = 0` still has the fixed
-snapshot caps.
+Existing bounds interactions: `word_cap` is a delivery bound (half flush
+checkpoint); candidate `max_word_keys`/token caps bound the restored candidate
+key log and are not raised; candidate shown/guard options are read at refresh
+time so restored candidates are shown under current options; `word_cap = 0`
+still has the fixed snapshot caps; `judge_hold`/`judge_timing` use the display
+epoch rule in §4.4.
 
-## 4. BackSpace pop and lifecycle interactions
+## 4. Lifecycle interactions
 
-### 4.1 A restorable BackSpace
+### 4.1 Restorable BackSpace pop and delete-all
 
-For `base == 0x08` (BackSpace) when the stack is non-empty and the layer holds
-the composing word:
+When `base == 0x08` and `depth > 0`:
 
-1. Pop the top record and restore the §2 fields into the layer and candidate
-   layer (engine `b`/`T`, word lengths, key-log length, judgement/display
-   counters, candidate key/prefix/keys_bad state). Rebuild the engine's preedit
-   rendering from the restored `b`; do not replay keys.
-2. Clear/invalidate the cached candidate entries and bump the candidate
-   generation so a stale `candidate_choose` fails and a new read/selection
-   target is computed after refresh. Do **not** set candidate `keys_bad` or
-   `keys_unreliable`.
-3. Deliver no commit (`out.commit = ""`), mark the key consumed, and return the
-   restored display/preedit. This BackSpace is an undo, not a new typing key:
-   the restored judgement/display counters are not advanced by it (so
-   `judge_run`/`judge_shown` and the shown reading equal the pre-key state).
-4. If the restored state has no whole composing word left (the restored
-   pre-key state was empty, i.e. the whole word delete-all), run the existing
-   whole-layer empty-word cleanup (word/raw-key/candidate word state clean,
-   `keys_unreliable=false`, `judge` display reset as for a fresh word, no
-   pending restore). A following fresh key starts a normal word with normal
-   candidates, judgement and FE25 observation.
+1. Pop the top record and restore §2.1 fields into layer/candidate state.
+   Rebuild engine preedit from restored `b`; do not replay keys.
+2. Invalidate cached candidate entries and bump generation so stale choose/
+   selection fails; do not set candidate `keys_bad` or `keys_unreliable`.
+3. Set `out.commit = ""`, mark consumed, and render the restored display using
+   **`advance = false`** (`build_preedit_adv(l, false)` / `judged_display(...,
+   false)`), so the BackSpace does not advance `judge_run`/`judge_shown` or the
+   verdict and the shown reading equals the pre-key state. A `judge_hold > 0`
+   regression test must show the same held display before/after the pop.
+   On a `judge_epoch` mismatch, apply §4.4's display reset instead of restoring
+   old counters.
+4. The pop is independent of visible preedit/word text: a zero-output/tier-key
+   record is popped normally, and if its restore returns to an empty whole
+   word the cleanup in step 5 runs.
+5. **Delete-all cleanup** runs only when the whole composing word is empty:
+   `word_layer_is_empty` must see its existing checks plus candidate
+   `prefix_len == 0` (`hm_cand_prefix_empty`) and no held word/preedit. Then
+   `clear_empty_word_state` clears word/raw keys/candidate word state/
+   `keys_unreliable`/pending state and display counters for a fresh word. If
+   the restored state still has a non-empty candidate delivered prefix, do
+   **not** run total cleanup: keep the prefix, candidate key log and raw key
+   state for the whole word; candidates refresh from whatever layer-held text
+   remains (usually 0 when in-flight empty) and BackSpace follows the existing
+   client/decline path when no layer-held text remains.
+6. `hunmin_buffered_preedit_peek_key` mirrors steps 1–5 read-only for any
+   BackSpace: non-empty stack predicts consumed; empty stack predicts the
+   fallback result below without mutating state.
 
-`hunmin_buffered_preedit_peek_key` mirrors this decision read-only: a BackSpace
-with a non-empty stack predicts consumed without mutating the stack, so TSF's
-test-phase predicate and every frontend's test/down agreement stay one decision.
+### 4.2 Repeated BackSpace, boundary, fallback and peek agreement
 
-### 4.2 Repeated BackSpace, delete-all and boundary
-
-- **Repeated BackSpace** pops successive records, walking back through the
-  per-key states (for example, the state after every key in the typed prefix,
-  not a syllable-granularity approximation). When the stack is emptied by
-  popping the last record, the layer is at the fresh-word baseline; a further
-  BackSpace reaches the existing decline/pass path because no layer-held key
-  remains.
-- **Delete-all** is the pop that restores the empty whole-word state (all
-  composing text emptied). It clears the candidate prefix/key log/keys_bad and
-  display state as above; a new word afterwards works normally. If the retained
-  history is truncated before the true word start, the bottom pop restores the
-  oldest retained state and the next BackSpace is the unrecoverable fallback;
-  it never claims a false exact pre-key state.
+- **Repeated BackSpace** pops successive records (per input key, including
+  zero-output/tier keys). At `depth == 0` with clean `history_lost == false`
+  and empty whole word, a further BackSpace reaches the existing decline/pass
+  path. If history was evicted or checkpointed leaving layer-held text, the
+  next BackSpace is the unrecoverable fallback.
 - **Boundary/declined key** (space, Enter, symbol split, unmapped key, chord,
-  `commit_word`, boundary commit) ends the word and clears the stack. A
-  BackSpace after a boundary belongs to the new empty word and passes through as
-  before; it never commits or restores across the boundary.
-- **Unrecoverable fallback:** when a BackSpace cannot pop (no stack entry due
-  to eviction/allocation failure while layer-held text exists), retain the old
-  deletion behavior (`backspace_deletes_word` / engine edit) and set the word's
-  fail-closed abstention so candidate refresh returns 0 and judgement/display
-  abstain for the rest of that word. The flag is cleared at the next
-  reset/boundary/delete-all as before; it is never set by a successful pop.
+  `commit_word`, boundary commit) ends the word and clears the stack; a
+  BackSpace afterwards never restores across the boundary.
+- **Unrecoverable fallback** (stack empty, `history_lost == true`, and
+  layer-held word/preedit exists): retain the existing engine/layer deletion
+  behavior (`backspace_deletes_word`/engine edit), set candidate `keys_bad` and
+  layer `keys_unreliable` for the remainder of the word, invalidate candidates
+  and abstain from judgement/display until the next boundary/reset/delete-all.
+  If no layer-held word/preedit exists (for example only a delivered prefix
+  remains), fallback is not taken; the key declines/passes to the client.
+- **Peek agreement:** `peek_key` must return `1` for a successful pop and for
+  the fallback when it would consume layer-held text, and `0` for the
+  empty-layer decline/pass (including only-delivered-prefix cases). It copies
+  the state for the fallback prediction just as the old engine peek did, and
+  never mutates the stack. TSF `OnTestKeyDown`/`OnKeyDown` for `VK_BACK` must
+  ask this shared peek/decision instead of `legacyMode_ && display empty`;
+  test-phase and down-phase must agree for both pop and fallback cases. Add
+  explicit peek/process agreement tests covering: clean pop, zero-output/tier
+  pop, evicted/allocation-failed fallback with layer-held text, boundary
+  fallback with no held text, and only-delivered-prefix decline.
 
-### 4.3 Delivery, syllable mode, TSF interim and word cap
+### 4.3 Delivery checkpoints (syllable unit, TSF interim, word cap)
 
-- **Word-boundary / commit delivery** clears the stack; the delivered word is
-  outside the layer's reach.
-- **Syllable-unit (`HUNMIN_COMMIT_PER_SYLLABLE`)** delivery is a checkpoint: the
-  delivered syllable is in the client and cannot be reopened. The stack only
-  covers keys whose output is still layer-held/in-flight; BackSpace over the
-  layer-held part pops within that span, while BackSpace over delivered text
-  follows the existing client/decline path and the FE5 word/syllable divergence
-  remains.
-- **TSF interim `take_word()`** moves finished syllables into the document and
-  appends them to the candidate `client_prefix`; it clears/rebinds the stack to
-  the post-delivery state (including the fixed delivered prefix and its key
-  count), so later BackSpace restores only keys after delivery and candidate
-  filtering still respects the delivered prefix. No snapshot can remove
-  document text.
-- **`word_cap` half flush** moves the first half to `client_prefix` and clears/
-  rebinds the stack for the same reason; the retained tail can be restored only
-  from its own post-delivery records.
-- **External text, focus/reset, mode/language toggle, layout change, candidate
-  choose, secure transition:** all take the boundary/checkpoint path (or reset)
-  and clear the stack before/after the existing transition. No restoration
-  crosses these events. Candidate choose also clears pending choose judgement
-  and context state exactly as it does today.
+A checkpoint is triggered **only when non-empty text is actually delivered**
+and it **rebinds** the base to the post-key state rather than clearing live
+state:
 
-### 4.4 Candidate gates, secure fields, Hanja and FE25
+- **Syllable-unit (`HUNMIN_COMMIT_PER_SYLLABLE`)**: a consumed key can commit a
+  syllable to `out.commit` and still leave the new in-flight syllable in the
+  engine (`hunmin_ic_preedit`) plus candidate `prefix` growth. The key's
+  pre-key snapshot is discarded (no record can un-deliver the syllable). After
+  the key completes, preserve the live post-key engine `b`/`T`, word/state
+  arrays, raw key log, candidate prefix (including the new text), candidate
+  key log and `keys_bad`; set `depth = 0` and `history_lost = true` if any
+  layer-held word/preedit/prefix remains. The delivered prefix is immutable;
+  later keys push new records from this baseline. A BackSpace on the new
+  in-flight syllable at `depth == 0` is the §4.2 fallback (it edits the
+  in-flight part and marks the word unreliable; it cannot un-deliver the
+  prefix). A second BackSpace after the in-flight part is gone declines/passes
+  to the client while the prefix remains.
+- **TSF interim `take_word()`**: if `take_word` moves a non-empty word, it
+  appends it to candidate `client_prefix`, clears the held word as existing,
+  and checkpoints/rebinds (`depth = 0`; `history_lost = true` if engine
+  preedit or other layer-held state remains; delivered prefix immutable).
+  The new in-flight engine syllable is preserved. An **empty `take_word()`**
+  delivers nothing and is not a checkpoint: it must not clear or rebind the
+  stack, the word/key state or candidate state.
+- **`word_cap` half flush**: only a flush that actually moves a non-empty half
+  checkpoints. Preserve the retained word tail, its adjusted syllable-state
+  records, the current key's in-flight engine state and candidate state; clear
+  the pre-key record and set `depth = 0`, `history_lost = true` for the
+  retained tail. If the key did not flush (under cap, OOM leaves word whole,
+  no half), it is a normal key with its snapshot retained. The delivered half
+  is outside FE18 restoration; the retained tail is still editable and later
+  keys build new records.
+- **Boundary/commit/choose/external/reset/layout-mode toggle**: clear the stack
+  and follow existing state clear/transition; no live state is preserved as
+  restorable from before that event.
+- Tests required: syllable-mode key that delivers syllable A and starts
+  in-flight B (BackSpace edits B via fallback/restore, never resurrects A;
+  delete-all does not clear A's prefix); TSF `take_word` delivering a finished
+  word while in-flight syllable remains; empty `take_word()` preserving a
+  prior stack and BackSpace pop; `word_cap` flush while retaining tail and
+  in-flight syllable; exact post-delivery baseline equality for preserved
+  in-flight state and candidate prefix/key count; no delivered text resurrected.
 
-- **Candidate data/component gates** are unchanged: missing/unreadable candidate
-  data still fails refresh closed; a missing suggestion-record build capability
-  writes no record; a screen/component without candidate data restores
-  composition and autoswitch judgement from the snapshot but shows no candidates.
-- **FE21 Hanja coexist/suspend:** the frontend still owns the Hanja session and
-  calls the existing suspend/resume hooks. Suspension invalidates/hides the
-  candidate list, not the layer's composition snapshot; while suspended the
-  layer does not show or choose FE24 candidates. A BackSpace routed to the
-  Hanja/editor decision keeps that existing precedence; if the frontend routes
-  BackSpace into the layer, the layer snapshots only its own composition state.
-- **Secure fields:** the existing bypass/reset policy is unchanged. A secure
-  field resets or bypasses the layer before composition, which clears the stack
-  and frees/clears its records; no snapshot survives a reset into a secure
-  context, no candidate refresh/selection or FE25 write occurs there, and no new
-  storage is created. The same gate applies to editor hints that bypass the
-  engine.
-- **FE25 suggestion records:** snapshot pop does not rewind model/ring records
-  already written and does not change the schema. Restored candidates can be
-  refreshed and observed as a new round under the existing frontend settlement
-  rules; deleted-all still observes the empty final word per the existing
-  final-word capture rule. No FE24/FE25 selection-key, schema, show-count or
-  record-field change is part of this design.
+### 4.4 Candidate context clear, suspend, display options and secure gates
 
-## 5. Candidate window and autoswitch semantics on the restored state
+- **`hunmin_buffered_preedit_candidate_context_clear`** is public ABI: it
+  clears the two-word context ring and invalidates the candidate list, and
+  changes no composition/word/key state. It is not a delivery or word-history
+  checkpoint: it leaves the snapshot stack intact. Because the context ring is
+  not in a snapshot, a later pop restores word/keys/candidates but does not
+  resurrect the cleared context ring. Test: type with context, clear context
+  mid-word, BackSpace pops key/word and candidates recompute against the
+  cleared ring (no old context).
+- **`hunmin_buffered_preedit_candidate_suspend`/`suspended`** is a candidate
+  session gate (FE21 Hanja coexistence), not composition state: it
+  invalidates/hides the list and blocks refresh/choose while set, and does not
+  clear the snapshot stack or alter word/key history. A BackSpace routed to the
+  layer while suspended restores composition/keys; resume recomputes the
+  restored list under the current gate. Test suspend mid-word, BackSpace pop,
+  resume/refresh.
+- **`judge_timing`/`judge_hold` option changes** use an explicit display epoch.
+  The existing setters reset `judge_run`/`judge_verdict`/`judge_shown` for the
+  new policy; the layer increments `judge_epoch` there. Every snapshot records
+  its epoch. On pop, word/engine/key/candidate state is always restored; judge
+  counters are restored only when epochs match. On mismatch, the current
+  option's intentional reset applies (`judged=-1`, `judge_run=0`,
+  `judge_verdict=-1`, `judge_shown=0`) and the display is rebuilt under the
+  current option with `advance=false`; old display runs are not resurrected.
+  Option setters do not clear the word stack. Test: `judge_hold > 0` mid-word
+  change, BackSpace restores composition/keys, counters are reset (not old
+  votes) and display follows the new hold; `judge_hold` pop regression without
+  option change keeps held display.
+- Other candidate options (`candidate_max`, surface/guard/radius/margin/shown/
+  select keys) are not snapshotted; restored candidates are recomputed under
+  current values. `word_cap` changes do not checkpoint immediately; the next
+  key's actual flush is the checkpoint.
+- **Secure fields/component gates:** existing secure bypass/reset and editor
+  hint gates are unchanged; entering/resetting a secure field clears the stack
+  and live word, and no snapshot survives a reset/secure transition. Candidate
+  data/build-capability gates keep refresh closed without blocking restored
+  composition/judgement; no new storage is created for snapshots beyond the
+  layer-owned bounded array.
+- **FE21 Hanja conversion:** frontend owns the conversion/session state and
+  suspend/resume hooks; BackSpace routed to Hanja selection/editor keeps that
+  precedence. If routed to the layer, only composition state is snapshotted;
+  candidate list remains subject to suspend.
 
-- **Candidate recompute:** restoring `nwkeys`, the pre-key candidate
-  `keys_bad` (false for a normal restored word), the candidate word/prefix state
-  and the engine/word text makes the existing
-  `hunmin_buffered_preedit_candidate_refresh` compute the same candidate pool,
-  guards, ordering, confidence, margin and shown ranks as the state before the
-  key. The cached list is invalidated at pop, so the candidate window is older
-  only until the existing post-key refresh runs; stale choose/selection returns
-  stale and does not deliver. Frontends call the same shared refresh path after
-  a key (fcitx5/IBus `hunmin_candidate_frontend_refresh`, TSF
-  `RefreshSuggestion`, Android service refresh/JNI) and need no candidate-layer
-  undo logic.
-- **Autoswitch judgement and display:** the restored `judged`/`judge_run`/
-  `judge_verdict`/`judge_shown`, removed `keys_unreliable`, restored `word`/
-  `keys` and restored candidate key state make the existing per-key judged
-  display and boundary judgement evaluate the restored state. A BackSpace does
-  not itself advance the stability run, so a display that was shown before the
-  key stays shown after the pop. A following boundary uses the restored word
-  and key log (including ReqMode9's key guard and both-valid/both-invalid
-  keep-current-mode rule); it does not abstain merely because a key was
-  deleted. Existing data gates, secure/external rules and mode-toggle boundary
-  rules are unchanged.
-- **Stale state/choice:** a candidate-choice result or pending judgement from
-  before a BackSpace belongs to a list that was invalidated; the existing
-  generation/list checks reject a stale choose. If a candidate was already
-  chosen, choose cleared the stack and its word/language effects are not
-  rewound by a later BackSpace. Pending judgement from a boundary before the key
-  is restored as part of the exact state only while it belongs to the current
-  checkpoint; it is not manufactured for a prior committed word.
+### 4.5 Android delete units
+
+- `DeleteUnit.KEY` sends one DEL through the shared layer, so it pops one key
+  snapshot (or uses fallback).
+- `DeleteUnit.SYLLABLE` dispatches repeated DEL key events while the display is
+  not at its syllable target. Each DEL pops one key snapshot; because pops are
+  per input key rather than per completed syllable, tests must assert the loop
+  terminates at the target and does not pop into a delivered prefix.
+- `DeleteUnit.WORD` and `DeleteUnit.ALL` do **not** feed repeated DELs: they
+  capture `preeditBefore`, settle the FE25 round with that observed word, and
+  call `reset` silently clearing the layer and snapshot stack. Add/adjust
+  Android unit tests for all four units and verify no `keys_bad` reliance.
+
+## 5. Candidate window, autoswitch and FE25 ordering
+
+### 5.1 Candidate window and autoswitch
+
+- Restoring `nwkeys`, the pre-key candidate `keys_bad`, candidate word/prefix
+  state and engine/word text makes `hunmin_buffered_preedit_candidate_refresh`
+  compute the same pool, guards, ordering, confidence, margin and shown ranks
+  as `state(P)`, under current options (§4.4). Cached list is invalidated at
+  pop and a stale choose returns 0. Frontends call their existing refresh
+  after the key path: fcitx5/IBus `hunmin_candidate_frontend_after_feed` ->
+  `hunmin_candidate_frontend_refresh`, TSF `RefreshSuggestion`, Android
+  `refreshCandidates`/JNI. No per-frontend candidate logic is added.
+- Restored `judged`/`judge_run`/`judge_verdict`/`judge_shown` (subject to
+  display epoch), cleared `keys_unreliable`, restored word/keys and candidate
+  state make per-key display and boundary judgement evaluate the restored
+  state as FE18/ReqMode8 state. Rendering the pop uses `advance=false` and does
+  not advance the stability run. Boundary judgement uses restored keys and
+  word with ReqMode9/data/secure/keep-current-mode guards unchanged. Candidate
+  pending judgement/choose effects behave as §4.1/§4.4 and stale-choose rules.
+
+### 5.2 FE25 post-BackSpace order and record sequence
+
+The layer itself writes no FE25 record on a pop or fallback. With the current
+shared/frontend paths the mechanical post-key order is:
+
+1. `process_key` restores (or fallback-edits) the layer state and returns
+   `consumed`, no commit, restored preedit.
+2. Frontend observes the final typed word from the **post-key restored state**
+   using the existing shared accessors (`candidate_typed_word`; empty string is
+   a valid observed final word for a whole-word delete-all; a delivered
+   prefix with no held/preedit is the observed typed word, not `""`).
+3. The existing open FE25 round (if any) is settled before any new offer,
+   through the existing shared/frontend round-boundary call with that restored
+   observed word (retyped/dismissed/kept outcomes follow existing settlement
+   rules; no schema change). A queued-selected-candidate `backspace-undone`
+   path keeps its existing precedence before the layer feed.
+4. The frontend calls its existing candidate refresh on the restored state.
+   If the restored word/list is non-empty and the candidate path is enabled,
+   the existing frontend code writes a new pending suggestion round for the
+   refreshed list (TSF `RefreshSuggestion` after delivery settlement; Linux
+   `after_feed` -> `candidate_frontend_refresh`; Android `refreshCandidates`
+   settling the old handle then offering). If the restored whole word is
+   empty, no list is shown and no new round is written; the old round has
+   already been settled with observed `""`.
+5. Delete-all therefore observes `""`, settles old round, refreshes to 0 and
+   writes no new round (existing TSF `BackspaceDeleteAllRetyped...` and
+   candidate-model delete-all FE25 expectations remain the anchor). Partial
+   BackSpace with restored candidates follows steps 1–4 and, under existing
+   frontend code, writes a new pending round for the restored candidate list.
+   A BackSpace that empties only the held/in-flight part after syllable-unit or
+   TSF interim delivery is **not** delete-all: the delivered prefix remains,
+   the observed typed word is that non-empty prefix, the old round settles
+   against it, the prefix/candidate key log is preserved and refresh returns 0
+   because no held/preedit text remains (no new round).
+
+**Open decision issue (do not treat as ruled):** whether a restored candidate
+list should be recorded as a **new FE25 suggestion round** on every BackSpace
+(as the current mechanical frontend path would do) or displayed without a new
+round until the next typed key is a statistical policy choice for the
+coordinator/maintainer. It is recorded in §8, not decided here, and tests
+affected by it are listed in §6.2. Until ruled, implementation must not bake a
+silent policy; the design's test expectation follows the chosen decision.
 
 ## 6. Functions, shared frontends and tests affected
 
-### 6.1 Shared implementation surface (design for the next phase)
+### 6.1 Shared implementation surface (next phase, design only)
 
-No public signature changes and no new ABI symbol are required; the layer
-object is opaque (`FE15`). The implementation is concentrated in:
+No public signature/ABI change; the layer object is opaque (`FE15`).
 
-- `libhunmin/src/buffered_preedit.c`: snapshot array and push/pop/clear helpers;
-  the BackSpace branch of `hunmin_buffered_preedit_process_key`; read-only
-  prediction in `hunmin_buffered_preedit_peek_key`; removal/replacement of the
-  lazy `pending_restore` / `restore_last_word_syllable` path by exact snapshot
-  pop; clear/rebind calls at boundary, commit, take_word, word flush, reset,
-  external text, toggle/layout and choose; delete-all empty-word cleanup.
-- `libhunmin/src/candidate.c` (internal `hm_cand_layer` state): stop marking
-  candidate `keys_bad` on a successfully restored BackSpace; invalidate cached
-  entries/generation on pop; keep restored candidate key/prefix state readable
-  by refresh and accessors; ensure `choose`, `on_boundary`, `on_word_flush_half`,
-  `on_take_word`, `on_reset`, `on_external_text`, `on_layout_change` and
-  delete-all clear/rebind the layer stack through the shared hook. Existing
-  candidate guards, caps, show/select policy and FE25 writer calls are not
-  changed.
-- Frontend adapters: consume the existing `hunmin_buffered_preedit_process_key`
-  result and call the existing candidate refresh trigger after BackSpace. TSF
-  test-phase BackSpace uses the updated `peek_key`; fcitx5/IBus shared candidate
-  glue and Android JNI/Kotlin keep their existing passthrough and refresh
-  wiring. No undo, candidate-list recompute, or `keys_bad` workaround is added
-  to any adapter (`FE11`).
+- `libhunmin/src/buffered_preedit.c`: snapshot record/array and
+  push/pop/history-clear helpers; exact restore/rebind in
+  `hunmin_buffered_preedit_process_key` (BackSpace pop branch and delivery
+  checkpoints for syllable unit, TSF `take_word`, `word_flush_half`); render
+  with `advance=false` on pop; remove/replace the lazy `pending_restore` /
+  `restore_last_word_syllable` path; `peek_key` mirrors pop and fallback;
+  `word_layer_is_empty`/delete-all gate checks candidate prefix; clear/rebind
+  calls at boundary/commit/choose/reset/external/toggle/layout; `judge_epoch`
+  increments in judge option setters and saved in snapshots; context_clear/
+  suspend do not clear stack.
+- `libhunmin/src/candidate.c` (internal `hm_cand_layer`): do not mark
+  `keys_bad` on successful restore; invalidate entries/generation on pop;
+  restore candidate key/prefix/keys_bad; keep `candidate_context_clear`,
+  `candidate_suspend` gate semantics (§4.4); ensure state-clear hooks rebind/
+  clear the layer history; preserve existing caps/guards/show-select/FE25
+  writer behavior.
+- Frontend adapters: TSF `OnTestKeyDown`/`keydispatch` for `VK_BACK` use the
+  shared peek/decision agreement rather than display emptiness; all adapters
+  use existing `process_key` result and existing candidate refresh path.
+  Android `DeleteUnit` rules in §4.5; no per-frontend undo/candidate logic
+  (`FE11`).
 
-### 6.2 Existing tests whose assumptions change
+### 6.2 Existing tests needing changed expectations (design review)
 
-The following existing classes of assertions encode the old abstention or
-lazy/syllable-granularity restore and must be updated to the §1 oracle, not
-duplicated per frontend:
+Update existing targets/classes rather than duplicating per frontend:
 
-- `engine-buffered-preedit` (`libhunmin/tests/buffered-preedit-test.cpp`):
-  the #332 BackSpace walk and #458 `pending_restore`/lazy-restore cases become
-  per-key snapshot-pop cases; keep the FE18 no-commit and FE5 delivered-text
-  assertions. Verify the tier-A projection equality against the engine for
-  pure BackSpace walks and record any necessary expectation update (the
-  restore is now per input key, not per completed word syllable).
-- `engine-candidate-model` (`libhunmin/tests/candidate-model-test.cpp`):
-  `BackspaceMakesKeyLogUnreliable` and the partial-delete half of the
-  delete-all test now expect restored candidates/`typed_key_count` where the
-  restored word has candidates, and clean delete-all at the empty baseline;
-  add candidate/flags/autoswitch/stale-choose/snapshot-bound cases.
-- `engine-wordset`/judgement regressions and `engine-golden-judgement`: the
-  #398 deleted-key cases expect the restored pre-key reading and state (e.g.
-  `P K BackSpace` equals `P`), not abstention; the existing mode/veto guards
-  remain.
-- Frontend tests that currently assert abstention or a hidden popup after
-  BackSpace: TSF `tsf-judgement-test`, `tsf-hoststate-test`,
-  `tsf-suggestion-test` (Backspace settlement/visibility), fcitx5
-  `testjudgement`/`testhunminui`, IBus candidate/judgement cases, Android
-  `AutoSwitchTest`, `CandidateSurfaceTest`, `HunminAdapterTest` and
-  on-screen/touch test paths. Update their expectations to restored state and
-  verify they exercise the shared layer, not a duplicate frontend rule.
-- Preserve and extend tests for FE5 syllable-unit delivered text, TSF interim
-  delivered prefix, `word_cap` half flush, secure/builder gates, choose/reset/
-  layout/mode boundaries and delete-all fresh-word behavior. Suggestion-record
-  tests remain schema-identical; only assertions that expected an abstained
-  candidate refresh after BackSpace change to restored-candidate observations.
+- `engine-buffered-preedit` (`buffered-preedit-test.cpp`): #332 walk and #458
+  `pending_restore` lazy-restore cases become per-key snapshot-pop cases,
+  including zero-output/tier-key BackSpace and the `judge_hold > 0` display
+  regression; keep FE18 no-commit and FE5 delivered-text assertions; add
+  delivery checkpoint/rebind cases (syllable mode, TSF `take_word` non-empty
+  and empty, `word_cap` half flush while tail/in-flight remains) and
+  peek/process agreement cases for pop and fallback.
+- `engine-candidate-model` (`candidate-model-test.cpp`): replace
+  `BackspaceMakesKeyLogUnreliable` with restored-state candidates/accessors;
+  partial-delete `BackspaceDeleteAll...` now restores candidates where the
+  restored word has them; keep whole-word delete-all fresh word and delivered
+  prefix cases; add candidate context_clear/suspend/resume, judge-option
+  display epoch, snapshot cap/eviction/allocation-failure, stale choose and
+  delete-all gated on whole layer including prefix tests.
+- `engine-wordset`/judgement regressions and `engine-golden-judgement`: #398
+  deleted-key expectations use restored state (`P K BackSpace == P`), existing
+  guards remain.
+- TSF: `tsf-judgement-test`, `tsf-hoststate-test`, `tsf-suggestion-test`
+  (Backspace settlement/visibility expectations depend on §5.2/FE25 decision),
+  plus test-phase `VK_BACK` agreement tests for pop and fallback.
+- fcitx5/IBus: `testjudgement`, `testhunminui`, candidate-frontend/UI tests
+  asserting old abstention/hidden list on partial BackSpace; `candidate-frontend`
+  FE25 round expectations depend on §5.2.
+- Android: `AutoSwitchTest`, `CandidateSurfaceTest`, `HunminAdapterTest`,
+  touch/keypad delete-unit tests (KEY/SYLLABLE/WORD/ALL) and pending-round
+  tests; `DeleteUnit.SYLLABLE` expectations change from old deletion walk to
+  per-key pop loop; `WORD`/`ALL` remain reset-based.
+- Preserve/expand tests for FE5 delivered text, TSF interim delivered prefix,
+  `word_cap` flush, secure/builder gates, choose/reset/layout/mode boundaries,
+  context clear, suspend/resume and FE25 schema/fixture unchanged.
 
-### 6.3 Test plan and acceptance commands
+### 6.3 Verification commands and environment-bound checks
 
-Design-phase acceptance (this change):
+Design-phase checks (this change; no `build/` in this worktree, so the ctest
+half of req-map-check and docs-lint's ctest-count check skip/warn as
+documented):
 
 ```sh
 git log --oneline -3
 git diff --stat master...HEAD
 PYTHONUTF8=1 python3 tools/req-map-check.py --build-dir build
 PYTHONUTF8=1 python3 tools/docs-lint.py --build-dir build
+PYTHONUTF8=1 python3 tools/wiki-lint.py
 ```
 
-This worktree has no configured `build/`, so the ctest half of `req-map-check`
-and the ctest-count check of `docs-lint` report their documented skip/warning;
-all pointer, anchor, SPEC coverage and document checks still run.
-
-Implementation-phase verification plan (after this design is accepted):
-
-1. **Oracle/state tests (fast inner loop):** in the existing
-   `engine-buffered-preedit` and `engine-candidate-model` targets, assert
-   `state(P K BackSpace) == state(P)` for preedit, held/typed word, typed key
-   count, candidate list/guards/confidence/margin, pending judgement and display;
-   repeated BackSpace walks back through successive key states; delete-all
-   returns the empty baseline and a new word works; boundaries/choose/reset/
-   layout/mode/external text/secure clear or rebind the stack; syllable-unit and
-   TSF interim/word-cap delivery cannot restore delivered text; stack caps evict
-   oldest and fall back fail-closed; allocation failure is safe; stale choose
-   after pop fails; no `keys_unreliable`/`keys_bad` remains after a successful
-   pop; `peek_key` matches consumption without mutation.
-2. **Autoswitch/candidate tests:** restored state produces the same candidate
-   window and judged display as before the key; boundary judgement uses the
-   restored word/key log (including ReqMode9 guards); judge_hold state is not
-   advanced by the pop; candidate data/secure/Hanja gates remain closed where
-   already specified; FE25 record behavior matches existing settlement rules.
-3. **Frontend coverage:** existing TSF, fcitx5, IBus and Android test suites
-   updated in §6.2 exercise the shared path and assert no per-frontend undo
-   logic; keep tier-C/golden checks under `golden-checksums.py` rules without
-   changing data/goldens unless a later measured requirement needs it.
-4. **Time/memory measurement:** record exact `sizeof`/cap arithmetic and a
-   high-water memory check; run `tools/ci-time-budget.sh build` before adding or
-   registering tests, then measure the light and slow tiers and record the
-   push/pop cost in the implementation record. Exact commands:
+Implementation-phase verification plan (after design acceptance):
 
 ```sh
+# configure/build and targeted shared tests
 cmake -B build
 cmake --build build
 ctest --test-dir build -R 'engine-buffered-preedit|engine-candidate-model|engine-golden-judgement|engine-wordset' --output-on-failure
+# inner and slow tiers; budget before/after test expansion/registration
 ctest --test-dir build -j16 -LE slow
 ctest --test-dir build -j16 -L slow
 tools/ci-time-budget.sh build
+# TSF default and suggestion-record-flag build
+ctest --test-dir build -R 'tsf-test|suggestion' --output-on-failure
+cmake -B build-tsf-record -DHUNMIN_SUGGESTION_RECORD=ON
+cmake --build build-tsf-record
+ctest --test-dir build-tsf-record -R '^tsf-test$' --output-on-failure
+# Android unit tier (host absolute build path; use a configured Android build)
+HUNMIN_BUILD_DIR=<absolute C:/ path to the configured worktree build dir> bash tools/android-unit.sh
+# paired Linux (run on lancolga-remote or Bonkeun-Desktop; names from tools/agent-brief)
+ctest --test-dir build -j12 -LE slow
+ctest --test-dir build -L 'engine-d1-fcitx5|engine-d1-judgement|engine-d2-ui|engine-d1-ibus|engine-d2-ibus-ui|candidate-frontend'
 ```
 
-Environment-bound checks (stated honestly): TSF live-host/interim behavior on
-a matching Windows host, Android emulator E2E/device latency and SM-S938N phone
-measurements, and fcitx5/IBus paired Linux runs are not measured in this design
-phase; the implementation record must name each such check and its host.
+Environment-bound / not measured in this design phase: TSF live-host/interim
+behavior on a matching Windows host, Android emulator E2E (`bash
+tools/android-e2e.sh x86_64`, AVD `hunmin-e2e`) and SM-S938N device
+latency/memory, fcitx5/IBus paired Linux runs. The implementation record must
+name each actually run, the host, and exact result; no unmeasured check is
+reported as passing.
 
-## 7. Open questions and provisional design parameters
+## 7. Summary of cost/ownership decisions
 
-These are parameters or coordination questions for implementation validation,
-not rulings in this design:
+- Per-key push is one bounded fixed-size record copy; pop is one bounded copy
+  plus existing candidate refresh; no key replay or per-key heap allocation
+  after growth.
+- Stack storage is layer-owned, reused, bounded by the effective limit
+  (`min(512, byte-cap/sizeof(record))`) and freed with the layer; history
+  marker invariants in §2.2 keep baseline/eviction clean.
+- Candidate context clear/suspend/display options are classified in §4.4;
+  secure gates/reset clear the stack; Android delete units are classified in
+  §4.5.
+- Requirements stay in the SPEC; this document records mechanism and tests.
 
-- **Snapshot caps (provisional values in §3):** `512` entries and `96 KiB`
-  per layer are design estimates chosen to cover the default `word_cap` and
-  bound zero-output key runs. They must be measured on the target devices and
-  confirmed before locking the implementation constants; if a lower memory
-  ceiling is preferred, the entry/byte caps change without changing the
-  mechanism.
-- **Delete-all pending display/judgement fields:** §4.1 restores the exact
-  pre-key state, then applies the existing empty-word cleanup when the whole
-  word is empty. If a frontend is expected to read a boundary pending judgement
-  from the empty baseline after the pop, the test oracle should pin whether that
-  boundary value is part of the restored state or the cleanup; this is a test
-  expectation to settle during implementation against the existing
-  `take_judgement` contract.
-- **Snapshot fallback visibility:** the design keeps the existing fail-closed
-  abstention only for evicted/allocation-failure history, with no user-facing
-  warning. No new UI or option is proposed; if the maintainer wants the bound
-  enforced at a different tradeoff, that is a separate requirement decision.
-- **Suggestion round semantics on restored candidate refresh:** the design
-  keeps FE25's existing round settlement and schema; the exact new-round timing
-  when a frontend refreshes candidates immediately after BackSpace should be
-  covered by the existing suggestion tests and recorded in the implementation
-  record rather than changing FE25 in this design.
+## 8. Open decisions for coordinator/maintainer (not ruled here)
+
+1. **Delete-all exact-state exception.** When a pop restores the empty whole
+   word, should the layer restore every pre-key field (including a pending
+   judgement/display from an earlier boundary) or apply the existing fresh-word
+   cleanup that resets word/candidate/display/pending fields? Recommended:
+   fresh-word reset for the empty whole word (no word on screen to judge, and
+   existing delete-all/fresh-word tests expect clean state; delivered prefix
+   is still never cleared); flip if frontends require a pre-key pending
+   judgement to survive a delete-all. The tests in §6.2 pin the chosen rule.
+2. **FE25 statistical policy for restored candidates.** Current frontend paths
+   would write a new pending suggestion round for the restored candidate list
+   after BackSpace refresh, after settling the old round with the restored
+   observed word. Should restored candidates be recorded as a new round, or
+   displayed/refreshed without a new FE25 offer until the next typed key?
+   Recommended: suppress a new pending round on a BackSpace-only refresh (still
+   settle the old round and show restored list) to avoid double-offering the
+   same candidate and biasing outcome/backspaces-saved statistics; flip if the
+   trial requires every visible candidate offer to be recorded. §5.2 gives the
+   exact order once chosen; existing TSF/Linux/Android suggestion tests need
+   their expectations pinned to that choice.
+3. **Provisional snapshot caps and silent fail-closed tradeoff.** Confirm or
+   revise `512` entries / `96 KiB` per layer after target measurement. The
+   design keeps silent fail-closed abstention only for evicted/allocation-
+   failed history; recommended: keep provisional caps and fallback, measure
+   high-water memory/latency, and record the numbers before locking constants.
+   Changing this tradeoff (e.g., no abstention or a user-visible indicator)
+   would be a separate requirement decision.
+4. **Confirmation of historical design records.** Dated superseded pointers
+   were added at the old Backspace clauses in the five design documents listed
+   at the top. Confirm those records remain historical (measurements preserved)
+   rather than rewriting their text; recommended: keep history with pointers,
+   as the design records are the evidence of pre-#509 behavior.
