@@ -31,4 +31,12 @@ internal object HunminPrefs {
     /** FE25 opt-in runtime switch for the candidate suggestion record (default OFF;
      *  also gated by the build-time HunminSuggestionBuildFlag). */
     const val SUGGESTION_RECORD_ENABLED = "suggestion_record_enabled"
+
+    /** KP28: learned touch-offset correction opt-out (default ON; off stops
+     *  learning and applying and leaves static hit boxes in force). */
+    const val TOUCH_CORRECTION_ENABLED = "touch_correction_enabled"
+
+    /** KP28: app-private aggregate model (schema JSON; counts/means only —
+     *  never raw points, typed text or candidates). */
+    const val TOUCH_CORRECTION_MODEL = "touch_correction_model"
 }

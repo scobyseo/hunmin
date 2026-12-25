@@ -868,6 +868,11 @@ class HunminInputMethodService : InputMethodService() {
      */
     private val keyBindings: KeyBindingRepository by lazy { KeyBindings.from(this) }
 
+    /** KP28: app-private learned per-key offset aggregates and opt-out. */
+    private val touchCorrection: TouchCorrectionStore by lazy {
+        TouchCorrectionStore(getSharedPreferences(PREFS, MODE_PRIVATE))
+    }
+
     /** Does this event fire [action]? Shorthand for the four checks below. */
     private fun fires(action: KeyAction, keyCode: Int, metaState: Int): Boolean =
         KeyBindings.matches(keyBindings, action, keyCode, metaState)
@@ -2180,6 +2185,10 @@ class HunminInputMethodService : InputMethodService() {
         // view owns the timer); the unit is the ruling's, not the setting's.
         pad.onWordDelete = { deleteByUnit(DeleteUnit.WORD, "long_press") }
         pad.longPressTimeoutMs = readLongPressTimeout()
+        pad.touchOffsetProvider = { bucket, keyId -> touchCorrection.offset(bucket, keyId) }
+        pad.onTouchSample = { bucket, keyId, sample ->
+            touchCorrection.observe(bucket, keyId, sample)
+        }
         keypad = pad
         refreshKeypad()
         updateKeypadVisibility()
@@ -2693,6 +2702,11 @@ class HunminInputMethodService : InputMethodService() {
         }
         ImeSettings.onOfferRecordEnabledChosen = { on -> setSuggestionOptIn(on) }
         ImeSettings.resetOfferRecord = { resetSuggestionRecord() }
+        /* KP28: the keypad reads the store live, so opt-out/reset take effect on
+         * the next press without rebuilding the grid or moving any keycap. */
+        ImeSettings.touchCorrectionEnabled = { touchCorrection.isEnabled() }
+        ImeSettings.onTouchCorrectionEnabledChosen = { on -> touchCorrection.setEnabled(on) }
+        ImeSettings.resetTouchCorrection = { touchCorrection.reset() }
         ImeSettings.onConfigRowChosen = { id, iv, sv -> applyConfigRowLive(id, iv, sv) }
         ImeSettings.liveConfigValue = { id -> liveConfigValue(id) }
     }

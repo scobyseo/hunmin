@@ -234,6 +234,11 @@ object ImeSettings {
      * when no live service/layer can answer. */
     var liveConfigValue: (String) -> String? = { null }
 
+    /** KP28: local touch-position correction opt-out and learned-data reset. */
+    var touchCorrectionEnabled: () -> Boolean = { true }
+    var onTouchCorrectionEnabledChosen: (Boolean) -> Unit = {}
+    var resetTouchCorrection: () -> Unit = {}
+
     /** Whether a service is there to talk to at all. */
     val connected: Boolean get() = layoutsProvider() != null
 }

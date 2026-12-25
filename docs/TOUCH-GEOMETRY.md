@@ -71,11 +71,35 @@ accepted/dismissed/retyped counts per key, cause and position — never text,
 tokens or hashes. FE25 remains authoritative for promise outcomes; this page
 only attributes them to key geometry.
 
+### 1.2 Correction fields (KP28)
+
+Once touch-position correction is active (KP28), `ui: press` carries optional
+additive correction fields on a point-bearing touch press:
+
+```json
+{"ui": "press", "page": "TEXT", "key": "q", "kind": "CHARACTER",
+ "x": -6.0, "y": 60.0, "w": 102, "h": 121,
+ "corr_u": -0.12, "corr_v": 0.04, "static_key": "w",
+ "outcome": "engine", "consumed": true, "commit": "ㅂ", "preedit": "ㅂ"}
+```
+
+- `corr_u` / `corr_v` — the normalised learned offset applied to the target
+  key's hit rect (`-0.20..0.20`); omitted when no offset was applied.
+- `static_key` — present only when correction changed the chosen key; it is the
+  key id the static rects would have chosen, or `""` for a gap/margin point. It
+  is an identifier, never typed text.
+- The point can lie slightly outside the static keycap when a corrected seam
+  assigned it; the reader tolerates up to 0.5 normalised past the edge and
+  reports a count-only `correction` summary (applied offsets, reassignments by
+  key) beside `by_key` and `field_coverage`.
+
 The `--json` shape is an object with `by_key` (each key's centroid/spread are
-JSON arrays), `field_coverage`, `by_config`, and `offer_ring` when `--offer-ring`
-was given. Before #463 the per-key map sat at the top level; readers that
-expected that shape move to `.by_key`. `tools/touch-geometry.py --selfcheck`
-asserts this shape from a real schema-2 ring and a legacy 512-slot ring.
+JSON arrays), `field_coverage`, `by_config`, `correction` (the count-only KP28
+summary: applied offsets and static-key reassignments), and `offer_ring` when
+`--offer-ring` was given. Before #463 the per-key map sat at the top level;
+readers that expected that shape move to `.by_key`. `tools/touch-geometry.py
+--selfcheck` asserts this shape from a real schema-2 ring and a legacy 512-slot
+ring, plus the correction fields.
 
 ## 2. What the numbers say
 
@@ -100,24 +124,28 @@ r            21  ( 0.50,  0.50)  ( 0.05,  0.04)        0.01        0%
   that reads as "every key is centred", and it says so when every key has fewer
   than five presses ("the centroids are anecdotes, not a tendency").
 
-## 3. What this can and cannot support
+## 3. What this can support, and what was chosen
 
 Supported by the data: per-key aim offsets, per-key consistency, how often a
 press lands in the ambiguous band, and the *difference* between two devices, two
 layouts or two people — each is a comparison of distributions, not a verdict.
 
-Not supported yet, and deliberately out of this requirement's scope: **acting on
-it.** Three designs are conceivable and they are not equivalent —
+Three designs act on that data, and they are not equivalent —
 
 1. change key **sizes** so the ambiguous band shrinks (costs total area, and the
    keys are already below the 48 dp guidance on a phone's densest row);
-2. keep the keys and shift their **hit areas** (offset or enlarge one key's touch
-   rect into a neighbour's, invisible to the eye but it moves the seam);
+2. keep the keys and shift their **hit areas** (offset or enlarge one key's
+   touch rect into a neighbour's, invisible to the eye but it moves the seam);
 3. learn a per-device / per-person **offset** from the recorded points.
 
-The evidence they need is the same (this page's distributions plus KP25's cost
-numbers before and after); the choice between them is a ruling. It is recorded as
-`docs/PLAN-0.5.md` row `P05-KEY-GEOM`, with the gate it has to clear.
+The maintainer's direction (2026-12-25, verbatim: "3을 거쳐서 2로 가려는 거야.")
+chose **3 then 2**: learn the local per-key offset, then use it for invisible
+hit-area adjustment; key sizes stay unchanged. The requirement is
+`docs/SPEC-ANDROID-KEYPAD.md#§KP28` and the mechanism is
+`docs/DESIGN-ANDROID-KEYPAD.md#§18`. The evidence both steps need is still this
+page's distributions plus KP25's cost numbers before and after: the [device]
+before/after capture and rollback comparison remain the open verification lanes.
+`docs/PLAN-0.5.md` row `P05-KEY-GEOM` records the intake and ruling.
 
 ## 4. The measurement protocol
 

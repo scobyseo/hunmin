@@ -1061,3 +1061,45 @@ layers keep all selection bindings unbound, and the physical-keyboard candidate
 surface and hardware selection keys remain out of scope per KP27. Digit keys and
 all other non-selection keys keep their normal keypad meaning in both layers and
 with every candidate state on Android.
+
+### KP28. Touch-position correction learns a per-key offset locally, then shifts hit areas invisibly (DECIDED)
+
+The maintainer's direction (2026-12-25, verbatim):
+
+> "3을 거쳐서 2로 가려는 거야."
+
+"3 -> 2" names the order of the two designs in `docs/TOUCH-GEOMETRY.md` §3:
+first learn a per-device / per-person per-key offset from recorded press
+points, then use the learned offset for invisible hit-area adjustment. Changing
+key sizes or the visible keyboard geometry is not the chosen path.
+
+**Decided:**
+
+- **Local per-key offset learning.** Eligible keycap press points are reduced
+to per-layout/page/key aggregate statistics (count and running mean of the
+point normalised by the keycap's width and height); no raw touch points, typed
+text, candidates or personal data are stored by the correction, and nothing is
+uploaded. The correction starts with no learned offsets and never stores a
+point list.
+- **Invisible hit-area adjustment.** The learned offset shifts a key's touch
+rect in the direction the person's presses land, moving the seam between keys
+while every visible keycap and its size stay unchanged. Each key's shift is
+bounded by a maximum fraction of its size and clamped inside its contiguous
+key band and the grid, so the palm margin, split gap and candidate surfaces
+keep their own areas. Hit-testing preserves portrait/landscape/split layouts,
+the symbol and numeric pages, swipe/long-press/delete gestures, multi-pointer
+handling, accessibility clicks and candidate tap handling.
+- **Opt-out and reset.** The correction can be turned off (learning and
+adjustment both stop and static hit boxes are restored) and its learned data
+can be cleared; resetting returns to the fresh zero-offset state. Changing a
+layout or page selects that layout's/page's own learned data, never stale data
+from another one.
+- **Measurement without a prompt sheet.** Press records carry optional
+corrective hit-placement fields (the applied normalised offset and the static
+key when correction changed the chosen key), and count-only reporting keeps
+before/after evaluation possible without typed or candidate text. The record
+fields and reader are in `docs/TOUCH-GEOMETRY.md`.
+
+What this requirement does **not** change: key sizes and visual geometry
+(option 1), prompt-sheet capture, upload or server-side learning, and other
+frontends or hardware-keyboard candidate surfaces.
