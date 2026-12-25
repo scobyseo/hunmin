@@ -246,11 +246,17 @@ the display state. Candidates are recomputed for the restored state and the
 candidate window changes with it; autoswitch judgement and display use the
 restored state and do not abstain because a key was deleted. A consumed
 BackSpace does not leave a sticky deleted-key abstention that suppresses
-candidates or autoswitch for the rest of the word. Repeated BackSpace pops
-successive keys, and deleting the last composing key clears the layer state for
-a fresh word. The rule lives in the shared composing layer, so every frontend
-using that layer (TSF, fcitx5, IBus, Android physical and on-screen) gets the
-same restoration without per-frontend undo logic (`FE2`, `FE11`). The
+candidates or autoswitch for the rest of the word. The pop is triggered by
+retained snapshot history, independent of whether the last key produced
+visible text (a zero-output or tier input key is still popped). Repeated
+BackSpace pops successive keys, and deleting the last composing key clears the
+layer state for a fresh word when the whole composing word — including any
+delivered candidate prefix — is empty; a non-empty delivered prefix is never
+cleared by a layer-side delete-all. The rule lives in the shared composing
+layer, so every frontend using that layer (TSF, fcitx5, IBus, Android physical
+and on-screen) gets the same restoration without per-frontend undo logic
+(`FE2`, `FE11`). Platform test-phase prediction agrees with actual BackSpace
+consumption for both a restored pop and the unrecoverable fallback. The
 pending-restore mechanism described above for issue #458 is superseded by this
 snapshot pop; its word/syllable-mode outcome and the FE5 delivered-text limit
 remain.
@@ -258,10 +264,18 @@ remain.
 Text already delivered to the client — by syllable-unit commit, TSF interim
 delivery or a word-cap flush — remains outside the layer's reach and is
 not restored or removed by this amendment; a BackSpace over delivered text
-keeps the existing client/path behavior (`FE5`, `FE18`). Unrecoverable history
-(snapshot bound eviction or allocation failure) remains fail-closed for the
-affected word, while a successfully restored delete carries no such abstention.
-The mechanism, bounds, costs and interaction rules are recorded in
+keeps the existing client/path behavior (`FE5`, `FE18`). A key that delivers
+text mid-key is a delivery checkpoint even when it leaves new in-flight or
+held composition: delivered text is fixed and the snapshot history across it
+is rebound, while the still-held new composition remains live and editable. An
+empty TSF `take_word()` delivers nothing and is not a checkpoint. Restored
+composition/word/key/candidate state is evaluated under the options and gates
+current at the BackSpace; a mid-word display-option change keeps its own reset
+semantics, and candidate context-clear or suspend gates do not rewrite restored
+key history. Unrecoverable
+history (snapshot bound eviction or allocation failure) remains fail-closed for
+the affected word, while a successfully restored delete carries no such
+abstention. The mechanism, bounds, costs and interaction rules are recorded in
 `docs/DESIGN-BACKSPACE-SNAPSHOT.md`; no requirement is duplicated there.
 
 ### FE21. A Hanja selection converts exactly the span it was offered for
@@ -485,7 +499,10 @@ engine code.
   BackSpace on the shared composing layer restores the pre-key candidate state
   and recomputes the FE24 list for the restored word under the `FE18`
   2026-12-26 amendment; delivered text stays outside the replacement span.
-  No candidate schema, selection-key or show policy is changed by this pointer.
+  No candidate schema, selection-key or show policy is changed by this pointer;
+  the FE25 settlement/new-round ordering and the statistical policy for
+  restored candidates are recorded as an open decision in
+  `docs/DESIGN-BACKSPACE-SNAPSHOT.md#§8`, not ruled here.
 
 ### FE25. Every frontend records each candidate suggestion and its outcome in one shared suggestion record schema (REQUESTED)
 
