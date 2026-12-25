@@ -397,12 +397,13 @@ validators/ingest/readers:
   `mc=none` or `mc=unknown` (never `mc=hangul`/`latin`); `oc=mode-switched`
   keeps the existing `mc=hangul`/`latin`/`unknown` matrix only for an unrelated
   mode change before settlement and is never caused by choosing the mixed
-  candidate.
+  candidate. Thus `mc=unknown` is allowed only on `oc=unknown` or
+  `oc=mode-switched`.
 - Reject any record with `ck=mixed` and contradictory values, including
   `mode=hangul`, `cl=hangul`, `co=1`, `ok=typo`, a non-canonical completion
   metadata field, `mc=hangul`/`mc=latin` on any outcome other than the
-  unrelated `oc=mode-switched` matrix case, or `mc=unknown` on a
-  non-`oc=unknown` outcome. The C, Kotlin and Python
+  unrelated `oc=mode-switched` matrix case, or `mc=unknown` on an outcome
+  other than `oc=unknown` or `oc=mode-switched`. The C, Kotlin and Python
   validators, writers and readers all reject such records fail closed rather
   than misreading them.
 
@@ -669,13 +670,15 @@ Android unit tests):**
 
 - Positive `ck=mixed` vectors for C/Kotlin/Python writers/validators/readers
   (`mode=latin`, `cl=latin`, `co=0`, `ck=mixed`, `mc=none` on kept/pending/
-  non-switch outcomes, `oc=unknown` with both accepted `mc=none` and
-  `mc=unknown`, completion fields, `by_candidate_kind.mixed` count-only
-  report); negative vectors rejecting inconsistent mixed records
-  (`cl=hangul`, `mode=hangul`, `co=1`, `ok=typo`, non-canonical
-  cause/eu/ei/ep/ew/ed, `mc=hangul`/`latin` on outcomes other than the
-  unrelated `oc=mode-switched` case, `mc=unknown` on
-  `oc=kept`/`pending`/other non-`unknown` outcomes, malformed
+  non-switch outcomes, `oc=unknown` with accepted `mc=none` and `mc=unknown`,
+  `oc=mode-switched` with accepted `mc=unknown`, `mc=hangul` and `mc=latin`
+  for the unrelated-mode-switch matrix, completion fields,
+  `by_candidate_kind.mixed` count-only report); negative vectors rejecting
+  inconsistent mixed records (`cl=hangul`, `mode=hangul`, `co=1`, `ok=typo`,
+  non-canonical cause/eu/ei/ep/ew/ed, `mc=hangul`/`latin` on outcomes other
+  than the unrelated `oc=mode-switched` case, `mc=unknown` on
+  `oc=kept`/`pending`/`not-chosen`/`not-shown`/`dismissed`/`retyped`/
+  `backspace-undone`, malformed
   mixed fields) and verifying old-v2-allowlist fail-closed behavior at the
   schema/validator level. Keep ring schema/record version and privacy/no-raw-
   text/opt-out checks green; `SuggestionMappingTest`/`CandidateSurfaceTest`

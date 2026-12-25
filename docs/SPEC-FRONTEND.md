@@ -668,8 +668,9 @@ validation.
   correlations (for example `ck=mixed` with `mode=hangul`, `cl=hangul`, `co=1`,
   `ok=typo`, non-canonical completion metadata, `mc=hangul`/`latin` on any
   outcome other than the unrelated `oc=mode-switched` matrix case, or
-  `mc=unknown` on a non-`oc=unknown` outcome) is invalid and rejected fail
-  closed by every C, Kotlin and Python validator, writer and reader.
+  `mc=unknown` on an outcome other than `oc=unknown` or `oc=mode-switched`) is
+  invalid and rejected fail closed by every C, Kotlin and Python validator,
+  writer and reader.
 - **Versioning and readers.** The added enum value is pinned in the one shared
   schema fixture and all C, Kotlin and Python writers, validators and readers
   accept `ck=mixed`; old v2 readers reject the unknown source-kind value
