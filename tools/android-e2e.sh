@@ -763,19 +763,20 @@ open_settings() {  # put the key settings window on screen, the way a user does
 open_settings
 
 LIST="$(dump_ui /sdcard/keys.xml)"
-# The window is a SECTION list since issue #12: choosing a layout moved here,
-# out of the strip, which is what made the strip overflow its screen. Since the
-# HUD restyle each row is TWO nodes (title + value badge), not one combined
-# string, so the titles are what the list asserts on.
-for section in '한글 배열' '영문 배열' '창 스타일' '키 바인딩'; do
+# #498/FE26: the window renders the shared config row list (not the old four
+# section rows). Assert the stable top rows visible on a phone viewport; the
+# dialog scrolls to the rest. Since the HUD restyle each row is TWO nodes
+# (title + value badge), so the titles are what the list asserts on.
+for section in '한글 배열' '영문 배열' '커밋 단위' '자동 한/영 전환' '한/영 키'; do
   printf '%s' "$LIST" | grep -q "$section" \
-    || fail "the settings window does not offer the '$section' section"
+    || fail "the settings window does not offer the '$section' row"
 done
-echo "the window opens with four sections: both arrays, the input-view style, the key bindings"
+echo "the window opens with the shared config rows: layouts, commit unit, autoswitch, key rows"
 
 # Into the key-binding section. The rows this section asserts on now live one
-# level down, so the section list is not the thing that proves them.
-tap_node '키 바인딩'
+# level down, so the row list is not the thing that proves them. The shared
+# key rows route to the existing four-action key-binding section.
+tap_node '한/영 키'
 sleep 1
 LIST="$(dump_ui /sdcard/keys1b.xml)"
 # The two physical-key actions start EMPTY by the maintainer's instruction
@@ -884,7 +885,7 @@ echo "F9, bound through the settings window, toggles 한 -> 영 in the running I
 # backgrounded and its rows are not in the current dump.
 open_settings
 open_settings
-tap_node '키 바인딩'
+tap_node '한/영 키'
 sleep 1
 tap_node '한자 입력'
 sleep 1

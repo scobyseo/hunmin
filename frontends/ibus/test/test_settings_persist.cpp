@@ -127,13 +127,10 @@ TEST_F(PersistTest, AStoredRowSurvivesIntoTheNextProcess) {
     Set("hangul-layout", "dubeolsik");
     EXPECT_EQ(Print("hangul-layout"), "dubeolsik");
 
-    EXPECT_EQ(Print("commit-unit"), "word");
-    Set("commit-unit", "syllable");
-    EXPECT_EQ(Print("commit-unit"), "syllable");
-
     /* The row is stored as asked; whether the ENGINE holds it is a separate
      * answer (B3 refuses ON without the English word list), which is why the two
-     * are printed as separate lines. */
+     * are printed as separate lines. Exercised before commit-unit=syllable,
+     * which owner-normalises autoswitch to 0 (#498/FE26). */
     EXPECT_EQ(Print("autoswitch"), "false");
     Set("autoswitch", "true");
     EXPECT_EQ(Print("autoswitch"), "true");
@@ -143,6 +140,10 @@ TEST_F(PersistTest, AStoredRowSurvivesIntoTheNextProcess) {
      * whole point of printing them separately. */
     const std::string held = RawPrint();
     EXPECT_NE(held.find("engine-autoswitch="), std::string::npos) << held;
+
+    EXPECT_EQ(Print("commit-unit"), "word");
+    Set("commit-unit", "syllable");
+    EXPECT_EQ(Print("commit-unit"), "syllable");
 
     /* The fifth row is a list, and it is the one a store can mangle. */
     EXPECT_EQ(Print("switch-keys"), "Hangul,Alt_R");

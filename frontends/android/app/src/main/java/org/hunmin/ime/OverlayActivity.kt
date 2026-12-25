@@ -348,8 +348,17 @@ class OverlayActivity : AppCompatActivity() {
         }
 
         dialog?.dismiss()
+        // #498/FE26: the shared config row list is longer than the old four
+        // sections; the dialog's custom panel is not scrollable by itself.
+        val scroller = android.widget.ScrollView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+            addView(container)
+        }
         dialog = AlertDialog.Builder(this)
-            .setView(container)
+            .setView(scroller)
             .setNegativeButton("닫기") { _, _ -> finish() }
             .setOnCancelListener { finish() }
             .setOnDismissListener { if (!isChangingConfigurations) dialog = null }
