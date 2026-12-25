@@ -1346,6 +1346,11 @@ ROT_LOCK=$("$ADB" shell settings get system accelerometer_rotation | tr -d '\r')
 enter_landscape \
   || fail_rotation "the display did not rotate to landscape within 15 s (portrait ${PORT_DISPLAY}px)"
 restore_surface || fail_rotation "cannot refocus the editor in landscape"
+# restore_surface backs out to the launcher, which forces its own portrait
+# orientation and resets the rotation settings; re-enter landscape now that the
+# editor is foreground again, before measuring or typing.
+enter_landscape \
+  || fail_rotation "the display did not return to landscape after refocusing the editor"
 dump_ui /sdcard/kpland.xml >/dev/null || fail_rotation "no landscape dump; the rotation did not take"
 "$ADB" exec-out cat /sdcard/kpland.xml > "$OVERLAP_TMP"
 LAND_DISPLAY=$("$ADB" shell dumpsys window displays | sed -n 's/.*cur=[0-9]*x\([0-9]*\).*/\1/p' | head -1 | tr -d '\r')
@@ -1462,6 +1467,10 @@ sleep 3
 enter_landscape \
   || fail_rotation "the unsplit arm did not reach phone landscape within 15 s"
 restore_surface || fail_rotation "cannot refocus the editor for the unsplit arm"
+# The launcher between activities resets rotation; re-enter landscape with the
+# editor foreground before measuring.
+enter_landscape \
+  || fail_rotation "the unsplit arm did not return to landscape after refocusing"
 dump_ui /sdcard/kpsingle.xml >/dev/null || fail_rotation "no dump for the unsplit arm"
 "$ADB" exec-out cat /sdcard/kpsingle.xml > "$OVERLAP_TMP"
 python3 "$ROOT/tools/keypad-split-check.py" "$OVERLAP_TMP" --expect single --min-gap-px 100 \
@@ -2029,6 +2038,10 @@ enter_landscape \
 # input session restarts and drops the old composition (FE23). Assert the
 # landscape chip/strip geometry with a fresh fixture word after rotation.
 restore_surface || fail_rotation "#463: cannot restore the editor after rotation"
+# Backing out to the launcher resets rotation; lock landscape again with the
+# editor foreground before capturing the landscape candidate chip.
+enter_landscape \
+  || fail_rotation "#463: rotation did not return to landscape after refocusing the editor"
 dump_candidate_chip || fail_rotation "#463: no candidate chip after rotation"
 "$ADB" exec-out cat /sdcard/kpcand.xml > "$CAND_TMP"
 ROT_DIMS="$(display_dims)"
