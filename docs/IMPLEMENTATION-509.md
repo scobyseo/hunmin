@@ -130,25 +130,48 @@ measure device memory.
 
 ## Commands run and results
 
-- `cmake -S . -B build-mingw -G Ninja -DCMAKE_C_COMPILER=.../gcc.exe
-  -DCMAKE_CXX_COMPILER=.../g++.exe` + `cmake --build build-mingw` — pass.
-- `ctest --test-dir build-mingw -LE slow --output-on-failure` — see final run
-  record below; baseline host `engine-android-e2e`/`engine-android-espresso`
-  registrations spawn-fail (documented host baseline), everything else green.
+- `cmake -S . -B build-mingw -G Ninja -DCMAKE_C_COMPILER=C:/llvm-mingw-20261006-msvcrt-x86_64/bin/gcc.exe
+  -DCMAKE_CXX_COMPILER=C:/llvm-mingw-20261006-msvcrt-x86_64/bin/g++.exe`
+  + `cmake --build build-mingw` — pass (LLVM-MinGW Clang 23.1.3).
+- `ctest --test-dir build-mingw -j16 -LE slow -E
+  'engine-android-e2e|engine-android-espresso' --output-on-failure` —
+  133/133 pass. The two excluded E2 registrations are the documented host
+  baseline failures (ctest E2 spawn/boot environment). A full `-LE slow` run
+  reaches the same two environment-bound tests and hangs/baseline-fails on
+  this host; it is not claimed as green.
 - Targeted: `ctest --test-dir build-mingw -R
   'engine-buffered-preedit|engine-candidate-model|engine-golden-judgement|engine-wordset'`
-  — pass.
+  — 4/4 pass.
 - `./build-mingw/candidate-frontend-test.exe` — `candidate-frontend-test: ok`.
 - TSF standalone (MSVC 19.44, `build-msvc` static lib):
   flagged `HUNMIN_SUGGESTION_RECORD=ON` and default OFF builds, `ctest -L
   tier-F1` — 26/26 pass each (conformance native/interim, trace writer,
-  `tsf-test`).
-- Android E1: `HUNMIN_BUILD_DIR=<worktree>/build-mingw bash tools/android-unit.sh`
-  — `PASS: 368/368 tier E1 tests ran and passed`.
-- `PYTHONUTF8=1 python3 tools/req-map-check.py --build-dir build-mingw`,
-  `docs-lint.py`, `wiki-lint.py`, `doctor.py`, `golden-checksums.py`,
-  `tools/ci-time-budget.sh build-mingw` — final outputs recorded in the
-  handoff report.
+  `tsf-test`, including the new test-phase VK_BACK pop/decline/fallback
+  agreement test).
+- Android E1: `eval "$(hunmin-sdk-env)"; HUNMIN_BUILD_DIR=<worktree>/build-mingw
+  bash tools/android-unit.sh` — `PASS: 368/368 tier E1 tests ran and passed`.
+- `PYTHONUTF8=1 python3 tools/req-map-check.py --build-dir build-mingw` —
+  `all 117 row(s) resolve`; `tools/docs-lint.py --build-dir build-mingw` —
+  0 errors (8 pre-existing glossary warnings); `tools/wiki-lint.py` — 0 errors;
+  `tools/doctor.py libhunmin/data` — 0 errors; `tools/golden-checksums.py
+  --check` — 11/11 ref-*.jsonl match; `tools/check-frontend-invariants.py` —
+  all invariants hold.
+- Budget measurement (manual equivalent because `tools/ci-time-budget.sh`
+  includes the environment-bound E2 registration): inner loop
+  `ctest -j16 -LE slow -E 'engine-android-e2e|engine-android-espresso'` —
+  29.76 s (budget 30 s; includes the new tests); slow tier excluding the
+  host-blocked Android mutation/E1 registrations — docs-lint 8.36 s etc.
+  `tools/ci-time-budget.sh build-mingw` itself was not completed because the
+  E2 registration blocks the inner-loop ctest on this host.
+- **Known conflict pending maintainer ruling:** slow-tier
+  `engine-off-identity` fails on `tests/golden/case-dubeolsik.jsonl` lines
+  106-110 at the per-syllable policy BackSpace: the approved FE18 2026-12-26
+  syllable delivery checkpoint fixes the delivered prefix, so the layer
+  differs from the engine jamo-deletion path (`../가` vs `../가ㄱ`), while
+  `docs/SPEC-MODES.md` ReqMode14 still says the per-syllable policy stays the
+  exact engine oracle. The coordinator asked that ReqMode14 and the
+  off-identity verification not be changed until the maintainer rules; the
+  test is left unmodified and not skipped.
 
 ## Environment / toolchain notes
 
