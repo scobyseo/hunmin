@@ -6,7 +6,9 @@ in `docs/SPEC-FRONTEND.md` §FE18 (2026-12-26 amendment), linked from
 `docs/SPEC-FRONTEND.md` §FE24/§FE25 and `docs/SPEC-MODES.md` §ReqMode8; this document
 records the mechanism, bounds, interaction rules, tests and the ruled decisions in §8, not
 a second home for requirement prose. No runtime code, tests, data, ABI symbol
-lists or goldens are changed in this design phase.
+lists or goldens are changed in this design phase. Implementation record and
+measured desktop values: `docs/IMPLEMENTATION-509.md` (Android AVD/SM-S938N
+cap measurement remains the environment-bound gate).
 
 Superseded design statements are marked at their clauses in
 `docs/DESIGN-CANDIDATE-MODEL.md` §2.4/§7.2/§7.3/§11.1/§11.3/§12,
