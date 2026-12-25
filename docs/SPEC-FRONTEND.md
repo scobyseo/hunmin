@@ -267,15 +267,17 @@ not restored or removed by this amendment; a BackSpace over delivered text
 keeps the existing client/path behavior (`FE5`, `FE18`). A key that delivers
 text mid-key is a delivery checkpoint even when it leaves new in-flight or
 held composition: delivered text is fixed and the snapshot history across it
-is rebound, while the still-held new composition remains live and editable. An
-empty TSF `take_word()` delivers nothing and is not a checkpoint. Restored
+is rebound to a synthesized post-delivery baseline, while the still-held new
+composition remains live and restorable over that baseline (no sticky
+deleted-key abstention applies to an immediate BackSpace on it). An empty TSF
+`take_word()` delivers nothing and is not a checkpoint. Unrecoverable history
+(snapshot bound eviction or allocation failure) remains fail-closed for the
+affected word, while a successfully restored delete carries no such abstention.
+Restored
 composition/word/key/candidate state is evaluated under the options and gates
 current at the BackSpace; a mid-word display-option change keeps its own reset
 semantics, and candidate context-clear or suspend gates do not rewrite restored
-key history. Unrecoverable
-history (snapshot bound eviction or allocation failure) remains fail-closed for
-the affected word, while a successfully restored delete carries no such
-abstention. The mechanism, bounds, costs and interaction rules are recorded in
+key history. The mechanism, bounds, costs and interaction rules are recorded in
 `docs/DESIGN-BACKSPACE-SNAPSHOT.md`; no requirement is duplicated there.
 
 ### FE21. A Hanja selection converts exactly the span it was offered for
