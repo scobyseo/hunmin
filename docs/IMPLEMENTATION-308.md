@@ -292,10 +292,13 @@ trial. Ring records v1/v2 are unchanged and still carry no option fields.
   (`test_state.cpp`), UI F1/F2/digit/Space/fallback (`test_engine_ui.cpp`) and
   F1/F2 + printable normalization translation vectors; no IBus legacy-cursor
   test was added. In `test_state.cpp` under `sin3-p2-basic`, `Key('1')` after
-  fallback is asserted as an ordinary composing literal (returns 1, appends to
-  preedit, list stays open, no commit), not as a selection key; Space fallback,
-  F1/F2 selection after fallback, and invalid keys set before layer creation
-  are also covered. These Linux sources are not built on this Windows host.
+  fallback is asserted as an ordinary composing literal (returns 1, preedit
+  becomes `가1`, list stays open, no commit), not as a selection key; the
+  refreshed candidate list is the one-edit correction pair `가` (deleting the
+  extra `1` from key log `kf1`) and `각` (rare-key substitution `1`→`c`), not
+  the former `kf` prefix completions. Space fallback, F1/F2 selection after
+  fallback, and invalid keys set before layer creation are also covered. These
+  Linux sources are not built on this Windows host.
 - Android tier E1: `CandidateSurfaceTest.kt` asserts the removed digit option,
   zeroed rank bindings/shift on touch and hardware layers, and no callback on
   unbound digits/characters.
