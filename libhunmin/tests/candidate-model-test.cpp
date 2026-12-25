@@ -71,9 +71,19 @@ struct KoEndRow {
     uint8_t allow;
     uint8_t cond;
 };
+struct KoFormRow {
+    const char *text;
+    uint32_t count;
+    uint8_t classes;
+    uint8_t flags;
+};
 
-void write_recognize_ko_ends(const std::filesystem::path &path,
-                             std::vector<KoEndRow> rows) {
+void write_recognize_ko_table(const std::filesystem::path &path,
+                              std::vector<KoFormRow> forms,
+                              std::vector<KoEndRow> rows) {
+    std::sort(forms.begin(), forms.end(), [](const KoFormRow &a, const KoFormRow &b) {
+        return std::strcmp(a.text, b.text) < 0;
+    });
     std::sort(rows.begin(), rows.end(), [](const KoEndRow &a, const KoEndRow &b) {
         int c = std::strcmp(a.text, b.text);
         if (c != 0) return c < 0;
@@ -81,10 +91,18 @@ void write_recognize_ko_ends(const std::filesystem::path &path,
         return a.cond < b.cond;
     });
     std::string b = "HMRKO001";
-    put_u32(b, 1);                        /* version */
-    put_u32(b, 0);                        /* nforms */
-    put_u32(b, (uint32_t)rows.size());    /* nends */
-    put_u32(b, 500000);                   /* cap */
+    put_u32(b, 1);                          /* version */
+    put_u32(b, (uint32_t)forms.size());     /* nforms */
+    put_u32(b, (uint32_t)rows.size());      /* nends */
+    put_u32(b, 500000);                     /* cap */
+    for (const KoFormRow &r : forms) {
+        size_t n = std::strlen(r.text);
+        put_u16(b, (uint16_t)n);
+        b.append(r.text, n);
+        put_u32(b, r.count);
+        b.push_back((char)r.classes);
+        b.push_back((char)r.flags);
+    }
     for (const KoEndRow &r : rows) {
         size_t n = std::strlen(r.text);
         put_u16(b, (uint16_t)n);
@@ -92,6 +110,36 @@ void write_recognize_ko_ends(const std::filesystem::path &path,
         put_u32(b, r.count);
         b.push_back((char)r.allow);
         b.push_back((char)r.cond);
+    }
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(b.data(), (std::streamsize)b.size());
+}
+
+void write_recognize_ko_ends(const std::filesystem::path &path,
+                             std::vector<KoEndRow> rows) {
+    write_recognize_ko_table(path, {}, std::move(rows));
+}
+void write_recognize_ko_one_ending(const std::filesystem::path &path, const char *ending);
+struct LatRow {
+    const char *text;
+    uint32_t count;
+    uint8_t classes;
+};
+void write_recognize_latin_table(const std::filesystem::path &path,
+                                 std::vector<LatRow> rows) {
+    std::sort(rows.begin(), rows.end(), [](const LatRow &a, const LatRow &b) {
+        return std::strcmp(a.text, b.text) < 0;
+    });
+    std::string b = "HMLAT001";
+    put_u32(b, 1);
+    put_u32(b, (uint32_t)rows.size());
+    put_u32(b, 500000);
+    for (const LatRow &r : rows) {
+        size_t n = std::strlen(r.text);
+        put_u16(b, (uint16_t)n);
+        b.append(r.text, n);
+        put_u32(b, r.count);
+        b.push_back((char)r.classes);
     }
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     out.write(b.data(), (std::streamsize)b.size());
@@ -326,6 +374,46 @@ class StagedCandidateTest : public CandidateTest {
         const char *dirs[2] = {rootstr.c_str(), kRepoData};
         ctx_ = hunmin_ctx_new(dirs, 2);
         ASSERT_NE(ctx_, nullptr);
+    }
+    void enable_mixed_rules(int min_stem = 2, int max_splits = 8,
+                            int max_suffix = 12, int max_candidates = 2,
+                            bool suppress = true,
+                            const char *classes = "\"nominal\"",
+                            const char *sources =
+                                "\"dictionary\", \"command\", \"compound\", \"user\"") {
+        char mixed[512];
+        snprintf(mixed, sizeof mixed,
+                 "  \"prefix_scan_cap\": 64\n },\n"
+                 " \"mixed\": {\n"
+                 "  \"particle_attachment_classes\": [%s],\n"
+                 "  \"stem_sources\": [%s],\n"
+                 "  \"min_stem_len\": %d,\n"
+                 "  \"max_splits\": %d,\n"
+                 "  \"max_suffix_keys\": %d,\n"
+                 "  \"max_candidates\": %d,\n"
+                 "  \"suppress_when_whole_recognized\": %s\n"
+                 " }\n}",
+                 classes, sources, min_stem, max_splits, max_suffix,
+                 max_candidates, suppress ? "true" : "false");
+        replace_in_file(root_ / "candidate" / "recognize-rules.json",
+                        "  \"prefix_scan_cap\": 64\n }\n}", mixed);
+    }
+    void set_mixed_weights(double w, double b) {
+        char repl[256];
+        snprintf(repl, sizeof repl,
+                 "\"mixed_weight\": %.6f,\n   \"mixed_bias\": %.6f,\n   \"neutral_context\": 0.0",
+                 w, b);
+        replace_in_file(root_ / "candidate" / "ranking.json",
+                        "\"neutral_context\": 0.0", repl, true);
+    }
+    double candidate_freq(hunmin_buffered_preedit *l, int i) {
+        return hunmin_buffered_preedit_candidate_feature(l, i, "frequency");
+    }
+    int find_pre_text(hunmin_buffered_preedit *l, const char *text) {
+        int n = hunmin_buffered_preedit_candidate_count(l);
+        for (int i = 0; i < n; i++)
+            if (pre(hunmin_buffered_preedit_candidate_text(l, i)) == text) return i;
+        return -1;
     }
     std::pair<std::string, int> run_keys(const char *keys, const char *layout,
                                          bool latin_mode, int autoswitch = 1) {
@@ -2954,6 +3042,473 @@ TEST_F(StagedCandidateTest, NonFiniteShownScoreHasNoConfidence) {
         }
     }
     ASSERT_TRUE(saw_nonfinite) << "overflowed ranking weight should yield a non-finite score";
+    hunmin_buffered_preedit_free(l);
+}
+
+/* ------------------------------------------------ #339 mixed stem+particle */
+static hunmin_buffered_preedit *make_latin_layer(hunmin_ctx *ctx,
+                                                 const char *hangul_layout,
+                                                 int autoswitch = 1) {
+    hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(
+        ctx, hangul_layout, "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+    if (!l) return nullptr;
+    hunmin_buffered_preedit_set_option(l, "candidate_surface", 1);
+    hunmin_buffered_preedit_set_option(l, "autoswitch", autoswitch);
+    hunmin_key_result out{};
+    hunmin_buffered_preedit_toggle_language(l, &out);
+    return l;
+}
+
+static int find_pre_in(hunmin_buffered_preedit *l, const char *text) {
+    int n = hunmin_buffered_preedit_candidate_count(l);
+    for (int i = 0; i < n; i++)
+        if (pre(hunmin_buffered_preedit_candidate_text(l, i)) == text) return i;
+    return -1;
+}
+
+static std::string type_latin_literal(hunmin_buffered_preedit *l, const char *keys) {
+    std::string committed;
+    for (const char *q = keys; *q; q++) {
+        hunmin_key_result out{};
+        hunmin_buffered_preedit_process_key(l, (unsigned char)*q, 0, &out);
+        if (out.commit && *out.commit) committed += pre(out.commit);
+    }
+    return committed;
+}
+
+TEST(AutoswitchCandidateTest, RealDataMixedStemParticleRequiredCases) {
+    const char *dir = kRepoData;
+    hunmin_ctx *ctx = hunmin_ctx_new(&dir, 1);
+    ASSERT_NE(ctx, nullptr);
+    const char *layouts[] = {"sin3-p2-basic", "sin3-p2"};
+    for (const char *layout : layouts) {
+        hunmin_buffered_preedit *l = make_latin_layer(ctx, layout);
+        ASSERT_NE(l, nullptr);
+        type_latin_literal(l, "samplejgs");
+        ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0) << layout;
+        int i = find_pre_in(l, "sample은");
+        ASSERT_NE(i, -1) << layout;
+        EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_source_kind(l, i)), "mixed");
+        EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_language(l, i)), "latin");
+        EXPECT_EQ(hunmin_buffered_preedit_candidate_opposite(l, i), 0);
+        EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_kind(l, i)), "completion");
+        EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_cause(l, i)), "none");
+        EXPECT_EQ(hunmin_buffered_preedit_candidate_first_error(l, i), -1);
+        EXPECT_EQ(hunmin_buffered_preedit_candidate_guard(l, i) &
+                  HUNMIN_CANDIDATE_GUARD_DIST0_FIRST_ENTRY, 0u);
+        EXPECT_DOUBLE_EQ(hunmin_buffered_preedit_candidate_feature(l, i, "edit_cost"), 0.0);
+        EXPECT_DOUBLE_EQ(hunmin_buffered_preedit_candidate_feature(l, i, "distance0"), 0.0);
+        EXPECT_DOUBLE_EQ(hunmin_buffered_preedit_candidate_feature(l, i, "context"), 0.0);
+        EXPECT_DOUBLE_EQ(hunmin_buffered_preedit_candidate_feature(l, i, "recent"), 0.0);
+        EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 9);
+        hunmin_key_result out{};
+        ASSERT_EQ(hunmin_buffered_preedit_candidate_choose(l, i, &out), 1) << layout;
+        EXPECT_EQ(pre(out.commit), "sample은") << layout;
+        EXPECT_EQ(hunmin_buffered_preedit_take_judgement(l), -1);
+        EXPECT_EQ(hunmin_buffered_preedit_language(l), HUNMIN_LANGUAGE_LATIN);
+        /* Next key stays Latin. */
+        out = hunmin_key_result{};
+        hunmin_buffered_preedit_process_key(l, 'a', 0, &out);
+        EXPECT_EQ(hunmin_buffered_preedit_language(l), HUNMIN_LANGUAGE_LATIN);
+        hunmin_buffered_preedit_free(l);
+    }
+    /* Command stem / symbol-prefixed form sourced through `command`. */
+    {
+        hunmin_buffered_preedit *l = make_latin_layer(ctx, "sin3-p2-basic");
+        ASSERT_NE(l, nullptr);
+        type_latin_literal(l, "/quitjgs");
+        ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+        int i = find_pre_in(l, "/quit은");
+        ASSERT_NE(i, -1);
+        EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_source_kind(l, i)), "mixed");
+        hunmin_buffered_preedit_free(l);
+    }
+    /* dubeolsik suffix dms -> 은 (stem go and command /quit avoid the whole
+     * Latin compound reading that suppress_when_whole_recognized handles). */
+    {
+        hunmin_buffered_preedit *l = make_latin_layer(ctx, "dubeolsik");
+        ASSERT_NE(l, nullptr);
+        type_latin_literal(l, "godms");
+        ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+        int i = find_pre_in(l, "go은");
+        ASSERT_NE(i, -1);
+        EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_source_kind(l, i)), "mixed");
+        EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_language(l, i)), "latin");
+        hunmin_buffered_preedit_free(l);
+        l = make_latin_layer(ctx, "dubeolsik");
+        type_latin_literal(l, "/quitdms");
+        ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+        ASSERT_NE(find_pre_in(l, "/quit은"), -1);
+        hunmin_buffered_preedit_free(l);
+    }
+    /* Whole-reading recognized guard: `sample` is a recognized dictionary word. */
+    {
+        hunmin_buffered_preedit *l = make_latin_layer(ctx, "sin3-p2-basic");
+        type_latin_literal(l, "sample");
+        ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+        EXPECT_EQ(find_pre_in(l, "sample은"), -1);
+        hunmin_buffered_preedit_free(l);
+    }
+    /* Candidate-only boundary: space never auto-applies the mixed string. */
+    {
+        hunmin_buffered_preedit *l = make_latin_layer(ctx, "sin3-p2-basic");
+        std::string committed = type_latin_literal(l, "samplejgs");
+        hunmin_key_result out{};
+        hunmin_buffered_preedit_process_key(l, ' ', 0, &out);
+        if (out.commit && *out.commit) committed += pre(out.commit);
+        EXPECT_NE(committed.find("samplejgs"), std::string::npos);
+        EXPECT_EQ(committed.find("은"), std::string::npos);
+        EXPECT_EQ(hunmin_buffered_preedit_take_judgement(l), -1);
+        hunmin_buffered_preedit_free(l);
+    }
+    hunmin_ctx_free(ctx);
+}
+
+TEST_F(StagedCandidateTest, MixedDeliveredPrefixSpanAndSelection) {
+    write_recognize_ko_ends(root_ / "candidate" / "recognize-ko.bin",
+                            {{"은", 35606, 1, 1}});
+    enable_mixed_rules();
+    reopen_ctx();
+    hunmin_buffered_preedit *l = make_latin_layer(ctx_, "sin3-p2-basic");
+    ASSERT_NE(l, nullptr);
+    type_latin_literal(l, "samplejgs");
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    int i = find_pre_in(l, "sample은");
+    ASSERT_NE(i, -1);
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_source_kind(l, i)), "mixed");
+    hunmin_key_result out{};
+    ASSERT_EQ(hunmin_buffered_preedit_candidate_choose(l, i, &out), 1);
+    EXPECT_EQ(pre(out.commit), "sample은");
+    EXPECT_EQ(hunmin_buffered_preedit_take_judgement(l), -1);
+    EXPECT_EQ(hunmin_buffered_preedit_language(l), HUNMIN_LANGUAGE_LATIN);
+    hunmin_buffered_preedit_free(l);
+
+    /* Delivered prefix `sample`: candidate eligible; choosing returns only the
+     * suffix `은` so the client's delivered `sample` survives. */
+    l = make_latin_layer(ctx_, "sin3-p2-basic");
+    type_latin_literal(l, "sample");
+    (void)hunmin_buffered_preedit_take_word(l);
+    type_latin_literal(l, "jgs");
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    i = find_pre_in(l, "sample은");
+    ASSERT_NE(i, -1);
+    out = hunmin_key_result{};
+    ASSERT_EQ(hunmin_buffered_preedit_candidate_choose(l, i, &out), 1);
+    EXPECT_EQ(pre(out.commit), "은");
+    EXPECT_EQ(hunmin_buffered_preedit_take_judgement(l), -1);
+    hunmin_buffered_preedit_free(l);
+
+    /* Delivered prefix `samplej`: mixed text does not start with it, so it is
+     * filtered out; a stale choose returns 0. */
+    l = make_latin_layer(ctx_, "sin3-p2-basic");
+    type_latin_literal(l, "samplej");
+    (void)hunmin_buffered_preedit_take_word(l);
+    type_latin_literal(l, "gs");
+    (void)hunmin_buffered_preedit_candidate_refresh(l);
+    EXPECT_EQ(find_pre_in(l, "sample은"), -1);
+    out = hunmin_key_result{};
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_choose(l, 0, &out), 0);
+    EXPECT_EQ(hunmin_buffered_preedit_language(l), HUNMIN_LANGUAGE_LATIN);
+    hunmin_buffered_preedit_free(l);
+}
+
+TEST_F(StagedCandidateTest, MixedParticlePredicateMultiClassAndNegatives) {
+    const auto ko_path = root_ / "candidate" / "recognize-ko.bin";
+    const auto rules_path = root_ / "candidate" / "recognize-rules.json";
+    write_recognize_ko_ends(ko_path, {{"가", 20, 1, 0}, {"가", 50, 6, 0}, {"가", 30, 9, 0}});
+    enable_mixed_rules();
+    reopen_ctx();
+    auto run = [&]() -> std::pair<int, double> {
+        hunmin_buffered_preedit *l = make_latin_layer(ctx_, "dubeolsik");
+        type_latin_literal(l, "samplerk");
+        int n = hunmin_buffered_preedit_candidate_refresh(l);
+        int idx = find_pre_in(l, "sample가");
+        double f = idx >= 0 ? hunmin_buffered_preedit_candidate_feature(l, idx, "frequency")
+                            : NAN;
+        hunmin_buffered_preedit_free(l);
+        (void)n;
+        return {idx, f};
+    };
+    auto r = run();
+    ASSERT_GE(r.first, 0) << "nominal mask must match allow=1 particle row";
+    EXPECT_NEAR(r.second, std::log(1.0 + std::sqrt(20.0)), 1e-9);
+    replace_in_file(rules_path, "\"particle_attachment_classes\": [\"nominal\"]",
+                    "\"particle_attachment_classes\": [\"nominal\", \"adverb\"]");
+    reopen_ctx();
+    r = run();
+    ASSERT_GE(r.first, 0) << "M=9 matches allow=1 and allow=9";
+    EXPECT_NEAR(r.second, std::log(1.0 + std::sqrt(30.0)), 1e-9);
+    replace_in_file(rules_path,
+                    "\"particle_attachment_classes\": [\"nominal\", \"adverb\"]",
+                    "\"particle_attachment_classes\": [\"nominal\", \"verb\", \"adjective\"]");
+    reopen_ctx();
+    r = run();
+    ASSERT_GE(r.first, 0) << "M=7 matches allow=1 and allow=6";
+    EXPECT_NEAR(r.second, std::log(1.0 + std::sqrt(50.0)), 1e-9);
+    replace_in_file(rules_path,
+                    "\"particle_attachment_classes\": [\"nominal\", \"verb\", \"adjective\"]",
+                    "\"particle_attachment_classes\": [\"verb\", \"adjective\"]");
+    reopen_ctx();
+    r = run();
+    ASSERT_GE(r.first, 0) << "M=6 matches allow=6 only";
+    EXPECT_NEAR(r.second, std::log(1.0 + std::sqrt(50.0)), 1e-9);
+    /* Only allow=9 / only allow=6 with nominal mask: no mixed candidate. */
+    replace_in_file(rules_path,
+                    "\"particle_attachment_classes\": [\"verb\", \"adjective\"]",
+                    "\"particle_attachment_classes\": [\"nominal\"]");
+    write_recognize_ko_ends(ko_path, {{"가", 30, 9, 0}});
+    reopen_ctx();
+    EXPECT_LT(run().first, 0) << "allow=9 suffix row must not match nominal";
+    write_recognize_ko_ends(ko_path, {{"가", 50, 6, 0}});
+    reopen_ctx();
+    EXPECT_LT(run().first, 0) << "allow=6 ending row must not match nominal";
+    /* ko_form table entry with the same text is never selected. */
+    write_recognize_ko_table(ko_path, {{"가", 999, 1, 1}}, {});
+    reopen_ctx();
+    EXPECT_LT(run().first, 0) << "ko_form word row must not be used as a particle";
+    write_recognize_ko_table(ko_path, {{"가", 999, 1, 1}}, {{"가", 7, 1, 0}});
+    reopen_ctx();
+    r = run();
+    ASSERT_GE(r.first, 0);
+    EXPECT_NEAR(r.second, std::log(1.0 + std::sqrt(7.0)), 1e-9)
+        << "only ending/particle row count supplies particle_count";
+    /* Tie-break: highest count wins (cond ignored for matching). */
+    write_recognize_ko_ends(ko_path, {{"가", 5, 1, 0}, {"가", 9, 1, 1}, {"가", 9, 1, 2}});
+    reopen_ctx();
+    r = run();
+    ASSERT_GE(r.first, 0);
+    EXPECT_NEAR(r.second, std::log(1.0 + std::sqrt(9.0)), 1e-9);
+}
+
+TEST_F(StagedCandidateTest, MixedBoundsSplitsAndFailClosed) {
+    const auto ko_path = root_ / "candidate" / "recognize-ko.bin";
+    const auto rules_path = root_ / "candidate" / "recognize-rules.json";
+    write_recognize_ko_ends(ko_path, {{"가", 10, 1, 0}});
+    enable_mixed_rules(2, 1, 12, 2);
+    reopen_ctx();
+    auto run = [&](const char *keys, const char *want) -> bool {
+        hunmin_buffered_preedit *l = make_latin_layer(ctx_, "dubeolsik");
+        type_latin_literal(l, keys);
+        int n = hunmin_buffered_preedit_candidate_refresh(l);
+        bool found = find_pre_in(l, want) != -1;
+        hunmin_buffered_preedit_free(l);
+        (void)n;
+        return found;
+    };
+    /* max_splits=1: only suffix_len=1 evaluated (skipped, incomplete jamo),
+     * which still counts, so suffix_len=2 split is never evaluated. */
+    EXPECT_FALSE(run("samplerk", "sample가"));
+    replace_in_file(rules_path, "\"max_splits\": 1", "\"max_splits\": 2");
+    reopen_ctx();
+    EXPECT_TRUE(run("samplerk", "sample가")) << "max_splits=2 reaches the suffix_len=2 split";
+    /* max_suffix_keys=1 does not evaluate suffix_len=2. */
+    replace_in_file(rules_path, "\"max_suffix_keys\": 12", "\"max_suffix_keys\": 1");
+    replace_in_file(rules_path, "\"max_splits\": 2", "\"max_splits\": 8");
+    reopen_ctx();
+    EXPECT_FALSE(run("samplerk", "sample가"));
+    replace_in_file(rules_path, "\"max_suffix_keys\": 1", "\"max_suffix_keys\": 12");
+    replace_in_file(rules_path, "\"max_splits\": 8", "\"max_splits\": 2");
+    reopen_ctx();
+    EXPECT_TRUE(run("samplerk", "sample가"));
+    /* min_stem_len: sample has 6 characters. */
+    replace_in_file(rules_path, "\"min_stem_len\": 2", "\"min_stem_len\": 7");
+    reopen_ctx();
+    EXPECT_FALSE(run("samplerk", "sample가"));
+    replace_in_file(rules_path, "\"min_stem_len\": 7", "\"min_stem_len\": 6");
+    reopen_ctx();
+    EXPECT_TRUE(run("samplerk", "sample가"));
+    /* Malformed mixed object fails closed only for the mixed pool. */
+    replace_in_file(rules_path, "\"particle_attachment_classes\": [\"nominal\"]",
+                    "\"particle_attachment_classes\": [\"bogus\"]");
+    reopen_ctx();
+    EXPECT_FALSE(run("samplerk", "sample가"));
+    {
+        hunmin_buffered_preedit *l = make_latin_layer(ctx_, "sin3-p2-basic");
+        type_latin_literal(l, "sample");
+        ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+        EXPECT_NE(find_pre_in(l, "sample"), -1)
+            << "malformed mixed rules must not disable existing Latin candidates";
+        hunmin_buffered_preedit_free(l);
+    }
+    /* Missing recognize-ko.bin fails closed for mixed without disabling Latin. */
+    std::error_code ec;
+    std::filesystem::remove(ko_path, ec);
+    ASSERT_FALSE(ec);
+    reopen_ctx();
+    EXPECT_FALSE(run("samplerk", "sample가"));
+    /* Existing Korean candidates in the Hangul layer remain available. */
+    {
+        hunmin_buffered_preedit *l = make_layer("dubeolsik", 1);
+        ASSERT_NE(l, nullptr);
+        ASSERT_EQ(hunmin_buffered_preedit_candidate_prepare(l), 1);
+        type(l, keys_of("rk"));
+        ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+        EXPECT_NE(find_text(l, "가나"), -1);
+        hunmin_buffered_preedit_free(l);
+    }
+}
+
+TEST_F(StagedCandidateTest, MixedSourceFilteringDataDriven) {
+    const auto ko_path = root_ / "candidate" / "recognize-ko.bin";
+    const auto rules_path = root_ / "candidate" / "recognize-rules.json";
+    write_recognize_ko_ends(ko_path, {{"은", 100, 1, 1}});
+    write_recognize_latin_table(root_ / "candidate" / "recognize-latin.bin",
+                                {{"sample", 10, 1}, {"quit", 3, 2}});
+    enable_mixed_rules();
+    reopen_ctx();
+    auto run = [&](const char *keys, const char *want, const char *layout = "sin3-p2-basic")
+        -> std::pair<int, double> {
+        hunmin_buffered_preedit *l = make_latin_layer(ctx_, layout);
+        type_latin_literal(l, keys);
+        hunmin_buffered_preedit_candidate_refresh(l);
+        int idx = find_pre_in(l, want);
+        double f = idx >= 0 ? hunmin_buffered_preedit_candidate_feature(l, idx, "frequency")
+                            : NAN;
+        hunmin_buffered_preedit_free(l);
+        return {idx, f};
+    };
+    auto r = run("/quitjgs", "/quit은");
+    ASSERT_GE(r.first, 0);
+    EXPECT_NEAR(r.second, std::log(1.0 + std::sqrt(3.0 * 100.0)), 1e-9);
+    r = run("samplejgs", "sample은");
+    ASSERT_GE(r.first, 0);
+    EXPECT_NEAR(r.second, std::log(1.0 + std::sqrt(10.0 * 100.0)), 1e-9);
+    replace_in_file(rules_path,
+                    "\"stem_sources\": [\"dictionary\", \"command\", \"compound\", \"user\"]",
+                    "\"stem_sources\": [\"command\"]");
+    reopen_ctx();
+    EXPECT_LT(run("samplejgs", "sample은").first, 0)
+        << "dictionary stem filtered out by stem_sources";
+    EXPECT_GE(run("/quitjgs", "/quit은").first, 0);
+    replace_in_file(rules_path, "\"stem_sources\": [\"command\"]",
+                    "\"stem_sources\": [\"dictionary\"]");
+    reopen_ctx();
+    EXPECT_GE(run("samplejgs", "sample은").first, 0);
+    EXPECT_LT(run("/quitjgs", "/quit은").first, 0)
+        << "command stem filtered out by stem_sources";
+    /* user source via the person-owned user dictionary */
+    replace_in_file(rules_path, "\"stem_sources\": [\"dictionary\"]",
+                    "\"stem_sources\": [\"user\"]");
+    reopen_ctx();
+    const auto uf = root_ / "user-words.txt";
+    {
+        std::ofstream f(uf, std::ios::binary | std::ios::trunc);
+        f << "myword\n";
+    }
+    {
+        hunmin_buffered_preedit *l = make_latin_layer(ctx_, "sin3-p2-basic");
+        ASSERT_EQ(hunmin_buffered_preedit_load_user_words(l, uf.string().c_str()), 1);
+        type_latin_literal(l, "mywordjgs");
+        ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+        int idx = find_pre_in(l, "myword은");
+        ASSERT_NE(idx, -1);
+        EXPECT_NEAR(hunmin_buffered_preedit_candidate_feature(l, idx, "frequency"),
+                    std::log(1.0 + std::sqrt(1.0 * 100.0)), 1e-9);
+        hunmin_buffered_preedit_free(l);
+    }
+    /* compound stem via open+code from the shared dictionary */
+    replace_in_file(rules_path, "\"stem_sources\": [\"user\"]",
+                    "\"stem_sources\": [\"compound\"]");
+    reopen_ctx();
+    r = run("opencodejgs", "opencode은");
+    EXPECT_GE(r.first, 0) << "compound stem should be accepted when declared";
+}
+
+TEST_F(StagedCandidateTest, MixedWeightsWholeSuppressionAndOffIdentity) {
+    const auto ko_path = root_ / "candidate" / "recognize-ko.bin";
+    const auto rules_path = root_ / "candidate" / "recognize-rules.json";
+    write_recognize_ko_ends(ko_path, {{"은", 100, 1, 1}});
+    write_recognize_latin_table(root_ / "candidate" / "recognize-latin.bin",
+                                {{"dms", 8, 1}, {"sample", 10, 1}});
+    enable_mixed_rules();
+    reopen_ctx();
+    auto score_of = [&](const char *layout, const char *keys, const char *want) -> double {
+        hunmin_buffered_preedit *l = make_latin_layer(ctx_, layout);
+        type_latin_literal(l, keys);
+        hunmin_buffered_preedit_candidate_refresh(l);
+        int i = find_pre_in(l, want);
+        double s = i >= 0 ? hunmin_buffered_preedit_candidate_score(l, i) : NAN;
+        hunmin_buffered_preedit_free(l);
+        return s;
+    };
+    double s0 = score_of("sin3-p2-basic", "samplejgs", "sample은");
+    ASSERT_TRUE(std::isfinite(s0));
+    /* Absent mixed_weight/mixed_bias default to 0.0: score = frequency * b. */
+    {
+        hunmin_buffered_preedit *l = make_latin_layer(ctx_, "sin3-p2-basic");
+        type_latin_literal(l, "samplejgs");
+        hunmin_buffered_preedit_candidate_refresh(l);
+        int i = find_pre_in(l, "sample은");
+        ASSERT_GE(i, 0);
+        double f = hunmin_buffered_preedit_candidate_feature(l, i, "frequency");
+        EXPECT_NEAR(s0, f, 1e-6);
+        hunmin_buffered_preedit_free(l);
+    }
+    set_mixed_weights(5.0, -1.0);
+    reopen_ctx();
+    double s1 = score_of("sin3-p2-basic", "samplejgs", "sample은");
+    ASSERT_TRUE(std::isfinite(s1));
+    EXPECT_NEAR(s1 - s0, 4.0, 1e-6) << "mixed_weight + mixed_bias applied";
+    /* Whole-reading suppression: sample+dms is recognized as compound when
+     * `dms` is a Latin dictionary row; suppress true hides mixed, false shows. */
+    EXPECT_TRUE(std::isnan(score_of("dubeolsik", "sampledms", "sample은")));
+    replace_in_file(rules_path, "\"suppress_when_whole_recognized\": true",
+                    "\"suppress_when_whole_recognized\": false");
+    reopen_ctx();
+    double s2 = score_of("dubeolsik", "sampledms", "sample은");
+    EXPECT_TRUE(std::isfinite(s2)) << "suppress=false emits the mixed candidate";
+    /* autoswitch OFF: no mixed candidate, no key log. */
+    {
+        hunmin_buffered_preedit *l = make_latin_layer(ctx_, "sin3-p2-basic", 0);
+        ASSERT_NE(l, nullptr);
+        type_latin_literal(l, "samplejgs");
+        EXPECT_EQ(hunmin_buffered_preedit_candidate_refresh(l), 0);
+        EXPECT_EQ(hunmin_buffered_preedit_candidate_count(l), 0);
+        EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 0);
+        hunmin_buffered_preedit_free(l);
+    }
+}
+
+TEST_F(StagedCandidateTest, MixedSplitFollowsActiveLayoutKeys) {
+    /* A scratch layout with key `k` changed from ㅏ to ㅣ changes the suffix
+     * reading rk from 가 to 기; the mixed candidate follows the layout data. */
+    std::filesystem::create_directories(root_ / "layouts");
+    const auto src_layout = std::filesystem::path(kRepoData) / "layouts" / "dubeolsik.json";
+    {
+        std::ifstream in(src_layout, std::ios::binary);
+        std::string txt((std::istreambuf_iterator<char>(in)),
+                        std::istreambuf_iterator<char>());
+        cJSON *obj = cJSON_Parse(txt.c_str());
+        ASSERT_NE(obj, nullptr);
+        cJSON *id = cJSON_GetObjectItemCaseSensitive(obj, "id");
+        ASSERT_TRUE(cJSON_IsString(id));
+        cJSON_ReplaceItemInObjectCaseSensitive(obj, "id", cJSON_CreateString("zz-mixed"));
+        cJSON *keys = cJSON_GetObjectItemCaseSensitive(obj, "keys");
+        ASSERT_TRUE(cJSON_IsObject(keys));
+        cJSON *k = cJSON_GetObjectItemCaseSensitive(keys, "k");
+        ASSERT_TRUE(cJSON_IsObject(k));
+        cJSON_ReplaceItemInObjectCaseSensitive(k, "shift", cJSON_CreateString("\xE1\x85\xB5"));
+        cJSON_ReplaceItemInObjectCaseSensitive(k, "plain", cJSON_CreateString("\xE1\x85\xB5"));
+        char *out = cJSON_PrintUnformatted(obj);
+        ASSERT_NE(out, nullptr);
+        std::ofstream w(root_ / "layouts" / "zz-mixed.json", std::ios::binary | std::ios::trunc);
+        w << out;
+        cJSON_free(out);
+        cJSON_Delete(obj);
+    }
+    write_recognize_ko_ends(root_ / "candidate" / "recognize-ko.bin",
+                            {{"가", 10, 1, 0}, {"기", 44, 1, 0}});
+    enable_mixed_rules();
+    reopen_ctx();
+    hunmin_buffered_preedit *l = make_latin_layer(ctx_, "zz-mixed");
+    ASSERT_NE(l, nullptr);
+    type_latin_literal(l, "samplerk");
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    int gi = find_pre_in(l, "sample기");
+    ASSERT_NE(gi, -1) << "layout-derived suffix rk now reads 기";
+    EXPECT_EQ(find_pre_in(l, "sample가"), -1);
+    EXPECT_NEAR(hunmin_buffered_preedit_candidate_feature(l, gi, "frequency"),
+                std::log(1.0 + std::sqrt(1.0 * 44.0)), 1e-9);
     hunmin_buffered_preedit_free(l);
 }
 

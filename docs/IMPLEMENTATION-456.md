@@ -427,56 +427,144 @@ satisfy the acceptance line. The FE25 `lat` record path and natural-use offer
 outcomes remain `[person]`/§8.2 items and were not measured by this synthetic
 benchmark.
 
-## Mixed stem+particle data regeneration (pending implementation, #339)
+## Mixed stem+particle data regeneration (#339 implementation)
 
-Status: **implementation pending; no data file is changed by the 2026-12-26
-design/ruling docs.** The maintainer ruling of 2026-12-26 approved all six
-option-A #339 recommendations and confirmed the `candidate/2` regeneration
-plan (`model_version` and error-identity/ranking/recognition metadata
-consistency) as part of implementation; requirements/design are authoritative
-and no maintainer decision remains open. Design is
-`docs/DESIGN-MIXED-STEM-PARTICLE.md`; requirement text is
+Status: **implemented 2026-12-26; regenerated deterministically through the
+builder with `--model-version candidate/2` from the same approved public inputs
+whose logical ids and SHA-256 hashes are recorded in `meta.json`.** The design
+is `docs/DESIGN-MIXED-STEM-PARTICLE.md`; the requirement text is
 `docs/SPEC-FRONTEND.md` §FE24/§FE25 and the data contract is
-`docs/SPEC-SCHEMA.md` §Shared recognition data. The currently committed
-candidate directory still has `recognize-rules.json` without `mixed`,
-`ranking.json` without `mixed_weight`/`mixed_bias`, and `meta.json` without
-`ko_particles`/`ko_verbal_endings`/`method.recognition.mixed` and with
-`model_version: candidate/1`.
+`docs/SPEC-SCHEMA.md` §Shared recognition data. No artifact field was hand
+edited.
 
-When implementation runs, the builder (updated in that phase; never hand-edit
-generated files) must deterministically regenerate at least:
+### Builder command (run from repo root, `build-mingw/hunmin-sim.exe`)
 
-- `recognize-rules.json` — add the `mixed` object (classes, sources, bounds,
-  `suppress_when_whole_recognized`);
-- `ranking.json` — add finite `mixed_weight`/`mixed_bias` to every profile and
-  set `model_version` to `candidate/2`;
-- `meta.json` — add `counts.recognition.ko_particles` (target 155 allow=1
-  particle rows from `kfreq-particles`), `counts.recognition.ko_verbal_endings`
-  (target 521 allow=6 rows), `method.recognition.mixed` with the exact
-  deterministic strings plus `rules_sha256`/`ranking_sha256`, and bump
-  `model_version` to `candidate/2` with every `method.recognition.files`
-  entry following it;
-- every `error-*.json` — `identity.model_version` changes to `candidate/2` via
-  the same `--model-version candidate/2` builder input (the builder passes the
-  value into `build_error_model`, `build_ranking` and `meta`); all other JSON
-  values stay identical but the file hash changes.
+```sh
+python3 tools/build-candidate-lexicon.py \
+  --sentences round6-sentences=C:/Users/pc/hunmin-measurements/456-candidate-model-2026-12-20/sentences-train.jsonl \
+  --counts round6-tokens=C:/Users/pc/hunmin-measurements/ranker-base-split-2026-12-20/train/tokens.tsv \
+  --kfreq nikl-2003-kfreq=C:/Workspace/nikl-2003-freq/kfreq.zip \
+  --krdict krdict-json=libhunmin/data/krdict/krdict.json \
+  --tldr round2-tldr=C:/Users/pc/hunmin-measurements/intent-ranking-round2-2026-12-19/data/tldr/tldr-main.tar.gz \
+  --dotfiles round2-dotfiles=C:/Users/pc/hunmin-measurements/intent-ranking-round2-2026-12-19/data/dotfiles/dotfiles-main.tar.gz \
+  --python-docs round2-python-docs=C:/Users/pc/hunmin-measurements/intent-ranking-round2-2026-12-19/data/python_docs/py-modindex.html \
+  --rust-docs round2-rust-docs=C:/Users/pc/hunmin-measurements/intent-ranking-round2-2026-12-19/data/rust_docs/std-all.html \
+  --requests round2-requests=C:/Users/pc/hunmin-measurements/intent-ranking-round2-2026-12-19/data/requests/requests-main.tar.gz \
+  --flask round2-flask=C:/Users/pc/hunmin-measurements/intent-ranking-round2-2026-12-19/data/flask/flask-main.tar.gz \
+  --data libhunmin/data --sim build-mingw/hunmin-sim.exe \
+  --pair physical:sin3-p2 --pair physical:sin3-p2-basic --pair onscreen:dubeolsik \
+  --out libhunmin/data/candidate \
+  --licence-file C:/Users/pc/hunmin-measurements/456-candidate-model-2026-12-20/candidate-licence.txt \
+  --model-version candidate/2 \
+  --redistributable \
+  --source-note 'round-6 public training split seed 451 proportion 0.2 (document-level; held-out documents excluded); sentences-train.jsonl supplies M1 context counts; tokens.tsv class=hangul rows supply authoritative frequencies; public data only, no personal text, raw sentences/token lists not included; Latin sources are tldr English command examples/titles, dotfiles, Python/Rust docs, requests, flask; excluded sources per SPEC-SCHEMA'
+```
 
-The approved public inputs are the same logical sources and SHA-256 hashes
-recorded in `meta.source.inputs[]` (sentences/counts/kfreq/krdict/tldr/
-dotfiles/python-docs/rust-docs/requests/flask); they stay outside the
-repository, so the regeneration run is environment-bound and its command must
-be recorded here with the input hashes verified before the build, including
-`--model-version candidate/2`. Expected byte-identical unchanged files (verify
-with `cmp` and hashes, and record the result here as the 2026-12-22 #487
-rebuild did): `lexicon.bin`, `recognize-ko.bin`, `derived-ko.bin`,
-`recognize-latin.bin`, the three `keys-*.bin` indexes and `LICENSE.md`
-(existing `kfreq`/KOGL Type 1 and `krdict`/CC-BY-SA terms cover the
-particle/ending rows; no new source). The three `error-*.json` files are
-changed files whose only content delta is `identity.model_version`; verify and
-record that plus their new hashes. Record new byte sizes, SHA-256s for all
-changed files (`recognize-rules.json`, `ranking.json`, `meta.json`,
-`error-*.json`), counts, doctor/fixture results, classification-contract
-checks (allow=1/6/9 counts match `meta.json`), model_version equality across
-meta/ranking/error/files metadata, and test results in this section. Until
-that implementation run and record exist, `candidate/2` and the mixed data
-fields are targets, not committed artifact facts.
+The input SHA-256 values in `meta.source.inputs[]` stayed identical to the
+previous artifact (sentences `a5b38dba…`, tokens `0bede64e…`, kfreq
+`fde8b3b4…`, krdict `cbc651bc…`, and the six Latin source hashes recorded in
+`meta.json`). A second run to a temporary output directory produced the same
+bytes and hashes.
+
+### Changed and unchanged files
+
+Changed files (regenerated this round):
+
+| file | bytes | sha256 |
+|---|---:|---|
+| `recognize-rules.json` | 3,109 | `5ef4932e71ecf1da61110b20a0fd6306fbd688f92186334a79c531f5bf0b544a` |
+| `ranking.json` | 10,946 | `617ab19b876374febcf3742cdc76211e94ec33392aba8bea841ed7873ac63031` |
+| `meta.json` | 17,519 | `4f32fda92ff68c936499f15a6f59a0eabec44c4945d635470fcf1bacf9541677` |
+| `error-physical-sin3-p2.json` | 11,869 | `04cfe8d69b272ce583997dcdcae1e87082a64d07696defab5ef3d007c41990a9` |
+| `error-physical-sin3-p2-basic.json` | 11,875 | `e822fcce60a1f4cbe69800d8f1f4a27267f7aeab926081573919cf1a05d4f8be` |
+| `error-onscreen-dubeolsik.json` | 11,849 | `02033be8cb42b3d368e76927698336ce1eaed8f096a4ee849cc493a6e799c237` |
+
+The three `error-*.json` files differ only in `identity.model_version`
+(`candidate/1` -> `candidate/2`); their schema, threshold, alphabet, error
+classes, adjacency, rare-key counts and evaluation rows are identical to the
+previous committed files. `ranking.json` gains finite `mixed_weight`/`mixed_bias`
+`0.0` on every profile and changes `model_version` to `candidate/2`.
+`recognize-rules.json` gains the optional `mixed` object with the approved
+initial values (`particle_attachment_classes=["nominal"]`,
+`stem_sources=["dictionary","command","compound","user"]`, bounds 2/8/12/2,
+`suppress_when_whole_recognized=true`). `meta.json` gains
+`counts.recognition.ko_particles=155` and `ko_verbal_endings=521`, the exact
+`method.recognition.mixed` five-string object with `rules_sha256`/`ranking_sha256`
+matching the written files, and `model_version=candidate/2` (also in every
+`method.recognition.files[*].model_version`).
+
+Unchanged files (verified byte-identical against the previous committed files;
+`cmp`/SHA-256 match):
+
+| file | bytes | sha256 |
+|---|---:|---|
+| `lexicon.bin` | 13,892,456 | `8b7f253954bdeb134cad5d6ab8c6d29894c29532937628d4ebf8047791eeaf1d` |
+| `recognize-ko.bin` | 649,981 | `be64dcd3130d1dad8feebd4215f372f16b830e7316c894166c93599d6a7a602e` |
+| `recognize-latin.bin` | 464,071 | `bee3df349d22e9d185b525851d639dbc7b1ea1f9627dff0361000128c945ab8b` |
+| `derived-ko.bin` | 512,121 | `7249064ae8eccbf5df9a701701c18c2192dcf8ac68095832fac136dea0363dfd` |
+| `keys-sin3-p2.bin` | 3,544,059 | `6f2e9517b7c4729fe792dc566f5656621b4f8e0491036cb0cce7267705864212` |
+| `keys-sin3-p2-basic.bin` | 3,544,065 | `9dbed5b1ea7377e1366d666cec59c5508c889059e86695866ae944560353f024` |
+| `keys-dubeolsik.bin` | 3,534,468 | `ab1f573f0b8cc92a827fd55ad000205b41d99d3bfd4c0b850dbdc082600db649` |
+| `LICENSE.md` | 8,458 | `ea4ff6cc4194756edfee1848cd0c1776bac6c82796fe4c8a43c966dcdb399acb` |
+
+Counts (`meta.json counts.recognition`): `latin_entries=26890`,
+`ko_forms=37523`, `ko_endings=825` (`ko_particles=155`, `ko_verbal_endings=521`,
+`ko_suffixes=149`; sum 825), `derived_forms=20000`, `base_words=214493`,
+`rejected.krdict=1133`, `rejected.latin=0`, `derived_rejected=0`.
+Model-version equality verified across `meta.model_version`, `ranking.json`
+`model_version`, every `error-*.json` `identity.model_version` and every
+`method.recognition.files[*].model_version` (`candidate/2`); the running engine
+reports `candidate/2/none` as its model version.
+
+### Verification and environment-bound status
+
+- `PYTHONUTF8=1 python3 tools/doctor.py libhunmin/data` — 0 errors (11
+  pre-existing hanja/idiom duplicate-reading warnings); the committed
+  classification contract (ending/particle `allow` in {1,6,9}, counts matching
+  meta, `recognize-rules.json` mixed schema, ranking mixed weights, meta
+  `method.recognition.mixed` constants/hashes and model_version equality) is
+  enforced by the updated doctor.
+- `PYTHONUTF8=1 python3 tools/candidate-fixture-check.py` — ok, including
+  committed-data #339 checks, base-fixture mixed-absent acceptance and staged
+  valid/negative doctor roots (malformed mixed rules/classes/sources/bounds/
+  flags, non-numeric/non-finite mixed weights, allow-mask classification,
+  count mismatch, model_version mismatch, no matching particle rows).
+- `tools/candidate-eval.py --selfcheck` — ok (12 queries) through the fixture
+  check.
+- `tools/req-map-check.py --build-dir build-mingw` — all 117 rows resolve;
+  `tools/docs-lint.py --build-dir build-mingw` — 0 errors (8 pre-existing
+  abbreviation warnings); `tools/wiki-lint.py` — 0 errors (83 advisory raw-page
+  stamps).
+- `ctest --test-dir build-record -j16 -LE 'slow|tier-E0|tier-E1|tier-E2'
+  --output-on-failure` — 130/130 selected tests passed in 19.36 s wall
+  (5 expected external/absent skips: `candidate-public-reproduction`,
+  `keymap-fixture`, `align-16k`, `builds-fcitx5-addon`,
+  `modes-corpus-selfcheck`). This includes `engine-candidate-model`,
+  `candidate-frontend`, `engine-candidates`, `suggestion-record-vector`,
+  `suggestion-ring-test`, `suggestion-record-selfcheck`, `suggestion-hook-test`,
+  `suggestion-ingest-test`, `schema-contract`, `candidate-fixture-check`,
+  `req-map` and `docs-lint`. `engine-candidate-model` includes the #339 mixed
+  cases: `samplejgs` -> `sample은` on both sin3-p2 layouts, dubeolsik `dms` ->
+  `은`, delivered-prefix span, selection/no-mode-switch, particle predicate/
+  multi-class/negatives, `max_splits` evaluated-index, layout-derived split keys, source filtering,
+  weights and whole-reading suppression.
+- `HUNMIN_BUILD_DIR=C:/Workspace/worktrees/hunmin/task-339-mixed-stem-particle/build-mingw
+  bash tools/android-unit.sh` — `PASS: 370/370 tier E1 tests ran and passed`
+  (includes the extended `SuggestionRecordWriterTest` v2 mixed vectors,
+  `SuggestionMappingTest` mixed mapping/rejection cases and
+  `CandidateSurfaceTest` mixed strip tap/no-mode-switch/OFF cases).
+- Environment-bound (not claimed measured here): paired-Linux fcitx5/IBus
+  tiers (`engine-d2-ui`, `engine-d1-ibus`, `engine-d2-ibus-ui`), live TSF trial
+  `[person]`, Android emulator E2E (`engine-android-e2e`, `[AVD]`) and physical
+  device rounds (`[device]`), and real-stack latency/performance measurements.
+- Local `tools/ci-time-budget.sh` measurements on this host were over the 30 s
+  inner-loop budget because the configured host trees include Android/E2E
+  guard paths: the pre-extension baseline run on `build-mingw` reported inner
+  loop `1123.8 s` (over budget; Android Gradle host guard) and was stopped
+  during the slow tier; the post-extension run on `build-record` reported inner
+  loop `319.1 s`, slow tier `16.9 s` (within 60 s), and the `-LE mutation`
+  suite was stopped at the 1200 s tool timeout while `tools/android-e2e.sh` was
+  running. The two host numbers are not like-for-like (different configured
+  trees and environment-bound Android tests), and no claim is made that the
+  local wall clock meets the CI budget; the selected core suite above ran in
+  19.36 s.
