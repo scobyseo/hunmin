@@ -812,3 +812,121 @@ not on the full glass. The tablet split has no such inset (56/57 px edges).
 `tools/keypad-split-check.py` (including the corrected two-chip group-centre
 check), `tools/keypad-geometry-check.py` and `tools/keypad-symbol-data` pass on
 these dumps; numeric `0` placement stays as the survey proposal (pending ruling).
+
+## 18 Touch-position correction (KP28)
+
+Maintainer direction (2026-12-25, verbatim): "3을 거쳐서 2로 가려는 거야."
+The requirement is `docs/SPEC-ANDROID-KEYPAD.md#§KP28`; the measurement
+contract it acts on is `docs/TOUCH-GEOMETRY.md` (KP26). The final-text filter
+uses no prompt sheet and no surrounding-text read: it compares the IME's own
+delivered/preedit output and delete actions, which keeps I9 intact.
+
+### 18.1 What is learned, and where it lives
+
+- **Unit of learning.** Every eligible touch tap on a keycap contributes its
+  press point normalised by the keycap's own size (`u = x / w`, `v = y / h`) to
+  a per-key aggregate. The aggregate stores only `(n, mean_u, mean_v)` —
+  never raw points, never taps, never text. The mean is updated incrementally
+  with `n` capped at 256 (a bounded exponential mean after the cap), so storage
+  and work are O(keys) and cannot grow with session length.
+- **Eligibility (additive fields are quality gates).** A sample is ignored when
+  there is no finger point (`w <= 0` or `h <= 0`), when `outcome == "none"` (the
+  press reached nothing), when the gesture recorded more than one pointer
+  (`pointers > 1`), or when a touch `size` is larger than 1.5 × the larger
+  keycap side (palm/whole-hand contact). Accessibility clicks have no point and
+  therefore never learn or apply. Gesture records are not presses and never
+  learn.
+- **Final-text filter and correction transfer.** A text press is held as a
+  pending press with the composition/commit state it produced, not learned
+  immediately. `TouchCorrectionTracker` mirrors only the IME's own tracked
+  output (preedit snapshots, own commits and delete actions — never a
+  surrounding-text read, I9) and releases a press to the model only when its
+  output survives. A preedit delete matches the prior composition state and
+  pops exactly the press(es) it undid; committed-text deletes pop the
+  per-character owner entries the IME committed. A removed press is excluded
+  from the wrong key's statistics. If a retype of a different character key
+  follows in the same bucket/generation within the provisional retype window
+  (5 text presses / 3 s) and the original finger point lies within the target's
+  correction reach (`-0.20..1.20` normalised from its static rect), that point
+  is converted into the retyped key's local coordinates and emitted as a
+  sample for the intended key. Otherwise the deleted press is only excluded.
+  The tracked output is transient, in memory and bounded (last two boundary
+  segments, at most 256 pending presses / committed characters, 32 suspects);
+  only aggregate count/mean survives in the local model. Word/editor boundaries
+  clear the retype window and settle older segments; editor finish/focus loss
+  flushes the remaining surviving presses as final.
+- **Local storage.** One app-private `SharedPreferences` entry holds the model
+  (`TouchCorrectionModel` serialised as schema-versioned JSON; malformed or
+  unknown-version data degrades to the empty model), and one boolean holds the
+  opt-out switch. Nothing leaves the device and no network path exists.
+- **Keying and layout changes.** Buckets are `page + data id`: `TEXT:<layout id>`
+  (the layout id parsed from the layout JSON — `dubeolsik` for Hangul, `us-qwerty`
+  for Latin) and each symbol/numeric page's own `SymbolScreen.id`. A layout or
+  page change therefore reads its own bucket and never applies another
+  layout's offsets; an unknown bucket starts at zero. Because `u`/`v` are
+  normalised to the keycap, the same bucket transfers across density, edge
+  margin, orientation and split without re-learning.
+- **Initialisation.** A fresh install has an empty model and correction is
+  enabled by default; until a key has at least `MIN_SAMPLES = 8` eligible
+  samples its offset is zero and hit-testing is byte-for-byte the static path.
+  Both constants are provisional tuning values for the [device] comparison,
+  not rulings.
+- **Opt-out and reset.** The keypad settings section has a `터치 위치 보정`
+  on/off choice and a `학습한 위치 보정 지우기` reset action. Off stops both
+  learning and applying (static hit boxes are restored immediately); reset
+  clears the model and writes the empty model.
+
+### 18.2 Offset, clamping and hit-area mapping
+
+For a key with statistics `n >= MIN_SAMPLES`, the raw offset is
+`(mean_u - 0.5, mean_v - 0.5)`. It is clamped radially to
+`MAX_OFFSET_FRACTION = 0.20` in normalised units (at most 20 % of the key's
+size in any direction). The hit rect is the key's static measured rect shifted
+by `(offset_u * width, offset_v * height)` and then clipped to the key's
+contiguous band bounds: horizontally its row side's key band (so it can never
+enter the palm margin, the split gap, or a side gutter), vertically the
+current page's key grid (so it can never enter a candidate strip). Keys stay
+where they are visually; only the accepted touch assignment moves.
+
+`KeypadHitTest.resolve` picks the shifted rect containing the point (nearest
+shifted centre if several overlap), falling back to the static rect containing
+the point when no shifted rect contains it. Candidate target views are checked
+before the keypad hit test so candidate chips keep their own clicks; when no
+correction applies for the page (or the resulting offset is zero and the
+target unchanged) `KeypadView.dispatchTouchEvent` delegates to the normal
+view dispatch unchanged. A chosen key receives the original event stream
+translated into that keycap's local coordinates, so gestures, long presses,
+multi-pointer tracking in `PointerTrackingRoot`, and accessibility
+`performClick` paths are unchanged; the view keeps the same key listener and
+the same tap/gesture decision code.
+
+### 18.3 Trace fields and count-only reporting
+
+`ui: press` gains optional additive fields emitted only for a touch press whose
+page has a correction offset for its key:
+
+- `corr_u`, `corr_v`: normalised offset applied to the target key's hit rect
+  (`-0.20..0.20`), omitted when the target's offset is zero/absent.
+- `static_key`: present only when the corrected hit test chose a different key
+  from the static hit test; its value is the key id the static rects would have
+  chosen, or `""` when the point was in a gap/margin. Key ids are identifiers,
+  never typed text.
+
+`tools/touch-geometry.py` accepts corrected points slightly outside the static
+keycap (up to 0.5 normalised, the seam tolerance) and reports field coverage
+plus a count-only `correction` summary (presses with an applied offset,
+reassigned presses, and per-key applied-offset means/reassignment counts). The
+existing `by_key` centroids and KP25 `tools/input-cost.py --reconstruct` cost
+remain the before/after measures; raw commits/preedits stay in the existing
+fields and are never added by this feature.
+
+### 18.4 Verification and open device items
+
+Tier E1 `TouchCorrectionTest` covers eligibility, minimum samples, aggregation
+and storage round-trip, clamping and bounds, hit-rect mapping and tie/fallback
+behaviour, per-layout/page buckets, opt-out/reset, and unchanged static
+behaviour below threshold. `touch-geometry-selfcheck` covers the new trace
+fields and count-only report shape. The [device] lane still owes a natural-use
+before/after capture on the named phone (per-key placement, missing-input
+counts, KP25 cost) and the rollback comparison; the rollback path itself is the
+opt-out/reset pair above, already covered by tier E1.

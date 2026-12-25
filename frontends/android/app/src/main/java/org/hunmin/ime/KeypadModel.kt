@@ -60,6 +60,9 @@ class KeypadKeycaps private constructor(
      *  shifted-jamo sublabels, which the Hangul screen draws and the English
      *  screen does not. */
     val mode: String,
+    /** The layout file's own id (`dubeolsik`, `us-qwerty`), used as KP28's
+     *  per-layout offset bucket identity — never a second copy of layout data. */
+    val id: String,
 ) {
     /** Every key id the layout defines. */
     val ids: Set<String> get() = plain.keys
@@ -85,7 +88,9 @@ class KeypadKeycaps private constructor(
                 shifted[id] = defaultValue(key.opt("shift")) ?: plain[id]!!
             }
             require(plain.isNotEmpty()) { "layout file defines no keys" }
-            return KeypadKeycaps(plain, shifted, root.optString("mode", "hangul"))
+            return KeypadKeycaps(
+                plain, shifted, root.optString("mode", "hangul"), root.optString("id", ""),
+            )
         }
 
         /**

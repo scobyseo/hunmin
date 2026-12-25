@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import math
 import statistics
 import sys
 import tempfile
@@ -47,7 +48,11 @@ from pathlib import Path
 # a neighbour's hit area is the plausible winner. PROVISIONAL, and reported
 # alongside the raw numbers rather than used as a pass line.
 EDGE_BAND = 0.10
-TOUCH_FIELDS = ("x", "y", "w", "h", "dur_ms", "pointers", "pid", "pressure", "size")
+TOUCH_FIELDS = ("x", "y", "w", "h", "dur_ms", "pointers", "pid", "pressure", "size",
+                "corr_u", "corr_v", "static_key")
+# KP28: corrected seam assignments can land up to this far outside the static
+# keycap in normalised units; non-corrected records keep the old 1 px tolerance.
+POSITION_SLACK = 0.50
 
 
 def _read_trace(path: Path) -> tuple[dict, list[dict]]:
@@ -126,7 +131,11 @@ def summarise(records: list[dict], page: str | None = None,
             raise SystemExit("FAIL: a touch record has no w/h; cannot normalise")
         # Reject impossible geometry rather than folding it into the average.
         x, y = float(r["x"]), float(r["y"])
-        if not (-1 <= x <= w + 1 and -1 <= y <= h + 1):
+        if "corr_u" in r or "corr_v" in r or "static_key" in r:
+            if not (-POSITION_SLACK * w <= x <= (1 + POSITION_SLACK) * w and
+                    -POSITION_SLACK * h <= y <= (1 + POSITION_SLACK) * h):
+                continue
+        elif not (-1 <= x <= w + 1 and -1 <= y <= h + 1):
             continue
         per_key.setdefault(str(r.get("key")), []).append((x / w, y / h))
 
@@ -246,14 +255,62 @@ def offer_ring_join(records: list[dict], ring_path: Path) -> dict:
     return {"totals": totals, "by_key": per_key}
 
 
+def correction_summary(records: list[dict]) -> dict:
+    """KP28 count-only correction report: applied offsets and static reassignments.
+
+    Never carries typed/candidate text; key ids and `_none` are identifiers.
+    """
+    applied = reassigned = 0
+    by_key: dict[str, dict] = {}
+    for r in records:
+        if r.get("ui") not in ("press", "touch"):
+            continue
+        has_corr = "corr_u" in r and "corr_v" in r
+        static = r.get("static_key") if "static_key" in r else None
+        if not has_corr and static is None:
+            continue
+        key = str(r.get("key"))
+        d = by_key.setdefault(key, {
+            "applied": 0, "reassigned": 0,
+            "corr_u_sum": 0.0, "corr_v_sum": 0.0, "reassigned_from": {},
+        })
+        if has_corr:
+            try:
+                cu, cv = float(r["corr_u"]), float(r["corr_v"])
+            except (TypeError, ValueError):
+                cu = cv = float("nan")
+            if math.isfinite(cu) and math.isfinite(cv):
+                applied += 1
+                d["applied"] += 1
+                d["corr_u_sum"] += cu
+                d["corr_v_sum"] += cv
+        if static is not None:
+            reassigned += 1
+            d["reassigned"] += 1
+            src = str(static) if str(static) != "" else "_none"
+            d["reassigned_from"][src] = d["reassigned_from"].get(src, 0) + 1
+    out_by_key = {}
+    for key, d in by_key.items():
+        n = d["applied"]
+        out_by_key[key] = {
+            "applied": n,
+            "reassigned": d["reassigned"],
+            "mean_corr_u": (d["corr_u_sum"] / n if n else None),
+            "mean_corr_v": (d["corr_v_sum"] / n if n else None),
+            "reassigned_from": d["reassigned_from"],
+        }
+    return {"applied": applied, "reassigned": reassigned, "by_key": out_by_key}
+
+
 def build_json(
     summary: dict[str, dict],
     coverage: dict[str, dict] | None,
     by_config: dict[str, dict] | None,
     offer: dict | None = None,
+    correction: dict | None = None,
 ) -> dict:
-    """The --json object shape (#463): {"by_key", "field_coverage",
-    "by_config"[, "offer_ring"]}. Documented in docs/TOUCH-GEOMETRY.md §1.1;
+    """The --json object shape: {"by_key", "field_coverage", "by_config",
+    "correction"[, "offer_ring"]}. Documented in docs/TOUCH-GEOMETRY.md §1.1/§1.2;
     pre-#463 top-level-per-key readers move to .by_key."""
     out = {
         "by_key": {k: {**v, "centroid": list(v["centroid"]),
@@ -264,6 +321,7 @@ def build_json(
                                 "spread": list(v["spread"])}
                             for k, v in s.items()}
                       for cfg, s in (by_config or {}).items()},
+        "correction": correction or {"applied": 0, "reassigned": 0, "by_key": {}},
     }
     if offer is not None:
         out["offer_ring"] = offer
@@ -273,7 +331,8 @@ def build_json(
 def report(summary: dict[str, dict], total_records: int,
            coverage: dict[str, dict] | None = None,
            by_config: dict[str, dict] | None = None,
-           offer: dict | None = None) -> int:
+           offer: dict | None = None,
+           correction: dict | None = None) -> int:
     if not summary:
         print("touch-geometry: no touch records (the sink was off, or the page "
               "filter matched nothing)", file=sys.stderr)
@@ -299,6 +358,19 @@ def report(summary: dict[str, dict], total_records: int,
         print(f"config/pointer groups: {len(by_config)}")
         for cfg, s in sorted(by_config.items()):
             print(f"  {cfg}: {sum(v['n'] for v in s.values())} press(es) over {len(s)} key(s)")
+    if correction and (correction.get("applied") or correction.get("reassigned")):
+        print(f"correction (counts only): applied={correction['applied']} "
+              f"reassigned={correction['reassigned']}")
+        for key in sorted(correction["by_key"]):
+            kd = correction["by_key"][key]
+            if not (kd["applied"] or kd["reassigned"]):
+                continue
+            mu = kd["mean_corr_u"]
+            mv = kd["mean_corr_v"]
+            off = (f"({mu:5.2f}, {mv:5.2f})" if mu is not None and mv is not None
+                   else "(  n/a)")
+            print(f"  key {key}: applied={kd['applied']} mean_offset={off} "
+                  f"reassigned={kd['reassigned']} from={kd['reassigned_from']}")
     if offer is not None:
         t = offer["totals"]
         print(f"offer-ring join (counts only): records={t['records']} joined={t['joined']} "
@@ -338,6 +410,16 @@ def selfcheck() -> int:
     assert summarise([press])["k"]["n"] == 1, summarise([press])
     cov = field_coverage([press, dict(press, key="m")])
     assert cov["dur_ms"]["present"] == 2 and cov["x"]["present"] == 2, cov
+    # KP28 correction fields: seam point outside the static rect is accepted,
+    # count-only summary has no text, and shape includes correction.
+    corr = dict(press, key="q", x=-5.0, y=50.0, corr_u=-0.10, corr_v=0.02,
+                static_key="w", commit="SYNTHWORD", preedit="SYNTHWORD")
+    cs = correction_summary([corr])
+    assert cs["applied"] == 1 and cs["reassigned"] == 1, cs
+    assert cs["by_key"]["q"]["mean_corr_u"] == -0.10, cs
+    assert cs["by_key"]["q"]["reassigned_from"] == {"w": 1}, cs
+    assert summarise([corr])["q"]["n"] == 1, summarise([corr])
+    assert "SYNTHWORD" not in json.dumps(cs) and "w" in cs["by_key"]["q"]["reassigned_from"]
     by_cfg = summarise_by_config([press, dict(press, pointers=1,
                                               _settings={"candidate_arm": "off"})])
     assert len(by_cfg) == 2, by_cfg
@@ -387,11 +469,14 @@ def selfcheck() -> int:
         assert join["by_key"]["_unjoined"]["dismissed"] == 1, join["by_key"]
         assert t["cause"] == {"none": 2} and t["position"] == {"none": 2}, t
         blob = json.dumps(build_json(summarise([press]), field_coverage([press]),
-                                     summarise_by_config([press]), join))
+                                     summarise_by_config([press]), join,
+                                     correction_summary([press])))
         assert "SYNTHWORD" not in blob and kid.hex() not in blob
         shape = build_json(summarise([press]), field_coverage([press]),
-                           summarise_by_config([press]), join)
-        assert set(shape) == {"by_key", "field_coverage", "by_config", "offer_ring"}
+                           summarise_by_config([press]), join,
+                           correction_summary([press]))
+        assert set(shape) == {"by_key", "field_coverage", "by_config",
+                              "correction", "offer_ring"}
         assert "q" in shape["by_key"] and isinstance(shape["by_key"]["q"]["centroid"], list)
         # legacy schema-1 ring is 512 slots (the old fallback mistakenly scanned 1024)
         legacy = Path(td) / "legacy-ring.bin"
@@ -406,9 +491,9 @@ def selfcheck() -> int:
     assert _config_key({"edge_margin_percent": 2, "split": False}, 2) == \
         "margin=2,split=False,pointers=2"
     print("selfcheck: ok (centred, off-centre, edge-heavy, page/min-sample "
-          "filters, KP27 press shape, field coverage, config/pointer groups, "
-          "accessibility omission, offer-ring real-ring join/legacy slots, "
-          "no-text JSON shape)")
+          "filters, KP27 press shape, KP28 correction fields/count-only summary, "
+          "field coverage, config/pointer groups, accessibility omission, "
+          "offer-ring real-ring join/legacy slots, no-text JSON shape)")
     return 0
 
 
@@ -432,13 +517,14 @@ def main() -> int:
     summary = summarise(records, args.page, args.min_samples, args.pointer_count)
     coverage = field_coverage(records)
     by_config = summarise_by_config(records, args.page, args.min_samples)
+    correction = correction_summary(records)
     offer = None
     if args.offer_ring:
         offer = offer_ring_join(records, Path(args.offer_ring))
     if args.json:
-        print(json.dumps(build_json(summary, coverage, by_config, offer), indent=2))
+        print(json.dumps(build_json(summary, coverage, by_config, offer, correction), indent=2))
         return 0 if summary else 2
-    return report(summary, len(records), coverage, by_config, offer)
+    return report(summary, len(records), coverage, by_config, offer, correction)
 
 
 if __name__ == "__main__":

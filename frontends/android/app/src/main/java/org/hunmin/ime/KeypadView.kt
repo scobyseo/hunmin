@@ -26,6 +26,7 @@ package org.hunmin.ime
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.provider.Settings
 import android.util.TypedValue
@@ -73,6 +74,19 @@ class KeypadView(context: Context) : LinearLayout(context) {
 
     /** #463 §6: the input-view root tracking max simultaneous pointers. */
     var pointerTracker: PointerTrackingRoot? = null
+
+    /** KP28: the learned offset for one current page bucket and key id. */
+    var touchOffsetProvider: ((bucket: String, keyId: String) -> TouchOffset)? = null
+
+    /** KP28: one eligible press sample for local offset learning. */
+    var onTouchSample: ((bucket: String, keyId: String, sample: TouchSample) -> Unit)? = null
+
+    private data class KeyTarget(val view: View, val keyId: String, val bandKey: Any)
+    private val keyTargets = mutableListOf<KeyTarget>()
+    private var activeTouchTarget: View? = null
+    private var currentBucket: String = ""
+    private var geometryGeneration: Long = 0L
+    private val correctionTracker = TouchCorrectionTracker()
 
     private var candidateReady = false
     private var candidateShown: List<ShownCandidate> = emptyList()
@@ -206,6 +220,9 @@ class KeypadView(context: Context) : LinearLayout(context) {
         val x: Float, val y: Float, val w: Int, val h: Int,
         val downTime: Long, val upTime: Long, val pid: Int,
         val pressure: Float?, val size: Float?,
+        val corrU: Float?, val corrV: Float?, val staticKey: String?,
+        val bucket: String,
+        val rootX: Float, val rootY: Float, val keyRect: TouchRect?, val generation: Long,
     )
 
     private var pressX = -1f
@@ -217,17 +234,32 @@ class KeypadView(context: Context) : LinearLayout(context) {
     private var pressPid = -1
     private var pressPressure: Float? = null
     private var pressSize: Float? = null
+    private var pressCorrU: Float? = null
+    private var pressCorrV: Float? = null
+    private var pressStaticKey: String? = null
+    private var pressBucket: String = ""
+    private var pressRootX = 0f
+    private var pressRootY = 0f
+    private var pressKeyRect: TouchRect? = null
+    private var pressGeneration = 0L
+
+    private fun clearPressCorrection() {
+        pressCorrU = null; pressCorrV = null; pressStaticKey = null; pressBucket = ""
+        pressRootX = 0f; pressRootY = 0f; pressKeyRect = null; pressGeneration = 0L
+    }
 
     private fun clearPress() {
         pressX = -1f; pressY = -1f; pressW = 0; pressH = 0
         pressDownTime = -1L; pressUpTime = -1L; pressPid = -1
         pressPressure = null; pressSize = null
+        clearPressCorrection()
     }
 
     private fun takePress(): PressData {
         val taken = PressData(
             pressX, pressY, pressW, pressH, pressDownTime, pressUpTime,
-            pressPid, pressPressure, pressSize,
+            pressPid, pressPressure, pressSize, pressCorrU, pressCorrV, pressStaticKey,
+            pressBucket, pressRootX, pressRootY, pressKeyRect, pressGeneration,
         )
         clearPress()
         return taken
@@ -394,6 +426,10 @@ class KeypadView(context: Context) : LinearLayout(context) {
      */
     fun rebuild() {
         handler.removeCallbacksAndMessages(null)
+        keyTargets.clear()
+        activeTouchTarget = null
+        geometryGeneration += 1L
+        currentBucket = pageBucket()
         val sh = state.shiftArmed to state.capsLocked
         if (sh != lastShiftLogged) {
             UiTraceRecorder.shift(sh.first, sh.second)
@@ -645,6 +681,7 @@ class KeypadView(context: Context) : LinearLayout(context) {
              * half-widths are equal halves: 5 keys and 4 keys then divide their
              * own half, which is what makes them two thumb keyboards (KP23). */
             val total = side.sumOf { keyWeight(it).toDouble() }
+            val bandKey = Any()
             for (key in side) {
                 val lp = LayoutParams(
                     0,
@@ -652,7 +689,9 @@ class KeypadView(context: Context) : LinearLayout(context) {
                     (keyWeight(key) / total * WEIGHT_SCALE).toFloat(),
                 )
                 lp.setMargins(half.toInt(), 0, (dp(5) - half.toInt()), dp(5))
-                line.addView(keycap(key, narrowestKeyDp), lp)
+                val keyView = keycap(key, narrowestKeyDp)
+                keyTargets += KeyTarget(keyView, key.id, bandKey)
+                line.addView(keyView, lp)
             }
         }
         if (geometry.edgePx > 0) {
@@ -868,6 +907,21 @@ class KeypadView(context: Context) : LinearLayout(context) {
                     pressUpTime = -1L
                     pressPid = ev.getPointerId(ev.actionIndex)
                     pressPressure = null; pressSize = null
+                    pressBucket = currentBucket
+                    val kr = Rect()
+                    offsetDescendantRectToMyCoords(v, kr)
+                    pressRootX = kr.left + ev.x
+                    pressRootY = kr.top + ev.y
+                    pressKeyRect = TouchRect(
+                        kr.left.toFloat(), kr.top.toFloat(), kr.right.toFloat(), kr.bottom.toFloat(),
+                    )
+                    pressGeneration = geometryGeneration
+                    val off = touchOffsetProvider?.invoke(currentBucket, key.id)
+                    if (off != null && !off.isZero) {
+                        pressCorrU = off.u; pressCorrV = off.v
+                    } else {
+                        pressCorrU = null; pressCorrV = null
+                    }
                     if (ev.getToolType(ev.actionIndex) == android.view.MotionEvent.TOOL_TYPE_FINGER) {
                         val sz = maxOf(ev.getTouchMajor(ev.actionIndex), ev.getTouchMinor(ev.actionIndex))
                         if (sz > 0f) {
@@ -1021,7 +1075,73 @@ class KeypadView(context: Context) : LinearLayout(context) {
                 durMs = dur, pointers = pointers, pid = pid,
                 pressure = if (touch) p.pressure else null,
                 size = if (touch) p.size else null,
+                corrU = if (touch) p.corrU else null,
+                corrV = if (touch) p.corrV else null,
+                staticKey = if (touch) p.staticKey else null,
             )
+            val sample = if (touch) {
+                TouchSample(
+                    u = (p.x / p.w).toDouble(), v = (p.y / p.h).toDouble(),
+                    outcome = outcome, pointers = pointers, pressure = p.pressure,
+                    size = p.size, w = p.w, h = p.h,
+                )
+            } else {
+                // Accessibility click (or any key action without a finger point):
+                // ineligible as a geometry sample, but it still changes the
+                // tracked output text so later delete/ownership mapping stays
+                // aligned (w/h = 0 is rejected by eligibility).
+                TouchSample(0.5, 0.5, outcome, pointers, p.pressure, p.size, 0, 0)
+            }
+            val isTextKey = key.kind == KeypadKey.Kind.CHARACTER ||
+                key.kind == KeypadKey.Kind.DIGIT || key.kind == KeypadKey.Kind.SYMBOL ||
+                (key.kind == KeypadKey.Kind.FUNCTION && key.id == "space")
+            val routeBucket = p.bucket.ifEmpty { currentBucket }
+            val nowMs = if (p.downTime >= 0L) p.downTime else android.os.SystemClock.uptimeMillis()
+            if (isTextKey && routeBucket.isNotEmpty()) {
+                val obs = TouchPressObservation(
+                    bucket = routeBucket,
+                    keyId = key.id,
+                    kind = key.kind,
+                    outcome = outcome,
+                    sample = sample,
+                    commit = commit,
+                    preedit = preedit,
+                    rootX = p.rootX,
+                    rootY = p.rootY,
+                    keyRect = p.keyRect,
+                    generation = p.generation,
+                    timeMs = nowMs,
+                )
+                emitTouchSamples(correctionTracker.onPress(obs))
+                if (key.kind == KeypadKey.Kind.FUNCTION && key.id == "space") {
+                    emitTouchSamples(correctionTracker.onBoundary(flushPreedit = false, timeMs = nowMs))
+                }
+            } else if (touch && p.bucket.isNotEmpty()) {
+                val boundary = key.kind == KeypadKey.Kind.MODE ||
+                    key.kind == KeypadKey.Kind.SYMBOLS_PAGE ||
+                    (key.kind == KeypadKey.Kind.FUNCTION &&
+                        key.id != "backspace" && key.id != "space")
+                if (boundary) {
+                    val flush = key.kind == KeypadKey.Kind.MODE ||
+                        key.kind == KeypadKey.Kind.FUNCTION
+                    emitTouchSamples(correctionTracker.onBoundary(flushPreedit = flush, timeMs = nowMs))
+                }
+                onTouchSample?.invoke(p.bucket, key.id, sample)
+            } else if (!touch && (key.kind == KeypadKey.Kind.MODE ||
+                    key.kind == KeypadKey.Kind.SYMBOLS_PAGE ||
+                    key.kind == KeypadKey.Kind.FUNCTION)) {
+                // Accessibility/UI activation without a touch point can still be
+                // a word/edit boundary (enter, mode/page, navigation).
+                val boundary = key.kind == KeypadKey.Kind.MODE ||
+                    key.kind == KeypadKey.Kind.SYMBOLS_PAGE ||
+                    (key.kind == KeypadKey.Kind.FUNCTION &&
+                        key.id != "backspace" && key.id != "space")
+                if (boundary) {
+                    val flush = key.kind == KeypadKey.Kind.MODE ||
+                        key.kind == KeypadKey.Kind.FUNCTION
+                    emitTouchSamples(correctionTracker.onBoundary(flushPreedit = flush, timeMs = nowMs))
+                }
+            }
         }
         fun recordAnswer(answer: TouchOutcome?) {
             record(
@@ -1230,6 +1350,184 @@ class KeypadView(context: Context) : LinearLayout(context) {
             keyboardVibration = read(KeypadHaptics.KEYBOARD_VIBRATION_ENABLED, KeypadHaptics.UNSET),
             hapticFeedback = read(Settings.System.HAPTIC_FEEDBACK_ENABLED, 1),
         )
+    }
+
+    private fun emitTouchSamples(samples: List<LearnedTouchSample>) {
+        if (samples.isEmpty()) return
+        for (s in samples) onTouchSample?.invoke(s.bucket, s.keyId, s.sample)
+    }
+
+    /** KP28: one service delete action, for final-text filtering and retype transfer. */
+    fun onSoftDelete(
+        unit: String,
+        path: String,
+        charsBefore: Int,
+        charsAfter: Int,
+        delsSent: Int,
+        preeditAfter: String,
+    ) {
+        emitTouchSamples(
+            correctionTracker.onDelete(
+                unit, path, charsBefore, charsAfter, delsSent, preeditAfter,
+                android.os.SystemClock.uptimeMillis(),
+            ),
+        )
+    }
+
+    /** KP28: editor finish/focus loss — pending text is now final. */
+    fun flushTouchCorrection() {
+        emitTouchSamples(correctionTracker.onFlush(android.os.SystemClock.uptimeMillis()))
+    }
+
+    /** KP28: the current page/layout bucket identity (layout data id). */
+    private fun pageBucket(): String {
+        val dataId = when (state.page) {
+            KeypadState.Page.TEXT -> {
+                val caps = if (hangulMode && !hintForcedEnglish) hangulCaps else latinCaps
+                caps?.id ?: ""
+            }
+            KeypadState.Page.SYMBOLS -> symbols?.id ?: ""
+            KeypadState.Page.EXTENDED -> extended?.id ?: ""
+            KeypadState.Page.MATH -> math?.id ?: ""
+            KeypadState.Page.EMOJI -> emoji?.id ?: ""
+            KeypadState.Page.KAOMOJI -> kaomoji?.id ?: ""
+            KeypadState.Page.NUMERIC -> numeric?.id ?: ""
+        }
+        return TouchCorrection.bucket(state.page, dataId)
+    }
+
+    private class CorrectedChoice(
+        val view: View,
+        val offset: TouchOffset,
+        val staticKey: String?,
+    )
+
+    /**
+     * KP28: intercept only when the corrected hit rect selects a DIFFERENT key
+     * from the static rect. Unchanged targets keep Android's normal dispatch
+     * (multi-pointer splitting, accessibility, candidate views untouched); the
+     * keycap's own DOWN captures its applied offset for the press record.
+     */
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        val action = ev.actionMasked
+        if (action == android.view.MotionEvent.ACTION_DOWN) {
+            clearPressCorrection()
+            activeTouchTarget = null
+            val choice = correctedTarget(ev.x, ev.y)
+            if (choice != null) {
+                activeTouchTarget = choice.view
+                pressStaticKey = choice.staticKey
+                pressCorrU = choice.offset.u
+                pressCorrV = choice.offset.v
+                return deliverToKey(choice.view, ev)
+            }
+            return super.dispatchTouchEvent(ev)
+        }
+        val target = activeTouchTarget
+        if (target != null) {
+            val handled = deliverToKey(target, ev)
+            if (action == android.view.MotionEvent.ACTION_UP ||
+                action == android.view.MotionEvent.ACTION_CANCEL) {
+                activeTouchTarget = null
+            }
+            return handled
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun correctedTarget(x: Float, y: Float): CorrectedChoice? {
+        if (keyTargets.isEmpty() || currentBucket.isEmpty()) return null
+        if (insideCandidateSurface(x, y)) return null
+        val provider = touchOffsetProvider ?: return null
+        class Entry(
+            val target: KeyTarget,
+            val rect: TouchRect,
+            val visible: TouchRect,
+            val offset: TouchOffset,
+        )
+        val entries = ArrayList<Entry>()
+        for (kt in keyTargets) {
+            val v = kt.view
+            if (v.width <= 0 || v.height <= 0 || v.visibility != View.VISIBLE) continue
+            val full = rectInKeypad(v) ?: continue
+            val visible = visibleRectInKeypad(v) ?: continue
+            entries += Entry(kt, full, visible, provider(currentBucket, kt.keyId))
+        }
+        if (entries.isEmpty()) return null
+        val bands = HashMap<Any, Pair<Float, Float>>()
+        for (e in entries) {
+            val cur = bands[e.target.bandKey]
+            bands[e.target.bandKey] = if (cur == null) {
+                e.rect.left to e.rect.right
+            } else {
+                minOf(cur.first, e.rect.left) to maxOf(cur.second, e.rect.right)
+            }
+        }
+        val gridTop = entries.minOf { it.visible.top }
+        val gridBottom = entries.maxOf { it.visible.bottom }
+        val targets = entries.map { e ->
+            val band = bands.getValue(e.target.bandKey)
+            HitTarget(
+                keyId = e.target.keyId,
+                rect = e.rect,
+                offset = e.offset,
+                bounds = TouchRect(band.first, gridTop, band.second, gridBottom),
+            )
+        }
+        val hit = KeypadHitTest.resolve(x, y, targets) ?: return null
+        val chosen = entries[hit.index]
+        val staticKeyId = hit.staticIndex?.let { entries[it].target.keyId }
+        if (staticKeyId == chosen.target.keyId) return null
+        return CorrectedChoice(
+            chosen.target.view,
+            hit.offset,
+            staticKeyId ?: "",
+        )
+    }
+
+    private fun rectInKeypad(view: View): TouchRect? {
+        val r = Rect()
+        offsetDescendantRectToMyCoords(view, r)
+        if (r.right <= r.left || r.bottom <= r.top) return null
+        return TouchRect(r.left.toFloat(), r.top.toFloat(), r.right.toFloat(), r.bottom.toFloat())
+    }
+
+    /** Clip a descendant's rect to its visible ancestors and this keypad. */
+    private fun visibleRectInKeypad(view: View): TouchRect? {
+        val r = Rect()
+        offsetDescendantRectToMyCoords(view, r)
+        if (!r.intersect(0, 0, width, height)) return null
+        var p = view.parent
+        while (p != null && p !== this) {
+            if (p is View) {
+                val ar = Rect()
+                offsetDescendantRectToMyCoords(p, ar)
+                if (!r.intersect(ar)) return null
+            }
+            p = p.parent
+        }
+        if (r.right <= r.left || r.bottom <= r.top) return null
+        return TouchRect(r.left.toFloat(), r.top.toFloat(), r.right.toFloat(), r.bottom.toFloat())
+    }
+
+    private fun insideCandidateSurface(x: Float, y: Float): Boolean {
+        val c = candidateStripContainer ?: return false
+        if (c.visibility != View.VISIBLE || c.width <= 0 || c.height <= 0) return false
+        val r = Rect()
+        offsetDescendantRectToMyCoords(c, r)
+        return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
+    }
+
+    private fun deliverToKey(view: View, ev: android.view.MotionEvent): Boolean {
+        val r = Rect()
+        offsetDescendantRectToMyCoords(view, r)
+        val copy = android.view.MotionEvent.obtain(ev)
+        copy.offsetLocation(-r.left.toFloat(), -r.top.toFloat())
+        try {
+            return view.dispatchTouchEvent(copy)
+        } finally {
+            copy.recycle()
+        }
     }
 
     private fun dp(v: Int): Int =

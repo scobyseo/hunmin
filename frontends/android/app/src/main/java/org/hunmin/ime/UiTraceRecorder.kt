@@ -165,6 +165,12 @@ object UiTraceRecorder {
      * The point is captured on ACTION_DOWN by the caller and held until
      * dispatch; a press that becomes a gesture is recorded by [gesture]
      * instead, because a gesture is a pointer decision, not a key outcome.
+     *
+     * KP28: [corrU]/[corrV] carry the normalised learned offset applied to
+     * the target key's hit rect, and [staticKey] is present only when the
+     * corrected hit test selected a different key from the static rects (an
+     * empty string means the point was in a gap/margin). They are additive,
+     * count-only measurement fields: no typed or candidate text is added.
      */
     fun press(
         page: String, key: String, kind: String,
@@ -172,6 +178,7 @@ object UiTraceRecorder {
         outcome: String, consumed: Boolean, commit: String, preedit: String,
         durMs: Long? = null, pointers: Int? = null, pid: Int? = null,
         pressure: Float? = null, size: Float? = null,
+        corrU: Float? = null, corrV: Float? = null, staticKey: String? = null,
     ) {
         if (!open) return
         val parts = mutableListOf<String>()
@@ -195,6 +202,12 @@ object UiTraceRecorder {
                 parts += "\"pressure\": " + String.format(java.util.Locale.US, "%.3f", pressure)
             if (size != null && size.isFinite())
                 parts += "\"size\": " + String.format(java.util.Locale.US, "%.2f", size)
+            if (corrU != null && corrV != null && corrU.isFinite() && corrV.isFinite()) {
+                parts += "\"corr_u\": " + String.format(java.util.Locale.US, "%.4f", corrU)
+                parts += "\"corr_v\": " + String.format(java.util.Locale.US, "%.4f", corrV)
+            }
+            if (staticKey != null)
+                parts += "\"static_key\": \"" + HunminTraceRecorder.escape(staticKey) + "\""
         }
         parts += "\"outcome\": \"" + outcome + "\", \"consumed\": " + consumed
         parts += "\"commit\": \"" + HunminTraceRecorder.escape(commit) + "\""

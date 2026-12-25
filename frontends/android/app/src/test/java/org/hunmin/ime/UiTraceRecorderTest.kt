@@ -251,6 +251,35 @@ class UiTraceRecorderTest {
     }
 
     @Test
+    fun correctionFieldsAreAdditiveAndOmittedWhenAbsent() {
+        /* KP28: the press record's correction fields are additive numeric/
+         * identifier fields — never text — and omitted when no offset applied. */
+        val f = File.createTempFile("ui-trace-kp28", ".jsonl")
+        try {
+            UiTraceRecorder.enable(f, "kp28")
+            UiTraceRecorder.press("TEXT", "q", "CHARACTER", -6f, 60f, 102, 121,
+                "engine", true, "ㅂ", "ㅂ",
+                corrU = -0.12f, corrV = 0.04f, staticKey = "w")
+            UiTraceRecorder.press("TEXT", "q", "CHARACTER", 50f, 60f, 102, 121,
+                "engine", true, "ㅂ", "ㅂ")
+            UiTraceRecorder.disable()
+            val presses = f.readLines().filter { it.isNotBlank() }.map { JSONObject(it) }
+                .filter { it.optString("ui") == "press" }
+            assertEquals(2, presses.size)
+            val corrected = presses[0]
+            assertEquals(-0.12, corrected.getDouble("corr_u"), 0.0001)
+            assertEquals(0.04, corrected.getDouble("corr_v"), 0.0001)
+            assertEquals("w", corrected.getString("static_key"))
+            val plain = presses[1]
+            for (k in listOf("corr_u", "corr_v", "static_key"))
+                assertFalse("an uncorrected press must omit $k", plain.has(k))
+        } finally {
+            UiTraceRecorder.disable()
+            f.delete()
+        }
+    }
+
+    @Test
     fun offMeansNoWritesAndNoFile() {
         val f = File.createTempFile("ui-trace-test", ".jsonl")
         f.delete()   // the sink must not create it while off

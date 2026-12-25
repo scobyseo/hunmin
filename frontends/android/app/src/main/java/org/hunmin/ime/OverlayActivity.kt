@@ -462,6 +462,8 @@ class OverlayActivity : AppCompatActivity() {
             "스와이프 삭제 단위" to ImeSettings.swipeLeftDelete().label,
             "가장자리 여백" to ImeSettings.edgeMargin().label,
             "길게 누르기 대기 시간" to "${ImeSettings.longPressTimeoutMs()}ms",
+            "터치 위치 보정" to if (ImeSettings.touchCorrectionEnabled()) "켜짐" else "꺼짐",
+            "학습한 위치 보정" to "지우기",
         )
         dialog?.dismiss()
         dialog = AlertDialog.Builder(this)
@@ -472,9 +474,35 @@ class OverlayActivity : AppCompatActivity() {
                     0 -> showDeleteUnitSection()
                     1 -> showEdgeMarginSection()
                     2 -> showLongPressSection()
+                    3 -> showTouchCorrectionSection()
+                    4 -> {
+                        ImeSettings.resetTouchCorrection()
+                        showKeypadSection()
+                    }
                 }
             }
             .setNegativeButton("뒤로") { _, _ -> showSettingsDialog() }
+            .setOnDismissListener { if (!isChangingConfigurations) dialog = null }
+            .show()
+    }
+
+    /**
+     * KP28: opt-out and learned-data reset. Turning correction off stops both
+     * learning and applying and restores static hit boxes; reset clears the
+     * local aggregates for a fresh zero-offset start.
+     */
+    private fun showTouchCorrectionSection() {
+        val choices = listOf(true to "켜짐", false to "꺼짐")
+        val checked = choices.indexOfFirst { it.first == ImeSettings.touchCorrectionEnabled() }
+        dialog?.dismiss()
+        dialog = AlertDialog.Builder(this)
+            .setTitle("키패드 — 터치 위치 보정")
+            .setSingleChoiceItems(choices.map { it.second }.toTypedArray(), checked) { d, which ->
+                d.dismiss()
+                ImeSettings.onTouchCorrectionEnabledChosen(choices[which].first)
+                showKeypadSection()
+            }
+            .setNegativeButton("뒤로") { _, _ -> showKeypadSection() }
             .setOnDismissListener { if (!isChangingConfigurations) dialog = null }
             .show()
     }
