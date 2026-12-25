@@ -970,7 +970,7 @@ static void buildExtendedControls(HWND h, SettingsState *s) {
     y += 26;
     makeChild(h, L"BUTTON", L"Reset suggestion record", BS_PUSHBUTTON | WS_TABSTOP, lx, y, 140, 22, IDC_SUGGESTION_RESET);
 #else
-    makeChild(h, L"STATIC", L"Suggestion record rows omitted: this build has HUNMIN_SUGGESTION_RECORD=OFF", 0, lx, y, 420, 16, 0);
+    makeChild(h, L"STATIC", L"Suggestion record rows omitted: this build has no record feature", 0, lx, y, 420, 16, 0);
     y += 26;
 #endif
     makeChild(h, L"BUTTON", L"Restore defaults", BS_PUSHBUTTON | WS_TABSTOP, lx, y, 120, 22, IDC_RESET_DEFAULTS);

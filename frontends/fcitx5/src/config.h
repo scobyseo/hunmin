@@ -213,7 +213,7 @@ struct SuggestionOptionAnnotation {
         config.setValueByPath("Description",
                               _("제안 기록 (사용할 수 없음: 기본 빌드에 기록 기능이 없습니다)"));
         config.setValueByPath("ToolTip",
-                              _("HUNMIN_SUGGESTION_RECORD=ON 빌드에서만 기록 옵션을 사용할 수 있습니다."));
+                              _("기록 기능을 켠 빌드에서만 기록 옵션을 사용할 수 있습니다."));
 #else
         if (!reason_.empty()) {
             config.setValueByPath("Description", reason_);

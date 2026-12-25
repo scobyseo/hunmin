@@ -1315,8 +1315,8 @@ static void guardFcitxConfig(hunmin_ctx *ctx, HunminConfig &cfg,
     };
 
     /* Layouts: resolve stale stored ids; reject unsupported writes. */
-    auto guardLayout = [&](int optId, auto &opt, const std::string &stored,
-                           const std::string &prevStored, const char *resolved,
+    auto guardLayout = [&](int optId, auto &opt, const std::string stored,
+                           const std::string prevStored, const char *resolved,
                            const char *help) {
         const std::string resolvedStr = resolved ? resolved : "";
         const bool validInSlot = stored == resolvedStr;

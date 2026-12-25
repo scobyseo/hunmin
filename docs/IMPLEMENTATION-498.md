@@ -325,6 +325,14 @@ After validator found 9 must-fix items against `c87045a`, this branch fixes:
 9. **Docs:** `DESIGN-FRONTEND-CONFIG.md` stale per-rank/digit/TBD statements are
    marked superseded by the #308 handoff with current mappings; this record's
    merge hash, suite/test counts and LOC are corrected.
+10. **Linux CI follow-up (#500):** fcitx5 layout write refusal copies the
+    stored/previous ids before restoring, so wrong-mode refusals report
+    `layout-wrong-mode`; IBus store apply preserves stored candidate/selection
+    preferences on UNAVAILABLE/UNKNOWN_HOST/MASKED, binds a valid VOICE spelling
+    so the host refusal passes the chord through instead of toggling, and reports
+    the selection-key conflict owner (`hanja_key`/`language_keys`); default-build
+    marker literals were removed from the shared exception code and default UI
+    notes so suggestion-optout scans stay clean.
 
 ## Unverified / environment-bound items
 

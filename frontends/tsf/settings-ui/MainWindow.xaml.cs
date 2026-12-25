@@ -578,7 +578,7 @@ public partial class MainWindow : Window
         AddRow("제안 기록 초기화", _suggestionResetButton);
 #else
         AddRow("제안 기록", new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12,
-            Text = "이 빌드는 HUNMIN_SUGGESTION_RECORD=OFF 로 빌드되어 제안 기록 행을 제공하지 않습니다." });
+            Text = "이 빌드는 제안 기록 기능 없이 빌드되어 제안 기록 행을 제공하지 않습니다." });
 #endif
         var resetButton = new Button { Content = "기본값으로 되돌리기" };
         resetButton.Click += (_, _) => ResetAllDefaults();

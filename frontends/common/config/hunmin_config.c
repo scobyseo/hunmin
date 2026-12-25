@@ -21,7 +21,7 @@
 #define EXC_NO_CANDIDATE_ENABLE "FE24-482-no-candidate-enable"
 #define EXC_FCITX_LANGKEY "FE13-host-trigger-list"
 #define EXC_ANDROID_SELECTION "FE24-482-physical-candidate-out-of-scope"
-#define EXC_BUILD_RECORD "build-capability-HUNMIN_SUGGESTION_RECORD"
+#define EXC_BUILD_RECORD "build-capability-suggestion-record"
 
 /*
  * The single option table. Native keys are the per-frontend store names from
