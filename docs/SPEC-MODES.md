@@ -783,6 +783,17 @@ both valid / both invalid                          -> commit in the current mode
   policy (final shown count, thresholds, margin, selection keys beyond the
   recorded trial). The trial defaults in FE24 are not a #308 ruling.
 
+**2026-12-26 amendment (issue #509) — judgement after BackSpace uses the restored state.**
+The ReqMode8 formula evaluates the word, key history and reading restored by
+the `docs/SPEC-FRONTEND.md#§FE18` 2026-12-26 snapshot-pop amendment after a
+consumed BackSpace. A restored delete does not make judgement or per-key
+display abstain merely because a key was deleted, and no deleted-key
+abstention suppresses the restored state's readings. The existing guards and
+conditions above (including ReqMode9's minimum-key guard, the data gate,
+secure-field/external-text rules and the both-valid/both-invalid keep-current-mode
+rule) apply to the restored state; text already delivered and unrecoverable
+history remain fail-closed as `FE18` states.
+
 ## ReqMode9. Short words are not switched [D]
 > "짧은 단어에서 이런 변환이 일어나는 건 위험성이 크고, 단순 오타에 대한
 > 방어로도 좋지 않은 것 같아."

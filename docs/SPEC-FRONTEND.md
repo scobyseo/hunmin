@@ -232,6 +232,38 @@ from that state (issue #458). In syllable mode those earlier syllables are
 already in the client and cannot be re-opened; the text after such an edit can
 therefore differ between the commit units (`FE5`, amended 2026-12-20).
 
+**2026-12-26 amendment (issue #509) — BackSpace restores the previous key state by snapshot pop.**
+The maintainer direction (2026-12-26, verbatim):
+
+> "backspace 사용시에는 마지막 입력된 키가 취소되는 (stack에서 pop하는 형태) 것을 제외하면 기존과 동일한 상태로 돌아가야 해. 즉 후보창도 그에 맞춰 변경되어야 하는 거지. 이건 수정해야 할 것 같네."
+
+A consumed BackSpace pops the last input key from a bounded per-key state
+snapshot stack and restores the exact state before that key, rather than only
+deleting a code point or marking the word's history unreliable. The restored
+state covers the composing state and held word, the raw/judgement key history,
+the candidate layer's word/key/prefix state, the pending judgement state and
+the display state. Candidates are recomputed for the restored state and the
+candidate window changes with it; autoswitch judgement and display use the
+restored state and do not abstain because a key was deleted. A consumed
+BackSpace does not leave a sticky deleted-key abstention that suppresses
+candidates or autoswitch for the rest of the word. Repeated BackSpace pops
+successive keys, and deleting the last composing key clears the layer state for
+a fresh word. The rule lives in the shared composing layer, so every frontend
+using that layer (TSF, fcitx5, IBus, Android physical and on-screen) gets the
+same restoration without per-frontend undo logic (`FE2`, `FE11`). The
+pending-restore mechanism described above for issue #458 is superseded by this
+snapshot pop; its word/syllable-mode outcome and the FE5 delivered-text limit
+remain.
+
+Text already delivered to the client — by syllable-unit commit, TSF interim
+delivery or a word-cap flush — remains outside the layer's reach and is
+not restored or removed by this amendment; a BackSpace over delivered text
+keeps the existing client/path behavior (`FE5`, `FE18`). Unrecoverable history
+(snapshot bound eviction or allocation failure) remains fail-closed for the
+affected word, while a successfully restored delete carries no such abstention.
+The mechanism, bounds, costs and interaction rules are recorded in
+`docs/DESIGN-BACKSPACE-SNAPSHOT.md`; no requirement is duplicated there.
+
 ### FE21. A Hanja selection converts exactly the span it was offered for
 
 A candidate may cover any part of the buffered word, from one syllable to all
@@ -449,6 +481,11 @@ engine code.
   into `hello` and `.`; `/quit` holds, `/quit.` splits at `.`). The Hangul
   layer's existing symbol-delimiter behaviour is unchanged; with autoswitch OFF
   the Latin layer has no candidate word buffer/UI.
+- **BackSpace restoration pointer (2026-12-26, issue #509).** A consumed
+  BackSpace on the shared composing layer restores the pre-key candidate state
+  and recomputes the FE24 list for the restored word under the `FE18`
+  2026-12-26 amendment; delivered text stays outside the replacement span.
+  No candidate schema, selection-key or show policy is changed by this pointer.
 
 ### FE25. Every frontend records each candidate suggestion and its outcome in one shared suggestion record schema (REQUESTED)
 
