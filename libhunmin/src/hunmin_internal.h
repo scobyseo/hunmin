@@ -236,7 +236,7 @@ int hm_wordset_is_user_overlay(const hm_wordset *w);
 typedef struct hm_recog_info {
     bool recognized;
     unsigned sources;         /* bitmask, internal */
-    const char *source_kind;  /* lexicon|dictionary|command|compound|ending|user|other */
+    const char *source_kind;  /* lexicon|dictionary|command|compound|ending|user|mixed|other */
     char parts[256];
 } hm_recog_info;
 int hangul_valid_for(const hunmin_buffered_preedit *l, const char *text);

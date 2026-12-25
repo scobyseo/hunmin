@@ -72,7 +72,8 @@ enum {
     SRCK_COMMAND,
     SRCK_COMPOUND,
     SRCK_ENDING,
-    SRCK_USER
+    SRCK_USER,
+    SRCK_MIXED
 };
 enum {
     CLS_SUBSTITUTION = 0,
@@ -383,6 +384,7 @@ typedef struct {
     double correction_pool_cap, extra_key_cost;
     double source_weight[8];
     double source_bias[8];
+    double mixed_weight, mixed_bias;
     double neutral_context, neutral_frequency;
 } rank_profile;
 
@@ -431,6 +433,11 @@ typedef struct {
     int ko_contraction_coda_n; /* recognize-rules.json korean.contractions */
     int ko_seg_max_segments, ko_seg_min_len, ko_seg_min_total, ko_seg_max_work; /* 0 = disabled */
     int user_max_line, user_max_file, user_max_entries, user_prefix_cap;
+    int mixed_present; /* valid optional recognize-rules.json mixed group */
+    unsigned mixed_class_mask;
+    unsigned mixed_stem_sources;
+    int mixed_min_stem_len, mixed_max_splits, mixed_max_suffix_keys, mixed_max_candidates;
+    int mixed_suppress_whole;
     char latin_adj[26][8]; /* ASCII letter -> adjacent letters (data-driven) */
     int n_latin_adj[26];
     char word_shape[64], command_shape[64];
@@ -944,6 +951,7 @@ static int source_kind_from_name(const char *name) {
     if (!strcmp(name, "compound")) return SRCK_COMPOUND;
     if (!strcmp(name, "ending")) return SRCK_ENDING;
     if (!strcmp(name, "user")) return SRCK_USER;
+    if (!strcmp(name, "mixed")) return SRCK_MIXED;
     if (!strcmp(name, "other")) return SRCK_OTHER;
     return -1;
 }
@@ -1006,6 +1014,16 @@ static bool parse_profile_fields(const cJSON *pj, int ki, rank_profile *p) {
             if (si < 0 || !cJSON_IsNumber(it) || !isfinite(it->valuedouble)) return false;
             p->source_bias[si] = it->valuedouble;
         }
+    }
+    const cJSON *mwj = cJSON_GetObjectItemCaseSensitive(pj, "mixed_weight");
+    if (mwj) {
+        if (!cJSON_IsNumber(mwj) || !isfinite(mwj->valuedouble)) return false;
+        p->mixed_weight = mwj->valuedouble;
+    }
+    const cJSON *mbj = cJSON_GetObjectItemCaseSensitive(pj, "mixed_bias");
+    if (mbj) {
+        if (!cJSON_IsNumber(mbj) || !isfinite(mbj->valuedouble)) return false;
+        p->mixed_bias = mbj->valuedouble;
     }
     json_num(pj, "neutral_context", &p->neutral_context);
     json_num(pj, "neutral_frequency", &p->neutral_frequency);
@@ -1208,6 +1226,71 @@ static bool rec_rule_int(const cJSON *o, const char *k, int *out, int lo, int hi
     return true;
 }
 
+/* Optional backward-compatible mixed stem+particle rules (#339). Malformed or
+ * absent mixed data fails closed for mixed candidates only; it never disables
+ * the rest of recognize-rules.json or autoswitch. */
+static bool parse_mixed_rules(const cJSON *root, recog_rules *ru) {
+    ru->mixed_present = 0;
+    const cJSON *m = cJSON_GetObjectItemCaseSensitive(root, "mixed");
+    if (!m) return false;
+    if (!cJSON_IsObject(m)) return false;
+    unsigned cmask = 0;
+    const cJSON *classes = cJSON_GetObjectItemCaseSensitive(m, "particle_attachment_classes");
+    if (!cJSON_IsArray(classes) || cJSON_GetArraySize(classes) < 1 ||
+        cJSON_GetArraySize(classes) > 5) return false;
+    {
+        const cJSON *it = NULL;
+        cJSON_ArrayForEach(it, classes) {
+            if (!cJSON_IsString(it) || !it->valuestring) return false;
+            unsigned bit;
+            if (!strcmp(it->valuestring, "nominal")) bit = 0x01u;
+            else if (!strcmp(it->valuestring, "verb")) bit = 0x02u;
+            else if (!strcmp(it->valuestring, "adjective")) bit = 0x04u;
+            else if (!strcmp(it->valuestring, "adverb")) bit = 0x08u;
+            else if (!strcmp(it->valuestring, "other")) bit = 0x10u;
+            else return false;
+            if (cmask & bit) return false;
+            cmask |= bit;
+        }
+    }
+    if (!cmask) return false;
+    unsigned smask = 0;
+    const cJSON *sources = cJSON_GetObjectItemCaseSensitive(m, "stem_sources");
+    if (!cJSON_IsArray(sources) || cJSON_GetArraySize(sources) < 1 ||
+        cJSON_GetArraySize(sources) > 4) return false;
+    {
+        const cJSON *it = NULL;
+        cJSON_ArrayForEach(it, sources) {
+            if (!cJSON_IsString(it) || !it->valuestring) return false;
+            int src;
+            if (!strcmp(it->valuestring, "dictionary")) src = SRCK_DICTIONARY;
+            else if (!strcmp(it->valuestring, "command")) src = SRCK_COMMAND;
+            else if (!strcmp(it->valuestring, "compound")) src = SRCK_COMPOUND;
+            else if (!strcmp(it->valuestring, "user")) src = SRCK_USER;
+            else return false;
+            unsigned bit = 1u << src;
+            if (smask & bit) return false;
+            smask |= bit;
+        }
+    }
+    int min_stem = 0, max_splits = 0, max_suffix = 0, max_candidates = 0;
+    if (!rec_rule_int(m, "min_stem_len", &min_stem, 1, 48) ||
+        !rec_rule_int(m, "max_splits", &max_splits, 1, 64) ||
+        !rec_rule_int(m, "max_suffix_keys", &max_suffix, 1, 32) ||
+        !rec_rule_int(m, "max_candidates", &max_candidates, 1, 8)) return false;
+    const cJSON *suppress = cJSON_GetObjectItemCaseSensitive(m, "suppress_when_whole_recognized");
+    if (!cJSON_IsBool(suppress)) return false;
+    ru->mixed_class_mask = cmask;
+    ru->mixed_stem_sources = smask;
+    ru->mixed_min_stem_len = min_stem;
+    ru->mixed_max_splits = max_splits;
+    ru->mixed_max_suffix_keys = max_suffix;
+    ru->mixed_max_candidates = max_candidates;
+    ru->mixed_suppress_whole = cJSON_IsTrue(suppress) ? 1 : 0;
+    ru->mixed_present = 1;
+    return true;
+}
+
 static bool load_rules(hm_cand_data *d) {
     char path[1400];
     snprintf(path, sizeof path, "%s/recognize-rules.json", d->dir);
@@ -1347,6 +1430,7 @@ static bool load_rules(hm_cand_data *d) {
                 goto done;
         }
     }
+    (void)parse_mixed_rules(root, ru);
     ru->loaded = true;
     ok = true;
 done:
@@ -3746,6 +3830,7 @@ static const char *source_kind_name(int s) {
     case SRCK_COMPOUND: return "compound";
     case SRCK_ENDING: return "ending";
     case SRCK_USER: return "user";
+    case SRCK_MIXED: return "mixed";
     default: return "other";
     }
 }
@@ -3758,19 +3843,21 @@ static int source_kind_from_label(const char *s) {
     if (!strcmp(s, "compound")) return SRCK_COMPOUND;
     if (!strcmp(s, "ending")) return SRCK_ENDING;
     if (!strcmp(s, "user")) return SRCK_USER;
+    if (!strcmp(s, "mixed")) return SRCK_MIXED;
     return SRCK_OTHER;
 }
 
 /* Design §4.1 precedence when several sources yield the same form:
- * user > command > ending > compound > dictionary/lexicon > other. */
+ * user > command > ending > compound > dictionary/lexicon > mixed > other. */
 static int source_precedence(int s) {
     switch (s) {
-    case SRCK_USER: return 5;
-    case SRCK_COMMAND: return 4;
-    case SRCK_ENDING: return 3;
-    case SRCK_COMPOUND: return 2;
-    case SRCK_DICTIONARY: return 1;
-    case SRCK_LEXICON: return 1;
+    case SRCK_USER: return 6;
+    case SRCK_COMMAND: return 5;
+    case SRCK_ENDING: return 4;
+    case SRCK_COMPOUND: return 3;
+    case SRCK_DICTIONARY: return 2;
+    case SRCK_LEXICON: return 2;
+    case SRCK_MIXED: return 1;
     default: return 0;
     }
 }
@@ -3779,6 +3866,7 @@ typedef struct cand_item {
     char *text;
     uint32_t word_id;
     int language, source_kind, kind, cause, first_error;
+    int stem_source; /* internal: mixed stem source for same-text dedupe */
     unsigned guard;
     double edit_cost, frequency, recent, context, distance0, score, sort_freq;
 } cand_item;
@@ -3846,10 +3934,85 @@ static char *replay_keys_alloc(const hunmin_buffered_preedit *l, const char *lay
     return out.p ? out.p : strdup0("");
 }
 
+/* Replay a slice of the raw key log ([start_pair, start_pair+count_pairs)) on
+ * one layout through a fresh shadow ic. Used by the mixed split pass: prefix
+ * keys through the active Latin layout and suffix keys through the active
+ * Hangul layout, with no composition state carried across the split. */
+static char *replay_key_slice_alloc(const hunmin_buffered_preedit *l,
+                                    const char *layout_id,
+                                    size_t start_pair, size_t count_pairs) {
+    if (!l || !layout_id || !l->ctx) return NULL;
+    if ((start_pair + count_pairs) * 2 > l->keylen) return NULL;
+    hunmin_ic *shadow = hunmin_ic_new(l->ctx, layout_id);
+    if (!shadow) return NULL;
+    sbuf out = {0};
+    sbuf_append(&out, "");
+    for (size_t i = 0; i < count_pairs; i++) {
+        size_t p = (start_pair + i) * 2;
+        hunmin_ic_process_key(shadow, l->keys[p], l->keys[p + 1]);
+        const char *c = hunmin_ic_commit(shadow);
+        if (c && *c) sbuf_append(&out, c);
+    }
+    const char *pre = hunmin_ic_preedit(shadow);
+    if (pre && *pre) sbuf_append(&out, pre);
+    hunmin_ic_free(shadow);
+    return out.p ? out.p : strdup0("");
+}
+
+static int utf8_char_count(const char *s) {
+    if (!s) return 0;
+    size_t len = strlen(s), i = 0;
+    int n = 0;
+    while (i < len) {
+        uint32_t cp;
+        size_t cl = utf8_decode(s, len, i, &cp);
+        if (!cl) return -1;
+        i += cl;
+        n++;
+    }
+    return n;
+}
+
+/* Match an NFD/NFC particle form against the sorted ko_end (ending/particle)
+ * table of recognize-ko.bin only. The row's allow bits must be a non-zero
+ * subset of the declared attachment-class mask: row.allow != 0 &&
+ * (row.allow & ~M) == 0. Tie-break: highest count, then lowest condition id,
+ * then lowest allow mask. The condition id is not evaluated on a Latin stem. */
+static const ko_end *particle_row_find(const hm_cand_data *d, const char *nfc,
+                                       unsigned class_mask,
+                                       uint32_t *count_out) {
+    if (!d || !nfc || !*nfc || !class_mask) return NULL;
+    uint32_t lo = 0, hi = d->nko_ends;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2;
+        int c = strcmp(d->ko_ends[mid].text, nfc);
+        if (c < 0) lo = mid + 1;
+        else hi = mid;
+    }
+    const ko_end *best = NULL;
+    for (uint32_t i = lo; i < d->nko_ends && !strcmp(d->ko_ends[i].text, nfc); i++) {
+        const ko_end *e = &d->ko_ends[i];
+        if (e->allow == 0) continue;
+        if ((e->allow & ~class_mask) != 0) continue;
+        if (!best || e->count > best->count ||
+            (e->count == best->count &&
+             (e->cond < best->cond ||
+              (e->cond == best->cond && e->allow < best->allow))))
+            best = e;
+    }
+    if (best && count_out) *count_out = best->count;
+    return best;
+}
+
 static double latin_item_score(const hm_cand_data *d, int surface, cand_item *it) {
     const rank_profile *pf = &d->latin_prof[surface][it->kind];
     double b = (pf && d->latin_has[surface][it->kind]) ? pf->b : 1.0;
     double g = (pf && d->latin_has[surface][it->kind]) ? pf->g : 0.0;
+    if (it->source_kind == SRCK_MIXED) {
+        double mw = (pf && d->latin_has[surface][it->kind]) ? pf->mixed_weight : 0.0;
+        double mb = (pf && d->latin_has[surface][it->kind]) ? pf->mixed_bias : 0.0;
+        return b * it->frequency - g * it->edit_cost + mw + mb;
+    }
     double sw = (pf && d->latin_has[surface][it->kind]) ? pf->source_weight[it->source_kind] : 0.0;
     double sb = (pf && d->latin_has[surface][it->kind]) ? pf->source_bias[it->source_kind] : 0.0;
     return b * it->frequency - g * it->edit_cost + sw + sb;
@@ -4354,6 +4517,15 @@ static void latin_finish_items(const hm_cand_data *d, const hunmin_buffered_pree
     for (int i = 0; i < v->n; i++) {
         cand_item *it = &v->items[i];
         if (it->source_kind == SRCK_OTHER) continue;
+        if (it->source_kind == SRCK_MIXED) {
+            /* Mixed candidates keep the data-derived stem/particle frequency and
+             * carry no M1 context/recent evidence (DESIGN-MIXED-STEM-PARTICLE). */
+            it->recent = 0.0;
+            it->context = 0.0;
+            it->score = latin_item_score(d, l->cand->surface, it);
+            it->sort_freq = it->frequency;
+            continue;
+        }
         if (it->kind == KIND_CORRECTION && it->frequency > 0.0) {
             /* keep count-derived log frequency for correction lookups */
         } else if (it->kind == KIND_COMPLETION && !it->distance0) {
@@ -4564,6 +4736,191 @@ static int cand_item_cmp(const void *A, const void *B) {
     return strcmp(a->text, b->text);
 }
 
+static void mixed_copy_fields(cand_item *dst, const cand_item *src) {
+    dst->word_id = src->word_id;
+    dst->language = src->language;
+    dst->source_kind = src->source_kind;
+    dst->kind = src->kind;
+    dst->cause = src->cause;
+    dst->first_error = src->first_error;
+    dst->stem_source = src->stem_source;
+    dst->guard = src->guard;
+    dst->edit_cost = src->edit_cost;
+    dst->frequency = src->frequency;
+    dst->recent = src->recent;
+    dst->context = src->context;
+    dst->distance0 = src->distance0;
+    dst->score = src->score;
+    dst->sort_freq = src->sort_freq;
+}
+
+/* Mixed Latin stem + Korean particle candidate pool (#339,
+ * DESIGN-MIXED-STEM-PARTICLE). Runs only in the Latin composing layer under
+ * autoswitch ON, on the bounded raw key log already validated by refresh_latin.
+ * Every split index counts toward max_splits before any skip/replay. */
+static void mixed_pool_build(cand_vec *v, hm_cand_data *d,
+                             const hunmin_buffered_preedit *l,
+                             const char *latin_reading, const uint8_t *T, size_t N) {
+    if (!v || !d || !l || !l->cand) return;
+    if (!d->rules_ok || !d->latin_ok || !d->ko_ok) return;
+    if (!d->rules.mixed_present) return;
+    if (l->hangul_mode || !l->ic || !l->ic->autoswitch ||
+        l->commit_policy == HUNMIN_COMMIT_PER_SYLLABLE) return;
+    if (N < 2 || N > CAND_MAX_WORD_KEYS_DEFAULT) return;
+    if (l->keylen / 2 != N) return;
+    const hm_layout *LL = l->latin_id ? find_layout(l->ctx, l->latin_id) : NULL;
+    const hm_layout *HL = l->hangul_id ? find_layout(l->ctx, l->hangul_id) : NULL;
+    if (!LL || !HL) return;
+    if (d->rules.mixed_suppress_whole) {
+        hm_recog_info info;
+        if (hm_recog_latin(l, latin_reading, &info) && info.recognized) return;
+        char *wk = replay_key_slice_alloc(l, l->hangul_id, 0, N);
+        bool whole_ko = false;
+        if (wk && *wk) {
+            char *wn = normalize_nfc(wk);
+            if (wn) {
+                if (hm_recog_korean(l, wn, &info) && info.recognized)
+                    whole_ko = true;
+                free(wn);
+            }
+        }
+        free(wk);
+        if (whole_ko) return;
+    }
+    int max_suffix = d->rules.mixed_max_suffix_keys;
+    if (max_suffix > (int)N - 1) max_suffix = (int)N - 1;
+    cand_vec mv = {0};
+    int evaluated = 0;
+    for (int suffix_len = 1; suffix_len <= max_suffix; suffix_len++) {
+        if (evaluated >= d->rules.mixed_max_splits) break;
+        size_t k = N - (size_t)suffix_len;
+        evaluated++; /* every evaluated split index counts toward max_splits */
+        bool keys_ok = true;
+        for (size_t i = 0; i < k; i++)
+            if (!layout_has_key_id(LL, (char)(T[i] & 0x7f))) { keys_ok = false; break; }
+        if (keys_ok)
+            for (size_t i = k; i < N; i++)
+                if (!layout_has_key_id(HL, (char)(T[i] & 0x7f))) { keys_ok = false; break; }
+        if (!keys_ok) continue;
+        char *stem = replay_key_slice_alloc(l, l->latin_id, 0, k);
+        if (!stem) continue;
+        for (char *q = stem; *q; q++)
+            if (*q >= 'A' && *q <= 'Z') *q = (char)(*q - 'A' + 'a');
+        int stem_chars = utf8_char_count(stem);
+        if (stem_chars < d->rules.mixed_min_stem_len) { free(stem); continue; }
+        hm_recog_info sinfo;
+        if (!hm_recog_latin(l, stem, &sinfo) || !sinfo.recognized) {
+            free(stem);
+            continue;
+        }
+        int stem_src = source_kind_from_label(sinfo.source_kind);
+        if (!(d->rules.mixed_stem_sources & (1u << stem_src))) {
+            free(stem);
+            continue;
+        }
+        char *part = replay_key_slice_alloc(l, l->hangul_id, k, (size_t)suffix_len);
+        if (!part) { free(stem); continue; }
+        char *pnfc = normalize_nfc(part);
+        free(part);
+        if (!pnfc) { free(stem); continue; }
+        uint32_t *pcps = NULL;
+        size_t pn = 0;
+        bool pvalid = normalize_syllables(pnfc, &pcps, &pn) && pn > 0 &&
+                      (int)pn <= d->rules.ko_max_ending_len;
+        free(pcps);
+        if (!pvalid) { free(pnfc); free(stem); continue; }
+        uint32_t particle_count = 0;
+        if (!particle_row_find(d, pnfc, d->rules.mixed_class_mask,
+                               &particle_count)) {
+            free(pnfc);
+            free(stem);
+            continue;
+        }
+        char *pnfd = word_to_nfd(pnfc);
+        free(pnfc);
+        if (!pnfd) { free(stem); continue; }
+        const char *count_tok = stem;
+        if (stem_src == SRCK_COMMAND && stem[0]) {
+            for (int pi = 0; pi < d->rules.nsymbol_prefixes; pi++)
+                if (stem[0] == d->rules.symbol_prefixes[pi][0] && stem[1]) {
+                    count_tok = stem + 1;
+                    break;
+                }
+        }
+        int src_tmp = SRCK_OTHER;
+        int stem_count = latin_token_count(d, l, count_tok, &src_tmp);
+        if (stem_count <= 0) stem_count = 1;
+        size_t sl = strlen(stem), pl = strlen(pnfd);
+        char *text = malloc(sl + pl + 1);
+        if (!text) { free(stem); free(pnfd); continue; }
+        memcpy(text, stem, sl);
+        memcpy(text + sl, pnfd, pl);
+        text[sl + pl] = 0;
+        free(pnfd);
+        free(stem);
+        double freq = log(1.0 + sqrt((double)stem_count * (double)particle_count));
+        cand_item *old = cand_vec_find(&mv, text, LANG_LATIN);
+        if (old) {
+            int np = source_precedence(stem_src);
+            int op = source_precedence(old->stem_source);
+            if (np > op || (np == op && freq > old->frequency)) {
+                old->stem_source = stem_src;
+                old->frequency = freq;
+                old->score = latin_item_score(d, l->cand->surface, old);
+                old->sort_freq = freq;
+            }
+            free(text);
+        } else {
+            cand_item *it = cand_vec_add(&mv, text, LANG_LATIN);
+            free(text);
+            if (it) {
+                it->kind = KIND_COMPLETION;
+                it->source_kind = SRCK_MIXED;
+                it->cause = CAUSE_NONE;
+                it->first_error = -1;
+                it->edit_cost = 0.0;
+                it->recent = 0.0;
+                it->context = 0.0;
+                it->distance0 = 0.0;
+                it->guard = 0;
+                it->stem_source = stem_src;
+                it->frequency = freq;
+                it->sort_freq = freq;
+                it->score = latin_item_score(d, l->cand->surface, it);
+            }
+        }
+    }
+    if (mv.n > 0) {
+        cand_item **arr = malloc((size_t)mv.n * sizeof *arr);
+        if (arr) {
+            for (int i = 0; i < mv.n; i++) arr[i] = &mv.items[i];
+            qsort(arr, (size_t)mv.n, sizeof *arr, cand_item_cmp);
+            int max_cand = d->rules.mixed_max_candidates;
+            int keep = mv.n < max_cand ? mv.n : max_cand;
+            for (int i = 0; i < keep; i++) {
+                const cand_item *m = arr[i];
+                cand_item *ex = cand_vec_find(v, m->text, m->language);
+                bool take = true;
+                if (ex) {
+                    int np = source_precedence(m->source_kind);
+                    int op = source_precedence(ex->source_kind);
+                    if (np < op || (np == op && m->score <= ex->score))
+                        take = false;
+                }
+                if (!take) continue;
+                if (ex) {
+                    mixed_copy_fields(ex, m);
+                } else {
+                    cand_item *it = cand_vec_add(v, m->text, m->language);
+                    if (it) mixed_copy_fields(it, m);
+                }
+            }
+            free(arr);
+        }
+    }
+    cand_vec_free(&mv);
+}
+
 /* Convert a cand_vec into the layer entries (sorted, max_n cap). */
 static int cand_vec_finish(hunmin_buffered_preedit *l, cand_vec *v, int max_n,
                            key_index *ki_for_margin, const uint8_t *T, size_t L,
@@ -4657,6 +5014,7 @@ static int refresh_latin(hunmin_buffered_preedit *l) {
     for (char *q = lower; *q; q++) if (*q >= 'A' && *q <= 'Z') *q = (char)(*q - 'A' + 'a');
     cand_vec vec = {0};
     latin_pool_build(&vec, d, l, lower, 1);
+    mixed_pool_build(&vec, d, l, lower, T, L);
     free(lower);
     if (c->prefix_len > 0 && c->prefix) {
         int keep = 0;

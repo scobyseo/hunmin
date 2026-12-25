@@ -733,8 +733,9 @@ HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_refresh(hunmin_buffered_pree
 HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_count(const hunmin_buffered_preedit *l);
 
 /* Candidate orthogonal axes (#482): "hangul"/"latin", source kind
- * "lexicon"|"dictionary"|"command"|"compound"|"ending"|"user"|"other",
- * opposite 1/0 (-1 invalid). */
+ * "lexicon"|"dictionary"|"command"|"compound"|"ending"|"user"|"mixed"|"other"
+ * (mixed = mixed Latin stem + Korean particle candidate, FE25 2026-12-26
+ * convention), opposite 1/0 (-1 invalid). */
 HUNMIN_EXPORT const char *hunmin_buffered_preedit_candidate_language(const hunmin_buffered_preedit *l, int i);
 HUNMIN_EXPORT const char *hunmin_buffered_preedit_candidate_source_kind(const hunmin_buffered_preedit *l, int i);
 HUNMIN_EXPORT int hunmin_buffered_preedit_candidate_opposite(const hunmin_buffered_preedit *l, int i);
