@@ -57,6 +57,20 @@ learning loop records misses. The existing maintainer log is the evaluation set,
 **Evidence grades** (`docs/MODES-MEASUREMENT.md` §5 rule 7): `engine-measured` = measured on this machine from the named artefact (never a population claim); `readable-prior-art` = literature/source
 record with read depth stated; `reported` = maintainer experience or product self-report; `unverifiable-here` = this machine cannot measure it.
 
+### 1.1 In-tree prior art (checked first)
+
+Nothing below is copied into new code; facts and shapes only.
+
+- **`docs/MODES-PRIOR-ART.md` §1–§4** records the candidate-vs-commit prior art: Mozc, Rime, ibus-hangul and fcitx5-hangul; predictions are candidates, never a rewrite; the composing word's in-place candidate list is the existing hanja path; Rime handles a mixed Latin shape by a pattern; `Tab` has a host job in the surveyed systems and our Linux host behaviour with a candidate list open was not measured; none of the three Korean IMEs had an automatic script switch. This study does not duplicate those source readings.
+- **`docs/USABILITY-0.4-PLAN.md` §1.3, §4, §5, §8, §9** fixes the constraints: no cross-product comparison, local-only personal logs, one person/small sample; candidate-family catalogue; candidate selection cost can flip the sign of a saving (MacKenzie 2002, full-text model); aggressive suggestions can worsen average time (Quinn & Zhai 2016, abstract); Gboard's published metrics and their limits (§8.3); no absolute pass line was found (§8); personalisation and lightweight language-ID are design inputs (§9), with privacy and revert rules.
+- **`docs/TOUCH-GEOMETRY.md` §1–§5** covers where presses land and the personal offset prior art; it is about touch-target geometry, not script ranking, and does not supply an intent-precision measurement.
+- **`docs/ANDROID-KOREAN-IME-SURVEY.md` §1–§6** records the open-source Android keyboards' composition, symbol pages and candidate/picker surfaces (fcitx5-android is the closest thin-frontend architecture). It found no Hangul intent ranker and no per-application hint source.
+- **`docs/SPEC-MODES.md`** fixes the current judgement: `english_valid` is an English dictionary lookup, `hangul_valid` is a syllable-structure test; `ReqMode8` switches only when exactly one side is valid, otherwise keeps the current mode; `ReqMode9` is the three-key guard; `E6` / the measured 2026-11-24 `judge_hold` record the per-key display flips (the conditional ticket is #295). This study does not propose changing those requirements.
+- **`docs/PLAN-0.5.md` §2** already carries `P05-LID`, `P05-TYPO`, `P05-AC-GATE`, `P05-AC-POLICY`, `P05-AC-LEX`, `P05-AC-UI` and `P05-T2-CARRY`; it records LDE and fastText LID.176 as `readable-prior-art` (abstract/metadata). No new row is added here: #424 is the open question and the ruling gate; if the approach is adopted, the existing rows' gates are rewritten by the maintainer.
+- **Existing tools** that supply the vocabulary used here: `tools/personal-log-words.py` (accepted word = intent; judged rewrite undone), `tools/personal-log-flips.py` (flip counter and replay), `tools/modes-dict-probe.py` (dictionary coverage and memory pricing) and `tools/input-cost.py` (press cost). The #367 measurement record established that the Android capture has no clock and no `judged` field.
+
+What is new in this study is the per-keystroke measurement on the Windows capture and the candidate/ranker comparison below; the in-tree prior art is not re-measured or copied.
+
 ## 2. The data protocol as ruled
 
 - **Public documents train and evaluate the public base.** The round-6 split is held out **by document before any token or pair is built**: seed 451, proportion 0.2 for every document-bearing source;
