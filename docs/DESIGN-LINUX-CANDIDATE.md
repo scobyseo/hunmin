@@ -594,6 +594,13 @@ ctest --test-dir build-462 -j12 \
 
 ## 9. Design review response (2026-12-20)
 
+> **Historical response tables (superseded for Backspace clauses 2026-12-26,
+> issue #509):** Backspace/delete-all/`keys_unreliable`/`keys_bad`/
+> abstention rows in this and the §10 response tables describe the pre-#509
+> rule and remain as validation history. Current mechanism is
+> `docs/DESIGN-BACKSPACE-SNAPSHOT.md`; requirement is
+> `docs/SPEC-FRONTEND.md#§FE18` (2026-12-26 amendment).
+
 Accepted every BLOCKING item and non-blocking clarification; no disagreement remains. The prerequisite
 blockers are recorded as owning-task items, not worked around.
 
@@ -610,6 +617,10 @@ blockers are recorded as owning-task items, not worked around.
 | **Non-blocking** | §5.4 fixes `on=N/rk=0..N-1` multi-candidate, `fm` zero-weight semantics + rounding/saturation + `mv` fail-closed; §4.1 names off-key-path warm probe sites; §3.2 makes shared view single row/cursor store and IBus close isolation/Left-Right decline; §5.1 removes `ph` helper copy; §5.4 records suppressed-valid/insertion reconciliations; §7 adds select-key, CandidateEnabled=false, multi-context, default-build marker, engine↔writer vectors, settlement, reset/truth-table, sink-scope and layout `sin3-p2-basic` measurement tests. |
 
 ## 10. Design review response (revision 3, 2026-12-20)
+
+> **Historical response table:** Backspace/delete-all entries in the §10
+> table are pre-#509 validation history; current mechanism is
+> `docs/DESIGN-BACKSPACE-SNAPSHOT.md` and FE18 2026-12-26 amendment.
 
 Accepted both remaining BLOCKING items and every reasonable non-blocking note; no disagreement remains.
 Prerequisites remain named on their owning tasks and no shared doc/SPEC was edited here.

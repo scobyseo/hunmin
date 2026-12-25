@@ -1679,6 +1679,13 @@ requirement text (unchanged; #467 is mechanism); optional
 
 ## 12. Design validation response (2026-12-20, issue #467; revision after fbbc520 validation)
 
+> **Historical response table (superseded for Backspace clauses 2026-12-26, issue #509):**
+> rows mentioning Backspace delete-all/accessor reliability/`keys_unreliable`/
+> `keys_bad`/lazy restore in this table describe the pre-#509 rule and remain
+> as validation history only. Current mechanism is
+> `docs/DESIGN-BACKSPACE-SNAPSHOT.md`; requirement is
+> `docs/SPEC-FRONTEND.md#§FE18` (2026-12-26 amendment).
+
 Core-side blocking items and non-blocking corrections are resolved in §11.1–§11.3;
 schema/lifecycle/timestamped-writer/ring/ingest items are in
 `docs/DESIGN-SUGGESTION-RECORD.md` §467.1–§467.4 and its design-validation response.

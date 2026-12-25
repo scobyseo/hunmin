@@ -9,9 +9,9 @@ a second home for requirement prose. No runtime code, tests, data, ABI symbol
 lists or goldens are changed in this design phase.
 
 Superseded design statements are marked at their clauses in
-`docs/DESIGN-CANDIDATE-MODEL.md` §2.4/§7.2/§7.3/§11.1/§11.3,
+`docs/DESIGN-CANDIDATE-MODEL.md` §2.4/§7.2/§7.3/§11.1/§11.3/§12,
 `docs/DESIGN-FRONTEND.md` §5.2, `docs/DESIGN-AUTOSWITCH-CANDIDATES.md`
-§3.1/§4.1/§11, `docs/DESIGN-LINUX-CANDIDATE.md` §2.2/§4.2/§4.3/§7.1,
+§3.1/§4.1/§11, `docs/DESIGN-LINUX-CANDIDATE.md` §2.2/§4.2/§4.3/§7.1/§9/§10,
 `docs/DESIGN-TSF-CANDIDATE.md` §3.3/§5.3/§7.2,
 `docs/DESIGN-ANDROID-CANDIDATE.md` §2.4/§4 and
 `docs/DESIGN-SUGGESTION-RECORD.md` §467.2/validation response table. Their text
@@ -75,12 +75,18 @@ as mechanism constraints:
 
 ## 2. Snapshot stack: state, copy and ownership
 
-The layer owns a stack `snap[0..depth)` ordered oldest to newest. Before a
-non-BackSpace consumed composition key is processed, the layer saves a record
-of the current state. A BackSpace pops the newest record whenever `depth > 0`,
-**independent of whether any visible preedit/word text is currently held** (a
-zero-output or tier key still has a record and is still poppable). BackSpace
-never pushes a record.
+The layer owns a stack `snap[0..depth)` ordered oldest to newest. Depth counts
+only restorable frame records; the generation baseline is the saved state of
+the bottom frame when `depth > 0`, or the live state when `depth == 0`. There is
+**no extra non-poppable baseline entry counted in depth**: after a delivery
+that leaves still-held composition/tail, the bottom synthesized frame's saved
+state is the fixed-prefix baseline, so the first BackSpace pops to `depth == 0`
+and the next BackSpace declines/passes (for example peek returns `1` then `0`).
+Before a non-BackSpace consumed composition key is processed, the layer saves a
+record of the current state. A BackSpace pops the newest record whenever
+`depth > 0`, **independent of whether any visible preedit/word text is currently
+held** (a zero-output or tier key still has a record and is still poppable).
+BackSpace never pushes a record.
 
 ### 2.1 What one snapshot contains
 
@@ -273,8 +279,11 @@ When `base == 0x08` and `depth > 0`:
    (including a pending judgement/display) is open decision §8.1; this wording
    is the provisional assumption until ruled, not a maintainer decision.
 6. `hunmin_buffered_preedit_peek_key` mirrors steps 1–5 read-only for any
-   BackSpace: non-empty stack predicts consumed; empty stack predicts the
-   fallback result below without mutating state.
+   BackSpace: `depth > 0` predicts consumed; `depth == 0` predicts the
+   decline/pass or fallback result below without mutating state. There is no
+   hidden baseline pop: after the last frame is popped, the next peek/process
+   answers decline/pass (or fallback only when `history_lost` and layer-held
+   text exists).
 
 ### 4.2 Repeated BackSpace, boundary, fallback and peek agreement
 
@@ -314,61 +323,91 @@ A checkpoint is triggered **only when non-empty text is actually delivered**.
 It fixes the delivered prefix but does not leave still-held new composition in
 sticky abstention. The layer synthesizes a **post-delivery baseline**:
 
-1. The delivered text, its candidate `client_prefix`, its delivered key/judgement
-   frame and any fixed candidate/raw key history up to the delivery are frozen
-   (immutable). Pre-delivery records that would resurrect delivered text are
-   discarded/rebased, so no pop can un-deliver or rewrite the prefix.
-2. A baseline record represents the fixed-prefix state with no pre-delivery
-   layer-held text. If the delivery key leaves new in-flight/held composition
-   (or a retained tail exists), the layer synthesizes/rebases restorable frame
-   record(s) **over** that baseline: the delivery key's still-held
-   new-composition contribution is one restorable frame, and retained tail
-   frames are rebased to the new fixed prefix. Thus an immediate BackSpace pops
-   the new-composition frame (delivered prefix unchanged, new composition
-   removed/restored as if not typed), subsequent BackSpace walks retained tail
-   frames, and at the baseline only delivered prefix remains → decline/pass.
-   No `keys_bad`/`keys_unreliable` is set for these synthesized frames.
-3. If the baseline/frame synthesis allocation fails, `history_lost` is set and
-   that failure uses §4.2 fallback (allocation failure, not a normal delivery
-   policy).
+1. **Exact baseline/pop count/peek:** after every delivery form, the fixed
+   prefix is the depth-0 baseline (not a poppable no-op record). A delivery
+   that leaves new in-flight/held composition/tail has frame records whose
+   bottom saved state is that baseline; the first BackSpace pops the top
+   new-composition/tail frame, successive pops walk any retained frames until
+   `depth == 0` at the fixed-prefix baseline, and the next BackSpace's
+   peek/process declines/passes with only the delivered prefix remaining. Tests
+   assert exact pop counts and peek (`1` per retained frame then `0`; for a
+   single new-composition frame `1` then `0`) and unchanged delivered prefix.
+2. **Exact baseline key/judgement state (ReqMode4/ReqMode10 safe):** freeze
+   the delivered text and candidate `prefix`; freeze the candidate whole-word
+   `wkeys` key log through the delivered prefix (no keys for still-held
+   composition are deleted from the whole-word log; frames restore their
+   held suffix). Clear the raw MODES `l->keys` log (`keylen = 0`) at the
+   baseline so a later boundary judgement/reading never replays delivered or
+   flushed text; held-tail/new-composition frames record only raw keys whose
+   output remains layer-held, or leave the raw log empty when the delivery
+   split is not separable (fail-closed for that held tail's reading, never
+   replaying delivered text). Set baseline `judged = -1` (no judgement is
+   manufactured for delivered text) and rebase display counters/epoch to the
+   live post-delivery state; frames restore pending `judged`/display state for
+   still-held composition under §4.4's epoch rule. Preserve candidate
+   `keys_bad` only for the still-held frame's actual invalid key, never for
+   the delivered prefix.
+
+3. **Allocation failure:** if baseline/frame synthesis allocation fails,
+   `history_lost` is set and that failure uses §4.2 fallback (allocation
+   failure, not a normal delivery policy).
 
 Per delivery form:
 
 - **Syllable-unit (`HUNMIN_COMMIT_PER_SYLLABLE`)**: a consumed key can commit a
   syllable to `out.commit` and still leave the new in-flight syllable in the
   engine (`hunmin_ic_preedit`) plus candidate `prefix` growth. Freeze the
-  delivered syllable/prefix, synthesize the baseline for the fixed prefix and
-  push the new-in-flight frame over it; preserve engine `b`/`T`, word/state
-  arrays, raw key log, candidate key log and `keys_bad` for the held frame.
-  Immediate BackSpace restores the fixed-prefix baseline with the new in-flight
-  part removed (no sticky abstention); repeated BackSpace at baseline declines/
-  passes to the client while the delivered prefix remains. A key that delivers
-  nothing (empty commit) is not a checkpoint.
-- **TSF interim `take_word()`**: if `take_word` moves a non-empty word, append it
-  to candidate `client_prefix`, freeze it as fixed prefix, preserve any engine
-  in-flight/new composition as a restorable frame over the baseline, and rebase
-  retained frames to the fixed prefix. If `take_word` moves nothing (**empty
-  `take_word()`**), it is not a checkpoint and must not clear/rebind the stack,
-  word/key state or candidate state.
+  delivered syllable in candidate `prefix`/whole-word `wkeys` (its canonical
+  keys stay in the candidate whole-word log for FE24/`ew`), clear raw MODES
+  `keys` (`keylen=0`) and set baseline `judged=-1`/display epoch to post-delivery
+  live state; synthesize the bottom frame whose saved state is the
+  fixed-prefix baseline (engine/held part without the new in-flight
+  contribution), preserving engine `b`/`T`, word/state arrays, candidate
+  `nwkeys`/`keys_bad` for the held frame. Immediate BackSpace pops that one
+  frame -> fixed-prefix baseline (`depth=0`, no sticky abstention); next
+  BackSpace/peek declines/passes. A key that delivers nothing is not a
+  checkpoint.
+- **TSF interim `take_word()`**: if `take_word` moves a non-empty word, freeze
+  it in candidate `prefix` (whole-word `wkeys` retains the delivered word's
+  keys for candidate search/`ew`), clear raw MODES `keys` for the delivered
+  word (preserve raw keys only for still-held engine preedit when separable),
+  set baseline `judged=-1` and current display epoch, and preserve any engine
+  in-flight/new composition (and candidate held key suffix) as restorable
+  frame(s) whose bottom saved state is the fixed-prefix baseline. If `take_word`
+  moves nothing (**empty `take_word()`**), it is a true no-op: it returns `""`
+  and does not clear/rebind the stack, word/key/candidate state, `nwkeys`,
+  `prefix`, or candidate cache/generation (test asserts those unchanged across
+  the empty call; it is not a checkpoint).
 - **`word_cap` half flush**: only a flush that actually moves a non-empty half
-  checkpoints. Freeze the delivered half/prefix; preserve the retained word tail,
-  its adjusted syllable-state records, current key's in-flight engine state and
-  candidate state as rebased restorable frames over the fixed-prefix baseline,
-  so BackSpace walks retained tail/new-composition frames and never un-delivers
-  the half. If the key did not flush (under cap, or OOM leaves word whole / no
-  half moved), it is a normal key with its snapshot retained.
+  checkpoints. Freeze the delivered half in candidate `prefix` and its
+  whole-word `wkeys` prefix keys; keep the retained word tail, its adjusted
+  syllable-state records, current key's in-flight engine state and candidate
+  held key suffix as rebased restorable frame(s) over the fixed-prefix
+  baseline. Per ReqMode4/ReqMode10 the flushed half is never judged or
+  reassembled: raw MODES `keys` are cleared at the baseline (matching
+  `keys_clear`), baseline `judged=-1`/display epoch rebased, and boundary
+  judgement after the checkpoint reads only keys/output from the held/current
+  composition (never replaying flushed text); a later boundary does not
+  re-deliver or judge the flushed half. If the key did not flush (under cap,
+  OOM leaves word whole / no half moved), it is a normal key with its snapshot
+  retained.
 - **Boundary/commit/choose/external/reset/layout-mode toggle**: clear the stack
   and follow existing state clear/transition; no live state is preserved as
   restorable from before that event.
-- Tests required: **immediate BackSpace after each delivery key** — syllable
-  mode delivering syllable A and starting in-flight B (BackSpace removes/edits
-  B, A prefix unchanged, no `keys_bad`/`keys_unreliable`, candidates recomputed
-  for the held/restored state); TSF `take_word` delivering a finished word while
-  in-flight syllable remains; empty `take_word()` preserving a prior stack and
-  BackSpace pop; `word_cap` flush while retaining tail/in-flight; exact
-  post-delivery baseline equality for preserved in-flight state and candidate
-  prefix/key count; no delivered text resurrected; delete-all does not clear a
-  delivered prefix.
+- Tests required: **exact pop count/peek after each delivery form** —
+  immediate BackSpace after syllable-mode delivery key (pops new in-flight frame,
+  A prefix/candidate key log unchanged, no `keys_bad`/`keys_unreliable`, peek
+  `1` then next BackSpace/peek `0` declining/passing); TSF `take_word` delivering
+  a finished word while in-flight syllable remains (same `1` then `0`, raw keys
+  do not include delivered word); empty `take_word()` true no-op assertions
+  (`nwkeys`/`prefix`/raw `keylen`/generation/stack unchanged); `word_cap` flush
+  retaining tail/in-flight (same pop count, flushed half never judged or
+  reassembled); **boundary-judgement tests after each delivery checkpoint**
+  (ReqMode4/ReqMode10: delivered/flushed half absent from later boundary
+  judgement/readings even when still-held tail is present; candidate window
+  still uses whole-word `wkeys`/prefix span); exact post-delivery baseline
+  equality for preserved in-flight state; no delivered text resurrected;
+  delete-all does not clear a delivered prefix.
 
 ### 4.4 Candidate context clear, suspend, display options and secure gates
 
@@ -538,8 +577,11 @@ No public signature/ABI change; the layer object is opaque (`FE15`).
   capacity capped at the effective limit) and push/pop/history-clear helpers,
   with layer-level `history_lost` not stored in records; exact restore in
   `hunmin_buffered_preedit_process_key` BackSpace pop; post-delivery baseline
-  synthesis/rebinding with restorable new-composition/tail frames for syllable
-  unit, TSF `take_word` and `word_flush_half`; render with `advance=false` on
+  synthesis/rebinding with restorable new-composition/tail frames and
+  baseline raw-key/judgement rules for syllable unit, TSF `take_word` (empty
+  call is a true no-op preserving stack/state/cache generation) and
+  `word_flush_half` (ReqMode4/10: flushed half never judged/reassembled);
+  render with `advance=false` on
   pop; remove/replace lazy `pending_restore`/`restore_last_word_syllable`;
   `peek_key` mirrors pop and fallback; `word_layer_is_empty`/delete-all gate
   checks candidate prefix; clear/rebind calls at boundary/commit/choose/reset/
@@ -574,7 +616,11 @@ Update existing targets/classes rather than duplicating per frontend:
   delivery key, TSF `take_word` non-empty and empty, `word_cap` half flush
   while tail/in-flight remains; delivered prefix unchanged, new composition
   restored/removed with no `keys_bad`/`keys_unreliable`, no delivered text
-  resurrected) and peek/process agreement cases for pop and fallback.
+  resurrected, exact pop count/peek `1` then `0` declining/passing, boundary
+  judgement after each checkpoint never replays delivered/flushed text per
+  ReqMode4/10, empty `take_word()` leaves `nwkeys`/`prefix`/raw `keylen`/
+  generation/stack unchanged) and peek/process agreement cases for pop and
+  fallback.
 - `engine-candidate-model` (`candidate-model-test.cpp`): replace
   `BackspaceMakesKeyLogUnreliable` with restored-state candidates/accessors;
   partial-delete `BackspaceDeleteAll...` now restores candidates where the
@@ -638,15 +684,16 @@ ROOT="$(cygpath -m "$PWD")"
 cmake -B build-msvc -G "Visual Studio 17 2022" -A x64 \
   -DHUNMIN_MSVC_STATIC_RUNTIME=ON -DHUNMIN_SUGGESTION_RECORD=ON
 cmake --build build-msvc --config Release
-cmake -B frontends/tsf/build-msvc -G "Visual Studio 17 2022" -A x64 \
+cmake -B frontends/tsf/build-msvc -S frontends/tsf -G "Visual Studio 17 2022" -A x64 \
   -DHUNMIN_MSVC_STATIC_RUNTIME=ON -DHUNMIN_SUGGESTION_RECORD=ON \
   -DHUNMIN_STATIC_LIB="$ROOT/build-msvc/Release/hunmin_static.lib"
 cmake --build frontends/tsf/build-msvc --config Release
 ctest --test-dir frontends/tsf/build-msvc -C Release -L tier-F1 --output-on-failure
-# Android unit tier: explicit C:/ path example via cygpath, with the build dir
-# configured for the Android unit recipe (llvm-mingw build-... per host recipe)
+# Android unit tier: configure build-mingw with the workspace LLVM-MinGW compiler
+# first (e.g. -DCMAKE_C_COMPILER=<llvm-mingw>/bin/gcc.exe), then pass its explicit
+# C:/ path to android-unit.sh (HUNMIN_BUILD_DIR must be the worktree build, absolute C:/).
 WORKTREE_WIN="$(cygpath -m "$PWD")"
-HUNMIN_BUILD_DIR="$WORKTREE_WIN/build" bash tools/android-unit.sh
+HUNMIN_BUILD_DIR="$WORKTREE_WIN/build-mingw" bash tools/android-unit.sh
 # paired Linux (run on lancolga-remote or Bonkeun-Desktop; names from tools/agent-brief)
 ctest --test-dir build -j12 -LE slow
 ctest --test-dir build -j12 -R '^(engine-d1-fcitx5|engine-d1-judgement|engine-d2-ui|engine-d1-ibus|engine-d2-ibus-ui|candidate-frontend)$' --output-on-failure
@@ -682,11 +729,15 @@ reported as passing.
    judgement/display from an earlier boundary) or apply the provisional
    fresh-word cleanup described in §4.1? §4.1's cleanup wording is a
    provisional assumption only, not a ruling; the tests in §6.2 pin whichever
-   rule is chosen. Options: (a) fresh-word reset for the empty whole word
-   (recommended, since no word is on screen and existing delete-all/fresh-word
-   tests expect clean state; delivered prefix is still never cleared), or
-   (b) restore every pre-key field including pending judgement/display; flip
-   if frontends require a pre-key pending judgement to survive delete-all.
+   rule is chosen. Note FE18's current 2026-12-26 wording (“deleting the last
+   composing key clears the layer state for a fresh word”) already reads as
+   option (a); if the maintainer chooses option (b), the SPEC needs an explicit
+   amendment (no verdict is recorded here). Options: (a) fresh-word reset for
+   the empty whole word (recommended, since no word is on screen and existing
+   delete-all/fresh-word tests expect clean state; delivered prefix is still
+   never cleared), or (b) restore every pre-key field including pending
+   judgement/display; flip if frontends require a pre-key pending judgement to
+   survive delete-all.
 2. **FE25 statistical policy for restored candidates.** Current frontend paths
    would write a new pending suggestion round for the restored candidate list
    after BackSpace refresh, after settling the old round with the restored
@@ -714,10 +765,10 @@ reported as passing.
    requirement decision.
 4. **Confirmation of historical design records.** Dated superseded pointers
    were added at the old Backspace clauses in the design documents listed in
-   the preamble (`DESIGN-CANDIDATE-MODEL` §2.4/§7.2/§7.3/§11.1/§11.3,
+   the preamble (`DESIGN-CANDIDATE-MODEL` §2.4/§7.2/§7.3/§11.1/§11.3/§12,
    `DESIGN-FRONTEND` §5.2, `DESIGN-AUTOSWITCH-CANDIDATES` §3.1/§4.1/§11,
-   `DESIGN-LINUX-CANDIDATE` §2.2/§4.2/§4.3/§7.1, `DESIGN-TSF-CANDIDATE`
-   §3.3/§5.3/§7.2, `DESIGN-ANDROID-CANDIDATE` §2.4/§4,
+   `DESIGN-LINUX-CANDIDATE` §2.2/§4.2/§4.3/§7.1/§9/§10,
+   `DESIGN-TSF-CANDIDATE` §3.3/§5.3/§7.2, `DESIGN-ANDROID-CANDIDATE` §2.4/§4,
    `DESIGN-SUGGESTION-RECORD` §467.2/validation response). Confirm those
    records remain historical (measurements preserved) rather than rewriting
    their text; recommended: keep history with pointers, as they are the
