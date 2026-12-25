@@ -291,6 +291,34 @@ tap_node() {  # tap_node <text>
   y2=$(printf '%s' "$bounds" | sed 's/.*\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\].*/\4/')
   "$ADB" shell input tap $(( (x1 + x2) / 2 )) $(( (y1 + y2) / 2 )) >/dev/null 2>&1
 }
+scroll_to_node() {  # scroll_to_node <text> -- scroll a dialog list until the node is tappable
+  local target="$1" dims w h node bounds x1 y1 x2 y2 cy i
+  dims=$("$ADB" shell dumpsys window displays 2>/dev/null \
+    | sed -n 's/.*cur=\([0-9]*x[0-9]*\).*/\1/p' | head -1 | tr -d '\r')
+  w=${dims%x*}; h=${dims#*x}
+  for i in $(seq 1 12); do
+    node="$(dump_ui /sdcard/scroll.xml | tr '>' '\n' | grep -m1 "text=\"[^\"]*$target" || true)"
+    bounds="$(printf '%s' "$node" | grep -o 'bounds="[^"]*"' | head -1 | tr -d '"' || true)"
+    if [ -n "$bounds" ]; then
+      set -- $(parse_bounds "$bounds")
+      x1=$1; y1=$2; x2=$3; y2=$4
+      cy=$(( (y1 + y2) / 2 ))
+      if [ "$cy" -gt $(( h / 8 )) ] && [ "$cy" -lt $(( h * 7 / 8 )) ]; then
+        return 0
+      fi
+      # Above the viewport: swipe down; below it (or absent): swipe up.
+      if [ "$cy" -lt $(( h / 8 )) ]; then
+        "$ADB" shell input swipe $(( w / 2 )) $(( h * 3 / 8 )) $(( w / 2 )) $(( h * 5 / 8 )) 250 >/dev/null 2>&1
+      else
+        "$ADB" shell input swipe $(( w / 2 )) $(( h * 5 / 8 )) $(( w / 2 )) $(( h * 3 / 8 )) 250 >/dev/null 2>&1
+      fi
+    else
+      "$ADB" shell input swipe $(( w / 2 )) $(( h * 5 / 8 )) $(( w / 2 )) $(( h * 3 / 8 )) 250 >/dev/null 2>&1
+    fi
+    sleep 0.5
+  done
+  return 1
+}
 mode_is() {  # mode_is 한|영 -> 0 when the input view shows that mode selected
   # Retries until the IME window is in the dump: after a surface restore the
   # window can lag the editor, and a single-shot check read that absence as a
@@ -1470,20 +1498,18 @@ echo "swipe-left (전체 삭제) reads: '${SWIPE_ALL}'"
   || fail "swipe-left ALL unit: expected an empty field, got '${SWIPE_ALL}'"
 
 # The settings are offered in the settings window (the rows and their choices).
-# KP14's delete unit and KP24's palm margin share the 키패드 section, which is a
-# screen of rows: each row opens its own list.
+# #498/FE26: the shared row list offers the keypad rows below the fold and is
+# scrollable; tapping one routes to the 키패드 section, which is a screen of
+# rows where each row opens its own list.
 open_settings
-SWIPE_LIST="$(dump_ui /sdcard/kpset.xml)"
-printf '%s' "$SWIPE_LIST" | grep -q '키패드' \
-  || fail "the settings window does not offer the 키패드 section (KP14)"
-printf '%s' "$SWIPE_LIST" | grep -q '길게 누르기' \
-  || fail "the settings window does not offer the 길게 누르기 row (#312 configurable timeout)"
-tap_node '키패드'
+scroll_to_node '스와이프 삭제 단위' \
+  || fail "the settings window does not offer the 스와이프 삭제 단위 row (KP14)"
+tap_node '스와이프 삭제 단위'
 sleep 1
 KEYPAD_ROWS="$(dump_ui /sdcard/kpset1.xml)"
-for row in '스와이프 삭제 단위' '가장자리 여백'; do
+for row in '스와이프 삭제 단위' '가장자리 여백' '길게 누르기 대기 시간'; do
   printf '%s' "$KEYPAD_ROWS" | grep -q "$row" \
-    || fail "the 키패드 section does not offer the '$row' row (KP14/KP24)"
+    || fail "the 키패드 section does not offer the '$row' row (KP14/KP24/#312)"
 done
 # KP14's four units.
 tap_node '스와이프 삭제 단위'
