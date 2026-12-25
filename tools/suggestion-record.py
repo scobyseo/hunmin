@@ -2022,6 +2022,27 @@ def selfcheck():
     mix_meta = make_meta(mix_img, mix_rep)
     problems += [f"mixed report: {p}" for p in _validate_outputs(mix_rep, mix_meta)]
 
+    # v2 mixed stem+particle candidate: count-only mixed bucket (#339)
+    mix2_in = _valid_inp(key, seq=22, sid=22, v=2, mode="latin",
+                         cl="latin", co=0, ck="mixed", cf=100,
+                         cv=S.CONFIDENCE_FORMULA, mc="none",
+                         oc="kept", dt=250, sd=120,
+                         llay="us-qwerty")
+    mix2_img = _synth_ring(key, {22: (_rec(key, mix2_in), kid)},
+                           header_over={"write_seq": 22, "ingest_seq": 0})
+    mix2_rep = _strip_split_method(analyze_ring_bytes(
+        mix2_img, ingest_binding="unbound"))
+    if mix2_rep["records"]["valid"] != 1 or \
+            mix2_rep["by_candidate_kind"] != {"mixed": 1} or \
+            mix2_rep["by_candidate_language"] != {"latin": 1} or \
+            mix2_rep["by_opposite"] != {"0": 1} or \
+            mix2_rep["by_mode_change"] != {"none": 1}:
+        problems.append(f"mixed v2 candidate dims {mix2_rep['by_candidate_kind']}/"
+                        f"{mix2_rep['by_candidate_language']}/"
+                        f"{mix2_rep['by_opposite']}/{mix2_rep['by_mode_change']}")
+    mix2_meta = make_meta(mix2_img, mix2_rep)
+    problems += [f"mixed v2 report: {p}" for p in _validate_outputs(mix2_rep, mix2_meta)]
+
     # schema-2 header dropped_old_schema
     img2 = _synth_ring(key, live, header_over={
         "ingest_seq": 1, "write_seq": 15, "dropped_old_schema": 1})

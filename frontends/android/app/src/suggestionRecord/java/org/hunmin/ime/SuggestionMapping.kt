@@ -129,11 +129,19 @@ internal object SuggestionMapping {
             val candidateKind = e.sourceKind
             if (candidateKind !in setOf(
                     "lexicon", "dictionary", "command", "compound",
-                    "ending", "user", "other")) {
+                    "ending", "user", "mixed", "other")) {
                 diagnostics.add("skip round: invalid candidate source kind")
                 return Outcome(emptyList(), diagnostics)
             }
+            if (candidateKind == "mixed" && candidateLanguage != "latin") {
+                diagnostics.add("skip round: mixed candidate requires latin language")
+                return Outcome(emptyList(), diagnostics)
+            }
             val kind = e.kind
+            if (candidateKind == "mixed" && kind != "completion") {
+                diagnostics.add("skip round: mixed candidate requires completion kind")
+                return Outcome(emptyList(), diagnostics)
+            }
             val ok: String
             var cause = "none"
             var eu = "none"

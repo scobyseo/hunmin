@@ -476,6 +476,73 @@ static void test_v2_round_validation_and_ingest(void) {
           "v2 latin without llay dropped");
     CHECK(hunmin_suggestion_ingest_consumed_seq(st) == before,
           "v2 invalid rounds do not advance consumed_seq");
+    /* #339 FE25 mixed stem+particle v2 correlations (C ingest validator). */
+    {
+        make_round_v2(r, 1, "kept", "m1");
+        r[0].v1.seq = hunmin_suggestion_ingest_consumed_seq(st) + 1;
+        snprintf(r[0].v1.mode, sizeof r[0].v1.mode, "latin");
+        snprintf(r[0].cl, sizeof r[0].cl, "latin");
+        r[0].co = 0;
+        r[0].v1.has_llay = 1;
+        snprintf(r[0].v1.llay, sizeof r[0].v1.llay, "us-qwerty");
+        snprintf(r[0].ck, sizeof r[0].ck, "mixed");
+        snprintf(r[0].mc, sizeof r[0].mc, "none");
+        CHECK(hunmin_suggestion_ingest_round_v2(st, r, 1) == 0,
+              "v2 mixed kept round accepted");
+        uint64_t seq_next = hunmin_suggestion_ingest_consumed_seq(st) + 1;
+        /* mixed + cl=hangul/co=1/mc=hangul must be rejected */
+        make_round_v2(r, 1, "kept", "m1");
+        r[0].v1.seq = seq_next;
+        snprintf(r[0].v1.mode, sizeof r[0].v1.mode, "latin");
+        r[0].v1.has_llay = 1;
+        snprintf(r[0].v1.llay, sizeof r[0].v1.llay, "us-qwerty");
+        snprintf(r[0].cl, sizeof r[0].cl, "hangul");
+        r[0].co = 1;
+        snprintf(r[0].ck, sizeof r[0].ck, "mixed");
+        snprintf(r[0].mc, sizeof r[0].mc, "hangul");
+        CHECK(hunmin_suggestion_ingest_round_v2(st, r, 1) == 1,
+              "v2 mixed cl=hangul rejected");
+        /* mixed + mode=hangul rejected */
+        make_round_v2(r, 1, "kept", "m1");
+        r[0].v1.seq = seq_next;
+        snprintf(r[0].cl, sizeof r[0].cl, "latin");
+        r[0].co = 1;
+        snprintf(r[0].ck, sizeof r[0].ck, "mixed");
+        snprintf(r[0].mc, sizeof r[0].mc, "latin");
+        CHECK(hunmin_suggestion_ingest_round_v2(st, r, 1) == 1,
+              "v2 mixed mode=hangul rejected");
+        /* mixed + ok=typo rejected even with schema-valid typo metadata */
+        make_round_v2(r, 1, "kept", "m1");
+        r[0].v1.seq = seq_next;
+        snprintf(r[0].v1.mode, sizeof r[0].v1.mode, "latin");
+        r[0].v1.has_llay = 1;
+        snprintf(r[0].v1.llay, sizeof r[0].v1.llay, "us-qwerty");
+        snprintf(r[0].cl, sizeof r[0].cl, "latin");
+        r[0].co = 0;
+        snprintf(r[0].ck, sizeof r[0].ck, "mixed");
+        hunmin_suggestion_record_v2 *x = &r[0];
+        snprintf(x->v1.ok, sizeof x->v1.ok, "typo");
+        snprintf(x->v1.cause, sizeof x->v1.cause, "omission");
+        snprintf(x->v1.eu, sizeof x->v1.eu, "key");
+        x->v1.ei = 2; x->v1.ew = 3;
+        snprintf(x->v1.ep, sizeof x->v1.ep, "late");
+        x->v1.ed = 1;
+        snprintf(x->mc, sizeof x->mc, "none");
+        CHECK(hunmin_suggestion_ingest_round_v2(st, r, 1) == 1,
+              "v2 mixed ok=typo rejected");
+        /* mixed + mc=hangul on kept rejected */
+        make_round_v2(r, 1, "kept", "m1");
+        r[0].v1.seq = seq_next;
+        snprintf(r[0].v1.mode, sizeof r[0].v1.mode, "latin");
+        r[0].v1.has_llay = 1;
+        snprintf(r[0].v1.llay, sizeof r[0].v1.llay, "us-qwerty");
+        snprintf(r[0].cl, sizeof r[0].cl, "latin");
+        r[0].co = 0;
+        snprintf(r[0].ck, sizeof r[0].ck, "mixed");
+        snprintf(r[0].mc, sizeof r[0].mc, "hangul");
+        CHECK(hunmin_suggestion_ingest_round_v2(st, r, 1) == 1,
+              "v2 mixed mc=hangul kept rejected");
+    }
     hunmin_suggestion_ingest_free(st);
     teardown_all();
 }

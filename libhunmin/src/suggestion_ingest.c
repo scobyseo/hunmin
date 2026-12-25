@@ -1416,7 +1416,7 @@ static int validate_round_records(const hunmin_suggestion_record *records,
 static const char *const INGEST_CL[] = {"hangul", "latin", NULL};
 static const char *const INGEST_CK[] = {
     "lexicon", "dictionary", "command", "compound", "ending", "user",
-    "other", NULL
+    "mixed", "other", NULL
 };
 static const char *const INGEST_MC[] = {"none", "hangul", "latin", "unknown", NULL};
 
@@ -1466,6 +1466,27 @@ static int validate_one_final_v2(const hunmin_suggestion_record_v2 *r) {
             strcmp(r->v1.cause, "space-in-word") == 0 ||
             strcmp(r->v1.eu, "syllable") == 0)
             return -1;
+    }
+    if (strcmp(r->ck, "mixed") == 0) {
+        /* FE25 2026-12-26 (#339): mixed stem+particle correlations. */
+        if (strcmp(r->v1.mode, "latin") != 0) return -1;
+        if (strcmp(r->cl, "latin") != 0) return -1;
+        if (r->co != 0) return -1;
+        if (strcmp(r->v1.ok, "completion") != 0) return -1;
+        if (strcmp(r->v1.cause, "none") != 0 ||
+            strcmp(r->v1.eu, "none") != 0 || r->v1.ei != 255 ||
+            strcmp(r->v1.ep, "none") != 0 || r->v1.ew != 0 || r->v1.ed != 0)
+            return -1;
+        if (strcmp(r->v1.oc, "mode-switched") == 0) {
+            if (strcmp(r->mc, "hangul") != 0 && strcmp(r->mc, "latin") != 0 &&
+                strcmp(r->mc, "unknown") != 0)
+                return -1;
+        } else if (strcmp(r->v1.oc, "unknown") == 0) {
+            if (strcmp(r->mc, "none") != 0 && strcmp(r->mc, "unknown") != 0)
+                return -1;
+        } else if (strcmp(r->mc, "none") != 0) {
+            return -1;
+        }
     }
     return 0;
 }

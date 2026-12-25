@@ -640,4 +640,51 @@ class CandidateSurfaceTest {
             hardware.close()
         }
     }
+    @Test
+    fun mixedStemParticleSurfaceTapCommitsWithoutModeSwitch() {
+        val shipped = HunminNativeBridge.nativeCtxNew(dataDir.absolutePath)
+        assertTrue("shipped data context", shipped != 0L)
+        val adapter = HunminAdapter(
+            shipped, "dubeolsik", "us-qwerty", "word", candidateSurface = true,
+        )
+        try {
+            assertEquals(1, adapter.setAutoswitch(true))
+            assertTrue(adapter.prepareContextCandidates("onscreen", "dubeolsik"))
+            val ic = RecordingInputConnection()
+            assertTrue(adapter.toggleLanguage(ic))
+            typeWord(adapter, ic, "godms")
+            assertTrue(adapter.candidateRefresh() > 0)
+            val idx = findCandidate(adapter, "go은")
+            assertTrue("mixed go은 offered on Android strip", idx >= 0)
+            assertEquals("mixed", adapter.candidateSourceKind(idx))
+            assertEquals("latin", adapter.candidateLanguage(idx))
+            assertEquals(0, adapter.candidateOpposite(idx))
+            assertEquals("completion", adapter.candidateKind(idx))
+            assertEquals(0, adapter.candidateGuard(idx) and CandidatePresenter.GUARD_DIST0_FIRST_ENTRY)
+            val before = ic.commits.size
+            assertTrue(adapter.chooseCandidateDeliver(idx, ic))
+            assertEquals(before + 1, ic.commits.size)
+            assertEquals("go은", ic.commits.last())
+            assertFalse("mixed selection leaves Latin active", adapter.isHangulLanguage())
+            assertEquals("next key still Latin", -1, adapter.takeJudgement())
+            // Autoswitch OFF presents no mixed candidate.
+            val off = HunminAdapter(
+                shipped, "dubeolsik", "us-qwerty", "word", candidateSurface = true,
+            )
+            try {
+                assertEquals(0, off.setAutoswitch(false))
+                assertTrue(off.prepareContextCandidates("onscreen", "dubeolsik"))
+                val ic2 = RecordingInputConnection()
+                off.toggleLanguage(ic2)
+                typeWord(off, ic2, "godms")
+                assertTrue(off.candidateRefresh() == 0 || findCandidate(off, "go은") < 0)
+            } finally {
+                off.close()
+            }
+        } finally {
+            adapter.close()
+            HunminNativeBridge.nativeCtxFree(shipped)
+        }
+    }
+
 }

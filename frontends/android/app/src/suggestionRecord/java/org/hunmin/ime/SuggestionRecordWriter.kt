@@ -172,7 +172,7 @@ internal class SuggestionRecordWriter(
         private val CL_VALUES = setOf("hangul", "latin")
         private val CK_VALUES = setOf(
             "lexicon", "dictionary", "command", "compound", "ending", "user",
-            "other"
+            "mixed", "other"
         )
         private val MC_VALUES = setOf("none", "hangul", "latin", "unknown")
         private val CV_VALUES = setOf(CONFIDENCE_FORMULA)
@@ -468,6 +468,22 @@ internal class SuggestionRecordWriter(
                 if (r.mode == "latin" && r.ok == "typo" &&
                     (r.cause in setOf("digit-in-word", "space-in-word") ||
                         r.eu == "syllable")) return "latin-typo"
+                if (ck == "mixed") {
+                    // FE25 2026-12-26 (#339): mixed stem+particle correlations.
+                    if (r.mode != "latin") return "mixed-mode"
+                    if (cl != "latin") return "mixed-cl"
+                    if (co != 0) return "mixed-co"
+                    if (r.ok != "completion") return "mixed-ok"
+                    if (r.cause != "none" || r.eu != "none" || r.ei != 255 ||
+                        r.ep != "none" || r.ew != 0 || r.ed != 0) return "mixed-meta"
+                    when (r.oc) {
+                        "mode-switched" -> if (mc !in setOf("hangul", "latin", "unknown"))
+                            return "mixed-mc"
+                        "unknown" -> if (mc !in setOf("none", "unknown"))
+                            return "mixed-mc"
+                        else -> if (mc != "none") return "mixed-mc"
+                    }
+                }
             }
             return null
         }

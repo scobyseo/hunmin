@@ -1536,6 +1536,114 @@ int main(void) {
                 free_cf_layer(cf, l);
             }
             cleanup_state();
+
+            /* #339 mixed stem+particle candidate: display precomposed,
+             * select commits, mode unchanged, FE25 ck=mixed record; OFF absent. */
+            fresh_state("mixed_on");
+            SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
+            hunmin_suggestion_frontend_set_opt_in(1);
+            {
+                hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(
+                    rctx, "sin3-p2-basic", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+                hunmin_buffered_preedit_load_english_shipped(l);
+                CHECK(hunmin_buffered_preedit_set_option(l, "autoswitch", 1), "ON");
+                FakeHost fake;
+                hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 2, 0, 1);
+                hunmin_candidate_frontend_set_hangul_layout(cf, "sin3-p2-basic");
+                CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare mixed");
+                hunmin_key_result out;
+                memset(&out, 0, sizeof out);
+                hunmin_buffered_preedit_toggle_language(l, &out);
+                type_keys(cf, l, &fake, "samplejgs");
+                int row = find_row(cf, "sample\uC740");
+                CHECK(row >= 0, "mixed candidate sample은 shown precomposed");
+                if (row >= 0) {
+                    hunmin_suggestion_record_v2 latest, round[8];
+                    CHECK(scan_latest_v2(&latest) > 0, "mixed round written");
+                    int nr = scan_round_v2(latest.v1.sid, round);
+                    int found_mixed = 0;
+                    for (int i = 0; i < nr; i++) {
+                        if (strcmp(round[i].ck, "mixed") == 0) {
+                            found_mixed = 1;
+                            CHECK(strcmp(round[i].v1.mode, "latin") == 0, "mixed mode latin");
+                            CHECK(strcmp(round[i].cl, "latin") == 0 && round[i].co == 0,
+                                  "mixed cl=latin co=0");
+                            CHECK(strcmp(round[i].mc, "none") == 0, "mixed mc=none");
+                            CHECK(strcmp(round[i].v1.ok, "completion") == 0 &&
+                                  strcmp(round[i].v1.cause, "none") == 0,
+                                  "mixed canonical completion");
+                            CHECK(strcmp(round[i].cv, "relative-shown-softmax-v2") == 0,
+                                  "mixed confidence formula");
+                        }
+                    }
+                    CHECK(found_mixed, "FE25 record has ck=mixed");
+                    reset_fake(&fake);
+                    CHECK(hunmin_candidate_frontend_select_row(cf, row) == 1,
+                          "mixed row selectable");
+                    CHECK(strcmp(fake.delivered, "sample\uC740") == 0,
+                          "mixed commit delivered: %s", fake.delivered);
+                    CHECK(fake.apply_calls == 0, "mixed selection performs no mode switch");
+                    CHECK(hunmin_buffered_preedit_language(l) == HUNMIN_LANGUAGE_LATIN,
+                          "Latin mode remains active after mixed selection");
+                    CHECK(hunmin_buffered_preedit_take_judgement(l) == -1,
+                          "mixed selection leaves no pending judgement");
+                    hunmin_suggestion_record_v2 kept;
+                    CHECK(scan_latest_v2(&kept) > 0, "mixed kept record");
+                    int kr = scan_round_v2(kept.v1.sid, round);
+                    int saw_kept = 0;
+                    for (int i = 0; i < kr; i++)
+                        if (strcmp(round[i].v1.oc, "kept") == 0 &&
+                            strcmp(round[i].ck, "mixed") == 0) saw_kept = 1;
+                    CHECK(saw_kept, "mixed kept outcome recorded with ck=mixed");
+                }
+                free_cf_layer(cf, l);
+            }
+            cleanup_state();
+
+            /* Mixed display suppressed while suspended (secure/FE21 path) and
+             * absent when autoswitch is OFF. */
+            fresh_state("mixed_suspended");
+            {
+                hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(
+                    rctx, "sin3-p2-basic", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+                hunmin_buffered_preedit_load_english_shipped(l);
+                CHECK(hunmin_buffered_preedit_set_option(l, "autoswitch", 1), "ON");
+                FakeHost fake;
+                hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 2, 0, 0);
+                hunmin_candidate_frontend_set_hangul_layout(cf, "sin3-p2-basic");
+                CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare suspended");
+                hunmin_key_result out;
+                memset(&out, 0, sizeof out);
+                hunmin_buffered_preedit_toggle_language(l, &out);
+                hunmin_candidate_frontend_suspend(cf, 1);
+                type_keys(cf, l, &fake, "samplejgs");
+                CHECK(!hunmin_candidate_frontend_candidates_open(cf),
+                      "suspended mixed candidate hidden");
+                free_cf_layer(cf, l);
+            }
+            cleanup_state();
+
+            fresh_state("mixed_off");
+            {
+                hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(
+                    rctx, "sin3-p2-basic", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+                hunmin_buffered_preedit_load_english_shipped(l);
+                CHECK(hunmin_buffered_preedit_set_option(l, "autoswitch", 0), "OFF");
+                FakeHost fake;
+                hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 2, 0, 1);
+                hunmin_candidate_frontend_set_hangul_layout(cf, "sin3-p2-basic");
+                CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare mixed off");
+                hunmin_key_result out;
+                memset(&out, 0, sizeof out);
+                hunmin_buffered_preedit_toggle_language(l, &out);
+                type_keys(cf, l, &fake, "samplejgs");
+                CHECK(find_row(cf, "sample\uC740") < 0,
+                      "OFF has no mixed candidate");
+                CHECK(!hunmin_candidate_frontend_candidates_open(cf),
+                      "OFF mixed candidate surface closed");
+                free_cf_layer(cf, l);
+            }
+            cleanup_state();
             hunmin_ctx_free(rctx);
         }
     }

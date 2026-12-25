@@ -76,7 +76,7 @@ ENUMS = {
 CANDIDATE_LANGUAGES = ("hangul", "latin")
 CANDIDATE_KINDS = (
     "lexicon", "dictionary", "command", "compound", "ending", "user",
-    "other",
+    "mixed", "other",
 )
 MODE_CHANGES = ("none", "hangul", "latin", "unknown")
 CONFIDENCE_FORMULA_V1 = "relative-shown-softmax-v1"
@@ -2039,6 +2039,28 @@ def validate_record(rec: dict, *, canonical_order: list[str] | None = None) -> s
             if rec["cause"] in ("digit-in-word", "space-in-word") or \
                     rec["eu"] == "syllable":
                 return "Latin typo uses key units, not dubeolsik split causes"
+        if rec["ck"] == "mixed":
+            # FE25 2026-12-26 (#339): mixed stem+particle correlations.
+            if rec["mode"] != "latin":
+                return "ck=mixed requires mode=latin"
+            if rec["cl"] != "latin":
+                return "ck=mixed requires cl=latin"
+            if rec["co"] != 0:
+                return "ck=mixed requires co=0"
+            if rec["ok"] != "completion":
+                return "ck=mixed requires ok=completion"
+            if (rec["cause"], rec["eu"], rec["ei"], rec["ep"], rec["ew"], rec["ed"]) != (
+                    "none", "none", 255, "none", 0, 0):
+                return "ck=mixed requires canonical completion metadata"
+            if rec["oc"] == "mode-switched":
+                if rec["mc"] not in ("hangul", "latin", "unknown"):
+                    return "mixed mode-switched mc must be hangul/latin/unknown"
+            elif rec["oc"] == "unknown":
+                if rec["mc"] not in ("none", "unknown"):
+                    return "mixed unknown mc must be none or unknown"
+            else:
+                if rec["mc"] != "none":
+                    return f"mixed {rec['oc']} requires mc=none"
     # Outcome state machine (§1.2).
     oc, shown, dt = rec["oc"], rec["shown"], rec["dt"]
     has_sd, has_fh = "sd" in rec, "fh" in rec
