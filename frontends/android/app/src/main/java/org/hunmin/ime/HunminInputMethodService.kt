@@ -547,7 +547,7 @@ class HunminInputMethodService : InputMethodService() {
     /** Refresh after a touch key once READY (#463 §3.2/§5.3). Timing covers
      *  candidate_refresh through the final accessor read; prepare/UI/writer are
      *  excluded. */
-    private fun refreshCandidates(observedWord: String? = null) {
+    private fun refreshCandidates(observedWord: String? = null, restoreOnly: Boolean = false) {
         val e = touchEngine
         if (e == null || !candidateActive()) {
             clearChipOnly()
@@ -557,17 +557,18 @@ class HunminInputMethodService : InputMethodService() {
         val refreshed = e.candidateRefresh()
         val snap = if (refreshed > 0) snapshotCandidates(e) else null
         val latUs = ((System.nanoTime() - startNs) / 1000L).coerceAtLeast(0L).toULong()
+        /* #509: observed final typed word from the restored state. An observed
+         * empty word is "" (valid for delete-all FE25 record), never null. */
+        val observed = observedWord ?: e.candidateTypedWord()
         if (refreshed <= 0 || snap == null || snap.shown.isEmpty()) {
             val boundaryUs = nowUs()
             val old = candidateLifecycle.takeHandle()
-            val observed = candidateLifecycle.normalizeWord(observedWord ?: e.preedit())
             if (old != null) suggestionWriter?.roundBoundary(old, observed, boundaryUs)
             clearChipOnly()
             return
         }
         clearChipOnly()
         val boundaryUs = nowUs()
-        val observed = candidateLifecycle.normalizeWord(observedWord ?: e.preedit())
         val old = candidateLifecycle.takeHandle()
         val integ = suggestionWriter
         if (old != null && integ != null) {
@@ -608,7 +609,7 @@ class HunminInputMethodService : InputMethodService() {
             latinLayout = CandidateSurfaceIds.LATIN_LAYOUT_ID,
             mode = touchMode,
         )
-        if (integ != null && suggestionEnabledApplied)
+        if (!restoreOnly && integ != null && suggestionEnabledApplied)
             candidateLifecycle.setHandle(integ.offerRound(round, offerUs, wallMs))
         if (!suggestionLayoutsPrepared && suggestionEnabledApplied) {
             candidateHandler.post { if (!suggestionLayoutsPrepared) prepareSuggestionLayouts() }
@@ -2316,7 +2317,8 @@ class HunminInputMethodService : InputMethodService() {
             false
         }
         adoptJudgement(e)
-        if (!candidateSelected && candidateActive()) refreshCandidates()
+        if (!candidateSelected && candidateActive())
+            refreshCandidates(restoreOnly = consumed && keyCode == KeyEvent.KEYCODE_DEL)
         if (!consumed) {
             /* MEASURED (issue #299, bugs 2/3): the platform's default key
              * forwarding does NOT deliver a SYNTHESIZED KeyEvent to the app —

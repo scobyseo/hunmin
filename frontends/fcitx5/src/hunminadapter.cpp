@@ -680,7 +680,10 @@ public:
         const char *tw = hunmin_buffered_preedit_candidate_typed_word(preedit_);
         const bool wordEnded = (!tw || !*tw);
         const char *observed = wordEnded ? (rawDelivered.empty() ? "" : rawDelivered.c_str()) : tw;
-        hunmin_candidate_frontend_after_feed(cand_, observed, wordEnded, langAfter != langBefore);
+        const int refreshReason = (used && ev.base == 0x08)
+            ? HUNMIN_CANDIDATE_REFRESH_RESTORED : HUNMIN_CANDIDATE_REFRESH_NORMAL;
+        hunmin_candidate_frontend_after_feed_reason(cand_, observed, wordEnded,
+                                                   langAfter != langBefore, refreshReason);
         HUNMIN_FCITX_TRACE_KEY(&ev, preedit_, delivered.c_str(), justComposing.c_str(), used);
         updateUI();
         // Only consume what the layer actually took: a declined key belongs to

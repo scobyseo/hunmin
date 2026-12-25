@@ -352,10 +352,10 @@ struct Candidates {
      * or delivery). */
     virtual bool ChooseSuggestion(ITfContext *pic, int row) = 0;
     /* Refresh/snapshot/present the suggestion list (after delivery settles). */
-    virtual void RefreshSuggestion(ITfContext *pic) = 0;
+    virtual void RefreshSuggestion(ITfContext *pic, bool restoreOnly = false) = 0;
     /* Capture+settle after a key delivery settled: closes any previous pending
      * round from the post-key whole typed word and refreshes a new list. */
-    virtual void OnKeyDeliverySettled(ITfContext *pic) = 0;
+    virtual void OnKeyDeliverySettled(ITfContext *pic, bool restoreOnly = false) = 0;
     /* Boundary before delivery: capture the whole typed word (caller holds it),
      * hide the suggestion and settle the pending round dismissed/retyped. */
     virtual void OnBoundaryBeforeDelivery(const std::string &finalWordPrecomposed, bool hasFinalWord) = 0;
@@ -686,6 +686,8 @@ private:
     /* Issue #420: ITfKeyEventSink::OnSetFocus(FALSE) clears this; TRUE sets
      * it. A key arriving while it is clear passes through untouched. */
     bool keyFocus_ = true;
+    /* #509: the settled delivery belongs to a consumed BackSpace restore. */
+    bool deliveryRestoreOnly_ = false;
     hunmin_editor_hint editorHint_ = HUNMIN_EDITOR_HINT_NONE;
 
     /* Native composition preedit (issue #98): the ITfComposition the

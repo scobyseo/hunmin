@@ -361,7 +361,9 @@ static int feed_key(hunmin_candidate_frontend *cf, hunmin_buffered_preedit *laye
     char raw[512];
     snprintf(raw, sizeof raw, "%s", out.commit ? out.commit : "");
     const char *observed = ended ? (raw[0] ? raw : "") : tw;
-    hunmin_candidate_frontend_after_feed(cf, observed, ended, 0);
+    const int reason = (used && base == 0x08)
+        ? HUNMIN_CANDIDATE_REFRESH_RESTORED : HUNMIN_CANDIDATE_REFRESH_NORMAL;
+    hunmin_candidate_frontend_after_feed_reason(cf, observed, ended, 0, reason);
     return used;
 }
 
@@ -1021,15 +1023,25 @@ int main(void) {
               "secure entry unknown, got %s", rec.oc);
         hunmin_suggestion_frontend_set_secure(0);
 
-        /* Backspace partial edits settle retyped; delete-all empty word fh. */
+        /* Backspace partial: the old round settles from the restored observed
+         * word and the restored candidate list is shown WITHOUT a new pending
+         * FE25 round; the next typed key resumes normal recording. */
         hunmin_buffered_preedit_reset(l);
         hunmin_candidate_frontend_reset_local(cf);
         type_keys(cf, l, &fake, "kfh");
         uint64_t seq6 = scan_latest(&rec);
+        uint64_t max_seq_before = scan_latest(NULL);
         feed_key(cf, l, &fake, 0x08, 0);
         int settled = read_slot(seq6, &rec) && (strcmp(rec.oc, "retyped") == 0 || strcmp(rec.oc, "dismissed") == 0);
         CHECK(settled, "backspace partial settled %s", rec.oc);
         if (strcmp(rec.oc, "retyped") == 0) CHECK(rec.has_fh, "backspace retyped has fh");
+        CHECK(hunmin_candidate_view_count(hunmin_candidate_frontend_view(cf)) > 0,
+              "restored candidate list is shown on BackSpace refresh");
+        CHECK(scan_latest(NULL) <= max_seq_before,
+              "BackSpace-only refresh writes no new pending FE25 round");
+        feed_key(cf, l, &fake, 'f', 0);
+        CHECK(scan_latest(NULL) > max_seq_before,
+              "next typed key resumes FE25 recording after restored refresh");
 
         /* Delete-all empties the word; the open round settles retyped with a
          * non-empty digest of the empty observed final word. */

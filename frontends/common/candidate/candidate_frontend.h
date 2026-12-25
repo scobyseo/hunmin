@@ -172,6 +172,15 @@ int hunmin_candidate_frontend_prepare(hunmin_candidate_frontend *cf);
  * round when enabled. Returns shown row count (0 when closed/absent). */
 int hunmin_candidate_frontend_refresh(hunmin_candidate_frontend *cf);
 
+/* Refresh reason (#509): a BackSpace-only restore refresh settles the old FE25
+ * round from the restored observed word and renders the restored list WITHOUT
+ * writing a new pending round until the next typed key. */
+typedef enum hunmin_candidate_refresh_reason {
+    HUNMIN_CANDIDATE_REFRESH_NORMAL = 0,
+    HUNMIN_CANDIDATE_REFRESH_RESTORED = 1,
+} hunmin_candidate_refresh_reason;
+int hunmin_candidate_frontend_refresh_reason(hunmin_candidate_frontend *cf, int reason);
+
 /* View accessors. */
 const hunmin_candidate_view *hunmin_candidate_frontend_view(const hunmin_candidate_frontend *cf);
 int hunmin_candidate_frontend_candidates_open(const hunmin_candidate_frontend *cf);
@@ -211,6 +220,12 @@ void hunmin_candidate_frontend_clear_view(hunmin_candidate_frontend *cf);
 void hunmin_candidate_frontend_after_feed(hunmin_candidate_frontend *cf,
                                           const char *observed_final_word,
                                           int word_ended, int mode_changed);
+/* Same with the refresh reason marker: a consumed BackSpace passes RESTORED so
+ * the old round settles and the restored list renders without a new round. */
+void hunmin_candidate_frontend_after_feed_reason(hunmin_candidate_frontend *cf,
+                                                 const char *observed_final_word,
+                                                 int word_ended, int mode_changed,
+                                                 int reason);
 void hunmin_candidate_frontend_dismiss(hunmin_candidate_frontend *cf,
                                        const char *observed_word);
 void hunmin_candidate_frontend_boundary(hunmin_candidate_frontend *cf,
