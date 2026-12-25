@@ -20,6 +20,7 @@
 struct hunmin_ibus_settings {
     GSettings *gs;
     IBusHotkeyProfile *keys; /* compiled switch-keys; NULL when the list is empty */
+    IBusHotkeyProfile *hanja_keys; /* compiled hanja-keys (#498) */
     guint *bare_keys;        /* keysyms of bare switch-keys entries (#488) */
     gsize n_bare_keys;
     char *rejected;          /* first dropped entry, owned */

@@ -11,6 +11,7 @@
 #include "languagekey.h"
 #include "../../common/candidate/candidate_frontend.h"
 #include "../../common/candidate/candidate_select_keys.h"
+#include "../../common/config/hunmin_config.h"
 #include "../../common/special/special_mod.h"
 #include "trace/fcitx_trace.h"
 #include <hunmin/editor_hint.h>
@@ -36,6 +37,7 @@
 #include <fcitx/surroundingtext.h>
 #include <fcitx/text.h>
 #include <algorithm>
+#include <type_traits>
 #include <chrono>
 #include <fstream>
 
@@ -54,16 +56,162 @@ std::string precomposed(const char *s) {
 
 /* The stored special-function modifier overrides (#375, #488): an empty option
  * means "nothing stored", so the engine's ruled default stays in force; the
- * spelling comes from the one shared parser in frontends/common/special. */
+ * spelling comes from the one shared parser in frontends/common/special.
+ * #498/FE26: under syllable commit the automatic-switch modifier is
+ * unavailable and must not be seeded as active. */
 void applySpecialModsToLayer(hunmin_buffered_preedit *layer, const HunminConfig &cfg) {
     if (!layer)
         return;
-    const std::string autoName = *cfg.autoSwitchMod;
-    if (const unsigned mods = hunmin_special_mods_from_name(autoName.c_str()))
-        hunmin_buffered_preedit_special_bind(layer, HUNMIN_SPECIAL_AUTOSWITCH, mods);
+    if (std::string(*cfg.commitBehavior) != "syllable") {
+        const std::string autoName = *cfg.autoSwitchMod;
+        if (const unsigned mods = hunmin_special_mods_from_name(autoName.c_str()))
+            hunmin_buffered_preedit_special_bind(layer, HUNMIN_SPECIAL_AUTOSWITCH, mods);
+    }
     const std::string voiceName = *cfg.voiceMod;
     if (const unsigned mods = hunmin_special_mods_from_name(voiceName.c_str()))
         hunmin_buffered_preedit_special_bind(layer, HUNMIN_SPECIAL_VOICE, mods);
+}
+
+/* #498/FE26: the configurable Hanja/candidate key (2026-10-31 ruling).
+ * Default Hangul_Hanja; F9 remains an explicit test/scaffold choice, not the
+ * default. Returns FcitxKey_None for an unknown keysym spelling. */
+KeySym parseHanjaKeySym(const char *name) {
+    if (!name || !*name) return FcitxKey_Hangul_Hanja;
+    if (strcmp(name, "F9") == 0) return FcitxKey_F9;
+    if (strcmp(name, "Hangul_Hanja") == 0) return FcitxKey_Hangul_Hanja;
+    if (strcmp(name, "Control_R") == 0) return FcitxKey_Control_R;
+    if (strcmp(name, "Hangul") == 0) return FcitxKey_Hangul;
+    if (strcmp(name, "Alt_R") == 0) return FcitxKey_Alt_R;
+    if (strncmp(name, "F", 1) == 0) {
+        int n = atoi(name + 1);
+        if (n >= 1 && n <= 12) return (KeySym)(FcitxKey_F1 + (n - 1));
+    }
+    return FcitxKey_None;
+}
+
+int validateHanjaKey(const char *name) {
+    return parseHanjaKeySym(name) != FcitxKey_None;
+}
+
+/* One snapshot for the shared evaluator (#498/FE26): the adapter supplies
+ * owner answers, never its own dependency predicates. Candidate surface is the
+ * host's capability (independent of CandidateEnabled so off -> on is always
+ * reachable). Layouts are resolved against the supported data list. */
+struct FcitxPrevConfig {
+    std::string hangulLayout, latinLayout, hanjaKey, commitBehavior;
+    std::string autoSwitchMod, voiceMod, candidateSelectKeys;
+    int candidateMax = 2, candidateListMax = 0, candidateMinMarginMilli = 0;
+    bool candidateEnabled = true, candidateShowExact = false;
+    bool candidateGuardDist0 = true, candidateGuardSuppressValid = false;
+    bool candidateEditRadius = true, autoswitch = false, suggestionRecord = false;
+};
+
+FcitxPrevConfig capturePrevConfig(const HunminConfig &cfg) {
+    FcitxPrevConfig p;
+    p.hangulLayout = *cfg.hangulLayout;
+    p.latinLayout = *cfg.latinLayout;
+    p.hanjaKey = *cfg.HanjaKey;
+    p.commitBehavior = *cfg.commitBehavior;
+    p.autoSwitchMod = *cfg.autoSwitchMod;
+    p.voiceMod = *cfg.voiceMod;
+    p.candidateSelectKeys = *cfg.CandidateSelectKeys;
+    p.candidateMax = *cfg.CandidateMax;
+    p.candidateListMax = *cfg.CandidateListMax;
+    p.candidateMinMarginMilli = *cfg.CandidateMinMarginMilli;
+    p.candidateEnabled = *cfg.CandidateEnabled;
+    p.candidateShowExact = *cfg.CandidateShowExact;
+    p.candidateGuardDist0 = *cfg.CandidateGuardDist0;
+    p.candidateGuardSuppressValid = *cfg.CandidateGuardSuppressValid;
+    p.candidateEditRadius = *cfg.CandidateEditRadius;
+    p.autoswitch = *cfg.autoswitch;
+    p.suggestionRecord = *cfg.SuggestionRecord;
+    return p;
+}
+
+const char *resolveSupported(const std::string &stored, const char *const *list, int n,
+                             const char *def) {
+    for (int i = 0; i < n; ++i)
+        if (list[i] && stored == list[i]) return list[i];
+    for (int i = 0; i < n; ++i)
+        if (list[i] && strcmp(list[i], def) == 0) return list[i];
+    return (n > 0 && list[0]) ? list[0] : def;
+}
+
+hunmin_cfg_snapshot configSnapshot(hunmin_ctx *ctx, const HunminConfig &cfg,
+                                   const char *active_hangul, const char *active_latin,
+                                   int *reason_state) {
+    hunmin_cfg_snapshot snap = {};
+    static const char *h_ids[HUNMIN_CONFIG_MAX_LAYOUTS];
+    static const char *l_ids[HUNMIN_CONFIG_MAX_LAYOUTS];
+    int hn = 0, ln = 0;
+    if (ctx) {
+        const int n = hunmin_ctx_layout_count(ctx);
+        for (int i = 0; i < n && hn < HUNMIN_CONFIG_MAX_LAYOUTS &&
+                        ln < HUNMIN_CONFIG_MAX_LAYOUTS; ++i) {
+            if (!hunmin_ctx_layout_supported(ctx, i)) continue;
+            const char *id = hunmin_ctx_layout_id(ctx, i);
+            const char *mode = hunmin_ctx_layout_mode(ctx, i);
+            if (!id || !mode) continue;
+            if (strcmp(mode, "hangul") == 0 && hn < HUNMIN_CONFIG_MAX_LAYOUTS)
+                h_ids[hn++] = id;
+            else if (strcmp(mode, "latin") == 0 && ln < HUNMIN_CONFIG_MAX_LAYOUTS)
+                l_ids[ln++] = id;
+        }
+    }
+    const std::string stored_h = active_hangul ? active_hangul : *cfg.hangulLayout;
+    const std::string stored_l = active_latin ? active_latin : *cfg.latinLayout;
+    static std::string resolved_h_storage, resolved_l_storage;
+    resolved_h_storage = resolveSupported(stored_h, h_ids, hn, "sin3-p2");
+    resolved_l_storage = resolveSupported(stored_l, l_ids, ln, "us-qwerty");
+    snap.hangul_layouts = h_ids;
+    snap.hangul_layout_count = hn;
+    snap.latin_layouts = l_ids;
+    snap.latin_layout_count = ln;
+    snap.resolved_hangul = resolved_h_storage.c_str();
+    snap.resolved_latin = resolved_l_storage.c_str();
+    snap.layout_data_missing = (ctx == nullptr || hn == 0 || ln == 0) ? 1 : 0;
+    snap.autoswitch_data_status = ctx ? hunmin_ctx_autoswitch_data_status(ctx)
+                                      : HUNMIN_AUTOSWITCH_DATA_ERROR;
+    const char *cand_layout = snap.resolved_hangul;
+    snap.candidate_data_status = ctx
+        ? hunmin_ctx_candidate_data_status(ctx, "physical", cand_layout)
+        : HUNMIN_CANDIDATE_DATA_ERROR;
+    /* Host capability: fcitx5 always presents candidates; CandidateEnabled is a
+     * user preference, never the capability answer. */
+    snap.candidate_surface_present = 1;
+    snap.selection_key_surface = 1;
+    snap.commit_syllable = std::string(*cfg.commitBehavior) == "syllable" ? 1 : 0;
+    snap.voice_capability = 0; /* fcitx5 has no voice recorder (FE26 host exception) */
+#ifdef HUNMIN_SUGGESTION_RECORD
+    snap.record_build = 1;
+#else
+    snap.record_build = 0;
+#endif
+    snap.keypad_feature_present = 0;
+    snap.live_host_state_known = 1;
+    snap.enforce_live_host = 0;
+    snap.env_record_override = -1;
+    snap.env_autoswitch = -1;
+    const char *env = getenv("HUNMIN_SUGGESTION_ENABLED");
+    if (env && *env) snap.env_record_override = strcmp(env, "0") == 0 ? 0 : 1;
+    const char *eh = getenv("HUNMIN_FCITX_HANGUL_LAYOUT");
+    if (eh && *eh) snap.env_hangul_layout = eh;
+    /* Selection-key conflict against the configured Hanja key (F1..F12). */
+    const KeySym hanjaSym = parseHanjaKeySym(cfg.HanjaKey->c_str());
+    int hk[1] = {0};
+    int hs[1] = {0};
+    if (hanjaSym >= FcitxKey_F1 && hanjaSym <= FcitxKey_F12) {
+        hk[0] = HUNMIN_CANDIDATE_SELECT_NAMED_BASE + (int)HUNMIN_KEY_F1 +
+                (int)(hanjaSym - FcitxKey_F1);
+        int idx = -1;
+        if (hunmin_config_selection_keys_conflict(cfg.CandidateSelectKeys->c_str(), hk, hs, 1,
+                                                  &idx) >= 0) {
+            snap.selection_key_conflict = 1;
+            snap.selection_conflict_owner = "hanja_key";
+        }
+    }
+    (void)reason_state;
+    return snap;
 }
 
 /* fcitx5's side of HINT-engine-role: translate its capability bits into the common value.
@@ -237,9 +385,26 @@ public:
         const std::string hangul = layout_.empty() ? *cfg.hangulLayout : layout_;
         hunmin_candidate_frontend_set_hangul_layout(cand_, hangul.c_str());
         hunmin_candidate_frontend_set_latin_layout(cand_, cfg.latinLayout->c_str());
-        if (!hunmin_candidate_frontend_set_select_keys(cand_, cfg.CandidateSelectKeys->c_str()))
+        hunmin_candidate_options opts;
+        hunmin_candidate_options_defaults(&opts);
+        opts.enabled = *cfg.CandidateEnabled ? 1 : 0;
+        opts.shown_max = static_cast<int>(*cfg.CandidateMax);
+        opts.has_list_max = *cfg.CandidateListMax > 0 ? 1 : 0;
+        opts.list_max = static_cast<int>(*cfg.CandidateListMax);
+        opts.show_exact = *cfg.CandidateShowExact ? 1 : 0;
+        opts.min_margin_milli = static_cast<int>(*cfg.CandidateMinMarginMilli);
+        opts.guard_dist0 = *cfg.CandidateGuardDist0 ? 1 : 0;
+        opts.guard_suppress_valid = *cfg.CandidateGuardSuppressValid ? 1 : 0;
+        opts.edit_radius = *cfg.CandidateEditRadius ? 1 : 0;
+        opts.surface = 0;
+#ifdef HUNMIN_SUGGESTION_RECORD
+        opts.suggestion_record = *cfg.SuggestionRecord ? 1 : 0;
+#else
+        opts.suggestion_record = 0;
+#endif
+        opts.select_keys = cfg.CandidateSelectKeys->c_str();
+        if (!hunmin_candidate_frontend_apply_options(cand_, &opts, cfg.latinLayout->c_str()))
             FCITX_WARN() << "hunmin: invalid CandidateSelectKeys, using default";
-        hunmin_candidate_frontend_apply_config(cand_, *cfg.CandidateEnabled ? 1 : 0, static_cast<int>(*cfg.CandidateMax), static_cast<int>(*cfg.CandidateMinMarginMilli), *cfg.SuggestionRecord ? 1 : 0, preedit_ ? cfg.latinLayout->c_str() : nullptr);
     }
     /* Shared glue applies a choose-origin local judgement only after delivery
      * and FE25 kept settlement; this adapter performs the existing mode-switch
@@ -380,14 +545,16 @@ public:
             sym = static_cast<KeySym>(sym + 'a' - 'A');
         }
 
-        /* F9 opens the Hanja window for the current preedit (P3): presentation,
-         * so it stays here. Consumption is conditional on candidates, not on
-         * what the engine thought -- an open window closes, a preedit with
-         * candidates opens one, and anything else returns unconsumed so F9
-         * reaches the client. */
-        if (sym == FcitxKey_F9) {
-            const bool f9Open = conversionActive() || candidateActive();
-            HUNMIN_FCITX_TRACE_RAW(static_cast<uint32_t>(sym), f9Open ? 1 : 0, preedit_);
+        /* The configured Hanja/candidate key (2026-10-31 ruling; default
+         * Hangul_Hanja, F9 only a test scaffold) opens the Hanja window for the
+         * current preedit (P3): presentation stays here. Consumption is
+         * conditional on candidates, not on what the engine thought -- an open
+         * window closes, a preedit with candidates opens one, and anything
+         * else returns unconsumed so the key reaches the client. */
+        const KeySym hanjaSym = parseHanjaKeySym(engine_->config().HanjaKey->c_str());
+        if (hanjaSym != FcitxKey_None && sym == hanjaSym) {
+            const bool hanjaOpen = conversionActive() || candidateActive();
+            HUNMIN_FCITX_TRACE_RAW(static_cast<uint32_t>(sym), hanjaOpen ? 1 : 0, preedit_);
             if (hunmin_candidate_frontend_toggle_hanja(cand_)) keyEvent.filterAndAccept();
             return;
         }
@@ -974,13 +1141,33 @@ void HunminAdapter::activate(const InputMethodEntry &entry, InputContextEvent &e
 bool HunminAdapter::warmCandidates(const std::string &layout) {
     if (!ctx_ || !*config_.CandidateEnabled) return false;
     const std::string &target = layout.empty() ? *config_.hangulLayout : layout;
-    const int maxRows = std::max(1, std::min(8, static_cast<int>(*config_.CandidateMax)));
-    const int margin = std::max(0, static_cast<int>(*config_.CandidateMinMarginMilli));
-    return hunmin_candidate_warm_probe(ctx_, target.c_str(), config_.latinLayout->c_str(), maxRows, margin) != 0;
+    hunmin_candidate_options opts;
+    hunmin_candidate_options_defaults(&opts);
+    opts.enabled = *config_.CandidateEnabled ? 1 : 0;
+    opts.shown_max = static_cast<int>(*config_.CandidateMax);
+    opts.has_list_max = *config_.CandidateListMax > 0 ? 1 : 0;
+    opts.list_max = static_cast<int>(*config_.CandidateListMax);
+    opts.show_exact = *config_.CandidateShowExact ? 1 : 0;
+    opts.min_margin_milli = static_cast<int>(*config_.CandidateMinMarginMilli);
+    opts.guard_dist0 = *config_.CandidateGuardDist0 ? 1 : 0;
+    opts.guard_suppress_valid = *config_.CandidateGuardSuppressValid ? 1 : 0;
+    opts.edit_radius = *config_.CandidateEditRadius ? 1 : 0;
+    opts.surface = 0;
+    opts.select_keys = config_.CandidateSelectKeys->c_str();
+    return hunmin_candidate_warm_probe_options(ctx_, target.c_str(),
+                                               config_.latinLayout->c_str(), &opts) != 0;
 }
 void HunminAdapter::applyCandidateSettings() {
-    if (*config_.SuggestionReset) { (void)hunmin_candidate_process_reset(); config_.SuggestionReset.setValue(false); safeSaveAsIni(config_, "conf/hunmin.conf"); }
+    if (*config_.SuggestionReset) {
+        (void)hunmin_candidate_process_reset();
+        config_.SuggestionReset.setValue(false);
+        safeSaveAsIni(config_, "conf/hunmin.conf");
+    }
+#ifdef HUNMIN_SUGGESTION_RECORD
     (void)hunmin_candidate_process_set_opt_in(*config_.SuggestionRecord ? 1 : 0);
+#else
+    (void)hunmin_candidate_process_set_opt_in(0);
+#endif
     instance_->inputContextManager().foreach ([this](InputContext *ic) { if (auto *s = state(ic)) s->applyCandidateConfig(); return true; });
     HUNMIN_FCITX_SUGGESTION_TIMER_SYNC(instance_, hunmin_suggestion_frontend_enabled() && !hunmin_suggestion_frontend_is_secure());
     (void)warmCandidates("");
@@ -1075,9 +1262,326 @@ void HunminAdapter::refreshLayoutList() {
     config_.latinLayout.annotation().setLayouts(std::move(latinLayouts));
 }
 
+/* #498/FE26: shared evaluator pre-write guard/clamp and read-back annotation.
+ * `from_write` rejects/restores an impossible *new* write; a stored preference
+ * whose prerequisite is merely unavailable is preserved and annotated with its
+ * reason (design §4.2 host-default preservation). Only the documented
+ * engine-owned normalisations change stored values: syllable-commit autoswitch
+ * -> effective 0, and stale layout ids -> resolved supported default. */
+static void guardFcitxConfig(hunmin_ctx *ctx, HunminConfig &cfg,
+                             const std::string &active_layout, bool from_write,
+                             const FcitxPrevConfig *prev) {
+    auto restoreOr = [&](auto &opt, const auto &prevVal, const auto &defVal) {
+        using T = std::decay_t<decltype(opt.value())>;
+        if (from_write && prev) opt.setValue(static_cast<T>(prevVal));
+        else opt.setValue(static_cast<T>(defVal));
+    };
+    /* One-shot restore-defaults action row. */
+    if (*cfg.ResetDefaults) {
+        cfg.hangulLayout.setValue(std::string("sin3-p2"));
+        cfg.latinLayout.setValue(std::string("us-qwerty"));
+        cfg.HanjaKey.setValue(std::string("Hangul_Hanja"));
+        cfg.commitBehavior.setValue(std::string("word"));
+        cfg.autoswitch.setValue(false);
+        cfg.autoSwitchMod.setValue(std::string(""));
+        cfg.voiceMod.setValue(std::string(""));
+        cfg.CandidateEnabled.setValue(true);
+        cfg.CandidateMax.setValue(2);
+        cfg.CandidateListMax.setValue(0);
+        cfg.CandidateShowExact.setValue(false);
+        cfg.CandidateMinMarginMilli.setValue(0);
+        cfg.CandidateGuardDist0.setValue(true);
+        cfg.CandidateGuardSuppressValid.setValue(false);
+        cfg.CandidateEditRadius.setValue(true);
+        cfg.CandidateSelectKeys.setValue(std::string("F1,F2,,,,,,"));
+        cfg.SuggestionRecord.setValue(false);
+        cfg.SuggestionReset.setValue(false);
+        cfg.ResetDefaults.setValue(false);
+    }
+    const char *ah = active_layout.empty() ? cfg.hangulLayout->c_str()
+                                           : active_layout.c_str();
+    hunmin_cfg_snapshot snap = configSnapshot(ctx, cfg, ah, cfg.latinLayout->c_str(), nullptr);
+    hunmin_cfg_result r;
+    auto reasonText = [](int status, int reason, const char *detail) -> std::string {
+        std::string s = "Unavailable/refused: ";
+        s += hunmin_config_reason_code((hunmin_cfg_reason)reason);
+        if (detail && *detail) { s += " ("; s += detail; s += ")"; }
+        if (status == HUNMIN_CFG_STATUS_OK) s = "";
+        return s;
+    };
+    auto setGuard = [](auto &opt, const std::string &reason, const std::string &help = "") {
+        opt.annotation().setReason(reason);
+        if (!help.empty()) opt.annotation().setHelp(help);
+    };
+
+    /* Layouts: resolve stale stored ids; reject unsupported writes. */
+    auto guardLayout = [&](int optId, auto &opt, const std::string stored,
+                           const std::string prevStored, const char *resolved,
+                           const char *help) {
+        const std::string resolvedStr = resolved ? resolved : "";
+        const bool validInSlot = stored == resolvedStr;
+        if (from_write && prev) {
+            if (!validInSlot) {
+                /* New write of an invalid/wrong-mode layout is refused and
+                 * the previous valid stored value is restored. */
+                opt.setValue(prevStored);
+                (void)hunmin_config_evaluate(optId, &snap, 0, stored.c_str(), &r);
+                setGuard(opt, "Rejected invalid layout: " +
+                         reasonText(r.status, r.reason, r.detail), help);
+                /* Rebuild the snapshot from the restored layout so later
+                 * candidate/status rows in this same guard call use the
+                 * effective pair rather than the rejected write. */
+                {
+                    const char *ahNow = active_layout.empty()
+                        ? cfg.hangulLayout->c_str() : active_layout.c_str();
+                    snap = configSnapshot(ctx, cfg, ahNow,
+                                          cfg.latinLayout->c_str(), nullptr);
+                }
+            } else if (hunmin_config_evaluate(optId, &snap, 0, stored.c_str(), &r) &&
+                       r.status == HUNMIN_CFG_STATUS_MASKED) {
+                setGuard(opt, std::string("Environment override active; effective=") +
+                         r.effective_str, help);
+            } else {
+                setGuard(opt, "", help);
+            }
+            return;
+        }
+        /* Stored/reload path: a stale/unsupported stored id resolves to a
+         * supported default with the resolved-default reason. */
+        if (!validInSlot) {
+            opt.setValue(resolvedStr);
+            setGuard(opt, "Stored layout resolved to default: " + resolvedStr, help);
+        } else if (hunmin_config_evaluate(optId, &snap, 0, stored.c_str(), &r) &&
+                   r.status == HUNMIN_CFG_STATUS_MASKED) {
+            setGuard(opt, std::string("Environment override active; effective=") +
+                     r.effective_str, help);
+        } else {
+            setGuard(opt, "", help);
+        }
+    };
+    guardLayout(HUNMIN_CFG_OPT_HANGUL_LAYOUT, cfg.hangulLayout, *cfg.hangulLayout,
+                prev ? prev->hangulLayout : "", snap.resolved_hangul,
+                "Hangul layout id from the data directory");
+    guardLayout(HUNMIN_CFG_OPT_LATIN_LAYOUT, cfg.latinLayout, *cfg.latinLayout,
+                prev ? prev->latinLayout : "", snap.resolved_latin,
+                "Latin layout id from the data directory");
+    /* Commit unit. */
+    std::string commit = *cfg.commitBehavior;
+    if (!hunmin_config_evaluate(HUNMIN_CFG_OPT_COMMIT_UNIT, &snap, 0, commit.c_str(), &r) ||
+        r.status != HUNMIN_CFG_STATUS_OK) {
+        if (from_write && prev) restoreOr(cfg.commitBehavior, prev->commitBehavior, "word");
+        else cfg.commitBehavior.setValue(std::string("word"));
+        commit = *cfg.commitBehavior;
+        setGuard(cfg.commitBehavior, reasonText(r.status, r.reason, r.detail));
+    } else {
+        setGuard(cfg.commitBehavior, "");
+    }
+    snap.commit_syllable = commit == "syllable" ? 1 : 0;
+
+    /* Hanja key (host keysym grammar). */
+    const std::string hanjaHelp = "Keysym spelling, e.g. Hangul_Hanja (default), F9 (test scaffold), Control_R";
+    if (!validateHanjaKey(cfg.HanjaKey->c_str())) {
+        if (from_write && prev) restoreOr(cfg.HanjaKey, prev->hanjaKey, "Hangul_Hanja");
+        else cfg.HanjaKey.setValue(std::string("Hangul_Hanja"));
+        setGuard(cfg.HanjaKey, "Invalid Hanja key keysym; using Hangul_Hanja", hanjaHelp);
+        snap = configSnapshot(ctx, cfg, ah, cfg.latinLayout->c_str(), nullptr);
+    } else if (snap.selection_key_conflict && from_write && prev &&
+               prev->hanjaKey != *cfg.HanjaKey) {
+        restoreOr(cfg.HanjaKey, prev->hanjaKey, "Hangul_Hanja");
+        snap = configSnapshot(ctx, cfg, ah, cfg.latinLayout->c_str(), nullptr);
+        setGuard(cfg.HanjaKey, "Rejected: Hanja key conflicts with configured candidate selection keys", hanjaHelp);
+    } else {
+        setGuard(cfg.HanjaKey, "", hanjaHelp);
+    }
+
+    /* Autoswitch: only syllable policy is owner-normalised to effective 0. */
+    const int asWant = *cfg.autoswitch ? 1 : 0;
+    if (hunmin_config_evaluate(HUNMIN_CFG_OPT_AUTOSWITCH, &snap, asWant, "", &r)) {
+        if (r.status == HUNMIN_CFG_STATUS_MASKED || r.status == HUNMIN_CFG_STATUS_UNAVAILABLE) {
+            if (r.effective_int != asWant) cfg.autoswitch.setValue(r.effective_int != 0);
+        }
+    }
+    cfg.autoswitch.annotation().setCommitSyllable(snap.commit_syllable != 0);
+
+    /* Special modifiers: preserve stored values when unavailable; reject bad
+     * syntax on a new write. */
+    auto guardMod = [&](int optId, auto &opt, const std::string &stored,
+                        const std::string &prevStr, const std::string &help,
+                        std::string &outReason) {
+        outReason.clear();
+        if (!hunmin_config_evaluate(optId, &snap, 0, stored.c_str(), &r)) {
+            if (r.status == HUNMIN_CFG_STATUS_INVALID ||
+                r.status == HUNMIN_CFG_STATUS_REFUSED) {
+                if (from_write && prev) opt.setValue(prevStr);
+                setGuard(opt, "Rejected: " + reasonText(r.status, r.reason, r.detail), help);
+                outReason = "rejected";
+                return;
+            }
+            setGuard(opt, reasonText(r.status, r.reason, r.detail), help);
+            outReason = "unavailable";
+            return;
+        }
+        if (from_write && prev && stored != prevStr) {
+            /* Accepted; keep new value. */
+        }
+        setGuard(opt, "", help);
+    };
+    std::string amReason, vmReason;
+    const std::string prevAm = prev ? prev->autoSwitchMod : *cfg.autoSwitchMod;
+    const std::string prevVm = prev ? prev->voiceMod : *cfg.voiceMod;
+    guardMod(HUNMIN_CFG_OPT_SPECIAL_AUTOSWITCH_MOD, cfg.autoSwitchMod,
+             *cfg.autoSwitchMod, prevAm, "Modifier+한/영 for automatic switch", amReason);
+    guardMod(HUNMIN_CFG_OPT_SPECIAL_VOICE_MOD, cfg.voiceMod,
+             *cfg.voiceMod, prevVm, "Modifier+한/영 for voice input (unsupported in fcitx5)", vmReason);
+    cfg.voiceMod.annotation().setUnavailableReason(
+        "fcitx5 has no voice recorder: VOICE unsupported");
+    if (!amReason.empty())
+        cfg.autoSwitchMod.annotation().setUnavailableReason(amReason == "unavailable"
+            ? "Automatic switch modifier unavailable (syllable commit or missing data)"
+            : "Rejected invalid modifier spelling");
+    else
+        cfg.autoSwitchMod.annotation().setUnavailableReason("");
+
+    /* Candidate enable and display/guard rows: preserve stored prefs when
+     * data is unavailable; clamp domain; annotate reasons; surface conflict. */
+    {
+        const int ce = *cfg.CandidateEnabled ? 1 : 0;
+        if (!hunmin_config_evaluate(HUNMIN_CFG_OPT_CANDIDATE_ENABLED, &snap, ce, "", &r) ||
+            r.status == HUNMIN_CFG_STATUS_UNAVAILABLE || r.status == HUNMIN_CFG_STATUS_UNKNOWN_HOST) {
+            if (from_write && prev)
+                restoreOr(cfg.CandidateEnabled, prev->candidateEnabled, true);
+            setGuard(cfg.CandidateEnabled, reasonText(r.status, r.reason, r.detail));
+        } else {
+            setGuard(cfg.CandidateEnabled, "");
+        }
+    }
+    const bool candDataReady = snap.candidate_data_status == HUNMIN_CANDIDATE_DATA_READY;
+    auto guardIntRow = [&](int optId, auto &opt, int value, int lo, int hi,
+                           int prevVal, const std::string &help) {
+        if (value < lo) value = lo;
+        if (value > hi) value = hi;
+        if (value != *opt) opt.setValue(value);
+        if (!hunmin_config_evaluate(optId, &snap, value, "", &r) &&
+            r.status != HUNMIN_CFG_STATUS_OK) {
+            if (from_write && prev) opt.setValue(prevVal);
+            setGuard(opt, reasonText(r.status, r.reason, r.detail), help);
+        } else {
+            setGuard(opt, "", help);
+        }
+    };
+    auto guardBoolRow = [&](int optId, auto &opt, bool value, bool prevVal,
+                            const std::string &help) {
+        if (value != *opt) opt.setValue(value);
+        if (!hunmin_config_evaluate(optId, &snap, value ? 1 : 0, "", &r) &&
+            r.status != HUNMIN_CFG_STATUS_OK) {
+            if (from_write && prev) opt.setValue(prevVal);
+            setGuard(opt, reasonText(r.status, r.reason, r.detail), help);
+        } else {
+            setGuard(opt, "", help);
+        }
+    };
+    /* Preserve stored values when candidate data is absent: evaluate returns
+     * UNAVAILABLE; no rewrite happens, only the reason annotation. */
+    {
+        int shown = *cfg.CandidateMax;
+        if (shown < 1) shown = 1;
+        if (shown > 8) shown = 8;
+        if (shown != *cfg.CandidateMax) cfg.CandidateMax.setValue(shown);
+        if (hunmin_config_evaluate(HUNMIN_CFG_OPT_CANDIDATE_SHOWN_MAX, &snap, shown, "", &r) == 0 ||
+            r.status == HUNMIN_CFG_STATUS_UNAVAILABLE || r.status == HUNMIN_CFG_STATUS_UNKNOWN_HOST) {
+            if (from_write && prev) cfg.CandidateMax.setValue(prev->candidateMax);
+            setGuard(cfg.CandidateMax, reasonText(r.status, r.reason, r.detail));
+        } else setGuard(cfg.CandidateMax, "");
+    }
+    {
+        int lm = *cfg.CandidateListMax;
+        if (lm != 0) {
+            if (lm < 1) lm = 0;
+            if (lm > 16) lm = 16;
+            if (lm != *cfg.CandidateListMax) cfg.CandidateListMax.setValue(lm);
+            if (hunmin_config_evaluate(HUNMIN_CFG_OPT_CANDIDATE_MAX, &snap, lm, "", &r) == 0 ||
+                r.status == HUNMIN_CFG_STATUS_UNAVAILABLE || r.status == HUNMIN_CFG_STATUS_UNKNOWN_HOST) {
+                if (from_write && prev) cfg.CandidateListMax.setValue(prev->candidateListMax);
+                setGuard(cfg.CandidateListMax, reasonText(r.status, r.reason, r.detail));
+            } else setGuard(cfg.CandidateListMax, "");
+        } else {
+            setGuard(cfg.CandidateListMax, candDataReady ? "" : "Candidate data unavailable (capped legacy fallback applies)");
+        }
+    }
+    guardBoolRow(HUNMIN_CFG_OPT_CANDIDATE_SHOW_EXACT, cfg.CandidateShowExact,
+                 *cfg.CandidateShowExact, from_write && prev ? prev->candidateShowExact : *cfg.CandidateShowExact,
+                 "Show exact typed entry as a candidate row");
+    guardIntRow(HUNMIN_CFG_OPT_CANDIDATE_MIN_MARGIN_MILLI, cfg.CandidateMinMarginMilli,
+                *cfg.CandidateMinMarginMilli, 0, 2000000000,
+                from_write && prev ? prev->candidateMinMarginMilli : *cfg.CandidateMinMarginMilli,
+                "Minimum candidate margin in milli-score units");
+    guardBoolRow(HUNMIN_CFG_OPT_CANDIDATE_GUARD_DIST0, cfg.CandidateGuardDist0,
+                 *cfg.CandidateGuardDist0, from_write && prev ? prev->candidateGuardDist0 : *cfg.CandidateGuardDist0,
+                 "Distance-0 guard");
+    guardBoolRow(HUNMIN_CFG_OPT_CANDIDATE_GUARD_SUPPRESS_VALID, cfg.CandidateGuardSuppressValid,
+                 *cfg.CandidateGuardSuppressValid, from_write && prev ? prev->candidateGuardSuppressValid : *cfg.CandidateGuardSuppressValid,
+                 "Suppress valid guard");
+    guardBoolRow(HUNMIN_CFG_OPT_CANDIDATE_EDIT_RADIUS, cfg.CandidateEditRadius,
+                 *cfg.CandidateEditRadius, from_write && prev ? prev->candidateEditRadius : *cfg.CandidateEditRadius,
+                 "Radius-1 edit candidates");
+    {
+        const std::string help =
+            "8 comma-separated slots, ranks 0..7. Each slot: empty, F1..F12, or "
+            "Shift+F1..F12, or U+XXXX / Shift+U+XXXX (canonical US printable). "
+            "Default: F1,F2,,,,,, . Invalid/duplicate entries are rejected; runtime "
+            "falls back to the default. Explicit digit/Space tokens are allowed.";
+        const std::string sk = *cfg.CandidateSelectKeys;
+        const bool accepted =
+            hunmin_config_evaluate(HUNMIN_CFG_OPT_CANDIDATE_SELECT_KEYS, &snap, 0,
+                                   sk.c_str(), &r) != 0 &&
+            (r.status == HUNMIN_CFG_STATUS_OK || r.status == HUNMIN_CFG_STATUS_MASKED);
+        if (!accepted) {
+            std::string why = reasonText(r.status, r.reason, r.detail);
+            if (r.reason == HUNMIN_CFG_REASON_KEY_CONFLICT && r.detail[0]) {
+                why = std::string("Selection key conflicts with ") + r.detail +
+                      " (host/app binding wins; rejected)";
+            } else if (r.reason == HUNMIN_CFG_REASON_KEY_GRAMMAR_INVALID) {
+                why = "Invalid candidate selection-key list (shared codec); rejected";
+            }
+            if (from_write && prev) restoreOr(cfg.CandidateSelectKeys, prev->candidateSelectKeys, "F1,F2,,,,,,");
+            cfg.CandidateSelectKeys.annotation().setReason(why);
+            cfg.CandidateSelectKeys.annotation().setHelp(help);
+        } else {
+            cfg.CandidateSelectKeys.annotation().setReason("");
+            cfg.CandidateSelectKeys.annotation().setHelp(help);
+        }
+    }
+
+    /* Suggestion record rows: preserve stored preference when build/candidate
+     * unavailable; annotate reason; env masking leaves stored preference. */
+    {
+        const int sr = *cfg.SuggestionRecord ? 1 : 0;
+        if (!hunmin_config_evaluate(HUNMIN_CFG_OPT_SUGGESTION_RECORD_ENABLED, &snap, sr, "", &r) ||
+            (r.status != HUNMIN_CFG_STATUS_OK && r.status != HUNMIN_CFG_STATUS_MASKED)) {
+            if (from_write && prev) restoreOr(cfg.SuggestionRecord, prev->suggestionRecord, false);
+            cfg.SuggestionRecord.annotation().setReason(reasonText(r.status, r.reason, r.detail));
+        } else if (r.status == HUNMIN_CFG_STATUS_MASKED) {
+            cfg.SuggestionRecord.annotation().setReason(
+                std::string("Environment override active; effective=") +
+                (r.effective_int ? "on" : "off"));
+        } else {
+            cfg.SuggestionRecord.annotation().setReason("");
+        }
+        if (!hunmin_config_evaluate(HUNMIN_CFG_OPT_SUGGESTION_RECORD_RESET, &snap, 0, "", &r) ||
+            r.status == HUNMIN_CFG_STATUS_UNAVAILABLE ||
+            r.status == HUNMIN_CFG_STATUS_UNKNOWN_HOST) {
+            if (*cfg.SuggestionReset) cfg.SuggestionReset.setValue(false);
+            cfg.SuggestionReset.annotation().setReason(reasonText(r.status, r.reason, r.detail));
+        } else {
+            cfg.SuggestionReset.annotation().setReason("");
+        }
+    }
+}
+
 void HunminAdapter::reloadConfig() {
     refreshLayoutList();
     readAsIni(config_, "conf/hunmin.conf");
+    guardFcitxConfig(ctx_, config_, "", false, nullptr);
     /* A stored preference can outlive the data package that enables it. The
      * engine's gate is what decides whether it can be held, so the row's two
      * answers are read first and then the value is pushed and reconciled
@@ -1142,7 +1646,9 @@ void HunminAdapter::refreshAutoswitchRow() {
 }
 
 void HunminAdapter::setConfig(const fcitx::RawConfig &rawConfig) {
+    const FcitxPrevConfig prev = capturePrevConfig(config_);
     config_.load(rawConfig, true);
+    guardFcitxConfig(ctx_, config_, "", true, &prev);
     /* The dialog's tick reaches the engine here and what comes back is what is
      * stored: fcitx5's config surface is the persistence, the engine's option is
      * the one value both surfaces read (ReqMode13's "no second copy"). */

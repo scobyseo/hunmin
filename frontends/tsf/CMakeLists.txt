@@ -62,6 +62,7 @@ add_library(hunmin-tsf MODULE
     src/langbar.cpp
     src/keybinding.cpp
     src/config.cpp
+    src/configchannel.cpp
     src/settings.cpp
     src/settingsrows.cpp
     src/settingsdialog.cpp
@@ -70,8 +71,10 @@ add_library(hunmin-tsf MODULE
     src/candwindow.cpp
     ../common/session/hunmin_session.c
     ../common/candidate/candidate_select_keys.c
+    ../common/config/hunmin_config.c
 )
-target_include_directories(hunmin-tsf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common/session)
+target_include_directories(hunmin-tsf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common/session
+    ${CMAKE_CURRENT_SOURCE_DIR}/../common/config)
 if(HUNMIN_SUGGESTION_RECORD)
   target_sources(hunmin-tsf PRIVATE
       ../common/suggestion/suggestion.c
@@ -107,6 +110,21 @@ if(HUNMIN_TRACE)
   target_include_directories(hunmin-tsf PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common/trace)
 endif()
 
+# Shared selection-key/config codec (no engine link; issue #71 kept): the
+# WinUI settings exe P/Invokes this small codec for static format validation
+# instead of carrying a private grammar parser (#498/FE26).
+add_library(hunmin-tsf-codec SHARED
+    ../common/candidate/candidate_select_keys.c
+    ../common/config/hunmin_config.c
+    src/codec_stub.c)
+target_include_directories(hunmin-tsf-codec PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../libhunmin/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/../common/candidate
+    ${CMAKE_CURRENT_SOURCE_DIR}/../common/config)
+if(WIN32)
+    set_target_properties(hunmin-tsf-codec PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS TRUE)
+endif()
+
 # Component TUs own their caches: the shell includes no .cpp and the
 # components include no shell .cpp either (DIP + SAP, docs/
 # REFACTOR-TSF-COMPONENTS.md). src/keybinding.cpp is a compiled TU whose
@@ -127,6 +145,7 @@ target_compile_definitions(hunmin-tsf PRIVATE UNICODE _UNICODE)
 target_include_directories(hunmin-tsf PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../../libhunmin/include
     ${CMAKE_CURRENT_SOURCE_DIR}/../common/candidate
+    ${CMAKE_CURRENT_SOURCE_DIR}/../common/config
     ${HUNMIN_TSF_GENERATED_DIR}
 )
 add_dependencies(hunmin-tsf hunmin-tsf-build-id)

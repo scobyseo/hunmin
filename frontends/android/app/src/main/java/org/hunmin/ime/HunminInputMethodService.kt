@@ -71,6 +71,20 @@ internal fun judgedModeDiffers(judged: Int, isHangulMode: Boolean): Boolean {
 class HunminInputMethodService : InputMethodService() {
 
     companion object {
+        /** #498/FE26: FE7 two-slot pair for the hardware key path. */
+        internal fun buildEnginePair(ctx: Long, hangulLayoutId: String,
+            latinLayoutId: String, commitBehavior: String,
+            candidateOptions: CandidateDisplayOptions): HunminAdapter =
+            HunminAdapter(ctx, hangulLayoutId, latinLayoutId, commitBehavior,
+                candidateOptions = candidateOptions)
+
+        /** #498/FE26: one-slot direct Latin adapter (voice/latin paths). */
+        internal fun buildLatinEngine(ctx: Long, latinLayoutId: String,
+            commitBehavior: String,
+            candidateOptions: CandidateDisplayOptions): HunminAdapter =
+            HunminAdapter(ctx, latinLayoutId, null, commitBehavior,
+                candidateOptions = candidateOptions)
+
         /** SharedPreferences key for the commit unit; values [COMMIT_WORD] / [COMMIT_SYLLABLE]. */
         const val KEY_COMMIT_BEHAVIOR = "commit_behavior"
         const val COMMIT_WORD = "word"
@@ -833,6 +847,10 @@ class HunminInputMethodService : InputMethodService() {
     private val commitBehavior: String
         get() = getSharedPreferences(PREFS, MODE_PRIVATE).getString(KEY_COMMIT_BEHAVIOR, COMMIT_WORD) ?: COMMIT_WORD
 
+    /** #498/FE26: the stored candidate display/guard option set for every layer. */
+    private fun candidateDisplayOptions(): CandidateDisplayOptions =
+        CandidateDisplayOptions.fromStore(PrefsConfigStore(this))
+
     private val modeStore: HangulModeRepository by lazy {
         val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         HangulModeRepository(
@@ -1104,15 +1122,18 @@ class HunminInputMethodService : InputMethodService() {
         /* The hangul adapter carries TWO slots (FE7): the layer performs the
          * language action, so `latinEngine` survives only for the paths that
          * still address the latin slot directly. */
-        engine = if (ctx == 0L) null else HunminAdapter(ctx, layoutId, latinLayoutId, commitBehavior)
+        val candOpts = candidateDisplayOptions()
+        engine = if (ctx == 0L) null else HunminAdapter(ctx, layoutId, latinLayoutId, commitBehavior,
+            candidateOptions = candOpts)
         /* The latin adapter is ONE-language on purpose: it is addressed directly
          * by the voice/latin paths, and the pair lives on `engine` (FE7). */
-        latinEngine = if (ctx == 0L) null else HunminAdapter(ctx, latinLayoutId, null, commitBehavior)
+        latinEngine = if (ctx == 0L) null else HunminAdapter(ctx, latinLayoutId, null, commitBehavior,
+            candidateOptions = candOpts)
         /* KP17: the soft surface's pair, built from the fixed goal layouts —
          * never from layoutId/latinLayoutId. Independent of the hardware pair. */
         touchEngine = if (ctx == 0L) null else HunminAdapter(
             ctx, KeypadModel.SOFT_HANGUL_LAYOUT, KeypadModel.SOFT_LATIN_LAYOUT, commitBehavior,
-            candidateSurface = true)
+            candidateSurface = true, candidateOptions = candOpts)
         /* The person's function->modifier overrides (#375) are seeded onto every
          * fresh layer before anything can ask it which chord a function holds:
          * the key hook and the settings row must read the same bound value. */
@@ -2528,37 +2549,62 @@ class HunminInputMethodService : InputMethodService() {
             if (mode == LayoutMode.LATIN) latinLayoutId = id else layoutId = id
             return
         }
-        currentInputConnection?.let { current.commitWord(it) }
-        current.close()
-        val next = HunminAdapter(ctx, id, commitBehavior)
-        /* A fresh layer starts from the engine's defaults; the host and the
-         * stored overrides are re-seeded here so a layout switch does not make
-         * the special-function chords go quiet (#375). */
-        next.registerSpecialHost(specialHost)
-        SpecialBindings.apply(next, keyBindings)
-        loadUserWords(next)
-        if (!next.isUsable) {
-            // Refuse rather than leave the IME with no engine: the user would
-            // get silence instead of the layout they asked for.
+        /* Flush both live hardware layers before replacing them: the pair owns
+         * key-path composition in either mode while latinEngine is addressed
+         * directly by the Latin/voice paths (FE7). */
+        currentInputConnection?.let { conn ->
+            engine?.commitWord(conn)
+            latinEngine?.commitWord(conn)
+        }
+        val opts = candidateDisplayOptions()
+        val nextHangul = if (mode == LayoutMode.HANGUL) id else layoutId
+        val nextLatin = if (mode == LayoutMode.LATIN) id else latinLayoutId
+        val oldPair = engine
+        val oldLatin = latinEngine
+        val nextPair = if (ctx == 0L) null else buildEnginePair(
+            ctx, nextHangul, nextLatin, commitBehavior, opts)
+        val nextLatinEngine = if (mode == LayoutMode.LATIN) {
+            if (ctx == 0L) null else buildLatinEngine(ctx, nextLatin, commitBehavior, opts)
+        } else oldLatin
+        if (nextPair == null || !nextPair.isUsable ||
+            (mode == LayoutMode.LATIN && nextLatinEngine?.isUsable != true)) {
             Log.e(TAG, "hunmin: refusing to switch to unsupported layout '$id'")
-            next.close()
+            nextPair?.close()
+            if (mode == LayoutMode.LATIN) nextLatinEngine?.close()
             return
         }
+        fun seed(adapter: HunminAdapter) {
+            adapter.registerSpecialHost(specialHost)
+            SpecialBindings.apply(adapter, keyBindings)
+            loadUserWords(adapter)
+        }
+        seed(nextPair)
+        if (mode == LayoutMode.LATIN && nextLatinEngine != null && nextLatinEngine !== oldLatin)
+            seed(nextLatinEngine)
+        /* Close replaced adapters only after the new pair is usable. */
+        oldPair?.close()
+        if (mode == LayoutMode.LATIN && oldLatin != null && oldLatin !== nextLatinEngine)
+            oldLatin.close()
         if (mode == LayoutMode.LATIN) {
             latinLayoutId = id
-            latinEngine = next
+            latinEngine = nextLatinEngine
         } else {
             layoutId = id
-            engine = next
         }
+        engine = nextPair
+        /* Preserve the current language/mode on the fresh pair (the pair is
+         * built in Hangul; a session in English must stay Latin). */
+        if (!isHangulMode && nextPair.isHangulLanguage()) {
+            val synced = nextPair.toggleLanguage(null)
+            Log.i(TAG, "hunmin: layout change synced pair language to Latin (toggled=$synced)")
+        }
+        restoreAutoswitch()
         persistLayout(mode, id)
         suggestionLayoutsPrepared = false
         prepareSuggestionLayouts()
         refreshStrip()
-        // Only the engine that is composing right now needs the new preedit.
-        if (!isHangulMode == (mode == LayoutMode.LATIN)) {
-            currentInputConnection?.let { next.updatePreedit(it) }
-        }
+        picker?.setActiveLayout(currentLayout())
+        currentInputConnection?.let { nextPair.updatePreedit(it) }
     }
 
     /** The active layout id, for the picker UI and for tier E assertions. */
@@ -2647,6 +2693,121 @@ class HunminInputMethodService : InputMethodService() {
         }
         ImeSettings.onOfferRecordEnabledChosen = { on -> setSuggestionOptIn(on) }
         ImeSettings.resetOfferRecord = { resetSuggestionRecord() }
+        ImeSettings.onConfigRowChosen = { id, iv, sv -> applyConfigRowLive(id, iv, sv) }
+        ImeSettings.liveConfigValue = { id -> liveConfigValue(id) }
+    }
+
+    /** #498/FE26: live owner read-back when connected (stored vs effective). */
+    private fun liveConfigValue(id: String): String? {
+        if (ctx == 0L) return null
+        return when (id) {
+            ConfigIds.HANGUL_LAYOUT -> layoutId
+            ConfigIds.LATIN_LAYOUT -> latinLayoutId
+            ConfigIds.COMMIT_UNIT -> commitBehavior
+            ConfigIds.AUTOSWITCH -> autoswitchValue()?.toString()
+            ConfigIds.CANDIDATE_SHOWN_MAX -> (touchEngine ?: engine)?.readOption("candidate_shown_max")?.toString()
+            ConfigIds.CANDIDATE_MAX -> (touchEngine ?: engine)?.readOption("candidate_max")?.toString()
+            ConfigIds.CANDIDATE_SHOW_EXACT -> (touchEngine ?: engine)?.readOption("candidate_show_exact")?.toString()
+            ConfigIds.CANDIDATE_MIN_MARGIN_MILLI ->
+                (touchEngine ?: engine)?.readOption("candidate_min_margin_milli")?.toString()
+            ConfigIds.CANDIDATE_GUARD_DIST0 -> (touchEngine ?: engine)?.readOption("candidate_guard_dist0")?.toString()
+            ConfigIds.CANDIDATE_GUARD_SUPPRESS_VALID ->
+                (touchEngine ?: engine)?.readOption("candidate_guard_suppress_valid")?.toString()
+            ConfigIds.CANDIDATE_EDIT_RADIUS -> (touchEngine ?: engine)?.readOption("candidate_edit_radius")?.toString()
+            ConfigIds.TOOLBAR_STYLE -> readToolbarStyle().key
+            ConfigIds.KEYPAD_DELETE_UNIT -> readSwipeUnit().pref
+            ConfigIds.KEYPAD_EDGE_MARGIN -> readEdgeMargin().percent.toString()
+            ConfigIds.KEYPAD_LONG_PRESS_TIMEOUT -> readLongPressTimeout().toString()
+            else -> null
+        }
+    }
+
+    /** #498/FE26: rebuild live layers after commit/layout/reset changes. */
+    private fun rebuildLiveEngines() {
+        if (ctx == 0L) return
+        currentInputConnection?.let { conn ->
+            engine?.commitWord(conn)
+            touchEngine?.commitWord(conn)
+        }
+        detachSuggestionLayer()
+        engine?.close()
+        latinEngine?.close()
+        touchEngine?.close()
+        val candOpts = candidateDisplayOptions()
+        engine = HunminAdapter(ctx, layoutId, latinLayoutId, commitBehavior,
+            candidateOptions = candOpts)
+        latinEngine = HunminAdapter(ctx, latinLayoutId, null, commitBehavior,
+            candidateOptions = candOpts)
+        touchEngine = HunminAdapter(ctx, KeypadModel.SOFT_HANGUL_LAYOUT,
+            KeypadModel.SOFT_LATIN_LAYOUT, commitBehavior,
+            candidateSurface = true, candidateOptions = candOpts)
+        val layers = listOfNotNull(engine, latinEngine, touchEngine)
+        for (next in layers) {
+            next.registerSpecialHost(specialHost)
+            SpecialBindings.apply(next, keyBindings)
+            loadUserWords(next)
+        }
+        restoreAutoswitch()
+        syncSuggestionRecordHook()
+        refreshStrip()
+        attachSuggestionLayer()
+    }
+
+    /** #498/FE26: live apply for a row whose persistence already succeeded. */
+    private fun applyConfigRowLive(id: String, iv: Int, sv: String) {
+        when {
+            id == ConfigIds.AUTOSWITCH -> {
+                applyAutoswitch(iv != 0)
+            }
+            id == ConfigIds.HANGUL_LAYOUT -> {
+                if (sv.isNotEmpty()) setLayout(LayoutMode.HANGUL, sv)
+            }
+            id == ConfigIds.LATIN_LAYOUT -> {
+                if (sv.isNotEmpty()) setLayout(LayoutMode.LATIN, sv)
+            }
+            id == ConfigIds.COMMIT_UNIT -> rebuildLiveEngines()
+            id == ConfigIds.TOOLBAR_STYLE -> {
+                picker?.applyStyle(ToolbarStyle.of(sv))
+                refreshStrip()
+            }
+            id == ConfigIds.KEYPAD_EDGE_MARGIN -> {
+                keypad?.setEdgeMargin(EdgeMargin.of(sv.toIntOrNull()))
+            }
+            id == ConfigIds.KEYPAD_DELETE_UNIT -> {
+                /* gesture reads readSwipeUnit() from the store at use time */
+            }
+            id == ConfigIds.KEYPAD_LONG_PRESS_TIMEOUT -> {
+                keypad?.longPressTimeoutMs = sv.toLongOrNull()
+                    ?: KeypadModel.LONG_PRESS_TIMEOUT_MS
+            }
+            id == ConfigIds.SUGGESTION_RECORD_RESET -> resetSuggestionRecord()
+            id == ConfigIds.SUGGESTION_RECORD_ENABLED -> syncSuggestionRecordHook()
+            id == ConfigIds.SPECIAL_AUTOSWITCH_MOD || id == ConfigIds.SPECIAL_VOICE_MOD ||
+                id == ConfigIds.LANGUAGE_KEYS || id == ConfigIds.HANJA_KEY ||
+                id == ConfigIds.KEY_BINDING_VOICE || id == ConfigIds.KEY_BINDING_AUTO_TOGGLE -> {
+                listOfNotNull(engine, latinEngine, touchEngine).forEach {
+                    SpecialBindings.apply(it, keyBindings)
+                }
+            }
+            id == ConfigIds.RESET_ALL -> {
+                /* Reset-all also reset layout prefs: re-read and rebuild live. */
+                val catalog = LayoutRegistry.sorted(availableLayouts())
+                layoutId = LayoutRegistry.resolve(catalog, LayoutMode.HANGUL,
+                    readStoredLayout(LayoutMode.HANGUL), DEFAULT_LAYOUT)
+                latinLayoutId = LayoutRegistry.resolve(catalog, LayoutMode.LATIN,
+                    readStoredLayout(LayoutMode.LATIN), DEFAULT_LATIN_LAYOUT)
+                picker?.applyStyle(readToolbarStyle())
+                keypad?.setEdgeMargin(readEdgeMargin())
+                keypad?.longPressTimeoutMs = readLongPressTimeout()
+                rebuildLiveEngines()
+            }
+            id.startsWith("candidate_") -> {
+                val opts = CandidateDisplayOptions.fromStore(PrefsConfigStore(this))
+                engine?.applyCandidateDisplayOptions(opts)
+                latinEngine?.applyCandidateDisplayOptions(opts)
+                touchEngine?.applyCandidateDisplayOptions(opts)
+            }
+        }
     }
 
     /** The strip style in force, defaulting to the compact one row. */

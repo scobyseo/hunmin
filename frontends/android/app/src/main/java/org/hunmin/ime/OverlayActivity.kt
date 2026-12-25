@@ -198,52 +198,54 @@ class OverlayActivity : AppCompatActivity() {
         )
 
         val autoSwitch = autoSwitchState()
-        val rows = listOf(
-            SettingItem("한글 배열", labelOf(LayoutMode.HANGUL, ImeSettings.layoutChoice(LayoutMode.HANGUL))) {
-                showLayoutSection(LayoutMode.HANGUL)
-            },
-            SettingItem("영문 배열", labelOf(LayoutMode.LATIN, ImeSettings.layoutChoice(LayoutMode.LATIN))) {
-                showLayoutSection(LayoutMode.LATIN)
-            },
-            SettingItem("창 스타일", ImeSettings.toolbarStyle().label) {
-                showStyleSection()
-            },
-            /* KP14: the long swipe-left delete unit. The badge is the stored
-             * value the gesture reads — one value, shown and written here. */
-            SettingItem("키패드", ImeSettings.swipeLeftDelete().label) {
-                showKeypadSection()
-            },
-            /* #312 (maintainer 2026-11-26: "설정할 수 있게 하는 게 제일 좋아"):
-             * the long-press hold timeout. The badge is the stored value the
-             * gesture reads — one value, shown and written here. */
-            SettingItem("길게 누르기", "${ImeSettings.longPressTimeoutMs()}ms") {
-                showLongPressSection()
-            },
-            /* ReqMode13's surface B, and the row issue #174 asks for: the value
-             * and the key are the ENGINE's, read at dialog time. Nothing here
-             * remembers them -- the chord writes the same option. */
-            SettingItem(
-                "자동 한/영 전환",
-                autoSwitch.badge,
-                enabled = autoSwitch.toggleable,
-            ) {
-                if (autoSwitch.toggleable) {
-                    ImeSettings.onAutoSwitchChosen(autoSwitch.on != 1)
-                    dialog?.dismiss()
-                    showSettingsDialog()
-                }
-            },
-            SettingItem("키 바인딩", "단축키 관리 ➔") {
-                showKeyBindingSection()
+        /* #498/FE26: both Android settings surfaces render the SAME shared row
+         * list, driven by the shared C option evaluator. Existing rich section
+         * dialogs stay as the host presentation for their rows. */
+        val info = AndroidConfigUi.contextInfo(this, connected)
+        val descriptors = FrontendConfig.androidDescriptors().associateBy { it.id }
+        val rows = AndroidConfigRows.buildRows(info.store, info.snapshot, liveValues = info.liveValues).mapNotNull { r ->
+            val badge = when (r.id) {
+                ConfigIds.HANGUL_LAYOUT -> labelOf(LayoutMode.HANGUL, ImeSettings.layoutChoice(LayoutMode.HANGUL))
+                ConfigIds.LATIN_LAYOUT -> labelOf(LayoutMode.LATIN, ImeSettings.layoutChoice(LayoutMode.LATIN))
+                ConfigIds.AUTOSWITCH -> autoSwitch.badge
+                ConfigIds.KEYPAD_LONG_PRESS_TIMEOUT -> "${ImeSettings.longPressTimeoutMs()}ms"
+                else -> r.badge
             }
-        )
-        /* FE25 #463 §5.4: the rows/labels live in the flag-gated source set;
-         * createSuggestionRecordSettingsUi returns null in default builds. */
-        val generated = createSuggestionRecordSettingsUi(this) {
-            dialog?.dismiss()
-            showSettingsDialog()
-        }?.map { r -> SettingItem(r.title, r.badge, r.enabled) { r.onClick() } }.orEmpty()
-        val allRows = rows + generated
+            val enabled = if (r.id == ConfigIds.AUTOSWITCH) autoSwitch.toggleable else r.enabled
+            SettingItem(r.title, badge, enabled = enabled) {
+                when (r.id) {
+                    ConfigIds.HANGUL_LAYOUT -> showLayoutSection(LayoutMode.HANGUL)
+                    ConfigIds.LATIN_LAYOUT -> showLayoutSection(LayoutMode.LATIN)
+                    ConfigIds.TOOLBAR_STYLE -> showStyleSection()
+                    ConfigIds.KEYPAD_DELETE_UNIT, ConfigIds.KEYPAD_EDGE_MARGIN -> showKeypadSection()
+                    ConfigIds.KEYPAD_LONG_PRESS_TIMEOUT -> showLongPressSection()
+                    ConfigIds.LANGUAGE_KEYS, ConfigIds.HANJA_KEY,
+                    ConfigIds.KEY_BINDING_VOICE, ConfigIds.KEY_BINDING_AUTO_TOGGLE ->
+                        showKeyBindingSection()
+                    ConfigIds.SPECIAL_AUTOSWITCH_MOD ->
+                        showSpecialModifierDialog(SpecialFunction.AUTOSWITCH, "자동 한/영 토글")
+                    ConfigIds.SPECIAL_VOICE_MOD ->
+                        showSpecialModifierDialog(SpecialFunction.VOICE, "음성 입력")
+                    ConfigIds.AUTOSWITCH -> {
+                        if (autoSwitch.toggleable) {
+                            ImeSettings.onAutoSwitchChosen(autoSwitch.on != 1)
+                            dialog?.dismiss()
+                            showSettingsDialog()
+                        }
+                    }
+                    else -> {
+                        val desc = descriptors[r.id]
+                        if (desc != null) {
+                            dialog?.dismiss()
+                            AndroidConfigUi.openRowEditor(this, desc, r, info, palette) {
+                                showSettingsDialog()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val allRows = rows
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL

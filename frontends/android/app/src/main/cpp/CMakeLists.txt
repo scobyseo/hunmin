@@ -57,7 +57,13 @@ if(NOT HUNMIN_REPO_ROOT)
     "libhunmin/include/hunmin.h -- is this file still under the repo?")
 endif()
 message(STATUS "hunmin-jni: repo root is ${HUNMIN_REPO_ROOT}")
-target_include_directories(hunjni PRIVATE ${HUNMIN_REPO_ROOT}/libhunmin/include)
+target_include_directories(hunjni PRIVATE
+  ${HUNMIN_REPO_ROOT}/libhunmin/include
+  ${HUNMIN_REPO_ROOT}/frontends/common/config
+  ${HUNMIN_REPO_ROOT}/frontends/common/candidate)
+target_sources(hunjni PRIVATE
+  ${HUNMIN_REPO_ROOT}/frontends/common/config/hunmin_config.c
+  ${HUNMIN_REPO_ROOT}/frontends/common/candidate/candidate_select_keys.c)
 
 # Locate the engine built by tools/build-android.sh for THIS abi.
 #

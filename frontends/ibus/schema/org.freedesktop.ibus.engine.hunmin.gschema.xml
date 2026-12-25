@@ -73,6 +73,17 @@
       </description>
     </key>
 
+    <key name="hanja-keys" type="as">
+      <default>['Hangul_Hanja', 'Control_R']</default>
+      <summary>Keys that open the Hanja/candidate window</summary>
+      <description>
+        Keysyms this engine treats as the Hanja/candidate key, in IBus hotkey
+        grammar. The default follows the 2026-10-31 ruling: Hangul_Hanja plus
+        the physical-key spelling Control_R. Entries are validated with the
+        stored-key grammar and offered in the settings window like switch-keys.
+      </description>
+    </key>
+
     <key name="auto-switch-mod" type="s">
       <default>''</default>
       <summary>Automatic-switch function modifier</summary>
@@ -120,11 +131,37 @@
       <summary>Maximum candidate rows shown</summary>
       <description>Shown candidate cap (1..8; default 2 is the #308 trial provisional default, not a ruling). The engine list cap is kept at max(5, shown_max) so the shown mapping has enough entries.</description>
     </key>
+    <key name="candidate-list-max" type="i">
+      <range min="0" max="16"/>
+      <default>0</default>
+      <summary>Engine candidate list cap</summary>
+      <description>Explicit 1..16 engine candidate_max row; 0 means absent and uses the shared legacy fallback min(16, max(5, candidate_shown_max)).</description>
+    </key>
+    <key name="candidate-show-exact" type="b">
+      <default>false</default>
+      <summary>Show the exact typed entry</summary>
+      <description>Exposes engine candidate_show_exact (default false hides the exact typed entry).</description>
+    </key>
     <key name="candidate-min-margin-milli" type="i">
       <range min="0" max="1000000000"/>
       <default>0</default>
       <summary>Minimum candidate margin (milli-score)</summary>
       <description>Engine margin suppression threshold in milli-score units; 0 disables margin suppression (provisional #308).</description>
+    </key>
+    <key name="candidate-guard-dist0" type="b">
+      <default>true</default>
+      <summary>Distance-0 candidate guard</summary>
+      <description>Exposes engine candidate_guard_dist0 (default true).</description>
+    </key>
+    <key name="candidate-guard-suppress-valid" type="b">
+      <default>false</default>
+      <summary>Suppress valid guard</summary>
+      <description>Exposes engine candidate_guard_suppress_valid (default false).</description>
+    </key>
+    <key name="candidate-edit-radius" type="b">
+      <default>true</default>
+      <summary>Radius-1 edit candidates</summary>
+      <description>Exposes engine candidate_edit_radius (default true).</description>
     </key>
     <key name="candidate-select-keys" type="s">
       <default>'F1,F2,,,,,,'</default>

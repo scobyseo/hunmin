@@ -572,6 +572,7 @@ private:
     void LoadToggleKeys(const HunminTsfConfig &cfg);
     void LoadHanjaKey(const HunminTsfConfig &cfg);
     void RebuildLayer();
+    void PublishHostState();
 
     bool IsModeToggle(WPARAM wParam);
     /* The same key with ANY modifiers held: the compound press's entry point. */
@@ -654,6 +655,18 @@ private:
      * engine's value, not a second setting -- the dialog reads the engine and
      * the engine vetoes this where its data is absent (B3, #169). */
     int autoswitch_ = 0;
+    /* #498/FE26: the last loaded configuration snapshot (extended rows) and
+     * the last observed suggestion-reset nonce. */
+    HunminTsfConfig config_ = {};
+    unsigned lastSuggestionResetNonce_ = 0;
+    int candidateShownMax_ = 2;
+    int candidateListMax_ = 0;
+    int candidateShowExact_ = 0;
+    int candidateMinMarginMilli_ = 0;
+    int candidateGuardDist0_ = 1;
+    int candidateGuardSuppressValid_ = 0;
+    int candidateEditRadius_ = 1;
+    int suggestionRecord_ = 0;
     /* Mode-toggle bindings (maintainer instruction: the Han/Eng key is the
      * default; additional keys configure through the store). Always carries
      * the bare physical Han/Eng key - the platform alternate that survives

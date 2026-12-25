@@ -30,6 +30,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # (measured on CI 2026-10-13, issue #8).
 BUILD_DIR="${HUNMIN_BUILD_DIR:-$ROOT/build}"
 SRC="$ROOT/frontends/android/app/src/main/cpp/hunmin-jni.c"
+SRC_CONFIG="$ROOT/frontends/common/config/hunmin_config.c"
+SRC_SELECT_KEYS="$ROOT/frontends/common/candidate/candidate_select_keys.c"
 # Convert per-host differences once: llvm-mingw keeps the lib/ prefix on
 # Windows shared libraries (measured: build-mingw/ holds libhunmin.dll +
 # libhunmin.dll.a); Linux keeps libhunmin.so. MSVC can exist only as the
@@ -212,7 +214,7 @@ ENGINE_REAL="$(readlink -f "$ENGINE" 2>/dev/null || printf '%s' "$ENGINE")"
 
 shim_is_fresh() {
     [ -f "$OUT" ] || return 1
-    [ -z "$(find "$SRC" "$ENGINE_REAL" -newer "$OUT" -print -quit 2>/dev/null)" ]
+    [ -z "$(find "$SRC" "$SRC_CONFIG" "$SRC_SELECT_KEYS" "$ENGINE_REAL" -newer "$OUT" -print -quit 2>/dev/null)" ]
 }
 
 build_shim() {
@@ -229,8 +231,10 @@ build_shim() {
     fi
     "$CC_BIN" "${LINK_FLAGS[@]}" "${extra_defs[@]}" \
       -I"$JNI_INC" -I"$JNI_MD" \
-      -I"$ROOT/libhunmin/include" "${extra_inc[@]}" \
-      -o "$OUT_TMP" "$SRC" \
+      -I"$ROOT/libhunmin/include" \
+      -I"$ROOT/frontends/common/config" -I"$ROOT/frontends/common/candidate" \
+      "${extra_inc[@]}" \
+      -o "$OUT_TMP" "$SRC" "$SRC_CONFIG" "$SRC_SELECT_KEYS" \
       "${LIBDIR_FLAGS[@]}" -lhunmin
     # mv is atomic within a directory: a concurrent `java` sees either the old
     # library or the new one, never a partial link.

@@ -82,6 +82,38 @@ void hunmin_candidate_frontend_set_hangul_layout(hunmin_candidate_frontend *cf,
  * compatibility and is not cached in the view. */
 void hunmin_candidate_frontend_configure(hunmin_candidate_frontend *cf, int enabled,
                                          int max, int min_margin_milli, int suggestion_record);
+
+/* #498/FE26: the complete canonical candidate option set applied once by the
+ * shared frontend. A field left at -1 (or select_keys == NULL) preserves the
+ * documented default rather than overwriting a configured value; list_max == 0
+ * with has_list_max == 0 uses the legacy min(16, max(5, shown_max)) fallback. */
+typedef struct hunmin_candidate_options {
+    int enabled;                 /* 0/1; -1 = keep current */
+    int shown_max;               /* 1..8; -1 = default (2) */
+    int has_list_max;            /* 1 when list_max is explicitly stored */
+    int list_max;                /* 1..16 when has_list_max; else derived */
+    int show_exact;              /* 0/1; -1 = default 0 */
+    int min_margin_milli;        /* >=0; -1 = default 0 */
+    int guard_dist0;             /* 0/1; -1 = default 1 */
+    int guard_suppress_valid;    /* 0/1; -1 = default 0 */
+    int edit_radius;             /* 0/1; -1 = default 1 */
+    int surface;                 /* engine candidate_surface; -1 = keep/0 */
+    int suggestion_record;       /* 0/1 (hook owns effective truth) */
+    const char *select_keys;     /* NULL/empty = default F1,F2,,,,,, */
+} hunmin_candidate_options;
+
+/* Fill *out with the documented defaults for fields a caller leaves unset. */
+void hunmin_candidate_options_defaults(hunmin_candidate_options *out);
+/* Configure the full canonical candidate option set (#498/FE26). Returns 1
+ * when select_keys was valid (or absent), 0 when its default was used. */
+int hunmin_candidate_frontend_configure_options(hunmin_candidate_frontend *cf,
+                                                const hunmin_candidate_options *opts);
+/* Configure + Latin layout + prepare in one call (full option set). */
+int hunmin_candidate_frontend_apply_options(hunmin_candidate_frontend *cf,
+                                            const hunmin_candidate_options *opts,
+                                            const char *latin_layout);
+const hunmin_candidate_options *hunmin_candidate_frontend_options(
+    const hunmin_candidate_frontend *cf);
 /* Set the canonical candidate selection-key list (#308, persisted per
  * frontend config). Valid text is stored and applied to the bound layer's
  * candidate_select_key_0..7/_shift_0..7 options; NULL/empty/invalid stores
@@ -127,6 +159,11 @@ int hunmin_candidate_frontend_hanja_select_rows(hunmin_candidate_frontend *cf,
 /* Warm the engine candidate data for a layout pair off the key path. */
 int hunmin_candidate_warm_probe(hunmin_ctx *ctx, const char *layout, const char *latin,
                                 int max, int min_margin_milli);
+/* #498/FE26: the same warm probe over the full canonical option set so the
+ * off-key-path probe cannot desynchronise from the configured layer. */
+int hunmin_candidate_warm_probe_options(hunmin_ctx *ctx, const char *layout,
+                                        const char *latin,
+                                        const hunmin_candidate_options *opts);
 
 /* Apply options to the bound layer and prepare the data off the key path.
  * Returns 1 ready, 0 absent/failed/disabled. */

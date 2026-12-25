@@ -22,6 +22,7 @@
  *
  * See docs/DESIGN-FRONTEND.md Part B for the per-function assumptions.
  */
+#include "hunmin_config.h"
 #include <jni.h>
 #include <math.h>
 #include <stdio.h>
@@ -211,6 +212,20 @@ JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCtxAutoswitc
     (void)k;
     hunmin_ctx *c = (hunmin_ctx *)(intptr_t)ctx;
     return c ? (jint)hunmin_ctx_autoswitch_data_status(c) : (jint)HUNMIN_AUTOSWITCH_DATA_ERROR;
+}
+
+/* #498/FE26: append-only candidate data status query for config dependency rows. */
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeCtxCandidateDataStatus(
+        JNIEnv *env, jclass k, jlong ctx, jstring surface, jstring layout) {
+    (void)k;
+    hunmin_ctx *c = (hunmin_ctx *)(intptr_t)ctx;
+    if (!c) return (jint)HUNMIN_CANDIDATE_DATA_ERROR;
+    char *s = dup_java_string(env, surface);
+    char *l = dup_java_string(env, layout);
+    jint status = (jint)hunmin_ctx_candidate_data_status(c, s ? s : "onscreen", l ? l : "");
+    free(s);
+    free(l);
+    return status;
 }
 
 /* FE24 context-level candidate prepare (#463 §3.2): mechanical pass-through
@@ -1516,3 +1531,136 @@ JNIEXPORT jint JNICALL Java_org_hunmin_ime_SuggestionIngestJni_nativeSuggestionI
     return (jint)rc;
 }
 #endif /* HUNMIN_SUGGESTION_RECORD */
+
+/* ===================== shared frontend configuration (#498/FE26) ======== */
+
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeConfigOptionCount(
+        JNIEnv *env, jclass k) {
+    (void)env; (void)k;
+    int n = 0;
+    (void)hunmin_config_options(&n);
+    return (jint)n;
+}
+
+JNIEXPORT jstring JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeConfigOptionId(
+        JNIEnv *env, jclass k, jint index) {
+    (void)k;
+    const hunmin_cfg_option *o = hunmin_config_by_index(index);
+    return str_or_empty(env, o ? o->id : NULL);
+}
+
+JNIEXPORT jstring JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeConfigOptionNativeName(
+        JNIEnv *env, jclass k, jint index, jint frontend) {
+    (void)k;
+    const char *n = hunmin_config_native_name(index, (hunmin_cfg_frontend)frontend);
+    return str_or_empty(env, n);
+}
+
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeConfigOptionType(
+        JNIEnv *env, jclass k, jint index) {
+    (void)env; (void)k;
+    const hunmin_cfg_option *o = hunmin_config_by_index(index);
+    return o ? (jint)o->type : -1;
+}
+
+JNIEXPORT jint JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeConfigOptionKind(
+        JNIEnv *env, jclass k, jint index) {
+    (void)env; (void)k;
+    const hunmin_cfg_option *o = hunmin_config_by_index(index);
+    return o ? (jint)o->kind : -1;
+}
+
+JNIEXPORT jboolean JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeConfigOptionOffered(
+        JNIEnv *env, jclass k, jint index, jint frontend) {
+    (void)env; (void)k;
+    return hunmin_config_offered(index, (hunmin_cfg_frontend)frontend) ? JNI_TRUE : JNI_FALSE;
+}
+
+static int split_list(const char *csv, char *buf, const char **items, int max) {
+    if (!csv || !*csv) return 0;
+    snprintf(buf, 4096, "%s", csv);
+    int n = 0;
+    char *p = buf;
+    while (p && *p && n < max) {
+        char *comma = strchr(p, ',');
+        if (comma) *comma = '\0';
+        items[n++] = p;
+        p = comma ? comma + 1 : NULL;
+    }
+    return n;
+}
+
+static int g_jni_binding_valid = 1;
+static int jni_owner_accept(int option_id, int64_t int_value, const char *str_value,
+                            void *user) {
+    (void)int_value;
+    (void)user;
+    const hunmin_cfg_option *o = hunmin_config_by_index(option_id);
+    if (!o) return 0;
+    if (o->type == HUNMIN_CFG_TYPE_KEYLIST) return g_jni_binding_valid;
+    if (strcmp(o->id, "toolbar_style") == 0)
+        return strcmp(str_value, "one_line") == 0 || strcmp(str_value, "two_line") == 0;
+    if (strcmp(o->id, "keypad_delete_unit") == 0)
+        return strcmp(str_value, "key") == 0 || strcmp(str_value, "syllable") == 0 ||
+               strcmp(str_value, "word") == 0 || strcmp(str_value, "all") == 0;
+    return 1;
+}
+
+JNIEXPORT jstring JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeConfigEvaluate(
+        JNIEnv *env, jclass k, jint optionId, jint desiredInt, jstring desiredStr,
+        jintArray flags, jstring hangulLayouts, jstring latinLayouts,
+        jstring resolvedHangul, jstring resolvedLatin, jstring envHangul, jstring envLatin) {
+    (void)k;
+    jint f[20] = {0};
+    if (flags) (*env)->GetIntArrayRegion(env, flags, 0, 20, f);
+    g_jni_binding_valid = f[16];
+    hunmin_cfg_snapshot snap = {0};
+    snap.owner_accept = jni_owner_accept;
+    static char hbuf[4096], lbuf[4096];
+    static const char *h_items[HUNMIN_CONFIG_MAX_LAYOUTS];
+    static const char *l_items[HUNMIN_CONFIG_MAX_LAYOUTS];
+    char *h_csv = dup_java_string(env, hangulLayouts);
+    char *l_csv = dup_java_string(env, latinLayouts);
+    snap.hangul_layout_count = split_list(h_csv ? h_csv : "", hbuf, h_items,
+                                          HUNMIN_CONFIG_MAX_LAYOUTS);
+    snap.latin_layout_count = split_list(l_csv ? l_csv : "", lbuf, l_items,
+                                         HUNMIN_CONFIG_MAX_LAYOUTS);
+    snap.hangul_layouts = h_items;
+    snap.latin_layouts = l_items;
+    char *rh = dup_java_string(env, resolvedHangul);
+    char *rl = dup_java_string(env, resolvedLatin);
+    char *eh = dup_java_string(env, envHangul);
+    char *el = dup_java_string(env, envLatin);
+    snap.resolved_hangul = rh;
+    snap.resolved_latin = rl;
+    snap.env_hangul_layout = eh && *eh ? eh : NULL;
+    snap.env_latin_layout = el && *el ? el : NULL;
+    snap.autoswitch_data_status = f[0];
+    snap.candidate_data_status = f[1];
+    snap.candidate_surface_present = f[2];
+    snap.selection_key_surface = f[3];
+    snap.commit_syllable = f[4];
+    snap.voice_capability = f[5];
+    snap.record_build = f[6];
+    snap.keypad_feature_present = f[7];
+    snap.keypad_visible = f[8];
+    snap.live_host_state_known = f[9];
+    snap.host_state_stale = f[10];
+    snap.host_state_disagreement = f[11];
+    snap.selection_key_conflict = f[12];
+    snap.env_record_override = f[13];
+    snap.env_autoswitch = f[14];
+    snap.env_override_mask = (uint32_t)f[15];
+    snap.layout_data_missing = (snap.hangul_layout_count == 0 ||
+                                snap.latin_layout_count == 0) ? 1 : 0;
+    char *ds = dup_java_string(env, desiredStr);
+    hunmin_cfg_result r;
+    (void)hunmin_config_evaluate(optionId, &snap, desiredInt, ds ? ds : "", &r);
+    char out[640];
+    snprintf(out, sizeof out, "%d\x1f%d\x1f%d\x1f%d\x1f%lld\x1f%s",
+             (int)r.status, (int)r.reason, (int)r.note, r.store_writable,
+             (long long)r.effective_int, r.effective_str);
+    free(h_csv); free(l_csv); free(rh); free(rl); free(eh); free(el); free(ds);
+    return (*env)->NewStringUTF(env, out);
+}
+

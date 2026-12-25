@@ -363,6 +363,14 @@ void scheduleEvent(Instance *instance) {
                 const std::string *vm = desc.valueByPath("HunminConfig/VoiceMod/DefaultValue");
                 FCITX_ASSERT(am && *am == "") << "AutoSwitchMod default: " << (am ? *am : "(absent)");
                 FCITX_ASSERT(vm && *vm == "") << "VoiceMod default: " << (vm ? *vm : "(absent)");
+                const std::string *hk = desc.valueByPath("HunminConfig/HanjaKey/DefaultValue");
+                FCITX_ASSERT(hk && *hk == "Hangul_Hanja")
+                    << "HanjaKey default (2026-10-31 ruling): " << (hk ? *hk : "(absent)");
+                const std::string *cm = desc.valueByPath("HunminConfig/CandidateListMax/DefaultValue");
+                FCITX_ASSERT(cm && *cm == "0") << "CandidateListMax default absent sentinel: "
+                                               << (cm ? *cm : "(absent)");
+                const std::string *cs = desc.valueByPath("HunminConfig/CandidateSelectKeys/DefaultValue");
+                FCITX_ASSERT(cs && *cs == "F1,F2,,,,,,") << "select keys default";
                 const bool before = cfg->autoswitch.value();
                 RawConfig raw;
                 raw.setValueByPath("VoiceMod", "shift");
@@ -391,6 +399,123 @@ void scheduleEvent(Instance *instance) {
                 reset.setValueByPath("CandidateSelectKeys", "F1,F2,,,,,,");
                 hunmin->setConfig(reset);
                 FCITX_ASSERT(cfg->CandidateSelectKeys.value() == "F1,F2,,,,,,");
+            }
+
+            /* #498/FE26 guard tests: preserve stored preferences while
+             * unavailable, reject invalid selection keys via shared codec,
+             * resolve stale layouts, and allow CandidateEnabled off -> on. */
+            {
+                const auto *cfg = static_cast<const HunminConfig *>(hunmin->getConfig());
+                RawConfig raw;
+                raw.setValueByPath("VoiceMod", "shift");
+                raw.setValueByPath("CandidateMax", "4");
+                raw.setValueByPath("CandidateSelectKeys", "U+0031,U+0020,,,,,,");
+                hunmin->setConfig(raw);
+                FCITX_ASSERT(cfg->voiceMod.value() == "shift")
+                    << "unavailable VOICE preference must be preserved, not cleared";
+                FCITX_ASSERT(cfg->CandidateMax.value() == 4);
+                RawConfig desc;
+                cfg->dumpDescription(desc);
+                const std::string *vk = desc.valueByPath("HunminConfig/VoiceMod/Description");
+                FCITX_ASSERT(vk && vk->find("no voice recorder") != std::string::npos)
+                    << "VOICE row must carry its unsupported reason";
+
+                /* Invalid selection-key list is rejected and the previous value
+                 * is kept, with the rejection reason in Description. */
+                RawConfig badSk;
+                badSk.setValueByPath("CandidateSelectKeys", "F1,F1,,,,,,");
+                hunmin->setConfig(badSk);
+                FCITX_ASSERT(cfg->CandidateSelectKeys.value() == "U+0031,U+0020,,,,,,")
+                    << "invalid selection keys must restore previous: "
+                    << cfg->CandidateSelectKeys.value();
+                RawConfig skDesc;
+                cfg->dumpDescription(skDesc);
+                const std::string *skReason =
+                    skDesc.valueByPath("HunminConfig/CandidateSelectKeys/Description");
+                FCITX_ASSERT(skReason && skReason->find("Invalid candidate selection-key") != std::string::npos)
+                    << "selection-key rejection reason missing: " << (skReason ? *skReason : "");
+                const std::string *skHelp =
+                    skDesc.valueByPath("HunminConfig/CandidateSelectKeys/ToolTip");
+                FCITX_ASSERT(skHelp && skHelp->find("F1") != std::string::npos)
+                    << "selection-key help missing";
+
+                /* Conflict against HanjaKey F2 is reported with the owner and
+                 * rejected, preserving the previous Hanja key. */
+                RawConfig f2;
+                f2.setValueByPath("CandidateSelectKeys", "F1,F2,,,,,,");
+                f2.setValueByPath("HanjaKey", "F2");
+                hunmin->setConfig(f2);
+                FCITX_ASSERT(cfg->HanjaKey.value() == "Hangul_Hanja")
+                    << "conflicting HanjaKey write restored: " << cfg->HanjaKey.value();
+                FCITX_ASSERT(cfg->CandidateSelectKeys.value() == "F1,F2,,,,,,");
+
+                /* New invalid/wrong-mode layout writes are refused and restore
+                 * the previous valid value; stale-stored resolution applies
+                 * only to reload/stored preferences (#498 MUST-FIX). */
+                RawConfig dubeol;
+                dubeol.setValueByPath("HangulLayout", "dubeolsik");
+                hunmin->setConfig(dubeol);
+                FCITX_ASSERT(cfg->hangulLayout.value() == "dubeolsik");
+                RawConfig badLayout;
+                badLayout.setValueByPath("HangulLayout", "no-such-layout");
+                hunmin->setConfig(badLayout);
+                FCITX_ASSERT(cfg->hangulLayout.value() == "dubeolsik")
+                    << "invalid write must restore previous layout: "
+                    << cfg->hangulLayout.value();
+                RawConfig layoutDesc;
+                cfg->dumpDescription(layoutDesc);
+                const std::string *lReason =
+                    layoutDesc.valueByPath("HunminConfig/HangulLayout/Description");
+                FCITX_ASSERT(lReason && lReason->find("Rejected invalid layout") != std::string::npos)
+                    << "invalid layout write reason wrong: " << (lReason ? *lReason : "");
+                RawConfig wrongMode;
+                wrongMode.setValueByPath("HangulLayout", "us-qwerty");
+                hunmin->setConfig(wrongMode);
+                FCITX_ASSERT(cfg->hangulLayout.value() == "dubeolsik")
+                    << "wrong-mode write must restore previous layout: "
+                    << cfg->hangulLayout.value();
+                RawConfig wrongDesc;
+                cfg->dumpDescription(wrongDesc);
+                const std::string *wReason =
+                    wrongDesc.valueByPath("HunminConfig/HangulLayout/Description");
+                FCITX_ASSERT(wReason && wReason->find("layout-wrong-mode") != std::string::npos)
+                    << "wrong-mode reason wrong: " << (wReason ? *wReason : "");
+                RawConfig backHangul;
+                backHangul.setValueByPath("HangulLayout", "sin3-p2");
+                hunmin->setConfig(backHangul);
+                FCITX_ASSERT(cfg->hangulLayout.value() == "sin3-p2");
+
+                /* Syllable commit: auto modifier preserved while unavailable and
+                 * CandidateEnabled off -> on remains possible. */
+                RawConfig syl;
+                syl.setValueByPath("CommitBehavior", "syllable");
+                syl.setValueByPath("AutoSwitchMod", "alt");
+                syl.setValueByPath("CandidateEnabled", "False");
+                hunmin->setConfig(syl);
+                FCITX_ASSERT(cfg->autoSwitchMod.value() == "alt")
+                    << "unavailable auto-switch modifier must be preserved";
+                RawConfig descSyl;
+                cfg->dumpDescription(descSyl);
+                const std::string *amReason =
+                    descSyl.valueByPath("HunminConfig/AutoSwitchMod/Description");
+                FCITX_ASSERT(amReason && amReason->find("unavailable") != std::string::npos)
+                    << "AUTOSWITCH modifier reason missing: " << (amReason ? *amReason : "");
+                RawConfig on;
+                on.setValueByPath("CommitBehavior", "word");
+                on.setValueByPath("CandidateEnabled", "True");
+                hunmin->setConfig(on);
+                FCITX_ASSERT(cfg->CandidateEnabled.value())
+                    << "CandidateEnabled must be togglable back on";
+                FCITX_ASSERT(cfg->CandidateMax.value() == 4)
+                    << "candidate row preserved across disable/enable";
+                /* reset to defaults for subsequent cases */
+                RawConfig cleanup;
+                cleanup.setValueByPath("VoiceMod", "");
+                cleanup.setValueByPath("CandidateMax", "2");
+                cleanup.setValueByPath("CandidateSelectKeys", "F1,F2,,,,,,");
+                cleanup.setValueByPath("AutoSwitchMod", "");
+                cleanup.setValueByPath("HangulLayout", "sin3-p2");
+                hunmin->setConfig(cleanup);
             }
         }
 

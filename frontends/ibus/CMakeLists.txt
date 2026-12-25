@@ -12,10 +12,12 @@ add_library(hunmin_ibus_state STATIC src/hunmin_state.c
     ${CMAKE_SOURCE_DIR}/frontends/common/candidate/candidate_view.c
     ${CMAKE_SOURCE_DIR}/frontends/common/candidate/candidate_frontend.c
     ${CMAKE_SOURCE_DIR}/frontends/common/candidate/candidate_select_keys.c
+    ${CMAKE_SOURCE_DIR}/frontends/common/config/hunmin_config.c
     ${CMAKE_SOURCE_DIR}/frontends/common/session/hunmin_session.c)
 target_include_directories(hunmin_ibus_state PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src
-    ${CMAKE_SOURCE_DIR}/frontends/common/candidate)
+    ${CMAKE_SOURCE_DIR}/frontends/common/candidate
+    ${CMAKE_SOURCE_DIR}/frontends/common/config)
 target_link_libraries(hunmin_ibus_state PUBLIC hunmin)
 if(UNIX)
   target_link_libraries(hunmin_ibus_state PUBLIC m)

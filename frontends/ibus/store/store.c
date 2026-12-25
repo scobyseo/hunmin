@@ -8,9 +8,11 @@
 #include "hunmin_state.h"
 #include "../../common/special/special_mod.h"
 #include "../../common/candidate/candidate_select_keys.h"
+#include "../../common/config/hunmin_config.h"
 
 #include <gio/gio.h>
 #include <glib.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define HUNMIN_SCHEMA_ID "org.freedesktop.ibus.engine.hunmin"
@@ -233,6 +235,28 @@ void hunmin_ibus_store_rebuild_keys(hunmin_ibus_settings *s, char **const entrie
     s->n_bare_keys = nbare;
 }
 
+static void build_hanja_keys(hunmin_ibus_settings *s, char **entries, gsize n) {
+    if (s->hanja_keys) {
+        g_object_unref(s->hanja_keys);
+        s->hanja_keys = NULL;
+    }
+    IBusHotkeyProfile *profile = NULL;
+    for (gsize i = 0; i < n; ++i) {
+        bool ok = false;
+        const char *reason = hunmin_ibus_stored_key_ok(entries[i], &ok);
+        if (!ok) {
+            hunmin_ibus_store_record_rejection(s, entries[i]);
+            g_debug("hunmin: hanja-keys entry `%s` dropped: %s", entries[i], reason);
+            continue;
+        }
+        if (!profile) profile = ibus_hotkey_profile_new();
+        if (!profile) break;
+        ibus_hotkey_profile_add_hotkey_from_string(profile, entries[i],
+                                                   g_quark_from_string(entries[i]));
+    }
+    s->hanja_keys = profile;
+}
+
 hunmin_ibus_settings *hunmin_ibus_settings_new(void) {
     GSettingsSchemaSource *source = g_settings_schema_source_get_default();
     if (!source) return NULL;
@@ -254,6 +278,11 @@ hunmin_ibus_settings *hunmin_ibus_settings_new(void) {
     char **keys = g_settings_get_strv(s->gs, "switch-keys");
     hunmin_ibus_store_rebuild_keys(s, keys, keys ? g_strv_length(keys) : 0);
     g_strfreev(keys);
+    /* Default hanja-keys compiled at open so the engine's first key check
+     * has the store's list even before apply(). */
+    char **hkeys = g_settings_get_strv(s->gs, "hanja-keys");
+    build_hanja_keys(s, hkeys, hkeys ? g_strv_length(hkeys) : 0);
+    g_strfreev(hkeys);
     return s;
 }
 
@@ -261,6 +290,7 @@ void hunmin_ibus_settings_free(hunmin_ibus_settings *s) {
     if (!s) return;
     if (s->changed_id && s->gs) g_signal_handler_disconnect(s->gs, s->changed_id);
     if (s->keys) g_object_unref(s->keys);
+    if (s->hanja_keys) g_object_unref(s->hanja_keys);
     g_free(s->bare_keys);
     g_clear_object(&s->gs);
     g_free(s->rejected);
@@ -288,6 +318,109 @@ static const char *commit_unit_to_policy(const char *unit) {
     if (g_strcmp0(unit, "syllable") == 0) return "syllable";
     if (g_strcmp0(unit, "word") == 0) return "word";
     return NULL;
+}
+
+static void store_collect_conflict_keys(GSettings *gs, const char *key, int *keys,
+                                        int *shifts, int *count) {
+    char **v = g_settings_get_strv(gs, key);
+    for (gsize i = 0; v && v[i] && *count < 32; ++i) {
+        const char *entry = v[i];
+        if (strstr(entry, "Control+") || strstr(entry, "Alt+") ||
+            strstr(entry, "Super+") || strstr(entry, "Hyper+") ||
+            strstr(entry, "Release") || strstr(entry, "Meta"))
+            continue;
+        const int shift = strstr(entry, "Shift+") != NULL ? 1 : 0;
+        const char *last = strrchr(entry, '+');
+        const char *base = last ? last + 1 : entry;
+        int code = 0;
+        if (base[0] == 'F' && base[1] >= '1' && base[1] <= '9') {
+            char *end = NULL;
+            long fn = strtol(base + 1, &end, 10);
+            if (end && *end == '\0' && fn >= 1 && fn <= 12)
+                code = HUNMIN_CANDIDATE_SELECT_NAMED_BASE +
+                       (int)HUNMIN_KEY_F1 + (int)fn - 1;
+        } else if (base[0] && !base[1]) {
+            unsigned char ch = (unsigned char)base[0];
+            if (ch >= 'A' && ch <= 'Z') code = ch + ('a' - 'A');
+            else if (hunmin_candidate_select_is_printable_base(ch)) code = ch;
+        }
+        if (code) { keys[*count] = code; shifts[*count] = shift; ++(*count); }
+    }
+    g_strfreev(v);
+}
+
+static void store_fill_snapshot(GSettings *gs, struct hunmin_state *state,
+                                const char *select_keys, hunmin_cfg_snapshot *snap) {
+    static const char *h_ids[HUNMIN_CONFIG_MAX_LAYOUTS];
+    static const char *l_ids[HUNMIN_CONFIG_MAX_LAYOUTS];
+    int hn = 0, ln = 0;
+    hunmin_ctx *ctx = hunmin_state_ctx(state);
+    if (ctx) {
+        const int n = hunmin_ctx_layout_count(ctx);
+        for (int i = 0; i < n; ++i) {
+            const char *id = hunmin_ctx_layout_id(ctx, i);
+            const char *mode = hunmin_ctx_layout_mode(ctx, i);
+            if (!id || !mode) continue;
+            if (strcmp(mode, "hangul") == 0 && hn < HUNMIN_CONFIG_MAX_LAYOUTS)
+                h_ids[hn++] = id;
+            else if (strcmp(mode, "latin") == 0 && ln < HUNMIN_CONFIG_MAX_LAYOUTS)
+                l_ids[ln++] = id;
+        }
+    }
+    memset(snap, 0, sizeof *snap);
+    snap->hangul_layouts = h_ids;
+    snap->hangul_layout_count = hn;
+    snap->latin_layouts = l_ids;
+    snap->latin_layout_count = ln;
+    snap->resolved_hangul = hunmin_state_hangul_layout_id(state);
+    snap->resolved_latin = hunmin_state_latin_layout_id(state);
+    snap->layout_data_missing = (ctx == NULL || hn == 0 || ln == 0) ? 1 : 0;
+    snap->autoswitch_data_status = hunmin_state_autoswitch_data_status(state);
+    snap->candidate_data_status = hunmin_state_candidate_data_status(
+        state, "physical", snap->resolved_hangul);
+    snap->candidate_surface_present = 1;
+    snap->selection_key_surface = 1;
+    snap->commit_syllable = hunmin_state_commit_policy(state) == HUNMIN_COMMIT_PER_SYLLABLE;
+    snap->voice_capability = 0;
+#ifdef HUNMIN_SUGGESTION_RECORD
+    snap->record_build = 1;
+#else
+    snap->record_build = 0;
+#endif
+    snap->live_host_state_known = 1;
+    snap->enforce_live_host = 0;
+    snap->env_record_override = -1;
+    const char *env = g_getenv("HUNMIN_SUGGESTION_ENABLED");
+    if (env && *env) snap->env_record_override = strcmp(env, "0") == 0 ? 0 : 1;
+    const char *as_env = g_getenv("HUNMIN_IBUS_AUTOSWITCH");
+    if (as_env && *as_env) snap->env_autoswitch = strcmp(as_env, "0") == 0 ? 0 : 1;
+    {
+        static int hk[32], hs[32], lk[32], ls[32];
+        int nhk = 0, nlk = 0, idx = -1;
+        store_collect_conflict_keys(gs, "hanja-keys", hk, hs, &nhk);
+        store_collect_conflict_keys(gs, "switch-keys", lk, ls, &nlk);
+        if (select_keys && nhk > 0 &&
+            hunmin_config_selection_keys_conflict(select_keys, hk, hs, nhk, &idx) >= 0) {
+            snap->selection_key_conflict = 1;
+            snap->selection_conflict_owner = "hanja_key";
+        } else if (select_keys && nlk > 0 &&
+                   hunmin_config_selection_keys_conflict(select_keys, lk, ls, nlk, &idx) >= 0) {
+            snap->selection_key_conflict = 1;
+            snap->selection_conflict_owner = "language_keys";
+        }
+    }
+}
+
+/* Statuses whose stored preference is preserved rather than rejected:
+ * successful application, deliberate masking/clamping, and dependency states
+ * where the row is unavailable on this host/data but the stored setting is
+ * still valid. INVALID/REFUSED/STORE_FAILED are the rejection statuses. */
+static bool store_eval_preserves(const hunmin_cfg_result *r) {
+    return r->status == HUNMIN_CFG_STATUS_OK ||
+           r->status == HUNMIN_CFG_STATUS_CLAMPED ||
+           r->status == HUNMIN_CFG_STATUS_UNAVAILABLE ||
+           r->status == HUNMIN_CFG_STATUS_UNKNOWN_HOST ||
+           r->status == HUNMIN_CFG_STATUS_MASKED;
 }
 
 int hunmin_ibus_store_apply(hunmin_ibus_settings *s, struct hunmin_state *state) {
@@ -327,37 +460,241 @@ int hunmin_ibus_store_apply(hunmin_ibus_settings *s, struct hunmin_state *state)
 
     hunmin_state_set_autoswitch(state, g_settings_get_boolean(s->gs, "autoswitch") ? 1 : 0);
 
-    char *auto_mod = g_settings_get_string(s->gs, "auto-switch-mod");
-    char *voice_mod = g_settings_get_string(s->gs, "voice-mod");
-    hunmin_state_set_special_mods(state, hunmin_special_mods_from_name(auto_mod),
-                                  hunmin_special_mods_from_name(voice_mod));
-    g_free(auto_mod);
-    g_free(voice_mod);
+    /* Shared snapshot for special modifiers and all candidate rows. */
+    char *select_keys = g_settings_get_string(s->gs, "candidate-select-keys");
+    hunmin_cfg_snapshot snap;
+    store_fill_snapshot(s->gs, state, select_keys && *select_keys ? select_keys
+                                                                  : HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT,
+                        &snap);
+    hunmin_cfg_result r;
 
-    /* FE24/FE25 candidate rows. */
-    const int cand_enabled = g_settings_get_boolean(s->gs, "candidate-enabled") ? 1 : 0;
-    int cand_max = g_settings_get_int(s->gs, "candidate-max");
-    if (cand_max < 1) cand_max = 1;
-    if (cand_max > 8) cand_max = 8;
-    int cand_margin = g_settings_get_int(s->gs, "candidate-min-margin-milli");
-    if (cand_margin < 0) cand_margin = 0;
+    /* #498/FE26 MUST-FIX 1: special modifier rows go through the shared
+     * evaluator too (VOICE unsupported on IBus; AUTOSWITCH unavailable under
+     * syllable commit/data missing). Unavailable/invalid stored preferences
+     * are preserved in GSettings but never applied as an active chord; only
+     * accepted values reach the engine. */
+    {
+        char *auto_mod = g_settings_get_string(s->gs, "auto-switch-mod");
+        char *voice_mod = g_settings_get_string(s->gs, "voice-mod");
+        unsigned auto_bits = 0, voice_bits = 0;
+        if (hunmin_config_evaluate(HUNMIN_CFG_OPT_SPECIAL_AUTOSWITCH_MOD, &snap, 0,
+                                   auto_mod ? auto_mod : "", &r) &&
+            (r.status == HUNMIN_CFG_STATUS_OK || r.status == HUNMIN_CFG_STATUS_CLAMPED)) {
+            auto_bits = hunmin_special_mods_from_name(auto_mod);
+        } else if (r.status == HUNMIN_CFG_STATUS_INVALID || r.status == HUNMIN_CFG_STATUS_REFUSED) {
+            hunmin_ibus_store_record_rejection(s, auto_mod ? auto_mod : "");
+        }
+        /* IBus has no voice recorder, so the shared evaluator reports the VOICE
+         * row UNAVAILABLE(host-unsupported). Keep the grammar validation in the
+         * shared evaluator, but still bind a valid spelling onto the layer: the
+         * state's special host refuses PERFORM while special_peek sees VOICE, so
+         * the configured chord passes through instead of falling through to the
+         * plain language toggle. An invalid spelling is still rejected. */
+        hunmin_cfg_snapshot vsnap = snap;
+        vsnap.voice_capability = 1; /* capability satisfied only for grammar check */
+        if (hunmin_config_evaluate(HUNMIN_CFG_OPT_SPECIAL_VOICE_MOD, &vsnap, 0,
+                                   voice_mod ? voice_mod : "", &r) &&
+            (r.status == HUNMIN_CFG_STATUS_OK || r.status == HUNMIN_CFG_STATUS_CLAMPED)) {
+            voice_bits = hunmin_special_mods_from_name(voice_mod);
+        } else if (r.status == HUNMIN_CFG_STATUS_INVALID || r.status == HUNMIN_CFG_STATUS_REFUSED) {
+            hunmin_ibus_store_record_rejection(s, voice_mod ? voice_mod : "");
+        }
+        hunmin_state_set_special_mods(state, auto_bits, voice_bits);
+        g_free(auto_mod);
+        g_free(voice_mod);
+    }
+
+    /* FE24/FE25 candidate rows through the shared evaluator + full canonical
+     * option set once (#498/FE26 §5.4); no hard-coded overwrite. Stored
+     * preferences are preserved when a prerequisite is unavailable; invalid
+     * domain/grammar falls back/clamps and is reported. */
+    hunmin_candidate_options cand;
+    hunmin_candidate_options_defaults(&cand);
+    /* candidate-enabled: host capability is independent of this preference.
+     * Unavailable/unknown data preserves the stored preference; an owner
+     * refusal still leaves the stored value untouched. */
+    {
+        int want = g_settings_get_boolean(s->gs, "candidate-enabled") ? 1 : 0;
+        const int ev = hunmin_config_evaluate(HUNMIN_CFG_OPT_CANDIDATE_ENABLED, &snap,
+                                              want, "", &r);
+        if (ev && (r.status == HUNMIN_CFG_STATUS_OK || r.status == HUNMIN_CFG_STATUS_CLAMPED))
+            cand.enabled = want;
+        else
+            cand.enabled = want; /* preserved stored preference; dependency row unavailable */
+    }
+    /* candidate-max = canonical candidate_shown_max (1..8). */
+    {
+        int want = g_settings_get_int(s->gs, "candidate-max");
+        int clamped = hunmin_config_clamp_shown_max(want);
+        if (clamped != want) {
+            char msg[64];
+            snprintf(msg, sizeof msg, "candidate-max:%d", want);
+            hunmin_ibus_store_record_rejection(s, msg);
+            g_settings_set_int(s->gs, "candidate-max", clamped);
+        }
+        const int ev = hunmin_config_evaluate(HUNMIN_CFG_OPT_CANDIDATE_SHOWN_MAX, &snap,
+                                              clamped, "", &r);
+        if (ev && (r.status == HUNMIN_CFG_STATUS_OK || r.status == HUNMIN_CFG_STATUS_CLAMPED))
+            cand.shown_max = clamped;
+        else
+            cand.shown_max = clamped; /* preserved stored preference */
+    }
+    /* candidate-list-max: 0 absent sentinel, explicit 1..16. */
+    {
+        int want = g_settings_get_int(s->gs, "candidate-list-max");
+        if (want != 0 && (want < 1 || want > 16)) {
+            int fixed = want < 1 ? 0 : 16;
+            char msg[64];
+            snprintf(msg, sizeof msg, "candidate-list-max:%d", want);
+            hunmin_ibus_store_record_rejection(s, msg);
+            g_settings_set_int(s->gs, "candidate-list-max", fixed);
+            want = fixed;
+        }
+        if (want > 0) {
+            const int ev = hunmin_config_evaluate(HUNMIN_CFG_OPT_CANDIDATE_MAX, &snap,
+                                                  want, "", &r);
+            cand.has_list_max = ev &&
+                (r.status == HUNMIN_CFG_STATUS_OK || r.status == HUNMIN_CFG_STATUS_CLAMPED)
+                ? 1 : 0;
+            cand.list_max = want;
+        } else {
+            cand.has_list_max = 0;
+            cand.list_max = 0;
+        }
+    }
+    {
+        const int want = g_settings_get_boolean(s->gs, "candidate-show-exact") ? 1 : 0;
+        const int ev = hunmin_config_evaluate(HUNMIN_CFG_OPT_CANDIDATE_SHOW_EXACT, &snap,
+                                              want, "", &r);
+        (void)ev;
+        if (!store_eval_preserves(&r)) {
+            hunmin_ibus_store_record_rejection(s, "candidate-show-exact");
+        }
+        cand.show_exact = want; /* preserved preference; evaluator guarded the write */
+    }
+    {
+        int want = g_settings_get_int(s->gs, "candidate-min-margin-milli");
+        if (want < 0) {
+            char msg[64];
+            snprintf(msg, sizeof msg, "candidate-min-margin-milli:%d", want);
+            hunmin_ibus_store_record_rejection(s, msg);
+            want = 0;
+            g_settings_set_int(s->gs, "candidate-min-margin-milli", 0);
+        }
+        const int ev = hunmin_config_evaluate(HUNMIN_CFG_OPT_CANDIDATE_MIN_MARGIN_MILLI, &snap,
+                                              want, "", &r);
+        (void)ev;
+        if (!store_eval_preserves(&r)) {
+            hunmin_ibus_store_record_rejection(s, "candidate-min-margin-milli");
+        }
+        cand.min_margin_milli = want; /* preserved stored preference */
+    }
+    {
+        const int want = g_settings_get_boolean(s->gs, "candidate-guard-dist0") ? 1 : 0;
+        const int ev = hunmin_config_evaluate(HUNMIN_CFG_OPT_CANDIDATE_GUARD_DIST0, &snap,
+                                              want, "", &r);
+        (void)ev;
+        if (!store_eval_preserves(&r)) {
+            hunmin_ibus_store_record_rejection(s, "candidate-guard-dist0");
+        }
+        cand.guard_dist0 = want;
+    }
+    {
+        const int want = g_settings_get_boolean(s->gs, "candidate-guard-suppress-valid") ? 1 : 0;
+        const int ev = hunmin_config_evaluate(HUNMIN_CFG_OPT_CANDIDATE_GUARD_SUPPRESS_VALID, &snap,
+                                              want, "", &r);
+        (void)ev;
+        if (!store_eval_preserves(&r)) {
+            hunmin_ibus_store_record_rejection(s, "candidate-guard-suppress-valid");
+        }
+        cand.guard_suppress_valid = want;
+    }
+    {
+        const int want = g_settings_get_boolean(s->gs, "candidate-edit-radius") ? 1 : 0;
+        const int ev = hunmin_config_evaluate(HUNMIN_CFG_OPT_CANDIDATE_EDIT_RADIUS, &snap,
+                                              want, "", &r);
+        (void)ev;
+        if (!store_eval_preserves(&r)) {
+            hunmin_ibus_store_record_rejection(s, "candidate-edit-radius");
+        }
+        cand.edit_radius = want;
+    }
+    cand.surface = 0;
     s->suggestion_record =
         g_settings_get_boolean(s->gs, "suggestion-record") ? 1 : 0;
     s->suggestion_reset_nonce =
         g_settings_get_uint(s->gs, "suggestion-reset-nonce");
-    hunmin_state_set_candidate_options(state, cand_enabled, cand_max, cand_margin,
-                                       s->suggestion_record);
-    char *select_keys = g_settings_get_string(s->gs, "candidate-select-keys");
-    if (!select_keys || !hunmin_candidate_select_keys_valid(select_keys)) {
-        hunmin_ibus_store_record_rejection(s, select_keys ? select_keys : "");
-        g_debug("hunmin: candidate-select-keys `%s` invalid; using default",
-                select_keys ? select_keys : "");
-        (void)hunmin_state_set_candidate_select_keys(
-            state, HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT);
-    } else {
-        (void)hunmin_state_set_candidate_select_keys(state, select_keys);
+    cand.suggestion_record = s->suggestion_record;
+    /* selection keys: shared codec + conflict owner answer. */
+    {
+        const char *text = select_keys ? select_keys : "";
+        (void)hunmin_config_evaluate(HUNMIN_CFG_OPT_CANDIDATE_SELECT_KEYS, &snap,
+                                     0, text, &r);
+        if (r.status == HUNMIN_CFG_STATUS_INVALID ||
+            r.status == HUNMIN_CFG_STATUS_STORE_FAILED) {
+            hunmin_ibus_store_record_rejection(s, text);
+            g_debug("hunmin: candidate-select-keys `%s` invalid; using default", text);
+            cand.select_keys = HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT;
+            (void)hunmin_state_set_candidate_select_keys(
+                state, HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT);
+        } else if (r.status == HUNMIN_CFG_STATUS_REFUSED &&
+                   r.reason == HUNMIN_CFG_REASON_KEY_CONFLICT) {
+            char msg[96];
+            snprintf(msg, sizeof msg, "key-conflict(%s)",
+                     r.detail[0] ? r.detail : "host-binding");
+            hunmin_ibus_store_record_rejection(s, msg);
+            g_debug("hunmin: candidate-select-keys conflict with %s; using default",
+                    r.detail[0] ? r.detail : "host-binding");
+            cand.select_keys = HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT;
+            (void)hunmin_state_set_candidate_select_keys(
+                state, HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT);
+        } else if (!*text) {
+            cand.select_keys = HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT;
+            (void)hunmin_state_set_candidate_select_keys(
+                state, HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT);
+        } else if (store_eval_preserves(&r)) {
+            /* Valid stored preference; preserved even when candidate data or
+             * live-host state keeps it inactive for now. */
+            cand.select_keys = text;
+        } else {
+            hunmin_ibus_store_record_rejection(s, text);
+            cand.select_keys = HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT;
+            (void)hunmin_state_set_candidate_select_keys(
+                state, HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT);
+        }
     }
+    hunmin_state_set_candidate_full_options(state, &cand);
     g_free(select_keys);
+
+    /* #498: autoswitch under syllable commit is masked to effective 0; the
+     * stored value is normalised to the read-back so the store cannot claim ON. */
+    {
+        hunmin_ctx *ctx = hunmin_state_ctx(state);
+        hunmin_cfg_snapshot snap = {0};
+        snap.autoswitch_data_status = hunmin_state_autoswitch_data_status(state);
+        snap.commit_syllable = hunmin_state_commit_policy(state) == HUNMIN_COMMIT_PER_SYLLABLE;
+        snap.candidate_data_status = hunmin_state_candidate_data_status(
+            state, "physical", hunmin_state_hangul_layout_id(state));
+        snap.live_host_state_known = 1;
+        snap.env_record_override = -1;
+        snap.env_autoswitch = -1;
+        (void)ctx;
+        hunmin_cfg_result r;
+        const int want = g_settings_get_boolean(s->gs, "autoswitch") ? 1 : 0;
+        if (hunmin_config_evaluate(HUNMIN_CFG_OPT_AUTOSWITCH, &snap, want, "", &r) &&
+            r.status == HUNMIN_CFG_STATUS_MASKED && r.effective_int == 0 &&
+            want != 0) {
+            g_settings_set_boolean(s->gs, "autoswitch", FALSE);
+            hunmin_state_set_autoswitch(state, 0);
+        }
+    }
+
+    /* #498: hanja-keys row (§6.3), same validator as switch-keys. */
+    {
+        char **hkeys = g_settings_get_strv(s->gs, "hanja-keys");
+        build_hanja_keys(s, hkeys, hkeys ? g_strv_length(hkeys) : 0);
+        g_strfreev(hkeys);
+    }
 
     char **keys = g_settings_get_strv(s->gs, "switch-keys");
     const gsize nkeys = keys ? g_strv_length(keys) : 0;
@@ -395,6 +732,11 @@ bool hunmin_ibus_settings_is_language_key(const hunmin_ibus_settings *s, guint k
     /* IBus's matcher ignores LOCK and MOD5 (measured 2026-11-22): Caps Lock
      * therefore cannot break a binding, and AltGr cannot distinguish one. */
     return ibus_hotkey_profile_lookup_hotkey(s->keys, keyval, state) != 0;
+}
+bool hunmin_ibus_settings_is_hanja_key(const hunmin_ibus_settings *s, guint keyval,
+                                       guint state) {
+    if (!s || !s->hanja_keys || keyval == 0) return false;
+    return ibus_hotkey_profile_lookup_hotkey(s->hanja_keys, keyval, state) != 0;
 }
 bool hunmin_ibus_settings_is_language_base_key(const hunmin_ibus_settings *s, guint keyval) {
     if (!s || !s->bare_keys || keyval == 0) return false;

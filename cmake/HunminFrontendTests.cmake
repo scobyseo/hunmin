@@ -3,6 +3,18 @@ if(NOT BUILD_TESTING OR NOT Python3_FOUND)
   return()
 endif()
 hunmin_add_test(NAME frontend-invariants COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/check-frontend-invariants.py LABELS tier-D1)
+# #498/FE26 shared frontend configuration model/dependency evaluator tests.
+add_executable(frontend-config-model-test
+    libhunmin/tests/frontend-config-model-test.cpp
+    frontends/common/config/hunmin_config.c
+    frontends/common/candidate/candidate_select_keys.c)
+target_include_directories(frontend-config-model-test PRIVATE
+    frontends/common/config
+    frontends/common/candidate)
+target_link_libraries(frontend-config-model-test PRIVATE hunmin GTest::gtest_main)
+target_link_options(frontend-config-model-test PRIVATE ${HUNMIN_TEST_LINK_OPTS})
+hunmin_add_test(NAME frontend-config-model COMMAND frontend-config-model-test LABELS tier-A)
+set_tests_properties(frontend-config-model PROPERTIES COST 1.0)
 # The shared pure decision now lives and is tested in libhunmin (tier A);
 # each frontend lane pins only its own signal translation.
 # The D3 runner's ibus-host text paths, pinned without a daemon (issue #325).

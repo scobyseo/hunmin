@@ -38,6 +38,7 @@
  * engine (hunmin_ic_set_option).
  */
 
+#include <stdint.h>
 #include <windows.h>
 
 #ifdef __cplusplus
@@ -70,6 +71,15 @@ extern "C" {
 /* #308 candidate selection-key list (canonical eight-slot string, default
  * F1,F2,,,,,,). Test/measurement env override plus registry value. */
 #define HUNMIN_TSF_ENV_CANDIDATE_SELECT_KEYS "HUNMIN_TSF_CANDIDATE_SELECT_KEYS"
+/* #498/FE26 TSF12 candidate/suggestion row overrides (env > registry > default). */
+#define HUNMIN_TSF_ENV_CANDIDATE_DISPLAY_MAX "HUNMIN_TSF_CANDIDATE_DISPLAY_MAX"
+#define HUNMIN_TSF_ENV_CANDIDATE_LIST_MAX "HUNMIN_TSF_CANDIDATE_LIST_MAX"
+#define HUNMIN_TSF_ENV_CANDIDATE_HIDE_EXACT "HUNMIN_TSF_CANDIDATE_HIDE_EXACT"
+#define HUNMIN_TSF_ENV_CANDIDATE_MIN_MARGIN "HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI"
+#define HUNMIN_TSF_ENV_CANDIDATE_GUARD_DIST0 "HUNMIN_TSF_CANDIDATE_GUARD_DIST0"
+#define HUNMIN_TSF_ENV_CANDIDATE_GUARD_SUPPRESS "HUNMIN_TSF_CANDIDATE_GUARD_SUPPRESS_VALID"
+#define HUNMIN_TSF_ENV_CANDIDATE_EDIT_RADIUS "HUNMIN_TSF_CANDIDATE_EDIT_RADIUS"
+#define HUNMIN_TSF_ENV_SUGGESTION_RECORD "HUNMIN_TSF_SUGGESTION_RECORD"
 /* Person-owned user dictionary override for tests/portable installs (#482). */
 #define HUNMIN_TSF_ENV_USER_DICT "HUNMIN_USER_DICT"
 #define HUNMIN_TSF_REGVAL_HANGUL "HangulLayout"
@@ -80,6 +90,20 @@ extern "C" {
 #define HUNMIN_TSF_REGVAL_AUTOSWITCH "Autoswitch"
 #define HUNMIN_TSF_REGVAL_SPECIAL_MODS "SpecialMods"
 #define HUNMIN_TSF_REGVAL_CANDIDATE_SELECT_KEYS "CandidateSelectKeys"
+#define HUNMIN_TSF_REGVAL_CANDIDATE_SHOWN_MAX "CandidateShownMax"
+#define HUNMIN_TSF_REGVAL_CANDIDATE_LIST_MAX "CandidateListMax"
+#define HUNMIN_TSF_REGVAL_CANDIDATE_SHOW_EXACT "CandidateShowExact"
+#define HUNMIN_TSF_REGVAL_CANDIDATE_MIN_MARGIN "CandidateMinMarginMilli"
+#define HUNMIN_TSF_REGVAL_CANDIDATE_GUARD_DIST0 "CandidateGuardDist0"
+#define HUNMIN_TSF_REGVAL_CANDIDATE_GUARD_SUPPRESS "CandidateGuardSuppressValid"
+#define HUNMIN_TSF_REGVAL_CANDIDATE_EDIT_RADIUS "CandidateEditRadius"
+#define HUNMIN_TSF_REGVAL_SUGGESTION_RECORD "SuggestionRecord"
+#define HUNMIN_TSF_REGVAL_SUGGESTION_RESET "SuggestionReset"
+#define HUNMIN_TSF_REGVAL_CONFIG_REVISION "ConfigRevision"
+/* Registry state-channel constants shared as plain values (issue #71 kept: the
+ * settings exe does not link the engine). */
+#define HUNMIN_TSF_HOSTSTATE_SUBKEY "HostState"
+#define HUNMIN_TSF_HOSTSTATE_SCHEMA_VERSION 1
 
 /* Slots are fixed-size: layout ids are short ASCII strings and the engine
  * compares them by exact bytes; 64 covers every id in libhunmin/data. */
@@ -124,6 +148,23 @@ typedef struct HunminTsfConfig {
      * "autoswitch", …) once per rebuild, and the engine's own refusal (data
      * absent, issue #169) wins over this value. */
     int autoswitch;
+
+    /* #498/FE26 stored candidate display/guard rows (TSF12 order). */
+    int candidateShownMax;
+    int candidateListMax;         /* 0 = absent -> shared legacy fallback */
+    int candidateShowExact;
+    int candidateMinMarginMilli;
+    int candidateGuardDist0;
+    int candidateGuardSuppressValid;
+    int candidateEditRadius;
+    int suggestionRecord;
+    unsigned suggestionResetNonce;
+    /* 1 when loaded by hunmin_tsf_config_load; lets a zero-initialised
+     * legacy save() (existing tests) stay an old-slot-only write. */
+    int extended;
+    unsigned configRevision;
+    uint32_t envOverrideMask;
+    int envRecordOverride;        /* -1 none, 0 forced off, 1 forced on */
 } HunminTsfConfig;
 
 /* Fill *out from env, then registry, then defaults. root may be NULL (the
@@ -133,6 +174,19 @@ typedef struct HunminTsfConfig {
  * Returns the number of slots satisfied from the registry (0 in the common
  * default case) — diagnostics, not an error signal. */
 int hunmin_tsf_config_load(HKEY root, HunminTsfConfig *out);
+
+/* #498/FE26 serialized single-field owner write (TIP chord transition and
+ * owner-normalisation): per-user mutex Local\HunminTsfConfigWrite, merge only
+ * this field (never clobbers concurrent settings edits), ConfigRevision bumped
+ * last, rollback on partial failure. Returns TRUE on success. */
+BOOL hunmin_tsf_config_save_owner_string(HKEY root, const char *regValName, const char *value);
+/* #498/FE26 settings writer: under the same per-user mutex, write only the
+ * fields that differ between the loaded base and the edited wanted snapshot
+ * (merge, never clobber unrelated/TIP-changed fields), ConfigRevision last,
+ * rollback on partial failure. */
+BOOL hunmin_tsf_config_save_merge(HKEY root, const HunminTsfConfig *base,
+                                  const HunminTsfConfig *wanted);
+unsigned hunmin_tsf_config_revision(HKEY root);
 
 /* Write both slots as REG_SZ under <root>\Software\Hunmin\TSF, creating the
  * key. Returns TRUE on success, FALSE when any step failed; the caller (the

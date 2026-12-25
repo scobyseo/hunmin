@@ -25,6 +25,8 @@ extern "C" {
 
 #include "candidates.h"
 #include "../../common/candidate/candidate_select_keys.h"
+#include "../../common/config/hunmin_config.h"
+#include "configchannel.h"
 #include "delivery.h"
 #include "displayattr.h" /* the provider forwards + DisplayAttr construction */
 #include "langbar.h" /* the tear-off language-bar item (S6) */
@@ -385,18 +387,21 @@ void CTextService::RebuildLayer() {
             {
                 HunminKeyCombo overrides[8];
                 const int nOverrides = hunmin_tsf_keybindings_parse(specialMods_, overrides, 8);
-                for (int i = 0; i < nOverrides; ++i)
+                for (int i = 0; i < nOverrides; ++i) {
+                    if (strcmp(commitUnit_, "syllable") == 0 &&
+                        overrides[i].vk == HUNMIN_SPECIAL_AUTOSWITCH)
+                        continue;
                     hunmin_buffered_preedit_special_bind(preedit_, (hunmin_special_function)overrides[i].vk, overrides[i].mods);
+                }
             }
             /* ReqMode8's judgement needs the English list (ReqMode8, ruled
              * 2026-11-01). Loaded per layer, from the same data dirs the
              * layouts came from; absent data is a normal state (B3) and the
              * judgement then abstains instead of calling every word not-English. */
             hunmin_buffered_preedit_load_english_shipped(preedit_);
-            /* FE24 provisional display/select policy (docs/DESIGN-TSF-CANDIDATE.md
-             * §4, aligned with the shared display options in DESIGN-CANDIDATE-MODEL
-             * §11.2): engine options with env-first measurement overrides. Invalid
-             * env values are logged and fall back to the provisional constants. */
+            /* FE24/FE26 (#498): the stored/TSF12-resolved candidate option set
+             * from config.cpp, applied without hard-coded overwrites. Legacy
+             * selection env variables remain internal/test compatibility. */
             {
                 auto read_env_int = [](const char *name, long lo, long hi, long def, const char *what) -> long {
                     char buf[64] = {0};
@@ -412,28 +417,22 @@ void CTextService::RebuildLayer() {
                     }
                     return v;
                 };
-                /* 2 is the #308 trial provisional default, not a ruling; #482
-                 * aligns the margin trial default with the other frontends. */
-                const long displayMax = read_env_int("HUNMIN_TSF_CANDIDATE_DISPLAY_MAX", 1, 8, 2, "display_max");
-                const long minMargin = read_env_int("HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI", 0, 2000000000L, 0, "min_margin_milli");
                 const long selectKey = read_env_int("HUNMIN_TSF_CANDIDATE_SELECT_KEY", 0, 0x7f, 0, "select_key");
                 const long selectShift = read_env_int("HUNMIN_TSF_CANDIDATE_SELECT_SHIFT", 0, 1, 0, "select_shift");
-                const long guardSuppress = read_env_int("HUNMIN_TSF_CANDIDATE_GUARD_SUPPRESS_VALID", 0, 1, 0, "guard_suppress_valid");
-                const long hideExact = read_env_int("HUNMIN_TSF_CANDIDATE_HIDE_EXACT", 0, 1, 1, "hide_exact");
-                long maxN = displayMax > 5 ? displayMax : 5;
-                if (maxN > 8)
-                    maxN = 8;
+                const int shown = hunmin_config_clamp_shown_max(candidateShownMax_);
+                const int listMax = hunmin_config_candidate_list_max_effective(
+                    candidateListMax_ > 0, candidateListMax_, shown);
                 struct Opt { const char *name; int value; } opts[] = {
                     {"candidate_surface", 0},
-                    {"candidate_max", (int)maxN},
-                    {"candidate_edit_radius", 1},
-                    {"candidate_guard_dist0", 1},
-                    {"candidate_guard_suppress_valid", (int)guardSuppress},
-                    {"candidate_min_margin_milli", (int)minMargin},
+                    {"candidate_max", listMax},
+                    {"candidate_edit_radius", candidateEditRadius_ ? 1 : 0},
+                    {"candidate_guard_dist0", candidateGuardDist0_ ? 1 : 0},
+                    {"candidate_guard_suppress_valid", candidateGuardSuppressValid_ ? 1 : 0},
+                    {"candidate_min_margin_milli", candidateMinMarginMilli_ < 0 ? 0 : candidateMinMarginMilli_},
                     {"candidate_select_key", (int)selectKey},
                     {"candidate_select_shift", (int)selectShift},
-                    {"candidate_shown_max", (int)displayMax},
-                    {"candidate_show_exact", hideExact ? 0 : 1},
+                    {"candidate_shown_max", shown},
+                    {"candidate_show_exact", candidateShowExact_ ? 1 : 0},
                 };
                 for (const Opt &o : opts) {
                     if (!hunmin_buffered_preedit_set_option(preedit_, o.name, o.value))
@@ -471,6 +470,29 @@ void CTextService::ApplyConfigStore() {
     hunmin_logger.log("ApplyConfigStore pid=%lu\n", (unsigned long)GetCurrentProcessId());
     HunminTsfConfig cfg;
     hunmin_tsf_config_load(HKEY_CURRENT_USER, &cfg);
+    /* #498/FE26: syllable commit masks autoswitch effective to 0. The stored
+     * value is normalised to the read-back (owner write under the serialized
+     * mutex) unless an environment override masks the field. */
+    if (strcmp(cfg.commitUnit, "syllable") == 0 && cfg.autoswitch != 0) {
+        cfg.autoswitch = 0;
+        if (!(cfg.envOverrideMask & (1u << HUNMIN_CFG_OPT_AUTOSWITCH))) {
+            if (hunmin_tsf_config_save_owner_string(HKEY_CURRENT_USER,
+                                                    HUNMIN_TSF_REGVAL_AUTOSWITCH, "0"))
+                cfg.configRevision = hunmin_tsf_config_revision(HKEY_CURRENT_USER);
+        }
+    }
+    /* Stored specialMods preferences are preserved in the snapshot/HostState
+     * under syllable commit; the evaluator reports the AUTOSWITCH modifier
+     * unavailable with its reason and RebuildLayer does not seed that override. */
+    config_ = cfg;
+    candidateShownMax_ = cfg.candidateShownMax;
+    candidateListMax_ = cfg.candidateListMax;
+    candidateShowExact_ = cfg.candidateShowExact;
+    candidateMinMarginMilli_ = cfg.candidateMinMarginMilli;
+    candidateGuardDist0_ = cfg.candidateGuardDist0;
+    candidateGuardSuppressValid_ = cfg.candidateGuardSuppressValid;
+    candidateEditRadius_ = cfg.candidateEditRadius;
+    suggestionRecord_ = cfg.suggestionRecord;
     /* The commit unit the layer is built with (issue #128), from the same
      * env -> registry -> default chain every other setting uses. */
     snprintf(commitUnit_, sizeof commitUnit_, "%s", cfg.commitUnit);
@@ -479,6 +501,14 @@ void CTextService::ApplyConfigStore() {
              cfg.candidateSelectKeys[0] ? cfg.candidateSelectKeys
                                         : HUNMIN_TSF_CANDIDATE_SELECT_KEYS_DEFAULT);
     autoswitch_ = cfg.autoswitch;
+#ifdef HUNMIN_SUGGESTION_RECORD
+    /* #498/FE26: stored suggestion opt-in and reset action on both surfaces. */
+    (void)hunmin_suggestion_frontend_set_opt_in(cfg.suggestionRecord);
+    if (cfg.suggestionResetNonce != lastSuggestionResetNonce_) {
+        (void)hunmin_suggestion_frontend_reset();
+        lastSuggestionResetNonce_ = cfg.suggestionResetNonce;
+    }
+#endif
     hunmin_tsf_resolve_layout_slot(ctx_, cfg.hangulLayout, kHangulDefaultId, true, &hangulId_);
     hunmin_tsf_resolve_layout_slot(ctx_, cfg.latinLayout, kLatinDefaultId, false, &latinId_);
 #ifdef HUNMIN_TRACE
@@ -502,7 +532,19 @@ void CTextService::ApplyConfigStore() {
     cand_->FinishConversion(lastCtx_);
     cand_->Close();
     RebuildLayer();
+    PublishHostState();
     hunmin_logger.log("  applied hangul=%s latin=%s layer=%p\n", hangulId_.c_str(), latinId_.c_str(), (void *)preedit_);
+}
+
+void CTextService::PublishHostState() {
+    const int delivery = legacyMode_ ? 1 : 0;
+    const int asStatus = ctx_ ? hunmin_ctx_autoswitch_data_status(ctx_)
+                              : HUNMIN_AUTOSWITCH_DATA_ERROR;
+    const int candStatus = ctx_ ? hunmin_ctx_candidate_data_status(ctx_, "physical",
+                                                                   hangulId_.c_str())
+                                : HUNMIN_CANDIDATE_DATA_ERROR;
+    hunmin_tsf_hoststate_publish(HKEY_CURRENT_USER, ctx_, &config_, delivery, asStatus,
+                                 candStatus);
 }
 
 void CTextService::UpdateLangBarItem(ITfThreadMgr *ptm) {
@@ -750,6 +792,7 @@ STDMETHODIMP CTextService::Activate(ITfThreadMgr *ptm, TfClientId tid) {
      * exists. Activate() starts hangulMode_=true. */
     ApplyConfigStore();
     DetectLegacyMode();
+    PublishHostState();
     /* THE language-bar item (issue #103, the ruled langbar surface): the
      * mode indicator (icon 한/A, text) AND the right-click config menu ride our
      * own ITfLangBarItemButton. The install itself is UpdateLangBarItem's
@@ -823,6 +866,7 @@ STDMETHODIMP CTextService::Deactivate() {
         lastCtx_->Release();
         lastCtx_ = nullptr;
     }
+    hunmin_tsf_hoststate_clear(HKEY_CURRENT_USER);
     ReleaseThreadMgr();
     clientId_ = TF_CLIENTID_NULL;
     return S_OK;

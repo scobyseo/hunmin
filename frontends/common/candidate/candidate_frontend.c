@@ -8,6 +8,7 @@
 #include "candidate_frontend.h"
 #include "candidate_confidence.h"
 #include "candidate_select_keys.h"
+#include "../config/hunmin_config.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -51,6 +52,7 @@ struct hunmin_candidate_frontend {
     int enabled;
     int max_rows;
     int min_margin_milli;
+    hunmin_candidate_options options;
     char select_keys[HUNMIN_CANDIDATE_SELECT_KEYS_CAP];
     int suspended;
     int pending_language; /* choose-origin local judgement, -1 when none */
@@ -531,25 +533,48 @@ static void notify_cursor(hunmin_candidate_frontend *cf) {
     else notify_window(cf, 1);
 }
 
+void hunmin_candidate_options_defaults(hunmin_candidate_options *out) {
+    if (!out) return;
+    memset(out, 0, sizeof *out);
+    out->enabled = -1;
+    out->shown_max = -1;
+    out->has_list_max = 0;
+    out->list_max = 0;
+    out->show_exact = -1;
+    out->min_margin_milli = -1;
+    out->guard_dist0 = -1;
+    out->guard_suppress_valid = -1;
+    out->edit_radius = -1;
+    out->surface = -1;
+    out->suggestion_record = 0;
+    out->select_keys = NULL;
+}
+
 static void apply_options(hunmin_candidate_frontend *cf) {
     hunmin_buffered_preedit *l = cf->layer;
     if (!l) return;
-    int shown = cf->max_rows;
-    if (shown < 1) shown = 1;
-    if (shown > CANDIDATE_FE24_MAX) shown = CANDIDATE_FE24_MAX;
-    int list_max = shown > 5 ? shown : 5;
-    if (list_max > CANDIDATE_FE24_MAX) list_max = CANDIDATE_FE24_MAX;
-    hunmin_buffered_preedit_set_option(l, "candidate_surface", 0);
-    /* #482 trial alignment: the frontend row is the SHOWN cap; the engine
-     * list cap keeps enough entries for the shown mapping. */
+    const hunmin_candidate_options *o = &cf->options;
+    const int shown = hunmin_config_clamp_shown_max(
+        o->shown_max < 0 ? 2 : o->shown_max);
+    const int list_max = hunmin_config_candidate_list_max_effective(
+        o->has_list_max, o->list_max, shown);
+    const int surface = o->surface >= 0 ? o->surface : 0;
+    hunmin_buffered_preedit_set_option(l, "candidate_surface", surface);
     hunmin_buffered_preedit_set_option(l, "candidate_shown_max", shown);
-    hunmin_buffered_preedit_set_option(l, "candidate_show_exact", 0);
+    hunmin_buffered_preedit_set_option(l, "candidate_show_exact",
+                                       o->show_exact < 0 ? 0 : (o->show_exact ? 1 : 0));
     hunmin_buffered_preedit_set_option(l, "candidate_max", list_max);
-    hunmin_buffered_preedit_set_option(l, "candidate_min_margin_milli",
-                                       cf->min_margin_milli);
-    hunmin_buffered_preedit_set_option(l, "candidate_guard_dist0", 1);
-    hunmin_buffered_preedit_set_option(l, "candidate_guard_suppress_valid", 0);
-    hunmin_buffered_preedit_set_option(l, "candidate_edit_radius", 1);
+    hunmin_buffered_preedit_set_option(
+        l, "candidate_min_margin_milli",
+        o->min_margin_milli < 0 ? 0 : o->min_margin_milli);
+    hunmin_buffered_preedit_set_option(
+        l, "candidate_guard_dist0", o->guard_dist0 < 0 ? 1 : (o->guard_dist0 ? 1 : 0));
+    hunmin_buffered_preedit_set_option(
+        l, "candidate_guard_suppress_valid",
+        o->guard_suppress_valid < 0 ? 0 : (o->guard_suppress_valid ? 1 : 0));
+    hunmin_buffered_preedit_set_option(
+        l, "candidate_edit_radius", o->edit_radius < 0 ? 1 : (o->edit_radius ? 1 : 0));
+    /* Keep the legacy cursor options inert; #308 owns selection keys. */
     hunmin_buffered_preedit_set_option(l, "candidate_select_key", 0);
     hunmin_buffered_preedit_set_option(l, "candidate_select_shift", 0);
     (void)hunmin_candidate_select_keys_apply(
@@ -586,6 +611,7 @@ hunmin_candidate_frontend *hunmin_candidate_frontend_new(const char *frontend_id
     /* #308 trial provisional default (not a ruling): show two candidates. */
     cf->max_rows = 2;
     cf->min_margin_milli = 0;
+    hunmin_candidate_options_defaults(&cf->options);
     snprintf(cf->select_keys, sizeof cf->select_keys, "%s",
              HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT);
     cf->pending_language = -1;
@@ -687,6 +713,12 @@ void hunmin_candidate_frontend_configure(hunmin_candidate_frontend *cf, int enab
     cf->enabled = enabled ? 1 : 0;
     cf->max_rows = max;
     cf->min_margin_milli = min_margin_milli;
+    cf->options.enabled = cf->enabled;
+    cf->options.shown_max = max;
+    cf->options.has_list_max = 0;
+    cf->options.list_max = 0;
+    cf->options.min_margin_milli = min_margin_milli;
+    cf->options.suggestion_record = suggestion_record ? 1 : 0;
     int options_changed = old_max != max || old_margin != min_margin_milli;
     if (!cf->enabled || (old_enabled && options_changed)) {
         if (cf->view.owner == HUNMIN_CANDIDATE_OWNER_FE24) {
@@ -706,6 +738,93 @@ void hunmin_candidate_frontend_configure(hunmin_candidate_frontend *cf, int enab
 
 int hunmin_candidate_frontend_enabled(const hunmin_candidate_frontend *cf) {
     return cf ? cf->enabled : 0;
+}
+
+int hunmin_candidate_frontend_configure_options(hunmin_candidate_frontend *cf,
+                                                const hunmin_candidate_options *opts) {
+    if (!cf || !opts) return 0;
+    hunmin_candidate_options merged;
+    hunmin_candidate_options_defaults(&merged);
+    /* Preserve unspecified fields from the current configured options. */
+    merged = cf->options;
+    if (opts->enabled >= 0) merged.enabled = opts->enabled ? 1 : 0;
+    if (opts->shown_max >= 0) merged.shown_max = opts->shown_max;
+    merged.has_list_max = opts->has_list_max ? 1 : 0;
+    merged.list_max = opts->has_list_max ? opts->list_max : 0;
+    if (opts->show_exact >= 0) merged.show_exact = opts->show_exact ? 1 : 0;
+    if (opts->min_margin_milli >= 0) merged.min_margin_milli = opts->min_margin_milli;
+    if (opts->guard_dist0 >= 0) merged.guard_dist0 = opts->guard_dist0 ? 1 : 0;
+    if (opts->guard_suppress_valid >= 0)
+        merged.guard_suppress_valid = opts->guard_suppress_valid ? 1 : 0;
+    if (opts->edit_radius >= 0) merged.edit_radius = opts->edit_radius ? 1 : 0;
+    if (opts->surface >= 0) merged.surface = opts->surface;
+    merged.suggestion_record = opts->suggestion_record ? 1 : 0;
+    if (opts->select_keys != NULL) merged.select_keys = NULL;
+
+    const int old_enabled = cf->enabled;
+    const int old_shown = cf->max_rows;
+    const int old_margin = cf->min_margin_milli;
+    const int old_exact = cf->options.show_exact;
+    const int old_list = cf->options.has_list_max ? cf->options.list_max : 0;
+    const int old_has_list = cf->options.has_list_max;
+    const int old_dist0 = cf->options.guard_dist0;
+    const int old_suppress = cf->options.guard_suppress_valid;
+    const int old_radius = cf->options.edit_radius;
+    const int new_enabled = merged.enabled < 0 ? 1 : (merged.enabled ? 1 : 0);
+    const int new_shown = hunmin_config_clamp_shown_max(
+        merged.shown_max < 0 ? 2 : merged.shown_max);
+    const int new_margin = merged.min_margin_milli < 0 ? 0 : merged.min_margin_milli;
+
+    cf->enabled = new_enabled;
+    cf->max_rows = new_shown;
+    cf->min_margin_milli = new_margin;
+    cf->options = merged;
+    cf->options.enabled = new_enabled;
+    cf->options.shown_max = new_shown;
+    cf->options.min_margin_milli = new_margin;
+
+    int valid = 1;
+    if (opts->select_keys != NULL) {
+        valid = hunmin_candidate_frontend_set_select_keys(cf, opts->select_keys);
+        /* set_select_keys re-applied apply_options; keep the stored text. */
+    }
+    const int changed = old_enabled != new_enabled || old_shown != new_shown ||
+                        old_margin != new_margin || old_exact != cf->options.show_exact ||
+                        old_has_list != cf->options.has_list_max ||
+                        old_list != (cf->options.has_list_max ? cf->options.list_max : 0) ||
+                        old_dist0 != cf->options.guard_dist0 ||
+                        old_suppress != cf->options.guard_suppress_valid ||
+                        old_radius != cf->options.edit_radius;
+    if (!cf->enabled || (old_enabled && changed)) {
+        if (cf->view.owner == HUNMIN_CANDIDATE_OWNER_FE24) {
+            const char *observed = cf->layer
+                ? hunmin_buffered_preedit_candidate_typed_word(cf->layer) : NULL;
+            record_round_boundary(cf, observed);
+            view_clear_notify(cf);
+        }
+        if (!cf->enabled) {
+            round_clear(cf);
+            cf->pending_language = -1;
+        }
+    }
+    if (cf->layer) apply_options(cf);
+    return valid;
+}
+
+int hunmin_candidate_frontend_apply_options(hunmin_candidate_frontend *cf,
+                                            const hunmin_candidate_options *opts,
+                                            const char *latin_layout) {
+    if (!cf) return 0;
+    int valid = hunmin_candidate_frontend_configure_options(cf, opts);
+    if (latin_layout)
+        hunmin_candidate_frontend_set_latin_layout(cf, latin_layout);
+    if (cf->layer) (void)hunmin_candidate_frontend_prepare(cf);
+    return valid;
+}
+
+const hunmin_candidate_options *hunmin_candidate_frontend_options(
+    const hunmin_candidate_frontend *cf) {
+    return cf ? &cf->options : NULL;
 }
 
 void hunmin_candidate_frontend_apply_config(hunmin_candidate_frontend *cf,
@@ -811,6 +930,47 @@ int hunmin_candidate_warm_probe(hunmin_ctx *ctx, const char *layout, const char 
     hunmin_buffered_preedit_set_option(l, "candidate_guard_dist0", 1);
     hunmin_buffered_preedit_set_option(l, "candidate_guard_suppress_valid", 0);
     hunmin_buffered_preedit_set_option(l, "candidate_edit_radius", 1);
+    int ok = hunmin_buffered_preedit_candidate_prepare(l);
+    hunmin_buffered_preedit_free(l);
+    return ok;
+}
+
+int hunmin_candidate_warm_probe_options(hunmin_ctx *ctx, const char *layout,
+                                        const char *latin,
+                                        const hunmin_candidate_options *opts) {
+    if (!ctx || !layout || !*layout) return 0;
+    hunmin_candidate_options defaults;
+    if (!opts) {
+        hunmin_candidate_options_defaults(&defaults);
+        opts = &defaults;
+    }
+    const int shown = hunmin_config_clamp_shown_max(
+        opts->shown_max < 0 ? 2 : opts->shown_max);
+    const int list_max = hunmin_config_candidate_list_max_effective(
+        opts->has_list_max, opts->list_max, shown);
+    hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(
+        ctx, layout, (latin && *latin) ? latin : NULL, HUNMIN_COMMIT_AT_BOUNDARY);
+    if (!l) return 0;
+    hunmin_buffered_preedit_set_option(l, "candidate_surface",
+                                       opts->surface >= 0 ? opts->surface : 0);
+    hunmin_buffered_preedit_set_option(l, "candidate_shown_max", shown);
+    hunmin_buffered_preedit_set_option(
+        l, "candidate_show_exact", opts->show_exact < 0 ? 0 : (opts->show_exact ? 1 : 0));
+    hunmin_buffered_preedit_set_option(l, "candidate_max", list_max);
+    hunmin_buffered_preedit_set_option(
+        l, "candidate_min_margin_milli",
+        opts->min_margin_milli < 0 ? 0 : opts->min_margin_milli);
+    hunmin_buffered_preedit_set_option(
+        l, "candidate_guard_dist0", opts->guard_dist0 < 0 ? 1 : (opts->guard_dist0 ? 1 : 0));
+    hunmin_buffered_preedit_set_option(
+        l, "candidate_guard_suppress_valid",
+        opts->guard_suppress_valid < 0 ? 0 : (opts->guard_suppress_valid ? 1 : 0));
+    hunmin_buffered_preedit_set_option(
+        l, "candidate_edit_radius", opts->edit_radius < 0 ? 1 : (opts->edit_radius ? 1 : 0));
+    (void)hunmin_candidate_select_keys_apply(
+        l, (opts->select_keys && *opts->select_keys)
+               ? opts->select_keys
+               : HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT);
     int ok = hunmin_buffered_preedit_candidate_prepare(l);
     hunmin_buffered_preedit_free(l);
     return ok;

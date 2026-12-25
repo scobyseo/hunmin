@@ -19,16 +19,26 @@ namespace fcitx {
  * instead of a text field. The list is populated from the core at runtime. */
 struct LayoutAnnotation : public EnumAnnotation {
     void setLayouts(std::vector<std::pair<std::string, std::string>> layouts) { layouts_ = std::move(layouts); }
+    void setReason(std::string reason) { reason_ = std::move(reason); }
+    void setHelp(std::string help) { help_ = std::move(help); }
     void dumpDescription(RawConfig &config) const {
         EnumAnnotation::dumpDescription(config);
         for (size_t i = 0; i < layouts_.size(); i++) {
             config.setValueByPath("Enum/" + std::to_string(i), layouts_[i].first);
             config.setValueByPath("EnumI18n/" + std::to_string(i), layouts_[i].second);
         }
+        if (!reason_.empty()) {
+            config.setValueByPath("Description", reason_);
+            config.setValueByPath("ToolTip", help_.empty() ? reason_ : help_);
+        } else if (!help_.empty()) {
+            config.setValueByPath("ToolTip", help_);
+        }
     }
 
 private:
     std::vector<std::pair<std::string, std::string>> layouts_;
+    std::string reason_;
+    std::string help_;
 };
 
 /* Preedit/commit unit picker (issue #128): one of the two policies the shared
@@ -42,13 +52,25 @@ private:
  * The TEXT is identical either way (docs/DESIGN-FRONTEND.md Part A §1), which is
  * what makes this a safe preference rather than a behaviour fork. */
 struct CommitBehaviorAnnotation : public EnumAnnotation {
+    void setReason(std::string reason) { reason_ = std::move(reason); }
+    void setHelp(std::string help) { help_ = std::move(help); }
     void dumpDescription(RawConfig &config) const {
         EnumAnnotation::dumpDescription(config);
         config.setValueByPath("Enum/0", "word");
         config.setValueByPath("EnumI18n/0", _("단어 단위"));
         config.setValueByPath("Enum/1", "syllable");
         config.setValueByPath("EnumI18n/1", _("음절 단위"));
+        if (!reason_.empty()) {
+            config.setValueByPath("Description", reason_);
+            config.setValueByPath("ToolTip", help_.empty() ? reason_ : help_);
+        } else if (!help_.empty()) {
+            config.setValueByPath("ToolTip", help_);
+        }
     }
+
+private:
+    std::string reason_;
+    std::string help_;
 };
 
 /* The automatic-switch row: `docs/SPEC-MODES.md` §ReqMode13's surface B, issue
@@ -82,6 +104,9 @@ struct AutoswitchAnnotation {
     /* #482 combined status (hunmin_ctx_autoswitch_data_status): the row names
      * the specific missing/broken component instead of one generic message. */
     void setStatus(int status) { status_ = status; }
+    /* #498/FE26: under syllable commit the engine masks autoswitch to 0 with
+     * the policy reason; the row reports that disabled/effective state. */
+    void setCommitSyllable(bool syllable) { syllable_ = syllable; }
 
     bool skipDescription() const { return false; }
     bool skipSave() const { return false; }
@@ -117,6 +142,11 @@ struct AutoswitchAnnotation {
             config.setValueByPath("ToolTip", tip);
             return;
         }
+        if (syllable_) {
+            config.setValueByPath("Description", name + _(" (사용할 수 없음: 음절 커밋 단위에서는 자동 전환이 꺼집니다)"));
+            config.setValueByPath("ToolTip", _("음절 단위에서는 자동 한/영 전환이 적용되지 않습니다. 단어 단위로 바꾸면 사용할 수 있습니다."));
+            return;
+        }
         const std::string chord = chordText(mods_);
         config.setValueByPath("Description", chord.empty() ? name : name + " (" + chord + " + " + baseName_ + ")");
         config.setValueByPath("ToolTip", _("한/영 키를 누르면 지금 언어가 바뀝니다. 이 기능은 그 위에서, 같은 키 조합으로도 켜고 끌 수 있습니다."));
@@ -148,7 +178,52 @@ private:
 
     unsigned mods_ = HUNMIN_MOD_CTRL;
     int status_ = HUNMIN_AUTOSWITCH_DATA_READY;
+    bool syllable_ = false;
     std::string baseName_ = "한/영";
+};
+
+/* #498/FE26: fcitx-configtool has no disabled widget state (OptionBase carries
+ * no enable flag), so an unavailable row stays visible with the reason in its
+ * description/tooltip and the adapter rejects/clamps the write to read-back. */
+struct GuardAnnotation {
+    void setReason(std::string reason) { reason_ = std::move(reason); }
+    void setHelp(std::string help) { help_ = std::move(help); }
+    bool skipDescription() const { return false; }
+    bool skipSave() const { return false; }
+    void dumpDescription(RawConfig &config) const {
+        if (!reason_.empty()) {
+            config.setValueByPath("Description", reason_);
+            config.setValueByPath("ToolTip", help_.empty() ? reason_ : help_);
+        } else if (!help_.empty()) {
+            config.setValueByPath("ToolTip", help_);
+        }
+    }
+
+private:
+    std::string reason_;
+    std::string help_;
+};
+
+struct SuggestionOptionAnnotation {
+    void setReason(std::string reason) { reason_ = std::move(reason); }
+    bool skipDescription() const { return false; }
+    bool skipSave() const { return false; }
+    void dumpDescription(RawConfig &config) const {
+#ifndef HUNMIN_SUGGESTION_RECORD
+        config.setValueByPath("Description",
+                              _("제안 기록 (사용할 수 없음: 기본 빌드에 기록 기능이 없습니다)"));
+        config.setValueByPath("ToolTip",
+                              _("기록 기능을 켠 빌드에서만 기록 옵션을 사용할 수 있습니다."));
+#else
+        if (!reason_.empty()) {
+            config.setValueByPath("Description", reason_);
+            config.setValueByPath("ToolTip", reason_);
+        }
+#endif
+    }
+
+private:
+    std::string reason_;
 };
 
 /* The stored special-function modifier override (#375, SPEC-MODES §MODES-key-assignment amended
@@ -157,6 +232,9 @@ private:
  * named modifier replaces it on every fresh layer through the engine's table
  * (special_bind), so the dialog and the key hook read the same value. */
 struct SpecialModAnnotation : public EnumAnnotation {
+    void setUnavailableReason(std::string reason) { reason_ = std::move(reason); }
+    void setReason(std::string reason) { setUnavailableReason(std::move(reason)); }
+    void setHelp(std::string help) { help_ = std::move(help); }
     void dumpDescription(RawConfig &config) const {
         EnumAnnotation::dumpDescription(config);
         config.setValueByPath("Enum/0", "");
@@ -171,7 +249,17 @@ struct SpecialModAnnotation : public EnumAnnotation {
         config.setValueByPath("EnumI18n/4", "Ctrl+Alt");
         config.setValueByPath("Enum/5", "super");
         config.setValueByPath("EnumI18n/5", "Super");
+        if (!reason_.empty()) {
+            config.setValueByPath("Description", reason_);
+            config.setValueByPath("ToolTip", help_.empty() ? reason_ : help_);
+        } else if (!help_.empty()) {
+            config.setValueByPath("ToolTip", help_);
+        }
     }
+
+private:
+    std::string reason_;
+    std::string help_;
 };
 
 FCITX_CONFIGURATION(HunminConfig,
@@ -179,6 +267,9 @@ FCITX_CONFIGURATION(HunminConfig,
                     OptionWithAnnotation<std::string, LayoutAnnotation> hangulLayout{this, "HangulLayout", _("한글 배열"), "sin3-p2"};
                     /* Latin layout picker: layouts with mode="latin" (QWERTY, DVORAK, COLEMAK) */
                     OptionWithAnnotation<std::string, LayoutAnnotation> latinLayout{this, "LatinLayout", _("영어 배열"), "us-qwerty"};
+                    /* #498: configurable Hanja/candidate key (2026-10-31 ruling):
+                     * default Hangul_Hanja; F9 is only a test scaffold. */
+                    OptionWithAnnotation<std::string, GuardAnnotation> HanjaKey{this, "HanjaKey", _("한자 키"), "Hangul_Hanja"};
                     OptionWithAnnotation<std::string, CommitBehaviorAnnotation> commitBehavior{this, "CommitBehavior", _("커밋 단위"), "word"};
                     /* ReqMode13's one on/off state (issue #176). The engine holds
                      * the value and the key; this item is the addon's store and
@@ -190,13 +281,22 @@ FCITX_CONFIGURATION(HunminConfig,
                     OptionWithAnnotation<bool, AutoswitchAnnotation> autoswitch{this, "AutoSwitch", _("자동 한/영 전환"), false};
                     OptionWithAnnotation<std::string, SpecialModAnnotation> autoSwitchMod{this, "AutoSwitchMod", _("자동 전환 수정자"), ""};
                     OptionWithAnnotation<std::string, SpecialModAnnotation> voiceMod{this, "VoiceMod", _("음성 입력 수정자"), ""};
-                    Option<bool> CandidateEnabled{this, "CandidateEnabled", _("후보 제안"), true};
-                    Option<int> CandidateMax{this, "CandidateMax", _("후보 최대 개수"), 2}; Option<int> CandidateMinMarginMilli{this, "CandidateMinMarginMilli", _("후보 최소 마진"), 0};
+                    OptionWithAnnotation<bool, GuardAnnotation> CandidateEnabled{this, "CandidateEnabled", _("후보 제안"), true};
+                    OptionWithAnnotation<int, GuardAnnotation> CandidateMax{this, "CandidateMax", _("후보 최대 개수"), 2};
+                    OptionWithAnnotation<int, GuardAnnotation> CandidateListMax{this, "CandidateListMax", _("후보 목록 상한 (0=자동)"), 0};
+                    OptionWithAnnotation<bool, GuardAnnotation> CandidateShowExact{this, "CandidateShowExact", _("입력한 원문 후보 표시"), false};
+                    OptionWithAnnotation<int, GuardAnnotation> CandidateMinMarginMilli{this, "CandidateMinMarginMilli", _("후보 최소 마진"), 0};
+                    OptionWithAnnotation<bool, GuardAnnotation> CandidateGuardDist0{this, "CandidateGuardDist0", _("거리 0 가드"), true};
+                    OptionWithAnnotation<bool, GuardAnnotation> CandidateGuardSuppressValid{this, "CandidateGuardSuppressValid", _("유효 후보 억제 가드"), false};
+                    OptionWithAnnotation<bool, GuardAnnotation> CandidateEditRadius{this, "CandidateEditRadius", _("편집 반경 1"), true};
                     /* #308: canonical eight-slot candidate selection-key list
                      * (default F1,F2,,,,,,); validated by the shared codec and
                      * applied to the layer's per-rank options. */
-                    Option<std::string> CandidateSelectKeys{this, "CandidateSelectKeys", _("후보 선택 키"), "F1,F2,,,,,,"};
-                    Option<bool> SuggestionRecord{this, "SuggestionRecord", _("제안 기록"), false}; Option<bool> SuggestionReset{this, "SuggestionReset", _("제안 기록 초기화"), false};);
+                    OptionWithAnnotation<std::string, GuardAnnotation> CandidateSelectKeys{this, "CandidateSelectKeys", _("후보 선택 키"), "F1,F2,,,,,,"};
+                    OptionWithAnnotation<bool, SuggestionOptionAnnotation> SuggestionRecord{this, "SuggestionRecord", _("제안 기록"), false};
+                    OptionWithAnnotation<bool, SuggestionOptionAnnotation> SuggestionReset{this, "SuggestionReset", _("제안 기록 초기화"), false};
+                    /* #498/FE26: one-shot reset of all value rows to store defaults. */
+                    Option<bool> ResetDefaults{this, "ResetDefaults", _("기본값으로 되돌리기"), false};);
 
 } // namespace fcitx
 

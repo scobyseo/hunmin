@@ -58,9 +58,29 @@ GtkWidget *hunmin_ibus_ui_voice_mod(hunmin_ibus_ui *ui);
 GtkWidget *hunmin_ibus_ui_keys_list(hunmin_ibus_ui *ui);
 GtkWidget *hunmin_ibus_ui_candidate_enabled(hunmin_ibus_ui *ui);
 GtkWidget *hunmin_ibus_ui_candidate_max(hunmin_ibus_ui *ui);
+GtkWidget *hunmin_ibus_ui_candidate_list_max(hunmin_ibus_ui *ui);
+GtkWidget *hunmin_ibus_ui_candidate_show_exact(hunmin_ibus_ui *ui);
 GtkWidget *hunmin_ibus_ui_candidate_min_margin(hunmin_ibus_ui *ui);
+GtkWidget *hunmin_ibus_ui_candidate_guard_dist0(hunmin_ibus_ui *ui);
+GtkWidget *hunmin_ibus_ui_candidate_guard_suppress_valid(hunmin_ibus_ui *ui);
+GtkWidget *hunmin_ibus_ui_candidate_edit_radius(hunmin_ibus_ui *ui);
 GtkWidget *hunmin_ibus_ui_suggestion_record(hunmin_ibus_ui *ui);
 GtkWidget *hunmin_ibus_ui_suggestion_reset(hunmin_ibus_ui *ui);
+GtkWidget *hunmin_ibus_ui_hanja_keys_list(hunmin_ibus_ui *ui);
+GtkWidget *hunmin_ibus_ui_candidate_select_keys(hunmin_ibus_ui *ui);
+GtkWidget *hunmin_ibus_ui_candidate_select_keys_status(hunmin_ibus_ui *ui);
+GtkWidget *hunmin_ibus_ui_candidate_select_keys_reset(hunmin_ibus_ui *ui);
+GtkWidget *hunmin_ibus_ui_candidate_select_keys_rank(hunmin_ibus_ui *ui);
+GtkWidget *hunmin_ibus_ui_candidate_select_keys_capture(hunmin_ibus_ui *ui);
+GtkWidget *hunmin_ibus_ui_reset_all(hunmin_ibus_ui *ui);
+/* #308/FE26 selection-key capture helper (shared canonical codec): place the
+ * captured key into `rank` 0..7 of the edited list. Returns 1 when the
+ * resulting list is valid and written. */
+int hunmin_ibus_ui_selection_key(hunmin_ibus_ui *ui, int rank, guint keyval, guint gdk_state);
+/* #498: append the captured chord to hanja-keys (validated/reset like
+ * switch-keys). Returns 1 when added, 0 duplicate/refused. */
+int hunmin_ibus_ui_hanja_key(hunmin_ibus_ui *ui, guint keyval, guint gdk_state);
+void hunmin_ibus_ui_remove_hanja_key_at(hunmin_ibus_ui *ui, guint index);
 
 /* The capture path without a dialog: returns the number of entries added (0 for a
  * duplicate, a refused key, or a key with no keyval). `gdk_state` is the GTK

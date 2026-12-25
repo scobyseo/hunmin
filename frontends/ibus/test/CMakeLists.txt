@@ -40,6 +40,7 @@ add_executable(testhunminibustracejudged test_trace_judged.cpp
     ${CMAKE_SOURCE_DIR}/frontends/common/candidate/candidate_view.c
     ${CMAKE_SOURCE_DIR}/frontends/common/candidate/candidate_frontend.c
     ${CMAKE_SOURCE_DIR}/frontends/common/candidate/candidate_select_keys.c
+    ${CMAKE_SOURCE_DIR}/frontends/common/config/hunmin_config.c
     ${CMAKE_SOURCE_DIR}/frontends/common/trace/trace_session.c
     ${CMAKE_SOURCE_DIR}/frontends/common/trace/trace_dialect.c
     ${CMAKE_SOURCE_DIR}/frontends/common/session/hunmin_session.c
@@ -47,6 +48,7 @@ add_executable(testhunminibustracejudged test_trace_judged.cpp
 target_include_directories(testhunminibustracejudged PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../src ${CMAKE_CURRENT_SOURCE_DIR}/../src/trace
     ${CMAKE_SOURCE_DIR}/frontends/common/candidate
+    ${CMAKE_SOURCE_DIR}/frontends/common/config
     ${CMAKE_SOURCE_DIR}/frontends/common/trace
     ${CMAKE_SOURCE_DIR}/frontends/common/session
     ${CMAKE_SOURCE_DIR}/third_party/cJSON)

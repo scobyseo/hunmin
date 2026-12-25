@@ -10,6 +10,8 @@
  * lifecycle and document callbacks.
  */
 #include "tsf.h"
+#include "configchannel.h"
+#include "../../common/config/hunmin_config.h"
 
 #include "delivery.h" /* HUNMIN_TSF_DELIVERY_INTERIM */
 #include "hoststate.h" /* issue #412 host-document state logging */
@@ -774,10 +776,16 @@ void CTextService::SpecialPerform(hunmin_special_function fn) {
         int value = 0;
         if (hunmin_buffered_preedit_get_option(preedit_, "autoswitch", &value)) {
             autoswitch_ = value;
-            HunminTsfConfig cfg;
-            hunmin_tsf_config_load(HKEY_CURRENT_USER, &cfg);
-            cfg.autoswitch = value;
-            hunmin_tsf_config_save(HKEY_CURRENT_USER, &cfg);
+            /* #498/FE26: owner-initiated chord transition writes ONLY the
+             * Autoswitch field under the serialized mutex/merge protocol,
+             * bumps ConfigRevision last, and publishes the new HostState. */
+            if (hunmin_tsf_config_save_owner_string(
+                    HKEY_CURRENT_USER, HUNMIN_TSF_REGVAL_AUTOSWITCH,
+                    value ? "1" : "0")) {
+                config_.autoswitch = value;
+                config_.configRevision = hunmin_tsf_config_revision(HKEY_CURRENT_USER);
+                PublishHostState();
+            }
         }
     }
     hunmin_logger.log(" special perform fn=%s\n", hunmin_special_name(fn));

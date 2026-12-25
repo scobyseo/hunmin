@@ -68,9 +68,16 @@ class SettingsUiTest : public ::testing::Test {
         g_settings_reset(gs_, "auto-switch-mod");
         g_settings_reset(gs_, "voice-mod");
         g_settings_reset(gs_, "switch-keys");
+        g_settings_reset(gs_, "hanja-keys");
         g_settings_reset(gs_, "candidate-enabled");
         g_settings_reset(gs_, "candidate-max");
+        g_settings_reset(gs_, "candidate-list-max");
+        g_settings_reset(gs_, "candidate-show-exact");
         g_settings_reset(gs_, "candidate-min-margin-milli");
+        g_settings_reset(gs_, "candidate-guard-dist0");
+        g_settings_reset(gs_, "candidate-guard-suppress-valid");
+        g_settings_reset(gs_, "candidate-edit-radius");
+        g_settings_reset(gs_, "candidate-select-keys");
         g_settings_reset(gs_, "suggestion-record");
         g_settings_reset(gs_, "suggestion-reset-nonce");
     }
@@ -184,11 +191,15 @@ TEST_F(SettingsUiTest, TheSpecialModifierPickersSuggestAndWriteEverySpelling) {
 
     ASSERT_TRUE(gtk_combo_box_set_active_id(GTK_COMBO_BOX(hunmin_ibus_ui_auto_switch_mod(ui_)),
                                             "super"));
+    /* #498/FE26: IBus refuses VOICE (no recorder); the row is disabled with
+     * reason and the write guard keeps the stored value instead of claiming
+     * the refused request as active. */
+    EXPECT_FALSE(gtk_widget_get_sensitive(hunmin_ibus_ui_voice_mod(ui_)));
     ASSERT_TRUE(gtk_combo_box_set_active_id(GTK_COMBO_BOX(hunmin_ibus_ui_voice_mod(ui_)), "alt"));
     char *auto_mod_v = g_settings_get_string(gs_, "auto-switch-mod");
     char *voice_mod_v = g_settings_get_string(gs_, "voice-mod");
     EXPECT_STREQ(auto_mod_v, "super");
-    EXPECT_STREQ(voice_mod_v, "alt");
+    EXPECT_STREQ(voice_mod_v, "shift");
     g_free(auto_mod_v);
     g_free(voice_mod_v);
 }
@@ -302,5 +313,115 @@ TEST_F(SettingsUiTest, SuggestionResetDeletesFilesWithNoEngineRunning) {
     g_rmdir(base);
 }
 #endif
+
+/* #498/FE26 MUST-FIX 5: candidate-enabled off must not disable its own
+ * control or the display rows; off -> on is always reachable. */
+TEST_F(SettingsUiTest, CandidateEnabledCanBeToggledOffAndOn) {
+    GtkWidget *enabled = hunmin_ibus_ui_candidate_enabled(ui_);
+    GtkWidget *max_spin = hunmin_ibus_ui_candidate_max(ui_);
+    ASSERT_NE(nullptr, enabled);
+    ASSERT_NE(nullptr, max_spin);
+    ASSERT_TRUE(g_settings_set_boolean(gs_, "candidate-enabled", FALSE));
+    hunmin_ibus_ui_refresh(ui_);
+    EXPECT_FALSE(gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(enabled)));
+    EXPECT_TRUE(gtk_widget_get_sensitive(enabled))
+        << "candidate-enabled must stay toggleable while OFF";
+    EXPECT_TRUE(gtk_widget_get_sensitive(max_spin))
+        << "candidate display rows are available independent of the preference";
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(enabled), TRUE);
+    EXPECT_TRUE(g_settings_get_boolean(gs_, "candidate-enabled"));
+}
+
+/* #498/FE26 MUST-FIX 4: IBus selection-key row validates through the shared
+ * codec, reports conflicts with hanja/switch bindings, captures by rank, and
+ * resets/reads back. */
+TEST_F(SettingsUiTest, CandidateSelectKeysRowValidatesCapturesAndResets) {
+    GtkWidget *entry = hunmin_ibus_ui_candidate_select_keys(ui_);
+    GtkWidget *status = hunmin_ibus_ui_candidate_select_keys_status(ui_);
+    GtkWidget *reset = hunmin_ibus_ui_candidate_select_keys_reset(ui_);
+    ASSERT_NE(nullptr, entry);
+    ASSERT_NE(nullptr, status);
+    ASSERT_NE(nullptr, reset);
+    EXPECT_STREQ(gtk_entry_get_text(GTK_ENTRY(entry)), "F1,F2,,,,,,");
+
+    gtk_entry_set_text(GTK_ENTRY(entry), "F1,F1,,,,,,");
+    EXPECT_STREQ(g_settings_get_string(gs_, "candidate-select-keys"), "F1,F2,,,,,,")
+        << "invalid list must not be written";
+    EXPECT_NE(std::string(gtk_label_get_text(GTK_LABEL(status))).find("Invalid"),
+              std::string::npos);
+
+    gtk_entry_set_text(GTK_ENTRY(entry), "U+0031,U+0020,,,,,,");
+    char *stored = g_settings_get_string(gs_, "candidate-select-keys");
+    EXPECT_STREQ(stored, "U+0031,U+0020,,,,,,");
+    g_free(stored);
+
+    /* capture fills the selected rank with the canonical shared-codec token */
+    ASSERT_TRUE(gtk_combo_box_set_active(GTK_COMBO_BOX(
+        hunmin_ibus_ui_candidate_select_keys_rank(ui_)), 2));
+    EXPECT_EQ(hunmin_ibus_ui_selection_key(ui_, 2, GDK_KEY_F3, 0), 1);
+    stored = g_settings_get_string(gs_, "candidate-select-keys");
+    EXPECT_NE(std::string(stored).find("F3"), std::string::npos)
+        << "captured rank2 token missing: " << stored;
+    g_free(stored);
+
+    /* conflict with hanja-keys F1 is rejected and reported; stored unchanged */
+    ASSERT_TRUE(g_settings_set_strv(gs_, "hanja-keys",
+        (const gchar *const[]){"F1", nullptr}));
+    gtk_entry_set_text(GTK_ENTRY(entry), "F1,F4,,,,,,");
+    stored = g_settings_get_string(gs_, "candidate-select-keys");
+    EXPECT_EQ(std::string(stored).find("F1,"), std::string::npos)
+        << "conflicting list must not be written: " << stored;
+    g_free(stored);
+    EXPECT_NE(std::string(gtk_label_get_text(GTK_LABEL(status))).find("Conflict"),
+              std::string::npos);
+    ASSERT_TRUE(g_settings_set_strv(gs_, "hanja-keys",
+        (const gchar *const[]){"Hangul_Hanja", "Control_R", nullptr}));
+
+    gtk_button_clicked(GTK_BUTTON(reset));
+    stored = g_settings_get_string(gs_, "candidate-select-keys");
+    EXPECT_STREQ(stored, "F1,F2,,,,,,");
+    g_free(stored);
+    EXPECT_STREQ(gtk_entry_get_text(GTK_ENTRY(entry)), "F1,F2,,,,,,");
+}
+
+/* #498/FE26 MUST-FIX 1: selection-key widgets disable with reason when the
+ * dependency is unavailable, rank choices gate on candidate_shown_max, and
+ * GSettings changes refresh read-back/status. */
+TEST_F(SettingsUiTest, SelectionKeyDependencyAndRankGating) {
+    /* unavailable dependency (no context/candidate data) disables row widgets */
+    hunmin_ibus_ui *noData = hunmin_ibus_ui_new(gs_, nullptr);
+    ASSERT_NE(nullptr, noData);
+    EXPECT_FALSE(gtk_widget_get_sensitive(hunmin_ibus_ui_candidate_select_keys(noData)));
+    EXPECT_FALSE(gtk_widget_get_sensitive(hunmin_ibus_ui_candidate_select_keys_capture(noData)));
+    EXPECT_FALSE(gtk_widget_get_sensitive(hunmin_ibus_ui_candidate_select_keys_rank(noData)));
+    EXPECT_FALSE(gtk_widget_get_sensitive(hunmin_ibus_ui_candidate_select_keys_reset(noData)));
+    const std::string why = gtk_label_get_text(
+        GTK_LABEL(hunmin_ibus_ui_candidate_select_keys_status(noData)));
+    EXPECT_NE(why.find("Unavailable"), std::string::npos) << why;
+    hunmin_ibus_ui_free(noData);
+
+    /* with candidate data ready: rank choices gate on candidate_shown_max */
+    ASSERT_TRUE(g_settings_set_int(gs_, "candidate-max", 2));
+    hunmin_ibus_ui_refresh(ui_);
+    GtkWidget *rank = hunmin_ibus_ui_candidate_select_keys_rank(ui_);
+    GtkTreeModel *model = gtk_combo_box_get_model(GTK_COMBO_BOX(rank));
+    EXPECT_EQ(gtk_tree_model_iter_n_children(model, nullptr), 2);
+    EXPECT_EQ(hunmin_ibus_ui_selection_key(ui_, 2, GDK_KEY_F3, 0), 0);
+    EXPECT_NE(std::string(gtk_label_get_text(
+        GTK_LABEL(hunmin_ibus_ui_candidate_select_keys_status(ui_)))).find("Rank outside"),
+        std::string::npos);
+    EXPECT_EQ(hunmin_ibus_ui_selection_key(ui_, 1, GDK_KEY_F3, 0), 1);
+
+    /* GSettings external change refreshes status/rank gating */
+    ASSERT_TRUE(g_settings_set_int(gs_, "candidate-max", 4));
+    while (g_main_context_iteration(nullptr, FALSE)) {}
+    EXPECT_EQ(gtk_tree_model_iter_n_children(gtk_combo_box_get_model(
+        GTK_COMBO_BOX(rank)), nullptr), 4);
+    ASSERT_TRUE(g_settings_set_string(gs_, "candidate-select-keys", "F1,F1,,,,,,"));
+    while (g_main_context_iteration(nullptr, FALSE)) {}
+    EXPECT_NE(std::string(gtk_label_get_text(
+        GTK_LABEL(hunmin_ibus_ui_candidate_select_keys_status(ui_)))).find("Invalid"),
+        std::string::npos);
+}
 
 } // namespace
