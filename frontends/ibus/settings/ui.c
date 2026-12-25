@@ -174,7 +174,7 @@ static const char *ibus_selection_conflict_owner(GSettings *gs, const char *text
 /* #498/FE26: the shared option evaluator's snapshot. The adapter supplies only
  * owner answers and stored values; no dependency predicate is written here. */
 static hunmin_cfg_snapshot ui_snapshot(hunmin_ibus_ui *a) {
-    hunmin_cfg_snapshot snap = {};
+    hunmin_cfg_snapshot snap = {0};
     static const char *h_ids[HUNMIN_CONFIG_MAX_LAYOUTS];
     static const char *l_ids[HUNMIN_CONFIG_MAX_LAYOUTS];
     int hn = 0, ln = 0;

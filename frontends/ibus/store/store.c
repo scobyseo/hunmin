@@ -374,7 +374,7 @@ static void store_fill_snapshot(GSettings *gs, struct hunmin_state *state,
     snap->latin_layout_count = ln;
     snap->resolved_hangul = hunmin_state_hangul_layout_id(state);
     snap->resolved_latin = hunmin_state_latin_layout_id(state);
-    snap->layout_data_missing = (ctx == nullptr || hn == 0 || ln == 0) ? 1 : 0;
+    snap->layout_data_missing = (ctx == NULL || hn == 0 || ln == 0) ? 1 : 0;
     snap->autoswitch_data_status = hunmin_state_autoswitch_data_status(state);
     snap->candidate_data_status = hunmin_state_candidate_data_status(
         state, "physical", snap->resolved_hangul);
@@ -647,7 +647,7 @@ int hunmin_ibus_store_apply(hunmin_ibus_settings *s, struct hunmin_state *state)
      * stored value is normalised to the read-back so the store cannot claim ON. */
     {
         hunmin_ctx *ctx = hunmin_state_ctx(state);
-        hunmin_cfg_snapshot snap = {};
+        hunmin_cfg_snapshot snap = {0};
         snap.autoswitch_data_status = hunmin_state_autoswitch_data_status(state);
         snap.commit_syllable = hunmin_state_commit_policy(state) == HUNMIN_COMMIT_PER_SYLLABLE;
         snap.candidate_data_status = hunmin_state_candidate_data_status(

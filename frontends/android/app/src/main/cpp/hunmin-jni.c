@@ -1614,7 +1614,7 @@ JNIEXPORT jstring JNICALL Java_org_hunmin_ime_HunminNativeBridge_nativeConfigEva
     jint f[20] = {0};
     if (flags) (*env)->GetIntArrayRegion(env, flags, 0, 20, f);
     g_jni_binding_valid = f[16];
-    hunmin_cfg_snapshot snap = {};
+    hunmin_cfg_snapshot snap = {0};
     snap.owner_accept = jni_owner_accept;
     static char hbuf[4096], lbuf[4096];
     static const char *h_items[HUNMIN_CONFIG_MAX_LAYOUTS];
