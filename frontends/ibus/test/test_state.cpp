@@ -648,8 +648,48 @@ TEST_F(IbusStateTest, Fe24SelectionKeysDefaultF1F2AndConfiguredDigitSpace) {
     Type("kf");
     ASSERT_TRUE(hunmin_state_candidates_open(state_));
     rec_.Clear();
-    EXPECT_EQ(Key('1'), 0) << "invalid list fallback does not claim digit";
+    /* Under sin3-p2-basic '1' is a literal composing key, so the layer handles
+     * it (returns 1) by feeding the word, not by selecting candidate rank 0. */
+    EXPECT_EQ(Key('1'), 1) << "fallback digit is fed as a literal";
+    EXPECT_EQ(rec_.committed, "") << "fallback digit does not select rank 0";
+    EXPECT_TRUE(hunmin_state_candidates_open(state_))
+        << "fed digit leaves the candidate list open";
+    EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 0)), "가나");
+    hunmin_state_reset(state_);
+    Type("kf");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    rec_.Clear();
+    EXPECT_EQ(Key(' '), 0) << "fallback does not bind Space to rank 1";
+    EXPECT_EQ(rec_.committed, "가") << "Space ends the composing word";
+    EXPECT_FALSE(hunmin_state_candidates_open(state_));
+    hunmin_state_reset(state_);
+    Type("kf");
+    rec_.Clear();
+    EXPECT_EQ(Named(HUNMIN_KEY_F1), 1);
+    EXPECT_EQ(rec_.committed, "가나");
+    hunmin_state_reset(state_);
+    Type("kf");
+    rec_.Clear();
+    EXPECT_EQ(Named(HUNMIN_KEY_F2), 1);
+    EXPECT_EQ(rec_.committed, "가다");
+}
+
+TEST_F(IbusStateTest, Fe24SelectionKeysInvalidBeforeLayerFallsBackToDefault) {
+    /* The fallback default is also what a later fresh layer receives: an
+     * invalid stored list set before ensure_layer must not apply stale
+     * digit/Space bindings. */
+    EXPECT_EQ(hunmin_state_set_candidate_select_keys(state_, "U+0031,U+0020,,,,,,"), 1);
+    EXPECT_STREQ(hunmin_state_candidate_select_keys(state_), "U+0031,U+0020,,,,,,");
+    EXPECT_EQ(hunmin_state_set_candidate_select_keys(state_, "F1,F1,,,,,,"), 0);
+    EXPECT_STREQ(hunmin_state_candidate_select_keys(state_), "F1,F2,,,,,,");
+    ASSERT_TRUE(hunmin_state_set_layouts(state_, "sin3-p2-basic", "us-qwerty"));
+    hunmin_state_set_candidate_options(state_, 1, 2, 0, 0);
+    Type("kf");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    rec_.Clear();
+    EXPECT_EQ(Key('1'), 1) << "fresh-layer fallback feeds the literal digit";
     EXPECT_EQ(rec_.committed, "");
+    EXPECT_TRUE(hunmin_state_candidates_open(state_));
     hunmin_state_reset(state_);
     Type("kf");
     rec_.Clear();

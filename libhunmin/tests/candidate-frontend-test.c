@@ -643,12 +643,27 @@ int main(void) {
               "invalid list resets default");
         CHECK(hunmin_buffered_preedit_get_option(l, "candidate_select_key_0", &v) &&
               v == 0x100 + (int)HUNMIN_KEY_F1, "default rank0 restored");
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_select_key_1", &v) &&
+              v == 0x100 + (int)HUNMIN_KEY_F2, "default rank1 restored");
         CHECK(hunmin_candidate_frontend_set_select_keys(cf, "") == 0,
               "empty selection list uses default");
         /* Unavailable display state: suspended/closed F1 unclaimed. */
         hunmin_candidate_frontend_reset_local(cf);
         hunmin_buffered_preedit_reset(l);
         type_keys(cf, l, &fake, "kf");
+        hunmin_key_event unbound;
+        memset(&unbound, 0, sizeof unbound);
+        unbound.id = HUNMIN_KEY_TEXT;
+        unbound.base = '1';
+        unbound.candidates_open = hunmin_candidate_frontend_candidates_open(cf);
+        CHECK(unbound.candidates_open == 1, "candidate list open before fallback check");
+        CHECK(hunmin_buffered_preedit_classify(l, &unbound) !=
+                  HUNMIN_KEY_CANDIDATE_SELECT,
+              "fallback default does not claim digit 1");
+        unbound.base = ' ';
+        CHECK(hunmin_buffered_preedit_classify(l, &unbound) !=
+                  HUNMIN_KEY_CANDIDATE_SELECT,
+              "fallback default does not claim Space");
         hunmin_key_event f1;
         memset(&f1, 0, sizeof f1);
         f1.id = HUNMIN_KEY_F1;
