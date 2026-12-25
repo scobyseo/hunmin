@@ -354,7 +354,7 @@ stage:
 | was | now | resolution measured |
 |---|---|---|
 | `sleep 0.4` before injection | wait for a focused input-context id this run has not consumed (snapshot taken before the entry swap) | 10–124 ms per case, 10–17 ms for 7 of 8 |
-| `sleep 0.8` then read the last `TEXT:` | inject `{F1}` as a barrier; wait for the harness's `KEYSINK:ffbe` for it | 8/8 cases, every run |
+| `sleep 0.8` then read the last `TEXT:` | inject `{F12}` as a barrier; wait for the harness's `KEYSINK:ffc9` for it | 8/8 cases, every run |
 | `layout_settle=1.0` for the GTK client | 0.1 s, the XIM value — the per-case gate is what that sleep stood in for | — |
 
 The barrier key is declined by the engine and ignored by a single-line
@@ -366,8 +366,10 @@ is what makes the marker mean "that key has been through the widget's
 now ends with the trace's trailing `preedit`. The barrier was `{Up}` until
 2026-12-22 (issue #479): with the FE24 candidate list open, Up is the list's
 navigation key and the engine consumes it, so it neither reached the client nor
-flushed the composition; `{F1}` is unmapped in every layout and always takes the
-boundary-pass path.
+flushed the composition. It then moved to `{F1}`, which was the same defect
+when #308 made F1/F2 the default candidate-selection keys: with candidates open
+the engine consumed F1 (nightly 51794947553, two truncated sin3-p2 cases).
+`{F12}` is unbound by default and takes the boundary-pass path.
 
 **What it costs, measured on this host (16 cores).**
 

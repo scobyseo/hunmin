@@ -30,6 +30,7 @@ import time
 NAMED_KEYSYMS = {
     "F1": 0xFFBE,
     "F9": 0xFFC6,
+    "F12": 0xFFC9,
     "Return": 0xFF0D,
     "Escape": 0xFF1B,
     "Down": 0xFF54,

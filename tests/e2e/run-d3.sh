@@ -1399,17 +1399,19 @@ run_case() { # $1=layout $2=keys $3=expectation-fn (default expected_stream)
     # send the Ctrl+space trigger key here: it is a toggle and would deactivate
     # the context, sending every key to the client raw.
     # The GTK reuse path appends a BARRIER key to the injection (issue #325).
-    # `F1` is unmapped, so the engine declines it as a boundary (flushing any
-    # composing word) and a single-line GtkEntry ignores it: neither the buffer
-    # nor the expectation moves. The harness prints KEYSINK:ffbe only after the
-    # entry's key handler has fed it through the GtkIMContext -- the fence the
-    # fixed sleep could never be. It must NOT be `Up`: while an FE24 candidate
-    # list is open, Up is the list's navigation key and the engine consumes it
-    # instead of letting it flush the composition (#482, issue #479). It is
-    # appended to the one injector call rather than typed separately so the
-    # case costs one extra key pair, not another 100 ms injector tail.
+    # `F12` is unbound by default, so the engine declines it as a boundary
+    # (flushing any composing word) and a single-line GtkEntry ignores it:
+    # neither the buffer nor the expectation moves. The harness prints
+    # KEYSINK:ffc9 only after the entry's key handler has fed it through the
+    # GtkIMContext -- the fence the fixed sleep could never be. It must NOT be
+    # `Up`: while an FE24 candidate list is open, Up is the list's navigation
+    # key and the engine consumes it (#482, issue #479). Nor `F1`: #308 made
+    # F1 and F2 the default candidate-selection keys, so a case with the
+    # candidate list open consumes F1 the same way (nightly 51794947553).
+    # It is appended to the one injector call rather than typed separately so
+    # the case costs one extra key pair, not another 100 ms injector tail.
     if [ "$reuse_harness" = "1" ]; then
-        if ! inject_keys "$keys{F1}"; then
+        if ! inject_keys "$keys{F12}"; then
             echo "FAIL [$layout/$keys]: key injection failed"
             kill "$hpid" 2>/dev/null
             wait "$hpid" 2>/dev/null
@@ -1430,7 +1432,7 @@ run_case() { # $1=layout $2=keys $3=expectation-fn (default expected_stream)
     if [ "$reuse_harness" = "1" ]; then
         # GTK: the completion signal is the BARRIER KEY's marker, not the clock
         # that used to read the buffer (issue #325). The injection ended with
-        # `{F1}`; when this case's segment shows KEYSINK:ffbe, the entry's key
+        # `{F12}`; when this case's segment shows KEYSINK:ffc9, the entry's key
         # handler has fed that key through the GtkIMContext, so every key before
         # it has been processed -- and since the daemon answers a key
         # synchronously, the last commit is already in the buffer.
@@ -1446,13 +1448,13 @@ run_case() { # $1=layout $2=keys $3=expectation-fn (default expected_stream)
         # measured between the injector returning and the final commit landing.
         barrier_seen=0
         for _ in $(seq 1 100); do
-            if case_has_keysink "$case_id" ffbe; then barrier_seen=1; break; fi
+            if case_has_keysink "$case_id" ffc9; then barrier_seen=1; break; fi
             kill -0 "$hpid" 2>/dev/null || break
             sleep 0.03
         done
         printf 'barrier case=%s seen=%s\n' "$case_id" "$barrier_seen" >>"$STAGE/gate.log"
         if [ "$barrier_seen" -ne 1 ]; then
-            # Not a failure on its own: a host whose engine CONSUMES `F1` or a
+            # Not a failure on its own: a host whose engine CONSUMES `F12` or a
             # harness that stopped printing KEYSINK is the old world. Fall back to exactly the settle this used to have --
             # the literal 0.8 s, not a quiet window, because a quiet window is
             # what truncates when the buffer is legitimately still -- and say
