@@ -443,25 +443,35 @@ generated files) must deterministically regenerate at least:
 
 - `recognize-rules.json` — add the `mixed` object (classes, sources, bounds,
   `suppress_when_whole_recognized`);
-- `ranking.json` — add finite `mixed_weight`/`mixed_bias` to every profile;
+- `ranking.json` — add finite `mixed_weight`/`mixed_bias` to every profile and
+  set `model_version` to `candidate/2`;
 - `meta.json` — add `counts.recognition.ko_particles` (target 155 allow=1
   particle rows from `kfreq-particles`), `counts.recognition.ko_verbal_endings`
-  (target 521 allow=6 rows), `method.recognition.mixed`, and bump
+  (target 521 allow=6 rows), `method.recognition.mixed` with the exact
+  deterministic strings plus `rules_sha256`/`ranking_sha256`, and bump
   `model_version` to `candidate/2` with every `method.recognition.files`
-  entry following it.
+  entry following it;
+- every `error-*.json` — `identity.model_version` changes to `candidate/2` via
+  the same `--model-version candidate/2` builder input (the builder passes the
+  value into `build_error_model`, `build_ranking` and `meta`); all other JSON
+  values stay identical but the file hash changes.
 
 The approved public inputs are the same logical sources and SHA-256 hashes
 recorded in `meta.source.inputs[]` (sentences/counts/kfreq/krdict/tldr/
 dotfiles/python-docs/rust-docs/requests/flask); they stay outside the
 repository, so the regeneration run is environment-bound and its command must
-be recorded here with the input hashes verified before the build. Expected
-unchanged (verify byte-for-byte with `cmp` and hashes, and record the result
-here as the 2026-12-22 #487 rebuild did): `lexicon.bin`, `recognize-ko.bin`,
-`derived-ko.bin`, `recognize-latin.bin`, the three `keys-*.bin` indexes, the
-three `error-*.json` models and `LICENSE.md` (existing `kfreq`/KOGL Type 1 and
-`krdict`/CC-BY-SA terms cover the particle/ending rows; no new source). Record
-new byte sizes, SHA-256s for changed files, counts, doctor/fixture results,
-classification-contract checks (allow=1/6/9 counts match `meta.json`) and test
-results in this section. Until that implementation run and record exist,
-`candidate/2` and the mixed data fields are targets, not committed artifact
-facts.
+be recorded here with the input hashes verified before the build, including
+`--model-version candidate/2`. Expected byte-identical unchanged files (verify
+with `cmp` and hashes, and record the result here as the 2026-12-22 #487
+rebuild did): `lexicon.bin`, `recognize-ko.bin`, `derived-ko.bin`,
+`recognize-latin.bin`, the three `keys-*.bin` indexes and `LICENSE.md`
+(existing `kfreq`/KOGL Type 1 and `krdict`/CC-BY-SA terms cover the
+particle/ending rows; no new source). The three `error-*.json` files are
+changed files whose only content delta is `identity.model_version`; verify and
+record that plus their new hashes. Record new byte sizes, SHA-256s for all
+changed files (`recognize-rules.json`, `ranking.json`, `meta.json`,
+`error-*.json`), counts, doctor/fixture results, classification-contract
+checks (allow=1/6/9 counts match `meta.json`), model_version equality across
+meta/ranking/error/files metadata, and test results in this section. Until
+that implementation run and record exist, `candidate/2` and the mixed data
+fields are targets, not committed artifact facts.

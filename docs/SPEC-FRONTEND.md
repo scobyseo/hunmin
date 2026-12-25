@@ -461,12 +461,13 @@ The earlier maintainer words (2026-11-27, verbatim, recorded in
 
 > "단순히 단어 단위로만 하는 게 아니라 영단어+한글조사 조합도 허용해야 해."
 
-This amendment is the issue #339 requirement proposal; the maintainer
-decisions explicitly left open (Latin-layer vs both-layer scope, candidate-only
-vs boundary-time handling, record representation and `cl` convention, and the
-initial data tuning values) are recorded with recommendations in
-`docs/DESIGN-MIXED-STEM-PARTICLE.md` §Open items and validation and are not
-treated as rulings here.
+This amendment is the issue #339 requirement proposal; the six maintainer
+decisions explicitly left open (record representation; `cl` convention;
+Latin-layer vs both-layer scope; symbol-prefixed command stems; candidate-only
+vs boundary-time handling; initial data tuning values) are recorded in the
+six-row table in `docs/DESIGN-MIXED-STEM-PARTICLE.md` §Open items and
+validation with recommendations and evidence, and are not treated as rulings
+here.
 
 Under autoswitch ON, in the Latin composing layer, when the raw key run can be
 split into a recognized Latin stem followed by keys that read as a Korean
@@ -658,15 +659,17 @@ validation.
 - **Required mixed-record correlations.** A record with `ck=mixed` must have
   `mode=latin`, `cl=latin`, `co=0`, `ok=completion` with `cause=none, eu=none,
   ei=255, ep=none, ew=0, ed=0`, and the normal confidence/display, layout and
-  hashing fields. A mixed selection never switches mode: `oc=kept` has
-  `mc=none` (and `pending`, `not-chosen`, `not-shown`, `dismissed`, `retyped`
-  and `backspace-undone` keep `mc=none`); the only non-`none` `mc` a
-  `ck=mixed` row may carry is the existing `oc=mode-switched` case when an
-  unrelated mode change occurs before settlement. Any record contradicting
-  these correlations (for example `ck=mixed` with `mode=hangul`, `cl=hangul`,
-  `co=1`, `ok=typo`, non-canonical completion metadata or `mc=hangul`/`latin`
-  on a kept selection) is invalid and rejected fail closed by every C, Kotlin
-  and Python validator, writer and reader.
+  hashing fields. A mixed selection never switches mode: `oc=kept`, `pending`,
+  `not-chosen`, `not-shown`, `dismissed`, `retyped` and `backspace-undone`
+  require `mc=none`; `oc=unknown` allows `mc=none` or `mc=unknown` (never
+  `mc=hangul`/`latin`); `oc=mode-switched` keeps the existing
+  `mc=hangul`/`latin`/`unknown` matrix only for an unrelated mode change before
+  settlement, never caused by mixed selection. Any record contradicting these
+  correlations (for example `ck=mixed` with `mode=hangul`, `cl=hangul`, `co=1`,
+  `ok=typo`, non-canonical completion metadata, `mc=hangul`/`latin` on any
+  outcome other than the unrelated `oc=mode-switched` matrix case, or
+  `mc=unknown` on a non-`oc=unknown` outcome) is invalid and rejected fail
+  closed by every C, Kotlin and Python validator, writer and reader.
 - **Versioning and readers.** The added enum value is pinned in the one shared
   schema fixture and all C, Kotlin and Python writers, validators and readers
   accept `ck=mixed`; old v2 readers reject the unknown source-kind value

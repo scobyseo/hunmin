@@ -322,7 +322,10 @@ adds no corpus, word list or particle-list file and no raw text. The currently
 committed candidate artifact does **not** yet carry the `mixed` rules, the
 mixed ranking fields or the new metadata fields below; adding them is part of
 the committed-data regeneration deliverable (builder update and rebuild, no
-hand edits).
+hand edits). The initial builder values named below (class list, bounds,
+weights) are provisional measurement-gated data values — open maintainer
+decision 6 in `docs/DESIGN-MIXED-STEM-PARTICLE.md` §Open items and validation —
+not settled requirements or rulings.
 
 - `recognize-rules.json` optional `mixed` object (absent = disabled,
   backward-compatible for older data; the committed-data regeneration
@@ -364,46 +367,69 @@ hand edits).
     bound 32 because `N <= 64`), each bounded to one prefix replay, one suffix
     replay, one shared Latin recognition call and one particle-row lookup, with
     no corpus scan.
-  - The doctor rejects missing/malformed required `mixed` fields in committed
-    data, unknown/duplicate/empty classes or sources, out-of-range/non-integer
-    bounds, non-boolean flags, or a declaration with no matching particle rows
-    in `recognize-ko.bin`. Absent/malformed `mixed` rules fail closed for mixed
-    candidates only, without disabling existing recognition, candidates or the
-    autoswitch judgement.
+  - `mixed` is optional for backward-compatible/older data: absent means
+    disabled (the base synthetic fixture keeps it absent and is accepted). When
+    `mixed` is present, or when `recognize-ko.bin` has any ending/particle rows,
+    the doctor requires the `meta.json` fields below and rejects
+    malformed/unknown/duplicate/empty classes or sources, out-of-range/non-
+    integer bounds, non-boolean flags, a declaration with no matching particle
+    rows in `recognize-ko.bin`, or ending/particle rows with unexpected allow
+    masks. Committed data must carry the full #339 fields (also enforced by the
+    committed-data fixture check). Absent/malformed `mixed` rules fail closed
+    for mixed candidates only, without disabling existing recognition,
+    candidates or the autoswitch judgement.
 - `recognize-ko.bin` keeps its existing format. The builder classification is
   part of the contract: rows from `kfreq-particles` carry `allow=0x01`
   (nominal-only particle rows), rows from `kfreq-endings` carry `allow=0x06`
   (verb|adjective verbal endings), and derivational suffix rows from `krdict`
   `pos=접사` carry `allow=0x09` (nominal|adverb). The doctor and fixture check
-  require every ending/particle row `allow` to be one of {1,6,9} and the row
-  counts to match `meta.json`: `counts.recognition.ko_particles` =
-  `allow==1` rows, `counts.recognition.ko_verbal_endings` = `allow==6` rows,
+  require every ending/particle row `allow` to be one of {1,6,9}; when rows are
+  present (or `mixed` is present), the metadata counts are required and must
+  match: `counts.recognition.ko_particles` = `allow==1` rows,
+  `counts.recognition.ko_verbal_endings` = `allow==6` rows,
   `counts.recognition.ko_suffixes` = `allow==9` rows, and
-  `counts.recognition.ko_endings` = their sum. This preserves the builder
-  classification contract so a future builder change cannot silently make
-  mixed selection admit derivational or verbal ending rows.
+  `counts.recognition.ko_endings` = their sum. The zero-row base synthetic
+  fixture passes without the new counts; a fixture row with any other allow
+  mask (for example 0x03 or 0x0f) fails the doctor classification check closed.
+  This preserves the builder classification contract so a future builder change
+  cannot silently make mixed selection admit derivational or verbal ending rows.
 - `meta.json` exact shapes: `counts.recognition` gains integer `ko_particles`
   (defined as the number of `allow==1` ending/particle rows derived from
   `kfreq-particles`; target 155 for the current kfreq input — not the source
   form count and not the count selected by a runtime mask) and integer
   `ko_verbal_endings` (target 521), alongside the existing `ko_endings` (825)
-  and `ko_suffixes` (149). `method.recognition.mixed` is an object with
-  required non-empty strings `rules`, `particle_rows` and `key_mapping`
-  describing the deterministic builder method (rules file/matching predicate,
-  particle-row source/classification, runtime layout-derived keys); the doctor
-  validates presence, types and non-empty strings and that the counts match
-  `recognize-ko.bin`. The regenerated artifact bumps `model_version` from
-  `candidate/1` to `candidate/2` and records `candidate/2` in
-  `method.recognition.files.*.model_version` (all recognition file entries);
-  FE25 `mv`/base-model grouping therefore separates pre-#339 `candidate/1`
-  rounds from #339 `candidate/2` rounds (old records stay `candidate/1`). The
-  existing `kfreq`/`krdict` attribution terms (KOGL Type 1; CC-BY-SA 2.0 KR)
-  cover the particle/ending rows; no new source or licence term is added.
-  `LICENSE.md` is expected unchanged (verify byte-identical); the builder is
-  deterministic given the same approved external public inputs (whose logical
-  ids/SHA-256 hashes are in `meta.json`), external-input paths stay outside the
-  repository, and no committed artifact field is hand-edited. Implementation
-  records the regeneration hashes, counts and unchanged files in
+  and `ko_suffixes` (149). `method.recognition.mixed` is an object with exactly
+  the five string fields `rules`, `particle_rows`, `key_mapping`,
+  `rules_sha256`, `ranking_sha256`: the builder writes the exact deterministic
+  constants (each a single string, no newlines):
+  `rules` = `recognize-rules.json mixed group; kfreq-particles particle rows allow=nominal (1); subset class match; exact NFC form; condition not evaluated on Latin stem`,
+  `particle_rows` = `recognize-ko.bin ending/particle rows from kfreq-particles (allow=1)`,
+  `key_mapping` = `runtime replay through active layouts; no stored particle key map`,
+  plus lowercase 64-hex `rules_sha256`/`ranking_sha256` equal to the SHA-256 of
+  the written `recognize-rules.json` and `ranking.json` bytes in the same
+  builder run. The doctor validates presence, exact key set, exact constant strings,
+  hex hashes matching the files, and counts matching `recognize-ko.bin`. The
+  regenerated artifact bumps `model_version` from `candidate/1` to
+  `candidate/2` using the builder's `--model-version candidate/2` (the builder
+  passes that value into the error models, ranking, metadata and recognition
+  file records): FE25 `mv`/base-model grouping separates pre-#339
+  `candidate/1` rounds from #339 `candidate/2` rounds (old records stay
+  `candidate/1`). The doctor/metadata rule is equality across all four places:
+  `meta.model_version` == `ranking.json` `model_version` == every
+  `error-*.json` `identity.model_version` == every
+  `meta.method.recognition.files[*].model_version` (`candidate/2` on the
+  regenerated artifact). Each `error-*.json` changes only its
+  `identity.model_version` string (to `candidate/2`); its schema, threshold,
+  alphabet, classes, adjacency, rare keys and evaluation rows stay identical
+  in content but the file hash changes because of that string. `ranking.json`
+  changes `model_version` to `candidate/2` in addition to its new mixed weight
+  fields. The existing `kfreq`/`krdict` attribution terms (KOGL Type 1;
+  CC-BY-SA 2.0 KR) cover the particle/ending rows; no new source or licence
+  term is added. `LICENSE.md` is expected unchanged (verify byte-identical);
+  the builder is deterministic given the same approved external public inputs
+  (whose logical ids/SHA-256 hashes are in `meta.json`), external-input paths
+  stay outside the repository, and no committed artifact field is hand-edited.
+  Implementation records the regeneration hashes, counts and unchanged files in
   `docs/IMPLEMENTATION-456.md`.
 - `ranking.json` profiles carry optional finite `mixed_weight` and `mixed_bias`
   numbers; the builder writes initial values (0.0 unless measured otherwise)
@@ -425,15 +451,19 @@ hand edits).
   form fails closed for that split. Layouts remain the single home for key
   mappings (FE12).
 - **Committed-data regeneration deliverable (no hand edits).** Implementation
-  updates the builder and deterministically regenerates `recognize-rules.json`
-  (`mixed` object), `ranking.json` (`mixed_weight`/`mixed_bias` per profile)
-  and `meta.json` (`ko_particles`, `ko_verbal_endings`, `method.recognition.mixed`,
-  `model_version` `candidate/2` and file entries). `lexicon.bin`,
-  `recognize-ko.bin`, `derived-ko.bin`, `recognize-latin.bin`, the layout key
-  indexes, error models and `LICENSE.md` are expected byte-identical; verify
-  with `cmp`/hashes and record the result in `docs/IMPLEMENTATION-456.md`.
-  Because the approved kfreq/krdict/sentence/count/Latin inputs live outside
-  the repository, the regeneration run is environment-bound; the doctor and
+  updates the builder and deterministically regenerates with
+  `--model-version candidate/2`: `recognize-rules.json` (`mixed` object),
+  `ranking.json` (`mixed_weight`/`mixed_bias` per profile and `model_version`
+  `candidate/2`), `meta.json` (`ko_particles`, `ko_verbal_endings`,
+  `method.recognition.mixed` with hashes, `model_version` `candidate/2`, file
+  entries and artifacts), and every `error-*.json` (`identity.model_version`
+  only changes to `candidate/2`; all other JSON values stay identical, hashes
+  change). `lexicon.bin`, `recognize-ko.bin`, `derived-ko.bin`,
+  `recognize-latin.bin`, the three `keys-*.bin` indexes and `LICENSE.md` are
+  expected byte-identical; verify with `cmp`/hashes and record changed/
+  unchanged files and hashes in `docs/IMPLEMENTATION-456.md`. Because the
+  approved kfreq/krdict/sentence/count/Latin inputs live outside the
+  repository, the regeneration run is environment-bound; the doctor and
   fixture checks stay runnable without those inputs.
 
 **Admissible sources and exclusions for the first recognition artefact.**
@@ -481,7 +511,7 @@ Additional files under `libhunmin/data/candidate/`:
 | `derived-ko.bin` | magic/version; header counts and size caps; sorted/unique NFC derived Korean candidate forms (stem + ending/particle) with their **global word id** (base lexicon ids 0..N_base-1, derived ids N_base..N_total-1), text NFC, source tag `ending`, stem word id (for M1 context link only), data frequency/prior and per-layout canonical key sequences/replay hash; initial cap at most 30,000 derived forms; no raw corpus text. `keys-<layout>.bin` is updated to a versioned format carrying global word ids including derived entries (sorted/unique, every sequence replay-verified, cap ≤250,000 entries / ≤10 MiB per layout index); the merged word table is the single identity for candidate text, features, FE25 hashing and the personal-provider map |
 | `meta.json`, `LICENSE.md` | updated by the builder run: `meta.json` records each new file's schema/model version, **logical source identifiers + SHA-256 hashes** for every input (never machine-local absolute paths), method, counts, exclusions, licences/attribution and what the artefact does not represent; `LICENSE.md` carries every source's attribution and terms; previous required groups remain. The schema rejects machine-local paths (`[A-Za-z]:[\\/]`, `/Users/`, `/home/`, backslash paths) in provenance; the existing committed candidate artifact's machine-local path fields are corrected only by regenerating through its builder (never hand-edited) before that check gates it |
 | `ranking.json` | candidate ranking profiles gain the candidate language/source-kind dimensions (same-language Hangul/Latin, opposite-language, command, compound, ending-composition) plus source weights and no-context frequency backoff values so weights, bounds and guards are data. Both composing layers are served: Latin string-pool profiles are keyed by `(surface, script, kind)` (layout-independent, since Latin candidates are searched on the reading string) and Korean key-index/derived profiles by `(surface, layout, kind)` for the active Hangul layout — the same Hangul layout index serves same-language Korean in the Hangul layer and opposite-language Korean from Latin keys; every surface has both Latin and Hangul profiles with finite weights and in-range bounds. Versioned schema; older profiles are rejected or explicitly migrated, never reinterpreted. Context/compute features for sources without Korean M1 counts use the data-declared neutral backoff; personal provider overlays apply only to candidates carrying a public Korean lexicon word id. Optional `mixed_weight` and `mixed_bias` finite numbers (2026-12-26, issue #339) carry the mixed stem+particle source weight/bias per profile; absent defaults to `0.0` for older data/readers and the schema/version is unchanged |
-| `error-*.json` | error models may carry versioned Latin reading-edit class parameters for opposite-language/command candidates; existing per-surface/layout Korean key models remain valid and doctor-checked |
+| `error-*.json` | error models may carry versioned Latin reading-edit class parameters for opposite-language/command candidates; existing per-surface/layout Korean key models remain valid and doctor-checked; `identity.model_version` must equal `meta.model_version` (and equals `ranking.json` `model_version`), so the #339 regeneration changes only that string to `candidate/2` and updates hashes |
 
 Rules that apply to all recognition data:
 
