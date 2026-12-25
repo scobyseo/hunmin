@@ -328,7 +328,7 @@ def latency_workloads(eng, data_dir, iterations):
     return results
 
 
-def heldout_coverage(eng, data_dir, corpus, layout="sin3-p2-basic"):
+def heldout_coverage(eng, data_dir, corpus, sim, layout="sin3-p2-basic"):
     path = pathlib.Path(corpus)
     if not path.is_file():
         raise SystemExit(f"corpus not found: {corpus}")
@@ -384,8 +384,7 @@ def heldout_coverage(eng, data_dir, corpus, layout="sin3-p2-basic"):
         raise SystemExit("cannot load tools/modes-metrics.py")
     mm = importlib.util.module_from_spec(spec)
     mm.loader.exec_module(mm)
-    sim = ROOT / "build-mingw" / "hunmin-sim.exe"
-    table = mm.load_keytable(layout, None, sim, pathlib.Path(data_dir))
+    table = mm.load_keytable(layout, None, pathlib.Path(sim), pathlib.Path(data_dir))
     ctx = eng.ctx(data_dir)
     try:
         l = eng.layer(ctx, layout)
@@ -419,6 +418,8 @@ def main():
     ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     ap.add_argument("--lib", default=str(ROOT / "build-mingw" / "libhunmin.dll"))
     ap.add_argument("--data", default=str(ROOT / "libhunmin" / "data"))
+    ap.add_argument("--sim", default=str(ROOT / "build-mingw" / "hunmin-sim.exe"),
+                    help="hunmin-sim path for key-table probing when --corpus has opportunities")
     ap.add_argument("--corpus")
     ap.add_argument("--iterations", type=int, default=1000)
     ap.add_argument("--out")
@@ -431,6 +432,8 @@ def main():
         "tool": "tools/mixed-stem-measure.py",
         "lib": str(lib), "lib_sha256": sha256(lib),
         "data": str(pathlib.Path(args.data).resolve()),
+        "sim": str(args.sim), "iterations": args.iterations,
+        "out": args.out,
         "fixed_cases": fixed_cases(eng, args.data),
         "fixed_coverage": None,
         "worst_case_latency": latency_workloads(eng, args.data, args.iterations),
@@ -442,7 +445,8 @@ def main():
                                   c["source_kind"] == "mixed"),
     }
     if args.corpus:
-        report["heldout_coverage"] = heldout_coverage(eng, args.data, args.corpus)
+        report["heldout_coverage"] = heldout_coverage(
+            eng, args.data, args.corpus, args.sim)
     text = json.dumps(report, ensure_ascii=False, indent=1)
     if args.out:
         pathlib.Path(args.out).write_text(text + "\n", encoding="utf-8",

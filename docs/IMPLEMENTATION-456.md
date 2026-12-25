@@ -636,22 +636,25 @@ reports `candidate/2/none` as its model version.
   only through the unchanged public declarations. On Linux the same guard
   registers `abi`/`abi-suggestion`.)
 - **PC worst-case mixed latency and coverage measurement (2026-12-26):**
-  `tools/mixed-stem-measure.py --lib build-mingw/libhunmin.dll --data libhunmin/data --corpus C:/Users/pc/hunmin-measurements/456-candidate-model-2026-12-20/sentences-holdout.jsonl --iterations 1000`
-  (run from repo root; lib sha256 recorded in the JSON output; wall time around
-  `hunmin_buffered_preedit_candidate_refresh` after a fully typed 64-key word,
-  `perf_counter_ns`, nearest-rank quantiles; clean rebuild on this PC):
+  `PYTHONUTF8=1 python3 tools/mixed-stem-measure.py --lib build-mingw/libhunmin.dll --sim build-mingw/hunmin-sim.exe --data libhunmin/data --corpus C:/Users/pc/hunmin-measurements/456-candidate-model-2026-12-20/sentences-holdout.jsonl --iterations 1000 --out build-mingw/mixed-measure-339.json`
+  (run from repo root; the JSON report is preserved at the gitignored
+  `build-mingw/mixed-measure-339.json`, recording lib sha256
+  `f8eec5276c8f1e203bbc9847533a80d86bebb8860d2f119193fd5e895c8390cd`,
+  data path, `--sim`, iterations, scenario bounds and corpus sha256; wall time
+  around `hunmin_buffered_preedit_candidate_refresh` after a fully typed 64-key
+  word, `perf_counter_ns`, nearest-rank quantiles; clean rebuild on this PC):
 
   | scenario (N=64 keys) | max_splits/max_suffix | p50 ms | p95 ms | max ms |
   |---|---:|---:|---:|---:|
-  | committed initial, real data | 8 / 12 | 0.0551 | 0.0594 | 0.0929 |
-  | staged initial dictionary | 8 / 12 | 0.0451 | 0.0485 | 0.4011 |
-  | staged initial compound | 8 / 12 | 0.0720 | 0.0768 | 0.6369 |
-  | staged initial user | 8 / 12 | 0.1568 | 0.1618 | 1.1676 |
-  | staged initial command | 8 / 12 | 0.0378 | 0.0408 | 0.0759 |
-  | staged hard dictionary | 32 / 32 | 0.1554 | 0.1613 | 1.3755 |
-  | staged hard compound | 32 / 32 | 0.1899 | 0.1975 | 1.1038 |
-  | staged hard user | 32 / 32 | 0.6231 | 0.6393 | 2.0146 |
-  | staged hard command | 32 / 32 | 0.1415 | 0.1482 | 1.1061 |
+  | committed initial, real data | 8 / 12 | 0.0549 | 0.0590 | 0.4936 |
+  | staged initial dictionary | 8 / 12 | 0.0447 | 0.0470 | 0.1268 |
+  | staged initial compound | 8 / 12 | 0.0739 | 0.0774 | 0.6432 |
+  | staged initial user | 8 / 12 | 0.1569 | 0.1633 | 1.1423 |
+  | staged initial command | 8 / 12 | 0.0359 | 0.0394 | 0.3449 |
+  | staged hard dictionary | 32 / 32 | 0.1547 | 0.1605 | 0.9166 |
+  | staged hard compound | 32 / 32 | 0.1896 | 0.1959 | 1.5558 |
+  | staged hard user | 32 / 32 | 0.6207 | 0.6502 | 2.0264 |
+  | staged hard command | 32 / 32 | 0.1397 | 0.1462 | 1.2579 |
 
   Staged scenarios copy the data root to a temporary directory and use a
   scratch Hangul layout (`a` noop, `d` literal `은`) so raw keys `a*63+d`
@@ -661,15 +664,19 @@ reports `candidate/2/none` as its model version.
   (docs/DESIGN-CANDIDATE-MODEL.md §7.1: p50 <=0.5 ms, p95 <=2 ms, no key
   >5 ms): all committed/initial and hard dictionary/compound/command scenarios
   are within all three lines; the staged hard-max user-stem scenario is over
-  only the p50 line (0.6231 ms vs 0.5 ms; p95 0.6393 ms <=2 ms, max 2.0146 ms
-  <=5 ms). This is a reported PC measurement; acceptance/ruling remains the
-  maintainer's, and device/`[AVD]` numbers remain environment-bound.
+  only the p50 line (recorded run 0.6207 ms; repeated observations during
+  validation gave 0.6231 ms and 0.6837 ms, all >0.5 ms; p95 0.6502 ms <=2 ms,
+  max 2.0264 ms <=5 ms). That is honestly reported as pending the maintainer's
+  measurement/tuning decision, **not a verified pass**; acceptance remains the
+  maintainer's and device/`[AVD]` numbers remain environment-bound.
   Fixed acceptance cases via the same tool: 5/5 offered and exact with
   `source_kind=mixed` (`samplejgs` on sin3-p2-basic and sin3-p2, `/quitjgs` on
   sin3-p2-basic, `godms` and `/quitdms` on dubeolsik). The public held-out
-  sentence file (`sentences-holdout.jsonl`, sha256 `bce1427e...`) contains 9180
-  sentences and **0** mixed-script tokens / 0 particle-suffix opportunities, so
-  its engine coverage denominator is 0 (reported as observed; fixed cases carry
-  the positive coverage evidence). The §1.5 300-page dump population probe
-  remains the external `tools/modes-mixed-tokens.py` reference; no raw dump or
-  personal text was committed.
+  sentence file (`sentences-holdout.jsonl`, sha256
+  `bce1427e8374ae1489bb581c6d1266e4b51d3ced2f91b614ea9a6caf821129c9`) contains
+  9180 sentences and **0** mixed-script tokens / 0 particle-suffix
+  opportunities, so its engine coverage denominator is 0 (reported as
+  observed; fixed cases carry the positive coverage evidence). The §1.5
+  300-page dump population probe remains the external
+  `tools/modes-mixed-tokens.py` reference; no raw dump or personal text was
+  committed.

@@ -1,8 +1,10 @@
 # DESIGN-MIXED-STEM-PARTICLE — mixed Latin stem + Korean particle candidates (issue #339)
 
-Status: **design record, revised 2026-12-26 after validation; design and
-requirement docs only.** No code, data file, test, ABI symbol list or golden is
-changed by this record. Requirement text lives in `docs/SPEC-FRONTEND.md` §FE24
+Status: **design record, revised 2026-12-26 after validation; implemented
+2026-12-26 on `scobyseo/task/339-mixed-stem-particle`.** The committed data
+artifact is now `candidate/2`, with the #339 rules/ranking/meta fields present
+and the code/tests/measurement record in `docs/IMPLEMENTATION-456.md`; the
+design decisions below are unchanged. Requirement text lives in `docs/SPEC-FRONTEND.md` §FE24
 and §FE25 (2026-12-26 amendments; FE24 carries the maintainer direction and
 earlier maintainer words), with the data contract in
 `docs/SPEC-SCHEMA.md` §Shared recognition data and the boundary pointer in
@@ -22,11 +24,11 @@ containing `sample` and not `samplejgs`; the committed
 `libhunmin/data/candidate/recognize-ko.bin` has 37,523 form rows and 825
 ending/particle rows with allow-mask distribution **allow=1: 155** (particles),
 **allow=6: 521** (verbal endings), **allow=9: 149** (derivational suffixes);
-`meta.json` currently records `ko_forms=37523`, `ko_endings=825`,
-`ko_suffixes=149`, `model_version="candidate/1"`, and **does not yet record**
-`ko_particles`, `ko_verbal_endings`, `method.recognition.mixed`, or a `mixed`
-rules object; the currently committed `recognize-rules.json` has no `mixed`
-object and `ranking.json` has no `mixed_weight`/`mixed_bias` fields. The layout
+`meta.json` records `ko_forms=37523`, `ko_endings=825`, and after the #339
+implementation regeneration `ko_particles=155`, `ko_verbal_endings=521`,
+`ko_suffixes=149`, `method.recognition.mixed`, and `model_version="candidate/2"`;
+the committed `recognize-rules.json` carries the `mixed` object and
+`ranking.json` carries `mixed_weight`/`mixed_bias` (0.0) on every profile. The layout
 data carries the physical keys for the required cases. The population record in
 `docs/MODES-MEASUREMENT.md` §1.5 is `engine-measured` on 2026-11-27 on a
 300-page dump window: 1,241 stem+particle tokens, 0.27% of words, 1,045 with
@@ -34,8 +36,8 @@ the particle on the stem, 1,103 sentences (2.8%), and five particles covering
 92% of occurrences; the raw dump is outside the repository and is not read or
 committed here. The required examples (`samplejgs` -> `sample은` on
 `sin3-p2-basic`/`sin3-p2`; `dms` -> `은` on `dubeolsik`) are the task's
-acceptance cases and become `engine-measured` when implementation tests run;
-this record does not claim they have run.
+acceptance cases and are now `engine-measured` by the implementation tests
+recorded in `docs/IMPLEMENTATION-456.md`.
 
 ## Scope and invariants
 
@@ -292,15 +294,17 @@ data edit, not an engine or requirement change.
 
 All exact files, fields, bounds, provenance and doctor checks are recorded in
 `docs/SPEC-SCHEMA.md` §Shared recognition data (2026-12-26 mixed rules
-paragraph, revised after validation). **No data file is changed by this design
-record; the currently committed `recognize-rules.json` has no `mixed` object,
-`ranking.json` has no `mixed_weight`/`mixed_bias`, and `meta.json` has no
-`ko_particles`/`ko_verbal_endings`/`method.recognition.mixed` and still says
-`model_version: "candidate/1"`.** The following is the implementation
-regeneration target; its initial data values (class list, bounds, weights,
-flags) are the maintainer-approved provisional measurement-gated initial data
-values (decision 6, option A), tunable by measured data without a new
-requirement ruling:
+paragraph, revised after validation). **The #339 implementation regeneration
+has been performed and committed as `candidate/2`** (no hand edits):
+`recognize-rules.json` carries the `mixed` object, `ranking.json` carries
+`mixed_weight`/`mixed_bias`, and `meta.json` carries
+`ko_particles`/`ko_verbal_endings`/`method.recognition.mixed` with
+`model_version: "candidate/2"`; changed/unchanged file hashes and the builder
+command are in `docs/IMPLEMENTATION-456.md`. The table below records the
+applied change and remains the regeneration contract; its initial data values
+(class list, bounds, weights, flags) are the maintainer-approved provisional
+measurement-gated initial data values (decision 6, option A), tunable by
+measured data without a new requirement ruling:
 
 | file | target change in this design |
 |---|---|
@@ -329,16 +333,17 @@ uses `--model-version candidate/2` and all four metadata places remain equal;
 keeping `candidate/1` was not chosen because it would group different
 recognition rules/scoring under one base-model identity.
 
-Regeneration is a deterministic builder run (no hand edits) **but is
-environment-bound** because the approved kfreq/krdict/sentence/count/Latin
-inputs live outside the repository. The implementation must run the builder
-with those external inputs and `--model-version candidate/2`, preserve their
-logical ids/SHA-256 in `meta.json`, verify the expected unchanged files
-byte-for-byte (`lexicon.bin`, `recognize-ko.bin`, `derived-ko.bin`,
-`recognize-latin.bin`, the three `keys-*.bin` indexes and `LICENSE.md`) with
-`cmp`/hashes, verify the three `error-*.json` files differ only in
-`identity.model_version`, and record counts, hashes, changed files and
-unchanged files in `docs/IMPLEMENTATION-456.md` as the #487 rebuild did. Older
+Regeneration is a deterministic builder run (no hand edits) **but remains
+environment-bound for a fresh run** because the approved
+kfreq/krdict/sentence/count/Latin inputs live outside the repository. The
+committed regeneration ran the builder with those external inputs and
+`--model-version candidate/2`, preserved their logical ids/SHA-256 in
+`meta.json`, verified the unchanged files byte-for-byte (`lexicon.bin`,
+`recognize-ko.bin`, `derived-ko.bin`, `recognize-latin.bin`, the three
+`keys-*.bin` indexes and `LICENSE.md`) with hashes, verified the three
+`error-*.json` files differ only in `identity.model_version`, and recorded
+counts, hashes, changed files and unchanged files in
+`docs/IMPLEMENTATION-456.md`. Older
 data without the optional fields disables mixed candidates; newer data with
 the optional fields is ignored by older engines/doctors (no `source_weights`
 change) and does not force a package-order break for existing features.
@@ -441,16 +446,14 @@ phase names them, does not edit code):
   with `cl=latin`, `co=0`, `mc=none`, canonical completion metadata; keep the
   existing unknown-source-kind skip/drop-round fail-closed behavior for old
   mappings.
-- **HARD implementation gate before code/ABI acceptance (tree is currently stale):**
+- **HARD implementation gate before code/ABI acceptance (satisfied in implementation):**
   the `libhunmin/include/hunmin.h` comment above
-  `hunmin_buffered_preedit_candidate_source_kind` still lists the closed
-  seven-value set (`lexicon|dictionary|command|compound|ending|user|other`)
-  without `mixed`. This docs-only branch does not edit the header/ABI and does
-  not claim tree consistency for that comment. Implementation must update the
-  comment to include `mixed` (mixed Latin stem + Korean particle candidate,
-  FE25 2026-12-26 convention) in the code/validator change series and record
-  that check before code/ABI acceptance; until then the header contract and
-  the FE25 allowlists are stale, not silently consistent.
+  `hunmin_buffered_preedit_candidate_source_kind` now includes `mixed` (mixed
+  Latin stem + Korean particle candidate, FE25 2026-12-26 convention), and
+  the source-kind/diagnostic comments plus `symbols.txt`/`symbols-suggestion.txt`
+  were checked with no ABI symbol change; recorded in
+  `docs/IMPLEMENTATION-456.md`. The C/Kotlin/Python allowlists, validators and
+  vectors were updated in the same implementation series.
 - Shared schema fixture and vectors (`tests/suggestion/vector.json` and the C/
   Kotlin/Python record tests), plus `docs/SPEC-FRONTEND.md` §FE24/§FE25,
   `docs/DESIGN-SUGGESTION-RECORD.md` Issue #482 extension,
@@ -605,8 +608,7 @@ not measurements made here.
 - Metadata/scoring: shown mapping/confidence unchanged, `mixed_weight`/bias
   applied and absent default 0.0, source-kind precedence/dedupe for multiple
   splits, caps, `candidate_source_kind` returns `"mixed"`; the header comment
-  update is the hard implementation gate above (currently stale, not claimed
-  done).
+  update gate above is satisfied and recorded in `docs/IMPLEMENTATION-456.md`.
 
 **Data/doctor/fixtures:**
 
