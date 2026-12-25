@@ -773,6 +773,8 @@ normalising them would be the thing that reintroduces drift.
 
 ### 8.4 The fourth frontend: IBus (0.4 TRACK-linux-standalone-ime, added 2026-11-22)
 
+> **Status (2026-12-25, issue #283):** the dated 2026-11-22 record below is kept as history. The current IBus–fcitx5 feature comparison and classifications are §8.5.
+
 §8.1 and §8.2 were measured over three frontends and are left as that dated
 record. The IBus engine's rows against them:
 
@@ -794,6 +796,55 @@ record. The IBus engine's rows against them:
   route its list keys through the classifier's answer, which is the resolution
   that item asks for. One frontend is not a resolution for the others.
 - **No external-text path**, so 8.3 item 4 keeps its count.
+
+### 8.5 IBus–fcitx5 feature comparison (2026-12-25, issue #283)
+
+This is the current comparison for Track 1's feature-parity question. It replaces
+§8.4 as the status reference; §8.4 remains as the dated 2026-11-22 initial
+record. The differences are classified as **both** (implemented in both
+frontends), **host** (intentional host/framework difference, permitted by the
+FE13/FE26 exceptions or host presentation), **gap** (missing shipped feature or
+behaviour), or **out** (outside the Track 1/FE24/FE25/FE26 scope).
+
+| area | fcitx5 | IBus | classification and evidence |
+|---|---|---|---|
+| Shared key path, composition, judgement, Hanja and candidate engine | `hunmin_buffered_preedit` via `HunminState`/adapter; D1 `engine-d1-fcitx5` and `engine-d1-judgement` | `hunmin_buffered_preedit` via `hunmin_state`/engine; D1 `engine-d1-ibus` and `engine-d1-ibus-judgement` | **both** — one shared layer (FE2/FE3/ReqMode8); expectations are shared goldens/traces, not copies |
+| FE24 candidate model and selection keys | shared candidate frontend and candidate surface; D2 `engine-d2-ui`, D3 `engine-d3-candidate` | shared candidate frontend and `IBusLookupTable`; D2 `engine-d2-ibus-ui`, D3 `engine-d3-ibus-candidate` | **both** — same shared model/selection-key codec; live-stack measurement recorded in `docs/IMPLEMENTATION-462.md` |
+| Candidate window, paging and Hanja gloss | fcitx5 candidate list/host UI; `CandidateWord::setComment` where available, otherwise `auxDown`; page ceiling 10 | IBus host panel owns the lookup table (page 9) and auxiliary text (FE16/#319) | **host** — presentation belongs to the host (FE11); the old §8.4 note is dated |
+| FE25 suggestion record and ingest/provider | shared record schema/writer/hook and provider; build option `HUNMIN_SUGGESTION_RECORD` (default OFF) | same shared record schema/writer/hook and provider; same build option | **both** — shared C implementation; build-capability surface follows FE26 (`fcitx5` unavailability reason/guard, IBus window hides default-build rows) |
+| Configuration rows and dependency guards | `HunminConfig` rows + fcitx-configtool page; host store has no disabled widget state, so unavailable rows show the reason and the adapter rejects/clamps writes | GSettings schema `org.freedesktop.ibus.engine.hunmin` + `hunmin-ibus-settings` GTK window with sensitivity/reason display | **both** for the shared FE26 inventory; **host** for storage, toolkit and the FE26 disabled-state exception (#498) |
+| Language-key row and storage | no user row: fcitx5 owns the language trigger (FE13); fcitx5 cannot see the Han/Eng key | `switch-keys` list in GSettings; validated with IBus hotkey grammar and matched against the daemon trigger list (`managed-triggers`) | **host** — platform trigger ownership differs; both layer paths use the shared toggle action |
+| Hanja/candidate key row | `HanjaKey`, default `Hangul_Hanja` | `hanja-keys`, default `Hangul_Hanja` plus physical `Control_R` | **both**, with **host** spelling/default difference — same shared key validation/read-back |
+| Special-function modifier rows and chords | `AutoSwitchMod`, `VoiceMod`; shared parser `frontends/common/special/special_mod.h`; engine special host/chord path (#488) | `auto-switch-mod`, `voice-mod`; same shared parser and engine special host/chord path (#488) | **both** — same modifier vocabulary and chord table; `VOICE` is refused on both because neither has a recorder |
+| Editor hints and secure-field handling | reads fcitx5 `CapabilityFlag` (`Password`/`Sensitive`/etc.) into shared `hunmin_editor_hint` | reads IBus `set_content_type(purpose, hints)`; maps `HIDDEN_TEXT` to password bypass, reports `PRIVATE`/`MULTILINE`, ignores `LATIN` | **both** — one shared `hunmin_editor_hint` policy and bypass function; the signal vocabulary translation is **host** (see `docs/DESIGN-LINUX-INPUT-HINTS.md`) |
+| Key translation and returned keys | fcitx5 key events mapped to shared `(base, shift)`; declined keys return to the host | IBus keyvals/modifier masks mapped by `hunmin_ibus_translate_key`; declined keys return `FALSE` and keys pass through | **host** — platform key model differs; shared classifier decides in both |
+| Focus, commit policy and layer rebuild | commit unit config, focus-out flush, live layer rebuild | commit unit config, focus-out flush, live layer rebuild | **both** — shared layer and FE17/FE26 rows; host lifecycle callbacks are adapter-owned |
+| Packaging and installation | fcitx5 addon and simulation tool in `hunmin` (noble, `fcitx5 >= 5.1.7`); `hunmin-en-us` recommended | `hunmin-ibus` + `hunmin-ibus-settings` (`ibus >= 1.5.26`, Ubuntu 22.04 profile); `hunmin-en-us` recommended | **host** — separate distribution profiles ruled in #289; `libhunmin`, `hunmin-data` and dictionary packages are shared |
+| Test and evaluation coverage | D1/D2/D3 fcitx5 lanes plus shared conformance, FE24/FE25, frontend-config and mutation tests | D1/D2/D3 IBus lanes (`engine-d1-ibus*`, `engine-d2-ibus-ui`, `engine-d2-ibus-settings-ui`, `engine-d3-ibus*`) registered and run in the `ibus-jammy` job; shared conformance/FE24/FE25/config tests | **both**, with documented evaluation gaps below; `docs/TESTING.md` "IBus ↔ fcitx5 evaluation coverage" is the row-by-row source |
+
+**Missing shipped feature or behaviour gap:** none identified for the features in
+the rows above; the gaps that `#488` found (special-function modifier rows and
+editor-hint bits) and those covered by `#462`/`#468`/`#498` are implemented.
+
+**Documented evaluation gaps (not shipped-feature gaps):**
+
+- IBus D3 runs with the GTK 3 client; GTK 4 `im-ibus` is not measured here
+  (`docs/TESTING.md` says so explicitly).
+- The fcitx5 mutation harness covers fcitx5 adapter seams; an IBus mutation
+  equivalent is not built.
+- Qt-to-IBus `ContentType` delivery remains `unverifiable-here` in the Linux
+  hint measurement; GTK and Python IBus clients are measured.
+- Real-desktop natural use is a manual checklist (`ibus-real-use.md`), not an
+  automated ctest lane.
+
+**Open decisions recorded by `#283` (not decided by this table):**
+
+- target app coverage: all desktop apps versus X11/GTK/Qt only;
+- voice input host: keep refusing `VOICE` on IBus or add a host path;
+- IBus D3 test placement/budget: the lanes are registered in `ibus-jammy` and
+  documented in `docs/TESTING.md`; no separate ruling is recorded here;
+- the former FE11 thin-budget question is superseded by `#490`: FE11 now states
+  ownership constraints and treats adapter code-LOC as an advisory signal.
 
 ## 9. Wording
 
