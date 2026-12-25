@@ -968,22 +968,40 @@ TEST_F(CandidateTest, WordCapHalfFlushTracksClientPrefix) {
     hunmin_buffered_preedit_free(l);
 }
 
-TEST_F(CandidateTest, BackspaceMakesKeyLogUnreliable) {
+TEST_F(CandidateTest, BackspaceRestoresKeyStateAndCandidates) {
+    /* #509: a successful BackSpace pop restores the exact pre-key state; it
+     * never marks keys_bad/keys_unreliable, and the recomputed candidate list
+     * equals the list the restored prefix (P) produced fresh. */
     hunmin_buffered_preedit *l = make_layer("dubeolsik", 1);
+    hunmin_buffered_preedit *fresh = make_layer("dubeolsik", 1);
+    ASSERT_NE(l, nullptr);
+    ASSERT_NE(fresh, nullptr);
+    type(l, keys_of("rksk"));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    hunmin_buffered_preedit_process_key(l, 0x08, 0, nullptr);
+    type(fresh, keys_of("rks"));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(fresh), 0);
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0)
+        << "restored candidates are recomputed, not abstained";
+    EXPECT_EQ(texts(l), texts(fresh));
+    EXPECT_STREQ(hunmin_buffered_preedit_candidate_typed_word(l),
+                 hunmin_buffered_preedit_candidate_typed_word(fresh));
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 3);
+    hunmin_buffered_preedit_free(l);
+    hunmin_buffered_preedit_free(fresh);
+
+    /* A second BackSpace restores the empty whole word and applies the
+     * fresh-word reset (empty candidates, no flags). */
+    l = make_layer("dubeolsik", 1);
     type(l, keys_of("rk"));
     ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
     hunmin_buffered_preedit_process_key(l, 0x08, 0, nullptr);
-    EXPECT_EQ(hunmin_buffered_preedit_candidate_refresh(l), 0);
-    hunmin_buffered_preedit_reset(l);
-    type(l, keys_of("rk"));
-    EXPECT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0) << "new word works after reset";
-    hunmin_buffered_preedit_free(l);
-
-    /* declined-layer Backspace pop across a finished syllable also abstains */
-    l = make_layer("dubeolsik", 1);
-    type(l, keys_of("rks")); /* buffered word 가 + preedit ㄴ */
-    hunmin_buffered_preedit_process_key(l, 0x08, 0, nullptr); /* engine deletes ㄴ */
-    hunmin_buffered_preedit_process_key(l, 0x08, 0, nullptr); /* layer pops 가? or engine... */
+    EXPECT_STREQ(hunmin_buffered_preedit_candidate_typed_word(l), "\u3131");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 1);
+    EXPECT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    hunmin_buffered_preedit_process_key(l, 0x08, 0, nullptr);
+    EXPECT_STREQ(hunmin_buffered_preedit_candidate_typed_word(l), "");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 0);
     EXPECT_EQ(hunmin_buffered_preedit_candidate_refresh(l), 0);
     hunmin_buffered_preedit_free(l);
 }
@@ -1562,17 +1580,20 @@ TEST_F(CandidateTest, MarginMaxAndDisplayOptions) {
 }
 
 TEST_F(CandidateTest, BackspaceDeleteAllClearsWholeLayerStateBothModes) {
-    /* word mode: partial delete keeps keys_unreliable; delete-all clears all */
+    /* word mode: partial delete restores the pre-key state; delete-all clears all */
     hunmin_buffered_preedit *l = make_layer("dubeolsik", 1, HUNMIN_COMMIT_AT_BOUNDARY);
     type(l, keys_of("rk"));
     ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
     hunmin_buffered_preedit_process_key(l, 0x08, 0, nullptr);
-    EXPECT_NE(std::string(hunmin_buffered_preedit_candidate_typed_word(l)), "");
-    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 0);
-    EXPECT_EQ(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    /* partial delete restores the pre-key state (r: ㄱ) with its candidate
+     * key log, not an unreliable abstention. */
+    EXPECT_STREQ(hunmin_buffered_preedit_candidate_typed_word(l), "\u3131");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 1);
+    EXPECT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
     hunmin_buffered_preedit_process_key(l, 0x08, 0, nullptr);
     EXPECT_STREQ(hunmin_buffered_preedit_candidate_typed_word(l), "");
     EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 0);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_refresh(l), 0);
     /* new word after delete-all works: typo suggestion + valid FE25 ew/status */
     type(l, keys_of("ksk"));
     ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
@@ -1652,6 +1673,105 @@ TEST_F(CandidateTest, BackspaceDeleteAllClearsWholeLayerStateBothModes) {
     EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_kind(l, idx)), "correction");
     EXPECT_NE(std::string(hunmin_buffered_preedit_candidate_cause(l, idx)), "none");
     EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 4);
+    hunmin_buffered_preedit_free(l);
+}
+
+TEST_F(CandidateTest, BackspaceRestoredCandidatesFollowContextClearAndSuspend) {
+    /* Context clear mid-word is not a history checkpoint: BackSpace restores
+     * composition/keys and candidates recompute under the cleared ring. */
+    hunmin_buffered_preedit *l = make_layer("dubeolsik", 1);
+    type(l, keys_of("rk"));
+    (void)hunmin_buffered_preedit_commit_word(l); /* context ring: 가 */
+    type(l, keys_of("rksk"));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    hunmin_buffered_preedit_candidate_context_clear(l);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_count(l), 0);
+    hunmin_buffered_preedit_process_key(l, 0x08, 0, nullptr);
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_typed_word(l)),
+              std::string("\u1100\u1161\u11ab"));
+    hunmin_buffered_preedit *fresh = make_layer("dubeolsik", 1);
+    type(fresh, keys_of("rks"));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(fresh), 0);
+    EXPECT_EQ(texts(l), texts(fresh));
+    hunmin_buffered_preedit_free(l);
+    hunmin_buffered_preedit_free(fresh);
+
+    /* Suspend is a candidate-session gate, not a snapshot-stack clear: a
+     * BackSpace routed to the layer restores composition/keys, refresh stays
+     * closed while suspended, and resume recomputes the restored list. */
+    l = make_layer("dubeolsik", 1);
+    type(l, keys_of("rksk"));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    hunmin_buffered_preedit_candidate_suspend(l, 1);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_count(l), 0);
+    hunmin_buffered_preedit_process_key(l, 0x08, 0, nullptr);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_typed_word(l)),
+              std::string("\u1100\u1161\u11ab"));
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 3);
+    hunmin_buffered_preedit_candidate_suspend(l, 0);
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    fresh = make_layer("dubeolsik", 1);
+    type(fresh, keys_of("rks"));
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(fresh), 0);
+    EXPECT_EQ(texts(l), texts(fresh));
+    hunmin_buffered_preedit_free(l);
+    hunmin_buffered_preedit_free(fresh);
+}
+
+TEST_F(CandidateTest, DeliveryCheckpointsKeepPrefixAndTakeWordNoOps) {
+    /* Empty take_word: true no-op, keeping cached list/generation and stack. */
+    hunmin_buffered_preedit *l = make_layer("dubeolsik", 1);
+    type(l, keys_of("rks")); /* word empty; preedit 간 */
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    const int n0 = hunmin_buffered_preedit_candidate_count(l);
+    const std::vector<std::string> list0 = texts(l);
+    ASSERT_STREQ(hunmin_buffered_preedit_take_word(l), "");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_count(l), n0)
+        << "empty take_word must not invalidate the cached list";
+    EXPECT_EQ(texts(l), list0);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 3);
+    hunmin_buffered_preedit_free(l);
+
+    /* Non-empty take_word delivers the finished word 가, leaves in-flight 나;
+     * pop removes new composition only, preserving delivered prefix/key log. */
+    l = make_layer("dubeolsik", 1);
+    type(l, keys_of("rksk"));
+    ASSERT_EQ(pre(hunmin_buffered_preedit_take_word(l)), "가");
+    EXPECT_EQ(pre(hunmin_buffered_preedit_candidate_typed_word(l)), "가나");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 4);
+    ASSERT_GT(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    ASSERT_EQ(hunmin_buffered_preedit_process_key(l, 0x08, 0, nullptr), 1);
+    EXPECT_STREQ(hunmin_buffered_preedit_display(l), "");
+    EXPECT_EQ(pre(hunmin_buffered_preedit_candidate_typed_word(l)), "가");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 4)
+        << "no keys_bad/keys_unreliable after a successful pop";
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    /* Only the delivered prefix remains: next BackSpace passes and the prefix
+     * is not wiped by a boundary. */
+    EXPECT_EQ(hunmin_buffered_preedit_process_key(l, 0x08, 0, nullptr), 0);
+    EXPECT_EQ(pre(hunmin_buffered_preedit_candidate_typed_word(l)), "가");
+    EXPECT_STREQ(hunmin_buffered_preedit_commit_word(l), "");
+    hunmin_buffered_preedit_free(l);
+
+    /* word_cap half flush checkpoint: delivered half never reassembled/judged
+     * by a later boundary; new in-flight pops over the fixed prefix. */
+    l = make_layer("dubeolsik", 1);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "word_cap", 10));
+    std::string committed;
+    type(l, keys_of("rksk"), &committed);
+    EXPECT_EQ(pre(committed.c_str()), "가");
+    EXPECT_EQ(pre(hunmin_buffered_preedit_candidate_typed_word(l)), "가나");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 4);
+    ASSERT_EQ(hunmin_buffered_preedit_process_key(l, 0x08, 0, nullptr), 1);
+    EXPECT_STREQ(hunmin_buffered_preedit_display(l), "");
+    EXPECT_EQ(pre(hunmin_buffered_preedit_candidate_typed_word(l)), "가");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 4);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_refresh(l), 0);
+    EXPECT_EQ(hunmin_buffered_preedit_process_key(l, 0x08, 0, nullptr), 0);
+    EXPECT_STREQ(hunmin_buffered_preedit_commit_word(l), "")
+        << "flushed half must not be delivered/judged again";
     hunmin_buffered_preedit_free(l);
 }
 
