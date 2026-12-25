@@ -12,7 +12,17 @@ BuildTools 14.44, during the 2026-10-17 milestone C work.
 
 `frontends/tsf/src/config.{h,cpp}`. One per-user key,
 `HKCU\Software\Hunmin\TSF`, `REG_SZ` values `HangulLayout`, `LatinLayout`,
-`HangulEngKeys`, `HanjaKey`, `CommitUnit`; an empty string removes the value.
+`HangulEngKeys`, `HanjaKey`, `CommitUnit`, and (from #308) `CandidateSelectKeys`
+(canonical eight-slot selection-binding list, default `F1,F2,,,,,,`, max 103
+ASCII chars/104 bytes including NUL); an empty string removes the value (for
+`CandidateSelectKeys` it restores the default). `CandidateSelectKeys` uses a
+dedicated `candidateSelectKeys[HUNMIN_TSF_CANDIDATE_SELECT_KEYS_CAP]` field
+(cap 128) and a dedicated loader/saver like `loadSpecialMods` — never
+`loadSlot`'s 64-byte layout buffer. Precedence is non-empty env
+`HUNMIN_TSF_CANDIDATE_SELECT_KEYS` > non-empty registry value > default; empty
+env/registry values fall to the next source (eventually the default); invalid
+or over-cap values fail closed to the default with a log line; saving validates
+canonical grammar/NUL/cap and returns FALSE rather than truncating.
 The option names mirror the fcitx5 addon so both frontends read the same
 settings; there is no per-frontend store for engine state (SPEC-MODES ReqMode13
 boundary — engine options go through `hunmin_ic_set_option`).
@@ -34,9 +44,23 @@ source for displayed rows, and every shown row appends the provisional
 relative-confidence percentage (`NN%`) under `relative-shown-softmax-v2`
 (single shown = `100%`, §11.2 of `docs/DESIGN-CANDIDATE-MODEL.md`).
 `HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI` defaults to **0** (trial alignment,
-changed from 250); digits `1`/`2` select displayed ranks while the candidate
-list is open and keep normal typing/boundary behaviour when closed. The
-read-only person-owned user dictionary is loaded at layer creation/rebuild
+changed from 250). Candidate selection keys follow
+`docs/DESIGN-CANDIDATE-MODEL.md` §2.7 (#308): persisted `CandidateSelectKeys`
+(default `F1,F2,,,,,,`, editable in both the WinUI settings exe and the interim
+dialog; decision 3 A: #308 owns persistence/config action, #498/FE26 owns the full
+settings-surface rows with per-rank key capture and dependency states) maps to
+engine rank bindings; default F1/F2 select displayed ranks 0/1 while the
+candidate list is open/current, other ranks are unbound unless configured; no
+digit or Space is claimed by default and `candidate_digit_select` is removed.
+Explicitly configured digit and Space bindings are allowed and captured as
+printable key bindings per ruling B (`docs/DESIGN-CANDIDATE-MODEL.md` §2.7):
+while the list is current/open/displayed the bound digit/Space selects its
+candidate; otherwise the keys keep normal typing/boundary meaning. `HUNMIN_TSF_CANDIDATE_SELECT_KEY`/
+`_SHIFT` remain deprecated internal/test-only overrides for the legacy engine
+cursor binding per resolved decision 2, never user settings and with no
+user-facing row; `HUNMIN_TSF_CANDIDATE_SELECT_KEYS` is the test-only canonical-list
+override (same precedence as above). The user-facing mechanism is `CandidateSelectKeys`. Max-length 103-char round-trip and >103
+rejection tests cover the slot. The read-only person-owned user dictionary is loaded at layer creation/rebuild
 from `HUNMIN_USER_DICT` or `%APPDATA%\hunmin\user-words.txt`; no in-app
 editor or reset control is provided. The settings autoswitch row names the
 specific missing/broken component from `hunmin_ctx_autoswitch_data_status`.

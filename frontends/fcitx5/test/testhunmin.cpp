@@ -374,6 +374,24 @@ void scheduleEvent(Instance *instance) {
                 reset.setValueByPath("VoiceMod", "");
                 hunmin->setConfig(reset);
             }
+
+            /* #308 CandidateSelectKeys config option: default, round trip and
+             * invalid-value fail-closed handled by the shared codec. */
+            {
+                HunminConfig rows;
+                FCITX_ASSERT(rows.CandidateSelectKeys.value() == "F1,F2,,,,,,")
+                    << "CandidateSelectKeys default: "
+                    << rows.CandidateSelectKeys.value();
+                RawConfig raw;
+                raw.setValueByPath("CandidateSelectKeys", "U+0031,U+0020,,,,,,");
+                hunmin->setConfig(raw);
+                FCITX_ASSERT(cfg->CandidateSelectKeys.value() == "U+0031,U+0020,,,,,,")
+                    << "round trip: " << cfg->CandidateSelectKeys.value();
+                RawConfig reset;
+                reset.setValueByPath("CandidateSelectKeys", "F1,F2,,,,,,");
+                hunmin->setConfig(reset);
+                FCITX_ASSERT(cfg->CandidateSelectKeys.value() == "F1,F2,,,,,,");
+            }
         }
 
         instance->deactivate();

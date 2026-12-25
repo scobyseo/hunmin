@@ -29,6 +29,7 @@
 #include "hunmin.h"
 #include "candidate_frontend.h"
 #include "candidate_confidence.h"
+#include "candidate_select_keys.h"
 #include "cJSON.h"
 #include "suggestion_hook.h"
 #include "suggestion.h"
@@ -424,7 +425,14 @@ int main(void) {
         CHECK(hunmin_buffered_preedit_get_option(l, "candidate_shown_max", &v) && v == 3, "shown max mapped");
         CHECK(hunmin_buffered_preedit_get_option(l, "candidate_max", &v) && v == 5, "list max keeps engine entries");
         CHECK(hunmin_buffered_preedit_get_option(l, "candidate_show_exact", &v) && v == 0, "exact hidden default");
-        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_digit_select", &v) && v == 1, "digit trial on");
+        CHECK(!hunmin_buffered_preedit_get_option(l, "candidate_digit_select", &v),
+              "removed digit_select option is not readable");
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_select_key_0", &v) &&
+              v == 0x100 + (int)HUNMIN_KEY_F1, "default rank0 F1");
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_select_key_1", &v) &&
+              v == 0x100 + (int)HUNMIN_KEY_F2, "default rank1 F2");
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_select_key_2", &v) && v == 0,
+              "default rank2 unbound");
         CHECK(hunmin_buffered_preedit_get_option(l, "candidate_min_margin_milli", &v) && v == 25, "margin mapped");
         hunmin_candidate_frontend_configure(cf, 1, 3, 0, 0);
         CHECK(hunmin_buffered_preedit_get_option(l, "candidate_surface", &v) && v == 0, "physical surface");
@@ -593,6 +601,92 @@ int main(void) {
         ev.candidates_open = hunmin_candidate_frontend_candidates_open(cf);
         CHECK(hunmin_buffered_preedit_classify(l, &ev) != HUNMIN_KEY_CANDIDATE_SELECT,
               "stale reclassify does not bypass classifier");
+        free_cf_layer(cf, l);
+    }
+    cleanup_state();
+
+    /* 4c. #308 shared selection-key config setter: valid list maps to rank
+     * options, invalid/empty falls closed to default F1/F2, and an explicitly
+     * configured digit/Space selects its shown rank while open. */
+    fresh_state("selectlist");
+    {
+        hunmin_buffered_preedit *l = make_layer(ctx, HUNMIN_COMMIT_AT_BOUNDARY);
+        FakeHost fake;
+        hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 2, 0, 0);
+        CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "prepare");
+        CHECK(hunmin_candidate_frontend_set_select_keys(cf, "U+0031,U+0020,,,,,,") == 1,
+              "valid selection list accepted");
+        int v = -1;
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_select_key_0", &v) && v == '1',
+              "rank0 digit mapped");
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_select_key_1", &v) && v == ' ',
+              "rank1 space mapped");
+        CHECK(strcmp(hunmin_candidate_frontend_select_keys(cf), "U+0031,U+0020,,,,,,") == 0,
+              "canonical list read back");
+        type_keys(cf, l, &fake, "kf");
+        hunmin_key_event ev;
+        memset(&ev, 0, sizeof ev);
+        ev.id = HUNMIN_KEY_TEXT;
+        ev.base = '1';
+        ev.candidates_open = hunmin_candidate_frontend_candidates_open(cf);
+        CHECK(hunmin_buffered_preedit_classify(l, &ev) == HUNMIN_KEY_CANDIDATE_SELECT,
+              "explicit digit binding classified");
+        reset_fake(&fake);
+        CHECK(hunmin_candidate_frontend_handle_select_key_event(cf, &ev) == 1,
+              "explicit digit binding handled");
+        CHECK(strcmp(fake.delivered, "가나") == 0, "digit binding delivered row 0: %s",
+              fake.delivered);
+        /* Invalid list falls closed to default F1/F2 and returns 0. */
+        CHECK(hunmin_candidate_frontend_set_select_keys(cf, "F1,F1,,,,,,") == 0,
+              "invalid selection list rejected");
+        CHECK(strcmp(hunmin_candidate_frontend_select_keys(cf), "F1,F2,,,,,,") == 0,
+              "invalid list resets default");
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_select_key_0", &v) &&
+              v == 0x100 + (int)HUNMIN_KEY_F1, "default rank0 restored");
+        CHECK(hunmin_buffered_preedit_get_option(l, "candidate_select_key_1", &v) &&
+              v == 0x100 + (int)HUNMIN_KEY_F2, "default rank1 restored");
+        CHECK(hunmin_candidate_frontend_set_select_keys(cf, "") == 0,
+              "empty selection list uses default");
+        /* Unavailable display state: suspended/closed F1 unclaimed. */
+        hunmin_candidate_frontend_reset_local(cf);
+        hunmin_buffered_preedit_reset(l);
+        type_keys(cf, l, &fake, "kf");
+        hunmin_key_event unbound;
+        memset(&unbound, 0, sizeof unbound);
+        unbound.id = HUNMIN_KEY_TEXT;
+        unbound.base = '1';
+        unbound.candidates_open = hunmin_candidate_frontend_candidates_open(cf);
+        CHECK(unbound.candidates_open == 1, "candidate list open before fallback check");
+        CHECK(hunmin_buffered_preedit_classify(l, &unbound) !=
+                  HUNMIN_KEY_CANDIDATE_SELECT,
+              "fallback default does not claim digit 1");
+        unbound.base = ' ';
+        CHECK(hunmin_buffered_preedit_classify(l, &unbound) !=
+                  HUNMIN_KEY_CANDIDATE_SELECT,
+              "fallback default does not claim Space");
+        hunmin_key_event f1;
+        memset(&f1, 0, sizeof f1);
+        f1.id = HUNMIN_KEY_F1;
+        f1.candidates_open = hunmin_candidate_frontend_candidates_open(cf);
+        CHECK(hunmin_buffered_preedit_classify(l, &f1) == HUNMIN_KEY_CANDIDATE_SELECT,
+              "default F1 classified while open");
+        hunmin_candidate_frontend_suspend(cf, 1);
+        f1.candidates_open = hunmin_candidate_frontend_candidates_open(cf);
+        CHECK(f1.candidates_open == 0, "suspend reports candidates_open=0");
+        CHECK(hunmin_buffered_preedit_classify(l, &f1) != HUNMIN_KEY_CANDIDATE_SELECT,
+              "suspended F1 unclaimed");
+        hunmin_candidate_frontend_suspend(cf, 0);
+        CHECK(hunmin_candidate_frontend_refresh(cf) > 0, "resume after suspend");
+        f1.candidates_open = hunmin_candidate_frontend_candidates_open(cf);
+        CHECK(hunmin_buffered_preedit_classify(l, &f1) == HUNMIN_KEY_CANDIDATE_SELECT,
+              "F1 claimed after resume");
+        /* CandidateEnabled=false reports closed and unclaims F1/F2. */
+        hunmin_candidate_frontend_configure(cf, 0, 2, 0, 0);
+        CHECK(hunmin_candidate_frontend_candidates_open(cf) == 0,
+              "disabled reports closed");
+        f1.candidates_open = hunmin_candidate_frontend_candidates_open(cf);
+        CHECK(hunmin_buffered_preedit_classify(l, &f1) != HUNMIN_KEY_CANDIDATE_SELECT,
+              "disabled F1 unclaimed");
         free_cf_layer(cf, l);
     }
     cleanup_state();
@@ -1195,23 +1289,22 @@ int main(void) {
         CHECK(scan_latest_v2(&one) > 0 && one.v1.on == 1 && one.cf == 100,
               "single shown v2 cf=100 on=1 got %u/%u", one.cf, one.v1.on);
 
-        /* Digit 1/2 selection through classifier + select_target; closed digits
-         * and absent rank are unclaimed. */
+        /* #308 default F1/F2 select displayed ranks 0/1 through classifier +
+         * select_target; digits and Space remain normal typing by default. */
         hunmin_candidate_frontend_reset_local(cf);
         hunmin_buffered_preedit_reset(l);
         hunmin_candidate_frontend_configure(cf, 1, 2, 0, 1);
         type_keys(cf, l, &fake, "kf");
         hunmin_key_event ev;
         memset(&ev, 0, sizeof ev);
-        ev.id = HUNMIN_KEY_TEXT;
-        ev.base = '1';
+        ev.id = HUNMIN_KEY_F1;
         ev.candidates_open = 1;
         CHECK(hunmin_buffered_preedit_classify(l, &ev) == HUNMIN_KEY_CANDIDATE_SELECT,
-              "open digit 1 classified select");
+              "open F1 classified select");
         reset_fake(&fake);
         CHECK(hunmin_candidate_frontend_handle_select_key_event(cf, &ev) == 1,
-              "digit 1 handled");
-        CHECK(strcmp(fake.delivered, "가나") == 0, "digit 1 delivered row 0: %s", fake.delivered);
+              "F1 handled");
+        CHECK(strcmp(fake.delivered, "가나") == 0, "F1 delivered row 0: %s", fake.delivered);
         CHECK(hunmin_buffered_preedit_take_judgement(l) == -1,
               "choose drained engine pending judgement");
         CHECK(fake.apply_calls == 0, "same-language selection does not switch");
@@ -1219,29 +1312,60 @@ int main(void) {
         hunmin_candidate_frontend_reset_local(cf);
         hunmin_buffered_preedit_reset(l);
         type_keys(cf, l, &fake, "kf");
-        ev.base = '2';
+        ev.id = HUNMIN_KEY_F2;
         ev.candidates_open = 1;
         CHECK(hunmin_buffered_preedit_classify(l, &ev) == HUNMIN_KEY_CANDIDATE_SELECT,
-              "open digit 2 classified select");
+              "open F2 classified select");
         reset_fake(&fake);
         CHECK(hunmin_candidate_frontend_handle_select_key_event(cf, &ev) == 1,
-              "digit 2 handled");
-        CHECK(strcmp(fake.delivered, "가다") == 0, "digit 2 delivered row 1: %s", fake.delivered);
+              "F2 handled");
+        CHECK(strcmp(fake.delivered, "가다") == 0, "F2 delivered row 1: %s", fake.delivered);
+
+        /* Explicit digit/Space binding: selects its rank only while open;
+         * absent shown rank and closed list remain unclaimed. */
+        hunmin_candidate_frontend_reset_local(cf);
+        hunmin_buffered_preedit_reset(l);
+        CHECK(hunmin_candidate_frontend_set_select_keys(cf, "U+0031,U+0020,,,,,,") == 1,
+              "digit/space list accepted");
+        type_keys(cf, l, &fake, "kf");
+        ev.id = HUNMIN_KEY_TEXT;
+        ev.base = '1';
+        ev.candidates_open = 1;
+        CHECK(hunmin_buffered_preedit_classify(l, &ev) == HUNMIN_KEY_CANDIDATE_SELECT,
+              "open explicit digit 1 classified select");
+        reset_fake(&fake);
+        CHECK(hunmin_candidate_frontend_handle_select_key_event(cf, &ev) == 1,
+              "explicit digit 1 handled");
+        CHECK(strcmp(fake.delivered, "가나") == 0, "digit 1 delivered row 0: %s", fake.delivered);
+        hunmin_candidate_frontend_reset_local(cf);
+        hunmin_buffered_preedit_reset(l);
+        type_keys(cf, l, &fake, "kf");
+        ev.base = ' ';
+        ev.candidates_open = 1;
+        CHECK(hunmin_buffered_preedit_classify(l, &ev) == HUNMIN_KEY_CANDIDATE_SELECT,
+              "open explicit Space classified select");
+        reset_fake(&fake);
+        CHECK(hunmin_candidate_frontend_handle_select_key_event(cf, &ev) == 1,
+              "explicit Space handled");
+        CHECK(strcmp(fake.delivered, "가다") == 0, "Space delivered row 1: %s", fake.delivered);
 
         hunmin_candidate_frontend_reset_local(cf);
         hunmin_buffered_preedit_reset(l);
         hunmin_candidate_frontend_configure(cf, 1, 1, 0, 1);
+        CHECK(hunmin_candidate_frontend_set_select_keys(cf, "F1,F2,,,,,,") == 1,
+              "default list restored");
         type_keys(cf, l, &fake, "kf");
-        ev.base = '2';
+        ev.id = HUNMIN_KEY_F2;
+        ev.base = 0;
         ev.candidates_open = 1;
         CHECK(hunmin_buffered_preedit_classify(l, &ev) != HUNMIN_KEY_CANDIDATE_SELECT,
-              "absent shown rank 2 unclaimed");
+              "absent shown rank 1 F2 unclaimed");
         CHECK(hunmin_candidate_frontend_handle_select_key_event(cf, &ev) == 0,
               "absent rank handler declines");
-        ev.base = '1';
+        ev.id = HUNMIN_KEY_F1;
         ev.candidates_open = 0;
         CHECK(hunmin_buffered_preedit_classify(l, &ev) != HUNMIN_KEY_CANDIDATE_SELECT,
-              "closed digit unclaimed");
+              "closed F1 unclaimed");
         free_cf_layer(cf, l);
     }
     cleanup_state();

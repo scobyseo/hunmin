@@ -244,12 +244,30 @@ class HunminAdapter(
      * frontends share one definition of a mode change. Until 2026-10-25 this
      * passed `null` for the latin slot and the service did the switch. */
     private var layer: Long = native.layerNew(ctx, layoutId, latinLayoutId, commitBehavior)
-        .also { if (it != 0L && candidateSurface) applyCandidateTrialOptions(it) }
+        .also {
+            if (it != 0L) {
+                /* #308: every Android layer (touch and hardware) keeps all
+                 * displayed-rank selection bindings unbound; selection stays
+                 * tap/gesture only and hardware keys never select candidates. */
+                clearCandidateSelectionBindings(it)
+                if (candidateSurface) applyCandidateTrialOptions(it)
+            }
+        }
+
+    private fun clearCandidateSelectionBindings(l: Long) {
+        for (rank in 0..7) {
+            native.layerSetOption(l, "candidate_select_key_$rank", 0)
+            native.layerSetOption(l, "candidate_select_shift_$rank", 0)
+        }
+        native.layerSetOption(l, "candidate_select_key", 0)
+        native.layerSetOption(l, "candidate_select_shift", 0)
+    }
 
     /** On-screen trial defaults (#482 §4.4/§5.2): shown cap 2, exact hidden,
      *  list cap max(5, shown), margin 0, guard dist0 on, and tap-only selection.
      *  The soft keypad number row types digits normally; no hardware-digit
-     *  candidate selection exists here. */
+     *  candidate selection exists here (rank bindings are zeroed above; the
+     *  removed candidate_digit_select is not set). */
     private fun applyCandidateTrialOptions(l: Long) {
         native.layerSetOption(l, "candidate_surface", 1)
         native.layerSetOption(l, "candidate_shown_max", 2)
@@ -259,9 +277,6 @@ class HunminAdapter(
         native.layerSetOption(l, "candidate_guard_dist0", 1)
         native.layerSetOption(l, "candidate_guard_suppress_valid", 0)
         native.layerSetOption(l, "candidate_edit_radius", 1)
-        native.layerSetOption(l, "candidate_select_key", 0)
-        native.layerSetOption(l, "candidate_select_shift", 0)
-        native.layerSetOption(l, "candidate_digit_select", 0)
     }
 
     /** The layer holds both slots, so it can perform the language action. */

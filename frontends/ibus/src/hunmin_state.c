@@ -5,8 +5,10 @@
 #define _POSIX_C_SOURCE 200809L
 #include "hunmin_state.h"
 #include "candidate_frontend.h"
+#include "candidate_select_keys.h"
 #include "../../common/special/special_mod.h"
 #include "trace/trace.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -19,6 +21,7 @@ struct hunmin_state {
     hunmin_state_sink sink;
     hunmin_candidate_frontend *cand;
     int cand_enabled, cand_max, cand_min_margin, cand_suggestion_record;
+    char cand_select_keys[HUNMIN_CANDIDATE_SELECT_KEYS_CAP];
     int cand_reverse; /* FE22 selection metadata, adapter-owned */
     char *selection_text;
     int selection_offset;
@@ -212,6 +215,7 @@ static bool ensure_layer(hunmin_state *s) {
     hunmin_candidate_frontend_bind_layer(s->cand, s->layer);
     hunmin_candidate_frontend_set_hangul_layout(s->cand, hangul);
     hunmin_candidate_frontend_set_latin_layout(s->cand, s->latin_id ? s->latin_id : "");
+    (void)hunmin_candidate_frontend_set_select_keys(s->cand, s->cand_select_keys);
     hunmin_candidate_frontend_apply_config(s->cand, s->cand_enabled, s->cand_max,
         s->cand_min_margin, s->cand_suggestion_record,
         s->latin_id ? s->latin_id : "");
@@ -234,6 +238,8 @@ hunmin_state *hunmin_state_new(const char *const *dirs, int ndirs) {
     s->cand = hunmin_candidate_frontend_new("ibus", &host);
     if (!s->cand) { hunmin_state_free(s); return NULL; }
     s->cand_enabled = 1; s->cand_max = 2; s->cand_min_margin = 0; s->cand_suggestion_record = 0;
+    snprintf(s->cand_select_keys, sizeof s->cand_select_keys, "%s",
+             HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT);
     hunmin_candidate_frontend_configure(s->cand, s->cand_enabled, s->cand_max, s->cand_min_margin, s->cand_suggestion_record);
     return s;
 }
@@ -274,6 +280,19 @@ void hunmin_state_set_candidate_options(hunmin_state *s, int enabled, int max, i
     s->cand_min_margin = margin; s->cand_suggestion_record = suggestion_record ? 1 : 0;
     hunmin_candidate_frontend_configure(s->cand, s->cand_enabled, s->cand_max,
                                         s->cand_min_margin, s->cand_suggestion_record);
+}
+
+int hunmin_state_set_candidate_select_keys(hunmin_state *s, const char *keys) {
+    if (!s || !s->cand) return 0;
+    int valid = hunmin_candidate_frontend_set_select_keys(s->cand, keys);
+    snprintf(s->cand_select_keys, sizeof s->cand_select_keys, "%s",
+             hunmin_candidate_frontend_select_keys(s->cand));
+    return valid;
+}
+
+const char *hunmin_state_candidate_select_keys(const hunmin_state *s) {
+    return s && s->cand ? hunmin_candidate_frontend_select_keys(s->cand)
+                        : HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT;
 }
 
 bool hunmin_state_prepare_candidates(hunmin_state *s) {

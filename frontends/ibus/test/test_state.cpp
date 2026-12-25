@@ -601,6 +601,109 @@ TEST_F(IbusStateTest, Fe24CandidatesPresentedAndSelectedThroughState) {
         << "single shown row is 100% under relative-shown-softmax-v2";
 }
 
+TEST_F(IbusStateTest, Fe24SelectionKeysDefaultF1F2AndConfiguredDigitSpace) {
+    ASSERT_TRUE(hunmin_state_set_layouts(state_, "sin3-p2-basic", "us-qwerty"));
+    hunmin_state_set_candidate_options(state_, 1, 2, 0, 0);
+
+    /* #308 default F1/F2 select displayed ranks 0/1 while open. */
+    Type("kf");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    rec_.Clear();
+    EXPECT_EQ(Named(HUNMIN_KEY_F1), 1) << "default F1 selects displayed rank 0";
+    EXPECT_EQ(rec_.committed, "가나");
+    EXPECT_FALSE(hunmin_state_candidates_open(state_));
+
+    hunmin_state_reset(state_);
+    Type("kf");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    rec_.Clear();
+    EXPECT_EQ(Named(HUNMIN_KEY_F2), 1) << "default F2 selects displayed rank 1";
+    EXPECT_EQ(rec_.committed, "가다");
+    EXPECT_FALSE(hunmin_state_candidates_open(state_));
+
+    /* Configured digit/Space bindings select their displayed rank only while
+     * current/open; a removed digit option is rejected. */
+    EXPECT_EQ(hunmin_state_set_candidate_select_keys(state_, "U+0031,U+0020,,,,,,"), 1);
+    EXPECT_STREQ(hunmin_state_candidate_select_keys(state_), "U+0031,U+0020,,,,,,");
+    hunmin_state_reset(state_);
+    Type("kf");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    rec_.Clear();
+    EXPECT_EQ(Key('1'), 1) << "configured digit 1 selects rank 0";
+    EXPECT_EQ(rec_.committed, "가나");
+    EXPECT_FALSE(hunmin_state_candidates_open(state_));
+
+    hunmin_state_reset(state_);
+    Type("kf");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    rec_.Clear();
+    EXPECT_EQ(Key(' '), 1) << "configured Space selects rank 1";
+    EXPECT_EQ(rec_.committed, "가다");
+    EXPECT_FALSE(hunmin_state_candidates_open(state_));
+
+    /* Invalid stored list fails closed to default F1/F2. */
+    EXPECT_EQ(hunmin_state_set_candidate_select_keys(state_, "F1,F1,,,,,,"), 0);
+    EXPECT_STREQ(hunmin_state_candidate_select_keys(state_), "F1,F2,,,,,,");
+    hunmin_state_reset(state_);
+    Type("kf");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    rec_.Clear();
+    /* Under sin3-p2-basic '1' is a literal composing key, so the layer handles
+     * it (returns 1) by feeding the word, not by selecting candidate rank 0. */
+    EXPECT_EQ(Key('1'), 1) << "fallback digit is fed as a literal";
+    EXPECT_EQ(rec_.preedit, "가1") << "literal digit stays in the composing word";
+    EXPECT_EQ(rec_.committed, "") << "fallback digit does not select rank 0";
+    EXPECT_TRUE(hunmin_state_candidates_open(state_))
+        << "fed digit leaves the candidate list open";
+    /* The refreshed key log is kf1: deleting the extra literal digit is the
+     * one-edit correction 가 (the former kf prefix completions 가나/가다 no
+     * longer match the typed key sequence). */
+    EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 0)), "가");
+    EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 1)), "각");
+    hunmin_state_reset(state_);
+    Type("kf");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    rec_.Clear();
+    EXPECT_EQ(Key(' '), 0) << "fallback does not bind Space to rank 1";
+    EXPECT_EQ(rec_.committed, "가") << "Space ends the composing word";
+    EXPECT_FALSE(hunmin_state_candidates_open(state_));
+    hunmin_state_reset(state_);
+    Type("kf");
+    rec_.Clear();
+    EXPECT_EQ(Named(HUNMIN_KEY_F1), 1);
+    EXPECT_EQ(rec_.committed, "가나");
+    hunmin_state_reset(state_);
+    Type("kf");
+    rec_.Clear();
+    EXPECT_EQ(Named(HUNMIN_KEY_F2), 1);
+    EXPECT_EQ(rec_.committed, "가다");
+}
+
+TEST_F(IbusStateTest, Fe24SelectionKeysInvalidBeforeLayerFallsBackToDefault) {
+    /* The fallback default is also what a later fresh layer receives: an
+     * invalid stored list set before ensure_layer must not apply stale
+     * digit/Space bindings. */
+    EXPECT_EQ(hunmin_state_set_candidate_select_keys(state_, "U+0031,U+0020,,,,,,"), 1);
+    EXPECT_STREQ(hunmin_state_candidate_select_keys(state_), "U+0031,U+0020,,,,,,");
+    EXPECT_EQ(hunmin_state_set_candidate_select_keys(state_, "F1,F1,,,,,,"), 0);
+    EXPECT_STREQ(hunmin_state_candidate_select_keys(state_), "F1,F2,,,,,,");
+    ASSERT_TRUE(hunmin_state_set_layouts(state_, "sin3-p2-basic", "us-qwerty"));
+    hunmin_state_set_candidate_options(state_, 1, 2, 0, 0);
+    Type("kf");
+    ASSERT_TRUE(hunmin_state_candidates_open(state_));
+    rec_.Clear();
+    EXPECT_EQ(Key('1'), 1) << "fresh-layer fallback feeds the literal digit";
+    EXPECT_EQ(rec_.preedit, "가1") << "fresh-layer literal digit stays composing";
+    EXPECT_EQ(rec_.committed, "");
+    EXPECT_TRUE(hunmin_state_candidates_open(state_));
+    EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 0)), "가");
+    hunmin_state_reset(state_);
+    Type("kf");
+    rec_.Clear();
+    EXPECT_EQ(Named(HUNMIN_KEY_F2), 1);
+    EXPECT_EQ(rec_.committed, "가다");
+}
+
 TEST_F(IbusStateTest, Fe24EscapeKeepsTextAndLeftRightDeclines) {
     ASSERT_TRUE(hunmin_state_set_layouts(state_, "sin3-p2-basic", "us-qwerty"));
     hunmin_state_set_candidate_options(state_, 1, 2, 0, 0);

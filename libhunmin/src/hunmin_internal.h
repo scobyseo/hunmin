@@ -93,6 +93,16 @@ struct hunmin_ctx {
     /* Cached combined autoswitch data status (0..5). */
     int autoswitch_status;
     int autoswitch_status_set;
+    /* Cached candidate-data availability status (#308): core data once, and
+     * up to 16 queried (surface, layout) pairs. */
+    int candidate_core_status;
+    int candidate_core_status_set;
+    struct {
+        char surface[16];
+        char layout[64];
+        int status;
+    } candidate_pair_cache[16];
+    int candidate_pair_cache_n;
 };
 
 #define STR_CAP 64 /* ucschar buffer capacity (libhangul parity) */

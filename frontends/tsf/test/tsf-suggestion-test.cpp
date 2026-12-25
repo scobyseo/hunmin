@@ -153,7 +153,8 @@ struct SuggestionTest : public CandidateTest {
         "HUNMIN_TSF_CANDIDATE_MIN_MARGIN_MILLI", "HUNMIN_TSF_CANDIDATE_SELECT_KEY",
         "HUNMIN_TSF_CANDIDATE_SELECT_SHIFT", "HUNMIN_TSF_CANDIDATE_GUARD_SUPPRESS_VALID",
         "HUNMIN_TSF_CANDIDATE_HIDE_EXACT", "HUNMIN_TSF_COMMIT_UNIT", "HUNMIN_TSF_AUTOSWITCH",
-        "HUNMIN_USER_DICT",
+        "HUNMIN_USER_DICT", "HUNMIN_TSF_CANDIDATE_SELECT_KEYS",
+        "HUNMIN_SUGGESTION_INGEST",
     };
 
     void SetUp() override {
@@ -170,6 +171,9 @@ struct SuggestionTest : public CandidateTest {
         _putenv_s("HUNMIN_SUGGESTION_ENABLED", "1");
         for (size_t i = 5; i < sizeof(kEnvNames) / sizeof(kEnvNames[0]); ++i)
             _putenv_s(kEnvNames[i], "");
+        /* These tests read the ring after choose/boundary; use the documented
+         * unbound-capture arm so the engine sink does not consume the slots. */
+        _putenv_s("HUNMIN_SUGGESTION_INGEST", "0");
         /* Isolate the suite from the user's live registry autoswitch row. */
         _putenv_s("HUNMIN_TSF_AUTOSWITCH", "0");
         _putenv_s("HUNMIN_TSF_CANDIDATE_LAT", "");
@@ -555,15 +559,15 @@ TEST_F(SuggestionTest, ChooseDeliversCorrectedWordAndSettlesKept) {
     Teardown();
 }
 
-/* 3. Selection keys: default select_key=0 leaves Space/Enter/arrows unclaimed;
- * a configured key (including a normally-passage key) selects row 0. */
+/* 3. Selection keys: default F1/F2 for displayed ranks 0/1; Space/Enter/
+ * arrows and digits are unclaimed by default (no digit/Space stealing). */
 TEST_F(SuggestionTest, DefaultSelectKeyLeavesPassageKeysUnclaimed) {
     BeginSug("sin3-p2-basic");
     TypeSug("kfh");
     ASSERT_TRUE(Snap().suggestActive);
     BOOL testEat = TRUE, downEat = TRUE;
     TestKey(VK_SPACE, &testEat);
-    EXPECT_FALSE(testEat) << "default select_key=0 does not claim Space";
+    EXPECT_FALSE(testEat) << "default selection bindings do not claim Space";
     EXPECT_FALSE(Snap().suggestActive) << "space boundary hides/settles the suggestion";
 #ifdef HUNMIN_SUGGESTION_RECORD
     RingView r = ReadRing();
@@ -577,12 +581,134 @@ TEST_F(SuggestionTest, DefaultSelectKeyLeavesPassageKeysUnclaimed) {
     BeginSug("sin3-p2-basic");
     TypeSug("kfh");
     ASSERT_TRUE(Snap().suggestActive);
+    {
+        hunmin_key_event ev{};
+        ev.candidates_open = 1;
+        for (const char *c = "12 ;"; *c; ++c) {
+            ev.id = HUNMIN_KEY_TEXT;
+            ev.base = (uint32_t)(unsigned char)*c;
+            EXPECT_NE(hunmin_buffered_preedit_classify(Snap().layer, &ev),
+                      HUNMIN_KEY_CANDIDATE_SELECT)
+                << "default does not claim digit/space/punctuation '" << *c << "'";
+        }
+    }
     testEat = TRUE;
     TestKey(VK_RETURN, &testEat);
-    EXPECT_FALSE(testEat) << "default select_key=0 does not claim Enter";
+    EXPECT_FALSE(testEat) << "default selection bindings do not claim Enter";
     testEat = TRUE;
     TestKey(VK_DOWN, &testEat);
-    EXPECT_FALSE(testEat) << "default select_key=0 does not claim arrows";
+    EXPECT_FALSE(testEat) << "default selection bindings do not claim arrows";
+    Teardown();
+}
+
+TEST_F(SuggestionTest, DefaultF1F2SelectDisplayedRanks) {
+    BeginSug("sin3-p2-basic");
+    TypeSug("kf");
+    ASSERT_TRUE(Snap().suggestActive);
+    ASSERT_GE(Snap().suggestShownCount, 2);
+    BOOL testEat = FALSE, downEat = FALSE;
+    TestKey(VK_F1, &testEat);
+    EXPECT_TRUE(testEat) << "default F1 selects displayed rank 0";
+    Key(VK_F1, &downEat);
+    EXPECT_TRUE(downEat);
+    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGana))
+        << "F1 commits displayed rank 0";
+    EXPECT_FALSE(Snap().suggestActive);
+    Teardown();
+
+    BeginSug("sin3-p2-basic");
+    TypeSug("kf");
+    ASSERT_TRUE(Snap().suggestActive);
+    ASSERT_GE(Snap().suggestShownCount, 2);
+    testEat = FALSE;
+    downEat = FALSE;
+    TestKey(VK_F2, &testEat);
+    EXPECT_TRUE(testEat) << "default F2 selects displayed rank 1";
+    Key(VK_F2, &downEat);
+    EXPECT_TRUE(downEat);
+    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGada))
+        << "F2 commits displayed rank 1";
+    EXPECT_FALSE(Snap().suggestActive);
+    Teardown();
+}
+
+TEST_F(SuggestionTest, ConfiguredSelectionKeyListSelectsDigitAndSpace) {
+    _putenv_s("HUNMIN_TSF_CANDIDATE_SELECT_KEYS", "U+0031,U+0020,,,,,,");
+    BeginSug("sin3-p2-basic");
+    TypeSug("kf");
+    ASSERT_TRUE(Snap().suggestActive);
+    ASSERT_GE(Snap().suggestShownCount, 2);
+    BOOL testEat = FALSE, downEat = FALSE;
+    TestKey('1', &testEat);
+    EXPECT_TRUE(testEat) << "configured digit 1 selects rank 0";
+    Key('1', &downEat);
+    EXPECT_TRUE(downEat);
+    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGana));
+    EXPECT_FALSE(Snap().suggestActive);
+    Teardown();
+
+    _putenv_s("HUNMIN_TSF_CANDIDATE_SELECT_KEYS", "U+0031,U+0020,,,,,,");
+    BeginSug("sin3-p2-basic");
+    TypeSug("kf");
+    ASSERT_TRUE(Snap().suggestActive);
+    testEat = FALSE;
+    downEat = FALSE;
+    TestKey(VK_SPACE, &testEat);
+    EXPECT_TRUE(testEat) << "configured Space selects rank 1";
+    Key(VK_SPACE, &downEat);
+    EXPECT_TRUE(downEat);
+    EXPECT_EQ(utf8(ctx->compositionText), std::string(kGada));
+    EXPECT_FALSE(Snap().suggestActive);
+    Teardown();
+
+    /* Invalid list fails closed to default F1/F2, never a claimed digit. */
+    _putenv_s("HUNMIN_TSF_CANDIDATE_SELECT_KEYS", "F1,F1,,,,,,");
+    BeginSug("sin3-p2-basic");
+    TypeSug("kf");
+    ASSERT_TRUE(Snap().suggestActive);
+    {
+        hunmin_key_event ev{};
+        ev.id = HUNMIN_KEY_TEXT;
+        ev.base = '1';
+        ev.candidates_open = 1;
+        EXPECT_NE(hunmin_buffered_preedit_classify(Snap().layer, &ev),
+                  HUNMIN_KEY_CANDIDATE_SELECT)
+            << "invalid list falls back to default, digit unclaimed";
+    }
+    Teardown();
+}
+
+TEST_F(SuggestionTest, LegacyCursorEnvStillWorksAndNamedFGuardIgnoresBase) {
+    /* Deprecated internal/test compatibility cursor binding. */
+    _putenv_s("HUNMIN_TSF_CANDIDATE_SELECT_KEY", "112"); /* 'p' */
+    BeginSug("sin3-p2-basic");
+    TypeSug("kf");
+    ASSERT_TRUE(Snap().suggestActive);
+    /* Unbind the default rank bindings to isolate the legacy cursor path. */
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(Snap().layer, "candidate_select_key_0", 0));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(Snap().layer, "candidate_select_key_1", 0));
+    {
+        hunmin_key_event ev{};
+        ev.id = HUNMIN_KEY_F1;
+        ev.base = 'p'; /* named F1 id guard: legacy binding must not match */
+        ev.candidates_open = 1;
+        int sr = -9;
+        EXPECT_EQ(hunmin_buffered_preedit_candidate_select_target(Snap().layer, &ev, &sr), -1);
+        ev.id = HUNMIN_KEY_TEXT;
+        EXPECT_EQ(hunmin_buffered_preedit_candidate_select_target(Snap().layer, &ev, &sr),
+                  HUNMIN_CANDIDATE_SELECT_CURSOR);
+    }
+    /* F1 has base 0 (MakeKeyEvent) and id named; unclaimed as passage key. */
+    BOOL testEat = TRUE;
+    TestKey(VK_F1, &testEat);
+    EXPECT_FALSE(testEat) << "legacy cursor binding does not claim named F1";
+    /* Re-open the suggestion and verify the legacy character key selects. */
+    hunmin_buffered_preedit_reset(Snap().layer);
+    TypeSug("kf");
+    ASSERT_TRUE(Snap().suggestActive);
+    testEat = FALSE;
+    TestKey('P', &testEat);
+    EXPECT_TRUE(testEat) << "legacy cursor binding claims its character";
     Teardown();
 }
 
@@ -1289,6 +1415,10 @@ TEST_F(SuggestionTest, SecureFieldSettlesUnknownAndSuppresses) {
     Press('K', &eat);
     EXPECT_FALSE(eat);
     EXPECT_FALSE(Snap().suggestActive) << "secure entry hides presentation";
+    TestKey(VK_F1, &eat);
+    EXPECT_FALSE(eat) << "secure field F1 unclaimed";
+    TestKey(VK_F2, &eat);
+    EXPECT_FALSE(eat) << "secure field F2 unclaimed";
 #ifdef HUNMIN_SUGGESTION_RECORD
     size_t countAfterSecure = 0;
     {
@@ -1703,14 +1833,23 @@ TEST_F(SuggestionTest, V2RecordFieldsConfidenceAndDigitSelection) {
         EXPECT_EQ(latestCount, 2);
     }
 #endif
-    /* Trial digits 1/2 select the displayed ranks while open. */
+    /* Default F2 selects displayed rank 1; default digit 2 stays a normal
+     * layout/boundary key and claims no candidate. */
     BOOL testEat = FALSE, downEat = FALSE;
-    TestKey('2', &testEat);
-    EXPECT_TRUE(testEat) << "open list claims digit 2";
-    Key('2', &downEat);
+    {
+        hunmin_key_event ev{};
+        ev.id = HUNMIN_KEY_TEXT;
+        ev.base = '2';
+        ev.candidates_open = 1;
+        EXPECT_NE(hunmin_buffered_preedit_classify(Snap().layer, &ev),
+                  HUNMIN_KEY_CANDIDATE_SELECT);
+    }
+    TestKey(VK_F2, &testEat);
+    EXPECT_TRUE(testEat) << "open list claims default F2";
+    Key(VK_F2, &downEat);
     EXPECT_TRUE(downEat);
     EXPECT_EQ(utf8(ctx->compositionText), std::string(kGada))
-        << "digit 2 commits displayed rank 1";
+        << "F2 commits displayed rank 1";
     EXPECT_FALSE(Snap().suggestActive);
     EXPECT_EQ(hunmin_buffered_preedit_take_judgement(Snap().layer), -1)
         << "choose drained engine pending judgement";
@@ -1743,25 +1882,30 @@ TEST_F(SuggestionTest, V2RecordFieldsConfidenceAndDigitSelection) {
         EXPECT_EQ(latestCount, 1);
     }
 #endif
-    /* Absent rank 2 is unclaimed (normal typing/boundary): the classifier
-     * does not return CANDIDATE_SELECT for it. */
+    /* Absent displayed rank 1 is unclaimed: F2 does not fire with only one
+     * shown row, nor do default digits/Space. */
     {
         hunmin_key_event ev{};
-        ev.id = HUNMIN_KEY_TEXT;
-        ev.base = '2';
+        ev.id = HUNMIN_KEY_F2;
         ev.candidates_open = 1;
         EXPECT_NE(hunmin_buffered_preedit_classify(Snap().layer, &ev),
                   HUNMIN_KEY_CANDIDATE_SELECT)
-            << "digit 2 with only one shown is not a selection";
+            << "F2 with only one shown row is not a selection";
+        ev.id = HUNMIN_KEY_TEXT;
+        ev.base = '2';
+        EXPECT_NE(hunmin_buffered_preedit_classify(Snap().layer, &ev),
+                  HUNMIN_KEY_CANDIDATE_SELECT);
     }
     Teardown();
 
-    /* Closed digits keep normal typing/boundary behaviour. */
+    /* Closed list: F1/F2 and digits are unclaimed / keep normal behaviour. */
     BeginSug("sin3-p2-basic");
     TypeSug("kf");
     Press(VK_SPACE);
     EXPECT_FALSE(Snap().suggestActive);
     testEat = FALSE;
+    TestKey(VK_F1, &testEat);
+    EXPECT_FALSE(testEat) << "closed list F1 unclaimed";
     TestKey('1', &testEat);
     EXPECT_FALSE(Snap().suggestActive);
     (void)testEat;

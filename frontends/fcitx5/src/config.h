@@ -192,6 +192,10 @@ FCITX_CONFIGURATION(HunminConfig,
                     OptionWithAnnotation<std::string, SpecialModAnnotation> voiceMod{this, "VoiceMod", _("음성 입력 수정자"), ""};
                     Option<bool> CandidateEnabled{this, "CandidateEnabled", _("후보 제안"), true};
                     Option<int> CandidateMax{this, "CandidateMax", _("후보 최대 개수"), 2}; Option<int> CandidateMinMarginMilli{this, "CandidateMinMarginMilli", _("후보 최소 마진"), 0};
+                    /* #308: canonical eight-slot candidate selection-key list
+                     * (default F1,F2,,,,,,); validated by the shared codec and
+                     * applied to the layer's per-rank options. */
+                    Option<std::string> CandidateSelectKeys{this, "CandidateSelectKeys", _("후보 선택 키"), "F1,F2,,,,,,"};
                     Option<bool> SuggestionRecord{this, "SuggestionRecord", _("제안 기록"), false}; Option<bool> SuggestionReset{this, "SuggestionReset", _("제안 기록 초기화"), false};);
 
 } // namespace fcitx

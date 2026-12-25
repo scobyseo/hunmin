@@ -178,11 +178,23 @@ EVAL_RESULT_KEYS = frozenset((
     "candidate_set_sha256",
 ))
 
-OPTION_KEYS = frozenset((
+CURRENT_OPTION_VALUE_KEYS = (
+    "candidate_shown_max", "candidate_show_exact",
+    "candidate_min_margin_milli", "candidate_select_keys",
+)
+LEGACY_OPTION_VALUE_KEYS = (
     "candidate_shown_max", "candidate_show_exact",
     "candidate_min_margin_milli", "candidate_select_key",
-    "candidate_digit_select", "option_source",
-))
+    "candidate_digit_select",
+)
+CURRENT_OPTION_KEYS = frozenset(CURRENT_OPTION_VALUE_KEYS + ("option_source",))
+LEGACY_OPTION_KEYS = frozenset(LEGACY_OPTION_VALUE_KEYS + ("option_source",))
+OPTION_KEYS = CURRENT_OPTION_KEYS | LEGACY_OPTION_KEYS
+LEGACY_ONLY_OPTION_KEYS = frozenset(("candidate_select_key",
+                                     "candidate_digit_select"))
+CURRENT_ONLY_OPTION_KEYS = frozenset(("candidate_select_keys",))
+CANDIDATE_SELECT_KEYS_MAX = 103
+CANDIDATE_SELECT_KEYS_DEFAULT = "F1,F2,,,,,,"
 OPTION_SOURCES = ("env", "registry", "settings", "ui", "default")
 INPUT_KEYS = frozenset(("role", "index", "sha256", "bytes"))
 INPUT_ROLES = ("ring", "key_log", "tsf_latency_log", "eval_result", "run_meta")
@@ -416,7 +428,79 @@ def derive_model_versions(raw: str) -> tuple[str, str]:
     return base, provider_schema_of(raw)
 
 
-def default_run_config() -> dict:
+_PRINTABLE_SELECT_BASES = frozenset(
+    [0x20, *range(ord("0"), ord("9") + 1),
+     *range(ord("a"), ord("z") + 1),
+     *map(ord, "`-=[]\\;',./")]
+)
+
+
+def _is_printable_select_base(value) -> bool:
+    return isinstance(value, int) and value in _PRINTABLE_SELECT_BASES
+
+
+def candidate_select_keys_valid(value) -> bool:
+    """Explicit canonical eight-slot selection-key list validator (#308).
+
+    Grammar: exactly eight comma-separated slots; each empty, F1..F12, or
+    [Shift+]U+XXXX where XXXX is four uppercase hex digits of a canonical
+    unshifted US printable base keycap (lowercase a-z, digits, US punctuation,
+    Space). Max 103 ASCII chars (104 bytes with NUL); uppercase base letters,
+    non-US/non-ASCII tokens and duplicate (key, shift) bindings are rejected.
+    """
+    if not isinstance(value, str) or not (1 <= len(value) <= CANDIDATE_SELECT_KEYS_MAX):
+        return False
+    if not value.isascii():
+        return False
+    slots = value.split(",")
+    if len(slots) != 8:
+        return False
+    seen = set()
+    hex_digits = frozenset("0123456789ABCDEF")
+    for slot in slots:
+        if slot == "":
+            continue
+        shift = 0
+        token = slot
+        if token.startswith("Shift+"):
+            shift = 1
+            token = token[6:]
+        if not token:
+            return False
+        if token.startswith("F"):
+            digits = token[1:]
+            if not digits or not digits.isdigit():
+                return False
+            if digits[0] == "0":
+                return False
+            num = int(digits)
+            if not (1 <= num <= 12):
+                return False
+            key = ("F", num)
+        elif len(token) == 6 and token[:2] == "U+" and all(
+            c in hex_digits for c in token[2:]
+        ):
+            val = int(token[2:], 16)
+            if not _is_printable_select_base(val):
+                return False
+            key = ("U", val)
+        else:
+            return False
+        pair = (key, shift)
+        if pair in seen:
+            return False
+        seen.add(pair)
+    return True
+
+
+def _default_options(shape: str) -> dict:
+    keys = CURRENT_OPTION_VALUE_KEYS if shape == "current" else LEGACY_OPTION_VALUE_KEYS
+    out: dict[str, object] = {k: None for k in keys}
+    out["option_source"] = "default"
+    return out
+
+
+def default_run_config(legacy: bool = False) -> dict:
     return {
         "provided": False,
         "run_label": None,
@@ -429,19 +513,118 @@ def default_run_config() -> dict:
         "surface": None,
         "frontend": None,
         "session_count": None,
-        "options": {
-            "candidate_shown_max": None,
-            "candidate_show_exact": None,
-            "candidate_min_margin_milli": None,
-            "candidate_select_key": None,
-            "candidate_digit_select": None,
-            "option_source": "default",
-        },
+        "options": _default_options("legacy" if legacy else "current"),
         "switch": "unknown",
         "ingest_binding": "unknown",
         "arm": "unknown",
         "provider": "unknown",
     }
+
+
+def default_legacy_run_config() -> dict:
+    return default_run_config(legacy=True)
+
+
+def _option_shape(opts: dict) -> str:
+    has_legacy = bool(set(opts) & LEGACY_ONLY_OPTION_KEYS)
+    has_current = bool(set(opts) & CURRENT_ONLY_OPTION_KEYS)
+    if has_legacy and has_current:
+        raise ValueError("run meta options mixes legacy and current keys")
+    return "legacy" if has_legacy else "current"
+
+
+def _normalize_options(opts, where: str = "run meta options") -> dict:
+    if not isinstance(opts, dict):
+        raise ValueError(f"{where} is not an object")
+    extra = sorted(set(opts) - OPTION_KEYS)
+    if extra:
+        raise ValueError(f"{where} has unknown field `{extra[0]}`")
+    shape = _option_shape(opts)
+    out = _default_options(shape)
+    if "candidate_shown_max" in opts and opts["candidate_shown_max"] is not None:
+        v = opts["candidate_shown_max"]
+        if type(v) is not int or not (1 <= v <= 8):
+            raise ValueError(f"{where} candidate_shown_max is invalid")
+        out["candidate_shown_max"] = v
+    if "candidate_show_exact" in opts and opts["candidate_show_exact"] is not None:
+        v = opts["candidate_show_exact"]
+        if type(v) is not int or v not in (0, 1):
+            raise ValueError(f"{where} candidate_show_exact is invalid")
+        out["candidate_show_exact"] = v
+    if "candidate_min_margin_milli" in opts and opts["candidate_min_margin_milli"] is not None:
+        v = opts["candidate_min_margin_milli"]
+        if type(v) is not int or v < 0:
+            raise ValueError(f"{where} candidate_min_margin_milli is invalid")
+        out["candidate_min_margin_milli"] = v
+    if shape == "current":
+        if "candidate_select_keys" in opts and opts["candidate_select_keys"] is not None:
+            v = opts["candidate_select_keys"]
+            if not candidate_select_keys_valid(v):
+                raise ValueError(f"{where} candidate_select_keys is invalid")
+            out["candidate_select_keys"] = v
+    else:
+        if "candidate_select_key" in opts and opts["candidate_select_key"] is not None:
+            v = opts["candidate_select_key"]
+            if not _no_path_string(v, 32):
+                raise ValueError(f"{where} candidate_select_key is invalid")
+            out["candidate_select_key"] = v
+        if "candidate_digit_select" in opts and opts["candidate_digit_select"] is not None:
+            v = opts["candidate_digit_select"]
+            if type(v) is not int or v not in (0, 1):
+                raise ValueError(f"{where} candidate_digit_select is invalid")
+            out["candidate_digit_select"] = v
+    if "option_source" in opts and opts["option_source"] is not None:
+        v = opts["option_source"]
+        if v not in OPTION_SOURCES:
+            raise ValueError(f"{where} option_source is invalid")
+        out["option_source"] = v
+    return out
+
+
+def _check_options_complete(opts, where, problems):
+    if not isinstance(opts, dict):
+        problems.append(f"{where} is not an object")
+        return
+    extra = sorted(set(opts) - OPTION_KEYS)
+    if extra:
+        problems.append(f"{where} has unknown key `{extra[0]}`")
+        return
+    has_legacy = bool(set(opts) & LEGACY_ONLY_OPTION_KEYS)
+    has_current = bool(set(opts) & CURRENT_ONLY_OPTION_KEYS)
+    if has_legacy and has_current:
+        problems.append(f"{where} mixes legacy and current keys")
+        return
+    shape = "legacy" if has_legacy else "current"
+    want = LEGACY_OPTION_KEYS if shape == "legacy" else CURRENT_OPTION_KEYS
+    missing = sorted(want - set(opts))
+    if missing:
+        problems.append(f"{where} missing key `{missing[0]}`")
+        return
+    if opts.get("option_source") not in OPTION_SOURCES:
+        problems.append(f"{where}.option_source is invalid")
+    if "candidate_shown_max" in opts and opts["candidate_shown_max"] is not None:
+        v = opts["candidate_shown_max"]
+        if not (_is_int(v) and 1 <= v <= 8):
+            problems.append(f"{where}.candidate_shown_max is invalid")
+    if "candidate_show_exact" in opts and opts["candidate_show_exact"] is not None:
+        v = opts["candidate_show_exact"]
+        if not (_is_int(v) and v in (0, 1)):
+            problems.append(f"{where}.candidate_show_exact is invalid")
+    if "candidate_min_margin_milli" in opts and opts["candidate_min_margin_milli"] is not None:
+        v = opts["candidate_min_margin_milli"]
+        if not (_is_int(v) and v >= 0):
+            problems.append(f"{where}.candidate_min_margin_milli is invalid")
+    if shape == "current":
+        v = opts.get("candidate_select_keys")
+        if v is not None and not candidate_select_keys_valid(v):
+            problems.append(f"{where}.candidate_select_keys is invalid")
+    else:
+        v = opts.get("candidate_select_key")
+        if v is not None and not _no_path_string(v, 32):
+            problems.append(f"{where}.candidate_select_key is invalid")
+        v = opts.get("candidate_digit_select")
+        if v is not None and not (_is_int(v) and v in (0, 1)):
+            problems.append(f"{where}.candidate_digit_select is invalid")
 
 
 def _no_path_string(value, cap: int = 64) -> bool:
@@ -500,44 +683,7 @@ def normalize_run_meta(obj):
             raise ValueError("run meta `session_count` is not a non-negative integer")
         rc["session_count"] = v
     if "options" in obj and obj["options"] is not None:
-        opts = obj["options"]
-        if not isinstance(opts, dict):
-            raise ValueError("run meta `options` is not an object")
-        extra = sorted(set(opts) - OPTION_KEYS)
-        if extra:
-            raise ValueError(f"run meta options has unknown field `{extra[0]}`")
-        out = dict(rc["options"])
-        if "candidate_shown_max" in opts and opts["candidate_shown_max"] is not None:
-            v = opts["candidate_shown_max"]
-            if type(v) is not int or not (1 <= v <= 8):
-                raise ValueError("run meta option candidate_shown_max is invalid")
-            out["candidate_shown_max"] = v
-        if "candidate_show_exact" in opts and opts["candidate_show_exact"] is not None:
-            v = opts["candidate_show_exact"]
-            if type(v) is not int or v not in (0, 1):
-                raise ValueError("run meta option candidate_show_exact is invalid")
-            out["candidate_show_exact"] = v
-        if "candidate_min_margin_milli" in opts and opts["candidate_min_margin_milli"] is not None:
-            v = opts["candidate_min_margin_milli"]
-            if type(v) is not int or v < 0:
-                raise ValueError("run meta option candidate_min_margin_milli is invalid")
-            out["candidate_min_margin_milli"] = v
-        if "candidate_select_key" in opts and opts["candidate_select_key"] is not None:
-            v = opts["candidate_select_key"]
-            if not _no_path_string(v, 32):
-                raise ValueError("run meta option candidate_select_key is invalid")
-            out["candidate_select_key"] = v
-        if "candidate_digit_select" in opts and opts["candidate_digit_select"] is not None:
-            v = opts["candidate_digit_select"]
-            if type(v) is not int or v not in (0, 1):
-                raise ValueError("run meta option candidate_digit_select is invalid")
-            out["candidate_digit_select"] = v
-        if "option_source" in opts and opts["option_source"] is not None:
-            v = opts["option_source"]
-            if v not in OPTION_SOURCES:
-                raise ValueError("run meta option option_source is invalid")
-            out["option_source"] = v
-        rc["options"] = out
+        rc["options"] = _normalize_options(obj["options"], "run meta option")
     for name, allowed in (
         ("switch", ("on", "off", "unknown")),
         ("ingest_binding", ("unbound", "bound", "unknown")),
@@ -1050,25 +1196,7 @@ def _check_run_config(obj, where, problems):
     sc = obj.get("session_count")
     if sc is not None and not (_is_int(sc) and sc >= 0):
         problems.append(f"{where}.session_count is not null or a non-negative integer")
-    opts = obj.get("options")
-    if _check_keys(opts, OPTION_KEYS, where + ".options", problems):
-        if opts.get("option_source") not in OPTION_SOURCES:
-            problems.append(f"{where}.options.option_source is invalid")
-        csmax = opts.get("candidate_shown_max")
-        if csmax is not None and not (_is_int(csmax) and 1 <= csmax <= 8):
-            problems.append(f"{where}.options.candidate_shown_max is invalid")
-        exact = opts.get("candidate_show_exact")
-        if exact is not None and not (_is_int(exact) and exact in (0, 1)):
-            problems.append(f"{where}.options.candidate_show_exact is invalid")
-        mm = opts.get("candidate_min_margin_milli")
-        if mm is not None and not (_is_int(mm) and mm >= 0):
-            problems.append(f"{where}.options.candidate_min_margin_milli is invalid")
-        ck = opts.get("candidate_select_key")
-        if ck is not None and not _no_path_string(ck, 32):
-            problems.append(f"{where}.options.candidate_select_key is invalid")
-        cds = opts.get("candidate_digit_select")
-        if cds is not None and not (_is_int(cds) and cds in (0, 1)):
-            problems.append(f"{where}.options.candidate_digit_select is invalid")
+    _check_options_complete(obj.get("options"), where + ".options", problems)
     for name, allowed in (("switch", ("on", "off", "unknown")),
                           ("ingest_binding", ("unbound", "bound", "unknown")),
                           ("arm", ("on", "off", "unknown")),
@@ -1476,22 +1604,7 @@ def _check_proposal_evidence(ev, where, problems):
                         problems.append(f"{rw}.{name} is invalid")
                 elif not _no_path_string(val, cap):
                     problems.append(f"{rw}.{name} is invalid or carries a path")
-        opts = rc.get("options")
-        if _check_keys(opts, OPTION_KEYS, rw + ".options", problems):
-            if opts.get("option_source") not in OPTION_SOURCES:
-                problems.append(f"{rw}.options.option_source is invalid")
-            csmax = opts.get("candidate_shown_max")
-            if csmax is not None and not (_is_int(csmax) and 1 <= csmax <= 8):
-                problems.append(f"{rw}.options.candidate_shown_max is invalid")
-            exact = opts.get("candidate_show_exact")
-            if exact is not None and not (_is_int(exact) and exact in (0, 1)):
-                problems.append(f"{rw}.options.candidate_show_exact is invalid")
-            mm = opts.get("candidate_min_margin_milli")
-            if mm is not None and not (_is_int(mm) and mm >= 0):
-                problems.append(f"{rw}.options.candidate_min_margin_milli is invalid")
-            ck = opts.get("candidate_select_key")
-            if ck is not None and not _no_path_string(ck, 32):
-                problems.append(f"{rw}.options.candidate_select_key is invalid")
+        _check_options_complete(rc.get("options"), rw + ".options", problems)
         if rc.get("layout") is not None and not safe_layout_id(rc["layout"]):
             problems.append(f"{rw}.layout is invalid")
         if rc.get("surface") is not None and rc["surface"] not in ENUMS["sf"]:

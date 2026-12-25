@@ -11,6 +11,7 @@
 #include <string.h>
 
 #include "candidate_frontend.h"
+#include "candidate_select_keys.h"
 #include "hunmin_state.h"
 #include "settings.h"
 #include "trace/trace.h"
@@ -230,6 +231,19 @@ hunmin_key_event hunmin_ibus_translate_key(guint keyval, guint state, int candid
         case IBUS_KEY_KP_Page_Down:
             ev.id = HUNMIN_KEY_PAGE_DOWN;
             break;
+        /* #308 named function keys: id only, base 0; shift still captured. */
+        case IBUS_KEY_F1: ev.id = HUNMIN_KEY_F1; ev.shift = (state & IBUS_SHIFT_MASK) ? 1u : 0u; break;
+        case IBUS_KEY_F2: ev.id = HUNMIN_KEY_F2; ev.shift = (state & IBUS_SHIFT_MASK) ? 1u : 0u; break;
+        case IBUS_KEY_F3: ev.id = HUNMIN_KEY_F3; ev.shift = (state & IBUS_SHIFT_MASK) ? 1u : 0u; break;
+        case IBUS_KEY_F4: ev.id = HUNMIN_KEY_F4; ev.shift = (state & IBUS_SHIFT_MASK) ? 1u : 0u; break;
+        case IBUS_KEY_F5: ev.id = HUNMIN_KEY_F5; ev.shift = (state & IBUS_SHIFT_MASK) ? 1u : 0u; break;
+        case IBUS_KEY_F6: ev.id = HUNMIN_KEY_F6; ev.shift = (state & IBUS_SHIFT_MASK) ? 1u : 0u; break;
+        case IBUS_KEY_F7: ev.id = HUNMIN_KEY_F7; ev.shift = (state & IBUS_SHIFT_MASK) ? 1u : 0u; break;
+        case IBUS_KEY_F8: ev.id = HUNMIN_KEY_F8; ev.shift = (state & IBUS_SHIFT_MASK) ? 1u : 0u; break;
+        case IBUS_KEY_F9: ev.id = HUNMIN_KEY_F9; ev.shift = (state & IBUS_SHIFT_MASK) ? 1u : 0u; break;
+        case IBUS_KEY_F10: ev.id = HUNMIN_KEY_F10; ev.shift = (state & IBUS_SHIFT_MASK) ? 1u : 0u; break;
+        case IBUS_KEY_F11: ev.id = HUNMIN_KEY_F11; ev.shift = (state & IBUS_SHIFT_MASK) ? 1u : 0u; break;
+        case IBUS_KEY_F12: ev.id = HUNMIN_KEY_F12; ev.shift = (state & IBUS_SHIFT_MASK) ? 1u : 0u; break;
         default:
             ev.id = HUNMIN_KEY_TEXT;
             /* Caps first, then case: X11 reports a Caps Locked letter as its
@@ -239,13 +253,16 @@ hunmin_key_event hunmin_ibus_translate_key(guint keyval, guint state, int candid
              * variable carry the inversion instead. */
             if ((state & IBUS_LOCK_MASK) && keyval >= 'A' && keyval <= 'Z')
                 keyval = keyval + ('a' - 'A');
-            if (keyval >= 'A' && keyval <= 'Z') {
-                ev.shift = 1;
-                ev.base = keyval + ('a' - 'A');
-            } else if (keyval >= 0x20 && keyval <= 0x7E) {
-                ev.base = keyval;
-            } else {
-                ev.base = 0; /* the platform mapped nothing: a boundary, not input */
+            {
+                uint32_t base = 0, shift = 0;
+                if (hunmin_candidate_select_normalize_key(
+                        keyval, (state & IBUS_SHIFT_MASK) ? 1u : 0u, &base,
+                        &shift)) {
+                    ev.base = base;
+                    ev.shift = shift;
+                } else {
+                    ev.base = 0; /* the platform mapped nothing: a boundary, not input */
+                }
             }
             break;
         }
