@@ -466,6 +466,13 @@ must fail closed.
 
 ### 7.1 Test plan
 
+> **Superseded 2026-12-26 (issue #509):** the prerequisite-test clauses below
+> about Backspace delete-all/`keys_unreliable`/partial abstention and the
+> related Backspace test expectations are the pre-#509 rule, retained as
+> measurement history. Current mechanism/tests are in
+> `docs/DESIGN-BACKSPACE-SNAPSHOT.md` §6.2; requirement is
+> `docs/SPEC-FRONTEND.md#§FE18` (2026-12-26 amendment).
+
 - **Existing baseline:** `engine-candidate-model`, `candidate-fixture-check`, `engine-key-rule`,
   `suggestion-record-vector`, `suggestion-ring-test`, `suggestion-state-selfcheck`, `suggestion-hook-test`,
   `suggestion-record-selfcheck`, `suggestion-optout` stay green.
@@ -474,7 +481,7 @@ must fail closed.
   `prev_word` clearing on word-cap/external/layout/mode/choose/reset/context_clear, no FE3 buffer); core
   fixes (`hm_cand_on_reset` clears suspend; delete-all Backspace clears candidate word state AND layer
   `keys_unreliable`/raw `l->keys`, then a new typo word suggests corrections and yields a valid FE25 record
-  with `ew>0`, tested in word mode and in syllable mode when prefix+in-flight are both empty); #428 OFF-1
+  with `ew>0`, tested in word mode and in syllable mode when prefix+in-flight are both empty) — pre-#509 Backspace rule, superseded 2026-12-26 by `docs/DESIGN-BACKSPACE-SNAPSHOT.md`; #428 OFF-1
   NF hash vectors including incomplete trailing jamo checked by both C and Kotlin fixture paths (C writer
   test links `hunmin_text_precompose`); #428 OFF-2 omission-at-end (`ei==ew`, `ep=late`)
   vector/validator/C/Kotlin/reader; guard-bit translation, feature rounding/saturation, `mv`/`lay`/`llay`

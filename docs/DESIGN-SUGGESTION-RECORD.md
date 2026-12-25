@@ -1022,6 +1022,14 @@ is NFD conjoining jamo. Pin one normal form for all four word hash payloads
 
 ### 467.2 Selected-pending lifecycle and outcome contract
 
+> **Superseded 2026-12-26 (issue #509):** the `Backspace edits and empty word`
+> rule below (candidate key log `keys_unreliable`, refresh abstains, whole-layer
+> delete-all clear) and the matching validation-table row are the pre-#509
+> mechanism, retained as measurement history/digest provenance. Current
+> mechanism and exact FE25 post-Backspace order/open policy are in
+> `docs/DESIGN-BACKSPACE-SNAPSHOT.md` §5.2; requirement is
+> `docs/SPEC-FRONTEND.md#§FE18` (2026-12-26 amendment).
+
 The merged writer's automatic settlement and the frontend designs disagreed on
 what focus loss, session end and delivery refusal do to a selected-uncommitted
 record. The contract is event-based and identical for the C session
@@ -1122,7 +1130,7 @@ record. The contract is event-based and identical for the C session
   not emit `backspace-undone`; a Backspace after that commit is an ordinary edit
   of committed text (new event/round if a suggestion follows). Frontend designs must
   state this reachability explicitly and test the chosen outcome path.
-- **Backspace edits and empty word:** an FE18 Backspace makes the candidate key
+- **Backspace edits and empty word (pre-#509 rule; superseded 2026-12-26 by `docs/DESIGN-BACKSPACE-SNAPSHOT.md`):** an FE18 Backspace makes the candidate key
   log unreliable (`refresh` abstains) and an unselected pending round settles with
   the observed post-edit word (including `""` when the word was emptied). When
   Backspace empties the **whole** composing word, the layer clears the whole layer
@@ -1683,7 +1691,7 @@ disputed. Core-side changes are in `docs/DESIGN-CANDIDATE-MODEL.md` §11 (and it
 
 | validation item | resolution |
 |---|---|
-| **BLOCKING 1 — Backspace delete-all / accessor reliability** | `DESIGN-CANDIDATE-MODEL.md` §11.1/§11.3 now define the whole-layer clear when the whole composing word is empty (word mode `word_clear`+raw `keys_clear`+`keys_unreliable=false`+`pending_restore=false`+candidate prefix/nwkeys/keys_bad+judged reset; empty-prefix syllable mode prefix/preedit/candidate state), make `typed_key_count` 0 on either `keys_bad` or `keys_unreliable`, and add delete-all → new-word typo correction + valid FE25 record tests in both modes; `suggestion` §467.2/§467.4 point to it. |
+| **BLOCKING 1 — Backspace delete-all / accessor reliability (pre-#509 rule; superseded 2026-12-26 by `docs/DESIGN-BACKSPACE-SNAPSHOT.md`)** | `DESIGN-CANDIDATE-MODEL.md` §11.1/§11.3 now define the whole-layer clear when the whole composing word is empty (word mode `word_clear`+raw `keys_clear`+`keys_unreliable=false`+`pending_restore=false`+candidate prefix/nwkeys/keys_bad+judged reset; empty-prefix syllable mode prefix/preedit/candidate state), make `typed_key_count` 0 on either `keys_bad` or `keys_unreliable`, and add delete-all → new-word typo correction + valid FE25 record tests in both modes; `suggestion` §467.2/§467.4 point to it. |
 | **BLOCKING 2 — snapshot lifetime contradiction** | Added append-only `hunmin_buffered_preedit_candidate_typed_word_copy` (exact size query/cap/return contract) in §11.1; final-word "snapshot" is explicitly a caller-owned copy valid after mutation, with no fixed max (`word_cap=0` allowed), and all capture-table rows use it; ownership/lifetime text rewritten. |
 | **BLOCKING 3 — NF implementation home/linkage** | §467.1 pins the single C source `frontends/common/suggestion/suggestion_nf.{h,c}` compiled into every target that compiles suggestion code (shipped frontends + vector/ring/hook/frontend tests; no libhunmin link), Kotlin mirror in `SuggestionRecordWriter`, core `hunmin_text_precompose` pinned equal via shared `nf_vectors` asserted by both `suggestion-record-vector` and `candidate-model-test`, and raw `hmac_vectors`/`hmac_raw_vectors` semantics unchanged. |
 | **BLOCKING 4 — `ei=255` sentinel collision** | §467.1 explicitly enforces `ei=255` iff `eu=none` (with `eu!=none`: `0<=ei<=min(ew,254)`, `ei==ew` only omission/doubling with `ew<=254`), rejects `ei=255, ew=255, eu=key`, defines the `cause=unknown, eu=none` fallback for unrepresentable end positions, and adds negative vector `omission-ei-255` in C/Python/Kotlin. |

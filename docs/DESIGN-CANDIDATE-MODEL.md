@@ -1137,6 +1137,12 @@ records the shipped artifact's measured sizes.
 
 ### 7.3 Testing plan
 
+> **Superseded 2026-12-26 (issue #509):** the `pending_restore`/
+> `keys_unreliable` selection-test clause in this section is the pre-#509 rule,
+> retained as measurement history. Current mechanism/tests are in
+> `docs/DESIGN-BACKSPACE-SNAPSHOT.md` §6.2; requirement is
+> `docs/SPEC-FRONTEND.md#§FE18` (2026-12-26 amendment).
+
 - **Engine fixture tests (ctest, fast inner loop):** small deterministic lexicon and
   error files covering prefix search, exact lookup, every live edit operator
   (adjacency/grid, transposition as one edit, omission and insertion directions,
@@ -1152,7 +1158,7 @@ records the shipped artifact's measured sizes.
   boundaries (`가`/`각`, `가`/`가나`, candidate ending at delivered prefix with empty
   suffix, in-flight-empty, and the whole-word search case `가` delivered + `나` held
   found through the full `가나` key sequence and replaced only from the `나` span);
-  `pending_restore`/`keys_unreliable`; FE1 text equality after
+  `pending_restore`/`keys_unreliable` (pre-#509 rule; superseded 2026-12-26 by `docs/DESIGN-BACKSPACE-SNAPSHOT.md`); FE1 text equality after
   `hunmin_text_precompose`; JNI delivered-string read after `choose`; chosen word
   updates the context ring.
 - **Key-rule/coexistence tests:** classifier precedence with FE24 list open/closed,
@@ -1611,6 +1617,12 @@ percentages that do not sum to 100.
 
 ### 11.3 Merged core changes, tests and remaining rulings
 
+> **Superseded 2026-12-26 (issue #509):** the Backspace/delete-all/partial-
+> abstention test and implementation clauses in this section are the pre-#509
+> rule, retained as measurement history. Current mechanism/tests are in
+> `docs/DESIGN-BACKSPACE-SNAPSHOT.md`; requirement is
+> `docs/SPEC-FRONTEND.md#§FE18` (2026-12-26 amendment).
+
 Code/test changes required by this design (not implemented by the design task):
 
 - `libhunmin/include/hunmin.h`: declare `candidate_typed_word`,
@@ -1640,7 +1652,7 @@ Code/test changes required by this design (not implemented by the design task):
 - `libhunmin/tests/abi/symbols.txt`: insert the three accessor symbols in sorted
   position after `candidate_text` (`candidate_typed_key_count`,
   `candidate_typed_word`, `candidate_typed_word_copy`) deliberately.
-- `libhunmin/tests/candidate-model-test.cpp`: the §11.1/§11.2 tests above
+- `libhunmin/tests/candidate-model-test.cpp`: the §11.1/§11.2 tests above (pre-#509 Backspace expectations; superseded 2026-12-26 by `docs/DESIGN-BACKSPACE-SNAPSHOT.md` §6.2)
   (word/syllable/interim/word_cap accessor, `typed_word_copy` ownership/cap,
   Latin mode, final-word capture, margin/max, display options no-invalidation,
   Backspace delete-all in both modes with a new-word suggestion/valid FE25 record,
