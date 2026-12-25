@@ -251,8 +251,9 @@ retained snapshot history, independent of whether the last key produced
 visible text (a zero-output or tier input key is still popped). Repeated
 BackSpace pops successive keys, and deleting the last composing key clears the
 layer state for a fresh word when the whole composing word — including any
-delivered candidate prefix — is empty; a non-empty delivered prefix is never
-cleared by a layer-side delete-all. The rule lives in the shared composing
+delivered candidate prefix — is empty (the 2026-12-26 maintainer ruling
+confirms this fresh-word reset); a non-empty delivered prefix is never cleared
+by a layer-side delete-all. The rule lives in the shared composing
 layer, so every frontend using that layer (TSF, fcitx5, IBus, Android physical
 and on-screen) gets the same restoration without per-frontend undo logic
 (`FE2`, `FE11`). Platform test-phase prediction agrees with actual BackSpace
@@ -497,14 +498,16 @@ engine code.
   into `hello` and `.`; `/quit` holds, `/quit.` splits at `.`). The Hangul
   layer's existing symbol-delimiter behaviour is unchanged; with autoswitch OFF
   the Latin layer has no candidate word buffer/UI.
-- **BackSpace restoration pointer (2026-12-26, issue #509).** A consumed
-  BackSpace on the shared composing layer restores the pre-key candidate state
-  and recomputes the FE24 list for the restored word under the `FE18`
-  2026-12-26 amendment; delivered text stays outside the replacement span.
-  No candidate schema, selection-key or show policy is changed by this pointer;
-  the FE25 settlement/new-round ordering and the statistical policy for
-  restored candidates are recorded as an open decision in
-  `docs/DESIGN-BACKSPACE-SNAPSHOT.md#§8`, not ruled here.
+- **BackSpace restoration pointer (2026-12-26, issue #509; ruling 2026-12-26).**
+  A consumed BackSpace on the shared composing layer restores the pre-key
+  candidate state and recomputes the FE24 list for the restored word under the
+  `FE18` 2026-12-26 amendment; delivered text stays outside the replacement
+  span. The 2026-12-26 maintainer ruling ("권고대로 진행.") adopts the
+  `docs/DESIGN-BACKSPACE-SNAPSHOT.md` recommendation for restored candidates:
+  a BackSpace-only refresh settles the old FE25 round from the restored
+  observed word and shows the restored candidate list without writing a new
+  pending suggestion round, until the next typed key or other genuine offer
+  trigger. No candidate schema, selection-key or show policy is changed.
 
 ### FE25. Every frontend records each candidate suggestion and its outcome in one shared suggestion record schema (REQUESTED)
 
@@ -635,6 +638,24 @@ common-only keys select current, and mixed legacy/current keys are rejected; the
 existing `rm_omitted` selfcheck stays compatible and shape tests cover these
 cases. The shared schema fixture and selfcheck cover both sets, mixing, and
 legacy `candidate_digit_select` validation (`docs/DESIGN-SUGGESTION-RECORD.md`).
+
+**2026-12-26 amendment (issue #509) — restored candidates on a BackSpace-only refresh are a view, not a new suggestion offer:**
+
+The maintainer ruling (2026-12-26, verbatim): "권고대로 진행." The approved
+recommendation records the reconciled meaning of "each candidate suggestion"
+for FE25: when a consumed BackSpace restores a composing word and its candidate
+state, the frontend first settles the existing open FE25 round from the
+**restored observed word** (including `""` for whole-word delete-all, following
+the existing retyped/dismissed/kept settlement rules), then renders the restored
+candidate list from the restored state **without writing a new pending FE25
+suggestion round** on that BackSpace-only refresh. The restored list is a
+restored view of the existing suggestion set, not a new suggestion offer; the
+next typed key or other genuine offer trigger resumes normal FE25 recording.
+Delete-all clears the whole composing word to the fresh-word reset (no new
+round) while a non-empty delivered prefix remains. The shared candidate
+refresh/restore-only reason and frontend writer suppression are mechanism in
+`docs/DESIGN-BACKSPACE-SNAPSHOT.md` §5.2/§6.1; schema, fields, security,
+capacity and reset requirements above are unchanged.
 
 ### FE26. Every feature option is settable, and impossible combinations are unavailable
 

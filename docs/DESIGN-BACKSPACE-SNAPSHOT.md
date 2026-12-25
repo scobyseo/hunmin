@@ -1,10 +1,10 @@
 # DESIGN-BACKSPACE-SNAPSHOT — per-key state snapshot pop for FE18 BackSpace (issue #509)
 
-Status: **design for issue #509, revised 2026-12-26 after design validation.** This
+Status: **design for issue #509, updated 2026-12-26 with maintainer rulings ("권고대로 진행.").** This
 is the mechanism home for the shared-layer snapshot stack. Normative behavior is
 in `docs/SPEC-FRONTEND.md` §FE18 (2026-12-26 amendment), linked from
-`docs/SPEC-FRONTEND.md` §FE24 and `docs/SPEC-MODES.md` §ReqMode8; this document
-records the mechanism, bounds, interaction rules, tests and open decisions, not
+`docs/SPEC-FRONTEND.md` §FE24/§FE25 and `docs/SPEC-MODES.md` §ReqMode8; this document
+records the mechanism, bounds, interaction rules, tests and the ruled decisions in §8, not
 a second home for requirement prose. No runtime code, tests, data, ABI symbol
 lists or goldens are changed in this design phase.
 
@@ -16,8 +16,8 @@ Superseded design statements are marked at their clauses in
 `docs/DESIGN-ANDROID-CANDIDATE.md` §2.4/§4 and
 `docs/DESIGN-SUGGESTION-RECORD.md` §467.2/validation response table. Their text
 and measurements stay as history; current mechanism is this document.
-Confirmation that those older documents remain historical rather than being
-rewritten is a coordinator item listed in §8.
+Maintainer ruling 2026-12-26: these older documents remain historical evidence
+with their dated superseded pointers (no rewrite; §8.4).
 
 ## 1. Scope, oracle and preserved limits
 
@@ -194,9 +194,11 @@ Invariants for capacity/history marker (checked by tests and assertions):
 Bounds are internal and independent of `word_cap` (which may be 0) and candidate
 caps:
 
-- **Entry cap:** `SNAPSHOT_MAX_ENTRIES = 512` records per layer (provisional).
+- **Entry cap:** `SNAPSHOT_MAX_ENTRIES = 512` records per layer (provisional,
+  measurement-gated by the 2026-12-26 ruling in §8.3).
 - **Byte cap:** `SNAPSHOT_MAX_BYTES = 96 KiB` per layer including the array
-  allocation/header and any auxiliary fixed storage (provisional).
+  allocation/header and any auxiliary fixed storage (provisional,
+  measurement-gated as above).
 - **Effective limit:** `effective_max_entries = min(SNAPSHOT_MAX_ENTRIES,
   floor((SNAPSHOT_MAX_BYTES - array_header_bytes) / sizeof(snapshot_record)))`.
   The implementation records the exact `sizeof(snapshot_record)`, the derived
@@ -274,10 +276,10 @@ When `base == 0x08` and `depth > 0`:
    **not** run total cleanup: keep the prefix, candidate key log and raw key
    state for the whole word; candidates refresh from whatever layer-held text
    remains (usually 0 when in-flight empty) and BackSpace follows the existing
-   client/decline path when no layer-held text remains. Whether whole-word-empty
-   pop applies this fresh-word cleanup or restores every pre-key field
-   (including a pending judgement/display) is open decision §8.1; this wording
-   is the provisional assumption until ruled, not a maintainer decision.
+   client/decline path when no layer-held text remains. Ruled 2026-12-26
+   (§8.1, option (a)): whole-word-empty pop applies this fresh-word cleanup
+   (delivered prefix is never cleared); it does not carry pending pre-key
+   judgement/display fields into the empty word.
 6. `hunmin_buffered_preedit_peek_key` mirrors steps 1–5 read-only for any
    BackSpace: `depth > 0` predicts consumed; `depth == 0` predicts the
    decline/pass or fallback result below without mutating state. There is no
@@ -529,43 +531,30 @@ shared/frontend paths the mechanical post-key order is:
    observed word (retyped/dismissed/kept outcomes follow existing settlement
    rules; no schema change). A queued-selected-candidate `backspace-undone`
    path keeps its existing precedence before the layer feed.
-4. The frontend calls its existing candidate refresh on the restored state.
-   If the restored word/list is non-empty and the candidate path is enabled,
-   the existing frontend code writes a new pending suggestion round for the
-   refreshed list (TSF `RefreshSuggestion` after delivery settlement; Linux
-   `after_feed` -> `candidate_frontend_refresh`; Android `refreshCandidates`
-   settling the old handle then offering). If the restored whole word is
-   empty, no list is shown and no new round is written; the old round has
-   already been settled with observed `""`.
-5. Delete-all therefore observes `""`, settles old round, refreshes to 0 and
-   writes no new round (existing TSF `BackspaceDeleteAllRetyped...` and
+4. The frontend refreshes/restores the candidate list on the restored state and
+   renders the restored candidates through the existing candidate surface.
+   **Ruled 2026-12-26 (§8.2, option (a)):** a BackSpace-only refresh does not
+   write a new pending suggestion round. The shared candidate refresh/entry
+   reason carries a post-Backspace/restore-only marker (a refresh-reason flag or
+   dedicated read-only candidate refresh path), and TSF/Linux/Android settle the
+   old round and render `candidate_shown_*`/rows without calling the FE25
+   writer. The restored list is a restored view of the existing suggestion set,
+   not a new suggestion offer; FE25's wording is reconciled by the 2026-12-26
+   FE25 amendment. If the restored whole word is empty, no list is shown and no
+   new round is written; the old round has already been settled with observed
+   `""`.
+5. Delete-all therefore observes `""`, settles the old round, refreshes to 0
+   and writes no new round (existing TSF `BackspaceDeleteAllRetyped...` and
    candidate-model delete-all FE25 expectations remain the anchor). Partial
-   BackSpace with restored candidates follows steps 1–4 and, under existing
-   frontend code, writes a new pending round for the restored candidate list.
-   A BackSpace that empties only the held/in-flight part after syllable-unit or
-   TSF interim delivery is **not** delete-all: the delivered prefix remains,
-   the observed typed word is that non-empty prefix, the old round settles
-   against it, the prefix/candidate key log is preserved and refresh returns 0
-   because no held/preedit text remains (no new round).
-
-**Open decision issue (do not treat as ruled):** whether a restored candidate
-list should be recorded as a **new FE25 suggestion round** on every BackSpace
-(as the current mechanical frontend path would do) or displayed without a new
-round until the next typed key is a statistical policy choice for the
-coordinator/maintainer. It is recorded in §8, not decided here, and tests
-affected by it are listed in §6.2. Until ruled, implementation must not bake a
-silent policy; the design's test expectation follows the chosen decision.
-
-**Conditional implementation surface once ruled:** if the chosen policy is
-“show restored candidates without writing a new pending round”, the shared
-candidate refresh/entry reason must carry a post-Backspace/restore-only marker
-(for example a refresh-reason flag or a dedicated read-only candidate refresh
-path) so TSF/Linux/Android settle the old round and render `candidate_shown_*`
-without calling the FE25 writer; the next typed key (and any other genuine
-offer trigger) resumes normal recording. That visible-without-record behavior
-must be reconciled with FE25's “every candidate it suggests” wording in the
-same maintainer ruling/requirement check (schema/fields unchanged) before
-implementation.
+   BackSpace with restored candidates follows steps 1–4: the old round settles
+   with the restored observed word and the restored candidate list is shown
+   without a new pending round; the next typed key (or any other genuine offer
+   trigger) resumes normal FE25 recording. A BackSpace that empties only the
+   held/in-flight part after syllable-unit or TSF interim delivery is **not**
+   delete-all: the delivered prefix remains, the observed typed word is that
+   non-empty prefix, the old round settles against it, the prefix/candidate key
+   log is preserved and refresh returns 0 because no held/preedit text remains
+   (no new round).
 
 ## 6. Functions, shared frontends and tests affected
 
@@ -589,20 +578,26 @@ No public signature/ABI change; the layer object is opaque (`FE15`).
   saved in snapshots; context_clear/suspend do not clear stack.
 - `libhunmin/src/candidate.c` (internal `hm_cand_layer`): do not mark
   `keys_bad` on successful restore; invalidate entries/generation on pop;
-  restore candidate key/prefix/keys_bad; keep `candidate_context_clear`,
-  `candidate_suspend` gate semantics (§4.4); ensure state-clear hooks rebind/
-  clear the layer history; preserve existing caps/guards/show-select/FE25
-  writer behavior.
+  restore candidate key/prefix/keys_bad; add the ruled §5.2 BackSpace/restore
+  refresh reason/read-only restore-refresh surface so callers can distinguish
+  BackSpace-only refresh from a genuine new offer (and expose/decide the
+  suppression contract consistently to TSF/Linux/Android); keep
+  `candidate_context_clear`, `candidate_suspend` gate semantics (§4.4); ensure
+  state-clear hooks rebind/clear the layer history; preserve existing
+  caps/guards/show-select/writer schema behavior.
 - Frontend adapters: TSF `OnTestKeyDown`/`keydispatch` for `VK_BACK` use the
   shared peek/decision agreement rather than display emptiness; all adapters
   use existing `process_key` result and existing candidate refresh path.
   Android `refreshCandidates` must preserve observed empty `""` vs unobserved
   `null` (use `candidate_typed_word`/explicit observed word for delete-all
-  FE25 settlement); Android hardware `onKeyDown` keeps shared composition/
-  autoswitch restoration but no Android candidate refresh/FE25 recording per
-  FE24/KP27. Android `DeleteUnit` rules in §4.5 (WORD empty forwards Ctrl+DEL,
-  ALL resets then dispatches Ctrl+A/DEL, SYLLABLE bound checked); no
-  per-frontend undo/candidate logic (`FE11`).
+  FE25 settlement) and, per ruled §5.2, skip writing a new pending round on a
+  BackSpace-only restore refresh while rendering the restored list; TSF
+  `RefreshSuggestion` and Linux `after_feed`/`candidate_frontend_refresh` use
+  the same restore-refresh reason to suppress the new round. Android hardware
+  `onKeyDown` keeps shared composition/autoswitch restoration but no Android
+  candidate refresh/FE25 recording per FE24/KP27. Android `DeleteUnit` rules in
+  §4.5 (WORD empty forwards Ctrl+DEL, ALL resets then dispatches Ctrl+A/DEL,
+  SYLLABLE bound checked); no per-frontend undo/candidate logic (`FE11`).
 
 ### 6.2 Existing tests needing changed expectations (design review)
 
@@ -632,21 +627,27 @@ Update existing targets/classes rather than duplicating per frontend:
 - `engine-wordset`/judgement regressions and `engine-golden-judgement`: #398
   deleted-key expectations use restored state (`P K BackSpace == P`), existing
   guards remain.
-- TSF: `tsf-judgement-test`, `tsf-hoststate-test`, `tsf-suggestion-test`
-  (Backspace settlement/visibility expectations depend on §5.2/FE25 decision),
-  plus test-phase `VK_BACK` agreement tests for pop and fallback.
+- TSF: `tsf-judgement-test`, `tsf-hoststate-test`, `tsf-suggestion-test` — Backspace
+  settlement/visibility expectations per ruled §5.2: old round settles from
+  restored observed word, restored popup/list is shown without a new pending
+  FE25 round, and the next typed key writes a new round; plus test-phase `VK_BACK`
+  agreement tests for pop and fallback.
 - fcitx5/IBus: `testjudgement`, `testhunminui`, candidate-frontend/UI tests
   asserting old abstention/hidden list on partial BackSpace; `candidate-frontend`
-  FE25 round expectations depend on §5.2.
+  FE25 expectations per ruled §5.2 (old round settled, restored list shown without
+  new pending round, next typed key resumes recording) and at most one pending
+  round in the process session.
 - Android: `AutoSwitchTest`, `CandidateSurfaceTest`, `HunminAdapterTest`,
   touch/keypad delete-unit tests (KEY/SYLLABLE/WORD/ALL) and pending-round
-  tests; add delete-all FE25 observed-empty record test (`retyped` with empty
-  `fh` rather than `unknown`), hardware composition/autoswitch restoration
-  test with no Android candidate/FE25 record (FE24 scope), WORD non-empty vs
-  preedit-empty Ctrl+DEL branch and ALL reset+Ctrl+A/DEL branch tests,
-  SYLLABLE bound/target tests; `DeleteUnit.SYLLABLE` expectations change from
-  old deletion walk to per-key pop loop (validate bound for state-dependent
-  layouts); `WORD`/`ALL` reset stack rather than pop.
+  tests per ruled §5.2 (BackSpace-only refresh settles old handle from restored
+  observed word and shows restored list without new pending round; next typed
+  key offers); add delete-all FE25 observed-empty record test (`retyped` with
+  empty `fh` rather than `unknown`), hardware composition/autoswitch
+  restoration test with no Android candidate/FE25 record (FE24 scope), WORD
+  non-empty vs preedit-empty Ctrl+DEL branch and ALL reset+Ctrl+A/DEL branch
+  tests, SYLLABLE bound/target tests; `DeleteUnit.SYLLABLE` expectations change
+  from old deletion walk to per-key pop loop (validate bound for
+  state-dependent layouts); `WORD`/`ALL` reset stack rather than pop.
 - Preserve/expand tests for FE5 delivered text, TSF interim delivered prefix,
   `word_cap` flush, secure/builder gates, choose/reset/layout/mode boundaries,
   context clear, suspend/resume and FE25 schema/fixture unchanged; add
@@ -722,54 +723,53 @@ reported as passing.
   and hardware candidate scope are in §5.2/§6.1.
 - Requirements stay in the SPEC; this document records mechanism and tests.
 
-## 8. Open decisions for coordinator/maintainer (not ruled here)
+## 8. Maintainer rulings (2026-12-26, issue #509)
 
-1. **Delete-all exact-state exception.** When a pop restores the empty whole
-   word, should the layer restore every pre-key field (including a pending
-   judgement/display from an earlier boundary) or apply the provisional
-   fresh-word cleanup described in §4.1? §4.1's cleanup wording is a
-   provisional assumption only, not a ruling; the tests in §6.2 pin whichever
-   rule is chosen. Note FE18's current 2026-12-26 wording (“deleting the last
-   composing key clears the layer state for a fresh word”) already reads as
-   option (a); if the maintainer chooses option (b), the SPEC needs an explicit
-   amendment (no verdict is recorded here). Options: (a) fresh-word reset for
-   the empty whole word (recommended, since no word is on screen and existing
-   delete-all/fresh-word tests expect clean state; delivered prefix is still
-   never cleared), or (b) restore every pre-key field including pending
-   judgement/display; flip if frontends require a pre-key pending judgement to
-   survive delete-all.
-2. **FE25 statistical policy for restored candidates.** Current frontend paths
-   would write a new pending suggestion round for the restored candidate list
-   after BackSpace refresh, after settling the old round with the restored
-   observed word. Should restored candidates be recorded as a new round, or
-   displayed/refreshed without a new FE25 offer until the next typed key?
-   Recommended: suppress a new pending round on a BackSpace-only refresh (still
-   settle the old round and show restored list) to avoid double-offering the
-   same candidate and biasing outcome/backspaces-saved statistics; flip if the
-   trial requires every visible candidate offer to be recorded. If suppression
-   is chosen, the §5.2 conditional refresh-reason/visible-without-record
-   surface and FE25 wording reconciliation must be implemented; existing
-   TSF/Linux/Android suggestion tests need their expectations pinned.
-3. **Provisional snapshot caps and baseline/fail-closed tradeoff.** Confirm or
-   revise `512` entries / `96 KiB` per layer after measuring exact `sizeof`,
-   capacity/realloc peak, push/pop timing and high-water memory on desktop, the
-   named Android AVD and SM-S938N. The design uses synthesized post-delivery
-   baseline frames to avoid sticky abstention after a delivery key; if
-   measurement/complexity rejects that route, the alternative is to add
-   mid-key delivery checkpointed history to FE18's explicit unrecoverable-
-   history exception (sticky abstention after an immediate BackSpace on new
-   in-flight composition after syllable/TSF-interim/word_cap delivery), which
-   is a requirement/maintainer decision and must be measured/ruled before
-   implementation, not silently chosen. Changing evicted/allocation-failure
-   fallback (no abstention or a user-visible indicator) is likewise a separate
-   requirement decision.
-4. **Confirmation of historical design records.** Dated superseded pointers
-   were added at the old Backspace clauses in the design documents listed in
-   the preamble (`DESIGN-CANDIDATE-MODEL` §2.4/§7.2/§7.3/§11.1/§11.3/§12,
-   `DESIGN-FRONTEND` §5.2, `DESIGN-AUTOSWITCH-CANDIDATES` §3.1/§4.1/§11,
-   `DESIGN-LINUX-CANDIDATE` §2.2/§4.2/§4.3/§7.1/§9/§10,
-   `DESIGN-TSF-CANDIDATE` §3.3/§5.3/§7.2, `DESIGN-ANDROID-CANDIDATE` §2.4/§4,
-   `DESIGN-SUGGESTION-RECORD` §467.2/validation response). Confirm those
-   records remain historical (measurements preserved) rather than rewriting
-   their text; recommended: keep history with pointers, as they are the
-   evidence of pre-#509 behavior.
+Maintainer ruling (2026-12-26, verbatim):
+
+> "권고대로 진행."
+
+All four recommendations below were approved as recommended (option A each);
+they are settled design direction, not open decisions. The measurement gates
+recorded under item 3 remain implementation measurement obligations before
+locking the provisional constants.
+
+1. **Delete-all exact-state exception — ruled option (a): fresh-word reset for
+   the empty whole word.** When a pop restores the empty whole composing word
+   (including candidate delivered `prefix == 0` and no held word/preedit), the
+   layer applies the fresh-word cleanup in §4.1: failsafe word/raw-key/candidate/
+   display/judgement state is reset for a new word, and a non-empty delivered
+   prefix is never cleared. The layer does not carry a pending pre-key
+   judgement/display from before the emptied word into the fresh state. FE18's
+   2026-12-26 wording ("deleting the last composing key clears the layer state
+   for a fresh word") already states this; tests pin it.
+2. **FE25 statistical policy for restored candidates — ruled option (a):
+   suppress a new pending suggestion round on a BackSpace-only refresh.** The old
+   open FE25 round is settled before any refresh with the **restored observed
+   word** (including `""` for whole-word delete-all; retyped/dismissed as the
+   existing settle rules decide); the restored candidate list is then rendered
+   from the restored state **without writing a new pending FE25 round** until the
+   next typed key or other genuine offer trigger. The restored list is a restored
+   view of the existing suggestion set, not a new suggestion offer; the FE25
+   2026-12-26 amendment records this reconciliation of "every suggestion" wording.
+   §5.2/§6.1 define the refresh-reason/restore-only surface required in the
+   shared candidate layer and each frontend; existing TSF/Linux/Android
+   suggestion tests are pinned to this ruling.
+3. **Snapshot caps and baseline direction — ruled: adopt the synthesized
+   post-delivery baseline/depth-0 model and keep `512` entries / `96 KiB` per
+   layer provisional, measurement-gated.** The baseline/depth-0 model in §2/§4.3
+   is adopted; the alternative of adding mid-key delivery checkpointed history
+   to FE18's unrecoverable-history exception is not chosen. `512`/`96 KiB`
+   remain provisional until the implementation measures exact `sizeof`, derived
+   effective limit, capacity growth/realloc peak, push/pop timing and high-water
+   memory on a desktop host, the named Android AVD and the SM-S938N phone, and
+   records those values; constants are locked only after that measurement gate.
+   Evicted/allocation-failed history keeps the §4.2 fail-closed fallback; any
+   future change to that fallback or to the caps is a separate requirement
+   decision, not part of this ruling.
+4. **Historical design records — ruled: keep the dated superseded pointers and
+   records as historical evidence.** The older design documents/sections listed
+   in the preamble keep their original measurements and wording as historical
+   evidence of pre-#509 behavior, with the dated superseded pointers added; no
+   rewrite is performed. The requirement and current mechanism live in
+   `docs/SPEC-FRONTEND.md` §FE18/FE24/FE25 and this design record.
