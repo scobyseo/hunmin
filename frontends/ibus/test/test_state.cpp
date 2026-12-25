@@ -651,10 +651,15 @@ TEST_F(IbusStateTest, Fe24SelectionKeysDefaultF1F2AndConfiguredDigitSpace) {
     /* Under sin3-p2-basic '1' is a literal composing key, so the layer handles
      * it (returns 1) by feeding the word, not by selecting candidate rank 0. */
     EXPECT_EQ(Key('1'), 1) << "fallback digit is fed as a literal";
+    EXPECT_EQ(rec_.preedit, "가1") << "literal digit stays in the composing word";
     EXPECT_EQ(rec_.committed, "") << "fallback digit does not select rank 0";
     EXPECT_TRUE(hunmin_state_candidates_open(state_))
         << "fed digit leaves the candidate list open";
-    EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 0)), "가나");
+    /* The refreshed key log is kf1: deleting the extra literal digit is the
+     * one-edit correction 가 (the former kf prefix completions 가나/가다 no
+     * longer match the typed key sequence). */
+    EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 0)), "가");
+    EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 1)), "각");
     hunmin_state_reset(state_);
     Type("kf");
     ASSERT_TRUE(hunmin_state_candidates_open(state_));
@@ -688,8 +693,10 @@ TEST_F(IbusStateTest, Fe24SelectionKeysInvalidBeforeLayerFallsBackToDefault) {
     ASSERT_TRUE(hunmin_state_candidates_open(state_));
     rec_.Clear();
     EXPECT_EQ(Key('1'), 1) << "fresh-layer fallback feeds the literal digit";
+    EXPECT_EQ(rec_.preedit, "가1") << "fresh-layer literal digit stays composing";
     EXPECT_EQ(rec_.committed, "");
     EXPECT_TRUE(hunmin_state_candidates_open(state_));
+    EXPECT_EQ(std::string(hunmin_state_candidate_text(state_, 0)), "가");
     hunmin_state_reset(state_);
     Type("kf");
     rec_.Clear();
