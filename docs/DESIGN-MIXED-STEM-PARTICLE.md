@@ -291,37 +291,48 @@ record; the currently committed `recognize-rules.json` has no `mixed` object,
 `ranking.json` has no `mixed_weight`/`mixed_bias`, and `meta.json` has no
 `ko_particles`/`ko_verbal_endings`/`method.recognition.mixed` and still says
 `model_version: "candidate/1"`.** The following is the implementation
-regeneration target:
+regeneration target; its initial data values (class list, bounds, weights,
+flags) are provisional under open maintainer decision 6, not rulings:
 
 | file | target change in this design |
 |---|---|
 | `recognize-rules.json` | Add optional `mixed` object: `particle_attachment_classes` (initial `["nominal"]`), `stem_sources` (initial `["dictionary","command","compound","user"]`), `min_stem_len` (2), `max_splits` (8), `max_suffix_keys` (12), `max_candidates` (2), `suppress_when_whole_recognized` (true). Schema string/version stay `hunmin.candidate-recognize-rules/1` and `1`; absent means disabled. Builder writes it; doctor validates exact class vocabulary, uniqueness/non-empty lists, finite in-range integer bounds (booleans rejected), matching particle rows by the subset predicate, and classification counts. |
 | `recognize-ko.bin` | No format change and no new file. The contract states the builder classification: particle rows `allow=1`, verbal endings `allow=6`, derivational suffixes `allow=9`. Doctor/fixture check require every ending/particle row allow in {1,6,9} and counts matching `meta.json` (`ko_particles`, `ko_verbal_endings`, `ko_suffixes`, sum `ko_endings`). No new corpus, source or licence term. |
-| `ranking.json` | Add finite `mixed_weight` and `mixed_bias` numbers to every profile; builder writes initial 0.0; absent defaults to 0.0 for older data/readers. Schema/version and existing `source_weights`/`source_biases` maps unchanged (no `source_weights["mixed"]` key, so an old engine/doctor reading rebuilt data does not reject the file). |
-| `meta.json` | Add `counts.recognition.ko_particles` (defined as allow=1 ending/particle rows from `kfreq-particles`; target 155, not a source-form count and not the runtime mask-selected count), `counts.recognition.ko_verbal_endings` (allow=6 rows; target 521), `method.recognition.mixed` object with required non-empty strings `rules`, `particle_rows`, `key_mapping`, and bump `model_version` `candidate/1` -> `candidate/2` with all `method.recognition.files.*.model_version` following `candidate/2`. Doctor validates shapes/counts/files metadata consistency. |
+| `ranking.json` | Add finite `mixed_weight` and `mixed_bias` numbers to every profile (initial 0.0, provisional); absent defaults to 0.0 for older data/readers; `model_version` becomes `candidate/2` with the `--model-version candidate/2` regeneration. Schema/version and existing `source_weights`/`source_biases` maps unchanged (no `source_weights["mixed"]` key, so an old engine/doctor reading rebuilt data does not reject the file). |
+| `meta.json` | Add `counts.recognition.ko_particles` (defined as allow=1 ending/particle rows from `kfreq-particles`; target 155, not a source-form count and not the runtime mask-selected count), `counts.recognition.ko_verbal_endings` (allow=6 rows; target 521), exact `method.recognition.mixed` object with five deterministic string fields: `rules` = `"recognize-rules.json mixed group; kfreq-particles particle rows allow=nominal (1); subset class match; exact NFC form; condition not evaluated on Latin stem"`, `particle_rows` = `"recognize-ko.bin ending/particle rows from kfreq-particles (allow=1)"`, `key_mapping` = `"runtime replay through active layouts; no stored particle key map"`, `rules_sha256` = SHA-256 of written `recognize-rules.json` bytes, `ranking_sha256` = SHA-256 of written `ranking.json` bytes; bump `model_version` `candidate/1` -> `candidate/2` and require equality of `meta.model_version` with `ranking.json` `model_version`, every `error-*.json` `identity.model_version`, and every `method.recognition.files[*].model_version`. Doctor validates shapes/counts/constants/hashes/files metadata consistency. |
+| `error-*.json` | Change only `identity.model_version` to `candidate/2` (via the same builder flag); schema, threshold, alphabet, classes, adjacency, rare keys and evaluation rows keep identical content, while file hashes change because of that identity string. Doctor requires `identity.model_version == meta.model_version`; implementation records the new hashes as changed files, not byte-identical ones. |
 | `LICENSE.md` | Expected unchanged; existing `kfreq` (KOGL Type 1) and `krdict` (CC-BY-SA 2.0 KR) attribution covers the existing particle/ending rows. Implementation verifies byte-identical. |
 | layout data (`libhunmin/data/layouts/`) | Unchanged. The mixed split's particle key mapping is derived at runtime by replaying suffix keys on the active Hangul layout; no per-layout particle key map is stored or hand-edited. |
 
-`model_version` consequence: the artifact bump to `candidate/2` (with the file
-metadata entries updated) means FE25 `mv`/base-model grouping separates
-pre-#339 `candidate/1` rounds from #339 `candidate/2` rounds; old records stay
-`candidate/1` and are never mixed into the `candidate/2` base-model grouping.
-This is a design recommendation recorded explicitly; keeping `candidate/1`
-would group different recognition rules/scoring under one base-model identity
-and is not preferred.
+`model_version` consequence: the artifact bump to `candidate/2` runs through the
+builder's existing `--model-version candidate/2`, which passes the value into
+the error models, `ranking.json`, `meta.json` and the recognition file metadata.
+FE25 `mv`/base-model grouping separates pre-#339 `candidate/1` rounds from
+#339 `candidate/2` rounds; old records stay `candidate/1` and are never mixed
+into the `candidate/2` base-model grouping. The doctor/metadata rule is
+equality across `meta.model_version`, `ranking.json` `model_version`, every
+error model `identity.model_version`, and every
+`method.recognition.files[*].model_version` (`candidate/2` on the regenerated
+artifact). Each `error-*.json` therefore changes its `identity.model_version`
+only and its hash; its error data is unchanged. `ranking.json` changes its
+`model_version` along with the new mixed weights. This is a design
+recommendation recorded explicitly; keeping `candidate/1` would group
+different recognition rules/scoring under one base-model identity and is not
+preferred.
 
 Regeneration is a deterministic builder run (no hand edits) **but is
 environment-bound** because the approved kfreq/krdict/sentence/count/Latin
 inputs live outside the repository. The implementation must run the builder
-with those external inputs, preserve their logical ids/SHA-256 in `meta.json`,
-verify expected unchanged files byte-for-byte (`lexicon.bin`,
-`recognize-ko.bin`, `derived-ko.bin`, `recognize-latin.bin`, layout key
-indexes, error models, `LICENSE.md`) with `cmp`/hashes, and record counts,
-hashes and unchanged files in `docs/IMPLEMENTATION-456.md` as the #487 rebuild
-did. Older data without the optional fields disables mixed candidates; newer
-data with the optional fields is ignored by older engines/doctors (no
-`source_weights` change) and does not force a package-order break for existing
-features.
+with those external inputs and `--model-version candidate/2`, preserve their
+logical ids/SHA-256 in `meta.json`, verify the expected unchanged files
+byte-for-byte (`lexicon.bin`, `recognize-ko.bin`, `derived-ko.bin`,
+`recognize-latin.bin`, the three `keys-*.bin` indexes and `LICENSE.md`) with
+`cmp`/hashes, verify the three `error-*.json` files differ only in
+`identity.model_version`, and record counts, hashes, changed files and
+unchanged files in `docs/IMPLEMENTATION-456.md` as the #487 rebuild did. Older
+data without the optional fields disables mixed candidates; newer data with
+the optional fields is ignored by older engines/doctors (no `source_weights`
+change) and does not force a package-order break for existing features.
 
 ## Candidate metadata, FE25 and replacement span
 
@@ -380,18 +391,20 @@ validators/ingest/readers:
   `cause=none`, `eu=none`, `ei=255`, `ep=none`, `ew=0`, `ed=0`; the normal
   confidence (`cf`/`cv` = `relative-shown-softmax-v2`), shown-rank/count
   (`rk`/`on`), layout (`lay`/`llay`) and hashing rules apply.
-- `oc=pending`: `mc=none`; `oc=kept`: `mc=none` (the mixed choice never changes
-  mode, so a kept mixed record can never carry `mc=hangul` or `mc=latin`);
-  `not-chosen`, `not-shown`, `dismissed`, `retyped`, `backspace-undone`:
-  `mc=none`; `oc=unknown`: `mc=none` or `unknown` as existing matrix (never a
-  hangul/latin switch attributed to the mixed candidate); `oc=mode-switched`
-  keeps the existing matrix only for an unrelated mode change before
-  settlement and is never caused by choosing the mixed candidate.
+- For `mc`/`oc`, the identical rule in FE25 and DESIGN-SUGGESTION-RECORD
+  applies: `oc=kept`, `pending`, `not-chosen`, `not-shown`, `dismissed`,
+  `retyped` and `backspace-undone` require `mc=none`; `oc=unknown` allows
+  `mc=none` or `mc=unknown` (never `mc=hangul`/`latin`); `oc=mode-switched`
+  keeps the existing `mc=hangul`/`latin`/`unknown` matrix only for an unrelated
+  mode change before settlement and is never caused by choosing the mixed
+  candidate.
 - Reject any record with `ck=mixed` and contradictory values, including
   `mode=hangul`, `cl=hangul`, `co=1`, `ok=typo`, a non-canonical completion
-  metadata field, or `mc=hangul`/`mc=latin` on `oc=kept`/`pending`. The C,
-  Kotlin and Python validators, writers and readers all reject such records
-  fail closed rather than misreading them.
+  metadata field, `mc=hangul`/`mc=latin` on any outcome other than the
+  unrelated `oc=mode-switched` matrix case, or `mc=unknown` on a
+  non-`oc=unknown` outcome. The C, Kotlin and Python
+  validators, writers and readers all reject such records fail closed rather
+  than misreading them.
 
 **Allowlists and code contract names to update at implementation** (design
 phase names them, does not edit code):
@@ -414,9 +427,16 @@ phase names them, does not edit code):
   with `cl=latin`, `co=0`, `mc=none`, canonical completion metadata; keep the
   existing unknown-source-kind skip/drop-round fail-closed behavior for old
   mappings.
-- `libhunmin/include/hunmin.h`: update the `candidate_source_kind` comment to
-  name the added `mixed` source kind (implementation deliverable; this
-  docs-only design branch does not edit the header/ABI).
+- **HARD implementation gate before code/ABI acceptance (tree is currently stale):**
+  the `libhunmin/include/hunmin.h` comment above
+  `hunmin_buffered_preedit_candidate_source_kind` still lists the closed
+  seven-value set (`lexicon|dictionary|command|compound|ending|user|other`)
+  without `mixed`. This docs-only branch does not edit the header/ABI and does
+  not claim tree consistency for that comment. Implementation must update the
+  comment to include `mixed` (mixed Latin stem + Korean particle candidate,
+  FE25 2026-12-26 convention) in the code/validator change series and record
+  that check before code/ABI acceptance; until then the header contract and
+  the FE25 allowlists are stale, not silently consistent.
 - Shared schema fixture and vectors (`tests/suggestion/vector.json` and the C/
   Kotlin/Python record tests), plus `docs/SPEC-FRONTEND.md` §FE24/§FE25,
   `docs/DESIGN-SUGGESTION-RECORD.md` Issue #482 extension,
@@ -572,8 +592,9 @@ not measurements made here.
   dedupe/`cand_vec_finish` path and `mixed_weight`/`mixed_bias`.
 - Metadata/scoring: shown mapping/confidence unchanged, `mixed_weight`/bias
   applied and absent default 0.0, source-kind precedence/dedupe for multiple
-  splits, caps, `candidate_source_kind` returns `"mixed"` and header comment
-  updated at implementation.
+  splits, caps, `candidate_source_kind` returns `"mixed"`; the header comment
+  update is the hard implementation gate above (currently stale, not claimed
+  done).
 
 **Data/doctor/fixtures:**
 
@@ -588,26 +609,73 @@ not measurements made here.
   in {1,6,9} and row counts matching meta). Add negative fixture cases for
   malformed/missing mixed rules, unknown/duplicate/empty classes or sources,
   out-of-range/non-integer bounds, non-boolean flags, non-finite/non-numeric
-  `mixed_weight`/`mixed_bias`, meta count mismatches and classification-contract
-  violations. `tools/candidate-eval.py --selfcheck` is the existing real
+  `mixed_weight`/`mixed_bias`, meta/ranking/error/file `model_version`
+  mismatches, mixed rules with no matching particle rows, ending rows with
+  unexpected allow masks (proof the classification check fails closed), meta
+  count mismatches and classification-contract violations.
+  `tools/candidate-eval.py --selfcheck` is the existing real
   evaluation-tool selfcheck; **the builder currently has no `--selfcheck` CLI**.
   Do not claim one exists; either add an explicit builder selfcheck as an
   implementation deliverable or verify deterministic rebuild by re-running the
   builder with the same external approved inputs (hashes in `meta.json`) and
   comparing bytes/hashes. That rebuild is environment-bound because the inputs
   (kfreq/krdict/sentences/counts/Latin sources) live outside the repository.
-- Synthetic fixture `libhunmin/tests/fixtures/candidate/` updated with the
-  mixed rules/fields, multi-class/allow=9/6 fixtures and a disabled/absent
-  fixture, kept outside `libhunmin/data/`; fixture doctor/eval selfcheck green.
+- **Synthetic fixture layout (base fixture stays mixed-absent; mixed only in
+  staged roots).** The committed base fixture
+  `libhunmin/tests/fixtures/candidate/` keeps `recognize-ko.bin` with 0 forms
+  and 0 ending rows, `meta.counts.recognition.ko_endings=0` (no
+  `ko_particles`/`ko_verbal_endings`/`method.recognition.mixed`),
+  `recognize-rules.json` without `mixed`, `ranking.json` without
+  `mixed_weight`/`mixed_bias`, and `model_version="fixture/1"` in meta,
+  ranking, every error model and `method.recognition.files.*`; existing
+  base-fixture candidate tests remain unchanged. The loader treats absent
+  `mixed` as disabled; the doctor accepts absent `mixed` plus legacy metadata
+  when `recognize-ko.bin` has 0 ending/particle rows and `mixed` is absent,
+  while strictly validating rules/counts/classification whenever `mixed` is
+  present or rows exist; the committed-data check in
+  `candidate-fixture-check.py` still requires all #339 fields in
+  `libhunmin/data/candidate/`.
+  Mixed tests use staged fixture roots (copies/temporary roots outside
+  `libhunmin/data/`, never changing the base fixture):
+  - valid mixed root: `recognize-ko.bin` has one allow=1 particle row (for
+    example `은`, count `35606`, condition `final_consonant_present` = 1) and
+    matching meta `ko_forms=0`, `ko_endings=1`, `ko_particles=1`,
+    `ko_verbal_endings=0`, `ko_suffixes=0`; `recognize-rules.json` includes
+    `mixed` (`particle_attachment_classes=["nominal"]`, etc.); `ranking.json`
+    includes `mixed_weight`/`mixed_bias`; the staged recognition data
+    recognizes the chosen Latin stem (for example a staged `recognize-latin.bin`
+    row or dictionary/user word `sample`); `meta.method.recognition.mixed` uses
+    the exact five-string/hash shape; `model_version="fixture/2"` appears in
+    meta, ranking, every error model's `identity.model_version` and
+    `method.recognition.files.*`; the staged layout's suffix keys replay to the
+    chosen row form (`은`).
+  - multi-class/row-kind roots: copies of the valid root with allow=1, allow=6
+    and allow=9 rows for the test form and matching meta counts
+    (`ko_particles`, `ko_verbal_endings`, `ko_suffixes`, `ko_endings`); rules
+    `["nominal"]` vs `["nominal","adverb"]` vs
+    `["nominal","verb","adjective"]` exercise subset matching and negatives.
+  - negative doctor roots: (a) rules `["nominal"]` with only allow=9 (or only
+    allow=6) ending rows and matching meta counts -> doctor fails with no
+    matching particle rows; (b) an ending row with an unexpected allow mask
+    (for example 0x03 or 0x0f) -> doctor classification check fails closed even
+    if counts sum; (c) malformed/missing mixed rules fields/bounds/classes/
+    sources, non-finite/non-numeric `mixed_weight`/`mixed_bias`, meta count
+    mismatches, or meta/ranking/error/file metadata `model_version` mismatch ->
+    doctor/fixture check fails. Fixture doctor/eval selfcheck remains green on
+    the base fixture and the valid staged root.
 
 **FE25/schema (`suggestion-record-vector`, `suggestion-record-selfcheck`,
 Android unit tests):**
 
 - Positive `ck=mixed` vectors for C/Kotlin/Python writers/validators/readers
-  (`mode=latin`, `cl=latin`, `co=0`, `ck=mixed`, `mc=none`, completion fields,
-  `by_candidate_kind.mixed` count-only report); negative vectors rejecting
-  inconsistent mixed records (`cl=hangul`, `mode=hangul`, `co=1`, `ok=typo`,
-  non-canonical cause/eu/ei/ep/ew/ed, `mc=hangul` on kept/pending, malformed
+  (`mode=latin`, `cl=latin`, `co=0`, `ck=mixed`, `mc=none` on kept/pending/
+  non-switch outcomes, `oc=unknown` with both accepted `mc=none` and
+  `mc=unknown`, completion fields, `by_candidate_kind.mixed` count-only
+  report); negative vectors rejecting inconsistent mixed records
+  (`cl=hangul`, `mode=hangul`, `co=1`, `ok=typo`, non-canonical
+  cause/eu/ei/ep/ew/ed, `mc=hangul`/`latin` on outcomes other than the
+  unrelated `oc=mode-switched` case, `mc=unknown` on
+  `oc=kept`/`pending`/other non-`unknown` outcomes, malformed
   mixed fields) and verifying old-v2-allowlist fail-closed behavior at the
   schema/validator level. Keep ring schema/record version and privacy/no-raw-
   text/opt-out checks green; `SuggestionMappingTest`/`CandidateSurfaceTest`
@@ -648,10 +716,12 @@ Android unit tests):**
   refresh, no single key >5 ms warm**, and cold first-key **≤10 ms** with
   `candidate_prepare` called off the key path; `docs/DESIGN-AUTOSWITCH-CANDIDATES.md` §2.6/§7 also record the PC
   p50/p95 target and pending device numbers. Measure the mixed split pass
-  worst case with `N=64` keys, up to 12 suffix attempts (initial `max_splits`
-  8), dictionary/compound/user stems (and symbol-command stems if decision 4
-  keeps them) against those targets on this PC and `[device]`; no new corpus
-  scan or unbounded work is allowed. Run `tools/ci-time-budget.sh build` before
+  worst case with `N=64` keys and up to
+  `min(max_splits, max_suffix_keys, N-1)` evaluated split indices (initial 8;
+  hard max 32 — not 12 suffix attempts with `max_splits=8`),
+  dictionary/compound/user stems (and symbol-command stems if decision 4 keeps
+  them) against those targets on this PC and `[device]`; no new corpus scan or
+  unbounded work is allowed. Run `tools/ci-time-budget.sh build` before
   and after extending tests and `ctest --test-dir build -j16 -LE slow` green at
   implementation; the design phase runs only docs checks (`req-map-check.py`
   and `docs-lint.py`) because no build tree exists here.
