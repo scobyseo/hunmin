@@ -327,6 +327,13 @@ static hunmin_buffered_preedit *make_layer_latin(hunmin_ctx *ctx, int policy, co
 static hunmin_buffered_preedit *make_layer(hunmin_ctx *ctx, int policy) {
     return make_layer_latin(ctx, policy, "us-qwerty");
 }
+static void ensure_latin_layer(hunmin_buffered_preedit *l) {
+    if (hunmin_buffered_preedit_language(l) != HUNMIN_LANGUAGE_LATIN) {
+        hunmin_key_result out;
+        memset(&out, 0, sizeof out);
+        hunmin_buffered_preedit_toggle_language(l, &out);
+    }
+}
 
 static hunmin_candidate_frontend *make_cf(const char *fe, FakeHost *fake,
                                           hunmin_buffered_preedit *layer,
@@ -1596,6 +1603,129 @@ int main(void) {
                             strcmp(round[i].ck, "mixed") == 0) saw_kept = 1;
                     CHECK(saw_kept, "mixed kept outcome recorded with ck=mixed");
                 }
+                /* Default F1 selection path chooses the mixed row. */
+                hunmin_candidate_frontend_reset_local(cf);
+                hunmin_buffered_preedit_reset(l);
+                ensure_latin_layer(l);
+                type_keys(cf, l, &fake, "samplejgs");
+                CHECK(find_row(cf, "sample\uC740") >= 0, "mixed row before F1");
+                {
+                    hunmin_key_event ev;
+                    memset(&ev, 0, sizeof ev);
+                    ev.id = HUNMIN_KEY_F1;
+                    ev.candidates_open = 1;
+                    CHECK(hunmin_buffered_preedit_classify(l, &ev) ==
+                              HUNMIN_KEY_CANDIDATE_SELECT,
+                          "open F1 classified select on mixed row");
+                    reset_fake(&fake);
+                    CHECK(hunmin_candidate_frontend_handle_select_key_event(cf, &ev) == 1,
+                          "F1 selects mixed row");
+                    CHECK(strcmp(fake.delivered, "sample\uC740") == 0,
+                          "F1 delivered mixed text: %s", fake.delivered);
+                    CHECK(fake.apply_calls == 0 && hunmin_buffered_preedit_language(l) ==
+                              HUNMIN_LANGUAGE_LATIN,
+                          "F1 mixed selection keeps Latin, no mode switch");
+                    CHECK(hunmin_buffered_preedit_take_judgement(l) == -1,
+                          "F1 mixed selection leaves no judgement");
+                    /* Default F2 is unclaimed on the one-row mixed list. */
+                    hunmin_candidate_frontend_reset_local(cf);
+                    hunmin_buffered_preedit_reset(l);
+                    ensure_latin_layer(l);
+                    type_keys(cf, l, &fake, "samplejgs");
+                    ev.id = HUNMIN_KEY_F2;
+                    ev.candidates_open = 1;
+                    CHECK(hunmin_buffered_preedit_classify(l, &ev) !=
+                              HUNMIN_KEY_CANDIDATE_SELECT,
+                          "unbound shown rank 1 F2 unclaimed on mixed list");
+                    CHECK(hunmin_candidate_frontend_handle_select_key_event(cf, &ev) == 0,
+                          "F2 handler declines absent rank");
+                }
+                /* Configurable F2 now binds displayed rank 0 and selects mixed. */
+                CHECK(hunmin_candidate_frontend_set_select_keys(cf, "F2,F1,,,,,,") == 1,
+                      "swapped F2/F1 binding accepted");
+                hunmin_candidate_frontend_reset_local(cf);
+                hunmin_buffered_preedit_reset(l);
+                ensure_latin_layer(l);
+                type_keys(cf, l, &fake, "samplejgs");
+                CHECK(find_row(cf, "sample\uC740") >= 0, "mixed row before configurable F2");
+                {
+                    hunmin_key_event ev;
+                    memset(&ev, 0, sizeof ev);
+                    ev.id = HUNMIN_KEY_F2;
+                    ev.candidates_open = 1;
+                    CHECK(hunmin_buffered_preedit_classify(l, &ev) ==
+                              HUNMIN_KEY_CANDIDATE_SELECT,
+                          "configured F2 classified select on mixed row");
+                    reset_fake(&fake);
+                    CHECK(hunmin_candidate_frontend_handle_select_key_event(cf, &ev) == 1,
+                          "configured F2 selects mixed row");
+                    CHECK(strcmp(fake.delivered, "sample\uC740") == 0,
+                          "configured F2 delivered mixed text: %s", fake.delivered);
+                    CHECK(fake.apply_calls == 0, "configured selection no mode switch");
+                }
+                /* Configurable digit binding selects mixed row. */
+                CHECK(hunmin_candidate_frontend_set_select_keys(cf, "U+0031,,,,,,,") == 1,
+                      "digit binding accepted");
+                hunmin_candidate_frontend_reset_local(cf);
+                hunmin_buffered_preedit_reset(l);
+                ensure_latin_layer(l);
+                type_keys(cf, l, &fake, "samplejgs");
+                {
+                    hunmin_key_event ev;
+                    memset(&ev, 0, sizeof ev);
+                    ev.id = HUNMIN_KEY_TEXT;
+                    ev.base = '1';
+                    ev.candidates_open = 1;
+                    CHECK(hunmin_buffered_preedit_classify(l, &ev) ==
+                              HUNMIN_KEY_CANDIDATE_SELECT,
+                          "configured digit classified select on mixed row");
+                    reset_fake(&fake);
+                    CHECK(hunmin_candidate_frontend_handle_select_key_event(cf, &ev) == 1,
+                          "configured digit selects mixed row");
+                    CHECK(strcmp(fake.delivered, "sample\uC740") == 0,
+                          "configured digit delivered mixed text: %s", fake.delivered);
+                    CHECK(fake.apply_calls == 0, "digit selection no mode switch");
+                }
+                CHECK(hunmin_candidate_frontend_set_select_keys(cf, "F1,F2,,,,,,") == 1,
+                      "default select keys restored");
+                /* Delivered prefix `sample`: eligible; selection delivers only
+                 * the suffix `은` and the client's sample survives. */
+                hunmin_candidate_frontend_reset_local(cf);
+                hunmin_buffered_preedit_reset(l);
+                ensure_latin_layer(l);
+                type_keys(cf, l, &fake, "sample");
+                (void)hunmin_buffered_preedit_take_word(l);
+                type_keys(cf, l, &fake, "jgs");
+                CHECK(find_row(cf, "sample\uC740") >= 0,
+                      "delivered-prefix sample still offers mixed row");
+                {
+                    hunmin_key_event ev;
+                    memset(&ev, 0, sizeof ev);
+                    ev.id = HUNMIN_KEY_F1;
+                    ev.candidates_open = 1;
+                    reset_fake(&fake);
+                    CHECK(hunmin_candidate_frontend_handle_select_key_event(cf, &ev) == 1,
+                          "delivered-prefix F1 selects mixed row");
+                    CHECK(strcmp(fake.delivered, "\uC740") == 0,
+                          "delivered-prefix mixed commit is suffix only: %s", fake.delivered);
+                    CHECK(fake.apply_calls == 0, "delivered-prefix selection no mode switch");
+                }
+                /* Delivered prefix `samplej`: mixed row filtered out, no
+                 * delivered-text rewrite and stale/unshown selection declined. */
+                hunmin_candidate_frontend_reset_local(cf);
+                hunmin_buffered_preedit_reset(l);
+                ensure_latin_layer(l);
+                reset_fake(&fake);
+                type_keys(cf, l, &fake, "samplej");
+                (void)hunmin_buffered_preedit_take_word(l);
+                type_keys(cf, l, &fake, "gs");
+                CHECK(find_row(cf, "sample\uC740") < 0,
+                      "delivered-prefix samplej filters mixed row out");
+                CHECK(!hunmin_candidate_frontend_candidates_open(cf),
+                      "no replaceable span leaves no mixed candidate list");
+                CHECK(hunmin_candidate_frontend_select_row(cf, 0) == 0,
+                      "stale mixed row/select declined after filter");
+                CHECK(fake.delivered[0] == 0, "no delivered text rewritten");
                 free_cf_layer(cf, l);
             }
             cleanup_state();

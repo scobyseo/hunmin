@@ -137,6 +137,10 @@ internal object SuggestionMapping {
                 diagnostics.add("skip round: mixed candidate requires latin language")
                 return Outcome(emptyList(), diagnostics)
             }
+            if (candidateKind == "mixed" && round.mode != "latin") {
+                diagnostics.add("skip round: mixed candidate requires latin mode round")
+                return Outcome(emptyList(), diagnostics)
+            }
             val kind = e.kind
             if (candidateKind == "mixed" && kind != "completion") {
                 diagnostics.add("skip round: mixed candidate requires completion kind")

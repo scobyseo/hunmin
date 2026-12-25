@@ -385,6 +385,7 @@ typedef struct {
     double source_weight[8];
     double source_bias[8];
     double mixed_weight, mixed_bias;
+    int mixed_bad; /* malformed mixed_weight/mixed_bias -> mixed pool fail-closed */
     double neutral_context, neutral_frequency;
 } rank_profile;
 
@@ -478,6 +479,7 @@ struct hm_cand_data {
     bool rules_ok, latin_ok, ko_ok;
     int recog_state; /* combined: 1 when rules+latin+ko all loaded */
     bool recog_ok;
+    bool mixed_ranking_ok; /* malformed ranking mixed fields disable mixed only */
     recog_rules rules;
     lat_entry *latin;
     uint32_t nlatin;
@@ -1015,15 +1017,22 @@ static bool parse_profile_fields(const cJSON *pj, int ki, rank_profile *p) {
             p->source_bias[si] = it->valuedouble;
         }
     }
+    /* Malformed optional mixed score fields fail closed for mixed candidates
+     * only: keep loading the profile/ranking (existing candidates and
+     * autoswitch stay available) and disable the mixed pool. */
     const cJSON *mwj = cJSON_GetObjectItemCaseSensitive(pj, "mixed_weight");
     if (mwj) {
-        if (!cJSON_IsNumber(mwj) || !isfinite(mwj->valuedouble)) return false;
-        p->mixed_weight = mwj->valuedouble;
+        if (!cJSON_IsNumber(mwj) || !isfinite(mwj->valuedouble))
+            p->mixed_bad = 1;
+        else
+            p->mixed_weight = mwj->valuedouble;
     }
     const cJSON *mbj = cJSON_GetObjectItemCaseSensitive(pj, "mixed_bias");
     if (mbj) {
-        if (!cJSON_IsNumber(mbj) || !isfinite(mbj->valuedouble)) return false;
-        p->mixed_bias = mbj->valuedouble;
+        if (!cJSON_IsNumber(mbj) || !isfinite(mbj->valuedouble))
+            p->mixed_bad = 1;
+        else
+            p->mixed_bias = mbj->valuedouble;
     }
     json_num(pj, "neutral_context", &p->neutral_context);
     json_num(pj, "neutral_frequency", &p->neutral_frequency);
@@ -1057,6 +1066,7 @@ static bool load_ranking(hm_cand_data *d) {
     free(buf);
     if (!root) return false;
     bool ok = false;
+    d->mixed_ranking_ok = true;
     const char *schema = json_str(root, "schema");
     if (!schema || strcmp(schema, "hunmin.candidate-ranking/2") != 0) goto done;
     const cJSON *profs = cJSON_GetObjectItemCaseSensitive(root, "profiles");
@@ -1078,6 +1088,7 @@ static bool load_ranking(hm_cand_data *d) {
             rank_profile tmp;
             memset(&tmp, 0, sizeof tmp);
             if (!parse_profile_fields(pj, ki, &tmp)) goto done;
+            if (tmp.mixed_bad) d->mixed_ranking_ok = false;
             d->latin_prof[si][ki] = tmp;
             d->latin_has[si][ki] = 1;
             continue;
@@ -1101,6 +1112,7 @@ static bool load_ranking(hm_cand_data *d) {
             snprintf(re->layout, sizeof re->layout, "%s", lay);
         }
         if (!parse_profile(pj, surf, lay, re)) goto done;
+        if (re->prof[ki].mixed_bad) d->mixed_ranking_ok = false;
     }
     for (size_t i = 0; i < d->nranks; i++)
         if (!d->ranks[i].has[0] || !d->ranks[i].has[1]) goto done;
@@ -2611,6 +2623,7 @@ struct cand_entry {
     int cause;
     int first_error;
     unsigned guard;
+    uint8_t mixed_allow, mixed_cond;
     double edit_cost, frequency, recent, context, distance0;
     double score;
 };
@@ -3867,6 +3880,7 @@ typedef struct cand_item {
     uint32_t word_id;
     int language, source_kind, kind, cause, first_error;
     int stem_source; /* internal: mixed stem source for same-text dedupe */
+    uint8_t mixed_allow, mixed_cond; /* selected particle-row diagnostics */
     unsigned guard;
     double edit_cost, frequency, recent, context, distance0, score, sort_freq;
 } cand_item;
@@ -4744,6 +4758,8 @@ static void mixed_copy_fields(cand_item *dst, const cand_item *src) {
     dst->cause = src->cause;
     dst->first_error = src->first_error;
     dst->stem_source = src->stem_source;
+    dst->mixed_allow = src->mixed_allow;
+    dst->mixed_cond = src->mixed_cond;
     dst->guard = src->guard;
     dst->edit_cost = src->edit_cost;
     dst->frequency = src->frequency;
@@ -4763,7 +4779,7 @@ static void mixed_pool_build(cand_vec *v, hm_cand_data *d,
                              const char *latin_reading, const uint8_t *T, size_t N) {
     if (!v || !d || !l || !l->cand) return;
     if (!d->rules_ok || !d->latin_ok || !d->ko_ok) return;
-    if (!d->rules.mixed_present) return;
+    if (!d->rules.mixed_present || !d->mixed_ranking_ok) return;
     if (l->hangul_mode || !l->ic || !l->ic->autoswitch ||
         l->commit_policy == HUNMIN_COMMIT_PER_SYLLABLE) return;
     if (N < 2 || N > CAND_MAX_WORD_KEYS_DEFAULT) return;
@@ -4830,8 +4846,9 @@ static void mixed_pool_build(cand_vec *v, hm_cand_data *d,
         free(pcps);
         if (!pvalid) { free(pnfc); free(stem); continue; }
         uint32_t particle_count = 0;
-        if (!particle_row_find(d, pnfc, d->rules.mixed_class_mask,
-                               &particle_count)) {
+        const ko_end *row = particle_row_find(d, pnfc, d->rules.mixed_class_mask,
+                                              &particle_count);
+        if (!row) {
             free(pnfc);
             free(stem);
             continue;
@@ -4865,6 +4882,8 @@ static void mixed_pool_build(cand_vec *v, hm_cand_data *d,
             int op = source_precedence(old->stem_source);
             if (np > op || (np == op && freq > old->frequency)) {
                 old->stem_source = stem_src;
+                old->mixed_allow = row->allow;
+                old->mixed_cond = row->cond;
                 old->frequency = freq;
                 old->score = latin_item_score(d, l->cand->surface, old);
                 old->sort_freq = freq;
@@ -4884,6 +4903,8 @@ static void mixed_pool_build(cand_vec *v, hm_cand_data *d,
                 it->distance0 = 0.0;
                 it->guard = 0;
                 it->stem_source = stem_src;
+                it->mixed_allow = row->allow;
+                it->mixed_cond = row->cond;
                 it->frequency = freq;
                 it->sort_freq = freq;
                 it->score = latin_item_score(d, l->cand->surface, it);
@@ -4953,6 +4974,8 @@ static int cand_vec_finish(hunmin_buffered_preedit *l, cand_vec *v, int max_n,
         e->cause = it->cause;
         e->first_error = it->first_error;
         e->guard = it->guard;
+        e->mixed_allow = it->mixed_allow;
+        e->mixed_cond = it->mixed_cond;
         e->edit_cost = it->edit_cost;
         e->frequency = it->frequency;
         e->recent = it->recent;
@@ -5643,6 +5666,9 @@ double hunmin_buffered_preedit_candidate_feature(const hunmin_buffered_preedit *
     if (!strcmp(name, "recent")) return e->recent;
     if (!strcmp(name, "context")) return e->context;
     if (!strcmp(name, "distance0")) return e->distance0;
+    /* Diagnostic mixed-row metadata selected from the particle table (#339). */
+    if (!strcmp(name, "mixed_row_allow")) return (double)e->mixed_allow;
+    if (!strcmp(name, "mixed_row_cond")) return (double)e->mixed_cond;
     return NAN;
 }
 double hunmin_buffered_preedit_candidate_score(const hunmin_buffered_preedit *l, int i) {

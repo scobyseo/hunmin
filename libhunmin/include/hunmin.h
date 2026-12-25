@@ -806,7 +806,10 @@ HUNMIN_EXPORT unsigned hunmin_buffered_preedit_candidate_guard(const hunmin_buff
 HUNMIN_EXPORT unsigned hunmin_buffered_preedit_candidate_list_guard(const hunmin_buffered_preedit *l);
 
 /* The five canonical score/record feature names: "edit_cost", "frequency",
- * "recent", "context", "distance0"; NAN for unknown name or invalid index. */
+ * "recent", "context", "distance0"; NAN for unknown name or invalid index.
+ * Diagnostic mixed-row names "mixed_row_allow"/"mixed_row_cond" expose the
+ * selected recognize-ko ending/particle row metadata for a #339 mixed candidate
+ * (0 outside that case). */
 HUNMIN_EXPORT double hunmin_buffered_preedit_candidate_feature(const hunmin_buffered_preedit *l, int i, const char *name);
 
 /* Score of candidate i; NAN for invalid index. */

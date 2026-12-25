@@ -339,6 +339,15 @@ def _stage_mixed_root(root, rows, classes=None):
     cand = root / "candidate"
     _write_ko_ends(cand / "recognize-ko.bin", rows)
     meta = json.loads((cand / "meta.json").read_text(encoding="utf-8"))
+    meta["model_version"] = "fixture/2"
+    for key, info in meta.get("method", {}).get("recognition", {}).get("files", {}).items():
+        if isinstance(info, dict):
+            info["model_version"] = "fixture/2"
+    for ep in sorted(cand.glob("error-*.json")):
+        ed = json.loads(ep.read_text(encoding="utf-8"))
+        ed.setdefault("identity", {})["model_version"] = "fixture/2"
+        ep.write_text(json.dumps(ed, ensure_ascii=False, indent=1) + "\n",
+                      encoding="utf-8", newline="\n")
     rc = meta["counts"]["recognition"]
     rc["ko_forms"] = 0
     rc["ko_endings"] = len(rows)
@@ -359,6 +368,7 @@ def _stage_mixed_root(root, rows, classes=None):
         json.dumps(rules, ensure_ascii=False, indent=1) + "\n",
         encoding="utf-8", newline="\n")
     rk = json.loads((cand / "ranking.json").read_text(encoding="utf-8"))
+    rk["model_version"] = "fixture/2"
     for prof in rk["profiles"]:
         prof["mixed_weight"] = 0.0
         prof["mixed_bias"] = 0.0
@@ -622,11 +632,41 @@ def main():
     def mut_versions(cand):
         p = cand / "ranking.json"
         obj = json.loads(p.read_text(encoding="utf-8"))
-        obj["model_version"] = "fixture/2"
+        obj["model_version"] = "fixture/3"
         p.write_text(json.dumps(obj, ensure_ascii=False, indent=1) + "\n",
                      encoding="utf-8", newline="\n")
 
     expect_fail("model-version-mismatch", [("은", 1, 1, 0)], mut_versions)
+
+    def mut_meta(fn):
+        def go(cand):
+            p = cand / "meta.json"
+            obj = json.loads(p.read_text(encoding="utf-8"))
+            fn(obj)
+            p.write_text(json.dumps(obj, ensure_ascii=False, indent=1) + "\n",
+                         encoding="utf-8", newline="\n")
+        return go
+
+    expect_fail("meta-mixed-missing", [("은", 1, 1, 0)],
+                mut_meta(lambda m: m["method"]["recognition"].pop("mixed")))
+    expect_fail("meta-mixed-rules-hash-mismatch", [("은", 1, 1, 0)],
+                mut_meta(lambda m: m["method"]["recognition"]["mixed"].__setitem__(
+                    "rules_sha256", "0" * 64)))
+    expect_fail("meta-mixed-constant-mismatch", [("은", 1, 1, 0)],
+                mut_meta(lambda m: m["method"]["recognition"]["mixed"].__setitem__(
+                    "key_mapping", "stored particle key map")))
+    expect_fail("meta-recognition-file-model-version-mismatch", [("은", 1, 1, 0)],
+                mut_meta(lambda m: m["method"]["recognition"]["files"]["recognize-ko.bin"].__setitem__(
+                    "model_version", "fixture/1")))
+
+    def mut_error_version(cand):
+        p = cand / "error-onscreen-dubeolsik.json"
+        obj = json.loads(p.read_text(encoding="utf-8"))
+        obj["identity"]["model_version"] = "fixture/1"
+        p.write_text(json.dumps(obj, ensure_ascii=False, indent=1) + "\n",
+                     encoding="utf-8", newline="\n")
+
+    expect_fail("error-model-version-mismatch", [("은", 1, 1, 0)], mut_error_version)
 
     # provenance recorded by the builder
     meta = json.loads((FIX / "candidate" / "meta.json").read_text(encoding="utf-8"))

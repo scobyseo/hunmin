@@ -548,6 +548,16 @@ class SuggestionMappingTest {
         ))
         assertTrue(typoMixed.inputs.isEmpty())
         assertTrue(typoMixed.diagnostics.isNotEmpty())
+        // A mixed candidate inside a Hangul-mode round is a whole-round skip
+        // (one bad entry skips the round; never writes a partial round).
+        val hangulModeMixed = SuggestionMapping.mapRound(round(
+            listOf(entry(rank = 0, text = "sample은", kind = "completion",
+                language = "latin", sourceKind = "mixed", confidencePct = 100)),
+            mode = "hangul", layout = "dubeolsik", latinLayout = "us-qwerty",
+            typedWord = "samplejgs",
+        ))
+        assertTrue(hangulModeMixed.inputs.isEmpty())
+        assertTrue(hangulModeMixed.diagnostics.isNotEmpty())
     }
 
 }

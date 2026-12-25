@@ -661,13 +661,52 @@ class CandidateSurfaceTest {
             assertEquals(0, adapter.candidateOpposite(idx))
             assertEquals("completion", adapter.candidateKind(idx))
             assertEquals(0, adapter.candidateGuard(idx) and CandidatePresenter.GUARD_DIST0_FIRST_ENTRY)
+            // Secure/FE21 suspension suppresses the mixed candidate surface.
+            adapter.candidateSuspend(true)
+            assertEquals(0, adapter.candidateRefresh())
+            assertEquals(0, adapter.candidateCount())
+            adapter.candidateSuspend(false)
+            assertTrue(adapter.candidateRefresh() > 0)
+            val idx2 = findCandidate(adapter, "go은")
+            assertTrue("mixed candidate resumes after suspension", idx2 >= 0)
             val before = ic.commits.size
-            assertTrue(adapter.chooseCandidateDeliver(idx, ic))
+            assertTrue(adapter.chooseCandidateDeliver(idx2, ic))
             assertEquals(before + 1, ic.commits.size)
             assertEquals("go은", ic.commits.last())
             assertFalse("mixed selection leaves Latin active", adapter.isHangulLanguage())
             assertEquals("next key still Latin", -1, adapter.takeJudgement())
-            // Autoswitch OFF presents no mixed candidate.
+
+            // Android secure/PASSWORD/RAW/!hintForcedEnglish gates hide the
+            // mixed candidate strip and suppress lifecycle activity.
+            assertTrue(HunminInputMethodService.isSecureEditorInputType(0x81))
+            assertTrue(HunminInputMethodService.isSecureEditorInputType(0x91))
+            assertTrue(HunminInputMethodService.isSecureEditorInputType(0xe1))
+            assertTrue(HunminInputMethodService.isSecureEditorInputType(0x12))
+            assertTrue(HunminInputMethodService.isSecureEditorInfo(
+                0x01, HunminInputMethodService.FLAG_NO_PERSONALIZED_LEARNING))
+            for (hint in listOf(EditorHint.PASSWORD, EditorHint.RAW)) {
+                assertTrue(bypassComposition(hint))
+                assertFalse("forced-English hint hides mixed strip",
+                    CandidateStripModel.pageActive(
+                        candidateReady = true, textPage = true, hangulMode = false,
+                        autoswitchOn = true,
+                        hintForcedEnglish = bypassComposition(hint)))
+            }
+            assertFalse("!hintForcedEnglish false hides mixed English strip",
+                CandidateStripModel.pageActive(
+                    candidateReady = true, textPage = true, hangulMode = false,
+                    autoswitchOn = true, hintForcedEnglish = true))
+            val lc = CandidateLifecycle()
+            val gen = lc.beginPrepare()
+            assertTrue(lc.applyPrepare(gen, true))
+            lc.show(listOf(ShownCandidate(0, 0, "go은", "completion")))
+            assertTrue(lc.setSecure(true))
+            assertFalse("secure lifecycle hides mixed active", lc.active(true))
+            assertFalse("secure lifecycle blocks mixed refresh", lc.canRefresh(true))
+            assertTrue(lc.setSecure(false))
+            assertTrue(lc.canRefresh(true))
+
+            // Autoswitch OFF presents no mixed candidate/count at all.
             val off = HunminAdapter(
                 shipped, "dubeolsik", "us-qwerty", "word", candidateSurface = true,
             )
@@ -677,7 +716,9 @@ class CandidateSurfaceTest {
                 val ic2 = RecordingInputConnection()
                 off.toggleLanguage(ic2)
                 typeWord(off, ic2, "godms")
-                assertTrue(off.candidateRefresh() == 0 || findCandidate(off, "go은") < 0)
+                assertEquals(0, off.candidateRefresh())
+                assertEquals(0, off.candidateCount())
+                assertEquals(-1, findCandidate(off, "go은"))
             } finally {
                 off.close()
             }
