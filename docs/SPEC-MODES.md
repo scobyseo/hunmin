@@ -747,7 +747,11 @@ both valid / both invalid                          -> commit in the current mode
   onward (ReqMode10) and is the engine's judgement performed by the frontend
   (ReqMode3). Mixed-script Latin stem + Korean particle candidates are defined
   once in `docs/SPEC-FRONTEND.md` §FE24 (2026-12-26 amendment); they do not add
-  a reading to this formula and select with no mode change.
+  a reading to this formula and select with no mode change. The issue #339
+  design record (`docs/DESIGN-MIXED-STEM-PARTICLE.md` §Open items and
+  validation) records candidate-only boundary handling as a proposal pending
+  the maintainer's confirmation; this section makes no boundary-semantics
+  change.
 - **Latin candidate layer is autoswitch ON only (maintainer clarification,
   2026-12-21, verbatim):**
 

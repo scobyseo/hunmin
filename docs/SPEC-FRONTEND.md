@@ -461,6 +461,13 @@ The earlier maintainer words (2026-11-27, verbatim, recorded in
 
 > "단순히 단어 단위로만 하는 게 아니라 영단어+한글조사 조합도 허용해야 해."
 
+This amendment is the issue #339 requirement proposal; the maintainer
+decisions explicitly left open (Latin-layer vs both-layer scope, candidate-only
+vs boundary-time handling, record representation and `cl` convention, and the
+initial data tuning values) are recorded with recommendations in
+`docs/DESIGN-MIXED-STEM-PARTICLE.md` §Open items and validation and are not
+treated as rulings here.
+
 Under autoswitch ON, in the Latin composing layer, when the raw key run can be
 split into a recognized Latin stem followed by keys that read as a Korean
 particle on the active Hangul layout, the shared candidate model offers the
@@ -468,7 +475,10 @@ mixed-script candidate (for example `samplejgs` -> `sample은`, where `jgs`
 reads `은` on `sin3-p2-basic`/`sin3-p2`, and `sampledms` -> `sample은`, where
 `dms` reads `은` on `dubeolsik`). The split, stem recognition and particle form
 are derived from the shared recognition data and the active layout data;
-particle/word forms and key mappings are data, never hardcoded lists.
+particle/word forms and key mappings are data, never hardcoded lists. Particle
+matching uses the shared recognition ending/particle table by the data-declared
+attachment-class predicate and exact replayed particle form (data contract in
+`docs/SPEC-SCHEMA.md` §Shared recognition data).
 
 - **Candidate-only, never auto-applied.** The mixed-script candidate is offered
   through the candidate layer and is never applied silently: boundary judgement
@@ -626,26 +636,43 @@ existing `rm_omitted` selfcheck stays compatible and shape tests cover these
 cases. The shared schema fixture and selfcheck cover both sets, mixing, and
 legacy `candidate_digit_select` validation (`docs/DESIGN-SUGGESTION-RECORD.md`).
 
-**2026-12-26 amendment (issue #339) — mixed stem+particle candidates in the shared record:**
+**2026-12-26 amendment (issue #339) — mixed stem+particle candidates in the shared record (proposed representation; open maintainer decision):**
 
 The mixed Latin stem + Korean particle candidate of the FE24 2026-12-26
 amendment is recorded in the existing record v2 with one added closed
-source-kind value:
+source-kind value. This representation is the issue #339 design recommendation;
+the additive-v2-vs-v3 and `cl`-convention decisions are recorded as open
+maintainer decisions in `docs/DESIGN-MIXED-STEM-PARTICLE.md` §Open items and
+validation.
 
 - `ck` gains `mixed` (a recognized Latin stem plus Korean particle candidate);
   the other source values are unchanged. No field is added, removed or
   reordered, and the record version/layout stays v2.
-- For a mixed candidate, `cl` is the composing-layer language (`latin` in the
-  Latin layer where the candidate is offered), `co` is `0`, `ck` is `mixed`,
-  and `mc` is `none`; selecting it leaves the mode unchanged (`oc=kept` with
-  `cl == mode`). `ok=completion` with `cause=none, eu=none, ei=255, ep=none,
-  ew=0, ed=0`, the normal confidence/display fields, layout fields and hashing
-  rules apply.
-- The added enum value is pinned in the one shared schema fixture and all C,
-  Kotlin and Python writers, validators and readers accept `ck=mixed`; old v2
-  readers fail closed on the unknown source-kind value rather than misreading
-  the record. Count-only reports treat `mixed` as a candidate-kind bucket
-  (`by_candidate_kind`) under the existing allowlist.
+- **`cl` and `ck` semantics.** `cl` is the candidate language for the existing
+  mode-switch/opposite rule (`co == (cl != mode ? 1 : 0)`): for single-script
+  candidates it is the candidate script (`hangul`/`latin`); for a mixed-script
+  candidate it is the active composing-layer language (`latin` in the Latin
+  layer). `ck` is the composition/source kind; `ck=mixed` is the mixed-script
+  marker, and it does not introduce a third `cl` language value or change the
+  `co`/`mc` mode-switch rule.
+- **Required mixed-record correlations.** A record with `ck=mixed` must have
+  `mode=latin`, `cl=latin`, `co=0`, `ok=completion` with `cause=none, eu=none,
+  ei=255, ep=none, ew=0, ed=0`, and the normal confidence/display, layout and
+  hashing fields. A mixed selection never switches mode: `oc=kept` has
+  `mc=none` (and `pending`, `not-chosen`, `not-shown`, `dismissed`, `retyped`
+  and `backspace-undone` keep `mc=none`); the only non-`none` `mc` a
+  `ck=mixed` row may carry is the existing `oc=mode-switched` case when an
+  unrelated mode change occurs before settlement. Any record contradicting
+  these correlations (for example `ck=mixed` with `mode=hangul`, `cl=hangul`,
+  `co=1`, `ok=typo`, non-canonical completion metadata or `mc=hangul`/`latin`
+  on a kept selection) is invalid and rejected fail closed by every C, Kotlin
+  and Python validator, writer and reader.
+- **Versioning and readers.** The added enum value is pinned in the one shared
+  schema fixture and all C, Kotlin and Python writers, validators and readers
+  accept `ck=mixed`; old v2 readers reject the unknown source-kind value
+  (fail closed) rather than misreading the record. Count-only reports treat
+  `mixed` as a candidate-kind bucket (`by_candidate_kind`) under the existing
+  allowlist.
 
 ### FE26. Every feature option is settable, and impossible combinations are unavailable
 
