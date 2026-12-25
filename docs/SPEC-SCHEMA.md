@@ -323,9 +323,10 @@ committed candidate artifact does **not** yet carry the `mixed` rules, the
 mixed ranking fields or the new metadata fields below; adding them is part of
 the committed-data regeneration deliverable (builder update and rebuild, no
 hand edits). The initial builder values named below (class list, bounds,
-weights) are provisional measurement-gated data values — open maintainer
-decision 6 in `docs/DESIGN-MIXED-STEM-PARTICLE.md` §Open items and validation —
-not settled requirements or rulings.
+weights) are the maintainer-approved provisional measurement-gated initial data
+values (2026-12-26 ruling, option A; `docs/DESIGN-MIXED-STEM-PARTICLE.md`
+§Settled decisions and verification), tunable by measured data without a new
+requirement ruling.
 
 - `recognize-rules.json` optional `mixed` object (absent = disabled,
   backward-compatible for older data; the committed-data regeneration
@@ -353,8 +354,10 @@ not settled requirements or rulings.
   - `stem_sources` is a non-empty list of distinct values from `dictionary`,
     `command`, `compound`, `user` naming the shared Latin recognition sources
     accepted as the stem. `command` includes symbol-prefixed command forms
-    whose shared-recognizer source kind is `command` (open maintainer decision
-    recorded in the design record).
+    whose shared-recognizer source kind is `command`; this is the
+    maintainer-approved initial data choice (2026-12-26 ruling, option A), and
+    narrowing the data list later by measurement is a data edit without a
+    requirement change.
   - Bounds: `min_stem_len` in [1,48] (initial 2), `max_splits` in [1,64]
     (initial 8), `max_suffix_keys` in [1,32] (initial 12), `max_candidates` in
     [1,8] (initial 2), all finite integers (booleans rejected);

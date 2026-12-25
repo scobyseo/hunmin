@@ -11,8 +11,9 @@ mechanism are `docs/DESIGN-CANDIDATE-MODEL.md` and
 `docs/DESIGN-AUTOSWITCH-CANDIDATES.md`; this record adds the mixed
 stem+particle mechanism, its data additions, FE25 representation and
 verification plan, and cites those documents for unchanged machinery. The six
-maintainer decisions in `## Open items and validation` are open: the choices
-below are recommendations/design proposals, not rulings.
+decisions in `## Settled decisions and verification` were ruled by the
+maintainer on 2026-12-26 (ruling recorded in `docs/SPEC-FRONTEND.md` §FE24):
+option A of each is authoritative, and no decision remains open.
 
 Evidence grades follow `docs/MODES-MEASUREMENT.md` §5 rule 7. Facts checked on
 this tree for this design (`engine-measured`, 2026-12-26, read-only): the
@@ -38,25 +39,29 @@ this record does not claim they have run.
 
 ## Scope and invariants
 
-The requirement proposal is in `docs/SPEC-FRONTEND.md` §FE24 (2026-12-26
-amendment); this section fixes the mechanism's proposed scope and non-goals.
-Issue #339 scope places the work in the shared candidate layer under autoswitch
-ON, in the Latin candidate layer, candidate-only; the open maintainer decisions
-about Latin-only scope and boundary-time handling are listed below and in
-`## Open items and validation`.
+The requirement is authoritative in `docs/SPEC-FRONTEND.md` §FE24 (2026-12-26
+amendment, maintainer-ruled); this section fixes the mechanism's scope and
+non-goals. The maintainer approved option A of all six issue #339 decisions on
+2026-12-26 (ruling recorded in FE24): the work is the shared candidate layer
+under autoswitch ON in the Latin composing layer only, candidate-only, with
+symbol-prefixed command stems allowed via the `command` source initially,
+provisional measurement-gated initial data values, the additive FE25 v2
+representation, and the approved `cl`/`co`/`mc` convention; see `## Settled
+decisions and verification`.
 
 - **Active layer and feature gate.** Mixed candidates are generated and offered
   in the **Latin composing layer** under **autoswitch ON**, where the raw key
   run already has a Latin reading and the Latin candidate layer exists
   (ReqMode5/ReqMode14 OFF behaviour is unchanged; the Hangul composing layer
-  does not add mixed stem+particle offers in this design — open decision 3).
-  With autoswitch OFF there is no Latin candidate buffer, no mixed generation,
-  no display and no FE25 round.
+  does not add mixed stem+particle offers — maintainer-approved decision 3,
+  option A). With autoswitch OFF there is no Latin candidate buffer, no mixed
+  generation, no display and no FE25 round.
 - **Candidate-only.** The mixed string is never auto-applied at the boundary or
   by ReqMode8. `samplejgs` typed and followed by a boundary still follows the
   existing boundary rule; the mixed candidate is an offered replacement the
-  person chooses. Confirming candidate-only boundary handling against the
-  2026-11-27 direction is open decision 5.
+  person chooses. The maintainer approved candidate-only boundary handling
+  (decision 5, option A): no ReqMode8 formula change and no boundary-time
+  mixed delivery.
 - **Selection does not change mode.** Choosing the mixed candidate commits the
   mixed text in the active Latin layer and leaves the input mode unchanged; the
   next key is still Latin. This follows the existing candidate mechanism
@@ -215,9 +220,10 @@ Allowed stem sources are the shared recognizer's source kinds in
 `mixed.stem_sources`: `dictionary` (`modes/en-US.json`), `command` (command
 vocabulary and symbol-prefixed command forms whose source kind is `command`),
 `compound` (data-declared compounds), and `user` (person-owned user dictionary).
-The initial data list includes all four; including or excluding symbol-prefixed
-command forms (`/quitjgs` -> `/quit은`) is open decision 4 and is a data-list
-edit, not an engine edit.
+The initial data list includes all four; allowing symbol-prefixed command forms
+(`/quitjgs` -> `/quit은`) via the `command` source is the maintainer-approved
+initial data decision 4, and narrowing the data list later by measurement is a
+data edit, not an engine or requirement change.
 
 ### Ambiguity, multiple splits, integration placement, ranking and guards
 
@@ -292,7 +298,9 @@ record; the currently committed `recognize-rules.json` has no `mixed` object,
 `ko_particles`/`ko_verbal_endings`/`method.recognition.mixed` and still says
 `model_version: "candidate/1"`.** The following is the implementation
 regeneration target; its initial data values (class list, bounds, weights,
-flags) are provisional under open maintainer decision 6, not rulings:
+flags) are the maintainer-approved provisional measurement-gated initial data
+values (decision 6, option A), tunable by measured data without a new
+requirement ruling:
 
 | file | target change in this design |
 |---|---|
@@ -315,10 +323,11 @@ error model `identity.model_version`, and every
 `method.recognition.files[*].model_version` (`candidate/2` on the regenerated
 artifact). Each `error-*.json` therefore changes its `identity.model_version`
 only and its hash; its error data is unchanged. `ranking.json` changes its
-`model_version` along with the new mixed weights. This is a design
-recommendation recorded explicitly; keeping `candidate/1` would group
-different recognition rules/scoring under one base-model identity and is not
-preferred.
+`model_version` along with the new mixed weights. This is the
+maintainer-approved implementation plan (2026-12-26): the regenerated artifact
+uses `--model-version candidate/2` and all four metadata places remain equal;
+keeping `candidate/1` was not chosen because it would group different
+recognition rules/scoring under one base-model identity.
 
 Regeneration is a deterministic builder run (no hand edits) **but is
 environment-bound** because the approved kfreq/krdict/sentence/count/Latin
@@ -342,7 +351,7 @@ without a new ABI symbol:
 | property | value / mechanism |
 |---|---|
 | text | canonical lower-case Latin stem (as recognition returns it) + Hangul particle in the engine's NFD commitment normal form. `candidate_text` returns that representation; the existing frontend `hunmin_text_precompose` display/commit paths compose the Hangul suffix while leaving the Latin prefix unchanged (`sample은`). |
-| `language` | `"latin"` (the active composing-layer language; this is what keeps selection in the current mode, consistent with the FE25 `cl` recommendation). |
+| `language` | `"latin"` (the active composing-layer language; this is what keeps selection in the current mode, consistent with the approved FE25 `cl` convention). |
 | `source_kind` | `"mixed"` (new closed value; `candidate_source_kind` returns it; existing values unchanged). |
 | `opposite` | `0` (not an opposite-language candidate; active language equals layer language). |
 | `kind` / `cause` / `first_error` | `completion` / `none` / `-1`; `ed=0`, `ew=0` completion metadata as FE25 requires. |
@@ -376,13 +385,17 @@ layer, so `candidate_choose` clears state, adds nothing to the Korean context
 ring, sets no pending judgement, and the frontend's existing delivery/precompose
 path commits the text in the current mode (FE5/FE18/FE23 unchanged).
 
-**FE25 representation (proposed; representation decisions open — see open
-decisions 1 and 2).** Record v2 and the ring layout stay unchanged; the only
+**FE25 representation (maintainer-approved: additive v2 and the `cl` convention
+— decisions 1 and 2).** Record v2 and the ring layout stay unchanged; the only
 schema extension is the closed `ck` source-kind value `mixed` (FE25 2026-12-26
-amendment). `cl` is the candidate language for the existing mode-switch/opposite
-rule (`co == (cl != mode ? 1 : 0)`); for mixed candidates it is the active
+amendment, ruled 2026-12-26). The additive-v2 option was approved over a v3
+bump; old v2 readers reject unknown `ck=mixed` fail closed. `cl` is the
+candidate language for the existing mode-switch/opposite rule
+(`co == (cl != mode ? 1 : 0)`); for mixed candidates it is the active
 composing-layer language `latin`, while `ck=mixed` is the mixed-script marker;
-there is no third `cl` language value and no `co`/`mc` rule change.
+there is no third `cl` language value and the existing `co`/`mc` matrix
+(including valid `oc=unknown` and unrelated `oc=mode-switched` rows) is
+unchanged.
 
 Required mixed-record field correlations, enforced identically by all
 validators/ingest/readers:
@@ -472,13 +485,11 @@ the new artifact version rather than falsely grouping those records with old
   A mixed split is not a reading passed to that formula; `samplejgs` is not
   converted at a boundary and is not automatically delivered as `sample은`.
   `docs/SPEC-MODES.md` §ReqMode8 carries only the pointer to the FE24 amendment;
-  the requirement text has one home in FE24. Issue #339 scope places the work
-  in the shared candidate layer under autoswitch ON; confirming candidate-only
-  boundary handling (rather than a boundary-delivery path in ReqMode8) is open
-  maintainer decision 5, not a locally decided ruling. The design recommendation
-  is candidate-only because it preserves the existing one-sided switch,
-  no-silent-replacement and ReqMode10 guarantees; boundary-time mixed delivery
-  would be a separate ReqMode8 amendment/design.
+  the requirement text has one home in FE24. The maintainer approved
+  candidate-only boundary handling on 2026-12-26 (decision 5, option A): the
+  boundary keeps the existing one-sided switch, no-silent-replacement and
+  ReqMode10 guarantees, and no boundary-time mixed-delivery path or ReqMode8
+  amendment is introduced.
 - **Boundary and selection ordering.** When a boundary key arrives while the
   mixed candidate is showing, the normal boundary path commits the typed word
   per ReqMode8/current mode and clears the candidate list; a boundary key never
@@ -733,30 +744,33 @@ Android unit tests):**
   memory/secure cycles, and external-input deterministic data regeneration.
   Honest status: none of these has run in this design phase.
 
-## Open items and validation
+## Settled decisions and verification
 
-These are **open maintainer decisions** (and validation items), recorded with
-recommendations and evidence; this design record does not rule them. The
-requirement/design text uses the recommended options as the working proposal
-until the maintainer decides otherwise.
+All six decisions were ruled by the maintainer on 2026-12-26
+("권고대로 진행."; ruling recorded in `docs/SPEC-FRONTEND.md` §FE24). Option A
+of each is authoritative; there are no open maintainer decisions. The table
+records the ruled choice and its evidence/implementation consequence; the
+remaining verification items below are implementation and environment-bound
+work, not open decisions.
 
-| # | decision | options (what changes) | recommendation and deciding fact | what would change it |
-|---:|---|---|---|---|
-| 1 | FE25 representation for `mixed` | (a) additive closed `ck` value under record v2 (no field/order/ring change; old v2 validators reject unknown `ck` fail closed); (b) bump record schema to v3 with `mixed` in v3 | **(a) additive v2**: existing closed-enum validation in C/Kotlin/Python rejects unknown `ck` fail closed, v2 record layout/fields/ring stay unchanged, and the additive closed-enum precedent (v1 kept when v2 added) is preserved; evidence: `suggestion_schema.c`/`suggestion_schema.py`/`SuggestionRecordWriter.kt` closed sets and FE25 mixed v1/v2 ring policy | require a record version bump if old v2 readers must be able to distinguish the new feature by `v` before parsing `ck`, or if any field is added/reordered |
-| 2 | `cl` convention for mixed candidates | (a) `cl=latin`, `co=0`, `mc=none` with `ck=mixed` as the mixed-script marker (existing `cl`/`co`/`mc` rules unchanged); (b) introduce `cl=mixed` and define new language/opposite/mode-switch rules and schema changes | **(a)**: keeps `co == (cl != mode ? 1 : 0)`, `candidate_choose`'s language/opposite no-mode-change logic, and the existing FE25 validation matrix; `ck=mixed` carries composition identity; evidence: FE25 field matrix and current candidate_choose logic (`language=latin`, opposite=0) | maintainer wants `cl` itself to encode mixed script; then update FE25 field definition, `cl`/`co`/`mc` validation, C/Kotlin/Python allowlists, and record schema/version |
-| 3 | Scope: Latin composing layer only vs also Hangul layer | (a) Latin layer under autoswitch ON only; (b) also offer mixed candidates from the Hangul composing layer | **(a) Latin only**: issue #339 scope names the Latin candidate layer; the example is a Latin key run; the Hangul layer adds replacement-span/syllable-commit and no-mode-change review complexity | maintainer wants mixed offers in Hangul mode; then specify Hangul-layer replacement span/choose/no-mode-change behavior, tests and FE25 `mode=hangul` mixed rules |
-| 4 | Symbol-prefixed command stems (`/quitjgs` -> `/quit은`) | (a) allow via `command` in `stem_sources` (current initial data list includes `command`); (b) exclude symbol-prefixed forms by narrowing the data list/rule | **(a) initially**: shared recognizer already assigns source kind `command` to symbol-prefixed command forms and the design adds no special case; the rule stays data-driven and can be narrowed by editing `stem_sources`/adding a rule without code; evidence: `hm_recog_latin` source kind `command` for `/quit` | false-offer measurement shows symbol-command stems are noisy, or maintainer prefers stems be plain words; narrow the data list/rule |
-| 5 | Boundary-time mixed delivery | (a) candidate-only under autoswitch ON (no ReqMode8 formula change; mixed split never auto-applied); (b) boundary-delivery/no-mode-change path in ReqMode8 | **(a) candidate-only**: issue #339 scope specifies the shared candidate layer, preserving ReqMode8's one-sided switch/no-silent-replacement rule and ReqMode10; boundary delivery would need a ReqMode8 amendment and text-only channel work | maintainer confirms the 2026-11-27 direction requires boundary delivery; then record a ReqMode8 amendment/design (including mode/non-retroactivity and candidate interaction) separately |
-| 6 | Initial data tuning values (`particle_attachment_classes=["nominal"]`, bounds 2/8/12/2, `suppress_when_whole_recognized=true`, weights 0, all `stem_sources` enabled) | (a) provisional measurement-gated data values; (b) freeze them as requirements/rulings | **(a) provisional data**: existing #482 recognition bounds/weights are data in `recognize-rules.json`/`ranking.json`; these are initial values to tune from the fixed cases and public measurement, and remain data edits; evidence: current data-driven bounds/ranking pattern and measured population §1.5 | measurements or maintainer ruling selects other values; update builder/data regeneration and tests |
+| # | decision | ruled choice (option A, 2026-12-26) | evidence / implementation consequence |
+|---:|---|---|---|
+| 1 | FE25 representation for `mixed` | **Additive closed `ck=mixed` value under record v2**; no field/order/ring change; old v2 validators reject unknown `ck` fail closed | Maintainer ruling 2026-12-26 recorded in FE24. Existing closed-enum validation in C/Kotlin/Python rejects unknown `ck` fail closed; v2 record layout/fields/ring stay unchanged and the additive closed-enum precedent (v1 kept when v2 added) is followed; evidence: `suggestion_schema.c`/`suggestion_schema.py`/`SuggestionRecordWriter.kt` closed sets and FE25 mixed v1/v2 ring policy. Implementation updates all validators/allowlists and vectors named in this record; no v3 bump is made. |
+| 2 | `cl` convention for mixed candidates | **`cl=latin`, `co=0`, `ck=mixed`** with the existing `cl`/`co`/`mc` matrix unchanged (including valid `oc=unknown` with `mc=none` or `mc=unknown` and the unrelated `oc=mode-switched` matrix with `mc=hangul`/`latin`/`unknown`; `mc=unknown` only on `oc=unknown` or `oc=mode-switched`) | Maintainer ruling 2026-12-26 recorded in FE24. Keeps `co == (cl != mode ? 1 : 0)`, `candidate_choose` language/opposite no-mode-change logic and the existing FE25 validation matrix; `ck=mixed` carries composition identity (`language=latin`, opposite=0); evidence: FE25 field matrix and candidate_choose. No `cl=mixed` value or mode/opposite rule change is introduced. |
+| 3 | Scope: Latin layer only vs also Hangul layer | **Latin composing layer only under autoswitch ON**; no Hangul-layer mixed offers | Maintainer ruling 2026-12-26 recorded in FE24. Issue #339 scope names the Latin candidate layer; the example is a Latin key run; the Hangul layer would add replacement-span/syllable-commit and no-mode-change complexity. |
+| 4 | Symbol-prefixed command stems (`/quitjgs` -> `/quit은`) | **Allow via `command` in `stem_sources` initially** (data-driven; can narrow later by measured data without a requirement ruling) | Maintainer ruling 2026-12-26 recorded in FE24. The shared recognizer already assigns source kind `command` to symbol-prefixed command forms and the design adds no special case; the initial `stem_sources` includes all four (`dictionary`, `command`, `compound`, `user`); evidence: `hm_recog_latin` source kind `command` for `/quit`. Narrowing `stem_sources`/rules later is a data/measurement edit, not code. |
+| 5 | Boundary-time mixed delivery | **Candidate-only under autoswitch ON**; mixed split is never auto-applied; no ReqMode8 formula/boundary-delivery change | Maintainer ruling 2026-12-26 recorded in FE24. Preserves the existing ReqMode8 one-sided switch/no-silent-replacement rule and ReqMode10; boundary-time mixed delivery is not part of this feature and no ReqMode8 amendment is made. |
+| 6 | Initial data tuning values (`particle_attachment_classes=["nominal"]`, bounds 2/8/12/2, `suppress_when_whole_recognized=true`, weights 0, all `stem_sources` enabled) | **Provisional measurement-gated initial data values**; tunable by measured data without a new requirement ruling | Maintainer ruling 2026-12-26 recorded in FE24. Existing #482 recognition bounds/weights are data in `recognize-rules.json`/`ranking.json`; these are approved initial values to tune from the fixed cases and public measurement; evidence: current data-driven bounds/ranking pattern and measured population §1.5. Builder/data regeneration and tests update when measured data selects other values. |
 
-Other open validation/measurement items after implementation: coverage/false-offer
-rates and latency on this PC and `[device]`, #308 final show/select policy
-(trial defaults apply; no new rule is added here), environment-bound
-`[person]`/`[device]`/paired-Linux frontend checks, external-input data
-regeneration and the updated `docs/IMPLEMENTATION-456.md` regeneration record.
-`model_version` bump `candidate/1` -> `candidate/2` is recorded as a design
-recommendation in the data contract (§Data contract changes) rather than one of
-the six product/ruling questions; if the maintainer prefers keeping
-`candidate/1`, FE25 base-model grouping would combine pre and post #339 rounds
-and that consequence must be accepted. No raw corpus or personal log is used or
-committed in this design.
+`model_version` `candidate/1` -> `candidate/2` and the associated error-model
+identity, `ranking.json` `model_version`, and recognition metadata consistency
+are confirmed as part of the maintainer-approved implementation plan
+(2026-12-26), not an open recommendation; the regeneration uses
+`--model-version candidate/2` and checks equality across all four metadata
+places. Remaining verification items after implementation (not open decisions):
+coverage/false-offer rates and latency on this PC and `[device]`, #308 final
+show/select policy (trial defaults apply; no new rule is added here),
+environment-bound `[person]`/`[device]`/paired-Linux frontend checks,
+external-input data regeneration and the updated
+`docs/IMPLEMENTATION-456.md` regeneration record. No raw corpus or personal log
+is used or committed in this design.

@@ -429,8 +429,13 @@ benchmark.
 
 ## Mixed stem+particle data regeneration (pending implementation, #339)
 
-Status: **pending; no data file is changed by the 2026-12-26 design/docs
-phase.** Design is `docs/DESIGN-MIXED-STEM-PARTICLE.md`; requirement text is
+Status: **implementation pending; no data file is changed by the 2026-12-26
+design/ruling docs.** The maintainer ruling of 2026-12-26 approved all six
+option-A #339 recommendations and confirmed the `candidate/2` regeneration
+plan (`model_version` and error-identity/ranking/recognition metadata
+consistency) as part of implementation; requirements/design are authoritative
+and no maintainer decision remains open. Design is
+`docs/DESIGN-MIXED-STEM-PARTICLE.md`; requirement text is
 `docs/SPEC-FRONTEND.md` §FE24/§FE25 and the data contract is
 `docs/SPEC-SCHEMA.md` §Shared recognition data. The currently committed
 candidate directory still has `recognize-rules.json` without `mixed`,

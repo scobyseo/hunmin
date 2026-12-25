@@ -461,13 +461,18 @@ The earlier maintainer words (2026-11-27, verbatim, recorded in
 
 > "단순히 단어 단위로만 하는 게 아니라 영단어+한글조사 조합도 허용해야 해."
 
-This amendment is the issue #339 requirement proposal; the six maintainer
-decisions explicitly left open (record representation; `cl` convention;
-Latin-layer vs both-layer scope; symbol-prefixed command stems; candidate-only
-vs boundary-time handling; initial data tuning values) are recorded in the
-six-row table in `docs/DESIGN-MIXED-STEM-PARTICLE.md` §Open items and
-validation with recommendations and evidence, and are not treated as rulings
-here.
+The maintainer ruled on the six issue #339 decisions (2026-12-26, verbatim):
+
+> "권고대로 진행."
+
+Option A of all six is therefore authoritative: additive `ck=mixed` under
+record v2; `cl=latin`, `co=0`, `mc=none` with `ck=mixed` as the mixed-script
+marker and the existing `cl`/`co`/`mc` matrix; Latin composing layer only
+under autoswitch ON; symbol-prefixed command stems allowed via the `command`
+source initially; candidate-only boundary handling with no ReqMode8
+formula/boundary-delivery change; and the provisional measurement-gated initial
+data values recorded in `docs/DESIGN-MIXED-STEM-PARTICLE.md` §Settled decisions
+and verification.
 
 Under autoswitch ON, in the Latin composing layer, when the raw key run can be
 split into a recognized Latin stem followed by keys that read as a Korean
@@ -637,14 +642,14 @@ existing `rm_omitted` selfcheck stays compatible and shape tests cover these
 cases. The shared schema fixture and selfcheck cover both sets, mixing, and
 legacy `candidate_digit_select` validation (`docs/DESIGN-SUGGESTION-RECORD.md`).
 
-**2026-12-26 amendment (issue #339) — mixed stem+particle candidates in the shared record (proposed representation; open maintainer decision):**
+**2026-12-26 amendment (issue #339) — mixed stem+particle candidates in the shared record (maintainer-ruled: additive record v2):**
 
 The mixed Latin stem + Korean particle candidate of the FE24 2026-12-26
 amendment is recorded in the existing record v2 with one added closed
-source-kind value. This representation is the issue #339 design recommendation;
-the additive-v2-vs-v3 and `cl`-convention decisions are recorded as open
-maintainer decisions in `docs/DESIGN-MIXED-STEM-PARTICLE.md` §Open items and
-validation.
+source-kind value. The maintainer approved this additive-v2 representation and
+the `cl` convention on 2026-12-26 (option A, ruling recorded in FE24): no field,
+order or ring change; `cl=latin`, `co=0`, `ck=mixed` as the mixed-script marker,
+and old v2 validators/readers reject unknown `ck=mixed` fail closed.
 
 - `ck` gains `mixed` (a recognized Latin stem plus Korean particle candidate);
   the other source values are unchanged. No field is added, removed or
