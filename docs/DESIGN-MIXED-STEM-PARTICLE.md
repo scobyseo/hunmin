@@ -452,22 +452,20 @@ separate word list, no hardcoded token name in engine code.
   combinable by their dictionary eligibility even when also seen in a
   command/code source. User words remain combinable at runtime by their
   user-dictionary eligibility, regardless of any recognition row marker. Under
-  the current committed inputs this policy would mark the measured 22,474 of
-  26,890 `recognize-latin` rows that are absent from en-US (the 4,416
-  en-US-coincident rows stay combinable); this is a proposed builder policy for
-  the next regeneration, not data changed here. Whether all 22,474
-  en-US-absent command/code tokens are atomic by default or some subset is
+  the committed inputs the builder marked the measured 22,474 of 26,890
+  `recognize-latin` rows that are absent from en-US (the 4,416 en-US-coincident
+  rows stay combinable), and this is the committed `candidate/3` artifact.
+  Whether all 22,474 en-US-absent command/code tokens remain or some subset is
   reviewed/deleted under a recorded policy remains for the maintainer; the
-  contract fixes only the marker mechanism and the provenance requirement.
+  committed artifact preserves all tokens (no deletion).
 - **Builder en-US input and provenance (required for `candidate/3`).** The
-  current builder does not read `modes/en-US.json`; the next implementation
-  adds an explicit builder input/config argument (proposed
-  `--english-dict hunmin-en-us=libhunmin/data/modes/en-US.json`, with
+  builder now requires an explicit en-US input argument
+  (`--english-dict hunmin-en-us=libhunmin/data/modes/en-US.json`, with
   `logical_id=path` parsing matching the existing source arguments) and loads
   that file to build the en-US membership set (validate sorted/unique lowercase
-  ASCII strings, fail closed on malformed input). The builder must write a
-  `meta.source.inputs[]` entry for it: logical `source` id (proposed
-  `hunmin-en-us`), input file SHA-256, `format` (the committed JSON string
+  ASCII strings, fail closed on malformed input). The builder writes a
+  `meta.source.inputs[]` entry for it: logical `source` id
+  `hunmin-en-us`, input file SHA-256, `format` (the committed JSON string
   array), and `role` (`English dictionary membership for the atomic marker:
   command/code tokens absent from en-US are marked atomic; en-US-coincident
   tokens stay combinable`), with attribution/terms pointing to the existing
@@ -540,7 +538,8 @@ separate word list, no hardcoded token name in engine code.
   `HMLAT001` version 1 and reject v2 fail closed (data status becomes
   recognition-broken, not silently old behavior), so the engine/data package
   order updates them together; a rollback pairs old engine with old data. The
-  earlier `candidate/2` artifact remains valid v1 data until regenerated.
+  earlier `candidate/2` artifact remains valid historical v1 data; the
+  committed artifact on this branch is `candidate/3`.
 - `recognize-rules.json` schema/version stays
   `hunmin.candidate-recognize-rules/1`; the new `mixed` fields below are
   additive optional fields and no token list is stored in rules. A rules file
@@ -564,13 +563,10 @@ separate word list, no hardcoded token name in engine code.
   - target `candidate/3`: `recognize-latin.bin` version 2, atomic rows/count,
     six-field `method.recognition.mixed` including `atomic_rows`, new mixed
     fields, no legacy suppression field, en-US source provenance entry; the
-    committed-data fixture check requires this shape **once the committed
-    artifact is regenerated as `candidate/3`**. While the tree remains at
-    `candidate/2`, committed checks validate the `candidate/2` shape and accept
-    it (they do not falsely demand v2 before regeneration). Staged new roots
-    (e.g. `fixture/3`) declare their version and are validated as `candidate/3`
-    shape; legacy staged roots remain accepted under their declared legacy
-    shape.
+    committed-data fixture check requires this shape and the committed
+    `candidate/3` artifact passes it. Legacy staged `fixture/2` roots remain
+    accepted under their declared legacy shape; staged `fixture/3` roots
+    declare their version and are validated as `candidate/3` shape.
   - Doctor/fixture negative checks: v2 row with classes `0x04` only, unknown
     bit `0x08`, zero count, unsorted/duplicate; v1/v2 header/version mismatch;
     declared-model version vs file version mismatch; atomic row that is also
@@ -1079,23 +1075,25 @@ publish).**
   PC and `[device]`. These are off the key
   path and may be slower than the key targets; they must not run on an owner
   event loop that handles key events. Report measurements for PC and `[device]`
-  separately; current numbers are baselines, not a verified pass for the
-  revised mechanism. No claim is made that every word completes; a skip is
-  valid when scheduling cannot finish.
+  separately; PC key-path (`final process_key + candidate_refresh`) and
+  off-key-path compute/prepare/commit numbers are recorded in
+  `docs/IMPLEMENTATION-456.md`, while worker-to-owner post/display and
+  `[device]` numbers remain unmeasured. No claim is made that every word
+  completes; a skip is valid when scheduling cannot finish.
 
 ## Data contract changes
 
 All exact files, fields, bounds, provenance and doctor checks are recorded in
 `docs/SPEC-SCHEMA.md` §Shared recognition data (2026-12-26 revision). **The
-committed artifact on this branch is still `candidate/2`**, from the earlier
-#339 implementation (rules/mixed, ranking mixed weights, meta counts/method,
-`model_version=candidate/2`; hashes and builder command in
-`docs/IMPLEMENTATION-456.md`). It is preserved as a historical, still-valid
-artifact; **this revision does not edit generated data** and defines the next
-regeneration target `candidate/3`. The initial data values below remain
-provisional measurement-gated values (six-decision option A for the prior
-fields; new fields are initial values gated by measurement) and are tunable by
-measured data without a new requirement ruling:
+committed artifact on this branch is `candidate/3`**, regenerated
+deterministically by the builder from the approved public inputs (hashes,
+counts, builder command and verification in `docs/IMPLEMENTATION-456.md`). The
+earlier `candidate/2` artifact remains a historical, still-valid legacy shape
+accepted by doctor/fixture checks and by the updated engine fail-closed
+compatibility. The initial data values below remain provisional
+measurement-gated values (six-decision option A for the prior fields; new
+fields are initial values gated by measurement) and are tunable by measured
+data without a new requirement ruling:
 
 | file | `candidate/3` change (implemented 2026-12-26) |
 |---|---|
@@ -1108,8 +1106,8 @@ measured data without a new requirement ruling:
 | `LICENSE.md` | Expected unchanged; existing `kfreq`/`krdict` attribution covers Korean rows and existing source terms cover command/code tokens. Implementation verifies byte-identical; deletion policy adds no new source. |
 | layout data (`libhunmin/data/layouts/`) | Unchanged. Particle key mapping remains runtime replay over active layout data; no per-layout map stored or hand-edited. |
 
-`model_version` consequence: the next artifact regeneration uses the builder's
-`--model-version candidate/3`; FE25 `mv`/base-model grouping separates
+`model_version` consequence: the committed artifact was regenerated with the
+builder's `--model-version candidate/3`; FE25 `mv`/base-model grouping separates
 `candidate/2` rounds (legacy suppression/synchronous behavior) from
 `candidate/3` rounds (atomic marker/ranked competition/deferred pass). Old
 `candidate/1`/`candidate/2` records stay under their old model versions and are
@@ -1119,15 +1117,15 @@ engine remains supported with v1 `recognize-latin` (no atomic tokens), legacy
 (`min_typed_keys` absent -> 3, `deferred_max_splits_per_call` absent -> 4).
 New data loaded by an old engine is not advertised as compatible: v2
 `recognize-latin` version mismatch fails the data gate closed, and rules
-without the legacy mixed field fail old mixed parsing closed; this is why the
-next implementation ships engine and data together and records both changed
-hashes and old-file compatibility checks.
+without the legacy mixed field fail old mixed parsing closed; the engine and
+data ship together, with changed hashes and old-file compatibility checks in
+`docs/IMPLEMENTATION-456.md`.
 
-Regeneration for `candidate/3` remains a deterministic builder run (no hand
-edits) and **environment-bound** because the approved
+Regeneration for `candidate/3` is a deterministic builder run (no hand edits)
+and re-running it is **environment-bound** because the approved
 kfreq/krdict/sentence/count/Latin inputs live outside the repository (the
 English dictionary `modes/en-US.json` is in-tree; the builder reads it through
-the new explicit `--english-dict` input described in `## Atomic source tokens
+the explicit `--english-dict` input described in `## Atomic source tokens
 and non-combinable marker`). The builder must load that explicit en-US input to
 set the atomic marker, write its logical id/SHA-256/format/role/attribution
 entry into `meta.source.inputs[]` (and its license pointer), preserve all
@@ -1351,11 +1349,11 @@ candidate adds no new UI surface or per-frontend logic:
 
 ## Tests, fixtures, measurements and budget
 
-No tests, builder or data are changed by this design phase; the earlier
-candidate/2 tests listed in `docs/IMPLEMENTATION-456.md` remain the historical
-implemented baseline, and this revision specifies the new/changed tests for the
-next implementation. Implementation extends existing targets rather than
-registering new ctest ids where possible, so the per-test time budget impact is
+The tests, builder and data for this revision are implemented and recorded in
+`docs/IMPLEMENTATION-456.md` (including post-teardown guard, worker cancel +
+teardown, production frontend hooks, Android owner/FE25 precommit, TSF deferred
+flow and measurement results); existing targets are extended rather than new
+ctest ids registered where possible, so the per-test time budget impact is
 only added cases inside existing binaries.
 Run `tools/ci-time-budget.sh build` before and after extending tests on a
 configured build tree and record deltas. The design phase runs only docs checks
@@ -1649,18 +1647,20 @@ work, not open decisions.
 | 5 | Boundary-time mixed delivery | **Candidate-only under autoswitch ON**; mixed split is never auto-applied; no ReqMode8 formula/boundary-delivery change | Maintainer ruling 2026-12-26 recorded in FE24. Preserves the existing ReqMode8 one-sided switch/no-silent-replacement rule and ReqMode10; boundary-time mixed delivery is not part of this feature and no ReqMode8 amendment is made. |
 | 6 | Initial data tuning values (`particle_attachment_classes=["nominal"]`, bounds 2/8/12/2, weights 0, all `stem_sources` enabled; legacy `suppress_when_whole_recognized=true` in `candidate/2`) | **Provisional measurement-gated initial data values**; tunable by measured data without a new requirement ruling | Maintainer ruling 2026-12-26 recorded in FE24. Existing #482 recognition bounds/weights are data in `recognize-rules.json`/`ranking.json`; these are approved initial values to tune from the fixed cases and public measurement; evidence: current data-driven bounds/ranking pattern and measured population §1.5. Under the later 2026-12-26 direction (`## Maintainer direction for this revision`) the blanket suppression field is legacy-only for `candidate/2`; new `candidate/3` fields (`min_typed_keys` initial 3, `deferred_max_splits_per_call` initial 4, optional `mixed_display_min_score` absent until calibrated) and the atomic marker are initial data values tuned by measurement, not new requirement ids. Builder/data regeneration and tests update when measured data selects other values. |
 
-`model_version` `candidate/2` remains the committed artifact on this branch
-(historical implementation record); the later 2026-12-26 direction requires the
-next regeneration to bump to `candidate/3` with equality across meta, ranking,
-error models and recognition file metadata as described in `## Data contract
-changes`. The six decisions above remain ruled; the later direction adds no new
-requirement id and leaves these verification items after implementation (not
-open decisions): public conflict measurement and threshold calibration,
-coverage/false-offer rates, key-path vs deferred latency on this PC and
-`[device]`, #308 final show/select policy (trial defaults apply; no new rule is
-added here), environment-bound `[person]`/`[device]`/paired-Linux frontend
-checks, external-input `candidate/3` regeneration and the updated
-`docs/IMPLEMENTATION-456.md` regeneration record. Any token deletion proposal
-or requirement-wording change beyond the quoted maintainer direction remains
-for the maintainer rather than this design record. No raw corpus or personal
-log is used or committed in this design.
+`model_version` `candidate/3` is the committed artifact on this branch, with
+equality across meta, ranking, error models and recognition file metadata as
+described in `## Data contract changes`; the builder regeneration and
+verification are recorded in `docs/IMPLEMENTATION-456.md`. The six decisions
+above remain ruled; the later direction adds no new requirement id. Implemented
+and recorded: candidate/3 data regeneration, atomic marker/ranked competition,
+deferred mixed engine API, shared frontend hook wiring in fcitx5/IBus/TSF/
+Android with owner-thread FE25 precommit/replacement and fail-closed failure,
+ongoing tests, and the PC key-path measurement. Verification items that remain
+open (not decisions): public conflict measurement and threshold calibration
+(`mixed_display_min_score` remains absent), coverage/false-offer rates,
+`[device]` deferred/publish latency, #308 final show/select policy (trial
+defaults apply; no new rule is added here), environment-bound
+`[person]`/`[device]`/paired-Linux frontend checks, and any token deletion
+proposal. Any requirement-wording change beyond the quoted maintainer
+direction remains for the maintainer rather than this design record. No raw
+corpus or personal log is used or committed in this design.

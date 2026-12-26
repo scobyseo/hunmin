@@ -417,8 +417,8 @@ new requirement ruling.
     `meta.model_version`: legacy `candidate/2` and staged `fixture/2` (plus the
     base `fixture/1` with mixed absent/zero ending rows) use the legacy
     v1/five-field shape when present and remain accepted; `candidate/3` (the
-    committed-data fixture check's required shape once the committed artifact
-    is regenerated) carries all new fields, version 2 `recognize-latin.bin`,
+    committed artifact and the committed-data fixture check's required shape)
+    carries all new fields, version 2 `recognize-latin.bin`,
     no legacy suppression field and the en-US provenance entry; staged
     `fixture/3` roots are validated as `candidate/3`. Unknown/newer model
     versions fail closed. Absent/malformed `mixed` rules fail closed for mixed
@@ -472,12 +472,12 @@ new requirement ruling.
   cannot silently make mixed selection admit derivational or verbal ending rows.
 - `meta.json` exact shapes: `counts.recognition` keeps integer
   `ko_particles` (number of `allow==1` ending/particle rows derived from
-  `kfreq-particles`; current `candidate/2` count 155 — not the source form
+  `kfreq-particles`; committed `candidate/3` count 155 — not the source form
   count and not the count selected by a runtime mask), `ko_verbal_endings`
   (current 521), `ko_endings` (current 825), `ko_suffixes` (current 149) and
-  `latin_entries` (already exists in `candidate/2`, 26,890), and adds integer
-  `latin_atomic_entries` (expected 22,474 under the en-US-absence atomic
-  policy; builder-computed). `meta.source.inputs[]` must include the explicit
+  `latin_entries` (26,890), and adds integer
+  `latin_atomic_entries` (22,474 under the en-US-absence atomic policy;
+  builder-computed). `meta.source.inputs[]` must include the explicit
   builder en-US input entry for `candidate/3`: logical `source`
   (`hunmin-en-us`), SHA-256 of the input file, `format`, `role` (`English
   dictionary membership for the atomic marker: command/code tokens absent from
@@ -497,17 +497,19 @@ new requirement ruling.
   builder run. Doctor accepts the legacy five-field shape for `candidate/2`
   data and requires the six-field shape for `candidate/3`; it validates exact
   keys/constants, hashes matching the files, and counts matching
-  `recognize-ko.bin`/`recognize-latin.bin`. The current committed artifact is
-  `candidate/2` (regenerated earlier from `candidate/1` with
-  `--model-version candidate/2`); the next regeneration uses
-  `--model-version candidate/3`, which propagates into error models, ranking,
+  `recognize-ko.bin`/`recognize-latin.bin`. The committed artifact is
+  `candidate/3`, regenerated from the approved public inputs with
+  `--model-version candidate/3` and the explicit en-US input (hashes, counts,
+  builder command and verification in `docs/IMPLEMENTATION-456.md`); the
+  earlier `candidate/2` artifact remains accepted as the historical legacy
+  shape. `--model-version candidate/3` propagates into error models, ranking,
   metadata and recognition file records. FE25 `mv`/base-model grouping
   separates `candidate/1`, `candidate/2` and `candidate/3` rounds; old records
   stay under their own versions. The doctor/metadata rule is equality across
   `meta.model_version`, `ranking.json` `model_version`, every `error-*.json`
   `identity.model_version`, and every
-  `meta.method.recognition.files[*].model_version` (`candidate/3` on the next
-  artifact). Each `error-*.json` changes only its `identity.model_version`
+  `meta.method.recognition.files[*].model_version` (`candidate/3` on the
+  committed artifact). Each `error-*.json` changes only its `identity.model_version`
   string/hash; schema, threshold, alphabet, classes, adjacency, rare keys and
   evaluation rows stay identical. Existing `kfreq`/`krdict` attribution terms
   (KOGL Type 1; CC-BY-SA 2.0 KR) cover Korean rows; existing command/code
@@ -544,19 +546,16 @@ new requirement ruling.
   layout or a suffix that does not read as a complete modern Hangul particle
   form fails closed for that split. Layouts remain the single home for key
   mappings (FE12).
-- **Committed-data regeneration (history and next target).** The committed
-  `candidate/2` artifact was deterministically regenerated earlier through the
-  builder with `--model-version candidate/2` (rules `mixed` object, ranking
-  `mixed_weight`/`mixed_bias`, meta counts/method/hashes/version and error-model
-  identities; `lexicon.bin`, `recognize-ko.bin`, `derived-ko.bin`,
-  `recognize-latin.bin`, key indexes and `LICENSE.md` verified byte-identical;
-  recorded in `docs/IMPLEMENTATION-456.md`). The next implementation regenerates
-  `candidate/3` with `--model-version candidate/3`, the explicit builder en-US
-  input (`--english-dict hunmin-en-us=libhunmin/data/modes/en-US.json`), the v2
+- **Committed-data regeneration (history).** The earlier `candidate/2`
+  artifact was deterministically regenerated through the builder with
+  `--model-version candidate/2`. The committed `candidate/3` artifact was then
+  deterministically regenerated with `--model-version candidate/3`, the
+  explicit builder en-US input
+  (`--english-dict hunmin-en-us=libhunmin/data/modes/en-US.json`), the v2
   `recognize-latin.bin` atomic classes, the new `mixed` latency fields/omitted
   legacy suppression field, optional ranking threshold absent, updated meta
-  counts/method/provenance and error identities; it verifies unchanged files
-  byte-for-byte and records all hashes/counts in
+  counts/method/provenance and error identities; unchanged files were verified
+  byte-for-byte and all hashes/counts are recorded in
   `docs/IMPLEMENTATION-456.md`. The approved external
   kfreq/krdict/sentence/count/Latin inputs live outside the repository, so a
   fresh regeneration run is environment-bound; the en-US dictionary is the
