@@ -12,10 +12,12 @@ every declared split length with a real stem recognition/source path:
   hard:    max_splits=32, max_suffix_keys=32 (schema hard bounds)
   sources: dictionary, compound, user, command (symbol-prefixed `/a...`)
 
-Timing is wall time around hunmin_buffered_preedit_candidate_refresh() over the
-same fully-typed 64-key word (warm, no prepare/load), nearest-rank quantiles in
+Timing is wall time around the final key's process_key() +
+candidate_refresh() on the same fully-typed 64-key word (warm, no prepare/load;
+the prefix is retyped before each timed sample), nearest-rank quantiles in
 milliseconds. PC targets (docs/DESIGN-CANDIDATE-MODEL.md §7.1): p50 <= 0.5 ms,
-p95 <= 2 ms, no single refresh > 5 ms.
+p95 <= 2 ms, no single key+refresh > 5 ms. Deferred mixed compute/publish is
+timed separately (off-key-path) and is not part of this key-path measurement.
 
 The optional --corpus path is a public JSONL sentence file (`text` field); each
 mixed-script token whose suffix is an allow=1 particle row is replayed through
@@ -308,20 +310,28 @@ def latency_scenario(eng, data_dir, name, layout, keys, source, max_splits,
         mixed = [t for t, s in cs if s == "mixed"]
         if not mixed:
             raise SystemExit(f"{name}: no mixed candidate (list={cs})")
+        prefix_events = [(ord(c), 0) for c in keys[:-1]]
+        final_event = (ord(keys[-1]), 0)
         eng.lib.hunmin_buffered_preedit_reset(l)
         if eng.lib.hunmin_buffered_preedit_language(l) == 0:
             eng.lib.hunmin_buffered_preedit_toggle_language(l, None)
-        type_events(eng, l, [(ord(c), 0) for c in keys])
+        type_events(eng, l, prefix_events)
         times = []
         pending_seen = 0
         for _ in range(iterations):
+            eng.lib.hunmin_buffered_preedit_reset(l)
+            if eng.lib.hunmin_buffered_preedit_language(l) == 0:
+                eng.lib.hunmin_buffered_preedit_toggle_language(l, None)
+            type_events(eng, l, prefix_events)
             t0 = time.perf_counter_ns()
+            eng.lib.hunmin_buffered_preedit_process_key(
+                l, final_event[0], final_event[1], None)
             eng.lib.hunmin_buffered_preedit_candidate_refresh(l)
             t1 = time.perf_counter_ns()
             times.append((t1 - t0) / 1e6)
             pending_seen += 1 if eng.lib.hunmin_buffered_preedit_candidate_mixed_pending(l) else 0
         if pending_seen == 0:
-            raise SystemExit(f"{name}: refresh never created a pending snapshot")
+            raise SystemExit(f"{name}: key+refresh never created a pending snapshot")
         eng.lib.hunmin_buffered_preedit_free(l)
     finally:
         eng.lib.hunmin_ctx_free(ctx)
@@ -335,7 +345,7 @@ def latency_scenario(eng, data_dir, name, layout, keys, source, max_splits,
         "n_keys": len(keys), "max_splits": max_splits,
         "max_suffix_keys": max_suffix_keys, "iterations": iterations,
         "mixed_examples": mixed[:2],
-        "key_path": "process_key+candidate_refresh; deferred mixed not evaluated",
+        "key_path": "final process_key+candidate_refresh (deferred mixed compute excluded)",
         "latency_ms": {"p50": round(p50, 6), "p90": round(p90, 6),
                        "p95": round(p95, 6), "p99": round(p99, 6),
                        "max": round(mx, 6)},
@@ -349,13 +359,27 @@ def latency_workloads(eng, data_dir, iterations):
     results = []
     # Committed initial rules on the real artifact, N=64 keys, no staged data.
     ctx = eng.ctx(data_dir)
+    keys = "a" * 63 + "d"
+    prefix_events = [(ord(c), 0) for c in keys[:-1]]
+    final_event = (ord(keys[-1]), 0)
     try:
         l = eng.layer(ctx, "sin3-p2-basic")
-        type_events(eng, l, [(ord(c), 0) for c in ("a" * 63 + "d")])
+        eng.lib.hunmin_buffered_preedit_reset(l)
+        if eng.lib.hunmin_buffered_preedit_language(l) == 0:
+            eng.lib.hunmin_buffered_preedit_toggle_language(l, None)
+        type_events(eng, l, prefix_events)
+        eng.lib.hunmin_buffered_preedit_process_key(
+            l, final_event[0], final_event[1], None)
         eng.lib.hunmin_buffered_preedit_candidate_refresh(l)
         times = []
         for _ in range(iterations):
+            eng.lib.hunmin_buffered_preedit_reset(l)
+            if eng.lib.hunmin_buffered_preedit_language(l) == 0:
+                eng.lib.hunmin_buffered_preedit_toggle_language(l, None)
+            type_events(eng, l, prefix_events)
             t0 = time.perf_counter_ns()
+            eng.lib.hunmin_buffered_preedit_process_key(
+                l, final_event[0], final_event[1], None)
             eng.lib.hunmin_buffered_preedit_candidate_refresh(l)
             t1 = time.perf_counter_ns()
             times.append((t1 - t0) / 1e6)
@@ -369,7 +393,7 @@ def latency_workloads(eng, data_dir, iterations):
         "name": "committed_initial_n64", "layout": "sin3-p2-basic",
         "stem_source": "real-data", "n_keys": 64, "max_splits": 8,
         "max_suffix_keys": 12, "iterations": iterations, "mixed_examples": [],
-        "key_path": "process_key+candidate_refresh; deferred mixed not evaluated",
+        "key_path": "final process_key+candidate_refresh (deferred mixed compute excluded)",
         "latency_ms": {"p50": round(p50, 6),
                        "p95": round(p95, 6), "max": round(mx, 6)},
         "targets_ms": TARGETS_MS,

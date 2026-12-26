@@ -778,6 +778,7 @@ void hunmin_candidate_frontend_mixed_complete(hunmin_candidate_frontend *cf,
     int shown =
         hunmin_buffered_preedit_candidate_mixed_stage_shown_count(staged);
     hunmin_candidate_view new_view;
+    hunmin_candidate_view_init(&new_view);
     if (shown <= 0 || shown > CANDIDATE_FE24_MAX ||
         !build_staged_view(cf, staged, &new_view)) {
         hunmin_candidate_view_clear(&new_view);
@@ -839,34 +840,22 @@ void hunmin_candidate_frontend_mixed_complete(hunmin_candidate_frontend *cf,
                     }
                 }
             } else {
-                cf->round.seq[0] = 0;
-                cf->round.nseq = 0;
-                int failed = 0;
-                for (int i = 0; i < shown; i++) {
-                    hunmin_suggestion_write_result res;
-                    int rc = hunmin_suggestion_write_at_v2(
-                        sess, &in[i], suggestion_us, wall_ms, &res);
-                    if (rc != 0 || res.seq == 0) { failed = 1; break; }
-                    cf->round.seq[i] = res.seq;
-                    cf->round.nseq++;
-                }
-                if (failed) {
-                    uint64_t now = now_us();
-                    uint64_t dt = now >= suggestion_us
-                                      ? (now - suggestion_us) / 1000ull : 0;
-                    for (int i = 0; i < cf->round.nseq; i++)
-                        if (cf->round.seq[i])
-                            (void)hunmin_suggestion_settle_v2(
-                                sess, cf->round.seq[i],
-                                HUNMIN_SUGGESTION_OUTCOME_UNKNOWN, dt,
-                                UINT64_MAX, NULL, NULL);
+                hunmin_suggestion_round_handle h;
+                memset(&h, 0, sizeof h);
+                uint64_t wall_attempt = wall_ms;
+                int rc = hunmin_suggestion_write_round_at_v2(
+                    sess, in, shown, suggestion_us, wall_attempt, &h);
+                if (rc != 0 || h.nseq < 1) {
                     round_clear(cf);
                     abort_publish = 1;
                 } else {
                     cf->round.open = 1;
-                    cf->round.sid = sid;
-                    cf->round.suggestion_us = suggestion_us;
-                    cf->round.wall_ms = wall_ms;
+                    cf->round.sid = h.sid;
+                    cf->round.suggestion_us = h.suggestion_us;
+                    cf->round.wall_ms = h.wall_ms;
+                    cf->round.nseq = h.nseq;
+                    for (int i = 0; i < h.nseq && i < 8; i++)
+                        cf->round.seq[i] = h.seq[i];
                 }
             }
         }
@@ -887,6 +876,28 @@ void hunmin_candidate_frontend_mixed_complete(hunmin_candidate_frontend *cf,
     uint64_t epoch =
         hunmin_buffered_preedit_candidate_mixed_commit_publish(layer, staged);
     if (epoch == 0) {
+#ifdef HUNMIN_SUGGESTION_RECORD
+        /* Precommit already wrote the round; fail-closed commit means the user
+         * never saw it, so settle those rows UNKNOWN and close the round. */
+        if (cf->round.open) {
+            hunmin_suggestion_session *sess =
+                hunmin_suggestion_frontend_enabled() &&
+                        !hunmin_suggestion_frontend_is_secure()
+                    ? hunmin_suggestion_frontend_session() : NULL;
+            if (sess) {
+                uint64_t now = now_us();
+                uint64_t dt = now >= cf->round.suggestion_us
+                                  ? (now - cf->round.suggestion_us) / 1000ull : 0;
+                for (int i = 0; i < cf->round.nseq && i < 8; i++)
+                    if (cf->round.seq[i])
+                        (void)hunmin_suggestion_settle_v2(
+                            sess, cf->round.seq[i],
+                            HUNMIN_SUGGESTION_OUTCOME_UNKNOWN, dt,
+                            UINT64_MAX, NULL, NULL);
+            }
+            round_clear(cf);
+        }
+#endif
         hunmin_candidate_view_clear(&new_view);
         cf->pending_req = NULL;
         cf->pending_job_seq = 0;
@@ -1389,11 +1400,26 @@ int hunmin_candidate_frontend_prepare(hunmin_candidate_frontend *cf) {
     return ok;
 }
 
+static int mixed_dispatch_post_owner(hunmin_candidate_frontend *cf,
+                                     uint64_t job_seq,
+                                     hunmin_mixed_request *req) {
+    if (!cf || !req || !cf->mixed_hooks_set || !cf->mixed_hooks.post_owner)
+        return 0;
+    return cf->mixed_hooks.post_owner(cf->mixed_hooks.user, job_seq, req);
+}
+
+int hunmin_candidate_frontend_mixed_post_owner(hunmin_candidate_frontend *cf,
+                                               uint64_t job_seq,
+                                               hunmin_mixed_request *req) {
+    return mixed_dispatch_post_owner(cf, job_seq, req);
+}
+
 static void mixed_schedule_after_refresh(hunmin_candidate_frontend *cf,
                                            uint64_t suggestion_us,
                                            uint64_t wall_ms) {
     if (!cf || !cf->layer) return;
-    if (!cf->mixed_hooks_set || !cf->mixed_hooks.submit) {
+    if (!cf->mixed_hooks_set || !cf->mixed_hooks.submit ||
+        !cf->mixed_hooks.post_owner) {
         hunmin_buffered_preedit_candidate_mixed_discard(cf->layer);
         return;
     }
@@ -1409,11 +1435,26 @@ static void mixed_schedule_after_refresh(hunmin_candidate_frontend *cf,
     cf->pending_req = req;
     cf->pending_suggestion_us = suggestion_us;
     cf->pending_wall_ms = wall_ms;
+    /* Scheduler/worker reference: transferred to submit (async/inline result)
+     * or to post_owner/owner callback; released on fail-closed. */
+    hunmin_buffered_preedit_candidate_mixed_request_retain(req);
     int submitted = cf->mixed_hooks.submit(cf->mixed_hooks.user, job, req);
-    if (!submitted) {
-        /* submit declined/failed this request: drop it fail-closed */
+    if (submitted == 0) {
+        hunmin_buffered_preedit_candidate_mixed_request_release(req);
         if (cf->pending_job_seq == job && cf->pending_req == req)
             frontend_mixed_invalidate(cf);
+        return;
+    }
+    if (submitted == 2) {
+        /* Inline compute completed in submit: shared glue dispatches post_owner
+         * on the owner thread; ownership of the scheduler ref transfers when it
+         * returns 1, otherwise release and drop the request fail-closed. */
+        int posted = mixed_dispatch_post_owner(cf, job, req);
+        if (!posted) {
+            hunmin_buffered_preedit_candidate_mixed_request_release(req);
+            if (cf->pending_job_seq == job && cf->pending_req == req)
+                frontend_mixed_invalidate(cf);
+        }
     }
 }
 

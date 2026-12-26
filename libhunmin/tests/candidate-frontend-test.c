@@ -382,18 +382,21 @@ static void ensure_latin_layer(hunmin_buffered_preedit *l) {
 
 static int sync_mixed_submit(void *user, uint64_t job_seq,
                              hunmin_mixed_request *req) {
-    hunmin_candidate_frontend *cf = (hunmin_candidate_frontend *)user;
+    (void)user; (void)job_seq;
     int rc = 1;
     for (int i = 0; i < 64 && rc == 1; i++)
         rc = hunmin_buffered_preedit_candidate_mixed_request_compute(req, 64);
-    if (rc == 2)
-        hunmin_candidate_frontend_mixed_complete(cf, job_seq, req);
-    return 1;
+    /* 2 = inline completion: shared glue calls post_owner on the owner side. */
+    return rc == 2 ? 2 : 0;
 }
 
 static int sync_mixed_post(void *user, uint64_t job_seq,
                            hunmin_mixed_request *req) {
-    (void)user; (void)job_seq; (void)req;
+    hunmin_candidate_frontend *cf = (hunmin_candidate_frontend *)user;
+    hunmin_candidate_frontend_mixed_complete(cf, job_seq, req);
+    /* post_owner received the scheduler ref from submit=2; once the owner
+     * callback consumed/rejected the request, release that ref. */
+    hunmin_buffered_preedit_candidate_mixed_request_release(req);
     return 1;
 }
 static void sync_mixed_cancel(void *user, uint64_t job_seq) {
@@ -1995,8 +1998,6 @@ int main(void) {
         fprintf(stderr, "candidate-frontend-test: %d failure(s)\n", fails);
         return 1;
     }
-    printf("candidate-frontend-test: ok\n");
-
     /* 17. #339 deferred-publish FE25 replacement + no-hook/async lifecycle. */
     fresh_state("replace_round");
     {
@@ -2008,6 +2009,8 @@ int main(void) {
         if (sess) {
             hunmin_suggestion_input_v2 oldin[2], newin[2];
             uint64_t seqs[2] = {0, 0};
+            hunmin_suggestion_record_v2 oldrec[2];
+            memset(oldrec, 0, sizeof oldrec);
             for (int i = 0; i < 2; i++) {
                 fill_input_v2(&oldin[i], 7, i, 2, i == 0 ? "samplejgs" : "sample은",
                               i == 0 ? "dictionary" : "mixed");
@@ -2017,6 +2020,9 @@ int main(void) {
                           res.seq > 0, "write pre-publish row %d", i);
                 seqs[i] = res.seq;
             }
+            CHECK(read_slot_v2(seqs[0], &oldrec[0]) &&
+                      read_slot_v2(seqs[1], &oldrec[1]),
+                  "pre-replacement records readable");
             hunmin_suggestion_round_handle h;
             memset(&h, 0, sizeof h);
             h.sid = 7;
@@ -2044,8 +2050,12 @@ int main(void) {
                   (unsigned long long)r0.v1.lat);
             CHECK(strcmp(r0.ck, "mixed") == 0 && strcmp(r1.ck, "dictionary") == 0,
                   "new candidate fields replaced");
-            CHECK(strcmp(r0.v1.th, oldin[0].v1.typed_word ? r0.v1.th : r0.v1.th) == 0,
-                  "typed hash present");
+            CHECK(strcmp(r0.v1.th, oldrec[0].v1.th) == 0 &&
+                      strcmp(r1.v1.th, oldrec[0].v1.th) == 0,
+                  "replacement keeps the same typed-word hash th");
+            CHECK(r0.v1.ew == oldrec[0].v1.ew && r1.v1.ew == oldrec[0].v1.ew,
+                  "replacement keeps the same typed-word ew (%u/%u)",
+                  r0.v1.ew, oldrec[0].v1.ew);
             CHECK(scan_round_v2(7, (hunmin_suggestion_record_v2[8]){0}) == 2,
                   "one coherent pending round, no duplicate rows");
             /* Selecting a member makes replacement fail closed (old round kept). */
@@ -2165,6 +2175,123 @@ int main(void) {
                 hs.req = NULL;
             }
             free_cf_layer(cf, l);
+            cleanup_state();
+            hunmin_ctx_free(rctx);
+        }
+    }
+
+    /* 20. Post-teardown guard: an unregistered/freed frontend pointer plus a
+     * live request must be dropped without dereferencing either. */
+    {
+        const char *rdirs[1] = {kRepoData};
+        hunmin_ctx *rctx = hunmin_ctx_new(rdirs, 1);
+        CHECK(rctx != NULL, "teardown ctx");
+        if (rctx) {
+            fresh_state("post_teardown");
+            hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(
+                rctx, "sin3-p2-basic", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+            hunmin_buffered_preedit_load_english_shipped(l);
+            CHECK(hunmin_buffered_preedit_set_option(l, "autoswitch", 1), "OFF ON");
+            FakeHost fake;
+            hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 2, 0, 0);
+            hunmin_candidate_frontend_set_hangul_layout(cf, "sin3-p2-basic");
+            CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "teardown prepare");
+            hunmin_key_result out;
+            memset(&out, 0, sizeof out);
+            hunmin_buffered_preedit_toggle_language(l, &out);
+            CHECK(hunmin_candidate_frontend_set_mixed_hooks(cf, NULL) == 1,
+                  "teardown clear hooks");
+            type_keys(cf, l, &fake, "samplejgs");
+            hunmin_mixed_request *req = NULL;
+            CHECK(hunmin_buffered_preedit_candidate_mixed_request_new(l, &req) &&
+                      req != NULL, "teardown request");
+            hunmin_candidate_frontend *freed = cf;
+            free_cf_layer(cf, NULL);
+            hunmin_buffered_preedit_reset(l);
+            if (req) {
+                hunmin_candidate_frontend_mixed_complete(freed, 1, req);
+                hunmin_buffered_preedit_candidate_mixed_request_release(req);
+            }
+            /* A non-registry stack pointer is likewise never dereferenced. */
+            char dummy = 0;
+            hunmin_candidate_frontend_mixed_complete(
+                (hunmin_candidate_frontend *)&dummy, 7, NULL);
+            CHECK(1, "post-teardown completion is drop-safe");
+            hunmin_buffered_preedit_free(l);
+            cleanup_state();
+            hunmin_ctx_free(rctx);
+        }
+    }
+
+    /* 21. Cancel in-flight worker + teardown: cancelled request never publishes,
+     * even if the worker later reports completion; frontend free drops hooks. */
+    {
+        const char *rdirs[1] = {kRepoData};
+        hunmin_ctx *rctx = hunmin_ctx_new(rdirs, 1);
+        CHECK(rctx != NULL, "cancel ctx");
+        if (rctx) {
+            fresh_state("cancel_teardown");
+            hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(
+                rctx, "sin3-p2-basic", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+            hunmin_buffered_preedit_load_english_shipped(l);
+            CHECK(hunmin_buffered_preedit_set_option(l, "autoswitch", 1), "cancel ON");
+            FakeHost fake;
+            hunmin_candidate_frontend *cf = make_cf("fcitx5", &fake, l, 1, 2, 0, 0);
+            AsyncHookState hs;
+            memset(&hs, 0, sizeof hs);
+            hs.cf = cf;
+            hunmin_candidate_mixed_hooks hooks;
+            memset(&hooks, 0, sizeof hooks);
+            hooks.user = &hs;
+            hooks.submit = async_submit;
+            hooks.cancel = async_cancel;
+            hooks.post_owner = async_post;
+            hooks.ui_refresh = async_ui;
+            CHECK(hunmin_candidate_frontend_set_mixed_hooks(cf, &hooks) == 1,
+                  "cancel hooks");
+            hunmin_candidate_frontend_set_hangul_layout(cf, "sin3-p2-basic");
+            CHECK(hunmin_candidate_frontend_prepare(cf) == 1, "cancel prepare");
+            hunmin_key_result out;
+            memset(&out, 0, sizeof out);
+            hunmin_buffered_preedit_toggle_language(l, &out);
+            int subs0 = hs.submits;
+            type_keys(cf, l, &fake, "samplejgs");
+            CHECK(hs.submits > subs0 && hs.req != NULL, "cancel request submitted");
+            hunmin_mixed_request *inflight = hs.req;
+            uint64_t job = hs.job;
+            /* Worker is cancelled by the next key while still in flight. */
+            hunmin_candidate_frontend_reset_local(cf);
+            hunmin_buffered_preedit_reset(l);
+            ensure_latin_layer(l);
+            type_keys(cf, l, &fake, "s");
+            CHECK(hs.cancels >= 1, "in-flight cancel hook fired");
+            hunmin_candidate_frontend_mixed_complete(cf, job, inflight);
+            CHECK(find_row(cf, "sample\uC740") < 0,
+                  "cancelled worker completion publishes nothing");
+            hunmin_buffered_preedit_candidate_mixed_request_release(inflight);
+            if (hs.req && hs.req != inflight) {
+                hunmin_buffered_preedit_candidate_mixed_request_cancel(hs.req);
+                hunmin_buffered_preedit_candidate_mixed_request_release(hs.req);
+            }
+            hs.req = NULL;
+            /* Teardown while a request is outstanding must not publish later. */
+            CHECK(hunmin_candidate_frontend_set_mixed_hooks(cf, NULL) == 1,
+                  "teardown clear hooks");
+            hunmin_candidate_frontend_reset_local(cf);
+            hunmin_buffered_preedit_reset(l);
+            ensure_latin_layer(l);
+            type_keys(cf, l, &fake, "samplejgs");
+            hunmin_mixed_request *pending = NULL;
+            CHECK(hunmin_buffered_preedit_candidate_mixed_request_new(l, &pending) &&
+                      pending != NULL, "teardown pending request");
+            hunmin_candidate_frontend *saved = cf;
+            free_cf_layer(cf, NULL);
+            if (pending) {
+                hunmin_candidate_frontend_mixed_complete(saved, 99, pending);
+                hunmin_buffered_preedit_candidate_mixed_request_release(pending);
+            }
+            CHECK(1, "teardown while worker outstanding drops completion");
+            hunmin_buffered_preedit_free(l);
             cleanup_state();
             hunmin_ctx_free(rctx);
         }

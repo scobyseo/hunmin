@@ -174,6 +174,52 @@ void hm_wordset_retain(hm_wordset *w) {
     if (w) (void)wordset_ref_inc(w);
 }
 
+/* Freeze a layer wordset into an immutable snapshot for a deferred worker
+ * view. The layer may load/add user words later (mutating its own set); the
+ * snapshot shares only the immutable parent shared wordset and owns its own
+ * hash table and sorted list. Owner-thread only at view creation. */
+hm_wordset *hm_wordset_clone(const hm_wordset *src) {
+    if (!src) return NULL;
+    hm_wordset *d = hm_wordset_new();
+    if (!d) return NULL;
+    if (src->parent) {
+        hm_wordset_retain((hm_wordset *)src->parent);
+        d->parent = src->parent;
+    }
+    d->loaded = src->loaded;
+    d->user_overlay = src->user_overlay;
+    d->list_sorted = src->list_sorted;
+    if (src->cap) {
+        d->slot = calloc(src->cap, sizeof *d->slot);
+        if (!d->slot) { hm_wordset_free(d); return NULL; }
+        memcpy(d->slot, src->slot, src->cap * sizeof *d->slot);
+        d->cap = src->cap;
+        d->n = src->n;
+    }
+    if (src->nlist) {
+        d->list = calloc(src->nlist, sizeof *d->list);
+        if (!d->list) { hm_wordset_free(d); return NULL; }
+        d->nlist = src->nlist;
+        d->listcap = src->nlist;
+        for (size_t i = 0; i < src->nlist; i++) {
+            if (!src->list[i]) continue;
+            size_t len = strlen(src->list[i]) + 1;
+            d->list[i] = malloc(len);
+            if (!d->list[i]) {
+                for (size_t k = 0; k < i; k++) free(d->list[k]);
+                free(d->list);
+                d->list = NULL;
+                d->nlist = 0;
+                d->listcap = 0;
+                hm_wordset_free(d);
+                return NULL;
+            }
+            memcpy(d->list[i], src->list[i], len);
+        }
+    }
+    return d;
+}
+
 void hm_wordset_free(hm_wordset *w) {
     if (!w) return;
     if (wordset_ref_dec(w) > 0) return;

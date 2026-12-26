@@ -1422,12 +1422,13 @@ def check_candidate(directory: Path, vfile: V, data_root: Path):  # pyright: ign
                     en_list = json.loads(en_bytes.decode("utf-8"))
                 except Exception as e:
                     raise ValueError(f"malformed en-US dictionary: {e}")
+                word_re = re.compile(r"[a-z]+(?:['-][a-z]+)*")
                 if (not isinstance(en_list, list) or not en_list or
-                        not all(isinstance(w, str) and w and w.isascii() and
-                                w == w.lower() and w.isalpha() or
-                                (isinstance(w, str) and re.fullmatch(r"[a-z]+(?:['-][a-z]+)*", w))
-                                for w in en_list)):
+                        not all(isinstance(w, str) and bool(w) and w.isascii() and
+                                word_re.fullmatch(w) for w in en_list)):
                     raise ValueError("malformed en-US dictionary shape")
+                if any(a >= b for a, b in zip(en_list, en_list[1:])):
+                    raise ValueError("en-US dictionary is not sorted/unique")
                 en_words = set(en_list)
             prev = None
             atomic_count = 0

@@ -185,9 +185,21 @@ int hunmin_candidate_frontend_prepare(hunmin_candidate_frontend *cf);
  * round when enabled. Returns shown row count (0 when closed/absent). */
 int hunmin_candidate_frontend_refresh(hunmin_candidate_frontend *cf);
 /* Register/clear the deferred mixed worker hooks; NULL disables scheduling
- * (the key path then skips mixed entirely). */
+ * (the key path then skips mixed entirely). submit return convention:
+ *   0 not accepted (glue drops the request fail-closed),
+ *   1 accepted; worker owns the scheduler request ref and must call
+ *     hunmin_candidate_frontend_mixed_post_owner (or its own post_owner hook)
+ *     after compute reaches completed/cancelled (transferring the ref to the
+ *     owner callback when post returns 1, or releasing it when it returns 0),
+ *   2 compute completed inline; shared glue invokes post_owner itself. */
 int hunmin_candidate_frontend_set_mixed_hooks(hunmin_candidate_frontend *cf,
                                               const hunmin_candidate_mixed_hooks *hooks);
+/* Worker-thread bridge that invokes the registered post_owner hook (the only
+ * caller of hooks.post_owner). Returns 1 when enqueued/ownership transferred,
+ * 0 otherwise (caller releases the scheduler request ref). */
+int hunmin_candidate_frontend_mixed_post_owner(hunmin_candidate_frontend *cf,
+                                               uint64_t job_seq,
+                                               hunmin_mixed_request *req);
 /* Owner-thread completion callback for the deferred mixed worker; validates
  * job_seq/layer state, runs staged prepare -> FE25 precommit -> commit publish
  * (fail-closed on any precommit failure) and swaps the preallocated view. */

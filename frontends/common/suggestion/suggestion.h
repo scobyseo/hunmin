@@ -164,6 +164,13 @@ int hunmin_suggestion_write_v2(hunmin_suggestion_session *s,
 int hunmin_suggestion_replace_shown_round_at_v2(
     hunmin_suggestion_session *s, hunmin_suggestion_round_handle *handle,
     const hunmin_suggestion_input_v2 *new_inputs, int on, uint64_t event_us);
+/* Atomically write one new pending shown round (all on rows or none) for the
+ * deferred pre-publish-empty precommit path. Returns 0 on success and fills
+ * handle; nonzero on failure with no new ring rows recorded. */
+int hunmin_suggestion_write_round_at_v2(
+    hunmin_suggestion_session *s, const hunmin_suggestion_input_v2 *inputs,
+    int on, uint64_t suggestion_us, uint64_t wall_ms,
+    hunmin_suggestion_round_handle *handle_out);
 int hunmin_suggestion_select_at(hunmin_suggestion_session *s, uint64_t seq,
                            uint64_t sd_ms, uint64_t event_us);
 int hunmin_suggestion_session_round_boundary_at(hunmin_suggestion_session *s,

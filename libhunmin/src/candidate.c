@@ -2858,6 +2858,9 @@ void hm_cand_on_user_words_changed(hunmin_buffered_preedit *l) {
         mixed_view_cached_release(l->cand->mixed_view);
         l->cand->mixed_view = NULL;
     }
+    /* Cancel an in-flight snapshot that was built from the previous user-word
+     * state; the worker keeps its immutable view clone alive until it returns. */
+    layer_mixed_clear(l->cand);
 }
 
 void hm_cand_invalidate(hunmin_buffered_preedit *l) {
@@ -5082,8 +5085,8 @@ static hm_prepared_view *view_from_layer(const hunmin_buffered_preedit *l) {
     v->d = cand_data_retain(l->ctx->cand);
     v->shared = hm_wordset_shared((hunmin_ctx *)l->ctx);
     if (v->shared) hm_wordset_retain(v->shared);
-    v->english = l->english;
-    if (v->english) hm_wordset_retain(v->english);
+    v->english = hm_wordset_clone(l->english);
+    if (l->english && !v->english) { view_release(v); return NULL; }
     v->latin_layout = clone_layout(LL);
     v->hangul_layout = clone_layout(HL);
     v->hangul_old_layout = HL->old_hangul_structural ? 1 : 0;
@@ -5228,7 +5231,7 @@ static struct hunmin_mixed_request *mixed_request_create(hunmin_buffered_preedit
     if (v) {
         const char *lid = l->latin_id ? l->latin_id : "";
         const char *hid = l->hangul_id ? l->hangul_id : "";
-        if (v->d != d || v->english != l->english ||
+        if (v->d != d ||
             strcmp(v->latin_id, lid) != 0 || strcmp(v->hangul_id, hid) != 0 ||
             (l->ctx && v->shared != l->ctx->english_shared)) {
             view_release(v);

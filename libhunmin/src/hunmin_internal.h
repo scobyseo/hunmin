@@ -204,6 +204,7 @@ int hm_data_dirs(const hunmin_ctx *ctx, const char *const **out);
  * buffered_preedit.c, so this stays out of hunmin.h. */
 typedef struct hm_wordset hm_wordset;
 hm_wordset *hm_wordset_new(void);
+hm_wordset *hm_wordset_clone(const hm_wordset *src);
 void hm_wordset_retain(hm_wordset *w);
 void hm_wordset_free(hm_wordset *w);
 /* 1 loaded, -1 absent (a normal state under B3's data gate), 0 a malformed
