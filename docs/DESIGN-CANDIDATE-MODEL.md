@@ -104,7 +104,12 @@ personal-state change, and option changes affecting the model (`candidate_surfac
 (`candidate_select_key_0..7`, `candidate_select_shift_0..7`, legacy
 `candidate_select_key`/`candidate_select_shift`, and the removed
 `candidate_digit_select`) are routing-only and return before invalidation (§2.7).
-`refresh` replaces the list for the current generation.
+`refresh` replaces the list for the current generation. A successful candidate
+selection (`candidate_choose`/`candidate_choose_at`) also clears/consumes the
+word state and cancels any pending #339 mixed request via the shared job
+sequence (the deferred mixed contract in `docs/DESIGN-MIXED-STEM-PARTICLE.md`
+§Input-latency protection); `candidate_choose_at` clears any prior pending
+judgement at entry on stale/version-mismatch failure exactly as §3.3/`candidate_choose`.
 
 ### 2.3 Parameters, kinds and limits
 
@@ -816,8 +821,10 @@ recent candidates from §3.3. Data-default names (not layer options):
   append-only request snapshot + refcounted prepared-data view is created on
   the owner thread, a pure read-only `request_compute` runs on a host worker
   with a resumable cursor (`next_suffix_len`/`evaluated_total`), and an
-  owner-thread `apply` publishes after a generation match, advancing the
-  layer/list generation (display epoch) and rebuilding the view atomically.
+  owner-thread `mixed_prepare_publish` stages after a generation match, FE25
+  precommits (or fails closed aborting publish), `mixed_commit_publish`
+  advances the layer/list generation (display epoch), and the owner thread
+  rebuilds the view atomically.
   Frontends register explicit worker/owner-post/UI-refresh hooks
   (`hunmin_candidate_mixed_hooks` in `docs/DESIGN-MIXED-STEM-PARTICLE.md`
   §Input-latency protection); no compute runs on the owner event loop, and a
@@ -1155,8 +1162,8 @@ pass contributes zero work there. The earlier synchronous hard-user mixed run
 measured p50 0.6207–0.6837 ms (>0.5 ms p50 target), p95 0.6502 ms, max 2.0264 ms
 (`docs/IMPLEMENTATION-456.md`), which is why the mixed pass is deferred off the
 key path (`docs/DESIGN-MIXED-STEM-PARTICLE.md` §Input-latency protection). The
-worker compute call, worker→owner post, owner-thread apply + atomic view
-rebuild + FE25 single-round replacement and total publish delay are measured
+worker compute call, worker→owner post, owner-thread prepare + FE25 precommit
++ commit + atomic view rebuild and total publish delay are measured
 separately on PC and `[device]`; they are not key-refresh latency, and the
 feature may be skipped when its bounded deferred budget cannot run safely.
 

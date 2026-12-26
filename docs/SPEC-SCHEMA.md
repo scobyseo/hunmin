@@ -407,8 +407,9 @@ new requirement ruling.
     integer bounds, non-boolean legacy flags, a declaration with no matching
     particle rows in `recognize-ko.bin`, or ending/particle rows with unexpected
     allow masks. Expected shapes are selected by the declared
-    `meta.model_version`: legacy `candidate/2` (and legacy staged roots) uses
-    the legacy v1/five-field shape and remains accepted; `candidate/3` (the
+    `meta.model_version`: legacy `candidate/2` and staged `fixture/2` (plus the
+    base `fixture/1` with mixed absent/zero ending rows) use the legacy
+    v1/five-field shape when present and remain accepted; `candidate/3` (the
     committed-data fixture check's required shape once the committed artifact
     is regenerated) carries all new fields, version 2 `recognize-latin.bin`,
     no legacy suppression field and the en-US provenance entry; staged
@@ -427,15 +428,17 @@ new requirement ruling.
   `modes/en-US.json` (measured 22,474 of 26,890 rows on current inputs), while
   tokens present in `modes/en-US.json` (4,416 measured) and user words remain
   combinable regardless of command/code source. The marker excludes a token
-  only from Latin `compound` decomposition parts: whole exact/prefix/command
-  use (`dms`, `aws dms`, `opencode`) and mixed stems (`AWS는`) are unchanged;
+  only from Latin `compound` decomposition parts: whole exact/prefix use of
+  `dms`/`aws dms` (class 1 dictionary vocabulary, no command bit in current
+  data), command/exact `opencode` and mixed stems (`AWS는`) are unchanged;
   `sample`+`dms` compound is rejected; `open`+`code` remains combinable.
   Tokens are preserved, not deleted: deletion is allowed only through a
   recorded builder reason/provenance policy and regeneration, never a hand
   edit. Loader/doctor accept version 1 legacy rows (classes 1..3, no atomic
   bit) and version 2; doctor requires version 2 when `meta.model_version` is
   `candidate/3` (or staged `fixture/3`) and accepts v1 for legacy
-  `candidate/2`/`fixture/2` roots. For `candidate/3`, doctor requires
+  `candidate/2`/`fixture/2` roots and the base `fixture/1` root. For
+  `candidate/3`, doctor requires
   `counts.recognition.latin_entries` = row count (keeps existing
   `latin_entries=26890`) and `counts.recognition.latin_atomic_entries` = `0x04`
   row count, rejects malformed/unsupported class bits, header/version

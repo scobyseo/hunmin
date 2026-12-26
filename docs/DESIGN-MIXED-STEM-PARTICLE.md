@@ -83,17 +83,18 @@ Recorded 2026-12-26 (verbatim; the same quotes are carried in
 
 > "최악 성능 조건으로 도저히 시간을 못 맞출 것 같으면 기능이 항상 동작하지 않아도 되거든. 예를 들어서 키 세 개 입력 이후에 반응을 해도 상관없어. 가장 큰 문제는 이 기능이 동작하기 때문에 입력이 지연되는 거야. 그런 문제가 없다면 반응이 늦게 나오는 건 큰 문제가 아니야."
 
-Earlier maintainer direction recorded for this revision (2026-12-26, in the #339
-design-revision dispatch; no separate Korean verbatim capture exists in this
-tree, so the dispatch record is quoted as recorded; see also issue #339's
-maintainer-direction comment and `wiki/raw/sessions/2026-11-27-t2-direction-and-the-three-proposals.md`
-for the earlier mixed stem+particle direction):
-
-> "command/abbreviation words are already composed/abbreviated and must not be compounded this way; genuine particle/ending ↔ English dictionary collisions cannot be eliminated and need ranking/context, not blanket suppression."
-
-The two statements are distinct: `AWS는`/`sample은` are mixed Latin stem +
-Korean particle candidates (not English compounding), while command/code
-tokens are excluded only from `compound` decomposition parts.
+Earlier maintainer direction for this revision — **2026-12-26 #339 design-revision
+dispatch record, a paraphrase rather than a verbatim quote; no Korean original
+was captured in this tree**: the dispatch summary stated that command/abbreviation
+words are already composed/abbreviated and must not be compounded this way, and
+that genuine particle/ending ↔ English dictionary collisions cannot be eliminated
+and need ranking/context, not blanket suppression. This is a secondary pointer,
+not a primary quote; see issue #339's maintainer-direction comment and
+`wiki/raw/sessions/2026-11-27-t2-direction-and-the-three-proposals.md` for the
+separate verbatim mixed stem+particle direction. The two statements are distinct:
+`AWS는`/`sample은` are mixed Latin stem + Korean particle candidates (not English
+compounding), while command/code tokens are excluded only from `compound`
+decomposition parts.
 
 ## Scope and invariants
 
@@ -289,7 +290,8 @@ restarts at 1. With `max_splits=1` (or `max_evals=1`) the first evaluated index
 (valid or skipped) reaches completion. With `max_suffix_len < max_splits`,
 completion occurs when `next_suffix_len > max_suffix_len`. `accumulated_candidates`
 from earlier calls are retained; nothing is published until the snapshot is
-completed and the owner-thread apply succeeds; a cancelled/stale snapshot is
+completed and the owner-thread FE25 precommit + commit publish succeeds; a
+cancelled/stale snapshot is
 discarded without publishing (partial results are never shown).
 
 The prefix/suffix replay uses the existing layout replay mechanism
@@ -481,8 +483,11 @@ separate word list, no hardcoded token name in engine code.
   unspecified "approved input hash".
 - Existing source/class bits keep their meaning (`0x01` dictionary vocabulary,
   `0x02` command); the atomic bit is orthogonal. `dms` keeps its current row
-  (count 8, class 1) plus the atomic bit in the new format (class `0x05`), and
-  remains present in recognition data. `opencode` keeps its command/dictionary
+  (count 8, class 1 = dictionary vocabulary; it does not carry the `0x02`
+  command bit in the current data) plus the atomic bit in the new format
+  (class `0x05`), and remains present in recognition data; it stays valid for
+  exact recognition and prefix completion (`dm` -> `dms`) without being a
+  command-class row. `opencode` keeps its command/dictionary
   row plus the atomic bit (`0x07`); `open` and `code` are en-US words and keep
   combinable classes (`0x03`). Existing engine class precedence/source kind for
   whole-token recognition is not changed by the marker.
@@ -507,8 +512,8 @@ separate word list, no hardcoded token name in engine code.
 - Whole-token exact recognition, prefix/command completion
   (`dm` -> `dms`, `/qu` -> `/quit`), symbol-prefixed forms, and the mixed
   Latin stem + Korean particle path are **not** disabled by the atomic bit.
-  `dms` remains recognized for exact/prefix/command use and `aws dms` remains
-  valid vocabulary; `sample`+`dms` compound decomposition is rejected because
+  `dms` remains recognized for exact/prefix use (class 1 dictionary vocabulary,
+  not command-class in current data) and `aws dms` remains valid vocabulary; `sample`+`dms` compound decomposition is rejected because
   `dms` is atomic. `opencode` remains recognized exactly/command and
   `open`+`code` remains a valid dictionary compound because both parts are
   en-US words. Command stems may remain eligible for the mixed path (`AWS는`)
@@ -552,12 +557,12 @@ separate word list, no hardcoded token name in engine code.
   checks select the accepted shape from the artifact's declared
   `meta.model_version` (and each staged root's declared version), not from a
   single global expectation:
-  - legacy `candidate/2` (and staged legacy roots declared for it, e.g.
-    `fixture/2`): `recognize-latin.bin` version 1, no atomic bit required,
-    optional legacy `suppress_when_whole_recognized`, legacy five-field
-    `method.recognition.mixed`, and its existing counts (the current
-    `candidate/2` already has `latin_entries=26890`; it has no
-    `latin_atomic_entries`). Unknown/newer model versions fail closed rather
+  - legacy `candidate/2`/staged `fixture/2` (and the base `fixture/1`, which
+    keeps mixed absent and zero ending rows): `recognize-latin.bin` version 1,
+    no atomic bit required, optional legacy `suppress_when_whole_recognized`,
+    legacy five-field `method.recognition.mixed` when present, and existing
+    counts (the current `candidate/2` already has `latin_entries=26890`; it has
+    no `latin_atomic_entries`). Unknown/newer model versions fail closed rather
     than being guessed.
   - target `candidate/3`: `recognize-latin.bin` version 2, atomic rows/count,
     six-field `method.recognition.mixed` including `atomic_rows`, new mixed
@@ -815,8 +820,9 @@ publish).**
    worker thread may touch `hunmin_buffered_preedit`, `hm_cand_layer`, candidate
    entries, context/layer state, or call any lazy data loader. The only
    off-thread inputs are an immutable request snapshot and an immutable
-   refcounted prepared-data view; the only owner-thread publish is an explicit
-   apply call. This is why a single `mixed_refresh(l)` is not run on a worker:
+   refcounted prepared-data view; the only owner-thread publish is the
+   explicit staged prepare/FE25-precommit/commit sequence. This is why a
+   single `mixed_refresh(l)` is not run on a worker:
    it would race key processing/refresh.
 4. **Concrete engine API/data ownership (proposed append-only symbols; existing
    signatures unchanged):**
@@ -826,8 +832,9 @@ publish).**
    - `int hunmin_buffered_preedit_candidate_mixed_pending(const l)` — cheap
      owner-thread query: returns 1 iff `l` has a live mixed snapshot for the
      current layer generation that is queued, being computed, or completed and
-     awaiting owner-thread apply (it returns 0 before the gate/min_typed_keys,
-     after publish/apply, after cancellation/invalidation, after a skipped or
+     awaiting owner-thread precommit/publish commit (it returns 0 before the
+     gate/min_typed_keys, after commit/abort, after cancellation/invalidation,
+     after a skipped or
      completed-empty result is discarded, and for OFF/Hangul/suspended/secure
      states). It never starts work or loads data.
    - `int hunmin_buffered_preedit_candidate_mixed_request_new(const l,
@@ -854,28 +861,38 @@ publish).**
      Request has a refcount (retained/released by owner/worker/scheduler);
      memory is freed when the last ref drops. No raw pointer into `l`, ctx
      buffers or layer-owned data survives in the request.
-   - `int hunmin_buffered_preedit_candidate_mixed_apply(hunmin_buffered_preedit
-     *l, hunmin_mixed_request *req, uint64_t *new_generation_out)` — owner-
-     thread only; succeeds only if `req` is completed, uncancelled, still the
-     layer's current request, `req.layer_generation` and key snapshot still
-     match `l`, and the layer is active Latin + autoswitch ON (not
-     suspended/OFF/secure/Hanja/focus-cleared). On success it **advances the
-     layer generation**, merges the accumulated mixed candidates with the
-     current existing pools through the shared ranking/dedupe/filter/shown path,
-     rebuilds the list at the new generation (`list_gen = new_generation`) and
-     returns 1 + the new epoch; otherwise it returns 0, mutates nothing and
-     leaves/drops the request without publishing.
+   - `int hunmin_buffered_preedit_candidate_mixed_prepare_publish(
+     hunmin_buffered_preedit *l, hunmin_mixed_request *req,
+     hunmin_mixed_stage **out_staged)` — owner-thread only; succeeds only if
+     `req` is completed, uncancelled, still the layer's current request,
+     `req.layer_generation` and key snapshot still match `l`, and the layer is
+     active Latin + autoswitch ON (not suspended/OFF/secure/Hanja/focus-
+     cleared). It merges the accumulated mixed candidates with the current
+     existing pools through the shared ranking/dedupe/filter/shown path and
+     allocates an immutable staged list/row inputs + prospective next epoch
+     **without mutating the layer, current list, generation or UI**; returns 1
+     or 0 (nothing to publish/stale). All fallible allocations happen here.
+   - `uint64_t hunmin_buffered_preedit_candidate_mixed_commit_publish(
+     hunmin_buffered_preedit *l, hunmin_mixed_stage *staged)` — owner-thread
+     only, called after any FE25 precommit below succeeds. The stage was
+     validated on this owner thread and has no allocation/failure path left:
+     commit atomically advances the layer generation, installs the staged list
+     (`list_gen = new_generation`, installed list = new epoch), consumes the
+     stage and returns the new epoch. Any fallible FE25 precommit (below) has
+     already succeeded before commit; no fallible allocation/writer operation
+     and no user-visible publish occurs inside commit, and if prepare or FE25
+     precommit fails, commit is never called.
    - **Lazy-data/context ownership and teardown:** data preparation/refcount
      publish happens on the owner thread (`candidate_prepare`/first layer
      use); if data is not prepared, no request is created and the feature is
      skipped for that word (no worker-triggered lazy load). A request retains
      the prepared data view; layer/ctx teardown calls `cancel` and releases the
      layer reference, while an in-flight worker keeps its own request/data
-     refs alive until compute returns; the worker never calls `apply` and
-     never dereferences `l`. The owner thread ignores/drops later completion
-     callbacks after teardown; `apply` can only run while the layer is alive on
-     its owner thread. No lock guards candidate lists because no off-thread
-     code touches them.
+     refs alive until compute returns; the worker never calls prepare/commit
+     publish and never dereferences `l`. The owner thread ignores/drops later
+     completion callbacks after teardown; prepare/commit publish can only run
+     while the layer is alive on its owner thread. No lock guards candidate
+     lists because no off-thread code touches them.
 5. **Frontend scheduler hook API, teardown/cancellation and UI refresh.**
    The shared candidate frontend owns the job sequence and request lifetime; a
    host adapter supplies an off-thread worker + owner-thread post mechanism via
@@ -894,9 +911,14 @@ publish).**
      budget, looping/resubmitting while progress until completed/cancelled),
      then `post_owner` to enqueue an owner-thread completion callback. The
      shared owner callback `hunmin_candidate_frontend_mixed_complete(cf,
-     job_seq, req)` checks the shared job sequence + layer generation + active
-     state, calls `..._apply`, and only then atomically rebuilds `cf->view`
-     (new engine indices/ranks and epoch), updates FE25 (below), and invokes
+     job_seq, req)` checks job sequence + layer generation + active state and
+     runs the ordered precommit sequence: (1) `mixed_prepare_publish` builds the
+     staged list/rows without changing the layer; (2) FE25 precommit (below)
+     writes/replaces the pending round for those staged rows, or fails closed
+     aborting the publish while the old list/epoch remains; (3) only after a
+     successful FE25 precommit (or FE25 disabled) `mixed_commit_publish`
+     installs the list and advances the epoch; (4) atomically rebuilds
+     `cf->view` (new engine indices/ranks and epoch) and invokes
      `ui_refresh`/the existing view/window notification so the adapter repaints
      on the owner thread. No adapter writes engine/list state, and no worker
      calls a UI or engine-list function.
@@ -911,81 +933,113 @@ publish).**
      is skipped for that word. Key input is therefore never blocked by mixed
      compute.
    - **Invalidation/cancellation:** every key (`process_key`), Backspace,
-     boundary/commit, mode/language toggle, layout change, Hanja suspend,
-     secure-field/focus change, option change affecting the model/list,
-     layer unbind or teardown increments the shared `job_seq` and the layer
-     generation, calls `cancel` on the outstanding request (if any), and
-     releases the owner reference. A worker stops at the next split-index
-     check; `post_owner`/completion arriving later is ignored by job_seq/
-     generation mismatch and its request ref is released. Teardown detaches,
-     hooks are not invoked after `hunmin_candidate_frontend` destruction, and
-     pending `post_owner` callbacks must be drop-safe in the host; the
-     immutable data-view ref keeps shared tables alive until workers finish.
+     boundary/commit, **candidate selection (`candidate_choose`/
+     `candidate_choose_at`)**, `candidate_context_clear`, mode/language toggle,
+     layout change, Hanja suspend, secure-field/focus change, option change
+     affecting the model/list, layer unbind or teardown increments the shared
+     `job_seq` and the layer generation, calls `cancel` on the outstanding
+     request (if any), and releases the owner reference. A worker stops at the
+     next split-index check; `post_owner`/completion arriving later is ignored
+     by job_seq/generation mismatch and its request ref is released. Teardown
+     detaches, hooks are not invoked after `hunmin_candidate_frontend`
+     destruction, and pending `post_owner` callbacks must be drop-safe in the
+     host; the immutable data-view ref keeps shared tables alive until workers
+     finish.
 6. **Publish epoch, selection staleness and atomic UI mapping.** Replacing a
    shown list is an invalidation of the previous displayed indices, not an
-   in-place list update. `..._apply` advances the layer generation and sets a
-   new `list_generation`/display epoch (and the apply result returns it);
-   engine entries/indices from before publish are no longer current. Frontends
-   capture `(shown_rank, engine_index, list_generation)` for every displayed
-   row and store that epoch with the UI mapping. Selection keys/taps/choose
-   must use the append-only versioned selection API
+   in-place list update. `mixed_commit_publish` advances the layer generation
+   and sets a new `list_generation`/display epoch (returned by commit and
+   readable through `candidate_list_generation`); engine entries/indices from
+   before publish are no longer current. Frontends capture `(shown_rank,
+   engine_index, list_generation)` for every displayed row and store that epoch
+   with the UI mapping. Selection keys/taps/choose must use the append-only
+   versioned selection API
    `int hunmin_buffered_preedit_candidate_choose_at(hunmin_buffered_preedit *l,
    int i, uint64_t expected_list_generation, hunmin_key_result *out)` (existing
    `candidate_choose(l, i)` remains for legacy callers and is insufficient for
    a list that can be published; FE24 frontends with deferred mixed migrate all
    FE24 row selection/taps to `choose_at`, and selection-key target resolution
    checks the displayed epoch against `candidate_list_generation(l)` before
-   acting). `choose_at` returns 0/no-op when `expected_list_generation` does
-   not equal the current valid list generation, the list is invalid/suspended/
-   stale, or `i` is not a current entry; it never re-resolves to another row.
-   On publish the owner thread applies + rebuilds the view mapping + updates
-   the epoch + repaints before processing further selection events; old UI
-   elements/taps/queued selections carrying the pre-publish epoch fail stale
-   (no commit, no mode change, no pending judgement), and new rows are created
-   with the new epoch. If a selection happened before apply (word/state
-   changed), apply already fails the generation check and no list changes.
+   acting). **`choose_at` has the same §3.3 entry-clear contract as
+   `candidate_choose`:** at entry it clears any prior pending judgement to `-1`
+   even on failure; when `expected_list_generation` does not equal the current
+   valid list generation, the list is invalid/suspended/stale, or `i` is not a
+   current entry, it returns 0 after changing no text/list/replacement state
+   and setting no new pending judgement; it never re-resolves to another row.
+   On publish the owner thread stages/precommits, commits the list, rebuilds
+   the view mapping, updates the epoch and repaints before processing further
+   selection events; old UI elements/taps/queued selections carrying the
+   pre-publish epoch fail stale (no commit, no mode change, entry clears any
+   prior pending judgement to `-1`, no new pending judgement), and new rows are
+   created with the new epoch. If a selection happened before publish
+   (word/state changed), prepare already fails the generation check, FE25
+   precommit is not attempted and no list changes.
 7. **FE25 settlement on deferred publish (one round, unchanged typed log).**
    FE25 records are tied to key-event suggestion rounds; a deferred publish
    must not create a second round for the same typed word/key event. The shared
    frontend/writer contract adds an append-only session operation (C and
    Kotlin mirror; no new record field, schema version or ring layout change):
    `replace_shown_round_at_v2(session, round_handle, new_inputs, on,
-   event_us)`:
-   - It is triggered only from the owner-thread mixed completion callback
-     (`hunmin_candidate_frontend_mixed_complete`) after `..._apply` and the
-     atomic view/epoch refresh succeed — not from a key event and not from
-     `hunmin_candidate_frontend_refresh`/`after_feed` (so no second round or
-     key-refresh latency overwrite happens) — and only when a pre-publish FE25
-     round was opened for the same key event with all
-     members still `pending` and unselected. Under the writer lock/transaction
-     it atomically replaces that pending shown set in the ring with the new
-     shown rows (same `sid`, same `suggestion_us`/`t`/`wt`, same typed-word
-     hash `th` and `ew`, same model/layout/mode/language, new `rk` `0..on-1`,
-     new `on`, updated candidate fields, `lat` = elapsed from the key-event
-     suggestion to final publish) and returns the new row seqs for the round
-     handle. The logical round count stays one (one `sid`), no second suggestion
-     round or `not-chosen`/`dismissed` twin is written, and ingest sees one
-     coherent round; a crash before/after the locked replacement leaves the old
-     or new pending round readable, never duplicates. Old pending slots
-     superseded by the new shown set are discarded as pending (not final
-     outcomes), and the new rows become the only selectable seqs for that
-     round. `ew`/typed word are unchanged because publish does not mutate the
-     typed key log or composing text; `ck=mixed` rows appear only when actually
-     shown. If none of the pre-publish rows were pending (a selection/outcome
-     already settled), the operation fails closed and the publish is dropped
-     (state changed). If there was no pre-publish round (no shown candidates),
-     the normal single write path writes the new shown list once. If FE25 is
-     disabled/opt-in off or the deferred result is skipped, no writer call
-     happens. The frontend's primitive/opaque round handle owns the returned
-     seqs; `replace_shown_round_at_v2` does not advance ingest/round counters
-     twice.
+   event_us)` and the single-round write path for a pre-publish empty list.
+   **Ordering is FE25 precommit before engine publish, not after:**
+   - The owner-thread completion callback
+     (`hunmin_candidate_frontend_mixed_complete`) first calls
+     `mixed_prepare_publish` to build the staged list/rows without changing the
+     layer. It then attempts the FE25 precommit for the staged rows — never
+     from a key event and never via `hunmin_candidate_frontend_refresh`/
+     `after_feed`:
+     - If FE25 is enabled and a pre-publish round exists for the same key
+       event, all members must still be `pending` and unselected. Under the
+       writer lock/transaction `replace_shown_round_at_v2` atomically replaces
+       that pending shown set in the ring with the staged rows (same `sid`,
+       same `suggestion_us`/`t`/`wt`, same typed-word hash `th` and `ew`, same
+       model/layout/mode/language, new `rk` `0..on-1`, new `on`, updated
+       candidate fields, `lat` = elapsed from the key-event suggestion to final
+       publish) and returns the new row seqs. If replacement returns failure,
+       the lock is unavailable, or any member was selected/final/changed, the
+       **publish is aborted fail-closed: staged list is discarded, engine list/
+       generation/epoch and UI stay old, and no new rows are shown or
+       recorded** (no published-but-unrecorded rows; old pending round stays
+       as previously shown). There is no record-only post-publish fallback.
+     - If FE25 is enabled and there was no pre-publish shown list/round, the
+       staged rows are written once as one new pending round through the normal
+       single-round writer under the same precommit step; failure aborts the
+       publish the same way.
+     - If FE25 is disabled/opt-in off, no writer precommit is needed.
+   - On successful precommit (or FE25 disabled), `mixed_commit_publish`
+     (prevalidated, no allocation/failure path) installs the staged list,
+     advances the generation/epoch, and the owner thread atomically rebuilds
+     the view mapping/epoch and invokes `ui_refresh`/window notification. The
+     staged shown rows therefore already have their FE25 records before they
+     can be displayed or selected. Crash ordering: after a successful writer
+     lock replacement the ring holds one new pending round (never duplicates);
+     if the process dies before engine commit/display, that pending round
+     expires `unknown` by the existing rules on the next process, never
+     mis-recorded `kept`. The logical round count stays one (one `sid`), no
+     second suggestion round or `not-chosen`/`dismissed` twin is written, and
+     ingest sees one coherent round. Old pending slots superseded by the new
+     shown set are discarded as pending (not final outcomes), and the new rows
+     become the only selectable seqs. `ew`/typed word are unchanged because
+     publish does not mutate the typed key log or composing text; `ck=mixed`
+     rows appear only when actually shown. If FE25 is disabled/opt-in off or
+     the deferred result is skipped, no writer call happens. The frontend's
+     opaque round handle owns the returned seqs; replacement does not advance
+     ingest/round counters twice.
+   - **lat semantics:** `lat` is the single FE25 computation-latency value for
+     the final shown list, measured on the shared monotonic clock from the
+     key-event suggestion (`suggestion_us`, unchanged `t`) to final publish
+     precommit (`lat = publish_event_us - suggestion_us`); it includes deferred
+     worker compute, worker-to-owner post, owner staging and FE25 precommit/
+     commit, and is not the synchronous key-path refresh latency. Key-path
+     measurements and deferred `lat` are reported separately; `suggestion_us`/
+     `t`/`wt`/`th`/`ew` stay tied to the key event.
    - Hash consistency: the deferred publish changes only the shown candidate
      list (never the typed key/word log, `ew`, or typed-word hash); shown or
      selected mixed text uses the same per-installation keyed source/target
      word hash path and `llay`/`lay` fields as any other Latin candidate; a
-     stale or unpublished result is never hashed or recorded; `rk`/`on` match
-     the actually displayed list at record time. Secure fields suppress display
-     and recording as today.
+     stale, aborted or unpublished result is never hashed or recorded;
+     `rk`/`on` match the actually displayed list at record time. Secure fields
+     suppress display and recording as today.
 8. **Worst-case limit and skip.** Snapshot work remains bounded by
    `max_splits`/`max_suffix_keys`/`N` and by the per-call compute budget; the
    key path's mixed work is zero regardless of these values. A frontend/device
@@ -1006,9 +1060,12 @@ publish).**
 - Deferred compute/publish latency: measure (a) one bounded
   `request_compute` call at `deferred_max_splits_per_call` and the cumulative
   run through completion at hard `max_splits=32`, (b) worker-to-owner
-  completion post delay, (c) owner-thread `apply` + view rebuild + FE25
-  replacement (measured separately from key processing), and (d) total
-  suggestion-to-publish delay, on PC and `[device]`. These are off the key
+  completion post delay, (c) owner-thread `mixed_prepare_publish` + FE25
+  precommit (`replace_shown_round_at_v2` or single-round write) +
+  `mixed_commit_publish` + atomic view rebuild (measured separately from key
+  processing), and (d) total suggestion-to-publish delay (the same span the
+  FE25 `lat` field records; report it separately from key-refresh latency), on
+  PC and `[device]`. These are off the key
   path and may be slower than the key targets; they must not run on an owner
   event loop that handles key events. Report measurements for PC and `[device]`
   separately; current numbers are baselines, not a verified pass for the
@@ -1308,9 +1365,10 @@ build/test measurement; commands below are the implementation plan.
   (layout-derived keys, no hardcoded map).
 - Atomic/non-combinable marker cases:
   - `sample`+`dms` is not recognized as a Latin `compound` (compound DP rejects
-    the atomic part); `dms` exact recognition and `dm` -> `dms` prefix/command
-    completion still work; `aws dms` tokens remain recognized/unchanged
-    (`aws` en-US word + `dms` command/code token).
+    the atomic part); `dms` exact recognition and `dm` -> `dms` prefix
+    completion still work (class 1 dictionary vocabulary, no command bit in
+    current data); `aws dms` tokens remain recognized/unchanged (`aws` en-US
+    word + `dms` command/code-sourced dictionary token).
   - `opencode` exact/command recognition remains and `open`+`code` dictionary
     compound remains recognized (both en-US words, no atomic bit); a token
     present in `modes/en-US.json` and also seen in a tldr/command source is not
@@ -1338,10 +1396,11 @@ build/test measurement; commands below are the implementation plan.
   after the first evaluated index; a skipped first index with `max_splits=2`
   still advances the cursor and evaluates index 2; `max_suffix_len <
   max_splits` completes at `next_suffix_len > max_suffix_len`; partial
-  candidates from call 1 are retained and only published after completed apply;
-  cancelled/stale calls publish nothing. Verify `mixed_pending` is 1 while a
-  snapshot is live (queued/computing/completed-unapplied), 0 before gate/
-  `min_typed_keys`, after apply/publish, after cancel/invalidation and after a
+  candidates from call 1 are retained and only published after successful
+  FE25 precommit + `mixed_commit_publish`; cancelled/stale calls publish
+  nothing. Verify `mixed_pending` is 1 while a snapshot is live
+  (queued/computing/completed-uncommitted), 0 before gate/
+  `min_typed_keys`, after commit/abort, after cancel/invalidation and after a
   skipped/completed-empty discard; hard bounds (`max_suffix_keys`,
   `min_stem_len`, `max_candidates`) truncate as declared.
 - Ranking/competition tests (new data): no blanket whole-reading suppression —
@@ -1364,24 +1423,33 @@ build/test measurement; commands below are the implementation plan.
   `min_typed_keys=3` no snapshot/mixed exists; at/after 3 keys `mixed_pending`
   is 1; a synthetic worker-thread test asserts `request_compute` touches only
   the request/immutable data view (no layer/list/context mutation or lazy
-  load) and `request_new`/`apply` are owner-thread only; `apply` publishes only
-  when job/request sequence, layer generation, key snapshot, active
-  Latin/autoswitch and not suspended/secure/Hanja/focus state all match;
-  cancellation at any split boundary stops progress and stale/post-teardown
-  completion produces no apply/UI update; teardown cancels and drops refs with
-  no use-after-free; when no worker hook is registered, `submit` is skipped,
-  mixed is absent and all other candidates/key handling are unchanged.
+  load) and `request_new`/`mixed_prepare_publish`/`mixed_commit_publish` are
+  owner-thread only; `mixed_prepare_publish` builds a staged list without
+  mutating layer/list/epoch and `mixed_commit_publish` installs it only after
+  the ordered precommit checks; prepare publishes only when job/request
+  sequence, layer generation, key snapshot, active Latin/autoswitch and not
+  suspended/secure/Hanja/focus state all match; cancellation at any split
+  boundary stops progress and stale/post-teardown completion produces no
+  publish/UI update; teardown cancels and drops refs with no use-after-free;
+  when no worker hook is registered, `submit` is skipped, mixed is absent and
+  all other candidates/key handling are unchanged.
   Publish advances the layer/list generation and returns the new epoch; a
   pre-publish `(engine_index, list_generation)` pair/tap fed to
-  `candidate_choose_at` returns 0/no-op even if the old index is in bounds in
-  the new list; pre-publish selection keys/target and queued TSF/Android taps
-  fail stale, while post-refresh mapping with the new epoch selects only its
-  own row; `candidate_choose_at` on a stale/invalid list leaves state/pending
-  judgement unchanged. FE25 tests pin the exact atomically replaced pending
-  round path (`replace_shown_round_at_v2`): same `sid`/typed hash/`ew`,
-  crash-safe old-or-new round, one round per key event, no duplicate
-  ingest/not-chosen/dismissed twin, selected/final round rejects replacement,
-  pre-publish empty round writes once, skipped publish leaves FE25 unchanged.
+  `candidate_choose_at` returns 0 even if the old index is in bounds in the
+  new list, **clearing any prior pending judgement at entry to `-1` (same
+  §3.3/M6 rule as `candidate_choose`), changing no text/list and setting no
+  new pending judgement**; pre-publish selection keys/target and queued
+  TSF/Android taps fail stale, while post-refresh mapping with the new epoch
+  selects only its own row; `candidate_choose_at` on stale/out-of-range/
+  version-mismatch/invalid list follows the same entry-clear contract. FE25
+  tests pin the precommit-before-publish sequence: a pending round is replaced
+  (`replace_shown_round_at_v2`) or a pre-publish-empty new round written once
+  **before** `mixed_commit_publish`; any replacement/write failure (lock,
+  selected/final/changed round) aborts fail-closed with the old list/epoch
+  unchanged and no new rows displayed or unrecorded; success gives same
+  `sid`/typed hash/`ew`, crash-safe old-or-new pending round, one round per key
+  event, no duplicate ingest/not-chosen/dismissed twin, and rows visible only
+  after precommit succeeded.
   The ABI test list adds only proposed append-only symbols at implementation
   (no existing signature change).
 - Other negative/bounds: unknown Latin stem, suffix not on Hangul layout key
@@ -1417,8 +1485,9 @@ build/test measurement; commands below are the implementation plan.
   declared `candidate/3`, and `model_version` equality; `recognize-ko.bin`
   allow classification; `recognize-latin.bin` v2 class bits and en-US
   consistency for atomic rows. Doctor/fixture dispatch the expected shape by
-  declared `meta.model_version` (legacy `candidate/2`/`fixture/2` accepted with
-  v1/legacy shape; committed `candidate/3` required once regenerated;
+  declared `meta.model_version` (legacy `candidate/2`/`fixture/2` and base
+  `fixture/1` accepted with v1/legacy shape; committed `candidate/3` required
+  once regenerated;
   `fixture/3` staged root validated as new shape; unknown/newer fails closed).
   Add negative fixture cases for malformed/missing mixed rules,
   unknown/duplicate/empty classes/sources, out-of-range/non-integer bounds,
@@ -1472,11 +1541,13 @@ Android unit tests):**
   `by_candidate_kind.mixed` count-only report); negative vectors rejecting
   inconsistent mixed records and old-v2-allowlist fail-closed behavior. Keep
   ring schema/record version, privacy/no-raw-text/opt-out checks green; add
-  deferred-publish tests asserting records only for actually shown rows,
-  atomic single-round replacement (`replace_shown_round_at_v2`) under same
-  `sid`/typed hash/`ew`, no duplicate round/ingest, lock/transaction crash
-  safety, stale/selected-round rejection, and unchanged schema fields/ring
-  version; `SuggestionMappingTest`/`CandidateSurfaceTest` cover Android
+  deferred-publish tests asserting records only for actually shown rows and
+  including the precommit-before-publish order (replacement failure aborts the
+  publish with old list/records unchanged; no row displayed unrecorded), atomic
+  single-round replacement (`replace_shown_round_at_v2`) under same `sid`/
+  typed hash/`ew`, no duplicate round/ingest, lock/transaction crash safety,
+  stale/selected-round rejection, `lat` recorded once from suggestion to
+  publish precommit, and unchanged schema fields/ring version; `SuggestionMappingTest`/`CandidateSurfaceTest` cover Android
   source-kind mapping, unknown-source skip for old mapping, record fields, and
   Android epoch-stale taps after deferred publish.
 
@@ -1534,8 +1605,8 @@ Android unit tests):**
   enabled under staged worst-case N=64 dictionary/compound/user/command roots
   and assert zero mixed split work; measure deferred `request_compute` per
   call at `deferred_max_splits_per_call` and cumulative hard `max_splits=32`,
-  worker-to-owner post, owner-thread apply + atomic view rebuild + FE25
-  replacement, and total suggestion-to-publish delay separately; the prior run
+  worker-to-owner post, owner-thread prepare + FE25 precommit + commit +
+  atomic view rebuild, and total suggestion-to-publish delay separately; the prior run
   measured hard-user refresh p50 0.6207–0.6837 ms >0.5 ms (p95 0.6502, max
   2.0264) and is the evidence for the off-key-path rule. No new corpus scan or
   unbounded work is allowed; measure PC and `[device]` separately and do not

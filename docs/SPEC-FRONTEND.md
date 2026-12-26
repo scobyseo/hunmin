@@ -712,14 +712,10 @@ and old v2 validators/readers reject unknown `ck=mixed` fail closed.
   recognition-token rules (`docs/SPEC-FRONTEND.md` §FE24) add no FE25 field,
   order, record version or ring change: a mixed candidate not shown (including
   below a measured display threshold) produces no suggestion record under the
-  existing hidden-row rule, and a deferred mixed candidate is recorded only
-  when actually shown. A deferred publish that replaces the currently shown
-  list for the same key event keeps one suggestion round (`sid`) and unchanged
-  typed-word/`ew` values by atomically replacing that round's pending shown set
-  under the writer lock (no duplicate round or second ingest); pre-publish
-  selection taps/keys fail stale under the list-generation epoch, and the
-  frontend rebuilds its displayed row mapping atomically before accepting new
-  selections.
+  existing hidden-row rule. The deferred-publish mechanism that keeps actually
+  shown rows recorded once is a design matter recorded in
+  `docs/DESIGN-MIXED-STEM-PARTICLE.md` §Input-latency protection and
+  `docs/DESIGN-SUGGESTION-RECORD.md`, not new requirement text.
 
 ### FE26. Every feature option is settable, and impossible combinations are unavailable
 

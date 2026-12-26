@@ -31,7 +31,7 @@ fixture pins canonical bytes, field caps and the measured maximum line length.
 | `t` | number | uint64 ms | monotonic ms since the shared session origin at suggestion |
 | `dt` | number | uint64 ms | suggestion→final outcome event (word boundary for `kept`/`dismissed`/`retyped`, undo press, switch, or close); `18446744073709551615` while pending or unknown-time |
 | `sd` | number | optional uint64 ms | suggestion→selection (ms); present iff a selection occurred, including a selected-uncommitted `pending` record |
-| `lat` | number | uint64 µs | candidate computation latency (see §1.3) |
+| `lat` | number | uint64 µs | candidate computation latency (see §1.3; for deferred-publish replacement, suggestion→final publish precommit) |
 | `mv` | string(1–48) | ASCII | model/rules version identifier |
 | `sf` | string | `physical` \| `onscreen` | surface |
 | `fe` | string | `tsf` \| `fcitx5` \| `ibus` \| `android` | producing frontend |
@@ -135,22 +135,29 @@ never enters dismissed/negative state.
 
 **2026-12-26 (#339 deferred-publish round replacement, design addition; no
 schema/field/ring-version change).** When a deferred mixed candidate publish
-replaces the candidate list shown for the same key event before any selection,
-frontends use an append-only session/writer operation
+would replace the candidate list shown for the same key event before any
+selection, frontends use an append-only session/writer operation
 `replace_shown_round_at_v2(session, round_handle, new_inputs, on, event_us)`
-(C and Kotlin mirror). It requires every existing member of that round to be
-`pending` and unselected; under the writer lock/transaction it atomically
-replaces the pending shown set with the new shown rows under the **same `sid`**
-and same suggestion timestamp/typed-word prefix hash `th` and `ew` (typed key
-log unchanged), updating `rk`/`on`, candidate fields and `lat` (elapsed from key
-suggestion to final publish), and returns the new row seqs for the handle. It
-never writes a second round/`sid`, duplicate outcome rows or a second ingest
-unit; crash safety leaves either the old or new pending round readable, never
-both. If any member is already selected/final the replacement fails closed and
-the publish is dropped. A row not shown after replacement is discarded as
-pending (not a final outcome), and a pre-publish selection carrying an old list
-generation/epoch fails stale before this path. Record schema v2, fields, order,
-ring layout and outcome enums are unchanged.
+(C and Kotlin mirror) as a **pre-commit step before the new list is published**
+(never after engine apply): it requires every existing member of that round to
+be `pending` and unselected; under the writer lock/transaction it atomically
+replaces the pending shown set with the staged new shown rows under the
+**same `sid`** and same suggestion timestamp/typed-word prefix hash `th` and
+`ew` (typed key log unchanged), updating `rk`/`on`, candidate fields and `lat`
+(elapsed from key suggestion to final publish precommit), and returns the new
+row seqs for the handle. It never writes a second round/`sid`, duplicate
+outcome rows or a second ingest unit; crash safety leaves either the old or new
+pending round readable, never both. If any member is already selected/final,
+the lock/write is unavailable or the replacement otherwise fails, the whole
+deferred publish is aborted fail-closed **before** engine publish/UI update:
+the previously shown list and epoch stay current and no new rows are displayed
+unrecorded. If there was no prior shown round, the new shown list is written
+once as one pending round in the same precommit step (failure aborts publish).
+A row not shown after replacement is discarded as pending (not a final
+outcome), and a pre-publish selection carrying an old list generation/epoch
+fails stale before this path. `lat` is the single FE25 latency value from key
+suggestion to final publish precommit, not key-refresh latency. Record schema
+v2, fields, order, ring layout and outcome enums are unchanged.
 
 ### 1.3 Enums, scales, consistency and hashing
 
@@ -200,7 +207,10 @@ bit 0x0020 means present in the key table. `kh` is present iff bit 0x0010 or
 0x0020 is set. `lat` starts immediately before
 the engine's candidate computation for a key/boundary and ends when the list is
 ready, on the same monotonic µs clock; saturation is `UINT64_MAX`, reserved for
-unknown if a platform cannot measure.
+unknown if a platform cannot measure. For the #339 deferred-publish replacement
+above, the single `lat` value is measured from the key-event suggestion
+(`suggestion_us`) to the final publish precommit and is reported separately
+from key-path refresh latency; `t`/`wt`/`th`/`ew` remain tied to the key event.
 
 **Hashing (RFC 4231 HMAC-SHA-256, first 16 bytes, lowercase hex).** Each HMAC
 message is `label || 0x00 || payload`, where `label` is one of the literal ASCII
