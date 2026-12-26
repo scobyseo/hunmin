@@ -78,14 +78,23 @@ bool CTextService::HasEditContextFocus(ITfContext *pic) {
     return same;
 }
 
+/* Issue #512: the posted delivery path asks the shell whether its last key
+ * context still has keyboard focus before a timer/FlushPending writes. */
+bool CTextService::DeliveryHasFocus() { return HasEditContextFocus(lastCtx_); }
+
+void CTextService::OnDeliveryFocusLost() { DiscardInFlightWord(); }
+
 void CTextService::DiscardInFlightWord() {
 #ifdef HUNMIN_SUGGESTION_RECORD
     LatencyAbandonPending();
 #endif
-    /* FE24: cancel a queued interim candidate drain before it can replace the
-     * old span after focus loss; the refusal callback settles UNKNOWN. */
+    /* Issue #512 / FE24: cancel every pending interim operation (posted
+     * write/boundary drains, candidate drain, replacement/dead-copy text,
+     * span and cached control) before it can write stale text into the old
+     * or a new document after focus loss; the candidate-drain refusal
+     * callback settles a selected round UNKNOWN preserving sd. */
     if (delivery_)
-        delivery_->CancelPendingCandidateDrain();
+        delivery_->DiscardPendingState();
     /* FE24/FE25: settle pending suggestion rounds explicitly UNKNOWN (preserve
      * sd) and hide the suggestion BEFORE ending the composition and resetting
      * the layer, so no stale choice survives. */
