@@ -133,6 +133,25 @@ precision proxy is `rounds_kept / rounds_selected` (§5). A selected multi-candi
 round contributes one selected round, not one dismissed candidate; `not-chosen`
 never enters dismissed/negative state.
 
+**2026-12-26 (#339 deferred-publish round replacement, design addition; no
+schema/field/ring-version change).** When a deferred mixed candidate publish
+replaces the candidate list shown for the same key event before any selection,
+frontends use an append-only session/writer operation
+`replace_shown_round_at_v2(session, round_handle, new_inputs, on, event_us)`
+(C and Kotlin mirror). It requires every existing member of that round to be
+`pending` and unselected; under the writer lock/transaction it atomically
+replaces the pending shown set with the new shown rows under the **same `sid`**
+and same suggestion timestamp/typed-word prefix hash `th` and `ew` (typed key
+log unchanged), updating `rk`/`on`, candidate fields and `lat` (elapsed from key
+suggestion to final publish), and returns the new row seqs for the handle. It
+never writes a second round/`sid`, duplicate outcome rows or a second ingest
+unit; crash safety leaves either the old or new pending round readable, never
+both. If any member is already selected/final the replacement fails closed and
+the publish is dropped. A row not shown after replacement is discarded as
+pending (not a final outcome), and a pre-publish selection carrying an old list
+generation/epoch fails stale before this path. Record schema v2, fields, order,
+ring layout and outcome enums are unchanged.
+
 ### 1.3 Enums, scales, consistency and hashing
 
 **Cause/position `cause`**: `none`, `physical-neighbour`,

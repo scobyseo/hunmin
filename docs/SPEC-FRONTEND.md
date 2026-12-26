@@ -713,7 +713,13 @@ and old v2 validators/readers reject unknown `ck=mixed` fail closed.
   order, record version or ring change: a mixed candidate not shown (including
   below a measured display threshold) produces no suggestion record under the
   existing hidden-row rule, and a deferred mixed candidate is recorded only
-  when actually shown.
+  when actually shown. A deferred publish that replaces the currently shown
+  list for the same key event keeps one suggestion round (`sid`) and unchanged
+  typed-word/`ew` values by atomically replacing that round's pending shown set
+  under the writer lock (no duplicate round or second ingest); pre-publish
+  selection taps/keys fail stale under the list-generation epoch, and the
+  frontend rebuilds its displayed row mapping atomically before accepting new
+  selections.
 
 ### FE26. Every feature option is settable, and impossible combinations are unavailable
 

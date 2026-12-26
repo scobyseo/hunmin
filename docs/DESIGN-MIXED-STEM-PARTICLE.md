@@ -83,10 +83,17 @@ Recorded 2026-12-26 (verbatim; the same quotes are carried in
 
 > "최악 성능 조건으로 도저히 시간을 못 맞출 것 같으면 기능이 항상 동작하지 않아도 되거든. 예를 들어서 키 세 개 입력 이후에 반응을 해도 상관없어. 가장 큰 문제는 이 기능이 동작하기 때문에 입력이 지연되는 거야. 그런 문제가 없다면 반응이 늦게 나오는 건 큰 문제가 아니야."
 
-Earlier maintainer direction still applies: command/abbreviation words are
-already composed/abbreviated and must not be compounded this way; genuine
-particle/ending ↔ English dictionary collisions cannot be eliminated and need
-ranking/context, not blanket suppression.
+Earlier maintainer direction recorded for this revision (2026-12-26, in the #339
+design-revision dispatch; no separate Korean verbatim capture exists in this
+tree, so the dispatch record is quoted as recorded; see also issue #339's
+maintainer-direction comment and `wiki/raw/sessions/2026-11-27-t2-direction-and-the-three-proposals.md`
+for the earlier mixed stem+particle direction):
+
+> "command/abbreviation words are already composed/abbreviated and must not be compounded this way; genuine particle/ending ↔ English dictionary collisions cannot be eliminated and need ranking/context, not blanket suppression."
+
+The two statements are distinct: `AWS는`/`sample은` are mixed Latin stem +
+Korean particle candidates (not English compounding), while command/code
+tokens are excluded only from `compound` decomposition parts.
 
 ## Scope and invariants
 
@@ -188,40 +195,67 @@ Candidate refresh in the Latin layer already has:
 - the existing prefix/delivered-span state (`client_prefix`) and the existing
   Latin candidate pool (completion/typo/command/compound/opposite Korean).
 
-### Split search (bounded, data-driven, off the key path)
+### Split search (bounded, data-driven, resumable cursor, off the key path)
 
 Let `N` be the raw word-key count (`<= candidate_max_word_keys`, default 64).
 The key path builds the normal same-language and opposite-language pools and
-never runs the mixed split pass. When the cheap gate passes it records an
-immutable pending snapshot; a later off-key-path deferred pass evaluates the
-bounded split indices for that snapshot. **`mixed.max_splits` counts evaluated
-split indices**, not accepted candidates and not only fully valid attempts;
-the evaluated count increments before any layout/recognition skip:
+never runs the mixed split pass. When the cheap gate passes it creates an
+immutable pending snapshot (request) with its own resumable cursor; a later
+off-key-path worker evaluates the bounded split indices for that snapshot.
+**`mixed.max_splits` counts cumulative evaluated split indices across the
+snapshot's lifetime**, not accepted candidates and not only fully valid
+attempts; the evaluated count increments and the cursor advances before any
+layout/recognition skip.
+
+Snapshot/cursor fields captured on the owner thread (no layer/context pointer
+survives into the worker; see `## Input-latency protection`):
 
 ```
-# key path (hunmin_buffered_preedit_candidate_refresh):
-if !autoswitch_on or !latin_layer or keys_bad or keys_unreliable: no mixed snapshot
-if mixed rules absent/malformed or recognize-ko data unavailable:
-    no mixed snapshot (fail closed; existing pools continue)
-if N <= 0 or N > candidate_max_word_keys: no mixed snapshot
-if N < mixed.min_typed_keys: no mixed snapshot   # initial 3; maintainer accepted later response
-mark pending snapshot {generation, layout ids, keys copy, latin reading,
-                       delivered prefix};   # O(1); no replay/recognition here
+request_seq            # frontend/layer job sequence that owns this snapshot
+layer_generation       # candidate layer generation at capture
+N, keys[N]             # copy of raw key tokens, <= candidate_max_word_keys
+latin_id, hangul_id    # copied layout ids + immutable prepared data view ref
+latin_reading, prefix  # copies of typed Latin reading and delivered prefix
+max_suffix_len = min(mixed.max_suffix_keys, N - 1)
+max_evals      = min(mixed.max_splits, max_suffix_len)
+next_suffix_len = 1            # resumable cursor: next suffix length to evaluate
+evaluated_total = 0            # cumulative evaluated split indices
+completed = 0                  # terminal: evaluated_total == max_evals or
+                               #           next_suffix_len > max_suffix_len
+cancelled = 0                  # atomic cancel flag
+accumulated_candidates         # valid splits retained across calls
+```
+
+Key-path gate and worker cursor contract:
+
+```
+# key path (owner thread, hunmin_buffered_preedit_candidate_refresh):
+if !autoswitch_on or !latin_layer or keys_bad or keys_unreliable: no snapshot
+if mixed rules absent/malformed or recognize-ko data unavailable/not prepared:
+    no snapshot (fail closed; existing pools continue; no lazy load on worker)
+if N <= 0 or N > candidate_max_word_keys: no snapshot
+if N < mixed.min_typed_keys: no snapshot   # initial 3; response allowance
+if a worker hook is not registered: no snapshot (feature skipped)
+create pending snapshot/request with fields above (generation-matched copy)
 return existing (non-mixed) candidate list
 
-# deferred off-key-path pass (generation-matched; never called from key processing
-# or the synchronous per-key refresh):
+# deferred worker compute (pure read-only on request + immutable data view;
+# no layer/context access, no candidate-list mutation; any thread):
+if cancelled: return cancelled
+if completed: return completed
 if legacy rules carry suppress_when_whole_recognized=true and
    (hm_recog_latin(whole_latin_reading) or hm_recog_korean(whole_korean_reading)):
-    skip mixed for this snapshot   # compatibility only for legacy candidate/2 data;
-                                   # candidate/3 omits the field and ranks competitors
-evaluated = 0
-budget = min(mixed.deferred_max_splits_per_call, remaining)  # initial 4
-max_suffix = min(mixed.max_suffix_keys, N - 1)
-for suffix_len = 1 .. max_suffix:            # shortest suffix first (longest stem)
-    if evaluated >= min(mixed.max_splits, budget): break
-    k = N - suffix_len                        # split: prefix keys [0,k), suffix keys [k,N)
-    evaluated += 1                            # every evaluated index counts toward max_splits
+    mark completed (no mixed candidates)   # compatibility only for candidate/2 data;
+                                           # candidate/3 omits the field and ranks competitors
+call_budget = min(mixed.deferred_max_splits_per_call,
+                  max_evals - evaluated_total)   # initial 4; deterministic count
+this_call = 0
+while !cancelled and !completed and this_call < call_budget:
+    suffix_len = next_suffix_len
+    next_suffix_len += 1          # advance before skipping: skipped index is evaluated once
+    evaluated_total += 1          # cumulative toward mixed.max_splits
+    this_call += 1
+    k = N - suffix_len            # split: prefix keys [0,k), suffix keys [k,N)
     if any prefix key not in latin layout or any suffix key not in hangul layout:
         skip this split (fail closed for that split only)
     stem_reading = replay(prefix keys, latin_id) lower-cased
@@ -238,30 +272,47 @@ for suffix_len = 1 .. max_suffix:            # shortest suffix first (longest st
     # exact NFC form; condition ignored; tie highest count/lowest cond/lowest allow
     if no row: skip
     candidate = stem_reading + particle_nfc   # stored ASCII + NFD Hangul
-    emit candidate record (text, source_kind=stem_info.source_kind,
-                           stem_count, particle_count=row.count, split)
+    append candidate record (text, source_kind=stem_info.source_kind,
+                             stem_count, particle_count=row.count, split)
+    if next_suffix_len > max_suffix_len or evaluated_total >= max_evals:
+        completed = 1
+if next_suffix_len > max_suffix_len or evaluated_total >= max_evals:
+    completed = 1
+return completed ? completed : progress
 ```
+
+The cursor persists in the snapshot across deferred calls: with `max_splits=8`
+and `deferred_max_splits_per_call=4`, call 1 evaluates suffix lengths 1..4
+(`next_suffix_len=5`, `evaluated_total=4`), call 2 evaluates 5..8
+(`next_suffix_len=9`, `evaluated_total=8`) and marks completed; it never
+restarts at 1. With `max_splits=1` (or `max_evals=1`) the first evaluated index
+(valid or skipped) reaches completion. With `max_suffix_len < max_splits`,
+completion occurs when `next_suffix_len > max_suffix_len`. `accumulated_candidates`
+from earlier calls are retained; nothing is published until the snapshot is
+completed and the owner-thread apply succeeds; a cancelled/stale snapshot is
+discarded without publishing (partial results are never shown).
 
 The prefix/suffix replay uses the existing layout replay mechanism
 (`hunmin_ic_new` shadow on the requested layout; no state carries across the
 split because the prefix is the Latin stem and the suffix starts a fresh Hangul
-composition). The loop's worst case per snapshot is
-`min(mixed.max_splits, mixed.max_suffix_keys, N-1)` evaluated indices: with the
-initial data values (`max_splits=8`, `max_suffix_keys=12`, `N <= 64`) at most 8
-indices; with the schema hard bounds (`max_splits <= 64`, `max_suffix_keys <=
-32`, `N <= 64`) at most 32. Each evaluated index does at most one prefix replay
-of at most `N` keys, one suffix replay of at most `max_suffix_keys` keys, one
-`hm_recog_latin(stem_reading)` call (dictionary/command binary searches or
-bounded compound DP under the existing recognition bounds) and one
-ending/particle row lookup (binary search over sorted `ko_end` rows plus the
-contiguous exact-text range); there is no corpus scan. One deferred invocation
-performs at most `mixed.deferred_max_splits_per_call` evaluated indices and is
-rescheduled only while the pending snapshot generation is still current.
-Whole-reading recognition is not a gate for new data: in ranked competition
-each interpretation is a candidate and no whole-reading guard call is needed.
-An implementation may replay the prefix incrementally to reduce work, but must
-preserve this semantics, the evaluated-index bound and the key-path invariant
-(`## Input-latency protection`).
+composition). The loop's worst case per snapshot is `max_evals` evaluated
+indices: with the initial data values (`max_splits=8`, `max_suffix_keys=12`,
+`N <= 64`) at most 8 indices; with the schema hard bounds (`max_splits <= 64`,
+`max_suffix_keys <= 32`, `N <= 64`) at most 32. Each evaluated index does at
+most one prefix replay of at most `N` keys, one suffix replay of at most
+`max_suffix_keys` keys, one `hm_recog_latin(stem_reading)` call
+(dictionary/command binary searches or bounded compound DP under the existing
+recognition bounds) and one ending/particle row lookup (binary search over
+sorted `ko_end` rows plus the contiguous exact-text range); there is no corpus
+scan. One deferred invocation performs at most
+`mixed.deferred_max_splits_per_call` evaluated indices and returns progress;
+the worker/scheduler resumes with the same cursor only while the request is
+current and uncancelled. Whole-reading recognition is not a gate for new data:
+in ranked competition each interpretation is a candidate and no whole-reading
+guard call is needed. An implementation may replay the prefix incrementally to
+reduce work, but must preserve this semantics, the cumulative evaluated-index
+bound, the per-call cursor, and the key-path invariant (`## Input-latency
+protection`).
 
 ### Particle-row matching predicate, search table and tie-break
 
@@ -397,16 +448,37 @@ separate word list, no hardcoded token name in engine code.
 - Every `recognize-latin.bin` row comes from the approved command/code sources
   (tldr titles/examples, dotfiles, Python/Rust docs, requests/flask). The builder
   computes the atomic bit (`0x04`, "non-combinable as a compound part") for
-  tokens that are **not** present in the committed English dictionary
-  (`libhunmin/data/modes/en-US.json`, loaded by the builder from its approved
-  input/hash); tokens present in en-US are not atomic and remain combinable by
-  their dictionary eligibility even when also seen in a command/code source.
-  User words remain combinable at runtime by their user-dictionary eligibility,
-  regardless of any recognition row marker. Under the current committed inputs
-  this policy would mark the measured 22,474 of 26,890 `recognize-latin` rows
-  that are absent from en-US (the 4,416 en-US-coincident rows stay combinable);
-  this is a proposed builder policy for the next regeneration, not data changed
-  here.
+  tokens that are **not** present in the English dictionary
+  `modes/en-US.json`; tokens present in en-US are not atomic and remain
+  combinable by their dictionary eligibility even when also seen in a
+  command/code source. User words remain combinable at runtime by their
+  user-dictionary eligibility, regardless of any recognition row marker. Under
+  the current committed inputs this policy would mark the measured 22,474 of
+  26,890 `recognize-latin` rows that are absent from en-US (the 4,416
+  en-US-coincident rows stay combinable); this is a proposed builder policy for
+  the next regeneration, not data changed here. Whether all 22,474
+  en-US-absent command/code tokens are atomic by default or some subset is
+  reviewed/deleted under a recorded policy remains for the maintainer; the
+  contract fixes only the marker mechanism and the provenance requirement.
+- **Builder en-US input and provenance (required for `candidate/3`).** The
+  current builder does not read `modes/en-US.json`; the next implementation
+  adds an explicit builder input/config argument (proposed
+  `--english-dict hunmin-en-us=libhunmin/data/modes/en-US.json`, with
+  `logical_id=path` parsing matching the existing source arguments) and loads
+  that file to build the en-US membership set (validate sorted/unique lowercase
+  ASCII strings, fail closed on malformed input). The builder must write a
+  `meta.source.inputs[]` entry for it: logical `source` id (proposed
+  `hunmin-en-us`), input file SHA-256, `format` (the committed JSON string
+  array), and `role` (`English dictionary membership for the atomic marker:
+  command/code tokens absent from en-US are marked atomic; en-US-coincident
+  tokens stay combinable`), with attribution/terms pointing to the existing
+  `modes/en-US.json` `LICENSE.md`/`meta.json` (SCOWL/BSD terms; no new source
+  or licence). The doctor verifies the entry exists with that role/format and
+  logical id, its SHA-256 matches the committed `modes/en-US.json` bytes used
+  by the doctor, and no machine-local path appears; fixture negative cases
+  cover a missing/wrong-role entry, wrong hash and malformed dictionary. The
+  input hash is therefore retrievable/reproducible from `meta.json`, not an
+  unspecified "approved input hash".
 - Existing source/class bits keep their meaning (`0x01` dictionary vocabulary,
   `0x02` command); the atomic bit is orthogonal. `dms` keeps its current row
   (count 8, class 1) plus the atomic bit in the new format (class `0x05`), and
@@ -476,15 +548,37 @@ separate word list, no hardcoded token name in engine code.
   `candidate/3` so FE25 `mv`/base-model grouping separates old and new
   recognition/ranking behavior; error models/ranking/meta recognition metadata
   carry `candidate/3` equality.
-- Doctor/fixture negative checks: v2 row with classes `0x04` only, unknown bit
-  `0x08`, zero count, unsorted/duplicate; v1/v2 header/version mismatch; meta
-  `recognize-latin.bin` version not matching file; atomic row that is also in
-  en-US (unless a later explicit policy allows; current builder policy forbids);
-  atomic count mismatch; a declared marker file/dictionary missing; legacy
-  field non-boolean. Fixture includes a v1 legacy root (compounds unchanged),
-  a v2 valid root, and malformed marker roots that fail doctor closed. Builder
-  regeneration is deterministic and regenerates the file (no hand edits);
-  fixtures may stage synthetic v1/v2 rows.
+- **Version/shape dispatch by declared `model_version`.** Doctor and fixture
+  checks select the accepted shape from the artifact's declared
+  `meta.model_version` (and each staged root's declared version), not from a
+  single global expectation:
+  - legacy `candidate/2` (and staged legacy roots declared for it, e.g.
+    `fixture/2`): `recognize-latin.bin` version 1, no atomic bit required,
+    optional legacy `suppress_when_whole_recognized`, legacy five-field
+    `method.recognition.mixed`, and its existing counts (the current
+    `candidate/2` already has `latin_entries=26890`; it has no
+    `latin_atomic_entries`). Unknown/newer model versions fail closed rather
+    than being guessed.
+  - target `candidate/3`: `recognize-latin.bin` version 2, atomic rows/count,
+    six-field `method.recognition.mixed` including `atomic_rows`, new mixed
+    fields, no legacy suppression field, en-US source provenance entry; the
+    committed-data fixture check requires this shape **once the committed
+    artifact is regenerated as `candidate/3`**. While the tree remains at
+    `candidate/2`, committed checks validate the `candidate/2` shape and accept
+    it (they do not falsely demand v2 before regeneration). Staged new roots
+    (e.g. `fixture/3`) declare their version and are validated as `candidate/3`
+    shape; legacy staged roots remain accepted under their declared legacy
+    shape.
+  - Doctor/fixture negative checks: v2 row with classes `0x04` only, unknown
+    bit `0x08`, zero count, unsorted/duplicate; v1/v2 header/version mismatch;
+    declared-model version vs file version mismatch; atomic row that is also
+    in en-US (unless a later explicit policy allows; current builder policy
+    forbids); atomic count mismatch; missing/wrong en-US provenance entry/hash;
+    malformed marker dictionary; legacy field non-boolean or stale presence in
+    `candidate/3`. Fixture includes a v1 legacy root (compounds unchanged), a
+    v2 valid root, and malformed marker/version roots that fail doctor closed.
+    Builder regeneration is deterministic and regenerates the file (no hand
+    edits); fixtures may stage synthetic v1/v2 rows.
 
 ## Ranking competition, collision evidence and display threshold
 
@@ -557,10 +651,14 @@ list, showing the most likely first.
     particle_count))` (both existing transforms); edit cost 0 for exact/mixed;
   - context/history: M1 context (`context`) and opt-in FE25 personal provider
     (`recent`/personal frequency) apply where the candidate has a Korean word
-    identity (Korean lexicon/derived candidates); Latin/mixed candidates have
-    no Korean word id and use the data-declared neutral backoff until an
-    opt-in generic history feature exists — no raw text/history is invented.
-    Personal signals remain opt-in, counts-only and never determine validity;
+    identity (Korean lexicon/derived candidates); Latin and mixed candidates
+    have no Korean word id and therefore use the data-declared neutral
+    `context=0`/`recent=0` backoff. The mixed-vs-whole competition consequently
+    relies on the shared source weights, frequency/exactness and the **other**
+    candidates' context/personal signals (Korean candidates), not on mixed's
+    own history. Generic opt-in Latin/mixed history is future work and is not
+    assumed here; no raw text/history is invented. Personal signals remain
+    opt-in, counts-only and never determine validity;
   - the competition weights are calibrated in `ranking.json` data
     (`mixed_weight`, `mixed_bias`, existing source weights/weights), not code
     heuristics; the initial data values stay provisional and
@@ -590,7 +688,7 @@ list, showing the most likely first.
   requires committed `candidate/3` to omit it; negative fixtures cover a
   non-boolean value and stale presence in new committed data.
 
-### Display threshold and confidence measurement
+### Display threshold, evaluation plan and provisional numeric targets
 
 The existing provisional relative confidence (`cf`,
 `relative-shown-softmax-v2`) is relative among shown candidates and explicitly
@@ -598,28 +696,59 @@ uncalibrated; it is display-only and is **not** used as a threshold. The
 display/ranking threshold for mixed candidates is defined and measured as
 follows:
 
-- **Measured quantity.** Calibrate a score floor against held-out acceptance:
-  for each valid mixed interpretation competing with whole-reading/other
-  candidates, collect the engine score/margin and features (source kinds,
-  exactness, frequency, context/recent when present) and the outcome
-  (kept/selected vs not-chosen/dismissed/retyped; on public data, intended
-  reading from raw public dump tokens/context labels). Compute shown-candidate
-  acceptance (selected/shown), false-offer rate (mixed shown when the intended
-  reading is another candidate), top-1 recommendation precision and a
-  calibration curve (predicted vs observed acceptance) per layout/surface and
-  split. Calibration parameters/threshold fit on the public training split
-  only and are evaluated on held-out public cases and opt-in device/FE25
-  rounds; denominators and missing cases are reported, never assumed.
+- **Measured metrics (definitions fixed).** For each valid mixed candidate
+  competing with whole-reading/other candidates collect engine score/margin and
+  features (source kinds, exactness, frequency, context/recent when present)
+  and the labeled intent/outcome:
+  - `offer_acceptance` = selected mixed rows / mixed rows shown (row-level);
+    report round-level selected-mixed rounds / mixed-shown rounds separately;
+  - `false_offer_rate` = mixed-shown cases whose intended reading is not mixed
+    / all mixed-shown cases (public labeled conflicts; device/FE25 negatives
+    are `not-chosen`/`dismissed`/`retyped` reported separately);
+  - `top1_precision` = top-1 shown candidate equals intended reading / rounds
+    with a shown top-1;
+  - calibration error `ECE` over 10 equal-frequency predicted-acceptance bins
+    (predicted vs observed acceptance on held-out data).
+  Every metric reports numerator/denominator and 95% Wilson interval; missing
+  denominators are reported as insufficient, never as zero or success.
+- **Data splits and minimum denominators.** Fit calibration (including any
+  `mixed_display_min_score` floor) only on the public training split:
+  document-level split of the raw public dump by document identity using the
+  round-6 split seed 451 proportion 0.2 held-out (same split protocol as the
+  candidate corpus; raw dump tokens before sentence filtering); evaluation uses
+  the disjoint held-out documents only. Minimum denominators **per layout**
+  (`sin3-p2` and `dubeolsik`; report `sin3-p2-basic` separately if measured):
+  at least **200 mixed-intended tokens** and **500 English-word false-offer
+  cases** on the held-out split. If fewer, the result is "insufficient
+  denominator": report the counts and do not fit or enable a threshold.
+  Device/personal opt-in rounds use a separate time split (first/second half of
+  the same opt-in session, no pooling with public data) and require at least
+  **100 shown mixed rounds** and **1,000 shown rounds** before reporting an
+  acceptance/calibration estimate; no opt-in means no personal rounds.
+- **Provisional numeric pass targets (proposal; the maintainer decides).**
+  Before a measured floor may be enabled, the maintainer sets/confirms the
+  acceptance bar; the design's proposed starting targets are, on public
+  held-out: `false_offer_rate <= 5%` (95% Wilson upper bound <= 8%),
+  `offer_acceptance >= 20%` (95% Wilson lower bound >= 15%),
+  `top1_precision >= 75%` (95% Wilson lower bound >= 70%), and `ECE <= 0.05`.
+  Device/opt-in rounds must not show a materially worse false-offer point
+  estimate than the held-out public bar (report exact numbers and CI; no device
+  number is claimed here). These numbers are a measurement proposal, not a
+  maintainer ruling; **who decides**: the maintainer (#308/measurement ruling)
+  after reviewing the agent's counts-only report with evidence grades. Until
+  both the maintainer confirms the bar and the held-out fit passes,
+  `mixed_display_min_score` remains **absent** (no threshold enabled) and no
+  threshold claim is made.
 - **Data field.** Each `(surface, layout, kind)` profile in `ranking.json` may
   carry optional finite `mixed_display_min_score` (score floor; absent means no
   extra per-source floor, the legacy default). `mixed_weight`/`mixed_bias` and
   source weights position mixed in the shared ranking; the floor suppresses
   only mixed candidates whose score is below it. Initial `candidate/3` data
-  omits the floor until measured (no claim of calibration); doctor validates
-  presence/finite number when present and rejects non-numeric/non-finite
-  values. `candidate_min_margin_milli` continues to apply to the whole list
-  when configured; `candidate_shown_max`/`candidate_show_exact` and selection
-  keys are unchanged.
+  omits the floor until measured and approved (no claim of calibration); doctor
+  validates presence/finite number when present and rejects non-numeric/
+  non-finite values. `candidate_min_margin_milli` continues to apply to the
+  whole list when configured; `candidate_shown_max`/`candidate_show_exact` and
+  selection keys are unchanged.
 - **What happens below threshold.** A mixed candidate below the display floor
   is not shown (omitted from the shown list after ranking/guards, before the
   `candidate_shown_max` cap consumes it); it remains valid recognition data and
@@ -628,7 +757,7 @@ follows:
   candidates are unaffected and keep their ranking. If no mixed candidate
   passes, the existing whole-reading/other candidates display or hide exactly
   as before; selection keys never select an unshown row. A stale list from a
-  previous refresh still fails choose per the existing generation rule.
+  previous refresh still fails choose per the existing generation/epoch rule.
 - **Evaluation plan.**
   - Public conflict cases: the prior 9,180-sentence held-out file has 0
     mixed-script tokens because its sentence filter drops them; it cannot
@@ -660,71 +789,209 @@ input. The measured hard-user worst case (p50 0.6207–0.6837 ms > 0.5 ms) is th
 evidence that the existing synchronous refresh cannot host the mixed pass
 inside the key-path budget.
 
-**Mechanism (deterministic, synchronous-engine compatible).**
+**Mechanism (owner-thread state, off-thread read-only compute, owner-thread
+publish).**
 
 1. **No mixed work on the key path.** Key processing and the synchronous
    `hunmin_buffered_preedit_candidate_refresh` build only the existing
    same-language/opposite-language pools. Their work is unchanged; they add
    only an O(1) eligibility gate and, when eligible, a bounded pending snapshot
    copy (generation, layout ids, raw key bytes up to the existing
-   `candidate_max_word_keys`, typed Latin reading, delivered prefix). No layout
-   replay, stem recognition, Korean recognition, particle lookup or whole-
-   reading check runs there. Moving the same synchronous cost to a later key
-   (e.g. key 3) is explicitly not done because it would still block that key's
-   input.
+   `candidate_max_word_keys`, typed Latin reading, delivered prefix, cursor
+   fields from `### Split search`). No layout replay, stem recognition, Korean
+   recognition, particle lookup or whole-reading check runs there. Moving the
+   same synchronous cost to a later key (e.g. key 3) is explicitly not done
+   because it would still block that key's input.
 2. **Key-count gate defines the earliest response, not where work runs.** The
    snapshot is created only when `N >= mixed.min_typed_keys` (initial 3, data
    in `recognize-rules.json`, hard bound 1..64). Before that no mixed snapshot
    or candidate exists; after that the deferred pass may run. The key count is
    a response-latency allowance, while off-key-path execution is the input-
    latency guarantee.
-3. **Deferred pass, bounded and resumable.** Proposed append-only engine API
-   (names for implementation; existing signatures unchanged):
-   `hunmin_buffered_preedit_candidate_mixed_pending(l)` (cheap query) and
-   `hunmin_buffered_preedit_candidate_mixed_refresh(l, max_splits)` invoked by
-   the frontend **after** the key event has returned to the client, from its
-   existing idle/timer or background scheduling point (Linux GLib idle/worker
-   hook in shared candidate frontend; TSF existing post-key timer/thread with
-   owner-thread publish; Android background executor followed by main-thread
-   publish). The shared candidate frontend owns a scheduling hook; no frontend
-   gets script/word logic. Each invocation evaluates at most
-   `min(max_splits, mixed.deferred_max_splits_per_call)` split indices
-   (initial 4, data; deterministic count, no wall-clock branching) in the same
-   deterministic split order. If the snapshot is unfinished and still current,
-   the frontend may schedule another idle turn; if the word changes, boundary /
-   Backspace / mode toggle / Hanja suspend / secure-field change / focus change
-   occurs, the snapshot generation is invalidated and the in-flight result is
-   discarded without publishing. If the platform has no safe off-key-path hook
-   or the scheduler never gets an idle turn, the mixed candidate is simply not
-   offered for that word (accepted best-effort behavior); typing is never
-   delayed or blocked.
-4. **Publish, staleness and FE25.** A completed deferred result is published
-   only when the layer generation and key snapshot still match, the layer is
-   active Latin with autoswitch ON (not suspended/OFF/secure), and the rules/
-   ranking are ready; otherwise it is dropped. On publish, mixed entries enter
-   the shared `cand_vec`/ranking/dedupe/shown mapping as normal; frontends
-   refresh their view with the new shown list/ranks. Selection keys still
-   select only the currently displayed row; a stale choose after any
-   invalidation returns 0/no-op per the existing rule; a boundary commits per
-   ReqMode8 and discards pending mixed work (never auto-applies). FE25 records
-   only rows actually displayed with the shown `rk`/`on`: while the deferred
-   pass is pending the existing rows display/record normally; when a publish
-   replaces the shown list, the existing round/refresh settlement handles the
-   previous rows and records the new shown rows (`ck=mixed` only when actually
-   shown), with no duplicate/mixed raw text and no record for skipped or stale
-   mixed candidates. Hash consistency: the deferred publish changes only the
-   shown candidate list (never the typed key/word log or `ew`); shown/selected
-   mixed text uses the same per-installation keyed source/target word hash path
-   and `llay`/`lay` fields as any other Latin candidate; a stale or unpublished
-   result is never hashed or recorded, and `rk`/`on` always match the actually
-   displayed list at record time. Secure fields suppress both display and
-   recording as today.
-5. **Worst-case limit and skip.** Snapshot work remains bounded by
-   `max_splits`/`max_suffix_keys`/`N` and by the per-call deferred budget; the
+3. **Ownership: layer/list/context stay owner-thread-only.** Existing engine
+   candidate state, entry lists, key log, context ring and lazy data loaders
+   are owned by the layer's owner thread (the same assumption as the existing
+   personal-provider snapshot being the only locked off-thread exception). No
+   worker thread may touch `hunmin_buffered_preedit`, `hm_cand_layer`, candidate
+   entries, context/layer state, or call any lazy data loader. The only
+   off-thread inputs are an immutable request snapshot and an immutable
+   refcounted prepared-data view; the only owner-thread publish is an explicit
+   apply call. This is why a single `mixed_refresh(l)` is not run on a worker:
+   it would race key processing/refresh.
+4. **Concrete engine API/data ownership (proposed append-only symbols; existing
+   signatures unchanged):**
+   - `uint64_t hunmin_buffered_preedit_candidate_list_generation(const l)` —
+     returns the current valid list generation/display epoch of `l` (0 when no
+     valid current list); used by versioned selection below.
+   - `int hunmin_buffered_preedit_candidate_mixed_pending(const l)` — cheap
+     owner-thread query: returns 1 iff `l` has a live mixed snapshot for the
+     current layer generation that is queued, being computed, or completed and
+     awaiting owner-thread apply (it returns 0 before the gate/min_typed_keys,
+     after publish/apply, after cancellation/invalidation, after a skipped or
+     completed-empty result is discarded, and for OFF/Hangul/suspended/secure
+     states). It never starts work or loads data.
+   - `int hunmin_buffered_preedit_candidate_mixed_request_new(const l,
+     hunmin_mixed_request **out)` — owner-thread only; checks the cheap gate,
+     requires candidate/recognition data already prepared (never lazily loads
+     on a worker), copies bounded keys/layout ids/reading/prefix and retains a
+     refcounted immutable prepared-data view (rules, ranking, recognition
+     tables, layout definitions). Returns 1 with a new request owned by caller
+     or 0 (no request/feature skipped). The request carries the cursor fields
+     and cumulative candidate buffer from `### Split search`.
+   - `int hunmin_buffered_preedit_candidate_mixed_request_compute(
+     hunmin_mixed_request *req, int max_splits)` — callable on any thread;
+     **pure read-only** over `req` + its immutable data view: no `l`/ctx
+     pointer, no lazy load, no candidate-list mutation, no callbacks. It
+     evaluates at most
+     `min(max_splits, req.max_evals - req.evaluated_total)` split indices in
+     the deterministic cursor order, advances `next_suffix_len` and
+     `evaluated_total` before skipping, appends valid candidates to the
+     request buffer, checks the atomic `cancelled` flag between split indices,
+     and returns `0` cancelled, `1` progress, `2` completed. Deterministic
+     count only; no wall-clock branching.
+   - `void hunmin_buffered_preedit_candidate_mixed_request_cancel(
+     hunmin_mixed_request *req)` — callable any thread; sets atomic cancel.
+     Request has a refcount (retained/released by owner/worker/scheduler);
+     memory is freed when the last ref drops. No raw pointer into `l`, ctx
+     buffers or layer-owned data survives in the request.
+   - `int hunmin_buffered_preedit_candidate_mixed_apply(hunmin_buffered_preedit
+     *l, hunmin_mixed_request *req, uint64_t *new_generation_out)` — owner-
+     thread only; succeeds only if `req` is completed, uncancelled, still the
+     layer's current request, `req.layer_generation` and key snapshot still
+     match `l`, and the layer is active Latin + autoswitch ON (not
+     suspended/OFF/secure/Hanja/focus-cleared). On success it **advances the
+     layer generation**, merges the accumulated mixed candidates with the
+     current existing pools through the shared ranking/dedupe/filter/shown path,
+     rebuilds the list at the new generation (`list_gen = new_generation`) and
+     returns 1 + the new epoch; otherwise it returns 0, mutates nothing and
+     leaves/drops the request without publishing.
+   - **Lazy-data/context ownership and teardown:** data preparation/refcount
+     publish happens on the owner thread (`candidate_prepare`/first layer
+     use); if data is not prepared, no request is created and the feature is
+     skipped for that word (no worker-triggered lazy load). A request retains
+     the prepared data view; layer/ctx teardown calls `cancel` and releases the
+     layer reference, while an in-flight worker keeps its own request/data
+     refs alive until compute returns; the worker never calls `apply` and
+     never dereferences `l`. The owner thread ignores/drops later completion
+     callbacks after teardown; `apply` can only run while the layer is alive on
+     its owner thread. No lock guards candidate lists because no off-thread
+     code touches them.
+5. **Frontend scheduler hook API, teardown/cancellation and UI refresh.**
+   The shared candidate frontend owns the job sequence and request lifetime; a
+   host adapter supplies an off-thread worker + owner-thread post mechanism via
+   an explicit hook table (proposed append-only/shared API):
+   ```
+   typedef struct hunmin_candidate_mixed_hooks {
+     void *user;
+     int  (*submit)(void *user, uint64_t job_seq, hunmin_mixed_request *req);
+     void (*cancel)(void *user, uint64_t job_seq);
+     int  (*post_owner)(void *user, uint64_t job_seq, hunmin_mixed_request *req);
+     void (*ui_refresh)(void *user, uint64_t list_generation);
+   } hunmin_candidate_mixed_hooks;
+   ```
+   - Shared glue calls `submit` on the owner thread after creating a request
+     (the adapter worker calls `..._request_compute` with the declared per-call
+     budget, looping/resubmitting while progress until completed/cancelled),
+     then `post_owner` to enqueue an owner-thread completion callback. The
+     shared owner callback `hunmin_candidate_frontend_mixed_complete(cf,
+     job_seq, req)` checks the shared job sequence + layer generation + active
+     state, calls `..._apply`, and only then atomically rebuilds `cf->view`
+     (new engine indices/ranks and epoch), updates FE25 (below), and invokes
+     `ui_refresh`/the existing view/window notification so the adapter repaints
+     on the owner thread. No adapter writes engine/list state, and no worker
+     calls a UI or engine-list function.
+   - **Per-frontend hook implementations:** Linux fcitx5/IBus shared glue uses
+     an existing worker pool/task (e.g. GTask/GThreadPool) with owner-thread
+     owner-context post (`g_main_context_invoke`); TSF uses its existing
+     worker/thread pool plus owner-thread post/message dispatch; Android uses
+     its background executor plus main-looper `Handler.post`. The **owner event
+     loop itself is never used for compute** (GLib idle/single-loop work still
+     delays queued key events); if a frontend has no safe worker + owner-post
+     primitive, `submit` returns 0/no hook is registered and the mixed feature
+     is skipped for that word. Key input is therefore never blocked by mixed
+     compute.
+   - **Invalidation/cancellation:** every key (`process_key`), Backspace,
+     boundary/commit, mode/language toggle, layout change, Hanja suspend,
+     secure-field/focus change, option change affecting the model/list,
+     layer unbind or teardown increments the shared `job_seq` and the layer
+     generation, calls `cancel` on the outstanding request (if any), and
+     releases the owner reference. A worker stops at the next split-index
+     check; `post_owner`/completion arriving later is ignored by job_seq/
+     generation mismatch and its request ref is released. Teardown detaches,
+     hooks are not invoked after `hunmin_candidate_frontend` destruction, and
+     pending `post_owner` callbacks must be drop-safe in the host; the
+     immutable data-view ref keeps shared tables alive until workers finish.
+6. **Publish epoch, selection staleness and atomic UI mapping.** Replacing a
+   shown list is an invalidation of the previous displayed indices, not an
+   in-place list update. `..._apply` advances the layer generation and sets a
+   new `list_generation`/display epoch (and the apply result returns it);
+   engine entries/indices from before publish are no longer current. Frontends
+   capture `(shown_rank, engine_index, list_generation)` for every displayed
+   row and store that epoch with the UI mapping. Selection keys/taps/choose
+   must use the append-only versioned selection API
+   `int hunmin_buffered_preedit_candidate_choose_at(hunmin_buffered_preedit *l,
+   int i, uint64_t expected_list_generation, hunmin_key_result *out)` (existing
+   `candidate_choose(l, i)` remains for legacy callers and is insufficient for
+   a list that can be published; FE24 frontends with deferred mixed migrate all
+   FE24 row selection/taps to `choose_at`, and selection-key target resolution
+   checks the displayed epoch against `candidate_list_generation(l)` before
+   acting). `choose_at` returns 0/no-op when `expected_list_generation` does
+   not equal the current valid list generation, the list is invalid/suspended/
+   stale, or `i` is not a current entry; it never re-resolves to another row.
+   On publish the owner thread applies + rebuilds the view mapping + updates
+   the epoch + repaints before processing further selection events; old UI
+   elements/taps/queued selections carrying the pre-publish epoch fail stale
+   (no commit, no mode change, no pending judgement), and new rows are created
+   with the new epoch. If a selection happened before apply (word/state
+   changed), apply already fails the generation check and no list changes.
+7. **FE25 settlement on deferred publish (one round, unchanged typed log).**
+   FE25 records are tied to key-event suggestion rounds; a deferred publish
+   must not create a second round for the same typed word/key event. The shared
+   frontend/writer contract adds an append-only session operation (C and
+   Kotlin mirror; no new record field, schema version or ring layout change):
+   `replace_shown_round_at_v2(session, round_handle, new_inputs, on,
+   event_us)`:
+   - It is triggered only from the owner-thread mixed completion callback
+     (`hunmin_candidate_frontend_mixed_complete`) after `..._apply` and the
+     atomic view/epoch refresh succeed — not from a key event and not from
+     `hunmin_candidate_frontend_refresh`/`after_feed` (so no second round or
+     key-refresh latency overwrite happens) — and only when a pre-publish FE25
+     round was opened for the same key event with all
+     members still `pending` and unselected. Under the writer lock/transaction
+     it atomically replaces that pending shown set in the ring with the new
+     shown rows (same `sid`, same `suggestion_us`/`t`/`wt`, same typed-word
+     hash `th` and `ew`, same model/layout/mode/language, new `rk` `0..on-1`,
+     new `on`, updated candidate fields, `lat` = elapsed from the key-event
+     suggestion to final publish) and returns the new row seqs for the round
+     handle. The logical round count stays one (one `sid`), no second suggestion
+     round or `not-chosen`/`dismissed` twin is written, and ingest sees one
+     coherent round; a crash before/after the locked replacement leaves the old
+     or new pending round readable, never duplicates. Old pending slots
+     superseded by the new shown set are discarded as pending (not final
+     outcomes), and the new rows become the only selectable seqs for that
+     round. `ew`/typed word are unchanged because publish does not mutate the
+     typed key log or composing text; `ck=mixed` rows appear only when actually
+     shown. If none of the pre-publish rows were pending (a selection/outcome
+     already settled), the operation fails closed and the publish is dropped
+     (state changed). If there was no pre-publish round (no shown candidates),
+     the normal single write path writes the new shown list once. If FE25 is
+     disabled/opt-in off or the deferred result is skipped, no writer call
+     happens. The frontend's primitive/opaque round handle owns the returned
+     seqs; `replace_shown_round_at_v2` does not advance ingest/round counters
+     twice.
+   - Hash consistency: the deferred publish changes only the shown candidate
+     list (never the typed key/word log, `ew`, or typed-word hash); shown or
+     selected mixed text uses the same per-installation keyed source/target
+     word hash path and `llay`/`lay` fields as any other Latin candidate; a
+     stale or unpublished result is never hashed or recorded; `rk`/`on` match
+     the actually displayed list at record time. Secure fields suppress display
+     and recording as today.
+8. **Worst-case limit and skip.** Snapshot work remains bounded by
+   `max_splits`/`max_suffix_keys`/`N` and by the per-call compute budget; the
    key path's mixed work is zero regardless of these values. A frontend/device
-   whose deferred invocation cannot meet its own idle/background budget drops
-   the pending result/feature for that word; the feature is allowed to be
-   absent, never to delay keys.
+   whose worker/post path or deferred budget cannot run safely drops the
+   pending request/feature for that word; the feature is allowed to be absent,
+   never to delay keys.
 
 **Measurable latency targets.**
 
@@ -736,15 +1003,17 @@ inside the key-path budget.
   and the staged hard dictionary/compound/user/command roots (the prior hard
   cases are the comparison baseline), and assert the mixed split path is not
   entered. Record the exact configuration/measurement; no new corpus scan.
-- Deferred-pass latency: measure each bounded deferred invocation separately
-  (p50/p95/max of one invocation at `deferred_max_splits_per_call` and at the
-  hard `max_splits=32`), and report total time to publish when multiple idle
-  turns are used. The deferred call is off the key path and may be slower than
-  the key target; it still must not be run synchronously in a key event. Report
-  the measurements for PC and `[device]` separately; current numbers are
-  baselines, not a verified pass for the revised mechanism. No claim is made
-  that every word will complete within a given number of idle turns; a skip
-  is valid when scheduling cannot finish.
+- Deferred compute/publish latency: measure (a) one bounded
+  `request_compute` call at `deferred_max_splits_per_call` and the cumulative
+  run through completion at hard `max_splits=32`, (b) worker-to-owner
+  completion post delay, (c) owner-thread `apply` + view rebuild + FE25
+  replacement (measured separately from key processing), and (d) total
+  suggestion-to-publish delay, on PC and `[device]`. These are off the key
+  path and may be slower than the key targets; they must not run on an owner
+  event loop that handles key events. Report measurements for PC and `[device]`
+  separately; current numbers are baselines, not a verified pass for the
+  revised mechanism. No claim is made that every word completes; a skip is
+  valid when scheduling cannot finish.
 
 ## Data contract changes
 
@@ -766,7 +1035,7 @@ measured data without a new requirement ruling:
 | `recognize-rules.json` | Schema string/version stay `hunmin.candidate-recognize-rules/1` and `1`. `mixed` adds `min_typed_keys` integer in [1,64] (initial 3) and `deferred_max_splits_per_call` integer in [1,64] (initial 4); existing fields `particle_attachment_classes`, `stem_sources`, `min_stem_len`, `max_splits`, `max_suffix_keys`, `max_candidates` keep their contracts. `suppress_when_whole_recognized` becomes optional legacy-only: accepted as boolean for `candidate/2` data (engine honors true/false), omitted in committed `candidate/3` (absence = ranked competition). No suppression field is written by the new builder. Doctor validates exact class vocabulary, uniqueness/non-empty lists, finite in-range integer bounds (booleans rejected), matching particle rows by the subset predicate, classification counts, legacy field boolean if present, and absence in committed `candidate/3`. |
 | `recognize-ko.bin` | No format change and no new file. Builder classification stays: particle rows `allow=1`, verbal endings `allow=6`, derivational suffixes `allow=9`; doctor/fixture check requires every ending/particle row allow in {1,6,9} and counts matching `meta.json` (`ko_particles=155`, `ko_verbal_endings=521`, `ko_suffixes=149`, sum `ko_endings=825` on the current inputs). |
 | `ranking.json` | Existing finite `mixed_weight`/`mixed_bias` on every profile (initial 0.0, provisional; absent defaults 0.0 for older data/readers); adds optional finite `mixed_display_min_score` per profile (absent = no extra per-source floor; initial `candidate/3` omits it until measured). Schema/version and existing `source_weights`/`source_biases` maps unchanged. Doctor rejects non-numeric/non-finite values when present; committed `candidate/3` `model_version` becomes `candidate/3`. |
-| `meta.json` | Keeps `counts.recognition.ko_particles`, `ko_verbal_endings`, `ko_suffixes`, `ko_endings`; adds integer `counts.recognition.latin_entries` (expected 26,890 on current inputs) and `counts.recognition.latin_atomic_entries` (expected 22,474 under the proposed en-US-absence policy; builder-computed and doctor-checked against the file). Bumps `model_version` to `candidate/3`; `method.recognition.files["recognize-latin.bin"]` records schema `HMLAT001` version 2 while other recognition file versions stay; `method.recognition.mixed` keeps deterministic strings/hashes and updates `rules` to the ranked/deferred/atomic contract (the exact new constants are fixed in SPEC-SCHEMA when implemented; doctor/fixture pin them). Equality across `meta.model_version`, `ranking.json` `model_version`, every `error-*.json` `identity.model_version`, and every `method.recognition.files[*].model_version` remains required. |
+| `meta.json` | Keeps existing `counts.recognition.ko_particles`/`ko_verbal_endings`/`ko_suffixes`/`ko_endings` and `latin_entries` (already 26,890 in `candidate/2`); adds integer `counts.recognition.latin_atomic_entries` (expected 22,474 under the proposed en-US-absence policy; builder-computed and doctor-checked against the file). Adds `meta.source.inputs[]` entry for the builder's explicit `hunmin-en-us` input (SHA-256, format, role, attribution pointer to `modes/en-US.json`; see `## Atomic source tokens and non-combinable marker`). Bumps `model_version` to `candidate/3`; `method.recognition.files["recognize-latin.bin"]` records schema `HMLAT001` version 2 while other recognition file versions stay; `method.recognition.mixed` gains the six-field deterministic shape described in SPEC-SCHEMA (updated `rules` + `atomic_rows` + hashes). Equality across `meta.model_version`, `ranking.json` `model_version`, every `error-*.json` `identity.model_version`, and every `method.recognition.files[*].model_version` remains required. |
 | `error-*.json` | `identity.model_version` changes only to `candidate/3` via the same builder flag (`--model-version candidate/3`); schema, threshold, alphabet, classes, adjacency, rare keys and evaluation rows stay identical, hashes change because of that string. |
 | `LICENSE.md` | Expected unchanged; existing `kfreq`/`krdict` attribution covers Korean rows and existing source terms cover command/code tokens. Implementation verifies byte-identical; deletion policy adds no new source. |
 | layout data (`libhunmin/data/layouts/`) | Unchanged. Particle key mapping remains runtime replay over active layout data; no per-layout map stored or hand-edited. |
@@ -788,16 +1057,19 @@ hashes and old-file compatibility checks.
 
 Regeneration for `candidate/3` remains a deterministic builder run (no hand
 edits) and **environment-bound** because the approved
-kfreq/krdict/sentence/count/Latin inputs live outside the repository. The
-builder must load the approved en-US dictionary (or its approved input hash)
-to set the atomic marker, preserve logical source ids/SHA-256 in `meta.json`,
-verify byte-identical unchanged files (`lexicon.bin`, `recognize-ko.bin`,
-`derived-ko.bin`, the three `keys-*.bin` indexes, `LICENSE.md`), verify the
-three `error-*.json` files differ only in `identity.model_version`, and record
-counts, hashes, changed/unchanged files and the builder command in
-`docs/IMPLEMENTATION-456.md`. Deletion of a token is allowed only through a
-recorded builder/provenance policy as in `## Atomic source tokens and
-non-combinable marker`; none is planned in this revision.
+kfreq/krdict/sentence/count/Latin inputs live outside the repository (the
+English dictionary `modes/en-US.json` is in-tree; the builder reads it through
+the new explicit `--english-dict` input described in `## Atomic source tokens
+and non-combinable marker`). The builder must load that explicit en-US input to
+set the atomic marker, write its logical id/SHA-256/format/role/attribution
+entry into `meta.source.inputs[]` (and its license pointer), preserve all
+source logical ids/SHA-256 in `meta.json`, verify byte-identical unchanged files
+(`lexicon.bin`, `recognize-ko.bin`, `derived-ko.bin`, the three `keys-*.bin`
+indexes, `LICENSE.md`), verify the three `error-*.json` files differ only in
+`identity.model_version`, and record counts, hashes, changed/unchanged files
+and the builder command in `docs/IMPLEMENTATION-456.md`. Deletion of a token is
+allowed only through a recorded builder/provenance policy as in `## Atomic
+source tokens and non-combinable marker`; none is planned in this revision.
 
 ## Candidate metadata, FE25 and replacement span
 
@@ -876,8 +1148,13 @@ validators/ingest/readers:
   validators, writers and readers all reject such records fail closed rather
   than misreading them.
 
-**Allowlists and code contract names to update at implementation** (design
-phase names them, does not edit code):
+**Implemented in the earlier candidate/2 series (historical record; this
+revision changes no FE25 schema/allowlist/source-kind value).** The items below
+were completed in the previous #339 implementation and recorded in
+`docs/IMPLEMENTATION-456.md`; they are listed as the existing contract, not as
+future work. The new deferred-publish writer operation
+(`replace_shown_round_at_v2`) and versioned selection API are the only new
+additions in this revision (contract in `## Input-latency protection`):
 
 - `tools/suggestion_schema.py`: add `"mixed"` to `CANDIDATE_KINDS` (drives
   `ck` validation and report dimensions), update report/meta allowlists and
@@ -1006,9 +1283,12 @@ candidate adds no new UI surface or per-frontend logic:
 
 ## Tests, fixtures, measurements and budget
 
-No tests, builder or data are changed by this design phase; implementation
-extends existing targets rather than registering new ctest ids where possible,
-so the per-test time budget impact is only added cases inside existing binaries.
+No tests, builder or data are changed by this design phase; the earlier
+candidate/2 tests listed in `docs/IMPLEMENTATION-456.md` remain the historical
+implemented baseline, and this revision specifies the new/changed tests for the
+next implementation. Implementation extends existing targets rather than
+registering new ctest ids where possible, so the per-test time budget impact is
+only added cases inside existing binaries.
 Run `tools/ci-time-budget.sh build` before and after extending tests on a
 configured build tree and record deltas. The design phase runs only docs checks
 (`tools/docs-lint.py`, `tools/wiki-lint.py`, `tools/req-map-check.py`) and no
@@ -1047,13 +1327,23 @@ build/test measurement; commands below are the implementation plan.
   `["nominal","adverb"]` matches allow=1 and allow=9; `["nominal","verb",
   "adjective"]` matches allow=1 and allow=6; `ko_form` entries are never
   selected; highest-count/lowest-condition/lowest-allow tie-break.
-- `max_splits`/deferred budget cases: stage a run where the first suffix-length
+- `max_splits`/deferred cursor cases: stage a run where the first suffix-length
   index is skipped/fails and a later one is valid; with `max_splits=1` no
   mixed candidate is produced (skipped index counts), with `max_splits=2` the
-  later split is evaluated and produced once within the deferred budget; verify
-  `deferred_max_splits_per_call` bounds evaluated indices per invocation,
-  resuming on a later invocation produces the same candidate, and hard bounds
-  (`max_suffix_keys`, `min_stem_len`, `max_candidates`) truncate as declared.
+  later split is evaluated and produced once within the deferred budget. Pin
+  the resumable cursor explicitly: `max_splits=8`,
+  `deferred_max_splits_per_call=4` evaluates suffix lengths 1..4 on call 1 and
+  5..8 on call 2 (`next_suffix_len=5` then 9, `evaluated_total=4` then 8,
+  completed after call 2) — never restarting at 1; `max_splits=1` completes
+  after the first evaluated index; a skipped first index with `max_splits=2`
+  still advances the cursor and evaluates index 2; `max_suffix_len <
+  max_splits` completes at `next_suffix_len > max_suffix_len`; partial
+  candidates from call 1 are retained and only published after completed apply;
+  cancelled/stale calls publish nothing. Verify `mixed_pending` is 1 while a
+  snapshot is live (queued/computing/completed-unapplied), 0 before gate/
+  `min_typed_keys`, after apply/publish, after cancel/invalidation and after a
+  skipped/completed-empty discard; hard bounds (`max_suffix_keys`,
+  `min_stem_len`, `max_candidates`) truncate as declared.
 - Ranking/competition tests (new data): no blanket whole-reading suppression —
   with both a valid whole Latin reading (exact/compound/dictionary) and a valid
   mixed split, both entries are present in the candidate vector and ranked by
@@ -1067,19 +1357,33 @@ build/test measurement; commands below are the implementation plan.
   retains it, and other candidates are unaffected; invalid threshold fails
   closed for mixed display only. Multiple splits dedupe/truncation and merged
   order with Latin completion/opposite Korean/duplicate text still pass.
-- Latency/off-key-path tests: with staged hard N=64 data and a valid mixed
-  candidate, synchronous `candidate_refresh` on a key never evaluates the mixed
-  split (no mixed entry in its list/pending query set, no layout replay/extra
-  recognition), and the key path cost matches the no-mixed baseline; before
-  `min_typed_keys=3` no snapshot/mixed exists; at/after 3 keys the snapshot is
-  pending; deferred `candidate_mixed_refresh` computes within its split budget
-  and publishes only when generation/layout/layer still match; a key change,
-  Backspace, boundary, mode toggle, Hanja suspend, secure-field or focus change
-  invalidates the pending snapshot/result and stale choose returns 0; publish
-  refreshes shown rows/ranks/FE25 only for actually displayed rows; when the
-  frontend does not schedule the deferred call, mixed is absent and all other
-  candidates/key handling are unchanged. The ABI test list adds only proposed
-  append-only symbols at implementation (no existing signature change).
+- Latency/off-key-path/ownership tests: with staged hard N=64 data and a valid
+  mixed candidate, synchronous `candidate_refresh` on a key never evaluates the
+  mixed split (no mixed entry/pending snapshot, no layout replay/extra
+  recognition), and key-path cost matches the no-mixed baseline; before
+  `min_typed_keys=3` no snapshot/mixed exists; at/after 3 keys `mixed_pending`
+  is 1; a synthetic worker-thread test asserts `request_compute` touches only
+  the request/immutable data view (no layer/list/context mutation or lazy
+  load) and `request_new`/`apply` are owner-thread only; `apply` publishes only
+  when job/request sequence, layer generation, key snapshot, active
+  Latin/autoswitch and not suspended/secure/Hanja/focus state all match;
+  cancellation at any split boundary stops progress and stale/post-teardown
+  completion produces no apply/UI update; teardown cancels and drops refs with
+  no use-after-free; when no worker hook is registered, `submit` is skipped,
+  mixed is absent and all other candidates/key handling are unchanged.
+  Publish advances the layer/list generation and returns the new epoch; a
+  pre-publish `(engine_index, list_generation)` pair/tap fed to
+  `candidate_choose_at` returns 0/no-op even if the old index is in bounds in
+  the new list; pre-publish selection keys/target and queued TSF/Android taps
+  fail stale, while post-refresh mapping with the new epoch selects only its
+  own row; `candidate_choose_at` on a stale/invalid list leaves state/pending
+  judgement unchanged. FE25 tests pin the exact atomically replaced pending
+  round path (`replace_shown_round_at_v2`): same `sid`/typed hash/`ew`,
+  crash-safe old-or-new round, one round per key event, no duplicate
+  ingest/not-chosen/dismissed twin, selected/final round rejects replacement,
+  pre-publish empty round writes once, skipped publish leaves FE25 unchanged.
+  The ABI test list adds only proposed append-only symbols at implementation
+  (no existing signature change).
 - Other negative/bounds: unknown Latin stem, suffix not on Hangul layout key
   map, incomplete jamo suffix, absent/malformed `mixed` rules (existing
   candidates still work), older data without `mixed`/ranking mixed fields
@@ -1104,20 +1408,28 @@ build/test measurement; commands below are the implementation plan.
   `candidate-fixture-check` (`PYTHONUTF8=1 python3 tools/candidate-fixture-check.py`;
   it invokes `tools/candidate-eval.py --selfcheck`), with doctor/fixture
   extensions for: `mixed` rules schema/classes/sources/bounds, new latency
-  bounds, legacy boolean if present and absence in committed `candidate/3`;
+  bounds, legacy boolean if present and absence for declared `candidate/3`;
   `ranking` mixed weights/threshold numeric/finite; `meta` counts (including
-  `latin_entries`/`latin_atomic_entries`), `method.recognition.mixed`,
-  `recognize-latin.bin` schema version 2 and `model_version` equality;
-  `recognize-ko.bin` allow classification; `recognize-latin.bin` v2 class bits
-  and en-US consistency for atomic rows. Add negative fixture cases for
-  malformed/missing mixed rules, unknown/duplicate/empty classes/sources,
-  out-of-range/non-integer bounds, non-boolean legacy flag/stale presence in
-  committed `candidate/3`, non-finite/non-numeric mixed weights/threshold,
-  meta/ranking/error/file `model_version` mismatches, mixed rules with no
-  matching particle rows, unexpected ending allow masks, meta count mismatches,
-  plus marker negatives: v2 classes `0x04` alone, unknown bit `0x08`, bad
-  header version, row marked atomic while present in en-US, missing/mismatched
-  atomic count, and v1/v2 legacy compatibility roots. `candidate-eval.py
+  existing `latin_entries` and new `latin_atomic_entries`), `meta.source.inputs`
+  en-US provenance entry (logical id, SHA-256 matching the committed
+  `modes/en-US.json`, format, role, attribution pointer, no machine path),
+  `method.recognition.mixed`, `recognize-latin.bin` schema version 2 for
+  declared `candidate/3`, and `model_version` equality; `recognize-ko.bin`
+  allow classification; `recognize-latin.bin` v2 class bits and en-US
+  consistency for atomic rows. Doctor/fixture dispatch the expected shape by
+  declared `meta.model_version` (legacy `candidate/2`/`fixture/2` accepted with
+  v1/legacy shape; committed `candidate/3` required once regenerated;
+  `fixture/3` staged root validated as new shape; unknown/newer fails closed).
+  Add negative fixture cases for malformed/missing mixed rules,
+  unknown/duplicate/empty classes/sources, out-of-range/non-integer bounds,
+  non-boolean legacy flag/stale presence in `candidate/3`,
+  non-finite/non-numeric mixed weights/threshold, meta/ranking/error/file
+  `model_version` mismatches, mixed rules with no matching particle rows,
+  unexpected ending allow masks, meta count mismatches, plus marker negatives:
+  v2 classes `0x04` alone, unknown bit `0x08`, bad header version,
+  declared-model/file version mismatch, row marked atomic while present in
+  en-US, missing/mismatched atomic count, missing/wrong-role/wrong-hash en-US
+  provenance entry, malformed dictionary, and v1/v2 legacy compatibility roots. `candidate-eval.py
   --selfcheck` remains the evaluation-tool selfcheck; **the builder currently
   has no `--selfcheck` CLI**. Do not claim one exists; either add an explicit
   builder selfcheck as an implementation deliverable or verify deterministic
@@ -1160,10 +1472,13 @@ Android unit tests):**
   `by_candidate_kind.mixed` count-only report); negative vectors rejecting
   inconsistent mixed records and old-v2-allowlist fail-closed behavior. Keep
   ring schema/record version, privacy/no-raw-text/opt-out checks green; add
-  deferred-publish tests asserting records only for actually shown rows and
-  previous-round settlement on refresh replacement; `SuggestionMappingTest`/
-  `CandidateSurfaceTest` cover Android source-kind mapping, unknown-source skip
-  for old mapping, record fields.
+  deferred-publish tests asserting records only for actually shown rows,
+  atomic single-round replacement (`replace_shown_round_at_v2`) under same
+  `sid`/typed hash/`ew`, no duplicate round/ingest, lock/transaction crash
+  safety, stale/selected-round rejection, and unchanged schema fields/ring
+  version; `SuggestionMappingTest`/`CandidateSurfaceTest` cover Android
+  source-kind mapping, unknown-source skip for old mapping, record fields, and
+  Android epoch-stale taps after deferred publish.
 
 **Frontend shared paths:**
 
@@ -1171,20 +1486,24 @@ Android unit tests):**
   `engine-d1-ibus`, `engine-d2-ibus-ui`): mixed row shows precomposed
   `sample은`, configured selection/tap commits mixed text with no mode change,
   FE25 `ck=mixed`/`mc=none`, secure/OFF paths suppress, delivered-prefix cases,
-  deferred scheduling hook (idle/off-key-path) publishes without blocking key
-  feed, stale snapshot after next key/backspace/boundary is dropped; Linux
-  tiers remain environment-bound to the paired Linux environments on this host
-  (`Bonkeun-Desktop`/`lancolga-remote`), not measured here.
+  worker-compute + owner-post scheduler hook (`hunmin_candidate_mixed_hooks`)
+  publishes without running on the GLib owner loop, atomic view/epoch refresh
+  invalidates pre-publish taps, cancellation on key/boundary/teardown and
+  no-worker skip; Linux tiers remain environment-bound to the paired Linux
+  environments on this host (`Bonkeun-Desktop`/`lancolga-remote`), not measured
+  here.
 - `tsf-test`: ON candidate window shows/selects mixed through the normal shared
   path, accepted/queued/interim deliver mixed without mode switch (including
   delivered prefix cases), OFF passthrough identity, data-absent path, secure
-  suppression, deferred post-key scheduling generation check; live installed
-  TSF trial `[person]` remains environment-bound.
+  suppression, owner-post worker completion/job-seq generation check, queued
+  selection with stale pre-publish epoch fails, single FE25 round replacement;
+  live installed TSF trial `[person]` remains environment-bound.
 - `engine-android-e1` (unit JNI/candidate surface) covers shared strip
   presentation, tap commit/no mode change, source kind/record mapping, secure/
-  PASSWORD/RAW/`!hintForcedEnglish` and autoswitch ON/OFF gates, and the
-  deferred executor/apply generation check; emulator (`engine-android-e2e`) and
-  physical-device rounds remain `[AVD]`/`[device]` environment-bound.
+  PASSWORD/RAW/`!hintForcedEnglish` and autoswitch ON/OFF gates, background
+  executor + main-thread completion/epoch check, stale chip tap after publish
+  fails; emulator (`engine-android-e2e`) and physical-device rounds remain
+  `[AVD]`/`[device]` environment-bound.
 
 **Measurements, latency, budget and evaluation plan:**
 
@@ -1193,7 +1512,19 @@ Android unit tests):**
   evidence and display threshold` (raw public dump counts/tokens as external
   paths; the 9,180-sentence held-out file has 0 mixed-script tokens and no
   mixed denominator; fixed acceptance cases for positive evidence; no raw
-  corpus committed). Report evidence grades on issue #339.
+  corpus committed). Report evidence grades on issue #339. **Read-only
+  reproduction tool (future implementation, not added here):** a committed
+  deterministic script (proposed `tools/mixed-evidence.py`, arguments `--data
+  libhunmin/data` and optional `--tldr <tar.gz>`; never writes/stages repo
+  data) that recalculates and prints/JSON-emits `latin_entries` (26,890),
+  `latin_atomic_entries`/not-in-en-US (22,474), en-US-coincident count (4,416),
+  `dms` row fields and en-US membership, optional tldr `aws-dms.md` example-line
+  count (8) and `sampledms`/`sample dms` hits (0), and the ending-row collision
+  counts (17/12/12 and 58/53/53 unique forms) by replaying ending forms through
+  layout data/engine built during the check; add a synthetic fixture/selftest
+  for the parser/keystroke derivation and report the exact script revision on
+  issue #339. Without `--tldr` it reports only committed-data counts (no
+  network, no downloaded data).
 - Latency targets to cite and measure: `docs/DESIGN-CANDIDATE-MODEL.md` §7.1
   PC targets **p50 ≤0.5 ms, p95 ≤2 ms per key refresh with no single key
   >5 ms**; device targets **p95 ≤2 ms per key refresh, no single key >5 ms
@@ -1201,14 +1532,16 @@ Android unit tests):**
   `docs/DESIGN-AUTOSWITCH-CANDIDATES.md` §2.6/§7 also record PC p50/p95 targets
   and pending device numbers. Measure the key path with mixed rules/data
   enabled under staged worst-case N=64 dictionary/compound/user/command roots
-  and assert zero mixed split work; measure deferred invocations separately at
-  initial/hard `max_splits` and `deferred_max_splits_per_call` budgets; the
-  prior run measured hard-user refresh p50 0.6207–0.6837 ms >0.5 ms (p95
-  0.6502, max 2.0264) and is the evidence for the off-key-path rule. No new
-  corpus scan or unbounded work is allowed; measure PC and `[device]`
-  separately and do not claim unmeasured passes. Run `tools/ci-time-budget.sh
-  build` before and after extending tests and keep `ctest --test-dir build -j16
-  -LE slow` green at implementation; the design phase runs only docs checks.
+  and assert zero mixed split work; measure deferred `request_compute` per
+  call at `deferred_max_splits_per_call` and cumulative hard `max_splits=32`,
+  worker-to-owner post, owner-thread apply + atomic view rebuild + FE25
+  replacement, and total suggestion-to-publish delay separately; the prior run
+  measured hard-user refresh p50 0.6207–0.6837 ms >0.5 ms (p95 0.6502, max
+  2.0264) and is the evidence for the off-key-path rule. No new corpus scan or
+  unbounded work is allowed; measure PC and `[device]` separately and do not
+  claim unmeasured passes. Run `tools/ci-time-budget.sh build` before and after
+  extending tests and keep `ctest --test-dir build -j16 -LE slow` green at
+  implementation; the design phase runs only docs checks.
 - Environment-bound after implementation: paired-Linux fcitx5/IBus tiers, TSF
   live `[person]`, Android emulator (`[AVD]`) and device `[device]` latency/
   memory/secure cycles, external-input deterministic data regeneration, and

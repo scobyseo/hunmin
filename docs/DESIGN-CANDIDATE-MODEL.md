@@ -808,16 +808,23 @@ recent candidates from §3.3. Data-default names (not layer options):
 - **Caching and async:** one refresh per key/generation; list cached and reused by
   accessors; no runtime replay, no full-lexicon scan, no radius-2 work. There is no
   asynchronous/idle search API in this implementation (radius 2 disabled).
-- **2026-12-26 later #339 revision (mixed pass off the key path):** the mixed
-  Latin stem + particle split pass is not part of the synchronous per-key
-  refresh budget. The key path only performs an O(1) gate and records a bounded
-  pending snapshot when `N >= mixed.min_typed_keys` (initial 3); a separate
-  append-only deferred call (`hunmin_buffered_preedit_candidate_mixed_pending` /
-  `..._mixed_refresh` proposal in `docs/DESIGN-MIXED-STEM-PARTICLE.md`
-  §Input-latency protection), invoked by frontends off the key path with a
-  deterministic split budget and generation check, computes and publishes mixed
-  candidates or is skipped. Moving the same synchronous cost to a later key is
-  not allowed; key handling latency is the constraint.
+- **2026-12-26 later #339 revision (mixed pass off the key path, owner/worker
+  split):** the mixed Latin stem + particle split pass is not part of the
+  synchronous per-key refresh budget. The key path only performs an O(1) gate
+  and records a bounded pending snapshot when `N >= mixed.min_typed_keys`
+  (initial 3). Owner-thread state/list/context remain owner-thread-only: an
+  append-only request snapshot + refcounted prepared-data view is created on
+  the owner thread, a pure read-only `request_compute` runs on a host worker
+  with a resumable cursor (`next_suffix_len`/`evaluated_total`), and an
+  owner-thread `apply` publishes after a generation match, advancing the
+  layer/list generation (display epoch) and rebuilding the view atomically.
+  Frontends register explicit worker/owner-post/UI-refresh hooks
+  (`hunmin_candidate_mixed_hooks` in `docs/DESIGN-MIXED-STEM-PARTICLE.md`
+  §Input-latency protection); no compute runs on the owner event loop, and a
+  frontend without a worker hook skips the feature. Selection uses versioned
+  `candidate_choose_at` so pre-publish indices fail stale; FE25 uses the
+  single-round atomic replacement path. Moving the same synchronous cost to a
+  later key is not allowed; key handling latency is the constraint.
 
 ## 4. Lexicon and data
 
@@ -1085,7 +1092,14 @@ row, while other candidates are unaffected. The relative confidence formula
 calibration and below-threshold behavior are defined in
 `docs/DESIGN-MIXED-STEM-PARTICLE.md` §Ranking competition, collision evidence
 and display threshold. Legacy `candidate/2` `suppress_when_whole_recognized`
-remains honored by the updated engine.
+remains honored by the updated engine. Numeric acceptance/precision/false-offer
+targets, minimum denominators, splits and who decides a measured candidate
+passes are specified there (provisional proposal pending maintainer ruling;
+`mixed_display_min_score` stays absent until approved/measured). Mixed and
+Latin candidates use neutral context/recent (no Korean word id), so competition
+currently relies on shared source weights/frequency/exactness and the other
+candidates' context/personal signals; generic opt-in Latin/mixed history is
+future work.
 
 ### 6.2 Record features FE25 needs
 
@@ -1141,9 +1155,10 @@ pass contributes zero work there. The earlier synchronous hard-user mixed run
 measured p50 0.6207–0.6837 ms (>0.5 ms p50 target), p95 0.6502 ms, max 2.0264 ms
 (`docs/IMPLEMENTATION-456.md`), which is why the mixed pass is deferred off the
 key path (`docs/DESIGN-MIXED-STEM-PARTICLE.md` §Input-latency protection). The
-deferred invocation and total publish delay are measured separately on PC and
-`[device]`; they are not key-refresh latency, and the feature may be skipped
-when its bounded deferred budget cannot run safely.
+worker compute call, worker→owner post, owner-thread apply + atomic view
+rebuild + FE25 single-round replacement and total publish delay are measured
+separately on PC and `[device]`; they are not key-refresh latency, and the
+feature may be skipped when its bounded deferred budget cannot run safely.
 
 Memory: shared lexicon state is 3.7–3.9 MB per layout for keys+frequencies, context a
 few MB packed (actual size to measure), error/ranking files small, no ≤2 deletion
@@ -1627,6 +1642,15 @@ it is never used as a display threshold. The optional profile score floor
 `docs/DESIGN-MIXED-STEM-PARTICLE.md` §Display threshold and confidence
 measurement) hides only mixed candidates below the floor and gives them no
 suggestion record. No FE25 field or formula changes.
+
+**2026-12-26 later #339 validation fixes:** publish advances the layer/list
+generation (display epoch); frontends capture `(engine_index, list_generation)`
+and select via versioned `candidate_choose_at` so pre-publish ranks/indices fail
+stale; `candidate_select_target` resolution checks the displayed epoch. The
+FE25 deferred-publish path atomically replaces the pending shown set of the
+same suggestion round (`sid`) with unchanged typed-word/`ew` values rather than
+writing a second round. Exact shared/session API contract is in
+`docs/DESIGN-MIXED-STEM-PARTICLE.md` §Input-latency protection.
 
 **Tests:** margin with two or more live candidates is finite and identical for
 `candidate_max=1` and `candidate_max=5` (truncation does not change the pre-list

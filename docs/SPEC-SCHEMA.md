@@ -371,19 +371,28 @@ new requirement ruling.
     (booleans rejected). `min_typed_keys` is the earliest raw-word key count at
     which a mixed snapshot may be scheduled; it does not move mixed work onto
     the key path. `deferred_max_splits_per_call` bounds evaluated split indices
-    per off-key-path deferred invocation. `max_splits` bounds **evaluated split
-    indices** per snapshot: the loop considers suffix key lengths
-    `1..min(max_suffix_keys, N-1)` in ascending order and increments the
-    evaluated count before any skip or recognition, stopping at
-    `max_splits`; worst case is
+    per off-key-path deferred invocation. `max_splits` bounds **cumulative
+    evaluated split indices** per snapshot across calls: the snapshot keeps
+    `next_suffix_len` (starts 1), `evaluated_total` (starts 0), `completed` and
+    `cancelled`; each deferred call evaluates up to
+    `deferred_max_splits_per_call` remaining indices starting at
+    `next_suffix_len`, advancing `next_suffix_len` and `evaluated_total` before
+    any skip or recognition, and stops when `evaluated_total == max_splits` or
+    `next_suffix_len > min(max_suffix_keys, N-1)` (completed). It never
+    restarts from suffix length 1 on a later call. Worst case is
     `min(max_splits, max_suffix_keys, N-1)` evaluated indices (initial 8, hard
     bound 32 because `N <= 64`), each bounded to one prefix replay, one suffix
     replay, one shared Latin recognition call and one particle-row lookup, with
     no corpus scan. **No split replay/recognition/particle lookup may run on
     key processing or synchronous per-key candidate refresh**; that pass only
-    records the pending snapshot on the cheap gate, and deferred
-    generation-matched calls compute/publish mixed candidates off the key path
-    or skip them.
+    records the pending snapshot on the cheap gate. Prepare/request creation
+    and apply/publish are owner-thread-only on the layer; off-thread worker
+    compute reads only the immutable request snapshot + a refcounted prepared
+    data view (no layer/list/context access or lazy load), and apply advances
+    the layer/list generation (display epoch) so pre-publish selections fail
+    stale; `mixed_pending` is true only while a current snapshot is live and
+    not yet published/discarded (`docs/DESIGN-MIXED-STEM-PARTICLE.md`
+    §Input-latency protection).
   - `suppress_when_whole_recognized` is legacy-only: optional boolean accepted
     for `candidate/2` data (`true` keeps old whole-reading suppression, `false`
     ranks interpretations), omitted by the `candidate/3` builder and required
@@ -397,10 +406,16 @@ new requirement ruling.
     malformed/unknown/duplicate/empty classes or sources, out-of-range/non-
     integer bounds, non-boolean legacy flags, a declaration with no matching
     particle rows in `recognize-ko.bin`, or ending/particle rows with unexpected
-    allow masks. Committed data must carry the `candidate/3` fields (also
-    enforced by the committed-data fixture check). Absent/malformed `mixed`
-    rules fail closed for mixed candidates only, without disabling existing
-    recognition, candidates or the autoswitch judgement.
+    allow masks. Expected shapes are selected by the declared
+    `meta.model_version`: legacy `candidate/2` (and legacy staged roots) uses
+    the legacy v1/five-field shape and remains accepted; `candidate/3` (the
+    committed-data fixture check's required shape once the committed artifact
+    is regenerated) carries all new fields, version 2 `recognize-latin.bin`,
+    no legacy suppression field and the en-US provenance entry; staged
+    `fixture/3` roots are validated as `candidate/3`. Unknown/newer model
+    versions fail closed. Absent/malformed `mixed` rules fail closed for mixed
+    candidates only, without disabling existing recognition, candidates or the
+    autoswitch judgement.
 - `recognize-latin.bin` keeps magic `HMLAT001`, uses **header version 2** for
   the `candidate/3` artifact (same per-entry layout: `u16 len`, ASCII token,
   `u32 count`, `u8 classes`), and keeps whole-token recognition/prefix/command
@@ -418,14 +433,18 @@ new requirement ruling.
   Tokens are preserved, not deleted: deletion is allowed only through a
   recorded builder reason/provenance policy and regeneration, never a hand
   edit. Loader/doctor accept version 1 legacy rows (classes 1..3, no atomic
-  bit) and version 2; doctor requires version 2 and counts
-  `counts.recognition.latin_entries` = row count and
-  `counts.recognition.latin_atomic_entries` = `0x04` row count, rejects
-  malformed/unsupported class bits, header/version mismatch, and an atomic row
-  that is also in `modes/en-US.json` (under the current policy). Old engines
+  bit) and version 2; doctor requires version 2 when `meta.model_version` is
+  `candidate/3` (or staged `fixture/3`) and accepts v1 for legacy
+  `candidate/2`/`fixture/2` roots. For `candidate/3`, doctor requires
+  `counts.recognition.latin_entries` = row count (keeps existing
+  `latin_entries=26890`) and `counts.recognition.latin_atomic_entries` = `0x04`
+  row count, rejects malformed/unsupported class bits, header/version
+  mismatch, an atomic row that is also in `modes/en-US.json` (under the
+  current policy), and requires the en-US provenance entry below. Old engines
   reject version 2 fail closed through the data status gate; engine and data
   ship together. Negative fixture cases cover `0x04` alone, unknown `0x08`,
-  wrong version, atomic-only/en-US contradiction and count mismatch.
+  wrong/declared-model mismatch version, atomic-only/en-US contradiction and
+  count mismatch.
 - `recognize-ko.bin` keeps its existing format. The builder classification is
   part of the contract: rows from `kfreq-particles` carry `allow=0x01`
   (nominal-only particle rows), rows from `kfreq-endings` carry `allow=0x06`
@@ -445,10 +464,17 @@ new requirement ruling.
   `ko_particles` (number of `allow==1` ending/particle rows derived from
   `kfreq-particles`; current `candidate/2` count 155 — not the source form
   count and not the count selected by a runtime mask), `ko_verbal_endings`
-  (current 521), `ko_endings` (current 825) and `ko_suffixes` (current 149),
-  and adds integer `latin_entries` (expected 26,890 on current inputs) and
+  (current 521), `ko_endings` (current 825), `ko_suffixes` (current 149) and
+  `latin_entries` (already exists in `candidate/2`, 26,890), and adds integer
   `latin_atomic_entries` (expected 22,474 under the en-US-absence atomic
-  policy; builder-computed). `method.recognition.mixed` for `candidate/3` is an
+  policy; builder-computed). `meta.source.inputs[]` must include the explicit
+  builder en-US input entry for `candidate/3`: logical `source`
+  (`hunmin-en-us`), SHA-256 of the input file, `format`, `role` (`English
+  dictionary membership for the atomic marker: command/code tokens absent from
+  en-US are marked atomic; en-US-coincident tokens stay combinable`) and an
+  attribution pointer to the existing `modes/en-US.json` terms (no new licence).
+  Doctor verifies the role/format/logical id, the SHA-256 equals the committed
+  `modes/en-US.json` bytes, and no machine-local path. `method.recognition.mixed` for `candidate/3` is an
   object with exactly the six string fields `rules`, `particle_rows`,
   `key_mapping`, `atomic_rows`, `rules_sha256`, `ranking_sha256`: deterministic
   single-string constants:
@@ -515,14 +541,17 @@ new requirement ruling.
   identities; `lexicon.bin`, `recognize-ko.bin`, `derived-ko.bin`,
   `recognize-latin.bin`, key indexes and `LICENSE.md` verified byte-identical;
   recorded in `docs/IMPLEMENTATION-456.md`). The next implementation regenerates
-  `candidate/3` with `--model-version candidate/3`, the v2 `recognize-latin.bin`
-  atomic classes, the new `mixed` latency fields/omitted legacy suppression
-  field, optional ranking threshold absent, updated meta counts/method and
-  error identities; it verifies unchanged files byte-for-byte and records all
-  hashes/counts in `docs/IMPLEMENTATION-456.md`. Because the approved
-  kfreq/krdict/sentence/count/Latin/en-US inputs live outside the repository, a
-  fresh regeneration run is environment-bound; doctor and fixture checks stay
-  runnable without those inputs.
+  `candidate/3` with `--model-version candidate/3`, the explicit builder en-US
+  input (`--english-dict hunmin-en-us=libhunmin/data/modes/en-US.json`), the v2
+  `recognize-latin.bin` atomic classes, the new `mixed` latency fields/omitted
+  legacy suppression field, optional ranking threshold absent, updated meta
+  counts/method/provenance and error identities; it verifies unchanged files
+  byte-for-byte and records all hashes/counts in
+  `docs/IMPLEMENTATION-456.md`. The approved external
+  kfreq/krdict/sentence/count/Latin inputs live outside the repository, so a
+  fresh regeneration run is environment-bound; the en-US dictionary is the
+  in-tree explicit input above, and doctor/fixture checks stay runnable without
+  the external inputs.
 
 **Admissible sources and exclusions for the first recognition artefact.**
 Every source used is recorded with a logical source identifier and its input
@@ -549,7 +578,12 @@ inputs stay outside the repository and packages.
   Exchange sample (CC BY-SA 4.0 mixed vintage, not needed for the command
   source); KLDP, package metadata, OpenJDK and Wikimedia edit histories as in
   `docs/INTENT-RANKING.md` §3.1.
-- `modes/en-US.json` remains the English dictionary membership source;
+- `modes/en-US.json` remains the English dictionary membership source; the
+  builder's `candidate/3` atomic-marker pass reads it through the explicit
+  `--english-dict <logical_id>=<path>` input (proposed logical id
+  `hunmin-en-us`) and records its logical id/SHA-256/format/role/attribution
+  pointer in `meta.source.inputs[]` (alongside the existing `modes` licence
+  terms; doctor verifies the entry/hash);
   `opencode` is not in it and is recognised by the data-declared compound rule
   from `open` + `code` (both dictionary forms) when it is absent from the
   command table; the committed `recognize-latin.bin` also carries `opencode`

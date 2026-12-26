@@ -453,7 +453,14 @@ p50 0.6207–0.6837 ms > 0.5 ms are therefore historical for `candidate/2`; the
 next implementation regenerates `candidate/3` (including atomic marker/ranked
 competition/off-key-path deferred mixed pass) and adds its own dated record
 here. Historical measurements below remain valid for the artifact/code they
-measured and are not updated or erased.
+measured and are not updated or erased. A subsequent design-validation pass
+(2026-12-26, later same day) refined the design in
+`docs/DESIGN-MIXED-STEM-PARTICLE.md` with owner-thread request/apply plus
+worker read-only compute, a resumable split cursor, list-generation/epoch
+versioned selection, single-round FE25 pending replacement, explicit builder
+en-US input provenance, model-version shape dispatch in doctor/fixtures, and
+provisional numeric measurement targets; the tree artifact/code is still the
+`candidate/2` state recorded here and none of those changes are implemented.
 
 ### Builder command (run from repo root, `build-mingw/hunmin-sim.exe`)
 
