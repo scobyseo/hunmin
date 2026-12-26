@@ -221,6 +221,24 @@ internal class SuggestionRecordSession(
     override fun replaceShownRoundAtV2(
         handle: RoundHandle, newInputs: List<SuggestionInput>, on: Int, eventUs: ULong,
     ): Boolean = queue.replaceShownRoundAtV2(handle, newInputs, on, eventUs)
+    override fun precommitReplaceShownRoundAtV2(
+        handle: RoundHandle, round: CandidateOfferRound, eventUs: ULong,
+    ): Boolean {
+        if (closed) return false
+        val mapped = SuggestionMapping.mapRound(round)
+        if (mapped.inputs.isEmpty()) return false
+        return queue.replaceShownRoundAtV2(
+            handle, mapped.inputs, mapped.inputs.size, eventUs,
+        )
+    }
+    override fun precommitNewRoundAtV2(
+        round: CandidateOfferRound, offerUs: ULong, wallMs: ULong, eventUs: ULong,
+    ): RoundHandle? {
+        if (closed) return null
+        val mapped = SuggestionMapping.mapRound(round)
+        if (mapped.inputs.isEmpty()) return null
+        return queue.suggestionRoundSync(round.sid, offerUs, wallMs, mapped.inputs)
+    }
     override fun select(handle: RoundHandle, rk: Int, sdMs: ULong?, eventUs: ULong): Boolean =
         queue.select(handle, rk, sdMs, eventUs)
     override fun settle(

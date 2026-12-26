@@ -265,6 +265,10 @@ class HunminInputMethodService : InputMethodService() {
      *  flag is OFF, so default builds carry no writer class/markers. */
     private var suggestionWriter: SuggestionRecordIntegration? = null
     private var suggestionEnabledApplied: Boolean = false
+    /* #339 deferred mixed owner-thread FE25 precommit context. */
+    private var mixedLastOfferUs: ULong = 0uL
+    private var mixedLastWallMs: ULong = 0uL
+    private var mixedLastLatUs: ULong = 0uL
     private var suggestionSecureApplied: Boolean? = null
     private var attachedSuggestionLayer: Long = 0L
     private var suggestionLayoutsPrepared: Boolean = false
@@ -546,6 +550,85 @@ class HunminInputMethodService : InputMethodService() {
         )
     }
 
+    /** #339: the touch engine's deferred mixed publish calls this on the
+     *  owner thread before engine commit (FE25 precommit, fail-closed) and
+     *  after commit (present). */
+    private val touchMixedHost = object : HunminAdapter.MixedPublishHost {
+        override fun precommitMixed(staged: CandidateSnapshot): Boolean {
+            if (!suggestionEnabledApplied || isSecureEditor) return true
+            val integ = suggestionWriter ?: return true
+            val e = touchEngine ?: return false
+            if (staged.shown.isEmpty()) return false
+            val byIndex = staged.entries.associateBy { it.engineIndex }
+            val entries = ArrayList<CandidateOfferEntry>(staged.shown.size)
+            for (sc in staged.shown) {
+                val ent = byIndex[sc.engineIndex] ?: return false
+                entries.add(CandidateOfferEntry(
+                    rank = sc.rank, engineIndex = sc.engineIndex, text = sc.text,
+                    kind = ent.kind, cause = ent.cause, firstError = ent.firstError,
+                    guard = ent.guard, listGuard = staged.listGuard,
+                    typedKeyCount = staged.typedKeyCount, score = ent.score,
+                    frequency = ent.frequency, recent = ent.recent,
+                    context = ent.context, editCost = ent.editCost,
+                    distance0 = ent.distance0, language = ent.language,
+                    sourceKind = ent.sourceKind, confidencePct = sc.confidencePct,
+                    modeChange = "none",
+                ))
+            }
+            val baseModel = integ.baseModelVersion(staged.modelVersion)
+            if (baseModel.isEmpty()) return false
+            val mode = if (e.isHangulLanguage()) "hangul" else "latin"
+            val handle = candidateLifecycle.pendingHandle
+            val sid = handle?.sid ?: candidateLifecycle.nextRoundId()
+            val round = CandidateOfferRound(
+                sid = sid, modelVersion = baseModel, typedWord = staged.typedWord,
+                prevWord = null, latUs = mixedLastLatUs, entries = entries,
+                shownCount = entries.size,
+                layout = CandidateSurfaceIds.LAYOUT_ID,
+                latinLayout = CandidateSurfaceIds.LATIN_LAYOUT_ID,
+                mode = mode,
+            )
+            val eventUs = nowUs()
+            if (handle != null) {
+                return integ.precommitReplaceShownRoundAtV2(handle, round, eventUs)
+            }
+            val created = integ.precommitNewRoundAtV2(
+                round, mixedLastOfferUs, mixedLastWallMs, eventUs,
+            ) ?: return false
+            candidateLifecycle.setHandle(created)
+            return true
+        }
+
+        override fun mixedPublished(epoch: Long) {
+            val e = touchEngine ?: return
+            if (!candidateActive()) {
+                clearChipOnly()
+                return
+            }
+            val snap = snapshotCandidates(e)
+            if (snap.shown.isEmpty()) {
+                clearChipOnly()
+                return
+            }
+            presentCandidates(snap.shown)
+        }
+
+        override fun mixedPublishFailed(afterPrecommit: Boolean) {
+            if (!afterPrecommit) return
+            if (!suggestionEnabledApplied || isSecureEditor) return
+            val integ = suggestionWriter ?: return
+            val h = candidateLifecycle.takeHandle() ?: return
+            val us = nowUs()
+            val dt = if (us >= h.suggestionUs) (us - h.suggestionUs) / 1000uL else 0uL
+            for (rk in 0 until h.on) integ.settle(h, rk, "unknown", dt, null, null)
+            clearChipOnly()
+        }
+    }
+
+    private fun attachTouchMixedHost() {
+        touchEngine?.mixedHost = touchMixedHost
+    }
+
     /** Refresh after a touch key once READY (#463 §3.2/§5.3). Timing covers
      *  candidate_refresh through the final accessor read; prepare/UI/writer are
      *  excluded. */
@@ -555,10 +638,15 @@ class HunminInputMethodService : InputMethodService() {
             clearChipOnly()
             return
         }
+        val refreshOfferUs = nowUs()
+        val refreshWallMs = System.currentTimeMillis().toULong()
         val startNs = System.nanoTime()
         val refreshed = e.candidateRefresh()
         val snap = if (refreshed > 0) snapshotCandidates(e) else null
         val latUs = ((System.nanoTime() - startNs) / 1000L).coerceAtLeast(0L).toULong()
+        mixedLastOfferUs = refreshOfferUs
+        mixedLastWallMs = refreshWallMs
+        mixedLastLatUs = latUs
         if (refreshed <= 0 || snap == null || snap.shown.isEmpty()) {
             val boundaryUs = nowUs()
             val old = candidateLifecycle.takeHandle()
@@ -1149,6 +1237,7 @@ class HunminInputMethodService : InputMethodService() {
         touchEngine = if (ctx == 0L) null else HunminAdapter(
             ctx, KeypadModel.SOFT_HANGUL_LAYOUT, KeypadModel.SOFT_LATIN_LAYOUT, commitBehavior,
             candidateSurface = true, candidateOptions = candOpts)
+        attachTouchMixedHost()
         /* The person's function->modifier overrides (#375) are seeded onto every
          * fresh layer before anything can ask it which chord a function holds:
          * the key hook and the settings row must read the same bound value. */
@@ -2780,6 +2869,7 @@ class HunminInputMethodService : InputMethodService() {
         touchEngine = HunminAdapter(ctx, KeypadModel.SOFT_HANGUL_LAYOUT,
             KeypadModel.SOFT_LATIN_LAYOUT, commitBehavior,
             candidateSurface = true, candidateOptions = candOpts)
+        attachTouchMixedHost()
         val layers = listOfNotNull(engine, latinEngine, touchEngine)
         for (next in layers) {
             next.registerSpecialHost(specialHost)

@@ -109,6 +109,17 @@ internal interface SuggestionRecordIntegration {
     fun replaceShownRoundAtV2(
         handle: RoundHandle, newInputs: List<SuggestionInput>, on: Int, eventUs: ULong,
     ): Boolean = false
+    /** Fail-closed synchronous FE25 precommit (#339): map [round] and replace
+     *  the existing pending shown round (same sid/t/th/ew) before engine
+     *  publish. False leaves the old pending round readable and aborts. */
+    fun precommitReplaceShownRoundAtV2(
+        handle: RoundHandle, round: CandidateOfferRound, eventUs: ULong,
+    ): Boolean = false
+    /** Fail-closed synchronous FE25 precommit for a pre-publish empty list:
+     *  write one new pending round, returning its handle only when complete. */
+    fun precommitNewRoundAtV2(
+        round: CandidateOfferRound, offerUs: ULong, wallMs: ULong, eventUs: ULong,
+    ): RoundHandle? = null
     fun select(handle: RoundHandle, rk: Int, sdMs: ULong?, eventUs: ULong): Boolean = false
     fun settle(
         handle: RoundHandle, rk: Int, outcome: String, dtMs: ULong,
