@@ -12,13 +12,12 @@
  */
 package org.hunmin.ime
 
+import android.os.Build
+import android.system.Os
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.channels.FileLock
-import java.nio.file.AtomicMoveNotSupportedException
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.security.SecureRandom
 import java.util.zip.CRC32
 import javax.crypto.Mac
@@ -154,6 +153,11 @@ internal class SuggestionRecordWriter(
         private val SESSION_RE = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
         private const val UINT32_MAX = 4294967295UL
         private const val UINT64_MAX = ULong.MAX_VALUE
+
+        /** Test-only failure injection for the staged-replace rename (API 24
+         *  devices use android.system.Os.rename; desktop JVM tests use a
+         *  reflective ATOMIC_MOVE host path). */
+        @Volatile internal var testAtomicMoveOverride: ((File, File) -> Boolean)? = null
 
         private val ENUMS = mapOf(
             "sf" to setOf("physical", "onscreen"),
@@ -1292,19 +1296,52 @@ internal class SuggestionRecordWriter(
      *  On any validation/write failure the previous pending round stays
      *  readable and no partial new round is left; returns true on success. */
     private fun replaceRingTempMove(temp: File, target: File): Boolean {
-        return try {
-            try {
-                Files.move(
-                    temp.toPath(), target.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE,
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(temp.toPath(), target.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING)
+        val override = testAtomicMoveOverride
+        if (override != null) {
+            return try { override(temp, target) } catch (_: Throwable) { false }
+        }
+        return platformAtomicMove(temp, target)
+    }
+
+    /** Same-directory atomic rename that replaces an existing ring image.
+     *  Android minSdk 24 always has android.system.Os.rename (API 21+, POSIX
+     *  rename(2)), so no java.nio.file (API 26) reference exists in the APK
+     *  bytecode path. On the desktop JVM unit-test host only (SDK_INT 0 in
+     *  the stubbed test runtime) reflection requires ATOMIC_MOVE; there is no
+     *  silent non-atomic fallback: any failure returns false so the caller
+     *  deletes the sibling temp and keeps the old ring untouched. */
+    internal fun platformAtomicMove(temp: File, target: File): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            return try {
+                Os.rename(temp.absolutePath, target.absolutePath)
+                true
+            } catch (_: Throwable) {
+                false
             }
+        }
+        return hostAtomicMoveViaReflection(temp, target)
+    }
+
+    private fun hostAtomicMoveViaReflection(temp: File, target: File): Boolean {
+        return try {
+            val files = Class.forName("java.nio.file.Files")
+            val path = Class.forName("java.nio.file.Path")
+            val copyOption = Class.forName("java.nio.file.CopyOption")
+            val stdCopy = Class.forName("java.nio.file.StandardCopyOption")
+            val opts = java.lang.reflect.Array.newInstance(copyOption, 2)
+            val replace = stdCopy.getMethod("valueOf", String::class.java)
+                .invoke(null, "REPLACE_EXISTING")
+            val atomic = stdCopy.getMethod("valueOf", String::class.java)
+                .invoke(null, "ATOMIC_MOVE")
+            java.lang.reflect.Array.set(opts, 0, replace)
+            java.lang.reflect.Array.set(opts, 1, atomic)
+            val toPath = File::class.java.getMethod("toPath")
+            val move = files.getMethod(
+                "move", path, path, opts.javaClass,
+            )
+            move.invoke(null, toPath.invoke(temp), toPath.invoke(target), opts)
             true
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             false
         }
     }
@@ -1350,6 +1387,7 @@ internal class SuggestionRecordWriter(
                         oldrecs[i] = rec
                     }
                     val t0 = oldrecs[0] ?: return@withLock
+                    var oldMaxSeq = 0uL
                     for (i in 1 until nold) {
                         val r = oldrecs[i] ?: return@withLock
                         if (r.sid != t0.sid || r.th != t0.th || r.t != t0.t ||
@@ -1357,6 +1395,13 @@ internal class SuggestionRecordWriter(
                             r.lay != t0.lay)
                             return@withLock
                     }
+                    for (i in 0 until nold) {
+                        val s = handle.seqs[i].toULong()
+                        if (s > oldMaxSeq) oldMaxSeq = s
+                    }
+                    /* Pending round is the ring tail; shrinking writeSeq is
+                     * safe only when no unrelated newer row follows it. */
+                    if (oldMaxSeq != h.writeSeq) return@withLock
                     val newrecs = ArrayList<SuggestionRecord>(on)
                     for (i in 0 until on) {
                         val inp = newInputs[i]

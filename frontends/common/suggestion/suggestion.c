@@ -862,6 +862,12 @@ int hunmin_suggestion_replace_shown_round_at_v2(
             strcmp(newrec[i].v1.lay, t0->v1.lay) != 0)
             goto done;
     }
+    /* Pending round is the tail of the committed ring sequence; shrinking
+     * write_seq below an unrelated newer row would drop it. */
+    uint64_t old_max_seq = 0;
+    for (int i = 0; i < nold; i++)
+        if (handle->seq[i] > old_max_seq) old_max_seq = handle->seq[i];
+    if (old_max_seq != oldh.write_seq) goto done;
     /* Crash-safe staged replacement: apply all slot/header changes to a
      * sibling temp copy of the ring, fsync it, then atomically rename it over
      * the ring. A crash before rename leaves the old file untouched; a crash

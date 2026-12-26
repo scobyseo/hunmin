@@ -960,6 +960,52 @@ class SuggestionRecordWriterTest {
         }
     }
 
+    @Test fun replaceMoveFailureKeepsOldRingByteForByteAndCleansTemp() {
+        val dir = tempDir("suggestion-replace-fail")
+        try {
+            val w = SuggestionRecordWriter(dir, true)
+            val row = completionInput(12uL).copy(
+                v = 2, mode = "latin", lay = "sin3-p2-basic",
+                llay = "us-qwerty", suggestedWord = "sample은",
+                typedWord = "samplejgs", cl = "latin", co = 0, ck = "mixed",
+                cf = 100, cv = SuggestionRecordWriter.CONFIDENCE_FORMULA,
+                mc = "none",
+            )
+            val h = RoundHandle(12uL, 1_000_000uL, 1uL, 1)
+            val wr = w.write(row, 1_000_000uL, 1_797_768_000_000uL)
+            assertTrue(wr.ok)
+            h.seqs[0] = wr.seq.toLong()
+            val ring = File(dir, SuggestionRecordWriter.RING_FILE)
+            val before = ring.readBytes()
+            SuggestionRecordWriter.testAtomicMoveOverride = { _, _ -> false }
+            try {
+                assertFalse("failed atomic move is not silently non-atomic",
+                    w.replaceShownRoundAtV2(h, listOf(row.copy(
+                        suggestedWord = "sample은!")), 1, 1_250_000uL))
+            } finally {
+                SuggestionRecordWriter.testAtomicMoveOverride = null
+            }
+            assertTrue("original ring bytes preserved",
+                before.contentEquals(ring.readBytes()))
+            assertFalse("sibling temp cleaned on failed move",
+                File(dir, SuggestionRecordWriter.RING_FILE + ".tmp").exists())
+            assertNotNull(w.readSlotForTest(wr.seq))
+        } finally {
+            SuggestionRecordWriter.testAtomicMoveOverride = null
+            dir.deleteRecursively()
+            TraceSession.end()
+        }
+    }
+
+    @Test fun writerBytecodeHasNoApi26JavaNioFileClassReferences() {
+        val bytes = SuggestionRecordWriter::class.java
+            .getResourceAsStream("SuggestionRecordWriter.class")!!
+            .use { it.readBytes() }
+        val raw = String(bytes, Charsets.ISO_8859_1)
+        assertFalse("minSdk 24 APK class must not reference java.nio.file types",
+            raw.contains("java/nio/file/"))
+    }
+
     @Test fun queuedTapBehindWriteRoundSettlesKeptWithDelayedExecutor() {
         val dir = tempDir("suggestion-queue-tap")
         try {
