@@ -4122,6 +4122,58 @@ TEST_F(StagedCandidateTest, DeferredMixedCursorPendingPrepareCommit) {
     hunmin_buffered_preedit_free(l);
 }
 
+TEST_F(StagedCandidateTest, LiveUserWordMutationCancelsRequestAndFrozenViewCleansUp) {
+    write_scratch_layout(root_, "dubeolsik", "zz-mix-user",
+                         {{"x", 0, ""}, {"d", 1, "은"}});
+    write_recognize_ko_ends(root_ / "candidate" / "recognize-ko.bin",
+                            {{"은", 100, 1, 1}});
+    write_recognize_latin_table(root_ / "candidate" / "recognize-latin.bin",
+                                {{"sample", 10, 1}});
+    enable_mixed_rules_new(2, 8, 12, 2, 3, 4);
+    reopen_ctx();
+    hunmin_buffered_preedit *l =
+        make_latin_layer_ids(ctx_, "zz-mix-user", "us-qwerty");
+    ASSERT_NE(l, nullptr);
+    type_latin_literal(l, "samplexxxxxd");
+    (void)hunmin_buffered_preedit_candidate_refresh(l);
+    ASSERT_EQ(hunmin_buffered_preedit_candidate_mixed_pending(l), 1);
+    hunmin_mixed_request *req = nullptr;
+    ASSERT_EQ(hunmin_buffered_preedit_candidate_mixed_request_new(l, &req), 1);
+    ASSERT_NE(req, nullptr);
+    /* Mutate the layer user wordset while the request/prepared view is live:
+     * hook clears cached view, cancels the installed request, and the retained
+     * snapshot remains refcounted/safe until its caller releases it. */
+    EXPECT_EQ(hunmin_buffered_preedit_add_user_word(l, "mutateduserword"), 1);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_mixed_pending(l), 0);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_mixed_request_compute(req, 64), 0)
+        << "cancelled request does not run against mutated user words";
+    hunmin_mixed_stage *staged = nullptr;
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_mixed_prepare_publish(
+                  l, req, &staged), 0);
+    EXPECT_EQ(staged, nullptr);
+    hunmin_buffered_preedit_candidate_mixed_request_release(req);
+
+    /* A fresh request after the mutation builds a new frozen view and still
+     * publishes the mixed candidate cleanly (no stale cache/ref leak). */
+    (void)hunmin_buffered_preedit_candidate_refresh(l);
+    ASSERT_EQ(hunmin_buffered_preedit_candidate_mixed_pending(l), 1);
+    ASSERT_EQ(hunmin_buffered_preedit_candidate_mixed_request_new(l, &req), 1);
+    ASSERT_NE(req, nullptr);
+    int rc = 1;
+    for (int i = 0; i < 8 && rc == 1; i++)
+        rc = hunmin_buffered_preedit_candidate_mixed_request_compute(req, 64);
+    EXPECT_EQ(rc, 2);
+    ASSERT_EQ(hunmin_buffered_preedit_candidate_mixed_prepare_publish(
+                  l, req, &staged), 1);
+    ASSERT_NE(staged, nullptr);
+    uint64_t epoch =
+        hunmin_buffered_preedit_candidate_mixed_commit_publish(l, staged);
+    EXPECT_NE(epoch, 0u);
+    EXPECT_GE(find_pre_in(l, "sample은"), 0);
+    hunmin_buffered_preedit_candidate_mixed_request_release(req);
+    hunmin_buffered_preedit_free(l);
+}
+
 TEST_F(StagedCandidateTest, RankedCompetitionFloorAndChooseAtStale) {
     write_recognize_ko_ends(root_ / "candidate" / "recognize-ko.bin",
                             {{"은", 100, 1, 1}});

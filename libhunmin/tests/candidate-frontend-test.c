@@ -382,20 +382,22 @@ static void ensure_latin_layer(hunmin_buffered_preedit *l) {
 
 static int sync_mixed_submit(void *user, uint64_t job_seq,
                              hunmin_mixed_request *req) {
-    (void)user; (void)job_seq;
+    hunmin_candidate_frontend *cf = (hunmin_candidate_frontend *)user;
     int rc = 1;
     for (int i = 0; i < 64 && rc == 1; i++)
         rc = hunmin_buffered_preedit_candidate_mixed_request_compute(req, 64);
-    /* 2 = inline completion: shared glue calls post_owner on the owner side. */
-    return rc == 2 ? 2 : 0;
+    if (rc != 2) return 0;
+    /* Production contract: submit=1 keeps the scheduler ref in the worker,
+     * which hands completion to the owner through the shared bridge. */
+    return hunmin_candidate_frontend_mixed_post_owner(cf, job_seq, req) ? 1 : 0;
 }
 
 static int sync_mixed_post(void *user, uint64_t job_seq,
                            hunmin_mixed_request *req) {
     hunmin_candidate_frontend *cf = (hunmin_candidate_frontend *)user;
     hunmin_candidate_frontend_mixed_complete(cf, job_seq, req);
-    /* post_owner received the scheduler ref from submit=2; once the owner
-     * callback consumed/rejected the request, release that ref. */
+    /* The post_owner callback owns the scheduler ref transferred from the
+     * worker/bridge; release it after complete (accepted or stale). */
     hunmin_buffered_preedit_candidate_mixed_request_release(req);
     return 1;
 }
@@ -2073,6 +2075,79 @@ int main(void) {
     }
     cleanup_state();
 
+    /* 17b. Replacement preserves/validates non-zero ew too, and shrink uses a
+     * contiguous committed write_seq with the old trailing pending slot
+     * unreachable in the atomically swapped ring image. */
+    fresh_state("replace_ew_shrink");
+    {
+        SETENV("HUNMIN_SUGGESTION_ENABLED", "1");
+        hunmin_suggestion_frontend_set_opt_in(1);
+        hunmin_suggestion_session *sess =
+            hunmin_suggestion_session_new(g_dir, 1);
+        CHECK(sess != NULL, "replace ew session");
+        if (sess) {
+            hunmin_suggestion_input_v2 oldin[2], newin[2];
+            uint64_t seqs[2] = {0, 0};
+            for (int i = 0; i < 2; i++) {
+                fill_input_v2(&oldin[i], 8, i, 2,
+                              i == 0 ? "samplejgs" : "sample은", "dictionary");
+                oldin[i].v1.ok = "typo";
+                oldin[i].v1.cause = "omission";
+                oldin[i].v1.eu = "key";
+                oldin[i].v1.ei = 0;
+                oldin[i].v1.ew = 7;
+                oldin[i].v1.ed = 1;
+                oldin[i].v1.ep = "start";
+                hunmin_suggestion_write_result res;
+                CHECK(hunmin_suggestion_write_at_v2(sess, &oldin[i], 1000000,
+                                                    5000, &res) == 0 &&
+                          res.seq > 0, "write ew old row %d", i);
+                seqs[i] = res.seq;
+            }
+            hunmin_suggestion_round_handle h;
+            memset(&h, 0, sizeof h);
+            h.sid = 8; h.suggestion_us = 1000000; h.wall_ms = 5000;
+            h.nseq = 2; h.seq[0] = seqs[0]; h.seq[1] = seqs[1];
+            for (int i = 0; i < 2; i++)
+                fill_input_v2(&newin[i], 8, i, 2,
+                              i == 0 ? "sample은" : "samplejgs", "dictionary");
+            newin[0].v1.ok = newin[1].v1.ok = "typo";
+            newin[0].v1.cause = newin[1].v1.cause = "omission";
+            newin[0].v1.eu = newin[1].v1.eu = "key";
+            newin[0].v1.ei = newin[1].v1.ei = 0;
+            newin[0].v1.ed = newin[1].v1.ed = 1;
+            newin[0].v1.ep = newin[1].v1.ep = "start";
+            newin[0].v1.ew = 8;
+            newin[1].v1.ew = 8; /* schema-valid mismatch fails closed */
+            hunmin_suggestion_round_handle hbad = h;
+            CHECK(hunmin_suggestion_replace_shown_round_at_v2(
+                      sess, &hbad, newin, 2, 1200000) != 0,
+                  "changed ew rejects replacement");
+            hunmin_suggestion_record_v2 old1;
+            CHECK(read_slot_v2(seqs[1], &old1) && old1.v1.ew == 7,
+                  "old ew round remains after rejected mismatch");
+            newin[0].v1.ew = 7;
+            newin[1].v1.ew = 7;
+            CHECK(hunmin_suggestion_replace_shown_round_at_v2(
+                      sess, &h, newin, 1, 1200000) == 0,
+                  "shrink replacement succeeds with same ew");
+            CHECK(h.nseq == 1 && h.seq[0] == seqs[0],
+                  "shrink keeps first reused seq and on=1");
+            hunmin_suggestion_record_v2 r0, r1;
+            CHECK(read_slot_v2(seqs[0], &r0) && r0.v1.on == 1 &&
+                      r0.v1.ew == 7 && r0.v1.lat == 200000,
+                  "shrink replacement record fields");
+            CHECK(!read_slot_v2(seqs[1], &r1),
+                  "shrink trailing old pending slot cleared");
+            /* The new round must be the only pending row and ingest must not
+             * count a zero hole after it. */
+            CHECK(scan_round_v2(8, (hunmin_suggestion_record_v2[8]){0}) == 1,
+                  "shrink leaves one coherent pending row");
+        }
+        hunmin_suggestion_session_free(sess);
+    }
+    cleanup_state();
+
     /* 18. No worker hook: mixed is skipped and key handling/candidates stay. */
     {
         const char *rdirs[1] = {kRepoData};
@@ -2147,6 +2222,10 @@ int main(void) {
                     rc = hunmin_buffered_preedit_candidate_mixed_request_compute(
                         hs.req, 64);
                 CHECK(rc == 2, "async compute completes");
+                CHECK(hunmin_candidate_frontend_mixed_post_owner(
+                          cf, hs.job, hs.req) == 1,
+                      "worker posts completion through production bridge");
+                CHECK(hs.posts >= 1, "post_owner hook invoked");
                 hunmin_candidate_frontend_mixed_complete(cf, hs.job, hs.req);
                 CHECK(find_row(cf, "sample\uC740") >= 0,
                       "async owner completion publishes mixed row");
@@ -2163,16 +2242,28 @@ int main(void) {
             if (hs.req) {
                 hunmin_mixed_request *oldreq = hs.req;
                 uint64_t oldjob = hs.job;
-                hunmin_buffered_preedit_candidate_mixed_request_retain(oldreq);
                 feed_key(cf, l, &fake, 0x08, 0);
                 CHECK(hs.cancels >= 1, "key invalidation cancels async hook");
                 CHECK(find_row(cf, "sample\uC740") < 0,
                       "cancelled request never publishes");
-                hunmin_candidate_frontend_mixed_complete(cf, oldjob, oldreq);
+                hunmin_mixed_request *newreq = hs.req;
+                if (newreq && newreq != oldreq) {
+                    hunmin_candidate_frontend_mixed_complete(
+                        cf, hs.job, newreq);
+                    hunmin_buffered_preedit_candidate_mixed_request_release(
+                        newreq);
+                }
+                hs.req = NULL;
+                if (oldreq) {
+                    hunmin_candidate_frontend_mixed_post_owner(
+                        cf, oldjob, oldreq);
+                    hunmin_candidate_frontend_mixed_complete(
+                        cf, oldjob, oldreq);
+                    hunmin_buffered_preedit_candidate_mixed_request_release(
+                        oldreq);
+                }
                 CHECK(find_row(cf, "sample\uC740") < 0,
                       "stale completion ignored");
-                hunmin_buffered_preedit_candidate_mixed_request_release(oldreq);
-                hs.req = NULL;
             }
             free_cf_layer(cf, l);
             cleanup_state();

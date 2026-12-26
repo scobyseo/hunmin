@@ -15,6 +15,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+#endif
 
 #ifdef HUNMIN_SUGGESTION_RECORD
 #include "suggestion.h"
@@ -76,6 +79,25 @@ struct hunmin_candidate_frontend {
 };
 
 static hunmin_candidate_frontend *g_frontends;
+/* Registry lock protects worklist publication and the worker->owner bridge
+ * lookup against teardown; hooks themselves execute under this lock only for
+ * the short post_owner enqueue, so free waits for an in-flight bridge call
+ * before unlinking. */
+static volatile int g_frontends_lock;
+static void frontends_lock_acquire(void) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    while (_InterlockedCompareExchange((volatile long *)&g_frontends_lock, 1, 0) != 0) {}
+#else
+    while (__atomic_exchange_n(&g_frontends_lock, 1, __ATOMIC_ACQUIRE) != 0) {}
+#endif
+}
+static void frontends_lock_release(void) {
+#if defined(_MSC_VER) && !defined(__clang__)
+    _InterlockedExchange((volatile long *)&g_frontends_lock, 0);
+#else
+    __atomic_store_n(&g_frontends_lock, 0, __ATOMIC_RELEASE);
+#endif
+}
 
 static int finite_double(double x) {
     return x == x && x <= 1e308 && x >= -1e308;
@@ -1021,8 +1043,10 @@ hunmin_candidate_frontend *hunmin_candidate_frontend_new(const char *frontend_id
     snprintf(cf->select_keys, sizeof cf->select_keys, "%s",
              HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT);
     cf->pending_language = -1;
+    frontends_lock_acquire();
     cf->next = g_frontends;
     g_frontends = cf;
+    frontends_lock_release();
     return cf;
 }
 
@@ -1032,6 +1056,7 @@ void hunmin_candidate_frontend_free(hunmin_candidate_frontend *cf) {
 #if defined(HUNMIN_SUGGESTION_RECORD) && defined(HUNMIN_SUGGESTION_ENGINE_SINK)
     detach_attached_layer(cf, hunmin_suggestion_frontend_ingest_handle());
 #endif
+    frontends_lock_acquire();
     hunmin_candidate_frontend **pp = &g_frontends;
     while (*pp) {
         if (*pp == cf) {
@@ -1040,6 +1065,7 @@ void hunmin_candidate_frontend_free(hunmin_candidate_frontend *cf) {
         }
         pp = &(*pp)->next;
     }
+    frontends_lock_release();
     hunmin_candidate_view_clear(&cf->view);
     record_settle_all(cf, HUNMIN_SUGGESTION_OUTCOME_UNKNOWN);
     free(cf->hangul_layout);
@@ -1411,7 +1437,14 @@ static int mixed_dispatch_post_owner(hunmin_candidate_frontend *cf,
 int hunmin_candidate_frontend_mixed_post_owner(hunmin_candidate_frontend *cf,
                                                uint64_t job_seq,
                                                hunmin_mixed_request *req) {
-    return mixed_dispatch_post_owner(cf, job_seq, req);
+    if (!cf || !req) return 0;
+    frontends_lock_acquire();
+    int ret = 0;
+    if (mixed_frontend_live(cf) && cf->mixed_hooks_set &&
+        cf->mixed_hooks.post_owner)
+        ret = cf->mixed_hooks.post_owner(cf->mixed_hooks.user, job_seq, req);
+    frontends_lock_release();
+    return ret;
 }
 
 static void mixed_schedule_after_refresh(hunmin_candidate_frontend *cf,

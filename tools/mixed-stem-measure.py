@@ -66,7 +66,7 @@ def write_ko_ends(path, rows):
 
 def write_latin(path, rows):
     rows = sorted(rows, key=lambda r: r[0])
-    b = bytearray(b"HMLAT001") + struct.pack("<III", 1, len(rows), 500000)
+    b = bytearray(b"HMLAT001") + struct.pack("<III", 2, len(rows), 500000)
     for text, count, classes in rows:
         tb = text.encode("ascii")
         b += struct.pack("<H", len(tb)) + tb + struct.pack("<I", count)
@@ -165,6 +165,14 @@ class Engine:
             sk = self.lib.hunmin_buffered_preedit_candidate_source_kind(l, i) or b""
             out.append((self.pre(t), sk.decode("utf-8", "replace")))
         return out
+
+    def mixed_entry_count(self, l):
+        n = 0
+        for i in range(self.lib.hunmin_buffered_preedit_candidate_count(l)):
+            sk = self.lib.hunmin_buffered_preedit_candidate_source_kind(l, i) or b""
+            if sk == b"mixed":
+                n += 1
+        return n
 
 
 def type_events(eng, l, events):
@@ -318,6 +326,7 @@ def latency_scenario(eng, data_dir, name, layout, keys, source, max_splits,
         type_events(eng, l, prefix_events)
         times = []
         pending_seen = 0
+        mixed_entries_seen = 0
         for _ in range(iterations):
             eng.lib.hunmin_buffered_preedit_reset(l)
             if eng.lib.hunmin_buffered_preedit_language(l) == 0:
@@ -329,9 +338,17 @@ def latency_scenario(eng, data_dir, name, layout, keys, source, max_splits,
             eng.lib.hunmin_buffered_preedit_candidate_refresh(l)
             t1 = time.perf_counter_ns()
             times.append((t1 - t0) / 1e6)
-            pending_seen += 1 if eng.lib.hunmin_buffered_preedit_candidate_mixed_pending(l) else 0
-        if pending_seen == 0:
-            raise SystemExit(f"{name}: key+refresh never created a pending snapshot")
+            if eng.lib.hunmin_buffered_preedit_candidate_mixed_pending(l):
+                pending_seen += 1
+            mixed_entries_seen += eng.mixed_entry_count(l)
+        if pending_seen != iterations:
+            raise SystemExit(
+                f"{name}: key+refresh created a pending snapshot in only "
+                f"{pending_seen}/{iterations} timed samples")
+        if mixed_entries_seen != 0:
+            raise SystemExit(
+                f"{name}: timed refresh exposed {mixed_entries_seen} mixed entries "
+                "without the deferred pass")
         eng.lib.hunmin_buffered_preedit_free(l)
     finally:
         eng.lib.hunmin_ctx_free(ctx)
@@ -345,6 +362,9 @@ def latency_scenario(eng, data_dir, name, layout, keys, source, max_splits,
         "n_keys": len(keys), "max_splits": max_splits,
         "max_suffix_keys": max_suffix_keys, "iterations": iterations,
         "mixed_examples": mixed[:2],
+        "pending_seen": pending_seen,
+        "pending_every_sample": pending_seen == iterations,
+        "mixed_entries_seen_without_compute": mixed_entries_seen,
         "key_path": "final process_key+candidate_refresh (deferred mixed compute excluded)",
         "latency_ms": {"p50": round(p50, 6), "p90": round(p90, 6),
                        "p95": round(p95, 6), "p99": round(p99, 6),
@@ -372,6 +392,8 @@ def latency_workloads(eng, data_dir, iterations):
             l, final_event[0], final_event[1], None)
         eng.lib.hunmin_buffered_preedit_candidate_refresh(l)
         times = []
+        pending_seen = 0
+        mixed_entries_seen = 0
         for _ in range(iterations):
             eng.lib.hunmin_buffered_preedit_reset(l)
             if eng.lib.hunmin_buffered_preedit_language(l) == 0:
@@ -383,6 +405,16 @@ def latency_workloads(eng, data_dir, iterations):
             eng.lib.hunmin_buffered_preedit_candidate_refresh(l)
             t1 = time.perf_counter_ns()
             times.append((t1 - t0) / 1e6)
+            if eng.lib.hunmin_buffered_preedit_candidate_mixed_pending(l):
+                pending_seen += 1
+            mixed_entries_seen += eng.mixed_entry_count(l)
+        if pending_seen != iterations:
+            raise SystemExit(
+                "committed_initial_n64: pending snapshot only in "
+                f"{pending_seen}/{iterations} timed samples")
+        if mixed_entries_seen != 0:
+            raise SystemExit(
+                "committed_initial_n64: mixed entries exposed before deferred pass")
         eng.lib.hunmin_buffered_preedit_free(l)
     finally:
         eng.lib.hunmin_ctx_free(ctx)
@@ -393,6 +425,9 @@ def latency_workloads(eng, data_dir, iterations):
         "name": "committed_initial_n64", "layout": "sin3-p2-basic",
         "stem_source": "real-data", "n_keys": 64, "max_splits": 8,
         "max_suffix_keys": 12, "iterations": iterations, "mixed_examples": [],
+        "pending_seen": pending_seen,
+        "pending_every_sample": pending_seen == iterations,
+        "mixed_entries_seen_without_compute": mixed_entries_seen,
         "key_path": "final process_key+candidate_refresh (deferred mixed compute excluded)",
         "latency_ms": {"p50": round(p50, 6),
                        "p95": round(p95, 6), "max": round(mx, 6)},
