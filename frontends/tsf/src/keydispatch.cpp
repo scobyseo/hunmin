@@ -620,11 +620,17 @@ void CTextService::ApplyContextChange(ITfContext *pic) {
 #ifdef HUNMIN_SUGGESTION_RECORD
     LatencyAbandonPending();
 #endif
-    /* FE24: a context switch invalidates any queued interim candidate drain;
-     * its refusal callback settles the selected round UNKNOWN before the
-     * context settlement below. */
+    /* Issue #512 / FE24: a document/context transition invalidates every
+     * pending interim operation (regular posted write/boundary drain,
+     * candidate drain, replacement/dead-copy text, span/control bookkeeping)
+     * BEFORE lastCtx_ updates, using the focus-loss cleanup contract; the
+     * candidate-drain refusal callback settles the selected round UNKNOWN
+     * before the context settlement below. This prevents a stale old-span
+     * write into the old control or the new document's control; the ring and
+     * fused-copy note are still governed by the FE23 same/different-document
+     * branches below. */
     if (delivery_)
-        delivery_->CancelPendingCandidateDrain();
+        delivery_->DiscardPendingState();
     std::string finalWord;
     const bool have = CaptureTypedWordPrecomposed(&finalWord);
     if (cand_)
