@@ -189,6 +189,12 @@ measure device memory.
   `docs/SPEC-MODES.md` ReqMode14 still said the per-syllable policy stays the
   exact engine oracle. At that point ReqMode14 and the off-identity verification
   were left unmodified.
+- **x11/IBus conformance trace (2026-12-26 CI follow-up):** the per-syllable
+  `tests/conformance/x11/case-dubeolsik.trace.in`/`.trace.gold` pair was updated at
+  the `rkrk` delivery-checkpoint BackSpace to the layer's ruled behavior (empty
+  preedit after popping the new in-flight frame, then declined/passed); it records
+  the FE18 delivered-prefix exception instead of the engine-only `ㄱ` deletion path.
+  `docs/trace-spec.md` records the same exception.
 - **Resolved 2026-12-26 by maintainer ruling:** the maintainer ruled that the
   delivered-prefix exception applies to per-syllable delivery checkpoints too
   (verbatim: "2 -> A 이미 비슷한 이야기를 전에 했는데, 단어 버퍼를 쓰겠다는 건 다른
