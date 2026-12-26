@@ -775,3 +775,23 @@ locking the provisional constants.
    evidence of pre-#509 behavior, with the dated superseded pointers added; no
    rewrite is performed. The requirement and current mechanism live in
    `docs/SPEC-FRONTEND.md` §FE18/FE24/FE25 and this design record.
+
+### 2026-12-26 addendum — per-syllable delivery-checkpoint exception (off identity)
+
+After the §8 ruling, the maintainer ruled on the per-syllable off-identity
+conflict (2026-12-26, verbatim):
+
+> "2 -> A 이미 비슷한 이야기를 전에 했는데, 단어 버퍼를 쓰겠다는 건 다른 불편을 감수하고 작은 변환 같은 기능을 쓰겠다는 거거든. 그러니까 이런 것들은 예외로 처리를 해야지."
+
+This confirms that the §4.3/FE18 delivered-prefix exception applies to
+per-syllable delivery checkpoints as well: text already delivered to the client
+by a syllable-unit commit is outside the layer's reach, so a BackSpace over
+delivered text keeps the existing client/path behavior while the layer restores
+its own snapshot state. FE5/FE18 delivery policy is unchanged beyond recording
+this ruling. `docs/SPEC-MODES.md#§ReqMode14` and `docs/TESTING.md` record the
+`engine-off-identity` oracle: the engine corpus and per-syllable layer remain
+byte-for-byte with the engine where no delivered-prefix checkpoint is involved
+(including non-checkpoint BackSpace cases), while after a delivery-checkpoint
+BackSpace the per-syllable OFF layer is compared against the same per-syllable
+layer with the autoswitch feature absent, matching the boundary-layer comparison
+(`docs/IMPLEMENTATION-509.md` records the resolved conflict and measurements).

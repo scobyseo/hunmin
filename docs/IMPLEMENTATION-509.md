@@ -3,7 +3,10 @@
 Status: implementation on branch `task/509-backspace-restore`, built on the
 approved design and maintainer ruling "권고대로 진행." recorded in
 `docs/DESIGN-BACKSPACE-SNAPSHOT.md` §8 and `docs/SPEC-FRONTEND.md`
-§FE18/FE24/FE25. No merge, push, issue closure or requirement change was made.
+§FE18/FE24/FE25. The 2026-12-26 per-syllable delivery-checkpoint ruling
+(§8 addendum) is implemented in `engine-off-identity` and recorded in
+`docs/SPEC-MODES.md#§ReqMode14` and `docs/TESTING.md`. No merge, push, issue
+closure or requirement change was made.
 The snapshot entry cap (512) and byte cap (96 KiB) stay provisional until the
 measurement gate below is completed on the Android AVD and SM-S938N phone.
 
@@ -93,6 +96,11 @@ measurement gate below is completed on the Android AVD and SM-S938N phone.
 - Android tier E1: restored BackSpace candidate state, delete-unit observed
   empty, input-key delete bound, JNI engine snapshot tests.
 - `ReqMode8`/`ReqMode10`: restored-state judgement tests and existing guards.
+- `engine-off-identity` (`tools/sim.c --off-check`): added the feature-absent
+  per-syllable driver; after a BackSpace over a syllable delivery checkpoint the
+  OFF per-syllable layer is compared against that feature-absent per-syllable
+  layer, while engine byte-for-byte identity is retained through keys before the
+  delivery-checkpoint BackSpace and in non-checkpoint cases.
 
 ## Measurements (provisional cap gate)
 
@@ -156,6 +164,16 @@ measure device memory.
   `tools/doctor.py libhunmin/data` — 0 errors; `tools/golden-checksums.py
   --check` — 11/11 ref-*.jsonl match; `tools/check-frontend-invariants.py` —
   all invariants hold.
+- 2026-12-26 resume after the per-syllable ruling: incremental
+  `cmake --build build-mingw` pass; direct
+  `./build-mingw/hunmin-sim.exe --data libhunmin/data --off-check
+  tests/golden/*.jsonl tests/conformance/x11/*.trace.in` — 83/83 files, 12075
+  keys, 38554 comparisons, exit 0; focused
+  `ctest --test-dir build-mingw -R
+  'engine-off-identity|engine-golden-case-dubeolsik|engine-buffered-preedit|engine-candidate-model|engine-golden-judgement|engine-wordset'
+  --output-on-failure` — 6/6 pass; `req-map-check.py --build-dir build-mingw` —
+  all 117 rows resolve; `docs-lint.py --build-dir build-mingw` — 0 errors (8
+  pre-existing warnings); `wiki-lint.py` — 0 errors (83 advisory).
 - Budget measurement (manual equivalent because `tools/ci-time-budget.sh`
   includes the environment-bound E2 registration): inner loop
   `ctest -j16 -LE slow -E 'engine-android-e2e|engine-android-espresso'` —
@@ -163,15 +181,28 @@ measure device memory.
   host-blocked Android mutation/E1 registrations — docs-lint 8.36 s etc.
   `tools/ci-time-budget.sh build-mingw` itself was not completed because the
   E2 registration blocks the inner-loop ctest on this host.
-- **Known conflict pending maintainer ruling:** slow-tier
-  `engine-off-identity` fails on `tests/golden/case-dubeolsik.jsonl` lines
-  106-110 at the per-syllable policy BackSpace: the approved FE18 2026-12-26
-  syllable delivery checkpoint fixes the delivered prefix, so the layer
-  differs from the engine jamo-deletion path (`../가` vs `../가ㄱ`), while
-  `docs/SPEC-MODES.md` ReqMode14 still says the per-syllable policy stays the
-  exact engine oracle. The coordinator asked that ReqMode14 and the
-  off-identity verification not be changed until the maintainer rules; the
-  test is left unmodified and not skipped.
+- **Prior conflict (recorded before the 2026-12-26 ruling; resolved below):**
+  slow-tier `engine-off-identity` failed on `tests/golden/case-dubeolsik.jsonl`
+  lines 106-110 at the per-syllable policy BackSpace: the approved FE18
+  2026-12-26 syllable delivery checkpoint fixes the delivered prefix, so the
+  layer differs from the engine jamo-deletion path (`../가` vs `../가ㄱ`), while
+  `docs/SPEC-MODES.md` ReqMode14 still said the per-syllable policy stays the
+  exact engine oracle. At that point ReqMode14 and the off-identity verification
+  were left unmodified.
+- **Resolved 2026-12-26 by maintainer ruling:** the maintainer ruled that the
+  delivered-prefix exception applies to per-syllable delivery checkpoints too
+  (verbatim: "2 -> A 이미 비슷한 이야기를 전에 했는데, 단어 버퍼를 쓰겠다는 건 다른
+  불편을 감수하고 작은 변환 같은 기능을 쓰겠다는 거거든. 그러니까 이런 것들은
+  예외로 처리를 해야지."). `docs/SPEC-MODES.md#§ReqMode14` and
+  `docs/TESTING.md` now record the ruling; `tools/sim.c` compares the
+  per-syllable OFF layer against its feature-absent layer after a
+  delivery-checkpoint BackSpace while retaining engine byte-for-byte identity
+  through pre-checkpoint keys and non-checkpoint cases. Focused results:
+  `ctest --test-dir build-mingw -R '^engine-off-identity$' --output-on-failure`
+  passed (1/1; `case-dubeolsik` reported OK, 107 keys) and
+  `ctest --test-dir build-mingw -R
+  'engine-golden-case-dubeolsik|engine-buffered-preedit|engine-candidate-model|engine-golden-judgement|engine-wordset'`
+  passed (see final command record below).
 
 ## Environment / toolchain notes
 
