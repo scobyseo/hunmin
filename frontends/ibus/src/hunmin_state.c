@@ -49,9 +49,35 @@ struct hunmin_state {
     int mixed_stop;
     int mixed_alive;
     struct hunmin_mixed_job *mixed_head, *mixed_tail;
+    uint64_t mixed_cancel[32];
+    int mixed_ncancel;
     uint64_t mixed_ready_job;
     hunmin_mixed_request *mixed_ready_req;
 };
+
+static int mixed_cancel_has_locked(hunmin_state *s, uint64_t job) {
+    for (int i = 0; i < s->mixed_ncancel; i++)
+        if (s->mixed_cancel[i] == job) return 1;
+    return 0;
+}
+static void mixed_cancel_erase_locked(hunmin_state *s, uint64_t job) {
+    for (int i = 0; i < s->mixed_ncancel; i++) {
+        if (s->mixed_cancel[i] == job) {
+            s->mixed_cancel[i] = s->mixed_cancel[--s->mixed_ncancel];
+            return;
+        }
+    }
+}
+static void mixed_cancel_add_locked(hunmin_state *s, uint64_t job) {
+    if (mixed_cancel_has_locked(s, job)) return;
+    if (s->mixed_ncancel >= (int)(sizeof s->mixed_cancel / sizeof s->mixed_cancel[0])) {
+        memmove(&s->mixed_cancel[0], &s->mixed_cancel[1],
+                (sizeof s->mixed_cancel / sizeof s->mixed_cancel[0] - 1) *
+                    sizeof s->mixed_cancel[0]);
+        s->mixed_ncancel--;
+    }
+    s->mixed_cancel[s->mixed_ncancel++] = job;
+}
 
 static char *dup_or_empty(const char *s) {
     if (!s) s = "";
@@ -189,8 +215,12 @@ static int host_apply_language(void *u, int language) {
 }
 
 static void state_mixed_cancel(void *u, uint64_t job) {
-    (void)u;
-    (void)job;
+    hunmin_state *s = (hunmin_state *)u;
+    if (!s) return;
+    pthread_mutex_lock(&s->mixed_mu);
+    mixed_cancel_add_locked(s, job);
+    pthread_mutex_unlock(&s->mixed_mu);
+    pthread_cond_signal(&s->mixed_cv);
 }
 static void state_mixed_ui_refresh(void *u, uint64_t list_generation) {
     (void)list_generation;
@@ -203,10 +233,31 @@ static void state_mixed_ui_refresh(void *u, uint64_t list_generation) {
 }
 static int state_mixed_post_owner(void *u, uint64_t job,
                                   hunmin_mixed_request *req) {
-    (void)u;
-    (void)job;
-    (void)req;
-    return 0;
+    hunmin_state *s = (hunmin_state *)u;
+    if (!s || !req) return 0;
+    void (*notify)(void *) = NULL;
+    void *user = NULL;
+    hunmin_mixed_request *old = NULL;
+    pthread_mutex_lock(&s->mixed_mu);
+    if (!s->mixed_alive || s->mixed_stop) {
+        pthread_mutex_unlock(&s->mixed_mu);
+        return 0;
+    }
+    if (mixed_cancel_has_locked(s, job)) {
+        mixed_cancel_erase_locked(s, job);
+        pthread_mutex_unlock(&s->mixed_mu);
+        return 0;
+    }
+    old = s->mixed_ready_req;
+    s->mixed_ready_job = job;
+    s->mixed_ready_req = req;
+    notify = s->sink.schedule_mixed;
+    user = s->sink.user;
+    pthread_mutex_unlock(&s->mixed_mu);
+    if (old)
+        hunmin_buffered_preedit_candidate_mixed_request_release(old);
+    if (notify) notify(user);
+    return 1;
 }
 static void *state_mixed_worker(void *arg) {
     hunmin_state *s = (hunmin_state *)arg;
@@ -222,40 +273,46 @@ static void *state_mixed_worker(void *arg) {
         node = s->mixed_head;
         s->mixed_head = node->next;
         if (!s->mixed_head) s->mixed_tail = NULL;
-        pthread_mutex_unlock(&s->mixed_mu);
         const uint64_t job = node->job;
         hunmin_mixed_request *req = node->req;
+        int skip = mixed_cancel_has_locked(s, job);
+        if (skip) mixed_cancel_erase_locked(s, job);
+        pthread_mutex_unlock(&s->mixed_mu);
         free(node);
+        if (skip) {
+            hunmin_buffered_preedit_candidate_mixed_request_release(req);
+            continue;
+        }
         int rc = 1;
+        int stopped_or_cancelled = 0;
         while (rc == 1) {
             pthread_mutex_lock(&s->mixed_mu);
-            const int stopping = s->mixed_stop;
+            const int stopping = s->mixed_stop || !s->mixed_alive;
+            const int cancelled = mixed_cancel_has_locked(s, job);
+            if (cancelled) mixed_cancel_erase_locked(s, job);
             pthread_mutex_unlock(&s->mixed_mu);
-            if (stopping) break;
+            if (stopping || cancelled) {
+                stopped_or_cancelled = 1;
+                break;
+            }
             rc = hunmin_buffered_preedit_candidate_mixed_request_compute(req, 4);
         }
-        if (rc == 2) {
-            void (*notify)(void *) = NULL;
-            void *user = NULL;
-            int keep = 0;
+        if (rc == 2 && !stopped_or_cancelled) {
+            hunmin_candidate_frontend *cf = NULL;
             pthread_mutex_lock(&s->mixed_mu);
-            if (!s->mixed_stop && s->mixed_alive) {
-                if (s->mixed_ready_req)
-                    hunmin_buffered_preedit_candidate_mixed_request_release(
-                        s->mixed_ready_req);
-                s->mixed_ready_job = job;
-                s->mixed_ready_req = req;
-                notify = s->sink.schedule_mixed;
-                user = s->sink.user;
-                keep = 1;
-            }
+            if (s->mixed_alive && !s->mixed_stop &&
+                !mixed_cancel_has_locked(s, job))
+                cf = s->cand;
             pthread_mutex_unlock(&s->mixed_mu);
-            if (keep) {
-                if (notify) notify(user);
-            } else {
+            int posted = cf
+                ? hunmin_candidate_frontend_mixed_post_owner(cf, job, req)
+                : 0;
+            if (!posted)
                 hunmin_buffered_preedit_candidate_mixed_request_release(req);
-            }
         } else {
+            pthread_mutex_lock(&s->mixed_mu);
+            mixed_cancel_erase_locked(s, job);
+            pthread_mutex_unlock(&s->mixed_mu);
             hunmin_buffered_preedit_candidate_mixed_request_release(req);
         }
     }
@@ -310,6 +367,7 @@ static void state_mixed_stop(hunmin_state *s) {
     pthread_mutex_lock(&s->mixed_mu);
     q = s->mixed_head;
     s->mixed_head = s->mixed_tail = NULL;
+    s->mixed_ncancel = 0;
     ready = s->mixed_ready_req;
     s->mixed_ready_req = NULL;
     s->mixed_ready_job = 0;

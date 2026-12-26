@@ -43,6 +43,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <unordered_set>
 #include <type_traits>
 #include <chrono>
 #include <fstream>
@@ -351,12 +352,11 @@ struct HunminMixedShared {
     std::mutex mu;
     std::condition_variable cv;
     std::deque<std::pair<uint64_t, hunmin_mixed_request *>> queue;
+    std::unordered_set<uint64_t> cancelled;
     std::thread thread;
     bool threadStarted = false;
     bool stop = false;
     bool alive = true;
-    uint64_t readyJob = 0;
-    hunmin_mixed_request *readyReq = nullptr;
     hunmin_candidate_frontend *cf = nullptr;
     std::function<void(std::function<void()>)> post;
 };
@@ -364,64 +364,56 @@ struct HunminMixedShared {
 static void hunminMixedWorkerLoop(std::shared_ptr<HunminMixedShared> sh) {
     for (;;) {
         std::pair<uint64_t, hunmin_mixed_request *> job{};
+        bool skip = false;
         {
             std::unique_lock<std::mutex> lk(sh->mu);
             sh->cv.wait(lk, [&]() { return sh->stop || !sh->queue.empty(); });
             if (sh->stop) break;
             job = sh->queue.front();
             sh->queue.pop_front();
+            if (sh->cancelled.erase(job.first) > 0) skip = true;
+        }
+        if (skip) {
+            hunmin_buffered_preedit_candidate_mixed_request_release(job.second);
+            continue;
         }
         int rc = 1;
+        bool stopped_or_cancelled = false;
         while (rc == 1) {
-            bool stopping = false;
+            bool stop = false, cancelled = false;
             {
                 std::lock_guard<std::mutex> lk(sh->mu);
-                stopping = sh->stop;
+                stop = sh->stop;
+                cancelled = sh->cancelled.count(job.first) > 0;
             }
-            if (stopping) break;
+            if (stop || cancelled) {
+                stopped_or_cancelled = true;
+                break;
+            }
             rc = hunmin_buffered_preedit_candidate_mixed_request_compute(job.second, 4);
         }
-        if (rc == 2) {
-            bool notify = false;
-            std::function<void(std::function<void()>)> post;
+        if (rc == 2 && !stopped_or_cancelled) {
+            /* Production worker -> shared POST_OWNER hook bridge: the host's
+             * post_owner hook enqueues the owner callback; it owns the
+             * scheduler ref once the bridge returns 1. */
+            hunmin_candidate_frontend *cf = nullptr;
             {
                 std::lock_guard<std::mutex> lk(sh->mu);
-                if (sh->stop || !sh->alive) {
-                    hunmin_buffered_preedit_candidate_mixed_request_release(job.second);
-                    continue;
-                }
-                if (sh->readyReq)
-                    hunmin_buffered_preedit_candidate_mixed_request_release(sh->readyReq);
-                sh->readyJob = job.first;
-                sh->readyReq = job.second;
-                notify = true;
-                post = sh->post;
+                if (sh->alive && !sh->stop &&
+                    sh->cancelled.erase(job.first) == 0)
+                    cf = sh->cf;
             }
-            if (notify && post) {
-                auto shCopy = sh;
-                post([shCopy]() {
-                    uint64_t j = 0;
-                    hunmin_mixed_request *r = nullptr;
-                    hunmin_candidate_frontend *cf = nullptr;
-                    {
-                        std::lock_guard<std::mutex> lk(shCopy->mu);
-                        if (!shCopy->alive || !shCopy->readyReq) return;
-                        j = shCopy->readyJob;
-                        r = shCopy->readyReq;
-                        shCopy->readyJob = 0;
-                        shCopy->readyReq = nullptr;
-                        cf = shCopy->cf;
-                    }
-                    if (r) {
-                        if (cf)
-                            hunmin_candidate_frontend_mixed_complete(cf, j, r);
-                        hunmin_buffered_preedit_candidate_mixed_request_release(r);
-                    }
-                });
-            } else {
+            int posted = cf
+                ? hunmin_candidate_frontend_mixed_post_owner(
+                      cf, job.first, job.second)
+                : 0;
+            if (!posted)
                 hunmin_buffered_preedit_candidate_mixed_request_release(job.second);
-            }
         } else {
+            {
+                std::lock_guard<std::mutex> lk(sh->mu);
+                sh->cancelled.erase(job.first);
+            }
             hunmin_buffered_preedit_candidate_mixed_request_release(job.second);
         }
     }
@@ -454,11 +446,16 @@ public:
         if (mixed_) {
             std::lock_guard<std::mutex> lk(mixed_->mu);
             mixed_->alive = false;
-            mixed_->cf = nullptr;
         }
-        hunmin_candidate_frontend_set_mixed_hooks(cand_, nullptr);
-        hunmin_candidate_frontend_free(cand_); cand_ = nullptr;
+        /* Invalidate/cancel the shared pending request while cf is still alive
+         * for an in-flight worker bridge call, then join before freeing cf. */
+        if (cand_) hunmin_candidate_frontend_bind_layer(cand_, nullptr);
         stopMixed();
+        if (cand_) {
+            hunmin_candidate_frontend_set_mixed_hooks(cand_, nullptr);
+            hunmin_candidate_frontend_free(cand_);
+            cand_ = nullptr;
+        }
         if (preedit_) hunmin_buffered_preedit_free(preedit_);
         hunmin_conversion_free(conversion_);
     }
@@ -493,14 +490,47 @@ public:
         return 1;
     }
     static void mixedCancel(void *user, uint64_t job) {
-        (void)user;
-        (void)job;
+        auto *st = static_cast<HunminState *>(user);
+        if (!st || !st->mixed_) return;
+        auto sh = st->mixed_;
+        {
+            std::lock_guard<std::mutex> lk(sh->mu);
+            sh->cancelled.insert(job);
+        }
+        sh->cv.notify_all();
     }
-    static int mixedPostOwner(void *user, uint64_t job, hunmin_mixed_request *req) {
-        (void)user;
-        (void)job;
-        (void)req;
-        return 0; /* submit returns 1; post_owner is not the inline path */
+    static int mixedPostOwner(void *user, uint64_t job,
+                              hunmin_mixed_request *req) {
+        auto *st = static_cast<HunminState *>(user);
+        if (!st || !st->mixed_ || !req) return 0;
+        auto sh = st->mixed_;
+        std::function<void(std::function<void()>)> post;
+        hunmin_candidate_frontend *cf = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(sh->mu);
+            if (!sh->alive || !sh->post) return 0;
+            if (sh->cancelled.erase(job) > 0) return 0;
+            post = sh->post;
+            cf = sh->cf;
+        }
+        if (!post || !cf) return 0;
+        auto shCopy = sh;
+        try {
+            post([shCopy, cf, job, req]() {
+                bool live = false;
+                {
+                    std::lock_guard<std::mutex> lk(shCopy->mu);
+                    live = shCopy->alive &&
+                           shCopy->cancelled.erase(job) == 0;
+                }
+                if (live)
+                    hunmin_candidate_frontend_mixed_complete(cf, job, req);
+                hunmin_buffered_preedit_candidate_mixed_request_release(req);
+            });
+        } catch (...) {
+            return 0;
+        }
+        return 1;
     }
     static void mixedUiRefresh(void *user, uint64_t epoch) {
         (void)epoch;
@@ -515,7 +545,6 @@ public:
         {
             std::lock_guard<std::mutex> lk(sh->mu);
             sh->alive = false;
-            sh->cf = nullptr;
             sh->stop = true;
         }
         sh->cv.notify_all();
@@ -529,18 +558,13 @@ public:
         }
         if (th.joinable()) th.join();
         std::deque<std::pair<uint64_t, hunmin_mixed_request *>> queued;
-        hunmin_mixed_request *ready = nullptr;
         {
             std::lock_guard<std::mutex> lk(sh->mu);
             queued.swap(sh->queue);
-            ready = sh->readyReq;
-            sh->readyReq = nullptr;
-            sh->readyJob = 0;
+            sh->cancelled.clear();
         }
         for (auto &j : queued)
             hunmin_buffered_preedit_candidate_mixed_request_release(j.second);
-        if (ready)
-            hunmin_buffered_preedit_candidate_mixed_request_release(ready);
     }
 
     bool candidateViewActive() const { return hunmin_candidate_view_count(hunmin_candidate_frontend_view(cand_)) > 0; }

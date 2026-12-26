@@ -32,6 +32,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 #include <windows.h>
@@ -201,9 +202,11 @@ public:
         hunmin_mixed_request *req = nullptr;
     };
     std::deque<MixedJob> mixedQueue_;
+    std::unordered_set<uint64_t> mixedCancelled_;
     std::atomic<bool> mixedStop_{false};
     bool mixedThreadStarted_ = false;
     uint64_t mixedJobSeq_ = 0;
+    uint64_t mixedActiveJob_ = 0;
     hunmin_mixed_request *mixedReq_ = nullptr;
     uint64_t mixedReadyJob_ = 0;
     hunmin_mixed_request *mixedReadyReq_ = nullptr;
@@ -1008,8 +1011,22 @@ private:
         (void)backend_->ApplyCandidateJudgement(ctx, language);
     }
 
+    /* Host cancel hook: mark the outstanding job cancelled so the worker
+     * skips queued compute/owner post and clears the owner reference. */
+    void CancelMixedJob(uint64_t job) {
+        if (!job) return;
+        {
+            std::lock_guard<std::mutex> lk(mixedMu_);
+            mixedCancelled_.insert(job);
+        }
+        mixedCv_.notify_all();
+    }
+
     void InvalidateMixed() {
+        const uint64_t oldJob = mixedActiveJob_;
+        mixedActiveJob_ = 0;
         ++mixedJobSeq_;
+        if (oldJob) CancelMixedJob(oldJob);
         if (mixedReq_) {
             hunmin_buffered_preedit_candidate_mixed_request_cancel(mixedReq_);
             hunmin_buffered_preedit_candidate_mixed_request_release(mixedReq_);
@@ -1019,6 +1036,7 @@ private:
             if (hunmin_buffered_preedit *layer = backend_->Layer())
                 hunmin_buffered_preedit_candidate_mixed_discard(layer);
         }
+        DrainMixedReady();
     }
 
     void EnsureMixedWindow() {
@@ -1059,6 +1077,7 @@ private:
         EnsureMixedWindow();
         ++mixedJobSeq_;
         const uint64_t job = mixedJobSeq_;
+        mixedActiveJob_ = job;
         mixedReq_ = req;
         hunmin_buffered_preedit_candidate_mixed_request_retain(req);
         {
@@ -1073,9 +1092,31 @@ private:
         mixedCv_.notify_one();
     }
 
+    /* TSF's host post_owner equivalent: workers hand the scheduler ref to
+     * this method, which stages the owner completion and posts the hidden
+     * window message; owner-thread PollMixed drains complete + release. */
+    bool PostMixedOwner(uint64_t job, hunmin_mixed_request *req) {
+        HWND hwnd = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(mixedMu_);
+            if (mixedStop_.load()) return false;
+            if (mixedCancelled_.erase(job) > 0) return false;
+            if (mixedReadyReq_ && mixedReadyReq_ != req)
+                hunmin_buffered_preedit_candidate_mixed_request_release(
+                    mixedReadyReq_);
+            mixedReadyJob_ = job;
+            mixedReadyReq_ = req;
+            hwnd = mixedHwnd_;
+        }
+        if (hwnd)
+            PostMessageW(hwnd, kHunminMixedNotifyMsg, 0, 0);
+        return true;
+    }
+
     void MixedWorkerLoop() {
         for (;;) {
             MixedJob job;
+            bool skip = false;
             {
                 std::unique_lock<std::mutex> lk(mixedMu_);
                 mixedCv_.wait(lk, [this]() {
@@ -1085,32 +1126,46 @@ private:
                     break;
                 job = mixedQueue_.front();
                 mixedQueue_.pop_front();
+                if (mixedCancelled_.erase(job.job) > 0)
+                    skip = true;
+            }
+            if (skip) {
+                hunmin_buffered_preedit_candidate_mixed_request_release(job.req);
+                continue;
             }
             int rc = 1;
-            while (rc == 1 && !mixedStop_.load()) {
+            bool stopped_or_cancelled = false;
+            while (rc == 1) {
+                bool stop = mixedStop_.load();
+                bool cancelled = false;
+                {
+                    std::lock_guard<std::mutex> lk(mixedMu_);
+                    stop = stop || mixedStop_.load();
+                    cancelled = mixedCancelled_.count(job.job) > 0;
+                }
+                if (stop || cancelled) {
+                    stopped_or_cancelled = true;
+                    break;
+                }
                 rc = hunmin_buffered_preedit_candidate_mixed_request_compute(
                     job.req, 4);
             }
-            if (rc == 2 && !mixedStop_.load()) {
-                HWND hwnd = nullptr;
+            if (rc == 2 && !stopped_or_cancelled &&
+                PostMixedOwner(job.job, job.req)) {
+                /* scheduler ref transferred to the owner ready slot */
+            } else {
                 {
                     std::lock_guard<std::mutex> lk(mixedMu_);
-                    if (mixedReadyReq_)
-                        hunmin_buffered_preedit_candidate_mixed_request_release(
-                            mixedReadyReq_);
-                    mixedReadyJob_ = job.job;
-                    mixedReadyReq_ = job.req;
-                    hwnd = mixedHwnd_;
+                    mixedCancelled_.erase(job.job);
                 }
-                if (hwnd)
-                    PostMessageW(hwnd, kHunminMixedNotifyMsg, 0, 0);
-            } else {
                 hunmin_buffered_preedit_candidate_mixed_request_release(job.req);
             }
         }
     }
 
     void StopMixed() {
+        if (mixedActiveJob_) CancelMixedJob(mixedActiveJob_);
+        mixedActiveJob_ = 0;
         ++mixedJobSeq_;
         if (mixedReq_) {
             hunmin_buffered_preedit_candidate_mixed_request_cancel(mixedReq_);
@@ -1139,6 +1194,7 @@ private:
             ready = mixedReadyReq_;
             mixedReadyReq_ = nullptr;
             mixedReadyJob_ = 0;
+            mixedCancelled_.clear();
         }
         for (MixedJob &j : queued)
             hunmin_buffered_preedit_candidate_mixed_request_release(j.req);
@@ -1154,6 +1210,7 @@ private:
         if (mixedReq_ != req)
             return;
         mixedReq_ = nullptr;
+        mixedActiveJob_ = 0;
         ++mixedJobSeq_;
         hunmin_buffered_preedit_candidate_mixed_request_cancel(req);
         hunmin_buffered_preedit_candidate_mixed_request_release(req);
@@ -1178,10 +1235,18 @@ private:
         if (job != mixedJobSeq_ || req != mixedReq_) {
             /* Stale completion (newer key/boundary/teardown): drop the worker
              * reference without touching the live owner request. */
+            {
+                std::lock_guard<std::mutex> lk(mixedMu_);
+                mixedCancelled_.erase(job);
+            }
             hunmin_buffered_preedit_candidate_mixed_request_release(req);
             return;
         }
         ApplyMixedReady(req);
+        {
+            std::lock_guard<std::mutex> lk(mixedMu_);
+            mixedCancelled_.erase(job);
+        }
         hunmin_buffered_preedit_candidate_mixed_request_release(req);
     }
 
@@ -1369,6 +1434,7 @@ private:
             backend_->SyncSuggestionEngine();
 #endif
         mixedReq_ = nullptr;
+        mixedActiveJob_ = 0;
         ++mixedJobSeq_;
         hunmin_buffered_preedit_candidate_mixed_request_release(req);
         UpdateSuggestionWindow();
