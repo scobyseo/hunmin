@@ -188,7 +188,15 @@ that clears layer state:
   `InterimWrite`. `InterimWrite` calls `TakeFinishedWord` (invalidating candidates via `take_word`),
   rewrites the in-flight span, then calls `TsfCore::OnDeliverySettled(nullptr)` (shell uses
   `lastCtx_`/caret) to refresh and update the popup. Refreshing before that drain uses a stale
-  `client_prefix`. The timer path checks focus/context before refreshing; focus loss closes/hides.
+  `client_prefix`. The timer/`FlushPending` path checks focus/context (`TsfCore::DeliveryHasFocus`)
+  before writing or refreshing; a lost focus runs the shell cleanup (`OnDeliveryFocusLost` →
+  `DiscardInFlightWord`) instead of writing or publishing. Focus loss clears every pending interim
+  operation through `Delivery::DiscardPendingState`: posted
+  `kPendingWrite`/`kPendingDrain`/`kPendingCandidateDrain` timers, `pendingReplacement_`,
+  `pendingDeadCopy_`, candidate drain fields, span `preStart_`/`preLen_` and the cached
+  `interimHwnd_`. A queued candidate drain still reports `OnCandidateDrainResult(false, seq)` once
+  (UNKNOWN preserving `sd`), and `ResolveControl` refuses a cached destroyed control rather than
+  re-resolving `GetFocus()` to an unrelated window.
 - **`word_cap` half-flush:** `process_key` returns the flushed half as `out.commit`; the layer
   records it in `client_prefix` and clears the context ring. TSF delivers it, refreshes after
   delivery settles; `choose` replaces only the remaining held span; if nothing is held refresh
@@ -303,10 +311,18 @@ FE23 exact call sites:
   word (explicit unknown if unobserved), detach/end the old composition first with ring insertion
   suppressed, then clear the context ring for the document change — never before the old-word
   detach/commit. Tests cover same-document and different-document calls through the mock, including
-  that an old-word context score has no effect on the next suggestion in the new document.
+  that an old-word context score has no effect on the next suggestion in the new document. On a null
+  `pdmFocus` (window switch to another app/thread), run `DiscardInFlightWord()`: discard the
+  in-flight word without writing it, end any live composition empty, clear notes and reset the
+  layer, close/settle pending suggestion/candidate/mixed state UNKNOWN preserving `sd`, and cancel
+  every pending interim operation (§3.1); repeated null/key-sink focus loss is idempotent. `lastCtx_`
+  is kept so returning to the same context starts a fresh composition while a later different
+  document still runs `ApplyContextChange`'s FE23 settlement/ring clear; tests cover null focus then
+  a different document's old-context ring/notes not carrying over.
 - `CTextService::OnSetFocus(BOOL fFocus)` (`tsf.cpp`): false → `DiscardInFlightWord()` first closes
-  the suggestion and explicitly settles pending rounds `UNKNOWN` preserving any `sd`, then ends the
-  composition empty, clears notes and resets the layer; no stale choice survives.
+  the suggestion and explicitly settles pending rounds `UNKNOWN` preserving any `sd`, cancels every
+  pending interim operation (§3.1), then ends the composition empty, clears notes and resets the
+  layer; no stale choice survives and a repeated focus loss is a no-op.
 - `HintBypass` (`keydispatch.cpp`): call `hunmin_suggestion_frontend_set_secure(1)` first (the hook
   settles pending `UNKNOWN` preserving `sd` and suppresses); then hide/close the suggestion
   presentation **without re-settling or overwriting** the record, then `PurgeHintComposition`.
