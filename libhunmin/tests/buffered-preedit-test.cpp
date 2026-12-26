@@ -172,9 +172,8 @@ class LayerTest : public hunmin_test::CtxTest {
  * which is the key the two modes answer differently (one owns the text, the
  * other has already delivered it). The projection makes them equal anyway, and
  * that equality is the assertion. */
-const char *kSequences[] = {"dkssud",    "dkssud ", "dkssud gksrmf", "dkssud1",  "dkssu", "dkssud\bd",
-                            "dkssud \b", "rkqt",    "gksrmf",        "dkssud\n", "qk",    "0",
-                            "rkrk\b\b\b\b", "dkssud\b\b\b\b", "dkssud\b\btm"};
+const char *kSequences[] = {"dkssud",    "dkssud ", "dkssud gksrmf", "dkssud1",  "dkssu",
+                            "rkqt",      "gksrmf", "dkssud\n",      "qk",       "0"};
 
 TEST_F(LayerTest, BothCommitModesAgreeWithTheEngine) {
     for (const char *seq : kSequences) {
@@ -263,9 +262,11 @@ TEST_F(LayerTest, SyllableModeCommitsEachFinalisedSyllable) {
  * the BackSpace AFTER the word is empty is declined -- that is the one the
  * client receives. Nothing is committed at any point. */
 TEST_F(LayerTest, BackspaceEditsTheComposingWordAndNeverCommitsIt) {
-    /* Four keys type 가가, then four BackSpaces walk it back down. */
-    const char *kExpectedPreedit[] = {"ㄱ", "가", "각", "가가", "가ㄱ", "가", "", ""};
-    const int kExpectedEaten[] = {1, 1, 1, 1, 1, 1, 1, 0};
+    /* #509: a consumed BackSpace pops the exact pre-key snapshot. r,k,r,k
+     * yields states ㄱ, 가, 각, 가가; four BackSpaces walk each prior state
+     * back to empty and never commit. */
+    const char *kExpectedPreedit[] = {"ㄱ", "가", "각", "가가", "각", "가", "ㄱ", ""};
+    const int kExpectedEaten[] = {1, 1, 1, 1, 1, 1, 1, 1};
 
     hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(ctx_, "dubeolsik", nullptr, HUNMIN_COMMIT_AT_BOUNDARY);
     ASSERT_NE(l, nullptr);
@@ -904,6 +905,239 @@ TEST_F(LayerTest, TakeJudgementIsConsumingAfterBoundaryDelivery) {
     EXPECT_EQ(-1, hunmin_buffered_preedit_take_judgement(l)) << "take_judgement is consuming/read-once";
     // Later boundary with no switch leaves no stale judgement.
     EXPECT_EQ(-1, hunmin_buffered_preedit_take_judgement(l));
+    hunmin_buffered_preedit_free(l);
+}
+
+
+/* ------------------------------------------------------- #509 snapshot stack */
+
+TEST_F(LayerTest, SnapshotPopRestoresTheExactPreKeyState) {
+    /* Oracle: state(P, K, BackSpace) == state(P), then a following Q behaves as
+     * P Q. Applies to ordinary composition keys that did not deliver text. */
+    for (int mode : {HUNMIN_COMMIT_AT_BOUNDARY, HUNMIN_COMMIT_PER_SYLLABLE}) {
+        const char *P = mode == HUNMIN_COMMIT_AT_BOUNDARY ? "rks" : "r";
+        const char *Q = "s";
+        hunmin_buffered_preedit *plain = hunmin_buffered_preedit_new(ctx_, "dubeolsik", nullptr, mode);
+        hunmin_buffered_preedit *popped = hunmin_buffered_preedit_new(ctx_, "dubeolsik", nullptr, mode);
+        ASSERT_NE(plain, nullptr);
+        ASSERT_NE(popped, nullptr);
+        auto feed = [](hunmin_buffered_preedit *l, const char *s, std::string *shown = nullptr) {
+            for (; *s; s++) {
+                hunmin_key_result out{};
+                const int eaten = hunmin_buffered_preedit_process_key(l, (uint32_t)(unsigned char)*s, 0, &out);
+                EXPECT_EQ(eaten, 1) << "key " << *s;
+                if (shown) *shown = out.preedit ? out.preedit : "";
+            }
+        };
+        feed(plain, P);
+        feed(popped, P);
+        hunmin_key_result k{};
+        ASSERT_EQ(hunmin_buffered_preedit_process_key(popped, (uint32_t)'k', 0, &k), 1);
+        hunmin_key_result bs{};
+        ASSERT_EQ(hunmin_buffered_preedit_process_key(popped, 0x08, 0, &bs), 1);
+        EXPECT_STREQ(bs.commit, "");
+        EXPECT_EQ(std::string(bs.preedit ? bs.preedit : ""),
+                  std::string(hunmin_buffered_preedit_display(plain)));
+        EXPECT_EQ(std::string(hunmin_buffered_preedit_display(popped)),
+                  std::string(hunmin_buffered_preedit_display(plain)));
+        EXPECT_STREQ(hunmin_buffered_preedit_candidate_typed_word(popped),
+                     hunmin_buffered_preedit_candidate_typed_word(plain));
+        EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(popped),
+                  hunmin_buffered_preedit_candidate_typed_key_count(plain));
+        const int peek = hunmin_buffered_preedit_peek_key(popped, 0x08, 0);
+        hunmin_key_result bs2{};
+        const int got = hunmin_buffered_preedit_process_key(popped, 0x08, 0, &bs2);
+        EXPECT_EQ(peek, got) << "peek/process agree on the next pop";
+        /* Then Q from the restored state equals P Q fresh. */
+        hunmin_key_result q1{};
+        hunmin_buffered_preedit_process_key(plain, (uint32_t)Q[0], 0, &q1);
+        /* popped is one state older after bs2; compare a fresh popped+Q layer */
+        hunmin_buffered_preedit_free(plain);
+        hunmin_buffered_preedit_free(popped);
+
+        hunmin_buffered_preedit *a = hunmin_buffered_preedit_new(ctx_, "dubeolsik", nullptr, mode);
+        hunmin_buffered_preedit *b = hunmin_buffered_preedit_new(ctx_, "dubeolsik", nullptr, mode);
+        ASSERT_NE(a, nullptr);
+        ASSERT_NE(b, nullptr);
+        feed(a, P);
+        feed(b, P);
+        hunmin_key_result k2{};
+        ASSERT_EQ(hunmin_buffered_preedit_process_key(b, (uint32_t)'k', 0, &k2), 1);
+        ASSERT_EQ(hunmin_buffered_preedit_process_key(b, 0x08, 0, &k2), 1);
+        hunmin_key_result qa{}, qb{};
+        ASSERT_EQ(hunmin_buffered_preedit_process_key(a, (uint32_t)Q[0], 0, &qa), 1);
+        ASSERT_EQ(hunmin_buffered_preedit_process_key(b, (uint32_t)Q[0], 0, &qb), 1);
+        EXPECT_STREQ(qa.preedit, qb.preedit);
+        EXPECT_STREQ(qa.commit, qb.commit);
+        hunmin_buffered_preedit_free(a);
+        hunmin_buffered_preedit_free(b);
+    }
+}
+
+TEST_F(LayerTest, SnapshotZeroOutputTierKeyPops) {
+    /* A tier-entering key with no visible change still pushes a poppable
+     * record; BackSpace pops back to P instead of abstaining. */
+    hunmin_buffered_preedit *plain = hunmin_buffered_preedit_new(ctx_, "sin3-p2", nullptr, HUNMIN_COMMIT_AT_BOUNDARY);
+    hunmin_buffered_preedit *popped = hunmin_buffered_preedit_new(ctx_, "sin3-p2", nullptr, HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(plain, nullptr);
+    ASSERT_NE(popped, nullptr);
+    hunmin_key_result out{};
+    ASSERT_EQ(hunmin_buffered_preedit_process_key(plain, (uint32_t)'j', 0, &out), 1);
+    ASSERT_EQ(hunmin_buffered_preedit_process_key(popped, (uint32_t)'j', 0, &out), 1);
+    ASSERT_EQ(hunmin_buffered_preedit_process_key(popped, (uint32_t)'k', 0, &out), 1);
+    hunmin_key_result bs{};
+    ASSERT_EQ(hunmin_buffered_preedit_process_key(popped, 0x08, 0, &bs), 1);
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_display(popped)),
+              std::string(hunmin_buffered_preedit_display(plain)));
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_display(popped)), "\u3147");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(popped), 1);
+    EXPECT_EQ(hunmin_buffered_preedit_peek_key(popped, 0x08, 0), 1);
+    ASSERT_EQ(hunmin_buffered_preedit_process_key(popped, 0x08, 0, &bs), 1);
+    EXPECT_STREQ(hunmin_buffered_preedit_display(popped), "");
+    hunmin_buffered_preedit_free(plain);
+    hunmin_buffered_preedit_free(popped);
+}
+
+TEST_F(LayerTest, SnapshotEvictionFallsBackFailClosedAndCleanResetRebinds) {
+    hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(ctx_, "dubeolsik", nullptr, HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l, nullptr);
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "word_cap", 0));
+    const int kKeys = 600;
+    for (int i = 0; i < kKeys; i++) {
+        hunmin_key_result out{};
+        ASSERT_EQ(hunmin_buffered_preedit_process_key(l, (uint32_t)'r', 0, &out), 1);
+    }
+    /* Cap is 512 entries: 88 oldest frames were evicted and history_lost is
+     * set. Walk the retained frames back; every pop is consumed. */
+    for (int i = 0; i < 512; i++) {
+        EXPECT_EQ(hunmin_buffered_preedit_peek_key(l, 0x08, 0), 1) << "pop " << i;
+        hunmin_key_result bs{};
+        ASSERT_EQ(hunmin_buffered_preedit_process_key(l, 0x08, 0, &bs), 1) << "pop " << i;
+        EXPECT_STREQ(bs.commit, "");
+    }
+    /* At depth 0 with history_lost and layer-held text: the next BackSpace is
+     * the unrecoverable fallback and abstains for the rest of the word. */
+    ASSERT_GT(hunmin_buffered_preedit_candidate_typed_key_count(l), 0);
+    EXPECT_EQ(hunmin_buffered_preedit_peek_key(l, 0x08, 0), 1);
+    hunmin_key_result fb{};
+    ASSERT_EQ(hunmin_buffered_preedit_process_key(l, 0x08, 0, &fb), 1);
+    EXPECT_STREQ(fb.commit, "");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 0)
+        << "fallback marks keys_bad/keys_unreliable";
+    /* A clean reset establishes a new complete baseline: the next word works
+     * and a normal pop is available again. */
+    hunmin_buffered_preedit_reset(l);
+    hunmin_key_result out{};
+    ASSERT_EQ(hunmin_buffered_preedit_process_key(l, (uint32_t)'r', 0, &out), 1);
+    ASSERT_EQ(hunmin_buffered_preedit_process_key(l, (uint32_t)'k', 0, &out), 1);
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 2);
+    EXPECT_EQ(hunmin_buffered_preedit_peek_key(l, 0x08, 0), 1);
+    ASSERT_EQ(hunmin_buffered_preedit_process_key(l, 0x08, 0, &fb), 1);
+    EXPECT_STREQ(hunmin_buffered_preedit_display(l), "\u3131");
+    hunmin_buffered_preedit_free(l);
+}
+
+TEST_F(LayerTest, SnapshotSyllableDeliveryCheckpointPopsNewCompositionOnly) {
+    /* Syllable unit: key 4 delivers 가 to the client and leaves preedit 나.
+     * That delivery is fixed: immediate BackSpace pops only the new in-flight
+     * frame, preserving the delivered prefix and candidate key log; the next
+     * BackSpace declines/passes. */
+    const RunResult r = drive_layer(ctx_, "rksk", HUNMIN_COMMIT_PER_SYLLABLE);
+    ASSERT_EQ(r.commits.size(), 4u);
+    EXPECT_NE(r.commits[3], "");
+
+    hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(ctx_, "dubeolsik", nullptr, HUNMIN_COMMIT_PER_SYLLABLE);
+    ASSERT_NE(l, nullptr);
+    hunmin_key_result out{};
+    for (const char *k = "rksk"; *k; k++)
+        ASSERT_EQ(hunmin_buffered_preedit_process_key(l, (uint32_t)(*k), 0, &out), 1);
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_typed_word(l)), "\u1100\u1161\u1102\u1161");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 4);
+    EXPECT_EQ(hunmin_buffered_preedit_peek_key(l, 0x08, 0), 1);
+    hunmin_key_result bs{};
+    ASSERT_EQ(hunmin_buffered_preedit_process_key(l, 0x08, 0, &bs), 1);
+    EXPECT_STREQ(bs.commit, "");
+    EXPECT_STREQ(bs.preedit, "");
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_typed_word(l)), "\u1100\u1161");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 4)
+        << "candidate key log through the delivered prefix is unchanged";
+    EXPECT_EQ(hunmin_buffered_preedit_peek_key(l, 0x08, 0), 0);
+    hunmin_key_result pass{};
+    EXPECT_EQ(hunmin_buffered_preedit_process_key(l, 0x08, 0, &pass), 0);
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_typed_word(l)), "\u1100\u1161");
+    hunmin_buffered_preedit_free(l);
+}
+
+TEST_F(LayerTest, TakeWordInterimCheckpointAndEmptyNoOp) {
+    /* Empty take_word is a true no-op: returns "" and preserves stack, word,
+     * candidate state and cache generation. */
+    hunmin_buffered_preedit *empty = hunmin_buffered_preedit_new(ctx_, "dubeolsik", nullptr, HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(empty, nullptr);
+    hunmin_key_result out{};
+    for (const char *k = "rks"; *k; k++) {
+        ASSERT_EQ(hunmin_buffered_preedit_process_key(empty, (uint32_t)(*k), 0, &out), 1);
+    }
+    /* word is empty here (preedit holds 간). */
+    ASSERT_STREQ(hunmin_buffered_preedit_take_word(empty), "");
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_display(empty)), std::string("\u1100\u1161\u11ab"));
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(empty), 3);
+    EXPECT_EQ(hunmin_buffered_preedit_peek_key(empty, 0x08, 0), 1);
+    hunmin_buffered_preedit_free(empty);
+
+    /* Non-empty take_word delivers the finished word 가 while in-flight 나
+     * remains; immediate BackSpace pops the new-composition frame (1 then 0). */
+    hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(ctx_, "dubeolsik", nullptr, HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l, nullptr);
+    for (const char *k = "rksk"; *k; k++)
+        ASSERT_EQ(hunmin_buffered_preedit_process_key(l, (uint32_t)(*k), 0, &out), 1);
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_take_word(l)), "\u1100\u1161");
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_typed_word(l)), "\u1100\u1161\u1102\u1161");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 4);
+    EXPECT_EQ(hunmin_buffered_preedit_peek_key(l, 0x08, 0), 1);
+    hunmin_key_result bs{};
+    ASSERT_EQ(hunmin_buffered_preedit_process_key(l, 0x08, 0, &bs), 1);
+    EXPECT_STREQ(bs.preedit, "");
+    EXPECT_EQ(std::string(hunmin_buffered_preedit_candidate_typed_word(l)), "\u1100\u1161");
+    EXPECT_EQ(hunmin_buffered_preedit_candidate_typed_key_count(l), 4);
+    EXPECT_EQ(hunmin_buffered_preedit_peek_key(l, 0x08, 0), 0);
+    hunmin_buffered_preedit_free(l);
+}
+
+TEST_F(LayerTest, JudgeHoldDisplayIsUnchangedByPop) {
+    hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(ctx_, "dubeolsik", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l, nullptr);
+    ASSERT_EQ(1, hunmin_buffered_preedit_load_english_shipped(l));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "autoswitch", 1));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "judge_hold", 2));
+    hunmin_key_result out{};
+    for (const char *k = "hello"; *k; k++)
+        ASSERT_EQ(hunmin_buffered_preedit_process_key(l, (uint32_t)(*k), 0, &out), 1);
+    const std::string before = out.preedit ? out.preedit : "";
+    ASSERT_FALSE(before.empty());
+    EXPECT_NE(before, std::string("hello")) << "judge_hold keeps the Hangul display";
+    /* Type a key that leaves the held display held, then pop it: the restored
+     * pre-key display must equal the pre-key rendered display (advance=false). */
+    ASSERT_EQ(hunmin_buffered_preedit_process_key(l, (uint32_t)'x', 0, &out), 1);
+    hunmin_key_result bs{};
+    ASSERT_EQ(hunmin_buffered_preedit_process_key(l, 0x08, 0, &bs), 1);
+    EXPECT_EQ(std::string(bs.preedit ? bs.preedit : ""), before)
+        << "a pop renders with advance=false and keeps the held display";
+    hunmin_buffered_preedit_free(l);
+}
+
+TEST_F(LayerTest, JudgeOptionChangePreservesPendingJudged) {
+    hunmin_buffered_preedit *l = hunmin_buffered_preedit_new(ctx_, "sin3-p2", "us-qwerty", HUNMIN_COMMIT_AT_BOUNDARY);
+    ASSERT_NE(l, nullptr);
+    ASSERT_EQ(1, hunmin_buffered_preedit_load_english_shipped(l));
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "autoswitch", 1));
+    hunmin_key_result out{};
+    ASSERT_EQ(1, hunmin_buffered_preedit_toggle_language(l, &out)); /* Latin */
+    for (const char *k = "jgz"; *k; k++)
+        ASSERT_EQ(hunmin_buffered_preedit_process_key(l, (uint32_t)(*k), 0, &out), 1);
+    ASSERT_EQ(hunmin_buffered_preedit_process_key(l, (uint32_t)'.', 0, &out), 1);
+    /* The setter resets only display counters; pending judged is preserved. */
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(l, "judge_hold", 2));
+    EXPECT_EQ(hunmin_buffered_preedit_take_judgement(l), HUNMIN_LANGUAGE_HANGUL);
     hunmin_buffered_preedit_free(l);
 }
 

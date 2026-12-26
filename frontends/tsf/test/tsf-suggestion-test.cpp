@@ -896,19 +896,23 @@ TEST_F(SuggestionTest, HanjaMissDismissesSuggestionAndPassesWithoutSuspend) {
     Teardown();
 }
 
-/* 6. FE18 Backspace after offer hides and settles retyped/dismissed from the
- * captured final word. */
+/* 6. FE18/FE25 #509 (ruled 2026-12-26): Backspace restores the pre-key
+ * candidate state; the old FE25 round settles retyped from the restored
+ * observed word and the restored list is shown WITHOUT writing a new pending
+ * round. The next typed key resumes normal FE25 recording. */
 TEST_F(SuggestionTest, BackspaceSettlesRetypedFromCapturedFinalWord) {
     BeginSug("sin3-p2-basic");
     TypeSug("kfh");
     ASSERT_TRUE(Snap().suggestActive);
 #ifdef HUNMIN_SUGGESTION_RECORD
     ASSERT_FALSE(ReadRing().records.empty());
+    const size_t roundsBefore = ReadRing().header.write_seq;
 #endif
     BOOL eat = FALSE;
     Press(VK_BACK, &eat);
     EXPECT_TRUE(eat) << "Backspace consumed by engine";
-    EXPECT_FALSE(Snap().suggestActive) << "popup hidden after Backspace refresh abstains";
+    EXPECT_TRUE(Snap().suggestActive)
+        << "restored candidate list is rendered as a view (no new FE25 round)";
 #ifdef HUNMIN_SUGGESTION_RECORD
     RingView r = ReadRing();
     ASSERT_TRUE(r.ok);
@@ -920,6 +924,16 @@ TEST_F(SuggestionTest, BackspaceSettlesRetypedFromCapturedFinalWord) {
     char expect[33];
     suggestion_hash_word(key, kGa, expect);
     EXPECT_STREQ(expect, rec.fh);
+    EXPECT_EQ(r.header.write_seq, roundsBefore)
+        << "Backspace-only refresh must not write a new pending round";
+#endif
+    /* The next typed key resumes recording a new round. */
+    Press('f');
+    EXPECT_TRUE(Snap().suggestActive);
+#ifdef HUNMIN_SUGGESTION_RECORD
+    RingView r2 = ReadRing();
+    ASSERT_TRUE(r2.ok);
+    EXPECT_GT(r2.header.write_seq, roundsBefore);
 #endif
     Teardown();
 }

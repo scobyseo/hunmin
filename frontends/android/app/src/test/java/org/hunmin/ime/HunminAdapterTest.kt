@@ -625,31 +625,21 @@ class HunminAdapterTest {
 
     @Test
     fun `backspace deletes the buffered word instead of committing it`() {
-        // FE18 (docs/SPEC-FRONTEND.md §FE18, issue #332). Three backspaces
-        // empty the engine's preedit (11a-c above) while the buffered word 안
-        // stays composing; the FOURTH now deletes 안 from that buffer instead
-        // of flushing it into the client. The old expectation here was the
-        // measured defect: it turned the composing word into committed text,
-        // and 9 of 34 backspaces in one session left jamo behind on the phone.
-        // Only the backspace AFTER the word is empty is declined and passed
-        // through, which is where the client's own delete happens.
+        // FE18 2026-12-26 (#509): each consumed key is a snapshot; a BackSpace
+        // pops the exact pre-key state (state(P,K,BS) == state(P)) without
+        // committing anything. dkssud -> 안녕, then 안녀 -> 안ㄴ -> 안 -> 아
+        // -> ㅇ -> empty, and the next BackSpace is declined/passed through.
         val ic = RecordingInputConnection()
         val engine = HunminAdapter(ctx, "dubeolsik")
         for (k in "dkssud") engine.typeChar(k, ic)
-        repeat(3) {
-            assertTrue("setup: backspace $it edits the preedit",
+        val expected = listOf("안녀", "안ㄴ", "안", "아", "ㅇ", "")
+        for ((i, want) in expected.withIndex()) {
+            assertTrue("backspace ${i + 1} must be consumed",
                 engine.onKey(67 /* KEYCODE_DEL */, 0, ic))
+            assertEquals("snapshot pop ${i + 1}", want, ic.composing())
+            assertEquals("a snapshot pop delivers nothing",
+                emptyList<String>(), ic.commits)
         }
-        assertEquals("setup: the engine's preedit is empty, the word is not",
-            "안", ic.composing())
-        assertEquals("setup: nothing has been delivered yet", emptyList<String>(), ic.commits)
-
-        assertTrue("the fourth backspace must edit the buffered word",
-            engine.onKey(67 /* KEYCODE_DEL */, 0, ic))
-        assertEquals("the word was deleted, not committed", "", ic.composing())
-        assertEquals("an edit of the buffered word delivers nothing",
-            emptyList<String>(), ic.commits)
-
         assertFalse("backspace past the emptied word passes through",
             engine.onKey(67 /* KEYCODE_DEL */, 0, ic))
         assertEquals("a pass-through still delivers no word", emptyList<String>(), ic.commits)

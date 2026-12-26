@@ -217,15 +217,11 @@ TEST_F(CandidateTest, ModeToggleIsABoundaryWithTheWindowOpen) {
     Teardown();
 }
 
-/* 11. Backspace edits the pending composition (the buffered-edit
- * contract), engine-measured: `녕` -> `녀` -> `ㄴ` -> empty, the last one
- * still consumed by the engine (no insert, the key never reaches the
- * app while the engine deletes). The NEXT backspace edits the buffered
- * word itself -- 안 loses its syllable and the word stays composing
- * (FE18, docs/SPEC-FRONTEND.md §FE18, issue #332); only the backspace
- * after the word is empty is declined and passed through. Before FE18
- * that fourth press COMMITTED 안, the divergence from the physical path
- * FE18 removes. */
+/* 11. Backspace pops the exact pre-key snapshot (#509 FE18 2026-12-26):
+ * each consumed key saved the state before it, so repeated BackSpace walks
+ * 안녕 -> 안녀 (word 안 + preedit 녀) -> 안ㄴ (word 안 + ㄴ) -> 안 (empty
+ * word, preedit 안) -> 아 -> ㅇ -> empty; the next BackSpace is declined and
+ * passed through. No BackSpace commits anything. */
 TEST_F(CandidateTest, BackspaceEditsThePendingComposition) {
     Begin();
     TypeAnNyeng(*this);
@@ -238,17 +234,73 @@ TEST_F(CandidateTest, BackspaceEditsThePendingComposition) {
     Key(VK_BACK);
     AssertPreedit(kAnchorPreeditNieun, "case 11b");
     Key(VK_BACK, &eat);
-    EXPECT_EQ(eat, TRUE) << "case 11c: BS on emptied syllable not consumed";
-    AssertPreedit(nullptr, "case 11c");
+    EXPECT_EQ(eat, TRUE) << "case 11c: BS not consumed";
+    AssertPreedit(kAnchorAn, "case 11c");
+    AssertWordbuf(nullptr, "case 11c");
     AssertNoInsert("case 11c");
     Key(VK_BACK, &eat);
-    EXPECT_EQ(eat, TRUE) << "case 11d: BS on an emptied preedit must edit the buffered word";
+    EXPECT_EQ(eat, TRUE) << "case 11d: BS not consumed";
+    AssertPreedit("\xEC\x95\x84", "case 11d"); /* 아 */
     AssertWordbuf(nullptr, "case 11d");
-    AssertPreedit(nullptr, "case 11d");
     AssertNoInsert("case 11d");
     Key(VK_BACK, &eat);
-    EXPECT_EQ(eat, FALSE) << "case 11e: BS past the emptied word eaten anyway";
+    EXPECT_EQ(eat, TRUE) << "case 11e: BS not consumed";
+    AssertPreedit("\xE3\x85\x87", "case 11e"); /* ㅇ */
+    AssertWordbuf(nullptr, "case 11e");
     AssertNoInsert("case 11e");
+    Key(VK_BACK, &eat);
+    EXPECT_EQ(eat, TRUE) << "case 11f: BS on the last key not consumed";
+    AssertPreedit(nullptr, "case 11f");
+    AssertWordbuf(nullptr, "case 11f");
+    AssertNoInsert("case 11f");
+    Key(VK_BACK, &eat);
+    EXPECT_EQ(eat, FALSE) << "case 11g: BS past the emptied word eaten anyway";
+    AssertNoInsert("case 11g");
+    Teardown();
+}
+
+/* 11b. #509: TSF OnTestKeyDown and OnKeyDown for VK_BACK both ask the shared
+ * peek/decision, so the test phase agrees with the down phase for a snapshot
+ * pop, an empty-layer decline, and the unrecoverable-history fallback. */
+TEST_F(CandidateTest, BackspaceTestPhaseAgreesWithDownPhase) {
+    Begin();
+    TypeAnNyeng(*this);
+    BOOL testEat = FALSE, downEat = FALSE;
+    TestKey(VK_BACK, &testEat);
+    EXPECT_EQ(testEat, TRUE) << "test phase claims a snapshot pop";
+    Key(VK_BACK, &downEat);
+    EXPECT_EQ(downEat, TRUE) << "down phase consumes the predicted pop";
+    AssertPreedit(kAnchorPreeditNyee, "pop test-phase agreement");
+    AssertWordbuf(kAnchorAn, "pop test-phase agreement");
+    /* Pop the remaining five keys to the empty word, then both phases agree
+     * the next BackSpace is declined/passed through. */
+    for (int i = 0; i < 5; i++) Key(VK_BACK);
+    AssertPreedit(nullptr, "emptied");
+    AssertWordbuf(nullptr, "emptied");
+    TestKey(VK_BACK, &testEat);
+    EXPECT_EQ(testEat, FALSE) << "test phase passes BackSpace on an empty layer";
+    Key(VK_BACK, &downEat);
+    EXPECT_EQ(downEat, FALSE) << "down phase passes BackSpace on an empty layer";
+    Teardown();
+
+    /* Fallback: fill past the snapshot entry cap, pop the retained records to
+     * depth zero (history_lost remains set), then both phases agree the next
+     * BackSpace takes the fail-closed fallback over held text. */
+    Begin();
+    hunmin_buffered_preedit *layer = Snap().layer;
+    ASSERT_TRUE(hunmin_buffered_preedit_set_option(layer, "word_cap", 0));
+    for (int i = 0; i < 600; i++) {
+        hunmin_key_result out{};
+        ASSERT_EQ(hunmin_buffered_preedit_process_key(layer, (uint32_t)'d', 0, &out), 1);
+    }
+    for (int i = 0; i < 512; i++) {
+        hunmin_key_result out{};
+        ASSERT_EQ(hunmin_buffered_preedit_process_key(layer, 0x08, 0, &out), 1);
+    }
+    TestKey(VK_BACK, &testEat);
+    EXPECT_EQ(testEat, TRUE) << "test phase claims the fallback deletion";
+    Key(VK_BACK, &downEat);
+    EXPECT_EQ(downEat, TRUE) << "down phase agrees on the fallback deletion";
     Teardown();
 }
 

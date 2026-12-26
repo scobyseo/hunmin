@@ -50,8 +50,8 @@
 {"in": {"vk": 80, "scan": 25, "mods": 1}, "commit": "", "preedit": "폐", "consumed": true}
 {"in": {"vk": 67, "scan": 46, "mods": 1}, "commit": "", "preedit": "폧", "consumed": true}
 {"in": {"vk": 88, "scan": 45, "mods": 1}, "commit": "폧", "preedit": "ㅌ", "consumed": true}
-{"in": {"vk": 8, "scan": 14, "mods": 0}, "commit": "", "preedit": "", "consumed": true}
-{"in": {"vk": 190, "scan": 52, "mods": 0}, "commit": "", "preedit": "", "consumed": false}
+{"in": {"vk": 8, "scan": 14, "mods": 0}, "commit": "", "preedit": "폧", "consumed": true}
+{"in": {"vk": 190, "scan": 52, "mods": 0}, "commit": "폧", "preedit": "", "consumed": false}
 {"in": {"vk": 87, "scan": 17, "mods": 1}, "commit": "", "preedit": "ㅉ", "consumed": true}
 {"in": {"vk": 67, "scan": 46, "mods": 1}, "commit": "ㅉ", "preedit": "ㅊ", "consumed": true}
 {"in": {"vk": 82, "scan": 19, "mods": 1}, "commit": "ㅊ", "preedit": "ㄲ", "consumed": true}
@@ -89,8 +89,8 @@
 {"in": {"vk": 53, "scan": 6, "mods": 0}, "commit": "ㄴ", "preedit": "", "consumed": false}
 {"in": {"vk": 72, "scan": 35, "mods": 0}, "commit": "", "preedit": "ㅗ", "consumed": true}
 {"in": {"vk": 72, "scan": 35, "mods": 1}, "commit": "ㅗ", "preedit": "ㅗ", "consumed": true}
-{"in": {"vk": 8, "scan": 14, "mods": 0}, "commit": "", "preedit": "", "consumed": true}
-{"in": {"vk": 71, "scan": 34, "mods": 0}, "commit": "", "preedit": "ㅎ", "consumed": true}
+{"in": {"vk": 8, "scan": 14, "mods": 0}, "commit": "", "preedit": "ㅗ", "consumed": true}
+{"in": {"vk": 71, "scan": 34, "mods": 0}, "commit": "ㅗ", "preedit": "ㅎ", "consumed": true}
 {"in": {"vk": 71, "scan": 34, "mods": 1}, "commit": "ㅎ", "preedit": "ㅎ", "consumed": true}
 {"in": {"vk": 219, "scan": 26, "mods": 0}, "commit": "ㅎ", "preedit": "", "consumed": false}
 {"in": {"vk": 32, "scan": 57, "mods": 0}, "commit": "", "preedit": "", "consumed": false}
@@ -115,8 +115,8 @@
 {"in": {"vk": 190, "scan": 52, "mods": 1}, "commit": "ㅉ", "preedit": "", "consumed": false}
 {"in": {"vk": 72, "scan": 35, "mods": 1}, "commit": "", "preedit": "ㅗ", "consumed": true}
 {"in": {"vk": 83, "scan": 31, "mods": 0}, "commit": "ㅗ", "preedit": "ㄴ", "consumed": true}
-{"in": {"vk": 8, "scan": 14, "mods": 0}, "commit": "", "preedit": "", "consumed": true}
-{"in": {"vk": 51, "scan": 4, "mods": 0}, "commit": "", "preedit": "", "consumed": false}
+{"in": {"vk": 8, "scan": 14, "mods": 0}, "commit": "", "preedit": "ㅗ", "consumed": true}
+{"in": {"vk": 51, "scan": 4, "mods": 0}, "commit": "ㅗ", "preedit": "", "consumed": false}
 {"in": {"vk": 68, "scan": 32, "mods": 1}, "commit": "", "preedit": "ㅇ", "consumed": true}
 {"in": {"vk": 189, "scan": 12, "mods": 0}, "commit": "ㅇ", "preedit": "", "consumed": false}
 {"in": {"vk": 55, "scan": 8, "mods": 0}, "commit": "", "preedit": "", "consumed": false}
@@ -128,8 +128,8 @@
 {"in": {"vk": 77, "scan": 50, "mods": 0}, "commit": "", "preedit": "트", "consumed": true}
 {"in": {"vk": 72, "scan": 35, "mods": 1}, "commit": "트", "preedit": "ㅗ", "consumed": true}
 {"in": {"vk": 70, "scan": 33, "mods": 0}, "commit": "ㅗ", "preedit": "ㄹ", "consumed": true}
-{"in": {"vk": 8, "scan": 14, "mods": 0}, "commit": "", "preedit": "", "consumed": true}
-{"in": {"vk": 80, "scan": 25, "mods": 0}, "commit": "", "preedit": "ㅔ", "consumed": true}
+{"in": {"vk": 8, "scan": 14, "mods": 0}, "commit": "", "preedit": "ㅗ", "consumed": true}
+{"in": {"vk": 80, "scan": 25, "mods": 0}, "commit": "ㅗ", "preedit": "ㅔ", "consumed": true}
 {"in": {"vk": 52, "scan": 5, "mods": 1}, "commit": "ㅔ", "preedit": "", "consumed": false}
 {"in": {"vk": 54, "scan": 7, "mods": 1}, "commit": "", "preedit": "", "consumed": false}
 {"in": {"vk": 85, "scan": 22, "mods": 1}, "commit": "", "preedit": "ㅕ", "consumed": true}
@@ -167,8 +167,8 @@
 {"in": {"vk": 49, "scan": 2, "mods": 1}, "commit": "ㅇ", "preedit": "", "consumed": false}
 {"in": {"vk": 88, "scan": 45, "mods": 0}, "commit": "", "preedit": "ㅌ", "consumed": true}
 {"in": {"vk": 84, "scan": 20, "mods": 0}, "commit": "ㅌ", "preedit": "ㅅ", "consumed": true}
-{"in": {"vk": 8, "scan": 14, "mods": 0}, "commit": "", "preedit": "", "consumed": true}
-{"in": {"vk": 53, "scan": 6, "mods": 0}, "commit": "", "preedit": "", "consumed": false}
+{"in": {"vk": 8, "scan": 14, "mods": 0}, "commit": "", "preedit": "ㅌ", "consumed": true}
+{"in": {"vk": 53, "scan": 6, "mods": 0}, "commit": "ㅌ", "preedit": "", "consumed": false}
 {"in": {"vk": 192, "scan": 41, "mods": 0}, "commit": "", "preedit": "", "consumed": false}
 {"in": {"vk": 67, "scan": 46, "mods": 0}, "commit": "", "preedit": "ㅊ", "consumed": true}
 {"in": {"vk": 72, "scan": 35, "mods": 1}, "commit": "", "preedit": "초", "consumed": true}
@@ -284,8 +284,8 @@
 {"in": {"vk": 55, "scan": 8, "mods": 1}, "commit": "회", "preedit": "", "consumed": false}
 {"in": {"vk": 66, "scan": 48, "mods": 1}, "commit": "", "preedit": "ㅠ", "consumed": true}
 {"in": {"vk": 83, "scan": 31, "mods": 0}, "commit": "ㅠ", "preedit": "ㄴ", "consumed": true}
-{"in": {"vk": 8, "scan": 14, "mods": 0}, "commit": "", "preedit": "", "consumed": true}
-{"in": {"vk": 78, "scan": 49, "mods": 1}, "commit": "", "preedit": "ㅜ", "consumed": true}
+{"in": {"vk": 8, "scan": 14, "mods": 0}, "commit": "", "preedit": "ㅠ", "consumed": true}
+{"in": {"vk": 78, "scan": 49, "mods": 1}, "commit": "ㅠ", "preedit": "ㅜ", "consumed": true}
 {"in": {"vk": 84, "scan": 20, "mods": 1}, "commit": "ㅜ", "preedit": "ㅆ", "consumed": true}
 {"in": {"vk": 82, "scan": 19, "mods": 0}, "commit": "ㅆ", "preedit": "ㄱ", "consumed": true}
 {"in": {"vk": 88, "scan": 45, "mods": 1}, "commit": "ㄱ", "preedit": "ㅌ", "consumed": true}
@@ -310,8 +310,8 @@
 {"in": {"vk": 75, "scan": 37, "mods": 0}, "commit": "", "preedit": "아", "consumed": true}
 {"in": {"vk": 68, "scan": 32, "mods": 1}, "commit": "", "preedit": "앙", "consumed": true}
 {"in": {"vk": 86, "scan": 47, "mods": 0}, "commit": "앙", "preedit": "ㅍ", "consumed": true}
-{"in": {"vk": 8, "scan": 14, "mods": 0}, "commit": "", "preedit": "", "consumed": true}
-{"in": {"vk": 222, "scan": 40, "mods": 0}, "commit": "", "preedit": "", "consumed": false}
+{"in": {"vk": 8, "scan": 14, "mods": 0}, "commit": "", "preedit": "앙", "consumed": true}
+{"in": {"vk": 222, "scan": 40, "mods": 0}, "commit": "앙", "preedit": "", "consumed": false}
 {"in": {"vk": 75, "scan": 37, "mods": 0}, "commit": "", "preedit": "ㅏ", "consumed": true}
 {"in": {"vk": 191, "scan": 53, "mods": 0}, "commit": "ㅏ", "preedit": "", "consumed": false}
 {"in": {"vk": 67, "scan": 46, "mods": 1}, "commit": "", "preedit": "ㅊ", "consumed": true}

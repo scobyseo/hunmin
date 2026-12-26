@@ -108,6 +108,12 @@ guards, edit search, key rules and replacement span stay in `libhunmin`.
 
 ### 2.2 Core seam items CORE-1 (BLOCK-2 and BLOCK-5 core half; owner #456/core; merged #467)
 
+> **Superseded 2026-12-26 (issue #509):** the delete-all/`keys_unreliable`/
+> candidate `keys_bad` and partial-Backspace abstention rules in this section
+> are the pre-#509 mechanism, retained as measurement history. Current
+> mechanism is `docs/DESIGN-BACKSPACE-SNAPSHOT.md`; requirement is
+> `docs/SPEC-FRONTEND.md#§FE18` (2026-12-26 amendment).
+
 The #467 prerequisite merged the append-only `libhunmin` accessors (with `symbols.txt` acceptance)
 that #462 uses to fill FE25 word facts without violating FE3 ("no frontend holds a word buffer");
 `candidate_prev_word` was not added, so optional `ph` stays omitted:
@@ -121,13 +127,13 @@ that #462 uses to fill FE25 word facts without violating FE3 ("no frontend holds
 
 Core fixes: **(a) `hm_cand_on_reset` clears `suspended` (see §3.3) is carried on this branch only
 (`libhunmin/src/candidate.c`) and is not in merged master #467/#473 yet — merge/confirm with the core
-owner.** (b, merged #467) **FE18 Backspace emptying the whole composing word must clear the whole layer word state** — in word
+owner.** (b, merged #467; **pre-#509 Backspace/delete-all rule, superseded 2026-12-26 by `docs/DESIGN-BACKSPACE-SNAPSHOT.md` and the FE18 amendment, retained as history**) **FE18 Backspace emptying the whole composing word must clear the whole layer word state** — in word
 mode when `word_pop_char()` leaves the buffered word and engine preedit empty, and in syllable mode when
 the in-flight preedit becomes empty while candidate `client_prefix`/prefix length is also zero. The fix
 clears `word_clear` (`wordlen`/`nstates`/`pending_restore`), raw reading log via `keys_clear`
 (`l->keylen = 0`), `l->keys_unreliable = false`, and candidate `clear_word_state` (`nwkeys = 0`,
 `keys_bad = false`, `prefix_len = 0`, held-span/prefix state), then invalidates the candidate list. Partial
-Backspace (composing word still non-empty) keeps `keys_unreliable`/candidate `keys_bad` and abstains until
+Backspace (composing word still non-empty; pre-#509 rule, superseded 2026-12-26 by `docs/DESIGN-BACKSPACE-SNAPSHOT.md`) keeps `keys_unreliable`/candidate `keys_bad` and abstains until
 a boundary. Without the raw-log clear, `candidate_typed_key_count` returns 0 for the new word while typo
 suggestions exist (`ew=0` invalid for `eu=key`) and MODES readings abstain on deleted-word keys; add the
 delete-all -> new-word typo-correction + FE25 record test. If the maintainer declines the accessors, the
@@ -242,6 +248,13 @@ Classifier precedence (FE2, engine-owned; see `docs/DESIGN-CANDIDATE-MODEL.md` �
 
 ### 4.2 Exact per-key ordering and settlement (BLOCK-5)
 
+> **Backspace row superseded 2026-12-26 (issue #509):** the Backspace
+> `keys_bad`/`keys_unreliable`/abstain-until-boundary ordering and its FE25
+> expectations in this section are the pre-#509 rule, retained as measurement
+> history. Current mechanism is `docs/DESIGN-BACKSPACE-SNAPSHOT.md` (including
+> the exact post-Backspace FE25 order and open restored-candidate policy);
+> requirement is `docs/SPEC-FRONTEND.md#§FE18` (2026-12-26 amendment).
+
 One pending suggestion round per process session (writer stores one `oid`); at most one input context records
 at a time. Focus/context change settles the old round before another context can record. The helper never
 settles a round before the key/event that determines its outcome:
@@ -249,7 +262,7 @@ settles a round before the key/event that determines its outcome:
 | event | exact order |
 |---|---|
 | **Feed key (normal text and space)** | Space classifies as `HUNMIN_KEY_FEED` (`id=TEXT`, `base=0x20`), not `BOUNDARY_PASS`; handle it on this row: `process_key` may decline/deliver the word and the frontend passes the key if `used=false`. (1) keep/hide old window but do **not** settle yet; (2) feed key via existing engine path (`process_key`, judgement, commit delivery, `updateUI`); (3) observe new state: if language mode changed by judgement/toggle -> settle old round `mode-switched` (explicit settle per seq, no `fh`); else take the observed final word: delivered commit if the word ended (including space boundary), else engine `candidate_typed_word` (empty string if word is now empty); settle old round through `hunmin_suggestion_session_round_boundary(observed_final_word)` (writer compares stored `th`: same -> `dismissed`, changed -> `retyped` with `fh`); (4) if word ended/no composing word -> clear view, no refresh; else refresh/present new round (new `oid` written only after old round settled). |
-| **Backspace** | (1) feed through `process_key` (engine sets `keys_bad` / `keys_unreliable` and deletes); (2) observe resulting word: if FE18 emptied the whole composing word (word mode word+preedit empty; syllable mode preedit empty and `client_prefix` empty), observed final word is `""` and core fix §2.2 clears the whole layer word state (candidate `word_keys`/`keys_bad`/prefix, layer raw `l->keys`/`keylen`, `keys_unreliable`); (3) settle old round via round boundary with that observed word (`retyped` with empty-word `fh` if changed; `dismissed` if unchanged/declined Backspace); (4) refresh returns 0 because the word is empty or a partial edit is unreliable, so close view; a new word after delete-all has a reliable key log, suggests typo corrections, and yields a valid FE25 `ew` (core test). Partial Backspace keeps abstain-until-boundary. |
+| **Backspace (pre-#509 rule; superseded 2026-12-26 by `docs/DESIGN-BACKSPACE-SNAPSHOT.md`)** | (1) feed through `process_key` (engine sets `keys_bad` / `keys_unreliable` and deletes); (2) observe resulting word: if FE18 emptied the whole composing word (word mode word+preedit empty; syllable mode preedit empty and `client_prefix` empty), observed final word is `""` and core fix §2.2 clears the whole layer word state (candidate `word_keys`/`keys_bad`/prefix, layer raw `l->keys`/`keylen`, `keys_unreliable`); (3) settle old round via round boundary with that observed word (`retyped` with empty-word `fh` if changed; `dismissed` if unchanged/declined Backspace); (4) refresh returns 0 because the word is empty or a partial edit is unreliable, so close view; a new word after delete-all has a reliable key log, suggests typo corrections, and yields a valid FE25 `ew` (core test). Partial Backspace keeps abstain-until-boundary. |
 | **Selection (tap/click/Enter/select key)** | call `candidate_choose` first; if 0 (stale) close/dismiss without committing (and reclassify for a key); if 1, `select(seq, sd)` + settle `kept` with `sd` and `dt` at this delivery/word boundary, deliver `out.commit` once (empty syllable remainder commits nothing but still clears preedit/list), update engine ring via choose, clear view. Never call boundary flush again. |
 | **Escape / close / Hanja key** | settle open round with observed current word via round boundary (`dismissed` when unchanged, `retyped` if somehow changed), then close view; Hanja key continues §3.3. |
 | **Boundary/flush (`HUNMIN_KEY_BOUNDARY_PASS`: chord, unmapped)** | Space is FEED above, not this action. Capture observed current typed word (unchanged by boundary key), settle old round via round boundary (same `th` -> `dismissed`), close view, then existing flush commits the word once and the key passes to the client. |
@@ -266,7 +279,7 @@ Outcomes use `round_boundary(observed_word)` for observed dismissed/retyped beca
 Composing text remains the layer display; FE24 does not rewrite it. Word mode: choose replaces whole word
 and clears composition; syllable mode: engine `client_prefix` filter replaces only held span and returns
 the remaining suffix (possibly empty; empty suffix clears in-flight preedit without committing). After
-FE18 Backspace refresh returns 0 and view closes. `candidate_choose` returns 0 for stale index and changes
+FE18 Backspace (pre-#509 rule; superseded 2026-12-26 by `docs/DESIGN-BACKSPACE-SNAPSHOT.md`) refresh returns 0 and view closes. `candidate_choose` returns 0 for stale index and changes
 nothing. Invalidation is engine-owned (process_key, boundary, reset, external, layout/mode, context clear,
 option, personal state); adapters never cache candidate text across a key and close/refresh on every
 event. FE23/secure ordering as table. Focus/rebuild explicitly calls `suspend(l,0)` too (§3.3).
@@ -453,6 +466,13 @@ must fail closed.
 
 ### 7.1 Test plan
 
+> **Superseded 2026-12-26 (issue #509):** the prerequisite-test clauses below
+> about Backspace delete-all/`keys_unreliable`/partial abstention and the
+> related Backspace test expectations are the pre-#509 rule, retained as
+> measurement history. Current mechanism/tests are in
+> `docs/DESIGN-BACKSPACE-SNAPSHOT.md` §6.2; requirement is
+> `docs/SPEC-FRONTEND.md#§FE18` (2026-12-26 amendment).
+
 - **Existing baseline:** `engine-candidate-model`, `candidate-fixture-check`, `engine-key-rule`,
   `suggestion-record-vector`, `suggestion-ring-test`, `suggestion-state-selfcheck`, `suggestion-hook-test`,
   `suggestion-record-selfcheck`, `suggestion-optout` stay green.
@@ -461,7 +481,7 @@ must fail closed.
   `prev_word` clearing on word-cap/external/layout/mode/choose/reset/context_clear, no FE3 buffer); core
   fixes (`hm_cand_on_reset` clears suspend; delete-all Backspace clears candidate word state AND layer
   `keys_unreliable`/raw `l->keys`, then a new typo word suggests corrections and yields a valid FE25 record
-  with `ew>0`, tested in word mode and in syllable mode when prefix+in-flight are both empty); #428 OFF-1
+  with `ew>0`, tested in word mode and in syllable mode when prefix+in-flight are both empty) — pre-#509 Backspace rule, superseded 2026-12-26 by `docs/DESIGN-BACKSPACE-SNAPSHOT.md`; #428 OFF-1
   NF hash vectors including incomplete trailing jamo checked by both C and Kotlin fixture paths (C writer
   test links `hunmin_text_precompose`); #428 OFF-2 omission-at-end (`ei==ew`, `ep=late`)
   vector/validator/C/Kotlin/reader; guard-bit translation, feature rounding/saturation, `mv`/`lay`/`llay`
@@ -574,6 +594,13 @@ ctest --test-dir build-462 -j12 \
 
 ## 9. Design review response (2026-12-20)
 
+> **Historical response tables (superseded for Backspace clauses 2026-12-26,
+> issue #509):** Backspace/delete-all/`keys_unreliable`/`keys_bad`/
+> abstention rows in this and the §10 response tables describe the pre-#509
+> rule and remain as validation history. Current mechanism is
+> `docs/DESIGN-BACKSPACE-SNAPSHOT.md`; requirement is
+> `docs/SPEC-FRONTEND.md#§FE18` (2026-12-26 amendment).
+
 Accepted every BLOCKING item and non-blocking clarification; no disagreement remains. The prerequisite
 blockers are recorded as owning-task items, not worked around.
 
@@ -590,6 +617,10 @@ blockers are recorded as owning-task items, not worked around.
 | **Non-blocking** | §5.4 fixes `on=N/rk=0..N-1` multi-candidate, `fm` zero-weight semantics + rounding/saturation + `mv` fail-closed; §4.1 names off-key-path warm probe sites; §3.2 makes shared view single row/cursor store and IBus close isolation/Left-Right decline; §5.1 removes `ph` helper copy; §5.4 records suppressed-valid/insertion reconciliations; §7 adds select-key, CandidateEnabled=false, multi-context, default-build marker, engine↔writer vectors, settlement, reset/truth-table, sink-scope and layout `sin3-p2-basic` measurement tests. |
 
 ## 10. Design review response (revision 3, 2026-12-20)
+
+> **Historical response table:** Backspace/delete-all entries in the §10
+> table are pre-#509 validation history; current mechanism is
+> `docs/DESIGN-BACKSPACE-SNAPSHOT.md` and FE18 2026-12-26 amendment.
 
 Accepted both remaining BLOCKING items and every reasonable non-blocking note; no disagreement remains.
 Prerequisites remain named on their owning tasks and no shared doc/SPEC was edited here.

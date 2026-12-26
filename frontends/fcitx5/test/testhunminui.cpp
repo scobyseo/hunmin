@@ -898,9 +898,12 @@ void scheduleEvent(Instance *instance) {
             tap(candUuid, Key("f"));
             FCITX_ASSERT(cic->inputPanel().candidateList()) << "FE24 stayed suspended";
 
-            /* FE18 Backspace closes; CandidateEnabled=false opens no window. */
+            /* FE25 2026-12-26 (#509): Backspace restores the pre-key candidate
+             * state and renders the restored list without a new FE25 round
+             * (the old round settled). CandidateEnabled=false opens no window. */
             tap(candUuid, Key("BackSpace"));
-            FCITX_ASSERT(!cic->inputPanel().candidateList());
+            FCITX_ASSERT(cic->inputPanel().candidateList())
+                << "restored candidate list should be shown as a view";
             setCfg(false, 2);
             tap(candUuid, Key("k"));
             tap(candUuid, Key("f"));

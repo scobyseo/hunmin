@@ -86,11 +86,13 @@ if(Python3_EXECUTABLE)
     add_test(NAME tsf-mock-native-${name}
       COMMAND ${Python3_EXECUTABLE}
               ${HUNMIN_TSF_REPO_ROOT}/tools/trace-check.py "${t}"
-              --runner "$<TARGET_FILE:tsf-trace-emit> --delivery native")
+              --runner "$<TARGET_FILE:tsf-trace-emit> --delivery native"
+              --delivery-mode native)
     add_test(NAME tsf-mock-interim-${name}
       COMMAND ${Python3_EXECUTABLE}
               ${HUNMIN_TSF_REPO_ROOT}/tools/trace-check.py "${t}"
-              --runner "$<TARGET_FILE:tsf-trace-emit> --delivery interim")
+              --runner "$<TARGET_FILE:tsf-trace-emit> --delivery interim"
+              --delivery-mode interim)
     set_tests_properties(tsf-mock-native-${name} tsf-mock-interim-${name} PROPERTIES
       LABELS "tier-F1"
       SKIP_RETURN_CODE 77

@@ -126,8 +126,12 @@ internal class CandidateLifecycle {
     /** Space, symbol commit, language/layout switch, external text. */
     fun settleBoundary(preeditBefore: String?): BoundarySettlement = settle(preeditBefore)
 
-    /** WORD/ALL delete unit: capture preedit before reset clears the layer. */
-    fun settleDeleteUnit(preeditBefore: String?): BoundarySettlement = settle(preeditBefore)
+    /** WORD/ALL delete unit: capture preedit before reset clears the layer.
+     * An observed empty preedit is the valid delete-all word "", not null. */
+    fun settleDeleteUnit(preeditBefore: String?): BoundarySettlement {
+        val prev = takeShown()
+        return BoundarySettlement(preeditBefore, takeHandle(), prev)
+    }
 
     /** Mode switch settles an unselected pending round with no observed word. */
     fun settleModeSwitch(): BoundarySettlement = settle(null)

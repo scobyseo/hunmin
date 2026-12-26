@@ -236,6 +236,13 @@ golden text: mode vs mode per key, and layer vs the engine driven directly
 
 ### 5.2 The quantity tier A asserts, and what is allowed to differ
 
+> **Superseded 2026-12-26 (issue #509):** the lazy `pending_restore` and
+> syllable-granularity Backspace restore description in this section is the
+> pre-#509 mechanism, retained as measurement history. Current mechanism is
+> `docs/DESIGN-BACKSPACE-SNAPSHOT.md`; requirement is
+> `docs/SPEC-FRONTEND.md#§FE18` (2026-12-26 amendment). The delivered-text
+> `FE5` distinction remains.
+
 §1 says "the same preedit string after each key", but §1 and §5 also make the
 commit boundary a frontend choice — and those two cannot both hold literally: a
 buffered frontend shows the finished syllables of the word as preedit while a
@@ -250,7 +257,7 @@ identical per key through `hunmin_ic` and the syllable layer, including FE18's
 walk `rkrk\b\b\b\b` (가가 → 가ㄱ → 가 → "" → ""), where per-key `consumed`
 differs. Measured 2026-11-27 (ctest `engine-buffered-preedit`).
 
-Word mode joins that equality on pure BackSpace walks: the restore is lazy
+*(Superseded 2026-12-26 by issue #509 / `docs/DESIGN-BACKSPACE-SNAPSHOT.md`; retained as measurement history.)* Word mode joins that equality on pure BackSpace walks: the restore is lazy
 (issue #458; FE5 amended 2026-12-20). The layer records the engine composition
 state behind each committed Hangul syllable (`word_comp_state`: its byte span in
 `word` plus the whole `hm_buf_t`, including the variant flag and jamo stack).

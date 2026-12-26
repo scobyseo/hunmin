@@ -134,15 +134,15 @@ class CandidateLifecycleTest {
         assertNotNull("pending round settles", r.handle)
         assertNull("handle taken once", lc.pendingHandle)
 
-        // Empty/unobservable preedit normalises to null (design §5.3 -> unknown),
-        // never retyped with a hash of "".
+        // Observed empty preedit is the valid delete-all word "" (FE25 retyped
+        // with empty-word fh), never null/unknown.
         val empty = ready()
         empty.show(shown)
         empty.setHandle(handle(2uL))
         val er = empty.settleDeleteUnit("")
-        assertNull("empty preedit -> null/unknown", er.word)
+        assertEquals("observed empty preserved for delete-all", "", er.word)
         assertNotNull(er.handle)
-        assertNull(empty.settleDeleteUnit("").word)
+        assertEquals("", empty.settleDeleteUnit("").word)
     }
 
     @Test

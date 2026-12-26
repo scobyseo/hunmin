@@ -58,7 +58,6 @@ static void word_states_truncate(hunmin_buffered_preedit *l, size_t cut) {
 static void word_clear(hunmin_buffered_preedit *l) {
     l->wordlen = 0;
     l->nstates = 0;
-    l->pending_restore = false;
     if (l->word) l->word[0] = 0;
 }
 
@@ -75,14 +74,16 @@ static bool word_append(hunmin_buffered_preedit *l, const char *s) {
 }
 
 /* Append a commit string and remember the engine state that rendered its first
- * Hangul syllable (offset/length within `s`). A literal commit has no state and
- * passes state = NULL. */
+ * Hangul syllable (offset/length within `s`). Literal commits record a zero
+ * engine state so every committed span also carries its key-log position for
+ * delivery checkpoints. */
 static void word_append_with_state(hunmin_buffered_preedit *l, const char *s, const hm_buf_t *state, size_t off, size_t len) {
     if (!s || !*s) return;
     const size_t old = l->wordlen;
     if (!word_append(l, s)) return;
     word_states_truncate(l, old); /* a stale record beyond the new tail cannot survive */
-    if (!state || !len || off + len > strlen(s)) return;
+    if (!len || off + len > strlen(s)) len = strlen(s) > off ? strlen(s) - off : 0;
+    if (!len) return;
     if (l->nstates == l->statecap) {
         size_t cap = l->statecap ? l->statecap * 2 : 16;
         word_comp_state *p = realloc(l->states, cap * sizeof *p);
@@ -92,11 +93,191 @@ static void word_append_with_state(hunmin_buffered_preedit *l, const char *s, co
     }
     l->states[l->nstates].start = old + off;
     l->states[l->nstates].end = old + off + len;
-    l->states[l->nstates].b = *state;
+    l->states[l->nstates].key_index = hm_cand_key_count_now(l);
+    if (state) l->states[l->nstates].b = *state;
+    else memset(&l->states[l->nstates].b, 0, sizeof l->states[l->nstates].b);
     l->nstates++;
 }
 
 static void keys_clear(hunmin_buffered_preedit *l) { l->keylen = 0; }
+
+/* ---------------------------------------------- FE18 snapshot stack (#509) */
+/* docs/DESIGN-BACKSPACE-SNAPSHOT.md §2/§3. One fixed-size POD record per
+ * restorable key frame; word/state/key/prefix bytes are append-only and never
+ * duplicated. Storage is lazy and capped by both the entry and byte limits. */
+#define SNAPSHOT_MAX_ENTRIES 512u
+#define SNAPSHOT_MAX_BYTES (96u * 1024u)
+#define SNAPSHOT_ARRAY_HEADER_BYTES 32u
+
+typedef char hm_snapshot_fits_cap[
+    (sizeof(hm_snapshot) * 1u <= SNAPSHOT_MAX_BYTES - SNAPSHOT_ARRAY_HEADER_BYTES) ? 1 : -1];
+
+static size_t snapshot_effective_max(void) {
+    size_t by_bytes = (SNAPSHOT_MAX_BYTES - SNAPSHOT_ARRAY_HEADER_BYTES) / sizeof(hm_snapshot);
+    if (by_bytes < 1) by_bytes = 1;
+    return by_bytes < SNAPSHOT_MAX_ENTRIES ? by_bytes : SNAPSHOT_MAX_ENTRIES;
+}
+
+static void snapshot_capture(const hunmin_buffered_preedit *l, hm_snapshot *r) {
+    memset(r, 0, sizeof *r);
+    if (l->ic) {
+        r->b = l->ic->b;
+        r->T = l->ic->T;
+    }
+    r->wordlen = l->wordlen;
+    r->nstates = l->nstates;
+    r->keylen = l->keylen;
+    r->keys_unreliable = l->keys_unreliable;
+    r->judged = l->judged;
+    r->judge_run = l->judge_run;
+    r->judge_verdict = l->judge_verdict;
+    r->judge_shown = l->judge_shown;
+    r->judge_epoch = l->judge_epoch;
+    hm_cand_save_snapshot_state(l, &r->cand_nwkeys, &r->cand_keys_bad,
+                                &r->cand_prefix_len, &r->cand_prefix_valid);
+}
+
+void hm_layer_history_clear(hunmin_buffered_preedit *l) {
+    if (!l) return;
+    l->nsnaplen = 0;
+    l->history_lost = false;
+}
+
+static bool snapshot_ensure_cap(hunmin_buffered_preedit *l, size_t need) {
+    const size_t max = snapshot_effective_max();
+    if (need > max) need = max;
+    if (need <= l->snapcap) return true;
+    size_t cap = l->snapcap ? l->snapcap : 1;
+    while (cap < need) cap *= 2;
+    if (cap > max) cap = max;
+    hm_snapshot *p = realloc(l->snaps, cap * sizeof *p);
+    if (!p) {
+        l->history_lost = true;
+        return false;
+    }
+    l->snaps = p;
+    l->snapcap = cap;
+    return true;
+}
+
+static bool snapshot_push_record(hunmin_buffered_preedit *l, const hm_snapshot *r) {
+    const size_t max = snapshot_effective_max();
+    if (l->nsnaplen >= max) {
+        if (l->nsnaplen > 1 && l->snaps)
+            memmove(l->snaps, l->snaps + 1, (l->nsnaplen - 1) * sizeof *l->snaps);
+        l->nsnaplen = max ? max - 1 : 0;
+        l->history_lost = true;
+    }
+    if (!snapshot_ensure_cap(l, l->nsnaplen + 1)) return false;
+    l->snaps[l->nsnaplen++] = *r;
+    return true;
+}
+
+static bool snapshot_prepend_record(hunmin_buffered_preedit *l, const hm_snapshot *r) {
+    const size_t max = snapshot_effective_max();
+    if (l->nsnaplen >= max) {
+        /* Drop the newest retained frame rather than exceed the cap. */
+        l->nsnaplen = max ? max - 1 : 0;
+        l->history_lost = true;
+    }
+    if (!snapshot_ensure_cap(l, l->nsnaplen + 1)) return false;
+    if (l->nsnaplen && l->snaps)
+        memmove(l->snaps + 1, l->snaps, l->nsnaplen * sizeof *l->snaps);
+    l->snaps[0] = *r;
+    l->nsnaplen++;
+    return true;
+}
+
+static void snapshot_restore_record(hunmin_buffered_preedit *l, const hm_snapshot *r) {
+    if (l->ic) hm_ic_restore_composition(l->ic, &r->b, r->T);
+    if (r->wordlen <= l->wordlen) {
+        l->wordlen = r->wordlen;
+    }
+    if (l->word) l->word[l->wordlen] = 0;
+    if (r->nstates <= l->nstates) l->nstates = r->nstates;
+    if (r->keylen <= l->keylen) l->keylen = r->keylen;
+    l->keys_unreliable = r->keys_unreliable;
+    l->judged = r->judged;
+    if (r->judge_epoch == l->judge_epoch) {
+        l->judge_run = r->judge_run;
+        l->judge_verdict = r->judge_verdict;
+        l->judge_shown = r->judge_shown;
+    } else {
+        l->judge_run = 0;
+        l->judge_verdict = -1;
+        l->judge_shown = 0;
+    }
+    hm_cand_restore_snapshot_state(l, r->cand_nwkeys, r->cand_keys_bad,
+                                   r->cand_prefix_len, r->cand_prefix_valid);
+}
+
+static bool layer_has_held_text(const hunmin_buffered_preedit *l) {
+    if (!l) return false;
+    if (l->commit_policy == HUNMIN_COMMIT_AT_BOUNDARY && l->wordlen) return true;
+    const char *pre = l->ic ? hunmin_ic_preedit(l->ic) : "";
+    return pre && *pre;
+}
+
+/* Fixed-prefix post-delivery baseline: no held composition, prefix frozen,
+ * raw key log cleared, pending judgement none, display epoch current. */
+static void snapshot_make_baseline(const hunmin_buffered_preedit *l, hm_snapshot *r,
+                                   size_t baseline_wkeys) {
+    memset(r, 0, sizeof *r);
+    r->judged = -1;
+    r->judge_run = l->judge_run;
+    r->judge_verdict = l->judge_verdict;
+    r->judge_shown = l->judge_shown;
+    r->judge_epoch = l->judge_epoch;
+    hm_cand_save_snapshot_state(l, &r->cand_nwkeys, &r->cand_keys_bad,
+                                &r->cand_prefix_len, &r->cand_prefix_valid);
+    if (baseline_wkeys < r->cand_nwkeys) r->cand_nwkeys = baseline_wkeys;
+    r->cand_keys_bad = false;
+}
+
+/* Rebase retained pre-flush word frames over the flushed fixed prefix. Called
+ * before word_flush_half moves/truncates `word`/`states`. */
+static void snapshot_rebase_word_flush(hunmin_buffered_preedit *l, size_t half,
+                                       size_t baseline_wkeys) {
+    if (!l || !l->nsnaplen || !l->snaps) return;
+    size_t keep = 0;
+    for (size_t i = 0; i < l->nsnaplen; i++) {
+        hm_snapshot r = l->snaps[i];
+        if (r.wordlen <= half) continue;
+        size_t new_ns = 0;
+        for (size_t j = 0; j < r.nstates && j < l->nstates; j++)
+            if (l->states[j].start >= half) new_ns++;
+        r.wordlen -= half;
+        r.nstates = new_ns;
+        memset(&r.b, 0, sizeof r.b);
+        r.T = 0;
+        r.keylen = 0;
+        r.keys_unreliable = false;
+        r.judged = -1;
+        r.judge_run = 0;
+        r.judge_verdict = -1;
+        r.judge_shown = 0;
+        r.judge_epoch = l->judge_epoch;
+        if (r.cand_nwkeys < baseline_wkeys) r.cand_nwkeys = baseline_wkeys;
+        r.cand_prefix_len = 0;
+        r.cand_prefix_valid = -1;
+        l->snaps[keep++] = r;
+    }
+    l->nsnaplen = keep;
+}
+
+static void snapshot_fix_prefix_after_delivery(hunmin_buffered_preedit *l) {
+    if (!l || !l->snaps) return;
+    size_t nw = 0, pl = 0;
+    bool kb = false;
+    int pv = -1;
+    hm_cand_save_snapshot_state(l, &nw, &kb, &pl, &pv);
+    (void)nw; (void)kb;
+    for (size_t i = 0; i < l->nsnaplen; i++) {
+        l->snaps[i].cand_prefix_len = pl;
+        l->snaps[i].cand_prefix_valid = pv;
+        l->snaps[i].cand_keys_bad = false;
+    }
+}
 
 /* DESIGN-CANDIDATE-MODEL §11.1: when a Backspace leaves the whole composing
  * word empty, clear every bit of word state for a fresh start in the same key
@@ -119,6 +300,7 @@ static void clear_empty_word_state(hunmin_buffered_preedit *l) {
     if (l->latin_out) l->latin_out[0] = 0;
     if (l->hangul_out) l->hangul_out[0] = 0;
     if (l->judged_out) l->judged_out[0] = 0;
+    hm_layer_history_clear(l);
     hm_cand_on_delete_all(l);
 }
 
@@ -226,7 +408,6 @@ static bool word_pop_char(hunmin_buffered_preedit *l) {
     l->wordlen = cut;
     l->word[cut] = 0;
     word_states_truncate(l, cut);
-    l->pending_restore = false;
     return true;
 }
 
@@ -356,7 +537,8 @@ static const char *set_commit_n(hunmin_buffered_preedit *l, const char *s, size_
 /* ReqMode4 cap overflow. Multi-place rationale:
  * docs/DESIGN-CORE.md#r4-정정-cap-word_flush_half. Returns commit output ("" if
  * under cap); on OOM leaves the word whole. */
-static const char *word_flush_half(hunmin_buffered_preedit *l) {
+static const char *word_flush_half(hunmin_buffered_preedit *l, size_t *baseline_wkeys_out) {
+    if (baseline_wkeys_out) *baseline_wkeys_out = 0;
     set_commit(l, "");
     /* The cap bounds what the frontend RENDERS, which is the word plus the
      * in-flight syllable, so the in-flight part counts against it. Comparing only
@@ -378,6 +560,13 @@ static const char *word_flush_half(hunmin_buffered_preedit *l) {
     if (!half) return l->commit_out;
     const char *out = set_commit_n(l, l->word, half);
     if (!out) return l->commit_out; /* out of memory: leave the word whole */
+    size_t baseline_wkeys = 0;
+    for (size_t i = 0; i < l->nstates; i++) {
+        if (l->states[i].end <= half && l->states[i].key_index > baseline_wkeys)
+            baseline_wkeys = l->states[i].key_index;
+    }
+    if (baseline_wkeys_out) *baseline_wkeys_out = baseline_wkeys;
+    snapshot_rebase_word_flush(l, half, baseline_wkeys);
     memmove(l->word, l->word + half, l->wordlen - half);
     l->wordlen -= half;
     l->word[l->wordlen] = 0;
@@ -394,6 +583,7 @@ static const char *word_flush_half(hunmin_buffered_preedit *l) {
     }
     keys_clear(l);
     hm_cand_on_word_flush_half(l, out);
+    snapshot_fix_prefix_after_delivery(l);
     return out;
 }
 
@@ -521,7 +711,6 @@ static void attach_ic(hunmin_buffered_preedit *l, const char *layout_id) {
      * the very next 한/영 press (toggle_language) silently drops it back to the
      * B3 default of OFF. The composition state does NOT travel -- that is the
      * boundary's job and it has already committed. */
-    l->pending_restore = false;
     const int autoswitch = l->ic ? l->ic->autoswitch : 0;
     if (l->ic) {
         hunmin_ic_free(l->ic);
@@ -583,6 +772,7 @@ void hunmin_buffered_preedit_free(hunmin_buffered_preedit *l) {
     free(l->latin_id);
     free(l->word);
     free(l->states);
+    free(l->snaps);
     free(l->commit_out);
     free(l->preedit_out);
     free(l->keys);
@@ -657,6 +847,7 @@ static const char *boundary(hunmin_buffered_preedit *l, bool judge) {
     const size_t keys = l->keylen / 2; /* slots are (base, shift) pairs */
     keys_clear(l);
     l->keys_unreliable = false;
+    hm_layer_history_clear(l);
     /* Every boundary replaces the previous judgement: a finished word must not
      * be acted on after the next one starts, and a boundary that judges nothing
      * (a chord, a mode toggle, an abandoned word) clears the answer. */
@@ -876,53 +1067,70 @@ static bool commit_state_for(const hm_buf_t *pre_b, const char *pre_before, cons
     return true;
 }
 
-/* The last frontend-visible character of `word`, when it is a Hangul syllable
- * with a saved engine state. A trailing literal has no record and is not
- * restorable: the engine had no composition state for it. */
-static bool last_word_syllable_state(const hunmin_buffered_preedit *l, const word_comp_state **out, size_t *cut_out) {
-    if (!l->word || !l->wordlen || !l->nstates) return false;
-    const size_t cut = word_last_char_cut(l);
-    const word_comp_state *st = &l->states[l->nstates - 1];
-    if (st->end != l->wordlen || st->start != cut) return false;
-    *out = st;
-    *cut_out = cut;
-    return true;
+static void candidate_clear_delivered_bad(hunmin_buffered_preedit *l, bool keep_for_held) {
+    size_t nw = 0, pl = 0;
+    bool kb = false;
+    int pv = -1;
+    hm_cand_save_snapshot_state(l, &nw, &kb, &pl, &pv);
+    if (!keep_for_held) kb = false;
+    hm_cand_restore_snapshot_state(l, nw, kb, pl, pv);
 }
 
-/* Copy a saved syllable state into an engine and render its jamo as preedit
- * (the saved text is already the engine's rendered UTF-8 for that syllable). */
-static void apply_syllable_state(hunmin_ic *ic, const char *text, size_t len, const hm_buf_t *b) {
-    ucschar pre[STR_CAP];
-    size_t pi = 0;
-    const unsigned char *p = (const unsigned char *)text;
-    size_t rem = len;
-    while (rem && pi < STR_CAP - 1) {
-        uint32_t cp;
-        size_t n = cp_next(p, &cp);
-        if (!n || n > rem) break;
-        pre[pi++] = (ucschar)cp;
-        p += n;
-        rem -= n;
+/* Rebind the stack after a fixed-prefix delivery that leaves only still-held
+ * composition (syllable-unit, TSF interim take_word): old frames are discarded
+ * and one bottom frame restores the depth-0 baseline when any held text remains. */
+static void checkpoint_restore_only(hunmin_buffered_preedit *l, size_t baseline_wkeys) {
+    bool held = layer_has_held_text(l);
+    hm_snapshot base;
+    snapshot_make_baseline(l, &base, baseline_wkeys);
+    l->nsnaplen = 0;
+    l->history_lost = false;
+    if (held) {
+        if (!snapshot_push_record(l, &base)) {
+            l->nsnaplen = 0;
+            l->history_lost = true;
+        }
     }
-    pre[pi] = 0;
-    ic->b = *b;
-    memcpy(ic->preedit, pre, (pi + 1) * sizeof(ucschar));
-    ic->commit[0] = 0;
+    keys_clear(l);
+    l->keys_unreliable = false;
+    l->judged = -1;
+    candidate_clear_delivered_bad(l, held);
 }
 
-/* Re-open the last syllable of `word` into the engine (FE18, issue #458). Only
- * a syllable with a saved state is moved; a trailing literal is left in the
- * word because the engine had no composition state for it. */
-static bool restore_last_word_syllable(hunmin_buffered_preedit *l) {
-    const word_comp_state *st = NULL;
-    size_t cut = 0;
-    if (!last_word_syllable_state(l, &st, &cut)) return false;
-    apply_syllable_state(l->ic, l->word + cut, l->wordlen - cut, &st->b);
-    l->wordlen = cut;
-    l->word[cut] = 0;
-    l->nstates--;
-    l->pending_restore = false;
-    return true;
+/* Rebind after a word_cap half flush: word_flush_half already rebased retained
+ * tail frames; insert the depth-0 fixed-prefix baseline and keep a top frame
+ * that removes only a still-in-flight engine syllable when tail text remains. */
+static void checkpoint_word_flush(hunmin_buffered_preedit *l, size_t baseline_wkeys) {
+    bool held = layer_has_held_text(l);
+    hm_snapshot base;
+    snapshot_make_baseline(l, &base, baseline_wkeys);
+    if (l->nsnaplen > 0) {
+        if (!snapshot_prepend_record(l, &base)) {
+            l->nsnaplen = 0;
+            l->history_lost = true;
+        }
+    } else if (held) {
+        if (!snapshot_push_record(l, &base)) {
+            l->nsnaplen = 0;
+            l->history_lost = true;
+        }
+    }
+    if (held && l->commit_policy == HUNMIN_COMMIT_AT_BOUNDARY && l->wordlen > 0) {
+        const char *pre = l->ic ? hunmin_ic_preedit(l->ic) : "";
+        if (pre && *pre) {
+            hm_snapshot top;
+            snapshot_capture(l, &top);
+            memset(&top.b, 0, sizeof top.b);
+            top.T = 0;
+            top.keylen = 0;
+            top.keys_unreliable = false;
+            top.judged = -1;
+            (void)snapshot_push_record(l, &top);
+        }
+    }
+    l->keys_unreliable = false;
+    l->judged = -1;
+    candidate_clear_delivered_bad(l, held);
 }
 
 int hunmin_buffered_preedit_process_key(hunmin_buffered_preedit *l, uint32_t base, uint32_t shift, hunmin_key_result *out) {
@@ -932,130 +1140,160 @@ int hunmin_buffered_preedit_process_key(hunmin_buffered_preedit *l, uint32_t bas
         out->preedit = "";
     }
     if (!l || !l->ic) return 0;
-    hm_cand_invalidate(l);
+    const bool is_bs = base == 0x08;
 
-    /* FE18 (issue #458) lazy restore: a BackSpace that emptied the engine left
-     * the last syllable in `word` pending. Another BackSpace must keep the old
-     * finished-syllable granularity (decline in the engine, then the layer pops
-     * one syllable), so only a non-BackSpace key re-opens it before normal key
-     * processing. The flag is cleared on both branches. */
-    if (l->pending_restore) {
-        const bool reopens = base != 0x08;
-        l->pending_restore = false;
-        if (reopens) (void)restore_last_word_syllable(l);
+    /* Capture the pre-key record before any layer/engine mutation. BackSpace
+     * itself never pushes a record. */
+    hm_snapshot pre;
+    bool have_pre = false;
+    if (!is_bs) {
+        snapshot_capture(l, &pre);
+        have_pre = true;
     }
 
-    /* The ic's composing text, copied BEFORE the key: it is invalidated by the
-     * next hunmin_ic_* call, and the symbol test below compares against it. */
-    char *pre_before = NULL;
-    hm_buf_t pre_b;
-    const bool word_mode = l->commit_policy != HUNMIN_COMMIT_PER_SYLLABLE;
-    if (word_mode) {
-        const char *pb = hunmin_ic_preedit(l->ic);
-        if (pb && *pb) pre_before = dup_or_null(pb);
-        pre_b = l->ic->b;
-    }
-
-    bool consumed = hunmin_ic_process_key(l->ic, base, shift);
-    if (consumed && base == 0x08) {
-        /* FE18 (issue #398): a BackSpace the engine consumed edited the
-         * in-flight syllable, which is part of the same composing word as the
-         * layer's buffer. The key log cannot un-press the deleted key, so the
-         * readings abstain for the rest of the word instead of replaying it;
-         * the delete commits nothing and is not recorded as a key. */
-        l->keys_unreliable = true;
-        hm_cand_on_backspace(l);
-        set_commit(l, "");
-        /* FE18 (issue #458): if that delete emptied the engine's syllable while
-         * `word` still holds text, mark the last syllable for lazy restoration.
-         * Do NOT put its state back yet: the display already shows it from
-         * `word`, and a following BackSpace must still pop finished syllables
-         * one at a time from `word` as before. The next non-BackSpace key
-         * re-opens it before processing. */
-        if (word_mode) {
-            const char *pre = hunmin_ic_preedit(l->ic);
-            if ((!pre || !*pre) && l->wordlen) l->pending_restore = true;
+    /* Successful snapshot pop: exact pre-key restore, depth decremented; zero
+     * visible text does not matter, a record is always poppable. */
+    bool popped = false;
+    bool consumed = false;
+    bool render_advance = true;
+    if (is_bs) {
+        if (l->nsnaplen > 0) {
+            hm_snapshot rec = l->snaps[--l->nsnaplen];
+            snapshot_restore_record(l, &rec);
+            hm_cand_invalidate(l);
+            set_commit(l, "");
+            consumed = true;
+            popped = true;
+            render_advance = false;
+            if (word_layer_is_empty(l)) clear_empty_word_state(l);
+        } else if (!(l->history_lost && layer_has_held_text(l))) {
+            /* Clean empty layer (or only a delivered fixed prefix remains):
+             * decline/pass without a boundary or candidate-state wipe. */
+            if (out) {
+                out->consumed = 0;
+                out->commit = "";
+                out->preedit = build_preedit(l);
+            }
+            return 0;
         }
-        if (word_layer_is_empty(l)) clear_empty_word_state(l);
-    } else if (consumed) {
-        hm_cand_on_key(l, base, shift);
-        const char *c = drain_engine_commit(l);
-        bool ended_by_symbol = false;
-        if (l->commit_policy == HUNMIN_COMMIT_PER_SYLLABLE) {
-            set_commit(l, c); /* deliver the syllable now */
-            hm_cand_on_delivered(l, c);
-        } else {
-            hm_buf_t commit_state;
-            size_t syl_len = 0;
-            if (commit_state_for(&pre_b, pre_before, c, &commit_state, &syl_len))
-                word_append_with_state(l, c, &commit_state, 0, syl_len);
-            else
-                word_append(l, c); /* hold it until the boundary */
-            /* ReqMode4: "A symbol is also a termination condition." The symbol stays
-             * in the delivered text, and the judgement runs on the word BEFORE
-             * it -- `음` judged and delivered, then `.` -- because the whole
-             * `음.` is not a word in either language and would abstain.
-             *
-             * The key was consumed, so no frontend will insert the symbol: it
-             * rides in this commit (ReqMode10: the client ends up holding exactly the
-             * text the person typed). */
-            size_t symlen = trailing_symbol_bytes(l->word);
-            if (symlen && symlen < (size_t)l->wordlen) {
-                char *sym = malloc(symlen + 1);
-                if (sym) {
-                    memcpy(sym, l->word + l->wordlen - symlen, symlen);
-                    sym[symlen] = 0;
-                    l->wordlen -= symlen;
-                    l->word[l->wordlen] = 0;
-                    word_states_truncate(l, l->wordlen);
-                    const char *word = boundary(l, true);
-                    size_t n = strlen(word);
-                    char *both = malloc(n + symlen + 1);
-                    if (both) {
-                        memcpy(both, word, n);
-                        memcpy(both + n, sym, symlen + 1);
-                        set_commit(l, both);
-                        free(both);
-                    } else {
-                        set_commit(l, word);
+    }
+
+    if (!popped) {
+        hm_cand_invalidate(l);
+
+        /* The ic's composing text, copied BEFORE the key: it is invalidated by the
+         * next hunmin_ic_* call, and the symbol test below compares against it. */
+        char *pre_before = NULL;
+        hm_buf_t pre_b;
+        const bool word_mode = l->commit_policy != HUNMIN_COMMIT_PER_SYLLABLE;
+        if (word_mode) {
+            const char *pb = hunmin_ic_preedit(l->ic);
+            if (pb && *pb) pre_before = dup_or_null(pb);
+            pre_b = l->ic->b;
+        }
+
+        consumed = hunmin_ic_process_key(l->ic, base, shift) != 0;
+        if (consumed && is_bs) {
+            /* Unrecoverable-history fallback: retain the existing deletion
+             * behavior and abstain for the rest of the word. */
+            l->keys_unreliable = true;
+            hm_cand_on_backspace(l);
+            set_commit(l, "");
+            if (word_layer_is_empty(l)) clear_empty_word_state(l);
+        } else if (consumed) {
+            hm_cand_on_key(l, base, shift);
+            const char *c = drain_engine_commit(l);
+            bool ended_by_symbol = false;
+            bool delivery = false;
+            size_t baseline_wkeys = 0;
+            bool word_flush_delivery = false;
+            if (l->commit_policy == HUNMIN_COMMIT_PER_SYLLABLE) {
+                set_commit(l, c); /* deliver the syllable now */
+                hm_cand_on_delivered(l, c);
+                if (c && *c) {
+                    delivery = true;
+                    baseline_wkeys = hm_cand_key_count_now(l);
+                }
+            } else {
+                hm_buf_t commit_state;
+                size_t syl_len = 0;
+                bool have_state = commit_state_for(&pre_b, pre_before, c, &commit_state, &syl_len);
+                word_append_with_state(l, c, have_state ? &commit_state : NULL, 0,
+                                       have_state ? syl_len : 0);
+                /* ReqMode4: "A symbol is also a termination condition." ... */
+                size_t symlen = trailing_symbol_bytes(l->word);
+                if (symlen && symlen < (size_t)l->wordlen) {
+                    char *sym = malloc(symlen + 1);
+                    if (sym) {
+                        memcpy(sym, l->word + l->wordlen - symlen, symlen);
+                        sym[symlen] = 0;
+                        l->wordlen -= symlen;
+                        l->word[l->wordlen] = 0;
+                        word_states_truncate(l, l->wordlen);
+                        const char *word = boundary(l, true);
+                        size_t n = strlen(word);
+                        char *both = malloc(n + symlen + 1);
+                        if (both) {
+                            memcpy(both, word, n);
+                            memcpy(both + n, sym, symlen + 1);
+                            set_commit(l, both);
+                            free(both);
+                        } else {
+                            set_commit(l, word);
+                        }
+                        free(sym);
+                        ended_by_symbol = true;
                     }
-                    free(sym);
-                    ended_by_symbol = true;
+                }
+                if (!ended_by_symbol) {
+                    const char *flushed = word_flush_half(l, &baseline_wkeys);
+                    if (flushed && *flushed) {
+                        delivery = true;
+                        word_flush_delivery = true;
+                    }
                 }
             }
-            if (!ended_by_symbol) {
-                /* ReqMode4: a word past WORD_CAP delivers its first half here, so
-                 * what the frontend must render stays bounded. "" for every real
-                 * word. */
-                (void)word_flush_half(l);
+            if (ended_by_symbol) {
+                /* boundary() already cleared the stack and key log. */
+            } else if (delivery) {
+                if (word_flush_delivery) {
+                    checkpoint_word_flush(l, baseline_wkeys);
+                } else {
+                    checkpoint_restore_only(l, baseline_wkeys);
+                }
+                keys_clear(l); /* delivered keys are never raw MODES history */
+            } else {
+                if (have_pre) (void)snapshot_push_record(l, &pre);
+                keys_push(l, base, shift); /* the Latin reading's raw material */
             }
+        } else if (backspace_deletes_word(l, base)) {
+            /* FE18 fallback: the key edited the composing word, nothing committed. */
+            hm_cand_on_backspace(l);
+            set_commit(l, "");
+            consumed = true;
+            if (word_layer_is_empty(l)) clear_empty_word_state(l);
+        } else if (!is_bs) {
+            /* A declined key IS the boundary: the engine finalises the syllable it
+             * was holding, and the frontend passes the key to its client. */
+            (void)boundary(l, true);
         }
-        if (!ended_by_symbol) keys_push(l, base, shift); /* the Latin reading's raw material */
-    } else if (backspace_deletes_word(l, base)) {
-        /* FE18: the key is OURS -- it edited the composing word, so nothing is
-         * committed and nothing reaches the client. */
-        hm_cand_on_backspace(l);
-        set_commit(l, "");
-        consumed = true;
-        if (word_layer_is_empty(l)) clear_empty_word_state(l);
-    } else {
-        /* A declined key IS the boundary: the engine finalises the syllable it
-         * was holding, and the frontend passes the key to its client. Every
-         * frontend used to spell this out itself. */
-        (void)boundary(l, true);
+        free(pre_before);
     }
 
-    free(pre_before);
     if (out) {
         out->consumed = consumed ? 1 : 0;
         out->commit = l->commit_out ? l->commit_out : "";
-        out->preedit = build_preedit_adv(l, true);
+        out->preedit = build_preedit_adv(l, render_advance);
     }
     return consumed ? 1 : 0;
 }
 
 int hunmin_buffered_preedit_peek_key(const hunmin_buffered_preedit *l, uint32_t base, uint32_t shift) {
     if (!l || !l->ic) return 0;
+    if (base == 0x08) {
+        if (l->nsnaplen > 0) return 1;
+        return (l->history_lost && layer_has_held_text(l)) ? 1 : 0;
+    }
     /* Same rule as hunmin_ic_peek_key: the state is all inside the ic, so a
      * by-value copy answers without consuming the key. ext8 is the original
      * ic's allocation and is never touched by process_key; clear it in the
@@ -1063,12 +1301,6 @@ int hunmin_buffered_preedit_peek_key(const hunmin_buffered_preedit *l, uint32_t 
     hunmin_ic copy = *l->ic;
     copy.ext8 = NULL;
     copy.extcap = 0;
-    if (l->pending_restore && base != 0x08) {
-        const word_comp_state *st = NULL;
-        size_t cut = 0;
-        if (last_word_syllable_state(l, &st, &cut))
-            apply_syllable_state(&copy, l->word + cut, l->wordlen - cut, &st->b);
-    }
     return hunmin_ic_process_key(&copy, base, shift) ? 1 : 0;
 }
 
@@ -1089,6 +1321,7 @@ const char *hunmin_buffered_preedit_delivered(const hunmin_buffered_preedit *l) 
 
 void hunmin_buffered_preedit_reset(hunmin_buffered_preedit *l) {
     if (!l || !l->ic) return;
+    hm_layer_history_clear(l);
     hunmin_ic_reset(l->ic);
     word_clear(l);
     keys_clear(l);
@@ -1123,7 +1356,9 @@ bool hunmin_buffered_preedit_set_option(hunmin_buffered_preedit *l, const char *
     if (!strcmp(name, "judge_timing")) {
         if (value != 0 && value != 1) return false;
         l->judge_timing = value;
-        /* The display rule changed under the word: the stability run restarts. */
+        /* The display rule changed under the word: the display epoch advances
+         * and the stability run restarts; pending judged is preserved. */
+        l->judge_epoch++;
         l->judge_run = 0;
         l->judge_verdict = -1;
         l->judge_shown = 0;
@@ -1136,6 +1371,7 @@ bool hunmin_buffered_preedit_set_option(hunmin_buffered_preedit *l, const char *
     if (!strcmp(name, "judge_hold")) {
         if (value < 0 || value > 16) return false;
         l->judge_hold = value;
+        l->judge_epoch++;
         l->judge_run = 0;
         l->judge_verdict = -1;
         l->judge_shown = 0;
@@ -1371,9 +1607,15 @@ const char *hunmin_special_name(hunmin_special_function fn) {
 
 const char *hunmin_buffered_preedit_take_word(hunmin_buffered_preedit *l) {
     if (!l || !l->ic) return "";
+    /* Empty take_word is a true no-op: returns "" and touches no word/key/
+     * candidate state, cache generation or snapshot stack. */
+    if (!l->word || l->wordlen == 0) return "";
+    size_t baseline_wkeys = hm_cand_key_count_now(l);
+    if (l->nstates) baseline_wkeys = l->states[l->nstates - 1].key_index;
     const char *out = set_commit(l, l->word ? l->word : "");
     word_clear(l);
     hm_cand_on_take_word(l, out);
+    checkpoint_restore_only(l, baseline_wkeys);
     return out;
 }
 
@@ -1409,6 +1651,7 @@ int hunmin_buffered_preedit_toggle_language(hunmin_buffered_preedit *l, hunmin_k
     attach_ic(l, next);
     word_clear(l);
     hm_cand_on_layout_change(l);
+    hm_layer_history_clear(l);
     if (out) {
         out->consumed = 1;
         out->commit = commit;

@@ -144,7 +144,14 @@ a diff against an empty expectation.
    engine consumed the character.
 5. **The expectation is tier A's.** A `.gold` file is produced by running the same
    sequence through `hunmin-sim --trace` and recording commit/preedit. The runner never
-   invents an expected value; it only compares.
+   invents an expected value; it only compares. **Exception (FE18/#509, 2026-12-26):**
+   in per-syllable (`commit_mode: syllable`) traces, a BackSpace over a syllable
+   delivery checkpoint follows the ruled delivered-prefix exception: the already
+   delivered syllable stays fixed, the new in-flight frame is popped (empty preedit),
+   and the next BackSpace declines/passes. `tests/conformance/x11/case-dubeolsik.trace.in`
+   and `.trace.gold` record that layer expectation rather than the engine-only `ㄱ`
+   jamo-deletion path; `tools/off-identity-check.py` checks the same checkpoint under
+   ReqMode14. Other events keep tier A's expectations verbatim.
 
 ## Word-buffered adapters (`meta.delivery`)
 

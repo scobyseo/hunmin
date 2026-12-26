@@ -21,13 +21,21 @@ it. `tests/golden/judgement-r8.jsonl` is driven too, as pairs: for every case
 whose corpus entry says the judgement switches, the same keys with `autoswitch`
 0 must deliver what the engine delivers (ReqMode15), and the switch itself is the
 control -- a case that no longer switches fails rather than being skipped. The
-engine `--check` corpus and the per-syllable policy remain the exact oracle.
-After a FE18/#458 BackSpace compose the word-commit boundary layer is allowed
-to differ from the engine-only path (2026-12-20 FE5 ruling,
-`docs/SPEC-MODES.md §ReqMode14`); there it is compared against the same
-boundary layer with the autoswitch feature absent (no second language, no
-English data), and through a case's first BackSpace it is compared against the
-engine too. It exists because a check that runs a GLOBBED corpus has one failure mode a
+engine `--check` corpus and the per-syllable policy remain the exact oracle
+where no delivered-prefix checkpoint is involved. After a FE18/#458 BackSpace
+compose the word-commit boundary layer is allowed to differ from the engine-only
+path (2026-12-20 FE5 ruling), and the 2026-12-26 FE18/#509 ruling applies the
+same delivered-prefix exception to per-syllable delivery checkpoints: text
+already delivered to the client is outside the layer's reach while the layer
+restores its own snapshot state (`docs/SPEC-MODES.md §ReqMode14`,
+`docs/DESIGN-BACKSPACE-SNAPSHOT.md §4.3/§8`). There the affected layer is
+compared against the same layer with the autoswitch feature absent (no second
+language, no English data): through a case's first BackSpace the boundary layer
+is compared against the engine too, and the per-syllable layer is compared
+against the engine until a delivery-checkpoint BackSpace (the expected
+exception is the per-syllable BackSpace walk after `rkrk` in
+`tests/golden/case-dubeolsik.jsonl`; unrelated non-checkpoint cases stay
+byte-for-byte with the engine). It exists because a check that runs a GLOBBED corpus has one failure mode a
 green run cannot show: a file that silently stops being driven. So every globbed
 file must appear in the tool's own "OK <path>" line, and the exclusions below are
 named with the test that covers them instead — an exclusion without a home is

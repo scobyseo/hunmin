@@ -3097,6 +3097,34 @@ int hm_cand_prefix_empty(const hunmin_buffered_preedit *l) {
     return l->cand->prefix_len == 0;
 }
 
+size_t hm_cand_key_count_now(const hunmin_buffered_preedit *l) {
+    return (l && l->cand) ? l->cand->nwkeys : 0;
+}
+
+void hm_cand_save_snapshot_state(const hunmin_buffered_preedit *l,
+                                 size_t *nwkeys, bool *keys_bad,
+                                 size_t *prefix_len, int *prefix_valid) {
+    hm_cand_layer *c = l ? l->cand : NULL;
+    if (nwkeys) *nwkeys = c ? c->nwkeys : 0;
+    if (keys_bad) *keys_bad = c ? c->keys_bad : false;
+    if (prefix_len) *prefix_len = c ? c->prefix_len : 0;
+    if (prefix_valid) *prefix_valid = c ? c->prefix_valid : -1;
+}
+
+void hm_cand_restore_snapshot_state(hunmin_buffered_preedit *l,
+                                    size_t nwkeys, bool keys_bad,
+                                    size_t prefix_len, int prefix_valid) {
+    if (!l || !l->cand) return;
+    hm_cand_layer *c = l->cand;
+    if (nwkeys > c->nwkeys) nwkeys = c->nwkeys;
+    c->nwkeys = nwkeys;
+    c->keys_bad = keys_bad;
+    if (prefix_len > c->prefix_len) prefix_len = c->prefix_len;
+    c->prefix_len = prefix_len;
+    if (c->prefix) c->prefix[prefix_len] = 0;
+    c->prefix_valid = prefix_valid;
+}
+
 uint32_t hm_cand_lexicon_count(const hunmin_buffered_preedit *l) {
     if (!l || !l->ctx) return 0;
     hm_cand_data *d = cand_data_ensure(l->ctx);
@@ -5137,6 +5165,7 @@ struct hunmin_mixed_request {
     int max_evals;
     int next_suffix_len;
     int evaluated_total;
+    size_t raw_missing; /* leading whole-word keys with no raw MODES log (#509 checkpoint) */
     cand_vec accumulated;
     hm_prepared_view *view;
 };
@@ -5195,7 +5224,8 @@ static struct hunmin_mixed_request *mixed_request_create(hunmin_buffered_preedit
         l->commit_policy == HUNMIN_COMMIT_PER_SYLLABLE) return NULL;
     if (c->suspended || c->keys_bad || l->keys_unreliable) return NULL;
     size_t N = c->nwkeys;
-    if (N < 2 || N > CAND_MAX_WORD_KEYS_DEFAULT || l->keylen / 2 != N) return NULL;
+    size_t raw_have = l->keylen / 2;
+    if (N < 2 || N > CAND_MAX_WORD_KEYS_DEFAULT || raw_have > N) return NULL;
     if ((int)N < d->rules.mixed_min_typed_keys) return NULL;
     int max_suffix = d->rules.mixed_max_suffix_keys;
     if (max_suffix > (int)N - 1) max_suffix = (int)N - 1;
@@ -5211,8 +5241,22 @@ static struct hunmin_mixed_request *mixed_request_create(hunmin_buffered_preedit
     r->max_evals = max_evals;
     r->next_suffix_len = 1;
     r->evaluated_total = 0;
+    r->raw_missing = N - raw_have;
     memcpy(r->keys, c->wkeys, N);
-    memcpy(r->raw, l->keys, N * 2 * sizeof(uint32_t));
+    /* #509 clears raw MODES keys for delivered prefixes while candidate
+     * whole-word wkeys retain them. Rebuild only the missing leading raw pairs
+     * from those canonical tokens; the still-held tail keeps its raw event. */
+    for (size_t i = 0; i < N; i++) {
+        if (i < r->raw_missing) {
+            uint8_t tok = c->wkeys[i];
+            r->raw[2 * i] = (uint32_t)(tok & 0x7f);
+            r->raw[2 * i + 1] = (tok & 0x80) ? 1u : 0u;
+        } else {
+            size_t j = i - r->raw_missing;
+            r->raw[2 * i] = l->keys[2 * j];
+            r->raw[2 * i + 1] = l->keys[2 * j + 1];
+        }
+    }
     const char *tw = hunmin_buffered_preedit_candidate_typed_word(l);
     if (!tw) tw = "";
     if (strlen(tw) >= sizeof r->latin_reading) { free(r); return NULL; }
@@ -5484,9 +5528,13 @@ static bool mixed_snapshot_matches(const hunmin_buffered_preedit *l,
     if (l->hangul_mode || !l->ic->autoswitch ||
         l->commit_policy == HUNMIN_COMMIT_PER_SYLLABLE) return false;
     if (c->suspended || c->keys_bad || l->keys_unreliable) return false;
-    if (req->N != (int)c->nwkeys || l->keylen != c->nwkeys * 2) return false;
+    size_t raw_have = l->keylen / 2;
+    if (req->N != (int)c->nwkeys || raw_have > c->nwkeys ||
+        c->nwkeys - raw_have != req->raw_missing) return false;
     if (memcmp(req->keys, c->wkeys, c->nwkeys) != 0) return false;
-    if (memcmp(req->raw, l->keys, c->nwkeys * 2 * sizeof(uint32_t)) != 0)
+    if (raw_have &&
+        memcmp(req->raw + req->raw_missing * 2, l->keys,
+               raw_have * 2 * sizeof(uint32_t)) != 0)
         return false;
     if (req->prefix_len != c->prefix_len) return false;
     if (req->prefix_len &&
@@ -6982,7 +7030,7 @@ int hunmin_buffered_preedit_candidate_choose(hunmin_buffered_preedit *l, int i, 
     hm_ic_clear_composition(l->ic);
     hm_layer_word_clear(l);
     l->keys_unreliable = false;
-    l->pending_restore = false;
+    hm_layer_history_clear(l);
     l->judged = -1;
     l->judge_run = 0;
     l->judge_verdict = -1;

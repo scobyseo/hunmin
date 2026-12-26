@@ -607,7 +607,7 @@ public:
         ClearPendingRecordState();
     }
 
-    void RefreshSuggestion(ITfContext *pic) override {
+    void RefreshSuggestion(ITfContext *pic, bool restoreOnly = false) override {
         InvalidateMixed();
         lastMetadataValid_ = false;
         hunmin_buffered_preedit *layer = backend_->Layer();
@@ -692,7 +692,7 @@ public:
         if (rows.empty()) {
             suggestListGeneration_ = 0;
             HideSuggestionPresentation();
-            ScheduleMixed();
+            if (!restoreOnly) ScheduleMixed();
             return;
         }
 
@@ -749,7 +749,8 @@ public:
                             (!latinMode || strcmp(llayId, layId) != 0);
         bool wroteAny = false;
         hunmin_suggestion_session *session = hunmin_suggestion_frontend_session();
-        if (session && hunmin_suggestion_frontend_enabled() && !suggestRows_.empty() && !modelVersion.empty() &&
+        if (restoreOnly) pendingRound_ = false;
+        if (!restoreOnly && session && hunmin_suggestion_frontend_enabled() && !suggestRows_.empty() && !modelVersion.empty() &&
             modelVersion.size() <= 48 && layId && *layId && (!latinMode || llayOk)) {
             pendingRound_ = true;
             pendingSuggestionUs_ = suggestionUs;
@@ -883,12 +884,12 @@ public:
         pendingRound_ = false;
 #endif
         UpdateSuggestionWindow();
-        ScheduleMixed();
+        if (!restoreOnly) ScheduleMixed();
     }
 
     void PollMixed() override { DrainMixedReady(); }
 
-    void OnKeyDeliverySettled(ITfContext *pic) override {
+    void OnKeyDeliverySettled(ITfContext *pic, bool restoreOnly = false) override {
         InvalidateMixed();
         std::string finalWord;
         const bool have = CaptureTypedWord(&finalWord);
@@ -912,7 +913,7 @@ public:
         if (hadPending) TriggerSuggestionIngest();
         if (candActive_)
             return; /* Hanja owns the surface; FE24 suspended */
-        RefreshSuggestion(pic);
+        RefreshSuggestion(pic, restoreOnly);
     }
 
     void OnBoundaryBeforeDelivery(const std::string &finalWordPrecomposed, bool hasFinalWord) override {

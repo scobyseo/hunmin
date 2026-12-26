@@ -147,6 +147,12 @@ reconciling the Hanja source layer is a named issue (§8.3).
 
 ### 2.4 Service paths that must call the candidate hooks
 
+> **Superseded 2026-12-26 (issue #509):** the delete-unit/Backspace
+> `keys_unreliable` and FE18 abstention clauses in this section are the
+> pre-#509 rule, retained as measurement history. Current mechanism is
+> `docs/DESIGN-BACKSPACE-SNAPSHOT.md` (Android delete units §4.5, FE25 order
+> §5.2); requirement is `docs/SPEC-FRONTEND.md#§FE18` (2026-12-26 amendment).
+
 All service paths — not only `touchEngine.onKey` — go through one boundary/invalidation
 helper. For every path below the chip is cleared/re-rendered, the FE25 round is settled
 where stated, and the context ring cleared where stated. `layerDisplay` is captured
@@ -158,7 +164,7 @@ where stated, and the context ring cleared where stated. `layerDisplay` is captu
 | **space** (`dispatchTouchKeyRaw` special case, never `onKey`) | capture `e.preedit()` first, clear chip | `roundBoundary(preeditBefore)` before `commitWord`; then space | ring updated by boundary inside engine |
 | symbol commit (`commitSymbolFromTouch`) | clear chip | `roundBoundary(preeditBefore)` before `commitWord` | engine boundary |
 | language toggle (`toggleHangulEnglish`, UI/hardware/judgement) | clear chip | `modeSwitched()`; selected settling already at tap | clear in engine |
-| delete unit / swipe-left / long-press (`deleteByUnit`, `deleteBySwipeUnit`) | clear chip | Backspace after boundary is an ordinary edit; an unselected pending round settles at next boundary with observed word | engine keys-unreliable resets candidates |
+| delete unit / swipe-left / long-press (`deleteByUnit`, `deleteBySwipeUnit`) | clear chip | Backspace after boundary is an ordinary edit; an unselected pending round settles at next boundary with observed word | engine keys-unreliable resets candidates (pre-#509 rule; superseded 2026-12-26 by `docs/DESIGN-BACKSPACE-SNAPSHOT.md`) |
 | voice/external text (`commitExternalText`) | clear chip | `roundBoundary(preeditBefore)` before text | engine `external_text` clears ring |
 | layout switch (`setLayout`) | clear chip | settle unselected pending with observed word / `modeSwitched` as applicable | engine clears |
 | selection move (`onUpdateSelection` abandoning composition) | clear chip | unselected pending → `roundBoundary(observed)` or `unknown` if word unobservable | `candidate_context_clear` |
@@ -265,6 +271,12 @@ convention).
 
 ## 4. Display policy, selection and replacement (FE24, FE5, FE18)
 
+> **Superseded 2026-12-26 (issue #509):** the Backspace bullet's candidate-key
+> unreliable/refresh-0/hide rule is pre-#509, retained as measurement history.
+> Current mechanism is `docs/DESIGN-BACKSPACE-SNAPSHOT.md` (§4.5, §5.2, §6.1);
+> shared composition/autoswitch restoration applies on hardware, while Android
+> hardware candidate surface/FE25 remains out of scope per FE24/KP27.
+
 - **Parameterized display policy (B6):** `candidate_shown_max` (1..8, provisional
   default `2` — the #308 trial, not a ruling) and `candidate_show_exact` (0/1, provisional default `0`) are per-surface
   parameters exposed through the layer option surface (owner #456; distinct from engine
@@ -315,7 +327,7 @@ convention).
   wording is changed here. The classifier `HUNMIN_KEY_CANDIDATE_SELECT` path calls this
   same `commitCandidate`/`select`+`roundBoundary` sequence, not a second settlement path.
   (4) clear the chip; `choose` updates the context ring with the chosen word.
-- **Backspace (FE18):** a Backspace that edits the word makes the engine key log
+- **Backspace (FE18; pre-#509 rule, superseded 2026-12-26 by `docs/DESIGN-BACKSPACE-SNAPSHOT.md`):** a Backspace that edits the word makes the engine key log
   unreliable; `candidate_refresh` returns 0, the chip hides and no candidate is offered
   until a new word. Backspace after selection is an ordinary edit (§5.2).
 - **Secure editors:** no candidate display, refresh, record or offer; keys are forwarded

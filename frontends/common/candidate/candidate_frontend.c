@@ -1491,7 +1491,7 @@ static void mixed_schedule_after_refresh(hunmin_candidate_frontend *cf,
     }
 }
 
-int hunmin_candidate_frontend_refresh(hunmin_candidate_frontend *cf) {
+static int candidate_refresh_impl(hunmin_candidate_frontend *cf, int reason) {
     if (!cf || !cf->layer || !cf->enabled) return 0;
     if (cf->view.owner == HUNMIN_CANDIDATE_OWNER_HANJA) return 0;
     if (cf->suspended) return 0;
@@ -1513,7 +1513,8 @@ int hunmin_candidate_frontend_refresh(hunmin_candidate_frontend *cf) {
     if (shown <= 0) {
         cf->view_generation = 0;
         if (cf->view.owner == HUNMIN_CANDIDATE_OWNER_FE24) view_clear_notify(cf);
-        mixed_schedule_after_refresh(cf, t0, wall_ms);
+        if (reason != HUNMIN_CANDIDATE_REFRESH_RESTORED)
+            mixed_schedule_after_refresh(cf, t0, wall_ms);
         return cf->view.count > 0 ? cf->view.count : 0;
     }
     hunmin_candidate_view_begin(&cf->view, HUNMIN_CANDIDATE_OWNER_FE24);
@@ -1545,10 +1546,22 @@ int hunmin_candidate_frontend_refresh(hunmin_candidate_frontend *cf) {
     cf->view.cursor = 0;
     cf->view_generation =
         hunmin_buffered_preedit_candidate_list_generation(cf->layer);
-    record_suggestion(cf, shown, lat_us);
+    if (reason != HUNMIN_CANDIDATE_REFRESH_RESTORED)
+        record_suggestion(cf, shown, lat_us);
+    else
+        (void)lat_us;
     notify_window(cf, 1);
-    mixed_schedule_after_refresh(cf, t0, wall_ms);
+    if (reason != HUNMIN_CANDIDATE_REFRESH_RESTORED)
+        mixed_schedule_after_refresh(cf, t0, wall_ms);
     return cf->view.count > 0 ? cf->view.count : shown;
+}
+
+int hunmin_candidate_frontend_refresh(hunmin_candidate_frontend *cf) {
+    return candidate_refresh_impl(cf, HUNMIN_CANDIDATE_REFRESH_NORMAL);
+}
+
+int hunmin_candidate_frontend_refresh_reason(hunmin_candidate_frontend *cf, int reason) {
+    return candidate_refresh_impl(cf, reason);
 }
 
 const hunmin_candidate_view *hunmin_candidate_frontend_view(const hunmin_candidate_frontend *cf) {
@@ -1680,9 +1693,10 @@ void hunmin_candidate_frontend_layer_rebuild(hunmin_candidate_frontend *cf) {
     trigger_ingest(cf);
 }
 
-void hunmin_candidate_frontend_after_feed(hunmin_candidate_frontend *cf,
-                                          const char *observed_final_word,
-                                          int word_ended, int mode_changed) {
+void hunmin_candidate_frontend_after_feed_reason(hunmin_candidate_frontend *cf,
+                                                 const char *observed_final_word,
+                                                 int word_ended, int mode_changed,
+                                                 int reason) {
     if (!cf) return;
     frontend_mixed_invalidate(cf);
     discard_pending_language(cf);
@@ -1701,7 +1715,14 @@ void hunmin_candidate_frontend_after_feed(hunmin_candidate_frontend *cf,
         if (cf->view.owner == HUNMIN_CANDIDATE_OWNER_FE24) view_clear_notify(cf);
         return;
     }
-    (void)hunmin_candidate_frontend_refresh(cf);
+    (void)hunmin_candidate_frontend_refresh_reason(cf, reason);
+}
+
+void hunmin_candidate_frontend_after_feed(hunmin_candidate_frontend *cf,
+                                          const char *observed_final_word,
+                                          int word_ended, int mode_changed) {
+    hunmin_candidate_frontend_after_feed_reason(cf, observed_final_word, word_ended,
+                                                mode_changed, HUNMIN_CANDIDATE_REFRESH_NORMAL);
 }
 
 void hunmin_candidate_frontend_dismiss(hunmin_candidate_frontend *cf,

@@ -1059,12 +1059,20 @@ enum class DeleteUnit(val pref: String, val label: String) {
         fun lastCharJamoCount(display: String): Int =
             if (display.isEmpty()) 0 else jamoCount(display.last())
 
-        /** Upper bound on DELs needed to walk [display] to [syllableDeleteTarget]. */
+        /** Input keys a display character can consume on state-dependent /
+         *  compound layouts: its NFD jamo count plus a composition margin
+         *  (compound vowels/jong and P2 state-dependent keys need extra presses). */
+        private fun estimatedDeleteKeyBound(c: Char): Int =
+            if (isHangulSyllable(c)) jamoCount(c) + 2 else maxOf(1, jamoCount(c))
+
+        /** Upper bound on DELs needed to walk [display] to [syllableDeleteTarget].
+         *  Each DEL now pops one input-key snapshot (#509), so the bound is an
+         *  input-key estimate, never the bare rendered character count. */
         fun syllableDeleteDelBound(display: String): Int {
             if (display.isEmpty()) return 0
             val target = syllableDeleteTarget(display)
             var n = 0
-            for (i in target.length until display.length) n += jamoCount(display[i])
+            for (i in target.length until display.length) n += estimatedDeleteKeyBound(display[i])
             return n
         }
     }
