@@ -1,14 +1,11 @@
 # DESIGN-MIXED-STEM-PARTICLE — mixed Latin stem + Korean particle candidates (issue #339)
 
 Status: **design record, revised 2026-12-26 after the maintainer's direction on
-ranked competition, atomic command tokens and input latency; design and
-documentation only.** The previously implemented state on
-`scobyseo/task/339-mixed-stem-particle` is the committed `candidate/2` artifact
-and its code/tests/measurements, recorded historically in
-`docs/IMPLEMENTATION-456.md`. This revision changes the design and the target
-data contract and requires a later implementation/regeneration; it does not
-edit engine code, data files or tests, and the committed `candidate/2`
-artifact is untouched. Requirement text lives in `docs/SPEC-FRONTEND.md` §FE24
+ranked competition, atomic command tokens and input latency; implemented
+2026-12-26 on `scobyseo/task/339-mixed-stem-particle` as `candidate/3` data and
+the deferred mixed/API/FE25 changes, recorded in `docs/IMPLEMENTATION-456.md`.**
+The earlier implemented state was the `candidate/2` artifact, kept
+historically in `docs/IMPLEMENTATION-456.md`. Requirement text lives in `docs/SPEC-FRONTEND.md` §FE24
 and §FE25 (2026-12-26 amendments; FE24 carries the earlier maintainer words,
 the six-decision ruling and the later direction quoted below), with the data
 contract in `docs/SPEC-SCHEMA.md` §Shared recognition data and the boundary
@@ -1100,7 +1097,7 @@ provisional measurement-gated values (six-decision option A for the prior
 fields; new fields are initial values gated by measurement) and are tunable by
 measured data without a new requirement ruling:
 
-| file | target change for `candidate/3` (next implementation; current tree remains `candidate/2`) |
+| file | `candidate/3` change (implemented 2026-12-26) |
 |---|---|
 | `recognize-latin.bin` | Format version bump `HMLAT001` version 1 -> 2 with the same per-entry layout; classes add `0x04` atomic/non-combinable. Builder sets `0x04` on command/code tokens absent from `modes/en-US.json` (current inputs: 22,474 of 26,890 rows; en-US-coincident rows stay combinable); whole exact/prefix/command/mixed-stem eligibility is unchanged, compound-part eligibility excludes atomic rows. Loader/doctor accept v1 legacy (no atomic) and v2; v2 classes must have at least one of `0x01`/`0x02` and no bits outside `0x07`; bit `0x04` alone/unknown bits fail closed. Old engines reject v2 fail closed; package engine+data together. |
 | `recognize-rules.json` | Schema string/version stay `hunmin.candidate-recognize-rules/1` and `1`. `mixed` adds `min_typed_keys` integer in [1,64] (initial 3) and `deferred_max_splits_per_call` integer in [1,64] (initial 4); existing fields `particle_attachment_classes`, `stem_sources`, `min_stem_len`, `max_splits`, `max_suffix_keys`, `max_candidates` keep their contracts. `suppress_when_whole_recognized` becomes optional legacy-only: accepted as boolean for `candidate/2` data (engine honors true/false), omitted in committed `candidate/3` (absence = ranked competition). No suppression field is written by the new builder. Doctor validates exact class vocabulary, uniqueness/non-empty lists, finite in-range integer bounds (booleans rejected), matching particle rows by the subset predicate, classification counts, legacy field boolean if present, and absence in committed `candidate/3`. |
