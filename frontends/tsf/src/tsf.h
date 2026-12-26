@@ -353,6 +353,9 @@ struct Candidates {
     virtual bool ChooseSuggestion(ITfContext *pic, int row) = 0;
     /* Refresh/snapshot/present the suggestion list (after delivery settles). */
     virtual void RefreshSuggestion(ITfContext *pic) = 0;
+    /* Owner-thread drain of any completed deferred mixed request (message-loop
+     * WM_APP callback and deterministic test/FlushPendingDocWrites drain). */
+    virtual void PollMixed() = 0;
     /* Capture+settle after a key delivery settled: closes any previous pending
      * round from the post-key whole typed word and refreshes a new list. */
     virtual void OnKeyDeliverySettled(ITfContext *pic) = 0;
@@ -539,7 +542,11 @@ public:
     /* Drop the in-flight word and any live composition without delivering
      * or judging it (keystroke focus loss, issue #420). */
     void DiscardInFlightWord();
-    void FlushPendingDocWrites() { delivery_->FlushPending(); }
+    void FlushPendingDocWrites() {
+        delivery_->FlushPending();
+        if (cand_)
+            cand_->PollMixed();
+    }
     /* Read GUID_PROP_INPUTSCOPE through the shared mapping and apply the
      * shared pure policy. A bypass purges the in-flight composition here,
      * before either key phase can compose or judge anything. */

@@ -37,6 +37,12 @@
 #include <fcitx/surroundingtext.h>
 #include <fcitx/text.h>
 #include <algorithm>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <thread>
 #include <type_traits>
 #include <chrono>
 #include <fstream>
@@ -341,6 +347,86 @@ private:
     Text comment_;
 };
 
+struct HunminMixedShared {
+    std::mutex mu;
+    std::condition_variable cv;
+    std::deque<std::pair<uint64_t, hunmin_mixed_request *>> queue;
+    std::thread thread;
+    bool threadStarted = false;
+    bool stop = false;
+    bool alive = true;
+    uint64_t readyJob = 0;
+    hunmin_mixed_request *readyReq = nullptr;
+    hunmin_candidate_frontend *cf = nullptr;
+    std::function<void(std::function<void()>)> post;
+};
+
+static void hunminMixedWorkerLoop(std::shared_ptr<HunminMixedShared> sh) {
+    for (;;) {
+        std::pair<uint64_t, hunmin_mixed_request *> job{};
+        {
+            std::unique_lock<std::mutex> lk(sh->mu);
+            sh->cv.wait(lk, [&]() { return sh->stop || !sh->queue.empty(); });
+            if (sh->stop) break;
+            job = sh->queue.front();
+            sh->queue.pop_front();
+        }
+        int rc = 1;
+        while (rc == 1) {
+            bool stopping = false;
+            {
+                std::lock_guard<std::mutex> lk(sh->mu);
+                stopping = sh->stop;
+            }
+            if (stopping) break;
+            rc = hunmin_buffered_preedit_candidate_mixed_request_compute(job.second, 4);
+        }
+        if (rc == 2) {
+            bool notify = false;
+            std::function<void(std::function<void()>)> post;
+            {
+                std::lock_guard<std::mutex> lk(sh->mu);
+                if (sh->stop || !sh->alive) {
+                    hunmin_buffered_preedit_candidate_mixed_request_release(job.second);
+                    continue;
+                }
+                if (sh->readyReq)
+                    hunmin_buffered_preedit_candidate_mixed_request_release(sh->readyReq);
+                sh->readyJob = job.first;
+                sh->readyReq = job.second;
+                notify = true;
+                post = sh->post;
+            }
+            if (notify && post) {
+                auto shCopy = sh;
+                post([shCopy]() {
+                    uint64_t j = 0;
+                    hunmin_mixed_request *r = nullptr;
+                    hunmin_candidate_frontend *cf = nullptr;
+                    {
+                        std::lock_guard<std::mutex> lk(shCopy->mu);
+                        if (!shCopy->alive || !shCopy->readyReq) return;
+                        j = shCopy->readyJob;
+                        r = shCopy->readyReq;
+                        shCopy->readyJob = 0;
+                        shCopy->readyReq = nullptr;
+                        cf = shCopy->cf;
+                    }
+                    if (r) {
+                        if (cf)
+                            hunmin_candidate_frontend_mixed_complete(cf, j, r);
+                        hunmin_buffered_preedit_candidate_mixed_request_release(r);
+                    }
+                });
+            } else {
+                hunmin_buffered_preedit_candidate_mixed_request_release(job.second);
+            }
+        } else {
+            hunmin_buffered_preedit_candidate_mixed_request_release(job.second);
+        }
+    }
+}
+
 class HunminState : public InputContextProperty {
 public:
     HunminState(HunminAdapter *engine, InputContext *ic) : engine_(engine), ic_(ic) {
@@ -350,12 +436,111 @@ public:
         host.hanja_reset_metadata = candHanjaResetMetadata;
         host.apply_language = candApplyLanguage;
         cand_ = hunmin_candidate_frontend_new("fcitx5", &host);
+        mixed_ = std::make_shared<HunminMixedShared>();
+        mixed_->cf = cand_;
+        mixed_->post = [engine = engine_](std::function<void()> fn) {
+            engine->postMixedEvent(std::move(fn));
+        };
+        hunmin_candidate_mixed_hooks mh{};
+        mh.user = this;
+        mh.submit = &HunminState::mixedSubmit;
+        mh.cancel = &HunminState::mixedCancel;
+        mh.post_owner = &HunminState::mixedPostOwner;
+        mh.ui_refresh = &HunminState::mixedUiRefresh;
+        if (cand_) hunmin_candidate_frontend_set_mixed_hooks(cand_, &mh);
     }
 
     ~HunminState() override {
+        if (mixed_) {
+            std::lock_guard<std::mutex> lk(mixed_->mu);
+            mixed_->alive = false;
+            mixed_->cf = nullptr;
+        }
+        hunmin_candidate_frontend_set_mixed_hooks(cand_, nullptr);
         hunmin_candidate_frontend_free(cand_); cand_ = nullptr;
+        stopMixed();
         if (preedit_) hunmin_buffered_preedit_free(preedit_);
         hunmin_conversion_free(conversion_);
+    }
+
+    static int mixedSubmit(void *user, uint64_t job, hunmin_mixed_request *req) {
+        auto *st = static_cast<HunminState *>(user);
+        if (!st || !st->mixed_ || !req) return 0;
+        auto sh = st->mixed_;
+        /* Scheduler ref was retained by the shared glue before submit; on
+         * return 0 the glue releases it, on return 1 the worker owns it. */
+        bool ok = false;
+        {
+            std::lock_guard<std::mutex> lk(sh->mu);
+            if (!sh->stop && sh->alive) {
+                if (!sh->threadStarted) {
+                    try {
+                        sh->thread = std::thread([sh]() { hunminMixedWorkerLoop(sh); });
+                        sh->threadStarted = true;
+                    } catch (...) {
+                        sh->threadStarted = false;
+                    }
+                }
+                if (sh->threadStarted) {
+                    sh->queue.emplace_back(job, req);
+                    ok = true;
+                }
+            }
+        }
+        if (!ok)
+            return 0;
+        sh->cv.notify_one();
+        return 1;
+    }
+    static void mixedCancel(void *user, uint64_t job) {
+        (void)user;
+        (void)job;
+    }
+    static int mixedPostOwner(void *user, uint64_t job, hunmin_mixed_request *req) {
+        (void)user;
+        (void)job;
+        (void)req;
+        return 0; /* submit returns 1; post_owner is not the inline path */
+    }
+    static void mixedUiRefresh(void *user, uint64_t epoch) {
+        (void)epoch;
+        auto *st = static_cast<HunminState *>(user);
+        if (!st || !st->cand_) return;
+        const int open = hunmin_candidate_view_count(hunmin_candidate_frontend_view(st->cand_)) > 0;
+        st->candidateWindowChanged(open ? 1 : 0);
+    }
+    void stopMixed() {
+        auto sh = mixed_;
+        if (!sh) return;
+        {
+            std::lock_guard<std::mutex> lk(sh->mu);
+            sh->alive = false;
+            sh->cf = nullptr;
+            sh->stop = true;
+        }
+        sh->cv.notify_all();
+        std::thread th;
+        {
+            std::lock_guard<std::mutex> lk(sh->mu);
+            if (sh->threadStarted) {
+                th = std::move(sh->thread);
+                sh->threadStarted = false;
+            }
+        }
+        if (th.joinable()) th.join();
+        std::deque<std::pair<uint64_t, hunmin_mixed_request *>> queued;
+        hunmin_mixed_request *ready = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(sh->mu);
+            queued.swap(sh->queue);
+            ready = sh->readyReq;
+            sh->readyReq = nullptr;
+            sh->readyJob = 0;
+        }
+        for (auto &j : queued)
+            hunmin_buffered_preedit_candidate_mixed_request_release(j.second);
+        if (ready)
+            hunmin_buffered_preedit_candidate_mixed_request_release(ready);
     }
 
     bool candidateViewActive() const { return hunmin_candidate_view_count(hunmin_candidate_frontend_view(cand_)) > 0; }
@@ -914,6 +1099,7 @@ private:
     int policy_ = -1; /* HUNMIN_COMMIT_*, the policy preedit_ was built with */
     std::string layout_;
     hunmin_candidate_frontend *cand_ = nullptr;
+    std::shared_ptr<HunminMixedShared> mixed_;
     int candidateStillActive_ = 0;
     bool candidateReverse_ = false;
     std::string candidateSource_;
@@ -1001,11 +1187,16 @@ void HunminAdapter::specialPerform(void * /*user*/, hunmin_special_function fn) 
      * the chord at all; the actual switch is inside libhunmin. */
 }
 
+void HunminAdapter::postMixedEvent(std::function<void()> fn) {
+    mixedDispatcher_.schedule(std::move(fn));
+}
+
 HunminAdapter::~HunminAdapter() {
     HUNMIN_FCITX_SUGGESTION_TIMER_SYNC(instance_, false);
     HUNMIN_SUGGESTION_HOOK_SHUTDOWN();
 }
 HunminAdapter::HunminAdapter(Instance *instance) : instance_(instance), factory_([this](InputContext &ic) { return new HunminState(this, &ic); }) {
+    mixedDispatcher_.attach(&instance_->eventLoop());
 #ifdef HUNMIN_SUGGESTION_RECORD
     HUNMIN_SUGGESTION_HOOK_START();
 #endif

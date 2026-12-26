@@ -22,11 +22,16 @@
 #include "../../common/session/hunmin_session.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <limits>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 #include <windows.h>
@@ -118,10 +123,14 @@ static const char *DerivedEp(uint32_t ei, uint32_t ew) {
 }
 #endif
 
+static const UINT kHunminMixedNotifyMsg = WM_APP + 0x339;
+static LRESULT CALLBACK HunminMixedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
+
 class HunminCandidates : public Candidates {
 public:
     explicit HunminCandidates(CandBackend &backend) : backend_(&backend) {}
     ~HunminCandidates() override {
+        StopMixed();
         hunmin_conversion_free(conv_);
         if (suggestPic_) {
             suggestPic_->Release();
@@ -179,7 +188,38 @@ public:
     uint64_t pendingDrainSeq_ = 0;
     std::string pendingDrainText_;
     uint64_t pendingSuggestionUs_ = 0;
+    uint64_t pendingWallMs_ = 0;
     uint64_t pendingSeqs_[kMaxShownSuggestions] = {0};
+
+    /* Deferred mixed pass (issue #339): owner-thread snapshot per refresh,
+     * worker-thread compute, owner-thread prepare/precommit/commit publish. */
+    std::thread mixedThread_;
+    std::mutex mixedMu_;
+    std::condition_variable mixedCv_;
+    struct MixedJob {
+        uint64_t job = 0;
+        hunmin_mixed_request *req = nullptr;
+    };
+    std::deque<MixedJob> mixedQueue_;
+    std::atomic<bool> mixedStop_{false};
+    bool mixedThreadStarted_ = false;
+    uint64_t mixedJobSeq_ = 0;
+    hunmin_mixed_request *mixedReq_ = nullptr;
+    uint64_t mixedReadyJob_ = 0;
+    hunmin_mixed_request *mixedReadyReq_ = nullptr;
+    HWND mixedHwnd_ = nullptr;
+    /* Last refresh metadata captured for precommit input construction even
+     * when the immediate engine list was empty. */
+    uint64_t lastSuggestionUs_ = 0;
+    uint64_t lastWallMs_ = 0;
+    std::string lastTypedPre_;
+    std::string lastModelVersion_;
+    std::string lastLay_;
+    std::string lastLlay_;
+    int lastTypedKeyCount_ = 0;
+    bool lastLatinMode_ = false;
+    bool lastLlayOk_ = false;
+    bool lastMetadataValid_ = false;
 
     /* --- Candidates (Hanja) --- */
     bool Active() const override { return candActive_; }
@@ -196,6 +236,7 @@ public:
     }
 
     void Close() override {
+        InvalidateMixed();
         if (conv_ && convCtx_ == backend_->EngineContext())
             hunmin_conversion_cancel(conv_);
         backend_->SetConversionDisplay("");
@@ -407,6 +448,7 @@ public:
         hunmin_buffered_preedit *layer = backend_->Layer();
         if (!layer || !suggestActive_ || row < 0 || row >= suggestShownCount_ || row >= (int)suggestEngineIdx_.size())
             return false;
+        InvalidateMixed();
         const int engineIdx = suggestEngineIdx_[row];
         const uint64_t rowSeq = (row < kMaxShownSuggestions) ? pendingSeqs_[row] : 0;
         hunmin_key_result out{};
@@ -563,6 +605,8 @@ public:
     }
 
     void RefreshSuggestion(ITfContext *pic) override {
+        InvalidateMixed();
+        lastMetadataValid_ = false;
         hunmin_buffered_preedit *layer = backend_->Layer();
         lastRecordUs_ = 0;
         if (!layer || candActive_) {
@@ -623,10 +667,29 @@ public:
         lastRefreshUs_ = hunmin_session_now_us(nullptr) - t0;
         if (lastRefreshUs_ == 0)
             lastRefreshUs_ = 1; /* measured floor: positive model latency */
+        lastSuggestionUs_ = t0;
+        lastWallMs_ = hunmin_session_wall_ms();
+        lastTypedPre_ = typedPre;
+        lastModelVersion_ = modelVersion;
+        lastTypedKeyCount_ = typedKeyCount;
+        lastLatinMode_ = !backend_->HangulMode();
+        const char *mixLay = backend_->HangulLayoutId();
+        const char *mixLlay = backend_->LatinLayoutId();
+        lastLay_ = (mixLay && *mixLay) ? mixLay : "";
+        lastLlay_ = (mixLlay && *mixLlay) ? mixLlay : "";
+        lastLlayOk_ = !lastLay_.empty() && !lastLlay_.empty() &&
+                      (!lastLatinMode_ || lastLlay_ != lastLay_);
+#ifdef HUNMIN_SUGGESTION_RECORD
+        lastMetadataValid_ = !lastModelVersion_.empty() &&
+                             lastModelVersion_.size() <= 48 &&
+                             !lastLay_.empty() &&
+                             (!lastLatinMode_ || lastLlayOk_);
+#endif
 
         if (rows.empty()) {
             suggestListGeneration_ = 0;
             HideSuggestionPresentation();
+            ScheduleMixed();
             return;
         }
 
@@ -687,6 +750,7 @@ public:
             modelVersion.size() <= 48 && layId && *layId && (!latinMode || llayOk)) {
             pendingRound_ = true;
             pendingSuggestionUs_ = suggestionUs;
+            pendingWallMs_ = wallMs;
             pendingSelected_ = false;
             pendingSelectedValid_ = false;
             pendingChooseLanguage_ = -1;
@@ -816,9 +880,13 @@ public:
         pendingRound_ = false;
 #endif
         UpdateSuggestionWindow();
+        ScheduleMixed();
     }
 
+    void PollMixed() override { DrainMixedReady(); }
+
     void OnKeyDeliverySettled(ITfContext *pic) override {
+        InvalidateMixed();
         std::string finalWord;
         const bool have = CaptureTypedWord(&finalWord);
         /* Post-key capture: an observed empty word (e.g. Backspace delete-all)
@@ -845,6 +913,7 @@ public:
     }
 
     void OnBoundaryBeforeDelivery(const std::string &finalWordPrecomposed, bool hasFinalWord) override {
+        InvalidateMixed();
         if (pendingRound_) {
             if (pendingSelected_ && pendingDrain_) {
                 SettleAllExplicit(HUNMIN_SUGGESTION_OUTCOME_UNKNOWN);
@@ -871,6 +940,7 @@ public:
     }
 
     void SettlePendingModeSwitched() override {
+        InvalidateMixed();
         if (pendingRound_)
             SettleAllExplicit(HUNMIN_SUGGESTION_OUTCOME_MODE_SWITCHED);
         ClearPendingRecordState();
@@ -879,6 +949,7 @@ public:
     }
 
     void SettlePendingUnknown() override {
+        InvalidateMixed();
         if (pendingRound_)
             SettleAllExplicit(HUNMIN_SUGGESTION_OUTCOME_UNKNOWN);
         ClearPendingRecordState();
@@ -887,6 +958,7 @@ public:
     }
 
     void HideSuggestionAfterExternalSettle() override {
+        InvalidateMixed();
         /* The shared hook already entered secure and settled UNKNOWN. Do not
          * re-settle or overwrite; just hide the presentation and forget our
          * tracking of that round. */
@@ -895,6 +967,7 @@ public:
     }
 
     void OnContextChange(const std::string &finalWordPrecomposed, bool hasFinalWord) override {
+        InvalidateMixed();
         if (pendingRound_) {
             if (pendingSelected_) {
                 /* Focus/document change before a queued candidate drain settles
@@ -935,6 +1008,508 @@ private:
         (void)backend_->ApplyCandidateJudgement(ctx, language);
     }
 
+    void InvalidateMixed() {
+        ++mixedJobSeq_;
+        if (mixedReq_) {
+            hunmin_buffered_preedit_candidate_mixed_request_cancel(mixedReq_);
+            hunmin_buffered_preedit_candidate_mixed_request_release(mixedReq_);
+            mixedReq_ = nullptr;
+        }
+        if (backend_) {
+            if (hunmin_buffered_preedit *layer = backend_->Layer())
+                hunmin_buffered_preedit_candidate_mixed_discard(layer);
+        }
+    }
+
+    void EnsureMixedWindow() {
+        if (mixedHwnd_)
+            return;
+        static bool registered = false;
+        HINSTANCE inst = GetModuleHandleW(nullptr);
+        if (!registered) {
+            WNDCLASSEXW wc{};
+            wc.cbSize = sizeof wc;
+            wc.lpfnWndProc = &HunminMixedWndProc;
+            wc.hInstance = inst;
+            wc.lpszClassName = L"HunminTsfMixedNotify";
+            if (RegisterClassExW(&wc) ||
+                GetLastError() == ERROR_CLASS_ALREADY_EXISTS)
+                registered = true;
+        }
+        if (!registered)
+            return;
+        HWND h = CreateWindowExW(0, L"HunminTsfMixedNotify", L"", 0, 0, 0, 0, 0,
+                                 HWND_MESSAGE, nullptr, inst, nullptr);
+        if (h) {
+            SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)this);
+            mixedHwnd_ = h;
+        }
+    }
+
+    void ScheduleMixed() {
+        hunmin_buffered_preedit *layer = backend_ ? backend_->Layer() : nullptr;
+        if (!layer)
+            return;
+        hunmin_mixed_request *req = nullptr;
+        if (!hunmin_buffered_preedit_candidate_mixed_request_new(layer, &req) ||
+            !req) {
+            hunmin_buffered_preedit_candidate_mixed_discard(layer);
+            return;
+        }
+        EnsureMixedWindow();
+        ++mixedJobSeq_;
+        const uint64_t job = mixedJobSeq_;
+        mixedReq_ = req;
+        hunmin_buffered_preedit_candidate_mixed_request_retain(req);
+        {
+            std::lock_guard<std::mutex> lk(mixedMu_);
+            if (!mixedThreadStarted_) {
+                mixedStop_.store(false);
+                mixedThread_ = std::thread([this]() { MixedWorkerLoop(); });
+                mixedThreadStarted_ = true;
+            }
+            mixedQueue_.push_back(MixedJob{job, req});
+        }
+        mixedCv_.notify_one();
+    }
+
+    void MixedWorkerLoop() {
+        for (;;) {
+            MixedJob job;
+            {
+                std::unique_lock<std::mutex> lk(mixedMu_);
+                mixedCv_.wait(lk, [this]() {
+                    return mixedStop_.load() || !mixedQueue_.empty();
+                });
+                if (mixedStop_.load())
+                    break;
+                job = mixedQueue_.front();
+                mixedQueue_.pop_front();
+            }
+            int rc = 1;
+            while (rc == 1 && !mixedStop_.load()) {
+                rc = hunmin_buffered_preedit_candidate_mixed_request_compute(
+                    job.req, 4);
+            }
+            if (rc == 2 && !mixedStop_.load()) {
+                HWND hwnd = nullptr;
+                {
+                    std::lock_guard<std::mutex> lk(mixedMu_);
+                    if (mixedReadyReq_)
+                        hunmin_buffered_preedit_candidate_mixed_request_release(
+                            mixedReadyReq_);
+                    mixedReadyJob_ = job.job;
+                    mixedReadyReq_ = job.req;
+                    hwnd = mixedHwnd_;
+                }
+                if (hwnd)
+                    PostMessageW(hwnd, kHunminMixedNotifyMsg, 0, 0);
+            } else {
+                hunmin_buffered_preedit_candidate_mixed_request_release(job.req);
+            }
+        }
+    }
+
+    void StopMixed() {
+        ++mixedJobSeq_;
+        if (mixedReq_) {
+            hunmin_buffered_preedit_candidate_mixed_request_cancel(mixedReq_);
+            hunmin_buffered_preedit_candidate_mixed_request_release(mixedReq_);
+            mixedReq_ = nullptr;
+        }
+        if (backend_) {
+            if (hunmin_buffered_preedit *layer = backend_->Layer())
+                hunmin_buffered_preedit_candidate_mixed_discard(layer);
+        }
+        {
+            std::lock_guard<std::mutex> lk(mixedMu_);
+            mixedStop_.store(true);
+        }
+        mixedCv_.notify_all();
+        if (mixedThreadStarted_) {
+            if (mixedThread_.joinable())
+                mixedThread_.join();
+            mixedThreadStarted_ = false;
+        }
+        std::deque<MixedJob> queued;
+        hunmin_mixed_request *ready = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(mixedMu_);
+            queued.swap(mixedQueue_);
+            ready = mixedReadyReq_;
+            mixedReadyReq_ = nullptr;
+            mixedReadyJob_ = 0;
+        }
+        for (MixedJob &j : queued)
+            hunmin_buffered_preedit_candidate_mixed_request_release(j.req);
+        if (ready)
+            hunmin_buffered_preedit_candidate_mixed_request_release(ready);
+        if (mixedHwnd_) {
+            DestroyWindow(mixedHwnd_);
+            mixedHwnd_ = nullptr;
+        }
+    }
+
+    void DropMixedOwner(hunmin_mixed_request *req) {
+        if (mixedReq_ != req)
+            return;
+        mixedReq_ = nullptr;
+        ++mixedJobSeq_;
+        hunmin_buffered_preedit_candidate_mixed_request_cancel(req);
+        hunmin_buffered_preedit_candidate_mixed_request_release(req);
+        if (backend_) {
+            if (hunmin_buffered_preedit *layer = backend_->Layer())
+                hunmin_buffered_preedit_candidate_mixed_discard(layer);
+        }
+    }
+
+    void DrainMixedReady() {
+        uint64_t job = 0;
+        hunmin_mixed_request *req = nullptr;
+        {
+            std::lock_guard<std::mutex> lk(mixedMu_);
+            job = mixedReadyJob_;
+            req = mixedReadyReq_;
+            mixedReadyJob_ = 0;
+            mixedReadyReq_ = nullptr;
+        }
+        if (!req)
+            return;
+        if (job != mixedJobSeq_ || req != mixedReq_) {
+            /* Stale completion (newer key/boundary/teardown): drop the worker
+             * reference without touching the live owner request. */
+            hunmin_buffered_preedit_candidate_mixed_request_release(req);
+            return;
+        }
+        ApplyMixedReady(req);
+        hunmin_buffered_preedit_candidate_mixed_request_release(req);
+    }
+
+    void ApplyMixedReady(hunmin_mixed_request *req) {
+        hunmin_buffered_preedit *layer = backend_ ? backend_->Layer() : nullptr;
+        if (!layer) {
+            DropMixedOwner(req);
+            return;
+        }
+        hunmin_mixed_stage *staged = nullptr;
+        if (!hunmin_buffered_preedit_candidate_mixed_prepare_publish(
+                layer, req, &staged) || !staged) {
+            DropMixedOwner(req);
+            return;
+        }
+        const int shown =
+            hunmin_buffered_preedit_candidate_mixed_stage_shown_count(staged);
+        const int total =
+            hunmin_buffered_preedit_candidate_mixed_stage_count(staged);
+        if (shown <= 0 || shown > kMaxShownSuggestions) {
+            hunmin_buffered_preedit_candidate_mixed_stage_discard(staged);
+            DropMixedOwner(req);
+            return;
+        }
+        std::vector<int> idx;
+        std::vector<std::string> rows;
+        std::vector<int> pct;
+        for (int r = 0; r < shown; ++r) {
+            const int ei =
+                hunmin_buffered_preedit_candidate_mixed_stage_shown_index(staged, r);
+            if (ei < 0) {
+                hunmin_buffered_preedit_candidate_mixed_stage_discard(staged);
+                DropMixedOwner(req);
+                return;
+            }
+            const char *nfd =
+                hunmin_buffered_preedit_candidate_mixed_stage_text(staged, ei);
+            rows.push_back(HunminPrecompose(nfd ? nfd : ""));
+            idx.push_back(ei);
+            const double conf =
+                hunmin_buffered_preedit_candidate_mixed_stage_confidence(staged, ei);
+            int p = std::isfinite(conf) ? (int)std::floor(conf + 0.5) : -1;
+            if (p < 0) p = 0;
+            if (p > 100) p = 100;
+            pct.push_back(p);
+        }
+        const int firstEi = idx[0];
+        const char *firstKind =
+            hunmin_buffered_preedit_candidate_mixed_stage_kind(staged, firstEi);
+        const char *firstCause =
+            hunmin_buffered_preedit_candidate_mixed_stage_cause(staged, firstEi);
+        std::string kind = firstKind ? firstKind : "";
+        std::string cause = firstCause ? firstCause : "";
+
+        bool precommitted = false;
+        bool abortPublish = false;
+#ifdef HUNMIN_SUGGESTION_RECORD
+        const uint64_t eventUs = hunmin_session_now_us(nullptr);
+        hunmin_suggestion_session *session = hunmin_suggestion_frontend_session();
+        const bool fe25 = session && hunmin_suggestion_frontend_enabled() &&
+                          !hunmin_suggestion_frontend_is_secure();
+        if (fe25) {
+            if (!lastMetadataValid_) {
+                abortPublish = true;
+            } else {
+                std::vector<hunmin_suggestion_input_v2> inputs;
+                const uint64_t suggestionUs =
+                    pendingRound_ ? pendingSuggestionUs_ : lastSuggestionUs_;
+                const uint64_t handleWallMs =
+                    pendingWallMs_ ? pendingWallMs_ : lastWallMs_;
+                const uint64_t inputSid =
+                    pendingRound_ ? suggestOid_ : nextOid_++;
+                if (pendingSelected_ || pendingDrain_ || suggestionUs == 0 ||
+                    handleWallMs == 0) {
+                    abortPublish = true;
+                } else if (!BuildStagedInputs(staged, rows, shown, suggestionUs,
+                                              handleWallMs, eventUs, inputSid,
+                                              inputs)) {
+                    abortPublish = true;
+                } else if (pendingRound_) {
+                    hunmin_suggestion_round_handle h;
+                    memset(&h, 0, sizeof h);
+                    h.sid = suggestOid_;
+                    h.suggestion_us = pendingSuggestionUs_;
+                    h.wall_ms = handleWallMs;
+                    h.nseq = 0;
+                    for (int i = 0; i < kMaxShownSuggestions; ++i)
+                        if (pendingSeqs_[i])
+                            h.seq[h.nseq++] = pendingSeqs_[i];
+                    if (h.nseq < 1 ||
+                        hunmin_suggestion_replace_shown_round_at_v2(
+                            session, &h, inputs.data(), shown, eventUs) != 0) {
+                        abortPublish = true;
+                    } else {
+                        pendingRound_ = true;
+                        pendingSuggestionUs_ = h.suggestion_us;
+                        pendingWallMs_ = h.wall_ms;
+                        pendingSelected_ = false;
+                        pendingSelectedValid_ = false;
+                        pendingChooseLanguage_ = -1;
+                        pendingDrain_ = false;
+                        pendingDrainSeq_ = 0;
+                        pendingDrainText_.clear();
+                        for (int i = 0; i < kMaxShownSuggestions; ++i)
+                            pendingSeqs_[i] = 0;
+                        for (int i = 0; i < h.nseq && i < kMaxShownSuggestions; ++i)
+                            pendingSeqs_[i] = h.seq[i];
+                        precommitted = true;
+                    }
+                } else {
+                    hunmin_suggestion_round_handle h;
+                    memset(&h, 0, sizeof h);
+                    if (hunmin_suggestion_write_round_at_v2(
+                            session, inputs.data(), shown, suggestionUs,
+                            handleWallMs, &h) != 0 || h.nseq < 1) {
+                        abortPublish = true;
+                    } else {
+                        suggestOid_ = h.sid;
+                        pendingRound_ = true;
+                        pendingSuggestionUs_ = h.suggestion_us;
+                        pendingWallMs_ = h.wall_ms;
+                        pendingSelected_ = false;
+                        pendingSelectedValid_ = false;
+                        pendingChooseLanguage_ = -1;
+                        pendingDrain_ = false;
+                        pendingDrainSeq_ = 0;
+                        pendingDrainText_.clear();
+                        for (int i = 0; i < kMaxShownSuggestions; ++i)
+                            pendingSeqs_[i] = 0;
+                        for (int i = 0; i < h.nseq && i < kMaxShownSuggestions; ++i)
+                            pendingSeqs_[i] = h.seq[i];
+                        precommitted = true;
+                    }
+                }
+            }
+        }
+#else
+        (void)precommitted;
+#endif
+        if (abortPublish) {
+            hunmin_buffered_preedit_candidate_mixed_stage_discard(staged);
+            DropMixedOwner(req);
+            return;
+        }
+        const uint64_t epoch =
+            hunmin_buffered_preedit_candidate_mixed_commit_publish(layer, staged);
+        if (epoch == 0) {
+            hunmin_buffered_preedit_candidate_mixed_stage_discard(staged);
+#ifdef HUNMIN_SUGGESTION_RECORD
+            if (precommitted) {
+                SettleAllExplicit(HUNMIN_SUGGESTION_OUTCOME_UNKNOWN);
+                ClearPendingRecordState();
+            }
+#endif
+            DropMixedOwner(req);
+            return;
+        }
+        suggestActive_ = true;
+        suggestEngineCount_ = total;
+        suggestShownCount_ = shown;
+        suggestEngineIdx_ = std::move(idx);
+        suggestRows_ = std::move(rows);
+        suggestConfidencePct_ = std::move(pct);
+        suggestText_ = suggestRows_[0];
+        suggestKind_ = kind;
+        suggestCause_ = cause;
+        const double margin =
+            hunmin_buffered_preedit_candidate_margin(layer);
+        const bool mValid = std::isfinite(margin);
+        const bool mInf = std::isinf(margin) && margin > 0.0;
+        suggestMarginValid_ = mValid;
+        suggestMarginInfinite_ = mInf;
+        suggestMarginMilli_ = (mValid && !mInf) ? margin * 1000.0 : 0.0;
+        suggestListGeneration_ = epoch;
+        suggestRecorded_ = precommitted;
+        suggestClickRow_ = 0;
+        if (!suggestPic_) {
+            if (ITfContext *last = backend_->LastCtx()) {
+                suggestPic_ = last;
+                suggestPic_->AddRef();
+            }
+        }
+#ifdef HUNMIN_SUGGESTION_RECORD
+        if (precommitted)
+            backend_->SyncSuggestionEngine();
+#endif
+        mixedReq_ = nullptr;
+        ++mixedJobSeq_;
+        hunmin_buffered_preedit_candidate_mixed_request_release(req);
+        UpdateSuggestionWindow();
+    }
+
+#ifdef HUNMIN_SUGGESTION_RECORD
+    bool BuildStagedInputs(const hunmin_mixed_stage *staged,
+                           const std::vector<std::string> &rows, int shown,
+                           uint64_t suggestionUs, uint64_t wallMs,
+                           uint64_t eventUs, uint64_t sid,
+                           std::vector<hunmin_suggestion_input_v2> &out) const {
+        if (!lastMetadataValid_ || lastModelVersion_.empty() ||
+            lastModelVersion_.size() > 48 || lastLay_.empty() ||
+            (lastLatinMode_ && !lastLlayOk_) || wallMs == 0)
+            return false;
+        const uint64_t lat = eventUs >= suggestionUs ? eventUs - suggestionUs : 0;
+        const unsigned listGuard =
+            hunmin_buffered_preedit_candidate_mixed_stage_list_guard(staged);
+        out.assign((size_t)shown, hunmin_suggestion_input_v2{});
+        for (int r = 0; r < shown; ++r) {
+            const int ei =
+                hunmin_buffered_preedit_candidate_mixed_stage_shown_index(staged, r);
+            if (ei < 0)
+                return false;
+            hunmin_suggestion_input_v2 &in2 = out[(size_t)r];
+            hunmin_suggestion_input &in = in2.v1;
+            in.wt = wallMs;
+            in.t = suggestionUs / 1000ull;
+            in.lat = lat;
+            in.mv = lastModelVersion_.c_str();
+            in.sf = "physical";
+            in.fe = "tsf";
+            in.lay = lastLay_.c_str();
+            in.llay = lastLlayOk_ ? lastLlay_.c_str() : nullptr;
+            in.mode = lastLatinMode_ ? "latin" : "hangul";
+            const char *engineKind =
+                hunmin_buffered_preedit_candidate_mixed_stage_kind(staged, ei);
+            const bool completion =
+                engineKind && !strcmp(engineKind, "completion");
+            in.ok = completion ? "completion" : "typo";
+            if (completion) {
+                in.cause = "none";
+                in.eu = "none";
+                in.ei = 255;
+                in.ep = "none";
+                in.ew = 0;
+                in.ed = 0;
+            } else {
+                const char *engineCause =
+                    hunmin_buffered_preedit_candidate_mixed_stage_cause(staged, ei);
+                const char *mapped = MappedCause(engineCause);
+                const int firstError =
+                    hunmin_buffered_preedit_candidate_mixed_stage_first_error(staged, ei);
+                const int typedKeyCount = lastTypedKeyCount_;
+                const bool endOk =
+                    !strcmp(mapped, "omission") || !strcmp(mapped, "doubling");
+                bool represented = strcmp(mapped, "unknown") != 0;
+                if (represented && firstError >= 0 && typedKeyCount > 0 &&
+                    typedKeyCount <= 254 && firstError <= 254) {
+                    const bool posOk = (firstError < typedKeyCount) ||
+                                       (firstError == typedKeyCount && endOk);
+                    if (!posOk)
+                        represented = false;
+                } else if (represented) {
+                    represented = false;
+                }
+                in.ed = 1;
+                if (represented) {
+                    in.cause = mapped;
+                    in.eu = "key";
+                    in.ei = (uint16_t)firstError;
+                    in.ew = (uint16_t)typedKeyCount;
+                    in.ep = DerivedEp((uint32_t)firstError, (uint32_t)typedKeyCount);
+                } else {
+                    in.cause = "unknown";
+                    in.eu = "none";
+                    in.ei = 255;
+                    in.ew = 0;
+                    in.ep = "none";
+                }
+            }
+            const unsigned guard =
+                hunmin_buffered_preedit_candidate_mixed_stage_guard(staged, ei);
+            in.gm = (uint16_t)suggestion_map_guard_bits(guard, listGuard);
+            const double fFreq = hunmin_buffered_preedit_candidate_mixed_stage_feature(
+                staged, ei, "frequency");
+            const double fCtx = hunmin_buffered_preedit_candidate_mixed_stage_feature(
+                staged, ei, "context");
+            const double fEc = hunmin_buffered_preedit_candidate_mixed_stage_feature(
+                staged, ei, "edit_cost");
+            const double sc =
+                hunmin_buffered_preedit_candidate_mixed_stage_score(staged, ei);
+            in.mr = 0xFFFFFFFFu;
+            in.kr = 0xFFFFFFFFu;
+            in.kf = 0;
+            in.fm = 0;
+            if (std::isfinite(fFreq)) {
+                in.fm |= 0x0001u;
+                in.fq = ClampInt32(fFreq * 1000000.0);
+            }
+            const char *cl =
+                hunmin_buffered_preedit_candidate_mixed_stage_language(staged, ei);
+            const char *ck =
+                hunmin_buffered_preedit_candidate_mixed_stage_source_kind(staged, ei);
+            const int co =
+                hunmin_buffered_preedit_candidate_mixed_stage_opposite(staged, ei);
+            const bool koreanSource =
+                ck && (!strcmp(ck, "lexicon") || !strcmp(ck, "ending"));
+            if (koreanSource && std::isfinite(fCtx)) {
+                in.fm |= 0x0004u;
+                in.cx = ClampInt32(fCtx * 1000000.0);
+            } else {
+                in.cx = 0;
+            }
+            if (std::isfinite(fEc)) {
+                in.fm |= 0x0008u;
+                in.ec = ClampUInt32(fEc * 1000.0);
+            }
+            in.sc = (int)hunmin_candidate_score_to_sc(std::isfinite(sc) ? sc : 0.0);
+            in.rk = (uint8_t)r;
+            in.on = (uint8_t)shown;
+            in.sid = sid;
+            in.shown = 1;
+            in.suggested_word = rows[(size_t)r].c_str();
+            in.typed_word = lastTypedPre_.c_str();
+            const double conf =
+                hunmin_buffered_preedit_candidate_mixed_stage_confidence(staged, ei);
+            int cf = std::isfinite(conf) ? (int)std::floor(conf + 0.5) : -1;
+            if (cf < 0) cf = 0;
+            if (cf > 100) cf = 100;
+            in2.cl = (cl && *cl) ? cl : "hangul";
+            in2.co = (uint8_t)(co > 0 ? 1 : 0);
+            in2.ck = (ck && *ck) ? ck : "other";
+            in2.cf = (uint8_t)cf;
+            in2.cv = HUNMIN_CANDIDATE_CONFIDENCE_FORMULA;
+            in2.mc = "none";
+        }
+        return true;
+    }
+#endif
+
     void ClearPendingRecordState() {
         pendingRound_ = false;
         pendingSelected_ = false;
@@ -944,6 +1519,7 @@ private:
         pendingDrainSeq_ = 0;
         pendingDrainText_.clear();
         pendingSuggestionUs_ = 0;
+        pendingWallMs_ = 0;
         for (int i = 0; i < kMaxShownSuggestions; ++i)
             pendingSeqs_[i] = 0;
     }
@@ -1193,5 +1769,16 @@ private:
 
     CandBackend *backend_;
 };
+
+static LRESULT CALLBACK HunminMixedWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == kHunminMixedNotifyMsg) {
+        auto *self = reinterpret_cast<HunminCandidates *>(
+            GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (self)
+            self->PollMixed();
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
 
 Candidates *hunmin_tsf_hanja_candidates_new(CandBackend &backend) { return new HunminCandidates(backend); }

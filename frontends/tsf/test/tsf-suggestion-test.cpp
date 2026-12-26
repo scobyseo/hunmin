@@ -2069,9 +2069,10 @@ TEST_F(SuggestionTest, LatinOffIdentityNoLatinCandidates) {
 }
 
 /* 16b. #339 mixed Latin stem + Korean particle candidate through the shared
- * TSF candidate path: shown precomposed, chosen with no mode switch, FE25
- * ck=mixed record; absent under autoswitch OFF. Uses the committed engine
- * data root (libhunmin/data) which carries the candidate/2 mixed rules. */
+ * TSF deferred candidate path: candidate/3 schedules the mixed pass off the
+ * key thread and publishes on the owner thread after FlushPendingDocWrites;
+ * shown precomposed, chosen with no mode switch, FE25 ck=mixed record; absent
+ * under autoswitch OFF. Uses the committed candidate/3 engine data root. */
 TEST_F(SuggestionTest, MixedStemParticleCandidateOnAndOff) {
     const char *kSampleEun = "sample\xEC\x9D\x80";
     _putenv_s("HUNMIN_TSF_AUTOSWITCH", "1");
@@ -2084,6 +2085,12 @@ TEST_F(SuggestionTest, MixedStemParticleCandidateOnAndOff) {
     ASSERT_FALSE(Snap().hangulMode);
     TypeSug("samplejgs");
     HunminTsfSnapshot s = Snap();
+    for (int attempt = 0; attempt < 400 && !s.suggestActive; ++attempt) {
+        Flush();
+        s = Snap();
+        if (!s.suggestActive)
+            Sleep(5);
+    }
     ASSERT_TRUE(s.suggestActive) << "mixed candidate row is shown on the TSF surface";
     int mixedRow = -1;
     for (size_t i = 0; i < s.suggestRows.size(); ++i)
@@ -2120,6 +2127,9 @@ TEST_F(SuggestionTest, MixedStemParticleCandidateOnAndOff) {
     Key(HUNMIN_TSF_VIRTUAL_HANGEUL, &toggleEat);
     ASSERT_FALSE(Snap().hangulMode);
     TypeSug("samplejgs");
+    Flush();
+    Sleep(50);
+    Flush();
     s = Snap();
     EXPECT_FALSE(s.suggestActive) << "OFF Latin layer presents no mixed candidate";
     EXPECT_EQ(s.suggestEngineCount, 0);

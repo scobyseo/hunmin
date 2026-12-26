@@ -1,3 +1,4 @@
+find_package(Threads REQUIRED)
 add_fcitx5_addon(hunmin_addon hunminadapter.cpp)
 target_sources(hunmin_addon PRIVATE
     ${CMAKE_SOURCE_DIR}/frontends/common/session/hunmin_session.c
@@ -20,7 +21,7 @@ set_target_properties(hunmin_addon PROPERTIES
   OUTPUT_NAME hunmin
   LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/fcitx5-addon")
 
-target_link_libraries(hunmin_addon PRIVATE Fcitx5::Core Fcitx5::Config hunmin)
+target_link_libraries(hunmin_addon PRIVATE Fcitx5::Core Fcitx5::Config hunmin Threads::Threads)
 if(UNIX)
   target_link_libraries(hunmin_addon PRIVATE m)
 endif()
