@@ -114,9 +114,10 @@ static gboolean sink_mixed_poll(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 static void sink_schedule_mixed(void *user) {
-    HunminIbusEngine *engine = IBUS_ENGINE(user);
-    if (!engine) return;
-    g_main_context_invoke(NULL, sink_mixed_poll, g_object_ref(engine));
+    if (!user) return;
+    HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(user);
+    if (!HUNMIN_IS_IBUS_ENGINE(self)) return;
+    g_main_context_invoke(NULL, sink_mixed_poll, g_object_ref(self));
 }
 
 /* ------------------------------------------------------------- editor hint */
