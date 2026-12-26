@@ -2,8 +2,10 @@
 
 Status: implementation on branch `task/512-tsf-focus-window-cleanup`, worktree
 `C:/Workspace/worktrees/hunmin/task-512-tsf-focus-window-cleanup`, based on master
-`9d340b5b`. Implementation commit: `2b5ef691`
-(`tsf: discard in-flight word and pending interim state on focus loss (Refs #512)`).
+`9d340b5b`. Implementation commits: `2b5ef691`
+(`tsf: discard in-flight word and pending interim state on focus loss (Refs #512)`)
+and `f7f6a7a3`
+(`tsf: guard dispatch focus and cancel interim state on context switch (Refs #512)`).
 No requirement text, engine/ABI/layout/data/golden files, Android, Linux
 frontends, installer or installed TSF files were changed; no push/merge/issue
 closure was performed.
@@ -11,8 +13,8 @@ closure was performed.
 Requirement basis (unchanged): `docs/SPEC-TSF.md` §TSF20 and
 `docs/SPEC-FRONTEND.md` §FE23. Mechanism/design records:
 `docs/DESIGN-TSF-CANDIDATE.md` §3.1/§3.3 and `docs/WINDOWS-TSF-BUFFERING.md`
-(the dated 2026-12-27 record). Design/record updates: docs commit following
-`2b5ef691`.
+(the dated 2026-12-27 record). Design/record updates: docs commit `b542cd1b`
+and this follow-up record update after `f7f6a7a3`.
 
 ## Premise check
 
@@ -46,12 +48,24 @@ tree at `9d340b5b`. The issue premises matched the tree at that commit:
   `Delivery::DiscardPendingState()` before settling/hiding suggestion state,
   ending the composition empty, clearing notes and resetting the layer. Added
   the two `TsfCore` focus hooks (`DeliveryHasFocus`, `OnDeliveryFocusLost`)
-  used by the posted interim path.
+  used by the posted interim path. Follow-up: `ApplyContextChange(pic)` calls
+  `Delivery::DiscardPendingState()` before the suggestion/context settlement and
+  `lastCtx_` update, so a non-null document/context switch also cancels regular
+  pending interim `kPendingWrite`/`kPendingDrain` state; the same/different-
+  document FE23 branches still govern layer/ring/fused-copy preservation.
+- `frontends/tsf/src/candidates.cpp`: follow-up for validation
+  recommendation 5 — in `OnCandidateDrainResult(false, seq)`, when a queued
+  drain refuses after a failed `select` (`pendingSelected_`/`pendingSelectedValid_`
+  false, seq 0) and the original `pendingRound_` still exists,
+  `SettleAllExplicit(HUNMIN_SUGGESTION_OUTCOME_UNKNOWN)` settles the original
+  pending round's rows explicitly UNKNOWN instead of `ClearPendingRecordState()`
+  dropping tracking while the ring rows stay pending. The selected case keeps
+  its existing selected-seq UNKNOWN settlement.
 - `frontends/tsf/src/tsf.h`: `TsfCore` gained `DeliveryHasFocus()` /
   `OnDeliveryFocusLost()`; `Delivery` gained the default-no-op
-  `DiscardPendingState()` focus-loss cleanup contract, with the existing
-  `CancelPendingCandidateDrain()` kept for context-switch/Deactivate/secure
-  call sites.
+  `DiscardPendingState()` focus-loss cleanup contract (now used by both
+  focus-loss paths and document/context switches), with the existing
+  `CancelPendingCandidateDrain()` kept for Deactivate/secure call sites.
 - `frontends/tsf/src/delivery.cpp`: `InterimDelivery::DiscardPendingState()`
   cancels and resets every pending operation/timer (`kPendingWrite`,
   `kPendingDrain`, `kPendingCandidateDrain`), clears `pendingReplacement_`,
@@ -64,7 +78,8 @@ tree at `9d340b5b`. The issue premises matched the tree at that commit:
   control instead of re-resolving `GetFocus()` to an unrelated window, and
   validates fresh handles with `IsWindow()`.
 - No new test seam was needed: existing mock TSF/edit-control harnesses drive
-  both the thread-manager sink and the key-sink/InterimDelivery paths.
+  both the thread-manager sink, the key-sink/InterimDelivery paths and the real
+  EDIT host for dead-copy/replacement effects.
 
 ## Regression tests added (tier F1, `tsf-test`)
 
@@ -99,6 +114,55 @@ tree at `9d340b5b`. The issue premises matched the tree at that commit:
   focus-loss variant never alter the old or a new control document on later
   `FlushPendingDocWrites()`.
 
+Follow-up regression tests (coordinator review):
+
+- `DispatchFocusGuardCleansPendingInterimWrite` — queue `kPendingWrite`, drop
+  `ITfThreadMgr::GetFocus` to null with `tm->SetFocus(nullptr)` and no
+  `OnSetFocus` callback, call `FlushPendingDocWrites()`: the
+  `DeliveryHasFocus()==false -> OnDeliveryFocusLost()` branch runs cleanup,
+  writes nothing to the old control or a freshly reset control, and clears the
+  layer.
+- `DispatchFocusGuardCleansPendingInterimDrain` — same direct guard for a
+  queued `kPendingDrain`.
+- `DispatchFocusGuardCancelsPendingCandidateDrain` — same direct guard cancels
+  a queued candidate drain, settles the selected FE25 round UNKNOWN preserving
+  `sd` exactly once, and leaves both the old control and a freshly reset
+  control untouched.
+- `DifferentDocumentSwitchCancelsPendingInterimWrites` — non-null
+  `OnSetFocus(ITfDocumentMgr*)` to another document cancels pending
+  `kPendingWrite` and `kPendingDrain`; neither old nor new control receives a
+  stale write, and the different-document layer clear is preserved.
+- `SameDocumentSwitchCancelsPendingInterimWritesAndPreservesLayer` — the
+  same-document view switch (`SettleOldDocumentNotes`) cancels pending
+  `kPendingWrite`/`kPendingDrain` with no old/new-control write while keeping
+  the same-document layer/ring branch (display not reset).
+- `StaleSelectQueuedDrainFocusCleanupSettlesOriginalPendingRound` (record-ON) —
+  holds the suggestion key file so `select` fails while the ring stays intact,
+  restores the key, then focus-loss cleanup refuses the seq-0 queued drain and
+  asserts the original round's rows are `unknown` rather than left `pending`.
+- `FocusGuardCleanupClearsPendingDeadCopy` (LegacyTest, real EDIT host) —
+  host-termination dead-copy write cancelled by the Dispatch guard; after
+  resetting the control to a new document, a new key preserves the new
+  document's text instead of deleting it as a stale dead copy.
+- `FocusGuardCleanupClearsPendingReplacement` (LegacyTest, real EDIT host) —
+  Hanja replacement drain cancelled by the Dispatch guard; a later boundary
+  drain in a new document does not write the old Hanja over the new word.
+
+## Validation recommendation 5 finding (record-ON)
+
+Directly reachable in the #512 focus-loss/candidate-drain cleanup path and
+fixed tightly: after a failed selection record write (`select` nonzero),
+`ChooseSuggestion` queues the interim candidate drain with `selectedSeq = 0`
+and `pendingSelected_ = false`. Focus loss/context-switch cleanup then calls
+`DiscardPendingState` -> `OnCandidateDrainResult(false, 0)`; before the fix the
+refusal branch only settled when `pendingSelected_ && pendingSelectedValid_`,
+then called `ClearPendingRecordState()`, leaving the original pending round
+rows in the ring. The focused test above proves the failed-select/seq-0 path
+settles the original round UNKNOWN. Native or already-refused stale-select
+paths outside the queued interim drain were not expanded here; the design rule
+"do not settle an unrelated seq" is preserved for stale select on a successful
+delivery.
+
 ## Verification commands and results
 
 Evidence tags follow `docs/TESTING.md`: `[ctest]` for the mock harness,
@@ -109,24 +173,26 @@ Evidence tags follow `docs/TESTING.md`: `[ctest]` for the mock harness,
      `cmake --build build-msvc --config Release --target hunmin_static` —
      passed [build].
    - `cd frontends/tsf && cmake --preset tsf-windows-vs2022` and
-     `cmake --build build-msvc --config Release` — passed [build].
+     `cmake --build build-msvc --config Release` (and incremental follow-up
+     rebuild) — passed [build].
    - Record build: root `cmake --preset windows-vs2022 -B build-msvc-record
      -DHUNMIN_SUGGESTION_RECORD=ON -DHUNMIN_FCITX5=OFF -DHUNMIN_IBUS=OFF
      -DBUILD_TESTING=OFF` + `--target hunmin_static`, then TSF
      `cmake --preset tsf-windows-vs2022 -B build-msvc-record
      -DHUNMIN_SUGGESTION_RECORD=ON
      -DHUNMIN_STATIC_LIB=C:/Workspace/worktrees/hunmin/task-512-tsf-focus-window-cleanup/build-msvc-record/Release/hunmin_static.lib`
-     and `cmake --build build-msvc-record --config Release` — passed [build].
-     The record-ON TSF configure fails closed unless the engine archive was
-     built with `-DHUNMIN_SUGGESTION_RECORD=ON`, so the separate record engine
-     archive was built first.
+     and `cmake --build build-msvc-record --config Release` (and incremental
+     follow-up rebuild) — passed [build]. The record-ON TSF configure fails
+     closed unless the engine archive was built with
+     `-DHUNMIN_SUGGESTION_RECORD=ON`, so the separate record engine archive was
+     built first.
 2. `ctest --test-dir frontends/tsf/build-msvc -C Release -L tier-F1
-   --output-on-failure` — 26/26 passed [ctest].
-3. `frontends/tsf/build-msvc/test/Release/tsf-test.exe` — 178 ran, 169 passed,
-   9 record-only tests skipped (exit 0) [ctest].
+   --output-on-failure` — 26/26 passed [ctest] (initial and follow-up runs).
+3. `frontends/tsf/build-msvc/test/Release/tsf-test.exe` — 186 ran, 176 passed,
+   10 record-only tests skipped (exit 0) [ctest].
 4. `ctest --test-dir frontends/tsf/build-msvc-record -C Release -L tier-F1
-   --output-on-failure` — 26/26 passed [ctest].
-5. `frontends/tsf/build-msvc-record/test/Release/tsf-test.exe` — 178 ran, 178
+   --output-on-failure` — 26/26 passed [ctest] (initial and follow-up runs).
+5. `frontends/tsf/build-msvc-record/test/Release/tsf-test.exe` — 186 ran, 186
    passed, 0 skipped (exit 0) [ctest].
 6. `PYTHONUTF8=1 python3 tools/docs-lint.py --build-dir build-msvc` — 0 errors,
    8 pre-existing glossary warnings (93 documents, 118 wiki files).
@@ -148,5 +214,8 @@ Evidence tags follow `docs/TESTING.md`: `[ctest]` for the mock harness,
 - Engine/ABI/layout/data/golden files, Android, Linux fcitx5/IBus, installer and
   SPEC requirement text were not modified; no new requirement/REQ id was added.
 - The record-ON build's additional `tsf-test` cases are run under that build;
-  final ctest/tool outputs are reported by the task run, not inferred from the
-  default build.
+  counts above are the measured outputs of both builds in this follow-up run,
+  not inferred from the default build.
+- Validation recommendation 5 was fixed in the reachable queued-drain refusal
+  path; the pre-existing native/already-refused stale-select tracking path is
+  outside the #512 cleanup path and was left unchanged (recorded above).

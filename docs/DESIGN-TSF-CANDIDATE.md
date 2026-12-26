@@ -190,13 +190,18 @@ that clears layer state:
   `lastCtx_`/caret) to refresh and update the popup. Refreshing before that drain uses a stale
   `client_prefix`. The timer/`FlushPending` path checks focus/context (`TsfCore::DeliveryHasFocus`)
   before writing or refreshing; a lost focus runs the shell cleanup (`OnDeliveryFocusLost` →
-  `DiscardInFlightWord`) instead of writing or publishing. Focus loss clears every pending interim
-  operation through `Delivery::DiscardPendingState`: posted
-  `kPendingWrite`/`kPendingDrain`/`kPendingCandidateDrain` timers, `pendingReplacement_`,
-  `pendingDeadCopy_`, candidate drain fields, span `preStart_`/`preLen_` and the cached
-  `interimHwnd_`. A queued candidate drain still reports `OnCandidateDrainResult(false, seq)` once
-  (UNKNOWN preserving `sd`), and `ResolveControl` refuses a cached destroyed control rather than
-  re-resolving `GetFocus()` to an unrelated window.
+  `DiscardInFlightWord`) instead of writing or publishing, directly covered by the tier-F1 tests
+  that drop `ITfThreadMgr::GetFocus` to null and call `FlushPendingDocWrites()` without any
+  `OnSetFocus` callback. Focus loss clears every pending interim operation through
+  `Delivery::DiscardPendingState`: posted `kPendingWrite`/`kPendingDrain`/`kPendingCandidateDrain`
+  timers, `pendingReplacement_`, `pendingDeadCopy_`, candidate drain fields, span
+  `preStart_`/`preLen_` and the cached `interimHwnd_`. A queued candidate drain still reports
+  `OnCandidateDrainResult(false, seq)` once (UNKNOWN preserving `sd`), and `ResolveControl` refuses
+  a cached destroyed control rather than re-resolving `GetFocus()` to an unrelated window. The same
+  cleanup runs before `lastCtx_` updates on a document/context transition (`ApplyContextChange`),
+  so a non-null focus/context switch cannot leave an old-span pending write/drain to run against the
+  old control or the new document's control; the same/different-document FE23 branches still govern
+  ring and fused-copy-note preservation.
 - **`word_cap` half-flush:** `process_key` returns the flushed half as `out.commit`; the layer
   records it in `client_prefix` and clears the context ring. TSF delivers it, refreshes after
   delivery settles; `choose` replaces only the remaining held span; if nothing is held refresh
@@ -244,7 +249,10 @@ Exact order and failure handling (stale `choose` must not mutate/settle an unrel
      `TsfCore::OnCandidateDrainResult(true, seq)` call `round_boundary`/kept at that drain boundary;
      on `refused` call `hunmin_suggestion_settle(session, seq, HUNMIN_SUGGESTION_OUTCOME_UNKNOWN, dt_ms,
      sd_ms, NULL)`. Focus loss/context switch/Deactivate cancel the posted drain before it can write
-     the old span and settle explicit `UNKNOWN` preserving `sd`.
+     the old span and settle explicit `UNKNOWN` preserving `sd`. If the selection record write failed
+     (`select` nonzero), the queued drain carries seq 0 and no row is selected; a refusal/abandon
+     still settles the original pending round's rows explicit `UNKNOWN` instead of dropping tracking
+     with the round left pending (no unrelated seq is settled).
    - **refused** (absent hwnd/span or failed native edit session): explicit
      `hunmin_suggestion_settle(session, seq, HUNMIN_SUGGESTION_OUTCOME_UNKNOWN, dt_ms, sd_ms, NULL)` preserving
      `sd`; never `round_boundary(NULL)`/`session_end` for a refusal.
@@ -289,7 +297,9 @@ the layer resets or the word ends. **Final-word capture** uses
 `dismissed`/`retyped` and is never rebuilt from the display. If no word is observable (abandoned
 focus loss, purge), outcome is explicit unknown (below).
 
-FE23 exact call sites:
+FE23 exact call sites (all document/context transitions through `ApplyContextChange` first call
+`Delivery::DiscardPendingState()` — §3.1 — before updating `lastCtx_`; the same/different-document
+branches below still govern layer/ring/fused-copy preservation):
 
 - `CTextService::SettleOldDocumentNotes(pic)` (`keydispatch.cpp`): remove the early return on empty
   `hostFusedCopy_`; whenever `lastCtx_ && lastCtx_ != pic`, compute `oldDoc`/`newDoc` first, close

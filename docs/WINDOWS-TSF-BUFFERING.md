@@ -179,6 +179,20 @@ builds:
   `interimHwnd_`); a later timer/`FlushPending` checks focus/context and cannot alter the old or a
   new document, while a queued candidate drain refuses once (UNKNOWN preserving `sd`).
 
+Follow-up (same date, coordinator review): a non-null document/context switch
+(`ApplyContextChange`, reached by `SettleOldDocumentNotes`, `TrackKeyContext` and non-null
+`OnSetFocus(ITfDocumentMgr*)`) now calls the same `Delivery::DiscardPendingState()` before
+`lastCtx_` updates, so a queued regular `kPendingWrite`/`kPendingDrain` cannot write an old span into
+the old control or the new document's control; same-document view switches keep the FE23 layer/ring
+and different-document switches keep the settlement/ring clear. The `Dispatch()` focus guard is now
+covered directly by dropping `ITfThreadMgr::GetFocus` to null and calling
+`FlushPendingDocWrites()` without any `OnSetFocus` callback (pending write, boundary drain, candidate
+drain, and a freshly reset control; dead-copy and Hanja-replacement effects covered through the real
+EDIT host). Record-ON validation recommendation 5 is fixed in the same cleanup path: when
+`ChooseSuggestion`'s selection write fails, the queued candidate drain has seq 0 and no selected row,
+and focus-loss refusal now settles the original pending round's rows explicit `UNKNOWN` instead of
+dropping tracking while they stay pending.
+
 Tests: `PassthroughBoundaryTest.ThreadMgrNullFocusLossDiscardsInFlightWordWithoutWriting`,
 `ThreadMgrNullFocusLossThenSameContextStartsFreshComposition`,
 `ThreadMgrNullFocusLossClearsFusedNoteOnSameContextReturn`; SuggestionTest
@@ -186,7 +200,12 @@ Tests: `PassthroughBoundaryTest.ThreadMgrNullFocusLossDiscardsInFlightWordWithou
 `NullThreadFocusLossClosesHanjaCandidateWindow`, `NullThreadFocusLossStopsPendingMixedPublish`,
 `FocusLossThenDifferentDocumentDoesNotInheritContextRing`,
 `NullThreadFocusLossSettlesSelectedInterimPendingUnknownPreservingSd`,
-`InterimPendingWriteAndDrainCancelledOnFocusLoss`.
+`InterimPendingWriteAndDrainCancelledOnFocusLoss`, `DispatchFocusGuardCleansPendingInterimWrite`,
+`DispatchFocusGuardCleansPendingInterimDrain`, `DispatchFocusGuardCancelsPendingCandidateDrain`,
+`DifferentDocumentSwitchCancelsPendingInterimWrites`,
+`SameDocumentSwitchCancelsPendingInterimWritesAndPreservesLayer`,
+`StaleSelectQueuedDrainFocusCleanupSettlesOriginalPendingRound`; LegacyTest
+`FocusGuardCleanupClearsPendingDeadCopy`, `FocusGuardCleanupClearsPendingReplacement`.
 
 Not measured here: live host/window-switch replay remains `[person]` (environment-bound); tier-F1 is
 `[ctest]`.
