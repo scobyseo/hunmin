@@ -31,7 +31,7 @@ fixture pins canonical bytes, field caps and the measured maximum line length.
 | `t` | number | uint64 ms | monotonic ms since the shared session origin at suggestion |
 | `dt` | number | uint64 ms | suggestion→final outcome event (word boundary for `kept`/`dismissed`/`retyped`, undo press, switch, or close); `18446744073709551615` while pending or unknown-time |
 | `sd` | number | optional uint64 ms | suggestion→selection (ms); present iff a selection occurred, including a selected-uncommitted `pending` record |
-| `lat` | number | uint64 µs | candidate computation latency (see §1.3; for deferred-publish replacement, suggestion→final publish precommit) |
+| `lat` | number | uint64 µs | candidate computation latency (see §1.3; for deferred-publish replacement, suggestion→FE25 precommit) |
 | `mv` | string(1–48) | ASCII | model/rules version identifier |
 | `sf` | string | `physical` \| `onscreen` | surface |
 | `fe` | string | `tsf` \| `fcitx5` \| `ibus` \| `android` | producing frontend |
@@ -144,7 +144,7 @@ be `pending` and unselected; under the writer lock/transaction it atomically
 replaces the pending shown set with the staged new shown rows under the
 **same `sid`** and same suggestion timestamp/typed-word prefix hash `th` and
 `ew` (typed key log unchanged), updating `rk`/`on`, candidate fields and `lat`
-(elapsed from key suggestion to final publish precommit), and returns the new
+(elapsed from key suggestion to FE25 precommit), and returns the new
 row seqs for the handle. It never writes a second round/`sid`, duplicate
 outcome rows or a second ingest unit; crash safety leaves either the old or new
 pending round readable, never both. If any member is already selected/final,
@@ -209,8 +209,10 @@ the engine's candidate computation for a key/boundary and ends when the list is
 ready, on the same monotonic µs clock; saturation is `UINT64_MAX`, reserved for
 unknown if a platform cannot measure. For the #339 deferred-publish replacement
 above, the single `lat` value is measured from the key-event suggestion
-(`suggestion_us`) to the final publish precommit and is reported separately
-from key-path refresh latency; `t`/`wt`/`th`/`ew` remain tied to the key event.
+(`suggestion_us`) to the FE25 precommit point (the last measured event) and is
+reported separately from key-path refresh latency; the subsequent infallible
+`mixed_commit_publish` and preallocated view swap are not included in `lat`
+and are measured separately; `t`/`wt`/`th`/`ew` remain tied to the key event.
 
 **Hashing (RFC 4231 HMAC-SHA-256, first 16 bytes, lowercase hex).** Each HMAC
 message is `label || 0x00 || payload`, where `label` is one of the literal ASCII
@@ -3141,8 +3143,15 @@ counts only records with the bit set, with canonical zeros and `UINT32_MAX`
 sentinels tallied under `canonical_zero`/`sentinel`), `kh_present` count,
 `ew_stats` (`zero`, nonzero, `_quantiles` and `eu=none` counts), and `ed_stats`
 (0/1/2/255 counts). Values are aggregates/quantiles, never per-record dumps.
-`lat` quantiles stay model refresh only; per-dimension latency uses the
-carrier's `lat` and the round's `dt`/`sd`.
+`lat` quantiles cover the recorded candidate-computation latency field: for
+ordinary key-path records this is the synchronous model refresh; for a #339
+deferred-publish replacement, `lat` is suggestion→FE25-precommit (worker
+compute + worker→owner post + owner staging + FE25 precommit/replacement,
+ending at the precommit point; the subsequent infallible
+`mixed_commit_publish` and view swap are not included in `lat` and are
+measured separately in the publish benchmark). Per-dimension latency uses the
+carrier's `lat` and the round's `dt`/`sd`; report deferred `lat` separately
+from key-refresh latency and do not label it refresh-only.
 
 **Provisional relative confidence (`confidence_stats`, #308 trial — not a
 ruling).** FE25 record schema stays v1: each shown record already carries
@@ -3703,7 +3712,10 @@ Device targets remain `[device]` pending: warm p95 <= 2 ms, no key > 5 ms, cold
 <= 10 ms with prepare off key path, RSS delta/peak and artifact size on the
 named emulator/phone (`docs/DESIGN-CANDIDATE-MODEL.md` §7.1). TSF
 installed-build total/handler/drain/refresh/record latency is `[person]`
-pending the latency log; ring `lat` is refresh only. Ingest overhead
+pending the latency log; ring `lat` is model refresh for ordinary key-path
+records and suggestion→precommit for deferred-publish replacement records (the
+infallible commit/view swap after precommit is excluded and measured
+separately). Ingest overhead
 (`ingest_us`: ring walk + state apply + one snapshot write + provider publish
 + drained keys) is not yet a record field; measure it by the C sink/hook
 benchmark and frontend path against the key-latency budget before any

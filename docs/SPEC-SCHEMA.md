@@ -385,14 +385,21 @@ new requirement ruling.
     replay, one shared Latin recognition call and one particle-row lookup, with
     no corpus scan. **No split replay/recognition/particle lookup may run on
     key processing or synchronous per-key candidate refresh**; that pass only
-    records the pending snapshot on the cheap gate. Prepare/request creation
-    and apply/publish are owner-thread-only on the layer; off-thread worker
-    compute reads only the immutable request snapshot + a refcounted prepared
-    data view (no layer/list/context access or lazy load), and apply advances
-    the layer/list generation (display epoch) so pre-publish selections fail
-    stale; `mixed_pending` is true only while a current snapshot is live and
-    not yet published/discarded (`docs/DESIGN-MIXED-STEM-PARTICLE.md`
-    §Input-latency protection).
+    records the pending snapshot on the cheap gate. Request creation, staged
+    publish preparation, FE25 precommit and publish commit are owner-thread-only
+    on the layer; off-thread worker compute reads only the immutable request
+    snapshot + a refcounted prepared data view (no layer/list/context access or
+    lazy load). The owner-thread sequence is `mixed_prepare_publish` (stage the
+    merged candidate list/rows and next epoch without mutating the layer),
+    then FE25 precommit/replacement of the pending shown round (or single-round
+    write for a pre-publish empty list) under the writer lock, failing closed and
+    aborting the publish before any list mutation when the round is not
+    replaceable/writable; only after successful precommit (or FE25 disabled)
+    does `mixed_commit_publish` install the staged list and advance the
+    layer/list generation (display epoch), so pre-publish selections fail stale;
+    `mixed_pending` is true only while a current snapshot is live and not yet
+    committed/aborted (`docs/DESIGN-MIXED-STEM-PARTICLE.md` §Input-latency
+    protection).
   - `suppress_when_whole_recognized` is legacy-only: optional boolean accepted
     for `candidate/2` data (`true` keeps old whole-reading suppression, `false`
     ranks interpretations), omitted by the `candidate/3` builder and required

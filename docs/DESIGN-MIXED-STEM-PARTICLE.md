@@ -913,14 +913,20 @@ publish).**
      shared owner callback `hunmin_candidate_frontend_mixed_complete(cf,
      job_seq, req)` checks job sequence + layer generation + active state and
      runs the ordered precommit sequence: (1) `mixed_prepare_publish` builds the
-     staged list/rows without changing the layer; (2) FE25 precommit (below)
-     writes/replaces the pending round for those staged rows, or fails closed
-     aborting the publish while the old list/epoch remains; (3) only after a
-     successful FE25 precommit (or FE25 disabled) `mixed_commit_publish`
-     installs the list and advances the epoch; (4) atomically rebuilds
-     `cf->view` (new engine indices/ranks and epoch) and invokes
+     staged list/rows without changing the layer, and shared glue preallocates
+     and fills the next `cf->view`/shown-mapping buffers from the staged rows
+     (row text/detail copies, engine indices/ranks, new epoch) in scratch
+     storage; any allocation failure here aborts the publish fail-closed before
+     FE25 write or commit, leaving the old list/epoch/view unchanged; (2) FE25
+     precommit (below) writes/replaces the pending round for those staged rows,
+     or fails closed aborting the publish while the old list/epoch remains;
+     (3) only after a successful FE25 precommit (or FE25 disabled)
+     `mixed_commit_publish` installs the list and advances the epoch; (4) the
+     owner thread swaps the preallocated view/mapping buffers into `cf->view`
+     (an infallible pointer/field swap, no allocation) and invokes
      `ui_refresh`/the existing view/window notification so the adapter repaints
-     on the owner thread. No adapter writes engine/list state, and no worker
+     on the owner thread (notification is best-effort host UI work and cannot
+     fail the publish). No adapter writes engine/list state, and no worker
      calls a UI or engine-list function.
    - **Per-frontend hook implementations:** Linux fcitx5/IBus shared glue uses
      an existing worker pool/task (e.g. GTask/GThreadPool) with owner-thread
@@ -1008,10 +1014,12 @@ publish).**
      - If FE25 is disabled/opt-in off, no writer precommit is needed.
    - On successful precommit (or FE25 disabled), `mixed_commit_publish`
      (prevalidated, no allocation/failure path) installs the staged list,
-     advances the generation/epoch, and the owner thread atomically rebuilds
-     the view mapping/epoch and invokes `ui_refresh`/window notification. The
-     staged shown rows therefore already have their FE25 records before they
-     can be displayed or selected. Crash ordering: after a successful writer
+     advances the generation/epoch, then the owner thread atomically swaps the
+     preallocated view/mapping buffers (no allocation/failure path; all view
+     row copies were prepared before FE25 precommit) and invokes
+     `ui_refresh`/window notification. The staged shown rows therefore already
+     have their FE25 records before they can be displayed or selected, and the
+     post-commit `cf->view` rebuild cannot fail after precommit. Crash ordering: after a successful writer
      lock replacement the ring holds one new pending round (never duplicates);
      if the process dies before engine commit/display, that pending round
      expires `unknown` by the existing rules on the next process, never
@@ -1027,12 +1035,16 @@ publish).**
      ingest/round counters twice.
    - **lat semantics:** `lat` is the single FE25 computation-latency value for
      the final shown list, measured on the shared monotonic clock from the
-     key-event suggestion (`suggestion_us`, unchanged `t`) to final publish
-     precommit (`lat = publish_event_us - suggestion_us`); it includes deferred
-     worker compute, worker-to-owner post, owner staging and FE25 precommit/
-     commit, and is not the synchronous key-path refresh latency. Key-path
-     measurements and deferred `lat` are reported separately; `suggestion_us`/
-     `t`/`wt`/`th`/`ew` stay tied to the key event.
+     key-event suggestion (`suggestion_us`, unchanged `t`) to the **FE25
+     precommit point** (`lat = precommit_event_us - suggestion_us`); it includes
+     deferred worker compute, worker-to-owner post, owner staging/preallocation
+     and FE25 precommit/replacement, and is not the synchronous key-path refresh
+     latency. The subsequent infallible `mixed_commit_publish` list/epoch swap
+     and preallocated `cf->view` swap (and host repaint notification) occur
+     after that measured point and are **not included in `lat`**; they are
+     measured separately in the publish benchmark. Key-path measurements and
+     deferred `lat` are reported separately; `suggestion_us`/`t`/`wt`/`th`/`ew`
+     stay tied to the key event.
    - Hash consistency: the deferred publish changes only the shown candidate
      list (never the typed key/word log, `ew`, or typed-word hash); shown or
      selected mixed text uses the same per-installation keyed source/target
@@ -1062,9 +1074,11 @@ publish).**
   run through completion at hard `max_splits=32`, (b) worker-to-owner
   completion post delay, (c) owner-thread `mixed_prepare_publish` + FE25
   precommit (`replace_shown_round_at_v2` or single-round write) +
-  `mixed_commit_publish` + atomic view rebuild (measured separately from key
-  processing), and (d) total suggestion-to-publish delay (the same span the
-  FE25 `lat` field records; report it separately from key-refresh latency), on
+  `mixed_commit_publish` + preallocated swap/view refresh (measured separately
+  from key processing), and (d) two distinct spans: the FE25 `lat` span from
+  key-event suggestion to FE25 precommit (the measured point stored in `lat`),
+  and the total suggestion-to-display span including the infallible commit/view
+  swap/host notification; report both separately from key-refresh latency, on
   PC and `[device]`. These are off the key
   path and may be slower than the key targets; they must not run on an owner
   event loop that handles key events. Report measurements for PC and `[device]`
