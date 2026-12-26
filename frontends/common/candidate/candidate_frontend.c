@@ -746,10 +746,17 @@ int hunmin_candidate_frontend_set_mixed_hooks(hunmin_candidate_frontend *cf,
     return 1;
 }
 
+static int mixed_frontend_live(const hunmin_candidate_frontend *cf) {
+    for (const hunmin_candidate_frontend *p = g_frontends; p; p = p->next)
+        if (p == cf) return 1;
+    return 0;
+}
+
 void hunmin_candidate_frontend_mixed_complete(hunmin_candidate_frontend *cf,
                                               uint64_t job_seq,
                                               hunmin_mixed_request *req) {
-    if (!cf || !cf->layer || !req) return;
+    /* Drop post-teardown completions without dereferencing a freed cf. */
+    if (!cf || !mixed_frontend_live(cf) || !cf->layer || !req) return;
     if (!cf->pending_req || cf->pending_req != req ||
         cf->pending_job_seq != job_seq || job_seq == 0)
         return;
