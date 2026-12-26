@@ -30,8 +30,11 @@
  */
 package org.hunmin.ime
 
+import android.os.Handler
+import android.os.Looper
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.EditorInfo
+import java.util.concurrent.TimeUnit
 
 /* HUNMIN_LANGUAGE_* is declared once, in HunminInputMethodService.kt: the
  * judgement, the adapter read-back and the service's adoption of it are one
@@ -157,6 +160,35 @@ class HunminAdapter(
         fun candidateTypedKeyCount(layer: Long): Int
         fun candidateTypedWord(layer: Long): String
         fun candidateChoose(layer: Long, i: Int): Int
+        fun candidateChooseAt(layer: Long, i: Int, expectedGeneration: Long): Int
+        fun candidateListGeneration(layer: Long): Long
+        fun candidateMixedPending(layer: Long): Int
+        fun candidateMixedRequestNew(layer: Long): Long
+        fun candidateMixedRequestCompute(req: Long, maxSplits: Int): Int
+        fun candidateMixedRequestRelease(req: Long)
+        fun candidateMixedRequestCancel(req: Long) {}
+        fun candidateMixedDiscard(layer: Long) {}
+        fun candidateMixedPreparePublish(layer: Long, req: Long): Long
+        fun candidateMixedCommitPublish(layer: Long, staged: Long): Long
+        fun candidateMixedStageDiscard(staged: Long)
+        fun candidateMixedStageListGeneration(staged: Long): Long = 0L
+        fun candidateMixedStageCount(staged: Long): Int = 0
+        fun candidateMixedStageShownCount(staged: Long): Int = 0
+        fun candidateMixedStageShownIndex(staged: Long, rank: Int): Int = -1
+        fun candidateMixedStageText(staged: Long, i: Int): String = ""
+        fun candidateMixedStageKind(staged: Long, i: Int): String = ""
+        fun candidateMixedStageCause(staged: Long, i: Int): String = ""
+        fun candidateMixedStageFirstError(staged: Long, i: Int): Int = -1
+        fun candidateMixedStageGuard(staged: Long, i: Int): Int = 0
+        fun candidateMixedStageListGuard(staged: Long): Int = 0
+        fun candidateMixedStageLanguage(staged: Long, i: Int): String = ""
+        fun candidateMixedStageSourceKind(staged: Long, i: Int): String = ""
+        fun candidateMixedStageOpposite(staged: Long, i: Int): Int = -1
+        fun candidateMixedStageFrequency(staged: Long, i: Int): Double = Double.NaN
+        fun candidateMixedStageContext(staged: Long, i: Int): Double = Double.NaN
+        fun candidateMixedStageEditCost(staged: Long, i: Int): Double = Double.NaN
+        fun candidateMixedStageScore(staged: Long, i: Int): Double = Double.NaN
+        fun candidateMixedStageConfidence(staged: Long, i: Int): Double = Double.NaN
         fun candidateContextClear(layer: Long)
         fun candidateSuspend(layer: Long, suspended: Boolean)
         /** The layer's language action (FE7); true when it switched. */
@@ -193,6 +225,78 @@ class HunminAdapter(
         fun conversionActive(conv: Long): Boolean
         fun conversionDisplay(conv: Long): String
         fun conversionRound(conv: Long): String
+    }
+
+    /** Owner-thread FE25/UI host for a deferred mixed publish (#339). Called
+     *  in order: [precommitMixed] before engine publish (false aborts
+     *  fail-closed), then [mixedPublished] after commit, or
+     *  [mixedPublishFailed] on a failed/aborted publish. */
+    interface MixedPublishHost {
+        fun precommitMixed(staged: CandidateSnapshot): Boolean
+        fun mixedPublished(epoch: Long) {}
+        fun mixedPublishFailed(afterPrecommit: Boolean) {}
+    }
+
+    private val mixedExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "hunmin-mixed").apply { isDaemon = true }
+    }
+    private val mixedLock = Any()
+    @Volatile private var mixedClosed: Boolean = false
+    private var mixedJobSeq: Long = 0L
+    private var mixedLatestReq: Long = 0L
+    private var mixedCurrentJob: Long = 0L
+    private val mixedCancelled = HashSet<Long>()
+    private var mixedReadyReq: Long = 0L
+    private var mixedReadyJob: Long = 0L
+    /** Optional production host (service FE25 precommit + present).
+     *  Set by [HunminInputMethodService] for the touch engine. */
+    @Volatile var mixedHost: MixedPublishHost? = null
+    /** Owner callback fired from the worker thread when a result is ready;
+     *  assigned in [init] to post through the main-looper Handler. */
+    @Volatile var mixedNotify: (() -> Unit)? = null
+
+    init {
+        mixedNotify = { scheduleMixedOwnerDrain() }
+    }
+
+    private fun scheduleMixedOwnerDrain() {
+        try {
+            val handler = Handler(Looper.getMainLooper())
+            handler.post { drainMixedOnOwner() }
+        } catch (_: Throwable) {
+            /* Unit-test JVM stub / no looper: the owner drains explicitly. */
+        }
+    }
+
+    /** Host cancel hook (#339): mark the job cancelled so the worker stops
+     *  before queued compute and never posts a stale owner completion. */
+    private fun cancelMixedJob(job: Long) {
+        if (job == 0L) return
+        synchronized(mixedLock) { mixedCancelled.add(job) }
+    }
+
+    /** Host post_owner hook (#339): worker transfers the scheduler request ref
+     *  to the owner ready slot; the counted owner drain calls complete/release.
+     *  Returns false when closed/superseded/cancelled (worker releases ref). */
+    private fun postMixedOwner(job: Long, req: Long): Boolean {
+        val oldReady: Long
+        synchronized(mixedLock) {
+            if (mixedClosed || mixedJobSeq != job || mixedLatestReq != req ||
+                mixedCancelled.remove(job)) return false
+            oldReady = if (mixedReadyReq == req) 0L else mixedReadyReq
+            mixedReadyReq = req
+            mixedReadyJob = job
+            if (mixedLatestReq == req) mixedLatestReq = 0L
+            if (mixedCurrentJob == job) mixedCurrentJob = 0L
+        }
+        if (oldReady != 0L) native.candidateMixedRequestRelease(oldReady)
+        return true
+    }
+
+    /** Production owner-thread drain (also the tier-E1 deterministic seam). */
+    fun drainMixedOnOwner(): Boolean = applyMixedReadyOnOwner()
+    internal fun isMixedReady(): Boolean = synchronized(mixedLock) {
+        mixedReadyReq != 0L
     }
 
     private object JniOps : NativeOps {
@@ -245,6 +349,64 @@ class HunminAdapter(
         override fun candidateTypedKeyCount(layer: Long) = HunminNativeBridge.nativeCandidateTypedKeyCount(layer)
         override fun candidateTypedWord(layer: Long) = HunminNativeBridge.nativeCandidateTypedWord(layer)
         override fun candidateChoose(layer: Long, i: Int) = HunminNativeBridge.nativeCandidateChoose(layer, i)
+        override fun candidateChooseAt(layer: Long, i: Int, expectedGeneration: Long) =
+            HunminNativeBridge.nativeCandidateChooseAt(layer, i, expectedGeneration)
+        override fun candidateListGeneration(layer: Long) =
+            HunminNativeBridge.nativeCandidateListGeneration(layer)
+        override fun candidateMixedPending(layer: Long) =
+            HunminNativeBridge.nativeCandidateMixedPending(layer)
+        override fun candidateMixedRequestNew(layer: Long) =
+            HunminNativeBridge.nativeCandidateMixedRequestNew(layer)
+        override fun candidateMixedRequestCompute(req: Long, maxSplits: Int) =
+            HunminNativeBridge.nativeCandidateMixedRequestCompute(req, maxSplits)
+        override fun candidateMixedRequestRelease(req: Long) =
+            HunminNativeBridge.nativeCandidateMixedRequestRelease(req)
+        override fun candidateMixedRequestCancel(req: Long) =
+            HunminNativeBridge.nativeCandidateMixedRequestCancel(req)
+        override fun candidateMixedDiscard(layer: Long) =
+            HunminNativeBridge.nativeCandidateMixedDiscard(layer)
+        override fun candidateMixedPreparePublish(layer: Long, req: Long) =
+            HunminNativeBridge.nativeCandidateMixedPreparePublish(layer, req)
+        override fun candidateMixedCommitPublish(layer: Long, staged: Long) =
+            HunminNativeBridge.nativeCandidateMixedCommitPublish(layer, staged)
+        override fun candidateMixedStageDiscard(staged: Long) =
+            HunminNativeBridge.nativeCandidateMixedStageDiscard(staged)
+        override fun candidateMixedStageListGeneration(staged: Long) =
+            HunminNativeBridge.nativeCandidateMixedStageListGeneration(staged)
+        override fun candidateMixedStageCount(staged: Long) =
+            HunminNativeBridge.nativeCandidateMixedStageCount(staged)
+        override fun candidateMixedStageShownCount(staged: Long) =
+            HunminNativeBridge.nativeCandidateMixedStageShownCount(staged)
+        override fun candidateMixedStageShownIndex(staged: Long, rank: Int) =
+            HunminNativeBridge.nativeCandidateMixedStageShownIndex(staged, rank)
+        override fun candidateMixedStageText(staged: Long, i: Int) =
+            HunminNativeBridge.nativeCandidateMixedStageText(staged, i)
+        override fun candidateMixedStageKind(staged: Long, i: Int) =
+            HunminNativeBridge.nativeCandidateMixedStageKind(staged, i)
+        override fun candidateMixedStageCause(staged: Long, i: Int) =
+            HunminNativeBridge.nativeCandidateMixedStageCause(staged, i)
+        override fun candidateMixedStageFirstError(staged: Long, i: Int) =
+            HunminNativeBridge.nativeCandidateMixedStageFirstError(staged, i)
+        override fun candidateMixedStageGuard(staged: Long, i: Int) =
+            HunminNativeBridge.nativeCandidateMixedStageGuard(staged, i)
+        override fun candidateMixedStageListGuard(staged: Long) =
+            HunminNativeBridge.nativeCandidateMixedStageListGuard(staged)
+        override fun candidateMixedStageLanguage(staged: Long, i: Int) =
+            HunminNativeBridge.nativeCandidateMixedStageLanguage(staged, i)
+        override fun candidateMixedStageSourceKind(staged: Long, i: Int) =
+            HunminNativeBridge.nativeCandidateMixedStageSourceKind(staged, i)
+        override fun candidateMixedStageOpposite(staged: Long, i: Int) =
+            HunminNativeBridge.nativeCandidateMixedStageOpposite(staged, i)
+        override fun candidateMixedStageFrequency(staged: Long, i: Int) =
+            HunminNativeBridge.nativeCandidateMixedStageFrequency(staged, i)
+        override fun candidateMixedStageContext(staged: Long, i: Int) =
+            HunminNativeBridge.nativeCandidateMixedStageContext(staged, i)
+        override fun candidateMixedStageEditCost(staged: Long, i: Int) =
+            HunminNativeBridge.nativeCandidateMixedStageEditCost(staged, i)
+        override fun candidateMixedStageScore(staged: Long, i: Int) =
+            HunminNativeBridge.nativeCandidateMixedStageScore(staged, i)
+        override fun candidateMixedStageConfidence(staged: Long, i: Int) =
+            HunminNativeBridge.nativeCandidateMixedStageConfidence(staged, i)
         override fun candidateContextClear(layer: Long) = HunminNativeBridge.nativeCandidateContextClear(layer)
         override fun candidateSuspend(layer: Long, suspended: Boolean) = HunminNativeBridge.nativeCandidateSuspend(layer, suspended)
         override fun layerToggleLanguage(layer: Long) =
@@ -872,8 +1034,218 @@ class HunminAdapter(
     /** Per-layer prepare (engine API; tests drive it directly). */
     fun prepareCandidates(): Boolean = layer != 0L && native.candidatePrepare(layer) != 0
 
-    fun candidateRefresh(): Int = if (layer != 0L) native.candidateRefresh(layer) else 0
-    fun candidateCount(): Int = if (layer != 0L) native.candidateCount(layer) else 0
+    /** Owner-thread deferred mixed apply (#339): prepare -> host FE25
+     *  precommit -> commit publish -> host present. Any failure aborts
+     *  fail-closed before commit (old engine list/epoch stays visible). */
+    fun applyMixedReadyOnOwner(): Boolean {
+        if (layer == 0L) return false
+        val req = synchronized(mixedLock) {
+            val r = mixedReadyReq
+            mixedReadyReq = 0L
+            mixedReadyJob = 0L
+            r
+        }
+        if (req == 0L) return false
+        var ok = false
+        try {
+            val staged = native.candidateMixedPreparePublish(layer, req)
+            if (staged != 0L) {
+                val snapshot = snapshotMixedStage(staged)
+                if (snapshot == null) {
+                    native.candidateMixedStageDiscard(staged)
+                } else {
+                    val host = mixedHost
+                    var allowed = true
+                    if (host != null) {
+                        allowed = try {
+                            host.precommitMixed(snapshot)
+                        } catch (_: Throwable) {
+                            false
+                        }
+                    }
+                    val afterPrecommit = allowed
+                    if (allowed) {
+                        val epoch = native.candidateMixedCommitPublish(layer, staged)
+                        if (epoch != 0L) {
+                            ok = true
+                            try { host?.mixedPublished(epoch) } catch (_: Throwable) {}
+                        } else {
+                            native.candidateMixedStageDiscard(staged)
+                            native.candidateMixedDiscard(layer)
+                            try { host?.mixedPublishFailed(afterPrecommit) } catch (_: Throwable) {}
+                        }
+                    } else {
+                        native.candidateMixedStageDiscard(staged)
+                        native.candidateMixedDiscard(layer)
+                        try { host?.mixedPublishFailed(afterPrecommit) } catch (_: Throwable) {}
+                    }
+                }
+            } else {
+                native.candidateMixedDiscard(layer)
+            }
+        } catch (_: Throwable) {
+            ok = false
+        } finally {
+            native.candidateMixedRequestRelease(req)
+        }
+        return ok
+    }
+
+    private fun snapshotMixedStage(staged: Long): CandidateSnapshot? {
+        val count = native.candidateMixedStageCount(staged)
+        val shownCount = native.candidateMixedStageShownCount(staged)
+        if (count <= 0 || shownCount <= 0) return null
+        val entries = ArrayList<CandidateEntry>(count)
+        for (i in 0 until count) {
+            val text = native.candidateMixedStageText(staged, i)
+            val kind = native.candidateMixedStageKind(staged, i)
+            val cause = native.candidateMixedStageCause(staged, i)
+            val firstError = native.candidateMixedStageFirstError(staged, i)
+            val guard = native.candidateMixedStageGuard(staged, i)
+            val score = native.candidateMixedStageScore(staged, i)
+            val freq = native.candidateMixedStageFrequency(staged, i)
+            val ctx = native.candidateMixedStageContext(staged, i)
+            val editCost = native.candidateMixedStageEditCost(staged, i)
+            val language = native.candidateMixedStageLanguage(staged, i)
+            val sourceKind = native.candidateMixedStageSourceKind(staged, i)
+            val opposite = native.candidateMixedStageOpposite(staged, i)
+            entries.add(CandidateEntry(
+                engineIndex = i, text = text, kind = kind, cause = cause,
+                firstError = firstError, guard = guard, score = score,
+                margin = 0.0, frequency = freq, recent = 0.0,
+                context = ctx, editCost = editCost, distance0 = 0.0,
+                language = language, sourceKind = sourceKind, opposite = opposite,
+            ))
+        }
+        val generation = native.candidateMixedStageListGeneration(staged).toULong()
+        val shown = ArrayList<ShownCandidate>(shownCount)
+        for (rank in 0 until shownCount) {
+            val ei = native.candidateMixedStageShownIndex(staged, rank)
+            if (ei < 0 || ei >= count) return null
+            val text = native.candidateMixedStageText(staged, ei)
+            val kind = native.candidateMixedStageKind(staged, ei)
+            val conf = native.candidateMixedStageConfidence(staged, ei)
+            shown.add(ShownCandidate(
+                rank = rank, engineIndex = ei, text = text, kind = kind,
+                confidencePct = CandidatePresenter.confidencePct(conf),
+                listGeneration = generation,
+            ))
+        }
+        return CandidateSnapshot(
+            entries = entries,
+            listGuard = native.candidateMixedStageListGuard(staged),
+            typedWord = native.candidateTypedWord(layer),
+            typedKeyCount = native.candidateTypedKeyCount(layer),
+            modelVersion = native.candidateModelVersion(layer),
+            shownMax = candidateShownMax(),
+            showExact = candidateShowExact(),
+            shown = shown,
+            listGeneration = generation,
+        )
+    }
+
+    private fun invalidateMixed() {
+        val latest: Long
+        val ready: Long
+        val oldJob: Long
+        synchronized(mixedLock) {
+            mixedJobSeq++
+            oldJob = mixedCurrentJob
+            mixedCurrentJob = 0L
+            if (oldJob != 0L) mixedCancelled.add(oldJob)
+            latest = mixedLatestReq
+            mixedLatestReq = 0L
+            ready = mixedReadyReq
+            mixedReadyReq = 0L
+            mixedReadyJob = 0L
+        }
+        if (oldJob != 0L) cancelMixedJob(oldJob)
+        if (latest != 0L) native.candidateMixedRequestCancel(latest)
+        if (ready != 0L) native.candidateMixedRequestRelease(ready)
+        if (layer != 0L) native.candidateMixedDiscard(layer)
+    }
+
+    private fun scheduleMixedAfterRefresh() {
+        if (layer == 0L || mixedClosed) return
+        val req = native.candidateMixedRequestNew(layer)
+        if (req == 0L) return
+        val job: Long
+        val replaced: Long
+        synchronized(mixedLock) {
+            replaced = mixedLatestReq
+            mixedJobSeq++
+            job = mixedJobSeq
+            mixedLatestReq = req
+            mixedCurrentJob = job
+        }
+        if (replaced != 0L && replaced != req)
+            native.candidateMixedRequestCancel(replaced)
+        try {
+            mixedExecutor.execute {
+                var rc = 1
+                var calls = 0
+                while (rc == 1 && calls < 128) {
+                    val current = synchronized(mixedLock) {
+                        !mixedClosed && mixedJobSeq == job &&
+                            mixedLatestReq == req && !mixedCancelled.contains(job)
+                    }
+                    if (!current) break
+                    rc = native.candidateMixedRequestCompute(req, 64)
+                    calls++
+                }
+                var transferred = false
+                if (rc == 2) {
+                    if (postMixedOwner(job, req)) {
+                        transferred = true
+                        try { mixedNotify?.invoke() } catch (_: Throwable) {}
+                    }
+                }
+                if (!transferred) {
+                    synchronized(mixedLock) {
+                        mixedCancelled.remove(job)
+                        if (mixedLatestReq == req) mixedLatestReq = 0L
+                        if (mixedCurrentJob == job) mixedCurrentJob = 0L
+                        if (mixedReadyReq == req) {
+                            mixedReadyReq = 0L; mixedReadyJob = 0L
+                        }
+                    }
+                    native.candidateMixedRequestRelease(req)
+                }
+            }
+        } catch (_: Throwable) {
+            synchronized(mixedLock) {
+                mixedCancelled.remove(job)
+                if (mixedLatestReq == req) mixedLatestReq = 0L
+                if (mixedCurrentJob == job) mixedCurrentJob = 0L
+                if (mixedReadyReq == req) { mixedReadyReq = 0L; mixedReadyJob = 0L }
+            }
+            native.candidateMixedRequestRelease(req)
+        }
+    }
+
+    /** Test helper retained for compatibility; production uses the owner
+     *  Handler callback [drainMixedOnOwner] / [mixedNotify]. */
+    internal fun awaitMixedReady(maxMs: Long = 500L): Boolean {
+        val deadline = System.currentTimeMillis() + maxMs
+        while (System.currentTimeMillis() <= deadline) {
+            if (drainMixedOnOwner()) return true
+            try { Thread.sleep(2) } catch (_: InterruptedException) { break }
+        }
+        return false
+    }
+
+    fun candidateRefresh(): Int {
+        if (layer == 0L) return 0
+        invalidateMixed()
+        val n = native.candidateRefresh(layer)
+        scheduleMixedAfterRefresh()
+        return n
+    }
+
+    fun candidateCount(): Int {
+        if (layer == 0L) return 0
+        return native.candidateCount(layer)
+    }
     fun candidateText(i: Int): String = if (layer != 0L) native.candidateText(layer, i) else ""
     fun candidateKind(i: Int): String = if (layer != 0L) native.candidateKind(layer, i) else ""
     fun candidateCause(i: Int): String = if (layer != 0L) native.candidateCause(layer, i) else ""
@@ -922,6 +1294,9 @@ class HunminAdapter(
 
     data class CandidateChoice(val judgement: Int, val text: String)
 
+    fun candidateListGeneration(): Long =
+        if (layer != 0L) native.candidateListGeneration(layer) else 0L
+
     /** Choose one engine index and immediately drain the engine judgement into
      *  the local pending choice (#482 §3.3/§5.2). Null means stale/failed
      *  choose (nothing changes; no local judgement). Delivery is a separate
@@ -929,6 +1304,23 @@ class HunminAdapter(
     fun chooseCandidate(engineIndex: Int): CandidateChoice? {
         if (layer == 0L) return null
         if (native.candidateChoose(layer, engineIndex) == 0) {
+            setFe24ListState(false)
+            return null
+        }
+        val judged = native.layerTakeJudgement(layer)
+        val out = native.layerDelivered(layer)
+        delivered = out
+        setFe24ListState(false)
+        return CandidateChoice(judged, out)
+    }
+
+    /** Versioned choose_at (#339): rejects a stale displayed epoch before any
+     *  text/list change and still clears the engine's prior pending judgement. */
+    fun chooseCandidateAt(engineIndex: Int, expectedGeneration: Long): CandidateChoice? {
+        if (layer == 0L) return null
+        if (native.candidateChooseAt(layer, engineIndex, expectedGeneration) == 0) {
+            // Entry-clear contract: consume any stale judgement (must be -1).
+            native.layerTakeJudgement(layer)
             setFe24ListState(false)
             return null
         }
@@ -956,6 +1348,14 @@ class HunminAdapter(
      */
     fun chooseCandidateDeliver(engineIndex: Int, ic_: InputConnection): Boolean {
         val choice = chooseCandidate(engineIndex) ?: return false
+        deliverCandidateText(ic_, choice.text)
+        return true
+    }
+
+    fun chooseCandidateDeliverAt(
+        engineIndex: Int, expectedGeneration: Long, ic_: InputConnection,
+    ): Boolean {
+        val choice = chooseCandidateAt(engineIndex, expectedGeneration) ?: return false
         deliverCandidateText(ic_, choice.text)
         return true
     }
@@ -1087,6 +1487,30 @@ class HunminAdapter(
     }
 
     override fun close() {
+        mixedHost = null
+        val latest: Long
+        val ready: Long
+        synchronized(mixedLock) {
+            mixedClosed = true
+            mixedJobSeq++
+            if (mixedCurrentJob != 0L) mixedCancelled.add(mixedCurrentJob)
+            mixedCurrentJob = 0L
+            latest = mixedLatestReq
+            mixedLatestReq = 0L
+            ready = mixedReadyReq
+            mixedReadyReq = 0L
+            mixedReadyJob = 0L
+        }
+        if (latest != 0L) native.candidateMixedRequestCancel(latest)
+        mixedExecutor.shutdownNow()
+        try {
+            mixedExecutor.awaitTermination(2, TimeUnit.SECONDS)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        synchronized(mixedLock) { mixedCancelled.clear() }
+        if (ready != 0L) native.candidateMixedRequestRelease(ready)
+        if (layer != 0L) native.candidateMixedDiscard(layer)
         if (conv != 0L) {
             native.conversionFree(conv)
             conv = 0L

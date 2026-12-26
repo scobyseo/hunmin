@@ -12,6 +12,8 @@
 #include <fcitx/addonmanager.h>
 #include <fcitx/inputmethodengine.h>
 #include <fcitx/instance.h>
+#include <fcitx-utils/eventdispatcher.h>
+#include <functional>
 #include <hunmin.h>
 #include <string>
 
@@ -66,6 +68,8 @@ public:
     /* Off-key-path warm probe for the resolved layout pair (#462 §4.1). */
 
     hunmin_ctx *ctx() const { return ctx_; }
+    /* Owner-thread post for deferred mixed completions (issue #339). */
+    void postMixedEvent(std::function<void()> fn);
     auto &config() { return config_; }
     const hunmin_special_host *specialHost() const { return &specialHost_; }
 
@@ -87,6 +91,7 @@ private:
     std::unique_ptr<HandlerTableEntry<EventHandler>> probeWatcher_;
 
     HunminConfig config_;
+    fcitx::EventDispatcher mixedDispatcher_;
     FactoryFor<HunminState> factory_;
     hunmin_ctx *ctx_ = nullptr;
     hunmin_special_host specialHost_ = {};

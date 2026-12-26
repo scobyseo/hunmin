@@ -218,6 +218,30 @@ internal class SuggestionRecordSession(
     override fun suggestionRound(
         sid: ULong, suggestionUs: ULong, wallMs: ULong, inputs: List<SuggestionInput>,
     ): RoundHandle? = queue.suggestionRound(sid, suggestionUs, wallMs, inputs)
+    override fun replaceShownRoundAtV2(
+        handle: RoundHandle, newInputs: List<SuggestionInput>, on: Int, eventUs: ULong,
+    ): Boolean = queue.replaceShownRoundAtV2(handle, newInputs, on, eventUs)
+    override fun precommitReplaceShownRoundAtV2(
+        handle: RoundHandle, round: CandidateOfferRound, eventUs: ULong,
+    ): Boolean {
+        if (closed) return false
+        val mapped = SuggestionMapping.mapRound(round)
+        if (mapped.inputs.isEmpty()) return false
+        return queue.replaceShownRoundAtV2(
+            handle, mapped.inputs, mapped.inputs.size, eventUs,
+        )
+    }
+    override fun precommitNewRoundAtV2(
+        round: CandidateOfferRound, offerUs: ULong, wallMs: ULong, eventUs: ULong,
+    ): RoundHandle? {
+        if (closed) return null
+        val mapped = SuggestionMapping.mapRound(round)
+        if (mapped.inputs.isEmpty()) return null
+        /* lat is the suggestion-to-precommit span, not key-refresh latency. */
+        val lat = if (eventUs >= offerUs) eventUs - offerUs else 0uL
+        val inputs = mapped.inputs.map { it.copy(lat = lat) }
+        return queue.suggestionRoundSync(round.sid, offerUs, wallMs, inputs)
+    }
     override fun select(handle: RoundHandle, rk: Int, sdMs: ULong?, eventUs: ULong): Boolean =
         queue.select(handle, rk, sdMs, eventUs)
     override fun settle(
@@ -241,6 +265,7 @@ internal object SuggestionRecordFiles {
             if (n == SuggestionRecordWriter.KEY_FILE ||
                 n.startsWith("${SuggestionRecordWriter.KEY_FILE}.tmp") ||
                 n == SuggestionRecordWriter.RING_FILE ||
+                n == SuggestionRecordWriter.RING_FILE + ".tmp" ||
                 n == SuggestionRecordWriter.STATE_A ||
                 n == SuggestionRecordWriter.STATE_B
             ) {

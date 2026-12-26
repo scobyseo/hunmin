@@ -411,6 +411,7 @@ int suggestion_reset_locked(const char *dir) {
     }
     remove_key_temp_files(dir);
     unlink_path(dir, HUNMIN_SUGGESTION_RING_FILE);
+    unlink_path(dir, HUNMIN_SUGGESTION_RING_FILE ".tmp");
     unlink_path(dir, HUNMIN_SUGGESTION_STATE_A);
     unlink_path(dir, HUNMIN_SUGGESTION_STATE_B);
 #if !defined(_WIN32)

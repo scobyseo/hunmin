@@ -60,6 +60,17 @@ int suggestion_ring_file_write_at(suggestion_ring_file *f, uint64_t offset,
                              const void *buf, size_t len);
 int suggestion_ring_file_set_size(suggestion_ring_file *f, uint64_t size);
 int suggestion_ring_file_flush(suggestion_ring_file *f);
+/* Crash-safe whole-ring replacement support (#339): copy the current ring
+ * into a sibling temp file under the same lock, let the caller edit the temp
+ * image, then fsync/close and atomically rename it over the ring so a crash
+ * leaves either the old or the new complete ring, never a mixed header/slots.
+ * `src` and `tmp` must be closed by the caller before commit; on any failure
+ * remove the temp path and the original ring is untouched. */
+int suggestion_ring_replace_begin(const char *dir, suggestion_ring_file *src,
+                                  suggestion_ring_file *tmp, char *tmp_path,
+                                  size_t tmp_path_cap);
+int suggestion_ring_replace_commit(const char *dir, const char *tmp_path);
+void suggestion_ring_temp_remove(const char *tmp_path);
 
 void suggestion_ring_header_init(suggestion_ring_header *h, const uint8_t key_id[8]);
 void suggestion_ring_header_encode(const suggestion_ring_header *h,

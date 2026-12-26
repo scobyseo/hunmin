@@ -64,7 +64,7 @@ RECOGNITION_FILES = {
         "schema": "hunmin.candidate-recognize-rules/1",
         "version": 1,
     },
-    "recognize-latin.bin": {"schema": "HMLAT001", "version": 1},
+    "recognize-latin.bin": {"schema": "HMLAT001", "version": 2},
     "recognize-ko.bin": {"schema": "HMRKO001", "version": 1},
     "derived-ko.bin": {"schema": "HMRDK001", "version": 1},
 }
@@ -121,6 +121,55 @@ SOURCE_TERMS = {
         "pallets/flask: BSD-3-Clause. Attribution: Armin Ronacher and contributors."
     ),
 }
+
+
+ENGLISH_DICT_SOURCE = "hunmin-en-us"
+ENGLISH_DICT_FORMAT = ("sorted JSON string array (lowercase ASCII English dictionary; "
+                       "hunmin-en-us)")
+ENGLISH_DICT_ROLE = ("English dictionary membership for the atomic marker: command/code "
+                     "tokens absent from en-US are marked atomic; en-US-coincident tokens "
+                     "stay combinable")
+ENGLISH_DICT_ATTRIBUTION = ("libhunmin/data/modes/LICENSE.md and meta.json "
+                            "(SCOWL/BSD terms; no new source or licence)")
+
+
+def read_english_dict(logical_id, path):
+    """Load the explicit en-US dictionary membership input for candidate/3.
+
+    The file is the committed hunspell/SCOWL-derived JSON string array. It must
+    be a sorted, unique list of lowercase ASCII dictionary words; malformed
+    input fails closed rather than silently producing an empty membership set.
+    Returns (set_of_words, provenance_input_dict).
+    """
+    p = pathlib.Path(path)
+    if not p.is_file():
+        raise SystemExit(f"english dictionary source not found: {p}")
+    try:
+        obj = json.loads(p.read_text(encoding="utf-8"))
+    except Exception as e:
+        raise SystemExit(f"english dictionary source is not valid JSON: {e}")
+    if not isinstance(obj, list) or not obj:
+        raise SystemExit("english dictionary source must be a non-empty JSON string array")
+    words = set()
+    prev = None
+    word_re = re.compile(r"[a-z]+(?:['-][a-z]+)*")
+    for i, w in enumerate(obj):
+        if not isinstance(w, str) or not w or not word_re.fullmatch(w):
+            raise SystemExit(f"english dictionary entry[{i}] is not lowercase ASCII word shape: {w!r}")
+        if not w.isascii():
+            raise SystemExit(f"english dictionary entry[{i}] is not ASCII: {w!r}")
+        if prev is not None and w <= prev:
+            raise SystemExit(f"english dictionary entry[{i}] is not sorted/unique: {w!r}")
+        prev = w
+        words.add(w)
+    inp = {
+        "source": logical_id,
+        "sha256": sha256_file(p),
+        "format": ENGLISH_DICT_FORMAT,
+        "role": ENGLISH_DICT_ROLE,
+        "attribution": ENGLISH_DICT_ATTRIBUTION,
+    }
+    return words, inp
 
 
 def sha256_file(path):
@@ -480,6 +529,14 @@ def collect(args):
     result["latin"] = latin
     result["inputs"].extend(inputs)
     result["rejected"]["latin"] = rejected
+    result["english_input"] = None
+    if args.get("english_dict"):
+        lid, raw = split_logical(args["english_dict"], ENGLISH_DICT_SOURCE)
+        if lid != ENGLISH_DICT_SOURCE:
+            raise SystemExit(f"--english-dict logical id must be {ENGLISH_DICT_SOURCE!r}, got {lid!r}")
+        en_words, inp = read_english_dict(lid, raw)
+        result["english_input"] = inp
+        result["english_words"] = en_words
     return result
 
 
@@ -681,27 +738,53 @@ def write_rules(path):
             "max_entries": 20000,
             "prefix_scan_cap": 64,
         },
+        "mixed": {
+            "particle_attachment_classes": ["nominal"],
+            "stem_sources": ["dictionary", "command", "compound", "user"],
+            "min_stem_len": 2,
+            "max_splits": 8,
+            "max_suffix_keys": 12,
+            "max_candidates": 2,
+            "min_typed_keys": 3,
+            "deferred_max_splits_per_call": 4,
+        },
     }
     path.write_text(json.dumps(obj, ensure_ascii=False, indent=1) + "\n",
                     encoding="utf-8", newline="\n")
     return obj
 
 
-def write_latin(path, latin):
+def write_latin(path, latin, english_words=None):
+    """Write HMLAT001 version 2 with the atomic/non-combinable marker (0x04).
+
+    Policy: every command/code token absent from the explicit en-US dictionary
+    membership input is marked atomic (class |= 0x04); en-US-coincident tokens
+    remain combinable by their dictionary eligibility. Tokens are preserved.
+    """
+    if english_words is None:
+        raise SystemExit("write_latin requires the explicit en-US membership set")
     entries = sorted((tok, v) for tok, v in latin.items()
                      if 1 <= len(tok) <= 48 and v[0] > 0 and v[1])
+    atomic = 0
     blob = bytearray()
     blob += b"HMLAT001"
-    blob += (1).to_bytes(4, "little")
+    blob += (2).to_bytes(4, "little")
     blob += len(entries).to_bytes(4, "little")
     blob += (500000).to_bytes(4, "little")
     for tok, (count, classes) in entries:
+        cls = int(classes)
+        if not (cls & 0x03):
+            raise SystemExit(f"latin token {tok!r} has no dictionary/command class bit")
+        if tok not in english_words:
+            cls |= 0x04
+            atomic += 1
+        cls &= 0x07
         b = tok.encode("ascii")
         blob += len(b).to_bytes(2, "little") + b
         blob += int(count).to_bytes(4, "little")
-        blob += bytes([int(classes) & 0xFF])
+        blob += bytes([cls])
     path.write_bytes(bytes(blob))
-    return len(entries)
+    return len(entries), atomic
 
 
 def write_ko(path, forms, ending_rows):
@@ -773,6 +856,8 @@ def build_ranking(pairs, model_version, outdir, layouts_info, seed_fn):
             "provider_weights": {"context": 1.0, "frequency": 0.0, "recent": 1.0, "edit_cost": 0.0},
             "source_weights": source_weights_hangul,
             "source_biases": source_biases,
+            "mixed_weight": 0.0,
+            "mixed_bias": 0.0,
             "neutral_context": 0.0,
             "neutral_frequency": 0.0,
             "bounds": _bounds(),
@@ -785,6 +870,8 @@ def build_ranking(pairs, model_version, outdir, layouts_info, seed_fn):
                                  "recent": 0.0, "edit_cost": seeds["edit_cost"]},
             "source_weights": source_weights_hangul,
             "source_biases": source_biases,
+            "mixed_weight": 0.0,
+            "mixed_bias": 0.0,
             "neutral_context": 0.0,
             "neutral_frequency": 0.0,
             "bounds": _bounds(),
@@ -804,6 +891,8 @@ def build_ranking(pairs, model_version, outdir, layouts_info, seed_fn):
                                  "edit_cost": 0.0},
             "source_weights": source_weights_latin,
             "source_biases": source_biases,
+            "mixed_weight": 0.0,
+            "mixed_bias": 0.0,
             "neutral_context": 0.0,
             "neutral_frequency": 0.0,
             "bounds": _bounds(),
@@ -816,6 +905,8 @@ def build_ranking(pairs, model_version, outdir, layouts_info, seed_fn):
                                  "edit_cost": 1.0},
             "source_weights": source_weights_latin,
             "source_biases": source_biases,
+            "mixed_weight": 0.0,
+            "mixed_bias": 0.0,
             "neutral_context": 0.0,
             "neutral_frequency": 0.0,
             "bounds": _bounds(),

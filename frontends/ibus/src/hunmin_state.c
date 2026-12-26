@@ -9,9 +9,17 @@
 #include "../../common/config/hunmin_config.h"
 #include "../../common/special/special_mod.h"
 #include "trace/trace.h"
+#include <pthread.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+struct hunmin_mixed_job {
+    uint64_t job;
+    hunmin_mixed_request *req;
+    struct hunmin_mixed_job *next;
+};
 
 struct hunmin_state {
     hunmin_ctx *ctx;
@@ -32,7 +40,44 @@ struct hunmin_state {
     char *preedit_conv;
     unsigned special_auto, special_voice; /* stored overrides (#488), 0 = default */
     unsigned special_auto_default, special_voice_default;
+    /* Deferred mixed worker (issue #339): owner request is held by the shared
+     * candidate glue; this worker only owns the scheduler request ref. */
+    pthread_t mixed_thread;
+    pthread_mutex_t mixed_mu;
+    pthread_cond_t mixed_cv;
+    int mixed_thread_started;
+    int mixed_stop;
+    int mixed_alive;
+    struct hunmin_mixed_job *mixed_head, *mixed_tail;
+    uint64_t mixed_cancel[32];
+    int mixed_ncancel;
+    uint64_t mixed_ready_job;
+    hunmin_mixed_request *mixed_ready_req;
 };
+
+static int mixed_cancel_has_locked(hunmin_state *s, uint64_t job) {
+    for (int i = 0; i < s->mixed_ncancel; i++)
+        if (s->mixed_cancel[i] == job) return 1;
+    return 0;
+}
+static void mixed_cancel_erase_locked(hunmin_state *s, uint64_t job) {
+    for (int i = 0; i < s->mixed_ncancel; i++) {
+        if (s->mixed_cancel[i] == job) {
+            s->mixed_cancel[i] = s->mixed_cancel[--s->mixed_ncancel];
+            return;
+        }
+    }
+}
+static void mixed_cancel_add_locked(hunmin_state *s, uint64_t job) {
+    if (mixed_cancel_has_locked(s, job)) return;
+    if (s->mixed_ncancel >= (int)(sizeof s->mixed_cancel / sizeof s->mixed_cancel[0])) {
+        memmove(&s->mixed_cancel[0], &s->mixed_cancel[1],
+                (sizeof s->mixed_cancel / sizeof s->mixed_cancel[0] - 1) *
+                    sizeof s->mixed_cancel[0]);
+        s->mixed_ncancel--;
+    }
+    s->mixed_cancel[s->mixed_ncancel++] = job;
+}
 
 static char *dup_or_empty(const char *s) {
     if (!s) s = "";
@@ -169,6 +214,190 @@ static int host_apply_language(void *u, int language) {
     return 1;
 }
 
+static void state_mixed_cancel(void *u, uint64_t job) {
+    hunmin_state *s = (hunmin_state *)u;
+    if (!s) return;
+    pthread_mutex_lock(&s->mixed_mu);
+    mixed_cancel_add_locked(s, job);
+    pthread_mutex_unlock(&s->mixed_mu);
+    pthread_cond_signal(&s->mixed_cv);
+}
+static void state_mixed_ui_refresh(void *u, uint64_t list_generation) {
+    (void)list_generation;
+    hunmin_state *s = (hunmin_state *)u;
+    if (!s || !s->cand) return;
+    const int open = hunmin_candidate_view_count(
+        hunmin_candidate_frontend_view(s->cand)) > 0;
+    candidates_notify(s, open);
+    emit_preedit(s);
+}
+static int state_mixed_post_owner(void *u, uint64_t job,
+                                  hunmin_mixed_request *req) {
+    hunmin_state *s = (hunmin_state *)u;
+    if (!s || !req) return 0;
+    void (*notify)(void *) = NULL;
+    void *user = NULL;
+    hunmin_mixed_request *old = NULL;
+    pthread_mutex_lock(&s->mixed_mu);
+    if (!s->mixed_alive || s->mixed_stop) {
+        pthread_mutex_unlock(&s->mixed_mu);
+        return 0;
+    }
+    if (mixed_cancel_has_locked(s, job)) {
+        mixed_cancel_erase_locked(s, job);
+        pthread_mutex_unlock(&s->mixed_mu);
+        return 0;
+    }
+    old = s->mixed_ready_req;
+    s->mixed_ready_job = job;
+    s->mixed_ready_req = req;
+    notify = s->sink.schedule_mixed;
+    user = s->sink.user;
+    pthread_mutex_unlock(&s->mixed_mu);
+    if (old)
+        hunmin_buffered_preedit_candidate_mixed_request_release(old);
+    if (notify) notify(user);
+    return 1;
+}
+static void *state_mixed_worker(void *arg) {
+    hunmin_state *s = (hunmin_state *)arg;
+    for (;;) {
+        struct hunmin_mixed_job *node = NULL;
+        pthread_mutex_lock(&s->mixed_mu);
+        while (!s->mixed_stop && !s->mixed_head)
+            pthread_cond_wait(&s->mixed_cv, &s->mixed_mu);
+        if (s->mixed_stop) {
+            pthread_mutex_unlock(&s->mixed_mu);
+            break;
+        }
+        node = s->mixed_head;
+        s->mixed_head = node->next;
+        if (!s->mixed_head) s->mixed_tail = NULL;
+        const uint64_t job = node->job;
+        hunmin_mixed_request *req = node->req;
+        int skip = mixed_cancel_has_locked(s, job);
+        if (skip) mixed_cancel_erase_locked(s, job);
+        pthread_mutex_unlock(&s->mixed_mu);
+        free(node);
+        if (skip) {
+            hunmin_buffered_preedit_candidate_mixed_request_release(req);
+            continue;
+        }
+        int rc = 1;
+        int stopped_or_cancelled = 0;
+        while (rc == 1) {
+            pthread_mutex_lock(&s->mixed_mu);
+            const int stopping = s->mixed_stop || !s->mixed_alive;
+            const int cancelled = mixed_cancel_has_locked(s, job);
+            if (cancelled) mixed_cancel_erase_locked(s, job);
+            pthread_mutex_unlock(&s->mixed_mu);
+            if (stopping || cancelled) {
+                stopped_or_cancelled = 1;
+                break;
+            }
+            rc = hunmin_buffered_preedit_candidate_mixed_request_compute(req, 4);
+        }
+        if (rc == 2 && !stopped_or_cancelled) {
+            hunmin_candidate_frontend *cf = NULL;
+            pthread_mutex_lock(&s->mixed_mu);
+            if (s->mixed_alive && !s->mixed_stop &&
+                !mixed_cancel_has_locked(s, job))
+                cf = s->cand;
+            pthread_mutex_unlock(&s->mixed_mu);
+            int posted = cf
+                ? hunmin_candidate_frontend_mixed_post_owner(cf, job, req)
+                : 0;
+            if (!posted)
+                hunmin_buffered_preedit_candidate_mixed_request_release(req);
+        } else {
+            pthread_mutex_lock(&s->mixed_mu);
+            mixed_cancel_erase_locked(s, job);
+            pthread_mutex_unlock(&s->mixed_mu);
+            hunmin_buffered_preedit_candidate_mixed_request_release(req);
+        }
+    }
+    return NULL;
+}
+static int state_mixed_submit(void *u, uint64_t job,
+                              hunmin_mixed_request *req) {
+    hunmin_state *s = (hunmin_state *)u;
+    if (!s || !req) return 0;
+    /* The shared glue already retained the scheduler ref before submit. */
+    pthread_mutex_lock(&s->mixed_mu);
+    if (s->mixed_stop || !s->mixed_alive) {
+        pthread_mutex_unlock(&s->mixed_mu);
+        return 0;
+    }
+    if (!s->mixed_thread_started) {
+        if (pthread_create(&s->mixed_thread, NULL, state_mixed_worker, s) == 0)
+            s->mixed_thread_started = 1;
+    }
+    if (!s->mixed_thread_started) {
+        pthread_mutex_unlock(&s->mixed_mu);
+        return 0;
+    }
+    struct hunmin_mixed_job *node = malloc(sizeof *node);
+    if (!node) {
+        pthread_mutex_unlock(&s->mixed_mu);
+        return 0;
+    }
+    node->job = job;
+    node->req = req;
+    node->next = NULL;
+    if (s->mixed_tail) s->mixed_tail->next = node;
+    else s->mixed_head = node;
+    s->mixed_tail = node;
+    pthread_cond_signal(&s->mixed_cv);
+    pthread_mutex_unlock(&s->mixed_mu);
+    return 1;
+}
+static void state_mixed_stop(hunmin_state *s) {
+    if (!s) return;
+    pthread_mutex_lock(&s->mixed_mu);
+    s->mixed_alive = 0;
+    s->mixed_stop = 1;
+    pthread_mutex_unlock(&s->mixed_mu);
+    pthread_cond_broadcast(&s->mixed_cv);
+    if (s->mixed_thread_started) {
+        pthread_join(s->mixed_thread, NULL);
+        s->mixed_thread_started = 0;
+    }
+    struct hunmin_mixed_job *q = NULL;
+    hunmin_mixed_request *ready = NULL;
+    pthread_mutex_lock(&s->mixed_mu);
+    q = s->mixed_head;
+    s->mixed_head = s->mixed_tail = NULL;
+    s->mixed_ncancel = 0;
+    ready = s->mixed_ready_req;
+    s->mixed_ready_req = NULL;
+    s->mixed_ready_job = 0;
+    pthread_mutex_unlock(&s->mixed_mu);
+    while (q) {
+        struct hunmin_mixed_job *next = q->next;
+        hunmin_buffered_preedit_candidate_mixed_request_release(q->req);
+        free(q);
+        q = next;
+    }
+    if (ready)
+        hunmin_buffered_preedit_candidate_mixed_request_release(ready);
+}
+
+int hunmin_state_poll_mixed(hunmin_state *s) {
+    if (!s || !s->cand) return 0;
+    uint64_t job = 0;
+    hunmin_mixed_request *req = NULL;
+    pthread_mutex_lock(&s->mixed_mu);
+    job = s->mixed_ready_job;
+    req = s->mixed_ready_req;
+    s->mixed_ready_job = 0;
+    s->mixed_ready_req = NULL;
+    pthread_mutex_unlock(&s->mixed_mu);
+    if (!req) return 0;
+    hunmin_candidate_frontend_mixed_complete(s->cand, job, req);
+    hunmin_buffered_preedit_candidate_mixed_request_release(req);
+    return 1;
+}
+
 static int host_hanja_open(void *u) {
     hunmin_state *s = (hunmin_state *)u;
     if (!ensure_layer(s)) return 0;
@@ -230,6 +459,8 @@ static bool ensure_layer(hunmin_state *s) {
 hunmin_state *hunmin_state_new(const char *const *dirs, int ndirs) {
     hunmin_state *s = calloc(1, sizeof *s);
     if (!s) return NULL;
+    pthread_mutex_init(&s->mixed_mu, NULL);
+    pthread_cond_init(&s->mixed_cv, NULL);
     s->ctx = hunmin_ctx_new(dirs, ndirs);
     if (!s->ctx || !(s->conv = hunmin_conversion_new(s->ctx))) { hunmin_state_free(s); return NULL; }
     s->hangul_id = dup_or_empty("dubeolsik");
@@ -242,6 +473,15 @@ hunmin_state *hunmin_state_new(const char *const *dirs, int ndirs) {
     host.apply_language = host_apply_language;
     s->cand = hunmin_candidate_frontend_new("ibus", &host);
     if (!s->cand) { hunmin_state_free(s); return NULL; }
+    s->mixed_alive = 1;
+    hunmin_candidate_mixed_hooks mh;
+    memset(&mh, 0, sizeof mh);
+    mh.user = s;
+    mh.submit = state_mixed_submit;
+    mh.cancel = state_mixed_cancel;
+    mh.post_owner = state_mixed_post_owner;
+    mh.ui_refresh = state_mixed_ui_refresh;
+    hunmin_candidate_frontend_set_mixed_hooks(s->cand, &mh);
     s->cand_enabled = 1; s->cand_max = 2; s->cand_min_margin = 0; s->cand_suggestion_record = 0;
     snprintf(s->cand_select_keys, sizeof s->cand_select_keys, "%s",
              HUNMIN_CANDIDATE_SELECT_KEYS_DEFAULT);
@@ -256,7 +496,14 @@ hunmin_state *hunmin_state_new(const char *const *dirs, int ndirs) {
 
 void hunmin_state_free(hunmin_state *s) {
     if (!s) return;
-    hunmin_candidate_frontend_free(s->cand); s->cand = NULL;
+    state_mixed_stop(s);
+    if (s->cand) {
+        hunmin_candidate_frontend_set_mixed_hooks(s->cand, NULL);
+        hunmin_candidate_frontend_free(s->cand);
+        s->cand = NULL;
+    }
+    pthread_cond_destroy(&s->mixed_cv);
+    pthread_mutex_destroy(&s->mixed_mu);
     hunmin_conversion_free(s->conv); layer_free(s);
     free(s->hangul_id); free(s->latin_id); free(s->selection_text); free(s->preedit_conv);
     if (s->ctx) hunmin_ctx_free(s->ctx);

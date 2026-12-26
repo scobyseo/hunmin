@@ -8,6 +8,7 @@
 # The key path is src/hunmin_state.c, which includes no IBus header: that split
 # is what lets tier D1 drive the frontend with a fake sink (issue #288).
 
+find_package(Threads REQUIRED)
 add_library(hunmin_ibus_state STATIC src/hunmin_state.c
     ${CMAKE_SOURCE_DIR}/frontends/common/candidate/candidate_view.c
     ${CMAKE_SOURCE_DIR}/frontends/common/candidate/candidate_frontend.c
@@ -20,7 +21,7 @@ target_include_directories(hunmin_ibus_state PUBLIC
     ${CMAKE_SOURCE_DIR}/frontends/common/config)
 target_link_libraries(hunmin_ibus_state PUBLIC hunmin)
 if(UNIX)
-  target_link_libraries(hunmin_ibus_state PUBLIC m)
+  target_link_libraries(hunmin_ibus_state PUBLIC m Threads::Threads)
 endif()
 set_target_properties(hunmin_ibus_state PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 if(HUNMIN_SUGGESTION_RECORD)

@@ -117,6 +117,10 @@ CTextService::CTextService()
 }
 
 CTextService::~CTextService() {
+    /* Stop the deferred mixed worker/channel while the layer and engine
+     * context are still alive; cand_ would otherwise destruct after the
+     * raw preedit_/ctx_ members below are freed. */
+    cand_.reset();
     if (langbar_) {
         langbar_->OnRemoved();
         langbar_->Release();

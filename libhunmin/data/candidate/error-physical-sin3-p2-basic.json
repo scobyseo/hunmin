@@ -4,7 +4,7 @@
  "identity": {
   "surface": "physical",
   "layout": "sin3-p2-basic",
-  "model_version": "candidate/1",
+  "model_version": "candidate/3",
   "threshold": 1.0,
   "normaliser": 1.25
  },

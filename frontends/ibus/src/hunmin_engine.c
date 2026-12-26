@@ -104,6 +104,22 @@ static void sink_candidates(void *user, int open) {
                                       *detail ? TRUE : FALSE);
 }
 
+/* Owner-thread drain for deferred mixed completions (issue #339): the state
+ * worker wakes the GLib main context, which polls and publishes there. */
+static gboolean sink_mixed_poll(gpointer data) {
+    HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(data);
+    if (HUNMIN_IS_IBUS_ENGINE(self) && self->state)
+        (void)hunmin_state_poll_mixed(self->state);
+    g_object_unref(self);
+    return G_SOURCE_REMOVE;
+}
+static void sink_schedule_mixed(void *user) {
+    if (!user) return;
+    HunminIbusEngine *self = HUNMIN_IBUS_ENGINE(user);
+    if (!HUNMIN_IS_IBUS_ENGINE(self)) return;
+    g_main_context_invoke(NULL, sink_mixed_poll, g_object_ref(self));
+}
+
 /* ------------------------------------------------------------- editor hint */
 
 /* IBus's side of HINT-engine-role: GTK's purpose and hint bits arrive verbatim through
@@ -371,6 +387,7 @@ static gboolean hunmin_process_key_event(IBusEngine *engine, guint keyval, guint
         ev.id = HUNMIN_KEY_TEXT;
         ev.shift = (state & IBUS_SHIFT_MASK) ? 1u : 0u;
     }
+    if (self->state) (void)hunmin_state_poll_mixed(self->state);
     const int used = hunmin_state_key(self->state, &ev) ? TRUE : FALSE;
     if (self->settings && ev.language_key)
         hunmin_ibus_settings_sync_autoswitch(self->settings, self->state);
@@ -545,6 +562,7 @@ static void hunmin_ibus_engine_init(HunminIbusEngine *self) {
     self->sink.preedit = sink_preedit;
     self->sink.candidates = sink_candidates;
     self->sink.delete_surrounding = sink_delete_surrounding;
+    self->sink.schedule_mixed = sink_schedule_mixed;
     if (self->state) hunmin_state_set_sink(self->state, &self->sink);
 
     /* Host-visible mode indicator (IBus panel language bar). */

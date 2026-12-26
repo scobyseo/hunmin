@@ -196,6 +196,37 @@ object HunminNativeBridge {
     @JvmStatic external fun nativeCandidateTypedKeyCount(layer: Long): Int
     @JvmStatic external fun nativeCandidateTypedWord(layer: Long): String
     @JvmStatic external fun nativeCandidateChoose(layer: Long, i: Int): Int
+    @JvmStatic external fun nativeCandidateChooseAt(
+        layer: Long, i: Int, expectedGeneration: Long,
+    ): Int
+    @JvmStatic external fun nativeCandidateListGeneration(layer: Long): Long
+    @JvmStatic external fun nativeCandidateMixedPending(layer: Long): Int
+    @JvmStatic external fun nativeCandidateMixedRequestNew(layer: Long): Long
+    @JvmStatic external fun nativeCandidateMixedRequestCompute(req: Long, maxSplits: Int): Int
+    @JvmStatic external fun nativeCandidateMixedRequestRelease(req: Long)
+    @JvmStatic external fun nativeCandidateMixedRequestCancel(req: Long)
+    @JvmStatic external fun nativeCandidateMixedDiscard(layer: Long)
+    @JvmStatic external fun nativeCandidateMixedPreparePublish(layer: Long, req: Long): Long
+    @JvmStatic external fun nativeCandidateMixedCommitPublish(layer: Long, staged: Long): Long
+    @JvmStatic external fun nativeCandidateMixedStageDiscard(staged: Long)
+    @JvmStatic external fun nativeCandidateMixedStageListGeneration(staged: Long): Long
+    @JvmStatic external fun nativeCandidateMixedStageCount(staged: Long): Int
+    @JvmStatic external fun nativeCandidateMixedStageShownCount(staged: Long): Int
+    @JvmStatic external fun nativeCandidateMixedStageShownIndex(staged: Long, rank: Int): Int
+    @JvmStatic external fun nativeCandidateMixedStageText(staged: Long, i: Int): String
+    @JvmStatic external fun nativeCandidateMixedStageKind(staged: Long, i: Int): String
+    @JvmStatic external fun nativeCandidateMixedStageCause(staged: Long, i: Int): String
+    @JvmStatic external fun nativeCandidateMixedStageFirstError(staged: Long, i: Int): Int
+    @JvmStatic external fun nativeCandidateMixedStageGuard(staged: Long, i: Int): Int
+    @JvmStatic external fun nativeCandidateMixedStageListGuard(staged: Long): Int
+    @JvmStatic external fun nativeCandidateMixedStageLanguage(staged: Long, i: Int): String
+    @JvmStatic external fun nativeCandidateMixedStageSourceKind(staged: Long, i: Int): String
+    @JvmStatic external fun nativeCandidateMixedStageOpposite(staged: Long, i: Int): Int
+    @JvmStatic external fun nativeCandidateMixedStageFrequency(staged: Long, i: Int): Double
+    @JvmStatic external fun nativeCandidateMixedStageContext(staged: Long, i: Int): Double
+    @JvmStatic external fun nativeCandidateMixedStageEditCost(staged: Long, i: Int): Double
+    @JvmStatic external fun nativeCandidateMixedStageScore(staged: Long, i: Int): Double
+    @JvmStatic external fun nativeCandidateMixedStageConfidence(staged: Long, i: Int): Double
     @JvmStatic external fun nativeCandidateContextClear(layer: Long)
     @JvmStatic external fun nativeCandidateSuspend(layer: Long, suspended: Boolean)
 

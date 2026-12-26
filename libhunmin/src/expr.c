@@ -201,6 +201,18 @@ static hm_expr *parse_or(P *p) {
     return a;
 }
 
+hm_expr *hm_expr_clone(const hm_expr *e) {
+    if (!e) return NULL;
+    hm_expr *n = mk(e->op);
+    if (!n) return NULL;
+    n->num = e->num;
+    n->a = hm_expr_clone(e->a);
+    if (e->a && !n->a) { hm_expr_free(n); return NULL; }
+    n->b = hm_expr_clone(e->b);
+    if (e->b && !n->b) { hm_expr_free(n); return NULL; }
+    return n;
+}
+
 hm_expr *hm_expr_parse(const char *s, char *err, size_t errlen) {
     P p = {s, err, errlen, 0};
     if (err && errlen) err[0] = 0;

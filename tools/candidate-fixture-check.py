@@ -13,6 +13,7 @@ fixture and the evaluation tool's --selfcheck.
 """
 import argparse
 import ctypes
+import hashlib
 import importlib.util
 import json
 import pathlib
@@ -100,15 +101,136 @@ def check_committed_candidate():
     for token in ("man-pages", "stack exchange", "openjdk"):
         assert token in note_text, f"source_note missing excluded source {token!r}"
     rec_files = meta.get("method", {}).get("recognition", {}).get("files", {})
+    committed_mv = meta.get("model_version")
+    assert committed_mv in ("candidate/2", "candidate/3"), \
+        f"committed model_version must be candidate/2 or candidate/3, got {committed_mv!r}"
+    target_shape = committed_mv == "candidate/3"
     for name, schema in (("recognize-rules.json", "hunmin.candidate-recognize-rules/1"),
                          ("recognize-latin.bin", "HMLAT001"),
                          ("recognize-ko.bin", "HMRKO001"),
                          ("derived-ko.bin", "HMRDK001")):
         info = rec_files.get(name)
-        assert isinstance(info, dict) and info.get("schema") == schema and info.get("version") == 1, \
+        want_ver = 2 if (name == "recognize-latin.bin" and target_shape) else 1
+        assert isinstance(info, dict) and info.get("schema") == schema and info.get("version") == want_ver, \
             f"method.recognition.files missing schema/version for {name}"
         assert info.get("model_version") == meta.get("model_version"), \
             f"method.recognition.files model_version mismatch for {name}"
+    # #339 mixed stem+particle fields: rules, ranking weights, model_version
+    # equality and deterministic method hashes/counts.
+    rules = json.loads((DATA_CANDIDATE / "recognize-rules.json").read_text(encoding="utf-8"))
+    mixed = rules.get("mixed")
+    assert isinstance(mixed, dict), "committed recognize-rules.json missing mixed group"
+    for key in ("particle_attachment_classes", "stem_sources", "min_stem_len",
+                "max_splits", "max_suffix_keys", "max_candidates"):
+        assert key in mixed, f"committed recognize-rules.json mixed missing {key}"
+    if target_shape:
+        for key in ("min_typed_keys", "deferred_max_splits_per_call"):
+            assert key in mixed, f"committed recognize-rules.json mixed missing {key}"
+        assert "suppress_when_whole_recognized" not in mixed, \
+            "committed candidate/3 recognize-rules.json must omit suppress_when_whole_recognized"
+    rk_bytes = (DATA_CANDIDATE / "ranking.json").read_bytes()
+    rk = json.loads(rk_bytes.decode("utf-8"))
+    assert rk.get("model_version") == meta.get("model_version"), \
+        "committed ranking.json model_version does not match meta.model_version"
+    for i, prof in enumerate(rk.get("profiles", [])):
+        for key in ("mixed_weight", "mixed_bias"):
+            v = prof.get(key)
+            assert isinstance(v, (int, float)) and not isinstance(v, bool), \
+                f"committed ranking profile[{i}] missing numeric {key}"
+        if "mixed_display_min_score" in prof:
+            v = prof.get("mixed_display_min_score")
+            assert isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and abs(v) != float("inf"), \
+                f"committed ranking profile[{i}] invalid mixed_display_min_score"
+    for ep in sorted(DATA_CANDIDATE.glob("error-*.json")):
+        ed = json.loads(ep.read_text(encoding="utf-8"))
+        assert ed.get("identity", {}).get("model_version") == meta.get("model_version"), \
+            f"committed {ep.name} identity.model_version mismatch"
+    rec_counts = meta.get("counts", {}).get("recognition", {})
+    assert isinstance(rec_counts, dict), "committed meta counts.recognition missing"
+    for key in ("ko_particles", "ko_verbal_endings", "ko_suffixes", "ko_endings"):
+        assert isinstance(rec_counts.get(key), int) and not isinstance(rec_counts.get(key), bool), \
+            f"committed meta counts.recognition missing int {key}"
+    # classification contract on recognize-ko.bin ending rows
+    kb = (DATA_CANDIDATE / "recognize-ko.bin").read_bytes()
+    assert kb[:8] == b"HMRKO001"
+    nforms, nend, _cap = struct.unpack_from("<III", kb, 12)
+    off = 24
+    for _ in range(nforms):
+        ln = struct.unpack_from("<H", kb, off)[0]; off += 2 + ln + 4 + 2
+    n1 = n6 = n9 = 0
+    for _ in range(nend):
+        ln = struct.unpack_from("<H", kb, off)[0]; off += 2 + ln
+        cnt = struct.unpack_from("<I", kb, off)[0]; off += 4
+        allow = kb[off]; cond = kb[off + 1]; off += 2
+        assert cnt > 0 and cond < 5 and allow in (1, 6, 9), \
+            f"committed recognize-ko.bin ending allow {allow} outside {{1,6,9}}"
+        n1 += allow == 1; n6 += allow == 6; n9 += allow == 9
+    assert (n1, n6, n9) == (rec_counts["ko_particles"],
+                            rec_counts["ko_verbal_endings"],
+                            rec_counts["ko_suffixes"]), \
+        "committed recognize-ko.bin classification counts do not match meta"
+    assert rec_counts["ko_endings"] == nend == n1 + n6 + n9, \
+        "committed ko_endings does not match recognize-ko.bin"
+    if target_shape:
+        # v2 recognize-latin: header version 2, atomic marker and counts.
+        lb = (DATA_CANDIDATE / "recognize-latin.bin").read_bytes()
+        assert lb[:8] == b"HMLAT001"
+        lver, ln, lcap = struct.unpack_from("<III", lb, 8)
+        assert lver == 2, f"committed recognize-latin.bin version {lver} != 2"
+        off = 20
+        atomic = 0
+        en_words = set(json.loads(
+            (ROOT / "libhunmin" / "data" / "modes" / "en-US.json").read_text(encoding="utf-8")))
+        for i in range(ln):
+            llen = struct.unpack_from("<H", lb, off)[0]; off += 2
+            tok = lb[off:off + llen].decode("ascii"); off += llen
+            cnt = struct.unpack_from("<I", lb, off)[0]; off += 4
+            cls = lb[off]; off += 1
+            assert cnt > 0 and (cls & 3) and not (cls & ~7), f"latin row {i} invalid"
+            if cls & 4:
+                atomic += 1
+                assert tok not in en_words, f"atomic token {tok!r} present in en-US"
+        assert off == len(lb)
+        assert rec_counts.get("latin_entries") == ln, "committed latin_entries mismatch"
+        assert rec_counts.get("latin_atomic_entries") == atomic, "committed latin_atomic_entries mismatch"
+        inputs = meta.get("source", {}).get("inputs", [])
+        en_in = [x for x in inputs if isinstance(x, dict) and x.get("source") == "hunmin-en-us"]
+        assert len(en_in) == 1, "committed meta source.inputs missing hunmin-en-us"
+        assert en_in[0].get("sha256") == hashlib.sha256(
+            (ROOT / "libhunmin" / "data" / "modes" / "en-US.json").read_bytes()).hexdigest(), \
+            "committed hunmin-en-us provenance sha256 mismatch"
+        assert en_in[0].get("role") == (
+            "English dictionary membership for the atomic marker: command/code "
+            "tokens absent from en-US are marked atomic; en-US-coincident tokens "
+            "stay combinable")
+        assert en_in[0].get("format") == (
+            "sorted JSON string array (lowercase ASCII English dictionary; hunmin-en-us)")
+    mr = meta.get("method", {}).get("recognition", {}).get("mixed")
+    want_mr_keys = ({"rules", "particle_rows", "key_mapping", "atomic_rows",
+                     "rules_sha256", "ranking_sha256"} if target_shape else
+                    {"rules", "particle_rows", "key_mapping", "rules_sha256", "ranking_sha256"})
+    assert isinstance(mr, dict) and set(mr.keys()) == want_mr_keys, \
+        "committed meta method.recognition.mixed missing/invalid fields"
+    want_consts = {
+        "rules": ("recognize-rules.json mixed group; kfreq-particles particle rows allow=nominal (1); "
+                  "subset class match; exact NFC form; condition not evaluated on Latin stem" +
+                  ("; ranked competition with whole interpretations; deferred off key path; "
+                   "min_typed_keys gate" if target_shape else "")),
+        "particle_rows": "recognize-ko.bin ending/particle rows from kfreq-particles (allow=1)",
+        "key_mapping": "runtime replay through active layouts; no stored particle key map",
+    }
+    if target_shape:
+        want_consts["atomic_rows"] = (
+            "recognize-latin.bin version 2 class bit 0x04 atomic/non-combinable; "
+            "command/code tokens absent from modes/en-US.json; excludes "
+            "compound-decomposition parts only")
+    for key, want in want_consts.items():
+        assert mr.get(key) == want, f"committed method.recognition.mixed.{key} mismatch"
+    assert mr["rules_sha256"] == hashlib.sha256(
+        (DATA_CANDIDATE / "recognize-rules.json").read_bytes()).hexdigest(), \
+        "committed method.recognition.mixed.rules_sha256 mismatch"
+    assert mr["ranking_sha256"] == hashlib.sha256(rk_bytes).hexdigest(), \
+        "committed method.recognition.mixed.ranking_sha256 mismatch"
     allowed_exact = {"LICENSE.md", "meta.json", "lexicon.bin", "ranking.json",
                      "derived-ko.bin", "recognize-rules.json",
                      "recognize-latin.bin", "recognize-ko.bin"}
@@ -245,6 +367,180 @@ def check_core_tool_parity(lib_path, data_root, layout_data):
     finally:
         L.hunmin_ctx_free(ctx)
     return checked
+
+
+MIXED_META_CONSTANTS = {
+    "rules": "recognize-rules.json mixed group; kfreq-particles particle rows allow=nominal (1); subset class match; exact NFC form; condition not evaluated on Latin stem",
+    "particle_rows": "recognize-ko.bin ending/particle rows from kfreq-particles (allow=1)",
+    "key_mapping": "runtime replay through active layouts; no stored particle key map",
+}
+
+
+def _write_ko_ends(path, rows):
+    rows = sorted(rows, key=lambda r: (r[0], r[2], r[3]))
+    blob = bytearray(b"HMRKO001")
+    blob += struct.pack("<IIII", 1, 0, len(rows), 500000)
+    for text, count, allow, cond in rows:
+        b = text.encode("utf-8")
+        blob += struct.pack("<H", len(b)) + b
+        blob += struct.pack("<I", int(count))
+        blob += bytes([int(allow), int(cond)])
+    path.write_bytes(bytes(blob))
+
+
+def _stage_mixed_root(root, rows, classes=None):
+    """Stage a synthetic fixture root carrying a valid #339 mixed object."""
+    import shutil
+    shutil.copytree(FIX / "candidate", root / "candidate")
+    cand = root / "candidate"
+    _write_ko_ends(cand / "recognize-ko.bin", rows)
+    meta = json.loads((cand / "meta.json").read_text(encoding="utf-8"))
+    meta["model_version"] = "fixture/2"
+    for key, info in meta.get("method", {}).get("recognition", {}).get("files", {}).items():
+        if isinstance(info, dict):
+            info["model_version"] = "fixture/2"
+    for ep in sorted(cand.glob("error-*.json")):
+        ed = json.loads(ep.read_text(encoding="utf-8"))
+        ed.setdefault("identity", {})["model_version"] = "fixture/2"
+        ep.write_text(json.dumps(ed, ensure_ascii=False, indent=1) + "\n",
+                      encoding="utf-8", newline="\n")
+    rc = meta["counts"]["recognition"]
+    rc["ko_forms"] = 0
+    rc["ko_endings"] = len(rows)
+    rc["ko_particles"] = sum(1 for _t, _c, a, _d in rows if a == 1)
+    rc["ko_verbal_endings"] = sum(1 for _t, _c, a, _d in rows if a == 6)
+    rc["ko_suffixes"] = sum(1 for _t, _c, a, _d in rows if a == 9)
+    rules = json.loads((cand / "recognize-rules.json").read_text(encoding="utf-8"))
+    rules["mixed"] = {
+        "particle_attachment_classes": list(classes or ["nominal"]),
+        "stem_sources": ["dictionary", "command", "compound", "user"],
+        "min_stem_len": 2,
+        "max_splits": 8,
+        "max_suffix_keys": 12,
+        "max_candidates": 2,
+        "suppress_when_whole_recognized": True,
+    }
+    (cand / "recognize-rules.json").write_text(
+        json.dumps(rules, ensure_ascii=False, indent=1) + "\n",
+        encoding="utf-8", newline="\n")
+    rk = json.loads((cand / "ranking.json").read_text(encoding="utf-8"))
+    rk["model_version"] = "fixture/2"
+    for prof in rk["profiles"]:
+        prof["mixed_weight"] = 0.0
+        prof["mixed_bias"] = 0.0
+    (cand / "ranking.json").write_text(
+        json.dumps(rk, ensure_ascii=False, indent=1) + "\n",
+        encoding="utf-8", newline="\n")
+    method_mixed = dict(MIXED_META_CONSTANTS)
+    method_mixed["rules_sha256"] = hashlib.sha256(
+        (cand / "recognize-rules.json").read_bytes()).hexdigest()
+    method_mixed["ranking_sha256"] = hashlib.sha256(
+        (cand / "ranking.json").read_bytes()).hexdigest()
+    meta["method"]["recognition"]["mixed"] = method_mixed
+    (cand / "meta.json").write_text(
+        json.dumps(meta, ensure_ascii=False, indent=1) + "\n",
+        encoding="utf-8", newline="\n")
+    return cand
+
+
+ENGLISH_DICT_SOURCE = "hunmin-en-us"
+ENGLISH_DICT_FORMAT = "sorted JSON string array (lowercase ASCII English dictionary; hunmin-en-us)"
+ENGLISH_DICT_ROLE = ("English dictionary membership for the atomic marker: command/code "
+                     "tokens absent from en-US are marked atomic; en-US-coincident tokens "
+                     "stay combinable")
+ENGLISH_DICT_ATTRIBUTION = ("libhunmin/data/modes/LICENSE.md and meta.json "
+                            "(SCOWL/BSD terms; no new source or licence)")
+MIXED_META_TARGET_CONSTANTS = {
+    "rules": "recognize-rules.json mixed group; kfreq-particles particle rows allow=nominal (1); subset class match; exact NFC form; condition not evaluated on Latin stem; ranked competition with whole interpretations; deferred off key path; min_typed_keys gate",
+    "particle_rows": "recognize-ko.bin ending/particle rows from kfreq-particles (allow=1)",
+    "key_mapping": "runtime replay through active layouts; no stored particle key map",
+    "atomic_rows": "recognize-latin.bin version 2 class bit 0x04 atomic/non-combinable; command/code tokens absent from modes/en-US.json; excludes compound-decomposition parts only",
+}
+
+
+def _write_latin_v2(path, rows):
+    rows = sorted(rows, key=lambda r: r[0])
+    blob = bytearray(b"HMLAT001")
+    blob += struct.pack("<III", 2, len(rows), 500000)
+    for text, count, classes in rows:
+        b = text.encode("ascii")
+        blob += struct.pack("<H", len(b)) + b
+        blob += struct.pack("<I", int(count))
+        blob += bytes([int(classes) & 0xFF])
+    path.write_bytes(bytes(blob))
+
+
+def _stage_new_mixed_root(root, rows, latin_rows=None, classes=None):
+    """Stage a synthetic fixture/3 (candidate/3-shape) root."""
+    import shutil
+    shutil.copytree(FIX / "candidate", root / "candidate")
+    cand = root / "candidate"
+    _write_ko_ends(cand / "recognize-ko.bin", rows)
+    if latin_rows is None:
+        latin_rows = [("open", 5, 1), ("sample", 10, 1),
+                      ("dms", 8, 5), ("opencode", 3, 7)]
+    _write_latin_v2(cand / "recognize-latin.bin", latin_rows)
+    meta = json.loads((cand / "meta.json").read_text(encoding="utf-8"))
+    meta["model_version"] = "fixture/3"
+    for info in meta.get("method", {}).get("recognition", {}).get("files", {}).values():
+        if isinstance(info, dict):
+            info["model_version"] = "fixture/3"
+    meta["method"]["recognition"]["files"]["recognize-latin.bin"]["version"] = 2
+    for ep in sorted(cand.glob("error-*.json")):
+        ed = json.loads(ep.read_text(encoding="utf-8"))
+        ed.setdefault("identity", {})["model_version"] = "fixture/3"
+        ep.write_text(json.dumps(ed, ensure_ascii=False, indent=1) + "\n",
+                      encoding="utf-8", newline="\n")
+    rc = meta["counts"]["recognition"]
+    rc["ko_forms"] = 0
+    rc["ko_endings"] = len(rows)
+    rc["ko_particles"] = sum(1 for _t, _c, a, _d in rows if a == 1)
+    rc["ko_verbal_endings"] = sum(1 for _t, _c, a, _d in rows if a == 6)
+    rc["ko_suffixes"] = sum(1 for _t, _c, a, _d in rows if a == 9)
+    rc["latin_entries"] = len(latin_rows)
+    rc["latin_atomic_entries"] = sum(1 for _t, _c, cls in latin_rows if cls & 4)
+    en_path = ROOT / "libhunmin" / "data" / "modes" / "en-US.json"
+    meta["source"]["inputs"] = [x for x in meta["source"].get("inputs", [])
+                                if not (isinstance(x, dict) and x.get("source") == ENGLISH_DICT_SOURCE)]
+    meta["source"]["inputs"].append({
+        "source": ENGLISH_DICT_SOURCE,
+        "sha256": hashlib.sha256(en_path.read_bytes()).hexdigest(),
+        "format": ENGLISH_DICT_FORMAT,
+        "role": ENGLISH_DICT_ROLE,
+        "attribution": ENGLISH_DICT_ATTRIBUTION,
+    })
+    rules = json.loads((cand / "recognize-rules.json").read_text(encoding="utf-8"))
+    rules["mixed"] = {
+        "particle_attachment_classes": list(classes or ["nominal"]),
+        "stem_sources": ["dictionary", "command", "compound", "user"],
+        "min_stem_len": 2,
+        "max_splits": 8,
+        "max_suffix_keys": 12,
+        "max_candidates": 2,
+        "min_typed_keys": 3,
+        "deferred_max_splits_per_call": 4,
+    }
+    (cand / "recognize-rules.json").write_text(
+        json.dumps(rules, ensure_ascii=False, indent=1) + "\n",
+        encoding="utf-8", newline="\n")
+    rk = json.loads((cand / "ranking.json").read_text(encoding="utf-8"))
+    rk["model_version"] = "fixture/3"
+    for prof in rk["profiles"]:
+        prof["mixed_weight"] = 0.0
+        prof["mixed_bias"] = 0.0
+    (cand / "ranking.json").write_text(
+        json.dumps(rk, ensure_ascii=False, indent=1) + "\n",
+        encoding="utf-8", newline="\n")
+    method_mixed = dict(MIXED_META_TARGET_CONSTANTS)
+    method_mixed["rules_sha256"] = hashlib.sha256(
+        (cand / "recognize-rules.json").read_bytes()).hexdigest()
+    method_mixed["ranking_sha256"] = hashlib.sha256(
+        (cand / "ranking.json").read_bytes()).hexdigest()
+    meta["method"]["recognition"]["mixed"] = method_mixed
+    (cand / "meta.json").write_text(
+        json.dumps(meta, ensure_ascii=False, indent=1) + "\n",
+        encoding="utf-8", newline="\n")
+    return cand
 
 
 def main():
@@ -412,6 +708,232 @@ def main():
             assert row is not None and row["status"] == st, (prof, layout, row)
     assert any(r["status"] == "reproduced" for r in rows) is False, \
         "no committed profile is equality-eligible without a documented external reproduction run"
+    # #339 staged mixed roots: valid root accepted; malformed/classification/
+    # count/metadata negative roots rejected by doctor.py.
+    import shutil
+    import tempfile
+
+    def doctor_rc(root_path):
+        return subprocess.run([sys.executable, str(ROOT / "tools" / "doctor.py"),
+                               str(root_path)], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace").returncode
+
+    with tempfile.TemporaryDirectory(prefix="hunmin-cand-mixed-") as td:
+        root = pathlib.Path(td)
+        _stage_mixed_root(root, [("은", 35606, 1, 1)])
+        assert doctor_rc(root) == 0, "doctor rejected valid staged mixed root"
+
+    def expect_fail(label, rows, mutate=None, classes=None):
+        with tempfile.TemporaryDirectory(prefix="hunmin-cand-mixed-neg-") as td:
+            root = pathlib.Path(td)
+            cand = _stage_mixed_root(root, rows, classes=classes)
+            if mutate:
+                mutate(cand)
+            assert doctor_rc(root) != 0, f"doctor accepted negative mixed root: {label}"
+
+    expect_fail("unexpected-allow-mask", [("은", 100, 3, 0)])
+    expect_fail("no-matching-particle-row", [("은", 100, 9, 0)], classes=["nominal"])
+    expect_fail("only-verbal-ending", [("은", 100, 6, 0)], classes=["nominal"])
+
+    def mut_rules(fn):
+        def go(cand):
+            p = cand / "recognize-rules.json"
+            obj = json.loads(p.read_text(encoding="utf-8"))
+            fn(obj["mixed"])
+            p.write_text(json.dumps(obj, ensure_ascii=False, indent=1) + "\n",
+                         encoding="utf-8", newline="\n")
+        return go
+
+    expect_fail("mixed-unknown-class", [("은", 1, 1, 0)],
+                mut_rules(lambda m: m.__setitem__("particle_attachment_classes", ["bogus"])))
+    expect_fail("mixed-duplicate-class", [("은", 1, 1, 0)],
+                mut_rules(lambda m: m.__setitem__("particle_attachment_classes", ["nominal", "nominal"])))
+    expect_fail("mixed-empty-classes", [("은", 1, 1, 0)],
+                mut_rules(lambda m: m.__setitem__("particle_attachment_classes", [])))
+    expect_fail("mixed-unknown-source", [("은", 1, 1, 0)],
+                mut_rules(lambda m: m.__setitem__("stem_sources", ["ending"])))
+    expect_fail("mixed-duplicate-source", [("은", 1, 1, 0)],
+                mut_rules(lambda m: m.__setitem__("stem_sources", ["dictionary", "dictionary"])))
+    expect_fail("mixed-empty-sources", [("은", 1, 1, 0)],
+                mut_rules(lambda m: m.__setitem__("stem_sources", [])))
+    expect_fail("mixed-bound-range", [("은", 1, 1, 0)],
+                mut_rules(lambda m: m.__setitem__("max_splits", 65)))
+    expect_fail("mixed-bound-bool", [("은", 1, 1, 0)],
+                mut_rules(lambda m: m.__setitem__("max_splits", True)))
+    expect_fail("mixed-missing-field", [("은", 1, 1, 0)],
+                mut_rules(lambda m: m.pop("max_suffix_keys")))
+    expect_fail("mixed-nonbool-flag", [("은", 1, 1, 0)],
+                mut_rules(lambda m: m.__setitem__("suppress_when_whole_recognized", 1)))
+
+    def mut_text(fn):
+        def go(cand):
+            p = cand / "ranking.json"
+            p.write_text(fn(p.read_text(encoding="utf-8")), encoding="utf-8")
+        return go
+
+    expect_fail("ranking-mixed-weight-string", [("은", 1, 1, 0)],
+                mut_text(lambda t: t.replace('"mixed_weight": 0.0', '"mixed_weight": "x"', 1)))
+    expect_fail("ranking-mixed-weight-nonfinite", [("은", 1, 1, 0)],
+                mut_text(lambda t: t.replace('"mixed_weight": 0.0', '"mixed_weight": 1e999', 1)))
+
+    def mut_meta_count(cand):
+        p = cand / "meta.json"
+        m = json.loads(p.read_text(encoding="utf-8"))
+        m["counts"]["recognition"]["ko_particles"] += 1
+        p.write_text(json.dumps(m, ensure_ascii=False, indent=1) + "\n",
+                     encoding="utf-8", newline="\n")
+
+    expect_fail("meta-count-mismatch", [("은", 1, 1, 0)], mut_meta_count)
+
+    def mut_versions(cand):
+        p = cand / "ranking.json"
+        obj = json.loads(p.read_text(encoding="utf-8"))
+        obj["model_version"] = "fixture/3"
+        p.write_text(json.dumps(obj, ensure_ascii=False, indent=1) + "\n",
+                     encoding="utf-8", newline="\n")
+
+    expect_fail("model-version-mismatch", [("은", 1, 1, 0)], mut_versions)
+
+    def mut_meta(fn):
+        def go(cand):
+            p = cand / "meta.json"
+            obj = json.loads(p.read_text(encoding="utf-8"))
+            fn(obj)
+            p.write_text(json.dumps(obj, ensure_ascii=False, indent=1) + "\n",
+                         encoding="utf-8", newline="\n")
+        return go
+
+    expect_fail("meta-mixed-missing", [("은", 1, 1, 0)],
+                mut_meta(lambda m: m["method"]["recognition"].pop("mixed")))
+    expect_fail("meta-mixed-rules-hash-mismatch", [("은", 1, 1, 0)],
+                mut_meta(lambda m: m["method"]["recognition"]["mixed"].__setitem__(
+                    "rules_sha256", "0" * 64)))
+    expect_fail("meta-mixed-constant-mismatch", [("은", 1, 1, 0)],
+                mut_meta(lambda m: m["method"]["recognition"]["mixed"].__setitem__(
+                    "key_mapping", "stored particle key map")))
+    expect_fail("meta-recognition-file-model-version-mismatch", [("은", 1, 1, 0)],
+                mut_meta(lambda m: m["method"]["recognition"]["files"]["recognize-ko.bin"].__setitem__(
+                    "model_version", "fixture/1")))
+
+    def mut_error_version(cand):
+        p = cand / "error-onscreen-dubeolsik.json"
+        obj = json.loads(p.read_text(encoding="utf-8"))
+        obj["identity"]["model_version"] = "fixture/1"
+        p.write_text(json.dumps(obj, ensure_ascii=False, indent=1) + "\n",
+                     encoding="utf-8", newline="\n")
+
+    expect_fail("error-model-version-mismatch", [("은", 1, 1, 0)], mut_error_version)
+
+    # target candidate/3-shape staged roots: valid accepted; marker/version/
+    # provenance/threshold/legacy-field negatives rejected.
+    def _rewrite_rules(cand, fn):
+        rp = cand / "recognize-rules.json"
+        obj = json.loads(rp.read_text(encoding="utf-8"))
+        fn(obj["mixed"])
+        rp.write_text(json.dumps(obj, ensure_ascii=False, indent=1) + "\n",
+                      encoding="utf-8", newline="\n")
+
+    with tempfile.TemporaryDirectory(prefix="hunmin-cand-v3-") as td:
+        root = pathlib.Path(td)
+        _stage_new_mixed_root(root, [("은", 35606, 1, 1)])
+        assert doctor_rc(root) == 0, "doctor rejected valid staged fixture/3 root"
+        # finite optional mixed_display_min_score accepted
+        rp = root / "candidate" / "ranking.json"
+        rk_obj = json.loads(rp.read_text(encoding="utf-8"))
+        for prof in rk_obj["profiles"]:
+            prof["mixed_display_min_score"] = 0.25
+        rp.write_text(json.dumps(rk_obj, ensure_ascii=False, indent=1) + "\n",
+                      encoding="utf-8", newline="\n")
+        meta_p = root / "candidate" / "meta.json"
+        mo = json.loads(meta_p.read_text(encoding="utf-8"))
+        mo["method"]["recognition"]["mixed"]["ranking_sha256"] = hashlib.sha256(
+            rp.read_bytes()).hexdigest()
+        meta_p.write_text(json.dumps(mo, ensure_ascii=False, indent=1) + "\n",
+                          encoding="utf-8", newline="\n")
+        assert doctor_rc(root) == 0, "doctor rejected finite mixed_display_min_score"
+
+    def expect_fail_v3(label, mutate=None, rows=None, latin_rows=None,
+                       classes=None, make_bad_en=False):
+        with tempfile.TemporaryDirectory(prefix="hunmin-cand-v3-neg-") as td:
+            root = pathlib.Path(td)
+            cand = _stage_new_mixed_root(root, rows or [("은", 100, 1, 0)],
+                                         latin_rows=latin_rows, classes=classes)
+            if make_bad_en:
+                (root / "modes").mkdir(exist_ok=True)
+                (root / "modes" / "en-US.json").write_text("{bad", encoding="utf-8")
+            if mutate:
+                mutate(cand, root)
+            assert doctor_rc(root) != 0, f"doctor accepted negative fixture/3 root: {label}"
+
+    def _meta_edit(fn):
+        def go(cand, _root):
+            p = cand / "meta.json"
+            m = json.loads(p.read_text(encoding="utf-8"))
+            fn(m)
+            p.write_text(json.dumps(m, ensure_ascii=False, indent=1) + "\n",
+                         encoding="utf-8", newline="\n")
+        return go
+
+    def _ranking_edit(fn):
+        def go(cand, _root):
+            p = cand / "ranking.json"
+            m = json.loads(p.read_text(encoding="utf-8"))
+            fn(m)
+            text = json.dumps(m, ensure_ascii=False, indent=1) + "\n"
+            p.write_text(text, encoding="utf-8", newline="\n")
+            mp = cand / "meta.json"
+            mo = json.loads(mp.read_text(encoding="utf-8"))
+            mo["method"]["recognition"]["mixed"]["ranking_sha256"] = \
+                hashlib.sha256(p.read_bytes()).hexdigest()
+            mp.write_text(json.dumps(mo, ensure_ascii=False, indent=1) + "\n",
+                          encoding="utf-8", newline="\n")
+        return go
+
+    expect_fail_v3("stale-suppress-field",
+                   mutate=lambda c, r: _rewrite_rules(
+                       c, lambda m: m.__setitem__("suppress_when_whole_recognized", True)))
+    expect_fail_v3("missing-min-typed-keys",
+                   mutate=lambda c, r: _rewrite_rules(c, lambda m: m.pop("min_typed_keys")))
+    expect_fail_v3("missing-deferred-budget",
+                   mutate=lambda c, r: _rewrite_rules(
+                       c, lambda m: m.pop("deferred_max_splits_per_call")))
+    expect_fail_v3("min-typed-out-of-range",
+                   mutate=lambda c, r: _rewrite_rules(
+                       c, lambda m: m.__setitem__("min_typed_keys", 65)))
+    expect_fail_v3("atomic-only-class", latin_rows=[("dms", 8, 4)])
+    expect_fail_v3("unknown-class-bit", latin_rows=[("dms", 8, 0x0c)])
+    expect_fail_v3("atomic-in-en-us", latin_rows=[("open", 5, 5)])
+    expect_fail_v3("atomic-count-mismatch", mutate=_meta_edit(
+        lambda m: m["counts"]["recognition"].__setitem__("latin_atomic_entries", 99)))
+
+    def _bad_v2_header(cand, _root):
+        p = cand / "recognize-latin.bin"
+        b = p.read_bytes()
+        p.write_bytes(b[:8] + struct.pack("<I", 1) + b[12:])
+    expect_fail_v3("v2-header-version-mismatch", mutate=_bad_v2_header)
+    expect_fail_v3("missing-en-provenance", mutate=_meta_edit(
+        lambda m: m["source"].__setitem__(
+            "inputs", [x for x in m["source"]["inputs"]
+                       if x.get("source") != "hunmin-en-us"])))
+
+    def _wrong_role(m):
+        for x in m["source"]["inputs"]:
+            if x.get("source") == "hunmin-en-us":
+                x["role"] = "wrong"
+    expect_fail_v3("wrong-en-role", mutate=_meta_edit(_wrong_role))
+
+    def _wrong_hash(m):
+        for x in m["source"]["inputs"]:
+            if x.get("source") == "hunmin-en-us":
+                x["sha256"] = "0" * 64
+    expect_fail_v3("wrong-en-hash", mutate=_meta_edit(_wrong_hash))
+    expect_fail_v3("malformed-en-dict", make_bad_en=True)
+    expect_fail_v3("threshold-non-numeric", mutate=_ranking_edit(
+        lambda m: [prof.__setitem__("mixed_display_min_score", "bad")
+                   for prof in m["profiles"]]))
+    expect_fail_v3("unknown-model-version", mutate=_meta_edit(
+        lambda m: m.__setitem__("model_version", "fixture/9")))
+
     # provenance recorded by the builder
     meta = json.loads((FIX / "candidate" / "meta.json").read_text(encoding="utf-8"))
     assert meta["licence"]["redistributable"] is True

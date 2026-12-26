@@ -50,6 +50,11 @@ typedef struct hunmin_state_sink {
      * start relative to the cursor in characters (negative before the cursor),
      * `nchars` its length. NULL means the host cannot replace a selection. */
     void (*delete_surrounding)(void *user, int offset, unsigned int nchars);
+    /* Optional owner-thread wakeup: called from the mixed worker thread after
+     * a deferred completion is stored; the host drains it with
+     * hunmin_state_poll_mixed() on its owner event loop. NULL leaves the
+     * completion pending until a poll call. */
+    void (*schedule_mixed)(void *user);
 } hunmin_state_sink;
 
 /* dirs may be NULL/0, in which case the engine resolves HUNMIN_DATA_PATH and
@@ -60,6 +65,9 @@ void hunmin_state_free(hunmin_state *s);
 
 /* The sink is copied; it must stay valid until replaced or until free. */
 void hunmin_state_set_sink(hunmin_state *s, const hunmin_state_sink *sink);
+/* Owner-thread drain of a completed deferred mixed computation (issue #339).
+ * Returns 1 when a completion was processed (precommit/publish/ui_refresh). */
+int hunmin_state_poll_mixed(hunmin_state *s);
 
 /* The layout ids are the data's own (`dubeolsik`, `sin3-p2`, `us-qwerty`, ...).
  * A NULL latin id keeps the current Latin half; an EMPTY one makes the layer

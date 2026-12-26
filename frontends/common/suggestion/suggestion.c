@@ -237,6 +237,7 @@ static void remove_suggestion_file(const char *dir, const char *name) {
 
 static void discard_stale_files(const char *dir) {
     remove_suggestion_file(dir, HUNMIN_SUGGESTION_RING_FILE);
+    remove_suggestion_file(dir, HUNMIN_SUGGESTION_RING_FILE ".tmp");
     remove_suggestion_file(dir, HUNMIN_SUGGESTION_STATE_A);
     remove_suggestion_file(dir, HUNMIN_SUGGESTION_STATE_B);
 }
@@ -605,6 +606,359 @@ int hunmin_suggestion_write_v2(hunmin_suggestion_session *s,
     hunmin_suggestion_write_result r;
     return write_internal(s, NULL, in, in->v1.t * 1000ull, in->v1.wt, 1,
                           out_seq, &r);
+}
+
+int hunmin_suggestion_write_round_at_v2(
+    hunmin_suggestion_session *s, const hunmin_suggestion_input_v2 *inputs,
+    int on, uint64_t suggestion_us, uint64_t wall_ms,
+    hunmin_suggestion_round_handle *handle_out) {
+    if (!s || !inputs || on < 1 || on > 8) return -1;
+    if (!s->enabled || s->secure || s->newer_schema) return 1;
+    if (s->npend > 0) return 1; /* caller must settle the previous round first */
+    char dir[2048];
+    if (resolve_dir(s, dir, sizeof dir) != 0) return -1;
+    if (suggestion_private_dir_ensure(dir) != 0) return -1;
+    hunmin_suggestion_lock lock;
+    if (suggestion_lock_acquire(dir, 1, s->lock_timeout_ms, &lock) != 0) {
+        s->skipped_locked++;
+        return -2;
+    }
+    int rc = -1;
+    int key_locked = 0;
+    suggestion_ring_file rf;
+    memset(&rf, 0, sizeof rf);
+    rf.handle = -1;
+    if (session_key_locked(s, dir) != 0) goto done;
+    rw_read_lock(&s->key_lock);
+    key_locked = 1;
+    if (!s->key_valid) goto done;
+    suggestion_ring_header h;
+    int primary_pos = -1, recovered = 0;
+    rc = open_ring_epoch(s, dir, &rf, &h, &primary_pos, &recovered);
+    if (rc != 0) goto done;
+    rc = -1;
+    if (h.write_seq == UINT64_MAX) goto done;
+    suggestion_ring_header oldh = h;
+    uint64_t base_seq = h.write_seq + 1;
+    uint64_t sid = inputs[0].v1.sid;
+    if (sid == 0) goto done;
+    char started_buf[21];
+    snprintf(started_buf, sizeof started_buf, "%s", hunmin_session_started(NULL));
+    hunmin_suggestion_record_v2 recs[8];
+    char lines[8][HUNMIN_SUGGESTION_MAX_LINE + 1];
+    uint8_t oldslots[8][SUGGESTION_RING_SLOT_BYTES];
+    int have_old[8];
+    memset(recs, 0, sizeof recs);
+    memset(have_old, 0, sizeof have_old);
+    for (int i = 0; i < on; i++) {
+        if (inputs[i].v1.sid != sid) goto done;
+        hunmin_suggestion_input_v2 local = inputs[i];
+        local.v1.s = local.v1.s && *local.v1.s ? local.v1.s : started_buf;
+        local.v1.seq = base_seq + (uint64_t)i;
+        local.v1.t = suggestion_us / 1000ull;
+        local.v1.wt = wall_ms;
+        local.v1.dt = UINT64_MAX;
+        local.v1.has_dt = 1;
+        local.v1.has_sd = 0;
+        local.v1.sd = 0;
+        local.v1.rk = (uint8_t)i;
+        local.v1.on = (uint8_t)on;
+        local.v1.shown = 1;
+        local.v1.oc = "pending";
+        local.v1.final_word = NULL;
+        local.mc = "none";
+        if (hunmin_suggestion_make_record_v2(s->key, &local, &recs[i]) != 0)
+            goto done;
+        if (suggestion_render_record_v2(&recs[i], lines[i], sizeof lines[i]) != 0)
+            goto done;
+        if (strlen(lines[i]) > SUGGESTION_RING_SLOT_DATA) goto done;
+    }
+    /* Validate/save any slots about to be overwritten (ring wrap). */
+    for (int i = 0; i < on; i++) {
+        uint64_t seq = base_seq + (uint64_t)i;
+        int index = (int)((seq - 1) % SUGGESTION_RING_SLOTS);
+        uint64_t off = 256ull + (uint64_t)index * 1024ull;
+        if (suggestion_ring_file_read_at(&rf, off, oldslots[i],
+                                         SUGGESTION_RING_SLOT_BYTES) == 0)
+            have_old[i] = 1;
+    }
+    int wrote_slots = 0;
+    for (int i = 0; i < on; i++) {
+        uint64_t seq = base_seq + (uint64_t)i;
+        int index = (int)((seq - 1) % SUGGESTION_RING_SLOTS);
+        uint8_t slot[SUGGESTION_RING_SLOT_BYTES];
+        suggestion_ring_slot_encode(lines[i], strlen(lines[i]), slot);
+        if (suggestion_ring_file_write_at(&rf, 256ull + (uint64_t)index * 1024ull,
+                                          slot, sizeof slot) != 0)
+            goto rollback;
+        wrote_slots++;
+    }
+    if (suggestion_ring_file_flush(&rf) != 0) goto rollback;
+    h.write_seq = base_seq + (uint64_t)on - 1;
+    if (wall_ms > h.last_wall_ms) h.last_wall_ms = wall_ms;
+    h.generation++;
+    if (h.generation == 0) h.generation = 1;
+    int new_pos = primary_pos < 0 ? 0 : 1 - primary_pos;
+    if (suggestion_ring_write_header(&rf, &h, new_pos, 1) != 0) goto rollback;
+    if (suggestion_ring_file_flush(&rf) != 0) goto rollback;
+    /* Success: install pending tracking and handle result. */
+    s->npend = 0;
+    s->pend_sid = sid;
+    for (int i = 0; i < on; i++) {
+        s->pend[s->npend].seq = base_seq + (uint64_t)i;
+        s->pend[s->npend].suggestion_us = suggestion_us;
+        s->pend[s->npend].selected = 0;
+        s->pend[s->npend].sd = 0;
+        s->npend++;
+    }
+    if (handle_out) {
+        memset(handle_out, 0, sizeof *handle_out);
+        handle_out->sid = sid;
+        handle_out->suggestion_us = suggestion_us;
+        handle_out->wall_ms = wall_ms;
+        handle_out->nseq = on;
+        for (int i = 0; i < on; i++)
+            handle_out->seq[i] = base_seq + (uint64_t)i;
+    }
+    rc = 0;
+    goto done;
+
+rollback:
+    for (int i = 0; i < wrote_slots; i++) {
+        uint64_t seq = base_seq + (uint64_t)i;
+        int index = (int)((seq - 1) % SUGGESTION_RING_SLOTS);
+        uint64_t off = 256ull + (uint64_t)index * 1024ull;
+        if (have_old[i]) {
+            (void)suggestion_ring_file_write_at(&rf, off, oldslots[i],
+                                                SUGGESTION_RING_SLOT_BYTES);
+        } else {
+            uint8_t zero[SUGGESTION_RING_SLOT_BYTES];
+            memset(zero, 0, sizeof zero);
+            (void)suggestion_ring_file_write_at(&rf, off, zero, sizeof zero);
+        }
+    }
+    /* Restore both header copies to the exact pre-write header so a partial
+     * new header can never be selected by a later loader. */
+    (void)suggestion_ring_write_header(&rf, &oldh, 0, 1);
+    (void)suggestion_ring_write_header(&rf, &oldh, 1, 1);
+    (void)suggestion_ring_file_flush(&rf);
+    rc = -1;
+
+done:
+    if (key_locked) rw_read_unlock(&s->key_lock);
+    suggestion_ring_file_close(&rf);
+    suggestion_lock_release(&lock);
+    return rc;
+}
+
+static int replace_write_v2_slot(suggestion_ring_file *f, uint64_t seq,
+                                 const hunmin_suggestion_record_v2 *rec) {
+    char line[HUNMIN_SUGGESTION_MAX_LINE + 1];
+    if (suggestion_render_record_v2(rec, line, sizeof line) != 0) return -1;
+    size_t len = strlen(line);
+    if (len > SUGGESTION_RING_SLOT_DATA) return -1;
+    uint8_t slot[SUGGESTION_RING_SLOT_BYTES];
+    suggestion_ring_slot_encode(line, len, slot);
+    int index = (int)((seq - 1) % SUGGESTION_RING_SLOTS);
+    return suggestion_ring_file_write_at(
+        f, 256ull + (uint64_t)index * 1024ull, slot, sizeof slot);
+}
+
+int hunmin_suggestion_replace_shown_round_at_v2(
+    hunmin_suggestion_session *s, hunmin_suggestion_round_handle *handle,
+    const hunmin_suggestion_input_v2 *new_inputs, int on, uint64_t event_us) {
+    if (!s || !handle || !new_inputs || on < 1 || on > 8 || handle->nseq < 1 ||
+        handle->nseq > 8)
+        return -1;
+    if (!s->enabled || s->secure || s->newer_schema) return 1;
+    char dir[2048];
+    if (resolve_dir(s, dir, sizeof dir) != 0) return -1;
+    hunmin_suggestion_lock lock;
+    if (suggestion_lock_acquire(dir, 1, s->lock_timeout_ms, &lock) != 0) {
+        s->skipped_locked++;
+        return -2;
+    }
+    int rc = 1;
+    int key_locked = 0;
+    suggestion_ring_file rf;
+    memset(&rf, 0, sizeof rf);
+    rf.handle = -1;
+    suggestion_ring_file tmp;
+    memset(&tmp, 0, sizeof tmp);
+    tmp.handle = -1;
+    char tmp_path[2048];
+    tmp_path[0] = 0;
+    if (session_key_load_existing_locked(s, dir) != 1) goto done;
+    rw_read_lock(&s->key_lock);
+    key_locked = 1;
+    if (!s->key_valid) goto done;
+    if (suggestion_ring_file_open(dir, 0, &rf) != 0) goto done;
+    suggestion_ring_header h;
+    int primary_pos = -1, recovered = 0;
+    rc = suggestion_ring_load(&rf, s->key_id, &h, &primary_pos, &recovered);
+    if (rc != 0) goto done;
+    rc = 1;
+    suggestion_ring_header oldh = h;
+    hunmin_suggestion_record_v2 oldrec[8];
+    int nold = handle->nseq;
+    for (int i = 0; i < nold; i++) {
+        uint64_t seq = handle->seq[i];
+        if (seq == 0 || seq <= h.ingest_seq || seq > h.write_seq) goto done;
+        int index = (int)((seq - 1) % SUGGESTION_RING_SLOTS);
+        uint8_t slot[SUGGESTION_RING_SLOT_BYTES];
+        if (suggestion_ring_file_read_at(&rf,
+                256ull + (uint64_t)index * 1024ull, slot, sizeof slot) != 0)
+            goto done;
+        if (suggestion_ring_slot_decode_any(slot, index, s->key_id,
+                                            &oldrec[i]) != 1) goto done;
+        if (oldrec[i].v1.seq != seq ||
+            strcmp(oldrec[i].v1.oc, "pending") != 0 ||
+            oldrec[i].v1.has_sd != 0 ||
+            oldrec[i].v1.sid != handle->sid) goto done;
+    }
+    /* All old members must belong to one coherent pending round. */
+    for (int i = 1; i < nold; i++) {
+        if (oldrec[i].v1.sid != oldrec[0].v1.sid ||
+            oldrec[i].v1.th[0] != oldrec[0].v1.th[0] ||
+            strcmp(oldrec[i].v1.th, oldrec[0].v1.th) != 0 ||
+            oldrec[i].v1.t != oldrec[0].v1.t ||
+            oldrec[i].v1.ew != oldrec[0].v1.ew ||
+            strcmp(oldrec[i].v1.mv, oldrec[0].v1.mv) != 0 ||
+            strcmp(oldrec[i].v1.mode, oldrec[0].v1.mode) != 0 ||
+            strcmp(oldrec[i].v1.lay, oldrec[0].v1.lay) != 0)
+            goto done;
+    }
+    const hunmin_suggestion_record_v2 *t0 = &oldrec[0];
+    hunmin_suggestion_record_v2 newrec[8];
+    memset(newrec, 0, sizeof newrec);
+    for (int i = 0; i < on; i++) {
+        hunmin_suggestion_input_v2 local = new_inputs[i];
+        local.v1.sid = handle->sid;
+        local.v1.s = t0->v1.s;
+        local.v1.t = t0->v1.t;
+        local.v1.wt = t0->v1.wt;
+        local.v1.seq = (uint64_t)(i + 1); /* valid temp; overwritten below */
+        local.v1.oc = "pending";
+        local.v1.dt = UINT64_MAX;
+        local.v1.has_dt = 1;
+        local.v1.has_sd = 0;
+        local.v1.sd = 0;
+        local.v1.shown = 1;
+        local.v1.rk = (uint8_t)i;
+        local.v1.on = (uint8_t)on;
+        local.v1.lat = event_us >= handle->suggestion_us
+                           ? event_us - handle->suggestion_us : 0;
+        local.v1.final_word = NULL;
+        local.mc = "none";
+        if (hunmin_suggestion_make_record_v2(s->key, &local, &newrec[i]) != 0)
+            goto done;
+        /* The typed key/word log is unchanged: same typed-word hash/ew, model,
+         * layout, mode and session identity as the pending round. */
+        if (strcmp(newrec[i].v1.th, t0->v1.th) != 0 ||
+            newrec[i].v1.ew != t0->v1.ew ||
+            newrec[i].v1.sid != t0->v1.sid ||
+            strcmp(newrec[i].v1.mv, t0->v1.mv) != 0 ||
+            strcmp(newrec[i].v1.mode, t0->v1.mode) != 0 ||
+            strcmp(newrec[i].v1.lay, t0->v1.lay) != 0)
+            goto done;
+    }
+    /* Pending round is the tail of the committed ring sequence; shrinking
+     * write_seq below an unrelated newer row would drop it. */
+    uint64_t old_max_seq = 0;
+    for (int i = 0; i < nold; i++)
+        if (handle->seq[i] > old_max_seq) old_max_seq = handle->seq[i];
+    if (old_max_seq != oldh.write_seq) goto done;
+    /* Crash-safe staged replacement: apply all slot/header changes to a
+     * sibling temp copy of the ring, fsync it, then atomically rename it over
+     * the ring. A crash before rename leaves the old file untouched; a crash
+     * after rename leaves the new file complete (old or new, never a mix). */
+    if (suggestion_ring_replace_begin(dir, &rf, &tmp, tmp_path,
+                                      sizeof tmp_path) != 0) {
+        rc = -1;
+        goto done;
+    }
+    int reuse = nold < on ? nold : on;
+    uint64_t newseq[8];
+    memset(newseq, 0, sizeof newseq);
+    for (int i = 0; i < reuse; i++) {
+        newseq[i] = handle->seq[i];
+        newrec[i].v1.seq = newseq[i];
+        snprintf(newrec[i].v1.ki, sizeof newrec[i].v1.ki, "%s",
+                 t0->v1.ki);
+        if (replace_write_v2_slot(&tmp, newseq[i], &newrec[i]) != 0)
+            goto temp_fail;
+    }
+    suggestion_ring_header th = oldh;
+    int tpos = primary_pos;
+    for (int i = reuse; i < on; i++) {
+        uint64_t seq = 0;
+        if (suggestion_ring_append_v2(&tmp, s->key, s->key_id, &th,
+                                      &tpos, &newrec[i], handle->wall_ms,
+                                      &seq) != 0)
+            goto temp_fail;
+        newseq[i] = seq;
+    }
+    if (on < nold) {
+        /* Superseded pending rows are dropped as pending (not final). Keep
+         * sequence numbers contiguous before the new write_seq by shrinking
+         * the committed write_seq onto the last kept row; trailing old slots
+         * are zeroed and out of range. */
+        for (int i = on; i < nold; i++) {
+            int index = (int)((handle->seq[i] - 1) % SUGGESTION_RING_SLOTS);
+            uint8_t zero[SUGGESTION_RING_SLOT_BYTES];
+            memset(zero, 0, sizeof zero);
+            if (suggestion_ring_file_write_at(
+                    &tmp, 256ull + (uint64_t)index * 1024ull,
+                    zero, sizeof zero) != 0)
+                goto temp_fail;
+        }
+        th.write_seq = newseq[on - 1];
+        th.generation++;
+        if (th.generation == 0) th.generation = 1;
+        int new_pos = (primary_pos < 0) ? 0 : (1 - primary_pos);
+        if (suggestion_ring_write_header(&tmp, &th, new_pos, 0) != 0)
+            goto temp_fail;
+        tpos = new_pos;
+    }
+    if (suggestion_ring_file_flush(&tmp) != 0) goto temp_fail;
+    suggestion_ring_file_close(&tmp);
+    suggestion_ring_file_close(&rf);
+    if (suggestion_ring_replace_commit(dir, tmp_path) != 0) {
+        suggestion_ring_temp_remove(tmp_path);
+        rc = -1;
+        goto done;
+    }
+    tmp_path[0] = 0;
+    /* Success: update session pending bookkeeping and the caller handle. */
+    for (int i = 0; i < nold; i++) forget_pending(s, handle->seq[i]);
+    if (s->npend == 0 || s->pend_sid != handle->sid) {
+        s->npend = 0;
+        s->pend_sid = handle->sid;
+    }
+    for (int i = 0; i < on; i++) {
+        if (s->npend < 8) {
+            s->pend[s->npend].seq = newseq[i];
+            s->pend[s->npend].suggestion_us = handle->suggestion_us;
+            s->pend[s->npend].selected = 0;
+            s->pend[s->npend].sd = 0;
+            s->npend++;
+        }
+    }
+    handle->nseq = on;
+    for (int i = 0; i < on; i++) handle->seq[i] = newseq[i];
+    rc = 0;
+    goto done;
+
+temp_fail:
+    if (tmp.valid) suggestion_ring_file_close(&tmp);
+    suggestion_ring_temp_remove(tmp_path);
+    rc = -1;
+
+done:
+    if (key_locked) rw_read_unlock(&s->key_lock);
+    if (rf.valid) suggestion_ring_file_close(&rf);
+    suggestion_lock_release(&lock);
+    return rc;
 }
 
 int hunmin_suggestion_write(hunmin_suggestion_session *s, const hunmin_suggestion_input *in,

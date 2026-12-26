@@ -42,6 +42,8 @@ data class ShownCandidate(
     val text: String,
     val kind: String,
     val confidencePct: Int? = null,
+    /** Engine display epoch captured with this displayed row (#339). */
+    val listGeneration: ULong = 0uL,
 )
 
 /**
@@ -107,6 +109,7 @@ data class CandidateSnapshot(
     val shownMax: Int,
     val showExact: Int,
     val shown: List<ShownCandidate>,
+    val listGeneration: ULong = 0uL,
 )
 
 object CandidatePresenter {
