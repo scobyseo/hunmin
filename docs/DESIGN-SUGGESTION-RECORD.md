@@ -144,10 +144,13 @@ be `pending` and unselected; under the writer lock/transaction it atomically
 replaces the pending shown set with the staged new shown rows under the
 **same `sid`** and same suggestion timestamp/typed-word prefix hash `th` and
 `ew` (typed key log unchanged), updating `rk`/`on`, candidate fields and `lat`
-(elapsed from key suggestion to FE25 precommit), and returns the new
-row seqs for the handle. It never writes a second round/`sid`, duplicate
-outcome rows or a second ingest unit; crash safety leaves either the old or new
-pending round readable, never both. If any member is already selected/final,
+(elapsed from key suggestion to FE25 precommit), and returns the row seqs
+for the handle (reusing overlapping slots/seqs, appending fresh seqs for extra
+rows). It never writes a second round/`sid`, duplicate
+outcome rows or a second ingest unit; implementation stages the complete new ring image
+in a sibling temp file under the writer lock, fsyncs it, and atomically renames it over
+the ring (failure deletes the temp, leaving the original untouched), so crash safety
+leaves either the old or new complete pending round readable, never both. If any member is already selected/final,
 the lock/write is unavailable or the replacement otherwise fails, the whole
 deferred publish is aborted fail-closed **before** engine publish/UI update:
 the previously shown list and epoch stay current and no new rows are displayed

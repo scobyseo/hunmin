@@ -818,13 +818,19 @@ only the version/class bytes changed).
   `suppress_when_whole_recognized` honored when present and absence means
   ranked competition. New append-only symbols were added to both ABI lists.
 - `frontends/common/candidate/candidate_frontend.{h,c}`: mixed hook table
-  (`submit`/`cancel`/`post_owner`/`ui_refresh`) with shared-glue
-  `post_owner` dispatch and exported worker bridge
-  `hunmin_candidate_frontend_mixed_post_owner`, owner completion callback
-  `hunmin_candidate_frontend_mixed_complete` with initialized preallocated
-  staged view/FE25 input buffers, FE25 precommit-before-commit ordering via
-  `replace_shown_round_at_v2` (same sid/t/th/ew, new rk/on/candidate fields and
-  `lat` from suggestion to precommit) or atomic single-round write
+  (`submit`/`cancel`/`post_owner`/`ui_refresh`) with a production worker ->
+  owner bridge: `submit` returns 1 and the worker owns the scheduler ref,
+  calls `hunmin_candidate_frontend_mixed_post_owner()` from the worker thread,
+  and the bridge invokes the registered `post_owner` hook under the frontend
+  registry lock; the hook schedules an owner-thread callback that owns the
+  scheduler ref, calls `hunmin_candidate_frontend_mixed_complete()`, and
+  releases it (return 0 makes the worker release it; inline submit=2 remains
+  supported). `cancel` is a real hook invoked on invalidation (adapters mark
+  the job cancelled so queued compute/post is skipped). Owner completion has
+  initialized preallocated staged view/FE25 input buffers, FE25
+  precommit-before-commit ordering via `replace_shown_round_at_v2` (same
+  sid/t/th/ew, new rk/on/candidate fields and `lat` from suggestion to
+  precommit) or atomic single-round write
   `hunmin_suggestion_write_round_at_v2` for a pre-publish empty list,
   fail-closed publish abort on writer failure, atomic view/epoch swap,
   job-sequence cancellation/invalidation on key/boundary/selection/mode/
@@ -832,22 +838,34 @@ only the version/class bytes changed).
   no-hook skip.
 - `frontends/common/suggestion/suggestion.{h,c}`: append-only
   `hunmin_suggestion_round_handle`,
-  `hunmin_suggestion_replace_shown_round_at_v2` (restores all `nold`
-  superseded slots on rollback and preserves the old header regardless of
-  partial write/header failure) and
+  `hunmin_suggestion_replace_shown_round_at_v2` and
   `hunmin_suggestion_write_round_at_v2` (all-or-none new pending round);
-  pending/unselected validation, coherent round checks, same-sid slot
-  replacement/append/zero, rollback on failure and session pending update.
-  Kotlin mirror in `SuggestionRecordWriter.replaceShownRoundAtV2` plus
-  queue/session wiring and RoundHandle mutable `on`/8-slot buffer.
-- Production frontend hook wiring: fcitx5 `HunminState` worker/owner
-  EventDispatcher post + `mixedUiRefresh`; IBus `hunmin_state.c` pthread
-  worker + owner-thread `hunmin_state_poll_mixed` with GLib main-context
-  wakeup in `hunmin_engine.c`; TSF `HunminCandidates` worker + hidden-window
-  owner post, metadata capture at refresh, FE25 precommit before commit;
-  Android `HunminAdapter` background executor + main-looper post +
-  `MixedPublishHost` synchronous FE25 precommit/present/failed callbacks,
-  service host replacing/writing one round with the same sid/th/ew.
+  replacement stages the complete new ring image in a sibling temp file under
+  the writer lock (`suggestion_ring_replace_begin` / `replace_commit`), applies
+  old-round validation (pending/unselected/same sid/th/ew), replacement slots
+  and header advance (including contiguous `write_seq` shrink), fsyncs, and
+  atomically renames it over the ring, so a crash leaves the old or new
+  complete ring and in-process failure deletes the temp leaving the original
+  untouched. Kotlin mirror in `SuggestionRecordWriter.replaceShownRoundAtV2`
+  uses the same temp-image + atomic move, validates `ew`, plus queue/session
+  wiring and RoundHandle mutable `on`/8-slot buffer.
+- Production frontend hook wiring: fcitx5 `HunminState` worker calls the
+  shared `hunmin_candidate_frontend_mixed_post_owner` bridge; its `post_owner`
+  hook schedules owner completion through EventDispatcher; cancel marks the
+  job and wakes the worker; destructor invalidates/joins before freeing cf.
+  IBus `hunmin_state.c` pthread worker calls the same bridge; its `post_owner`
+  hook stores the ready completion and wakes the owner through GLib
+  main-context invoke (`hunmin_engine.c`), owner `hunmin_state_poll_mixed`
+  completes/releases; cancel marks the queued job. TSF `HunminCandidates`
+  worker calls `PostMixedOwner(job, req)` (owner-post equivalent staging the
+  ready completion and posting the hidden window message), `CancelMixedJob`
+  implements cancellation; metadata capture at refresh and FE25 precommit
+  before commit. Android `HunminAdapter` worker calls
+  `postMixedOwner(job, req)` which stages the ready slot and invokes
+  `mixedNotify` -> `Handler(mainLooper).post` drain; `cancelMixedJob` marks
+  cancelled jobs; `MixedPublishHost` provides synchronous fail-closed FE25
+  precommit/present/failed; service host replaces/writes one round with same
+  sid/th/ew and computes new-round `lat` from eventUs - offerUs.
 - Android: JNI pass-throughs for `candidate_list_generation`,
   `candidate_choose_at`, deferred mixed request lifecycle, cancel/discard and
   staged row accessors; adapter stores per-row display epoch
@@ -876,34 +894,43 @@ only the version/class bytes changed).
   `replace_shown_round_at_v2` restores all superseded slots and header copies
   on failure; new-round precommit uses atomic
   `hunmin_suggestion_write_round_at_v2` (no partial rows).
-- Production frontends: fcitx5 `HunminState` registers worker/owner
-  EventDispatcher hooks; IBus `hunmin_state.c` registers a pthread worker,
-  owner-thread `hunmin_state_poll_mixed`, and GLib main-context wakeup in
-  `hunmin_engine.c`; TSF `HunminCandidates` owns worker/message-window post,
-  refresh metadata capture, FE25 precommit-before-commit and deferred test;
-  Android `HunminAdapter` assigns `mixedNotify` to
-  `Handler(mainLooper).post`, tracks/cancels jobs, closes the executor/ready
-  race, exposes `MixedPublishHost` with synchronous fail-closed FE25
-  precommit/present/failure, and `SuggestionCommandQueue.replaceShownRoundAtV2`
-  is synchronous/fail-closed with `suggestionRoundSync` for new rounds.
-  Service host replaces the existing pending handle or writes one new round
-  with the same sid/th/ew; tap uses versioned choice and E1 test no longer uses
-  `awaitMixedReady` or unversioned choose.
-- Tests/tools/docs: `candidate-frontend-test` typed-hash check now compares
-  old-record th/ew, and adds post-teardown guard and cancel+teardown
-  no-publish cases; TSF mixed test waits through `FlushPendingDocWrites` and
-  uses candidate/3; doctor en-US predicate is single/sorted-unique;
-  `tools/mixed-stem-measure.py` times final `process_key` +
-  `candidate_refresh` (prefix retyped before each timed sample) and labels
-  deferred timings explicitly; living docs updated to the committed
-  candidate/3 state.
+- Production frontends (second validation): fcitx5/IBus production workers now
+  call the shared `hunmin_candidate_frontend_mixed_post_owner` bridge and their
+  `post_owner` hooks schedule owner-thread completion (no stubs, no dead API);
+  their cancel hooks record cancelled jobs and wake/queue-skip workers; both
+  join workers before freeing the frontend. TSF exposes the equivalent
+  `PostMixedOwner`/`CancelMixedJob` path; Android exposes
+  `postMixedOwner`/`cancelMixedJob` with main-looper Handler post and clears
+  cancellation state on close.
+- Crash safety and FE25: C and Kotlin replacement now build a complete temp
+  ring image, fsync, and atomically rename under the writer lock; old
+  `nold` slots/old rows stay untouched on failure/crash before rename; shrink
+  moves the committed `write_seq` onto the last kept row and clears trailing
+  slots; both writers require the same `ew` as well as `th`/sid/mv/mode/lay
+  and tests cover nonzero-`ew` rejection, shrink coherence, and temp cleanup.
+  Android new-round precommit uses `eventUs - offerUs` for `lat` (not the
+  key-refresh latency), and a focused test uses a deliberately different
+  `round.latUs` to pin the recorded value.
+- Tests/tools/docs: `candidate-frontend-test` now uses the production
+  submit=1 + `mixed_post_owner` bridge path for sync and async hooks,
+  compares old-record `th`/`ew`, tests nonzero-`ew` and shrink replacement, and
+  keeps post-teardown/cancel+teardown no-publish cases; `candidate-model-test`
+  adds live user-word mutation during a live request (frozen view/cancel/no
+  publish/fresh request cleanup); Android writer/queue tests add synchronous
+  fail-closed replacement and new-round/elapsed-lat tests; TSF mixed test waits
+  through `FlushPendingDocWrites` and uses candidate/3; doctor en-US predicate
+  is single/sorted-unique; `tools/mixed-stem-measure.py` writes v2 staged roots,
+  times final `process_key` + `candidate_refresh` (prefix retyped before each
+  timed sample), asserts/records `pending_seen == iterations` and
+  `mixed_entries_seen_without_compute == 0` in every latency row, and labels
+  deferred timings explicitly; living docs updated to committed candidate/3.
 
 ### Verification and measurements on this host (2026-12-26)
 
 - `PYTHONUTF8=1 python3 tools/doctor.py libhunmin/data` — 0 errors, 11
   pre-existing hanja/idiom duplicate-reading warnings; committed
   `candidate/3` classification/provenance/en-US SHA/atomic counts accepted;
-  doctor now also checks en-US sorted/unique lowercase-ASCII shape.
+  doctor also checks en-US sorted/unique lowercase-ASCII shape.
 - `PYTHONUTF8=1 python3 tools/candidate-fixture-check.py --lib
   build-record/libhunmin.dll` — ok, `core_tool_parity: 6`,
   `committed_candidate: present`, including legacy fixture/2, valid staged
@@ -911,23 +938,24 @@ only the version/class bytes changed).
 - `tools/candidate-eval.py --selfcheck` — ok through the fixture check;
   `PYTHONUTF8=1 python3 tools/mixed-evidence.py --selfcheck` — ok.
 - `ctest --test-dir build-record -j8 -R
-  'engine-candidate-model|candidate-frontend|engine-candidates|candidate-fixture-check|schema-contract|suggestion-record-vector|suggestion-ring-test|suggestion-record-selfcheck|suggestion-hook-test|suggestion-ingest-test|req-map|docs-lint'`
-  — passed, including updated `candidate-frontend` hooks/post-teardown/
-  cancel+teardown/FE25 replacement cases and the other focused checks.
-- Android tier E1
-  (`HUNMIN_BUILD_DIR=C:/Workspace/worktrees/hunmin/task-339-mixed-stem-particle/build-mingw
-  bash tools/android-unit.sh`, and again with
-  `HUNMIN_SUGGESTION_RECORD=1` and the `build-record` host shim) — both runs:
-  `PASS: 372/372 tier E1 tests ran and passed`, including the production
-  owner-notification/`drainMixedOnOwner` path, fail-closed `mixedHost`
-  precommit abort test, versioned `chooseCandidateDeliverAt`, and Kotlin
-  writer/queue replacement cases.
+  'engine-candidate-model|candidate-frontend|engine-candidates|candidate-fixture-check|schema-contract|suggestion-record-vector|suggestion-ring-test|suggestion-record-selfcheck|suggestion-hook-test|suggestion-ingest-test|req-map|docs-lint|wiki-lint'`
+  — passed, including updated `candidate-frontend` production-bridge/
+  post-teardown/cancel+teardown/nonzero-ew/shrink cases and
+  `engine-candidate-model` live-user-word mutation case.
+- Android tier E1 (default OFF `build-mingw` and
+  `HUNMIN_SUGGESTION_RECORD=1` `build-record` host shims,
+  `bash tools/android-unit.sh`) — both runs:
+  `PASS: 374/374 tier E1 tests ran and passed`; added Kotlin tests cover
+  synchronous fail-closed queue replacement, new-round `lat = eventUs-offerUs`,
+  replacement `lat`, nonzero-`ew` rejection/shrink/temp cleanup; existing E1
+  test covers owner notification/drain, fail-closed mixed host precommit,
+  versioned choice and production mixed path.
 - TSF tier F1 (MSVC VS 2022 Release, `build-msvc/Release/hunmin_static.lib`,
   `HUNMIN_SUGGESTION_RECORD=ON`, `frontends/tsf/build-msvc`):
   `ctest --test-dir frontends/tsf/build-msvc -C Release -j4` — **26/26 passed**
-  (`tsf-test` and 24 mock native/interim trace cases + trace writer), including
-  `SuggestionTest.MixedStemParticleCandidateOnAndOff` through the deferred
-  worker/`FlushPendingDocWrites` path.
+  (`tsf-test` 168 gtest cases + 24 mock native/interim trace cases + trace
+  writer), including `SuggestionTest.MixedStemParticleCandidateOnAndOff`
+  through the deferred worker/post-owner/`FlushPendingDocWrites` path.
 - Read-only evidence (`tools/mixed-evidence.py --data libhunmin/data --sim
   build-mingw/hunmin-sim.exe [--tldr <external tar.gz>]`): `latin_entries`
   26,890, atomic 22,474, en-US-coincident 4,416, atomic-in-en-US 0, `dms`
@@ -941,26 +969,28 @@ only the version/class bytes changed).
   libhunmin/data --corpus
   C:/Users/pc/hunmin-measurements/456-candidate-model-2026-12-20/sentences-holdout.jsonl
   --iterations 300 --out build-mingw/mixed-measure-339-candidate3.json`,
-  run after the final committed data; report records lib sha256
+  fresh run after the code fixes; report records lib sha256
   `bfbbfc9c2465ad8449079eb53a970b06930facf1a8000d643637d881252cae24`,
   candidate artifact 26,217,664 bytes / 14 files, `recognize-latin.bin`
-  464,071, en-US 1,493,294):
+  464,071, en-US 1,493,294; all 9 latency rows record
+  `pending_seen=300`, `pending_every_sample=true`,
+  `mixed_entries_seen_without_compute=0`):
   - Key path = final `process_key` + synchronous `candidate_refresh` (warm;
     prefix retyped before each timed sample; deferred mixed not evaluated in
     the timed interval; nearest-rank quantiles). All nine scenarios within PC
     targets p50<=0.5 ms, p95<=2 ms, max<=5 ms: committed initial
-    0.0266/0.0288/0.0358 ms; staged initial dictionary
-    0.0071/0.0087/0.0304, compound 0.0382/0.0416/0.0584, user
-    0.1040/0.1127/0.5565, command 0.0039/0.0048/0.0217; staged hard dictionary
-    0.0071/0.0077/0.0531, compound 0.0361/0.0395/0.0558, user
-    0.4308/0.4760/1.5979, command 0.0039/0.0050/0.0290 ms. Every timed sample
-    created a pending snapshot without evaluating mixed splits.
+    0.0257/0.0272/0.0472 ms; staged initial dictionary
+    0.0072/0.0090/0.0525, compound 0.0355/0.0386/0.3125, user
+    0.1010/0.1055/0.5435, command 0.0039/0.0043/0.0073; staged hard dictionary
+    0.0068/0.0089/0.0567, compound 0.0362/0.0397/0.3039, user
+    0.4314/0.4526/1.2229, command 0.0038/0.0043/0.0086 ms.
   - Deferred off-key-path (per-call budget 4, FE25 writer disabled): one-call
-    compute p50 0.0209–0.0243 ms; cumulative compute through completion p50
-    0.0402–0.0497 ms initial and 0.1584–0.1849 ms hard; owner prepare+commit p50
-    0.0023–0.0052 ms. Worker-to-owner post, full suggestion-to-display timing,
-    and FE25 writer precommit timing are not measured by this host tool; they
-    remain environment-bound.
+    compute p50 0.0203–0.0252 ms across initial/hard (initial
+    0.0203–0.0249; hard 0.0205–0.0252); cumulative compute through completion
+    p50 0.0405–0.0495 ms initial and 0.1567–0.1885 ms hard; owner
+    prepare+commit p50 0.0023–0.0055 ms. Worker-to-owner post, full
+    suggestion-to-display timing, and FE25 writer precommit timing are not
+    measured by this host tool; they remain environment-bound.
   - Fixed acceptance cases 5/5 offered with source kind `mixed` (`samplejgs`
     sin3-p2-basic/sin3-p2, `/quitjgs` sin3-p2-basic, `godms` and `/quitdms`
     dubeolsik). The public held-out sentence file (`sentences-holdout.jsonl`,
@@ -976,8 +1006,9 @@ only the version/class bytes changed).
   maintainer decides any floor/bar. Token deletion: none performed (all 22,474
   atomic tokens preserved); deletion policy remains maintainer-gated.
 - Environment-bound and not run here: paired-Linux fcitx5/IBus builds/tiers
-  (`engine-d2-ui`, `engine-d1-ibus`, `engine-d2-ibus-ui`), Android emulator
-  E2E / physical-device latency/memory/secure cycles, natural-use opt-in FE25
+  (`engine-d2-ui`, `engine-d1-ibus`, `engine-d2-ibus-ui`; including compile of
+  the production `post_owner` build path), Android emulator E2E /
+  physical-device latency/memory/secure cycles, natural-use opt-in FE25
   rounds, worker-to-owner post/display timing, and a fresh external-input
   deterministic builder reproduction in this validation follow-up (the
   committed artifact hashes/counts are verified; the builder command and

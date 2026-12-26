@@ -27,9 +27,9 @@ containing `sample` and not `samplejgs`; the committed
 `libhunmin/data/candidate/recognize-ko.bin` has 37,523 form rows and 825
 ending/particle rows with allow-mask distribution **allow=1: 155** (particles),
 **allow=6: 521** (verbal endings), **allow=9: 149** (derivational suffixes);
-`meta.json` records `ko_forms=37523`, `ko_endings=825`, and after the #339
-implementation regeneration `ko_particles=155`, `ko_verbal_endings=521`,
-`ko_suffixes=149`, `method.recognition.mixed`, and `model_version="candidate/2"`;
+`meta.json` records `ko_forms=37523`, `ko_endings=825`, and the committed
+`candidate/3` regeneration records `ko_particles=155`, `ko_verbal_endings=521`,
+`ko_suffixes=149`, `method.recognition.mixed`, and `model_version="candidate/3"`;
 the committed `recognize-rules.json` carries the `mixed` object and
 `ranking.json` carries `mixed_weight`/`mixed_bias` (0.0) on every profile. The
 layout data carries the physical keys for the required cases. The population
@@ -557,7 +557,7 @@ separate word list, no hardcoded token name in engine code.
     keeps mixed absent and zero ending rows): `recognize-latin.bin` version 1,
     no atomic bit required, optional legacy `suppress_when_whole_recognized`,
     legacy five-field `method.recognition.mixed` when present, and existing
-    counts (the current `candidate/2` already has `latin_entries=26890`; it has
+    counts (the historical `candidate/2` has `latin_entries=26890`; it has
     no `latin_atomic_entries`). Unknown/newer model versions fail closed rather
     than being guessed.
   - target `candidate/3`: `recognize-latin.bin` version 2, atomic rows/count,
@@ -994,7 +994,12 @@ publish).**
        same `suggestion_us`/`t`/`wt`, same typed-word hash `th` and `ew`, same
        model/layout/mode/language, new `rk` `0..on-1`, new `on`, updated
        candidate fields, `lat` = elapsed from the key-event suggestion to final
-       publish) and returns the new row seqs. If replacement returns failure,
+       publish) and returns the row seqs for the handle (reusing overlapping
+       slots/seqs, appending fresh seqs for extra rows). The C/Kotlin
+       implementation stages the complete new ring image in a sibling temp
+       file under the writer lock, fsyncs it, then atomically renames it over
+       the ring, so a crash leaves the old or new complete pending round, never
+       a mixed/practical partial image. If replacement returns failure,
        the lock is unavailable, or any member was selected/final/changed, the
        **publish is aborted fail-closed: staged list is discarded, engine list/
        generation/epoch and UI stay old, and no new rows are shown or
