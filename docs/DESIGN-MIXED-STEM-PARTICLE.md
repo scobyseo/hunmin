@@ -899,13 +899,20 @@ publish).**
      void (*ui_refresh)(void *user, uint64_t list_generation);
    } hunmin_candidate_mixed_hooks;
    ```
-   - Shared glue calls `submit` on the owner thread after creating a request
-     (the adapter worker calls `..._request_compute` with the declared per-call
-     budget, looping/resubmitting while progress until completed/cancelled),
-     then `post_owner` to enqueue an owner-thread completion callback. The
-     shared owner callback `hunmin_candidate_frontend_mixed_complete(cf,
-     job_seq, req)` checks job sequence + layer generation + active state and
-     runs the ordered precommit sequence: (1) `mixed_prepare_publish` builds the
+   - Shared glue creates the request and calls `submit` on the owner thread.
+     Return 1 accepts it: the worker owns the scheduler request ref, calls
+     `..._request_compute` with the declared per-call budget looping while
+     progress until completed/cancelled, and on completion calls the shared
+     bridge `hunmin_candidate_frontend_mixed_post_owner(cf, job_seq, req)` from
+     the worker thread (return 2 is the inline-completion compatibility path
+     where the glue invokes the hook itself). The bridge checks the registry
+     under the shared lock and invokes the registered `post_owner` hook, which
+     enqueues an owner-thread callback and returns 1 with ownership of the
+     scheduler ref transferred to that callback (return 0 makes the worker
+     release the ref and drops fail-closed). The owner callback calls
+     `hunmin_candidate_frontend_mixed_complete(cf, job_seq, req)` and then
+     releases the scheduler ref; the complete callback checks job sequence +
+     layer generation + active state and runs the ordered precommit sequence: (1) `mixed_prepare_publish` builds the
      staged list/rows without changing the layer, and shared glue preallocates
      and fills the next `cf->view`/shown-mapping buffers from the staged rows
      (row text/detail copies, engine indices/ranks, new epoch) in scratch
@@ -937,7 +944,8 @@ publish).**
      layout change, Hanja suspend, secure-field/focus change, option change
      affecting the model/list, layer unbind or teardown increments the shared
      `job_seq` and the layer generation, calls `cancel` on the outstanding
-     request (if any), and releases the owner reference. A worker stops at the
+     request (if any), which marks the job cancelled so the worker skips queued
+     compute/post and clears the owner reference. A worker stops at the
      next split-index check; `post_owner`/completion arriving later is ignored
      by job_seq/generation mismatch and its request ref is released. Teardown
      detaches, hooks are not invoked after `hunmin_candidate_frontend`
@@ -999,7 +1007,10 @@ publish).**
        implementation stages the complete new ring image in a sibling temp
        file under the writer lock, fsyncs it, then atomically renames it over
        the ring, so a crash leaves the old or new complete pending round, never
-       a mixed/practical partial image. If replacement returns failure,
+       a mixed/partial image. Android uses API-21+
+       `android.system.Os.rename` (minSdk 24; no API-26 `java.nio.file` class reference in APK
+       bytecode) and desktop JVM tests use an atomic-move reflection host path; there is no
+       non-atomic fallback, and failure deletes the temp/cancels as described. If replacement returns failure,
        the lock is unavailable, or any member was selected/final/changed, the
        **publish is aborted fail-closed: staged list is discarded, engine list/
        generation/epoch and UI stay old, and no new rows are shown or

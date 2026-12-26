@@ -149,8 +149,10 @@ for the handle (reusing overlapping slots/seqs, appending fresh seqs for extra
 rows). It never writes a second round/`sid`, duplicate
 outcome rows or a second ingest unit; implementation stages the complete new ring image
 in a sibling temp file under the writer lock, fsyncs it, and atomically renames it over
-the ring (failure deletes the temp, leaving the original untouched), so crash safety
-leaves either the old or new complete pending round readable, never both. If any member is already selected/final,
+the ring (failure deletes the temp, leaving the original untouched; on Android API 24+
+`android.system.Os.rename` performs the atomic same-directory replace with no non-atomic
+fallback and no `java.nio.file`/API-26 dependency), so crash safety leaves either the old or
+new complete pending round readable, never both. If any member is already selected/final,
 the lock/write is unavailable or the replacement otherwise fails, the whole
 deferred publish is aborted fail-closed **before** engine publish/UI update:
 the previously shown list and epoch stay current and no new rows are displayed

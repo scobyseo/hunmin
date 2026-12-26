@@ -848,7 +848,14 @@ only the version/class bytes changed).
   complete ring and in-process failure deletes the temp leaving the original
   untouched. Kotlin mirror in `SuggestionRecordWriter.replaceShownRoundAtV2`
   uses the same temp-image + atomic move, validates `ew`, plus queue/session
-  wiring and RoundHandle mutable `on`/8-slot buffer.
+  wiring and RoundHandle mutable `on`/8-slot buffer. Android's atomic move is
+  API-24-safe `android.system.Os.rename` on device (minSdk 24; no API-26
+  `java.nio.file` class reference in APK bytecode), with a desktop-JVM-test-only
+  reflective `Files.move(ATOMIC_MOVE)` host path and no silent non-atomic
+  fallback; move failure returns false and the caller removes the sibling temp
+  leaving the original ring intact. Both C/Kotlin replacement also require the
+  pending round to be the ring sequence tail (`old max seq == write_seq`) before
+  any shrink.
 - Production frontend hook wiring: fcitx5 `HunminState` worker calls the
   shared `hunmin_candidate_frontend_mixed_post_owner` bridge; its `post_owner`
   hook schedules owner completion through EventDispatcher; cancel marks the
@@ -911,6 +918,14 @@ only the version/class bytes changed).
   Android new-round precommit uses `eventUs - offerUs` for `lat` (not the
   key-refresh latency), and a focused test uses a deliberately different
   `round.latUs` to pin the recorded value.
+- Android API compatibility fix (third validation): removed `java.nio.file`
+  imports/API-26 usage from `SuggestionRecordWriter`; device uses
+  `android.system.Os.rename` (API 21+, minSdk 24) and host JVM tests use a
+  reflective `ATOMIC_MOVE` path only, with move failure fail-closed and sibling
+  temp cleanup tested by `testAtomicMoveOverride`; a bytecode test asserts the
+  class has no `java/nio/file/` type references. Added tail-invariant checks in
+  C/Kotlin replacement and tests for failed-move byte-for-byte old-ring
+  preservation/temp cleanup.
 - Tests/tools/docs: `candidate-frontend-test` now uses the production
   submit=1 + `mixed_post_owner` bridge path for sync and async hooks,
   compares old-record `th`/`ew`, tests nonzero-`ew` and shrink replacement, and
@@ -945,9 +960,10 @@ only the version/class bytes changed).
 - Android tier E1 (default OFF `build-mingw` and
   `HUNMIN_SUGGESTION_RECORD=1` `build-record` host shims,
   `bash tools/android-unit.sh`) — both runs:
-  `PASS: 374/374 tier E1 tests ran and passed`; added Kotlin tests cover
+  `PASS: 376/376 tier E1 tests ran and passed`; added Kotlin tests cover
   synchronous fail-closed queue replacement, new-round `lat = eventUs-offerUs`,
-  replacement `lat`, nonzero-`ew` rejection/shrink/temp cleanup; existing E1
+  replacement `lat`, nonzero-`ew` rejection/shrink/temp cleanup, failed-move
+  old-ring preservation/temp cleanup and API-26 bytecode absence; existing E1
   test covers owner notification/drain, fail-closed mixed host precommit,
   versioned choice and production mixed path.
 - TSF tier F1 (MSVC VS 2022 Release, `build-msvc/Release/hunmin_static.lib`,
