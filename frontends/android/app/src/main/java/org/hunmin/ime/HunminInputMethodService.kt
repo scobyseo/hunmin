@@ -268,7 +268,6 @@ class HunminInputMethodService : InputMethodService() {
     /* #339 deferred mixed owner-thread FE25 precommit context. */
     private var mixedLastOfferUs: ULong = 0uL
     private var mixedLastWallMs: ULong = 0uL
-    private var mixedLastLatUs: ULong = 0uL
     private var suggestionSecureApplied: Boolean? = null
     private var attachedSuggestionLayer: Long = 0L
     private var suggestionLayoutsPrepared: Boolean = false
@@ -580,15 +579,19 @@ class HunminInputMethodService : InputMethodService() {
             val mode = if (e.isHangulLanguage()) "hangul" else "latin"
             val handle = candidateLifecycle.pendingHandle
             val sid = handle?.sid ?: candidateLifecycle.nextRoundId()
+            val eventUs = nowUs()
+            val suggestionUs = handle?.suggestionUs ?: mixedLastOfferUs
+            val elapsedLatUs =
+                if (suggestionUs != 0uL && eventUs >= suggestionUs)
+                    eventUs - suggestionUs else 0uL
             val round = CandidateOfferRound(
                 sid = sid, modelVersion = baseModel, typedWord = staged.typedWord,
-                prevWord = null, latUs = mixedLastLatUs, entries = entries,
+                prevWord = null, latUs = elapsedLatUs, entries = entries,
                 shownCount = entries.size,
                 layout = CandidateSurfaceIds.LAYOUT_ID,
                 latinLayout = CandidateSurfaceIds.LATIN_LAYOUT_ID,
                 mode = mode,
             )
-            val eventUs = nowUs()
             if (handle != null) {
                 return integ.precommitReplaceShownRoundAtV2(handle, round, eventUs)
             }
@@ -646,7 +649,6 @@ class HunminInputMethodService : InputMethodService() {
         val latUs = ((System.nanoTime() - startNs) / 1000L).coerceAtLeast(0L).toULong()
         mixedLastOfferUs = refreshOfferUs
         mixedLastWallMs = refreshWallMs
-        mixedLastLatUs = latUs
         if (refreshed <= 0 || snap == null || snap.shown.isEmpty()) {
             val boundaryUs = nowUs()
             val old = candidateLifecycle.takeHandle()

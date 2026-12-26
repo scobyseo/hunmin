@@ -835,6 +835,131 @@ class SuggestionRecordWriterTest {
         }
     }
 
+    @Test fun replaceShownRoundRejectsChangedEwShrinksAndLeavesNoTemp() {
+        val dir = tempDir("suggestion-replace-ew")
+        try {
+            val w = SuggestionRecordWriter(dir, true)
+            fun typoRow(sid: ULong, rk: Int, on: Int, ew: Int, text: String) =
+                completionInput(sid).copy(
+                    v = 2, mode = "latin", lay = "sin3-p2-basic",
+                    llay = "us-qwerty", ok = "typo", cause = "omission",
+                    eu = "key", ei = 0, ew = ew, ep = "start", ed = 1,
+                    rk = rk, on = on, sid = sid, suggestedWord = text,
+                    typedWord = "samplejgs", cl = "latin", co = 0,
+                    ck = "dictionary", cf = 100,
+                    cv = SuggestionRecordWriter.CONFIDENCE_FORMULA, mc = "none",
+                )
+            val old = listOf(
+                typoRow(8uL, 0, 2, 7, "samplejgs"),
+                typoRow(8uL, 1, 2, 7, "sample은"),
+            )
+            val h = RoundHandle(8uL, 1_000_000uL, 1uL, 2)
+            for ((i, inp) in old.withIndex()) {
+                val r = w.write(inp, 1_000_000uL, 1_797_768_000_000uL)
+                assertTrue("write old $i", r.ok)
+                h.seqs[i] = r.seq.toLong()
+            }
+            val mismatch = listOf(
+                typoRow(8uL, 0, 2, 8, "sample은"),
+                typoRow(8uL, 1, 2, 8, "samplejgs"),
+            )
+            assertFalse("changed ew must fail closed",
+                w.replaceShownRoundAtV2(h, mismatch, 2, 1_200_000uL))
+            assertEquals(7, w.readSlotForTest(h.seqs[1].toULong())!!.ew)
+            val fresh = listOf(
+                typoRow(8uL, 0, 1, 7, "sample은"),
+            )
+            assertTrue(w.replaceShownRoundAtV2(h, fresh, 1, 1_250_000uL))
+            assertEquals(1, h.on)
+            assertEquals(1L, h.seqs[0])
+            assertEquals(0L, h.seqs[1])
+            val r0 = w.readSlotForTest(h.seqs[0].toULong())!!
+            assertEquals(7, r0.ew)
+            assertEquals(250_000uL, r0.lat)
+            assertEquals(1, r0.on)
+            assertNull(w.readSlotForTest(2uL))
+            assertFalse("atomic replacement temp file cleaned",
+                File(dir, SuggestionRecordWriter.RING_FILE + ".tmp").exists())
+        } finally {
+            dir.deleteRecursively()
+            TraceSession.end()
+        }
+    }
+
+    @Test fun queueSyncReplaceIsFailClosedAndSessionNewRoundLatUsesEventSpan() {
+        val dir = tempDir("suggestion-queue-sync")
+        val exec = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            val w = SuggestionRecordWriter(dir, true)
+            val q = SuggestionCommandQueue(w, exec)
+            val input = completionInput(11uL).copy(
+                v = 2, mode = "latin", lay = "sin3-p2-basic",
+                llay = "us-qwerty", suggestedWord = "sample은",
+                typedWord = "samplejgs", cl = "latin", co = 0, ck = "mixed",
+                cf = 100, cv = SuggestionRecordWriter.CONFIDENCE_FORMULA,
+                mc = "none",
+            )
+            val h = q.suggestionRound(11uL, 1_000_000uL,
+                1_797_768_000_000uL, listOf(input))
+            assertNotNull(h)
+            val fresh = listOf(input.copy(suggestedWord = "sample은!"))
+            assertTrue("sync replacement waits for FIFO write and returns writer result",
+                q.replaceShownRoundAtV2(h!!, fresh, 1, 1_150_000uL))
+            assertEquals(150_000uL, w.readSlotForTest(h.seqs[0].toULong())!!.lat)
+            assertEquals(0, w.select(h.seqs[0].toULong(), null, 1_200_000uL))
+            assertFalse("writer rejection propagates synchronously",
+                q.replaceShownRoundAtV2(h, fresh, 1, 1_300_000uL))
+        } finally {
+            exec.shutdownNow()
+            dir.deleteRecursively()
+            TraceSession.end()
+        }
+        val dir2 = tempDir("suggestion-newround-lat")
+        try {
+            TraceSession.begin()
+            val sess = SuggestionRecordSession(dir2, true, installIngestSink = false)
+            try {
+                val entry = CandidateOfferEntry(
+                    rank = 0, engineIndex = 0, text = "sample은",
+                    kind = "completion", cause = "none", firstError = -1,
+                    guard = 0, listGuard = 0, typedKeyCount = 8, score = 0.0,
+                    frequency = 0.0, recent = 0.0, context = 0.0,
+                    editCost = 0.0, distance0 = 0.0, language = "latin",
+                    sourceKind = "mixed", confidencePct = 100,
+                    modeChange = "none",
+                )
+                val round = CandidateOfferRound(
+                    sid = 5uL, modelVersion = "fixture/1",
+                    typedWord = "samplejgs", prevWord = null,
+                    latUs = 777_777uL, /* deliberately wrong refresh-like lat */
+                    entries = listOf(entry), shownCount = 1,
+                    layout = "dubeolsik", latinLayout = "us-qwerty",
+                    mode = "latin",
+                )
+                val h = sess.precommitNewRoundAtV2(
+                    round, offerUs = 1_000_000uL,
+                    wallMs = 1_797_768_000_000uL, eventUs = 1_250_000uL)
+                assertNotNull(h)
+                val reader = SuggestionRecordWriter(dir2, true)
+                val rec = reader.readSlotForTest(h!!.seqs[0].toULong())!!
+                assertEquals("new-round lat is eventUs-offerUs, not round.latUs",
+                    250_000uL, rec.lat)
+                val round2 = round.copy(
+                    entries = listOf(entry.copy(text = "sample은!")),
+                    latUs = 123uL)
+                assertTrue(sess.precommitReplaceShownRoundAtV2(
+                    h, round2, 1_400_000uL))
+                val rec2 = reader.readSlotForTest(h.seqs[0].toULong())!!
+                assertEquals(400_000uL, rec2.lat)
+            } finally {
+                sess.shutdown(3_000_000uL)
+            }
+        } finally {
+            dir2.deleteRecursively()
+            TraceSession.end()
+        }
+    }
+
     @Test fun queuedTapBehindWriteRoundSettlesKeptWithDelayedExecutor() {
         val dir = tempDir("suggestion-queue-tap")
         try {

@@ -237,7 +237,10 @@ internal class SuggestionRecordSession(
         if (closed) return null
         val mapped = SuggestionMapping.mapRound(round)
         if (mapped.inputs.isEmpty()) return null
-        return queue.suggestionRoundSync(round.sid, offerUs, wallMs, mapped.inputs)
+        /* lat is the suggestion-to-precommit span, not key-refresh latency. */
+        val lat = if (eventUs >= offerUs) eventUs - offerUs else 0uL
+        val inputs = mapped.inputs.map { it.copy(lat = lat) }
+        return queue.suggestionRoundSync(round.sid, offerUs, wallMs, inputs)
     }
     override fun select(handle: RoundHandle, rk: Int, sdMs: ULong?, eventUs: ULong): Boolean =
         queue.select(handle, rk, sdMs, eventUs)
@@ -262,6 +265,7 @@ internal object SuggestionRecordFiles {
             if (n == SuggestionRecordWriter.KEY_FILE ||
                 n.startsWith("${SuggestionRecordWriter.KEY_FILE}.tmp") ||
                 n == SuggestionRecordWriter.RING_FILE ||
+                n == SuggestionRecordWriter.RING_FILE + ".tmp" ||
                 n == SuggestionRecordWriter.STATE_A ||
                 n == SuggestionRecordWriter.STATE_B
             ) {

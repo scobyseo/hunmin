@@ -16,6 +16,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.channels.FileLock
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.SecureRandom
 import java.util.zip.CRC32
 import javax.crypto.Mac
@@ -956,6 +959,7 @@ internal class SuggestionRecordWriter(
 
     private fun removeRingAndState(d: File) {
         File(d, RING_FILE).delete()
+        File(d, "$RING_FILE.tmp").delete()
         File(d, STATE_A).delete()
         File(d, STATE_B).delete()
     }
@@ -1287,6 +1291,24 @@ internal class SuggestionRecordWriter(
      *  typed-word hash (new rk/on/candidate fields, lat suggestion->precommit).
      *  On any validation/write failure the previous pending round stays
      *  readable and no partial new round is left; returns true on success. */
+    private fun replaceRingTempMove(temp: File, target: File): Boolean {
+        return try {
+            try {
+                Files.move(
+                    temp.toPath(), target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(temp.toPath(), target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun replaceShownRoundAtV2(
         handle: RoundHandle,
         newInputs: List<SuggestionInput>,
@@ -1307,11 +1329,12 @@ internal class SuggestionRecordWriter(
             try {
                 val (lr, raf) = readHeaderAndRing(d, kid)
                 if (lr == null || raf == null) return@withLock
+                val temp = File(d, "$RING_FILE.tmp")
+                var moved = false
                 try {
                     val h = lr.header
                     val nold = handle.on
                     val oldrecs = Array(nold) { _ -> null as SuggestionRecord? }
-                    val oldslots = Array(nold) { ByteArray(SLOT_BYTES) }
                     for (i in 0 until nold) {
                         val seq = handle.seqs[i].toULong()
                         if (seq == 0uL || seq <= h.ingestSeq || seq > h.writeSeq)
@@ -1320,7 +1343,6 @@ internal class SuggestionRecordWriter(
                         val off = 256L + index.toLong() * SLOT_BYTES
                         val slot = ByteArray(SLOT_BYTES)
                         readAt(raf, off, slot)
-                        oldslots[i] = slot
                         val (st, rec) = decodeSlot(slot, index, kid)
                         if (st != 1 || rec == null || rec.seq != seq ||
                             rec.oc != "pending" || rec.sd != null || rec.sid != handle.sid)
@@ -1331,7 +1353,8 @@ internal class SuggestionRecordWriter(
                     for (i in 1 until nold) {
                         val r = oldrecs[i] ?: return@withLock
                         if (r.sid != t0.sid || r.th != t0.th || r.t != t0.t ||
-                            r.mv != t0.mv || r.mode != t0.mode || r.lay != t0.lay)
+                            r.ew != t0.ew || r.mv != t0.mv || r.mode != t0.mode ||
+                            r.lay != t0.lay)
                             return@withLock
                     }
                     val newrecs = ArrayList<SuggestionRecord>(on)
@@ -1346,92 +1369,115 @@ internal class SuggestionRecordWriter(
                             mc = "none",
                         )
                         val rec = buildRecord(k, local)
-                        if (rec.th != t0.th || rec.sid != t0.sid ||
-                            rec.mv != t0.mv || rec.mode != t0.mode ||
-                            rec.lay != t0.lay)
+                        if (rec.th != t0.th || rec.ew != t0.ew ||
+                            rec.sid != t0.sid || rec.mv != t0.mv ||
+                            rec.mode != t0.mode || rec.lay != t0.lay)
                             return@withLock
                         newrecs.add(rec)
                     }
                     val reuse = minOf(nold, on)
                     val newseqs = ULongArray(on)
-                    val appendedSeqs = ArrayList<ULong>()
-                    var nextSeq = h.writeSeq
-                    var headerChanged = false
-                    try {
-                        for (i in 0 until reuse) {
-                            val seq = handle.seqs[i].toULong()
-                            newseqs[i] = seq
-                            val rec = newrecs[i].copy(seq = seq, ki = hex(kid))
-                            val index = ((seq - 1u) % SLOT_COUNT.toULong()).toInt()
-                            writeAt(raf, 256L + index.toLong() * SLOT_BYTES,
-                                encodeSlot(renderRecord(rec)))
+                    val lines = ArrayList<String>(on)
+                    for (i in 0 until on) {
+                        if (i < reuse) {
+                            newseqs[i] = handle.seqs[i].toULong()
+                            val rec = newrecs[i].copy(
+                                seq = newseqs[i], ki = hex(kid))
+                            lines.add(renderRecord(rec))
+                        } else {
+                            newseqs[i] = h.writeSeq + (i - reuse + 1).toULong()
+                            val rec = newrecs[i].copy(
+                                seq = newseqs[i], ki = hex(kid))
+                            lines.add(renderRecord(rec))
                         }
-                        for (i in reuse until on) {
-                            nextSeq++
-                            val rec = newrecs[i].copy(seq = nextSeq, ki = hex(kid))
-                            val index = ((nextSeq - 1u) % SLOT_COUNT.toULong()).toInt()
-                            writeAt(raf, 256L + index.toLong() * SLOT_BYTES,
-                                encodeSlot(renderRecord(rec)))
-                            newseqs[i] = nextSeq
-                            appendedSeqs.add(nextSeq)
+                    }
+                    val headerChanged = on != nold
+                    // Stage the complete new ring image in a sibling temp file;
+                    // the original stays untouched until one atomic rename.
+                    val srcLen = raf.length()
+                    val image = ByteArray(FILE_BYTES)
+                    var copied = 0
+                    raf.seek(0)
+                    while (copied < srcLen && copied < FILE_BYTES) {
+                        val n = raf.read(image, copied,
+                            minOf(srcLen.toInt() - copied, FILE_BYTES - copied))
+                        if (n <= 0) break
+                        copied += n
+                    }
+                    for (i in 0 until reuse) {
+                        val seq = newseqs[i]
+                        val idx = ((seq - 1u) % SLOT_COUNT.toULong()).toInt()
+                        val enc = encodeSlot(lines[i])
+                        System.arraycopy(enc, 0, image,
+                            256 + idx * SLOT_BYTES, SLOT_BYTES)
+                    }
+                    for (i in reuse until on) {
+                        val seq = newseqs[i]
+                        val idx = ((seq - 1u) % SLOT_COUNT.toULong()).toInt()
+                        val off = 256 + idx * SLOT_BYTES
+                        // Do not leave a superseded old pending row in range.
+                        if (off + SLOT_BYTES <= image.size) {
+                            for (j in 0 until SLOT_BYTES) image[off + j] = 0
                         }
+                        val enc = encodeSlot(lines[i])
+                        System.arraycopy(enc, 0, image,
+                            off, SLOT_BYTES)
+                    }
+                    if (on < nold) {
                         for (i in on until nold) {
                             val seq = handle.seqs[i].toULong()
-                            val index = ((seq - 1u) % SLOT_COUNT.toULong()).toInt()
-                            writeAt(raf, 256L + index.toLong() * SLOT_BYTES,
-                                ByteArray(SLOT_BYTES))
+                            val idx = ((seq - 1u) % SLOT_COUNT.toULong()).toInt()
+                            val off = 256 + idx * SLOT_BYTES
+                            for (j in 0 until SLOT_BYTES) image[off + j] = 0
                         }
-                        if (nextSeq != h.writeSeq) {
-                            h.writeSeq = nextSeq
-                            h.generation++
-                            if (h.generation == 0L) h.generation = 1
-                            val newPos = 1 - lr.primaryPos
-                            writeHeader(raf, h, newPos)
-                            lr.primaryPos = newPos
-                            headerChanged = true
-                        }
-                        raf.fd.sync()
-                        for (i in 0 until nold) forgetPending(handle.seqs[i].toULong())
-                        if (pendingSid != handle.sid) {
-                            pending.clear(); pendingSid = handle.sid
-                        }
-                        for (i in 0 until on) {
-                            if (pending.size < 8)
-                                pending.add(PendingSuggestion(newseqs[i], handle.suggestionUs))
-                            handle.seqs[i] = newseqs[i].toLong()
-                        }
-                        for (i in on until 8) handle.seqs[i] = 0L
-                        handle.on = on
-                        ok = true
-                    } catch (e: Exception) {
-                        /* Roll back to the old pending round (never both). */
-                        for (i in 0 until nold) {
-                            val seq = handle.seqs[i].toULong()
-                            val index = ((seq - 1u) % SLOT_COUNT.toULong()).toInt()
-                            writeAt(raf, 256L + index.toLong() * SLOT_BYTES, oldslots[i])
-                        }
-                        for (seq in appendedSeqs) {
-                            val index = ((seq - 1u) % SLOT_COUNT.toULong()).toInt()
-                            writeAt(raf, 256L + index.toLong() * SLOT_BYTES,
-                                ByteArray(SLOT_BYTES))
-                        }
-                        if (headerChanged) {
-                            h.writeSeq -= appendedSeqs.size.toULong()
-                            h.generation++
-                            if (h.generation == 0L) h.generation = 1
-                            writeHeader(raf, h, lr.primaryPos)
-                        }
-                        raf.fd.sync()
-                        ok = false
                     }
-                } finally { raf.close() }
-            } catch (e: Exception) {
+                    if (headerChanged) {
+                        h.writeSeq = newseqs[on - 1]
+                        h.generation++
+                        if (h.generation == 0L) h.generation = 1L
+                        val newPos = 1 - lr.primaryPos
+                        val hb = encodeHeader(h)
+                        System.arraycopy(hb, 0, image, newPos * HEADER_BYTES, HEADER_BYTES)
+                        lr.primaryPos = newPos
+                    }
+                    RandomAccessFile(temp, "rw").use { traf ->
+                        traf.setLength(FILE_BYTES.toLong())
+                        traf.seek(0)
+                        traf.write(image)
+                        traf.fd.sync()
+                    }
+                    raf.close()
+                    // Original file is now closed; only a successful atomic
+                    // rename exposes the complete replacement.
+                    if (!replaceRingTempMove(temp, File(d, RING_FILE))) {
+                        temp.delete()
+                        return@withLock
+                    }
+                    moved = true
+                    for (i in 0 until nold) forgetPending(handle.seqs[i].toULong())
+                    if (pendingSid != handle.sid) {
+                        pending.clear(); pendingSid = handle.sid
+                    }
+                    for (i in 0 until on) {
+                        if (pending.size < 8)
+                            pending.add(PendingSuggestion(newseqs[i], handle.suggestionUs))
+                        handle.seqs[i] = newseqs[i].toLong()
+                    }
+                    for (i in on until 8) handle.seqs[i] = 0L
+                    handle.on = on
+                    ok = true
+                } catch (_: Exception) {
+                    ok = false
+                } finally {
+                    if (!moved) temp.delete()
+                    try { raf.close() } catch (_: Exception) {}
+                }
+            } catch (_: Exception) {
                 ok = false
             } finally { vault.release(lease) }
         }
         return ok
     }
-
     /* Implicit new-round boundary: selected-uncommitted becomes unknown with
      * sd preserved (never kept); unselected becomes unknown. dt is derived
      * from the new suggestion's explicit suggestionUs for each pending member. */
@@ -1954,7 +2000,8 @@ internal class SuggestionRecordWriter(
             }
             d.listFiles()?.forEach { f ->
                 val n = f.name
-                if (n == RING_FILE || n == STATE_A || n == STATE_B) f.delete()
+                if (n == RING_FILE || n == "$RING_FILE.tmp" ||
+                    n == STATE_A || n == STATE_B) f.delete()
             }
             ok = true
         }

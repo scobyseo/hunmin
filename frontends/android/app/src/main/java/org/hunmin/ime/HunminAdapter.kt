@@ -244,6 +244,8 @@ class HunminAdapter(
     @Volatile private var mixedClosed: Boolean = false
     private var mixedJobSeq: Long = 0L
     private var mixedLatestReq: Long = 0L
+    private var mixedCurrentJob: Long = 0L
+    private val mixedCancelled = HashSet<Long>()
     private var mixedReadyReq: Long = 0L
     private var mixedReadyJob: Long = 0L
     /** Optional production host (service FE25 precommit + present).
@@ -254,16 +256,41 @@ class HunminAdapter(
     @Volatile var mixedNotify: (() -> Unit)? = null
 
     init {
-        mixedNotify = { postMixedOwner() }
+        mixedNotify = { scheduleMixedOwnerDrain() }
     }
 
-    private fun postMixedOwner() {
+    private fun scheduleMixedOwnerDrain() {
         try {
             val handler = Handler(Looper.getMainLooper())
             handler.post { drainMixedOnOwner() }
         } catch (_: Throwable) {
             /* Unit-test JVM stub / no looper: the owner drains explicitly. */
         }
+    }
+
+    /** Host cancel hook (#339): mark the job cancelled so the worker stops
+     *  before queued compute and never posts a stale owner completion. */
+    private fun cancelMixedJob(job: Long) {
+        if (job == 0L) return
+        synchronized(mixedLock) { mixedCancelled.add(job) }
+    }
+
+    /** Host post_owner hook (#339): worker transfers the scheduler request ref
+     *  to the owner ready slot; the counted owner drain calls complete/release.
+     *  Returns false when closed/superseded/cancelled (worker releases ref). */
+    private fun postMixedOwner(job: Long, req: Long): Boolean {
+        val oldReady: Long
+        synchronized(mixedLock) {
+            if (mixedClosed || mixedJobSeq != job || mixedLatestReq != req ||
+                mixedCancelled.remove(job)) return false
+            oldReady = if (mixedReadyReq == req) 0L else mixedReadyReq
+            mixedReadyReq = req
+            mixedReadyJob = job
+            if (mixedLatestReq == req) mixedLatestReq = 0L
+            if (mixedCurrentJob == job) mixedCurrentJob = 0L
+        }
+        if (oldReady != 0L) native.candidateMixedRequestRelease(oldReady)
+        return true
     }
 
     /** Production owner-thread drain (also the tier-E1 deterministic seam). */
@@ -1120,14 +1147,19 @@ class HunminAdapter(
     private fun invalidateMixed() {
         val latest: Long
         val ready: Long
+        val oldJob: Long
         synchronized(mixedLock) {
             mixedJobSeq++
+            oldJob = mixedCurrentJob
+            mixedCurrentJob = 0L
+            if (oldJob != 0L) mixedCancelled.add(oldJob)
             latest = mixedLatestReq
             mixedLatestReq = 0L
             ready = mixedReadyReq
             mixedReadyReq = 0L
             mixedReadyJob = 0L
         }
+        if (oldJob != 0L) cancelMixedJob(oldJob)
         if (latest != 0L) native.candidateMixedRequestCancel(latest)
         if (ready != 0L) native.candidateMixedRequestRelease(ready)
         if (layer != 0L) native.candidateMixedDiscard(layer)
@@ -1144,6 +1176,7 @@ class HunminAdapter(
             mixedJobSeq++
             job = mixedJobSeq
             mixedLatestReq = req
+            mixedCurrentJob = job
         }
         if (replaced != 0L && replaced != req)
             native.candidateMixedRequestCancel(replaced)
@@ -1153,42 +1186,37 @@ class HunminAdapter(
                 var calls = 0
                 while (rc == 1 && calls < 128) {
                     val current = synchronized(mixedLock) {
-                        !mixedClosed && mixedJobSeq == job && mixedLatestReq == req
+                        !mixedClosed && mixedJobSeq == job &&
+                            mixedLatestReq == req && !mixedCancelled.contains(job)
                     }
                     if (!current) break
                     rc = native.candidateMixedRequestCompute(req, 64)
                     calls++
                 }
-                var releaseNow = true
+                var transferred = false
                 if (rc == 2) {
-                    var oldReady = 0L
-                    var notify = false
-                    synchronized(mixedLock) {
-                        if (!mixedClosed && mixedJobSeq == job && mixedLatestReq == req) {
-                            oldReady = mixedReadyReq
-                            if (oldReady == req) oldReady = 0L
-                            mixedReadyReq = req
-                            mixedReadyJob = job
-                            if (mixedLatestReq == req) mixedLatestReq = 0L
-                            releaseNow = false
-                            notify = true
-                        }
-                    }
-                    if (oldReady != 0L) native.candidateMixedRequestRelease(oldReady)
-                    if (notify) {
+                    if (postMixedOwner(job, req)) {
+                        transferred = true
                         try { mixedNotify?.invoke() } catch (_: Throwable) {}
                     }
                 }
-                if (releaseNow) {
+                if (!transferred) {
                     synchronized(mixedLock) {
+                        mixedCancelled.remove(job)
                         if (mixedLatestReq == req) mixedLatestReq = 0L
+                        if (mixedCurrentJob == job) mixedCurrentJob = 0L
+                        if (mixedReadyReq == req) {
+                            mixedReadyReq = 0L; mixedReadyJob = 0L
+                        }
                     }
                     native.candidateMixedRequestRelease(req)
                 }
             }
         } catch (_: Throwable) {
             synchronized(mixedLock) {
+                mixedCancelled.remove(job)
                 if (mixedLatestReq == req) mixedLatestReq = 0L
+                if (mixedCurrentJob == job) mixedCurrentJob = 0L
                 if (mixedReadyReq == req) { mixedReadyReq = 0L; mixedReadyJob = 0L }
             }
             native.candidateMixedRequestRelease(req)
@@ -1465,6 +1493,8 @@ class HunminAdapter(
         synchronized(mixedLock) {
             mixedClosed = true
             mixedJobSeq++
+            if (mixedCurrentJob != 0L) mixedCancelled.add(mixedCurrentJob)
+            mixedCurrentJob = 0L
             latest = mixedLatestReq
             mixedLatestReq = 0L
             ready = mixedReadyReq
@@ -1478,6 +1508,7 @@ class HunminAdapter(
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         }
+        synchronized(mixedLock) { mixedCancelled.clear() }
         if (ready != 0L) native.candidateMixedRequestRelease(ready)
         if (layer != 0L) native.candidateMixedDiscard(layer)
         if (conv != 0L) {
